@@ -24,16 +24,16 @@ function usedTwice(source: string, names: Iterable<string>, problems: string[]) 
   }
 }
 
-export function registryProblems(source: string): { problems: string[]; families: string[] } {
+export function registryProblems(source: string, facade = false): { problems: string[]; families: string[] } {
   const problems: string[] = [];
   const imported = new Set<string>();
   const modules: string[] = [];
   const exported: string[] = [];
   let section = 'imports';
   for (const line of source.split('\n')) {
-    if (/^\} from '\.\/hostIpcEntries\//.test(line)) problems.push(`family import or export split over lines: ${line}`);
-    const entryImport = /^import \{ ([A-Z0-9_]+_IPC(?:, [A-Z0-9_]+_IPC)*) \} from '\.\/hostIpcEntries\/(\w+)\.js';$/.exec(line);
-    const entryExport = /^export \{ [^}]+ \} from '\.\/hostIpcEntries\/(\w+)\.js';$/.exec(line);
+    if (/^\} from '\.\.?\/hostIpcEntries\//.test(line)) problems.push(`family import or export split over lines: ${line}`);
+    const entryImport = /^import \{ ([A-Z0-9_]+_IPC(?:, [A-Z0-9_]+_IPC)*) \} from '\.\.?\/hostIpcEntries\/(\w+)\.js';$/.exec(line);
+    const entryExport = /^export \{ [^}]+ \} from '\.\.?\/hostIpcEntries\/(\w+)\.js';$/.exec(line);
     const bareExport = /^export \{ ([^}]*\b[A-Z0-9_]+_IPC\b[^}]*) \};$/.exec(line);
     if (entryImport) {
       if (section !== 'imports') problems.push(`family import ${entryImport[2]} is outside the import block`);
@@ -56,7 +56,11 @@ export function registryProblems(source: string): { problems: string[]; families
   ordered(modules, 'family import', problems);
   ordered(exported.filter((module, i) => module !== exported[i - 1]), 'family re-export', problems);
   const families: string[] = [];
-  for (const line of block(source, ['export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>> = {'], line => line === '};', problems)) {
+  if (facade) {
+    if (imported.size) problems.push('family contracts belong in a domain');
+    return { problems, families };
+  }
+  for (const line of block(source, ['export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>> = {', 'export const families = {'], line => line === '};', problems)) {
     const match = /^ {2}'([a-z0-9-]+)': ([A-Z0-9_]+_IPC),$/.exec(line);
     if (!match) problems.push(`HOST_IPC_FAMILIES has a line that is not a single quoted family registration: ${line}`);
     else if (match[2] !== `${match[1].replace(/-/g, '_').toUpperCase()}_IPC` || !imported.has(match[2])) {
@@ -74,10 +78,10 @@ function siblingImports(source: string, problems: string[], familyModules = fals
   const owner = new Map<string, string>();
   const modules: string[] = [];
   for (const line of source.split('\n')) {
-    if (/^\} from '\.\//.test(line)) problems.push(`family import split over lines: ${line}`);
-    const typeOnly = /^import type \{ [^}]+ \} from '\.\/([a-z0-9-]+)\.js';$/.exec(line);
+    if (/^\} from '\.\.?\//.test(line)) problems.push(`family import split over lines: ${line}`);
+    const typeOnly = /^import type \{ [^}]+ \} from '\.\.?\/([a-z0-9-]+)\.js';$/.exec(line);
     if (familyModules && typeOnly) problems.push(`family ${typeOnly[1]} imports its types on a separate line; name them with type in its one import line`);
-    const match = /^import \{ ([^}]+) \} from '\.\/([a-z0-9-]+)\.js';$/.exec(line);
+    const match = /^import \{ ([^}]+) \} from '\.\.?\/([a-z0-9-]+)\.js';$/.exec(line);
     if (!match) continue;
     modules.push(match[2]);
     for (const name of match[1].split(',').map(part => part.trim().replace(/^type /, '')).filter(Boolean)) owner.set(name, match[2]);
@@ -102,19 +106,23 @@ function registrations(lines: string[], pattern: RegExp, owner: Map<string, stri
   return families;
 }
 
-export function manifestProblems(source: string, registry: readonly string[]): { problems: string[]; families: string[] } {
+export function manifestProblems(source: string, registry: readonly string[], domain = false): { problems: string[]; families: string[] } {
   const problems: string[] = [];
   const owner = siblingImports(source, problems);
-  const opens = ['export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [', 'const families = ['];
-  const closes = (line: string) => line === '];' || line === '] as const satisfies readonly HostFamilyAssembly[];';
+  const opens = ['export const families = [', 'export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [', 'const families = ['];
+  const closes = (line: string) => line === '];' || line === '] as const;' || line === '] as const satisfies readonly HostFamilyAssembly[];';
   const families = registrations(block(source, opens, closes, problems), /^ {2}(\w+),$/, owner, 'HOST_FAMILY_ASSEMBLY', problems);
   for (const family of families.filter(name => !registry.includes(name))) problems.push(`HOST_FAMILY_ASSEMBLY module ${family} is not a registered family`);
+  if (!domain) checkInlineScopes(source, problems);
+  usedTwice(source, owner.keys(), problems);
+  return { problems, families };
+}
+
+function checkInlineScopes(source: string, problems: string[]) {
   const inline = block(source, ['export const HOST_INLINE_REPLY_SCOPES: readonly HostReplyScopeClaim[] = ['], line => line === '];', problems);
   if (inline.some((line, i) => !/^ {2}[A-Z0-9_]+,$/.test(line) || (i > 0 && inline[i - 1] >= line))) {
     problems.push('HOST_INLINE_REPLY_SCOPES must list one claim per line in sorted order');
   }
-  usedTwice(source, owner.keys(), problems);
-  return { problems, families };
 }
 
 export function indexProblems(source: string, registry: readonly string[], manifest: readonly string[]): string[] {
@@ -190,8 +198,39 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
 `;
 const edit = (source: string, from: string, to: string) => (assert.ok(source.includes(from), `fixture anchor missing: ${from}`), source.replace(from, to));
 
-test('the live registry, assembly manifest and inline binding table give each family one sorted line', () => {
-  assert.equal(scan(read('packages/maker-shared/src/hostIpcRegistry.ts'), read('apps/host/src/assembly/manifest.ts'), read('apps/host/src/ipc-bindings/index.ts')), '');
+function domainFiles(directory: string): string[] {
+  const files = fs.readdirSync(new URL('../../' + directory + '/', import.meta.url))
+    .filter(file => file !== 'index.ts' && file.endsWith('.ts')).sort();
+  const exports = files.map(file => {
+    const domain = file.slice(0, -3);
+    const name = domain.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
+    return `export { families as ${name} } from './${domain}.js';`;
+  });
+  assert.equal(read(directory + '/index.ts').trimEnd(), exports.join('\n'));
+  return files;
+}
+
+test('domain registries and assemblies cover every family exactly once', () => {
+  const contracts = 'packages/maker-shared/src/hostIpcDomains';
+  const assemblies = 'apps/host/src/assembly/domains';
+  const files = domainFiles(contracts);
+  assert.deepEqual(domainFiles(assemblies), files);
+  const registry = registryProblems(read('packages/maker-shared/src/hostIpcRegistry.ts'), true);
+  const manifest = read('apps/host/src/assembly/manifest.ts');
+  checkInlineScopes(manifest, registry.problems);
+  assert.equal(siblingImports(manifest, registry.problems).size, 0, 'assembly imports belong in a domain');
+  const manifestFamilies: string[] = [];
+  for (const file of files) {
+    const domain = registryProblems(read(contracts + '/' + file));
+    const assembly = manifestProblems(read(assemblies + '/' + file), domain.families, true);
+    registry.problems.push(...domain.problems, ...assembly.problems);
+    registry.families.push(...domain.families);
+    manifestFamilies.push(...assembly.families);
+  }
+  ordered(registry.families.sort(), 'cross-domain contract', registry.problems);
+  ordered(manifestFamilies.sort(), 'cross-domain assembly', registry.problems);
+  registry.problems.push(...indexProblems(read('apps/host/src/ipc-bindings/index.ts'), registry.families, manifestFamilies));
+  assert.deepEqual(registry.problems, []);
 });
 
 test('the scan accepts the agreed layouts', () => {

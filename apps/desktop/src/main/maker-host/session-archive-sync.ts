@@ -10,6 +10,7 @@ export interface ArchiveSessionRow {
 
 const SELECT = `SELECT id, sdk_session_id AS sdkSessionId, remote_host_id AS remoteHostId, status
   FROM sessions WHERE agent_kind = 'codex' AND sdk_session_id IS NOT NULL
+  AND (agent_device_id IS NULL OR TRIM(agent_device_id) = '')
   AND status IN ('active', 'archived')`;
 
 const NATIVE_RECHECK_MS = 60 * 60_000;
@@ -93,7 +94,13 @@ export function createSessionArchiveSync(deps: {
           );
           assertCurrent();
           const currentSignature = JSON.stringify(current.map(row => [row.id, row.status]).sort());
-          if (currentSignature !== signature) return;
+          if (currentSignature !== signature) {
+            if (current.length === 0) {
+              applied.delete(key);
+              deferred.delete(key);
+            }
+            return;
+          }
           if (!await deps.prepare(current)) { defer(key, signature); return; }
           assertCurrent();
           await deps.sync({

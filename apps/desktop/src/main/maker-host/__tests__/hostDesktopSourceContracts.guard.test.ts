@@ -208,14 +208,19 @@ describe('Host main.ts wiring', () => {
   });
 
   it('builds every Cindy auth client on hostAuthFetch', () => {
-    for (const [file, count] of [['main.ts', 3], ['login-cli.mjs', 1]] as const) {
+    for (const [file, count] of [['main.ts', 2], ['login-cli.mjs', 1]] as const) {
       const source = read(path.join(hostSrc, file));
-      const profileReads = file === 'main.ts' ? 1 : 0;
       assert.equal(source.split('new CindyAuthClient(').length - 1, count, file);
-      assert.equal(source.split('fetch: (input, init) => hostAuthFetch(input, init),').length - 1, count - profileReads, file);
-      assert.equal(source.split("fetch: (input, init) => hostAuthFetch(input, init, init?.method === 'GET' ? onProfileDispatch : undefined),").length - 1, profileReads, file);
+      assert.equal(source.split('fetch: (input, init) => hostAuthFetch(input, init),').length - 1, count, file);
       assert.equal(source.includes('globalThis.fetch'), false, file);
     }
+    const main = read(path.join(hostSrc, 'main.ts'));
+    assert.ok(main.includes("import { resolveAccountUser as readHostAccountUser } from './auth/resolve-account-user.js';"));
+    assert.match(main, /return readHostAccountUser\(\{[\s\S]*?\n    fetch: hostAuthFetch,\n  \}\);/);
+    const account = read(path.join(hostSrc, 'auth/resolve-account-user.ts'));
+    assert.equal(account.split('new runtime.CindyAuthClient(').length - 1, 1);
+    assert.equal(account.split("fetch: (input, init) => options.fetch(input, init, init?.method === 'GET' ? onProfileDispatch : undefined),").length - 1, 1);
+    assert.equal(account.includes('globalThis.fetch'), false);
     const helper = read(path.join(hostSrc, 'auth-fetch.mjs'));
     assert.ok(helper.includes('export const hostAuthFetch = hostOutbound.outboundFetch;'));
   });

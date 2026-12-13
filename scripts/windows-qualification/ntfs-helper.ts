@@ -119,7 +119,7 @@ export async function probeHelper(packageRoot: string, expectedHash: string, tar
     await pathRejection(source, alt, rename);
     let crossVolume = 'blocked';
     const secondVolume = second ? await volume(second) : null;
-    if (second && secondVolume && secondVolume.id !== first.id) {
+    if (second && secondVolume?.type === 'NTFS' && secondVolume.id !== first.id) {
       other = await mkdtemp(path.join(second, 'rename-'));
       const dst = path.join(other, 'target'); await writeFile(dst, 'B');
       await pathRejection(source, dst, rename); crossVolume = 'passed';
@@ -138,7 +138,8 @@ export async function probeHelper(packageRoot: string, expectedHash: string, tar
       try { while (!finished) await access(path.join(active, 'entry')); } finally { check((await done)[0] === 0, 'junction-replace'); }
       check(await fd.readFile('utf8') === 'old' && await readFile(path.join(active, 'entry'), 'utf8') === 'new', 'junction-read');
     } finally { await fd.close(); }
-    return { ...locks, status: crossVolume, source: 'passed', volumes: [first, secondVolume], oldHandle: 'passed', differentParent: 'passed', crossVolume };
+    return { ...locks, status: crossVolume, source: 'passed', volumes: [first, secondVolume], oldHandle: 'passed', differentParent: 'passed', crossVolume,
+      ...(crossVolume === 'blocked' ? { reason:'second-ntfs-volume-missing' } : {}) };
   } finally {
     await rm(dir, { recursive: true, force: true });
     if (other) await rm(other, { recursive: true, force: true });

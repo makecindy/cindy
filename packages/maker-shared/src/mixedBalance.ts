@@ -1,6 +1,6 @@
 import { matchCodexBucketForModel, type BucketSnapshotLike } from './codexUsageBuckets';
 import { effectivePluginWindowMinutes, parsePluginQuotaWindowLabel, selectPluginWindowsForModel, type PluginQuotaModelRef, type PluginQuotaWindow } from './pluginEngineQuota';
-import { isShortQuotaWindow, isSinglePluginQuotaPool, quotaWindowGroupKey } from './quotaPoolMath';
+import { isShortQuotaWindow, isSinglePluginQuotaPool, quotaWindowGroupKey, selectBestQuotaWindowPool, type MultiPoolAggregation } from './quotaPoolMath';
 import {
   QUOTA_EXPIRING_MIN_UNUSED_PERCENT,
   QUOTA_RESET_CRIT_MS,
@@ -145,26 +145,30 @@ function cycleOrBlockedShortRemaining(
 export function windowsRemainingPercent(
   windows: readonly {
     remainingPercent: number;
+    resetsAt?: number | null;
+    resetsAtMs?: number | null;
     windowMinutes?: number | null;
     kind?: string | null;
     label?: string | null;
     groupKey?: string | null;
+    models?: readonly string[] | null;
   }[],
+  aggregation: MultiPoolAggregation = 'highest',
 ): number | null {
-  const live = windows.filter((window) => finite(window.remainingPercent));
+  const live = windows
+    .filter((window) => finite(window.remainingPercent))
+    .map((window) => ({
+      ...window,
+      resetsAtMs: window.resetsAtMs ?? window.resetsAt ?? null,
+    }));
   const singlePool = isSinglePluginQuotaPool(live);
-  const groups = new Map<string, { longs: number[]; shorts: number[] }>();
-  for (const window of live) {
-    const key = window.groupKey ?? (singlePool ? '' : quotaWindowGroupKey(window));
-    const group = groups.get(key) ?? { longs: [], shorts: [] };
-    if (isShortQuotaWindow({ kind: window.kind, windowMinutes: window.windowMinutes ?? 0 })) {
-      group.shorts.push(window.remainingPercent);
-    } else {
-      group.longs.push(window.remainingPercent);
-    }
-    groups.set(key, group);
-  }
-  return tightestRemainingPercent([...groups.values()].map(({ longs, shorts }) => cycleOrBlockedShortRemaining(longs, shorts)));
+  const selected = selectBestQuotaWindowPool(
+    live,
+    (window) => isShortQuotaWindow({ kind: window.kind, windowMinutes: window.windowMinutes ?? 0 }),
+    (window) => window.groupKey ?? (singlePool ? '' : quotaWindowGroupKey(window)),
+    aggregation,
+  );
+  return selected ? percent(selected.usableNowPercent) : null;
 }
 
 export interface PluginWindowMatchOptions {
@@ -184,32 +188,27 @@ export function accountRemainingPercent(
         ...(options?.knownMultiPool ? { knownMultiPool: true } : {}),
       }).windows
     : reported
-  )?.filter((window) => window.resetsAt === undefined || window.resetsAt > nowMs);
+  )?.filter((window) => finite(window.remainingPercent) && (window.resetsAt === undefined || window.resetsAt > nowMs));
   if (plugin?.length) {
     const rawKeyOf = (window: PluginQuotaWindow): string => {
       const modelsKey = window.models?.length ? [...new Set(window.models.map((id) => id.trim().toLowerCase()).filter(Boolean))].sort().join(',') : '';
-      return modelsKey || (parsePluginQuotaWindowLabel(window.label).groupName?.toLowerCase() ?? '');
+      return modelsKey || (parsePluginQuotaWindowLabel(window.label).groupName?.toLowerCase() ?? '') || quotaWindowGroupKey({ label: window.label });
     };
     const nonEmptyKeys = new Set(plugin.map(rawKeyOf).filter(Boolean));
     const singlePool = Boolean(model) || nonEmptyKeys.size <= 1;
-    const groups = new Map<string, PluginQuotaWindow[]>();
-    for (const window of plugin) {
-      const key = singlePool ? '' : rawKeyOf(window);
-      const list = groups.get(key) ?? [];
-      list.push(window);
-      groups.set(key, list);
-    }
-    const perGroup = [...groups.values()].map((items) => {
-      const longs: number[] = [];
-      const shorts: number[] = [];
-      for (const item of items) {
+    const candidates = plugin.map((window) => ({
+      ...window,
+      resetsAtMs: window.resetsAt ?? null,
+    }));
+    const selected = selectBestQuotaWindowPool(
+      candidates,
+      (item) => {
         const mins = effectivePluginWindowMinutes(item);
-        if (mins !== null && mins > 0 && mins <= SHORT_WINDOW_MAX_MINUTES) shorts.push(item.remainingPercent);
-        else longs.push(item.remainingPercent);
-      }
-      return cycleOrBlockedShortRemaining(longs, shorts);
-    });
-    return tightestRemainingPercent(perGroup);
+        return mins !== null && mins > 0 && mins <= SHORT_WINDOW_MAX_MINUTES;
+      },
+      (window) => (singlePool ? '' : rawKeyOf(window)),
+    );
+    return selected ? percent(selected.usableNowPercent) : null;
   }
   const live = (used: number | null | undefined, resetsAt: number | null | undefined): number | null =>
     (finite(used) && !(resetsAt != null && resetsAt * 1000 <= nowMs) ? 100 - used : null);

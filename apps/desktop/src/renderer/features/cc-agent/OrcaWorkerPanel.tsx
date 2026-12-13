@@ -204,7 +204,8 @@ export function OrcaWorkerPanel({
   useEffect(() => {
     if (!viewVisible) return;
     let active = true;
-    const unsubscribe = subscribeNewWorkerShortcut(async () => {
+    const unsubscribe = subscribeNewWorkerShortcut(async (targetLeadId) => {
+      if (targetLeadId && targetLeadId !== leadSessionId) return false;
       const result = await refreshCreationState();
       if (!active) return true;
       if (result.status !== 'applied') {
@@ -216,12 +217,12 @@ export function OrcaWorkerPanel({
       ).length;
       if (result.hardLimit !== null && activeCount < result.hardLimit) setCreateOpen(true);
       return true;
-    });
+    }, leadSessionId);
     return () => {
       active = false;
       unsubscribe();
     };
-  }, [refreshCreationState, setCreateOpen, t, viewVisible]);
+  }, [leadSessionId, refreshCreationState, setCreateOpen, t, viewVisible]);
 
   useEffect(() => {
     if (!isAgentIslandSupported()) return;

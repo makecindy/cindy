@@ -1,3 +1,4 @@
+import { NativePreviewModal } from "./NativePreviewModal";
 import {
   Mail,
   CalendarDays,
@@ -42,7 +43,6 @@ import {
   Pressable,
   Switch,
   StyleSheet,
-  Modal,
   Linking,
   ScrollView,
   type GestureResponderEvent,
@@ -880,7 +880,7 @@ function RichDocumentView({
       {doc.issues ? (
         <Text style={styles.caption}>{t("message.richAnswer.incomplete")}</Text>
       ) : null}
-      {expanded ? <Modal visible animationType="slide" presentationStyle="pageSheet"
+      {expanded ? <NativePreviewModal visible animationType="slide" presentationStyle="pageSheet"
         onRequestClose={() => setExpanded(null)}>
         <View style={styles.sheet}>
           <View style={styles.sheetHead}>
@@ -897,7 +897,7 @@ function RichDocumentView({
             </View>
           </ScrollView>
         </View>
-      </Modal> : null}
+      </NativePreviewModal> : null}
     </View>
   );
 }

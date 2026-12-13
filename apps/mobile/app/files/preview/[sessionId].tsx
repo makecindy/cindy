@@ -29,7 +29,7 @@ import { errorText, resolvedUrlKind, sanitizeDiagnosticText } from '@/debug/file
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { useAuth } from '@/auth/AuthContext';
 import { deviceLinkMediaApiBaseUrl } from '@/device-link/selfHostedRelayRouting';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { filePreviewFailureText } from '@/session/filePreviewFailure';
@@ -170,7 +170,7 @@ function RemoteFilePreviewContent() {
   const chromeFrame = usePreviewChromeFrame();
   const [measuredPageWidth, setMeasuredPageWidth] = useState<number | null>(null);
   const pageWidth = measuredPageWidth ?? Math.max(1, previewWindow.width - previewWindow.insets.left - previewWindow.insets.right);
-  const { openLink } = useDeviceLink();
+  const { openLink } = useDeviceLinkActions();
   const auth = useAuth();
   const maker = useMobileMakerTransport(deviceId);
   const sessions = useRemoteSessions();

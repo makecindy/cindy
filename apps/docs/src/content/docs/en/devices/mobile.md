@@ -10,14 +10,18 @@ sources:
   - "apps/desktop/src/renderer/components/settings/UserProfileCard.tsx"
   - "apps/mobile/app/(auth)/login.tsx"
   - "apps/mobile/app/qr-scan.tsx"
+  - "apps/mobile/app/sessions/[sessionId].tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
+  - "apps/mobile/src/session/ComposerPrButton.tsx"
+  - "apps/mobile/src/session/PromptRecommendation.tsx"
+  - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
   - "apps/mobile/src/session/MessageImageComparison.tsx"
   - "apps/mobile/src/session/ImageLightbox.tsx"
   - "apps/mobile/src/session/MessageRenderer.tsx"
-verified: 2026-12-05
-verifiedRevision: 87e7c48f5bd4fdab327c06e86e0eab4080fc3c4e
+verified: 2026-12-12
+verifiedRevision: 9248f60a951ec211e09830e934e34220f3e37b23
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
@@ -28,6 +32,14 @@ verifiedRevision: 87e7c48f5bd4fdab327c06e86e0eab4080fc3c4e
 If the computer is missing, check the account and edition on both devices and make sure the computer is awake. To see or operate the screen, [enable remote desktop](/docs/en/devices/remote-desktop/).
 
 Tap the device name above the task list to change which tasks you see. A checkmark marks the current device. Other devices show their icons. To change one, open **Manage devices** at the bottom of the menu, select the computer, then tap **Edit icon**. Choose a preset or a photo, or restore automatic detection. The choice is saved for the current account on this phone.
+
+## Continue a conversation on iPhone
+
+If you see ↘ above the message field after a reply, tap the text beside it to fill in the full suggestion. Long suggestions preview on one line. Edit the text as needed, then tap Send when you’re ready.
+
+The suggestion stays hidden while you have a draft. Clear the draft and dismiss the keyboard to see it again. Swipe left or right on the suggestion to dismiss it for this reply, even if you reopen the keyboard.
+
+If the task has linked pull requests (PRs), tap the rings above the message field to see the list. Tap a PR for details. A red cross inside a ring means a check failed.
 
 ## Compare two images in a task
 

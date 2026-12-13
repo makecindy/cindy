@@ -256,7 +256,7 @@ export function OwnRemoteProviderDetail({ entry, taskUsage, pendingShareRequests
     () => readOnlyProviderModels(entry.provider, entry.modelVisibilityOverrides),
     [entry.provider, entry.modelVisibilityOverrides],
   );
-  const taskHeader = useProviderTaskHeader(taskUsage, { provider: entry.provider });
+  const taskHeader = useProviderTaskHeader(taskUsage, { providerName: name });
   return (
     <div ref={taskHeader.rootRef} data-testid="own-remote-provider-detail" className="flex min-h-0 flex-1 flex-col">
       <ProviderAccountHeader icon={<RemoteProviderIcon provider={entry.provider} size={18}/>} title={name} titleMuted={entry.provider.suspended} subtitle={entry.deviceName}

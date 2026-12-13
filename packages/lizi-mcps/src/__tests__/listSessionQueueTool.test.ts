@@ -185,4 +185,81 @@ describe("list_session_queue", () => {
       parse(await registry.call("list_session_queue", { session_id: "a::b::c" })),
     ).toMatchObject({ ok: false, errorCode: "INVALID_ARGS" });
   });
+
+  it("includes live target runtime snapshot when getSessionRuntime is available and degrades gracefully on failure", async () => {
+    const getSessionRuntime = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true as const,
+        runtime: {
+          sessionId: "s-live",
+          phase: "running",
+          startedAtMs: 1000,
+          lastActivityAtMs: 2000,
+          currentActionSummary: "  正在运行工具  ",
+          attention: false,
+          workflow: null,
+          turnGeneration: 2,
+          gracefulStopState: "waiting-for-safe-point",
+          source: "live",
+          queueBlock: { code: "NOT_FOUND", queuedMessageId: "q-1", nextAction: "list_session_queue" },
+        },
+      })
+      .mockRejectedValueOnce(new Error("runtime offline"));
+    const registry = new XdtHelperToolRegistry();
+    registerListSessionQueueTool(
+      registry,
+      {
+        listSessionQueue: vi.fn(async () => ({
+          ok: true as const,
+          messages: [
+            {
+              queuedMessageId: "q-1",
+              position: 0,
+              source: "session" as const,
+              sourceLabel: "Lead",
+              enqueuedAtMs: null,
+              content: "follow up",
+              consuming: false,
+            },
+          ],
+        })),
+        listSessionQueuedCounts: vi.fn(),
+        getSessionRuntime,
+      },
+      () => ({ sessionId: "caller-1", agentKind: "codex", workingDir: "/repo" }),
+    );
+
+    const live = parse(
+      await registry.call("list_session_queue", { session_id: "studio::s-live" }),
+    );
+    expect(live).toMatchObject({
+      ok: true,
+      session_id: "studio::s-live",
+      phase: "running",
+      active: true,
+      current_action_summary: "正在运行工具",
+      graceful_stop_state: "waiting-for-safe-point",
+      queue_block: { code: "NOT_FOUND", queuedMessageId: "q-1", nextAction: "list_session_queue" },
+      queued_count: 1,
+    });
+    expect(getSessionRuntime).toHaveBeenNthCalledWith(1, {
+      callerSessionId: "caller-1",
+      targetSessionId: "studio::s-live",
+    });
+
+    const degraded = parse(
+      await registry.call("list_session_queue", { session_id: "s-local" }),
+    );
+    expect(degraded).toMatchObject({
+      ok: true,
+      session_id: "s-local",
+      queued_count: 1,
+    });
+    expect(degraded).not.toHaveProperty("phase");
+    expect(degraded).not.toHaveProperty("active");
+    expect(getSessionRuntime).toHaveBeenNthCalledWith(2, {
+      targetSessionId: "s-local",
+    });
+  });
 });

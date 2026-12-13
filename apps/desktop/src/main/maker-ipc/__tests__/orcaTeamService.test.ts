@@ -4,7 +4,7 @@ import { admitTaskAction, captureTaskActionGuard } from '../taskActionAuthorizat
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {readFileSync} from 'node:fs';
 import ts from 'typescript';
-import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE } from '@cindy/maker-shared/synthetic-trigger';
 import { AcceptedCallbackDispatchCancelled, runAcceptedCallback } from '../acceptedCallbackRunner';
 import { dispatchFactsForTurn, resetDispatchClaimState } from '../orcaDispatchClaims';
 import { AgentInputCoordinator } from '../agent-input-coordinator.js';
@@ -16,6 +16,7 @@ import {
   createOrcaTeamService,
   evaluateOrcaDeliveryScope,
   findFocusTargetWorker,
+  ORCA_AUTO_BRIDGE_FAILURE_HEADER,
   type DispatchWorkerMessageResult,
   type OrcaTeamServiceDeps,
   type OrcaWorkerRecordSnapshot,
@@ -357,12 +358,13 @@ describe('OrcaTeamService updateWorker', () => {
     });
     expect(result).toEqual({ ok: true, workerId: 'worker-1', role: 'Reviewer', label: 'backend-2' });
     expect(deps.updateWorkerIdentity).toHaveBeenCalledWith({
+      leadSessionId: 'lead-1',
       workerId: 'worker-1',
       role: 'Reviewer',
       label: 'backend-2',
       previousRole: 'Researcher',
       previousLabel: 'research',
-    });
+    }, undefined);
     expect(deps.broadcastOrcaWorkerChanged).toHaveBeenCalledWith('lead-1');
     expect(getWorker()).toMatchObject({ role: 'Reviewer', label: 'backend-2' });
   });
@@ -882,7 +884,7 @@ describe('OrcaTeamService', () => {
     if (state === 'available') {
       expect(result).toMatchObject({ queued: true });
       await vi.waitFor(() => expect(delivered).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ content: CONTINUE_AFTER_APP_EXIT_PROMPT }),
+        expect.objectContaining({ content: `${CONTINUE_AFTER_APP_EXIT_PROMPT}\n\n---\n${INTERRUPTED_TOOL_RESULT_GUIDANCE}` }),
         expect.objectContaining({ planMode: true, orcaRole: 'worker' }),
       ));
       expect(getWorker().status).toBe('running');
@@ -3899,6 +3901,24 @@ describe('OrcaTeamService superseded worker failure notices', () => {
     expect(getWorker().status).toBe('done');
   });
 
+  it('preserves error status during archiveWorker only when preserveErrorStatus is set', async () => {
+    const { deps, service, setWorker, getWorker } = createDeps();
+    setWorker(createWorker({ status: 'error' }));
+
+    await expect(
+      service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'worker-1', preserveErrorStatus: true }),
+    ).resolves.toEqual({ ok: true, workerId: 'worker-1' });
+    expect(getWorker().status).toBe('error');
+    expect(deps.updateWorkerStatus).not.toHaveBeenCalled();
+
+    setWorker(createWorker({ status: 'idle' }));
+    await expect(
+      service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'worker-1', preserveErrorStatus: true }),
+    ).resolves.toEqual({ ok: true, workerId: 'worker-1' });
+    expect(getWorker().status).toBe('done');
+    expect(deps.updateWorkerStatus).toHaveBeenCalledWith('worker-1', 'done');
+  });
+
   it('hands the stale failure notice back in the receipt when the lead re-dispatches an errored worker', async () => {
     const queue = leadQueue([leadQueueItem('stale-failure', 'worker-session-1', failureText)]);
     const { service, setWorker } = createDeps({
@@ -5051,5 +5071,61 @@ describe('dispatch claim ledger wiring through the production entry', () => {
     expect(dispatchFactsForTurn('lead-1', 0)).toHaveLength(1);
     service.forgetSessionMemoryState('lead-1');
     expect(dispatchFactsForTurn('lead-1', 0)).toEqual([]);
+  });
+
+  it('marks an idle worker error and auto-bridges a blocked-head failure notice to Lead on rejected input', async () => {
+    const sendAutoBridgeToLead = vi.fn<OrcaTeamServiceDeps['sendAutoBridgeToLead']>(async () => ({ accepted: true }));
+    const broadcastOrcaWorkerChanged = vi.fn<OrcaTeamServiceDeps['broadcastOrcaWorkerChanged']>();
+    const { getWorker, service, setWorker } = createDeps({
+      sendAutoBridgeToLead,
+      broadcastOrcaWorkerChanged,
+    });
+    setWorker(createWorker({ status: 'idle' }));
+
+    await service.handleWorkerRejectedInput({
+      sessionId: 'worker-session-1',
+      clientId: 'qm-initial',
+      error: 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account cannot be used for this request',
+    });
+
+    expect(getWorker().status).toBe('error');
+    expect(broadcastOrcaWorkerChanged).toHaveBeenCalledWith('lead-1');
+    expect(sendAutoBridgeToLead).toHaveBeenCalledExactlyOnceWith(
+      'lead-1',
+      expect.stringContaining(ORCA_AUTO_BRIDGE_FAILURE_HEADER),
+      'worker-1',
+      undefined,
+      'orca-blocked:qm-initial',
+    );
+    const body = sendAutoBridgeToLead.mock.calls[0]![1];
+    expect(body).toContain('subscription account is unavailable');
+    expect(body).toContain('qm-initial');
+    expect(body).toContain('still at the head of Worker');
+
+    sendAutoBridgeToLead.mockClear();
+    broadcastOrcaWorkerChanged.mockClear();
+    setWorker(createWorker({ status: 'idle' }));
+    await service.handleWorkerRejectedInput({
+      sessionId: 'worker-session-1',
+      clientId: 'qm-persisted',
+      error: 'LAZY_CREATE_FAILED: startup failed after persistence',
+      location: 'active-turn',
+    });
+    expect(getWorker().status).toBe('error');
+    expect(broadcastOrcaWorkerChanged).toHaveBeenCalledWith('lead-1');
+    const persistedBody = sendAutoBridgeToLead.mock.calls[0]![1];
+    expect(persistedBody).toContain('was saved in Worker worker-session-1\'s history');
+    expect(persistedBody).not.toContain('still at the head of Worker');
+
+    sendAutoBridgeToLead.mockClear();
+    broadcastOrcaWorkerChanged.mockClear();
+    setWorker(createWorker({ status: 'running' }));
+    await service.handleWorkerRejectedInput({
+      sessionId: 'worker-session-1',
+      clientId: 'qm-running',
+      error: 'LAZY_CREATE_FAILED: boom',
+    });
+    expect(getWorker().status).toBe('running');
+    expect(sendAutoBridgeToLead).not.toHaveBeenCalled();
   });
 });

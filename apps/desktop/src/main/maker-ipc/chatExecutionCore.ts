@@ -1377,7 +1377,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         guestPolicy === 'ro' ? 'Read-only project access: you may read and search files inside the bound project folders to answer accurately. Do not attempt to modify files or reveal private user data; explain this boundary when asked.'
           : execution.access_mode === 'chat' ? 'Chat-only access: follow your persona, rules, and configured group instructions. Tools and private user files are unavailable; explain this boundary when asked.'
           : toolsOff ? 'Project group: for other group members, tools are off this turn. Project work is done by the requester\'s own Cindy on their computer; say so when asked.'
-          : !incremental ? 'Authorized to use your capabilities here; outputs are visible to the group. Only your final reply reaches the group. Keep quick answers, lookups and coordination in this reply; for substantial standalone work (editing a repository, building/testing, multi-step research, cross-project work, or explicit task handoffs), start or continue a task with `send_to_session` (prefer it over internal subagents for visible work). Tasks you start or resume attach at the bottom of your reply (single-task replies also route thread follow-ups to that task) and post results automatically when done (use `get_task_digest` when asked for progress).' : '',
+          : !incremental ? 'Authorized to use your capabilities here; outputs are visible to the group. Only your final reply reaches the group. Keep quick answers, lookups and coordination in this reply; for substantial standalone work (editing a repository, building/testing, multi-step research, cross-project work, or explicit task handoffs), start or continue a task with `send_to_session` (prefer it over internal subagents for visible work; when unsure what an existing task is running or what is queued, check `get_task_digest` / `list_session_queue` first, then use `delivery: "steer"` for corrections or urgent constraints and keep default `"queue"` for independent follow-ups). Tasks you start or resume attach at the bottom of your reply (single-task replies also route thread follow-ups to that task) and post results automatically when done (use `get_task_digest` when asked for progress).' : '',
         ...(execution.access_mode === 'chat' || guestPolicy === 'ro' || incremental ? [] : [
           'To send a file, or an image you made, to the group, link it in your reply as Markdown with a path inside your working directory; it is delivered as a group attachment.',
           'A path outside your working directory is not uploaded and the group cannot see it: copy the file into your working directory first, then link it.',
@@ -1798,6 +1798,18 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         if (run.execution.conversation_id === roomId
           && (mask === undefined || (mask === 'own' ? run.execution.mask_owner_id === ports.selfId : !!run.execution.mask_owner_id))) void checkLease(run);
       }
+    },
+    async abortRoomRuns(roomId: string) {
+      forgetEmptyAssistantClaims(roomId);
+      for (const hints of queuedHints.values()) {
+        for (const [key, hint] of hints) if (hint.roomId === roomId) hints.delete(key);
+      }
+      const targets = [...running.values()].filter(run => run.execution.conversation_id === roomId);
+      for (const run of targets) {
+        running.delete(run.execution.id);
+        run.releaseToolAuthority?.();
+      }
+      await Promise.all(targets.map(run => stopRunSession(run, true).catch(() => undefined)));
     },
     failureSnapshot, readMessage, settleLaneTurn,
     ...plans,

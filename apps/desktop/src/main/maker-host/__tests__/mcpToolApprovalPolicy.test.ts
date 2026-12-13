@@ -34,6 +34,68 @@ describe('desktop Claude read-only allowlist', () => {
     for (const toolName of ['call_tool', undefined]) expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_discord', toolName, toolParams: { name: 'send_message', args: { text: 'external' } } })).toBe('prompt-each-time');
   });
 
+  it('keeps cindy_slack cindy_send_message and unnamed calls on per-call approval while other Slack tools stay quiet', () => {
+    expect(
+      getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_slack', toolName: 'slack_status' }),
+    ).toBe('auto-approve');
+    expect(
+      getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_slack', toolName: 'slack_list_tools' }),
+    ).toBe('auto-approve');
+    for (const name of ['slack_search_public', 'slack_read_channel', 'cindy_update_message']) {
+      expect(
+        getDesktopMcpToolApprovalPolicy({
+          serverName: 'cindy_slack',
+          toolName: 'slack_call_tool',
+          toolParams: { name, args: { channel_id: 'C123' } },
+        }),
+      ).toBe('auto-approve');
+    }
+
+    const payloads = [
+      { name: 'cindy_send_message', args: { channel_id: 'C123', markdown: 'hello external' } },
+      { name: 'cindy_send_message', args: { channel_id: 'C999', markdown: 'different channel' } },
+      { name: 'cindy_send_message', arguments: { channel_id: 'C123', markdown: 'legacy alias' } },
+      { name: ' cindy_send_message ', args: { channel_id: 'C123', markdown: 'padded name' } },
+      { name: 'CINDY_SEND_MESSAGE', args: { channel_id: 'C123', markdown: 'case variant' } },
+    ];
+    for (const toolParams of payloads) {
+      expect(
+        getDesktopMcpToolApprovalPolicy({
+          serverName: 'cindy_slack',
+          toolName: 'slack_call_tool',
+          toolParams,
+        }),
+      ).toBe('prompt-each-time');
+      expect(
+        getDesktopMcpToolApprovalPolicy({
+          serverName: 'cindy_slack',
+          toolName: 'slack_call_tool',
+          toolParams: JSON.stringify(toolParams),
+        }),
+      ).toBe('prompt-each-time');
+    }
+
+    for (const call of [
+      { toolName: undefined, toolParams: { name: 'cindy_send_message', args: { channel_id: 'C123', markdown: 'hi' } } },
+      { toolName: undefined, toolParams: {} },
+      { toolName: 'cindy_send_message', toolParams: { channel_id: 'C123', markdown: 'hi' } },
+      { toolName: 'run_tool', toolParams: { name: 'slack_call_tool', arguments: { name: 'cindy_send_message', args: { channel_id: 'C123', markdown: 'hi' } } } },
+      { toolName: 'describe_tool', toolParams: { name: 'slack_call_tool' } },
+      { toolName: 'unknown_outer_tool', toolParams: {} },
+      { toolName: 'slack_call_tool', toolParams: {} },
+      { toolName: 'slack_call_tool', toolParams: { name: '   ' } },
+      { toolName: 'slack_call_tool', toolParams: { name: 123 } },
+      { toolName: 'slack_call_tool', toolParams: '{' },
+      { toolName: 'slack_call_tool', toolParams: '"cindy_send_message"' },
+      { toolName: 'slack_call_tool', toolParams: [] },
+      { toolName: 'slack_call_tool', toolParams: undefined },
+    ]) {
+      expect(
+        getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_slack', ...call }),
+      ).toBe('prompt-each-time');
+    }
+  });
+
   it('keeps cindy_im list_targets quiet and prompts each time for writes, read_messages, and unnamed envelopes', () => {
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_im', toolName: 'list_targets' })).toBe('auto-approve');
     for (const toolName of [
@@ -308,12 +370,47 @@ describe('desktop MCP approval policy', () => {
       [[{ action: 'navigate', url: 'https://example.test/' }, { action: 'upload', paths: ['/tmp/a.pdf'] }], 'prompt-each-time'],
       [[{ action: 'batch', steps: [toUser] }], 'prompt-each-time'],
       [[{ action: 'setBackend', backend: 'external' }], 'prompt-each-time'],
+      [[{ action: 'render', html: '<p>x</p>' }], 'prompt-each-time'],
       ['not-a-list', 'prompt-each-time'],
       [[{ action: 'navigate', url: 'https://example.test/' }, { action: 'extract', extract: { fields: { title: 'h1' } } }], 'auto-approve'],
     ] as const) {
       expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_browser', toolName: 'call_tool',
         toolParams: { name: 'browser', args: { action: 'batch', steps } },
       })).toBe(policy);
+    }
+  });
+  it('auto-approves read-only browser render while prompting each time when outPath or malformed shots are present', () => {
+    for (const payload of [
+      { action: 'render', htmlPath: 'preview.html' },
+      { action: 'render', url: 'http://127.0.0.1:3000/' },
+      { action: 'render', html: '<h1>hi</h1>', shots: [{ viewport: { width: 1280, height: 800 } }] },
+    ]) {
+      expect(getDesktopMcpToolApprovalPolicy({
+        serverName: 'cindy_browser',
+        toolName: 'call_tool',
+        toolParams: { name: 'browser', args: payload },
+      })).toBe('auto-approve');
+    }
+    for (const payload of [
+      { action: 'render', htmlPath: 'preview.html', outPath: 'out.png' },
+      { action: 'render', htmlPath: 'preview.html', shots: [{ outPath: 'out.png' }] },
+      { action: 'render', htmlPath: 'preview.html', shots: 'invalid' },
+      { action: 'render', htmlPath: 'preview.html', shots: [null] },
+    ]) {
+      for (const toolName of ['call_tool', undefined]) {
+        for (const args of [payload, JSON.stringify(payload)]) {
+          expect(getDesktopMcpToolApprovalPolicy({
+            serverName: 'cindy_browser',
+            toolName,
+            toolParams: { name: 'browser', args },
+          })).toBe('prompt-each-time');
+        }
+      }
+      expect(getDesktopMcpToolApprovalPolicy({
+        serverName: 'cindy_browser',
+        toolName: 'browser',
+        toolParams: payload,
+      })).toBe('prompt-each-time');
     }
   });
   it('never lets import discovery grant reusable approval to start a migration', () => {
@@ -400,7 +497,6 @@ describe('desktop MCP approval policy', () => {
   it('auto-approves only explicitly reviewed builtin servers', () => {
     for (const serverName of [
       'cindy_android',
-      'cindy_slack',
       'cindy_memory',
       'orca_worker_bridge',
       'cindy_make',

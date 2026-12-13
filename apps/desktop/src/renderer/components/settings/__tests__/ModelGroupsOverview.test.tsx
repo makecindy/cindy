@@ -447,7 +447,9 @@ describe('ModelGroupsOverview accounts on another computer of the user', () => {
         .find((cell) => cell.getAttribute('data-model-group-node') === id);
 
       await waitFor(() => expect(routeButton()?.querySelector('[data-model-group-node-left]')?.textContent).toBe('90%'));
-      expect(accountButton(`account:mini\u0000${AGY}\u0000cherry`)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('0%');
+      expect(accountButton(`account:${AGY}\u0000sub1`)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('84%');
+      expect(accountButton(`account:mini\u0000${AGY}\u0000cherry`)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('96%');
+      expect(accountButton(`account:${AGY}\u0000claude-only`)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('0%');
 
       fireEvent.mouseEnter(routeButton()!);
       expect(accountButton(`account:${AGY}\u0000sub1`)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('84%');
@@ -899,10 +901,13 @@ describe('ModelGroupsSection route edits', () => {
 });
 
 describe('local subscription accounts that ran out of quota', () => {
-  const spentAccount = (credits: { hasCredits: boolean; unlimited: boolean; balance: string | null } | null) => {
+  const optedInRoutes: ModelGroupsConfig['routes'] = [
+    { id: 'r1', name: 'Dev', strategy: 'order', candidates: [{ ...SOL, allowCredits: true }] },
+  ];
+  const spentAccount = (credits: { hasCredits: boolean; unlimited: boolean; balance: string | null } | null, id = 'sub') => {
     const now = Date.now();
     return {
-      id: 'sub', identity: 'sub@example.com', accountKey: 'codex:sub', paused: false, directory: 'sub', status: 'limited', running: 0,
+      id, identity: `${id}@example.com`, accountKey: `codex:${id}`, paused: false, directory: id, status: 'limited', running: 0,
       usage: { codex: {
         buckets: { codex: { limitId: 'codex', limitName: null, updatedAt: now - 1_000,
           primary: { usedPercent: 40, windowMinutes: 300, resetsAt: Math.floor((now + 3_600_000) / 1000) },
@@ -911,13 +916,16 @@ describe('local subscription accounts that ran out of quota', () => {
       } },
     };
   };
-  const renderSpent = async (credits: Parameters<typeof spentAccount>[0]) => {
+  const renderSpent = async (credits: Parameters<typeof spentAccount>[0],
+    { routes, multipleAccounts = false }: { routes?: ModelGroupsConfig['routes']; multipleAccounts?: boolean } = {},
+  ) => {
     const previous = config;
-    config = { routes: [{ ...previous.routes[0]!, candidates: [SOL] }] };
+    config = { routes: routes ?? [{ ...previous.routes[0]!, candidates: [SOL] }] };
     const token = beginProvidersRefresh();
     commitProvidersSnapshot(token, { dataOwnerId: token.owner.dataOwnerId, ownerGeneration: 1, providerOrder: [],
       providers: [{ id: 'openai', name: 'OpenAI', connected: true, subscriptionAccountPool: 'openai', models: {} } as ProviderView] });
-    const command = vi.fn().mockResolvedValue({ providerId: 'openai', kind: 'openai', configured: true, strategy: 'auto', accounts: [spentAccount(credits)] });
+    const accounts = [spentAccount(credits), ...(multipleAccounts ? [spentAccount(null, 'second')] : [])];
+    const command = vi.fn().mockResolvedValue({ providerId: 'openai', kind: 'openai', configured: true, strategy: 'auto', accounts });
     const resolve = vi.fn().mockResolvedValue({ trace: [{ ...SOL, modelName: 'sol', sourceName: 'OpenAI', accountId: 'sub', state: 'skipped', why: 'limited',
       quota: { usedPercent: 100, resetAtMs: Date.now() + 3 * 86_400_000, windowMs: 7 * 86_400_000 } }] });
     Object.assign(window, { electronAPI: { modelGroups: { decisions: async () => [], resolve }, subscriptionAccounts: { command, onChanged: () => () => {} } } });
@@ -938,7 +946,7 @@ describe('local subscription accounts that ran out of quota', () => {
   };
 
   it('keeps the source usable and shows the remaining credits in the warning tone', async () => {
-    const { cell, cleanup } = await renderSpent({ hasCredits: true, unlimited: false, balance: '33804.31' });
+    const { cell, cleanup } = await renderSpent({ hasCredits: true, unlimited: false, balance: '33804.31' }, { routes: optedInRoutes });
     try {
       await waitFor(() => expect(cell().querySelector('[data-model-group-node-credits]')?.textContent).toBe('modelGroups.overview.balance.creditsLeft'));
       expect(cell().className).not.toContain('opacity-60');
@@ -948,6 +956,55 @@ describe('local subscription accounts that ran out of quota', () => {
       const route = screen.getByTestId('model-groups-map').querySelector('[data-model-group-node^="route:"] [data-model-group-node-left]')!;
       expect(route.textContent).toBe('0%');
       expect(route.className).toContain('--quota-bar-warn');
+    } finally {
+      cleanup();
+    }
+  });
+
+  it.each(['unapproved', 'mixed', 'pool'] as const)('distinguishes unapproved, mixed, and pooled credits in the map (%s)', async (mode) => {
+    const account = { ...SOL, accountId: 'sub' };
+    const routes: ModelGroupsConfig['routes'] = [
+      { id: 'explicit', name: 'Explicit account', strategy: 'order', candidates: [account] },
+    ];
+    if (mode !== 'unapproved') {
+      routes.push({ id: 'other', name: 'Other route', strategy: 'order',
+        candidates: [mode === 'mixed' ? { ...account, allowCredits: true } : SOL] });
+    }
+    const { cell, cleanup } = await renderSpent({ hasCredits: true, unlimited: false, balance: '33804.31' }, {
+      routes, multipleAccounts: mode === 'pool',
+    });
+    try {
+      await waitFor(() => {
+        const badge = cell().querySelector('[data-model-group-node-credits]');
+        expect(badge?.textContent).toBe(mode === 'unapproved'
+          ? 'modelGroups.overview.balance.creditsDisabled' : 'modelGroups.overview.balance.creditsLeft');
+        expect(badge?.className).toContain(mode === 'unapproved' ? '--quota-bar-crit' : '--quota-bar-warn');
+        if (mode === 'pool') {
+          const accountBadge = screen.getByText('sub@example.com').closest('button')?.querySelector('[data-model-group-node-credits]');
+          expect(accountBadge?.textContent).toBe('modelGroups.overview.balance.creditsLeft');
+          expect(accountBadge?.className).toContain('--quota-bar-warn');
+        }
+      });
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('uses the same quota tone in the map and in the source row for an account with credits', async () => {
+    const { cell, cleanup } = await renderSpent({ hasCredits: true, unlimited: false, balance: '33804.31' }, { routes: optedInRoutes });
+    try {
+      const mapBalance = await waitFor(() => {
+        const balance = cell().querySelector('[data-model-group-node-credits]');
+        expect(balance).not.toBeNull();
+        return balance!;
+      });
+      const tone = [...mapBalance.classList].find(className => className.includes('--quota-bar-'));
+      expect(tone).toContain('--quota-bar-warn');
+      fireEvent.click(screen.getByTestId('model-groups-map').querySelector('button[data-model-group-node^="route:"]')!);
+      await waitFor(() => {
+        const rowBalance = document.querySelector('[data-model-group-candidate="0"] [data-source-credits-balance]');
+        expect(rowBalance?.classList.contains(tone!)).toBe(true);
+      });
     } finally {
       cleanup();
     }

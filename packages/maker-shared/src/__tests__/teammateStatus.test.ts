@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { aggregateTeammateStatus, isRelevantBotGroupFailure, resolveTeammateStatus, teammateGroupActivity, teammateChatActivity } from '../teammateStatus';
+import {
+  aggregateTeammateStatus,
+  isRelevantBotGroupFailure,
+  isRelevantBotGroupInteraction,
+  isUnreadGroupMentionForSelf,
+  resolveTeammateStatus,
+  teammateGroupActivity,
+  teammateChatActivity,
+} from '../teammateStatus';
 
 describe('teammate avatar status', () => {
   it('keeps a pending decision visible over concurrent work, errors and unread, even after reading', () => {
@@ -25,25 +33,27 @@ describe('teammate avatar status', () => {
     expect(aggregateTeammateStatus(['unread', 'error', 'running'])).toBe('error');
     expect(aggregateTeammateStatus([])).toBe('idle');
   });
-  it('distinguishes actionable group plans, ordinary human messages and archived activity without surfacing running or execution errors', () => {
+  it('distinguishes actionable group plans from ordinary messages and never turns bot replies or errors into outer status', () => {
     const group = { speakingBotIds: [], lastMessage: { authorKind: 'user' } };
     expect(teammateGroupActivity(group).phase).toBe('idle');
     expect(teammateGroupActivity({ ...group, openPlan: { status: 'proposed' } }).phase).toBe('needs-interaction');
     expect(teammateGroupActivity({ ...group, openPlan: { status: 'waiting', currentStepStatus: 'failed' } }).phase).toBe('needs-interaction');
     expect(teammateGroupActivity({ ...group, openPlan: { status: 'running', currentStepStatus: 'failed' } }).phase).toBe('idle');
     expect(teammateGroupActivity({ ...group, speakingBotIds: ['bot'] }).phase).toBe('idle');
-    expect(teammateGroupActivity({ ...group, lastMessage: { authorKind: 'bot' }, speakingBotIds: ['bot'] }).phase).toBe('completed');
+    expect(teammateGroupActivity({ ...group, lastMessage: { authorKind: 'bot' }, speakingBotIds: ['bot'] }).phase).toBe('idle');
     expect(teammateGroupActivity({ ...group, teammateActivity: { phase: 'running' } }).phase).toBe('idle');
-    expect(teammateGroupActivity({ ...group, lastMessage: { authorKind: 'bot' }, teammateActivity: { phase: 'running' } }).phase).toBe('completed');
+    expect(teammateGroupActivity({ ...group, lastMessage: { authorKind: 'bot' }, teammateActivity: { phase: 'running' } }).phase).toBe('idle');
     expect(teammateGroupActivity({ ...group, teammateActivity: { phase: 'error' } }).phase).toBe('idle');
-    expect(teammateGroupActivity({ ...group, lastMessage: { authorKind: 'bot' }, teammateActivity: { phase: 'error' } }).phase).toBe('completed');
+    expect(teammateGroupActivity({ ...group, lastMessage: { authorKind: 'bot' }, teammateActivity: { phase: 'error' } }).phase).toBe('idle');
+    expect(teammateGroupActivity({ ...group, lastMessage: { authorKind: 'bot' }, teammateActivity: { phase: 'completed' } }).phase).toBe('idle');
+    expect(teammateGroupActivity({ ...group, teammateActivity: { phase: 'needs-interaction' } }).phase).toBe('needs-interaction');
     expect(teammateGroupActivity({ ...group, archived: true, speakingBotIds: ['bot'] }).phase).toBe('idle');
   });
 });
 
-it('never surfaces execution failures as outer group error while preserving needs-interaction and completion', () => {
+it('surfaces only own actionable needs-interaction and never turns ordinary completions or failures into outer group status', () => {
   const input = { executions: [{ status: 'succeeded', updated_at: '2026-10-29T01:00:00Z' }], plans: [], lastMessageAt: Date.parse('2026-10-29T00:59:59Z') };
-  expect(teammateChatActivity(input).phase).toBe('completed');
+  expect(teammateChatActivity(input).phase).toBe('idle');
   expect(teammateChatActivity({ ...input, lastMessageAt: Date.parse('2026-10-29T01:01:00Z') }).phase).toBe('idle');
   expect(teammateChatActivity({ ...input, executions: [{ status: 'failed', updated_at: '2026-10-29T01:00:00Z' }] }).phase).toBe('idle');
   const failedAndRunning = { ...input, executions: [
@@ -51,11 +61,40 @@ it('never surfaces execution failures as outer group error while preserving need
   ] };
   expect(teammateChatActivity(failedAndRunning).phase).toBe('idle');
   expect(teammateChatActivity({ ...failedAndRunning, lastMessageAt: Date.parse('2026-10-29T01:01:00Z') }).phase).toBe('idle');
-  expect(teammateChatActivity({ ...failedAndRunning, plans: [{ status: 'waiting' }] }).phase).toBe('needs-interaction');
+  expect(teammateChatActivity({ ...failedAndRunning, plans: [{ status: 'waiting', creator_id: 'self' }], selfId: 'self' }).phase).toBe('needs-interaction');
+  expect(teammateChatActivity({ ...failedAndRunning, plans: [{ status: 'waiting', creator_id: 'peer' }], selfId: 'self' }).phase).toBe('idle');
+  expect(teammateChatActivity({ ...failedAndRunning, plans: [{ status: 'proposed', creator_id: 'peer' }], selfId: 'self' }).phase).toBe('idle');
   expect(teammateChatActivity({ ...input, executions: [{ status: 'needs_input' }, { status: 'running' }] }).phase).toBe('needs-interaction');
   expect(teammateChatActivity({ ...input, plans: [{ status: 'waiting' }] }).phase).toBe('needs-interaction');
   expect(teammateChatActivity({ ...input, plans: [{ status: 'proposed' }] }).phase).toBe('needs-interaction');
   expect(teammateChatActivity({ ...input, archived: true, plans: [{ status: 'waiting' }] }).phase).toBe('idle');
+});
+
+describe('group mention and interaction scoping', () => {
+  it('matches only unread mentions directed to selfId', () => {
+    expect(isUnreadGroupMentionForSelf({ id: 'm1', mentions: ['self'] }, 'self')).toBe(true);
+    expect(isUnreadGroupMentionForSelf({ id: 'm1', mentions: ['peer'] }, 'self')).toBe(false);
+    expect(isUnreadGroupMentionForSelf({ id: 'm1', mentions: ['self'] }, 'self', ['m1'])).toBe(false);
+    expect(isUnreadGroupMentionForSelf({ id: 'm1', mentions: ['self'] }, '')).toBe(false);
+  });
+
+  it('scopes needs_input interactions to self, own bots, own masks, and own plans', () => {
+    const memberById = new Map([
+      ['cindy', { assistant: true, isOwned: false }],
+      ['my-bot', { assistant: false, isOwned: true }],
+      ['peer-bot', { assistant: false, isOwned: false }],
+    ]);
+    const relevant = (row: { bot_id?: string; requester_id?: string; mask_owner_id?: string; plan_id?: string | null }, planCreatorId?: string) =>
+      isRelevantBotGroupInteraction(row, { selfId: 'self', member: row.bot_id ? memberById.get(row.bot_id) : undefined, planCreatorId });
+    expect(relevant({ bot_id: 'peer-bot', requester_id: 'peer' })).toBe(false);
+    expect(relevant({ bot_id: 'cindy', requester_id: 'peer' })).toBe(false);
+    expect(relevant({ bot_id: 'my-bot', requester_id: 'peer', mask_owner_id: 'peer' })).toBe(false);
+    expect(relevant({ bot_id: 'my-bot', requester_id: 'peer' })).toBe(true);
+    expect(relevant({ bot_id: 'peer-bot', requester_id: 'self' })).toBe(true);
+    expect(relevant({ bot_id: 'cindy', requester_id: 'self' })).toBe(true);
+    expect(relevant({ bot_id: 'peer-bot', requester_id: 'peer', plan_id: 'p1' }, 'self')).toBe(true);
+    expect(relevant({})).toBe(true);
+  });
 });
 
 describe('group roster previews during execution', () => {

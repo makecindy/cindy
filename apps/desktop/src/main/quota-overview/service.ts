@@ -338,6 +338,7 @@ export class QuotaOverviewService {
   }
 
   rebuildLocalQuotaView(): void {
+    this.accountsRevision += 1;
     this.scheduleRebuild(0);
   }
 

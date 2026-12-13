@@ -1,5 +1,5 @@
 import { useSyncExternalStore, type ReactNode } from 'react';
-import { MessageSquare, Send, Timer } from 'lucide-react';
+import { ChevronDown, ChevronRight, MessageSquare, Send, Timer } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
@@ -23,11 +23,13 @@ import {
 import { botGroupSourcePath, joinSourceTooltip } from '@/lib/messageSourceLabel';
 import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 import { sessionsStore } from '@/lib/sessionsStore';
+import { SHARE_EXCLUDE_ATTR } from '@/lib/shareConversationImage';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 
 import { buildSessionDeepLink, buildSessionMessageDeepLink } from '@/lib/deepLink';
 import { useSessionLinkTarget } from './SessionLinkChip';
+import { CHAT_COLOR_TRANSITION_CLASS, CHAT_FOCUS_CLASS } from './chatChrome';
 
 import { imLabel } from './HookTaskCard';
 
@@ -267,5 +269,77 @@ export function AutomationOriginBadge({
       tooltip={joinSourceTooltip([interactive && viewTitle, ...idLines])}
       onOpen={interactive ? open : null}
     />
+  );
+}
+
+export function AutomationRequestPill({
+  automationOrigin,
+  expanded,
+  onToggle,
+}: {
+  automationOrigin: MessageAutomationOrigin;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const { t } = useTranslation();
+  const scheduleName = automationOrigin.kind === 'scheduler' ? automationOrigin.scheduleName?.trim() : undefined;
+  const scheduleId = automationOrigin.kind === 'scheduler' ? automationOrigin.scheduleId?.trim() : undefined;
+  const label = scheduleName
+    ? t('chat.userMessage.automationSentNamed', { name: scheduleName })
+    : t('chat.userMessage.automationSent');
+  const tooltip = joinSourceTooltip([
+    label,
+    scheduleId && t('chat.userMessage.sourceIds.automation', { id: scheduleId }),
+  ]);
+  return (
+    <button
+      type="button"
+      data-testid="automation-request-pill"
+      data-message-origin="scheduler"
+      aria-expanded={expanded}
+      title={tooltip}
+      onClick={onToggle}
+      className={cn(
+        sourceLabelClassName,
+        '-mx-1 min-w-0 cursor-pointer rounded px-1 py-0.5 hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]',
+        CHAT_FOCUS_CLASS,
+        CHAT_COLOR_TRANSITION_CLASS,
+      )}
+    >
+      <Timer size={11} strokeWidth={1.75} aria-hidden className="shrink-0" />
+      <span className="min-w-0 truncate">{label}</span>
+      {expanded
+        ? <ChevronDown size={11} aria-hidden className="shrink-0 opacity-70" />
+        : <ChevronRight size={11} aria-hidden className="shrink-0 opacity-70" />}
+    </button>
+  );
+}
+
+export function AutomationRequestOpen({
+  automationOrigin,
+}: {
+  automationOrigin: MessageAutomationOrigin;
+}) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const navigationMode = useSessionNavigationMode();
+  const scheduleId = automationOrigin.kind === 'scheduler' ? automationOrigin.scheduleId?.trim() : undefined;
+  if (!scheduleId || navigationMode === 'sidebar-embedded') return null;
+  return (
+    <button
+      type="button"
+      data-split-pane-route-action=""
+      data-testid="automation-request-open"
+      {...{ [SHARE_EXCLUDE_ATTR]: '' }}
+      onClick={() => navigate(scheduleFocusPath(scheduleId))}
+      className={cn(
+        'inline-flex cursor-pointer items-center gap-0.5 rounded-[4px] text-12 text-[var(--text-secondary)] hover:text-[var(--msg-assistant-text)]',
+        CHAT_FOCUS_CLASS,
+        CHAT_COLOR_TRANSITION_CLASS,
+      )}
+    >
+      {t('chat.userMessage.automationViewTask')}
+      <ChevronRight size={12} aria-hidden className="shrink-0" />
+    </button>
   );
 }

@@ -20,6 +20,7 @@ import {
   ImageLightbox,
   type ImageLightboxProps,
 } from "@/session/ImageLightbox";
+import { hasActiveNativeModal } from '@/session/nativeModalPresentation';
 
 type Handler = (...args: any[]) => void;
 type GestureNode = {
@@ -412,6 +413,14 @@ describe('task image comparison', () => {
     expect(isMounted('message.imageComparison')).toBe(false);
     expect(props.onClose).not.toHaveBeenCalled();
   });
+});
+
+it('registers the full-screen image preview until it is removed', () => {
+  expect(hasActiveNativeModal()).toBe(false);
+  mount();
+  expect(hasActiveNativeModal()).toBe(true);
+  act(() => root.render(null));
+  expect(hasActiveNativeModal()).toBe(false);
 });
 
 describe('pending image gallery updates', () => {

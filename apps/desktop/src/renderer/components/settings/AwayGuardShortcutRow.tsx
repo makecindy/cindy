@@ -114,34 +114,75 @@ export function AwayGuardShortcutRow({ flush }: { flush?: boolean }) {
 function AwayGuardNoteLink({ section, label }: { section: string; label: string }) {
   const navigate = useNavigate();
   return (
-    <Button
+    <button
       data-settings-search-action="Opens the When You're Away settings for the privacy screen"
-      variant="secondary"
-      size="xxs"
       type="button"
       onClick={() => navigate(`/settings?section=${section}`)}
+      className="shrink-0 cursor-pointer rounded-sm bg-transparent p-0 text-12 font-medium leading-[1.4] text-[var(--text-primary)] underline decoration-[var(--text-tertiary)] underline-offset-2 transition-colors hover:decoration-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
     >
       {label}
-    </Button>
+    </button>
   );
 }
 
-export function AwayGuardShortcutNotes() {
+export function AwayGuardShortcutDescription({
+  description,
+  yieldedMessage,
+  showStatus,
+}: {
+  description: string;
+  yieldedMessage?: string | null;
+  showStatus: boolean;
+}) {
   const { t } = useTranslation();
   const routed = useInRouterContext();
   const awayGuard = useAwayGuardSetting();
   const state = awayGuard.available ? awayGuard.state : null;
-  if (!state) return null;
-  const toggle = awayFromComputerSettings.awayGuard.id;
-  const note = !state.enabled
-    ? { key: 'inactive', text: t('settings.windowBehavior.awayGuard.shortcut.inactive'), action: t('settings.awayFromComputer.title') }
-    : state.permission === 'missing'
-      ? { key: 'permission', text: t('settings.windowBehavior.awayGuard.shortcut.permissionMissing'), action: t('settings.windowBehavior.awayGuard.shortcut.grant') }
-      : { key: 'lock-keys', text: t(awayFromComputerSettings.awayGuardShortcut.descriptionKey), action: null };
+  const note = showStatus && state
+    ? !state.enabled
+      ? {
+          key: 'inactive',
+          text: t('settings.windowBehavior.awayGuard.shortcut.inactive'),
+          action: t('settings.awayFromComputer.title'),
+        }
+      : state.permission === 'missing'
+        ? {
+            key: 'permission',
+            text: t('settings.windowBehavior.awayGuard.shortcut.permissionMissing'),
+            action: t('settings.windowBehavior.awayGuard.shortcut.grant'),
+          }
+        : null
+    : null;
+
+  if (note) {
+    const toggle = awayFromComputerSettings.awayGuard.id;
+    return (
+      <div
+        data-away-guard-note={note.key}
+        title={description}
+        className="flex min-w-0 items-center gap-1.5 text-12 leading-[1.4] text-[var(--text-secondary)]"
+      >
+        <span className="truncate" title={note.text}>
+          {note.text}
+        </span>
+        {routed && (
+          <>
+            <span aria-hidden="true" className="shrink-0 text-[var(--text-tertiary)]">
+              ·
+            </span>
+            <AwayGuardNoteLink section={toggle} label={note.action} />
+          </>
+        )}
+      </div>
+    );
+  }
+
   return (
-    <div data-away-guard-note={note.key} className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
-      <p className="text-11 leading-[1.4] text-[var(--text-tertiary)]">{note.text}</p>
-      {routed && note.action && <AwayGuardNoteLink section={toggle} label={note.action} />}
-    </div>
+    <p
+      title={showStatus && yieldedMessage ? description : undefined}
+      className="truncate text-12 leading-[1.4] text-[var(--text-secondary)]"
+    >
+      {showStatus && yieldedMessage ? yieldedMessage : description}
+    </p>
   );
 }

@@ -1061,7 +1061,7 @@ describe('external handoff to hidden group lanes', () => {
       const h = openGroupTask({ selectedAppDefaultRoute: { ...shared, agentDeviceId } });
       expect(await h.ensureGroupAssistantSession({ ...request, projectDir: null })).toEqual({ ok: true, sessionId: 'created', created: true });
       expect(h.readUsableAgentDeviceCatalog).toHaveBeenCalledExactlyOnceWith(agentDeviceId, 'claude-code', shared.model, shared.providerId,
-        undefined, { ownFreshness: true });
+        undefined, { waitForRefresh: true });
       expect(h.openSession.mock.calls[0]?.[0].body).toMatchObject({ workspaceKind: 'dialogue', projectDir: null, agentKind: 'cc',
         providerId: shared.providerId, model: shared.model, agentDeviceId, effort: 'high', fastMode: 'ultrafast', permissionMode: 'acceptEdits' });
       expect(h.openSession.mock.calls[0]?.[0].body.remoteHostId).toBeUndefined();

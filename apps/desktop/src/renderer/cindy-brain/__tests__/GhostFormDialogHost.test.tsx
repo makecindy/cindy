@@ -173,13 +173,28 @@ describe('GhostFormDialogHost', () => {
 
   afterEach(() => cleanup());
 
-  const open = (requestId = 'r1', spec: GhostFormSpec = SPEC) => {
+  const open = async (requestId = 'r1', spec: GhostFormSpec = SPEC) => {
     render(<GhostFormDialogHost />);
     act(() => push!({ requestId, ghostId: 'xd-feishu', ghostName: 'XD Feishu', spec }));
+    await screen.findByRole('dialog', {}, { timeout: 5000 });
   };
 
-  it('必填项为空时保存被拦下并就地报错;新增一条时上一条收起成摘要,没填的新条目在保存时展开提示;回包带回已有条目 id', () => {
-    open();
+  it('registers form request and dismiss listeners synchronously on mount before lazy dialog loads', async () => {
+    render(<GhostFormDialogHost />);
+    expect(push).toBeTypeOf('function');
+    expect(dismiss).toBeTypeOf('function');
+    act(() => {
+      push!({ requestId: 'early-1', ghostId: 'xd-feishu', ghostName: 'XD Feishu', spec: SPEC });
+      dismiss!({ requestId: 'early-1' });
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    act(() => push!({ requestId: 'early-2', ghostId: 'xd-feishu', ghostName: 'XD Feishu', spec: SPEC }));
+    await screen.findByRole('dialog', {}, { timeout: 5000 });
+    expect(screen.getByText('XD Feishu')).toBeTruthy();
+  });
+
+  it('必填项为空时保存被拦下并就地报错;新增一条时上一条收起成摘要,没填的新条目在保存时展开提示;回包带回已有条目 id', async () => {
+    await open();
     expect(screen.getByText('XD Feishu')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.form.save' }));
     expect(resolveForm).not.toHaveBeenCalled();
@@ -205,9 +220,9 @@ describe('GhostFormDialogHost', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('列表要求先收起(collapsed)时,只有一条也先显示摘要行,点开才编辑;已加满没有「添加」时焦点落在摘要行;保存照常带回条目 id', () => {
+  it('列表要求先收起(collapsed)时,只有一条也先显示摘要行,点开才编辑;已加满没有「添加」时焦点落在摘要行;保存照常带回条目 id', async () => {
     const list = SPEC.fields[0] as Extract<GhostFormSpec['fields'][number], { type: 'list' }>;
-    open('r1', { ...SPEC, fields: [{ ...list, collapsed: true, maxItems: 1 }], values: { topics: [{ id: 't1', what: '推进 Cindy 的 PR' }] } });
+    await open('r1', { ...SPEC, fields: [{ ...list, collapsed: true, maxItems: 1 }], values: { topics: [{ id: 't1', what: '推进 Cindy 的 PR' }] } });
     const row = screen.getByRole('button', { name: /推进 Cindy 的 PR/ });
     expect(row.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByLabelText('什么样的消息')).toBeNull();
@@ -222,7 +237,7 @@ describe('GhostFormDialogHost', () => {
   });
 
   it('额外操作(图标按钮,读屏名字是文案)先过主机二次确认:点了取消不回包,确认后回 action;取消按钮回 cancel', async () => {
-    open();
+    await open();
     mocks.confirm.mockResolvedValueOnce(false);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '删除关注' })); });
     expect(mocks.confirm).toHaveBeenCalledWith(
@@ -237,13 +252,13 @@ describe('GhostFormDialogHost', () => {
 
     cleanup();
     resolveForm.mockClear();
-    open('r2');
+    await open('r2');
     fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.form.cancel' }));
     expect(resolveForm).toHaveBeenCalledWith('r2', { outcome: 'cancel' });
   });
 
   it('main 发来 dismissed(那边已超时结算)时直接收起并取消还开着的二次确认;旧确认迟到的点击不回包、不关掉新表单', async () => {
-    open();
+    await open();
     let confirmSignal: AbortSignal | undefined;
     let finishConfirm!: (ok: boolean) => void;
     mocks.confirm.mockImplementationOnce((_options: unknown, signal?: AbortSignal) => {
@@ -298,7 +313,7 @@ describe('GhostFormDialogHost', () => {
       action: null,
     };
 
-    open('rm1', modelSpec);
+    await open('rm1', modelSpec);
 
     expect(screen.getByTestId('model-field-必填模型').getAttribute('data-purpose')).toBe('one-shot');
     expect(screen.getByTestId('model-field-必填模型').getAttribute('data-ssh-remote')).toBe('true');
@@ -393,7 +408,7 @@ describe('GhostFormDialogHost', () => {
     mocks.resolveModelGroup.mockImplementationOnce(
       () => new Promise<ModelGroupResolveResult | null>((resolve) => { finishFirst = resolve; }),
     );
-    open('r-resolving', spec);
+    await open('r-resolving', spec);
 
     const saveBtn = screen.getByRole('button', { name: 'settings.ghosts.form.save' }) as HTMLButtonElement;
     expect(saveBtn.disabled).toBe(false);
@@ -474,7 +489,7 @@ describe('GhostFormDialogHost', () => {
     mocks.resolveModelGroup.mockImplementationOnce(
       () => new Promise<ModelGroupResolveResult | null>((resolve) => { finishFirst = resolve; }),
     );
-    open('r-list-resolving', listSpec);
+    await open('r-list-resolving', listSpec);
 
     const saveBtn = screen.getByRole('button', { name: 'settings.ghosts.form.save' }) as HTMLButtonElement;
     fireEvent.click(screen.getByRole('button', { name: 'pick-group-覆盖模型' }));
@@ -529,7 +544,7 @@ describe('GhostFormDialogHost', () => {
     });
   });
 
-  it('多行字段随内容长高,到上限 240px 后在框里滚动;宽度为 0(还没布局)时不量', () => {
+  it('多行字段随内容长高,到上限 240px 后在框里滚动;宽度为 0(还没布局)时不量', async () => {
     const spec: GhostFormSpec = {
       ...SPEC,
       fields: [{ type: 'textarea', key: 'how', label: '要做什么', hint: null, placeholder: null, required: false, maxLength: 800 }],
@@ -541,7 +556,7 @@ describe('GhostFormDialogHost', () => {
     Object.defineProperty(proto, 'scrollHeight', { configurable: true, get: () => natural });
     Object.defineProperty(proto, 'clientWidth', { configurable: true, get: () => width });
     try {
-      open('r1', spec);
+      await open('r1', spec);
       const box = screen.getByLabelText('要做什么') as HTMLTextAreaElement;
       expect(box.style.height).toBe('48px');
       expect(box.style.overflowY).toBe('hidden');
@@ -565,7 +580,7 @@ describe('GhostFormDialogHost', () => {
     }
   });
 
-  it('弹窗宽度变化时重新量高;用户拖大后再输入保留拖出来的高度并可滚动;表单关掉后断开尺寸监听', () => {
+  it('弹窗宽度变化时重新量高;用户拖大后再输入保留拖出来的高度并可滚动;表单关掉后断开尺寸监听', async () => {
     const observers: FakeResizeObserver[] = [];
     class FakeResizeObserver {
       readonly disconnect = vi.fn();
@@ -587,7 +602,7 @@ describe('GhostFormDialogHost', () => {
     Object.defineProperty(proto, 'scrollHeight', { configurable: true, get: () => natural });
     Object.defineProperty(proto, 'clientWidth', { configurable: true, get: () => width });
     try {
-      open('r1', spec);
+      await open('r1', spec);
       const box = screen.getByLabelText('要做什么') as HTMLTextAreaElement;
       expect(box.style.height).toBe('48px');
 

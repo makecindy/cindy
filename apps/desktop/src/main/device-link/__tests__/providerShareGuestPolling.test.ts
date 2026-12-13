@@ -1,5 +1,9 @@
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { providerShareHostPeer, type ProviderShareReceived, type ProviderShareRequestState } from '@cindy/device-link';
+import { ExecutorGate } from '../../remote-agent/executor/gate';
+import { ExecutorWorkspace } from '../../remote-agent/executor/workspace';
 import { providerShareApi as api } from '../providerShareApi';
 import * as prefs from '../providerShareGuestPrefs';
 import * as continuity from '../providerMetadataContinuity';
@@ -11,6 +15,9 @@ const state = vi.hoisted(() => ({
   listCalls: [] as number[],
   requests: new Map<string, ProviderShareRequestState['status'][]>(),
   requestReads: [] as string[],
+  crossReceived: [] as ProviderShareReceived[],
+  credentialConsentSkipped: false,
+  consentInfo: vi.fn(),
 }));
 
 vi.mock('../../appSessionState.js', () => ({
@@ -23,7 +30,11 @@ vi.mock('../../authManager.js', () => ({
   getAuthState: () => ({ isAuthenticated: state.authenticated }),
   getActiveAuthRealm: () => 'global',
 }));
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn() }) }));
+vi.mock('../../logger.js', () => ({
+  createLogger: (scope: string) => ({
+    warn: vi.fn(), info: scope === 'provider-share:guest' ? state.consentInfo : vi.fn(), debug: vi.fn(),
+  }),
+}));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://device-link.test' }));
 vi.mock('../providerShareApi.js', () => {
   const request = (requestId: string, status: ProviderShareRequestState['status']): ProviderShareRequestState =>
@@ -55,7 +66,7 @@ vi.mock('../providerShareApi.js', () => {
 vi.mock('../providerShareCrossRegion.js', () => ({
   crossRegionGetRequest: vi.fn(), crossRegionLeave: vi.fn(async () => false), crossRegionOfIntent: vi.fn(async () => null),
   crossRegionPreview: vi.fn(), crossRegionSendRequest: vi.fn(), crossRegionWithdraw: vi.fn(),
-  getCrossRegionReceived: () => [], isCrossRegionShareListUnavailable: () => false,
+  getCrossRegionReceived: () => state.crossReceived, isCrossRegionShareListUnavailable: () => false,
   hasUnconfirmedCrossRegionReceivedList: () => false, getMembershipConfirmedCrossRegionReceivedRegions: () => [],
   getUnavailableCrossRegionShareIds: () => [], getConfirmedCrossRegionRegionBudgets: () => ({}),
   getConfirmedCrossRegionReceivedRegions: () => ['cn'], isCrossRegionReceivedComplete: () => true,
@@ -68,7 +79,7 @@ vi.mock('../providerShareGuestPrefs.js', () => {
   const removal = vi.fn(async () => undefined);
   return {
     captureProviderShareGuestPrefsRemoval: vi.fn(() => removal),
-    isProviderShareCredentialConsentSkipped: () => false,
+    isProviderShareCredentialConsentSkipped: () => state.credentialConsentSkipped,
     pruneProviderShareGuestPrefs: vi.fn(),
   };
 });
@@ -95,6 +106,108 @@ beforeEach(() => {
   state.listCalls = [];
   state.requests.clear();
   state.requestReads = [];
+  state.crossReceived = [];
+  state.credentialConsentSkipped = false;
+});
+
+describe('received share credential consent at remote startup', () => {
+  const row = share('synthetic-private-member', 'share-fixture-for-consent');
+  const target = `share:${row.shareId}`;
+  const diagnostic = 'shared provider credential consent skip declined';
+  const credentialRead = { kind: 'read' as const, path: path.join(os.tmpdir(), '.env') };
+
+  function gateForStartup() {
+    return new ExecutorGate(new ExecutorWorkspace({ workingDir: os.tmpdir() }), 'full', Date.now, {
+      confirmCredentials: () => guest.skipsReceivedShareCredentialConsent(target) !== true,
+    });
+  }
+
+  it('requires consent before the runtime starts and until the first directory response confirms the share', async () => {
+    state.credentialConsentSkipped = true;
+    const gate = gateForStartup();
+    expect(gate.needsCredentialConsent(credentialRead)).toBe(true);
+
+    const response = Promise.withResolvers<ProviderShareReceived[]>();
+    vi.mocked(api.listReceived).mockImplementationOnce(() => response.promise);
+    guest.startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    expect(gate.needsCredentialConsent(credentialRead)).toBe(true);
+    response.resolve([row]);
+    await guest.refreshReceivedShares('initial-list');
+
+    expect(gate.needsCredentialConsent(credentialRead)).toBe(false);
+    expect(state.consentInfo.mock.calls).toEqual([
+      [diagnostic, { shareRef: 'share-fi', reason: 'not-current' }],
+      [diagnostic, { shareRef: 'share-fi', reason: 'share-not-found' }],
+    ]);
+  });
+
+  it('can resolve a retained trusted share while requiring consent and limiting the diagnostic to once per 30 seconds', async () => {
+    state.credentialConsentSkipped = true;
+    state.listed = [[row]];
+    guest.startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await guest.refreshReceivedShares('initial-list');
+    expect(gateForStartup().needsCredentialConsent(credentialRead)).toBe(false);
+
+    state.listed = [Object.assign([row], { retainedShareIds: [row.shareId], authorityIncomplete: true as const })];
+    await guest.refreshReceivedShares('retained-list');
+    await expect(guest.resolveRemoteAgentTargetWhenReady(target)).resolves.toBe(providerShareHostPeer(row.shareId, row.hostDeviceId));
+    const gate = gateForStartup();
+    expect(gate.needsCredentialConsent(credentialRead)).toBe(true);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(gate.needsCredentialConsent(credentialRead)).toBe(true);
+    expect(state.consentInfo.mock.calls).toEqual([[diagnostic, { shareRef: 'share-fi', reason: 'retained' }]]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(gate.needsCredentialConsent(credentialRead)).toBe(true);
+    expect(state.consentInfo).toHaveBeenCalledTimes(2);
+
+    state.listed = [[row]];
+    await guest.refreshReceivedShares('confirmed-list');
+    expect(gate.needsCredentialConsent(credentialRead)).toBe(false);
+    expect(state.consentInfo).toHaveBeenCalledTimes(2);
+  });
+
+  it('requires consent silently for an untrusted share before startup and in both confirmed and retained directory states', async () => {
+    const gate = gateForStartup();
+    expect(gate.needsCredentialConsent(credentialRead)).toBe(true);
+
+    state.listed = [[row]];
+    guest.startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await guest.refreshReceivedShares('initial-list');
+    expect(gate.needsCredentialConsent(credentialRead)).toBe(true);
+
+    state.listed = [Object.assign([row], { retainedShareIds: [row.shareId], authorityIncomplete: true as const })];
+    await guest.refreshReceivedShares('retained-list');
+    expect(gate.needsCredentialConsent(credentialRead)).toBe(true);
+    expect(state.consentInfo).not.toHaveBeenCalled();
+  });
+
+  it('requires consent and fails route lookup during a directory outage despite the saved trust', async () => {
+    state.credentialConsentSkipped = true;
+    state.listed = [[row], failure()];
+    guest.startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await guest.refreshReceivedShares('initial-list');
+    const gate = gateForStartup();
+    expect(gate.needsCredentialConsent(credentialRead)).toBe(false);
+    await guest.refreshReceivedShares('offline-list');
+
+    expect(gate.needsCredentialConsent(credentialRead)).toBe(true);
+    await expect(guest.resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('shared provider service is unavailable');
+    expect(state.consentInfo.mock.calls).toEqual([[diagnostic, { shareRef: 'share-fi', reason: 'share-not-found' }]]);
+  });
+
+  it.each([
+    { reason: 'status-paused', candidate: { ...row, status: 'paused' as const } },
+    { reason: 'member-mismatch', candidate: { ...row, memberId: 'synthetic-replacement-member' } },
+  ])('requires consent for $reason and only logs the share prefix and reason', async ({ reason, candidate }) => {
+    state.crossReceived = [row];
+    guest.startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await guest.refreshReceivedShares('initial-list');
+    state.crossReceived = [candidate];
+    state.credentialConsentSkipped = true;
+
+    expect(gateForStartup().needsCredentialConsent(credentialRead)).toBe(true);
+    expect(state.consentInfo.mock.calls).toEqual([[diagnostic, { shareRef: 'share-fi', reason }]]);
+  });
 });
 
 afterEach(() => {

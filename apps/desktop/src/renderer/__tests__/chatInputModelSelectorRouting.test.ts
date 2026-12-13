@@ -463,7 +463,7 @@ describe('ChatInput model source switching wiring', () => {
     const draftBlock = chatInputSource.slice(
       draftStart,
       chatInputSource.indexOf(
-        '[sessionId, settingsLocked, modelMemory, taskComputerModelMemory, onUnifiedDraftSelect, agentDeviceId]',
+        'const showModelSwitchFailure = useCallback(',
         draftStart,
       ),
     );
@@ -487,7 +487,7 @@ describe('ChatInput model source switching wiring', () => {
   it('keeps a new conversation model pick on the draft path', () => {
     const draftStart = chatInputSource.indexOf('const handleUnifiedDraftSelect = useCallback(');
     const draftEnd = chatInputSource.indexOf(
-      '[sessionId, settingsLocked, modelMemory, taskComputerModelMemory, onUnifiedDraftSelect, agentDeviceId]',
+      'const showModelSwitchFailure = useCallback(',
       draftStart,
     );
     const draftHandler = chatInputSource.slice(draftStart, draftEnd);
@@ -502,8 +502,8 @@ describe('ChatInput model source switching wiring', () => {
       selectorStart,
       chatInputSource.indexOf('/>', selectorStart) + 2,
     );
-    expect(selectorBlock).toContain(
-      '!sessionId && unifiedPanelActive && onUnifiedDraftSelect\n                        ? handleUnifiedDraftSelect',
+    expect(selectorBlock.replace(/\s+/g, ' ')).toContain(
+      'onUnifiedSelect={ !sessionId && unifiedPanelActive && onUnifiedDraftSelect ? handleUnifiedDraftSelect : undefined }',
     );
   });
 

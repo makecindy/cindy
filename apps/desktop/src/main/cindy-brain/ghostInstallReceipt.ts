@@ -1,3 +1,5 @@
+import { validByokDownloadHosts } from '../../shared/byokBridgeDownloadHosts.js';
+import { validMarketRouteChange, type MarketRouteChange } from '../plugin-market/ledger.js';
 import { acquireApprovalLockSync, withApprovalLock } from './ghostApprovalLock.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -208,6 +210,7 @@ export interface GhostInstallReceipt {
   approvedCindyModelActions?: GhostCindyModelsAction[];
   approvedHarnesses?: string[];
   approvedByokModelRelay?: string[];
+  declaredDownloadHosts?: string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
@@ -261,6 +264,7 @@ export type GhostPendingMutation =
       packageSha256: string;
       receiptRevision?: string;
       clearBuiltinTombstone?: boolean;
+      marketRouteChange?: MarketRouteChange;
     }
   | {
       kind: 'update';
@@ -270,6 +274,7 @@ export type GhostPendingMutation =
       phase?: 'prepared' | 'backed-up' | 'published';
       oldPackageSha256?: string;
       sourceStateArchiveId?: string;
+      marketRouteChange?: MarketRouteChange;
       simulatorPreviousRelId?: string;
     }
   | { kind: 'uninstall'; builtinTombstone?: boolean; privateStateStoragePart?: string; trashId?: string; approval?: string; approvalFingerprint?: string };
@@ -510,7 +515,8 @@ export class GhostInstallReceiptStore {
 
   async write(
     receipt: GhostInstallReceipt,
-    options: { skillSourceDir?: string; requireSkillSnapshot?: boolean; relId?: string; assertCurrent?: () => void } = {},
+    options: { skillSourceDir?: string; requireSkillSnapshot?: boolean; relId?: string; assertCurrent?: () => void;
+      publishWithPackage?: (publishReceipt: () => void) => void } = {},
   ): Promise<void> {
     const validated = validateReceipt(receipt, receipt.id);
     if (!validated.ok)
@@ -556,7 +562,9 @@ export class GhostInstallReceiptStore {
         });
         if (options.assertCurrent) {
           options.assertCurrent();
-          fs.renameSync(temp, target);
+          const publish = () => fs.renameSync(temp, target);
+          if (options.publishWithPackage) options.publishWithPackage(publish);
+          else publish();
         } else await fs.promises.rename(temp, target);
       });
     } finally {
@@ -853,7 +861,8 @@ export class GhostInstallReceiptStore {
     await fs.promises.rm(this.migrationMarkerPath(id), { force: true });
   }
 
-  async writeMigrationLedger(ledger: GhostLegacyMigrationLedger): Promise<void> {
+  async writeMigrationLedger(ledger: GhostLegacyMigrationLedger, assertCurrent?: () => void): Promise<void> {
+    assertCurrent?.();
     const root = this.rootDir();
     await fs.promises.mkdir(root, { recursive: true });
     const target = this.migrationLedgerPath();
@@ -867,6 +876,7 @@ export class GhostInstallReceiptStore {
         flag: 'wx',
         mode: 0o600,
       });
+      assertCurrent?.();
       await fs.promises.rename(temp, target);
     } finally {
       await fs.promises.rm(temp, { force: true }).catch(() => undefined);
@@ -899,6 +909,10 @@ export class GhostInstallReceiptStore {
         (!isValidGhostSourceStateArchiveId(entry.sourceStateArchiveId) ||
           entry.receiptRevision === undefined)) {
       throw new Error('journal source state archive identity is invalid');
+    }
+    if (entry.kind !== 'uninstall' && entry.marketRouteChange !== undefined &&
+        (!entry.receiptRevision || !validMarketRouteChange(entry.marketRouteChange, id, entry.packageSha256))) {
+      throw new Error('Invalid market installation intent');
     }
     const root = this.rootDir();
     const target = this.pendingMutationPath(id);
@@ -1008,6 +1022,11 @@ export class GhostInstallReceiptStore {
     if (typeof raw.packageSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(raw.packageSha256)) {
       return { state: 'invalid', reason: 'journal packageSha256 is invalid' };
     }
+    const marketRouteChange = raw.marketRouteChange;
+    if (marketRouteChange !== undefined && (typeof raw.receiptRevision !== 'string' ||
+        !validMarketRouteChange(marketRouteChange, id, raw.packageSha256))) {
+      return { state: 'invalid', reason: 'Invalid market installation intent' };
+    }
     if (raw.kind === 'install') {
       if (
         raw.receiptRevision !== undefined &&
@@ -1026,6 +1045,7 @@ export class GhostInstallReceiptStore {
         mutation: {
           kind: 'install',
           packageSha256: raw.packageSha256,
+          ...(marketRouteChange !== undefined ? { marketRouteChange } : {}),
           ...(typeof raw.receiptRevision === 'string'
             ? { receiptRevision: raw.receiptRevision }
             : {}),
@@ -1077,6 +1097,7 @@ export class GhostInstallReceiptStore {
         mutation: {
           kind: 'update',
           packageSha256: raw.packageSha256,
+          ...(marketRouteChange !== undefined ? { marketRouteChange } : {}),
           backupDirName: raw.backupDirName,
           ...(receiptRevision !== undefined ? { receiptRevision } : {}),
           ...(phase !== undefined ? { phase } : {}),
@@ -1294,9 +1315,21 @@ export function approvedFileOpenerExtensionsField(raw: unknown, manifest: GhostM
   return approved?.length ? { approvedFileOpenerExtensions: approved } : {};
 }
 
+function networkManifestWithoutDeferredHosts(manifest: GhostManifest, deferred?: readonly string[]): GhostManifest {
+  if (!deferred?.length) return manifest;
+  if (!validByokDownloadHosts(deferred) || deferred.some(host => !manifest.network?.hosts.includes(host))
+      || manifest.network?.secrets?.length || manifest.network?.connections?.length) {
+    throw new Error('Invalid deferred download hosts');
+  }
+  const { network, ...rest } = manifest;
+  const hosts = network!.hosts.filter(host => !deferred.includes(host));
+  return hosts.length ? { ...rest, network: { ...network, hosts } } : rest;
+}
+
 export function createGhostInstallReceipt(input: {
   approvedHarnesses?: readonly string[];
   approvedByokModelRelay?: readonly string[];
+  deferredDownloadHosts?: readonly string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: readonly string[];
   approvedCindyModelActions?: readonly string[];
@@ -1336,7 +1369,8 @@ export function createGhostInstallReceipt(input: {
       ? { namespace: input.namespace ?? null }
       : {}),
     revision: input.revision ?? crypto.randomUUID(),
-    manifest: input.manifest,
+    manifest: networkManifestWithoutDeferredHosts(input.manifest, input.deferredDownloadHosts),
+    ...(input.deferredDownloadHosts?.length ? { declaredDownloadHosts: [...input.manifest.network!.hosts] } : {}),
     localeResources: input.localeResources,
     enabled: input.enabled,
     trust: input.trust,
@@ -1509,6 +1543,18 @@ function validateReceipt(
     }
     namespace = value.namespace === null ? null : value.namespace;
   }
+  const declaredDownloadHosts = value.declaredDownloadHosts;
+  if (declaredDownloadHosts !== undefined) {
+    const network = manifestResult.manifest.network;
+    if (!Array.isArray(declaredDownloadHosts)
+      || !declaredDownloadHosts.every((host): host is string => typeof host === 'string')
+      || !validByokDownloadHosts(declaredDownloadHosts)
+      || !declaredDownloadHosts.some(host => !network?.hosts.includes(host))
+      || network?.hosts.some(host => !declaredDownloadHosts.includes(host))
+      || network?.secrets?.length || network?.connections?.length) {
+      return { ok: false, reason: 'Invalid deferred download hosts' };
+    }
+  }
   if (value.legacyFirstPartyEligible !== undefined &&
       typeof value.legacyFirstPartyEligible !== 'boolean') {
     return { ok: false, reason: 'receipt legacyFirstPartyEligible 不合法' };
@@ -1564,6 +1610,7 @@ function validateReceipt(
       ...approvedCindyModelActionsField(value.approvedCindyModelActions, manifestResult.manifest),
       ...approvedHarnessesField(value.approvedHarnesses, manifestResult.manifest),
       ...approvedByokModelRelayField(value.approvedByokModelRelay, manifestResult.manifest),
+      ...(declaredDownloadHosts ? { declaredDownloadHosts } : {}),
       ...runtimeDefaultOnField(value.approvedRuntimeDefaultOn, manifestResult.manifest),
       ...approvedFileOpenerExtensionsField(value.approvedFileOpenerExtensions, manifestResult.manifest),
       ...(value.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
