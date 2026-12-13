@@ -447,6 +447,31 @@ it.each([false, true])('preserves sparse scope when awaitFullCheckout=%s', async
   }
 });
 
+it('keeps checkout pending when a post-checkout hook fails on the only excluded directory', async () => {
+  fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-checkout-hook-'));
+  vi.spyOn(app, 'getPath').mockReturnValue(fixture);
+  const git = (...args: string[]) => exec('git', args, { cwd: fixture, windowsHide: true });
+  await git('init', '-b', 'main');
+  await fs.mkdir(path.join(fixture, '.claude'));
+  await fs.writeFile(path.join(fixture, '.claude', 'rule'), 'rule');
+  await git('add', '-f', '.claude/rule');
+  await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'init');
+  const hooks = path.join(fixture, '.git', 'hooks');
+  await fs.mkdir(hooks, { recursive: true });
+  await git('config', 'core.hooksPath', hooks);
+  await fs.writeFile(path.join(hooks, 'post-checkout'), '#!/bin/sh\nprintf ran > hook-ran\nexit 1\n', { mode: 0o755 });
+  const sessionId = 'checkout-hook';
+  const created = await createWorktree(
+    { sessionId, baseRepo: fixture, name: 'scope', sourceBranch: 'main' },
+    { trackBackgroundCheckout: true },
+  );
+  expect(created.ok, JSON.stringify(created)).toBe(true);
+  if (!created.ok) return;
+  expect(await fs.readFile(path.join(created.meta.path, 'hook-ran'), 'utf8')).toBe('ran');
+  await expect(ensureBackgroundCheckoutReady(sessionId)).rejects.toThrow('pathspec');
+  expect(metadata.get(sessionId)?.backgroundCheckoutPending).toBe(true);
+}, 30_000);
+
 it.each([
   { name: 'empty', files: [] },
   { name: 'one exclusion', files: ['.sivi/rules'] },
