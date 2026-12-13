@@ -1556,8 +1556,8 @@ describe('PR follow watch', () => {
         inflight: (id) => scheduler.getInflightCount(id),
         hasCapacity: () => scheduler.hasFreeSlot(),
         autoRunAllowed: () => true,
-        runNow: (id, trigger) => {
-          const p = scheduler.runNow(id, { deferToCaller: true, trigger });
+        runNow: (id, trigger, expectedSchedule, mrObservation) => {
+          const p = scheduler.dispatchEvent(id, { kind: 'watch', trigger, expectedSchedule, mrObservation });
           pendingWatchRun = p;
           return p;
         },

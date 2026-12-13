@@ -240,7 +240,14 @@ async function readSessionRow(admission: GitReadAdmission, sessionId: string): P
   return rows[0] ?? null;
 }
 
-export function createGitReviewReadOperation(deps: GitReviewReadDeps, sources: 'local-only' | 'local-and-ssh') {
+type GitReviewSources = 'local-only' | 'local-and-ssh';
+
+export class LocalGitReviewRequiredError extends Error {
+  readonly code = 'PRECONDITION_FAILED';
+  constructor() { super('[PRECONDITION_FAILED] Review evidence requires a local source'); }
+}
+
+export function createGitReviewReadOperation(deps: GitReviewReadDeps, sources: GitReviewSources) {
   const admit = createGitReadAdmission(deps);
 
   async function resolveScope(
@@ -323,7 +330,7 @@ export function createGitReviewReadOperation(deps: GitReviewReadDeps, sources: '
         };
         if (row?.remoteHostId && remoteRefusal) throwIpcError('PRECONDITION_FAILED', remoteRefusal);
         if (row?.remoteHostId) {
-          if (sources === 'local-only') throwIpcError('PRECONDITION_FAILED', 'Review evidence requires a local source');
+          if (sources === 'local-only') throw new LocalGitReviewRequiredError();
           const remote = createHostSshReviewDeps({
             pool: deps.getSshPool?.() ?? null, row, admission, signal: ctx.signal, deadlineAtMs,
           });
@@ -347,8 +354,8 @@ export function createGitReviewReadOperation(deps: GitReviewReadDeps, sources: '
   return review;
 }
 
-export function gitReviewIpcBindings(deps: GitReviewReadDeps): Record<string, HostIpcBinding> {
-  const review = createGitReviewReadOperation(deps, 'local-and-ssh');
+export function gitReviewIpcBindings(deps: GitReviewReadDeps, sources: GitReviewSources = 'local-and-ssh'): Record<string, HostIpcBinding> {
+  const review = createGitReviewReadOperation(deps, sources);
   const remotePreview = { createRemotePreviewDeps: createSshPreviewReaderDeps };
 
   return {

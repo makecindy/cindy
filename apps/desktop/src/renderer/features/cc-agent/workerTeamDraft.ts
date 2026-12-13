@@ -1,9 +1,10 @@
 import type { CollabDraft } from '@/state/newMakerDraft';
 import { DEFAULT_WORKER_CREATION_PREFS, type WorkerSavedModelRoute } from '@/state/workerCreationPrefs';
+import type { BotAvatarProps } from '@/features/bots/BotAvatar';
 import type { ProtocolKind } from '@/features/remote-connection-v2/topologyPresentation';
 import type { SelectableCompanion } from './WorkerFormFields';
 import { BUILTIN_WORKER_ROLES } from './workerTemplates';
-import { createWorkerDraft, workerDraftFromSavedModel, type ExecutionDeviceOption, type WorkerDraftValues, type WorkerMemberDraft } from './workerFormDraft';
+import { createWorkerDraft, workerDraftFromSavedModel, type CreateWorkerForm, type ExecutionDeviceOption, type WorkerDraftValues, type WorkerMemberDraft } from './workerFormDraft';
 
 export const WORKER_TEAM_TEMPLATES = [
   { id: 'developmentReview', roles: ['developer', 'reviewer'] },
@@ -20,6 +21,28 @@ export interface WorkerTeamDraft {
 export interface WorkerTeamDevice extends ExecutionDeviceOption {
   online: boolean;
   protocol?: ProtocolKind;
+}
+
+export interface WorkerTeamCanvas {
+  lead: {
+    name: string;
+    agent?: CreateWorkerForm['agent'];
+    engineName?: string;
+    modelLabel?: string;
+    computer?: { name: string; platform: string | null; isCurrent: boolean };
+  };
+  devices: readonly Pick<WorkerTeamDevice, 'deviceId' | 'name' | 'platform' | 'protocol' | 'online' | 'supported'>[];
+  members: Readonly<Record<string, {
+    name: string;
+    model?: string;
+    engineName?: string;
+    followsCompanionModel: boolean;
+    avatar?: BotAvatarProps['bot'];
+  }>>;
+}
+
+export function usesCompanionModel(form: Pick<CreateWorkerForm, 'botId' | 'model'>): boolean {
+  return Boolean(form.botId && !form.model);
 }
 
 export interface WorkerTeamLimits {

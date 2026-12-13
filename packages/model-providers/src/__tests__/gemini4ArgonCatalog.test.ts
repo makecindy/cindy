@@ -22,7 +22,7 @@ describe("Gemini 4 Argon catalog entry", () => {
       supportsImageInput: true,
       modalities: { input: ["text", "image"], output: ["text"] },
       efforts: ["low", "medium", "high"],
-      defaultEffort: "medium",
+      defaultEffort: "high",
     });
   });
 
