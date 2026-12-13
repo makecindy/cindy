@@ -53,16 +53,6 @@
   background: color-mix(in srgb, var(--surface-chip) 26%, var(--surface-elevated));
 }
 
-.worker-team-device[data-online='true'] {
-  border-color: color-mix(in srgb, var(--status-success) 42%, var(--border-default));
-  background: color-mix(in srgb, var(--status-success) 9%, var(--surface-elevated));
-}
-
-.worker-team-online-dot {
-  flex-shrink: 0;
-  box-shadow: 0 0 6px color-mix(in srgb, var(--status-success) 55%, transparent);
-}
-
 .worker-team-lead[data-team-creating='true'],
 .worker-team-members[data-team-creating='true'] {
   border-color: var(--status-info);
@@ -135,16 +125,6 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .worker-team-online-dot {
-    box-shadow: none;
-  }
-}
-
 :root[data-cindy-reduced-motion='true'] .worker-team-creation-spinner {
   animation: none;
-}
-
-:root[data-cindy-reduced-motion='true'] .worker-team-online-dot {
-  box-shadow: none;
 }

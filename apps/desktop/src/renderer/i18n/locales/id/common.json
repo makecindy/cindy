@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "Tutup sepenuhnya Cindy versi lama. Jika serah terima masih belum selesai, mulai ulang komputer lalu coba lagi.",
+    "WRITER_UPGRADE_REQUIRED": "Perbarui Cindy, lalu buka kembali untuk menggunakan profil ini.",
+    "HOST_PROFILE_ADOPTED": "Profil ini sekarang menggunakan layanan latar belakang Cindy. Tutup aplikasi lama dan buka klien Cindy yang sudah diperbarui.",
+    "WRITER_STILL_RUNNING": "Proses Cindy lain sedang menggunakan profil ini. Tutup sepenuhnya, lalu coba lagi.",
+    "HANDOVER_UNVERIFIED": "Cindy tidak dapat memverifikasi serah terima. Tutup aplikasi lama dan periksa lokasi profil sebelum mencoba lagi."
+  },
   "antigravityVerification": {
     "title": "Verifikasi akun Google-mu",
     "note": "Pindai kode atau buka halaman Google. Tugas ini berlanjut setelah Antigravity mengonfirmasi akses.",
@@ -2533,6 +2540,19 @@
       },
       "title": "Tampilan",
       "modeLabel": "Mode tampilan",
+      "limitedAppearance": {
+        "label": "Efek antarmuka",
+        "mascot": "Kucing liburan",
+        "options": {
+          "off": "Tidak ada",
+          "christmas": "Natal bersalju"
+        },
+        "menu": {
+          "hideMascot": "Sembunyikan kucing",
+          "closeAll": "Matikan semua",
+          "openSettings": "Buka pengaturan tampilan"
+        }
+      },
       "appIcon": {
         "label": "Ikon Dock",
         "description": "Pilih ikon yang dipakai aplikasi di Dock",
@@ -11039,10 +11059,12 @@
         "rating": "Penilaian",
         "stars_other": "{{count}} bintang",
         "textOptional": "Teks ulasan (opsional)",
+        "howWasIt": "Bagaimana pengalamanmu?",
+        "experiencePrompt": "Kamu memakainya untuk apa? Apa yang membantu atau menyulitkan? (opsional)",
         "submit": "Kirim ulasan",
         "update": "Perbarui ulasan",
         "cancel": "Batal",
-        "action": "Beri ulasan",
+        "action": "Tulis ulasan",
         "distribution": "Distribusi penilaian",
         "open": "Ulas Plugin",
         "collapse": "Sembunyikan ulasan",
@@ -13991,6 +14013,7 @@
       "mask": {
         "toolAccess": "Izin tool",
         "catchup": {
+          "mentionedYou": "Menyebut Anda",
           "title": "Sebutan untukmu",
           "me": "Kamu",
           "markAll": "Tandai semua sudah dibaca",
@@ -15794,6 +15817,7 @@
     }
   },
   "common": {
+    "save": "Simpan",
     "dismiss": "Tutup"
   },
   "commonUi": {
@@ -17606,6 +17630,13 @@
       "editCancelAria": "Batalkan perubahan (Esc)",
       "syntheticContinueLabel": "Lanjutkan tugas yang belum selesai (instruksi sistem)",
       "syntheticTriggerLabel": "Instruksi sistem",
+      "mergePrevious": "Gabungkan dengan pesan sebelumnya",
+      "mergedMentionEdit": "Kirim referensi file atau folder dalam pesan terpisah. Draf yang Anda edit tetap terbuka.",
+      "confirmAttachmentEdit": "Periksa penempatan lampiran",
+      "checkAttachmentGroups": "Simpan lampiran bersama teks yang ditunjukkan?",
+      "attachToWholeEdit": "Kelompok lampiran asli tidak dapat dikenali. Simpan lampiran yang tersisa untuk seluruh pesan yang diedit? Batalkan untuk melanjutkan penyuntingan.",
+      "mergePreviousGroup": "Gabungkan {{count}} pesan berurutan",
+      "mergeUnavailable": "Pesan ini tidak dapat digabungkan lagi.",
       "holdAction": "Jeda pengiriman",
       "releaseHoldAction": "Lanjutkan pengiriman",
       "heldRowLabel": "Dijeda mulai pesan ini",
@@ -18660,6 +18691,7 @@
       "acpPluginUpdateInterrupted": "Plugin engine dihentikan untuk pembaruan sehingga balasan ini terputus. Anda dapat melanjutkan tugas ini setelah Plugin dimulai ulang.",
       "byokModelRelayRevoked": "Izin untuk menggunakan model BYOK perusahaan tidak lagi berlaku. Pastikan kamu masih memiliki akses, lalu coba lagi.",
       "byokPluginBindingRemoved": "Administrator menonaktifkan mesin plugin ini untuk model tersebut. Pilih model lain untuk melanjutkan.",
+      "turnPolicyUnsupported": "Mesin ini tidak mendukung konfirmasi izin per pesan yang diperlukan obrolan ini. Pilih mesin lain seperti Codex, lalu kirim ulang dari obrolan asal.",
       "chooseAnotherModel": "Pilih model lain",
       "replyFailed": "Balasan belum selesai",
       "queuedSendRecovery": "Pesanmu tidak terkirim. Pilih Coba lagi untuk mengirim apa adanya. Mengirim pesan baru akan menggantikannya.",
@@ -20127,7 +20159,10 @@
       "waitingWorkflowProgress": "Menunggu Workflow · {{done}}/{{total}} Agent",
       "turnStart": "Sedang diproses, {{name}}",
       "issueTip": "{{name}}, coba /issue untuk mengirim masukan atau saran ke kami",
-      "runningTool": "{{tool}} berjalan…"
+      "runningTool": "{{tool}} berjalan…",
+      "waitingBackgroundTool": "Menunggu alat latar belakang: {{tool}}",
+      "waitingBackgroundTools": "Menunggu {{count}} alat latar belakang: {{tool}}",
+      "waitingBackgroundToolGeneric": "Menunggu alat latar belakang…"
     },
     "remoteSession": {
       "reconnecting": "Koneksi ke perangkat jarak jauh terputus, menyambung ulang…",
@@ -20739,6 +20774,7 @@
         "delete": "Hapus",
         "pin": "Sematkan",
         "unpin": "Lepas sematan",
+        "markAsUnread": "Tandai belum dibaca",
         "muteNotifications": "Bisukan notifikasi",
         "unmuteNotifications": "Izinkan notifikasi",
         "archived": "Arsipkan",
@@ -24184,7 +24220,8 @@
       "companionModel": "Model bawaan rekan",
       "leadMemberUpdates": "Lead akan menerima pemberitahuan tentang perubahan anggota dan dapat melihat daftar lengkapnya",
       "viewProgress": "Lihat progres",
-      "retryFailed": "Coba lagi untuk anggota yang gagal dibuat"
+      "retryFailed": "Coba lagi untuk anggota yang gagal dibuat",
+      "taskComputer": "Komputer yang menjalankan tugas"
     },
     "teamView": {
       "localComputerDescription": "Lokal · Komputer ini",
@@ -24201,37 +24238,37 @@
       "closeAddMember": "Tutup penambahan anggota",
       "addMemberHint": "Pilih peran untuk menambah anggota, lalu sesuaikan pengaturannya di sebelah kanan.",
       "favorites": {
-        "title": "Favorit",
-        "navigation": "Favorit dan templat",
-        "new": "Favorit baru",
-        "saveNew": "Simpan sebagai favorit baru",
-        "empty": "Belum ada favorit.",
-        "unavailable": "Komputer ini belum dapat menyimpan favorit tim.",
+        "title": "Tim tersimpan",
+        "navigation": "Tim tersimpan dan templat",
+        "new": "Tim tersimpan baru",
+        "saveNew": "Simpan sebagai tim baru",
+        "empty": "Belum ada tim tersimpan.",
+        "unavailable": "Komputer ini belum dapat menyimpan tim.",
         "customized": "Disesuaikan",
-        "save": "Simpan tim sebagai favorit",
-        "saved": "Tersimpan di favorit",
-        "remove": "Hapus tim dari favorit",
-        "removeNamed": "Hapus {{name}} dari favorit",
+        "save": "Simpan tim",
+        "saved": "Tim sudah disimpan",
+        "remove": "Hapus dari tim tersimpan",
+        "removeNamed": "Hapus {{name}} dari tim tersimpan",
         "rename": "Ubah nama",
         "renameNamed": "Ubah nama {{name}}",
-        "name": "Nama favorit",
-        "limit": "Anda dapat menyimpan hingga 50 favorit. Hapus satu untuk menyimpan yang baru.",
+        "name": "Nama tim tersimpan",
+        "limit": "Anda dapat menyimpan hingga 50 tim. Hapus satu untuk menyimpan yang baru.",
         "invalid": "Beberapa pengaturan perlu diperiksa.",
         "conflict": "Tim tersimpan ini telah diperbarui di tempat lain.",
-        "writeFailed": "Perubahan favorit tidak dapat disimpan.",
+        "writeFailed": "Perubahan pada tim tidak dapat disimpan.",
         "fix": {
           "executionDevice": "Periksa komputer yang menjalankan anggota ini.",
           "companion": "Periksa rekan yang dipilih.",
           "model": "Periksa model dan izin.",
           "project": "Pilih direktori proyek yang tersedia.",
-          "directoryUnchecked": "Folder ini masih perlu diperiksa. Terapkan lagi favorit saat komputer online.",
+          "directoryUnchecked": "Folder ini masih perlu diperiksa. Terapkan lagi tim tersimpan saat komputer online.",
           "worktree": "Pilih cabang worktree yang tersedia."
         },
         "blank": "Susunan kosong",
-        "modified": "Diubah",
-        "saveChanges": "Simpan perubahan",
-        "restore": "Pulihkan versi tersimpan",
-        "removeModifiedWarning": "Favorit ini memiliki perubahan yang belum disimpan. Menghapus favorit ini juga akan membuang perubahannya.",
+        "modified": "Belum disimpan",
+        "saveChanges": "Simpan perubahan tim",
+        "restore": "Pulihkan tim tersimpan",
+        "removeModifiedWarning": "Tim ini memiliki perubahan yang belum disimpan. Menghapusnya dari tim tersimpan juga akan membuang perubahan tersebut.",
         "keepFavorite": "Pertahankan"
       },
       "templates": "Templat tim",
