@@ -3291,6 +3291,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       >
     >;
     worktreeEnabled: boolean;
+    worktreeMode?: import('@cindy/maker-shared/worktree-paths').WorktreeMode;
   }): void => ipcRenderer.send('maker:sync-new-maker-draft', snapshot),
 
   workerPermissionPreference: (request?: { kind: 'reset'; confirmedFullAccess: boolean }) =>
