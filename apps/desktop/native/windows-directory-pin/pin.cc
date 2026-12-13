@@ -164,12 +164,31 @@ static napi_value replace_sibling(napi_env env, napi_callback_info info) {
   return result;
 }
 
+static napi_value profile_window(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value args[2], result;
+  uint32_t pid = 0;
+  std::wstring profile;
+  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 2 ||
+      !wide_string(env, args[0], profile) || napi_get_value_uint32(env, args[1], &pid) != napi_ok || !pid)
+    return fail(env);
+  HWND window = FindWindowExW(HWND_MESSAGE, nullptr, L"Chrome_MessageWindow", profile.c_str());
+  DWORD owner = 0;
+  if (!window || !GetWindowThreadProcessId(window, &owner) || owner != pid ||
+      FindWindowExW(HWND_MESSAGE, window, L"Chrome_MessageWindow", profile.c_str()))
+    return fail(env);
+  if (napi_create_bigint_uint64(env, reinterpret_cast<uintptr_t>(window), &result) != napi_ok)
+    return fail(env);
+  return result;
+}
+
 NAPI_MODULE_INIT() {
   const napi_property_descriptor properties[] = {
+    {"profileWindow", nullptr, profile_window, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"open", nullptr, open_directory, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"verify", nullptr, verify_directory, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"replaceSibling", nullptr, replace_sibling, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"close", nullptr, close_directory, nullptr, nullptr, nullptr, napi_default, nullptr},
   };
-  return napi_define_properties(env, exports, 4, properties) == napi_ok ? exports : nullptr;
+  return napi_define_properties(env, exports, sizeof(properties) / sizeof(properties[0]), properties) == napi_ok ? exports : nullptr;
 }

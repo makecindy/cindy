@@ -23,7 +23,7 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 interface ChatMe {
   actor: { id: string };
   deviceId?: string | null;
-  capabilities?: { companionHome?: boolean; directRoomClaim?: boolean; companionStore?: number };
+  capabilities?: { companionHome?: boolean; directRoomClaim?: boolean; companionStore?: number; companionDeleteDisposition?: number };
 }
 
 export interface HostCompanionHome {
@@ -43,6 +43,7 @@ interface HomeSnapshot {
   enabled: boolean;
   directRoomClaim: boolean;
   companionStore: boolean;
+  companionDeleteDisposition?: boolean;
   registeredActors: CompanionRuntimeActor[];
   actors: HomeActors;
 }
@@ -123,7 +124,12 @@ export function createHostCompanionEntry(ports: {
   profileHeld(): boolean;
   projectAutomationRestoreIssues?(botId: string): Readonly<Record<string, CompanionAutomationRestoreIssue>> | undefined;
   now?(): number;
-  deleteCompanion?(botId: string, actorId: string, name: string, assertAccess: () => void): Promise<{ cleanupPending: boolean }>;
+  deleteCompanion?(
+    botId: string,
+    actorId: string,
+    options: { confirmName?: string; keepLocalProject?: boolean },
+    assertAccess: () => void,
+  ): Promise<{ cleanupPending: boolean }>;
 }): RemoteResourceProvider & {
   verifyLocalHome(botId: string): Promise<HostCompanionHome | null>;
   readRegistry(maxAgeMs?: number, signal?: AbortSignal): Promise<(HomeSnapshot & { assertCurrent(): void; ageMs(): number; isFresh(): boolean }) | null>;
@@ -191,7 +197,8 @@ export function createHostCompanionEntry(ports: {
       if (me.deviceId !== scope.self) throw new CompanionDeviceIdentityMismatch();
       const enabled = me.capabilities?.companionHome === true;
       const capabilities = { enabled, directRoomClaim: enabled && me.capabilities?.directRoomClaim === true,
-        companionStore: enabled && me.capabilities?.companionStore === 1 };
+        companionStore: enabled && me.capabilities?.companionStore === 1,
+        companionDeleteDisposition: enabled && me.capabilities?.companionDeleteDisposition === 1 };
       if (!enabled) return { ...capabilities, humanActorId: me.actor.id, registeredActors: [], actors: new Map() };
       const actors = await raceWithAbort(ports.request<CompanionRuntimeActor[]>('/actors', abort.signal), abort.signal);
       assertCurrent(entry);
@@ -339,7 +346,7 @@ export function createHostCompanionEntry(ports: {
       const remove = ports.deleteCompanion;
       if (!remove || scope.held || !request.client.primitives.includes('action')) return resource;
 
-      const action = botDeleteAction('delete');
+      const action = botDeleteAction('delete', request.client.primitives);
       resource.revision += `:${source.actorId}`;
       resource.actions = [action];
       resource.blocks = [...resource.blocks ?? [], {
@@ -358,9 +365,17 @@ export function createHostCompanionEntry(ports: {
         }
       }, async (request, assertAccess) => {
         const input = request.input ?? {};
-        if (Object.keys(input).length !== 1 || input.confirmName !== source.name)
-          throw new RemoteResourceRegistryError('INVALID_PARAMS', 'The full buddy name is required');
-        const receipt = await remove(source.id, source.actorId, source.name, () => {
+        const keys = Object.keys(input);
+        if (keys.some(key => key !== 'keepLocalProject' && key !== 'confirmName'))
+          throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Unknown buddy field');
+        if ('keepLocalProject' in input && typeof input.keepLocalProject !== 'boolean')
+          throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Invalid delete option');
+        if ('confirmName' in input && (typeof input.confirmName !== 'string' || input.confirmName.length > 200))
+          throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Invalid buddy field');
+        const receipt = await remove(source.id, source.actorId, {
+          ...(typeof input.confirmName === 'string' ? { confirmName: input.confirmName } : {}),
+          keepLocalProject: input.keepLocalProject === true,
+        }, () => {
           assertScope();
           assertAccess();
         });

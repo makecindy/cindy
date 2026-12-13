@@ -452,6 +452,55 @@ describe('createWorktree naming authority', () => {
     expect(gitExecMock.mock.calls.some(([args]) => args[0] === 'worktree' && args[1] === 'remove')).toBe(true);
   });
 
+  it.each(['invalid HEAD', 'ordinary file', 'cancelled'] as const)(
+    'rolls back a failed full checkout when the empty-tree check encounters %s',
+    async (failure) => {
+      const { GitExecError } = await import('../worktree/gitExec');
+      const previousGit = gitExecMock.getMockImplementation()!;
+      const controller = new AbortController();
+      gitExecMock.mockImplementation(async (args: string[], ...rest: unknown[]) => {
+        if (args[0] === 'checkout') {
+          throw new GitExecError({ args, exitCode: 1, stdout: '', stderr: 'checkout failed' });
+        }
+        if (args[0] === 'ls-tree') {
+          if (failure === 'invalid HEAD') throw new GitExecError({ args, exitCode: 128, stdout: '', stderr: failure });
+          if (failure === 'cancelled') controller.abort();
+          return { stdout: failure === 'ordinary file' ? 'file.txt\0' : '', stderr: '' };
+        }
+        return previousGit(args, ...rest);
+      });
+      const result = await manager.createWorktree(
+        { sessionId: 'probe', baseRepo, name: 'probe', sourceBranch: 'main' },
+        { awaitFullCheckout: true, signal: controller.signal },
+      );
+      expect(result.ok).toBe(false);
+      expect(storeMap.has('probe')).toBe(false);
+      expect(gitExecMock.mock.calls.some(([args]) => args[0] === 'worktree' && args[1] === 'remove')).toBe(true);
+    },
+  );
+
+  it.each(['failed selection', 'other file'] as const)(
+    'keeps the background checkout failure for %s even when config paths are present',
+    async (failure) => {
+      const { GitExecError } = await import('../worktree/gitExec');
+      const previousGit = gitExecMock.getMockImplementation()!;
+      gitExecMock.mockImplementation(async (args: string[], ...rest: unknown[]) => {
+        if (args[0] === 'ls-tree') {
+          const tree = failure === 'failed selection' ? '.claude\0' : '.claude\0.claude-other\0';
+          return { stdout: args.includes('-z') ? tree : '.claude\n', stderr: '' };
+        }
+        if (args[0] === 'checkout' && (args.includes('.') || failure === 'failed selection')) {
+          throw new GitExecError({ args, exitCode: 1, stdout: '', stderr: 'checkout failed' });
+        }
+        return previousGit(args, ...rest);
+      });
+      const result = await create('background', 'background');
+      expect(result.ok).toBe(true);
+      await expect(manager.ensureBackgroundCheckoutReady('background')).rejects.toThrow('checkout failed');
+      expect(storeMap.get('background')?.backgroundCheckoutPending).toBe(true);
+    },
+  );
+
   it('releases the repo create queue before awaitFullCheckout runs and disables terminal prompts', async () => {
     const previousGit = gitExecMock.getMockImplementation()!;
     const createdRefs: string[] = [];

@@ -25,6 +25,7 @@ overrides:
   "@anthropic-ai/sdk": 0.93.0
   js-yaml@^3.0.0: ^3.15.3
   js-yaml@^4.0.0: ^4.3.3
+  "@xmldom/xmldom@^0.8.0": ^0.8.15
   zod: 4.6.7
   tmp: ^0.2.7
   fast-uri: ^3.1.9
@@ -56,7 +57,10 @@ overrides:
   hono@^4.0.0: ^4.13.16
   baseline-browser-mapping@^2.0.0: ^2.11.0
   postcss-selector-parser@^6.0.0: ^6.1.5
-  glob@^13.0.0: ^13.0.7
+  css-what@<8.1.0: ^8.1.0
+  katex@^0.16.0: ^0.18.2
+  glob@^10.0.0: ^14.0.9
+  glob@^13.0.0: ^14.0.9
 patchedDependencies:
   "@earendil-works/pi-ai@0.85.1": dependency-patches/@earendil-works__pi-ai@0.85.1.patch
   "@discordjs/ws@1.2.3": dependency-patches/@discordjs__ws@1.2.3.patch

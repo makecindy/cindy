@@ -73,7 +73,7 @@ describe('bounded owner background steps', () => {
 function pipeline() {
   const source = readFileSync(new URL('../bootstrap-electron.ts', import.meta.url), 'utf8');
   const setupStart = source.indexOf('const ownerBackgroundLog =');
-  const setupEnd = source.indexOf('protocol.registerSchemesAsPrivileged([', setupStart);
+  const setupEnd = source.indexOf("import started from 'electron-squirrel-startup'", setupStart);
   if (setupStart < 0 || setupEnd <= setupStart) {
     throw new Error('ownerBackgroundLog setup block not found');
   }

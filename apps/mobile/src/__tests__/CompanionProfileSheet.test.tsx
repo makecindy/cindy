@@ -238,13 +238,46 @@ it('reopens the host link on refresh and keeps the unsaved draft', async () => {
 it('dismisses after a successful delete and passes the Host receipt to the list', async () => {
   await render();
   h.invoke.mockResolvedValueOnce({ effects: [{ kind: 'toast', message: 'Buddy deleted' }] });
-  await act(async () => h.view.onSubmit({ id: 'delete', values: {}, action: { id: 'delete-grant' } }, true));
+  await act(async () => h.view.onChange({ keepLocalProject: true }));
+  await act(async () => h.view.onSubmit({
+    id: 'delete',
+    values: { keepLocalProject: false },
+    action: { id: 'delete-grant', fields: [{ id: 'keepLocalProject', kind: 'toggle' }] },
+  }, true));
+  expect(h.invoke).toHaveBeenCalledWith(
+    expect.any(Function),
+    { deviceId: 'host', deviceName: 'Mac' },
+    expect.objectContaining({
+      actionId: 'delete-grant',
+      input: { keepLocalProject: true },
+    }),
+    'en',
+  );
   expect(h.close).toHaveBeenCalledOnce();
   expect(h.deleted).not.toHaveBeenCalled();
   await act(async () => h.view.onClosed());
   expect(h.deleted).toHaveBeenCalledOnce();
   const { Alert } = await import('react-native');
   expect(Alert.alert).toHaveBeenCalledExactlyOnceWith('Buddy deleted');
+});
+
+it('auto-fills confirmName when deleting against a legacy Host that still expects confirmName', async () => {
+  await render();
+  h.invoke.mockResolvedValueOnce({ effects: [{ kind: 'toast', message: 'Buddy deleted' }] });
+  await act(async () => h.view.onSubmit({
+    id: 'delete',
+    values: {},
+    action: { id: 'delete-grant', fields: [{ id: 'confirmName', kind: 'text' }] },
+  }, true));
+  expect(h.invoke).toHaveBeenCalledWith(
+    expect.any(Function),
+    { deviceId: 'host', deviceName: 'Mac' },
+    expect.objectContaining({
+      actionId: 'delete-grant',
+      input: { confirmName: 'Cindy' },
+    }),
+    'en',
+  );
 });
 
 it.each([

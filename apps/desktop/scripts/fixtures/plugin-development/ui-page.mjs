@@ -22,12 +22,20 @@ async function checkWallpaperText(hint) {
   assert.ok(Math.min(...contrast) >= 4.5, `Wallpaper text contrast: ${contrast.join(', ')}`);
 }
 
+async function openInstalledPermissions(page, ui) {
+  const record = page.getByRole('region', { name: await ui.t('settings.ghosts.detail.recordTitle'), exact: true });
+  const summary = record.locator('summary').filter({ hasText: await ui.t('settings.ghosts.detail.permissionsTitle') });
+  const details = summary.locator('..');
+  if (!await details.evaluate(element => element.open)) await summary.click();
+  return { summary, details };
+}
+
 export default {
   name: 'plugin-development', entry: './fixture.tsx', viewport: { width: 900, height: 900 },
   real: 'Installed plugin details, development identity label, browser selection and permission rows',
   notCovered: 'Native registration, actual accounts and PDF preview; host data is simulated.',
   stubs: {
-    'src/renderer/contexts/AuthContext': `export const useAuth = () => ({ mode: 'cloud', dataOwnerId: 'fixture', dataOwnerGeneration: 1, isAuthenticated: true, user: { id: 'fixture-user', membershipKind: 'personal' } }); export const useOptionalAuthUser = () => null; export const useOptionalAuthDeviceId = () => 'fixture'; export const useOptionalDataOwnerGeneration = () => ({ dataOwnerId: 'fixture', generation: 1 });`,
+    'src/renderer/contexts/AuthContext': `export const useAuth = () => ({ mode: 'cloud', dataOwnerId: 'fixture', dataOwnerGeneration: 1, isAuthenticated: true, user: { id: 'fixture-user', membershipKind: 'personal' } }); export const useOptionalAuthUser = () => null; export const useOptionalAuthDeviceId = () => 'fixture'; export const useOptionalDataOwnerGeneration = () => 1;`,
     'src/renderer/contexts/PluginReviewUpdatesContext': `const value = { updates: [], refresh: async () => {}, markRead: async () => {} }; export const usePluginReviewUpdates = () => value;`,
   },
   cases: {
@@ -62,15 +70,13 @@ export default {
       return;
     }
     if (ui.case === 'mcp-app-permissions') {
-      const record = page.getByRole('region', { name: await ui.t('settings.ghosts.detail.recordTitle'), exact: true });
-      const permissions = record.locator('summary').filter({ hasText: await ui.t('settings.ghosts.detail.permissionsTitle') });
-      if (!await permissions.locator('..').evaluate(details => details.open)) await permissions.click();
-      const draft = record.getByText(await ui.t('settings.ghosts.perm.hostUi.capabilities.draft'), { exact: true });
+      const { summary, details } = await openInstalledPermissions(page, ui);
+      const draft = details.getByText(await ui.t('settings.ghosts.perm.hostUi.capabilities.draft'), { exact: true });
       await draft.waitFor({ state: 'visible' });
       const row = draft.locator('..');
       assert.equal(await row.getByText(await ui.t('settings.ghosts.perm.uiHost'), { exact: true }).count(), 1);
       assert.equal(await page.getByText('read_prompt', { exact: true }).count(), 0);
-      await permissions.scrollIntoViewIfNeeded();
+      await summary.scrollIntoViewIfNeeded();
       await ui.capture('permissions');
       return;
     }
@@ -243,11 +249,15 @@ export default {
     if (ui.case === 'permissions' || ui.case === 'host-tool-permissions') return;
     if (ui.case === 'host-tools') {
       await ui.capture('installed-host-capabilities');
-      await page.getByRole('button', { name: await ui.t('settings.ghosts.detail.viewAllPermissions'), exact: true }).click();
+      const { details } = await openInstalledPermissions(page, ui);
+      const more = details.locator('button[aria-controls][aria-expanded]');
+      assert.equal(await more.getAttribute('aria-expanded'), 'false');
+      await more.click();
+      assert.equal(await more.getAttribute('aria-expanded'), 'true');
       for (const key of ['hostTools_history', 'hostTools_control', 'hostTools_handoff', 'hostTools_settings', 'hostTools_scheduler', 'subscribeMessage', 'subscribeTaskState']) {
-        assert.equal(await page.getByRole('dialog').getByText(await ui.t(`settings.ghosts.perm.${key}`), { exact: true }).count(), 1);
+        assert.equal(await details.getByText(await ui.t(`settings.ghosts.perm.${key}`), { exact: true }).count(), 1);
       }
-      await page.getByRole('dialog').getByText(await ui.t('settings.ghosts.perm.hostTools_schedulerDetail'), { exact: true }).scrollIntoViewIfNeeded();
+      await details.getByText(await ui.t('settings.ghosts.perm.hostTools_schedulerDetail'), { exact: true }).scrollIntoViewIfNeeded();
       await ui.capture('scheduler-permission');
       return;
     }

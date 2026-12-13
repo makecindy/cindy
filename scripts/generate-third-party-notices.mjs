@@ -174,6 +174,21 @@ function isSameOrInside(candidate, root) {
   );
 }
 
+function rootForPackage(root, pkgDir) {
+  if (!root || isSameOrInside(pkgDir, root) || !fs.existsSync(root)) return root;
+  const realRoot = fs.realpathSync.native(root);
+  if (isSameOrInside(pkgDir, realRoot)) return realRoot;
+
+  let dir = path.resolve(pkgDir);
+  const normalizedRoot = normalizePathForCompare(realRoot);
+  for (;;) {
+    if (normalizePathForCompare(fs.realpathSync.native(dir)) === normalizedRoot) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) return root;
+    dir = parent;
+  }
+}
+
 function resolvePkgDir(name, fromDir, stopDir = REPO_ROOT) {
   const start = path.resolve(fromDir);
   const normalizedStop = stopDir ? normalizePathForCompare(stopDir) : null;
@@ -458,6 +473,7 @@ export function collectClosure(entryDirs, target, options) {
     const pkgDir = queue.shift();
     if (visitedDirs.has(pkgDir)) continue;
     visitedDirs.add(pkgDir);
+    const searchRoot = rootForPackage(stopDir, pkgDir);
 
     const pkgJson = readJson(path.join(pkgDir, "package.json"));
     const deps = new Map();
@@ -469,7 +485,7 @@ export function collectClosure(entryDirs, target, options) {
     }
 
     for (const [depName, depMeta] of deps) {
-      const depDir = resolvePkgDir(depName, pkgDir, stopDir);
+      const depDir = resolvePkgDir(depName, pkgDir, searchRoot);
       if (!depDir) {
         const label = `${depName} (from ${pkgJson.name})`;
         if (depMeta.optional) {
@@ -478,7 +494,7 @@ export function collectClosure(entryDirs, target, options) {
             pkgDir,
             pkgJson,
             target,
-            repoRoot,
+            repoRoot: rootForPackage(repoRoot, pkgDir),
             lockfileIndex,
             supportedArchitectures,
           });
@@ -779,25 +795,67 @@ export function readAndroidPlatformToolsVersion(
   }
 }
 
+const WINDOWS_UPDATER_RUNTIME_MANIFEST_PATHS = [
+  "apps/desktop/resources/cindy-updater-runtime/manifest.json",
+  "apps/desktop/native/cindy-updater-runtime/arm64/cindy-updater-runtime/manifest.json",
+];
+
 export function readWindowsUpdaterRuntimeManifest(repoRoot = REPO_ROOT) {
-  try {
-    const manifest = readJson(
-      path.join(
-        repoRoot,
-        "apps",
-        "desktop",
-        "resources",
-        "cindy-updater-runtime",
-        "manifest.json",
-      ),
-    );
-    return {
-      version: manifest.version || "bundled",
-      architecture: manifest.architecture || "x64",
-    };
-  } catch {
-    return { version: "bundled", architecture: "x64" };
+  const manifests = [];
+  for (const relativePath of WINDOWS_UPDATER_RUNTIME_MANIFEST_PATHS) {
+    const manifestPath = path.join(repoRoot, ...relativePath.split("/"));
+    if (!fs.existsSync(manifestPath)) continue;
+    try {
+      const manifest = readJson(manifestPath);
+      manifests.push({
+        relativePath,
+        version: manifest.version || "bundled",
+        architecture: manifest.architecture || "x64",
+      });
+    } catch {
+      return {
+        version: "bundled",
+        architecture: "x64",
+        architectures: ["x64"],
+        manifestPaths: [WINDOWS_UPDATER_RUNTIME_MANIFEST_PATHS[0]],
+        manifests: [],
+      };
+    }
   }
+  if (manifests.length === 0) {
+    return {
+      version: "bundled",
+      architecture: "x64",
+      architectures: ["x64"],
+      manifestPaths: [WINDOWS_UPDATER_RUNTIME_MANIFEST_PATHS[0]],
+      manifests: [],
+    };
+  }
+  const versions = [...new Set(manifests.map((entry) => entry.version))];
+  const architectures = [
+    ...new Set(manifests.map((entry) => entry.architecture)),
+  ];
+  return {
+    version: versions.join(" / "),
+    architecture: architectures.join("/"),
+    architectures,
+    manifestPaths: manifests.map((entry) => entry.relativePath),
+    manifests,
+  };
+}
+
+export function formatWindowsUpdaterRuntimeNote(runtime) {
+  const archLabel =
+    runtime.architectures.length > 1
+      ? `${runtime.architectures.join(" and ")} updaters`
+      : `${runtime.architecture} updater`;
+  const manifestList =
+    runtime.manifests.length > 0
+      ? runtime.manifests
+          .map((entry) => `${entry.relativePath} (${entry.architecture})`)
+          .join(" and ")
+      : runtime.manifestPaths.join(" and ");
+  return `Bundled only with the Windows ${archLabel}; not covered by Cindy's Apache-2.0 license. Exact Microsoft source, hashes, sizes and signer identities are recorded in ${manifestList}.`;
 }
 
 function bundledComponent(component) {
@@ -1665,6 +1723,8 @@ function assertTrackedBinariesRegistered() {
   const registeredFiles = new Set([
     "apps/desktop/resources/cindy-updater-runtime/vcruntime140.dll",
     "apps/desktop/resources/cindy-updater-runtime/vcruntime140_1.dll",
+    "apps/desktop/native/cindy-updater-runtime/arm64/cindy-updater-runtime/vcruntime140.dll",
+    "apps/desktop/native/cindy-updater-runtime/arm64/cindy-updater-runtime/vcruntime140_1.dll",
     "apps/desktop/resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/host-ui/assets/JetBrainsMono-Regular.ttf",
     "packages/agent-net-core/prebuilt/core.wasm",
   ]);
@@ -1827,7 +1887,7 @@ function generateThirdPartyNotices() {
       license: "LicenseRef-Microsoft-Visual-Studio-Distributable-Code",
       category: "proprietary",
       url: "https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution",
-      note: `Bundled only with the Windows ${windowsUpdaterRuntime.architecture} updater; not covered by Cindy's Apache-2.0 license. Exact Microsoft source, hashes, sizes and signer identities are recorded in apps/desktop/resources/cindy-updater-runtime/manifest.json.`,
+      note: formatWindowsUpdaterRuntimeNote(windowsUpdaterRuntime),
       artifacts: ["desktop-win"],
     },
     {

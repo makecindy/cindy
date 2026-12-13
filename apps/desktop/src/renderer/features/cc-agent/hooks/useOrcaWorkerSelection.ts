@@ -7,8 +7,7 @@ import { useLocation, useSearchParams } from 'react-router-dom';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 import { orcaWorkflowsFor, orcaWorkflowsForDevice } from '@/lib/makerTransport';
-import { invokeCreateOrcaMember } from '../orcaMemberCreation';
-import { assertRemoteWorkerCreationSupported } from '../remoteCollabHandoff';
+import { createSingleOrcaWorker } from '../createSingleOrcaWorker';
 import { extractIpcError } from '@/utils/ipcError';
 import {
   parseConversationSearchJump,
@@ -16,12 +15,6 @@ import {
 } from '../../../../shared/conversationSearchJump';
 import type { CreateWorkerForm } from '../CreateWorkerPopover';
 import type { EditWorkerForm } from '../EditWorkerPopover';
-import {
-  getCollaborationStartErrorMessage,
-  remoteWorkerProjectFailure,
-  getWorkerCreationErrorMessage,
-} from '../collaborationErrors';
-import { createWorkerLabel } from '../workerLabel';
 import { useWorkers } from './useWorkers';
 import { clearWorkerAttention } from '../lib/workerAttentionStore';
 import { switchOrcaWorkerFocus } from '../lib/workerSelectionActions';
@@ -311,40 +304,11 @@ export function useOrcaWorkerSelection({
       });
   }, [acknowledgeDoneWorker, refresh, visibleDoneWorkerId]);
 
-  const handleCreateWorker = useCallback(
-    async (form: CreateWorkerForm) => {
-      const existingLabels = workers
-        .map((w) => w.label)
-        .filter((label): label is string => label !== null);
-      const allocatedLabels = [...existingLabels];
-      for (let attempt = 0; attempt < 1000; attempt += 1) {
-        const label = createWorkerLabel(form.role, allocatedLabels);
-        try {
-          if (deviceId && attempt === 0) await assertRemoteWorkerCreationSupported(deviceId, form);
-          await invokeCreateOrcaMember({ leadSessionId, deviceId, form, label }, 'single');
-          setCreateOpen(false);
-          void refresh().catch(() => undefined);
-          return;
-        } catch (err) {
-          if (err instanceof Error && err.message.includes('DUPLICATE_LABEL')) {
-            allocatedLabels.push(label);
-            continue;
-          }
-          if (deviceId && remoteWorkerProjectFailure(err, form)) throw err;
-          toast.error(getWorkerCreationErrorMessage(err, t, form, Boolean(deviceId)));
-          return;
-        }
-      }
-      toast.error(
-        getCollaborationStartErrorMessage(
-          new Error('[DUPLICATE_LABEL] no unique worker label available'),
-          t,
-          { remoteDevice: Boolean(deviceId) },
-        ),
-      );
-    },
-    [deviceId, leadSessionId, refresh, t, workers],
-  );
+  const handleCreateWorker = useCallback(async (form: CreateWorkerForm) => {
+    if (!await createSingleOrcaWorker({ leadSessionId, deviceId, form, workers, t })) return;
+    setCreateOpen(false);
+    void refresh().catch(() => undefined);
+  }, [deviceId, leadSessionId, refresh, t, workers]);
 
   const handleSwitchFocus = useCallback(
     (workerId: string) => {
