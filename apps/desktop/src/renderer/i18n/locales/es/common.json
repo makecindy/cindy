@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "Cierra por completo la versión anterior de Cindy. Si el traspaso sigue sin completarse, reinicia el equipo e inténtalo de nuevo.",
+    "WRITER_UPGRADE_REQUIRED": "Actualiza Cindy y ábrelo de nuevo para usar este perfil.",
+    "HOST_PROFILE_ADOPTED": "Este perfil ahora usa el servicio en segundo plano de Cindy. Cierra la aplicación anterior y abre el cliente actualizado de Cindy.",
+    "WRITER_STILL_RUNNING": "Otro proceso de Cindy está usando este perfil. Ciérralo por completo e inténtalo de nuevo.",
+    "HANDOVER_UNVERIFIED": "Cindy no pudo verificar el traspaso. Cierra la aplicación anterior y revisa la ubicación del perfil antes de volver a intentarlo."
+  },
   "antigravityVerification": {
     "title": "Verifica tu cuenta de Google",
     "note": "Escanea el código o abre la página de Google. La tarea continuará cuando Antigravity confirme el acceso.",
