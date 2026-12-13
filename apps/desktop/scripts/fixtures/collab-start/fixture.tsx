@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { ProviderView } from '@cindy/model-providers';
 import type { DeviceLinkDeviceView } from '../../../src/shared/deviceLinkIpc';
 import { forbid, mountPage, subscription } from '../../ui-page/harness';
+import { AppearanceMotionContext } from '../../../src/renderer/appearance/AppearanceMotionContext';
 import {
   CreateWorkerPopover,
   type CreateWorkerForm,
@@ -537,7 +538,11 @@ void mountPage({
   },
   render: (ctx) => {
     if (ctx.page === 'orca-team-enable' && ['progress-motion', 'progress-motion-reduced', 'single-progress', 'v5-progress', 'v5-new-progress', 'v5-new-progress-long-title', 'v5-summary'].includes(ctx.case)) {
-      return <V5ComparisonFixture scenario={ctx.case} />;
+      return (
+        <AppearanceMotionContext.Provider value={ctx.case === 'progress-motion-reduced'}>
+          <V5ComparisonFixture scenario={ctx.case} />
+        </AppearanceMotionContext.Provider>
+      );
     }
     if (ctx.case === 'saved-unavailable') {
       const scope = workerModelSelectionScope(getDataOwnerGeneration().dataOwnerId, 'local');

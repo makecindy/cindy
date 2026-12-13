@@ -24,6 +24,7 @@ import { cn } from '@/lib/utils';
 import { TeamCreationSpinner, type WorkerTeamCreationProgress } from './OrcaTeamEnableProgress';
 import { WorkerMemberField, WorkerRoleField, type SelectableCompanion } from './WorkerFormFields';
 import { OrcaTeamEngineMark, orcaTeamEngineName } from './OrcaTeamEngineMark';
+import { WorkerTeamCreationParticles } from './WorkerTeamCreationParticles';
 import type { WorkerTeamEditorProps, WorkerTeamTaskVoice } from './WorkerTeamMemberFields';
 import { FavoriteStar, TeamFavoriteRows, useWorkerTeamFavorites } from './WorkerTeamFavorites';
 import {
@@ -53,6 +54,9 @@ type StoppedTask = { id: string; initialTask: string };
 
 const TEAM_ADD_POPOVER_CLASS = 'z-modal-popover-nested max-h-[var(--radix-popover-content-available-height)] w-[520px] max-w-[var(--radix-popover-content-available-width)] overflow-y-auto overscroll-contain rounded-xl p-5';
 const TEAM_POPOVER_CLASS = 'z-modal-popover-nested max-h-[var(--radix-popover-content-available-height)] w-[min(340px,calc(100vw-32px))] overflow-y-auto overscroll-contain';
+
+const TEAM_LEAD_CONNECTOR_HEIGHT = 40;
+const TEAM_LEAD_CONNECTOR_PATH = `M1 0v${TEAM_LEAD_CONNECTOR_HEIGHT}`;
 
 function isComposing(event: KeyboardEvent) {
   return event.isComposing || event.keyCode === 229;
@@ -160,6 +164,7 @@ export function WorkerTeamView({
   const showingProgress = Boolean(progress);
   const creatingTeam = progress?.running === true;
   const creatingDevices = progress?.activeCreationDeviceIds ?? activeCreationDeviceIds;
+  const flowActive = open && (!progress || creatingTeam) && Boolean(creatingDevices?.size);
   const leadName = progress?.leadTitle ?? lead.name;
   useEffect(() => {
     if (showingProgress) progressRef.current?.focus({ preventScroll: true });
@@ -895,8 +900,9 @@ export function WorkerTeamView({
                         </div>
                       </div>
                     </div>
-                    <svg aria-hidden width="2" height="26" className="worker-team-lead-line" data-team-creating={creatingTeam || undefined}>
-                      <path d="M1 0v26" />
+                    <svg aria-hidden width="2" height={TEAM_LEAD_CONNECTOR_HEIGHT} className="worker-team-lead-line" data-team-creating={creatingTeam || undefined}>
+                      <path d={TEAM_LEAD_CONNECTOR_PATH} />
+                      {flowActive && <WorkerTeamCreationParticles path={TEAM_LEAD_CONNECTOR_PATH} />}
                     </svg>
                     <section aria-label={t('orca.teamView.members')} data-team-creating={creatingTeam || undefined} className="worker-team-members w-full min-w-0 rounded-xl border border-dashed border-[var(--text-tertiary)] px-4 py-4">
                       <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-12">

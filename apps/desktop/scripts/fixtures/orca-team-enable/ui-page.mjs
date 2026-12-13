@@ -34,6 +34,9 @@ export default {
       await grid.waitFor();
       assert.equal(await canvas.locator('.worker-team-device').count(), 0);
       await canvas.getByText((await ui.t('orca.teamProgress.status.creating')) + ' · ' + local, { exact: true }).waitFor();
+      assert.deepEqual(await canvas.locator('.worker-team-creation-particle animateMotion').evaluateAll(nodes =>
+        nodes.map(node => [node.getAttribute('path'), node.getAttribute('begin'), node.getAttribute('dur')])),
+      [['M1 0v40', '0s', '1.2s'], ['M1 0v40', '0.4s', '1.2s'], ['M1 0v40', '0.8s', '1.2s']]);
       assert.equal(await grid.getByRole('button').count(), 3);
 
       const panel = page.getByRole('complementary', { name: await ui.t('orca.teamProgress.title') });
@@ -81,6 +84,12 @@ export default {
             glow: devices.filter(device => getStyle(device, 'boxShadow') !== 'none').length,
             breath: creating.map(device => getStyle(device, 'animationDuration')),
             blueOutline: creating.every(device => getStyle(device, 'borderTopColor') === getStyle(wire, 'stroke')),
+            particles: Array.from(wire.querySelectorAll('.worker-team-creation-particles animateMotion'), particle => ({
+              duration: particle.getAttribute('dur'),
+              path: particle.getAttribute('path'),
+              opacity: particle.parentElement.querySelector('animate[attributeName="opacity"]').getAttribute('values'),
+            })),
+            connector: wire.querySelector('path').getAttribute('d'),
             wire: getStyle(wire, 'animationDuration'),
             dashed: getStyle(wire, 'strokeDasharray') !== 'none',
             spinners: [...document.querySelectorAll('.worker-team-creation-spinner')].map(spinner => getStyle(spinner, 'animationDuration')),
@@ -96,10 +105,11 @@ export default {
       const steps = await page.evaluate(() => window.creationMotionSteps);
       assert.deepEqual(steps.map(step => step?.count), [0, 1, 2, 3, 4]);
       for (const step of steps) {
-        const running = step.count < 4;
         assert.equal(step.devices, 2);
-        assert.equal(step.dashed, running);
-        assert.equal(step.wire, !reduced && running ? '1.2s' : '0s');
+        assert.deepEqual(step.particles, Array(reduced || step.creating === 0 ? 0 : 3)
+          .fill({ duration: '1.2s', path: step.connector, opacity: '0;1;1;0' }));
+        assert.equal(step.dashed, false);
+        assert.equal(step.wire, '0s');
         assert.equal(step.glow, reduced ? 0 : step.creating);
         assert.ok(step.blueOutline);
         assert.ok(step.breath.every(duration => duration === (reduced ? '0s' : '1.8s')));

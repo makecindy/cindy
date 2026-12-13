@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppearanceMotionContext } from '@/appearance/AppearanceMotionContext';
 import { Tooltip } from '@/components/ui/tooltip';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
@@ -568,19 +569,63 @@ describe('team planner device layout', () => {
     expect(screen.getByDisplayValue('Keep this draft.')).toBeTruthy();
   });
 
-  it('marks the local computer and multiple remote computers as creating at the same time', () => {
+  it('keeps one Lead particle stream while any device is creating and removes it on completion', () => {
     const devices: WorkerTeamDevice[] = ['Mini', 'Studio', 'Other'].map(name => ({
       deviceId: name, name, platform: 'darwin', supported: true, online: true,
     }));
-    render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} devices={devices}
-      activeCreationDeviceIds={new Set([null, 'Mini', 'Studio'])} />);
+    const onSubmit = vi.fn();
+    const planner = (creating: ReadonlySet<string | null>) => (
+      <Planner onSubmit={onSubmit} limits={limitsWithRoom} devices={devices} activeCreationDeviceIds={creating} />
+    );
+    const view = render(planner(new Set()));
     fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
     for (const { name } of devices) fireEvent.click(screen.getByRole('button', { name: `${name} orca.createWorker.deviceOnline` }));
+    const canvas = screen.getByTestId('worker-team-canvas');
+    const line = canvas.querySelector('.worker-team-lead-line');
+    expect(line?.querySelector('.worker-team-creation-particles')).toBeNull();
 
+    view.rerender(planner(new Set([null, 'Mini', 'Studio'])));
     const creating = ['orca.createWorker.thisComputer', 'Mini', 'Studio'];
     expect(creating.map(name => screen.getByRole('region', { name }).getAttribute('data-creating')))
       .toEqual(['true', 'true', 'true']);
     expect(screen.getByRole('region', { name: 'Other' }).hasAttribute('data-creating')).toBe(false);
+    expect(line?.getAttribute('height')).toBe('40');
+    const stream = line?.querySelector('.worker-team-creation-particles');
+    const particles = Array.from(stream?.querySelectorAll('circle') ?? []);
+    expect(particles.map(particle => {
+      const motion = particle.querySelector('animateMotion');
+      const fade = particle.querySelector('animate');
+      return [motion?.getAttribute('path'), motion?.getAttribute('begin'), motion?.getAttribute('dur'),
+        motion?.getAttribute('repeatCount'), fade?.getAttribute('values')];
+    })).toEqual(['0s', '0.4s', '0.8s'].map(begin => [
+      line?.querySelector('path')?.getAttribute('d'), begin, '1.2s', 'indefinite', '0;1;1;0',
+    ]));
+
+    view.rerender(planner(new Set([null, 'Mini', 'Studio'])));
+    view.rerender(planner(new Set(['Studio'])));
+    expect(line?.querySelector('.worker-team-creation-particles')).toBe(stream);
+    expect(Array.from(stream?.querySelectorAll('circle') ?? [])).toEqual(particles);
+
+    view.rerender(planner(new Set()));
+    expect(canvas.querySelector('.worker-team-creation-particles')).toBeNull();
+  });
+
+  it.each(['system', 'Cindy'])('keeps creation status without particles with %s reduced motion', setting => {
+    if (setting === 'system') {
+      vi.stubGlobal('matchMedia', vi.fn(() => ({
+        matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+      })));
+    }
+    render(
+      <AppearanceMotionContext.Provider value={setting === 'Cindy'}>
+        <Planner onSubmit={vi.fn()} limits={limitsWithRoom} activeCreationDeviceIds={new Set([null])} />
+      </AppearanceMotionContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    const canvas = within(screen.getByTestId('worker-team-canvas'));
+    expect(canvas.getByTestId('worker-team-local-grid')).toBeTruthy();
+    expect(canvas.getByText('orca.teamProgress.status.creating · orca.createWorker.thisComputer')).toBeTruthy();
+    expect(screen.getByTestId('worker-team-canvas').querySelector('.worker-team-creation-particles')).toBeNull();
   });
 });
 
