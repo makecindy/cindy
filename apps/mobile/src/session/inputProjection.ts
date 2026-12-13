@@ -126,6 +126,8 @@ export function normalizeInputProjection(value: unknown, fallbackSessionId = '')
     queueAbortPending: record?.queueAbortPending === true,
     error: readString(record?.error),
     errorReason: readString(record?.errorReason),
+    ...(readString(record?.errorInstanceId) ? { errorInstanceId: readString(record?.errorInstanceId) } : {}),
+    ...(readString(record?.errorPersistId) ? { errorPersistId: readString(record?.errorPersistId) } : {}),
     ...(record?.reconnectHandoff === 'disabled' || record?.reconnectHandoff === 'exhausted'
       ? { reconnectHandoff: record.reconnectHandoff } : {}),
     toolLoop: parseMobileToolLoopErrorDetails(record?.toolLoop),

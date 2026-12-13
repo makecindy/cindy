@@ -48,12 +48,12 @@ it('preserves never and rejects invalid durations before writing', async () => {
   expect(readViewerPreferences('computer').idleTimeoutMinutes).toBe(0);
 });
 it.each([false, true])(
-  'defaults protection on and persists explicit toggle choices, including %s',
+  'defaults privacy screen on and lock on exit off, and persists explicit toggle choices, including %s',
   async (enabled) => {
     const file = join(fixture.directory, 'remote-desktop-viewer.json');
     expect(readViewerPreferences('computer')).toMatchObject({
       privacyScreen: true,
-      lockOnExit: true,
+      lockOnExit: false,
     });
     await writeViewerPreferences('computer', { audio: false });
     expect(Object.values(JSON.parse(readFileSync(file, 'utf8')))).toEqual([{ audio: false }]);
@@ -66,7 +66,7 @@ it.each([false, true])(
       privacyScreen: enabled,
       lockOnExit: enabled,
     });
-    expect(readViewerPreferences('other')).toMatchObject({ privacyScreen: true, lockOnExit: true });
+    expect(readViewerPreferences('other')).toMatchObject({ privacyScreen: true, lockOnExit: false });
   },
 );
 

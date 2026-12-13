@@ -4,7 +4,8 @@ import { useIsFocused, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import type { BotDmThreadSummary } from '@cindy/maker-shared';
 import { useAuth } from '@/auth/AuthContext';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { Text } from '@/components/AppText';
 import { fontWeight, lineHeight, spacing, typeScale, useThemedStyles, type ThemeColors } from '@/theme';
 import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
@@ -27,7 +28,8 @@ export function useCompanionThreads({ deviceId, deviceName, botId, sessionId, en
   deviceId: string; deviceName: string; botId: string; sessionId: string; enabled: boolean; avatar: ReactNode; controlsReady?: boolean; active?: boolean;
 }): CompanionThreads | undefined {
   const { accountGeneration } = useAuth();
-  const { invoke, connectionEpoch } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
+  const { connectionEpoch } = useDeviceLinkPeerConnection();
   const focused = useIsFocused();
   const router = useRouter();
   const { t } = useTranslation();

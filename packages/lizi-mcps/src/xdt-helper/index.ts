@@ -149,9 +149,14 @@ export {
 } from './list_sessions.js';
 export {
   registerListTasksTool,
+  boundTaskListItems,
+  LIST_TASKS_MAX_BYTES,
+  type HistoryTaskCallerOwner,
   type HistoryTaskItem,
   type HistoryTaskListCounts,
   type HistoryTaskListResult,
+  type HistoryTaskPhaseFilter,
+  type HistoryTaskScope,
   type HistoryTaskView,
   type ListTasksArgs,
   type ListTasksToolDeps,

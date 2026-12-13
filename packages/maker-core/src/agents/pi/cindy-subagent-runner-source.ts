@@ -9,6 +9,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const { createHash, createHmac, randomUUID } = require('node:crypto');
 const createPiCacheInputTracker = ${createPiCacheInputTracker.toString()};
 const fs = require('node:fs');
+const { createRequire } = require('node:module');
 const path = require('node:path');
 
 const thinkingLevels = new Set(${JSON.stringify(PI_SUBAGENT_THINKING_LEVELS)});
@@ -1161,10 +1162,83 @@ function main() {
     return days * 86400 + hours * 3600 + minutes * 60 + seconds;
   }
 
+  let windowsStartTimeProbeLoaded = false;
+  let windowsStartTimeProbe = null;
+  let lastFallbackStartProbeAt = 0;
+  const FALLBACK_START_TIME_PROBE_INTERVAL_MS = 30000;
+
+  function tryRequireFromRunner(specifier) {
+    try { return require(specifier); } catch (_) {}
+    const anchors = [];
+    if (require.main && typeof require.main.filename === 'string') anchors.push(require.main.filename);
+    anchors.push(path.join(path.dirname(process.execPath), '..', 'package.json'));
+    anchors.push(path.join(path.dirname(process.execPath), 'resources', 'app', 'package.json'));
+    anchors.push(path.join(process.cwd(), 'package.json'));
+    for (let i = 0; i < anchors.length; i += 1) {
+      try { return createRequire(anchors[i])(specifier); } catch (_) {}
+    }
+    return null;
+  }
+
+  function loadWindowsStartTimeProbe() {
+    if (windowsStartTimeProbeLoaded) return windowsStartTimeProbe;
+    windowsStartTimeProbeLoaded = true;
+    if (process.platform !== 'win32') return null;
+    try {
+      const koffi = tryRequireFromRunner('koffi');
+      if (koffi) {
+        const kernel32 = koffi.load('kernel32.dll');
+        const openProcess = kernel32.func('uintptr_t OpenProcess(uint32_t, int, uint32_t)');
+        const getProcessTimes = kernel32.func('int GetProcessTimes(uintptr_t, void *, void *, void *, void *)');
+        const closeHandle = kernel32.func('int CloseHandle(uintptr_t)');
+        windowsStartTimeProbe = function (pid) {
+          if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 4294967295) return null;
+          const handle = openProcess(0x1000, 0, pid);
+          if (BigInt(handle) === 0n) return null;
+          try {
+            const creation = Buffer.alloc(8);
+            const exit = Buffer.alloc(8);
+            const kernel = Buffer.alloc(8);
+            const user = Buffer.alloc(8);
+            if (!getProcessTimes(handle, creation, exit, kernel, user)) return null;
+            if (exit.readBigUInt64LE(0) !== 0n) return null;
+            const filetime = creation.readBigUInt64LE(0);
+            if (filetime <= 116444736000000000n) return null;
+            const seconds = Number((filetime - 116444736000000000n + 5000000n) / 10000000n);
+            return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+          } finally {
+            closeHandle(handle);
+          }
+        };
+        return windowsStartTimeProbe;
+      }
+    } catch (_) {}
+    try {
+      const addon = tryRequireFromRunner('napi-windows-process-start-time');
+      if (addon && typeof addon.getProcessStartTime === 'function') {
+        windowsStartTimeProbe = function (pid) {
+          if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 4294967295) return null;
+          const raw = addon.getProcessStartTime(pid);
+          if (typeof raw !== 'string') return null;
+          const match = /^win32:(\d+)$/.exec(raw);
+          if (!match) return null;
+          const ticks = BigInt(match[1]);
+          if (ticks <= 621355968000000000n) return null;
+          const seconds = Number((ticks - 621355968000000000n + 5000000n) / 10000000n);
+          return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+        };
+        return windowsStartTimeProbe;
+      }
+    } catch (_) {}
+    return null;
+  }
+
   function probeProcessStartTimeSec(pid) {
     const now = Date.now();
     try {
       if (process.platform === 'win32') {
+        const nativeProbe = loadWindowsStartTimeProbe();
+        if (nativeProbe) return nativeProbe(pid);
         const probe = spawnSync('powershell.exe', [
           '-NoProfile', '-NonInteractive', '-Command',
           '[int64]((Get-Process -Id ' + pid + ').StartTime.ToUniversalTime() - [datetime]\'1970-01-01\').TotalSeconds',
@@ -1187,6 +1261,13 @@ function main() {
     try { process.kill(config.parentPid, 0); } catch (error) { alive = error && error.code === 'EPERM'; }
     if (!alive) return false;
     if (typeof config.parentStartTimeSec !== 'number') return true;
+    if (process.platform === 'win32' && !loadWindowsStartTimeProbe()) {
+      const now = Date.now();
+      if (lastFallbackStartProbeAt > 0 && now - lastFallbackStartProbeAt < FALLBACK_START_TIME_PROBE_INTERVAL_MS) {
+        return true;
+      }
+      lastFallbackStartProbeAt = now;
+    }
     const liveStart = probeProcessStartTimeSec(config.parentPid);
     if (liveStart === null) return true;
     return Math.abs(liveStart - config.parentStartTimeSec) <= 5;

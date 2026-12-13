@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   emit: vi.fn(),
   append: vi.fn(),
   queryOne: vi.fn(),
+  warn: vi.fn(),
   boundary: false,
   gatewayBaseUrl: 'https://gateway.test/v1',
   catalog: undefined as Catalog | undefined,
@@ -89,7 +90,13 @@ vi.mock('../../localDb/ipc/bots.js', () => ({
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({
   isProviderModelRouteDisabled: () => false,
 }));
-vi.mock('../semanticExit.js', () => ({ classifyVoiceExit: vi.fn(async () => false) }));
+vi.mock('../../logger.js', () => ({
+  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: h.warn, error: vi.fn() }),
+}));
+vi.mock('../semanticExit.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../semanticExit.js')>(),
+  classifyVoiceExit: vi.fn(async () => false),
+}));
 
 vi.mock('../dialogue.js', () => ({ CompanionCallDialogue: class {
   async start() {}
@@ -129,6 +136,8 @@ beforeEach(() => {
   h.listeners.clear();
   h.trusted.mockReset();
   h.append.mockReset();
+  h.warn.mockReset();
+  h.queryOne.mockReset();
   h.boundary = false;
   h.gatewayBaseUrl = 'https://gateway.test/v1';
   h.catalog = undefined;
@@ -443,6 +452,8 @@ it('keeps untrusted upstream errors generic rather than forwarding their text or
   await expect(call('speak', { callId: 'call', requestId: 'one', text: 'hello' })).rejects.toThrow(
     '[PRECONDITION_FAILED] Voice conversation is unavailable.',
   );
+  expect(h.warn).toHaveBeenCalledWith('IPC operation failed', { operation: 'speak', reason: 'request' });
+  expect(JSON.stringify(h.warn.mock.calls)).not.toContain('private upstream detail');
 });
 
 it('maps gateway 429 quota refusals on realtime start and preview to VOICE_QUOTA_EXCEEDED without leaking body text', async () => {
@@ -495,6 +506,13 @@ it('maps gateway 429 quota refusals on realtime start and preview to VOICE_QUOTA
     await expect(
       call('preview', { ...realtimeSelection, previewId: 'quota-ipc-preview', text: 'Hi' }),
     ).rejects.toThrow('[VOICE_QUOTA_EXCEEDED] Voice conversation quota exhausted.');
+    const task = { ...realtimeSelection, botId: undefined, sessionId: 'ordinary-task', callId: 'shared-model-ipc-call' };
+    const row = { source: 'desktop', status: 'active', hiddenAt: null, remoteHostId: null, orcaRole: null };
+    h.queryOne.mockResolvedValueOnce({ ...row, agentDeviceId: 'share:received-model' });
+    await expect(call('start', task)).rejects.toThrow('[VOICE_QUOTA_EXCEEDED]');
+    h.queryOne.mockResolvedValueOnce({ ...row, agentDeviceId: 'other-device' });
+    await expect(call('start', task)).rejects.toThrow('[PRECONDITION_FAILED]');
+    expect(h.warn).toHaveBeenCalledWith('IPC operation failed', { operation: 'start', reason: 'invalid_session' });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

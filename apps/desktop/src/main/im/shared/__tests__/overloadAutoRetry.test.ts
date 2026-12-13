@@ -871,7 +871,41 @@ describe('createChannelModelGroupOverloadFallback', () => {
     }
   });
 
-  it.each([false, true])('rebuilds Antigravity after a stale model catalog once without switching sources (model group: %s)', (modelGroupAutoSwitch) => {
+  it('switches to a different model immediately on provider safety refusal when Smart Routing auto-switch is enabled', () => {
+    const refusal = {
+      reason: 'provider-safety-refusal',
+      message: 'This content was flagged for possible cybersecurity risk.',
+    };
+    expect(isPreDispatchFallbackCandidateError(refusal)).toBe(false);
+    expect(decideChannelFallbackRecovery({
+      errorData: refusal,
+      sameSourceAttempt: 0,
+      hasOutput: true,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: true,
+      modelGroupAutoSwitch: false,
+      botFallback: true,
+    })).toEqual({ action: 'stop' });
+
+    expect(decideChannelFallbackRecovery({
+      errorData: refusal,
+      sameSourceAttempt: 0,
+      hasOutput: true,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: true,
+      modelGroupAutoSwitch: true,
+      botFallback: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      delayMs: 0,
+      allowBotFallback: false,
+      excludeCurrentModel: true,
+      fallbackReason: 'provider_safety_refusal',
+      forceContinuation: false,
+    });
+  });
+
+  it.each([false, true])('rebuilds Antigravity after a stale model catalog up to twice without switching sources (model group: %s)', (modelGroupAutoSwitch) => {
     const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
     const staleCatalog = {
       reason: 'acp-request-failed',
@@ -900,20 +934,41 @@ describe('createChannelModelGroupOverloadFallback', () => {
       expect(decideChannelFallbackRecovery({
         ...baseInput,
         hasRecoverableSessionContext: true,
-      })).toMatchObject({ action: 'retry-same-source', attempt: 1, maxAttempts: 1, forceContinuation: true });
+      })).toMatchObject({ action: 'retry-same-source', attempt: 1, maxAttempts: 2, forceContinuation: true });
       expect(decideChannelFallbackRecovery({
         ...baseInput,
         hasOutput: true,
-      })).toMatchObject({ action: 'retry-same-source', attempt: 1, maxAttempts: 1, forceContinuation: true });
+      })).toMatchObject({ action: 'retry-same-source', attempt: 1, maxAttempts: 2, forceContinuation: true });
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        hasRecoverableSessionContext: false,
+      })).toMatchObject({ action: 'retry-same-source', attempt: 1, maxAttempts: 2, forceContinuation: false, firstBeatCatalog: true });
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        sameSourceAttempt: 1,
+        hasRecoverableSessionContext: false,
+      })).toMatchObject({ action: 'retry-same-source', attempt: 2, maxAttempts: 2, forceContinuation: false, firstBeatCatalog: true });
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        hasRecoverableSessionContext: true,
+      })).not.toHaveProperty('firstBeatCatalog');
       expect(decideChannelFallbackRecovery({
         ...baseInput,
         sameSourceAttempt: 1,
         hasRecoverableSessionContext: true,
         maxSameSourceAttempts: 4,
+      })).toMatchObject({ action: 'retry-same-source', attempt: 2, maxAttempts: 2, forceContinuation: true });
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        sameSourceAttempt: 2,
+        hasRecoverableSessionContext: true,
+        maxSameSourceAttempts: 4,
       })).toEqual({ action: 'stop' });
       expect(decideChannelFallbackRecovery({
         ...baseInput,
+        sameSourceAttempt: 2,
         hasRecoverableSessionContext: false,
+        maxSameSourceAttempts: 4,
       })).toEqual({ action: 'stop' });
     } finally {
       unbind();

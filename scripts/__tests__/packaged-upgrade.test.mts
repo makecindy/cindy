@@ -1,18 +1,22 @@
 import assert from 'node:assert/strict';
-import type { AddressInfo } from 'node:net';
+import net, { type AddressInfo } from 'node:net';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
-import { appendFile, copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstatSync } from 'node:fs';
+import { appendFile, chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { verifyOriginalInteraction, upgradeEvents } from '../packaged-attach/upgrade/interaction.ts';
 import { verifyDeferredThenApplied, withLaunchIsolation, type BannerProbe, type IsolationEvidence } from '../packaged-attach/upgrade/admission.ts';
 import { verifyRecovery, verifyReplacement, verifySafeReplacement, type HandoffPorts, type Replacement, type RecoveryAttempt } from '../packaged-attach/upgrade/handoff.ts';
-import { checkCandidatePair, serveUpgradePayload } from '../packaged-attach/upgrade/candidate.ts';
+import { checkCandidatePair, serveUpgradePayload, type PackageSource } from '../packaged-attach/upgrade/candidate.ts';
+import { preflight, guestRound, bannerNames } from '../packaged-attach/upgrade/mac-driver.ts';
+import { checkLiveWindow, isMainDocument, waitForMacMainPage } from '../packaged-attach/upgrade/mac-renderer.ts';
+import { runNativeRound, type MacRound, type RoundPorts } from '../packaged-attach/upgrade/mac-round.ts';
 import { observeMacUpdate } from '../packaged-attach/upgrade/mac-update-log.ts';
 import { Latch, replyText } from '../packaged-attach/latch.mts';
 import type { Message } from '../packaged-attach/renderer.ts';
@@ -25,7 +29,7 @@ const pending = { sessionId: 'task-c', requestId: 'ask', kind: 'permission' };
 const token = 'test-host-token';
 
 test('original interaction survives window replacement; rejecting and rebuilding its ID fails before answering', { timeout: 5000 }, async t => {
-  for (const scenario of ['original', 'rebuild', 'late duplicate', 'wrong choice']) {
+  for (const scenario of ['original', 'rebuild', 'late duplicate', 'wrong choice', 'window timeout']) {
     const rebuild = scenario === 'rebuild';
     const hub = createEventHub();
     const broker = createInteractionBroker({ hub });
@@ -39,7 +43,8 @@ test('original interaction survives window replacement; rejecting and rebuilding
     let original!: ReturnType<typeof ask>;
     let effects = 0, answers = 0, originalDecision = '';
     const handoff = replacement('', scope);
-    const run = verifyOriginalInteraction(scope, token, pending, {
+    if (scenario === 'window timeout') handoff.ports.observeReplacement = () => waitForMacMainPage(0, () => undefined);
+    const originalProbe: RoundPorts['original'] = {
       start() {
         original = ask();
         const result = original.then(decision => {
@@ -71,12 +76,19 @@ test('original interaction survives window replacement; rejecting and rebuilding
           requestId: pending.requestId, reason: 'resolved', decision });
         return answer;
       },
-    }, AbortSignal.timeout(4000));
+    };
+    const run = runNativeRound('continuity', roundFixture(originalProbe), AbortSignal.timeout(4000)).then(row => {
+      assert.ok('readySeq' in row.evidence);
+      return row.evidence;
+    });
     if (rebuild) {
       await assert.rejects(run, /original request replaced/);
       assert.deepEqual([answers, effects, originalDecision], [0, 0, 'deny']);
     } else if (scenario === 'wrong choice') {
       await assert.rejects(run, /explicit confirmation required/);
+      assert.equal(answers, 0);
+    } else if (scenario === 'window timeout') {
+      await assert.rejects(run, { message: 'window-not-ready' });
       assert.equal(answers, 0);
     } else if (scenario === 'late duplicate') {
       await assert.rejects(run, { name: 'AssertionError' });
@@ -339,6 +351,10 @@ test('update manifest and download refer to the same pinned payload in a strictl
   const bytes = await (await fetch(service.baseUrl + '/' + manifest.app.hotfix.file)).arrayBuffer();
   assert.deepEqual(Buffer.from(bytes), body);
   assert.deepEqual(await service.receipt(), { manifests: 1, downloads: 1, ...pin });
+  await writeFile(file, body);
+  const linux = await serveUpgradePayload(dir, file, { ...pair.next, target: 'linux-x64' }, pin, 'installer');
+  try { assert.deepEqual((await (await fetch(linux.baseUrl + '/manifest-linux-x64.json')).json()).app.installer, { file: 'cindy-update.deb', ...pin });
+    assert.deepEqual(Buffer.from(await (await fetch(linux.baseUrl + '/cindy-update.deb')).arrayBuffer()), body); } finally { await linux.close(); }
 });
 
 test('native swap evidence is scoped to fresh log bytes, the installation and the original process', async t => {
@@ -370,9 +386,9 @@ test('native swap evidence is scoped to fresh log bytes, the installation and th
     await assert.rejects(fresh.finish());
   }
   await t.test('rejects replacement of the initial bytes on the same inode', async () => {
-    await writeFile(file, 'original\n');
+    await writeFile(file, 'A' + 'x'.repeat(10999));
     const fresh = await witness();
-    await writeFile(file, 'replaced\n' + lines(success));
+    await writeFile(file, 'B' + 'x'.repeat(10999) + lines(success));
     await assert.rejects(fresh.finish(), /boundary/);
   });
   await t.test('requires one complete product outcome for this application', async () => {
@@ -468,6 +484,11 @@ test('the image witness measures cloned bytes and emits a guest-verifiable envel
   const binary = path.join(dir, 'image-fixture');
   await promisify(execFile)('/usr/bin/xcrun', ['swiftc', '-target', 'arm64-apple-macos15.0', '-parse-as-library',
     'scripts/packaged-attach/upgrade/MacUpgradeImageWitness.swift', 'scripts/__tests__/fixtures/mac-upgrade-image.swift', '-o', binary]);
+  const archive = path.join(dir, 'archive-fixture');
+  await promisify(execFile)('/usr/bin/xcrun', ['swiftc', '-D', 'UPGRADE_RECEIPT_TEST', '-target', 'arm64-apple-macos15.0', '-parse-as-library',
+    'scripts/packaged-attach/upgrade/MacUpgradeImageWitness.swift', 'scripts/packaged-attach/upgrade/mac-vm-run.swift',
+    'scripts/__tests__/fixtures/mac-upgrade-receipt.swift', '-o', archive]);
+  await promisify(execFile)(archive);
   const windowFixture = path.join(dir, 'window-fixture');
   const entry = path.join(dir, 'main.swift');
   await copyFile('scripts/packaged-attach/upgrade/mac-guest-observation.swift', entry);
@@ -484,4 +505,231 @@ test('the image witness measures cloned bytes and emits a guest-verifiable envel
     },
   });
   assert.deepEqual(result, { status: 'opened', result: 1 });
+});
+
+function roundFixture(original: RoundPorts['original']): RoundPorts {
+  const state = { host: original.replacement.host, pending, history: original.replacement.oldSnapshot, modelRequests: 1, modelCommits: 0 };
+  const fail: RecoveryAttempt = { source: 'updater', openExit: 1, processObserved: false, windowReady: false };
+  const ok: RecoveryAttempt = { ...fail, openExit: 0, processObserved: true, windowReady: true };
+  return { original, banner: banner(), blocker, token, log: {
+    waitForOldExit: async () => { const exit = await original.handoff.waitForOldExit(); assert.equal(exit.cause, 'self'); return { ...exit, cause: 'self' }; },
+    finish: async () => ({ firstOpenExit: 0, updaterRetried: false, processStartFailed: false }) },
+    failureSnapshot: async () => state, observeFirstFailure: async () => state, launchAttempts: async () => [fail, ok],
+    manualOpen: async () => ({ ...ok, source: 'user' }), readRecovered: async () => state, seal: async () => {} };
+}
+
+test('native upgrade binds safe application, old exit, automatic retry and one eligible manual reopen', async () => {
+  for (const round of ['safe','updater-retry','manual-reopen'] as const) {
+    for (const fault of ['', 'old alive', 'wrong log', 'early manual', 'process without window', 'log observed process', 'window timeout']) {
+      if (['early manual','process without window','log observed process'].includes(fault) && round !== 'manual-reopen') continue;
+      if (fault === 'window timeout' && round !== 'safe') continue;
+      const { input, ports } = replacement(fault === 'old alive' ? 'killed' : '');
+      if (fault === 'window timeout') ports.observeReplacement = () => waitForMacMainPage(0, () => undefined);
+      const unused = () => { throw Error('unexpected call'); };
+      const p = roundFixture({ replacement: input, handoff: ports, start: unused, pending: unused, publishMarker: unused, respond: unused,
+        confirmUpgrade: async id => ({ clickId: id, confirmationClickId: id, choice: 'continue', applyCount: 1 }) });
+      let manual = 0;
+      const open = p.manualOpen;
+      p.manualOpen = () => { manual++; return open(); };
+      const retry = round !== 'safe', failed = round === 'manual-reopen';
+      p.log.finish = async () => ({ firstOpenExit: fault === 'wrong log' ? 2 : Number(retry), updaterRetried: retry, processStartFailed: failed && fault !== 'log observed process' });
+      if (failed && fault !== 'early manual') {
+        const [first] = await p.launchAttempts(2);
+        p.launchAttempts = async () => [first, { ...first, processObserved: fault === 'process without window' }];
+      }
+      const run = runNativeRound(round, p, AbortSignal.timeout(3000));
+      if (fault === 'process without window' || fault === 'window timeout') await assert.rejects(run, { message: 'window-not-ready' });
+      else if (fault) await assert.rejects(run);
+      else assert.equal((await run).round, round);
+      assert.equal(manual, Number(failed && !fault));
+    }
+  }
+});
+
+test('pins, dedicated image and live renderer version are independent prerequisites', async () => {
+  const pins = { candidate: 'a'.repeat(40), baseline: 'b'.repeat(40), artifact: '12', candidateArtifact: '13', round: 'safe' as const };
+  const image = { driver: pins.candidate, profile: '', log: '', hostDigest: '', old: {} as PackageSource, next: {} as PackageSource,
+    share: '/fixture/share', target: { uid: 501, bundle: '/fixture/Test.app', image: 'image', policyDigest: '', tag: 'tag', publicKey: 'key' } };
+  for (const key of ['candidate','baseline','artifact','candidateArtifact','round'])
+    assert.equal(preflight({ ...pins, [key]: '' }, image)?.reason, 'immutable-candidates');
+  for (const change of [{ share: '' }, ...['image','tag','publicKey'].map(key => ({ target: { ...image.target, [key]: '' } }))])
+    assert.equal(preflight(pins, { ...image, ...change })?.reason, 'dedicated-image-or-mailbox');
+  assert.equal(preflight(pins)?.status, 'blocked');
+  if (process.env.CINDY_TEST_HEADLESS_ONLY === '1') assert.equal((await guestRound(pins)).status, 'blocked');
+  const document = 'file:///Applications/Test.app/Contents/Resources/app.asar/.vite/renderer/main_window/index.html';
+  assert.ok(isMainDocument(document + '#/cc-agent/new', document));
+  for (const url of [document + '?q=1#/cc-agent/new', document + '.bak#/cc-agent/new', 'https://localhost/#/cc-agent/new'])
+    assert.equal(isMainDocument(url, document), false);
+  assert.ok(bannerNames(['ariaExpanded'], '2.0').includes('重启以应用更新 2.0'));
+  assert.ok(bannerNames(['cancelAria'], '').includes('取消更新'));
+  const build = replacement().input.newBuild;
+  const live = { owner: host.owner, client: true, version: build.version };
+  checkLiveWindow(live, build, host);
+  assert.throws(() => checkLiveWindow({ ...live, version: '1.0' }, build, host), /running app version/);
+  assert.throws(() => checkLiveWindow({ ...live, owner: 'another' }, build, host));
+});
+
+test('guest measurement socket is private from its first bind', { skip: process.platform === 'win32' }, async t => {
+  const { serveGuestMeasurements } = await import('../packaged-attach/upgrade/mac-guest-entry.ts');
+  const base = await mkdtemp(path.join(await realpath(os.tmpdir()), 'obs-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  await chmod(base, 0o755);
+  await assert.rejects(serveGuestMeasurements(path.join(base, 'wide.sock'), randomUUID(), 'safe'));
+  const listen = net.Server.prototype.listen, mask = process.umask(0), modes: number[] = [];
+  net.Server.prototype.listen = function (this: net.Server, ...args: unknown[]) {
+    const server = Reflect.apply(listen, this, args) as net.Server;
+    modes.push(lstatSync(String(args[0])).mode & 0o777);
+    return server;
+  } as typeof listen;
+  try {
+    await mkdir(path.join(base, 'existing'), { mode: 0o700 });
+    for (const dir of ['existing', 'created']) await (await serveGuestMeasurements(path.join(base, dir, 'observer.sock'), randomUUID(), 'safe'))();
+  } finally { net.Server.prototype.listen = listen; process.umask(mask); }
+  assert.deepEqual(modes, [0o600, 0o600]);
+  assert.equal(lstatSync(path.join(base, 'created')).mode & 0o777, 0o700);
+});
+
+const guestScenarios = ['safe','continuity','updater-retry','manual-reopen','mixed apply','replay click','unknown origin','window without readiness',
+  'changed at first failure','no sources','retry other process','manual other process','late apply','late manual events','manual never ends','concurrent prepare'] as const;
+for (const scenario of guestScenarios) test('guest measurement socket ' + scenario, { timeout: 20000, skip: process.platform === 'win32' }, async t => {
+  const { serveGuestMeasurements } = await import('../packaged-attach/upgrade/mac-guest-entry.ts');
+  const { startImageObserver } = await import('../packaged-attach/upgrade/mac-guest-entry.ts');
+  const { instrumentation } = await import('../packaged-attach/upgrade/mac-driver.ts');
+  const dir = await mkdtemp(path.join(await realpath(os.tmpdir()), 'obs-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  {
+    const round = ['window without readiness','changed at first failure','manual other process','late manual events','manual never ends'].includes(scenario)
+      ? 'manual-reopen' : scenario === 'retry other process' ? 'updater-retry'
+      : ['mixed apply','replay click','unknown origin','no sources','late apply','concurrent prepare'].includes(scenario) ? 'safe' : scenario as MacRound;
+    const hub = createEventHub(), broker = createInteractionBroker({ hub });
+    const server = createHostServer({ token, instanceId: host.instance, events: hub });
+    server.listen(0,'127.0.0.1'); await once(server,'listening');
+    const scope = { ...host, baseUrl: 'http://127.0.0.1:' + (server.address() as AddressInfo).port };
+    const { input, ports } = replacement('', scope), abort = t.signal;
+    const entered = Promise.withResolvers<void>();
+    const snapshot = () => ({ host:scope, pending, history:input.oldSnapshot, modelRequests:1, modelCommits:0 });
+    const run = randomUUID(), socket = path.join(dir, 'observer.sock');
+    let emit!: Parameters<import('../packaged-attach/upgrade/mac-guest-entry.ts').GuestSources['arm']>[1];
+    let lastId = '';
+    const ok: RecoveryAttempt = { source:'updater',openExit:0,processObserved:true,windowReady:true };
+    const fail: RecoveryAttempt = { source:'updater',openExit:1,processObserved:false,windowReady:false };
+    let attempt = 0;
+    const calls = { prepare: 0, resolve: 0 }, held = Promise.withResolvers<void>(), launched = scenario.endsWith('other process') ? { pid:31, birth:'other' } : { pid:29, birth:'t2' };
+    function sample(a: RecoveryAttempt) {
+      attempt++;
+      emit({kind:'open-start',attempt,source:a.source});
+      const firstState = snapshot();
+      if (attempt === 1 && scenario === 'changed at first failure') firstState.modelCommits++;
+      emit({kind:'open-exit',attempt,code:a.openExit,failureState:firstState});
+      if (a.processObserved) emit({kind:'main-start',attempt,...launched});
+      if (a.windowReady) emit({kind:'main-ready',attempt,...launched});
+      emit({kind:'observation-end',attempt,failureState:snapshot()});
+    }
+    const child = scenario === round || scenario === 'late apply' || scenario === 'late manual events';
+    const start = child ? startImageObserver : (...args: Parameters<typeof startImageObserver>) => serveGuestMeasurements(...args, 300);
+    const close = scenario === 'no sources' ? await serveGuestMeasurements(socket,run,round) : await start(socket, run, round, {
+      capabilities: async () => ['native-launch-events','renderer-inspector','original-invocation','click-correlation','synthetic-owner','model-queue-latches','native-open-fault'],
+      arm: async (_, listener) => { emit = listener; },
+      nextLaunch: async old => ({ pid:old ? 29 : 17,birth:old ? 't2':'t1',inspectorPort:9222 }),
+      subscription: async () => ({ protocol:2,seq:12,instance:scope.instance,generation:scope.generation }),
+      prepare: async () => {
+        calls.prepare++;
+        if (calls.prepare > 1) held.resolve();
+        if (scenario === 'concurrent prepare') await held.promise;
+        return { ...input, blocker };
+      },
+      observeClick: async id => { lastId = id; },
+      bannerState: async () => ({ pid:17,versionReady:'2.0.0',taskReadable:true,active:broker.hasPending(pending.sessionId) ? [blocker] : [],
+        pending:broker.hasPending(pending.sessionId) ? [pending] : [],confirmVisible:false,replacements:0 }),
+      resolve: async () => { calls.resolve++; assert.ok(broker.respond(pending.sessionId,pending.requestId,{ kind:'permission',behavior:'allow' })); return 1; },
+      snapshot: async () => snapshot(), latch: value => ports.control(value as Record<string,string>), waitPending:() => entered.promise,
+      requestPermission: async request => {
+        const result = broker.requestHost(pending.sessionId, request, abort, {isCurrent:() => true});
+        entered.resolve();
+        return await result as {kind:string; behavior:string};
+      },
+      seal: async () => {},
+    });
+    const call = instrumentation(socket, run, abort);
+    try {
+      const caps = await call<string[]>('capabilities',{round});
+      if (scenario === 'no sources') { assert.deepEqual(caps,[]); await assert.rejects(call('next-launch',{})); return; }
+      assert.ok(caps.includes('original-invocation'));
+      await call('arm-launch-observer',{ ...scope, round, bundle:input.old.bundle });
+      await call('next-launch',{oldPid:0,bundle:input.old.bundle});
+      if (scenario === 'concurrent prepare') {
+        const settled = async (op: string, value: object) => {
+          const both = [call(op,value), call(op,value)];
+          for (const reply of both) reply.catch(() => {}).finally(() => held.resolve());
+          return (await Promise.allSettled(both)).map(r => r.status).sort();
+        };
+        assert.deepEqual(await settled('prepare-business',{round,pid:17}), ['fulfilled','rejected']);
+        assert.deepEqual(await settled('resolve-blocker',pending), ['fulfilled','rejected']);
+        assert.deepEqual(calls, { prepare: 1, resolve: 1 });
+        return;
+      }
+      await call('prepare-business',{round,pid:17});
+      const click = async <T,>(id:string, choice:'later'|'continue') => {
+        await call('observe-banner-click',{id,pid:17});
+        assert.equal(lastId,id);
+        const busy = broker.hasPending(pending.sessionId), pid = 17;
+        emit({kind:'click-query',pid,id,busy,categories:busy ? ['conversation'] : []});
+        if (busy) emit({kind:'confirmation',pid,id,action:'shown'});
+        if (await call('banner-confirmation-shown',{id})) emit({kind:'confirmation',pid,id,action:choice});
+        if (!busy || choice === 'continue') {
+          emit({kind:'apply',pid,id:scenario === 'unknown origin' ? null : id});
+          if (scenario === 'mixed apply') emit({kind:'apply',pid,id:null});
+          if (round === 'updater-retry' || round === 'manual-reopen') {
+            sample(fail);
+            sample(round === 'updater-retry' ? ok : { ...fail, processObserved:scenario === 'window without readiness' });
+          }
+        }
+        const result = await call<T>('observed-banner-result',{id,choice});
+        if (scenario === 'replay click') await assert.rejects(call('observe-banner-click',{id,pid:17}));
+        return result;
+      };
+      const original: RoundPorts['original'] = {
+        replacement:input, handoff:{ ...ports, control: value => call('model-latch',value), async observeReplacement() {
+          const w = await ports.observeReplacement(), launch = await call<{pid:number; birth:string}>('next-launch',{oldPid:17,bundle:input.old.bundle});
+          assert.ok(launch.pid === w.pid && launch.birth === w.started);
+          return w;
+        } },
+        start:() => ({result:call('invoke-original',pending),effects:() => call('original-effect-count',pending)}),
+        pending:async () => { assert.equal(broker.pending(pending.sessionId)[0].requestId,pending.requestId); return pending; },
+        confirmUpgrade:id => click(id,'continue'),respond:async d => broker.respond(pending.sessionId,pending.requestId,d),
+        publishMarker:async (sessionId,title) => { hub.publish({type:'session_changed',sessionId,patch:{title}}); },
+      };
+      const rp = roundFixture(original);
+      rp.banner = { state:() => call('banner-state'),click,resolve:p => call('resolve-blocker',p),applySources:() => call('apply-sources') };
+      rp.failureSnapshot = () => call('business-snapshot');
+      rp.observeFirstFailure = () => call('snapshot-at-first-open-failure');
+      rp.launchAttempts = count => call('native-open-attempts',{count});
+      rp.manualOpen = () => {
+        // real-wait: 复现评审中晚 80 ms 到达的合法手工启动事件，验证有界等待
+        if (scenario === 'late manual events') setTimeout(() => sample({...ok,source:'user'}), 80);
+        else if (scenario !== 'manual never ends') sample({...ok,source:'user'});
+        return call('manual-launch-attempt');
+      };
+      rp.readRecovered = () => call('business-snapshot');
+      let sealed: { effects: number } | undefined;
+      rp.seal = async attempts => { sealed = await call('seal-observation',{round,attempts}); };
+      rp.log.finish = async () => {
+        if (scenario === 'late apply') emit({kind:'apply',pid:17,id:lastId});
+        return {firstOpenExit:round.includes('retry') || round === 'manual-reopen' ? 1:0,
+          updaterRetried:round.includes('retry') || round === 'manual-reopen',processStartFailed:round === 'manual-reopen'};
+      };
+      const receipt = runNativeRound(round,rp,abort);
+      const refused = { 'window without readiness': /window-not-ready/, 'mixed apply': /contradicting-evidence/, 'unknown origin': /contradicting-evidence/,
+        'late apply': /contradicting-evidence/, 'manual never ends': /observation-timeout/, 'retry other process': /measurement rejected/,
+        'manual other process': /measurement rejected/ } as Record<string, RegExp>;
+      if (child && scenario !== 'late apply' || scenario === 'replay click') {
+        assert.equal((await receipt).round,round);
+        assert.equal(sealed?.effects,Number(round === 'continuity' || round === 'safe'));
+        await assert.rejects(call('apply-sources',{}), /rejected/);
+      } else await assert.rejects(receipt, refused[scenario] ?? Error);
+    } finally {
+      broker.dispose(); await close();
+      server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  }
 });

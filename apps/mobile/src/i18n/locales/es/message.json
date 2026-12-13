@@ -259,6 +259,9 @@
     "handoffCoverageComplete": "Se ha transferido todo el historial de la conversación",
     "handoffCoverageCondensed": "Se han condensado los mensajes anteriores. El historial completo sigue disponible.",
     "handoffContentTitle": "Contenido del traspaso",
+    "resumedComplete": "Tarea reanudada con el historial intermedio",
+    "resumedCondensed": "Tarea reanudada con las novedades resumidas",
+    "workLogSize": "Registro de trabajo · {{total}}",
     "sessionResumedPill": "Tarea original reanudada",
     "handoffContentDesc": "Handoff: resumen de contexto enviado al nuevo motor al cambiar (no forma parte de la transcripción del chat; se muestra solo aquí)",
     "handoffContentDescEnglishSource": "Handoff: resumen de contexto enviado al nuevo motor al cambiar (no forma parte de la transcripción del chat; se muestra solo aquí)",
@@ -758,8 +761,8 @@
       "summaryWithProvider": "Cindy envió tu solicitud tal cual, pero la política de seguridad y contenido de {{provider}} bloqueó la salida. No es una moderación de Cindy ni un bloqueo de complementos locales.",
       "cause1": "El mensaje, un archivo adjunto o el contexto previo activaron las reglas de seguridad del proveedor.",
       "cause2": "Un filtro de seguridad detuvo la respuesta del modelo a mitad de generación.",
-      "action1": "Reintentar exactamente igual suele volver a bloquearse; reformula la solicitud o retira la parte conflictiva antes de reenviar.",
-      "action2": "Si el bloqueo proviene del contexto anterior, inicia una tarea nueva o cambia a otro modelo."
+      "action1": "Usa «Cambiar de modelo y reintentar» para continuar con otro modelo (el mismo modelo suele volver a bloquearse) o reformula la solicitud antes de reenviar.",
+      "action2": "Con el cambio automático de Enrutamiento inteligente activado, los bloqueos de seguridad cambian automáticamente a otro modelo conservando el historial previo."
     },
     "overload": {
       "title": "Por qué el servicio está ocupado",

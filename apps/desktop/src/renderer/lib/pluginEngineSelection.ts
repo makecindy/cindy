@@ -13,6 +13,7 @@ import {
   pluginEngineKeyFromProviderId,
   resolveHostRoutedPluginHarnessModelId,
   supportsPluginEngineHostProvider,
+  supportsPluginEngineHostModel,
   type PluginEngineEffort,
   type PluginEngineModel,
   type PluginEnginePermissionMode,
@@ -130,7 +131,8 @@ export function resolveActivePluginEngine(
       return null;
     }
     const modelId = selection.modelId?.trim();
-    if (!modelId || modelId === PLUGIN_ENGINE_DEFAULT_MODEL) return null;
+    if (!modelId || modelId === PLUGIN_ENGINE_DEFAULT_MODEL || !supportsPluginEngineHostModel(engine, hostProviderId, modelId,
+      id => isHostModelXaiSubscription(id, providers?.find(provider => provider.id === id)))) return null;
     return {
       engine: { ...engine, providerId: selection.providerId },
       modelId,
@@ -139,7 +141,7 @@ export function resolveActivePluginEngine(
     };
   }
   const engine = engines.find((item) => isSamePluginEngineChoice(item, selection));
-  if (!engine || !isPluginEngineSelectable(engine)) return null;
+  if (!engine || !isPluginEngineSelectable(engine) || engine.boundByokModels !== undefined) return null;
   const known = engine.models.some((model) => model.id === selection.modelId);
   const modelId = known ? selection.modelId : PLUGIN_ENGINE_DEFAULT_MODEL;
   return {
@@ -187,7 +189,7 @@ export function resolvePluginEngineSessionSwitchEffort(
 export function pluginEngineModelRows(
   engine: Pick<PluginEngineView,
     'models' | 'defaultModelAllowed' | 'hostModelRouting' | 'byokModelRelay'
-    | 'hostModelRoutingDeclared' | 'accounts' | 'standaloneProvider' | 'disabledModels'
+    | 'hostModelRoutingDeclared' | 'accounts' | 'standaloneProvider' | 'disabledModels' | 'boundByokModels'
   >,
   activeModelId?: string | null,
   purpose: PluginEngineEffortPurpose = 'new-task',

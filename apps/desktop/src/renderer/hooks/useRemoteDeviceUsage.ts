@@ -204,11 +204,7 @@ export function useRemoteCodexRateLimits(
   deviceId: string | null,
   providerId?: string,
 ): MobileCodexRateLimitsResult | null {
-  const snapshot = codexNativeRateLimitsMirror.useMirror(deviceId, providerId);
-  useEffect(() => {
-    if (deviceId) codexNativeRateLimitsMirror.request(deviceId, providerId);
-  }, [deviceId, providerId]);
-  return snapshot;
+  return codexNativeRateLimitsMirror.useMirror(deviceId, providerId);
 }
 
 export const requestRemoteCodexRateLimitsRefresh = codexNativeRateLimitsMirror.request;
