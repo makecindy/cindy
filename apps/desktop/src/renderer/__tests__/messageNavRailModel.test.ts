@@ -29,6 +29,7 @@ import {
 } from '@/components/chat/messageNavRailModel';
 import { forwardNavRailWheel } from '@/components/chat/messageNavRailWheel';
 import { placeAnsweredAskUserMessages } from '@/components/chat/askUserMessagePlacement';
+import { mapServerMessages } from '@/lib/makerChatStore';
 
 function msg(
   partial: Partial<ChatMessage> & { clientId: string; role: ChatMessage['role'] },
@@ -116,6 +117,21 @@ describe('answered question navigation', () => {
       { id: 'member', preview: 'Blue', isOwn: false, responderName: 'Lin' },
     ]);
     expect(entries.filter((entry) => entry.isOwn).map((entry) => entry.id)).toEqual(['partial', 'image']);
+  });
+
+  it('restores a saved image-only answer as an entry after reopening the conversation', () => {
+    const [saved] = mapServerMessages([{
+      id: 'row-image-answer', clientId: 'image-answer', sessionId: 'session', role: 'ask_user',
+      content: {
+        status: 'answered', questions: [{ id: 'place', question: 'Where?' }], answers: {},
+        images: [{ url: 'https://example.com/photo.png', mimeType: 'image/png', originalName: 'photo.png' }],
+      },
+      createdAt: '2026-01-01T00:00:00Z', toolUseId: null, agentMeta: null,
+    }]);
+    expect(saved.askUserStatus).toBe('answered');
+    expect(deriveNavRailEntries([saved])).toMatchObject([
+      { id: 'image-answer', preview: '', attachmentsOnly: 1, isOwn: true, isAnswer: true },
+    ]);
   });
 });
 
