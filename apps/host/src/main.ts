@@ -2520,6 +2520,7 @@ const ensureHostAttachedWorktreeReady = (sessionId: string, workingDir: string) 
 const sessionControlAdmission = createSessionControlAdmission(profileOccupancy.admission,
   () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(), onAppSessionInvalidated);
 const inputQueue = createInputQueue({
+  getLocalDeviceId: () => currentDeviceId,
   sessionControlAdmission,
   restoreManagedWorktree: ensureHostManagedWorktreeReady,
   maintenance,

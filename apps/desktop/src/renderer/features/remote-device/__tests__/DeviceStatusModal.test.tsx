@@ -5,7 +5,9 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, options?: { port?: number }) => options?.port === undefined ? key : `${key}:${options.port}`,
+  }),
   Trans: ({ i18nKey }: { i18nKey: string }) => i18nKey,
 }));
 
@@ -96,6 +98,7 @@ import { CINDY_MARK_EARRING_COLOR } from '@cindy/model-providers/branding';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import type { MyDevicesCloudSlot } from '@/components/settings/MyDevicesPanel';
 import type { DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
+import { toast } from '@/lib/toast';
 import type { PeerLinksState } from '@/features/remote-connection-v2/usePeerLinks';
 import { __resetControlledBannerForTests } from '../ControlledBanner';
 import { DeviceConnectionIndicator } from '../DeviceConnectionIndicator';
@@ -625,6 +628,26 @@ describe('DeviceStatusModal self-device settings navigation', () => {
     );
     expect(screen.getByText('settings.remoteControl.v2.protocolInfo.agentNet')).toBeTruthy();
     expect(screen.getByText('settings.remoteControl.v2.protocolInfo.deviceLink')).toBeTruthy();
+  });
+
+  it('shows the conflicting relay port and falls back to translated errors without exposing raw messages', ({ onTestFinished }) => {
+    mockSettingsRef.current = makeSettings([makeDevice('self', 'Studio Mac', { isSelf: true })]);
+    openDeviceStatusModal({ tab: 'this-device' });
+    render(<MemoryRouter><DeviceStatusModal /></MemoryRouter>);
+
+    const error = vi.spyOn(toast, 'error').mockReturnValue('relay-error');
+    onTestFinished(() => error.mockRestore());
+    const report = (detail: { code: string; port?: number; message?: string }) =>
+      fireEvent(window, new CustomEvent('agent-net-preference-error', { detail }));
+    report({ code: 'PORT_IN_USE', port: 17443 });
+    report({ code: 'PORT_IN_USE', message: 'raw bind error' });
+    report({ code: 'unexpected relay error' });
+
+    expect(error.mock.calls).toEqual([
+      ['settings.remoteControl.relay.errors.PORT_IN_USE:17443'],
+      ['settings.remoteControl.relay.errors.START_FAILED'],
+      ['settings.remoteControl.relay.errors.FAILED'],
+    ]);
   });
 
   it('shows only the device topology graph in modal Topology tab without provider sub-tab or duplicate recent-activity icon', () => {

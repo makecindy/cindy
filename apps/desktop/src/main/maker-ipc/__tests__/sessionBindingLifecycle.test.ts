@@ -342,6 +342,7 @@ describe('close/rebuild input policy', () => {
       const h = harness<TestSession>();
       const session = new TestSession();
       const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
         sendToAgent: vi.fn(),
         steerToAgent: vi.fn(),
         abortSession: vi.fn(),
@@ -461,6 +462,7 @@ describe('binding with the real maker-core Session', () => {
         },
       );
       const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
         sendToAgent,
         steerToAgent: vi.fn(),
         abortSession: vi.fn(),
@@ -544,6 +546,7 @@ describe('binding with the real maker-core Session', () => {
       return { kind: 'session-dispatch', source: 'owner-boundary-test', dispatched: true };
     });
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent, steerToAgent: vi.fn(), abortSession: () => abort.promise,
       isTurnRunning: () => tracker.isSessionTurnDispatchBoundaryBusy('task'),
       hasPendingInteraction: () => false, getAgentKind: () => 'codex',

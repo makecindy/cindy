@@ -8,6 +8,7 @@ import { toast } from '@/lib/toast';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import { ChatSessionFileProvider } from '../ChatSessionFileContext';
 import type { SessionFileOrigin } from '@/lib/sessionFileOrigin';
+import { parseRemoteMediaManualRetry, stripRemoteMediaRetry } from '../../../../shared/remoteMediaUrl';
 
 const label = (key: string) => i18n.t(key);
 const chatStat = vi.fn();
@@ -124,11 +125,16 @@ describe('remote references that cannot be fetched', () => {
       expect(el).toBeTruthy();
       return el!;
     });
+    const initialSrc = img.getAttribute('src') ?? '';
+    expect(parseRemoteMediaManualRetry(initialSrc)).toBeUndefined();
     fireEvent.error(img);
     expect(await screen.findByText(`${hash}.png`)).toBeTruthy();
     expect(screen.queryByText(/Y2luZHktbWVkaWE/)).toBeNull();
     const retryBtn = await screen.findByRole('button', { name: `${label('commonUi.retry')}: ${hash}.png` });
     fireEvent.click(retryBtn);
     await waitFor(() => expect(container.querySelector('img')).toBeTruthy());
+    const retriedSrc = container.querySelector('img')?.getAttribute('src') ?? '';
+    expect(parseRemoteMediaManualRetry(retriedSrc)).toBeTruthy();
+    expect(stripRemoteMediaRetry(retriedSrc)).toBe(initialSrc);
   });
 });

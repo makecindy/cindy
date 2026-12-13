@@ -605,6 +605,7 @@ it.each(['pi', 'codex', 'claude-code', 'acp', 'unavailable', 'disabled', 'acp-di
   const accepted = vi.fn();
   const transaction = createMakerSendTransaction(deps);
   const queue = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent: async (id, msg, opts, sendOpts) =>
       (await transaction.sendToAgentAccepted(id, msg, opts, sendOpts)).outcome,
     sendToSessionHint: () => started ? hint : undefined,
@@ -830,6 +831,7 @@ it('relays a late Feishu answer through the Desktop input queue and send transac
   const accepted = vi.fn();
   const transaction = createMakerSendTransaction(deps);
   const queue = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent: async (id, msg, opts, sendOpts) =>
       (await transaction.sendToAgentAccepted(id, msg, opts, sendOpts)).outcome,
     isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
@@ -2503,6 +2505,7 @@ describe('maker SEND transaction', () => {
     registerMakerSessionSendHandler(ipc, transaction);
     const accepted = vi.fn();
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (id, message, opts, sendOpts) =>
         (await ipc.invoke(MAKER_INVOKE.SEND, id, message, { id, ...opts }, sendOpts) as DesktopMakerSendResult).outcome,
       isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
@@ -2611,6 +2614,7 @@ describe('maker SEND transaction', () => {
         },
       );
       const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
         sendToAgent, steerToAgent: vi.fn(), abortSession: vi.fn(),
         isTurnRunning: () => false, hasPendingInteraction: () => false,
         getAgentKind: () => 'pi', getSdkSessionId: async () => row.sdkSessionId ?? undefined,
@@ -2700,6 +2704,7 @@ describe('maker SEND transaction', () => {
           applyPendingAgentSwitchIfIdle(switchDeps, id, opts) });
         const transaction = createMakerSendTransaction(deps);
         const coordinator = new AgentInputCoordinator({
+          closeSessionForRebuild: async () => {},
           sendToAgent: async (id, msg, createOpts, sendOpts) =>
             (await transaction.sendToAgentAccepted(id, msg, { id, ...createOpts }, sendOpts)).outcome,
           isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'claude-code',

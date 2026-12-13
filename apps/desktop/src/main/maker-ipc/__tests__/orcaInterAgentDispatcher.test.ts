@@ -278,6 +278,7 @@ describe('sender-chosen steering into an active turn', () => {
     const binding = vi.spyOn(sessionBindings, 'readModelGroupBindingForDispatch').mockResolvedValue(null);
     onTestFinished(() => { binding.mockRestore(); });
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (id, _message, _createOpts, opts) => {
         await runModelGroupBeforeSend({
           commitRoutePick: () => {},
@@ -478,6 +479,7 @@ describe('sender-chosen steering into an active turn', () => {
     let dispatcher!: OrcaInterAgentDispatcher;
     const snapshots: AgentInputQueuedMessage[][] = [];
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (_sid, _message, _opts, sendOpts) => {
         await sendOpts.persistUserMessage?.onPersisted?.();
         for (const fn of listeners) fn({ type: 'text', data: { text: 'Lead reply after retained admission', isFinal: true } } as AgentEvent);
@@ -679,6 +681,7 @@ describe('sender-chosen steering into an active turn', () => {
       });
       const createUserMessage = vi.fn();
       const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
         sendToAgent: async (_id, message, _createOpts, opts) => {
           await session.send(message as UserMessage | string);
           await opts.persistUserMessage?.onPersisted?.();
@@ -2185,6 +2188,7 @@ describe('Orca reports in general next-turn batching', () => {
     const discarded = vi.fn();
     const steered = vi.fn(async () => {});
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (_sessionId, message, _createOpts, sendOpts) => {
         dispatchCalls += 1;
         if (opts.failFirstDispatch === 'session-running' && dispatchCalls === 1) {

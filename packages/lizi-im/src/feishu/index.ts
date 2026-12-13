@@ -491,9 +491,13 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   startStreamingText(
     userId: string,
     initial?: string,
-    opts?: { threadTs?: string },
+    opts?: { threadTs?: string; verifyGroupTopic?: () => void },
   ): Promise<StreamingTextHandle> {
     return streamingText.start(userId, initial, opts, { resultOnly: this.resultOnlyReplies() });
+  }
+
+  resolveGroupTopicReplyAnchor(userId: string, assertCurrent?: () => void | Promise<void>): Promise<string | undefined> {
+    return outbound.resolveGroupTopicReplyAnchor(userId, assertCurrent);
   }
 
   patchMarkdownCard(messageId: string, markdown: string): Promise<void> {
@@ -896,6 +900,11 @@ export class FeishuIM extends BaseIM implements ChannelIM {
 
   cardBindingGeneration(create = false): string | null {
     return storage.cardBindingGeneration(create);
+  }
+
+  getCardSetupApp() {
+    const identity = storage.readAppIdentity();
+    return identity?.appId === this.getBotAppId() ? identity : undefined;
   }
 
   getBotAppId(): string | null {
