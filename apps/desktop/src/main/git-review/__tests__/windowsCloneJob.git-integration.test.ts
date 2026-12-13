@@ -1,10 +1,78 @@
 import { execFileSync, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { runGit } from '../gitRunner';
+
+it.skipIf(process.platform !== 'win32').each(['progress', 'stall'] as const)(
+  'supervises a slow smart HTTP clone with %s',
+  async (mode) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'cindy slow clone '));
+    const source = path.join(root, 'source');
+    const destination = path.join(root, 'checkout');
+    const git = (args: string[], input?: Buffer) => execFileSync('git', ['-c', 'core.hooksPath=', ...args], {
+      cwd: source, input, maxBuffer: 2 * 1024 * 1024,
+    });
+    let packStarted = false;
+    const server = createServer((request, response) => {
+      if (request.method === 'GET') {
+        response.setHeader('Content-Type', 'application/x-git-upload-pack-advertisement');
+        response.write('001e# service=git-upload-pack\n0000');
+        response.end(git(['upload-pack', '--stateless-rpc', '--advertise-refs', '.']));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      request.on('data', chunk => chunks.push(chunk));
+      request.on('end', () => {
+        const pack = git(['upload-pack', '--stateless-rpc', '.'], Buffer.concat(chunks));
+        response.setHeader('Content-Type', 'application/x-git-upload-pack-result');
+        const step = 64 * 1024;
+        let sent = step;
+        response.write(pack.subarray(0, sent));
+        packStarted = true;
+        if (mode === 'stall') return;
+        const timer = setInterval(() => {
+          response.write(pack.subarray(sent, sent + step));
+          sent += step;
+          if (sent >= pack.length) response.end();
+        }, 650);
+        response.once('close', () => clearInterval(timer));
+      });
+    });
+    try {
+      execFileSync('git', ['init', '-q', source]);
+      await Promise.all(Array.from({ length: 128 }, (_, i) => writeFile(path.join(source, String(i)), randomBytes(8192))));
+      git(['add', '.']);
+      git(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgSign=false', 'commit', '-qm', 'fixture']);
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing HTTP port');
+      const url = `http://127.0.0.1:${address.port}/repo.git`;
+      const cloneIdleTimeoutMs = 5_000;
+      const started = Date.now();
+      const clone = runGit(['-c', 'core.hooksPath=', '-c', 'http.proxy=', 'clone', '--progress', '--', url, destination], {
+        killProcessGroup: true, cloneIdleTimeoutMs,
+      });
+      if (mode === 'stall') {
+        await expect(clone).rejects.toMatchObject({ cloneStalled: true, cloneCleanupUnconfirmed: false });
+        expect(packStarted).toBe(true);
+      } else {
+        await expect(clone).resolves.toMatchObject({ exitCode: 0 });
+        expect(Date.now() - started).toBeGreaterThan(2 * cloneIdleTimeoutMs);
+        expect(await readFile(path.join(destination, '127'))).toEqual(await readFile(path.join(source, '127')));
+      }
+    } finally {
+      server.close();
+      server.closeAllConnections();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
 
 it.each(['index-pack', 'unpack-objects'])(
   'ends the owned %s and leaves an independent pack reader alive',
@@ -96,7 +164,7 @@ it.skipIf(process.platform !== 'win32')('reaps the blocked pack reader after Git
     `);
     await writeFile(path.join(cwd, 'parent.cjs'), `
       const { fork } = require('node:child_process');
-      const child = fork('reader.cjs', [], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+      const child = fork('reader.cjs', [], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
       child.once('message', pid => {
         process.kill(pid, 0);
         require('node:fs').writeFileSync('pack.pid', String(pid));
