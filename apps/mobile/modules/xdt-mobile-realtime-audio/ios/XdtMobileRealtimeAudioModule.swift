@@ -25,7 +25,6 @@ private func elapsedMilliseconds(since start: DispatchTime) -> Double {
 }
 
 private func diagnosticPort(_ port: AVAudioSessionPortDescription) -> [String: Any] {
-  // iOS 10+; this module's deployment target is iOS 16.4.
   var fields: [String: Any] = [
     "portType": port.portType.rawValue,
     "hasHardwareVoiceCallProcessing": port.hasHardwareVoiceCallProcessing
@@ -374,8 +373,6 @@ public class XdtMobileRealtimeAudioModule: Module {
     allowCarRouteFallback: Bool = false,
     forceReactivate: Bool = false
   ) throws -> (setCategoryMs: Double, setActiveMs: Double) {
-    // A prewarmed/reused session performs neither operation. If the existing
-    // CarAudio fallback runs, include the elapsed time of both attempts.
     var setCategoryMs = 0.0
     var setActiveMs = 0.0
     func measure(_ elapsed: inout Double, operation: () throws -> Void) throws {

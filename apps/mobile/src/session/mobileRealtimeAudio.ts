@@ -275,7 +275,6 @@ async function startCustomNativeRealtimeAudio(
     void stopCapture(undefined, false).catch(() => undefined);
     options.onError?.(error);
   };
-  // Keep the log projection narrow even if the native result adds more port metadata.
   const diagnosticPorts = (ports: MobileVoiceDiagnosticPort[]) =>
     ports.map(({ portType, hasHardwareVoiceCallProcessing, channelCount }) => ({
       portType,
