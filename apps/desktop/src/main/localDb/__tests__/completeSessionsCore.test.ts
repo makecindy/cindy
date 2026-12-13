@@ -1,3 +1,5 @@
+import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
+import { registerInboxHookBinding, isBoundInboxSession } from '../../hook-control/inboxBinding.js';
 import Database from 'better-sqlite3';
 import { providerShareHostPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -109,6 +111,63 @@ describe('completeSessionsInCore + taskInboxViewCore DB queries', () => {
         now,
       );
   }
+
+  it('returns the same active conversation to the inbox after ten completions and follow-ups', async () => {
+    insertSession('conversation', { source: 'feishu', working_dir: '/repo/.cindy-worktrees/change' });
+    const release = registerInboxHookBinding(id => id === 'conversation');
+    const archiveSession = vi.fn(async () => ({ title: null, workingDir: '/repo' }));
+    const section = async () => {
+      const [row] = await db.select().from(sessions);
+      expect(row).toMatchObject({ id: 'conversation', status: 'active', workingDir: '/repo/.cindy-worktrees/change' });
+      return taskInboxSection({
+        status: row.status, imInboxBound: isBoundInboxSession(row),
+        inboxHandledAt: row.inboxHandledAt ? new Date(row.inboxHandledAt).toISOString() : null,
+        lastActivityAt: new Date(row.lastActivityAt!).toISOString(),
+      }, { waiting: false, running: false }, Date.now());
+    };
+    try {
+      for (let turn = 0; turn < 10; turn++) {
+        const result = await completeSessionsInCore(['conversation'], {
+          db, archiveSession,
+          patchInboxHandled: async (id, activity) => {
+            const stamp = Date.parse(activity!);
+            const changed = sqlite.prepare('UPDATE sessions SET inbox_handled_at = ? WHERE id = ? AND last_activity_at = ?')
+              .run(stamp, id, stamp);
+            expect(changed.changes).toBe(1);
+            return { title: null, workingDir: '/repo/.cindy-worktrees/change', inboxHandledAt: activity };
+          },
+        });
+        expect(result.changed[0]?.mode).toBe('handled');
+        expect(await section()).toBe('archived');
+        sqlite.prepare('UPDATE sessions SET last_activity_at = last_activity_at + 1000 WHERE id = ?').run('conversation');
+        expect(await section()).toBe('inbox');
+      }
+      expect(archiveSession).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+  });
+
+  it('keeps bound official and personal conversations while archiving disconnected and ordinary tasks', async () => {
+    for (const id of ['official', 'personal', 'disconnected']) insertSession(id, { source: 'feishu' });
+    insertSession('ordinary');
+    insertSession('slack');
+    sqlite.prepare("UPDATE sessions SET im_channel = ? WHERE id = ?").run('slack', 'slack');
+    sqlite.prepare("UPDATE sessions SET feishu_open_id = ?, feishu_bot_app_id = ? WHERE id = ?")
+      .run('sender', 'app', 'personal');
+    const release = registerInboxHookBinding(id => id === 'official' || id === 'slack');
+    try {
+      const receipt = { title: null, workingDir: '/repo' };
+      const result = await completeSessionsInCore(['official', 'personal', 'disconnected', 'ordinary', 'slack'], {
+        db,
+        patchInboxHandled: async (_id, activity) => ({ ...receipt, inboxHandledAt: activity }),
+        archiveSession: async () => receipt,
+      });
+      expect(result.changed.map(row => row.mode)).toEqual(['handled', 'handled', 'archived', 'archived', 'handled']);
+    } finally {
+      release();
+    }
+  });
 
   it('resolves following session IDs from direct schedules and active local Orca worker schedules', async () => {
     insertSession('direct-followed');
