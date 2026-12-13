@@ -410,6 +410,23 @@ export function parseGitDiff(raw: string, opts: {
   };
 }
 
+function matchPatchMeta(patch: string, byPath: ReadonlyMap<string, RawMeta>): RawMeta | undefined {
+  const destination = /\n(?:rename|copy) to ([^\n]+)/.exec(patch)?.[1];
+  if (destination) return byPath.get(unquoteGitPathToken(destination));
+  const firstLine = patch.split('\n', 1)[0] ?? '';
+  if (!firstLine.startsWith('diff --git ')) return;
+  const paths = firstLine.slice('diff --git '.length);
+  const middle = (paths.length - 1) / 2;
+  if (paths[middle] === ' ') {
+    const from = unquoteGitPathToken(paths.slice(0, middle));
+    const to = unquoteGitPathToken(paths.slice(middle + 1));
+    if (from === to) return byPath.get(to);
+    if (from[1] === '/' && to[1] === '/' && from.slice(2) === to.slice(2)) return byPath.get(to.slice(2));
+  }
+  const { path } = parseDiffGit(firstLine);
+  return path ? byPath.get(path) : undefined;
+}
+
 export function parseGitDiffs(raw: string, opts: {
   source: FileDiff['source'];
   idPrefix?: string;
@@ -439,9 +456,7 @@ export function parseGitDiffs(raw: string, opts: {
     .filter(Boolean);
   const matchByOrder = patchMetas.length === patches.length;
   return patches.map((patch, index) => {
-    const firstLine = patch.split('\n', 1)[0] ?? '';
-    const patchPath = firstLine.startsWith('diff --git ') ? parseDiffGit(firstLine).path : null;
-    const rawMeta = matchByOrder ? patchMetas[index] ?? null : patchPath ? rawMetaByPath.get(patchPath) : null;
+    const rawMeta = matchByOrder ? patchMetas[index] : matchPatchMeta(patch, rawMetaByPath);
     return parseGitDiff(`${rawMeta?.rawHeader ?? ''}${patch}`, opts);
   });
 }

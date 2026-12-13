@@ -222,6 +222,40 @@ describe('git-review diffParser', () => {
     expect(d?.rawPatch).toContain('+d new');
   });
 
+  it.each([
+    ['a/', 'b/'],
+    ['i/', 'w/'],
+    ['', ''],
+  ])('matches ambiguous paths when -w suppresses a patch with %s and %s prefixes', (src, dst) => {
+    const header = (path: string) => `diff --git ${src}${path} ${dst}${path}\n`;
+    const diffs = parseGitDiffs(
+      ':100644 100644 90be1f3 294186e M\0plan b/normal.txt\0' +
+        ':100644 100644 4a58007 cee543f M\0w-space.txt\0' +
+        ':100644 120000 f73f309 1de5659 T\0z-type\0\0' +
+        header('plan b/normal.txt') + '@@ -1 +1 @@\n-before\n+after\n' +
+        header('z-type') + 'deleted file mode 100644\n@@ -1 +0,0 @@\n-file\n' +
+        header('z-type') + 'new file mode 120000\n@@ -0,0 +1 @@\n+target\n',
+      { source: 'unstaged' },
+    );
+
+    expect(diffs).toMatchObject([
+      { path: 'plan b/normal.txt', status: 'modified', additions: 1, deletions: 1, index: { oldOid: '90be1f3' } },
+      { path: 'z-type', status: 'deleted', deletions: 1 },
+      { path: 'z-type', status: 'added', additions: 1 },
+    ]);
+  });
+
+  it('uses the rename destination before interpreting unprefixed paths as Git prefixes', () => {
+    const diffs = parseGitDiffs(
+      ':100644 100644 90be1f3 294186e M\0foo\0' +
+        ':100644 100644 f73f309 f73f309 R100\0x/foo\0y/foo\0\0' +
+        'diff --git x/foo y/foo\nsimilarity index 100%\nrename from x/foo\nrename to y/foo\n',
+      { source: 'staged' },
+    );
+
+    expect(diffs).toMatchObject([{ path: 'y/foo', oldPath: 'x/foo', status: 'renamed' }]);
+  });
+
   it('skips a combined conflict record and matches both patches of a typechange', () => {
     const diffs = parseGitDiffs(
       '::100644 100644 100644 b19a1e9 950b81b 0000000 MM\0conflict.txt\0' +
