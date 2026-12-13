@@ -7271,6 +7271,29 @@ describe('native account assignment on the executing computer', () => {
       expect(quota?.special.primary?.usedPercent).toBe(5);
     } finally { chosen?.release(); }
   });
+  it.each([false, true])('skips initially paused Codex quota reads (all paused: %s)', async allPaused => {
+    h.pools.openai = { strategy: 'order', accounts: [
+      { ...account('first'), paused: allPaused },
+      { ...account('second'), paused: true },
+    ] };
+    const bucket = {
+      limitId: 'codex',
+      limitName: 'codex',
+      updatedAt: Date.now(),
+      primary: { usedPercent: 20, windowMinutes: 300, resetsAt: Math.round(Date.now() / 1000) + 7200 },
+      secondary: null,
+    };
+    h.usage.mockResolvedValue({ codexUsage: { appServerBuckets: { codex: bucket }, webSnapshot: null } });
+
+    const quota = await readSubscriptionPoolUsage('openai');
+
+    const expectedReads = allPaused ? [] : [['openai', 'openai/first']];
+    expect(h.read.mock.calls).toEqual(expectedReads);
+    expect(h.usage.mock.calls).toEqual(expectedReads);
+    expect(quota).toEqual(allPaused ? null : {
+      codexUsage: { appServerBuckets: { codex: bucket }, webSnapshot: bucket, nativeAccountPool: true },
+    });
+  });
   it.each(['aggregate', 'shared'] as const)('rechecks paused accounts after pending %s quota reads', async kind => {
     let finish!: (value: object) => void;
     const pending = new Promise<object>(resolve => { finish = resolve; });
