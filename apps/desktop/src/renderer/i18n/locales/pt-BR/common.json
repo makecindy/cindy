@@ -4930,6 +4930,7 @@
           "menu": "Editar estimativa de preço da API",
           "title": "Estimativa de preço da API de {{model}}",
           "description": "Usada apenas para estimar o uso na sua própria rota de API ou assinatura. Isso não altera a cobrança do provedor.",
+          "subscriptionEstimateHint": "Assinatura · estimado com base nos preços oficiais da API",
           "currency": "Moeda",
           "input": "Entrada",
           "output": "Saída",
@@ -21930,7 +21931,8 @@
     "high": "Alto",
     "xhigh": "Muito alto",
     "max": "Máximo",
-    "ultra": "Ultra"
+    "ultra": "Ultra",
+    "persistent": "Persistente"
   },
   "scheduler": {
     "feishuConfirm": "Confirmar o envio dos próximos resultados para {{name}}",
@@ -24425,15 +24427,17 @@
       "label": "Modo de colaboração",
       "single": "Individual",
       "team": "Equipe",
-      "newHint": "Novo: organize vários membros em computadores diferentes"
+      "newHint": "Novo: organize vários membros em computadores diferentes",
+      "creatingHint": "Criando membros. Você pode trocar de modo quando terminar."
     },
     "newTaskTeam": {
+      "plannerTitle": "Nova tarefa · Configuração da equipe",
       "lead": "Lead",
       "writeToLead": "Escrever para o Lead",
       "createTogether": "Enviar a primeira mensagem cria a tarefa e a equipe",
       "members": "Membros da equipe: {{names}}",
       "sendAndEnable": "Enviar e iniciar colaboração",
-      "firstMessageSent": "Primeira mensagem enviada ao Lead",
+      "firstMessageSent": "A primeira mensagem foi enviada ao Lead.",
       "recheckTeam": "Revise as configurações da equipe antes de enviar pelo novo computador.",
       "recheckMember": "Confira as configurações deste membro no novo computador.",
       "teamCount_one": "Equipe · {{count}} membro",
@@ -24441,8 +24445,12 @@
       "teamCount_other": "Equipe · {{count}} membros"
     },
     "teamProgress": {
-      "title": "Progresso da criação da equipe",
-      "summary": "{{created}} de {{total}} membros criados",
+      "title": "Progresso da criação",
+      "summary": "{{created}} / {{total}} prontos",
+      "headingCreating": "Criando {{created}} / {{total}}",
+      "creatingTeam": "Criando",
+      "batching": "Até dois membros por computador de cada vez. Os computadores podem trabalhar em paralelo.",
+      "backgroundHint": "A criação continua em segundo plano ao fechar. Um resumo será exibido na conversa.",
       "initialInstructionNotSent": "A tarefa inicial não foi enviada",
       "initialInstructionUnconfirmed": "Não foi possível confirmar o envio da tarefa inicial",
       "rosterCandidate": "Mesmo nome na lista: {{name}}",
@@ -24452,6 +24460,7 @@
       "edit": "Editar equipe",
       "background": "Continuar em segundo plano",
       "done": "Concluir",
+      "checkingTeam": "Verificando a equipe…",
       "softLimitExceeded": "A equipe excede o tamanho recomendado.",
       "rosterUnavailable": "Não foi possível confirmar a lista de membros.",
       "noCandidates": "Nenhum membro com nome correspondente foi encontrado.",
@@ -27793,6 +27802,8 @@
       "unavailable": "Sem conexão, ou este modelo não pode ser escolhido agora",
       "limited": "Sem cota",
       "limitedUntil": "Sem cota até {{reset}}",
+      "belowReserve": "Atingiu a reserva mínima de cota",
+      "belowReservePercent": "Atingiu a reserva mínima de cota de {{percent}}%",
       "tight": "A cota de 5 horas está quase cheia, por isso é ignorada por agora",
       "cheapest": "Menor preço de tabela",
       "cheapestFree": "Ainda há cota de assinatura, sem custo adicional",
@@ -27823,6 +27834,14 @@
       "autoSwitch": {
         "title": "Trocar de fonte automaticamente quando uma falhar",
         "hint": "Quando a fonte que esta rota está usando falhar, trocar para a próxima utilizável e anotar isso abaixo daquela rodada. Desligado, a troca só é oferecida no erro."
+      },
+      "reservePercent": {
+        "title": "Reserva mínima de cota",
+        "hint": "Não afeta fontes pagas por uso",
+        "off": "Sem reserva (0%)",
+        "option": "Reservar {{percent}}%",
+        "optionRecommended": "Reservar {{percent}}% (Recomendado)",
+        "summary": "Reserva ≥{{percent}}%"
       },
       "newRoute": "Nova rota",
       "newRouteName": "Nova rota",

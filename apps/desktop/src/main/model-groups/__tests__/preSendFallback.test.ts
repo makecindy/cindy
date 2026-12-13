@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import {
   modelGroupCandidateKey,
+  normalizeModelGroupsConfig,
   type ModelGroupCandidate,
   type ModelGroupRoute,
   type ModelGroupsConfig,
@@ -394,5 +395,128 @@ describe('smart routing pre-send fallback', () => {
     expect(readBotProfileModelGroup).toHaveBeenCalledTimes(source === 'bot' ? 1 : 0);
     expect(bindingsState.binding?.pickedKey).toBe(modelGroupCandidateKey(healthyClaude));
     await expect(runRecovery(priorBaseline, true, 'different-schedule-route')).resolves.toMatchObject({ switched: true });
+  });
+
+  it('throws MODEL_SELECTION_UNAVAILABLE when pre-send routing blocks because all candidates hit reserve', async () => {
+    const opus = { agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-opus-4-6' };
+    const route: ModelGroupRoute = {
+      id: 'reserve-only',
+      name: 'Reserve Guard',
+      strategy: 'order',
+      reservePercent: 10,
+      candidates: [opus],
+    };
+    const config = normalizeModelGroupsConfig({ routes: [route] });
+    bindingsState.binding = {
+      selection: { type: 'route', id: route.id },
+      pickedKey: modelGroupCandidateKey(opus),
+      at: 10_000,
+    };
+
+    await expect(runModelGroupBeforeSend(
+      {
+        commitRoutePick: () => {},
+        readSession: async () => ({
+          source: 'desktop',
+          agentKind: 'claude-code',
+          providerId: 'anthropic',
+          model: 'claude-opus-4-6',
+          agentDeviceId: null,
+          effort: 'medium',
+          fastMode: false,
+        }),
+        evaluateTurnRouting: async (sid, current, turn) =>
+          evaluateModelGroupBeforeSend(
+            {
+              readBinding: () => bindingsState.binding,
+              config: () => config,
+              candidateFacts: async () => [{
+                available: true,
+                modelName: 'Opus',
+                sourceName: 'Anthropic',
+                windows: [{ usedPercent: 91, resetAtMs: 50_000, windowMs: 30_000 }],
+              }],
+              now: () => 20_000,
+            },
+            sid,
+            current,
+            turn,
+          ),
+        applySameEngineRoute: vi.fn(async () => ({ deferred: false, superseded: false })),
+        performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      },
+      'reserve-session',
+      { bootstrapAfterSwitch: false },
+    )).rejects.toThrow('MODEL_SELECTION_UNAVAILABLE');
+  });
+
+  it('throws MODEL_SELECTION_UNAVAILABLE instead of continuing on a below-reserve source when switch stops or exhausts retries', async () => {
+    const opus = { agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-opus-4-6' };
+    const alt1 = { agentKind: 'cc' as const, providerId: 'anthropic-2', model: 'claude-sonnet-4-6' };
+    const alt2 = { agentKind: 'cc' as const, providerId: 'anthropic-3', model: 'claude-sonnet-4-6' };
+    const alt3 = { agentKind: 'cc' as const, providerId: 'anthropic-4', model: 'claude-sonnet-4-6' };
+    const alt4 = { agentKind: 'cc' as const, providerId: 'anthropic-5', model: 'claude-sonnet-4-6' };
+    const alt5 = { agentKind: 'cc' as const, providerId: 'anthropic-6', model: 'claude-sonnet-4-6' };
+    const route: ModelGroupRoute = {
+      id: 'reserve-switch-fail',
+      name: 'Reserve Guard',
+      strategy: 'order',
+      reservePercent: 10,
+      candidates: [opus, alt1, alt2, alt3, alt4, alt5],
+    };
+    const config = normalizeModelGroupsConfig({ routes: [route] });
+    bindingsState.binding = {
+      selection: { type: 'route', id: route.id },
+      pickedKey: modelGroupCandidateKey(opus),
+      at: 10_000,
+    };
+
+    const makePorts = (applySameEngineRoute: ReturnType<typeof vi.fn>) => ({
+      commitRoutePick: () => {},
+      readSession: async () => ({
+        source: 'desktop',
+        agentKind: 'claude-code' as const,
+        providerId: 'anthropic',
+        model: 'claude-opus-4-6',
+        agentDeviceId: null,
+        effort: 'medium',
+        fastMode: false,
+      }),
+      evaluateTurnRouting: async (sid: string, current: Parameters<typeof evaluateModelGroupBeforeSend>[2], turn: Parameters<typeof evaluateModelGroupBeforeSend>[3]) =>
+        evaluateModelGroupBeforeSend(
+          {
+            readBinding: () => bindingsState.binding,
+            config: () => config,
+            candidateFacts: async () => [
+              { available: true, modelName: 'Opus', sourceName: 'Anthropic', windows: [{ usedPercent: 92, resetAtMs: 50_000, windowMs: 30_000 }] },
+              { available: true, modelName: 'Sonnet 1', sourceName: 'Alt 1', windows: [{ usedPercent: 10, resetAtMs: 50_000, windowMs: 30_000 }] },
+              { available: true, modelName: 'Sonnet 2', sourceName: 'Alt 2', windows: [{ usedPercent: 10, resetAtMs: 50_000, windowMs: 30_000 }] },
+              { available: true, modelName: 'Sonnet 3', sourceName: 'Alt 3', windows: [{ usedPercent: 10, resetAtMs: 50_000, windowMs: 30_000 }] },
+              { available: true, modelName: 'Sonnet 4', sourceName: 'Alt 4', windows: [{ usedPercent: 10, resetAtMs: 50_000, windowMs: 30_000 }] },
+              { available: true, modelName: 'Sonnet 5', sourceName: 'Alt 5', windows: [{ usedPercent: 10, resetAtMs: 50_000, windowMs: 30_000 }] },
+            ],
+            now: () => 20_000,
+          },
+          sid,
+          current,
+          turn,
+        ),
+      applySameEngineRoute,
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+    });
+
+    await expect(runModelGroupBeforeSend(
+      makePorts(vi.fn(async () => ({ contextWindowConfirmationRequired: true, deferred: false, superseded: false }))),
+      'reserve-stop-retry',
+      { bootstrapAfterSwitch: false },
+    )).rejects.toThrow('MODEL_SELECTION_UNAVAILABLE');
+
+    const failSwitch = vi.fn(async () => { throw new Error('temporary target error'); });
+    await expect(runModelGroupBeforeSend(
+      makePorts(failSwitch),
+      'reserve-exhaust-retries',
+      { bootstrapAfterSwitch: false },
+    )).rejects.toThrow('MODEL_SELECTION_UNAVAILABLE');
+    expect(failSwitch).toHaveBeenCalledTimes(4);
   });
 });

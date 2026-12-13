@@ -5091,6 +5091,7 @@ function clearSessionThreads(sessionId: string): string[] {
   return _handle !== null;
 } async function disposeCodexProxy(): Promise<void> {
   _disposeGeneration += 1;
+  desktopAnthropicImageCodec.clear();
   dumpSeq = 0;
   for (const threadId of threadToSession.keys()) {
     registry.delete(threadId);

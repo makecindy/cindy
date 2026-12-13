@@ -4855,6 +4855,7 @@
           "menu": "Edit API Price Estimate",
           "title": "{{model}} API Price Estimate",
           "description": "Used only to estimate usage on your own API or subscription route. This does not change the provider’s bill.",
+          "subscriptionEstimateHint": "Subscription · estimated from official API pricing",
           "currency": "Currency",
           "input": "Input",
           "output": "Output",
@@ -21671,7 +21672,8 @@
     "high": "High",
     "xhigh": "Extra High",
     "max": "Maximum",
-    "ultra": "Ultra"
+    "ultra": "Ultra",
+    "persistent": "Persistent"
   },
   "scheduler": {
     "feishuConfirm": "Confirm sending future results to {{name}}",
@@ -24148,23 +24150,29 @@
       "label": "Collaboration mode",
       "single": "Single",
       "team": "Team",
-      "newHint": "New: plan multiple members across computers"
+      "newHint": "New: plan multiple members across computers",
+      "creatingHint": "Creating members. You can switch when setup is finished."
     },
     "newTaskTeam": {
+      "plannerTitle": "New session · Team setup",
       "lead": "Lead",
       "writeToLead": "Write to Lead",
       "createTogether": "Sending the first message creates the session and team together",
       "members": "Team members: {{names}}",
       "sendAndEnable": "Send and start collaboration",
-      "firstMessageSent": "First message sent to Lead",
+      "firstMessageSent": "The first message was sent to Lead.",
       "recheckTeam": "Review your team settings before sending on the new computer.",
       "recheckMember": "Check this member’s settings for the new computer.",
       "teamCount_one": "Team · {{count}} member",
       "teamCount_other": "Team · {{count}} members"
     },
     "teamProgress": {
-      "title": "Team setup progress",
-      "summary": "{{created}} of {{total}} members created",
+      "title": "Creation progress",
+      "summary": "{{created}} / {{total}} ready",
+      "headingCreating": "Creating {{created}} / {{total}}",
+      "creatingTeam": "Creating",
+      "batching": "Up to two members per computer at a time. Computers can run in parallel.",
+      "backgroundHint": "Close to continue in the background. A summary will appear in the conversation.",
       "initialInstructionNotSent": "First instruction was not sent",
       "initialInstructionUnconfirmed": "Delivery of the first instruction could not be confirmed",
       "rosterCandidate": "Same name in the roster: {{name}}",
@@ -24174,6 +24182,7 @@
       "edit": "Edit team",
       "background": "Continue in background",
       "done": "Done",
+      "checkingTeam": "Checking the team…",
       "softLimitExceeded": "The team exceeds the recommended size.",
       "rosterUnavailable": "The roster could not be confirmed.",
       "noCandidates": "No members with matching names were found.",
@@ -27467,6 +27476,8 @@
       "unavailable": "Not connected, or this model cannot be selected now",
       "limited": "Out of quota",
       "limitedUntil": "Out of quota until {{reset}}",
+      "belowReserve": "Reached the minimum quota reserve",
+      "belowReservePercent": "Reached the {{percent}}% minimum quota reserve",
       "tight": "Its 5-hour quota is almost full, so it is skipped for now",
       "cheapest": "Lowest listed price",
       "cheapestFree": "Subscription quota left, no extra cost",
@@ -27497,6 +27508,14 @@
       "autoSwitch": {
         "title": "Switch sources automatically when one fails",
         "hint": "When the source this route is using fails, switch to the next usable one and note it under that turn. When off, a switch is only offered on the error."
+      },
+      "reservePercent": {
+        "title": "Minimum quota reserve",
+        "hint": "Pay-as-you-go sources are not affected",
+        "off": "No reserve (0%)",
+        "option": "Reserve {{percent}}%",
+        "optionRecommended": "Reserve {{percent}}% (Recommended)",
+        "summary": "Reserve ≥{{percent}}%"
       },
       "newRoute": "New route",
       "newRouteName": "New route",

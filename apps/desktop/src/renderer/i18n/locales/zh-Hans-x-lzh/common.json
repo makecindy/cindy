@@ -4794,6 +4794,7 @@
           "menu": "修 API 估价",
           "title": "{{model}} API 估价",
           "description": "仅用以估君自有 API 或订阅通道之耗用，不易供方之实际帐单。",
+          "subscriptionEstimateHint": "订阅 · 依官方 API 价估量",
           "currency": "币种",
           "input": "入",
           "output": "出",
@@ -21537,7 +21538,8 @@
     "high": "深",
     "xhigh": "甚深",
     "max": "至深",
-    "ultra": "穷极"
+    "ultra": "穷极",
+    "persistent": "恒久"
   },
   "scheduler": {
     "feishuConfirm": "确认后，遣此计之果至「{{name}}」",
@@ -24012,9 +24014,11 @@
       "label": "协同之式",
       "single": "单人",
       "team": "团队",
-      "newHint": "新用：一举布众员于数机"
+      "newHint": "新用：一举布众员于数机",
+      "creatingHint": "正建成员，既成可切换"
     },
     "newTaskTeam": {
+      "plannerTitle": "新立差事 · 团队编排",
       "lead": "Lead",
       "writeToLead": "致 Lead",
       "createTogether": "首言既发，差事与团队同建",
@@ -24023,11 +24027,15 @@
       "teamCount_other": "团队 · {{count}} 人",
       "members": "已备成员：{{names}}",
       "sendAndEnable": "发言并启协同",
-      "firstMessageSent": "首言已达 Lead"
+      "firstMessageSent": "首言已呈 Lead。"
     },
     "teamProgress": {
-      "title": "组队之进",
-      "summary": "共 {{total}} 员，已置 {{created}} 员",
+      "title": "创建进度",
+      "summary": "{{created}} / {{total}} 已就绪",
+      "headingCreating": "正建 {{created}} / {{total}}",
+      "creatingTeam": "正建",
+      "batching": "一机至多并建二员，诸机可同建。",
+      "backgroundHint": "关闭后仍于后台续建，既成则于对话示其要",
       "initialInstructionNotSent": "首务未发",
       "initialInstructionUnconfirmed": "首务是否已发待核",
       "rosterCandidate": "名册中有同名者：{{name}}",
@@ -24037,6 +24045,7 @@
       "edit": "修团队",
       "background": "退居后台续办",
       "done": "毕",
+      "checkingTeam": "方核实…",
       "softLimitExceeded": "员额已逾所荐。",
       "rosterUnavailable": "暂不能核名册。",
       "noCandidates": "名册无同名者。",
@@ -27312,6 +27321,8 @@
       "unavailable": "未连线，或此模型今不可择",
       "limited": "限额已尽",
       "limitedUntil": "限额已尽，{{reset}} 复",
+      "belowReserve": "已及最低留额",
+      "belowReservePercent": "已及最低留额 {{percent}}%",
       "tight": "五小时限额将满，姑不用",
       "cheapest": "标价最低",
       "cheapestFree": "订阅尚有限额，不另费钱",
@@ -27342,6 +27353,14 @@
       "autoSwitch": {
         "title": "遇阻自换源",
         "hint": "此路所用之源有阻，则自换次一可用者，并于该轮下书明。关之，则仅于出错时提议换源。"
+      },
+      "reservePercent": {
+        "title": "最低留额",
+        "hint": "按量计费者不在此限",
+        "off": "不留 (0%)",
+        "option": "留 {{percent}}%",
+        "optionRecommended": "留 {{percent}}%（荐）",
+        "summary": "留 ≥{{percent}}%"
       },
       "newRoute": "立新路",
       "newRouteName": "新路",

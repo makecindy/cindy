@@ -4,6 +4,7 @@ import { createDbClient } from '../../localDb/client/DbClient.js';
 import { writeMessageRow } from '../../localDb/messageWrite.js';
 import { botProfiles, botRuntimeSnapshots, botSessionLinks } from '../../localDb/schema.js';
 import { hydrateQueuedAgentReferences } from '../agentInputReferences.js';
+import { runProviderGroupBeforeSend } from '../imSessionBootstrap.js';
 import { buildMakerUserMessage } from '../../../shared/agentInputQueue.js';
 import { buildBotReferenceHref } from '@cindy/maker-shared/agent-input-projection';
 import { createXdtHelperMcpServer } from '../../../../../../packages/lizi-mcps/src/lizi_xdtHelperMcpServer.js';
@@ -6629,6 +6630,7 @@ describe('session-agent-switch handoff injection', () => {
         parseOrcaRemoteLead,
         throwIpcError: (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },
         providerGroupService: { beforeSend }, agentInputCoordinatorHolder: null,
+        runProviderGroupBeforeSend,
         log: { warn: vi.fn() },
         replayPendingSessionContextWindowBudgetUnderLock: vi.fn(async () => undefined),
         runDesktopModelGroupBeforeSend: vi.fn(async () => ({ switched: false })),

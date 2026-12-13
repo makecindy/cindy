@@ -4794,6 +4794,7 @@
           "menu": "API 가격 추정치 편집",
           "title": "{{model}} API 가격 추정치",
           "description": "내 API 또는 구독 경로의 사용량을 추정할 때만 사용되며 제공자의 실제 청구 금액은 변경하지 않습니다.",
+          "subscriptionEstimateHint": "구독 · 공식 API 가격 기준 추정",
           "currency": "통화",
           "input": "입력",
           "output": "출력",
@@ -21537,7 +21538,8 @@
     "high": "높음",
     "xhigh": "초고",
     "max": "최고",
-    "ultra": "극한"
+    "ultra": "극한",
+    "persistent": "지속"
   },
   "scheduler": {
     "feishuConfirm": "이후 결과를 {{name}}에 보내도록 확인",
@@ -24012,9 +24014,11 @@
       "label": "협업 모드",
       "single": "개별",
       "team": "팀",
-      "newHint": "새 기능: 여러 멤버를 여러 컴퓨터에 배치"
+      "newHint": "새 기능: 여러 멤버를 여러 컴퓨터에 배치",
+      "creatingHint": "멤버를 만드는 중입니다. 완료되면 전환할 수 있습니다."
     },
     "newTaskTeam": {
+      "plannerTitle": "새 작업 · 팀 구성",
       "lead": "Lead",
       "writeToLead": "Lead에게 메시지 쓰기",
       "createTogether": "첫 메시지를 보내면 작업과 팀이 함께 생성됩니다",
@@ -24023,11 +24027,15 @@
       "teamCount_other": "팀 · {{count}}명",
       "members": "팀 멤버: {{names}}",
       "sendAndEnable": "보내고 협업 시작",
-      "firstMessageSent": "첫 메시지를 Lead에게 보냈습니다"
+      "firstMessageSent": "첫 메시지를 Lead에게 보냈습니다."
     },
     "teamProgress": {
-      "title": "팀 생성 진행 상황",
-      "summary": "{{total}}명 중 {{created}}명 생성됨",
+      "title": "생성 진행 상황",
+      "summary": "{{created}} / {{total}} 준비됨",
+      "headingCreating": "생성 중 {{created}} / {{total}}",
+      "creatingTeam": "생성 중",
+      "batching": "컴퓨터 한 대마다 최대 두 명씩 만들며, 여러 컴퓨터에서 동시에 진행할 수 있습니다.",
+      "backgroundHint": "닫아도 백그라운드에서 계속됩니다. 완료되면 대화에 요약이 표시됩니다.",
       "initialInstructionNotSent": "첫 작업을 보내지 못했습니다",
       "initialInstructionUnconfirmed": "첫 작업을 보냈는지 확인할 수 없습니다",
       "rosterCandidate": "목록에서 같은 이름을 찾았습니다: {{name}}",
@@ -24037,6 +24045,7 @@
       "edit": "팀 편집",
       "background": "백그라운드에서 계속",
       "done": "완료",
+      "checkingTeam": "팀 확인 중…",
       "softLimitExceeded": "팀 인원이 권장 한도를 초과했습니다.",
       "rosterUnavailable": "멤버 목록을 확인할 수 없습니다.",
       "noCandidates": "같은 이름의 멤버를 찾지 못했습니다.",
@@ -27312,6 +27321,8 @@
       "unavailable": "연결되지 않았거나 지금 이 모델을 선택할 수 없음",
       "limited": "할당량을 다 씀",
       "limitedUntil": "할당량을 다 씀, {{reset}}에 회복",
+      "belowReserve": "최소 할당량 보존선에 도달했습니다",
+      "belowReservePercent": "최소 할당량 보존선({{percent}}%)에 도달했습니다",
       "tight": "5시간 할당량이 거의 차서 지금은 쓰지 않음",
       "cheapest": "표시 가격이 가장 낮음",
       "cheapestFree": "구독 할당량이 남아 추가 비용 없음",
@@ -27342,6 +27353,14 @@
       "autoSwitch": {
         "title": "문제가 생기면 소스 자동 전환",
         "hint": "이 라우트에서 사용 중인 소스에 문제가 생기면 다음 사용 가능한 소스로 자동 전환하고 해당 턴 아래에 기록합니다. 끄면 오류가 났을 때 전환만 제안합니다."
+      },
+      "reservePercent": {
+        "title": "최소 할당량 보존",
+        "hint": "종량제 소스에는 적용되지 않습니다",
+        "off": "보존 안 함 (0%)",
+        "option": "{{percent}}% 보존",
+        "optionRecommended": "{{percent}}% 보존 (권장)",
+        "summary": "보존 ≥{{percent}}%"
       },
       "newRoute": "라우트 만들기",
       "newRouteName": "새 라우트",

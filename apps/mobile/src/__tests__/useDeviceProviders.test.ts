@@ -464,3 +464,46 @@ it('uses host display order in cached and fresh reads without mutating the wire 
   expect(fresh.providers.map(p=>p.id)).toEqual(['c','a','b']);
   expect(mod.getCachedDeviceProviders('order-host')?.providers.map(p=>p.id)).toEqual(['c','a','b']);
 });
+
+describe('requestRemoteProviderModelsAutoRefresh', () => {
+  beforeEach(() => {
+    mod.clearAllDeviceProviders();
+  });
+
+  it('throttles repeated opens, skips scoped peers, caches unsupported per epoch, and resets on clearAll', async () => {
+    let now = 1_000;
+    const trigger = vi.fn(async () => undefined);
+    const { providerShareHostPeer, sharedTaskHostPeer } = await import('@cindy/device-link');
+
+    await expect(mod.requestRemoteProviderModelsAutoRefresh('share:team', 1, trigger, () => now)).resolves.toBe(false);
+    await expect(mod.requestRemoteProviderModelsAutoRefresh(providerShareHostPeer('s1', 'host'), 1, trigger, () => now)).resolves.toBe(false);
+    await expect(mod.requestRemoteProviderModelsAutoRefresh(sharedTaskHostPeer('t1', 'host'), 1, trigger, () => now)).resolves.toBe(false);
+    expect(trigger).not.toHaveBeenCalled();
+
+    await expect(mod.requestRemoteProviderModelsAutoRefresh('mac-1', 1, trigger, () => now)).resolves.toBe(true);
+    expect(trigger).toHaveBeenCalledTimes(1);
+
+    now += mod.REMOTE_PROVIDER_AUTO_REFRESH_MIN_INTERVAL_MS - 1;
+    await expect(mod.requestRemoteProviderModelsAutoRefresh('mac-1', 1, trigger, () => now)).resolves.toBe(false);
+    expect(trigger).toHaveBeenCalledTimes(1);
+
+    now += 1;
+    await expect(mod.requestRemoteProviderModelsAutoRefresh('mac-1', 1, trigger, () => now)).resolves.toBe(true);
+    expect(trigger).toHaveBeenCalledTimes(2);
+
+    const unsupported = vi.fn(async () => {
+      throw new Error('[CHANNEL_NOT_ALLOWED] unsupported');
+    });
+    await expect(mod.requestRemoteProviderModelsAutoRefresh('old-mac', 1, unsupported, () => now)).resolves.toBe(false);
+    now += mod.REMOTE_PROVIDER_AUTO_REFRESH_MIN_INTERVAL_MS * 2;
+    await expect(mod.requestRemoteProviderModelsAutoRefresh('old-mac', 1, unsupported, () => now)).resolves.toBe(false);
+    expect(unsupported).toHaveBeenCalledTimes(1);
+
+    await expect(mod.requestRemoteProviderModelsAutoRefresh('old-mac', 2, trigger, () => now)).resolves.toBe(true);
+    expect(trigger).toHaveBeenCalledTimes(3);
+
+    mod.clearAllDeviceProviders();
+    await expect(mod.requestRemoteProviderModelsAutoRefresh('mac-1', 1, trigger, () => now)).resolves.toBe(true);
+    expect(trigger).toHaveBeenCalledTimes(4);
+  });
+});
