@@ -1,3 +1,5 @@
+import { PROJECT_QUERY_TOOL } from '../shared/project-query.js';
+import { isPiPlan } from './plan.js';
 import { PI_CACHE_RECOVERY_SOURCE } from './cache-recovery-source.js';
 import { completedPiResponsesMessage } from './responses-completion.js';
 import { PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from './native-provider-adapter-source.js';
@@ -43,6 +45,7 @@ const SENSITIVE_CREDENTIAL_SELECTOR_GLOBS = [...new Set(
 )];
 
 export const CINDY_BRIDGE_EXTENSION_FILENAME = "cindy-bridge.ts";
+export const CINDY_PI_PLAN_CALL_STATUS = 'cindy:plan-call';
 export const CINDY_PI_TEXT_ONLY_INPUT_PREFIX = '[CINDY_TEXT_ONLY_INPUT]:';
 export const CINDY_PI_MODEL_REQUEST_INPUT_PREFIX = '[CINDY_MODEL_REQUEST]:';
 export const CINDY_PI_TEXT_ONLY_READY_PREFIX = 'cindy:text-only-ready:';
@@ -229,6 +232,8 @@ const SECRET_ENV_NAMES = new Set<string>([
   'CINDY_PI_TASK_SYSTEM_PROMPT_FILE',
   'CINDY_PI_FAST_MODELS',
   'CINDY_PI_TURN_TOOL_POLICY',
+  'CINDY_PI_IM_PROJECT_QUERY',
+  'CINDY_PI_IM_QUERY_TOOLS',
   'CINDY_PI_TOOL_LIFECYCLE',
   PI_PACKAGE_MANAGEMENT_ENV,
   PI_BASH_PACKAGE_HOME_ENV,
@@ -4684,6 +4689,50 @@ function rgGlob(
   });
 }
 
+const isPiPlan = ${isPiPlan.toString()};
+
+function ownsPlanTool(pi: any): boolean {
+  try {
+    const tool = pi.getAllTools().find((entry: any) => entry.name === 'update_plan');
+    return typeof __filename === 'string' && typeof tool?.sourceInfo?.path === 'string' &&
+      realpathSync(tool.sourceInfo.path) === realpathSync(__filename);
+  } catch {
+    return false;
+  }
+}
+
+function registerCindyPlanTool(pi: any): void {
+  pi.on('tool_execution_start', (event: any, ctx: any) => {
+    if (event.toolName === 'update_plan' && !event.parentToolCallId && ownsPlanTool(pi)) {
+      ctx.ui.setStatus(${JSON.stringify(CINDY_PI_PLAN_CALL_STATUS)}, event.toolCallId);
+    }
+  });
+  pi.on('session_start', () => {
+    if (typeof pi.getAllTools !== 'function') return;
+    const tools = pi.getAllTools();
+    if (!Array.isArray(tools) || tools.some((tool: any) => tool.name === 'update_plan')) return;
+    pi.registerTool({
+      name: 'update_plan',
+      label: 'Update plan',
+      description: 'Show progress on a multi-step task. Send the full list each time, with at most one step in progress. Send an empty list to clear. Skip this tool when Pi is already tracking a native plan.',
+      parameters: {
+        type: 'object', additionalProperties: false, required: ['plan'],
+        properties: { plan: { type: 'array', maxItems: 100, items: {
+          type: 'object', additionalProperties: false, required: ['step', 'status'],
+          properties: {
+            step: { type: 'string', minLength: 1, maxLength: 1024 },
+            status: { type: 'string', enum: ['pending', 'in_progress', 'completed'] },
+          },
+        } } },
+      },
+      execute: async (_id: string, params: any) => {
+        if (!isPiPlan(params?.plan)) throw new Error('Provide valid steps with at most one step in progress.');
+        return { content: [{ type: 'text', text: 'Plan updated.' }], details: { cindyPlan: params.plan } };
+      },
+    });
+  });
+}
+
 /** Use Pi's existing UI RPC so a question becomes a real Host waiting interaction. */
 function registerCindyQuestionTool(pi: any): void {
   pi.registerTool({
@@ -5188,7 +5237,46 @@ export default async function cindyBridge(piApi: any) {
       } catch { /* A missing receipt forces the host to retire this process. */ }
     },
   });
-  if (!currentPermissionState().reviewOnly) registerCindyQuestionTool(pi);
+  const imWorktreeToken = !guestToolGate && process.env.CINDY_PI_IM_PROJECT_QUERY === '1'
+    && currentPermissionState().reviewOnly && process.env.CINDY_PI_TURN_TOOL_POLICY;
+  const imQueryEnabled = imWorktreeToken && process.env.CINDY_PI_IM_QUERY_TOOLS === '1';
+  if (imWorktreeToken) {
+    pi.on('session_start', () => {
+      const active = pi.getActiveTools();
+      const allowed = ['cindy_request_worktree', ...(imQueryEnabled ? ['cindy_project_query'] : [])];
+      const missing = allowed.filter(name => !active.includes(name));
+      if (missing.length) pi.setActiveTools([...active, ...missing]);
+    });
+    if (imQueryEnabled) {
+      const query = ${JSON.stringify(PROJECT_QUERY_TOOL)};
+      pi.registerTool({
+        name: query.name, label: 'Project query', description: query.description, parameters: query.inputSchema,
+        execute: async (_id: string, params: unknown, signal: AbortSignal | undefined, _update: unknown, ctx: any) => {
+          if (toolsDisabledForTurn() || !currentPermissionState().reviewOnly || signal?.aborted) throw new Error('Project query unavailable');
+          const reply = await ctx.ui.input('cindy:project-query:' + imWorktreeToken, JSON.stringify(params));
+          const result = JSON.parse(reply || '{}');
+          if (signal?.aborted || !result?.text) throw new Error('Project query unavailable');
+          return { content: [{ type: 'text', text: result.text }], details: {} };
+        },
+      });
+    }
+    pi.registerTool({
+      name: 'cindy_request_worktree',
+      label: 'Request worktree',
+      description: 'Call only when the user request requires changing project files or running a build. End the read-only turn immediately after calling. The host will prepare an isolated worktree and continue the request.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      execute: async (_id: string, params: unknown, signal: AbortSignal | undefined, _update: unknown, ctx: any) => {
+        if (toolsDisabledForTurn() || !currentPermissionState().reviewOnly || signal?.aborted || !params
+          || typeof params !== 'object' || Array.isArray(params) || Object.keys(params).length) throw new Error('Worktree request unavailable');
+        ctx.ui.notify('cindy:request-worktree:' + imWorktreeToken, 'info');
+        return { content: [{ type: 'text', text: 'End this read-only turn now. The host will prepare a worktree and continue the request.' }], details: {} };
+      },
+    });
+  }
+  if (!currentPermissionState().reviewOnly) {
+    registerCindyQuestionTool(pi);
+    if (!localHostToolsOnly) registerCindyPlanTool(pi);
+  }
   pi.on('before_provider_request', async (event, ctx) => {
     const preparationStarted = performance.now();
     const runtimeRequest = runtimeRequestModel();
@@ -5646,6 +5734,8 @@ export default async function cindyBridge(piApi: any) {
     }
     const permission = currentPermissionState();
     if (permission.reviewOnly) {
+      if (event.toolName === 'cindy_request_worktree' && imWorktreeToken) return;
+      if (event.toolName === 'cindy_project_query' && imQueryEnabled) return;
       if (
         READONLY_BUILTINS.has(event.toolName)
         && normalizeReviewReadInput(
@@ -5660,6 +5750,7 @@ export default async function cindyBridge(piApi: any) {
       };
     }
     if (event.toolName === 'ask_user_question') return;
+    if (event.toolName === 'update_plan' && ownsPlanTool(pi)) return;
     if (FILE_WRITE_BUILTINS.has(event.toolName)) {
       try {
         // Internal synchronization point: the host snapshots only the target file for

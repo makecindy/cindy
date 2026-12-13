@@ -53,6 +53,8 @@ describe('device-link shared contract', () => {
     expect(DEVICE_LINK_VOICE_DICTIONARY_SNAPSHOT_CHANNEL).toBe(
       'device-link:voice:dictionary:snapshot',
     );
+    expect(MOBILE_REMOTE_INVOKE_CHANNELS).not.toContain('maker:companion-cloud:merge-cindy');
+    expect(MOBILE_REMOTE_INVOKE_CHANNELS).not.toContain('maker:companion-cloud:merge');
     expect(MOBILE_REMOTE_INVOKE_CHANNELS).toContain('maker:send');
     expect(MOBILE_REMOTE_INVOKE_CHANNELS).toContain('maker:switch-session-agent');
     expect(MOBILE_REMOTE_INVOKE_CHANNELS).toContain('maker:get-session-agent-switch-intent');

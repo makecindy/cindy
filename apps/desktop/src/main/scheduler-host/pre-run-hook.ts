@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import { access, readdir, stat } from 'node:fs/promises';
 import { MAX_NEXT_CHECK_AHEAD_MS, type PreRunHookRunResult, type ScheduleWebhookEvent } from '@cindy/maker-scheduler';
 import { capAppend as capAppendBase, killProcessTree } from './proc-util';
-import { PRE_RUN_HOOK_SKIP_EXIT_CODE } from './pre-run-hook-protocol.js';
+import { parseCindyNodeScriptPath, PRE_RUN_HOOK_SKIP_EXIT_CODE } from './pre-run-hook-protocol.js';
 import { readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 import { deviceName } from '../device-link/deviceName.js';
 import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
@@ -244,8 +244,6 @@ function stderrFailureReason(stderr: string, truncated: boolean): string {
 const POSIX_SHELL = '/bin/sh';
 const SYNTAX_CHECK_TIMEOUT_MS = 5_000;
 
-const NODE_SCRIPT_COMMAND = /^cindy-node-script\s+"([^"\r\n]+)"\s*$/;
-
 const SYNTAX_CACHE_MAX = 128;
 const shellSyntaxCache = new Map<string, string | null>();
 
@@ -299,7 +297,7 @@ export function findShellSyntaxError(
 }
 
 export async function assertPreRunHookCommandSyntax(command: string): Promise<void> {
-  if (NODE_SCRIPT_COMMAND.test(command.trim())) return;
+  if (parseCindyNodeScriptPath(command)) return;
   const syntaxError = await findShellSyntaxError(resolveHookCommand(command));
   if (syntaxError) {
     throw new Error(
@@ -395,7 +393,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
   const resolved = resolveHookCommand(input.command);
   const env = input.env ?? process.env;
   const legacy = usesLegacyNode(input.command);
-  const nodeScript = NODE_SCRIPT_COMMAND.exec(input.command.trim());
+  const nodeScript = parseCindyNodeScriptPath(input.command);
   const syntaxError = nodeScript
     ? undefined
     : await findShellSyntaxError(resolved, {
@@ -554,7 +552,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
           ? { ...(input.env ?? {}), CINDY_PR_WEBHOOK_HEALTHY: '1' }
           : input.env;
         child = nodeScript
-          ? spawnNodeScript(path.resolve(effectiveCwd, nodeScript[1]), effectiveCwd, nodeScriptEnv)
+          ? spawnNodeScript(path.resolve(effectiveCwd, nodeScript), effectiveCwd, nodeScriptEnv)
           : spawn(resolved, {
               shell: true,
               cwd: effectiveCwd,

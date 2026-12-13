@@ -1189,6 +1189,15 @@ describe('Home list sync wiring', () => {
       .toBeLessThan(reseed.indexOf('void hydrateDeviceSessions(item.device, accountGeneration'));
   });
 
+  it('passes a memoized HomeListHeader element to SectionList instead of inline JSX', () => {
+    expect(source).toContain('const EMPTY_SHARED_ROWS: readonly SharedHomeRow[] = [];');
+    expect(source).toContain('const MemoHomeTeammatesSection = memo(HomeTeammatesSection);');
+    expect(source).toContain('export const HomeListHeader = memo(function HomeListHeader(');
+    expect(source).toContain('const listHeaderComponent = useMemo(');
+    expect(source).toContain('ListHeaderComponent={listHeaderComponent}');
+    expect(source).not.toContain('ListHeaderComponent={<>');
+  });
+
   it('clears freshness with the rest of the account-owned Home state', () => {
     const reset = source.slice(source.indexOf('useLayoutEffect(() => {\n    syncInFlightRef.current = null;'), source.indexOf('}, [accountGeneration]);'));
     expect(reset).toContain('homeListFreshnessRef.current.clear();');

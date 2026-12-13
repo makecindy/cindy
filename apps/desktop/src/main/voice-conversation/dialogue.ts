@@ -431,6 +431,7 @@ export class CompanionCallDialogue {
       botId?: string;
       sessionId: string;
       mode?: 'speech' | 'realtime';
+      allowProviderShare?: boolean;
       emit(record: VoiceCallRecord): void;
       nativeResult?(taskId: string, text: string): void;
       nativeProgress?(taskId: string, progress: VoiceCallTaskProgress): boolean | void;
@@ -459,7 +460,7 @@ export class CompanionCallDialogue {
       return Boolean(await readVoiceCompanionRoute(this.input.botId, this.input.sessionId));
     }
     if (typeof isVoiceSessionBindingValid === 'function') {
-      return isVoiceSessionBindingValid(this.input.sessionId);
+      return isVoiceSessionBindingValid(this.input.sessionId, this.input.allowProviderShare);
     }
     return Boolean(await this.readActiveRoute());
   }

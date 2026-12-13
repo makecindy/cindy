@@ -1,4 +1,10 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { cn } from '@/lib/utils';
+import { isLiveBlackCatAvatar } from './botAvatarIdentity';
+import { companionPresenceKey, useIsCompanionVisibleInSidebar } from './companionSidebarVisibility';
+import { LiveCompanionAvatar } from './LiveCompanionAvatar';
+import { useBotProfiles } from './botStore';
+import { useRemoteBots } from './useRemoteBots';
 import { Settings2 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -84,24 +90,78 @@ export function BotSessionContentHeader({
 }) {
   const { t } = useTranslation();
   const openSettings = useOpenBotSettings();
+  const localProfiles = useBotProfiles();
+  const remoteBots = useRemoteBots();
+  const effectiveBot = useMemo<BotChatIdentity>(() => {
+    const live = bot.deviceId
+      ? remoteBots.find((candidate) => candidate.id === bot.id && candidate.deviceId === bot.deviceId)
+      : localProfiles.find((candidate) => candidate.id === bot.id);
+    if (!live) return bot;
+    return {
+      ...bot,
+      name: live.name || bot.name,
+      avatar: live.avatar !== undefined ? live.avatar : bot.avatar,
+      avatarColor: live.avatarColor !== undefined ? live.avatarColor : bot.avatarColor,
+    };
+  }, [bot, localProfiles, remoteBots]);
+
+  const isLiveCat = isLiveBlackCatAvatar(effectiveBot.avatar);
+  const presenceKey = isLiveCat ? companionPresenceKey(effectiveBot.id, effectiveBot.deviceId) : undefined;
+  const visibleInSidebar = useIsCompanionVisibleInSidebar(presenceKey);
+  const showHeaderAvatar = !isLiveCat || !visibleInSidebar;
+
+  const [headerCatMounted, setHeaderCatMounted] = useState(showHeaderAvatar);
+  useEffect(() => {
+    if (!isLiveCat) {
+      setHeaderCatMounted(true);
+      return;
+    }
+    if (showHeaderAvatar) {
+      setHeaderCatMounted(true);
+      return;
+    }
+    const timer = window.setTimeout(() => setHeaderCatMounted(false), 210);
+    return () => window.clearTimeout(timer);
+  }, [isLiveCat, showHeaderAvatar]);
+
   return (
     <div
       data-testid="bot-session-content-header"
-      className="flex h-full w-full min-w-0 items-center gap-2 pr-2"
+      className={cn("flex h-full w-full min-w-0 items-center pr-2", isLiveCat ? "gap-1" : "gap-2")}
     >
+      {isLiveCat ? (
+        <span
+          data-testid="header-live-cat-slot"
+          data-visible={showHeaderAvatar ? 'true' : 'false'}
+          aria-hidden={!showHeaderAvatar || undefined}
+          className={cn(
+            'flex h-9 shrink-0 items-center overflow-hidden transition-[width,opacity,transform,padding] duration-[var(--motion-base,200ms)] ease-[var(--motion-ease-out)] motion-reduce:transition-none',
+            showHeaderAvatar
+              ? 'w-[36px] translate-x-0 scale-100 pl-1 opacity-100'
+              : 'pointer-events-none w-0 -translate-x-3 scale-75 pl-0 opacity-0',
+          )}
+          style={WINDOW_NO_DRAG_STYLE}
+        >
+          {showHeaderAvatar ? (
+            <LiveCompanionAvatar bot={effectiveBot} size="sm" />
+          ) : headerCatMounted ? (
+            <BotAvatar bot={effectiveBot} size="sm" />
+          ) : null}
+        </span>
+      ) : null}
       <button
         type="button"
         onClick={openSettings}
         onMouseEnter={preloadBotSettingsDrawer}
         onFocus={preloadBotSettingsDrawer}
-        title={bot.deviceName || t('bots.settings')}
+        title={effectiveBot.deviceName || t('bots.settings')}
         className="flex min-w-0 items-center gap-2 rounded-full px-2 py-1 text-13 font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
         style={WINDOW_NO_DRAG_STYLE}
       >
-        <BotAvatar bot={bot} size="xs" />
-        <span className="min-w-0 truncate">{bot.name}</span>
+        {!isLiveCat && <BotAvatar bot={effectiveBot} size="xs" />}
+        <span className="min-w-0 truncate">{effectiveBot.name}</span>
       </button>
-      {showActions && <BotSessionActions bot={bot} rightSidebarHost={rightSidebarHost} />}
+      {showActions && <BotSessionActions bot={effectiveBot} rightSidebarHost={rightSidebarHost} />}
     </div>
   );
 }

@@ -1,7 +1,8 @@
+import { Buffer } from 'node:buffer';
 import { readFile } from 'node:fs/promises';
 import { existsSync, globSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, URL } from 'node:url';
 import { createHash } from 'node:crypto';
 import esbuild from 'esbuild';
 import postcss from 'postcss';
@@ -133,7 +134,7 @@ function boundaries(stubs, replaced, overlay) {
 const sourcePath = (file) =>
   path.resolve(root, file.replace(/^ui-(?:url|inline):/, '').replace(/ with \{[^}]*\}$/, ''));
 
-function urlAssets(overlay) {
+export function urlAssets(overlay) {
   return {
     name: 'ui-page-url-assets',
     setup(build) {
@@ -206,7 +207,7 @@ function eagerGlobModules(overlay) {
         const watchDirs = [];
         contents = contents.replace(
           /import\.meta\.glob(?:<\w+>)?\(\s*(['"])(\.{1,2}\/[^'"]+)\1\s*,\s*\{\s*eager:\s*true\s*,\s*(?:query:\s*(['"])\?url\3\s*,\s*)?import:\s*(['"])default\4\s*,?\s*\}\s*\)/g,
-          (_, _quote, pattern, _queryQuote, _importQuote) => {
+          (_, _quote, pattern) => {
             const matches = picomatch(pattern.startsWith('./') ? pattern.slice(2) : pattern);
             const files = overlay?.atRef
               ? [...overlay.atRef].filter(candidate => matches(path.relative(dir, candidate).split(path.sep).join('/')))

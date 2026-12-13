@@ -14,16 +14,15 @@ import {
 } from '../../shared/modelGroups.js';
 import { effectiveModelGroupsConfig, flattenManualSourceRoute, type SourceCatalog } from './sourceRoutes.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
-import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
+import { createOverrideSettingsFile, OverrideSettingsError } from '../maker-host/override-settings-file.js';
 import { ownerScopedPath } from '../ownerContext.js';
 
 const log = desktopMakerLogger.child('model-groups-store');
 
-const store = createOverrideSettingsFile<ModelGroupsConfig>({
-  filePath: () => ownerScopedPath('model-groups.json'),
-  defaults: MODEL_GROUPS_DEFAULTS,
-  normalize: normalizeModelGroupsConfig,
-  mergeOverrides: ({ next }) => ({
+const STORED_KEYS = ['routes', 'sourceRoutes', 'hiddenAuto', 'autoName', 'autoStrategy', 'autoSwitchOff', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
+
+function storedOverrides(next: ModelGroupsConfig): Partial<ModelGroupsConfig> {
+  return {
     ...(next.routes.length > 0 ? { routes: next.routes } : {}),
     ...(next.sourceRoutes?.length ? { sourceRoutes: next.sourceRoutes } : {}),
     ...(next.hiddenAuto?.length ? { hiddenAuto: next.hiddenAuto } : {}),
@@ -33,7 +32,14 @@ const store = createOverrideSettingsFile<ModelGroupsConfig>({
     ...(next.autoSources && Object.keys(next.autoSources).length > 0 ? { autoSources: next.autoSources } : {}),
     ...(next.autoExceptions && Object.keys(next.autoExceptions).length > 0 ? { autoExceptions: next.autoExceptions } : {}),
     ...(next.autoModelShown && Object.keys(next.autoModelShown).length > 0 ? { autoModelShown: next.autoModelShown } : {}),
-  }),
+  };
+}
+
+const store = createOverrideSettingsFile<ModelGroupsConfig>({
+  filePath: () => ownerScopedPath('model-groups.json'),
+  defaults: MODEL_GROUPS_DEFAULTS,
+  normalize: normalizeModelGroupsConfig,
+  mergeOverrides: ({ next }) => storedOverrides(next),
   log,
   label: 'model groups',
   maxBytes: 512 * 1024,
@@ -168,14 +174,14 @@ function applySourceRouteEdits(
   return [...stored.values()];
 }
 
-export function writeModelGroupsConfig(
+function modelGroupsPatch(
+  before: ModelGroupsConfig,
   config: ModelGroupsConfig,
-  keep: readonly ModelGroupsKeptField[] = [],
+  keep: readonly ModelGroupsKeptField[],
   sourceRouteEdits?: readonly ModelGroupSourceRouteEdit[],
 ): ModelGroupsConfig {
-  const before = readStoredModelGroupsConfig();
   const pick = <K extends ModelGroupsKeptField>(key: K) => (keep.includes(key) ? before[key] : config[key]);
-  store.writePatch({
+  return {
     routes: config.routes.filter((route) => !route.parent),
     sourceRoutes: sourceRouteEdits
       ? applySourceRouteEdits(before.sourceRoutes ?? [], config.sourceRoutes ?? [], sourceRouteEdits)
@@ -187,8 +193,56 @@ export function writeModelGroupsConfig(
     autoSources: pick('autoSources') ?? {},
     autoExceptions: pick('autoExceptions') ?? {},
     autoModelShown: pick('autoModelShown') ?? {},
-  });
-  const saved = readModelGroupsConfig();
+  };
+}
+
+function logWritten(saved: ModelGroupsConfig): void {
   log.info('model groups written', { routes: saved.routes.filter((route) => !route.parent).length, sourceRoutes: saved.sourceRoutes?.length ?? 0 });
+}
+
+export function writeModelGroupsConfig(
+  config: ModelGroupsConfig,
+  keep: readonly ModelGroupsKeptField[] = [],
+  sourceRouteEdits?: readonly ModelGroupSourceRouteEdit[],
+): ModelGroupsConfig {
+  store.writePatch(modelGroupsPatch(readStoredModelGroupsConfig(), config, keep, sourceRouteEdits));
+  const saved = readModelGroupsConfig();
+  logWritten(saved);
   return saved;
+}
+
+export function inspectModelGroupsRevision(): string | null {
+  store.invalidateIfChanged();
+  const snapshot = store.inspect();
+  return snapshot.status === 'ready' ? snapshot.revision : null;
+}
+
+export async function commitModelGroupsConfig(
+  config: ModelGroupsConfig,
+  keep: readonly ModelGroupsKeptField[],
+  sourceRouteEdits: readonly ModelGroupSourceRouteEdit[] | undefined,
+  options: { expectedRevision: string; assertCurrent(): void },
+): Promise<{ revision: string; config: ModelGroupsConfig }> {
+  store.invalidateIfChanged();
+  let receipt: Awaited<ReturnType<typeof store.commitAtomic>>;
+  try {
+    receipt = await store.commitAtomic((current) => {
+      const desired = storedOverrides(normalizeModelGroupsConfig({
+        ...current.value,
+        ...modelGroupsPatch(current.value, config, keep, sourceRouteEdits),
+      }));
+      return { set: desired, clear: STORED_KEYS.filter((key) => !Object.hasOwn(desired, key)) };
+    }, { expectedRevision: options.expectedRevision, assertCurrent: options.assertCurrent });
+  } catch (error) {
+    if (error instanceof OverrideSettingsError) {
+      throw new Error(error.code === 'CONFLICT'
+        ? '[REVISION_CONFLICT] smart routing changed; reload before saving'
+        : `[PRECONDITION_FAILED] smart routing was not saved (${error.code.toLowerCase()})`);
+    }
+    throw error;
+  }
+  store.invalidateIfChanged();
+  const saved = readModelGroupsConfig();
+  logWritten(saved);
+  return { revision: receipt.revision, config: saved };
 }

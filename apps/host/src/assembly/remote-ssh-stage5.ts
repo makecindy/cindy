@@ -13,6 +13,7 @@ type DirectoryOptions = Parameters<typeof withSshDirectoryWriteLease>[0];
 
 interface Stage5SshPorts {
   directoryRuntime: SshDirectoryRuntime;
+  withPoolMutation?<T>(work: (lease: { assertCurrent(): void }) => Promise<T>): Promise<T>;
   pool: Parameters<typeof captureSshActionTarget>[0];
   platform: SshAgentPlatform;
   managerActions(host: RemoteHost, check: () => void, signal?: AbortSignal):
@@ -28,6 +29,7 @@ export function createStage5RemoteSsh(
   const view = createStage5Directory(directory.profileDir, directory.homeDir, ports.pool.directory, ports.directoryRuntime);
   const sessions = createSshUpgradeSessions();
   const upgrades = createSshUpgradeRegistry(publish);
+
   let registryOwner: (() => void) | undefined;
   function captureWriteAdmission() {
     const checkLease = captureDomainAdmission(directory.profileDir, admission);
@@ -37,10 +39,21 @@ export function createStage5RemoteSsh(
   function checkRegistryOwner() {
     const check = captureWriteAdmission();
     check();
-    registryOwner ??= check;
-    registryOwner();
+    if (!ports.withPoolMutation) { registryOwner ??= check; registryOwner(); }
   }
   const options = { ...directory, captureWriteAdmission };
+  function withPool<T>(work: (lease: { assertCurrent(): void }) => Promise<T>) {
+    if (!ports.withPoolMutation) return withSshDirectoryWriteLease(options, work);
+    const admitted = captureWriteAdmission();
+    admitted();
+    return ports.withPoolMutation(async lease => {
+      const assertCurrent = () => { admitted(); lease.assertCurrent(); };
+      assertCurrent();
+      const result = await work({ assertCurrent });
+      assertCurrent();
+      return result;
+    });
+  }
   async function actions(hostId: string, signal?: AbortSignal) {
     const checkOwner = captureWriteAdmission();
     signal?.throwIfAborted();
@@ -59,8 +72,9 @@ export function createStage5RemoteSsh(
     return { agent: createSshAgentActions(hostId, target), check };
   }
   return {
-    reload: () => withSshDirectoryWriteLease(options, lease => reloadSshDirectory(view, lease.assertCurrent)),
-    list: () => withSshDirectoryWriteLease(options, async lease => {
+    project: view.project,
+    reload: () => withPool(lease => reloadSshDirectory(view, lease.assertCurrent)),
+    list: () => withPool(async lease => {
       await view.ensureHydrated(lease.assertCurrent);
       lease.assertCurrent();
       await view.refreshPinned(lease.assertCurrent);

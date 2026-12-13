@@ -14,6 +14,7 @@ export interface CloudLoginDocumentPorts {
   assertOpener(document: LoginDocument): void;
   candidates(deviceId: string, check: () => void): Promise<readonly (Target & { loginRequired: boolean })[]>;
   captureAuthority(): { assertCurrent(): void; assertWritable(): void };
+  nextGeneration?(): number;
   show(target: Target, generation: number): LoginDocument;
   focus(document: LoginDocument): void;
   ready(document: LoginDocument): void;
@@ -183,7 +184,8 @@ export function createCloudLoginDocumentCore(ports: CloudLoginDocumentPorts) {
       opener.assertCurrent();
       authority.assertWritable();
       const target = { deviceId, name, ordinal };
-      const epoch = ++generation;
+      const epoch = ports.nextGeneration ? Math.max(generation + 1, ports.nextGeneration()) : ++generation;
+      generation = epoch;
       const window = ports.show(target, epoch);
       active = { epoch, target, opener, window, authority };
     },
