@@ -169,7 +169,7 @@ import type { SessionDeleteTarget } from '@cindy/maker-shared/device-link-contra
 import { assertSessionDeleteTarget, COMMITTED_SIDE_CHAT_WORKER_SQL } from '../sessionDeleteTarget.js';
 import { noteSessionsRestoring } from '../sessionRestoreRetention.js';
 import { assertGenericSessionLifecycleAllowed, restoreArchivedTaskForSend } from '../archivedTaskRestore.js';
-import { applyAgentSwitchResumeFallbackAtomicallyWithPorts, applyAgentSwitchToSessionRowWithPorts, readLatestAgentSwitchAttribution, type AgentSwitchRowPatch } from '../agentSwitchRows.js';
+import { applyAgentSwitchResumeFallbackAtomicallyWithPorts, applyAgentSwitchToSessionRowWithPorts, readLatestAgentSwitchAttribution, type AgentSwitchRowPatch, type AgentSwitchWriteAdmission } from '../agentSwitchRows.js';
 import { clearSessionRuntimeRouteChange } from '../../maker-ipc/sessionRuntimeControl.js';
 import { cleanupSessionRuntimeForTerminalStatus, notifySessionTerminalStatusAdmitted } from '../sessionRuntimeCleanup.js';
 import { readRemoteSessionDeletionStatus } from '../remoteSessionDeletionStatus.js';
@@ -856,18 +856,20 @@ export async function applyAgentSwitchToSessionRow(
   sessionId: string,
   patch: AgentSwitchRowPatch,
   modelChoiceCommit?: SessionModelChoiceCommit,
+  admission?: AgentSwitchWriteAdmission,
 ): Promise<void> {
-  await applyAgentSwitchToSessionRowWithPorts(sessionId, patch, { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched }, modelChoiceCommit);
+  await applyAgentSwitchToSessionRowWithPorts(sessionId, patch, { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched }, modelChoiceCommit, admission);
 }
 
 export async function applyAgentSwitchResumeFallbackAtomically(
   sessionId: string,
   boundaryClientId: string,
   content: unknown,
+  admission?: AgentSwitchWriteAdmission,
 ): Promise<void> {
   await applyAgentSwitchResumeFallbackAtomicallyWithPorts(sessionId, boundaryClientId, content, {
     captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched, rebroadcastAgentSwitchBoundary, log,
-  });
+  }, admission);
 }
 
 export async function persistSessionPermissionModeIfAuto(sessionId: string): Promise<boolean> {
