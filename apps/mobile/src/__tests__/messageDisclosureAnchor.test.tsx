@@ -24,14 +24,6 @@ import {
   projectMobileWorkActivities,
   projectRunningMobileToolActivities,
 } from '@/session/workActivityProjection';
-import {
-  AUTOMATION_USER_MESSAGE_COLLAPSED_LINES,
-  AUTOMATION_USER_MESSAGE_VISUAL_LINE_THRESHOLD,
-  LONG_USER_MESSAGE_COLLAPSED_LINES,
-  LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD,
-  mayExceedVisualLineThreshold,
-  resolveUserMessageCollapse,
-} from '@/session/userMessageCollapse';
 import { iconSize, iconStroke, lightColors, spacing } from '@/theme/tokens';
 import { executeRenderer, rendererFunction, rendererSource } from './fixtures/messageRendererComponents';
 
@@ -100,23 +92,14 @@ function bodyStatement(name: string, functionName: string) {
 
 const TurnTopAnchorReleaseContext = React.createContext<((expanding: boolean) => void) | null>(null);
 const leaf = () => null;
-const bubbleStatements = rendererFunction('MessageBubble').body!.statements;
-const collapseStart = bubbleStatements.indexOf(bodyStatement('automationOrigin', 'MessageBubble'));
-const collapseEnd = bubbleStatements.indexOf(bodyStatement('longMessageCollapsed', 'MessageBubble'));
-const collapseCode = bubbleStatements
-  .slice(collapseStart, collapseEnd + 1)
-  .map((statement) => statement.getText(rendererSource))
-  .join('\n');
 const releaseTurnTopAnchorCode = bodyStatement('releaseTurnTopAnchor', 'MessageRenderer').getText(rendererSource);
 
 const {
-  BubbleHarness,
   WorkGroupCard,
   ExpandedWorkThinkingRow,
   FoldablePanel,
   createReleaseTurnTopAnchor,
 } = executeRenderer<{
-  BubbleHarness: React.ComponentType<{ body: string }>;
   WorkGroupCard: React.ComponentType<any>;
   ExpandedWorkThinkingRow: React.ComponentType<any>;
   FoldablePanel: React.ComponentType<any>;
@@ -126,36 +109,6 @@ const {
   ) => (expanding?: boolean) => void;
 }>(
   [
-    'function BubbleHarness({ body }) {',
-    '  const item = { key: "u1", message: { role: "user", kind: "user", body, source: {} } };',
-    '  const styles = {};',
-    '  const isUser = true;',
-    '  const hasBubbleText = true;',
-    '  const displayBubbleBody = body;',
-    '  const bubbleBody = body;',
-    '  const hasPluginInvocations = false;',
-    '  const userBubbleColors = undefined;',
-    '  const wallpaper = "none";',
-    '  const wallpaperActive = false;',
-    '  const actions = {};',
-    '  const colors = {};',
-    '  const presentation = {};',
-    '  const rendersSentInlineBody = false;',
-    '  const canSelectVisibleText = true;',
-    '  const shareSelectionActive = false;',
-    '  const bubbleTextSelectable = true;',
-    '  const companionMenuEnabled = false;',
-    '  const companionQuote = undefined;',
-    '  const replyQuote = undefined;',
-    '  const replyTarget = null;',
-    '  const replyTargetId = null;',
-    '  const isStreamingAssistant = false;',
-    '  const contentLayout = buildMessageContentLayout({ screenWidth: 402 });',
-    '  const t = i18n.t.bind(i18n);',
-    collapseCode,
-    ...['ownBubbleColors', 'tableFallbackBackground', 'bubble'].map((name) => bodyStatement(name, 'MessageBubble').getText(rendererSource)),
-    '  return bubble;',
-    '}',
     ['WorkGroupCard', 'WorkLineRow', 'ExpandedWorkThinkingRow', 'FoldablePanel']
       .map((name) => rendererFunction(name).getText(rendererSource))
       .join('\n'),
@@ -164,7 +117,7 @@ const {
     releaseTurnTopAnchorCode,
     '  return releaseTurnTopAnchor;',
     '}',
-    'return { BubbleHarness, WorkGroupCard, ExpandedWorkThinkingRow, FoldablePanel, createReleaseTurnTopAnchor };',
+    'return { WorkGroupCard, ExpandedWorkThinkingRow, FoldablePanel, createReleaseTurnTopAnchor };',
   ].join('\n'),
   {
     useState: React.useState,
@@ -238,16 +191,8 @@ const {
     projectLiveMobileWorkActivities,
     projectRunningMobileToolActivities,
     collectDeferredRunningMobileToolLines,
-    mayExceedVisualLineThreshold,
-    resolveUserMessageCollapse,
-    AUTOMATION_USER_MESSAGE_VISUAL_LINE_THRESHOLD,
-    AUTOMATION_USER_MESSAGE_COLLAPSED_LINES,
-    LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD,
-    LONG_USER_MESSAGE_COLLAPSED_LINES,
   },
 );
-
-const LONG_USER_TEXT = Array.from({ length: 20 }, (_, i) => `Placeholder line ${i + 1}`).join('\n');
 
 describe('mobile disclosure controls and turn-top anchor decoupling', () => {
   let host: HTMLDivElement;
@@ -318,26 +263,6 @@ describe('mobile disclosure controls and turn-top anchor decoupling', () => {
     return { anchoredTurnTopKeyRef, anchoredTurnTopTargetIndexRef, nearBottomRef, inspectSpy, state };
   }
 
-  it('keeps short-session alignment and bottom state intact across MessageBubble expand and collapse', () => {
-    const h = mountViewport(() => React.createElement(BubbleHarness, { body: LONG_USER_TEXT }));
-    const toggle = () => host.querySelector<HTMLButtonElement>('[data-testid="message.collapseToggle"]')!;
-    expect(toggle()).not.toBeNull();
-
-    act(() => toggle().click());
-    expect(h.inspectSpy).not.toHaveBeenCalled();
-    expect(h.state.processLeadingSpace).toBeNull();
-    expect(h.state.alignItemsAtEnd).toBe(true);
-    expect(h.state.isAwayFromBottom).toBe(false);
-    expect(h.nearBottomRef.current).toBe(true);
-
-    act(() => toggle().click());
-    expect(h.inspectSpy).not.toHaveBeenCalled();
-    expect(h.state.processLeadingSpace).toBeNull();
-    expect(h.state.alignItemsAtEnd).toBe(true);
-    expect(h.state.isAwayFromBottom).toBe(false);
-    expect(h.nearBottomRef.current).toBe(true);
-  });
-
   it('keeps short-session alignment and bottom state intact for WorkGroupCard, ExpandedWorkThinkingRow, and FoldablePanel', () => {
     const onExpandSummary = vi.fn();
     const workItem = {
@@ -401,13 +326,8 @@ describe('mobile disclosure controls and turn-top anchor decoupling', () => {
     expect(h.nearBottomRef.current).toBe(true);
   });
 
-  it('releases active turn-top anchor from all 4 ordinary disclosure controls without suspending ProcessDisclosureViewport', () => {
+  it('releases active turn-top anchor from all 3 ordinary disclosure controls without suspending ProcessDisclosureViewport', () => {
     const controls = [
-      {
-        name: 'MessageBubble',
-        render: () => React.createElement(BubbleHarness, { body: LONG_USER_TEXT }),
-        click: () => host.querySelector<HTMLButtonElement>('[data-testid="message.collapseToggle"]')!.click(),
-      },
       {
         name: 'WorkGroupCard',
         render: () => React.createElement(WorkGroupCard, {

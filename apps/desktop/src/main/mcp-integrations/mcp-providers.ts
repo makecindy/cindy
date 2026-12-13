@@ -58,7 +58,7 @@ import { executeProviderShareManagementCommand, readReceivedProviderShareQuota }
 import { findReceivedShare, providerShareAccessEpoch } from '../device-link/providerShareGuest.js';
 import { createProviderGroupCommandDeps, executeProviderGroupCommand } from '../provider-group/ipc.js';
 import { invokeProviderManagement } from '../provider-group/managementClient.js';
-import { remoteInvoke } from '../device-link/index.js';
+import { getSelfDeviceId, remoteInvoke } from '../device-link/index.js';
 import { desktopWolService } from '../device-link/wolService.desktop.js';
 import { classifyOrigin } from '../input-handoff/originPolicy.js';
 import { inspectAppDefaultModel, changeAppDefaultModel } from '../maker-ipc/appDefaultModelControl.js';
@@ -1962,6 +1962,36 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         invokeRemote: deps.invokeRemote,
         withAccountDataAccess,
       }),
+      isLocalTaskDevice: device => device === getDeviceId() || device === getSelfDeviceId(),
+      taskModelSnapshot: async (context, device, provider) => {
+        const id = context.sessionId;
+        const denied = { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Catalog unavailable' } as const;
+        if (!id || context.hostCaller || getPluginHostToolCaller()) return denied;
+        const captured = sharedTaskCallerAccess.caller(context);
+        const current = () => {
+          const live = sharedTaskCallerAccess.caller(context);
+          return live.key === captured.key && live.current && live.accountScoped && isActiveInputAccountScoped(id)
+            && !isSessionSharedTaskActive(id);
+        };
+        if (!current()) return denied;
+        return withAccountDataAccess(id, async assertCurrent => {
+          const row = await getSessionRowSnapshotStrict(id);
+          if (!row || row.status !== 'active' || row.source === 'plugin' || row.source === 'plugin-page'
+            || row.source === 'shared' || row.remoteHostId || !current()) return denied;
+          const group = await sharedTaskCallerAccess.captureGroupAccess(context);
+          await assertCurrent();
+          group?.assertCurrent();
+          const service = tryGetOrcaCollabService();
+          if (!service || !current()) return denied;
+          const result = await service.listAvailableModels({
+            callerSessionId: id, executionDeviceId: device, agentDeviceId: provider === 'local' ? null : provider,
+            snapshotOnly: true, omitLocations: true,
+          });
+          await assertCurrent();
+          group?.assertCurrent();
+          return current() ? result : denied;
+        });
+      },
       listAvailableModels: async params => {
         const id = params.callerSessionId;
         if (id && isSessionSharedTaskActive(id))

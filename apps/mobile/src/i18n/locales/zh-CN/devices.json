@@ -294,9 +294,12 @@
         "never": "从未上线",
         "unknown": "上次在线时间未知",
         "justNow": "刚刚在线",
-        "minutesAgo": "{{count}} 分钟前在线",
-        "hoursAgo": "{{count}} 小时前在线",
-        "daysAgo": "{{count}} 天前在线",
+        "minutesAgo_one": "{{count}} 分钟前在线",
+        "minutesAgo_other": "{{count}} 分钟前在线",
+        "hoursAgo_one": "{{count}} 小时前在线",
+        "hoursAgo_other": "{{count}} 小时前在线",
+        "daysAgo_one": "{{count}} 天前在线",
+        "daysAgo_other": "{{count}} 天前在线",
         "onDate": "上次在线 {{date}}"
       }
     },

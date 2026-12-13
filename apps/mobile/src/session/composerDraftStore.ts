@@ -4,6 +4,7 @@ import { composerDocumentsEqual, parseStoredComposerDocument, composerDocumentPr
 const STORAGE_KEY_PREFIX = 'xdt.mobileComposerDraft.v1';
 const DOCUMENT_STORAGE_KEY_PREFIX = 'xdt.mobileComposerDocument.v1';
 const PERSIST_DEBOUNCE_MS = 400;
+const MAX_CACHED_DRAFTS = 64;
 const drafts = new Map<string, string>();
 const clearedDrafts = new Set<string>();
 const clearedDocumentDrafts = new Set<string>();
@@ -11,6 +12,23 @@ const pendingPersistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingDocumentPersistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingStorageOperations = new Map<string, Promise<void>>();
 const documentDrafts = new Map<string, ComposerDocument>();
+
+function trimMapCache<K, V>(map: Map<K, V>, protectedKeys?: ReadonlyMap<K, unknown>): void {
+  if (map.size <= MAX_CACHED_DRAFTS) return;
+  for (const key of map.keys()) {
+    if (map.size <= MAX_CACHED_DRAFTS) break;
+    if (protectedKeys?.has(key)) continue;
+    map.delete(key);
+  }
+}
+
+function trimSetCache<K>(set: Set<K>): void {
+  while (set.size > MAX_CACHED_DRAFTS) {
+    const oldest = set.values().next().value;
+    if (oldest === undefined) break;
+    set.delete(oldest);
+  }
+}
 
 export function saveComposerDraft(sessionId: string, text: string | null | undefined): void {
   const normalizedSessionId = normalizeSessionId(sessionId);
@@ -22,11 +40,14 @@ export function saveComposerDraft(sessionId: string, text: string | null | undef
     cancelPendingPersist(normalizedSessionId);
     drafts.delete(normalizedSessionId);
     clearedDrafts.add(normalizedSessionId);
+    trimSetCache(clearedDrafts);
     enqueueStorageOperation(normalizedSessionId, () => AsyncStorage.removeItem(key));
     return;
   }
 
+  drafts.delete(normalizedSessionId);
   drafts.set(normalizedSessionId, value);
+  trimMapCache(drafts, pendingPersistTimers);
   clearedDrafts.delete(normalizedSessionId);
   schedulePersist(normalizedSessionId, key, value);
 }
@@ -39,13 +60,15 @@ export function saveComposerDocumentDraft(sessionId: string, document: ComposerD
     cancelPendingDocumentPersist(normalizedSessionId);
     documentDrafts.delete(normalizedSessionId);
     clearedDocumentDrafts.add(normalizedSessionId);
+    trimSetCache(clearedDocumentDrafts);
     enqueueStorageOperation(normalizedSessionId, () => AsyncStorage.removeItem(key));
     return;
   }
+  documentDrafts.delete(normalizedSessionId);
   documentDrafts.set(normalizedSessionId, document);
+  trimMapCache(documentDrafts, pendingDocumentPersistTimers);
   clearedDocumentDrafts.delete(normalizedSessionId);
-  const serialized = JSON.stringify(document);
-  scheduleDocumentPersist(normalizedSessionId, key, document, serialized);
+  scheduleDocumentPersist(normalizedSessionId, key, document);
 }
 
 export function readComposerDocumentDraftSync(sessionId: string): ComposerDocument | null {
@@ -249,12 +272,12 @@ function scheduleDocumentPersist(
   normalizedSessionId: string,
   key: string,
   document: ComposerDocument,
-  serialized: string,
 ): void {
   cancelPendingDocumentPersist(normalizedSessionId);
   const timer = setTimeout(() => {
     pendingDocumentPersistTimers.delete(normalizedSessionId);
-    void persistDocumentIfCurrent(normalizedSessionId, key, document, serialized);
+    if (clearedDocumentDrafts.has(normalizedSessionId) || documentDrafts.get(normalizedSessionId) !== document) return;
+    void persistDocumentIfCurrent(normalizedSessionId, key, document, JSON.stringify(document));
   }, PERSIST_DEBOUNCE_MS);
   pendingDocumentPersistTimers.set(normalizedSessionId, timer);
 }

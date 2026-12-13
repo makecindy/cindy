@@ -30,6 +30,7 @@ const helper = (key: string, domain: string, title: string, summary: string, too
   ({ key, domain, title, summary, tools, aliases, notes, server: 'cindy_helper' });
 const nativeSearchPhrases: Record<string, readonly string[] | undefined> = {
   'native.send_to_session': [
+    '创建普通任务', '新建普通任务', '创建任务', '新建任务', 'create a task', 'create task',
     '给共享任务发消息', '向共享任务发送消息', '发给别人共享的任务', 'message a shared task', 'send to shared task',
     '发消息给另一个任务会话', '发消息给另一个任务', '发消息给另一个会话',
     '给另一个任务发消息', '给已有任务发消息', '向另一个任务发送消息', '向另一个会话发送消息',
@@ -167,6 +168,7 @@ export type ControlQuery = { key?: string; category?: string; toolQuery?: string
 interface ToolInfo { name: string; description: string; inputSchema?: unknown; }
 interface Deps {
   registry: XdtHelperToolRegistry;
+  taskOptions?: () => Promise<Record<string, unknown>>;
   allowedNames(): Promise<ReadonlySet<string>>;
   readRuntime?: RuntimeCapabilityReader;
   scopeKey(): string;
@@ -230,7 +232,8 @@ export function createControlReader(deps: Deps) {
       if (control.delegate) return { ok: true, control: { key: control.key, title: control.title, kind: 'delegate', summary: control.summary, availability: 'delegated', next: control.delegate } };
       const scoped = query.operation ? { ...control, tools: [query.operation] } : control;
       const found = await toolsFor(scoped, !!query.operation, allowed);
-      const operations = found.tools.map(tool => ({ name: tool.name, description: query.operation ? tool.description : tool.description.slice(0, 180),
+      const options = found.tools.some(tool => tool.name === 'send_to_session') ? await deps.taskOptions?.() : {};
+      const operations = found.tools.map(tool => ({ name: tool.name, ...(tool.name === 'send_to_session' ? options : {}), description: query.operation ? tool.description : tool.description.slice(0, 180),
         call: { server: control.server, tool: 'call_tool', args: { name: tool.name, ...(control.section ? { args: { section: control.section } } : {}) } },
         ...(query.operation ? { inputSchema: tool.inputSchema, schemaComplete: !!tool.inputSchema }
           : { describe: { server: 'cindy_helper', tool: 'call_tool', args: { name: 'get_capabilities', args: { scope: 'control', key: control.key, operation: tool.name } } } }),
@@ -274,6 +277,7 @@ export function createControlReader(deps: Deps) {
     }
     const page = matching.slice(offset, offset + 5);
     const items = await Promise.all(page.map(async item => ({ key: item.key, title: item.title, summary: item.summary,
+      ...(item.key === 'native.send_to_session' ? await deps.taskOptions?.() : {}),
       availability: item.delegate ? 'delegated' : (await toolsFor(item, false, allowed)).reason,
       next: next(item.key),
     })));
