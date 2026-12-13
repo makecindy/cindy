@@ -80,7 +80,8 @@ mountPage({
     }
     if (ctx.case === 'merged-shared') {
       snapshot.providers.push({
-        ...provider('openai', 'OpenAI · old connection'), id: 'openai-old', remoteInvocationEnabled: true,
+        ...provider('openai', 'OpenAI · old connection'), id: 'openai-old',
+        remoteInvocationEnabled: snapshot.providers[0].remoteInvocationEnabled,
         subscriptionPoolAlias: true, subscriptionPoolTarget: 'openai',
       } as typeof snapshot.providers[0]);
       snapshot.providerOrder.push('openai-old');

@@ -1,5 +1,5 @@
 import type { CompanionCloudActor, CompanionCloudHomeDevice, CompanionCloudSnapshot, CompanionCindyCopy,
-  CompanionCloudActionResult, CompanionProfileRepairRequest, CompanionProfileRepairResult,
+  CompanionCloudActionResult, CompanionDeleteOptions, CompanionProfileRepairRequest, CompanionProfileRepairResult,
   CompanionSwitchOptions, CompanionTakeOverOptions, CompanionHomeChoices, CompanionTransferTarget, CompanionTranscriptMessage, CompanionTranscriptPage } from '../../../desktop/src/shared/companionCloud.js';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { BotGroupAttachment } from '../../../desktop/src/shared/botGroupChat.js';
@@ -141,6 +141,7 @@ export const COMPANION_CLOUD_RESULT_FIELDS = {
     'result.draft': { token: 'required', fields: 'required' },
     'result.draft.fields[]': { field: 'required', maxLength: 'required', source: 'required' },
   },
+  'maker:companion-cloud:delete': ACTION_OBJECTS,
   'maker:companion-cloud:switch-home': ACTION_OBJECTS,
   'maker:companion-cloud:take-over': ACTION_OBJECTS,
   'maker:companion-cloud:state': {
@@ -176,6 +177,8 @@ export const COMPANION_CLOUD_RESULT_FIELDS = {
 export function companionCloudBindings(getReads: () => CompanionCloudReadPort | undefined): Record<string, HostIpcBinding> {
   const reads = () => getReads() ?? throwIpcError('PRECONDITION_FAILED', 'Cloud companions are not ready');
   return {
+    'maker:companion-cloud:delete': ([id, options], ctx) => reads().write(ctx,
+      active => active.deleteCompanion(id as string, options as CompanionDeleteOptions | undefined)),
     'maker:companion-cloud:dismiss-notices': ([id], ctx) => reads().write(ctx, active => active.dismissArrivalNotices(id as string)),
     'maker:companion-cloud:repair-profile': ([id, action], ctx) => reads().write(ctx,
       active => active.repairProfile(id as string, action as CompanionProfileRepairRequest),

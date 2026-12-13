@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   repairForkedClaudeJsonlText,
@@ -396,5 +396,116 @@ describe('repairForkedClaudeSessionJsonl 权限保留(Copilot review)', () => {
     expect(result.backupPath).toBeDefined();
     const bakMode = (await fsPromises.stat(result.backupPath!)).mode & 0o777;
     expect(bakMode).toBe(beforeMode);
+  });
+
+  it('streams large multi-chunk transcripts with byte-identical output', async () => {
+    const projectsRoot = await makeTempDir();
+    const workingDir = path.join(projectsRoot, 'repo');
+    const projectDir = path.join(projectsRoot, workingDir.replace(/[^a-zA-Z0-9]/g, '-'));
+    const sessionId = '99999999-9999-4999-8999-999999999997';
+    const jsonlPath = path.join(projectDir, `${sessionId}.jsonl`);
+    await fs.mkdir(projectDir, { recursive: true });
+    const oldUuid = '11111111-1111-4111-8111-111111111113';
+    const newUuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa7';
+    const danglingUuid = '22222222-2222-4222-8222-222222222222';
+    const original = [
+      line({
+        type: 'user',
+        uuid: newUuid,
+        sessionId,
+        forkedFrom: { sessionId: 'source', messageUuid: oldUuid },
+        message: { role: 'user', content: [{ type: 'text', text: `中文${'Z'.repeat(150_000)}` }] },
+      }),
+      line({
+        type: 'system',
+        subtype: 'compact_boundary',
+        uuid: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1',
+        sessionId,
+        compactMetadata: {
+          postTokens: 512,
+          preservedSegment: { headUuid: oldUuid, anchorUuid: oldUuid, tailUuid: oldUuid },
+        },
+      }),
+      line({
+        type: 'system',
+        subtype: 'compact_boundary',
+        uuid: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2',
+        sessionId,
+        compactMetadata: {
+          postTokens: 256,
+          preservedSegment: { headUuid: danglingUuid, anchorUuid: danglingUuid, tailUuid: danglingUuid },
+          preservedMessages: { uuids: [danglingUuid] },
+        },
+      }),
+      line({
+        type: 'assistant',
+        uuid: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+        sessionId,
+        message: { usage: { input_tokens: 400, cache_read_input_tokens: 100 } },
+      }),
+    ].join('\n');
+    await fs.writeFile(jsonlPath, original, { encoding: 'utf8', mode: 0o600 });
+
+    const expected = repairForkedClaudeJsonlText(original);
+    const result = await repairForkedClaudeSessionJsonl({ sessionId, workingDir, projectsRoot });
+
+    expect(result).toMatchObject({
+      filePath: jsonlPath,
+      changed: expected.changed,
+      lineCount: expected.lineCount,
+      initialContextTokens: expected.initialContextTokens,
+      compactBoundaryCount: expected.compactBoundaryCount,
+      remappedCompactRefCount: expected.remappedCompactRefCount,
+      unresolvedCompactRefCount: expected.unresolvedCompactRefCount,
+      invalidPreservedSegmentRefCount: expected.invalidPreservedSegmentRefCount,
+      clearedInvalidPreservedSegmentRefCount: expected.clearedInvalidPreservedSegmentRefCount,
+    });
+    expect(result.backupPath).toBeDefined();
+    expect(await fs.readFile(result.backupPath!, 'utf8')).toBe(original);
+    expect(await fs.readFile(jsonlPath, 'utf8')).toBe(expected.text);
+    expect((await fs.readdir(projectDir)).filter((name) => name.endsWith('.tmp'))).toHaveLength(0);
+  });
+
+  it('restores the original transcript and rejects when both replacement attempts fail', async () => {
+    const projectsRoot = await makeTempDir();
+    const workingDir = path.join(projectsRoot, 'repo');
+    const projectDir = path.join(projectsRoot, workingDir.replace(/[^a-zA-Z0-9]/g, '-'));
+    const sessionId = '99999999-9999-4999-8999-999999999996';
+    const jsonlPath = path.join(projectDir, `${sessionId}.jsonl`);
+    await fs.mkdir(projectDir, { recursive: true });
+    const oldUuid = '11111111-1111-4111-8111-111111111114';
+    const newUuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa6';
+    const original = [
+      line({ type: 'user', uuid: newUuid, sessionId, forkedFrom: { sessionId: 'source', messageUuid: oldUuid } }),
+      line({
+        type: 'system',
+        subtype: 'compact_boundary',
+        uuid: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb6',
+        sessionId,
+        compactMetadata: { preservedSegment: { headUuid: oldUuid, anchorUuid: oldUuid, tailUuid: oldUuid } },
+      }),
+    ].join('\n') + '\n';
+    await fs.writeFile(jsonlPath, original, { encoding: 'utf8', mode: 0o600 });
+
+    const realRename = fs.rename.bind(fs);
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      if (newPath !== jsonlPath) return realRename(oldPath, newPath);
+      const err = new Error('EPERM: operation not permitted') as NodeJS.ErrnoException;
+      err.code = 'EPERM';
+      throw err;
+    });
+
+    try {
+      await expect(repairForkedClaudeSessionJsonl({ sessionId, workingDir, projectsRoot }))
+        .rejects.toThrow('Failed to write repaired Claude session JSONL. Restored original from backup.');
+      expect(await fs.readFile(jsonlPath, 'utf8')).toBe(original);
+      const files = await fs.readdir(projectDir);
+      const backups = files.filter((name) => name.startsWith(`${sessionId}.jsonl.bak.`));
+      expect(backups).toHaveLength(1);
+      expect(await fs.readFile(path.join(projectDir, backups[0]), 'utf8')).toBe(original);
+      expect(files.filter((name) => name.endsWith('.tmp'))).toHaveLength(0);
+    } finally {
+      renameSpy.mockRestore();
+    }
   });
 });

@@ -635,7 +635,44 @@
     "unmuteNotifications": "许讯告",
     "muteNotificationsHint": "此业下诸差事悉默：常成不报、不点绿标、不入待理；遇错或待君裁夺则仍告之。",
     "muteFailed": "改此业免扰未成，请重试。",
-    "mutedBadge": "已免扰"
+    "mutedBadge": "已免扰",
+    "startingClone": "正在启动克隆…",
+    "shallowClone": "浅克隆",
+    "shallowCloneHint": "仅拉取最新一次提交（--depth 1），大型仓库克隆更快。",
+    "importCompletedToast": "项目「{{name}}」已就绪",
+    "importStatus": {
+      "failed": "失败"
+    },
+    "importActions": {
+      "cancel": "取消克隆",
+      "cancelFailed": "无法取消克隆",
+      "retry": "重新克隆",
+      "dismiss": "移除"
+    },
+    "importProgress": {
+      "connecting": "正在连接…",
+      "cancelling": "正在取消…",
+      "phase": {
+        "enumerating": "枚举对象",
+        "counting": "统计对象",
+        "compressing": "压缩对象",
+        "receiving": "接收数据",
+        "resolving": "解析增量",
+        "checkout": "检出文件",
+        "filtering": "下载文件"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "克隆超过 5 分钟无进展，已自动中止。",
+      "timeout": "克隆超时。",
+      "authFailed": "Git 认证失败，请检查凭据或 SSH 密钥。",
+      "notFound": "仓库不存在或无权访问。",
+      "networkError": "克隆仓库时网络中断。",
+      "diskFull": "磁盘空间不足，无法完成克隆。",
+      "directoryNotEmpty": "目标文件夹已存在且不为空。",
+      "tooManyImports": "同时进行的克隆任务过多，请等待完成或取消其中一项。",
+      "unknown": "无法克隆仓库，请检查链接和 Git 访问权限。"
+    }
   },
   "navigation": {
     "unavailable": "未能开启彼机设置。请验其在线且已允远控；版本旧则先更新 Cindy。"
@@ -732,6 +769,89 @@
       "busy": "方遣，请稍候。",
       "disabled": "请先启自遣崩溃与异常之诊。",
       "failed": "遣而未成，请稍后再试。"
+    }
+  },
+  "mcp": {
+    "title": "MCP 司署",
+    "description": "遥理在线桌面电脑所设自定 HTTP / SSE MCP 司署。",
+    "refresh": "刷新",
+    "retry": "重试",
+    "loading": "方载 MCP 司署…",
+    "deviceOffline": "此电脑今离线。",
+    "emptyDevices": "暂无可理之电脑。",
+    "emptyServers": "尚未设自定 MCP 司署。",
+    "badges": {
+      "token": "已置符节",
+      "headers": "{{count}} 项首部"
+    },
+    "actions": {
+      "addServer": "增设自定 MCP 司署",
+      "add": "增设",
+      "save": "保存",
+      "edit": "修缮司署",
+      "setToken": "置 Bearer 符节",
+      "replaceToken": "易 Bearer 符节",
+      "removeToken": "撤 Bearer 符节",
+      "addHeader": "增易首部",
+      "removeHeader": "撤首部",
+      "removeNamedHeader": "撤首部：{{header}}",
+      "delete": "删司署"
+    },
+    "editor": {
+      "addTitle": "增设 MCP 司署",
+      "editTitle": "修缮 MCP 司署",
+      "tokenTitle": "Bearer 符节",
+      "headerTitle": "自定首部"
+    },
+    "fields": {
+      "url": "司署址",
+      "urlPlaceholder": "https://mcp.example.com/mcp",
+      "name": "名号",
+      "namePlaceholder": "吾之 MCP 司署",
+      "transport": "传输之制",
+      "token": "Bearer 符节",
+      "tokenPlaceholder": "贴入 Bearer 符节",
+      "headerName": "首部名",
+      "headerNamePlaceholder": "X-Api-Key",
+      "headerValue": "首部值",
+      "headerValuePlaceholder": "录首部值"
+    },
+    "confirm": {
+      "endpointChangeTitle": "易司署址乎？",
+      "endpointChangeBody": "易址之后，此司署将改连新址。",
+      "removeTokenTitle": "撤 Bearer 符节乎？",
+      "removeTokenBody": "确欲撤「{{name}}」所存 Bearer 符节乎？",
+      "removeHeaderTitle": "撤首部乎？",
+      "removeHeaderBody": "确欲自「{{name}}」撤首部「{{header}}」乎？",
+      "deleteTitle": "删 MCP 司署乎？",
+      "deleteBody": "确欲自此电脑删「{{name}}」乎？"
+    },
+    "feedback": {
+      "added": "已增设 MCP 司署。",
+      "saved": "已更新 MCP 司署。",
+      "tokenSaved": "已更新 Bearer 符节。",
+      "tokenRemoved": "已撤 Bearer 符节。",
+      "headerSaved": "已存首部。",
+      "headerRemoved": "已撤首部。",
+      "deleted": "已删 MCP 司署。"
+    },
+    "errors": {
+      "loadDevicesFailed": "未能载电脑之目。",
+      "hostUnsupported": "无头 Host 暂不支持遥理自定 MCP。",
+      "updateRequired": "请先新此电脑之 Cindy，乃可遥理 MCP 司署。",
+      "revoked": "此电脑未启遥控，或已撤其授。",
+      "unavailable": "暂未能读此电脑之 MCP 司署。",
+      "changed": "此电脑 MCP 配置已变，已刷新列表，请核而重试。",
+      "expired": "此览已逾时，已刷新列表，请重试。",
+      "clearCredentialsFirst": "易址之前，请先撤 Bearer 符节与自定首部。",
+      "invalidInput": "所录不合制，请查而重试。",
+      "invalidUrl": "请录合式之 http:// 或 https:// 址（勿含名密与 #）。",
+      "nameRequired": "请录司署名号。",
+      "tokenRequired": "请录 Bearer 符节。",
+      "invalidHeaderName": "请录合式之 HTTP 首部名。",
+      "headerValueRequired": "请录首部值。",
+      "unknownOutcome": "未及验复而连断，已刷新列表以核实情。",
+      "actionFailed": "未能更新 MCP 司署，请重试。"
     }
   }
 }

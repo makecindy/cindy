@@ -1106,6 +1106,11 @@ class NativeChannel implements PeerChannel {
     this.owner.wake();
   }
   onLocalNetworkChanged(): void { this.router?.onLocalNetworkChanged(); }
+  directStalled(): void {
+    if (this.events.closed || this.disposed) return;
+    this.router?.onDirectStalled();
+    if (this.webrtcDeviceId) this.owner.webrtcOverlay?.noteDirectStall(this.webrtcDeviceId);
+  }
   scrubPendingGuarded(): void {
     if (this.disposed || this.pendingGuarded.length === 0) return;
     let moved = false;
@@ -1648,7 +1653,7 @@ class NativeChannel implements PeerChannel {
     return false;
   }
   private onControl(line: string): void {
-    let value: { candidates?: unknown; session?: unknown; pathPreference?: unknown; autoRelay?: unknown; relayVia?: unknown; dataReset?: unknown; closeDataStreams?: unknown };
+    let value: { candidates?: unknown; session?: unknown; pathPreference?: unknown; autoRelay?: unknown; reevaluateAuto?: unknown; relayVia?: unknown; dataReset?: unknown; closeDataStreams?: unknown };
     try { value = JSON.parse(line); } catch { return; }
     if (value?.dataReset === true) {
       this.flushPendingGuarded('supported');

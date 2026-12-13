@@ -226,14 +226,14 @@
     "agentNetUpgrade": {
       "enableTitle": "Agent-Net auf diesem Computer aktivieren",
       "enableDescription": "„{{name}}“ nutzt noch das ältere Device Link. Aktiviere Agent-Net für schnellere, verschlüsselte Verbindungen.",
-      "enableManualDescription": "„{{name}}“ nutzt noch das ältere Device Link. Öffne dort Einstellungen → Fernsteuerung, um Agent-Net zu aktivieren.",
+      "enableManualDescription": "„{{name}}“ nutzt noch das ältere Device Link. Öffne dort Einstellungen → Remote-Verbindung, um Agent-Net zu aktivieren.",
       "updateTitle": "Cindy für Agent-Net aktualisieren",
       "updateDescription": "Auf „{{name}}“ läuft eine ältere Version mit Device Link. Aktualisiere Cindy dort, um Agent-Net zu aktivieren.",
       "openSettings": "Agent-Net-Einstellungen auf dem Computer öffnen",
       "openSettingsShort": "Öffnen",
       "opening": "Wird geöffnet…",
-      "openedOnComputer": "Fernsteuerungs-Einstellungen auf „{{name}}“ geöffnet.",
-      "openFailed": "Einstellungen konnten nicht geöffnet werden. Öffne dort Einstellungen → Fernsteuerung.",
+      "openedOnComputer": "Einstellungen für „Remote-Verbindung“ auf „{{name}}“ geöffnet.",
+      "openFailed": "Einstellungen konnten nicht geöffnet werden. Öffne dort Einstellungen → Remote-Verbindung.",
       "dismiss": "Ausblenden"
     }
   },
@@ -1145,7 +1145,10 @@
       "discord": "Discord"
     },
     "voice": "Sprachanruf",
-    "wallpaper": "Hintergrundbild"
+    "wallpaper": "Hintergrundbild",
+    "keepLocalProject": "Lokalen Projektordner und Automatisierungen behalten",
+    "deleteDescriptionPurge": "Entfernt {{name}}, trennt Gruppenchats und externe IM-Kanäle und löscht den lokalen Ordner, Automatisierungen, Chatverlauf und Worktrees. Dies kann nicht rückgängig gemacht werden.",
+    "deleteDescriptionKeepProject": "Entfernt {{name}} und trennt Gruppenchats sowie externe IM-Kanäle, behält aber den lokalen Ordner, Dateien und Automatisierungen als reguläres Projekt."
   },
   "companionImport": {
     "title": "Freund importieren",
@@ -1282,7 +1285,12 @@
     "switchConflict": "Der Hauptcomputer von {{name}} wurde bereits geändert, daher wurde nichts verschoben",
     "homeOutdated": "Auf dem Hauptcomputer „{{device}}“ läuft eine ältere Cindy-Version. Aktualisiere sie oder ändere dort den Hauptcomputer",
     "homeUnreachable": "„{{device}}“ ist nicht erreichbar. Der Computer muss online sein und „Geräten mit demselben Konto erlauben, diesen Computer zu steuern“ muss aktiviert sein",
-    "sendUnreachable": "Deine Nachricht hat den Hauptcomputer „{{device}}“ nicht erreicht; er ist möglicherweise offline. Du kannst auf einem anderen Computer fortfahren."
+    "sendUnreachable": "Deine Nachricht hat den Hauptcomputer „{{device}}“ nicht erreicht; er ist möglicherweise offline. Du kannst auf einem anderen Computer fortfahren.",
+    "deleteAction": "Freund löschen",
+    "deleteTitle": "„{{name}}“ löschen?",
+    "deleteConfirm": "Freund löschen",
+    "deleteDescriptionPurge": "Entfernt {{name}} sofort und trennt Gruppenchats sowie externe IM-Kanäle. Sobald der ursprüngliche Computer wieder online ist, werden der lokale Ordner, Automatisierungen, Chatverlauf und Worktrees im Hintergrund gelöscht.",
+    "deleteDescriptionKeepProject": "Entfernt {{name}} sofort und trennt Gruppenchats sowie externe IM-Kanäle. Sobald der ursprüngliche Computer wieder online ist, werden der lokale Ordner, Dateien und Automatisierungen im Hintergrund als reguläres Projekt behalten."
   },
   "sessionImport": {
     "search": "Aufgaben oder Ordner suchen",

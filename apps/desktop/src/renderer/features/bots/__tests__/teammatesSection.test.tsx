@@ -60,7 +60,10 @@ const mocks = vi.hoisted(() => ({
   cloud: { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: [] } as import('../../../../shared/companionCloud').CompanionCloudSnapshot,
   verifiedCloud: null as import('../../../../shared/companionCloud').CompanionCloudSnapshot | null,
 }));
-vi.mock('../companionCloudStore', () => ({ useCompanionCloud: (verifiedOnly?: boolean) => verifiedOnly ? mocks.verifiedCloud ?? mocks.cloud : mocks.cloud }));
+vi.mock('../companionCloudStore', async importOriginal => ({
+  ...await importOriginal<typeof import('../companionCloudStore')>(),
+  useCompanionCloud: (verifiedOnly?: boolean) => verifiedOnly ? mocks.verifiedCloud ?? mocks.cloud : mocks.cloud,
+}));
 vi.mock('@/lib/toast', async importOriginal => {
   const actual = await importOriginal<typeof import('@/lib/toast')>();
   return { ...actual, toast: { ...actual.toast, error: mocks.toastError } };
@@ -121,7 +124,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import { LIVE_BLACK_CAT_AVATAR } from '../botAvatarIdentity';
 import * as sidebarVisibility from '../companionSidebarVisibility';
 import * as workspaceData from '../useBotWorkspaceData';
-import { TeammatesSection } from '../TeammatesSection';
+import { TeammatesSection, localCompanionAvatarProps } from '../TeammatesSection';
 import { companionSnapshot } from '../../../../main/companion-cloud/homes';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { botListSubtitleText } from '../botListDisplay';
@@ -234,6 +237,43 @@ afterEach(() => {
   cleanup();
   sessionsStore.reset();
   vi.useRealTimers();
+});
+
+describe('local companion avatar props', () => {
+  it('keeps only the fields the avatar state machine reads', () => {
+    const profile = bot({ id: 'writer', name: 'Writer' }) as unknown as import('../botStore').BotProfile;
+    const activities = new Map([
+      ['writer-chat', {
+        sessionId: 'writer-chat',
+        phase: 'completed',
+        workingPhase: 'thinking',
+        lastActivityAtMs: 5000,
+        turnGeneration: 7,
+        gracefulStopState: 'none',
+        currentActionSummary: '整理回复',
+        compactDetail: '整理回复',
+        attention: true,
+        workflow: null,
+        startedAtMs: 1000,
+        source: 'local',
+      }],
+    ]) as unknown as ReadonlyMap<string, import('../../../../shared/agentIsland').AgentIslandSessionActivity>;
+    const activity = localCompanionAvatarProps(profile, activities);
+    expect(activity).toEqual({
+      phase: 'completed',
+      workingPhase: 'thinking',
+      lastActivityAtMs: 5000,
+      gracefulStopState: 'none',
+      turnGeneration: 7,
+      sessionId: 'writer-chat',
+    });
+    expect(activities.size).toBe(1);
+  });
+
+  it('returns null when the companion has no session activity', () => {
+    const profile = bot({ id: 'writer', name: 'Writer' }) as unknown as import('../botStore').BotProfile;
+    expect(localCompanionAvatarProps(profile, new Map())).toBeNull();
+  });
 });
 
 describe('one Cindy entry across devices', () => {

@@ -1,0 +1,95 @@
+import type { TFunction } from 'i18next';
+import { expect, it, vi } from 'vitest';
+import { snapshotWorkerTeamAppend } from '../workerTeamAppend';
+import { revalidateWorkersProjection, type WorkerInfo } from '../hooks/workerProjectionStore';
+
+const findById = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: { findById } }));
+const getVisibleMergedRemoteSessions = vi.hoisted(() => vi.fn());
+vi.mock('@/features/device-link/remoteProjectsStore', () => ({ remoteProjectsStore: { getVisibleMergedRemoteSessions } }));
+
+const listWorkersByLead = vi.hoisted(() => vi.fn());
+vi.mock('@/features/device-link/stickySessionOrigin', () => ({ getStickySessionDeviceId: () => 'lead-device' }));
+vi.mock('@/lib/makerTransport', async importOriginal => ({
+  ...await importOriginal<typeof import('@/lib/makerTransport')>(),
+  isRemoteSessionSticky: () => true,
+  orcaWorkflowsForDevice: () => ({ listWorkersByLead }),
+}));
+
+const t = ((key: string) => key) as TFunction;
+
+it('uses known dialogue workspace metadata and keeps full paths for project and remote tooltips', () => {
+  const leadPath = '/projects/lead';
+  const taskPath = '/local/cindy/worker-task';
+  const remotePath = 'C:/projects/remote-project';
+  const sessions = {
+    lead: { workspaceKind: 'project', workingDir: leadPath },
+    own: { workspaceKind: 'dialogue', workingDir: taskPath },
+    inherited: { workspaceKind: 'dialogue', workingDir: leadPath },
+    project: { workspaceKind: 'project', workingDir: '/projects/worker-project' },
+  };
+  findById.mockImplementation((id: keyof typeof sessions) => sessions[id] ?? null);
+  getVisibleMergedRemoteSessions.mockReturnValue([
+    { id: 'remote', deviceLinkDeviceId: 'other-device', workspaceKind: 'dialogue', orcaRemoteLead: { leadSessionId: 'lead' } },
+    { id: 'remote-task', deviceLinkDeviceId: 'windows', workspaceKind: 'dialogue', orcaRemoteLead: { leadSessionId: 'lead' } },
+  ]);
+  const workers: WorkerInfo[] = ['own', 'inherited', 'project', 'remote', 'remote-task'].map(id => ({
+    workerId: id, leadSessionId: 'lead', sessionId: id, role: 'worker', agent: 'pi', model: 'provider/model',
+    providerId: 'provider', effort: 'high', label: null, status: 'idle', focused: false, idleSince: null,
+    ...(id.startsWith('remote') ? {
+      executionDevice: { deviceId: 'windows', remoteSessionId: id, deviceName: null, reachable: true,
+        workingDir: id === 'remote-task' ? 'C:/data/worker-task' : remotePath },
+    } : {}),
+  }));
+  const result = snapshotWorkerTeamAppend('team', workers, null, t);
+  expect(result.existingMembers.map(({ projectLabel, projectPath }) => [projectLabel, projectPath])).toEqual([
+    ['orca.teamView.taskDirectory', taskPath],
+    ['lead', leadPath],
+    ['worker-project', sessions.project.workingDir],
+    ['remote-project', remotePath],
+    ['orca.teamView.taskDirectory', 'C:/data/worker-task'],
+  ]);
+  expect(result.existingMembers[0]).toMatchObject({ modelId: 'provider/model', providerId: 'provider', effort: 'high' });
+});
+
+it.each([
+  ['cached', '/projects/cached-project'],
+  ['uncached', '/projects/roster-project'],
+])('uses the %s project path for a Worker on the remote Lead computer', async (cache, projectPath) => {
+  listWorkersByLead.mockResolvedValue([{
+    id: 'worker',
+    sessionId: 'worker-session',
+    leadSessionId: 'lead',
+    session: { workingDir: '/projects/roster-project' },
+  }]);
+  getVisibleMergedRemoteSessions.mockReturnValue([
+    { id: 'worker-session', deviceLinkDeviceId: 'different-device', workingDir: '/projects/wrong-project' },
+    ...(cache === 'cached' ? [{
+      id: 'worker-session', deviceLinkDeviceId: 'lead-device', workspaceKind: 'project',
+      projectDir: '/projects/cached-project', workingDir: '/worktrees/worker-checkout',
+    }] : []),
+  ]);
+
+  const roster = await revalidateWorkersProjection('lead');
+  expect(roster.status).toBe('applied');
+  expect(snapshotWorkerTeamAppend('team', roster.workers, 'lead-device', t).existingMembers).toEqual([
+    expect.objectContaining({ id: 'worker', projectLabel: projectPath.split('/').at(-1), projectPath }),
+  ]);
+});
+
+it('compares Windows dialogue paths without casing or long path prefix differences', () => {
+  const workerPath = 'c:/Users/demo/Lead/worker-project';
+  const sessions = {
+    lead: { workspaceKind: 'dialogue', workingDir: '\\\\?\\C:\\USERS\\DEMO\\LEAD\\' },
+    worker: { workspaceKind: 'dialogue', workingDir: workerPath },
+  };
+  findById.mockImplementation((id: keyof typeof sessions) => sessions[id] ?? null);
+
+  const worker: WorkerInfo = {
+    workerId: 'worker', leadSessionId: 'lead', sessionId: 'worker', role: 'worker',
+    agent: 'pi', model: 'provider/model', effort: null, label: null, status: 'idle', focused: false, idleSince: null,
+  };
+  expect(snapshotWorkerTeamAppend('team', [worker], null, t).existingMembers).toEqual([
+    expect.objectContaining({ projectLabel: 'worker-project', projectPath: workerPath }),
+  ]);
+});

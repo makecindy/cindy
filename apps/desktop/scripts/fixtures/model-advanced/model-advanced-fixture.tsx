@@ -23,6 +23,7 @@ const priceView = (target: ModelPriceOverrideTarget) => {
 let imageInput: boolean | null = null;
 let finishOldImageSave: (() => void) | null = null;
 const authChanges = subscription('authChanged');
+const priceLoadFinished = subscription('priceLoadFinished');
 let compactionPct: number | null = null;
 let contextLimit: number | null = null;
 const contextView = (isClaude = false) => isClaude
@@ -83,6 +84,7 @@ function droidEngine(pluginOnly: boolean): PluginEngineView {
 void mountPage({
   host: ctx => {
     if (ctx.case === 'owner-repair') setDataOwnerGeneration('fixture-owner', 1);
+    let hasLoadedPrice = false;
     return {
       onAuthStateChange: (listener: (state: unknown) => void) => authChanges(state => {
         setDataOwnerGeneration('fixture-owner', 2);
@@ -97,7 +99,26 @@ void mountPage({
       maker: {
     listPluginEngines: async () => ctx.case.startsWith('byok-') ? [droidEngine(ctx.case === 'byok-plugin-only')] : [],
     onPluginEnginesChanged: subscription('pluginEnginesChanged'),
-    getModelPriceOverride: async (target: ModelPriceOverrideTarget) => priceView(target),
+    getModelPriceOverride: async (target: ModelPriceOverrideTarget) => {
+      const previousPriceLoaded = hasLoadedPrice;
+      hasLoadedPrice = true;
+      const quote = priceView(target);
+      if (ctx.case !== 'pricing-switch') return quote;
+      if (previousPriceLoaded) {
+        await new Promise<void>(resolve => {
+          const unsubscribe = priceLoadFinished(() => {
+            unsubscribe();
+            resolve();
+          });
+        });
+      }
+      return {
+        ...quote,
+        effective: { ...quote.effective, inputPerMtok: previousPriceLoaded ? 2.4 : 1.2 },
+        allowedCurrencies: ['USD', 'CNY'],
+        registryUpdatedAt: '2026-12-12',
+      };
+    },
     setModelPriceOverride: async (target: ModelPriceOverrideTarget, desired: ModelPriceOverrideDesiredQuote) => {
       priceOverride = desired;
       return priceView(target);
