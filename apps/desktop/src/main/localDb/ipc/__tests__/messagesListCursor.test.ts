@@ -650,6 +650,29 @@ describe('local-db:messages:list cursor', () => {
     }
   });
 
+  it.each(['rewound', 'deleted'] as const)('preserves earlier plans in unfiltered handoffs after a refused user is %s', async state => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      add.run('plan', 'plan', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the promotion plan.' }), 1);
+      add.run('a', 'a', 's1', 'user', 'Excluded refused request.', 2);
+      add.run('partial', 'partial', 's1', 'assistant', 'Refused promotion fragment.', 3);
+      add.run('switch', 'switch', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'a' }), 4);
+      add.run('retry', 'retry', 's1', 'user', 'Current promotion request.', 5);
+      add.run('answer', 'answer', 's1', 'assistant', 'Successful promotion response.', 6);
+      sqlite.prepare("UPDATE messages SET rewind_at = 10 WHERE id = 'a'").run();
+      if (state === 'deleted') sqlite.prepare("UPDATE messages SET role = 'message_tombstone', content = 'null' WHERE id = 'a'").run();
+      const rows = await listMessagesForAgentHandoff('s1', 400);
+      const text = buildHandoffText(rows, { fromLabel: 'Cindy', toLabel: 'Cindy' });
+      expect(text).toContain('Keep the promotion plan.');
+      expect(text).toContain('Current promotion request.');
+      expect(text).toContain('Successful promotion response.');
+      expect(text).not.toMatch(/Excluded refused request|Refused promotion fragment/);
+      expect(rows.map(row => row.clientId)).toEqual(['plan', 'partial', 'switch', 'retry', 'answer']);
+      expect(rows.find(row => row.clientId === 'switch')?.refusedTurnStart).toEqual({ createdAt: 2, rowid: 2 });
+    } finally { sqlite.close(); }
+  });
+
   it('detects omitted authority before filtering markers and pages replay before the rewind target', async () => {
     const sqlite = createDb();
     try {

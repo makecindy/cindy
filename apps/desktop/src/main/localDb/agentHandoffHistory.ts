@@ -192,7 +192,7 @@ async function readHistoryPage(
       orderedRows = [...earlierDecisions.reverse(), ...orderedRows];
     }
   }
-  if (role === 'replay') {
+  if (role === 'replay' || role === undefined) {
     const userIds = new Set(orderedRows.filter(row => row.role === 'user').map(row => row.clientId));
     const missingRefusedUserIds = new Set<string>();
     const refusedUserBySwitch = new Map<string, string>();
@@ -208,7 +208,7 @@ async function readHistoryPage(
       } catch {
       }
     }
-    if (missingRefusedUserIds.size > 0) {
+    if (role === 'replay' && missingRefusedUserIds.size > 0) {
       const refusedUsers = await db.select(selectColumns).from(messages)
         .where(and(scope, eq(messages.role, 'user'), inArray(messages.clientId, [...missingRefusedUserIds])));
       orderedRows = [...orderedRows, ...refusedUsers]
