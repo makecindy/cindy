@@ -6,6 +6,7 @@ import { modelGroupCandidateKey, type ModelGroupCandidate, type ModelGroupsConfi
 import { createPendingAgentSwitchRegistry } from '../../maker-ipc/sessionAgentSwitchHandler.js';
 import { describeModelGroupTurnSwitchCause, runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts } from '../applyTurnRouting.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
+import { readModelGroupsConfigForSelected } from '../store.js';
 import {
   bindModelGroupSession, claimModelGroupAlignment, clearModelGroupAlignments, projectModelGroupSessionBinding,
   readModelGroupBindingForDispatch, readModelGroupSessionBinding, setModelGroupAlignment,
@@ -17,7 +18,7 @@ vi.mock('../../localDb/client/current.js', () => ({
 }));
 vi.mock('../store.js', async importOriginal => ({
   ...await importOriginal<typeof import('../store.js')>(),
-  readModelGroupsConfigForSelected: () => config,
+  readModelGroupsConfigForSelected: vi.fn(() => config),
 }));
 vi.mock('../../ownerContext.js', () => ({
   activeDataOwnerId: () => 'fixture-owner',
@@ -109,6 +110,39 @@ describe('persisted alignment', () => {
     expect(writeSwitchNote).toHaveBeenCalledExactlyOnceWith('session', expect.objectContaining({
       outcome: 'routed', reason: '按路由比例调整，从 source-a 换到 source-b', source: 'model-group',
     }), expect.any(String));
+  });
+
+  it('keeps a merged source in the distribution when only its last member is off', async () => {
+    const { createModelGroupAlignmentRuntime } = await import('../alignmentSessionCore.js');
+    const parent = { id: 'combined', name: 'Combined', model: from.model };
+    const disabledMember = { ...from, providerId: 'disabled-member', off: true };
+    const merged = { ...from, merged: { id: parent.id, model: parent.model } };
+    vi.mocked(readModelGroupsConfigForSelected).mockReturnValueOnce({
+      routes: [
+        { id: selection.id, name: 'Group', strategy: 'rotate', candidates: [merged, to] },
+        { id: 'child', name: 'Child', parent, strategy: 'order', candidates: [from, disabledMember] },
+      ],
+      sourceRoutes: [{ ...parent, strategy: 'order', sources: [{ providerId: from.providerId }, { providerId: disabledMember.providerId, off: true }] }],
+    });
+    const tasks = [{ id: 'merged-task', candidate: from }, { id: 'standalone-task', candidate: to }];
+    owner.rows = tasks.map(({ id, candidate }) => {
+      expect(bindModelGroupSession(id, selection, modelGroupCandidateKey(candidate), now - 10)).toBe(true);
+      return {
+        ...row, ...candidate, id, title: id, lastActivityAt: now, activeTurnStartedAt: null,
+        contextTokens: 12, contextWindow: 128_000, remoteHostId: null, pendingChoice: null, scheduledBaseline: null,
+      };
+    });
+    const runtime = createModelGroupAlignmentRuntime({
+      scope: () => 'fixture-owner', profileHeld: () => false, now: () => now, refresh: async () => {},
+      running: () => new Set(),
+      candidateFacts: async route => route.candidates.map(candidate => ({
+        available: true, modelName: candidate.model, sourceName: candidate.providerId, contextWindow: 128_000, windows: null,
+      })),
+    });
+    const plan = await runtime.plan(selection.id);
+    expect(plan.moves).toEqual([]);
+    expect(plan.details.retiringSources).toEqual([]);
+    expect(plan.sources.map(source => [source.actual, source.target])).toEqual([[1, 1], [1, 1]]);
   });
 
   it('expires old pending moves, preserves recent moves and counts recent tasks on other computers separately', async () => {

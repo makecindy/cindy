@@ -27364,14 +27364,14 @@
         "not-needed": "這次不需要移動"
       },
       "unchangedCount": {
-        "context": "{count} 個：目標來源放不下",
-        "unavailable": "{count} 個：目標來源無法使用",
-        "engine": "{count} 個：不能跨引擎移動",
-        "running": "{count} 個：執行中",
-        "at-target": "{count} 個：已在目標來源",
-        "pending": "{count} 個：已有換源安排",
-        "unassigned": "{count} 個：待分配",
-        "not-needed": "{count} 個：這次不需要移動"
+        "context": "{{count}} 個：目標來源放不下",
+        "unavailable": "{{count}} 個：目標來源無法使用",
+        "engine": "{{count}} 個：不能跨引擎移動",
+        "running": "{{count}} 個：執行中",
+        "at-target": "{{count}} 個：已在目標來源",
+        "pending": "{{count}} 個：已有換源安排",
+        "unassigned": "{{count}} 個：待分配",
+        "not-needed": "{{count}} 個：這次不需要移動"
       }
     },
     "hideAccounts": "隱藏帳號資訊",

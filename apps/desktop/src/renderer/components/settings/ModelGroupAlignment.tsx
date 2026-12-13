@@ -5,6 +5,7 @@ import { useProviders } from '@/hooks/useProviders';
 import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { useWindowShown } from '@/hooks/useWindowVisible';
+import { useModelGroupsTarget } from '@/features/model-groups/modelGroupsTarget';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { ModelGroupAlignmentActivityWindow, ModelGroupAlignmentPlanView, ModelGroupAlignmentTaskView, ModelGroupStrategy } from '../../../shared/modelGroups';
 import { describeProviderTaskTarget, localProviderTaskIndex, type ProviderTaskRouteIndex } from './providerTaskRows';
@@ -25,8 +26,9 @@ function readActivityWindow(storageKey: string): ModelGroupAlignmentActivityWind
 export function ModelGroupAlignment({ routeId, strategy, revision, sourceLabels, taskRouteIndex }: {
   routeId: string; strategy: ModelGroupStrategy; revision: object; sourceLabels: ReadonlyMap<string, string>; taskRouteIndex?: ProviderTaskRouteIndex;
 }) {
+  const remoteTarget = useModelGroupsTarget();
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration, getDataOwnerGeneration);
-  if (strategy !== 'weighted' && strategy !== 'rotate') return null;
+  if (remoteTarget || (strategy !== 'weighted' && strategy !== 'rotate')) return null;
   const storageKey = `cindy:modelGroupAlignmentActivity:${encodeURIComponent(owner.dataOwnerId ?? '')}:${encodeURIComponent(routeId)}`;
   return <AlignmentEntry key={JSON.stringify([storageKey, owner.generation])} storageKey={storageKey} routeId={routeId} revision={revision}
     sourceLabels={sourceLabels} taskRouteIndex={taskRouteIndex} />;

@@ -27863,14 +27863,14 @@
         "not-needed": "No necesita cambio"
       },
       "unchangedCount": {
-        "context": "{count}: Ventana de destino demasiado pequeña",
-        "unavailable": "{count}: Destino no disponible",
-        "engine": "{count}: Motor diferente",
-        "running": "{count}: En curso",
-        "at-target": "{count}: Ya en la fuente de destino",
-        "pending": "{count}: Cambio ya programado",
-        "unassigned": "{count}: Sin asignar",
-        "not-needed": "{count}: No necesita cambio"
+        "context": "{{count}}: Ventana de destino demasiado pequeña",
+        "unavailable": "{{count}}: Destino no disponible",
+        "engine": "{{count}}: Motor diferente",
+        "running": "{{count}}: En curso",
+        "at-target": "{{count}}: Ya en la fuente de destino",
+        "pending": "{{count}}: Cambio ya programado",
+        "unassigned": "{{count}}: Sin asignar",
+        "not-needed": "{{count}}: No necesita cambio"
       }
     },
     "hideAccounts": "Ocultar datos de la cuenta",

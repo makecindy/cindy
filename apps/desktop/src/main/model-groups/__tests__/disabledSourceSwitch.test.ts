@@ -135,6 +135,19 @@ describe('a disabled source remains available to its existing local tasks until 
       .toMatchObject({ action: 'switch', cause: 'source-disabled', target: { providerId: LOCAL_B.providerId } });
   });
 
+  it.each([false, true])('respects the reserve on a disabled source with credits=%s', async credits => {
+    const route = autoRoute('weighted', [{ ...LOCAL_A, off: true, ...(credits ? { allowCredits: true as const } : {}) }, LOCAL_B], {
+      reservePercent: 10,
+    });
+    const { deps } = setup(route, {
+      facts: candidate => candidate.providerId === LOCAL_A.providerId
+        ? { windows: [{ ...EXHAUSTED_WINDOW, usedPercent: 95 }], credits }
+        : {},
+    });
+    expect(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT))
+      .toMatchObject({ action: 'switch', cause: 'source-disabled', currentBelowReserve: true, target: { providerId: LOCAL_B.providerId } });
+  });
+
   it('applies a confirmed alignment even while the disabled source is healthy', async () => {
     const { deps } = setup(autoRoute('weighted', [{ ...LOCAL_A, off: true }, LOCAL_B]));
     const ports = deps(modelGroupCandidateKey(LOCAL_A));
