@@ -56,6 +56,7 @@ import {
   configureBotImConnectionRuntime,
   setWechatCompanionBinding,
   registerBotImConnectionIpc as registerBotImConnectionRuntimeIpc,
+  beginBotImRetirement,
   startBotImConnections,
   stopBotImConnections,
 } from './shared/botImConnectionRuntime';
@@ -669,6 +670,7 @@ async function reconcileOwnerScopedImWorkingDirs(): Promise<void> {
   }
 }
 
+let retiringProfile = false;
 const connectionLifecycle = createSerializedConnectionLifecycle({
   startConnection: initializeImConnection,
   beforeStopConnection: async () => {
@@ -681,19 +683,28 @@ const connectionLifecycle = createSerializedConnectionLifecycle({
       try {
         await orchestrator.disposeAllSessions();
       } catch (err) {
+        if (retiringProfile) throw err;
         const msg = err instanceof Error ? err.message : String(err);
         log.warn(`disposeAllSessions channel=${orchestrator.channel} failed: ${msg}`);
       }
     }));
   },
   stopConnection: async (reason) => {
+    const requireClosed = reason === 'profile-handover';
+    let transportsClosed = false;
     try {
-      await stopBotImConnections();
-      await (isHostClientMode() ? clientModeIm : im).dispose();
+      try {
+        await stopBotImConnections(requireClosed);
+      } finally {
+        await (isHostClientMode() ? clientModeIm : im).dispose(requireClosed);
+      }
+      transportsClosed = true;
     } finally {
-      bindingStore.resetRuntime();
-      await resetTelegramGroupContextCursors({ clearPersisted: reason === 'account-deletion' });
-      await resetChannelGroupContextCursors({ clearPersisted: reason === 'account-deletion' });
+      if (!requireClosed || transportsClosed) {
+        bindingStore.resetRuntime();
+        await resetTelegramGroupContextCursors({ clearPersisted: reason === 'account-deletion' });
+        await resetChannelGroupContextCursors({ clearPersisted: reason === 'account-deletion' });
+      }
     }
   },
   onStartError: (err) => {
@@ -741,6 +752,7 @@ export async function backfillImDefaultRoutesAtStartup(): Promise<void> {
 }
 
 export function startImConnection(): void {
+  if (retiringProfile) return;
   if (connectionLifecycle.isStarted()) {
     log.info('startImConnection: already started, skip');
     return;
@@ -759,11 +771,14 @@ export function startImConnection(): void {
 }
 
 export async function stopImConnection(reason: string): Promise<void> {
+  if (reason === 'profile-handover') retiringProfile = true;
+  const drain = retiringProfile ? beginBotImRetirement() : undefined;
   log.info(`stopImConnection: reason=${reason}`);
   const closingGeneration = captureImAccountGeneration();
   deactivateImAccountBoundary();
   if (closingGeneration !== null) {
     await waitForImAccountGenerationIdle(closingGeneration);
   }
-  await connectionLifecycle.stop(reason);
+  await drain;
+  await connectionLifecycle.stop(retiringProfile ? 'profile-handover' : reason);
 }

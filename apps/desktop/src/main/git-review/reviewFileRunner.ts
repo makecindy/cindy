@@ -27,6 +27,10 @@ export function withReviewFileExecutionBackend<T>(
   return executionBackend.run(backend, task);
 }
 
+export function hasReviewFileExecutionBackend(): boolean {
+  return executionBackend.getStore() !== undefined;
+}
+
 function lexicalWorktreePath(repoRoot: string, gitPath: string): string {
   const candidate = repoRelativeFsPath(repoRoot, gitPath);
   if (!isPathInside(repoRoot, candidate)) throw new Error('Review path is outside the repository');

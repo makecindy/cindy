@@ -187,9 +187,14 @@ export function getDesktopMcpToolApprovalPolicy(
       || (progressive && (!name || !args))) return 'prompt-each-time';
     if (name === 'browser' && args?.action === 'setBackend') return 'prompt-each-time';
     if (name === 'browser' && args?.action === 'upload') return 'prompt-each-time';
+    if (name === 'browser' && args?.action === 'render' && (
+      args.outPath !== undefined
+      || (args.shots !== undefined && (!Array.isArray(args.shots) || args.shots.some((shot) =>
+        !shot || typeof shot !== 'object' || Array.isArray(shot) || (shot as { outPath?: unknown }).outPath !== undefined)))
+    )) return 'prompt-each-time';
     if (name === 'browser' && args?.action === 'batch' && (!Array.isArray(args.steps) || args.steps.some((step) => {
       const action = (step as { action?: unknown } | null)?.action;
-      return typeof action !== 'string' || ['recipe', 'upload', 'setBackend', 'batch'].includes(action);
+      return typeof action !== 'string' || ['recipe', 'upload', 'setBackend', 'batch', 'render'].includes(action);
     }))) return 'prompt-each-time';
   }
   if (serverName === 'cindy_computer') {
@@ -306,6 +311,13 @@ export function getDesktopMcpToolApprovalPolicy(
   if (serverName === 'cindy_memory' && (toolName === 'call_tool' || !toolName)) {
     const args = readJsonObject(readJsonObject(toolParams)?.args);
     if (args && args.project !== undefined && args.project !== null) return 'prompt-each-time';
+  }
+  if (serverName === 'cindy_slack') {
+    if (toolName === 'slack_list_tools') return 'auto-approve';
+    if (toolName !== 'slack_call_tool') return 'prompt-each-time';
+    const params = readJsonObject(toolParams);
+    const innerName = typeof params?.name === 'string' ? params.name.trim() : '';
+    if (!innerName || innerName.toLowerCase() === 'cindy_send_message') return 'prompt-each-time';
   }
   if (serverName === 'cindy_telegram_bot' && (!toolName || toolName === 'call_api' || toolName === 'delete_message')) {
     return 'prompt-each-time';

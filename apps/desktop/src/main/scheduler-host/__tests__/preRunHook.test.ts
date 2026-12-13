@@ -7,6 +7,8 @@
  * @vitest-environment node
  */
 
+import { withPreRunHookDiagnosis } from '../pre-run-hook-diagnosis';
+import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -48,6 +50,7 @@ import {
   type PreRunHookStdinPayload,
 } from '../pre-run-hook';
 import { MainProcessWorkdirProbeClient } from '../../workdir-probe-host/MainProcessWorkdirProbeClient';
+import { installSleepAware } from '../../sleepAware.js';
 
 const payload: PreRunHookStdinPayload = {
   event: 'schedule-pre-run',
@@ -131,6 +134,61 @@ describe('executePreRunHook', () => {
     expect(result.status).toBe('timed_out');
   }, 15_000);
 
+  it.each([
+    { mode: 'enforce', suspend: true, finish: true, scenario: 'lets a running hook finish after wake' },
+    { mode: 'enforce', suspend: true, finish: false, scenario: 'expires after the remaining awake budget' },
+    { mode: 'enforce', suspend: false, finish: false, scenario: 'keeps the ordinary awake timeout' },
+    { mode: 'shadow', suspend: true, finish: false, scenario: 'logs the decision and keeps the wall-clock timeout' },
+  ] as const)('$mode $scenario', async ({ mode, suspend, finish }) => {
+    vi.useFakeTimers();
+    const events = new EventEmitter();
+    const log = vi.fn();
+    const stopSleepAware = installSleepAware({
+      platform: 'darwin', mode,
+      subscribe(event, listener) {
+        events.on(event, listener);
+        return () => { events.off(event, listener); };
+      },
+      now: Date.now, getSystemIdleTime: () => Infinity, startSampling: () => () => {}, log,
+    });
+    const childEvents = new EventEmitter();
+    const child = Object.assign(childEvents, {
+      kill: vi.fn(() => childEvents.emit('close', null)),
+    });
+    const spawnHook = vi.fn(() => child as unknown as ReturnType<typeof import('node:child_process').spawn>);
+    spawnOverride.fn = spawnHook;
+    try {
+      const result = executePreRunHook({
+        command: 'cindy-node-script "fixture.cjs"', timeoutMs: 180_000, stdinPayload: payload,
+      });
+      expect(spawnHook).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(11_000);
+      if (suspend) events.emit('suspend');
+      if (mode === 'enforce' && suspend) {
+        await vi.advanceTimersByTimeAsync(220_000);
+        events.emit('resume');
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(child.kill).not.toHaveBeenCalled();
+        events.emit('unlock-screen');
+        await vi.advanceTimersByTimeAsync(168_999);
+      } else {
+        await vi.advanceTimersByTimeAsync(168_999);
+      }
+      expect(child.kill).not.toHaveBeenCalled();
+      if (finish) child.emit('close', 0);
+      else await vi.advanceTimersByTimeAsync(1);
+      await expect(result).resolves.toMatchObject(finish
+        ? { status: 'passed', decision: 'run' }
+        : { status: 'timed_out', decision: 'block', error: 'pre-run hook timed out after 180000ms' });
+      expect(child.kill).toHaveBeenCalledTimes(finish ? 0 : 1);
+      expect(log.mock.calls.some(([message]) => message === 'would-hold')).toBe(mode === 'shadow');
+    } finally {
+      spawnOverride.fn = null;
+      stopSleepAware();
+      vi.useRealTimers();
+    }
+  });
+
   it('命令不存在(shell 报错退出)fail-closed → decision block', async () => {
     const result = await executePreRunHook({
       command: 'definitely-not-a-real-command-xdmaker-test',
@@ -148,6 +206,13 @@ describe('executePreRunHook', () => {
     expect(formatPreRunHookFailure(result)).toBe(
       `pre-run hook failed with exit code 1: Error: Cannot find module '${missing}'`,
     );
+    const noisy = await withPreRunHookDiagnosis({
+      ...result, stderr: `Windows service lookup failed (10108)\r\n${result.stderr}`,
+    }, 'node gate.mjs', undefined);
+    expect(noisy.precheckContext?.code).toBe('MODULE_NOT_FOUND');
+    expect(formatPreRunHookFailure(noisy)).toBe(formatPreRunHookFailure(result));
+    expect(formatPreRunHookFailure({ ...noisy, stderrTruncated: true })).toContain('10108');
+    expect(formatPreRunHookFailure({ ...noisy, error: 'explicit failure' })).toBe('pre-run hook failed: explicit failure');
   });
 
   it('recognizes a Node crash location before truncating a long path', () => {
@@ -167,6 +232,9 @@ describe('executePreRunHook', () => {
     ['blank message', '{\n  "error": {"message": "  \\n"}\n}', false, '{'],
     ['non-string message', '{\n  "error": {"message": 42}\n}', false, '{'],
     ['plain text', 'gh not found\nsecond line', false, 'gh not found'],
+    ['unrelated error', 'check failed\nError: detail\n    at test', false, 'check failed'],
+    ['location without stack', 'check failed\n/file.js:42\n^\nError: quoted', false, 'check failed'],
+    ['earlier error', 'Error: primary\nnode:internal/test:1\n^\nError: later\n    at fn', false, 'Error: primary'],
   ])('formats a failed hook with %s', (_case, stderr, stderrTruncated, reason) => {
     expect(formatPreRunHookFailure({
       status: 'failed', decision: 'block', exitCode: 1, durationMs: 1,
@@ -303,7 +371,6 @@ describe('executePreRunHook', () => {
   );
 
   it('distinguishes TOCTOU deleted cwd from a genuinely missing shell on spawn ENOENT without close dropping spawnError', async () => {
-    const { EventEmitter } = await import('node:events');
     const { mkdtempSync, rmSync } = await import('node:fs');
     const dir = mkdtempSync(path.join(os.tmpdir(), 'cindy-hook-toctou-'));
     try {
@@ -702,4 +769,30 @@ describe('probeSpawnWorkingDir bounded concurrency', () => {
       client.dispose();
     }
   });
+});
+
+it('keeps the check filename and HTTP error even when the first 200 characters omit the cause', async () => {
+  const hook = { status: 'failed', decision: 'block', exitCode: 1, durationMs: 1,
+    stdout: '', stderr: 'x'.repeat(220) + ' (HTTP 404)', stdoutTruncated: false,
+    stderrTruncated: false, timedOut: false, aborted: false } as const;
+  for (const command of ["node '/private/path/watch.mjs'", 'node "C:\\local path\\watch.mjs"']) {
+    expect((await withPreRunHookDiagnosis(hook, command, undefined)).precheckContext)
+      .toEqual({ script: 'watch.mjs', code: 'HTTP 404' });
+  }
+  for (const command of [
+    'cindy-node-script "../.memory-review-check-v1.cjs"',
+    'cindy-node-script "C:\\local path\\.memory-review-check-v1.cjs"',
+  ]) {
+    expect((await withPreRunHookDiagnosis(hook, command, undefined)).precheckContext)
+      .toEqual({ script: '.memory-review-check-v1.cjs', code: 'HTTP 404' });
+  }
+  for (const command of [
+    'node watch.mjs --extra private',
+    'cindy-node-script "watch.cjs" --extra private',
+    'cindy-node-script "private.txt"',
+    'cindy-node-script "private$secret.cjs"',
+  ]) {
+    expect((await withPreRunHookDiagnosis(hook, command, undefined)).precheckContext)
+      .toEqual({ code: 'HTTP 404' });
+  }
 });

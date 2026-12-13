@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { createLogger } from '../logger';
 import { t } from '../i18n.desktop';
+import type { RegionRecordingFormat } from '../../shared/regionCapture';
 import { encodeScreenshotImage } from './encodeImage';
 
 const log = createLogger('region-screenshot:save');
@@ -48,11 +49,11 @@ export async function saveScreenshotImage(image: NativeImage): Promise<boolean> 
   }
 }
 
-export async function saveRegionRecording(bytes: Uint8Array, format: 'webm' | 'gif', isCurrent: () => boolean = () => true): Promise<boolean> {
+export async function saveRegionRecording(bytes: Uint8Array, format: RegionRecordingFormat, isCurrent: () => boolean = () => true): Promise<boolean> {
   if (!isCurrent()) return false;
   const result = await dialog.showSaveDialog({
     defaultPath: path.join(lastDirectory ?? app.getPath('videos'), `${t(`regionScreenshot.live.${format === 'gif' ? 'gif' : 'video'}`)} ${Date.now()}.${format}`),
-    filters: [{ name: format === 'gif' ? 'GIF' : 'WebM', extensions: [format] }],
+    filters: [{ name: format === 'gif' ? 'GIF' : 'MP4', extensions: [format] }],
   });
   if (result.canceled || !result.filePath || !isCurrent()) return false;
   const filePath = result.filePath.toLowerCase().endsWith(`.${format}`) ? result.filePath : `${result.filePath}.${format}`;

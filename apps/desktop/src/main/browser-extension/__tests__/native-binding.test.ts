@@ -1304,4 +1304,119 @@ describe('native-binding · 回滚所有权', () => {
     expect(calls.filter(args => args[0] === 'ADD')).toHaveLength(0);
     await expect(fs.access(path.join(root, HOST + '.json'))).rejects.toThrow();
   });
+
+  it('falls back to win32-x64 on win32-arm64 when win32-arm64 binary is absent', async () => {
+    const { binaryDir, root } = await fixture();
+    await fs.mkdir(path.join(binaryDir, 'win32-x64'), { recursive: true });
+    await fs.writeFile(path.join(binaryDir, 'win32-x64', 'cindy-browser-native.exe'), 'x64-legacy-binary');
+    const { run } = windowsRegistryFixture([null, null, null]);
+    const binding = createNativeBinding({
+      hostName: HOST,
+      binaryDir,
+      root,
+      platform: 'win32',
+      arch: 'arm64',
+      run,
+      loadWindowsManifestReader: async () => () => null,
+    });
+    try {
+      expect(await binding.install(18852, [EXT])).toEqual({ ok: true });
+      expect(binding.status()).toBe('ready');
+      expect(await fs.readFile(path.join(root, 'cindy-browser-native.exe'), 'utf8')).toBe('x64-legacy-binary');
+    } finally {
+      await binding.close();
+    }
+  });
+
+  it('prefers native win32-arm64 over win32-x64 and upgrades existing fallback binary', async () => {
+    const { binaryDir, root } = await fixture();
+    await fs.mkdir(path.join(binaryDir, 'win32-x64'), { recursive: true });
+    await fs.writeFile(path.join(binaryDir, 'win32-x64', 'cindy-browser-native.exe'), 'x64-legacy-binary');
+    const { registry, run } = windowsRegistryFixture([null, null, null]);
+    const binding = createNativeBinding({
+      hostName: HOST,
+      binaryDir,
+      root,
+      platform: 'win32',
+      arch: 'arm64',
+      run,
+      loadWindowsManifestReader: async () => key => registry.get(key) ?? null,
+    });
+    try {
+      expect(await binding.install(18853, [EXT])).toEqual({ ok: true });
+      expect(await fs.readFile(path.join(root, 'cindy-browser-native.exe'), 'utf8')).toBe('x64-legacy-binary');
+
+      await fs.mkdir(path.join(binaryDir, 'win32-arm64'), { recursive: true });
+      await fs.writeFile(path.join(binaryDir, 'win32-arm64', 'cindy-browser-native.exe'), 'arm64-native-binary');
+      expect(await binding.install(18853, [EXT])).toEqual({ ok: true });
+      expect(await fs.readFile(path.join(root, 'cindy-browser-native.exe'), 'utf8')).toBe('arm64-native-binary');
+    } finally {
+      await binding.close();
+    }
+  });
+
+  it('returns NATIVE_BINARY_MISSING on win32-arm64 when both arm64 and x64 binaries are absent', async () => {
+    const { binaryDir, root } = await fixture();
+    const { run } = windowsRegistryFixture([null, null, null]);
+    const binding = createNativeBinding({
+      hostName: HOST,
+      binaryDir,
+      root,
+      platform: 'win32',
+      arch: 'arm64',
+      run,
+      loadWindowsManifestReader: async () => () => null,
+    });
+    expect(await binding.install(18854, [EXT])).toMatchObject({ ok: false, reason: 'NATIVE_BINARY_MISSING' });
+    expect(binding.status()).toBe('unavailable');
+  });
+
+  it('fails closed on win32-arm64 when reading native binary fails with EACCES', async () => {
+    const { binaryDir, root } = await fixture();
+    const arm64Binary = path.join(binaryDir, 'win32-arm64', 'cindy-browser-native.exe');
+    await fs.mkdir(path.dirname(arm64Binary), { recursive: true });
+    await fs.writeFile(arm64Binary, 'arm64-native-binary');
+    await fs.mkdir(path.join(binaryDir, 'win32-x64'), { recursive: true });
+    await fs.writeFile(path.join(binaryDir, 'win32-x64', 'cindy-browser-native.exe'), 'x64-legacy-binary');
+    const { run } = windowsRegistryFixture([null, null, null]);
+    const realReadFile = fs.readFile;
+    const readSpy = vi.spyOn(fs, 'readFile').mockImplementation((async (target: unknown, ...rest: unknown[]) => {
+      if (target === arm64Binary) {
+        throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      }
+      return (realReadFile as (...args: unknown[]) => Promise<unknown>)(target, ...rest);
+    }) as typeof fs.readFile);
+    const binding = createNativeBinding({
+      hostName: HOST,
+      binaryDir,
+      root,
+      platform: 'win32',
+      arch: 'arm64',
+      run,
+      loadWindowsManifestReader: async () => () => null,
+    });
+    try {
+      expect(await binding.install(18855, [EXT])).toMatchObject({ ok: false, reason: 'EACCES' });
+      await expect(fs.access(path.join(root, 'cindy-browser-native.exe'))).rejects.toThrow();
+    } finally {
+      readSpy.mockRestore();
+      await binding.close();
+    }
+  });
+
+  it('does not fall back from arm64 to x64 on non-Windows platforms', async () => {
+    const { dir, profile, root } = await fixture();
+    const binaryDir = path.join(dir, 'x64-only-bin');
+    await fs.mkdir(path.join(binaryDir, 'darwin-x64'), { recursive: true });
+    await fs.writeFile(path.join(binaryDir, 'darwin-x64', 'cindy-browser-native'), 'darwin-x64-binary');
+    const binding = createNativeBinding({
+      hostName: HOST,
+      binaryDir,
+      root,
+      profiles: [profile],
+      platform: 'darwin',
+      arch: 'arm64',
+    });
+    expect(await binding.install(18856, [EXT])).toMatchObject({ ok: false, reason: 'NATIVE_BINARY_MISSING' });
+  });
 });

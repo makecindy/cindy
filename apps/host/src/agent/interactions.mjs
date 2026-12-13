@@ -106,6 +106,12 @@ export function createInteractionBroker(deps) {
       if (binding?.isCurrent()) allowHostPagePermission(binding.session, requestId);
     },
 
+    pendingCount() {
+      let count = 0;
+      for (const entry of pending.values()) if (isCurrent(entry)) count++;
+      return count;
+    },
+
     hasPending(sessionId) {
       for (const { binding } of pending.values()) {
         if (binding.sessionId === sessionId && binding.isCurrent()) return true;

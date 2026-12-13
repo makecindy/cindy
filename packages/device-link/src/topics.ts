@@ -76,6 +76,7 @@ export interface SessionActivityPayload {
   compactDetail: string;
   interactionKind?: string;
   attention?: boolean;
+  lastActivityAtMs?: number;
 }
 
 export const SESSION_ACTIVITY_CHANNEL = 'local-db:sessions:activity';
@@ -141,6 +142,7 @@ const ACCOUNT_CHANNELS: ReadonlySet<string> = new Set([
   'maker:new-maker-worktree-branch:changed',
   'learn:event',
   'sidebar-settings:project-order-changed',
+  'sidebar-settings:project-imports-changed',
   'local-db:project-aliases:changed',
   RECENT_WORKDIRS_CHANGED_CHANNEL,
   'usage:claude-subscription-changed',

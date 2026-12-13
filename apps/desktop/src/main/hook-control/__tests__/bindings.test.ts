@@ -108,3 +108,16 @@ describe('hook binding store', () => {
     expect(store.get('conn-1', 'k')).toBeNull();
   });
 });
+
+it('reads the binding index once per synchronous inbox scan and invalidates on local changes', async () => {
+  const store = makeStore();
+  store.set('conn-1', 'k', 'old');
+  expect(store.findBySession?.('old', false, true)).toHaveLength(1);
+  makeStore().set('conn-1', 'k', 'new');
+  expect(store.findBySession?.('old', false, true)).toHaveLength(0);
+  expect(store.findBySession?.('new')).toHaveLength(1);
+  await Promise.resolve();
+  expect(store.findBySession?.('old', false, true)).toHaveLength(0);
+  store.remove('conn-1', 'k');
+  expect(store.findBySession?.('new', false, true)).toHaveLength(0);
+});

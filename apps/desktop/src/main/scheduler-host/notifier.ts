@@ -4,6 +4,7 @@ import { stripXdtFileLinks, stripXdtImageLinks, type FeishuIM } from '@cindy/im'
 
 import type { Logger } from '@cindy/maker-scheduler';
 
+import { imText } from '../im/shared/imText';
 import { stripTrailingPathSeparators } from '../../shared/pathText';
 import type { WecomGroupNotificationPublisher } from '../wecomGroupNotification';
 
@@ -91,7 +92,9 @@ export class ScheduleNotifier implements Notifier {
           botId: schedule.groupDelivery?.botId,
         }).catch(() => undefined);
         if (this.runtime.getMobileNotifyGeneration() !== generation) return;
-        const detail = run.status === 'success' ? run.resultText : run.errorMsg;
+        const detail = run.status === 'success'
+          ? [run.groupNeedsConfirmation && imText('scheduler.groupRunPending'), run.resultText].filter(Boolean).join('\n\n')
+          : run.errorMsg;
         this.runtime.sendMobileSessionNotify({
           sessionId: run.sessionId,
           title: schedule.name,
@@ -113,7 +116,7 @@ export class ScheduleNotifier implements Notifier {
   private notifyDesktop(schedule: Schedule, run: ScheduleRun): void {
     const body = run.status === 'failed'
       ? this.runtime.formatFailureNotificationBody?.(run)
-      : undefined;
+      : run.groupNeedsConfirmation ? imText('scheduler.groupRunPending') : undefined;
     this.runtime.showSessionNotification({
       sessionId: run.sessionId ?? '',
       title: schedule.name,

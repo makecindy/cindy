@@ -46,6 +46,7 @@ export type OrcaMemberCreationResult =
       dispatched: boolean | undefined;
       dispatchOutcome?: CollabDispatchOutcome;
       softLimitExceeded?: boolean;
+      uiAssignmentSnapshotBeforeMs?: number;
     }
   | OrcaMemberCreationFailure;
 
@@ -131,6 +132,7 @@ function creationReceipt(
     dispatched?: boolean;
     dispatchOutcome?: CollabDispatchOutcome;
     softLimitExceeded?: boolean;
+    uiAssignmentSnapshotBeforeMs?: number;
   } | undefined;
   if (receipt?.ok === false || typeof receipt?.workerId !== 'string' || !receipt.workerId
       || typeof receipt.workerSessionId !== 'string' || !receipt.workerSessionId) {
@@ -146,6 +148,9 @@ function creationReceipt(
     dispatched: typeof receipt.dispatched === 'boolean' ? receipt.dispatched : undefined,
     ...(receipt.dispatchOutcome ? { dispatchOutcome: receipt.dispatchOutcome } : {}),
     ...(typeof receipt.softLimitExceeded === 'boolean' ? { softLimitExceeded: receipt.softLimitExceeded } : {}),
+    ...(receipt.dispatched === false && typeof receipt.uiAssignmentSnapshotBeforeMs === 'number'
+      && Number.isFinite(receipt.uiAssignmentSnapshotBeforeMs)
+      ? { uiAssignmentSnapshotBeforeMs: receipt.uiAssignmentSnapshotBeforeMs } : {}),
   };
 }
 
@@ -155,6 +160,10 @@ interface OrcaMemberInput {
   form: CreateWorkerForm;
   label: string;
   shouldProceed?: () => boolean;
+}
+
+interface OrcaAppendMemberInput extends OrcaMemberInput {
+  confirmTeamAfterRemotePreflight?: () => Promise<boolean>;
 }
 
 function workerProjectAndModelFields(form: CreateWorkerForm) {
@@ -193,12 +202,17 @@ export function invokeCreateOrcaMember(
   });
 }
 
-export async function requestCreateOrcaMember(input: OrcaMemberInput): Promise<OrcaMemberCreationResult> {
+export async function requestCreateOrcaMember(input: OrcaAppendMemberInput): Promise<OrcaMemberCreationResult> {
   const { leadSessionId, form, label } = input;
   const deviceId = input.deviceId ?? getSessionDeviceId(leadSessionId);
   let stage: CreationStage = 'preflight';
   try {
-    if (deviceId) await assertRemoteWorkerCreationSupported(deviceId, form);
+    if (deviceId && await assertRemoteWorkerCreationSupported(deviceId, form) && input.confirmTeamAfterRemotePreflight) {
+      assertCreationMayProceed(input.shouldProceed);
+      if (!await input.confirmTeamAfterRemotePreflight()) {
+        throw new OrcaCreationCancelled('Could not confirm the active Orca team before writing');
+      }
+    }
     assertCreationMayProceed(input.shouldProceed);
     stage = deviceId ? 'remote-write' : 'local-write';
     return creationReceipt(await invokeCreateOrcaMember({ ...input, deviceId }, 'team'), leadSessionId, label);
@@ -217,6 +231,8 @@ interface CompanionLaunch {
 
 interface OrcaEnableMemberInput extends OrcaMemberInput {
   companion?: CompanionLaunch;
+  deferredLeadInput?: string;
+  onRemoteDeferredAssignmentSupport?: (supported: boolean) => void;
 }
 
 function createCompanionLead(form: CreateWorkerForm, companion: CompanionLaunch) {
@@ -277,6 +293,7 @@ export function createOrcaEnableRequest() {
         label,
         effort: form.effort as Parameters<typeof window.electronAPI.maker.enableOrca>[1]['effort'],
         delegateTask: form.initialTask || undefined,
+        ...(input.deferredLeadInput !== undefined && form.initialTask.trim() ? { deferDelegateTask: true as const } : {}),
       };
       if (companion) {
         assertCreationMayProceed(shouldProceed);
@@ -291,14 +308,19 @@ export function createOrcaEnableRequest() {
       }
 
       if (deviceId && !companion) {
-        const remote = { deviceId, leadSessionId: targetLeadId, options, logTag: 'session enable collab' };
+        const remote = {
+          deviceId, leadSessionId: targetLeadId, options,
+          pendingLeadInput: input.deferredLeadInput,
+          logTag: 'session enable collab',
+        };
         if (beforeSingleRequest) {
           stage = 'remote-write';
           await enableRemoteCollabForSession(remote);
           return { status: 'single-complete', leadSessionId: targetLeadId };
         }
-        const receipt = await requestRemoteCollabForSession(remote, () => {
+        const receipt = await requestRemoteCollabForSession(remote, (supportsDeferredAssignment) => {
           assertCreationMayProceed(shouldProceed);
+          input.onRemoteDeferredAssignmentSupport?.(supportsDeferredAssignment);
           stage = 'remote-write';
         });
         return creationReceipt(receipt, targetLeadId, label);

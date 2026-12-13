@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { and, asc, desc, eq, gt, gte, isNull, lt, or, sql } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
 
@@ -56,7 +57,7 @@ import {
   type SnapshotEntry,
 } from '../git-snapshot/gitSnapshotService';
 import { detectCwd } from '../worktree/WorktreeManager.js';
-import { gitExec } from '../worktree/gitExec';
+import { withWorktreeGitAdmission, gitExec } from '../worktree/gitExec';
 import { readBoundClaudeConfigDir } from '../subscription-accounts/store.js';
 import {
   loadClaudeTranscriptAnchorIndex,
@@ -494,9 +495,19 @@ async function previewRewindAtMessage(
   ports: RewindOrchestrationPorts,
   sessionId: string,
   clientId: string,
+  check?: () => void,
+  verifyAnchor?: (messageId: string, clientId: string, createdAt: number) => void,
 ): Promise<RewindPreviewResult> {
+  check?.();
   const ctx = await loadRewindContext(ports, sessionId, clientId);
-  const result = await previewRewindContext(ports, sessionId, ctx.targetClientId, ctx);
+  const assertCurrent = () => {
+    check?.();
+    verifyAnchor?.(ctx.targetMessageId, ctx.targetClientId, ctx.targetCreatedAt);
+  };
+  assertCurrent();
+  const preview = () => previewRewindContext(ports, sessionId, ctx.targetClientId, ctx);
+  const result = await (check ? withWorktreeGitAdmission(assertCurrent, preview) : preview());
+  assertCurrent();
   return { ...result, ...(ctx.queuedBatchMessages ? { queuedBatchMessages: ctx.queuedBatchMessages } : {}) };
 }
 
@@ -563,6 +574,12 @@ async function previewCodexFileRewindPlan(plan: CodexRewindPlan): Promise<Rewind
   return { canRewind: true, filesChanged: [...files], insertions, deletions };
 }
 
+const isolatedPreview = new AsyncLocalStorage<boolean>();
+
+export function withIsolatedRewindPreview<T>(run: () => Promise<T>): Promise<T> {
+  return isolatedPreview.run(true, run);
+}
+
 async function previewCodexFileRestorePlan(plan: CodexFileRestorePlan): Promise<RewindFilesResult> {
   return enqueueGitRepoWrite(plan.repoRoot, async () => {
     const affectedPaths = await collectRestoreAffectedPaths(plan);
@@ -583,20 +600,21 @@ async function previewCodexFileRestorePlan(plan: CodexFileRestorePlan): Promise<
       };
     }
     const affectedPathspecs = affectedPaths.map((p) => `:(literal)${p}`);
-    const worktreeTree = await writeWorktreeTreeForPaths(plan.repoRoot, affectedPaths);
-    const files = new Set<string>(); let insertions = 0; let deletions = 0;
-    for (const chunk of chunkPathspecArgs(affectedPathspecs)) {
-      const { stdout } = await gitExec(
-        ['diff', '--numstat', '--no-renames', '-z', worktreeTree, plan.baselineCommit, '--', ...chunk],
-        plan.repoRoot,
-      );
-      for (const record of stdout.split('\0')) {
-        const [added, deleted, file] = record.split('\t');
-        if (!file) continue;
-        files.add(file); insertions += parseNumstat(added); deletions += parseNumstat(deleted);
+    const inspect = async (tree: string, diff: (args: string[]) => Promise<string>) => {
+      const files = new Set<string>(); let insertions = 0; let deletions = 0;
+      for (const chunk of chunkPathspecArgs(affectedPathspecs)) {
+        const stdout = await diff(['--numstat', '--no-renames', '-z', tree, plan.baselineCommit, '--', ...chunk]);
+        for (const record of stdout.split('\0')) {
+          const [added, deleted, file] = record.split('\t');
+          if (!file) continue;
+          files.add(file); insertions += parseNumstat(added); deletions += parseNumstat(deleted);
+        }
       }
-    }
-    return { canRewind: true, filesChanged: [...files], insertions, deletions };
+      return { canRewind: true, filesChanged: [...files], insertions, deletions };
+    };
+    if (isolatedPreview.getStore()) return writeWorktreeTreeForPaths(plan.repoRoot, affectedPaths, inspect);
+    const tree = await writeWorktreeTreeForPaths(plan.repoRoot, affectedPaths);
+    return inspect(tree, async args => (await gitExec(['diff', ...args], plan.repoRoot)).stdout);
   });
 }
 
@@ -1057,7 +1075,7 @@ async function commitRewindAtMessage(
       ...(nativeForkAnchorSessionMap ? { nativeForkAnchorSessionMap } : {}),
       ...(nativeContextReset ? { nativeContextReset } : {}),
     });
-    if (ctx.assistantUuid || nativeContextReset) {
+    if ((ctx.assistantUuid || nativeContextReset) && isDataOwnerBroadcastScopeCurrent(ownerScope)) {
       ports.setLastAssistantTranscriptUuid(sessionId, ctx.assistantUuid);
     }
   } catch (err) {
@@ -1105,7 +1123,7 @@ async function commitRewindAtMessage(
     throw new Error('Rewind session 更新后查询失败');
   }
   const session = sessionToCamel({ ...row, messageCount: 0 });
-  void recomputePrRefsForSession(sessionId).catch(() => undefined);
+  if (isDataOwnerBroadcastScopeCurrent(ownerScope)) void recomputePrRefsForSession(sessionId).catch(() => undefined);
   return session;
 }
 

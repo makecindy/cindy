@@ -36,10 +36,12 @@ const D_DESIGN_VIA_HTML =
   '哪里该留白,都在设计稿里定完再动手。' +
   '**这是你自己的工序,用户看不到也不该看到** —— 不要把设计稿发给他、不要问他' +
   '「要不要先看草稿」、不要把 `tmp/` 路径念给他听,他只收 `documents/` 里的成品。' +
-  '设计稿只用来定版式,不要试图把 HTML 整份转成目标格式。';
+  '设计稿只用来定版式,不要试图把 HTML 整份转成目标格式。' +
+  '视觉验收 HTML 设计稿时用 cindy_browser 的 action:"render"(传 htmlPath)离屏截图,不要在 shell 里用 Google Chrome --headless 截图。';
 
 const D_DESIGN_PDF =
-  D_DESIGN_CORE + 'PDF 的 HTML 就是版式本身,按目标纸张(A4 / Letter)一次写到位再渲染。';
+  D_DESIGN_CORE +
+  'PDF 的 HTML 就是版式本身,按目标纸张(A4 / Letter)一次写到位再渲染;需要先看视觉效果时用 cindy_browser 的 action:"render"(传 htmlPath)离屏截图,不要在 shell 里用 Google Chrome --headless。';
 
 const D_DESIGN_DOCX =
   D_DESIGN_CORE +

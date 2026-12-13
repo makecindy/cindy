@@ -93,6 +93,21 @@ describe('historical failed schedule notice', () => {
     }));
     expect(markRunRead).not.toHaveBeenCalled();
   });
+  it('identifies a blocked automation before expansion and includes its context in diagnosis', () => {
+    const onDiagnose = vi.fn();
+    render(<UnreadFailedScheduleBanner dataOwnerId="owner" sessionId="session" remote
+      latestFailedRun={{ runId: 'blocked', firedAt: 1, failureKind: 'precheck', preRunBlocked: true,
+        scheduleName: 'Release monitor', precheckContext: { script: 'watch.mjs', failures: 4, code: 'HTTP 404' },
+        errorMsg: 'pre-run hook failed: private stderr' }} onDiagnose={onDiagnose} />);
+    const notice = screen.getByTestId('unread-failed-schedule-banner');
+    expect(notice.textContent).toContain('Release monitor');
+    expect(notice.textContent).toContain('watch.mjs');
+    expect(notice.textContent).toContain('HTTP 404');
+    expect(notice.textContent).not.toContain('private stderr');
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    fireEvent.click(screen.getByText('chat.errorBanner.diagnose'));
+    expect(onDiagnose.mock.calls[0][0].details).toMatch(/Release monitor[\s\S]*watch.mjs[\s\S]*4[\s\S]*HTTP 404/);
+  });
   it('distinguishes precheck failures while preserving the warning', () => {
     render(<UnreadFailedScheduleBanner dataOwnerId="owner" sessionId="session"
       latestFailedRun={{ runId: 'failed', firedAt: 1, failureKind: 'rate-limit', scheduleId: 'schedule' }} />);

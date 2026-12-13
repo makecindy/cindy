@@ -101,6 +101,14 @@ describe('DesktopNotifier desktop status mapping', () => {
     readScheduleNotificationTeammate.mockReset().mockResolvedValue(undefined);
   });
 
+  it('announces pending delivery as a completed run and retains its output', async () => {
+    const { notifier } = createNotifier();
+    await notifier.notify(schedule, { ...run('success'), groupNeedsConfirmation: true, resultText: 'fixture output' });
+    const body = vi.mocked(showDesktopSessionEvent).mock.calls.at(-1)?.[1].body;
+    expect(body).toBeTruthy();
+    expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'done', detail: body + '\n\nfixture output' }));
+  });
+
   it.each([undefined, '/repo/old'])('绑定任务以当前项目判断免打扰，而非调度目录 %s', async (workingDir) => {
     isSessionProjectMutedSync.mockImplementation(input => input === boundProject);
     const { notifier, sendMarkdownText, publishMarkdown } = createNotifier();

@@ -42,6 +42,66 @@ afterEach(() => {
 });
 
 describe('OpenAI account catalog identity', () => {
+  it('distinguishes account and public Pi membership without restricting API routes', () => {
+    const catalog = structuredClone(BUNDLED_CATALOG);
+    catalog.providers.find(p => p.id === 'openai')!.models.pi = [
+      { id: 'chatgpt/gpt-5.4-mini', name: 'Mini', contextWindow: 272000,
+        efforts: ['low'], defaultEffort: 'low', piApi: 'openai-responses',
+        membershipSource: 'account-catalog' },
+      { id: 'chatgpt/gpt-6.1-sol', name: 'Sol', contextWindow: 272000,
+        efforts: ['low'], defaultEffort: 'low', piApi: 'openai-responses' },
+    ];
+    setActiveCatalog(catalog, { authorityCatalog: catalog });
+    seedBuiltinAccount('gpt-6.1-sol');
+    setCustomProviders([account(), buildUserProvider({
+      id: 'api-independent', name: 'API connection', auth: { method: 'apiKey' },
+      runtimes: { pi: { baseUrl: 'https://api.example/v1', wireProtocol: 'openai-responses',
+        models: [{ id: 'chatgpt/gpt-5.4-mini', name: 'API Mini', api: 'openai-responses' }],
+      } },
+    })]);
+    setDiscoveredProviderModels(accountId, 'codex', accountListModels(['gpt-5.4-mini']));
+    expect(entry('openai', 'pi', 'chatgpt/gpt-5.4-mini').membershipSource).toBe('public-catalog');
+    expect(entry('openai', 'pi', 'chatgpt/gpt-6.1-sol').membershipSource).toBe('account-catalog');
+    expect(entry(accountId, 'pi', 'chatgpt/gpt-5.4-mini').membershipSource).toBe('account-catalog');
+    expect(entry(accountId, 'pi', 'chatgpt/gpt-6.1-sol').membershipSource).toBe('public-catalog');
+    const api = getActiveCatalog().providers.find(p => p.id === 'api-independent')!;
+    expect(api.routing.pi).toMatchObject({ upstream: 'https://api.example/v1', authStrategy: 'api-key-header' });
+    expect(api.models.pi).toEqual([expect.objectContaining({ id: 'chatgpt/gpt-5.4-mini' })]);
+    expect(api.models.pi![0]!.membershipSource).toBeUndefined();
+
+    seedBuiltinAccount('gpt-5.4-mini');
+    expect(entry('openai', 'pi', 'chatgpt/gpt-6.1-sol').membershipSource).toBe('public-catalog');
+    seedBuiltinAccount();
+    expect(getActiveCatalog().providers.find(p => p.id === 'openai')!.models.pi)
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'chatgpt/gpt-5.4-mini', membershipSource: 'public-catalog' }),
+        expect.objectContaining({ id: 'chatgpt/gpt-6.1-sol', membershipSource: 'public-catalog' }),
+      ]));
+    expect(entry(accountId, 'pi', 'chatgpt/gpt-5.4-mini').membershipSource).toBe('account-catalog');
+  });
+
+  it('keeps explicit Pi additions distinct from account evidence and restores their original source on removal', () => {
+    setActiveCatalog(BUNDLED_CATALOG);
+    seedBuiltinAccount('gpt-6.1-sol');
+    setCustomProviders([account()]);
+    const addition = { agents: ['pi'],
+      base: { name: 'Explicit model', contextWindow: 120000, efforts: ['low'], defaultEffort: 'low' } };
+    setLocalCatalogOverrides(sanitizeModelCatalogOverrides({
+      additions: { 'openai:gpt-5.4-mini': addition, 'openai:gpt-hidden-fixture': addition },
+      patches: { 'openai:chatgpt/gpt-6.1-sol': { perAgent: { pi: { contextWindow: 234567 } } } },
+    }).overrides);
+    for (const id of ['chatgpt/gpt-5.4-mini', 'chatgpt/gpt-hidden-fixture']) {
+      expect(entry('openai', 'pi', id)).toMatchObject({ membershipSource: 'user-configured', contextWindow: 120000 });
+    }
+    expect(entry('openai', 'pi', 'chatgpt/gpt-6.1-sol'))
+      .toMatchObject({ membershipSource: 'account-catalog', contextWindow: 234567 });
+    expect(entry(accountId, 'pi', 'chatgpt/gpt-5.4-mini').membershipSource).toBe('public-catalog');
+    expect(entry(accountId, 'pi', 'chatgpt/gpt-hidden-fixture')).toBeUndefined();
+    setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+    expect(entry('openai', 'pi', 'chatgpt/gpt-5.4-mini').membershipSource).toBe('public-catalog');
+    expect(entry('openai', 'pi', 'chatgpt/gpt-hidden-fixture')).toBeUndefined();
+  });
+
   it('keeps saved Ultrafast scoped through active catalog and desktop/mobile capability projection', () => {
     setActiveCatalog(BUNDLED_CATALOG);
     seedBuiltinAccount('gpt-6.1-sol');
@@ -193,7 +253,7 @@ describe('OpenAI account catalog identity', () => {
           expect(entry(providerId, agent, agent === 'codex' ? slug : `chatgpt/${slug}`))
             .toMatchObject(oldSnapshot || slug === 'gpt-5.6-cyber'
               ? { efforts: [], defaultEffort: null }
-              : { efforts: ['medium', 'high', 'xhigh'], defaultEffort: 'medium' });
+              : { efforts: ['medium', 'high', 'xhigh'], defaultEffort: 'high' });
         }
       }
     }
@@ -213,7 +273,7 @@ describe('OpenAI account catalog identity', () => {
     }]);
     for (let refresh = 0; refresh < 2; refresh++) {
       const pi = entry(accountId, 'pi', `chatgpt/${id}`);
-      expect(pi).toMatchObject({ piApi: 'openai-responses' });
+      expect(pi).toMatchObject({ piApi: 'openai-responses', membershipSource: 'account-catalog' });
       expect(pi.efforts).toContain('high');
       expect(pi.efforts).not.toContain('ultra');
       expect(pi.defaultEffort).not.toBe('ultra');
@@ -222,7 +282,8 @@ describe('OpenAI account catalog identity', () => {
     }
     setDiscoveredProviderModels(accountId, 'codex', accountListModels(['gpt-next-account-model']));
     expect(entry(accountId, 'pi', `chatgpt/${id}`)).toBeUndefined();
-    expect(entry(accountId, 'pi', 'chatgpt/gpt-next-account-model')).toBeDefined();
+    expect(entry(accountId, 'pi', 'chatgpt/gpt-next-account-model'))
+      .toMatchObject({ membershipSource: 'account-catalog' });
   });
 
   it('does not reapply restored Codex-only effort settings as Pi user settings', () => {
@@ -231,13 +292,13 @@ describe('OpenAI account catalog identity', () => {
       id: accountId, name: 'Restored account', auth: { method: 'oauth', native: 'codex' },
       runtimes: { codex: { baseUrl: 'https://chatgpt.com/backend-api/codex', models: [{
         id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol',
-        reasoning: true, reasoningEfforts: ['low', 'high'], reasoningDefaultEffort: 'high',
+        reasoning: true, reasoningEfforts: ['low', 'high'], reasoningDefaultEffort: 'low',
       }] } },
     }]);
-    expect(entry(accountId, 'codex', 'gpt-6.1-sol').defaultEffort).toBe('high');
+    expect(entry(accountId, 'codex', 'gpt-6.1-sol').defaultEffort).toBe('low');
     const pi = entry(accountId, 'pi', 'chatgpt/gpt-6.1-sol');
     expect(pi.efforts).not.toContain('ultra');
-    expect(pi.defaultEffort).toBe('medium');
+    expect(pi.defaultEffort).toBe('high');
     expect(pi.userModelConfig).toBeUndefined();
   });
 
@@ -411,7 +472,7 @@ it('public model defaults supersede stale static Pi effort ladders', () => {
   setCustomProviders([account()]);
   for (const providerId of ['openai', accountId]) {
     expect(entry(providerId, 'pi', 'chatgpt/gpt-5.4-mini')).toMatchObject({
-      name: 'GPT-5.4-Mini', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium',
+      name: 'GPT-5.4-Mini', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high',
     });
   }
 });

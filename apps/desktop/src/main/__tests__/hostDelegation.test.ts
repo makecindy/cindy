@@ -1,3 +1,4 @@
+import { channel } from 'node:diagnostics_channel';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -179,6 +180,37 @@ describe('host proxies', () => {
 });
 
 describe('host proxy round trip', () => {
+  it('keeps the Host response window open for repository imports only and refuses redirects', async () => {
+    const timeouts: Array<number | undefined> = [];
+    const trace = channel('undici:request:create');
+    const observe = (event: unknown) => {
+      const { request } = event as { request: { path: string; headersTimeout?: number } };
+      if (request.path === '/api/project-info/desktop-set') timeouts.push(request.headersTimeout);
+    };
+    const server = http.createServer((req, res) => {
+      req.resume();
+      if (req.url === '/api/project-info/desktop-set') res.writeHead(307, { location: '/unexpected' });
+      res.end('{}');
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    trace.subscribe(observe);
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing Host port');
+      const client = createHostClient({ baseUrl: `http://127.0.0.1:${address.port}`, token: 'fixture' });
+      for (const input of [{ create: true }, { create: true, repositoryUrl: 'https://example.com/repo.git' }]) {
+        await expect(client.request('/api/project-info/desktop-set', { requestId: 'test', input })).rejects.toThrow();
+      }
+      expect(timeouts).toHaveLength(2);
+      expect(timeouts[0] ?? 300_000).toBe(300_000);
+      expect(timeouts[1]).toBe(61 * 60_000);
+    } finally {
+      trace.unsubscribe(observe);
+      server.close();
+      server.closeAllConnections();
+    }
+  });
+
   it('reaches a real loopback server with the bearer and maps the reply', async () => {
     const seen: Array<{ url?: string; auth?: string; body?: string }> = [];
     const server = http.createServer((request, response) => {
@@ -1104,4 +1136,108 @@ it('proxies update-relaunch:blocking-activity and blocking-summary with trusted 
     activeTaskCount: 2,
     hasNonResumableBackgroundWork: true,
   });
+});
+
+it('uses long-running node:http transport instead of undici fetch for synchronous repository clones', async () => {
+  const received: Array<{ path: string; body: unknown }> = [];
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      received.push({ path: req.url ?? '', body: parsed });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, createdProjectKey: 'local:/Projects/Demo' }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  const fetchSpy = vi.spyOn(globalThis, 'fetch');
+  try {
+    const client = createHostClient({ baseUrl: `http://127.0.0.1:${port}`, token: 'tok', instanceId: 'inst-clone' });
+    const desktopSyncReply = await client.request('/api/project-info/desktop-set', {
+      input: {
+        create: true,
+        repositoryUrl: 'https://github.com/makecindy/cindy',
+        projectKey: 'local:',
+        field: 'profile',
+        value: { name: 'Cindy' },
+      },
+    });
+    expect(desktopSyncReply).toEqual({ ok: true, createdProjectKey: 'local:/Projects/Demo' });
+    const directSyncReply = await client.request('/api/project-info/set', {
+      create: true,
+      repositoryUrl: 'https://github.com/makecindy/cindy',
+      projectKey: 'local:',
+      field: 'profile',
+      value: { name: 'Cindy' },
+    });
+    expect(directSyncReply).toEqual({ ok: true, createdProjectKey: 'local:/Projects/Demo' });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true, importJob: { id: 'imp-1' } }), { status: 200 }),
+    );
+    const asyncReply = await client.request('/api/project-info/desktop-set', {
+      input: {
+        create: true,
+        asyncImport: true,
+        repositoryUrl: 'https://github.com/makecindy/cindy',
+        projectKey: 'local:',
+        field: 'profile',
+        value: { name: 'Cindy' },
+      },
+    });
+    expect(asyncReply).toEqual({ ok: true, importJob: { id: 'imp-1' } });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(received).toHaveLength(2);
+  } finally {
+    fetchSpy.mockRestore();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+it('rejects cleanly without unhandled errors when a long-running sync clone request signal is already aborted or aborts in flight', async () => {
+  let requestsSeen = 0;
+  const openResponses: http.ServerResponse[] = [];
+  const server = http.createServer((_req, res) => {
+    requestsSeen += 1;
+    openResponses.push(res);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  const client = createHostClient({ baseUrl: `http://127.0.0.1:${port}`, token: 'tok', instanceId: 'inst-abort' });
+  const body = {
+    input: {
+      create: true,
+      repositoryUrl: 'https://github.com/makecindy/cindy',
+      projectKey: 'local:',
+      field: 'profile',
+      value: { name: 'Cindy' },
+    },
+  };
+  try {
+    const preAborted = new AbortController();
+    preAborted.abort(new Error('already cancelled'));
+    await expect(client.request('/api/project-info/desktop-set', body, preAborted.signal)).rejects.toThrow('already cancelled');
+    expect(requestsSeen).toBe(0);
+
+    const preAbortedDefault = new AbortController();
+    preAbortedDefault.abort();
+    await expect(client.request('/api/project-info/desktop-set', body, preAbortedDefault.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(requestsSeen).toBe(0);
+
+    const midFlight = new AbortController();
+    const pending = client.request('/api/project-info/desktop-set', body, midFlight.signal);
+    await vi.waitFor(() => expect(requestsSeen).toBe(1));
+    midFlight.abort(new Error('aborted mid flight'));
+    await expect(pending).rejects.toThrow('aborted mid flight');
+  } finally {
+    for (const res of openResponses) {
+      if (!res.writableEnded) res.destroy();
+    }
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

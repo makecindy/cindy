@@ -8,6 +8,8 @@ export {
 } from './mcpJsonSchemaValidator.js';
 export {
   buildGhostRosterPrompt,
+  formatGhostRoster,
+  truncateGhostRosterBrief,
   createCindyGhostsMcpServer,
   prepareStartupGhostToolInputSchema,
   handleForgeGuide,
@@ -40,6 +42,8 @@ export type {
   CindyGhostInfoHostResult,
   CindyGhostInfoResult,
   CindyGhostManualErrorCode,
+  CindyGhostManualHit,
+  CindyGhostManualRequest,
   CindyGhostManualIndexItem,
   CindyGhostManualResult,
   CindyGhostSetupAllowedAction,
@@ -49,6 +53,9 @@ export type {
   CindyGhostSetupRequirementState,
   CindyGhostToolInfo,
   CindyGhostsMcpDeps,
+  GhostRosterItem,
+  GhostRosterOptions,
+  GhostRosterRank,
   PluginManagementTarget,
   PluginUninstallTarget,
   PluginSettingsAction,

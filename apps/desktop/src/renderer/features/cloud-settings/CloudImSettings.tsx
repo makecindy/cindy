@@ -175,7 +175,7 @@ export function CloudImSettings({
       .map((choice) => [String(choice.value), choice.label]),
   );
   for (const id of always) if (!knownGroups.has(id)) knownGroups.set(id, id);
-  const available = !loading && !readFailed && supported && state && value && active;
+  const available = !readFailed && supported && state && value && active;
   const shown =
     display &&
     value &&

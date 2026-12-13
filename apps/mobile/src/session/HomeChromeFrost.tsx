@@ -2,7 +2,6 @@ import type { ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { BlurBackdrop } from '@/session/BlurBackdrop';
 import { useTheme } from '@/theme';
-import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { useWallpaper, type WallpaperScope } from '@/theme/wallpaper';
 
 export function HomeChromeFrost({
@@ -18,8 +17,7 @@ export function HomeChromeFrost({
 }) {
   const { colors } = useTheme();
   const wallpaper = useWallpaper(scope);
-  const readingSurface = useWallpaperReadingSurface(wallpaper);
-  const restingSurface = wallpaper.selected === 'none' ? { backgroundColor: colors.surface } : readingSurface;
+  const restingSurface = wallpaper.selected === 'none' ? { backgroundColor: colors.surface } : undefined;
 
   if (disabled) return children;
 

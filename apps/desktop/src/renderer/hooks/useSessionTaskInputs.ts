@@ -1,5 +1,6 @@
 import { useCallback, useRef, useSyncExternalStore } from 'react';
 
+import { isStreamingContentOnlyUpdate } from '@/components/chat/streamingMessageProjection';
 import { makerChatStore, EMPTY_TASK_UPDATES } from '@/lib/makerChatStore';
 import type { AgentTaskUpdate, ChatMessage } from '@/lib/makerChatStore';
 
@@ -18,6 +19,7 @@ const EMPTY_INPUTS: SessionTaskInputs = {
 
 export function useSessionTaskInputs(sessionId: string | null, paused: boolean): SessionTaskInputs {
   const cacheRef = useRef<{
+    sessionId: string;
     messages: ChatMessage[];
     taskUpdates: ReadonlyMap<string, AgentTaskUpdate>;
     isStreaming: boolean;
@@ -35,21 +37,23 @@ export function useSessionTaskInputs(sessionId: string | null, paused: boolean):
   const getInputs = useCallback((): SessionTaskInputs => {
     if (!sessionId) return EMPTY_INPUTS;
     const s = makerChatStore.getSnapshot(sessionId);
+    const taskUpdates = s.taskUpdates ?? EMPTY_TASK_UPDATES;
     const cached = cacheRef.current;
     if (
       cached &&
-      cached.messages === s.messages &&
-      cached.taskUpdates === s.taskUpdates &&
-      cached.isStreaming === s.isStreaming
+      cached.sessionId === sessionId &&
+      cached.taskUpdates === taskUpdates &&
+      cached.isStreaming === s.isStreaming &&
+      (cached.messages === s.messages || isStreamingContentOnlyUpdate(cached.messages, s.messages))
     ) {
       return cached.snapshot;
     }
     const snapshot: SessionTaskInputs = {
       messages: s.messages,
-      taskUpdates: s.taskUpdates ?? EMPTY_TASK_UPDATES,
+      taskUpdates,
       isStreaming: s.isStreaming,
     };
-    cacheRef.current = { ...snapshot, snapshot };
+    cacheRef.current = { sessionId, ...snapshot, snapshot };
     return snapshot;
   }, [sessionId]);
 

@@ -350,7 +350,8 @@ export function shareAccountQuotaWindows(
 export function shareAccountLeftPercent(
   account: ProviderShareQuotaAccount, nowMs: number, model?: PluginQuotaModelRef | null,
 ): number | null {
-  return windowsRemainingPercent(shareAccountQuotaWindows(account, nowMs, model ? [model] : []));
+  const windows = shareAccountQuotaWindows(account, nowMs, model ? [model] : []);
+  return windowsRemainingPercent(model ? windows.map((window) => ({ ...window, groupKey: '' })) : windows);
 }
 
 export function shareAccountUsageCard(account: ProviderShareQuotaAccount, options: { title: string; t: TFunction }): UsageCardAccount {

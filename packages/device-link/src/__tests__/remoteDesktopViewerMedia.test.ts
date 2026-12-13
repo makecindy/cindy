@@ -53,6 +53,35 @@ function viewer(lease: string, request: DesktopViewerRequest, regions = false) {
   };
 }
 
+it("binds display readiness to the current attempt or screenshot and clears it with the lease", async () => {
+  const { media, config } = viewer("lease", vi.fn());
+  await config("original");
+  expect(media.streaming("original")).toBe(true);
+  media.displayChanged(false);
+  const first = media.displayRevision;
+  await config("original");
+  expect(media.streaming("original")).toBe(false);
+  expect(media.streaming(undefined)).toBe(false);
+  expect(media.screenshotPresented(undefined)).toBe(false);
+  expect(media.waitingForDisplay).toBe(true);
+  expect(media.screenshotPresented(first)).toBe(true);
+  expect(media.waitingForDisplay).toBe(false);
+  media.displayChanged(false);
+  expect(media.screenshotPresented(first)).toBe(false);
+  await config("replacement");
+  expect(media.waitingForDisplay).toBe(true);
+  expect(media.streaming("replacement")).toBe(true);
+  expect(media.waitingForDisplay).toBe(false);
+  media.displayChanged(true);
+  expect(media.matches("replacement")).toBe(true);
+  expect(media.waitingForDisplay).toBe(false);
+  media.displayChanged(false);
+  media.reset();
+  expect(media.waitingForDisplay).toBe(false);
+  expect(media.screenshotPresented(first)).toBe(false);
+  expect(media.screenshotPresented(undefined)).toBe(true);
+});
+
 it("keeps consent pending local to one viewer and leaves other signaling untouched", async () => {
   const transport = vi.fn(async (request: { lease?: string }) => {
     if (request.lease === "waiting") throw new Error("DESKTOP_CAPTURE_PENDING");
@@ -568,4 +597,48 @@ it("falls back to iceRoute=all when the viewer ICE fetch fails or times out whil
     expect.objectContaining({ op: "offer", iceRoute: "all" }),
     expect.any(Function),
   );
+});
+
+it("stops WebRTC retries and surfaces DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED immediately", async () => {
+  const request = vi.fn(async () => {
+    throw new Error("DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED");
+  });
+  const h = viewer("lease", request);
+  const fallbackHandled: boolean[] = [];
+  h.send.mockImplementation((message: Record<string, unknown>) => {
+    if (message.type === "fallback")
+      fallbackHandled.push(
+        h.media.fallback({ attemptId: message.attemptId, reason: "host" }),
+      );
+  });
+  await h.config("attempt");
+  await expect(h.offer("attempt")).rejects.toThrow(
+    "DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED",
+  );
+  expect(h.send).toHaveBeenLastCalledWith({
+    type: "fallback",
+    epoch: "lease",
+    attemptId: "attempt",
+    retry: false,
+    capturePending: false,
+  });
+  expect(fallbackHandled).toEqual([false]);
+  expect(h.onOfferFailure).not.toHaveBeenCalled();
+
+  h.send.mockReset();
+  let reject!: (error: Error) => void;
+  request.mockImplementationOnce(
+    () =>
+      new Promise<never>((_, fail) => {
+        reject = fail;
+      }),
+  );
+  await h.config("retired");
+  h.send.mockClear();
+  const pending = h.offer("retired");
+  h.media.reset();
+  reject(new Error("DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED"));
+  await pending;
+  expect(h.send).not.toHaveBeenCalled();
+  expect(h.onOfferFailure).not.toHaveBeenCalled();
 });
