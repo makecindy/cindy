@@ -27,6 +27,7 @@ type TeamEndEvent = {
 interface TeamEnableRun {
   readonly id: string;
   readonly sourceSessionId: string;
+  readonly single?: true;
   readonly leadDeviceId?: string;
   readonly members: readonly TeamEnableMember[];
   readonly queue: ReturnType<typeof createOrcaMemberCreationQueue>;
@@ -166,7 +167,10 @@ export const orcaTeamEnableRuns = {
       : null;
     const deviceId = createsCompanionLead ? undefined : (input.leadDeviceId ?? getStickySessionDeviceId(input.leadSessionId));
     const queue = createOrcaMemberCreationQueue(input);
-    const run = { id: crypto.randomUUID(), sourceSessionId: input.leadSessionId, leadDeviceId: deviceId, members: input.members, queue, draft, canvas, leadTitle, appendTeam };
+    const run = {
+      id: crypto.randomUUID(), sourceSessionId: input.leadSessionId, single: input.single,
+      leadDeviceId: deviceId, members: input.members, queue, draft, canvas, leadTitle, appendTeam,
+    };
     let observed = queue.getSnapshot();
     let notifiedFirstCreated = false;
     const earlyCompanionTeamEnds = new Set<string>();
@@ -176,8 +180,8 @@ export const orcaTeamEnableRuns = {
       teamEnded: false,
       released: false,
       card: null as TeamChatCard | null,
-      newTask: viewId === undefined,
-      pendingNewTaskView: viewId === undefined,
+      newTask: !input.single && viewId === undefined,
+      pendingNewTaskView: !input.single && viewId === undefined,
       leadInputSent: false,
       firstAssignmentReceipt: undefined as AssignmentReceipt | undefined,
       appendedAssignmentReceipts: emptyAssignmentReceipts,
@@ -332,7 +336,7 @@ export const orcaTeamEnableRuns = {
     const { queue } = run;
     const current = queue.getSnapshot();
     if (current.status === 'finished' && isTeamEnableRunBlocking(run)) {
-      if (run.appendTeam && current.members.every(({ id, progress }) =>
+      if ((run.appendTeam || run.single) && current.members.every(({ id, progress }) =>
         progress.status !== 'uncertain' || current.reconciliation?.some(match => match.memberId === id))) {
         state.released = true;
         dismissRun(run, viewId);

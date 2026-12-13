@@ -180,6 +180,45 @@ describe('Orca Lead composer team entry', () => {
     expect(mocks.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ expectedTeamId: 'team' }), draft, undefined, expect.any(Object));
   });
 
+  it('blocks single-worker creation while an archive is pending', async () => {
+    const other = { ...existing, workerId: 'other', sessionId: 'other-session' };
+    const archive = Promise.withResolvers<void>();
+    mocks.refresh.mockResolvedValueOnce({ status: 'applied', workers: [existing, other], hardLimit: 3 })
+      .mockResolvedValueOnce({ status: 'applied', workers: [other], hardLimit: 3 });
+    mocks.archive.mockReturnValueOnce(archive.promise);
+    vi.stubGlobal('electronAPI', { localDb: { orcaWorkflows: { archiveWorker: mocks.archive } } });
+    render(team());
+    fireEvent.click(screen.getByRole('button'));
+    await screen.findByRole('dialog');
+    const member = {
+      id: 'new-worker', displayName: 'tester',
+      form: { role: 'tester', agent: 'codex', model: 'gpt-5.4', providerId: null, initialTask: '' },
+    } as const;
+    const draft = { members: [], pinnedDevices: [], customRoles: [] };
+    const confirm = vi.fn().mockResolvedValue(true);
+
+    let archived!: Promise<void>;
+    await act(async () => { archived = mocks.dialog!.appendMemberArchive!.request('worker', confirm); });
+    expect(mocks.archive).toHaveBeenCalledExactlyOnceWith('lead', 'worker');
+    expect(mocks.dialog?.appendMemberArchive?.pending).toBe(true);
+    expect(mocks.dialog!.onSingleSubmit!(member, draft)).toBe(false);
+    expect(mocks.start).not.toHaveBeenCalled();
+
+    await act(async () => {
+      archive.resolve();
+      await archived;
+    });
+    expect(mocks.dialog?.appendTeamLimits).toMatchObject({ activeCount: 1, hardLimit: 3 });
+    mocks.start.mockReturnValueOnce({ id: 'single-run' });
+    await act(async () => {
+      expect(mocks.dialog!.onSingleSubmit!(member, draft)).toBe(true);
+    });
+    expect(mocks.start).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ expectedTeamId: 'team', members: [member], single: true }),
+      draft, expect.any(Function), expect.objectContaining({ viewId: undefined }),
+    );
+  });
+
   it.each(['ended', 'replaced'])('closes the append panel when archiving the last member leaves the team %s', async (outcome) => {
     const replacement = { ...existing, workerId: 'replacement', sessionId: 'replacement-session', teamId: 'new-team' };
     mocks.refresh.mockResolvedValueOnce({ status: 'applied', workers: [existing], hardLimit: 3 })
