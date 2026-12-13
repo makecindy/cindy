@@ -20,7 +20,9 @@ function fixture(t: TestContext, parent = os.tmpdir()): string {
 
 function snapshotVolume(root: string): boolean {
   const type = fs.statfsSync(root, { bigint: true }).type;
-  if (process.platform === 'darwin') return type === 25n || type === 26n;
+  if (process.platform === 'darwin') {
+    return type === 25n || type === 26n || (type === 28n && fs.statfsSync('/', { bigint: true }).type === 28n);
+  }
   return process.platform === 'linux' && [0xef53n, 0x58465342n, 0x9123683en, 0x01021994n].includes(type);
 }
 
@@ -55,6 +57,21 @@ test('unavailable OS account roots refuse a lock', () => {
   }
   assert.throws(() => lockDomainKey('../bad', failed), TypeError);
 });
+
+test('Darwin type 28 requires matching system filesystem evidence on capture and recheck',
+  { skip: process.platform !== 'darwin' }, t => {
+    const root = fixture(t);
+    const statfs = fs.statfsSync;
+    let systemType = 28n;
+    t.mock.method(fs, 'statfsSync', (input: string) =>
+      Object.assign(statfs(input, { bigint: true }), { type: input === '/' ? systemType : 28n }));
+    const snapshot = captureDirIdentity(root);
+    assert.ok(snapshot.kind === 'directory');
+    assert.equal(verifyDirIdentity(snapshot).kind, 'current');
+    systemType = 26n;
+    assert.equal(captureDirIdentity(root).kind, 'uncertain');
+    assert.equal(verifyDirIdentity(snapshot).kind, 'uncertain');
+  });
 
 test('trusted snapshots detect directory replacement and refuse untrusted filesystems', t => {
   const root = fixture(t, mountedHfs);
