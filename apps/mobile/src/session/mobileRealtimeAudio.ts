@@ -5,7 +5,7 @@ import {
 } from 'expo-modules-core';
 import type { AudioTrace } from '@cindy/voice-input-core';
 import { i18n } from '@/i18n';
-import { logMobileVoice } from '@/session/mobileVoiceDiagnostics';
+import { logMobileVoice, type MobileVoiceDiagnosticPort } from '@/session/mobileVoiceDiagnostics';
 
 export type MobileRealtimeAudioChunk = {
   pcm16: ArrayBuffer;
@@ -55,6 +55,12 @@ type NativeRealtimeAudioModule = {
   }): Promise<{
     backend?: 'ios-native' | 'android-native';
     inputPortTypes: string[];
+    routeInputs?: MobileVoiceDiagnosticPort[];
+    routeOutputs?: MobileVoiceDiagnosticPort[];
+    availableInputPortTypes?: string[];
+    setCategoryMs?: number;
+    setActiveMs?: number;
+    captureStartMs?: number;
     inputSampleRate: number;
     inputChannels: number;
     ioBufferDurationMs?: number;
@@ -269,6 +275,13 @@ async function startCustomNativeRealtimeAudio(
     void stopCapture(undefined, false).catch(() => undefined);
     options.onError?.(error);
   };
+  // Keep the log projection narrow even if the native result adds more port metadata.
+  const diagnosticPorts = (ports: MobileVoiceDiagnosticPort[]) =>
+    ports.map(({ portType, hasHardwareVoiceCallProcessing, channelCount }) => ({
+      portType,
+      ...(hasHardwareVoiceCallProcessing === undefined ? {} : { hasHardwareVoiceCallProcessing }),
+      ...(channelCount === undefined ? {} : { channelCount }),
+    }));
   const logCaptureInput = (
     input: Awaited<ReturnType<NativeRealtimeAudioModule['start']>>,
   ): void => {
@@ -276,6 +289,12 @@ async function startCustomNativeRealtimeAudio(
       backend: input?.backend ?? 'ios-native',
       ...(input?.sessionMode ? { sessionMode: input.sessionMode, sessionCategory: input.sessionCategory } : {}),
       inputPortTypes: input?.inputPortTypes ?? ['unknown'],
+      ...(input?.routeInputs === undefined ? {} : { routeInputs: diagnosticPorts(input.routeInputs) }),
+      ...(input?.routeOutputs === undefined ? {} : { routeOutputs: diagnosticPorts(input.routeOutputs) }),
+      ...(input?.availableInputPortTypes === undefined ? {} : { availableInputPortTypes: input.availableInputPortTypes }),
+      ...(input?.setCategoryMs === undefined ? {} : { setCategoryMs: input.setCategoryMs }),
+      ...(input?.setActiveMs === undefined ? {} : { setActiveMs: input.setActiveMs }),
+      ...(input?.captureStartMs === undefined ? {} : { captureStartMs: input.captureStartMs }),
       inputSampleRate: input?.inputSampleRate,
       inputChannels: input?.inputChannels,
       ...(input?.ioBufferDurationMs === undefined ? {} : {

@@ -1,5 +1,6 @@
 import { requireNativeModule } from 'expo-modules-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { serializeMobileDebugRecord } from '@/debug/mobileDebugRecord';
 import { logMobileVoice } from '@/session/mobileVoiceDiagnostics';
 
 vi.mock('@/session/mobileVoiceDiagnostics', () => ({ logMobileVoice: vi.fn() }));
@@ -135,6 +136,40 @@ describe('mobileRealtimeAudio', () => {
       await stop();
     },
   );
+
+  it('keeps route capabilities and zero startup timings in the diagnostic export without port identifiers', async () => {
+    const native = {
+      addListener: vi.fn(() => ({ remove: vi.fn() })),
+      start: vi.fn(async () => ({
+        backend: 'ios-native',
+        inputPortTypes: ['BluetoothHFP'],
+        routeInputs: [{ portType: 'BluetoothHFP', hasHardwareVoiceCallProcessing: false, channelCount: 1,
+          portName: 'unnamed-in-log', uid: 'private-port-uid' }],
+        routeOutputs: [{ portType: 'BluetoothHFP' }],
+        availableInputPortTypes: ['BluetoothHFP', 'MicrophoneBuiltIn'],
+        setCategoryMs: 0,
+        setActiveMs: 0,
+        captureStartMs: 1163,
+      })),
+      stop: vi.fn(async () => undefined),
+    };
+    vi.mocked(requireNativeModule).mockReturnValue(native);
+    const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
+    const stop = await startMobileRealtimeAudio({ onChunk: vi.fn() });
+    const [, message, fields] = vi.mocked(logMobileVoice).mock.lastCall!;
+    const serialized = serializeMobileDebugRecord('debug', 'voice', [message, fields]);
+    expect(JSON.parse(serialized).args).toEqual(['capture input', expect.objectContaining({
+      routeInputs: [{ portType: 'BluetoothHFP', hasHardwareVoiceCallProcessing: false, channelCount: 1 }],
+      routeOutputs: [{ portType: 'BluetoothHFP' }],
+      availableInputPortTypes: ['BluetoothHFP', 'MicrophoneBuiltIn'],
+      setCategoryMs: 0,
+      setActiveMs: 0,
+      captureStartMs: 1163,
+    })]);
+    expect(serialized).not.toContain('private-port-uid');
+    expect(serialized).not.toContain('unnamed-in-log');
+    await stop();
+  });
 
   it('waits for the previous singleton recorder to finish starting and stopping before reuse', async () => {
     let finishStart!: () => void;

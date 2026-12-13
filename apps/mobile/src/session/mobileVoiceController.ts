@@ -181,6 +181,7 @@ export function createMobileVoiceControllerSession(
   const currentRunPhase = (): typeof runPhase => runPhase;
   const captureTornDown = (): boolean => runPhase === 'stopping' || runPhase === 'cancelled' || runPhase === 'failed';
   let captureLive = false;
+  let captureLiveSampleAt = 0;
   let listeningPendingCaptureLive = false;
   let soundDetected = false;
   const soundDetector = new RecordingSoundDetector();
@@ -303,6 +304,7 @@ export function createMobileVoiceControllerSession(
   const markCaptureLive = (trace: AudioTrace, timestampSource?: 'hardware' | 'delivery'): void => {
     if (captureLive) return;
     captureLive = true;
+    captureLiveSampleAt = trace.capturedAt;
     logMobileVoice('debug', 'capture live', {
       runId: runTag(), elapsedMs: Date.now() - runStartedAt,
       timestampSource: timestampSource ?? 'delivery',
@@ -527,8 +529,18 @@ export function createMobileVoiceControllerSession(
             if (captureTornDown() && !(runPhase === 'stopping' && chunk.drained)) return false;
             audioLevels.append(chunk.pcm16, chunk.trace.sampleRate ?? options.credential.asr.pcmSampleRate ?? 16_000);
             if (!recordingGate) failedAudioAccumulator.append(chunk.pcm16);
-            if (!soundDetected && soundDetector.append(chunk.pcm16)) soundDetected = true;
-            if (runPhase === 'running') markCaptureLive(chunk.trace, chunk.timestampSource);
+            const firstSound = !soundDetected && soundDetector.append(chunk.pcm16);
+            if (firstSound) soundDetected = true;
+            if (runPhase === 'running') {
+              markCaptureLive(chunk.trace, chunk.timestampSource);
+              if (firstSound && process.env.EXPO_OS === 'ios') {
+                logMobileVoice('debug', 'capture first sound', {
+                  runId: runTag(),
+                  soundAfterCaptureLiveMs: Math.max(0, chunk.trace.capturedAt - captureLiveSampleAt),
+                  timestampSource: chunk.timestampSource ?? 'delivery',
+                });
+              }
+            }
             controller.appendAudio(chunk.pcm16, chunk.trace);
           },
           onError: (error) => {

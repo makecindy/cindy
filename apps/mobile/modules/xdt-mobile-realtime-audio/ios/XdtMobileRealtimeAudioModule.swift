@@ -20,6 +20,22 @@ private let captureSessionOptions: AVAudioSession.CategoryOptions = [
   bluetoothHfpOption,
 ]
 
+private func elapsedMilliseconds(since start: DispatchTime) -> Double {
+  Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
+}
+
+private func diagnosticPort(_ port: AVAudioSessionPortDescription) -> [String: Any] {
+  // iOS 10+; this module's deployment target is iOS 16.4.
+  var fields: [String: Any] = [
+    "portType": port.portType.rawValue,
+    "hasHardwareVoiceCallProcessing": port.hasHardwareVoiceCallProcessing
+  ]
+  if let channels = port.channels {
+    fields["channelCount"] = channels.count
+  }
+  return fields
+}
+
 public class XdtMobileRealtimeAudioModule: Module {
   private let capture = XdtAudioCapture()
   private var drainTimer: DispatchSourceTimer?
@@ -58,11 +74,14 @@ public class XdtMobileRealtimeAudioModule: Module {
 
     AsyncFunction("start") { (options: [String: Any]?) in
       return try self.sessionStateQueue.sync { () -> [String: Any] in
-        try self.startCaptureLocked(options: options)
+        let startupTiming = try self.startCaptureLocked(options: options)
         let session = AVAudioSession.sharedInstance()
-        return [
+        let route = session.currentRoute
+        var input: [String: Any] = [
           "backend": "ios-native",
-          "inputPortTypes": session.currentRoute.inputs.map { $0.portType.rawValue },
+          "inputPortTypes": route.inputs.map { $0.portType.rawValue },
+          "routeInputs": route.inputs.map(diagnosticPort),
+          "routeOutputs": route.outputs.map(diagnosticPort),
           "inputSampleRate": session.sampleRate,
           "inputChannels": session.inputNumberOfChannels,
           "sessionCategory": session.category.rawValue,
@@ -72,6 +91,15 @@ public class XdtMobileRealtimeAudioModule: Module {
           "engineStartedAt": self.engineStartedAt,
           "voiceProcessingActive": self.capture.voiceProcessingActive
         ]
+        if let availableInputs = session.availableInputs {
+          input["availableInputPortTypes"] = availableInputs.map { $0.portType.rawValue }
+        }
+        if let startupTiming {
+          input["setCategoryMs"] = startupTiming.setCategoryMs
+          input["setActiveMs"] = startupTiming.setActiveMs
+          input["captureStartMs"] = startupTiming.captureStartMs
+        }
+        return input
       }
     }
 
@@ -245,11 +273,12 @@ public class XdtMobileRealtimeAudioModule: Module {
       && session.categoryOptions.subtracting(.mixWithOthers) == captureSessionOptions
   }
 
-  private func startCaptureLocked(options: [String: Any]?) throws {
+  private func startCaptureLocked(options: [String: Any]?) throws
+    -> (setCategoryMs: Double, setActiveMs: Double, captureStartMs: Double)? {
     cancelScheduledDeactivateLocked()
     cancelInterruptionTimeoutLocked()
     if isCapturing {
-      return
+      return nil
     }
     cancelFirstChunkWatchdogLocked()
     interruptedVoiceCall = false
@@ -274,8 +303,9 @@ public class XdtMobileRealtimeAudioModule: Module {
       throw Exception(name: "ERR_MIC_PERMISSION_DENIED", description: "Microphone permission is required for realtime voice input.")
     }
 
+    let sessionTiming: (setCategoryMs: Double, setActiveMs: Double)
     do {
-      try activateAudioSessionLocked(
+      sessionTiming = try activateAudioSessionLocked(
         session,
         voiceProcessing: voiceProcessing,
         allowCarRouteFallback: allowBackground
@@ -295,12 +325,15 @@ public class XdtMobileRealtimeAudioModule: Module {
     }
 
     do {
+      let carRouteFallback = isCarAudioRoute(session)
+      let engineStart = DispatchTime.now()
       _ = try capture.start(
         withSampleRate: targetSampleRate,
         voiceProcessing: voiceProcessing,
         playbackSampleRate: playbackSampleRate,
-        allowCarRouteFallback: isCarAudioRoute(session)
+        allowCarRouteFallback: carRouteFallback
       )
+      let captureStartMs = elapsedMilliseconds(since: engineStart)
       engineStartedAt = Date().timeIntervalSince1970 * 1000
       isCapturing = true
       allowBackgroundCapture = allowBackground
@@ -309,6 +342,7 @@ public class XdtMobileRealtimeAudioModule: Module {
       if !voiceProcessing {
         scheduleFirstChunkWatchdogLocked()
       }
+      return (sessionTiming.setCategoryMs, sessionTiming.setActiveMs, captureStartMs)
     } catch {
       removeAudioSessionObservers()
       capture.stop()
@@ -333,12 +367,22 @@ public class XdtMobileRealtimeAudioModule: Module {
     timer.resume()
   }
 
+  @discardableResult
   private func activateAudioSessionLocked(
     _ session: AVAudioSession,
     voiceProcessing: Bool,
     allowCarRouteFallback: Bool = false,
     forceReactivate: Bool = false
-  ) throws {
+  ) throws -> (setCategoryMs: Double, setActiveMs: Double) {
+    // A prewarmed/reused session performs neither operation. If the existing
+    // CarAudio fallback runs, include the elapsed time of both attempts.
+    var setCategoryMs = 0.0
+    var setActiveMs = 0.0
+    func measure(_ elapsed: inout Double, operation: () throws -> Void) throws {
+      let start = DispatchTime.now()
+      defer { elapsed += elapsedMilliseconds(since: start) }
+      try operation()
+    }
     let matches: Bool
     if forceReactivate {
       matches = false
@@ -359,10 +403,12 @@ public class XdtMobileRealtimeAudioModule: Module {
           ? [bluetoothHfpOption, .defaultToSpeaker]
           : [bluetoothHfpOption, .allowBluetoothA2DP, .defaultToSpeaker]
         do {
-          try session.setCategory(.playAndRecord, mode: .voiceChat, options: voiceOptions)
+          try measure(&setCategoryMs) {
+            try session.setCategory(.playAndRecord, mode: .voiceChat, options: voiceOptions)
+          }
           try? session.setPreferredIOBufferDuration(0.020)
           try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
-          try session.setActive(true)
+          try measure(&setActiveMs) { try session.setActive(true) }
           activatedMode = .voiceChat
         } catch {
           guard useCarFallback else {
@@ -370,10 +416,12 @@ public class XdtMobileRealtimeAudioModule: Module {
             throw error
           }
           do {
-            try session.setCategory(.playAndRecord, mode: .default, options: voiceOptions)
+            try measure(&setCategoryMs) {
+              try session.setCategory(.playAndRecord, mode: .default, options: voiceOptions)
+            }
             try? session.setPreferredIOBufferDuration(0.020)
             try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
-            try session.setActive(true)
+            try measure(&setActiveMs) { try session.setActive(true) }
             activatedMode = .default
           } catch {
             try? session.setAllowHapticsAndSystemSoundsDuringRecording(previousHaptics)
@@ -381,11 +429,13 @@ public class XdtMobileRealtimeAudioModule: Module {
           }
         }
       } else {
-        try session.setCategory(captureSessionCategory, mode: captureSessionMode, options: captureSessionOptions)
+        try measure(&setCategoryMs) {
+          try session.setCategory(captureSessionCategory, mode: captureSessionMode, options: captureSessionOptions)
+        }
         try? session.setPreferredIOBufferDuration(0.010)
         try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
         do {
-          try session.setActive(true)
+          try measure(&setActiveMs) { try session.setActive(true) }
         } catch {
           try? session.setAllowHapticsAndSystemSoundsDuringRecording(previousHaptics)
           throw error
@@ -398,6 +448,7 @@ public class XdtMobileRealtimeAudioModule: Module {
       ownedSessionMode = activatedMode
     }
     sessionActivatedAt = Date().timeIntervalSince1970 * 1000
+    return (setCategoryMs, setActiveMs)
   }
 
   private func collectChunksLocked(emit: Bool) {

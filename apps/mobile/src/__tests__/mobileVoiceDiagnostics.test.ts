@@ -205,6 +205,43 @@ describe('mobile voice diagnostics', () => {
       expect(everything).not.toContain(fragment);
   });
 
+  it('records the first detected iOS capture sound once, relative to the first hardware frame', async () => {
+    vi.stubEnv('EXPO_OS', 'ios');
+    try {
+      const session = createMobileVoiceControllerSession({
+        credential: credential(),
+        initialDraft: '',
+        asr: new SpeakingAsr(),
+        refiner: null,
+        startAudio: async ({ onChunk }) => {
+          for (const [chunkIndex, sample] of [0, 1000, 1000].entries()) {
+            const capturedAt = 100 + chunkIndex * 10;
+            onChunk({
+              pcm16: new Int16Array(160).fill(sample).buffer,
+              trace: { capturedAt, convertedAt: capturedAt + 5, chunkIndex, sampleRate: 16000, durationMs: 10 },
+              timestampSource: 'hardware',
+            });
+          }
+          return async () => undefined;
+        },
+        onDraftChanged: () => {},
+      });
+      await session.start();
+      await session.stop();
+      const logged = messages();
+      const names = logged.map(record => record.args[0]);
+      expect(names.indexOf('capture live')).toBeLessThan(names.indexOf('capture first sound'));
+      expect(logged.filter(record => record.args[0] === 'capture first sound')).toMatchObject([
+        { scope: 'voice', args: ['capture first sound', expect.objectContaining({
+          soundAfterCaptureLiveMs: 10,
+          timestampSource: 'hardware',
+        })] },
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('tells runs apart, logs ASR readiness, and treats no_change as a normal outcome', async () => {
     const originalCrypto = globalThis.crypto;
     Object.defineProperty(globalThis, 'crypto', { value: {}, configurable: true });
