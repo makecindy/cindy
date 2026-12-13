@@ -1,6 +1,7 @@
 import { useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ProviderView } from '@cindy/model-providers';
+import type { DeviceLinkDeviceView } from '../../../src/shared/deviceLinkIpc';
 import { forbid, mountPage, subscription } from '../../ui-page/harness';
 import {
   CreateWorkerPopover,
@@ -10,9 +11,18 @@ import {
 import { OrcaTeamEnableDialog, useOrcaTeamEnableRun } from '../../../src/renderer/features/cc-agent/OrcaTeamEnableDialog';
 import { OrcaTeamProgressViewContext } from '../../../src/renderer/features/cc-agent/OrcaTeamEnableChatCard';
 import { SystemCard } from '../../../src/renderer/components/chat/SystemCard';
+import { ChatInput } from '../../../src/renderer/components/new-chat/ChatInput';
+import { useAttachments } from '../../../src/renderer/hooks/useAttachments';
+import { getDefaultVoiceInputSettings } from '../../../src/shared/voiceInputData';
 import { makerChatStore } from '../../../src/renderer/lib/makerChatStore';
 import { createOrcaEnableRequest } from '../../../src/renderer/features/cc-agent/orcaMemberCreation';
-import { orcaTeamEnableRuns } from '../../../src/renderer/features/cc-agent/orcaTeamEnableRun';
+import { orcaTeamEnableRuns, type TeamEnableMember } from '../../../src/renderer/features/cc-agent/orcaTeamEnableRun';
+import { createWorkerDraft } from '../../../src/renderer/features/cc-agent/workerFormDraft';
+import type { OrcaActiveTeamCreationState, OrcaMemberCreationQueueSnapshot } from '../../../src/renderer/features/cc-agent/orcaMemberCreationQueue';
+import type { WorkerTeamCanvas, WorkerTeamDraft } from '../../../src/renderer/features/cc-agent/workerTeamDraft';
+import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../src/shared/orca-worker-project';
+import { startNewTaskTeam } from '../../../src/renderer/features/cc-agent/startNewTaskTeam';
+import { type NewTaskTeamDraft, readNewTaskTeamDraft } from '../../../src/renderer/features/cc-agent/newTaskTeamDraft';
 import {
   beginProvidersRefresh,
   commitProvidersSnapshot,
@@ -77,6 +87,7 @@ const buddies = [
 let submitted: CreateWorkerForm | null = null;
 const teamWorkers: Array<{ id: string; sessionId: string; teamId: string; leadSessionId: string; label: string; status: 'idle' }> = [];
 const firstReceipt = Promise.withResolvers<void>();
+const newTaskDeviceDirectory = Promise.withResolvers<{ devices: DeviceLinkDeviceView[] }>();
 const addTeamWorker = (label: string) => {
   const workerId = `worker-${label}`;
   const workerSessionId = `session-${label}`;
@@ -112,6 +123,216 @@ function TeamChat({ viewId }: { viewId: string }) {
       ))}
     </div>
   </OrcaTeamProgressViewContext.Provider>;
+}
+
+function makeV5ComparisonRun(scenario: string, viewId: string) {
+  const leadSessionId = 'fixture-lead';
+  const longTitle = scenario === 'v5-new-progress-long-title';
+  const newTask = scenario === 'v5-new-progress' || longTitle;
+  const summary = scenario === 'v5-summary';
+  const motion = scenario === 'progress-motion' || scenario === 'progress-motion-reduced';
+  const title = longTitle
+    ? '临时测试：先梳理团队收藏的使用流程，再列出交付前要核对的事项，以及每个成员应该等待的分派和各自负责的后续工作。'
+    : newTask || summary ? '梳理团队收藏流程' : '发布前检查';
+  const samples = [
+    { id: 'dev', name: '开发', role: 'developer', model: 'GPT-6.2-Sol', agent: 'codex', deviceId: null, deviceName: 'MacBook Pro', effort: 'high' },
+    { id: 'review', name: '审查', role: 'reviewer', model: 'Sonnet 4.6', agent: 'claude-code', deviceId: null, deviceName: 'MacBook Pro', effort: 'medium' },
+    { id: 'win', name: '开发 2', role: 'developer', model: 'GPT-6.2-Sol', agent: 'codex', deviceId: 'win', deviceName: 'Windows 工作站', effort: 'high' },
+    { id: 'writer', name: '写作伙伴', role: 'writer', model: '', agent: 'codex', deviceId: 'linux', deviceName: 'Linux 构建机', effort: '' },
+  ] as const;
+  const lineup = motion
+    ? samples.map(sample => sample.id === 'writer'
+      ? { ...sample, deviceId: 'win', deviceName: 'Windows 工作站' } as const
+      : sample)
+    : samples;
+  const draft: WorkerTeamDraft = {
+    customRoles: [], pinnedDevices: [],
+    members: lineup.map(({ id, role, model, agent, deviceId, effort }) => ({
+      id,
+      values: {
+        ...createWorkerDraft(false), agent, model, effort, selectedRole: role, executionDeviceId: deviceId,
+        selectedBotKey: id === 'writer' ? `${deviceId}:buddy-writer` : null,
+        ...(id === 'dev' ? { project: { worktreeChecked: true, sourceBranch: 'feat/orca-team-favorites' } } : {}),
+        ...(id === 'win' ? { remoteDirMode: 'path', remoteDir: 'C:/projects/cindy-desktop' } : {}),
+      },
+    })),
+  };
+  const members: TeamEnableMember[] = lineup.map(({ id, name, role, model, agent, deviceId, deviceName }) => ({
+    id, displayName: name, modelLabel: model,
+    form: {
+      role, agent, providerId: null, model, initialTask: '', executionDeviceName: deviceName,
+      ...(id === 'win' && summary ? { worktree: { sourceBranch: 'feat/orca-team-favorites' } }
+        : deviceId ? { executionDeviceId: deviceId } : {}),
+      ...(id === 'writer' ? { botId: 'buddy-writer' } : {}),
+    },
+  }));
+  const canvas: WorkerTeamCanvas = {
+    lead: { name: title, agent: 'codex', modelLabel: 'GPT-6.2-Sol', computer: { name: 'MacBook Pro', platform: 'darwin', isCurrent: true } },
+    devices: [
+      { deviceId: 'win', name: 'Windows 工作站', platform: 'win32', protocol: 'agent-net', online: true, supported: true },
+      ...(!motion ? [{ deviceId: 'linux', name: 'Linux 构建机', platform: 'linux', protocol: 'device-link', online: true, supported: true } as const] : []),
+    ],
+    members: Object.fromEntries(lineup.map(({ id, name, model }) => [id, {
+      name, model, followsCompanionModel: id === 'writer',
+      ...(id === 'writer' ? { avatar: { name, avatarColor: 'teal' } } : {}),
+    }])),
+  };
+  if (motion) {
+    const workers: OrcaActiveTeamCreationState['workers'][number][] = [];
+    const showCreation = async ({ form, label }: { form: CreateWorkerForm; label: string }) => {
+      const index = members.findIndex(member => member.form.role === form.role
+        && member.form.executionDeviceId === form.executionDeviceId);
+      const duration = [1250, 1250, 2500, 3750][index];
+      await new Promise(resolve => setTimeout(resolve, duration));
+      const workerId = `worker-${members[index].id}`;
+      const workerSessionId = `task-${members[index].id}`;
+      workers.push({ workerId, sessionId: workerSessionId, label, status: 'idle' });
+      return { status: 'created', leadSessionId, label, workerId, workerSessionId, dispatched: false } as const;
+    };
+    const run = orcaTeamEnableRuns.start({
+      leadSessionId, members,
+      readActiveTeamState: async () => ({ teamId: workers.length ? 'motion-team' : null, workers, hardLimit: 8 }),
+      enableFirst: showCreation, append: showCreation,
+    }, draft, () => {}, { canvas, leadTitle: title, viewId });
+    if (!run) throw new Error('Could not open the motion comparison run');
+    return title;
+  }
+  const pausedFixture = Promise.withResolvers<null>();
+  const run = orcaTeamEnableRuns.start({
+    leadSessionId, members, readActiveTeamState: () => pausedFixture.promise,
+    enableFirst: forbid('v5 fixture enable'), append: forbid('v5 fixture append'),
+  }, draft, () => {}, { canvas, leadTitle: title, viewId: newTask ? undefined : viewId });
+  if (!run) throw new Error('Could not open the v5 comparison run');
+  const states = summary ? ['created', 'created', 'not-created', 'created'] as const
+    : newTask ? ['created', 'creating', 'creating', 'pending'] as const
+    : ['created', 'pending', 'creating', 'created'] as const;
+  const snapshot: OrcaMemberCreationQueueSnapshot = {
+    status: summary ? 'finished' : 'running', leadSessionId, reconciliation: null,
+    members: members.map(({ id, form }, index) => {
+      const status = states[index];
+      const label = form.role;
+      if (status === 'created') return {
+        id, label, progress: { status, leadSessionId, label, workerId: `worker-${id}`, workerSessionId: `task-${id}`, dispatched: false },
+      };
+      if (status === 'not-created') return {
+        id, label, progress: { status, leadSessionId, error: {
+          code: 'OTHER', cause: new Error(`[INVALID_PARAMS] ${ORCA_WORKER_PROJECT_REJECTION_MESSAGES.sourceBranchMissing}`),
+        } },
+      };
+      return { id, label, progress: { status } };
+    }),
+  };
+  Object.assign(run.queue, { getSnapshot: () => snapshot, canRetry: (id: string) => summary && id === 'win' });
+  if (newTask) {
+    orcaTeamEnableRuns.presentNewTaskRun(leadSessionId, viewId);
+    orcaTeamEnableRuns.captureLeadInputAcceptance(leadSessionId)?.();
+  }
+  if (summary) orcaTeamEnableRuns.background(viewId);
+  return title;
+}
+
+function V5ComparisonFixture({ scenario }: { scenario: string }) {
+  const { t } = useTranslation();
+  const viewId = 'v5-comparison';
+  const motion = scenario === 'progress-motion' || scenario === 'progress-motion-reduced';
+  const [title, setTitle] = useState(() => motion ? '' : makeV5ComparisonRun(scenario, viewId));
+  const [enableFirst] = useState(createOrcaEnableRequest);
+  const isSummary = scenario === 'v5-summary';
+  return <div className="min-h-screen">
+    {motion && !title ? (
+      <div className="grid min-h-screen place-items-center">
+        <button type="button" data-ui-page-control className="rounded-lg border border-[var(--border-default)] px-4 py-2"
+          onClick={() => setTitle(makeV5ComparisonRun(scenario, viewId))}>开始创建团队</button>
+      </div>
+    ) : <span data-ui-page-control className="absolute size-px" />}
+    {isSummary && <div className="mx-auto grid w-full max-w-[880px] gap-3 px-5 pt-16">
+      <h1 className="text-16 font-semibold">{title}</h1>
+      <p className="ml-auto max-w-[85%] rounded-xl bg-[var(--surface-chip)] px-4 py-2 text-14">先梳理团队收藏的使用流程，再列出最容易出错的三个场景，分给开发和审查去做。</p>
+      <TeamChat viewId={viewId} />
+      <p className="px-5 text-14">好的，我先看收藏的数据结构和入口，再把三个场景分给开发和审查。</p>
+    </div>}
+    <OrcaTeamEnableDialog viewId={viewId} leadSessionId="fixture-lead" leadName={title} taskTitle={title}
+      eligible={false} open={false} onClose={() => {}} onCreate={forbid('v5 fixture single Worker')}
+      title={t('orca.createWorker.enableCollabTitle')}
+      enableFirst={enableFirst} onFirstCreated={() => {}} />
+  </div>;
+}
+
+function NewTaskTeamFixture() {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [team, setTeam] = useState<NewTaskTeamDraft>();
+  const [sent, setSent] = useState(false);
+  const [enableFirst] = useState(createOrcaEnableRequest);
+  const draftKey = 'fixture-new-task';
+  const attachments = useAttachments(draftKey);
+  const viewId = 'fixture-new-task-view';
+  const leadSessionId = 'fixture-lead';
+  const leadModel = { agent: 'codex' as const, model: 'fixture-model' };
+  const title = t('orca.createWorker.enableCollabTitle');
+
+  return <>
+    <main className="mx-auto flex h-screen max-w-[900px] flex-col justify-center gap-4 p-8">
+      {sent ? <TeamChat viewId={viewId} /> : <>
+        <button type="button" data-ui-page-control onClick={() => setOpen(true)}>{title}</button>
+        <ChatInput
+          attachmentState={attachments}
+          initialWorkingDir={lead.directory}
+          runtimeAgentKind="codex"
+          vendorKey="codex"
+          initialModel={leadModel.model}
+          initialProviderId={provider.id}
+          initialPermissionMode="bypassPermissions"
+          showFolderPicker={false}
+          disableAutofocus
+          draftTeam={team && {
+            label: t('orca.newTaskTeam.teamCount', { count: team.members.length }),
+            membersLabel: t('orca.newTaskTeam.members', {
+              names: Object.values(team.canvas?.members ?? {}).map(member => member.name).join('、'),
+            }),
+            sendLabel: t('orca.newTaskTeam.sendAndEnable'),
+            onEdit: () => setOpen(true),
+          }}
+          onSend={async (message) => {
+            if (!team) return false;
+            const first = startNewTaskTeam(leadSessionId, team, message);
+            orcaTeamEnableRuns.presentNewTaskRun(leadSessionId, viewId);
+            newTaskDeviceDirectory.resolve({ devices: [{
+              deviceId: 'fixture-self', name: 'MacBook Pro', isSelf: true, platform: 'darwin',
+              online: true, busy: false, remoteControlEnabled: true, controlEnabled: true,
+              appVersion: null, lastSeenAt: null,
+            }] });
+            setSent(true);
+            const created = await first;
+            if (created) orcaTeamEnableRuns.captureLeadInputAcceptance(leadSessionId)?.();
+            return !!created;
+          }}
+        />
+      </>}
+    </main>
+    <CreateWorkerPopover
+      open={open}
+      onClose={() => setOpen(false)}
+      onCreate={forbid('create one Worker')}
+      title={title}
+      leadModel={leadModel}
+      teamEnable={{
+        leadName: t('ccAgent.common.newSession'),
+        newTask: { draftKey },
+        editDraft: team?.draft,
+        onSubmit: (members, draft, canvas) => {
+          const next = readNewTaskTeamDraft({ version: 1, members, draft, canvas });
+          if (!next) return false;
+          setTeam(next);
+          setOpen(false);
+          return true;
+        },
+      }}
+    />
+    <OrcaTeamEnableDialog viewId={viewId} leadSessionId={leadSessionId} leadName={t('ccAgent.common.newSession')}
+      eligible={false} open={false} onClose={() => {}} onCreate={forbid('create one Worker')}
+      title={title} leadModel={leadModel} enableFirst={enableFirst} onFirstCreated={() => {}} />
+  </>;
 }
 
 function Fixture({ scenario }: { scenario: string }) {
@@ -182,7 +403,9 @@ void mountPage({
     let rejectReviewer = teamEntry && ctx.case === 'partial';
     const permissionDefault = ctx.case === 'permission-default' || ctx.case === 'permission-default-unavailable';
     const remoteWindowUnavailable = ctx.case === 'permission-remote-window-unavailable';
-    if (permissionDefault || remoteWindowUnavailable) setDataOwnerGeneration('fixture-owner');
+    if (permissionDefault || remoteWindowUnavailable || ctx.case === 'reopen-draft' || ctx.case === 'new-task') {
+      setDataOwnerGeneration('fixture-owner');
+    }
     const owner = getDataOwnerGeneration();
     if (permissionDefault) localStorage.setItem('workerCreationPrefs', JSON.stringify({ workerPermissionMode: 'auto' }));
     const savedUnavailable = ctx.case === 'saved-unavailable';
@@ -209,10 +432,19 @@ void mountPage({
         return { defaultMode: 'bypassPermissions', override: workerPermissionOverride(readWorkerCreationPrefs(), owner.dataOwnerId) };
       },
       maker: {
-        getCapabilities: async () => capabilities,
+        getCapabilities: async () => ctx.case === 'new-task'
+          ? { ...capabilities, supportsOrcaWorkerProject: true, supportsOrcaWorkerDialogue: true }
+          : capabilities,
         listAvailableAgents: async () => ['codex'],
         getModelContextLimit: async () => ({ limit: 200000, isCustomized: false }),
         onProvidersChanged: subscription('providers'),
+        onDesktopCommandTriggered: subscription('command'),
+        onSessionCredentialSwitchApplied: subscription('credentialApplied'),
+        onSessionCredentialSwitchFailed: subscription('credentialFailed'),
+        onPiPackagesChanged: subscription('packages'),
+        listAgentSkills: async () => ({ success: true, skills: [] }),
+        getSessionAgentSwitchIntent: async () => null,
+        getPluginWriteAccessRecovery: async () => ({ available: false }),
         send: forbid('maker.send'),
         enableOrca: teamEntry
           ? async (_lead: string, options: { label: string }) => {
@@ -221,7 +453,19 @@ void mountPage({
             }
           : forbid('maker.enableOrca'),
       },
+      ...(ctx.case === 'new-task' ? { voiceInput: {
+        getDataSnapshot: () => ({ settings: { ...getDefaultVoiceInputSettings('darwin'), playInteractionSound: false } }),
+        onDataChanged: subscription('voice'),
+        onEvent: subscription('voiceSession'),
+        getMicrophonePermissionCached: () => ({ ok: true, status: 'granted' }),
+        onGlobalShortcutTrigger: subscription('shortcut'),
+      } } : {}),
+      ghosts: { listSync: () => ({ ghosts: [] }) },
       deviceLink: {
+        ...(ctx.case === 'new-task' ? {
+          getState: async () => ({ linkStatus: 'online' }),
+          listDevices: () => newTaskDeviceDirectory.promise,
+        } : {}),
         onControlTargetChanged: subscription('controlTarget'),
         onRemotePush: subscription('remotePush'),
         onPeerLinkReset: subscription('peerReset'),
@@ -246,7 +490,9 @@ void mountPage({
       },
       localDb: {
         ...(teamEntry ? { sessions: { list: async () => [] } } : {}),
-        ...(ctx.case === 'buddies' ? { bots: { list: async () => buddies } } : {}),
+        ...(ctx.case === 'buddies' ? {
+          bots: { list: async () => buddies },
+        } : {}),
         orcaWorkflows: {
           ...(teamEntry ? {
             listWorkersByLeads: async () => ({ 'fixture-lead': teamWorkers }),
@@ -286,6 +532,9 @@ void mountPage({
     };
   },
   render: (ctx) => {
+    if (ctx.page === 'orca-team-enable' && ['progress-motion', 'progress-motion-reduced', 'v5-progress', 'v5-new-progress', 'v5-new-progress-long-title', 'v5-summary'].includes(ctx.case)) {
+      return <V5ComparisonFixture scenario={ctx.case} />;
+    }
     if (ctx.case === 'saved-unavailable') {
       const scope = workerModelSelectionScope(getDataOwnerGeneration().dataOwnerId, 'local');
       writeWorkerCreationPrefs({
@@ -298,6 +547,8 @@ void mountPage({
         },
       });
     }
-    return <Fixture scenario={ctx.page === 'orca-team-enable' ? 'team-enable' : ctx.case} />;
+    return ctx.page === 'orca-team-enable' && ctx.case === 'new-task'
+      ? <NewTaskTeamFixture />
+      : <Fixture scenario={ctx.page === 'orca-team-enable' ? 'team-enable' : ctx.case} />;
   },
 });

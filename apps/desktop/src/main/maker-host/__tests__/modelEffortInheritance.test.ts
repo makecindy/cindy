@@ -39,7 +39,7 @@ describe('model effort inheritance through the execution catalog', () => {
       const models = openAiModels();
       for (const agent of ['claude-code', 'codex', 'pi'] as const) {
         const model = models[agent]!.find(m => m.id === (agent === 'codex' ? 'gpt-5.6-sol' : 'chatgpt/gpt-5.6-sol'))!;
-        expect(model.defaultEffort, `${source}/${agent}`).toBe('medium');
+        expect(model.defaultEffort, `${source}/${agent}`).toBe('high');
         expect(model.efforts, `${source}/${agent}`).toEqual(agent === 'codex' ? [...standard, 'ultra'] : standard);
       }
     }
@@ -75,7 +75,7 @@ describe('model effort inheritance through the execution catalog', () => {
     expect(openAiModels().codex!.find(m => m.id === discovered.id))
       .toMatchObject({ efforts: ['high'], defaultEffort: 'high' });
     expect(openAiModels().pi!.find(m => m.id === `chatgpt/${discovered.id}`))
-      .toMatchObject({ efforts: standard, defaultEffort: 'medium' });
+      .toMatchObject({ efforts: standard, defaultEffort: 'high' });
 
     setLocalCatalogOverrides(sanitizeModelCatalogOverrides({ version: 1, patches: {
       'openai:chatgpt/gpt-6-astra': { perAgent: { pi: { efforts: ['low', 'max'], defaultEffort: 'max' } } },
@@ -140,7 +140,7 @@ describe('model effort inheritance through the execution catalog', () => {
       discoveredMetadata: { efforts: ['low', 'high', 'max', 'ultra'], defaultEffort: 'ultra' },
     })));
     expect(openAiModels().pi!.find(m => m.id === 'chatgpt/gpt-6-astra'))
-      .toMatchObject({ efforts: standard, defaultEffort: 'medium' });
+      .toMatchObject({ efforts: standard, defaultEffort: 'high' });
     expect(openAiModels().pi!.find(m => m.id === 'chatgpt/unknown-future-model'))
       .toMatchObject({ efforts: ['low', 'high', 'max'], defaultEffort: 'max' });
   });

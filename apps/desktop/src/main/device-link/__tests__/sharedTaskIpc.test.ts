@@ -15,7 +15,7 @@ const h = vi.hoisted(() => ({
   waitForRelay: vi.fn(async () => undefined),
 }));
 vi.mock('electron', () => ({ ipcMain: { handle: (channel: string, handler: (event: unknown, raw: unknown) => Promise<unknown>) => h.handlers.set(channel, handler) } }));
-vi.mock('../../authManager.js', () => ({ getCurrentUserId: () => 'owner' }));
+vi.mock('../../authManager.js', () => ({ getCurrentUserId: () => 'owner', getDeviceId: () => 'device-a' }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: h.trusted }));
 vi.mock('../invoke-context.js', () => ({ getDeviceLinkInvokeContext: () => h.context }));
 vi.mock('../sharedTaskRuntime.js', () => ({ requireSharedTaskHost: () => h.host }));
@@ -79,6 +79,22 @@ describe('shared-task IPC availability', () => {
     await invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'list', fresh: true });
     expect(h.forget).toHaveBeenCalledOnce();
     expect(h.list).toHaveBeenCalledTimes(2);
+  });
+
+  it('recognizes unaccepted current-device shares as local and closes them via host', async () => {
+    registerSharedTaskIpc(() => true, () => true, async () => undefined);
+    h.list.mockResolvedValue([
+      { sharedTaskId: 'stuck-local', sessionId: 'sess-1', ownerAccountId: 'owner', hostDeviceId: 'device-a', title: 'Stuck', revision: 3 },
+      { sharedTaskId: 'remote-other', sessionId: 'sess-2', ownerAccountId: 'owner', hostDeviceId: 'device-b', title: 'Other', revision: 1 },
+    ]);
+    await expect(invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'owned' })).resolves.toEqual([
+      expect.objectContaining({ sharedTaskId: 'stuck-local', local: true }),
+      expect.objectContaining({ sharedTaskId: 'remote-other', local: false }),
+    ]);
+    await expect(invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'close', sharedTaskId: 'stuck-local' }))
+      .resolves.toEqual({ closed: ['stuck-local'], failed: [] });
+    expect(h.host.close).toHaveBeenCalledExactlyOnceWith('stuck-local');
+    expect(h.close).not.toHaveBeenCalled();
   });
 
   it('retains the guest and tunneled-account permission guards before availability', async () => {

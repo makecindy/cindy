@@ -55,29 +55,34 @@ if CommandLine.arguments.count == 2 && ["--clipboard-selection", "--clipboard-co
   let root = AXUIElementCreateApplication(app.processIdentifier)
   var focused: CFTypeRef?
   guard AXUIElementCopyAttributeValue(root, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
-    let focused = focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { exit(2) }
+    let focused = focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else {
+    guard let latest = CGSessionCopyCurrentDictionary() as? [String: Any],
+      !(latest["CGSSessionScreenIsLocked"] as? Bool ?? false) else { exit(2) }
+    print("{\"text\":\"\"}"); exit(0)
+  }
   let element = focused as! AXUIElement
   var subrole: CFTypeRef?
   _ = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
-  guard subrole as? String != "AXSecureTextField" else { exit(2) }
+  guard subrole as? String != "AXSecureTextField" else { exit(3) }
   var raw: CFTypeRef?
   let selectionResult = AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &raw)
-  var role: CFTypeRef?
-  _ = AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
-  let nonText = CommandLine.arguments[1] == "--clipboard-content-selection"
-    && selectionResult == .attributeUnsupported
-    && ["AXImage", "AXButton", "AXGroup", "AXScrollArea", "AXList", "AXTable", "AXOutline", "AXRow", "AXCell"].contains(role as? String ?? "")
-  guard selectionResult == .success || selectionResult == .noValue || nonText else { exit(2) }
-  let selectionText: String? = (selectionResult == .noValue || nonText) ? "" : raw as? String
-  guard let text = selectionText, text.utf16.count <= 16384,
-    NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
-    let data = try? JSONSerialization.data(withJSONObject: ["text": text]),
-    let json = String(data: data, encoding: .utf8) else { exit(2) }
-  var current: CFTypeRef?
+  let text: String
+  if selectionResult == .success, let value = raw as? String {
+    text = value
+  } else {
+    text = ""
+  }
+  guard text.utf16.count <= 16384 else { exit(4) }
   guard let latest = CGSessionCopyCurrentDictionary() as? [String: Any],
     !(latest["CGSSessionScreenIsLocked"] as? Bool ?? false),
-    AXUIElementCopyAttributeValue(root, kAXFocusedUIElementAttribute as CFString, &current) == .success,
-    let current = current, CFEqual(current, element) else { exit(2) }
+    let data = try? JSONSerialization.data(withJSONObject: ["text": text]),
+    let json = String(data: data, encoding: .utf8) else { exit(2) }
+  if !text.isEmpty {
+    var current: CFTypeRef?
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+      AXUIElementCopyAttributeValue(root, kAXFocusedUIElementAttribute as CFString, &current) == .success,
+      let current = current, CFEqual(current, element) else { exit(2) }
+  }
   print(json); exit(0)
 }
 

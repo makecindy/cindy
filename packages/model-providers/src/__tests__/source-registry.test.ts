@@ -1767,3 +1767,86 @@ it('falls back offline to the V6 snapshot cached before the recommendation capab
   expect(result.source).toBe('cache');
   expect(result.catalog.modelRegistry?.updatedAt).toBe('2099-02-01T00:00:00.000Z');
 });
+
+describe('conditional ETag catalog revalidation', () => {
+  const catalogUrl =
+    'https://models.example/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1';
+
+  it('sends If-None-Match and short-circuits on 304 without reading or writing cache', async () => {
+    const fetchConditionalText = vi.fn(async () => ({
+      status: 'not-modified' as const,
+      etag: '"etag-v1"',
+    }));
+    const readCache = vi.fn(async () => null);
+    const writeCache = vi.fn(async () => {});
+    const result = await loadCatalogWithSource(
+      {
+        baseUrl: 'https://models.example',
+        fallbackBaseUrl: 'https://cdn.example',
+        conditionalEtag: { url: catalogUrl, etag: '"etag-v1"' },
+      },
+      { fetchConditionalText, readCache, writeCache },
+    );
+
+    expect(fetchConditionalText).toHaveBeenCalledExactlyOnceWith(
+      catalogUrl,
+      expect.any(Number),
+      { ifNoneMatch: '"etag-v1"' },
+    );
+    expect(result.source).toBe('remote');
+    expect(result.notModified).toBe(true);
+    expect(result.remoteEtag).toEqual({ url: catalogUrl, etag: '"etag-v1"' });
+    expect(readCache).not.toHaveBeenCalled();
+    expect(writeCache).not.toHaveBeenCalled();
+  });
+
+  it('returns the new remoteEtag on 200 and omits If-None-Match when URL differs', async () => {
+    const snapshot = {
+      ...MINIMAL,
+      modelRegistry: {
+        ...structuredClone(BUNDLED_CATALOG.modelRegistry!),
+        updatedAt: '2099-03-01T00:00:00.000Z',
+      },
+    };
+    const fetchConditionalText = vi.fn(async () => ({
+      status: 'ok' as const,
+      text: JSON.stringify(snapshot),
+      etag: '"etag-v2"',
+    }));
+    const result = await loadCatalogWithSource(
+      {
+        baseUrl: 'https://models.example',
+        conditionalEtag: { url: 'https://other.example/api/model-catalog/catalog', etag: '"old"' },
+      },
+      { fetchConditionalText },
+    );
+
+    expect(fetchConditionalText).toHaveBeenCalledExactlyOnceWith(
+      catalogUrl,
+      expect.any(Number),
+      undefined,
+    );
+    expect(result.notModified).toBeUndefined();
+    expect(result.remoteEtag).toEqual({ url: catalogUrl, etag: '"etag-v2"' });
+  });
+
+  it('falls back to cache when a server returns 304 without an If-None-Match header', async () => {
+    const cached = {
+      ...MINIMAL,
+      modelRegistry: {
+        ...structuredClone(BUNDLED_CATALOG.modelRegistry!),
+        updatedAt: '2099-02-15T00:00:00.000Z',
+      },
+    };
+    const result = await loadCatalogWithSource(
+      { baseUrl: 'https://models.example' },
+      {
+        fetchConditionalText: async () => ({ status: 'not-modified' }),
+        readCache: async (url) => (url === catalogUrl ? JSON.stringify(cached) : null),
+      },
+    );
+    expect(result.source).toBe('cache');
+    expect(result.notModified).toBeUndefined();
+    expect(result.catalog.modelRegistry?.updatedAt).toBe('2099-02-15T00:00:00.000Z');
+  });
+});

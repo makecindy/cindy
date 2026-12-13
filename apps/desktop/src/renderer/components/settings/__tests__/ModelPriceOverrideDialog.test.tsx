@@ -510,4 +510,14 @@ describe('ModelPriceOverrideDialog', () => {
     expect(setModelPriceOverride.mock.calls[0][0].agent).toBe('claude-code');
   });
 
+  it('tolerates a partial remote price view without allowedCurrencies', async () => {
+    getModelPriceOverride.mockResolvedValue({} as unknown as ModelPriceOverrideView);
+    const result = render(
+      <ModelPriceOverrideDialog provider={provider} row={row('model-a')} open onOpenChange={vi.fn()} presentation="inline" />,
+    );
+    await waitFor(() => expect(getModelPriceOverride).toHaveBeenCalledOnce());
+    expect(priceInput(result).value).toBe('');
+    expect(priceInput(result).disabled).toBe(true);
+  });
+
 });

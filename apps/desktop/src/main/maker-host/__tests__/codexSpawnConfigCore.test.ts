@@ -195,6 +195,31 @@ describe('Codex spawn MCP ownership', () => {
     expect(await fs.readFile(rules, 'utf8')).toBe('# owner policy');
   });
 
+  it('forwards runtimeCodexHome as outputCodexHome for custom context catalogs so external codexHome stays untouched', async () => {
+    const external = path.join(scratch, '.codex');
+    const runtimeHome = fixtureHome();
+    await fs.mkdir(external, { recursive: true });
+    vi.mocked(prepareCodexCustomContextCatalog).mockResolvedValueOnce({
+      catalogPath: path.join(runtimeHome, 'cindy-runtime', 'model-catalogs', 'cat.json'),
+      extraArgs: ['-c', 'model_catalog_json="cat.json"'],
+    });
+    const f = fixture();
+    await f.prepare([], {
+      codexHome: external,
+      runtimeCodexHome: runtimeHome,
+      hostPurpose: 'custom-context',
+      customContextHostKey: 'scope-1',
+      customContextModel: 'gpt-5.4',
+      customContextWindow: 500_000,
+      customContextProviderId: 'openai',
+    });
+    expect(prepareCodexCustomContextCatalog).toHaveBeenCalledWith(expect.objectContaining({
+      codexHome: external,
+      outputCodexHome: runtimeHome,
+    }));
+    expect(await fs.readdir(external)).toEqual([]);
+  });
+
   it('leaves an external directory behind a linked account parent untouched', async () => {
     const external = path.join(scratch, 'external');
     await fs.mkdir(external);

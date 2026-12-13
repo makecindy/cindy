@@ -128,7 +128,7 @@ export const sessions = sqliteTable(
     scheduledModelBaseline: text('scheduled_model_baseline'),
     pendingModelChoice: text('pending_model_choice'),
     effort: text('effort', {
-      enum: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+      enum: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
     })
       .notNull()
       .default('high'),
@@ -1144,7 +1144,7 @@ export const schedules = sqliteTable(
     providerId: text('provider_id'),
     agentDeviceId: text('agent_device_id'),
     effort: text('effort', {
-      enum: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+      enum: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
     }),
     modelGroup: text('model_group'),
     fastMode: speedSetting('fast_mode').notNull().default(false),

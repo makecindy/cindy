@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { OperationBudget } from '../utils/operationBudget';
+import { OperationBudget, SnapshotOperationDeadlineError } from '../utils/operationBudget';
 import { SnapshotAttemptStore } from '../git-snapshot/snapshotAttemptStore';
 import { buildCodexFileRewindPlan } from '../git-snapshot/codexFileRewindPlanner';
 
@@ -90,23 +90,26 @@ describe('durable attempt history', () => {
       expect(await store.read('resilient-s')).toEqual([second]);
       expect(first.id).not.toBe(second.id);
 
+      const budget = new OperationBudget(10_000);
+      const writeGate = Promise.withResolvers<void>();
       const originalWriteFile = fs.writeFile.bind(fs);
-      let releaseWrite!: () => void;
-      const writeGate = new Promise<void>((resolve) => { releaseWrite = resolve; });
       const writeSpy = vi.spyOn(fs, 'writeFile').mockImplementationOnce(async (filePath, data, opts) => {
-        await writeGate;
+        queueMicrotask(() => budget.cancel(new SnapshotOperationDeadlineError()));
+        await writeGate.promise;
         const { signal: _ignored, ...rest } = (opts && typeof opts === 'object' ? opts : {}) as Record<string, unknown>;
         return originalWriteFile(filePath, data, rest);
       });
       try {
-        const budget = new OperationBudget(20);
-        await expect(budget.run(() => store.record('resilient-s', 'm3'))).rejects.toThrow('Snapshot operation deadline exceeded');
-        releaseWrite();
-        await new Promise((resolve) => setTimeout(resolve, 40));
+        await expect(budget.run(() => store.record('resilient-s', 'm3')))
+          .rejects.toThrow(SnapshotOperationDeadlineError);
       } finally {
-        writeSpy.mockRestore();
+        writeGate.resolve();
       }
-      expect(await store.read('resilient-s')).toEqual([second]);
+      expect(writeSpy).toHaveBeenCalledOnce();
+      await writeSpy.mock.results[0].value;
+      await vi.waitFor(async () => {
+        expect(await store.read('resilient-s')).toEqual([second]);
+      });
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }

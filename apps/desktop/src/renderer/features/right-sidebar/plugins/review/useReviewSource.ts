@@ -233,7 +233,7 @@ export function useReviewSource(
     error: null,
   });
   useEffect(() => {
-    if (descriptor.kind !== 'turn-set' || !turnKey) return;
+    if (!enabled || descriptor.kind !== 'turn-set' || !turnKey) return;
     let cancelled = false;
     if (!sessionId || remoteHostId !== null || deviceLinkDeviceId === undefined) {
       setTurnState({
@@ -244,12 +244,16 @@ export function useReviewSource(
       });
       return;
     }
-    setTurnState((current) => ({
-      key: turnKey,
-      changeSets: current.key === turnKey ? current.changeSets : [],
-      loading: true,
-      error: null,
-    }));
+    setTurnState((current) => {
+      const sameKey = current.key === turnKey;
+      const keepExisting = sameKey && current.changeSets.length > 0;
+      return {
+        key: turnKey,
+        changeSets: sameKey ? current.changeSets : [],
+        loading: !keepExisting,
+        error: null,
+      };
+    });
     const reviewSessionId = turnTargetSessionId ?? sessionId;
     void turnChangeReadApiFor(deviceLinkDeviceId)
       .getTurnChangeSets(reviewSessionId, turnChangeSetIdsKey.split('\0'))
@@ -273,6 +277,7 @@ export function useReviewSource(
   }, [
     descriptor.kind,
     deviceLinkDeviceId,
+    enabled,
     remoteHostId,
     sessionId,
     turnChangeSetIdsKey,
@@ -299,7 +304,7 @@ export function useReviewSource(
     const currentTurnState =
       turnState.key === turnKey
         ? turnState
-        : { key: turnKey, changeSets: [], loading: true, error: null };
+        : { key: turnKey, changeSets: [], loading: enabled, error: null };
     const rawDiffs = currentTurnState.changeSets.flatMap((changeSet) => changeSet.diffs);
     return {
       diffs: filterWhitespaceHiddenDiffs(rawDiffs, hideWhitespace),

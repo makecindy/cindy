@@ -7175,9 +7175,22 @@ export interface GhostEventTurnEndData extends GhostEventTurnStartData {
     outputTokens?: number;
     cacheReadTokens?: number;
     cacheCreationTokens?: number;
+    requests?: GhostTurnUsageSegment[];
   };
 }
 
+export interface GhostTurnUsageSegment {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
+  cacheCreate1hTokens?: number;
+  reasoningTokens?: number;
+  model?: string;
+  modelConfirmed?: boolean;
+  complete?: boolean;
+  requestBoundaryUnknown?: boolean;
+}
 export interface GhostEventSessionData {
   sessionId: string;
   workdir?: string;

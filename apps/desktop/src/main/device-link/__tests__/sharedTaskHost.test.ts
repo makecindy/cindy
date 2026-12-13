@@ -1128,4 +1128,43 @@ describe('task host sharedTask lifecycle', () => {
     await expect(host.refresh('sharedTask')).rejects.toThrow('offline');
     expect(canRead()).toBe(true);
   });
+  it('closes an unaccepted local share using journal identity even when restore never admitted it', async () => {
+    await options.journal.recordAuthority(detail(3));
+    api.get.mockRejectedValue(new Error('Conflicting sharedTask revision'));
+    await expect(host.restore()).rejects.toThrow('Conflicting sharedTask revision');
+    expect(host.activeSharedTaskIds()).toEqual([]);
+    await host.close('sharedTask');
+    expect(records.get('sharedTask')?.terminal).toBe(true);
+    expect(options.revoke).toHaveBeenCalledWith('sharedTask');
+    expect(options.changed).toHaveBeenCalledWith('sharedTask');
+    expect(api.close).toHaveBeenCalledExactlyOnceWith('sharedTask');
+  });
+  it('closes an unaccepted local share resolved from server list even without a prior journal entry', async () => {
+    await host.close('sharedTask');
+    expect(records.get('sharedTask')?.terminal).toBe(true);
+    expect(options.revoke).toHaveBeenCalledWith('sharedTask');
+    expect(api.close).toHaveBeenCalledExactlyOnceWith('sharedTask');
+  });
+  it('still refuses to close a share hosted on another device', async () => {
+    api.list.mockResolvedValue([{ ...detail(1), hostDeviceId: 'other-desktop' }]);
+    await expect(host.close('sharedTask')).rejects.toThrow('SharedTask is not hosted here');
+    expect(api.close).not.toHaveBeenCalled();
+  });
+  it('revokes captured guest access when refresh accepts the share while unaccepted close is resolving identity', async () => {
+    let resolveList!: (items: SharedTaskDetail[]) => void;
+    api.list.mockImplementationOnce(() => new Promise<SharedTaskDetail[]>((resolve) => { resolveList = resolve; }));
+    const closing = host.close('sharedTask');
+    await vi.waitFor(() => expect(resolveList).toBeDefined());
+    await host.refresh('sharedTask');
+    const captured = host.capturePeer(sharedTaskGuestPeer('sharedTask', 'member-a', 'phone-a'));
+    expect(captured?.isCurrent()).toBe(true);
+    expect(captured?.authorize('input.send')).toBe(true);
+    resolveList([detail(1)]);
+    await closing;
+    expect(captured?.isCurrent()).toBe(false);
+    expect(captured?.authorize('input.send')).toBe(false);
+    expect(host.detail('sharedTask')?.status).toBe('closed');
+    expect(records.get('sharedTask')?.terminal).toBe(true);
+    expect(api.close).toHaveBeenCalledExactlyOnceWith('sharedTask');
+  });
 });

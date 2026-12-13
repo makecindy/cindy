@@ -5573,6 +5573,7 @@ describe('GhostManager · list', () => {
     const broadcast = vi.fn<(ghosts: InstalledGhost[]) => void>();
     const spawnIfResident = vi.fn();
     const recordGhostAdded = vi.fn();
+    const notePluginRosterInstallation = vi.fn();
     manager = listingManager(ledger, owner, broadcast);
     const log = { warn: vi.fn() };
     const gate = new PluginRetirement({ identity: id => {
@@ -5597,6 +5598,7 @@ describe('GhostManager · list', () => {
       blockedInstanceRegistryMarketError, createPluginLogicalIdentity,
       findInstalledGhostByIdentity, organizationMarketPlacementError, hasDeliveryNamespace,
       ghostManifestDigest, throwIpcError, log, broadcastGhostsChanged: broadcast, spawnIfResident, recordGhostAdded,
+      notePluginRosterInstallation,
       getGhostManager: () => manager, getActiveAppSession: () => ({ dataOwnerId: owner }),
       captureGhostMutationOwner: () => owner, isSameGhostMutationOwner: () => true, beginGhostMutation: () => () => {},
       rejectReservedPublisherSlug() {}, requireGhostAvailableForActiveSession() {},
@@ -5650,6 +5652,7 @@ describe('GhostManager · list', () => {
       ]);
     }
     expect(recordGhostAdded).toHaveBeenCalledOnce();
+    expect(notePluginRosterInstallation).toHaveBeenCalledExactlyOnceWith('_ns__acme__hello');
     expect(spawnIfResident).toHaveBeenCalledTimes(2);
     const row = ledger.installationForPlugin({ ghostId: 'hello', namespace })!;
     ledger.markRemovedRecord(row, owner);

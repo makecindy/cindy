@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -29,6 +29,8 @@ const h = vi.hoisted(() => ({
   afterPoolWrite: undefined as (() => void) | undefined,
   captureTunnelHttp: undefined as ((http: TunnelHandlers['http']) => void) | undefined,
   owner: 'owner-a:1',
+  codexHome: '/existing-cindy/codex-home',
+  defaultAccountDir: undefined as string | undefined,
   pools: {} as Partial<Record<SubscriptionProvider, SubscriptionPoolConfig>>,
   bindings: new Map<string, { providerId: SubscriptionProvider; accountId: string; via?: string }>(),
   read: vi.fn(),
@@ -224,6 +226,8 @@ vi.mock('../../device-link/index.js', () => ({ remoteBackgroundInvoke: h.remote 
 vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (...parts: string[]) => [h.owner, ...parts].join('/'),
   activeOwnerScopeKey: () => h.owner,
+  getActiveAppSession: () => ({ dataOwnerId: h.owner }),
+  getDataOwnerLifetime: () => 1,
   isAppSessionBoundaryPending: () => h.ownerBoundaryPending,
 }));
 vi.mock('../../maker-host/nativeProviderAuthBinding.js', () => ({
@@ -246,7 +250,7 @@ vi.mock('../nativeCli.js', () => ({
   loginLegacyCodexProviderAccount: h.importedLogin,
 }));
 vi.mock('../../maker-host/codex-home-path.js', () => ({
-  getCodexHome: () => '/existing-cindy/codex-home',
+  getCodexHome: () => h.codexHome,
 }));
 vi.mock('../../maker-host/model-disable-store.js', () => ({ copyProviderDisableOverrides: h.copyOverrides }));
 vi.mock('../../usage/accountUsageStorage.js', () => ({
@@ -302,7 +306,8 @@ vi.mock('../store.js', () => ({
     accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }],
   }),
   accountDirectory: (p: string, id: string) =>
-    h.pools[p as SubscriptionProvider]?.accounts.find((entry) => entry.id === id)?.linkedLogin?.directory ?? [p, id].join('/'),
+    h.pools[p as SubscriptionProvider]?.accounts.find((entry) => entry.id === id)?.linkedLogin?.directory
+      ?? (p === 'openai' && id === 'default' && h.defaultAccountDir ? h.defaultAccountDir : [p, id].join('/')),
   accountOwnerPrefix: () => h.owner.replaceAll(':', '-'),
   readAccountBinding: (key: string) => h.bindings.get(key),
   readProviderBoundAccountIds: (kind: string, providerId: string) => new Set([...h.bindings.values()]
@@ -363,6 +368,7 @@ import {
   readLegacySubscriptionPoolUsage,
   readSubscriptionSessionUsage,
   readSubscriptionTaskUsage,
+  readBoundSubscriptionBelowReserve,
   readSubscriptionSessionAccount,
   canSwitchHostedSubscriptionAccount,
   readSubscriptionPoolAccountUsages,
@@ -464,6 +470,8 @@ beforeEach(() => {
   h.apiHealth = {};
   h.afterPoolWrite = undefined;
   h.owner = 'owner-a:' + ++generation;
+  h.codexHome = '/existing-cindy/codex-home';
+  h.defaultAccountDir = undefined;
   h.bound = true;
   h.shared = true;
   h.pools = { anthropic: { strategy: 'expiring', accounts: [account('default'), account('second')] } };
@@ -1855,6 +1863,27 @@ it('explains an unbound task blocked by a model limit and a signed-out account',
   const lease = await acquireSubscriptionAccount('anthropic', 'claude-opus-5-5', []);
   expect(lease?.accountId).toBe('default');
   lease?.release();
+});
+
+it('keeps reserve checks in both account previews and actual assignment', async () => {
+  const model = 'claude-sonnet-5';
+  const now = Date.now();
+  h.usage.mockImplementation(async (_kind: string, dir: string) => ({ claudeUsage: {
+    updatedAt: now,
+    fiveHour: { utilization: dir.endsWith('default') ? 95 : 20, resetsAt: now / 1000 + 3600 },
+    sevenDay: null, scoped: [],
+  } }));
+  const reservePercent = 10;
+
+  expect(await readSubscriptionPoolScheduling('anthropic', model)).toMatchObject({ accounts: 2, minWindowLeft: 5 });
+  expect(await readSubscriptionPoolScheduling('anthropic', model, { reservePercent })).toMatchObject({
+    accounts: 1, minWindowLeft: 80,
+  });
+  const lease = await acquireSubscriptionAccount('anthropic', model, [], false, { reservePercent });
+  expect(lease?.accountId).toBe('second');
+  lease?.release();
+  await expect(acquireSubscriptionAccount('anthropic', model, [], false, { reservePercent, accountId: 'default' }))
+    .rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*belowReserve/);
 });
 
 it('reads round capacity without advancing the account cursor or reserving a slot', async () => {
@@ -7234,6 +7263,13 @@ describe('native account assignment on the executing computer', () => {
     expect(await readSubscriptionTaskUsage('anthropic', { sessionId: 'task-1', providerId })).toBeNull();
   });
 
+  it('exempts a bound API-key member of a mixed pool from the route reserve', async () => {
+    h.apiMembers = [{ ...account('key-fixture'), connectionId: 'openai-key-fixture', providerId: 'openai' }];
+    h.bindings.set('task:bound-key', { providerId: 'openai', accountId: 'key-fixture' });
+    await expect(readBoundSubscriptionBelowReserve('openai', 'bound-key', 'gpt-5', 10)).resolves.toBe(false);
+    await expect(readBoundSubscriptionBelowReserve('openai', 'unbound', 'gpt-5', 10)).resolves.toBeUndefined();
+  });
+
   it('forces fresh usage on post-limit task lookup and preserves pre-pool default fallback', async () => {
     const resetsAt = Date.now() / 1000 + 7200;
     let secondUtilization = 40;
@@ -10525,6 +10561,122 @@ it('does not lock out the sole unpaused subscription account with cooling when s
   const failover = await acquireSubscriptionAccount('openai', 'gpt-6', []);
   expect(failover?.accountId).toBe('default');
   failover?.release();
+});
+
+it('assigns separate private history homes to default and linked external OpenAI profiles', async () => {
+  h.pools.openai = {
+    strategy: 'order',
+    accounts: [account('default')],
+  };
+  const externalDefault = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+  expect(externalDefault?.account?.configDir).toBe('openai/default');
+  expect(externalDefault?.account?.historyDir).toBe('/existing-cindy/codex-home');
+  externalDefault?.release();
+
+  h.pools.openai = {
+    strategy: 'order',
+    legacyCodexDefault: true,
+    accounts: [account('default')],
+  };
+  const legacyDefault = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+  expect(legacyDefault?.account?.configDir).toBe('/existing-cindy/codex-home');
+  expect(legacyDefault?.account?.historyDir).toBeUndefined();
+  legacyDefault?.release();
+
+  h.pools.openai = {
+    strategy: 'order',
+    accounts: [{
+      ...account('linked'),
+      linkedLogin: { directory: '/external/.codex-work', identity: 'linked@example.test' },
+    }],
+  };
+  h.read.mockResolvedValue({ authenticated: true, identity: 'linked@example.test', planType: 'plus' });
+  const linkedExternal = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+  const linkedHistoryPath = linkedExternal?.account?.historyDir?.split(path.sep).join('/');
+  expect(linkedHistoryPath).toMatch(/^\/existing-cindy\/codex-accounts\/[a-f0-9]{64}\/linked-[a-f0-9]{32}$/);
+  linkedExternal?.release();
+
+  h.pools.openai = {
+    strategy: 'order',
+    accounts: [account('second')],
+  };
+  const managedPool = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+  expect(managedPool?.account?.configDir).toBe('openai/second');
+  expect(managedPool?.account?.historyDir).toBeUndefined();
+  managedPool?.release();
+
+  h.pools.anthropic = {
+    strategy: 'order',
+    accounts: [account('default')],
+  };
+  const claudeDefault = await acquireSubscriptionAccount('anthropic', 'claude-sonnet-4-6', []);
+  expect(claudeDefault?.account?.historyDir).toBeUndefined();
+  claudeDefault?.release();
+});
+
+it('allocates a distinct managed history home across symlink aliases and omits historyDir without file-backed tokens', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cindy-codex-alias-'));
+  try {
+    const externalHome = path.join(root, 'external-codex');
+    const cindyRoot = path.join(root, 'cindy-data');
+    const aliasedAppHome = path.join(cindyRoot, 'codex-home');
+    mkdirSync(externalHome, { recursive: true });
+    mkdirSync(cindyRoot, { recursive: true });
+    symlinkSync(externalHome, aliasedAppHome, process.platform === 'win32' ? 'junction' : 'dir');
+
+    h.codexHome = aliasedAppHome;
+    h.defaultAccountDir = externalHome;
+    h.pools.openai = {
+      strategy: 'order',
+      accounts: [account('default')],
+    };
+    const aliased = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+    expect(aliased?.account?.configDir).toBe(externalHome);
+    const allocatedPath = aliased?.account?.historyDir?.split(path.sep).join('/');
+    expect(allocatedPath).toMatch(/\/cindy-data\/codex-accounts\/[a-f0-9]{64}\/default-history$/);
+    expect(aliased?.account?.historyDir).not.toBe(aliasedAppHome);
+    aliased?.release();
+
+    h.tokens.mockRejectedValueOnce(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+    const keyringOnly = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+    expect(keyringOnly?.account?.configDir).toBe(externalHome);
+    expect(keyringOnly?.account?.historyDir).toBeUndefined();
+    keyringOnly?.release();
+
+    writeFileSync(path.join(externalHome, 'config.toml'), 'cli_auth_credentials_store = "keyring"\n');
+    const keyringConfigured = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+    expect(keyringConfigured?.account?.configDir).toBe(externalHome);
+    expect(keyringConfigured?.account?.historyDir).toBeUndefined();
+    keyringConfigured?.release();
+
+    writeFileSync(path.join(externalHome, 'config.toml'), 'cli_auth_credentials_store = "file"\n');
+    h.tokens.mockResolvedValueOnce({
+      accessToken: 'stale-file-token',
+      chatgptAccountId: externalHome,
+      identity: 'stale-file@example.test',
+      canDispatch: () => true,
+    });
+    const identityMismatch = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+    expect(identityMismatch?.account?.configDir).toBe(externalHome);
+    expect(identityMismatch?.account?.historyDir).toBeUndefined();
+    identityMismatch?.release();
+    rmSync(path.join(externalHome, 'config.toml'), { force: true });
+
+    let resolveTokens!: (value: { chatgptAccountId: string; canDispatch: () => boolean }) => void;
+    h.tokens.mockImplementationOnce(() => new Promise((resolve) => { resolveTokens = resolve; }));
+    const pending = acquireSubscriptionAccount('openai', 'gpt-6', []);
+    await vi.waitFor(() => { expect(resolveTokens).toBeTypeOf('function'); });
+    h.pools.openai = { strategy: 'order', accounts: [] };
+    resolveTokens({ chatgptAccountId: externalHome, canDispatch: () => true });
+    await expect(pending).rejects.toThrow('Subscription account was disconnected');
+
+    h.pools.openai = { strategy: 'order', accounts: [account('default')] };
+    const afterDisconnect = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+    expect(afterDisconnect?.accountId).toBe('default');
+    afterDisconnect?.release();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 describe('Claude Extra Usage pre-dispatch guard and hosted pause/remove switching', () => {
