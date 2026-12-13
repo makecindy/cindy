@@ -100,8 +100,7 @@ export function registerSidebarSettingsIpc(windowOwner?: () => AttachedWindowOwn
       event.returnValue = null;
       return;
     }
-    event.returnValue = !readWindowOwner || projectWindowOwner(getActiveDataOwnerPushStamp())
-      ? claimLegacyRendererSidebarOwner() : null;
+    event.returnValue = claimLegacyRendererSidebarOwner();
   });
   ipcMain.on('sidebar-settings:load-snapshot-sync', (event) => {
     if (!guardTrustedAppRendererIpcOnEvent(event, 'sidebar-settings:load-snapshot-sync')) {

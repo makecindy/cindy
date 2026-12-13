@@ -705,6 +705,38 @@ describe('sidebarSettingsStore', () => {
     }
   });
 
+  it('keeps the current local preference claim during a Host disconnect and fences shared writes', async () => {
+    const { registerSidebarSettingsIpc } = await import('../sidebarSettingsStore');
+    const localOwner = request({});
+    const windowOwner = { ...localOwner, ownerGeneration: localOwner.ownerGeneration + 1 };
+    let attachment: AbortSignal | undefined = new AbortController().signal;
+    registerSidebarSettingsIpc(() => attachment ? { ...windowOwner, attachment } : null);
+    expect(claimLegacyRendererOwner()).toMatchObject({ ...localOwner, claimed: true });
+    const markerPath = path.join(harness.root, sidebarTesting.LEGACY_RENDERER_OWNER_MARKER_FILE);
+    const persistedMarker = fs.readFileSync(markerPath, 'utf-8');
+    const projectKey = 'local:/workspace/alpha';
+    await hiddenHandler({ ...windowOwner, projectKey, hidden: true });
+    const persistedSettings = fs.readFileSync(ownerFile(), 'utf-8');
+
+    attachment = undefined;
+    harness.sharedLegacyExclusive = false;
+    expect(claimLegacyRendererOwner()).toMatchObject({ ...localOwner, claimed: true, canInitialize: false });
+    expect(loadSnapshot()).toBeNull();
+    await expect(hiddenHandler({ ...windowOwner, projectKey, hidden: false })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    await expect(pinnedHandler({
+      ...windowOwner,
+      mutation: { kind: 'promote', entryId: `project:${projectKey}` },
+    })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(fs.readFileSync(ownerFile(), 'utf-8')).toBe(persistedSettings);
+
+    harness.boundaryPending = true;
+    expect(claimLegacyRendererOwner()).toMatchObject({ claimed: false, canInitialize: false });
+    harness.boundaryPending = false;
+    setSession('cloud', 'owner-b');
+    expect(claimLegacyRendererOwner()).toMatchObject({ dataOwnerId: 'owner-b', claimed: false, canInitialize: false });
+    expect(fs.readFileSync(markerPath, 'utf-8')).toBe(persistedMarker);
+  });
+
   it('rejects a stale delegated window stamp and a request from the previous account', async () => {
     const { registerSidebarSettingsIpc } = await import('../sidebarSettingsStore');
     let windowOwner = request({ ownerGeneration: harness.session.generation + 1 });
