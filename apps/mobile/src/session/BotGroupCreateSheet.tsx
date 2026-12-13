@@ -38,7 +38,7 @@ export function BotGroupCreateSheet(props: {
   onCreated(groupId: string): void;
 }) {
   const { accountGeneration } = useAuth();
-  return <CreateSheetContent key={`${accountGeneration}:${props.host?.deviceId ?? ''}`} {...props} />;
+  return <CreateSheetContent key={String(accountGeneration)} {...props} />;
 }
 
 function CreateSheetContent({ visible, host, deviceOptions = [], onDeviceChange, online, onClose, onClosed, onCreated }: Parameters<typeof BotGroupCreateSheet>[0]) {
@@ -77,6 +77,19 @@ function CreateSheetContent({ visible, host, deviceOptions = [], onDeviceChange,
   const cloudHomeIds = new Set(cloud.rows.filter(row => isCloudDeviceId(row.homeDeviceId)).map(row => row.externalId));
   const selectedCloudBuddy = candidates.some(row => selected.includes(row.id) && (cloudHomeIds.has(row.id) || isCloudDeviceId(row.deviceId)));
   const dirty = !!name.trim() || selected.length > 0;
+
+  const changeDevice = (nextDeviceId: string) => {
+    if (busyRef.current || !host || nextDeviceId === host.deviceId || !onDeviceChange) return;
+    const apply = () => {
+      if (busyRef.current) return;
+      setName(''); setSelected([]); setNameError(false); setSubmitError(null); onDeviceChange(nextDeviceId);
+    };
+    if (!dirty) { apply(); return; }
+    Alert.alert(t('devices.companions.automation.unsavedTitle'), t('devices.companions.automation.unsavedBody'), [
+      { text: t('devices.common.cancel'), style: 'cancel' },
+      { text: t('devices.companions.automation.discard'), style: 'destructive', onPress: apply },
+    ]);
+  };
 
   const toggle = (botId: string) => {
     setSubmitError(null);
@@ -132,7 +145,7 @@ function CreateSheetContent({ visible, host, deviceOptions = [], onDeviceChange,
     <View style={styles.content}>
       {deviceOptions.length > 1 ? <CompanionChoice label={t('session.new.selectDevice')} value={host?.deviceId ?? ''}
         options={deviceOptions.map(option => ({ value: option.deviceId, label: option.deviceName }))}
-        onChange={onDeviceChange ?? (() => {})} disabled={busy || !online || !host} testID="botGroup.create.device" /> : null}
+        onChange={changeDevice} disabled={busy || !host} testID="botGroup.create.device" /> : null}
       {!online ? <Text accessibilityRole="alert" style={styles.note}>{t('devices.resources.hostOffline')}</Text> : null}
       <View style={styles.field}>
         <Text style={styles.label}>{t('groupChat.create.nameLabel')}</Text>

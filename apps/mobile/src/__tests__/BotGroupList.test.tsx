@@ -334,6 +334,24 @@ describe('create from the home teammate section + menu', () => {
     expect(onGroupCreated).not.toHaveBeenCalled();
   });
 
+  it('confirms before discarding a group draft when changing devices', async () => {
+    await render([mac, pc]);
+    await click('teammates.createMenu.action.group');
+    await act(async () => { h.inputs['botGroup.create.name'].onChangeText('Draft'); });
+    await click('botGroup.create.device.action.1');
+    expect(h.alert).toHaveBeenCalledOnce();
+    expect(h.invoke).not.toHaveBeenCalled();
+    const discard = h.alert.mock.calls[0][2]!.find((button: any) => button.style === 'destructive');
+    await act(async () => discard.onPress());
+    expect(h.inputs['botGroup.create.name'].value).toBe('');
+    await act(async () => { h.inputs['botGroup.create.name'].onChangeText('Fresh'); });
+    h.invoke.mockResolvedValueOnce({ effects: [
+      { kind: 'navigate', target: { kind: 'resource', ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'g10' } } },
+    ] });
+    await click('botGroup.create.submit');
+    expect(h.invoke.mock.calls.at(-1)?.[0]).toBe('mac');
+  });
+
   it('falls back to a sheet of the same choices where the platform has no anchored menu', async () => {
     await render([mac, pc], false);
     expect(byId('teammates.kindChooser')).toBeNull();

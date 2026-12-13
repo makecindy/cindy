@@ -567,7 +567,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
 
 export function CompanionCreateSheet(props: { visible: boolean; onClose: () => void; onClosed?: () => void; deviceId: string; deviceName: string; deviceOptions?: readonly RemoteResourceHostTarget[]; onDeviceChange?(deviceId: string): void; collectionId: string; online: boolean; onCreated: (ref: RemoteResourceRef) => void }) {
   const { accountGeneration } = useAuth();
-  return <CompanionCreateSheetContent key={`${accountGeneration}:${props.deviceId}:${props.collectionId}`} {...props} />;
+  return <CompanionCreateSheetContent key={String(accountGeneration) + ':' + props.collectionId} {...props} />;
 }
 function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, deviceName, deviceOptions = [], onDeviceChange, collectionId, online, onCreated }: Parameters<typeof CompanionCreateSheet>[0]) {
   const { invoke, openLink } = useDeviceLinkActions();
@@ -626,6 +626,20 @@ function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, dev
   const modelMissing = supportsModel && !modelChain.length;
   const dirty = !!String(values.name ?? '').trim() || portraitChanged || modelValues.followsDefault !== true;
   const change = (next: ProfileValues) => { if (unconfirmed) return; if (next.avatarImageBase64 !== values.avatarImageBase64) setPortraitChanged(true); setValues(next); };
+  const changeDevice = (nextDeviceId: string) => {
+    if (inFlight.current || nextDeviceId === deviceId || !onDeviceChange) return;
+    const apply = () => {
+      if (inFlight.current) return;
+      setModelStage('form'); setModelValues({ followsDefault: true, modelChain: '[]' }); setImporting(false); setOpeningImport(false);
+      requestId.current = null; setPortraitChanged(false); setNameTaken(false); setUnconfirmed(false);
+      setValues({ name: '', avatarImageBase64: randomCompanionPortrait() }); onDeviceChange(nextDeviceId);
+    };
+    if (!dirty) { apply(); return; }
+    Alert.alert(t('devices.companions.automation.unsavedTitle'), t('devices.companions.automation.unsavedBody'), [
+      { text: t('devices.common.cancel'), style: 'cancel' },
+      { text: t('devices.companions.automation.discard'), style: 'destructive', onPress: apply },
+    ]);
+  };
   const close = () => {
     if (inFlight.current) return;
     if (!dirty) { onClose(); return; }
@@ -684,7 +698,7 @@ function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, dev
     : !panel?.action || panel.action.disabled ? t('devices.companionProfile.createHostUnsupported')
     : typeof values.name !== 'string' || !values.name.trim() || !values.avatarImageBase64 ? t('devices.companionProfile.createNeedsDetails')
     : null;
-  if (Platform.OS === 'ios') return <>{modelPicker}<CompanionCreateNativeView models={models} modelMissing={modelMissing} hint={createHint ?? undefined} onImport={data?.resource.actions?.some(action => action.id === 'open-agent-import') ? openImport : undefined} deviceId={deviceId} deviceName={deviceName} deviceOptions={deviceOptions} onDeviceChange={onDeviceChange} nameTaken={nameTaken} duplicate={duplicate} locked={unconfirmed} visible={visible && !openingImport && modelStage === 'form'} onClose={close} onClosed={creationClosed} panel={panel} values={values} onChange={change} onSubmit={() => void submit()} onRetry={() => void reload()} online={online} busy={busy} loading={loading} error={error} dirty={dirty} /></>;
+  if (Platform.OS === 'ios') return <>{modelPicker}<CompanionCreateNativeView models={models} modelMissing={modelMissing} hint={createHint ?? undefined} onImport={data?.resource.actions?.some(action => action.id === 'open-agent-import') ? openImport : undefined} deviceId={deviceId} deviceName={deviceName} deviceOptions={deviceOptions} onDeviceChange={changeDevice} nameTaken={nameTaken} duplicate={duplicate} locked={unconfirmed} visible={visible && !openingImport && modelStage === 'form'} onClose={close} onClosed={creationClosed} panel={panel} values={values} onChange={change} onSubmit={() => void submit()} onRetry={() => void reload()} online={online} busy={busy} loading={loading} error={error} dirty={dirty} /></>;
   const blocked = busy || !online || !panel?.action || !!panel.action.disabled || typeof values.name !== 'string' || !values.name.trim() || !values.avatarImageBase64 || duplicate || modelMissing;
   return <>{modelPicker}<CompanionSheet visible={visible && !openingImport && modelStage === 'form'} onClose={close} onClosed={creationClosed} preventDismiss={dirty || busy} title={t('devices.companionProfile.create')}>
     <View style={styles.content}>
@@ -692,7 +706,7 @@ function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, dev
       {createHint ? <Text style={styles.note} testID="companionCreate.hint">{createHint}</Text> : null}
       {deviceOptions.length > 1 ? <CompanionChoice label={t('session.new.selectDevice')} value={deviceId}
         options={deviceOptions.map(option => ({ value: option.deviceId, label: option.deviceName }))}
-        onChange={onDeviceChange ?? (() => {})} disabled={busy || !online || unconfirmed} testID="companionCreate.device" /> : null}
+        onChange={changeDevice} disabled={busy || unconfirmed} testID="companionCreate.device" /> : null}
       {loading ? <ActivityIndicator accessibilityLabel={t('devices.resources.loading')} color={colors.textSecondary} style={styles.spinner} /> : null}
       {panel ? <CompanionProfileForm panel={panel} values={values} onChange={change} disabled={busy || !online || unconfirmed} /> : null}
       {models}

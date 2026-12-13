@@ -266,7 +266,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     void setTeammatesCollapsed(next);
   }, [stored, owner, runDisclosure, setTeammatesCollapsed, setShowAll, swipeRegistry]);
   const createTargets = useStableValue(roster.createTargets, sameHosts);
-  const groupCreateTargets = useStableValue(roster.groupTargets.filter(groups.isOnline), sameHosts);
+  const groupCreateTargets = useStableValue(roster.groupTargets, sameHosts);
   const canCreate = createTargets.length > 0 || groupCreateTargets.length > 0;
   const { user } = useAuth();
   const chatClient = useChatClient();
@@ -274,6 +274,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const canRecoverGroups = canInvite && chatClient.enabled;
   const showCreate = (canCreate || canInvite) && !search;
   const creator = useTeammateCreateController({ targets: createTargets, groupTargets: groupCreateTargets,
+    isOnline: (kind, host) => kind === 'bot' ? roster.isOnline(host) : groups.isOnline(host),
     preferredDeviceId: navigation.lastTeammate?.deviceId,
     onInvite: canInvite ? () => { Keyboard.dismiss(); openManualChatInvite(); } : undefined,
     onCreated: (host, ref) => { void navigation.openCreatedTeammate(host, ref); },

@@ -19,12 +19,13 @@ type CreateOptions = {
   targets: readonly RemoteResourceHostTarget[];
   groupTargets?: readonly RemoteResourceHostTarget[];
   preferredDeviceId?: string;
+  isOnline?(kind: CreateKind, host: RemoteResourceHostTarget): boolean;
   onInvite?(): void;
   onCreated(host: RemoteResourceHostTarget, ref: RemoteResourceRef): void;
   onGroupCreated?(host: RemoteResourceHostTarget, groupId: string): void;
 };
 
-export function useTeammateCreateController({ targets, groupTargets = [], preferredDeviceId, onCreated, onGroupCreated, onInvite }: CreateOptions) {
+export function useTeammateCreateController({ targets, groupTargets = [], preferredDeviceId, isOnline, onCreated, onGroupCreated, onInvite }: CreateOptions) {
   const { t } = useTranslation();
   const { accountGeneration } = useAuth();
   const [account, setAccount] = useState(accountGeneration);
@@ -46,6 +47,14 @@ export function useTeammateCreateController({ targets, groupTargets = [], prefer
     .sort((a, b) => Number(b.deviceId === preferredDeviceId) - Number(a.deviceId === preferredDeviceId));
   const ordered = order(targets);
   const orderedGroups = order(groupTargets);
+  const hostIsOnline = (kind: CreateKind, host: RemoteResourceHostTarget) => isOnline?.(kind, host)
+    ?? (kind === 'bot' ? targets : groupTargets).some((item) => item.deviceId === host.deviceId);
+  const formHosts = (kind: CreateKind, currentHost: RemoteResourceHostTarget | null) => {
+    const source = kind === 'bot' ? targets : groupTargets;
+    const available = source.filter((host) => hostIsOnline(kind, host));
+    const current = currentHost && !available.some((host) => host.deviceId === currentHost.deviceId) ? currentHost : null;
+    return order(current ? [current, ...available.filter((host) => host.deviceId !== current.deviceId)] : available);
+  };
   const start = (kind: CreateKind, deviceId: string) => {
     const target = (kind === 'bot' ? targets : groupTargets).find((item) => item.deviceId === deviceId);
     if (!mounted.current || currentAccount.current !== account || !target) return;
@@ -78,7 +87,7 @@ export function useTeammateCreateController({ targets, groupTargets = [], prefer
       if (kind === 'bot') Alert.alert(botLabel, t('devices.companions.noCreateHosts'));
       return;
     }
-    start(kind, hosts[0]!.deviceId);
+    start(kind, (hosts.find((host) => hostIsOnline(kind, host)) ?? hosts[0]!).deviceId);
   };
   const onMenu = (id: string) => {
     if (!mounted.current || currentAccount.current !== account) return;
@@ -121,7 +130,7 @@ export function useTeammateCreateController({ targets, groupTargets = [], prefer
         onPress={() => onKindChoice(choice.id)} />)}
     </CompanionSheet>
     {open?.kind === 'bot' ? <CompanionCreateSheet visible={visible} deviceId={open.host.deviceId} deviceName={open.host.deviceName}
-      collectionId={TEAMMATE_COLLECTION_ID} online={targets.some((target) => target.deviceId === open.host.deviceId)} deviceOptions={ordered}
+      collectionId={TEAMMATE_COLLECTION_ID} online={hostIsOnline('bot', open.host)} deviceOptions={formHosts('bot', open.host)}
       onDeviceChange={(deviceId) => changeDevice('bot', deviceId)}
       onClose={() => setVisible(false)} onCreated={(ref) => { receipt.current = ref; }}
       onClosed={() => {
@@ -129,7 +138,7 @@ export function useTeammateCreateController({ targets, groupTargets = [], prefer
         if (ref && mounted.current && currentAccount.current === account) onCreated(open.host, ref);
       }} /> : null}
     {withGroups ? <BotGroupCreateSheet visible={visible && !!groupOpen} host={groupOpen?.host ?? null}
-      online={!!groupOpen && groupTargets.some((target) => target.deviceId === groupOpen.host.deviceId)} deviceOptions={orderedGroups}
+      online={!!groupOpen && hostIsOnline('group', groupOpen.host)} deviceOptions={groupOpen ? formHosts('group', groupOpen.host) : orderedGroups}
       onDeviceChange={(deviceId) => changeDevice('group', deviceId)}
       onClose={() => setVisible(false)}
       onCreated={(groupId) => { groupReceipt.current = groupId; }}

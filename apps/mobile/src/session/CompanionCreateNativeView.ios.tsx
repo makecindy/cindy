@@ -21,7 +21,7 @@ export function CompanionCreateNativeView(p: CompanionCreateNativeViewProps) {
     {p.deviceOptions && p.deviceOptions.length > 1 ? <Section>
       <Picker label={t('session.new.selectDevice')} selection={p.deviceId ?? ''}
         onSelectionChange={next => p.onDeviceChange?.(String(next))}
-        modifiers={[pickerStyle('menu'), disabled(p.busy || !p.online || !!p.locked)]}
+        modifiers={[pickerStyle('menu'), disabled(p.busy || !!p.locked)]}
         testID="companionCreate.device">
         {p.deviceOptions.map(option => <Text key={option.deviceId} modifiers={[tag(option.deviceId)]}>{option.deviceName}</Text>)}
       </Picker>

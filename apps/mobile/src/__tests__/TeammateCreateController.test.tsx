@@ -93,6 +93,36 @@ it('omits the device choice for a single capable device', async () => {
   expect(h.groupSheet.deviceOptions).toHaveLength(1);
 });
 
+it('keeps the open form on an offline device and preserves the online alternatives', async () => {
+  let pcOnline = true;
+  const isOnline = (_kind: 'bot' | 'group', host: { deviceId: string }) => host.deviceId === 'mac' || pcOnline;
+  await render(hosts, hosts, { isOnline });
+  await act(async () => h.menu.onAction('group'));
+  pcOnline = false;
+  await render([hosts[1]!], hosts, { isOnline });
+  expect(h.groupSheet.host.deviceId).toBe('pc');
+  expect(h.groupSheet.online).toBe(false);
+  expect(h.groupSheet.deviceOptions.map((option: any) => option.deviceId)).toEqual(['pc', 'mac']);
+  await act(async () => h.groupSheet.onDeviceChange('mac'));
+  expect(h.groupSheet.host.deviceId).toBe('mac');
+  expect(h.groupSheet.online).toBe(true);
+});
+
+it('keeps the teammate form switchable when its current device goes offline', async () => {
+  let pcOnline = true;
+  const isOnline = (_kind: 'bot' | 'group', host: { deviceId: string }) => host.deviceId === 'mac' || pcOnline;
+  await render(hosts, [], { isOnline });
+  await act(async () => h.menu.onAction('bot'));
+  pcOnline = false;
+  await render([hosts[0]!], [], { isOnline });
+  expect(h.sheet.deviceId).toBe('pc');
+  expect(h.sheet.online).toBe(false);
+  expect(h.sheet.deviceOptions.map((option: any) => option.deviceId)).toEqual(['pc', 'mac']);
+  await act(async () => h.sheet.onDeviceChange('mac'));
+  expect(h.sheet.deviceId).toBe('mac');
+  expect(h.sheet.online).toBe(true);
+});
+
 it('uses the kind sheet as the non-native fallback before opening the existing form', async () => {
   h.nativeMenu = false;
   await render();
