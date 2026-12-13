@@ -24091,6 +24091,9 @@
       "leadAssignsWork": "皆由 Lead 分事",
       "anotherComputerHint": "擇一機以增員",
       "onlyThisComputer": "今惟此機可用，諸員皆在此運行",
+      "alreadyOnTeam": "已在團隊",
+      "appendTitle": "為團隊增員",
+      "appendMembers_other": "增 {{count}} 人",
       "emptyTeam": "尚無成員",
       "taskDirectory": "任務目錄",
       "followLeadProject": "從 Lead",
@@ -24140,6 +24143,7 @@
         "saveAsNew": "另存為新常用團隊"
       },
       "templates": "通用範式",
+      "modifiedTemplate": "已改",
       "developmentReview": "營造與審閱",
       "developmentTest": "營造與試驗",
       "delivery": "全務交付",

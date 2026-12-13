@@ -134,15 +134,25 @@ function restoreMember(seed: WorkerTeamMemberSeed): WorkerDraftValues {
 
 let submitted: readonly WorkerMemberDraft[] | null = null;
 let requests: readonly CreateWorkerForm[] | null = null;
+let setFixtureRemoteAvailable: ((available: boolean) => void) | undefined;
 Object.assign(window, { orcaTeamView: {
   submitted: () => submitted,
   requests: () => requests,
   moveFavoriteProject: () => { favoriteRepository = favoriteDirectory; },
+  setRemoteAvailable: (value: boolean) => setFixtureRemoteAvailable?.(value),
 } });
+
+const existingLocalMembers = [
+  { id: 'current-review', name: '审查', executionDeviceId: null, agent: 'codex' as const, modelLabel: 'Fixture Fast', projectLabel: '跟随 Lead' },
+  { id: 'current-test', name: '测试', executionDeviceId: null, agent: 'codex' as const, modelLabel: 'Fixture Model', projectLabel: '跟随 Lead' },
+];
 
 function Fixture({ scenario }: { scenario: string }) {
   const { t } = useTranslation();
-  const devices = fixtureDevices(scenario);
+  const single = scenario.startsWith('single-');
+  const [remoteAvailable, setRemoteAvailable] = useState(false);
+  setFixtureRemoteAvailable = setRemoteAvailable;
+  const devices = single ? remoteAvailable ? remoteDevices.slice(0, 1) : [] : fixtureDevices(scenario);
   const companions = scenario === 'many-companions' ? extraCompanions : [localBuddy];
   const getCompanion = (values: WorkerDraftValues) => companions.find(({ key }) => key === values.selectedBotKey) ?? null;
   const [open, setOpen] = useState(false);
@@ -160,7 +170,10 @@ function Fixture({ scenario }: { scenario: string }) {
       { role: 'tester', executionDeviceId: null },
       { role: 'developer', executionDeviceId: 'laptop' },
     ];
-    const seeds = scenario === 'member-permissions' ? multi : scenario === 'tall-canvas' ? tall : scenario === 'many' ? large
+    const local = multi.map((seed) => ({ ...seed, executionDeviceId: null }));
+    const seeds = single ? (scenario === 'single-empty' || scenario === 'single-details') ? [] : scenario === 'single-seven'
+      ? [...local, ...local, local[0]] : scenario === 'single-append' ? local.slice(0, 2).map((seed, index) => ({ ...seed, role: index === 0 ? 'developer' : 'researcher' })) : local
+      : scenario === 'member-permissions' ? multi : scenario === 'tall-canvas' ? tall : scenario === 'many' ? large
       : scenario === 'limit' ? [...large, { role: 'tester', executionDeviceId: null }]
         : scenario === 'multiple-computers' || scenario === 'selected' || scenario === 'narrow' || scenario === 'v5-canvas' ? multi
           : scenario === 'local-only' ? multi.map((seed) => ({ ...seed, executionDeviceId: null }))
@@ -216,16 +229,20 @@ function Fixture({ scenario }: { scenario: string }) {
             ? { name: 'MacBook Pro', platform: 'darwin', isCurrent: true }
             : undefined,
         }}
-        autoOpenAddMember={scenario === 'v5-add'}
+        autoOpenAddMember={scenario === 'v5-add' || scenario === 'single-empty'}
+        existingMembers={scenario === 'single-append' ? existingLocalMembers : undefined}
+        title={scenario === 'single-append' ? t('orca.teamView.appendTitle') : undefined}
         draft={draft}
         onDraftChange={setDraft}
         devices={devices}
         roles={roleChoices}
         companions={companions}
-        limits={{ activeCount: scenario === 'invalid' ? 6 : 0, softLimit: 5, hardLimit: 8 }}
-        favoritesContext={scenario.startsWith('favorites-')
+        limits={{ activeCount: scenario === 'invalid' ? 6 : 0, softLimit: scenario === 'single-details' ? 2 : 5, hardLimit: 8 }}
+        favoritesContext={single || scenario.startsWith('favorites-')
           ? { leadSessionId: 'fixture-lead', leadIsOnCurrentComputer: true, capabilities }
           : undefined}
+        submitLabel={scenario === 'single-append' ? t('orca.teamView.appendMembers', { count: draft.members.length }) : undefined}
+        submitHint={scenario === 'single-details' ? t('orca.newTaskTeam.createTogether') : undefined}
         restoreMember={restoreMember}
         changeRole={applyRole}
         validateMember={(values) => {
@@ -248,7 +265,7 @@ function Fixture({ scenario }: { scenario: string }) {
           });
         }}
         modelLabel={(values) => modelById.get(values.model)?.name}
-        memberPermission={scenario === 'member-permissions' ? (id) => {
+        memberPermission={single || scenario === 'member-permissions' ? (id) => {
           const values = draft.members.find((member) => member.id === id)?.values;
           return values && {
             mode: values.permissionChosen ? values.selectedWorkerPermissionMode : 'bypassPermissions',
@@ -283,11 +300,11 @@ function Fixture({ scenario }: { scenario: string }) {
   );
 }
 
-function FixtureEditor({ member, onChange, voiceRef, settlingVoice }: WorkerTeamEditorProps) {
+function FixtureEditor({ member, onChange, voiceRef, settlingVoice, singleDevice }: WorkerTeamEditorProps) {
   const { t } = useTranslation();
   const values = member.values;
   const local = values.executionDeviceId === null;
-  const devices = fixtureDevices(ctx.case);
+  const devices = ctx.case.startsWith('single-') ? remoteDevices.slice(0, 1) : fixtureDevices(ctx.case);
   const currentOnChange = useRef(onChange);
   currentOnChange.current = onChange;
   const setProject = useCallback((next: SetStateAction<WorkerProjectDraft>) => {
@@ -309,6 +326,7 @@ function FixtureEditor({ member, onChange, voiceRef, settlingVoice }: WorkerTeam
     onChange={onChange}
     voiceRef={voiceRef}
     settlingVoice={settlingVoice}
+    singleDevice={singleDevice}
     permission={{
       effectivePermission: values.selectedWorkerPermissionMode,
       resettingPermission: false,
@@ -388,7 +406,7 @@ const capabilities = {
 };
 
 function fixtureFavorites(scenario: string) {
-  if (!scenario.startsWith('favorites-')) return {};
+  if (!scenario.startsWith('favorites-') && !scenario.startsWith('single-')) return {};
   let favorites: OrcaSavedTeam[] = [];
   let revision = 0;
   const snapshot = () => ({ revision, favorites, legacyImport: { importedCount: 0 } });
@@ -448,7 +466,7 @@ void mountPage({
     showOpenDirectoryDialog: async () => ({ canceled: false, path: _ctx.case === 'favorites-local' ? favoriteDirectory : '/projects/design-system' }),
   }),
   render: (ctx) => {
-    if (ctx.case.startsWith('favorites-')) setDataOwnerGeneration('fixture-favorites');
+    if (ctx.case.startsWith('favorites-') || ctx.case.startsWith('single-')) setDataOwnerGeneration('fixture-favorites');
     const owner = getDataOwnerGeneration();
     commitProvidersSnapshot(beginProvidersRefresh(), {
       dataOwnerId: owner.dataOwnerId,

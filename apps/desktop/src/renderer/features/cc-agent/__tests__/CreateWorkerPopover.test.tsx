@@ -541,7 +541,7 @@ describe('CreateWorkerPopover', () => {
     expect((screen.getByRole('button', { name: 'orca.createWorker.enableCollabSubmit' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByRole('button', { name: 'orca.teamView.start' })).toBeNull();
     const picker = await screen.findByRole('dialog', { name: 'orca.teamView.addMember' });
-    const local = within(screen.getByRole('region', { name: 'orca.createWorker.thisComputer' }));
+    const local = within(screen.getByTestId('worker-team-local-grid'));
     const add = local.getByRole('button', { name: 'orca.teamView.addMember' });
     expect(add.getAttribute('aria-expanded')).toBe('true');
     await waitFor(() => expect(picker.contains(document.activeElement)).toBe(true));
@@ -1137,7 +1137,7 @@ describe('CreateWorkerPopover', () => {
     const canvas = within(screen.getByTestId('worker-team-canvas'));
     fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
     fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.removeMember' }));
-    expect(screen.getByText('orca.teamView.favorites.customized')).toBeTruthy();
+    expect(screen.getByText('orca.teamView.modifiedTemplate')).toBeTruthy();
     const start = () => screen.getByRole('button', { name: 'orca.teamView.start' }) as HTMLButtonElement;
     await waitFor(() => expect(start().disabled).toBe(false));
 
@@ -1638,7 +1638,7 @@ describe('CreateWorkerPopover', () => {
       fireEvent.click(developer());
       expect((screen.getByRole('textbox', { name: 'orca.createWorker.initialTaskLabel' }) as HTMLTextAreaElement).value)
         .toBe(editedAfterReopening ? 'Keep the new text too' : 'Keep this unsent task');
-      expect(screen.getByText('orca.teamView.favorites.customized')).toBeTruthy();
+      expect(screen.queryByText('orca.teamView.modifiedTemplate')).toBeNull();
       if (editFavorite) {
         const favorite = screen.getByRole<HTMLButtonElement>('button', { name: 'Saved review' });
         expect(within(favorite).getByText('orca.teamView.favorites.modified')).toBeTruthy();
@@ -1796,8 +1796,9 @@ describe('CreateWorkerPopover', () => {
     await waitFor(() => expect(enableOrca).toHaveBeenCalledTimes(1));
     await firstWrite.promise;
     expect(createWorker).not.toHaveBeenCalled();
-    const local = within(screen.getByRole('region', { name: 'orca.createWorker.thisComputer' }));
-    expect(canvas.querySelector('[data-creating=true]')).toBe(local.getByRole('button', { name: developer }).closest('section'));
+    const local = within(screen.getByTestId('worker-team-local-grid'));
+    expect(canvas.querySelector('.worker-team-members[data-team-creating=true]')?.contains(screen.getByTestId('worker-team-local-grid'))).toBe(true);
+    expect(canvas.querySelector('.worker-team-device[data-creating=true]')).toBeNull();
     expect(local.getByRole('button', { name: developer }).textContent).toContain('orca.teamProgress.status.creating');
     expect(local.getByRole('button', { name: reviewer }).textContent).toContain('orca.teamProgress.status.pending');
     expect(progressPanel().getByText(developer)).toBeTruthy();

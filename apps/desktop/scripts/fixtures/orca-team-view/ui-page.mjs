@@ -12,7 +12,13 @@ export default {
     default: { about: 'Start from a role-only template, edit independent drafts, and submit their ordered values' },
     'member-permissions': { about: 'Effective permission icons, default tooltip, and room for long names and status beside removal' },
     'multiple-computers': { about: 'Pin and remove an empty computer without adding or submitting a member' },
-    'local-only': { about: 'Local members share one computer card with no remote suggestions' },
+    'local-only': { about: 'Local members share the flat grid with no device wrapper' },
+    'single-details': { about: 'Keep the header fixed and show one footer hint after editing a template', viewport: { width: 1440, height: 900 } },
+    'single-empty': { about: 'Attach the automatic picker to the only cell in an empty grid', viewport: { width: 1440, height: 900 } },
+    'single-three': { about: 'Show three local members and a read-only execution-device field', viewport: { width: 1440, height: 900 } },
+    'single-seven': { about: 'Wrap seven members into multiple rows', viewport: { width: 1440, height: 900 } },
+    'single-append': { about: 'Place existing members before new members in one grid', viewport: { width: 1440, height: 900 } },
+    'single-narrow': { about: 'Keep the member grid responsive in a narrow window', viewport: { width: 1100, height: 900 } },
     many: { about: 'Device cards wrap to three per row and the recommended limit warns' },
     limit: { about: 'Reaching the hard limit disables adding another member' },
     narrow: { about: 'The template sidebar becomes a dropdown', viewport: { width: 940, height: 760 } },
@@ -34,7 +40,7 @@ export default {
     await page.getByRole('button').first().waitFor();
   },
   async check(page, ui) {
-    const label = await ui.t('orca.createWorker.enableCollabTitle');
+    const label = await ui.t(ui.case === 'single-append' ? 'orca.teamView.appendTitle' : 'orca.createWorker.enableCollabTitle');
     const opener = page.getByTestId('open-team-planner');
     if (ui.case === 'keyboard') {
       await page.keyboard.press('Tab');
@@ -46,6 +52,7 @@ export default {
     const group = dialog.getByRole('region', { name: await ui.t('orca.teamView.members'), exact: true });
     const localLabel = ui.case.startsWith('v5-') ? 'MacBook Pro' : await ui.t('orca.createWorker.thisComputer');
     const local = group.getByRole('region', { name: localLabel, exact: true });
+    const localGrid = group.getByTestId('worker-team-local-grid');
     const canvas = dialog.getByTestId('worker-team-canvas');
     const task = settings.locator('textarea');
     const project = settings.getByRole('button', { name: await ui.t('orca.workerProject.label'), exact: true });
@@ -55,7 +62,7 @@ export default {
     const role = (name) => ui.t('orca.createWorker.templates.' + name + '.name');
     const selectMember = async (name) => group.getByRole('button', { name: await role(name), exact: true }).click();
     const addLabel = await ui.t('orca.teamView.addMember');
-    const add = local.getByRole('button', { name: addLabel, exact: true });
+    const add = local.or(localGrid).getByRole('button', { name: addLabel, exact: true });
     const modelTrigger = settings.locator('#team-member-model');
     const pickModel = async (name) => {
       await modelTrigger.click();
@@ -72,6 +79,98 @@ export default {
       await page.waitForFunction(() => window.orcaTeamView.submitted() !== null);
       return page.evaluate(() => window.orcaTeamView.submitted());
     };
+    if (ui.case.startsWith('single-')) {
+      await localGrid.waitFor();
+      assert.equal(await group.locator('.worker-team-device').count(), 0);
+      await canvas.getByText(await ui.t('orca.teamView.onlyThisComputer'), { exact: true }).waitFor();
+      const localName = await ui.t('orca.createWorker.thisComputer');
+      if (ui.case === 'single-details') {
+        const header = dialog.locator('header');
+        const footer = dialog.locator('footer');
+        const template = dialog.getByRole('button', { name: await ui.t('orca.teamView.developmentReview'), exact: true });
+        const modified = await ui.t('orca.teamView.modifiedTemplate');
+        const hint = await ui.t('orca.newTaskTeam.createTogether');
+        const countLabel = async (count) => (await ui.t('orca.teamView.memberCount', { count }))
+          + ' · ' + await ui.t('orca.teamView.computerCount', { count: 1 });
+        const top = (await canvas.boundingBox()).y;
+        assert.equal(await header.locator('p').textContent(), await ui.t('orca.teamView.emptyTeam'));
+        await ui.capture('empty-header');
+        await template.click();
+        await header.getByText(await countLabel(2), { exact: true }).waitFor();
+        assert.equal((await canvas.boundingBox()).y, top);
+        await footer.getByText(hint, { exact: true }).waitFor();
+        assert.equal(await template.getByText(modified, { exact: true }).count(), 0);
+        await selectMember('developer');
+        await task.fill('检查发版前的变更。');
+        await template.getByText(modified, { exact: true }).waitFor();
+        assert.equal((await canvas.boundingBox()).y, top);
+        assert.equal(await header.locator('p').count(), 1);
+        await ui.capture('edited-template');
+        await add.click();
+        await page.getByRole('radio', { name: await role('tester'), exact: true }).click();
+        await header.getByText(await countLabel(3), { exact: true }).waitFor();
+        assert.equal((await canvas.boundingBox()).y, top);
+        const memberCount = await ui.t('orca.teamView.memberCount', { count: 3 });
+        const leadAssignsWork = await ui.t('orca.teamView.leadAssignsWork');
+        await group.getByText(`· ${memberCount} · ${leadAssignsWork}`, { exact: true }).waitFor();
+        await footer.getByRole('status').getByText(await ui.t('orca.rolePill.softLimitHint', { count: 2 }), { exact: true }).waitFor();
+        assert.equal(await footer.getByText(hint, { exact: true }).count(), 0);
+        await ui.capture('single-footer-warning');
+        return;
+      }
+      if (ui.case === 'single-empty') {
+        const picker = page.getByRole('dialog', { name: addLabel, exact: true });
+        await picker.waitFor();
+        assert.equal(await localGrid.locator(':scope > *').count(), 1);
+        const [trigger, popup] = await Promise.all([add.boundingBox(), picker.boundingBox()]);
+        assert.ok(Math.abs(trigger.x - popup.x) < 1 && Math.abs(popup.y - trigger.y - trigger.height - 10) < 1);
+        await ui.capture('empty-team');
+        return;
+      }
+      if (ui.case === 'single-seven') {
+        const [cards, addBox] = await Promise.all([
+          localGrid.locator('button[aria-pressed]').evaluateAll((nodes) => nodes.map(node => node.getBoundingClientRect().toJSON())),
+          add.boundingBox(),
+        ]);
+        assert.equal(cards.length, 7);
+        assert.equal(new Set(cards.map(card => card.y)).size, 2);
+        assert.ok(Math.abs(cards.at(-1).height - addBox.height) < 1 && cards.at(-1).y === addBox.y);
+        await ui.capture('seven-members');
+        return;
+      }
+      await selectMember('developer');
+      await task.waitFor();
+      const deviceField = settings.getByTestId('worker-execution-device');
+      await deviceField.getByText(localName, { exact: true }).waitFor();
+      assert.equal(await deviceField.getByRole('combobox').count(), 0);
+      assert.equal(await deviceField.getByText(await ui.t('orca.createWorker.executionDeviceHint')).count(), 0);
+      if (ui.case === 'single-append') {
+        assert.equal(await localGrid.locator(':scope > [data-existing-team-member]').count(), 2);
+        assert.equal(await localGrid.locator(':scope > :nth-child(-n+2)[data-existing-team-member]').count(), 2);
+        assert.equal(await localGrid.locator('button[aria-pressed]').count(), 2);
+        assert.equal(await dialog.getByRole('button', { name: await ui.t('orca.teamView.favorites.saveNew'), exact: true }).count(), 0);
+        assert.equal(await dialog.getByRole('button', { name: await ui.t('orca.teamView.favorites.save'), exact: true }).count(), 0);
+        await ui.capture('append-members');
+        return;
+      }
+      if (ui.case === 'single-narrow') {
+        const rows = await localGrid.locator('button[aria-pressed]').evaluateAll((nodes) => nodes.map(node => node.getBoundingClientRect().top));
+        assert.equal(new Set(rows).size, 2);
+        await ui.capture('narrow-window');
+        return;
+      }
+      await ui.capture('three-members');
+      await task.fill('Retain this task across the device change.');
+      await page.evaluate(() => window.orcaTeamView.setRemoteAvailable(true));
+      await group.getByRole('region', { name: await ui.t('orca.teamView.anotherComputer'), exact: true }).waitFor();
+      assert.equal(await localGrid.count(), 0);
+      assert.equal(await local.getByRole('button', { name: await role('developer'), pressed: true }).count(), 1);
+      assert.equal(await task.inputValue(), 'Retain this task across the device change.');
+      await executionDevice.waitFor();
+      await task.fill('');
+      await ui.capture('remote-comparison');
+      return;
+    }
     const emptyPrompt = settings.getByText(await ui.t('orca.teamView.selectMember'), { exact: true });
     await emptyPrompt.waitFor();
     assert.equal(await task.count(), 0);
@@ -293,7 +392,6 @@ export default {
       await project.click();
       await page.getByRole('button', { name: await ui.t('newChat.folderPicker.browseProjectFolder'), exact: true }).click();
       await project.getByText('design-system', { exact: true }).waitFor();
-      await dialog.getByText(await ui.t('orca.teamView.favorites.customized'), { exact: true }).waitFor();
       await nav.getByRole('button', { name: await ui.t('orca.teamView.favorites.blank'), exact: true }).waitFor();
       await ui.capture('customized-team');
 
@@ -385,9 +483,9 @@ export default {
         group.getByRole('button', { name: await role('reviewer'), exact: true }),
       ];
       const bounds = await Promise.all(members.map((member) => member.boundingBox()));
-      assert.equal(new Set(bounds.map(({ y }) => y)).size, 3);
-      assert.equal(new Set(bounds.map(({ x }) => x)).size, 1);
-      assert.equal(await local.count(), 1);
+      assert.equal(new Set(bounds.map(({ y }) => y)).size, 1);
+      assert.equal(new Set(bounds.map(({ x }) => x)).size, 3);
+      assert.equal(await local.count(), 0);
       await canvas.getByText(await ui.t('orca.teamView.onlyThisComputer'), { exact: true }).waitFor();
       assert.equal(await group.getByText(await ui.t('orca.createWorker.deviceOnline'), { exact: true }).count(), 0);
       assert.equal(await group.getByText(await ui.t('orca.teamView.anotherComputer'), { exact: true }).count(), 0);

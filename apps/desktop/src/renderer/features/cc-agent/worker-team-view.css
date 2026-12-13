@@ -49,6 +49,13 @@
   }
 }
 
+.worker-team-single-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 180px), 1fr));
+  grid-auto-rows: 1fr;
+  gap: 12px;
+}
+
 .worker-team-device {
   background: color-mix(in srgb, var(--surface-chip) 26%, var(--surface-elevated));
 }

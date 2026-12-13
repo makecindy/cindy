@@ -24091,6 +24091,9 @@
       "leadAssignsWork": "すべての作業を Lead が割り当てます",
       "anotherComputerHint": "コンピューターを選んでメンバーを追加",
       "onlyThisComputer": "利用できるのはこのコンピューターだけです。メンバーはここで動作します。",
+      "alreadyOnTeam": "チームに参加済み",
+      "appendTitle": "チームメンバーを追加",
+      "appendMembers_other": "{{count}} 人を追加",
       "emptyTeam": "メンバーはまだいません",
       "taskDirectory": "タスクのディレクトリ",
       "followLeadProject": "Lead に従う",
@@ -24140,6 +24143,7 @@
         "saveAsNew": "新しいチームとして保存"
       },
       "templates": "共通テンプレート",
+      "modifiedTemplate": "変更あり",
       "developmentReview": "開発とレビュー",
       "developmentTest": "開発とテスト",
       "delivery": "開発から納品まで",

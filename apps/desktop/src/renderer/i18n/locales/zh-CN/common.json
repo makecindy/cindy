@@ -24091,6 +24091,10 @@
       "leadAssignsWork": "都由 Lead 派活",
       "anotherComputerHint": "点一台，把成员放过去",
       "onlyThisComputer": "只有这台电脑可用，成员都在这里运行",
+      "alreadyOnTeam": "已在团队",
+      "appendTitle": "添加团队成员",
+      "appendMembers_one": "追加 {{count}} 人",
+      "appendMembers_other": "追加 {{count}} 人",
       "emptyTeam": "还没有成员",
       "taskDirectory": "任务目录",
       "followLeadProject": "跟随 Lead",
@@ -24140,6 +24144,7 @@
         "saveAsNew": "另存为新的常用团队"
       },
       "templates": "通用模板",
+      "modifiedTemplate": "已改动",
       "developmentReview": "开发 + 审查",
       "developmentTest": "开发 + 测试",
       "delivery": "完整交付",

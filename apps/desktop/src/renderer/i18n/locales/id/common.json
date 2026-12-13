@@ -24191,6 +24191,9 @@
       "leadAssignsWork": "Lead menetapkan semua pekerjaan",
       "anotherComputerHint": "Pilih komputer untuk menambahkan anggota",
       "onlyThisComputer": "Hanya komputer ini yang tersedia. Semua anggota berjalan di sini.",
+      "alreadyOnTeam": "Sudah di tim",
+      "appendTitle": "Tambahkan anggota tim",
+      "appendMembers_other": "Tambahkan {{count}} anggota",
       "emptyTeam": "Belum ada anggota",
       "taskDirectory": "Direktori tugas",
       "followLeadProject": "Ikuti Lead",
@@ -24240,6 +24243,7 @@
         "saveAsNew": "Simpan sebagai tim baru"
       },
       "templates": "Templat tim",
+      "modifiedTemplate": "Diubah",
       "developmentReview": "Pengembangan + tinjauan",
       "developmentTest": "Pengembangan + pengujian",
       "delivery": "Pengiriman lengkap",

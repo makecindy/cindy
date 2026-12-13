@@ -24228,6 +24228,10 @@
       "leadAssignsWork": "Lead assigns all work",
       "anotherComputerHint": "Choose a computer for another member",
       "onlyThisComputer": "Only this computer is available. All members run here.",
+      "alreadyOnTeam": "Already on team",
+      "appendTitle": "Add team members",
+      "appendMembers_one": "Add {{count}} member",
+      "appendMembers_other": "Add {{count}} members",
       "emptyTeam": "No members yet",
       "taskDirectory": "Session folder",
       "followLeadProject": "Follow Lead",
@@ -24277,6 +24281,7 @@
         "saveAsNew": "Save as a new team"
       },
       "templates": "Templates",
+      "modifiedTemplate": "Edited",
       "developmentReview": "Develop + review",
       "developmentTest": "Develop + test",
       "delivery": "Full delivery",

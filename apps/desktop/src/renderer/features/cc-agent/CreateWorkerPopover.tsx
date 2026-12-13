@@ -729,6 +729,8 @@ function CreateWorkerPopoverForm({
   const newLocalTeam = Boolean(teamEnable?.newTask && !leadSessionId && !leadDeviceId && !sshRemote && !isSidebarWindow());
   const newLocalTeamCapabilities = useCachedLocalWorkerHostCapabilities(open && showTeam && newLocalTeam);
   const linkedDevices = useDeviceLinkDeviceList();
+  const executionDirectoryKey = linkedDevices?.filter(({ isSelf, online, remoteControlEnabled, controlEnabled }) =>
+    !isSelf && online && remoteControlEnabled && controlEnabled).map(({ deviceId }) => deviceId).sort().join(',');
   const peerLinks = usePeerLinks(open && showTeam && !leadDeviceId, 'push');
   const leadComputer = linkedDevices?.find(device => device.deviceId === leadDeviceId);
   const projectTargetEnabled = projectSelectionEnabled && !!leadSessionId
@@ -1150,7 +1152,7 @@ function CreateWorkerPopoverForm({
     return () => {
       disposed = true;
     };
-  }, [editingTeamMember, executionDevicesEnabled, leadDeviceId, open]);
+  }, [editingTeamMember, executionDevicesEnabled, executionDirectoryKey, leadDeviceId, open]);
 
   useEffect(() => {
     if (!open || inactiveTeamMember || !executionDeviceId || executionDeviceUnavailable || executionRunsHere || !executionDevice?.supportsAgentDevice) return;

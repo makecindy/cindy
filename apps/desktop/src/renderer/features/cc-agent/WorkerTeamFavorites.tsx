@@ -63,7 +63,7 @@ function withoutFavoriteDraft(drafts: ReadonlyMap<string, ParkedFavoriteDraft> |
 }
 
 export function useWorkerTeamFavorites({
-  open, memoryScope, context, members, updateMembers, setupName, deviceAvailable, memberAvailable, validateMember,
+  open, memoryScope, context, members, updateMembers, setupName, deviceAvailable, memberAvailable, validateMember, appending = false,
 }: {
   open: boolean;
   memoryScope: WorkerTeamDraftScope | null;
@@ -74,6 +74,7 @@ export function useWorkerTeamFavorites({
   deviceAvailable: (id: string) => boolean;
   memberAvailable: (member: WorkerMemberDraft) => boolean;
   validateMember: (member: WorkerMemberDraft) => boolean;
+  appending?: boolean;
 }) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const draftScope = context && owner.dataOwnerId !== null ? JSON.stringify([
@@ -274,6 +275,7 @@ export function useWorkerTeamFavorites({
   };
 
   const save = async (target: Members, mode: 'new' | 'update') => {
+    if (appending) return;
     const overwrite = mode === 'update' && matched && activeFavorite
       ? { id: activeFavorite.favoriteId, expectedRevision: activeFavorite.revision } : null;
     if (mode === 'update' && !overwrite) return;
@@ -441,7 +443,7 @@ export function TeamFavoriteRows({
   onApply: (favorite: OrcaTeamFavorite) => void;
   onRestore: (favorite: OrcaTeamFavorite) => void;
   onRemove: (id: string, trigger: HTMLButtonElement) => void;
-  onSaveCurrent: () => void;
+  onSaveCurrent?: () => void;
   saveCurrentDisabled: boolean;
 }) {
   const { t } = useTranslation();
@@ -454,7 +456,7 @@ export function TeamFavoriteRows({
         checkingAvailability ? t('ccAgent.common.loading') : t('orca.teamView.favorites.unavailable')
       }</p> : (
         <>
-          <Button type="button" size="sm" variant="secondary" tone="quiet"
+          {onSaveCurrent && <Button type="button" size="sm" variant="secondary" tone="quiet"
             aria-label={t('orca.teamView.favorites.saveNew')}
             disabled={saveCurrentDisabled}
             className="mb-1 w-full min-w-0 justify-start rounded-lg border border-dashed border-[var(--border-default)] px-2"
@@ -462,7 +464,7 @@ export function TeamFavoriteRows({
             <Star size={13} aria-hidden />
             <span className="min-w-0 flex-1 truncate text-left">{t('orca.teamView.favorites.new')}</span>
             <Plus size={13} aria-hidden />
-          </Button>
+          </Button>}
           {listReady && !entries.length && <p className="px-1 text-12 text-[var(--text-secondary)]">{t('orca.teamView.favorites.empty')}</p>}
           {entries.map((favorite, index) => {
             const invalid = marked.has(favorite.id) || unavailable(favorite);

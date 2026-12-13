@@ -24091,6 +24091,9 @@
       "leadAssignsWork": "都由 Lead 分派工作",
       "anotherComputerHint": "選一台電腦來加入成員",
       "onlyThisComputer": "只有這台電腦可用，成員都在這裡執行",
+      "alreadyOnTeam": "已在團隊",
+      "appendTitle": "新增團隊成員",
+      "appendMembers_other": "新增 {{count}} 人",
       "emptyTeam": "尚無成員",
       "taskDirectory": "任務目錄",
       "followLeadProject": "跟隨 Lead",
@@ -24140,6 +24143,7 @@
         "saveAsNew": "另存為新的常用團隊"
       },
       "templates": "通用範本",
+      "modifiedTemplate": "已修改",
       "developmentReview": "開發 + 審查",
       "developmentTest": "開發 + 測試",
       "delivery": "完整交付",

@@ -24230,6 +24230,10 @@
       "leadAssignsWork": "Lead weist alle Aufgaben zu",
       "anotherComputerHint": "Wähle einen Computer für ein weiteres Mitglied",
       "onlyThisComputer": "Nur dieser Computer ist verfügbar. Alle Mitglieder werden hier ausgeführt.",
+      "alreadyOnTeam": "Bereits im Team",
+      "appendTitle": "Mitglieder zum Team hinzufügen",
+      "appendMembers_one": "{{count}} Mitglied hinzufügen",
+      "appendMembers_other": "{{count}} Mitglieder hinzufügen",
       "emptyTeam": "Noch keine Mitglieder",
       "taskDirectory": "Aufgabenverzeichnis",
       "followLeadProject": "Lead folgen",
@@ -24279,6 +24283,7 @@
         "saveAsNew": "Als neues Team speichern"
       },
       "templates": "Vorlagen",
+      "modifiedTemplate": "Geändert",
       "developmentReview": "Entwicklung + Prüfung",
       "developmentTest": "Entwicklung + Tests",
       "delivery": "Vollständige Umsetzung",

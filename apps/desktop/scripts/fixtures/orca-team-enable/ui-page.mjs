@@ -13,11 +13,12 @@ export default {
     partial: { about: 'Show a partial result and retry only the failed member from the chat card' },
     'new-task': { about: 'Configure a team, save it to the Lead composer, then send and show its creation progress on the canvas' },
     'progress-focus': { about: 'Reopen creation progress with the pointer, then focus its close button from the keyboard' },
+    'single-progress': { about: 'Show real creation progress for three members on one computer', viewport: { width: 1440, height: 900 } },
     'progress-motion': { about: 'Follow four members being created across two computers with motion enabled' },
     'progress-motion-reduced': { about: 'Keep creation states visible without animations when Cindy motion is reduced' },
     'v5-progress': { about: 'Ordinary team creation with the v5 comparison data' },
     'v5-new-progress': { about: 'New-task team creation with the v5 comparison data' },
-    'v5-new-progress-long-title': { about: 'Truncate a long new task title while keeping the full creation count', viewport: { width: 760, height: 840 } },
+    'v5-new-progress-long-title': { about: 'Truncate the long Lead name on the canvas and fit the member and computer counts in the header', viewport: { width: 760, height: 840 } },
     'v5-summary': { about: 'Partial team summary with the v5 comparison data' },
     'reopen-draft': { about: 'Close an unsent team and reopen it with the same members and initial instruction' },
   },
@@ -25,6 +26,38 @@ export default {
     await page.locator('[data-ui-page-control]').waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'single-progress') {
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      const canvas = page.getByTestId('worker-team-canvas');
+      const grid = canvas.getByTestId('worker-team-local-grid');
+      const local = await ui.t('orca.createWorker.thisComputer');
+      await grid.waitFor();
+      assert.equal(await canvas.locator('.worker-team-device').count(), 0);
+      await canvas.getByText((await ui.t('orca.teamProgress.status.creating')) + ' · ' + local, { exact: true }).waitFor();
+      assert.equal(await grid.getByRole('button').count(), 3);
+
+      const panel = page.getByRole('complementary', { name: await ui.t('orca.teamProgress.title') });
+      const bar = panel.getByRole('progressbar');
+      assert.equal(await bar.getAttribute('aria-valuenow'), '1');
+      assert.equal(await bar.getAttribute('aria-valuemax'), '3');
+      assert.equal(await bar.evaluate(track => {
+        const fill = track.firstElementChild;
+        const matchesToken = (element, token) => getComputedStyle(element).backgroundColor === getComputedStyle(element).getPropertyValue(token).trim();
+        return track.tagName === 'DIV' && track.classList.contains('bg-[var(--surface-chip)]')
+          && fill.classList.contains('bg-[var(--status-info)]') && !matchesToken(fill, '--surface-chip');
+      }), true);
+      const entries = panel.getByRole('listitem');
+      for (const [index, [name, state]] of [['开发', 'created'], ['测试', 'creating'], ['审查', 'pending']].entries()) {
+        await entries.nth(index).getByText(name, { exact: true }).waitFor();
+        await entries.nth(index).getByText(await ui.t('orca.teamProgress.status.' + state), { exact: true }).waitFor();
+      }
+      assert.equal(await entries.count(), 3);
+      const background = page.getByRole('button', { name: await ui.t('orca.teamProgress.background'), exact: true });
+      assert.equal(await background.evaluate(button => button.classList.contains('[--button-face-bg:var(--confirm-btn-primary-bg)]')
+        && getComputedStyle(button, '::before').backgroundColor !== 'rgba(0, 0, 0, 0)'), true);
+      await ui.capture('creating-team');
+      return;
+    }
     if (['progress-motion', 'progress-motion-reduced'].includes(ui.case)) {
       const reduced = ui.case === 'progress-motion-reduced';
       await page.emulateMedia({ reducedMotion: 'no-preference' });
@@ -138,20 +171,14 @@ export default {
       assert.equal(await team.getAttribute('aria-checked'), 'true');
       assert.equal(await dispatcher.getByRole('progressbar').getAttribute('aria-valuenow'), ui.case === 'v5-progress' ? '2' : '1');
       if (ui.case === 'v5-new-progress-long-title') {
-        const status = page.locator('header').getByText(`· ${await ui.t('orca.teamProgress.headingCreating', { created: 1, total: 4 })}`, { exact: true });
-        await status.waitFor();
-        const layout = await status.evaluate(element => {
-          const title = element.previousElementSibling;
-          const parent = element.parentElement.getBoundingClientRect();
-          const statusBounds = element.getBoundingClientRect();
-          const titleBounds = title.getBoundingClientRect();
-          return {
-            titleClipped: title.scrollWidth > title.clientWidth && getComputedStyle(title).textOverflow === 'ellipsis',
-            statusFits: element.scrollWidth <= element.clientWidth && statusBounds.right <= parent.right + 1,
-            sameLine: Math.abs(statusBounds.top - titleBounds.top) <= 1,
-          };
-        });
-        assert.deepEqual(layout, { titleClipped: true, statusFits: true, sameLine: true });
+        const header = page.getByRole('dialog').locator('header');
+        const members = await ui.t('orca.teamView.memberCount', { count: 4 });
+        const computers = await ui.t('orca.teamView.computerCount', { count: 3 });
+        await header.getByText(`${members} · ${computers}`, { exact: true }).waitFor();
+        assert.equal(await header.locator('p').count(), 1);
+        assert.equal(await header.evaluate(node => node.getBoundingClientRect().height), 68);
+        const lead = page.getByTestId('worker-team-canvas').locator('.worker-team-lead [title]').first();
+        assert.equal(await lead.evaluate(node => node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis'), true);
       }
       const canvas = page.getByTestId('worker-team-canvas');
       const device = canvas.locator('.worker-team-device[data-creating="true"]').first();

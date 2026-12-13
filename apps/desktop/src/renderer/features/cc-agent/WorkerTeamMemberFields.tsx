@@ -1,4 +1,5 @@
 import { useImperativeHandle, useRef, type Dispatch, type Ref, type SetStateAction } from 'react';
+import { useTranslation } from 'react-i18next';
 import { VendorSegmentedSwitcher } from '@/components/new-chat/VendorSegmentedSwitcher';
 import { useFieldVoiceInput } from '@/voice-input/useFieldVoiceInput';
 import { ExecutionDeviceField, WorkerModelField, WorkerPermissionField, WorkerTaskField, type WorkerFormFieldsProps } from './WorkerFormFields';
@@ -11,6 +12,7 @@ export interface WorkerTeamEditorProps {
   voiceRef: Ref<WorkerTeamTaskVoice>;
   settlingVoice: boolean;
   inactive?: boolean;
+  singleDevice?: boolean;
 }
 
 export type WorkerTeamTaskVoice = Pick<ReturnType<typeof useFieldVoiceInput>, 'getState' | 'stop' | 'cancel'>;
@@ -24,8 +26,9 @@ interface WorkerTeamMemberFieldsProps extends WorkerTeamEditorProps {
 }
 
 export function WorkerTeamMemberFields({
-  member, onChange, voiceRef, settlingVoice, permission, model, moreSettings, feedback, companionLaunchContext,
+  member, onChange, voiceRef, settlingVoice, permission, model, moreSettings, feedback, companionLaunchContext, singleDevice,
 }: WorkerTeamMemberFieldsProps) {
+  const { t } = useTranslation();
   const taskInputRef = useRef<HTMLTextAreaElement>(null);
   const onTaskChange = (initialTask: string) => onChange((current) => ({ ...current, initialTask }));
   const taskVoice = useFieldVoiceInput({
@@ -60,7 +63,12 @@ export function WorkerTeamMemberFields({
       {permission && <WorkerPermissionField {...permission} panel />}
       {feedback}
       {moreSettings?.project && <WorkerProjectField {...moreSettings.project} panel />}
-      {moreSettings?.execution && <ExecutionDeviceField {...moreSettings.execution} panel />}
+      {singleDevice ? (
+        <dl data-testid="worker-execution-device">
+          <dt className="mb-1 text-12 text-[var(--text-secondary)]">{t('orca.createWorker.executionDeviceLabel')}</dt>
+          <dd className="text-13">{t('orca.createWorker.thisComputer')}</dd>
+        </dl>
+      ) : moreSettings?.execution && <ExecutionDeviceField {...moreSettings.execution} panel />}
     </div>
   );
 }

@@ -29,6 +29,16 @@ export interface WorkerTeamMemberPermission {
   followingDefault: boolean;
 }
 
+export interface WorkerTeamExistingMember {
+  id: string;
+  name: string;
+  executionDeviceId: string | null;
+  agent?: CreateWorkerForm['agent'];
+  modelLabel?: string;
+  projectLabel?: string;
+  avatar?: BotAvatarProps['bot'];
+}
+
 export interface WorkerTeamCanvas {
   lead: {
     name: string;
