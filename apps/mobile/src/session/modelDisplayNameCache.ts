@@ -41,6 +41,12 @@ export interface ModelDisplayNameTarget {
   modelId: string;
 }
 
+export function recordModelDisplayName(target: ModelDisplayNameTarget, displayName: string): void {
+  if (!displayName.trim() || !target.modelId.trim()) return;
+  syncOwner();
+  cache.record(target, displayName, cache.getGeneration());
+}
+
 export function useModelDisplayName(
   target: ModelDisplayNameTarget | null,
   catalogName: string | undefined,
@@ -58,8 +64,11 @@ export function useModelDisplayName(
   useEffect(() => {
     if (!enabled || !nameToCache) return;
     cache.record({ deviceId, providerId, agentKind, modelId }, nameToCache, generation);
+    if (providerId === null && catalogProviderId) {
+      cache.record({ deviceId, providerId: catalogProviderId, agentKind, modelId }, nameToCache, generation);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, deviceId, providerId, agentKind, modelId, nameToCache]);
+  }, [enabled, deviceId, providerId, catalogProviderId, agentKind, modelId, nameToCache]);
   if (catalogName) return catalogName;
   return enabled && catalogPending ? cache.get({ deviceId, providerId, agentKind, modelId }) : undefined;
 }

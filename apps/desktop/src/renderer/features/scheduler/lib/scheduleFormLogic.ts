@@ -50,7 +50,7 @@ import {
 } from '@cindy/maker-scheduler/github-item';
 import { parseScheduleDeadline } from '@cindy/maker-shared/schedule-form';
 
-export const EFFORT_VALUES = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+export const EFFORT_VALUES = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
 export type EffortValue = (typeof EFFORT_VALUES)[number];
 
 export function isEffortValue(v: string): v is EffortValue {

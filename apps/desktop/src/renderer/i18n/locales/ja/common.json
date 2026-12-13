@@ -4794,6 +4794,7 @@
           "menu": "API 料金見積もりを編集",
           "title": "{{model}} の API 料金見積もり",
           "description": "自分の API またはサブスクリプション経路の使用量見積もりにのみ使われ、プロバイダーの実際の請求は変わりません。",
+          "subscriptionEstimateHint": "サブスクリプション・公式 API 価格から概算",
           "currency": "通貨",
           "input": "入力",
           "output": "出力",
@@ -15732,6 +15733,7 @@
     }
   },
   "common": {
+    "save": "保存",
     "dismiss": "閉じる"
   },
   "commonUi": {
@@ -17537,6 +17539,13 @@
       "editCancelAria": "編集をキャンセル（Esc）",
       "syntheticContinueLabel": "未完了のタスクを続行（システム指示）",
       "syntheticTriggerLabel": "システム指示",
+      "mergePrevious": "前のメッセージに結合",
+      "mergedMentionEdit": "ファイルやフォルダーの参照は別のメッセージで送信してください。編集中の内容は保持されています。",
+      "confirmAttachmentEdit": "添付先を確認",
+      "checkAttachmentGroups": "表示された文章に添付して保存しますか？",
+      "attachToWholeEdit": "編集後の文章では元の添付先を特定できません。残っている添付をメッセージ全体に付けて保存しますか？ キャンセルすると編集を続けられます。",
+      "mergePreviousGroup": "連続する {{count}} 件を結合",
+      "mergeUnavailable": "これらのメッセージは現在結合できません。",
       "holdAction": "送信を一時停止",
       "releaseHoldAction": "送信を再開",
       "heldRowLabel": "このメッセージから一時停止",
@@ -20033,7 +20042,10 @@
       "waitingWorkflowProgress": "Workflow を待機中 · {{done}}/{{total}} Agent",
       "turnStart": "{{name}} さん、対応中です…",
       "issueTip": "{{name}} さん、/issue でフィードバックや提案をお寄せください",
-      "runningTool": "{{tool}} を実行中…"
+      "runningTool": "{{tool}} を実行中…",
+      "waitingBackgroundTool": "バックグラウンドツールを待機中：{{tool}}",
+      "waitingBackgroundTools": "{{count}} 件のバックグラウンドツールを待機中：{{tool}}",
+      "waitingBackgroundToolGeneric": "バックグラウンドツールを待機中…"
     },
     "remoteSession": {
       "reconnecting": "被制御デバイスとの接続が切れました。再接続中…",
@@ -21537,7 +21549,8 @@
     "high": "高",
     "xhigh": "超高",
     "max": "最高",
-    "ultra": "究極"
+    "ultra": "究極",
+    "persistent": "持続"
   },
   "scheduler": {
     "resident": {
@@ -24067,9 +24080,11 @@
       "label": "コラボレーションモード",
       "single": "単独",
       "team": "チーム",
-      "newHint": "新機能：複数のメンバーを複数のコンピューターに配置できます"
+      "newHint": "新機能：複数のメンバーを複数のコンピューターに配置できます",
+      "creatingHint": "メンバーの作成が終わると切り替えられます"
     },
     "newTaskTeam": {
+      "plannerTitle": "新規タスク · チーム編成",
       "lead": "Lead",
       "writeToLead": "Lead にメッセージを書く",
       "createTogether": "最初のメッセージを送信すると、タスクとチームが同時に作成されます",
@@ -24078,11 +24093,15 @@
       "teamCount_other": "チーム · {{count}} 人",
       "members": "チームメンバー：{{names}}",
       "sendAndEnable": "送信してコラボレーションを開始",
-      "firstMessageSent": "最初のメッセージを Lead に送信しました"
+      "firstMessageSent": "最初のメッセージを Lead に送信しました。"
     },
     "teamProgress": {
-      "title": "チーム作成の進行状況",
-      "summary": "{{total}} 人中 {{created}} 人を作成しました",
+      "title": "作成の進捗",
+      "summary": "{{created}} / {{total}} 準備完了",
+      "headingCreating": "作成中 {{created}} / {{total}}",
+      "creatingTeam": "作成中",
+      "batching": "同じコンピューターでは一度に最大2人、異なるコンピューターでは並行して作成できます。",
+      "backgroundHint": "閉じてもバックグラウンドで続行し、完了すると会話に概要が表示されます",
       "initialInstructionNotSent": "最初のタスクは送信されませんでした",
       "initialInstructionUnconfirmed": "最初のタスクが送信されたか確認できません",
       "rosterCandidate": "メンバー一覧に同名のメンバーがいます：{{name}}",
@@ -24092,6 +24111,7 @@
       "edit": "チームを編集",
       "background": "バックグラウンドで続行",
       "done": "完了",
+      "checkingTeam": "チームを確認中…",
       "softLimitExceeded": "チームの人数が推奨上限を超えています。",
       "rosterUnavailable": "メンバー一覧を確認できませんでした。",
       "noCandidates": "同名のメンバーは見つかりませんでした。",
@@ -24147,37 +24167,37 @@
       "closeAddMember": "メンバー追加を閉じる",
       "addMemberHint": "役割を選んでメンバーを追加し、右側で設定を調整します。",
       "favorites": {
-        "title": "お気に入り",
-        "navigation": "お気に入りとテンプレート",
-        "new": "新しいお気に入り",
-        "saveNew": "新しいお気に入りとして保存",
-        "empty": "お気に入りはまだありません。",
-        "unavailable": "このコンピューターではチームのお気に入りを保存できません。",
+        "title": "保存済みチーム",
+        "navigation": "保存済みチームとテンプレート",
+        "new": "新しい保存済みチーム",
+        "saveNew": "新しいチームとして保存",
+        "empty": "保存済みチームはまだありません。",
+        "unavailable": "このコンピューターではチームを保存できません。",
         "customized": "カスタマイズ済み",
-        "save": "チームをお気に入りに保存",
-        "saved": "お気に入りに保存済み",
-        "remove": "チームをお気に入りから削除",
-        "removeNamed": "{{name}}をお気に入りから削除",
+        "save": "チームを保存",
+        "saved": "チーム保存済み",
+        "remove": "保存済みチームから削除",
+        "removeNamed": "保存済みチームから{{name}}を削除",
         "rename": "名前を変更",
         "renameNamed": "{{name}}の名前を変更",
-        "name": "お気に入りの名前",
-        "limit": "お気に入りは50件まで保存できます。新しく保存するには1件削除してください。",
+        "name": "保存済みチームの名前",
+        "limit": "チームは50件まで保存できます。新しく保存するには1件削除してください。",
         "invalid": "確認が必要な設定があります。",
         "conflict": "この保存済みチームは別の場所で更新されました。",
-        "writeFailed": "お気に入りの変更を保存できませんでした。",
+        "writeFailed": "チームの変更を保存できませんでした。",
         "fix": {
           "executionDevice": "このメンバーを実行するコンピューターを確認してください。",
           "companion": "選択した仲間を確認してください。",
           "model": "モデルと権限を確認してください。",
           "project": "利用できるプロジェクトのディレクトリを選択してください。",
-          "directoryUnchecked": "フォルダーは未確認です。コンピューターがオンラインになったら、もう一度お気に入りを適用してください。",
+          "directoryUnchecked": "フォルダーは未確認です。コンピューターがオンラインになったら、保存済みチームをもう一度適用してください。",
           "worktree": "利用できるワークツリーのブランチを選択してください。"
         },
         "blank": "空の編成",
-        "modified": "変更済み",
-        "saveChanges": "変更を保存",
-        "restore": "お気に入りの内容に戻す",
-        "removeModifiedWarning": "このお気に入りには未保存の変更があります。お気に入りから外すと、その変更も失われます。",
+        "modified": "未保存",
+        "saveChanges": "チームの変更を保存",
+        "restore": "保存済みチームの内容に戻す",
+        "removeModifiedWarning": "このチームには未保存の変更があります。保存済みチームから削除すると、その変更も失われます。",
         "keepFavorite": "そのままにする"
       },
       "templates": "共通テンプレート",
@@ -27367,6 +27387,8 @@
       "unavailable": "未接続、またはこのモデルは今選べません",
       "limited": "クォータを使い切りました",
       "limitedUntil": "クォータを使い切りました。{{reset}} に回復",
+      "belowReserve": "最低保留クォータに達しました",
+      "belowReservePercent": "最低保留クォータ（{{percent}}%）に達しました",
       "tight": "5 時間のクォータがほぼ上限のため、今は使いません",
       "cheapest": "定価が最も安い",
       "cheapestFree": "サブスクリプションのクォータが残っており、追加費用なし",
@@ -27397,6 +27419,14 @@
       "autoSwitch": {
         "title": "問題が起きたらソースを自動で切り替える",
         "hint": "このルートで使用中のソースに問題が起きたら、次に使えるソースへ自動で切り替え、そのターンの下に記録します。オフにすると、エラー時に切り替えを提案するだけです。"
+      },
+      "reservePercent": {
+        "title": "最低保留クォータ",
+        "hint": "従量課金ソースには適用されません",
+        "off": "設定しない (0%)",
+        "option": "{{percent}}% を残す",
+        "optionRecommended": "{{percent}}% を残す（推奨）",
+        "summary": "クォータ ≥{{percent}}% 維持"
       },
       "newRoute": "ルートを作成",
       "newRouteName": "新しいルート",

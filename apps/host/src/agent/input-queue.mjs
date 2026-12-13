@@ -748,6 +748,20 @@ export function createInputQueue(deps) {
       return command(id, (state, admission) =>
         withSessionRouteLock(id, () => fn(state, admission, signal), signal), options);
     }
+    function editLocalQueue(id, opts, check, edit) {
+      const boundary = parseControlBoundary(id, opts);
+      return mutate(id, async (state, admission) => {
+        const recheck = () => {
+          check();
+          assertEditBoundary(id, boundary);
+          assertTaskAcceptsInput(id);
+          if (state.admission !== admission) throwIpcError('PRECONDITION_FAILED', 'Input superseded');
+        };
+        await prepareLocalQueueMove(id, deps.readSession, recheck);
+        recheck();
+        return edit();
+      }, boundary, true);
+    }
     async function awaitPreviousWriterSnapshot(id, state, admission, recheck) {
       if (!writerAdmission || !state.snapshotWriter || (!state.pendingSnapshotWrites && !state.persistenceError)
           || state.snapshotLease === writerAdmission.current()) {
@@ -2097,7 +2111,7 @@ export function createInputQueue(deps) {
                 }, rebind));
               }
               return stamped;
-            });
+            }, item.attachmentEditApproval);
             accepted = result.updated;
             if (accepted) {
               const refs = attachments?.collectRefs(prepared.item) ?? new Set();
@@ -2124,18 +2138,10 @@ export function createInputQueue(deps) {
         return editPendingQueue(id, () => coordinator.confirmPendingEdit(id, clientId, handle, savedText));
       },
       moveLocal(id, clientId, index, opts, check) {
-        const boundary = parseControlBoundary(id, opts);
-        return mutate(id, async (state, admission) => {
-          const recheck = () => {
-            check();
-            assertEditBoundary(id, boundary);
-            assertTaskAcceptsInput(id);
-            if (state.admission !== admission) throwIpcError('PRECONDITION_FAILED', 'Input superseded');
-          };
-          await prepareLocalQueueMove(id, deps.readSession, recheck);
-          recheck();
-          return coordinator.move(id, clientId, index);
-        }, boundary, true);
+        return editLocalQueue(id, opts, check, () => coordinator.move(id, clientId, index));
+      },
+      mergeLocal(id, clientIds, opts, check) {
+        return editLocalQueue(id, opts, check, () => coordinator.mergeManualQueue(id, clientIds));
       },
       async move(id, clientId, index, options) {
         const anchor = requireQueueMoveAnchor(options);
@@ -2290,6 +2296,25 @@ export function createInputQueue(deps) {
         assertCurrent();
         return { inputDeliveryVersion: 1, deliveryReceipts,
           dispatchedInput: coordinator.getDispatchedInput(id, deliveryClientIds) };
+      },
+      async hasKnownInput(id, clientId) {
+        await coordinator.ensureQueueRestored(id);
+        await flushed(id);
+        assertCurrent();
+        if (
+          coordinator.hasKnownClientId(id, clientId) ||
+          coordinator.hasQueuedItemWhere(id, () => true, { includeRecovery: true }) ||
+          executor.isRunning(id) ||
+          deps.getMaker?.()?.getSession(id)?.isTurnRunning?.() === true
+        ) return true;
+        if (deps.hasAnyPersistedMessage) {
+          const persisted = (await deps.hasAnyPersistedMessage(id)) === true;
+          assertCurrent();
+          return persisted;
+        }
+        const persisted = (await deps.getPersistedClientIds?.(id, [clientId]))?.has(clientId) === true;
+        assertCurrent();
+        return persisted;
       },
       whenTurnErrorPersisted: (id, persistId) => executor.whenTurnErrorPersisted?.(id, persistId) ?? Promise.resolve(),
       getHistoryToolName: (id, toolUseId) => executor.getHistoryToolName?.(id, toolUseId) ?? '',

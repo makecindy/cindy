@@ -502,6 +502,7 @@ export interface MobileMakerTransport {
     providerOrder?: string[];
     modelVisibilityOverrides?: Record<string, boolean>;
   }>;
+  requestProviderModelsAutoRefresh?(): Promise<void>;
   getSession(sessionId: string): Promise<RemoteSession>;
   confirmMissingCreationSession(sessionId: string, error: unknown): Promise<boolean>;
   prewarmSession(sessionId: string, createOpts: unknown): Promise<unknown>;
@@ -1272,6 +1273,8 @@ export function createMobileMakerTransport({
     navigateSessionTree: (sessionId, entryId, options) =>
       call("maker:navigate-session-tree", [sessionId, entryId, options]),
     listProviders: (retainedModel) => call("maker:provider:list", providerPickerListArgs(retainedModel)),
+    requestProviderModelsAutoRefresh: () =>
+      call<unknown>("maker:provider:models-auto-refresh", ["model-selector-open"]).then(() => undefined),
     getSession: (sessionId) => call("local-db:sessions:get", [sessionId]),
     async confirmMissingCreationSession(sessionId, error) {
       if (!(error instanceof Error) || error.message !== 'session not found' || 'code' in error

@@ -19,6 +19,7 @@ import {
   MOBILE_MODEL_DISPLAY_NAME_PREFIX,
   flushModelDisplayNameCache,
   isModelCatalogPending,
+  recordModelDisplayName,
   useModelDisplayName,
   type ModelDisplayCatalogState,
   type ModelDisplayNameTarget,
@@ -138,5 +139,35 @@ describe('输入框模型药丸的展示名缓存', () => {
       catalog: { loading: false, error: null, ready: true },
     })).toBe('Relocated model');
     expect(await show({ target, catalog: loading })).toBe('claude-opus-5-5');
+  });
+
+  it('records resolved catalogProviderId for default-provider targets and supports direct handoff seeding', async () => {
+    await act(async () => {
+      setMobileAuthOwner('user-1');
+      await flushModelDisplayNameCache();
+    });
+    const defaultTarget: ModelDisplayNameTarget = {
+      ...target,
+      providerId: null,
+    };
+    expect(await show({
+      target: defaultTarget,
+      catalogName: 'Claude Opus 5.5',
+      catalogProviderId: 'cindy',
+      catalog: { loading: false, error: null, ready: true },
+    })).toBe('Claude Opus 5.5');
+    expect(await show({ target, catalog: loading })).toBe('Claude Opus 5.5');
+
+    const seededTarget: ModelDisplayNameTarget = {
+      deviceId: 'mac-studio',
+      providerId: 'xd',
+      agentKind: 'claude-code',
+      modelId: 'anthropic/claude-opus-5-5',
+    };
+    await act(async () => {
+      recordModelDisplayName(seededTarget, 'Claude Opus 5.5 Seeded');
+      await flushModelDisplayNameCache();
+    });
+    expect(await show({ target: seededTarget, catalog: loading })).toBe('Claude Opus 5.5 Seeded');
   });
 });

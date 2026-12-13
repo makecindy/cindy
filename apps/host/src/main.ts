@@ -204,7 +204,7 @@ import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/c
 import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.js';
 import { getDbClient, setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
 import { waitForRetainedDbClient } from '../../desktop/src/main/localDb/client/pendingOperations.ts';
-import { loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot, getPersistedInputClientIds, listResumableQueuedSessionIds, hasPendingStartupQueueError } from '../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot, getPersistedInputClientIds, hasAnyPersistedSessionMessage, listResumableQueuedSessionIds, hasPendingStartupQueueError } from '../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { getSessionRowSnapshot } from '../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { parseOrcaRemoteLead } from '../../desktop/src/shared/orcaRemoteWorker.js';
 import { StartupQueuedInputResumeRunner } from '../../desktop/src/main/maker-ipc/startupQueuedInputResume.js';
@@ -462,7 +462,7 @@ import { imAttachmentsRoot, removeImSessionAttachmentDirs } from '../../desktop/
 const DEFAULT_VOICE_INPUT_SETTINGS = getDefaultVoiceInputSettings();
 configureGhostSnapshotProcess(createSnapshotProcess);
 const VALID_EFFORTS: Record<string, true> = {
-  minimal: true, low: true, medium: true, high: true, xhigh: true, max: true, ultra: true,
+  minimal: true, low: true, medium: true, high: true, xhigh: true, max: true, ultra: true, persistent: true,
 };
 const VALID_PERMISSION_MODES: Record<string, true> = {
   ask: true, default: true, acceptEdits: true, plan: true, auto: true, bypassPermissions: true,
@@ -1136,6 +1136,16 @@ let claudeProxy: ReturnType<typeof createHostClaudeProxyRuntime> | null = null;
 let orca: HostOrca | null = null;
 let mcpRuntime: ReturnType<typeof createHostMcpRuntime> | null = null;
 let agentAuth: ReturnType<typeof createHostAgentAuth> | null = null;
+const broadcastReferenceModelPricingChanged = () => {
+  notifyUsagePricingChanged();
+  eventHub.publish({
+    type: 'plugin_push',
+    channel: REFERENCE_MODEL_PRICING_CHANGED_CHANNEL,
+    payload: getReferenceModelPricing({
+      providers: agentGraph?.modelContext.getSelectableCatalog().providers,
+    }),
+  });
+};
 const usagePricing = createHostUsagePricing({
   profileDir,
   modelAccessApiBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl,
@@ -1144,6 +1154,7 @@ const usagePricing = createHostUsagePricing({
     channel: MODEL_PRICING_CHANGED_CHANNEL,
     payload: pricing,
   }),
+  onLedgerCurrencyChanged: broadcastReferenceModelPricingChanged,
 });
 let flushPendingDefaultClaudeInvalidation: (() => Promise<void>) | null = null;
 let flushPendingDefaultXaiInvalidation: (() => Promise<void>) | null = null;
@@ -1891,6 +1902,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     refreshHostMakerMemorySettings(makerMemory, dataDir, ownerId);
     agentGraph = createHostAgentGraph({
       deviceLink: () => deviceLink,
+      readProviderGroupBinding: id => hostProviderBindings.readProviderGroupBinding(id),
       appVersion: layout.version,
       onSessionClose: (id, close) => {
         if (!close.transient && (close.reason === 'requested' || close.reason === 'unexpected'))
@@ -2530,6 +2542,7 @@ const inputQueue = createInputQueue({
   persistQueueSnapshot: saveAgentInputQueueSnapshot,
   loadQueueSnapshot: loadAgentInputQueueSnapshotState,
   getPersistedClientIds: getPersistedInputClientIds,
+  hasAnyPersistedMessage: hasAnyPersistedSessionMessage,
   markStarted: markSessionTurnStartedDurable,
   markEnded: (sessionId: string, endedAt: number, assertAdmission?: () => void, assertUndispatchedCurrent?: () => void) => assertAdmission
     ? markGoalTurnEndedDurable(sessionId, endedAt, assertAdmission)
@@ -3334,16 +3347,7 @@ const hostProviderSettings = {
     eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.PROVIDER_CHANGED, payload: {} });
     tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {}, getActiveDataOwnerPushStamp());
   },
-  broadcastReferenceModelPricingChanged: () => {
-    notifyUsagePricingChanged();
-    eventHub.publish({
-      type: 'plugin_push',
-      channel: REFERENCE_MODEL_PRICING_CHANGED_CHANNEL,
-      payload: getReferenceModelPricing({
-        providers: agentGraph?.modelContext.getSelectableCatalog().providers,
-      }),
-    });
-  },
+  broadcastReferenceModelPricingChanged,
 };
 const readSessionOwnerStamp = () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp();
 const hostProfile = createHostProfile({
@@ -5424,13 +5428,15 @@ function startDeviceLink(): void {
           return link.targets(id, botId);
         },
       },
-      async uploadAvatar(image, assertCurrent) {
+      async uploadAvatar(image, assertCurrent, settle) {
+        await settle?.();
         assertCurrent();
         const base = chatEndpoints(chatRealm()).ossApiBaseUrl;
         if (!base) throw new Error('AVATAR_UPLOAD_FAILED');
         const result = await uploadPublicAsset({
           getBaseUrl: () => base, getToken: () => currentSessionToken,
-          fetchImpl: (url, init) => {
+          fetchImpl: async (url, init) => {
+            await settle?.();
             assertCurrent();
             return hostOutbound.outboundFetch(url, init);
           },
@@ -5583,6 +5589,8 @@ function startDeviceLink(): void {
       publish: event => eventHub.publish(event),
     }, request) : null,
     inputDelivery: inputQueue.inputDelivery,
+    hasKnownInput: inputQueue.hasKnownInput,
+    getWorktreeProvisioning: () => hostWorktreeProvisioning,
     piSubagent: piSubagentControl,
     piKernel: agentGraph ? createHostPiKernelProvider({
       manager: agentGraph.piKernel,
@@ -5667,6 +5675,7 @@ function startDeviceLink(): void {
     readMachineStatus: () => readHostMachineStatus(() =>
       agentGraph?.maker.listActiveSessions().filter(session => session.isTurnRunning()).length ?? 0),
     hasPendingQueuedWork: id => inputQueue.hasPendingQueuedWork(id),
+    hasQueuedItems: id => inputQueue.hasQueuedItems(id),
     readSessionActivityMeta: readHostSessionActivityMeta,
     getHistoryToolName: (id, toolUseId) => inputQueue.getHistoryToolName(id, toolUseId),
     isBusyForProjectArchive: isHostTaskBusyForArchive,

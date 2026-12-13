@@ -4794,6 +4794,7 @@
           "menu": "编辑 API 估价",
           "title": "{{model}} API 估价",
           "description": "仅用于估算你自己的 API 或订阅通道用量，不会改变供应商的实际账单。",
+          "subscriptionEstimateHint": "订阅 · 按官方 API 价估算",
           "currency": "币种",
           "input": "输入",
           "output": "输出",
@@ -15732,6 +15733,7 @@
     }
   },
   "common": {
+    "save": "保存",
     "dismiss": "关闭"
   },
   "commonUi": {
@@ -17537,6 +17539,13 @@
       "editCancelAria": "取消编辑（Esc）",
       "syntheticContinueLabel": "继续未完成的任务（系统指令）",
       "syntheticTriggerLabel": "系统指令",
+      "mergePrevious": "合并到上一条",
+      "mergedMentionEdit": "请单独发送文件或目录引用。当前编辑内容已保留。",
+      "confirmAttachmentEdit": "确认附件归属",
+      "checkAttachmentGroups": "按以下段落和附件的对应关系保存？",
+      "attachToWholeEdit": "无法确定剩余附件原本对应的段落。将它们作为整条编辑后消息的附件保存？取消可继续编辑。",
+      "mergePreviousGroup": "合并连续 {{count}} 条消息",
+      "mergeUnavailable": "这些消息当前无法合并。",
       "holdAction": "暂停发送",
       "releaseHoldAction": "继续发送",
       "heldRowLabel": "从这条开始暂停",
@@ -20033,7 +20042,10 @@
       "waitingWorkflowProgress": "正在等待 Workflow · {{done}}/{{total}} Agent",
       "turnStart": "正在处理，{{name}}",
       "issueTip": "{{name}}，试试用 /issue 给我们提反馈或建议",
-      "runningTool": "{{tool}} 运行中…"
+      "runningTool": "{{tool}} 运行中…",
+      "waitingBackgroundTool": "等待后台工具：{{tool}}",
+      "waitingBackgroundTools": "等待 {{count}} 个后台工具：{{tool}}",
+      "waitingBackgroundToolGeneric": "等待后台工具完成…"
     },
     "remoteSession": {
       "reconnecting": "与远程设备的连接中断，正在重连…",
@@ -21537,7 +21549,8 @@
     "high": "高",
     "xhigh": "超高",
     "max": "最高",
-    "ultra": "极致"
+    "ultra": "极致",
+    "persistent": "持久"
   },
   "scheduler": {
     "resident": {
@@ -24067,9 +24080,11 @@
       "label": "协同方式",
       "single": "单个",
       "team": "团队",
-      "newHint": "新功能：一次编排多个成员，分到多台电脑"
+      "newHint": "新功能：一次编排多个成员，分到多台电脑",
+      "creatingHint": "正在创建成员，建好后可以切换"
     },
     "newTaskTeam": {
+      "plannerTitle": "新建任务 · 团队编排",
       "lead": "Lead",
       "writeToLead": "写给 Lead 的话",
       "createTogether": "发送第一句话时，任务和团队一起创建",
@@ -24078,11 +24093,15 @@
       "teamCount_other": "团队 · {{count}} 人",
       "members": "已配置成员：{{names}}",
       "sendAndEnable": "发送并开启协同",
-      "firstMessageSent": "第一句话已发给 Lead"
+      "firstMessageSent": "第一句话已发给 Lead。"
     },
     "teamProgress": {
-      "title": "团队创建进度",
-      "summary": "已创建 {{created}} 位，共 {{total}} 位",
+      "title": "创建进度",
+      "summary": "{{created}} / {{total}} 已就绪",
+      "headingCreating": "正在创建 {{created}} / {{total}}",
+      "creatingTeam": "正在创建",
+      "batching": "同一台电脑最多两个一批，不同电脑可以同时建。",
+      "backgroundHint": "关掉也会在后台继续，建好后对话里会有汇总",
       "initialInstructionNotSent": "首条任务未派发",
       "initialInstructionUnconfirmed": "首条任务是否派发尚未确认",
       "rosterCandidate": "名单中有同名成员：{{name}}",
@@ -24092,14 +24111,15 @@
       "edit": "编辑团队",
       "background": "在后台继续",
       "done": "完成",
+      "checkingTeam": "核实中…",
       "softLimitExceeded": "团队人数已超过建议上限。",
       "rosterUnavailable": "暂时无法核对名单。",
       "noCandidates": "名单中未找到同名成员。",
       "status": {
         "pending": "排队中",
         "creating": "创建中",
-        "created": "已建好",
-        "not-created": "未建成",
+        "created": "已就绪",
+        "not-created": "没建成",
         "uncertain": "待核实",
         "not-started": "未开始"
       },
@@ -24147,37 +24167,37 @@
       "closeAddMember": "关闭添加成员",
       "addMemberHint": "点一个角色就加进团队，细节在右边改。",
       "favorites": {
-        "title": "收藏",
-        "navigation": "收藏和通用模板",
-        "new": "新的收藏",
-        "saveNew": "存为新的收藏",
-        "empty": "还没有收藏。",
-        "unavailable": "这台任务电脑暂不能保存收藏。",
+        "title": "常用团队",
+        "navigation": "常用团队和通用模板",
+        "new": "新的常用团队",
+        "saveNew": "存为新的常用团队",
+        "empty": "还没有常用团队。",
+        "unavailable": "这台任务电脑暂不能保存常用团队。",
         "customized": "已自定义",
-        "save": "存为收藏",
-        "saved": "已收藏",
-        "remove": "取消收藏",
-        "removeNamed": "取消收藏「{{name}}」",
+        "save": "存为常用团队",
+        "saved": "已存为常用团队",
+        "remove": "从常用团队移除",
+        "removeNamed": "从常用团队移除「{{name}}」",
         "rename": "改名",
         "renameNamed": "为「{{name}}」改名",
-        "name": "收藏名称",
-        "limit": "最多保存 50 个收藏。先取消一个，再保存新的。",
+        "name": "常用团队名称",
+        "limit": "最多保存 50 个常用团队。先移除一个，再保存新的。",
         "invalid": "有设置需要修正。",
         "conflict": "这条常用团队已在别处更新。",
-        "writeFailed": "无法保存收藏的更改。",
+        "writeFailed": "无法保存团队修改。",
         "fix": {
           "executionDevice": "请检查这个成员的运行设备。",
           "companion": "请检查选中的伙伴。",
           "model": "请检查模型和权限。",
           "project": "请选择可用的项目目录。",
-          "directoryUnchecked": "目录尚未核验。电脑在线后，请重新套用收藏。",
+          "directoryUnchecked": "目录尚未核验。电脑在线后，请重新套用这个常用团队。",
           "worktree": "请选择可用的 worktree 分支。"
         },
         "blank": "空白编排",
-        "modified": "已修改",
-        "saveChanges": "保存修改",
-        "restore": "还原为收藏原样",
-        "removeModifiedWarning": "这条收藏还有没保存的修改，取消收藏后修改也会一起丢掉。",
+        "modified": "修改未保存",
+        "saveChanges": "保存团队修改",
+        "restore": "还原为已保存的团队",
+        "removeModifiedWarning": "这个团队还有未保存的修改。从常用团队移除后，这些修改也会丢失。",
         "keepFavorite": "先不"
       },
       "templates": "通用模板",
@@ -27366,6 +27386,8 @@
       "unavailable": "没有连接，或这个模型现在不可选",
       "limited": "配额用完了",
       "limitedUntil": "配额用完了，{{reset}} 恢复",
+      "belowReserve": "已触及最低保留配额",
+      "belowReservePercent": "已触及最低保留配额 {{percent}}%",
       "tight": "5 小时配额快满了，先不用",
       "cheapest": "标价最低",
       "cheapestFree": "订阅还有配额，不另外花钱",
@@ -27396,6 +27418,14 @@
       "autoSwitch": {
         "title": "出问题时自动换来源",
         "hint": "这条路由正在用的来源出问题时，自动换到下一个能用的来源，并在那一轮下面写明。关掉后只在出错时提议换来源。"
+      },
+      "reservePercent": {
+        "title": "最低保留配额",
+        "hint": "按量付费不受影响",
+        "off": "不保留 (0%)",
+        "option": "保留 {{percent}}%",
+        "optionRecommended": "保留 {{percent}}%（推荐）",
+        "summary": "保留 ≥{{percent}}%"
       },
       "newRoute": "新建路由",
       "newRouteName": "新路由",
