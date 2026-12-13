@@ -52,6 +52,7 @@ overrides:
   compression@^1.0.0: ^1.8.2
   prosemirror-model@^1.0.0: ^1.25.13
   prosemirror-view@^1.0.0: ~1.42.3
+  prosemirror-transform@^1.0.0: ^1.13.0
   source-map-js@^1.0.0: ^1.2.2
   unzipper@^0.10.0: ^0.12.4
   hono@^4.0.0: ^4.13.16
