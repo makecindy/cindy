@@ -161,6 +161,35 @@ export const other = () => new Worker(new URL('./fallback.worker.js', import.met
   assert.ok(!inputs.includes(fallback));
 });
 
+test('tracks a worker and its dependencies through a linked base directory', async () => {
+  const source = path.join(dir, 'worker-base');
+  const linked = path.join(dir, 'worker-alias');
+  await mkdir(source);
+  await symlink(source, linked, 'junction');
+  const worker = path.join(source, 'local.worker.ts');
+  const value = path.join(source, 'value.ts');
+  const content = "new Worker(new URL('./local.worker.ts', import.meta.url), { type: 'module' });";
+  await writeFile(value, 'export const value = 17;');
+  await writeFile(worker, "import { value } from './value'; self.postMessage(value);");
+  const file = path.join(linked, 'start.ts');
+  await writeFile(file, content);
+  const scanned = await scanPage(adhocPage(file));
+  assert.ok(scanned.inputs.includes(worker));
+  assert.ok(scanned.inputs.includes(value));
+
+  const main = path.join(dir, 'linked-comparison.ts');
+  await writeFile(main, "import './worker-alias/start';");
+  const old = path.join(linked, 'start.tsx');
+  const bundle = await buildPage(adhocPage(main), {
+    has: file => file === old,
+    get: file => file === old ? content : undefined,
+    resolve: candidate => candidate + '.tsx' === old ? old : undefined,
+  });
+  assert.ok(bundle.inputs.includes(old));
+  assert.ok(bundle.inputs.includes(worker));
+  assert.ok(bundle.inputs.includes(value));
+});
+
 test('uses the exact static worker from the comparison snapshot', async () => {
   const file = path.join(dir, 'comparison.ts');
   const old = path.join(dir, 'before.worker.js');

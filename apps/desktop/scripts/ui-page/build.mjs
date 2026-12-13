@@ -10,7 +10,7 @@ import tailwind from 'tailwindcss';
 import loadConfig from 'tailwindcss/loadConfig.js';
 import picomatch from 'picomatch';
 
-export const desktop = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
+export const desktop = realpathSync(fileURLToPath(new URL('../..', import.meta.url)));
 export const root = path.resolve(desktop, '../..');
 const renderer = path.join(desktop, 'src/renderer');
 const harness = fileURLToPath(new URL('./harness/', import.meta.url));
@@ -204,7 +204,7 @@ async function rewriteWorkerUrls(file, contents, imports, overlay) {
     getSourceFile: name => path.resolve(name) === file ? source : undefined,
   }).getTypeChecker();
   const dir = path.dirname(file);
-  const base = file.startsWith(renderer + path.sep) ? renderer : dir;
+  const base = [renderer, realpathSync(renderer)].find(root => file.startsWith(root + path.sep)) ?? dir;
   const edits = [];
   function visit(node) {
     if (!ts.isNewExpression(node) || node.expression.getText(source) !== 'Worker') {
@@ -224,7 +224,7 @@ async function rewriteWorkerUrls(file, contents, imports, overlay) {
     const target = path.resolve(dir, specifier.text);
     if (!target.startsWith(base + path.sep)) return;
     if (!overlay?.has(target) && (!statSync(target, { throwIfNoEntry: false })?.isFile()
-      || !realpathSync(target).startsWith(base + path.sep))) return;
+      || !realpathSync(target).startsWith(realpathSync(base) + path.sep))) return;
     let binding = `__ui_worker_${imports.length}`;
     while (contents.includes(binding)) binding += '_';
     imports.push(`import ${binding} from ${JSON.stringify(specifier.text + '?worker')};`);
