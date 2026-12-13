@@ -235,6 +235,18 @@ describe('executePreRunHook', () => {
     expect(formatPreRunHookFailure({ ...result, stderrTruncated: true })).toContain('10108');
   });
 
+  it('reports a missing dependency when node -e prints a warning before require fails', async () => {
+    const missing = `./cindy-missing-check-${process.pid}.cjs`;
+    const command = `node -e "console.error('Windows service lookup failed (10108)'); require('${missing}')"`;
+    const result = await executePreRunHook({ command, stdinPayload: payload });
+    expect(result.decision).toBe('block');
+    expect(result.stderr).toContain('Windows service lookup failed (10108)');
+    expect(result.stderr).toContain('Require stack:');
+    expect(formatPreRunHookFailure(result)).toBe(
+      `pre-run hook failed with exit code 1: Error: Cannot find module '${missing}'`,
+    );
+  });
+
   it('recognizes a Node crash location before truncating a long path', () => {
     const location = `/tmp/${'x'.repeat(220)}/gate.mjs:1520`;
     expect(formatPreRunHookFailure({
