@@ -330,7 +330,7 @@ export async function resumePersistedRemoteCreation(
     firstMessage: DesktopRemoteOutboxCreationRecord['firstMessage'];
     files: AttachedFile[] | undefined;
     collabOptions?: Record<string, unknown>;
-  }) => Promise<boolean>,
+  }) => Promise<boolean | 'retry-persistence'>,
   options?: {
     onEditAfterFailureNavigate?: (sessionId: string) => void;
   },
@@ -580,15 +580,26 @@ export async function resumePersistedRemoteCreation(
     });
     let accepted = false;
     if (workDir) {
-      accepted = await dispatchFirstMessage({
-        deviceId: record.deviceId,
-        sessionId: record.sessionId,
-        workingDir: workDir,
-        createArgs: effectiveCreateArgs,
-        firstMessage: record.firstMessage,
-        files,
-        ...(record.collabOptions ? { collabOptions: record.collabOptions } : {}),
-      });
+      let backoffMs = 3_000;
+      while (isCurrentCreation()) {
+        const result = await dispatchFirstMessage({
+          deviceId: record.deviceId,
+          sessionId: record.sessionId,
+          workingDir: workDir,
+          createArgs: effectiveCreateArgs,
+          firstMessage: record.firstMessage,
+          files,
+          ...(record.collabOptions ? { collabOptions: record.collabOptions } : {}),
+        });
+        if (!isCurrentCreation()) return;
+        if (result !== 'retry-persistence') {
+          accepted = result;
+          break;
+        }
+        const action = await waitForRemoteCreationReconnect(record.sessionId, record.deviceId, backoffMs);
+        if (action === 'cancelled' || !isCurrentCreation()) return;
+        backoffMs = Math.min(backoffMs * 2, 15_000);
+      }
     }
     if (!isCurrentCreation()) return;
     if (!accepted) {

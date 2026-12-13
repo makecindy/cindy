@@ -297,6 +297,30 @@ afterEach(() => {
 });
 
 describe('renderer input queue facade', () => {
+  it.each(['queue', 'steer'] as const)('does not project a %s before its local write succeeds', async (mode) => {
+    setDataOwnerGeneration('projection-write-failure');
+    resetDesktopRemoteOutboxForTest();
+    const sid = `pending-write-projection-${mode}`;
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    makerChatStore.initGlobalListeners();
+    let rejectWrite!: (error: Error) => void;
+    const bridge = (globalThis as unknown as { window: { electronAPI: Record<string, unknown> } }).window.electronAPI;
+    const upsert = vi.fn(() => new Promise<void>((_resolve, reject) => { rejectWrite = reject; }));
+    bridge.remoteOutbox = { list: vi.fn(async () => []), upsert, remove: vi.fn(async () => {}), removeSession: vi.fn(async () => {}) };
+    const send = mode === 'steer' ? makerChatStore.steerMessage : makerChatStore.sendMessage;
+    const sending = send(sid, 'still in the composer', MODEL, EFFORT, PERM, WD);
+    await vi.waitFor(() => expect(upsert).toHaveBeenCalledOnce());
+    projectionHandler?.(projection(sid));
+    expect(makerChatStore.getSnapshot(sid).pendingQueue).toEqual([]);
+    rejectWrite(new Error('ENOSPC'));
+    expect(await sending).toBe(false);
+    projectionHandler?.(projection(sid));
+    expect(makerChatStore.getSnapshot(sid).pendingQueue).toEqual([]);
+    expect(makerChatStore.getSnapshot(sid).messages).toEqual([]);
+    expect(remoteInvoke.mock.calls.some((call) => ['maker:input:enqueue', 'maker:input:steer'].includes(call[1]))).toBe(false);
+    resetDesktopRemoteOutboxForTest();
+  });
+
   it('does not accept a late outbox write after the sending account changes', async () => {
     setDataOwnerGeneration('outbox-old-owner');
     resetDesktopRemoteOutboxForTest();

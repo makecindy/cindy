@@ -175,6 +175,56 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
     }
   });
 
+  it.each(['retry', 'cancel', 'account-switch'] as const)('retains the durable creation after a production send write failure until %s', async (action) => {
+    const id = `recovered-first-message-write-failure-${action}`;
+    const saved = await recordPendingRemoteCreation({
+      deviceId: 'mac-mini', deviceName: 'Mac mini', sessionId: id, clientId: 'durable-first-input',
+      title: 'Saved task', createArgs: { id, agentKind: 'codex', workingDir: '/repo', model: 'fixture', effort: '', permissionMode: 'default', fastMode: false },
+      firstMessage: { clientId: 'durable-first-input', content: 'Keep until transferred', createdAt: '2026-12-14T00:00:00.000Z' },
+    });
+    const write = upsertMock.getMockImplementation()!;
+    upsertMock.mockClear();
+    upsertMock.mockRejectedValue(new Error('ENOSPC'));
+    const invoke = vi.fn(async (_device: string, channel: string) => {
+      if (channel === 'maker:create-session') return { sessionId: id, workDir: '/repo' };
+      throw new Error('[NOT_CONNECTED] offline');
+    });
+    Object.assign(window.electronAPI!, { deviceLink: { invoke } });
+    let finished = false;
+    const resumed = resumePersistedRemoteCreation(saved, dispatchRecoveredRemoteCreationFirstMessage).then(() => { finished = true; });
+    try {
+      await vi.waitFor(() => expect(upsertMock).toHaveBeenCalled());
+      await vi.waitFor(() => expect(makerChatStore.getSnapshot(id).messages).toEqual([]));
+      await Promise.resolve();
+      expect(hasPendingRemoteCreation(id)).toBe(true);
+      expect(storedRecords.some((r) => r.kind === 'creation' && r.sessionId === id)).toBe(true);
+      expect(finished).toBe(false);
+      if (action !== 'retry') {
+        const writesBeforeCancel = upsertMock.mock.calls.length;
+        if (action === 'cancel') completePendingRemoteCreation(id);
+        else {
+          setDataOwnerGeneration('owner-2');
+          clearDesktopRemoteOutboxRuntimeState();
+        }
+        notifyRemoteOutboxReconnect('mac-mini');
+        await resumed;
+        expect(upsertMock).toHaveBeenCalledTimes(writesBeforeCancel);
+        expect(storedRecords.some((r) => r.kind === 'message' && r.sessionId === id)).toBe(false);
+        if (action === 'account-switch') expect(storedRecords.some((r) => r.kind === 'creation' && r.sessionId === id)).toBe(true);
+        return;
+      }
+      upsertMock.mockImplementation(write);
+      notifyRemoteOutboxReconnect('mac-mini');
+      await resumed;
+      expect(storedRecords.some((r) => r.kind === 'message' && r.clientId === saved.clientId)).toBe(true);
+      expect(hasPendingRemoteCreation(id)).toBe(false);
+      expect(invoke.mock.calls.filter((call) => call[1] === 'maker:create-session')).toHaveLength(1);
+    } finally {
+      clearDesktopRemoteOutboxRuntimeState();
+      await resumed;
+    }
+  });
+
   it('keeps remote creation queued on transient offline error and succeeds on reconnect', async () => {
     const createArgs: DeviceLinkCreateArgs = {
       id: 'sess-offline-1',
