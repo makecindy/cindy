@@ -8,6 +8,7 @@ import type {
 } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useComposerDockKeyboardHeight } from "@/session/useComposerDockKeyboardHeight";
+import { GeometryContext } from "@/platform/AdaptiveWindowContext";
 import { dockKeyboardLiftDistance } from "@/session/ComposerDockKeyboardFollow";
 import { __resetDockedKeyboardHeightsForTest } from "@/session/keyboardOverlap";
 
@@ -20,6 +21,10 @@ const native = vi.hoisted(() => ({
   listeners: new Map<KeyboardEventName, Set<(event: KeyboardEvent) => void>>(),
 }));
 const storage = vi.hoisted(() => new Map<string, string>());
+vi.mock("@/platform/AdaptiveWindowContext", async () => {
+  const { createContext } = await import("react");
+  return { GeometryContext: createContext(null) };
+});
 vi.mock("@react-native-async-storage/async-storage", () => ({
   default: {
     getItem: vi.fn(async (key: string) => storage.get(key) ?? null),
@@ -80,6 +85,18 @@ function emit(name: KeyboardEventName, endCoordinates = frame()) {
     }
   });
 }
+it('uses UIKit window-local overlap when a Duo split window receives full-screen keyboard coordinates', () => {
+  native.viewport = { width: 466, height: 678 };
+  native.shown = true;
+  native.metrics = frame(278, 664, 942);
+  const geometry = { width: 466, height: 678, keyboardOverlap: 278 } as any;
+  act(() => root.render(<GeometryContext.Provider value={geometry}><Harness /></GeometryContext.Provider>));
+  expect(result.value).toBe(278);
+  act(() => root.render(<GeometryContext.Provider value={{ ...geometry, keyboardOverlap: 310 }}><Harness /></GeometryContext.Provider>));
+  expect(result.value).toBe(310);
+  emit('keyboardDidHide');
+  expect(result.value).toBe(0);
+});
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   native.keyboard.height.value = 0;

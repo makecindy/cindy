@@ -1,4 +1,5 @@
-import { useLayoutEffect } from "react";
+import { useContext, useLayoutEffect } from "react";
+import { GeometryContext } from "@/platform/AdaptiveWindowContext";
 import {
   Keyboard,
   useWindowDimensions,
@@ -20,12 +21,15 @@ import {
 export function useComposerDockKeyboardHeight() {
   const keyboard = useAnimatedKeyboard();
   const viewport = useWindowDimensions();
+  const windowGeometry = useContext(GeometryContext);
+  const windowOverlap = windowGeometry?.width === viewport.width && windowGeometry.height === viewport.height
+    ? windowGeometry.keyboardOverlap : undefined;
   const settledHeight = useSharedValue(-1);
 
   useLayoutEffect(() => {
     loadDockedKeyboardHeights();
     const overlap = (frame: KeyboardMetrics | undefined) =>
-      !frame || frame.screenY === 0 ? 0 : iosKeyboardOverlap(frame, viewport);
+      !frame || frame.screenY === 0 ? 0 : iosKeyboardOverlap(frame, viewport, windowOverlap);
     let shown = Keyboard.isVisible();
     let lastFrame: KeyboardMetrics | undefined = shown
       ? Keyboard.metrics() ?? undefined
@@ -69,7 +73,7 @@ export function useComposerDockKeyboardHeight() {
       unsubscribe();
       for (const subscription of subscriptions) subscription.remove();
     };
-  }, [settledHeight, viewport.width, viewport.height]);
+  }, [settledHeight, viewport.width, viewport.height, windowOverlap]);
 
   return useDerivedValue(() => {
     const moving =

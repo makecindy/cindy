@@ -4,8 +4,11 @@ import { isDockedKeyboard } from '@/auth/loginKeyboardAvoidance';
 
 type Viewport = { width: number; height: number };
 
-export function iosKeyboardOverlap(frame: KeyboardMetrics, viewport: Viewport): number {
-  if (isImplausibleIPhoneKeyboardFrame(frame, viewport)) return fallbackKeyboardHeight(viewport);
+export function iosKeyboardOverlap(frame: KeyboardMetrics, viewport: Viewport, windowOverlap?: number): number {
+  if (isImplausibleIPhoneKeyboardFrame(frame, viewport)) {
+    return windowOverlap === undefined ? fallbackKeyboardHeight(viewport)
+      : Math.max(0, Math.min(viewport.height, windowOverlap));
+  }
   return isDockedKeyboard({ x: frame.screenX, y: frame.screenY, ...frame }, viewport.width)
     && frame.screenY + frame.height >= viewport.height
     ? Math.max(0, Math.min(frame.height, viewport.height - frame.screenY))

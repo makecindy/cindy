@@ -9,6 +9,7 @@ import type {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ComposerKeyboardAvoidingView } from '@/session/ComposerKeyboardAvoidingView';
 import { useMobileKeyboardState } from '@/session/useMobileKeyboardState';
+import { GeometryContext } from '@/platform/AdaptiveWindowContext';
 import { __resetDockedKeyboardHeightsForTest } from '@/session/keyboardOverlap';
 import { useComposerCardTransition } from '@/session/useComposerCardTransition';
 import {
@@ -84,6 +85,10 @@ vi.mock('react-native', async () => {
   };
 });
 const storage = vi.hoisted(() => new Map<string, string>());
+vi.mock('@/platform/AdaptiveWindowContext', async () => {
+  const { createContext } = await import('react');
+  return { GeometryContext: createContext(null) };
+});
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
     getItem: vi.fn(async (key: string) => storage.get(key) ?? null),
@@ -152,6 +157,21 @@ function height() {
 function padding() {
   return (container.firstElementChild as HTMLElement).style.paddingBottom;
 }
+
+it('lifts the composer by the window-local keyboard overlap in Duo Split View', () => {
+  native.viewport = { width: 466, height: 678, scale: 3, fontScale: 1 };
+  const geometry = { width: 466, height: 678, keyboardOverlap: 278 } as any;
+  act(() => root.render(<GeometryContext.Provider value={geometry}><Harness /></GeometryContext.Provider>));
+  const originalEvent = keyboardEvent(664, 278);
+  const event = { ...originalEvent, endCoordinates: { ...originalEvent.endCoordinates, width: 942 } };
+  emit('keyboardWillShow', event);
+  expect(height()).toBe(278);
+  expect(padding()).toBe('278px');
+  act(() => root.render(<GeometryContext.Provider value={{ ...geometry, keyboardOverlap: 310 }}><Harness /></GeometryContext.Provider>));
+  expect(height()).toBe(310);
+  emit('keyboardWillHide', event);
+  expect(height()).toBe(0);
+});
 
 describe('pending question input visibility', () => {
   let controls: ReturnType<typeof usePendingQuestionScroll>;
