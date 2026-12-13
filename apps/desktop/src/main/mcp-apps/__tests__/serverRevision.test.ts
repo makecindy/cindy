@@ -57,3 +57,11 @@ it('includes local command arguments and environment in the private revision', (
   expect(appServerRevision({ ...local, stdio: { ...local.stdio!, env: { KEY: 'rotated' } } }, key)).not.toBe(revision);
   expect(revision).not.toContain('fixture-secret');
 });
+
+it('keeps the private revision stable when only the stdio environment key order changes', () => {
+  const first: AppServerConfig = { id: 'local', url: '', transport: 'stdio',
+    stdio: { command: 'node', args: ['fixture'], env: { ALPHA: '1', BETA: '2' } } };
+  const reordered: AppServerConfig = { ...first,
+    stdio: { ...first.stdio!, env: { BETA: '2', ALPHA: '1' } } };
+  expect(appServerRevision(reordered, key)).toBe(appServerRevision(first, key));
+});
