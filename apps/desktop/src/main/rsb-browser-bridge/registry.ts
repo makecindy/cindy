@@ -27,6 +27,8 @@ export class TabRegistry {
   private readonly records = new Map<string, TabRecord>();
   private readonly pinned = new Set<string>();
   private readonly retained = new Map<string, number>();
+  private readonly retentionGenerations = new Map<string, number>();
+  private nextRetentionGeneration = 0;
   private readonly revokedGuests = new Set<number>();
   private readonly retentionInvalidatedListeners = new Set<(record: TabRecord) => void>();
 
@@ -50,6 +52,12 @@ export class TabRegistry {
   isRetained(tabId: string): boolean {
     const record = this.records.get(tabId);
     return !!record && this.retained.get(tabId) === record.webContentsId;
+  }
+
+  retentionGeneration(tabId: string): number {
+    const generation = this.retentionGenerations.get(tabId);
+    if (generation === undefined) throw new Error('RETENTION_TARGET_CHANGED');
+    return generation;
   }
 
   setRetained(sessionId: string, tabId: string, webContentsId: number, retained: boolean): boolean {
@@ -79,6 +87,9 @@ export class TabRegistry {
     if (previous && previous.webContentsId !== record.webContentsId) this.release(record.tabId, previous.webContentsId, 'guest-replaced');
     this.detachDestroyedListener(record.tabId);
     this.records.set(record.tabId, record);
+    if (!this.retentionGenerations.has(record.tabId)) {
+      this.retentionGenerations.set(record.tabId, ++this.nextRetentionGeneration);
+    }
     this.attachDestroyedListener(record);
     if (previous && previous.webContentsId !== record.webContentsId) {
       this.firePinChange(record.tabId, this.isPinned(record.tabId));
@@ -137,6 +148,7 @@ export class TabRegistry {
     this.revokedGuests.delete(record.webContentsId);
     this.detachDestroyedListener(tabId);
     this.records.delete(tabId);
+    this.retentionGenerations.delete(tabId);
     this.manualPins.delete(tabId);
     this.pinLeases.delete(tabId);
     if (this.pinned.delete(tabId)) {
@@ -280,6 +292,7 @@ export class TabRegistry {
       const current = this.records.get(record.tabId);
       if (current?.webContentsId !== record.webContentsId) return;
       this.retained.delete(record.tabId);
+      this.retentionGenerations.set(record.tabId, ++this.nextRetentionGeneration);
       this.lifecycle.push({ tabId: record.tabId, webContentsId: record.webContentsId, reason: 'guest-crashed' });
       if (this.lifecycle.length > 100) this.lifecycle.shift();
       for (const listener of this.retentionInvalidatedListeners) listener(current);

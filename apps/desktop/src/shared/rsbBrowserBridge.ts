@@ -135,8 +135,10 @@ export interface BrowserRetentionRequest {
   tabId: string;
   webContentsId: number;
   retained?: boolean;
+  generation?: number;
 }
 export interface BrowserRetentionResult {
   webContentsId: number;
   retained: boolean;
+  generation: number;
 }

@@ -48,7 +48,7 @@ interface FakeIpcApi {
 
 function installFakeIpc(): FakeIpcApi {
   const api: FakeIpcApi = {
-    retention: vi.fn(async (input) => ({ retained: input.retained ?? false, webContentsId: input.webContentsId })),
+    retention: vi.fn(async (input) => ({ retained: input.retained ?? false, webContentsId: input.webContentsId, generation: 1 })),
     report: vi.fn(async () => ({ ok: true })),
     release: vi.fn(async () => ({ ok: true })),
     snapshot: vi.fn(async () => ({ ok: true, dropped: [], kept: 0, pinnedTabIds: [] })),
@@ -783,7 +783,7 @@ describe('retention bridge', () => {
     api.resourceCb?.({ tabId: 'editor', kind: 'evict-request', webContentsId: 7 });
     expect(browserWebviewPool.peek('editor')).toBe(entry);
     expect(await retainBrowserTab('source', 'editor')).toBe(false);
-    expect(api.retention).toHaveBeenLastCalledWith({ sessionId: 'source', tabId: 'editor', webContentsId: 7, retained: undefined });
+    expect(api.retention).toHaveBeenLastCalledWith({ sessionId: 'source', tabId: 'editor', webContentsId: 7 });
     expect(browserWebviewPool.isRetained('editor')).toBe(false);
   });
   it('rejects late acknowledgements after guest replacement and ignores unversioned eviction', async () => {

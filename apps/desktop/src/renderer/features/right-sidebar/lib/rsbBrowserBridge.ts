@@ -121,7 +121,13 @@ export async function retainBrowserTab(sessionId: string, tabId: string, retaine
     } catch { return false; }
   };
   let result: import('../../../../shared/rsbBrowserBridge').BrowserRetentionResult;
-  try { result = await api.retention({ sessionId, tabId, webContentsId, retained }); }
+  try {
+    result = await api.retention({ sessionId, tabId, webContentsId });
+    if (!isCurrent() || result.webContentsId !== webContentsId) throw new Error('RETENTION_TARGET_CHANGED');
+    if (retained !== undefined) {
+      result = await api.retention({ sessionId, tabId, webContentsId, retained, generation: result.generation });
+    }
+  }
   catch (error) {
     if (isCurrent()) browserWebviewPool.setRetained(tabId, true, false);
     throw error;

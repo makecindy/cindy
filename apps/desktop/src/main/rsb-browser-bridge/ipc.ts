@@ -125,12 +125,16 @@ export function registerRsbBrowserBridgeIpc(opts: RegisterRsbBrowserBridgeOption
     const record = registry.listBySession(sessionId).find((record) => record.tabId === tabId);
     if (!target || !record || record.webContentsId !== webContentsId) throwIpcError('NOT_FOUND', 'Retention target changed; read the current page again');
     if (resolveOwner(target)?.id !== event.sender.id) throwIpcError('PERMISSION_DENIED', 'Page is not hosted by this renderer');
+    const generation = registry.retentionGeneration(tabId);
+    if (obj.retained !== undefined && obj.generation !== generation) {
+      throwIpcError('INVALID_PARAMS', 'Retention target changed; read the current page again');
+    }
     try {
       if (obj.retained !== undefined) registry.setRetained(sessionId, tabId, webContentsId, obj.retained as boolean);
     } catch {
       throwIpcError('INVALID_PARAMS', 'Retention unavailable: target changed or five pages already retained');
     }
-    return { retained: registry.isRetained(tabId), webContentsId };
+    return { retained: registry.isRetained(tabId), webContentsId, generation };
   });
 
   ipcMain.handle(RSB_BROWSER_BRIDGE_RELEASE_CHANNEL, (event, payload: unknown) => {
