@@ -8,6 +8,7 @@ import { isPrHost } from './sessionPrRefs.js';
 import { isOwnBotGroupWork, isRelevantBotGroupFailure } from './teammateStatus.js';
 import {
   BOT_GROUP_ASSISTANT_NAME,
+  botGroupFollowedRootIds,
   botGroupMessageHeadline,
   isBotGroupPlanOpen,
   isBotGroupCapabilityNoticeCode,
@@ -1053,12 +1054,17 @@ export function includeRunningThreadRoots(
   threads: readonly BotGroupThreadSummary[],
   runningIds: ReadonlySet<string>,
   messages: readonly BotGroupMessageView[] | undefined,
-  selfActorId?: string,
+  { selfActorId, threadReadSignature, followOverrides }: {
+    selfActorId?: string;
+    threadReadSignature?: string;
+    followOverrides?: ReadonlyMap<string, boolean>;
+  } = {},
 ): readonly BotGroupThreadSummary[] {
   if (!runningIds.size || !messages?.length) return threads;
   const missing = new Set(runningIds);
   for (const thread of threads) missing.delete(thread.rootId);
   if (!missing.size) return threads;
+  const followed = botGroupFollowedRootIds(threadReadSignature);
   const pending: BotGroupThreadSummary[] = [];
   for (const root of messages) {
     if (!missing.has(root.id) || !isBotGroupVisibleTimelineMessage(root)
@@ -1070,6 +1076,7 @@ export function includeRunningThreadRoots(
       rootText: title || file?.name || '',
       rootKind: !title && file ? (file.category === 'image' ? 'image' : 'file') : undefined,
       rootCreatedAt: root.createdAt, participated: root.isSelf === true,
+      following: followOverrides?.get(root.id) ?? (followed.has(root.id.toLowerCase()) || undefined),
       mentionedMe: !!selfActorId && !root.isSelf && !root.mentions.all && root.mentions.botIds.includes(selfActorId),
       replyCount: 0, unread: { count: 0, mentioned: false }, lastReply: null,
     });

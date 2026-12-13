@@ -931,10 +931,17 @@ describe('in-group thread index filtering and quiet unread projection', () => {
     expect(filterBotGroupThreads(rows, 'mine', 'report').recent).toMatchObject([{ rootId: 'first', rootText: 'Report' }]);
     const named = { ...root, isSelf: false, mentions: { all: false, botIds: ['viewer'] } };
     const mine = (message: BotGroupMessageView, viewer: string) =>
-      filterBotGroupThreads(includeRunningThreadRoots([], ids, [message], viewer), 'mine', '');
+      filterBotGroupThreads(includeRunningThreadRoots([], ids, [message], { selfActorId: viewer }), 'mine', '');
     expect(mine(named, 'viewer').recent).toMatchObject([{ rootId: 'first', mentionedMe: true, unread: { count: 0 } }]);
     expect(mine(named, 'other').recent).toEqual([]);
     expect(mine({ ...named, mentions: { ...named.mentions, all: true } }, 'viewer').recent).toEqual([]);
+    const followed = (threadReadSignature: string, followOverrides?: ReadonlyMap<string, boolean>) =>
+      filterBotGroupThreads(includeRunningThreadRoots([], ids, [{ ...root, isSelf: false }], {
+        threadReadSignature, followOverrides,
+      }), 'mine', '').recent;
+    expect(followed('FIRST:0:1#')).toMatchObject([{ rootId: 'first', following: true, unread: { count: 0 } }]);
+    expect(followed('first:0:0|other:0:1')).toEqual([]);
+    expect(followed('first:0:1', new Map([['first', false]]))).toEqual([]);
     const indexed = [thread({ rootId: 'first' })];
     expect(includeRunningThreadRoots(indexed, ids, [root])).toBe(indexed);
     expect(includeRunningThreadRoots([], new Set(), [root])).toEqual([]);

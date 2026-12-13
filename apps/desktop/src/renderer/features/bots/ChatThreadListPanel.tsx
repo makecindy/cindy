@@ -787,8 +787,11 @@ export function ChatThreadListPanel({
     if (serverIndexEnabled && debouncedQuery) {
       return filterBotGroupThreads(effectiveThreads, 'all', '');
     }
-    return filterBotGroupThreads(includeRunningThreadRoots(effectiveThreads, runningIds, messages, selfActorId), filter, query);
-  }, [debouncedQuery, effectiveThreads, filter, messages, query, runningIds, selfActorId, serverIndexEnabled]);
+    const rows = includeRunningThreadRoots(effectiveThreads, runningIds, messages, {
+      selfActorId, threadReadSignature, followOverrides: activeFollowOverrides,
+    });
+    return filterBotGroupThreads(rows, filter, query);
+  }, [debouncedQuery, effectiveThreads, filter, messages, query, runningIds, selfActorId, serverIndexEnabled, threadReadSignature, activeFollowOverrides]);
   const totalShown = unread.length + recent.length;
   const effectiveSyncing = serverIndexEnabled
     ? serverState.status === 'loading' || query.trim() !== debouncedQuery
