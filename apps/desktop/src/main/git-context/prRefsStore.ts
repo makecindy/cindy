@@ -84,17 +84,18 @@ export async function recordPrRefsForMessage(msg: {
   role: string;
   content: unknown;
   createdAt: string | number;
-}): Promise<void> {
+}, scope?: PrRefsRecomputeScope): Promise<void> {
   const text = messageContentToText(msg.content);
   const mentions = SCANNED_ROLES.has(msg.role) && /(?:\/pull\/|\/-\/merge_requests\/)/.test(text);
   const showsCard = msg.role === 'tool_result' && CARD_ID_IN_CONTENT_RE.test(text);
   if (!mentions && !showsCard) return;
   try {
-    const dbClient = getDbClient();
+    const dbClient = scope?.dbClient ?? getDbClient();
     await reconcilePrRefsForSession(msg.sessionId,
-      { dbClient, isCurrent: () => getDbClient() === dbClient }, false,
+      scope ?? { dbClient, isCurrent: () => getDbClient() === dbClient }, false,
       { messageId: mentions ? msg.id : null, cards: showsCard });
   } catch (err) {
+    if (scope?.commit) throw err;
     log.warn('record pr refs failed', {
       sessionId: msg.sessionId, err: err instanceof Error ? err.message : String(err),
     });
@@ -124,14 +125,7 @@ export async function recordPrRefsForImportedMessages(sessionId: string, request
 }): Promise<void> {
   if (request) {
     const { dbClient, preSend } = request;
-    preSend();
-    await reconcilePrRefsForSession(sessionId, {
-      dbClient, isCurrent: () => { preSend(); return true; },
-      commit: query => {
-        const { sql, params } = query.toSQL();
-        return dbClient.exec(sql, params, preSend);
-      },
-    }, false);
+    await reconcilePrRefsForSession(sessionId, guardedPrRefsScope(dbClient, preSend), false);
     return;
   }
   try {
@@ -149,6 +143,17 @@ interface PrRefsRecomputeScope {
   dbClient: DbClient;
   isCurrent: () => boolean;
   commit?: (query: { toSQL(): { sql: string; params: unknown[] } }) => Promise<unknown>;
+}
+
+export function guardedPrRefsScope(dbClient: DbClient, guard: () => void): PrRefsRecomputeScope {
+  return {
+    dbClient, isCurrent: () => { guard(); return true; },
+    commit: query => {
+      guard();
+      const { sql, params } = query.toSQL();
+      return dbClient.exec(sql, params, guard);
+    },
+  };
 }
 
 const pendingPrWrites = new WeakMap<DbClient, Map<string, Promise<void>>>();
@@ -292,6 +297,7 @@ export async function recomputePrRefsForSession(
   try {
     await reconcilePrRefsForSession(sessionId, scope, true);
   } catch (err) {
+    if (scope?.commit) throw err;
     log.warn('recompute pr refs failed', {
       sessionId, err: err instanceof Error ? err.message : String(err),
     });
@@ -423,7 +429,9 @@ async function reconcilePrRefsForSession(
         .filter((r) => !r.manuallyAdded && r.removedAt === null && !keep.has(prStatusKey(r)))
         .map((r) => r.id);
       if (staleIds.length > 0) {
-        await db.delete(sessionPrRefs).where(inArray(sessionPrRefs.id, staleIds));
+        const deletion = db.delete(sessionPrRefs).where(inArray(sessionPrRefs.id, staleIds));
+        if (scope?.commit) await scope.commit(deletion);
+        else await deletion;
       }
     }
     if (scope && !scope.isCurrent()) return;

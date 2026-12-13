@@ -94,6 +94,7 @@ export type SessionStatusListener = (status: SessionStatus) => void;
 export type InteractionRequestListener = (req: InteractionRequest, signal?: AbortSignal) => Promise<InteractionDecision>;
 
 const DEFAULT_TURN_STALL_MS = 45 * 60_000;
+const PERSISTENT_TURN_STALL_MS = 24 * 60 * 60_000;
 
 export const STALL_ABORT_RECOVERY_GRACE_MS = 10_000;
 
@@ -503,6 +504,7 @@ export class Session {
   private currentTurnOrigin: SendOrigin | null = null;
   private currentTurnAttemptToken: number | null = null;
   private readonly turnStallMs: number;
+  private readonly hasExplicitTurnStallMs: boolean;
   private readonly projectImportWaits = new Set<{ generation: number; deadline: number }>();
   private armedTurnStallMs = 0;
   private turnStallTimer: ReturnType<typeof setTimeout> | null = null;
@@ -555,6 +557,9 @@ export class Session {
       mode: opts.permissionMode ?? null,
       generation: 0,
     };
+    this.hasExplicitTurnStallMs =
+      opts.turnStallMs !== undefined
+      || (process.env.XDT_SESSION_TURN_STALL_MS !== undefined && process.env.XDT_SESSION_TURN_STALL_MS !== '');
     this.turnStallMs =
       opts.turnStallMs ?? parseTurnStallMs(process.env.XDT_SESSION_TURN_STALL_MS);
     this.eventStreamHoldMs = opts.eventStreamHoldMs ?? EVENT_STREAM_HOLD_MS;
@@ -3194,7 +3199,13 @@ export class Session {
       return;
     }
     const now = Date.now();
-    let nextArmedTurnStallMs = this.turnStallMs;
+    const effectiveEffort = this.handle.getEffectiveEffort
+      ? this.handle.getEffectiveEffort()
+      : this.handle.getEffort?.();
+    let nextArmedTurnStallMs =
+      !this.hasExplicitTurnStallMs && effectiveEffort === 'persistent'
+        ? Math.max(this.turnStallMs, PERSISTENT_TURN_STALL_MS)
+        : this.turnStallMs;
     for (const wait of this.projectImportWaits) {
       if (wait.generation !== this.turnGeneration || wait.deadline <= now) this.projectImportWaits.delete(wait);
       else nextArmedTurnStallMs = Math.max(nextArmedTurnStallMs, wait.deadline - now);

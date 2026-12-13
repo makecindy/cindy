@@ -234,7 +234,7 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
   const catalog = useDeviceProviders(!isPluginEngine && status === 'active' ? catalogDeviceId : undefined);
   const pluginCatalogue = useRemotePluginEngines(
     isPluginEngine && status === 'active' ? catalogDeviceId : undefined,
-    true,
+    'once',
   );
   const provider = isPluginEngine
     ? null

@@ -29,6 +29,7 @@ interface BotProfileProjectionPorts {
   readModelChain(config: Record<string, unknown>): Promise<BotModelRoute[]>;
 }
 
+const CANONICAL_PREVIEW_FIRST_PAGE = 4;
 const CANONICAL_PREVIEW_SCAN = 100;
 
 type BotModelOverrideProjection = { model: string; providerId: string | null; effort: string; fastMode: boolean | 'ultrafast' };
@@ -89,6 +90,7 @@ export async function readBotDirectoryChatPreview(
 ): Promise<{ preview: string | null; createdAt: number | null; role: BotChatRole | null }> {
   if (!canonicalSessionId) return { preview: null, createdAt: null, role: null };
   let offset = 0;
+  let limit = CANONICAL_PREVIEW_FIRST_PAGE;
   for (;;) {
     const rows = await db
       .select({
@@ -112,7 +114,7 @@ export async function readBotDirectoryChatPreview(
         ),
       )
       .orderBy(desc(messages.createdAt))
-      .limit(CANONICAL_PREVIEW_SCAN).offset(offset);
+      .limit(limit).offset(offset);
     for (const row of rows) {
       if (typeof row.parentUuid === 'string' && isSubagentParentToolUseId(row.parentUuid)) continue;
       const preview = extractMessagePreview(row.content, row.role);
@@ -124,8 +126,9 @@ export async function readBotDirectoryChatPreview(
         };
       }
     }
-    if (rows.length < CANONICAL_PREVIEW_SCAN) break;
+    if (rows.length < limit) break;
     offset += rows.length;
+    limit = offset < CANONICAL_PREVIEW_SCAN ? CANONICAL_PREVIEW_SCAN - offset : CANONICAL_PREVIEW_SCAN;
   }
   return { preview: null, createdAt: null, role: null };
 }

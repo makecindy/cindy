@@ -325,6 +325,47 @@ describe('ComposerEffortTrigger long-press drag scrubbing', () => {
     expect(document.querySelector('[data-effort-quick-menu]')).not.toBeNull();
   });
 
+  it('cancels a pending press on Escape before activation without reopening a dismissed popover', () => {
+    const onEffortChange = vi.fn();
+    render(
+      <ComposerEffortTrigger
+        shortcut={makeShortcut({ effort: 'medium', onEffortChange })}
+        ariaLabel="思考强度 · 中"
+        menuLabel="思考强度"
+      />,
+    );
+
+    const trigger = screen.getByRole('button', { name: '思考强度 · 中' });
+    const step = effortScrubStepPx(EFFORTS.length);
+
+    fireEvent.click(trigger);
+    expect(document.querySelector('[data-effort-quick-menu]')).not.toBeNull();
+
+    fireEvent(trigger, createPointerEvent('pointerdown', { clientX: 200, clientY: 500 }));
+    act(() => {
+      vi.advanceTimersByTime(EFFORT_LONG_PRESS_MS / 2);
+    });
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(document.querySelector('[data-effort-quick-menu]')).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(EFFORT_LONG_PRESS_MS + 50);
+    });
+    fireEvent(
+      document,
+      createPointerEvent('pointermove', { clientX: 200 + EFFORT_DRAG_START_PX + step, clientY: 500 }),
+    );
+    fireEvent(
+      document,
+      createPointerEvent('pointerup', { clientX: 200 + EFFORT_DRAG_START_PX + step, clientY: 500 }),
+    );
+    fireEvent.click(trigger, { detail: 1 });
+
+    expect(trigger.getAttribute('data-scrubbing')).toBeNull();
+    expect(document.querySelector('[data-effort-quick-menu]')).toBeNull();
+    expect(onEffortChange).not.toHaveBeenCalled();
+  });
+
   it('does not start scrubbing when disabled', () => {
     const onEffortChange = vi.fn();
     render(

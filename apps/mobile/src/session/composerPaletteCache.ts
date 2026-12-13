@@ -6,6 +6,7 @@ export interface CachedAtResourceScan {
 }
 
 export const AT_RESOURCE_SCAN_TTL_MS = 60 * 1000;
+export const SLASH_COMMAND_CACHE_TTL_MS = 30 * 1000;
 export const AT_RESOURCE_QUERY_DEBOUNCE_MS = 300;
 
 interface AtCacheEntry {
@@ -13,8 +14,13 @@ interface AtCacheEntry {
   cachedAtMs: number;
 }
 
+interface SlashCacheEntry {
+  commands: readonly MobileSlashCommand[];
+  cachedAtMs: number;
+}
+
 const atScanCache = new Map<string, AtCacheEntry>();
-const slashCache = new Map<string, readonly MobileSlashCommand[]>();
+const slashCache = new Map<string, SlashCacheEntry>();
 
 const KEY_SEPARATOR = '\u0000';
 
@@ -45,11 +51,24 @@ export function writeAtResourceScanCache(
 }
 
 export function readSlashCommandCache(key: string): readonly MobileSlashCommand[] | null {
-  return slashCache.get(key) ?? null;
+  return slashCache.get(key)?.commands ?? null;
 }
 
-export function writeSlashCommandCache(key: string, commands: readonly MobileSlashCommand[]): void {
-  slashCache.set(key, commands);
+export function readSlashCommandCacheEntry(
+  key: string,
+  now = Date.now(),
+): { commands: readonly MobileSlashCommand[]; fresh: boolean } | null {
+  const entry = slashCache.get(key);
+  if (!entry) return null;
+  return { commands: entry.commands, fresh: now - entry.cachedAtMs < SLASH_COMMAND_CACHE_TTL_MS };
+}
+
+export function writeSlashCommandCache(
+  key: string,
+  commands: readonly MobileSlashCommand[],
+  now = Date.now(),
+): void {
+  slashCache.set(key, { commands, cachedAtMs: now });
 }
 
 export function evictComposerPaletteCacheForDevice(deviceId: string): void {

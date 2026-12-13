@@ -42,7 +42,7 @@ export function matchEngineKind<T>(kind: EngineKind, handlers: Readonly<Record<E
 
 export type WorkspaceKind = 'project' | 'dialogue';
 
-export type Effort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+export type Effort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
 
 export type PermissionMode =
   | 'ask'
@@ -63,7 +63,7 @@ export type UserContentBlock =
       mimeType?: string;
       pathOrigin?: 'desktop-host';
     }
-  | { type: 'file'; path: string; mimeType?: string }
+  | { type: 'file'; path: string; mimeType?: string; manualMergeAttachment?: true }
   | { type: 'mention'; name: string; path: string; kind?: 'file' | 'dir' | 'agent' };
 
 export interface UserMessage {
