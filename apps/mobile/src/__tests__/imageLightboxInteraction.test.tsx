@@ -40,6 +40,8 @@ const runtime = vi.hoisted(() => ({
   values: [] as Value[],
   immediate: false,
   dimensions: { width: 400, height: 800 },
+  pad: false,
+  windowControls: false,
   insets: { top: 40, bottom: 20, left: 0, right: 0 },
   gesture: null as GestureNode | null,
   alerts: [] as Array<[string, string, Array<{ text: string; style?: string; onPress?: () => void }>]>,
@@ -74,7 +76,8 @@ vi.mock("react-i18next", async (importOriginal) => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => runtime.insets,
+  useSafeAreaInsets: (options?: { cornerAdaptation: string }) => !runtime.windowControls || !options
+    ? runtime.insets : { ...runtime.insets, ...(options.cornerAdaptation === 'horizontal' ? { left: 96 } : { top: 56 }) },
 }));
 vi.mock("lucide-react-native", () => ({
   Download: () => null,
@@ -114,7 +117,7 @@ vi.mock("react-native", async () => {
     StatusBar: () => null,
     Alert: { alert: (...args: any[]) => runtime.alerts.push(args as any) },
     Image: view("Image"),
-    Platform: { OS: "android" },
+    Platform: { get OS() { return runtime.pad ? 'ios' : 'android'; }, get isPad() { return runtime.pad; } },
     StyleSheet: {
       create: (s: unknown) => s,
       absoluteFill: {},
@@ -264,6 +267,8 @@ beforeEach(() => {
   runtime.values = [];
   runtime.immediate = false;
   runtime.dimensions = { width: 400, height: 800 };
+  runtime.pad = false;
+  runtime.windowControls = false;
   runtime.insets = { top: 40, bottom: 20, left: 0, right: 0 };
   runtime.alerts = [];
   runtime.scrollToOffset.mockClear();
@@ -1585,6 +1590,29 @@ describe("image viewer gesture lifecycle", () => {
 });
 
 describe("image viewer actions", () => {
+  it('keeps the iPad close action reachable as window controls appear, resize and disappear', () => {
+    runtime.pad = true;
+    runtime.insets.top = 20;
+    const harness = mount();
+    const bounds = () => Object.assign({}, ...runtime.nodes.get('preview.header').style);
+    const update = () => {
+      harness.props.onClose = vi.fn();
+      harness.render();
+    };
+    expect(bounds()).toMatchObject({ top: 20, paddingLeft: 12 });
+    runtime.windowControls = true;
+    update();
+    expect(bounds()).toMatchObject({ top: 20, paddingLeft: 104, paddingRight: 12 });
+    runtime.dimensions = { width: 320, height: 640 };
+    update();
+    expect(bounds()).toMatchObject({ top: 64, paddingLeft: 12 });
+    runtime.windowControls = false;
+    update();
+    expect(bounds()).toMatchObject({ top: 20, paddingLeft: 12 });
+    press('message.imageLightboxCloseButton');
+    expect(harness.props.onClose).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps gestures stable when a parent replaces only its close callback', () => {
     const harness = mount();
     const originalGesture = runtime.gesture;

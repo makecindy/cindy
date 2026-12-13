@@ -1,15 +1,14 @@
 import { Platform } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
+import { useTopRowWindow } from '@/platform/useTopRowWindow';
 import { floatingTopRow } from '@/platform/windowGeometry';
 import { spacing } from '@/theme/tokens';
 import { HTML_BROWSER_CONTROL_SIZE } from './HtmlBrowserChrome.types';
 
 export function usePreviewChromeFrame() {
-  const window = useAdaptiveWindow();
-  const insets = useSafeAreaInsets();
+  const window = useTopRowWindow();
+  const { insets } = window;
   const row = Platform.OS === 'ios'
-    ? floatingTopRow({ ...window, insets }, HTML_BROWSER_CONTROL_SIZE)
+    ? floatingTopRow(window, HTML_BROWSER_CONTROL_SIZE)
     : { top: insets.top, left: insets.left + spacing.md, right: insets.right + spacing.md, sharedStatusRow: false };
   const contentTop = Math.max(insets.top, row.top + HTML_BROWSER_CONTROL_SIZE + spacing.xs);
   const compactDocumentRow = row.sharedStatusRow || (Platform.OS === 'ios' && window.barEdge !== 'none');

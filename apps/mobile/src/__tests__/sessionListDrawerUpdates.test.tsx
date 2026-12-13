@@ -223,8 +223,13 @@ vi.mock("lucide-react-native", () => ({
   LoaderCircle: () => null,
   SquarePen: () => null,
 }));
+const corner = vi.hoisted(() => ({ left: 0, top: 0, width: 0, height: 0 }));
 vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ left: 0, top: 0, bottom: 0 }),
+  useSafeAreaInsets: (options?: { cornerAdaptation: string }) => ({
+    left: options?.cornerAdaptation === 'horizontal' ? corner.width : corner.left,
+    top: options?.cornerAdaptation === 'vertical' ? corner.height : corner.top,
+    bottom: 0, right: 0,
+  }),
 }));
 vi.mock("@/components/AppText", async () => ({
   Text: (await import("react-native")).View,
@@ -245,6 +250,7 @@ describe('shared Home drawer host', () => {
   beforeEach(() => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     native.platform = 'ios'; native.isPad = false; native.presentationEnabled = false; native.window = { width: 669, height: 951 };
+    Object.assign(corner, { left: 0, top: 0, width: 0, height: 0 });
     native.home = null; native.widths = []; native.mounts = 0; native.unmounts = 0; native.instances = 0; native.modalMounts = 0; native.modalUnmounts = 0; native.modalVisible = null; native.modalOnShow = null; native.modalOnDismiss = null; native.residentAvailable = true; native.sharedAvailable = true; native.handoffAvailable = false; native.dock = null; native.activeEffects = 0;
     native.attachedGestures = new Set(); native.routeFocused = true; native.routeListeners = {};
     native.values = []; native.gesture = {}; native.divider = null; native.pans = {};
@@ -297,6 +303,23 @@ describe('shared Home drawer host', () => {
     expect(native.home?.highlightSidebarSelection).toBe(expected);
     await act(async () => root.render(<SessionListDrawer {...props} persistent={!persistent} currentDeviceId="mac" currentBotId="bot" />));
     expect(native.home?.highlightSidebarSelection).toBe(platform === 'ios' && isPad && !persistent);
+  });
+  it.each([true, false])('only insets the embedded first row around iPad controls (persistent=%s)', async persistent => {
+    native.isPad = true;
+    Object.assign(corner, { left: 10, top: 20, width: 96, height: 56 });
+    const render = (width: number, topInset?: number) => act(async () => root.render(
+      <SessionListDrawer {...props} persistent={persistent} width={width} topInset={topInset} />));
+    await render(400);
+    expect(native.home?.width).toBe(400);
+    expect(native.home?.embeddedHeaderPadding).toEqual({ top: 16, left: 94, right: 16 });
+    await render(300);
+    expect(native.home?.embeddedHeaderPadding).toEqual({ top: 44, left: 16, right: 16 });
+    await render(300, 40);
+    expect(native.home?.embeddedHeaderPadding).toEqual({ top: 16, left: 16, right: 16 });
+    corner.width = corner.left;
+    corner.height = corner.top;
+    await render(400);
+    expect(native.home?.embeddedHeaderPadding).toEqual({ top: 16, left: 16, right: 16 });
   });
   it('sizes the first floating frame from the live window, including reopen after rotation', async () => {
     const render = (open: boolean) => root.render(<SessionListDrawer {...props} aboveSystemBar open={open} />);

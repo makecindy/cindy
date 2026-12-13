@@ -591,6 +591,7 @@ class HomeSyncScopeSupersededError extends Error {
 export interface MobileHomeProps {
   active?: boolean;
   width?: number;
+  embeddedHeaderPadding?: { top: number; left: number; right: number };
   currentSessionId?: string;
   highlightSidebarSelection?: boolean;
   currentDeviceId?: string;
@@ -633,7 +634,7 @@ export function MobileHome(props: MobileHomeProps) {
   </AnimationVisibilityProvider>;
 }
 
-function HomeScreenContent({ active = true, width, newSessionInSystemBar = false, newSessionInHeader = false, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef }: MobileHomeProps) {
+function HomeScreenContent({ active = true, width, embeddedHeaderPadding, newSessionInSystemBar = false, newSessionInHeader = false, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef }: MobileHomeProps) {
   const ownedSharedTasks = useSharedTasks();
   const HOME_LIST_SUBSCRIPTION_OWNER = `device-list:${useId()}`;
   const embedded = width !== undefined;
@@ -4402,9 +4403,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const nativeHeaderHeight = useOptionalHeaderHeight();
   const homeStatusRowReserve = sharedStatusRowTrailingReserve(homeGeometry, nativeHeaderHeight);
   const floatingVoiceTopInset = useMobileVoiceFloatingTopInset();
+  const headerPaddingTop = embedded ? embeddedHeaderPadding?.top ?? spacing.lg : edgePadding.paddingTop;
   const baseChromeHeight = nativeHomeHeader
     ? nativeHeaderHeight + (headerHeight ?? 0)
-    : (headerHeight ?? (embedded ? spacing.lg : edgePadding.paddingTop)
+    : (headerHeight ?? headerPaddingTop
       + Math.max(HOME_HEADER_MIN_HEIGHT, navigationChrome.target + spacing.md));
   const chromeHeight = baseChromeHeight + (embedded ? 0 : floatingVoiceTopInset);
   const inboxNarrowFiltered = activeNarrowFilterCount(contentFilters) > 0 || Boolean(searchQuery.trim());
@@ -4871,9 +4873,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         }, nativeHomeHeader && { top: nativeHeaderHeight }, headerFrosted && !nativeHomeHeader && styles.homeChromeFrosted]}
       >
         <HomeChromeFrost disabled={nativeHomeHeader} visible={headerFrosted} scope={embedded ? 'effective' : 'app'}>
-        <View style={{ paddingTop: nativeHomeHeader ? 0 : embedded ? spacing.lg : edgePadding.paddingTop }}>
+        <View style={{ paddingTop: nativeHomeHeader ? 0 : headerPaddingTop }}>
         {nativeHomeHeader ? null : (
-        <View onLayout={(e) => setHomeHeaderWidth(e.nativeEvent.layout.width)} style={styles.homeHeader}>
+        <View onLayout={(e) => setHomeHeaderWidth(e.nativeEvent.layout.width)}
+          style={[styles.homeHeader, embeddedHeaderPadding && {
+            paddingLeft: embeddedHeaderPadding.left, paddingRight: embeddedHeaderPadding.right,
+          }]}>
         <View style={styles.headerLeadingActions}>
         <HomeHeaderGlassButton
           accessibilityLabel={t('devices.list.a11y.openMenu')}

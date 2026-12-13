@@ -10,10 +10,11 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { Gesture, GestureDetector, GestureHandlerRootView } from '@/platform/gestureHandler';
-import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
+import { useTopRowWindow } from '@/platform/useTopRowWindow';
+import { avoidTopLeftOcclusion } from '@/platform/windowGeometry';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
-import { mobileDrawerSpring, motionDuration, motionEasing } from '@/theme/tokens';
+import { mobileDrawerSpring, motionDuration, motionEasing, spacing } from '@/theme/tokens';
 import type { RemoteSessionListItem } from './sessionList';
 import type { SidebarSessionRemovalBridge } from './sessionRemovalNavigation';
 import { MobileHome } from './HomeSurface';
@@ -183,10 +184,10 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
 }) {
   const styles = useThemedStyles(makeStyles);
   const { selected: wallpaper } = useWallpaper();
-  const window = useAdaptiveWindow();
+  const window = useTopRowWindow();
   const { colors } = useTheme();
   const { t } = useTranslation();
-  const insets = useSafeAreaInsets();
+  const { insets } = window;
   const reduceMotion = useReduceMotionEnabled();
   const sharedList = useSharedTaskList();
   const focused = useIsFocused();
@@ -504,10 +505,19 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   const runHomeNavigation = useCallback((action: () => void) => homeHost.current.runNavigation(action), []);
   const selectsSession = !!onSelectSession;
   const highlightSidebarSelection = persistent && Platform.OS === 'ios' && Platform.isPad === true;
+  const panelTop = topInset ?? insets.top;
+  const panelRight = window.width - panelWidth;
+  const header = Platform.OS === 'ios' && window.barEdge === 'none'
+    ? avoidTopLeftOcclusion(window, { top: panelTop + spacing.lg, left: insets.left + spacing.lg,
+      right: panelRight + spacing.lg }) : null;
+  const headerTop = header ? header.top - panelTop : spacing.lg;
+  const headerLeft = header ? header.left - insets.left : spacing.lg;
+  const headerRight = header ? header.right - panelRight : spacing.lg;
   const homeContent = useMemo(() => <PaneEdgeInsetProvider value={persistent ? residentEdgeInset : edge.rowInset}><MobileHome newSessionActionRef={newSessionActionRef} sessionRemovalBridgeRef={sessionRemovalBridgeRef} width={shownWidth} currentSessionId={currentSessionId} currentDeviceId={currentDeviceId} currentBotId={currentBotId} currentGroupId={currentGroupId}
+    embeddedHeaderPadding={{ top: headerTop, left: headerLeft, right: headerRight }}
     highlightSidebarSelection={highlightSidebarSelection} newSessionInSystemBar={newSessionInSystemBar} newSessionInHeader={!persistent}
     onSelectSession={selectsSession ? selectHomeSession : undefined} runNavigation={runHomeNavigation} /></PaneEdgeInsetProvider>,
-  [newSessionActionRef, sessionRemovalBridgeRef, shownWidth, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, newSessionInSystemBar, persistent, residentEdgeInset, edge.rowInset, selectsSession, selectHomeSession, runHomeNavigation]);
+  [newSessionActionRef, sessionRemovalBridgeRef, shownWidth, headerTop, headerLeft, headerRight, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, newSessionInSystemBar, persistent, residentEdgeInset, edge.rowInset, selectsSession, selectHomeSession, runHomeNavigation]);
   const RetainedHost = NativeTaskDrawerHost ?? NativeHistoryHost;
   const retainedHome = retainHome && (prepared || mounted) && RetainedHost ? sharedList
     ? <SharedTaskListContent retainPresentation={retainPresentation} width={shownWidth} height={retainedHeight!} active={mounted && !collapsingColumn} onDock={persistent && handoff ? finishHandoff : undefined}>{homeContent}</SharedTaskListContent>

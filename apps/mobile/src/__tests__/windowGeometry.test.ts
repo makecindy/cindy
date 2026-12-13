@@ -129,6 +129,39 @@ describe('task-list drawer top when the system bar shares the status row', () =>
   });
 });
 
+describe('floating top row beside window controls', () => {
+  const controls = { kind: 'occlusion' as const, x: 0, y: 0, width: 96, height: 56 };
+  const ordinary = { top: 20, left: 0, right: 0, bottom: 20 };
+  const pad = (patch: Partial<WindowGeometry> = {}) => window({ insets: ordinary, barEdge: 'none',
+    regions: [controls], ...patch });
+  it('clears the leading target once and preserves already safe rows', () => {
+    expect(floatingTopRow(pad({ regions: [controls, controls] }), 44)).toEqual({
+      top: 20, left: 104, right: 12, sharedStatusRow: false,
+    });
+    for (const insets of [{ ...ordinary, top: 56 }, { ...ordinary, left: 84 }]) {
+      expect(floatingTopRow(pad({ insets }), 44)).toEqual(floatingTopRow(pad({ insets, regions: [] }), 44));
+    }
+  });
+  it('fits between both corners or clears both below the taller one', () => {
+    for (const width of [320, 451, 452, 820]) {
+      const regions = [controls, { ...controls, x: width - 120, width: 120, height: 70 }];
+      const row = floatingTopRow(pad({ width, regions }), 44);
+      expect(row).toEqual(width >= 452
+        ? { top: 20, left: 104, right: 128, sharedStatusRow: false }
+        : { top: 78, left: 12, right: 12, sharedStatusRow: false });
+      expect(floatingTopRow(pad({ width, regions: regions.reverse() }), 44)).toEqual(row);
+    }
+  });
+  it('ignores divisions, malformed or unrelated rectangles and leaves vertical bars alone', () => {
+    const regions = [{ ...controls, kind: 'division' as const }, { ...controls, width: NaN },
+      { ...controls, x: 56 }, { ...controls, y: 64 }, { ...controls, width: 900 }];
+    expect(floatingTopRow(pad({ regions }), 44)).toEqual(floatingTopRow(pad({ regions: [] }), 44));
+    for (const barEdge of ['left', 'right'] as const) {
+      expect(floatingTopRow(pad({ barEdge }), 44)).toEqual(floatingTopRow(pad({ barEdge, regions: [] }), 44));
+    }
+  });
+});
+
 describe('floating top row beside the Duo status area', () => {
   const portrait = (patch: Partial<WindowGeometry> = {}) => window({ width: 662, height: 942, barEdge: 'none',
     insets: { top: 82, left: 0, right: 0, bottom: 20 },

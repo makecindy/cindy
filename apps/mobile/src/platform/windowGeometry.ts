@@ -71,12 +71,30 @@ export function keyboardControlRegion(g: WindowGeometry, keyboardBottom: number)
   return alternative.height > controls.height ? alternative : controls;
 }
 
+export function avoidTopLeftOcclusion(g: WindowGeometry, row: { top: number; left: number; right: number }) {
+  let left = row.left;
+  let top = row.top;
+  let rightEdge = g.width - row.right;
+  for (const r of g.regions) {
+    if (r.kind !== 'occlusion' || ![r.x, r.y, r.width, r.height].every(Number.isFinite)
+      || r.width <= 0 || r.height <= 0 || r.x >= g.width - row.right || r.x + r.width <= row.left
+      || r.y >= row.top + navigationChrome.target || r.y + r.height <= row.top
+      || r.y + r.height >= g.height || r.x <= 0 && r.x + r.width >= g.width) continue;
+    if (r.x < row.left + navigationChrome.target) left = Math.max(left, r.x + r.width + spacing.sm);
+    else rightEdge = Math.min(rightEdge, r.x - spacing.sm);
+    top = Math.max(top, r.y + r.height + spacing.sm);
+  }
+  if (left === row.left) return row;
+  if (rightEdge - left < navigationChrome.target * 5) return { ...row, top };
+  return { ...row, left, right: g.width - rightEdge };
+}
+
 export function floatingTopRow(g: WindowGeometry, rowHeight: number): {
   top: number; left: number; right: number; sharedStatusRow: boolean;
 } {
   const left = g.insets.left + spacing.md, right = g.insets.right + spacing.md;
   if (g.barEdge !== 'none') return { top: Math.max(g.insets.top, spacing.md), left, right, sharedStatusRow: false };
-  const ordinary = { top: g.insets.top, left, right, sharedStatusRow: false };
+  const ordinary = { ...avoidTopLeftOcclusion(g, { top: g.insets.top, left, right }), sharedStatusRow: false };
   const status = trailingStatusRegions(g);
   const top = g.insets.top - rowHeight - spacing.md;
   if (!g.reservedRegionsSupported || !g.regularWidth || !status.length || top < spacing.md) return ordinary;
