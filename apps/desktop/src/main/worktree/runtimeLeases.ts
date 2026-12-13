@@ -371,6 +371,72 @@ async function readCompatibleInstancePids(): Promise<Set<number> | null> {
   return compatiblePids;
 }
 
+function isPhysicalPathUnderRoot(candidate: string, rootKey: string): boolean {
+  if (candidate === rootKey) return true;
+  const prefix = rootKey.endsWith(path.sep) ? rootKey : `${rootKey}${path.sep}`;
+  return candidate.startsWith(prefix);
+}
+
+export async function hasLiveWorktreeRuntimeLeaseUnderRoot(workspaceRoot: string): Promise<boolean> {
+  if (!workspaceRoot) return false;
+  let hasAnyLeaseFile = false;
+  for (const directory of [runtimeRoot(), sharedRuntimeRoot()]) {
+    let names: string[];
+    try {
+      names = await fs.readdir(directory);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
+    if (names.some((name) => leaseNamePattern.test(name))) {
+      hasAnyLeaseFile = true;
+      break;
+    }
+  }
+  if (!hasAnyLeaseFile) return false;
+  const rootKey = await physicalWorktreeKey(workspaceRoot);
+  let runtimePaths: Set<string> | null;
+  try {
+    runtimePaths = await readWorktreeRuntimePaths();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    runtimePaths = null;
+  }
+  if (!runtimePaths) {
+    for (const directory of [runtimeRoot(), sharedRuntimeRoot()]) {
+      let names: string[];
+      try {
+        names = await fs.readdir(directory);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw error;
+      }
+      for (const name of names) {
+        if (!leaseNamePattern.test(name)) continue;
+        try {
+          const lease = JSON.parse(await fs.readFile(path.join(directory, name), 'utf8')) as {
+            version?: unknown;
+            path?: unknown;
+          };
+          if (lease.version !== 1 || typeof lease.path !== 'string') return true;
+          const leasePath = lease.path;
+          const leaseKey = await physicalWorktreeKey(leasePath).catch(() => leasePath);
+          if (isPhysicalPathUnderRoot(leasePath, rootKey) || isPhysicalPathUnderRoot(leaseKey, rootKey)) {
+            return true;
+          }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return true;
+        }
+      }
+    }
+    return false;
+  }
+  for (const leasePath of runtimePaths) {
+    if (isPhysicalPathUnderRoot(leasePath, rootKey)) return true;
+  }
+  return false;
+}
+
 export async function readWorktreeRuntimePaths(): Promise<Set<string> | null> {
   const compatiblePids = await readCompatibleInstancePids();
   if (!compatiblePids) return null;

@@ -291,4 +291,199 @@ describe('worktreeStore', () => {
     }
     expect(store.get(previous.sessionId)).toEqual(change === 'unchanged' ? null : current);
   });
+
+  it('relocates matching owner and legacy entries while preserving Windows separators and skipping other owners', async () => {
+    const store = await import('../worktree/worktreeStore');
+    const { commitVolatileAppSession } = await import('../appSessionState');
+    commitVolatileAppSession('cloud', 'owner-a', true);
+
+    const ownedPosix: WorktreeMeta = {
+      sessionId: 'owned-posix',
+      name: 'wt-1',
+      baseRepo: '/owners/a/bots/bot-1/workspace',
+      path: '/owners/a/bots/bot-1/workspace/.cindy-worktrees/wt-1',
+      quarantinePath: '/owners/a/bots/bot-1/workspace/.cindy-worktrees/.quarantine/wt-1',
+      branch: 'cindy/wt-1',
+      sourceBranch: 'main',
+      createdAt: '2026-12-13T00:00:00.000Z',
+      ownerStamp: { dataOwnerId: 'owner-a' },
+    };
+    const legacyWin: WorktreeMeta = {
+      sessionId: 'legacy-win',
+      name: 'wt-win',
+      baseRepo: 'C:\\Owners\\A\\Bots\\Bot-1\\Workspace\\subrepo',
+      path: 'C:\\Owners\\A\\Bots\\Bot-1\\Workspace\\subrepo\\.cindy-worktrees\\wt-win',
+      branch: 'cindy/wt-win',
+      sourceBranch: 'main',
+      createdAt: '2026-12-13T00:00:00.000Z',
+    };
+    const foreignOwner: WorktreeMeta = {
+      sessionId: 'foreign-owner',
+      name: 'wt-b',
+      baseRepo: '/owners/a/bots/bot-1/workspace',
+      path: '/owners/a/bots/bot-1/workspace/.cindy-worktrees/wt-b',
+      branch: 'cindy/wt-b',
+      sourceBranch: 'main',
+      createdAt: '2026-12-13T00:00:00.000Z',
+      ownerStamp: { dataOwnerId: 'owner-b' },
+    };
+    fs.writeFileSync(
+      path.join(profile, 'worktrees.json'),
+      JSON.stringify({
+        worktrees: {
+          [ownedPosix.sessionId]: ownedPosix,
+          [legacyWin.sessionId]: legacyWin,
+          [foreignOwner.sessionId]: foreignOwner,
+        },
+      }),
+    );
+
+    const posixResult = await store.relocatePaths(
+      ['/owners/a/bots/bot-1/workspace'],
+      '/Projects/Aria',
+    );
+    expect(posixResult).toEqual({
+      updatedCount: 1,
+      relocatedRepos: [
+        { oldBaseRepo: '/owners/a/bots/bot-1/workspace', nextBaseRepo: '/Projects/Aria' },
+      ],
+      nestedReposUnderNextBase: [],
+    });
+    expect(store.get('owned-posix')).toMatchObject({
+      baseRepo: '/Projects/Aria',
+      path: '/Projects/Aria/.cindy-worktrees/wt-1',
+      quarantinePath: '/Projects/Aria/.cindy-worktrees/.quarantine/wt-1',
+    });
+    expect(store.get('foreign-owner')).toEqual(foreignOwner);
+
+    const repeatResult = await store.relocatePaths(
+      ['/owners/a/bots/bot-1/workspace'],
+      '/Projects/Aria',
+    );
+    expect(repeatResult).toEqual({
+      updatedCount: 0,
+      relocatedRepos: [],
+      nestedReposUnderNextBase: [],
+    });
+
+    const winResult = await store.relocatePaths(
+      ['c:/owners/a/bots/bot-1/workspace'],
+      'C:\\Projects\\Aria',
+    );
+    expect(winResult).toEqual({
+      updatedCount: 1,
+      relocatedRepos: [
+        {
+          oldBaseRepo: 'C:\\Owners\\A\\Bots\\Bot-1\\Workspace\\subrepo',
+          nextBaseRepo: 'C:\\Projects\\Aria\\subrepo',
+        },
+      ],
+      nestedReposUnderNextBase: ['C:\\Projects\\Aria\\subrepo'],
+    });
+    expect(
+      await store.relocatePaths(['c:/owners/a/bots/bot-1/workspace'], 'C:\\Projects\\Aria'),
+    ).toEqual({
+      updatedCount: 0,
+      relocatedRepos: [],
+      nestedReposUnderNextBase: ['C:\\Projects\\Aria\\subrepo'],
+    });
+    expect(store.get('legacy-win')).toMatchObject({
+      baseRepo: 'C:\\Projects\\Aria\\subrepo',
+      path: 'C:\\Projects\\Aria\\subrepo\\.cindy-worktrees\\wt-win',
+    });
+  });
+
+  it('does not create worktrees.json or repair a backup when relocatePaths has no matching entries', async () => {
+    const store = await import('../worktree/worktreeStore');
+    const registryFile = path.join(profile, 'worktrees.json');
+    const backupFile = `${registryFile}.bak`;
+    fs.writeFileSync(backupFile, JSON.stringify({ worktrees: {} }));
+
+    const result = await store.relocatePaths(['/owners/a/bots/bot-1/workspace'], '/Projects/Aria');
+    expect(result).toEqual({
+      updatedCount: 0,
+      relocatedRepos: [],
+      nestedReposUnderNextBase: [],
+    });
+    expect(fs.existsSync(registryFile)).toBe(false);
+    expect(fs.existsSync(backupFile)).toBe(true);
+  });
+
+  it('aborts relocatePaths when write admission fails or account ownership changes under lock', async () => {
+    const store = await import('../worktree/worktreeStore');
+    const { commitVolatileAppSession } = await import('../appSessionState');
+    commitVolatileAppSession('cloud', 'owner-a', true);
+    await store.set(
+      'owned-1',
+      {
+        sessionId: 'owned-1',
+        name: 'wt-1',
+        baseRepo: '/owners/a/bots/bot-1/workspace',
+        path: '/owners/a/bots/bot-1/workspace/.cindy-worktrees/wt-1',
+        branch: 'cindy/wt-1',
+        sourceBranch: 'main',
+        createdAt: '2026-12-13T00:00:00.000Z',
+      },
+      undefined,
+      { syncDb: false },
+    );
+
+    await expect(
+      store.relocatePaths(['/owners/a/bots/bot-1/workspace'], '/Projects/Aria', {
+        assertWriteAllowed: () => {
+          throw new Error('profile held');
+        },
+      }),
+    ).rejects.toThrow('profile held');
+    expect(store.get('owned-1')?.baseRepo).toBe('/owners/a/bots/bot-1/workspace');
+
+    lockGate.beforeAcquire = async () => {
+      commitVolatileAppSession('cloud', 'owner-b', true);
+    };
+    await expect(
+      store.relocatePaths(['/owners/a/bots/bot-1/workspace'], '/Projects/Aria'),
+    ).rejects.toThrow('Worktree ownership changed');
+    expect(store.get('owned-1')?.baseRepo).toBe('/owners/a/bots/bot-1/workspace');
+  });
+
+  it('rejects relocation when another session already claims the destination worktree path', async () => {
+    const store = await import('../worktree/worktreeStore');
+    const { commitVolatileAppSession } = await import('../appSessionState');
+    commitVolatileAppSession('cloud', 'owner-a', true);
+    await store.set(
+      'moving-session',
+      {
+        sessionId: 'moving-session',
+        name: 'wt-clash',
+        baseRepo: '/owners/a/bots/bot-1/workspace',
+        path: '/owners/a/bots/bot-1/workspace/.cindy-worktrees/wt-clash',
+        branch: 'cindy/wt-clash',
+        sourceBranch: 'main',
+        createdAt: '2026-12-13T00:00:00.000Z',
+      },
+      undefined,
+      { syncDb: false },
+    );
+    await store.set(
+      'existing-session',
+      {
+        sessionId: 'existing-session',
+        name: 'wt-clash',
+        baseRepo: '/Projects/Aria',
+        path: '/Projects/Aria/.cindy-worktrees/wt-clash',
+        branch: 'cindy/wt-clash',
+        sourceBranch: 'main',
+        createdAt: '2026-12-12T00:00:00.000Z',
+      },
+      undefined,
+      { syncDb: false },
+    );
+
+    expect(() =>
+      store.assertNoRelocationConflicts(['/owners/a/bots/bot-1/workspace'], '/Projects/Aria'),
+    ).toThrow('RETAINED_WORKTREE_REGISTRY_CONFLICT');
+    await expect(
+      store.relocatePaths(['/owners/a/bots/bot-1/workspace'], '/Projects/Aria'),
+    ).rejects.toThrow('RETAINED_WORKTREE_REGISTRY_CONFLICT');
+  });
 });

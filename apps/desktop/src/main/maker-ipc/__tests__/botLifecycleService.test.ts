@@ -471,8 +471,10 @@ describe('Bot lifecycle coordinator', () => {
     );
     const listed = normalizeRecentWorkdirPath(project)!;
     sqlite.prepare('INSERT INTO recent_workdirs (path) VALUES (?)').run(listed);
-    sqlite.prepare('INSERT INTO sessions (id, source, status, updated_at, working_dir, project_dir) VALUES (?, ?, ?, 1, ?, ?)')
-      .run('project-task', 'desktop', 'active', path.join(project, 'sub'), project);
+    sqlite.prepare('INSERT INTO sessions (id, source, status, updated_at, working_dir, project_dir, worktree_path) VALUES (?, ?, ?, 1, ?, ?, ?)')
+      .run('project-task', 'desktop', 'active', path.join(project, 'sub'), project, path.join(project, '.cindy-worktrees', 'wt-1'));
+    sqlite.prepare('INSERT INTO sessions (id, source, status, updated_at, working_dir, project_dir, worktree_path) VALUES (?, ?, ?, 1, ?, ?, ?)')
+      .run('worktree-only-task', 'desktop', 'active', null, null, path.join(project, '.cindy-worktrees', 'wt-2'));
 
     deleteProfileAndDetachSessions.mockImplementation(async (botId, sessionIds, keepTaskHistory, projectSessionIds, options) => {
       await runWorkerTx(sqlite, {
@@ -508,11 +510,24 @@ describe('Bot lifecycle coordinator', () => {
     expect(await fs.readFile(path.join(retained, 'notes.md'), 'utf8')).toBe('keep me');
     const automations = JSON.parse(await fs.readFile(path.join(retained, '.cindy', 'automations', 'schedules.json'), 'utf8'));
     expect(automations.schedules[0].followTeammateModel).toBeUndefined();
-    expect(row(sqlite, 'sessions', 'project-task')).toMatchObject({
+    const projectTaskRow = row(sqlite, 'sessions', 'project-task');
+    expect(projectTaskRow).toMatchObject({
       status: 'active',
       working_dir: normalizeWorkingDirForStorage(path.join(retained, 'sub')),
       project_dir: retained,
     });
+    expect(normalizeWorkingDirForStorage(projectTaskRow.worktree_path as string)).toBe(
+      normalizeWorkingDirForStorage(path.join(retained, '.cindy-worktrees', 'wt-1')),
+    );
+    const worktreeOnlyRow = row(sqlite, 'sessions', 'worktree-only-task');
+    expect(worktreeOnlyRow).toMatchObject({
+      status: 'active',
+      working_dir: null,
+      project_dir: null,
+    });
+    expect(normalizeWorkingDirForStorage(worktreeOnlyRow.worktree_path as string)).toBe(
+      normalizeWorkingDirForStorage(path.join(retained, '.cindy-worktrees', 'wt-2')),
+    );
     expect(row(sqlite, 'sessions', 'canonical')).toMatchObject({
       source: 'bot',
       status: 'deleted',
@@ -529,6 +544,283 @@ describe('Bot lifecycle coordinator', () => {
         recycleWorktrees: false,
       }),
     );
+  });
+
+  it('relocates git worktree links and sessions.worktree_path during Host cloud companion removal with keep_project', async () => {
+    const owner = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-keep-wt-')));
+    onTestFinished(() => fs.rm(owner, { recursive: true, force: true }));
+    vi.spyOn(appSessionState, 'ownerScopedUserDataPath').mockReturnValue(owner);
+    vi.spyOn(projectCreation, 'projectCreationRoot').mockResolvedValue(path.join(owner, 'projects'));
+    const project = teammateWorkspaceDir(owner, 'bot-1');
+    const oldWt = path.join(project, '.cindy-worktrees', 'wt-cloud');
+    const oldPosix = normalizeWorkingDirForStorage(project)!;
+    await fs.mkdir(path.join(project, '.git', 'worktrees', 'wt-cloud'), { recursive: true });
+    await fs.mkdir(oldWt, { recursive: true });
+    await fs.writeFile(
+      path.join(project, '.git', 'worktrees', 'wt-cloud', 'gitdir'),
+      `${oldPosix}/.cindy-worktrees/wt-cloud/.git\n`,
+    );
+    await fs.writeFile(
+      path.join(oldWt, '.git'),
+      `gitdir: ${oldPosix}/.git/worktrees/wt-cloud\n`,
+    );
+    sqlite.prepare('INSERT INTO sessions (id, source, status, updated_at, working_dir, project_dir, worktree_path) VALUES (?, ?, ?, 1, ?, ?, ?)')
+      .run('cloud-wt-task', 'desktop', 'active', oldWt, project, oldWt);
+
+    const retire = createHostCompanionRemoval({
+      captureOwner: () => ({ client: getDbClient(), userDataDir: owner, assertCurrent: () => {} }),
+      deleteProjectSchedules: async () => 0,
+      stopTask: async () => {},
+      closeTask: closeSession,
+      withTaskInputSuspended: async (_ids, work) => work(),
+      tasksChanged: vi.fn(),
+      onProjectChanged: vi.fn(),
+    });
+    await retire('bot-1', 'keep_project', () => {});
+
+    const retained = path.join(owner, 'projects', 'Helper');
+    const retainedPosix = normalizeWorkingDirForStorage(retained)!;
+    const retainedWt = `${retainedPosix}/.cindy-worktrees/wt-cloud`;
+    const cloudWtRow = row(sqlite, 'sessions', 'cloud-wt-task');
+    expect(cloudWtRow).toMatchObject({
+      status: 'active',
+      working_dir: retainedWt,
+      project_dir: retainedPosix,
+    });
+    expect(normalizeWorkingDirForStorage(cloudWtRow.worktree_path as string)).toBe(retainedWt);
+    expect(
+      await fs.readFile(path.join(retained, '.git', 'worktrees', 'wt-cloud', 'gitdir'), 'utf8'),
+    ).toBe(`${retainedWt}/.git\n`);
+    expect(
+      await fs.readFile(path.join(retained, '.cindy-worktrees', 'wt-cloud', '.git'), 'utf8'),
+    ).toBe(`gitdir: ${retainedPosix}/.git/worktrees/wt-cloud\n`);
+  });
+
+  it('discovers and rewrites sessions stored under the canonical path of a symlinked owner root', async () => {
+    const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-sym-owner-')));
+    onTestFinished(() => fs.rm(base, { recursive: true, force: true }));
+    const realOwner = path.join(base, 'real-owner');
+    const symlinkOwner = path.join(base, 'linked-owner');
+    await fs.mkdir(realOwner, { recursive: true });
+    await fs.symlink(realOwner, symlinkOwner, process.platform === 'win32' ? 'junction' : 'dir');
+    vi.spyOn(appSessionState, 'ownerScopedUserDataPath').mockReturnValue(symlinkOwner);
+    vi.spyOn(projectCreation, 'projectCreationRoot').mockResolvedValue(path.join(base, 'projects'));
+
+    const canonicalWorkspace = teammateWorkspaceDir(realOwner, 'bot-1');
+    const canonicalWt = path.join(canonicalWorkspace, '.cindy-worktrees', 'wt-real');
+    await fs.mkdir(canonicalWt, { recursive: true });
+    sqlite.prepare('INSERT INTO sessions (id, source, status, updated_at, working_dir, project_dir, worktree_path) VALUES (?, ?, ?, 1, ?, ?, ?)')
+      .run('canonical-wt-task', 'desktop', 'active', canonicalWt, canonicalWorkspace, canonicalWt);
+
+    const retire = createHostCompanionRemoval({
+      captureOwner: () => ({ client: getDbClient(), userDataDir: symlinkOwner, assertCurrent: () => {} }),
+      deleteProjectSchedules: async () => 0,
+      stopTask: async () => {},
+      closeTask: closeSession,
+      withTaskInputSuspended: async (_ids, work) => work(),
+      tasksChanged: vi.fn(),
+      onProjectChanged: vi.fn(),
+    });
+    await retire('bot-1', 'keep_project', () => {});
+
+    const retained = normalizeWorkingDirForStorage(path.join(base, 'projects', 'Helper'))!;
+    const canonicalWtRow = row(sqlite, 'sessions', 'canonical-wt-task');
+    expect(canonicalWtRow).toMatchObject({
+      status: 'active',
+      working_dir: `${retained}/.cindy-worktrees/wt-real`,
+      project_dir: retained,
+    });
+    expect(normalizeWorkingDirForStorage(canonicalWtRow.worktree_path as string)).toBe(
+      `${retained}/.cindy-worktrees/wt-real`,
+    );
+  });
+
+  it('does not expand deletion scope to another companion when a bot home directory is symlinked', async () => {
+    const owner = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-sym-bot-home-')));
+    onTestFinished(() => fs.rm(owner, { recursive: true, force: true }));
+    vi.spyOn(appSessionState, 'ownerScopedUserDataPath').mockReturnValue(owner);
+
+    const victimWorkspace = teammateWorkspaceDir(owner, 'bot-victim');
+    const attackerHome = path.dirname(teammateWorkspaceDir(owner, 'bot-1'));
+    await fs.mkdir(victimWorkspace, { recursive: true });
+    await fs.mkdir(path.dirname(attackerHome), { recursive: true });
+    await fs.symlink(path.dirname(victimWorkspace), attackerHome, process.platform === 'win32' ? 'junction' : 'dir');
+
+    sqlite.prepare('INSERT INTO sessions (id, source, status, updated_at, working_dir, project_dir) VALUES (?, ?, ?, 1, ?, ?)')
+      .run('victim-task', 'desktop', 'active', victimWorkspace, victimWorkspace);
+
+    deleteProfileAndDetachSessions.mockImplementation(async (botId, sessionIds, keepTaskHistory, projectSessionIds) => {
+      await runWorkerTx(sqlite, {
+        name: 'bots.deleteProfile',
+        args: { botId, sessionIds, keepTaskHistory, projectSessionIds, at: 10 },
+      });
+    });
+
+    await service().run({ botId: 'bot-1', action: 'delete', confirmName: 'Helper', keepLocalProject: false });
+    expect(row(sqlite, 'sessions', 'victim-task')).toMatchObject({
+      status: 'active',
+      working_dir: victimWorkspace,
+    });
+  });
+
+  it('does not delete a session that moved to another project while retaining a stale worktree_path', async () => {
+    const owner = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-stale-wt-purge-')));
+    onTestFinished(() => fs.rm(owner, { recursive: true, force: true }));
+    vi.spyOn(appSessionState, 'ownerScopedUserDataPath').mockReturnValue(owner);
+
+    const botWorkspace = teammateWorkspaceDir(owner, 'bot-1');
+    const unrelatedProject = path.join(owner, 'unrelated-project');
+    await fs.mkdir(botWorkspace, { recursive: true });
+    await fs.mkdir(unrelatedProject, { recursive: true });
+    sqlite.prepare('INSERT INTO sessions (id, source, status, updated_at, working_dir, project_dir, worktree_path) VALUES (?, ?, ?, 1, ?, ?, ?)')
+      .run(
+        'moved-session',
+        'desktop',
+        'active',
+        unrelatedProject,
+        unrelatedProject,
+        path.join(botWorkspace, '.cindy-worktrees', 'recycled-wt'),
+      );
+    sqlite.prepare('INSERT INTO sessions (id, source, status, updated_at, working_dir, project_dir, worktree_path) VALUES (?, ?, ?, 1, ?, ?, ?)')
+      .run(
+        'cleared-dir-worktree-only',
+        'desktop',
+        'active',
+        null,
+        null,
+        path.join(botWorkspace, '.cindy-worktrees', 'recycled-wt-2'),
+      );
+    sqlite.prepare('INSERT INTO sessions (id, source, status, updated_at, working_dir, project_dir) VALUES (?, ?, ?, 1, ?, ?)')
+      .run(
+        'nested-project-dir-external-working-dir',
+        'desktop',
+        'active',
+        unrelatedProject,
+        path.join(botWorkspace, 'subproject'),
+      );
+
+    deleteProfileAndDetachSessions.mockImplementation(async (botId, sessionIds, keepTaskHistory, projectSessionIds) => {
+      await runWorkerTx(sqlite, {
+        name: 'bots.deleteProfile',
+        args: { botId, sessionIds, keepTaskHistory, projectSessionIds, at: 10 },
+      });
+    });
+
+    await service().run({ botId: 'bot-1', action: 'delete', confirmName: 'Helper', keepLocalProject: false });
+    expect(row(sqlite, 'sessions', 'moved-session')).toMatchObject({
+      status: 'active',
+      working_dir: unrelatedProject,
+      project_dir: unrelatedProject,
+    });
+    expect(row(sqlite, 'sessions', 'cleared-dir-worktree-only')).toMatchObject({
+      status: 'active',
+      working_dir: null,
+      project_dir: null,
+    });
+    expect(row(sqlite, 'sessions', 'nested-project-dir-external-working-dir')).toMatchObject({
+      status: 'active',
+      working_dir: unrelatedProject,
+    });
+  });
+
+  it('keeps a workspace with obsolete non-directory worktree ancestors and repairs innermost nested worktree links', async () => {
+    const owner = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hist-file-subdir-')));
+    onTestFinished(() => fs.rm(owner, { recursive: true, force: true }));
+    vi.spyOn(appSessionState, 'ownerScopedUserDataPath').mockReturnValue(owner);
+    vi.spyOn(projectCreation, 'projectCreationRoot').mockResolvedValue(path.join(owner, 'projects'));
+
+    const project = teammateWorkspaceDir(owner, 'bot-1');
+    const nestedSubRepo = path.join(project, '.cindy-worktrees', 'outer', 'subrepo');
+    const nestedInnerWt = path.join(nestedSubRepo, '.cindy-worktrees', 'inner');
+    await fs.mkdir(path.join(nestedSubRepo, '.git', 'worktrees', 'inner'), { recursive: true });
+    await fs.mkdir(nestedInnerWt, { recursive: true });
+    const oldSubPosix = normalizeWorkingDirForStorage(nestedSubRepo)!;
+    await fs.writeFile(
+      path.join(nestedSubRepo, '.git', 'worktrees', 'inner', 'gitdir'),
+      `${oldSubPosix}/.cindy-worktrees/inner/.git\n`,
+    );
+    await fs.writeFile(
+      path.join(nestedInnerWt, '.git'),
+      `gitdir: ${oldSubPosix}/.git/worktrees/inner\n`,
+    );
+    await fs.writeFile(path.join(project, 'src'), 'now-a-file');
+    sqlite.prepare('INSERT INTO sessions (id, source, status, updated_at, working_dir, project_dir, worktree_path) VALUES (?, ?, ?, 1, ?, ?, ?)')
+      .run(
+        'historical-subdir-task',
+        'desktop',
+        'active',
+        path.join(project, 'src', 'subdir'),
+        project,
+        path.join(project, 'src', '.cindy-worktrees', 'obsolete-wt'),
+      );
+    sqlite.prepare('INSERT INTO sessions (id, source, status, updated_at, working_dir, project_dir) VALUES (?, ?, ?, 1, ?, ?)')
+      .run('nested-inner-task', 'desktop', 'active', path.join(nestedInnerWt, 'pkg'), project);
+    const otherProject = path.join(owner, 'other-project');
+    await fs.mkdir(otherProject, { recursive: true });
+    sqlite.prepare('INSERT INTO sessions (id, source, status, updated_at, working_dir, project_dir, worktree_path) VALUES (?, ?, ?, 1, ?, ?, ?)')
+      .run(
+        'moved-with-hibernated-wt',
+        'desktop',
+        'active',
+        otherProject,
+        otherProject,
+        path.join(project, '.cindy-worktrees', 'hibernated-from-bot'),
+      );
+    sqlite.prepare('INSERT INTO sessions (id, source, status, updated_at, working_dir, project_dir, worktree_path, remote_host_id) VALUES (?, ?, ?, 1, ?, ?, ?, ?)')
+      .run(
+        'remote-owned-session',
+        'bot',
+        'active',
+        project,
+        project,
+        path.join(project, '.cindy-worktrees', 'remote-wt'),
+        'remote-host-1',
+      );
+    sqlite.prepare("INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at) VALUES ('link-remote', 'bot-1', 'remote-owned-session', 'delegation', 1)").run();
+
+    const retire = createHostCompanionRemoval({
+      captureOwner: () => ({ client: getDbClient(), userDataDir: owner, assertCurrent: () => {} }),
+      deleteProjectSchedules: async () => 0,
+      stopTask: async () => {},
+      closeTask: closeSession,
+      withTaskInputSuspended: async (_ids, work) => work(),
+      tasksChanged: vi.fn(),
+      onProjectChanged: vi.fn(),
+    });
+    await retire('bot-1', 'keep_project', () => {});
+
+    const retained = normalizeWorkingDirForStorage(path.join(owner, 'projects', 'Helper'))!;
+    const historicalSubdirRow = row(sqlite, 'sessions', 'historical-subdir-task');
+    expect(historicalSubdirRow).toMatchObject({
+      status: 'active',
+      working_dir: `${retained}/src/subdir`,
+      project_dir: retained,
+    });
+    expect(normalizeWorkingDirForStorage(historicalSubdirRow.worktree_path as string)).toBe(
+      `${retained}/src/.cindy-worktrees/obsolete-wt`,
+    );
+    const movedHibernatedRow = row(sqlite, 'sessions', 'moved-with-hibernated-wt');
+    expect(movedHibernatedRow).toMatchObject({
+      status: 'active',
+      working_dir: otherProject,
+      project_dir: otherProject,
+    });
+    expect(normalizeWorkingDirForStorage(movedHibernatedRow.worktree_path as string)).toBe(
+      `${retained}/.cindy-worktrees/hibernated-from-bot`,
+    );
+    expect(row(sqlite, 'sessions', 'remote-owned-session')).toMatchObject({
+      working_dir: project,
+      project_dir: project,
+      worktree_path: path.join(project, '.cindy-worktrees', 'remote-wt'),
+    });
+    const retainedSubRepo = path.join(owner, 'projects', 'Helper', '.cindy-worktrees', 'outer', 'subrepo');
+    const retainedSubPosix = normalizeWorkingDirForStorage(retainedSubRepo)!;
+    expect(
+      await fs.readFile(path.join(retainedSubRepo, '.git', 'worktrees', 'inner', 'gitdir'), 'utf8'),
+    ).toBe(`${retainedSubPosix}/.cindy-worktrees/inner/.git\n`);
+    expect(
+      await fs.readFile(path.join(retainedSubRepo, '.cindy-worktrees', 'inner', '.git'), 'utf8'),
+    ).toBe(`gitdir: ${retainedSubPosix}/.git/worktrees/inner\n`);
   });
 
   it.each([
