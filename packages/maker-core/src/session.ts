@@ -78,6 +78,7 @@ import {
   SUPERSEDE_ASYNC_QUESTIONS,
   AUTO_REVIEW_USER_INTENT,
   TurnDispatchRejectedError,
+  TurnPermissionPolicyUnsupportedError,
   TurnDispatchUnconfirmedError,
 } from './agents/base-agent.js';
 import type { Logger } from './interfaces/logger.js';
@@ -997,6 +998,11 @@ export class Session {
       const cancelledAfterReservation = finishCancelledBeforeDispatch();
       if (cancelledAfterReservation !== null) return cancelledAfterReservation;
       this.assertUserInputSupported?.(this, msg);
+      const remotePolicyMode = handleOpts.turnPermissionPolicy && this.agentDeviceId && this.agentKind === 'acp'
+        ? this.permissionModeStateValue.mode ?? 'ask' : null;
+      if (remotePolicyMode && this.handle.negotiatedCapabilities?.turnPermissionPolicy?.supported?.supported === false) {
+        throw new TurnPermissionPolicyUnsupportedError(this.agentKind, remotePolicyMode);
+      }
       this.handle.validateSendOptions?.(handleOpts);
       if (turnLifecycleObserver) {
         try {
@@ -1073,6 +1079,10 @@ export class Session {
       } catch (e) {
         if (e instanceof TurnDispatchRejectedError) {
           dispatchConfirmedUndispatched = true;
+          if (remotePolicyMode && !reservation.cancelled) {
+            const unsupported = new TurnPermissionPolicyUnsupportedError(this.agentKind, remotePolicyMode);
+            if (e.message === unsupported.message) throw unsupported;
+          }
           return {
             accepted: false,
             reason: reservation.cancelled ? 'cancelled-before-dispatch' : 'provider-rejected-before-dispatch',

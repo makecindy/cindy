@@ -423,6 +423,27 @@ export function dropStaleRemoteTerminalActivity(
   removeRemoteSessionActivityEntry(sessionId, deviceId);
 }
 
+export function clearRemoteSessionActivitySuppression(
+  sessionId: string,
+  deviceId: string | null | undefined,
+): void {
+  if (!deviceId || !sessionId) return;
+  clearSuppressionEntry(deviceId, sessionId);
+}
+
+export function rollbackOptimisticRemoteSessionActivity(
+  sessionId: string,
+  deviceId: string | null | undefined,
+  expectedCompletionToken: string,
+): boolean {
+  if (!deviceId || !sessionId || !expectedCompletionToken) return false;
+  const activityMap = activityByDevice.get(deviceId);
+  const current = activityMap?.get(sessionId);
+  if (!current || current.completionToken !== expectedCompletionToken) return false;
+  removeRemoteSessionActivityEntry(sessionId, deviceId);
+  return true;
+}
+
 export function removeRemoteSessionActivityEntry(
   sessionId: string,
   deviceId: string | null | undefined,
