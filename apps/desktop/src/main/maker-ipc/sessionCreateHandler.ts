@@ -25,6 +25,50 @@ function remoteRouteErrorCode(err: unknown): IpcErrorCode | null {
   return null;
 }
 
+type CreateSessionLogRouteSource = 'model-group' | 'plugin-engine' | 'remote-agent-device' | 'direct';
+
+function normalizeDiagnosticId(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() !== '' ? value : null;
+}
+
+function inferCreateSessionRouteSource(
+  o: MakerSessionCreateOpts,
+  agentDeviceId: string | null,
+): CreateSessionLogRouteSource {
+  if (typeof o.modelGroup === 'string' && o.modelGroup.trim() !== '') return 'model-group';
+  if (o.agentKind === 'acp') return 'plugin-engine';
+  if (agentDeviceId !== null) return 'remote-agent-device';
+  return 'direct';
+}
+
+function buildCreateSessionLogFields(
+  o: MakerSessionCreateOpts,
+  extra: {
+    workDir: string;
+    providedId: boolean;
+    usedOrcaInstructions: boolean;
+    usedProjectContext: boolean;
+    deferredRuntimeStart?: boolean;
+  },
+): Record<string, unknown> {
+  const providerId = normalizeDiagnosticId(o.providerId);
+  const agentDeviceId = normalizeDiagnosticId(o.agentDeviceId);
+  return {
+    agentKind: o.agentKind,
+    model: o.model,
+    providerId,
+    agentDeviceId,
+    routeSource: inferCreateSessionRouteSource(o, agentDeviceId),
+    fastMode: o.fastMode ?? 'default',
+    workDir: extra.workDir,
+    providedId: extra.providedId,
+    usedOrcaInstructions: extra.usedOrcaInstructions,
+    usedProjectContext: extra.usedProjectContext,
+    extraDirsCount: o.extraDirs?.length ?? 0,
+    ...(extra.deferredRuntimeStart ? { deferredRuntimeStart: true } : {}),
+  };
+}
+
 export interface MakerSessionCreateResultSession {
   id: string;
   agentKind: EngineKind;
@@ -85,17 +129,15 @@ export function registerMakerSessionCreateHandler<TSession extends MakerSessionC
         const prepared = await deps.prepareSession(o);
         assertSessionCreationCurrent();
         if (prepared) {
-          deps.logCreateSession({
-            agentKind: o.agentKind,
-            model: o.model,
-            fastMode: o.fastMode ?? 'default',
-            workDir: prepared.workDir,
-            providedId: true,
-            usedOrcaInstructions: false,
-            usedProjectContext: false,
-            extraDirsCount: o.extraDirs?.length ?? 0,
-            deferredRuntimeStart: true,
-          });
+          deps.logCreateSession(
+            buildCreateSessionLogFields(o, {
+              workDir: prepared.workDir,
+              providedId: true,
+              usedOrcaInstructions: false,
+              usedProjectContext: false,
+              deferredRuntimeStart: true,
+            }),
+          );
           deps.markKnownNonOrcaIfApplicable(prepared.sessionId, o);
           deps.broadcastSessionCreated(prepared.sessionId);
           return prepared;
@@ -130,16 +172,14 @@ export function registerMakerSessionCreateHandler<TSession extends MakerSessionC
       if (signal?.aborted) closeCancelled();
       try {
         assertSessionCreationCurrent();
-        deps.logCreateSession({
-          agentKind: o.agentKind,
-          model: o.model,
-          fastMode: o.fastMode ?? 'default',
-          workDir: o.workingDir,
-          providedId: !!o.id,
-          usedOrcaInstructions: didInjectOrcaInstructions,
-          usedProjectContext: didInjectProjectContext,
-          extraDirsCount: o.extraDirs?.length ?? 0,
-        });
+        deps.logCreateSession(
+          buildCreateSessionLogFields(o, {
+            workDir: o.workingDir,
+            providedId: !!o.id,
+            usedOrcaInstructions: didInjectOrcaInstructions,
+            usedProjectContext: didInjectProjectContext,
+          }),
+        );
 
         if (o.orcaRole === 'lead') {
           await deps.markOrcaRoleIfNeeded(session.id, o.orcaRole);

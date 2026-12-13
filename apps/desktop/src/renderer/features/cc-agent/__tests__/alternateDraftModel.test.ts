@@ -5,7 +5,10 @@ import {
   applyAlternateDraftModel,
   attachAlternateDraftModelGroup,
   forgetRemoteAlternateDraftModel,
+  isInheritedRemoteAlternate,
+  resolveDraftModelRouteProvenance,
   setAlternateDraftModel,
+  shouldReleaseRemoteAlternateForRecoveredDefault,
   type AlternateDraftModel,
 } from '../alternateDraftModel';
 import { NEW_MAKER_DRAFT_KEY } from '../newMakerDraftKeys';
@@ -147,5 +150,142 @@ describe('alternate draft selection lifetime', () => {
     expect(effective.sourcePinned).toBe(false);
     expect(savedDraft.modelGroup).toBeNull();
     expect(savedDraft.sourcePinned).toBe(true);
+  });
+
+  it('supports atomic clearing of lastRemoteAlternate and detects inherited remote alternates', () => {
+    setAlternateDraftModel(NEW_MAKER_DRAFT_KEY, remote, true);
+    expect(isInheritedRemoteAlternate(NEW_MAKER_DRAFT_KEY, 12, true)).toBe(false);
+
+    setAlternateDraftModel(NEW_MAKER_DRAFT_KEY, null, true);
+    expect(isInheritedRemoteAlternate(NEW_MAKER_DRAFT_KEY, 12, true)).toBe(true);
+    expect(isInheritedRemoteAlternate(NEW_MAKER_DRAFT_KEY, 13, true)).toBe(false);
+    expect(isInheritedRemoteAlternate('remote-create-draft-123', 12, true)).toBe(false);
+    expect(isInheritedRemoteAlternate(NEW_MAKER_DRAFT_KEY, 12, false)).toBe(false);
+
+    const attached = attachAlternateDraftModelGroup(
+      NEW_MAKER_DRAFT_KEY,
+      12,
+      { type: 'route', id: 'src:opus' },
+      true,
+    );
+    expect(attached?.modelGroup).toEqual({ type: 'route', id: 'src:opus' });
+    expect(isInheritedRemoteAlternate(NEW_MAKER_DRAFT_KEY, 12, true)).toBe(false);
+
+    setAlternateDraftModel(NEW_MAKER_DRAFT_KEY, null, true, { forgetRemote: true });
+    expect(alternateDraftModelFor(NEW_MAKER_DRAFT_KEY, 12, true)).toBeNull();
+    expect(isInheritedRemoteAlternate(NEW_MAKER_DRAFT_KEY, 12, true)).toBe(false);
+  });
+
+  it('releases an inherited remote alternate only when the saved local default has cleanly recovered', () => {
+    const base = {
+      hasRemoteAlternate: true,
+      inheritedRemoteAlternate: true,
+      isLocalTaskTarget: true,
+      canCheckSavedLocalDefault: true,
+      savedDefaultIssue: null as 'loading' | 'checkFailed' | 'engine' | 'source' | 'model' | null,
+      localEnginesLoaded: true,
+      localProvidersLoading: false,
+      localProvidersLoadFailed: false,
+    };
+
+    expect(shouldReleaseRemoteAlternateForRecoveredDefault(base)).toBe(true);
+    expect(shouldReleaseRemoteAlternateForRecoveredDefault({ ...base, inheritedRemoteAlternate: false })).toBe(false);
+    expect(shouldReleaseRemoteAlternateForRecoveredDefault({ ...base, savedDefaultIssue: 'source' })).toBe(false);
+    expect(shouldReleaseRemoteAlternateForRecoveredDefault({ ...base, savedDefaultIssue: 'model' })).toBe(false);
+    expect(shouldReleaseRemoteAlternateForRecoveredDefault({ ...base, savedDefaultIssue: 'engine' })).toBe(false);
+    expect(shouldReleaseRemoteAlternateForRecoveredDefault({ ...base, localEnginesLoaded: false })).toBe(false);
+    expect(shouldReleaseRemoteAlternateForRecoveredDefault({ ...base, localProvidersLoading: true })).toBe(false);
+    expect(shouldReleaseRemoteAlternateForRecoveredDefault({ ...base, localProvidersLoadFailed: true })).toBe(false);
+    expect(shouldReleaseRemoteAlternateForRecoveredDefault({ ...base, hasRemoteAlternate: false })).toBe(false);
+    expect(shouldReleaseRemoteAlternateForRecoveredDefault({ ...base, isLocalTaskTarget: false })).toBe(false);
+    expect(shouldReleaseRemoteAlternateForRecoveredDefault({ ...base, canCheckSavedLocalDefault: false })).toBe(false);
+  });
+
+  it('classifies draft model route provenance and detects silent default substitutions', () => {
+    const base = {
+      savedVendor: 'pi' as const,
+      savedModel: 'model-m1',
+      savedProviderId: 'provider-p1' as string | null,
+      effectiveVendor: 'pi' as const,
+      effectiveModel: 'model-m1',
+      effectiveProviderId: 'provider-p1' as string | null,
+      effectiveAgentDeviceId: null as string | null,
+      hasLocalAlternate: false,
+      inheritedRemoteAlternate: false,
+      hasActiveModelGroup: false,
+      hasActivePluginModel: false,
+      hasActivePluginEngine: false,
+      hasActiveRestoredWorkdir: false,
+      usedDeviceCatalogCalibration: false,
+    };
+
+    expect(resolveDraftModelRouteProvenance(base)).toEqual({
+      routeSource: 'saved-default',
+      savedVendor: 'pi',
+      savedModel: 'model-m1',
+      savedProviderId: 'provider-p1',
+      effectiveVendor: 'pi',
+      effectiveModel: 'model-m1',
+      effectiveProviderId: 'provider-p1',
+      agentDeviceId: null,
+      inheritedRemoteAlternate: false,
+      deviceCatalogCalibrated: false,
+      defaultRouteSubstituted: false,
+    });
+
+    expect(
+      resolveDraftModelRouteProvenance({
+        ...base,
+        effectiveModel: 'model-m2',
+        effectiveProviderId: 'provider-p2',
+        effectiveAgentDeviceId: 'computer-b',
+        usedDeviceCatalogCalibration: true,
+      }),
+    ).toMatchObject({
+      routeSource: 'calibrated',
+      effectiveVendor: 'pi',
+      effectiveModel: 'model-m2',
+      effectiveProviderId: 'provider-p2',
+      agentDeviceId: 'computer-b',
+      deviceCatalogCalibrated: true,
+      defaultRouteSubstituted: true,
+    });
+
+    expect(
+      resolveDraftModelRouteProvenance({
+        ...base,
+        effectiveModel: 'model-m2',
+        effectiveProviderId: 'provider-p2',
+        effectiveAgentDeviceId: 'computer-b',
+        hasLocalAlternate: true,
+        inheritedRemoteAlternate: true,
+      }),
+    ).toMatchObject({
+      routeSource: 'alternate',
+      inheritedRemoteAlternate: true,
+      agentDeviceId: 'computer-b',
+      defaultRouteSubstituted: true,
+    });
+
+    expect(
+      resolveDraftModelRouteProvenance({
+        ...base,
+        hasActiveModelGroup: true,
+      }),
+    ).toMatchObject({
+      routeSource: 'model-group',
+      defaultRouteSubstituted: false,
+    });
+
+    expect(
+      resolveDraftModelRouteProvenance({
+        ...base,
+        effectiveModel: 'model-m2',
+        hasActiveRestoredWorkdir: true,
+      }),
+    ).toMatchObject({
+      routeSource: 'workdir-memory',
+      defaultRouteSubstituted: true,
+    });
   });
 });
