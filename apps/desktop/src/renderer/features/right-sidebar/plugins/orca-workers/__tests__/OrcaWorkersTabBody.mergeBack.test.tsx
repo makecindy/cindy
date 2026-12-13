@@ -17,12 +17,19 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/sessionService', () => ({ get: mocks.getSession }));
 vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => true }));
-vi.mock('@/hooks/useCCSessions', () => ({
-  useCCSessions: () => ({ sessions: mocks.sessions, isLoading: false }),
+vi.mock('@/lib/sessionsStore', () => ({
+  sessionsStore: {
+    getByFilter: () => mocks.sessions,
+    ensureByFilter: async () => undefined,
+    subscribe: () => () => undefined,
+  },
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
-  useRemoteProjectSessions: () => [],
   getSessionDeviceId: () => undefined,
+  remoteProjectsStore: {
+    getVisibleMergedRemoteSessions: () => [],
+    subscribe: () => () => undefined,
+  },
 }));
 vi.mock('@/features/device-link/stickySessionOrigin', () => ({
   getStickySessionDeviceId: () => undefined,

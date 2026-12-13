@@ -187,9 +187,14 @@ export function getDesktopMcpToolApprovalPolicy(
       || (progressive && (!name || !args))) return 'prompt-each-time';
     if (name === 'browser' && args?.action === 'setBackend') return 'prompt-each-time';
     if (name === 'browser' && args?.action === 'upload') return 'prompt-each-time';
+    if (name === 'browser' && args?.action === 'render' && (
+      args.outPath !== undefined
+      || (args.shots !== undefined && (!Array.isArray(args.shots) || args.shots.some((shot) =>
+        !shot || typeof shot !== 'object' || Array.isArray(shot) || (shot as { outPath?: unknown }).outPath !== undefined)))
+    )) return 'prompt-each-time';
     if (name === 'browser' && args?.action === 'batch' && (!Array.isArray(args.steps) || args.steps.some((step) => {
       const action = (step as { action?: unknown } | null)?.action;
-      return typeof action !== 'string' || ['recipe', 'upload', 'setBackend', 'batch'].includes(action);
+      return typeof action !== 'string' || ['recipe', 'upload', 'setBackend', 'batch', 'render'].includes(action);
     }))) return 'prompt-each-time';
   }
   if (serverName === 'cindy_computer') {

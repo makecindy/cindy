@@ -48,6 +48,10 @@ export function hostRuntimeLayout() {
   const vec = process.platform === 'win32' ? 'vec0.dll' : process.platform === 'darwin' ? 'vec0.dylib' : 'vec0.so';
   return {
     packaged: Boolean(release),
+    sshManagerBundles: {
+      cc: release ? resource('ssh-managers', 'cc-mgr.mjs') : path.join(root, 'packages/maker-cc-manager/dist/cc-mgr.mjs'),
+      pi: release ? resource('ssh-managers', 'pi-manager.mjs') : path.join(root, 'packages/maker-pi-manager/dist/pi-manager.mjs'),
+    },
     version: release?.version ?? JSON.parse(fs.readFileSync(path.join(desktop, 'package.json'), 'utf8')).version,
     configDir: release ? resource('config') : path.join(root, 'config'),
     drizzleDir: release ? resource('drizzle') : path.join(desktop, 'drizzle'),

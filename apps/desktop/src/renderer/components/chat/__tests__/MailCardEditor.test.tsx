@@ -4,14 +4,16 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { GhostCardPreview, GhostToolCard, MailCardEditor } from '../GhostToolCard';
 import { ImageGalleryContext } from '../ImageGalleryContext';
 import { renderMailCard } from '../../../../main/cindy-brain/mailCards';
-import { ingestCardPending, ingestCardPush } from '@/cindy-brain/ghostCardStore';
+import { __resetGhostCardStoreForTest, ensureRemoteCard, ingestCardPending, ingestCardPush } from '@/cindy-brain/ghostCardStore';
 import type { MailCardData } from '@cindy/maker-shared/ghost-card-form';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
 import { enableGhostCardTaskAutoArchive, isGhostCardTaskAutoArchivePending } from '@/cindy-brain/ghostCardTaskArchive';
+import { installHiddenAnimationGate } from '@/lib/hiddenAnimationGate';
 
 const labels = vi.hoisted(() => ({ t: (key: string) => key }));
+const themeVarsState = vi.hoisted(() => ({ value: '' }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: labels.t, i18n: { language: 'zh-CN' } }) }));
-vi.mock('@/cindy-brain/useGhostCardThemeVars', () => ({ useGhostCardThemeVars: () => '' }));
+vi.mock('@/cindy-brain/useGhostCardThemeVars', () => ({ useGhostCardThemeVars: () => themeVarsState.value }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
   useInstalledGhosts: () => [{
     instanceKey: 'xd-sites',
@@ -25,8 +27,14 @@ const prStatuses = vi.hoisted(() => new Map<string, unknown>());
 vi.mock('@/contexts/PrRefsContext', () => ({ useTaskPrArchiveEligibility: () => ({ eligible: true, checkEligibility: () => true }),
   usePrStatuses: () => ({ statuses: prStatuses }) }));
 vi.mock('../GhostCardModelSelect', () => ({ GhostCardModelSelect: () => null }));
-vi.mock('../GhostCardSessionLink', () => ({ GhostCardSessionLink: () => null }));
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+const sessionLinkCalls = vi.hoisted(() => [] as Array<{ element: HTMLElement; href?: string; defaultDeviceId?: string }>);
+vi.mock('../GhostCardSessionLink', () => ({
+  GhostCardSessionLink: (props: { element: HTMLElement; href?: string; defaultDeviceId?: string }) => {
+    sessionLinkCalls.push(props);
+    return null;
+  },
+}));
+afterEach(() => { cleanup(); themeVarsState.value = ''; vi.unstubAllGlobals(); sessionLinkCalls.length = 0; __resetGhostCardStoreForTest(); });
 const hostReports = { onCardPending: () => () => {}, getCardPendingSnapshot: async () => ({}) };
 
 it('keeps the send target and HTML preview alive across sync and send states', async () => {
@@ -547,4 +555,331 @@ it('swaps a CSS-drawn button label for the processing text and restores it with 
   expect(button().getAttribute('aria-label')).toBe('Create PR');
   expect(button().querySelector('[data-xdt-busy-spinner]')).toBeNull();
   expect(button().getAttribute('aria-busy')).toBeNull();
+});
+
+it('updates mail countdown on second boundaries, pauses while hidden, and stops at zero', async () => {
+  vi.useFakeTimers();
+  const setVisibility = (state: DocumentVisibilityState) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: state });
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  try {
+    vi.setSystemTime(1_000_000);
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
+    let emitHidden: ((hidden: boolean) => void) | undefined;
+    const cancelAnim = vi.fn();
+    const animateCalls: Array<{ duration: number }> = [];
+    vi.stubGlobal('electronAPI', {
+      ghosts: { dispatchCardAction: vi.fn().mockResolvedValue({ ok: true }), ...hostReports },
+      onWindowHiddenChange: (cb: (hidden: boolean) => void) => {
+        emitHidden = cb;
+        return () => { emitHidden = undefined; };
+      },
+    });
+    const disposeGate = installHiddenAnimationGate();
+    const mail: MailCardData = {
+      accountId: 'account',
+      draftId: 'draft',
+      key: '60000000-0000-0000-0000-000000000000',
+      from: 'sender@example.test',
+      fields: ['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: '' })),
+      attachments: [],
+      state: 'sending',
+      status: '5 秒后发送',
+      sendLabel: 'Send',
+      fromLabel: 'From',
+      pendingSend: {
+        deadline: Date.now() + 4_300,
+        label: '{seconds} 秒后发送',
+        cancelLabel: '撤销',
+        sendNowLabel: '立即发送',
+      },
+    };
+    render(
+      <GhostToolCard
+        callId="countdown-card"
+        ghostId="xd-sites"
+        toolName="gmail"
+        toolInput={{}}
+        height={96}
+        running={false}
+        sessionId="countdown-session"
+        html={renderMailCard(mail)}
+      />,
+    );
+    const frame = screen.getByTitle('chat.ghostCall.cardAria') as HTMLIFrameElement;
+    frame.contentDocument!.open();
+    frame.contentDocument!.write(frame.srcdoc);
+    frame.contentDocument!.close();
+    const fill = frame.contentDocument!.querySelector<HTMLElement>('[data-mail-progress]')!.firstElementChild as HTMLElement;
+    fill.animate = vi.fn((_frames, options) => {
+      const duration = typeof options === 'number' ? options : Number(options?.duration ?? 0);
+      animateCalls.push({ duration });
+      return { cancel: cancelAnim } as unknown as Animation;
+    });
+    const nowBtn = () => frame.contentDocument!.querySelector<HTMLElement>(`[data-ghost-action="mail:now:${mail.key}"]`)!;
+    const setAttrSpy = vi.spyOn(nowBtn(), 'setAttribute');
+    fireEvent.load(frame);
+
+    const status = () => frame.contentDocument!.querySelector('body > div:last-child > div:last-child > span')!.textContent;
+
+    expect(status()).toBe('5 秒后发送');
+    expect(nowBtn().getAttribute('aria-label')).toBe('立即发送, 5 秒后发送');
+    expect(animateCalls).toEqual([{ duration: 4_300 }]);
+    await act(async () => { vi.advanceTimersByTime(1); });
+    setAttrSpy.mockClear();
+
+    await act(async () => { vi.advanceTimersByTime(298); });
+    expect(status()).toBe('5 秒后发送');
+    expect(setAttrSpy.mock.calls.filter(([name]) => name === 'aria-label')).toHaveLength(0);
+
+    await act(async () => { vi.advanceTimersByTime(1); });
+    expect(status()).toBe('4 秒后发送');
+    expect(nowBtn().getAttribute('aria-label')).toBe('立即发送, 4 秒后发送');
+    expect(setAttrSpy.mock.calls.filter(([name]) => name === 'aria-label')).toHaveLength(1);
+
+    await act(async () => { vi.advanceTimersByTime(999); });
+    expect(status()).toBe('4 秒后发送');
+    expect(setAttrSpy.mock.calls.filter(([name]) => name === 'aria-label')).toHaveLength(1);
+
+    await act(async () => { vi.advanceTimersByTime(1); });
+    expect(status()).toBe('3 秒后发送');
+    expect(setAttrSpy.mock.calls.filter(([name]) => name === 'aria-label')).toHaveLength(2);
+    expect(animateCalls).toHaveLength(1);
+
+    await act(async () => { emitHidden?.(true); });
+    expect(cancelAnim).toHaveBeenCalledTimes(1);
+    await act(async () => { vi.advanceTimersByTime(1_500); });
+    expect(setAttrSpy.mock.calls.filter(([name]) => name === 'aria-label')).toHaveLength(2);
+
+    await act(async () => { emitHidden?.(false); });
+    expect(status()).toBe('2 秒后发送');
+    expect(animateCalls).toHaveLength(2);
+    expect(animateCalls[1].duration).toBe(1_500);
+
+    await act(async () => { vi.advanceTimersByTime(500); });
+    expect(status()).toBe('1 秒后发送');
+
+    await act(async () => { vi.advanceTimersByTime(1_000); });
+    expect(status()).toBe('0 秒后发送');
+    const ariaWritesAtZero = setAttrSpy.mock.calls.filter(([name]) => name === 'aria-label').length;
+    expect(vi.getTimerCount()).toBe(0);
+
+    await act(async () => { vi.advanceTimersByTime(5_000); });
+    expect(setAttrSpy.mock.calls.filter(([name]) => name === 'aria-label')).toHaveLength(ariaWritesAtZero);
+    expect(status()).toBe('0 秒后发送');
+    disposeGate();
+  } finally {
+    setVisibility('visible');
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
+it('preserves zero-second countdown text and aria-label when theme switches after reaching zero', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(2_000_000);
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    vi.stubGlobal('electronAPI', {
+      ghosts: { dispatchCardAction: vi.fn().mockResolvedValue({ ok: true }), ...hostReports },
+    });
+    const mail: MailCardData = {
+      accountId: 'account',
+      draftId: 'draft',
+      key: '70000000-0000-0000-0000-000000000000',
+      from: 'sender@example.test',
+      fields: ['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: '' })),
+      attachments: [],
+      state: 'sending',
+      status: '5 秒后发送',
+      sendLabel: 'Send',
+      fromLabel: 'From',
+      pendingSend: {
+        deadline: Date.now() + 5_000,
+        label: '{seconds} 秒后发送',
+        cancelLabel: '撤销',
+        sendNowLabel: '立即发送',
+      },
+    };
+    const cardHtml = renderMailCard(mail);
+    const props = {
+      callId: 'countdown-theme-card',
+      ghostId: 'xd-sites',
+      toolName: 'gmail',
+      toolInput: {},
+      height: 96,
+      running: false,
+      sessionId: 'countdown-theme-session',
+      html: cardHtml,
+    };
+    const view = render(<GhostToolCard {...props} />);
+    const frame = screen.getByTitle('chat.ghostCall.cardAria') as HTMLIFrameElement;
+    frame.contentDocument!.open();
+    frame.contentDocument!.write(frame.srcdoc);
+    frame.contentDocument!.close();
+    fireEvent.load(frame);
+
+    const status = () => frame.contentDocument!.querySelector('body > div:last-child > div:last-child > span')!;
+    const nowBtn = () => frame.contentDocument!.querySelector<HTMLElement>(`[data-ghost-action="mail:now:${mail.key}"]`)!;
+    const fill = () => frame.contentDocument!.querySelector<HTMLElement>('[data-mail-progress]')!.firstElementChild as HTMLElement;
+
+    expect(status().textContent).toBe('5 秒后发送');
+    expect(nowBtn().getAttribute('aria-label')).toBe('立即发送, 5 秒后发送');
+    await act(async () => { vi.advanceTimersByTime(5_000); });
+    expect(status().textContent).toBe('0 秒后发送');
+    expect(nowBtn().getAttribute('aria-label')).toBe('立即发送, 0 秒后发送');
+    expect(fill().style.transform).toBe('scaleX(1)');
+    expect(vi.getTimerCount()).toBe(0);
+
+    const buttonBeforeTheme = nowBtn();
+    themeVarsState.value = '--surface-bg:#111;';
+    view.rerender(<GhostToolCard {...props} />);
+
+    expect(nowBtn()).toBe(buttonBeforeTheme);
+    expect(status().textContent).toBe('0 秒后发送');
+    expect(nowBtn().getAttribute('aria-label')).toBe('立即发送, 0 秒后发送');
+    expect(fill().style.transform).toBe('scaleX(1)');
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
+it('does not overwrite status with stale countdown text when transitioning from pendingSend to draft or sending', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(3_000_000);
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    vi.stubGlobal('electronAPI', {
+      ghosts: { dispatchCardAction: vi.fn().mockResolvedValue({ ok: true }), ...hostReports },
+    });
+    const baseMail: MailCardData = {
+      accountId: 'account',
+      draftId: 'draft',
+      key: '80000000-0000-0000-0000-000000000000',
+      from: 'sender@example.test',
+      fields: ['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: '' })),
+      attachments: [],
+      state: 'draft',
+      status: 'Synced to Gmail',
+      sendLabel: 'Send',
+      fromLabel: 'From',
+    };
+    const pendingMail: MailCardData = {
+      ...baseMail,
+      state: 'sending',
+      status: '5 秒后发送',
+      pendingSend: {
+        deadline: Date.now() + 5_000,
+        label: '{seconds} 秒后发送',
+        cancelLabel: '撤销',
+        sendNowLabel: '立即发送',
+      },
+    };
+    const props = {
+      callId: 'countdown-cancel-card',
+      ghostId: 'xd-sites',
+      toolName: 'gmail',
+      toolInput: {},
+      height: 96,
+      running: false,
+      sessionId: 'countdown-cancel-session',
+    };
+    const view = render(<GhostToolCard {...props} html={renderMailCard(pendingMail)} />);
+    const frame = screen.getByTitle('chat.ghostCall.cardAria') as HTMLIFrameElement;
+    frame.contentDocument!.open();
+    frame.contentDocument!.write(frame.srcdoc);
+    frame.contentDocument!.close();
+    fireEvent.load(frame);
+
+    const status = () => frame.contentDocument!.querySelector('body > div:last-child > div:last-child > span')!;
+    expect(status().textContent).toBe('5 秒后发送');
+
+    await act(async () => { vi.advanceTimersByTime(2_000); });
+    expect(status().textContent).toBe('3 秒后发送');
+
+    view.rerender(<GhostToolCard {...props} html={renderMailCard(baseMail)} />);
+    expect(status().textContent).toBe('Synced to Gmail');
+    expect(vi.getTimerCount()).toBe(0);
+
+    const secondPending: MailCardData = {
+      ...baseMail,
+      state: 'sending',
+      status: '4 秒后发送',
+      pendingSend: {
+        deadline: Date.now() + 4_000,
+        label: '{seconds} 秒后发送',
+        cancelLabel: '撤销',
+        sendNowLabel: '立即发送',
+      },
+    };
+    view.rerender(<GhostToolCard {...props} html={renderMailCard(secondPending)} />);
+    expect(status().textContent).toBe('4 秒后发送');
+    await act(async () => { vi.advanceTimersByTime(4_000); });
+    expect(status().textContent).toBe('0 秒后发送');
+
+    const sendingWithoutCountdown: MailCardData = {
+      ...baseMail,
+      state: 'sending',
+      status: '正在发送…',
+      cancelLabel: '撤销',
+    };
+    view.rerender(<GhostToolCard {...props} html={renderMailCard(sendingWithoutCountdown)} />);
+    expect(status().textContent).toBe('正在发送…');
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
+it('forwards remote card deviceId and updated href to GhostCardSessionLink across in-place updates', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const firstHtml = '<button data-ghost-action="pr:open-task" data-ghost-session-link="cindy://session/follow-local">打开跟进任务 ↗</button>';
+  const updatedHtml = '<button data-ghost-action="pr:open-task" data-ghost-session-link="cindy://session/follow-remote?device=studio-2">打开跟进任务 ↗</button>';
+  vi.stubGlobal('electronAPI', {
+    ghosts: {
+      dispatchCardAction: vi.fn().mockResolvedValue({ ok: true }),
+      getRemoteCard: vi.fn().mockResolvedValue({
+        card: { ghostId: 'xd-sites', html: firstHtml, height: 80, revision: 'r1', externalLinks: true },
+      }),
+      ...hostReports,
+    },
+    deviceLink: {
+      onRemotePush: () => () => {},
+      invoke: vi.fn().mockResolvedValue({ ok: false }),
+    },
+  });
+  ensureRemoteCard('remote-studio', 's-remote', 'remote-pr-card');
+  await act(async () => {});
+  const props = {
+    callId: 'remote-pr-card',
+    ghostId: 'xd-sites',
+    toolName: 'pr_card',
+    toolInput: {},
+    height: 80,
+    running: false,
+    sessionId: 's-remote',
+  };
+  const view = render(<GhostToolCard {...props} html={firstHtml} />);
+  const frame = screen.getByTitle('chat.ghostCall.cardAria') as HTMLIFrameElement;
+  frame.contentDocument!.open(); frame.contentDocument!.write(frame.srcdoc); frame.contentDocument!.close();
+  fireEvent.load(frame);
+  await act(async () => {});
+  const firstButton = frame.contentDocument!.querySelector('button[data-ghost-action="pr:open-task"]');
+  expect(sessionLinkCalls.at(-1)).toMatchObject({
+    element: firstButton,
+    href: 'cindy://session/follow-local',
+    defaultDeviceId: 'remote-studio',
+  });
+  view.rerender(<GhostToolCard {...props} html={updatedHtml} />);
+  await act(async () => {});
+  const updatedButton = frame.contentDocument!.querySelector('button[data-ghost-action="pr:open-task"]');
+  expect(sessionLinkCalls.at(-1)).toMatchObject({
+    element: updatedButton,
+    href: 'cindy://session/follow-remote?device=studio-2',
+    defaultDeviceId: 'remote-studio',
+  });
 });

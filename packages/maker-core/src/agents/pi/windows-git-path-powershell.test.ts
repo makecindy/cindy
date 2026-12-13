@@ -102,9 +102,9 @@ describe('Windows Git PATH PowerShell probes', () => {
   it('attaches the coordinator to its owned job before starting any nested probe', () => {
     const script = buildWindowsPathKindProbeScript(2, 3_000);
 
-    expect(script).toContain('limits.Basic.Flags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE');
-    expect(script).toContain('AssignProcessToJobObject(job, GetCurrentProcess())');
-    expect(script.indexOf('[CindyWindowsPathProbeJob]::Attach()')).toBeLessThan(
+    expect(script).toContain('limits.Basic.Flags = 0x2000;');
+    expect(script).toContain('Attach(GetCurrentProcess())');
+    expect(script.indexOf('[CindyWindowsProcessJob]::Attach()')).toBeLessThan(
       script.indexOf('[void]$process.Start()'),
     );
     expect(script).toContain('__CINDY_WINDOWS_GIT_PATH_DIAGNOSTIC__`tpath-process-job');

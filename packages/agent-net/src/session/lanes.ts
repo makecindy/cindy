@@ -1,3 +1,4 @@
+import { byteLength } from '@cindy/device-link';
 import { extractSegments, MAX_BINARY_SEGMENTS, restoreSegments } from './binarySegments.js';
 
 export const SESSION_LANES = ['control', 'normal', 'background'] as const;
@@ -75,20 +76,23 @@ export class SessionLanes {
     const ordered = (kind === 'request' && lane !== 'background' && !options.unordered) || options.afterEarlier;
     if (ordered && this.sentMovedRequests > 0) frame.b = this.sentMovedRequests;
     const json = JSON.stringify(message) as string | undefined;
-    const encodeFrame = () => encoder.encode(json === undefined ? JSON.stringify(frame) : `{"m":${json},${JSON.stringify({ ...frame, m: undefined }).slice(1)}`);
-    let body = encodeFrame();
+    const jsonBytes = json === undefined ? 0 : byteLength(json);
+    const encodeStamps = () => (json === undefined ? JSON.stringify(frame) : JSON.stringify({ ...frame, m: undefined }));
+    let stampsJson = encodeStamps();
+    let bodyBytes = json === undefined ? byteLength(stampsJson) : 5 + jsonBytes + byteLength(stampsJson);
     let moved = false;
-    if (kind === 'request' && lane !== 'background' && body.length > BULK_REQUEST_BYTES) {
+    if (kind === 'request' && lane !== 'background' && bodyBytes > BULK_REQUEST_BYTES) {
       lane = 'background';
       moved = true;
       frame.r = this.sentNormalRequests;
       delete frame.b;
       if (!options.unordered) frame.o = 1;
-      body = encodeFrame();
+      stampsJson = encodeStamps();
+      bodyBytes = json === undefined ? byteLength(stampsJson) : 5 + jsonBytes + byteLength(stampsJson);
     }
     const index = LANE_INDEX[lane];
-    if (body.length > MAX_SESSION_MESSAGE_BYTES) throw new Error('PAYLOAD_TOO_LARGE');
-    if (body.length >= BODY_STREAM_BYTES && json !== undefined && this.options.openBody) {
+    if (bodyBytes > MAX_SESSION_MESSAGE_BYTES) throw new Error('PAYLOAD_TOO_LARGE');
+    if (bodyBytes >= BODY_STREAM_BYTES && json !== undefined && this.options.openBody) {
       const key = this.nextBodyKey;
       const writer = this.options.openBody(lane, key);
       if (writer) {
@@ -111,9 +115,32 @@ export class SessionLanes {
         return lane;
       }
     }
-    this.writeFrame(lane, body);
+    this.writeInlineFrame(lane, json, stampsJson, jsonBytes, bodyBytes);
     this.counted(kind, lane, index, moved, options);
     return lane;
+  }
+
+  private writeInlineFrame(lane: SessionLane, json: string | undefined, stampsJson: string, jsonBytes: number, bodyBytes: number): void {
+    const bytes = new Uint8Array(4 + bodyBytes);
+    new DataView(bytes.buffer).setUint32(0, bodyBytes, false);
+    if (typeof encoder.encodeInto === 'function') {
+      if (json === undefined) {
+        encoder.encodeInto(stampsJson, bytes.subarray(4));
+      } else {
+        bytes[4] = 0x7b;
+        bytes[5] = 0x22;
+        bytes[6] = 0x6d;
+        bytes[7] = 0x22;
+        bytes[8] = 0x3a;
+        encoder.encodeInto(json, bytes.subarray(9, 9 + jsonBytes));
+        bytes[9 + jsonBytes] = 0x2c;
+        encoder.encodeInto(stampsJson.slice(1), bytes.subarray(10 + jsonBytes));
+      }
+    } else {
+      const encoded = encoder.encode(json === undefined ? stampsJson : `{"m":${json},${stampsJson.slice(1)}`);
+      bytes.set(encoded, 4);
+    }
+    this.options.write(lane, bytes);
   }
 
   private writeFrame(lane: SessionLane, body: Uint8Array): void {

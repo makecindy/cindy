@@ -17,9 +17,9 @@ export function isManagedScheduledTarget(target: ScheduledTargetLifecycle): bool
 
 export interface RestoreScheduledTargetOptions {
   allowUnrestoredWorktreeFallback?: boolean;
+  routeLockHeld?: boolean;
+  onTargetRestoredFromArchive?: (sessionId: string, archivedAt: number | null) => void;
 }
-
-export type RestoreScheduledTargetOutcome = 'ready' | 'archived';
 
 function isMissingDirectoryError(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT';
@@ -41,9 +41,9 @@ return async function restoreScheduledTarget(
   target: Pick<SessionRowSnapshot, 'status' | 'workingDir' | 'worktreePath' | 'remoteHostId'> & ScheduledTargetLifecycle,
   signal?: AbortSignal,
   options?: RestoreScheduledTargetOptions,
-): Promise<RestoreScheduledTargetOutcome> {
+): Promise<void> {
   signal?.throwIfAborted();
-  if (isManagedScheduledTarget(target)) return 'ready';
+  if (isManagedScheduledTarget(target)) return;
   const allowFallback = options?.allowUnrestoredWorktreeFallback !== false;
   const isManagedLocalDir = (
     candidate: string | null | undefined,
@@ -72,35 +72,34 @@ return async function restoreScheduledTarget(
   const managed = isManagedLocalDir(dir, target.remoteHostId);
   const attachedManaged = !managed && isManagedLocalDir(target.worktreePath, target.remoteHostId);
   if (target.status !== 'archived' && !managed && !attachedManaged) {
-    if (!isNonManagedLocalDir(dir, target.remoteHostId)) return 'ready';
+    if (!isNonManagedLocalDir(dir, target.remoteHostId)) return;
     const inFallback = allowFallback && runtime.isWorkingDirectoryFallback(sessionId, dir);
     if (!inFallback) {
       const missing = await probeDirMissing(dir);
       signal?.throwIfAborted();
-      if (!missing) return 'ready';
+      if (!missing) return;
     }
   }
-  return await withSessionRouteLock(sessionId, async (): Promise<RestoreScheduledTargetOutcome> => {
+  const prepare = async (): Promise<void> => {
     signal?.throwIfAborted();
     let current = await runtime.getSessionRowSnapshotStrict(sessionId);
+    signal?.throwIfAborted();
     if (!current || current.status === 'deleted') {
       throw new Error('Scheduled target became unavailable during preparation');
     }
-    if (isManagedScheduledTarget(current)) return 'ready';
-    if (target.status === 'archived' && current.status === 'archived') {
-      await runtime.restoreArchivedSessionForSend(sessionId, { routeLockHeld: true, signal });
-      current = await runtime.getSessionRowSnapshotStrict(sessionId);
-    }
-    if (!current || current.status === 'deleted') {
-      throw new Error('Scheduled target became unavailable during preparation');
-    }
+    if (isManagedScheduledTarget(current)) return;
     if (current.status === 'archived') {
-      if (target.status === 'archived') {
+      const archivedAt = current.archivedAt ?? null;
+      await runtime.restoreArchivedSessionForSend(sessionId, { routeLockHeld: true, signal });
+      signal?.throwIfAborted();
+      current = await runtime.getSessionRowSnapshotStrict(sessionId);
+      signal?.throwIfAborted();
+      if (!current || current.status === 'archived' || current.status === 'deleted') {
         throw new Error('Scheduled target became unavailable during preparation');
       }
-      return 'archived';
+      options?.onTargetRestoredFromArchive?.(sessionId, archivedAt);
+      if (isManagedScheduledTarget(current)) return;
     }
-    if (isManagedScheduledTarget(current)) return 'ready';
     const effectiveDir = current.workingDir ?? null;
     const effectiveWorktreePath = current.worktreePath ?? null;
     const effectiveRemoteHostId = current.remoteHostId ?? null;
@@ -138,7 +137,8 @@ return async function restoreScheduledTarget(
       }
     }
     signal?.throwIfAborted();
-    return 'ready';
-  });
+  };
+  if (options?.routeLockHeld) return prepare();
+  return withSessionRouteLock(sessionId, prepare, signal);
 };
 }

@@ -98,15 +98,14 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
   getSafeDataOwnerPushStamp: () => undefined,
   tapWindowBroadcast: h.broadcast,
 }));
-vi.mock('../semanticExit.js', () => ({
+vi.mock('../semanticExit.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../semanticExit.js')>(),
   readVoiceCompanionRoute: async () => ({
     providerId: 'xd',
     agentKind: 'codex' as const,
     model: 'gpt-5',
   }),
   isVoiceCompanionBindingValid: async () => true,
-  readVoiceSessionRoute: async () => null,
-  isVoiceSessionBindingValid: async () => true,
 }));
 
 import * as messageStore from '../../localDb/ipc/messages.js';
@@ -191,6 +190,11 @@ beforeEach(() => {
       list_preview_role TEXT,
       list_message_count INTEGER,
       orca_role TEXT,
+      provider_id TEXT,
+      agent_kind TEXT,
+      model TEXT,
+      remote_host_id TEXT,
+      agent_device_id TEXT,
       pinned_at INTEGER,
       snoozed_until INTEGER,
       snoozed_at INTEGER,
@@ -199,6 +203,11 @@ beforeEach(() => {
       user_send_at INTEGER,
       last_activity_at INTEGER,
       inbox_handled_at INTEGER,
+      im_channel TEXT,
+      im_bot_context_id TEXT,
+      im_user_id TEXT,
+      feishu_bot_app_id TEXT,
+      feishu_open_id TEXT,
       active_turn_started_at INTEGER,
       last_turn_ended_at INTEGER,
       created_at INTEGER NOT NULL DEFAULT 1700000000000,
@@ -427,7 +436,7 @@ afterEach(async () => {
   h.sqlite = null;
 });
 
-async function bootConductor(protocol: RealtimeProtocol = 'openai-realtime') {
+async function bootConductor(protocol: RealtimeProtocol = 'openai-realtime', taskSessionId?: string) {
   const sqlite = h.sqlite!;
   const pendingBySession = new Map<string, AgentInputQueuedMessage[]>();
   const desktopCmd = stampTrustedDesktopQueuedOrigin(
@@ -609,8 +618,7 @@ async function bootConductor(protocol: RealtimeProtocol = 'openai-realtime') {
   const realtimeRef: { current?: RealtimeVoiceSession } = {};
   const dialogue = new CompanionCallDialogue({
     callId: 'call-e2e',
-    botId: 'bot-cindy',
-    sessionId: 'bot-main',
+    ...(taskSessionId ? { sessionId: taskSessionId, allowProviderShare: true } : { botId: 'bot-cindy', sessionId: 'bot-main' }),
     mode: 'realtime',
     getLocale: () => 'zh-CN',
     emit: () => {},
@@ -689,6 +697,31 @@ async function bootConductor(protocol: RealtimeProtocol = 'openai-realtime') {
 }
 
 describe('Voice Conductor full-stack E2E', () => {
+  it('hands off a local realtime turn to a provider-share task and reads back its saved reply', async () => {
+    const sessionId = 'task-pr-voice';
+    h.sqlite!.prepare('UPDATE sessions SET provider_id = ?, agent_kind = ?, model = ?, agent_device_id = ? WHERE id = ?')
+      .run('openai', 'codex', 'test-model', 'share:received-model', sessionId);
+    const env = await bootConductor('openai-realtime', sessionId);
+    const request = '核对测试结果';
+    const receipt = await env.dialogue.nativeHandoffWithReceipt('shared-input', '', request, 'queue');
+    expect(receipt).toMatchObject({ accepted: true, delivery: 'queued' });
+    expect(env.pendingBySession.get(sessionId)).toEqual([
+      expect.objectContaining({ clientId: receipt.taskId, text: expect.stringContaining(request) }),
+    ]);
+
+    const clientId = receipt.taskId!;
+    await messageStore.createMessage(sessionId, { clientId, role: 'user', content: request });
+    await messageStore.createMessage(sessionId, {
+      clientId: 'shared-reply', role: 'assistant', content: '共享模型任务已完成核对。',
+      agentMeta: { replyToClientId: clientId, turnCompleted: true },
+    });
+    await vi.waitFor(() =>
+      expect(env.received.some(frame =>
+        (frame.item as { content?: Array<{ text?: string }> } | undefined)?.content?.[0]?.text?.includes('共享模型任务已完成核对'),
+      )).toBe(true),
+    );
+  });
+
   it('preserves the originating text turn through a GLM chat read and queue action', async () => {
     const env = await bootConductor('glm-realtime');
     expect(env.realtime.sendTextTurn('检查队列，把第一条排队消息取消')).toBeTruthy();
