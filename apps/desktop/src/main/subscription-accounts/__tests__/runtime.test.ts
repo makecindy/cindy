@@ -65,6 +65,7 @@ const h = vi.hoisted(() => ({
   accountNames: {} as Record<string, string>,
   accountNameWriteFails: false,
   apiMembers: [] as import('../apiKeyMembers.js').ApiKeyPoolMember[],
+  apiKeyMembersDir: undefined as string | undefined,
   apiAllowed: true,
   apiAutoSwitch: true,
   realApiHealth: false,
@@ -174,7 +175,6 @@ vi.mock('../apiKeyMembers.js', async importOriginal => ({
   hasApiKeyPoolWithMultipleMembers: () => h.apiMembers.some((member, index) =>
     h.apiMembers.slice(index + 1).some(other => other.providerId === member.providerId)),
   apiKeyPoolAllowsAutoSwitch: () => h.apiAutoSwitch,
-  legacyApiKeyPoolBinding: () => undefined,
   poolDispatchOrder: (_provider: string, accounts: { id: string }[]) => h.apiMembers.length
     ? [...accounts].sort((a, b) => Number(h.apiMembers.some(member => member.id === b.id))
       - Number(h.apiMembers.some(member => member.id === a.id))) : accounts,
@@ -223,8 +223,24 @@ vi.mock('../../provider-group/coolingStore.js', () => ({
   clearSubscriptionAccountCooling: h.clearCooling,
 }));
 vi.mock('../../device-link/index.js', () => ({ remoteBackgroundInvoke: h.remote }));
+vi.mock('../../device-link/crossProcessLock.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../device-link/crossProcessLock.js')>();
+  return {
+    ...actual,
+    withCrossProcessLock: async <T>(...args: Parameters<typeof actual.withCrossProcessLock<T>>) => {
+      const [lockPath, options, task] = args;
+      if (!h.apiKeyMembersDir || lockPath !== path.join(h.apiKeyMembersDir, 'subscription-api-key-members.json.lock')) {
+        return actual.withCrossProcessLock<T>(...args);
+      }
+      options.beforeAttempt?.();
+      return task({ held: true });
+    },
+  };
+});
 vi.mock('../../appSessionState.js', () => ({
-  ownerScopedUserDataPath: (...parts: string[]) => [h.owner, ...parts].join('/'),
+  ownerScopedUserDataPath: (...parts: string[]) =>
+    parts[0] === 'subscription-api-key-members.json' && h.apiKeyMembersDir
+      ? path.join(h.apiKeyMembersDir, ...parts) : [h.owner, ...parts].join('/'),
   activeOwnerScopeKey: () => h.owner,
   getActiveAppSession: () => ({ dataOwnerId: h.owner }),
   getDataOwnerLifetime: () => 1,
@@ -467,6 +483,7 @@ import {
 import { composeForkOriginHandoff, createAgentHandoffPendingRegistry, extractPlainText, prependHandoffToUserMessage, type HandoffSourceMessage } from '../../maker-ipc/agentHandoff.js';
 import { hostSessionIdFor } from '../../remote-agent/host/sessionIdentity.js';
 import { readAccountBinding } from '../store.js';
+import { legacyApiKeyPoolBinding } from '../apiKeyMembers.js';
 import { BUNDLED_CATALOG, buildUserProvider, type ProviderView } from '@cindy/model-providers';
 import { createSubscriptionProvider, resolveSubscriptionPoolProvider } from '../placement.js';
 import { createAccountCodexImageChannel, createCodexImageAuthAcquirer, setCodexImageAuthBinding } from '../../cindy-brain/codexImageAuthBinding.js';
@@ -10984,33 +11001,58 @@ describe('subscription bindings at smart route source changes', () => {
     }
   });
 
-  it.each([true, false])('lets a BYOK pool select an account when the original key is paused=%s', async paused => {
+  it.each([true, false])('cold starts a switched BYOK pool with a migrated key paused=%s', async paused => {
     const sessionId = 'routed-byok-pool';
     const providerId = 'byok-pool';
+    const preferredConnection = 'second-byok';
     const taskKey = `task:${sessionId}`;
-    h.pools.openai = { strategy: 'order', accounts: [account('default')] };
-    h.strategies[providerId] = 'order';
-    h.apiMembers = [
-      { ...account('preferred-key'), providerId, connectionId: 'second-byok' },
-      { ...account('original-key'), providerId, connectionId: providerId, paused },
-    ];
-    h.bindings.set(taskKey, { providerId: 'openai', accountId: 'default' });
-    setCustomProviderKeyReader(id => h.apiMembers.some(member => member.connectionId === id) ? 'synthetic-key' : null);
+    const dir = mkdtempSync(path.join(tmpdir(), 'cindy-route-members-'));
+    h.apiKeyMembersDir = dir;
     try {
+      const legacy = { source: providerId, connectionId: providerId };
+      writeFileSync(path.join(dir, 'subscription-api-key-members.json'), JSON.stringify({
+        members: {
+          [preferredConnection]: { providerId },
+          [providerId]: { providerId, paused },
+        },
+        legacyBindings: { [sessionId]: legacy, 'same-source': legacy },
+      }));
+      const membership = await vi.importActual<typeof import('../apiKeyMembers.js')>('../apiKeyMembers.js');
+      h.apiMembers = membership.apiKeyPoolMembers(providerId);
+      const migrated = membership.apiKeyMemberForConnection(providerId)!.id;
+      const preferred = membership.apiKeyMemberForConnection(preferredConnection)!.id;
+      expect(legacyApiKeyPoolBinding(sessionId, providerId)).toBe(migrated);
+      h.pools.openai = { strategy: 'order', accounts: [account('default')] };
+      h.strategies[providerId] = 'order';
+      const previous = { providerId: 'openai', accountId: 'default' } as const;
+      h.bindings.set(taskKey, previous);
+      setCustomProviderKeyReader(id => h.apiMembers.some(member => member.connectionId === id) ? 'synthetic-key' : null);
+
+      const rollback = await resetRoutedTaskSubscriptionAccount(sessionId, providerId);
+      await rollback();
+      expect(h.bindings.get(taskKey)).toEqual(previous);
+      expect(legacyApiKeyPoolBinding(sessionId, providerId)).toBe(migrated);
+
       await resetRoutedTaskSubscriptionAccount(sessionId, providerId);
       expect(h.bindings.get(taskKey)).toBeUndefined();
-      const lease = await acquireSubscriptionAccount(providerId, 'gpt-6', [taskKey], false, {
-        includeApiKeys: true, resuming: false,
-      });
+      const startSession = vi.fn<BaseAgent['startSession']>(async () => ({
+        id: 'new-thread', send: vi.fn(async () => {}), close: async () => {},
+      } as unknown as AgentSessionHandle));
+      const agent = withSubscriptionAccounts({ kind: 'codex', startSession } as unknown as BaseAgent);
+      const handle = await agent.startSession({ sessionId, providerId, model: 'gpt-6', workingDir: '/' });
       try {
-        expect(lease?.apiConnectionId).toBe('second-byok');
-        await lease?.bind([taskKey]);
-        expect(h.bindings.get(taskKey)?.accountId).toBe('preferred-key');
+        await handle.send({ type: 'user', content: 'ping' });
+        expect(startSession.mock.lastCall?.[0].providerId).toBe(preferredConnection);
+        expect(h.bindings.get(taskKey)?.accountId).toBe(preferred);
+        expect(legacyApiKeyPoolBinding(sessionId, providerId)).toBeUndefined();
+        expect(legacyApiKeyPoolBinding('same-source', providerId)).toBe(migrated);
       } finally {
-        lease?.release();
+        await handle.close();
       }
     } finally {
       setCustomProviderKeyReader(() => null);
+      h.apiKeyMembersDir = undefined;
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
