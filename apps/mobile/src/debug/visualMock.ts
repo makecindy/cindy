@@ -652,6 +652,14 @@ export function seedVisualMockStore(): void {
     { sessionId: 'visual-automation-running', isTurnRunning: true, activityPhase: 'running', activityAttention: false },
     { sessionId: 'visual-pending', isTurnRunning: true, activityPhase: 'needs-interaction', activityAttention: true },
   ]);
+  remoteSessionStore.applyMakerEvent('visual-running', {
+    type: 'status',
+    data: {
+      isRunning: true, status: 'Generating', tokenUsage: 1176,
+      outputTokens: 648, generationDurationMs: 18000, generationReliable: true, generationActive: true,
+      tokenSpeed: { tokens: 648, elapsedMs: 18000, rate: 42, average: 36, streaming: true, totalOutputTokens: 648 },
+    },
+  }, undefined, VISUAL_MOCK_DEVICE_ID);
   void loadVisualRealDataSnapshot().then((snapshot) => {
     seedRealDataStore(snapshot);
   });
