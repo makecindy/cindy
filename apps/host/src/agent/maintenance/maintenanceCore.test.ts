@@ -12,6 +12,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import { assembleWorktreeAutomation } from '../../assembly/worktree-automation.js';
+import { createMemoryResetCore } from './memoryMaintenanceCore.js';
 import type { DomainAdmission } from './admissionCore.js';
 import * as schema from '../../../../desktop/src/main/localDb/schema.js';
 import { clearCurrentDbClient, getDbClient, setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
@@ -501,11 +502,11 @@ test('Claude reset checks admission after enumerating project memory before recu
     logout: async () => {}, getAuthEnv: async () => ({}),
   } });
   const maker = new Maker({ logger, agents: { 'claude-code': agent }, storage: new OwnerSessionStorage({ db: getDbClient }) });
-  const { operations } = assembleWorktreeAutomation({ ...options, memory: { ...options.memory, getMaker: () => maker } });
-  await assert.rejects(operations['maker:memory:reset']('claude-code'), /retired lease/);
+  const reset = createMemoryResetCore(options.admission, () => maker);
+  await assert.rejects(reset('claude-code'), /retired lease/);
   assert.equal(fs.readFileSync(note, 'utf8'), 'retained');
   retireAfterScan = false;
   controls.current = true;
-  await operations['maker:memory:reset']('claude-code');
+  await reset('claude-code');
   assert.equal(fs.existsSync(memory), false);
 });

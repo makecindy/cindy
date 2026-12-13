@@ -231,7 +231,8 @@ it('pages the my-questions fixture and excludes messages from other senders', as
     .flatMap(item => item.type === 'messages' ? item.messages : []);
   const allCurrent = deriveMyQuestions(buildMobileMessageRenderItems(rows(latest)));
   const currentQuestions = allCurrent.filter(q => q.isOwn);
-  expect(allCurrent.filter(q => !q.isOwn)).toHaveLength(3);
+  expect(allCurrent.filter(q => !q.isOwn)).toHaveLength(2);
+  expect(allCurrent.some(q => /定时检查登录页稳定性/.test(q.preview))).toBe(false);
   const allQuestions = deriveMyQuestions(buildMobileMessageRenderItems([...rows(older), ...rows(latest)])).filter(q => q.isOwn);
   expect(currentQuestions).toEqual(expect.arrayContaining([
     expect.objectContaining({ preview: '白屏截图.png', attachmentKind: 'image' }),

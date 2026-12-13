@@ -154,6 +154,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     current: () => !disposed && !isAppSessionBoundaryPending(), changed: emitChanged,
     identityDenied: () => { stopExecution(); identityCache.invalidate(); emitChanged(''); },
   }) : null;
+  const captureConnectionLifetime = () => changes?.captureConnectionLifetime() ?? null;
   let latestIdentity: Identity | undefined;
   let personalList = createConversationListState();
   let personalListSyncedAt = -Infinity;
@@ -991,6 +992,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       const endpoint = ports.endpoint?.();
       if (!disposed && endpoint) return readChatGroupSendReceipt(endpoint, input, assertCurrent);
     },
+    captureConnectionLifetime,
     agentTools: hostAgentTools,
     async listScheduleGroupRooms() {
       const current = captureScope();

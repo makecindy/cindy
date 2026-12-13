@@ -15534,6 +15534,13 @@
       "remove": "Remover",
       "removeAria": "Remover {{platform}}",
       "empty": "Adicione um bot que você já tem ou conecte seu WeChat pessoal abaixo, e {{name}} responderá por lá.",
+      "feishuReply": {
+        "reactions": "Reações com emoji",
+        "reactionsHint": "Reagir automaticamente às mensagens recebidas com um emoji.",
+        "progressCard": "Cartão de progresso",
+        "progressCardHint": "Desative para ocultar o progresso e receber o resultado em uma nova mensagem quando a tarefa terminar.",
+        "saveFailed": "Não foi possível salvar. Tente novamente."
+      },
       "externalNote": "Após a vinculação, Telegram e Feishu/Lark só aceitam mensagens privadas do proprietário. Os grupos seguem as configurações de participação de cada plataforma e as permissões de ferramentas de {{name}}. Tarefas separadas compartilham arquivos e memória.",
       "sharedMemoryNote": "{{name}} usa informações daqui e de outras conversas em conjunto. Para manter as memórias separadas, use outro amigo.",
       "groups": {
@@ -16185,6 +16192,7 @@
             },
             "preparingImage": "🎨 Revelando a imagem, só um instante~",
             "preparingFile": "📦 Empacotando o arquivo, já vai chegar~",
+            "answerBelow": "Resposta abaixo 👇",
             "fileSentOne": "🎉 Arquivo entregue, confira!",
             "filesSent_other": "🎉 Os {{count}} arquivos foram todos entregues~",
             "filesSent_one": "🎉 {{count}} arquivo entregue~",
@@ -24473,7 +24481,7 @@
   },
   "orca": {
     "teamMode": {
-      "label": "Modo de colaboração",
+      "label": "Modo de criação de membros",
       "single": "Individual",
       "team": "Equipe",
       "newHint": "Novo: organize vários membros em computadores diferentes",
@@ -24494,7 +24502,7 @@
       "teamCount_other": "Equipe · {{count}} membros"
     },
     "teamProgress": {
-      "configurationUnavailable": "O modelo selecionado ou as configurações de colaboração não estão disponíveis.",
+      "configurationUnavailable": "O modelo ou as configurações do membro não estão mais disponíveis. Selecione novamente.",
       "title": "Progresso da criação",
       "summary": "{{created}} / {{total}} prontos",
       "headingCreating": "Criando {{created}} / {{total}}",
@@ -24539,8 +24547,8 @@
       "partial": "Parte da equipe está pronta",
       "incomplete": "Criação da equipe incompleta",
       "count": "{{ready}} / {{total}} prontos",
-      "readyWaiting": "Pronto · Em espera",
-      "readyWorking": "Pronto · Começou a trabalhar",
+      "readyWaiting": "Pronto · Aguardando uma tarefa",
+      "readyWorking": "Pronto · Primeira tarefa enviada",
       "readyQueued": "Pronto · Primeira tarefa na fila",
       "failed": "Não foi criado: {{reason}}",
       "unconfirmed": "A confirmar: {{reason}}",
@@ -24550,7 +24558,13 @@
       "leadMemberUpdates": "O líder receberá avisos sobre mudanças na equipe e poderá consultar a lista completa de membros",
       "viewProgress": "Ver progresso",
       "retryFailed": "Tentar criar novamente os membros que falharam",
-      "taskComputer": "Computador que executa a tarefa"
+      "taskComputer": "Computador que executa a tarefa",
+      "append": {
+        "creating": "Adicionando membros",
+        "finished": "Membros adicionados",
+        "partial": "Alguns membros foram adicionados",
+        "incomplete": "A adição de membros não foi concluída"
+      }
     },
     "teamView": {
       "appendTitle": "Adicionar membros à equipe",
@@ -24567,12 +24581,7 @@
       "localComputerDescription": "Local · Este computador",
       "leadAssignsWork": "Lead atribui todo o trabalho",
       "anotherComputerHint": "Escolha um computador para adicionar um membro",
-      "onlyThisComputer": "Somente este computador está disponível. Todos os membros são executados aqui.",
-      "alreadyOnTeam": "Já faz parte da equipe",
-      "appendTitle": "Adicionar membros à equipe",
-      "appendMembers_one": "Adicionar {{count}} membro",
-      "appendMembers_many": "Adicionar {{count}} membros",
-      "appendMembers_other": "Adicionar {{count}} membros",
+      "onlyThisComputer": "Há apenas um computador disponível. Todos os membros são executados nele.",
       "emptyTeam": "Ainda não há membros",
       "taskDirectory": "Diretório da tarefa",
       "followLeadProject": "Seguir Lead",
@@ -24589,7 +24598,7 @@
         "new": "Nova equipe salva",
         "saveNew": "Salvar como nova equipe",
         "empty": "Ainda não há equipes salvas.",
-        "unavailable": "Este computador não pode salvar equipes.",
+        "unavailable": "Não é possível salvar equipes no computador da tarefa.",
         "customized": "Personalizado",
         "save": "Salvar equipe",
         "saved": "Equipe salva",
@@ -24610,7 +24619,7 @@
           "directoryUnchecked": "Esta pasta ainda precisa ser verificada. Aplique a equipe salva novamente quando o computador estiver online.",
           "worktree": "Escolha uma branch de worktree disponível."
         },
-        "blank": "Configuração em branco",
+        "blank": "Equipe vazia",
         "modified": "Não salvo",
         "restore": "Restaurar equipe salva",
         "removeConfirmTitle": "Remover a equipe salva?",
@@ -24640,7 +24649,6 @@
       "removeComputer": "Remover o computador {{name}}",
       "anotherComputer": "Usar outro computador",
       "memberSettings": "Configurações do membro",
-      "planner": "Configuração da equipe",
       "engineAndModel": "Motor e modelo",
       "permission": "Permissões",
       "memberPermissionLabel": "Permissão: {{mode}}",
@@ -24659,7 +24667,7 @@
       "start_one": "Iniciar colaboração · {{count}} membro",
       "start_many": "Iniciar colaboração · {{count}} membros",
       "start_other": "Iniciar colaboração · {{count}} membros",
-      "close": "Fechar planejamento da equipe"
+      "close": "Fechar janela da equipe"
     },
     "createWorker": {
       "title": "Criar novo Worker",
@@ -24711,7 +24719,7 @@
       "moreSettings": "Mais configurações",
       "executionDeviceLabel": "Executar em",
       "thisComputer": "Local",
-      "leadComputer": "Computador do Lead",
+      "leadComputer": "Computador da tarefa",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Precisa de atualização",
       "executionDeviceHint": "São listados apenas os computadores desta conta que estão online e com controle remoto ativado.",
@@ -24750,7 +24758,7 @@
       "copyIdentifier": "Copiar ID do Worker",
       "identifierCopied": "ID do Worker copiado",
       "identifierCopyFailed": "Não foi possível copiar o ID do Worker.",
-      "deviceLabel": "Dispositivo de execução",
+      "deviceLabel": "Executado em",
       "modelLabel": "Modelo",
       "statusAwaiting": "Requer ação",
       "status": {

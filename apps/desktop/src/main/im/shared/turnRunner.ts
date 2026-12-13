@@ -86,7 +86,7 @@ import type {
   StreamingFinalizeOptions,
   StreamingTextHandle,
 } from '@cindy/im';
-import { decodeFeishuLaneUserId, transformXdtRefs } from '@cindy/im';
+import { decodeFeishuLaneUserId, reactToMessageAutomatically, transformXdtRefs } from '@cindy/im';
 import type { AutoReviewUserReferences } from '@cindy/maker-shared/auto-review-intent';
 
 import { readImPluginEngine } from './pluginEngineCatalog';
@@ -3572,7 +3572,7 @@ export function createTurnRunner(
 
   async function ackProcessing(messageId: string): Promise<string | null> {
     try {
-      return (await im.reactToMessage?.(messageId, adapter.processingEmoji)) ?? null;
+      return await reactToMessageAutomatically(im, messageId, adapter.processingEmoji);
     } catch {
       return null;
     }
@@ -3593,7 +3593,7 @@ export function createTurnRunner(
         }
         if (turn.ackReactionIdPromise !== next) return null;
         try {
-          return (await im.reactToMessage?.(messageId, emoji)) ?? null;
+          return await reactToMessageAutomatically(im, messageId, emoji);
         } catch {
           return null;
         }
@@ -3628,7 +3628,7 @@ export function createTurnRunner(
           ? adapter.terminalReactionEmoji(turn.terminalKind)
           : null;
       if (terminalEmoji) {
-        const replaced = await im.reactToMessage?.(turn.userMessageId, terminalEmoji);
+        const replaced = await reactToMessageAutomatically(im, turn.userMessageId, terminalEmoji);
         if (replaced) return;
       }
       await im.removeMessageReaction?.(turn.userMessageId, reactionId);

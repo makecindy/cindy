@@ -46,6 +46,8 @@ export interface FeishuIMOptions {
   guests?: boolean | ((chatId: string) => boolean);
   shouldAnnounceLifecycle?: () => boolean;
   redactRestErrors?: boolean;
+  resultOnlyReplies?: () => boolean;
+  reactionsEnabled?: () => boolean;
 }
 
 export class FeishuIM extends BaseIM implements ChannelIM {
@@ -66,10 +68,14 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   private retryFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private retryFlushAttempt = 0;
   private disposed = false;
+  private readonly resultOnlyReplies: () => boolean;
+  private readonly reactionsEnabled?: () => boolean;
   private replyFileRecoveryKick?: () => void;
 
   constructor(host: IMHost, options: FeishuIMOptions = {}) {
     super('feishu', host);
+    this.reactionsEnabled = options.reactionsEnabled;
+    this.resultOnlyReplies = options.resultOnlyReplies ?? (() => false);
     this.scope = createFeishuScope({
       host,
       log: this.log,
@@ -495,7 +501,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     initial?: string,
     opts?: { threadTs?: string },
   ): Promise<StreamingTextHandle> {
-    return streamingText.start(userId, initial, opts);
+    return streamingText.start(userId, initial, opts, { resultOnly: this.resultOnlyReplies() });
   }
 
   patchMarkdownCard(messageId: string, markdown: string): Promise<void> {
@@ -809,6 +815,10 @@ export class FeishuIM extends BaseIM implements ChannelIM {
       };
     }
     return downloadAttachments(c, messageId, refs, { history: true });
+  }
+
+  allowsAutomaticReactions(): boolean {
+    return this.reactionsEnabled?.() !== false;
   }
 
   reactToMessage(messageId: string, emojiType: string): Promise<string | null> {

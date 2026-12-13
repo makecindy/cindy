@@ -1,4 +1,5 @@
 import { createWorkingDirectoryPreflight } from '../workingDirectoryPreflight';
+import { PluginEngineAccountModelUnavailableError } from '../../plugin-engine-accounts/accountSelectionFailure.js';
 import { createOrcaTeamRosterNotes, type OrcaRosterMember } from '../orcaTeamRosterNote.js';
 import { RESTRICTED_DIRECTORY_REFRESH } from '../../__tests__/fixtures/acpDirectoryGrants';
 import Database from 'better-sqlite3';
@@ -1543,6 +1544,28 @@ describe('maker SEND transaction', () => {
       expect(deps.createDbMessage).not.toHaveBeenCalled();
     },
   );
+
+  it.each(['bootstrap', 'rehydrate'] as const)('preserves a plugin account model mismatch during %s', async (stage) => {
+    const oldSession = createSession({ id: 'session-1', workDir: 'C:\\repo' });
+    const stopped = new AgentStartupStoppedError(new PluginEngineAccountModelUnavailableError());
+    const { deps } = createDeps({
+      getSession: () => stage === 'rehydrate' ? oldSession : undefined,
+      isOrcaMcpHydrated: () => false,
+      synthesizeOrcaVendorOptionsFromDb: async () => true,
+      withRehydrateCloseSuppressed: async () => { throw stopped; },
+      bootstrapSession: async () => { throw stopped; },
+    });
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'original', {
+      id: 'session-1', agentKind: 'acp', workingDir: 'C:\\repo', model: 'plugin-model',
+    })).resolves.toMatchObject({
+      accepted: false,
+      outcome: {
+        code: stage === 'rehydrate' ? 'REHYDRATE_FAILED' : 'LAZY_CREATE_FAILED',
+        message: '[MODEL_SELECTION_UNAVAILABLE] No subscription account is available',
+      },
+    });
+    expect(oldSession.send).not.toHaveBeenCalled();
+  });
 
   it('recognizes live shared native session ids across all engines and detects unavailable account errors', () => {
     for (const agentKind of ['claude-code', 'codex', 'pi', 'acp'] as const) {
