@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { botGroupPictureUrl } from '@cindy/maker-shared/botGroupChat';
 
 import type {
   RemoteCollectionItem,
@@ -132,9 +133,11 @@ export function botRemoteCollectionItemFromSource(
           ? 'asset'
           : isManagedBotAvatarUrl(source.avatar)
             ? 'media'
-            : source.avatar
-              ? 'emoji'
-              : 'text',
+            : botGroupPictureUrl(source.avatar)
+              ? 'image'
+              : source.avatar
+                ? 'emoji'
+                : 'text',
         value: source.avatar,
         fallbackText,
         color: source.avatarColor,

@@ -400,6 +400,7 @@ import { createHostScheduleAgentLocation } from './agent/scheduler-agent-locatio
 import { createHostSchedulerScriptBroker } from './agent/scheduler-script-broker.js';
 import { createHostSessionActivity } from './agent/session-activity.ts';
 import { readClaudeIdleMinutesFrom } from '../../desktop/src/main/maker-host/claudeIdleReleaseSettingsCore.js';
+import { readHostCollaborationSettings } from '../../desktop/src/main/maker-host/collaborationSettingsCore.js';
 import { createHostAgentHandoffPending } from './agent/handoff-pending.ts';
 import { createHostTaskRuntimePlugins } from './agent/task-runtime-plugins.js';
 import { setGhostToolApprovalResolver } from '../../desktop/src/main/maker-host/mcp-tool-approval-policy.js';
@@ -2591,6 +2592,9 @@ const inputQueue = createInputQueue({
       invokeRemote: async () => ({ ok: false, error: { code: 'NOT_CONNECTED', message: 'Host has no Device Link' } }),
     } as Parameters<typeof resolveSessionReferencesWithPorts>[0], refs, options),
   readClaudeIdleMinutes: () => readClaudeIdleMinutesFrom(profileDir),
+  readOrcaWorkerIdleMinutes: async () => (await readHostCollaborationSettings(profileDir)).workerIdleReleaseMinutes,
+  hasPendingOrcaWorkerReport: (sessionId: string) => orca?.team.hasPendingWorkerReport(sessionId) === true,
+  publishOrcaWorkerChanged: (leadSessionId: string) => orca?.publishWorkerChanged(leadSessionId),
   pendingHandoff,
   ...contextRecovery,
   createAttachments: ({ assertCurrent }: { assertCurrent(): void }) => createHostAttachments({
