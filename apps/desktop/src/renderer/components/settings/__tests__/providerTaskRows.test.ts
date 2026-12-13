@@ -4,7 +4,7 @@ import { collectRemoteProviderGroups } from '@/lib/remoteProviderGroups';
 import type { ProviderGroupConfig } from '../../../../shared/providerGroup';
 import type { Session } from '@/lib/ccAgent.types';
 import { sessionProviderSource } from '../../../../shared/sessionProviderSource';
-import { providerTaskSummary, rankProviderTasks, selectProviderTasks, attributeProviderTask, providerTaskKey, localProviderTaskIndex, resolveProviderTaskNextTurn, type ProviderTaskRouteIndex } from '../providerTaskRows';
+import { providerTaskSummary, rankProviderTasks, selectProviderTasks, attributeProviderTask, providerTaskKey, localProviderTaskIndex, providerTaskModels, resolveProviderTaskNextTurn, type ProviderTaskRouteIndex } from '../providerTaskRows';
 
 const provider = (id: string, extra: Partial<ProviderView> = {}) => ({
   id, name: id, connected: true, source: 'builtin', agents: ['codex'],
@@ -29,7 +29,7 @@ describe('provider tasks in use', () => {
     expect(sessionProviderSource(acp, providers)).toBeNull();
   });
 
-  it('shows a changed model alone and identifies a change of source for the same model', () => {
+  it('shows exactly the changed model and source', () => {
     const target = provider('next', { name: 'Next source', models: { codex: [{ id: 'gpt-6', name: 'Next model', mode: 'chat', contextWindow: 128000, efforts: [], defaultEffort: 'medium' }] } });
     const key = providerTaskKey(null, 'openai');
     const index = localProviderTaskIndex([...providers, target], key, 'self');
@@ -40,11 +40,11 @@ describe('provider tasks in use', () => {
       kind: 'pendingSwitch', modelName: 'gpt-5.5',
     });
     expect(resolveProviderTaskNextTurn(session, index, config, { ...intent, providerId: 'openai' })).toEqual({
-      kind: 'pendingSwitch', modelName: 'gpt-5.5',
+      kind: 'pendingSwitch', modelName: 'gpt-5.5', source: providers[0], sourceChange: 'source',
     });
     const old = task('source-only', { providerId: 'xd' });
     expect(resolveProviderTaskNextTurn(old, index, config, { ...intent, providerId: 'openai' })).toEqual({
-      kind: 'pendingSwitch', modelName: 'gpt-5.5', source: providers[0],
+      kind: 'pendingSwitch', source: providers[0], sourceChange: 'source',
     });
     expect(attributeProviderTask(task('still-here'), index)?.key).toBe(key);
     expect(resolveProviderTaskNextTurn(session, index, { routes: [] }, { ...intent, preparation: 'failed' })).toBeUndefined();
@@ -59,7 +59,7 @@ describe('provider tasks in use', () => {
     } });
     expect(attributeProviderTask(session, index)?.key).toBe(providerTaskKey(null, 'openai'));
     expect(resolveProviderTaskNextTurn(session, index, { routes: [] }, null)).toEqual({
-      kind: 'pendingSwitch', modelName: 'gpt-5.5', source: providers[2],
+      kind: 'pendingSwitch', source: providers[2], sourceChange: 'source',
     });
   });
 
@@ -77,7 +77,7 @@ describe('provider tasks in use', () => {
 
     expect(attributeProviderTask(settled, index)).toMatchObject({ modelName });
     expect(resolveProviderTaskNextTurn(current, index, { routes: [] }, { target: 'acp', providerId, model }))
-      .toEqual({ kind: 'pendingSwitch', modelName });
+      .toEqual({ kind: 'pendingSwitch', modelName, agentKind: 'acp', source: alias, sourceChange: 'source' });
 
     const parent = { id: 'auto:openai', name: 'OpenAI' };
     const route = { id: 'src:daytime', name: 'GPT-5.5', parent, strategy: 'order' as const,
@@ -91,7 +91,7 @@ describe('provider tasks in use', () => {
       selection: { type: 'route', id: route.id }, parentId: parent.id, routeName: route.name, autoSwitch: true,
     } });
     expect(resolveProviderTaskNextTurn(bound, index, { routes: [route, afternoon] }, null, new Date(2026, 11, 7, 12).getTime()))
-      .toEqual({ kind: 'sourceDisabled', routeId: afternoon.id, modelName });
+      .toEqual({ kind: 'sourceDisabled', routing: { routeId: afternoon.id }, modelName, agentKind: 'acp', sourceChange: 'source' });
   });
 
   it('resolves the next turn against the destination catalogue in a projected cross-device switch', () => {
@@ -111,10 +111,10 @@ describe('provider tasks in use', () => {
           agentKind: 'codex', providerId: local.id, model, effort: null, fastMode: false, agentDeviceId,
         } },
       }), index, { routes: [] }, null);
-    expect(next(null, 'remote')).toEqual({ kind: 'pendingSwitch', modelName: 'Remote model', source: remote });
-    expect(next(null, 'remote', 'old-model')).toEqual({ kind: 'pendingSwitch', modelName: 'Remote model' });
-    expect(next('remote', null)).toEqual({ kind: 'pendingSwitch', modelName: 'Local model', source: local });
-    expect(next('remote', 'self')).toEqual({ kind: 'pendingSwitch', modelName: 'Local model', source: local });
+    expect(next(null, 'remote')).toEqual({ kind: 'pendingSwitch', source: remote, sourceChange: 'source' });
+    expect(next(null, 'remote', 'old-model')).toEqual({ kind: 'pendingSwitch', modelName: 'Remote model', source: remote, sourceChange: 'source' });
+    expect(next('remote', null)).toEqual({ kind: 'pendingSwitch', source: local, sourceChange: 'source' });
+    expect(next('remote', 'self')).toEqual({ kind: 'pendingSwitch', source: local, sourceChange: 'source' });
     expect(next('remote')).toBeUndefined();
   });
 
@@ -123,7 +123,7 @@ describe('provider tasks in use', () => {
     const index = localProviderTaskIndex(providers, key, 'self');
     const parent = { id: 'auto:openai', name: 'OpenAI' };
     const child = {
-      id: 'src:openai-child', name: 'OpenAI child', parent, strategy: 'rotate' as const, autoSwitch: false as const,
+      id: 'src:openai-child', name: 'OpenAI child', parent, strategy: 'order' as const, autoSwitch: false as const,
       candidates: [
         { agentKind: 'codex' as const, model: 'gpt-5.5', providerId: 'openai', off: true, weight: 4 },
         { agentKind: 'codex' as const, model: 'gpt-5.5', providerId: 'xd', weight: 8 },
@@ -134,8 +134,11 @@ describe('provider tasks in use', () => {
     } });
     const config = { routes: [child] };
     const before = JSON.stringify(config);
-    expect(resolveProviderTaskNextTurn(bound, index, config, null)).toEqual({ kind: 'sourceDisabled', modelName: 'OpenAI child', routeId: child.id });
+    expect(resolveProviderTaskNextTurn(bound, index, config, null)).toEqual({ kind: 'sourceDisabled', sourceChange: 'source' });
     expect(JSON.stringify(config)).toBe(before);
+    for (const strategy of ['weighted', 'rotate'] as const) {
+      expect(resolveProviderTaskNextTurn(bound, index, { routes: [{ ...child, strategy }] }, null)).toBeUndefined();
+    }
     expect(resolveProviderTaskNextTurn(bound, index, {
       routes: [{ ...child, candidates: child.candidates.map(candidate => ({ ...candidate, off: true })) }],
     }, null)).toBeUndefined();
@@ -169,10 +172,12 @@ describe('provider tasks in use', () => {
     const resolved = (route = overnight, now = mondayEvening) => resolveProviderTaskNextTurn(
       bound, index, { routes: [child, route] }, null, now,
     );
-    expect(resolved()).toEqual({ kind: 'sourceDisabled', modelName: 'gpt-5.4', routeId: overnight.id });
+    expect(resolved()).toEqual({ kind: 'sourceDisabled', modelName: 'gpt-5.4', routing: { routeId: overnight.id }, sourceChange: 'source' });
     expect(resolved(overnight, tuesdayMorning)?.modelName).toBe('gpt-5.4');
-    expect(resolved(overnight, tuesdayDaytime)?.modelName).toBe('GPT-5.5');
-    expect(resolved({ ...overnight, candidates: [...overnight.candidates, { ...current, providerId: 'other' }] })).toBeUndefined();
+    expect(resolved(overnight, tuesdayDaytime)).toBeUndefined();
+    expect(resolved({ ...overnight, candidates: [...overnight.candidates, { ...current, providerId: 'other' }] })).toEqual({
+      kind: 'sourceDisabled', routing: { routeId: overnight.id }, sourceChange: 'source',
+    });
     expect(resolved({ ...overnight, candidates: [current] })).toBeUndefined();
     expect(resolved({ ...overnight, candidates: [] })).toBeUndefined();
   });
@@ -182,30 +187,82 @@ describe('provider tasks in use', () => {
     const candidate = { agentKind: 'codex' as const, model: 'gpt-5.5', providerId: 'openai' };
     const parent = { id: 'auto:openai', name: 'OpenAI' };
     const route = {
-      id: 'src:accounts', name: 'GPT-5.5', parent, strategy: 'rotate' as const,
+      id: 'src:accounts', name: 'GPT-5.5', parent, strategy: 'order' as const,
       candidates: [{ ...candidate, accountId: 'disabled', off: true }, { ...candidate, accountId: 'enabled' }],
     };
     const resolved = (currentAccountId?: string) => resolveProviderTaskNextTurn(task('bound', { modelGroupBinding: {
       selection: { type: 'route', id: route.id }, parentId: parent.id, routeName: route.name,
       autoSwitch: false, currentAccountId,
     } }), index, { routes: [route] }, null);
-    expect(resolved('disabled')).toEqual({ kind: 'sourceDisabled', modelName: route.name, routeId: route.id });
+    expect(resolved('disabled')).toEqual({ kind: 'sourceDisabled', sourceChange: 'account' });
     expect(resolved('enabled')).toBeUndefined();
     expect(resolved()).toBeUndefined();
   });
 
-  it('uses a confirmed pending model for a remote route without borrowing the local route or link', () => {
+  it('shows a remote route change without borrowing the local model or link', () => {
     const index = localProviderTaskIndex(providers, providerTaskKey(null, 'openai'), 'self');
     const config = { routes: [{ id: 'src:remote', name: 'Local model', strategy: 'order' as const, candidates: [] }] };
     const bound = task('remote-pending', { modelGroupBinding: {
       selection: { type: 'route', id: 'src:remote', deviceId: 'remote' },
       routeName: 'Remote provider', isSourceRoute: true, pendingSwitch: true, autoSwitch: true,
     } });
-    expect(resolveProviderTaskNextTurn(bound, index, config, null)).toBeUndefined();
+    expect(resolveProviderTaskNextTurn(bound, index, config, null)).toEqual({ kind: 'pendingRoute', routing: { routeId: undefined } });
     expect(resolveProviderTaskNextTurn({ ...bound, runtimePending: {
       generation: 2, source: 'agent',
       profile: { model: 'gpt-5.5', providerId: 'openai', agentKind: 'codex', effort: null, fastMode: false },
-    } }, index, config, null)).toEqual({ kind: 'pendingRoute', modelName: 'gpt-5.5' });
+    } }, index, config, null)).toEqual({ kind: 'pendingRoute', routing: { routeId: undefined } });
+  });
+
+  it('uses the effective device for both attribution and a disabled source, including an explicit local null', () => {
+    const shareId = 'share:publisher';
+    const localKey = providerTaskKey(null, 'openai');
+    const shareKey = providerTaskKey(shareId, 'openai');
+    const index = { ...localProviderTaskIndex(providers, localKey, 'self'),
+      shares: [{ shareId: 'publisher', providerId: 'openai' }],
+      visible: new Set([localKey, shareKey]),
+    };
+    const route = {
+      id: 'src:openai', name: 'OpenAI model', parent: { id: 'auto:openai', name: 'OpenAI' },
+      strategy: 'weighted' as const, candidates: [
+        { agentKind: 'codex' as const, model: 'gpt-5.5', providerId: 'openai', agentDeviceId: shareId, off: true },
+        { agentKind: 'codex' as const, model: 'gpt-5.5', providerId: 'openai' },
+      ],
+    };
+    const binding = { selection: { type: 'route' as const, id: route.id }, parentId: route.parent.id, routeName: route.name, autoSwitch: true };
+    const profile = { agentKind: 'codex' as const, model: 'gpt-5.5', providerId: 'openai', effort: null, fastMode: false };
+    const local = task('local', { modelGroupBinding: binding, agentDeviceId: shareId, runtimeEffective: { ...profile, agentDeviceId: null } });
+    const shared = task('shared', { modelGroupBinding: binding, agentDeviceId: null, runtimeEffective: { ...profile, agentDeviceId: shareId } });
+    const legacy = { ...local, runtimeEffective: profile };
+    expect(attributeProviderTask(local, index)?.key).toBe(localKey);
+    expect(attributeProviderTask(shared, index)?.key).toBe(shareKey);
+    expect(attributeProviderTask(legacy, index)?.key).toBe(shareKey);
+    expect(resolveProviderTaskNextTurn(local, index, { routes: [route] }, null)).toBeUndefined();
+    expect(resolveProviderTaskNextTurn(shared, index, { routes: [route] }, null)).toEqual({
+      kind: 'sourceDisabled', sourceChange: 'source',
+    });
+  });
+
+  it('hides a pending selection or alignment that matches every current field', () => {
+    const index = localProviderTaskIndex(providers, providerTaskKey(null, 'openai'), 'self');
+    const candidate = { agentKind: 'codex' as const, model: 'gpt-5.5', providerId: 'openai', accountId: 'default' };
+    const route = { id: 'route', name: 'Route', strategy: 'order' as const, candidates: [candidate] };
+    const selection = { type: 'route' as const, id: route.id };
+    const binding = { selection, routeName: route.name, autoSwitch: true, currentAccountId: 'default' };
+    const current = task('pending', { modelGroupBinding: binding });
+    const pending = (accountId: string) => resolveProviderTaskNextTurn({
+      ...current, modelGroupBinding: { ...binding, alignmentTarget: { ...candidate, accountId } },
+    }, index, { routes: [route] }, null);
+    expect(pending('default')).toBeUndefined();
+    expect(pending('second')).toEqual({ kind: 'pendingSwitch', sourceChange: 'account' });
+    const deferred = { ...current, modelGroupBinding: { ...binding, pendingSwitch: true, currentSelection: selection } };
+    expect(resolveProviderTaskNextTurn(deferred, index, { routes: [route] }, null)).toBeUndefined();
+    expect(resolveProviderTaskNextTurn(deferred, index, { routes: [{ ...route, candidates: [{ ...candidate, model: 'gpt-5.4' }] }] }, null)).toEqual({
+      kind: 'pendingRoute', modelName: 'gpt-5.4',
+    });
+    const nextTurn = pending('second');
+    const models = providerTaskModels(current, 'GPT-5.5', nextTurn);
+    expect(models.filterModel).toEqual({ modelName: 'GPT-5.5' });
+    expect(models.nextTurn?.routing).toBeUndefined();
   });
 
   it('includes only active local routes and folds aliases into the destination pool', () => {

@@ -1343,7 +1343,7 @@ it('shows and moves only sessions managed by this automatic route, using the sup
     { providerId: account.id, accountId: 'sub' },
     { providerId: groupMember.id, agentDeviceId: 'other-computer' },
   ];
-  const route: ModelGroupSourceRoute = { id: routeId, name: 'OpenAI', strategy: 'rotate', auto: true, sources };
+  const route: ModelGroupSourceRoute = { id: routeId, name: 'OpenAI', strategy: 'order', auto: true, sources };
   const options: SourceOption[] = sources.map((source, index) => ({
     ...source, key: modelGroupSourceKey(source), label: source.providerId, usable: true,
     provider: [local, remote, share, account, groupMember][index],
@@ -1363,7 +1363,7 @@ it('shows and moves only sessions managed by this automatic route, using the sup
   };
   const previous = window.electronAPI;
   const config = { routes: [{
-    id: 'src:child', name: 'Route catalog model', parent: { id: routeId, name: 'OpenAI' }, strategy: 'rotate' as const,
+    id: 'src:child', name: 'Route catalog model', parent: { id: routeId, name: 'OpenAI' }, strategy: 'order' as const,
     candidates: [
       { providerId: local.id, agentKind: 'codex' as const, model: 'gpt-6.2-sol', off: true },
       { providerId: remote.id, agentKind: 'codex' as const, model: 'gpt-6.2-sol', agentDeviceId: 'other-computer' },
@@ -1408,26 +1408,25 @@ it('shows and moves only sessions managed by this automatic route, using the sup
     for (const title of ['Selected directly', 'Other route', 'Detached from routing', 'Remote route with same ID']) {
       expect(within(dialog).queryByText(title)).toBeNull();
     }
-    await waitFor(() => expect(managedTaskDetails(dialog).nextTurn).toBe('settings.providers.tasksInUse.nextTurnTarget:Route catalog model'));
+    await waitFor(() => expect(managedTaskDetails(dialog).nextTurn).toBe('settings.providers.tasksInUse.nextTurnSwitchTo:settings.providers.tasksInUse.nextTurnOtherSource'));
     const routingLabel = { name: 'settings.providers.tasksInUse.smartRouting' };
     const labels = within(taskRow(dialog)).getAllByRole('button', routingLabel);
-    expect(labels).toHaveLength(2);
-    expect(labels[0].className).toBe(labels[1].className);
+    expect(labels).toHaveLength(1);
     expect(within(dialog).getByText('settings.providers.tasksInUse.hint')).toBeTruthy();
     const routeRowMarkup = taskRow(dialog).innerHTML;
     const sourceDisabledDetails = managedTaskDetails(dialog);
     const pendingDetails = managedTaskDetails(dialog, 'Managed pending');
     expect(pendingDetails).toEqual({
       status: 'settings.providers.tasksInUse.status.idle', modelName: 'Catalog model for local', engine: 'Codex',
-      nextTurn: 'settings.providers.tasksInUse.nextTurnTarget:Catalog model for account-pool · account-pool',
+      nextTurn: 'settings.providers.tasksInUse.nextTurnSwitchTo:account-pool',
     });
-    fireEvent.click(labels[1]);
+    fireEvent.click(labels[0]);
     expect(new URLSearchParams(screen.getByTestId('route-task-location').textContent!).get('route')).toBe('src:child');
     view.rerender(<MemoryRouter key="supplier"><LocationSearch /><SupplierPanelDialog /></MemoryRouter>);
     const localProviderDialog = await screen.findByRole('dialog');
     expect(taskRow(localProviderDialog).innerHTML).toEqual(routeRowMarkup);
     expect(within(localProviderDialog).getByText('settings.providers.tasksInUse.hint')).toBeTruthy();
-    fireEvent.click(within(taskRow(localProviderDialog)).getAllByRole('button', routingLabel)[1]);
+    fireEvent.click(within(taskRow(localProviderDialog)).getAllByRole('button', routingLabel)[0]);
     expect(new URLSearchParams(screen.getByTestId('route-task-location').textContent!).get('route')).toBe('src:child');
     expect(managedTaskDetails(localProviderDialog)).toEqual(sourceDisabledDetails);
     expect(managedTaskDetails(localProviderDialog, 'Managed pending')).toEqual(pendingDetails);
@@ -1443,8 +1442,7 @@ it('shows and moves only sessions managed by this automatic route, using the sup
     const reopened = await screen.findByRole('dialog');
 
     act(() => sessionsStore.patchLocal('Managed child', {
-      agentDeviceId: 'other-computer',
-      runtimeEffective: { providerId: remote.id, agentKind: 'codex', model: 'gpt-6.2-sol', effort: null, fastMode: false },
+      runtimeEffective: { agentDeviceId: 'other-computer', providerId: remote.id, agentKind: 'codex', model: 'gpt-6.2-sol', effort: null, fastMode: false },
     }));
     await waitFor(() => expect(within(reopened).queryByText('Managed child')).toBeNull());
     fireEvent.click(within(reopened).getByRole('button', { name: 'settings.providers.tasksInUse.close' }));

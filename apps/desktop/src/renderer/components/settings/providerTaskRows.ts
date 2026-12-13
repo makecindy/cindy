@@ -7,7 +7,7 @@ import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { sessionProviderSource } from '../../../shared/sessionProviderSource';
 import type { Session } from '@/lib/ccAgent.types';
 import type { AgentSwitchIntentRecord } from '@/lib/makerChatStore';
-import { findModelGroupRoute, isAutoModelGroupId, type ModelGroupsConfig, type ModelGroupAgentKind } from '../../../shared/modelGroups';
+import { findModelGroupRoute, isAutoModelGroupId, type ModelGroupsConfig, type ModelGroupAgentKind, type ModelGroupSelection } from '../../../shared/modelGroups';
 import { disabledModelGroupNextTurn } from '../../../shared/modelGroupNextTurn';
 import { projectSidebarSessionActivity, resolveSessionRowRightStatus } from '@/features/cc-agent/sidebar/sidebarRightStatus';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
@@ -17,11 +17,15 @@ export type ProviderTaskStatus = 'running' | 'awaiting' | 'error' | 'idle';
 type TaskProviderName = Pick<ProviderView, 'id' | 'name' | 'subscriptionPoolAlias'>;
 type PluginEngineIdentity = Partial<Pick<PluginEngineView, 'name' | 'iconDataUrl'>>;
 
-export type ProviderTaskNextTurn = { modelName: string } & (
-  | { kind: 'pendingSwitch'; source?: TaskProviderName | string }
-  | { kind: 'pendingRoute'; routeId?: string }
-  | { kind: 'sourceDisabled'; routeId: string }
-);
+export interface ProviderTaskNextTurn {
+  kind: 'pendingSwitch' | 'pendingRoute' | 'sourceDisabled';
+  modelName?: string;
+  source?: TaskProviderName | string;
+  sourceChange?: 'source' | 'account';
+  engineName?: string;
+  agentKind?: ModelGroupAgentKind;
+  routing?: ProviderTaskModel['routing'];
+}
 
 export interface ProviderTaskModel {
   modelName: string;
@@ -36,23 +40,23 @@ export interface ProviderTaskRow {
   currentModel: ProviderTaskModel;
   filterModel: ProviderTaskModel;
   pluginEngine?: PluginEngineIdentity;
-  nextTurn?: ProviderTaskNextTurn & ProviderTaskModel;
+  nextTurn?: ProviderTaskNextTurn;
 }
 export interface ProviderTaskUsage { rows: readonly ProviderTaskRow[]; summary: ReturnType<typeof providerTaskSummary> }
 
 export function providerTaskModels(
   session: Session, modelName: string, nextTurn: ProviderTaskNextTurn | undefined,
 ): Pick<ProviderTaskRow, 'currentModel' | 'nextTurn' | 'filterModel'> {
-  const binding = session.modelGroupBinding;
-  const selection = binding?.pendingSwitch ? undefined : binding?.selection;
+  const selection = currentTaskRouteSelection(session);
   const currentModel: ProviderTaskModel = {
     modelName,
     ...(selection ? { routing: { routeId: selection.deviceId ? undefined : selection.id } } : {}),
   };
-  const next = nextTurn && (nextTurn.kind === 'pendingSwitch' ? nextTurn : {
-    ...nextTurn, routing: { routeId: nextTurn.routeId },
-  });
-  return { currentModel, nextTurn: next, filterModel: next ?? currentModel };
+  const routing = nextTurn?.routing ?? (nextTurn?.kind === 'pendingSwitch' ? undefined : currentModel.routing);
+  return {
+    currentModel, nextTurn,
+    filterModel: { modelName: nextTurn?.modelName ?? modelName, ...(routing ? { routing } : {}) },
+  };
 }
 
 const priority: Record<ProviderTaskStatus, number> = { running: 0, awaiting: 1, error: 1, idle: 2 };
@@ -107,6 +111,16 @@ function providerTaskDeviceId(deviceId: string | null | undefined, index: Provid
   return deviceId && deviceId !== index.selfDeviceId ? deviceId : null;
 }
 
+function currentTaskRouteSelection(session: Session) {
+  const binding = session.modelGroupBinding;
+  return binding?.pendingSwitch ? binding.currentSelection : binding?.selection;
+}
+
+function currentTaskDeviceId(session: Session, index: ProviderTaskRouteIndex) {
+  const effective = session.runtimeEffective?.agentDeviceId;
+  return providerTaskDeviceId(effective === undefined ? session.agentDeviceId : effective, index);
+}
+
 function hostRoutedTaskModelName(catalog: readonly ProviderView[], provider: ProviderView | undefined, model: string) {
   const targetProvider = provider?.subscriptionPoolAlias
     ? catalog.find(item => item.id === (provider.subscriptionPoolTarget ?? 'openai')) ?? provider
@@ -137,7 +151,7 @@ export function attributeProviderTask(session: Session, index: ProviderTaskRoute
     || (session.remoteHostId && session.agentKind === 'codex')) return null;
   const route = session.runtimeEffective ?? session;
   const explicit = route.providerId?.trim() || null;
-  const deviceId = providerTaskDeviceId(session.agentDeviceId, index);
+  const deviceId = currentTaskDeviceId(session, index);
   const shareId = providerShareIdOfAgentDeviceId(deviceId);
   const share = shareId ? index.shares.find(item => item.shareId === shareId) : undefined;
   if (shareId && !share) return null;
@@ -213,6 +227,69 @@ export function providerTaskPendingLocalRouteSelection(session: Session, selfDev
   return binding.selection;
 }
 
+type TaskRouteTarget = {
+  agentKind: string;
+  model: string;
+  providerId: string | null;
+  deviceId: string | null;
+  accountId?: string;
+};
+
+function taskRouteProvider(index: ProviderTaskRouteIndex, route: TaskRouteTarget) {
+  const catalog = route.deviceId ? index.remote.get(route.deviceId)?.providers ?? [] : index.local;
+  const share = index.shares.find(item => item.shareId === providerShareIdOfAgentDeviceId(route.deviceId));
+  const providerId = route.providerId || share?.providerId || sessionProviderSource(route, catalog);
+  const agent = dbToMakerAgentKind(route.agentKind);
+  const prefix = catalog.find(provider => provider.id === providerId)?.routing?.[agent]?.modelIdRewrite?.stripPrefix;
+  const modelKey = unifiedModelKeyId(prefix && route.model.startsWith(prefix) ? route.model.slice(prefix.length) : route.model);
+  return { catalog, share, providerId, modelKey };
+}
+
+function taskRouteChanges(
+  index: ProviderTaskRouteIndex,
+  current: TaskRouteTarget,
+  targets: readonly TaskRouteTarget[],
+  kind: ProviderTaskNextTurn['kind'],
+  routing?: ProviderTaskNextTurn['routing'],
+  confirmed = kind === 'pendingSwitch',
+): ProviderTaskNextTurn | undefined {
+  const destinations = targets.map(target => ({ target, ...taskRouteProvider(index, target) }));
+  const [destination] = destinations;
+  if (!destination) return routing ? { kind, routing } : undefined;
+  const { target: next, catalog, share, providerId, modelKey } = destination;
+  const currentProvider = taskRouteProvider(index, current);
+  const nextAgent = normalizeDbEngineKind(next.agentKind);
+  const sourceChanged = destinations.every(({ target, providerId }) =>
+    target.deviceId !== current.deviceId || providerId !== currentProvider.providerId);
+  const accountChanged = targets.every(target => !!target.accountId && target.accountId !== current.accountId);
+  const modelChanged = modelKey !== currentProvider.modelKey
+    && destinations.every(target => target.modelKey === modelKey);
+  const engineChanged = nextAgent !== normalizeDbEngineKind(current.agentKind)
+    && targets.every(target => normalizeDbEngineKind(target.agentKind) === nextAgent);
+  if (!sourceChanged && !accountChanged && !modelChanged && !engineChanged && !routing && kind !== 'sourceDisabled') return undefined;
+  const { modelName, provider, engine } = describeProviderTaskTarget(index, catalog, next.deviceId, { ...next, providerId });
+  const source = confirmed && sourceChanged ? share?.providerLabel ?? provider ?? engine?.name : null;
+  return {
+    kind,
+    ...(modelChanged ? { modelName } : {}),
+    ...(source ? { source } : {}),
+    ...(sourceChanged ? { sourceChange: 'source' } : accountChanged ? { sourceChange: 'account' }
+      : kind === 'sourceDisabled' && !modelChanged && !engineChanged ? { sourceChange: 'source' } : {}),
+    ...(engineChanged ? { agentKind: nextAgent, ...(engine?.name ? { engineName: engine.name } : {}) } : {}),
+    ...(routing ? { routing } : {}),
+  };
+}
+
+function taskRouteSelectionChange(
+  current: ModelGroupSelection | undefined,
+  target: ModelGroupSelection,
+  index: ProviderTaskRouteIndex,
+): ProviderTaskNextTurn['routing'] {
+  const deviceId = providerTaskDeviceId(target.deviceId, index);
+  return current?.type === target.type && current.id === target.id && providerTaskDeviceId(current.deviceId, index) === deviceId
+    ? undefined : { routeId: deviceId ? undefined : target.id };
+}
+
 export function resolveProviderTaskNextTurn(
   session: Session,
   index: ProviderTaskRouteIndex,
@@ -221,17 +298,10 @@ export function resolveProviderTaskNextTurn(
   now = Date.now(),
 ): ProviderTaskNextTurn | undefined {
   const current = session.runtimeEffective ?? session;
-  const currentDeviceId = providerTaskDeviceId(session.agentDeviceId, index);
+  const currentDeviceId = currentTaskDeviceId(session, index);
   const pendingProfile = session.runtimePending?.source === 'agent' ? session.runtimePending.profile : null;
   const binding = session.modelGroupBinding;
-  if (binding?.pendingSwitch) {
-    const selection = providerTaskPendingLocalRouteSelection(session, index.selfDeviceId);
-    const route = findModelGroupRoute(config, selection);
-    const modelName = route?.name ?? (binding.isSourceRoute
-      ? (pendingProfile && displayNameOfStoredModelId(pendingProfile.model))
-      : binding.routeName);
-    return modelName ? { kind: 'pendingRoute', modelName, ...(selection ? { routeId: selection.id } : {}) } : undefined;
-  }
+  const currentTarget = { ...current, providerId: current.providerId ?? null, deviceId: currentDeviceId, accountId: binding?.currentAccountId };
   const alignmentTarget = !pendingProfile && (!intent || intent.preparation === 'failed') ? binding?.alignmentTarget : undefined;
   const pending = intent?.preparation !== 'failed' && intent
     ? { agentKind: intent.target, model: intent.model, providerId: intent.providerId,
@@ -239,41 +309,30 @@ export function resolveProviderTaskNextTurn(
     : pendingProfile ? { ...pendingProfile,
       deviceId: pendingProfile.agentDeviceId === undefined ? currentDeviceId : providerTaskDeviceId(pendingProfile.agentDeviceId, index) }
     : alignmentTarget ? { ...alignmentTarget, deviceId: null } : null;
-  if (pending && (
-    pending.model !== current.model || pending.providerId !== (current.providerId ?? null) ||
-    normalizeDbEngineKind(pending.agentKind) !== normalizeDbEngineKind(current.agentKind) || pending.deviceId !== currentDeviceId || !!alignmentTarget?.accountId
-  )) {
-    const catalog = pending.deviceId ? index.remote.get(pending.deviceId)?.providers ?? [] : index.local;
-    const share = index.shares.find(item => item.shareId === providerShareIdOfAgentDeviceId(pending.deviceId));
-    const providerId = pending.providerId
-      ?? share?.providerId
-      ?? sessionProviderSource(pending, catalog);
-    const { modelName, provider, engine } = describeProviderTaskTarget(index, catalog, pending.deviceId, { ...pending, providerId });
-    const currentCatalog = currentDeviceId ? index.remote.get(currentDeviceId)?.providers ?? [] : index.local;
-    const currentProviderId = current.providerId ?? sessionProviderSource(current, currentCatalog);
-    const sourceChanged = currentDeviceId !== pending.deviceId || currentProviderId !== providerId || !!alignmentTarget?.accountId;
-    const sameModel = unifiedModelKeyId(pending.model) === unifiedModelKeyId(current.model);
-    const source = sameModel && sourceChanged
-      ? share?.providerLabel ?? provider ?? engine?.name ?? providerId ?? undefined
-      : undefined;
-    return { kind: 'pendingSwitch', modelName, ...(source ? { source } : {}) };
+  if (binding?.pendingSwitch) {
+    const selection = providerTaskPendingLocalRouteSelection(session, index.selfDeviceId);
+    const route = findModelGroupRoute(config, selection);
+    const routing = taskRouteSelectionChange(currentTaskRouteSelection(session), binding.selection, index);
+    const candidates = route?.candidates.filter(candidate => !candidate.off);
+    if (selection && !candidates?.length && !pending) return undefined;
+    const targets = pending ? [{ ...pending, accountId: binding.pendingAccountId }] : (candidates ?? [])
+      .map(candidate => ({ ...candidate, deviceId: providerTaskDeviceId(candidate.agentDeviceId, index) }));
+    return taskRouteChanges(index, currentTarget, targets, 'pendingRoute', routing, !!pending);
   }
+  if (pending) return taskRouteChanges(index, currentTarget, [pending], 'pendingSwitch');
 
   const selection = providerTaskAutoRouteSelection(session, index.selfDeviceId);
   const nextTurn = disabledModelGroupNextTurn(config, selection, { ...current, agentDeviceId: currentDeviceId,
     accountId: binding?.currentAccountId }, now, index.selfDeviceId);
   if (!nextTurn) return undefined;
+  if (!currentDeviceId && !session.remoteHostId && nextTurn.target.via.length === 0 && (nextTurn.target.route.strategy === 'weighted' || nextTurn.target.route.strategy === 'rotate')) return undefined;
   const { route, target, alternatives } = nextTurn;
-  const next = alternatives[0];
-  if (!next) return undefined;
-  const routeId = target.route.id;
-  if (target.via.length === 0) return { kind: 'sourceDisabled', modelName: route.name, routeId };
-  const modelId = unifiedModelKeyId(next.model);
-  if (alternatives.some(candidate => unifiedModelKeyId(candidate.model) !== modelId)) return undefined;
-  const deviceId = providerTaskDeviceId(next.agentDeviceId, index);
-  const catalog = deviceId ? index.remote.get(deviceId)?.providers ?? [] : index.local;
-  const { modelName } = describeProviderTaskTarget(index, catalog, deviceId, next);
-  return { kind: 'sourceDisabled', modelName, routeId };
+  if (!alternatives.length) return undefined;
+  const routing = target.route.id !== route.id && selection
+    ? taskRouteSelectionChange(selection, { type: 'route', id: target.route.id }, index) : undefined;
+  return taskRouteChanges(index, currentTarget, alternatives.map(candidate => ({
+    ...candidate, deviceId: providerTaskDeviceId(candidate.agentDeviceId, index),
+  })), 'sourceDisabled', routing);
 }
 
 export function rankProviderTasks(

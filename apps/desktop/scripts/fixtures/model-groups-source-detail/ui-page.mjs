@@ -18,6 +18,7 @@ export default {
   cases: {
     default: { about: 'Flat 4-source provider route (2 local accounts, BYOK, share) with flat Test preview open' },
     weighted: { about: 'Weighted strategy with one local account toggled off and skipped in Test preview', data: { mode: 'weighted' } },
+    'next-turn-source-changes': { about: 'Disabled share shows a source change and moves tasks by the effective device on update and reload', data: { mode: 'next-turn-source-changes' } },
     'source-tasks': { about: 'Managed sessions on a local provider and a shared provider with the task list open', data: { mode: 'source-tasks' } },
     'source-task-model-filter': { about: 'The shared task dialog filters by the model used next and hides the filter for a single model', data: { mode: 'source-task-model-filter' } },
     credits: { about: 'Exhausted subscription accounts with and without credits authorization', data: { mode: 'credits' } },
@@ -92,6 +93,31 @@ export default {
       assert.equal(routing.ready.cause, 'preflight-unavailable');
       assert.equal(routing.ready.target.accountId, 'second');
       await ui.capture('credits-not-authorized');
+      return;
+    }
+    if (ui.case === 'next-turn-source-changes') {
+      const pill = (row) => page.locator(`[data-source-route-member="${row}"] [data-provider-tasks-pill] button`);
+      const dialog = page.getByRole('dialog');
+      await pill(3).click();
+      const pending = dialog.locator('[data-provider-task-next-turn="sourceDisabled"]');
+      const expected = await ui.t('settings.providers.tasksInUse.nextTurnSwitchTo', {
+        target: await ui.t('settings.providers.tasksInUse.nextTurnOtherSource'),
+      });
+      await pending.getByText(expected, { exact: true }).waitFor();
+      assert.equal(await pending.getByRole('button').count(), 0);
+      await ui.capture('disabled-share-next-turn');
+      await page.evaluate(() => window.settleSourceTransfers());
+      await dialog.getByText('检查接口超时', { exact: true }).waitFor();
+      assert.equal(await dialog.getByText('整理发布记录', { exact: true }).count(), 0);
+      await page.keyboard.press('Escape');
+      await pill(2).click();
+      await dialog.getByText('整理发布记录', { exact: true }).waitFor();
+      assert.equal(await dialog.locator('[data-provider-task-next-turn]').count(), 0);
+      await page.reload();
+      await pill(2).click();
+      await dialog.getByText('整理发布记录', { exact: true }).waitFor();
+      assert.equal(await dialog.locator('[data-provider-task-next-turn]').count(), 0);
+      await ui.capture('settled-on-local-source');
       return;
     }
     if (ui.case === 'source-task-model-filter') {

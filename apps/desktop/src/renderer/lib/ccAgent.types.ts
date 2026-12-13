@@ -327,6 +327,7 @@ export type UsageHistorySession = Pick<
 >;
 
 export interface SessionRuntimeProfileProjection {
+  agentDeviceId?: string | null;
   agentKind: 'claude-code' | 'codex' | 'pi';
   model: string;
   providerId: string | null;
@@ -337,7 +338,7 @@ export interface SessionRuntimeProfileProjection {
 export interface SessionRuntimePendingProjection {
   generation: number;
   source: 'agent' | 'fallback';
-  profile: SessionRuntimeProfileProjection & { agentDeviceId?: string | null };
+  profile: SessionRuntimeProfileProjection;
 }
 
 export type MessageRole =

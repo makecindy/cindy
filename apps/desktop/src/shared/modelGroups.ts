@@ -60,6 +60,8 @@ export interface ModelGroupSessionBindingView {
   isSourceRoute?: boolean;
   autoSwitch: boolean;
   pendingSwitch?: boolean;
+  currentSelection?: ModelGroupSelection;
+  pendingAccountId?: string;
   alignmentTarget?: Pick<ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'accountId'>;
   currentAccountId?: string;
   taskEffort?: true;

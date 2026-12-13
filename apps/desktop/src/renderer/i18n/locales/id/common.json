@@ -4220,6 +4220,10 @@
         "modelFilterAll": "Semua model",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Giliran berikutnya → {{target}}",
+        "nextTurnSwitchTo": "Giliran berikutnya beralih ke {{target}}",
+        "nextTurnOtherSource": "sumber lain",
+        "nextTurnOtherAccount": "akun lain",
+        "nextTurnRoute": "Rute pintar berubah pada giliran berikutnya",
         "count": {
           "running_other": "{{count}} berjalan",
           "awaiting_other": "{{count}} menunggu tanggapan Anda",

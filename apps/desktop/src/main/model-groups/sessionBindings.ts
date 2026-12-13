@@ -517,12 +517,22 @@ export function projectModelGroupSessionBinding(params: {
   if (!selection) return null;
   const route = findModelGroupRoute(config, selection);
   if (!route) return null;
+  const matchedCurrent = entry !== null && targetMatchesPickedKey(entry.pickedKey, current);
+  const currentRoute = deferredRoute && matchedCurrent ? findModelGroupRoute(config, entry?.selection) : route;
+  const recordedAccountId = entry && matchedCurrent && currentRoute?.parent && isAutoModelGroupId(currentRoute.parent.id)
+    ? modelGroupCandidateAccountId(entry.pickedKey) : undefined;
+  const currentAccountId = recordedAccountId && current?.providerId && !current.agentDeviceId
+    ? params.readTaskAccount(current.providerId) ?? recordedAccountId
+    : recordedAccountId;
+  const currentAccountFields = currentAccountId ? { currentAccountId } : {};
   if (deferredRoute) {
     const cleanDeferredEffort = sanitizeTaskEffortLevel(deferredEffort);
     return {
       selection, routeName: route.parent?.name ?? route.name,
       ...(route.parent ? { parentId: route.parent.id, parentName: route.parent.name, isSourceRoute: true as const } : {}),
       autoSwitch: modelGroupAutoSwitchOn(route), pendingSwitch: true,
+      ...(entry && matchedCurrent && currentRoute ? { currentSelection: entry.selection } : {}),
+      ...currentAccountFields,
       ...(cleanDeferredEffort ? { deferredEffort: cleanDeferredEffort } : {}),
       ...(deferredFastMode === true || deferredFastMode === 'ultrafast' ? { deferredFastMode } : {}),
     };
@@ -532,25 +542,20 @@ export function projectModelGroupSessionBinding(params: {
     ...(entry.taskEffort ? { taskEffort: true as const } : {}),
     ...(entry.taskEffort && entry.taskEffortLevel ? { taskEffortLevel: entry.taskEffortLevel } : {}),
   };
-  const matchedCurrent = targetMatchesPickedKey(entry.pickedKey, current);
-  const recordedAccountId = matchedCurrent && route.parent && isAutoModelGroupId(route.parent.id)
-    ? modelGroupCandidateAccountId(entry.pickedKey) : undefined;
-  const currentAccountId = recordedAccountId && current?.providerId && !current.agentDeviceId
-    ? params.readTaskAccount(current.providerId) ?? recordedAccountId
-    : recordedAccountId;
-  const currentAccountFields = currentAccountId ? { currentAccountId } : {};
   if (pending) {
     if (pending.pickedKey !== undefined && pending.pickedKey !== entry.pickedKey) return null;
     if (!targetMatchesPickedKey(entry.pickedKey, {
       ...pending,
       agentDeviceId: pending.agentDeviceId === undefined ? current?.agentDeviceId : pending.agentDeviceId,
     })) return null;
+    const pendingAccountId = !matchedCurrent ? modelGroupCandidateAccountId(entry.pickedKey) : undefined;
     return {
       selection: entry.selection,
       routeName: route.parent?.name ?? route.name,
       ...(route.parent ? { parentId: route.parent.id, parentName: route.parent.name, isSourceRoute: true as const } : {}),
       autoSwitch: modelGroupAutoSwitchOn(route),
       ...(!matchedCurrent ? { pendingSwitch: true as const } : {}),
+      ...(pendingAccountId ? { pendingAccountId } : {}),
       ...currentAccountFields,
       ...taskEffortFields,
     };
