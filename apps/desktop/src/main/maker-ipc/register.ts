@@ -4890,6 +4890,7 @@ interface OrcaCollabService {
     | { ok: false; errorCode: string; message: string }
   >;
   listAvailableModels: (params: {
+    snapshotOnly?: boolean;
     agent?: EngineKind;
     callerSessionId?: string;
     executionDeviceId?: string;
@@ -22886,7 +22887,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         };
       }
     },
-    listAvailableModels: async ({ agent, callerSessionId, executionDeviceId, agentDeviceId: requestedAgentDeviceId }) => {
+    listAvailableModels: async ({ snapshotOnly, agent, callerSessionId, executionDeviceId, agentDeviceId: requestedAgentDeviceId }) => {
       try {
         if (executionDeviceId === 'local' || executionDeviceId === getSelfDeviceId()) {
           executionDeviceId = undefined;
@@ -22916,7 +22917,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const sshLead = callerSessionId ? Boolean(await readSessionRemoteHostIdCached(callerSessionId)) : false;
         const readLocalRouteDiscovery = async () => {
           if (sshLead) return { customRoutes: [], mergedProviderRoutes: [] };
-          await refreshAutoModelGroupRoutes({ waitRemote: false }).catch(() => undefined);
+          if (!snapshotOnly) await refreshAutoModelGroupRoutes({ waitRemote: false }).catch(() => undefined);
           const localProviders = await getDesktopProviderService({ allowSideEffects: false })
             .listProviders({ allowSideEffects: false, snapshotOnly: true })
             .catch(() => []);
@@ -22988,7 +22989,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ...(localRoutes.mergedProviderRoutes.length ? { mergedProviderRoutes: localRoutes.mergedProviderRoutes } : {}),
           };
         }
-        const providerRouting = await getProviderRoutingContext();
+        const providerRouting = snapshotOnly ? await readOrcaWorkerProviderRoutingContextSnapshot({
+          providerService: getDesktopProviderService({ allowSideEffects: false }), getCatalog: getActiveCatalog,
+        }) : await getProviderRoutingContext();
         const result: Record<
           string,
           Array<{

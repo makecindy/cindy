@@ -288,7 +288,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   setSessionOpeningModelAdmission(async body => ({ ...body, model: body.model ?? model.id,
     providerId: body.providerId ?? provider.id }));
   const insert = (id, opts = {}) => db.drizzle.insert(sessions).values({
-    id, title: opts.title ?? id, status: 'active', source: 'desktop',
+    id, title: opts.title ?? id, status: 'active', source: opts.source ?? 'desktop',
     workingDir: opts.workingDir ?? profile,
     ...(opts.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
     workspaceKind: opts.workspaceKind ?? 'project',
@@ -489,6 +489,20 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       async stop() { input.beginStop(); await orca.close(); await host.stop(); await input.dispose(); } };
   }
   runtime = await start();
+  await t.test('task model discovery allows local companions while Orca dispatch remains restricted', async () => {
+    await insert('catalog-companion', { source: 'bot' });
+    await insert('catalog-plugin', { source: 'plugin' });
+    await insert('catalog-shared', { source: 'shared' });
+    const options = { agent: 'codex', callerSessionId: 'catalog-companion' };
+    const result = await runtime.mcp.listTaskModels(options);
+    assert.equal(result.ok, true);
+    assert.ok(result.codex.some(entry => entry.id === model.id));
+    assert.equal((await runtime.mcp.deps.listAvailableModels(options)).ok, false);
+    for (const callerSessionId of ['catalog-plugin', 'catalog-shared']) {
+      const denied = await runtime.mcp.listTaskModels({ ...options, callerSessionId });
+      assert.equal(denied.errorCode, 'PERMISSION_DENIED');
+    }
+  });
   await t.test('delayed Orca and MCP completions keep the producing account and database', async t => {
     await insert('member-test-lead');
     await insert('member-test-worker');
