@@ -32,6 +32,63 @@ export function forgetBotGroupDetail(groupId: string) {
   }
 }
 
+export function patchBotGroupDetailRead(
+  groupId: string,
+  patch: {
+    readSeq?: string;
+    clearedThreadRootId?: string;
+  },
+): () => void {
+  const owner = getDataOwnerGeneration();
+  const restore: Array<() => void> = [];
+  const ownerPrefix = JSON.stringify([owner.dataOwnerId, owner.generation]).slice(0, -1) + ',';
+  for (const [key, entry] of entries) {
+    if (!key.startsWith(ownerPrefix)) continue;
+    if (entry.groupId !== groupId && entry.group?.id !== groupId) continue;
+    const group = entry.group;
+    if (!group) continue;
+    let next = group;
+    if (patch.readSeq && /^\d+$/.test(patch.readSeq)) {
+      const prevSeq = group.readSequence && /^\d+$/.test(group.readSequence) ? group.readSequence : '0';
+      if (BigInt(patch.readSeq) > BigInt(prevSeq)) {
+        next = { ...next, readSequence: patch.readSeq };
+      }
+    }
+    if (patch.clearedThreadRootId) {
+      const rootId = patch.clearedThreadRootId;
+      if (next.threads?.some(thread => thread.rootId === rootId && (thread.unread.count > 0 || thread.unread.mentioned))) {
+        next = {
+          ...next,
+          threads: next.threads.map(thread =>
+            thread.rootId === rootId
+              ? { ...thread, unread: { count: 0, mentioned: false } }
+              : thread,
+          ),
+        };
+      }
+      if (next.messages.some(message => message.id === rootId && message.threadUnread && (message.threadUnread.count > 0 || message.threadUnread.mentioned))) {
+        next = {
+          ...next,
+          messages: next.messages.map(message =>
+            message.id === rootId && message.threadUnread
+              ? { ...message, threadUnread: { count: 0, mentioned: false } }
+              : message,
+          ),
+        };
+      }
+    }
+    if (next !== group) {
+      entry.group = next;
+      restore.push(() => {
+        if (entries.get(key) === entry && entry.group === next) entry.group = group;
+      });
+    }
+  }
+  return () => {
+    if (isDataOwnerGenerationCurrent(owner)) for (const rollback of restore) rollback();
+  };
+}
+
 function applyChange(payload: BotGroupChangedPayload) {
   for (const [key, entry] of entries) {
     const group = entry.group;

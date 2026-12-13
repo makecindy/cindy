@@ -94,6 +94,7 @@ describe('useVendorAuthGate device-link 来源快照复用', () => {
         : { providers: [provider({ agents: [agent], routing: { [agent]: {} }, models: { [agent]: [] } })] },
     }));
     const read = createControlledModelCatalogReader({
+      assertReceivedShareNotRemoved: null,
       retryShareDirectory: async () => { throw new Error("Unexpected directory retry"); },
       assertCaller: () => {}, captureOwner: () => () => {},
       locations: async () => ({ status: 'complete', locations: [{ agentDeviceId: source, name: 'Source' }] }),
@@ -124,6 +125,91 @@ describe('useVendorAuthGate device-link 来源快照复用', () => {
     expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'logic.confirm.remoteCodexBinaryMissingTitle' }));
     expect(revalidate).not.toHaveBeenCalled();
     expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('maps real controlled-host share offline and missing-location errors accurately', async () => {
+    const offlineRead = createControlledModelCatalogReader({
+      assertReceivedShareNotRemoved: null,
+      retryShareDirectory: async () => { throw new Error('Unexpected directory retry'); },
+      assertCaller: () => {}, captureOwner: () => () => {},
+      locations: async () => ({ status: 'complete', locations: [{ agentDeviceId: 'share:b-only', name: 'Shared' }] }),
+      invoke: async () => ({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'host offline' } }),
+    });
+    invoke.mockImplementation(async (_host, _channel, args) => offlineRead(args[0]));
+    const { result } = renderHook(() => useVendorAuthGate());
+    await expect(result.current.checkAndConfirm('pi', { deviceId: modelCatalogKey('share:b-only', 'host-b') }))
+      .resolves.toEqual({ proceed: false });
+    expect(confirm).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: 'logic.confirm.remoteModelUnavailableTitle',
+      description: 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE',
+    }));
+
+    const absentRead = createControlledModelCatalogReader({
+      assertReceivedShareNotRemoved: null,
+      retryShareDirectory: async () => { throw new Error('Unexpected directory retry'); },
+      assertCaller: () => {}, captureOwner: () => () => {},
+      locations: async () => ({ status: 'complete', locations: [] }),
+      invoke: async () => { throw new Error('should not invoke absent location'); },
+    });
+    invoke.mockImplementation(async (_host, _channel, args) => absentRead(args[0]));
+    await expect(result.current.checkAndConfirm('pi', { deviceId: modelCatalogKey('share:b-only', 'host-b') }))
+      .resolves.toEqual({ proceed: false });
+    expect(confirm).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: 'logic.confirm.remoteModelUnavailableTitle',
+      description: 'logic.confirm.remoteModelUnavailableDescription',
+    }));
+  });
+
+  it.each(['local', 'controlled'])('blocks Pi sends with the confirmed removal reason on the %s catalog', async catalog => {
+    const source = 'share:b-only';
+    const removal = new Error('[REMOTE_AGENT_SHARE_REMOVED] this shared provider is no longer available');
+    const assertReceivedShareNotRemoved = vi.fn(() => { throw removal; });
+    const sourceRead = vi.fn(async (): Promise<never> => { throw new Error('unexpected source read'); });
+    const read = createControlledModelCatalogReader({
+      assertCaller: () => {}, captureOwner: () => () => {}, assertReceivedShareNotRemoved,
+      locations: async () => ({ status: 'degraded', locations: [] }),
+      retryShareDirectory: async () => ({}), invoke: sourceRead,
+    });
+    invoke.mockImplementation(async (_host, _channel, args) => {
+      if (catalog === 'controlled') return read(args[0]);
+      throw removal;
+    });
+    const { result } = renderHook(() => useVendorAuthGate());
+    const deviceId = catalog === 'controlled' ? modelCatalogKey(source, 'host-b') : source;
+    await expect(result.current.checkAndConfirm('pi', { deviceId })).resolves.toEqual({ proceed: false });
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      description: 'chat.remoteError.REMOTE_AGENT_SHARE_REMOVED',
+    }));
+    if (catalog === 'controlled') expect(assertReceivedShareNotRemoved).toHaveBeenCalledWith('b-only');
+    expect(sourceRead).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('queues a temporarily offline share only if its continuity snapshot shows a usable source (usable=%s)', async sourceReady => {
+    invoke.mockImplementation(async (_device, channel, args) => {
+      if (channel === 'maker:agent:status' || args.length > 0) {
+        throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] share device offline');
+      }
+      return {
+        providers: [provider({ connected: sourceReady, agents: ['pi'], routing: { pi: {} } as ProviderView['routing'], models: { pi: [] } })],
+        providerContinuity: { stale: false, remainingMs: 12_000 },
+      };
+    });
+    const { result } = renderHook(() => useVendorAuthGate());
+    await expect(result.current.checkAndConfirm('pi', { deviceId: 'share:b-only' }))
+      .resolves.toEqual({ proceed: sourceReady });
+    expect(invoke.mock.calls).toEqual([
+      ['share:b-only', 'maker:agent:status', ['pi']],
+      ['share:b-only', 'maker:provider:list', []],
+      ['share:b-only', 'maker:provider:list', [{ liveShareCatalog: true }]],
+    ]);
+    if (sourceReady) {
+      expect(confirm).not.toHaveBeenCalled();
+    } else {
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        title: 'logic.confirm.remoteModelUnavailableTitle',
+        description: 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE',
+      }));
+    }
   });
 
   it('blocks a failed host read even when the controller is ready', async () => {

@@ -20,6 +20,7 @@ final class WatchVoiceAudioEngine {
   private var playbackTimer: DispatchSourceTimer?
   private var interruptionObserver: NSObjectProtocol?
   private var routeObserver: NSObjectProtocol?
+  private var configChangeObserver: NSObjectProtocol?
   private var isRunning = false
   private var inputTapInstalled = false
   private var playbackEpoch: UInt64 = 0
@@ -84,7 +85,10 @@ final class WatchVoiceAudioEngine {
   private func stopPlaybackLocked(nextGeneration: UInt32) {
     playbackEpoch &+= 1
     scheduledBuffers = 0
-    player.stop()
+    if engine.attachedNodes.contains(player) {
+      player.stop()
+      player.reset()
+    }
     chunker.setAssistantSpeaking(false)
     jitterBuffer.reset(generation: nextGeneration)
   }
@@ -154,6 +158,7 @@ final class WatchVoiceAudioEngine {
     activePlaybackFormat = playbackFormat
     engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
 
+    inputNode.removeTap(onBus: 0)
     inputNode.installTap(onBus: 0, bufferSize: 1_024, format: hwFormat) { [weak self] buffer, _ in
       self?.handleCapturedBuffer(buffer)
     }
@@ -200,7 +205,12 @@ final class WatchVoiceAudioEngine {
   }
 
   private func drainJitterLocked() {
-    guard isRunning, let format = activePlaybackFormat else { return }
+    guard isRunning,
+          engine.isRunning,
+          engine.attachedNodes.contains(player),
+          let format = activePlaybackFormat else {
+      return
+    }
     while scheduledBuffers < 2, let ready = jitterBuffer.pullNext(allowEmptyEnd: scheduledBuffers == 0) {
       let chunk = ready.chunk
       if !chunk.pcm16.isEmpty {
@@ -227,7 +237,7 @@ final class WatchVoiceAudioEngine {
               self.drainJitterLocked()
             }
           }
-          if !player.isPlaying { player.play() }
+          if engine.isRunning && !player.isPlaying { player.play() }
         }
       } else {
         reportPlaybackLocked(chunk: chunk, playedMs: ready.playedMs, level: ready.level, finished: ready.finished)
@@ -332,6 +342,18 @@ final class WatchVoiceAudioEngine {
       self.queue.async { self.chunker.setRoute(nextRoute) }
       self.onRouteChanged?(nextRoute)
     }
+    configChangeObserver = center.addObserver(
+      forName: .AVAudioEngineConfigurationChange,
+      object: engine,
+      queue: nil
+    ) { [weak self] _ in
+      guard let self else { return }
+      self.queue.async { [weak self] in
+        guard let self, self.isRunning, !self.engine.isRunning else { return }
+        self.stopLocked(preservingInterruption: true)
+        self.onAudioError?(.microphone)
+      }
+    }
   }
 
   private func removeObservers() {
@@ -343,6 +365,10 @@ final class WatchVoiceAudioEngine {
     if let obs = routeObserver {
       center.removeObserver(obs)
       routeObserver = nil
+    }
+    if let obs = configChangeObserver {
+      center.removeObserver(obs)
+      configChangeObserver = nil
     }
   }
 }

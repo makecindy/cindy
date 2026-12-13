@@ -46,7 +46,7 @@ export function createHostAgentSkillList(ports: HostAgentSkillListPorts) {
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
         ...(kind === 'pi' && input.forceReload === true && !ports.isProfileHeld() ? { forceReload: true } : {}),
       }, readDisabled);
-      return { success: true, skills: result.skills ?? [] };
+      return { success: true, skills: result.skills ?? [], learnRuntime: true };
     });
   };
 }

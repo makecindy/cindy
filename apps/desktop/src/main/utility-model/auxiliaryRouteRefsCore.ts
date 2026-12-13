@@ -8,7 +8,7 @@ import type {
   ModelGroupRoute,
 } from '../../shared/modelGroups.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
-import { modelGroupRouteFor } from '../model-groups/routeFor.js';
+import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import { readModelGroupsConfig, readModelGroupsConfigForSelected } from '../model-groups/store.js';
 
 const PREFERRED_TTL_MS = 30_000;

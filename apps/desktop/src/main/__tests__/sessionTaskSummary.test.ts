@@ -251,7 +251,7 @@ describe('turn-done list preview refresh', () => {
     expect(summarySource).toContain('if (!isOwnerScopeCurrent(ownerScope)) return;');
     expect(summarySource).toContain('broadcastSessionListPreview(sessionId, preview, ownerScope);');
     expect(summarySource).toContain(
-      "import { latestMessageText, latestVisiblePreview } from './localDb/latestMessageText.js';",
+      "import { latestVisiblePreview } from './localDb/latestMessageText.js';",
     );
   });
 

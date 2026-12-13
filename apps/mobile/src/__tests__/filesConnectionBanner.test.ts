@@ -97,6 +97,7 @@ describe('mobile files page connection banner noise budget', () => {
   });
   it.each([
     ['[INVOKE_TIMEOUT] timed out', 'search failed', 'search'],
+    ['[NOT_CONNECTED] device link is not connected', 'search failed', 'search'],
     ['directory failed', 'directory failed', 'directory'],
   ])('routes retry correctly when search fails after %s', (error, expectedError, expectedRetry) => {
     const status = 'online';

@@ -17,8 +17,10 @@ const UI_KEYS = [
 ];
 const DURATION_KEYS = ['daysHours', 'days', 'hoursMinutes', 'hours', 'minutes'];
 
-function widgetColor(color: string): string {
-  if (color === 'fill2' || color === 'fill3') return 'ink3';
+function widgetColor(color: string, groupedMobileRings = false): string {
+  if (groupedMobileRings && color === 'fill') return 'ink';
+  if (color === 'fill2') return groupedMobileRings ? 'ink2' : 'ink3';
+  if (color === 'fill3') return 'ink3';
   if (color === 'codex2') return 'codex';
   return color;
 }
@@ -46,6 +48,7 @@ export function buildUsageWidgetSnapshot(
     const defaultGroup = detail?.groups && detail.groups.length >= 2
       ? (detail.groups.find(group => group.id === detail.defaultGroupId) ?? detail.groups[0])
       : undefined;
+    const groupedMobileRings = target === 'mobile' && (defaultGroup?.rings.length ?? 0) > 1;
     const widgetPlan = detail
       ? (defaultGroup ? (detail.plan ? `${detail.plan} · ${defaultGroup.label}` : defaultGroup.label) : detail.plan)
       : '';
@@ -72,13 +75,13 @@ export function buildUsageWidgetSnapshot(
         detail: {
           title: detail.title,
           plan: widgetPlan,
-          rings: detail.rings.map(ring => ({ fraction: ring.fraction, color: widgetColor(ring.color) })),
+          rings: detail.rings.map(ring => ({ fraction: ring.fraction, color: widgetColor(ring.color, groupedMobileRings) })),
           bigValue: detail.bigValue,
           bigUnit: detail.bigUnit,
           bigColor: detail.bigColor ? widgetColor(detail.bigColor) : null,
           bigCompact: detail.bigCompact,
           bigCaption: detail.bigCaption,
-          legend: detail.legend.map(item => ({ label: item.label, color: widgetColor(item.color) })),
+          legend: detail.legend.map(item => ({ label: item.label, color: widgetColor(item.color, groupedMobileRings) })),
         },
       } : {}),
     });

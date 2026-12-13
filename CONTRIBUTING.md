@@ -17,6 +17,12 @@ desktop、mobile 及共享 packages；服务端位于独立仓库，不在本仓
 - 公开版本只锁定公开的协议 submodule commit；插件通过 SkillHub 或手动安装。
   不要把任何凭证写入 Git 配置或仓库文件。
 
+## 查看代码贡献者
+
+在[已合并的 PR](https://github.com/makecindy/cindy/pulls?q=is%3Apr+is%3Amerged) 中找到相关改动，打开该 PR 的 **Commits** 页签，查看每次提交的作者。也可以查阅仓库的[提交历史](https://github.com/makecindy/cindy/commits/main/)。
+
+代码贡献与反馈署名相互独立。合并 PR 或发布改动不会自动将代码贡献者列入[贡献墙](CONTRIBUTORS.md)。
+
 ## 给反馈者署名
 
 在 GitHub Issue、X 或 Discord 提出问题或建议的人，都可以在原讨论里确认公开署名。昵称即可上墙。希望作为 Git 共同作者的人可以提供名字和用于公开提交的邮箱（包括自己的 GitHub noreply 地址）。匿名或未确认时不建记录。

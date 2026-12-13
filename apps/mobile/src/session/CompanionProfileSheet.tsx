@@ -12,7 +12,7 @@ import { Text, TextInput } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { NativeSwitch } from '@/platform/chrome';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { invokeRemoteResourceAction } from '@/device-link/remoteResources';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
 import { readRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
@@ -81,7 +81,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       : null;
   const wallpaperSummary = useCompanionWallpaperSummary(wallpaperKey);
   const clearCompanionWallpaper = useClearCompanionWallpaper();
-  const { invoke, openLink } = useDeviceLink();
+  const { invoke, openLink } = useDeviceLinkActions();
   const { accountGeneration } = useAuth();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -196,13 +196,20 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     let deletionAccepted = false;
     const releaseDeletion = target.id === 'delete' ? props.beginDeletion?.() : undefined;
     try {
-      const response = await invokeRemoteResourceAction(invoke, { deviceId, deviceName }, {
-        collectionId, resourceRef: page === 'editor' ? editor!.resource.ref : resource.ref, actionId: target.action.id,
-        input: Object.fromEntries((target.action.fields ?? [])
-          .filter(field => target.id === 'delete' ||
+      const deleteInput = target.id === 'delete'
+        ? target.action.fields?.some(field => field.id === 'keepLocalProject')
+          ? { keepLocalProject: values.keepLocalProject === true }
+          : target.action.fields?.some(field => field.id === 'confirmName')
+            ? { confirmName: name }
+            : {}
+        : Object.fromEntries((target.action.fields ?? [])
+          .filter(field =>
             (target.id === 'models' && modelSelection && ['modelChain', 'followsDefault'].includes(field.id)) ||
             (values[field.id] ?? '') !== (draftBase.current[field.id] ?? ''))
-          .map(field => [field.id, (editing ? values[field.id] : target.values[field.id]) ?? ''])),
+          .map(field => [field.id, (editing ? values[field.id] : target.values[field.id]) ?? '']));
+      const response = await invokeRemoteResourceAction(invoke, { deviceId, deviceName }, {
+        collectionId, resourceRef: page === 'editor' ? editor!.resource.ref : resource.ref, actionId: target.action.id,
+        input: deleteInput,
       }, i18n.language);
       if (current.current !== started) return false;
       const toast = response.effects.find(effect => effect.kind === 'toast');
@@ -526,9 +533,18 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       {conflict?.page === page ? <View accessibilityRole="alert">{note('changed')}<MainWindowActionButton action={{ label: t('devices.companionProfile.discardAndReload'), tone: 'danger', disabled: busy, onPress: () => discardDraft(true) }} /></View> : null}
       {receipt && !confirmation ? <Text accessibilityLiveRegion="polite" style={styles.note}>{label(receipt)}</Text> : null}
       {deleted ? <MainWindowActionButton action={{ label: t('shared.closePanel'), onPress: onClose }} /> : confirmation?.action?.confirmation ? <>
-        <Text selectable style={styles.body}>{label(confirmation.action.confirmation.body ?? confirmation.action.label)}</Text>
-        {confirmation.action.fields?.length ? <CompanionProfileForm panel={confirmation} values={values} onChange={changeValues} disabled={busy || !online} /> : null}
-        <MainWindowActionButton action={{ label: label(confirmation.action.confirmation.confirmLabel ?? confirmation.action.label), busy, disabled: !online || confirmation.id === 'delete' && values.confirmName !== name, tone: confirmation.action.tone === 'destructive' ? 'danger' : 'primary', onPress: () => void submit(confirmation, true) }} />
+        <Text selectable style={styles.body}>
+          {confirmation.id === 'delete'
+            ? t(
+                values.keepLocalProject === true && confirmation.action.fields?.some(field => field.id === 'keepLocalProject')
+                  ? 'devices.companionProfile.deleteDescriptionKeepProject'
+                  : 'devices.companionProfile.deleteDescriptionPurge',
+                { name },
+              )
+            : label(confirmation.action.confirmation.body ?? confirmation.action.label)}
+        </Text>
+        {confirmation.action.fields?.some(field => field.id !== 'confirmName') ? <CompanionProfileForm panel={confirmation} values={values} onChange={changeValues} disabled={busy || !online} /> : null}
+        <MainWindowActionButton action={{ label: label(confirmation.action.confirmation.confirmLabel ?? confirmation.action.label), busy, disabled: !online, tone: confirmation.action.tone === 'destructive' ? 'danger' : 'primary', onPress: () => void submit(confirmation, true) }} />
         <MainWindowActionButton action={{ label: t('devices.common.cancel'), disabled: busy, onPress: () => confirm(null) }} />
       </> : page === 'home' ? home : editorLoading ? spinner : page === 'editor' ? editorView
         : page === 'models' ? panel?.action ? models : noteText(panel?.text || t('devices.companionProfile.hostUpgrade', { deviceName }))
@@ -554,7 +570,7 @@ export function CompanionCreateSheet(props: { visible: boolean; onClose: () => v
   return <CompanionCreateSheetContent key={`${accountGeneration}:${props.deviceId}:${props.collectionId}`} {...props} />;
 }
 function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, deviceName, collectionId, online, onCreated }: Parameters<typeof CompanionCreateSheet>[0]) {
-  const { invoke, openLink } = useDeviceLink();
+  const { invoke, openLink } = useDeviceLinkActions();
   const { t, i18n } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -689,7 +705,7 @@ function CompanionProfileForm({ panel, values, onChange, disabled }: { panel: Pr
   const { i18n } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  return <>{panel.action?.fields?.map(field => {
+  return <>{panel.action?.fields?.filter(field => field.id !== 'confirmName').map(field => {
     const label = resolveRemoteText(field.label, i18n.language);
     const tuningSlot = panel.id === 'models' ? /^(?:effort|fast)([0-4])$/.exec(field.id)?.[1] : undefined;
     const fieldDisabled = disabled || (panel.id === 'models' && field.id !== 'followsDefault' && values.followsDefault === true)

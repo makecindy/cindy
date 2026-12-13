@@ -32,6 +32,16 @@ export const generalSettings = defineSettings({
         : 'settings.contactChange.phone.rowHint',
     keywordKeys: ['settings.contactChange.codeLabel'],
   },
+  myQrCode: {
+    id: 'general.myQrCode',
+    tab: 'general',
+    targetId: 'settings-search-target-general-my-qr-code',
+    fallbackTargetId: 'settings-search-target-general-user',
+    titleKey: 'settings.userProfile.myQrCode',
+    sectionKey: 'settings.sections.user',
+    keywordKeys: ['sidebar.mobileDownload.scanToLogin', 'sidebar.mobileDownload.scanAnotherToLogin'],
+    aliases: ['qr', 'qr code', 'scan to sign in', '二维码', '扫码', '扫码登录'],
+  },
   firstRunGuide: {
     id: 'general.firstRunGuide',
     tab: 'general',

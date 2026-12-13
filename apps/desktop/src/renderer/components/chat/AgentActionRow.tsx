@@ -1,4 +1,4 @@
-import { readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
+import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
 import type { WorkStepState } from '@cindy/maker-shared/work-activity-projection';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { Button } from '@/components/ui/button';
@@ -7,6 +7,7 @@ import { ChatImageView } from './ChatImageView';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 
 import {
+  createContext,
   useContext,
   useEffect,
   useMemo,
@@ -182,6 +183,8 @@ export function extractGhostCardId(toolResult: string): string | null {
 export function extractAnchorCardId(toolResult: string): string | null {
   return getToolResultMetadata(toolResult).anchorId;
 }
+
+export const GeneratedImagesShownOutsideContext = createContext(false);
 
 export function extractToolResultMedia(toolResult: string): ToolMediaItem[] {
   return getToolResultMetadata(toolResult).media.slice();
@@ -650,7 +653,13 @@ export function AgentActionRow({
   onActivateOverride,
 }: AgentActionRowProps) {
   const { t } = useTranslation();
-  const processMedia = useMemo(() => readToolProcessMedia(toolResult), [toolResult]);
+  const generatedImagesShownOutside = useContext(GeneratedImagesShownOutsideContext);
+  const processMedia = useMemo(() => {
+    const media = readToolProcessMedia(toolResult);
+    if (!generatedImagesShownOutside) return media;
+    const shownOutside = new Set(generatedImageStepImages(message.toolName, toolResult).map((image) => image.url));
+    return shownOutside.size ? media.filter((item) => !shownOutside.has(item.url)) : media;
+  }, [toolResult, generatedImagesShownOutside, message.toolName]);
   const resultText = readToolProcessText(toolResult);
   const compactedToolResult = parseToolResultCompactionMarker(resultText);
   const displayedToolResult = compactedToolResult

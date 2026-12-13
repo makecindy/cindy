@@ -8,6 +8,7 @@ import {
   type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
+import i18n from '@/i18n';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import type { ChatMessage } from '@/lib/makerChatStore';
@@ -58,6 +59,7 @@ type Props = {
   surface?: HTMLElement | null;
   controlsRef?: RefObject<VoiceCallControls | null>;
   onPresentation?(presentation: VoicePresentation): void;
+  onLevel?(level: number): void;
   onSend(text: string, onCreated: (id: string) => void, isCurrent: () => boolean): Promise<boolean>;
 };
 
@@ -66,7 +68,9 @@ export function CompanionVoicePanel(props: Props) {
   latest.current = props;
   const titleRef = useRef<HTMLHeadingElement>(null);
   const recordRef = useRef<import('@cindy/maker-core').VoiceCallRecord | undefined>(undefined);
+  const remoteDeviceId = props.bot.deviceId;
   const ownsQuestion = () => {
+    if (remoteDeviceId) return true;
     const input = latest.current.messages.findLast((message) => message.role === 'user');
     return (
       !window.electronAPI.voiceConversation.submitTurn ||
@@ -83,6 +87,8 @@ export function CompanionVoicePanel(props: Props) {
         api: window.electronAPI.voiceConversation,
         botId: effectiveBotId,
         sessionId: props.sessionId,
+        remoteDeviceId,
+        locale: i18n.language,
         isTaskBusy: () =>
           window.electronAPI.voiceConversation.submitTurn
             ? !!recordRef.current?.handoffs.some(
@@ -120,7 +126,7 @@ export function CompanionVoicePanel(props: Props) {
           return playVoiceInputStartCue().then(() => true);
         },
       }),
-    [effectiveBotId, props.sessionId],
+    [effectiveBotId, props.sessionId, remoteDeviceId],
   );
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   recordRef.current = state.callRecord;
@@ -130,6 +136,15 @@ export function CompanionVoicePanel(props: Props) {
     setLoading(true);
     setConfigurationError(false);
     try {
+      if (remoteDeviceId) {
+        if (version !== launchVersion.current || !latest.current.open || latest.current.blocked)
+          return;
+        controller.setBlocked(false);
+        await controller.startRemote();
+        if (version === launchVersion.current && latest.current.open && !latest.current.blocked)
+          controller.retryUnsent();
+        return;
+      }
       const { selection, sentencePlayback, openingGreeting } = await readVoiceCallConfiguration(
         window.electronAPI.voiceConversation,
         effectiveBotId,
@@ -149,7 +164,7 @@ export function CompanionVoicePanel(props: Props) {
     } finally {
       if (version === launchVersion.current) setLoading(false);
     }
-  }, [controller, effectiveBotId]);
+  }, [controller, effectiveBotId, remoteDeviceId]);
 
   useEffect(() => {
     if (!props.open) return;
@@ -207,8 +222,21 @@ export function CompanionVoicePanel(props: Props) {
   const presentation = useRef(liveFrame);
   if (props.open) presentation.current = liveFrame;
   const frame = presentation.current;
-  const { onPresentation } = props;
+  const levelSource = useMemo(
+    () => ({
+      getLevel: controller.getLevel,
+      subscribe: controller.subscribeLevel,
+    }),
+    [controller],
+  );
+  const { onPresentation, onLevel } = props;
   useEffect(() => onPresentation?.(frame), [onPresentation, frame]);
+  useEffect(() => {
+    if (!props.open || !onLevel) return undefined;
+    const unsubscribe = controller.subscribeLevel(() => onLevel(controller.getLevel()));
+    onLevel(controller.getLevel());
+    return unsubscribe;
+  }, [controller, props.open, onLevel]);
   const actions = {
     resume: () => void start(),
     mute: () => void controller.toggleMute(),
@@ -236,6 +264,7 @@ export function CompanionVoicePanel(props: Props) {
         callOpen={props.open}
         bot={props.bot}
         {...frame}
+        levelSource={levelSource}
         questionElsewhere={props.questionElsewhere}
         titleRef={titleRef}
         onResume={actions.resume}

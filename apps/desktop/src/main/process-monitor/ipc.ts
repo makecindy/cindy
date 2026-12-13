@@ -6,7 +6,6 @@ import {
   PROCESS_MONITOR_TERMINATE_CHANNEL,
   PROCESS_MONITOR_UNSUBSCRIBE_CHANNEL,
   type ProcessMonitorSample,
-  type TerminateAgentProcessResult,
 } from '../../shared/processMonitor.js';
 import { registerUserDataMarkers } from '../agent-process-priority.js';
 import { killProcessTree } from '../claude-orphan-reaper.js';
@@ -15,12 +14,6 @@ import {
   assertTrustedAppRendererEvent,
   isTrustedAppRendererWindow,
 } from '../security/trustedAppRenderer.js';
-import {
-  requireNonNegativeInt,
-  requireObject,
-  requireString,
-  throwIpcError,
-} from '../utils/ipcValidate.js';
 import {
   classifyMonitoredAgentCommandLine,
   isElectronNodeUtilityCommandLine,
@@ -34,7 +27,7 @@ import {
   resolveAgentProcessRegistration,
   type AgentProcessRegistration,
 } from './codex-process-registry.js';
-import { terminateSafePosixProcessTree } from './safe-posix-process-tree.js';
+import { createAgentProcessTermination } from './terminateAgentCore.js';
 import {
   createProcessMonitorSampler,
   type ProcessMonitorSampler,
@@ -219,76 +212,12 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
     dropSubscriber(event.sender);
   });
 
+  const terminate = createAgentProcessTermination({
+    selfPid, classify, isAcpHarnessCmd, resolveAgentRegistration, ownershipScanSync, killTree, signalProcess, platform, log,
+  });
   ipcMain.handle(PROCESS_MONITOR_TERMINATE_CHANNEL, (event, rawRequest: unknown) => {
     assertTrustedAppRendererEvent(event);
-    const request = requireObject(rawRequest, 'request');
-    const pid = requireNonNegativeInt(request.pid, 'pid');
-    const processInstanceId = requireString(request.processInstanceId, 'processInstanceId');
-    if (pid === selfPid || pid === 0) {
-      throwIpcError('INVALID_PARAMS', 'pid is not a terminable process');
-    }
-    let snapshot: OsProcessSnapshot;
-    try {
-      snapshot = ownershipScanSync();
-    } catch (err) {
-      log.warn('process monitor ownership scan failed', {
-        error: err instanceof Error ? err.message : String(err),
-      });
-      throwIpcError('INTERNAL', 'failed to inspect process ownership');
-    }
-    const row = snapshot.rows.find((r) => r.pid === pid);
-    const registration = row ? resolveAgentRegistration(row.pid) : null;
-    const kind: MonitoredAgentKind | null =
-      row && row.ppid === selfPid
-        ? classify(row.cmdLineLower) ??
-          (registration?.kind === 'acp' && isAcpHarnessCmd(row.cmdLineLower) ? 'acp' : null)
-        : null;
-    if (
-      !row ||
-      row.ppid !== selfPid ||
-      !row.startIdentity ||
-      !kind ||
-      registration?.kind !== kind ||
-      registration.role !== 'task-host' ||
-      registration.instanceId !== processInstanceId
-    ) {
-      throwIpcError('NOT_FOUND', 'process is not an agent process owned by this app');
-    }
-    if (platform === 'win32') {
-      if (!killTree(pid, new Map())) {
-        throwIpcError('INTERNAL', 'failed to terminate the agent process tree');
-      }
-    } else {
-      let terminationResult: ReturnType<typeof terminateSafePosixProcessTree>;
-      try {
-        terminationResult = terminateSafePosixProcessTree({
-          rootPid: pid,
-          rootStartIdentity: row.startIdentity,
-          rootStateBeforeStop: row.state,
-          scan: ownershipScanSync,
-          signal: signalProcess,
-          isExpectedRoot: (candidate) =>
-            candidate.ppid === selfPid &&
-            candidate.startIdentity === row.startIdentity &&
-            (kind === 'acp'
-              ? isAcpHarnessCmd(candidate.cmdLineLower) &&
-                resolveAgentRegistration(candidate.pid)?.kind === 'acp' &&
-                resolveAgentRegistration(candidate.pid)?.instanceId === processInstanceId
-              : classify(candidate.cmdLineLower) === kind),
-        });
-      } catch (err) {
-        log.warn('process monitor POSIX tree termination failed', {
-          error: err instanceof Error ? err.message : String(err),
-        });
-        throwIpcError('INTERNAL', 'failed to terminate the agent process tree');
-      }
-      if (terminationResult === 'root-not-found') {
-        throwIpcError('NOT_FOUND', 'process is no longer an agent process owned by this app');
-      }
-    }
-    log.info('agent process tree terminated from resource usage panel', { pid, kind });
-    const result: TerminateAgentProcessResult = { pid, kind };
-    return result;
+    return terminate(rawRequest);
   });
 }
 

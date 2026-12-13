@@ -15,7 +15,9 @@ const code = source
 
 const ROW_BUTTON_CLASS =
   'flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left';
-const ROW_CONTAINER_CLASS = 'group relative flex w-full items-center rounded-lg transition-colors';
+const ROW_CONTAINER_CLASS = 'group relative flex w-full min-w-0 items-center rounded-lg transition-colors';
+const ROW_CONTENT_GRID = 'grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5';
+const ROW_TIMESTAMP_CLASS = 'min-h-4 justify-self-end whitespace-nowrap text-right text-11 tabular-nums';
 
 describe('伙伴行的间距基线', () => {
   it('行容器不带内边距,也不再给行尾留占位列', () => {
@@ -33,32 +35,34 @@ describe('伙伴行的间距基线', () => {
 
   it('头像与正文之间 10px', () => {
     expect(ROW_BUTTON_CLASS).toContain('gap-2.5');
-    expect(source).toContain('<span className="relative flex shrink-0"><BotAvatar bot={bot} size="row" /></span>');
+    expect(code.match(/<span className="relative flex shrink-0">\s*<TeammateAvatar\b/g)).toHaveLength(2);
     expect(code).not.toContain('<span className="relative shrink-0"><BotAvatar');
+    expect(code).not.toContain('<span className="relative shrink-0"><TeammateAvatar');
   });
 
   it('两行之间 2px,行内元素之间 8px', () => {
-    expect(source).toContain('<span className="flex min-w-0 flex-1 flex-col gap-0.5">');
-    expect(source).toContain('<span className="flex items-baseline gap-2">');
-    expect(source).toContain('<span className="flex min-w-0 items-center gap-2">');
+    expect(code.split(`<span className="${ROW_CONTENT_GRID}">`)).toHaveLength(3);
+    expect(code.split('<span className="flex min-w-0 items-baseline gap-2">')).toHaveLength(3);
   });
 
   it('五要素的字号与固定尺寸不漂', () => {
     expect(source).toContain("'min-w-0 flex-1 truncate text-14 leading-5',");
-    expect(source).toContain("cn('min-h-4 text-11 tabular-nums', mutedClass)");
-    expect(source).toContain("'min-w-0 flex-1 truncate text-12 leading-4',");
-    expect(source).toContain('<BotAvatar bot={bot} size="row" />');
+    expect(source).toContain("'min-w-0 truncate text-12 leading-4',");
+    expect(code.match(/<TeammateAvatar\s+\{\.\.\.avatarPropsForBot\(bot, \{[\s\S]*?\}\)\}\s+size="row"\s*\/>/g)).toHaveLength(2);
+    expect(source).toContain('<BotAvatar');
+    expect(source).toMatch(/<RemoteCompanionAvatar\n\s+deviceId=\{deviceId\}/);
   });
 
-  it('时间保留 main 的右列布局，较长的相对时间不折行', () => {
-    const start = source.indexOf(
-      '<span className="flex min-w-10 shrink-0 self-stretch flex-col items-end justify-between whitespace-nowrap py-0.5">',
-    );
-    const metaColumn = source.slice(start, source.indexOf('</button>', start));
-    expect(metaColumn).toContain('flex min-h-4 items-center justify-end');
-    const subtitle = source.slice(source.indexOf('{showRunning ? <TeammateRunningPreview>{subtitleText}'), start);
-    expect(subtitle).toContain('<TeammateRowStatus status={status} />');
-    expect(metaColumn).toContain("cn('min-h-4 text-11 tabular-nums', mutedClass)");
+  it.each([
+    ['remote', 'remoteMutedClass', 'remoteKey'],
+    ['local', 'mutedClass', 'localRowKey'],
+  ])('%s 行时间靠右不折行，折叠按钮只在第二行预留空间', (kind, mutedClass, rowKey) => {
+    const timestamp = `<span data-teammate-timestamp className={cn('${ROW_TIMESTAMP_CLASS}', ${mutedClass})}>`;
+    expect(code).toContain(timestamp);
+    const secondLine = code.slice(code.indexOf(timestamp), code.indexOf('</button>', code.indexOf(timestamp)));
+    expect(secondLine).toContain(`'flex min-h-4 items-center justify-end gap-1', ${kind}HasNested && 'pr-5'`);
+    expect(secondLine).toContain('<TeammateRowStatus');
+    expect(code).toContain(`<span className="absolute right-2 bottom-2 z-10 flex items-center">{renderNestedToggle(${rowKey})}</span>`);
   });
 
   it('管理菜单不再占据消息行宽度', () => {
@@ -108,5 +112,54 @@ describe('群聊与伙伴行同一套几何', () => {
     expect(groupRow).toContain('min-w-0 truncate text-14 leading-5');
     expect(groupRow).toContain("'min-w-0 flex-1 truncate text-12 leading-4'");
     expect(groupRow).toContain("'ml-auto min-w-10 shrink-0 whitespace-nowrap text-right text-11 leading-4 tabular-nums'");
+  });
+});
+
+describe('折叠头像条与列表行同一套头像契约', () => {
+  const stripBlock = () => {
+    const start = code.indexOf('<div ref={setAvatarRowElement}');
+    const end = code.indexOf('<BotIconStripActiveTasks', start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    return code.slice(start, end);
+  };
+
+  it('折叠头像条经 TeammateAvatar 渲染，头像 props 来自 avatarPropsForBot，尺寸为 strip', () => {
+    const strip = stripBlock();
+    expect(strip).toMatch(
+      /<TeammateAvatar\n\s+\{\.\.\.avatarPropsForBot\(stripBot, \{[\s\S]*?\}\)\}\n\s+size="strip"\n\s+\/>/,
+    );
+  });
+
+  it('折叠头像条不直接渲染 BotAvatar 或 RemoteCompanionAvatar，也不自行拼头像 props', () => {
+    const strip = stripBlock();
+    expect(strip).toContain('<TeammateAvatar');
+    expect(strip).not.toContain('<BotAvatar');
+    expect(strip).not.toContain('<RemoteCompanionAvatar');
+    expect(strip).not.toMatch(/\b(deviceId|sessionId|ownerId|ownerKey|activity|avatarColor)=/);
+  });
+
+  it('三处头像位都经 avatarPropsForBot 取 props，折叠条为 strip、两条列表行为 row', () => {
+    const avatarSites = code.split('<TeammateAvatar').slice(1);
+    expect(avatarSites).toHaveLength(3);
+    const sizes = avatarSites.map((site) => {
+      const element = site.slice(0, site.indexOf('/>'));
+      expect(element.trimStart()).toMatch(/^\{\.\.\.avatarPropsForBot\(/);
+      expect(element).not.toContain('<BotAvatar');
+      expect(element).not.toContain('<RemoteCompanionAvatar');
+      return /size="(row|strip)"/.exec(element)?.[1];
+    });
+    expect(sizes.filter((size) => size === 'row')).toHaveLength(2);
+    expect(sizes.filter((size) => size === 'strip')).toHaveLength(1);
+  });
+
+  it('远端与本机两条列表行的头像槽只放带 row 尺寸的 TeammateAvatar', () => {
+    const slots = code.split('<span className="relative flex shrink-0">').slice(1);
+    expect(slots).toHaveLength(2);
+    for (const slot of slots) {
+      const element = slot.slice(0, slot.indexOf('/>') + 2);
+      expect(element.trimStart()).toMatch(/^<TeammateAvatar\s+\{\.\.\.avatarPropsForBot\(bot, \{[\s\S]*?\}\)\}\s+size="row"\s*\/>$/);
+      expect(element).not.toContain('<BotAvatar');
+    }
   });
 });

@@ -25,6 +25,20 @@ export function fileRefusedHere(error: unknown): boolean {
   return typeof syscall === 'string' && typeof code === 'string' && !TRANSIENT_FS_CODES.has(code);
 }
 
+export function isPermanentAttachmentUploadError(error: unknown): boolean {
+  if (fileRefusedHere(error)) return true;
+  const { code, status } = chatErrorDiagnostic(error);
+  if (['INVALID_MEDIA_URL', 'ERR_INVALID_URL'].includes(code)) return true;
+  if (error instanceof ChatResponseError) {
+    if (retryableResponse(error)) return false;
+    if (['AUTH_REQUIRED', 'PERMISSION_DENIED', 'NOT_FOUND', 'GROUP_DISSOLVED', 'GROUP_ARCHIVED']
+      .includes(chatGroupFailure(error).errorCode)) return false;
+    return !['STALE_EXECUTOR', 'STALE_EXECUTION', 'EXECUTION_EXPIRED', 'OPERATION_CONFLICT'].includes(code);
+  }
+  return code === 'MEDIA_UPLOAD_FAILED' && status !== undefined
+    && status >= 400 && status < 500 && ![408, 429].includes(status);
+}
+
 export function chatErrorDiagnostic(error: unknown): { code: string; status?: number } {
   const value = error as { code?: unknown; message?: unknown; status?: unknown; name?: unknown } | null;
   const candidate = typeof value?.code === 'string' ? value.code : value?.message;
@@ -119,11 +133,12 @@ export function chatGroupFailure(error: unknown): BotGroupFailure {
   if (['PLAN_OPEN', 'PLAN_CLOSED', 'TURN_ALREADY_STARTED', 'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN', 'MEMBER_LIMIT', 'MEMBER_UNAVAILABLE', 'HOST_NOT_READY',
     'INVALID_ATTACHMENT', 'ATTACHMENT_UNAVAILABLE', 'ATTACHMENT_TOO_LARGE', 'MEDIA_UPLOAD_FAILED',
     'LIFECYCLE_UNAVAILABLE', 'LAST_OWNER', 'AUTH_REQUIRED', 'IMPORT_PENDING', 'REQUEST_TIMEOUT', 'REVISION_CONFLICT', 'QUOTE_UNAVAILABLE',
+    'TOPIC_POST_FORBIDDEN', 'THREAD_SHARE_FORBIDDEN', 'TOPIC_ROOT_DELETED', 'MESSAGE_DELETE_FORBIDDEN',
     'STOP_OWNERSHIP_UNKNOWN', 'NOTHING_TO_STOP'].includes(code)) errorCode = code as BotGroupErrorCode;
   else if (code === 'CONVERSATION_NOT_FOUND' || code === 'OWNER_CHANGED') errorCode = 'NOT_FOUND';
   else if (['ROLE_REQUIRED', 'ACTOR_NOT_OWNED', 'OWNER_REQUIRED'].includes(code) || status === 403) errorCode = 'PERMISSION_DENIED';
   else if (status === 401) errorCode = 'AUTH_REQUIRED';
-  else if (code === 'CHAT_ENDPOINT_UNAVAILABLE' || code === 'INVALID_CHAT_ENDPOINT' || ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(code)) errorCode = 'CHAT_UNAVAILABLE';
+  else if (code === 'CHAT_UNAVAILABLE' || code === 'CHAT_ENDPOINT_UNAVAILABLE' || code === 'INVALID_CHAT_ENDPOINT' || ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(code)) errorCode = 'CHAT_UNAVAILABLE';
   else if (code === 'ETIMEDOUT' || code === 'ECONNRESET') errorCode = 'REQUEST_TIMEOUT';
   else if (code.startsWith('FILE_PEER_') || code.startsWith('DEVICE_LINK_')) errorCode = 'ATTACHMENT_UNAVAILABLE';
   else if (['INVALID_MEDIA_URL', 'MEDIA_STORAGE_UNAVAILABLE', 'UPLOAD_QUOTA', 'UPLOAD_MISMATCH', 'MEDIA_NOT_FOUND', 'UPLOAD_EXPIRED'].includes(code)) errorCode = 'MEDIA_UPLOAD_FAILED';

@@ -1,7 +1,6 @@
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import type { BotModelRoute } from '../../../shared/botModelChain.js';
 import { readBotProjectMode } from '../../../shared/botProjectMode.js';
-import { isIpcError } from '../../../shared/ipc-errors.js';
 import { privateBotWorkspace } from '../../maker-ipc/botWorkspaceRuntime.js';
 import { resolveBusinessSessionId } from '../../sessionIds.js';
 import { getDbClient } from '../client/current.js';
@@ -23,7 +22,6 @@ async function findBotOwnedLaneSession(
   botId: string,
   routeKey: string,
   role: 'channel',
-  status: 'active' | 'archived' = 'active',
 ): Promise<string | null> {
   const [existing] = await getDbClient()
     .drizzle.select({ sessionId: botSessionLinks.sessionId })
@@ -35,7 +33,7 @@ async function findBotOwnedLaneSession(
       eq(botSessionLinks.routeKey, routeKey),
       isNull(botSessionLinks.archivedAt),
       eq(sessions.source, 'bot'),
-      eq(sessions.status, status),
+      eq(sessions.status, 'active'),
     ))
     .orderBy(desc(sessions.updatedAt))
     .limit(1);
@@ -45,27 +43,9 @@ async function findBotOwnedLaneSession(
 export function createBotChannelLanes(ports: {
   captureOwner(): { userDataDir: string; assertCurrent(): void };
   primaryRoute(config: Record<string, unknown>): Promise<BotModelRoute | null>;
-  restore(id: string): Promise<unknown>;
   syncLane(id: string): Promise<void>; syncLinked(id: string): Promise<void>;
-  onDeletedArchive(id: string): void; created(id: string): void;
+  created(id: string): void;
 }) {
-  async function resumeArchivedBotOwnedLaneSession(
-    botId: string,
-    routeKey: string,
-    role: 'channel',
-  ): Promise<string | null> {
-    const archived = await findBotOwnedLaneSession(botId, routeKey, role, 'archived');
-    if (!archived) return null;
-    try {
-      await ports.restore(archived);
-    } catch (error) {
-      if (!(isIpcError(error) && error.code === 'NOT_FOUND')) throw error;
-      ports.onDeletedArchive(archived);
-      return null;
-    }
-    return archived;
-  }
-
   async function ensureBotChannelLaneSession(input: {
     botId: string;
     routeKey: string;
@@ -78,8 +58,7 @@ export function createBotChannelLanes(ports: {
     const owner = ports.captureOwner();
     const client = getDbClient();
     const db = client.drizzle;
-    const existing = await findBotOwnedLaneSession(input.botId, input.routeKey, role)
-      ?? await resumeArchivedBotOwnedLaneSession(input.botId, input.routeKey, role);
+    const existing = await findBotOwnedLaneSession(input.botId, input.routeKey, role);
     if (existing) {
       await ports.syncLane(existing);
       owner.assertCurrent();

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { NotSupportedError, type Capabilities } from '../../types/capabilities.js';
 import {
   AgentStartupCleanupPendingError,
@@ -21,7 +22,8 @@ import {
 } from './briefing.js';
 import { loadMemoryContext } from '../../memory/context.js';
 import { resolveMemoryScopeKey } from '../../memory/scope-resolver.js';
-import { expandPluginEngineSkillInvocation } from './skill-invocation.js';
+import { expandPluginEngineSkillInvocation, formatPluginEngineAgentSkills } from './skill-invocation.js';
+import { listHostedPluginEngineSkills } from './hosted-skills.js';
 import type { AcpLineTransport } from './line-transport.js';
 import type { AcpMcpServer } from './protocol.js';
 import {
@@ -40,10 +42,13 @@ import {
   AcpModelCatalogUnavailableError,
   AcpNetworkError,
   AcpRequiredMcpUnavailableError,
+  AcpResumeUnavailableError,
   requiredOrcaMcpServers,
   openAcpSession,
   type AcpClientInfo,
+  type AcpContextSnapshot,
   type AcpContextWatermarkStore,
+  type AcpMcpSyncResolution,
   type AcpVerificationRecovery,
   type AcpSession,
   type AcpReportedModelDetails,
@@ -53,6 +58,21 @@ import {
 export const ACP_PLUGIN_PROVIDER_PREFIX = 'acp-plugin:';
 
 const ACP_PLUGIN_BINARY_PLACEHOLDER = 'plugin-provided';
+const MAX_CONTEXT_SNAPSHOTS = 512;
+
+interface RetainedContextSnapshot {
+  snapshot: AcpContextSnapshot;
+  mcpScope: string;
+}
+
+function retainContextEntry<T>(entries: Map<string, T>, key: string, entry: T): void {
+  entries.delete(key);
+  entries.set(key, entry);
+  if (entries.size > MAX_CONTEXT_SNAPSHOTS) {
+    const oldest = entries.keys().next().value;
+    if (oldest !== undefined) entries.delete(oldest);
+  }
+}
 
 // eslint-disable-next-line no-control-regex
 const HOST_PROVIDER_ID_RE = /^[^\s\u0000-\u001f\u007f@]{1,128}$/;
@@ -119,6 +139,7 @@ export interface AcpAgentDeps extends AgentDeps {
   verificationForTask?(key: string, sessionId: string): AcpVerificationRecovery | undefined;
   clientInfo: AcpClientInfo;
   onSessionCapabilities?: (harnessKey: string, capabilities: Capabilities) => void;
+  observeResumeSupport?: (harnessKey: string, supported: boolean) => void;
   observeModelDetails?: (providerId: string) => (details: AcpReportedModelDetails | undefined) => void;
   observeContextWindow?: (providerId: string) => (modelId: string, size: number) => void;
   observeTurnStart?: (harnessKey: string, sessionId?: string) => OpenAcpSessionOptions['onPromptSent'];
@@ -138,6 +159,7 @@ const NO_INIT = buildAcpCapabilities(
     authMethods: [],
     steering: false,
     permissionGate: false,
+    mcpHotReload: false,
   },
   [],
 );
@@ -202,26 +224,22 @@ export class AcpAgent extends BaseAgent {
   readonly kind = 'acp' as const;
   readonly capabilities: Capabilities = NO_INIT;
   private readonly acpDeps: AcpAgentDeps;
+  private readonly contextSnapshots = new Map<string, RetainedContextSnapshot>();
+  private readonly pendingLegacyBriefings = new Map<string, symbol>();
 
   constructor(deps: AcpAgentDeps) {
     super({ ...deps, binaryPath: deps.binaryPath || ACP_PLUGIN_BINARY_PLACEHOLDER });
     this.acpDeps = deps;
   }
 
+  override async dispose(): Promise<void> {
+    this.contextSnapshots.clear();
+    this.pendingLegacyBriefings.clear();
+  }
+
   override async listAgentSkills(opts: ListAgentSkillsOptions): Promise<ListAgentSkillsResult> {
     if (opts.remoteHostId || !this.acpDeps.listSessionSkills) return { skills: [] };
-    const skills = await this.acpDeps.listSessionSkills({ workingDir: opts.workingDir });
-    return {
-      skills: skills.flatMap((skill) => skill.path ? [{
-        kind: 'agent-skill' as const,
-        name: skill.name,
-        ...(skill.description ? { description: skill.description } : {}),
-        source: 'skill' as const,
-        path: skill.path,
-        scope: skill.scope ?? 'user',
-        enabled: true,
-      }] : []),
-    };
+    return formatPluginEngineAgentSkills(await this.acpDeps.listSessionSkills({ workingDir: opts.workingDir }));
   }
 
   async startSession(opts: StartSessionOptions): Promise<AgentSessionHandle> {
@@ -287,22 +305,39 @@ export class AcpAgent extends BaseAgent {
     const memoryScopeKey = memoryEnabled && !hosted
       ? (opts.makerMemoryScopeKey ?? (await resolveMemoryScopeKey(opts.workingDir, opts.remoteHostId)))
       : (opts.makerMemoryScopeKey ?? opts.workingDir);
+    const collectAcpProviderFingerprints = (vendorOpts: Record<string, unknown>): Map<string, string> => {
+      const out = new Map<string, string>();
+      const ctx = {
+        agentKind: 'pi' as const,
+        workingDir: opts.workingDir,
+        vendorOptions: vendorOpts,
+        sessionId: opts.sessionId,
+      };
+      for (const provider of this.deps.mcpProviders ?? []) {
+        const fp = provider.getConfigFingerprint?.(ctx);
+        if (fp !== undefined && !out.has(provider.name)) out.set(provider.name, fp);
+      }
+      return out;
+    };
+    const prepareAcpBridge = (vendorOpts: Record<string, unknown>, previewOnly: boolean) =>
+      this.deps.preparePiExtraSpawnConfig!(this.deps.mcpProviders ?? [], {
+        agentKind: 'pi',
+        ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
+        ...(opts.sessionInstanceId ? { sessionInstanceId: opts.sessionInstanceId } : {}),
+        workingDir: opts.workingDir,
+        ...((memoryEnabled || opts.makerMemoryScopeKey) ? { memoryScopeKey } : {}),
+        memoryEnabled,
+        ...(botMcpPolicy ? { botMcpPolicy } : {}),
+        vendorOptions: vendorOpts,
+        mcpCallerKind: opts.pluginEngineTrustedCaller === true ? 'root' : 'unknown',
+        mcpCallerAttested: opts.pluginEngineTrustedCaller === true,
+        recordMcpToolResults: true,
+        ...(previewOnly ? { previewOnly: true } : {}),
+      });
     let extra: PiExtraSpawnConfig | null = null;
     if (!hosted && !reviewMode && this.deps.preparePiExtraSpawnConfig) {
       try {
-        extra = await this.deps.preparePiExtraSpawnConfig(this.deps.mcpProviders ?? [], {
-          agentKind: 'pi',
-          ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
-          ...(opts.sessionInstanceId ? { sessionInstanceId: opts.sessionInstanceId } : {}),
-          workingDir: opts.workingDir,
-          ...((memoryEnabled || opts.makerMemoryScopeKey) ? { memoryScopeKey } : {}),
-          memoryEnabled,
-          ...(botMcpPolicy ? { botMcpPolicy } : {}),
-          vendorOptions: liveVendorOptions,
-          mcpCallerKind: opts.pluginEngineTrustedCaller === true ? 'root' : 'unknown',
-          mcpCallerAttested: opts.pluginEngineTrustedCaller === true,
-          recordMcpToolResults: true,
-        });
+        extra = await prepareAcpBridge(liveVendorOptions, false);
       } catch (error) {
         if (requiredRoleServers.length > 0) {
           throw new AgentStartupStoppedError(new AcpRequiredMcpUnavailableError(requiredRoleServers));
@@ -312,21 +347,62 @@ export class AcpAgent extends BaseAgent {
         });
       }
     }
-    let bridgeDisposed = false;
-    const disposeBridge = (): void => {
-      if (bridgeDisposed) return;
-      bridgeDisposed = true;
+    const disposeExtraBridge = (target: PiExtraSpawnConfig | null): void => {
+      if (!target) return;
       try {
-        extra?.closeSessionInstance?.();
+        target.closeSessionInstance?.();
       } catch (error) {
         logger.warn('acp: tool bridge instance close failed', { message: String(error) });
       }
       try {
-        extra?.disposeSessionCtx?.();
+        target.disposeSessionCtx?.();
       } catch (error) {
         logger.warn('acp: tool bridge dispose failed', { message: String(error) });
       }
     };
+    let bridgeDisposed = false;
+    const disposeBridge = (): void => {
+      if (bridgeDisposed) return;
+      bridgeDisposed = true;
+      disposeExtraBridge(extra);
+    };
+    const initialMcpProviderFingerprints = !hosted && !reviewMode && !application
+      ? collectAcpProviderFingerprints(liveVendorOptions)
+      : undefined;
+    const resolveMcpServers: OpenAcpSessionOptions['resolveMcpServers'] =
+      !hosted && !reviewMode && !application && this.deps.preparePiExtraSpawnConfig
+        ? async (previewOnly): Promise<AcpMcpSyncResolution | null> => {
+            const probeVendorOptions = { ...liveVendorOptions };
+            if (!isolatedBotProfile(opts.botRuntimeProfile) && !Array.isArray(probeVendorOptions.__cindyAllowedBuiltinPluginIds)) {
+              delete probeVendorOptions.__cindyDisabledBuiltinPluginIds;
+            }
+            const candidate = await prepareAcpBridge(probeVendorOptions, previewOnly);
+            if (!candidate) return null;
+            let settled = false;
+            return {
+              servers: acpMcpServersFromBridge(candidate),
+              providerFingerprints: collectAcpProviderFingerprints(probeVendorOptions),
+              commit: () => {
+                if (settled) return;
+                settled = true;
+                const previous = extra;
+                extra = candidate;
+                if (Array.isArray(probeVendorOptions.cindyRuntimeMcpServerNames)) {
+                  liveVendorOptions.cindyRuntimeMcpServerNames = probeVendorOptions.cindyRuntimeMcpServerNames;
+                }
+                if (Array.isArray(probeVendorOptions.__cindyDisabledBuiltinPluginIds)) {
+                  liveVendorOptions.__cindyDisabledBuiltinPluginIds = probeVendorOptions.__cindyDisabledBuiltinPluginIds;
+                }
+                disposeExtraBridge(previous);
+              },
+              discard: () => {
+                if (settled) return;
+                settled = true;
+                disposeExtraBridge(candidate);
+              },
+            };
+          }
+        : undefined;
 
     const mcpServers: AcpMcpServer[] = application && client ? [{
       type: 'http', name: application.mcpName, url: client.url,
@@ -338,26 +414,27 @@ export class AcpAgent extends BaseAgent {
       throw new AgentStartupStoppedError(new AcpRequiredMcpUnavailableError(missingRoleServers));
     }
 
+    const isIsolatedCompanion = Boolean(isolatedBotProfile(opts.botRuntimeProfile));
     const companionBriefing = !reviewMode && opts.botRuntimeProfile ? [
       opts.botProfilePrompt ?? '',
       opts.botProfileContextPrompt ?? '',
-      memoryEnabled && opts.makerMemoryIndexSnapshot?.trim()
+      memoryEnabled && isIsolatedCompanion && opts.makerMemoryIndexSnapshot?.trim()
         ? opts.makerMemoryIndexSnapshot
         : '',
       opts.botUserProfilePrompt ?? '',
     ].filter((part) => part.trim()).join('\n\n') : '';
-    const memoryBriefingAvailable = memoryEnabled && !opts.botRuntimeProfile
+    const memoryBriefingAvailable = memoryEnabled && !isIsolatedCompanion
       && (opts.makerMemoryIndexSnapshot !== undefined
         || opts.makerMemoryProjectDir !== undefined
         || (Boolean(this.deps.makerMemory) && !hosted));
-    const loadMemoryForBriefing = async (preferLiveLocalIndex: boolean): Promise<{ rules: string; index: string; projectDirectory?: string } | null> => {
+    const loadMemoryForBriefing = async (): Promise<{ rules: string; index: string; projectDirectory?: string } | null> => {
       if (!memoryBriefingAvailable) return null;
       try {
         return await loadMemoryContext({
           manager: this.deps.makerMemory,
           scopeKey: memoryScopeKey,
           hosted: !!hosted,
-          snapshot: preferLiveLocalIndex && !hosted && this.deps.makerMemory ? undefined : opts.makerMemoryIndexSnapshot,
+          snapshot: opts.makerMemoryIndexSnapshot,
           projectDirectory: opts.makerMemoryProjectDir,
         });
       } catch (error) {
@@ -367,14 +444,16 @@ export class AcpAgent extends BaseAgent {
         return null;
       }
     };
+    const capabilitiesAllowed = !reviewMode && !application && !isolatedBotProfile(opts.botRuntimeProfile);
+    const skillsAllowed = capabilitiesAllowed && (!hosted || hosted.acpSkillsAllowed === true);
+    const readSkills = () => this.readSessionSkills(opts.workingDir, hosted, logger);
     const loadCapabilitiesForBriefing = async (): Promise<{ pluginRoster: string; skills: readonly PluginEngineBriefingSkill[] } | null> => {
-      if (reviewMode || application || isolatedBotProfile(opts.botRuntimeProfile)) return null;
-      if (hosted) {
-        return { pluginRoster: deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, () => ''), skills: [] };
-      }
+      if (!capabilitiesAllowed) return null;
       return {
-        pluginRoster: this.readPluginRoster(opts.workingDir, logger),
-        skills: await this.readSessionSkills(opts.workingDir, logger),
+        pluginRoster: hosted
+          ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, () => '')
+          : this.readPluginRoster(opts.workingDir, logger),
+        skills: skillsAllowed ? await readSkills() : [],
       };
     };
     const renderMemoryText = (
@@ -390,30 +469,32 @@ export class AcpAgent extends BaseAgent {
       ].filter(Boolean).join('\n\n');
       return raw ? defusePluginEngineSlashMentions(raw, names) : '';
     };
-    const memoryContext = !opts.resumeSessionId ? await loadMemoryForBriefing(false) : null;
+    const memoryContext = !opts.resumeSessionId ? await loadMemoryForBriefing() : null;
     const capabilities = !opts.resumeSessionId ? await loadCapabilitiesForBriefing() : null;
     const skillCommandNames = capabilities ? collectPluginEngineSkillNames(capabilities.skills) : [];
+    const hostedBriefing = hosted && !application ? deviceHostedPluginEngineNote(hosted, opts.workingDir) : '';
+    const roleBriefing = application ? '' : opts.pluginEngineBriefing ?? '';
     const briefing = (acceptedMcpServers: readonly string[]): string => reviewMode ? '' : [
-      hosted && !application ? deviceHostedPluginEngineNote(hosted, opts.workingDir) : '',
+      hostedBriefing,
       companionBriefing,
       renderMemoryText(memoryContext, acceptedMcpServers, skillCommandNames),
       capabilities ? renderPluginEngineCapabilityBriefing(capabilities, acceptedMcpServers) : '',
-      application ? '' : opts.pluginEngineBriefing ?? '',
+      roleBriefing,
     ].filter((part) => part.trim()).join('\n\n');
-    const refreshDurableBriefing = reviewMode ? undefined : async (acceptedMcpServers: readonly string[]) => {
+    const refreshDurableBriefing: OpenAcpSessionOptions['refreshDurableBriefing'] = reviewMode ? undefined : async (acceptedMcpServers, reason) => {
       const [freshMemory, freshCapabilities] = await Promise.all([
-        loadMemoryForBriefing(true),
+        loadMemoryForBriefing(),
         loadCapabilitiesForBriefing(),
       ]);
       const freshSkillNames = freshCapabilities ? collectPluginEngineSkillNames(freshCapabilities.skills) : [];
       const body = [
-        hosted && !application ? deviceHostedPluginEngineNote(hosted, opts.workingDir) : '',
+        hostedBriefing,
         companionBriefing,
         renderMemoryText(freshMemory, acceptedMcpServers, freshSkillNames),
         freshCapabilities ? renderPluginEngineCapabilityBriefing(freshCapabilities, acceptedMcpServers) : '',
       ].filter((part) => part.trim()).join('\n\n');
       return {
-        text: formatPluginEngineCompactionBriefing(body),
+        text: reason === 'compaction' ? formatPluginEngineCompactionBriefing(body) : body,
         skillCommandNames: freshSkillNames,
       };
     };
@@ -421,10 +502,10 @@ export class AcpAgent extends BaseAgent {
     const initialContextWatermark = watermarkStore && opts.resumeSessionId
       ? watermarkStore.read(opts.resumeSessionId)
       : undefined;
-    const expandSlashInvocation = reviewMode || isolatedBotProfile(opts.botRuntimeProfile) || hosted ? undefined
+    const expandSlashInvocation = !skillsAllowed ? undefined
       : (text: string) => expandPluginEngineSkillInvocation(
           text,
-          () => this.readSessionSkills(opts.workingDir, logger),
+          readSkills,
           (message) => logger.warn('acp: Skill invocation left unexpanded', { message }),
         );
     const extraDirs = reviewMode || hosted ? [] : (opts.extraDirs ?? []);
@@ -443,6 +524,52 @@ export class AcpAgent extends BaseAgent {
     const personalSystemPrompt = reviewMode || isolatedBotProfile(opts.botRuntimeProfile)
       ? undefined
       : opts.userPrompt?.trim();
+    const contextSnapshot = !reviewMode && !application && !opts.botRuntimeProfile && opts.sessionId
+      ? (() => {
+        const sessionScope = [opts.sessionId, harnessKey, accountDir, Boolean(hosted), hosted?.guest];
+        const sessionKey = (nativeId: string) => JSON.stringify([...sessionScope, nativeId]);
+        const snapshotKey = (nativeId: string) => JSON.stringify([
+          ...sessionScope, nativeId, opts.workingDir, hosted?.workingDir,
+          memoryScopeKey, memoryEnabled, opts.makerMemoryProjectDir,
+        ]);
+        const resumeKey = opts.resumeSessionId ? snapshotKey(opts.resumeSessionId) : undefined;
+        const retained = resumeKey ? this.contextSnapshots.get(resumeKey) : undefined;
+        const legacyKey = opts.resumeSessionId ? sessionKey(opts.resumeSessionId) : undefined;
+        let pendingDelivery: symbol | undefined;
+        let mcpScope = '';
+        return {
+          read: async (acceptedMcpServers) => {
+            mcpScope = JSON.stringify([...new Set(acceptedMcpServers)].sort());
+            if (retained?.mcpScope === mcpScope) return retained.snapshot;
+            const [memory, currentCapabilities] = opts.resumeSessionId
+              ? await Promise.all([loadMemoryForBriefing(), loadCapabilitiesForBriefing()])
+              : [memoryContext, capabilities];
+            const names = currentCapabilities ? collectPluginEngineSkillNames(currentCapabilities.skills) : [];
+            const text = [
+              renderMemoryText(memory, acceptedMcpServers, names),
+              currentCapabilities ? renderPluginEngineCapabilityBriefing(currentCapabilities, acceptedMcpServers) : '',
+              personalSystemPrompt ?? '',
+            ].filter((part) => part.trim()).join('\n\n');
+            return { snapshotId: randomUUID(), text, skillCommandNames: names };
+          },
+          onApplied: (nativeId, snapshot) => {
+            retainContextEntry(this.contextSnapshots, snapshotKey(nativeId), { snapshot, mcpScope });
+            retainContextEntry(this.pendingLegacyBriefings, sessionKey(nativeId), Symbol());
+          },
+          legacyBriefingPending: () => {
+            if (!legacyKey) return false;
+            pendingDelivery = this.pendingLegacyBriefings.get(legacyKey);
+            if (!pendingDelivery) return false;
+            return true;
+          },
+          onLegacyBriefingSent: () => {
+            if (legacyKey && pendingDelivery && this.pendingLegacyBriefings.get(legacyKey) === pendingDelivery) {
+              this.pendingLegacyBriefings.delete(legacyKey);
+            }
+          },
+        } satisfies NonNullable<OpenAcpSessionOptions['contextSnapshot']>;
+      })()
+      : undefined;
     const open = async (): Promise<AcpSession> => {
       const tracked = trackClose(Object.keys(connectOptions).length
         ? await this.acpDeps.endpoints.connect(harnessKey, connectOptions)
@@ -455,6 +582,8 @@ export class AcpAgent extends BaseAgent {
           clientInfo: this.acpDeps.clientInfo,
           ...(!hosted && opts.sessionId ? { recoverVerification: this.acpDeps.verificationForTask?.(harnessKey, opts.sessionId) } : {}),
           mcpServers,
+          ...(initialMcpProviderFingerprints ? { initialMcpProviderFingerprints } : {}),
+          ...(resolveMcpServers ? { resolveMcpServers } : {}),
           ...(application ? { hostToolsOnly: application } : {}),
           requiredMcpServers: [...(application ? [application.mcpName] : hosted ? [DEVICE_HOSTED_EXEC_MCP_SERVER] : []), ...requiredRoleServers],
           getOrcaRole: reviewMode || application ? undefined : () => liveVendorOptions.orcaRole,
@@ -487,6 +616,11 @@ export class AcpAgent extends BaseAgent {
             : {}),
           ...(personalSystemPrompt ? { personalSystemPrompt } : {}),
           briefing,
+          ...(contextSnapshot ? {
+            contextSnapshot,
+            dynamicBriefing: [hostedBriefing, roleBriefing].filter((part) => part.trim()).join('\n\n'),
+            compactionDynamicBriefing: hostedBriefing,
+          } : {}),
           ...(refreshDurableBriefing ? { refreshDurableBriefing } : {}),
           ...(initialContextWatermark ? { initialContextWatermark } : {}),
           ...(watermarkStore
@@ -498,7 +632,7 @@ export class AcpAgent extends BaseAgent {
           ...(companionBriefing ? { resumedCompanionBriefing: companionBriefing } : {}),
           ...(skillCommandNames.length > 0 ? { skillCommandNames } : {}),
           ...(expandSlashInvocation ? { expandSlashInvocation } : {}),
-          ...(extra?.takeMcpToolResult ? { takeMcpToolResult: extra.takeMcpToolResult } : {}),
+          ...(extra?.takeMcpToolResult ? { takeMcpToolResult: (query) => extra?.takeMcpToolResult?.(query) ?? null } : {}),
           ...(observeContextWindow ? { observeContextWindow } : {}),
           ...(onPromptSent ? { onPromptSent } : {}),
           logger,
@@ -528,11 +662,20 @@ export class AcpAgent extends BaseAgent {
     try {
       const session = await open();
       if (observeDetails) session.observeReportedModelDetails(observeDetails);
-      this.acpDeps.onSessionCapabilities?.(harnessKey, session.capabilities);
-      session.onCapabilitiesChange((capabilities) => this.acpDeps.onSessionCapabilities?.(harnessKey, capabilities));
+      this.acpDeps.observeResumeSupport?.(harnessKey, session.canResumeAfterClose());
+      if (!hostProviderId) {
+        this.acpDeps.onSessionCapabilities?.(harnessKey, session.capabilities);
+        session.onCapabilitiesChange((capabilities) => this.acpDeps.onSessionCapabilities?.(harnessKey, capabilities));
+      }
       return session;
     } catch (error) {
       disposeBridge();
+      const cause = error instanceof AgentStartupCleanupPendingError || error instanceof AgentStartupStoppedError
+        ? error.cause
+        : error;
+      if (cause instanceof AcpResumeUnavailableError && cause.why === 'unsupported') {
+        this.acpDeps.observeResumeSupport?.(harnessKey, false);
+      }
       throw error;
     }
   }
@@ -546,9 +689,17 @@ export class AcpAgent extends BaseAgent {
     }
   }
 
-  private async readSessionSkills(workingDir: string, logger: AgentDeps['logger']): Promise<readonly PluginEngineBriefingSkill[]> {
+  private async readSessionSkills(
+    workingDir: string,
+    hosted: StartSessionOptions['deviceHosted'],
+    logger: AgentDeps['logger'],
+  ): Promise<readonly PluginEngineBriefingSkill[]> {
     try {
-      return await this.acpDeps.listSessionSkills?.({ workingDir }) ?? [];
+      return hosted
+        ? await listHostedPluginEngineSkills(workingDir, {
+            managedSkillDirs: hosted.controllerManagedSkills?.hostedManagedSkillDirs,
+          })
+        : await this.acpDeps.listSessionSkills?.({ workingDir }) ?? [];
     } catch (error) {
       logger.warn('acp: Skill list unavailable; starting without it', { message: error instanceof Error ? error.message : String(error) });
       return [];

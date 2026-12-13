@@ -73,7 +73,12 @@ function probeWorkspace(directory: string) {
   finally { fs.unlinkSync(probe); }
 }
 
-export const ownerLocationResetAssembly: HostFamilyAssembly = {
+declare module './family-ports.js' {
+  interface HostFamilySources { readonly ownerLocationResets?: () => OwnerLocationResetPorts; }
+}
+
+export const ownerLocationResetAssembly = {
+  ports: { ownerLocationResets: 'eager' },
   family: 'owner-location-resets',
   replyChannels: [
     'buddy-workspace:choose', 'buddy-workspace:reset', 'dialogue-workspace:choose',
@@ -170,4 +175,4 @@ export const ownerLocationResetAssembly: HostFamilyAssembly = {
       return [[reset, handle(reset)], [choose, handle(choose)]];
     }));
   },
-};
+} satisfies HostFamilyAssembly;

@@ -325,6 +325,12 @@ export function buildHomeDisplayPullDownActions(input: {
       : []),
   ];
 
+  const teammateValue = state.teammateFilter === "none"
+    ? t(`${MENU}.summaryNone`)
+    : Array.isArray(state.teammateFilter) && state.teammateFilter.length > 0
+      ? t(`${MENU}.filterSelectedTeammates`, { count: state.teammateFilter.length })
+      : t(`${MENU}.filterAnySource`);
+
   const filter = submenu(
     "filter",
     t(`${MENU}.filterHeading`),
@@ -337,12 +343,9 @@ export function buildHomeDisplayPullDownActions(input: {
         ]),
         section("filter.projects.list", projectRows),
       ]),
-      submenu("filter.teammates", t(`${MENU}.filterTeammatesHeading`),
-        !state.teammateFilter || state.teammateFilter === "all" ? t(`${MENU}.filterAnySource`)
-          : state.teammateFilter === "none" ? t(`${MENU}.filterHideAllTeammates`)
-          : t(`${MENU}.filterSelectedTeammates`, { count: state.teammateFilter.length }), "person.2", [
+      submenu("filter.teammates", t(`${MENU}.filterTeammatesHeading`), teammateValue, "person.2", [
         section("filter.teammates.allGroup", [
-          checkable("filter.teammates.all", t(`${MENU}.filterAnySource`), !state.teammateFilter || state.teammateFilter === "all"),
+          checkable("filter.teammates.all", t(`${MENU}.filterAnySource`), state.teammateFilter === "all"),
         ]),
         ...(teammateRows.length > 0 ? [section("filter.teammates.list", teammateRows)] : []),
       ]),

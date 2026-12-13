@@ -8,7 +8,7 @@ import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { extractUsageLimitRecoveryHint } from '@/lib/usageLimitRecovery';
 import type { ToolLoopErrorDetails } from '@cindy/maker-core';
-import { ErrorBanner } from './ErrorBanner';
+import { ErrorBanner, type ErrorRecoverySwitchOffer } from './ErrorBanner';
 import { errorReasonI18nKey } from './errorReasonI18n';
 import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 import { ErrorNotice } from '@/components/ui/error-notice';
@@ -44,6 +44,7 @@ export function InterruptedTurnBanner({
       style={style}
       data-testid="interrupted-turn-banner"
       data-banner-kind="interrupted"
+      tone="neutral"
       icon={<CirclePause size={16} />}
       message={t('chat.interruptedBanner.text')}
       onDismiss={onDismiss}
@@ -68,7 +69,11 @@ export const ERROR_TAIL_RETRY_TOKEN = '__xdt_error_tail_continue__';
 
 export function ErrorTailErrorBanner({
   onReselectFailedModel,
+  onSwitchModelAndRetry,
+  modelSwitchedSinceRefusal,
   onChooseComputer,
+  modelGroupSwitch,
+  providerGroupSwitch,
   errorText,
   onContinue,
   onDismiss,
@@ -98,7 +103,11 @@ export function ErrorTailErrorBanner({
 }: {
   errorText: string;
   onReselectFailedModel?: () => void;
+  onSwitchModelAndRetry?: () => void;
+  modelSwitchedSinceRefusal?: boolean;
   onChooseComputer?: () => void;
+  modelGroupSwitch?: ErrorRecoverySwitchOffer | null;
+  providerGroupSwitch?: ErrorRecoverySwitchOffer | null;
   onContinue: () => Promise<void> | void;
   onDismiss: () => void;
   dismissOnEscape?: boolean;
@@ -145,7 +154,11 @@ export function ErrorTailErrorBanner({
   return (
     <ErrorBanner
       onReselectFailedModel={onReselectFailedModel}
+      onSwitchModelAndRetry={onSwitchModelAndRetry}
+      modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}
       onChooseComputer={onChooseComputer}
+      modelGroupSwitch={modelGroupSwitch}
+      providerGroupSwitch={providerGroupSwitch}
       error={errorText}
       errorReason={errorReason}
       reconnectHandoff={reconnectHandoff}

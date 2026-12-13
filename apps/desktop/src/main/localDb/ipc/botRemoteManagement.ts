@@ -56,7 +56,12 @@ const deps = {
   fillModelGroups: fillBotModelGroupRoutes,
 };
 const settings = createBotRemoteSettingsResource({ ...deps,
-  lifecycle: (botId, action, confirmName, guard) => runRegisteredBotLifecycleAction({ botId, action, confirmName, keepTaskHistory: true, worktreeDisposition: 'retain' }, guard),
+  lifecycle: (botId, action, options, guard) => runRegisteredBotLifecycleAction({
+    botId,
+    action,
+    ...(options?.confirmName !== undefined ? { confirmName: options.confirmName } : {}),
+    ...(action === 'delete' ? { keepLocalProject: options?.keepLocalProject === true } : {}),
+  }, guard),
 });
 const getEditor = createBotRemoteEditors({ ...deps,
   projects: {
@@ -194,6 +199,7 @@ const settingsHost = createBotRemoteSettingsHost({
     lifecycle: (request, guard) => runRegisteredBotLifecycleAction(request, guard),
     defaultModelChain: () => readEffectiveBotModelChain({}),
     defaultModelGroups: listBotModelGroupsForRemote,
+    fillModelGroups: fillBotModelGroupRoutes,
     async setDefaultModelChain(chain, assertCurrent) {
       const filled = await fillBotModelGroupRoutes(chain);
       await validateModelChain(filled);

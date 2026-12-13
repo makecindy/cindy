@@ -65,6 +65,7 @@ export interface OrcaRemoteWorkerCaps {
   workerBridge?: true;
   archiveReasons?: true;
   agentDevice?: boolean;
+  modelCatalogSnapshot?: true;
   modelGroup?: true;
   pluginEngines?: true;
   companionWorker?: true;
@@ -110,6 +111,8 @@ export function parseOrcaRemoteWorkerBridgeRequest(raw: unknown): OrcaRemoteWork
 }
 
 export interface OrcaRemoteWorkerModelsRequest {
+  snapshotOnly?: true;
+  omitLocations?: true;
   agent?: OrcaRemoteWorkerAgentKind;
   agentDeviceId?: string | null;
 }
@@ -161,6 +164,25 @@ export interface OrcaRemoteWorkerModelsResult {
   }>;
 }
 
+export function workerCatalogShareId(location: unknown): string | undefined {
+  if (!isRecord(location) || typeof location.agentDeviceId !== 'string') return;
+  const id = location.agentDeviceId.trim();
+  return id.startsWith('share:') ? id.slice('share:'.length) : undefined;
+}
+
+export function workerCatalogReferencesShare(result: unknown): boolean {
+  return !!workerCatalogShareId(result) || (isRecord(result) && Array.isArray(result.locations)
+    && result.locations.some(location => !!workerCatalogShareId(location)));
+}
+
+export function projectDaemonWorkerCatalog(request: unknown, result?: unknown): unknown {
+  if (workerCatalogShareId(request) || workerCatalogShareId(result)) {
+    throw new Error('[UNSUPPORTED_CAPABILITY] Shared Worker model discovery requires a direct connection');
+  }
+  if (!isRecord(result) || !Array.isArray(result.locations)) return result;
+  return { ...result, locations: result.locations.filter(location => !workerCatalogShareId(location)) };
+}
+
 export interface OrcaRemoteWorkerModel {
   id: string;
   label: string;
@@ -182,6 +204,7 @@ export interface OrcaRemoteWorkerOpenRequest {
   permissionMode: OrcaRemoteWorkerPermissionMode;
   workingDir?: string;
   title: string;
+  hidden?: boolean;
   lead: {
     leadSessionId: string;
     leadTitle: string;
@@ -240,7 +263,13 @@ export function parseOrcaRemoteWorkerModelsRequest(raw: unknown): OrcaRemoteWork
   if (raw.agent !== undefined && !ORCA_REMOTE_WORKER_AGENT_KINDS.includes(raw.agent as OrcaRemoteWorkerAgentKind)) {
     throw new Error('[INVALID_PARAMS] invalid Agent kind');
   }
+  if ((raw.snapshotOnly !== undefined && raw.snapshotOnly !== true)
+    || (raw.omitLocations !== undefined && raw.omitLocations !== true)) {
+    throw new Error('[INVALID_PARAMS] invalid model discovery options');
+  }
   return {
+    ...(raw.snapshotOnly === true ? { snapshotOnly: true } : {}),
+    ...(raw.omitLocations === true ? { omitLocations: true } : {}),
     ...(raw.agent !== undefined ? { agent: raw.agent as OrcaRemoteWorkerAgentKind } : {}),
     ...(raw.agentDeviceId !== undefined ? { agentDeviceId: parseAgentDeviceId(raw.agentDeviceId) } : {}),
   };
@@ -292,6 +321,9 @@ export function parseOrcaRemoteWorkerOpenRequest(raw: unknown): OrcaRemoteWorker
   if (raw.useCompanionModelDefaults !== undefined && typeof raw.useCompanionModelDefaults !== 'boolean') {
     throw new Error('[INVALID_PARAMS] useCompanionModelDefaults must be boolean');
   }
+  if (raw.hidden !== undefined && typeof raw.hidden !== 'boolean') {
+    throw new Error('[INVALID_PARAMS] hidden must be boolean');
+  }
   return {
     sessionId: raw.sessionId,
     agentKind: agentKind as OrcaRemoteWorkerAgentKind,
@@ -306,6 +338,7 @@ export function parseOrcaRemoteWorkerOpenRequest(raw: unknown): OrcaRemoteWorker
     permissionMode: permissionMode as OrcaRemoteWorkerPermissionMode,
     ...(workingDir ? { workingDir } : {}),
     title: requiredString(raw.title, 'title'),
+    ...(raw.hidden === true ? { hidden: true } : {}),
     lead: {
       leadSessionId,
       leadTitle: optString(raw.lead.leadTitle) ?? '',

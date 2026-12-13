@@ -67,7 +67,7 @@ export function imLabel(im: string, t: TFunction): string {
     case 'imessage':
       return t('bots.channels.platform.imessage');
     case 'discord':
-      return t('settings.about.social.discordLabel');
+      return t('settings.tina.prefs.providerDiscord');
     case 'wechat':
       return t('login.social.wechat');
     case 'wecom':

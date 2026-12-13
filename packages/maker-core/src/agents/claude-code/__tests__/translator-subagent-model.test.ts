@@ -63,6 +63,78 @@ async function collect(queue: ReturnType<typeof createAsyncQueue<AgentEvent>>): 
 
 describe('Claude Code request context at settlement', () => {
   it.each([
+    { name: 'missing read', fields: {}, expected: 498069 },
+    { name: 'null read', fields: { cache_read_input_tokens: null }, expected: 498069 },
+    { name: 'known zero', fields: { cache_read_input_tokens: 0 }, expected: 277 },
+    { name: 'known read', fields: { cache_read_input_tokens: 100 }, expected: 377 },
+    { name: 'missing creation', fields: { cache_read_input_tokens: 100 }, creation: 200, expected: 577 },
+    { name: 'known creation zero', fields: { cache_creation_input_tokens: 0 }, creation: 200, expected: 498069 },
+    { name: 'known creation', fields: { cache_creation_input_tokens: 100 }, expected: 498169 },
+    { name: 'earlier explicit zero', fields: {}, earlierZero: true, expected: 277 },
+    { name: 'missing identity', fields: {}, missingId: true, expected: 277 },
+    { name: 'unknown request count', fields: {}, turns: undefined, expected: 277 },
+    { name: 'multiple SDK turns', fields: {}, turns: 2, expected: 277 },
+    { name: 'different input', fields: {}, input: 278, expected: 277 },
+    { name: 'different output', fields: {}, output: 2, expected: 277 },
+    { name: 'different main IDs', fields: {}, anotherId: true, expected: 277 },
+    { name: 'child activity', fields: {}, child: true, expected: 277 },
+    { name: 'compaction', fields: {}, compact: true, expected: 120000 },
+  ])('completes only missing cache buckets for one identified assistant request: $name', async (test) => {
+    const ctx = createCtx();
+    ctx.tracker.setContextWindow(1000000);
+    const queue = createAsyncQueue<AgentEvent>();
+    const send = (msg: unknown) => translateSdkMessage(msg, queue, ctx);
+    const assistant = (id: string | undefined, fields: object, parent: string | null = null) => send({
+      type: 'assistant', parent_tool_use_id: parent,
+      message: { id, model: 'claude-opus-4-6', usage: { input_tokens: 277, output_tokens: 1, ...fields },
+        content: [{ type: 'text', text: 'ok' }] },
+    });
+    if (test.earlierZero) assistant('main', { cache_read_input_tokens: 0 });
+    if (test.anotherId) assistant('other', {});
+    assistant(test.missingId ? undefined : 'main', test.fields);
+    if (test.child) assistant('child', {}, 'task-child');
+    if (test.compact) send({ type: 'system', subtype: 'compact_boundary',
+      compact_metadata: { trigger: 'auto', pre_tokens: 277, post_tokens: 120000 } });
+    const requests = test.child || test.anotherId ? 2 : 1;
+    const metering = { epoch: ctx.tracker.getRequestMetering().epoch, models: [{
+      model: 'claude-opus-4-6', inputTokens: 277 * requests, outputTokens: requests,
+      cacheReadTokens: test.fields.cache_read_input_tokens ?? 0,
+      cacheCreateTokens: test.fields.cache_creation_input_tokens ?? 0,
+    }] };
+    const usage = { input_tokens: test.input ?? 277, output_tokens: test.output ?? 1,
+      cache_read_input_tokens: 497792, cache_creation_input_tokens: test.creation ?? 0 };
+    send({ type: 'result', num_turns: 'turns' in test ? test.turns : 1, result: 'ok', usage });
+    const events = await collect(queue);
+    expect(events.findLast(event => event.type === 'status')?.data).toMatchObject({ contextTokens: test.expected });
+    expect(events.find(event => event.type === 'done')?.data).toMatchObject({ usage, requestUsage: metering });
+  });
+
+  it.each([
+    { finalInput: 277, finalCacheRead: 497792, expected: 498069 },
+    { finalInput: 0, finalCacheRead: 500, expected: 500 },
+  ])('uses the single request result cache after an earlier result without mixing input ($finalInput)', async ({ finalInput, finalCacheRead, expected }) => {
+    const ctx = createCtx();
+    const queue = createAsyncQueue<AgentEvent>();
+    const send = (msg: unknown) => translateSdkMessage(msg, queue, ctx);
+    for (const [input, cacheRead] of [[100, 1], [finalInput, finalCacheRead]]) {
+      send({ type: 'assistant', parent_tool_use_id: null, message: {
+        id: 'main', model: 'claude-opus-4-6',
+        usage: { input_tokens: input, output_tokens: 1,
+          ...(input === 100 ? { cache_read_input_tokens: cacheRead } : {}) },
+        content: [{ type: 'text', text: 'ok' }],
+      } });
+      send({ type: 'result', num_turns: 1, result: 'ok', usage: {
+        input_tokens: input, output_tokens: 1, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: 0,
+      } });
+    }
+    const events = await collect(queue);
+    expect(events.findLast(event => event.type === 'status')?.data).toMatchObject({ contextTokens: expected });
+    expect(events.findLast(event => event.type === 'done')?.data).toMatchObject({
+      usage: { input_tokens: finalInput, output_tokens: 1, cache_read_input_tokens: finalCacheRead, cache_creation_input_tokens: 0 },
+    });
+  });
+
+  it.each([
     { streamFirst: false, missingInputs: false, childLast: false, expected: 498069 },
     { streamFirst: true, missingInputs: true, childLast: false, expected: 0 },
     { streamFirst: true, missingInputs: false, childLast: true, expected: 429872 },

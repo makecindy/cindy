@@ -46,7 +46,7 @@ function latch(t: TestContext) {
   return { entered: entered.promise, release: release.resolve, async wait() { entered.resolve(); await release.promise; } };
 }
 
-async function fixture(context: TestContext, options: { empty?: boolean; directory?: boolean } = {}, writes?: 'take-over' | 'repair' | 'remote') {
+async function fixture(context: TestContext, options: { empty?: boolean; directory?: boolean; extraRooms?: number } = {}, writes?: 'take-over' | 'repair' | 'remote') {
   const t = lifoCleanup(context);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-companion-read-test-'));
   const stateFile = path.join(profile, 'state.json');
@@ -62,6 +62,15 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
     entry.roomId = knownRoom;
     entry.arrivalNotices = ['permissions'];
   });
+  const extra = Array.from({ length: options.extraRooms ?? 0 }, (_, index) => ({
+    ...cold, id: 'extra-actor-' + index, externalId: 'extra-bot-' + index,
+    roomId: index.toString(16).padStart(32, '0'),
+  }));
+  if (extra.length) {
+    const initial = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    for (const actor of extra) initial.bots[actor.externalId] = { actorId: actor.id, roomId: actor.roomId, prefs: {} };
+    fs.writeFileSync(stateFile, JSON.stringify(initial));
+  }
   let activeOwner = owner;
   let db = { client: {} as DbClient, clientEpoch: 1, userId: owner.dataOwnerId };
   let held = false;
@@ -69,12 +78,14 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
   let proofFresh = true;
   let actors: Array<typeof remoteActor & { disabled?: boolean }> = [remoteActor, { ...cold }];
   let messageStatus = 200;
+  let mediaStatus = 200;
   let deviceError: string | undefined;
   let renewals = 0;
   let invalidations = 0;
   let holdGeneration = 0;
   let pauseDispatch: { method?: string; wait(): Promise<void> } | undefined;
   let pauseRoomReply: (() => Promise<void>) | undefined;
+  let pauseMessageReply: (() => Promise<void>) | undefined;
   let pauseFinalReply: (() => Promise<void>) | undefined;
   let roomCount = 0;
   const cloudTraffic: string[] = [];
@@ -102,9 +113,14 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
       res.end('cloud file');
       return;
     } else if (req.url === `/conversations/${knownRoom}/media/${media}`) {
-      body = { url: 'https://fixture.invalid/signed-file', size: 10, type: 'text/plain', name: '../note.txt' };
+      status = mediaStatus;
+      body = status === 200
+        ? { url: 'https://fixture.invalid/signed-file', size: 10, type: 'text/plain', name: '../note.txt' } : {};
     } else if (req.url?.includes('/messages?')) {
       status = messageStatus;
+      const release = pauseMessageReply;
+      pauseMessageReply = undefined;
+      await release?.();
       body = status === 200 ? [{ id: 'message', seq: '1', authorId: known.id, createdAt: '2026-01-01T00:00:00Z',
         content: [{ type: 'text', text: 'earlier message' }] }] : {};
     } else if (req.url?.startsWith('/preferences?')) {
@@ -140,7 +156,7 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
     entry: {
       async readRegistry() {
         return { enabled, companionStore: false, directRoomClaim: false, humanActorId: 'human',
-          registeredActors: enabled && !options.empty ? actors : [], actors: new Map(), assertCurrent() {}, ageMs: () => 0, isFresh: () => proofFresh };
+          registeredActors: enabled && !options.empty ? [...actors, ...extra] : [], actors: new Map(), assertCurrent() {}, ageMs: () => 0, isFresh: () => proofFresh };
       },
       invalidate() {}, setIdentityBlocked() {},
       collection: { id: 'teammates', resourceKind: 'bot', title: 'Teammates', placement: 'home-scope' },
@@ -224,7 +240,7 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
       return fetch(cloudBase + '/signed-file', init);
     }, attachmentStage),
     deliverClaimed: async () => assert.fail('read claimed room work'), readDelivery: async () => false,
-    changed() {}, accountPreferenceChanged() {}, log: { warn() {} },
+    changed() {}, accountPreferenceChanged() {}, accountChangesResumed() {}, log: { warn() {} },
   });
   t.after(() => runtime.dispose(true));
   await runtime.refresh();
@@ -301,6 +317,8 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
     refresh: runtime.refresh,
     async moveOther() { actors = [remoteActor, { ...cold, homeDeviceId: 'other-home' }]; await runtime.refresh(); },
     setMessageStatus(status: number) { messageStatus = status; },
+    setMediaStatus(status: number) { mediaStatus = status; },
+    pendingProofs: () => authority.rooms.size,
     setDeviceError(code?: string) { deviceError = code; },
     directoryEffects: () => [renewals, invalidations],
     clearNotice() {
@@ -317,6 +335,7 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
     beforeLocalWrite() { const gate = latch(t); pauseLocalWrite = gate.wait; return gate; },
     beforeDispatch(method?: string) { const gate = latch(t); pauseDispatch = { method, wait: gate.wait }; return gate; },
     beforeRoomReply() { const gate = latch(t); pauseRoomReply = gate.wait; return gate; },
+    beforeMessageReply() { const gate = latch(t); pauseMessageReply = gate.wait; return gate; },
     beforeFinalReply() { const gate = latch(t); pauseFinalReply = gate.wait; return gate; },
   };
 }
@@ -699,6 +718,57 @@ for (const held of [false, true]) {
   });
 }
 
+test('a repeated denial fences a successful reply started after the first denial', async t => {
+  const f = await fixture(t);
+  const hold = f.beforeMessageReply();
+  const held = Promise.allSettled([f.request('transcript', 'known')]);
+  await hold.entered;
+
+  f.setMessageStatus(403);
+  await assert.rejects(f.request('transcript', 'known'), /PERMISSION_DENIED/);
+
+  f.setMessageStatus(200);
+  const gate = f.beforeMessageReply();
+  const pending = Promise.allSettled([f.request('transcript', 'known')]);
+  await gate.entered;
+
+  f.setMessageStatus(403);
+  await assert.rejects(f.request('transcript', 'known'), /PERMISSION_DENIED/);
+  assert.equal(f.replies.at(-1), 403);
+
+  gate.release();
+  const [settled] = await pending;
+  assert.equal(settled?.status, 'rejected');
+  assert.match(String(settled?.reason), /OWNER_CHANGED/);
+  assert.equal(f.replies.at(-1), 409);
+
+  hold.release();
+  await held;
+});
+
+test('a stale denial does not fence a newer granted reply', async t => {
+  const f = await fixture(t);
+  f.setMessageStatus(403);
+  const denial = f.beforeMessageReply();
+  const old = assert.rejects(f.request('transcript', 'known'), /PERMISSION_DENIED/);
+  await denial.entered;
+
+  await assert.rejects(f.request('transcript', 'known'), /PERMISSION_DENIED/);
+  f.replies.length = 0;
+
+  f.setMessageStatus(200);
+  const final = f.beforeFinalReply();
+  const newer = f.request('transcript', 'known');
+  await final.entered;
+
+  denial.release();
+  await old;
+
+  final.release();
+  assert.equal(((await newer) as { messages: Array<{ text: string }> }).messages[0]?.text, 'earlier message');
+  assert.deepEqual([...f.replies].sort(), [200, 403]);
+});
+
 for (const change of ['changeDb', 'disableCloud'] as const) {
   test(`a business error rechecks companion scope at HTTP write (${change})`, async t => {
     const f = await fixture(t);
@@ -713,6 +783,223 @@ for (const change of ['changeDb', 'disableCloud'] as const) {
     assert.match(String(settled.reason), /OWNER_CHANGED/);
   });
 }
+
+test('a missing attachment preserves the earlier transcript reply from its room', async t => {
+  const f = await fixture(t);
+  const expected = await f.request('transcript', 'known');
+  const gate = f.beforeFinalReply();
+  const pending = Promise.allSettled([f.request('transcript', 'known')]);
+  await gate.entered;
+  await assert.rejects(f.request('attachment', 'known', 'dddddddd-dddd-4ddd-addd-dddddddddddd'), /PERMISSION_DENIED/);
+  assert.equal(f.replies.at(-1), 403);
+  gate.release();
+  assert.deepEqual(await pending, [{ status: 'fulfilled', value: expected }]);
+});
+
+test('a missing attachment still fences an earlier reply for that attachment', async t => {
+  const f = await fixture(t);
+  const gate = f.beforeFinalReply();
+  const pending = assert.rejects(f.request('attachment', 'known', media), /OWNER_CHANGED/);
+  await gate.entered;
+  f.setMediaStatus(404);
+  await assert.rejects(f.request('attachment', 'known', media), /PERMISSION_DENIED/);
+  gate.release();
+  await pending;
+  assert.equal(f.replies.at(-1), 409);
+  assert.equal(f.pendingProofs(), 0);
+});
+
+for (const restoreRoom of [true, false]) {
+  const title = restoreRoom ? 'a missing attachment keeps its business error across a transcript grant'
+    : 'a newer room denial fences a missing attachment reply';
+  test(title, async t => {
+    const f = await fixture(t);
+    f.setMessageStatus(403);
+    const denialReply = f.beforeFinalReply();
+    const denied = Promise.allSettled([f.request('transcript', 'known')]);
+    await denialReply.entered;
+
+    f.setMediaStatus(404);
+    const missingReply = f.beforeFinalReply();
+    const missing = Promise.allSettled([f.request('attachment', 'known', media)]);
+    await missingReply.entered;
+
+    if (restoreRoom) {
+      f.setMessageStatus(200);
+      await f.request('transcript', 'known');
+    } else {
+      await assert.rejects(f.request('transcript', 'known'), /PERMISSION_DENIED/);
+    }
+
+    missingReply.release();
+    const [attachment] = await missing;
+    denialReply.release();
+    const [transcript] = await denied;
+
+    assert.equal(attachment?.status, 'rejected');
+    assert.match(String(attachment.reason), restoreRoom ? /PERMISSION_DENIED/ : /OWNER_CHANGED/);
+    assert.equal(transcript?.status, 'rejected');
+    assert.match(String(transcript.reason), restoreRoom ? /OWNER_CHANGED/ : /PERMISSION_DENIED/);
+    assert.deepEqual(f.replies, restoreRoom ? [200, 403, 409] : [403, 409, 403]);
+    assert.equal(f.pendingProofs(), 0);
+  });
+}
+
+for (const repeatDenial of [false, true]) {
+  const title = repeatDenial ? 'a repeated transcript denial still fences an attachment reply'
+    : 'an attachment success does not clear a transcript denial';
+  test(title, async t => {
+    const f = await fixture(t);
+    f.setMessageStatus(403);
+    const denialReply = f.beforeFinalReply();
+    const denied = Promise.allSettled([f.request('transcript', 'known')]);
+    await denialReply.entered;
+
+    const anotherDenial = repeatDenial ? f.beforeMessageReply() : undefined;
+    const repeated = anotherDenial && assert.rejects(f.request('transcript', 'known'), /PERMISSION_DENIED/);
+    await anotherDenial?.entered;
+
+    const attachmentReply = f.beforeFinalReply();
+    const attachment = Promise.allSettled([f.request('attachment', 'known', media)]);
+    await attachmentReply.entered;
+    anotherDenial?.release();
+    await repeated;
+    attachmentReply.release();
+    const [file] = await attachment;
+    denialReply.release();
+    const [transcript] = await denied;
+
+    if (repeatDenial) {
+      assert.equal(file?.status, 'rejected');
+      assert.match(String(file.reason), /OWNER_CHANGED/);
+    } else {
+      assert.equal(file?.status, 'fulfilled');
+    }
+    assert.equal(transcript?.status, 'rejected');
+    assert.match(String(transcript.reason), /PERMISSION_DENIED/);
+    assert.deepEqual(f.replies, repeatDenial ? [403, 409, 403] : [200, 403]);
+    assert.equal(f.pendingProofs(), 0);
+  });
+}
+
+test('a transcript grant preserves an authorized attachment reply', async t => {
+  const f = await fixture(t);
+  f.setMessageStatus(403);
+  const denialReply = f.beforeFinalReply();
+  const denied = Promise.allSettled([f.request('transcript', 'known')]);
+  await denialReply.entered;
+
+  const attachmentReply = f.beforeFinalReply();
+  const attachment = Promise.allSettled([f.request('attachment', 'known', media)]);
+  await attachmentReply.entered;
+  f.setMessageStatus(200);
+  await f.request('transcript', 'known');
+  attachmentReply.release();
+  const [file] = await attachment;
+  denialReply.release();
+  const [transcript] = await denied;
+
+  assert.equal(file?.status, 'fulfilled');
+  assert.equal(transcript?.status, 'rejected');
+  assert.match(String(transcript.reason), /OWNER_CHANGED/);
+  assert.deepEqual(f.replies, [200, 200, 409]);
+  assert.equal(f.pendingProofs(), 0);
+});
+
+for (const held of [false, true]) {
+  test(`repeat denials keep overlapping HTTP business errors (held=${held})`, async t => {
+    const f = await fixture(t);
+    if (held) f.holdAndDispose();
+    f.setMessageStatus(403);
+    await assert.rejects(f.request('transcript', 'known'), /PERMISSION_DENIED/);
+    const gate = f.beforeFinalReply();
+    const pending = assert.rejects(f.request('transcript', 'known'), /PERMISSION_DENIED/);
+    await gate.entered;
+    await assert.rejects(f.request('transcript', 'known'), /PERMISSION_DENIED/);
+    gate.release();
+    await pending;
+    assert.equal(f.replies.at(-1), 403);
+  });
+}
+
+test('a pending transcript proof survives 1024 other successful room reads', { timeout: 30_000 }, async t => {
+  const f = await fixture(t, { extraRooms: 1024 });
+  f.holdAndDispose();
+  const expected = await f.request('transcript', 'known');
+  const gate = f.beforeFinalReply();
+  const pending = Promise.allSettled([f.request('transcript', 'known')]);
+  await gate.entered;
+  for (let i = 0; i < 1024; i++) await f.request('transcript', 'extra-bot-' + i);
+  assert.equal(f.pendingProofs(), 1);
+  gate.release();
+  assert.deepEqual(await pending, [{ status: 'fulfilled', value: expected }]);
+  assert.equal(f.pendingProofs(), 0);
+  assert.equal(new Set(f.cloudTraffic).size, 1025);
+  assert.ok(f.cloudTraffic.every(line => line.startsWith('GET ')));
+});
+
+test('both concurrent reads after a grant return their transcript', async t => {
+  const f = await fixture(t);
+  f.holdAndDispose();
+  f.setMessageStatus(403);
+  const denial = f.beforeFinalReply();
+  const old = Promise.allSettled([f.request('transcript', 'known')]);
+  await denial.entered;
+
+  f.setMessageStatus(200);
+  const dispatch = f.beforeDispatch();
+  const lagging = Promise.allSettled([f.request('transcript', 'known')]);
+  await dispatch.entered;
+  const first = await f.request('transcript', 'known');
+  dispatch.release();
+  const late = await lagging;
+  const codes = [...f.replies];
+  denial.release();
+  const [denied] = await old;
+  assert.equal(denied?.status, 'rejected');
+  assert.equal(f.replies.at(-1), 409);
+  assert.deepEqual(codes, [200, 200]);
+  assert.deepEqual(late, [{ status: 'fulfilled', value: first }]);
+  assert.equal(f.pendingProofs(), 0);
+});
+
+test('a later grant cannot revive a read started before a denial', async t => {
+  const f = await fixture(t);
+  const dispatch = f.beforeDispatch();
+  const pending = assert.rejects(f.request('transcript', 'known'), /OWNER_CHANGED/);
+  await dispatch.entered;
+  f.setMessageStatus(403);
+  await assert.rejects(f.request('transcript', 'known'), /PERMISSION_DENIED/);
+  f.setMessageStatus(200);
+  await f.request('transcript', 'known');
+  dispatch.release();
+  await pending;
+  assert.deepEqual(f.replies, [403, 200, 409]);
+  assert.equal(f.pendingProofs(), 0);
+});
+
+test('fixture teardown drains the real attachment directory removal', async t => {
+  const f = await fixture(t);
+  const item = await f.request('attachment', 'known', media) as { path: string };
+  const directory = path.dirname(item.path);
+  const rm = fs.promises.rm.bind(fs.promises);
+  const gate = Promise.withResolvers<void>();
+  let removal: Promise<void> | undefined;
+  t.mock.method(fs.promises, 'rm', (...args: Parameters<typeof rm>) => {
+    if (args[0] !== directory) return rm(...args);
+    removal = gate.promise.then(() => rm(...args));
+    setImmediate(gate.resolve);
+    return removal;
+  });
+  t.after(async () => {
+    const directoryStillPresent = fs.existsSync(directory);
+    gate.resolve();
+    assert.ok(removal, 'fixture must dispose the attachment stage');
+    await removal;
+    assert.equal(directoryStillPresent, false, 'fixture must wait for removal before the next hook');
+    assert.equal(fs.existsSync(directory), false);
+  });
+});
 
 test('a held profile refuses notice dismissal, while a committed dismissal keeps its reply across hold', async t => {
   const held = await fixture(t);

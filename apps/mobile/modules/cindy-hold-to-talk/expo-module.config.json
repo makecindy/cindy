@@ -1,0 +1,11 @@
+{
+  "platforms": [
+    "apple"
+  ],
+  "apple": {
+    "podspecPath": "./ios/CindyHoldToTalk.podspec",
+    "modules": [
+      "CindyHoldToTalkModule"
+    ]
+  }
+}

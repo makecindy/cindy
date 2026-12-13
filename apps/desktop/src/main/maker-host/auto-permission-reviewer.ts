@@ -19,6 +19,7 @@ import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 
 import { untrustedJsonBlock } from '../../shared/untrustedPrompt.js';
 import type { UtilityTextAttempt } from '../../shared/utilityTextResult.js';
+import { isCindyMemoryToolCall, isGuestTurnAuthority } from '../im/shared/channelToolPolicy.js';
 
 export type AutoReviewTextFailure = {
   failure: 'no_available_model' | 'quota_exhausted' | 'configuration_unavailable' | 'http_error'
@@ -330,6 +331,19 @@ function hasNoUserIntent(intent: AutoReviewRequest['userIntent']): boolean {
     && normalized.earlierUserMessages.every((message) => !message.trim());
 }
 
+function isGuestMemoryAction(request: AutoReviewRequest): boolean {
+  if (!isGuestTurnAuthority(request.authorizationContext)) return false;
+  if (request.action.kind !== 'other' || !request.action.description) return false;
+  try {
+    const parsed: unknown = JSON.parse(request.action.description);
+    if (!parsed || typeof parsed !== 'object') return false;
+    const { toolName, input } = parsed as { toolName?: unknown; input?: unknown };
+    return typeof toolName === 'string' && isCindyMemoryToolCall(toolName, input);
+  } catch {
+    return false;
+  }
+}
+
 export function createAutoPermissionReviewer(
   deps: AutoPermissionReviewerDeps,
   timeoutPolicy: Readonly<AutoReviewTimeoutPolicy> = DEFAULT_AUTO_REVIEW_TIMEOUT_POLICY,
@@ -346,6 +360,12 @@ export function createAutoPermissionReviewer(
         maxActionTextChars: MAX_AUTO_REVIEW_ACTION_TEXT_CHARS,
       });
       return null;
+    }
+    if (isGuestMemoryAction(request)) {
+      return {
+        verdict: 'ask',
+        reason: "Someone other than the owner asked for this. Reading or changing the owner's saved memory needs the owner's confirmation.",
+      };
     }
     if (!request.delegatedTask && request.action.kind !== 'read' && hasNoUserIntent(request.userIntent)) {
       return {

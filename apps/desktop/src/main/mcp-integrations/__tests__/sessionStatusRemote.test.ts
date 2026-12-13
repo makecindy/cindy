@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
-import { createRemoteSessionsPatcher, createRemoteSessionsSnoozeSetter, createRemoteSessionsStatusSetter, remoteSessionMutationFailure } from '../sessionStatusRemote.js';
+import { createRemoteSessionsCompleter, createRemoteSessionsPatcher, createRemoteSessionsSnoozeSetter, createRemoteSessionsStatusSetter, remoteSessionMutationFailure } from '../sessionStatusRemote.js';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../../localDb/archiveBusyGuard.js';
 import { createDeviceUnresponsiveError } from '../../device-link/responsivenessTracker.js';
 import { admitTaskAction } from '../../maker-ipc/taskActionAuthorization.js';
@@ -244,4 +244,38 @@ it.each(['', '[PRECONDITION_FAILED] '])('reports a pending follow-up close as a 
     ok: false, errorCode: 'PRECONDITION_FAILED', message: reason, changed: [],
   });
   expect(s.invoke).toHaveBeenCalledTimes(2);
+});
+
+describe('createRemoteSessionsCompleter', () => {
+  it('uses only the target-side completion operation and returns its ordered receipts', async () => {
+    const handledAt = '2026-12-11T04:00:00.000Z';
+    const items = [
+      { sessionId: 'pinned', title: 'Pinned', workingDir: '/repo', mode: 'handled', inboxHandledAt: handledAt },
+      { sessionId: 'ordinary', title: 'Ordinary', workingDir: '/repo', mode: 'archived' },
+    ];
+    const invoke = vi.fn().mockResolvedValueOnce({ ok: true, result: { ok: true, changed: [items[0]] } })
+      .mockResolvedValueOnce({ ok: true, result: { ok: true, changed: [items[1]] } });
+    const complete = createRemoteSessionsCompleter({ invoke, captureAccess: () => () => {} });
+
+    expect(await complete('studio', ['pinned', 'ordinary'])).toEqual({ ok: true, changed: items });
+    expect(invoke.mock.calls).toEqual(['pinned', 'ordinary'].map((id) => [
+      'studio', 'local-db:sessions:patch-meta', [id, { completeInbox: true }], { preSend: expect.any(Function) },
+    ]));
+  });
+
+  it.each([
+    ['an older target', { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] field not allowed in patch-meta: completeInbox' } }, 'REMOTE_UNSUPPORTED'],
+    ['a target precondition failure', { ok: true, result: { ok: false, errorCode: 'PRECONDITION_FAILED', message: 'Inbox activity changed before completion', changed: [], failedSessionId: 'pinned' } }, 'PRECONDITION_FAILED'],
+    ['a confirmed refusal before the write', { ok: false, error: { code: 'IPC_ERROR', message: '[OWNER_CHANGED] Host account changed before inbox completion' } }, 'OWNER_CHANGED'],
+    ['a sanitized unknown write outcome', { ok: false, error: { code: 'IPC_ERROR', message: '[REMOTE_RESULT_UNKNOWN] Inbox completion result cannot be confirmed' } }, 'REMOTE_RESULT_UNKNOWN'],
+    ['a discarded reply with no proof of refusal', { ok: false, error: { code: 'IPC_ERROR', message: '[NOT_FOUND] Host account changed' } }, 'REMOTE_RESULT_UNKNOWN'],
+    ['an invalid receipt', { ok: true, result: { id: 'pinned', status: 'archived' } }, 'REMOTE_RESULT_UNKNOWN'],
+  ])('stops without falling back to archive on %s', async (_scenario, reply, errorCode) => {
+    const invoke = vi.fn().mockResolvedValue(reply);
+    const complete = createRemoteSessionsCompleter({ invoke, captureAccess: () => () => {} });
+    expect(await complete('studio', ['pinned', 'next'])).toMatchObject({
+      ok: false, errorCode, failedSessionId: 'pinned', remainingSessionIds: ['next'], changed: [],
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
 });

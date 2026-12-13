@@ -7,7 +7,8 @@ import { and, eq, isNull } from 'drizzle-orm';
 import { getDbClient } from '../../localDb/client/current';
 import { botProfiles, botSessionLinks, sessions as sessionsTable } from '../../localDb/schema';
 import { ChannelReplyUnavailableError, onChannelTurn } from '../../maker-ipc/channelTurnSignal';
-import { hasFeishuOutputAssociation, readFeishuReplyInput } from '../feishu/notificationOrigin';
+import { readChannelReplyInput } from './replyInput';
+import { hasFeishuOutputAssociation } from '../feishu/notificationOrigin';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../accountBoundary';
 import { bindingStore } from '../binding';
 import { createImChannelDefaultRouteSync } from './channelDefaultRouteSync';
@@ -45,6 +46,14 @@ export interface CreateImOrchestratorOptions {
 
 const registry = new Map<string, ImOrchestrator>();
 
+async function readActiveChannelLink(sessionId: string, role: 'canonical' | 'channel') {
+  const [link] = await getDbClient().drizzle.select({ botId: botSessionLinks.botId, routeKey: botSessionLinks.routeKey })
+    .from(botSessionLinks).innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+    .where(and(eq(botSessionLinks.sessionId, sessionId), eq(botSessionLinks.role, role),
+      isNull(botSessionLinks.archivedAt), eq(botProfiles.status, 'active'))).limit(1);
+  return link;
+}
+
 const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (session, phase, source, request) => {
   if (phase !== 'starting' || source === undefined) {
     for (const orchestrator of registry.values()) orchestrator.turnRunner.noteChannelTurnSource(session, undefined);
@@ -61,25 +70,30 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
         wired = known || wired;
       }
     }
-    if (!wired && source === 'provider-wake' && await hasFeishuOutputAssociation(session.id) &&
+    if (!wired && source === 'provider-wake' && await hasFeishuOutputAssociation(session.id, { includeNotifications: true }) &&
         isImAccountGenerationCurrent(generation)) {
       const adapter = [...registry.values()].find(o => o.adapter.channel === 'feishu')?.adapter;
       await adapter?.reportDeliveryFailure?.(session.id);
     }
     return;
   }
-  if ((source === 'other-task' || source === 'scheduled-followup') && request) {
-    for (const { turnRunner } of registry.values()) turnRunner.noteChannelTurnSource(session, 'local-only');
+  if (source === 'other-task' || source === 'scheduled-followup') {
+    for (const { adapter, turnRunner } of registry.values()) {
+      if (request || (source === 'other-task' && adapter.channel === 'wecom'))
+        turnRunner.noteChannelTurnSource(session, 'local-only');
+    }
   }
   const generation = captureImAccountGeneration();
   if (generation === null || ![...registry.values()].some((o) => o.adapter.im.getStatus().kind === 'connected')) return;
   const [row] = await getDbClient().drizzle.select().from(sessionsTable)
     .where(eq(sessionsTable.id, session.id)).limit(1);
   if (!row || row.status === 'deleted' || row.status === 'archived' || !isImAccountGenerationCurrent(generation)) return;
+  let wecomDirectInput: Awaited<ReturnType<typeof readChannelReplyInput>> = null;
   if ((source === 'other-task' || source === 'scheduled-followup') && request?.sessionId === session.id) {
-    const input = await readFeishuReplyInput(request.sessionId, request.clientId);
+    const input = await readChannelReplyInput(request.sessionId, request.clientId);
     if (!isImAccountGenerationCurrent(generation)) return;
-    if (input?.feishuReply) {
+    if (input?.im === 'wecom' && input.wecomDirectReply && source === 'other-task') wecomDirectInput = input;
+    if ((input?.im === 'feishu' || input?.im === 'lark') && input.feishuReply) {
       for (const { adapter, turnRunner } of registry.values()) {
         if (adapter.im.getStatus().kind !== 'connected' || !adapter.resolveReplyInput) continue;
         const route = await adapter.resolveReplyInput(session.id, input);
@@ -91,22 +105,62 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
       throw new ChannelReplyUnavailableError();
     }
   }
+  if (wecomDirectInput && row.source !== 'bot') throw new ChannelReplyUnavailableError();
   if (row.source === 'bot') {
     const hasColdRoutes = [...registry.values()].some(({ adapter }) =>
       adapter.connectedChatForLane && adapter.im.getStatus().kind === 'connected');
-    const [link] = hasColdRoutes ? await getDbClient().drizzle
-      .select({ botId: botSessionLinks.botId, routeKey: botSessionLinks.routeKey })
-      .from(botSessionLinks).innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
-      .where(and(eq(botSessionLinks.sessionId, session.id),
-        eq(botSessionLinks.role, 'channel'), isNull(botSessionLinks.archivedAt), eq(botProfiles.status, 'active'))).limit(1) : [];
+    const role = wecomDirectInput ? 'canonical' : 'channel';
+    const link = hasColdRoutes ? await readActiveChannelLink(session.id, role) : undefined;
     if (!isImAccountGenerationCurrent(generation)) return;
     const requiresFeishuRoute = (source === 'other-task' || source === 'scheduled-followup') &&
       await hasFeishuOutputAssociation(session.id);
     if (!isImAccountGenerationCurrent(generation)) throw new ChannelReplyUnavailableError();
+    if (source === 'other-task' && (wecomDirectInput || link?.routeKey?.startsWith('im:wecom:'))) {
+      const currentTargets = () => {
+        if (!link || requiresFeishuRoute || !isImAccountGenerationCurrent(generation)) return [];
+        return [...registry.values()].flatMap(({ adapter, turnRunner }) => {
+          if (adapter.channel !== 'wecom') return [];
+          const chat = wecomDirectInput ? adapter.connectedOwnerChatForInput?.(link.botId, wecomDirectInput)
+            : link.routeKey && adapter.connectedChatForLane?.(link.botId, link.routeKey);
+          return chat ? [{ turnRunner, chat }] : [];
+        });
+      };
+      const targets = currentTargets();
+      for (const { turnRunner } of registry.values()) turnRunner.noteChannelTurnSource(session, 'local-only');
+      if (link && targets.length === 1) {
+        const [{ turnRunner, chat }] = targets;
+        const finalRouteCurrent = async () => {
+          if (!isImAccountGenerationCurrent(generation)) return false;
+          const [currentRow] = await getDbClient().drizzle.select({ status: sessionsTable.status }).from(sessionsTable)
+            .where(eq(sessionsTable.id, session.id)).limit(1);
+          if (currentRow?.status !== 'active' || !isImAccountGenerationCurrent(generation)) return false;
+          if (wecomDirectInput && request) {
+            const current = await readChannelReplyInput(session.id, request.clientId);
+            const original = wecomDirectInput.wecomDirectReply;
+            const reply = current?.im === 'wecom' ? current.wecomDirectReply : undefined;
+            if (!reply || !original || reply.userId !== original.userId || reply.botContextId !== original.botContextId ||
+                reply.companionId !== original.companionId || !isImAccountGenerationCurrent(generation)) return false;
+          }
+          const currentLink = await readActiveChannelLink(session.id, role);
+          const live = currentTargets();
+          return currentLink?.botId === link.botId && currentLink.routeKey === link.routeKey &&
+            live.length === 1 && live[0].turnRunner === turnRunner && live[0].chat === chat;
+        };
+        turnRunner.attachSessionOutput(session, chat, { attached: false, finalRouteCurrent, ...(wecomDirectInput
+          ? { replyInputBound: true, replyRequest: request } : { companionChannel: true }) }, source);
+        return;
+      }
+      if (wecomDirectInput || targets.length > 1 || requiresFeishuRoute) throw new ChannelReplyUnavailableError();
+      return;
+    }
     let feishuRouteRestored = false;
     for (const { adapter, turnRunner } of registry.values()) {
       if (adapter.im.getStatus().kind !== 'connected') continue;
-      const chat = link?.routeKey && adapter.connectedChatForLane?.(link.botId, link.routeKey);
+      if (adapter.channel === 'wecom' && source === 'other-task') {
+        turnRunner.noteChannelTurnSource(session, 'local-only');
+        continue;
+      }
+      const chat = adapter.channel !== 'wecom' && link?.routeKey && adapter.connectedChatForLane?.(link.botId, link.routeKey);
       if (chat) {
         turnRunner.attachSessionOutput(session, chat, { attached: false, companionChannel: true }, source);
         if (adapter.channel === 'feishu') feishuRouteRestored = true;

@@ -206,6 +206,7 @@ export type UpstreamToDaemonMessage =
       payload: InvokePayload;
       timeoutMs?: number;
       requirePreSend?: boolean;
+      trackRequestWritten?: boolean;
     }
   | {
       type: 'outbound-pre-send-check-result';
@@ -289,6 +290,11 @@ export type DaemonToUpstreamMessage =
       result?: InvokeResultPayload;
       errorCode?: string;
       error?: string;
+      requestWritten?: boolean;
+    }
+  | {
+      type: 'outbound-request-written';
+      id: string;
     }
   | {
       type: 'outbound-pre-send-check';

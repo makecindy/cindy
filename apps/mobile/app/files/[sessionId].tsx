@@ -50,6 +50,7 @@ import { FileBrowserSegmentedControl } from '@/session/FileBrowserSegmentedContr
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { ConnectionBanner, useShowConnectionBanner } from '@/components/ConnectionBanner';
 import { resolveVisibleConnectionError } from '@/components/connectionBannerVisibility';
+import { AgentNetRefusalBanner } from '@/device-link/AgentNetRefusalBanner';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { goBackGuarded } from '@/utils/backGuard';
@@ -889,6 +890,11 @@ function RemoteFileBrowserContent() {
           variant="inline"
         />
       ) : null}
+      <AgentNetRefusalBanner
+        density="compact"
+        suppressed={showConnectionBanner || showCachedHistoryNotice}
+        variant="inline"
+      />
 
       {searchOpen && searchMode === 'content' ? (
         <FlatList

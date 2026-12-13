@@ -3,10 +3,12 @@ import { matchPath, useNavigate, type NavigateFunction } from 'react-router-dom'
 import { useTranslation } from 'react-i18next';
 
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 import { makerApiForSticky } from '@/lib/makerTransport';
+import { orcaTeamEnableRuns } from '../orcaTeamEnableRun';
 
 const log = createLogger('useStopOrcaCollab');
 const LEAD_CHAT_ROUTES = ['/cc-agent/:sessionId', '/cc-agent/orca/:sessionId'] as const;
@@ -48,8 +50,10 @@ function useStopOrcaCollabCore(
     if (!ok) return false;
     setBusy(true);
     try {
+      const confirmTeamEnd = orcaTeamEnableRuns.captureTeamEnd(leadSessionId, getStickySessionDeviceId(leadSessionId));
       await makerApiForSticky(leadSessionId).disableOrca(leadSessionId);
-      void sessionsStore.forceRefresh('active');
+      confirmTeamEnd();
+      sessionsStore.refreshInBackground('active', 'stop-orca-collab');
       if (navigateOnSuccess && navigate && isLeadChatRouteCurrent(leadSessionId)) {
         navigate(`/cc-agent/${leadSessionId}`, { replace: true });
       }

@@ -34,9 +34,9 @@ export function createSidebarModePreference<T>(
     return { get, set, subscribe };
   }
   const stores = { tasks: createStore('tasks'), inbox: createStore('inbox') };
-  return function usePreference() {
+  return function usePreference(forMode?: TaskListMode) {
     const { mode } = useTaskListMode();
-    const store = stores[mode];
+    const store = stores[forMode ?? mode];
     const value = useSyncExternalStore(store.subscribe, store.get, store.get);
     return { value, store };
   };

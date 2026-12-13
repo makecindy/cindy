@@ -9,7 +9,8 @@ import {
 
 import { useAuth } from '@/auth/AuthContext';
 import { subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkAgentCatalogState } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import {
   fetchDeviceProviders,
   fetchDeviceProvidersFresh,
@@ -108,9 +109,9 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
   retainedCatalog?: RetainedProviderCatalog;
   pendingCatalog?: RetainedProviderCatalog;
 } {
-  const { readDeviceList, invoke, openLink, connectionEpoch, status, presenceVersion,
-    getPresenceAvailability, rosterVersion = 0, providerShareCatalogVersions = {} } =
-    useDeviceLink(input.controlledDeviceId);
+  const { readDeviceList, invoke, openLink, getPresenceAvailability } = useDeviceLinkActions();
+  const { connectionEpoch, status, availabilityVersion, rosterVersion, shareCatalogVersion } =
+    useDeviceLinkAgentCatalogState(input.controlledDeviceId);
   const { accountGeneration } = useAuth();
   const { t } = useTranslation();
   const revoked = useRevokedDevices();
@@ -124,7 +125,6 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
     cachedShareState(accountGeneration, input.controlledDeviceId),
   );
   const ownerRef = useRef({ accountGeneration, controlledDeviceId: input.controlledDeviceId });
-  const shareCatalogVersion = providerShareCatalogVersions[input.controlledDeviceId] ?? 0;
   const shareCatalogVersionRef = useRef({ deviceId: input.controlledDeviceId, version: shareCatalogVersion });
   const prevKeepOnlyRef = useRef<{ scope: string; value: boolean }>({ scope: '', value: input.keepOnly === true });
   const prevShareKeepOnlyRef = useRef<{ scope: string; value: boolean }>({ scope: '', value: input.keepOnly === true });
@@ -373,7 +373,7 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
   const pendingDevice = input.pendingModel?.deviceId;
   const result = useMemo(() => {
     if (devices.length === 0 && shareCatalogs.length === 0) return NO_CATALOGS;
-    void presenceVersion;
+    void availabilityVersion;
     const deviceCatalogs = devices.map((device): RemoteAgentCatalog => {
       const state = catalogs.get(device.deviceId);
       const retainedHere = device.deviceId === retainedDevice ? retained : undefined;
@@ -395,7 +395,7 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
       };
     });
     return shareCatalogs.length === 0 ? deviceCatalogs : [...deviceCatalogs, ...shareCatalogs];
-  }, [catalogs, devices, shareCatalogs, presenceVersion, getPresenceAvailability, retainedDevice, retained.catalog, retained.loading, retained.error,
+  }, [catalogs, devices, shareCatalogs, availabilityVersion, getPresenceAvailability, retainedDevice, retained.catalog, retained.loading, retained.error,
     pendingDevice, pending.catalog, pending.loading, pending.error]);
   const devicesLoaded = !!input.controlledDeviceId
     && devicesLoadedFor?.accountGeneration === accountGeneration

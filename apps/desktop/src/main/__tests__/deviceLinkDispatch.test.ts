@@ -530,10 +530,15 @@ import { setRemoteBotSessionLookup } from '../device-link/remoteBotSessionBounda
 import { hasBroadcastTapListener, tapWindowBroadcast } from '../device-link/broadcast-tap';
 import {
   CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1,
+  DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
+  DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+  DeviceLinkClient,
   DeviceLinkError,
+  PROTOCOL_VERSION,
   PROVIDER_GROUP_REMOTE_CHANNEL,
   TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT,
   SESSION_ACTIVITY_CHANNEL,
+  parseTransportPayload,
   type Envelope,
 } from '@cindy/device-link';
 import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
@@ -2825,6 +2830,481 @@ describe('被控端订阅 registry + topic 转发', () => {
         await vi.advanceTimersByTimeAsync(dispatchTesting.sessionActivityDrainRetryMs * 2);
         expect(calls.push).toEqual([]);
       } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(['LINK_NOT_OPEN', 'NOT_CONNECTED'] as const)(
+      '%s 瞬态断链不丢弃队列也不刷 WARN，中止当轮排空并在链路恢复后送达最新态',
+      async (errorCode) => {
+        vi.useFakeTimers();
+        diagnosticLog.warn.mockClear();
+        try {
+          remoteControlEnabled = true;
+          let failClosed = false;
+          let pushReadable = true;
+          const progressListeners = new Set<(peer: string) => void>();
+          const pushed: Array<{ dst: string; channel: string; payload: unknown }> = [];
+          let frameHandler: ((env: Envelope) => unknown | Promise<unknown>) | null = null;
+          const client = {
+            getStatus: () => 'online' as const,
+            onFrame: (cb: (env: Envelope) => unknown | Promise<unknown>) => {
+              frameHandler = cb;
+              return () => {};
+            },
+            onInboundPeerReleased: () => () => {},
+            onPeerSendProgress: (cb: (peer: string) => void) => {
+              progressListeners.add(cb);
+              return () => progressListeners.delete(cb);
+            },
+            sendLinkAccept: vi.fn(),
+            closeLink: vi.fn(),
+            canSendPush: (dst: string) => dst !== 'ctrl-closed' || pushReadable,
+            hasReliableSendProgress: () => true,
+            getReliableSendQueueDepth: () => 0,
+            sendPush: (dst: string, channel: string, payload: unknown) => {
+              if (dst === 'ctrl-closed' && failClosed) {
+                throw new DeviceLinkError(errorCode, 'control link is closed');
+              }
+              pushed.push({ dst, channel, payload });
+            },
+            sendInvokeResult: vi.fn(),
+          };
+          let releaseAuth!: () => void;
+          const authGate = new Promise<void>((resolve) => { releaseAuth = resolve; });
+          let gateActive = true;
+          setRemoteBotSessionLookup(async () => {
+            if (gateActive) await authGate;
+            return 'ordinary';
+          });
+          wireInboundDispatch(client as never);
+          const feed = (env: Envelope) => frameHandler?.(env);
+          feed(subFrame('ctrl-closed', SUB, ['sessions'], 'MacClosed'));
+          feed(subFrame('ctrl-healthy', SUB, ['sessions'], 'MacHealthy'));
+          pushed.length = 0;
+
+          for (let i = 0; i < 60; i++) {
+            tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: `s-${i}`, phase: 'running', compactDetail: `v1-${i}` });
+          }
+          failClosed = true;
+          gateActive = false;
+          releaseAuth();
+          await vi.advanceTimersByTimeAsync(0);
+
+          expect(pushed.filter((item) => item.dst === 'ctrl-healthy')).toHaveLength(60);
+          expect(pushed.filter((item) => item.dst === 'ctrl-closed')).toHaveLength(0);
+          expect(dispatchTesting.sessionActivityStageSize('ctrl-closed')).toBe(60);
+          expect(diagnosticLog.warn).not.toHaveBeenCalled();
+
+          pushReadable = false;
+          tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: 's-0', phase: 'completed', compactDetail: 'final-0' });
+          await vi.advanceTimersByTimeAsync(15_000);
+          expect(dispatchTesting.sessionActivityStageSize('ctrl-closed')).toBe(60);
+          expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-closed')).toBe(false);
+          expect(diagnosticLog.warn).not.toHaveBeenCalled();
+
+          failClosed = false;
+          pushReadable = true;
+          for (const cb of progressListeners) cb('ctrl-closed');
+          await vi.advanceTimersByTimeAsync(dispatchTesting.sessionActivityDrainRetryMs);
+
+          const deliveredClosed = pushed.filter((item) => item.dst === 'ctrl-closed');
+          expect(deliveredClosed).toHaveLength(60);
+          expect(deliveredClosed).toContainEqual({
+            dst: 'ctrl-closed',
+            channel: SESSION_ACTIVITY_CHANNEL,
+            payload: { sessionId: 's-0', phase: 'completed', compactDetail: 'final-0' },
+          });
+          expect(dispatchTesting.sessionActivityStageSize('ctrl-closed')).toBe(0);
+          expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-closed')).toBe(false);
+          expect(diagnosticLog.warn).not.toHaveBeenCalled();
+        } finally {
+          setRemoteBotSessionLookup(null);
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it('真实 DeviceLinkClient 显式关闭控制链路时，300 条活动态 0 丢弃 0 WARN 且停滞驻停无空转定时器，重开链路后全量送达最新态并隔离健康端', async () => {
+      vi.useFakeTimers();
+      diagnosticLog.warn.mockClear();
+      const handlers = new Map<string, Array<(...args: unknown[]) => void>>();
+      const sent: Envelope[] = [];
+      const socket = {
+        bufferedAmount: 0,
+        on(event: string, cb: (...args: unknown[]) => void) {
+          handlers.set(event, [...(handlers.get(event) ?? []), cb]);
+        },
+        send(text: string) {
+          sent.push(JSON.parse(text) as Envelope);
+        },
+        close() {
+          for (const cb of handlers.get('close') ?? []) cb(1000);
+        },
+        emit(event: string, ...args: unknown[]) {
+          for (const cb of handlers.get(event) ?? []) cb(...args);
+        },
+        push(frame: Envelope) {
+          socket.emit('message', { toString: () => JSON.stringify(frame) });
+        },
+        ackLatest(dst: string) {
+          const tail = sent.filter((frame) => frame.dst === dst && parseTransportPayload(frame.payload)).at(-1);
+          if (!tail) return;
+          const { meta } = parseTransportPayload(tail.payload)!;
+          socket.push({
+            v: PROTOCOL_VERSION,
+            kind: 'push',
+            src: dst,
+            payload: {
+              channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+              payload: { streamId: meta.streamId, ackSeq: meta.seq },
+            },
+          });
+        },
+      };
+      const client = new DeviceLinkClient({
+        getWsUrl: () => 'ws://fixture',
+        getToken: async () => 'fixture',
+        getHello: () => ({
+          deviceName: 'host',
+          platform: 'darwin',
+          appVersion: '1.0.0',
+          remoteControlEnabled: true,
+          busy: false,
+        }),
+        createWebSocket: () => socket as never,
+        timing: { pingIntervalMs: 600_000 },
+      });
+      const unbind = wireInboundDispatch(client);
+      try {
+        remoteControlEnabled = true;
+        client.start();
+        await vi.advanceTimersByTimeAsync(1);
+        socket.emit('open');
+        socket.push({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: { serverProtocolVersion: 1, deviceId: 'host', userId: 'u1' },
+        });
+        for (const peer of ['ctrl-closed', 'ctrl-healthy']) {
+          socket.push({
+            v: PROTOCOL_VERSION,
+            kind: 'link-open',
+            id: `open-${peer}-1`,
+            src: peer,
+            payload: {
+              controllerName: peer,
+              protocolVersion: 1,
+              appVersion: '1.0.0',
+              capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+              transportStreamId: `${peer}-stream-1`,
+              transportBaseSeq: 1,
+            },
+          });
+          subscriptions.subscribe(peer, ['sessions'], peer);
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        expect(client.canSendPush('ctrl-closed')).toBe(true);
+        expect(client.canSendPush('ctrl-healthy')).toBe(true);
+
+        client.closeLink('ctrl-closed', 'user');
+        expect(client.canSendPush('ctrl-closed')).toBe(false);
+        expect(client.canSendPush('ctrl-healthy')).toBe(true);
+        sent.length = 0;
+
+        for (let i = 0; i < 300; i++) {
+          tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: `sess-${i}`, phase: 'running', compactDetail: `v1-${i}` });
+        }
+        tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: 'sess-0', phase: 'completed', compactDetail: 'final-0' });
+        tapWindowBroadcast('local-db:sessions:patched', { sessionId: 'sess-0', patch: { title: 'renamed-while-closed' } });
+
+        const reliablePayloadsFor = (dst: string) => {
+          const bySeq = new Map<number, { channel?: string; payload?: unknown }>();
+          for (const frame of sent) {
+            if (frame.dst !== dst) continue;
+            const parsed = parseTransportPayload(frame.payload);
+            if (!parsed) continue;
+            bySeq.set(parsed.meta.seq, JSON.parse(parsed.data) as { channel?: string; payload?: unknown });
+          }
+          return [...bySeq.values()];
+        };
+
+        expect(reliablePayloadsFor('ctrl-closed')).toHaveLength(0);
+        expect(reliablePayloadsFor('ctrl-healthy').filter((p) => p.channel === SESSION_ACTIVITY_CHANNEL).length).toBeGreaterThan(0);
+        expect(dispatchTesting.sessionActivityStageSize('ctrl-closed')).toBe(300);
+        expect(dispatchTesting.sessionPatchStageSize('ctrl-closed')).toBe(1);
+        expect(diagnosticLog.warn).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(dispatchTesting.sessionActivityStageSize('ctrl-closed')).toBe(300);
+        expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-closed')).toBe(false);
+        expect(dispatchTesting.sessionPatchStageSize('ctrl-closed')).toBe(1);
+        expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-closed')).toBe(false);
+        expect(reliablePayloadsFor('ctrl-closed')).toHaveLength(0);
+        expect(diagnosticLog.warn).not.toHaveBeenCalled();
+
+        socket.push({
+          v: PROTOCOL_VERSION,
+          kind: 'link-open',
+          id: 'open-ctrl-closed-2',
+          src: 'ctrl-closed',
+          payload: {
+            controllerName: 'ctrl-closed',
+            protocolVersion: 1,
+            appVersion: '1.0.0',
+            capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+            transportStreamId: 'ctrl-closed-stream-2',
+            transportBaseSeq: 1,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(client.canSendPush('ctrl-closed')).toBe(true);
+
+        for (let step = 0; step < 50 && (dispatchTesting.sessionActivityStageSize('ctrl-closed') > 0
+          || dispatchTesting.sessionPatchStageSize('ctrl-closed') > 0); step++) {
+          await vi.advanceTimersByTimeAsync(dispatchTesting.sessionActivityDrainRetryMs);
+          socket.ackLatest('ctrl-closed');
+        }
+        const closedPayloads = reliablePayloadsFor('ctrl-closed');
+        const closedActivities = closedPayloads
+          .filter((p) => p.channel === SESSION_ACTIVITY_CHANNEL)
+          .map((p) => p.payload as { sessionId: string; phase: string; compactDetail: string });
+        const closedPatches = closedPayloads
+          .filter((p) => p.channel === 'local-db:sessions:patched')
+          .map((p) => p.payload);
+        expect(closedActivities).toHaveLength(300);
+        expect(closedActivities).toContainEqual({ sessionId: 'sess-0', phase: 'completed', compactDetail: 'final-0' });
+        expect(closedPatches).toEqual([{ sessionId: 'sess-0', patch: { title: 'renamed-while-closed' } }]);
+        expect(dispatchTesting.sessionActivityStageSize('ctrl-closed')).toBe(0);
+        expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-closed')).toBe(false);
+        expect(dispatchTesting.sessionPatchStageSize('ctrl-closed')).toBe(0);
+        expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-closed')).toBe(false);
+        expect(diagnosticLog.warn).not.toHaveBeenCalled();
+      } finally {
+        unbind();
+        client.stop();
+        vi.useRealTimers();
+      }
+    });
+
+    it('清理路径完整回收活跃定时器，无孤儿 timer 残留', async () => {
+      vi.useFakeTimers();
+      try {
+        remoteControlEnabled = true;
+        const { client, calls, feed, setReliableSendQueueDepth } = makeFakeClient();
+        wireInboundDispatch(client);
+        feed(subFrame('ctrl-a', SUB, ['sessions'], 'MacA'));
+        feed(subFrame('ctrl-b', SUB, ['sessions'], 'MacB'));
+        calls.push.length = 0;
+
+        setReliableSendQueueDepth(dispatchTesting.sessionActivityWindowSoftCap);
+        tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: 's1', phase: 'running', compactDetail: 'a' });
+        tapWindowBroadcast('local-db:sessions:patched', { sessionId: 's1', patch: { title: 't1' } });
+        expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-a')).toBe(true);
+        expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-a')).toBe(true);
+        expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-b')).toBe(true);
+        expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-b')).toBe(true);
+
+        handleControllerOffline('ctrl-a');
+        expect(dispatchTesting.sessionActivityStageSize('ctrl-a')).toBe(0);
+        expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-a')).toBe(false);
+        expect(dispatchTesting.sessionPatchStageSize('ctrl-a')).toBe(0);
+        expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-a')).toBe(false);
+
+        dispatchTesting.reset();
+        expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-b')).toBe(false);
+        expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-b')).toBe(false);
+
+        setReliableSendQueueDepth(0);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(calls.push).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(['legacy', 'reliable-socket-backpressure'] as const)(
+      '真实 DeviceLinkClient 在无对端 ACK 唤醒条件（%s）下持续背压超过驻停阈值时不永久驻停，背压解除后无需重连或新事件即可自动送达',
+      async (mode) => {
+        vi.useFakeTimers();
+        diagnosticLog.warn.mockClear();
+        const handlers = new Map<string, Array<(...args: unknown[]) => void>>();
+        const sent: Envelope[] = [];
+        const socket = {
+          bufferedAmount: 0,
+          on(event: string, cb: (...args: unknown[]) => void) {
+            handlers.set(event, [...(handlers.get(event) ?? []), cb]);
+          },
+          send(text: string) {
+            sent.push(JSON.parse(text) as Envelope);
+          },
+          close() {
+            for (const cb of handlers.get('close') ?? []) cb(1000);
+          },
+          emit(event: string, ...args: unknown[]) {
+            for (const cb of handlers.get(event) ?? []) cb(...args);
+          },
+          push(frame: Envelope) {
+            socket.emit('message', { toString: () => JSON.stringify(frame) });
+          },
+        };
+        const client = new DeviceLinkClient({
+          getWsUrl: () => 'ws://fixture',
+          getToken: async () => 'fixture',
+          getHello: () => ({
+            deviceName: 'host',
+            platform: 'darwin',
+            appVersion: '1.0.0',
+            remoteControlEnabled: true,
+            busy: false,
+          }),
+          createWebSocket: () => socket as never,
+          timing: { pingIntervalMs: 600_000 },
+        });
+        const unbind = wireInboundDispatch(client);
+        try {
+          remoteControlEnabled = true;
+          client.start();
+          await vi.advanceTimersByTimeAsync(1);
+          socket.emit('open');
+          socket.push({
+            v: PROTOCOL_VERSION,
+            kind: 'hello-ack',
+            payload: { serverProtocolVersion: 1, deviceId: 'host', userId: 'u1' },
+          });
+          socket.push({
+            v: PROTOCOL_VERSION,
+            kind: 'link-open',
+            id: 'open-bp-1',
+            src: 'ctrl-bp',
+            payload: {
+              controllerName: 'BackpressurePeer',
+              protocolVersion: 1,
+              appVersion: '1.0.0',
+              capabilities: mode === 'legacy' ? [] : [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+              ...(mode === 'legacy' ? {} : { transportStreamId: 'bp-stream-1', transportBaseSeq: 1 }),
+            },
+          });
+          subscriptions.subscribe('ctrl-bp', ['sessions'], 'BackpressurePeer');
+          await vi.advanceTimersByTimeAsync(0);
+          expect(client.hasReliableSendProgress('ctrl-bp')).toBe(mode !== 'legacy');
+
+          sent.length = 0;
+          socket.bufferedAmount = 16 * 1024 * 1024;
+          tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: 's-bp', phase: 'completed', compactDetail: 'done' });
+          tapWindowBroadcast('local-db:sessions:patched', { sessionId: 's-bp', patch: { title: 'bp-title' } });
+
+          await vi.advanceTimersByTimeAsync(15_000);
+          expect(sent).toEqual([]);
+          expect(dispatchTesting.sessionActivityStageSize('ctrl-bp')).toBe(1);
+          expect(dispatchTesting.sessionPatchStageSize('ctrl-bp')).toBe(1);
+          expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-bp')).toBe(true);
+          expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-bp')).toBe(true);
+
+          socket.bufferedAmount = 0;
+          await vi.advanceTimersByTimeAsync(5_500);
+
+          const decoded = sent
+            .filter((frame) => frame.dst === 'ctrl-bp' && frame.kind === 'push')
+            .map((frame) => {
+              const reliable = parseTransportPayload(frame.payload);
+              return (reliable ? JSON.parse(reliable.data) : frame.payload) as { channel?: string; payload?: unknown };
+            });
+          expect(decoded).toContainEqual({
+            channel: SESSION_ACTIVITY_CHANNEL,
+            payload: { sessionId: 's-bp', phase: 'completed', compactDetail: 'done' },
+          });
+          expect(decoded).toContainEqual({
+            channel: 'local-db:sessions:patched',
+            payload: { sessionId: 's-bp', patch: { title: 'bp-title' } },
+          });
+          expect(dispatchTesting.sessionActivityStageSize('ctrl-bp')).toBe(0);
+          expect(dispatchTesting.sessionPatchStageSize('ctrl-bp')).toBe(0);
+          expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-bp')).toBe(false);
+          expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-bp')).toBe(false);
+          expect(diagnosticLog.warn).not.toHaveBeenCalled();
+        } finally {
+          unbind();
+          client.stop();
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it('驻停队列在 link-open 切到无进度回调传输且发送窗暂满时恢复有界轮询，窗口静默排空后自动送达', async () => {
+      vi.useFakeTimers();
+      diagnosticLog.warn.mockClear();
+      let hasProgress = true;
+      let queueDepth = 32;
+      const pushed: Array<{ dst: string; channel: string; payload: unknown }> = [];
+      let frameHandler: ((env: Envelope) => unknown | Promise<unknown>) | null = null;
+      const client = {
+        getStatus: () => 'online' as const,
+        onFrame: (cb: (env: Envelope) => unknown | Promise<unknown>) => {
+          frameHandler = cb;
+          return () => {};
+        },
+        onInboundPeerReleased: () => () => {},
+        onPeerSendProgress: () => () => {},
+        sendLinkAccept: vi.fn(),
+        closeLink: vi.fn(),
+        canSendPush: () => true,
+        hasReliableSendProgress: () => hasProgress,
+        getReliableSendQueueDepth: () => queueDepth,
+        sendPush: (dst: string, channel: string, payload: unknown) => {
+          pushed.push({ dst, channel, payload });
+        },
+        sendInvokeResult: vi.fn(),
+      };
+      const unbind = wireInboundDispatch(client as never);
+      const feed = (env: Envelope) => frameHandler?.(env);
+      try {
+        remoteControlEnabled = true;
+        feed(subFrame('ctrl-handoff', SUB, ['sessions'], 'HandoffPeer'));
+        pushed.length = 0;
+
+        tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: 's-ho', phase: 'completed', compactDetail: 'done' });
+        tapWindowBroadcast('local-db:sessions:patched', { sessionId: 's-ho', patch: { title: 'handoff-title' } });
+
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(pushed).toEqual([]);
+        expect(dispatchTesting.sessionActivityStageSize('ctrl-handoff')).toBe(1);
+        expect(dispatchTesting.sessionPatchStageSize('ctrl-handoff')).toBe(1);
+        expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-handoff')).toBe(false);
+        expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-handoff')).toBe(false);
+
+        hasProgress = false;
+        feed({
+          v: PROTOCOL_VERSION,
+          kind: 'link-open',
+          id: 'open-agent-net-handoff',
+          src: 'ctrl-handoff',
+          payload: { controllerName: 'HandoffPeer', protocolVersion: PROTOCOL_VERSION, appVersion: '1.0.0' },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(pushed).toEqual([]);
+        expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-handoff')).toBe(true);
+        expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-handoff')).toBe(true);
+
+        queueDepth = 0;
+        await vi.advanceTimersByTimeAsync(5_500);
+        expect(pushed).toContainEqual({
+          dst: 'ctrl-handoff',
+          channel: SESSION_ACTIVITY_CHANNEL,
+          payload: { sessionId: 's-ho', phase: 'completed', compactDetail: 'done' },
+        });
+        expect(pushed).toContainEqual({
+          dst: 'ctrl-handoff',
+          channel: 'local-db:sessions:patched',
+          payload: { sessionId: 's-ho', patch: { title: 'handoff-title' } },
+        });
+        expect(dispatchTesting.sessionActivityStageSize('ctrl-handoff')).toBe(0);
+        expect(dispatchTesting.sessionPatchStageSize('ctrl-handoff')).toBe(0);
+        expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-handoff')).toBe(false);
+        expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-handoff')).toBe(false);
+        expect(diagnosticLog.warn).not.toHaveBeenCalled();
+      } finally {
+        unbind();
         vi.useRealTimers();
       }
     });

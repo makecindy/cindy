@@ -1413,7 +1413,7 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
         showComposerVoiceConflict();
         return;
       }
-      const conflictId = findVoiceInputAppShortcutConflict(shortcut, getAppShortcutEntries());
+      const conflictId = findVoiceInputAppShortcutConflict(shortcut, getAppShortcutEntries(), getAppShortcutOverrides());
       if (conflictId) {
         showAppShortcutConflict(conflictId);
         return;
@@ -1489,7 +1489,7 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
             showComposerVoiceConflict();
             return;
           }
-          const conflictId = findVoiceInputAppShortcutConflict(shortcut, getAppShortcutEntries());
+          const conflictId = findVoiceInputAppShortcutConflict(shortcut, getAppShortcutEntries(), getAppShortcutOverrides());
           if (conflictId) {
             showAppShortcutConflict(conflictId);
             return;

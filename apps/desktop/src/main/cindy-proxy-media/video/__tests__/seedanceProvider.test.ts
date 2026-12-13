@@ -41,7 +41,7 @@ describe('seedance provider · capabilities', () => {
 });
 
 describe('seedance provider · submit body shape', () => {
-  it('text-only: builds content with one text node and embeds the prompt-flag suffix', async () => {
+  it('text-only: sends explicit generation parameters at the JSON root', async () => {
     const calls: Array<{ url: string; init: RequestInit }> = [];
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url, init: init ?? {} });
@@ -71,14 +71,13 @@ describe('seedance provider · submit body shape', () => {
     expect(headers['Content-Type']).toBe('application/json');
 
     const body = JSON.parse(calls[0].init.body as string);
-    expect(body.model).toBe('doubao-seedance-2-0-fast-260128');
-    expect(body.content).toEqual([
-      {
-        type: 'text',
-        text: '一只小猫在草地上跳 --duration 6 --resolution 1080p --ratio 9:16 --fps 24',
-      },
-    ]);
-    expect('generate_audio' in body).toBe(false);
+    expect(body).toEqual({
+      model: 'doubao-seedance-2-0-fast-260128',
+      content: [{ type: 'text', text: '一只小猫在草地上跳' }],
+      duration: 6,
+      resolution: '1080p',
+      ratio: '9:16',
+    });
   });
 
   it('音频开关走请求体顶层 generate_audio,不是 content 里的 --flag 后缀', async () => {
@@ -110,6 +109,7 @@ describe('seedance provider · submit body shape', () => {
     );
     const init = (fetchMock as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1] as RequestInit;
     const body = JSON.parse(init.body as string);
+    expect(body).toMatchObject({ duration: 4, resolution: '720p', ratio: '16:9' });
     expect(body.content).toHaveLength(2);
     expect(body.content[1]).toEqual({
       type: 'image_url',
