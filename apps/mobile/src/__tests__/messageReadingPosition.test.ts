@@ -7,6 +7,7 @@ import {
   hydrateMessageReadingPositions,
   installMessageReadingPositionStorage,
   messageReadingPosition,
+  observeMessageReadingPosition,
   shouldRestoreMobileReadingPosition,
 } from '../session/messageReadingPosition';
 
@@ -36,6 +37,41 @@ describe('recent message reading positions', () => {
     const old = messageReadingPosition('a', 'task'); old.write(position);
     clearMessageReadingPositions('a', 'task'); old.write(position);
     expect(messageReadingPosition('a', 'task').read()).toBeUndefined();
+  });
+  it('renews only the observed task on history reset and rejects late callbacks across resets and accounts', async () => {
+    const observer = observeMessageReadingPosition('a', 'task');
+    const previous = observer.getSnapshot();
+    previous.write(position);
+    const reset = (device: string, session: string) =>
+      clearMessageReadingPositions(device, session, { keepObservers: true });
+    reset('a', 'task');
+    const active = observer.getSnapshot();
+    expect(active).not.toBe(previous);
+    expect(active.read()).toBeUndefined();
+    let notifications = 0;
+    const release = observer.subscribe(() => { notifications++; });
+    try {
+      reset('b', 'task');
+      reset('a', 'other');
+      expect(observer.getSnapshot()).toBe(active);
+      const next = { anchor: { key: 'after', viewportOffset: -12 }, atEnd: false };
+      const late = Promise.resolve().then(() => previous.write(position));
+      active.write(next);
+      expect(messageReadingPosition('a', 'task').read()).toBe(next);
+      await late;
+      expect(messageReadingPosition('a', 'task').read()).toBe(next);
+      reset('a', 'task');
+      expect(notifications).toBe(1);
+      const last = observer.getSnapshot();
+      setMobileAuthOwner('next-reader');
+      reset('a', 'task');
+      last.write(position);
+      observer.getSnapshot().write(next);
+      expect(messageReadingPosition('a', 'task').read()).toBeUndefined();
+      expect(notifications).toBe(1);
+    } finally {
+      release();
+    }
   });
   it('bounds retention to eight recent tasks and preserves explicit follow-latest', () => {
     const old = messageReadingPosition('a', 'old'); old.write(position);
