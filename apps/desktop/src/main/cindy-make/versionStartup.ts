@@ -72,6 +72,7 @@ let request: VersionLaunchRequest | undefined;
 let helper = false;
 let switching = false;
 let deferredSelection: 'original' | undefined;
+let windowsTaskbarActivationListening = false;
 let inheritedProfile: VersionProfile | undefined;
 let forwardedArguments: string[] = [];
 let bufferedUrls: string[] = [];
@@ -213,6 +214,52 @@ function targetExecutable(item: VersionLaunchRequest): string {
   const target = readPersonalVersion(item.profile.userData, item.targetId);
   return path.join(versionDirectory(item.profile.userData, target.id), target.executable);
 }
+function resolveTaskbarRelayProfile(executableProfile: string, versionDir: string): string {
+  assertVersionDirectory(executableProfile, versionDir);
+  const record = readVersionJson<{ profile?: { userData?: unknown } }>(
+    path.join(versionDir, 'version.json'),
+  );
+  const recordedProfile = record?.profile?.userData;
+  if (
+    typeof recordedProfile !== 'string' ||
+    !path.isAbsolute(recordedProfile) ||
+    !sameVersionPath(fs.realpathSync(recordedProfile), fs.realpathSync(executableProfile))
+  )
+    throw versionError('unavailable');
+  return recordedProfile;
+}
+function readPackagedPersonalVersion(taskbarActivationRelay = false): { id: string; profile: VersionProfile } | null {
+  if (!app.isPackaged) return null;
+  let directory = path.dirname(process.execPath);
+  for (let depth = 0; depth < 7; depth++, directory = path.dirname(directory)) {
+    const id = path.basename(directory);
+    if (
+      !VERSION_ID.test(id) ||
+      path.basename(path.dirname(directory)) !== 'versions' ||
+      path.basename(path.dirname(path.dirname(directory))) !== 'cindy-versions'
+    )
+      continue;
+    const executableProfile = path.dirname(path.dirname(path.dirname(directory)));
+    const profile = taskbarActivationRelay
+      ? resolveTaskbarRelayProfile(executableProfile, directory)
+      : executableProfile;
+    const item = readPersonalVersion(profile, id);
+    if (!sameVersionPath(path.join(directory, item.executable), process.execPath))
+      throw versionError('unavailable');
+    const profileIdentity = readOriginalVersion(profile)?.profile ?? item.profile;
+    assertProfile(profileIdentity);
+    return { id: item.id, profile: profileIdentity };
+  }
+  return null;
+}
+
+export function resolveWindowsPersonalActivationProfile(): string | null {
+  const personal = readPackagedPersonalVersion(true);
+  if (!personal) return null;
+  if (personal.profile.region !== CURRENT_CINDY_REGION) throw versionError('incompatible');
+  return personal.profile.userData;
+}
+
 export function prepareCindyVersionStartup(beforeClaim?: (profile: string) => void): void {
   const profilePath = argvValue(FLAGS.profile) ?? process.env.CINDY_VERSION_PROFILE;
   const id =
@@ -262,26 +309,12 @@ export function prepareCindyVersionStartup(beforeClaim?: (profile: string) => vo
       item.claimedPid = process.pid;
       writeVersionJson(versionRequestPath(profilePath, id), item);
     }
-  } else if (app.isPackaged) {
-    let directory = path.dirname(process.execPath);
-    for (let depth = 0; depth < 7; depth++, directory = path.dirname(directory)) {
-      const id = path.basename(directory);
-      if (
-        !VERSION_ID.test(id) ||
-        path.basename(path.dirname(directory)) !== 'versions' ||
-        path.basename(path.dirname(path.dirname(directory))) !== 'cindy-versions'
-      )
-        continue;
-      const profile = path.dirname(path.dirname(path.dirname(directory)));
-      const item = readPersonalVersion(profile, id);
-      if (!sameVersionPath(path.join(directory, item.executable), process.execPath))
-        throw versionError('unavailable');
-      const profileIdentity = readOriginalVersion(profile)?.profile ?? item.profile;
-      assertProfile(profileIdentity);
-      currentId = item.id;
-      applyProfile(profileIdentity);
+  } else {
+    const personal = readPackagedPersonalVersion();
+    if (personal) {
+      currentId = personal.id;
+      applyProfile(personal.profile);
       setCindyPersonalRuntime(true);
-      break;
     }
   }
   if (request) applyProfile(request.profile);
@@ -398,9 +431,13 @@ export function recordCindyVersionActive(): void {
     pid: process.pid,
     id: currentId,
     scope,
+    ...(currentId !== 'original' && windowsTaskbarActivationListening
+      ? { windowsTaskbarActivation: 1 }
+      : {}),
   });
 }
-export function finishCindyVersionStartup(): void {
+export function finishCindyVersionStartup(activationListening = false): void {
+  windowsTaskbarActivationListening = activationListening;
   recordCindyVersionActive();
   if (helper) return;
   const profile = app.getPath('userData');
@@ -670,7 +707,9 @@ async function recoverOriginalAfterReady(profile: string): Promise<true> {
   return true;
 }
 
-export async function dispatchCindyVersionStartup(): Promise<boolean> {
+export async function dispatchCindyVersionStartup(
+  forwardPersonalActivation?: (resolveExecutable: () => string, activePid: number) => boolean,
+): Promise<boolean> {
   if (helper && request) {
     try {
       await runVersionHelper(request);
@@ -697,12 +736,34 @@ export async function dispatchCindyVersionStartup(): Promise<boolean> {
         }
       }
     }
-    const active = readVersionJson<{ pid: number; scope?: string }>(
-      path.join(versionsRoot(profile), 'active.json'),
-    );
+    const active = readVersionJson<{
+      pid: number;
+      id?: string;
+      scope?: string;
+      windowsTaskbarActivation?: number;
+    }>(path.join(versionsRoot(profile), 'active.json'));
     if (active && active.pid !== process.pid && pidAlive(active.pid)) {
       if (active.scope === 'none') throw versionError('busy');
       setCindyVersionLockScope(active.scope === 'dev' ? 'dev' : 'profile');
+      const activeId = active.id;
+      if (
+        forwardPersonalActivation && app.isPackaged && !request &&
+        process.argv.length === 1 && currentId === 'original' && active.scope === 'profile' &&
+        active.windowsTaskbarActivation === 1 && typeof activeId === 'string' && VERSION_ID.test(activeId)
+      ) {
+        try {
+          if (forwardPersonalActivation(() => {
+            const original = describeOriginalVersion();
+            const personal = verifyPersonalVersionSync(profile, activeId, original);
+            return fs.realpathSync(path.join(versionDirectory(profile, activeId), personal.executable));
+          }, active.pid)) {
+            app.exit(0);
+            return true;
+          }
+        } catch {
+          log.warn('Personal version taskbar activation could not be forwarded');
+        }
+      }
       return false;
     }
     setCindyVersionLockScope('profile');
