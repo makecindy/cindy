@@ -1386,6 +1386,7 @@ interface ElectronAPI {
       callback: (settings: import('../shared/appearanceSettings').AppearanceSettings) => void,
     ) => () => void;
   };
+  openSettingsNavigation?: (tab: import('@cindy/maker-shared/settings-tabs').VisibleSettingsTab) => Promise<{ ok: true; deviceId: string }>;
   companionWallpapers?: {
     getSync: () => import('../shared/companionWallpapers').CompanionWallpaperMap;
     get: () => Promise<import('../shared/companionWallpapers').CompanionWallpaperMap>;
@@ -3555,9 +3556,12 @@ interface ElectronAPI {
   /** 将对应 session 标记为需要关注，同步灵动岛状态。 */
   notificationMarkSessionAttention: (sessionId: string) => Promise<void>;
   /** 用户查看或处置对应 session 后，同步逐任务已读回执。 */
+  notificationMarkSessionUnread?: (sessionId: string) => Promise<{ marked: boolean; completionToken?: string }>;
+  notificationListManualUnread?: () => Promise<string[]>;
   notificationClearSessionAttention: (
     sessionId: string,
     intent?: 'explicit' | 'passive',
+    expectedCompletionToken?: string,
   ) => Promise<void>;
   /**
    * main → renderer 的会话已读广播(payload:{ sessionId, intent })。清除来源可能是
@@ -3565,6 +3569,7 @@ interface ElectronAPI {
    * 红绿点一并清掉;本机自己发起的清除收到回声做幂等 no-op。
    */
   onSessionAttentionCleared: (callback: (payload: unknown) => void) => () => void;
+  onSessionAttentionMarked?: (callback: (payload: unknown) => void) => () => void;
   /** 用户点击系统通知后，主进程把对应 sessionId 广播过来，renderer 跳路由。 */
   onNotificationFocusSession: (callback: (sessionId: string) => void) => () => void;
 
@@ -4697,7 +4702,7 @@ interface ElectronAPI {
   /** 用户主动重启,让 beta 通道切换在下次冷启动前生效。 */
   relaunchForChannelChange: () => Promise<void>;
   /** 下载并校验指定版本；完成前不重启、不切换当前引擎。 */
-  prepareHarnessUpdate: (kind: 'claude-code' | 'codex', version: string) => Promise<{ ready: true }>;
+  prepareHarnessUpdate: (kind: 'claude-code' | 'codex', version: string) => Promise<{ ready: true; applied?: boolean }>;
   /** 已准备的目标只消费缓存；省略版本保留旧入口的指定引擎修复（Pi 单独管理）。 */
   relaunchForHarnessUpdate: (kind: 'claude-code' | 'codex', preparedVersion?: string) => Promise<{ accepted: true }>;
   /** 打开 beta 前预检:探测 beta manifest 是否可达(HTTP 200)。 */

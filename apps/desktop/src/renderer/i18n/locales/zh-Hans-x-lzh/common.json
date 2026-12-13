@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "请彻底退出旧版 Cindy。若仍不能交接，请重启电脑后再试。",
+    "WRITER_UPGRADE_REQUIRED": "请更新 Cindy，再重开此配置。",
+    "HOST_PROFILE_ADOPTED": "此配置已转由 Cindy 后台服务承载。请关闭旧版桌面，开启新版 Cindy 客户端。",
+    "WRITER_STILL_RUNNING": "另有 Cindy 进程正占用此配置。请彻底退出后再试。",
+    "HANDOVER_UNVERIFIED": "无法核实交接。请关闭旧版 Cindy，核对配置所在目录后再试。"
+  },
   "antigravityVerification": {
     "title": "验 Google 账户",
     "note": "请扫码，或启 Google 页以验之。Antigravity 确认可用，则续前事。",
@@ -2498,6 +2505,19 @@
       },
       "title": "仪容",
       "modeLabel": "显示之式",
+      "limitedAppearance": {
+        "label": "界面之效",
+        "mascot": "节庆之猫",
+        "options": {
+          "off": "无",
+          "christmas": "圣诞白雪"
+        },
+        "menu": {
+          "hideMascot": "隐节庆之猫",
+          "closeAll": "悉关之效",
+          "openSettings": "往外观之设"
+        }
+      },
       "appIcon": {
         "label": "Dock 之标",
         "description": "择应用于 Dock 所用之标",
@@ -10978,10 +10998,12 @@
         "stars_one": "{{count}} 星",
         "stars_other": "{{count}} 星",
         "textOptional": "评语（可略）",
+        "howWasIt": "用之如何？",
+        "experiencePrompt": "用以何事？何处顺手，何处有碍？（可略）",
         "submit": "呈评",
         "update": "更评",
         "cancel": "取消",
-        "action": "评",
+        "action": "写评语",
         "distribution": "评分分布",
         "open": "评法器",
         "collapse": "收评",
@@ -13938,6 +13960,7 @@
       "mask": {
         "toolAccess": "工具权柄",
         "catchup": {
+          "mentionedYou": "提及君",
           "title": "@ 我之讯",
           "me": "我",
           "markAll": "尽标已读",
@@ -17642,7 +17665,7 @@
       "permissionSwitched": "权柄模式已易为「{{mode}}」",
       "retryPluginWriteAccess": "重确认法器写入权柄",
       "fullAccessConfirmation": {
-        "title": "开 Full access？",
+        "title": "开完全访问乎？",
         "description": "Full access 将阖工作区沙箱并略过常规审批，Cindy 不必询问即可：",
         "items": {
           "files": {
@@ -18575,6 +18598,7 @@
       "acpPluginUpdateInterrupted": "引擎法器因更新而止，本轮中断。重启后，可于原任务续行。",
       "byokModelRelayRevoked": "企业 BYOK 模型调用之授权已失效。请察尚有调用之权，而后再试。",
       "byokPluginBindingRemoved": "管理员已停用此模型之法器引擎。另择模型以继续。",
+      "turnPolicyUnsupported": "此引擎不能逐条核权。请易用他者（如 Codex），再于原处发讯。",
       "chooseAnotherModel": "另择模型",
       "replyFailed": "答未竟",
       "queuedSendRecovery": "前讯未遣。点「再试」可依原样遣发。若遣新讯，则取代前讯。",
@@ -20657,6 +20681,7 @@
         "delete": "删之",
         "pin": "置顶",
         "unpin": "解置顶",
+        "markAsUnread": "标为未阅",
         "muteNotifications": "讯免扰",
         "unmuteNotifications": "许讯告",
         "archived": "封存",
@@ -24095,7 +24120,8 @@
       "companionModel": "同伴自备模型",
       "leadMemberUpdates": "Lead 此后得悉成员之变，亦可阅全册",
       "viewProgress": "观进度",
-      "retryFailed": "再试未置之员"
+      "retryFailed": "再试未置之员",
+      "taskComputer": "任务所在之机"
     },
     "teamView": {
       "localComputerDescription": "本机 · 此机",

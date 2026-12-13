@@ -35,8 +35,8 @@ const getBaseUrl = vi.fn(() => CDN_EXTERNAL_BASE_URL);
 const isDev = vi.fn(() => false);
 const syncWindowsVersionAfterUpdate = vi.fn(async () => undefined);
 const download = vi.fn();
-const prefetchAgentBinary = vi.fn(async () => true);
-vi.mock('../agent-binaries/index.js', () => ({ prefetch: prefetchAgentBinary }));
+const hotUpdateAgentBinary = vi.fn(async () => ({ ready: true, applied: true, changed: true }));
+vi.mock('../agent-binaries/index.js', () => ({ hotUpdate: hotUpdateAgentBinary }));
 type TestAutoUpdateSettings = {
   autoRelaunchOnIdle: boolean;
   autoUpdateWindow?: { startHour: number; durationHours: number } | null;
@@ -758,7 +758,7 @@ describe('agent-facing managed app update check', () => {
 
 describe('binary version checks after an applied update', () => {
   beforeEach(() => {
-    prefetchAgentBinary.mockReset().mockResolvedValue(true);
+    hotUpdateAgentBinary.mockReset().mockResolvedValue({ ready: true, applied: true, changed: true });
     readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
     download.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
       fs.mkdirSync(path.dirname(targetPath), { recursive: true });
@@ -774,30 +774,31 @@ describe('binary version checks after an applied update', () => {
     try {
       await expect(ipcHandlers.get('update-harness-prepare')?.(event, 'codex', '9.0.0')).rejects.toThrow('PRECONDITION_FAILED');
       expect(() => ipcHandlers.get('update-harness-relaunch')?.(event, 'codex')).toThrow('PRECONDITION_FAILED');
-      expect(prefetchAgentBinary).not.toHaveBeenCalled();
+      expect(hotUpdateAgentBinary).not.toHaveBeenCalled();
       expect(appRelaunch).not.toHaveBeenCalled();
       expect(appQuit).not.toHaveBeenCalled();
     } finally { service.stopUpdateService(); }
   });
 
-  it('keeps the application update ready while About prepares an engine, including preparation failure', async () => {
+  it('keeps the application update ready while About hot-applies an engine, including preparation failure', async () => {
     const service = await freshUpdateService('darwin');
     service.initUpdateService();
     try {
       await service.checkForUpdate(updateManifest());
       const manifest = { ...updateManifest(), codexPackage: { version: '9.0.0', file: 'codex-package/runtime.tar.gz', sha256: 'a'.repeat(64), size: 123 } };
       fetchManifest.mockResolvedValue(manifest);
-      const preparation = Promise.withResolvers<boolean>();
-      prefetchAgentBinary.mockReturnValueOnce(preparation.promise);
+      const preparation = Promise.withResolvers<{ ready: boolean; applied: boolean; changed: boolean }>();
+      hotUpdateAgentBinary.mockReturnValueOnce(preparation.promise);
       const prepare = ipcHandlers.get('update-harness-prepare');
       const result = prepare?.({ sender: { id: 1 } }, 'codex', '9.0.0');
-      await vi.waitFor(() => expect(prefetchAgentBinary).toHaveBeenCalled());
+      await vi.waitFor(() => expect(hotUpdateAgentBinary).toHaveBeenCalled());
       expect(service.getUpdateStatus()).toBe('ready');
       expect(appRelaunch).not.toHaveBeenCalled();
-      preparation.resolve(false);
+      preparation.resolve({ ready: false, applied: false, changed: false });
       await expect(result).rejects.toThrow('could not prepare harness update');
       expect(service.getUpdateStatus()).toBe('ready');
-      await expect(prepare?.({ sender: { id: 1 } }, 'codex', '9.0.0')).resolves.toEqual({ ready: true });
+      await expect(prepare?.({ sender: { id: 1 } }, 'codex', '9.0.0')).resolves.toEqual({ ready: true, applied: true });
+      expect(() => ipcHandlers.get('update-harness-relaunch')?.({ sender: { id: 1 } }, 'codex', '9.0.0')).toThrow('prepare the requested');
       expect(appRelaunch).not.toHaveBeenCalled();
       expect(appQuit).not.toHaveBeenCalled();
     } finally { service.stopUpdateService(); }
@@ -809,12 +810,12 @@ describe('binary version checks after an applied update', () => {
     try {
       fetchManifest.mockResolvedValue({ ...updateManifest(), codexPackage: { version: '9.1.0', file: 'runtime.tar.gz', sha256: 'a'.repeat(64), size: 123 } });
       await expect(ipcHandlers.get('update-harness-prepare')?.({ sender: { id: 1 } }, 'codex', '9.0.0')).rejects.toThrow('harness update changed');
-      expect(prefetchAgentBinary).not.toHaveBeenCalled();
+      expect(hotUpdateAgentBinary).not.toHaveBeenCalled();
       expect(appRelaunch).not.toHaveBeenCalled();
     } finally { service.stopUpdateService(); }
   });
 
-  it('restarts a prepared harness without forcing a download of a superseding manifest', async () => {
+  it('falls back to restarting a prefetched harness when live hot-apply cannot complete', async () => {
     const service = await freshUpdateService('darwin');
     const { consumeStartupBinaryUpdateMarker } = await import('../agent-binaries/startup-update');
     service.initUpdateService();
@@ -822,8 +823,9 @@ describe('binary version checks after an applied update', () => {
       await service.checkForUpdate(updateManifest());
       expect(() => ipcHandlers.get('update-harness-relaunch')?.({ sender: { id: 1 } }, 'codex', '9.0.0')).toThrow('prepare the requested');
       expect(appRelaunch).not.toHaveBeenCalled();
+      hotUpdateAgentBinary.mockResolvedValueOnce({ ready: true, applied: false, changed: false });
       fetchManifest.mockResolvedValue({ ...updateManifest(), codexPackage: { version: '9.0.0', file: 'runtime.tar.gz', sha256: 'a'.repeat(64), size: 123 } });
-      await ipcHandlers.get('update-harness-prepare')?.({ sender: { id: 1 } }, 'codex', '9.0.0');
+      await expect(ipcHandlers.get('update-harness-prepare')?.({ sender: { id: 1 } }, 'codex', '9.0.0')).resolves.toEqual({ ready: true, applied: false });
       expect(() => ipcHandlers.get('update-harness-relaunch')?.({ sender: { id: 1 } }, 'codex', '9.1.0')).toThrow('prepare the requested');
       fetchManifest.mockResolvedValue({ ...updateManifest(), codexPackage: { version: '9.1.0', file: 'runtime.tar.gz', sha256: 'b'.repeat(64), size: 123 } });
       const checks = fetchManifest.mock.calls.length;
