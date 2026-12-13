@@ -86,7 +86,7 @@ function Scenario({ kind }: { kind: string }) {
         messages: [kind === 'group-narrow' ? reportRoot : kind === 'group-actions' ? actionRoot : kind === 'group-member-mention' ? mentionRoot : root] } as unknown as BotGroupDetail}
       rootId="root" onOpenBotChat={kind === 'group-member-mention' ? () => undefined : undefined} canOpenBotChat={member => member?.botId === bot.id} onClose={() => setClosed(true)} /> : <BotDmThreadPanel
       bot={bot} rootSessionId="fixture-main" rootClientId="root"
-      state={kind === 'failed' ? { kind: 'failed', message: '暂时无法打开话题 · Could not open topic' } : { kind: 'opening' }}
+      state={kind === 'unavailable' ? { kind: 'unavailable' } : kind === 'failed' ? { kind: 'failed', message: '暂时无法打开话题 · Could not open topic' } : { kind: 'opening' }}
       mentions={[]} lastAssistantAt={null} onRetry={() => undefined} onClose={() => setClosed(true)} />}
   </div>;
 }

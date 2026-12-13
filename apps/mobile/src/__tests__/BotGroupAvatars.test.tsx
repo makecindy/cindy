@@ -47,6 +47,16 @@ let root: Root | undefined;
 beforeEach(() => { clearRemoteCompanionAvatarMemoryCache(); h.avatars.clear(); h.store = false; h.auth.user.id = 'owner'; h.auth.accountGeneration = 1; h.remoteMedia.mockClear(); h.invoke.mockClear(); });
 afterEach(() => { act(() => root?.unmount()); root = undefined; vi.unstubAllGlobals(); });
 
+it.each(['row', 'strip', 'header'] as const)('shows the group picture instead of the member collage in the %s mark', async (variant) => {
+  const host = document.createElement('div'); root = createRoot(host);
+  const members = [0, 1, 2].map((index) => ({ botId: String(index), name: `Member ${index}`, avatarUrl: `https://avatars.example.invalid/${index}.png` }));
+  const url = 'https://avatars.example.invalid/group.png';
+  await act(async () => root!.render(createElement(BotGroupDuoAvatar, { deviceId: '', members, online: true, variant, picture: { name: 'Crew', url } })));
+  expect(Array.from(host.querySelectorAll('img'), (img) => img.getAttribute('src'))).toEqual([url]);
+  await act(async () => root!.render(createElement(BotGroupDuoAvatar, { deviceId: '', members, online: true, variant, picture: { name: 'Crew', url: null } })));
+  expect(host.querySelectorAll('img')).toHaveLength(3);
+});
+
 it.each(['row', 'header'] as const)('keeps the first members in front inside the %s mark as membership changes', async (variant) => {
   const host = document.createElement('div'); root = createRoot(host);
   const members = Array.from({ length: 6 }, (_, index) => ({ botId: String(index), name: `Member ${index}`, avatarUrl: `https://avatars.example.invalid/${index}.png` }));
@@ -157,7 +167,7 @@ it.each(['https://avatars.example.invalid/bot.png', 'cindy://avatar/preset/cindy
     row: chatRoomRow(snapshot.room, snapshot, 'owner'), online: true, onPress: () => {},
   })));
   if (avatar.startsWith('https:')) expect(host.querySelector('img')?.getAttribute('src')).toBe(avatar);
-  else if (avatar.startsWith('cindy:')) expect(host.querySelector('img')?.getAttribute('data-asset')).toMatch(/[\\/]bot-presets[\\/]cindy\.png$/);
+  else if (avatar.startsWith('cindy:')) expect(host.querySelector('img')?.getAttribute('data-asset')).toMatch(/[\\/]bot-presets[\\/]cindy\.webp$/);
   else { expect(host.querySelector('img')).toBeNull(); expect(host.textContent).toBe(avatar); }
   expect(h.remoteMedia).not.toHaveBeenCalled(); expect(h.invoke).not.toHaveBeenCalled();
   expect(host.querySelectorAll('img').length).toBe(avatar === '🦊' ? 0 : 1);

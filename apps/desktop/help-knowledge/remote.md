@@ -24,6 +24,7 @@ tab: remote-control
 - The **top card is this device**: rename it, see its connection status, and the master switch **"Allow same-account devices to control this machine"** (no per-connection approval; a visible indicator shows while it's being controlled, and you can disconnect at any time).
 - Below it, **Allow remote desktop** lets your signed-in devices view and operate all apps on this computer (device control must also be on). On macOS this needs Screen Recording and Accessibility permission; on Windows, **Lock screen control** additionally needs administrator authorization.
   On macOS 27.3 and later, the Accessibility link opens **System & App Protection Override**. Select the running copy of Cindy, review its scope with ⓘ, or use + to add that exact app. Remote keyboard and mouse need **Control Your Entire Mac and All Apps** (when adding with +, **Override System Protections**): if Cindy may control only chosen apps, macOS blocks all remote keyboard and mouse input, and Settings says so. Full control allows access to all apps and data. Cindy checks the input helper again when you return.
+- **Allow remote sleep and restart** (also shown once device control is on) lets your signed-in devices put this computer to sleep or restart it after a second confirmation. Waking it over the network (Wake-on-LAN) doesn't need this.
 - Each **other device** shows what each side may do as two rows of toggle buttons: **I can — Control it** (you control that device) and **It can — Control this device** (it controls this computer). Each is independent; tap to turn it on or off. Rename and delete are on the card too. Desktops also have a **Remote desktop** button to open their screen. Phones can control this computer but can't be controlled.
 - While another device is connected, a "<device> is connected to Cindy" notice appears on this computer with a **Revoke** button (with several devices, **View** opens this page). A revoked device can't reconnect until you restore its access here.
 
@@ -43,5 +44,5 @@ tab: remote-control
 **Notes:**
 
 - Remote project sessions **can** be the lead in a collaboration workflow — workers then run on the same remote host (see the Collaboration topic).
-- To keep a computer reachable while you're away, turn on **Keep computer awake** in **Settings > General > App Behavior**.
+- To keep a computer reachable while you're away, choose **Screen off, stay awake** in **Settings > General > When You're Away** (or **Use privacy screen instead of locking**, which also keeps it awake).
 - Device control works only between devices on the **same account**; the relay just routes between them — your session data isn't stored on it.

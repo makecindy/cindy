@@ -126,7 +126,43 @@ afterEach(() => {
 });
 
 
+describe('TerminalTabBody terminal capacity', () => {
+  it.each([
+    'TERMINAL_JOB_LIMIT',
+    'Error invoking remote method \'terminal:create\': Error: {"error":"internal_error","message":"TERMINAL_JOB_LIMIT"}',
+  ])('shows a capacity message and retries creation after %s', async (message) => {
+    entry.ptyAttached = false;
+    const create = vi.mocked(window.electronAPI.terminal.create);
+    create.mockRejectedValueOnce(new Error(message));
+    render(<TerminalTabBody state={{ created: false, exited: null, title: '', shellId: '', shellDisplayName: '' }} ctx={makeContext()} active />);
+
+    expect(await screen.findByText(/^rightSidebar\.terminal\.capacityReached/)).toBeTruthy();
+    expect(screen.queryByText(/TERMINAL_JOB_LIMIT/)).toBeNull();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' })));
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/^rightSidebar\.terminal\.capacityReached/)).toBeNull();
+  });
+});
+
 describe('TerminalTabBody exit display', () => {
+  it('keeps the same tab retryable through repeated capacity errors and clears the hint on success', async () => {
+    entry.ptyAttached = false;
+    const create = vi.mocked(window.electronAPI.terminal.create);
+    const limit = new Error("Error invoking remote method 'terminal:create': Error: [TERMINAL_JOB_LIMIT] The Host request failed");
+    create.mockRejectedValueOnce(limit).mockRejectedValueOnce(limit);
+    const ctx = makeContext();
+    render(<TerminalTabBody state={{ created: false, exited: null, title: '', shellId: '', shellDisplayName: '' }} ctx={ctx} active />);
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await screen.findByText('ipcError.TERMINAL_JOB_LIMIT {"detail":""}')).toBeTruthy();
+      expect(ctx.patchState).not.toHaveBeenCalled();
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' })));
+    }
+    expect(create.mock.calls.map(([params]) => params.id)).toEqual([ctx.tabId, ctx.tabId, ctx.tabId]);
+    expect(entry.ptyAttached).toBe(true);
+    expect(screen.queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
+  });
+
   it('offers a non-destructive retry when the reconnect read fails', async () => {
     const ctx = makeContext();
     const exit = { code: 4, signal: null };

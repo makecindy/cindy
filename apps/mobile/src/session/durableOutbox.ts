@@ -1,11 +1,24 @@
+import { parseAttachmentOssRef } from '@cindy/device-link';
 import { managedWorktreeBaseRepo } from '@cindy/maker-shared/worktree-paths';
 import type { AnnotationRegion } from "@cindy/maker-shared/image-annotation";
 import type { MobileOrcaEnableOptions } from '@/device-link/mobileMakerTransport';
 import type { HostModelGroupResult } from './hostModelGroups';
+import { historyViewLeaves, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
 import type { NewSessionDraft } from "./newSession";
 import type { ComposerDocument } from './composerDocument';
 import type { MobileOutboxItem } from "./sessionOutbox";
-import type { QueuedRemoteMessage, RemoteSerializedAttachment } from "./types";
+import type { QueuedRemoteMessage, RemoteMessage, RemoteSerializedAttachment } from "./types";
+
+export interface DurableUploadPendingTransfer {
+  transferId: string;
+  kind: 'oss' | 'chat';
+  key?: string;
+  sha256?: string;
+  mediaId?: string;
+  roomId?: string;
+  mimeType: string;
+  expiresAt?: string;
+}
 
 export interface DurableUpload {
   slot: number;
@@ -16,6 +29,7 @@ export interface DurableUpload {
   size: number;
   annotated?: boolean;
   annotationRegions?: AnnotationRegion[];
+  pendingTransfer?: DurableUploadPendingTransfer;
 }
 
 export type OutboxHistoryConfirmation = 'unconfirmed' | 'requested';
@@ -58,6 +72,194 @@ export function isDurableHistoryAnchor(value: unknown): value is DurableHistoryA
     && Number.isFinite(anchor.rowid);
 }
 
+const MAX_TIMELINE_ANCHOR_IDS_PER_SOURCE = 16;
+const MAX_LOADABLE_TIMELINE_ANCHOR_CLIENT_IDS = MAX_TIMELINE_ANCHOR_IDS_PER_SOURCE * 2;
+
+export interface DurableOutboxTimelineAnchor {
+  firstInSession?: true;
+  precedingClientIds?: string[];
+  afterCreatedAt?: string;
+  afterRowid?: number;
+}
+
+export function isDurableOutboxTimelineAnchor(value: unknown): value is DurableOutboxTimelineAnchor {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const anchor = value as Partial<DurableOutboxTimelineAnchor>;
+  const validFirst = anchor.firstInSession === undefined || anchor.firstInSession === true;
+  const validIds = anchor.precedingClientIds === undefined || (
+    Array.isArray(anchor.precedingClientIds)
+    && anchor.precedingClientIds.length > 0
+    && anchor.precedingClientIds.length <= MAX_LOADABLE_TIMELINE_ANCHOR_CLIENT_IDS
+    && anchor.precedingClientIds.every((id) => typeof id === 'string' && id.length > 0)
+  );
+  const validAfter = anchor.afterCreatedAt === undefined || (
+    typeof anchor.afterCreatedAt === 'string' && Number.isFinite(Date.parse(anchor.afterCreatedAt))
+  );
+  const validRowid = anchor.afterRowid === undefined || (
+    anchor.afterCreatedAt !== undefined && Number.isFinite(anchor.afterRowid)
+  );
+  return validFirst && validIds && validAfter && validRowid && (
+    anchor.firstInSession === true
+    || anchor.precedingClientIds !== undefined
+    || anchor.afterCreatedAt !== undefined
+  );
+}
+
+type OutboxTimelineRow = Pick<RemoteMessage, 'id' | 'clientId' | 'agentMeta'>;
+
+function isOutboxLocalTimelineRow(row: OutboxTimelineRow): boolean {
+  return row.id.startsWith('mobile-system-') || row.clientId.startsWith('mobile-system-');
+}
+
+function isOutboxStreamingTimelineRow(row: OutboxTimelineRow): boolean {
+  return row.agentMeta?.isStreaming === true || row.agentMeta?.streaming === true;
+}
+
+export function isOutboxHostTimelineRow(row: OutboxTimelineRow): boolean {
+  return !isOutboxLocalTimelineRow(row) && !isOutboxStreamingTimelineRow(row);
+}
+
+type OutboxHostTimelineOrder = { ms: number; rowid?: number };
+export type OutboxTimelineOrder = OutboxHostTimelineOrder | 'live' | undefined;
+
+export function isLaterOutboxHostOrder(
+  candidate: OutboxHostTimelineOrder,
+  current: OutboxHostTimelineOrder | undefined,
+): boolean {
+  return !current || candidate.ms > current.ms || (candidate.ms === current.ms
+    && candidate.rowid !== undefined && (current.rowid === undefined || candidate.rowid > current.rowid));
+}
+
+export function findOutboxTimelineInsertionIndex<Row>(
+  rows: readonly Row[],
+  start: number,
+  end: number,
+  anchor: Pick<DurableOutboxTimelineAnchor, 'afterCreatedAt' | 'afterRowid'>,
+  readOrder: (row: Row) => OutboxTimelineOrder,
+  matchesPredecessor: (row: Row) => boolean,
+): number {
+  const afterMs = Date.parse(anchor.afterCreatedAt ?? '');
+  let insertion = start;
+  let hasEvidence = false;
+  let lastHostEnd = start;
+  let liveTail: number | undefined;
+  for (let index = 0; index < end; index++) {
+    const row = rows[index];
+    const order = readOrder(row);
+    const comparable = order !== undefined && order !== 'live' && Number.isFinite(afterMs);
+    const afterBoundary = comparable && (order.ms > afterMs || (
+      order.ms === afterMs && order.rowid !== undefined && anchor.afterRowid !== undefined
+      && order.rowid > anchor.afterRowid
+    ));
+    const beforeBoundary = comparable && (order.ms < afterMs || (
+      order.ms === afterMs && order.rowid !== undefined && anchor.afterRowid !== undefined
+      && order.rowid <= anchor.afterRowid
+    ));
+    const matched = !afterBoundary && matchesPredecessor(row);
+    if (index >= start) {
+      if (matched || beforeBoundary) insertion = index + 1;
+      if (order === 'live') liveTail ??= index;
+      else if (order) lastHostEnd = index + 1;
+    }
+    if (matched || comparable) hasEvidence = true;
+  }
+  return hasEvidence ? insertion : liveTail ?? lastHostEnd;
+}
+
+export function readOutboxTimelineOrder(row: OutboxTimelineRow & Pick<RemoteMessage, 'createdAt' | 'rowid'>): OutboxTimelineOrder {
+  if (isOutboxLocalTimelineRow(row)) return undefined;
+  const rowid = typeof row.rowid === 'number' && Number.isFinite(row.rowid) ? row.rowid : undefined;
+  if (rowid === undefined && isOutboxStreamingTimelineRow(row)) return 'live';
+  const ms = Date.parse(row.createdAt);
+  return Number.isFinite(ms) ? { ms, rowid } : undefined;
+}
+
+export function findOutboxHistoryInsertionIndex<Row>(
+  rows: readonly Row[], start: number, anchor: DurableHistoryAnchor, readOrder: (row: Row) => OutboxTimelineOrder,
+): number {
+  const anchorMs = Date.parse(anchor.createdAt);
+  if (!Number.isFinite(anchorMs)) return rows.length;
+  let lastHostEnd = start;
+  let liveTail: number | undefined;
+  for (let index = start; index < rows.length; index++) {
+    const order = readOrder(rows[index]);
+    if (order === 'live') liveTail ??= index;
+    else if (order) {
+      if (order.ms > anchorMs || (order.ms === anchorMs && order.rowid !== undefined && order.rowid > anchor.rowid)) {
+        return index;
+      }
+      lastHostEnd = index + 1;
+      liveTail = undefined;
+    }
+  }
+  return liveTail ?? lastHostEnd;
+}
+
+export function outboxHistoryTerminalId(lastMessageId: string): string {
+  return `history-work-end:${lastMessageId}`;
+}
+
+export function matchesOutboxHostPredecessor(row: OutboxTimelineRow, targets: ReadonlySet<string>): boolean {
+  return isOutboxHostTimelineRow(row) && (targets.has(row.clientId) || targets.has(outboxHistoryTerminalId(row.id)));
+}
+
+export function captureOutboxTimelineAnchor(input: {
+  busy: boolean;
+  observedMessages: readonly Pick<RemoteMessage, 'id' | 'clientId' | 'createdAt' | 'agentMeta' | 'rowid'>[];
+  historySnapshot?: Pick<HistoryViewSnapshot<RemoteMessage>, 'ready' | 'hasMore' | 'items'> | null;
+}): DurableOutboxTimelineAnchor | undefined {
+  if (input.busy) return undefined;
+  const messageIds = new Set<string>();
+  const historyTerminalIds = new Set<string>();
+  let latestOrder: OutboxHostTimelineOrder | undefined;
+  let afterCreatedAt: string | undefined;
+  const considerHostTime = (iso: string | undefined, rowid?: number, msOverride?: number) => {
+    const ms = msOverride ?? (iso ? Date.parse(iso) : NaN);
+    if (!Number.isFinite(ms)) return;
+    const order = { ms, rowid: rowid !== undefined && Number.isFinite(rowid) ? rowid : undefined };
+    if (!isLaterOutboxHostOrder(order, latestOrder)) return;
+    latestOrder = order;
+    afterCreatedAt = iso ?? new Date(ms).toISOString();
+  };
+  const considerRow = (row: (typeof input.observedMessages)[number]) => {
+    if (!isOutboxHostTimelineRow(row)) return;
+    if (row.clientId) messageIds.add(row.clientId);
+    considerHostTime(row.createdAt, row.rowid);
+  };
+  const considerSummary = (summary: HistoryWorkSummary) => {
+    if (summary.isStreaming) return;
+    if (summary.lastMessageId) historyTerminalIds.add(outboxHistoryTerminalId(summary.lastMessageId));
+    if (summary.endedAtMs > 0) considerHostTime(undefined, undefined, summary.endedAtMs);
+  };
+  const snapshot = input.historySnapshot;
+  if (snapshot?.ready) {
+    for (const item of historyViewLeaves(snapshot.items)) {
+      if (item.type === 'messages') {
+        for (const row of item.messages) considerRow(row);
+        if (item.deferred) considerSummary(item.deferred);
+      } else {
+        considerSummary(item.summary);
+      }
+    }
+  }
+  for (const row of input.observedMessages) considerRow(row);
+  const precedingClientIds = [
+    ...[...historyTerminalIds].slice(-MAX_TIMELINE_ANCHOR_IDS_PER_SOURCE),
+    ...[...messageIds].slice(-MAX_TIMELINE_ANCHOR_IDS_PER_SOURCE),
+  ];
+  if (precedingClientIds.length === 0 && afterCreatedAt === undefined) {
+    if (snapshot?.ready && !snapshot.hasMore && snapshot.items.length === 0) {
+      return { firstInSession: true };
+    }
+    return undefined;
+  }
+  return {
+    ...(precedingClientIds.length > 0 ? { precedingClientIds } : {}),
+    ...(afterCreatedAt !== undefined ? { afterCreatedAt } : {}),
+    ...(latestOrder?.rowid !== undefined ? { afterRowid: latestOrder.rowid } : {}),
+  };
+}
+
 export interface DurableOutboxRecord {
   version: 1;
   accountId: string;
@@ -91,6 +293,7 @@ export interface DurableOutboxRecord {
   retrySafe?: boolean;
   historyConfirmed?: boolean;
   historyAnchor?: DurableHistoryAnchor;
+  timelineAnchor?: DurableOutboxTimelineAnchor;
   historyConfirmation?: OutboxHistoryConfirmation;
   retryAfterConfirmedMiss?: true;
   error?: string;
@@ -193,7 +396,10 @@ export function isPendingHostCreation(record: DurableOutboxRecord): boolean {
   return record.creation?.needsHostCreation === true && hasUncreatedHostSession(record);
 }
 
-export const isPendingHostDialogueCreation = isPendingHostCreation;
+export function isPendingHostDialogueCreation(record: DurableOutboxRecord): boolean {
+  return hasUncreatedHostSession(record) && !record.chat && !record.creation?.cancelled
+    && (record.creation?.needsHostCreation === true || record.cancelRequested === true);
+}
 
 export function isDurableOutboxHandedOff(record: Pick<DurableOutboxRecord, 'state' | 'retrySafe' | 'historyConfirmed' | 'cleanupOutcome'>): boolean {
   return (record.state === "host-owned" && (record.retrySafe === true || record.historyConfirmed === true))
@@ -278,6 +484,7 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
     change: DurableOutboxRecord | null | ((current: DurableOutboxRecord) => DurableOutboxRecord | null),
     adding = false,
     expectedRecords: readonly DurableOutboxRecord[] = [],
+    beforePublish?: () => void,
   ): Promise<DurableOutboxRecord | null> => {
     const epoch = generation;
     await store.ready();
@@ -301,6 +508,11 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       if (next) await storage.setItem(keyFor(record), JSON.stringify(next));
       else await storage.removeItem(keyFor(record));
       if (record.accountId !== accountId || epoch !== generation) return next;
+      try {
+        beforePublish?.();
+      } catch {
+        console.warn('[outbox] attachment handoff failed after save');
+      }
       if (!next) records = records.filter(r => r !== current);
       else if (adding) records = [...records, next].sort(compareOutboxRecords);
       else {
@@ -383,13 +595,13 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       });
       return ready;
     },
-    async add(record: DurableOutboxRecord) {
+    async add(record: DurableOutboxRecord, beforePublish?: () => void) {
       if (!record.accountId || (!record.deviceId && !validChatDestination(record)))
         throw new Error("OUTBOX_OWNER_REQUIRED");
       await store.ready();
       if (records.some((r) => keyFor(r) === keyFor(record)))
         throw new Error("OUTBOX_DUPLICATE_ID");
-      await mutate(record, record, true);
+      await mutate(record, record, true, [], beforePublish);
     },
     update: (
       record: DurableOutboxRecord,
@@ -438,6 +650,7 @@ export function isLoadableOutboxRecord(
     && Array.isArray(row.uploads)
     && (row.historyConfirmed === undefined || typeof row.historyConfirmed === 'boolean')
     && (row.historyAnchor === undefined || isDurableHistoryAnchor(row.historyAnchor))
+    && (row.timelineAnchor === undefined || isDurableOutboxTimelineAnchor(row.timelineAnchor))
     && (row.historyConfirmation === undefined
       || row.historyConfirmation === 'unconfirmed'
       || row.historyConfirmation === 'requested')
@@ -475,6 +688,25 @@ function validChatDestination(row: DurableOutboxRecord): boolean {
 
 export type DurableOutboxStore = ReturnType<typeof createDurableOutbox>;
 
+export function observeConfirmedCreationCancellation(
+  store: DurableOutboxStore,
+  accountId: string,
+  deviceId: string,
+  sessionId: string,
+  onConfirmed: () => void,
+): () => void {
+  const creation = () => store.getSnapshot().find((r) => r.accountId === accountId && r.deviceId === deviceId
+    && r.item.sessionId === sessionId && r.creation && !r.creation.hostCreated && !r.chat);
+  let previous = creation();
+  return store.subscribe(() => {
+    const next = creation();
+    const confirmed = next && next.item.clientId === previous?.item.clientId && previous.cancelRequested
+      && !previous.cleanupOutcome && next.cleanupOutcome === 'cancelled' && !next.creation?.cancelled;
+    previous = next;
+    if (confirmed) onConfirmed();
+  });
+}
+
 export function observeDurableOutboxSending(
   store: DurableOutboxStore,
   deviceId: string,
@@ -504,7 +736,14 @@ export function observeDurableOutboxSending(
   });
 }
 
-export function withDurableUpload(
+export function matchesPendingOssUpload(
+  transfer: { kind: string; key?: string } | undefined,
+  attachment: { path: string },
+): boolean {
+  return transfer?.kind === 'oss' && !!transfer.key && parseAttachmentOssRef(attachment.path)?.ossKey === transfer.key;
+}
+
+function withDurableUpload(
   record: DurableOutboxRecord,
   slot: number,
   attachment: RemoteSerializedAttachment,
@@ -521,4 +760,22 @@ export function withDurableUpload(
       (id) => record.item.slotByLocalId[id] !== slot,
     ),
   };
+}
+
+export async function persistDurableUploadResult<T>(
+  record: DurableOutboxRecord,
+  slot: number,
+  attachment: RemoteSerializedAttachment,
+  save: (patch: Pick<DurableOutboxRecord, 'item' | 'uploads'>) => Promise<T>,
+  onCommitted?: (pending: DurableUploadPendingTransfer, attachment: RemoteSerializedAttachment) => void,
+): Promise<T> {
+  const pending = record.uploads.find(upload => upload.slot === slot)?.pendingTransfer;
+  const saved = await save({
+    item: withDurableUpload(record, slot, attachment),
+    uploads: pending ? record.uploads.map(upload =>
+      upload.slot === slot ? { ...upload, pendingTransfer: undefined } : upload,
+    ) : record.uploads,
+  });
+  if (pending) onCommitted?.(pending, attachment);
+  return saved;
 }

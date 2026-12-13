@@ -26,7 +26,6 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: vi.fn(() => ({ mode: 'cloud'
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({ useDeviceLinkDeviceList: () => ({ devices: [] }) }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: vi.fn(async () => true) }) }));
 vi.mock('../RemoteProvidersPage', () => ({ RemoteProvidersPage: probe('remote') }));
-vi.mock('../CloudProvidersSettings', () => ({ CloudProvidersSettings: probe('previous') }));
 
 import { CloudSettingsPanel } from '../CloudSettingsView';
 import { createTrialCloudSettingsClient } from '../trialClient';
@@ -75,13 +74,12 @@ describe('cloud settings providers page', () => {
       ),
     );
     expect(mounts.indexOf('remote unmount device-a')).toBeLessThan(mounts.indexOf('remote mount device-b'));
-    expect(mounts.some((entry) => entry.startsWith('previous'))).toBe(false);
   });
 
   it('mounts the remote page outside development builds too', async () => {
     vi.stubEnv('DEV', false);
     renderProviders({ current: 'device-a' });
     await screen.findByText('remote device-a');
-    expect(mounts.some((entry) => entry.startsWith('previous'))).toBe(false);
+    expect(mounts).toEqual(['remote mount device-a']);
   });
 });

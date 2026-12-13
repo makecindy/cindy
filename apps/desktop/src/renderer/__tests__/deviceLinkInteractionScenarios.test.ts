@@ -362,7 +362,7 @@ describe('device-link 远程交互往返 — plan_review', () => {
       if (becomesRemote) expect(write).not.toHaveBeenCalled();
       else {
         expect(write).toHaveBeenCalledTimes(1);
-        expect(write).toHaveBeenCalledWith({ requestId: 'local-plan', planFilePath: '/local/plan.md', content: 'Final draft' });
+        expect(write).toHaveBeenCalledWith({ sessionId: s, requestId: 'local-plan', planFilePath: '/local/plan.md', content: 'Final draft' });
       }
     } finally {
       vi.useRealTimers();
@@ -428,9 +428,10 @@ describe('device-link Desktop-only 确认 — 控制端只读投影', () => {
       resolve(__dirname, '..', 'features', 'cc-agent', 'CCAgentSessionView.tsx'),
       'utf8',
     );
-    const branchStart = src.indexOf(
-      "{!isSharedTaskPeer(remoteDeviceId ?? '') && (pendingPlanReview ||",
-    );
+    const blocked = src.match(/const composerBlocked = ([^;]+);/)?.[1];
+    expect(blocked).toContain("!isSharedTaskPeer(remoteDeviceId ?? '') && (pendingPlanReview ||");
+    expect(blocked).not.toContain('pendingRemoteDesktopConfirmation');
+    const branchStart = src.indexOf('{composerBlocked ? null :');
     const chatInput = src.indexOf('<ChatInput', branchStart);
     expect(branchStart).toBeGreaterThan(-1);
     expect(chatInput).toBeGreaterThan(branchStart);

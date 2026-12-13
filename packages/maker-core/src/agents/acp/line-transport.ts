@@ -1,7 +1,9 @@
 export interface AcpTransportClosed {
   reason: 'peer-exited' | 'closed-by-client' | 'protocol-error';
   detail?: string;
-  hostStopReason?: 'plugin-update';
+  hostStopReason?: 'plugin-update' | 'byok-model-relay-revoked';
+  byokBindingRemoved?: true;
+  startupFailure?: 'shared-service-timeout';
 }
 
 export interface AcpLineTransport {

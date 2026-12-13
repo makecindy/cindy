@@ -603,17 +603,21 @@ export function SchedulerPage() {
     : null;
 
   const handleCreate = useCallback(() => {
-    openForm({ targetDeviceId: defaultCreateTargetDeviceId });
-  }, [defaultCreateTargetDeviceId, openForm]);
+    openForm({
+      targetDeviceId: defaultCreateTargetDeviceId,
+      prefillWorkingDir: filterWorkingDir || null,
+    });
+  }, [defaultCreateTargetDeviceId, filterWorkingDir, openForm]);
 
   const handleCreateFromTemplate = useCallback(
     (template: ScheduleTemplate) => {
       openForm({
         targetDeviceId: defaultCreateTargetDeviceId,
         initialTemplate: template,
+        prefillWorkingDir: filterWorkingDir || null,
       });
     },
-    [defaultCreateTargetDeviceId, openForm],
+    [defaultCreateTargetDeviceId, filterWorkingDir, openForm],
   );
 
   const handleDuplicate = useCallback(

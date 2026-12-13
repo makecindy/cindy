@@ -104,6 +104,7 @@ export function createLibraryDbCore(opts: {
   onLog?: (msg: string, meta?: Record<string, unknown>) => void;
 }) {
   const open: OpenDatabases = {};
+  const unfinished = new Set<SqliteDatabase>();
 
   function requireOpen(dbPath: string): SqliteDatabase | null {
     return open[dbPath] ?? null;
@@ -112,13 +113,22 @@ export function createLibraryDbCore(opts: {
   async function openDatabase(dbPath: string): Promise<LibraryDbResult<{ opened: true }>> {
     if (open[dbPath]) return { ok: true, opened: true };
     const db = new opts.DatabaseCtor(dbPath, opts.nativeBinding ? { nativeBinding: opts.nativeBinding } : undefined);
-    db.pragma('journal_mode = WAL');
-    db.pragma('synchronous = NORMAL');
-    db.pragma('foreign_keys = ON');
-    db.pragma('busy_timeout = 5000');
-    db.pragma('temp_store = MEMORY');
-    db.pragma('cache_size = -16384');
-    db.pragma('mmap_size = 0');
+    unfinished.add(db);
+    try {
+      db.pragma('journal_mode = WAL');
+      db.pragma('synchronous = NORMAL');
+      db.pragma('foreign_keys = ON');
+      db.pragma('busy_timeout = 5000');
+      db.pragma('temp_store = MEMORY');
+      db.pragma('cache_size = -16384');
+      db.pragma('mmap_size = 0');
+    } catch (error) {
+      try { db.close(); }
+      catch (closeError) { throw new AggregateError([error,closeError],'Library database initialization and close failed'); }
+      unfinished.delete(db);
+      throw error;
+    }
+    unfinished.delete(db);
     open[dbPath] = db;
     return { ok: true, opened: true };
   }
@@ -130,12 +140,16 @@ export function createLibraryDbCore(opts: {
     try {
       db.close();
     } catch {
+      unfinished.add(db);
     }
     return true;
   }
 
   function closeAll(): void {
     for (const p of Object.keys(open)) closeDatabase(p);
+    for (const db of unfinished) {
+      try { db.close(); unfinished.delete(db); } catch {}
+    }
   }
 
   function execStatement(dbPath: string, sql: string, params: unknown): LibraryDbResult<{
@@ -316,6 +330,13 @@ export function createLibraryDbCore(opts: {
     openDatabase,
     closeDatabase,
     closeAll,
+    closeAllStrict() {
+      for (const db of unfinished) { db.close(); unfinished.delete(db); }
+      for (const [file, db] of Object.entries(open)) {
+        db.close();
+        delete open[file];
+      }
+    },
     execStatement,
     batch,
     migrate,

@@ -1,4 +1,4 @@
-import { constants as fsConstants, promises as fsp, statSync } from 'node:fs';
+import { constants as fsConstants, promises as fsp } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -77,13 +77,13 @@ export function isInjectedContextText(text: string): boolean {
 
 const CINDY_UI_LANGUAGE_NOTE = /\[UI language\] System note appended each turn\.[\s\S]*?Only user-facing error reports must use the interface language\.[ \t]*\n*/g;
 const CINDY_HOST_BLOCK = /<(cindy-[a-z0-9-]+|bot_persona)>[\s\S]*?<\/\1>\s*/g;
-const CINDY_TAGGED_PARAGRAPH = /^\[(?:消息来源|客户端说明|渠道说明|系统|UI_ACTION_TRIGGER|Session fork · internal context)\][^\n]*(?:\n(?!\n)[^\n]*)*\n*/gm;
+const CINDY_TAGGED_PARAGRAPH = /^\[(?:消息来源|客户端说明|输入说明|渠道说明|系统|UI_ACTION_TRIGGER|Session fork · internal context)\][^\n]*(?:\n(?!\n)[^\n]*)*\n*/gm;
 
 const CINDY_MARKER = new RegExp(
   [
     String.raw`\[UI language\] System note appended each turn`,
     String.raw`<(?:cindy-[a-z0-9-]+|bot_persona|ghost-roster|cindy-skills)>`,
-    String.raw`(?:^|\n)\[(?:(?:消息来源|客户端说明|渠道说明|系统|UI_ACTION_TRIGGER|Session fork · internal context)\]|From Orca Worker |From Orca Lead\b|Auto-bridged:)`,
+    String.raw`(?:^|\n)\[(?:(?:消息来源|客户端说明|输入说明|渠道说明|系统|UI_ACTION_TRIGGER|Session fork · internal context)\]|From Orca Worker |From Orca Lead\b|Auto-bridged:)`,
     String.raw`(?:^|\n)# Maker Memory\b`,
     String.raw`\bmcp__(?:cindy_[a-z0-9_]+|orca_worker_bridge|companion_import|lizi_[a-z0-9_]+)__`,
   ].join('|'),
@@ -170,14 +170,6 @@ export async function dirExists(p: string): Promise<boolean> {
   return !!stat?.isDirectory();
 }
 
-export function dirExistsSync(p: string): boolean {
-  try {
-    return statSync(p).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
 export async function fileExists(p: string): Promise<boolean> {
   const stat = await fsp.stat(p).catch(() => null);
   return !!stat?.isFile();
@@ -230,28 +222,6 @@ export function stringifyOutput(value: unknown): string {
   } catch {
     return String(value);
   }
-}
-
-export function decodeDashedPath(name: string, exists: (p: string) => boolean): string | null {
-  const tokens = name.replace(/^-+/, '').split('-').filter((t) => t.length > 0);
-  if (tokens.length === 0) return null;
-  const leading = process.platform === 'win32' && /^[A-Za-z]$/.test(tokens[0]!) ? `${tokens.shift()}:` : '';
-  let best: string | null = null;
-  let budget = 4000;
-  const walk = (i: number, current: string, segment: string): void => {
-    if (best || budget-- <= 0) return;
-    if (i === tokens.length) {
-      const full = `${current}/${segment}`;
-      if (exists(full)) best = full;
-      return;
-    }
-    const token = tokens[i]!;
-    walk(i + 1, current, `${segment}-${token}`);
-    const closed = `${current}/${segment}`;
-    if (exists(closed)) walk(i + 1, closed, token);
-  };
-  walk(1, leading, tokens[0]!);
-  return best;
 }
 
 export function envDir(name: string, homeDir: string): string | null {

@@ -22,6 +22,7 @@ const LAYOUT_ROUTE_COMPONENTS = new Set([
 const RUNTIME_REDIRECT_COMPONENTS = new Map([
   ['MainEntryRedirect', '(runtime home entry redirect)'],
   ['CCAgentIndexRedirect', '(runtime session redirect)'],
+  ['LegacyNewTaskRedirect', '/cc-agent/new'],
 ]);
 
 const SCAN_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.css', '.mjs', '.cjs', '.html']);

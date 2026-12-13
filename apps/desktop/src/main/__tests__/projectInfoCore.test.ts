@@ -35,6 +35,7 @@ vi.mock('../device-link/crossProcessLock.js', () => ({
 }));
 vi.mock('../projectDirectoryStore.js', () => ({
   readProjectDirectories: () => h.directories,
+  readProjectDirectoryIdentities: () => [],
   setProjectDirectories: h.setDirectories,
 }));
 vi.mock('../localDb/ipc/recentWorkdirsCore.js', () => ({

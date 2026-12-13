@@ -24,6 +24,7 @@ export interface GhostHarnessDecl {
   locales?: Record<string, GhostHarnessText>;
   hostModelRouting?: GhostHarnessHostModelRouting;
   standaloneProvider?: boolean;
+  byokModelRelay?: { protocol: 'anthropic-messages' };
   [key: string]: unknown;
 }
 
@@ -49,6 +50,7 @@ export type GhostHarnessesParse =
 export function parseGhostHarnesses(
   raw: unknown,
   node: { entry: string; entries?: readonly string[] } | undefined,
+  preserveHistorical = false,
 ): GhostHarnessesParse {
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > GHOST_HARNESSES_MAX) {
     return { ok: false, reason: `harnesses must be an array of 1–${GHOST_HARNESSES_MAX} engines` };
@@ -91,11 +93,19 @@ export function parseGhostHarnesses(
     if (item.standaloneProvider !== undefined && typeof item.standaloneProvider !== 'boolean') {
       return { ok: false, reason: `Harness ${id} standaloneProvider must be a boolean` };
     }
+    const relay = item.byokModelRelay;
+    const byokModelRelay = item.protocol === 'acp' && isRecord(relay)
+      && relay.protocol === 'anthropic-messages' && Object.keys(relay).length === 1
+      ? { protocol: 'anthropic-messages' as const } : undefined;
+    if (relay !== undefined && !byokModelRelay && !preserveHistorical) {
+      return { ok: false, reason: `Harness ${id} must declare byokModelRelay.protocol as anthropic-messages on an ACP engine` };
+    }
     const extensions = Object.fromEntries(Object.entries(item).filter(([key]) =>
-      !['id', 'name', 'description', 'protocol', 'entry', 'locales', 'hostModelRouting', 'standaloneProvider'].includes(key)
+      !['id', 'name', 'description', 'protocol', 'entry', 'locales', 'hostModelRouting', 'standaloneProvider', 'byokModelRelay'].includes(key)
       && !RESERVED_KEYS.has(key)));
     harnesses.push({
       ...extensions,
+      ...(byokModelRelay ? { byokModelRelay } : {}),
       id,
       name: item.name,
       ...(item.description !== undefined ? { description: item.description as string } : {}),
@@ -142,11 +152,11 @@ export const GHOST_HARNESS_GUEST_WORKSPACE_ARG = '--cindy-guest-workspace';
 export const GHOST_HARNESS_HOST_TOOLS_ONLY_ARG = '--cindy-host-tools-only';
 
 export const GHOST_HARNESS_ACCOUNT_DIR_ARG = '--cindy-account-dir';
-
 export const GHOST_HARNESS_MODEL_PROTOCOLS = [
   'openai-responses',
   'openai-chat',
   'anthropic-messages',
+  'google-generative-ai',
 ] as const;
 export type GhostHarnessModelProtocol = (typeof GHOST_HARNESS_MODEL_PROTOCOLS)[number];
 
@@ -154,6 +164,9 @@ export const GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV = 'CINDY_HOST_MODEL_PROXY_UR
 export const GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV = 'CINDY_HOST_MODEL_PROXY_TOKEN';
 export const GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV = 'CINDY_HOST_MODEL_PROTOCOL';
 export const GHOST_HARNESS_HOST_MODEL_ID_ENV = 'CINDY_HOST_MODEL_ID';
+export const GHOST_HARNESS_HOST_MODEL_PROFILE_DIR_ENV = 'CINDY_HOST_MODEL_PROFILE_DIR';
+export const GHOST_HARNESS_HOST_MODEL_CONTEXT_WINDOW_ENV = 'CINDY_HOST_MODEL_CONTEXT_WINDOW';
+export const GHOST_HARNESS_HOST_MODEL_MAX_OUTPUT_TOKENS_ENV = 'CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS';
 
 const HOST_MODEL_PROTOCOLS_MAX = 8;
 const HOST_MODEL_PROVIDERS_MAX = 16;

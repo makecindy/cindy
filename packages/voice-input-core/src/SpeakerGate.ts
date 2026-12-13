@@ -5,6 +5,7 @@ export type AudioGateEmit = (chunk: ArrayBuffer, trace?: AudioTrace) => void;
 export interface AudioGate {
   begin(emit: AudioGateEmit): void;
   push(chunk: ArrayBuffer, trace?: AudioTrace): void;
+  pendingAudioChunks?(): Iterable<{ pcm: ArrayBuffer; trace?: AudioTrace }>;
   finish(): Promise<void>;
   abort(): void;
 }
@@ -145,6 +146,12 @@ export class SpeakerGate implements AudioGate {
     this.vadCarry = concatFloat(this.vadCarry, toFloat(samples));
     const token = this.runToken;
     this.enqueue(token, () => this.analyze(token));
+  }
+
+  *pendingAudioChunks(): Iterable<{ pcm: ArrayBuffer; trace?: AudioTrace }> {
+    for (const { samples, trace } of this.held) {
+      yield { pcm: samples.buffer as ArrayBuffer, trace };
+    }
   }
 
   async finish(): Promise<void> {

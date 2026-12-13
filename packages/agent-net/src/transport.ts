@@ -1179,7 +1179,7 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
       activeStunServers = next;
       if (udp && added.length) queryStunServers(gathering, added);
     },
-    relayStalled() { relayUdp?.noteStall(); },
+    relayStalled(peerId?: string) { relayUdp?.noteStall(peerId); },
     relayUdpRttMs() { return closed ? null : relayUdp?.recentRttMs ?? null; },
     relayRoute() {
       if (!relay || closed) return null;

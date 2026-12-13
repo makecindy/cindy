@@ -9,6 +9,7 @@ import {
   refreshSessionListPreview,
 } from '../sessionTaskSummary.js';
 
+import { PROVIDER_SAFETY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import { createLogger } from '../logger.js';
 import {
   consumeLastAssistantPersistId,
@@ -20,6 +21,7 @@ import {
   markAssistantTurnCompleted,
   markAssistantTurnFailed,
   clearCodexPlanRowsForSession,
+  persistAcpPlanTerminal,
   persistCodexPlanOnDone,
   persistCodexPlanOnTerminalError,
   preserveTurnPersistStateForBackground,
@@ -38,7 +40,11 @@ import {
   isOversizedHistoryErrorData,
   isUnsupportedRequestOptionErrorData,
 } from './contextOverflowRollover.js';
-import { isTerminalTurnErrorEvent, type SessionListActivityTracker } from './sessionTurnActivityTracker.js';
+import {
+  isTerminalTurnErrorEvent,
+  resolveWorkerTerminalOutcome,
+  type SessionListActivityTracker,
+} from './sessionTurnActivityTracker.js';
 import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic } from './botGroupRuntimeFailure.js';
 import { ProductTurnUsageTargetTracker } from './turnWallClock.js';
 import { createWorkerTurnStartSequencer } from './workerTurnStartSequencer.js';
@@ -66,6 +72,7 @@ export interface FinishSessionTerminalEventDeps {
   readonly silentStopAutoResumeGuard: { noteProgress(sessionId: string): void };
   readonly saveRemoteNativeHistory?: (sessionId: string, data: unknown, anchor: string, persisted: Promise<unknown>) => void;
   readonly sessionListActivityTracker: SessionListActivityTracker;
+  readonly onTeammateTaskRefused?: (owner: ProductTurnFailureOwner) => Promise<void>;
   readonly onPluginTaskTerminal?: (sessionId: string, execution: { instanceId: string; generation: number }, outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted', outputMessageId?: string, inputClientIds?: string[]) => void;
   readonly onSuccessfulProductTurn?: (
     sessionId: string,
@@ -104,7 +111,7 @@ export interface FinishSessionTerminalEventDeps {
     ProductTurnUsageTargetTracker,
     'remember' | 'finish'
   >;
-  readonly agentInputCoordinatorHolder: Pick<
+  readonly agentInputCoordinatorHolder: (Pick<
     AgentInputCoordinator,
     | 'getQueueControlSnapshot'
     | 'getAutoResumeAttemptToken'
@@ -113,7 +120,7 @@ export interface FinishSessionTerminalEventDeps {
     | 'isAutoResumeDeferred'
     | 'getActiveInputClientId'
     | 'getProviderGroupSwitchHoldId'
-  > | null;
+  > & Partial<Pick<AgentInputCoordinator, 'isExecutionPaused'>>) | null;
   readonly contextOverflowRolloverHolder: Pick<
     ReturnType<typeof createContextOverflowRollover>,
     'claim' | 'tryRecover'
@@ -135,6 +142,9 @@ export interface FinishSessionTerminalEventDeps {
   ) => void;
   readonly log: Pick<ReturnType<typeof createLogger>, 'warn'>;
   readonly markTurnEndedAfterPersistDrain: (sessionId: string, event: AgentEvent) => void;
+  readonly hasPendingInMemoryAutoResumeRecovery?: (sessionId: string) => boolean;
+  readonly noteTurnEndHeldForAutoResume?: (sessionId: string, event: AgentEvent) => void;
+  readonly clearHeldTurnEndForAutoResume?: (sessionId: string) => void;
   readonly turnModelPromiseBySession: Map<string, Promise<string>>;
   readonly workerTurnStartSequencer: Pick<
     ReturnType<typeof createWorkerTurnStartSequencer>,
@@ -145,6 +155,7 @@ export interface FinishSessionTerminalEventDeps {
     sessionId: string,
     policy: QuietTurnArchivePolicy,
     turnToken: string,
+    excludeRunId?: string,
   ) => void;
   readonly onPresetSilentTurnNotified?: (sessionId: string) => void;
   readonly onSilentTurnSettled?: (sessionId: string, turnToken: string) => void;
@@ -236,18 +247,10 @@ export function finishSessionTerminalEvent(
       reason?: unknown;
       error?: { message?: unknown };
     } | null;
-    const workerTerminalFinalText =
-      typeof workerTerminalDoneData?.result === 'string' && workerTerminalDoneData.result.length > 0
-        ? workerTerminalDoneData.result
-        : '';
-    const workerTerminalDiagnostic = isTerminalTurnErrorEvent(event)
-      ? [
-          workerTerminalDoneData?.message,
-          workerTerminalDoneData?.sdkError,
-          workerTerminalDoneData?.reason,
-          workerTerminalDoneData?.error?.message,
-        ].find((value): value is string => typeof value === 'string' && value.trim().length > 0)
-      : undefined;
+    const workerTerminalOutcome = resolveWorkerTerminalOutcome(event);
+    const workerTerminalStatus = workerTerminalOutcome.status;
+    const workerTerminalFinalText = workerTerminalOutcome.finalText;
+    const workerTerminalDiagnostic = workerTerminalOutcome.diagnostic;
     const groupTerminal: BotGroupLaneTerminal | null = deps.botGroupChatServiceHolder ? {
       sessionId: session.id,
       activeInputClientId: groupLaneInputClientId,
@@ -402,6 +405,9 @@ export function finishSessionTerminalEvent(
           : null;
       persistCodexPlanOnTerminalError(session.id, errorTurnId);
     }
+    if (!isContinuationBoundary && session.agentKind === 'acp') {
+      persistAcpPlanTerminal(session.id, event);
+    }
     if (!isContinuationBoundary && event.source === 'codex' && event.type === 'done') {
       persistCodexPlanOnDone(
         session.id,
@@ -410,7 +416,20 @@ export function finishSessionTerminalEvent(
       );
     }
     if (!isContinuationBoundary) {
-      deps.markTurnEndedAfterPersistDrain(session.id, event);
+      const holdTurnEndForAutoResume =
+        event.turnScope !== 'background' &&
+        (deps.hasPendingInMemoryAutoResumeRecovery
+          ? deps.hasPendingInMemoryAutoResumeRecovery(session.id)
+          : deps.agentInputCoordinatorHolder?.isExecutionPaused?.(session.id) !== true &&
+            (autoResumeSuppressesPersist ||
+              deps.agentInputCoordinatorHolder?.isAutoResumePending(session.id) === true ||
+              deps.agentInputCoordinatorHolder?.isAutoResumeDeferred(session.id) === true));
+      if (holdTurnEndForAutoResume) {
+        deps.noteTurnEndHeldForAutoResume?.(session.id, event);
+      } else {
+        deps.clearHeldTurnEndForAutoResume?.(session.id);
+        deps.markTurnEndedAfterPersistDrain(session.id, event);
+      }
       if (event.type === 'done' && event.source === 'pi' && turnBoundaryAssistantPersistId) {
         deps.saveRemoteNativeHistory?.(session.id, event.data, turnBoundaryAssistantPersistId, drainPersistQueue());
       }
@@ -451,7 +470,8 @@ export function finishSessionTerminalEvent(
             event.sessionTurnGeneration,
           );
           if (settled.silenced && settled.quietArchive && settled.turnToken) {
-            deps.onQuietSilentTurnArchive?.(session.id, settled.quietArchive, settled.turnToken);
+            const excludeRunId = event.turnOrigin?.kind === 'scheduler' ? event.turnOrigin.runId : undefined;
+            deps.onQuietSilentTurnArchive?.(session.id, settled.quietArchive, settled.turnToken, excludeRunId);
           } else {
             if (!settled.silenced && settled.presetSilent) {
               deps.onPresetSilentTurnNotified?.(session.id);
@@ -462,7 +482,7 @@ export function finishSessionTerminalEvent(
           }
         }
       }
-      clearCodexPlanRowsForSession(session.id);
+      if (session.agentKind !== 'acp') clearCodexPlanRowsForSession(session.id);
     }
     preserveTurnPersistStateForBackground(session.id);
     resetTurnPersistState(session.id);
@@ -518,7 +538,7 @@ export function finishSessionTerminalEvent(
         ? observed : {};
       if (deps.stashProviderGroupHeldError?.(session.id, providerGroupDoneHoldId, detail, eventAgentMeta) !== false) {
         deps.stashProviderGroupHeldWorkerTerminal(session.id, providerGroupDoneHoldId, {
-          status: 'done', finalText: workerTerminalFinalText,
+          status: workerTerminalStatus, finalText: workerTerminalFinalText,
           diagnostic: workerTerminalDiagnostic, capture: workerTerminalCapture,
         }, groupTerminal);
         providerGroupHeldWorkerTerminal = true;
@@ -570,6 +590,10 @@ export function finishSessionTerminalEvent(
         !recoveryOwnsUnsuccessfulBoundary &&
         !autoResumeSuppressesPersist
       ) {
+        if (terminalOwner && isTerminalTurnErrorEvent(event) && event.turnScope !== 'background'
+          && !eventAgentMeta?.parentUuid && workerTerminalDoneData?.reason === PROVIDER_SAFETY_REFUSAL_REASON) {
+          void deps.onTeammateTaskRefused?.(terminalOwner).catch(() => deps.log.warn('Teammate refusal receipt could not be delivered'));
+        }
         notifyUnsuccessfulProductTurn();
       }
       if (
@@ -592,7 +616,7 @@ export function finishSessionTerminalEvent(
             await deps.workerTurnStartSequencer.waitForStart(session.id);
             await deps.orcaTeamServiceForEvents?.handleWorkerTerminalTurn({
               sessionId: session.id,
-              status: isTerminalTurnErrorEvent(event) ? 'error' : 'done',
+              status: workerTerminalStatus,
               finalText: workerTerminalFinalText,
               diagnostic: workerTerminalDiagnostic,
               capture: workerTerminalCapture,

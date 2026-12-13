@@ -93,11 +93,13 @@ enum IncomingShareSlot {
     }
   }
 
-  static func withLock<T>(at url: URL, wait: Bool = true, retryTimeoutMs: Int = 0, _ operation: () throws -> T) throws -> T {
+  static func withLock<T>(at url: URL, wait: Bool = true, retryTimeoutMs: Int = 0,
+                          checkCancellation: (() throws -> Void)? = nil, _ operation: () throws -> T) throws -> T {
+    try checkCancellation?()
     let fd = open(url.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
     guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     defer { close(fd) }
-    if wait {
+    if wait && checkCancellation == nil {
       guard flock(fd, LOCK_EX) == 0 else {
         throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
       }
@@ -105,9 +107,11 @@ enum IncomingShareSlot {
       let deadline = retryTimeoutMs > 0
         ? DispatchTime.now().uptimeNanoseconds + UInt64(retryTimeoutMs) * 1_000_000
         : 0
-      while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+      while true {
+        try checkCancellation?()
+        if flock(fd, LOCK_EX | LOCK_NB) == 0 { break }
         let code = errno
-        if (code == EWOULDBLOCK || code == EAGAIN) && deadline > 0 && DispatchTime.now().uptimeNanoseconds < deadline {
+        if (code == EWOULDBLOCK || code == EAGAIN) && (wait || (deadline > 0 && DispatchTime.now().uptimeNanoseconds < deadline)) {
           usleep(5_000)
           continue
         }
@@ -115,6 +119,7 @@ enum IncomingShareSlot {
       }
     }
     defer { flock(fd, LOCK_UN) }
+    try checkCancellation?()
     return try operation()
   }
 
@@ -144,11 +149,13 @@ enum IncomingShareSlot {
     }
   }
 
-  static func withStorage<T>(group: String, wait: Bool = true, retryTimeoutMs: Int = 0, _ operation: (Storage) throws -> T) throws -> T {
+  static func withStorage<T>(group: String, wait: Bool = true, retryTimeoutMs: Int = 0,
+                             checkCancellation: (() throws -> Void)? = nil, _ operation: (Storage) throws -> T) throws -> T {
     guard let root = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else {
       throw POSIXError(.ENOENT)
     }
-    return try withLock(at: root.appendingPathComponent(".cindy-incoming-share.lock"), wait: wait, retryTimeoutMs: retryTimeoutMs) {
+    return try withLock(at: root.appendingPathComponent(".cindy-incoming-share.lock"), wait: wait,
+                        retryTimeoutMs: retryTimeoutMs, checkCancellation: checkCancellation) {
       try operation(Storage(file: root.appendingPathComponent(".cindy-incoming-share.json"), group: group))
     }
   }

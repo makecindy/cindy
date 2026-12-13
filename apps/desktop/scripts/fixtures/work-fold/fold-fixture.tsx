@@ -33,7 +33,17 @@ const phases: ChatMessage[] = [
 const answer = say('answer', 92, '构建和测试都已通过。问题出在 `src/config.ts` 把 `timeoutMs` 写成了字符串，改回数字后类型检查通过，全部 214 个测试通过。',
   { assistantPhase: 'final_answer', turnCompleted: true });
 
+const generatedImage: ChatMessage[] = [
+  { ...say('poster-ask', 0, '画一张心动小镇的海报。'), role: 'user' },
+  { ...say('poster-plan', 2, 'Look at the town notes, then draw the poster.'), role: 'thinking', thinkingDurationMs: 1200 },
+  call('poster-notes', 4, 'Read', { file_path: '/repo/town.md' }), result('poster-notes', 5, '心动小镇：海边、花田和小火车。'),
+  { ...call('poster-draw', 6, 'generate_image', { ImageName: 'town_poster' }), acp: { kind: 'other' } },
+  result('poster-draw', 40, JSON.stringify({ text: 'Generated image town_poster', cindy_process_media: [{ kind: 'image', url: 'xdt-image://fixture/town-poster.png' }] })),
+  say('poster-answer', 42, '海报画好了：海边、花田和小火车都在画面里。', { assistantPhase: 'final_answer', turnCompleted: true }),
+];
+
 function rowsFor(scenario: string): ChatMessage[] {
+  if (scenario === 'generated-image') return generatedImage;
   if (scenario === 'single') return phases.slice(0, 7).filter((row) => row.clientId !== 'note-1');
   if (scenario === 'completed') return [...phases, result('test', 90, 'Tests: 214 passed'), answer];
   return phases;

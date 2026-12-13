@@ -1,3 +1,4 @@
+import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { isCindyMakeFamilySource } from '../../../../../shared/cindyMakeMerge';
 
@@ -35,7 +36,10 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { DialogueGroupMenu } from '../DialogueGroupMenu';
 import { useEffectiveSelectedMachineId } from '@/features/device-link/useMachineSwitcher';
-import { useRemoteDevices } from '@/features/device-link/remoteProjectsStore';
+import {
+  useRemoteDevices,
+  useRemoteUnreadScheduleRows,
+} from '@/features/device-link/remoteProjectsStore';
 import {
   projectOrderWriteLedger,
   resolveDisplayedProjectOrder,
@@ -88,6 +92,7 @@ import { useMainListEntries } from '../../hooks/useMainListEntries';
 import { sidebarPriorityContext } from '../../lib/sidebarPriorityContext';
 import { useViewedPriorityHold } from '../../hooks/useViewedPriorityHold';
 import { projectKeyComparisonKey } from '../../lib/projectGrouping';
+import { keepUnavailableOrHiddenRemoteKeys, type RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
 import { projectKeyForDeepLink } from '../../../../../shared/projectKeys';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { usePendingProjectFocus } from '@/state/pendingProjectFocus';
@@ -129,6 +134,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
 import type { SessionMoveTarget } from '../sessionMoveTarget';
 import { resolveCollapsedProjectAttentionTone } from '../projectCollapsedAttention';
+import { SidebarScrollAnchorProbe, type SidebarScrollAnchorTracker } from '../SidebarScrollAnchor';
 
 const CindyMakeCreateDialog = lazy(() =>
   import('@/components/cindy-make/CindyMakeCreateDialog').then((module) => ({
@@ -173,6 +179,7 @@ function ShowAllEntriesButton({ count, onClick }: { count: number; onClick: () =
 }
 
 export interface ProjectsSectionProps {
+  scrollAnchor?: SidebarScrollAnchorTracker;
   unclassified: Session[];
   inboxSessions?: readonly Session[];
   inboxNow?: number;
@@ -180,6 +187,7 @@ export interface ProjectsSectionProps {
   inboxLocalUrgentSessionIds?: ReadonlySet<string>;
   inboxPriorityContext?: MainListPriorityContext;
   onInboxAction?: TaskInboxProps['onAction'];
+  inboxCompletionSettlement?: TaskInboxProps['completionSettlement'];
   inboxHealthAlerts?: readonly EnvironmentHealthAlert[];
   onInboxHealthAlertAction?: (action: EnvironmentHealthAction, alert: EnvironmentHealthAlert) => void;
   onDismissInboxHealthAlert?: (fingerprint: string) => void;
@@ -191,6 +199,7 @@ export interface ProjectsSectionProps {
   dialogueCount?: number;
   pluginHarnesses?: readonly SidebarPluginHarness[];
   allProjectKeysForOrder: readonly string[];
+  remoteProjectCatalogsForOrder?: RemoteProjectCatalogs;
   filter: UseSidebarFilterReturn;
   collapsed: Set<string>;
   isAllCollapsed: boolean;
@@ -229,6 +238,7 @@ export interface ProjectsSectionProps {
 }
 
 export function ProjectsSection({
+  scrollAnchor,
   unclassified,
   inboxSessions,
   inboxNow,
@@ -236,6 +246,7 @@ export function ProjectsSection({
   inboxLocalUrgentSessionIds,
   inboxPriorityContext,
   onInboxAction,
+  inboxCompletionSettlement,
   inboxHealthAlerts,
   onInboxHealthAlertAction,
   onDismissInboxHealthAlert,
@@ -247,6 +258,7 @@ export function ProjectsSection({
   dialogueCount = 0,
   pluginHarnesses,
   allProjectKeysForOrder,
+  remoteProjectCatalogsForOrder,
   filter,
   collapsed,
   activeSessionId,
@@ -288,7 +300,7 @@ export function ProjectsSection({
     () => new Map(remoteDevices.map((device) => [device.deviceId, device.deviceName])),
     [remoteDevices],
   );
-  const localPlatform = window.electronAPI.platform;
+  const localPlatform = useRemoteProjectKeyScope(window.electronAPI.platform);
   const projectComparisonKey = useCallback(
     (projectKey: string) => projectKeyComparisonKey(projectKey, localPlatform) ?? projectKey,
     [localPlatform],
@@ -371,13 +383,16 @@ export function ProjectsSection({
           comparisonKey: projectComparisonKey,
         });
       const persistViewer = (order: readonly string[]) => {
+        const viewerKeys = keepUnavailableOrHiddenRemoteKeys(
+          projectKeysForOrderBaseline, filter.manualProjectOrder, localPlatform, remoteProjectCatalogsForOrder,
+        );
         const fullOrder = normalizeManualProjectOrder(
           filter.manualProjectOrder,
-          projectKeysForOrderBaseline,
+          viewerKeys,
           localPlatform,
         );
         const merged = mergeOrder(fullOrder, order);
-        filter.setManualProjectOrder(merged, projectKeysForOrderBaseline);
+        filter.setManualProjectOrder(merged, viewerKeys);
         if (filter.projectOrder !== 'custom') filter.setProjectOrder('custom');
       };
       if (
@@ -408,12 +423,12 @@ export function ProjectsSection({
         scope.deviceId
       ) {
         const deviceId = scope.deviceId;
-        const remoteKeys = projectKeysForOrderBaseline.filter((key) =>
-          key.startsWith(`device:${encodeURIComponent(deviceId)}:`),
-        );
         const current =
           controllerManualOrderForDevice(deviceId, remoteHostProjectOrders.orders.get(deviceId)) ??
           [];
+        const remoteKeys = keepUnavailableOrHiddenRemoteKeys(
+          projectKeysForOrderBaseline, current, localPlatform, remoteProjectCatalogsForOrder,
+        ).filter(key => key.startsWith(`device:${encodeURIComponent(deviceId)}:`));
         const fullOrder = normalizeManualProjectOrder(current, remoteKeys, localPlatform);
         const next = mergeOrder(fullOrder, visibleNewOrder);
         void remoteHostProjectOrders
@@ -432,6 +447,7 @@ export function ProjectsSection({
       filter,
       localHostProjectOrder,
       projectKeysForOrderBaseline,
+      remoteProjectCatalogsForOrder,
       remoteHostProjectOrders,
       selectedMachineForOrder,
       localPlatform,
@@ -444,7 +460,8 @@ export function ProjectsSection({
 
   const attentionKinds = useSessionAttentionKindsWithOrcaLeads();
   const urgentSet = useSessionAttentionUrgencySet();
-  const remoteActivityRevision = useRemoteSessionActivityRevision();
+  const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
+  const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
   const collapsedAttentionToneFor = useCallback(
     (sessions: readonly Session[]) =>
       resolveCollapsedProjectAttentionTone({
@@ -453,11 +470,19 @@ export function ProjectsSection({
         notifications,
         attentionKinds,
         urgentSessionIds: urgentSet,
+        remoteUnreadScheduleRows,
         remotePhaseOf: (sessionId, deviceId) =>
           getRemoteSessionActivity(sessionId, deviceId)?.phase,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- remoteActivityRevision 代表 getRemoteSessionActivity 读到的整表内容
-    [runningSessionIds, notifications, attentionKinds, urgentSet, remoteActivityRevision],
+    [
+      runningSessionIds,
+      notifications,
+      attentionKinds,
+      urgentSet,
+      remoteUnreadScheduleRows,
+      remoteActivityRevision,
+    ],
   );
   const viewedIdForSort = viewedSessionId ?? activeSessionId;
   const naturalPriorityContext = useMemo(() => {
@@ -466,7 +491,12 @@ export function ProjectsSection({
       if (kind === 'awaiting' || kind === 'error') waiting.add(sessionId);
     }
     return sidebarPriorityContext(
-      { runningSessionIds, attentionSessionIds: notifications, waitingSessionIds: waiting },
+      {
+        runningSessionIds,
+        attentionSessionIds: notifications,
+        waitingSessionIds: waiting,
+        remoteUnreadScheduleRows,
+      },
       [
         ...projects.flatMap((project) => project.sessions),
         ...dialogues,
@@ -480,6 +510,7 @@ export function ProjectsSection({
     notifications,
     urgentSet,
     attentionKinds,
+    remoteUnreadScheduleRows,
     projects,
     dialogues,
     unclassified,
@@ -508,21 +539,10 @@ export function ProjectsSection({
     viewedPriorityHold.recentlyViewedAtMs = priorityHold.recentlyViewedAtMs;
   }, [hasPairedPriority, priorityHold]);
 
-  const lampAgg = useMemo(() => {
-    const cache = new WeakMap<readonly Session[], SessionLampAggregate>();
-    return (list: readonly Session[]): SessionLampAggregate => {
-      const previous = cache.get(list);
-      const lamp = aggregateSessionLamps(list, {
-        runningSessionIds, notifications, attentionKinds, urgentSessionIds: urgentSet,
-      });
-      if (previous?.running === lamp.running && previous.dotTone === lamp.dotTone) return previous;
-      cache.set(list, lamp);
-      return lamp;
-    };
-  },
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- remoteActivityRevision 代表 remoteLampOf 读到的整表内容
-    [runningSessionIds, notifications, attentionKinds, urgentSet, remoteActivityRevision],
-  );
+  const lampAgg = (list: readonly Session[]): SessionLampAggregate =>
+    aggregateSessionLamps(list, {
+      runningSessionIds, notifications, attentionKinds, urgentSessionIds: urgentSet,
+    });
   const sortingPriorityContext = filter.sortBy === 'priority' ? priorityContext : undefined;
   const startingSessionIds = useStartingSessionIds();
   const startingTurnBaselines = useRef(new Map<string, number>());
@@ -574,6 +594,7 @@ export function ProjectsSection({
     [unclassified, unclassifiedHidden, deviceGroupingActive],
   );
   const mixedEntries = useMainListEntries({
+    projectKeyScope: localPlatform,
     projects,
     dialogues,
     unclassified: mixedUnclassified,
@@ -678,6 +699,7 @@ export function ProjectsSection({
   const deviceSections = useMemo<MainListDeviceSection[]>(() => {
     if (!deviceGroupingActive) return [{ deviceId: null, entries: [...visibleMixedEntries] }];
     return splitEntriesByDevice(mixedEntries, [...(remoteDeviceIndex?.keys() ?? [])], {
+      projectKeyScope: localPlatform,
       onlineDeviceIds: onlineDeviceSectionIds(remoteDeviceIndex, selectedMachineId),
       sortBy: filter.sortBy,
       projectOrder: displayedProjectOrder.projectOrder,
@@ -693,6 +715,7 @@ export function ProjectsSection({
     filter.sortBy,
     displayedProjectOrder.projectOrder,
     displayedProjectOrder.manualProjectOrder,
+    localPlatform,
     priorityContext,
   ]);
   const deviceNameSources = useMemo(() => deviceSections.flatMap((section) => section.deviceId ? [{
@@ -893,7 +916,11 @@ export function ProjectsSection({
       }
       parentSectionCollapsed={false}
       lamp={lampAgg(project.sessions)}
-      foldExemptSessionIds={lampFoldExemptIds}
+      foldExemptSessionIds={
+        lampFoldExemptIds.size > 0 && project.sessions.some((session) => lampFoldExemptIds.has(session.id))
+          ? lampFoldExemptIds
+          : undefined
+      }
       activeSessionId={
         project.sessions.some((session) => session.id === activeSessionId)
           ? activeSessionId
@@ -1077,6 +1104,7 @@ export function ProjectsSection({
 
   return (
     <div className="flex flex-col gap-0.5 w-full">
+      <SidebarScrollAnchorProbe tracker={scrollAnchor} />
       {makeCreateOpen && (
         <Suspense fallback={null}>
           <CindyMakeCreateDialog onOpenChange={setMakeCreateOpen} />
@@ -1385,6 +1413,7 @@ export function ProjectsSection({
           selectedSessionIds={selectedSessionIds}
           onSessionClick={onSessionClick}
           onAction={onInboxAction ?? onAction}
+          completionSettlement={inboxCompletionSettlement}
           onRename={onRename}
           onTogglePin={onTogglePin}
           onMoveSession={onMoveSession}

@@ -1,4 +1,5 @@
 import {
+  applyAgentDeviceModelChoice,
   applyAppDefaultModelSelection,
   getDraftForOwnerPreferenceSync,
   getDraftPermissionPreference,
@@ -17,6 +18,7 @@ import {
   setAgentDeviceModelFast,
   snapshotAllAgentDeviceModelMemoryForOwner,
 } from '@/state/agentDeviceModelMemory';
+import { sanitizeAgentDeviceId } from '../../shared/agentDeviceId';
 import type { AppDefaultModelSelection } from '../../shared/appDefaultModelSelection';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 import type { Effort } from '@/lib/userPreferences.types';
@@ -127,4 +129,40 @@ export function applyAppDefaultModelSelectionAndSyncMemory(selection: AppDefault
     }
   }
   return true;
+}
+
+export interface AgentDeviceModelPreference {
+  agentDeviceId: unknown;
+  agentDeviceName?: unknown;
+  agent: 'claude-code' | 'codex' | 'pi';
+  providerId: string;
+  modelId: string;
+  effort?: string;
+  fast?: boolean | 'ultrafast';
+  markModelChoice: boolean;
+}
+
+export function applyAgentDeviceModelPreference(preference: AgentDeviceModelPreference): boolean {
+  const agentDeviceId = sanitizeAgentDeviceId(preference.agentDeviceId);
+  const providerId = preference.providerId.trim();
+  if (!agentDeviceId || !providerId || !preference.modelId) return false;
+  if (preference.effort !== undefined) {
+    setAgentDeviceModelEffort(agentDeviceId, preference.agent, providerId, preference.modelId, preference.effort as Effort);
+  }
+  if (preference.fast !== undefined) {
+    setAgentDeviceModelFast(agentDeviceId, preference.agent, providerId, preference.modelId, preference.fast);
+  }
+  if (!preference.markModelChoice) return false;
+  const agentDeviceName = typeof preference.agentDeviceName === 'string'
+    ? preference.agentDeviceName.trim()
+    : '';
+  return applyAgentDeviceModelChoice({
+    agentDeviceId,
+    ...(agentDeviceName ? { agentDeviceName } : {}),
+    agent: preference.agent,
+    providerId,
+    model: preference.modelId,
+    effort: (preference.effort ?? '') as Effort,
+    fastMode: preference.fast ?? false,
+  });
 }

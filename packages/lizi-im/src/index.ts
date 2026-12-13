@@ -56,7 +56,11 @@ export type {
   InteractiveCardButton,
   InteractiveCardSpec,
   StreamingTextHandle,
+  StreamingReplaceOptions,
   StreamingFinalizeOptions,
+  StreamingPlanItem,
+  StreamingPlanItemStatus,
+  StreamingPlanSnapshot,
   StreamingProcessRecord,
   SendFileResult,
 } from './types.js';
@@ -237,3 +241,5 @@ export type { BlueBubblesState, BlueBubblesStateStorage } from './bluebubbles/st
 export { LocalWebhookReceiver } from './localWebhook.js';
 
 export { applyBlueBubblesReceiptUpdate, type BlueBubblesReceiptUpdate } from './bluebubbles/state.js';
+
+export type { FileDeliveryPayload } from './feishu/fileDeliveryLedger.js';

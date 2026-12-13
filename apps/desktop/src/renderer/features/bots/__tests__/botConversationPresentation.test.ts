@@ -772,3 +772,126 @@ describe('companion closing reply and read position', () => {
       .toEqual(['progress', 'final']);
   });
 });
+
+describe('botProcessItems duration', () => {
+  const at = (offsetMs: number) => new Date(Date.parse('2026-10-15T08:00:00Z') + offsetMs).toISOString();
+
+  it('preserves full turn duration across a single fast tool call instead of collapsing to child span', () => {
+    const fastTool: RenderItem = {
+      type: 'tool_segment',
+      key: 'tools-handoff',
+      toolCalls: [{ clientId: 'handoff', role: 'tool_use', content: '', createdAt: at(8_000) } as ChatMessage],
+      resultMap: new Map([['handoff', 'ok']]),
+      settledIds: new Set(['handoff']),
+      resultTsMap: new Map([['handoff', Date.parse(at(8_050))]]),
+    };
+    const rows: RenderItem[] = [
+      message('wake', 'user', 'Delegated task completed', { createdAt: at(0), isSyntheticTrigger: true }),
+      fastTool,
+      message('answer', 'assistant', 'Done and verified', { createdAt: at(25_000), turnCompleted: true }),
+    ];
+    const items = botProcessItems(groupWorkRuns(rows, false), false);
+    const journal = items.find(item => item.type === 'work_group');
+    expect(journal?.type === 'work_group' && [journal.startedAtMs, journal.durationMs]).toEqual([Date.parse(at(0)), 25_000]);
+  });
+
+  it('preserves deferred history work group duration alone and when merged with commentary before final reply', () => {
+    const deferred = {
+      owner: {}, key: 'range', expanded: false, loading: false, failed: false,
+      previewComplete: false, toggle: vi.fn(), retry: vi.fn(), setVisible: vi.fn(),
+    };
+    const collapsed: RenderItem = {
+      type: 'work_group',
+      key: 'work-deferred',
+      children: [],
+      deferred,
+      startedAtMs: Date.parse(at(0)),
+      durationMs: 40_000,
+      isStreaming: false,
+    };
+    const alone = botProcessItems([collapsed, message('final', 'assistant', 'Summary', { createdAt: at(40_000), turnCompleted: true })], false);
+    expect(alone[0]?.type === 'work_group' && [alone[0].startedAtMs, alone[0].durationMs]).toEqual([Date.parse(at(0)), 40_000]);
+
+    const withCommentary = botProcessItems([
+      collapsed,
+      message('note', 'assistant', 'Wrapping up', { createdAt: at(40_000), assistantPhase: 'commentary' }),
+      message('final', 'assistant', 'Summary', { createdAt: at(52_000), turnCompleted: true }),
+    ], false);
+    expect(withCommentary[0]?.type === 'work_group' && [withCommentary[0].startedAtMs, withCommentary[0].durationMs]).toEqual([Date.parse(at(0)), 52_000]);
+  });
+
+  it('keeps split summary durations intact through botProcessItems', () => {
+    const summary: RenderItem = {
+      type: 'work_group',
+      key: 'work-summary-x',
+      isStreaming: false,
+      startedAtMs: Date.parse(at(0)),
+      durationMs: 10_000,
+      children: [
+        message('note', 'assistant', 'Checking', { createdAt: at(1_000) }),
+        { type: 'work_group', key: 'work-a', isStreaming: false, children: [tool('a')] },
+        message('told', 'assistant', 'Sent update', { createdAt: at(4_000), explicitDelivery: true }),
+        message('after', 'assistant', 'Continuing', { createdAt: at(6_000) }),
+        { type: 'work_group', key: 'work-b', isStreaming: false, children: [tool('b')] },
+      ],
+    };
+    const result = botProcessItems([
+      message('u', 'user', 'Check'),
+      summary,
+      message('final', 'assistant', 'Final', { createdAt: at(10_000), turnCompleted: true }),
+    ], false);
+    const journals = result.filter((item): item is Extract<RenderItem, { type: 'work_group' }> => item.type === 'work_group');
+    expect(journals.map(journal => [journal.startedAtMs, journal.durationMs])).toEqual([
+      [Date.parse(at(0)), 4_000],
+      [Date.parse(at(4_000)), 6_000],
+    ]);
+  });
+
+  it('ends commentary at a hidden wake-up and times the new turn separately', () => {
+    const rows = [
+      message('u', 'user', 'Start check', { createdAt: at(0) }),
+      message('old-note', 'assistant', 'Checking', { createdAt: at(5_000), assistantPhase: 'commentary' }),
+      message('wake', 'user', '[UI_ACTION_TRIGGER] Wake up', { createdAt: at(300_000), isSyntheticTrigger: true }),
+      message('new-note', 'assistant', 'Checking again', { createdAt: at(305_000), assistantPhase: 'commentary' }),
+      message('final', 'assistant', 'Done', { createdAt: at(310_000), turnCompleted: true }),
+    ];
+    const items = botProcessItems(groupWorkRuns(rows, false), false);
+
+    expect(items.map(item => item.type === 'work_group'
+      ? [item.startedAtMs, item.durationMs, allKeys(item.children)] : item.key)).toEqual([
+      'msg-u',
+      [Date.parse(at(0)), 5_000, ['msg-old-note']],
+      [Date.parse(at(300_000)), 10_000, ['msg-new-note']],
+      'msg-final',
+    ]);
+  });
+
+  it('spans standalone commentary from user boundary to reply without stretching across later turns or gaps', () => {
+    const standalone = botProcessItems([
+      message('u', 'user', 'Check status', { createdAt: at(0) }),
+      message('note', 'assistant', 'Looking into it', { createdAt: at(5_000), assistantPhase: 'commentary' }),
+      message('final', 'assistant', 'All green', { createdAt: at(22_000), turnCompleted: true }),
+    ], false);
+    expect(standalone[1]?.type === 'work_group' && [standalone[1].startedAtMs, standalone[1].durationMs]).toEqual([Date.parse(at(0)), 22_000]);
+
+    const aborted = botProcessItems([
+      message('u1', 'user', 'Run check', { createdAt: at(0) }),
+      { type: 'work_group', key: 'work-aborted', isStreaming: false, startedAtMs: Date.parse(at(0)), durationMs: 10_000, children: [tool('t1')] },
+      message('u2', 'user', 'Never mind', { createdAt: at(300_000) }),
+    ], false);
+    expect(aborted[1]?.type === 'work_group' && [aborted[1].startedAtMs, aborted[1].durationMs]).toEqual([Date.parse(at(0)), 10_000]);
+
+    const syntheticAfterUser = botProcessItems([
+      message('u1', 'user', 'Keep watching', { createdAt: at(0) }),
+      { type: 'work_group', key: 'work-woke', isStreaming: false, startedAtMs: Date.parse(at(300_000)), durationMs: 15_000, children: [tool('t2')] },
+      message('reply', 'assistant', 'Update ready', { createdAt: at(315_000), turnCompleted: true }),
+    ], false);
+    expect(syntheticAfterUser[1]?.type === 'work_group' && [syntheticAfterUser[1].startedAtMs, syntheticAfterUser[1].durationMs]).toEqual([Date.parse(at(300_000)), 15_000]);
+
+    const unknownDuration = botProcessItems([
+      { type: 'work_group', key: 'work-opaque', isStreaming: false, startedAtMs: Date.parse(at(0)), children: [],
+        deferred: { owner: {}, key: 'k', expanded: false, loading: false, failed: false, previewComplete: false, toggle: vi.fn(), retry: vi.fn() } },
+    ], false);
+    expect(unknownDuration[0]?.type === 'work_group' && unknownDuration[0].durationMs).toBeUndefined();
+  });
+});

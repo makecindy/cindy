@@ -362,6 +362,25 @@ describe('what gets synced', () => {
     expect(files['.claude/skills/zz-small/SKILL.md']).toBe('small');
     expect(files['.claude/agents/helper.md']).toBe('helper');
   });
+
+  it('skips disabled project skills including nested namespace skills', async () => {
+    const project = path.join(root, 'proj-disabled-skills');
+    const kept = path.join(project, '.agents', 'skills', 'kept', 'SKILL.md');
+    const disabledTop = path.join(project, '.agents', 'skills', 'off', 'SKILL.md');
+    const disabledNested = path.join(project, '.agents', 'skills', 'team', 'off-nested', 'skill.md');
+    const keptNested = path.join(project, '.agents', 'skills', 'team', 'kept-nested', 'SKILL.md');
+    write(kept, 'kept');
+    write(disabledTop, 'off');
+    write(disabledNested, 'off nested');
+    write(keptNested, 'kept nested');
+    const files = decode(await collectProjectInstructionFiles(project, {
+      disabledSkillPaths: [disabledTop, disabledNested],
+    }));
+    expect(files).toEqual({
+      '.agents/skills/kept/SKILL.md': 'kept',
+      '.agents/skills/team/kept-nested/SKILL.md': 'kept nested',
+    });
+  });
 });
 
 describe('collectPersonalConfig', () => {
@@ -442,6 +461,58 @@ describe('collectPersonalConfig', () => {
       { path: '.agents/skills/review/SKILL.md', data: '' },
     ], { env: {}, home });
     expect(pi.personal.files).toEqual([]);
+  });
+
+  it('syncs repo ancestor .agents/skills up to the git root with precedence, namespace and disabled filtering', async () => {
+    const home = path.join(root, 'home-anc');
+    const repo = path.join(root, 'repo-anc');
+    const sub = path.join(repo, 'apps', 'web');
+    const outside = path.join(root, 'outside-anc');
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    write(path.join(sub, '.agents', 'skills', 'shared', 'SKILL.md'), 'subdir copy');
+    write(path.join(sub, '.agents', 'skills', 'team', 'local', 'SKILL.md'), 'local nested');
+    write(path.join(repo, '.agents', 'skills', 'shared', 'SKILL.md'), 'repo copy');
+    write(path.join(repo, '.agents', 'skills', 'repo-only', 'SKILL.md'), 'repo skill');
+    write(path.join(repo, '.agents', 'skills', 'repo-off', 'SKILL.md'), 'repo disabled');
+    write(path.join(repo, '.agents', 'skills', 'team', 'repo-nested', 'SKILL.md'), 'repo nested');
+    write(path.join(repo, '.agents', 'skills', 'team', 'notes.md'), 'shared team notes');
+    write(path.join(outside, 'escaped', 'SKILL.md'), 'escaped');
+    linkDir(path.join(outside, 'escaped'), path.join(repo, '.agents', 'skills', 'escaped'));
+    write(path.join(home, '.agents', 'skills', 'repo-only', 'SKILL.md'), 'home copy');
+    write(path.join(home, '.agents', 'skills', 'home-only', 'SKILL.md'), 'home skill');
+    write(path.join(home, '.claude', 'skills', 'team', 'demo', 'SKILL.md'), 'claude nested');
+    write(path.join(home, '.claude', 'skills', 'team', 'notes.md'), 'claude shared notes');
+    write(path.join(home, '.claude', 'skills', 'team', 'deep', 'sub', 'ref.md'), 'deep ref');
+
+    const projectFiles = await collectProjectInstructionFiles(sub);
+    const result = await collectPersonalConfig('pi', projectFiles, {
+      env: {},
+      home,
+      workingDir: sub,
+      disabledSkillPaths: [path.join(repo, '.agents', 'skills', 'repo-off', 'SKILL.md')],
+    });
+    expect(decode(result.personal.files)).toEqual({
+      '.agents/skills/repo-only/SKILL.md': 'repo skill',
+      '.agents/skills/team/repo-nested/SKILL.md': 'repo nested',
+      '.agents/skills/team/notes.md': 'shared team notes',
+      '.agents/skills/home-only/SKILL.md': 'home skill',
+    });
+    expect(result.roots.sort((a, b) => a.relative.localeCompare(b.relative))).toEqual([
+      { relative: '.agents/skills/home-only', local: path.join(home, '.agents', 'skills', 'home-only') },
+      { relative: '.agents/skills/repo-only', local: path.join(repo, '.agents', 'skills', 'repo-only') },
+      { relative: '.agents/skills/team/notes.md', local: path.join(repo, '.agents', 'skills', 'team', 'notes.md') },
+      { relative: '.agents/skills/team/repo-nested', local: path.join(repo, '.agents', 'skills', 'team', 'repo-nested') },
+    ]);
+
+    const claudeResult = await collectPersonalConfig('claude-code', [], { env: {}, home });
+    expect(decode(claudeResult.personal.files)).toEqual({
+      '.claude/skills/team/demo/SKILL.md': 'claude nested',
+      '.claude/skills/team/notes.md': 'claude shared notes',
+      '.claude/skills/team/deep/sub/ref.md': 'deep ref',
+    });
+    expect(claudeResult.roots).toEqual([
+      { relative: '.claude/skills/team', local: path.join(home, '.claude', 'skills', 'team') },
+    ]);
   });
 
   it('brings managed Skills whole where the agent looks for them and leaves out disabled personal Skills', async () => {

@@ -81,7 +81,8 @@ export function createGeneratedImageStorage(ports: GeneratedImageStoragePorts) {
   const blobUrl = (hash: string, ext: string) => ports.blobUrl(hash, ext);
   const ingestMedia = (params: IngestMediaParams, db?: LedgerDb) => ports.ingestMedia(params, db);
 
-  function captureGeneratedImageStorage(): GeneratedImageStorageScope {
+  function captureGeneratedImageStorage(checkAdmission?: () => void): GeneratedImageStorageScope {
+    checkAdmission?.();
     const owner = getActiveAppSession();
     const snapshot = getCurrentDbClientSnapshot();
     if (
@@ -92,6 +93,7 @@ export function createGeneratedImageStorage(ports: GeneratedImageStoragePorts) {
     )
       throw new Error('HOST_NOT_READY');
     const assertCurrent = () => {
+      checkAdmission?.();
       const active = getActiveAppSession();
       if (
         isAppSessionBoundaryPending() ||

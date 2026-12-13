@@ -4,6 +4,8 @@ import ts from 'typescript';
 import type { ProviderView } from '@cindy/model-providers';
 import { createIpcError } from '../../../shared/ipc-errors';
 import { checkDeviceRoute } from '../../remote-agent/controller/deviceRouteCheck';
+import { invokeProviderMetadataContinuity, invalidateProviderMetadataContinuity } from '../../device-link/providerMetadataContinuity';
+import type { InvokeResultPayload } from '@cindy/device-link';
 import { readDeviceProviderCatalog } from '../../remote-agent/controller/deviceCatalog';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler';
 import { applyScheduledModelSelection, createScheduledModelScope, createScheduledModelSelectionResolver, resolveScheduledModelSelection, type ScheduledModelSelection } from '../scheduledModelSelection';
@@ -15,6 +17,7 @@ import { assertModelRouteUsableWith, type ModelRouteAdmissionPorts } from '../mo
 import type { ModelRouteVerdict } from '../../maker-host/model-route-guard';
 import type { AgentKind } from '@cindy/maker-core';
 
+vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://qa.invalid' }));
 vi.mock('../../maker-host/model-disable-store.js', () => ({
   readModelDisableOverrides: () => ({ disabledModels: {}, disabledProviders: {} }),
 }));
@@ -226,6 +229,7 @@ const register = ts.createSourceFile('register.ts', readFileSync(new URL('../reg
 function registeredFunction(name: string, deps: Record<string, unknown>) {
   let declaration: ts.FunctionDeclaration | ts.ArrowFunction | undefined;
   const visit = (node: ts.Node) => {
+    if (ts.isPropertyAssignment(node) && node.name.getText(register) === name && ts.isArrowFunction(node.initializer)) declaration = node.initializer;
     if (ts.isFunctionDeclaration(node) && node.name?.text === name) declaration = node;
     if (ts.isVariableDeclaration(node) && node.name.getText(register) === name && node.initializer && ts.isArrowFunction(node.initializer)) declaration = node.initializer;
     ts.forEachChild(node, visit);
@@ -484,6 +488,47 @@ describe('production restoration rejection classification', () => {
         ? 'INVALID_PARAMS' : 'MODEL_SELECTION_UNAVAILABLE',
     });
   });
+  it('opens the local group task on the selected Pi route after a slow same-account catalog refresh', async () => {
+    vi.useFakeTimers();
+    const route = { harness: 'pi', providerId: 'custom', model: 'selected', agentDeviceId: 'B' };
+    const reply: InvokeResultPayload = { ok: true, result: { providerContinuity: { stale: false, remainingMs: 60000 },
+      providers: [{ id: route.providerId, name: 'Custom', agents: ['pi'], connected: true, remoteInvocationEnabled: true,
+        models: { pi: [{ id: route.model, defaultEnabled: true }] } }] } };
+    let finish!: (value: InvokeResultPayload) => void;
+    const request = vi.fn<() => Promise<InvokeResultPayload>>().mockResolvedValueOnce(reply)
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const invoke: Parameters<typeof readDeviceProviderCatalog>[0] = (device, channel, args, options) =>
+      invokeProviderMetadataContinuity(device, channel, args, request, undefined, options);
+    const openSession = vi.fn(async () => ({ row: { id: 'local-task' } }));
+    const log = { warn: vi.fn() };
+    const readUsableAgentDeviceCatalog = registeredFunction('readUsableAgentDeviceCatalog', {
+      readDeviceProviderCatalog, checkDeviceRoute, remoteBackgroundInvoke: invoke, throwIpcError,
+      isDeviceLinkInvoke: () => false, isProviderShareAgentDeviceId: () => false, log,
+    });
+    const ensure = registeredFunction('ensureGroupAssistantSession', {
+      captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'A', getSelectedAppDefaultRoute: () => route,
+      getGroupAssistantPluginSelection: () => null, getSelectedNewMakerModelGroup: () => null,
+      readUsableAgentDeviceCatalog, openSession, getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }),
+      permissionModeOrAsk: () => 'ask', markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), log,
+    });
+    try {
+      await readDeviceProviderCatalog(invoke, 'B');
+      const opened = ensure({ title: 'Group', projectDir: '/local/project' });
+      await vi.advanceTimersByTimeAsync(2001);
+      expect(openSession).not.toHaveBeenCalled();
+      expect(request).toHaveBeenCalledTimes(2);
+      finish(reply);
+      expect(await opened).toEqual({ ok: true, sessionId: 'local-task', created: true });
+      expect(openSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: expect.objectContaining({
+        workspaceKind: 'project', projectDir: '/local/project', workingDir: '/local/project', agentDeviceId: 'B',
+        agentKind: 'pi', providerId: 'custom', model: 'selected',
+      }) }));
+    } finally {
+      invalidateProviderMetadataContinuity();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     [true, 'active', 'PRECONDITION_FAILED'], [false, 'active', 'REMOTE_AGENT_MODEL_UNAVAILABLE'],
     [false, 'retired', 'MODEL_SELECTION_UNAVAILABLE'],

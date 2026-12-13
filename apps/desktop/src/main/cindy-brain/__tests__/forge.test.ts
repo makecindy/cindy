@@ -1,4 +1,5 @@
 import { getPluginToolUi } from '@cindy/plugin-protocol';
+import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
 
 import crypto from 'node:crypto';
@@ -655,6 +656,30 @@ describe('packGhostDir', () => {
     });
   });
 
+  it('packs the clean navigation icon and reports changes without rewriting the source', async () => {
+    const manifest = { ...GOOD_MANIFEST, slots: ['tool', 'main-view'], minCindyVersion: '0.1.92',
+      mainView: { html: 'view.html', navIcon: 'nav.svg' } };
+    const svg = '<svg width="8" height="8"><metadata>export</metadata><circle r="4" fill="#181818"/></svg>';
+    const dir = await makeSrcDir({ 'ghost.json': JSON.stringify(manifest), 'main.js': '', 'view.html': '', 'nav.svg': svg });
+    const packed = await packGhostDir(dir);
+    if (!packed.ok) throw new Error(packed.message);
+    const zip = await JSZip.loadAsync(packed.buf);
+    expect(await zip.file('nav.svg')!.async('text')).toContain('viewBox="0 0 8 8"');
+    expect(packed.navIcon?.changes).toContain('已移除 metadata');
+    expect(packed.navIcon?.warnings.map(w => w.message).join(' ')).toContain('1.00:1');
+    expect(await fs.promises.readFile(path.join(dir, 'nav.svg'), 'utf8')).toBe(svg);
+    await fs.promises.writeFile(path.join(dir, 'nav.svg'), '<svg/>');
+    expect(await packGhostDir(dir)).toMatchObject({ ok: false, message: expect.stringContaining('nav.svg') });
+    for (const minCindyVersion of [undefined, '0.1.91']) {
+      await fs.promises.writeFile(path.join(dir, 'ghost.json'), JSON.stringify({ ...manifest, minCindyVersion }));
+      expect(await packGhostDir(dir)).toMatchObject({ ok: false, message: expect.stringContaining('minCindyVersion 为 0.1.92') });
+    }
+    for (const navIcon of [1, '../x.svg', 'photo.png']) {
+      await fs.promises.writeFile(path.join(dir, 'ghost.json'), JSON.stringify({ ...manifest, mainView: { ...manifest.mainView, navIcon } }));
+      expect(await packGhostDir(dir)).toMatchObject({ ok: false, message: expect.stringContaining('mainView.navIcon') });
+    }
+  });
+
   it('requires and packs the declared main-view HTML entry', async () => {
     const manifest = {
       ...GOOD_MANIFEST,
@@ -967,6 +992,31 @@ describe('packGhostDir', () => {
     expect(await manager.inspect(fallback.cindyPath)).toMatchObject({
       trust: { publisherSigned: true },
     });
+  });
+
+  it('已签名源码保留 navIcon 原字节，打出的包仍能通过验签', async () => {
+    const manifest = { ...GOOD_MANIFEST, slots: ['tool', 'main-view'], minCindyVersion: '0.1.92',
+      mainView: { html: 'view.html', navIcon: 'nav.svg' } };
+    const svg = '<svg width="8" height="8"><metadata>export</metadata><circle r="4" fill="#808080"/></svg>';
+    const files = { 'ghost.json': JSON.stringify(manifest), 'main.js': '', 'view.html': '', 'nav.svg': svg };
+    const dir = await makeSrcDir(files);
+    const sourceZip = new JSZip();
+    for (const [rel, body] of Object.entries(files)) sourceZip.file(rel, body);
+    const { privateKey } = crypto.generateKeyPairSync('ed25519');
+    const signed = await signGhostPackage(await sourceZip.generateAsync({ type: 'nodebuffer' }), {
+      publisherName: 'Forge Test Publisher',
+      privateKey,
+    });
+    const signatureBytes = await (await JSZip.loadAsync(signed)).file(GHOST_SIGNATURE_FILE)!.async('nodebuffer');
+    await fs.promises.writeFile(path.join(dir, GHOST_SIGNATURE_FILE), signatureBytes);
+
+    const packed = await packGhostDir(dir);
+    if (!packed.ok) throw new Error(packed.message);
+    expect(packed.navIcon?.changes).toEqual(expect.arrayContaining(['已移除 metadata', '插件已签名，包里保留原文件，安装后会自动清洗再显示']));
+    const zip = await JSZip.loadAsync(packed.buf);
+    expect(await zip.file('nav.svg')!.async('text')).toBe(svg);
+    const manager = new GhostManager({ getRootDir: () => path.join(workDir, 'ghosts') });
+    expect(await manager.inspect(packed.cindyPath)).toMatchObject({ trust: { publisherSigned: true } });
   });
 
   it('无效清单传 iconPng 仍返回 MANIFEST_INVALID，不被 overlay 改造成其它形状', async () => {
@@ -1399,6 +1449,46 @@ describe('打包上限与协议常量', () => {
 });
 
 describe('scaffoldGhostDir', () => {
+  it('enables saving only when the example form can load the SDK and call host tools', async () => {
+    const dir = path.join(workDir, 'form-compatibility');
+    const result = await scaffoldGhostDir(
+      { dir, template: 'plain', id: 'form-check', name: 'Form', withUi: true },
+      { sessionWorkdir: workDir },
+    );
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    const page = await fs.promises.readFile(path.join(dir, 'ui/page.html'), 'utf8');
+    const { JSDOM } = createRequire(import.meta.url)('jsdom');
+    const { transform } = await import('esbuild');
+    const { window } = new JSDOM(page);
+    try {
+      const script = window.document.querySelector('script[type="module"]').textContent;
+      const { code } = await transform(script, { format: 'cjs', supported: { 'dynamic-import': false } });
+      for (const mode of ['no-sdk', 'no-tools', 'supported']) {
+        const document = window.document.cloneNode(true);
+        const upgrade = document.querySelector('#upgrade');
+        const save = document.querySelector('#save');
+        expect(upgrade.hidden).toBe(true);
+        expect(save.disabled).toBe(true);
+        await runInNewContext(code, {
+          document, AbortController,
+          require(name: string) {
+            expect(name).toBe('@modelcontextprotocol/ext-apps');
+            if (mode === 'no-sdk') throw new Error('SDK unavailable');
+            return { App: class {
+              async connect() {}
+              getHostCapabilities() { return mode === 'supported' ? { serverTools: {} } : {}; }
+              getHostContext() { return {}; }
+            } };
+          },
+        });
+        expect(upgrade.hidden, mode).toBe(mode === 'supported');
+        expect(save.disabled, mode).toBe(mode !== 'supported');
+      }
+    } finally {
+      window.close();
+    }
+  });
+
   it('fails closed when the scaffold parent has no trustworthy filesystem identity', async () => {
     const parentStat = await fs.promises.lstat(workDir, { bigint: true });
     const realPath = await fs.promises.realpath(workDir);
@@ -1508,8 +1598,6 @@ describe('scaffoldGhostDir', () => {
       if (withUi) {
         expect(result.files).toContain('ui/page.html');
         expect(getPluginToolUi(packed.manifest)?.resources[0].uri).toBe('ui://interactive-records/v1');
-        const page = await fs.promises.readFile(path.join(dir, 'ui/page.html'), 'utf8');
-        expect(page).toContain("import { App } from '@modelcontextprotocol/ext-apps'");
         let handler: ((message: unknown) => unknown) | undefined;
         const results: Array<{ result: { structuredContent: unknown } }> = [];
         runInNewContext(mainSource, { cindy: { onHostMessage: (callback: typeof handler) => { handler = callback; }, send: (message: typeof results[number]) => { results.push(message); } } });
@@ -1778,9 +1866,18 @@ describe('FORGE_GUIDE', () => {
       forgePageManual: async () => FORGE_PAGE_MANUAL,
     } as unknown as CindyGhostsMcpDeps;
     const read = async (section: string) => (await handleForgeGuide(deps, { section })).content[0].text;
-    expect(await read('4.23')).toMatch(/^## 4\.23 交互页面 MCP Apps/);
+    expect((await read('4.23')).split('\n', 1)[0]).toBe('## 4.23 插件交互视图（交互页面，兼容 MCP Apps 标准，`mcpApps.ui`）');
     expect(await read('4.24')).toMatch(/^## 4\.24 随包浏览器扩展/);
     expect(await read('pages')).toBe(FORGE_PAGE_MANUAL);
+  });
+
+  it('still resolves chapter 4.23 by its previous search terms', async () => {
+    const deps = { forgeGuide: async () => FORGE_GUIDE } as unknown as CindyGhostsMcpDeps;
+    const read = async (section: string) => (await handleForgeGuide(deps, { section })).content[0].text;
+    const chapter = await read('4.23');
+
+    expect(await read('mcp app')).toBe(chapter);
+    expect(await read('交互页面')).toBe(chapter);
   });
 
   it('resolves referenced authoring subsections from the shipped guide', async () => {

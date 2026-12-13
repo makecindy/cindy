@@ -291,3 +291,26 @@ test('memoCustomComparatorPropCoverage catches omitted destructured props and al
   );
   assert.equal(goodIgnored.filter((h) => h.rule === 'memoCustomComparatorPropCoverage').length, 0);
 });
+
+test('noUnapprovedNativeMessageBox blocks dialog.showMessageBox outside allowlisted B-class files', () => {
+  const bad = scanFileSource(
+    'apps/desktop/src/main/someFeature.ts',
+    `import { dialog } from 'electron';
+    export function ask() { return dialog.showMessageBox({ message: 'confirm?' }); }`,
+  );
+  assert.equal(bad.filter((h) => h.rule === 'noUnapprovedNativeMessageBox').length, 1);
+
+  const allowlisted = scanFileSource(
+    'apps/desktop/src/main/logSupport.ts',
+    `import { dialog } from 'electron';
+    export function ask() { return dialog.showMessageBox({ message: 'error' }); }`,
+  );
+  assert.equal(allowlisted.filter((h) => h.rule === 'noUnapprovedNativeMessageBox').length, 0);
+
+  const syncCall = scanFileSource(
+    'apps/desktop/src/main/bootstrap-electron.ts',
+    `import { dialog } from 'electron';
+    export function fatal() { return dialog.showMessageBoxSync({ message: 'fatal' }); }`,
+  );
+  assert.equal(syncCall.filter((h) => h.rule === 'noUnapprovedNativeMessageBox').length, 0);
+});

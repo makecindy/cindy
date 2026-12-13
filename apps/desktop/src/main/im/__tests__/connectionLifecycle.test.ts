@@ -106,6 +106,25 @@ describe('serialized IM connection lifecycle', () => {
     expect(lifecycle.isStarted()).toBe(false);
   });
 
+  it('keeps an unconfirmed transport shutdown pending for the handover caller', async () => {
+    const closing = deferred();
+    const stopConnection = vi.fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error('socket still active'))
+      .mockImplementationOnce(() => closing.promise);
+    const lifecycle = createSerializedConnectionLifecycle({
+      startConnection: async () => {}, stopConnection, onStartError: vi.fn(),
+    });
+    lifecycle.start();
+    await expect(lifecycle.stop('quit')).rejects.toThrow('socket still active');
+    let confirmed = false;
+    const retry = lifecycle.stop('profile-handover').then(() => { confirmed = true; });
+    await vi.waitFor(() => expect(stopConnection).toHaveBeenCalledTimes(2));
+    expect(confirmed).toBe(false);
+    closing.resolve();
+    await retry;
+    expect(confirmed).toBe(true);
+  });
+
   it('recovers after a failed start without poisoning later operations', async () => {
     const startError = new Error('connect failed');
     const startConnection = vi

@@ -6,6 +6,7 @@ import type { SharedTaskHost } from './sharedTaskHost.js';
 import * as subscriptions from './subscriptions.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES } from '../agent-app-update/constants.js';
+import { isCindyMemoryToolCall } from '../im/shared/channelToolPolicy.js';
 
 export type SharedTaskPeerCapture = NonNullable<ReturnType<SharedTaskHost['capturePeer']>>;
 export interface SharedTaskInteractionCapture {
@@ -151,7 +152,11 @@ function assertSharedTaskInteractionResolve(
   const interaction = phase === 'invoke' ? readInteractionSession?.(args[0]) : undefined;
   if (phase === 'invoke' && (!interaction || interaction.sessionId !== sessionId)) deny();
   if (interaction?.hostOwnedConfirmation) deny();
-  if (interaction?.toolName && (OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES.has(interaction.toolName) || ['ghost_contribution_submit', 'ghost_cancel_plugin_review'].includes(interaction.toolName))) deny();
+  if (interaction?.toolName && (
+    OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES.has(interaction.toolName)
+    || ['ghost_contribution_submit', 'ghost_cancel_plugin_review'].includes(interaction.toolName)
+    || isCindyMemoryToolCall(interaction.toolName, undefined)
+  )) deny();
   const decision = record(args[1]);
   if (!decision || typeof decision.kind !== 'string' || !interactionDecisionKinds.has(decision.kind)) deny();
   if (decision.updatedInput !== undefined || decision.answeredBy !== undefined) deny();

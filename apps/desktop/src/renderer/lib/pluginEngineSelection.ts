@@ -1,6 +1,8 @@
 import {
   PLUGIN_ENGINE_AGENT_KIND,
   PLUGIN_ENGINE_DEFAULT_MODEL,
+  isByokRelayOnlyPluginEngine,
+  isHostModelXaiSubscription,
   isPluginEngineEffort,
   isPluginEngineOfferedRemotely,
   isPluginEngineSelectable,
@@ -10,6 +12,8 @@ import {
   pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
   resolveHostRoutedPluginHarnessModelId,
+  supportsPluginEngineHostProvider,
+  supportsPluginEngineHostModel,
   type PluginEngineEffort,
   type PluginEngineModel,
   type PluginEnginePermissionMode,
@@ -19,6 +23,7 @@ import { modelCatalogKey } from '../../shared/controlledModelCatalog';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
 import { isOrganizationPluginNamespace, parsePluginStoragePart } from '../../shared/pluginIdentity';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
+import type { ProviderView } from '@cindy/model-providers';
 import type { PermissionMode } from '@/lib/userPreferences.types';
 
 export {
@@ -112,6 +117,7 @@ export function resolveActivePluginEngine(
   engines: readonly PluginEngineChoice[],
   selection: PluginEngineSelection | null | undefined,
   draftPermissionMode?: PermissionMode | null,
+  providers?: readonly Pick<ProviderView, 'id' | 'auth'>[],
 ): ActivePluginEngine | null {
   const key = selection ? pluginEngineKeyFromProviderId(selection.providerId) : null;
   if (!selection || !key) return null;
@@ -119,11 +125,14 @@ export function resolveActivePluginEngine(
   if (hostProviderId) {
     const engine = engines.find((item) =>
       item.key === key && (item.deviceId ?? null) === (selection.deviceId ?? null));
-    if (!engine || !isPluginEngineSelectable(engine) || !engine.hostModelRouting?.protocols.length) {
+    if (!engine || !isPluginEngineSelectable(engine) || !supportsPluginEngineHostProvider(
+      engine, hostProviderId, id => isHostModelXaiSubscription(id, providers?.find(provider => provider.id === id)),
+    )) {
       return null;
     }
     const modelId = selection.modelId?.trim();
-    if (!modelId || modelId === PLUGIN_ENGINE_DEFAULT_MODEL) return null;
+    if (!modelId || modelId === PLUGIN_ENGINE_DEFAULT_MODEL || !supportsPluginEngineHostModel(engine, hostProviderId, modelId,
+      id => isHostModelXaiSubscription(id, providers?.find(provider => provider.id === id)))) return null;
     return {
       engine: { ...engine, providerId: selection.providerId },
       modelId,
@@ -132,7 +141,7 @@ export function resolveActivePluginEngine(
     };
   }
   const engine = engines.find((item) => isSamePluginEngineChoice(item, selection));
-  if (!engine || !isPluginEngineSelectable(engine)) return null;
+  if (!engine || !isPluginEngineSelectable(engine) || engine.boundByokModels !== undefined) return null;
   const known = engine.models.some((model) => model.id === selection.modelId);
   const modelId = known ? selection.modelId : PLUGIN_ENGINE_DEFAULT_MODEL;
   return {
@@ -178,10 +187,14 @@ export function resolvePluginEngineSessionSwitchEffort(
 }
 
 export function pluginEngineModelRows(
-  engine: Pick<PluginEngineView, 'models' | 'defaultModelAllowed'>,
+  engine: Pick<PluginEngineView,
+    'models' | 'defaultModelAllowed' | 'hostModelRouting' | 'byokModelRelay'
+    | 'hostModelRoutingDeclared' | 'accounts' | 'standaloneProvider' | 'disabledModels' | 'boundByokModels'
+  >,
   activeModelId?: string | null,
   purpose: PluginEngineEffortPurpose = 'new-task',
 ): PluginEngineModelRow[] {
+  if (isByokRelayOnlyPluginEngine(engine)) return [];
   const models: PluginEngineModelRow[] = engine.models.map(model => {
     const defaultEffort = modelDefaultEffort(model, purpose);
     return {

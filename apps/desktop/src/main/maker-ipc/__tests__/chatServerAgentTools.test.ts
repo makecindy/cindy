@@ -1,4 +1,9 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { createXdtHelperMcpServer } from '@cindy/mcps';
+import { resolveHelperSurface } from '../../mcp-integrations/helperSurface.js';
+import { createDesktopTaskActionAuthorizer } from '../taskActionHost.js';
 import { createDbClient, type DbClient } from '../../localDb/client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
 import { createChatGroupQuote } from '../chatGroupQuote.js';
@@ -128,6 +133,8 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
   beforeAll(async () => {
     db = await createDbClient({ transport: 'worker-thread', useInlineWorker: true });
     for (const stmt of [
+      `CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, cleared_at INTEGER, remote_host_id TEXT)`,
+      `INSERT INTO sessions (id, source, status, cleared_at) VALUES ('bot-private', 'bot', 'active', NULL), ('lane-owner', 'bot', 'active', NULL)`,
       `CREATE TABLE bot_profiles (
         id TEXT PRIMARY KEY,
         status TEXT NOT NULL
@@ -1126,6 +1133,50 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     expect(h.requests.filter(r => r.method === 'POST')).toEqual([
       expect.objectContaining({ actorId: BOT_ACTOR_ID, body: expect.objectContaining({ threadRootId: MSG_MAIN_USER }) }),
     ]);
+  });
+
+  it.each(['pi', 'codex'] as const)('posts as the same teammate from authorized private, forwarded and group turns with %s', async agentKind => {
+    releases.push(authorityRegistry.registerGroupToolAuthority('lane-owner', {
+      botId: 'bot-nova', mode: 'owner', sourceGroup: { groupId: ROOM_ALPHA, name: 'Source' },
+      isCurrent: () => true, validate: async () => undefined,
+    }));
+    for (const entry of ['private', 'forwarded', 'group'] as const) {
+      const sessionId = entry === 'group' ? 'lane-owner' : 'bot-private';
+      const h = createHarness();
+      const authorizeCall = createDesktopTaskActionAuthorizer({
+        input: () => ({
+          key: entry, boundary: 'active-turn', ownerInput: entry === 'private', automatic: entry !== 'private',
+          permission: { permissionMode: 'auto', planModeEnabled: false, isCurrent: () => true },
+        }),
+        getSession: () => undefined, confirm: async () => false,
+      });
+      const server = createXdtHelperMcpServer({
+        groupChat: h.callbacks, authorizeCall, resolveSurface: ({ sessionId }) => resolveHelperSurface(db, sessionId),
+      }, { sessionId, agentKind, workingDir: '/workspace' });
+      const client = new Client({ name: 'group-sender', version: '1' });
+      const [ct, st] = InMemoryTransport.createLinkedPair();
+      try {
+        await Promise.all([server.connect(st), client.connect(ct)]);
+        const description = await client.callTool({ name: 'list_tools', arguments: { name: 'send_group_message' } });
+        const [schema] = description.content as Array<{ text: string }>;
+        expect(JSON.parse(schema.text), entry).toMatchObject({ ok: true, tool: {
+          description: expect.stringContaining('as_teammate=true'),
+          inputSchema: { properties: { group_id: { type: 'string' }, mention_actor_ids: { type: 'array' }, as_teammate: { type: 'boolean' } } },
+        } });
+        const result = await client.callTool({ name: 'call_tool', arguments: { name: 'send_group_message', args: {
+          as_teammate: true, group_id: ROOM_BETA, text: 'Update', mention_actor_ids: [PEER_HUMAN_ID],
+        } } });
+        expect(result.content).toEqual([expect.objectContaining({ type: 'text', text: expect.any(String) })]);
+        const [receipt] = result.content as Array<{ text: string }>;
+        expect(JSON.parse(receipt.text), entry).toMatchObject({ ok: true, group_id: ROOM_BETA, author_actor_id: BOT_ACTOR_ID });
+        expect(h.requests.filter(r => r.method === 'POST'), entry).toEqual([expect.objectContaining({
+          route: `/conversations/${ROOM_BETA}/messages`, actorId: BOT_ACTOR_ID, body: expect.objectContaining({ mentions: [PEER_HUMAN_ID] }),
+        })]);
+      } finally {
+        await client.close();
+        await server.close();
+      }
+    }
   });
 
   it('supports as_teammate companion posting via X-Chat-Actor and scheduled assistant/bot delivery without waking bots', async () => {

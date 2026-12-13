@@ -156,7 +156,7 @@ export const customRouteChange = z.discriminatedUnion('action', [
   }),
   z.strictObject({
     action: z.literal('updateMerged'), routeId: routeId.describe('合并供应商路由 id（自动合成的以 auto: 开头）。'),
-    name: routeName.optional().describe('只能改用户自建的合并路由。'), strategy: routeStrategy.optional(), autoSwitch: z.boolean().optional(),
+    name: routeName.nullable().optional().describe('合并供应商的名称（1–40 字）；自动合成的传 null 可恢复默认名称。'), strategy: routeStrategy.optional(), autoSwitch: z.boolean().optional(),
     hidden: z.boolean().optional().describe('只用于自动合成的路由：true 在选择器里隐藏，false 重新显示。'),
     sources: mergedMembers.optional(), exceptions: routeExceptions.optional(),
   }),
@@ -216,6 +216,6 @@ export function registerAppModelsTools(registry: XdtHelperToolRegistry, callback
       'list 列出自定义路由（id、名称、用途说明 note、选法、推理强度、模型）和合并供应商路由 mergedRoutes；get 读取一条路由的完整来源、例外与设置，修改来源前先 get。setNote 修改/清空用途说明。' +
       'create 新建自定义路由（默认选法 expiring、推理强度 medium、自动换来源开）；update 修改名称、note、选法、推理强度、autoSwitch，candidates 与 exceptions 为整体替换；delete 删除路由，别的路由里改走它的时段例外一并删除，已经开始的任务不受影响。' +
       '新加入的本机来源必须是本机模型目录里当前可选的型号（取 list_available_models），其他电脑或分享来的来源按 provider_device_id 原样保存；也可用 mergedRouteId 把整个合并供应商的某个模型作为一个来源。' +
-      '合并供应商路由：createMerged / deleteMerged 只用于用户自建的；updateMerged 改选法、autoSwitch、例外与成员顺序/开关/权重/档位，自建的还可改名和增删成员（多账号供应商请在设置页按账号添加），自动合成的（auto:）不能改名、增删成员或删除，只能用 hidden 隐藏或重新显示。只在本机任务中可用。',
+      '合并供应商路由：updateMerged 可用 name 改名，也可改选法、autoSwitch、例外与成员顺序/开关/权重/档位。自动合成的（auto:）传 name: null 恢复默认名称，用 hidden 隐藏或重新显示。createMerged / deleteMerged 和增删成员只用于自建路由（多账号供应商请在设置页按账号添加）。只在本机任务中可用。',
     inputShape: { change: customRouteChange }, handler: input => invoke({ operation: 'customRoutes', ...input }) });
 }

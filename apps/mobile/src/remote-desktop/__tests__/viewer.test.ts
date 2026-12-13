@@ -711,10 +711,17 @@ describe("remote desktop viewport", () => {
       { kind: "scroll", dx: 0, dy: -24 },
     ]);
   });
-  it("scrolls by dragging the wheel and cancels without an extra step", () => {
+  it("scrolls with the wheel moved clear of the toolbar and cancels without an extra step", () => {
     const v = viewer();
     v.send({ type: "control", enabled: true });
-    v.send({ type: "mouseButtons", enabled: true });
+    v.send({
+      type: "mouseButtons",
+      enabled: true,
+      rightInset: 0,
+      wheelRightInset: 68,
+    });
+    expect(v.elements["mouse-wheel"].style.marginRight).toBe("68px");
+    expect(v.elements["mouse-buttons"].style.right).toBe("0px");
     v.mouse("wheel", "pointerdown", 100);
     v.frame(300);
     v.mouse("wheel", "pointermove", 80);
@@ -726,6 +733,8 @@ describe("remote desktop viewport", () => {
     expect(v.messages.flatMap((m) => m.events ?? [])).toEqual([
       { kind: "scroll", dx: 0, dy: -24 },
     ]);
+    v.send({ type: "mouseButtons", enabled: true, wheelRightInset: 0 });
+    expect(v.elements["mouse-wheel"].style.marginRight).toBe("0px");
   });
   it("taps the combined wheel as middle click without scrolling", () => {
     const v = viewer();

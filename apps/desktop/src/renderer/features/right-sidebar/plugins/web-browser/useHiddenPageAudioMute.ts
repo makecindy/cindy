@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
 import type { WebviewTag } from 'electron';
 
-import { isWindowHidden } from '@/lib/hiddenAnimationGate';
+import { isWindowMinimizedOrHidden } from '@/lib/hiddenAnimationGate';
 
 export function useHiddenPageAudioMute(webview: WebviewTag | null, tabVisible: boolean): void {
-  const [windowHidden, setWindowHidden] = useState(() => isWindowHidden());
+  const [windowHidden, setWindowHidden] = useState(() => isWindowMinimizedOrHidden());
 
-  useEffect(() => window.electronAPI?.onWindowHiddenChange?.(setWindowHidden), []);
+  useEffect(() => window.electronAPI?.onWindowHiddenChange?.((hidden, physicalHidden = hidden) => setWindowHidden(physicalHidden)), []);
 
   const shouldMute = !tabVisible || windowHidden;
 

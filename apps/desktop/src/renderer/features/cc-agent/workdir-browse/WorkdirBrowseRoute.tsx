@@ -17,11 +17,15 @@ import {
 import { makerChatStore } from '@/lib/makerChatStore';
 import { resolveWorktreeRemovalPreflight } from '@/lib/worktreeRemovalWarning';
 import {
-  deleteBoundSchedules,
+  type ActiveBoundSchedule,
+  ArchiveScheduleStateError,
+  archiveWithBoundSchedules,
   loadActiveBoundSchedules,
 } from '@/features/scheduler/lib/archiveScheduleWarning';
 import * as sessionService from '@/lib/sessionService';
-import { getDraft, getFastModeForModel } from '@/state/newMakerDraft';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { rememberCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
+import { resolveDirectLocalSessionDefaults } from '../lib/directLocalSessionDefaults';
 import { isAgentIslandSupported } from '@/hooks/useAgentIslandSettings';
 import { resolveAgentIslandVisibleSessionIdForWorkdirBrowseRail } from '@/lib/agentIslandVisibleSessionRoute';
 import type { AgentKind } from '@/lib/ccAgent.types';
@@ -34,7 +38,7 @@ import {
   normalizeWorkingDir,
   projectIdentityKeyForSession,
 } from '../lib/projectGrouping';
-import { isOrcaLeadSession, isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
+import { isOrcaLeadSession, isOrcaWorkerSession, isArchivedOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { OrcaSplitView } from '../OrcaSplitView';
 import { useFileContent } from './hooks/useFileContent';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
@@ -89,7 +93,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
   const browsableWorkdir = workdir;
 
   useEffect(() => {
-    if (deviceId || !currentSession || !isOrcaWorkerSession(currentSession)) return;
+    if (deviceId || !currentSession || !isOrcaWorkerSession(currentSession) || isArchivedOrcaWorkerSession(currentSession)) return;
     let cancelled = false;
     void window.electronAPI.localDb.orcaWorkflows
       .getByWorkerSession(currentSession.id)
@@ -217,21 +221,32 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
   const handleCreateNewSession = useCallback(async (agentKind: AgentKind) => {
     if (!browsableWorkdir) return;
     if (deviceId) return;
+    const owner = getDataOwnerGeneration();
     try {
-      const prefs = getDraft().lastByVendor[agentKind];
+      const defaults = resolveDirectLocalSessionDefaults(agentKind, {
+        remoteHostId: remoteHostId ?? null,
+      });
       const newSession = await sessionsHook.createSession({
         agentKind,
-        model: prefs.model,
-        effort: prefs.effort,
-        permissionMode: prefs.permissionMode,
-        fastMode: getFastModeForModel(prefs.model),
+        model: defaults.model,
+        effort: defaults.effort,
+        permissionMode: defaults.permissionMode,
+        fastMode: defaults.fastMode,
+        providerId: defaults.providerId,
         workingDir: browsableWorkdir,
         remoteHostId: remoteHostId ?? undefined,
       });
+      if (!isDataOwnerGenerationCurrent(owner)) return;
       if (!newSession) {
         log.warn('createSession returned null in doc mode');
         return;
       }
+      rememberCreatedTaskWorkspace(owner.dataOwnerId, {
+        deviceId: null,
+        deviceName: null,
+        remoteHostId: remoteHostId ?? null,
+        workingDir: browsableWorkdir,
+      });
       const search = searchParams.toString();
       navigate(`/cc-agent/files/${newSession.id}${search ? `?${search}` : ''}`, { replace: true });
     } catch (err) {
@@ -241,6 +256,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
 
   const handleCloseSession = useCallback(
     async (closingId: string, neighborId: string | null) => {
+      const owner = getDataOwnerGeneration();
       const closing = sessionsHook.sessions.find((s) => s.id === closingId);
       const closingTitle = closing?.title?.trim() || t('ccAgent.common.unnamedSession');
       const runningSnapshot = makerChatStore.getRunningSnapshot();
@@ -271,33 +287,33 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
           },
         ),
       );
-      if (!confirmation.confirmed) return;
+      if (!confirmation.confirmed || !isDataOwnerGenerationCurrent(owner)) return;
 
+      let failed: ActiveBoundSchedule[];
       try {
-        if (confirmation.discardWorktreeChanges) {
-          await sessionService.setStatus(closingId, 'archived', undefined, true);
-        } else {
-          await sessionService.setStatus(closingId, 'archived');
-        }
+        ({ failed } = await archiveWithBoundSchedules(confirmation.deleteSchedules, owner, () =>
+          confirmation.discardWorktreeChanges
+            ? sessionService.setStatus(closingId, 'archived', undefined, true)
+            : sessionService.setStatus(closingId, 'archived')));
+        if (!isDataOwnerGenerationCurrent(owner)) return;
       } catch (err) {
         log.error('archive session in doc mode failed', err);
-        toast.error(t('ccAgent.workdirBrowse.archiveSession.failed'));
+        toast.error(t(err instanceof ArchiveScheduleStateError
+          ? 'ccAgent.sidebar.confirmArchive.checkSchedules'
+          : 'ccAgent.workdirBrowse.archiveSession.failed'));
         return;
       }
 
       makerChatStore.closeSessionQuery(closingId, undefined, { onlyIfIdle: true });
 
-      if (confirmation.deleteSchedules.length > 0) {
-        const { failed } = await deleteBoundSchedules(confirmation.deleteSchedules);
-        if (failed.length > 0) {
-          log.warn('failed to delete linked automations after archiving in doc mode', {
-            closingId,
-            failedIds: failed.map((item) => item.id),
-          });
-          toast.error(
-            t('ccAgent.sidebar.confirmArchive.deleteScheduleFailed', { count: failed.length }),
-          );
-        }
+      if (failed.length > 0) {
+        log.warn('failed to delete linked automations after archiving in doc mode', {
+          closingId,
+          failedIds: failed.map((item) => item.id),
+        });
+        toast.error(
+          t('ccAgent.sidebar.confirmArchive.deleteScheduleFailed', { count: failed.length }),
+        );
       }
 
       makerChatStore.purgeSession(closingId);

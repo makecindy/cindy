@@ -1822,4 +1822,183 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       vi.useRealTimers();
     }
   });
+
+  it('skips offers without runtime-capacity warnings while runtime is unavailable and resumes once available again', async () => {
+    vi.useFakeTimers();
+    try {
+      const pair = createLinkedRtcRuntimes();
+      let available = false;
+      const listeners = new Set<(next: boolean) => void>();
+      const setAvailable = (next: boolean) => {
+        available = next;
+        for (const cb of [...listeners]) cb(next);
+      };
+      const createSpy = vi.fn((id: string, events: Parameters<AgentNetRtcRuntime['create']>[1]) => {
+        if (!available) throw new Error('RTC_UNAVAILABLE');
+        return pair.initiatorRuntime.create(id, events);
+      });
+      const logs: Array<{ level: 'info' | 'warn'; message: string }> = [];
+      const gatedRuntime: AgentNetRtcRuntime = {
+        create: createSpy,
+        isAvailable: () => available,
+        onAvailabilityChanged: (cb) => {
+          listeners.add(cb);
+          return () => { listeners.delete(cb); };
+        },
+      };
+      const initiator = new AgentNetWebRtcOverlay({
+        runtime: gatedRuntime,
+        role: 'initiator',
+        retryBaseMs: 1_000,
+        onLog: (level, message) => logs.push({ level, message }),
+      });
+      const responder = new AgentNetWebRtcOverlay({ runtime: pair.responderRuntime, role: 'responder' });
+      initiator.attachPeer('peer-mobile', {
+        sendControl: (m) => responder.onControl('peer-mobile', m),
+        deliverDatagram: () => {},
+        relayRttMs: () => 200,
+      });
+      responder.attachPeer('peer-mobile', {
+        sendControl: (m) => initiator.onControl('peer-mobile', m),
+        deliverDatagram: () => {},
+        relayRttMs: () => 200,
+      });
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(createSpy).not.toHaveBeenCalled();
+      expect(logs.filter((entry) => entry.level === 'warn')).toEqual([]);
+
+      setAvailable(true);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(createSpy).toHaveBeenCalledTimes(1);
+      expect(initiator.isActive('peer-mobile')).toBe(true);
+
+      setAvailable(false);
+      createSpy.mock.lastCall?.[1].closed('suspended');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(initiator.isActive('peer-mobile')).toBe(false);
+      expect(createSpy).toHaveBeenCalledTimes(1);
+      expect(logs.filter((entry) => entry.level === 'warn')).toEqual([]);
+
+      setAvailable(true);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(createSpy).toHaveBeenCalledTimes(2);
+      expect(initiator.isActive('peer-mobile')).toBe(true);
+
+      initiator.close();
+      responder.close();
+      expect(listeners.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('recovers instead of stranding on active->inactive->active offer race or runtimes without onAvailabilityChanged', async () => {
+    vi.useFakeTimers();
+    try {
+      const pair = createLinkedRtcRuntimes();
+      let available = true;
+      let rejectPendingOffer!: (error: Error) => void;
+      let offerCount = 0;
+      const listeners = new Set<(next: boolean) => void>();
+      const setAvailable = (next: boolean) => {
+        available = next;
+        for (const cb of [...listeners]) cb(next);
+      };
+      const logs: Array<{ level: 'info' | 'warn'; message: string }> = [];
+      const racingRuntime: AgentNetRtcRuntime = {
+        isAvailable: () => available,
+        onAvailabilityChanged: (cb) => {
+          listeners.add(cb);
+          return () => { listeners.delete(cb); };
+        },
+        create(id, events) {
+          const inner = pair.initiatorRuntime.create(id, events);
+          offerCount += 1;
+          if (offerCount === 1) {
+            return {
+              ...inner,
+              offer: () => new Promise<string>((_resolve, reject) => { rejectPendingOffer = reject; }),
+            };
+          }
+          return inner;
+        },
+      };
+
+      const initiator = new AgentNetWebRtcOverlay({
+        runtime: racingRuntime,
+        role: 'initiator',
+        retryBaseMs: 1_000,
+        onLog: (level, message) => logs.push({ level, message }),
+      });
+      const responder = new AgentNetWebRtcOverlay({ runtime: pair.responderRuntime, role: 'responder' });
+      initiator.attachPeer('peer-race', {
+        sendControl: (m) => responder.onControl('peer-race', m),
+        deliverDatagram: () => {},
+        relayRttMs: () => 200,
+      });
+      responder.attachPeer('peer-race', {
+        sendControl: (m) => initiator.onControl('peer-race', m),
+        deliverDatagram: () => {},
+        relayRttMs: () => 200,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(offerCount).toBe(1);
+
+      setAvailable(false);
+      setAvailable(true);
+      rejectPendingOffer(new Error('RTC_UNAVAILABLE'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(logs.filter((entry) => entry.level === 'warn')).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(offerCount).toBe(2);
+      expect(initiator.isActive('peer-race')).toBe(true);
+
+      initiator.close();
+      responder.close();
+
+      let pollAvailable = false;
+      let pollCreateCalls = 0;
+      const pollPair = createLinkedRtcRuntimes();
+      const pollLogs: Array<{ level: 'info' | 'warn'; message: string }> = [];
+      const pollRuntime: AgentNetRtcRuntime = {
+        isAvailable: () => pollAvailable,
+        create(id, events) {
+          pollCreateCalls += 1;
+          return pollPair.initiatorRuntime.create(id, events);
+        },
+      };
+      const pollInitiator = new AgentNetWebRtcOverlay({
+        runtime: pollRuntime,
+        role: 'initiator',
+        retryBaseMs: 1_000,
+        onLog: (level, message) => pollLogs.push({ level, message }),
+      });
+      const pollResponder = new AgentNetWebRtcOverlay({ runtime: pollPair.responderRuntime, role: 'responder' });
+      pollInitiator.attachPeer('peer-poll', {
+        sendControl: (m) => pollResponder.onControl('peer-poll', m),
+        deliverDatagram: () => {},
+        relayRttMs: () => 200,
+      });
+      pollResponder.attachPeer('peer-poll', {
+        sendControl: (m) => pollInitiator.onControl('peer-poll', m),
+        deliverDatagram: () => {},
+        relayRttMs: () => 200,
+      });
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(pollCreateCalls).toBe(0);
+      expect(pollLogs.filter((entry) => entry.level === 'warn')).toEqual([]);
+
+      pollAvailable = true;
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(pollCreateCalls).toBe(1);
+      expect(pollInitiator.isActive('peer-poll')).toBe(true);
+
+      pollInitiator.close();
+      pollResponder.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

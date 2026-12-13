@@ -195,6 +195,7 @@ export interface GhostHostFeatureFlags {
   'scheduler.prTrigger': boolean;
   'models.remoteRoutes': boolean;
   [GHOST_FEATURE_MODELS_PUBLIC_PRICES]: boolean;
+  'models.byokPluginRelay'?: boolean;
   'tasks.hiddenTasks': boolean;
   'tasks.pluginDefaultModel': boolean;
   'card.liveSlots': boolean;
@@ -273,6 +274,7 @@ export function buildGhostHostCapabilities(
       'scheduler.prTrigger': input.features['scheduler.prTrigger'] === true,
       'models.remoteRoutes': input.features['models.remoteRoutes'] === true,
       [GHOST_FEATURE_MODELS_PUBLIC_PRICES]: input.features[GHOST_FEATURE_MODELS_PUBLIC_PRICES] === true,
+      'models.byokPluginRelay': input.features['models.byokPluginRelay'] === true,
       'tasks.hiddenTasks': input.features['tasks.hiddenTasks'] === true,
       'tasks.pluginDefaultModel': input.features['tasks.pluginDefaultModel'] === true,
       'card.liveSlots': input.features['card.liveSlots'] === true,

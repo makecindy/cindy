@@ -1,34 +1,28 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import { useAuth } from '@/contexts/AuthContext';
 import { useEnvCheck } from '@/contexts/EnvCheckContext';
 import { createLogger } from '@/lib/logger';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
+import {
+  AppShellCoverContext,
+  useAppShellCover,
+  type AppShellCoverContextValue,
+  type LocalDbGateStatus,
+  type LocalDbOwnerStamp,
+  type StartupTarget,
+} from './appShellCoverState';
 
-export type LocalDbGateStatus = 'pending' | 'ready' | 'fatal';
-export type StartupTarget = 'splash' | 'login' | 'app' | 'database-error';
-export interface LocalDbOwnerStamp {
-  dataOwnerId: string | null;
-  ownerGeneration: number;
-}
+export {
+  useAppShellCover,
+  type AppShellCoverContextValue,
+  type LocalDbGateStatus,
+  type LocalDbOwnerStamp,
+  type StartupTarget,
+};
+
 const log = createLogger('app-shell-cover');
-
-export interface AppShellCoverContextValue {
-  coverHeld: boolean;
-  startupTarget: StartupTarget;
-  localDbGateStatus: LocalDbGateStatus;
-  reportLocalDbGate: (status: LocalDbGateStatus) => void;
-}
-
-const AppShellCoverContext = createContext<AppShellCoverContextValue | null>(null);
-
-const FALLBACK_VALUE: AppShellCoverContextValue = Object.freeze({
-  coverHeld: false,
-  startupTarget: 'splash',
-  localDbGateStatus: 'pending',
-  reportLocalDbGate: () => {},
-});
 
 function isDerivedWindow(): boolean {
   return isSecondaryWindow() || isSidebarWindow();
@@ -38,6 +32,7 @@ export function AppShellCoverProvider({ children }: { children: ReactNode }) {
   const { isInitializing, canEnterApp, ownerBoundaryPending, dataOwnerId, dataOwnerGeneration } = useAuth();
   const { status: envStatus } = useEnvCheck();
   const [dbResult, setDbResult] = useState<{ status: LocalDbGateStatus; owner: LocalDbOwnerStamp } | null>(null);
+  const [routeErrorCount, setRouteErrorCount] = useState(0);
   const localDbGateStatus = dbResult && dbResult.owner.dataOwnerId === dataOwnerId
     && dbResult.owner.ownerGeneration === dataOwnerGeneration ? dbResult.status : 'pending';
 
@@ -49,13 +44,25 @@ export function AppShellCoverProvider({ children }: { children: ReactNode }) {
     });
   }, [dataOwnerId, dataOwnerGeneration]);
 
-  const startupTarget: StartupTarget = envStatus !== 'passed' || isInitializing || ownerBoundaryPending
-    ? 'splash'
-    : !canEnterApp
-      ? 'login'
-      : localDbGateStatus === 'fatal'
-        ? 'database-error'
-        : localDbGateStatus === 'ready' ? 'app' : 'splash';
+  const enterRouteErrorFallback = useCallback(() => {
+    setRouteErrorCount((count) => count + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      setRouteErrorCount((count) => Math.max(0, count - 1));
+    };
+  }, []);
+
+  const startupTarget: StartupTarget = routeErrorCount > 0
+    ? 'route-error'
+    : envStatus !== 'passed' || isInitializing || ownerBoundaryPending
+      ? 'splash'
+      : !canEnterApp
+        ? 'login'
+        : localDbGateStatus === 'fatal'
+          ? 'database-error'
+          : localDbGateStatus === 'ready' ? 'app' : 'splash';
 
   useEffect(() => {
     log.info('startup target changed', { target: startupTarget, generation: dataOwnerGeneration });
@@ -72,12 +79,16 @@ export function AppShellCoverProvider({ children }: { children: ReactNode }) {
       startupTarget,
       localDbGateStatus,
       reportLocalDbGate,
+      enterRouteErrorFallback,
     };
-  }, [envStatus, startupTarget, isInitializing, localDbGateStatus, reportLocalDbGate]);
+  }, [
+    envStatus,
+    startupTarget,
+    isInitializing,
+    localDbGateStatus,
+    reportLocalDbGate,
+    enterRouteErrorFallback,
+  ]);
 
   return <AppShellCoverContext.Provider value={value}>{children}</AppShellCoverContext.Provider>;
-}
-
-export function useAppShellCover(): AppShellCoverContextValue {
-  return useContext(AppShellCoverContext) ?? FALLBACK_VALUE;
 }

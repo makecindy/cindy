@@ -34,6 +34,8 @@ function leadRule(prefix: string) {
 }
 
 const task = { target_session_id: 'worker-session-1', message: 'Do the work' };
+const identity = { workerId: 'w-1', workerSessionId: 'worker-session-1', workerLabel: 'tester', workerRole: 'developer' };
+const receiptIdentity = { worker_id: 'w-1', worker_session_id: 'worker-session-1', worker_label: 'tester', worker_role: 'developer' };
 type HostWake = Extract<Awaited<ReturnType<OrcaMcpDeps['sendToWorker']>>, { ok: true }>['wakeKind'];
 
 it('keeps the Lead dispatch instructions aligned with actual MCP receipts', async () => {
@@ -45,14 +47,14 @@ it('keeps the Lead dispatch instructions aligned with actual MCP receipts', asyn
       const wakeKind = pending.next().value;
       if (!wakeKind) throw new Error('unexpected extra send_to_worker call');
       return {
-        ok: true, agentKind: 'codex', wakeKind, targetTitle: null, targetLastUserSendAt: null,
+        ok: true, ...identity, agentKind: 'codex', wakeKind, targetTitle: null, targetLastUserSendAt: null,
         ...(wakeKind === 'queued' ? {
           queuedMessageId: 'input-1', steerFallbackReason: 'INPUT_BOUNDARY_BUSY' as const,
         } : {}),
       };
     },
     interruptWorker: async () => ({
-      ok: true, agentKind: 'codex', queuedMessageId: 'interrupt-1', stopOutcome: 'requested', queuePaused: false,
+      ok: true, ...identity, agentKind: 'codex', queuedMessageId: 'interrupt-1', stopOutcome: 'requested', queuePaused: false,
     }),
     createWorker: async ({ label }) => ({
       ok: true, workerId: `worker-${label}`, workerSessionId: `session-${label}`,
@@ -67,8 +69,9 @@ it('keeps the Lead dispatch instructions aligned with actual MCP receipts', asyn
     const advertised = wakeList.replace(/\bor\s+/g, '').split(',').map((value) => value.trim());
     const returned = new Set<unknown>();
     for (const mode of hostWakes) {
-      const result = await receipt(client, 'send_to_worker', { ...task, delivery: 'steer' });
-      expect(result.ok, `send_to_worker success for host result ${mode}`).toBe(true);
+      const target = mode === 'resumed' || mode === 'steered' ? identity.workerId : identity.workerSessionId;
+      const result = await receipt(client, 'send_to_worker', { ...task, target_session_id: target, delivery: 'steer' });
+      expect(result).toMatchObject({ ok: true, target_session_id: target, ...receiptIdentity });
       returned.add(result.wake_kind);
       if (mode === 'queued') {
         expect(leadRule('- For a single-role request,')).toContain('steer_fallback_reason');
@@ -80,9 +83,11 @@ it('keeps the Lead dispatch instructions aligned with actual MCP receipts', asyn
 
     const interruptRule = leadRule('- Treat interrupt_worker ');
     for (const field of ['ok=true', 'queued_message_id', 'stop_outcome']) expect(interruptRule).toContain(field);
-    expect(await receipt(client, 'interrupt_worker', task)).toMatchObject({
-      ok: true, queued_message_id: 'interrupt-1', stop_outcome: 'requested',
-    });
+    for (const target of [identity.workerId, identity.workerSessionId]) {
+      expect(await receipt(client, 'interrupt_worker', { ...task, target_session_id: target })).toMatchObject({
+        ok: true, target_session_id: target, ...receiptIdentity, queued_message_id: 'interrupt-1', stop_outcome: 'requested',
+      });
+    }
 
     const createRule = leadRule('- Treat create_worker,');
     for (const signal of [
@@ -109,7 +114,7 @@ it('tells the Lead not to infer no earlier input from a missing queue snapshot',
   let reads = 0;
   await withOrca({
     sendToWorker: async () => ({
-      ok: true, agentKind: 'codex', wakeKind: 'queued', queuedMessageId: 'input-1',
+      ok: true, workerId: identity.workerId, workerSessionId: identity.workerSessionId, agentKind: 'codex', wakeKind: 'queued', queuedMessageId: 'input-1',
       targetTitle: null, targetLastUserSendAt: null,
     }),
     listWorkerQueuedMessages: async () => {
@@ -124,10 +129,30 @@ it('tells the Lead not to infer no earlier input from a missing queue snapshot',
     expect(reads).toBe(1);
     expect(result).toMatchObject({ ok: true, wake_kind: 'queued', queued_message_id: 'input-1' });
     expect(result).not.toHaveProperty('other_queued_messages');
+    expect(result).toMatchObject({ target_session_id: task.target_session_id, worker_id: identity.workerId, worker_session_id: identity.workerSessionId });
+    expect(result).not.toHaveProperty('worker_label');
+    expect(result).not.toHaveProperty('worker_role');
     expect(leadRule('A queued send_to_worker reply ')).toContain('do not assume there are no earlier messages');
 
     const { tools } = await client.listTools();
     const description = tools.find(({ name }) => name === 'send_to_worker')?.description;
     expect(description).toContain('不代表没有待处理的旧消息');
+  });
+});
+
+it.each(['NOT_FOUND', 'DELIVERY_UNKNOWN'] as const)('omits resolved identity on %s for either dispatch tool', async errorCode => {
+  const failure = { ok: false as const, errorCode, message: 'dispatch not confirmed' };
+  await withOrca({
+    sendToWorker: async () => failure,
+    interruptWorker: async () => failure,
+  }, async client => {
+    for (const name of ['send_to_worker', 'interrupt_worker']) {
+      const result = await client.callTool({ name, arguments: { ...task, target_session_id: identity.workerId } });
+      expect(result.isError).toBe(true);
+      const first = (result.content as Array<{ type: string; text?: string }>)[0];
+      const payload = JSON.parse(first!.text!);
+      expect(payload).toMatchObject({ ok: false, errorCode });
+      for (const key of Object.keys(receiptIdentity)) expect(payload).not.toHaveProperty(key);
+    }
   });
 });

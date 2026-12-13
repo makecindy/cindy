@@ -5,7 +5,7 @@ import { jsonObjectArg } from './json-object-arg.js';
 import { FeishuBotToolRegistry, type FeishuBotToolResult } from './cindy_feishuBotToolRegistry';
 import { registerFeishuCardTool, type FeishuCardToolInput } from './feishuCardTool.js';
 import { registerFeishuLaneTools } from './cindy_feishuBotLaneTools.js';
-import type { FeishuBotLaneScope, FeishuBotMcpHostDeps } from './types.js';
+import type { FeishuBotLaneScope, FeishuBotMcpHostDeps, FeishuReplyFileScope } from './types.js';
 
 import descListTools from './prompts/cindy_feishu_bot/tools/list_tools.md?raw';
 import descCallTool from './prompts/cindy_feishu_bot/tools/call_tool.md?raw';
@@ -62,9 +62,10 @@ const FEISHU_MESSAGE_MAX_CHARS = 30_000;
 
 const RULES: Record<string, string> = {};
 
-export type FeishuBotMcpDeps = Omit<FeishuBotMcpHostDeps, 'getOwnerOpenId' | 'readLaneScope' | 'interactiveCard'> & {
+export type FeishuBotMcpDeps = Omit<FeishuBotMcpHostDeps, 'getOwnerOpenId' | 'readLaneScope' | 'readReplyFileScope' | 'interactiveCard'> & {
   interactiveCard?: (input: FeishuCardToolInput) => Promise<unknown>;
   getLaneScope?: () => FeishuBotLaneScope | null;
+  getReplyFileScope?: () => FeishuReplyFileScope | null;
   getChatId: () => string | null | undefined | Promise<string | null | undefined>;
   sessionSource?: string;
 };
@@ -313,7 +314,7 @@ export function createFeishuBotMcpServer(deps: FeishuBotMcpDeps): McpServer {
   if (deps.interactiveCard) registerFeishuCardTool(server, deps.interactiveCard);
   registerListToolsEntry(server, registry, d);
   registerCallToolEntry(server, registry, d);
-  if (deps.getLaneScope) registerFeishuLaneTools(server, deps.getLaneScope);
+  if (deps.getLaneScope) registerFeishuLaneTools(server, deps.getLaneScope, deps.getReplyFileScope);
 
   return server;
 }

@@ -52,9 +52,10 @@ describe('sharedTask dispatch scope', () => {
     expect(() => assertSharedTaskInvoke(capture(), {
       channel: 'maker:model-catalog:read', args: [{ op: 'locations' }],
     })).toThrow('PERMISSION_DENIED');
-    for (const channel of ['git-context:pr-refs:manage', 'maker:usage:codex-reset-auto-use', 'maker:create-session', 'maker:worker:project-context', 'maker:set-permission-mode', 'device-link:voice:credential-sync', 'local-db:sessions:list', 'maker:remote-resources:list']) {
+    for (const channel of ['git-context:pr-refs:manage', 'git-context:pr-refs:list-all', 'maker:usage:codex-reset-auto-use', 'maker:create-session', 'maker:worker:project-context', 'maker:set-permission-mode', 'device-link:voice:credential-sync', 'local-db:sessions:list', 'maker:remote-resources:list']) {
       expect(() => assertSharedTaskInvoke(capture(), { channel, args: ['task'] })).toThrow('PERMISSION_DENIED');
     }
+    expect(() => assertSharedTaskInvoke(capture(), { channel: 'git-context:pr-refs:list-all', args: [] })).toThrow('PERMISSION_DENIED');
     for (const topics of [['*'], ['sessions'], ['session:other'], ['session:task', 'session:other']]) {
       expect(() => assertSharedTaskInvoke(capture(), { channel: 'device-link:subscribe', args: [{ topics }] })).toThrow();
     }
@@ -406,5 +407,27 @@ describe('sharedTask dispatch scope', () => {
         resolvedAs: 'deny',
       })?.(),
     ).toBe(true);
+  });
+
+  it('rejects shared-task guests resolving owner-only cindy_memory confirmation cards', () => {
+    setSharedTaskInteractionReader(() => ({
+      sessionId: 'task',
+      kind: 'permission',
+      toolName: 'mcp__cindy_memory__call_tool',
+    }));
+    expect(() => assertSharedTaskInvoke(capture(), {
+      channel: 'maker:resolve-interaction',
+      args: ['mem-1', { kind: 'permission', behavior: 'allow' }],
+    })).toThrow('PERMISSION_DENIED');
+
+    setSharedTaskInteractionReader(() => ({
+      sessionId: 'task',
+      kind: 'permission',
+      toolName: 'mcp:cindy_memory',
+    }));
+    expect(() => assertSharedTaskInvoke(capture(), {
+      channel: 'maker:resolve-interaction',
+      args: ['mem-2', { kind: 'permission', behavior: 'allow' }],
+    })).toThrow('PERMISSION_DENIED');
   });
 });

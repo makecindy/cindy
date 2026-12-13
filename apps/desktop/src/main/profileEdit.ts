@@ -1,3 +1,5 @@
+import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import type { AuthState } from './authManager';
 import { throwIpcError } from './utils/ipcValidate';
 
 export const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
@@ -67,13 +69,13 @@ function avatarMimeForPath(filePath: string): string | null {
   return AVATAR_MIME_BY_EXT[filePath.slice(dot).toLowerCase()] ?? null;
 }
 
-function requireUserId(deps: ProfileEditDeps): string {
+function requireUserId(deps: Pick<ProfileEditDeps, 'getCurrentUserId'>): string {
   const userId = deps.getCurrentUserId();
   if (!userId) throwIpcError('PRECONDITION_FAILED', 'not logged in');
   return userId;
 }
 
-function requireSameAccount(deps: ProfileEditDeps, accountScope: string): void {
+function requireSameAccount(deps: Pick<ProfileEditDeps, 'getAccountScopeKey'>, accountScope: string): void {
   if (deps.getAccountScopeKey() !== accountScope) {
     throwIpcError('PRECONDITION_FAILED', 'account changed while saving profile');
   }
@@ -148,15 +150,48 @@ export function getProfileEditState(deps: ProfileEditDeps): ProfileEditState {
   return { name: profile.name, avatarUrl: profile.avatar };
 }
 
-export async function chooseAvatarFile(deps: ProfileEditDeps): Promise<ChooseAvatarResult> {
-  requireUserId(deps);
-  return chooseAvatarSource(deps);
+type DelegatedAvatarPicker = {
+  requestedOwner: unknown;
+  readAuth(): Pick<AuthState, 'isAuthenticated' | 'canEnterApp' | 'ownerBoundaryPending' | 'dataOwnerId' | 'ownerGeneration' | 'user'>;
+  isBoundaryPending(): boolean;
+  assertTrustedSender(): void;
+};
+
+export async function chooseAvatarFile(
+  deps: Pick<ProfileEditDeps, 'getCurrentUserId' | 'showAvatarOpenDialog' | 'readFile' | 'toSdrAvatar'>,
+  delegated?: DelegatedAvatarPicker,
+): Promise<ChooseAvatarResult> {
+  if (!delegated) {
+    requireUserId(deps);
+    return chooseAvatarSource(deps);
+  }
+  delegated.assertTrustedSender();
+  const readOwner = () => {
+    const auth = delegated.readAuth();
+    if (!auth.isAuthenticated || !auth.canEnterApp || auth.ownerBoundaryPending || delegated.isBoundaryPending()
+      || !auth.dataOwnerId || auth.user?.id !== auth.dataOwnerId) return null;
+    return { dataOwnerId: auth.dataOwnerId, ownerGeneration: auth.ownerGeneration };
+  };
+  const owner = readOwner();
+  if (!owner) throwIpcError('PRECONDITION_FAILED', 'not logged in');
+  if (!matchesHostIpcOwnerStamp(delegated.requestedOwner, owner)) {
+    throwIpcError('OWNER_CHANGED', 'Avatar picker account changed');
+  }
+  return chooseAvatarSource(deps, () => {
+    delegated.assertTrustedSender();
+    const current = readOwner();
+    if (!current || !matchesHostIpcOwnerStamp(owner, current)) {
+      throwIpcError('OWNER_CHANGED', 'Avatar picker account changed');
+    }
+  });
 }
 
 export async function chooseAvatarSource(
   deps: Pick<ProfileEditDeps, 'showAvatarOpenDialog' | 'readFile' | 'toSdrAvatar'>,
+  assertCurrent?: () => void,
 ): Promise<ChooseAvatarResult> {
   const filePath = await deps.showAvatarOpenDialog();
+  assertCurrent?.();
   if (!filePath) return { canceled: true };
   const mime = avatarMimeForPath(filePath);
   if (!mime) {
@@ -171,7 +206,9 @@ export async function chooseAvatarSource(
   if (buffer.byteLength === 0 || buffer.byteLength > AVATAR_SOURCE_MAX_BYTES) {
     throwIpcError('INVALID_PARAMS', `avatar file size out of range: ${buffer.byteLength}`);
   }
+  assertCurrent?.();
   const preview = await deps.toSdrAvatar({ buffer, mimeType: mime });
+  assertCurrent?.();
   if (preview.buffer.byteLength > AVATAR_SOURCE_MAX_BYTES) {
     throwIpcError('INVALID_PARAMS', `avatar file size out of range: ${preview.buffer.byteLength}`);
   }
@@ -181,10 +218,9 @@ export async function chooseAvatarSource(
   };
 }
 
-export function validateAvatarUpload(
+function inspectAvatarUpload(
   { data, mimeType }: Extract<AvatarAction, { type: 'set' }>,
-  decodeAvatarImage: ProfileEditDeps['decodeAvatarImage'],
-): void {
+): { width: number; height: number } {
   if (data.byteLength === 0 || data.byteLength > AVATAR_MAX_BYTES) {
     throwIpcError('INVALID_PARAMS', `avatar data size out of range: ${data.byteLength}`);
   }
@@ -204,15 +240,36 @@ export function validateAvatarUpload(
       `avatar dimensions out of range: ${declared ? `${declared.width}x${declared.height}` : '<unreadable>'}`,
     );
   }
-  const decoded = decodeAvatarImage({ buffer: data, mimeType });
+  return declared;
+}
+
+function requireAvatarDimensions(
+  declared: { width: number; height: number },
+  decoded: ReturnType<ProfileEditDeps['decodeAvatarImage']>,
+): void {
   if (!decoded || decoded.width !== declared.width || decoded.height !== declared.height) {
     throwIpcError('INVALID_PARAMS', 'avatar data failed to decode');
   }
 }
 
+export function validateAvatarUpload(
+  avatar: Extract<AvatarAction, { type: 'set' }>,
+  decodeAvatarImage: ProfileEditDeps['decodeAvatarImage'],
+): void {
+  const declared = inspectAvatarUpload(avatar);
+  requireAvatarDimensions(declared, decodeAvatarImage({ buffer: avatar.data, mimeType: avatar.mimeType }));
+}
+
+export type SaveProfileDeps = Pick<ProfileEditDeps,
+  'getCurrentUserId' | 'getAccountScopeKey' | 'getServerProfile' | 'uploadAvatar' | 'patchProfile'> & {
+    decodeAvatarImage(input: Parameters<ProfileEditDeps['decodeAvatarImage']>[0]):
+      ReturnType<ProfileEditDeps['decodeAvatarImage']> | Promise<ReturnType<ProfileEditDeps['decodeAvatarImage']>>;
+  };
+
 export async function updateProfile(
-  deps: ProfileEditDeps,
+  deps: SaveProfileDeps,
   rawParams: unknown,
+  { forcePatch = false }: { forcePatch?: boolean } = {},
 ): Promise<{ ok: true }> {
   requireUserId(deps);
   const accountScope = deps.getAccountScopeKey();
@@ -236,12 +293,14 @@ export async function updateProfile(
     throwIpcError('INVALID_PARAMS', `name exceeds ${NAME_MAX_LENGTH} characters`);
   }
   const nextDisplayName =
-    trimmedName !== '' && trimmedName !== profile.name ? trimmedName : undefined;
+    trimmedName !== '' && (forcePatch || trimmedName !== profile.name) ? trimmedName : undefined;
 
   let nextAvatarUrl: string | null | undefined;
   if (avatarAction.type === 'set') {
     const { data, mimeType } = avatarAction;
-    validateAvatarUpload(avatarAction, deps.decodeAvatarImage);
+    const declared = inspectAvatarUpload(avatarAction);
+    const decoded = deps.decodeAvatarImage({ buffer: data, mimeType });
+    requireAvatarDimensions(declared, decoded instanceof Promise ? await decoded : decoded);
     requireSameAccount(deps, accountScope);
     const uploaded = await deps.uploadAvatar({ buffer: data, mimeType });
     if (!uploaded.ok) {

@@ -201,6 +201,7 @@ describe('writeDeviceLinkSetting', () => {
     expect(readDeviceLinkSettings()).toEqual({
       ...DEFAULT_SETTINGS,
       remoteControlEnabled: true,
+      memberEpochs: { 'orca-member:remote-control': 1 },
     });
   });
 

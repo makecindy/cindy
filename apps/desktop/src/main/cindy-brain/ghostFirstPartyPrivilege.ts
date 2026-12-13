@@ -1,4 +1,5 @@
 import type { PluginScope } from '@cindy/plugin-protocol';
+import { PUBLIC_SLACK_PLUGIN_ID, SLACK_OAUTH_BROKER_SLUG } from '@cindy/maker-shared/slack-plugin';
 
 import { GHOST_OFFICIAL_ID_PREFIX, isOfficialGhostId } from '../../shared/ghost.js';
 
@@ -221,11 +222,30 @@ export function resolveGhostFirstPartyPrivilege(facts: GhostFirstPartyFacts): Gh
   return deny('denied-unknown-origin');
 }
 
+export function byokModelRelayOrganization(facts: GhostFirstPartyFacts): string | null {
+  const organization = facts.currentOrganization;
+  if (!organization?.orgSlug || facts.namespace !== organization.orgSlug || facts.namespace === 'local'
+    || facts.builtin || facts.legacyPendingForge || facts.legacyPendingNamespace) return null;
+  const { basis } = resolveGhostFirstPartyPrivilege(facts);
+  return basis === 'market-organization-current' || basis === 'forge-current-org'
+    ? organization.organizationId : null;
+}
+
+export function isTrustedPublicSlackBrokerPackage(facts: GhostFirstPartyFacts): boolean {
+  if (facts.ghostId !== PUBLIC_SLACK_PLUGIN_ID || facts.namespace !== null) return false;
+  if (isTrustedPublicMarketPackage(facts)) return true;
+  return facts.builtin && facts.trustedSource?.kind === 'builtin-official' && hasTrustedFirstPartySource(facts);
+}
+
 export function authorizeGhostTokenBroker(
   _ghostId: string,
   load: { kind: 'ready'; facts: GhostFirstPartyFacts } | { kind: string },
+  brokerSlug?: string,
 ): boolean {
   if (load.kind !== 'ready' || !('facts' in load)) return false;
+  if (brokerSlug === SLACK_OAUTH_BROKER_SLUG) {
+    return isTrustedPublicSlackBrokerPackage(load.facts);
+  }
   return resolveGhostFirstPartyPrivilege(load.facts).brokerEligible;
 }
 

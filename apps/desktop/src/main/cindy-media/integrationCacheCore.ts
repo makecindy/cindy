@@ -39,6 +39,7 @@ export function createIntegrationCache({ blobStore, ingestMedia }: {
   async function integrationCacheGet(
     cacheKey: string,
     db?: LedgerDb,
+    guard?: () => void,
   ): Promise<IntegrationCacheHit | null> {
     const hash = await ledger.getIntegrationCacheHash(cacheKey, db);
     if (!hash) return null;
@@ -51,6 +52,7 @@ export function createIntegrationCache({ blobStore, ingestMedia }: {
       log.warn('integration cache hit in ledger but blob file missing', { cacheKey, hash });
       return null;
     }
+    guard?.();
     void ledger.touchBlob(hash, db).catch(() => undefined);
     return {
       url: blobStore.blobUrl(hash, info.ext),

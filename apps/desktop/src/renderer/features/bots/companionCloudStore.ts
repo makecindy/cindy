@@ -1,3 +1,4 @@
+import { extractIpcError } from '../../../shared/ipcError';
 import { useEffect, useSyncExternalStore } from 'react';
 
 import {
@@ -16,6 +17,7 @@ let snapshot: CompanionCloudSnapshot = EMPTY_COMPANION_CLOUD_SNAPSHOT;
 let owner = getDataOwnerGeneration();
 let pushes = 0;
 let hydratedOwner = '';
+let flight: { owner: typeof owner; promise: Promise<void>; refreshAgain: boolean } | undefined;
 let users = 0;
 let unsubscribePush: (() => void) | null = null;
 const listeners = new Set<() => void>();
@@ -74,11 +76,19 @@ export function refreshCompanionCloudSettled(): Promise<void> {
   const api = companionCloudApi();
   if (!api) return Promise.resolve();
   hydrate();
+  if (flight?.owner === owner) return flight.promise;
   const requestOwner = owner;
-  const requestPushes = pushes;
-  return Promise.resolve().then(() => api.getCompanionCloudState()).then((next) => {
-    if (isDataOwnerGenerationCurrent(requestOwner) && pushes === requestPushes && next) accept(next);
-  }).catch(() => undefined);
+  const request = { owner: requestOwner, refreshAgain: false, promise: Promise.resolve() };
+  flight = request;
+  request.promise = (async () => {
+    do {
+      request.refreshAgain = false;
+      const revision = pushes;
+      const next = await Promise.resolve().then(() => api.getCompanionCloudState()).catch(() => null);
+      if (isDataOwnerGenerationCurrent(requestOwner) && pushes === revision && next) accept(next);
+    } while (request.refreshAgain && users > 0 && isDataOwnerGenerationCurrent(requestOwner));
+  })().finally(() => { if (flight === request) flight = undefined; });
+  return request.promise;
 }
 
 export function refreshCompanionCloud(): void {
@@ -94,7 +104,10 @@ function start(): () => void {
         if (!isDataOwnerPushCurrent(ownerStamp)) return;
         ensureOwner();
         pushes += 1;
-        accept(next);
+        if (next === null) {
+          if (flight?.owner === owner) flight.refreshAgain = true;
+          else refreshCompanionCloud();
+        } else accept(next);
       });
     }
     refreshCompanionCloud();
@@ -130,5 +143,12 @@ export function getCompanionCloudSnapshot(): CompanionCloudSnapshot {
 export function resetCompanionCloudStoreForTests(next: CompanionCloudSnapshot = EMPTY_COMPANION_CLOUD_SNAPSHOT): void {
   owner = getDataOwnerGeneration();
   hydratedOwner = '';
+  pushes++;
+  flight = undefined;
   apply(next);
+}
+
+export function isCompanionOutcomeUnknown(error: unknown): boolean {
+  const code = extractIpcError(error)?.code;
+  return code === 'RESULT_UNKNOWN' || code === 'REMOTE_RESULT_UNKNOWN';
 }

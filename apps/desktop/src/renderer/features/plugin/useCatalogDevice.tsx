@@ -1,4 +1,4 @@
-import { useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useLayoutEffect, useSyncExternalStore, type ReactNode } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { usePluginDeviceDirectory, type CatalogDeviceControl } from './PluginDevicePicker';
@@ -24,10 +24,10 @@ export function useCatalogDevice() {
     snapshot.owner.generation === owner.generation
       ? snapshot.device
       : null;
-  const selectDevice = (next: CatalogDevice | null) => {
+  const selectDevice = useCallback((next: CatalogDevice | null) => {
     selection = { owner: getDataOwnerGeneration(), device: next };
     listeners.forEach((listener) => listener());
-  };
+  }, []);
   return { device, selectDevice, isAuthenticated, generation: owner.generation };
 }
 
@@ -38,10 +38,14 @@ type CatalogContent = (
   deviceControl?: CatalogDeviceControl,
 ) => ReactNode;
 
-export function CatalogDeviceScope({ children }: { children: CatalogContent }) {
+export function CatalogDeviceScope({ children, selectLocal = false }: { children: CatalogContent; selectLocal?: boolean }) {
   const scope = useCatalogDevice();
+  const { device, selectDevice } = scope;
+  useLayoutEffect(() => {
+    if (selectLocal && device) selectDevice(null);
+  }, [device, selectDevice, selectLocal]);
   return scope.isAuthenticated ? (
-    <ConnectedCatalogScope scope={scope}>{children}</ConnectedCatalogScope>
+    <ConnectedCatalogScope scope={selectLocal ? { ...scope, device: null } : scope}>{children}</ConnectedCatalogScope>
   ) : (
     children(null, true, scope.generation)
   );

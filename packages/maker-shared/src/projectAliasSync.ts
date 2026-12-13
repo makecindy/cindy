@@ -15,13 +15,22 @@ import {
 } from './projectOrderSync.js';
 
 export const PROJECT_SETTINGS_SET_CHANNEL = 'sidebar-settings:set-project-info';
-import { PROJECT_SYMBOLS, parseProjectSymbol, validProjectIcon } from './projectIcons.js';
+import {
+  PROJECT_SYMBOLS,
+  PROJECT_ICON_COLORS,
+  PROJECT_ICON_SOFT_COLORS,
+  parseProjectSymbol,
+  parseProjectLetters,
+  validProjectIcon,
+  isProjectIconGradient,
+} from './projectIcons.js';
 export * from './projectIcons.js';
 export const PROJECT_ALIASES_GET_CHANNEL = 'sidebar-settings:get-project-aliases';
 export const PROJECT_ALIASES_CHANGED_CHANNEL = 'local-db:project-aliases:changed';
-export const HOST_PROJECT_SETTINGS_VERSION = 10 as const;
+export const HOST_PROJECT_SETTINGS_VERSION = 11 as const;
 export const HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED = 9 as const;
 export const HOST_PROJECT_SETTINGS_VERSION_BRAND_SYMBOLS = 10 as const;
+export const HOST_PROJECT_SETTINGS_VERSION_RICH_COLORS = 11 as const;
 const BRAND_SYMBOLS: ReadonlySet<string> = new Set(['CindyMark', 'BrandArrow']);
 
 export function hostProjectSymbols(settingsVersion: number | undefined) {
@@ -30,12 +39,21 @@ export function hostProjectSymbols(settingsVersion: number | undefined) {
     : PROJECT_SYMBOLS.filter((symbol) => !BRAND_SYMBOLS.has(symbol.name));
 }
 
+export function hostProjectIconColors(settingsVersion: number | undefined, letters = false) {
+  const rich = (settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_RICH_COLORS;
+  return PROJECT_ICON_COLORS.filter((color) =>
+    (rich || (!PROJECT_ICON_SOFT_COLORS.some((item) => item === color) && !isProjectIconGradient(color))) &&
+    (!letters || !isProjectIconGradient(color))
+  );
+}
+
 export function hostSupportsProjectIcon(icon: unknown, settingsVersion: number | undefined): boolean {
   const symbol = typeof icon === 'string' ? parseProjectSymbol(icon) : null;
+  const letters = typeof icon === 'string' ? parseProjectLetters(icon) : null;
+  const color = symbol?.color ?? letters?.color;
   return (
-    !symbol ||
-    !BRAND_SYMBOLS.has(symbol.name) ||
-    (settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_BRAND_SYMBOLS
+    (!color || hostProjectIconColors(settingsVersion).includes(color)) &&
+    (!symbol || !BRAND_SYMBOLS.has(symbol.name) || (settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_BRAND_SYMBOLS)
   );
 }
 

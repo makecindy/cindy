@@ -139,13 +139,14 @@ it('does not select or close a new presentation after a dismissed stat request f
   expect(props.onOpenChange).not.toHaveBeenCalled();
 });
 
-it('starts on Browse for a fixed Worker device, reuses the supplied list, and still confirms creating a folder', async () => {
+it('starts on Browse for a fixed Worker device, reuses the supplied list, and creates a folder only after confirmation', async () => {
   mocks.devices = [{ deviceId: 'B', name: 'Worker PC' }];
   const invoke = vi.fn(async () => []);
   vi.stubGlobal('electronAPI', { remoteSsh: { list: async () => ({ hosts: [] }) }, deviceLink: { invoke } });
   const onProjectAdded = vi.fn();
-  mocks.statPath.mockResolvedValueOnce({ kind: 'missing', resolvedPath: '/new-folder' });
-  mocks.confirm.mockResolvedValueOnce(true);
+  const missing = { kind: 'missing', resolvedPath: '/new-folder' };
+  mocks.statPath.mockResolvedValueOnce(missing).mockResolvedValueOnce(missing);
+  mocks.confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
   mocks.mkdirP.mockResolvedValueOnce({ resolvedPath: '/new-folder' });
   render(<AddRemoteProjectDialog open initialDeviceId="B" fixedDeviceId="B" initialMode="browse"
     existingDeviceProjects={{ deviceId: 'B', rows: [{ path: '/existing', name: 'Existing project', exists: true }], loading: false }}
@@ -159,12 +160,18 @@ it('starts on Browse for a fixed Worker device, reuses the supplied list, and st
   expect(invoke).not.toHaveBeenCalled();
   fireEvent.click(browse);
   fireEvent.change(await screen.findByPlaceholderText('~/projects/my-repo'), { target: { value: '/new-folder' } });
-  fireEvent.click(screen.getByRole('button', { name: 'newChat.addRemoteProject.add' }));
+  const add = screen.getByRole('button', { name: 'newChat.addRemoteProject.add' });
+  await act(async () => { fireEvent.click(add); });
+  expect(mocks.confirm).toHaveBeenCalledOnce();
+  expect(mocks.mkdirP).not.toHaveBeenCalled();
+  expect(onProjectAdded).not.toHaveBeenCalled();
+
+  fireEvent.click(add);
   await waitFor(() => expect(onProjectAdded).toHaveBeenCalledWith({
     kind: 'device-link', deviceId: 'B', deviceName: 'Worker PC', path: '/new-folder',
   }));
-  expect(mocks.confirm).toHaveBeenCalledOnce();
+  expect(mocks.confirm).toHaveBeenCalledTimes(2);
   expect(mocks.mkdirP).toHaveBeenCalledExactlyOnceWith('/new-folder');
-  expect(mocks.confirm.mock.invocationCallOrder[0]).toBeLessThan(mocks.mkdirP.mock.invocationCallOrder[0]!);
+  expect(mocks.confirm.mock.invocationCallOrder[1]).toBeLessThan(mocks.mkdirP.mock.invocationCallOrder[0]!);
   expect(invoke).not.toHaveBeenCalled();
 });

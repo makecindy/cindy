@@ -3253,17 +3253,15 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     sdkMock.query.mockReturnValue(secondQuery);
     await handle.send({ type: 'user', content: 'will be cancelled by bridge crash' });
 
-    secondQuery.stream.fail(new Error('bridge stream exploded'));
+    secondQuery.stream.fail(new Error('Claude Code process exited with code 1. stderr: HTTP 429 rate limited private-body'));
 
     await vi.waitFor(() => {
-      expect(
-        events.some(
-          (e) =>
-            e.type === 'error' &&
-            (e.data as { reason?: string; isTerminal?: boolean }).reason === 'bridge_sdk_stream_crashed' &&
-            (e.data as { isTerminal?: boolean }).isTerminal === true,
-        ),
-      ).toBe(true);
+      const error = events.find(e => e.type === 'error' &&
+        (e.data as { reason?: string }).reason === 'bridge_sdk_stream_crashed');
+      expect(error?.data).toMatchObject({
+        isTerminal: true, errorStatus: 429, usageLimit: true, processExit: { exitCode: 1 },
+      });
+      expect(JSON.stringify(error?.data)).not.toContain('private-body');
     });
     await vi.waitFor(() => {
       expect(

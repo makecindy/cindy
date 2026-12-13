@@ -31,7 +31,13 @@ import type { InvokeResultTransfer, InvokeTransferOptions } from './invokeTransf
 import { isProviderSharePeer as isProviderSharePeerLocal } from './providerSharePeer.js';
 import { isSharedTaskPeer as isSharedTaskPeerLocal } from './sharedTaskPeer.js';
 
-export { SHARED_TASK_RELAY_CAPABILITY, sharedTaskDeviceId, parseSharedTaskScope, type SharedTaskScope } from '@cindy/device-link-protocol';
+export {
+  SHARED_TASK_RELAY_CAPABILITY,
+  SHARED_TASK_EXTENDED_GUESTS_CAPABILITY,
+  sharedTaskDeviceId,
+  parseSharedTaskScope,
+  type SharedTaskScope,
+} from '@cindy/device-link-protocol';
 export { sharedTaskHostPeer, sharedTaskGuestPeer, isSharedTaskPeer, parseSharedTaskPeer } from './sharedTaskPeer.js';
 export type { SharedTaskPeer } from './sharedTaskPeer.js';
 export {
@@ -165,6 +171,8 @@ export const DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1 = 'background-link-v1';
 export const CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1 = 'orca-catalog-invalidations-v1';
 
 export const CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1 = 'orca-worker-activity-v1';
+
+export const DEVICE_LINK_CAPABILITY_AGENT_STATUS_BINARY_ONLY_V1 = 'agent-status-binary-only-v1';
 
 export interface LinkAcceptPayload {
   appVersion: string;

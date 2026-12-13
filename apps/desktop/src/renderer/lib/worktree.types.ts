@@ -1,3 +1,8 @@
+export type {
+  ListSparseProfilesResp,
+  WorktreeSparseProfileOption,
+} from '../../shared/worktreeSparseProfile';
+
 export interface WorktreeMeta {
   sessionId: string;
   name: string;
@@ -7,6 +12,7 @@ export interface WorktreeMeta {
   sourceBranch: string;
   createdAt: string;
   quarantinePath?: string;
+  sparseProfile?: string;
   multiboxEnv?: Record<string, string>;
   multiboxWarnings?: string[];
 }
@@ -32,6 +38,7 @@ export interface CreateWorktreeReq {
   baseRepo: string;
   name: string;
   sourceBranch: string;
+  sparseProfile?: string;
 }
 
 export type CreateWorktreeResp =
@@ -40,7 +47,7 @@ export type CreateWorktreeResp =
     meta: WorktreeMeta;
     temporaryLocation?: true;
   }
-  | { ok: false; error: WorktreeError };
+  | { ok: false; error: WorktreeError; recoverable?: true; meta?: WorktreeMeta };
 
 export interface DetectCwdResp {
   isGitRepo: boolean;

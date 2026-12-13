@@ -21,11 +21,14 @@ export const readAgentSwitchSessionRow: SwitchDeps['getSessionRow'] = async (ses
         agentKind: sessions.agentKind,
         model: sessions.model,
         providerId: sessions.providerId,
+        effort: sessions.effort,
         status: sessions.status,
         remoteHostId: sessions.remoteHostId,
         orcaRole: sessions.orcaRole,
         orcaRemoteLead: sessions.orcaRemoteLead,
         sdkSessionId: sessions.sdkSessionId,
+        contextTokens: sessions.contextTokens,
+        planModeEnabled: sessions.planModeEnabled,
         workingDir: sessions.workingDir,
         source: sessions.source,
         agentDeviceId: sessions.agentDeviceId,
@@ -64,12 +67,14 @@ export function createAgentSwitchDbApply(
 }
 
 export function createAgentSwitchBoundaryInsert(
-  createDbMessage: (sessionId: string, body: { clientId: string; role: 'agent_switch'; content: Parameters<SwitchDeps['insertBoundaryMessage']>[1] }) => Promise<unknown>,
+  createDbMessage: (sessionId: string, body: { clientId: string; role: 'agent_switch'; content: Parameters<SwitchDeps['insertBoundaryMessage']>[1] }, publication?: Parameters<SwitchDeps['insertBoundaryMessage']>[2]) => Promise<unknown>,
 ): SwitchDeps['insertBoundaryMessage'] {
-  return async (sessionId, content) => {
-      const clientId = `agent-switch:${createId()}`;
-      await createDbMessage(sessionId, { clientId, role: 'agent_switch', content });
-      return clientId;
+  return async (sessionId, content, publication) => {
+    const clientId = `agent-switch:${createId()}`;
+    const body = { clientId, role: 'agent_switch' as const, content };
+    if (publication) await createDbMessage(sessionId, body, publication);
+    else await createDbMessage(sessionId, body);
+    return clientId;
   };
 }
 
@@ -114,7 +119,7 @@ export function createSwitchedSessionBootstrap({
         effort: (row.effort ?? undefined) as CreateOpts['effort'],
         fastMode: (row.fastMode ?? false),
         permissionMode: (row.permissionMode ?? 'ask') as CreateOpts['permissionMode'],
-        planMode: false,
+        planMode: row.agentKind !== 'acp' && Boolean(row.planModeEnabled),
         ...(opts?.thinkingEnabled !== undefined
           ? { thinkingEnabled: opts.thinkingEnabled }
           : {}),

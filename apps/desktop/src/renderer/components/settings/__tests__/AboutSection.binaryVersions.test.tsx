@@ -9,6 +9,9 @@ vi.mock('react-i18next', () => ({
     t: (key: string, values?: { name?: string }) => (values?.name ? `${key} ${values.name}` : key),
   }),
 }));
+vi.mock('@/contexts/AuthContext', () => ({
+  useOptionalAuthUser: () => null,
+}));
 
 import { AgentVersionsRows } from '../AboutSection';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';

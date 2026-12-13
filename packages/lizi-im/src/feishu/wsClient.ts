@@ -549,6 +549,7 @@ async function stopCurrentClient(opts: StopOptions): Promise<void> {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       log.error(`[feishu/wsClient] close threw: ${msg}`);
+      throw err;
     }
     S().client = null;
   }
@@ -909,7 +910,9 @@ async function processClaimedMessage(
     invoked: isGroup,
     senderId: laneUserId ?? senderOpenId,
     ...(!isGroup && data.message?.thread_id && data.message?.root_id
-      ? { replyThread: { rootMessageId: data.message.root_id, threadId: data.message.thread_id } }
+      ? { scopeKey: ['feishu-topic', data.message.root_id, data.message.thread_id, chatId].join(':'),
+          replyThread: { rootMessageId: data.message.root_id, threadId: data.message.thread_id,
+          ...(data.message.parent_id ? { parentMessageId: data.message.parent_id } : {}) } }
       : {}),
     chatId,
     contextId: botAppId,

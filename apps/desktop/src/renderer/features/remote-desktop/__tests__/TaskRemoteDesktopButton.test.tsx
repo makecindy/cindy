@@ -356,3 +356,101 @@ it('short-circuits remoteDesktopEnabled=false with zero RPCs and re-probes when 
   await act(async () => {});
   expect(invoke).toHaveBeenCalledTimes(5);
 });
+
+it('shares a single capabilities probe across concurrent buttons and task-switch remounts', async () => {
+  const first = render(
+    <>
+      <TaskRemoteDesktopButton deviceId="remote" />
+      <TaskRemoteDesktopButton deviceId="remote" />
+    </>,
+  );
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('remote', REMOTE_DESKTOP_CHANNEL, [
+    { op: 'capabilities' },
+  ]);
+  expect(screen.getAllByRole('button', { name: 'Open remote desktop' })).toHaveLength(2);
+  first.unmount();
+
+  render(<TaskRemoteDesktopButton deviceId="remote" />);
+  expect(screen.getByRole('button', { name: 'Open remote desktop' })).toBeTruthy();
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  { ...capabilities, permissions: { screenRecording: 'missing', accessibility: 'granted' } },
+  { ...capabilities, displays: [] },
+])('rechecks an unavailable desktop after the last subscriber leaves: %j', async (result) => {
+  const stopListening = vi.fn();
+  const onPeerLinkReset = vi.fn(() => stopListening);
+  window.electronAPI.deviceLink.onPeerLinkReset = onPeerLinkReset;
+  invoke.mockResolvedValueOnce(result);
+  const first = render(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(screen.getByRole('button', { name: /^Remote desktop unavailable:/ })).toBeTruthy();
+
+  first.unmount();
+  await act(async () => {});
+  expect(stopListening).toHaveBeenCalledOnce();
+  render(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('button', { name: 'Open remote desktop' })).toBeTruthy();
+});
+
+it('ignores a probe result from before the listeners were detached', async () => {
+  let finishOldProbe!: (result: unknown) => void;
+  invoke.mockReturnValueOnce(new Promise((resolve) => {
+    finishOldProbe = resolve;
+  }));
+  const first = render(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledOnce();
+
+  first.unmount();
+  await act(async () => {});
+  render(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('button', { name: 'Open remote desktop' })).toBeTruthy();
+
+  await act(async () => finishOldProbe({ ...capabilities, displays: [] }));
+  expect(screen.getByRole('button', { name: 'Open remote desktop' })).toBeTruthy();
+});
+
+it.each(['resolve', 'reject'])('ignores a superseded capability probe that settles via %s', async (outcome) => {
+  const oldProbe = Promise.withResolvers<unknown>();
+  invoke.mockReturnValueOnce(oldProbe.promise);
+  const view = render(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledOnce();
+
+  fixture.devices = [{ ...device(), appVersion: '2' }];
+  view.rerender(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('button', { name: 'Open remote desktop' })).toBeTruthy();
+
+  await act(async () => {
+    if (outcome === 'resolve') oldProbe.resolve({ ...capabilities, enabled: false });
+    else oldProbe.reject(new Error('PEER_OFFLINE'));
+  });
+  expect(screen.getByRole('button', { name: 'Open remote desktop' })).toBeTruthy();
+  expect(invoke).toHaveBeenCalledTimes(2);
+});
+
+it('keeps the new capability result when an earlier open fails', async () => {
+  const pendingOpen = Promise.withResolvers<unknown>();
+  open.mockReturnValueOnce(pendingOpen.promise);
+  const view = render(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  fireEvent.click(screen.getByRole('button', { name: 'Open remote desktop' }));
+
+  fixture.devices = [{ ...device(), appVersion: '2' }];
+  view.rerender(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledTimes(2);
+
+  await act(async () => pendingOpen.reject(new Error('PEER_OFFLINE')));
+  expect(screen.getByRole('button', { name: 'Open remote desktop' })).toBeTruthy();
+});

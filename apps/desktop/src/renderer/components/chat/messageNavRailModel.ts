@@ -142,18 +142,55 @@ function isSealedAssistantAnswer(message: ChatMessage): boolean {
   );
 }
 
+const HTML_COMMENT_STRIP_MAX_PASSES = 8;
 
-export function normalizeExcerpt(raw: string): string {
-  return raw
-    .replace(/<!--[\s\S]*?-->/g, '')
+function stripHtmlComments(raw: string): string {
+  if (!raw.includes('<!--')) return raw;
+  let stripped = raw;
+  let previous: string;
+  let passes = 0;
+  do {
+    previous = stripped;
+    stripped = stripped.replace(/<!--[\s\S]*?-->/g, '');
+    passes += 1;
+  } while (stripped !== previous && passes < HTML_COMMENT_STRIP_MAX_PASSES);
+  return stripped;
+}
+
+function normalizeExcerptText(text: string): string {
+  return text
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/^>\s?/gm, '')
     .replace(/^[-+]\s+/gm, '')
     .replace(/[*`]/g, '')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, NAV_RAIL_EXCERPT_MAX_CHARS);
+    .trim();
+}
+
+const EXCERPT_PREFIX_FAST_THRESHOLD = 1024;
+
+function hasUnclosedLinkBeforeCut(raw: string, cut: number): boolean {
+  const lastIndex = cut - 1;
+  const openBracket = raw.lastIndexOf('[', lastIndex);
+  if (openBracket !== -1 && openBracket > raw.lastIndexOf(']', lastIndex)) {
+    return true;
+  }
+  const linkUrlOpen = raw.lastIndexOf('](', lastIndex);
+  return linkUrlOpen !== -1 && linkUrlOpen > raw.lastIndexOf(')', lastIndex);
+}
+
+export function normalizeExcerpt(raw: string): string {
+  if (raw.length > EXCERPT_PREFIX_FAST_THRESHOLD && !raw.includes('<!--')) {
+    const cut = raw.lastIndexOf('\n', EXCERPT_PREFIX_FAST_THRESHOLD);
+    if (cut >= NAV_RAIL_EXCERPT_MAX_CHARS && !hasUnclosedLinkBeforeCut(raw, cut)) {
+      const normalizedPrefix = normalizeExcerptText(raw.slice(0, cut + 1));
+      if (normalizedPrefix.length >= NAV_RAIL_EXCERPT_MAX_CHARS) {
+        return normalizedPrefix.slice(0, NAV_RAIL_EXCERPT_MAX_CHARS);
+      }
+    }
+  }
+  return normalizeExcerptText(stripHtmlComments(raw)).slice(0, NAV_RAIL_EXCERPT_MAX_CHARS);
 }
 
 export function nearestOwnNavIndex(entries: readonly NavRailEntry[], index: number): number {

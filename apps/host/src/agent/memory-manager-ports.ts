@@ -4,6 +4,7 @@ import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.ts'
 import { createBetterSqliteDatabase } from '../../../desktop/src/main/localDb/betterSqliteFactory.ts';
 import { getActiveAppSession, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.ts';
 import { teammateProjectMemoryStorageDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.ts';
+import { isDialogueWorkdir } from '../../../desktop/src/main/dialogue-workspace-settings.ts';
 import { botProfileMemoryDir } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
 import { explicitPorts } from './explicit-ports.ts';
 import { LOGGER } from './runtime.ts';
@@ -37,6 +38,7 @@ export function hostMemoryManagerPorts({ userDataDir, ownerId, generation, readE
     sqliteFactory,
     logger: LOGGER.child('maker-memory'),
     botMemoryDir: (botId, ownerRoot) => botProfileMemoryDir(ownerRoot, botId),
+    isProjectlessScope: isDialogueWorkdir,
     projectMemoryDir: (scopeKey, ownerRoot) => teammateProjectMemoryStorageDir(scopeKey, ownerRoot),
     isOneShotRouteDisabled: review?.isOneShotRouteDisabled ?? (async () => true),
     reviewOneShot: review?.reviewOneShot,

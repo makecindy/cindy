@@ -2,7 +2,7 @@ import type { ModelImageInputCatalogModel } from '../../shared/modelImageInputOv
 import { effectiveGatewayModelCost } from '../../shared/modelPriceQuote.js';
 import { projectCurrentModelSources } from './model-source-snapshots.js';
 import { subscriptionImageModelId } from '../cindy-media/sharedSubscriptionImage.js';
-import type { ModelDisplayPricing, RealtimeVoiceDefaults } from '@cindy/model-providers';
+import type { ModelDisplayPricing, RealtimeEndpoint, RealtimePurpose, RealtimeVoiceDefaults } from '@cindy/model-providers';
 import {
   projectProviderMediaModels, projectSelectionAliases,
   isCustomRoutedProvider,
@@ -139,6 +139,8 @@ export interface XdGatewayAgentOverride {
 }
 
 export interface XdGatewayModelInfo {
+  realtimePurpose?: RealtimePurpose;
+  realtimeEndpoints?: RealtimeEndpoint[];
   displayPricing?: ModelDisplayPricing;
   currency?: 'USD' | 'CNY';
   id: string;
@@ -654,6 +656,7 @@ function alignOpenAiPiWithAccount(
     ...model,
     id: normalizePiModelId('openai', model.id),
   }));
+  const accountIds = new Set(account.map((model) => model.id));
   const ordered = account.length > 0 ? sortModelsByOrder(applyAccountOrder(pi, account)) : [...pi];
   return ordered.map((model) => {
     const bare = model.id.startsWith(CHATGPT_MODEL_PREFIX)
@@ -662,9 +665,11 @@ function alignOpenAiPiWithAccount(
     const entry =
       registry?.models.find((candidate) => candidate.id === `openai/${bare}`) ??
       findModelRegistryRoute(registry, 'openai', bare)?.entry;
-    return entry?.defaultEnabled === false && model.defaultEnabled !== false
-      ? { ...model, defaultEnabled: false }
-      : model;
+    return {
+      ...model,
+      membershipSource: accountIds.has(model.id) ? 'account-catalog' : 'public-catalog',
+      ...(entry?.defaultEnabled === false ? { defaultEnabled: false } : {}),
+    };
   });
 }
 
@@ -1544,6 +1549,7 @@ function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, c
       const model: CatalogModel = {
         ...applyExistingModelLocalPatch(provider.id, 'pi', addition, localOverrides),
         id, piApi,
+        ...(isOpenAiSubscriptionProvider(provider) ? { membershipSource: 'user-configured' as const } : {}),
         ...(existing ? { contextWindowMax: Math.max(
           existing.contextWindowMax ?? existing.contextWindow, addition.contextWindow,
         ) } : {}),
@@ -1977,6 +1983,10 @@ export function setCustomProviderConfigs(configs: CustomProviderConfig[]): void 
     }),
   );
   markChanged();
+}
+
+export function getActiveCustomProviderConfigs(): readonly CustomProviderConfig[] | null {
+  return customConfigs;
 }
 
 export function hasCodexApiModelCapabilities(): boolean {

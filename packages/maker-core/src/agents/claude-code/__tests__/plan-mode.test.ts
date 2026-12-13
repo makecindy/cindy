@@ -19,11 +19,14 @@ const sdkMock = vi.hoisted(() => ({
 }));
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
+  createSdkMcpServer: (config: unknown) => config,
+  tool: (name: string, _description: string, _schema: unknown, invoke: () => unknown) => ({ name, invoke }),
   forkSession: sdkMock.forkSession,
   query: sdkMock.query,
 }));
 
 import { ClaudeCodeAgent, setClaudeRateLimitInfoListener, toClaudeSdkContent } from '../index.js';
+import { readOnlyOmittedAttachmentsNotice } from '../../shared/review-read-scope.js';
 
 const tempDirs: string[] = [];
 const originalClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
@@ -406,6 +409,43 @@ describe('ClaudeCodeAgent plan mode', () => {
     await handle.close();
   });
 
+  it('confines the project query to reads and an explicit host checkout request', async () => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const workingDir = await makeTempDir();
+    const projectDir = await makeTempDir();
+    const file = path.join(projectDir, 'test.ts');
+    await fs.writeFile(file, 'export const name = "test";');
+    const imProjectQuery = { requested: false };
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const handle = await new ClaudeCodeAgent(createDeps()).startSession({
+      sessionId: 'session-im-project', workingDir, projectDir, extraDirs: [projectDir],
+      model: 'claude-opus-4-6', permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery,
+    });
+    try {
+      const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
+      expect(options.strictMcpConfig).toBe(true);
+      const check = options.hooks.PreToolUse[0].hooks[0];
+      const use = (tool_name: string) => check({
+        hook_event_name: 'PreToolUse', tool_name, tool_input: { file_path: file },
+      });
+      await expect(use('Read')).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'allow' } });
+      for (const tool of ['Write', 'Edit', 'Bash', 'mcp__other__cindy_request_worktree']) {
+        await expect(use(tool)).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+      }
+      await expect(use('mcp__cindy_project__cindy_request_worktree')).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'allow' },
+      });
+      expect(imProjectQuery.requested).toBe(false);
+      const tool = options.mcpServers.cindy_project.tools[0];
+      expect(tool.name).toBe('cindy_request_worktree');
+      await tool.invoke();
+      expect(imProjectQuery.requested).toBe(true);
+      await expect(use('Write')).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('gives read-only group sessions the same credential deny rules as Review', async () => {
     process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
     const workingDir = await makeTempDir();
@@ -427,6 +467,48 @@ describe('ClaudeCodeAgent plan mode', () => {
       },
     });
     await handle.close();
+  });
+
+  it('answers a read-only group turn that carries Host media and drops attachments outside its scope', async () => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const workingDir = await makeTempDir();
+    const mediaRoot = await makeTempDir();
+    const hash = '12'.repeat(32);
+    const blob = path.join(mediaRoot, hash.slice(0, 2), `${hash}.png`);
+    const ownerFile = path.join(mediaRoot, 'owner-private.txt');
+    await fs.mkdir(path.dirname(blob));
+    await fs.writeFile(
+      blob,
+      Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
+    );
+    await fs.writeFile(ownerFile, 'private');
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const handle = await new ClaudeCodeAgent(createDeps()).startSession({
+      sessionId: 'session-read-only-group-media',
+      model: 'claude-opus-4-6',
+      workingDir,
+      permissionMode: 'ask',
+      readOnlyTools: true,
+    });
+    try {
+      const queryPrompt = sdkMock.query.mock.calls.at(-1)?.[0]?.prompt as AsyncIterable<{ message?: { content?: unknown } }>;
+      const nextInput = queryPrompt[Symbol.asyncIterator]().next();
+      await handle.send({
+        type: 'user',
+        content: [
+          { type: 'text', text: 'What does this screenshot show?' },
+          { type: 'image', path: blob, managedUrl: `cindy-media://blobs/${hash}.png`, mimeType: 'image/png', pathOrigin: 'desktop-host' },
+          { type: 'file', path: ownerFile },
+        ],
+      });
+      const content = (await nextInput).value?.message?.content as Array<{ type: string; text?: string }>;
+      expect(content.filter((block) => block.type === 'image')).toHaveLength(1);
+      const text = content.filter((block) => block.type === 'text').map((block) => block.text).join('\n');
+      expect(text).toContain(readOnlyOmittedAttachmentsNotice(1));
+      expect(text).not.toContain(ownerFile);
+    } finally {
+      await handle.close();
+    }
   });
 
   it('locks Review sessions to fresh read-only SDK settings and ignores later widening', async () => {

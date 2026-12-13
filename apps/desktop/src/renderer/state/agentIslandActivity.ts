@@ -1,8 +1,14 @@
-import { useCallback, useSyncExternalStore } from 'react';
+import { useCallback, useMemo, useSyncExternalStore } from 'react';
+import {
+  isSessionRightStatusWaitingOrError,
+  resolveSessionRightStatus,
+} from '@cindy/maker-shared/session-activity';
 
 import type { AgentIslandSessionActivity } from '../../shared/agentIsland';
+import type { Session } from '@/lib/ccAgent.types';
 
 let activityMap: ReadonlyMap<string, AgentIslandSessionActivity> = new Map();
+let actionableActivities: ReadonlyMap<string, AgentIslandSessionActivity> = new Map();
 type TurnInboxPolicy = NonNullable<AgentIslandSessionActivity['turnInboxPolicy']>;
 let inboxPolicies: ReadonlyMap<string, TurnInboxPolicy> = new Map();
 const listeners = new Set<() => void>();
@@ -35,16 +41,17 @@ function sameActivity(a: AgentIslandSessionActivity, b: AgentIslandSessionActivi
 
 function applyList(list: AgentIslandSessionActivity[]): void {
   const next = new Map<string, AgentIslandSessionActivity>();
+  const actionable = new Map<string, AgentIslandSessionActivity>();
   const policies = new Map<string, TurnInboxPolicy>();
   let changed = list.length !== activityMap.size;
   for (const incoming of list) {
     if (incoming.turnInboxPolicy) policies.set(incoming.sessionId, incoming.turnInboxPolicy);
     const prev = activityMap.get(incoming.sessionId);
-    if (prev && sameActivity(prev, incoming)) {
-      next.set(incoming.sessionId, prev);
-    } else {
-      next.set(incoming.sessionId, incoming);
-      changed = true;
+    const chosen = prev && sameActivity(prev, incoming) ? prev : incoming;
+    next.set(incoming.sessionId, chosen);
+    if (chosen !== prev) changed = true;
+    if (isSessionRightStatusWaitingOrError(resolveSessionRightStatus(chosen))) {
+      actionable.set(chosen.sessionId, chosen);
     }
   }
   if (!changed) {
@@ -57,6 +64,15 @@ function applyList(list: AgentIslandSessionActivity[]): void {
   }
   if (!changed) return;
   activityMap = next;
+  if (
+    actionable.size !== actionableActivities.size
+    || [...actionable].some(([id, nextItem]) => {
+      const prevItem = actionableActivities.get(id);
+      return !prevItem || prevItem.phase !== nextItem.phase || prevItem.attention !== nextItem.attention;
+    })
+  ) {
+    actionableActivities = actionable;
+  }
   if (policies.size !== inboxPolicies.size || [...policies].some(([id, policy]) => inboxPolicies.get(id) !== policy)) {
     inboxPolicies = policies;
   }
@@ -92,8 +108,35 @@ function subscribe(cb: () => void): () => void {
   };
 }
 
-export function useAgentIslandActivity(sessionId: string): AgentIslandSessionActivity | null {
-  const getSnapshot = useCallback(() => activityMap.get(sessionId) ?? null, [sessionId]);
+export function useAgentIslandActivity(
+  sessionId: string,
+  phase?: AgentIslandSessionActivity['phase'],
+): AgentIslandSessionActivity | null {
+  const getSnapshot = useCallback(() => {
+    const activity = activityMap.get(sessionId);
+    return activity && (phase === undefined || activity.phase === phase) ? activity : null;
+  }, [sessionId, phase]);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+function createUnreadPageSelector() {
+  let previous: readonly string[] = [];
+  return (pageIds: readonly string[]) => {
+    const unread = pageIds.filter(id => activityMap.get(id)?.attention);
+    if (unread.length !== previous.length || unread.some((id, index) => id !== previous[index])) {
+      previous = unread;
+    }
+    return previous;
+  };
+}
+
+export function useUnreadPluginPageIds(sessions: readonly Pick<Session, 'id' | 'source'>[]): readonly string[] {
+  const pageIds = useMemo(
+    () => sessions.filter(session => session.source === 'plugin-page').map(session => session.id),
+    [sessions],
+  );
+  const select = useMemo(createUnreadPageSelector, []);
+  const getSnapshot = useCallback(() => select(pageIds), [select, pageIds]);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
@@ -107,8 +150,30 @@ function getActivityMap(): ReadonlyMap<string, AgentIslandSessionActivity> {
 
 export function __resetAgentIslandActivityForTests(): void {
   activityMap = new Map();
+  actionableActivities = new Map();
   inboxPolicies = new Map();
   emit();
+}
+
+const EMPTY_ACTIONABLE_ACTIVITIES: ReadonlyMap<string, AgentIslandSessionActivity> = new Map();
+const subscribeNever = () => () => {};
+
+function getEmptyActionableActivities(): ReadonlyMap<string, AgentIslandSessionActivity> {
+  return EMPTY_ACTIONABLE_ACTIVITIES;
+}
+
+function getActionableActivities(): ReadonlyMap<string, AgentIslandSessionActivity> {
+  return actionableActivities;
+}
+
+export function useActionableAgentIslandActivities(
+  enabled = true,
+): ReadonlyMap<string, AgentIslandSessionActivity> {
+  return useSyncExternalStore(
+    enabled ? subscribe : subscribeNever,
+    enabled ? getActionableActivities : getEmptyActionableActivities,
+    enabled ? getActionableActivities : getEmptyActionableActivities,
+  );
 }
 
 function getLocalTurnInboxPolicies(): ReadonlyMap<string, TurnInboxPolicy> {

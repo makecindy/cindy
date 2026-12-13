@@ -18,6 +18,9 @@ import {
   type SessionExecutionIdentity,
 } from './sessionExecutionOwnership.js';
 import { PluginFollowUpLookupError } from './pluginFollowUpLookupError.js';
+import { PluginTaskError } from './pluginTaskError.js';
+
+export { PluginTaskError } from './pluginTaskError.js';
 
 export interface PluginTaskReceipt {
   id: string;
@@ -76,16 +79,6 @@ export function parsePluginPageBinding(payload: string): PluginPageBinding | nul
   } catch { return null; }
 }
 
-export class PluginTaskError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-    readonly retryable = false,
-  ) {
-    super(message);
-    this.name = 'PluginTaskError';
-  }
-}
 export function readPluginTaskPlanReceipt(payload: string): { teamPlan?: PluginTeamPlan; route?: PluginTaskRoute; [key: string]: unknown } {
   if (typeof payload !== 'string' || payload.length > PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS)
     throw new PluginTaskError('INVALID_REQUEST', 'Task receipt exceeds the supported size');
@@ -1280,4 +1273,5 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
       }),
   };
 }
+
 export type PluginTaskService = ReturnType<typeof createPluginTaskService>;

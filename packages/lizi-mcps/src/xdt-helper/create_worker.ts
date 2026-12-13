@@ -1,4 +1,6 @@
+import type { OrcaRosterReceipt } from '../orca/rosterReceipt.js';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
+import { normalizeOrcaWorkerLabel } from '@cindy/maker-shared/orca-team';
 import { z } from 'zod';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
@@ -96,7 +98,7 @@ export type CreateWorkerControlResult = ControlResult<CreateWorkerSuccessData, C
   limit?: WorkerLimitSnapshot;
 };
 
-export interface CreateWorkerDeps {
+export interface CreateWorkerDeps extends OrcaRosterReceipt {
   sessionId: string | undefined;
   vendorOptions?: Record<string, unknown>;
   getSessionContext?: () => {
@@ -111,7 +113,7 @@ export interface CreateWorkerDeps {
     model?: string;
     providerId?: string;
     modelGroup?: string;
-    effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+    effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
     fast?: boolean | 'ultrafast';
     label: string;
     workingDir?: string;
@@ -172,7 +174,7 @@ export const createWorkerSpecSchema = z.object({
     .optional()
     .describe('可选，自定义路由 / 模型组 id(取 list_available_models 的 custom_routes[].id 或 merged_provider_routes[].id；跨电脑建 Worker 时先查目标 execution_device_id 的 list_available_models)。按路由自动选路并持续托管该 Worker；不能与 agent / model / provider_id / agent_device_id 同传，可搭配 execution_device_id / effort / fast。'),
   effort: z
-    .enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+    .enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'])
     .optional()
     .describe('可选, reasoning/thinking 强度。Codex GPT worker 支持 low/medium/high/xhigh，部分模型(如 GPT-5.6 Sol)还支持 max/ultra；Claude 支持到 max。显式传入时必须匹配所选 model 能力；当前 worker 模型都不把 minimal 作为可选档。'),
   fast: z
@@ -287,6 +289,11 @@ const DESCRIPTION = [
   '- 指定的运行设备或 agent_device_id 那台离线 / 未开启远程控制 → 返 REMOTE_AGENT_DEVICE_UNREACHABLE(分享来的供应商不可用 → REMOTE_AGENT_SHARE_*)；运行设备版本过旧 → 返 UNSUPPORTED_CAPABILITY。都不会改在本机创建：如实告知用户，由用户决定换设备或改在本机。',
 ].join('\n');
 
+export function createdWorkerRosterMember(workerId: string, label: string, role: string) {
+  const normalizedLabel = normalizeOrcaWorkerLabel(label);
+  return { workerId, label: normalizedLabel.ok ? normalizedLabel.value : label, role: role.trim() };
+}
+
 export function registerCreateWorkerTool(
   registry: XdtHelperToolRegistry,
   deps: CreateWorkerDeps,
@@ -318,6 +325,7 @@ export function registerCreateWorkerTool(
       if (modelGroupError) {
         return errorPayload('INVALID_PARAMS', modelGroupError);
       }
+      const receipt = await deps.captureRosterReceipt?.(ctx.sessionId);
       const result = await deps.createWorker({
         leadSessionId: ctx.sessionId,
         role,
@@ -350,6 +358,7 @@ export function registerCreateWorkerTool(
             : {}),
         });
       }
+      receipt?.confirmMembers([createdWorkerRosterMember(result.workerId, label, role)]);
       return okPayload({
         worker_id: result.workerId,
         worker_session_id: result.workerSessionId,

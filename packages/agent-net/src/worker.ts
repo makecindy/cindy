@@ -168,6 +168,7 @@ port.on('message', (message) => {
     snapshot();
   }
   if (message.type === 'network-changed') socket.networkChanged();
+  if (message.type === 'refresh-local-candidates') socket.refreshLocalCandidates();
   if (message.type === 'set-stun-servers' && Array.isArray(message.servers)) {
     socket.setStunServers(message.servers.filter((value: unknown): value is string => typeof value === 'string'));
   }

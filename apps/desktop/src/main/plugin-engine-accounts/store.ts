@@ -33,8 +33,8 @@ interface PoolFile {
   bindings: Record<string, PluginEngineBinding>;
 }
 
-export const ENGINE_KEY_RE = /^[A-Za-z0-9._-]{1,200}:[a-z][a-z0-9-]{0,31}$/;
-export const PROVIDER_SUFFIX_RE = /^[a-z0-9]{8}$/;
+import { ENGINE_KEY_RE, PROVIDER_SUFFIX_RE } from '../../shared/pluginEngineProviderId.js';
+export { ENGINE_KEY_RE, PROVIDER_SUFFIX_RE };
 const MAX_ENGINES = 256;
 const MAX_BINDINGS = 20_000;
 const IDENTITY_MAX = 320;

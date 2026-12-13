@@ -133,8 +133,8 @@
 | `/` | (runtime home entry redirect) | MainEntryRedirect |
 | `/billing` | /settings?tab=billing | Navigate |
 | `/cc-agent` | (runtime session redirect) | CCAgentIndexRedirect |
-| `/cc-agent/new-dialogue` | /cc-agent/new | Navigate |
-| `/cc-agent/orca/new` | /cc-agent/new | Navigate |
+| `/cc-agent/new-dialogue` | /cc-agent/new | LegacyNewTaskRedirect |
+| `/cc-agent/orca/new` | /cc-agent/new | LegacyNewTaskRedirect |
 | `/skillhub` | /skillhub/local | Navigate |
 
 ### Mobile 文件路由覆盖

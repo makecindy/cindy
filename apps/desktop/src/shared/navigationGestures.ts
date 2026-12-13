@@ -9,20 +9,22 @@ export type NavigationGestureDirection = 'back' | 'forward';
 
 export type ScrollEndReason = 'end' | 'fling' | 'cancel';
 
+export type ScrollLifecycleEvent =
+  | { type: 'scroll-begin'; exact?: boolean }
+  | { type: 'scroll-end'; reason: ScrollEndReason; exact?: boolean }
+  | { type: 'momentum-end' };
+
 export type WindowNavigationGestureEvent =
   | {
       type: 'navigate';
       direction: NavigationGestureDirection;
       source: 'swipe' | 'app-command';
     }
-  | { type: 'scroll-begin'; exact?: boolean }
-  | { type: 'scroll-end'; reason: ScrollEndReason; exact?: boolean }
-  | { type: 'momentum-end' };
+  | ScrollLifecycleEvent;
 
 export type GuestScrollLifecycleEvent =
-  | { type: 'scroll-begin'; exact?: boolean }
-  | { type: 'scroll-end'; reason: ScrollEndReason; exact?: boolean }
-  | { type: 'momentum-end' };
+  | ScrollLifecycleEvent
+  | { type: 'interrupt' };
 
 export type GuestBrowserSwipeMessage =
   | {
@@ -101,6 +103,9 @@ export function parseGuestScrollLifecycleEvent(
   }
   if (record.type === 'momentum-end') {
     return { type: 'momentum-end' };
+  }
+  if (record.type === 'interrupt') {
+    return { type: 'interrupt' };
   }
   return null;
 }
@@ -252,9 +257,11 @@ export interface HorizontalSwipeGestureOptions {
   activationThresholdPx?: number;
   axisRatio?: number;
   minSamples?: number;
+  minDurationMs?: number;
   idleEndMs?: number;
   momentumSilenceMs?: number;
   postTriggerCooldownMs?: number;
+  interruptCooldownMs?: number;
   canNavigate: (direction: NavigationGestureDirection) => boolean;
   isBlockedTarget: (
     target: HorizontalSwipeTarget,
@@ -272,6 +279,7 @@ export interface HorizontalSwipeGestureController {
   onScrollBegin: (exact?: boolean) => void;
   onScrollEnd: (reason: ScrollEndReason, exact?: boolean) => void;
   onMomentumEnd: () => void;
+  interrupt: () => void;
   cancel: () => void;
   dispose: () => void;
 }
@@ -281,20 +289,23 @@ type GesturePhase = 'idle' | 'evaluating' | 'tracking' | 'locked-scroll' | 'cool
 export function createHorizontalSwipeGesture(
   options: HorizontalSwipeGestureOptions,
 ): HorizontalSwipeGestureController {
-  const commitThresholdPx = options.commitThresholdPx ?? 84;
+  const commitThresholdPx = options.commitThresholdPx ?? 96;
   const maxTrackedSignedPx = commitThresholdPx * 1.35;
   const activationThresholdPx = options.activationThresholdPx ?? 8;
   const axisRatio = options.axisRatio ?? 1.4;
-  const minSamples = options.minSamples ?? 2;
+  const minSamples = options.minSamples ?? 4;
+  const minDurationMs = options.minDurationMs ?? 48;
   const idleEndMs = options.idleEndMs ?? 90;
   const momentumSilenceMs = options.momentumSilenceMs ?? 150;
   const postTriggerCooldownMs = options.postTriggerCooldownMs ?? 220;
+  const interruptCooldownMs = options.interruptCooldownMs ?? 240;
   const now = options.now ?? (() => Date.now());
 
   let phase: GesturePhase = 'idle';
   let evalDx = 0;
   let evalDy = 0;
   let sampleCount = 0;
+  let gestureStartedAt = 0;
   let direction: NavigationGestureDirection = 'back';
   let signedProgressPx = 0;
   let ready = false;
@@ -303,9 +314,11 @@ export function createHorizontalSwipeGesture(
   let lastDeltaAlong = 0;
   let decayStreak = 0;
   let indicatorVisible = false;
+  let exactLifecycleActive = false;
   let scrollInProgress = false;
   let momentumActive = false;
   let cooldownUntil = 0;
+  let interruptedUntil = 0;
   let lastCooldownAbsDx = Infinity;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -326,6 +339,7 @@ export function createHorizontalSwipeGesture(
     evalDx = 0;
     evalDy = 0;
     sampleCount = 0;
+    gestureStartedAt = 0;
     signedProgressPx = 0;
     ready = false;
     readySince = 0;
@@ -355,10 +369,15 @@ export function createHorizontalSwipeGesture(
     cooldownUntil = now() + postTriggerCooldownMs;
     lastCooldownAbsDx = Infinity;
     hideIndicator();
-    scheduleTimer(momentumSilenceMs, () => {
-      if (phase === 'cooldown') phase = 'idle';
-    });
+    if (!exactLifecycleActive) {
+      scheduleTimer(momentumSilenceMs, () => {
+        if (phase === 'cooldown') phase = 'idle';
+      });
+    }
   };
+
+  const hasValidGestureIntent = () =>
+    sampleCount >= minSamples && now() - gestureStartedAt >= minDurationMs;
 
   const settleGesture = (allowCommit: boolean) => {
     clearTimer();
@@ -366,7 +385,7 @@ export function createHorizontalSwipeGesture(
       allowCommit &&
       phase === 'tracking' &&
       ready &&
-      sampleCount >= minSamples &&
+      hasValidGestureIntent() &&
       options.canNavigate(direction) &&
       !options.isDisabled?.()
     ) {
@@ -376,9 +395,11 @@ export function createHorizontalSwipeGesture(
       return;
     }
     if (phase === 'cooldown') {
-      scheduleTimer(momentumSilenceMs, () => {
-        if (phase === 'cooldown') phase = 'idle';
-      });
+      if (!exactLifecycleActive) {
+        scheduleTimer(momentumSilenceMs, () => {
+          if (phase === 'cooldown') phase = 'idle';
+        });
+      }
       return;
     }
     resetToIdle();
@@ -386,7 +407,7 @@ export function createHorizontalSwipeGesture(
 
   const emitProgress = () => {
     const progress = Math.max(0, Math.min(1, signedProgressPx / commitThresholdPx));
-    const nextReady = signedProgressPx >= commitThresholdPx && sampleCount >= minSamples;
+    const nextReady = signedProgressPx >= commitThresholdPx && hasValidGestureIntent();
     if (nextReady && !ready) {
       readySince = now();
       decayStreak = 0;
@@ -432,13 +453,18 @@ export function createHorizontalSwipeGesture(
 
   return {
     onScrollBegin(exact = false) {
+      if (exact) exactLifecycleActive = true;
       if (!exact && !momentumActive && phase === 'cooldown' && now() < cooldownUntil) return;
       resetToIdle();
       scrollInProgress = true;
       momentumActive = false;
+      if (now() < interruptedUntil) {
+        phase = 'locked-scroll';
+      }
     },
 
     onScrollEnd(reason, exact = false) {
+      if (exact) exactLifecycleActive = true;
       scrollInProgress = false;
       if (reason === 'cancel') {
         if (!exact && !momentumActive && phase === 'cooldown' && now() < cooldownUntil) return;
@@ -459,11 +485,20 @@ export function createHorizontalSwipeGesture(
     },
 
     onMomentumEnd() {
+      exactLifecycleActive = true;
       momentumActive = false;
       if (phase === 'cooldown') {
         clearTimer();
         phase = 'idle';
       }
+    },
+
+    interrupt() {
+      interruptedUntil = now() + interruptCooldownMs;
+      clearTimer();
+      resetTrackingMetrics();
+      hideIndicator();
+      phase = scrollInProgress ? 'locked-scroll' : 'idle';
     },
 
     onWheel(input) {
@@ -473,6 +508,19 @@ export function createHorizontalSwipeGesture(
       }
 
       if (momentumActive) {
+        return;
+      }
+
+      if (exactLifecycleActive && !scrollInProgress) {
+        return;
+      }
+
+      if (now() < interruptedUntil) {
+        if (phase === 'tracking' || phase === 'evaluating') {
+          resetToIdle();
+        }
+        phase = 'locked-scroll';
+        if (!scrollInProgress && !exactLifecycleActive) scheduleTimer(idleEndMs, resetToIdle);
         return;
       }
 
@@ -490,9 +538,11 @@ export function createHorizontalSwipeGesture(
           if (Number.isFinite(absDx)) {
             lastCooldownAbsDx = Math.min(lastCooldownAbsDx, absDx);
           }
-          scheduleTimer(momentumSilenceMs, () => {
-            if (phase === 'cooldown') phase = 'idle';
-          });
+          if (!exactLifecycleActive) {
+            scheduleTimer(momentumSilenceMs, () => {
+              if (phase === 'cooldown') phase = 'idle';
+            });
+          }
           return;
         }
       }
@@ -526,6 +576,7 @@ export function createHorizontalSwipeGesture(
       if (phase === 'idle') {
         phase = 'evaluating';
         resetTrackingMetrics();
+        gestureStartedAt = now();
       }
 
       if (phase === 'evaluating') {

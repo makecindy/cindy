@@ -40,6 +40,8 @@ export async function executeSidebarCommand(
       ...(command.resourceViewId ? { resourceViewId: command.resourceViewId } : {}),
       ...(command.resourceWorkingDir ? { resourceWorkingDir: command.resourceWorkingDir } : {}),
       ...(command.resourceInput ? { resourceInput: command.resourceInput } : {}),
+      ...(command.targetSessionId && command.targetDeviceId !== undefined
+        ? { embeddedTarget: { sessionId: command.targetSessionId, deviceId: command.targetDeviceId } } : {}),
       ...(command.usageActivation ? { usageActivation: command.usageActivation } : {}),
     });
     return;

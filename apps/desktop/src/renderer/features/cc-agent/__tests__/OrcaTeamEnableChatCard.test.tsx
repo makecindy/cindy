@@ -1,0 +1,311 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
+import { useSyncExternalStore } from 'react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+import { SystemCard } from '@/components/chat/SystemCard';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { i18n } from '@/i18n';
+import { makerChatStore } from '@/lib/makerChatStore';
+import type { AgentInputProjection } from '../../../../shared/agentInputQueue';
+import { OrcaTeamProgressViewContext } from '../OrcaTeamEnableChatCard';
+import { useOrcaTeamEnableRun } from '../OrcaTeamEnableDialog';
+import { dispatchDeferredUiAssignment } from '../deferredUiAssignment';
+import type { OrcaMemberCreationResult } from '../orcaMemberCreation';
+import { orcaTeamEnableRuns, type TeamEnableMember } from '../orcaTeamEnableRun';
+import type { WorkerTeamDraft } from '../workerTeamDraft';
+
+vi.mock('@/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: () => null }));
+vi.mock('@/features/learn/LearnStatusCard', () => ({ LearnStatusCard: () => null }));
+
+const draft: WorkerTeamDraft = { members: [], pinnedDevices: [], customRoles: [] };
+const viewId = 'lead-pane';
+const members: TeamEnableMember[] = [
+  { id: 'dev-1', displayName: '开发 1', modelLabel: 'GPT-6.2-Sol', form: {
+    role: 'developer', model: 'gpt-6.2-sol', agent: 'codex', providerId: null, initialTask: 'Fix the issue',
+  } },
+  { id: 'dev-2', displayName: '开发 2', modelLabel: 'Sonnet 4.6', form: {
+    role: 'developer', model: 'claude-sonnet-4-6', agent: 'claude-code', providerId: null, initialTask: '',
+    executionDeviceId: 'office', executionDeviceName: 'Windows 工作站',
+  } },
+  { id: 'review', displayName: '审查', form: {
+    role: 'reviewer', model: 'gpt-6.2-sol', agent: 'codex', providerId: null, initialTask: '',
+  } },
+];
+const noTeam = { teamId: null, hardLimit: 5, workers: [] };
+const activeTeam = { teamId: 'team', hardLimit: 5, workers: [
+  { workerId: 'worker-1', sessionId: 'worker-session-1', label: 'developer', status: 'idle' as const },
+] };
+const send = vi.fn();
+const persist = vi.fn();
+
+function created(lead: string, number: number, dispatched: boolean): Extract<OrcaMemberCreationResult, { status: 'created' }> {
+  return {
+    status: 'created', leadSessionId: lead, workerId: `worker-${number}`, workerSessionId: `worker-session-${number}`,
+    label: number === 1 ? 'developer' : 'developer-2', dispatched,
+  };
+}
+
+function LeadTimeline({ sessionId }: { sessionId: string }) {
+  const snapshot = useSyncExternalStore(
+    listener => makerChatStore.subscribe(sessionId, listener),
+    () => makerChatStore.getSnapshot(sessionId),
+  );
+  return <OrcaTeamProgressViewContext.Provider value={viewId}>
+    {snapshot.messages.map(row => row.systemCardType && (
+      <SystemCard key={row.clientId} cardType={row.systemCardType} data={row.systemCardData} sessionId={sessionId} />
+    ))}
+  </OrcaTeamProgressViewContext.Provider>;
+}
+
+beforeEach(async () => {
+  vi.stubEnv('DEV', true);
+  vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+  vi.stubGlobal('electronAPI', { maker: { send }, localDb: { messages: { create: persist } } });
+  send.mockClear();
+  persist.mockClear();
+  setDataOwnerGeneration('chat-card-owner');
+  await i18n.changeLanguage('zh-CN');
+});
+
+afterEach(async () => {
+  cleanup();
+  setDataOwnerGeneration(null);
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  await i18n.changeLanguage('en');
+});
+
+it('updates the same local card in the background and retries only a definite failure', async () => {
+  const lead = 'existing-lead';
+  const first = Promise.withResolvers<OrcaMemberCreationResult>();
+  const failure = Promise.withResolvers<OrcaMemberCreationResult>();
+  const lost = Promise.withResolvers<OrcaMemberCreationResult>();
+  const enableFirst = vi.fn(() => first.promise);
+  const append = vi.fn()
+    .mockReturnValueOnce(failure.promise)
+    .mockReturnValueOnce(lost.promise)
+    .mockResolvedValueOnce(created(lead, 2, false));
+  const run = orcaTeamEnableRuns.start({
+    leadSessionId: lead, members, enableFirst, append,
+    readActiveTeamState: async () => enableFirst.mock.calls.length ? activeTeam : noTeam,
+    readRoster: async () => activeTeam,
+  }, draft, vi.fn(), { viewId })!;
+  const finishing = run.queue.start();
+  const localCard = makerChatStore.getSnapshot(lead).messages[0];
+  expect(localCard).toMatchObject({ systemCardType: 'orca-team-enable', isLocalSystemCard: true, content: '', systemCardData: { runId: run.id } });
+
+  render(<LeadTimeline sessionId={lead} />);
+  expect(screen.getByRole('heading', { name: '正在创建团队' })).toBeTruthy();
+  expect(screen.getByText('0 / 3 就绪')).toBeTruthy();
+  const developer = within(screen.getByText('开发 2').closest('li')!);
+  expect(screen.queryByText('developer-2')).toBeNull();
+  expect(developer.getByText('Windows 工作站')).toBeTruthy();
+  expect(developer.getByText('Sonnet 4.6')).toBeTruthy();
+  expect(developer.getByRole('img', { name: 'Claude Code' }).getAttribute('title')).toBe('Claude Code');
+  expect(developer.queryByText('Claude Code')).toBeNull();
+
+  await act(async () => {
+    orcaTeamEnableRuns.background(viewId);
+    first.resolve(created(lead, 1, true));
+    failure.resolve({ status: 'not-created', leadSessionId: lead, error: { code: 'OTHER', cause: new Error('Prepare failed') } });
+    lost.resolve({ status: 'uncertain', leadSessionId: lead, error: { code: 'OTHER', cause: new Error('Lost receipt') } });
+    await finishing;
+  });
+  expect(screen.getByRole('heading', { name: '团队建好了一部分' })).toBeTruthy();
+  expect(screen.getByText('1 / 3 就绪')).toBeTruthy();
+  expect(screen.getByText('就绪 · 已开始干活')).toBeTruthy();
+  expect(screen.getByText(/^待核实/)).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: '查看进度' }));
+  expect(orcaTeamEnableRuns.getSnapshot().viewing).toEqual({ run, viewId });
+  await act(async () => orcaTeamEnableRuns.complete(run, viewId));
+  expect(orcaTeamEnableRuns.getSnapshot().viewing).toBeNull();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: '重试没建成的' }));
+    await run.queue.start();
+  });
+  expect(append.mock.calls.slice(2)).toEqual([[expect.objectContaining({ leadSessionId: lead, label: 'developer-2' })]]);
+  expect(screen.getByText('2 / 3 就绪')).toBeTruthy();
+  expect(screen.getByText('就绪 · 待命')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '重试没建成的' })).toBeNull();
+  expect(makerChatStore.getSnapshot(lead).messages).toEqual([localCard]);
+  expect(send).not.toHaveBeenCalled();
+  expect(persist).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('shows the submitted companion model choice in progress and summary (explicit=%s)', async explicit => {
+  const lead = `companion-model-${explicit}`;
+  const receipt = Promise.withResolvers<OrcaMemberCreationResult>();
+  const member: TeamEnableMember = {
+    ...members[1],
+    displayName: '写作伙伴',
+    form: { ...members[1].form, botId: 'writer', model: explicit ? members[1].form.model : '' },
+  };
+  const run = orcaTeamEnableRuns.start({
+    leadSessionId: lead, members: [member], enableFirst: () => receipt.promise,
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+  }, draft, vi.fn(), { viewId })!;
+  const expectModelChoice = (row: HTMLElement) => {
+    const content = within(row);
+    expect(content.getByText('Windows 工作站')).toBeTruthy();
+    expect(content.getByText(explicit ? 'Sonnet 4.6' : i18n.t('orca.teamChatCard.companionModel'))).toBeTruthy();
+    const mark = content.queryByRole('img', { name: 'Claude Code' });
+    expect(mark?.getAttribute('title') ?? null).toBe(explicit ? 'Claude Code' : null);
+    expect(content.queryByText('Claude Code')).toBeNull();
+  };
+  const finishing = run.queue.start();
+  try {
+    render(<LeadTimeline sessionId={lead} />);
+    expectModelChoice(screen.getByRole('listitem'));
+  } finally {
+    await act(async () => {
+      receipt.resolve(created(lead, 1, false));
+      await finishing;
+    });
+  }
+  const summary = screen.getByRole('region', { name: '团队全部建好' });
+  expectModelChoice(within(summary).getByRole('listitem'));
+});
+
+it('rebuilds the Lead timeline with the original card after eviction and leaves the run in the menu', async () => {
+  const lead = 'evicted-lead';
+  const clearSession = vi.fn(async (sessionId: string): Promise<AgentInputProjection> => ({
+    sessionId, pendingQueue: [], steeringQueueClientIds: [], queuePaused: false, queueExpanded: false,
+    queueInteractionLocks: [], queueEditLocks: [], queueAbortPending: false, error: null, recovery: null,
+    errorRetryText: null, credentialSwitchWait: null,
+  }));
+  vi.stubGlobal('electronAPI', {
+    maker: { send, input: { clearSession }, closeSession: async () => undefined, getPendingInteractions: async () => [] },
+    localDb: {
+      messages: { create: persist, list: async () => [] },
+      sessions: { get: async () => ({ id: lead, agentKind: 'cc' }), update: async () => ({ id: lead }) },
+    },
+  });
+  const run = orcaTeamEnableRuns.start({
+    leadSessionId: lead, members: members.slice(0, 1), enableFirst: async () => created(lead, 1, true),
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+  }, draft, vi.fn(), { viewId })!;
+  await run.queue.start();
+  const menu = renderHook(() => useOrcaTeamEnableRun(lead, viewId));
+  await act(async () => orcaTeamEnableRuns.complete(run, viewId));
+  expect(menu.result.current).toMatchObject({ run, viewing: false });
+
+  const initialSnapshot = makerChatStore.getSnapshot(lead);
+  const [card] = initialSnapshot.messages;
+  for (let index = 0; index < 24; index++) makerChatStore.getSnapshot(`other-session-${index}`);
+  const restored = makerChatStore.getSnapshot(lead);
+  expect(restored).not.toBe(initialSnapshot);
+  expect(restored.messages).toEqual([]);
+
+  const timeline = render(<LeadTimeline sessionId={lead} />);
+  await act(async () => makerChatStore.ensureInitialMessages(lead));
+  expect(screen.getAllByRole('region', { name: '团队全部建好' })).toHaveLength(1);
+  expect(makerChatStore.getSnapshot(lead).messages).toEqual([card]);
+  await act(async () => makerChatStore.clearSession(lead));
+  expect(clearSession).toHaveBeenCalledExactlyOnceWith(lead, expect.any(String));
+  expect(screen.queryByRole('region')).toBeNull();
+  timeline.unmount();
+  for (let index = 0; index < 24; index++) makerChatStore.getSnapshot(`other-session-${index}`);
+  expect(makerChatStore.getSnapshot(lead).messages).toEqual([]);
+  expect(send).not.toHaveBeenCalled();
+  expect(persist).not.toHaveBeenCalled();
+});
+
+it('distinguishes a queued first task, an unconfirmed delivery, and a member with no task', async () => {
+  const lead = 'task-delivery-lead';
+  const queued = {
+    ...created(lead, 1, false),
+    dispatchOutcome: { kind: 'session-dispatch', source: 'create-worker', dispatched: true, wakeKind: 'queued' },
+  } as const;
+  const unconfirmed = {
+    ...created(lead, 2, false),
+    dispatchOutcome: {
+      kind: 'host-send', source: 'create-worker', context: 'first task', accepted: false,
+      code: 'DELIVERY_UNKNOWN', message: 'No receipt',
+    },
+  } as const;
+  const enableFirst = vi.fn(async () => queued);
+  const run = orcaTeamEnableRuns.start({
+    leadSessionId: lead,
+    members: [members[0], { ...members[1], form: { ...members[1].form, initialTask: 'Review the issue' } }, members[2]],
+    enableFirst,
+    append: vi.fn().mockResolvedValueOnce(unconfirmed).mockResolvedValueOnce(created(lead, 3, false)),
+    readActiveTeamState: async () => enableFirst.mock.calls.length ? activeTeam : noTeam,
+    readRoster: async () => activeTeam,
+  }, draft, vi.fn(), { viewId })!;
+  await run.queue.start();
+
+  render(<LeadTimeline sessionId={lead} />);
+  const [first, second, third] = screen.getAllByRole('listitem');
+  expect(within(first).getByText('就绪 · 首条任务已排队')).toBeTruthy();
+  expect(within(second).getByText('首条任务是否派发尚未确认')).toBeTruthy();
+  expect(within(second).queryByText('就绪 · 待命')).toBeNull();
+  expect(within(third).getByText('就绪 · 待命')).toBeTruthy();
+});
+
+it.each([
+  { wakeKind: 'resumed', label: '就绪 · 已开始干活', otherLabel: '就绪 · 首条任务已排队' },
+  { wakeKind: 'queued', label: '就绪 · 首条任务已排队', otherLabel: '就绪 · 已开始干活' },
+])('shows the first deferred assignment as $wakeKind after the Host confirms it', async ({ wakeKind, label, otherLabel }) => {
+  const lead = `first-assignment-chat-card-${wakeKind}`;
+  const dispatch = vi.fn(async () => ({ ok: true, wakeKind }));
+  vi.stubGlobal('electronAPI', { maker: { send, dispatchOrcaUiAssignment: dispatch }, localDb: { messages: { create: persist } } });
+  const run = orcaTeamEnableRuns.start({
+    leadSessionId: lead, members: members.slice(0, 1), enableFirst: async () => created(lead, 1, false),
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+  }, draft, vi.fn(), {})!;
+  await run.queue.start();
+
+  render(<LeadTimeline sessionId={lead} />);
+  const first = within(screen.getByRole('listitem'));
+  expect(first.getByText('首条任务是否派发尚未确认')).toBeTruthy();
+  expect(first.queryByText(label)).toBeNull();
+
+  await act(async () => dispatchDeferredUiAssignment(lead, {
+    workerSessionId: 'worker-session-1',
+    initialTask: members[0].form.initialTask,
+    snapshotBeforeMs: 1_000,
+  }));
+
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith(lead, 'worker-session-1', members[0].form.initialTask, 1_000, true);
+  expect(first.queryByText('首条任务是否派发尚未确认')).toBeNull();
+  expect(first.getByText(label)).toBeTruthy();
+  expect(first.queryByText(otherLabel)).toBeNull();
+});
+
+it.each([false, true])('binds the card to the confirmed companion Lead and ignores an old owner receipt (switch=%s)', async switchOwner => {
+  const source = `companion-source-${switchOwner}`;
+  const lead = `new-lead-${switchOwner}`;
+  const receipt = Promise.withResolvers<OrcaMemberCreationResult>();
+  const started = Promise.withResolvers<void>();
+  const run = orcaTeamEnableRuns.start({
+    leadSessionId: source, members: members.slice(0, 1),
+    enableFirst: () => { started.resolve(); return receipt.promise; },
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+    readRoster: async () => noTeam,
+  }, draft, vi.fn(), { viewId, createsCompanionLead: true })!;
+  const finishing = run.queue.start();
+  await started.promise;
+  const timeline = render(<LeadTimeline sessionId={lead} />);
+  expect(screen.queryByRole('heading')).toBeNull();
+  expect(makerChatStore.getSnapshot(source).messages).toEqual([]);
+  await act(async () => {
+    if (switchOwner) setDataOwnerGeneration('another-owner');
+    receipt.resolve(created(lead, 1, false));
+    await finishing;
+  });
+
+  expect(makerChatStore.getSnapshot(source).messages).toEqual([]);
+  if (switchOwner) {
+    expect(makerChatStore.getSnapshot(lead).messages).toEqual([]);
+    expect(screen.queryByRole('heading')).toBeNull();
+  } else {
+    const card = screen.getByRole('region', { name: '团队全部建好' });
+    expect(within(card).getByText('1 / 1 就绪')).toBeTruthy();
+    act(() => setDataOwnerGeneration('another-owner'));
+    expect(within(timeline.container).queryByRole('region')).toBeNull();
+    expect(makerChatStore.getSnapshot(lead).messages).toEqual([]);
+  }
+});

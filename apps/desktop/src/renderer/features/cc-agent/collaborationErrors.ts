@@ -7,16 +7,16 @@ import type { CreateWorkerForm } from './CreateWorkerPopover';
 import { extractIpcError } from '@/utils/ipcError';
 
 export class RemoteWorkerProjectCapabilityError extends Error {
-  constructor() {
-    super('Could not confirm Worker project capability on the controlled computer');
+  constructor(cause?: unknown) {
+    super('Could not confirm Worker project capability on the controlled computer', { cause });
   }
 }
 
-type WorkerProjectOptions = Pick<Parameters<typeof window.electronAPI.maker.enableOrca>[1], 'executionDeviceId' | 'workingDir' | 'projectPath' | 'worktree'>;
+type WorkerProjectOptions = Pick<Parameters<typeof window.electronAPI.maker.enableOrca>[1], 'executionDeviceId' | 'workingDir' | 'projectPath' | 'worktree' | 'workerDialogue'>;
 
 export function hasWorkerProjectFields(options: WorkerProjectOptions): boolean {
   return !options.executionDeviceId && (
-    options.workingDir !== undefined || options.projectPath !== undefined || options.worktree !== undefined
+    options.workingDir !== undefined || options.projectPath !== undefined || options.worktree !== undefined || options.workerDialogue === true
   );
 }
 

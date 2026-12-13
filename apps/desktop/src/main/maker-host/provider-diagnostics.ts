@@ -1,3 +1,4 @@
+import { runProviderConnectionTest } from './providerProbeCommandsCore.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { channel } from 'node:diagnostics_channel';
 import { withAuxiliaryUsage } from '../usage/auxiliaryUsage.js';
@@ -31,7 +32,7 @@ import { withOpenCodeGoSessionHeader } from './opencode-go-session.js';
 import { withProviderAppAttribution } from './provider-app-attribution.js';
 import { createMakerLogger } from './logger-adapter.js';
 import { outboundFetch } from './outbound-fetch.desktop.js';
-import { hostCredentialEndpointAllowed, invocationModelRecord, probePiProvider, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
+import { bedrockFailureDiagnostic, hostCredentialEndpointAllowed, invocationModelRecord, probePiProvider, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
 import { getProviderRouteCredentialRevision, isProviderRouteMutationInProgress, buildRouteDecision, providerRoutingForModel } from './provider-route.js';
 
 import type { ProviderConnectionTestInput, ProviderConnectionTestResult } from '../../shared/providerConnectionTest.js';
@@ -450,12 +451,17 @@ async function runProviderProbeUnlogged(
           result.model ? { model: result.model } : {});
       }
       if (result.stopReason !== 'error' && result.stopReason !== 'aborted') return { ok: true, latencyMs: Date.now() - start };
-      const detail = result.errorMessage ?? 'Native provider probe failed';
-      const statusMatch = detail.match(/(?:status|code)["\s:]+(4\d\d|5\d\d)\b|^(4\d\d|5\d\d)(?:\s|:)/);
-      const status = statusMatch ? Number(statusMatch[1] ?? statusMatch[2]) : undefined;
-      const cls = classifyProviderError({ status, bodyText: detail,
+      const diagnostic = api === 'bedrock-converse-stream' ? bedrockFailureDiagnostic(result) : undefined;
+      const detail = diagnostic
+        ? [diagnostic.status !== undefined && `HTTP ${diagnostic.status}`, diagnostic.detail].filter(Boolean).join('; ')
+        : result.errorMessage ?? 'Native provider probe failed';
+      const statusMatch = result.errorMessage?.match(/(?:status|code)["\s:]+(4\d\d|5\d\d)\b|^(4\d\d|5\d\d)(?:\s|:)/);
+      const status = diagnostic?.status ?? (statusMatch ? Number(statusMatch[1] ?? statusMatch[2]) : undefined);
+      const cls = classifyProviderError({ status, bodyText: result.errorMessage ?? detail,
         networkErrorCode: result.stopReason === 'aborted' ? 'AbortError' : networkCode });
-      return { ok: false, code: cls.code, status, latencyMs: Date.now() - start, detail: cls.detail };
+      const safeDetail = api === 'bedrock-converse-stream' && !networkCode && result.stopReason !== 'aborted'
+        ? (diagnostic ? detail : 'Native provider probe failed') : cls.detail;
+      return { ok: false, code: cls.code, status, latencyMs: Date.now() - start, detail: safeDetail };
     } catch (err) {
       const cls = classifyProviderError({ networkErrorCode: networkCode ?? providerNetworkErrorCode(err) });
       return { ok: false, code: cls.code, latencyMs: Date.now() - start, detail: cls.detail };
@@ -668,16 +674,16 @@ export async function testProviderConnection(
   signal?: AbortSignal,
 ): Promise<ProviderTestResult> {
   const started = Date.now();
-  let spec: ProviderProbeSpec;
   try {
-    spec = input.kind === 'saved' ? await resolveSavedProbeSpec(input.providerId, input.agent) : input.spec;
+    return await runProviderConnectionTest(
+      () => input.kind === 'saved' ? resolveSavedProbeSpec(input.providerId, input.agent) : input.spec,
+      async spec => ({ ...(await probeConnection(input, spec, fetchImpl, signal)), modelId: spec.modelId }),
+      () => signal?.throwIfAborted());
   } catch (error) {
-    if (error instanceof Error && ['provider_oauth_refresh_failed', 'provider_oauth_login_changed'].includes(error.message)) {
+    if (error instanceof Error && ['provider_oauth_refresh_failed', 'provider_oauth_login_changed'].includes(error.message))
       return { ok: false, code: 'AUTH_INVALID', latencyMs: Date.now() - started };
-    }
     throw error;
   }
-  return { ...(await probeConnection(input, spec, fetchImpl, signal)), modelId: spec.modelId };
 }
 
 async function probeConnection(
@@ -690,5 +696,9 @@ async function probeConnection(
   if (input.kind === 'adhoc' && input.requestId && spec.agent === 'pi' && portable && !spec.catalogPresetId) {
     return logProbeFailure(spec, await probeProviderProtocols(spec, input.strategy === 'auto' && !spec.catalogPresetId && !spec.api && !spec.requestPath, fetchImpl, signal));
   }
-  return runProviderProbe(spec, fetchImpl);
+  if (!signal) return runProviderProbe(spec, fetchImpl);
+  return runProviderProbe(spec, (url, init) => {
+    signal.throwIfAborted();
+    return fetchImpl(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal });
+  });
 }

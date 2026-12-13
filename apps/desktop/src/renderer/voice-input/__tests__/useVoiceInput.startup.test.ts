@@ -887,4 +887,75 @@ describe('local voice capture independent of startup checks and cloud', () => {
     expect(mocks.prewarmAudio).toHaveBeenCalledOnce();
     expect(h.api.prewarm).toHaveBeenCalledTimes(2);
   });
+
+  it('cancels an already-started ASR run immediately when silent stop runs while capture is still starting', async () => {
+    const capture = deferred<void>();
+    mocks.startEngine.mockReturnValueOnce(capture.promise);
+    const h = mount();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'stalled-capture-run' });
+      h.result.current.start();
+    });
+    expect(h.api.start).toHaveBeenCalledOnce();
+    expect(h.api.cancel).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await h.result.current.stop();
+    });
+
+    expect(h.api.cancel).toHaveBeenCalledExactlyOnceWith({ runId: 'stalled-capture-run' });
+    expect(mocks.stopEngine).toHaveBeenCalled();
+
+    await act(async () => {
+      capture.resolve();
+    });
+    expect(h.api.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a late-resolving ASR run immediately after cancel without waiting for capture start', async () => {
+    const capture = deferred<void>();
+    mocks.startEngine.mockReturnValueOnce(capture.promise);
+    const h = mount();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.result.current.start();
+    });
+    expect(h.api.start).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      await h.result.current.cancel();
+    });
+    expect(h.api.cancel).not.toHaveBeenCalled();
+
+    await act(async () => {
+      h.connection.resolve({ ok: true, runId: 'late-asr-run' });
+    });
+    expect(h.api.cancel).toHaveBeenCalledExactlyOnceWith({ runId: 'late-asr-run' });
+
+    await act(async () => {
+      capture.resolve();
+    });
+    expect(h.api.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels an already-started ASR run immediately on unmount while capture is still starting', async () => {
+    const capture = deferred<void>();
+    mocks.startEngine.mockReturnValueOnce(capture.promise);
+    const h = mount();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'unmount-stalled-run' });
+      h.result.current.start();
+    });
+    expect(h.api.start).toHaveBeenCalledOnce();
+
+    h.unmount();
+    expect(h.api.cancel).toHaveBeenCalledExactlyOnceWith({ runId: 'unmount-stalled-run' });
+
+    await act(async () => {
+      capture.resolve();
+    });
+    expect(h.api.cancel).toHaveBeenCalledTimes(1);
+  });
 });

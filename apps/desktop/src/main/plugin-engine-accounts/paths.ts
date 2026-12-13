@@ -62,6 +62,12 @@ export async function ensurePluginEngineAccountDir(dir: string): Promise<void> {
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
 }
 
+export function pluginEngineManagedModelProfileDir(ghostId: string, harnessId: string): string {
+  const root = pluginEngineAccountRoot(ghostId, harnessId);
+  if (!root) throw new Error('An active owner is required for a managed model profile');
+  return path.join(root, 'managed-model-profile');
+}
+
 export async function removePluginEngineAccountsOfPlugin(ghostId: string): Promise<void> {
   if (!getActiveAppSession().dataOwnerId) return;
   await fs.rm(ownerScopedUserDataPath('plugin-engine-accounts', segment(ghostId)), { recursive: true, force: true });

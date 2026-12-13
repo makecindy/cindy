@@ -1,3 +1,6 @@
+
+import { ConnectionRetry } from '../connectionRetry.js';
+import type { FileDeliveryPayload } from './fileDeliveryLedger.js';
 import { BaseIM } from '../BaseIM.js';
 import { processingReaction } from '../processingReactions.js';
 import type { ChannelIM } from '../channelIM.js';
@@ -61,6 +64,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   private retryFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private retryFlushAttempt = 0;
   private disposed = false;
+  private replyFileRecoveryKick?: () => void;
 
   constructor(host: IMHost, options: FeishuIMOptions = {}) {
     super('feishu', host);
@@ -448,6 +452,14 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     );
   }
 
+  sendProactiveText(
+    userId: string,
+    text: string,
+    opts: outbound.FeishuProactiveTextOptions,
+  ): Promise<{ messageId: string }> {
+    return outbound.sendProactiveText(userId, text, opts);
+  }
+
   startStreamingText(
     userId: string,
     initial?: string,
@@ -695,7 +707,52 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     return outbound.updateInteractive(messageId, spec);
   }
 
-  sendFile(userId: string, absPath: string, displayName?: string, opts?: { threadTs?: string }): Promise<SendFileResult> {
+  startReplyFileRecovery(authorize: (payload: FileDeliveryPayload) => Promise<boolean>): () => void {
+    const retry = new ConnectionRetry({ baseMs: 2_000, maxMs: 30_000 });
+    let stopped = false;
+    let running = false;
+    let requested = false;
+    let attempts = 0;
+    const drain = async () => {
+      if (stopped || running || this.getStatus().kind !== 'connected') return;
+      running = true;
+      requested = false;
+      try {
+        const pending = await outbound.recoverReplyFiles(async payload => !stopped &&
+          this.getStatus().kind === 'connected' && await authorize(payload));
+        if (pending && !stopped && ++attempts < 5) retry.schedule(() => { void drain(); });
+      } catch { this.log.warn('Feishu attachment recovery blocked; pending receipts retained'); }
+      finally {
+        running = false;
+        if (requested && !stopped) retry.schedule(() => { void drain(); });
+      }
+    };
+    const kick = () => {
+      requested = true;
+      attempts = 0;
+      if (!running) retry.schedule(() => { void drain(); });
+    };
+    this.replyFileRecoveryKick = kick;
+    const unsubscribe = this.onStatusChange(status => {
+      retry.reset();
+      if (status.kind === 'connected') kick();
+    });
+    kick();
+    return () => { stopped = true; retry.reset(); unsubscribe(); if (this.replyFileRecoveryKick === kick) this.replyFileRecoveryKick = undefined; };
+  }
+
+  sendReplyFile(userId: string, absPath: string, root: string, deliveryNamespace: string, displayName: string | undefined, isActive: () => boolean, expectedCanonicalRoot?: string): Promise<import('./fileDeliveryLedger.js').FileDeliveryReceipt> {
+    const result = outbound.sendReplyFile(userId, absPath, root, deliveryNamespace, displayName, isActive, expectedCanonicalRoot);
+    void result.then(receipt => { if (!receipt.ok) this.replyFileRecoveryKick?.(); }, () => undefined);
+    return result;
+  }
+
+  sendFile(
+    userId: string,
+    absPath: string,
+    displayName?: string,
+    opts?: Parameters<typeof outbound.sendFile>[3],
+  ): Promise<SendFileResult> {
     return outbound.sendFile(userId, absPath, displayName, opts);
   }
 
@@ -787,6 +844,10 @@ export class FeishuIM extends BaseIM implements ChannelIM {
 
   unpinMessage(messageId: string): Promise<void> {
     return outbound.unpinMessage(messageId);
+  }
+
+  addReactionStrict(messageId: string, emojiType: string): Promise<string> {
+    return outbound.addReactionStrict(messageId, emojiType);
   }
 
   recallMessage(messageId: string): Promise<void> {

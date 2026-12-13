@@ -6,6 +6,7 @@ import { setImmediate } from 'node:timers/promises';
 import type { WorktreeRecycleRecord } from '../worktree/recycleJournal';
 import { formatDirectoryIdentity, isSameDirectoryIdentity } from '../worktree/resourceSafety';
 import type { LocalWorktreeReference } from '../localDb/worker/worktreeReferences';
+import { createLinkedWorktreeMetadata } from './fixtures/linkedWorktree';
 
 const state = vi.hoisted(() => ({
   rows: [] as Array<{ id: string; status: string; source: string; currentDatabase: boolean }>,
@@ -641,6 +642,98 @@ describe('durable worktree maintenance', () => {
       maintenance = new WorktreeRecycleMaintenance({ isReady: () => ready, recycleCurrentSession: closeAndRecycle });
       await maintenance.start();
       expect(closeAndRecycle).toHaveBeenCalledOnce();
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it.each([{ legacyFlagsUsed: true }, { legacyFlagsUsed: false }])('preserves Git-lock pauses before historical retries and ignores spoofed gitdirs (legacy flags used: $legacyFlagsUsed)', async ({ legacyFlagsUsed }) => {
+    const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-git-lock-relabel-')));
+    try {
+      const repoDir = path.join(tmp, 'repo');
+      const outsideDir = path.join(tmp, 'outside-repo');
+      const lockedPath = path.join(repoDir, '.cindy-worktrees', 'locked-wt');
+      const unlockedPath = path.join(repoDir, '.cindy-worktrees', 'unlocked-wt');
+      const spoofedPath = path.join(repoDir, '.cindy-worktrees', 'spoofed-wt');
+      const siblingSpoofPath = path.join(repoDir, '.cindy-worktrees', 'sibling-spoof-wt');
+      const freshLockedPath = path.join(repoDir, '.cindy-worktrees', 'fresh-locked-wt');
+      const outsideGitDir = path.join(outsideDir, '.git', 'worktrees', 'spoofed-wt');
+      await Promise.all([
+        fs.mkdir(lockedPath, { recursive: true }),
+        fs.mkdir(unlockedPath, { recursive: true }),
+        fs.mkdir(spoofedPath, { recursive: true }),
+        fs.mkdir(siblingSpoofPath, { recursive: true }),
+        fs.mkdir(freshLockedPath, { recursive: true }),
+        fs.mkdir(outsideGitDir, { recursive: true }),
+      ]);
+      const lockedSentinel = await createLinkedWorktreeMetadata(lockedPath);
+      const lockedGitDir = path.dirname(lockedSentinel);
+      await fs.writeFile(path.join(lockedGitDir, 'index.lock'), '');
+      await createLinkedWorktreeMetadata(unlockedPath);
+      const freshSentinel = await createLinkedWorktreeMetadata(freshLockedPath);
+      await fs.writeFile(path.join(path.dirname(freshSentinel), 'index.lock'), '');
+      await fs.writeFile(path.join(spoofedPath, '.git'), `gitdir: ${outsideGitDir}\n`);
+      await fs.writeFile(path.join(outsideGitDir, 'commondir'), '../..\n');
+      await fs.writeFile(path.join(outsideGitDir, 'gitdir'), `${path.join(spoofedPath, '.git')}\n`);
+      await fs.writeFile(path.join(outsideGitDir, 'index.lock'), '');
+      await fs.writeFile(path.join(siblingSpoofPath, '.git'), `gitdir: ${lockedGitDir}\n`);
+
+      const makePaused = async (
+        id: string,
+        wtPath: string,
+        reason: string,
+        withLegacyFlags: boolean,
+      ): Promise<WorktreeRecycleRecord> => ({
+        ...record(id),
+        meta: { ...record(id).meta, baseRepo: repoDir, path: wtPath },
+        reason,
+        attempts: 3,
+        retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_500 },
+        directoryIdentity: formatDirectoryIdentity(await fs.lstat(wtPath, { bigint: true })),
+        ...(withLegacyFlags ? { legacyArchiveRetry: true, largeListingRetry: true, emptiedTreeRetry: true } : {}),
+      });
+
+      state.records = [
+        await makePaused('locked-wt', lockedPath, 'recycle-failed', legacyFlagsUsed),
+        await makePaused('unlocked-wt', unlockedPath, 'recycle-failed', true),
+        await makePaused('spoofed-wt', spoofedPath, 'recycle-failed', true),
+        await makePaused('sibling-spoof-wt', siblingSpoofPath, 'recycle-failed', true),
+        await makePaused('fresh-locked-wt', freshLockedPath, 'git-locked', false),
+      ];
+      state.rows = ['locked-wt', 'unlocked-wt', 'spoofed-wt', 'sibling-spoof-wt', 'fresh-locked-wt'].map((id) => ({
+        id, status: 'archived', source: 'desktop', currentDatabase: true,
+      }));
+
+      await git.withImplementation(async (args: string[], cwd: string) => ({
+        stdout: cwd === lockedPath && args[0] === 'config' && args.includes('core.sparseCheckout') ? 'true\n' : '',
+      }), () => maintenance.start());
+      expect(closeAndRecycle).not.toHaveBeenCalled();
+      expect(state.records[0]).toMatchObject({
+        reason: 'git-locked',
+        attempts: 3,
+        retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_500 },
+      });
+      expect(state.records[0].sparseOrSubmoduleRetry).toBeUndefined();
+      expect(state.records[0].legacyArchiveRetry).toBe(legacyFlagsUsed ? true : undefined);
+      expect(state.records[0].largeListingRetry).toBe(legacyFlagsUsed ? true : undefined);
+      expect(state.records[1]).toMatchObject({
+        reason: 'recycle-failed',
+        retryPolicy: { state: 'paused', failures: 3 },
+      });
+      expect(state.records[2]).toMatchObject({
+        reason: 'recycle-failed',
+        retryPolicy: { state: 'paused', failures: 3 },
+      });
+      expect(state.records[3]).toMatchObject({
+        reason: 'recycle-failed',
+        retryPolicy: { state: 'paused', failures: 3 },
+      });
+      expect(state.records[4]).toMatchObject({
+        reason: 'git-locked',
+        attempts: 3,
+        retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_500 },
+      });
+      expect(state.records[4].legacyArchiveRetry).toBeUndefined();
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }

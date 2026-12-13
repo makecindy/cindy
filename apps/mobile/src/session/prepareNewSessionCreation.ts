@@ -90,6 +90,7 @@ export interface NewSessionCreationPreparationInput {
   releaseUploadedSources: (ids: string[]) => void;
   maker: {
     getSession: (sessionId: string) => Promise<RemoteSession | null>;
+    confirmMissingCreationSession?: MobileMakerTransport["confirmMissingCreationSession"];
     worktree: Pick<
       MobileMakerTransport["worktree"],
       "suggestName" | "create" | "discardPrecreated"
@@ -152,7 +153,8 @@ export async function reserveNewSessionCreation(
     try {
       found = await maker.getSession(recovering.item.sessionId);
     } catch (error) {
-      if (!isMissingRemoteSessionRow(error)) throw error;
+      if (!isMissingRemoteSessionRow(error)
+        && !await maker.confirmMissingCreationSession?.(recovering.item.sessionId, error)) throw error;
       found = null;
     }
     if (!isCurrentOwner() || !ensureDeviceAlive()) return;
@@ -235,6 +237,7 @@ export async function reserveNewSessionCreation(
         pastedTextRanges: [],
         slashCommandRanges: [],
         permissionModeAtSend: effectiveDraft.permissionMode,
+        ...(effectiveDraft.voiceDictation === true ? { voiceDictation: true } : {}),
         readyAttachments: sendAttachments,
         readyPreviews: sendAttachments.map(
           (a) => attachmentPreviews[a.id] ?? null,

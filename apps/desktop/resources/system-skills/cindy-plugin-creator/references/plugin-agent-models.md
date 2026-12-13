@@ -1,13 +1,13 @@
 ## 4.0.3a 只读 Agent 模型目录
 
 设置页、panel、mainView 和电子脑均可 GET 同源 `/agent-models`。无参时返回本机已连接且可用于新任务的模型，并追加 `locations:[{agentDeviceId,name}]`（同账号其他电脑与生效中的供应商分享，不含本机；读不到位置时省略该字段）。可选查询参数只有 `agent_device_id`：带上后只投影那台位置允许远程调用的来源，响应回显 `agentDeviceId`。同一模型在不同来源下是多项。
-返回 `{ok:true,models:[{id,name,agent,providerId,providerName,efforts,defaultEffort,visible,...展示字段}],agentDeviceId?,locations?,supportsRemoteRoutes?}`。
+返回 `{ok:true,models:[{id,name,agent,providerId,providerName,efforts,defaultEffort,visible,...展示字段}],agentDeviceId?,locations?,supportsRemoteRoutes?}`。`agent` 除内置 `codex` / `claude-code` / `pi` 外，新版 Host 还会包含本机及远程/分享的插件引擎条目（`agent:"acp"`，`providerId` 以 `acp-plugin:` 开头，`providerName` 为引擎展示名，并可附带声明引擎名 `harnessName`、`efforts`、`defaultEffort`、`supportsFastMode:false`）。
 新版 Host 还在每项附带与 Cindy 模型选择器同源的**可选展示字段**（不需要权限，旧 Host 缺这些字段时照原样显示）：
 `description`（选择器里的模型说明，跟随 Cindy 界面语言；没有说明时省略）、`icon`（目录图标 id，已知值
-`claude`/`anthropic`、`codex`/`openai`/`gpt`、`cindy`/`xd`，大小写不敏感；缺省或未知时改用供应商标）、
+`claude`/`anthropic`、`codex`/`openai`/`gpt`、`cindy`/`xd`、`antigravity`，大小写不敏感；缺省或未知时改用供应商标）、
 `group`（厂商分组 id）、`contextWindow`（tokens）、`supportsFastMode`（布尔，新版恒有）、
 `supportsUltrafastMode:true`（仅可用 Ultrafast 时出现）、`effortDisplayNames`（模型专属档位显示名，多数模型没有）、
-`logoKind`（供应商标种类）。它们只用于展示，不是路由或能力判据；执行前 Host 仍按真实路由核验 Fast 与档位。
+`harnessName`（插件引擎声明的引擎名，缺省时省略）、`logoKind`（供应商标种类）。它们只用于展示，不是路由或能力判据；执行前 Host 仍按真实路由核验 Fast 与档位。
 无参时 visible 跟随当前账号模型选择器；带参时 visible 用模型目录默认值，不套本机开关。建议默认显示可见项，隐藏项由用户展开。旧 Host 缺这些字段时兼容原列表。
 新版无参响应带 `supportsRemoteRoutes:true`，表示统一选择器与 `will-start-task` 裁决都支持
 可选 `agentDeviceId`（同账号电脑或 `share:<shareId>`；省略为插件执行电脑）。没有这个标志时，

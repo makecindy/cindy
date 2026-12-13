@@ -1,24 +1,27 @@
+import { lazy } from 'react';
 import { pluginSourceTooltip } from '@cindy/maker-shared/mcp-apps';
 
 import { Puzzle } from 'lucide-react';
-import { PluginUiView } from '@/cindy-brain/PluginUiView';
 import { getApprovedGhostHostUi } from '../../../../../shared/ghost';
 import type { TFunction } from 'i18next';
 
-import { GhostPanelError, GhostWebviewBody } from '@/cindy-brain/ghostPanelBody';
-import { useGhostRuntimeState } from '@/cindy-brain/runtimeStates';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
-import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import type { InstalledGhost } from '../../../../../shared/ghost';
 import { installedGhostStoragePart } from '../../../../../shared/pluginIdentity';
 import { registerTabKind } from '../../registry';
-import type { TabKindBodyProps, TabKindPlugin } from '../../types';
+import type { TabKindPlugin } from '../../types';
+
+const PluginTaskTabBody = lazy(() =>
+  import('./PluginTaskTabBody').then((module) => ({ default: module.PluginTaskTabBody })),
+);
 
 export interface PluginTaskTabState {
   instanceId: string;
   resourceViewId?: string;
   resourceWorkingDir?: string;
   resourceInput?: Record<string, unknown>;
+  targetSessionId?: string;
+  targetDeviceId?: string | null;
 }
 
 function useInstalledGhostByInstance(instanceId: string): InstalledGhost | undefined {
@@ -45,65 +48,6 @@ function PluginTaskTabPillIcon({ state }: { state: PluginTaskTabState }) {
   return <Puzzle size={13} />;
 }
 
-function RemotePluginTaskWebview({
-  ghost,
-  html,
-  sessionId,
-  deviceId,
-}: {
-  ghost: InstalledGhost;
-  html: string;
-  sessionId: string;
-  deviceId: string;
-}) {
-  const name = useDeviceLinkDeviceList()?.find((device) => device.deviceId === deviceId)?.name;
-  return (
-    <GhostWebviewBody
-      ghost={ghost}
-      html={html}
-      query={
-        `session=${encodeURIComponent(sessionId)}&device=${encodeURIComponent(deviceId)}` +
-        (name ? `&deviceName=${encodeURIComponent(name.slice(0, 80))}` : '')
-      }
-    />
-  );
-}
-
-function PluginTaskBody({ state, ctx }: TabKindBodyProps<PluginTaskTabState>) {
-  const ghost = useInstalledGhostByInstance(state.instanceId);
-  const runtimeState = useGhostRuntimeState(state.instanceId);
-  if (ctx.remoteHostId || ctx.deviceLinkDeviceId === undefined) return null;
-  if (!ghost || ghost.enabled === false) return null;
-  const remoteDevice = ctx.deviceLinkDeviceId;
-  if (state.resourceViewId) return remoteDevice === null
-    ? <PluginUiView chrome="panel" sizing="fill" ghost={ghost} viewId={state.resourceViewId} sessionId={ctx.sessionId} composerPlacement={ctx.tabId} input={state.resourceInput}
-        context={state.resourceWorkingDir ? { workingDir: state.resourceWorkingDir } : undefined} />
-    : null;
-  if (!ghost.manifest.taskView) return null;
-  if (remoteDevice !== null && ghost.manifest.taskView.remote !== true) return null;
-  if (runtimeState === 'crashed' || runtimeState === 'fused') {
-    return <GhostPanelError ghost={ghost} state={runtimeState} />;
-  }
-  return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {remoteDevice ? (
-        <RemotePluginTaskWebview
-          ghost={ghost}
-          html={ghost.manifest.taskView.html}
-          sessionId={ctx.sessionId}
-          deviceId={remoteDevice}
-        />
-      ) : (
-        <GhostWebviewBody
-          ghost={ghost}
-          html={ghost.manifest.taskView.html}
-          query={`session=${encodeURIComponent(ctx.sessionId)}`}
-        />
-      )}
-    </div>
-  );
-}
-
 const plugin: TabKindPlugin<PluginTaskTabState> = {
   kind: 'plugin-task',
   menu: {
@@ -116,12 +60,16 @@ const plugin: TabKindPlugin<PluginTaskTabState> = {
   },
   TabPillTitle: PluginTaskTabPillTitle,
   TabPillIcon: PluginTaskTabPillIcon,
-  TabBody: PluginTaskBody,
+  TabBody: PluginTaskTabBody,
   defaultState: () => ({ instanceId: '' }),
   hydrateState: (raw) => ({
     ...(typeof (raw as PluginTaskTabState | null)?.resourceWorkingDir === 'string' ? { resourceWorkingDir: (raw as PluginTaskTabState).resourceWorkingDir } : {}),
     ...((raw as PluginTaskTabState | null)?.resourceInput && typeof (raw as PluginTaskTabState).resourceInput === 'object' && !Array.isArray((raw as PluginTaskTabState).resourceInput) ? { resourceInput: (raw as PluginTaskTabState).resourceInput } : {}),
     ...(typeof (raw as PluginTaskTabState | null)?.resourceViewId === 'string' ? { resourceViewId: (raw as PluginTaskTabState).resourceViewId } : {}),
+    ...(typeof (raw as PluginTaskTabState | null)?.targetSessionId === 'string' ? { targetSessionId: (raw as PluginTaskTabState).targetSessionId } : {}),
+    ...((raw as PluginTaskTabState | null)?.targetDeviceId === null ||
+      typeof (raw as PluginTaskTabState | null)?.targetDeviceId === 'string'
+      ? { targetDeviceId: (raw as PluginTaskTabState).targetDeviceId } : {}),
     instanceId:
       raw &&
       typeof raw === 'object' &&

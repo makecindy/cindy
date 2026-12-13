@@ -9,7 +9,11 @@ import { gitPathOutput } from './gitPathOutput';
 
 const log = createLogger('worktree:exclude');
 
-export async function ensureManagedWorktreeExcluded(baseRepo: string, worktreePath: string): Promise<void> {
+export async function ensureManagedWorktreeExcluded(
+  baseRepo: string,
+  worktreePath: string,
+  assertWriteAllowed?: () => void,
+): Promise<void> {
   const parent = path.dirname(path.resolve(worktreePath));
   const directoryName = path.basename(parent);
   if (path.dirname(parent) !== path.resolve(baseRepo) || !isManagedWorktreeDirectoryName(directoryName)) return;
@@ -19,8 +23,11 @@ export async function ensureManagedWorktreeExcluded(baseRepo: string, worktreePa
     const gitPath = gitPathOutput(stdout);
     if (!gitPath) throw new Error('Git exclude path unavailable');
     const exclude = path.resolve(baseRepo, gitPath);
+    assertWriteAllowed?.();
     await fs.mkdir(path.dirname(exclude), { recursive: true });
-    await withCrossProcessLock(`${exclude}.cindy.lock`, { label: 'worktree:exclude', waitMs: 500 }, async (status) => {
+    await withCrossProcessLock(`${exclude}.cindy.lock`, {
+      label: 'worktree:exclude', waitMs: 500, beforeAttempt: assertWriteAllowed,
+    }, async (status) => {
       if (!status.held) return;
       const stat = await fs.lstat(exclude).catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'ENOENT') return null;
@@ -32,6 +39,7 @@ export async function ensureManagedWorktreeExcluded(baseRepo: string, worktreePa
       if (content.split(/\r?\n/).includes(rule)) return;
       const newline = content.includes('\r\n') ? '\r\n' : '\n';
       const separator = content && !content.endsWith('\n') ? newline : '';
+      assertWriteAllowed?.();
       await fs.appendFile(exclude, `${separator}${rule}${newline}`);
     });
   } catch (error) {

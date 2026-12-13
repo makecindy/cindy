@@ -7,6 +7,7 @@ const ALL_PHASES: readonly ScheduleRunPhase[] = [
   'loading',
   'claiming',
   'persisting',
+  'precheck',
   'running',
   'queued',
   'cancelling',
@@ -28,6 +29,12 @@ describe('isLegalPhaseTransition', () => {
     expect(isLegalPhaseTransition('loading', 'persisting')).toBe(true);
     expect(isLegalPhaseTransition('claiming', 'running')).toBe(false);
     expect(isLegalPhaseTransition('loading', 'running')).toBe(false);
+    expect(isLegalPhaseTransition('persisting', 'precheck')).toBe(true);
+    expect(isLegalPhaseTransition('precheck', 'running')).toBe(true);
+    expect(isLegalPhaseTransition('precheck', 'cancelling')).toBe(true);
+    expect(isLegalPhaseTransition('precheck', 'finalizing')).toBe(true);
+    expect(isLegalPhaseTransition('precheck', 'queued')).toBe(false);
+    expect(isLegalPhaseTransition('running', 'precheck')).toBe(false);
     expect(isLegalPhaseTransition('running', 'queued')).toBe(true);
     expect(isLegalPhaseTransition('queued', 'running')).toBe(true);
     expect(isLegalPhaseTransition('queued', 'cancelling')).toBe(true);

@@ -22,6 +22,7 @@ export interface OverrideSettingsCommitOptions {
   maxGrowthBytes?: number;
   assertCurrent?: () => void;
   assertWritable?: () => void;
+  beforePublish?: () => Promise<void>;
 }
 
 export class OverrideSettingsError extends Error {
@@ -299,6 +300,7 @@ export function createOverrideSettingsFile<T>(options: {
         const prepared = prepareState(overrides, before.defaults);
         const receipt = { ...clone(toPublicState(prepared)), status: 'ready' as const,
           revision: createHmac('sha256', revisionKey).update(stableStringify({ file, scope, defaults: before.defaults, overrides })).digest('base64url') };
+        if (commitOptions.beforePublish) await commitOptions.beforePublish();
         checkWritable();
         commitOptions.assertCurrent?.();
         writeOverrides(overrides, prepared, maxBytes, commitOptions.compactIfOversized);

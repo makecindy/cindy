@@ -1,3 +1,4 @@
+import { visibleSessionQueueBlock, type SessionQueueBlock } from '@cindy/maker-shared/queue';
 import { z } from 'zod';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
@@ -55,6 +56,7 @@ export interface TaskDigestWire {
   elapsed_minutes: number | null;
   idle_minutes: number | null;
   tool_in_flight?: boolean;
+  current_action_summary?: string | null;
   last_user_ask: string | null;
   last_assistant_line: string | null;
   pending_question: string | null;
@@ -66,6 +68,7 @@ export interface TaskDigestWire {
   pr_status: string | null;
   queued_count: number | null;
   queue_paused?: boolean;
+  queue_block?: SessionQueueBlock;
   follower_bot_id: string | null;
   creator_bot_id: string | null;
   shared_task?: boolean;
@@ -74,6 +77,7 @@ export interface TaskDigestWire {
 export const TASK_DIGEST_MAX_BYTES = 2048;
 export const TASK_DIGEST_TEXT_MAX = 300;
 const TITLE_MAX = 120;
+const ACTION_SUMMARY_MAX = 120;
 const SHRINKABLE = ['last_assistant_line', 'last_user_ask', 'pending_question', 'error', 'pr_status'] as const;
 
 function clip(value: string | null | undefined, max: number, keepEnd = false): string | null {
@@ -102,15 +106,27 @@ export function boundTaskDigest(raw: TaskDigestWire): TaskDigestWire {
     error: clip(raw.error, TASK_DIGEST_TEXT_MAX),
     pr_status: clip(raw.pr_status, TASK_DIGEST_TEXT_MAX),
   };
+  const actionSummary = clip(raw.current_action_summary, ACTION_SUMMARY_MAX);
+  if (actionSummary) digest.current_action_summary = actionSummary;
+  else delete digest.current_action_summary;
+  const queueBlock = !raw.shared_task && visibleSessionQueueBlock(raw.queue_block);
+  if (queueBlock) digest.queue_block = queueBlock;
+  else delete digest.queue_block;
   delete digest.sessionUrl;
   for (let max = TASK_DIGEST_TEXT_MAX; payloadBytes(digest) > TASK_DIGEST_MAX_BYTES && max >= 20; max = Math.floor(max / 2)) {
     for (const key of SHRINKABLE) digest[key] = clip(digest[key], max, key === 'last_assistant_line');
+    if (digest.current_action_summary) {
+      const nextAction = clip(digest.current_action_summary, Math.min(ACTION_SUMMARY_MAX, max));
+      if (nextAction) digest.current_action_summary = nextAction;
+      else delete digest.current_action_summary;
+    }
     digest.title = clip(digest.title, Math.min(TITLE_MAX, max)) ?? '';
   }
   for (const key of SHRINKABLE) {
     if (payloadBytes(digest) <= TASK_DIGEST_MAX_BYTES) break;
     digest[key] = null;
   }
+  if (payloadBytes(digest) > TASK_DIGEST_MAX_BYTES) delete digest.current_action_summary;
   if (payloadBytes(digest) > TASK_DIGEST_MAX_BYTES) {
     delete digest.last_route_change;
     if (digest.current_route) {
@@ -123,6 +139,7 @@ export function boundTaskDigest(raw: TaskDigestWire): TaskDigestWire {
     digest.title = clip(digest.title, 20) ?? '';
   }
   if (payloadBytes(digest) > TASK_DIGEST_MAX_BYTES) delete digest.queue_paused;
+  if (payloadBytes(digest) > TASK_DIGEST_MAX_BYTES) delete digest.queue_block;
   if (raw.sessionUrl !== undefined) {
     digest.sessionUrl = raw.sessionUrl;
     if (payloadBytes(digest) > TASK_DIGEST_MAX_BYTES) delete digest.sessionUrl;
@@ -133,13 +150,14 @@ export function boundTaskDigest(raw: TaskDigestWire): TaskDigestWire {
 const DESCRIPTION = [
   'pinned 表示侧栏置顶状态。',
   '已知任务 id、需要给用户任务链接时也用本工具；sessionUrl 可直接写成 [任务标题](sessionUrl)。',
-  '读一件任务的短摘要(≤2KB):状态 phase、已持续分钟数、最近用户消息(排除隐藏协调/续跑输入)、最新助手回复首尾片段、待回答的问题、错误、当前模型路线(含 provider_device_id 供应电脑、source_kind 与脱敏设备名)、最近一次路由切换归因 last_route_change(何时/谁/为何从旧路线切到新路线)、',
+  '读一件任务的短摘要(≤2KB):状态 phase、已持续分钟数、最近用户消息(排除隐藏协调/续跑输入)、最新助手回复首尾片段、待回答的问题、错误、当前动作摘要 current_action_summary（可用时）、当前模型路线(含 provider_device_id 供应电脑、source_kind 与脱敏设备名)、最近一次路由切换归因 last_route_change(何时/谁/为何从旧路线切到新路线)、',
   '建议换到的下一条路线(只在出错或撞用量上限、换模型确实有用且装得下当前上下文时,给你候选链里还没试过的那条;否则 null,此时提醒用户)、PR 状态、排队消息数、谁开的 / 谁在跟。',
   'idle_minutes 距最后一次动静的分钟数;tool_in_flight 为 true 表示有工具调用(如长时间构建、测试)正在执行,宿主不知道时不出现。',
-  '被程序叫醒跟进任务时先读这一份再决定;要看原文再用 get_chat_history。',
+  '给已有任务发消息前拿不准它在做什么或有没有排队时，先读这一份（queued_count > 0 时再调 list_session_queue 看排队内容）再决定 send_to_session 用 queue 还是 steer；被程序叫醒跟进任务时也先读这一份再决定，要看原文再用 get_chat_history。',
   '作用范围:本机任务直接传 id;另一台电脑上的任务传 deviceId::sessionId(只读,对方须在线)。',
   'phase:provisioning 正在后台准备 worktree（首条消息已入队等待） / running 运行中 / waiting-permission 等权限 / waiting-answer 等回答 / errored 出错 / usage-limit 撞用量上限 / finished 本轮已结束 / idle 空闲。',
   'finished 只描述所查任务的本轮，不代表它新建的其它任务或用户目标已完成。下一条消息的派发仍由该任务的实时运行状态和输入队列决定。',
+  'queue_block 表示当前队首投递受阻。先用 list_session_queue 和历史核对原消息 ID，仅在目标可用且确认未受理时显式重试。',
   'queue_paused 为 true 且 queued_count 大于 0 时，提醒用户在任务页继续发送。未提供 queue_paused 时，队列是否暂停未知。',
   'suggested_route 只供判断，不是换模型授权。获得目标和变更的明确授权后才用 set_session_runtime(expected_generation 填 runtime_generation；支持本机及跨电脑 deviceId::sessionId，可用 provider_device_id 切换供应电脑)。',
 ].join('\n');

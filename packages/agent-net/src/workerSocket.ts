@@ -25,6 +25,7 @@ export type AgentNetAppSocket = Pick<import('./socket.js').AgentNetSocket,
     useSessions?(config: SessionConfig): void;
     lastKnownCertificateFor?(id: string): DeviceCertificate | undefined;
     networkChanged?(): void;
+    refreshLocalCandidates?(): void;
     setStunServers?(servers: readonly string[]): void;
     relayConnected?(): boolean;
     relayRttMs?(): number | null;
@@ -182,7 +183,12 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
         try {
         options.assertCurrent?.();
         if (message.type === 'ready') { finish(); return; }
-        if (message.type === 'failed') { finish(new Error(message.code)); socket.dispose(4410); return; }
+        if (message.type === 'failed') {
+          const error = new Error(message.code);
+          finish(message.code === 'DEVICE_REVOKED' ? Object.assign(error, { code: message.code }) : error);
+          socket.dispose(message.code === 'AGENT_NET_UPGRADE_UNCONFIRMED' ? 1006 : 4410);
+          return;
+        }
         socket.receive(message);
         } catch { finish(new Error('AGENT_NET_OWNER_CHANGED')); socket.terminate(); }
       });
@@ -219,8 +225,12 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   connectSession(key: string): Promise<boolean> { return this.closed ? Promise.resolve(false) : this.sessions.connect(key); }
   networkChanged(): void {
     if (this.closed) return;
+    this.client.resetMediaRoutes?.();
     for (const ws of this.network.values()) this.probeRelayConnection(ws, 'a network change');
     this.worker.postMessage({ type: 'network-changed' });
+  }
+  refreshLocalCandidates(): void {
+    if (!this.closed) this.worker.postMessage({ type: 'refresh-local-candidates' });
   }
   setStunServers(servers: readonly string[]): void {
     if (this.closed) return;

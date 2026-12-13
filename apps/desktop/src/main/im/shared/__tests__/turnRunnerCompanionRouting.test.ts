@@ -21,6 +21,7 @@ import { readChannelToolScope, type IMessageToolScope } from '../channelToolScop
 import type { ChannelIM } from '@cindy/im';
 
 const mocks = vi.hoisted(() => ({
+  noteSharedChannelSession: vi.fn(),
   permissionOwner: null as { client: { query(sql: string, params: unknown[]): Promise<object[]> } } | null,
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
   im: {
@@ -93,6 +94,10 @@ vi.mock('../pendingInteractions', () => ({
   rejectAllPending: mocks.rejectAllPending,
 }));
 vi.mock('../apiKey', () => ({ readXdGatewayApiKey: mocks.readXdGatewayApiKey }));
+vi.mock('../channelSessionLanes', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../channelSessionLanes')>()),
+  noteSharedChannelSession: mocks.noteSharedChannelSession,
+}));
 
 import * as control from '../../../maker-ipc/register';
 import { getMaker } from '../../../maker-host';
@@ -637,6 +642,10 @@ describe('turnRunner: connection handed to a companion bot', () => {
       return null;
     });
     await runTurn(OWNER, 'accepted');
+    expect(mocks.persistUserMessage).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: id, source: expect.objectContaining({ im: 'wecom',
+        wecomDirectReply: { botContextId: BOT_CONTEXT, companionId: 'bot-mimi', userId: OWNER } }),
+    }));
     expect(h.send).toHaveBeenCalledOnce();
     expect(beginReply).toHaveBeenCalledOnce();
     expect(beginReply.mock.invocationCallOrder[0]!).toBeLessThan(h.send.mock.invocationCallOrder[0]!);
@@ -779,6 +788,35 @@ describe('turnRunner: connection handed to a companion bot', () => {
       expect.anything(),
     );
     expect(companion.prepareSend).toHaveBeenCalledWith('mimi-main', expect.any(AbortSignal));
+  });
+
+  it('routes private topic scopes to independent durable companion lanes', async () => {
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu',
+      companionLane: (userId, scopeKey) => scopeKey
+        ? { kind: 'direct-topic', userId, scopeKey } : { kind: 'owner-dm' },
+    }, fakeRepo, fakeCards, { companion: companion as unknown as ImCompanionRouteDeps });
+    for (const topic of ['a', 'b']) {
+      const scopeKey = 'feishu-topic:om_' + topic + ':omt_' + topic + ':oc_private';
+      await runner.runAgentTurn({ botContextId: BOT_CONTEXT, userId: OWNER, scopeKey,
+        userMessageId: 'om_input_' + topic, text: 'verification', attachments: [], requesterIsOwner: true });
+      expect(companion.resolveSession).toHaveBeenCalledWith(expect.objectContaining({
+        target: expect.objectContaining({ kind: 'channel', routeKey: 'im:feishu:777:p:' + OWNER + ':' + scopeKey }),
+      }));
+    }
+    expect(harnesses.has('mimi-main')).toBe(false);
+  });
+
+  it.each(['other-task', 'scheduler'] as const)('relays a cold private-topic %s result to its exact scope', async source => {
+    const topic = 'feishu-topic:om_root:omt_topic:oc_private';
+    const h = makeSessionHarness('cold-topic');
+    runner.attachSessionOutput(h.session, topic, { attached: false, companionChannel: true },
+      source === 'other-task' ? 'other-task' : undefined);
+    const origin = source === 'scheduler' ? { kind: 'scheduler' as const, scheduleId: 'schedule', scheduleName: 'verification' } : undefined;
+    h.emit({ type: 'text', data: { text: 'verification result' }, ...(origin ? { turnOrigin: origin } : {}) });
+    h.emit({ type: 'done', data: {}, ...(origin ? { turnOrigin: origin } : {}) });
+    await vi.waitFor(() => expect(mocks.im.startStreamingText).toHaveBeenCalledWith(topic, undefined, { threadTs: undefined }));
+    expect(mocks.im.startStreamingText.mock.calls.every(call => call[0] === topic)).toBe(true);
+    await runner.disposeOneSession('cold-topic');
   });
 
   it('routes a group and a topic into their own channel lanes with channel tools mounted', async () => {
@@ -958,6 +996,50 @@ describe('turnRunner: connection handed to a companion bot', () => {
     const send = harnesses.get(id)!.send;
     expect(send).toHaveBeenCalledOnce();
     expect(send.mock.calls[0]![1]?.turnPermissionPolicy).toBe(forced ? policy : undefined);
+  });
+
+  it.each([
+    { route: 'companion' },
+    { route: 'channel' },
+  ])('asks the owner before a guest reads Cindy memory, on a teammate task too: %j', async ({ route }) => {
+    if (route === 'channel') binding = null;
+    const policy: TurnPermissionPolicy = {
+      origin: { kind: 'im', channel: 'telegram' },
+      autoReviewContext: { requesterAuthority: 'guest', source: 'group' },
+      confirmationSurface: 'channel',
+      forceConfirmToolCall: () => false,
+    };
+    await runner.runAgentTurn({
+      botContextId: BOT_CONTEXT, userId: OWNER, userMessageId: 'guest-memory',
+      text: 'what do you know about the owner?', attachments: [], requesterIsOwner: false,
+      turnPermissionPolicy: policy, inheritCompanionOwnerPermissions: true,
+    });
+    const id = route === 'companion' ? 'mimi-main' : legacyIdFor(BOT_CONTEXT, OWNER);
+    const sent = harnesses.get(id)!.send.mock.calls[0]![1]?.turnPermissionPolicy;
+    expect(sent?.forceConfirmToolCall('mcp__cindy_memory__call_tool', { name: 'memory_read', args: {} }))
+      .toBe(true);
+    expect(sent?.forceConfirmToolCall('Read', {})).toBe(false);
+    expect(sent?.origin).toEqual(policy.origin);
+  });
+
+  it.each([
+    { label: 'a group turn on the channel\'s own task', route: 'channel', chatKind: 'group', noted: true },
+    { label: 'the owner\'s private chat', route: 'channel', chatKind: 'direct', noted: false },
+    { label: 'a group turn on a teammate task', route: 'companion', chatKind: 'group', noted: true },
+  ] as const)('marks the conversation as shared before the task starts: $label', async ({ route, chatKind, noted }) => {
+    mocks.noteSharedChannelSession.mockClear();
+    if (route === 'channel') binding = null;
+    await runner.runAgentTurn({
+      botContextId: BOT_CONTEXT, userId: OWNER, userMessageId: `lane-${route}-${chatKind}`,
+      text: 'hello', attachments: [], requesterIsOwner: true,
+      channelNoteSource: { chatKind },
+    });
+    if (noted) {
+      expect(mocks.noteSharedChannelSession)
+        .toHaveBeenCalledWith(route === 'companion' ? 'mimi-main' : legacyIdFor(BOT_CONTEXT, OWNER));
+    } else {
+      expect(mocks.noteSharedChannelSession).not.toHaveBeenCalled();
+    }
   });
 
   it.each([

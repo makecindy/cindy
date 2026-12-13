@@ -1,3 +1,4 @@
+import { persistChannelDeliveryFailure } from '../messagePersistence';
 import fs from 'node:fs';
 import { app } from 'electron';
 import { createLogger } from '../../logger';
@@ -24,6 +25,7 @@ export const desktopFeishuAdapterPorts: FeishuAdapterPorts = {
   ui,
   channelToolsHint: feishuToolsHint,
   log: createLogger('im:feishu-adapter'),
+  reportDeliveryFailure: (sessionId, text) => persistChannelDeliveryFailure(sessionId, text),
   contextFailureDetail: error => error,
 };
 

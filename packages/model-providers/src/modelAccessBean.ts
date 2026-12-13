@@ -42,6 +42,7 @@ export const MODEL_ACCESS_EFFORTS = [
   "xhigh",
   "max",
   "ultra",
+  "persistent",
 ] as const;
 export type ModelEffort = (typeof MODEL_ACCESS_EFFORTS)[number];
 
@@ -328,6 +329,8 @@ export type ModelAccessAvailability = "available" | "requires_payment";
 export type ModelAccessAccountTier = "free" | "paid" | "not_applicable";
 
 export interface ModelCatalogEntryV5 extends ModelCatalogEntry {
+  realtimePurpose?: import("./realtimeEndpoints.js").RealtimePurpose;
+  realtimeEndpoints?: import("./realtimeEndpoints.js").RealtimeEndpoint[];
   availability: ModelAccessAvailability;
   silentSwitch?: boolean;
 }

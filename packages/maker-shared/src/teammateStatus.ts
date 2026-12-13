@@ -10,6 +10,51 @@ export function isOwnBotGroupWork(
   return !!member && (member.assistant === true ? isSelfRequested : member.isOwned === true);
 }
 
+export function isRelevantBotGroupFailure(
+  execution: { bot_id?: string; requester_id?: string; mask_owner_id?: string; plan_id?: string | null },
+  context: {
+    selfId: string;
+    member?: { assistant?: boolean; isOwned?: boolean };
+    planCreatorId?: string;
+  },
+): boolean {
+  if (!context.selfId) return false;
+  if (execution.mask_owner_id) return execution.mask_owner_id === context.selfId;
+  if (execution.requester_id === context.selfId) return true;
+  if (execution.plan_id && context.planCreatorId === context.selfId) return true;
+  return isOwnBotGroupWork(context.member, false);
+}
+
+export function isUnreadGroupMentionForSelf(
+  message: { id: string; mentions?: readonly string[] },
+  selfId: string,
+  mentionReadIds?: readonly string[],
+): boolean {
+  return Boolean(selfId)
+    && message.mentions?.includes(selfId) === true
+    && !mentionReadIds?.includes(message.id);
+}
+
+export function isRelevantBotGroupInteraction(
+  execution: { bot_id?: string; requester_id?: string; mask_owner_id?: string; plan_id?: string | null },
+  context: {
+    selfId: string;
+    member?: { assistant?: boolean; isOwned?: boolean };
+    planCreatorId?: string;
+  },
+): boolean {
+  const hasAttribution = Boolean(
+    execution.bot_id || execution.requester_id || execution.mask_owner_id || execution.plan_id,
+  );
+  if (!hasAttribution) return true;
+  if (!context.selfId) return false;
+  if (execution.mask_owner_id) return execution.mask_owner_id === context.selfId;
+  if (context.member?.assistant === true) return execution.requester_id === context.selfId;
+  if (execution.requester_id === context.selfId) return true;
+  if (execution.plan_id && context.planCreatorId === context.selfId) return true;
+  return context.member?.isOwned === true;
+}
+
 export function isOwnBotGroupSpeaker(
   group: { serverBacked?: boolean; members: readonly { botId: string; assistant?: boolean; isOwned?: boolean }[] },
   speaker: { botId: string; executionId?: string; isSelfRequested?: boolean; activity: string },
@@ -21,6 +66,26 @@ export function isOwnBotGroupSpeaker(
 
 export function aggregateTeammateStatus(states: readonly TeammateStatus[]): TeammateStatus {
   return TEAMMATE_STATUS_ORDER.find(state => states.includes(state)) ?? 'idle';
+}
+
+export function mergeTeammateTaskStatus(
+  base: TeammateStatus,
+  summary?: {
+    sidebarTasks: readonly unknown[];
+    errorCount: number;
+    awaitingCount: number;
+    workingCount: number;
+    unreadDoneCount: number;
+  },
+  kind: 'bot' | 'group' = 'bot',
+): TeammateStatus {
+  if (!summary?.sidebarTasks.length) return base;
+  const statuses: TeammateStatus[] = [base];
+  if (kind === 'bot' && summary.errorCount > 0) statuses.push('error');
+  if (summary.awaitingCount > 0) statuses.push('awaiting');
+  if (summary.workingCount > 0) statuses.push('running');
+  if (summary.unreadDoneCount > 0) statuses.push('done');
+  return aggregateTeammateStatus(statuses);
 }
 
 export function resolveTeammateStatus(input: {
@@ -51,25 +116,28 @@ export function teammateGroupActivity(group: {
 }): TeammateActivity {
   if (group.archived) return { phase: 'idle' };
   if (group.teammateActivity) {
-    return group.teammateActivity.phase === 'running'
-      ? { phase: group.lastMessage?.authorKind === 'bot' ? 'completed' : 'idle' }
-      : group.teammateActivity;
+    return group.teammateActivity.phase === 'needs-interaction'
+      ? { phase: 'needs-interaction' }
+      : { phase: 'idle' };
   }
   const plan = group.openPlan;
   if (plan?.status === 'proposed' || plan?.status === 'waiting') return { phase: 'needs-interaction' };
-  if (plan?.currentStepStatus === 'failed') return { phase: 'error' };
-  return { phase: group.lastMessage?.authorKind === 'bot' ? 'completed' : 'idle' };
+  return { phase: 'idle' };
 }
 
-export function teammateChatActivity(input: {
-  executions: readonly {
-    status: string;
-    updated_at?: string;
-    plan_id?: string | null;
-    bot_id?: string;
-    requester_id?: string;
-    mask_owner_id?: string;
-  }[];
+type ChatActivityExecution = {
+  id?: string;
+  epoch?: number;
+  updated_at?: string;
+  status: string;
+  plan_id?: string | null;
+  bot_id?: string;
+  requester_id?: string;
+  mask_owner_id?: string;
+};
+
+type ChatActivityInput = {
+  executions: readonly ChatActivityExecution[];
   plans: readonly {
     id?: string;
     status: string;
@@ -80,15 +148,19 @@ export function teammateChatActivity(input: {
   lastMessageAt?: number;
   planning?: boolean;
   archived?: boolean;
-}): TeammateActivity {
+  selfId?: string;
+  isRelevantInteraction?: (row: ChatActivityExecution) => boolean;
+};
+
+export function teammateChatActivity(input: ChatActivityInput): TeammateActivity {
   if (input.archived) return { phase: 'idle' };
-  if (input.executions.some(row => row.status === 'needs_input')
-    || input.plans.some(plan => plan.status === 'proposed' || plan.status === 'waiting')) return { phase: 'needs-interaction' };
-  const recent = input.executions.filter(row => row.updated_at && Number.isFinite(Date.parse(row.updated_at))
-    && Date.parse(row.updated_at) >= (input.lastMessageAt ?? 0));
-  const closedPlans = new Set(input.plans.filter(plan => plan.id
-    && ['done', 'stopped', 'dismissed', 'superseded'].includes(plan.status)).map(plan => plan.id));
-  if (recent.some(row => row.status === 'failed' && (!row.plan_id || !closedPlans.has(row.plan_id)))) return { phase: 'error' };
-  if (recent.some(row => row.status === 'succeeded')) return { phase: 'completed' };
+  const hasRelevantExecutionWait = input.executions.some(
+    row => row.status === 'needs_input' && (!input.isRelevantInteraction || input.isRelevantInteraction(row)),
+  );
+  const hasRelevantPlanWait = input.plans.some(
+    plan => (plan.status === 'proposed' || plan.status === 'waiting')
+      && (!input.selfId || !plan.creator_id || plan.creator_id === input.selfId),
+  );
+  if (hasRelevantExecutionWait || hasRelevantPlanWait) return { phase: 'needs-interaction' };
   return { phase: 'idle' };
 }

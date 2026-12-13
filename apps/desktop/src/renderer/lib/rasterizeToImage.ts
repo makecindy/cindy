@@ -1,5 +1,6 @@
 import { getFontEmbedCSS, toBlob as domNodeToBlob } from 'html-to-image';
 
+import { inlineFlowchartColors } from '@/lib/mermaidDiagram';
 import { createLogger } from '@/lib/logger';
 
 const log = createLogger('RasterizeToImage');
@@ -94,6 +95,7 @@ export async function svgToPngBlob(
   svg.setAttribute('width', String(size.width));
   svg.setAttribute('height', String(size.height));
   svg.style.fontFamily = opts?.fontFamily ?? window.getComputedStyle(document.body).fontFamily;
+  inlineFlowchartColors(svg);
   const imageSvg = new XMLSerializer().serializeToString(svg);
   const image = new Image();
   image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(imageSvg)}`;

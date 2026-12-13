@@ -142,10 +142,27 @@ describe('LayoutStore · reset 与 ensurePersisted', () => {
     (custom.content as { children: { fraction: number }[] }).children[1].fraction = 0.2;
     store.setLayout(custom);
 
-    const result = store.reset();
+    const token = '123e4567-e89b-12d3-a456-426614174000';
+    const result = store.reset(token);
     expect(result).toEqual({ layout: createDefaultLayout(), persisted: true });
     expect(readFileJson()).toEqual(createDefaultLayout());
     expect(onChanged).toHaveBeenCalledTimes(2);
+    expect(onChanged).toHaveBeenLastCalledWith(result.layout, token);
+  });
+
+  it('布局调试重置或写盘失败不携带标签重置令牌', () => {
+    const onChanged = vi.fn();
+    const store = makeStore(onChanged);
+    const initial = store.reset();
+    expect(initial.persisted).toBe(true);
+    expect(onChanged).toHaveBeenLastCalledWith(initial.layout);
+
+    vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      throw new Error('disk full');
+    });
+    const failed = store.reset('123e4567-e89b-12d3-a456-426614174000');
+    expect(failed.persisted).toBe(false);
+    expect(onChanged).toHaveBeenLastCalledWith(failed.layout);
   });
 
   it('reset 不保留树里的额外 pane(页签组由 renderer 按需重新插入)', () => {
@@ -211,4 +228,17 @@ it.each([NaN, Infinity, -1, 119, 16001])('rejects invalid sidebar preference %s 
   next.content.children[1].node.preferredWidth = width;
   expect(store.setLayout(next)).toHaveProperty('rejection');
   expect(store.getLayout()).toEqual(before);
+});
+
+it('reads the layout another process saved after the first read and keeps the cached tree while the file is unchanged', () => {
+  const store = makeStore();
+  const first = store.getLayout();
+  expect(store.getLayout()).toBe(first);
+  const saved = structuredClone(first);
+  if (saved.content.type !== 'split' || saved.content.children[1].node.type !== 'pane') throw new Error('fixture');
+  saved.content.children[1].node.preferredWidth = 333;
+  fs.writeFileSync(`${filePath}.host`, JSON.stringify(saved), 'utf-8');
+  fs.renameSync(`${filePath}.host`, filePath);
+  expect(store.getLayout()).toEqual(saved);
+  expect(store.getLayout()).toBe(store.getLayout());
 });

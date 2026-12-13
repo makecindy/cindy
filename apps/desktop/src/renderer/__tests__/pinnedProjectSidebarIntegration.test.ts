@@ -71,7 +71,7 @@ describe('pinned project sidebar integration', () => {
   it('prunes hidden projects from filters in every renderer hook', () => {
     expect(filterHookSource).toContain('const next = removeProjectsFromFilter(');
     expect(filterHookSource).toContain(
-      'removeProjectsFromFilter(prev, hiddenProjectKeys, window.electronAPI.platform)',
+      'removeProjectsFromFilter(prev, hiddenProjectKeys, projectKeyScope)',
     );
   });
 });

@@ -13,6 +13,7 @@ export interface RightSidebarTabAvailability {
   hiddenTabIds?: ReadonlySet<string>;
   pluginViewGhosts?: readonly InstalledGhost[];
   pluginTaskGhosts?: readonly InstalledGhost[];
+  embeddedPluginTaskGhosts?: readonly InstalledGhost[];
 }
 
 function isUnavailablePluginView(
@@ -38,8 +39,14 @@ function isUnavailablePluginTask(
   if (tab.kind !== 'plugin-task') return false;
   const instanceId = (tab.state as { instanceId?: unknown } | null)?.instanceId;
   if (typeof instanceId !== 'string' || !instanceId) return true;
-  const viewId = (tab.state as { resourceViewId?: string } | null)?.resourceViewId;
-  const candidates = viewId ? availability.installedGhosts : availability.pluginTaskGhosts ?? availability.installedGhosts;
+  const state = tab.state as { resourceViewId?: string; targetSessionId?: string; targetDeviceId?: string | null } | null;
+  const viewId = state?.resourceViewId;
+  const candidates = state?.targetSessionId
+    ? state.targetDeviceId === null ? availability.embeddedPluginTaskGhosts ?? []
+      : state.targetDeviceId && !viewId
+        ? (availability.embeddedPluginTaskGhosts ?? []).filter((ghost) => ghost.manifest.taskView?.remote === true)
+        : []
+    : viewId ? availability.installedGhosts : availability.pluginTaskGhosts ?? availability.installedGhosts;
   const ghost = candidates.find((candidate) => installedGhostStoragePart(candidate) === instanceId);
   return !ghost || ghost.enabled === false || (viewId
     ? !getApprovedGhostHostUi(ghost)?.views?.some(view => view.id === viewId && view.scope === 'task')
@@ -132,6 +139,7 @@ export function buildTabAvailabilities(input: TabAvailabilityInput): TabAvailabi
     session: {
       installedGhosts:
         input.remoteHostId || input.deviceLinkDeviceId !== null ? [] : input.installedGhosts,
+      embeddedPluginTaskGhosts: input.remoteHostId ? [] : input.installedGhosts,
       pluginTaskGhosts: input.remoteHostId
         ? []
         : input.deviceLinkDeviceId

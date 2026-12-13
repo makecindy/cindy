@@ -267,6 +267,16 @@ function resolveConnection(providerId: string): MediaConnection {
   }
 }
 
+function submitPath(guide: PreparedMediaInvocationGuide, connection: MediaConnection): string {
+  const { path } = guide.request;
+  if (guide.binding.executor !== 'provider-http' || guide.binding.guideSource !== 'official' ||
+      !connection.pathPrefix?.endsWith('/v1')) return path;
+  const [pathname] = path.split('?', 1);
+  const versionInBase = (guide.capability === 'image.generate' && pathname === '/v1/images/generations') ||
+    (guide.capability === 'image.edit' && pathname === '/v1/images/edits');
+  return versionInBase ? path.slice('/v1'.length) : path;
+}
+
 function requestUrl(baseUrl: string, relativePath: string): string {
   const base = new URL(baseUrl);
   if (
@@ -1685,7 +1695,7 @@ async function submitInvocation(
         capability: invocation.capability,
         connection,
         method: invocation.guide.request.method,
-        path: invocation.guide.request.path,
+        path: submitPath(invocation.guide, connection),
         headers: invocation.guide.request.headers,
         body: requestBody,
         bodyEncoding: invocation.guide.request.bodyEncoding,

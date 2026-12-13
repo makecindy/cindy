@@ -1,3 +1,4 @@
+import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
 
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -8,8 +9,8 @@ import { createOverrideSettingsFile } from '../maker-host/override-settings-file
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { captureProviderManagementScope, withProviderGroupMutation } from './managementScope.js';
 import {
-  isProviderGroupProviderId,
-  normalizeProviderGroupConfig,
+  isLocalProviderGroupId, isLocalProviderGroupMemberKey,
+  normalizeLocalProviderGroupConfig,
   withLocalProviderGroupAccounts,
   type ProviderGroupConfig,
 } from '../../shared/providerGroup.js';
@@ -41,8 +42,8 @@ function normalize(raw: unknown): ProviderGroupFile {
   const out: Record<string, ProviderGroupConfig> = {};
   for (const [providerId, value] of Object.entries(groups && typeof groups === 'object' && !Array.isArray(groups) ? groups : {})) {
     if (Object.keys(out).length >= MAX_GROUPS) break;
-    if (!isProviderGroupProviderId(providerId)) continue;
-    const config = normalizeProviderGroupConfig(value, providerId);
+    if (!isLocalProviderGroupId(providerId)) continue;
+    const config = normalizeLocalProviderGroupConfig(value, providerId);
     if (config) out[providerId] = config;
   }
   const reshareCleanups: Record<string, string> = {};
@@ -56,12 +57,12 @@ function normalize(raw: unknown): ProviderGroupFile {
   const bindingCleanups: Record<string, ProviderGroupBindingCleanup> = {};
   if (source?.bindingCleanups && typeof source.bindingCleanups === 'object' && !Array.isArray(source.bindingCleanups)) {
     for (const [providerId, cleanup] of Object.entries(source.bindingCleanups)) {
-      if (!isProviderGroupProviderId(providerId) || !cleanup || typeof cleanup !== 'object') continue;
+      if (!isLocalProviderGroupId(providerId) || !cleanup || typeof cleanup !== 'object') continue;
       const { token, keepMemberKeys, at } = cleanup;
       if (typeof token !== 'string' || !/^[0-9a-f-]{36}$/.test(token)) continue;
       if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) continue;
       if (keepMemberKeys !== null && (!Array.isArray(keepMemberKeys)
-        || !keepMemberKeys.every((key) => typeof key === 'string' && /^[A-Za-z0-9_.:-]{1,300}$/.test(key)))) continue;
+        || !keepMemberKeys.every((key) => isLocalProviderGroupMemberKey(providerId, key)))) continue;
       bindingCleanups[providerId] = { token, keepMemberKeys, at };
     }
   }
@@ -90,7 +91,7 @@ const store = createOverrideSettingsFile<ProviderGroupFile>({
   preserveUnreadableFile: true,
   logLoadedValue: false,
 }); function readProviderGroup(providerId: string): ProviderGroupConfig | null {
-  if (!isProviderGroupProviderId(providerId)) return null;
+  if (!isLocalProviderGroupId(providerId)) return null;
   store.invalidateIfChanged();
   return store.read().groups[providerId] ?? null;
 } function listProviderGroups(): Record<string, ProviderGroupConfig> {
@@ -114,9 +115,12 @@ function notifyProviderGroupChanged(providerId: string): void {
   assertCaller?: () => void,
 ): Promise<ProviderGroupConfig | null> {
   const assertCurrent = captureProviderManagementScope();
-  if (!isProviderGroupProviderId(providerId)) throw new Error('Invalid provider id');
-  const normalized = config === null ? null : normalizeProviderGroupConfig(config, providerId);
-  const expected = expectedConfig === undefined ? undefined : normalizeProviderGroupConfig(expectedConfig, providerId);
+  if (!isLocalProviderGroupId(providerId)) throw new Error('Invalid provider id');
+  const normalized = config === null ? null : normalizeLocalProviderGroupConfig(config, providerId);
+  if (isPluginGroupProviderId(providerId) && config !== null && !normalized) {
+    throwIpcError('INVALID_PARAMS', 'Invalid plugin engine group configuration');
+  }
+  const expected = expectedConfig === undefined ? undefined : normalizeLocalProviderGroupConfig(expectedConfig, providerId);
   const next = await withAvailabilityPolicyMutation(providerId, () => withProviderGroupMutation(() => store.updateAtomic(({ value }) => {
     assertCurrent();
     assertCaller?.();
@@ -167,12 +171,12 @@ function notifyProviderGroupChanged(providerId: string): void {
   providerId: string,
   updater: (current: ProviderGroupConfig | null) => ProviderGroupConfig | null | undefined,
 ): Promise<ProviderGroupConfig | null> {
-  if (!isProviderGroupProviderId(providerId)) throw new Error('Invalid provider id');
+  if (!isLocalProviderGroupId(providerId)) throw new Error('Invalid provider id');
   const next = await withAvailabilityPolicyMutation(providerId, () => store.updateAtomic(({ value }) => {
     const current = value.groups[providerId] ?? null;
     const updated = updater(current);
     if (updated === undefined) return {};
-    const normalized = updated === null ? null : normalizeProviderGroupConfig(updated, providerId);
+    const normalized = updated === null ? null : normalizeLocalProviderGroupConfig(updated, providerId);
     if (updated !== null && !normalized) throw new Error('Invalid provider group config');
     const groups = { ...value.groups };
     if (normalized) groups[providerId] = normalized;

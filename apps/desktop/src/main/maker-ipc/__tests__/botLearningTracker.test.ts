@@ -191,13 +191,6 @@ describe('teammate learning receipt ownership', () => {
     tracker.seal('s', 'instance:1', 'reply-one');
     expect(publish).toHaveBeenCalledWith('reply-one', [memory, skill]);
   });
-  it('counts project-memory writes only for a project-mode teammate session', () => {
-    const tracker = createBotLearningTracker();
-    tracker.markProjectTeammate('teammate');
-    expect(tracker.learnsFrom('teammate', '/work/teammate')).toBe('teammate');
-    expect(tracker.learnsFrom('ordinary', '/work/app')).toBe('');
-    expect(tracker.learnsFrom('classic', 'bot:classic')).toBe('classic');
-  });
   it('a late save stays with its original bubble while a new reply is running', () => {
     const tracker = createBotLearningTracker(),
       publish = vi.fn();
@@ -235,5 +228,84 @@ describe('teammate learning receipt ownership', () => {
     const rows = botLearningRows(JSON.parse(JSON.stringify(publish.mock.calls[0][1])));
     expect(rows.map((r) => r.kind)).toEqual(['memory', 'skill']);
     expect(rows[0].title).toBe('先讲结论 · 简短说明');
+  });
+
+  it('attributes confirmed ACP native edits, streaming input patches, and move destinations for V2 teammates', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'native-acp-'));
+    try {
+      const dir = path.join(root, '.cindy', 'memory');
+      await mkdir(dir, { recursive: true });
+      const body = '---\ntitle: Tea\ndescription: Drink\ntype: user\n---\noolong';
+      const tracker = createBotLearningTracker();
+      const publish = vi.fn();
+      const read = vi.fn(await createProjectMemoryReceipts(root));
+      tracker.markProjectTeammate('acp-v2', read);
+      tracker.observe('acp-v2', 'i:1', publish);
+
+      const patchedFile = path.join(dir, 'user_tea.md');
+      await writeFile(patchedFile, body);
+      tracker.noteToolEvent('acp-v2', 'i:1', {
+        type: 'tool_use',
+        data: { toolUseId: 'acp-edit-1', toolName: 'write_to_file', acpKind: 'edit', input: {} },
+      }, 'acp');
+      tracker.noteToolEvent('acp-v2', 'i:1', {
+        type: 'tool_use',
+        data: {
+          toolUseId: 'acp-edit-1',
+          toolName: 'write_to_file',
+          acpKind: 'edit',
+          acpLocations: [{ path: patchedFile }],
+          acpInputPatch: true,
+          input: { TargetFile: patchedFile },
+        },
+      }, 'acp');
+      tracker.noteToolEvent('acp-v2', 'i:1', {
+        type: 'tool_result_full',
+        data: { toolUseId: 'acp-edit-1', isError: false },
+      }, 'acp');
+
+      const siblingFile = path.join(dir, 'user_other.md');
+      await writeFile(siblingFile, body);
+      tracker.noteToolEvent('acp-v2', 'i:1', {
+        type: 'tool_use',
+        data: { toolUseId: 'acp-read-1', toolName: 'view_file', acpKind: 'read', acpLocations: [{ path: siblingFile }], input: { path: siblingFile } },
+      }, 'acp');
+      tracker.noteToolEvent('acp-v2', 'i:1', {
+        type: 'tool_result_full',
+        data: { toolUseId: 'acp-read-1', isError: false },
+      }, 'acp');
+
+      const movedOut = path.join(dir, 'user_moved.md');
+      const outside = path.join(root, 'moved.md');
+      await writeFile(movedOut, body);
+      tracker.noteToolEvent('acp-v2', 'i:1', {
+        type: 'tool_use',
+        data: { toolUseId: 'acp-move-1', toolName: 'move_file', acpKind: 'move', input: { source: movedOut, destination: outside } },
+      }, 'acp');
+      tracker.noteToolEvent('acp-v2', 'i:1', {
+        type: 'tool_result_full',
+        data: { toolUseId: 'acp-move-1', isError: false },
+      }, 'acp');
+
+      const hostedFile = path.join(dir, 'user_hosted.md');
+      await writeFile(hostedFile, '---\ntitle: Coffee\ndescription: Drink\ntype: user\n---\nespresso');
+      tracker.noteToolEvent('acp-v2', 'i:1', {
+        type: 'tool_use',
+        data: { toolUseId: 'acp-exec-1', toolName: 'Write', mcpToolName: 'mcp:cindy_exec:Write', input: { file_path: hostedFile } },
+      }, 'acp');
+      tracker.noteToolEvent('acp-v2', 'i:1', {
+        type: 'tool_result_full',
+        data: { toolUseId: 'acp-exec-1', isError: false },
+      }, 'acp');
+
+      tracker.seal('acp-v2', 'i:1', 'reply-acp');
+      await read.mock.results[0].value;
+      expect(publish).toHaveBeenCalledExactlyOnceWith('reply-acp', [
+        { kind: 'memory', key: 'user_hosted.md', title: 'Coffee', action: 'created' },
+        { kind: 'memory', key: 'user_tea.md', title: 'Tea', action: 'created' },
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

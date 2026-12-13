@@ -49,6 +49,7 @@ function harness() {
     pendingSessionRuntimeFallbackRebuilds: new WeakMap(),
     withSendToSessionLock: withLock,
     performSessionAgentSwitch: switchAgent,
+    releaseProviderGroup: vi.fn(async () => {}),
     agentSwitchDeps: {},
     acceptSessionRuntimeMutation: accept,
     applySessionRuntimeSelection: apply,

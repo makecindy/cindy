@@ -1701,17 +1701,33 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     flush();
   }
   function clipboardShortcut(e, code) {
+    if (!config.desktop || e.altKey) return false;
+    const shiftInsertPaste =
+      clipboardModifier === "control" &&
+      e.shiftKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      code === "Insert";
+    const ctrlInsertCopy =
+      clipboardModifier === "control" &&
+      e.ctrlKey &&
+      !e.shiftKey &&
+      !e.metaKey &&
+      code === "Insert";
     const chord = clipboardModifier === "meta" ? e.metaKey : e.ctrlKey;
-    if (!config.desktop || e.altKey || !chord) return false;
-    if (code === "KeyV" && pasteOnHost) {
+    const isPaste = (chord && code === "KeyV") || shiftInsertPaste;
+    const isCopy =
+      (chord && (code === "KeyC" || code === "KeyX")) || ctrlInsertCopy;
+    if (!isPaste && !isCopy) return false;
+    if (isPaste && pasteOnHost) {
       if (!e.repeat) queueHostPaste();
       return true;
     }
     if (e.repeat) return false;
-    if (code === "KeyV") {
+    if (isPaste) {
       inputGateUntil = performance.now() + 1200;
       post({ type: "clipboardIntent", action: "paste" });
-    } else if (code === "KeyC" || code === "KeyX")
+    } else if (isCopy)
       post({ type: "clipboardIntent", action: "copy" });
     return false;
   }
@@ -2609,6 +2625,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         ])
           if (Number.isFinite(value) && value >= 0 && value <= 4096)
             mouseButtons.style[edge] = value + "px";
+        const wheelRightInset = message.wheelRightInset;
+        if (
+          Number.isFinite(wheelRightInset) &&
+          wheelRightInset >= 0 &&
+          wheelRightInset <= 4096
+        ) {
+          wheel.style.marginRight = wheelRightInset + "px";
+        }
         showMouseButtons = message.enabled === true;
         for (const name of ["left", "right", "wheel"])
           if (typeof message.labels?.[name] === "string")

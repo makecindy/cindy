@@ -1,3 +1,4 @@
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import ts from 'typescript';
 import { buildMobileHomePresentation } from '@/session/mobileHome';
 import { readFileSync } from 'node:fs';
@@ -23,6 +24,7 @@ import type { RemoteSessionListItem } from '@/session/sessionList';
 import { groupAutomationListItems } from '@cindy/maker-shared/session-list';
 import { reorderVisibleProjectByDropIndex } from '@/session/homeProjectOrder';
 import { createLowPriorityReadGate } from '@/device-link/lowPriorityReadGate';
+import { createHomeSessionPrScheduler } from '@/session/homeSessionPrScheduler';
 import {
   __testing as prStoreTesting,
   clearHomeSessionPrCache,
@@ -146,6 +148,27 @@ describe('home content filters (desktop 筛选 parity)', () => {
     expect(activeContentFilterCount(NO_FILTERS)).toBe(0);
   });
 
+  it('keeps joined partner tasks in Shared when the lower task list hides partner tasks', () => {
+    const ordinaryPartnerTask = item('owned-routine', { agentKind: 'codex' });
+    const joinedItem = item('joined-routine', { agentKind: 'pi' });
+    const joined = {
+      ...joinedItem,
+      session: {
+        ...joinedItem.session,
+        deviceLinkDeviceId: sharedTaskHostPeer('shared-routine', 'other-computer'),
+      },
+    };
+    const rows = [{ item: ordinaryPartnerTask }, { item: joined }];
+    const filters: HomeContentFilters = {
+      ...NO_FILTERS,
+      teammates: 'none',
+      teammateKey: () => 'partner-key',
+    };
+    expect(filterSharedHomeRows(rows, filters, NOW)).toEqual([rows[1]]);
+    expect(filterSharedHomeRows(rows, { ...filters, vendor: ['codex'] }, NOW)).toEqual([]);
+    expect(filterSharedHomeRows(rows, { ...filters, teammates: ['different-partner'] }, NOW)).toEqual([]);
+  });
+
   it('narrows by multi-select harness and specific plugin providerId outside pinned rows', () => {
     const result = applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: ['codex'] }, NOW);
     expect(result.chats.map((entry) => entry.session.id)).toEqual(['chat-codex']);
@@ -195,6 +218,125 @@ describe('home content filters (desktop 筛选 parity)', () => {
     expect(activeNarrowFilterCount(combined)).toBe(1);
     expect(activeHideCount(combined)).toBe(3);
     expect(activeContentFilterCount(combined)).toBe(4);
+
+    const hiddenTeammates: HomeContentFilters = {
+      ...NO_FILTERS,
+      teammates: 'none',
+      teammateKey: (row) => (row.session.id === 'bot-task' ? 'cindy' : undefined),
+    };
+    expect(activeHideCount(hiddenTeammates)).toBe(1);
+    expect(activeContentFilterCount(hiddenTeammates)).toBe(1);
+    const botTask = item('bot-task');
+    const filteredHidden = applyHomeContentFilters(home({ projects: [project('p', [regular, botTask])] }), hiddenTeammates, NOW);
+    expect(filteredHidden.projects[0]).toMatchObject({ sessions: [regular], sessionCount: 1 });
+  });
+
+  it('keeps awaiting and errored task-created rows visible under hideTaskCreated in tasks and inbox modes', () => {
+    const childOrigin = { sessionId: 'regular', title: 'Parent' };
+    const regular = item('regular');
+    const childPending = {
+      ...item('child-pending', { createdBySession: childOrigin }),
+      pendingInteractionCount: 1,
+    } as RemoteSessionListItem;
+    const childAwaiting = {
+      ...item('child-awaiting', { createdBySession: childOrigin }),
+      liveActivity: { sessionId: 'child-awaiting', phase: 'needs-interaction', compactDetail: 'Approve', attention: true },
+    } as RemoteSessionListItem;
+    const childError = {
+      ...item('child-error', { createdBySession: childOrigin }),
+      liveActivity: { sessionId: 'child-error', phase: 'error', compactDetail: 'Failed', attention: true },
+    } as RemoteSessionListItem;
+    const childInterrupted = {
+      ...item('child-interrupted', { createdBySession: childOrigin }),
+      session: {
+        ...item('child-interrupted', { createdBySession: childOrigin }).session,
+        status: 'active',
+        activeTurnStartedAt: 5_000,
+        interruptedTurnStartedAt: 5_000,
+        lastTurnEndedAt: 4_000,
+      },
+    } as unknown as RemoteSessionListItem;
+    const childFailedSchedule = {
+      ...item('child-failed-schedule', { createdBySession: childOrigin }),
+      scheduleInfo: { scheduleId: 's1', scheduleName: 'S1', unreadRunIds: ['r1'], unreadCount: 1, hasUnreadFailedRun: true },
+    } as RemoteSessionListItem;
+    const childRunning = {
+      ...item('child-running', { createdBySession: childOrigin }),
+      liveActivity: { sessionId: 'child-running', phase: 'running', compactDetail: 'Working', attention: false },
+    } as RemoteSessionListItem;
+    const childDone = {
+      ...item('child-done', { createdBySession: childOrigin }),
+      liveActivity: { sessionId: 'child-done', phase: 'completed', compactDetail: 'Done', attention: true },
+    } as RemoteSessionListItem;
+    const childStaleError = {
+      ...item('child-stale-error', { createdBySession: childOrigin }),
+      liveActivity: { sessionId: 'child-stale-error', phase: 'error', compactDetail: 'Old', attention: false },
+    } as RemoteSessionListItem;
+    const childIdle = item('child-idle', { createdBySession: childOrigin });
+
+    const allChildren = [
+      childPending,
+      childAwaiting,
+      childError,
+      childInterrupted,
+      childFailedSchedule,
+      childRunning,
+      childDone,
+      childStaleError,
+      childIdle,
+    ];
+    const input = home({
+      chats: [childAwaiting, childDone],
+      projects: [project('p', [regular, ...allChildren])],
+    });
+    const filters: HomeContentFilters = { ...NO_FILTERS, hideTaskCreated: true };
+    const filtered = applyHomeContentFilters(input, filters, NOW);
+
+    expect(filtered.chats.map((row) => row.session.id)).toEqual(['child-awaiting']);
+    expect(filtered.projects[0]?.sessions.map((row) => row.session.id)).toEqual([
+      'regular',
+      'child-pending',
+      'child-awaiting',
+      'child-error',
+      'child-interrupted',
+      'child-failed-schedule',
+    ]);
+    expect(
+      filterSharedHomeRows(allChildren.map((row) => ({ item: row })), filters, NOW).map((row) => row.item?.session.id),
+    ).toEqual([
+      'child-pending',
+      'child-awaiting',
+      'child-error',
+      'child-interrupted',
+      'child-failed-schedule',
+    ]);
+
+    const inboxSections = buildInboxHomeSections(
+      filtered,
+      new Set(),
+      {
+        ...EMPTY_HOME_PRIORITY_CONTEXT,
+        waitingSessionIds: new Set(['child-pending', 'child-awaiting', 'child-error', 'child-interrupted', 'child-failed-schedule']),
+        runningSessionIds: new Set(['child-running']),
+        unreadSessionIds: new Set(['child-done']),
+      },
+      NOW,
+    );
+    const inboxIds = inboxSections.flatMap((section) =>
+      section.data.flatMap((row) => (row.kind === 'session' ? [row.item.session.id] : [])),
+    );
+    const pendingInboxIds = inboxSections
+      .find((section) => section.key === 'inbox-inbox')
+      ?.data.flatMap((row) => (row.kind === 'session' ? [row.item.session.id] : [])) ?? [];
+    expect(pendingInboxIds).toContain('child-pending');
+    expect(pendingInboxIds).toContain('child-awaiting');
+    expect(pendingInboxIds).toContain('child-error');
+    expect(pendingInboxIds).toContain('child-interrupted');
+    expect(pendingInboxIds).toContain('child-failed-schedule');
+    expect(inboxIds).not.toContain('child-running');
+    expect(inboxIds).not.toContain('child-done');
+    expect(inboxIds).not.toContain('child-stale-error');
+    expect(inboxIds).not.toContain('child-idle');
   });
 
   it.each([
@@ -464,10 +606,15 @@ describe('task info and retained Home behavior', () => {
     const loadHomeSessionPr = vi.fn();
     const refreshHomeSessionPr = vi.fn((_key: string, load: () => unknown, _options: unknown) => { load(); return 0; });
     const AppState = { currentState: 'active', addEventListener: (_event: string, callback: typeof foreground) => { foreground = callback; return { remove }; } };
+    const subscribeHomeSessionPrSchedule = createHomeSessionPrScheduler({
+      addAppStateListener: (listener) => AppState.addEventListener('change', listener),
+      startInterval: (fn) => { poll = fn; return 1 as unknown as ReturnType<typeof setInterval>; },
+      stopInterval: clearInterval,
+      intervalMs: 90_000,
+    });
     const effect = evaluate(callback, file, { key: 'cache', deviceId: 'd', sessionId: 's', online: true, foreground: false, includeRelated: false,
-      isActive: () => visible, AppState, refreshHomeSessionPr, loadHomeSessionPr, link: {}, refreshKey: 'updated', scope: '0', userId: 'u1',
-      PR_STATUS_REFRESH_INTERVAL_MS: 90_000, Date, clearInterval, clearTimeout: vi.fn(),
-      setInterval: (fn: () => void) => { poll = fn; return 1; }, setTimeout: vi.fn(),
+      isActive: () => visible, AppState, refreshHomeSessionPr, loadHomeSessionPr, link: {}, guardPrReads: (invoke: unknown) => invoke, linkGeneration: () => '', refreshKey: 'updated', scope: '0', userId: 'u1',
+      subscribeHomeSessionPrSchedule, Date, clearTimeout: vi.fn(), setTimeout: vi.fn(),
       onResume: (fn: () => void) => { resume = fn; return stopResume; } });
     const cleanup = effect();
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(1);
@@ -475,11 +622,12 @@ describe('task info and retained Home behavior', () => {
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(1);
     visible = true; resume();
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(2);
-    expect(refreshHomeSessionPr.mock.calls[1]?.[2]).toMatchObject({ eventful: true });
+    expect(refreshHomeSessionPr.mock.calls[1]?.[2]).toMatchObject({ eventful: true, reuseRecentStatuses: true });
     AppState.currentState = 'background'; poll();
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(2);
     AppState.currentState = 'active'; foreground('active');
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(3);
+    expect(refreshHomeSessionPr.mock.calls[2]?.[2]).toMatchObject({ eventful: true, reuseRecentStatuses: true });
     poll();
     expect(loadHomeSessionPr.mock.calls.map(args => args.at(-1))).toEqual([false, false, false, true]);
     cleanup(); expect(clearInterval).toHaveBeenCalledWith(1);
@@ -499,11 +647,17 @@ describe('task info and retained Home behavior', () => {
     if (!callback) throw new Error('Missing PR lifecycle effect');
     let scheduledRetry: (() => void) | undefined;
     const refreshHomeSessionPr = vi.fn((_key: string, _load: () => unknown, _options: unknown) => 5_000);
-    const AppState = { currentState: 'active', addEventListener: () => ({ remove: vi.fn() }) };
+    const AppState = { currentState: 'active', addEventListener: (_event: string, _listener: (state: string) => void) => ({ remove: vi.fn() }) };
+    const subscribeHomeSessionPrSchedule = createHomeSessionPrScheduler({
+      addAppStateListener: (listener) => AppState.addEventListener('change', listener),
+      startInterval: () => 1 as unknown as ReturnType<typeof setInterval>,
+      stopInterval: vi.fn(),
+      intervalMs: 90_000,
+    });
     const effect = evaluate(callback, file, { key: 'cache', deviceId: 'd', sessionId: 's', online: true, foreground: false, includeRelated: false,
-      isActive: () => true, AppState, refreshHomeSessionPr, loadHomeSessionPr: vi.fn(), link: {}, refreshKey: 'updated', scope: '0', userId: 'u1',
-      PR_STATUS_REFRESH_INTERVAL_MS: 90_000, Date, clearInterval: vi.fn(), clearTimeout: vi.fn(),
-      setInterval: () => 1, setTimeout: (fn: () => void) => { scheduledRetry = fn; return 2; },
+      isActive: () => true, AppState, refreshHomeSessionPr, loadHomeSessionPr: vi.fn(), link: {}, guardPrReads: (invoke: unknown) => invoke, linkGeneration: () => '', refreshKey: 'updated', scope: '0', userId: 'u1',
+      subscribeHomeSessionPrSchedule, Date, clearTimeout: vi.fn(),
+      setTimeout: (fn: () => void) => { scheduledRetry = fn; return 2; },
       onResume: () => vi.fn() });
     const cleanup = effect();
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(1);

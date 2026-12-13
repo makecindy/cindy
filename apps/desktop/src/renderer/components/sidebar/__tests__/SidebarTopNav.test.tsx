@@ -362,17 +362,55 @@ describe('Sidebar navigation rows and More', () => {
     expect(screen.queryByRole('button', { name: 'Search row' })).toBeNull();
   });
 
-  it('keeps entries after a mid-list Search reachable while a query is pinned', () => {
+  it.each(['', 'needle'])('pins one Search in its saved order with query %j', (query) => {
     setSidebarNavigationPrefs(OWNER, {
       order: ['automations', 'search', 'plugins'],
       visible: ['automations', 'search', 'plugins'],
     });
-    searchMock.query = 'needle';
+    searchMock.query = query;
     render(<Harness initialPath="/cc-agent" />);
     const search = screen.getByRole('button', { name: 'Search row' });
+    expect(search.closest('.sticky')).toBeTruthy();
     const plugins = screen.getByRole('button', { name: 'sidebar.tabs.plugins' });
     expect(search.compareDocumentPosition(plugins) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByRole('button', { name: 'sidebar.navigation.more' })).toBeTruthy();
+  });
+
+  it('clips list content below the pinned Search and restores styles on unmount', () => {
+    const { unmount } = render(
+      <MainViewHistoryProvider>
+        <SidebarTestRouter initialEntries={['/cc-agent']}>
+          <div data-testid="scroll-area" style={{ scrollPaddingTop: '4px' }}>
+            <SidebarTopNav section="scrollable" />
+            <div data-testid="sessions" style={{ clipPath: 'inset(1px)' }} />
+          </div>
+        </SidebarTestRouter>
+      </MainViewHistoryProvider>,
+    );
+    const scroller = screen.getByTestId('scroll-area');
+    const sessions = screen.getByTestId('sessions');
+    const row = screen.getByRole('button', { name: 'Search row' }).parentElement!;
+    vi.spyOn(scroller, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 84, 248, 656));
+    const rowBounds = vi.spyOn(row, 'getBoundingClientRect');
+    const listBounds = vi.spyOn(sessions, 'getBoundingClientRect');
+
+    rowBounds.mockReturnValue(new DOMRect(0, 152, 248, 32));
+    listBounds.mockReturnValue(new DOMRect(0, 224, 248, 800));
+    fireEvent.scroll(scroller);
+    expect(scroller.style.getPropertyValue('--sidebar-scroll-fade-start')).toBe('0px');
+    expect(sessions.style.clipPath).toBe('inset(1px)');
+
+    rowBounds.mockReturnValue(new DOMRect(0, 84, 248, 32));
+    listBounds.mockReturnValue(new DOMRect(0, 60, 248, 800));
+    fireEvent.scroll(scroller);
+    expect(scroller.style.getPropertyValue('--sidebar-scroll-fade-start')).toBe('32px');
+    expect(sessions.style.clipPath).toBe('inset(56px 0 0)');
+    expect(scroller.style.scrollPaddingTop).toBe('32px');
+
+    unmount();
+    expect(scroller.style.scrollPaddingTop).toBe('4px');
+    expect(scroller.style.getPropertyValue('--sidebar-scroll-fade-start')).toBe('');
+    expect(sessions.style.clipPath).toBe('inset(1px)');
   });
 
   it('keeps a hidden Search accessible for a project-scoped search', () => {

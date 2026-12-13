@@ -264,6 +264,21 @@ describe("local journal persistence", () => {
     stop();
     expect(vi.getTimerCount()).toBe(0);
   });
+  it("pauses foreground-only loop sampling while the app is not active", async () => {
+    vi.useFakeTimers();
+    const log = await import("./localDiagnostics");
+    const stop = log.startLocalDiagnostics();
+    try {
+      await log.hydrateDiagnostics();
+      expect(vi.getTimerCount()).toBe(2);
+      const change = lifecycle.listen.mock.calls[0][1];
+      change("background");
+      expect(vi.getTimerCount()).toBe(1);
+      change("active");
+      expect(vi.getTimerCount()).toBe(2);
+    } finally { stop(); }
+    expect(vi.getTimerCount()).toBe(0);
+  });
   it("persists detailed local errors but exposes only the whitelist to upload", async () => {
     const log = await import("./localDiagnostics");
     const debug = await import("./mobileDebugLog");

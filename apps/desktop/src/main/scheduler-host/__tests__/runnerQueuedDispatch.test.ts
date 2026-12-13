@@ -76,6 +76,8 @@ vi.mock('../../localDb/ipc/messages.js', () => ({
 
 vi.mock('../../localDb/ipc/sessions.js', () => ({
   getSessionRowSnapshot: mocks.getSessionRowSnapshot,
+  getSessionRowSnapshotStrict: mocks.getSessionRowSnapshot,
+  restoreArchivedSessionForSend: vi.fn(),
   getSessionFsSnapshot: mocks.getSessionFsSnapshot,
   touchUserSendInDb: vi.fn().mockResolvedValue(undefined),
 }));
@@ -438,6 +440,7 @@ function createRunnerHarness(
     bootstrapSession?: MakerScheduleRunnerDeps['bootstrapSession'];
     applyPiModelSelectionUnderLock?: MakerScheduleRunnerDeps['applyPiModelSelectionUnderLock'];
     admitPluginEngine?: MakerScheduleRunnerDeps['admitPluginEngine'];
+    modelGroupStart?: MakerScheduleRunnerDeps['modelGroupStart'];
   } = {},
 ) {
   const logger = createLogger();
@@ -484,6 +487,7 @@ function createRunnerHarness(
     }),
     resolveModelSelection: opts.resolveModelSelection,
     admitPluginEngine: opts.admitPluginEngine,
+    modelGroupStart: opts.modelGroupStart,
   });
   return {
     runner,
@@ -523,6 +527,34 @@ beforeEach(() => {
 });
 
 describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
+  it.each([{ busy: false, grouped: false }, { busy: true, grouped: false },
+    { busy: false, grouped: true }, { busy: true, grouped: true }])(
+    'inherits an ACP companion model without a temporary override (busy=$busy, grouped=$grouped)', async ({ busy, grouped }) => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(h.session, { agentKind: 'acp', model: 'companion-model' });
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', source: 'bot', agentKind: 'acp',
+      model: 'companion-model', providerId: 'acp-plugin:fixture:engine', agentDeviceId: null, remoteHostId: null });
+    const queue = createQueueHarness({ busy });
+    const prepareModelPreferences = vi.fn(async () => {});
+    const modelGroupStart = { prepare: vi.fn(async () => null), canRoute: async () => false, exists: async () => true };
+    const { runner } = createRunnerHarness(h.session, queue.deps, { metaModel: 'companion-model',
+      ...(grouped ? { modelGroupStart } : {}),
+      prepareModelPreferences, admitPluginEngine: async () => ({ model: 'companion-model', effort: '' }) });
+    const fire = runner.fire(heartbeatSchedule({ model: undefined, modelAgentKind: undefined,
+      providerId: undefined, effort: undefined, fastMode: false,
+      ...(grouped ? { modelGroup: 'daily', model: 'inactive-fallback', modelAgentKind: 'codex',
+        providerId: 'fallback-provider', modelAgentDeviceId: 'fallback-device', fastMode: 'ultrafast' } as const : {}) }), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
+    h.emit({ type: 'done', data: {} });
+    expect(await fire).toMatchObject({ sessionId: SESSION_ID });
+    expect(prepareModelPreferences).toHaveBeenCalledWith(SESSION_ID, false);
+    expect(prepareModelPreferences).not.toHaveBeenCalledWith(SESSION_ID, true);
+    expect(h.setModel).not.toHaveBeenCalled();
+    expect(modelGroupStart.prepare).not.toHaveBeenCalled();
+  });
+
   it('defers a queue rejection from the move fence even when the move has already failed', async () => {
     const session = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: true });
@@ -600,7 +632,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const cindy = await import('../cindyGroupDelivery.js');
     const match = vi.spyOn(feishu, 'scheduledFeishuTarget').mockReturnValue('official');
     const finishFeishu = vi.fn(async () => undefined);
-    const finishCindy = vi.fn(async () => undefined);
+    const finishCindy = vi.fn(async () => group && !stop ? { needsConfirmation: true } as const : undefined);
     const beginFeishu = vi.spyOn(feishu, 'beginScheduledFeishuDelivery').mockResolvedValue({ finish: finishFeishu, release: vi.fn() });
     const groupId = '20000000-0000-4000-8000-000000000100';
     const beginCindy = vi.spyOn(cindy, 'beginScheduledCindyGroupDelivery').mockResolvedValue({
@@ -623,6 +655,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       if (group) expect(finishCindy).toHaveBeenCalledExactlyOnceWith(stop ? '' : result, stop);
       else expect(beginCindy).not.toHaveBeenCalled();
       if (stop) expect(notifier.notify).not.toHaveBeenCalled();
+      else if (group) expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'success', resultText: result, groupNeedsConfirmation: true });
     } finally { beginCindy.mockRestore(); beginFeishu.mockRestore(); match.mockRestore(); }
   });
 
@@ -4188,8 +4221,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const { runner, notifier } = createRunnerHarness(harness.session, queue.deps);
     const archiveIfUntouched = vi.fn(async () => {});
     const deleteUnusedIfUntouched = vi.fn(async () => {});
+    if (!fresh) {
+      mocks.getSessionRowSnapshot.mockResolvedValueOnce({ status: 'archived' })
+        .mockResolvedValueOnce({ status: 'archived', archivedAt: 500 });
+    }
     const wrapped = withQuietRunArchive(runner, {
-      targetStatus: async () => 'archived',
       isRunSilenced: () => false,
       archiveIfUntouched,
       deleteUnusedIfUntouched,
@@ -4209,11 +4245,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     await enqueueLast(queue).onAcceptedRollback?.('cancelled-before-dispatch');
     await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID, skipped: true });
     if (fresh) {
-      expect(deleteUnusedIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt);
+      expect(deleteUnusedIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt, ctx.runId);
       expect(archiveIfUntouched).not.toHaveBeenCalled();
     } else {
       expect(deleteUnusedIfUntouched).not.toHaveBeenCalled();
-      expect(archiveIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt, null);
+      expect(archiveIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt, 500, ctx.runId);
     }
     expect(harness.listenerCount()).toBe(0);
     expect(notifier.notify).not.toHaveBeenCalled();

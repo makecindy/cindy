@@ -2,8 +2,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { UDP_RELAY_PROBE_BYTES, encodeUdpDown, encodeUdpProbeAck, encodeUdpRegisterAck, verifyUdpProbe, verifyUdpRegister, verifyUdpUp,
   type UdpRelayCredentials } from '@cindy/agent-net-relay';
 import { UDP_RELAY_DOWN, UDP_RELAY_REGISTER_ACK, udpRelayPeerHash } from '@cindy/agent-net-relay/client';
-import { RELAY_UDP_DATA_COOLDOWNS_MS, RELAY_UDP_PROBE_COOLDOWNS_MS, RelaySendCounters, RelayUdpPath, type RelayUdpOptions } from '../relayUdp.js';
-import { StunClient, isFakeIp, parseDohIpv4, resolveUdpHost } from '../stun.js';
+import { RELAY_UDP_DATA_COOLDOWNS_MS, RELAY_UDP_PROBE_COOLDOWNS_MS, RelaySendCounters, RelayUdpPath, selectRelayServerAddress, type RelayUdpOptions } from '../relayUdp.js';
+import { StunClient, isFakeIp, parseDohIpv4, resolveUdpHost, resolveUdpHosts } from '../stun.js';
 import { PathRouter, type DirectAddress, type PathRoutePort } from '../pathRouter.js';
 import { AUTO_SWITCH_COOLDOWN_MS, decideAutoPreferRelay } from '../transport.js';
 
@@ -1187,4 +1187,120 @@ it('adapts probe timeout and requires two degraded windows before suspending on 
     highRttCounters.retransmitted += 2;
   }
   expect(legacy.path.suspension).toEqual({ reason: 'unacked-sends', cooldownMs: RELAY_UDP_DATA_COOLDOWNS_MS[0] });
+});
+
+it('does not let tiny keepalives or one healthy peer veto multi-peer stalls on legacy relay UDP', async () => {
+  const idleCounters = new RelaySendCounters();
+  const idlePeer = {}, stalledPeer = {};
+  const idle = { key: idlePeer, relay: true, retransmitted: 0, sent: 0, acknowledgedBytes: 0 };
+  const stalled = { key: stalledPeer, relay: true, retransmitted: 0, sent: 0, acknowledgedBytes: 0 };
+  const idleCase = await upWithAckingRelay(41, {
+    relayedSendCounters: () => idleCounters.sampleDetailed([idle, stalled]),
+  });
+  for (let i = 0; i < 12; i++) {
+    idleCase.step(1_000);
+    idleCase.reply();
+    idleCase.path.send('member', new Uint8Array(1_200));
+    idle.sent += 1; idle.acknowledgedBytes += 100;
+    stalled.sent += 4; stalled.retransmitted += 4;
+  }
+  expect(idleCase.path.suspension).toEqual({ reason: 'unacked-sends', cooldownMs: RELAY_UDP_DATA_COOLDOWNS_MS[0] });
+
+  const multiCounters = new RelaySendCounters();
+  const healthyKey = {}, bad1Key = {}, bad2Key = {};
+  const healthy = { key: healthyKey, relay: true, retransmitted: 0, sent: 0, acknowledgedBytes: 0 };
+  const bad1 = { key: bad1Key, relay: true, retransmitted: 0, sent: 0, acknowledgedBytes: 0 };
+  const bad2 = { key: bad2Key, relay: true, retransmitted: 0, sent: 0, acknowledgedBytes: 0 };
+  const multiCase = await upWithAckingRelay(43, {
+    relayedSendCounters: () => multiCounters.sampleDetailed([healthy, bad1, bad2]),
+  });
+  for (let i = 0; i < 6; i++) {
+    multiCase.step(1_000);
+    multiCase.reply();
+    multiCase.path.send('member', new Uint8Array(1_200));
+    healthy.sent += 4; healthy.acknowledgedBytes += 4_800;
+    bad1.sent += 4; bad1.retransmitted += 4;
+  }
+  multiCase.path.noteStall('home-mini');
+  multiCase.path.noteStall('home-mini');
+  expect(multiCase.path.suspension).toBeNull();
+  multiCase.path.noteStall('magi-mini');
+  expect(multiCase.path.suspension).toEqual({ reason: 'request-timeouts', cooldownMs: RELAY_UDP_DATA_COOLDOWNS_MS[0] });
+
+  const twoBadCounters = new RelaySendCounters();
+  const h2 = { key: {}, relay: true, retransmitted: 0, sent: 0, acknowledgedBytes: 0 };
+  const b1 = { key: {}, relay: true, retransmitted: 0, sent: 0, acknowledgedBytes: 0 };
+  const b2 = { key: {}, relay: true, retransmitted: 0, sent: 0, acknowledgedBytes: 0 };
+  const twoBadCase = await upWithAckingRelay(45, {
+    relayedSendCounters: () => twoBadCounters.sampleDetailed([h2, b1, b2]),
+  });
+  for (let i = 0; i < 12; i++) {
+    twoBadCase.step(1_000);
+    twoBadCase.reply();
+    twoBadCase.path.send('member', new Uint8Array(1_200));
+    h2.sent += 4; h2.acknowledgedBytes += 4_800;
+    b1.sent += 4; b1.retransmitted += 4;
+    b2.sent += 4; b2.retransmitted += 4;
+  }
+  expect(twoBadCase.path.suspension).toEqual({ reason: 'unacked-sends', cooldownMs: RELAY_UDP_DATA_COOLDOWNS_MS[0] });
+});
+
+it('keeps a healthy multi-IP relay UDP address across DNS round-robin and rotates to an alternate after suspension', async () => {
+  expect(selectRelayServerAddress(null, ['106.15.77.85', '47.102.146.103'], false)).toBe('106.15.77.85');
+  expect(selectRelayServerAddress('106.15.77.85', ['47.102.146.103', '106.15.77.85'], false)).toBe('106.15.77.85');
+  const step1 = selectRelayServerAddress('106.15.77.85', ['106.15.77.85', '47.102.146.103', '198.51.100.7'], true);
+  const step2 = selectRelayServerAddress(step1, ['47.102.146.103', '106.15.77.85', '198.51.100.7'], true);
+  const step3 = selectRelayServerAddress(step2, ['198.51.100.7', '47.102.146.103', '106.15.77.85'], true);
+  expect(new Set([step1, step2, step3])).toEqual(new Set(['106.15.77.85', '47.102.146.103', '198.51.100.7']));
+  expect(step3).toBe('106.15.77.85');
+  expect(selectRelayServerAddress('106.15.77.85', ['198.51.100.7'], false)).toBe('198.51.100.7');
+
+  expect(await resolveUdpHosts('relay.example.test', {
+    systemLookupAll: async () => ['106.15.77.85', '47.102.146.103', '106.15.77.85'],
+  })).toEqual(['106.15.77.85', '47.102.146.103']);
+  expect(await resolveUdpHosts('fake-ip-multi.example.test', {
+    systemLookupAll: async () => ['198.18.0.42'],
+    resolveAllReal: async () => ['43.133.149.152', '129.226.153.55', '43.133.149.152'],
+  })).toEqual(['43.133.149.152', '129.226.153.55']);
+
+  fakeTimers();
+  const credentials = { session: new Uint8Array(8).fill(51), key: new Uint8Array(32).fill(52) };
+  let candidates = ['106.15.77.85', '47.102.146.103'];
+  const packets: { address: string; bytes: Uint8Array }[] = [];
+  let cursor = 0;
+  const { path } = open(credentials, {
+    server: 'agent-net-stun.example.test:3479',
+    resolveHost: undefined,
+    resolveHosts: async () => candidates,
+    sendUdp: (to, bytes) => { packets.push({ address: to.address, bytes }); },
+  });
+  const answerRegisters = () => {
+    const batch = packets.slice(cursor);
+    cursor = packets.length;
+    for (const pkt of batch) {
+      const reg = verifyUdpRegister(pkt.bytes, credentials.key);
+      if (reg) path.intercept(encodeUdpRegisterAck(credentials, reg.counter, true, COOKIE));
+    }
+  };
+  await vi.advanceTimersByTimeAsync(0);
+  answerRegisters();
+  expect(path.up).toBe(true);
+  expect(packets.at(-1)?.address).toBe('106.15.77.85');
+
+  candidates = ['47.102.146.103', '106.15.77.85'];
+  for (let i = 0; i < 310; i++) {
+    await vi.advanceTimersByTimeAsync(1_000);
+    answerRegisters();
+  }
+  expect(path.up).toBe(true);
+  expect(packets.every((p) => p.address === '106.15.77.85')).toBe(true);
+
+  path.noteStall('home-mini');
+  path.noteStall('magi-mini');
+  expect(path.suspension).toEqual({ reason: 'request-timeouts', cooldownMs: RELAY_UDP_DATA_COOLDOWNS_MS[0] });
+  for (let i = 0; i < 35; i++) {
+    await vi.advanceTimersByTimeAsync(1_000);
+    answerRegisters();
+  }
+  expect(packets.at(-1)?.address).toBe('47.102.146.103');
 });
