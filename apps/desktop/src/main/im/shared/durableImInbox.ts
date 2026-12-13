@@ -360,6 +360,7 @@ export function createDurableImInbox(options: {
         }) : [];
         await inbox.retain(options.source, messageId, stamp,
           encode(event, Boolean(event.speaker && options.applyGate), options.boundSessionId?.(event)), aliases);
+        event.admissionCommitted?.();
         current(binding, generation);
         if (authority(event, binding) !== stamp) throw new Error('IM lane authorization changed');
         requestDrain();

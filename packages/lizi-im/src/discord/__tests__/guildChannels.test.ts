@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import type { IMHost, IMMessageEvent } from '../../types.js';
+import type { IMHost, IMHostMediaCache, IMMessageEvent } from '../../types.js';
 import type { DiscordGateway, DiscordGatewayEvents } from '../gateway.js';
 import { DiscordIM } from '../index.js';
 import {
@@ -253,6 +253,45 @@ describe('server-level access (all channels / selected channels / closed)', () =
 });
 
 describe('DiscordIM guild channel inbound', () => {
+  it('keeps staged guild attachments when durable admission committed before a later check fails', async () => {
+    const discard = vi.fn(async () => undefined);
+    const media = {
+      cacheImage: vi.fn(async () => ({ absPath: '/blobs/a.png', url: 'cindy-media://blobs/a.png', discard })),
+      getCachedImage: vi.fn(async () => null),
+      resolveMediaUrl: vi.fn(() => null),
+    } as unknown as IMHostMediaCache;
+    const h = await harness(undefined, makeHost(media));
+    h.im.installInboundAdmission(async (event) => {
+      event.admissionCommitted?.();
+      throw new Error('binding changed');
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, arrayBuffer: async () => new Uint8Array([1]).buffer })));
+
+    await h.emitGuild(guildMessage({ attachments: [{ id: 'att-1', name: 'photo.png', url: 'https://cdn.example/a.png', size: 10, contentType: 'image/png' }] }));
+
+    expect(media.cacheImage).toHaveBeenCalledOnce();
+    expect(discard).not.toHaveBeenCalled();
+    expect(h.events).toEqual([]);
+  });
+
+  it('discards staged guild attachments when admission fails before ownership transfers', async () => {
+    const discard = vi.fn(async () => undefined);
+    const media = {
+      cacheImage: vi.fn(async () => ({ absPath: '/blobs/a.png', url: 'cindy-media://blobs/a.png', discard })),
+      getCachedImage: vi.fn(async () => null),
+      resolveMediaUrl: vi.fn(() => null),
+    } as unknown as IMHostMediaCache;
+    const h = await harness(undefined, makeHost(media));
+    h.im.installInboundAdmission(async () => { throw new Error('binding changed'); });
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, arrayBuffer: async () => new Uint8Array([1]).buffer })));
+
+    await h.emitGuild(guildMessage({ attachments: [{ id: 'att-1', name: 'photo.png', url: 'https://cdn.example/a.png', size: 10, contentType: 'image/png' }] }));
+
+    expect(media.cacheImage).toHaveBeenCalledOnce();
+    expect(discard).toHaveBeenCalledOnce();
+    expect(h.events).toEqual([]);
+  });
+
   it('ignores every guild message when no channel is whitelisted (default closed)', async () => {
     const h = await harness({ channels: [] });
     await h.emitGuild(guildMessage());

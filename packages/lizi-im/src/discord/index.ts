@@ -1303,6 +1303,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     assertIngressCurrent: () => void,
   ): Promise<void> {
     const stagedDiscards: Array<() => Promise<void>> = [];
+    let admissionCommitted = false;
     try {
       assertIngressCurrent();
       const isOwner = m.author.id === acceptedContext.ownerUserId;
@@ -1337,6 +1338,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       if (!event) return;
       assertIngressCurrent();
       event.assertCurrent = assertIngressCurrent;
+      event.admissionCommitted = () => { admissionCommitted = true; };
       if (
         !this.isAcceptedContextCurrent(acceptedContext) ||
         !this.laneAdmits(lane, isOwner)
@@ -1347,7 +1349,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       if (this.hasInboundAdmission && await this.admitInbound(event)) return;
       this.emitInbound(event);
     } catch (err) {
-      for (const discard of stagedDiscards) await discard().catch(() => undefined);
+      if (!admissionCommitted) for (const discard of stagedDiscards) await discard().catch(() => undefined);
       const msg = err instanceof Error ? err.message : String(err);
       this.log.warn(`discord guild inbound message failed: ${msg}`);
     }

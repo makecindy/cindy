@@ -19,6 +19,7 @@ import { getActiveInteractionRoute } from '../../../maker-ipc/interactionRouter'
 import { awaitBotPermissionDispatch, withBotPermissionChangeForBot } from '../../../maker-ipc/botPermissionDispatch';
 import { readChannelToolScope, type IMessageToolScope } from '../channelToolScope';
 import type { ChannelIM } from '@cindy/im';
+import type { ImInputReceipt } from '../types';
 
 const mocks = vi.hoisted(() => ({
   noteSharedChannelSession: vi.fn(),
@@ -434,9 +435,10 @@ describe('turnRunner: connection handed to a companion bot', () => {
       }, fakeRepo, fakeCards, { companion: companion as unknown as ImCompanionRouteDeps });
       mocks.persistUserMessage.mockImplementation(async ({ text }) => ({ clientId: 'receipt-' + text }));
       const receive = (chat: string, text: string, owner = chat === OWNER, respondent = chat,
-        beforeProviderStart = async () => {}, isInputCurrent?: () => boolean) => runner.dispatchAgentTurn({
+        beforeProviderStart = async () => {}, isInputCurrent?: () => boolean, prepareInputReceipt?: () => Promise<ImInputReceipt>) => runner.dispatchAgentTurn({
         queueMode: 'external', beforeProviderStart, isInputCurrent, botContextId: BOT_CONTEXT,
         userId: chat, text, attachments: [], userMessageId: chat + text, requesterIsOwner: owner, questionRespondentId: respondent,
+        ...(prepareInputReceipt ? { prepareInputReceipt } : {}),
         channelToolScope: { channel: 'imessage', botId: BOT_CONTEXT, laneUserId: chat, chatId: chat,
           im: mocks.im as unknown as IMessageToolScope['im'], requesterIsOwner: owner,
           companion: true, chatKind: chat.startsWith('g/') ? 'group' : 'direct' },
@@ -495,6 +497,13 @@ describe('turnRunner: connection handed to a companion bot', () => {
           expect(cancelled).toMatchObject({ kind: 'rejected', reason: 'aborted' });
           expect(readChannelToolScope({ sessionId: first.sessionId, sessionInstanceId: h.session.instanceId })?.inputClientId)
             .toBe('receipt-follow ' + chat);
+          let receiptCurrent = true;
+          const releaseReceipt = vi.fn(async () => undefined);
+          const lostDuringClaim = await receive(chat, 'lost during claim', true, chat, async () => {}, () => receiptCurrent,
+            async () => ({ kind: 'ready', clientId: 'receipt-lost', beforeProviderStart: async () => { receiptCurrent = false; },
+              notDispatched: releaseReceipt }));
+          expect(lostDuringClaim).toMatchObject({ kind: 'rejected', reason: 'aborted' });
+          expect(releaseReceipt).toHaveBeenCalledOnce();
           h.emit({ type: 'done', data: {} } as AgentEvent);
           await first.terminal;
           expect((await receive(chat, 'during desktop turn')).kind).toBe('busy');

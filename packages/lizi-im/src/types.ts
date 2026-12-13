@@ -116,6 +116,7 @@ export interface IMUnsupportedEntry {
 
 export interface IMMessageEvent {
   assertCurrent?(): void;
+  admissionCommitted?(): void;
   delivery?: {
     isCancelled?(): boolean;
     cancelPending?(): number;

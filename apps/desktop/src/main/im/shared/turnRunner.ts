@@ -1787,7 +1787,10 @@ export function createTurnRunner(
         },
       });
     } catch (error) {
-      if (/\[NO_ACTIVE_TURN\]|\bno active (?:\w+ )?turn\b/i.test(String(error))) return null;
+      if (/\[NO_ACTIVE_TURN\]|\bno active (?:\w+ )?turn\b/i.test(String(error))) {
+        try { await item.inputReceipt?.notDispatched?.(); } catch { log.warn('durable IM receipt release deferred'); }
+        return null;
+      }
       throw error;
     }
     active.questionRespondentId = item.turn.questionRespondentId;
