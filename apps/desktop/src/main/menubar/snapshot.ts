@@ -85,6 +85,7 @@ export interface MenubarWindowInput {
   usedPercent: number;
   resetsAtMs: number | null;
   expiresAtMs?: number;
+  bucketRef?: string;
   allowance?: { remaining: number; total: number; unit: 'credits' | 'tokens' };
   windowMinutes: number;
 }
@@ -126,7 +127,6 @@ export interface MenubarSubscriptionInput {
   quotaFacts?: {
     unlimited?: boolean;
     balances?: readonly { currency: string; remaining: number | null; total: number | null; resetsAt: number | null }[];
-    windowAllowances?: readonly { key: string; remaining: number | null; total: number | null; expiresAt: number }[];
     windowMinutes?: number;
   };
   credits: number | null;
@@ -1606,10 +1606,9 @@ class Builder {
     const whenLevel = unusedAtReset ? panelLevel(resetTimeLevel(cycleLimit.leftMs, true)) : 'normal';
     const isExpiring = !source.shared && unusedAtReset && whenLevel !== 'normal'
       && cycleLimit.window.resetsAtMs !== null && cycleLimit.window.resetsAtMs > this.input.nowMs;
-    const resetsAtMs = seenAtMs !== null || limit.window.expiresAtMs !== undefined
-      ? null : (limit.window.resetsAtMs ?? fallbackCycleResetMs);
-    const recoveryResetMs = seenAtMs !== null || limit.window.expiresAtMs !== undefined
-      ? null : (limit.window.resetsAtMs ?? cycleLimit.window.resetsAtMs);
+    const expiryOnly = limit.window.resetsAtMs === null && limit.window.expiresAtMs !== undefined;
+    const resetsAtMs = seenAtMs !== null || expiryOnly ? null : (limit.window.resetsAtMs ?? fallbackCycleResetMs);
+    const recoveryResetMs = seenAtMs !== null || expiryOnly ? null : (limit.window.resetsAtMs ?? cycleLimit.window.resetsAtMs);
     const cycleFill = reserve ? undefined : this.recoveryFillAt((modelOverride ?? state).counted, limit, cycleLimit, recoveryResetMs);
     return {
       ...base,
@@ -1874,7 +1873,7 @@ class Builder {
     }
     const facts: MenubarFact[] = [];
     for (const window of limits) {
-      if (window.window.expiresAtMs !== undefined) {
+      if (window.window.resetsAtMs === null && window.window.expiresAtMs !== undefined) {
         facts.push({
           label: this.windowLabel(window.window),
           value: this.expiryLabel(window.window.expiresAtMs),
@@ -1916,7 +1915,7 @@ class Builder {
         sub: source.creditsUnlimited || credits > 0 ? this.t('fact.creditsUsedAfter') : this.t('fact.noCredits'),
       });
     }
-    const allowance = limit.window.allowance;
+    const allowance = source.family === 'stepfun-plan' ? undefined : limit.window.allowance;
     const format = new Intl.NumberFormat(this.input.locale, { maximumFractionDigits: 2 });
     const allowanceCaption = allowance
       ? this.t(allowance.unit === 'credits' ? 'detail.allowanceCredits' : 'detail.allowanceTokens', {

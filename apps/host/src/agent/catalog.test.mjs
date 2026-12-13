@@ -13,6 +13,7 @@ import { createXdtHelperMcpServer } from '@cindy/mcps';
 import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.ts';
 import { catalogPoolAccounts, catalogQuota, catalogStandaloneAccount, findLocalCatalogSubscription } from '../../../desktop/src/main/model-groups/catalogQuota.ts';
 import { claudeSource, codexSource, copilotSource, stepFunPlanSource, subscriptionPoolRoutingAccounts, codexPoolPayload } from '../../../desktop/src/main/menubar/collect.ts';
+import { projectProviderInfo } from '../../../desktop/src/main/cindy-brain/providerInfoSlot.ts';
 import { parseProviderShareInsights } from '../../../desktop/src/shared/providerShareInsights.ts';
 import { configureOwnerContext } from '../../../desktop/src/main/ownerContext.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
@@ -139,6 +140,12 @@ test('StepFun projects each bucket once with its own balance, reset and expiry',
   const snapshot = { status: 'ready', stale: false, snapshot: { kind: 'stepfun-plan-quota', fetchedAt: now, buckets } };
   const source = { provider: provider.id, device: 'local', agent: 'pi', model: 'step' };
   const rows = stepFunPlanSource(provider, snapshot, now);
+  const info = projectProviderInfo({ providerId: provider.id },
+    { source: rows, connected: true, topology: 'local', accessKind: 'api', billingMode: 'quota' }, new Date(now).toISOString());
+  assert.deepEqual(info.quota, { status: 'available', updatedAt: now, windows: [], balances: [
+    { currency: 'credits', remaining: 0, total: 100, resetsAt: reset },
+    { currency: 'credits', remaining: 400, total: 500, resetsAt: reset },
+  ] });
   const query = (at, location, subscription) => catalogQuota([provider], { now: at,
     accounts: () => null, subscription: () => subscription,
     remote: () => [catalogStandaloneAccount(subscription, source.model, at)],
@@ -452,6 +459,50 @@ test('Claude overage blocks the account independently of numeric windows until t
     assert.equal(facts.find(fact => fact.unit === 'percent')?.remaining, 8);
     assert.equal([...read(reset + 1, standalone)(choice).pools.values()].some(fact => fact.blocked), false);
   }
+});
+
+test('Claude scoped blockers retain their target across choices and reuse the global account blocker', () => {
+  const provider = { id: 'anthropic', auth: { method: 'oauth' },
+    models: { 'claude-code': [] }, routing: {} };
+  const sonnet = 'claude-sonnet-4-6';
+  const sonnetAlias = 'claude-sonnet-4-6[1m]';
+  const opus = 'claude-opus-4-8';
+  const haiku = 'claude-haiku-4-5';
+  const sonnetReset = now + 3_600_000;
+  const opusReset = now + 86_400_000;
+  const scoped = [
+    { modelDisplayName: 'Sonnet', utilization: 100, resetsAt: sonnetReset / 1000 },
+    { modelDisplayName: 'Opus', utilization: 100, resetsAt: opusReset / 1000 },
+  ];
+  const report = ({ at = now, reverse = false, globalReset } = {}) => {
+    const claude = { updatedAt: now, scoped, fiveHour: globalReset
+      ? { utilization: 100, resetsAt: globalReset / 1000 } : { utilization: 50 } };
+    const quota = catalogQuota([provider], { now: at,
+      accounts: () => [{ id: 'default', state: 'ready', usage: { claude } }],
+    });
+    const models = [sonnet, sonnetAlias, opus, haiku];
+    const result = describeModelCatalog({ overview: { query: 'claude', offset: 0 } }, { ok: true,
+      claude_code: (reverse ? [...models].reverse() : models).map(id => ({ id, label: id, providers: [provider] })),
+    }, { ...context, config: { routes: [] }, providers: [provider], quota });
+    return Object.fromEntries(result.choices.map(choice => {
+      const member = result.members[choice.member];
+      const ref = member.pools.find(id => result.pools[id].blocked);
+      return [member.model, ref ? { ref, ...result.pools[ref] } : null];
+    }));
+  };
+  const result = report();
+  assert.equal(result[sonnet].reset_at, sonnetReset);
+  assert.equal(result[sonnet].ref, result[sonnetAlias].ref);
+  assert.equal(result[opus].reset_at, opusReset);
+  assert.notEqual(result[opus].ref, result[sonnet].ref);
+  assert.equal(result[opus].account_ref, result[sonnet].account_ref);
+  assert.equal(result[haiku], null);
+  assert.deepEqual(report({ reverse: true }), result);
+  const restored = report({ at: sonnetReset + 1 });
+  assert.equal(restored[sonnet], null);
+  assert.equal(restored[opus].ref, result[opus].ref);
+  const common = report({ globalReset: opusReset + 5000 });
+  assert.deepEqual([...new Set(Object.values(common).map(blocker => blocker.ref))], [common[haiku].ref]);
 });
 
 test('project activity reads usage metadata only and excludes shared, private and expired rows', async () => {

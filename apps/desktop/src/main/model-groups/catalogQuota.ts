@@ -1,5 +1,5 @@
 import { matchCodexBucketEntryForModel } from '@cindy/maker-shared/codex-usage-buckets';
-import type { ClaudeSubscriptionUsageSnapshot } from '@cindy/maker-shared/subscription-usage';
+import { claudeModelFamily, type ClaudeSubscriptionUsageSnapshot } from '@cindy/maker-shared/subscription-usage';
 import { unifiedModelKeyId, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { claudeAccountUsageLimit } from '../../shared/accountUsageLimit.js';
 import type { ClaudeQuotaClear } from '../../shared/claudeQuotaState.js';
@@ -148,7 +148,8 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
     const windows = (account: AccountReading, sourceName = s.sourceName) => {
       const { id, updated = null } = account;
       const usage = account.usage;
-      const liveLimit = usage?.claude ? claudeAccountUsageLimit(usage.claude, s.model, now) : null;
+      const claude = usage?.claude;
+      const liveLimit = claude ? claudeAccountUsageLimit(claude, s.model, now) : null;
       const reset = liveLimit ? liveLimit.limited ? liveLimit.resetAtMs : undefined : account.limitResetAtMs;
       const blocked = reset === null || (reset !== undefined && reset > now);
       const state = blocked ? 'limited' : account.state;
@@ -162,27 +163,28 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
         ? subscriptionAccountUsageWindows(usage.codex ? 'openai' : 'anthropic', usage, now, s.model)
         : account.windows ?? [];
       const before = pools.size;
-      if (blocked) add(id, 'account_limit', at, { state, blocked: true, reset_at: reset, reason: 'account_usage_limited' });
+      if (blocked) {
+        const accountLimit = claude && claudeAccountUsageLimit(claude, undefined, now);
+        const scope = liveLimit?.limited && (!accountLimit?.limited || accountLimit.resetAtMs !== liveLimit.resetAtMs)
+          ? claudeModelFamily(s.model) : null;
+        add(id, scope ? ['account_limit', scope] : 'account_limit', at,
+          { state, blocked: true, reset_at: reset, reason: 'account_usage_limited' });
+      }
       const plan = account.standalone;
-      for (const [index, w] of rows.entries()) {
+      for (const w of rows) {
         if (!Number.isFinite(w.usedPercent) || (w.models && !w.models.includes(s.model))) continue;
         if (s.agent === 'acp') {
           if (!filterAcpQuotaWindowsForModel([{ usedPercent: w.usedPercent, resetAtMs: null,
             windowMs: w.windowMinutes * 60_000, label: w.label ?? undefined, models: w.models }],
           { providerId: s.provider, sourceName, model: s.model, modelName: s.label }, now).length) continue;
         } else if (w.kind === 'scoped' && w.label && !scopedWindowApplies(w.label, s.model, s.label)) continue;
-        const planWindow = plan?.quotaFacts?.windowAllowances?.[index];
-        const allowance = planWindow?.remaining != null && planWindow.total != null
-          ? { ...planWindow, unit: 'credits' } : w.allowance;
-        const unit = allowance?.unit ?? 'percent';
-        const expiresAt = planWindow?.expiresAt ?? w.expiresAtMs;
-        const key = planWindow
-          ? [plan?.family, planWindow.key]
-          : [account.scope, bucket?.[0], w.kind, w.label, w.models, w.windowMinutes, unit, w.resetsAtMs];
-        const remainingPercent = Math.max(0, 100 - w.usedPercent);
+        const unit = w.allowance?.unit ?? 'percent';
+        const key = w.bucketRef === undefined
+          ? [account.scope, bucket?.[0], w.kind, w.label, w.models, w.windowMinutes, unit, w.resetsAtMs]
+          : [plan?.family, w.bucketRef];
         add(id, key, at, { state, unit, window: w.kind, minutes: w.windowMinutes || undefined,
-          remaining: allowance?.remaining ?? remainingPercent, limit: allowance?.total ?? 100,
-          reset_at: w.resetsAtMs, expires_at: expiresAt });
+          remaining: w.allowance?.remaining ?? Math.max(0, 100 - w.usedPercent), limit: w.allowance?.total ?? 100,
+          reset_at: w.resetsAtMs, expires_at: w.expiresAtMs });
       }
       for (const b of account.balances ?? []) {
         if (Number.isFinite(b.amount)) add(id, ['balance', b.currency], at, { state, unit: b.currency, remaining: b.amount });
