@@ -3,7 +3,6 @@ export const LONG_PASTE_CHAR_THRESHOLD = 4_000;
 export const LONG_PASTE_MAX_CHARS = 2_000_000;
 
 export function isLongPasteText(text: string): boolean {
-  if (text.length > LONG_PASTE_MAX_CHARS) return false;
   if (text.length >= LONG_PASTE_CHAR_THRESHOLD) return true;
   let lines = 1;
   for (let i = 0; i < text.length; i++) {

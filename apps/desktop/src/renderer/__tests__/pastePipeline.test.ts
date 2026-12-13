@@ -45,9 +45,13 @@ describe('isLongPasteText / countPasteLines', () => {
     expect(htmlCarriesOwnChipMarkup('<a href="https://example.com">普通链接</a>')).toBe(false);
   });
 
-  it('falls back to default paste beyond the max cap (DOM attr payload guard)', () => {
+  it('still folds pastes beyond LONG_PASTE_MAX_CHARS instead of expanding paragraphs', () => {
     expect(isLongPasteText('x'.repeat(LONG_PASTE_MAX_CHARS))).toBe(true);
-    expect(isLongPasteText('x'.repeat(LONG_PASTE_MAX_CHARS + 1))).toBe(false);
+    expect(isLongPasteText('x'.repeat(LONG_PASTE_MAX_CHARS + 1))).toBe(true);
+    const oversized20kCrlf = `${Array.from({ length: 19_998 }, (_, i) => `${String(i + 1).padStart(5, '0')}|${'x'.repeat(107)}`).join('\r\n')}\r\n\r\n`;
+    expect(oversized20kCrlf.length).toBeGreaterThan(2_200_000);
+    expect(isLongPasteText(oversized20kCrlf)).toBe(true);
+    expect(countPasteLines(oversized20kCrlf)).toBe(20_000);
   });
 });
 

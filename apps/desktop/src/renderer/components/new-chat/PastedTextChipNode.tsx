@@ -1,10 +1,134 @@
 import { Node, mergeAttributes, type Editor } from '@tiptap/core';
 import { closeHistory } from '@tiptap/pm/history';
-import { Fragment, type Node as ProseMirrorNode } from '@tiptap/pm/model';
+import { Fragment, Slice, type Node as ProseMirrorNode } from '@tiptap/pm/model';
+import { Plugin } from '@tiptap/pm/state';
+import type { EditorView } from '@tiptap/pm/view';
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
 import { FileText } from 'lucide-react';
 
 import { InlineReferenceChip } from '@/components/chat/InlineReferenceChip';
+import { i18n } from '@/i18n';
+
+import { countPasteLines, isLongPasteText, LONG_PASTE_MAX_CHARS } from './longPasteText';
+
+export const PASTED_TEXT_DOM_ATTR_MAX_CHARS = 65_536;
+export const PASTED_TEXT_TOOLTIP_MAX_CHARS = 4_096;
+export const PASTED_TEXT_REF_MAX_ENTRIES = 16;
+export const PASTED_TEXT_REF_MAX_TOTAL_CHARS = 64_000_000;
+export const PASTED_TEXT_REF_ATTR = 'data-pasted-text-ref';
+
+const OWN_CHIP_MARKUP_RE =
+  /data-(?:mention-chip|pasted-text-chip|composer-quote|quick-start-pill)/;
+
+function createPastedTextRefPrefix(): string {
+  const randomId =
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  return `cindy-pasted-ref:${randomId}:`;
+}
+
+const PASTED_TEXT_REF_PREFIX = createPastedTextRefPrefix();
+let nextPastedTextRefId = 0;
+let pastedTextRefTotalChars = 0;
+const pastedTextRefToValue = new Map<string, string>();
+const pastedTextValueToRef = new Map<string, string>();
+
+interface PendingLongPasteState {
+  event: ClipboardEvent;
+  bypassHtml: boolean;
+  unresolvedRef: boolean;
+}
+
+const pendingLongPasteByView = new WeakMap<EditorView, PendingLongPasteState>();
+let activePasteState: PendingLongPasteState | null = null;
+
+export function formatPastedTextTooltipPreview(text: string): string {
+  if (text.length <= PASTED_TEXT_TOOLTIP_MAX_CHARS) return text;
+  let cutoff = PASTED_TEXT_TOOLTIP_MAX_CHARS;
+  const lastCodeUnit = text.charCodeAt(cutoff - 1);
+  if (lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff) {
+    cutoff -= 1;
+  }
+  return `${text.slice(0, cutoff)}…`;
+}
+
+export function registerPastedTextRef(text: string): string {
+  const existing = pastedTextValueToRef.get(text);
+  if (existing !== undefined) {
+    pastedTextRefToValue.delete(existing);
+    pastedTextRefToValue.set(existing, text);
+    return existing;
+  }
+  const token = `${PASTED_TEXT_REF_PREFIX}${++nextPastedTextRefId}`;
+  pastedTextRefToValue.set(token, text);
+  pastedTextValueToRef.set(text, token);
+  pastedTextRefTotalChars += text.length;
+
+  while (
+    pastedTextRefToValue.size > PASTED_TEXT_REF_MAX_ENTRIES ||
+    (pastedTextRefTotalChars > PASTED_TEXT_REF_MAX_TOTAL_CHARS && pastedTextRefToValue.size > 1)
+  ) {
+    const oldest = pastedTextRefToValue.entries().next();
+    if (oldest.done) break;
+    const [oldestToken, oldestText] = oldest.value;
+    pastedTextRefToValue.delete(oldestToken);
+    pastedTextValueToRef.delete(oldestText);
+    pastedTextRefTotalChars -= oldestText.length;
+  }
+  return token;
+}
+
+export function resolvePastedTextRef(token: string): string | undefined {
+  const value = pastedTextRefToValue.get(token);
+  if (value === undefined) return undefined;
+  pastedTextRefToValue.delete(token);
+  pastedTextRefToValue.set(token, value);
+  return value;
+}
+
+export function clearPastedTextRefs(): void {
+  pastedTextRefToValue.clear();
+  pastedTextValueToRef.clear();
+  pastedTextRefTotalChars = 0;
+}
+
+export function getPastedTextRefRegistryStats(): { count: number; totalChars: number } {
+  return {
+    count: pastedTextRefToValue.size,
+    totalChars: pastedTextRefTotalChars,
+  };
+}
+
+function htmlHasLivePastedTextRef(html: string): boolean {
+  let searchFrom = 0;
+  while (searchFrom < html.length) {
+    const index = html.indexOf(PASTED_TEXT_REF_PREFIX, searchFrom);
+    if (index < 0) return false;
+    let end = index + PASTED_TEXT_REF_PREFIX.length;
+    while (end < html.length) {
+      const code = html.charCodeAt(end);
+      if (code < 48 || code > 57) break;
+      end += 1;
+    }
+    if (pastedTextRefToValue.has(html.slice(index, end))) return true;
+    searchFrom = end;
+  }
+  return false;
+}
+
+function shouldBypassHtmlParseForLongPaste(html: string, text: string): boolean {
+  if (!OWN_CHIP_MARKUP_RE.test(html)) return true;
+  if (html.length > LONG_PASTE_MAX_CHARS) return true;
+  if (text.length > LONG_PASTE_MAX_CHARS && !htmlHasLivePastedTextRef(html)) return true;
+  return false;
+}
+
+function formatFallbackChipLabel(text: string): string {
+  return i18n.t('newChat.pastedText.chipLabel', {
+    lines: countPasteLines(text),
+  });
+}
 
 export interface PastedTextChipAttrs {
   text: string;
@@ -70,12 +194,14 @@ export function replacePastedTextChipWithPlainText(
 
 function PastedTextChipNodeView({ node, selected }: NodeViewProps) {
   const attrs = node.attrs as PastedTextChipAttrs;
+  const inlineDomText =
+    attrs.text.length <= PASTED_TEXT_DOM_ATTR_MAX_CHARS ? attrs.text : undefined;
 
   return (
     <NodeViewWrapper
       as="span"
       data-pasted-text-chip=""
-      data-pasted-text={attrs.text}
+      data-pasted-text={inlineDomText}
       data-display={attrs.display}
       data-drag-handle=""
       draggable={true}
@@ -86,7 +212,7 @@ function PastedTextChipNodeView({ node, selected }: NodeViewProps) {
       <InlineReferenceChip
         label={attrs.display}
         icon={<FileText aria-hidden />}
-        tooltip={attrs.text}
+        tooltip={formatPastedTextTooltipPreview(attrs.text)}
         tooltipMono
         tooltipContentClassName="max-h-64 w-80 max-w-[70vw] overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]"
         ariaLabel={attrs.display}
@@ -110,8 +236,23 @@ export const PastedTextChipNode = Node.create<Record<string, never>, Record<stri
     return {
       text: {
         default: '',
-        parseHTML: (element) => element.getAttribute('data-pasted-text') ?? '',
-        renderHTML: (attrs) => ({ 'data-pasted-text': attrs.text }),
+        parseHTML: (element) => {
+          const ref = element.getAttribute(PASTED_TEXT_REF_ATTR);
+          if (ref !== null) {
+            const resolved = resolvePastedTextRef(ref);
+            if (resolved !== undefined) return resolved;
+            if (activePasteState) activePasteState.unresolvedRef = true;
+            return '';
+          }
+          return element.getAttribute('data-pasted-text') ?? '';
+        },
+        renderHTML: (attrs) => {
+          const value = typeof attrs.text === 'string' ? attrs.text : '';
+          if (value.length > PASTED_TEXT_DOM_ATTR_MAX_CHARS) {
+            return { [PASTED_TEXT_REF_ATTR]: registerPastedTextRef(value) };
+          }
+          return { 'data-pasted-text': value };
+        },
       },
       display: {
         default: '',
@@ -162,6 +303,100 @@ export const PastedTextChipNode = Node.create<Record<string, never>, Record<stri
         ['path', { d: 'M16 17H8' }],
       ],
       ['span', { class: 'min-w-0 truncate' }, attrs.display],
+    ];
+  },
+
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        props: {
+          handleDOMEvents: {
+            paste: (view, event) => {
+              const clipboardEvent = event as ClipboardEvent;
+              const text =
+                clipboardEvent.clipboardData?.getData('text/plain') ||
+                clipboardEvent.clipboardData?.getData('Text') ||
+                '';
+              const html = clipboardEvent.clipboardData?.getData('text/html') ?? '';
+              if (!html) {
+                pendingLongPasteByView.delete(view);
+                activePasteState = null;
+                return false;
+              }
+              const bypassHtml =
+                Boolean(text) &&
+                isLongPasteText(text) &&
+                shouldBypassHtmlParseForLongPaste(html, text);
+              const state: PendingLongPasteState = {
+                event: clipboardEvent,
+                bypassHtml,
+                unresolvedRef: false,
+              };
+              pendingLongPasteByView.set(view, state);
+              activePasteState = state;
+              queueMicrotask(() => {
+                if (pendingLongPasteByView.get(view) === state) {
+                  pendingLongPasteByView.delete(view);
+                }
+                if (activePasteState === state) {
+                  activePasteState = null;
+                }
+              });
+              return false;
+            },
+          },
+          clipboardTextParser: (text, $context, _plain, view) => {
+            if (!isLongPasteText(text) || $context.parent.type.spec.code) {
+              return undefined as unknown as Slice;
+            }
+            const chipType = view.state.schema.nodes.pastedTextChip;
+            if (!chipType) {
+              return undefined as unknown as Slice;
+            }
+            const node = chipType.create({
+              text,
+              display: formatFallbackChipLabel(text),
+            });
+            return new Slice(Fragment.from(node), 0, 0);
+          },
+          transformPastedHTML: (html, view) => {
+            const pending = pendingLongPasteByView.get(view);
+            if (pending?.bypassHtml) return '';
+            return html;
+          },
+          handlePaste: (view, event) => {
+            const pending = pendingLongPasteByView.get(view);
+            pendingLongPasteByView.delete(view);
+            if (activePasteState === pending) activePasteState = null;
+            if (!pending || pending.event !== event) return false;
+            if (!pending.bypassHtml && !pending.unresolvedRef) return false;
+            if (!view.editable) return false;
+
+            const text =
+              event.clipboardData?.getData('text/plain') ||
+              event.clipboardData?.getData('Text') ||
+              '';
+            if (!text) return false;
+
+            const chipType = view.state.schema.nodes.pastedTextChip;
+            if (chipType && isLongPasteText(text)) {
+              event.preventDefault();
+              const node = chipType.create({
+                text,
+                display: formatFallbackChipLabel(text),
+              });
+              view.dispatch(view.state.tr.replaceSelectionWith(node).scrollIntoView());
+              return true;
+            }
+            if (pending.unresolvedRef) {
+              event.preventDefault();
+              view.dispatch(view.state.tr.insertText(text).scrollIntoView());
+              return true;
+            }
+            return false;
+          },
+        },
+      }),
     ];
   },
 

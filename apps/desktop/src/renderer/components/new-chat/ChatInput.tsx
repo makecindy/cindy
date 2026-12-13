@@ -292,7 +292,6 @@ import {
   isLongPasteText,
   countPasteLines,
   htmlCarriesOwnChipMarkup,
-  LONG_PASTE_MAX_CHARS,
   segmentPastedContent,
   pastedProjectChipAttrs,
 } from './pastePipeline';
@@ -309,7 +308,6 @@ import {
 import {
   applyPastedTextChipEdit,
   PastedTextChipNode,
-  replacePastedTextChipWithPlainText,
   type PastedTextChipAttrs,
 } from './PastedTextChipNode';
 import { QuickStartPillMark } from './QuickStartPillMark';
@@ -2735,16 +2733,6 @@ export function ChatInput({
     (text: string) => {
       const currentEditor = editorRef.current;
       if (!currentEditor || !pastedTextEditTarget) return;
-
-      if (text.length > LONG_PASTE_MAX_CHARS) {
-        replacePastedTextChipWithPlainText(
-          currentEditor,
-          pastedTextEditTarget.nodePos,
-          pastedTextEditTarget.originalText,
-          text,
-        );
-        return;
-      }
 
       const nextAttrs =
         text.length === 0
