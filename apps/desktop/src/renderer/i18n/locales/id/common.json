@@ -27494,6 +27494,8 @@
       "chooseUnavailable": "“{{name}}” tidak punya sumber yang bisa dipakai saat ini, jadi tidak dipilih.",
       "mergedLabel_one": "{{name}} · rute ({{count}} sumber)",
       "mergedLabel_other": "{{name}} · route ({{count}} sources)",
+      "sourceCount_one": "{{name}} · {{count}} sumber",
+      "sourceCount_other": "{{name}} · {{count}} sumber",
       "routeDecides": "Rute “{{name}}” menentukan sumber yang dipakai tugas ini",
       "quotaOf": "Kuota: {{name}}",
       "managedBy": "Dikelola oleh “{{name}}”",

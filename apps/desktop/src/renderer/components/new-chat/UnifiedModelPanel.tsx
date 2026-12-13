@@ -235,6 +235,7 @@ export interface UnifiedModelPanelProps {
   agentFastModeCapable: (agent: AgentKind) => boolean;
   priceOf: (providerId: string, modelId: string, agent: AgentKind | null) => ModelPricePresentation | null;
   providerLabel: (providerId: string) => string;
+  sourceRouteLabel?: (providerId: string, modelId: string) => string | undefined;
   providerHeading?: (providerId: string) => string;
   routeTabLabel?: (providerId: string) => string;
   effortLabelOf: (agent: AgentKind, effort: Effort) => string;
@@ -426,6 +427,7 @@ function UnifiedModelPanelContent({
   priceOf,
   providerLabel,
   providerHeading = providerLabel,
+  sourceRouteLabel,
   routeTabLabel,
   effortLabelOf,
   interactionDisabled = false,
@@ -2169,9 +2171,8 @@ function UnifiedModelPanelContent({
         entry={row.entry}
         anchor={row.anchor}
         config={config}
-        {...(showsSourceRow
-          ? { sourceLabel: aggregateSourceLabel(row.entry.providerId) }
-          : {})}
+        sourceLabel={sourceRouteLabel?.(row.entry.providerId, row.entry.modelId)
+          ?? (showsSourceRow ? aggregateSourceLabel(row.entry.providerId) : undefined)}
         sourceNotice={remoteActiveDeviceId
           ? remoteSources?.homeUnavailableReasonOf?.(remoteActiveDeviceId, row.entry.providerId)
           : undefined}
@@ -2670,7 +2671,7 @@ function UnifiedModelPanelContent({
                       entry={row.entry}
                       anchor={row.anchor}
                       config={config}
-                      sourceLabel={aggregateSourceLabel(row.entry.providerId)}
+                      sourceLabel={sourceRouteLabel?.(row.entry.providerId, row.entry.modelId) ?? aggregateSourceLabel(row.entry.providerId)}
                       selected={false}
                       active={false}
                       isFavoriteRow={!!row.favorite}
