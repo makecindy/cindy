@@ -287,7 +287,7 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
           )}
           {!editing && (
             <BookmarkStar page={{ url, title, favicon }} bookmarks={bookmarks}
-              open={bookmarkOpen} onOpenChange={(open) => setEditingBookmark(open ? currentUrl : null)} />
+              visible={visible} open={bookmarkOpen} onOpenChange={(open) => setEditingBookmark(open ? currentUrl : null)} />
           )}
         </div>
         <ChromeIconButton

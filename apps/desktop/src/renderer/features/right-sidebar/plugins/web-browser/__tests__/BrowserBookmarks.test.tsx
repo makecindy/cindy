@@ -1,20 +1,35 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { BookmarkStartPage } from '../BrowserBookmarks';
 import { BrowserChrome } from '../BrowserChrome';
-import { bookmarkUrl } from '../useBrowserBookmarks';
+import { bookmarkUrl, useBrowserBookmarks } from '../useBrowserBookmarks';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
 
+beforeEach(() => {
+  const queues = new Map<string, Promise<unknown>>();
+  Object.defineProperty(navigator, 'locks', {
+    configurable: true,
+    value: {
+      request: <T,>(key: string, run: () => T | Promise<T>) => {
+        const result = (queues.get(key) ?? Promise.resolve()).then(run);
+        queues.set(key, result.catch(() => undefined));
+        return result;
+      },
+    },
+  });
+});
+
 afterEach(() => {
   cleanup();
+  Reflect.deleteProperty(navigator, 'locks');
   localStorage.clear();
   setDataOwnerGeneration(null);
   vi.restoreAllMocks();
@@ -64,7 +79,7 @@ it('shares a saved URL across tabs and remounts, edits it from the star and remo
   await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
   fireEvent.contextMenu(tile);
   await user.click(button('remove'));
-  expect(screen.getByText('rightSidebar.browser.bookmarks.empty')).toBeTruthy();
+  expect(await screen.findByText('rightSidebar.browser.bookmarks.empty')).toBeTruthy();
   expect(button('add')).toBeTruthy();
 });
 
@@ -73,6 +88,7 @@ it('opens a saved site through More and isolates it across accounts', async () =
   const navigate = vi.fn();
   render(<BrowserChrome {...props} onNavigate={navigate} />);
   fireEvent.click(button('add'));
+  await screen.findByRole('button', { name: 'rightSidebar.browser.bookmarks.edit' });
   act(() => setDataOwnerGeneration('other'));
   expect(button('add')).toBeTruthy();
   act(() => setDataOwnerGeneration(null));
@@ -86,14 +102,52 @@ it('opens a saved site through More and isolates it across accounts', async () =
   expect(navigate).toHaveBeenCalledWith('https://example.org/');
 });
 
-it('keeps the star empty on failed storage writes', () => {
+it('keeps the star empty on failed storage writes', async () => {
   render(<BrowserChrome {...props} />);
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
     throw new Error();
   });
   fireEvent.click(button('add'));
-  expect(toast.error).toHaveBeenCalledWith('rightSidebar.browser.bookmarks.failed');
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith('rightSidebar.browser.bookmarks.failed'));
   expect(button('add').getAttribute('aria-pressed')).toBe('false');
+});
+
+it('serializes concurrent bookmarks edits and discards queued writes after an account change', async () => {
+  const firstWindow = renderHook(useBrowserBookmarks);
+  const secondWindow = renderHook(useBrowserBookmarks);
+  const first = { url: 'https://example.org/', title: 'First', favicon: null };
+  const second = { url: 'https://example.net/', title: 'Second', favicon: null };
+
+  await act(async () => {
+    const lockName = 'xdt:browserBookmarks:v1:none';
+    let unlock!: () => void;
+    const release = new Promise<void>((resolve) => { unlock = resolve; });
+    const held = navigator.locks.request(lockName, () => release);
+    await Promise.resolve();
+    const firstSave = firstWindow.result.current.add(first);
+    const secondSave = secondWindow.result.current.add(second);
+    await Promise.resolve();
+    expect(localStorage.getItem(lockName)).toBeNull();
+    unlock();
+    await Promise.all([held, firstSave, secondSave]);
+  });
+  expect(secondWindow.result.current.entries).toEqual([second, first]);
+
+  await act(async () => {
+    await Promise.all([
+      firstWindow.result.current.edit(first.url, null),
+      secondWindow.result.current.edit(second.url, 'Renamed'),
+    ]);
+  });
+  expect(firstWindow.result.current.entries).toEqual([{ ...second, title: 'Renamed' }]);
+
+  await act(async () => {
+    const pending = secondWindow.result.current.add(first);
+    setDataOwnerGeneration('other');
+    setDataOwnerGeneration(null);
+    expect(await pending).toBe(false);
+  });
+  expect(firstWindow.result.current.entries).toEqual([{ ...second, title: 'Renamed' }]);
 });
 
 it('preserves query and fragment but excludes credentials, blank tabs and non-web schemes', () => {

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 
 import {
   getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
@@ -78,31 +79,37 @@ function subscribe(listener: () => void) {
 
 export function useBrowserBookmarks() {
   const { t } = useTranslation();
-  useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const key = storageKey();
   const raw = useSyncExternalStore(subscribe, () => read(key));
   const entries = useMemo(() => parse(raw), [raw]);
 
-  function update(change: (current: BrowserBookmark[]) => BrowserBookmark[]) {
-    if (key !== storageKey()) return false;
-    const current = parse(read(key));
+  async function update(change: (current: BrowserBookmark[]) => BrowserBookmark[]) {
     try {
-      if (!current) throw new Error();
-      const next = change(current);
-      if (next.length) localStorage.setItem(key, JSON.stringify(next));
-      else localStorage.removeItem(key);
+      const saved = await navigator.locks.request(key, () => {
+        if (!isDataOwnerGenerationCurrent(owner)) return false;
+        const current = parse(read(key));
+        if (!current) throw new Error();
+        const next = change(current);
+        if (next.length) localStorage.setItem(key, JSON.stringify(next));
+        else localStorage.removeItem(key);
+        return true;
+      });
+      if (!saved || !isDataOwnerGenerationCurrent(owner)) return false;
+      for (const notify of listeners) notify();
+      return true;
     } catch {
-      toast.error(t('rightSidebar.browser.bookmarks.failed'));
+      if (isDataOwnerGenerationCurrent(owner)) {
+        toast.error(t('rightSidebar.browser.bookmarks.failed'));
+      }
       return false;
     }
-    for (const notify of listeners) notify();
-    return true;
   }
 
   return {
     entries: entries ?? [],
     unavailable: entries === null,
-    add(page: BrowserBookmark) {
+    async add(page: BrowserBookmark) {
       const url = bookmarkUrl(page.url);
       if (!url) return false;
       const title = page.title.trim() || new URL(url).hostname;
@@ -111,7 +118,7 @@ export function useBrowserBookmarks() {
         items.some((item) => item.url === url) ? items : [{ url, title, favicon }, ...items],
       );
     },
-    edit(url: string, title: string | null) {
+    async edit(url: string, title: string | null) {
       if (title === null) return update((items) => items.filter((item) => item.url !== url));
       if (!title.trim()) return false;
       return update((items) =>

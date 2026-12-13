@@ -53,6 +53,15 @@ function BookmarkEditor({
   const input = useRef<HTMLInputElement>(null);
   const Anchor = trigger ? PopoverTrigger : PopoverAnchor;
   const [name, setName] = useState(item.title);
+  const [saving, setSaving] = useState(false);
+
+  async function save(title: string | null) {
+    if (saving) return;
+    setSaving(true);
+    const saved = await edit(item.url, title);
+    setSaving(false);
+    if (saved) onClose();
+  }
   return (
     <Popover
       open={open}
@@ -76,7 +85,7 @@ function BookmarkEditor({
           className="flex flex-col gap-3"
           onSubmit={(event) => {
             event.preventDefault();
-            if (edit(item.url, name)) onClose();
+            void save(name);
           }}
         >
           <label className="flex flex-col gap-2 text-13 font-medium">
@@ -88,13 +97,12 @@ function BookmarkEditor({
               type="button"
               compact
               tone="quiet"
-              onClick={() => {
-                if (edit(item.url, null)) onClose();
-              }}
+              disabled={saving}
+              onClick={() => void save(null)}
             >
               {t('rightSidebar.browser.bookmarks.remove')}
             </Button>
-            <Button compact type="submit" disabled={!name.trim()}>
+            <Button compact type="submit" disabled={saving || !name.trim()}>
               {t('common.save')}
             </Button>
           </div>
@@ -107,11 +115,13 @@ function BookmarkEditor({
 export function BookmarkStar({
   page,
   bookmarks,
+  visible,
   open,
   onOpenChange,
 }: {
   page: BrowserBookmark;
   bookmarks: Bookmarks;
+  visible: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -128,14 +138,14 @@ export function BookmarkStar({
       aria-label={label}
       aria-pressed={!!item}
       className="-mr-2 flex size-8 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] active:bg-sidebar-item-active focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-      onClick={item ? undefined : () => bookmarks.add(page)}
+      onClick={item ? undefined : () => void bookmarks.add(page)}
     >
       <Star size={14} fill={item ? 'currentColor' : 'none'} />
     </button>
   );
   if (!item)
     return (
-      <Tip text={label} side="bottom">
+      <Tip text={label} disabled={!visible} side="bottom">
         {star}
       </Tip>
     );
@@ -148,7 +158,7 @@ export function BookmarkStar({
       open={open}
       onClose={() => onOpenChange(false)}
     >
-      <Tip text={label} disabled={open} side="bottom">
+      <Tip text={label} disabled={open || !visible} side="bottom">
         {star}
       </Tip>
     </BookmarkEditor>
@@ -196,26 +206,27 @@ function BookmarkTile({
   const [open, setOpen] = useState(false);
   return (
     <BookmarkEditor item={item} edit={edit} open={open} onClose={() => setOpen(false)}>
-      <button
-        type="button"
-        className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-3 text-left text-13 hover:bg-sidebar-item-hover active:bg-sidebar-item-active focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-        title={item.title + '\n' + item.url}
-        onClick={() => onNavigate(item.url)}
-        onKeyDown={(event) => {
-          if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+      <Tip text={item.title} disabled={open} side="bottom">
+        <button
+          type="button"
+          className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-3 text-left text-13 hover:bg-sidebar-item-hover active:bg-sidebar-item-active focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+          onClick={() => onNavigate(item.url)}
+          onKeyDown={(event) => {
+            if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+              event.preventDefault();
+              setOpen(true);
+            }
+          }}
+          onContextMenu={(event) => {
             event.preventDefault();
+            event.stopPropagation();
             setOpen(true);
-          }
-        }}
-        onContextMenu={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          setOpen(true);
-        }}
-      >
-        <BookmarkIcon {...item} />
-        <span className="truncate">{item.title}</span>
-      </button>
+          }}
+        >
+          <BookmarkIcon {...item} />
+          <span className="truncate">{item.title}</span>
+        </button>
+      </Tip>
     </BookmarkEditor>
   );
 }
