@@ -38,7 +38,7 @@ import { buildLocalProviderRoutingContext } from '../../desktop/src/main/maker-i
 import { configureProvisionalSessions, isProvisionalSession, forgetProvisionalSession, sweepLeftoverProvisionalSessions } from '../../desktop/src/main/localDb/provisionalSessions.js';
 import { commitProvisionalSession, discardProvisionalSessionRow } from '../../desktop/src/main/localDb/sessionDraftLifecycle.js';
 import { createRosterChanged } from './plugins/roster-changed.ts';
-import { activeOwnerScopeKey, beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { statWorkingDirectory, workdirProbeHostClient } from '../../desktop/src/main/workdir-probe-host/index.js';
 import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop/src/shared/authUser.js';
 import { resolveAccountUser as readHostAccountUser } from './auth/resolve-account-user.js';
@@ -189,6 +189,8 @@ import {
   broadcastSubscriptionAccountUsage,
   clearClaudeSubscriptionUsageSnapshot,
   clearXaiSubscriptionUsageSnapshot,
+  peekClaudeSubscriptionUsageSnapshot,
+  peekCodexAccountUsageSnapshot,
   readClaudeSubscriptionUsageSnapshot,
   readXaiSubscriptionUsageSnapshot,
   recordClaudeSubscriptionUsageSnapshot,
@@ -219,7 +221,8 @@ import { markGoalTurnEndedDurable, markSessionTurnStartedDurable, markSessionTur
 import { setHistoryWorkPageReader } from '../../desktop/src/main/device-link/historyViewPush.ts';
 import { ensureSessionFlagRegistryLoaded } from '../../desktop/src/main/localDb/sessionFlagRegistry.ts';
 import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb } from '../../desktop/src/main/maker-host/session-storage.js';
-import { createLegacyHostExtraDirs } from './assembly/session-control.js';
+import { createHostSessionDirectories, createLegacyHostExtraDirs } from './assembly/session-control.js';
+import { createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
 
 import { createProviderGroupStore } from '../../desktop/src/main/provider-group/storeCore.js';
 import { createProviderGroupBindings } from '../../desktop/src/main/provider-group/bindings.js';
@@ -246,6 +249,8 @@ import { cleanExpiredSessionImageTransfers } from '../../desktop/src/main/cindy-
 import { cleanupSessionRuntimeForTerminalStatus } from '../../desktop/src/main/localDb/sessionRuntimeCleanup.js';
 import { reconcileSavepointRefsForDeletedSessions } from '../../desktop/src/main/git-snapshot/savepointCleanup.js';
 import { createHostMcpRuntime } from './agent/mcp-runtime.js';
+import { describeModelCatalog } from '../../desktop/src/main/model-groups/modelCatalog.js';
+import { hostCatalogContext } from './agent/catalog.js';
 import { getHostOrcaSavedTeamsService } from './assembly/orca-saved-teams.js';
 import { createTaskActionConfirmation } from '../../desktop/src/main/maker-ipc/taskActionConfirmation.js';
 import { captureHostSavedTeamsAccountInput, createHostOrcaMcp } from './agent/orca-mcp.js';
@@ -1479,7 +1484,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     } } : {}),
     readSessionActivity: async id => deviceLink?.getSessionActivitySnapshot(id) ?? null,
     getMaker: () => { if (!agentGraph) throw new Error('Agent runtime is unavailable'); return agentGraph.maker; },
-    readProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+    readProviderViews: async snapshotOnly => snapshotOnly
+      ? providerConfig?.publicViewsReadOnly(Boolean(currentGateway())) ?? []
+      : (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     selection: runtimeSelection,
     persistUserMessage: async (id, message) => { await insertSessionMessage(id, { ...message, role: 'user' }); },
     wireSession: session => inputQueue.startPorts().bindSession(session.id, session),
@@ -1641,6 +1648,20 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     deviceId: () => currentDeviceId ?? 'local',
     onProjectsChanged: catalogChanged => eventHub.publish({ type: 'project_aliases_changed', catalogChanged }),
     owner: () => ({ dataOwnerId: getActiveAppSession().dataOwnerId, ownerGeneration: getActiveAppSession().generation }),
+    taskModels: async params => {
+      const id = params.callerSessionId;
+      const canRead = () => id && toolOwnerCurrent() && inputQueue.isActiveInputAccountScoped(id) && !isSessionSharedTaskActive(id);
+      if (!id || !canRead()) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Task unavailable' };
+      const result = await orcaMcp.listTaskModels(params);
+      if (!result.ok || !params.overview) return result;
+      const selfDeviceId = currentDeviceId ?? undefined;
+      const local = !params.executionDeviceId || params.executionDeviceId === 'local' || params.executionDeviceId === selfDeviceId;
+      const context = local ? await hostCatalogContext(params.overview, id,
+        await providerConfig?.publicViewsReadOnly(Boolean(currentGateway())) ?? [], hostUsageService?.cachedEnterpriseQuota(),
+        { claude: peekClaudeSubscriptionUsageSnapshot, codex: peekCodexAccountUsageSnapshot }) : undefined;
+      if (!id || !canRead()) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Task unavailable' };
+      return { ok: true, overview: describeModelCatalog(params, result, context, selfDeviceId) };
+    },
     current: toolOwnerCurrent, orca: orcaMcp.deps, getGhost: id => plugins?.getGhost(id) ?? null,
     getHostToolGhost: id => plugins?.getHostToolGhost(id) ?? null,
     files: () => { if (!plugins) throw new Error('UNSUPPORTED_CAPABILITY'); return plugins.fsSlot; },
@@ -2461,7 +2482,10 @@ const ensureHostAttachedWorktreeReady = (sessionId: string, workingDir: string) 
     assertWritable: assertHostIpcWritable,
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   });
+const sessionControlAdmission = createSessionControlAdmission(profileOccupancy.admission,
+  () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(), onAppSessionInvalidated);
 const inputQueue = createInputQueue({
+  sessionControlAdmission,
   restoreManagedWorktree: ensureHostManagedWorktreeReady,
   maintenance,
   ensureAttachedWorktreeReady: ensureHostAttachedWorktreeReady,
@@ -3074,14 +3098,18 @@ async function beginHostOwnerHandoff(): Promise<() => void> {
 }
 const reportSkillRecoveryError = () => hostLog.warn('Skill install or uninstall recovery remains pending');
 
-const setLegacySessionExtraDirs = createLegacyHostExtraDirs({
+const sessionDirectoryPorts: Parameters<typeof createLegacyHostExtraDirs>[0] = {
   getMaker: () => agentGraph?.maker,
   profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   profileHoldReason: () => inputQueue.profileHoldReason(),
   persistSessionFields: (id, patch, beforeDirectoryCommit) => runtimeSelection.persistSessionFields(id, patch, { beforeDirectoryCommit }),
-});
+};
+const setLegacySessionExtraDirs = sessionControlAdmission
+  ? createHostSessionDirectories({ ...sessionDirectoryPorts, admission: sessionControlAdmission }).setExtraDirs
+  : createLegacyHostExtraDirs(sessionDirectoryPorts);
 
 const hostGoal = createHostGoalRuntime({
+  admission: sessionControlAdmission,
   input: {
     profileHoldGeneration: inputQueue.profileHoldGeneration,
     profileHoldReason: inputQueue.profileHoldReason,
@@ -3410,8 +3438,8 @@ function runtimeCreatePorts(): HostRuntimeSessionCreatePorts {
   });
 }
 
-const hostAssemblyContext = createHostAssemblyContext(hostAssemblySources({
-  admission: profileOccupancy.admission,
+const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiringServices = {
+  admission: profileOccupancy.admission, documentScope: null, sessionControlAdmission,
   applySessionModelPreference, assertHostIpcWritable, canPublishSkillhub, companionCloudReads, companionProfilePorts,
   currentGateway, eventHub, generatedImages, ghostsIpcService, hostAutoTitle, hostAuxiliaryModels,
   hostGoal, hostLog, hostModelGroups, hostProfile, hostProviderBindings, hostProviderGroups,
@@ -3439,7 +3467,8 @@ const hostAssemblyContext = createHostAssemblyContext(hostAssemblySources({
   get recoverSkillInstalls() { return recoverSkillInstalls; },
   get telegram() { return telegram; },
   getWorktreeLifecycle: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
-}));
+};
+const hostAssemblyContext = createHostAssemblyContext(hostAssemblySources(hostWiringServices));
 const hostLearn = learnRuntimeFor(hostAssemblyContext);
 
 function resumeCompanionInvitations(): void {
@@ -5902,6 +5931,7 @@ const stop = () => {
     stopProxy: () => profileOccupancy.drainClients(stopHostSystemProxySettings),
     closeResources() {
       commitVolatileAppSession('signed-out', null, true);
+      sessionControlAdmission?.dispose();
       releaseOwnerBoundary();
       hostModelGroups.dispose();
       workdirProbeHostClient.dispose();

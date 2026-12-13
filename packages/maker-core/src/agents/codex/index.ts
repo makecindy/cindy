@@ -34,6 +34,8 @@ import {
   BaseAgent,
   LOCAL_AGENT_CLIENT,
   REVIEW_LIVE_DELIVERY,
+  ASYNC_QUESTION_ANSWER,
+  MAIN_OWNED_SEND_CONTEXT,
   AUTO_REVIEW_SOURCE_CONTENT,
   INHERITED_CAPABILITY_SELECTION,
   PINNED_SKILL_INVOCATION,
@@ -56,6 +58,8 @@ import {
   type OneShotOptions,
   type PinnedSkillInvocation,
   type RefreshLocalModelsOptions,
+  assertModelRefreshCurrent,
+  assertModelRefreshDeliveryCurrent,
   type SendOptions,
   type TurnPermissionPolicy,
   botRuntimeSkillPolicy,
@@ -2949,6 +2953,7 @@ assertRouteCurrent();
   }
 
   override async refreshLocalModels(options?: RefreshLocalModelsOptions): Promise<boolean> {
+    assertModelRefreshCurrent(options);
     const nativeSubscriptionAccount = options?.[NATIVE_SUBSCRIPTION_ACCOUNT];
     const credentialMode = nativeSubscriptionAccount ? 'oauth-bearer' : options?.credentialMode;
     if (!credentialMode) return this.refreshLocalModelsWithinDeadline(options);
@@ -3009,7 +3014,9 @@ assertRouteCurrent();
         })
         : (await this.getUtilityHost()).host,
     }), async (host) => {
+      assertModelRefreshCurrent(options);
       const init = await host.ensureStarted();
+      assertModelRefreshCurrent(options);
       if (init.codexHome && !options?.providerId && !nativeSubscriptionAccount && credentialMode !== 'provider-oauth') this.codexHome = init.codexHome;
 
       const models: CodexModelListResponse['data'] = [];
@@ -3017,6 +3024,7 @@ assertRouteCurrent();
       let cursor: string | null = null;
       try {
         do {
+          assertModelRefreshCurrent(options);
           const page: CodexModelListResponse = await host.request<CodexModelListResponse>(
             Method.ModelList,
             {
@@ -3046,11 +3054,13 @@ assertRouteCurrent();
         throw error;
       }
 
+      assertModelRefreshCurrent(options);
       if (this.hosts.get(key) !== host) return false;
       if (options?.onModelsListed) await options.onModelsListed(models);
       else if (!this.deps.onCodexLocalModelsListed) return false;
       else if (options?.providerId) await this.deps.onCodexLocalModelsListed(models, options.providerId);
       else await this.deps.onCodexLocalModelsListed(models);
+      assertModelRefreshDeliveryCurrent(options);
       return true;
     });
   }
@@ -4254,7 +4264,7 @@ assertRouteCurrent();
         yieldContinuationIdleWaiters.push(resolve);
       });
     };
-    const emitCancelledYieldProductDone = (): void => {
+    const emitCancelledProductDone = (): void => {
       eventQueue.push({
         type: 'done',
         data: {
@@ -4573,7 +4583,7 @@ assertRouteCurrent();
       attempt: number;
       automaticRecoveryAttempted: boolean;
       pendingAutomaticRecovery: { deadTurnId: string; reason: string } | null;
-      timer: ReturnType<typeof setTimeout> | null;
+      timer: { kind: TurnReplayRetryPolicy['kind']; handle: ReturnType<typeof setTimeout> } | null;
       inFlight: boolean;
       isCancelled: () => boolean;
       launchedPermissionMode: PermissionMode;
@@ -11543,7 +11553,7 @@ assertRouteCurrent();
     const cancelOverloadRetry = (reason: string): void => {
       const state = overloadRetry;
       if (!state?.timer) return;
-      clearTimeout(state.timer);
+      clearTimeout(state.timer.handle);
       state.timer = null;
       log.info('codex overload retry cancelled', { reason, threadId });
     };
@@ -11701,6 +11711,18 @@ assertRouteCurrent();
       logMessage: 'codex overload retry stopped — settling logical turn',
     });
 
+    const yieldCapacityBackoffToDesktopSteer = (sendOpts?: SendOptions): void => {
+      const state = overloadRetry;
+      if (state?.timer?.kind !== 'capacity' || state.sendGen !== sendGeneration || state.isCancelled()) return;
+      if (state.inFlight || isTurnInFlight || currentTurnId || isTurnStartPending) return;
+      if (interactionContinuation || yieldContinuationInFlight || activeYieldContinuationClaim()) return;
+      const input = sendOpts?.[MAIN_OWNED_SEND_CONTEXT];
+      if (input?.origin.kind !== 'desktop' || !input.rawChannelText?.trim()) return;
+      if (sendOpts?.[ASYNC_QUESTION_ANSWER] || !isAutoReviewNewUserInput(sendOpts)) return;
+      discardOverloadRetry('desktop steer during capacity backoff');
+      emitCancelledProductDone();
+    };
+
     const scheduleTurnReplayRetry = (
       deadTurnId: string | null,
       policy: TurnReplayRetryPolicy = CAPACITY_RETRY_POLICY,
@@ -11806,7 +11828,7 @@ assertRouteCurrent();
           threadId,
         });
       }
-      state.timer = setTimeout(() => {
+      const timer = setTimeout(() => {
         state.timer = null;
         if (closed || overloadRetry !== state) return;
         const continueHistory = continueSummaryHistory
@@ -11836,6 +11858,7 @@ assertRouteCurrent();
           });
         });
       }, delayMs);
+      state.timer = { kind: policy.kind, handle: timer };
       return { attempt, maxAttempts: policy.maxAttempts };
     };
 
@@ -13775,6 +13798,7 @@ assertRouteCurrent();
         }
         const steeredTurnId = currentTurnId;
         if (!isTurnInFlight || !steeredTurnId) {
+          yieldCapacityBackoffToDesktopSteer(sendOpts);
           throw new Error('No active Codex turn to steer');
         }
         const input = await toTurnInput(message.content);
@@ -14004,7 +14028,7 @@ assertRouteCurrent();
         const cancelledYield = cancelActiveYieldContinuation('aborted');
         if ((cancelledYield && isTurnStartPending) ||
           (cancelledInteraction && (!currentTurnId || isTurnStartPending))) {
-          emitCancelledYieldProductDone();
+          emitCancelledProductDone();
         }
         clearReconnectStall();
         const retryState = overloadRetry;

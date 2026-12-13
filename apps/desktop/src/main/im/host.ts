@@ -5,7 +5,7 @@ import { routePersonalImCall } from './clientImControl.js';
 import path from 'node:path';
 import { botProfiles } from '../localDb/schema';
 import { eq } from 'drizzle-orm';
-import { authorizedIMessageRoute, readBotImConnection } from './shared/botImConnectionStore';
+import { authorizedIMessageRoute, personalFeishuReply, readBotImConnection } from './shared/botImConnectionStore';
 import { app, ipcMain, BrowserWindow, net, shell } from 'electron';
 import { fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici';
 
@@ -188,15 +188,19 @@ const host: IMHost = {
 };
 
 export const feishuIm: FeishuIM = createFeishuIM(host, {
+  resultOnlyReplies: () => personalFeishuReply()?.progressCard === false,
+  reactionsEnabled: () => personalFeishuReply()?.reactions !== false,
   shouldAnnounceLifecycle: shouldAnnounceFeishuLifecycle,
   guests: (chatId) => personalChatMembersAllowed('feishu', feishuIm.getBotAppId() ?? '', chatId),
 });
-export function createBotFeishuIM(secretKeyPrefix: string): FeishuIM {
+export function createBotFeishuIM(secretKeyPrefix: string, connectionId: string): FeishuIM {
   return createFeishuIM(host, {
     secretKeyPrefix,
     ipc: false,
     guests: true,
     shouldAnnounceLifecycle: shouldAnnounceFeishuLifecycle,
+    resultOnlyReplies: () => readBotImConnection(connectionId)?.feishuReply?.progressCard === false,
+    reactionsEnabled: () => readBotImConnection(connectionId)?.feishuReply?.reactions !== false,
   });
 }
 
