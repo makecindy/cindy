@@ -44,6 +44,7 @@ export class MakerMemoryStore {
   private readonly logger: Logger;
   private initialized = false;
   private syncedFileStats: Map<string, { mtimeMs: number; size: number }> | null = null;
+  private ftsStale = false;
   readonly config: MemoryConfig;
 
   constructor(private readonly deps: MakerMemoryStoreDeps) {
@@ -164,12 +165,18 @@ export class MakerMemoryStore {
     return saved;
   }
 
+  private skipHeldIndex(canIndex?: () => boolean): boolean {
+    if (!canIndex || canIndex()) return false;
+    this.ftsStale = true;
+    return true;
+  }
+
   private async syncWrite(result: WriteResult, canIndex?: () => boolean): Promise<WriteResult> {
-    if (canIndex && !canIndex()) return result;
+    if (this.skipHeldIndex(canIndex)) return result;
     this.assertScopeOk();
     try {
       const rec = await this.storage.read(result.filename);
-      if (canIndex && !canIndex()) return result;
+      if (this.skipHeldIndex(canIndex)) return result;
       this.assertScopeOk();
       this.syncedFileStats = null;
       this.fts.upsert(rec);
@@ -188,7 +195,7 @@ export class MakerMemoryStore {
     await this.init();
     this.syncedFileStats = null;
     await this.storage.delete(filename, expectedUpdatedAt, canIndex);
-    if (canIndex && !canIndex()) return;
+    if (this.skipHeldIndex(canIndex)) return;
     this.assertScopeOk();
     this.syncedFileStats = null;
     if (filename === 'MEMORY.md') return;
@@ -242,6 +249,17 @@ export class MakerMemoryStore {
           }
         }
         this.syncedFileStats = currentStats;
+      }
+    }
+    if (this.ftsStale) {
+      this.ftsStale = false;
+      try {
+        const records = await this.storage.list();
+        this.assertScopeOk();
+        this.fts.rebuild(records);
+      } catch (e) {
+        this.ftsStale = true;
+        throw e;
       }
     }
     const hits = await this.fts.search(query, opts);

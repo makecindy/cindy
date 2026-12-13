@@ -566,6 +566,7 @@ export class MemoryStorage {
       if (!this.nativeFileEdits) {
         this.guardAfterMutation();
         await this.rebuildIndexLocked();
+        this.derivedIndexDirty = false;
       }
       this.beforeFileWrite?.();
     } catch (error) {
@@ -609,6 +610,7 @@ export class MemoryStorage {
       const trimmed = raw.trim();
       return !trimmed || trimmed.includes(LEGACY_EMPTY_INDEX_MARKER) ? '' : raw;
     }
+    if (this.derivedIndexDirty) return renderMemoryIndex(await this.list());
     if (this.indexCache !== null) return this.indexCache;
     try {
       this.indexCache = await fs.readFile(path.join(this.dir, INDEX_FILENAME), 'utf8');

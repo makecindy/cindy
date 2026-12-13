@@ -133,6 +133,15 @@ test('pause stops the canonical runtime and resume and restart deliver across co
   assert.deepEqual(f.effects, ['stop-s', 'close-s', 'pause', 'notify-bot', 'resume', 'notify-bot', 'restart-s', 'restart', 'notify-bot']);
 });
 
+test('delete of an active companion proceeds past its own archive of the canonical session', async t => {
+  const f = await fixture(t);
+  f.db.exec("UPDATE bot_profiles SET status='active',canonical_session_id='s'; UPDATE sessions SET status='active'; UPDATE bot_session_links SET role='canonical'");
+  assert.equal((await f.run()).status, 'deleted');
+  assert.deepEqual(f.statuses(), [undefined, 'deleted']);
+  assert.equal(f.state.commits, 1);
+  assert.equal(fs.existsSync(f.workspace), false);
+});
+
 for (const swap of ['directory', 'workspace', 'bot']) {
   test('lifecycle refuses a replaced ' + swap + ' before stopping or detaching', async t => {
     const f = await fixture(t);

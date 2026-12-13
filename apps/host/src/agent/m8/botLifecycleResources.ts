@@ -64,11 +64,13 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
       if (!original || original instanceof Promise) throwIpcError('NOT_FOUND', 'Companion unavailable');
       const workspace = await captureWorkspaceResources(root, botId);
       let deleted = false;
+      const sessionCurrent = (session: string | null) =>
+        session === original.session || (action === 'delete' && session === null);
       const check = () => {
         request.assertCurrent();
         const current = identity();
         if (deleted ? current !== undefined : !current || current.createdAt !== original.createdAt
-          || current.version !== original.version || current.session !== original.session)
+          || current.version !== original.version || !sessionCurrent(current.session))
           throwIpcError('PRECONDITION_FAILED', 'Companion changed');
         if (!deleted || lstatSync(home, { bigint: true, throwIfNoEntry: false })) {
           request.checkPath(home);

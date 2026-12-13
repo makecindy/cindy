@@ -73,7 +73,7 @@ async function fixture(t: TestContext) {
   const read = async () => await invoke(prefix + 'read', 'bot', filename) as { body: string; updatedAt: string };
   const before = await read();
   const input = { botId: 'bot', filename, expectedUpdatedAt: before.updatedAt, body: 'revised', title: 'After' };
-  return { ...p, folder, file, bytes, invoke, read, input, pushes, refreshed, runtime, client };
+  return { ...p, folder, file, bytes, invoke, read, input, pushes, refreshed, runtime, client, store };
 }
 
 test('Host manager resolves the account bot folder and the same record through list and read', async t => {
@@ -112,6 +112,14 @@ for (const action of ['update', 'delete']) {
       assert.match(fs.readFileSync(f.file, 'utf8'), /revised/);
       assert.equal(await f.refreshed.promise, 'session-A');
     } else assert.equal(fs.existsSync(f.file), false);
+    const found = await f.invoke(prefix + 'list', 'bot', action === 'update' ? 'revised' : 'old') as Array<{ filename: string }>;
+    assert.deepEqual(found.map(row => row.filename), action === 'update' ? [filename] : []);
+    const summary = await f.store.getIndex();
+    if (action === 'update') assert.match(summary, /After/);
+    else assert.doesNotMatch(summary, /Before/);
+    await f.store.write({ type: 'user', name: 'later', title: 'Later', description: 'Later', body: 'later' });
+    assert.match(fs.readFileSync(index, 'utf8'), action === 'update' ? /After/ : /Later/);
+    assert.doesNotMatch(fs.readFileSync(index, 'utf8'), /Before/);
   });
 
   for (const cut of ['hold', 'release', 'directory', 'symlink']) {
