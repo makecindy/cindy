@@ -3,6 +3,7 @@ import { closeSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, real
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readSchemaMigrationBootIdentity } from './localDb/schemaMigrationBootIdentity.js';
+import { publishLinuxRetirement, type LinuxPaths } from './linuxCutoverBinding.js';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
@@ -117,7 +118,7 @@ export function retirementFileIdentity(file: string, links = 1n) {
 }
 
 export async function retireDesktopTransports(profile: string, owner: () => { dataOwnerId: string | null; generation: number },
-  holdsSingleton: () => boolean, closeTransports: () => Promise<void>) {
+  holdsSingleton: () => boolean, closeTransports: () => Promise<void>, linux?: LinuxPaths) {
   const before = owner();
   const scope = cutoverScope(profile);
   const boot = await readSchemaMigrationBootIdentity();
@@ -133,6 +134,8 @@ export async function retireDesktopTransports(profile: string, owner: () => { da
   const after = owner();
   if (!holdsSingleton() || scope !== cutoverScope(profile) || before.dataOwnerId !== after.dataOwnerId ||
       before.generation !== after.generation) throw new AdmissionError('HANDOVER_UNVERIFIED');
+  if (linux && process.platform === 'linux')
+    return publishLinuxRetirement(linux, profile, boot, before.dataOwnerId, before.generation);
   const id = randomBytes(24).toString('hex');
   const file = join(profile, '.handover-' + id);
   closeSync(openSync(file, 'wx', 0o600));
