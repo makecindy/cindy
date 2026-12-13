@@ -499,18 +499,31 @@ export class NativeTransport implements Transport {
     this.links.set(deviceId, link); this.deviceForLink.set(link, deviceId);
     return link;
   }
+  private readonly admittedKeyCache = new Map<string, string>();
+  private encodedAdmittedKey(peerId: string): string {
+    const cached = this.admittedKeyCache.get(peerId);
+    if (cached) return cached;
+    const key = new Uint8Array(32);
+    for (let i = 0; i < 32; i++) key[i] = parseInt(peerId.slice(i * 2, i * 2 + 2), 16);
+    const encoded = toBase64Url(key);
+    if (this.admittedKeyCache.size >= 512) {
+      const oldest = this.admittedKeyCache.keys().next().value;
+      if (oldest !== undefined) this.admittedKeyCache.delete(oldest);
+    }
+    this.admittedKeyCache.set(peerId, encoded);
+    return encoded;
+  }
   private async synchronizeAdmission(): Promise<void> {
     const version = this.options.admissionVersion?.();
     const rtcRev = this.webrtcRevision;
     const entries = this.options.admittedPeers!().map(peer => {
       if (!/^[a-f0-9]{64}$/.test(peer.id) || !this.options.admit(peer.id)) throw new Error('INVALID_NATIVE_PEER');
-      const key = Uint8Array.from(peer.id.match(/../g)!, part => parseInt(part, 16));
       const suppressOutboundRelayUdp =
         this.enhanced &&
         this.supports('relay-udp-outbound-control') &&
         this.webrtcOverlay?.isActive(peer.relayId) === true;
       return {
-        key: toBase64Url(key),
+        key: this.encodedAdmittedKey(peer.id),
         link: this.linkFor(peer.relayId),
         ...(this.enhanced ? { relayId: peer.relayId } : {}),
         ...(suppressOutboundRelayUdp ? { relayUdpSend: false } : {}),
@@ -643,6 +656,30 @@ export class NativeTransport implements Transport {
     })();
   }
   private busy(): boolean { return this.waiting.size > 0 || [...this.channels.values()].some(channel => channel.moving); }
+  private hasQueuedWrites(): boolean {
+    if (this.relayed.length > 0) return true;
+    for (const channel of this.channels.values()) {
+      if (channel.hasQueuedWrites) return true;
+    }
+    return false;
+  }
+  private earliestDeadline(): number | null {
+    let earliest: number | null = null;
+    for (const waiting of this.waiting.values()) {
+      if (earliest === null || waiting.deadline < earliest) earliest = waiting.deadline;
+    }
+    for (const channel of this.channels.values()) {
+      const deadline = channel.earliestDeadline;
+      if (deadline > 0 && (earliest === null || deadline < earliest)) earliest = deadline;
+    }
+    return earliest;
+  }
+  private restWaitMs(): number {
+    if (this.hasQueuedWrites()) return FAST_POLL_MS;
+    const earliest = this.earliestDeadline();
+    if (earliest === null) return IDLE_WAIT_MS;
+    return Math.min(IDLE_WAIT_MS, Math.max(FAST_POLL_MS, Math.ceil(earliest - now())));
+  }
   private async io(input: Uint8Array, waitMs: number, kick: boolean): Promise<Uint8Array> {
     if (this.closed) throw new Error('NATIVE_TRANSPORT_CLOSED');
     this.engine.assertCurrent?.();
@@ -705,7 +742,7 @@ export class NativeTransport implements Transport {
     if (this.closed || this.resting) return;
     this.resting = true;
     const waitingAtPoll = new Map(this.waiting);
-    void this.io(encodeNativeIo({ poll: true }), this.busy() ? FAST_POLL_MS : IDLE_WAIT_MS, false).then((output) => {
+    void this.io(encodeNativeIo({ poll: true }), this.restWaitMs(), false).then((output) => {
       this.resting = false;
       if (this.closed) return;
       if (output.length) {
@@ -713,9 +750,18 @@ export class NativeTransport implements Transport {
         if (value.poll) { this.polledAt = now(); this.parked.push({ poll: readPoll(value.poll, payload), waitingAtPoll }); }
       }
       if (this.polling) { this.again = true; return; }
-      if (this.parked.length) this.drive();
-      else if (this.busy() || this.mirrorChanged() || now() - this.polledAt >= IDLE_FULL_POLL_MS) this.drive(true);
-      else this.restBinary();
+      if (this.parked.length) { this.drive(); return; }
+      const earliest = this.earliestDeadline();
+      if (
+        this.hasQueuedWrites()
+        || (earliest !== null && now() >= earliest)
+        || this.mirrorChanged()
+        || now() - this.polledAt >= IDLE_FULL_POLL_MS
+      ) {
+        this.drive(true);
+      } else {
+        this.restBinary();
+      }
     }).catch(() => {
       this.resting = false;
       if (!this.closed) void this.close();
@@ -736,12 +782,21 @@ export class NativeTransport implements Transport {
   private rest(): void {
     if (this.closed) return;
     const round = ++this.waitRound;
-    const busy = this.waiting.size > 0 || [...this.channels.values()].some(channel => channel.moving);
-    void this.engine.wait!(busy ? FAST_POLL_MS : IDLE_WAIT_MS).then((work) => {
+    void this.engine.wait!(this.restWaitMs()).then((work) => {
       if (this.closed) return;
       if (work) { this.drive(); return; }
       if (round !== this.waitRound) return;
-      if (busy || this.mirrorChanged() || now() - this.polledAt >= IDLE_FULL_POLL_MS) this.drive(); else this.rest();
+      const earliest = this.earliestDeadline();
+      if (
+        this.hasQueuedWrites()
+        || (earliest !== null && now() >= earliest)
+        || this.mirrorChanged()
+        || now() - this.polledAt >= IDLE_FULL_POLL_MS
+      ) {
+        this.drive();
+      } else {
+        this.rest();
+      }
     }, () => {
       if (this.closed || !this.waits) return;
       this.waits = false;
@@ -836,19 +891,27 @@ export class NativeTransport implements Transport {
         this.updateCandidates();
       }
     }
+    const addressesEqual = (a: readonly Address[] | null, b: readonly Address[] | null): boolean => {
+      if (a === b) return true;
+      if (!a || !b || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) {
+        if (a[i].address !== b[i].address || a[i].port !== b[i].port) return false;
+      }
+      return true;
+    };
     const readAddresses = (raw: Address[]): Address[] => raw.filter(value => value && typeof value.address === 'string'
       && value.address.length <= 128 && Number.isInteger(value.port) && value.port > 0 && value.port <= 65535).slice(0, MAX_STUN_SERVERS);
     let diagnosticsChanged = false;
     if (Array.isArray(result.stunObservations)) {
       const observations = readAddresses(result.stunObservations);
-      if (JSON.stringify(observations) !== JSON.stringify(this.stunObservations)) {
+      if (!addressesEqual(observations, this.stunObservations)) {
         this.stunObservations = observations;
         diagnosticsChanged = true;
       }
     }
     if (Array.isArray(result.mapped)) {
       const mapped = readAddresses(result.mapped);
-      if (JSON.stringify(mapped) !== JSON.stringify(this.mapped)) {
+      if (!addressesEqual(mapped, this.mapped)) {
         this.mapped = mapped;
         this.updateCandidates();
         diagnosticsChanged = false;
@@ -985,7 +1048,7 @@ class NativeChannel implements PeerChannel {
   private lanes: Record<SessionLaneName, Outgoing> | null = null;
   private bodies: Body[] = [];
   private streams = new Map<number, { kind: number | null; text: string; key?: number | null; head?: number[] }>();
-  private state: NativeState | null = null;
+  private state: Pick<NativeState, 'path' | 'rttUs' | 'sent' | 'received' | 'rotations'> | null = null;
   private candidates: Address[] = [];
   private candidateCursor = 0;
   private nextProbe = 0;
@@ -1003,6 +1066,7 @@ class NativeChannel implements PeerChannel {
   private earlyBodies: Array<[number, Uint8Array | null]> = [];
   private bodiesDeclared = false;
   private readonly drainHandlers: Array<() => void> = [];
+  private readonly sessionDrainHandlers: Array<() => void> = [];
   private readonly pathHandlers: Array<(path: 'direct' | 'relay' | null) => void> = [];
   private readonly streamResetHandlers: Array<(surviving: PeerChannelResetItem[]) => void> = [];
   private peerDataResetState: 'unknown' | 'supported' | 'legacy' = 'unknown';
@@ -1105,6 +1169,11 @@ class NativeChannel implements PeerChannel {
     this.owner.wake();
   }
   onLocalNetworkChanged(): void { this.router?.onLocalNetworkChanged(); }
+  directStalled(): void {
+    if (this.events.closed || this.disposed) return;
+    this.router?.onDirectStalled();
+    if (this.webrtcDeviceId) this.owner.webrtcOverlay?.noteDirectStall(this.webrtcDeviceId);
+  }
   scrubPendingGuarded(): void {
     if (this.disposed || this.pendingGuarded.length === 0) return;
     let moved = false;
@@ -1219,10 +1288,18 @@ class NativeChannel implements PeerChannel {
     this.owner.wake();
   }
   get bufferedAmount(): number { return this.data.queued + this.guardedData.queued + this.pendingGuardedBytes + this.control.queued; }
-  get moving(): boolean {
-    return !this.disposed && (this.closeDeadline > 0 || this.peerDrainDeadline > 0 || this.data.queued > 0 || this.guardedData.queued > 0 || this.pendingGuardedBytes > 0 || this.control.queued > 0
+  get hasQueuedWrites(): boolean {
+    return !this.disposed && (this.data.queued > 0 || this.guardedData.queued > 0 || this.pendingGuardedBytes > 0 || this.control.queued > 0
       || (this.lanes !== null && (this.lanes.control.queued > 0 || this.lanes.normal.queued > 0 || this.lanes.background.queued > 0))
       || this.bodies.some(body => body.queued > 0 || (body.closing && !body.ended)));
+  }
+  get earliestDeadline(): number {
+    if (this.disposed) return 0;
+    if (this.closeDeadline > 0 && this.peerDrainDeadline > 0) return Math.min(this.closeDeadline, this.peerDrainDeadline);
+    return this.closeDeadline || this.peerDrainDeadline;
+  }
+  get moving(): boolean {
+    return !this.disposed && (this.closeDeadline > 0 || this.peerDrainDeadline > 0 || this.hasQueuedWrites);
   }
   get sessionBodies(): boolean { return this.owner.bodies; }
   onDrain(handler: () => void): void { this.drainHandlers.push(handler); }
@@ -1251,7 +1328,7 @@ class NativeChannel implements PeerChannel {
     return {
       write: (lane, bytes) => { if (!this.events.closed) { lanes[lane].push(bytes); this.owner.wake(); } },
       get bufferedAmount() {
-        return lanes.control.queued + lanes.control.core + lanes.normal.queued + lanes.normal.core + lanes.background.queued + channel.bodiesBuffered();
+        return channel.sessionBufferedAmount();
       },
       onData: (handler) => {
         this.sessionHandler = handler;
@@ -1263,8 +1340,20 @@ class NativeChannel implements PeerChannel {
         this.bodyHandler = handler;
         for (const [key, bytes] of this.earlyBodies.splice(0)) handler(key, bytes);
       },
-      onDrain: (handler) => this.onDrain(handler),
+      onDrain: (handler) => { this.sessionDrainHandlers.push(handler); },
     };
+  }
+  private sessionBufferedAmount(): number {
+    if (!this.lanes) return this.bodiesBuffered();
+    return this.lanes.control.queued + this.lanes.control.core
+      + this.lanes.normal.queued + this.lanes.normal.core
+      + this.lanes.background.queued + this.bodiesBuffered();
+  }
+  private notifySessionDrain(before: number): void {
+    if (this.disposed || !this.owner.enhanced || !this.sessionDrainHandlers.length) return;
+    if (this.sessionBufferedAmount() < before) {
+      for (const handler of this.sessionDrainHandlers) handler();
+    }
   }
   private bodiesBuffered(): number {
     let total = 0;
@@ -1323,12 +1412,14 @@ class NativeChannel implements PeerChannel {
     this.scrubPendingGuarded();
     if (this.peerDrainDeadline && now() >= this.peerDrainDeadline) { this.peerDrainDeadline = 0; this.close(); }
     const before = this.bufferedAmount;
+    const beforeSession = this.sessionBufferedAmount();
     for (const outgoing of this.order()) { if (this.disposed) return; if (outgoing.items.length) await this.flushStream(outgoing); }
-    await this.drained(before);
+    await this.drained(before, beforeSession);
   }
-  private async drained(before: number): Promise<void> {
+  private async drained(before: number, beforeSession: number): Promise<void> {
     if (this.disposed) return;
     if (this.owner.enhanced && this.bufferedAmount < before) for (const handler of this.drainHandlers) handler();
+    this.notifySessionDrain(beforeSession);
     for (const body of [...this.bodies]) {
       if (!body.closing || body.ended || body.items.length || this.disposed) continue;
       body.ended = true;
@@ -1349,6 +1440,7 @@ class NativeChannel implements PeerChannel {
     }
   }
   private plannedFrom = 0;
+  private plannedSessionFrom = 0;
   private resolveGuardedItems(outgoing: Outgoing): boolean {
     if (
       (outgoing === this.data || outgoing === this.guardedData)
@@ -1453,6 +1545,7 @@ class NativeChannel implements PeerChannel {
     if (this.disposed) return [];
     if (this.closeDeadline && now() >= this.closeDeadline) { this.dispose(); return []; }
     this.plannedFrom = this.bufferedAmount;
+    this.plannedSessionFrom = this.sessionBufferedAmount();
     const writes: PlannedWrite[] = [];
     for (const outgoing of this.order()) {
       while (outgoing.items.length && outgoing.items[0].offset >= outgoing.items[0].bytes.length) outgoing.items.shift();
@@ -1485,7 +1578,7 @@ class NativeChannel implements PeerChannel {
   async afterWrites(): Promise<void> {
     if (this.disposed) return;
     if (this.closeDeadline && now() >= this.closeDeadline) { this.dispose(); return; }
-    await this.drained(this.plannedFrom);
+    await this.drained(this.plannedFrom, this.plannedSessionFrom);
   }
   private async open(outgoing: Outgoing): Promise<boolean> {
     if (!(outgoing instanceof Body)) {
@@ -1519,7 +1612,13 @@ class NativeChannel implements PeerChannel {
     }
   }
   receive(state: NativeState): void {
-    this.state = state;
+    this.state = {
+      path: state.path,
+      rttUs: state.rttUs,
+      sent: state.sent,
+      received: state.received,
+      rotations: state.rotations,
+    };
     if (!this.events.closed && state.path) {
       const isLink = 'link' in state.path;
       const isDirectUdp = !isLink;
@@ -1538,11 +1637,13 @@ class NativeChannel implements PeerChannel {
         for (const handler of this.pathHandlers) handler(current);
       }
     }
+    const beforeSession = this.sessionBufferedAmount();
     const core = Array.isArray(state.buffered) ? new Map(state.buffered.map(([stream, bytes]) => [stream, bytes])) : null;
     for (const outgoing of [this.data, this.guardedData, this.control, ...(this.lanes ? Object.values(this.lanes) : []), ...this.bodies]) {
       outgoing.core = outgoing.stream === null || !core ? 0 : core.get(outgoing.stream) ?? 0;
     }
     if (this.bodies.some(body => body.ended && body.core === 0)) this.bodies = this.bodies.filter(body => !body.ended || body.core > 0);
+    this.notifySessionDrain(beforeSession);
     if (this.disposed) return;
     if (this.peerDrainDeadline && now() >= this.peerDrainDeadline) { this.peerDrainDeadline = 0; this.close(); }
     if (this.closeDeadline && now() >= this.closeDeadline) { this.dispose(); return; }
@@ -1585,6 +1686,10 @@ class NativeChannel implements PeerChannel {
       const stream = this.streams.get(event.stream);
       this.streams.delete(event.stream);
       if (stream?.kind === DATA) {
+        if (this.endedInboundData.size >= 512) {
+          const oldest = this.endedInboundData.values().next().value;
+          if (oldest !== undefined) this.endedInboundData.delete(oldest);
+        }
         this.endedInboundData.add(event.stream);
         if (!this.peerDataReset) { this.close(); return; }
         if (this.peerControlEnded && !this.hasPendingInboundData()) {
@@ -1629,7 +1734,7 @@ class NativeChannel implements PeerChannel {
     return false;
   }
   private onControl(line: string): void {
-    let value: { candidates?: unknown; session?: unknown; pathPreference?: unknown; autoRelay?: unknown; relayVia?: unknown; dataReset?: unknown; closeDataStreams?: unknown };
+    let value: { candidates?: unknown; session?: unknown; pathPreference?: unknown; autoRelay?: unknown; reevaluateAuto?: unknown; relayVia?: unknown; dataReset?: unknown; closeDataStreams?: unknown };
     try { value = JSON.parse(line); } catch { return; }
     if (value?.dataReset === true) {
       this.flushPendingGuarded('supported');
@@ -1782,6 +1887,7 @@ class NativeChannel implements PeerChannel {
     }
     for (const outgoing of [this.data, this.guardedData, this.control, ...(this.lanes ? Object.values(this.lanes) : []), ...this.bodies]) { outgoing.items = []; outgoing.queued = 0; }
     this.bodies = [];
+    this.sessionDrainHandlers.length = 0;
     this.streams.clear(); this.earlySession = []; this.earlyBodies = []; this.events.close(); this.owner.detach(this.id);
   }
 }

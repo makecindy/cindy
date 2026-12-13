@@ -11,6 +11,16 @@
   background: color-mix(in srgb, var(--surface) 72%, var(--surface-elevated));
 }
 
+.worker-collab-panel .worker-team-mode-switch[data-disabled='true'] {
+  background: var(--surface-chip);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+  opacity: 0.7;
+}
+
+.worker-collab-panel .worker-team-mode-switch[data-disabled='true'] .cindy-segmented-plate {
+  border-color: color-mix(in srgb, var(--text-tertiary) 55%, var(--segmented-selected-border));
+}
+
 .worker-team-lead-avatar {
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--text-tertiary) 16%, transparent);
 }
@@ -39,24 +49,65 @@
   }
 }
 
+.worker-team-single-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 180px), 1fr));
+  grid-auto-rows: 1fr;
+  gap: 12px;
+}
+
 .worker-team-device {
   background: color-mix(in srgb, var(--surface-chip) 26%, var(--surface-elevated));
 }
 
-.worker-team-device[data-online='true'] {
-  border-color: color-mix(in srgb, var(--status-success) 42%, var(--border-default));
-  background: color-mix(in srgb, var(--status-success) 9%, var(--surface-elevated));
+.worker-team-lead[data-team-creating='true'],
+.worker-team-members[data-team-creating='true'] {
+  border-color: var(--status-info);
 }
 
-.worker-team-online-dot {
-  flex-shrink: 0;
-  box-shadow: 0 0 6px color-mix(in srgb, var(--status-success) 55%, transparent);
+.worker-team-lead[data-team-creating='true'] .worker-team-lead-avatar {
+  background: color-mix(in srgb, var(--status-info) 18%, var(--surface-elevated));
+  color: var(--status-info);
+}
+
+.worker-team-lead-line {
+  stroke: var(--border-default);
+  overflow: visible;
+}
+
+.worker-team-lead-line[data-team-creating='true'] {
+  stroke: var(--status-info);
+}
+
+.worker-team-creation-particles {
+  pointer-events: none;
+}
+
+.worker-team-creation-particle {
+  opacity: 0;
+  transform-box: fill-box;
+  offset-anchor: center;
+  offset-rotate: 0deg;
+  stroke: none;
+}
+
+.worker-team-creation-particle-halo {
+  fill: var(--status-info);
+  fill-opacity: 0.35;
+}
+
+.worker-team-creation-particle-core {
+  fill: var(--text-primary-on-dark);
+}
+
+@keyframes worker-team-particle-travel {
+  from { offset-distance: 0%; opacity: 0; }
+  16%, 82% { opacity: 1; }
+  to { offset-distance: 100%; opacity: 0; }
 }
 
 .worker-team-device[data-creating='true'] {
   border-color: var(--status-info);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--status-info) 28%, transparent),
-    0 6px 22px color-mix(in srgb, var(--status-info) 18%, transparent);
 }
 
 .worker-team-device[data-creating='true'] .worker-team-device-glyph {
@@ -64,9 +115,49 @@
   color: var(--status-info);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .worker-team-device[data-creating='true'],
-  .worker-team-online-dot {
-    box-shadow: none;
+@keyframes worker-team-device-breathe {
+  0%, 100% {
+    box-shadow: 0 0 12px 1px color-mix(in srgb, var(--status-info) 15%, transparent);
   }
+
+  50% {
+    box-shadow: 0 0 12px 1px color-mix(in srgb, var(--status-info) 35%, transparent);
+  }
+}
+
+@keyframes worker-team-member-ready {
+  from {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-cindy-reduced-motion='true']) .worker-team-creation-particle {
+    animation-name: worker-team-particle-travel;
+    animation-duration: calc(var(--motion-base) * 6);
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
+  }
+
+  :root:not([data-cindy-reduced-motion='true']) .worker-team-device[data-creating='true'] {
+    animation: worker-team-device-breathe calc(var(--motion-base) * 9) ease-in-out infinite;
+  }
+
+  :root:not([data-cindy-reduced-motion='true']) .worker-team-member-status[data-just-created] {
+    animation: worker-team-member-ready var(--motion-base) var(--motion-ease-out);
+  }
+
+  :root:not([data-cindy-reduced-motion='true']) .worker-team-progress-fill {
+    transition: width calc(var(--motion-fast) * 2) var(--motion-ease-out);
+  }
+}
+
+:root[data-cindy-reduced-motion='true'] .worker-team-creation-spinner {
+  animation: none;
 }

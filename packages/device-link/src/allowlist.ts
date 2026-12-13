@@ -10,6 +10,7 @@ import { FILE_PEER_CHANNEL } from './filePeer.js';
 import { MACHINE_STATUS_CHANNEL } from './machineStatus.js';
 import { AGENT_NET_SWITCH_CHANNEL, AGENT_NET_SWITCH_TIMEOUT_MS } from './agentNetSwitch.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
+import { SSH_TUNNEL_CHANNEL } from './sshTunnel.js';
 import { PEER_APP_UPDATE_CHANNEL, PEER_APP_UPDATE_TIMEOUT_MS } from './peerAppUpdate.js';
 import {
   DEVICE_REMOTE_SETTINGS_CHANNEL,
@@ -48,6 +49,8 @@ import {
   PLUGIN_ENGINES_CHANGED_CHANNEL,
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   RECENT_WORKDIRS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED_CHANNEL,
+  PR_REFS_CHANGED_CHANNEL,
 } from './topics.js';
 import { REMOTE_DESKTOP_INVOKE_MS } from './remoteDesktopIce.js';
 import {
@@ -169,9 +172,13 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'sidebar-settings:apply-project-order',
   'sidebar-settings:get-project-aliases',
   'sidebar-settings:set-project-info',
+  'sidebar-settings:list-project-imports',
+  'sidebar-settings:cancel-project-import',
+  'sidebar-settings:dismiss-project-import',
   'sidebar-settings:get-project-icon-image',
   'sidebar-settings:get-project-auto-icon',
   'maker:provider:list',
+  'maker:provider:models-auto-refresh',
   'maker:provider-share:received-catalogs',
   'maker:model-catalog:read',
   'maker:git-safety:get',
@@ -218,6 +225,7 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   SETUP_TRANSFER_CHANNEL,
   AGENT_NET_SWITCH_CHANNEL,
   SSH_ACCESS_CHANNEL,
+  SSH_TUNNEL_CHANNEL,
   PEER_APP_UPDATE_CHANNEL,
   DEVICE_REMOTE_SETTINGS_CHANNEL,
   WOL_WAKE_CHANNEL,
@@ -260,6 +268,7 @@ const EXTENDED_INVOKE_CHANNELS: readonly string[] = [
   'maker:schedule:webhook-release',
   'maker:schedule:webhook-restore',
   'notification:clear-session-attention',
+  'notification:mark-session-unread',
   TASK_ACTIVITY_SNAPSHOT,
   'agent-island:completion-action',
   'maker:project-automation:reconcile',
@@ -476,8 +485,11 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
   'local-db:subagent-runs:changed',
   'local-db:session:error-persisted',
   'sidebar-settings:project-order-changed',
+  'sidebar-settings:project-imports-changed',
   'local-db:project-aliases:changed',
   RECENT_WORKDIRS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED_CHANNEL,
+  PR_REFS_CHANGED_CHANNEL,
   'maker:new-maker-draft:changed',
   COMPOSER_DRAFT_CHANGED_CHANNEL,
   'maker:model-favorites:changed',

@@ -46,7 +46,7 @@ export async function copyCurrentTaskMarkdown(
   try {
     const messages = [...(await listAllMessagesNewestFirst(sessionId))].reverse();
     const lines = messages.flatMap((message) => {
-      const text = sessionMessageDisplayText(message);
+      const text = sessionMessageDisplayText(message, 'markdown');
       if (!text) return [];
       const heading =
         message.role === 'user' ? 'User' : message.role === 'assistant' ? 'Cindy' : null;

@@ -915,7 +915,7 @@ describe('model source second line', () => {
     }
   });
 
-  it('renders bound Coding Plan quota in local model details and never reads it for a remote directory', async () => {
+  it('labels each local Bailian Coding Plan window in the title and skips remote directories', async () => {
     const coding: ProviderView = {
       ...provider('bailian-coding'),
       auth: { method: 'apiKey' },
@@ -928,7 +928,11 @@ describe('model source second line', () => {
       stale: false,
       snapshot: {
         kind: 'bailian-coding-quota', level: 'pro', fetchedAt: now,
-        windows: [{ id: 'perWeek', remaining: 62, total: 100, resetsAt: now + 60_000 }],
+        windows: [
+          { id: 'per5Hour', remaining: 80, total: 100, resetsAt: now + 2 * 3_600_000 },
+          { id: 'perWeek', remaining: 60, total: 100, resetsAt: now + 2 * 86_400_000 },
+          { id: 'perBillMonth', remaining: 25, total: 100, resetsAt: now + 10 * 86_400_000 },
+        ],
       },
     }));
     vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} } });
@@ -937,13 +941,19 @@ describe('model source second line', () => {
       await act(async () => {});
       expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
       expect(view.container.textContent).toContain('pro');
-      expect(view.container.textContent).toContain('62%');
+      const row = view.container.querySelector('[data-model-source-details]');
+      expect(row?.textContent).toContain('10天 25%');
+      expect(row?.textContent).not.toContain('limit_month_total');
+      const title = row?.getAttribute('title');
+      expect(title).toContain('providerAccountUsage.kimi.limit_5h · 2小时 · 剩余 80%');
+      expect(title).toContain('providerAccountUsage.kimi.limit_7d · 2天 · 剩余 60%');
+      expect(title).toContain('providerAccountUsage.kimi.limit_month_total · 10天 · 剩余 25%');
       view.unmount();
       const remote = render(
         <ModelSourceUsageProvider providers={[coding]} scope={{ deviceId: 'remote-peer' }}>{details(coding.id, 'qwen3')}</ModelSourceUsageProvider>,
       );
       await act(async () => {});
-      expect(remote.container.textContent).not.toContain('62%');
+      expect(remote.container.textContent).not.toContain('25%');
       expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
     } finally {
       cleanup();

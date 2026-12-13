@@ -1,3 +1,4 @@
+import { createSingleFlightFlusher, type SingleFlightFlusher } from '../streamingFlush.js';
 import type { StreamingTextHandle } from '../types.js';
 import type { chunkDiscordFinalText } from './chunk.js';
 import type { markdownToDiscord } from './markdown.js';
@@ -26,16 +27,24 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
 
   private buffer = '';
   private flushed = '';
-  private pending: ReturnType<typeof setTimeout> | null = null;
-  private inFlight: Promise<void> | null = null;
   private done = false;
   private extraImageAbsPaths: string[] = [];
+  private readonly flusher: SingleFlightFlusher;
 
   private constructor(
     messageId: string,
     private readonly deps: Parameters<typeof startStreaming>[0],
   ) {
     this.messageId = messageId;
+    this.flusher = createSingleFlightFlusher({
+      throttleMs: UPDATE_THROTTLE_MS,
+      isActive: () => !this.done,
+      hasChanges: () =>
+        this.buffer !== this.flushed &&
+        this.buffer.trim().length > 0 &&
+        this.buffer.length <= INTERMEDIATE_EDIT_LIMIT,
+      run: () => this.flushIntermediate(),
+    });
   }
 
   static async create(
@@ -49,13 +58,13 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
   append(delta: string): void {
     if (this.done) return;
     this.buffer += delta;
-    this.scheduleFlush();
+    this.flusher.markDirty();
   }
 
   replace(fullText: string): void {
     if (this.done) return;
     this.buffer = fullText;
-    this.scheduleFlush();
+    this.flusher.markDirty();
   }
 
   addExtraImageAbsPath(absPath: string): void {
@@ -65,19 +74,14 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
 
   close(): void {
     this.done = true;
-    this.clearPending();
+    this.flusher.cancel();
   }
 
   async finalize(finalText: string): Promise<void> {
     if (this.done) return;
     this.done = true;
-    this.clearPending();
-    if (this.inFlight) {
-      try {
-        await this.inFlight;
-      } catch {
-      }
-    }
+    const draining = this.flusher.drain();
+    if (draining) await draining;
 
     const imageAbsPaths = [...this.extraImageAbsPaths];
     const seenAbsPaths = new Set(imageAbsPaths);
@@ -120,41 +124,9 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
     }
   }
 
-  private scheduleFlush(): void {
-    if (this.pending || this.done) return;
-    this.pending = setTimeout(() => {
-      this.pending = null;
-      void this.flushIntermediate();
-    }, UPDATE_THROTTLE_MS);
-  }
-
   private async flushIntermediate(): Promise<void> {
-    if (this.inFlight) {
-      try {
-        await this.inFlight;
-      } catch {
-      }
-    }
-    if (this.done || this.buffer === this.flushed) return;
-    if (!this.buffer.trim()) return;
-    if (this.buffer.length > INTERMEDIATE_EDIT_LIMIT) return;
-
     const next = this.buffer;
-    this.inFlight = (async () => {
-      try {
-        await this.deps.edit(this.messageId, next);
-        this.flushed = next;
-      } catch {
-      } finally {
-        this.inFlight = null;
-      }
-    })();
-    await this.inFlight;
-  }
-
-  private clearPending(): void {
-    if (!this.pending) return;
-    clearTimeout(this.pending);
-    this.pending = null;
+    await this.deps.edit(this.messageId, next);
+    this.flushed = next;
   }
 }

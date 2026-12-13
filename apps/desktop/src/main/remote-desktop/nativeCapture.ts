@@ -287,7 +287,14 @@ export class NativeDesktopCapture {
   private excludedWindows = '';
   private confirmedExclusion = '';
   setExcludedWindows(ids: number[]): void {
-    const next = ids.join(',');
+    const unique: number[] = [];
+    const seen = new Set<number>();
+    for (const id of ids) {
+      if (!Number.isSafeInteger(id) || id <= 0 || id > 0xffff_ffff || seen.has(id)) continue;
+      seen.add(id);
+      unique.push(id);
+    }
+    const next = unique.join(',');
     if (next === this.excludedWindows) return;
     this.stop();
     this.excludedWindows = next;
@@ -303,10 +310,14 @@ export class NativeDesktopCapture {
   get privacyReady(): boolean {
     return !!this.excludedWindows && this.confirmedExclusion === this.excludedWindows;
   }
-  async preparePrivacy(display: string, settings?: RemoteDesktopVideoSettings): Promise<void> {
+  async preparePrivacy(
+    display: string,
+    settings?: RemoteDesktopVideoSettings,
+    overlay = true,
+  ): Promise<void> {
     if (process.platform !== 'darwin' && !(process.platform === 'linux' && isX11Desktop())) return;
     this.stop();
-    const frame = await this.frame(display, true, settings);
+    const frame = await this.frame(display, overlay, settings);
     if (!frame || !this.privacyReady) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
   }
   private windows: WindowsDesktopConnection | null = null;
@@ -370,17 +381,19 @@ export class NativeDesktopCapture {
         return generation === this.generation && jpeg.length <= 240000 && isStrictBase64Chars(jpeg)
           ? jpeg
           : null;
-      } catch {
+      } catch (error) {
+        log.warn('Windows native capture failed', {
+          display,
+          overlay,
+          error: error instanceof Error ? error.message : String(error),
+        });
         if (generation === this.generation) this.stop();
         return null;
       } finally {
         if (generation === this.generation) this.busy = false;
       }
     }
-    const config =
-      overlay || process.platform === 'linux'
-        ? [overlay, fps, settings?.quality ?? 'auto'].join(':')
-        : '';
+    const config = [overlay, fps, settings?.quality ?? 'auto'].join(':');
     if (this.child && this.config !== config) this.stop();
     const linux = process.platform === 'linux';
     const x11 = linux && isX11Desktop() && /^[0-9]{1,20}$/.test(display);
@@ -437,16 +450,20 @@ export class NativeDesktopCapture {
                     ? [output.name]
                     : []),
             ]
-          : overlay
-            ? [
-                display,
-                this.options.encodeOnRequest ? 'cursor-overlay-demand' : 'cursor-overlay',
-                String(fps),
-                String(quality),
-                String(profile.physicalMaxEdge),
-                String(profile.maxFrameBytes),
-              ]
-            : [display];
+          : [
+              display,
+              overlay
+                ? this.options.encodeOnRequest
+                  ? 'cursor-overlay-demand'
+                  : 'cursor-overlay'
+                : this.options.encodeOnRequest
+                  ? 'video-demand'
+                  : 'video',
+              String(fps),
+              String(quality),
+              String(profile.physicalMaxEdge),
+              String(profile.maxFrameBytes),
+            ];
         if (!linux && this.onlyWindow) args.push(this.onlyWindow);
         else if (!linux && this.excludedWindows) args.push(this.excludedWindows);
         else if (x11Display && this.excludedWindows) args.push(`exclude:${this.excludedWindows}`);
@@ -479,7 +496,7 @@ export class NativeDesktopCapture {
         });
       }
       const child = this.child;
-      const frameBytes = overlay && !linux ? profile.maxFrameBytes : 1_000_000;
+      const frameBytes = !linux ? profile.maxFrameBytes : 1_000_000;
       const jpegLimit = Math.ceil(frameBytes / 3) * 4;
       const textLimit = jpegLimit + 166_664;
       return await new Promise<string | NativeCaptureFrame | NativeUnchangedFrame | null>(
@@ -503,13 +520,13 @@ export class NativeDesktopCapture {
           const receive = (chunk: Buffer) => {
             chunks.push(chunk);
             size += chunk.length;
-            if (size > (overlay || linux ? textLimit : 240_001)) {
+            if (size > textLimit) {
               this.stop();
               return;
             }
             if (chunk[chunk.length - 1] !== 0x0a) return;
             const text = Buffer.concat(chunks, size).toString('ascii');
-            if (overlay) {
+            if (overlay || !linux) {
               try {
                 const value = JSON.parse(text) as {
                   jpeg?: unknown;
@@ -517,8 +534,9 @@ export class NativeDesktopCapture {
                   same?: unknown;
                   change?: unknown;
                 };
-                const cursor =
-                  value.same === true && value.cursor === undefined
+                const cursor = !overlay
+                  ? null
+                  : value.same === true && value.cursor === undefined
                     ? this.lastCursor
                     : value.cursor;
                 if (cursor !== null && !isRemoteDesktopCursor(cursor))
@@ -534,7 +552,9 @@ export class NativeDesktopCapture {
                   )
                     return finish({ unchanged: true, cursor });
                   if (request?.unchanged) this.deliveredVersion = this.pictureVersion;
-                  return finish({ jpeg: this.lastJpeg, cursor });
+                  return finish(
+                    overlay || request?.unchanged ? { jpeg: this.lastJpeg, cursor } : this.lastJpeg,
+                  );
                 }
                 if (
                   typeof value.jpeg !== 'string' ||
@@ -545,7 +565,8 @@ export class NativeDesktopCapture {
                 const follows = this.deliveredVersion === this.pictureVersion;
                 this.pictureVersion++;
                 this.lastJpeg = process.platform === 'darwin' ? value.jpeg : '';
-                if (!request?.unchanged) return finish({ jpeg: value.jpeg, cursor });
+                if (!request?.unchanged)
+                  return finish(overlay ? { jpeg: value.jpeg, cursor } : value.jpeg);
                 this.deliveredVersion = this.pictureVersion;
                 const change = value.change;
                 return finish(

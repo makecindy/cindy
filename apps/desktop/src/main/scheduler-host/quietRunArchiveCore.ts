@@ -43,21 +43,6 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
     && !ports.hasInflightScheduledRun(id, excludeRunId);
 
   return {
-    async targetStatus(id: string): Promise<string | null> {
-      ports.assertOwner?.();
-      const row = await getDbClient().queryOne<{ status: string }>('SELECT status FROM sessions WHERE id = ?', [id]);
-      ports.assertOwner?.();
-      return row?.status ?? null;
-    },
-
-    async targetArchivedAt(id: string): Promise<number | null> {
-      ports.assertOwner?.();
-      const row = await getDbClient().queryOne<{ archivedAt: number | null }>(
-        'SELECT archived_at AS archivedAt FROM sessions WHERE id = ?', [id]);
-      ports.assertOwner?.();
-      return row?.archivedAt ?? null;
-    },
-
     async archiveIfUntouched(
       id: string,
       since: number,
