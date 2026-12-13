@@ -61,7 +61,7 @@ function normalizeCloudHome(raw: unknown): CachedCloudHome | null {
     && (actor.avatar === null || typeof actor.avatar === 'string'));
   return {
     supported: home.supported,
-    ...(Array.isArray(home.cindyIds) ? { cindyIds: home.cindyIds.filter(id => typeof id === 'string' && actors.some(actor => actor.externalId === id)) } : {}),
+    ...(Array.isArray(home.cindyIds) ? { cindyIds: home.cindyIds.filter(id => typeof id === 'string' && actors.some(actor => actor.retired !== true && actor.externalId === id)) } : {}),
     actors,
     deviceNames: home.deviceNames.flatMap(pair => {
       if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(part => typeof part === 'string')) return [];

@@ -1632,8 +1632,10 @@ for (const silent of [false, true]) {
     assert.equal(answer.actorId, f.assistantId);
     assert.deepEqual(answer.body.mentions, [f.human.id]);
     assert.equal(answer.body.content[0].namespace, 'cindy.quote');
-    assert.equal(answer.body.content.at(-1).text, '@Owner The review passed');
-    assert.equal(f.messages.filter(message => message.content.some(block => block.text === '@Owner The review passed')).length, 1);
+    assert.equal(answer.body.content.at(-1).text, 'The review passed');
+    assert.equal(f.messages.filter(message => message.content.some(block => block.text === 'The review passed')).length, 1);
+    const returns = f.requests.filter(req => /^task-(reply|result):/.test(req.body?.operationId));
+    assert.deepEqual(returns.flatMap(req => req.body.mentions), [f.human.id]);
   });
 }
 

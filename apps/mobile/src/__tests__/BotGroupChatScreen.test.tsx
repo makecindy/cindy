@@ -1854,6 +1854,22 @@ describe('group composer', () => {
     expect(h.row.collapsedOverflowText).toBe(long);
   });
 
+  it('submits once from the hardware keyboard without dismissing the focused group editor', async () => {
+    await render(group({ openPlan: null }));
+    await act(async () => h.row.onFocus());
+    expect(h.row.onHardwareSubmit).toBeUndefined();
+    await type('看看这张');
+    h.inputBlur.mockClear();
+    h.keyboardDismiss.mockClear();
+    await act(async () => { h.row.onHardwareSubmit(); h.row.onHardwareSubmit(); });
+    expect(h.chat.act.mock.calls.filter(([action]: unknown[]) => action === 'send')).toHaveLength(1);
+    expect(h.chat.act).toHaveBeenCalledWith('send', expect.objectContaining({ text: '看看这张' }));
+    expect(h.row.value).toBe('');
+    expect(h.row.onHardwareSubmit).toBeUndefined();
+    expect(h.inputBlur).not.toHaveBeenCalled();
+    expect(h.keyboardDismiss).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])('sends a quote and retains it after failure (direct server %s)', async server => {
     h.chat.server = server;
     const originalId = '11111111-1111-4111-8111-111111111111';
@@ -4384,6 +4400,24 @@ describe('mobile group threads', () => {
     await click('botGroup.composer.send');
     const payload = h.chat.act.mock.calls.at(-1)?.[1];
     expect(payload.text).toBe('Continue here'); expect(payload.quote).toBeUndefined(); expect(payload.division).toBeUndefined();
+  });
+
+  it.each(['standard', 'topic'] as const)('quotes a consecutive message in a %s thread without opening another topic', async chatMode => {
+    h.chat.server = true;
+    const answer = { threadRootId: rootId, authorKind: 'bot' as const, authorName: '咪咪', authorBotId: 'mimi' };
+    await render(threadGroup({ chatMode, messages: [rootMessage(), message('reply1', 2, { ...answer, content: 'First reply' }),
+      message('reply2', 3, { ...answer, content: 'Second reply' })] }), 'ready', rootId, '');
+    await openTopicMenu('reply2');
+    await click('botGroup.thread.context.reply2.action.quote');
+    expect(h.row.value).toBe('@咪咪 ');
+    await act(async () => h.row.onChangeText('@小满 Continue'));
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: '@小满 Continue', mentions: { all: false, botIds: ['xiaoman'] },
+      quote: expect.objectContaining({ messageId: 'reply2', excerpt: 'Second reply' }),
+    }));
+    expect(h.push).not.toHaveBeenCalled();
+    expect(byId('botGroup.cancelReply')).toBeNull();
   });
 
   it('marks only displayed replies at the visible thread tail, never its root', async () => {
@@ -6982,6 +7016,7 @@ describe('Topic Mode interactive UI flows', () => {
       chatMode: 'standard',
       replyMode: 'all',
       supportsTopicMode: true,
+      supportsBotReplyInThread: true, revision: 1,
       members: [
         { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: 'admin', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
       ],
@@ -6993,6 +7028,8 @@ describe('Topic Mode interactive UI flows', () => {
     await click('botGroup.settings.manage');
 
     expect(byId('botGroup.settings.topicPostPermission')).toBeNull();
+    await click('botGroup.settings.botReplyInThread');
+    expect(act).toHaveBeenCalledWith('update', { botReplyInThread: true });
     await click('botGroup.settings.topicMode');
     expect(h.confirm).toHaveBeenCalledWith(expect.objectContaining({
       title: 'groupChat.settings.topicModeSwitchTitle',
@@ -7004,5 +7041,6 @@ describe('Topic Mode interactive UI flows', () => {
     h.management = { group: topicGroup, editable: true, loading: false, reason: 'editable', act, refresh: vi.fn() };
     await render(topicGroup, 'ready', undefined, '');
     expect(byId('botGroup.settings.topicPostPermission')).not.toBeNull();
+    expect(byId('botGroup.settings.botReplyInThread')).toBeNull();
   });
 });

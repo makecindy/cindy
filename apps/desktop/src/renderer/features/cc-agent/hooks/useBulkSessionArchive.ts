@@ -153,7 +153,11 @@ export function useBulkSessionArchive({
       const succeededIds = new Set(
         candidates.filter((session) => !failedIds.has(session.id)).map((session) => session.id),
       );
-      await refreshSessions();
+      try {
+        await refreshSessions();
+      } catch (err) {
+        log.error('[bulk session archive] refresh sessions failed', err);
+      }
 
       if (viewedSessionId && succeededIds.has(viewedSessionId)) {
         navigate('/cc-agent');

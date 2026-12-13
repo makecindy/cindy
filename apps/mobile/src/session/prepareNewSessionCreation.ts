@@ -1,3 +1,4 @@
+import { onDemandWorktreeRequest } from '@cindy/maker-shared/worktree-paths';
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import type { MobileAuthOwnerGeneration } from "@/auth/authOwnerGeneration";
 import type { MobileMakerTransport } from "@/device-link/mobileMakerTransport";
@@ -409,6 +410,7 @@ export async function prepareNewSessionCreation(
         return;
       }
       const createRequest = buildWorktreeCreateRequest({
+        ...onDemandWorktreeRequest(worktreeIntent.onDemand === true && !effectiveDraft.pluginEngine, effectiveDraft.agentKind, effectiveDraft.agentDeviceId),
         sessionId,
         eligibility: worktreeIntent.eligibility,
         sourceBranch: worktreeIntent.sourceBranch,

@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 interface WindowsPins {
+  profileWindow(profile: string, pid: number): bigint;
   open(directory: string, leaf: boolean, parent?: object): object;
   verify(pin: object, device: bigint, inode: bigint): void;
   replaceSibling(source: string, name: string, inode: bigint, replaceIfExists?: boolean): void;
@@ -24,6 +25,10 @@ function nativePins(): WindowsPins {
     windowsPins = createRequire(moduleFile)(filename) as WindowsPins;
   }
   return windowsPins;
+}
+
+export function windowsProfileWindow(profile: string, pid: number): bigint {
+  return nativePins().profileWindow(profile, pid);
 }
 
 export function replacePinnedSibling(source: string, destination: string, inode: bigint, synchronous: boolean): void | Promise<void> {

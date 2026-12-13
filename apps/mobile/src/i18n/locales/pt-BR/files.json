@@ -106,6 +106,8 @@
     "fetchingPdf": "Buscando PDF no seu computador…",
     "androidPdfHint": "No Android, ainda não é possível visualizar PDFs dentro do Cindy. Toque em “Exportar / Compartilhar” abaixo e escolha um leitor de PDF.",
     "unsupportedType": "Ainda não é possível visualizar este tipo no celular",
+    "unsupportedVideoFormat": "Este formato de vídeo não pode ser reproduzido diretamente no iOS. Atualize o Cindy no computador conectado ou exporte o arquivo original.",
+    "playbackFailed": "Não foi possível reproduzir esta mídia. Tente novamente ou exporte o arquivo original.",
     "oversize": "O arquivo excede o limite de prévia ({{size}}); baixe o original para visualizá-lo",
     "oversizeUnknown": "grande demais",
     "binaryFile": "Arquivo binário, não é possível visualizar como texto",
