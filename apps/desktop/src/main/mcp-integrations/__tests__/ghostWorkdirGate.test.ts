@@ -2250,13 +2250,15 @@ describe('Manual-only Ghost discovery and read gates', () => {
       const deps = makeDeps(agentKind);
       const roster = deps.getRosterItems?.() ?? [];
       expect(roster.map(({ id }) => id)).toEqual(['workflow-guide', 'art']);
-      expect(roster[0]).toEqual({
+      const { instanceKey, ...rosterItem } = roster[0];
+      expect(instanceKey).toBe('workflow-guide');
+      expect(rosterItem).toEqual({
         id: 'workflow-guide', namespace: null, name: 'Workflow Guide', recall: ghost.manifest.whenToUse,
       });
       const ghosts = await deps.listAwakeGhosts();
       expect(ghosts).toHaveLength(2);
       expect(ghosts[0]).toEqual({
-        ...roster[0],
+        ...rosterItem,
         namespace: null,
         tools: [],
         manual: [{ name: 'workflow-guide', description: 'Build workflow' }],
@@ -2268,7 +2270,7 @@ describe('Manual-only Ghost discovery and read gates', () => {
         _registeredTools: Record<string, { description?: string }>;
       };
       const promptItems = prompt.split('\n').filter((line) => line.startsWith('{')).map((line) => JSON.parse(line));
-      expect(promptItems).toContainEqual({ ...roster[0], command: '' });
+      expect(promptItems).toContainEqual({ ...rosterItem, command: '' });
       expect(server._registeredTools.ghost_list.description).toContain(prompt);
       expect(getGhostRosterPrompt({ workingDir: WORKDIR })).toBe(prompt);
       expect(prompt).not.toContain('Build workflow');

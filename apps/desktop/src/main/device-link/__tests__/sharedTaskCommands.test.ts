@@ -55,6 +55,42 @@ describe('sharedTask account commands', () => {
     expect(result).toEqual({ closed: ['a', 'b'], failed: [{ sharedTaskId: 'c' }] });
   });
 
+  it('marks unaccepted shares owned by the current device as local and routes their closure through closeHosted', async () => {
+    const closeHosted = vi.fn(async () => undefined);
+    const list = [
+      listItem('unaccepted-local', { hostDeviceId: 'device-a' }),
+      listItem('remote-share', { hostDeviceId: 'device-b' }),
+    ];
+    const listSpy = api(list);
+    const owned = await executeSharedTaskAccountCommand({ action: 'owned' }, listSpy, 'owner', {
+      hostedIds: () => [],
+      currentDeviceId: () => 'device-a',
+    });
+    expect(owned).toEqual([
+      { ...list[0], local: true },
+      { ...list[1], local: false },
+    ]);
+    const singleClose = await executeSharedTaskAccountCommand(
+      { action: 'close', sharedTaskId: 'unaccepted-local' },
+      listSpy,
+      'owner',
+      { hostedIds: () => [], currentDeviceId: () => 'device-a', closeHosted },
+    );
+    expect(singleClose).toEqual({ closed: ['unaccepted-local'], failed: [] });
+    expect(closeHosted).toHaveBeenCalledExactlyOnceWith('unaccepted-local');
+    expect(listSpy.close).not.toHaveBeenCalled();
+    closeHosted.mockClear();
+    const allClose = await executeSharedTaskAccountCommand(
+      { action: 'close', all: true },
+      listSpy,
+      'owner',
+      { hostedIds: () => [], currentDeviceId: () => 'device-a', closeHosted },
+    );
+    expect(allClose).toEqual({ closed: ['unaccepted-local', 'remote-share'], failed: [] });
+    expect(closeHosted).toHaveBeenCalledExactlyOnceWith('unaccepted-local');
+    expect(listSpy.close).toHaveBeenCalledExactlyOnceWith('remote-share');
+  });
+
   it('still rejects unknown account commands', async () => {
     await expect(executeSharedTaskAccountCommand({ action: 'nope' }, api([]), 'owner'))
       .rejects.toThrow('INVALID_PARAMS');

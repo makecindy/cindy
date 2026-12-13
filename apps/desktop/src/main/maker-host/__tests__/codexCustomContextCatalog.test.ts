@@ -410,4 +410,26 @@ describe('Codex custom context model catalog', () => {
       '"max_context_window":700000',
     );
   });
+
+  it('persists custom context catalog under outputCodexHome while reading external codexHome read-only', async () => {
+    const { root, binaryPath } = await createFixtureBinary({
+      models: [{ slug: 'gpt-5.6-sol', context_window: 272_000, max_context_window: 272_000 }],
+    });
+    const externalHome = path.join(root, '.codex');
+    const outputHome = path.join(root, 'cindy-codex-home');
+    await fs.mkdir(externalHome, { recursive: true });
+    await fs.mkdir(outputHome, { recursive: true });
+
+    const prepared = await prepareCodexCustomContextCatalog({
+      binaryPath,
+      codexHome: externalHome,
+      outputCodexHome: outputHome,
+      modelId: 'gpt-5.6-sol',
+      contextWindow: 700_000,
+      scanChunkBytes: 64,
+    });
+
+    expect(prepared.catalogPath.startsWith(outputHome)).toBe(true);
+    expect(await fs.readdir(externalHome)).toEqual([]);
+  });
 });

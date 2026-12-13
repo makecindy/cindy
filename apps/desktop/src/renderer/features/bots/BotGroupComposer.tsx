@@ -19,6 +19,7 @@ import { useTranslation } from 'react-i18next';
 import { AttachmentRejectionStrip, ThumbnailStrip } from '@/components/new-chat/ComposerAttachments';
 import { ComposerCard, COMPOSER_CONTENT_CLASS } from '@/components/new-chat/ComposerCard';
 import { SendButton } from '@/components/new-chat/SendButton';
+import { WinterFieldCap } from '@/components/xmas/WinterDecor';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -226,6 +227,7 @@ export function BotGroupComposer({
   const { t } = useTranslation();
   const { preference: sendShortcutPreference } = useComposerSendShortcutPreference();
   const thread = mode === 'thread';
+  const [winterField, setWinterField] = useState<HTMLDivElement | null>(null);
   const threadAttempt = useBotGroupThreadReplyAttempt(thread ? draftKey : null);
   const groupMask = useGroupMaskControls(groupId);
   const [{ text, richText, initialPaste, foldRestoredValue }, setInput] = useState(() => {
@@ -825,7 +827,9 @@ export function BotGroupComposer({
         ) : null}
         {aboveCard}
         {mention.list}
-        <ComposerCard className={cn(COMPOSER_CONTENT_CLASS, 'gap-2')}>
+        <div ref={setWinterField} className="relative w-full">
+          <WinterFieldCap field={winterField} mascot={!thread} busy={running} />
+          <ComposerCard className={cn(COMPOSER_CONTENT_CLASS, 'gap-2')}>
           {dragOver ? (
             <div
               data-testid="bot-group-drop-hint"
@@ -1023,7 +1027,8 @@ export function BotGroupComposer({
               </Tip>
             </span>
           </div>
-        </ComposerCard>
+          </ComposerCard>
+        </div>
       </div>
     </div>
   );

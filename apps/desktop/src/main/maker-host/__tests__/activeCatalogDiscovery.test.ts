@@ -432,15 +432,15 @@ describe('active-catalog discovered augment', () => {
     expect(xai?.models.pi).not.toEqual(xai?.models['claude-code']);
     expect(xai?.models['claude-code']?.find((model) => model.id === 'xai/grok-4.6')).toMatchObject({
       efforts: ['low', 'medium', 'high', 'xhigh'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
     expect(xai?.models.pi?.find((model) => model.id === 'grok-4.6')).toMatchObject({
       efforts: ['low', 'medium', 'high', 'xhigh'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
     expect(xai?.models.pi?.find((model) => model.id === 'grok-4.3')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
   });
 
@@ -468,11 +468,11 @@ describe('active-catalog discovered augment', () => {
       contextWindow: 500_000,
       supportsImageInput: true,
       efforts: ['low', 'medium', 'high', 'xhigh'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
     expect(xai?.models['claude-code']?.find((model) => model.id === 'xai/grok-4.6')).toMatchObject({
       efforts: ['low', 'medium', 'high', 'xhigh'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
   });
 
@@ -543,11 +543,11 @@ describe('active-catalog discovered augment', () => {
     const xai = getActiveCatalog().providers.find((provider) => provider.id === 'xai');
     expect(xai?.models['claude-code']?.find((model) => model.id === 'xai/grok-4.6')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
     expect(xai?.models.pi?.find((model) => model.id === 'grok-4.6')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
   });
 
@@ -568,7 +568,7 @@ describe('active-catalog discovered augment', () => {
     });
     expect(xai?.models.pi?.find((model) => model.id === 'grok-4.6')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
   });
 
@@ -580,11 +580,11 @@ describe('active-catalog discovered augment', () => {
     const xai = getActiveCatalog().providers.find((provider) => provider.id === 'xai');
     expect(xai?.models['claude-code']?.find((model) => model.id === 'xai/grok-4.5')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
     expect(xai?.models.pi?.find((model) => model.id === 'grok-4.5')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
   });
 
@@ -597,15 +597,15 @@ describe('active-catalog discovered augment', () => {
     const xai = getActiveCatalog().providers.find((provider) => provider.id === 'xai');
     expect(xai?.models['claude-code']?.find((model) => model.id === 'xai/grok-4.5')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
     expect(xai?.models.pi?.find((model) => model.id === 'grok-4.5')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
     expect(xai?.models.pi?.find((model) => model.id === 'grok-4.6')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
   });
 
@@ -926,35 +926,35 @@ describe('anthropic 发现条目的 modelRegistry 元数据基线', () => {
     ).toEqual({
       'claude-fable-5': {
         efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       },
       'claude-opus-5': {
         efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       },
       'claude-opus-4-8': {
         efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       },
       'claude-opus-4-7': {
         efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       },
       'claude-opus-4-6': {
         efforts: ['low', 'medium', 'high', 'max'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       },
       'claude-opus-4-5': {
         efforts: ['low', 'medium', 'high'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       },
       'claude-sonnet-5': {
         efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       },
       'claude-sonnet-4-6': {
         efforts: ['low', 'medium', 'high', 'max'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       },
       'claude-sonnet-4-5': {
         efforts: [],
