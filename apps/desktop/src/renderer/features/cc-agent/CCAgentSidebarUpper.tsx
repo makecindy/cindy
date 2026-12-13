@@ -229,7 +229,11 @@ import {
   startProjectImportsSubscription,
   subscribeProjectImportCompletion,
 } from './lib/projectImportStore';
-import { ProjectNode as ProjectNodeView } from './sidebar/sections/ProjectNode';
+import {
+  prepareAddFolderAsProject,
+  ProjectNode as ProjectNodeView,
+  type AddFolderAsProjectRequest,
+} from './sidebar/sections/ProjectNode';
 import { compareDialogueSessions, type DialogueSortBy } from './sidebar/sections/DialogueSection';
 import { hasSettledOnlineDeviceSection } from './lib/mainListModel';
 import { buildRunningActivityAtByRow, sidebarPriorityContext, useRemoteSidebarWaitingRows } from './lib/sidebarPriorityContext';
@@ -2887,10 +2891,30 @@ function ExpandedView({
 
   const [creatingProject, setCreatingProject] = useState<{
     target: DialogueDeviceTarget | null;
+    workingDir?: string;
+    projectGrantScope?: string;
   } | null>(null);
   const handleCreateProject = useStableCallback((target: DialogueDeviceTarget | null) =>
     setCreatingProject({ target }),
   );
+  const addFolderPendingRef = useRef(false);
+  const handleAddFolderAsProject = useStableCallback(async (project: ProjectNode) => {
+    if (addFolderPendingRef.current) return;
+    addFolderPendingRef.current = true;
+    const owner = getDataOwnerGeneration();
+    try {
+      const prepared: AddFolderAsProjectRequest | null = await prepareAddFolderAsProject(project);
+      if (!prepared || !isDataOwnerGenerationCurrent(owner)) return;
+      setCreatingProject(prepared);
+    } catch (err) {
+      log.warn('open directory dialog for add folder as project failed', err);
+      if (isDataOwnerGenerationCurrent(owner)) {
+        toast.error(t('projectSettings.failed'));
+      }
+    } finally {
+      addFolderPendingRef.current = false;
+    }
+  });
 
   useEffect(() => {
     const stopImports = startProjectImportsSubscription();
@@ -3712,16 +3736,22 @@ function ExpandedView({
     <DeviceLampsContext.Provider value={deviceLamps}>
       {creatingProject && (
         <ProjectSettingsDialog
+          key={`${creatingProject.target?.deviceId ?? 'local'}:${creatingProject.workingDir ?? ''}:${creatingProject.projectGrantScope ?? ''}`}
           create
           navigate={navigate}
+          initialProjectGrantScope={creatingProject.projectGrantScope}
           project={{
-            projectKey: 'local:',
-            scope: 'local',
-            workingDir: '',
+            projectKey: creatingProject.workingDir
+              ? creatingProject.target
+                ? deviceLinkProjectKey(creatingProject.target.deviceId, creatingProject.workingDir)
+                : `local:${creatingProject.workingDir}`
+              : 'local:',
+            scope: creatingProject.target ? 'remote' : 'local',
+            workingDir: creatingProject.workingDir ?? '',
             remoteHostId: null,
             deviceLinkDeviceId: creatingProject.target?.deviceId ?? null,
             deviceLinkDeviceName: creatingProject.target?.deviceName ?? null,
-            deviceLinkConnectionStatus: null,
+            deviceLinkConnectionStatus: creatingProject.target ? 'connected' : null,
             displayName: '',
             segments: 1,
             sessions: [],
@@ -3729,12 +3759,12 @@ function ExpandedView({
           }}
           onClose={() => setCreatingProject(null)}
           onCreated={(directory) => {
+            const registeringExistingFolder = Boolean(creatingProject.workingDir);
             filter.ensureProjectIncluded(
               creatingProject.target
                 ? deviceLinkProjectKey(creatingProject.target.deviceId, directory)
                 : `local:${directory}`,
             );
-            handleClearSelection();
             const targetDeviceId = creatingProject.target?.deviceId ?? null;
             if (targetDeviceId) {
               evictDeviceGitSafetySettings(targetDeviceId);
@@ -3743,7 +3773,11 @@ function ExpandedView({
                 prefetchDeviceProviders(targetDeviceId),
                 prefetchDeviceGitSafetySettings(targetDeviceId),
               ]);
+            } else {
+              void recentWorkdirsStore.forceRefresh().catch(() => undefined);
             }
+            if (registeringExistingFolder) return;
+            handleClearSelection();
             rememberDeviceTaskWorkspace(
               getDataOwnerGeneration().dataOwnerId,
               targetDeviceId,
@@ -4021,6 +4055,7 @@ function ExpandedView({
                       disableSessionCollapse={false}
                       onToggle={collapse.toggle}
                       onSettings={setSettingsProject}
+                      onAddFolderAsProject={handleAddFolderAsProject}
                       onRenameProject={handleProjectAliasChange}
                       onSessionClick={handleSessionClick}
                       onAction={handleActionClick}
@@ -4093,6 +4128,7 @@ function ExpandedView({
                   onScheduleAction={handleScheduleAction}
                   onToggleProject={collapse.toggle}
                   onSettings={setSettingsProject}
+                  onAddFolderAsProject={handleAddFolderAsProject}
                   onRenameProject={handleProjectAliasChange}
                   onCollapseAll={collapse.collapseAll}
                   onExpandAll={collapse.expandAll}
@@ -4171,6 +4207,7 @@ function ExpandedView({
           request={headerMenu}
           onCreateInProject={handleCreateInProject}
           onSettings={setSettingsProject}
+          onAddFolderAsProject={handleAddFolderAsProject}
           onOpenConversationSearch={handleOpenConversationSearch}
           onBrowseFiles={handleBrowseFiles}
           onOpenInExplorer={handleOpenInExplorer}

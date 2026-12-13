@@ -239,6 +239,7 @@ export interface ProjectsSectionProps {
   onScheduleAction: (group: AutomationSessionGroup, action: AutomationScheduleAction) => void;
   onToggleProject: (projectKey: string) => void;
   onSettings: (project: ProjectNodeData) => void;
+  onAddFolderAsProject?: (project: ProjectNodeData) => void;
   onRenameProject: (project: ProjectNodeData, alias: string) => Promise<void>;
   onCollapseAll: () => void;
   onExpandAll: () => void;
@@ -299,6 +300,7 @@ export function ProjectsSection({
   onScheduleAction,
   onToggleProject,
   onSettings,
+  onAddFolderAsProject,
   onRenameProject,
   onCollapseAll,
   onExpandAll,
@@ -1085,6 +1087,7 @@ export function ProjectsSection({
       hideRemoteMachineLabel={deviceGroupingActive}
       onToggle={onToggleProject}
       onSettings={onSettings}
+      onAddFolderAsProject={onAddFolderAsProject}
       onRenameProject={onRenameProject}
       onSessionClick={onSessionClick}
       onAction={onAction}

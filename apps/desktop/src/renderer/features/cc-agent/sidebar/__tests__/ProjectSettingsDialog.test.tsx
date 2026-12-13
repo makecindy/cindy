@@ -604,4 +604,63 @@ describe('ProjectSettingsDialog', () => {
     expect(onCreated).toHaveBeenCalledWith('/Users/dev/Projects/cindy-2');
     expect(onImportStarted).not.toHaveBeenCalled();
   });
+
+  it('prefills folder name and saved alias in create mode, closes cleanly on cancel without edits, and saves with initialProjectGrantScope', async () => {
+    await seedRemoteSnapshot([{ projectKey: 'local:/home/ubuntu/source/smg', alias: 'Saved Alias' }]);
+    const onClose = vi.fn();
+    const view = render(
+      <ProjectSettingsDialog
+        project={makeProject({ workingDir: '/home/ubuntu/source/smg', displayName: '' })}
+        create
+        initialProjectGrantScope="prefilled-grant-scope"
+        onClose={onClose}
+      />,
+    );
+
+    const input = view.getByLabelText('projectSettings.name') as HTMLInputElement;
+    await waitFor(() => expect(input.value).toBe('Saved Alias'));
+    expect(view.getByText('/home/ubuntu/source/smg')).toBeTruthy();
+
+    fireEvent.click(view.getByText('projectSettings.cancel'));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(view.queryByText('projectSettings.discardHint')).toBeNull();
+    cleanup();
+
+    const localOnClose = vi.fn();
+    const localOnCreated = vi.fn();
+    updateLocalInfo.mockResolvedValueOnce({ createdProjectKey: 'local:/Users/alice/codex-app' });
+    const localView = render(
+      <ProjectSettingsDialog
+        project={makeProject({
+          projectKey: 'local:/Users/alice/codex-app',
+          scope: 'local',
+          workingDir: '/Users/alice/codex-app',
+          deviceLinkDeviceId: null,
+          deviceLinkDeviceName: null,
+          deviceLinkConnectionStatus: null,
+          displayName: '',
+        })}
+        create
+        initialProjectGrantScope="local-picker-scope"
+        onClose={localOnClose}
+        onCreated={localOnCreated}
+      />,
+    );
+
+    const localInput = localView.getByLabelText('projectSettings.name') as HTMLInputElement;
+    await waitFor(() => expect(localInput.value).toBe('codex-app'));
+    fireEvent.change(localInput, { target: { value: 'Renamed Codex' } });
+    fireEvent.click(localView.getByRole('button', { name: 'projectSettings.createAction' }));
+
+    await waitFor(() => expect(localOnCreated).toHaveBeenCalledWith('/Users/alice/codex-app'));
+    expect(updateLocalInfo).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: true,
+        projectKey: 'local:/Users/alice/codex-app',
+        projectGrantScope: 'local-picker-scope',
+        value: expect.objectContaining({ name: 'Renamed Codex', directories: [] }),
+      }),
+    );
+    expect(localOnClose).toHaveBeenCalledTimes(1);
+  });
 });

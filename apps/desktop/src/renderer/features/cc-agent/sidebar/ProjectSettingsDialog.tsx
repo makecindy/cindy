@@ -108,6 +108,7 @@ export function ProjectSettingsDialog({
   onClose,
   create = false,
   navigate,
+  initialProjectGrantScope,
   onCreated,
   onImportStarted,
 }: {
@@ -116,6 +117,7 @@ export function ProjectSettingsDialog({
   onTogglePin?: (project: ProjectNode, currentlyPinned: boolean) => void;
   onImport?: (project: ProjectNode) => void;
   onRemove?: (project: ProjectNode) => void;
+  initialProjectGrantScope?: string;
   onCreated?(path: string): void;
   onImportStarted?(job: ProjectImportJob): void;
   onClose(): void;
@@ -135,7 +137,7 @@ export function ProjectSettingsDialog({
     }
   };
   const snapshot = useProjectInfo(project.deviceLinkDeviceId);
-  const [projectGrantScope] = useState(() => crypto.randomUUID());
+  const [projectGrantScope] = useState(() => initialProjectGrantScope || crypto.randomUUID());
   const [remoteBrowse, setRemoteBrowse] = useState<'main' | 'additional' | null>(null);
   const [directory, setDirectory] = useState(project.workingDir);
   const key = create ? `local:${directory}` : projectHostKey(project);
@@ -229,7 +231,7 @@ export function ProjectSettingsDialog({
       setInitialNotificationsMuted(muted);
     }
   }, [snapshot, initial, key, project.displayName]);
-  const initializedCreationKey = useRef(key);
+  const initializedCreationKey = useRef(create && project.workingDir ? '' : key);
   useEffect(() => {
     if (!create || !snapshot || !initial || initializedCreationKey.current === key) return;
     initializedCreationKey.current = key;
@@ -294,10 +296,18 @@ export function ProjectSettingsDialog({
   }, [localImport, importName, importParent, projectGrantScope, previewKey, owner, t]);
   const canEditMute = (snapshot?.settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED;
   const available = !!initial && (snapshot?.settingsVersion ?? 0) >= (create ? 6 : 2);
+  const initialDirectory = project.workingDir.trim();
   const dirty =
     !!initial &&
     ((create && (!!directory.trim() || !!repositoryUrl.trim())) ||
       name.trim() !== initial.name ||
+      icon !== initial.icon ||
+      (canEditMute && notificationsMuted !== initialNotificationsMuted) ||
+      JSON.stringify(directories) !== JSON.stringify(initialDirectories));
+  const hasUnsavedChanges =
+    !!initial &&
+    ((create && (directory.trim() !== initialDirectory || !!repositoryUrl.trim())) ||
+      (create && !nameEdited.current ? false : name.trim() !== initial.name) ||
       icon !== initial.icon ||
       (canEditMute && notificationsMuted !== initialNotificationsMuted) ||
       JSON.stringify(directories) !== JSON.stringify(initialDirectories));
@@ -307,7 +317,7 @@ export function ProjectSettingsDialog({
       onClose();
       if (isDataOwnerGenerationCurrent(owner)) action?.();
     };
-    if (dirty) setDiscard(() => finish);
+    if (hasUnsavedChanges) setDiscard(() => finish);
     else finish();
   };
   const openStorageSettings = async () => {

@@ -9,6 +9,7 @@ import {
   EllipsisVertical,
   Folder,
   FolderOpen,
+  FolderPlus,
   Link2,
   PanelLeft,
   Search,
@@ -28,8 +29,13 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { toast } from '@/lib/toast';
 import { buildProjectDeepLink } from '@/lib/deepLink';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+} from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
 import { useProjectLocated } from '@/state/pendingProjectFocus';
+import type { DialogueDeviceTarget } from '../../lib/dialogueCreateTarget';
 import { SectionCollapse } from '../SectionCollapse';
 import { SessionEntryList } from '../SessionEntryList';
 import type { SessionClickHandler } from '../SessionItem';
@@ -62,6 +68,49 @@ import { projectHostKey } from '../ProjectSettingsDialog';
 const log = createLogger('ProjectNode');
 const PROJECT_MENU_ICON_CLASS = 'size-4 shrink-0 text-muted-foreground';
 
+export interface AddFolderAsProjectRequest {
+  target: DialogueDeviceTarget | null;
+  workingDir: string;
+  projectGrantScope?: string;
+}
+
+export function canAddFolderAsProject(project: ProjectNodeData): boolean {
+  if (project.isPersistentLocal || project.isPersistentRemote) return false;
+  if (!project.workingDir.trim()) return false;
+  if (project.remoteHostId) return false;
+  if (project.scope === 'remote' && !project.deviceLinkDeviceId) return false;
+  if (isDeviceLinkWriteBlocked(project)) return false;
+  return projectHostKey(project).startsWith('local:');
+}
+
+export async function prepareAddFolderAsProject(
+  project: ProjectNodeData,
+): Promise<AddFolderAsProjectRequest | null> {
+  if (!canAddFolderAsProject(project)) return null;
+  if (project.deviceLinkDeviceId) {
+    return {
+      target: {
+        deviceId: project.deviceLinkDeviceId,
+        deviceName: project.deviceLinkDeviceName ?? project.deviceLinkDeviceId,
+      },
+      workingDir: project.workingDir,
+    };
+  }
+  const owner = getDataOwnerGeneration();
+  const projectGrantScope = crypto.randomUUID();
+  const picked = await window.electronAPI.dialog.showOpenDirectory({
+    defaultPath: project.workingDir,
+    projectGrantScope,
+  });
+  if (!isDataOwnerGenerationCurrent(owner)) return null;
+  if (!picked.success || !picked.path) return null;
+  return {
+    target: null,
+    workingDir: picked.path,
+    projectGrantScope,
+  };
+}
+
 export interface ProjectNodeProps {
   project: ProjectNodeData;
   displaySessions?: ProjectNodeData['sessions'];
@@ -84,6 +133,7 @@ export interface ProjectNodeProps {
   foldExemptSessionIds?: ReadonlySet<string>;
   onToggle: (projectKey: string) => void;
   onSettings: (project: ProjectNodeData) => void;
+  onAddFolderAsProject?: (project: ProjectNodeData) => void;
   onRenameProject: (project: ProjectNodeData, alias: string) => Promise<void>;
   onSessionClick: SessionClickHandler;
   onAction: (id: string, action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive') => void;
@@ -121,6 +171,7 @@ export const ProjectNode = memo(function ProjectNode({
   foldExemptSessionIds,
   onToggle,
   onSettings,
+  onAddFolderAsProject,
   onRenameProject,
   onSessionClick,
   onAction,
@@ -151,6 +202,7 @@ export const ProjectNode = memo(function ProjectNode({
         sessionVariant={sessionVariant}
         onToggle={onToggle}
         onSettings={onSettings}
+        onAddFolderAsProject={onAddFolderAsProject}
         onRenameProject={onRenameProject}
         onCreateInProject={onCreateInProject}
         onOpenConversationSearch={onOpenConversationSearch}
@@ -203,6 +255,7 @@ type ProjectHeaderProps = Pick<
   | 'sessionVariant'
   | 'onToggle'
   | 'onSettings'
+  | 'onAddFolderAsProject'
   | 'onRenameProject'
   | 'onCreateInProject'
   | 'onOpenConversationSearch'
@@ -221,6 +274,7 @@ const ProjectHeader = memo(function ProjectHeader({
   sessionVariant = 'text',
   onToggle,
   onSettings,
+  onAddFolderAsProject,
   onRenameProject,
   onCreateInProject,
   onOpenConversationSearch,
@@ -499,6 +553,7 @@ const ProjectHeader = memo(function ProjectHeader({
             project={project}
             statusFilter={statusFilter}
             onSettings={onSettings}
+            onAddFolderAsProject={onAddFolderAsProject}
             onCreateInProject={handleCreateInProject}
             onOpenConversationSearch={onOpenConversationSearch}
             onBrowseFiles={onBrowseFiles}
@@ -521,12 +576,14 @@ type ProjectMenuProps = Pick<
   | 'onOpenInExplorer'
   | 'onArchiveAll'
   | 'onSettings'
+  | 'onAddFolderAsProject'
 >;
 
 export function ProjectMenuItems({
   project,
   statusFilter,
   onSettings,
+  onAddFolderAsProject,
   onCreateInProject,
   onOpenConversationSearch,
   onBrowseFiles,
@@ -565,6 +622,15 @@ export function ProjectMenuItems({
 
   return (
     <>
+      {onAddFolderAsProject && canAddFolderAsProject(project) && (
+        <DropdownMenuItem
+          className={MENU_ITEM_CLASS}
+          onSelect={() => onAddFolderAsProject(project)}
+        >
+          <FolderPlus aria-hidden="true" className={PROJECT_MENU_ICON_CLASS} />
+          {t('ccAgent.sidebar.projectAction.addFolderAsProject')}
+        </DropdownMenuItem>
+      )}
       <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => onSettings(project)}>
         <Settings aria-hidden="true" className={PROJECT_MENU_ICON_CLASS} />
         {t('projectSettings.title')}
