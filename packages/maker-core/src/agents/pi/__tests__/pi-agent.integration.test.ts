@@ -812,6 +812,9 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect(requests).toHaveLength(3);
       expect(JSON.stringify(requests[1])).not.toContain(REJECTION_MARK);
       expect(JSON.stringify(requests[1])).not.toContain(badId);
+      expect(JSON.stringify(requests[1])).toContain('The previous codemode call was rejected');
+      expect(JSON.stringify(requests[1])).toContain('The validator rejected tool');
+      expect(JSON.stringify(requests[1])).toContain('code: missing');
       expect(JSON.stringify(requests[2])).toContain('CODEMODE_OK_12150');
       expect(JSON.stringify(requests[2])).not.toContain(REJECTION_MARK);
       expect(requests[2].messages).toContainEqual(expect.objectContaining({
@@ -848,6 +851,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const resumedRequests = seenRequests.slice(offsetResumed).map(request => JSON.parse(request.body));
       expect(resumedRequests).toHaveLength(1);
       expect(JSON.stringify(resumedRequests[0])).not.toContain(REJECTION_MARK);
+      expect(JSON.stringify(resumedRequests[0])).toContain('The previous codemode call was rejected');
       expect(resumedRequests[0].messages).toContainEqual(expect.objectContaining({
         role: 'assistant',
         content: expect.arrayContaining([expect.objectContaining({
@@ -916,6 +920,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect(JSON.stringify(requests[1])).not.toContain(badItemId);
       expect(JSON.stringify(requests[1])).not.toContain(reasoningId);
       expect(JSON.stringify(requests[1])).not.toContain(REJECTION_MARK);
+      expect(JSON.stringify(requests[1])).toContain('The previous codemode call was rejected');
       expect(JSON.stringify(requests[1])).toContain('trying');
       const nativeMessages = readFileSync(handle.id, 'utf8').trim().split('\n').map(line => JSON.parse(line))
         .filter(entry => entry.type === 'message').map(entry => entry.message);
@@ -984,6 +989,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect(requests).toHaveLength(2);
       expect(JSON.stringify(requests[1])).not.toContain(badId);
       expect(JSON.stringify(requests[1])).not.toContain(REJECTION_MARK);
+      expect(JSON.stringify(requests[1])).toContain('The previous codemode call was rejected');
       expect(requests[1].messages.at(-1).role).toBe('user');
       expect(JSON.stringify(requests[1])).toContain('Run codemode once.');
     } finally {

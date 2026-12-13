@@ -5291,6 +5291,104 @@ export default async function cindyBridge(piApi: any) {
     .map((block: any) => block.text)
     .join('\n')
     .trim();
+  // Wire identities are projections of Pi's native id. Chat, Responses and Google
+  // each truncate, sanitize or hash the same native id before this hook sees it.
+  // Keep every projection derived from one native id in one place so matching does
+  // not grow a provider-specific special case for each serializer.
+  function shortToolCallHash(value: string): string {
+    let h1 = 0xdeadbeef;
+    let h2 = 0x41c6ce57;
+    for (let i = 0; i < value.length; i++) {
+      const ch = value.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (h2 >>> 0).toString(36) + (h1 >>> 0).toString(36);
+  }
+  const rejectedToolCallIdVariants = (id: string): string[] => {
+    const variants = new Set<string>();
+    const add = (value: string): void => { if (value) variants.add(value); };
+    const sanitize = (value: string): string => value.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const responsesPart = (value: string): string => sanitize(value).slice(0, 64).replace(/_+$/, '');
+    const googlePart = (value: string): string => sanitize(value).slice(0, 64);
+    const parts = id.split('|');
+    add(id);
+    for (const part of parts) {
+      add(part);
+      add(responsesPart(part));
+      add(googlePart(part));
+    }
+    add(sanitize(id));
+    add(sanitize(id).slice(0, 64));
+    add(responsesPart(id));
+    add(googlePart(id));
+    if (parts.length > 1) {
+      const callId = parts[0];
+      const itemId = parts.slice(1).join('|');
+      const call = sanitize(callId);
+      const item = sanitize(itemId);
+      const combined = call + '_' + item;
+      add(combined);
+      if (combined.length > 40) {
+        const hash = shortToolCallHash(id).slice(0, 8);
+        const prefix = call.slice(0, Math.max(1, 40 - hash.length - 1));
+        add(prefix + '_' + hash);
+      }
+      add(responsesPart(callId) + '|' + responsesPart(itemId));
+      add(responsesPart(callId) + '|fc_' + shortToolCallHash(itemId));
+    }
+    return [...variants];
+  };
+  // A rejected call/result is removed so the provider accepts the retry, but the
+  // validator output is the only corrective signal. Project it back as plain text
+  // in the current user turn, never as a native call/result block.
+  const rejectedToolCallRecoveryText = (name: unknown, detail?: string): string => {
+    const label = typeof name === 'string' && name ? 'The previous ' + name + ' call' : 'A previous tool call';
+    const raw = typeof detail === 'string' ? detail.trim() : '';
+    const normalized = raw
+      .replace(/Validation failed for tool "([^"]+)":/g, 'The validator rejected tool "$1":')
+      .slice(0, 4000);
+    return label + ' was rejected by client-side argument validation and removed from this request.'
+      + (normalized ? '\n\n' + normalized : '')
+      + '\n\nRetry the call with arguments that satisfy the tool schema.';
+  };
+  const appendRejectedToolCallRecovery = (payload: any, key: string, note: string): any => {
+    const list = payload[key];
+    if (!Array.isArray(list)) return payload;
+    const last = list[list.length - 1];
+    if (key === 'contents') {
+      if (last?.role === 'user' && Array.isArray(last.parts)) {
+        return { ...payload, [key]: [...list.slice(0, -1), { ...last, parts: [...last.parts, { text: note }] }] };
+      }
+      return { ...payload, [key]: [...list, { role: 'user', parts: [{ text: note }] }] };
+    }
+    if (key === 'input') {
+      if (last?.type === 'message' && last.role === 'user') {
+        const content = Array.isArray(last.content)
+          ? [...last.content, { type: 'input_text', text: note }]
+          : [
+            ...(typeof last.content === 'string' && last.content
+              ? [{ type: 'input_text', text: last.content }] : []),
+            { type: 'input_text', text: note },
+          ];
+        return { ...payload, [key]: [...list.slice(0, -1), { ...last, content }] };
+      }
+      return { ...payload, [key]: [...list, {
+        type: 'message', role: 'user', content: [{ type: 'input_text', text: note }],
+      }] };
+    }
+    if (last?.role === 'user') {
+      const content = typeof last.content === 'string'
+        ? last.content + '\n\n' + note
+        : Array.isArray(last.content)
+          ? [...last.content, { type: 'text', text: note }]
+          : note;
+      return { ...payload, [key]: [...list.slice(0, -1), { ...last, content }] };
+    }
+    return { ...payload, [key]: [...list, { role: 'user', content: note }] };
+  };
   // 记账前的来源判定：pi 的 schema 拒收文本是一处固定模板(pi-ai validation.js)——
   // 「Validation failed for tool <toolName>: + errors + Received arguments + args JSON」。
   // 只看前缀会把「工具自己返回 isError 且文案恰好引用该前缀」的自定义/MCP 工具错误
@@ -5318,11 +5416,9 @@ export default async function cindyBridge(piApi: any) {
     // pi#12150 的 400 锁死原样复发——bridge 只改出站 payload、历史原样在盘，
     // 证据必须覆盖分支里每一个被拒调用对。内存上界=分支内畸形调用数（异常
     // 路径，每条只是 ID 短字符串），resume 重放路径本来也无上限，无界是安全的。
+    // 记账只保留 Pi 的原生 ID；过滤端再展开成各 provider 的线上投影。派生出的
+    // 40 字符别名不能反过来当作独立证据，否则另一个共享前缀的长 ID 会被误判。
     rejectedToolCallIds.add(id);
-    // openai-responses 的原生调用 ID 是 call_id|item_id（pi-ai 解析
-    // function_call/custom_tool_call 时拼合），出站却拆成 call_id 与 id
-    // 两个字段。记账同时保留各段别名，过滤才能命中线上形态(codex P1)。
-    for (const part of id.split('|')) if (part) rejectedToolCallIds.add(part);
   };
   // A restarted Pi process loads a fresh bridge: replay the rejection evidence
   // persisted in the native branch so the first request after resume is clean too.
@@ -5354,6 +5450,8 @@ export default async function cindyBridge(piApi: any) {
       : Array.isArray(payload.input) ? 'input'
       : Array.isArray(payload.contents) ? 'contents' : null;
     if (!key) return payload;
+    const rejectedAliases = new Set<string>();
+    for (const id of rejectedIds) for (const alias of rejectedToolCallIdVariants(id)) rejectedAliases.add(alias);
     // 拒收证据 = 配对结果自带的校验失败文本。工具调用 ID 会跨轮甚至批内复用
     // (glm/deepseek 重复发 ID，completeChatToolHistory 因此按出现次序配对)，
     // 按裸 ID 永久拉黑会误删同 ID 后续合法轮次(greptile P1)。只有「ID 命中
@@ -5396,18 +5494,25 @@ export default async function cindyBridge(piApi: any) {
     // 未被任何结果消费的调用按旧行为整块删除(孤立调用同样会被 provider 拒收)。
     const pendingCalls = new Map<string, Array<{ array: any[]; index: number; drop: boolean; name?: unknown }>>();
     const removals = new Map<any[], Set<number>>();
+    const recoveryNotes = new Set<string>();
     const markRemoval = (array: any[], index: number): void => {
       let set = removals.get(array);
       if (!set) removals.set(array, set = new Set());
       set.add(index);
     };
+    const comparableToolCallId = (value: string): string => value.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const sharesTruncatedId = (left: string, right: string): boolean => {
+      const a = comparableToolCallId(left);
+      const b = comparableToolCallId(right);
+      if (a === b) return true;
+      const shorter = a.length <= b.length ? a : b;
+      const longer = a.length <= b.length ? b : a;
+      return shorter.length >= 24 && longer.startsWith(shorter);
+    };
     const matchesRejectedId = (id: string): boolean => {
-      if (rejectedIds.has(id)) return true;
-      const parts = id.split('|');
-      if (parts.length > 1 && parts.some((part) => part && rejectedIds.has(part))) return true;
-      for (const recorded of rejectedIds) {
-        if (recorded.includes('|') && recorded.split('|').includes(id)) return true;
-      }
+      if (rejectedAliases.has(id)) return true;
+      for (const alias of rejectedToolCallIdVariants(id)) if (rejectedAliases.has(alias)) return true;
+      for (const recorded of rejectedIds) if (sharesTruncatedId(recorded, id)) return true;
       return false;
     };
     const pushCall = (id: string, array: any[], index: number, name?: unknown): void => {
@@ -5426,7 +5531,10 @@ export default async function cindyBridge(piApi: any) {
       // 成功字段(output)的结果永不构成证据，直接保留。
       front.drop = info === undefined
         || (info.evidenceField === false ? false : isValidatorRejectionText(info.text, front.name));
-      if (front.drop) markRemoval(front.array, front.index);
+      if (front.drop) {
+        markRemoval(front.array, front.index);
+        recoveryNotes.add(rejectedToolCallRecoveryText(front.name, info?.text));
+      }
       return front.drop;
     };
     for (let j = 0; j < payload[key].length; j++) {
@@ -5488,7 +5596,10 @@ export default async function cindyBridge(piApi: any) {
       }
     }
     for (const queue of pendingCalls.values()) {
-      for (const call of queue) markRemoval(call.array, call.index);
+      for (const call of queue) {
+        markRemoval(call.array, call.index);
+        recoveryNotes.add(rejectedToolCallRecoveryText(call.name));
+      }
     }
     if (!removals.size) return payload;
     const rebuild = (array: any[]): any[] => {
@@ -5592,6 +5703,12 @@ export default async function cindyBridge(piApi: any) {
       return orphaned.size ? entries.filter((entry) => !orphaned.has(entry)) : entries;
     };
     const finalMessages = key === 'input' ? dropOrphanedReasoning(keptMessages, payload[key]) : keptMessages;
+    const withRecovery = (entries: any[]): any => {
+      const nextPayload = { ...payload, [key]: entries };
+      return recoveryNotes.size
+        ? appendRejectedToolCallRecovery(nextPayload, key, [...recoveryNotes].join('\n\n'))
+        : nextPayload;
+    };
     if (key === 'contents') {
       // Gemini 多轮要求 user/model 严格交替；整轮剔除后可能留下连续同角色轮
       // （如携带被拒 functionResponse 的 user 轮被删，前后两个 model 轮相邻）。
@@ -5603,9 +5720,9 @@ export default async function cindyBridge(piApi: any) {
           merged[merged.length - 1] = { ...last, parts: [...last.parts, ...entry.parts] };
         } else merged.push(entry);
       }
-      return { ...payload, [key]: merged };
+      return withRecovery(merged);
     }
-    return { ...payload, [key]: finalMessages };
+    return withRecovery(finalMessages);
   }
   pi.on('before_provider_request', async (event, ctx) => {
     const preparationStarted = performance.now();

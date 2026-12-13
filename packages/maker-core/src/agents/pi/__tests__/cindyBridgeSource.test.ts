@@ -22,6 +22,7 @@ import { createInterface } from 'node:readline';
 import { runInNewContext } from 'node:vm';
 
 import ts from 'typescript';
+import { shortHash } from '@earendil-works/pi-ai/utils/hash';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -559,6 +560,13 @@ function loadRejectedToolCallFilter(): (
   ) => any;
   return (payload: any, rejectedIds: Set<string>) =>
     raw(payload, rejectedIds, joinTextBlocks);
+}
+
+function expectRejectedToolCallRecovery(value: unknown, toolName = 'codemode'): void {
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  expect(text).toContain('The previous ' + toolName + ' call was rejected');
+  expect(text).toContain('Retry the call with arguments that satisfy the tool schema.');
+  expect(text).not.toContain('Validation failed for tool "');
 }
 
 let compiledBridgeModuleCode: string | undefined;
@@ -1924,6 +1932,7 @@ describe('cindy-bridge extension source', () => {
     ]);
     expect(JSON.stringify(out)).not.toContain('call_bad');
     expect(JSON.stringify(out)).toContain('call_ok');
+    expectRejectedToolCallRecovery(out);
     expect(JSON.stringify(anthropic)).toContain('call_bad');
 
     const chat = {
@@ -1933,9 +1942,15 @@ describe('cindy-bridge extension source', () => {
         { role: 'assistant', content: null, tool_calls: [{ id: 'call_ok', type: 'function', function: { name: 'bash', arguments: '{"command":"ls"}' } }] },
       ],
     };
-    expect(filter(chat, rejected).messages).toEqual([
-      { role: 'assistant', content: null, tool_calls: [{ id: 'call_ok', type: 'function', function: { name: 'bash', arguments: '{"command":"ls"}' } }] },
-    ]);
+    const chatOut = filter(chat, rejected);
+    expect(chatOut.messages).toHaveLength(2);
+    expect(chatOut.messages[0]).toEqual({
+      role: 'assistant', content: null,
+      tool_calls: [{ id: 'call_ok', type: 'function', function: { name: 'bash', arguments: '{"command":"ls"}' } }],
+    });
+    expect(chatOut.messages[1].role).toBe('user');
+    expect(chatOut.messages[1].content).toContain('The validator rejected tool "codemode": bad');
+    expectRejectedToolCallRecovery(chatOut.messages[1].content);
 
     expect(filter(anthropic, new Set())).toBe(anthropic);
   });
@@ -1960,6 +1975,7 @@ describe('cindy-bridge extension source', () => {
     const out = filter(payload, new Set(['call_bad']));
     expect(out.messages.map((message: any) => message.role)).toEqual(['user']);
     expect(JSON.stringify(out)).not.toContain('call_bad');
+    expectRejectedToolCallRecovery(out);
   });
 
   it('also drops the top-level Responses function_call and keeps non-empty string content', () => {
@@ -1977,8 +1993,9 @@ describe('cindy-bridge extension source', () => {
       ],
     };
     const out = filter(responses, rejected);
-    expect(out.input.map((item: any) => item.call_id ?? item.role)).toEqual(['user', 'call_ok', 'call_ok']);
+    expect(out.input.map((item: any) => item.call_id ?? item.role)).toEqual(['user', 'call_ok', 'call_ok', 'user']);
     expect(JSON.stringify(out)).not.toContain('call_bad');
+    expectRejectedToolCallRecovery(out.input.at(-1));
     expect(JSON.stringify(responses)).toContain('call_bad');
 
     const chatWithText = {
@@ -1987,16 +2004,37 @@ describe('cindy-bridge extension source', () => {
         { role: 'tool', tool_call_id: 'call_bad', content: 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}' },
       ],
     };
-    expect(filter(chatWithText, rejected).messages).toEqual([
-      { role: 'assistant', content: '先说明一下现状。' },
-    ]);
+    const textOut = filter(chatWithText, rejected).messages;
+    expect(textOut).toHaveLength(2);
+    expect(textOut[0]).toEqual({ role: 'assistant', content: '先说明一下现状。' });
+    expect(textOut[1].role).toBe('user');
+    expectRejectedToolCallRecovery(textOut[1].content);
 
     const chatWithBlank = {
       messages: [
         { role: 'assistant', content: '   ', tool_calls: [{ id: 'call_bad', type: 'function', function: { name: 'codemode', arguments: '{}' } }] },
       ],
     };
-    expect(filter(chatWithBlank, rejected).messages).toEqual([]);
+    const blankOut = filter(chatWithBlank, rejected).messages;
+    expect(blankOut).toHaveLength(1);
+    expect(blankOut[0].role).toBe('user');
+    expectRejectedToolCallRecovery(blankOut[0].content);
+  });
+
+  it('keeps corrective feedback when every call in a tool-only turn is rejected (codex P2)', () => {
+    const filter = loadRejectedToolCallFilter();
+    const rejection = 'Validation failed for tool "codemode": missing code\n\nReceived arguments:\n{}';
+    const out = filter({ messages: [
+      { role: 'assistant', content: null, tool_calls: [
+        { id: 'call_bad', type: 'function', function: { name: 'codemode', arguments: '{}' } },
+      ] },
+      { role: 'tool', tool_call_id: 'call_bad', content: rejection },
+    ] }, new Set(['call_bad']));
+    expect(out.messages).toHaveLength(1);
+    expect(out.messages[0].role).toBe('user');
+    expect(out.messages[0].content).toContain('The validator rejected tool "codemode": missing code');
+    expect(out.messages[0].content).toContain('Received arguments');
+    expectRejectedToolCallRecovery(out.messages[0].content);
   });
 
   it('drops a Responses reasoning item whose only following call is rejected (codex P1)', () => {
@@ -2071,24 +2109,29 @@ describe('cindy-bridge extension source', () => {
       ],
     };
     const out = filter(google, rejected);
-    expect(out.contents).toEqual([
-      { role: 'user', parts: [{ text: 'go' }] },
-      { role: 'model', parts: [
-        { text: 'trying' },
-        { functionCall: { id: 'call_ok', name: 'bash', args: {} } },
-      ] },
-      { role: 'user', parts: [
-        { functionResponse: { id: 'call_ok', name: 'bash', response: { output: 'a.txt' } } },
-      ] },
-    ]);
+    expect(out.contents).toHaveLength(3);
+    expect(out.contents[0]).toEqual({ role: 'user', parts: [{ text: 'go' }] });
+    expect(out.contents[1]).toEqual({ role: 'model', parts: [
+      { text: 'trying' },
+      { functionCall: { id: 'call_ok', name: 'bash', args: {} } },
+    ] });
+    expect(out.contents[2].role).toBe('user');
+    expect(out.contents[2].parts[0]).toEqual({
+      functionResponse: { id: 'call_ok', name: 'bash', response: { output: 'a.txt' } },
+    });
+    expectRejectedToolCallRecovery(out.contents[2].parts[1].text);
     expect(JSON.stringify(google)).toContain('call_bad');
 
-    expect(filter({
+    const withoutModel = filter({
       contents: [
         { role: 'model', parts: [{ functionCall: { id: 'call_bad', name: 'codemode', args: {} } }] },
         { role: 'user', parts: [{ text: 'keep' }] },
       ],
-    }, rejected).contents).toEqual([{ role: 'user', parts: [{ text: 'keep' }] }]);
+    }, rejected).contents;
+    expect(withoutModel).toHaveLength(1);
+    expect(withoutModel[0].role).toBe('user');
+    expect(withoutModel[0].parts[0]).toEqual({ text: 'keep' });
+    expectRejectedToolCallRecovery(withoutModel[0].parts[1].text);
 
     const noIdsInput = {
       contents: [{ role: 'model', parts: [{ functionCall: { name: 'codemode', args: {} } }] }],
@@ -2159,8 +2202,9 @@ describe('cindy-bridge extension source', () => {
       ],
     };
     const out = filter(google, rejected);
-    expect(out.contents.map((entry: any) => entry.role)).toEqual(['user', 'model']);
+    expect(out.contents.map((entry: any) => entry.role)).toEqual(['user', 'model', 'user']);
     expect(out.contents[1].parts.map((part: any) => part.text)).toEqual(['trying', 'switched to direct call']);
+    expectRejectedToolCallRecovery(out.contents[2].parts[0].text);
     expect(JSON.stringify(out)).not.toContain('call_bad');
     expect(JSON.stringify(google)).toContain('call_bad');
   });
@@ -2200,7 +2244,10 @@ describe('cindy-bridge extension source', () => {
       ],
     };
     const out = filter(unknown, new Set(['call_bad']));
-    expect(out.contents).toEqual([]);
+    expect(out.contents).toHaveLength(1);
+    expect(out.contents[0].role).toBe('user');
+    expectRejectedToolCallRecovery(out.contents[0].parts[0].text);
+    expect(JSON.stringify(out)).not.toContain('call_bad');
   });
 
   it('keeps legitimate turns that reuse a rejected tool call id (greptile P1)', () => {
@@ -2220,9 +2267,12 @@ describe('cindy-bridge extension source', () => {
       ],
     };
     const out = filter(chat, rejected);
-    expect(out.messages.map((message: any) => message.content)).toEqual([
+    expect(out.messages).toHaveLength(6);
+    expect(out.messages.slice(0, 5).map((message: any) => message.content)).toEqual([
       'q1', null, 'first ok', null, 'retried ok',
     ]);
+    expect(out.messages[5].role).toBe('user');
+    expectRejectedToolCallRecovery(out.messages[5].content);
     expect(out.messages.filter((message: any) => message.role === 'assistant').length).toBe(2);
   });
 
@@ -2240,12 +2290,16 @@ describe('cindy-bridge extension source', () => {
       ],
     };
     const out = filter(google, rejected);
-    expect(out.contents).toEqual([
-      { role: 'user', parts: [{ text: 'q' }] },
-      { role: 'model', parts: [{ functionCall: { id: 'call_dup', name: 'codemode', args: {} } }] },
-      { role: 'user', parts: [{ functionResponse: { id: 'call_dup', name: 'codemode', response: 'first ok' } }] },
-    ]);
-    expect(out.contents.length).toBe(3);
+    expect(out.contents).toHaveLength(3);
+    expect(out.contents[0]).toEqual({ role: 'user', parts: [{ text: 'q' }] });
+    expect(out.contents[1]).toEqual({
+      role: 'model', parts: [{ functionCall: { id: 'call_dup', name: 'codemode', args: {} } }],
+    });
+    expect(out.contents[2].role).toBe('user');
+    expect(out.contents[2].parts[0]).toEqual({
+      functionResponse: { id: 'call_dup', name: 'codemode', response: 'first ok' },
+    });
+    expectRejectedToolCallRecovery(out.contents[2].parts[1].text);
   });
 
   it('keeps a reused id whose result merely quotes the validation prefix (codex P2)', () => {
@@ -2314,13 +2368,20 @@ describe('cindy-bridge extension source', () => {
         { role: 'tool', tool_call_id: 'ok', content: 'ordinary failure' },
       ],
     });
-    const expectedMessages = [
+    const keptMessages = [
       { role: 'user', content: 'go' },
       { role: 'assistant', content: null, tool_calls: [
         { id: 'ok', type: 'function', function: { name: 'bash' } },
       ] },
       { role: 'tool', tool_call_id: 'ok', content: 'ordinary failure' },
     ];
+    const expectRecoveredRequest = (messages: any[]): void => {
+      expect(messages).toHaveLength(4);
+      expect(messages.slice(0, 3)).toEqual(keptMessages);
+      expect(messages[3].role).toBe('user');
+      expect(messages[3].content).toContain('The previous codemode call was rejected');
+      expect(messages[3].content).not.toContain('Validation failed for tool "');
+    };
     const model = { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } };
     const ctx = { model, ui: { notify: vi.fn() } };
     const request = async (live: Awaited<ReturnType<typeof loadRejectedRequestHooks>>) =>
@@ -2329,7 +2390,7 @@ describe('cindy-bridge extension source', () => {
     const live = await loadRejectedRequestHooks();
     await live.fire('tool_execution_end', { isError: true, toolCallId: longId, toolName: 'codemode',
       result: { content: [{ type: 'text', text: rejectionText }] } }, ctx);
-    expect((await request(live)).messages).toEqual(expectedMessages);
+    expectRecoveredRequest((await request(live)).messages);
 
     const restarted = await loadRejectedRequestHooks();
     await restarted.fire('session_start', {}, {
@@ -2342,7 +2403,7 @@ describe('cindy-bridge extension source', () => {
       ui: { notify: vi.fn() },
       modelRegistry: { getAll: () => [] },
     });
-    expect((await request(restarted)).messages).toEqual(expectedMessages);
+    expectRecoveredRequest((await request(restarted)).messages);
   });
 
   it('replays rejection evidence after the active branch changes (codex P2)', async () => {
@@ -2429,6 +2490,136 @@ describe('cindy-bridge extension source', () => {
     expect(wire).not.toContain('call_custom');
     expect(wire).not.toContain('fc_custom');
     expect(wire).toContain('call_ok');
+  });
+
+  it('matches Responses calls after native id shortening (codex P2)', async () => {
+    const rejectionText = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+    const nativeCallId = 'call+' + 'a'.repeat(90);
+    const nativeItemId = 'fc/' + 'b'.repeat(90);
+    const nativeCompositeId = nativeCallId + '|' + nativeItemId;
+    const nativePlainId = 'call+' + 'e'.repeat(90);
+    const wireCompositeId = nativeCallId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+    const wirePlainId = nativePlainId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+    const ctx = { model: { api: 'openai-responses', provider: 'openai' }, ui: { notify: vi.fn() } };
+    const live = await loadRejectedRequestHooks();
+    for (const toolCallId of [nativeCompositeId, nativePlainId]) {
+      await live.fire('tool_execution_end', {
+        isError: true, toolCallId, toolName: 'codemode',
+        result: { content: [{ type: 'text', text: rejectionText }] },
+      }, ctx);
+    }
+    const payload = { input: [
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'go' }] },
+      { type: 'function_call', id: 'fc_wire_composite', call_id: wireCompositeId, name: 'codemode', arguments: '{}' },
+      { type: 'function_call_output', call_id: wireCompositeId, output: rejectionText },
+      { type: 'function_call', id: 'fc_wire_plain', call_id: wirePlainId, name: 'codemode', arguments: '{}' },
+      { type: 'function_call_output', call_id: wirePlainId, output: rejectionText },
+      { type: 'function_call', id: 'fc_ok', call_id: 'call_ok', name: 'bash', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'call_ok', output: 'a.txt' },
+    ] };
+    const out = await live.fire('before_provider_request', { payload }, ctx);
+    const wire = JSON.stringify(out);
+    expect(wire).not.toContain(wireCompositeId);
+    expect(wire).not.toContain(wirePlainId);
+    expect(wire).toContain('call_ok');
+    expectRejectedToolCallRecovery(out.input.at(-1));
+  });
+
+  it('matches a Chat call after the native id is shortened to 40 characters (codex P2)', async () => {
+    const rejectionText = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+    const nativeCallId = 'call_' + 'c'.repeat(90);
+    const wireCallId = nativeCallId.slice(0, 40);
+    const ctx = { model: { api: 'openai-completions', provider: 'openai', compat: { maxToolCallIdLength: 64 } },
+      ui: { notify: vi.fn() } };
+    const live = await loadRejectedRequestHooks();
+    await live.fire('tool_execution_end', {
+      isError: true, toolCallId: nativeCallId, toolName: 'codemode',
+      result: { content: [{ type: 'text', text: rejectionText }] },
+    }, ctx);
+    const payload = { messages: [
+      { role: 'assistant', content: null, tool_calls: [
+        { id: wireCallId, type: 'function', function: { name: 'codemode', arguments: '{}' } },
+      ] },
+      { role: 'tool', tool_call_id: wireCallId, content: rejectionText },
+      { role: 'assistant', content: null, tool_calls: [
+        { id: 'call_ok', type: 'function', function: { name: 'bash', arguments: '{}' } },
+      ] },
+      { role: 'tool', tool_call_id: 'call_ok', content: 'a.txt' },
+    ] };
+    const out = await live.fire('before_provider_request', { payload }, ctx);
+    const wire = JSON.stringify(out);
+    expect(wire).not.toContain(wireCallId);
+    expect(wire).toContain('call_ok');
+    expectRejectedToolCallRecovery(out.messages.at(-1));
+  });
+
+  it('matches a Chat composite id after the serializer hashes it (codex P2)', async () => {
+    const rejectionText = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+    const nativeCallId = 'call_' + 'c'.repeat(30);
+    const nativeItemId = 'fc_' + 'd'.repeat(30);
+    const nativeCompositeId = nativeCallId + '|' + nativeItemId;
+    const hash = shortHash(nativeCompositeId).slice(0, 8);
+    const wireCallId = nativeCallId.slice(0, 40 - hash.length - 1) + '_' + hash;
+    const ctx = { model: { api: 'openai-completions', provider: 'openai', compat: { maxToolCallIdLength: 64 } },
+      ui: { notify: vi.fn() } };
+    const live = await loadRejectedRequestHooks();
+    await live.fire('tool_execution_end', {
+      isError: true, toolCallId: nativeCompositeId, toolName: 'codemode',
+      result: { content: [{ type: 'text', text: rejectionText }] },
+    }, ctx);
+    const payload = { messages: [
+      { role: 'assistant', content: null, tool_calls: [
+        { id: wireCallId, type: 'function', function: { name: 'codemode', arguments: '{}' } },
+      ] },
+      { role: 'tool', tool_call_id: wireCallId, content: rejectionText },
+    ] };
+    const out = await live.fire('before_provider_request', { payload }, ctx);
+    const wire = JSON.stringify(out);
+    expect(wire).not.toContain(wireCallId);
+    expect(out.messages).toHaveLength(1);
+    expectRejectedToolCallRecovery(out.messages[0]);
+  });
+
+  it('matches a Google call after sanitization and shortening (codex P2)', async () => {
+    const rejectionText = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+    const nativeCallId = 'call+' + 'd'.repeat(90);
+    const wireCallId = nativeCallId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+    const ctx = { model: { api: 'google-generative-ai' }, ui: { notify: vi.fn() } };
+    const live = await loadRejectedRequestHooks();
+    await live.fire('tool_execution_end', {
+      isError: true, toolCallId: nativeCallId, toolName: 'codemode',
+      result: { content: [{ type: 'text', text: rejectionText }] },
+    }, ctx);
+    const payload = { contents: [
+      { role: 'user', parts: [{ text: 'go' }] },
+      { role: 'model', parts: [
+        { functionCall: { id: wireCallId, name: 'codemode', args: {} } },
+      ] },
+      { role: 'user', parts: [
+        { functionResponse: { id: wireCallId, name: 'codemode', response: { error: rejectionText } } },
+      ] },
+    ] };
+    const out = await live.fire('before_provider_request', { payload }, ctx);
+    const wire = JSON.stringify(out);
+    expect(wire).not.toContain(wireCallId);
+    expect(out.contents).toHaveLength(1);
+    expectRejectedToolCallRecovery(out.contents[0].parts.at(-1).text);
+  });
+
+  it('does not match a different long id that shares a rejected prefix (codex P2)', () => {
+    const filter = loadRejectedToolCallFilter();
+    const rejectionText = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+    const rejectedId = 'call_' + 'a'.repeat(80);
+    const otherId = 'call_' + 'a'.repeat(40) + 'b'.repeat(40);
+    const out = filter({ messages: [
+      { role: 'assistant', content: null, tool_calls: [
+        { id: otherId, type: 'function', function: { name: 'codemode' } },
+      ] },
+      { role: 'tool', tool_call_id: otherId, content: rejectionText },
+    ] }, new Set([rejectedId]));
+    expect(out.messages).toHaveLength(2);
+    expect(JSON.stringify(out)).toContain(otherId);
+    expect(JSON.stringify(out)).not.toContain('The previous');
   });
 
   it('replays a persisted Responses composite rejection at session start (codex P1)', async () => {
