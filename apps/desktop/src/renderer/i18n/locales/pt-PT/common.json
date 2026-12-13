@@ -1131,11 +1131,6 @@
       "addedAccounts_many": "{{count}} contas adicionadas ao grupo de fornecedores de {{provider}}"
     }
   },
-  "schedulerNodeMissing": {
-    "generate": "Instale o Node.js, adicione a pasta do executável ao PATH usado para iniciar o Cindy e reinicie o Cindy. Gere novamente a verificação prévia.",
-    "title": "Estas automatizações precisam do Node.js",
-    "repair": "O Cindy não encontra node no PATH. Se necessário, instale o Node.js. Execute node -p process.execPath no terminal. Em cada automatização, substitua apenas xdt-node pelo caminho absoluto entre aspas e mantenha os argumentos. Teste a verificação prévia e guarde."
-  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Ajustar à largura",
@@ -1307,19 +1302,6 @@
   "appBadge": {
     "attentionCount": "Tarefas que precisam de atenção: {{count}}"
   },
-  "deviceTerminal": {
-    "title": "Terminal",
-    "openFailed": "Não foi possível abrir o terminal",
-    "ended": "Ligação SSH terminada",
-    "disconnected": "Desligado (código de saída {{code}})",
-    "reconnect": "Voltar a ligar",
-    "retry": "Tentar novamente",
-    "errors": {
-      "SSH_NOT_READY": "O SSH deste dispositivo ainda não está pronto",
-      "SSH_NOT_FOUND": "Não foi encontrado o comando ssh neste computador",
-      "SPAWN_FAILED": "Não foi possível iniciar o terminal"
-    }
-  },
   "remoteDesktop": {
     "windowsTitle": "Controlo do ecrã de bloqueio",
     "windowsready": "Ativado para este processo de Cindy. Reiniciar Cindy requer novamente autorização de administrador.",
@@ -1387,6 +1369,10 @@
     "zoomOut": "Reduzir",
     "fit": "Ajustar à janela",
     "display": "Ecrã",
+    "followWindow": "Seguir a janela ativa",
+    "moveWindowHere": "Mover a janela ativa para aqui",
+    "windowOnDisplay": "Janela em {{display}} · Mudar",
+    "moveWindowFailed": "Não foi possível mover esta janela. Tente mudar de ecrã.",
     "gestureHint": "Junte ou afaste os dedos para ampliar ou reduzir. Desloque com dois dedos; Mover vista permite deslocar a vista. Mantenha premido e depois mova para arrastar.",
     "textPlaceholder": "Escrever no computador",
     "sendText": "Enviar texto",
@@ -1407,6 +1393,7 @@
     "directConnection": "Direto para o computador",
     "videoRelay": "Relay de vídeo do servidor",
     "screenshotRelay": "Relay de capturas de ecrã do servidor",
+    "networkRoundTrip": "Ida e volta {{value}} ms",
     "packetLoss": "Perda {{value}}",
     "shortcut": {
       "open": "Abrir ambiente de trabalho remoto",
@@ -12910,6 +12897,14 @@
       "styleTweaksSubmitting": "A enviar comentário…",
       "styleReset": "Repor",
       "styleTextLabel": "Texto",
+      "bookmarks": {
+        "title": "Os meus favoritos",
+        "add": "Adicionar aos favoritos",
+        "edit": "Editar favorito",
+        "remove": "Remover dos favoritos",
+        "empty": "Abra uma página e clique em ☆ na barra de endereços para a adicionar aos favoritos.",
+        "failed": "Não foi possível aceder aos favoritos. Tente novamente."
+      },
       "moreTools": "Mais",
       "openInSystemBrowser": "Abrir no navegador do sistema",
       "copyLink": "Copiar ligação",
@@ -15001,6 +14996,8 @@
               "resume": "Retomar"
             }
           },
+          "botReplyInThread": "Respostas dos bots em tópicos",
+          "botReplyInThreadHint": "A Cindy do grupo e os amigos respondem no tópico da mensagem original. Os tópicos existentes não mudam.",
           "topicModeSection": "Modo de tópicos",
           "topicMode": "Modo de tópicos",
           "topicModeHint": "Cada publicação principal inicia um tópico e as respostas ficam dentro dele. O proprietário e os administradores podem alternar a qualquer momento.",
@@ -18754,6 +18751,7 @@
       "label_many": "{{count}} novas mensagens"
     },
     "messageNavRail": {
+      "answeredQuestion": "Pergunta respondida",
       "onlyMine": "Mostrar apenas as minhas perguntas",
       "showAll": "Mostrar todas as perguntas",
       "you": "Eu",
@@ -18859,6 +18857,7 @@
       "acpPluginUpdateInterrupted": "O plugin do motor foi parado para uma atualização, interrompendo esta resposta. Podes continuar nesta tarefa depois de reiniciar.",
       "byokModelRelayRevoked": "A autorização para utilizar os modelos BYOK da empresa deixou de ser válida. Verifique se ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este motor de plugin para o modelo. Escolhe outro modelo para continuar.",
+      "acpModelNotOffered": "O motor do plugin não disponibilizou o modelo selecionado ao iniciar.",
       "turnPolicyUnsupported": "Este motor não permite confirmar as permissões de cada mensagem como a conversa exige. Escolha outro, como o Codex, e reenvie a mensagem na conversa original.",
       "chooseAnotherModel": "Escolher outro modelo",
       "replyFailed": "Não foi possível concluir a resposta",
@@ -24543,12 +24542,18 @@
       "leadAssignsWork": "Lead atribui todo o trabalho",
       "anotherComputerHint": "Escolhe um computador para adicionar um membro",
       "onlyThisComputer": "Apenas este computador está disponível. Todos os membros são executados aqui.",
+      "alreadyOnTeam": "Já faz parte da equipa",
+      "appendTitle": "Adicionar membros à equipa",
+      "appendMembers_one": "Adicionar {{count}} membro",
+      "appendMembers_many": "Adicionar {{count}} membros",
+      "appendMembers_other": "Adicionar {{count}} membros",
       "emptyTeam": "Ainda não há membros",
       "taskDirectory": "Diretório da tarefa",
       "followLeadProject": "Seguir Lead",
       "companionModel": "Modelo do amigo",
       "acpEngine": "ACP",
       "companionBadge": "Amigo",
+      "fillInitialTask": "Inserir uma tarefa inicial habitual: {{task}}",
       "waitForLead": "Os membros sem instruções iniciais aguardam pelas indicações de Lead.",
       "closeAddMember": "Fechar a adição de membros",
       "addMemberHint": "Escolhe uma função para adicionar um membro e ajusta as definições à direita.",
@@ -24581,12 +24586,18 @@
         },
         "blank": "Configuração em branco",
         "modified": "Por guardar",
-        "saveChanges": "Guardar alterações à equipa",
         "restore": "Restaurar a equipa guardada",
-        "removeModifiedWarning": "Esta equipa tem alterações por guardar. Ao removê-la das equipas guardadas, essas alterações também serão descartadas.",
-        "keepFavorite": "Manter"
+        "removeConfirmTitle": "Remover a equipa guardada?",
+        "removeConfirmBody": "A equipa «{{name}}» será removida das equipas guardadas. As equipas e os membros já criados não serão afetados.",
+        "removeConfirm": "Remover",
+        "update": "Atualizar equipa guardada",
+        "updateNamed": "Atualizar a equipa guardada «{{name}}»",
+        "updateMenu": "Atualizar «{{name}}»",
+        "saveOptions": "Opções de gravação",
+        "saveAsNew": "Guardar como nova equipa"
       },
       "templates": "Modelos de equipa",
+      "modifiedTemplate": "Alterado",
       "developmentReview": "Desenvolvimento + revisão",
       "developmentTest": "Desenvolvimento + testes",
       "delivery": "Entrega completa",
@@ -24606,6 +24617,7 @@
       "planner": "Configuração da equipa",
       "engineAndModel": "Motor e modelo",
       "permission": "Permissões",
+      "memberPermissionLabel": "Permissão: {{mode}}",
       "removeSelectedMember": "Remover este membro",
       "selectMember": "Selecione um membro para editar",
       "selectMemberHint": "Altere aqui a tarefa, o modelo, as permissões, o projeto e o computador. Clique numa zona vazia para limpar a seleção.",
@@ -24858,6 +24870,7 @@
       "budgetLimited": "Limite atingido",
       "usageLimited": "Utilização limitada",
       "capacityLimited": "Serviço do modelo ocupado",
+      "waiting": "À espera",
       "networkWaiting": "A aguardar rede"
     },
     "turns": "{{used}} turnos",
@@ -24885,7 +24898,6 @@
     "capacityRetryAt": "Nova tentativa às {{time}}",
     "usageResumeNotice": "Limite de utilização reposto — a retomar o objetivo",
     "capacityRetryNotice": "O serviço do modelo estava ocupado — a tentar o objetivo novamente",
-    "networkResumeNotice": "Rede restabelecida — a retomar o objetivo",
     "complete": {
       "record": "Objetivo alcançado · {{turns}} turnos · {{duration}}"
     },
@@ -24912,7 +24924,9 @@
       "failed": "Não foi possível definir o objetivo",
       "set": "Objetivo definido — a trabalhar para o alcançar",
       "cleared": "Objetivo removido"
-    }
+    },
+    "wake": "Acordar objetivo",
+    "networkResumeNotice": "Rede restabelecida — a retomar o objetivo"
   },
   "review": {
     "sessionTitle": "Revisão · {{title}}",
@@ -28344,6 +28358,24 @@
       "noAttentionTasks": "Nenhuma tarefa a aguardar a sua atenção",
       "notificationsMuted": "Notificações silenciadas para esta tarefa",
       "notificationsUnmuted": "Notificações reativadas para esta tarefa"
+    }
+  },
+  "schedulerNodeMissing": {
+    "generate": "Instale o Node.js, adicione a pasta do executável ao PATH usado para iniciar o Cindy e reinicie o Cindy. Gere novamente a verificação prévia.",
+    "title": "Estas automatizações precisam do Node.js",
+    "repair": "O Cindy não encontra node no PATH. Se necessário, instale o Node.js. Execute node -p process.execPath no terminal. Em cada automatização, substitua apenas xdt-node pelo caminho absoluto entre aspas e mantenha os argumentos. Teste a verificação prévia e guarde."
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Não foi possível abrir o terminal",
+    "ended": "Ligação SSH terminada",
+    "disconnected": "Desligado (código de saída {{code}})",
+    "reconnect": "Voltar a ligar",
+    "retry": "Tentar novamente",
+    "errors": {
+      "SSH_NOT_READY": "O SSH deste dispositivo ainda não está pronto",
+      "SSH_NOT_FOUND": "Não foi encontrado o comando ssh neste computador",
+      "SPAWN_FAILED": "Não foi possível iniciar o terminal"
     }
   },
   "cloudComputer": {

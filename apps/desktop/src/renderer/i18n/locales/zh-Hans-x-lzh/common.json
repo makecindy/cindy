@@ -1101,11 +1101,6 @@
       "deleted": "已删 {{provider}} 之机组"
     }
   },
-  "schedulerNodeMissing": {
-    "generate": "请装 Node.js，将其执行档所在目录加入启动 Cindy 所用之 PATH，再启 Cindy，重制执行前检查。",
-    "title": "下列自动化须用 Node.js",
-    "repair": "Cindy 于 PATH 中未寻得 node。若未安装，先装 Node.js。于终端机执行 node -p process.execPath 以取绝对路径。逐项编辑，仅以引号括此路径替换 xdt-node，余参数照旧。测试执行前检查后储存。"
-  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "适宽",
@@ -1277,19 +1272,6 @@
   "appBadge": {
     "attentionCount": "待察之差事：{{count}}"
   },
-  "deviceTerminal": {
-    "title": "终端",
-    "openFailed": "终端未能开启",
-    "ended": "SSH 连接已终",
-    "disconnected": "连接已断（退出码 {{code}}）",
-    "reconnect": "重连",
-    "retry": "再试",
-    "errors": {
-      "SSH_NOT_READY": "此设备之 SSH 尚未就绪",
-      "SSH_NOT_FOUND": "本机未见 ssh 指令",
-      "SPAWN_FAILED": "终端未能启动"
-    }
-  },
   "remoteDesktop": {
     "windowsTitle": "锁屏操控",
     "windowsready": "已为此番运行之 Cindy 启用。重启 Cindy 后，须再由管理员授权。",
@@ -1357,6 +1339,10 @@
     "zoomOut": "缩之",
     "fit": "适窗口",
     "display": "显示器",
+    "followWindow": "随窗换屏",
+    "moveWindowHere": "移此窗至本屏",
+    "windowOnDisplay": "窗在 {{display}} · 前往",
+    "moveWindowFailed": "此窗不可移，请换屏。",
     "gestureHint": "双指缩放；双指移动可卷动，移画面模式下可平移。长按而后移动可拖曳。",
     "textPlaceholder": "于机上输入文字",
     "sendText": "遣文字",
@@ -1377,6 +1363,7 @@
     "directConnection": "直连此机",
     "videoRelay": "经服务器转影",
     "screenshotRelay": "经服务器转图",
+    "networkRoundTrip": "网络往返 {{value}} ms",
     "packetLoss": "失包 {{value}}",
     "shortcut": {
       "open": "启远程桌面",
@@ -12744,6 +12731,14 @@
       "styleTweaksSubmitting": "方呈评语…",
       "styleReset": "复原",
       "styleTextLabel": "字",
+      "bookmarks": {
+        "title": "吾之书签",
+        "add": "添书签",
+        "edit": "改书签",
+        "remove": "删书签",
+        "empty": "启网页，点地址栏中 ☆ 以添书签。",
+        "failed": "书签读写未成，请再试。"
+      },
       "moreTools": "余者",
       "openInSystemBrowser": "以系统浏览器启之",
       "copyLink": "录链接",
@@ -14802,6 +14797,8 @@
               "resume": "恢复"
             }
           },
+          "botReplyInThread": "机器人于话题中答",
+          "botReplyInThreadHint": "启之，群中 Cindy 与同伴皆于原言下作答。已有话题如故。",
           "topicModeSection": "话题之制",
           "topicMode": "话题之制",
           "topicModeHint": "主堂每一发皆成一题，诸议尽归其内。群长与管事可随时改易。",
@@ -18504,6 +18501,7 @@
       "label_other": "新讯 {{count}} 条"
     },
     "messageNavRail": {
+      "answeredQuestion": "已答之问",
       "onlyMine": "但观吾问",
       "showAll": "尽显诸问",
       "you": "君",
@@ -18598,6 +18596,7 @@
       "acpPluginUpdateInterrupted": "引擎法器因更新而止，本轮中断。重启后，可于原任务续行。",
       "byokModelRelayRevoked": "企业 BYOK 模型调用之授权已失效。请察尚有调用之权，而后再试。",
       "byokPluginBindingRemoved": "管理员已停用此模型之法器引擎。另择模型以继续。",
+      "acpModelNotOffered": "上次启动，法器引擎未备所选模型。",
       "turnPolicyUnsupported": "此引擎不能逐条核权。请易用他者（如 Codex），再于原处发讯。",
       "chooseAnotherModel": "另择模型",
       "replyFailed": "答未竟",
@@ -24128,12 +24127,16 @@
       "leadAssignsWork": "皆由 Lead 分事",
       "anotherComputerHint": "择一机以增员",
       "onlyThisComputer": "今惟此机可用，诸员皆在此运行",
+      "alreadyOnTeam": "已在团队",
+      "appendTitle": "为团队增员",
+      "appendMembers_other": "增 {{count}} 人",
       "emptyTeam": "尚无成员",
       "taskDirectory": "任务目录",
       "followLeadProject": "从 Lead",
       "companionModel": "同伴自有模型",
       "acpEngine": "ACP",
       "companionBadge": "同伴",
+      "fillInitialTask": "填入常用首件差事：{{task}}",
       "waitForLead": "未有初命之员，待 Lead 分事。",
       "closeAddMember": "闭增员窗",
       "addMemberHint": "择一职即增其员，细目于右改之。",
@@ -24166,12 +24169,18 @@
         },
         "blank": "空白编排",
         "modified": "有改未存",
-        "saveChanges": "存团队之改",
         "restore": "复所存团队之旧",
-        "removeModifiedWarning": "此团队尚有未存之改，自常用团队移除，则改亦失。",
-        "keepFavorite": "暂缓"
+        "removeConfirmTitle": "移常用团队乎？",
+        "removeConfirmBody": "「{{name}}」将移出常用团队，已立之团队与成员无碍。",
+        "removeConfirm": "移除",
+        "update": "更新常用团队",
+        "updateNamed": "更新常用团队「{{name}}」",
+        "updateMenu": "更新「{{name}}」",
+        "saveOptions": "存录选项",
+        "saveAsNew": "另存为新常用团队"
       },
       "templates": "通用范式",
+      "modifiedTemplate": "已改",
       "developmentReview": "营造与审阅",
       "developmentTest": "营造与试验",
       "delivery": "全务交付",
@@ -24189,6 +24198,7 @@
       "planner": "团队编排",
       "engineAndModel": "引擎与模型",
       "permission": "权限",
+      "memberPermissionLabel": "权限：{{mode}}",
       "removeSelectedMember": "移除此成员",
       "selectMember": "择一员以设之",
       "selectMemberHint": "于此改其任事、模型、权限、项目及所用之机。点空处，可释所选。",
@@ -24438,6 +24448,7 @@
       "budgetLimited": "已至限",
       "usageLimited": "耗用受限",
       "capacityLimited": "模型繁忙",
+      "waiting": "等待中",
       "networkWaiting": "候网络复通"
     },
     "turns": "{{used}} 轮",
@@ -24465,7 +24476,6 @@
     "capacityRetryAt": "{{time}} 再试",
     "usageResumeNotice": "耗用已复，续推目标",
     "capacityRetryNotice": "模型服务繁忙，方再试目标",
-    "networkResumeNotice": "网络已复，续推目标",
     "complete": {
       "record": "目标已达 · {{turns}} 轮 · 历时 {{duration}}"
     },
@@ -24492,7 +24502,9 @@
       "failed": "设目标未成",
       "set": "目标已设，自此推进",
       "cleared": "目标已清"
-    }
+    },
+    "wake": "唤醒目标",
+    "networkResumeNotice": "网络已复，续推目标"
   },
   "review": {
     "sessionTitle": "审 · {{title}}",
@@ -27853,6 +27865,24 @@
       "noAttentionTasks": "今无待办差事",
       "notificationsMuted": "已静此差事报讯",
       "notificationsUnmuted": "已复此差事报讯"
+    }
+  },
+  "schedulerNodeMissing": {
+    "generate": "请装 Node.js，将其执行档所在目录加入启动 Cindy 所用之 PATH，再启 Cindy，重制执行前检查。",
+    "title": "下列自动化须用 Node.js",
+    "repair": "Cindy 于 PATH 中未寻得 node。若未安装，先装 Node.js。于终端机执行 node -p process.execPath 以取绝对路径。逐项编辑，仅以引号括此路径替换 xdt-node，余参数照旧。测试执行前检查后储存。"
+  },
+  "deviceTerminal": {
+    "title": "终端",
+    "openFailed": "终端未能开启",
+    "ended": "SSH 连接已终",
+    "disconnected": "连接已断（退出码 {{code}}）",
+    "reconnect": "重连",
+    "retry": "再试",
+    "errors": {
+      "SSH_NOT_READY": "此设备之 SSH 尚未就绪",
+      "SSH_NOT_FOUND": "本机未见 ssh 指令",
+      "SPAWN_FAILED": "终端未能启动"
     }
   },
   "cloudComputer": {

@@ -1,4 +1,4 @@
-import { authenticatedClientSingleton } from './host-cutover-launch.js';
+import { authenticatedClientSingleton, retireDesktopTransports } from './host-cutover-launch.js';
 import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import {
   cleanupLegacyDevShortcutOnce,
@@ -11312,7 +11312,12 @@ onQuit('review-artifact-snapshots', cleanupActiveReviewArtifactSnapshots, 'async
 onQuit('lsp-pool', shutdownLspServerPool, 'async');
 onQuit('orca-idle-watcher', () => stopOrcaIdleWatcher(), 'sync');
 onQuit('pi-idle-release-watcher', () => stopPiIdleReleaseWatcher(), 'sync');
-onQuit('im', () => stopImConnection('quit'), 'async');
+onQuit('im', () => {
+  if (!app.isPackaged || process.platform !== 'darwin' || !process.argv.includes('--handover-to-host') ||
+      process.env.CINDY_HOST_API) return stopImConnection('quit');
+  return retireDesktopTransports(app.getPath('userData'), getActiveAppSession,
+    () => app.hasSingleInstanceLock() && !isAppSessionBoundaryPending(), () => stopImConnection('profile-handover'));
+}, 'async');
 onQuit(
   'pi-subagent-final-sweep',
   async () => {

@@ -11,6 +11,7 @@
     "all": "All",
     "mine": "Mine",
     "showAll": "Show all questions",
+    "answeredQuestion": "Answered question",
     "onlyMine": "Show only my questions"
   },
   "githubPrs": {
