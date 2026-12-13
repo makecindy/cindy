@@ -52,7 +52,7 @@ import {
   ambiguousBotGroupMentionLabels, BOT_GROUP_BROADCAST_MENTION_LABELS, resolveBotGroupMentions,
   splitBotGroupRelaySteps, stripLeadingBotGroupMentions,
 } from '../botGroupMentions.js';
-import { botGroupDeletedThreadRootIds, botGroupMessageHeadline, botGroupThreadMutationSignature, botGroupThreadReadSignature, canDeleteBotGroupMessage, canPostNewBotGroupTopic, chatGroupTalkRouteKey, groupLaneOfRouteKey, isBotGroupThreadShareAllowed, isChatOnlyGroupLane, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, normalizeBotGroupTopicTitle, resolveBotGroupEffectiveThreadRootId, BOT_GROUP_RUNTIME_FAILURE_CODES, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
+import { botGroupThreadMentionReads, botGroupDeletedThreadRootIds, botGroupMessageHeadline, botGroupThreadMutationSignature, botGroupThreadReadSignature, canDeleteBotGroupMessage, canPostNewBotGroupTopic, chatGroupTalkRouteKey, groupLaneOfRouteKey, isBotGroupThreadShareAllowed, isChatOnlyGroupLane, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, normalizeBotGroupTopicTitle, resolveBotGroupEffectiveThreadRootId, BOT_GROUP_RUNTIME_FAILURE_CODES, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
 
 it('labels eligible group computers from the directory without changing their routing IDs', () => {
   const computers = ['c', 'a', 'b'].map(id => ({ id, name: id }));
@@ -914,6 +914,16 @@ describe('in-group thread index filtering and quiet unread projection', () => {
     expect(botGroupThreadPreview({ ...row, unread: { count: 0, mentioned: false } }, 'mine')).toStrictEqual(latest);
     expect(botGroupThreadPreview({ ...row, lastMention: null }, 'mine')).toStrictEqual(latest);
     expect(botGroupThreadPreview({ ...row, lastReply: null }, 'all')).toBeNull();
+  });
+
+  it('excludes an individually read mention and focuses only an available unread alternative in the same thread', () => {
+    const stale = threads[2]!;
+    const remaining = { ...stale, lastMention: { messageId: 'earlier', authorName: 'Sam', text: '@me first', createdAt: 120 } };
+    const reads = botGroupThreadMentionReads('unread-mention:1:0#m-new,other', [remaining]);
+    expect(botGroupThreadPreview(stale, 'mine', reads)).toEqual({ authorName: 'Sam', text: '@me first', focusMessageId: 'earlier' });
+    expect(botGroupThreadPreview(stale, 'all', reads)?.text).toBe('@me deploy now');
+    expect(botGroupThreadPreview({ ...stale, rootId: 'other' }, 'mine', reads)).toBeNull();
+    expect(botGroupThreadPreview(stale, 'mine', botGroupThreadMentionReads('#m-new,earlier', [remaining]))).toBeNull();
   });
 
   it('only fills a visible active root missing from the index before its first reply', () => {

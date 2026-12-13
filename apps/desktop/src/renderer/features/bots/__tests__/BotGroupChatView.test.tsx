@@ -8726,6 +8726,7 @@ describe('sidebar topic reply navigation', () => {
     fireEvent.click(await screen.findByTestId('bot-group-threads-button'));
     const panel = await screen.findByTestId('bot-group-thread-list-panel');
     await within(panel).findByText('Unfollowed multi-mention topic');
+    expect(panel.textContent).not.toContain('@Me latest');
 
     expect(within(panel).getByText('bots.groupChat.server.thread.mentionedYou')).toBeTruthy();
     expect(panel.querySelector('[data-thread-index-unread="1"]')).toBeTruthy();

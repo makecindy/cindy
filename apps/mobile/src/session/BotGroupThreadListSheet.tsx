@@ -7,6 +7,7 @@ import {
   botGroupFollowedRootIds,
   botGroupLiveThreadsSignature,
   botGroupThreadTailMutationCursor,
+  botGroupThreadMentionReads,
   mergeBotGroupLiveThreadOverlay,
   mergeBotGroupServerThreadHeadPage,
   type BotGroupMessageView,
@@ -48,13 +49,13 @@ function formatCompactTime(at: number, t: (k: string, o?: Record<string, unknown
 
 function ThreadRow({
   thread,
-  filter,
+  preview,
   running,
   identityFor,
   onOpen,
 }: {
   thread: BotGroupThreadSummary;
-  filter: BotGroupThreadFilter;
+  preview: ReturnType<typeof botGroupThreadPreview>;
   running: boolean;
   identityFor: BotGroupIdentityLookup;
   onOpen(rootId: string, focusMessageId?: string): void;
@@ -63,7 +64,6 @@ function ThreadRow({
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const actionable = isBotGroupThreadActionable(thread);
-  const preview = botGroupThreadPreview(thread, filter);
   const openThread = () => onOpen(thread.rootId, preview?.focusMessageId);
   const runningLabel = t('groupChat.task.live.running');
   const snippet = preview
@@ -615,6 +615,10 @@ export function BotGroupThreadListSheet({
     return [];
   }, [debouncedQuery, filter, serverIndexEnabled, serverState.items, serverState.status, threadMutationSignature, threadReadSignature, threads]);
 
+  const mentionReads = useMemo(
+    () => filter === 'mine' && visible ? botGroupThreadMentionReads(threadReadSignature, threads) : undefined,
+    [filter, visible, threadReadSignature, threads],
+  );
   const runningIds = useMemo(() => runningBotGroupThreadIds(visible ? round : undefined), [visible, round]);
   const { unread, recent } = useMemo(() => {
     if (serverIndexEnabled && debouncedQuery) {
@@ -720,7 +724,7 @@ export function BotGroupThreadListSheet({
                     key={thread.rootId}
                     thread={thread}
                     identityFor={identityFor}
-                    filter={filter}
+                    preview={botGroupThreadPreview(thread, filter, mentionReads)}
                     running={runningIds.has(thread.rootId)}
                     onOpen={onSelect}
                   />
@@ -735,7 +739,7 @@ export function BotGroupThreadListSheet({
                     key={thread.rootId}
                     thread={thread}
                     identityFor={identityFor}
-                    filter={filter}
+                    preview={botGroupThreadPreview(thread, filter, mentionReads)}
                     running={runningIds.has(thread.rootId)}
                     onOpen={onSelect}
                   />

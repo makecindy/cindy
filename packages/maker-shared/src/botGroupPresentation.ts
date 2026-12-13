@@ -10,6 +10,7 @@ import {
   BOT_GROUP_ASSISTANT_NAME,
   botGroupFollowedRootIds,
   botGroupMessageHeadline,
+  type botGroupThreadMentionReads,
   isBotGroupPlanOpen,
   isBotGroupCapabilityNoticeCode,
   readBotGroupAssistantNotice,
@@ -1026,9 +1027,18 @@ export function isBotGroupThreadActionable(thread: BotGroupThreadSummary, openRo
     && (thread.unread.mentioned === true || thread.following === true);
 }
 
-export function botGroupThreadPreview(thread: BotGroupThreadSummary, filter: BotGroupThreadFilter) {
-  const mention = filter === 'mine' && thread.unread.mentioned && thread.unread.count > 0
+export function botGroupThreadPreview(
+  thread: BotGroupThreadSummary,
+  filter: BotGroupThreadFilter,
+  reads?: ReturnType<typeof botGroupThreadMentionReads>,
+) {
+  let mention = filter === 'mine' && thread.unread.mentioned && thread.unread.count > 0
     && thread.lastMention?.messageId.trim() ? thread.lastMention : null;
+  if (mention && reads?.read.has(mention.messageId)) {
+    const remaining = reads.unread.get(thread.rootId);
+    if (!remaining && thread.lastReply?.createdAt === mention.createdAt && thread.lastReply.text === mention.text) return null;
+    mention = remaining ?? null;
+  }
   const message = mention ?? thread.lastReply;
   if (!message) return null;
   return {

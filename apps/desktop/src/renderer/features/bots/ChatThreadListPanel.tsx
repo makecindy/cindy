@@ -31,6 +31,7 @@ import {
   botGroupFollowedRootIds,
   botGroupLiveThreadsSignature,
   botGroupThreadTailMutationCursor,
+  botGroupThreadMentionReads,
   mergeBotGroupLiveThreadOverlay,
   mergeBotGroupServerThreadHeadPage,
   type BotGroupMemberView,
@@ -136,7 +137,7 @@ function ThreadCodeRefChip({
 
 function ThreadIndexRow({
   thread,
-  filter,
+  preview,
   running,
   members,
   prStatuses,
@@ -147,7 +148,7 @@ function ThreadIndexRow({
   onLocateRoot,
 }: {
   thread: BotGroupThreadSummary;
-  filter: BotGroupThreadFilter;
+  preview: ReturnType<typeof botGroupThreadPreview>;
   running: boolean;
   members: readonly BotGroupMemberView[];
   prStatuses: ReadonlyMap<string, PrStatusResult>;
@@ -160,7 +161,6 @@ function ThreadIndexRow({
   const { t } = useTranslation();
   const rootMember = memberFor(members, thread.rootAuthorBotId);
   const actionable = isBotGroupThreadActionable(thread);
-  const preview = botGroupThreadPreview(thread, filter);
   const openThread = () => onOpen(thread.rootId, preview?.focusMessageId);
   const runningLabel = t('bots.groupChat.task.live.running');
   const snippet = preview
@@ -782,6 +782,10 @@ export function ChatThreadListPanel({
     return [];
   }, [activeFollowOverrides, debouncedQuery, filter, serverIndexEnabled, serverState.items, serverState.status, threadMutationSignature, threadReadSignature, threads]);
 
+  const mentionReads = useMemo(
+    () => filter === 'mine' && panelShown ? botGroupThreadMentionReads(threadReadSignature, threads) : undefined,
+    [filter, panelShown, threadReadSignature, threads],
+  );
   const runningIds = useMemo(() => runningBotGroupThreadIds(panelShown ? round : undefined), [panelShown, round]);
   const { unread, recent } = useMemo(() => {
     if (serverIndexEnabled && debouncedQuery) {
@@ -1063,7 +1067,7 @@ export function ChatThreadListPanel({
                       prStatuses={prStatuses}
                       isDark={isDark}
                       togglingFollow={togglingIds.has(thread.rootId)}
-                      filter={filter}
+                      preview={botGroupThreadPreview(thread, filter, mentionReads)}
                       running={runningIds.has(thread.rootId)}
                       onOpen={onOpenThread}
                       onToggleFollow={thread.following !== undefined ? () => void toggleFollow(thread) : undefined}
