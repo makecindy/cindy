@@ -872,6 +872,7 @@ function productionHarness(options: {
     anchoredTurnTopKeyRef,
     anchoredTurnTopTargetIndexRef,
     focusedItemKeyRef,
+    readingOlderRef,
     explicitBottomOverrideKeyRef,
     replyBaselineContentHeightRef,
     inlineEditorCountRef,
@@ -1844,6 +1845,40 @@ function productionHarness(options: {
       h.callbacks.handleListLayout({ nativeEvent: { layout: { height: 450 } } });
       expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
       releaseKeyboard();
+      h.callbacks.getTailFollower().reset();
+    });
+
+    it.each(['focus', 'history'])('does not repin a collapsed disclosure while %s owns the viewport', (owner) => {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const h = productionHarness({ realTailFollower: true });
+      h.listDataRef.current = [makeMessageItem('selected', 'assistant', 'Selected earlier message'), makeWorkGroupItem('wg1')];
+      h.scrollMetricsRef.current = { contentHeight: 1200, viewportHeight: 800, offsetY: 400 };
+      h.nearBottomRef.current = false;
+      h.userScrollForOlderRef.current = true;
+      if (owner === 'focus') h.focusedItemKeyRef.current = 'selected';
+      else h.readingOlderRef.current = true;
+      h.callbacks.releaseTurnTopAnchor(false, 'wg1');
+      h.callbacks.handleContentSize(400, 700);
+      expect(h.nearBottomRef.current).toBe(false);
+      expect(h.userScrollForOlderRef.current).toBe(true);
+      h.scrollMetricsRef.current.offsetY = 0;
+      h.callbacks.handleContentSize(400, 1800);
+      expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
+      h.callbacks.getTailFollower().reset();
+    });
+
+    it.each(['focus', 'history'])('does not correct a shrinking viewport while %s owns it despite a stale following flag', (owner) => {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const h = productionHarness({ realTailFollower: true });
+      h.listDataRef.current = [makeWorkGroupItem('wg1')];
+      h.scrollMetricsRef.current = { contentHeight: 700, viewportHeight: 800, offsetY: 0 };
+      h.callbacks.releaseTurnTopAnchor(true, 'wg1');
+      if (owner === 'focus') h.focusedItemKeyRef.current = 'selected';
+      else h.readingOlderRef.current = true;
+      h.callbacks.handleListLayout({ nativeEvent: { layout: { height: 450 } } });
+      expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
       h.callbacks.getTailFollower().reset();
     });
 

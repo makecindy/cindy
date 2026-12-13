@@ -3018,6 +3018,7 @@ export function MessageRenderer({
     scrollMetricsRef.current = { ...previous, viewportHeight };
     if (disclosureResizePendingRef.current.size > 0 && nearBottomRef.current
       && inlineEditorCountRef.current === 0
+      && !focusedItemKeyRef.current
       && previous.viewportHeight > viewportHeight && previous.contentHeight > viewportHeight
       && !readingOlderRef.current && !isUserControllingScroll()) {
       const endOffset = mobileMessageListEndOffset(scrollMetricsRef.current);
@@ -3133,7 +3134,8 @@ export function MessageRenderer({
           if (!value) disclosureResizePendingRef.current.delete(key);
         }
       }
-      if (!processViewport.inspecting.current && previous.viewportHeight > 0 && inlineEditorCountRef.current === 0) {
+      if (!processViewport.inspecting.current && previous.viewportHeight > 0 && inlineEditorCountRef.current === 0
+        && !focusedItemKeyRef.current && !readingOlderRef.current) {
         if (height <= previous.viewportHeight && !nearBottomRef.current) {
           nearBottomRef.current = true;
           userScrollForOlderRef.current = false;
