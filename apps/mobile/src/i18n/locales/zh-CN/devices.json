@@ -226,14 +226,14 @@
     "agentNetUpgrade": {
       "enableTitle": "在这台电脑上启用 Agent-Net",
       "enableDescription": "「{{name}}」仍在使用旧版 Device Link，启用 Agent-Net 可获得更快更稳的加密连接。",
-      "enableManualDescription": "「{{name}}」仍在使用旧版 Device Link，请在电脑端进入「设置 → 远程控制」启用 Agent-Net。",
+      "enableManualDescription": "「{{name}}」仍在使用旧版 Device Link，请在电脑端进入「设置 → 远程连接」启用 Agent-Net。",
       "updateTitle": "更新电脑端以启用 Agent-Net",
       "updateDescription": "「{{name}}」版本较旧且仍走旧版 Device Link，请先在该电脑更新 Cindy 后再启用 Agent-Net。",
       "openSettings": "在电脑上打开 Agent-Net 设置",
       "openSettingsShort": "去开启",
       "opening": "正在打开…",
-      "openedOnComputer": "已在「{{name}}」上打开远程控制设置。",
-      "openFailed": "无法自动打开设置，请在电脑端手动进入「设置 → 远程控制」。",
+      "openedOnComputer": "已在「{{name}}」上打开远程连接设置。",
+      "openFailed": "无法自动打开设置，请在电脑端手动进入「设置 → 远程连接」。",
       "dismiss": "关闭提示"
     }
   },

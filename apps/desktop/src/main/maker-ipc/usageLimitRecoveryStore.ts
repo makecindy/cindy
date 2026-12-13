@@ -91,13 +91,15 @@ export function createUsageLimitRecoveryStore(options: {
       }));
       return saved;
     },
-    async take(sessionId: string, id: string): Promise<boolean> {
+    async take(sessionId: string, id: string, assertWritable?: () => void): Promise<boolean> {
       let taken = false;
       await track(file.updateAtomic(current => {
         const waits = { ...current.value.waits };
-        if (waits[sessionId]?.id === id) { delete waits[sessionId]; taken = true; }
+        if (waits[sessionId]?.id !== id) return null;
+        delete waits[sessionId];
+        taken = true;
         return { waits };
-      }));
+      }, { assertWritable }));
       return taken;
     },
   };
