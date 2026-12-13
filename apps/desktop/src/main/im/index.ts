@@ -372,12 +372,34 @@ export function startImOrchestrators(): void {
     },
   };
   const runWechat = (channel: Extract<DomesticImChannel, `wechatBot:${string}`>, ...args: unknown[]) => {
-    const scope = captureDesktopWechatScope(channel === 'wechatBot:get-state');
-    const run = () => runDomesticImOperation(ports, scope, channel, args,
-      url => openManagementAuthorization(url, target => shell.openExternal(target)));
-    if (channel === 'wechatBot:authorize' || channel === 'wechatBot:unbind' || channel === 'wechatBot:set-companion')
-      return connectionLifecycle.runWhileStarted(run);
-    return run();
+    const openUrl = (url: string) => openManagementAuthorization(url, target => shell.openExternal(target));
+    if (channel === 'wechatBot:authorize' || channel === 'wechatBot:unbind' || channel === 'wechatBot:set-companion') {
+      const requestedOwner = activeOwnerScopeKey();
+      const requestedSignal = desktopWechatLifetime.signal;
+      const requestedGeneration = captureImAccountGeneration();
+      return connectionLifecycle.runWhileStarted(() => {
+        if (!requestedOwner) throw new Error('[PRECONDITION_FAILED] Domestic IM identity unavailable');
+        if (
+          requestedSignal.aborted
+          || activeOwnerScopeKey() !== requestedOwner
+          || (requestedGeneration !== null && !isImAccountGenerationCurrent(requestedGeneration))
+        ) {
+          throw new Error('[PRECONDITION_FAILED] Domestic IM ownership changed');
+        }
+        const scope = captureDesktopWechatScope(false, requestedSignal);
+        if (scope.owner !== requestedOwner) {
+          throw new Error('[PRECONDITION_FAILED] Domestic IM ownership changed');
+        }
+        return runDomesticImOperation(ports, scope, channel, args, openUrl);
+      });
+    }
+    return runDomesticImOperation(
+      ports,
+      captureDesktopWechatScope(channel === 'wechatBot:get-state'),
+      channel,
+      args,
+      openUrl,
+    );
   };
   const setWechatCompanion = async (botId: unknown, options?: unknown) => {
     try { return await runWechat('wechatBot:set-companion', botId, options); }
@@ -675,8 +697,8 @@ async function reconcileOwnerScopedImWorkingDirs(): Promise<void> {
 }
 
 let desktopWechatLifetime = new AbortController();
-function captureDesktopWechatScope(snapshot = false) {
-  const signal = snapshot ? new AbortController().signal : desktopWechatLifetime.signal;
+function captureDesktopWechatScope(snapshot = false, signalOverride?: AbortSignal) {
+  const signal = signalOverride ?? (snapshot ? new AbortController().signal : desktopWechatLifetime.signal);
   return captureDomesticImOwnership({
     owner: activeOwnerScopeKey,
     profileHoldGeneration: () => captureImAccountGeneration() ?? (snapshot ? 0 : -1),

@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
   open: vi.fn(async () => {}), ready: vi.fn(), cleared: vi.fn(),
   closeBots: vi.fn<() => Promise<void>>(),
+  preload: vi.fn<() => Promise<void>>(),
 }));
 vi.mock('electron', () => ({
   ipcMain: { on: vi.fn(), handle: (key: string, run: (event: unknown) => unknown) => h.handlers.set(key, run) },
@@ -53,7 +54,7 @@ vi.mock('../shared/botImWecomRegistrationIpc', () => ({}));
 vi.mock('../shared/orchestrator', () => ({ listImOrchestrators: () => [] }));
 vi.mock('../telegram/groupWindow', () => ({ resetTelegramGroupContextCursors: vi.fn() }));
 vi.mock('../shared/channelGroupWindow', () => ({ resetChannelGroupContextCursors: vi.fn() }));
-vi.mock('../binding', () => ({ bindingStore: { preload: vi.fn(), onChange: vi.fn(), resetRuntime: vi.fn() } }));
+vi.mock('../binding', () => ({ bindingStore: { preload: h.preload, onChange: vi.fn(), resetRuntime: vi.fn() } }));
 vi.mock('../../authManager', () => ({}));
 vi.mock('../../updateService', () => ({ isUpdateRelaunchImminent: () => false }));
 vi.mock('../../security/trustedAppRenderer', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
@@ -134,4 +135,35 @@ it.each(['unbind', 'reset'])('preserves successor files after %s loses its origi
     expect(failure).toBe('WECHAT_WORKING_DIR_UPDATE_FAILED');
   } finally { spy.mockRestore(); }
   expect(snapshot()).toEqual(before);
+});
+
+it('queues WeChat operations requested while IM startup is still activating the account boundary', async () => {
+  await stopImConnection('restart');
+  h.ready.mockClear();
+  const starting = Promise.withResolvers<void>();
+  h.preload.mockReturnValueOnce(starting.promise);
+  startImConnection();
+  const pending = call('unbind');
+  expect(h.ready).not.toHaveBeenCalled();
+  starting.resolve();
+  await expect(pending).resolves.toEqual({ ok: true });
+  expect(h.ready).toHaveBeenCalledOnce();
+  expect(h.cleared).toHaveBeenCalledExactlyOnceWith('wechat', 'A');
+});
+
+it('rejects a startup-queued WeChat operation if the owner changes before activation finishes', async () => {
+  await stopImConnection('restart');
+  h.ready.mockClear();
+  const starting = Promise.withResolvers<void>();
+  h.preload.mockReturnValueOnce(starting.promise);
+  const unbind = vi.spyOn(im, 'unbind');
+  try {
+    startImConnection();
+    const pending = call('unbind');
+    h.owner = 'B';
+    starting.resolve();
+    await expect(pending).rejects.toThrow('[PRECONDITION_FAILED] Domestic IM ownership changed');
+    expect(unbind).not.toHaveBeenCalled();
+    expect(h.cleared).not.toHaveBeenCalled();
+  } finally { unbind.mockRestore(); }
 });
