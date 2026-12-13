@@ -30,7 +30,7 @@ export interface SessionTreePorts<L> {
     patched(id: string, value: { clearedAt: null; contextTokens: number; contextWindow: number; updatedAt: string; _count: { messages: number } }): void;
   };
   assertSource(): void;
-  assertWriter(): void;
+  assertWriter(committed?: boolean): void;
 }
 
 function requiredId(value: unknown, label: string): string {
@@ -54,9 +54,9 @@ export function captureHistoryAction<L>(ports: SessionTreePorts<L>, value: unkno
   const owner = getCurrentDbClientSnapshot();
   assertSessionTreeOwner(owner);
   const generation = ownerGeneration();
-  const checkOwner = () => {
+  const checkOwner = (committed = false) => {
     ports.assertSource();
-    ports.assertWriter();
+    ports.assertWriter(committed);
     assertSessionTreeOwner(owner);
     if (isOwnerBoundaryPending() || ownerGeneration() !== generation || activeDataOwnerId() !== owner.userId)
       throwIpcError('PERMISSION_DENIED', 'Task history account changed');
@@ -75,7 +75,7 @@ export function captureHistoryAction<L>(ports: SessionTreePorts<L>, value: unkno
   let ownsLock = () => false;
   let expected = ports.runtime.current(id);
   const checkState = (committed = false) => {
-    checkOwner();
+    checkOwner(committed);
     const state = read();
     if (state.boundary !== (committed ? null : original.boundary) || state.message !== original.message || state.created !== original.created)
       throwIpcError('PRECONDITION_FAILED', 'Task history boundary changed');
@@ -132,8 +132,9 @@ export function createSessionTreeActions<L>(ports: SessionTreePorts<L>) {
       return action.lock(async () => {
         const live = await action.prepare('pi-history');
         if (!live || !ports.supportsTree(live)) return null;
-        const check = (committed = false) => {
+        const check = (committed = false, derivedWrite = false) => {
           action.checkLocked(committed);
+          if (derivedWrite) ports.assertWriter();
           if (!navigation.admitsCommitFor(action.owner)) throwIpcError('PRECONDITION_FAILED', 'Tree writer changed');
         };
         const { result, hiddenClientIds, now } = await navigateAndRehydrateSessionTree(action.id, action.owner,
