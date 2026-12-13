@@ -8,8 +8,6 @@ export interface PluginPromptDisplay {
   uiConsent?: PluginUiConsentSnapshot;
 }
 
-/** Display hints only. Controllers still read fresh Host facts before every mutation.
- * The owner/connection-scoped provider invalidates on pushes and foreground changes. */
 export function createPluginPromptReads(invoke: PluginManagementInvoke, isCurrent: () => boolean, subscriptionIdentity: (deviceId: string) => number | null = () => 0) {
   const reads = new Map<string, Promise<PluginPromptDisplay>>();
   const loading = new Map<string, boolean>();
@@ -61,7 +59,6 @@ export function createPluginPromptReads(invoke: PluginManagementInvoke, isCurren
               if (failed) throw failed.error;
               break;
             }
-            // Notifications received during the debounce window are covered by this read.
             dirty.delete(deviceId);
             try {
               const capabilities = await client.capabilities();
@@ -80,7 +77,6 @@ export function createPluginPromptReads(invoke: PluginManagementInvoke, isCurren
               failed = { error };
               const refreshQueued = dirty.get(deviceId) === true;
               dirty.set(deviceId, true);
-              // A queued notification earns one follow-up; failure alone never retries.
               if (!refreshQueued || !consumers.has(deviceId)) throw error;
             }
             if (!dirty.get(deviceId)) break;

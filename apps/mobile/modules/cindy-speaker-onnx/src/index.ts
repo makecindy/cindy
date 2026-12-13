@@ -13,7 +13,6 @@ type NativeSpeakerOnnxModule = {
 
 const native = requireOptionalNativeModule<NativeSpeakerOnnxModule>('CindySpeakerOnnx');
 
-/** False in builds made before this module existed (e.g. an OTA on an old binary). */
 export function isSpeakerOnnxAvailable(): boolean {
   return native !== null;
 }
@@ -35,7 +34,6 @@ export function sha256File(path: string): Promise<string> {
   return requireNative().sha256File(stripFileScheme(path));
 }
 
-/** The shared engine's model runner, backed by ONNX Runtime on the device. */
 export const nativeSpeakerOnnxRunner: SpeakerOnnxRunner = {
   async run(model, inputs) {
     const names = Object.keys(inputs);
@@ -49,7 +47,6 @@ export const nativeSpeakerOnnxRunner: SpeakerOnnxRunner = {
   },
 };
 
-/** Concatenates float32 arrays as little-endian bytes (all RN targets are little-endian). */
 export function packFloat32(arrays: Float32Array[]): Uint8Array {
   const total = arrays.reduce((sum, array) => sum + array.byteLength, 0);
   const out = new Uint8Array(total);

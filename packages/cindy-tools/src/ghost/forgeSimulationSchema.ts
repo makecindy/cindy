@@ -40,6 +40,13 @@ const eventScenario = z.discriminatedUnion('name', [
     usage: z.strictObject({
       inputTokens: count.optional(), outputTokens: count.optional(),
       cacheReadTokens: count.optional(), cacheCreationTokens: count.optional(),
+      requests: z.array(z.strictObject({
+        inputTokens: count.optional(), outputTokens: count.optional(),
+        cacheReadTokens: count.optional(), cacheCreationTokens: count.optional(),
+        cacheCreate1hTokens: count.optional(), reasoningTokens: count.optional(),
+        model: text.optional(), modelConfirmed: z.boolean().optional(),
+        complete: z.boolean().optional(), requestBoundaryUnknown: z.boolean().optional(),
+      })).optional(),
     }).optional(),
   }) }),
   z.strictObject({ ...event, name: z.literal(['did-session-created', 'did-session-archived', 'did-session-switched',
@@ -92,8 +99,6 @@ const controlScenario = z.discriminatedUnion('name', [
 const scenarioSchema = z.union([eventScenario, controlScenario]);
 export type ForgeSimulationScenario = z.infer<typeof scenarioSchema>;
 
-// MCP already supplies JSON. Bound the fixture before validating nested
-// provider/request examples, and never pass extension prototype keys through.
 export function parseForgeSimulationScenario(value: unknown) {
   try {
     const json = JSON.stringify(value);

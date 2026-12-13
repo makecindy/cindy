@@ -26,8 +26,12 @@ import { listPluginEngineViews, pluginEngineDescriptors } from '../../../desktop
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { withSessionPermissionChange } from '../../../desktop/src/main/maker-ipc/sessionPermissionChange.js';
 import { getForSession, listAll, revParseCommit } from '../../../desktop/src/main/worktree/WorktreeManager.js';
-import { resolveExplicitSourceRef, resolveFreshSourceBranch } from '../../../desktop/src/main/worktree/freshBase.js';
-import { isTaskActionRevoked } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
+import { hostHandoffSourceResolvers } from './handoff-source-resolvers.js';
+import {
+  copyLocalTaskActionDeliveryBaseline,
+  isTaskActionRevoked,
+  type TaskActionDeliveryGuard,
+} from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
 import { uiText } from '../../../desktop/src/main/uiText.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
@@ -40,6 +44,7 @@ import type { HostWorktreeLifecycle } from './worktree-lifecycle.js';
 const FIRST_GROUP_TASK_DELIVERY_TIMEOUT_MS = 60_000;
 
 export function createHostSessionHandoff(ports: {
+  assertNewWork?(): void;
   input: ReturnType<typeof createInputQueue>;
   worktree: HostWorktreeLifecycle;
   provisioning?: HandoffProvisioningService;
@@ -142,7 +147,6 @@ export function createHostSessionHandoff(ports: {
         if (buddyId) {
           let assertCurrent: (() => void) | null;
           try {
-            // Complete the server read before the queue takes the task's route lock.
             assertCurrent = await ports.captureCompanionDelivery(buddyId);
           } catch {
             throwIpcError('PRECONDITION_FAILED', 'Companion home could not be verified before delivery');
@@ -151,22 +155,23 @@ export function createHostSessionHandoff(ports: {
           if (assertCurrent) companion = { id: buddyId, assertCurrent };
         }
       }
-      return await ports.input.enqueue(id, { clientId, text: message }, {
+      const deliveryGuard: TaskActionDeliveryGuard = Object.assign(async () => {
+        assertOwner();
+        await guard();
+        assertOwner();
+        companion?.assertCurrent();
+      }, { onSettled: guard.onSettled, onRecordedDispatchRejected: guard.onRecordedDispatchRejected });
+      if (companion === null) copyLocalTaskActionDeliveryBaseline(deliveryGuard, guard);
+      const result = await ports.input.enqueue(id, { clientId, text: message }, {
         ...params,
         onFirstGroupInputAccepted,
         companion: companion !== null,
         validateTarget: () => validateSendTarget(id, assertOwner, companion),
-        taskActionDeliveryGuard: Object.assign(async () => {
-          assertOwner();
-          await guard();
-          assertOwner();
-          companion?.assertCurrent();
-        }, { onSettled: guard.onSettled, onRecordedDispatchRejected: guard.onRecordedDispatchRejected }),
+        taskActionDeliveryGuard: deliveryGuard,
         onQueueAcceptanceStarted: () => { queueAcceptanceStarted = true; },
       });
+      return result.ok && !result.queuedMessageId ? { ...result, queuedMessageId: clientId } : result;
     } catch (error) {
-      // Once the queue may contain this input, even the same error code can
-      // mean a failed acknowledgement rather than a refusal to deliver.
       if (queueAcceptanceStarted) throw error;
       if (isTaskActionRevoked(error))
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization expired; no message was sent.' };
@@ -201,8 +206,6 @@ export function createHostSessionHandoff(ports: {
       onAccepted();
     });
     if (!result.ok) return result;
-    // Queue admission is earlier than the child's final authorization check.
-    // Keep the parent's tool call open until this input is dispatched or discarded.
     const timeout = setTimeout(() => settled.resolve('timed-out'), FIRST_GROUP_TASK_DELIVERY_TIMEOUT_MS);
     timeout.unref();
     try {
@@ -262,8 +265,7 @@ export function createHostSessionHandoff(ports: {
       const assertOwner = captureOwner(true);
       const prepared = await prepareHandoffWorktree({
         getForSession, listAll, detectCwd: ports.worktree.detect, listBranches: ports.worktree.listBranches,
-        suggestName: ports.worktree.suggestName, createId: () => id, resolveFreshSource: resolveFreshSourceBranch,
-        resolveExplicitSource: resolveExplicitSourceRef, resolveCommit: revParseCommit,
+        suggestName: ports.worktree.suggestName, createId: () => id, ...hostHandoffSourceResolvers, resolveCommit: revParseCommit,
         createWorktree: request => ports.worktree.createWorktree(request, { awaitFullCheckout: true, assertWriteAllowed: assertOwner }),
       }, undefined, directory, baseRef ? { sourceRef: baseRef } : undefined);
       return prepared.ok
@@ -302,6 +304,7 @@ export function createHostSessionHandoff(ports: {
     openSessionCommit: async (row, assertCurrent) => {
       const db = getDbClient();
       assertCurrent();
+      ports.assertNewWork?.();
       await db.drizzle.insert(sessions).values(row).run();
     },
     broadcastCreated: ports.broadcastCreated,

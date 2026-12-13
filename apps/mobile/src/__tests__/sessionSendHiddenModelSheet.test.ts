@@ -3,9 +3,6 @@ import { resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-// #5580：已有任务当前模型被电脑端关闭后，直接点发送会被拦截并自动打开模型面板。
-// 面板只在「浏览引擎 = 当前选择所在引擎」时把原选模型认作当前选择并显示重选提示；
-// 发送入口必须像手动打开入口一样先初始化浏览引擎，否则首次直接发送看不到提示。
 const readTextLf = (path: string): string =>
   String(readFileSync(resolve(process.cwd(), path), "utf8")).replace(/\r\n/g, "\n");
 

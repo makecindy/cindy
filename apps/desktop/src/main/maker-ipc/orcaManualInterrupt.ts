@@ -10,23 +10,12 @@ export const ORCA_MANUAL_INTERRUPT_TTL_MS = 10 * 60 * 1000;
 const manualInterrupts = new Map<string, OrcaManualInterruptMark>();
 const knownOrcaWorkerSessionIds = new Set<string>();
 
-/**
- * Tracks user-initiated stops for Orca worker sessions.
- *
- * The mark is intentionally non-destructive: both the desktop global turn-end
- * fallback and the package-level orca-workflow capture path must be able to
- * observe the same stop. The normal cleanup boundary is the next accepted worker
- * dispatch; the TTL only prevents stale marks from surviving abnormal paths.
- */
 export function markManualInterrupt(
   sessionId: string,
   reason: OrcaManualInterruptReason,
   now = Date.now(),
 ): void {
   clearExpiredManualInterrupts(now);
-  // A Lead interrupt reserves the next input before it reaches the ordinary
-  // coordinator Stop path. Do not let that path overwrite the stronger reason;
-  // terminal handling must suppress auto-bridge for the interrupted turn.
   if (manualInterrupts.get(sessionId)?.reason === 'lead_interrupt' && reason !== 'lead_interrupt') {
     return;
   }
@@ -45,7 +34,6 @@ export function clearManualInterrupt(sessionId: string): void {
   manualInterrupts.delete(sessionId);
 }
 
-/** Restore the exact mark object captured before a provisional dispatch accepted. */
 export function restoreManualInterrupt(
   sessionId: string,
   mark: OrcaManualInterruptMark,

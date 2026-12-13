@@ -1,12 +1,5 @@
 // @vitest-environment jsdom
 
-// 测试价值
-// - 生产入口与可观察结果：ProvidersSection 在一个 can() 全部为 false 的数据来源下渲染，这台电脑的
-//   hook 与 window.electronAPI 一次都不被调用；同一来源 can() 为 true 时同样的读取确实发生。
-// - Bug 依据：另一台设备的设置页会复用这一页(PR2)，没被来源接管的本机读取会把这台电脑的数据显示成那台的。
-// - 现有覆盖缺口：PR1 只把调用换成来源，没有测试证明关掉的区块不再读本机。
-// - 最小失败输入与 tier：Cindy AI、OpenAI 订阅、本机 Ollama、带用量的 API key 供应商各选中一次；unit。
-
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
@@ -33,7 +26,6 @@ vi.mock('@/contexts/AuthContext', () => ({
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: vi.fn(async () => false) }) }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
-// The page's own subscriptions, and the reads its parts make on this computer.
 vi.mock('@/hooks/useProviders', spyModule(['useProviders']));
 vi.mock('@/hooks/useCodexAuth', spyModule(['useCodexAuth']));
 vi.mock('@/hooks/useApiKey', spyModule(['useApiKey']));
@@ -102,7 +94,6 @@ import * as subscriptionPlacementModule from '@/components/settings/Subscription
 import { ModelSettingsSourceContext, type ModelSettingsSource } from '@/components/settings/modelSettingsSource';
 import { MANAGED_OLLAMA_PROVIDER_ID } from '../../../../shared/localModelRuntime';
 
-// Model prices come from the price catalog, the same whichever device's page shows them.
 const SHARED_READS = new Set([
   'maker.usage.onModelPricingChanged',
   'maker.usage.getModelPricing',
@@ -149,8 +140,6 @@ function calledLocalReads(): string[] {
     .map(([name]) => name);
 }
 
-// Every call through it is recorded by its path. What a call returns is callable (unsubscribe), awaitable
-// without ever settling, and reads as more of the same, so no caller crashes and no result arrives.
 function recordingApi(calls: string[]): unknown {
   const inert: unknown = new Proxy(function inert() {}, {
     get: (_target, prop) => (prop === Symbol.toPrimitive ? () => '' : inert),
@@ -167,9 +156,12 @@ function recordingApi(calls: string[]): unknown {
   return at('');
 }
 
-const providerRows = (providers: ProviderView[]) => ({
+const providerRows = (
+  providers: ProviderView[],
+  persistedProviderOrder = providers.map((provider) => provider.id),
+) => ({
   providers,
-  providerOrder: providers.map((provider) => provider.id),
+  providerOrder: persistedProviderOrder,
   ownerGeneration: 1,
   loading: false,
   error: null,
@@ -178,8 +170,8 @@ const providerRows = (providers: ProviderView[]) => ({
   hiddenProviders: {},
 });
 
-function sourceHooks(providers: ProviderView[]): ProvidersPageHooks {
-  const rows = providerRows(providers);
+function sourceHooks(providers: ProviderView[], persistedProviderOrder?: string[]): ProvidersPageHooks {
+  const rows = providerRows(providers, persistedProviderOrder);
   const hooks = {
     useProviders: () => rows,
     useCodexAuth: () => ({
@@ -198,6 +190,7 @@ function sourceHooks(providers: ProviderView[]): ProvidersPageHooks {
     useLocalProviderGroupsState: () => ({ groups: {}, ready: true, failed: false, loading: false }),
     usePluginEngines: vi.fn(() => []),
     usePluginEnginesSettled: vi.fn(() => true),
+    useSharedTaskCatalogues: () => ({ taskShareProviderCatalogues: new Map(), taskEngineShareCatalogues: new Map() }),
     useProviderTasksInUse: () => ({
       rows: [],
       summary: { counts: { running: 0, awaiting: 0, error: 0, idle: 0 }, total: 0, truncated: false, status: 'idle', count: 0 },
@@ -224,15 +217,21 @@ function sourceHooks(providers: ProviderView[]): ProvidersPageHooks {
     useModelAccessCreditUsageResult: vi.fn(() => ({ usage: null, loading: false, refresh: vi.fn() })),
     useClaudeAccountUsageResult: vi.fn(() => ({ usage: null, unlimited: false, loading: false, refresh: vi.fn() })),
     useXdAssetPrimaryAction: vi.fn(() => null),
+    useProviderLoginPrompt: () => null,
   };
   return hooks as unknown as ProvidersPageHooks;
 }
 
-function testSource(providers: ProviderView[], allowed: boolean, apiCalls: string[]): ProvidersPageSource {
+function testSource(
+  providers: ProviderView[],
+  allowed: boolean,
+  apiCalls: string[],
+  persistedProviderOrder?: string[],
+): ProvidersPageSource {
   return {
     target: { kind: 'local' },
     api: recordingApi(apiCalls) as ProvidersPageSourceApi,
-    hooks: sourceHooks(providers),
+    hooks: sourceHooks(providers, persistedProviderOrder),
     can: () => allowed,
   };
 }
@@ -254,6 +253,17 @@ const usageReader = {
   routing: { codex: { upstream: 'https://opencode.ai/zen/go/v1', authStrategy: 'api-key-header' } },
   models: { codex: [] }, connected: true,
 } as unknown as ProviderView;
+const organizationByok = {
+  id: 'organization-byok',
+  name: 'Enterprise Provider',
+  source: 'organization',
+  access: { kind: 'managed' },
+  agents: [],
+  auth: { method: 'managed' },
+  routing: {},
+  models: {},
+  connected: false,
+} as unknown as ProviderView;
 
 const scenarios = [
   ['Cindy AI', xd],
@@ -264,7 +274,6 @@ const scenarios = [
 
 let electronCalls: string[];
 
-// The model list and panel already read another device's settings through this context.
 function modelSettings(apiCalls: string[]): ModelSettingsSource {
   return {
     visibilityVersion: 0,
@@ -280,8 +289,13 @@ function modelSettings(apiCalls: string[]): ModelSettingsSource {
   };
 }
 
-function renderPage(provider: ProviderView, allowed: boolean, apiCalls: string[]) {
-  const source = testSource([provider], allowed, apiCalls);
+function renderPage(
+  provider: ProviderView,
+  allowed: boolean,
+  apiCalls: string[],
+  persistedProviderOrder?: string[],
+) {
+  const source = testSource([provider], allowed, apiCalls, persistedProviderOrder);
   render(
     <MemoryRouter initialEntries={[`/settings?tab=providers&connect=${provider.id}`]}>
       <ModelSettingsSourceContext.Provider value={modelSettings(apiCalls)}>
@@ -310,6 +324,22 @@ describe('providers page capabilities', () => {
     expect(new Set(features).size).toBe(features.length);
   });
 
+  it('does not auto-persist the order of an organization-managed provider', async () => {
+    const apiCalls: string[] = [];
+    renderPage(organizationByok, true, apiCalls, []);
+    await screen.findByTestId('provider-detail-scroll');
+
+    expect(apiCalls).not.toContain('maker.setProviderOrder');
+  });
+
+  it('continues auto-persisting the order of an ordinary new provider', async () => {
+    const apiCalls: string[] = [];
+    renderPage(openai, true, apiCalls, []);
+    await screen.findByTestId('provider-detail-scroll');
+
+    await waitFor(() => expect(apiCalls).toContain('maker.setProviderOrder'));
+  });
+
   it.each(scenarios)('reads nothing on this computer for %s when the source offers no feature', async (_name, provider) => {
     const apiCalls: string[] = [];
     const source = renderPage(provider, false, apiCalls);
@@ -325,7 +355,6 @@ describe('providers page capabilities', () => {
     expect(source.hooks.useModelAccessCreditUsageResult).not.toHaveBeenCalledWith(true);
     expect(source.hooks.useClaudeAccountUsageResult).not.toHaveBeenCalledWith(true);
     expect(source.hooks.useXdAssetPrimaryAction).not.toHaveBeenCalledWith(true);
-    // Both plugin-engine hooks subscribe to this computer's engines unless told not to (default true).
     for (const hook of [source.hooks.usePluginEngines, source.hooks.usePluginEnginesSettled]) {
       const calls = vi.mocked(hook).mock.calls as unknown[][];
       expect(calls.length).toBeGreaterThan(0);
@@ -341,21 +370,20 @@ describe('providers page capabilities', () => {
     expect(!!screen.queryByRole('button', { name: 'settings.providers.button.enableProvider' })).toBe(allowed);
   });
 
-  // Without this the assertions above could pass because nothing was rendered at all.
   it('makes the same reads once the source offers every feature', async () => {
     const reads: Record<string, string[]> = {};
     for (const [name, provider] of scenarios) {
       const apiCalls: string[] = [];
       const source = renderPage(provider, true, apiCalls);
       await screen.findByTestId('provider-detail-scroll');
-      await waitFor(() => expect(apiCalls).toContain('maker.scanLocalCli'));
+      await waitFor(() => expect(apiCalls).toContain('maker.requestProviderModelsAutoRefresh'));
+      expect(apiCalls).not.toContain('maker.scanLocalCli');
       if (provider === xd) expect(source.hooks.useModelAccessCreditUsageResult).toHaveBeenCalledWith(true);
       reads[name] = [...calledLocalReads(), ...apiCalls.filter((call) => call === 'maker.localModelStatus')];
       expect(screen.getByTestId('provider-routing-bar')).toBeTruthy();
       cleanup();
       vi.clearAllMocks();
     }
-    // Subscription accounts, the run location and the received-shares group.
     expect(reads['an OpenAI subscription']).toEqual(expect.arrayContaining([
       'useSubscriptionPlacementTargets', 'useProviderBorrow', 'useProviderShareReceived',
     ]));

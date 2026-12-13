@@ -6,7 +6,6 @@ import {
   getRandomBytes,
 } from "expo-crypto";
 import type { PluginOauthCrypto } from "./pluginOauthCrypto";
-/** Uses the already-installed Expo AES module; no secret reaches an author WebView. */
 export const pluginOauthPlatformCrypto: PluginOauthCrypto = {
   random: getRandomBytes,
   encrypt: async (bytes, iv, body, aad) => {

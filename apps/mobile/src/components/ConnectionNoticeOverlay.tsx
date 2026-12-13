@@ -5,7 +5,6 @@ import { useFocusEffect } from 'expo-router';
 import { spacing } from '@/theme/tokens';
 import { updateConnectionNoticeVisibility } from './connectionNoticeDelay';
 
-/** Each continuous incident gets one delay; clearing it cancels pending display. */
 export function useDelayedConnectionNotice(active: boolean, immediate = false): boolean {
   const [ready, setReady] = useState(false);
   useEffect(() => {
@@ -18,7 +17,6 @@ type NoticeFrame = { top: number; left: number; width: number };
 type Notice = NoticeFrame & { children: ReactNode };
 const NoticeContext = createContext<{ publish: (id: string, notice: Notice | null) => void; host: RefObject<ViewInstance | null> } | null>(null);
 
-/** Render outside clipped headers, with real touch bounds and no modal input capture. */
 export function ConnectionNoticeProvider({ children }: { children: ReactNode }) {
   const host = useRef<ViewInstance>(null);
   const [notices, setNotices] = useState(new Map<string, Notice>());
@@ -41,7 +39,6 @@ export function ConnectionNoticeProvider({ children }: { children: ReactNode }) 
   </NoticeContext.Provider>;
 }
 
-/** Only the zero-height measuring anchor participates in the screen layout. */
 export function ConnectionNoticeOverlay({ children }: { children: ReactNode }) {
   const context = useContext(NoticeContext);
   const id = useId();

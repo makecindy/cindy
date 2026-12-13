@@ -1,4 +1,3 @@
-/** No schemes, directives, quotes, whitespace, credentials or paths from a CSP source. */
 export function validateCspDomains(domains: string[] | undefined): string[] {
   if (domains && (!Array.isArray(domains) || domains.length > 100))
     throw new Error("MCP_APP_INVALID_CSP_DOMAIN");

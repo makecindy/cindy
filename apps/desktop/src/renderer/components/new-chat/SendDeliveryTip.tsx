@@ -1,17 +1,3 @@
-/**
- * SendDeliveryTip — 任务运行中、有草稿时，发送键上的「排队 / 插话」提示。
- * ---------------------------------------------------------------------------
- * 平时不占界面：鼠标在发送键上停留、键盘聚焦、右键或触屏长按时才出现。
- *   - 两行：下面一行永远是默认方式（紧挨发送键，就是点击和发送键会做的事），
- *     上面一行是另一种方式；点哪一行，这一条就按哪种方式发。
- *   - Enter 是发送键时，按住修饰键（⌘ / Ctrl）高亮滑到另一种方式，发送键图标随之变化；
- *     修饰键+Enter、修饰键+点击都按另一种方式发这一条。
- *   - 左侧「对调」把另一种方式设为默认：两行原地交换，不发送。
- *
- * 外观沿用悬停提示的深底（--tooltip-bg / --tooltip-text），见 SendDeliveryTip.css。
- * 内容可点，所以底层是 Popover 而不是纯文本的 Tip；打开和点击都不移动焦点，
- * 光标始终留在输入框里。规则登记在 DESIGN.md §14.6。
- */
 import { ArrowUpDown } from 'lucide-react';
 import {
   useCallback,
@@ -34,39 +20,25 @@ import { hasComposerModifier } from '@/voice-input/composerShortcut';
 
 import './SendDeliveryTip.css';
 
-/** 与 Tip 的默认悬停延迟一致：直接点发送的人看不到它。 */
 const HOVER_OPEN_MS = 500;
 const HOVER_CLOSE_MS = 150;
-/** 与语音键的长按阈值一致。 */
 const LONG_PRESS_MS = 450;
 const LONG_PRESS_SLOP_PX = 10;
 const NOW_DEFAULT_NOTE_MS = 1600;
 
 type Row = 'default' | 'alternate';
-/** hover 随鼠标离开关闭；focus 随失焦关闭；pinned（右键 / 长按）留到点别处或 Esc。 */
 type OpenReason = 'hover' | 'focus' | 'pinned';
 
 export interface SendDeliveryTipProps {
-  /** 只有任务运行中、有可发送内容、当前界面支持插话时才有两种方式可选。 */
   enabled: boolean;
   defaultMode: ComposerFollowUpBehavior;
   disabledMode?: ComposerFollowUpBehavior;
-  /**
-   * Enter 是发送键时为 true：修饰键+Enter 与修饰键+点击按另一种方式发。
-   * 修饰键+Enter 本身是发送键时为 false，另一种方式只能点提示里的那一行。
-   */
   modifierSendsAlternate: boolean;
-  /**
-   * 当前草稿按普通 Enter 是否会按默认方式发送（未传时沿用 `modifierSendsAlternate`）。
-   * 智能模式下单行为 true、多行为 false，使默认行键帽与实际按键一致。
-   */
   defaultSendsWithEnter?: boolean;
   platform: string | undefined;
   onSend: (mode: ComposerFollowUpBehavior) => void;
   onDefaultChange: (mode: ComposerFollowUpBehavior) => void;
-  /** 提示打开且指向另一种方式时为 true，发送键据此换图标。 */
   onAlternatePreviewChange: (active: boolean) => void;
-  /** 发送键（外面可以包着 Tip）；必须能接收 ref 与事件。 */
   children: ReactElement;
 }
 
@@ -151,7 +123,6 @@ export function SendDeliveryTip({
     anchorRef.current?.querySelector('button')?.focus();
   }, []);
 
-  // 发送后草稿清空、任务结束或切到不能插话的界面：提示跟着收起。
   useEffect(() => {
     if (enabled) return;
     window.clearTimeout(timers.current.press);
@@ -168,7 +139,6 @@ export function SendDeliveryTip({
     };
   }, []);
 
-  // 悬停等待和打开期间都跟随修饰键；窗口失活时直接收起。
   useEffect(() => {
     if (!enabled || (!anchorHovered && !open)) return undefined;
     const syncModifier = (event: globalThis.KeyboardEvent) => setModifierHeld(hasComposerModifier(event, platform));
@@ -187,14 +157,12 @@ export function SendDeliveryTip({
   }, [previewAlternate, onAlternatePreviewChange]);
   useEffect(() => () => onAlternatePreviewChange(false), [onAlternatePreviewChange]);
 
-  // 键盘从发送键按 ↑ 进入提示：等内容挂上后把焦点放到对应那一行。
   useEffect(() => {
     if (!open || !pendingFocusRef.current) return;
     rowRefs.current[pendingFocusRef.current]?.focus();
     pendingFocusRef.current = null;
   });
 
-  // 改默认 = 两行对调。记下上一次各行的位置，对调后让它们从原位滑到新位。
   useLayoutEffect(() => {
     const tops: Partial<Record<ComposerFollowUpBehavior, number>> = {};
     for (const mode of ['queue', 'steer'] as const) {
@@ -231,10 +199,8 @@ export function SendDeliveryTip({
     setNowDefault(false);
   };
 
-  // ── 发送键上的事件 ─────────────────────────────────────────────────────────
   const onAnchorPointerEnter = (event: PointerEvent<HTMLElement>) => {
     window.clearTimeout(timers.current.close);
-    // 按着键拖进来的是语音长按「松手发送」，不是悬停。
     if (!enabled || openReason || event.pointerType !== 'mouse' || event.buttons !== 0) return;
     setAnchorHovered(true);
     setModifierHeld(hasComposerModifier(event, platform));
@@ -254,7 +220,6 @@ export function SendDeliveryTip({
     if (!enabled || event.pointerType === 'mouse') return;
     pressOriginRef.current = { x: event.clientX, y: event.clientY };
     timers.current.press = window.setTimeout(() => {
-      // 长按只打开提示；松手不发送，再点具体哪一行才发。
       suppressClickRef.current = true;
       openAs('pinned', true);
     }, LONG_PRESS_MS);
@@ -299,7 +264,6 @@ export function SendDeliveryTip({
   const onAnchorKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (!enabled || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
     event.preventDefault();
-    // 离发送键最近的是默认那一行。
     const row = rowRefs.current[focusMode];
     if (open && row) row.focus();
     else {
@@ -308,7 +272,6 @@ export function SendDeliveryTip({
     }
   };
 
-  // ── 提示里的事件 ───────────────────────────────────────────────────────────
   const onContentKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     const focused = document.activeElement;
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
@@ -322,11 +285,9 @@ export function SendDeliveryTip({
       event.preventDefault();
       rowRefs.current[focusMode]?.focus();
     } else if (event.key === 'Tab') {
-      // 提示挂在 body 末尾：先把焦点还给发送键，Tab 再从那里继续走。
       focusTrigger();
       close();
     } else if (event.key === 'Escape') {
-      // 这次 Esc 只收起提示，不能再传给输入框当成「停止任务」。
       event.stopPropagation();
       event.nativeEvent.stopPropagation();
     }
@@ -361,8 +322,6 @@ export function SendDeliveryTip({
   };
 
   const renderRow = (mode: ComposerFollowUpBehavior, row: Row) => {
-    // 另一种方式那行在指向「对调」时写明这一下会做什么；对调之后默认行确认一下。
-    // 两句都常驻在同一格里、只切换透明度：提示的宽度不会因为换字而跳动。
     const noteShown = row === 'alternate' ? swapPreview : nowDefault;
     const keys = keysOf(row);
     return (
@@ -390,7 +349,6 @@ export function SendDeliveryTip({
       >
         <span className="send-delivery-label">{t(`settings.composer.followUp.options.${mode}`)}</span>
         <span className="send-delivery-hint">
-          {/* 极窄窗口加长文案时这句会省略，完整内容留在原生 title 里。 */}
           <span data-layer="hint" title={t(`newChat.sendDelivery.${mode}Hint`)}>
             {t(`newChat.sendDelivery.${mode}Hint`)}
           </span>
@@ -441,13 +399,11 @@ export function SendDeliveryTip({
         side="top"
         align="end"
         sideOffset={6}
-        // 让默认行的 ↵ 键帽正好落在发送键正上方。
         alignOffset={-4}
         collisionPadding={8}
         data-touch={touch ? '' : undefined}
         data-preview={swapPreview ? '' : undefined}
         className="send-delivery-tip z-tooltip w-max border-0 bg-[var(--tooltip-bg)] p-1 text-13 text-[var(--tooltip-text)]"
-        // 打开、关闭都不动焦点：光标留在输入框里，发完可以接着打字。
         onOpenAutoFocus={(event) => event.preventDefault()}
         onCloseAutoFocus={(event) => event.preventDefault()}
         onEscapeKeyDown={() => {

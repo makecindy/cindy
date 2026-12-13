@@ -1,14 +1,3 @@
-/**
- * Full-row diff colours for `.diff` / `.patch` files opened in CodeMirror
- * (DESIGN.md §2 "Diff Add Green / Diff Del Red": DiffView, ```diff blocks and
- * diff files share the `--diff-*` tokens, painted across the whole row).
- *
- * The legacy diff stream parser only tags tokens; a token background stops at
- * the last glyph, so the rows are decorated as lines instead. Documents are
- * scanned on edits; cached ranges retain hunk context when its header scrolls
- * out of view, without rescanning on viewport changes.
- */
-
 import { type Extension, RangeSetBuilder, StateField, type Text } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
 import { classifyDiffLines } from './diffLineClassification';

@@ -1,17 +1,3 @@
-/*
- * Test value
- * - Production entry and observable result: the handler `/api/project-info/auto-icon` serves
- *   (resolveAutomaticProjectIcon, handed over by main.ts), after the startup binding bindHostProjectIconRuntime.
- *   The website request of a known project shows up in the Host outbound proxy decisions
- *   (getHostOutboundPathSnapshotFor), which only the Host outbound transport (outbound.mjs) records.
- * - Rule, and which side is right: the desktop binds its guarded fetch for these requests
- *   (projectAutomaticIcon.desktop.ts); the Host binds its own (release table section 二, item 项目自动图标的出站请求,
- *   甲, aligned). Without it the module used a transport that reads proxy environment variables only.
- * - Coverage gap: no test reached the icon fetch through the Host; the setter guard listed the setter as unbound.
- * - Minimal failing input: a project whose package.json homepage is https://203.0.113.9/ (a documentation
- *   address the guard refuses, so nothing leaves the machine) leaves no Host proxy decision for that origin.
- * - Tier: unit (node:test, in-memory SQL, a temporary profile and project; no account, network or engine).
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -106,7 +92,6 @@ test('the Host delivers compact automatic project icons on opt-in while preservi
   bindHostProjectIconRuntime();
   const projectKey = `local:${project}`;
 
-  // Auto icon: default PNG vs opt-in 96px WebP
   const autoPng = await resolveAutomaticProjectIcon({ projectKey });
   assert.ok(autoPng.image?.startsWith('data:image/png;base64,'), 'default auto-icon stays PNG');
   const autoWebp = await resolveAutomaticProjectIcon({ projectKey, format: 'webp', maxSize: 96 });

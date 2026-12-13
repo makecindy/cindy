@@ -8,10 +8,8 @@ import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { ScrollFade, ScrollThumb, useScrollOverflow } from '@/components/ScrollOverflow';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
-/** A confirmation, or (no `cancelLabel`) a notice with one button that only closes it. */
 type Confirmation = Omit<Parameters<typeof showConfirm>[0], 'cancelLabel'> & { cancelLabel?: string };
 
-/** iOS owns native material; Android follows the shared-task dialog design tokens. */
 export function useSharedTaskConfirmation() {
   const [request, setRequest] = useState<Confirmation | null>(null);
   const resolver = useRef<((accepted: boolean) => void) | null>(null);
@@ -49,11 +47,6 @@ export function useSharedTaskConfirmation() {
   return { confirm, dialog };
 }
 
-/**
- * The title and message, scrolling above the buttons. When they do not fit, a fade over the lower edge and a scroll thumb
- * that stays visible say there is more, in light and dark mode (dispatcher Q-4: a German notice at the largest text size
- * on a short screen showed only half a last line).
- */
 function ConfirmationCopy({ title, message, styles, surface }: { title: string; message?: string; styles: ReturnType<typeof makeStyles>; surface: string }) {
   const copy = useScrollOverflow();
   return (

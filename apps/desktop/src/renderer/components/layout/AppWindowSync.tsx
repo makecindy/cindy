@@ -5,6 +5,7 @@ import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { startBotReadStateSync } from '@/features/bots/botReadState';
 import { startBotGroupOutbox } from '@/features/bots/botGroupOutbox';
 import { useBotUnreadSync } from '@/features/bots/useBotUnreadSync';
+import { useRemoteGroupAssistantSessionSync } from '@/features/bots/remoteGroupAssistantSessions';
 import { useRemoteBotSync } from '@/features/bots/useRemoteBots';
 import { MenubarDeviceIconSync } from '@/features/remote-device/MenubarDeviceIconSync';
 import {
@@ -14,13 +15,12 @@ import {
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { AppBadgeAttentionSync } from './AppBadgeAttentionSync';
 
-/** Full-app state survives sibling routes; only the main window publishes system attention and menu bar device icons. */
 function ReadyAppWindowSync() {
   const owner = getDataOwnerGeneration();
-  // Register read bootstrap before list effects can discover new identities.
   useEffect(() => startBotReadStateSync(), [owner]);
   useBotUnreadSync();
   useRemoteBotSync();
+  useRemoteGroupAssistantSessionSync();
   useEffect(() => startBotGroupOutbox(), [owner]);
   if (isSecondaryWindow()) return null;
   return (

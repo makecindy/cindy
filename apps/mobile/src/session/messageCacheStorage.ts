@@ -18,8 +18,6 @@ function write(key: string, value: string): Promise<void> {
   return persist(async () => { await (await disk()).write(`${key}.json`, value); });
 }
 
-// Exhaust every deletion before rejecting. One unavailable backend/file must not
-// prevent another from being removed, or let account cleanup finish early.
 async function removeAll(operations: Array<() => Promise<void>>): Promise<void> {
   const errors: unknown[] = [];
   for (const operation of operations) {
@@ -29,8 +27,6 @@ async function removeAll(operations: Array<() => Promise<void>>): Promise<void> 
   if (errors.length > 1) throw new AggregateError(errors, 'Cache cleanup failed');
 }
 
-// Callers serialize operations per key and fence reads/writes against logout.
-// Both mobile platforms use the same private cache files, with no total quota/TTL.
 export const messageCacheStorage = {
   async hasItem(key: string): Promise<boolean> {
     const files = await disk();
@@ -46,12 +42,11 @@ export const messageCacheStorage = {
     try {
       await write(key, legacy);
       await AsyncStorage.removeItem(key);
-    } catch { /* Migration failure must leave the old cache readable. */ }
+    } catch { }
     return legacy;
   },
   async setItem(key: string, value: string): Promise<void> {
     await write(key, value);
-    // Disk is authoritative even if cleanup fails; retry on the next write.
     await AsyncStorage.removeItem(key).catch(() => undefined);
   },
   async removeItem(key: string): Promise<void> {
@@ -60,11 +55,9 @@ export const messageCacheStorage = {
       async () => { await (await disk()).remove(`${key}.json`); },
     ]));
   },
-  /** Keys still held in the pre-file AsyncStorage backend; migrateLegacy moves each one. */
   async legacyKeys(prefix: string): Promise<string[]> {
     return (await AsyncStorage.getAllKeys()).filter(key => key.startsWith(`${prefix}.`));
   },
-  /** An existing file already wins every read, so a leftover legacy copy is only deleted. */
   async migrateLegacy(key: string): Promise<void> {
     if (await (await disk()).read(`${key}.json`) !== null) {
       await AsyncStorage.removeItem(key);

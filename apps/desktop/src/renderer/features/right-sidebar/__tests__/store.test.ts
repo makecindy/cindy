@@ -1,17 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * store 单测 —— 覆盖 RSB tab store 的乐观更新 + 回滚 + dedupe + 多 session 隔离 +
- * subscribe 通知。
- *
- * IPC 行为本身在 `main/localDb/ipc/__tests__/rightSidebarTabs.test.ts` 已经测过
- * (16 case),这里只测 renderer store 跟 IPC 的协作:乐观更新先生效、IPC 失败时
- * 回滚 cache、并发 ensureHydrated dedupe 等。
- *
- * IPC 桩:替换 `window.electronAPI.localDb.rightSidebarTabs` 为内存版,把成功 /
- * 失败 / 延迟单独可控。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { _resetTabKindRegistry, registerTabKind } from '../registry';
 import {
@@ -22,15 +10,10 @@ import {
 import { browserWebviewPool } from '../lib/browserWebviewPool';
 import type { TabKindPlugin } from '../types';
 
-// device-link origin 注册表桩:'remote-' 前缀的 sessionId 视为远程会话。
-// store 对远程会话必须走纯内存(right_sidebar_tabs 对 sessions 表有 FK,
-// 远程 sessionId 不在本地库,写入必撞约束),其余测试用例不受影响。
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   getSessionDeviceId: (sid: string) => (sid.startsWith('remote-') ? 'dev-1' : undefined),
 }));
 
-// store 是模块级单例,在测试间必须重置。但 vitest 不会重新 import 模块,
-// 用导出的 `_resetStore` 清 cache。
 let store: typeof import('../store');
 
 type IpcStub = {
@@ -52,8 +35,6 @@ function makeIpcStub(): IpcStub {
 }
 
 function installIpc(stub: IpcStub): void {
-  // 测试用 window.electronAPI 桩。完整 surface 太大,只挂 store 用到的子集,
-  // 配合 `as unknown as ...` 绕过 typing(测试本来就是用 mock 替换完整 contract)。
   (window as unknown as {
     electronAPI: { localDb: { rightSidebarTabs: IpcStub }; platform: string };
   }).electronAPI = {
@@ -114,9 +95,6 @@ describe('RSB store', () => {
       expect(bucket.tabs).toEqual([]);
     });
 
-    // useSyncExternalStore 契约:cache miss 必须返回稳定 reference,否则 React 用
-    // Object.is 比对 snapshot 会触发警告 / 无限重渲染。所有 cache miss(null /
-    // undefined / unknown sessionId)共用同一 EMPTY_BUCKET 单例。
     it('returns the same reference across calls for cache misses', () => {
       const a = store.getBucket(null);
       const b = store.getBucket(undefined);
@@ -322,17 +300,12 @@ describe('RSB store', () => {
       });
       await store.ensureHydrated('s1');
       const tabs = store.getBucket('s1').tabs;
-      // blob: 不可持久化 → 清成"无图标"。
       expect((tabs[0].state as { favicon: string | null }).favicon).toBeNull();
-      // 小 data: 保留。
       expect((tabs[1].state as { favicon: string | null }).favicon).toBe('data:image/png;base64,eA==');
-      // 非 web-browser kind 原样透传。
       expect(tabs[2].state).toEqual({ selectedFilePath: 'x.md' });
     });
 
     it('lets title patches succeed after hydrating a poisoned web-browser tab', async () => {
-      // 发布前已把超大 data: favicon 落库的存量 tab:hydrate 消毒后,后续 patch
-      // 不再因 16KB 预检被拒(否则 title 变更也会把坏 favicon 重新并进预检)。
       ipc.list.mockResolvedValueOnce({
         tabs: [
           {
@@ -418,7 +391,6 @@ describe('RSB store', () => {
       ipc.upsert.mockRejectedValueOnce(new Error('boom'));
       const prevActiveId = store.getBucket('s1').activeTabId;
       await expect(store.addTab('s1', 'file-browser', null)).rejects.toThrow('boom');
-      // 失败回滚:tabs 仍为空,activeTabId 仍是之前的
       expect(store.getBucket('s1').tabs).toEqual([]);
       expect(store.getBucket('s1').activeTabId).toBe(prevActiveId);
     });
@@ -493,9 +465,6 @@ describe('RSB store', () => {
     });
 
     it('onOptimisticAdd fires synchronously with the optimistic insert, before IPC settles', async () => {
-      // popup 来源标记的时序契约:持久化 IPC 在途期间 React 已能 mount 这个
-      // tab 的 webview,标记必须在乐观插入的同一 tick 就绪——不能等 addTab
-      // resolve(快速 OAuth callback 的 window.close 会赶在登记前到达)。
       let releaseUpsert: (() => void) | null = null;
       ipc.upsert.mockImplementationOnce(
         () =>
@@ -507,7 +476,6 @@ describe('RSB store', () => {
       const pending = store.addTab('s1', 'web-browser', null, {
         onOptimisticAdd: (tabId) => seen.push(tabId),
       });
-      // upsert 仍挂起,回调必须已带着乐观插入的 tabId 执行过。
       expect(seen).toHaveLength(1);
       expect(store.getBucket('s1').tabs.map((t) => t.id)).toEqual(seen);
       releaseUpsert!();
@@ -516,9 +484,6 @@ describe('RSB store', () => {
     });
 
     it('closeTab 等待进行中的创建落地,不会用 NOT_FOUND 把关闭回滚掉', async () => {
-      // OAuth callback 页能在 addTab 的 upsert 还在途时就 window.close():close 先
-      // 到 main 会拿到 NOT_FOUND → closeTab 回滚出这个 tab,随后 upsert 落地,
-      // cache 与 DB 里都留下一个本该消失的 tab(正是本 PR 要消灭的残留空 tab)。
       let releaseUpsert: (() => void) | null = null;
       ipc.upsert.mockImplementationOnce(
         () =>
@@ -532,10 +497,8 @@ describe('RSB store', () => {
           createdId = tabId;
         },
       });
-      // upsert 仍挂起时就关它(guest window.close 的时序)。
       const pendingClose = store.closeTab('s1', createdId);
       await Promise.resolve();
-      // 必须还没发 close —— 先等创建落地。
       expect(ipc.close).not.toHaveBeenCalled();
 
       releaseUpsert!();
@@ -548,9 +511,6 @@ describe('RSB store', () => {
     });
 
     it('upsert 成功但 setActive 失败时,并发关闭仍要发 close 删掉那一行', async () => {
-      // 半失败:DB 里已经有这一行了。addTab 会回滚 renderer cache,若关闭路径把
-      // "创建失败"一概当成"DB 里没这行"而跳过 close,DB 就留下一行孤儿 tab,
-      // 下次 hydrate / 重启冒出来。
       let releaseUpsert: (() => void) | null = null;
       ipc.upsert.mockImplementationOnce(
         () =>
@@ -577,8 +537,6 @@ describe('RSB store', () => {
     });
 
     it('创建失败回滚时清掉 onOptimisticAdd 登记的旁路标记', async () => {
-      // 没有任何 closeTab 会来清它:tab 从未存在过。不清则 DB/IPC 异常期间反复
-      // 触发 popup 会让标记集合随进程生命周期无界增长。
       ipc.upsert.mockRejectedValueOnce(new Error('db down'));
       let createdId = '';
 
@@ -596,8 +554,6 @@ describe('RSB store', () => {
     });
 
     it('创建失败时并发的 closeTab 不发 close,不留幽灵 tab', async () => {
-      // 创建失败 = DB 里从来没有这行,addTab 已把它从 cache 回滚掉。此时若照样发
-      // close 必然 NOT_FOUND,closeTab 的回滚分支会把这个幽灵 tab 写回 cache。
       let rejectUpsert: ((err: Error) => void) | null = null;
       ipc.upsert.mockImplementationOnce(
         () =>
@@ -619,11 +575,8 @@ describe('RSB store', () => {
       await expect(pendingAdd).rejects.toThrow('db down');
       await expect(pendingClose).resolves.toBeUndefined();
 
-      // best-effort close(state 写队列同样走 upsert,可能反倒把行写进 DB);
-      // 它必须**吞掉**失败,不能像正常分支那样回滚出一个幽灵 tab。
       expect(ipc.close).toHaveBeenCalledWith({ id: createdId });
       expect(store.getBucket('s1').tabs).toHaveLength(0);
-      // tab 已不存在,标记也要清掉(否则 tabId 永久留在标记集合里)。
       expect(isPopupSpawnedTab(createdId)).toBe(false);
     });
 
@@ -656,19 +609,15 @@ describe('RSB store', () => {
 
     it('returns the existing tab + setActive when same kind already present', async () => {
       const first = await store.addOrFocusSingletonTab('s1', 'review', null);
-      // 切到别的 tab 让 active 不再是 review
       const other = await store.addTab('s1', 'file-browser', null);
       expect(store.getBucket('s1').activeTabId).toBe(other.id);
       ipc.upsert.mockClear();
       ipc.setActive.mockClear();
 
       const same = await store.addOrFocusSingletonTab('s1', 'review', null);
-      // 同一个 review tab,不重建
       expect(same.id).toBe(first.id);
       expect(store.getBucket('s1').tabs).toHaveLength(2);
-      // 没新建 → upsert 不该再被调用
       expect(ipc.upsert).not.toHaveBeenCalled();
-      // setActive 应该被调用切到 review
       expect(ipc.setActive).toHaveBeenCalledOnce();
       expect(store.getBucket('s1').activeTabId).toBe(first.id);
     });
@@ -702,8 +651,6 @@ describe('RSB store', () => {
       });
       expect(isPopupSpawnedTab(tab.id)).toBe(true);
 
-      // 用户手动关(或 closeAllTabs / agent close tab-op)也必须清标记,否则标记
-      // 集合会随进程生命周期无界增长。
       await store.closeTab('s1', tab.id);
 
       expect(isPopupSpawnedTab(tab.id)).toBe(false);
@@ -722,18 +669,13 @@ describe('RSB store', () => {
     });
 
     it('同 session 并发关闭按序落盘,不用旧快照复活已删 tab', async () => {
-      // 交错场景(不限于 popup 自关):关掉 active 的 A 会把 active 挪到 B,若此时
-      // 另一路关闭已经把 B 删掉,前者延迟到达的 setActive(B) 会 NOT_FOUND,
-      // closeTab 便用"含 A、B"的旧快照整体回滚,两个 tab 一起复活。
       const a = await store.addTab('s1', 'web-browser', null);
       const b = await store.addTab('s1', 'web-browser', null);
       await store.setActiveTab('s1', a.id);
-      // close 的 IPC 慢一拍,给两路关闭制造交错窗口。
       ipc.close.mockImplementation(
         () => new Promise((resolve) => setTimeout(() => resolve({ ok: true }), 5)),
       );
       ipc.setActive.mockImplementation((input: { id: string | null }) => {
-        // main 端真实行为:setActive 指向已删除的 tab 会报错。
         if (input.id !== null && !store.getBucket('s1').tabs.some((t) => t.id === input.id)) {
           return Promise.reject(new Error('NOT_FOUND'));
         }
@@ -747,9 +689,6 @@ describe('RSB store', () => {
     });
 
     it('active 落库前重取 cache 现值,不用旧值盖掉并发 addTab 落的 active', async () => {
-      // closeTab 的 setActive 跨越若干 await,并发的 addTab 可能已经把新 tab 落成
-      // active。若这里还按关闭前算好的旧值写,DB 的 active 会与 cache 分叉,下次
-      // hydrate 恢复出错的激活项。
       const a = await store.addTab('s1', 'web-browser', null);
       let releaseClose: (() => void) | null = null;
       ipc.close.mockImplementationOnce(
@@ -761,13 +700,11 @@ describe('RSB store', () => {
 
       const pendingClose = store.closeTab('s1', a.id);
       await Promise.resolve();
-      // close IPC 在途期间插入一个新 tab —— 它自己会把 active 落成 b。
       const b = await store.addTab('s1', 'web-browser', null);
       releaseClose!();
       await pendingClose;
 
       expect(store.getBucket('s1').activeTabId).toBe(b.id);
-      // 最后一次 setActive 必须是 cache 现值(b),不是关闭时算出的 null。
       const activeCalls = ipc.setActive.mock.calls.map((c) => (c[0] as { id: string | null }).id);
       expect(activeCalls[activeCalls.length - 1]).toBe(b.id);
     });
@@ -782,7 +719,6 @@ describe('RSB store', () => {
 
       await expect(first).rejects.toThrow('db down');
       await expect(second).resolves.toBeUndefined();
-      // a 回滚留下,b 正常关掉。
       expect(store.getBucket('s1').tabs.map((t) => t.id)).toEqual([a.id]);
     });
 
@@ -790,7 +726,6 @@ describe('RSB store', () => {
       const a = await store.addTab('s1', 'file-browser', null);
       const b = await store.addTab('s1', 'file-browser', null);
       const c = await store.addTab('s1', 'file-browser', null);
-      // 关 active 的 c → 右邻不存在,降回左邻 b
       await store.closeTab('s1', c.id);
       const after = store.getBucket('s1');
       expect(after.tabs.map((t) => t.id)).toEqual([a.id, b.id]);
@@ -805,9 +740,6 @@ describe('RSB store', () => {
     });
 
     it('close 落库后同步 active 前,等新 active tab 的 INSERT 落定再 setActive', async () => {
-      // close 在途时并发 addTab 使新 tab 成为 active:它的 upsert 未提交前就发
-      // setActive 会撞 [NOT_FOUND](main 端还会先清掉全 session 的 active 位),
-      // 并把"close 已成功"错误地拖进回滚分支复活已删 tab。
       const a = await store.addTab('s1', 'web-browser', null);
       ipc.setActive.mockClear();
       let releaseClose!: () => void;
@@ -821,10 +753,9 @@ describe('RSB store', () => {
 
       const close = store.closeTab('s1', a.id);
       await Promise.resolve();
-      const pendingAdd = store.addTab('s1', 'web-browser', null); // 成为 active,INSERT 挂起
+      const pendingAdd = store.addTab('s1', 'web-browser', null);
       await Promise.resolve();
       releaseClose();
-      // 给 close 内部若干 tick 走到 active 同步点:INSERT 未落定前不得发任何 setActive。
       for (let i = 0; i < 8; i += 1) await Promise.resolve();
       expect(ipc.setActive).not.toHaveBeenCalled();
 
@@ -836,10 +767,6 @@ describe('RSB store', () => {
     });
 
     it('正常分支 close 撞 [NOT_FOUND](行已被并发清理删掉)按成功收尾,不回插幽灵 tab', async () => {
-      // 双路径清理竞争:addTab 半失败(upsert 成功 setActive 失败)的回滚清理先删
-      // 了行,pendingCreate 半失败返回 true 让并发 close 走到正常分支 → ipc.close
-      // 拿 [NOT_FOUND]。行不存在正是关闭的目标状态——回滚反而把 DB 已无的行插
-      // 回 cache,制造幽灵 tab。
       const a = await store.addTab('s1', 'web-browser', null);
       ipc.close.mockRejectedValueOnce(
         new Error(
@@ -851,8 +778,6 @@ describe('RSB store', () => {
     });
 
     it('post-close setActive 失败的恢复不覆盖期间用户的新激活', async () => {
-      // setActive(B) 在途期间用户激活 C(已各自落库):B 的失败恢复若无条件清
-      // null,会把更新的激活覆盖掉——旧写失败不该赢过新写成功。
       const a = await store.addTab('s1', 'web-browser', null);
       const b = await store.addTab('s1', 'web-browser', null);
       const c = await store.addTab('s1', 'web-browser', null);
@@ -863,11 +788,11 @@ describe('RSB store', () => {
         () => new Promise((_resolve, reject) => { rejectFirst = (e) => reject(e); }),
       );
 
-      const close = store.closeTab('s1', a.id); // 替代者 = b → setActive(b) 挂起
+      const close = store.closeTab('s1', a.id);
       await vi.waitFor(() =>
         expect(ipc.setActive).toHaveBeenCalledWith({ sessionId: 's1', id: b.id }),
       );
-      await store.setActiveTab('s1', c.id); // 用户此间激活 C(默认 mock 成功)
+      await store.setActiveTab('s1', c.id);
       rejectFirst(new Error('boom'));
       await close;
 
@@ -878,17 +803,12 @@ describe('RSB store', () => {
       const a = await store.addTab('s1', 'web-browser', null);
       const b = await store.addTab('s1', 'web-browser', null);
       await store.setActiveTab('s1', a.id);
-      // 关 active tab → close 成功后需要 setActive(替代者 b);让它失败。
       ipc.setActive.mockRejectedValueOnce(new Error('boom'));
       await expect(store.closeTab('s1', a.id)).resolves.toBeUndefined();
-      // tab 删除已落库,绝不能因 active 同步失败复活;active 漂移由用户下次点击收敛。
       expect(store.getBucket('s1').tabs.map((t) => t.id)).toEqual([b.id]);
     });
 
     it('孤儿行清理对非 NOT_FOUND 失败按 overload 节奏重试,不再静默吞掉', async () => {
-      // 创建失败(非 FK)→ addTab 回滚 cache;in-flight 的 close 走孤儿清理分支。
-      // 清理 close 首次撞 overload:必须重试(默认 mock 第二次成功),不能吞掉——
-      // 吞掉意味着 state 写队列可能已写进 DB 的孤儿行永远没人清,重启复活。
       let rejectUpsert!: (e: Error) => void;
       ipc.upsert.mockImplementationOnce(
         () => new Promise((_resolve, reject) => { rejectUpsert = (e) => reject(e); }),
@@ -919,7 +839,6 @@ describe('RSB store', () => {
       });
       const close = store.closeTab('s1', createdId);
       await Promise.resolve();
-      // renderer 实际拿到的是 Electron invoke 包装后的形态。
       ipc.close.mockRejectedValueOnce(
         new Error(
           "Error invoking remote method 'local-db:right-sidebar-tabs:close': Error: [NOT_FOUND] tab x not found",
@@ -933,8 +852,6 @@ describe('RSB store', () => {
     });
 
     it('message 恰含 [NOT_FOUND] 字样但非 IPC code 位置的失败,不误判为清理成功', async () => {
-      // 结构化 code 比对(extractIpcError 锚定 code 位置)的意义:裸
-      // `includes('[NOT_FOUND]')` 会把这类无关错误当成"行不存在",静默跳过清理。
       let rejectUpsert!: (e: Error) => void;
       ipc.upsert.mockImplementationOnce(
         () => new Promise((_resolve, reject) => { rejectUpsert = (e) => reject(e); }),
@@ -951,7 +868,7 @@ describe('RSB store', () => {
 
       rejectUpsert(new Error('boom'));
       await expect(pendingAdd).rejects.toThrow('boom');
-      await close; // 默认 mock 第二次成功 → 重试路径完成清理
+      await close;
       expect(ipc.close).toHaveBeenCalledTimes(2);
     });
 
@@ -971,15 +888,11 @@ describe('RSB store', () => {
       rejectUpsert(new Error('boom'));
       await expect(pendingAdd).rejects.toThrow('boom');
       await expect(close).rejects.toThrow('overloaded');
-      // 1 次首发 + 3 次重试。
       expect(ipc.close).toHaveBeenCalledTimes(4);
-      ipc.close.mockResolvedValue({ ok: true }); // 还原默认,防污染后续用例
+      ipc.close.mockResolvedValue({ ok: true });
     });
 
     it('close 失败的回滚只插回被关的 tab,不覆盖 in-flight 期间并发的 addTab/setActive', async () => {
-      // addTab / setActiveTab 有意不进 close 队列:close 的 IPC 在途期间它们可能
-      // 已把新 tab 写进 cache 和 DB。整快照回滚会把并发 tab 从 cache 抹掉(DB 里
-      // 还在,重启 hydrate 后"幽灵复活")——精准回滚只恢复被关的那一个。
       const a = await store.addTab('s1', 'web-browser', null);
       let rejectClose!: (err: Error) => void;
       ipc.close.mockImplementationOnce(
@@ -990,7 +903,6 @@ describe('RSB store', () => {
 
       const close = store.closeTab('s1', a.id);
       await Promise.resolve();
-      // close IPC 挂起期间并发新增一个 tab(popup 场景)并成为 active。
       const b = await store.addTab('s1', 'web-browser', { url: 'https://popup.example' });
       expect(store.getBucket('s1').tabs.map((t) => t.id)).toEqual([b.id]);
 
@@ -998,9 +910,7 @@ describe('RSB store', () => {
       await expect(close).rejects.toThrow('boom');
 
       const after = store.getBucket('s1');
-      // a 被插回,b 不能丢。
       expect(after.tabs.map((t) => t.id).sort()).toEqual([a.id, b.id].sort());
-      // 并发操作已把 active 指向 b,回滚不得抢回。
       expect(after.activeTabId).toBe(b.id);
     });
 
@@ -1100,10 +1010,8 @@ describe('RSB store', () => {
       const b = await store.addTab('s1', 'file-browser', null);
       await store.setActiveTab('s1', a.id);
       expect(store.getBucket('s1').activeTabId).toBe(a.id);
-      // setActiveTab(null) 也支持(关掉所有 tab 时 active=null)
       await store.setActiveTab('s1', null);
       expect(store.getBucket('s1').activeTabId).toBeNull();
-      // 确认 b 还在(setActive 不影响 tabs)
       expect(store.getBucket('s1').tabs.map((t) => t.id)).toEqual([a.id, b.id]);
     });
   });
@@ -1307,9 +1215,6 @@ describe('RSB store', () => {
     });
 
     it('skips post-close setActive when cache is invalidated during the close IPC', async () => {
-      // Codex P1: invalidateSessionCaches() 清掉旧 renderer 的 bucket(hydrated=false)
-      // 时,closeTab 的 active 同步段不应调 setActive(null)——那会把新 renderer 已
-      // 接管会话的 active 标志清掉。
       const tab = await store.addTab('s1', 'web-browser', { url: 'https://example.com/a' });
       await store.addTab('s1', 'web-browser', { url: 'https://example.com/b' });
       ipc.setActive.mockClear();
@@ -1322,14 +1227,11 @@ describe('RSB store', () => {
       );
 
       const closing = store.closeTab('s1', tab.id);
-      // 等 closeTab 走到 ipc.close 调用后(releaseClose 已被 mock 赋值)
       await vi.waitFor(() => expect(releaseClose).toBeDefined());
-      // close IPC 在途时 invalidate
       store.invalidateSessionCaches();
       releaseClose!();
       await closing;
 
-      // hydrated=false 后 active 同步段必须跳过
       expect(ipc.setActive).not.toHaveBeenCalled();
     });
   });
@@ -1362,29 +1264,15 @@ describe('device-link remote sessions (memory-only tabs)', () => {
     expect(tab.id).toBeTruthy();
     expect(store.getBucket('remote-s1').tabs).toHaveLength(1);
     expect(store.getBucket('remote-s1').activeTabId).toBe(tab.id);
-    // FK 保护的核心断言:list / upsert / setActive 全部没被调用。
     expect(stub.list).not.toHaveBeenCalled();
     expect(stub.upsert).not.toHaveBeenCalled();
     expect(stub.setActive).not.toHaveBeenCalled();
 
-    // 本地会话仍走 IPC(边界只对远程生效)。
     await store.addTab('local-s1', 'file-browser' as never, null);
     expect(stub.upsert).toHaveBeenCalledTimes(1);
   });
 });
 
-// 测试价值
-// - 生产入口与可观察结果:refreshSessionFromDb / setActiveTab / closeTab / getSingleTabSnapshot /
-//   importReturnedTabState 与 localDb.rightSidebarTabs.onChanged 订阅;可观察的是同一会话桶在
-//   「主窗侧栏 + 弹出的单页签窗口」两个 renderer 并存时的合并结果:本 renderer 承载的页签
-//   以本地为准、弹出页签以 SQLite 为准、对方新增 / 关闭的页签同步进出、切到弹出页签 = 聚焦
-//   其窗口、关掉弹出页签 = 销毁其窗口。
-// - Bug / 规则依据:本 PR 把侧栏「弹出」从整栏改为单页签,首次出现两个 renderer 共享一个
-//   会话桶;没有合并规则会互相用旧快照覆盖(弹出窗口里改的 URL 合并回来后丢失)。
-// - 现有覆盖缺口:上面的 handoff 用例只覆盖整栏迁移(单宿主交接),没有双宿主并存。
-// - 最小失败输入:两页签会话,其中一个标记为已弹出,再按 DB 快照刷新。
-// - tier:unit(jsdom,进程内 store + 状态镜像)。
-// - 实测耗时:与本文件其余用例一起 < 5s。
 describe('cross-renderer sync for popped-out tabs', () => {
   let ipc: IpcStub;
   let sidebarTabWindow: { focus: ReturnType<typeof vi.fn>; closeForTab: ReturnType<typeof vi.fn> };
@@ -1436,7 +1324,6 @@ describe('cross-renderer sync for popped-out tabs', () => {
   it('merges a DB refresh: hosted tabs stay local, popped tabs take DB, foreign adds/removes apply', async () => {
     await hydrateTwoTabs();
     popped.__setSidebarTabWindowsStateForTest({ 'tab-web': { windowId: 'w1', sessionId: 's1', open: true } });
-    // 本窗对承载页签的乐观改动(写还在途)不能被对方的刷新覆盖。
     void store.patchTabState('s1', 'tab-files', () => ({ path: 'local-edit' }));
     ipc.list.mockResolvedValueOnce({
       tabs: [
@@ -1456,11 +1343,9 @@ describe('cross-renderer sync for popped-out tabs', () => {
         { id: 'tab-web', kind: 'web-browser', state: { url: 'https://new' } },
         { id: 'tab-new', kind: 'terminal', state: { created: true } },
       ],
-      // 对方新建并激活、且由本窗承载的页签接管激活位。
       activeTabId: 'tab-new',
     });
 
-    // 对方关掉了 tab-new;本窗承载的 tab-files 仍以本地为准。
     ipc.list.mockResolvedValueOnce({
       tabs: [
         { id: 'tab-files', kind: 'file-browser', state: { path: 'db-stale' } },
@@ -1475,7 +1360,6 @@ describe('cross-renderer sync for popped-out tabs', () => {
 
   it('force-refreshes a returned tab from DB even though the mirror already marks it hosted', async () => {
     await hydrateTwoTabs();
-    // 页签交回后镜像已清空(= 本窗承载),但本地副本是弹出前的旧值。
     ipc.list.mockResolvedValueOnce({
       tabs: [
         { id: 'tab-files', kind: 'file-browser', state: { path: 'a' } },
@@ -1559,7 +1443,6 @@ describe('cross-renderer sync for popped-out tabs', () => {
       sessionId: 'mem-s1',
       tab: { id: tab.id, kind: 'web-browser', state: { url: 'https://a' } },
     });
-    // 可持久化会话不交内存态(以 SQLite 为准)。
     await hydrateTwoTabs('s1');
     expect(store.getSingleTabSnapshot('s1', 'tab-web')).toBeNull();
 
@@ -1568,7 +1451,6 @@ describe('cross-renderer sync for popped-out tabs', () => {
       tab: { id: tab.id, kind: 'web-browser', state: { url: 'https://edited' } },
     });
     expect(store.getBucket('mem-s1').tabs[0].state).toEqual({ url: 'https://edited' });
-    // 主窗没见过的页签(窗口里新建、窗口崩溃时带回)追加回桶;未加载的会话:丢弃、不报错。
     store.importReturnedTabState({
       sessionId: 'mem-s1',
       tab: { id: 'ghost', kind: 'web-browser', state: {} },
@@ -1582,14 +1464,6 @@ describe('cross-renderer sync for popped-out tabs', () => {
   });
 });
 
-// 测试价值
-// - 生产入口与可观察结果:importTabSnapshot({onlyTabIds}) / removeTabLocally / isTabClosing;可观察的是
-//   弹出窗口收到后续指派(搬入新页签)时只并入新增页签的内存态、窗口里已有页签刚改的状态不被旧
-//   整桶快照抹掉;窗口里关掉的页签经 closed 通知从主窗缓存里丢掉(不可持久化会话没有数据库广播)。
-// - Bug / 规则依据:PR #6468 review(旧快照覆盖窗口修改 / 关闭的远程页签复活 / 窗口过早销毁)。
-// - 现有覆盖缺口:上面只测整桶导入与交回,没有增量并入与本地丢弃。
-// - 最小失败输入:窗口已有 tab-a(URL 已改),再搬入 tab-b 的快照里 tab-a 仍是旧 URL。
-// - tier:unit(jsdom,进程内 store)。
 describe('multi-tab window handoff merge (memory-only sessions)', () => {
   it('merges only newly assigned tabs and keeps window-local edits to existing ones', async () => {
     store = await import('../store');
@@ -1603,11 +1477,8 @@ describe('multi-tab window handoff merge (memory-only sessions)', () => {
         { id: 'tab-b', kind: 'web-browser', state: { url: 'https://b.example/' } },
       ],
     };
-    // 首次指派:整桶导入(此时只有 tab-a 归本窗口,但整桶可见)。
     store.importTabSnapshot({ ...stale, tabs: [stale.tabs[0]] });
-    // 窗口里把 tab-a 导航到了新地址。
     await store.patchTabState('remote-m1', 'tab-a', () => ({ url: 'https://new.example/' }));
-    // 后续指派:搬入 tab-b,握手快照里 tab-a 还是旧 URL。
     store.importTabSnapshot(stale, { onlyTabIds: new Set(['tab-b']) });
     const bucket = store.getBucket('remote-m1');
     expect(bucket.tabs.map((tab) => tab.id)).toEqual(['tab-a', 'tab-b']);

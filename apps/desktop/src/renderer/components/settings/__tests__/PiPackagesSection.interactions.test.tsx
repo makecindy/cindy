@@ -342,7 +342,6 @@ describe('PiPackagesSection interaction state machine', () => {
     ['permission', 'check-permissions', 'check-permissions'],
     ['disk-full', 'free-disk-space', 'free-disk-space'],
     ['authentication', 'check-credentials', 'check-credentials'],
-    // The recovery decision takes precedence over a tentative cause.
     ['network', 'inspect-state-before-retry', 'inspect-state-before-retry'],
     ['unknown', 'fake-private-recovery', 'inspect-state-before-retry'],
   ])('preserves native success and follows recovery for %s / %s', async (reason, recovery, expectedRecovery) => {

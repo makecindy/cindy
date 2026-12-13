@@ -1,9 +1,3 @@
-/**
- * 代输入 scan-to-sign-in on the phone: the QR code on the computer arrives
- * inside the sealed per-step offer (like a screenshot step), and lives only in
- * this hook's state for one revision. A tap on it goes back on the same
- * exchange and taps the code in the window (for example to refresh an expired one).
- */
 import { useEffect, useRef, useState } from "react";
 import {
   inputHandoffQrLink,
@@ -18,12 +12,9 @@ export type InputHandoffQrState = "idle" | "loading" | "shown" | "sending" | "fa
 export interface InputHandoffQrView {
   state: InputHandoffQrState;
   picture: InputHandoffPicture | null;
-  /** The code's content as a link to open here (web or app link); null when it is not one. */
   link: InputHandoffQrLink | null;
-  /** The code's content, for copying. */
   text: string | null;
   load(): void;
-  /** Taps the code in the window, at fractions of the picture. */
   tap(x: number, y: number): void;
 }
 
@@ -39,7 +30,6 @@ export function useInputHandoffQr({
   onError,
 }: {
   snapshot: InputHandoffSnapshot;
-  /** The sheet is open on a code that is on screen. */
   active: boolean;
   openPicture: OpenPicture;
   onError(message: "stale" | "submit" | null): void;
@@ -96,7 +86,6 @@ export function useInputHandoffQr({
       });
   };
 
-  // One code per revision: a refreshed code is a new revision and loads by itself while the sheet is open.
   useEffect(() => {
     if (active && scan) load();
     else {
@@ -109,7 +98,6 @@ export function useInputHandoffQr({
 
   const tap = (x: number, y: number) => {
     const reply = pending.current;
-    // An agent's screenshot is not a window: there is nothing on screen to tap.
     if (!reply || state !== "shown" || snapshot.agentPicture || snapshot.accountVerification) return;
     pending.current = null;
     setState("sending");

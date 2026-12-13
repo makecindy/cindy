@@ -13,10 +13,6 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-// Radix DropdownMenu 在 jsdom 下的 pointer 交互不可靠(hasPointerCapture 等未实现),
-// 沿用仓库既定测试模式:mock 成始终展开的直通组件,Item 渲染成普通 <button>,
-// 把 Radix 的 onSelect 映射到 onClick、透传 disabled —— 这样能直接断言菜单项的
-// 可用性与回调,不依赖真实菜单开合。
 vi.mock('@/components/ui/dropdown-menu', () => {
   const react = require('react') as typeof import('react');
   return {
@@ -101,6 +97,39 @@ describe('BrowserChrome', () => {
 
     expect(onNavigate).toHaveBeenCalledTimes(1);
     expect(onNavigate).toHaveBeenCalledWith('https://www.google.com');
+  });
+
+  it.each([
+    ['C:/Users/alice/.codex/v1/x.html', 'file:///C:/Users/alice/.codex/v1/x.html'],
+    ['c:\\Users\\alice\\my page #1.html', 'file:///C:/Users/alice/my%20page%20%231.html'],
+    ['\\\\host\\share\\a.html', 'file://host/share/a.html'],
+    ['/Users/x/my file #1.html', 'file:///Users/x/my%20file%20%231.html'],
+    ['localhost:3000', 'https://localhost:3000'],
+    ['example.com', 'https://example.com'],
+    ['192.168.1.1:8080/a.b', 'https://192.168.1.1:8080/a.b'],
+    ['react hooks tutorial', 'https://www.google.com/search?q=react%20hooks%20tutorial'],
+  ])('navigates omnibox input %s to %s on Enter', (typed, expectedUrl) => {
+    const { onNavigate } = renderChrome();
+
+    fireEvent.click(screen.getByRole('button', { name: 'https://www.taptap.cn/' }));
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: typed } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(onNavigate).toHaveBeenCalledWith(expectedUrl);
+  });
+
+  it('converts a pasted Windows local path to a file: URL on blur submit', () => {
+    const { onNavigate } = renderChrome();
+
+    fireEvent.click(screen.getByRole('button', { name: 'https://www.taptap.cn/' }));
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: 'C:/Users/alice/.codex/v1/x.html' } });
+    fireEvent.blur(input);
+
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(onNavigate).toHaveBeenCalledWith('file:///C:/Users/alice/.codex/v1/x.html');
   });
 
   it('renders the page-comment button by default (commentSupported defaults to true)', () => {
@@ -220,7 +249,6 @@ describe('BrowserChrome', () => {
     expect(openItem.disabled).toBe(true);
     expect(copyItem.disabled).toBe(true);
 
-    // disabled 的 <button> 在 jsdom 里点击不触发 onClick —— 断言回调没被调。
     fireEvent.click(openItem);
     fireEvent.click(copyItem);
     expect(onOpenInSystemBrowser).not.toHaveBeenCalled();

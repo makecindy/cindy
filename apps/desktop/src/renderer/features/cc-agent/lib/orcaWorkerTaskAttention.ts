@@ -9,7 +9,6 @@ import {
 } from '@/lib/sessionAttentionStore';
 import type { WorkerInfo } from '../hooks/workerProjectionStore';
 
-/** 只派生 Orca 展示：不写回任务提醒，也不触发系统通知。 */
 export function resolveOrcaWorkerTaskAttention(
   kind: AttentionKind | undefined,
   status: SessionStatusInfo | undefined,
@@ -28,7 +27,6 @@ function hasPendingWorkerInteraction(status: SessionStatusInfo | undefined): boo
   );
 }
 
-/** 与本机任务提醒的可读范围一致；远程供应商不改变任务所在电脑。 */
 export function isLocalOrcaWorkerTask(
   worker: Pick<WorkerInfo, 'sessionId' | 'executionDevice'>,
   leadSessionId?: string,
@@ -47,7 +45,6 @@ export function localOrcaWorkerSessionIds(
     .map((worker) => worker.sessionId);
 }
 
-/** 流式消息会频繁广播；只在 Worker 集合或其 pending 布尔值变化时通知消费方。 */
 export function subscribeOrcaWorkerPendingInteractions(
   getSessionIds: () => readonly string[],
   listener: () => void,
@@ -55,7 +52,6 @@ export function subscribeOrcaWorkerPendingInteractions(
   const getKey = () => {
     const statuses = makerChatStore.getRunningSnapshot();
     const ids = getSessionIds();
-    // 投影可能在两次 chat 广播之间才加载；集合变化也要失效，避免漏掉新 Worker 的 pending 下降沿。
     return JSON.stringify([ids, ids.filter((id) => hasPendingWorkerInteraction(statuses.get(id)))]);
   };
   let previous = getKey();
@@ -67,7 +63,6 @@ export function subscribeOrcaWorkerPendingInteractions(
   });
 }
 
-/** 同一组 Worker 只订阅一次，primitive 快照防止无关任务和输出内容使列表重渲染。 */
 export function useOrcaWorkerTaskAttentionKinds(
   sessionIds: readonly string[],
 ): ReadonlyMap<string, 'error' | 'awaiting'> {

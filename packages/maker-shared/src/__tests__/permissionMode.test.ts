@@ -48,9 +48,6 @@ describe('requiresFullAccessConfirmation', () => {
   });
 });
 
-// Unit: cross-harness permission mode recognition (built-in ask <-> agent-published default) and fail-closed fallback.
-// Minimum failing input: switching between Claude ('ask') and Antigravity (['default', ..., 'bypassPermissions'])
-// or unsupported modes ('acceptEdits' -> Codex ['ask', 'auto', 'bypassPermissions']).
 describe('cross-harness permission mode matching and resolution', () => {
   const agyModes = ['default', 'acceptEdits', 'auto', 'plan', 'bypassPermissions'] as const;
   const codexModes = ['ask', 'auto', 'bypassPermissions'] as const;
@@ -71,7 +68,6 @@ describe('cross-harness permission mode matching and resolution', () => {
     expect(resolvePermissionModeForOptions('acceptEdits', codexModes, 'ask')).toBe('ask');
     expect(resolvePermissionModeForOptions('auto', genericAcpModes, 'ask')).toBe('ask');
     expect(resolvePermissionModeForOptions('plan', codexModes, 'ask')).toBe('ask');
-    // Never silently widens to bypassPermissions when fallback is missing, unsupported, or itself bypassPermissions.
     expect(resolvePermissionModeForOptions('auto', ['bypassPermissions', 'plan'], null)).toBe('plan');
     expect(resolvePermissionModeForOptions('ask', ['bypassPermissions'], null)).toBe('ask');
     expect(resolvePermissionModeForOptions('plan', ['default', 'bypassPermissions'], 'bypassPermissions')).toBe('default');

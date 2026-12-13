@@ -6,10 +6,8 @@ import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { prefetchRemoteHistories } from './remoteHistoryPrefetch';
 import { remoteSessionStore } from './remoteSessionStore';
 
-// Let the list refresh and any task the user taps right away go first.
 const PREFETCH_DELAY_MS = 1500;
 
-/** Coalesces reconnect and completed-task read ahead (renders nothing). */
 export function RemoteHistoryPrefetchBridge() {
   const { invoke } = useDeviceLinkActions();
   const { accountGeneration } = useAuth();

@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+
+export default {
+  name: 'teammate-inbox-archive',
+  entry: './fixture.tsx',
+  viewport: { width: 820, height: 560 },
+  real: 'Right-hand BotGlanceTabBody, session rows, list store, archive lifecycle and undo toast',
+  notCovered: 'Real database persistence and device connectivity; host responses are fixture data',
+  stubs: {
+    'src/renderer/features/bots/botStore': {
+      partial: "export const useBotProfiles=()=>[{id:'cindy-default',name:'Cindy',templateId:'cindy',status:'active',sessionId:'root'}];",
+    },
+    'src/renderer/features/bots/botFollowScopes': {
+      partial: "export const useTaskCreatorIndex=()=>new Map(['panel-confirm','panel-archive'].map(id=>[JSON.stringify([null,id]),new Set([JSON.stringify(['teammate','cindy'])])]));",
+    },
+    'src/renderer/features/bots/useRemoteBots': {
+      partial: 'export const useRemoteBots=()=>[]; export const useRemoteCindyIds=()=>new Set();',
+    },
+    'src/renderer/features/bots/botDelegationHistory': {
+      partial: 'export const useBotDelegationRecords=()=>[];',
+    },
+    'src/renderer/features/bots/companionCloudStore': {
+      partial: 'export const useCompanionCloud=()=>({enabled:false,actors:[]});',
+    },
+    'src/renderer/features/device-link/useDeviceLinkDeviceList': {
+      partial: "export const useDeviceLinkDeviceList=()=>[{deviceId:'self',name:'Windows',isSelf:true}];",
+    },
+    'src/renderer/contexts/PrRefsContext': {
+      partial: 'export const usePrRefsForSessions=()=>[]; export const usePrActions=()=>({registerPrConsumer:()=>()=>{}});',
+    },
+  },
+  cases: { default: { about: 'Archive a row, move it to processed, and undo from the toast' } },
+  async ready(page) {
+    await page.getByTestId('bot-glance-panel').getByText('整理项目反馈', { exact: true }).first().waitFor();
+  },
+  async check(page, ui) {
+    const panel = page.getByTestId('bot-glance-panel');
+    const task = panel.locator('[data-session-id="panel-archive"]');
+    const archive = task.getByRole('button', { name: await ui.t('ccAgent.sidebar.sessionMenu.archived'), exact: true });
+    const open = task.getByRole('button', { name: await ui.t('bots.workspace.openInMain'), exact: true });
+    await task.hover();
+    const [archiveBox, openBox, rowBox] = await Promise.all([archive.boundingBox(), open.boundingBox(), task.boundingBox()]);
+    assert.ok(archiveBox && openBox && rowBox && archiveBox.x + archiveBox.width <= openBox.x);
+    assert.ok(openBox.x + openBox.width <= rowBox.x + rowBox.width);
+    await ui.capture('archive-on-hover', { locator: panel });
+    await archive.click();
+    const processed = panel.getByTestId('bot-glance-section-archived');
+    await processed.locator('[data-session-id="panel-archive"]').waitFor();
+    const undo = page.getByRole('button', { name: await ui.t('shortcuts.toast.undo'), exact: true });
+    await undo.waitFor();
+    await ui.capture('archived-with-undo');
+    await undo.click();
+    await panel.getByTestId('bot-glance-section-inbox').locator('[data-session-id="panel-archive"]').waitFor();
+    assert.equal(await processed.locator('[data-session-id="panel-archive"]').count(), 0);
+  },
+};

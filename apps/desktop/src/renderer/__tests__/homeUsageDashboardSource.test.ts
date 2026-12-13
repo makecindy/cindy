@@ -4,7 +4,6 @@ import { describe, expect, it } from 'vitest';
 
 const source = readFileSync(resolve(__dirname, '../components/new-chat/HomeUsageDashboard.tsx'), 'utf8');
 
-// Guard the account identity passed to the hook and isolation of cached history.
 describe('HomeUsageDashboard account isolation contract', () => {
   it('shows cached usage immediately while marking background refresh', () => {
     expect(source).toContain(

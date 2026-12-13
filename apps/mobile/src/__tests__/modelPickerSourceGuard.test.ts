@@ -1,8 +1,3 @@
-/**
- * 手机端所有模型选择器必须包含远程模型，目前没有只限本机的入口，规则见
- * docs/product-rules/model-selector-unified.md。扫描生产源码里实际出现的
- * ModelPickerSheet 调用文件，新增入口不登记就失败。
- */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -17,7 +12,6 @@ const ENTRIES: Record<string, Source> = {
   'src/session/CompanionModelChain.tsx': 'remote',
   'src/plugins/PluginScheduleDraft.tsx': 'remote',
   'src/plugins/PluginModelPicker.tsx': 'remote',
-  // 旧版电脑不保存运行位置时 remote 为 undefined，只列那台电脑的模型。
   'src/plugins/PluginTaskSettings.tsx': 'remote',
   'src/scheduler/AutomationModelPickerSheet.tsx': 'remote',
 };

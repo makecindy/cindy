@@ -50,8 +50,6 @@ test("从 DESIGN.md 拆出的专题按带 .md 的确切文件名算设计依据"
 	assert.equal(passes("my-composer.md"), false);
 });
 
-// 保护 DESIGN.md 瘦身 4c 拆出的例外登记目录：必须带 exceptions/ 前缀才算设计依据，
-// 防止裸写 color.md / layout.md 这类泛化文件名误过 check:pr-design-basis。
 test("例外登记文件需带 exceptions/ 前缀并按确切文件名算设计依据", () => {
 	for (const basis of [
 		"exceptions/color.md 窄范围颜色例外",

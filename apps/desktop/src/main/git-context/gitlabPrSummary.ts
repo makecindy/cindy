@@ -138,7 +138,6 @@ async function gitlabRequest(
     },
     undefined,
     async (input, init) => {
-      // Enforce exact HTTPS origin on every hop, including same-host downgrades.
       const target = new URL(
         typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
       );
@@ -146,13 +145,11 @@ async function gitlabRequest(
       return fetchImpl(input, init);
     },
   );
-  // Never propagate server bodies or headers into errors/logs.
   if (!response.ok)
     throw Object.assign(new Error('GITLAB_QUERY_FAILED'), { status: response.status });
   return response;
 }
 
-/** REST is supported by self-managed instances even when their GraphQL schema lacks a summary field. */
 export async function fetchGitlabMrStatus(
   token: string,
   q: PrStatusQuery,
@@ -160,8 +157,6 @@ export async function fetchGitlabMrStatus(
 ): Promise<PrRemoteState> {
   if (q.provider !== 'gitlab' || !isPrHost(q.host)) throw new Error('INVALID_GITLAB_IDENTITY');
   const project = encodeURIComponent(`${q.owner}/${q.repo}`);
-  // Leave room in the mobile RPC's 15-second window for credential lookup and transport.
-  // The optional summary must finish within the same window, even on older or slow instances.
   const rest = gitlabRequest(
     `https://${q.host.toLowerCase()}`,
     `/api/v4/projects/${project}/merge_requests/${q.prNumber}`,

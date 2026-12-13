@@ -1,8 +1,3 @@
-/**
- * file-service-installer probe 输出解析单测(与 cc-manager-installer.test 同款
- * 口径:纯 parse,不碰真实 SSH)。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import { parseFileServiceProbeOutput } from '../bootstrap/file-service-installer.js';

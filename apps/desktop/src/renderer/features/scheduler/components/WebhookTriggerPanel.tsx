@@ -17,6 +17,7 @@ import { toast } from '@/lib/toast';
 import { WebhookAccountManager } from './WebhookAccountManager';
 import { usePluginEventSources } from './PluginEventSourceFields';
 import { webhookEventOptions } from '../lib/webhookEventOptions';
+import { getWebhookStatusOnDevice } from '../lib/schedulerTransport';
 import appI18n from 'i18next';
 
 type WebhookStatus = Awaited<ReturnType<typeof window.electronAPI.maker.schedule.webhookStatus>>;
@@ -36,7 +37,6 @@ function hasSeenSetup(scheduleId: string): boolean {
 
 function markSetupSeen(scheduleId: string): void {
   try {
-    // Only persist the one-time UI hint, never an address or secret.
     localStorage.setItem(setupSeenKey(scheduleId), '1');
   } catch {
     setupSeenWithoutStorage.add(scheduleId);
@@ -71,7 +71,6 @@ function CopyableValue({ value, label }: { value: string; label: string }) {
   );
 }
 
-/** 当前状态的一句说明；正常接收时没有说明。 */
 function statusHint(status: NonNullable<WebhookStatus>): string | null {
   if (status.receiver === 'signed-out') return 'scheduler.webhook.signedOut';
   if (status.receiver === 'unavailable') return 'scheduler.webhook.serviceUnavailable';
@@ -90,12 +89,19 @@ function statusHint(status: NonNullable<WebhookStatus>): string | null {
 const errorCode = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
-/**
- * 任务详情里的接收地址与密钥。生成的密钥明文只留在这个组件的内存里，切换任务即消失；
- * 粘贴的密钥保存后立即清空输入框，不回显。
- */
-export function WebhookTriggerPanel({ schedule, connectionSetupVisible = true }: { schedule: Schedule; connectionSetupVisible?: boolean }) {
+export function WebhookTriggerPanel({
+  schedule,
+  connectionSetupVisible = true,
+  deviceId = null,
+  deviceOnline = true,
+}: {
+  schedule: Schedule;
+  connectionSetupVisible?: boolean;
+  deviceId?: string | null;
+  deviceOnline?: boolean;
+}) {
   const { t } = useTranslation();
+  const isRemote = Boolean(deviceId);
   const confirmDialog = useOptionalConfirmDialog();
   const [status, setStatus] = useState<WebhookStatus>(null);
   const [secret, setSecret] = useState<string | null>(null);
@@ -108,7 +114,6 @@ export function WebhookTriggerPanel({ schedule, connectionSetupVisible = true }:
   );
   const settingsId = useId();
   const scheduleId = schedule.id;
-  // 运行或配置变化都会让 lastFiredAt / updatedAt 变化，顺带刷新最近投递。
   const scheduleRevision = `${schedule.updatedAt}:${schedule.lastFiredAt ?? ''}`;
   const source = schedule.webhookTrigger?.source;
   const preset = scheduleWebhookPreset(source?.preset ?? DEFAULT_SCHEDULE_WEBHOOK_PRESET);
@@ -125,14 +130,16 @@ export function WebhookTriggerPanel({ schedule, connectionSetupVisible = true }:
   }, [scheduleId]);
 
   useEffect(() => {
+    if (isRemote && !deviceOnline) {
+      setStatus(null);
+      return;
+    }
     let current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const load = async () => {
-      // A new revision waits for the existing read; disposed effects never queue
-      // another IPC request when that read eventually finishes.
       if (statusRequest.current) await statusRequest.current;
       if (!current) return;
-      const request = window.electronAPI.maker.schedule.webhookStatus(scheduleId).then(
+      const request = getWebhookStatusOnDevice(deviceId, scheduleId).then(
         (next) => {
           if (current) setStatus(next);
         },
@@ -150,7 +157,7 @@ export function WebhookTriggerPanel({ schedule, connectionSetupVisible = true }:
       current = false;
       clearTimeout(timer);
     };
-  }, [scheduleId, scheduleRevision, revision]);
+  }, [deviceId, deviceOnline, isRemote, scheduleId, scheduleRevision, revision]);
 
   useEffect(() => {
     if (status?.problem === 'released') {
@@ -183,7 +190,6 @@ export function WebhookTriggerPanel({ schedule, connectionSetupVisible = true }:
     run(async () => {
       const result = await window.electronAPI.maker.schedule.setWebhookSecret(scheduleId);
       setSecret(result.secret ?? null);
-      // 状态刷新后仍保留配置区，让用户复制只显示一次的新密钥。
       setSettingsOpen(true);
     }, 'scheduler.webhook.rotateFailed');
 
@@ -213,7 +219,6 @@ export function WebhookTriggerPanel({ schedule, connectionSetupVisible = true }:
   const hint = status ? statusHint(status) : null;
   const local = status?.receiver === 'local';
   const ready = local || (status?.receiver === 'cloud' && Boolean(status.url));
-  // 开发版的本机入口只认 GitHub 格式，密钥一律由 Cindy 生成。
   const secretFrom = local ? 'cindy' : scheduleWebhookSecretFrom(source);
   const canGenerate = ready && (secretFrom === 'cindy' || secretFrom === 'either');
   const canPaste = ready && (secretFrom === 'sender' || secretFrom === 'either');
@@ -261,7 +266,6 @@ export function WebhookTriggerPanel({ schedule, connectionSetupVisible = true }:
   );
 
   if (source?.preset === 'plugin') {
-    // No address, secret or account: show what each chosen plugin is listening for and whether it is running.
     return <section className="mt-4 space-y-3 border-y border-[var(--border-default)] py-4 text-12 leading-relaxed text-[var(--text-secondary)]">
       <h3 className="text-13 font-medium text-[var(--text-primary)]">{t('scheduler.editor.webhook.plugin.source')}</h3>
       {!status && <p role="status">{t('ccAgent.common.loading')}</p>}
@@ -389,7 +393,7 @@ export function WebhookTriggerPanel({ schedule, connectionSetupVisible = true }:
                   <CopyableValue value={status.url} label={t('scheduler.webhook.url')} />
                 )}
                 <p>{t('scheduler.webhook.addressHint', { sender: senderName })}</p>
-                {!local && (
+                {!local && !isRemote && (
                   <Button
                     variant="secondary"
                     size="sm"
@@ -400,7 +404,12 @@ export function WebhookTriggerPanel({ schedule, connectionSetupVisible = true }:
                   </Button>
                 )}
               </div>
-              {secretFrom !== null && (
+              {isRemote && (
+                <p className="text-12 text-[var(--text-tertiary)]">
+                  {t('scheduler.webhook.remoteManageHint')}
+                </p>
+              )}
+              {secretFrom !== null && !isRemote && (
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <p className="text-13 font-medium text-[var(--text-primary)]">

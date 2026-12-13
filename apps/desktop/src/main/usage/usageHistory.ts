@@ -1,10 +1,3 @@
-/**
- * usageHistory — 首页用量仪表盘的聚合查询 (Desktop Electron shell + 磁盘缓存)。
- *
- * 纯聚合引擎、跨设备合并、内存/磁盘缓存与单飞去重均位于零 Electron 的
- * `./usageHistoryCore.ts`，供桌面与 Node Host 共用。
- */
-
 import path from 'node:path';
 import { app } from 'electron';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
@@ -90,11 +83,6 @@ const desktopReader = createCachedUsageHistoryReader({
   log,
 });
 
-/**
- * 生产入口 (usage.ts adapter 注入给 IPC handler)。
- * 设备目录 / 状态 / 同步时间是展示元数据:在唯一出口按当前快照附上,不参与聚合与缓存
- * 失效判断 —— 聚合只随用量行变化(见 peerUsageSync 的聚合版本)。
- */
 export function readUsageHistory(opts?: UsageHistoryReadOptions): Promise<UsageHistoryPayload> {
   return desktopReader.readUsageHistory(opts);
 }

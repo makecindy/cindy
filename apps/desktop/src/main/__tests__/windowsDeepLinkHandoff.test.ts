@@ -1,11 +1,3 @@
-/**
- * 测试价值：生产 createWindowsDeepLinkHandoff 把普通权限启动的链接交给提权主进程，
- * 同一启动的 Electron/pipe 双投递只处理一次。依据：Windows 邀请与 OAuth 唤起失败。
- * 现有 deepLink 测试仅覆盖进程内解析，没有进程交接、重复投递与关闭后的回调。
- * 最小输入：同一个启动 ID 经 second-instance 和 pipe 各到达一次。
- * tier: unit；原生传输用内存替身，真实 Windows 权限交接另作 integration 验证。
- * 实测耗时：单独 vitest run 本文件 1.17 s（Windows，8 项用例）。
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { matchDeepLinkPrefix } from '../../shared/deepLinkSchemes';
 import { createWindowsDeepLinkHandoff, deepLinkRequestData } from '../windowsDeepLinkHandoff';

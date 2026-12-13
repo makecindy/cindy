@@ -1,16 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * planModeComposerEntry.test.tsx
- * ---------------------------------------------------------------------------
- * issue #475 — 模式入口与统一 composer 建议面板的 DOM 级渲染断言:
- *   - ExtraDirsButton 只保留 MorphPopover 触发器;
- *   - 计划模式 / 协同模式作为 action 与 @ 资源共用 AtMentionPanel;
- *   - PlanModeIndicator:激活 chip 文案 + 退出按钮;disabled 时隐藏退出按钮
- *   - PlanActionCard:取消收敛为次级动作(仅 Esc,无独立行)与 ⏎ 去重
- *     (编辑反馈时批准行 ⏎ 隐藏,反馈 ⏎ 仅在有文字时出现且可点击发送)
- */
-
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -22,7 +11,6 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-// ExtraDirsButton 的目录添加确认弹窗依赖 Provider;本测试只覆盖菜单项渲染,mock 掉。
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: async () => true }),
 }));
@@ -165,8 +153,6 @@ describe('统一 composer 建议入口', () => {
     expect(screen.getByText('Cindy Art')).toBeTruthy();
     const plan = screen.getByRole('menuitemcheckbox', { name: 'planMode.menuItem' });
     expect(plan.getAttribute('aria-checked')).toBe('true');
-    // Shared menu row (DESIGN §4 Composer dropdown rows): 8px inner tier, the panel's glide
-    // highlight instead of an own hover fill, and the checked row turns 500.
     expect(plan.className).toContain('rounded-lg');
     expect(plan.className).toContain('px-3');
     expect(plan.className).toContain('py-2');
@@ -378,7 +364,6 @@ describe('PlanActionCard 取消(Esc)与 ⏎ 去重', () => {
   it('取消是次级动作:不渲染独立取消行, Esc(非编辑态)触发 onCancel', () => {
     const onCancel = vi.fn();
     render(createElement(PlanActionCard, { requestId: 'pr-2', onRespond: vi.fn(), onCancel }));
-    // 不与批准/反馈同级 —— 卡片里没有取消行文案
     expect(screen.queryByText('newChat.planReview.cancel')).toBeNull();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onCancel).toHaveBeenCalledWith('pr-2');
@@ -389,17 +374,14 @@ describe('PlanActionCard 取消(Esc)与 ⏎ 去重', () => {
     const { container } = render(
       createElement(PlanActionCard, { requestId: 'pr-4', onRespond, onCancel: vi.fn() }),
     );
-    // 初始:只有批准行一个 ⏎(lucide corner-down-left)
     const enterIcons = () => container.querySelectorAll('svg.lucide-corner-down-left');
     expect(enterIcons()).toHaveLength(1);
 
-    // 进入反馈编辑:批准行 ⏎ 隐藏;输入框内的发送按钮已在,但无文字时禁用
     fireEvent.click(screen.getByText('newChat.planReview.feedbackPlaceholder'));
     expect(enterIcons()).toHaveLength(0);
     const send = screen.getByLabelText('newChat.planReview.submitFeedbackAria') as HTMLButtonElement;
     expect(send.disabled).toBe(true);
 
-    // 输入文字 → 发送按钮可用,点击即提交反馈
     const textarea = screen.getByPlaceholderText('newChat.planReview.feedbackPlaceholder');
     fireEvent.change(textarea, { target: { value: '再加一步测试' } });
     expect(enterIcons()).toHaveLength(0);

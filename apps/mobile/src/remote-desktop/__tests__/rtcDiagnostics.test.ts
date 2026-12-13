@@ -108,18 +108,14 @@ it("collapses bursts of identical ice-error diagnostics per attempt while keepin
     serverKind: "turn",
     transportKind: "tcp",
   });
-  // First STUN error passes; 59 immediate duplicates are suppressed.
   expect(filter(stunError)).toEqual(stunError);
   for (let i = 0; i < 59; i += 1) {
     now += 1;
     expect(filter(stunError)).toBeNull();
   }
-  // Distinct server/transport passes immediately.
   expect(filter(turnError)).toEqual(turnError);
-  // After the cooldown window, one summary passes with the suppressed count.
   now += 5_000;
   expect(filter(stunError)).toEqual({ ...stunError, suppressed: 59 });
-  // A new attempt resets dedup state immediately.
   const nextAttempt = rtcDiagnosticSummary({
     stage: "ice-error",
     attemptId: "ATTEMPT2-BBBB",
@@ -128,7 +124,6 @@ it("collapses bursts of identical ice-error diagnostics per attempt while keepin
     transportKind: "udp",
   });
   expect(filter(nextAttempt)).toEqual(nextAttempt);
-  // Non-ice-error stages are never throttled.
   const firstFrame = rtcDiagnosticSummary({ stage: "first-frame", attemptId: "ATTEMPT2-BBBB" });
   expect(filter(firstFrame)).toEqual(firstFrame);
   expect(filter(firstFrame)).toEqual(firstFrame);

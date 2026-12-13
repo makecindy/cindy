@@ -1,7 +1,3 @@
-/**
- * codex-model-backfill 单测 —— 启动补拉的决策逻辑(纯函数 + 注入 deps,不碰真实 app-server)。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -42,8 +38,6 @@ describe('maybeBackfillCodexModels', () => {
   });
 
   it('已有模型但清单过期 → 仍 live 拉取并广播', async () => {
-    // 回归:更新 Cindy 后启动读到过期的 cache(没有 gpt-6.2),旧实现因「已有模型」
-    // 跳过补拉,gpt-6.2 任务一直显示「模型信息暂不可用」,直到用户手动刷新。
     const refreshLive = vi.fn(async () => true);
     const onApplied = vi.fn();
     const r = await maybeBackfillCodexModels(
@@ -95,9 +89,6 @@ describe('maybeBackfillCodexModels', () => {
 
 describe('createCodexModelBackfillCoordinator', () => {
   it('未授权不消费重试额度,授权就绪后仍能补拉', async () => {
-    // 回归全新机器首启：maker 构造那一刻「本机已有 ChatGPT 凭证」的 owner 绑定还没认领完,
-    // hasCodexLogin() 返回 false。旧实现在这里用掉了唯一一次机会,ChatGPT 订阅的模型清单
-    // 要等用户打开设置页 / 模型选择器才出现。
     let authed = false;
     const refreshLive = vi.fn(async () => true);
     const onApplied = vi.fn();
@@ -108,15 +99,12 @@ describe('createCodexModelBackfillCoordinator', () => {
     await expect(coordinator.request()).resolves.toBe('skipped-unauthed');
     expect(refreshLive).not.toHaveBeenCalled();
 
-    // 绑定认领完成 → auth 事件再驱动一次。
     authed = true;
     await expect(coordinator.request()).resolves.toBe('applied');
     expect(onApplied).toHaveBeenCalledOnce();
   });
 
   it('清单在场与否每次现查,被 auth 边界收口清空后还能重新拉回来', async () => {
-    // 不缓存「已经拉到了」:登出 / cache miss 回退都会清空 discovered 快照,
-    // 把成功记成终态会让清空之后再也拉不回来。
     let hasModels = false;
     const refreshLive = vi.fn(async () => {
       hasModels = true;
@@ -130,14 +118,12 @@ describe('createCodexModelBackfillCoordinator', () => {
     await expect(coordinator.request()).resolves.toBe('skipped-has-models');
     expect(refreshLive).toHaveBeenCalledOnce();
 
-    // 边界收口把快照清空(不重置 coordinator)—— 下一次请求必须真的再拉一次。
     hasModels = false;
     await expect(coordinator.request()).resolves.toBe('applied');
     expect(refreshLive).toHaveBeenCalledTimes(2);
   });
 
   it('过期清单本代拉过一次后,cache 尚未回写也不重复拉;换代后再判过期', async () => {
-    // 测试版实测:model/list 返回早于 models_cache 回写,紧随其后的 auth 事件曾再起一次 app-server。
     const refreshLive = vi.fn(async () => true);
     const coordinator = createCodexModelBackfillCoordinator(
       makeDeps({ hasCodexModels: () => true, isModelListStale: async () => true, refreshLive }),
@@ -152,8 +138,6 @@ describe('createCodexModelBackfillCoordinator', () => {
     expect(refreshLive).toHaveBeenCalledTimes(2);
   });
 
-  // PR #14946 review: 登录先于补拉拿到实时清单，磁盘仍旧。已有用例只覆盖补拉自己拿到清单。
-  // Unit：经 coordinator.request 验证实际补拉结果，已有模型时省掉一次 model/list，空目录时仍补拉。
   it.each([
     { hasModels: true, outcome: 'skipped-has-models', requests: 0 },
     { hasModels: false, outcome: 'applied', requests: 1 },
@@ -224,8 +208,6 @@ describe('createCodexModelBackfillCoordinator', () => {
   });
 
   it('reset 作废在途那次的写回权 —— 旧账号结果不得落地', async () => {
-    // 回归 PR #1076 review:reset 只清 inflight 引用时,旧账号那次 model/list 仍会带着旧
-    // maker 引用完成并调 onApplied,把刚被 auth 边界清空的目录重新填上上一个账号的模型。
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -244,7 +226,7 @@ describe('createCodexModelBackfillCoordinator', () => {
     );
 
     const oldAccountFlight = coordinator.request();
-    coordinator.reset(); // 登出 / 切账号发生在拉取途中
+    coordinator.reset();
     release();
     await expect(oldAccountFlight).resolves.toBe('applied');
     expect(onApplied).not.toHaveBeenCalled();
@@ -270,7 +252,6 @@ describe('createCodexModelBackfillCoordinator', () => {
     release();
     await stale;
 
-    // 新边界应有完整的 MAX 次额度：旧代那次失败不能记在它头上。
     for (let i = 0; i < CODEX_MODEL_BACKFILL_MAX_LIVE_ATTEMPTS; i += 1) {
       await expect(coordinator.request()).resolves.toBe('not-applied');
     }

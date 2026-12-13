@@ -12,8 +12,6 @@ describe('parseHelperMessage', () => {
     expect(parseHelperMessage({ type: 'open-device-management' })).toEqual({ type: 'open-device-management' });
   });
 
-  // Routing tree (2026-12-03), unit: the scope message the tabs send was dropped by this parser,
-  // so the chosen scope was forgotten on reopen.
   it('accepts the routing tree\'s scope message and keeps only a known scope', () => {
     expect(parseHelperMessage({ type: 'settings', patch: { routingScope: 'routes' } })).toEqual({ type: 'settings', patch: { routingScope: 'routes' } });
     expect(parseHelperMessage({ type: 'settings', patch: { routingScope: 'everything' } })).toEqual({ type: 'settings', patch: {} });

@@ -1,6 +1,5 @@
 package app.cindy.credentials
 
-/** Linux/Android errno values used by installation marker publish. */
 internal object InstallationErrno {
   const val EPERM = 1
   const val EACCES = 13
@@ -18,12 +17,6 @@ private val linkFallbackErrnos = setOf(
   InstallationErrno.ENOTSUP,
 )
 
-/**
- * Publish a fully written marker. Prefer an exclusive hard link; if the
- * filesystem refuses the link, fall back to exclusive rename of that complete
- * file. Any other failure becomes CREDENTIAL_UNAVAILABLE so teardown cannot
- * abort the process.
- */
 internal fun publishMarkerAtomically(
   publishHardLink: () -> Unit,
   publishExclusive: () -> Unit,

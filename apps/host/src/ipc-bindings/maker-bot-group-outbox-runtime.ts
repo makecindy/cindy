@@ -54,8 +54,6 @@ export function createHostBotGroupOutboxRuntime(deps: HostBotGroupOutboxRuntimeD
   };
   const senderFor = (ctx: HostIpcHandlerContext, action: string): HostOutboxSender => {
     const now = deps.now?.() ?? performance.now();
-    // Existing outbox snapshots renew a live document. Expiration also covers
-    // loss of the whole Desktop process, when no close IPC can be issued.
     for (const [id, sender] of senders) if (sender.expiresAt <= now) revoke(id, sender);
     const id = ctx.callerDocument;
     if (action === 'claim' && !id) throwIpcError('PRECONDITION_FAILED', 'Outbox claim requires a window document');
@@ -125,7 +123,7 @@ export function createHostBotGroupOutboxRuntime(deps: HostBotGroupOutboxRuntimeD
     },
     async recoverReceipts() {
       if (!deps.groupEntry()) return;
-      try { await storage.recoverReceipts(); } catch { /* Retry on release or the next writable command. */ }
+      try { await storage.recoverReceipts(); } catch { }
     },
     dispose() {
       delivery.abort();

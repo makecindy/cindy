@@ -1,10 +1,13 @@
 import Intents
+import os
 import UIKit
 import UserNotifications
 
-/// Native communication notifications for teammate replies and group messages.
-/// No network or access to the app's account storage.
 final class NotificationService: UNNotificationServiceExtension {
+  private static let logger = Logger(
+    subsystem: Bundle.main.bundleIdentifier ?? "CindyNotificationService",
+    category: "communication"
+  )
   private let completionLock = NSLock()
   private var handler: ((UNNotificationContent) -> Void)?
   private var original: UNNotificationContent?
@@ -21,6 +24,7 @@ final class NotificationService: UNNotificationServiceExtension {
     var content = request.content
     if let link = content.userInfo["deepLink"] as? String, link.hasPrefix("cindy://agent-net-notification") {
       guard let payload = AgentNetNotifications.open(link), let next = content.mutableCopy() as? UNMutableNotificationContent else {
+        Self.logger.error("Agent-Net encrypted notification open failed")
         finish(UNMutableNotificationContent()); return
       }
       next.title = payload["title"] as? String ?? "Cindy"
@@ -71,10 +75,15 @@ final class NotificationService: UNNotificationServiceExtension {
     interaction.direction = .incoming
     interaction.donate { [weak self] error in
       guard let self else { return }
-      guard error == nil else { self.finish(content); return }
+      if let error {
+        Self.logger.error("INSendMessageIntent donation failed: \(error.localizedDescription, privacy: .public)")
+        self.finish(content)
+        return
+      }
       do {
         self.finish(try content.updating(from: intent))
       } catch {
+        Self.logger.error("UNNotificationContent updating(from:) failed: \(error.localizedDescription, privacy: .public)")
         self.finish(content)
       }
     }
@@ -87,7 +96,6 @@ final class NotificationService: UNNotificationServiceExtension {
     if let fallback { finish(fallback) }
   }
 
-  /// Donation can finish concurrently with expiry. Deliver exactly once in either case.
   private func finish(_ content: UNNotificationContent) {
     completionLock.lock()
     let callback = handler

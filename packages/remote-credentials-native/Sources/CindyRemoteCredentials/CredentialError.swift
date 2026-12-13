@@ -1,11 +1,9 @@
 import Foundation
 
-/// Fixed errors only: OS, crypto and network diagnostic text can contain secrets.
 public enum CredentialError: String, Codable, LocalizedError, CustomNSError {
   case invalidMessage = "CREDENTIAL_INVALID_MESSAGE"
   case invalidIdentity = "CREDENTIAL_INVALID_IDENTITY"
   case unavailable = "CREDENTIAL_UNAVAILABLE"
-  // Local phone diagnostics only; never include OS descriptions or secret data.
   case applicationInactive = "CREDENTIAL_APPLICATION_INACTIVE"
   case authenticationBusy = "CREDENTIAL_AUTHENTICATION_BUSY"
   case savedPasswordMissing = "CREDENTIAL_SAVED_PASSWORD_MISSING"
@@ -22,8 +20,6 @@ public enum CredentialError: String, Codable, LocalizedError, CustomNSError {
   public var errorUserInfo: [String: Any] { [NSLocalizedDescriptionKey: rawValue] }
 }
 
-/// Continue only an already-authorized native operation. Inactive is still
-/// foreground (for example a Face ID overlay); background and stale owners fail.
 @MainActor
 enum CredentialForegroundGate {
   enum State { case active, inactive, background }

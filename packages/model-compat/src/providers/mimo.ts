@@ -5,7 +5,6 @@ const HOSTED_SEARCH_TYPES = new Set(['web_search', 'web_search_preview']);
 const isHostedSearch = (value: unknown): boolean =>
   isPlainObject(value) && typeof value.type === 'string' && HOSTED_SEARCH_TYPES.has(value.type);
 
-/** Channel capability policy shared by ordinary and frozen Codex Responses routes. */
 export function normalizeUnsupportedCodexWebSearch(body: Record<string, unknown>, route: CompatibilityRoute): Record<string, unknown> {
   if (route.harness !== 'codex' || route.protocol !== 'openai-responses') return body;
   const profile = resolveProviderCompatibilityProfile(route);
@@ -13,11 +12,6 @@ export function normalizeUnsupportedCodexWebSearch(body: Record<string, unknown>
     ? normalizeMimoResponsesWebSearch(body) : body;
 }
 
-/**
- * MiMo's Responses gateway rejects hosted search; its separately billed search plugin is
- * Chat Completions only. Apply only after resolving the actual endpoint and protocol.
- * https://mimo.mi.com/docs/en-US/quick-start/usage-guide/text-generation/tool-calling/web-search
- */
 function normalizeMimoResponsesWebSearch(body: Record<string, unknown>): Record<string, unknown> {
   let next = body;
   const change = (): Record<string, unknown> => next === body ? (next = { ...body }) : next;
@@ -47,7 +41,6 @@ function normalizeMimoResponsesWebSearch(body: Record<string, unknown>): Record<
     let changed = false;
     const input = body.input.map(item => {
       if (!isPlainObject(item) || item.type !== 'web_search_call') return item;
-      // Preserve completed evidence as history, without pretending an unfinished search ran.
       if (item.status !== 'completed' || !isPlainObject(item.action) || typeof item.action.type !== 'string') {
         throw new Error('MiMo Responses cannot replay an incomplete web_search_call');
       }

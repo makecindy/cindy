@@ -23,7 +23,6 @@ import {
   type MobileSessionReferenceContext,
 } from '@/session/sessionReferences';
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
@@ -230,7 +229,6 @@ describe('mobile session-reference links', () => {
     );
   });
 
-  // Unit through send preparation: preserve the entire guest link when a different device lists the same ID.
   it('sends the copied guest link intact for a fresh progress read without fetching same-account history', async () => {
     const peer = sharedTaskHostPeer('shared-task', "host (QA)");
     const text = buildMobileSessionDeepLink('task.1', { deviceId: peer });
@@ -248,7 +246,6 @@ describe('mobile session-reference links', () => {
     await expect(
       prepareMobileQueuedSessionReferences({ text: plainText }, asInvoke(invoke), () => 'dev-source', 'target'),
     ).resolves.toEqual({ text: plainText, sessionRefDevices: expectedDevices });
-    // Plain links already belonging to the target device itself omit sessionRefDevices.
     await expect(
       prepareMobileQueuedSessionReferences({ text: 'cindy://session/local-on-target' }, asInvoke(invoke), () => 'target', 'target'),
     ).resolves.toEqual({ text: 'cindy://session/local-on-target' });

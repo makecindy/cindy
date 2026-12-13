@@ -22,14 +22,6 @@ function hasExplicitVerbosity(value: unknown): boolean {
   return value.verbosity === 'low' || value.verbosity === 'medium' || value.verbosity === 'high';
 }
 
-/**
- * Pi's generic `openai-responses` adapter does not currently serialize
- * `text.verbosity`. Add the Cindy GPT-5 default at the local proxy boundary,
- * while preserving any explicit value supplied by a newer Pi runtime.
- *
- * The model + provider checks keep this field away from third-party
- * OpenAI-compatible endpoints that may reject the OpenAI-only option.
- */
 export function createPiResponsesVerbosityTransform(
   resolveProviderId: (sessionId: string, sessionToken: string | null) => string | null,
   defaultVerbosity: TextVerbosity = 'low',
@@ -41,9 +33,6 @@ export function createPiResponsesVerbosityTransform(
     const sessionToken = ctx.headers[PI_SESSION_TOKEN_HEADER]?.trim() || null;
     const model = typeof body.model === 'string' ? body.model.trim() : '';
     if (!sessionId || !CODEX_GPT5_MODEL_RE.test(model)) return null;
-    // Resolve from the authenticated Pi process binding. A subagent-route
-    // token may intentionally freeze a provider that differs from its mutable
-    // parent session selection.
     if (!isCindyProviderCodexRemoteCompactionRoute({
       providerId: resolveProviderId(sessionId, sessionToken),
       model,

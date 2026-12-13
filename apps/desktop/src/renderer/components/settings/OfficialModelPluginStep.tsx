@@ -27,7 +27,6 @@ export function OfficialModelPluginStep({ item, owner, onBack, onDone }: {
 }) {
   const { t } = useTranslation();
   const ghosts = useInstalledGhosts();
-  // Ignore unrelated plugin notifications so a settings webview keeps its form and login state.
   const local = ghosts.find(g => marketItemMatchesInstalledGhost(item, g));
   const identity = local ? JSON.stringify([installedGhostStoragePart(local), local.manifest.version,
     ghostInstallApprovalToken(local.approval), local.enabled, Boolean(local.retirement)]) : '';
@@ -90,7 +89,7 @@ export function OfficialModelPluginStep({ item, owner, onBack, onDone }: {
       let targetInstance = instance;
       if (canInstall || needsEngineUpdate) {
         const approval = needsEngineUpdate ? ghostInstallApprovalToken(ghost.approval) : undefined;
-        targetInstance = installedGhostStoragePart((await installReviewedMarketRelease(detail, approval)).ghost);
+        targetInstance = installedGhostStoragePart((await installReviewedMarketRelease(detail, 'official_model_setup', approval)).ghost);
       } else if (approved && instance) await window.electronAPI.ghosts.setEnabled(instance, true, ghostInstallApprovalToken(ghost.approval));
       if (mounted.current && isDataOwnerGenerationCurrent(owner)) {
         setReload(v => v + 1);

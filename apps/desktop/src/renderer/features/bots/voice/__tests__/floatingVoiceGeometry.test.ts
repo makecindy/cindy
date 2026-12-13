@@ -36,7 +36,6 @@ describe('floatingVoiceGeometry', () => {
       { width: 520, height: 64 },
     );
     expect(point).toEqual({ x: 744, y: 720 });
-    // Strictly to the right of the 260px SettingsSidebar and well below top chrome.
     expect(point.x).toBeGreaterThan(260);
     expect(point.y).toBeGreaterThan(FLOATING_VOICE_TOP_CHROME_INSET_PX);
   });
@@ -61,13 +60,11 @@ describe('floatingVoiceGeometry', () => {
       maxY: 800 - 64 - FLOATING_VOICE_EDGE_MARGIN_PX,
     });
 
-    // Attempting to drag into macOS traffic lights / 46px titlebar clamps cleanly to safe top.
     expect(clampFloatingVoicePoint({ x: -200, y: 0 }, viewport, size)).toEqual({
       x: FLOATING_VOICE_EDGE_MARGIN_PX,
       y: FLOATING_VOICE_TOP_CHROME_INSET_PX,
     });
 
-    // Attempting to drag past bottom-right corner clamps cleanly within edge margin.
     expect(clampFloatingVoicePoint({ x: 9999, y: 9999 }, viewport, size)).toEqual({
       x: 1280 - 520 - FLOATING_VOICE_EDGE_MARGIN_PX,
       y: 800 - 64 - FLOATING_VOICE_EDGE_MARGIN_PX,
@@ -84,7 +81,6 @@ describe('floatingVoiceGeometry', () => {
     expect(secondary.y).toBeGreaterThanOrEqual(FLOATING_VOICE_TOP_CHROME_INSET_PX);
     expect(secondary.y).toBeLessThanOrEqual(420 - 64 - FLOATING_VOICE_EDGE_MARGIN_PX);
 
-    // Ultra-short degenerate window degrades minY cleanly so the panel stays reachable.
     const tinyBounds = computeFloatingVoiceBounds(
       { width: 360, height: 90 },
       { width: 336, height: 64 },

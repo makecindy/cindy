@@ -13,7 +13,6 @@ export function SettingsLinkSpan({ target, label, style, SpanText = Text }: {
   return <SpanText style={style} accessibilityRole="link" onPress={open}>{label}</SpanText>;
 }
 
-/** Uses the existing device lookup and guarded settings navigation. */
 export function useOpenSettingsLink(target: SettingsNavigationTarget): () => void {
   const { invoke, readDeviceList } = useDeviceLinkActions();
   const push = useGuardedPush();

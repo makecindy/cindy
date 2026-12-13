@@ -41,6 +41,15 @@ describe('task status after schedule recovery', () => {
     expect(dot).toBe('time');
   });
 
+  it('omits a quiet precheck from the task banner and retains an earlier execution failure', () => {
+    const quiet: ScheduleSidebarIndexRun = {
+      ...failure, runId: 'quiet', firedAt: 2, readAt: 3, preRunBlocked: true, preRunTransientQuiet: true,
+    };
+    expect(status([quiet]).info.hasFailedRun).toBe(false);
+    expect(status([quiet]).info.latestFailedRun).toBeUndefined();
+    expect(status([failure, quiet]).info.latestFailedRun?.runId).toBe(failure.runId);
+  });
+
   it('honors host recovery even when the successful run is absent from the lightweight snapshot', () => {
     expect(status([{ ...failure, failureRecovered: true }]).dot).toBe('time');
   });
@@ -56,8 +65,6 @@ describe('task status after schedule recovery', () => {
     expect(status([failure, success], true).dot).toBe('error');
   });
 
-  // Unit regression: Desktop's sidebar projection must propagate scheduleStatus onto
-  // latestFailedRun so expired one-shot schedule route errors retire after a newer clean turn.
   it('propagates expired scheduleStatus onto latestFailedRun so newer clean turns retire the notice', () => {
     const expiredRun: ScheduleSidebarIndexRun = {
       ...failure,

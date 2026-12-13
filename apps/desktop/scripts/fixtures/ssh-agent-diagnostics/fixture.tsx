@@ -33,7 +33,6 @@ void mountPage({
         type: 'ed25519', comment: 'UI scenario', fingerprintSha256: null,
         inAgent: false, mtimeIso: null,
       }] }),
-      // Exercise the real recovery dialog with a fake local-agent failure.
       addKeyToAgent: async () => ({ result: {
         success: false, failureReason: 'agent_unavailable', errorHint: null,
       } }),

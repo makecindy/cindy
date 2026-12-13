@@ -1,10 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHostFrameDecoder, startHostEventStream, type HostConnectionState } from '../hostEventStream';
 
-// Unit, production stream entry. Old adapters lost CRLF/chunked frames and
-// silently skipped events after a restart or replay-window loss. Fake clocks
-// cover reconnection without sockets, account data, sleeps or model calls.
-// Measured standalone: 10 cases, < 0.4 s total (under 25 ms test body).
 const encode = new TextEncoder();
 const tick = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 let stop: (() => void) | undefined;
@@ -27,8 +23,6 @@ function harness(confirmations = false, onEvent?: () => void) {
 }
 
 describe('Host event transport', () => {
-  // Plugin approval must not be replayed or consume the durable task cursor.
-  // Existing event tests cover persisted task events, not transient owner UI.
   it('negotiates live confirmations without advancing or weakening the task cursor', async () => {
     const h = harness(true);
     h.control('run-a', 4, 'initial'); h.ready('run-a', 4, 'initial');

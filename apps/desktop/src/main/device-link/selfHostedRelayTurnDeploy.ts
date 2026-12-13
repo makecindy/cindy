@@ -15,8 +15,6 @@ ProtectHome=yes
 ProtectProc=invisible
 InaccessiblePaths=-${data} -/etc/letsencrypt -/etc/ssl/private -${credential}`;
 const managed = '# Managed by the Cindy relay installer';
-// Recognize the earlier installer layout only by its exact unit role and
-// private executable/socket. Never edit a similarly named administrator unit.
 const ownership = `
 owned_turn_unit() {
   f="$1"
@@ -46,8 +44,6 @@ done
 systemctl daemon-reload >/dev/null 2>&1 || true
 `;
 
-// Called with the release, the dedicated uid and the device identity already in
-// place. Every failure here disables only the optional media endpoint.
 export const configureTurn = `
 set -eu
 cleanup_failed_turn() {

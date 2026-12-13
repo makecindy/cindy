@@ -1,15 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：验证独立远程守护进程与近期远桌优化线的 5 项对齐契约：
- *   (1) `op: "credential"` 自动解锁握手 + `authenticationSession` 门禁 + 解锁后 750ms 缓冲 + 认证期间阻断自升级；
- *   (2) 空闲 0 会话时彻底停掉 1s 常驻轮询（#15021），仅在有活跃会话期间启停；
- *   (3) `DeviceLinkEdge` 优先接入 `@cindy/agent-net` 局域网直连（含路径查询与换网重探）并在不可用时回退 WS 中转；
- *   (4) macOS `#15027` 参数构造（`--cursor-overlay` / `--post-unlock-delay-ms`）与 Windows/Linux `#15068` `StaticFrameCache` 静止帧/光标复用。
- * - Bug／规则依据：docs/remote-daemon-architecture.md（第七节，对齐 #15013/#15021/#15027/#15049/#15068）。
- * - 现有覆盖缺口：新增自动解锁桥接、按需 tick、Agent-Net 边缘接入及静止帧缓存此前无独立单测。
- * - 最小失败输入：未认证对端跳过 credential 调 start 若放行即绕过锁屏门禁；0 会话仍有 tick 即违背省电契约。
- * - tier：unit（本地 loopback + 内存假适配器/假 socket，无真实等待，运行 < 1s）。
- */
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -155,14 +143,12 @@ describe('Remote Daemon alignments with #15013 / #15021 / #15027 / #15049 / #150
     expect(credentialProvider.handleCredentialRequest).not.toHaveBeenCalled();
     daemon.updateSettings(allowed);
 
-    // 1. Unauthenticated peer cannot start remote desktop directly!
     await expect(
       daemon.routeInboundInvoke('viewer-ios', REMOTE_DESKTOP_CHANNEL, [
         { op: 'start', displayId: '1', control: true },
       ]),
     ).rejects.toThrow('DESKTOP_AUTHENTICATION_REQUIRED');
 
-    // 2. Credential status + prepare work over REMOTE_DESKTOP_CHANNEL.
     const statusRes = await daemon.routeInboundInvoke('viewer-ios', REMOTE_DESKTOP_CHANNEL, [
       { op: 'credential', version: 1, kind: 'status' },
     ]);
@@ -173,7 +159,6 @@ describe('Remote Daemon alignments with #15013 / #15021 / #15027 / #15049 / #150
     ]);
     expect(prepRes).toEqual({ version: 1, ready: true, descriptor: 'signed-host-descriptor-v1' });
 
-    // 3. Open credential session -> blocks daemon self-upgrade even before desktop lease starts!
     await daemon.routeInboundInvoke('viewer-ios', REMOTE_DESKTOP_CHANNEL, [
       { op: 'credential', version: 1, kind: 'open' },
     ]);
@@ -188,7 +173,6 @@ describe('Remote Daemon alignments with #15013 / #15021 / #15027 / #15049 / #150
     expect(stageSnap.status).toBe('staged-waiting-idle');
     expect(stageSnap.blockReasons).toContain('critical-remote-op-in-flight');
 
-    // 4. Encrypted auto-unlock command starts remote desktop & triggers 750ms post-unlock settle on offer!
     const unlockedStart = (await daemon.routeInboundInvoke('viewer-ios', REMOTE_DESKTOP_CHANNEL, [
       {
         op: 'credential',
@@ -200,7 +184,7 @@ describe('Remote Daemon alignments with #15013 / #15021 / #15027 / #15049 / #150
     const lease = (JSON.parse(unlockedStart.ciphertext) as { lease: string }).lease;
     expect(lease).toBeTruthy();
 
-    clock += 200; // Within post-unlock settle window
+    clock += 200;
     await daemon.routeInboundInvoke('viewer-ios', REMOTE_DESKTOP_CHANNEL, [
       {
         op: 'offer',
@@ -230,11 +214,9 @@ describe('Remote Daemon alignments with #15013 / #15021 / #15027 / #15049 / #150
       }),
     });
 
-    // PR #15021: zero 1s polling while idle!
     service.start();
     expect(service.isTickTimerRunning()).toBe(false);
 
-    // Fail-closed when no credential provider is configured.
     expect(
       await service.handleRequest('peer-1', { op: 'credential', version: 1, kind: 'status' }),
     ).toEqual({ version: 1, state: 'unavailable' });
@@ -242,7 +224,6 @@ describe('Remote Daemon alignments with #15013 / #15021 / #15027 / #15049 / #150
       service.handleRequest('peer-1', { op: 'credential', version: 1, kind: 'prepare' }),
     ).rejects.toThrow('CREDENTIAL_UNAVAILABLE');
 
-    // Arm tick ONLY while a remote desktop session is active, and clear immediately on stop!
     const started = (await service.handleRequest('peer-1', {
       op: 'start',
       displayId: '1',
@@ -269,7 +250,6 @@ describe('Remote Daemon alignments with #15013 / #15021 / #15027 / #15049 / #150
     });
     await daemon.start();
 
-    // 1. Agent-Net socket path (LAN direct signaling)
     const networkChangedSpy = vi.fn();
     class FakeAgentNetSocket extends EventEmitter {
       readyState = 0;
@@ -342,7 +322,6 @@ describe('Remote Daemon alignments with #15013 / #15021 / #15027 / #15049 / #150
     expect(networkChangedSpy).toHaveBeenCalledTimes(1);
     edge.stop();
 
-    // 2. Fallback to WS relay when Agent-Net socket is unavailable
     wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     await new Promise<void>((resolve) => wss!.once('listening', () => resolve()));
     const addr = wss.address();
@@ -402,7 +381,6 @@ describe('Remote Daemon alignments with #15013 / #15021 / #15027 / #15049 / #150
     ]);
 
     const cache = new StaticFrameCache();
-    // Reject `same: true` before any full frame exists.
     expect(cache.resolve({ same: true })).toBeNull();
 
     const cursor1: RemoteDesktopCursor = {
@@ -420,12 +398,10 @@ describe('Remote Daemon alignments with #15013 / #15021 / #15027 / #15049 / #150
       jpeg: 'FRAME1BASE64',
       cursor: cursor1,
     });
-    // Stationary frame with omitted cursor reuses both JPEG and cached cursor.
     expect(cache.resolve({ same: true })).toEqual({
       jpeg: 'FRAME1BASE64',
       cursor: cursor1,
     });
-    // Stationary frame with moved cursor reuses JPEG and updates cursor.
     const cursor2: RemoteDesktopCursor = { ...cursor1, x: 0.75, shape: 'pointer' };
     expect(cache.resolve({ same: true, cursor: cursor2 })).toEqual({
       jpeg: 'FRAME1BASE64',

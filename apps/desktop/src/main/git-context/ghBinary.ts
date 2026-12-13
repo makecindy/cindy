@@ -31,12 +31,6 @@ export function systemGhBinary(
   return candidates[platform]?.find(exists) ?? (platform === 'win32' ? 'gh.exe' : 'gh');
 }
 
-/**
- * Tasks, schedule pre-run checks and script schedules run `gh` by name and inherit
- * process.env, so a copy only Cindy can locate is invisible to them. Append the
- * managed copy's directory last: a gh the user installed keeps precedence. A newer
- * managed generation replaces the entry left by the previous one.
- */
 export function exposeManagedGhOnPath(
   root: string,
   executable: string,
@@ -50,7 +44,6 @@ export function exposeManagedGhOnPath(
   const directory = paths.dirname(executable);
   const previousGenerations = paths.join(root, 'tools', 'gh-');
   const raw = env[key] ?? '';
-  // An empty PATH stays without an implicit current-directory entry.
   const entries = (raw === '' ? [] : raw.split(paths.delimiter)).filter(
     (entry) => entry === directory || !entry.startsWith(previousGenerations),
   );
@@ -58,7 +51,6 @@ export function exposeManagedGhOnPath(
   env[key] = entries.join(paths.delimiter);
 }
 
-/** Exposes an already installed managed gh; does nothing when Cindy never installed one. */
 export async function exposeInstalledManagedGh(): Promise<void> {
   const root = managedRoot;
   const artifact = ghArtifact(process.platform, process.arch);

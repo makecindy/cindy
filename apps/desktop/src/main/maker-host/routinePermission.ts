@@ -13,7 +13,6 @@ function permissionMode(mode: unknown): PermissionMode | null {
   return null;
 }
 
-/** Never fall back from an unstable live session or a missing/incomplete durable snapshot. */
 export function routinePermissionSnapshot(
   live: Partial<Pick<Session, 'stablePermissionModeState' | 'stablePlanModeState'>> | undefined,
   stored: { permissionMode: unknown; planModeEnabled: unknown } | null,
@@ -23,7 +22,6 @@ export function routinePermissionSnapshot(
   if (!mode) return null;
   if (live) {
     const stable = live.stablePermissionModeState;
-    // A persistence/runtime mismatch may be a partially applied user change; wait for it to settle.
     if (!stable || stable.mode !== mode) return null;
     const plan = live.stablePlanModeState;
     if (!plan || plan.enabled !== stored.planModeEnabled) return null;
@@ -36,10 +34,6 @@ export interface SettledRoutinePermissionMismatch {
   running: { permissionMode: PermissionMode; planMode: boolean };
 }
 
-/**
- * Both sides are readable and stable, yet they disagree. Unlike an in-flight switch this
- * does not settle on its own; callers may surface it once it persists across attempts.
- */
 export function settledRoutinePermissionMismatch(
   live: Partial<Pick<Session, 'stablePermissionModeState' | 'stablePlanModeState'>>,
   stored: { permissionMode: unknown; planModeEnabled: unknown } | null,

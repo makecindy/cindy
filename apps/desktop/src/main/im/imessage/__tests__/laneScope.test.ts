@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { resolveIMessageLaneScope, type IMessageLaneScopeDeps } from '../laneScope';
 
-// Authorization boundary for iMessage tools without an inbound turn (owner 2026-11-22): only the
-// owner's own input in Cindy or a scheduled run in a live iMessage channel lane gets that lane's
-// chat; relayed work, other lanes and stale instances get nothing. Unit tier, injected host state.
 const im = { sendText: async () => ({ messageId: 'm' }), sendFile: async () => ({ ok: true as const, messageId: 'f' }),
   readHistory: async () => [], listChats: () => [], health: () => ({ lastCatchUpAt: null, lastWebhookAt: null, uncertainInputs: 0, uncertainSends: 0 }),
   isGroup: (chat: string) => chat.startsWith('any;+;'), botContextId: 'ctx' } as unknown as NonNullable<ReturnType<IMessageLaneScopeDeps['target']>>['im'];
@@ -33,8 +30,6 @@ describe('resolveIMessageLaneScope', () => {
       chatId: 'any;+;chat1', chatKind: 'group', requesterIsOwner: false });
   });
 
-  // Review (#12143): the owner's turn can end while the lane link is looked up, or after the scope was
-  // handed to a tool that is still checking a file path. Either way the old turn's authority is gone.
   it('drops the scope when the checked turn changes during or after resolution', async () => {
     const turn = { key: 'turn-1', runId: 'run-1' };
     const during = deps({ ownerInput: true }, turn);

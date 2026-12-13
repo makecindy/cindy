@@ -1,10 +1,3 @@
-/**
- * 「按下即生效」兜底:安卓可能在一次按压的中途取消手势(第三方输入法抢输入焦点),
- * `onPress` 永不到达,按钮只闪一下就没了。兜底必须做到:
- * - 正常松手仍然立即触发一次(不能变成两次);
- * - 手势被系统取消(只有按下、没有松手)时,宽限到期后照样触发;
- * - 按下后明显拖动视为放弃,不触发(否则划过按钮就误发)。
- */
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -79,7 +72,6 @@ it('never fires when the fallback is disabled', () => {
 });
 
 it('cancels the pending fallback when the control becomes disabled mid-press', () => {
-  // 按下后 300ms 内按钮因断线/忙碌被禁用:兑底不得再触发(禁用态下不应打开面板或发送)。
   const { onPress, api, rerender } = renderFallback({ enabled: true });
   act(() => { api().beginPress(10, 20); });
   rerender(false);

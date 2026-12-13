@@ -23,8 +23,6 @@ beforeEach(() => {
 });
 afterEach(() => { vi.restoreAllMocks(); fs.rmSync(scope.root, { recursive: true, force: true }); });
 
-// Production cleanup/store with fake persisted guest history: an EBUSY failure
-// must survive a process restart without allowing a new membership to reuse it.
 it.each([null, 2])('keeps pendingCleanup until deletion is confirmed (next approval=%s)', async joinedAt => {
   const peer = providerShareGuestPeer('fake-share', 'fake-member', 'fake-device');
   const digest = createHash('sha256').update(peer).digest('hex').slice(0, 32);
@@ -74,9 +72,6 @@ it.each([null, 2])('keeps pendingCleanup until deletion is confirmed (next appro
   } finally { await host.dispose(); }
 });
 
-// Unit: real standby guest store. Repeated polls with unchanged joinedAt or unknown
-// null removal must not lock, reload, rewrite disk, or spam "settings loaded" logs,
-// while external updates and unreadable files still enforce cleanup and fail closed.
 it('skips locking, reloading, and writing on no-op standby guest reconciles while observing external changes', async () => {
   const peer = providerShareGuestPeer('fake-share', 'fake-member', 'fake-device');
   const unknown = providerShareGuestPeer('fake-share', 'unknown-member', 'fake-device');
@@ -105,7 +100,6 @@ it('skips locking, reloading, and writing on no-op standby guest reconciles whil
     expect(fs.statSync(memberFile).mtimeMs).toBe(timestamp.getTime());
     expect(cleanup).not.toHaveBeenCalled();
 
-    // External atomic replacement setting pendingCleanup must invalidate cache and run cleanup.
     fs.writeFileSync(
       `${memberFile}.ext`,
       JSON.stringify({ members: { [peer]: { joinedAt: 1, pendingCleanup: true } } }),
@@ -115,7 +109,6 @@ it('skips locking, reloading, and writing on no-op standby guest reconciles whil
     expect(cleanup).toHaveBeenCalledExactlyOnceWith(peer, true);
     expect(JSON.parse(fs.readFileSync(memberFile, 'utf8')).members[peer]).toEqual({ joinedAt: 1 });
 
-    // Unreadable file must still fail closed even for a no-op null removal.
     fs.writeFileSync(`${memberFile}.bad`, '{broken');
     fs.renameSync(`${memberFile}.bad`, memberFile);
     await expect(members.reconcileStandbyGuest(unknown, null)).rejects.toThrow(

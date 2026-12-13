@@ -1,18 +1,18 @@
-/** Real transport -> proxy -> Session regression; only peer IO is in memory. */
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { REMOTE_AGENT_INVOKE_TIMEOUT_MS } from '@cindy/device-link';
 import { AgentNotAuthenticatedError, Session, toSessionDispatchOutcome, type AgentEvent, type AgentSessionHandle, type Capabilities } from '@cindy/maker-core';
 import { describe, expect, it, vi } from 'vitest';
 import { routinePermissionSnapshot } from '../../maker-host/routinePermission';
-import { createRemoteAgentHandle, type RemoteAgentHandleController, type RemoteAgentLink } from '../controller/proxyHandle';
+import { createRemoteAgentHandle, type RemoteAgentHandleController, type RemoteAgentLink, type SharedReconnectSendEvidence } from '../controller/proxyHandle';
 import { RemoteAgentRemoteError, RemoteAgentRunClient } from '../controller/runClient';
 import type { RemoteAgentPoller } from '../controller/poller';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { snapshotHandleState } from '../host/runHost';
 import { RemoteTurnTerminalOwnership } from '../turnLifecycle';
 
-function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Error) {
+function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Error,
+  sharedReconnectSendEvidence?: () => SharedReconnectSendEvidence) {
   const restartRecovery = vi.fn();
   const deliver = (item: unknown) => client.onData(Buffer.from(JSON.stringify(item) + '\n'), false);
   const invoke = vi.fn(async (args: unknown[], options?: { beforeDispatch?: () => void }) => {
@@ -40,7 +40,7 @@ function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Er
   const controller: RemoteAgentHandleController = createRemoteAgentHandle({ client, link,
     started: { id: 'sdk-fixture', agentKind, model: 'fixture', shadowDir: '', methods: ['setExtraDirs'], state: {} },
     workspace: new ExecutorWorkspace({ workingDir: os.tmpdir() }),
-    recordApproval() {}, newId: randomUUID, dispose,
+    recordApproval() {}, newId: randomUUID, dispose, sharedReconnectSendEvidence,
   });
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
   const session = new Session({ id: randomUUID(), agentKind, workDir: os.tmpdir(),
@@ -55,8 +55,6 @@ function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Er
 }
 
 describe('remote stream close settles the product turn', () => {
-  // #12612 unit: the existing offer/auth/compatibility owners need the original
-  // semantic failure. These are not transport timeouts or generic refusals.
   it.each([
     new RemoteAgentRemoteError({ code: 'SUBSCRIPTION_ACCOUNT_LIMITED',
       name: 'AgentStartupStoppedError', message: 'confirmed stopped startup' }, 'start'),
@@ -70,8 +68,6 @@ describe('remote stream close settles the product turn', () => {
     } finally { await f.session.close(); }
   });
 
-  // #11644 unit: unlike a failed caps handshake, a written send may have been
-  // accepted. Preserve the original error and one RPC, without replaying input.
   it('keeps an in-flight send timeout ambiguous instead of reporting an undispatched input', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const f = fixture();
@@ -110,10 +106,6 @@ describe('remote stream close settles the product turn', () => {
     } finally { await f.session.close(); }
   });
 
-  // 2026-12-06 incident, unit: a shared host refused sends with a fixed reason,
-  // but the guest kept only "Provider rejected the Session send before
-  // dispatch", so neither the UI nor the log could say why. Released hosts send
-  // these exact strings; unknown text must stay generic.
   it.each([
     ['previous shared turn is still running', 'shared-turn-busy', '[SHARED_TURN_BUSY] '],
     ['previous shared turn is still being admitted', 'shared-turn-busy', '[SHARED_TURN_BUSY] '],
@@ -296,7 +288,6 @@ describe('remote stream close settles the product turn', () => {
       f.deliver({ t: 'state', state: { turnRunning: false } });
       expect(await f.session.send('second')).toMatchObject({ accepted: true });
       f.deliver({ t: 'event', event: { type: 'status', source: 'codex', data: { isRunning: false } } });
-      // Session consumes this as N's idle tail without fanning it out to N+1.
       await new Promise<void>(resolve => setImmediate(resolve));
       f.deliver({ t: 'event', event: { type: 'error', source: 'codex', data: { isTerminal: true, message: 'second failed' } } });
       await vi.waitFor(() => expect(f.session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'error', generation: 2 }));
@@ -365,8 +356,6 @@ describe('remote stream close settles the product turn', () => {
       await f.session.send('first');
       f.deliver({ t: 'event', event: { type: 'error', source: 'codex', data: { isTerminal: true, message: 'prompt is too long' } } });
       await vi.waitFor(() => expect(f.session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'error', generation: 1 }));
-      // Codex idle releases Session's terminal-error drain without supplying
-      // the missing paired done; keep the real send admission gate intact.
       f.deliver({ t: 'event', event: { type: 'status', source: 'codex', data: { isRunning: false } } });
       await vi.waitFor(() => expect(f.seen.some(e => e.type === 'status')).toBe(true));
       expect(await f.session.send('second')).toMatchObject({ accepted: true });
@@ -424,7 +413,6 @@ describe('remote stream close settles the product turn', () => {
         ? { type: 'done', source: 'codex', data: { status: 'completed' } }
         : { type: 'error', source: 'codex', data: { message: 'original provider detail', reason: terminal,
           isTerminal: true, ...(terminal === 'quota-error' ? { resetAt: 1234567890 } : {}) } };
-      // One poll payload: no iterator turn between the terminal and restart.
       f.client.onData(Buffer.from([JSON.stringify({ t: 'event', event }),
         JSON.stringify({ t: 'closed', reason: 'provider-restarting' }), ''].join('\n')), false);
       await new Promise<void>(resolve => setImmediate(resolve));
@@ -460,7 +448,6 @@ describe('remote stream close settles the product turn', () => {
     const f = fixture();
     try {
       expect(await f.session.send('work')).toMatchObject({ accepted: true });
-      // The provider may report idle before its terminal event arrives.
       f.deliver({ t: 'state', state: { turnRunning: false } });
       expect(f.controller.hasActiveTurn()).toBe(true);
       if (reason === 'ended') f.client.onData(Buffer.alloc(0), true);
@@ -484,7 +471,6 @@ describe('remote stream close settles the product turn', () => {
         f.deliver({ t: 'closed', reason });
         return {};
       });
-      // EOF before the RPC acknowledgement cannot prove provider acceptance.
       await expect(f.session.send('work')).rejects.toThrow('terminated before provider acceptance could be reconciled');
       await f.finish();
       expect(f.seen.filter(e => e.type === 'error')).toEqual(reason === 'superseded' ? [] : [
@@ -512,7 +498,6 @@ describe('remote stream close settles the product turn', () => {
       else f.deliver({ t: 'closed', reason: mode === 'superseded' ? 'superseded' : 'ended' });
       await f.finish();
       const errors = f.seen.filter(e => e.type === 'error');
-      // Session owns explicit mid-turn close and its existing fallback receipt.
       expect(errors).toHaveLength(mode === 'terminal-error' || mode === 'close' ? 1 : 0);
       expect(errors.some(event => (event.data as { reason?: string }).reason === 'remote_agent_closed')).toBe(false);
       if (mode === 'terminal-error') expect(errors[0].data).toMatchObject({ reason: 'provider-error', message: 'provider failure' });
@@ -575,7 +560,6 @@ describe('remote stream close settles the product turn', () => {
       f.deliver({ t: 'state', state: { turnRunning: false } });
       expect(await f.session.send('second')).toMatchObject({ accepted: true });
       if (mode === 'unsettled-prior') {
-        // The first running may release next() that was already waiting on N.
         f.deliver({ t: 'event', event: { type: 'status', source: 'codex', data: { isRunning: true } } });
         await vi.waitFor(() => expect(f.seen.some(e => e.type === 'status')).toBe(true));
       }
@@ -641,7 +625,93 @@ describe('remote stream close settles the product turn', () => {
   });
 });
 
-// #14187 unit: an invoke timeout can leave a write running after rollback.
+describe('live shared Claude subscription refusal', () => {
+  const paused = { code: 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE',
+    message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts' };
+  const removed = { code: 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE',
+    message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected' };
+  const frame = (failure = paused) => ({ t: 'event', event: { type: 'error', source: 'claude-code',
+    data: { ...failure, isTerminal: true } } });
+  const beginSend = async (f: ReturnType<typeof fixture>) => {
+    const written = Promise.withResolvers<string>();
+    f.invoke.mockImplementationOnce(async (args, options) => {
+      options?.beforeDispatch?.();
+      written.resolve((args[0] as { callId: string }).callId);
+      return {};
+    });
+    const result = f.controller.handle.send({ type: 'user', content: 'once' }).catch(error => error);
+    return { callId: await written.promise, result };
+  };
+
+  it.each(['text', 'error'] as const)('delivers background %s without settling the foreground refusal', async type => {
+    const login = { code: 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED',
+      message: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login' };
+    const evidence: SharedReconnectSendEvidence = { handedToTransport: false, captureLiveQuota: 'initial' };
+    const f = fixture('claude-code', undefined, () => evidence);
+    try {
+      const pending = await beginSend(f);
+      const foreground = frame(login);
+      const background = { type, source: 'claude-code', turnScope: 'background',
+        data: type === 'text' ? { text: 'background progress' } : { ...foreground.event.data, isTerminal: true } };
+      f.deliver(foreground);
+      f.deliver({ t: 'event', event: background });
+      f.deliver(foreground);
+      f.deliver({ t: 'result', callId: pending.callId, ok: false, error: login });
+      await pending.result;
+      await vi.waitFor(() => expect(f.seen).toContainEqual(expect.objectContaining(background)));
+      expect(evidence.liveQuotaRejection).toMatchObject({ callId: pending.callId });
+      expect(f.seen.filter(event => event.type === 'error' && event.turnScope !== 'background')).toEqual([]);
+    } finally { await f.session.close(); }
+  });
+
+  it.each(['same-batch', 'lost-result', 'provider-start', 'stop', 'late-other-error', 'new-send'] as const)(
+    'tracks pre-dispatch refusal with %s', async scenario => {
+      const attempts: SharedReconnectSendEvidence[] = [];
+      const f = fixture('claude-code', undefined, () => {
+        const evidence: SharedReconnectSendEvidence = { handedToTransport: false, captureLiveQuota: 'initial' };
+        attempts.push(evidence);
+        return evidence;
+      });
+      try {
+        const first = await beginSend(f);
+        const current = scenario === 'new-send' ? await beginSend(f) : first;
+        if (scenario === 'new-send') {
+          f.deliver({ t: 'result', callId: first.callId, ok: false, error: paused });
+          await first.result;
+        }
+        if (scenario === 'stop') {
+          await f.controller.handle.abort();
+          f.deliver({ t: 'event', event: { type: 'done', data: { silentStop: true }, source: 'claude-code' } });
+        }
+        if (scenario === 'provider-start' || scenario === 'new-send') {
+          f.deliver({ t: 'event', event: { type: 'status', source: 'claude-code',
+            data: { isRunning: true, providerInitiatedTurn: true } } });
+        }
+        const frames = [frame(), frame()];
+        const settlement = scenario === 'lost-result' ? { t: 'closed', reason: 'unreachable',
+          error: { code: 'REMOTE_AGENT_UNAVAILABLE', message: 'transport lost the result' } }
+          : { t: 'result', callId: current.callId, ok: false, error: scenario === 'late-other-error' ? removed : paused };
+        f.client.onData(Buffer.from([...frames, settlement].map(value => JSON.stringify(value) + '\n').join('')), false);
+        await current.result;
+        expect(f.invoke.mock.calls.filter(([args]) => (args[0] as { method?: string }).method === 'send'))
+          .toHaveLength(scenario === 'new-send' ? 2 : 1);
+        if (scenario === 'same-batch') {
+          expect(attempts[0].liveQuotaRejection).toMatchObject({ callId: first.callId });
+          expect(f.seen.filter(event => event.type === 'error')).toEqual([]);
+        } else {
+          expect(attempts.every(evidence => !evidence.liveQuotaRejection)).toBe(true);
+          if (scenario === 'lost-result') {
+            expect(attempts[0].failure?.kind).toBe('unconfirmed');
+            await vi.waitFor(() => expect(f.seen).toContainEqual(expect.objectContaining({
+              type: 'error', data: expect.objectContaining({ message: paused.message }),
+            })));
+          }
+        }
+      } finally { await f.session.close(); }
+    },
+  );
+});
+
 it('resends extraDirs after an unconfirmed write finishes behind its rollback', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const f = fixture();
@@ -681,9 +751,6 @@ it('resends extraDirs after an unconfirmed write finishes behind its rollback', 
   }
 });
 
-// Remote ACP plugin engines implement getPlanMode() without getExecutionPlanMode().
-// Without falling back when executionPlanMode is omitted, Session.stablePlanModeState
-// stays null and scheduled heartbeats silently defer every 90s in routinePermissionSnapshot.
 describe('remote Plan execution state across proxyHandle and runHost', () => {
   const planSupportedCaps = {
     permissionModes: [{ id: 'ask' }, { id: 'bypassPermissions' }, { id: 'plan' }],
@@ -795,14 +862,6 @@ describe('remote Plan execution state across proxyHandle and runHost', () => {
   });
 });
 
-// 2026-12-02 回归（控制端本地 cindy_exec 后台任务可见性 + 重连一次性说明 + 不阻断远端名额让出）：
-// - 依据：远程 ACP 的 cindy_exec 后台命令跑在控制端本机，handle.listBackgroundTasks() 此前只看远端 state，
-//   导致更新重启/闲置释放守卫看不到活跃本机命令；同时远端 15m idleReclaim 重连后，引擎自带的
-//   "server restart" 提示误导模型重跑仍在本机存活的命令。
-// - 覆盖缺口：proxyHandle 测试此前未覆盖 listLocalBackgroundTasks / stopLocalBackgroundTask /
-//   takeReconnectLocalBackgroundJobsNote 与 isQuiet() 的解耦契约。
-// - 最小失败输入：ACP handle 只有本地 cindy_exec 作业、远端 methods 不含 stopBackgroundTask、重连后首条 send。
-// - tier：unit（内存 client，无子进程或真实等待）。
 describe('controller-local cindy_exec background tasks on proxyHandle', () => {
   it('merges local tasks into listBackgroundTasks without blocking isQuiet(), stops local tasks directly, and attaches one-shot reconnect note only once', async () => {
     const sentPayloads: Array<{ content: unknown }> = [];
@@ -871,14 +930,11 @@ describe('controller-local cindy_exec background tasks on proxyHandle', () => {
     });
 
     try {
-      // listBackgroundTasks 合并远端与本机（按 taskId 去重）。
       expect(controller.handle.listBackgroundTasks?.().map((t) => t.taskId)).toEqual(['remote-dup', 'bash_11112222']);
-      // 远端后台任务清零后，即使本机仍有 cindy_exec 作业，isQuiet() 仍为 true（不阻断远端 agy 闲置回收）。
       controller.onState({ backgroundTasks: [] });
       expect(controller.handle.listBackgroundTasks?.().map((t) => t.taskId)).toEqual(['bash_11112222', 'remote-dup']);
       expect(controller.isQuiet()).toBe(true);
 
-      // stopBackgroundTask 直接在控制端结束本机作业，不发远端 RPC；未知 taskId 在远端不支持时抛 NotSupportedError。
       await controller.handle.stopBackgroundTask?.('bash_11112222');
       expect(stoppedLocal).toEqual(['bash_11112222']);
       expect(invoke).not.toHaveBeenCalled();
@@ -886,7 +942,6 @@ describe('controller-local cindy_exec background tasks on proxyHandle', () => {
         name: 'NotSupportedError',
       });
 
-      // emitLocalEvent 将控制端本机后台任务生命周期推入事件流（不经远端路径反投影）。
       const iterator = controller.handle.events()[Symbol.asyncIterator]();
       controller.emitLocalEvent({
         type: 'agent_task_update',
@@ -898,7 +953,6 @@ describe('controller-local cindy_exec background tasks on proxyHandle', () => {
         data: { provider: 'claude-code', taskId: 'bash_11112222', taskType: 'local_bash', status: 'stopped' },
       });
 
-      // 首条 send 被拒（TURN_DISPATCH_REJECTED）时不得消费重连说明；后续成功 send 仍附带，之后零额外开销。
       invoke.mockImplementationOnce(async (args: unknown[]) => {
         const req = args[0] as { callId: string };
         deliver({
@@ -917,7 +971,6 @@ describe('controller-local cindy_exec background tasks on proxyHandle', () => {
       controller.onEvent({ type: 'done', source: 'acp', data: {} });
       await controller.handle.send({ type: 'user', content: 'second turn' });
 
-      // 支持内容块数组格式。
       pendingNote = '[Note: local bash_33334444 (completed, exit code 0)]';
       controller.onEvent({ type: 'done', source: 'acp', data: {} });
       await controller.handle.send({ type: 'user', content: [{ type: 'text', text: 'check output' }] });

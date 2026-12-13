@@ -1,5 +1,3 @@
-// Unit tier: real settings persistence for project-level Do-Not-Disturb must preserve
-// other projects, isolate account owners, normalize worktrees, and exclude dialogue sessions.
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -43,13 +41,11 @@ it('persists owner-scoped muted projects, matches worktrees and SSH hosts, and e
   expect(isSessionProjectMutedSync({ workingDir: '/repo/one', workspaceKind: 'dialogue' })).toBe(false);
   expect(sessionHostProjectKey({ workingDir: '/repo/one', workspaceKind: 'dialogue' })).toBeNull();
 
-  // Unmute only the selected project.
   await setProjectNotificationsMuted('local:/repo/one', false);
   expect(readMutedProjects()).toEqual(['remote:ssh-a:/srv/app']);
   expect(isProjectKeyMutedSync('local:/repo/one')).toBe(false);
   expect(isProjectKeyMutedSync('remote:ssh-a:/srv/app')).toBe(true);
 
-  // Isolate across account owners.
   h.owner = 'b';
   expect(readMutedProjects()).toEqual([]);
   expect(isProjectKeyMutedSync('remote:ssh-a:/srv/app')).toBe(false);

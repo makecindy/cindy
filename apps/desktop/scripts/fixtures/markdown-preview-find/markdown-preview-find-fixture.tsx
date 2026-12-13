@@ -11,8 +11,6 @@ import { ChatInput } from '../../../src/renderer/components/new-chat/ChatInput';
 import { useAttachments } from '../../../src/renderer/hooks/useAttachments';
 import { getDefaultVoiceInputSettings } from '../../../src/shared/voiceInputData';
 
-// The isolated HTTP fixture lacks secure-context randomUUID. These IDs only
-// identify composer drafts in memory; production keeps its native crypto API.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
@@ -104,8 +102,6 @@ function Fixture({
   const [open, setOpen] = useState(false);
   useLayoutEffect(() => {
     if (!video) return;
-    // Preserve the managed-media identity used by the real video menu, while
-    // supplying harmless bytes without the full app's protocol handler.
     const observer = new MutationObserver(() => {
       const player = document.querySelector('video');
       if (player?.getAttribute('src')?.startsWith('cindy-media:')) player.src = sampleVideo;
@@ -152,8 +148,6 @@ mountPage({
   route: '/',
   host: ctx => ({
     fileBrowser: {
-      // The baseline routes .sol through FileLightbox. Supply its real read
-      // contract too, so the before image shows plain text, not a missing-host error.
       readFile: async ({ relPath }: { relPath: string }) => {
         if (ctx.case !== 'solidity-preview' || relPath !== 'Contract.sol') throw new Error('Unexpected fixture file read');
         return { ok: true, data: { relPath, content: solidity, size: solidity.length, mtimeMs: 0, truncated: false } };

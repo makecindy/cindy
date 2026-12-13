@@ -20,7 +20,6 @@ export interface BotGroupMentionPopoverProps {
   caption: string;
 }
 
-/** Material owns popup placement, focus and outside/back dismissal. */
 export function BotGroupMentionPopover({ position, width, onClose, avatar, name, external, displayName, orgDetail, caption }: BotGroupMentionPopoverProps) {
   const { mode, colors } = useTheme();
   const styles = useThemedStyles(makeStyles);

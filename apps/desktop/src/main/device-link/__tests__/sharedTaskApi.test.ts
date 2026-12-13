@@ -6,8 +6,6 @@ const v2 = vi.hoisted(() => ({ enabled: false, known: new Set<string>(), request
   rememberHost: vi.fn(), route: { v: 2, kind: 'shared-task', resourceId: 'pending-resource', server: 'https://private.example.test',
     networkId: 'private:unit', rootPublicKey: 'unit-root', hostDeviceId: 'host', region: 'global' } }));
 vi.mock('../agentNetRuntime.js', () => ({ agentNetSelectionKey: () => v2.enabled ? 'private-v2' : 'legacy', isAgentNetActive: () => v2.enabled, agentNetAllowsLegacy: () => true }));
-// The legacy adapter tests isolate the new transport/vault boundary; its real
-// possession proof and pinned routing have separate SDK/host integration tests.
 vi.mock('../agentNetSharing.js', () => ({
   selectedAgentNetSharingRoute: () => v2.enabled ? v2.route : null,
   agentNetSharingRoute: (_kind: string, id: string) => v2.known.has(id) ? { ...v2.route, resourceId: id } : null,
@@ -32,9 +30,6 @@ beforeEach(() => {
   v2.enabled = false; v2.known.clear(); v2.request.mockReset(); v2.rememberService.mockReset(); v2.rememberHost.mockReset();
 });
 describe('sharedTask Main HTTP adapter', () => {
-  // Public Main API: V2 creations and later mutations stay on their pinned
-  // service even after the selection changes. Old tests only exercised V1.
-  // Unit: no real network/storage; assertions observe actual adapter outputs.
   it('routes a new V2 task to its pinned management service while preserving V1 resources', async () => {
     v2.enabled = true; v2.request.mockResolvedValueOnce({ sharedTaskId: 'v2-task', revision: 1 });
     await expect(sharedTaskApi.create('session', 'Task')).resolves.toMatchObject({ sharedTaskId: 'v2-task' });
@@ -47,8 +42,6 @@ describe('sharedTask Main HTTP adapter', () => {
     await expect(sharedTaskApi.close('old-task')).resolves.toMatchObject({ status: 'closed' });
     expect(http).toHaveBeenCalledOnce();
   });
-  // Unit: the native HTTP adapter must recheck the caller before each physical
-  // attempt (including auth refresh), not only before awaiting the command.
   it('blocks a guarded invitation retry and late success without affecting ordinary UI calls', async () => {
     let current = true;
     const guard = () => { if (!current) throw new Error('caller changed'); };
@@ -157,8 +150,6 @@ describe('sharedTask Main HTTP adapter', () => {
   });
 });
 
-// The host runtime and the guest directory both list shares; one request must
-// serve both, without ever surviving a write or crossing an account boundary.
 describe('sharedTask Main list reuse', () => {
   const listed = (id: string) => ({ sharedTasks: [{ sharedTaskId: id, sessionId: 'session', ownerAccountId: 'owner', hostDeviceId: 'desktop', title: 'Task', revision: 1 }] });
   const listCalls = () => http.mock.calls.filter(([path]) => path === '/api/device-link/shared-tasks').length;

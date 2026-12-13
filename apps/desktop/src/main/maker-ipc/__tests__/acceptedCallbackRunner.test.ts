@@ -1,11 +1,4 @@
 import { QUEUED_TURN_BATCH } from '../queuedTurnBatch.js';
-/**
- * accepted 回调 runner 的错误分流。
- *
- * 这个回调跑在 vendor dispatch **之前**,是排队方唯一能拦下派发的时机。默认吞掉异常是
- * 刻意的(副作用失败不该毁掉一次已受理的 turn),但"取消这次派发"必须能穿透 —— 否则调度
- * 心跳明明已顺延/终止,prompt 却脱离 run 继续执行并烧 token(review #944 第十一轮 P1)。
- */
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { createQueuedAcceptedCallbacks } from '../queuedAcceptedCallbacks.js';
@@ -57,9 +50,6 @@ describe('queued acceptance settlement', () => {
     expect(commit).not.toHaveBeenCalled();
   });
 
-  // Batch next-turn contract: two provisional accepted callbacks share one
-  // dispatch outcome; prior single-row coverage cannot catch leaked tail receipts.
-  // Minimal input: two IDs, one reject followed by one success; tier: unit.
   it('unwinds every accepted row in reverse order and commits each retry once', async () => {
     const callbacks = createQueuedAcceptedCallbacks();
     const second = { ...item, clientId: 'tail' };

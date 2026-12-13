@@ -1,11 +1,16 @@
 import { CTenantAccessToken, type Cache, type Client } from '@larksuiteoapi/node-sdk';
 
-type HttpInstance = NonNullable<ConstructorParameters<typeof Client>[0]['httpInstance']>;
+export type FeishuHttpInstance = NonNullable<ConstructorParameters<typeof Client>[0]['httpInstance']>;
+export interface FeishuRequestGuard {
+  signal: AbortSignal;
+  assertCurrent(): void;
+}
+type HttpInstance = FeishuHttpInstance;
 
 const platformFailure = 'Feishu platform request failed';
 const transportCodes = new Set([
   'ECONNABORTED', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT',
-  'ENOTFOUND', 'EAI_AGAIN', 'EPIPE', 'ERR_NETWORK',
+  'ENOTFOUND', 'EAI_AGAIN', 'EPIPE', 'ERR_NETWORK', 'ERR_CANCELED',
 ]);
 const transportNames = new Set(['AbortError', 'TimeoutError']);
 
@@ -15,7 +20,6 @@ function safeCode(value: unknown): number | undefined {
 
 type FeishuFailureBody = { code?: unknown; error?: { permission_violations?: unknown } };
 
-/** Keep just the known CardKit scope, never the rest of a platform diagnostic. */
 export function missingCardWritePermission(body?: FeishuFailureBody): boolean {
   const violations = body?.error?.permission_violations;
   return body?.code === 99991672 && Array.isArray(violations) &&
@@ -27,7 +31,6 @@ async function redactFailure<R>(request: Promise<R>): Promise<R> {
   try {
     result = await request;
   } catch (error) {
-    // Axios errors carry the original request body and authorization headers.
     const failure = error as {
       code?: unknown;
       name?: unknown;
@@ -36,8 +39,6 @@ async function redactFailure<R>(request: Promise<R>): Promise<R> {
     const response = failure?.response;
     const safeError = new Error(platformFailure);
     if (!response) {
-      // The thread opener uses these signals to retry with the same UUID
-      // instead of treating an uncertain delivery as definitely unsent.
       const { code, name } = failure ?? {};
       if (typeof name === 'string' && transportNames.has(name)) safeError.name = name;
       throw typeof code === 'string' && transportCodes.has(code)
@@ -56,14 +57,11 @@ async function redactFailure<R>(request: Promise<R>): Promise<R> {
   }
   if (result && typeof result === 'object' && 'msg' in result) {
     const code = 'code' in result ? safeCode(result.code) : undefined;
-    // The SDK also builds errors from HTTP 200 bodies, including a successful
-    // status with a missing token. Never forward the platform's diagnostic text.
     return { ...result, ...('code' in result && { code }), msg: code === 0 ? '' : platformFailure };
   }
   return result;
 }
 
-/** Wrap the SDK transport per client so Desktop and other instances retain their own configuration. */
 export function createRedactedFeishuRestHttp(http: HttpInstance): HttpInstance {
   return {
     request: (...args) => redactFailure(http.request(...args)),
@@ -75,6 +73,54 @@ export function createRedactedFeishuRestHttp(http: HttpInstance): HttpInstance {
     put: (...args) => redactFailure(http.put(...args)),
     patch: (...args) => redactFailure(http.patch(...args)),
   };
+}
+
+type GuardedRequestOptions<D = unknown> = Parameters<HttpInstance['request']>[0] & {
+  data?: D;
+  signal?: AbortSignal;
+};
+
+function withRequestSignal<D>(
+  opts: Parameters<HttpInstance['request']>[0] | undefined,
+  signal: AbortSignal,
+): GuardedRequestOptions<D> {
+  const existing = (opts as { signal?: AbortSignal } | undefined)?.signal;
+  return {
+    ...opts,
+    signal: existing ? AbortSignal.any([signal, existing]) : signal,
+  } as GuardedRequestOptions<D>;
+}
+
+export function createGuardedFeishuRestHttp(
+  http: HttpInstance,
+  guard: FeishuRequestGuard,
+): HttpInstance {
+  const send = <R>(dispatch: () => Promise<R>): Promise<R> => {
+    try {
+      guard.assertCurrent();
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return dispatch();
+  };
+  return {
+    request: opts => send(() => http.request(withRequestSignal(opts, guard.signal))),
+    get: (url, opts) => send(() => http.get(url, withRequestSignal(opts, guard.signal))),
+    delete: (url, opts) => send(() => http.delete(url, withRequestSignal(opts, guard.signal))),
+    head: (url, opts) => send(() => http.head(url, withRequestSignal(opts, guard.signal))),
+    options: (url, opts) => send(() => http.options(url, withRequestSignal(opts, guard.signal))),
+    post: (url, data, opts) => send(() => http.post(url, data, withRequestSignal(opts, guard.signal))),
+    put: (url, data, opts) => send(() => http.put(url, data, withRequestSignal(opts, guard.signal))),
+    patch: (url, data, opts) => send(() => http.patch(url, data, withRequestSignal(opts, guard.signal))),
+  };
+}
+
+export function createFeishuRestHttp(
+  base: HttpInstance,
+  options?: { redactRestErrors?: boolean; requestGuard?: FeishuRequestGuard },
+): HttpInstance {
+  const redacted = options?.redactRestErrors ? createRedactedFeishuRestHttp(base) : base;
+  return options?.requestGuard ? createGuardedFeishuRestHttp(redacted, options.requestGuard) : redacted;
 }
 
 const tenantTokenPath = '/open-apis/auth/v3/tenant_access_token/internal';
@@ -90,7 +136,6 @@ function isFeishuTenantTokenHttpRejection(error: unknown): boolean {
   return response?.status === 401 && isFeishuTenantTokenRejection(response.data);
 }
 
-/** One SDK cache per credential binding. The SDK exchanges the token and sets its expiry. */
 export function createFeishuTenantRest(
   createHttp: () => HttpInstance,
   getCurrentToken: () => Promise<string | undefined>,
@@ -123,14 +168,12 @@ export function createFeishuTenantRest(
     const path = opts.url?.replace(/^https?:\/\/[^/]+/, '') ?? '';
     const method = opts.method?.toUpperCase();
     const history = path === messagePath && method === 'GET';
-    // Limit recovery to endpoints confirmed to support this tenant identity.
     const send = method === 'POST' && (path === messagePath || replyPath.test(path));
     const used = (history || send) && cached && opts.headers?.Authorization === 'Bearer ' + cached.value
       ? cached : undefined;
 
     async function onRejection<R>(original: () => R): Promise<R> {
       if (used && cached === used) cached = undefined;
-      // Writes keep their original outcome. Only replay a read on this binding.
       if (used && history && allowRetry) {
         const fresh = await getCurrentToken();
         if (fresh) return request({ ...opts, headers: { ...opts.headers, Authorization: 'Bearer ' + fresh } }, false);
@@ -155,7 +198,6 @@ export function createFeishuTenantRest(
       post: async <T, R = T, D = unknown>(url: string, data?: D, opts?: RequestOptions): Promise<R> => {
         if (!url.endsWith(tenantTokenPath)) return http().post<T, R>(url, data, opts);
         if (exchange) return exchange.result as Promise<R>;
-        // Share the exchange until the SDK validates and writes its result.
         const current: Exchange = {
           result: http().post<TokenBody>(url, data, opts).then(body => {
             const token = body?.tenant_access_token;
@@ -164,7 +206,6 @@ export function createFeishuTenantRest(
               return body;
             }
             exchange = undefined;
-            // Let the SDK report a normal business rejection with no usable token.
             if (!token && typeof body?.code === 'number' && body.code !== 0) return body;
             throw new Error(platformFailure);
           }, error => {

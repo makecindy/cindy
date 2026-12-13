@@ -1,11 +1,3 @@
-/**
- * Pacing of background driver updates (startComputerDriverAutoUpdate). Production
- * entry: the scheduler the desktop main process starts. Observable results: when
- * the next attempt runs, which versions are skipped, and that the owner is told
- * about an update. Gap: computer.test.ts covers one attempt, not the sequence of
- * attempts or the give-up rule. Minimal failing input: two install failures for
- * the same version. Tier: unit with an injected timer (no real waits).
- */
 import { describe, expect, it, vi } from 'vitest';
 import type { ComputerDriverAutoUpdateOutcome } from '../computer.js';
 import { startComputerDriverAutoUpdate } from '../computerDriverAutoUpdate.js';
@@ -31,7 +23,6 @@ function harness(outcomes: ComputerDriverAutoUpdateOutcome[]) {
     },
     clearTimer: vi.fn(),
   });
-  /** Fire the latest timer; the fake attempt settles on microtasks, so drain those. */
   const fire = async () => {
     const scheduled = timers.length;
     timers.at(-1)!.run();
@@ -73,7 +64,6 @@ describe('computer driver auto-update scheduler', () => {
     timers[0].run();
     scheduler.stop();
     finish({ kind: 'updated', record: { fromVersion: '0.5.8', version: '0.7.0', at: 1, permissionsNeedAttention: true } });
-    // Drain the attempt's continuation; everything here is in memory, so no I/O is awaited.
     await new Promise((resolve) => { setImmediate(resolve); });
     expect(onUpdated).not.toHaveBeenCalled();
     expect(timers).toHaveLength(1);

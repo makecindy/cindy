@@ -8,12 +8,6 @@ import {
   type SharedTaskSnapshot,
 } from '@cindy/device-link';
 
-/**
- * Per-sharedTask authority mirror owned by the task host. It contains no network or
- * persistence: only the authenticated authority adapter may install snapshots.
- * A replacement account/sharedTask must get a new instance; queued callbacks keep
- * the old instance and therefore cannot regain permission after close().
- */
 export class SharedTaskAccess {
   private readonly identity: Readonly<SharedTaskIdentity>;
   private snapshot: SharedTaskSnapshot | null = null;
@@ -25,7 +19,6 @@ export class SharedTaskAccess {
     this.identity = Object.freeze({ ...identity });
   }
 
-  /** Returns false for a stale revision. Conflicting identities/revisions fail closed. */
   applyVerifiedSnapshot(value: unknown): boolean {
     const next = parseSharedTaskSnapshot(value);
     for (const key of ['sharedTaskId', 'sessionId', 'ownerAccountId', 'hostDeviceId'] as const) {
@@ -64,7 +57,6 @@ export class SharedTaskAccess {
       ? { allowed: false, reason: 'not-a-member' } : decision;
   }
 
-  /** Fence just this member while its removal is being committed/reconciled. */
   suspendMember(memberId: string): () => void {
     this.suspendedMembers.set(memberId, (this.suspendedMembers.get(memberId) ?? 0) + 1);
     let released = false;
@@ -77,10 +69,6 @@ export class SharedTaskAccess {
     };
   }
 
-  /**
-   * Recheck after awaits and immediately before delivery or side effects. The
-   * queue item must be re-read by the caller too; this is not a queue lock.
-   */
   capture(
     caller: SharedTaskCaller, sessionId: string, operation: string,
     readQueueItem?: () => SharedTaskQueueItem | undefined,
@@ -97,7 +85,6 @@ export class SharedTaskAccess {
     };
   }
 
-  /** Local close/logout prevents late authority replies from reviving access. */
   close(): void {
     this.closed = true;
     this.snapshot = null;

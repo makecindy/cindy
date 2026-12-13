@@ -1,31 +1,16 @@
-/**
- * What a plugin engine is told about Cindy before the first message of a new conversation.
- *
- * Plugin engines get no Cindy system prompt (docs/plans/acp-plugin-bridge.md), so without this
- * they cannot know which plugins and Skills the user installed: the built-in engines learn the
- * plugin roster from their system prompt and the Skills from their native Skill loading. The
- * user chose (2026-11-24) to send these two capability lists, not the Cindy system prompt.
- * On 2026-11-27 the user also approved the shared Orca discovery note for eligible new local
- * ordinary tasks with cindy_orca, in place of (not alongside) role-specific instructions.
- */
+import { formatDirectoryGrants, FULL_ACCESS_DISABLED_GUIDANCE } from '../shared/directory-grants.js';
 
-/** The Cindy MCP server that carries the installed-plugin gateway (ghost_list / ghost_info / ghost_call). */
 export const CINDY_PLUGIN_GATEWAY_MCP_SERVER = 'cindy';
-/** The Cindy MCP server that owns timers and recurring schedules outside the active turn. */
 export const CINDY_SCHEDULER_MCP_SERVER = 'cindy_scheduler';
 
 const CINDY_SCHEDULER_TURN_GUIDANCE =
-  'In Cindy, finish your turn instead of keeping a turn open with a built-in timer or sleep when waiting for replies from other tasks or the user (queued messages cannot be delivered until the turn ends, and callbacks wake this session automatically). Use the `cindy_scheduler` MCP server for delayed or recurring checks.';
+  'In Cindy, finish your turn instead of keeping a turn open with a built-in timer or sleep when waiting for replies from other tasks or the user (queued messages cannot be delivered until the turn ends, and callbacks wake this session automatically). Before finishing a turn, stop any leftover non-daemon background commands you no longer need so they do not keep the turn open. Use the `cindy_scheduler` MCP server for delayed or recurring checks.';
 
-/** A Skill the task can use, as the host discovered it for the built-in Pi engine. */
 export interface PluginEngineBriefingSkill {
   name: string;
   description?: string;
-  /** The Skill's SKILL.md on the computer the agent runs on. */
   path?: string;
-  /** Found in the task's project (`repo`) or for every task (`user`); only the `/` menu reads it. */
   scope?: 'user' | 'repo';
-  /** True for Cindy-managed and approved plugin Skills so they rank first and are evicted last under budget. */
   managed?: boolean;
 }
 
@@ -67,6 +52,10 @@ const HANDOFF_HEADERS = [
   '[Session fork · internal context]',
 ] as const;
 
+const HANDOFF_HEADER_PREFIXES = [
+  '<prior_task_context',
+] as const;
+
 const HANDOFF_TERMINATORS = [
   "== End of handoff note; the user's new message follows ==",
   "== End of rebuild note; the user's new message follows ==",
@@ -75,12 +64,6 @@ const HANDOFF_TERMINATORS = [
   '== 上下文重建说明结束,以下是用户的新消息 ==',
 ] as const;
 
-/**
- * Safe UTF-8 byte ceiling for the combined text blocks of a single ACP `session/prompt` turn.
- * Antigravity (`agy acp`) hard-truncates `<USER_REQUEST>` at 192,000 UTF-8 bytes, slicing off
- * the tail where the user's actual message sits after briefing + handoff. Keeping text blocks
- * within 176,000 bytes leaves headroom for ACP framing/metadata so user requests survive intact.
- */
 export const ACP_SAFE_PROMPT_TEXT_UTF8_BYTES = 176_000;
 
 const ACP_HANDOFF_TRIM_NOTICE =
@@ -96,46 +79,40 @@ function isAsciiDigit(code: number): boolean {
 }
 
 function isCommandIdentChar(code: number): boolean {
-  return isAsciiAlpha(code) || isAsciiDigit(code) || code === 45 /* '-' */ || code === 95 /* '_' */;
+  return isAsciiAlpha(code) || isAsciiDigit(code) || code === 45 || code === 95 ;
 }
 
 function isBlockedBeforeSlash(code: number): boolean {
-  // Reject URLs, closing XML tags, scoped packages, CLI flags, ratios and file paths.
   return (
     isCommandIdentChar(code) ||
-    code === 64 /* '@' */ ||
-    code === 46 /* '.' */ ||
-    code === 126 /* '~' */ ||
-    code === 60 /* '<' */ ||
-    code === 61 /* '=' */ ||
-    code === 58 /* ':' */ ||
-    code === 47 /* '/' */ ||
-    code === 92 /* '\\' */
+    code === 64 ||
+    code === 46 ||
+    code === 126 ||
+    code === 60 ||
+    code === 61 ||
+    code === 58 ||
+    code === 47 ||
+    code === 92
   );
 }
 
 function isBlockedAfterCommand(code: number): boolean {
   return (
     isCommandIdentChar(code) ||
-    code === 47 /* '/' */ ||
-    code === 92 /* '\\' */ ||
-    code === 58 /* ':' */
+    code === 47 ||
+    code === 92 ||
+    code === 58
   );
 }
 
 function isWordOrDigit(code: number): boolean {
-  return isAsciiAlpha(code) || isAsciiDigit(code) || code === 95 /* '_' */;
+  return isAsciiAlpha(code) || isAsciiDigit(code) || code === 95 ;
 }
 
-/**
- * True when the user's text begins with a standalone `/command` (and not a multi-segment path
- * such as `/tmp/build.log`), so host briefings and wire notes do not displace it from index 0.
- */
 export function isLeadingSlashCommand(text: string): boolean {
   return /^\s*\/[A-Za-z][A-Za-z0-9_-]*(?::[A-Za-z][A-Za-z0-9_-]*)?(?:\s|$)/.test(text);
 }
 
-/** Collects lowercase Skill names and post-`:` short names that an ACP harness may match as `/name`. */
 export function collectPluginEngineSkillNames(skills: readonly PluginEngineBriefingSkill[]): string[] {
   const names = new Set<string>();
   for (const skill of skills) {
@@ -148,13 +125,6 @@ export function collectPluginEngineSkillNames(skills: readonly PluginEngineBrief
   return [...names];
 }
 
-/**
- * Strips the leading `/` from standalone `/command` mentions inside host-assembled non-user text.
- *
- * Some ACP harnesses (for example Antigravity `agy acp`) scan the full `session/prompt` text for
- * `/command` tokens and activate slash-command workflows even when the token came from Cindy's
- * capability briefing, handoff replay or wire notes rather than the user's own message.
- */
 export function defusePluginEngineSlashMentions(
   text: string,
   extraCommands?: Iterable<string>,
@@ -178,7 +148,7 @@ export function defusePluginEngineSlashMentions(
   let out = '';
   let lastCopied = 0;
   for (let i = 0; i < text.length; i += 1) {
-    if (text.charCodeAt(i) !== 47 /* '/' */) continue;
+    if (text.charCodeAt(i) !== 47 ) continue;
     if (i > 0 && isBlockedBeforeSlash(text.charCodeAt(i - 1))) continue;
     const start = i + 1;
     if (start >= text.length || !isAsciiAlpha(text.charCodeAt(start))) continue;
@@ -189,7 +159,7 @@ export function defusePluginEngineSlashMentions(
     let hasNamespace = false;
     if (
       cursor < text.length &&
-      text.charCodeAt(cursor) === 58 /* ':' */ &&
+      text.charCodeAt(cursor) === 58 &&
       cursor + 1 < text.length &&
       isAsciiAlpha(text.charCodeAt(cursor + 1))
     ) {
@@ -201,7 +171,7 @@ export function defusePluginEngineSlashMentions(
     if (cursor < text.length) {
       const next = text.charCodeAt(cursor);
       if (isBlockedAfterCommand(next)) continue;
-      if (next === 46 /* '.' */ && cursor + 1 < text.length && isWordOrDigit(text.charCodeAt(cursor + 1))) {
+      if (next === 46 && cursor + 1 < text.length && isWordOrDigit(text.charCodeAt(cursor + 1))) {
         continue;
       }
     }
@@ -217,10 +187,6 @@ export function defusePluginEngineSlashMentions(
   return lastCopied === 0 ? text : out + text.slice(lastCopied);
 }
 
-/**
- * Defuses `/command` mentions inside a host handoff/rebuild prefix while leaving the user's
- * trailing message after the handoff terminator untouched.
- */
 export function defusePluginEngineHandoffPrefix(
   text: string,
   extraCommands?: Iterable<string>,
@@ -244,29 +210,33 @@ export type PluginEngineWireMessage =
   | string
   | { type: 'user'; content: string | Array<{ type: string; [k: string]: unknown }> };
 
-/**
- * Defuses `/command` mentions in host wire notes added around `userMessage` while preserving
- * `userMessage` itself byte-for-byte.
- */
 export function defusePluginEngineWireEnvelope(
   outgoing: PluginEngineWireMessage,
   userMessage: PluginEngineWireMessage,
   extraCommands?: Iterable<string>,
 ): PluginEngineWireMessage {
   if (outgoing === userMessage) return outgoing;
-  const defuseBeforeTail = (full: string, tail: string): string => {
-    if (!full.endsWith(tail) || full.length === tail.length) return full;
-    const prefix = full.slice(0, full.length - tail.length);
-    const defused = defusePluginEngineSlashMentions(prefix, extraCommands);
-    return defused === prefix ? full : defused + tail;
+  const defuseSurroundingUserText = (full: string, userText: string): string => {
+    if (full.length === userText.length) return full;
+    if (full.endsWith(userText)) {
+      const prefix = full.slice(0, full.length - userText.length);
+      const defused = defusePluginEngineSlashMentions(prefix, extraCommands);
+      return defused === prefix ? full : defused + userText;
+    }
+    if (full.startsWith(userText)) {
+      const suffix = full.slice(userText.length);
+      const defused = defusePluginEngineSlashMentions(suffix, extraCommands);
+      return defused === suffix ? full : userText + defused;
+    }
+    return full;
   };
   if (typeof outgoing === 'string') {
-    return typeof userMessage === 'string' ? defuseBeforeTail(outgoing, userMessage) : outgoing;
+    return typeof userMessage === 'string' ? defuseSurroundingUserText(outgoing, userMessage) : outgoing;
   }
   const userContent = typeof userMessage === 'string' ? userMessage : userMessage.content;
   if (typeof outgoing.content === 'string') {
     if (typeof userContent !== 'string') return outgoing;
-    const next = defuseBeforeTail(outgoing.content, userContent);
+    const next = defuseSurroundingUserText(outgoing.content, userContent);
     return next === outgoing.content ? outgoing : { ...outgoing, content: next };
   }
   if (Array.isArray(userContent)) {
@@ -287,9 +257,9 @@ export function defusePluginEngineWireEnvelope(
   for (let i = content.length - 1; i >= 0; i -= 1) {
     const block = content[i]!;
     if (block.type !== 'text' || typeof block.text !== 'string') continue;
-    if (!userTailPreserved && block.text.endsWith(userContent)) {
+    if (!userTailPreserved && (block.text.endsWith(userContent) || block.text.startsWith(userContent))) {
       userTailPreserved = true;
-      const text = defuseBeforeTail(block.text, userContent);
+      const text = defuseSurroundingUserText(block.text, userContent);
       if (text !== block.text) {
         content[i] = { ...block, text };
         changed = true;
@@ -305,13 +275,10 @@ export function defusePluginEngineWireEnvelope(
   return changed ? { ...outgoing, content } : outgoing;
 }
 
-/** The Skill list as one text block; empty when there is no Skill with a readable file. */
 export function formatPluginEngineSkillList(skills: readonly PluginEngineBriefingSkill[]): string {
   const skillNames = collectPluginEngineSkillNames(skills);
   const seen = new Set<string>();
   const lines: string[] = [];
-  // Keep Cindy-managed and plugin Skills ahead of general scanned folders so they appear first and
-  // are never evicted ahead of third-party folders when the list hits item or character caps.
   const ordered = [...skills].sort((a, b) => {
     const priorityDiff = Number(Boolean(b.managed)) - Number(Boolean(a.managed));
     if (priorityDiff !== 0) return priorityDiff;
@@ -337,63 +304,28 @@ export function formatPluginEngineSkillList(skills: readonly PluginEngineBriefin
 }
 
 export interface PluginEngineCapabilityBriefingInput {
-  /** The host's installed-plugin roster, the same text the built-in engines get. */
   pluginRoster: string;
   skills: readonly PluginEngineBriefingSkill[];
 }
 
 export interface PluginEngineDirectoryGrantFormatOptions {
-  /**
-   * True when the session is in full-access (`bypassPermissions`) mode and the
-   * runtime permission gate allows writes outside `cwd` and `writableDirs`.
-   */
   bypassPermissions?: boolean;
 }
 
-/**
- * Formats extra reference and writable directory grants for a plugin engine
- * briefing, matching the built-in Pi directory tags and keeping the host-owned
- * plugin library root out of the general reference list.
- */
 export function formatPluginEngineDirectoryGrants(
   readOnlyDirs: readonly string[],
   writableDirs: readonly string[],
   libraryRoot?: string | null,
   options?: PluginEngineDirectoryGrantFormatOptions,
 ): string {
-  const bypassPermissions = options?.bypassPermissions === true;
-  const sections: string[] = [];
-  const dedupReadOnly = [...new Set(readOnlyDirs.map((dir) => dir.trim()).filter(Boolean))];
-  if (dedupReadOnly.length > 0) {
-    const userDirs = typeof libraryRoot === 'string'
-      ? dedupReadOnly.filter((dir) => dir !== libraryRoot)
-      : dedupReadOnly;
-    sections.push(
-      '<cindy-extra-reference-directories>',
-      'This task can read extra references as read-only. If a plugin library root is authorized as a host-owned extraDir, resolve the latest library:assets/<2>/<hash>/blob.<ext> relative key against that root; do not cache roots across directory changes. Do not modify them.',
-      ...userDirs.map((dir) => `- ${dir}`),
-      '</cindy-extra-reference-directories>',
-    );
-  }
-  const dedupWritable = [...new Set(writableDirs.map((dir) => dir.trim()).filter(Boolean))];
-  if (dedupWritable.length > 0) {
-    sections.push(
-      '<cindy-extra-writable-directories>',
-      bypassPermissions
-        ? 'The user also listed additional writable locations for this task. Full access is enabled, so writes outside the task working directory are not restricted to this list; do not write the plugin library root.'
-        : 'The user explicitly allowed additional writable locations for this task. Stay inside those grants; do not write the plugin library root.',
-      ...dedupWritable.map((dir) => `- ${dir}`),
-      '</cindy-extra-writable-directories>',
-    );
-  }
-  return sections.join('\n');
+  return formatDirectoryGrants(
+    readOnlyDirs.map((dir) => dir.trim()),
+    writableDirs.map((dir) => dir.trim()),
+    libraryRoot,
+    options?.bypassPermissions,
+  );
 }
 
-/**
- * Formats a mid-session directory grant update (including explicit revocations
- * and transitions into/out of full access) prepended to the next prompt after
- * `setExtraDirs`, `setWritableDirs`, or `setPermissionMode`.
- */
 export function formatPluginEngineDirectoryGrantsUpdate(
   readOnlyDirs: readonly string[],
   writableDirs: readonly string[],
@@ -405,10 +337,9 @@ export function formatPluginEngineDirectoryGrantsUpdate(
   if (!formatted) {
     return [
       '<cindy-directory-grants-update>',
-      'Updated task directory grants (replaces earlier extra reference and extra writable directory grants).',
-      bypassPermissions
-        ? 'No extra reference directories are currently listed. Full access is enabled, so writes outside the task working directory are allowed.'
-        : 'No extra reference directories or extra writable directories are currently authorized; stay within the task working directory.',
+      'Updated task permissions and directory grants replace all earlier declarations.',
+      FULL_ACCESS_DISABLED_GUIDANCE,
+      'No extra reference directories or extra writable directories are currently authorized; stay within the task working directory.',
       '</cindy-directory-grants-update>',
     ].join('\n');
   }
@@ -416,13 +347,12 @@ export function formatPluginEngineDirectoryGrantsUpdate(
   const dedupWritable = writableDirs.some((dir) => dir.trim().length > 0);
   const notes: string[] = [
     '<cindy-directory-grants-update>',
-    'Updated task directory grants (replaces earlier extra reference and extra writable directory grants).',
+    'Updated task permissions and directory grants replace all earlier declarations.',
+    ...(bypassPermissions ? [] : [FULL_ACCESS_DISABLED_GUIDANCE]),
     ...(dedupReadOnly ? [] : ['No extra reference directories are currently authorized.']),
-    ...(bypassPermissions
-      ? ['Full access is enabled; writes outside the task working directory are not restricted to extra writable directory grants.']
-      : dedupWritable
-        ? []
-        : ['No extra writable directories are currently authorized; do not write outside the task working directory.']),
+    ...(bypassPermissions || dedupWritable
+      ? []
+      : ['No extra writable directories are currently authorized; do not write outside the task working directory.']),
     '</cindy-directory-grants-update>',
   ];
   return `${notes.join('\n')}\n${formatted}`;
@@ -431,10 +361,6 @@ export function formatPluginEngineDirectoryGrantsUpdate(
 const COMPACTION_BRIEFING_HEADER =
   '[Context restored after compaction: durable Cindy memory index, installed plugin roster, and Skills still apply to this session.]';
 
-/**
- * Wraps the durable capability/memory briefing re-injected after context compaction so the model
- * recognizes it as restored session instructions rather than a repeated user request.
- */
 export function formatPluginEngineCompactionBriefing(body: string): string {
   const trimmed = body.trim();
   return trimmed ? `${COMPACTION_BRIEFING_HEADER}\n\n${trimmed}` : '';
@@ -498,10 +424,22 @@ function findStandaloneLineIndex(text: string, line: string): number {
   while (from <= text.length - line.length) {
     const idx = text.indexOf(line, from);
     if (idx < 0) return -1;
-    const startOk = idx === 0 || text.charCodeAt(idx - 1) === 10 /* '\n' */;
+    const startOk = idx === 0 || text.charCodeAt(idx - 1) === 10 ;
     const afterIdx = idx + line.length;
-    const endOk = afterIdx === text.length || text.charCodeAt(afterIdx) === 10 /* '\n' */;
+    const endOk = afterIdx === text.length || text.charCodeAt(afterIdx) === 10 ;
     if (startOk && endOk) return idx;
+    from = idx + 1;
+  }
+  return -1;
+}
+
+function findStandaloneLinePrefixIndex(text: string, prefix: string): number {
+  let from = 0;
+  while (from <= text.length - prefix.length) {
+    const idx = text.indexOf(prefix, from);
+    if (idx < 0) return -1;
+    const startOk = idx === 0 || text.charCodeAt(idx - 1) === 10;
+    if (startOk) return idx;
     from = idx + 1;
   }
   return -1;
@@ -523,15 +461,16 @@ function findHandoffBodySpan(text: string): { headerIdx: number; terminatorIdx: 
       headerIdx = idx;
     }
   }
+  for (const prefix of HANDOFF_HEADER_PREFIXES) {
+    const idx = findStandaloneLinePrefixIndex(text, prefix);
+    if (idx >= 0 && idx < terminatorIdx && (headerIdx < 0 || idx < headerIdx)) {
+      headerIdx = idx;
+    }
+  }
   if (headerIdx < 0) return null;
   return { headerIdx, terminatorIdx };
 }
 
-/**
- * Ensures an ACP `session/prompt` block list stays within `maxUtf8Bytes` by trimming only the
- * middle of a host-injected handoff replay (between the handoff header and terminator). The user's
- * trailing message and any subsequent blocks are preserved byte-for-byte.
- */
 export function fitAcpPromptBlocksToUtf8Budget<T extends { type: string; text?: string }>(
   blocks: readonly T[],
   maxUtf8Bytes = ACP_SAFE_PROMPT_TEXT_UTF8_BYTES,
@@ -594,11 +533,6 @@ export function fitAcpPromptBlocksToUtf8Budget<T extends { type: string; text?: 
   return { blocks: nextBlocks, trimmed: true, beforeBytes, afterBytes };
 }
 
-/**
- * The capability part of the briefing, given the MCP servers the agent actually accepted. The
- * roster only helps through the plugin gateway, so it is left out when the agent did not take
- * that server (no HTTP MCP, or the bridge was unavailable).
- */
 export function renderPluginEngineCapabilityBriefing(
   input: PluginEngineCapabilityBriefingInput,
   acceptedMcpServers: readonly string[],

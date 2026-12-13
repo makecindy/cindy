@@ -1,13 +1,3 @@
-/**
- * cindy_feishu_bot 渠道路由提示的回归测试。
- *
- * 背景(2026-07-16 实踩):hook 会话里模型把「把文件发给我」路由到了飞书通道
- * 并失败。修复方式是构建期按 sessionSource 给飞书侧全部工具描述追加路由提示
- * (规则 9:通道路由确定性用代码保证)。本测试锁两件事:
- *   1. Cindy hook source 时,每个工具描述 === 基线描述 + 对应固定提示
- *      后缀(锁"前缀确定、note 无易变内容");
- *   2. 非 hook 会话(缺省 / 'feishu')描述与基线字节级一致。
- */
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -45,7 +35,6 @@ async function makeHarness(deps: FeishuBotMcpDeps) {
   };
 }
 
-/** 收集入口工具 + list_tools 返回的细粒度工具的全部描述,按名字索引。 */
 async function readAllDescriptions(client: Client): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   for (const tool of (await client.listTools()).tools) {
@@ -101,7 +90,6 @@ describe('cindy_feishu_bot channel routing note', () => {
     ['telegram', TELEGRAM_HOOK_SESSION_CHANNEL_NOTE],
     ['wecom', WECOM_SESSION_CHANNEL_NOTE],
     ['x', X_HOOK_SESSION_CHANNEL_NOTE],
-    // 官方飞书 hook 会话: 不得像个人飞书会话那样不带提示(否则「发给我」会被路由到个人 bot)。
     ['feishu-hook', FEISHU_HOOK_SESSION_CHANNEL_NOTE],
   ] as const)(
     '%s description === base description + fixed note, for every tool',
@@ -165,14 +153,13 @@ describe('Feishu notification delivery result', () => {
   });
 });
 
-// Unit: the card tool used to hide the legacy numeric code and return no advice for missing CardKit scopes.
 it('returns the appropriate next step for failed card operations', async () => {
   const interactiveCard = vi.fn();
   const { client, cleanup } = await makeHarness({ ...makeDeps(), interactiveCard });
   const store = '这个机器人暂时还不能发卡片（缺少卡片权限）。';
   try {
     const tools = await readAllDescriptions(client);
-    expect(tools.has('entry:interactive_card')).toBe(true);
+    expect(tools.get('entry:interactive_card')).toContain('绑定了飞书对话的定时计划');
     expect(tools.has('registry:interactive_card')).toBe(false);
     for (const [errorCode, notice] of [
       ['CARD_PERMISSION_MISSING_STORE_APP', store], ['FEISHU_99991672', store],
@@ -192,6 +179,11 @@ it('returns the appropriate next step for failed card operations', async () => {
         ...(notice && { message: '请改用文字完成这次回复；需要对方选择时可改用普通提问（ask_user_question），并把下面这句告诉用户。\n' + notice + '普通对话不受影响，这次先用文字回复。' }),
       });
     }
+    interactiveCard.mockRejectedValueOnce(new Error('CARD_SCOPE_UNAVAILABLE', { cause: 'NO_SCHEDULED_FEISHU_TARGET' }));
+    const unbound = await client.callTool({ name: 'interactive_card', arguments: { op: 'create', operationId: 'scheduled' } });
+    expect(JSON.parse((unbound.content as { text: string }[])[0]!.text)).toMatchObject({
+      errorCode: 'CARD_SCOPE_UNAVAILABLE', message: expect.stringMatching(/在目标飞书对话里让机器人创建计划.*绑定已有任务/),
+    });
     const textReply = '请勿重试同一张卡片，直接用文字回复；需要对方选择时用普通提问（ask_user_question）。';
     const textUpdate = '请用文字补充最新结果，不要重试这次卡片操作。';
     for (const [op, errorCode, message] of [
@@ -208,7 +200,6 @@ it('returns the appropriate next step for failed card operations', async () => {
       expect(result.isError).toBe(true);
       expect(JSON.parse((result.content as { text: string }[])[0]!.text)).toEqual({ ok: false, errorCode, message });
     }
-    // Official ordinary requests preserve the public rejection code even for an uncertain result.
     interactiveCard.mockRejectedValueOnce(new Error('CARD_OPERATION_REJECTED', { cause: 'CARD_DELIVERY_UNKNOWN' }));
     const uncertain = await client.callTool({ name: 'interactive_card', arguments: { op: 'create', operationId: 'operation' } });
     expect(JSON.parse((uncertain.content as { text: string }[])[0]!.text)).toEqual({

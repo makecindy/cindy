@@ -53,11 +53,9 @@ export interface ProjectToolPorts {
     args: unknown[],
     options?: { preSend?: () => void },
   ): Promise<InvokeResultPayload>;
-  /** Desktop broadcasts and Node Host events wrap the same local operations. */
   local?: Partial<typeof defaultLocal>;
 }
 
-/** One project tool implementation for Desktop and Node Host; no Electron dependency. */
 export function createProjectToolCallbacks(
   deps: ProjectToolPorts,
 ): Pick<XdtHelperMcpDeps, 'createProject' | 'projectManagement'> {

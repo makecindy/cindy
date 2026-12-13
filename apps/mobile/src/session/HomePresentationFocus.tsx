@@ -3,10 +3,6 @@ import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef,
 import * as ReactNavigation from 'expo-router/react-navigation';
 import type { NavigationContext as NavigationContextType, NavigationProvider as NavigationProviderType, NavigationRouteContext as NavigationRouteContextType } from 'expo-router/react-navigation';
 
-// Sentinel routes for React Navigation's public NavigationProvider so retained
-// subtrees hosted above <Stack> can control IsFocusedContext without touching
-// internal expo-router exports: undefined inherits parent focus (true at root),
-// while an unmatched key forces useIsRouteFocused() / useIsFocused() to false.
 const FOCUSED_SENTINEL_ROUTE = { key: undefined, name: '' } as never;
 const UNFOCUSED_SENTINEL_ROUTE = { key: '__cindy_presentation_unfocused__', name: '' } as never;
 const FALLBACK_ROUTE_CONTEXT = createContext<React.ContextType<typeof NavigationRouteContextType>>(undefined);
@@ -21,11 +17,6 @@ function readNavigationFocused(navigation: React.ContextType<typeof NavigationCo
   return typeof navigation?.isFocused === 'function' ? navigation.isFocused() : true;
 }
 
-/** A retained floating Home or root-hosted surface has its own visibility within
- * the focused route. Reuse existing useIsFocused / useFocusEffect gates for
- * roster, sync, subscriptions and looping animations by scoping both
- * NavigationContext and IsFocusedContext (via NavigationProvider), while
- * preserving the real route object and NavigationActionContext. */
 export function HomePresentationFocus({ active, children }: { active: boolean; children: ReactNode }) {
   const { NavigationContext } = ReactNavigation;
   const NavigationRouteContext = readNavigationExport<typeof NavigationRouteContextType>('NavigationRouteContext');

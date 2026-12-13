@@ -18,11 +18,6 @@ function stagedPaths(
   ];
 }
 
-/**
- * Best-effort cleanup for physical `.bin` copies owned by an unsent draft.
- * Main re-checks the controlled cache root, so legacy/original paths are safe
- * to pass through and are simply ignored there.
- */
 export function cleanupStagedChatAttachmentFiles(
   files: readonly Pick<AttachedFile, 'path' | 'stagedPathShared'>[],
 ): void {

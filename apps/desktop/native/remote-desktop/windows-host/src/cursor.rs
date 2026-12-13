@@ -1,5 +1,3 @@
-//! Read the host cursor without hiding, moving, or changing the physical pointer.
-//! The local pipe negotiates cached PNG or legacy premultiplied BGRA.
 use base64::Engine;
 use std::{mem, ptr};
 use windows_sys::Win32::{Graphics::Gdi::*, UI::WindowsAndMessaging::*};
@@ -73,8 +71,6 @@ impl Surface {
         height: i32,
         background: u8,
     ) -> Option<Vec<u8>> {
-        // Own the pixel buffer in Rust. CreateDIBSection's out-pointer starts
-        // null; CodeQL cannot prove the FFI write, so do not dereference it.
         let mut info: BITMAPINFO = mem::zeroed();
         info.bmiHeader = BITMAPINFOHEADER {
             biSize: mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -126,16 +122,12 @@ impl Surface {
     }
 }
 
-// Rendering against both backgrounds handles legacy AND/XOR masks as well as
-// alpha cursors. Output is premultiplied BGRA, as Electron's bitmap API expects.
 fn composite(black: &[u8], white: &[u8], width: usize) -> Vec<u8> {
     let mut result = black.to_vec();
     let mut inverted = Vec::new();
     for (i, (b, w)) in black.chunks_exact(4).zip(white.chunks_exact(4)).enumerate() {
         let out = &mut result[i * 4..i * 4 + 4];
         if (0..3).any(|c| w[c] < b[c]) {
-            // A PNG cannot XOR arbitrary remote content. Use an outlined solid
-            // silhouette for these pixels so legacy I-beams stay visible on both backgrounds.
             out.copy_from_slice(&[0, 0, 0, 255]);
             inverted.push(i);
         } else {

@@ -13,7 +13,6 @@ export function sentAgentReferenceDisplayLabel(reference: AgentInputReference): 
   return visibleAgentReferenceLabel(reference, i18n.t('chat.userMessage.messageLinkFallback'), i18n.t('chat.userMessage.sessionLinkFallback'));
 }
 
-/** Render one persisted Composer reference with the same visual shell as the input chip. */
 export function SentAgentReferenceChip({
   interactive = true,
   reference,

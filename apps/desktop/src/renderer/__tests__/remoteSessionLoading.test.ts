@@ -3,9 +3,6 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { useRemoteSessionLoading } from '@/features/cc-agent/hooks/useRemoteSessionLoading';
 
-// Regression: cached history used to suppress every loading signal, even while
-// remote content was still syncing. Exercise the production hook and its timer,
-// not a copy of its predicate. Fake timers keep this in the unit tier.
 const cached = {
   sessionId: 'task-a',
   remoteDeviceId: 'host-a',

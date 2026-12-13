@@ -1,12 +1,18 @@
 import {
+  CLOUD_HOST_UPDATE_UNSUPPORTED,
   isCloudComputerUuid,
   parseCloudComputerListResponse,
   parseCloudComputerPowerRequest,
   parseCloudComputerPowerResponse,
   parseCloudComputerReconnectResponse,
+  parseCloudHostUpdateRequest,
+  parseCloudHostUpdateResponse,
+  parseCloudHostUpdateStatusResponse,
   type CloudComputerListResult,
   type CloudComputerPowerResult,
   type CloudComputerReconnectResult,
+  type CloudHostUpdateResult,
+  type CloudHostUpdateStatusResult,
 } from '../../shared/cloudComputer.js';
 import { ServerApiError, type ApiFetchOptions } from '../serverApiClient.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -33,7 +39,6 @@ function mapApiError(error: unknown, fallbackMessage: string): never {
   throw error;
 }
 
-/** Model Access requests shared by the embedded Desktop and the local Host. */
 export function createCloudComputerApi(fetchApi: CloudComputerFetch, baseUrl: () => string) {
   function entry(): Promise<unknown> {
     return fetchApi('/api/model-access/personal/cloud-computer/entry', {
@@ -123,5 +128,59 @@ export function createCloudComputerApi(fetchApi: CloudComputerFetch, baseUrl: ()
     }
   }
 
-  return { entry, list, power, reconnect };
+  function hostUpdatePath(computerId: string): string {
+    return `/api/model-access/personal/cloud-computer/computers/${encodeURIComponent(computerId)}/host-update`;
+  }
+
+  async function hostUpdateStatus(rawComputerId: unknown): Promise<CloudHostUpdateStatusResult> {
+    if (!isCloudComputerUuid(rawComputerId)) {
+      throwIpcError('INVALID_PARAMS', 'Valid computerId UUID required');
+    }
+    try {
+      const raw = await fetchApi<unknown>(hostUpdatePath(rawComputerId.trim()), {
+        baseUrl,
+        cache: 'no-store',
+        timeoutMs: 8_000,
+        redactErrorDetails: true,
+        expectedErrors: [{ status: 403 }, { status: 404 }],
+      });
+      const parsed = parseCloudHostUpdateStatusResponse(raw);
+      if (!parsed) {
+        throwIpcError('INTERNAL', 'Invalid cloud Host update status response');
+      }
+      return parsed;
+    } catch (error) {
+      if (error instanceof ServerApiError && (error.statusCode === 403 || error.statusCode === 404)) {
+        return { ...CLOUD_HOST_UPDATE_UNSUPPORTED };
+      }
+      mapApiError(error, 'Cloud Host update status request failed');
+    }
+  }
+
+  async function requestHostUpdate(rawRequest: unknown): Promise<CloudHostUpdateResult> {
+    const request = parseCloudHostUpdateRequest(rawRequest);
+    if (!request) {
+      throwIpcError('INVALID_PARAMS', 'Invalid cloud Host update request');
+    }
+    try {
+      const raw = await fetchApi<unknown>(hostUpdatePath(request.computerId), {
+        method: 'POST',
+        baseUrl,
+        cache: 'no-store',
+        timeoutMs: 10_000,
+        redactErrorDetails: true,
+        body: { operationId: request.operationId, force: request.force },
+        expectedErrors: [{ status: 403 }, { status: 404 }, { status: 409 }],
+      });
+      const parsed = parseCloudHostUpdateResponse(raw);
+      if (!parsed) {
+        throwIpcError('INTERNAL', 'Invalid cloud Host update response');
+      }
+      return parsed;
+    } catch (error) {
+      mapApiError(error, 'Cloud Host update request failed');
+    }
+  }
+
+  return { entry, list, power, reconnect, hostUpdateStatus, requestHostUpdate };
 }

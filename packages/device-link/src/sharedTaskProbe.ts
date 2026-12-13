@@ -1,6 +1,5 @@
 import { DeviceLinkError, parseSharedTaskPeer } from './protocol.js';
 
-/** A shared peer must prove DB health through its own task, never the owner's task list. */
 export async function probeSharedTaskHost<T>(peer: string, deps: {
   isCurrent(): boolean;
   get(sharedTaskId: string): Promise<{ sharedTaskId: string; sessionId: string; status: string }>;

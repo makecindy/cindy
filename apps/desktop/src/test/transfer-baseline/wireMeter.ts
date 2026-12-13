@@ -1,23 +1,3 @@
-/**
- * Frame-level byte meter for one Device Link WebSocket.
- *
- * It wraps the real `ws` socket handed to `DeviceLinkClient` (the same object the
- * production client writes to), so every counted frame is exactly what the client
- * put on, or read from, the wire. Reliable-transport segments are reassembled only to
- * attribute bytes to a logical message and channel; the client does its own parsing.
- *
- * Definitions (all UTF-8 bytes):
- *  - wireBytes:    WebSocket frame bytes = frame header + payload as sent. No
- *                  permessage-deflate is negotiated today (`extensions` proves it),
- *                  so the payload is the JSON text frame itself.
- *  - decodedBytes: the logical message after transport reassembly and after the
- *                  Device Link result gzip (`transfer.gzipBase64`, or the list delta
- *                  patch's `transfer.delta.gzipBase64`) and push compression are
- *                  inflated — what the receiving app has to parse and hold. Envelope/transport
- *                  wrappers are excluded; control frames count their whole text.
- *  - frames:       WebSocket text frames. messages: logical messages (one per
- *                  reassembled reliable message, one per non-reliable frame).
- */
 import { gunzipSync, inflateRawSync } from 'node:zlib';
 import type WebSocket from 'ws';
 import * as deviceLink from '@cindy/device-link';
@@ -39,30 +19,14 @@ export interface TrafficCounts {
   decodedBytes: number;
   frames: number;
   messages: number;
-  /** Duplicate reliable frames, including segments repeated before reassembly finishes. */
   retransmitFrames: number;
-  /** Results that used the Device Link gzip encoding (whole result or list delta patch) / the notModified short-circuit. */
   gzipMessages: number;
   notModifiedMessages: number;
-  /** maker:event entries carried (single events + events inside batches). */
   makerEvents: number;
-  /** Pushes carried as `transfer.deflateBase64` (push-deflate-v1) that the meter inflated. */
   deflatedMessages: number;
-  /** Encoded pushes / delta patches the meter could not decode; their decoded size is unknown and not counted. */
   decodedUnknownMessages: number;
 }
 
-/**
- * What a channel's decoded bytes are made of:
- *  - `event:<type>`: each maker:event (single or inside a batch);
- *  - `row:<role>`: messages pushed in `local-db:messages:created` or returned by
- *    `local-db:messages:work-details`;
- *  - `body:sent` / `body:reused`: reusable text bodies in a `messages:view` / `messages:list`
- *    result that came with their content vs. as a reference to a body the controller knew;
- *  - `session:<id>`: history reads (`view`, `work-details`, `view-intent`) by target task,
- *    with `wireBytes` (requests and results alike).
- * Bytes are the JSON of that one event / message (or the whole read for `session:`).
- */
 export type ContentBreakdown = Record<string, { count: number; bytes: number; wireBytes?: number }>;
 
 const SESSION_SCOPED_READS = new Set(['local-db:messages:view', 'local-db:messages:work-details', 'local-db:messages:view-intent']);
@@ -72,7 +36,6 @@ export interface TrafficRow extends TrafficCounts {
   stage: string;
   side: Side;
   direction: Direction;
-  /** `invoke`, `result`, `push`, `link`, `transport-ack` or `control`. */
   kind: string;
   channel: string;
 }
@@ -80,7 +43,6 @@ export interface TrafficRow extends TrafficCounts {
 export interface SocketTotals {
   stage: string;
   side: Side;
-  /** Raw TCP bytes (includes HTTP upgrade and WebSocket framing). */
   tcpBytesWritten: number;
   tcpBytesRead: number;
   sockets: number;
@@ -94,14 +56,6 @@ function emptyCounts(): TrafficCounts {
   };
 }
 
-/**
- * push-deflate (the push-compression task's change): `payload: null` plus
- * `transfer.deflateBase64`, raw DEFLATE primed with a preset dictionary chosen by
- * `transfer.dict` (omitted for id 1). Dictionaries come from @cindy/device-link
- * (`PUSH_TRANSFER_DICTIONARIES`, or the single `PUSH_TRANSFER_DICTIONARY_V1` of the first
- * version) and only exist where that change is merged. An unknown id, a missing dictionary or
- * a failed inflate makes the push undecodable; its decoded size is then reported as unknown.
- */
 type PushDictionaries = ReadonlyArray<{ id: number; dictionary: string }>;
 
 function exportedPushDictionaries(): PushDictionaries {
@@ -131,7 +85,6 @@ export function decodeDeflatedPush(
   }
 }
 
-/** RFC 6455 §5.2: 2-byte base header, 16/64-bit extended length, 4-byte mask for client frames. */
 export function webSocketFrameBytes(payloadBytes: number, masked: boolean): number {
   const extended = payloadBytes > 65_535 ? 8 : payloadBytes > 125 ? 2 : 0;
   return 2 + extended + (masked ? 4 : 0) + payloadBytes;
@@ -154,37 +107,25 @@ interface TcpCounters { bytesWritten?: number; bytesRead?: number }
 interface TapState {
   side: Side;
   sockets: Array<{ ws: WebSocket; tcp: () => TcpCounters | undefined }>;
-  /** Per-direction reassembly buffers keyed by stream + seq. */
   partial: Map<string, Partial>;
-  /** Completed reliable messages, for retransmission attribution. */
   completed: Map<string, { kind: string; channel: string }>;
-  /** invoke request id → channel, shared by both directions. */
   requestChannels: Map<string, string>;
-  /** invoke request id → target task of a session-scoped history read. */
   requestSessions: Map<string, string>;
   lastSnapshot: { written: number; read: number };
 }
 
-/**
- * The baseline run is bounded (hundreds of messages), so attribution maps are never evicted.
- * Request ids and reliable stream ids are both random UUIDs (packages/device-link/src/client.ts
- * createRequestId), so controllers sharing one side's maps cannot collide.
- */
 function remember<K, V>(map: Map<K, V>, key: K, value: V): void {
   map.set(key, value);
 }
 
-/** Capabilities a controller actually put on the wire (last seen; see switches.ts). */
 export interface DeclaredCapabilities {
   hello?: string[];
   linkOpen?: string[];
   subscribe?: string[];
 }
 
-/** One logical message on the controller socket, kept only for stages named in TRANSFER_BASELINE_TRACE. */
 export interface TraceEntry {
   stage: string;
-  /** Milliseconds since the stage began. */
   t: number;
   direction: Direction;
   kind: string;
@@ -193,7 +134,6 @@ export interface TraceEntry {
   decodedBytes: number;
   notModified?: true;
   session?: string;
-  /** First characters of the request id, to pair a request with its result. */
   id?: string;
 }
 
@@ -204,7 +144,6 @@ export class WireMeter {
   private readonly stageStartedAt = new Map<string, number>([['setup', performance.now()]]);
   readonly declared: DeclaredCapabilities = {};
   readonly trace: TraceEntry[] = [];
-  /** Stage names to trace; `*` traces all. Empty disables tracing. */
   constructor(private readonly traceStages: ReadonlySet<string> = new Set()) {}
   private readonly rows = new Map<string, TrafficRow>();
   private readonly taps = new Map<Side, TapState>();
@@ -224,7 +163,6 @@ export class WireMeter {
 
   private record(state: TapState, entry: Omit<TraceEntry, 'stage' | 't'>, stage: string): void {
     if (!this.tracing(state, stage)) return;
-    // Time since the start of the stage the message belongs to (a segmented one may finish later).
     this.trace.push({ stage, t: Math.round(performance.now() - (this.stageStartedAt.get(stage) ?? performance.now())), ...entry });
   }
 
@@ -243,12 +181,10 @@ export class WireMeter {
     return this.stage;
   }
 
-  /** Milliseconds since the last metered frame on any tapped socket. */
   idleMs(now = performance.now()): number {
     return now - this.lastFrameAt;
   }
 
-  /** Wrap a socket created for the real client. Must run before the client attaches listeners. */
   tap(ws: WebSocket, side: Side): WebSocket {
     let state = this.taps.get(side);
     if (!state) {
@@ -256,7 +192,6 @@ export class WireMeter {
       this.taps.set(side, state);
     }
     const tapState = state;
-    // Keep the net.Socket itself: ws drops its reference on close, the counters stay final.
     let tcp: TcpCounters | undefined;
     const capture = () => { tcp ??= (ws as unknown as { _socket?: TcpCounters })._socket ?? undefined; };
     ws.on('upgrade', capture);
@@ -303,13 +238,11 @@ export class WireMeter {
         : env.kind === 'link-open' || env.kind === 'link-accept' || env.kind === 'link-close' ? 'link' : 'control';
     const transport = kind === 'invoke' || kind === 'result' || kind === 'push' ? parseTransportPayload(env.payload) : null;
     if (!transport) {
-      // Non-reliable frame: control traffic, link handshake, transport ACKs or a legacy payload.
       const payload = env.payload as { channel?: unknown } | undefined;
       const ack = kind === 'push' && payload?.channel === DEVICE_LINK_TRANSPORT_ACK_CHANNEL;
       const channel = ack ? 'ack' : kind === 'control' || kind === 'link' ? env.kind : this.channelOf(state, kind, env, payload);
       const row = this.bucket(state.side, direction, ack ? 'transport-ack' : kind, channel);
       row.wireBytes += wireBytes; row.frames++; row.messages++;
-      // push-deflate is only sent over the reliable transport; decode here too in case it is not.
       const deflated = kind === 'push' && !ack ? decodeDeflatedPush(payload as Record<string, unknown>) : null;
       if (deflated?.ok) { row.deflatedMessages++; row.decodedBytes += byteLength(JSON.stringify(deflated.push)); }
       else if (deflated) row.decodedUnknownMessages++;
@@ -340,14 +273,13 @@ export class WireMeter {
       partial.segments[index] = data;
       partial.received++;
     } else {
-      // Keep all counters together until the logical channel is known.
       partial.retransmitFrames++;
     }
     if (partial.received < partial.total) return;
     state.partial.delete(key);
     const json = partial.segments.join('');
     let logical: Record<string, unknown> = {};
-    try { logical = JSON.parse(json) as Record<string, unknown>; } catch { /* counted as unparsed below */ }
+    try { logical = JSON.parse(json) as Record<string, unknown>; } catch { }
     const channel = this.channelOf(state, kind, env, logical);
     remember(state.completed, key, { kind, channel });
     const row = this.bucket(state.side, direction, kind, channel, partial.stage);
@@ -410,14 +342,11 @@ export class WireMeter {
     return env.kind;
   }
 
-  /** Decoded size of one logical message, plus the inflated invoke result when it is one. */
   private decode(row: TrafficRow, kind: string, json: string, logical: Record<string, unknown>, wantResult: boolean): { bytes: number; result?: unknown } {
     const bytes = byteLength(json);
     if (kind !== 'result') return { bytes };
     const transfer = logical.transfer as { gzipBase64?: unknown; notModified?: unknown; delta?: { gzipBase64?: unknown } } | undefined;
     if (transfer?.notModified === true) row.notModifiedMessages++;
-    // A list delta (invokeDelta.ts) whose patch is gzipped: count it like a gzipped result. An
-    // undecodable patch is reported as unknown rather than counted at its compressed size.
     const patch = transfer?.delta?.gzipBase64;
     if (typeof patch === 'string') {
       let inflated: string;
@@ -436,7 +365,7 @@ export class WireMeter {
     const inflated = gunzipSync(Buffer.from(transfer.gzipBase64, 'base64')).toString('utf8');
     let result: unknown;
     if (wantResult) {
-      try { result = JSON.parse(inflated); } catch { /* size still counts */ }
+      try { result = JSON.parse(inflated); } catch { }
     }
     return { bytes: bytes - transfer.gzipBase64.length + byteLength(inflated), result };
   }
@@ -452,7 +381,6 @@ export class WireMeter {
     if (wireBytes !== undefined) entry.wireBytes = (entry.wireBytes ?? 0) + wireBytes;
   }
 
-  /** Reused vs. resent text bodies in a message-bodies-v1 result (apps/desktop/src/main/device-link/sessionMessageReuse.ts). */
   private countBodies(row: TrafficRow, result: unknown): void {
     const value = result as { format?: unknown; value?: unknown } | null;
     if (!value || value.format !== MESSAGE_BODY_FORMAT) return;
@@ -506,7 +434,6 @@ export class WireMeter {
     }
   }
 
-  /** Close the current stage and return everything recorded so far. */
   finish(): { rows: TrafficRow[]; sockets: SocketTotals[] } {
     this.snapshotSockets();
     return {

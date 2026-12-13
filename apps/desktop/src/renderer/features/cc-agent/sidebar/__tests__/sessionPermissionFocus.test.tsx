@@ -10,8 +10,6 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, fallback?: unknown) => (typeof fallback === 'string' ? fallback : key),
   }),
-  // 某些传递依赖(renderer/i18n/index.ts)在 import 期就调 initReactI18next,
-  // 提供最小 3rdParty 插件桩让它安静通过。
   initReactI18next: { type: '3rdParty' as const, init: () => {} },
 }));
 
@@ -25,8 +23,6 @@ vi.mock('@/contexts/AuthContext', () => ({
 
 vi.mock('@/contexts/PrRefsContext', () => {
   const EMPTY: unknown[] = [];
-  // usePrActions 的真实实现保证 value 恒定;mock 同样给稳定引用,
-  // 避免 effect deps 每渲染变化干扰本文件的重渲染计数断言。
   const ACTIONS = { registerPrConsumer: vi.fn(() => () => undefined) };
   return {
     usePrRefsForSession: () => EMPTY,

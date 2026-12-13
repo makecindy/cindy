@@ -3,8 +3,6 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 
-/** Read compositor lock ownership, not logind's advisory LockedHint. Mirrors the
- * credential helper's session probe without requiring an unlock-capable locker. */
 export async function isLinuxDesktopUnlocked(): Promise<boolean> {
   try {
     const { stdout } = await exec('/usr/bin/hyprctl', ['-j', 'monitors'], {
@@ -26,9 +24,6 @@ export async function isLinuxDesktopUnlocked(): Promise<boolean> {
   }
 }
 
-/** Verify a systemd-logind graphical session is owned by this user and unlocked.
- * Seated sessions also require Active=yes to catch VT-switching lockers such as
- * light-locker. Fails closed on missing, invalid or unreadable session state. */
 export async function isLogindSessionUnlocked(
   env: NodeJS.ProcessEnv = process.env,
   requireActive = false,
@@ -58,9 +53,6 @@ export async function isLogindSessionUnlocked(
 
 const LOGINCTL = '/usr/bin/loginctl';
 
-/** True only when logind positively has no session for this user, or the
- * system has no logind tooling at all (containers). Any other failure is
- * unknown and keeps callers failing closed. */
 async function hasNoLogindSession(
   uid: number,
   error: unknown,
@@ -69,7 +61,6 @@ async function hasNoLogindSession(
   if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return true;
   try {
     const { stdout } = await exec(LOGINCTL, ['list-sessions', '--no-legend'], opts);
-    // Columns start with SESSION UID on every systemd version.
     return !stdout
       .split(/\r?\n/)
       .some((line) => line.trim().split(/\s+/)[1] === String(uid));
@@ -96,8 +87,6 @@ function properties(stdout: string): Map<string, string> {
 const sessionId = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const x11Display = (value: string | undefined) => /^(:\d+)(?:\.\d+)?$/.exec(value ?? '')?.[1];
 
-/** Resolve the local graphical session even when an autostart or updater lost
- * XDG_SESSION_ID. A definitely unrelated display is distinct from failed discovery. */
 export async function resolveLinuxGraphicalSession(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<GraphicalSession> {
@@ -118,8 +107,6 @@ export async function resolveLinuxGraphicalSession(
         await exec(LOGINCTL, ['show-user', String(uid), '-p', 'Display', '-p', 'Sessions'], opts)
       ).stdout;
     } catch (error) {
-      // logind refuses show-user for a user with no login session (headless Xvfb
-      // desktops, xvfb-run). That is "no session", as before discovery existed.
       return (await hasNoLogindSession(uid, error, opts)) ? { kind: 'none' } : { kind: 'unavailable' };
     }
     const user = properties(userOutput);
@@ -174,8 +161,6 @@ export async function resolveLinuxGraphicalSession(
       );
     });
     if (!candidates.length) return { kind: 'none' };
-    // GDM + GNOME can leave logind's Display blank. The user's systemd
-    // graphical environment can disambiguate only a single local session.
     let matches = wayland
       ? []
       : candidates.filter(({ props }) => x11Display(props.get('Display')) === display);

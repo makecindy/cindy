@@ -3,11 +3,6 @@ import { useMatch } from 'react-router-dom';
 import { canonicalBotSessionId, useBotProfiles } from './botStore';
 import { useRemoteBots } from './useRemoteBots';
 
-/**
- * 当前主区域正在看的伙伴会话。侧栏的通知 owner(任务侧栏)用它判断「正在看」:
- * 用户注视着的伙伴回合完成时不记未读、不发系统通知 —— 与原伙伴侧栏的口径一致。
- * 侧栏渲染在路由元素之外,用 useMatch 而不是 useParams 读取路径。
- */
 export function useViewedBotSessionId(): string | undefined {
   const sessionMatch = useMatch('/bots/:botId/session/:sessionId');
   const historyMatch = useMatch('/bots/:botId/history/:sessionId');

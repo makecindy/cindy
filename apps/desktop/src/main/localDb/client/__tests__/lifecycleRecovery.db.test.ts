@@ -17,10 +17,6 @@ vi.mock('../../index.js', () => ({
   getDrizzle: () => drizzle(mainDb.db!, { schema }),
 }));
 
-// #9555 review / standard unit tier (tiny native fixture): real Desktop inproc factories and native B-tree
-// corruption. Unit lifecycle mocks only proved dispose(), not native closure.
-// Exclusive mkdtemp fixture, no profile. Separate file isolates the singleton
-// port mock from DbClient's worker tests; both env and missing-worker fallback.
 describe('explicit lifecycle recovery', () => {
   it.each(['env', 'fallback'])('keeps quarantine on passive readiness and replaces the native handle only on recovery (%s)', async mode => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-lifecycle-recovery-'));
@@ -58,8 +54,6 @@ describe('explicit lifecycle recovery', () => {
       try { fs.writeSync(fd, Buffer.from([0]), 0, 1, (root!.rootpage - 1) * page!.page_size); }
       finally { fs.closeSync(fd); }
       await expect(first.query('SELECT * FROM damaged')).rejects.toMatchObject({ code: 'SQLITE_CORRUPT' });
-      // A catalog-only smoke succeeds on this damaged file. It cannot prove
-      // that clearing the boundary or reusing this native handle is recovery.
       expect(handles[0].prepare('SELECT count(*) AS c FROM sqlite_master').get()).toEqual({ c: 1 });
       await expect(manager.ensure('owner-a', {})).rejects.toMatchObject({ code: 'SQLITE_CORRUPT' });
       expect(state.current).toBe(first);
@@ -77,7 +71,6 @@ describe('explicit lifecycle recovery', () => {
       expect(state.current).not.toBe(first);
       await expect(first.query('SELECT 1')).rejects.toThrow('disposed');
       expect(await state.current!.queryOne('SELECT 42 AS n')).toEqual({ n: 42 });
-      // Reopening does not repair table damage or replay the failed operation.
       await expect(state.current!.query('SELECT * FROM damaged')).rejects.toMatchObject({ code: 'SQLITE_CORRUPT' });
     } finally {
       await manager.dispose('test-end');

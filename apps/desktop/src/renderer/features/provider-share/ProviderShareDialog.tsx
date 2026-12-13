@@ -1,10 +1,3 @@
-/**
- * 供应商分享各弹窗共用的外框。结构照 ConfirmDialog(DESIGN §4 Dialog & Modal)：
- *  - 遮罩 `.modal-scrim`，同时是整窗拖动区；面板 `.modal-panel` 是遮罩的 DOM 后代，用
- *    inset-0 + m-auto 居中(不用 transform)，no-drag 挖洞与视觉位置重合；
- *  - 点遮罩不关闭，只能用弹窗自己的按钮或 Esc；
- *  - 只有没有「取消」按钮的弹窗才可以带右上角 ×(`closeLabel`)。
- */
 import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import type { ReactNode, RefObject } from 'react';
@@ -30,12 +23,9 @@ export function ProviderShareDialog({
   onOpenChange: (open: boolean) => void;
   children: ReactNode;
   maxWidth?: number;
-  /** 设了就在右上角显示 ×(带 Tip 与无障碍名称)。有「取消」按钮的弹窗不要设。 */
   closeLabel?: string;
   initialFocusRef?: RefObject<HTMLElement | null>;
-  /** 手动打开的弹窗关闭时回到触发按钮；按钮已从列表或页面移除则不抢焦点。 */
   returnFocusTo?: HTMLElement | null;
-  /** 操作进行中：Esc 不关闭。 */
   busy?: boolean;
   role?: 'dialog' | 'alertdialog';
   testId?: string;
@@ -108,12 +98,10 @@ export function ProviderShareDialogTitle({
   );
 }
 
-/** 弹窗底部按钮行：右对齐、可换行；取消（或拒绝、关闭）在左，主操作在右(DESIGN §4 Button order)。 */
 export function ProviderShareDialogFooter({ children, className }: { children: ReactNode; className?: string }) {
   return <div className={cn('mt-6 flex shrink-0 flex-wrap justify-end gap-2.5', className)}>{children}</div>;
 }
 
-/** 弹窗里的配对码块：大号 4 位数字，读屏按单个数字朗读。 */
 export function ProviderSharePairingCode({ code, label, ariaLabel }: { code: string; label: string; ariaLabel: string }) {
   return (
     <div

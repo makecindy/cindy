@@ -4,6 +4,7 @@ interface HermesStats {
   js_allocatedBytes?: unknown;
   js_heapSize?: unknown;
   js_numGCs?: unknown;
+  js_externalBytes?: unknown;
 }
 
 export interface RuntimeHealthGlobals {
@@ -38,10 +39,6 @@ function getNativeThermalReader(): (() => DeviceThermalState | null) | null {
   return cachedThermalReader;
 }
 
-/**
- * Reads the current JS heap footprint from Hermes (`HermesInternal.getInstrumentedStats`)
- * or Chromium/V8 (`performance.memory`). Returns `null` when unsupported.
- */
 export function readJsHeapSnapshot(
   runtime: RuntimeHealthGlobals = globalThis as RuntimeHealthGlobals,
 ): JsHeapSnapshot | null {
@@ -67,15 +64,21 @@ export function readJsHeapSnapshot(
           && stats.js_numGCs >= 0
             ? Math.round(stats.js_numGCs)
             : undefined;
+        const externalMb =
+          typeof stats.js_externalBytes === "number"
+          && Number.isFinite(stats.js_externalBytes)
+          && stats.js_externalBytes >= 0
+            ? roundMb(stats.js_externalBytes)
+            : undefined;
         return {
           usedMb: roundMb(allocated),
           heapMb: roundMb(heap),
           ...(gcCount !== undefined ? { gcCount } : {}),
+          ...(externalMb !== undefined ? { externalMb } : {}),
         };
       }
     }
   } catch {
-    // Hermes stats are optional and engine-dependent.
   }
   try {
     const mem = runtime.performance?.memory;
@@ -94,15 +97,10 @@ export function readJsHeapSnapshot(
       };
     }
   } catch {
-    // Non-standard memory API unavailable.
   }
   return null;
 }
 
-/**
- * Samples device thermal state (when the installed native binary exposes `thermalState`)
- * and JS heap memory. Safely returns `null` on older native builds or unsupported runtimes.
- */
 export function readRuntimeHealthMetrics(
   readThermal: () => DeviceThermalState | null = () => getNativeThermalReader()?.() ?? null,
   runtime: RuntimeHealthGlobals = globalThis as RuntimeHealthGlobals,

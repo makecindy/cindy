@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { useState } from 'react';
+import { Profiler, StrictMode, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
     i18n: { language: 'en', resolvedLanguage: 'en' },
     t: (key: string) => key,
@@ -13,8 +14,12 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), debug: vi.fn() }),
 }));
+const voiceSettings = vi.hoisted(() => ({
+  microphoneDeviceId: null as string | null,
+  playInteractionSound: undefined as boolean | undefined,
+}));
 vi.mock('@/hooks/useVoiceInputSettings', () => ({
-  getVoiceInputSettings: () => ({ microphoneDeviceId: null }),
+  getVoiceInputSettings: () => voiceSettings,
 }));
 vi.mock('../../BotAvatar', () => ({ BotAvatar: () => <span>Avatar</span> }));
 vi.mock('@/voice-input/workletUrl', () => ({ getVoiceInputWorkletUrl: () => 'worklet.js' }));
@@ -63,11 +68,20 @@ vi.mock('@/lib/makerChatStore', () => ({
     getSnapshot: () => chat.full,
   },
 }));
+const sessionBindingCalls = vi.hoisted(() => ({ spy: vi.fn() }));
 vi.mock('@/hooks/useSessionBinding', () => ({
-  useSessionBinding: () => ({ attached: false }),
+  useSessionBinding: (sessionId?: string) => {
+    sessionBindingCalls.spy(sessionId);
+    return { attached: false };
+  },
 }));
 
-import type { VoiceCallCommand } from '@/../shared/voiceConversation';
+import type {
+  VoiceCallCommand,
+  VoiceCallStatus,
+  VoiceCallStatusUpdate,
+  VoiceConversationEvent,
+} from '@/../shared/voiceConversation';
 import { VoiceCallCoordinator } from '../../../../../main/voice-conversation/callCoordinator';
 import {
   GlobalVoiceCallHost,
@@ -75,12 +89,20 @@ import {
   VoiceCallComposerSlot,
   VoiceCallFloatingSlot,
 } from '../GlobalVoiceCall';
-import { sendVoiceCallCommand } from '../voiceCallStore';
+import {
+  getVoiceCallLevel,
+  getVoiceCallStatus,
+  sendVoiceCallCommand,
+  subscribeVoiceCallLevel,
+  useVoiceCallSummary,
+} from '../voiceCallStore';
 
 const start = vi.fn(async (input: { callId: string }) => ({ callId: input.callId }));
 const end = vi.fn(async () => {});
 let coordinator: VoiceCallCoordinator;
 let deliver: (command: VoiceCallCommand) => void = () => {};
+let deliverEvent: (event: VoiceConversationEvent) => void = () => {};
+let lastStartedCallId = '';
 const publishCallStatus = vi.fn((update: Parameters<VoiceCallCoordinator['publish']>[1]) =>
   coordinator.publish(1, update),
 );
@@ -93,6 +115,14 @@ const startCommand = (sessionId: string, name = 'Partner'): VoiceCallCommand => 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  voiceSettings.microphoneDeviceId = null;
+  voiceSettings.playInteractionSound = undefined;
+  lastStartedCallId = '';
+  deliverEvent = () => {};
+  start.mockImplementation(async (input: { callId: string }) => {
+    lastStartedCallId = input.callId;
+    return { callId: input.callId };
+  });
   chat.light = {
     pendingPermission: null,
     pendingAskUser: null,
@@ -102,7 +132,6 @@ beforeEach(() => {
     queuePaused: false,
     steeringQueueClientIds: [],
   };
-  // Main arbitrates starts and hands the accepted one to the host window.
   coordinator = new VoiceCallCoordinator();
   coordinator.configure({
     hostSender: () => 1,
@@ -120,8 +149,14 @@ beforeEach(() => {
         preference: async () => ({ selection: null, customized: false }),
         start,
         end,
+        audio: vi.fn(),
         interrupt: vi.fn(async () => {}),
-        onEvent: () => () => {},
+        onEvent: (callback: (event: VoiceConversationEvent) => void) => {
+          deliverEvent = callback;
+          return () => {
+            deliverEvent = () => {};
+          };
+        },
         callStatus: async () => null,
         publishCallStatus,
         callCommand: vi.fn(async (command: VoiceCallCommand) => ({
@@ -146,7 +181,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** The main window: a host beside a route that can swap task pages. */
 function MainWindow() {
   const [page, setPage] = useState<string | null>('a');
   return (
@@ -180,9 +214,6 @@ const begin = async (sessionId = 'a') => {
 };
 const phase = () => screen.getByRole('status').textContent;
 
-// User requirement 2026-11-01: a call is independent of the task page, and only
-// one exists at a time. The old panel lived in the page, so route unmount ended
-// it. jsdom with the real host, panel and controller; fake audio and IPC.
 it('keeps capture running while task pages unmount and draws the bar where it can', async () => {
   render(<MainWindow />);
   expect(await begin()).toBe(true);
@@ -197,7 +228,6 @@ it('keeps capture running while task pages unmount and draws the bar where it ca
   expect(
     document.querySelector('.companion-voice-floating-slot .companion-voice-toolbar'),
   ).toBeTruthy();
-  // Open-conversation and settings stay tucked inside the expanded disclosure so the collapsed bar stays minimal.
   expect(screen.queryByRole('button', { name: 'bots.voiceMode.openConversation' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }));
   expect(screen.getByRole('button', { name: 'bots.voiceMode.openConversation' })).toBeTruthy();
@@ -212,7 +242,6 @@ it('keeps capture running while task pages unmount and draws the bar where it ca
   expect(end).not.toHaveBeenCalled();
 });
 
-// Review finding: both starts used to be acknowledged before the host rendered.
 it('gives the line to one of two starts sent in the same tick', async () => {
   render(<MainWindow />);
   let results: boolean[] = [];
@@ -228,7 +257,6 @@ it('gives the line to one of two starts sent in the same tick', async () => {
   expect(screen.getByTestId('page-a').querySelector('.companion-voice-toolbar')).toBeTruthy();
 });
 
-// Review finding: a page-local pause was a one-shot command that Resume could undo.
 it('keeps Resume unavailable while the page still holds the call paused', async () => {
   function Page({ blocked }: { blocked: boolean }) {
     return (
@@ -261,8 +289,6 @@ it('keeps Resume unavailable while the page still holds the call paused', async 
   expect(resume.disabled).toBe(true);
 });
 
-// Review finding: the pause reason lived only in the page's slot, so leaving the
-// task dropped it and enabled Resume while the operation was still running.
 it('keeps the call paused after the page holding the pause unmounts', async () => {
   function Shell({ show }: { show: boolean }) {
     return (
@@ -285,7 +311,6 @@ it('keeps the call paused after the page holding the pause unmounts', async () =
   expect(resume.disabled).toBe(true);
 });
 
-// Review finding: a settings drawer covering the card must not take spoken answers.
 it('treats a question card without a bridge as off screen', async () => {
   function Page() {
     return <VoiceCallComposerSlot sessionId="a" blocked={false} openTask={vi.fn()} />;
@@ -327,8 +352,6 @@ it('refuses a second call and ends the first only when asked', async () => {
   expect(start).toHaveBeenCalledTimes(2);
 });
 
-// With the page gone nothing else would release the microphone for a pending
-// approval: the host has to read that from the store.
 it('pauses for a permission prompt of a task that is not on screen', async () => {
   render(<MainWindow />);
   await begin();
@@ -355,7 +378,6 @@ it('routes speech normally while the question card is off screen', async () => {
   expect(audio.stop).not.toHaveBeenCalled();
 });
 
-// A secondary window has no capture: its controls must reach the main window.
 it('forwards operations from a window that only shows the call', async () => {
   let receive: (update: unknown) => void = () => {};
   window.electronAPI.voiceConversation.onCallStatus = (callback) => {
@@ -431,7 +453,6 @@ it('highlights reconnecting and disconnected error states with distinct status, 
     questionElsewhere: false,
   };
 
-  // Reconnecting state shows warning bar state and reconnecting status.
   await act(async () => {
     receive({
       status: {
@@ -457,7 +478,6 @@ it('highlights reconnecting and disconnected error states with distinct status, 
   );
   expect(phase()).toBe('bots.voiceMode.status.reconnecting');
 
-  // Exhausted error state highlights error bar, renders alert banner, and offers Reconnect button.
   await act(async () => {
     receive({
       status: {
@@ -590,7 +610,6 @@ it('floats out-of-flow with route avoidance when entering Settings and never shi
     expect(await begin('a')).toBe(true);
     expect(document.querySelector('.companion-voice-floating-slot')).toBeNull();
 
-    // Moving to another chat mounts the floating slot outside <main> at top-center below the 46px header.
     fireEvent.click(screen.getByText('go-chat-b'));
     await act(async () => {});
     const slot = document.querySelector('.companion-voice-floating-slot') as HTMLElement;
@@ -600,7 +619,6 @@ it('floats out-of-flow with route avoidance when entering Settings and never shi
     expect(slot.hasAttribute('data-no-drag')).toBe(true);
     expect(parseTranslate3d(slot.style.transform)).toEqual({ x: 380, y: 54 });
 
-    // Entering Settings moves the un-dragged overlay to bottom-right, leaving Settings layout and top-left back button untouched.
     fireEvent.click(screen.getByText('go-settings'));
     await act(async () => {});
     expect(screen.getByTestId('routed-content').textContent).toBe('/settings');
@@ -609,7 +627,6 @@ it('floats out-of-flow with route avoidance when entering Settings and never shi
     expect(settingsPos.x).toBeGreaterThan(260);
     expect(settingsPos.y).toBeGreaterThan(400);
 
-    // Popover opens upward when the floating bar sits in the lower half on Settings.
     fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }));
     expect(screen.getByRole('dialog').getAttribute('data-side')).toBe('top');
   } finally {
@@ -633,11 +650,9 @@ it('supports dragging, safe viewport clamping, popover collapse on drag, click-v
     const detailsTrigger = screen.getByRole('button', { name: 'bots.voiceMode.showDetails' });
     const initial = parseTranslate3d(slot.style.transform);
 
-    // Open transcript popover first; starting a drag must automatically collapse it.
     fireEvent.click(detailsTrigger);
     expect(screen.getByRole('dialog')).toBeTruthy();
 
-    // Drag via grip handle toward top-left past the titlebar: must clamp to x>=12, y>=54.
     fireEvent.pointerDown(handle, { button: 0, clientX: 800, clientY: 740, pointerId: 1 });
     fireEvent.pointerMove(window, { clientX: -100, clientY: -200, pointerId: 1 });
     expect(slot.getAttribute('data-dragging')).toBe('true');
@@ -647,7 +662,6 @@ it('supports dragging, safe viewport clamping, popover collapse on drag, click-v
     fireEvent.pointerUp(window, { clientX: -100, clientY: -200, pointerId: 1 });
     expect(slot.getAttribute('data-dragging')).toBeNull();
 
-    // Dragging from the identity area past 6px moves the bar and suppresses the trailing click so details do not pop open.
     fireEvent.pointerDown(detailsTrigger, { button: 0, clientX: 100, clientY: 80, pointerId: 2 });
     fireEvent.pointerMove(window, { clientX: 220, clientY: 160, pointerId: 2 });
     fireEvent.pointerUp(window, { clientX: 220, clientY: 160, pointerId: 2 });
@@ -655,7 +669,6 @@ it('supports dragging, safe viewport clamping, popover collapse on drag, click-v
     expect(parseTranslate3d(slot.style.transform)).toEqual({ x: 132, y: 134 });
     expect(screen.queryByRole('dialog')).toBeNull();
 
-    // Action buttons (e.g. Mute) must never initiate drag and still toggle mute normally.
     const muteBtn = screen.getByRole('button', { name: 'bots.voiceMode.mute' });
     const posBeforeMute = parseTranslate3d(slot.style.transform);
     fireEvent.pointerDown(muteBtn, { button: 0, clientX: 400, clientY: 150, pointerId: 3 });
@@ -663,7 +676,6 @@ it('supports dragging, safe viewport clamping, popover collapse on drag, click-v
     fireEvent.pointerUp(window, { clientX: 500, clientY: 250, pointerId: 3 });
     expect(parseTranslate3d(slot.style.transform)).toEqual(posBeforeMute);
 
-    // Keyboard nudge and window resize clamping.
     fireEvent.keyDown(handle, { key: 'ArrowRight', shiftKey: true });
     expect(parseTranslate3d(slot.style.transform)).toEqual({
       x: posBeforeMute.x + 48,
@@ -677,11 +689,514 @@ it('supports dragging, safe viewport clamping, popover collapse on drag, click-v
     restoreNarrow();
     fireEvent(window, new Event('resize'));
 
-    // Double-clicking the grip handle resets cleanly back to Settings' bottom-right default.
     fireEvent.doubleClick(handle);
     expect(slot.getAttribute('data-floating-anchor')).toBe('bottom-right');
     expect(parseTranslate3d(slot.style.transform)).toEqual(initial);
   } finally {
     restoreSize();
   }
+});
+
+it.each([
+  {
+    label: 'ordinary remote task',
+    sessionId: 'remote-task-1',
+    bot: {
+      id: '',
+      name: 'Mac Studio Task',
+      kind: 'session' as const,
+      deviceId: 'mac-studio',
+      deviceName: 'Dash Mac Studio',
+    },
+    expectedConversationPath: '/cc-agent/remote-task-1?device=mac-studio',
+  },
+  {
+    label: 'remote companion',
+    sessionId: 'remote-bot-sess',
+    bot: {
+      id: 'cindy-default',
+      name: 'Cindy',
+      deviceId: 'mac-studio',
+      deviceName: 'Dash Mac Studio',
+    },
+    expectedConversationPath: '/bots/remote/mac-studio/cindy-default/session/remote-bot-sess',
+  },
+])(
+  'routes $label floating calls and skips local session binding',
+  async ({ sessionId, bot, expectedConversationPath }) => {
+    sessionBindingCalls.spy.mockClear();
+    function Echo() {
+      const location = useLocation();
+      const summary = useVoiceCallSummary();
+      return (
+        <>
+          <output data-testid="location">{`${location.pathname}${location.search}`}</output>
+          <output data-testid="summary-device">{summary.deviceId ?? ''}</output>
+        </>
+      );
+    }
+    render(
+      <MemoryRouter initialEntries={['/settings']}>
+        <Echo />
+        <VoiceCallFloatingSlot />
+        <GlobalVoiceCallHost />
+      </MemoryRouter>,
+    );
+
+    await act(async () => {
+      await sendVoiceCallCommand({
+        type: 'start',
+        sessionId,
+        bot,
+      });
+    });
+    await act(async () => {});
+
+    expect(screen.getByTestId('summary-device').textContent).toBe('mac-studio');
+    expect(sessionBindingCalls.spy).toHaveBeenCalledWith(undefined);
+    fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.openConversation' }));
+    expect(screen.getByTestId('location').textContent).toBe(expectedConversationPath);
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.openSettings' }));
+    expect(screen.getByTestId('location').textContent).toBe('/settings?tab=voice-input');
+  },
+);
+
+function makePcmFrame(amplitude: number): { pcm16k: ArrayBuffer; trace: { chunkIndex: number } } {
+  const samples = new Int16Array(640);
+  samples.fill(amplitude);
+  return { pcm16k: samples.buffer, trace: { chunkIndex: 0 } };
+}
+
+async function runMessagePortBurst(count: number, onTick: (index: number) => void): Promise<unknown> {
+  const prevAct = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+  const channel = new MessageChannel();
+  let caught: unknown = null;
+  let seen = 0;
+  try {
+    await new Promise<void>((resolve) => {
+      channel.port1.onmessage = () => {
+        try {
+          seen += 1;
+          onTick(seen);
+          if (seen >= count) resolve();
+        } catch (error) {
+          caught = error;
+          resolve();
+        }
+      };
+      for (let i = 1; i <= count; i += 1) channel.port2.postMessage(i);
+    });
+  } finally {
+    channel.port1.close();
+    channel.port2.close();
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevAct;
+  }
+  return caught;
+}
+
+it('does not hit React error #185 or cascade host commits during MessagePort burst of microphone PCM frames', async () => {
+  voiceSettings.playInteractionSound = false;
+  let hostCommits = 0;
+  let summaryCommits = 0;
+  function SummaryObserver() {
+    const summary = useVoiceCallSummary();
+    return (
+      <Profiler id="summary" onRender={() => { summaryCommits += 1; }}>
+        <output data-testid="summary-open">{String(summary.open)}</output>
+      </Profiler>
+    );
+  }
+  render(
+    <MemoryRouter>
+      <SummaryObserver />
+      <VoiceCallFloatingSlot />
+      <Profiler id="host" onRender={() => { hostCommits += 1; }}>
+        <GlobalVoiceCallHost />
+      </Profiler>
+      <VoiceCallComposerSlot sessionId="a" blocked={false} openTask={vi.fn()} />
+    </MemoryRouter>,
+  );
+  expect(await begin('a')).toBe(true);
+  const pushPcm = audio.onPcm16k.mock.calls.at(-1)?.[0] as
+    | ((chunk: { pcm16k: ArrayBuffer; trace: unknown }) => void)
+    | undefined;
+  expect(pushPcm).toBeTypeOf('function');
+
+  const hostBeforeBurst = hostCommits;
+  const summaryBeforeBurst = summaryCommits;
+
+  const burstError = await runMessagePortBurst(60, (index) => {
+    pushPcm!(makePcmFrame(300 + index * 40));
+  });
+  expect(burstError).toBeNull();
+  expect(hostCommits - hostBeforeBurst).toBe(0);
+  expect(summaryCommits - summaryBeforeBurst).toBe(0);
+});
+
+it('updates meter DOM smoothly with zero host commits and throttled IPC during sustained 25Hz microphone PCM frames', async () => {
+  vi.useFakeTimers();
+  voiceSettings.playInteractionSound = false;
+  let hostCommits = 0;
+  let summaryCommits = 0;
+  function SummaryObserver() {
+    const summary = useVoiceCallSummary();
+    return (
+      <Profiler id="summary" onRender={() => { summaryCommits += 1; }}>
+        <output data-testid="summary-open">{String(summary.open)}</output>
+      </Profiler>
+    );
+  }
+  render(
+    <MemoryRouter>
+      <SummaryObserver />
+      <VoiceCallFloatingSlot />
+      <Profiler id="host" onRender={() => { hostCommits += 1; }}>
+        <GlobalVoiceCallHost />
+      </Profiler>
+      <VoiceCallComposerSlot sessionId="a" blocked={false} openTask={vi.fn()} />
+    </MemoryRouter>,
+  );
+  expect(await begin('a')).toBe(true);
+  const pushPcm = audio.onPcm16k.mock.calls.at(-1)?.[0] as
+    | ((chunk: { pcm16k: ArrayBuffer; trace: unknown }) => void)
+    | undefined;
+  expect(pushPcm).toBeTypeOf('function');
+
+  const hostBeforeSustained = hostCommits;
+  const summaryBeforeSustained = summaryCommits;
+  const publishBeforeSustained = publishCallStatus.mock.calls.length;
+  for (let i = 0; i < 25; i += 1) {
+    pushPcm!(makePcmFrame(800 + (i % 5) * 600));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(40);
+    });
+  }
+  expect(hostCommits - hostBeforeSustained).toBe(0);
+  expect(summaryCommits - summaryBeforeSustained).toBe(0);
+  const sustainedPublishes = publishCallStatus.mock.calls.length - publishBeforeSustained;
+  expect(sustainedPublishes).toBeGreaterThan(0);
+  expect(sustainedPublishes).toBeLessThanOrEqual(11);
+
+  const meterBars = Array.from(document.querySelectorAll<HTMLElement>('.companion-voice-meter > span'));
+  expect(meterBars.length).toBe(4);
+  expect(meterBars.some((bar) => bar.style.transform !== 'scaleY(0.16)')).toBe(true);
+
+  pushPcm!(makePcmFrame(0));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(120);
+  });
+  expect(meterBars.every((bar) => bar.style.transform === 'scaleY(0.16)')).toBe(true);
+});
+
+it('does not hit React error #185 during rapid non-level transcript bursts', async () => {
+  voiceSettings.playInteractionSound = false;
+  render(
+    <MemoryRouter>
+      <VoiceCallFloatingSlot />
+      <GlobalVoiceCallHost />
+      <VoiceCallComposerSlot sessionId="a" blocked={false} openTask={vi.fn()} />
+    </MemoryRouter>,
+  );
+  expect(await begin('a')).toBe(true);
+  expect(lastStartedCallId).toBeTruthy();
+
+  const burstError = await runMessagePortBurst(60, (index) => {
+    deliverEvent({
+      callId: lastStartedCallId,
+      event: { type: 'draft', text: `word-${index}` },
+    });
+  });
+  expect(burstError).toBeNull();
+});
+
+const remoteStatus: VoiceCallStatus = {
+  open: true,
+  bot: { id: 'bot-a', name: 'Partner' },
+  sessionId: 'a',
+  callId: 'call-remote',
+  state: {
+    phase: 'listening',
+    transcript: '',
+    unsent: '',
+    level: 0.25,
+    error: null,
+    muted: false,
+    microphonePending: false,
+    microphoneError: false,
+    speakerFiltered: false,
+    exitCountdown: null,
+  },
+  loading: false,
+  blocked: false,
+  configurationError: false,
+  questionPending: false,
+  questionElsewhere: false,
+};
+
+it('updates secondary window meter levels without re-rendering RemoteVoiceCallSurface or resurrecting closed calls', async () => {
+  let receive: (update: VoiceCallStatusUpdate) => void = () => {};
+  let resolveBootstrap!: (value: VoiceCallStatus | null) => void;
+  window.electronAPI.voiceConversation.callStatus = () =>
+    new Promise<VoiceCallStatus | null>((resolve) => {
+      resolveBootstrap = resolve;
+    });
+  window.electronAPI.voiceConversation.onCallStatus = (callback) => {
+    receive = callback;
+    return () => {};
+  };
+
+  let remoteCommits = 0;
+  render(
+    <MemoryRouter>
+      <VoiceCallFloatingSlot />
+      <Profiler id="remote-surface" onRender={() => { remoteCommits += 1; }}>
+        <RemoteVoiceCallSurface />
+      </Profiler>
+    </MemoryRouter>,
+  );
+  await act(async () => {});
+
+  await act(async () => {
+    receive({ status: remoteStatus });
+  });
+  await act(async () => {});
+  const meterBars = Array.from(document.querySelectorAll<HTMLElement>('.companion-voice-meter > span'));
+  expect(meterBars.length).toBe(4);
+  expect(meterBars[2]!.style.transform).toBe(`scaleY(${0.16 + 0.25 * 1 * 0.84})`);
+
+  const commitsBeforeLevels = remoteCommits;
+  await act(async () => {
+    for (let i = 1; i <= 25; i += 1) {
+      receive({ level: (i % 10) / 10 });
+    }
+  });
+  expect(remoteCommits - commitsBeforeLevels).toBe(0);
+  expect(meterBars[2]!.style.transform).toBe(`scaleY(${0.16 + 0.5 * 1 * 0.84})`);
+
+  await act(async () => {
+    receive({ status: null });
+  });
+  await act(async () => {
+    resolveBootstrap(remoteStatus);
+  });
+  await act(async () => {});
+  expect(document.querySelector('.companion-voice-toolbar')).toBeNull();
+});
+
+it.each([
+  { scenario: 'cold subscription', previous: undefined, current: remoteStatus.callId, liveLevel: 0.7 },
+  { scenario: 'same call', previous: remoteStatus.callId, current: remoteStatus.callId, liveLevel: 0.7 },
+  { scenario: 'same level as cached', previous: remoteStatus.callId, current: remoteStatus.callId, liveLevel: 0.25 },
+  { scenario: 'call id assigned', previous: null, current: remoteStatus.callId, liveLevel: 0.7 },
+  { scenario: 'new call', previous: remoteStatus.callId, current: 'replacement', liveLevel: 0.7 },
+  { scenario: 'call closed', previous: remoteStatus.callId, current: null, liveLevel: 0 },
+])('applies the ordered remote status stream after $scenario', async ({ previous, current, liveLevel }) => {
+  let receive: (update: VoiceCallStatusUpdate) => void = () => {};
+  const pending: VoiceCallStatusUpdate[] = [];
+  const replies: (() => void)[] = [];
+  const deliverPending = () => {
+    for (const update of pending.splice(0)) receive(update);
+  };
+  coordinator.configure({
+    hostSender: () => 1,
+    send: (sender, channel, update) => {
+      if (sender === 2 && channel === 'voice-conversation:call-status-changed') {
+        pending.push(update as VoiceCallStatusUpdate);
+      }
+    },
+    onActiveChange: () => {},
+    leaseHeld: () => false,
+  });
+  window.electronAPI.voiceConversation.onCallStatus = (callback) => {
+    receive = callback;
+    return () => { receive = () => {}; };
+  };
+  window.electronAPI.voiceConversation.callStatus = () => {
+    const snapshot = coordinator.subscribe(2);
+    return new Promise<VoiceCallStatus | null>((resolve) => {
+      replies.push(() => resolve(snapshot));
+    });
+  };
+  if (previous !== undefined) {
+    const unsubscribeInitial = subscribeVoiceCallLevel(vi.fn());
+    coordinator.publish(1, { status: { ...remoteStatus, callId: previous } });
+    deliverPending();
+    unsubscribeInitial();
+  }
+
+  const latest = current === null
+    ? null
+    : { ...remoteStatus, callId: current, state: { ...remoteStatus.state, transcript: 'current', level: 0.1 } };
+  coordinator.publish(1, { status: latest });
+  deliverPending();
+  const unsubscribe = subscribeVoiceCallLevel(vi.fn());
+  try {
+    if (latest) coordinator.publish(1, { level: liveLevel });
+    deliverPending();
+    for (const reply of replies.reverse()) reply();
+    await Promise.resolve();
+
+    if (latest) {
+      expect(getVoiceCallStatus()).toMatchObject({ callId: current, state: { transcript: 'current' } });
+    } else {
+      expect(getVoiceCallStatus()).toBeNull();
+    }
+    expect(getVoiceCallLevel()).toBe(liveLevel);
+  } finally {
+    coordinator.publish(1, { status: null });
+    deliverPending();
+    unsubscribe();
+  }
+});
+
+it('cleans up armed publisher level timers under StrictMode unmount and rejects stale callbacks after call replacement', async () => {
+  vi.useFakeTimers();
+  voiceSettings.playInteractionSound = false;
+  const view = render(
+    <StrictMode>
+      <MemoryRouter>
+        <VoiceCallFloatingSlot />
+        <GlobalVoiceCallHost />
+        <VoiceCallComposerSlot sessionId="a" blocked={false} openTask={vi.fn()} />
+      </MemoryRouter>
+    </StrictMode>,
+  );
+  expect(await begin('a')).toBe(true);
+  const pushPcmA = audio.onPcm16k.mock.calls.at(-1)?.[0] as (chunk: {
+    pcm16k: ArrayBuffer;
+    trace: unknown;
+  }) => void;
+  pushPcmA(makePcmFrame(2000));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10);
+  });
+  pushPcmA(makePcmFrame(3500));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60);
+  });
+  view.unmount();
+  const publishesAfterUnmount = publishCallStatus.mock.calls.length;
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(300);
+  });
+  expect(publishCallStatus.mock.calls.length).toBe(publishesAfterUnmount);
+
+  render(
+    <MemoryRouter>
+      <VoiceCallFloatingSlot />
+      <GlobalVoiceCallHost />
+      <VoiceCallComposerSlot sessionId="a" blocked={false} openTask={vi.fn()} />
+      <VoiceCallComposerSlot sessionId="b" blocked={false} openTask={vi.fn()} />
+    </MemoryRouter>,
+  );
+  expect(await begin('a')).toBe(true);
+  const oldPushPcm = audio.onPcm16k.mock.calls.at(-1)?.[0] as (chunk: {
+    pcm16k: ArrayBuffer;
+    trace: unknown;
+  }) => void;
+  oldPushPcm(makePcmFrame(2000));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10);
+  });
+  oldPushPcm(makePcmFrame(4000));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60);
+  });
+
+  const startsBeforeReplace = start.mock.calls.length;
+  await act(async () => {
+    expect(await sendVoiceCallCommand({ type: 'end', sessionId: 'a' })).toBe(true);
+  });
+  expect(await begin('b')).toBe(true);
+  expect(start.mock.calls.length).toBeGreaterThan(startsBeforeReplace);
+  const publishIndexAfterReplace = publishCallStatus.mock.calls.length;
+  oldPushPcm(makePcmFrame(4500));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(300);
+  });
+  const leaked = publishCallStatus.mock.calls
+    .slice(publishIndexAfterReplace)
+    .filter(([payload]) => 'level' in payload && payload.level > 0);
+  expect(leaked).toEqual([]);
+});
+
+it('attaches live audio level to full status updates and isolates standalone level subscriptions', async () => {
+  vi.useFakeTimers();
+  voiceSettings.playInteractionSound = false;
+  render(
+    <MemoryRouter>
+      <VoiceCallFloatingSlot />
+      <GlobalVoiceCallHost />
+      <VoiceCallComposerSlot sessionId="a" blocked={false} openTask={vi.fn()} />
+    </MemoryRouter>,
+  );
+  expect(await begin('a')).toBe(true);
+  const pushPcm = audio.onPcm16k.mock.calls.at(-1)?.[0] as (chunk: {
+    pcm16k: ArrayBuffer;
+    trace: unknown;
+  }) => void;
+
+  pushPcm(makePcmFrame(2500));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(20);
+  });
+  await act(async () => {
+    deliverEvent({ callId: lastStartedCallId, event: { type: 'draft', text: 'hello' } });
+  });
+  const lastFullStatusCall = [...publishCallStatus.mock.calls]
+    .reverse()
+    .find(([payload]) => 'status' in payload && payload.status !== null);
+  expect(lastFullStatusCall?.[0]).toMatchObject({
+    status: {
+      state: {
+        transcript: 'hello',
+        level: 0.5,
+      },
+    },
+  });
+
+  cleanup();
+  let receive: (update: unknown) => void = () => {};
+  window.electronAPI.voiceConversation.onCallStatus = (callback) => {
+    receive = callback as typeof receive;
+    return () => {};
+  };
+  const levelListener = vi.fn();
+  const unsubscribe = subscribeVoiceCallLevel(levelListener);
+  receive({
+    status: {
+      open: true,
+      bot: { id: 'bot-a', name: 'Partner' },
+      sessionId: 'a',
+      callId: 'call-level-only',
+      state: {
+        phase: 'listening',
+        transcript: '',
+        unsent: '',
+        level: 0.3,
+        error: null,
+        muted: false,
+        microphonePending: false,
+        microphoneError: false,
+        speakerFiltered: false,
+        exitCountdown: null,
+      },
+      loading: false,
+      blocked: false,
+      configurationError: false,
+      questionPending: false,
+      questionElsewhere: false,
+    },
+  });
+  expect(getVoiceCallLevel()).toBe(0.3);
+  receive({ level: 0.7 });
+  expect(getVoiceCallLevel()).toBe(0.7);
+  expect(levelListener).toHaveBeenCalledTimes(2);
+  receive({ status: null });
+  expect(getVoiceCallLevel()).toBe(0);
+  unsubscribe();
 });

@@ -9,9 +9,6 @@ vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzl
 import type { TurnModelIdentity } from '../turnModelChange';
 import { createTurnModelAttribution } from '../turnModelAttribution';
 
-// The send transaction's turn-model attribution, shared by the desktop and the Node Host: a
-// dispatched user turn records the model that ran it; when the previous turn of the same engine
-// ran another model, one model-change card follows; an owner change records nothing.
 describe('turn model attribution', () => {
   function fixture(live: TurnModelIdentity & { remoteHostId?: string; agentDeviceId?: string } =
     { agentKind: 'codex', model: 'gpt-b', providerId: 'p' }) {

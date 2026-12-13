@@ -1,10 +1,3 @@
-/**
- * Bounded staging store for partial file-peer downloads cancelled mid-transfer by the user.
- * When the user reopens the same file within the retention window, `PeerFileTransport`
- * resumes from the saved byte offset via the existing `rangeReads` (`range: { start, end, version }`)
- * protocol instead of discarding already-transferred megabytes on cellular networks.
- */
-
 export const PARTIAL_RESUME_MAX_ENTRIES = 4;
 export const PARTIAL_RESUME_MAX_BYTES = 32 * 1024 * 1024;
 export const PARTIAL_RESUME_TTL_MS = 5 * 60_000;
@@ -51,7 +44,6 @@ export function createPeerFileResumeStore(options: PeerFileResumeStoreOptions = 
     try {
       entry.dispose();
     } catch {
-      /* Staging file cleanup is best-effort; process start sweeps leftovers. */
     }
   };
 

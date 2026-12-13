@@ -20,7 +20,6 @@ import { fetchHtmlResourceUrls } from '@/session/useHtmlLocalResources';
 
 const BASE = '/Users/me/drafts';
 
-/** 取件目标简写(取件编排只关心 absPath + mimeType)。 */
 const t = (absPath: string, refCount = 1) => ({ absPath, mimeType: 'image/png', refCount });
 
 describe('resolveHtmlResourcePath(引用 → 被控端绝对路径)', () => {
@@ -54,8 +53,6 @@ describe('resolveHtmlResourcePath(引用 → 被控端绝对路径)', () => {
     expect(resolveHtmlResourcePath(BASE, '设计稿/图 1.png'))
       .toBe('/Users/me/drafts/设计稿/图 1.png');
   });
-
-  // ── fail-closed:以下一律不改写,保持原引用 ──
 
   it('含 `..` 段一律拒绝(逃出 HTML 所在目录子树)', () => {
     expect(resolveHtmlResourcePath(BASE, '../shared/x.png')).toBeNull();
@@ -105,18 +102,14 @@ describe('collectHtmlLocalResourceRefs(词法定位)', () => {
       '<video src="clip.mp4" poster="cover.jpg"></video>',
       '<source src=\'audio.mp3\'>',
     ].join('\n');
-    // 音视频**刻意不在 MIME 表里**:资源要整份内联成 data: URI,一段视频足以撑爆内存。
-    // 它们保持原引用(渲染成不可播放的占位),poster 图这类静态图仍照常内联。
     expect(values(html)).toEqual([
       'assets/app.css', './app.js', 'chart.png', 'cover.jpg',
     ]);
   });
 
   it('不在白名单的标签 / 属性不碰', () => {
-    // `<a href>` 是导航不是资源;`data-src` 不是资源属性。
     expect(values('<a href="other.html">x</a>')).toEqual([]);
     expect(values('<div data-src="x.png"></div>')).toEqual([]);
-    // 标签名必须恰好匹配:img-wrapper 不是 img。
     expect(values('<img-wrapper src="x.png"></img-wrapper>')).toEqual([]);
   });
 
@@ -209,7 +202,6 @@ describe('planHtmlResourceFetches(去重与上限)', () => {
     );
     expect(planHtmlResourceFetches(refs)).toEqual({
       targets: [
-        // b.png 出现两次 → 仍只取一次件,但 refCount 记 2(预算按回填倍数计费)。
         { absPath: '/Users/me/drafts/b.png', mimeType: 'image/png', refCount: 2 },
         { absPath: '/Users/me/drafts/a.png', mimeType: 'image/png', refCount: 1 },
       ],
@@ -292,7 +284,7 @@ describe('fetchHtmlResourceUrls(限并发批量取件)', () => {
       Array.from({ length: 8 }, (_, i) => t(`/a${i}.png`)),
       async ({ absPath }) => {
         calls.push(absPath);
-        cancelled = true; // 第一批发出后即取消
+        cancelled = true;
         return `data:image/png;base64,${absPath}`;
       },
       { concurrency: 1, isCancelled: () => cancelled },
@@ -318,11 +310,6 @@ describe('htmlResourceMimeFor(data: URI 的类型)', () => {
     expect(htmlResourceMimeFor('a/app.js')).toBe('text/javascript');
     expect(htmlResourceMimeFor('a/logo.SVG')).toBe('image/svg+xml');
     expect(htmlResourceMimeFor('a/f.woff2')).toBe('font/woff2');
-    // **入参是文件系统路径,不是 URL**(review P2):`a/x.png?v=2` 这种形态在生产中不会出现 ——
-    // 唯一调用方传的是 resolveHtmlResourcePath 的输出,query/fragment 已经在那里按 URL 规则
-    // 剥过、并做完百分号解码。这里再剥一次会把文件名里合法的 `?` / `#` 当语法,
-    // 让 `chart#1.png` 这类真实文件判不出扩展名(见下面 review P2 那组用例)。
-    // 所以带 query 的字符串现在按「文件名里含 `?`」处理:扩展名是 `.png?v=2`,表外 → null。
     expect(htmlResourceMimeFor('a/x.png?v=2')).toBeNull();
   });
 
@@ -346,7 +333,6 @@ describe('SVG fragment 必须保留(sprite 靠它选 symbol)', () => {
     const html = '<img src="icons.svg#logo"><style>.a{background:url(sprite.svg#download)}</style>';
     const refs = collectHtmlLocalResourceRefs(html, BASE);
     expect(refs.map((r) => r.fragment)).toEqual(['#logo', '#download']);
-    // 取件按无 fragment 的路径走(同一个文件只取一次)。
     expect(refs[0].absPath).toBe('/Users/me/drafts/icons.svg');
     expect(refs[1].absPath).toBe('/Users/me/drafts/sprite.svg');
     const urls = new Map([
@@ -377,8 +363,6 @@ describe('SVG fragment 必须保留(sprite 靠它选 symbol)', () => {
 
 describe('整页内联总量预算(不可信产物的 DoS 面)', () => {
   it('逐文件上限挡不住总量:预算用尽后不再取件', async () => {
-    // 32 个接近单文件上限的资源 ≈ 85 MiB base64,取件 Map / 回填 HTML / WebView 序列化
-    // 会同时各持一份,足以 OOM(review P1)。
     const targets = Array.from({ length: 10 }, (_, i) => ({
       absPath: `/a${i}.png`,
       mimeType: 'image/png',
@@ -394,20 +378,13 @@ describe('整页内联总量预算(不可信产物的 DoS 面)', () => {
       },
       { concurrency: 1, totalBudgetChars: 250 },
     );
-    // 250 字符预算装得下 2 个 100 字符的资源,余下 8 个超预算被丢。
     expect(out.urlByAbsPath.size).toBe(2);
     expect(out.overBudget).toBe(8);
     expect(out.failed).toBe(0);
-    // **预留制下连第 3 个都不下载**(review P1 第二轮):开工前先按剩余预算算出这一次的
-    // 字节上限,剩余预算连一个字节都装不下时直接判超预算,不再"取回来才知道装不下"。
-    // 旧实现要多下载一个才发现(calls=3);若只比 usedChars >= budget 则更糟 ——
-    // usedChars 永远停在 200、早退从不触发,10 个全下载。
     expect(calls).toBe(2);
   });
 
   it('并发不再突破总量预算:预留占满时后续 worker 等结算,不先把字节拉下来', async () => {
-    // 旧实现只在**取回之后**结算,4 路并发会全部先进 fetchOne —— 手机同时持有约
-    // 4 × 单资源上限的字节,整页预算形同虚设(review P1)。
     const targets = Array.from({ length: 4 }, (_, i) => ({
       absPath: `/a${i}.png`,
       mimeType: 'image/png',
@@ -426,8 +403,6 @@ describe('整页内联总量预算(不可信产物的 DoS 面)', () => {
       },
       { concurrency: 4, totalBudgetChars: 250 },
     );
-    // 第一个资源的预留就占掉了几乎整份预算,其余三路在门口等结算 —— 同一时刻只有
-    // 一份字节在途。这正是"预留 / 可取消预算"要的效果。
     expect(peakInFlight).toBe(1);
     expect(out.urlByAbsPath.size).toBe(2);
     expect(out.overBudget).toBe(2);
@@ -435,7 +410,6 @@ describe('整页内联总量预算(不可信产物的 DoS 面)', () => {
   });
 
   it('单资源字节上限按剩余预算收窄,并原样透传给取件方', async () => {
-    // 透传出去的这个数会被被控端在 stat 之后、上传之前强制(review P2)。
     const seen: Array<{ baseDir: string; maxBytes: number }> = [];
     await fetchHtmlResourceUrls(
       [{ absPath: '/a.png', mimeType: 'image/png', refCount: 1 }],
@@ -464,18 +438,15 @@ describe('整页内联总量预算(不可信产物的 DoS 面)', () => {
       async (_target, limits) => { seen.push(limits.maxBytes); return 'x'; },
       { concurrency: 1, totalBudgetChars: 4000 },
     );
-    // 预算 4000 字符要装 4 处引用 → 每处 1000 字符 → 换算成字节上限。
     expect(seen).toEqual([bytesForDataUriChars(1000)]);
   });
 
   it('字节↔字符换算必须保守:按它算出的字节上限取件,内联后一定装得进预算', () => {
-    // 预留制靠这条不等式保证 reservedChars 永不越过 totalBudget。
     for (const chars of [100, 250, 1024, 65_536, HTML_RESOURCE_TOTAL_MAX_CHARS]) {
       const bytes = bytesForDataUriChars(chars);
       expect(bytes).toBeGreaterThan(0);
       expect(dataUriCharsForBytes(bytes)).toBeLessThanOrEqual(chars);
     }
-    // 预算连 data: 前缀都装不下时必须回 0(不能回负数或让调用方去发一次注定失败的取件)。
     expect(bytesForDataUriChars(64)).toBe(0);
     expect(bytesForDataUriChars(0)).toBe(0);
     expect(bytesForDataUriChars(-1)).toBe(0);
@@ -504,7 +475,6 @@ describe('整页内联总量预算(不可信产物的 DoS 面)', () => {
 
 describe('总量预算按回填后的实际增量计费', () => {
   it('同一资源被多处引用时按 refCount 倍计费', () => {
-    // 去重后只有 1 个 target,但回填会插入 100 次 —— 只计一次就会放过 100 倍的内存。
     const refs = collectHtmlLocalResourceRefs(
       Array.from({ length: 100 }, () => '<img src="a.png">').join(''),
       BASE,
@@ -535,8 +505,6 @@ describe('总量预算按回填后的实际增量计费', () => {
   });
 
   it('refCount 缺失 / 为 0 / 非数时按 1 计,预算判断不得 fail-open', async () => {
-    // `Math.max(1, undefined)` 是 NaN,而 `usedChars + NaN > budget` 恒为 false ——
-    // 少一个字段就让整条预算判断放行一切。三种脏形态都必须退化成「按 1 计」。
     for (const dirty of [
       { absPath: '/a.png', mimeType: 'image/png' } as never,
       { absPath: '/a.png', mimeType: 'image/png', refCount: 0 },
@@ -555,10 +523,8 @@ describe('总量预算按回填后的实际增量计费', () => {
 
 describe('CSP 必然拦掉的嵌入类型不取回(review P2)', () => {
   it('iframe / embed 不进候选:frame-src / object-src 都是 none', () => {
-    // 取回来也渲染不出,白花一次上传 + 下载 + OSS 对象创建与回收,还占掉 32 项配额。
     expect(collectHtmlLocalResourceRefs('<iframe src="diagram.svg"></iframe>', BASE)).toEqual([]);
     expect(collectHtmlLocalResourceRefs('<embed src="diagram.svg">', BASE)).toEqual([]);
-    // CSP 放行得了的类型照旧。
     expect(collectHtmlLocalResourceRefs('<img src="diagram.svg">', BASE).map((r) => r.raw))
       .toEqual(['diagram.svg']);
   });
@@ -566,11 +532,6 @@ describe('CSP 必然拦掉的嵌入类型不取回(review P2)', () => {
 
 describe('掩码层已删除:注释等惰性文本里的伪引用会占配额(刻意接受的退化)', () => {
   it('注释里的伪引用仍会进候选 —— 代价只是图少取几个', () => {
-    // 掩码被 review 连挖五轮(注释 → template → 属性字面标签 → 脚本字符串 → 跨属性配对),
-    // 根因是正则认不出「`<` 在哪个数据态」。两种失败模式代价差一个数量级:不掩最多让伪
-    // 引用占配额,掩错会把真资源整段抹掉。所以放弃掩码,这里钉住新口径。
-    // **例外是 RAWTEXT 内容(script / textarea / title),见下一个 describe** —— 它的终止规则
-    // 由规范写死、是闭合的,且不跳过会真的改写作者脚本源码,比占配额严重一档。
     const refs = collectHtmlLocalResourceRefs('<!-- <img src="ghost.png"> --><img src="real.png">', BASE);
     expect(refs.map((r) => r.raw)).toEqual(['ghost.png', 'real.png']);
   });
@@ -583,13 +544,9 @@ describe('掩码层已删除:注释等惰性文本里的伪引用会占配额(�
 
 describe('RAWTEXT 内容整段跳过(review P1:回填会改写作者脚本源码)', () => {
   it('脚本字符串里的伪标签不进候选,也就不会被回填', () => {
-    // 不跳过时 applyHtmlResourceUrls 会把 `logo.png` 真的替成 data: URI,于是作者脚本
-    // 后续的 tpl.replace('logo.png', …) 全部失效 —— 打坏的是**正常页面**(把 HTML 模板
-    // 放 JS 字符串里是常见写法)。
     const html = '<script>const tpl = \'<img src="logo.png">\';</script><img src="real.png">';
     const refs = collectHtmlLocalResourceRefs(html, BASE);
     expect(refs.map((r) => r.raw)).toEqual(['real.png']);
-    // 端到端:回填后脚本源码一字不动。
     const urls = new Map(refs.map((r) => [r.absPath, 'data:image/png;base64,AAA']));
     const out = applyHtmlResourceUrls(html, refs, urls);
     expect(out).toContain('const tpl = \'<img src="logo.png">\';');
@@ -607,12 +564,9 @@ describe('RAWTEXT 内容整段跳过(review P1:回填会改写作者脚本源码
   });
 
   it('终止序列按规范判:`</script` 后须跟空白 / `/` / `>`,大小写不敏感', () => {
-    // `</scriptx>` 不终止脚本体 —— 后面那个 img 仍在 RAWTEXT 里。
     expect(collectHtmlLocalResourceRefs('<script>a</scriptx><img src="g.png"></script>', BASE)).toEqual([]);
-    // 大写结束标签正常终止。
     const refs = collectHtmlLocalResourceRefs('<SCRIPT>a</SCRIPT><img src="real.png">', BASE);
     expect(refs.map((r) => r.raw)).toEqual(['real.png']);
-    // 带空白的结束标签也终止。
     const refs2 = collectHtmlLocalResourceRefs('<script>a</script ><img src="real.png">', BASE);
     expect(refs2.map((r) => r.raw)).toEqual(['real.png']);
   });
@@ -630,7 +584,6 @@ describe('RAWTEXT 内容整段跳过(review P1:回填会改写作者脚本源码
     const html = '<script>var a = "<script>";</script><img src="real.png">';
     const spans = findRawTextContentSpans(html);
     expect(spans).toHaveLength(1);
-    // 一个 span,从第一个开标签之后到第一个合法 `</script` 之前。
     expect(html.slice(spans[0].start, spans[0].end)).toBe('var a = "<script>";');
     expect(collectHtmlLocalResourceRefs(html, BASE).map((r) => r.raw)).toEqual(['real.png']);
   });
@@ -642,75 +595,55 @@ describe('RAWTEXT 内容整段跳过(review P1:回填会改写作者脚本源码
     for (let i = 1; i < spans.length; i += 1) {
       expect(spans[i].start).toBeGreaterThanOrEqual(spans[i - 1].end);
     }
-    // 前提成立时判定结果正确:两个真 img 都收到。
     expect(collectHtmlLocalResourceRefs(html, BASE).map((r) => r.raw)).toEqual(['a.png', 'b.png']);
   });
 
   it('大量 script 时仍线性完成(不可信产物的 DoS 面,二分而非 O(n·m))', () => {
-    // 自审补:线性判定下 5000 段 script 会产生约 5×10⁷ 次比较,足以卡住 JS 线程。
     const N = 3000;
     const html = Array.from({ length: N }, (_, i) =>
       `<script>var x${i} = '<img src="ghost${i}.png">';</script><img src="real${i}.png">`).join('');
     const started = performance.now();
     const refs = collectHtmlLocalResourceRefs(html, BASE);
     const elapsed = performance.now() - started;
-    // 伪引用一个都不收,真引用全收(受 32 项上限约束的是取件计划,不是扫描)。
     expect(refs).toHaveLength(N);
     expect(refs.every((r) => r.raw.startsWith('real'))).toBe(true);
-    // 宽松上限:只用来挡住量级退化(线性判定在本机约慢一个数量级),不做精确基准。
     expect(elapsed).toBeLessThan(3000);
   });
 
   it('<style> 体同样跳过标签扫描,但 CSS url() 扫描照旧(review P2)', () => {
-    // `<style>` 在 HTML 规范里也是 RAWTEXT。实测(Chromium):
-    // `<style>code::before{content:'<img src="a.png">'}</style>` 里的 `<img>` **不成为元素**,
-    // `content` 就是那段字面文本 —— 当成真标签回填就**篡改了页面显示内容**。
     const html = '<style>code::before{content:\'<img src="a.png">\'}</style><img src="real.png">';
     const refs = collectHtmlLocalResourceRefs(html, BASE);
     expect(refs.map((r) => r.raw)).toEqual(['real.png']);
-    // 端到端:CSS 字符串一字不动。
     const urls = new Map(refs.map((r) => [r.absPath, 'data:image/png;base64,AAA']));
     expect(applyHtmlResourceUrls(html, refs, urls)).toContain('content:\'<img src="a.png">\'');
   });
 
   it('两个 span 集合必须分开:style 进标签跳过表,但不能让样式 url() 跟着丢', () => {
-    // 若 CSS 扫描也按含 style 的 span 判跳过,就会自我否定 —— 样式块里的 url() 全部丢失,
-    // 多文件产物的背景图整批缺失。这条钉住分工。
     const html = '<style>body{background:url(bg.png)}</style><img src="real.png">';
     expect(collectHtmlLocalResourceRefs(html, BASE).map((r) => r.raw)).toEqual(['bg.png', 'real.png']);
-    // 同时:脚本字符串里的 <style> 字面量仍不算样式块(CSS 扫描跳过 script 体)。
     const inScript = '<script>var s = \'<style>body{background:url(g.png)}</style>\';</script>';
     expect(collectHtmlLocalResourceRefs(inScript, BASE)).toEqual([]);
-    // 两种 tag 集合的 span 数不同,函数参数化后各取所需。
-    expect(findRawTextContentSpans(html).length).toBe(1);                       // 默认含 style
+    expect(findRawTextContentSpans(html).length).toBe(1);
     expect(findRawTextContentSpans(html, ['script', 'textarea', 'title']).length).toBe(0);
   });
 
   it('joinRemotePath / isWindowsAbsPath 按根形态判(两处共用一份实现,review P2)', () => {
-    // 预览页的 absolutePathOf 与 resolveHtmlResourcePath 曾各写一份「含反斜杠即 Windows」,
-    // 修一处漏一处。现在共用:POSIX 上 workdir 名含反斜杠时不得改写相对路径里的斜杠。
     expect(isWindowsAbsPath('/tmp/a\\b')).toBe(false);
     expect(isWindowsAbsPath('C:\\proj')).toBe(true);
     expect(isWindowsAbsPath('C:/proj')).toBe(true);
     expect(isWindowsAbsPath('\\\\server\\share\\d')).toBe(true);
-    // workdir `/tmp/a\b` + `pages/index.html` → 必须保持正斜杠。
     expect(joinRemotePath('/tmp/a\\b', 'pages/index.html')).toBe('/tmp/a\\b/pages/index.html');
-    // Windows 才把相对路径里的 `/` 换成 `\`。
     expect(joinRemotePath('C:\\proj', 'pages/index.html')).toBe('C:\\proj\\pages\\index.html');
-    // 尾分隔符不产生双分隔符;空 base 原样返回。
     expect(joinRemotePath('/tmp/x/', 'a.html')).toBe('/tmp/x/a.html');
     expect(joinRemotePath('', 'a.html')).toBe('a.html');
   });
 
   it('两次 span 扫描不可合并成「扫全集再 filter」—— 那不是等价变换', () => {
-    // span 边界依赖 tag 集合本身:命中一段后游标推到体尾,所以集合里少一个 tag 会让原本被它
-    // 吞掉的内层伪标签重新成段。这条钉住实测差异,防止以后有人"顺手优化"成一次扫描。
     const html = "<style>var s='<script>x</script>'</style>";
     const all = findRawTextContentSpans(html);
     const exceptStyle = findRawTextContentSpans(html, ['script', 'textarea', 'title']);
     expect(all).toHaveLength(1);
     expect(exceptStyle).toHaveLength(1);
-    // 位置不同:全集里是整个 style 体;除 style 时反而是体内那个伪 script。
     expect(all[0].start).not.toBe(exceptStyle[0].start);
     expect(all[0].end).not.toBe(exceptStyle[0].end);
     expect(html.slice(all[0].start, all[0].end)).toBe("var s='<script>x</script>'");
@@ -718,17 +651,11 @@ describe('RAWTEXT 内容整段跳过(review P1:回填会改写作者脚本源码
   });
 
   it('CSS 注释里的伪 script 不影响同一 style 块的 url() 收集', () => {
-    // 除 style 扫描会在 CSS 注释处产生一个伪 script span(无结束标签 → 延伸到文末),
-    // 但 styleRe 判的是**开标签位置**,它在该 span 之前 → 不跳过;url() 扫描在 body 文本内
-    // 独立进行,不受 span 影响 → 两个 url() 都收到。
     const html = '<style>body{background:url(bg.png)} /* <script> */ .a{background:url(a.png)}</style>';
     expect(collectHtmlLocalResourceRefs(html, BASE).map((r) => r.raw)).toEqual(['bg.png', 'a.png']);
   });
 
   it('⚠️ 已知残留:属性值里的字面 `<script>` 会造成误判(如实钉住,不假装没有)', () => {
-    // 开标签仍靠正则找,`[^<>]*` 遇到属性值里的 `<` 就停,于是这里的 `<script>` 被当成真开标签,
-    // 后面那个真引用被跳过 → 缺图。该形态极罕见,而「HTML 模板放 JS 字符串」很常见,净收益为正。
-    // 两种失败都只影响资源是否内联,不影响文档结构。
     const html = '<div data-tpl="<script>"></div><img src="real.png">';
     expect(collectHtmlLocalResourceRefs(html, BASE)).toEqual([]);
   });
@@ -754,23 +681,17 @@ describe('内联 SVG 的 image href / xlink:href(review P1)', () => {
     expect(refs.map((r) => r.raw)).toEqual(['chart.png']);
     const legacy = collectHtmlLocalResourceRefs('<svg><image xlink:href="chart.png"/></svg>', BASE);
     expect(legacy.map((r) => r.raw)).toEqual(['chart.png']);
-    // **HTML 里 `<image>` 是 `<img>` 的废弃别名**(自审补,review 未提):实测 Chromium 把
-    // `<image src="a.png">` 解析成 IMG 且是 HTMLImageElement,浏览器照常加载 —— 只收 href
-    // 会让这种写法漏掉。
     const htmlAlias = collectHtmlLocalResourceRefs('<image src="chart.png" alt="x">', BASE);
     expect(htmlAlias.map((r) => r.raw)).toEqual(['chart.png']);
   });
 
   it('image 之外的标签不因此放开 href', () => {
-    // a[href] 是导航不是资源,不该被取件回填。
     expect(collectHtmlLocalResourceRefs('<a href="page.html">x</a>', BASE)).toEqual([]);
   });
 });
 
 describe('Windows 路径判定只看根形态(review P2)', () => {
   it('POSIX 目录名里的反斜杠不再被误判成 Windows', () => {
-    // `/tmp/a\b` 是 macOS / Linux 上合法目录名;误判会拼出 `/tmp/a\b\chart.png`,
-    // POSIX 把后一个反斜杠也当普通字符 → 路径不存在 → 该页所有同目录资源全失败。
     expect(resolveHtmlResourcePath('/tmp/a\\b', 'chart.png')).toBe('/tmp/a\\b/chart.png');
   });
 
@@ -784,15 +705,11 @@ describe('Windows 路径判定只看根形态(review P2)', () => {
 
 describe('MIME 判定不对已解析的文件系统路径再剥 query/fragment(review P2)', () => {
   it('文件名里合法含 `#` 的资源仍能判出扩展名', () => {
-    // 引用按 URL 规则写成 `chart%231.png`,解析后是真实路径 `/…/chart#1.png`。
-    // 原实现在 MIME 判定时把 `#1.png` 当 fragment 截掉 → 判定失败 → 引用被静默排除,
-    // 而浏览器实际会正常加载它。
     expect(htmlResourceMimeFor('/Users/me/drafts/chart#1.png')).toBe('image/png');
     expect(htmlResourceMimeFor('/Users/me/drafts/data?v=1.css')).toBe('text/css');
     const refs = collectHtmlLocalResourceRefs('<img src="chart%231.png">', BASE);
     expect(refs.map((r) => r.absPath)).toEqual([`${BASE}/chart#1.png`]);
     expect(refs[0].mimeType).toBe('image/png');
-    // fragment 仍为空:`%23` 解出来的 `#` 属于文件名,不是 URL fragment。
     expect(refs[0].fragment).toBe('');
   });
 
@@ -806,12 +723,10 @@ describe('内联 style 属性里的 url()(review P1)', () => {
     const html = '<div style="background-image:url(\'./hero.png\')"></div>';
     const refs = collectHtmlLocalResourceRefs(html, BASE);
     expect(refs.map((r) => r.raw)).toEqual(['./hero.png']);
-    // 区间精确指向属性内的那段 URL,回填不串位。
     expect(html.slice(refs[0].start, refs[0].end)).toBe('./hero.png');
   });
 
   it('style 属性与 <style> 块混排,按位置升序且各自不串位', () => {
-    // 双引号属性里必须用单引号或 &quot;,套双引号是非法 HTML(第一版 fixture 写错过)。
     const html = '<style>body{background:url(bg.png)}</style><p style="background:url(\'in.png\')">x</p>';
     const refs = collectHtmlLocalResourceRefs(html, BASE);
     expect(refs.map((r) => r.raw)).toEqual(['bg.png', 'in.png']);
@@ -841,8 +756,8 @@ describe('decodeHtmlCharRefs(属性值里的字符引用,review P2)', () => {
 
   it('表外命名引用 / 非法码点原样保留(fail-closed,猜错会造出不存在的路径)', () => {
     expect(decodeHtmlCharRefs('a&notarealref;b')).toBe('a&notarealref;b');
-    expect(decodeHtmlCharRefs('a&#xD800;b')).toBe('a&#xD800;b');   // 代理区
-    expect(decodeHtmlCharRefs('a&#1114112;b')).toBe('a&#1114112;b'); // 越界
+    expect(decodeHtmlCharRefs('a&#xD800;b')).toBe('a&#xD800;b');
+    expect(decodeHtmlCharRefs('a&#1114112;b')).toBe('a&#1114112;b');
     expect(decodeHtmlCharRefs('a&#0;b')).toBe('a&#0;b');
   });
 
@@ -856,7 +771,6 @@ describe('decodeHtmlCharRefs(属性值里的字符引用,review P2)', () => {
     const refs = collectHtmlLocalResourceRefs(html, BASE);
     expect(refs).toHaveLength(1);
     expect(refs[0].absPath).toBe(`${BASE}/charts/A&B.png`);
-    // 区间是原始文本那段,回填替换的是它。
     expect(html.slice(refs[0].start, refs[0].end)).toBe('charts/A&amp;B.png');
     expect(applyHtmlResourceUrls(html, refs, new Map([[refs[0].absPath, 'data:image/png;base64,AAA']])))
       .toBe('<img src="data:image/png;base64,AAA">');

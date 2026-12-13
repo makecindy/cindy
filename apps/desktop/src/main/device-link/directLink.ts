@@ -34,8 +34,6 @@ const host = new DesktopCaptureWindow(() => {
 
 function failed() {
   crashes += 1;
-  // Keep the immediate crash-loop guard, but do not permanently disable direct
-  // paths after a transient native failure. Only later authorized demand retries.
   if (crashes >= 2) retryAt = performance.now() + Math.min(RESTART_COOLDOWN_MAX_MS,
     RESTART_COOLDOWN_BASE_MS * 2 ** Math.min(crashes - 2, 3));
   suspend();
@@ -62,13 +60,14 @@ function ensureStarted(): Promise<void> {
       AGENT_NET_TRAFFIC: AGENT_NET_RTC_LOCAL.TRAFFIC,
     });
     ipcMain.handle(DIRECT_LINK_LOCAL.EVENT, (event, payload: unknown) => {
+      if (host.retiringSender(event)) return;
       host.assertSender(event);
-      // Bridge validates shape, frame sizes, connection ownership and pending operation IDs.
-      bridge.receive(payload);
+      finishDataTraffic!.receive(event.sender, () => bridge.receive(payload));
     });
     ipcMain.handle(AGENT_NET_RTC_LOCAL.EVENT, (event, payload: unknown) => {
+      if (host.retiringSender(event)) return;
       host.assertSender(event);
-      agentNetRtcBridge.receive(payload);
+      finishDataTraffic!.receive(event.sender, () => agentNetRtcBridge.receive(payload));
     });
   }
   const generation = epoch;
@@ -87,7 +86,6 @@ function ensureStarted(): Promise<void> {
     stableTimer = setTimeout(() => { crashes = 0; retryAt = 0; }, 60_000);
     stableTimer.unref();
   }).catch((error) => {
-    // Constructor/setup failures may precede the window's own failure callback.
     if (generation === epoch) failed();
     throw error;
   }).finally(() => { if (starting === work) starting = undefined; });
@@ -95,12 +93,10 @@ function ensureStarted(): Promise<void> {
   return work;
 }
 
-/** Startup is deferred until a capable, authorized peer actually needs a LAN path. */
 export const desktopDirectRuntime: DirectRuntime = {
   capacity: bridge.runtime.capacity,
   create(id: string, events: DirectRuntimeEvents, options): DirectRuntimeSession {
     const generation = epoch;
-    // Capacity wake callbacks synchronously claim their slot once the process exists.
     let session: DirectRuntimeSession | undefined = detach ? bridge.runtime.create(id, events, options) : undefined;
     let closed = false;
     const get = async () => {
@@ -121,10 +117,6 @@ export const desktopDirectRuntime: DirectRuntime = {
   suspend,
 };
 
-/**
- * Lazy Electron WebRTC datagram runtime for Agent-Net (`webrtc-datagram-v1`).
- * Reuses the exact same isolated data-only `DesktopCaptureWindow('direct')` process.
- */
 export const desktopAgentNetRtcRuntime: AgentNetRtcRuntime = {
   create(id: string, events: AgentNetRtcSessionEvents): AgentNetRtcSession {
     const generation = epoch;

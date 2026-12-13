@@ -1,6 +1,3 @@
-// 测试价值：unit；生产入口 compressImageBuffer。依据 PR 2 压缩合同及 Lead 缩图回归审查。
-// 原覆盖仅断言缓存权限；最小失败输入为 1600×2 PNG、单/多帧图片、EXIF 6 JPEG。
-// 验证真实输出格式、像素、尺寸和预算失败；Windows 本机定向文件执行 0.65s（含编码）。
 import { existsSync } from 'node:fs';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
@@ -21,8 +18,6 @@ async function pngBuffer(opts: { width?: number; height?: number; alpha?: boolea
 }
 
 describe('compressImageBuffer', () => {
-  // Format fallback is not a byte-saving optimization: a rejected WebP may
-  // grow when encoded as PNG. Unknown routes alone must not change user WebP.
   it.each([true, false])('handles explicit WebP rejection=%s without a byte budget', async rejectsWebp => {
     const bytes = await sharp({ create: { width: 64, height: 48, channels: 4, background: { r: 40, g: 80, b: 120, alpha: 0.5 } } })
       .webp({ lossless: true }).toBuffer();
@@ -66,7 +61,6 @@ describe('compressImageBuffer', () => {
     expect(result.height).toBe(384);
     const before = await sharp(input).raw().toBuffer({ resolveWithObject: true });
     const after = await sharp(result.bytes).raw().toBuffer({ resolveWithObject: true });
-    // Avoid Vitest deep iterable equality on 589KB raw Buffers (takes >1.5s locally, >5s under Windows CI contention).
     expect(after.data.equals(before.data)).toBe(true);
   });
 
@@ -89,8 +83,6 @@ describe('compressImageBuffer', () => {
     expect(result.changed).toBe(true);
   });
 
-  // Unit: normal proxy compression must preserve JPEG, even if a smaller
-  // q90 encoding exists; attachment maxEdgePx and byte budgets remain separate.
   it('keeps a JPEG byte-for-byte without an attachment or oversized budget', async () => {
     const input = await sharp({ create: { width: 120, height: 80, channels: 3, background: 'white' } })
       .withMetadata({ orientation: 6 }).jpeg({ quality: 95 }).toBuffer();
@@ -114,8 +106,6 @@ describe('compressImageBuffer', () => {
     const before = await sharp(input).toColourspace('srgb').raw().toBuffer();
     const after = await sharp(result.bytes).toColourspace('srgb').raw().toBuffer();
     expect(after.equals(before)).toBe(true);
-    // A Display-P3 source is converted into the sRGB pixel space before encode;
-    // equality here means equality after our own sRGB decode, not P3 code values.
   });
 
   it('converts a macOS Display P3 source to the same sRGB pixels before lossless encoding', async () => {
@@ -132,8 +122,6 @@ describe('compressImageBuffer', () => {
   });
 });
 
-// Regression: PR 2 review. Real encoder previously reverted required resizing
-// via the byte-saving gate, or flattened animations. Unit; synthetic tiny inputs.
 describe('required resizing and byte budgets', () => {
   it.each(['png', 'webp', 'gif'] as const)('resizes single-frame %s even without 15 percent savings', async format => {
     const bytes = await sharp({ create: { width: 1600, height: 2, channels: 3, background: 'white' } })[format]().toBuffer();
@@ -152,7 +140,6 @@ describe('required resizing and byte budgets', () => {
   it('accepts JPEG byte-budget output even when savings are below 15 percent', async () => {
     const encoded = await sharp({ create: { width: 200, height: 100, channels: 3, background: 'white' } })
       .jpeg({ quality: 90, mozjpeg: true, chromaSubsampling: '4:4:4' }).toBuffer();
-    // Valid JPEG with a tiny trailing pad: re-encoding saves less than 15%.
     const bytes = Buffer.concat([encoded, Buffer.alloc(10)]);
     const normal = await compressImageBuffer({ bytes, mimeType: 'image/jpeg' });
     expect(normal.changed).toBe(false);

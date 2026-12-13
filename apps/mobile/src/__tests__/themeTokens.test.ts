@@ -19,8 +19,6 @@ import {
 import { contrastRatio, hexToRgb } from './wallpaperContrast';
 
 describe('theme tokens', () => {
-  // P1-6: validate the optional status palette on every neutral surface that
-  // carries a badge or dot. Default palette contracts below still apply in full.
   it('keeps friendly status inks distinct and legible on light and dark surfaces', () => {
     for (const mode of ['light', 'dark'] as const) {
       expect(resolveThemeColors(mode, false)).toBe(palettes[mode]);
@@ -36,9 +34,6 @@ describe('theme tokens', () => {
     }
   });
 
-  // Owner-approved full-bleed avatar (2026-12-07, DESIGN.md §2): offline stays frameless monochrome,
-  // connecting / reconnecting pairs monochrome with Desktop Stop's 8-hue comet spectrum (orange family
-  // anchored on warningFg in friendly mode), and connected restores full color with zero persistent ring.
   it('home avatar ring stops stay anchored to status inks, legible and color-blind safe', () => {
     const hue = (hex: string) => {
       const [r, g, b] = hexToRgb(hex).map((v) => v / 255);
@@ -106,7 +101,6 @@ describe('theme tokens', () => {
     for (const palette of [lightColors, darkColors]) {
       for (const [key, value] of Object.entries(palette)) {
         if (key === 'login') {
-          // 登录皮双态色板(暗色实现 PR):嵌套组逐 key 校验
           for (const [loginKey, loginValue] of Object.entries(
             value as Record<string, string>,
           )) {
@@ -128,14 +122,12 @@ describe('theme tokens', () => {
     expect(darkColors.statusAwaiting).toBe(lightColors.statusAwaiting);
     expect(darkColors.statusError).toBe(lightColors.statusError);
     expect(darkColors.statusDone).toBe(lightColors.statusDone);
-    // 状态色设计定稿(2026-07-17),L=D 同值,与桌面 E5D 三端一致;CINDY 不接管状态语义色。
     expect(lightColors.statusAccent).toBe('#EA6B17');
     expect(lightColors.statusAwaiting).toBe('#19D2C1');
     expect(lightColors.statusError).toBe('#D91F37');
     expect(lightColors.statusDone).toBe('#2AAE5B');
     expect(lightColors.statusRecording).toBe('#D91F37');
     expect(lightColors.statusReady).toBe('#19D2C1');
-    // permAutoAccent:Auto Approval 蓝 #417CDD,L=D 同值(设计定稿 2026-07-17,取代 M2 拆值)。
     expect(lightColors.permAutoAccent).toBe('#417CDD');
     expect(darkColors.permAutoAccent).toBe('#417CDD');
   });
@@ -146,56 +138,37 @@ describe('theme tokens', () => {
   });
 
   it('CTA 契约:中性反相(light 深底浅字 / dark 浅底深字),对比度 ≥4.5:1(用户红色新规 2026-07-17)', () => {
-    // 契约第二次改写依据:用户红色新规 2026-07-17——常规按钮不用红,红只留警告/报错。
-    // 取代 U3+U8 时期的全态红契约(M2 的 cta=#DF0C27 L=D 红底白字作废),CTA 回归中性反相。
-    // 这是显式契约改写,非绕过;PR 描述须写明依据。
     expect(lightColors.cta).toBe('#0F0F0F');
     expect(darkColors.cta).toBe('#EDEDED');
     expect(lightColors.ctaText).toBe('#FFFFFF');
     expect(darkColors.ctaText).toBe('#121212');
-    // 亮暗反相回归:dark cta ≠ light cta(深底 ↔ 浅底)。
     expect(darkColors.cta).not.toBe(lightColors.cta);
     expect(darkColors.ctaText).not.toBe(lightColors.ctaText);
-    // 中性反相对比度:light 19.17:1 / dark 16.00:1(2026-09-26 移动端象牙白色板),过 AA 4.5:1。
     expect(contrastRatio(lightColors.ctaText, lightColors.cta)).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio(darkColors.ctaText, darkColors.cta)).toBeGreaterThanOrEqual(4.5);
   });
 
   it('行内 code 压暗档:比正文淡但仍过 AA 4.5:1', () => {
-    // 移动端行内 code 走「零底色 + 文字压暗」形态(聊天流的 RN 嵌套 Text 做不出圆角
-    // 底);桌面端另走 GitHub 淡底 + 圆角,两端刻意不同,不要在这里做跨端一致性断言。
-    // 它承载 id / 路径 / 字段名 —— 正文流里的实义内容,所以 4.5:1 是硬线,不能为了
-    // "更像 code"继续压。
-    // 实测 light 5.31:1 / dark 6.58:1(2026-09-26 取 textTertiary),明显比正文浅。
     expect(lightColors.chatInlineCodeText).toBe('#686864');
     expect(darkColors.chatInlineCodeText).toBe('#999999');
     for (const palette of [lightColors, darkColors]) {
       const dim = contrastRatio(palette.chatInlineCodeText, palette.surface);
       expect(dim).toBeGreaterThanOrEqual(4.5);
-      // 方向:比正文更靠近底色 —— 是压暗,不是加重。
       expect(dim).toBeLessThan(contrastRatio(palette.textPrimary, palette.surface));
-      // 刻意不复用 textSecondary(离正文太近,标识符看不出压暗)—— 钉住这个区别,
-      // 防止将来有人"顺手"把两者合并。
       expect(palette.chatInlineCodeText).not.toBe(palette.textSecondary);
     }
   });
 
   it('毛玻璃 token 契约(R1 audit 模式1/3,E4M 新增 surfaceTranslucentSidebar / surfaceGlassPanel)', () => {
-    // 侧栏保留 R1 audit 的透明度(light 0.90 / dark 0.85);浮层卡两模式都不透明(2026-09-26
-    // 用户定稿,原 dark 0.95 与 light 不一致)。surface 不叠 blur 规避 Android 热路径。
     expect(lightColors.surfaceTranslucentSidebar).toBe('rgba(255, 255, 252, 0.90)');
     expect(darkColors.surfaceTranslucentSidebar).toBe('rgba(10, 10, 10, 0.85)');
     expect(lightColors.surfaceGlassPanel).toBe('#FFFFFC');
     expect(darkColors.surfaceGlassPanel).toBe('#242424');
-    // 遮罩双模式恒深(用户定稿 2026-07-21):LIGHT 模式 scrim 也必须深色。
-    // light overlay 0.24 太浅近白、0.50 实机过重,用户两轮定稿 0.35;侧栏底色另有
-    // surfaceTranslucentSidebar,不受影响。
     expect(lightColors.overlay).toBe('rgba(38, 38, 38, 0.35)');
     expect(darkColors.overlay).toBe('rgba(0, 0, 0, 0.45)');
   });
 
   it('文字层级:正文 → 二级 → 三级由深到浅,在所在底色上都 ≥ 4.5:1(2026-09-26 移动端色板)', () => {
-    // 取代 U2 时期二级文字比三级更浅(且只有 2.8 / 2.9:1)的颠倒排序。
     for (const palette of [lightColors, darkColors]) {
       const planes = [palette.surface, palette.surfaceElevated, palette.surfaceChip, palette.chatCodeSurface];
       const tiers = [palette.textPrimary, palette.textSecondary, palette.textTertiary];
@@ -235,7 +208,6 @@ describe('theme tokens', () => {
       expect(palette.errorText).toBe(palette.textPrimary);
       expect(palette.errorBorder).toBe(palette.borderStrong);
       expect(palette.chatInlineCodeText).toBe(palette.textTertiary);
-      // 改页面色时这两层必须一起改,否则吸顶栏与页面出现色差。
       for (const layer of [palette.surfaceTranslucent, palette.chatHeaderSurface]) {
         expect(layer.startsWith(`rgba(${rgbOf(palette.surface)}, `)).toBe(true);
       }
@@ -259,7 +231,6 @@ describe('theme tokens', () => {
     expect(darkColors.chatCodeSurface).toBe('#1A1A1A');
     expect(lightColors.chatCodeBorder).toBe('#CCCCC8');
     expect(darkColors.chatCodeBorder).toBe('#383838');
-    // 二次改稿 2026-07-18 晚:撤红改蓝,对齐 Mac caret-accent。
     expect(lightColors.inputCaret).toBe('#417CDD');
     expect(darkColors.inputCaret).toBe('#417CDD');
     expect(lightColors.sheetSurface).toBe('rgba(249, 249, 246, 0.96)');
@@ -270,7 +241,6 @@ describe('theme tokens', () => {
     expect(darkColors.sheetActionBorder).toBe('#383838');
     expect(lightColors.sheetGrabber).toBe('#C2C2BE');
     expect(darkColors.sheetGrabber).toBe('#5C5C5C');
-    // 破坏性红继续走 Mac red-audit-spec / token-decision-table 的 destructive 语义,不采用 Figma #DF0C27。
     expect(lightColors.destructive).toBe('#f43d3f');
     expect(darkColors.destructive).toBe('#f43d3f');
   });
@@ -315,7 +285,6 @@ describe('theme tokens', () => {
     expect(typeScale.bodySmall).toBe(15);
     expect(lineHeight.bodySmall).toBe(20);
     expect(textStyles.bodySmall).toEqual({ fontSize: 15, lineHeight: 20 });
-    // 旧 List 专用档已删除,不允许回潮。
     expect(Object.keys(typeScale)).not.toContain('listBody');
     expect(Object.keys(typeScale)).not.toContain('listTitle');
     expect(Object.keys(typeScale)).not.toContain('code');
@@ -328,7 +297,6 @@ describe('theme tokens', () => {
   });
 
   it('ThemeColors 类型与运行时 key 对齐(编译期保证)', () => {
-    // 类型层面:任意 ThemeColors 必须能由 lightColors 满足。
     const sample: ThemeColors = lightColors;
     expect(sample.surface).toBe(lightColors.surface);
   });

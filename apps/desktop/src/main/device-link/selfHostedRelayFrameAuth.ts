@@ -1,13 +1,3 @@
-/**
- * 自建中转的设备签名(docs/self-hosted-relay-plan.md §16):给 DeviceLinkClient 的 `frameAuth`。
- *
- * - 发出:经中转转发的每条对端消息用本机签名密钥签名。
- * - 收到:对端消息必须带发送设备的有效签名,证书由所有者公钥核对;中转(哪怕被人控制)伪造、篡改、
- *   重放的消息在分发前丢弃。电脑会执行远程请求,所以电脑端核对所有对端消息。
- * - 证书列表从中转取,用所有者公钥逐个核对(中转无法伪造);遇到未知或更换密钥的设备时节流刷新。
- *
- * 只依赖路由模块与共享协议包,不碰 electron / 账号文件,device-link 主模块可直接引用。
- */
 import {
   fetchRelayCertificates,
   RelayFrameAuthenticator,
@@ -35,7 +25,6 @@ interface Current {
 let current: Current | null = null;
 
 function keyOf(relay: ActiveSelfHostedRelay): string {
-  // 种子不进 key 字符串以外的任何地方;key 只在内存里比较。
   return [relay.relayId, relay.baseUrl, relay.deviceId, relay.ownerPublicKey, relay.signingSeed].join('\n');
 }
 
@@ -94,7 +83,6 @@ function create(relay: ActiveSelfHostedRelay): Current {
       sign: (frame) => authenticator.sign(frame),
       verify: (frame) => {
         const verdict = authenticator.verify(frame);
-        // 同一设备重新加入会换密钥；当前帧仍拒绝，刷新后核对后续帧。
         if (verdict === 'bad-signature' && self) scheduleRefresh(self, UNKNOWN_SIGNER_REFRESH_MIN_MS);
         return verdict === 'ok';
       },
@@ -107,10 +95,8 @@ function create(relay: ActiveSelfHostedRelay): Current {
   return self;
 }
 
-/** DeviceLinkClient 每帧调用:官方中转返回 null(不签名、不核对)。 */
 export function currentRelayFrameAuth(): DeviceLinkFrameAuth | null {
   const relay = activeSelfHostedRelay();
-  // 只走 V2 的网络没有旧版连接,旧版帧签名与证书列表都用不上(V2 端到端加密,自带设备认证)。
   if (!relay || isAgentNetOnlyRelay(relay)) {
     dispose();
     return null;
@@ -120,7 +106,6 @@ export function currentRelayFrameAuth(): DeviceLinkFrameAuth | null {
     try {
       current = create(relay);
     } catch {
-      // 本机密钥损坏:不能签名就不能安全通信。返回一个全部拒绝的实现,界面会提示重新加入。
       log.warn('relay signing key is unusable');
       return { sign: () => undefined, verify: () => false };
     }
@@ -128,7 +113,6 @@ export function currentRelayFrameAuth(): DeviceLinkFrameAuth | null {
   return current.frameAuth;
 }
 
-/** 新设备刚加入后立刻刷新证书,不必等它的第一条消息被拒一次。 */
 export function refreshRelayCertificatesSoon(): void {
   if (current) scheduleRefresh(current, 0);
 }

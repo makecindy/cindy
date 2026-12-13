@@ -1,25 +1,9 @@
-/**
- * Optional model-written worktree names ("设置 → 个性化 → 用模型给 worktree 取名").
- *
- * The random adjective-surname name stays the default and the fallback. When the user
- * turns the option on, the new-task flow asks the auxiliary model for a short English
- * name that says what the task is for (e.g. `fix-login-timeout`), so the folder
- * `.cindy-worktrees/<name>` and the branch `cindy/<name>` are recognisable at a glance.
- *
- * The result is only a candidate: creation still validates it and resolves collisions
- * (`-2`, `-3`, ...) exactly like an explicit name. Any failure returns null and the caller
- * keeps the random name, so this never blocks or fails worktree creation.
- */
-
 import { escapeUntrustedPromptMarkup } from '../../shared/untrustedPrompt';
 import { MAX_RAW_NAME_LENGTH, validateWorktreeName } from './nameGenerator';
 
-/** The user is waiting on "Creating worktree"; past this budget the random name is used. */
 export const MODEL_WORKTREE_NAME_BUDGET_MS = 8_000;
 const MODEL_WORKTREE_NAME_MAX_TOKENS = 64;
-/** Enough of the task description to name it; longer text only adds latency and cost. */
 const TASK_TEXT_MAX_CHARS = 2_000;
-/** A reply with more words than this is chatter, not a name. */
 const MAX_NAME_WORDS = 6;
 
 const RESPONSE_INSTRUCTIONS = 'Output only the hyphenated name requested in the user message.';
@@ -45,10 +29,6 @@ export function buildModelWorktreeNamePrompt(taskText: string): string {
   ].join('\n');
 }
 
-/**
- * Turn a model reply into a valid worktree name, or null when it does not look like one.
- * Keeps whole words while they fit in the length limit instead of cutting a word in half.
- */
 export function normalizeModelWorktreeName(raw: string): string | null {
   const line = raw.split(/\r?\n/u).map((part) => part.trim()).find(Boolean) ?? '';
   const withoutPrefix = line.replace(/^[`'"*\s]*(?:cindy|xdt)\//iu, '');
@@ -64,7 +44,6 @@ export function normalizeModelWorktreeName(raw: string): string | null {
   return validateWorktreeName(name) === null ? name : null;
 }
 
-/** One bounded attempt; resolves to null on any failure, timeout or unusable reply. */
 export async function generateModelWorktreeName(
   taskText: string,
   requestText: ModelWorktreeNameRequestText,
@@ -74,8 +53,6 @@ export async function generateModelWorktreeName(
   if (!text) return null;
   const budget = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  // The signal reaches every auxiliary candidate; the race is the backstop for any layer
-  // that does not honour it, so the user never waits past the budget.
   const exhausted = new Promise<null>((resolve) => {
     timer = setTimeout(() => {
       budget.abort();

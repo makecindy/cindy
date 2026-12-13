@@ -9,7 +9,6 @@ import {
 type Bridge = Pick<Window['electronAPI']['maker'], 'botReadState' | 'onBotReadStateChanged'>;
 export interface BotReadSyncStatus {
   phase: 'idle' | 'loading' | 'ready' | 'error' | 'unavailable';
-  /** Corrupt sources are preserved, not reported as successfully imported. */
   corruptSources: readonly string[];
 }
 interface Dependencies {
@@ -33,7 +32,6 @@ function mergePosition(previous: BotReadPosition | undefined, value: BotReadPosi
   return next;
 }
 
-/** A renderer mirror, not another persistence writer. Factory also isolates real multi-window tests. */
 export function createBotReadStateProjection(deps: Dependencies) {
   let owner = deps.currentOwner();
   let epoch = 0;
@@ -79,8 +77,6 @@ export function createBotReadStateProjection(deps: Dependencies) {
     off?.(); off = undefined;
     work = undefined; requested = false; ready = false; version = undefined; accessDenied = false;
     records = new Map();
-    // A same-account runtime repair invalidates responses, not the user's still
-    // uncommitted read intention. A real sign-out/account switch drops it.
     if (!sameAccount) { pending.clear(); seeds.clear(); }
     retiredInstances.clear();
     status = { phase: 'idle', corruptSources: [] };
@@ -97,7 +93,6 @@ export function createBotReadStateProjection(deps: Dependencies) {
     version = result;
     return true;
   }
-  /** Reads all current-owner legacy sources once per bootstrap, never in the delegation publish loop. */
   function legacy(): { positions: BotReadPosition[]; corruptSources: string[] } {
     const storage = deps.storage();
     const account = owner.dataOwnerId!;
@@ -109,7 +104,6 @@ export function createBotReadStateProjection(deps: Dependencies) {
       positions.set(key, mergePosition(positions.get(key), position));
     };
     function parse(key: string): unknown {
-      // getItem exceptions intentionally escape: inaccessible is not empty or corrupt.
       const raw = storage.getItem(key);
       if (raw === null) return null;
       try { return JSON.parse(raw); }
@@ -132,7 +126,6 @@ export function createBotReadStateProjection(deps: Dependencies) {
     }
     const localPrefix = `cindy.bots.readState.v1.mark.${JSON.stringify(account)}.`;
     const remotePrefix = `cindy.remoteBotReads.v1.entry.${JSON.stringify(account)}.`;
-    // key()/length failures also block readiness rather than silently dropping a source.
     const keys: string[] = [];
     for (let i = 0; i < storage.length; i++) { const key = storage.key(i); if (key) keys.push(key); }
     for (const key of keys) {
@@ -154,13 +147,11 @@ export function createBotReadStateProjection(deps: Dependencies) {
     return { positions: [...positions.values()], corruptSources };
   }
   async function batches(api: Bridge, rows: BotReadPosition[], token: number): Promise<void> {
-    // 128 bounded identities fit the Main 256 KiB transport budget, including UTF-8 ids.
     for (let i = 0; i < rows.length; i += 128) {
       if (!current(token)) return;
       const result = await api.botReadState({ owner: { ...owner, dataOwnerId: owner.dataOwnerId! }, action: 'merge', positions: rows.slice(i, i + 128) });
       if (!current(token)) return;
       onAccessGranted();
-      // A merge contains only its own rows, so it must not advance the full-snapshot version.
       if (sameOwner(result.owner, owner) && !retiredInstances.has(result.instanceId)) apply(result.positions);
     }
   }
@@ -190,8 +181,6 @@ export function createBotReadStateProjection(deps: Dependencies) {
   function request(options?: { allowWhenDenied?: boolean }) {
     ensureOwner();
     if (accessDenied && !options?.allowWhenDenied) {
-      // Preserve writes arriving while a push-initiated recovery is in flight;
-      // if that recovery still fails with PERMISSION_DENIED, catch clears requested.
       if (work) requested = true;
       return;
     }
@@ -202,7 +191,6 @@ export function createBotReadStateProjection(deps: Dependencies) {
       status = { phase: 'unavailable', corruptSources: [] }; emit(); return;
     }
     const token = epoch;
-    // The bridge may synchronously publish an invalidation while accepting a merge.
     work = Promise.resolve();
     const operation = (async () => {
       try {
@@ -217,8 +205,6 @@ export function createBotReadStateProjection(deps: Dependencies) {
             await snapshot(api, token);
             if (!current(token)) return;
             ready = true;
-            // Preserve the time of an independent discovery made before bootstrap.
-            // Main merges its baseline by minimum, without promoting it over an ack.
             for (const [key, seed] of seeds) pending.set(key, mergePosition(pending.get(key), seed));
             seeds.clear();
             status = { ...status, phase: 'ready' }; emit();
@@ -237,9 +223,6 @@ export function createBotReadStateProjection(deps: Dependencies) {
         if (current(token)) {
           const ipc = extractIpcError(error);
           if (ipc?.code === 'PERMISSION_DENIED') {
-            // Non-complete or unassigned windows are rejected by Main with PERMISSION_DENIED.
-            // Detach focus and stop write retries instead of hammering Main; a later
-            // authorized push, owner change or sync restart resumes cleanly.
             accessDenied = true;
             requested = false;
             detachFocus();
@@ -248,15 +231,12 @@ export function createBotReadStateProjection(deps: Dependencies) {
           }
           status = { ...status, phase: 'error' }; emit();
         }
-        // Committed batches remain valid. Pending intentions retry on focus/push/reconnect.
       }
     })();
     work = operation;
     void operation.finally(() => {
       if (current(token)) {
         work = undefined;
-        // A concurrent commit may invalidate a paginated cursor. Consume that
-        // invalidation once; do not wait for a future push that may never arrive.
         if (requested && !accessDenied) request();
       }
     });
@@ -291,8 +271,6 @@ export function createBotReadStateProjection(deps: Dependencies) {
     const before = read(identity);
     if (initial && before !== undefined) return false;
     const existing = mergePosition(records.get(key), pending.get(key) ?? { identity });
-    // An automatic baseline is not an acknowledgement: the first actual read
-    // may be earlier (or equal) and must still be committed as an ack.
     if (!initial && (existing.ackAt !== undefined || existing.legacyFloor !== undefined)
       && at <= Math.max(existing.ackAt ?? 0, existing.legacyFloor ?? 0)) return false;
     pending.set(key, mergePosition(pending.get(key), { identity, ...(initial ? { initialAt: at } : { ackAt: at }) }));
@@ -334,7 +312,6 @@ export function createBotReadStateProjection(deps: Dependencies) {
         }
       };
     },
-    /** Test-only mirror reset; committed facts belong to the bridge and survive. */
     reset() {
       off?.(); off = undefined; detachFocus(); accessDenied = false;
       epoch += 1; users = 0; work = undefined; ready = false; requested = false; version = undefined;
@@ -349,6 +326,5 @@ export const botReadStateProjection = createBotReadStateProjection({
   bridge: () => typeof window === 'undefined' ? undefined : window.electronAPI?.maker,
   storage: () => window.localStorage,
 });
-/** Mount in every complete app window, outside route lifetime; no notifications are emitted here. */
 export const startBotReadStateSync = () => botReadStateProjection.start();
 export const getBotReadStateSyncStatus = () => botReadStateProjection.status();

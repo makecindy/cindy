@@ -25,8 +25,6 @@ export function readKnowledgeFile(filePath: string): KnowledgeFile {
       last_synced_at: fm.last_synced_at ?? '',
       stale: fm.stale ?? false,
       stale_reason: fm.stale_reason ?? null,
-      // Backward compat: knowledge files written before auto_update existed have no
-      // such field; treat absence as opt-in (true). Only an explicit `false` opts out.
       auto_update: fm.auto_update ?? true,
       schema_version: fm.schema_version ?? SCHEMA_VERSION,
     },
@@ -41,23 +39,11 @@ export function writeKnowledgeFile(
 ): void {
   const serialized = matter.stringify(body, frontmatter as unknown as Record<string, unknown>);
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  // Atomic-ish: write to .tmp then rename (rename is atomic on POSIX; on Windows it's
-  // best-effort but still safer than direct write being interrupted mid-stream).
   const tmpPath = `${filePath}.tmp`;
   fs.writeFileSync(tmpPath, serialized, 'utf8');
   fs.renameSync(tmpPath, filePath);
 }
 
-/**
- * Returns the standard H2-section skeleton body for a freshly-created knowledge file.
- * The body intentionally contains placeholder prose so agents have explicit slots to fill.
- *
- * IMPORTANT contract: the `## 是什么` H2 section's first paragraph is consumed verbatim
- * by `apps/desktop` (`projectContextInject.ts`) as a per-module summary in the session
- * system-prompt TOC. Renaming this heading silently breaks summary extraction —
- * downstream falls back to "(摘要缺失)" and the TOC loses signal. If you change it,
- * update the consumer's extractor at the same time.
- */
 export function createSkeletonBody(id: string, type: KnowledgeType): string {
   if (type === 'module') {
     return [

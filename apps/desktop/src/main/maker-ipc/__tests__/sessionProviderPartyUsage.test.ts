@@ -25,7 +25,6 @@ describe('localUsageProviderOf', () => {
     expect(localUsageProviderOf({ binding: null, agentDeviceId: null, remoteHostId: null, providerId: 'openai' }))
       .toEqual({ providerId: 'openai', memberKey: 'local' });
     expect(localUsageProviderOf({ binding: null, agentDeviceId: 'studio', remoteHostId: null, providerId: 'openai' })).toBeNull();
-    // 另一台电脑上的组：Agent 在那台运行时由那台记；分到本机运行时记在本机用的供应商上。
     const remote = { providerId: 'anthropic', memberKey: 'local', groupDeviceId: 'mini', at: 1 };
     expect(localUsageProviderOf({ binding: remote, agentDeviceId: 'mini', remoteHostId: null, providerId: 'anthropic' })).toBeNull();
     expect(localUsageProviderOf({ binding: remote, agentDeviceId: null, remoteHostId: null, providerId: 'anthropic-9' }))
@@ -35,11 +34,9 @@ describe('localUsageProviderOf', () => {
   });
 
   it('does not follow a binding the task has already moved away from', () => {
-    // 绑定还记着 Studio，任务已经挪回本机用 openai：按没有组记。
     const binding = { providerId: 'anthropic', memberKey: 'device:studio:anthropic-2', at: 1 };
     expect(localUsageProviderOf({ binding, agentDeviceId: null, remoteHostId: null, providerId: 'openai' }))
       .toEqual({ providerId: 'openai', memberKey: 'local' });
-    // 同一台电脑换了别的供应商也不算。
     expect(localUsageProviderOf({ binding, agentDeviceId: 'studio', remoteHostId: null, providerId: 'openai-3' })).toBeNull();
   });
 });
@@ -48,10 +45,8 @@ describe('bindingMatchesLocation', () => {
   it('compares where the task runs with the bound computer, in the group computer\'s terms', () => {
     const local = { providerId: 'anthropic', memberKey: 'local', at: 1 };
     expect(bindingMatchesLocation(local, { agentDeviceId: null, providerId: 'anthropic' })).toBe(true);
-    // 跟随默认路由(没记供应商)时只比电脑。
     expect(bindingMatchesLocation(local, { agentDeviceId: null, providerId: null })).toBe(true);
     expect(bindingMatchesLocation(local, { agentDeviceId: 'studio', providerId: 'anthropic' })).toBe(false);
-    // 另一台电脑(mini)上的组：mini 自己是 local；本机是 device:<本机>。
     const remoteLocal = { providerId: 'anthropic', memberKey: 'local', groupDeviceId: 'mini', at: 1 };
     expect(bindingMatchesLocation(remoteLocal, { agentDeviceId: 'mini', providerId: 'anthropic' })).toBe(true);
     const self = { providerId: 'anthropic', memberKey: 'device:laptop:anthropic-9', groupDeviceId: 'mini', at: 1 };
@@ -79,8 +74,6 @@ describe('recordSessionProviderPartyUsage', () => {
     });
   });
 
-  // Unit, #13952: the local ledger previously received all four token buckets twice
-  // when the SDK added its context-window suffix to the streamed model ID.
   it('charges live Claude tokens once and preserves terminal-only child usage', () => {
     const record = vi.fn();
     const deps = { providerOf: () => 'anthropic', bindingOf: () => null, record };
@@ -139,12 +132,9 @@ describe('groupUsageReportOf', () => {
     const onStudio = { agentDeviceId: 'studio', providerId: 'anthropic-2', selfDeviceId: 'laptop' };
     expect(groupUsageReportOf({ binding: remote, remoteHostId: null, ...onStudio }))
       .toEqual({ groupDeviceId: 'mini', providerId: 'anthropic', memberKey: 'device:studio:anthropic-2' });
-    // 分到组所在电脑本身：它自己记过。
     expect(groupUsageReportOf({ binding: { ...remote, memberKey: 'local' }, remoteHostId: null, agentDeviceId: 'mini', providerId: 'anthropic' })).toBeNull();
-    // 任务已经挪走(绑定还没清)：不报。
     expect(groupUsageReportOf({ binding: remote, remoteHostId: null, agentDeviceId: 'mini', providerId: 'anthropic' })).toBeNull();
     expect(groupUsageReportOf({ binding: remote, remoteHostId: null, agentDeviceId: null, providerId: 'openai', selfDeviceId: 'laptop' })).toBeNull();
-    // 本机的组、没有组、SSH 远程工作区：不报。
     expect(groupUsageReportOf({ binding: { providerId: 'anthropic', memberKey: 'device:x:y', at: 1 }, remoteHostId: null, agentDeviceId: 'x', providerId: 'y' })).toBeNull();
     expect(groupUsageReportOf({ binding: null, remoteHostId: null, ...onStudio })).toBeNull();
     expect(groupUsageReportOf({ binding: remote, remoteHostId: 'ssh-1', ...onStudio })).toBeNull();

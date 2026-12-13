@@ -4,6 +4,7 @@ import { Profiler } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
 import type { SessionStatusInfo } from '@/lib/makerChatStore';
@@ -61,7 +62,6 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn(async () => false) }),
 }));
 
-// 与 RolePillDropdown.tsx 顶部的 hover 时序常量保持一致。
 const HOVER_OPEN_DELAY_MS = 60;
 const HOVER_CLOSE_DELAY_MS = 160;
 
@@ -104,10 +104,24 @@ function menuButton(): HTMLElement {
   return screen.getByRole('button', { name: 'orca.rolePill.layoutMenuLabel' });
 }
 
-// Tip 与 Radix Tooltip 都不产生 DOM 包装节点，⋮ 按钮的父元素即菜单 wrapper。
 function wrapperOf(element: HTMLElement): HTMLElement {
   return element.parentElement as HTMLElement;
 }
+
+it('uses remote activity to breathe on a Worker before the workflow snapshot catches up', () => {
+  const current = worker({ status: 'idle' });
+  const { container } = renderToolbar({ worker: current, workers: [current], pluginEngineDeviceId: 'host' });
+  try {
+    expect(container.querySelector('[data-worker-source-mark].session-status-breathing')).toBeNull();
+    act(() => applyRemoteSessionActivity('host', { sessionId: current.sessionId, phase: 'running', attention: false, compactDetail: '' }));
+    expect(container.querySelector('[data-worker-source-mark].session-status-breathing')).not.toBeNull();
+    act(() => applyRemoteSessionActivity('host', { sessionId: current.sessionId, phase: 'completed', attention: false, compactDetail: '' }));
+    expect(container.querySelector('[data-worker-source-mark].session-status-breathing')).toBeNull();
+  } finally {
+    act(() => clearRemoteSessionActivity());
+    cleanup();
+  }
+});
 
 describe('WorkerLayoutMenu hover interaction', () => {
   beforeEach(() => {
@@ -236,7 +250,6 @@ describe('WorkerLayoutMenu hover interaction', () => {
   });
 });
 
-// 使用真实提醒 store 驱动四个展示入口；防止只修 helper 却漏接其中一份列表。
 describe('Worker list task attention', () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => {
@@ -268,7 +281,6 @@ describe('Worker list task attention', () => {
           layout === 'tabs' ? menuButton() : screen.getByRole('button', { name: /^developer/ }),
         );
 
-      // 未展开时：平铺 tab 或折叠入口都必须能看出隐藏 Worker 出错。
       expect(screen.getByLabelText('orca.rolePill.errorBadgeAria')).toBeTruthy();
       openList();
       const row = screen.getAllByRole('button', { name: /reviewer.*gpt-5.4/ })[0];
@@ -289,7 +301,6 @@ describe('Worker list task attention', () => {
       fireEvent.keyDown(document, { key: 'Escape' });
       expect(screen.getByLabelText('orca.rolePill.awaitingBadgeAria')).toBeTruthy();
 
-      // 当前 Worker 等确认仍显示；错误优先于当前/隐藏 Worker 的蓝点。
       act(() => addSessionAttention(current.sessionId, 'awaiting'));
       expect(screen.getAllByLabelText('orca.rolePill.awaitingBadgeAria').length).toBe(
         layout === 'tabs' ? 2 : 1,
@@ -315,7 +326,6 @@ describe('Worker list task attention', () => {
       openList();
       const unreadRow = screen.getByRole('button', { name: /reviewer.*gpt-5.4/ });
       expect(within(unreadRow).getByRole('img', unreadDot).textContent).toBe('');
-      // 选中完成 Worker 后绿点隐藏，原来的「完成未读」语义不变。
       view.rerender(
         <WorkerListToolbar
           worker={hidden}
@@ -337,8 +347,6 @@ describe('Worker list task attention', () => {
     },
   );
 
-  // A selected row with an error still exposes its sibling actions. Focusing or
-  // activating Edit must not act like selecting that Worker (unit/DOM).
   it('keeps the current error row distinct from its focusable actions', () => {
     localStorage.setItem('orca-worker-list-layout-v1', 'dropdown');
     const selected = worker();

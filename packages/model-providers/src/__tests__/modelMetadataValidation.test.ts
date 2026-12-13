@@ -87,7 +87,6 @@ describe("V4 metadata validation boundaries", () => {
           }).ok,
         ).toBe(true);
       }
-      // Projection does not mutate the original defaults or route membership.
       expect(entry.newSessionDefault).toEqual(["codex"]);
       expect(entry.routes).toHaveLength(2);
     },

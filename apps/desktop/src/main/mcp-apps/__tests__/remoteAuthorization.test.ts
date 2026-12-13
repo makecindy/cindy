@@ -151,7 +151,6 @@ describe('MCP Apps over the existing remote bridge', () => {
     const allowed = await f.request(f.bound, initialized);
     expect(allowed.status).toBe(202);
     await allowed.text();
-    // A method name alone must not turn a request into a handshake exemption.
     const denied = await f.request(f.base, { ...initialized, id: 4 });
     expect(denied.status).toBe(401);
     await denied.text();
@@ -284,7 +283,6 @@ describe('MCP Apps over the existing remote bridge', () => {
       params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
     };
     const created = createAppServer.mock.calls.length;
-    // #13302: distinguish a missing route from one that has no binding yet.
     for (const target of [f.base, url]) {
       const unbound = await fetch(target, { method: 'POST', headers: localHeaders, body: JSON.stringify(initialize) });
       expect(unbound.status).toBe(401);
@@ -322,7 +320,6 @@ describe('MCP Apps over the existing remote bridge', () => {
       await premature.text();
       bridge!.registerThreadContext('local-thread', context);
     });
-    // #14411: a second MCP client starts just after the discovery lease ended.
     const late = await fetch(url, { method: 'POST', headers: localHeaders, body: JSON.stringify(initialize) });
     expect(late.status).toBe(200);
     id = late.headers.get('mcp-session-id')!;

@@ -43,8 +43,6 @@ async function readMacOnBattery(): Promise<boolean | null> {
 }
 
 export function readHostMachineStatus(readRunningTasks: () => number) {
-  // The Node process has no Electron powerMonitor. On Mac, read the system
-  // facts on demand without starting or writing an Electron profile.
   return readLocalMachineStatusCore({
     readRunningTasks,
     ...(process.platform === 'darwin' && { readIdleSeconds: readMacIdleSeconds, readOnBattery: readMacOnBattery }),

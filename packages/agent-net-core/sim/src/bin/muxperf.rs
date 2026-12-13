@@ -1,11 +1,3 @@
-//! 真实 UDP 和真实时钟下，大量数据和交互消息一起走时的延迟，只用于测试，不进入产品。流量是合成数据，也没有加密。
-//!
-//! 服务器：`muxperf server --bind 0.0.0.0:47812 --peer 客户端公网地址`
-//! 客户端：`muxperf client --bind 0.0.0.0:本地端口 --server 服务器地址 --rounds 3 --seconds 15`
-//!
-//! 比三种情况：只有交互消息、消息和文件走两条连接、消息和文件走一条连接的两条流。三种轮流跑，避免公网波动算到某一方头上。
-//! 延迟是消息的往返时间。两条连接共用一个 socket，靠包头第二个字节区分：路径和两个 socket 一样，也不用多打一次洞。
-
 use std::collections::VecDeque;
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
@@ -19,11 +11,9 @@ const CHAT: u32 = 1;
 const FILE: u32 = 2;
 const MESSAGE_BYTES: usize = 200;
 const MESSAGE_INTERVAL_US: u64 = 20_000;
-/// 默认比前三种。`只有文件` 和 TCP 同跑时用，见 `sim/share-public.py`。
 const MODES: [(&str, u8); 4] = [("只有交互", 0), ("两条连接", 1), ("多路流", 2), ("只有文件", 3)];
 const DIRECTIONS: [(&str, u8); 2] = [("上传", 0), ("下载", 1)];
 
-/// 这一轮的两条连接。只用一条时另一条闲着。
 struct Run {
     number: u8,
     mode: u8,
@@ -47,7 +37,6 @@ impl Run {
         (self.mode == 1) as usize
     }
 
-    /// 文件由这一端发时，把发送缓冲写满。
     fn fill_file(&mut self, now: u64, is_client: bool, written: &mut u64) {
         if self.mode == 0 || (self.direction == 0) != is_client {
             return;
@@ -63,7 +52,6 @@ impl Run {
         }
     }
 
-    /// 读走一条流，返回字节数。
     fn drain(&mut self, now: u64, index: usize, stream: u32) -> usize {
         let mut buffer = [0u8; 8192];
         let mut total = 0;
@@ -104,8 +92,6 @@ fn open_socket(bind: &str) -> UdpSocket {
     socket
 }
 
-/// 把排队的包都读进来，没有包就睡一小会，这就是循环的节拍。
-/// 不用 socket 的读超时：Linux 上它按系统时钟节拍取整，500 微秒会变成好几毫秒，发送节奏被工具自己拖慢。
 fn receive(socket: &UdpSocket, mut handle: impl FnMut(&[u8], SocketAddr)) {
     let mut buffer = [0u8; 2048];
     let mut received = false;
@@ -241,7 +227,6 @@ fn percentile(sorted: &[u64], percent: f64) -> f64 {
     sorted.get(((sorted.len() as f64 - 1.0) * percent / 100.0) as usize).map_or(f64::NAN, |&value| value as f64 / 1000.0)
 }
 
-/// `--fair` 换成让路模式；两端各管自己发的方向，所以服务器和客户端都要带。
 fn share_mode() -> BandwidthShare {
     if std::env::args().any(|value| value == "--fair") { BandwidthShare::Fair } else { BandwidthShare::Full }
 }

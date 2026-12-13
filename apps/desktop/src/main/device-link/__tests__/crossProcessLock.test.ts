@@ -1,11 +1,3 @@
-/**
- * crossProcessLock —— ordinary/advisory 与 security-boundary 两档锁的行为守卫。
- *
- * ordinary 档守旧文件形态、nonce 所有权和轻量 Windows 热路径；strict 档守精确进程身份、
- * malformed fail-closed 与可恢复 reclaim 协议。两档共享路径时还必须互相看见 gate，避免
- * 混版本或不同策略的实例同时进入临界区。测试中的别名只用于保留原 strict 回归组的命名，
- * 新增用例应显式选择对应档位。
- */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -45,7 +37,6 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-/** 造一把「陈旧且 owner 已死」的锁。 */
 async function writeStaleLock(lock: string): Promise<void> {
   await fsp.writeFile(lock, JSON.stringify({ pid: 424_242, startedAt: 1 }), 'utf8');
   const old = new Date(Date.now() - 60_000);
@@ -105,7 +96,6 @@ describe('advisory lock cancellation', () => {
       try {
         return await originalOpen(...args);
       } finally {
-        // Cancel during acquisition, including the last attempt at the deadline.
         if (args[0] === lock) controller.abort();
       }
     });
@@ -128,9 +118,6 @@ describe('advisory lock cancellation', () => {
 });
 
 describe('接管陈旧锁', () => {
-  // #9247: releasing the previous gate directory can race the next owner's
-  // publication. Both public lock tiers must absorb that transient ENOENT and
-  // remove their canonical owner record before returning.
   it.each([
     ['advisory', 'directory', withAdvisoryCrossProcessLock],
     ['advisory', 'record', withAdvisoryCrossProcessLock],
@@ -219,12 +206,9 @@ describe('接管陈旧锁', () => {
       );
       const elapsed = performance.now() - started;
 
-      // 降级(而不是宣称持有):内容写会跳过,清理路径照常执行。
       expect(status).toEqual({ held: false, reason: 'busy' });
-      // 不该把 waitMs 熬完,也不该反复重试删除。
       expect(elapsed).toBeLessThan(2_000);
       expect(renameAttempts).toBe(1);
-      // 别人的锁没被动过。
       expect(fs.existsSync(lock)).toBe(true);
       expect(fs.existsSync(`${lock}.reclaim`)).toBe(false);
     } finally {
@@ -521,11 +505,6 @@ describe('接管陈旧锁', () => {
         status: 'found',
         identity: { key: `start-ms:${pid + 10_000}`, startedAtMs: pid + 10_000 },
       }));
-      // The lock records a process identity that cannot match the live pid's
-      // current identity ('start-ms:0' parses to null → never equal). This is
-      // the only sound signal for a PID-reuse takeover: a live pid alone is
-      // treated as the active holder (fail closed), because a still-running
-      // drain/cleanup owner must not be squeezed out.
       await fsp.writeFile(
         lock,
         JSON.stringify({
@@ -549,10 +528,6 @@ describe('接管陈旧锁', () => {
   }, 15_000);
 
   it('reclaims a self-pid lock whose recorded identity was from a reused pid', async () => {
-    // A crashed instance left a lock naming our pid, but with the dead
-    // instance's process identity. After the OS reuses the pid for us, the
-    // identity no longer matches: the exact-identity comparison must win over
-    // the self-pid shortcut, or strict callers stay permanently busy.
     const lock = path.join(dir, 'lock');
     __testing.setProcessIdentityProbeOverride(async () => ({
       status: 'found',
@@ -643,8 +618,6 @@ describe('接管陈旧锁', () => {
     const old = new Date(Date.now() - 60_000);
     await fsp.utimes(lock, old, old);
 
-    // Assert the retry deadline independently of real Windows filesystem latency,
-    // as in the takeover-budget tests below. Keep real filesystem operations.
     let now = Date.now();
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
     const originalRename = fsp.rename;
@@ -785,7 +758,6 @@ describe('接管陈旧锁', () => {
   ])('bounds repeated successful stale takeovers by time and count ($takeoverMs ms)', async ({ takeoverMs, expectedTakeovers }) => {
     const lock = path.join(dir, 'lock');
     await writeStaleStrictLock(lock);
-    // Exercise the protocol budget independently of Windows filesystem latency.
     let now = Date.now();
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
     const originalRename = fsp.rename;
@@ -1078,10 +1050,6 @@ describe('接管陈旧锁', () => {
     }
   });
 
-  // #5918: a temporary read failure must not strand this live process's own
-  // held record. Existing release-failure tests only cover write/rename errors.
-  // Exercise the public strict entry with real files and EACCES at the read
-  // boundary; recovery must still reject an unverifiable or successor record.
   it.each(['publication', 'release'] as const)(
     'recovers its own strict lock after a temporary %s read failure',
     async (phase) => {
@@ -1201,6 +1169,61 @@ describe('接管陈旧锁', () => {
     ).resolves.toEqual({ status: 'unavailable' });
   });
 
+  it('handles missing WMIC.exe ENOENT gracefully and skips repeated WMIC spawns', async () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    try {
+      const invokedFiles: string[] = [];
+      const runner = vi.fn(async (file: string) => {
+        invokedFiles.push(file);
+        if (file.toLowerCase().endsWith('wmic.exe')) {
+          throw Object.assign(new Error('spawn WMIC.exe ENOENT'), { code: 'ENOENT' });
+        }
+        throw new Error('powershell timed out');
+      });
+
+      await expect(__testing.probeProcessIdentity(123, runner)).resolves.toEqual({
+        status: 'unavailable',
+      });
+      await expect(__testing.probeProcessIdentity(456, runner)).resolves.toEqual({
+        status: 'unavailable',
+      });
+
+      const wmicCalls = invokedFiles.filter((file) => file.toLowerCase().endsWith('wmic.exe'));
+      const powershellCalls = invokedFiles.filter((file) => file.toLowerCase().endsWith('powershell.exe'));
+      expect(powershellCalls).toHaveLength(2);
+      expect(wmicCalls).toHaveLength(1);
+
+      const selfIdentity = await __testing.readProcessIdentity(process.pid, runner);
+      expect(selfIdentity?.startedAtMs).toEqual(expect.any(Number));
+      expect(selfIdentity?.key).toMatch(/^start-ms:\d+$/);
+      expect(invokedFiles.filter((file) => file.toLowerCase().endsWith('wmic.exe'))).toHaveLength(1);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+    }
+  });
+
+  it('parses Windows PowerShell ticks and uses Process.GetProcessById with Get-CimInstance fallback', async () => {
+    const expectedMs = Date.UTC(2026, 5, 1, 12, 0, 0);
+    const ticks = Math.round((expectedMs + 62_135_596_800_000) * 10_000);
+    const seenArgs: string[][] = [];
+    const probe = await __testing.readWindowsIdentityWithPowershell(
+      4242,
+      async (_file, args) => {
+        seenArgs.push(args);
+        return { stdout: `${ticks}\r\n` };
+      },
+    );
+
+    expect(probe).toEqual({
+      status: 'found',
+      identity: { key: `start-ms:${expectedMs}`, startedAtMs: expectedMs },
+    });
+    const script = seenArgs[0]?.at(-1) ?? '';
+    expect(script).toContain('[System.Diagnostics.Process]::GetProcessById(4242)');
+    expect(script).toContain('Get-CimInstance Win32_Process -Filter "ProcessId = 4242"');
+  });
+
   it('retries transient empty-directory removal without recursive deletion', async () => {
     const gateDir = path.join(dir, 'lock.reclaim.d');
     await fsp.mkdir(gateDir);
@@ -1285,8 +1308,6 @@ describe('beforeAttempt admission guard during reclaim gate acquisition', () => 
       ) => {
         if (target === legacyGate) {
           legacyStatCount += 1;
-          // 1st stat is top-of-loop reclaimInProgress; 2nd stat is inside
-          // acquireAdvisoryReclaimGate / acquireReclaimGate's legacyReclaimInProgress.
           if (legacyStatCount === 2) {
             held = true;
           }
@@ -1388,9 +1409,6 @@ describe('beforeAttempt admission guard during reclaim gate acquisition', () => 
                   && fs.readdirSync(gateDir).some((entry) => entry.startsWith('gate-') && entry.endsWith('.json'))
                 ) {
                   checksWithOwnGate += 1;
-                  // 1: after findActiveReclaimGate winner check
-                  // 2: before second stale-lock inspection inside quarantine
-                  // 3: right after second stale-lock inspection, before fsp.rename
                   if (checksWithOwnGate >= 3) {
                     held = true;
                   }
@@ -1419,7 +1437,6 @@ describe('beforeAttempt admission guard during reclaim gate acquisition', () => 
   );
 
   it('advisory gate & canonical publish: blocks handle.writeFile when held flips before open(wx) resolves', async () => {
-    // 1) Reclaim gate path (acquireAdvisoryReclaimGate)
     const staleLock = path.join(dir, 'advisory-open-gate-lock');
     const gateDir = `${staleLock}.reclaim.d`;
     await writeStaleLock(staleLock);
@@ -1481,7 +1498,6 @@ describe('beforeAttempt admission guard during reclaim gate acquisition', () => 
       renameSpy.mockRestore();
     }
 
-    // 2) Canonical advisory publish path (publishAdvisoryLock)
     const freshLock = path.join(dir, 'advisory-canonical-open-lock');
     held = false;
     postHeldWriteFiles = 0;
@@ -1527,7 +1543,6 @@ describe('beforeAttempt admission guard during reclaim gate acquisition', () => 
   });
 
   it('strict gate & canonical publishLockRecord: blocks link when held flips before candidate sync resolves and propagates refusal verbatim', async () => {
-    // 1) Reclaim gate path (acquireReclaimGate -> publishLockRecord)
     const staleLock = path.join(dir, 'strict-sync-gate-lock');
     const gateDir = `${staleLock}.reclaim.d`;
     await writeStaleStrictLock(staleLock);
@@ -1595,7 +1610,6 @@ describe('beforeAttempt admission guard during reclaim gate acquisition', () => 
       renameSpy.mockRestore();
     }
 
-    // 2) Canonical strict publish path (withSecurityBoundaryLock -> publishLockRecord)
     const freshLock = path.join(dir, 'strict-canonical-sync-lock');
     held = false;
     postHeldLinks = 0;

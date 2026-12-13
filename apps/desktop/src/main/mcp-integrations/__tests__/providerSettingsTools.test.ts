@@ -4,10 +4,6 @@ import { applyProviderGroupPatch, runProviderSettingsRequest } from '../provider
 import type { ProviderManagementRequest } from '../../../shared/providerManagement.js';
 import type { ProviderGroupCandidate, ProviderGroupConfig, ProviderGroupMember } from '../../../shared/providerGroup.js';
 
-// Unit: provider-groups.md §3/§10 and the settings page (ProviderGroupSection,
-// ProviderGroupAddDialog, SubscriptionFastSetting). The management commands own
-// storage and conflicts; these cases pin the caller adapter's settings-page rules
-// and that every write is a conditional save of the snapshot it just read.
 const member = (key: string, patch: Partial<ProviderGroupMember> = {}): ProviderGroupMember => ({
   key, kind: key === 'local' ? 'local' : key.startsWith('share:') ? 'share' : 'device',
   agentDeviceId: key === 'local' ? null : key.startsWith('share:') ? `share:${key.split(':')[1]}` : key.split(':')[1]!,

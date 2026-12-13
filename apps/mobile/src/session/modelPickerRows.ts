@@ -1,11 +1,3 @@
-/**
- * modelPickerRows —— 模型选择列表「每行展示什么」的派生纯逻辑(**纯逻辑,零 react-native**)。
- *
- * 全部口径对齐桌面 ModelSelector.tsx 的同名函数(rowEffortOf / fastOnOf / fastEditable /
- * budgetDisabledOf / tooltipFor / formatContextWindow),文案对齐桌面 zh-CN common.json
- * (mobile i18n 化后由 models.json catalog 供文案,在使用点求值 i18n.t)。组件只做渲染,
- * 这里可 node 单测。
- */
 import { isCodexGatewayWireModel } from '@cindy/model-providers/classification';
 import { isCustomRoutedProvider } from '@cindy/model-providers/provider-identity';
 import { getModel, modelSupportsFastMode, type ProviderView } from '@cindy/model-providers/registry';
@@ -27,15 +19,10 @@ export function composerModelLabel(modelId: string, catalogName?: string | null,
   return named ?? (id.slice(id.lastIndexOf('/') + 1) || id);
 }
 
-/**
- * budget 档置灰时的行内提示(对位桌面 budgetNeedsApiKey,按远程语境改「被控电脑」)。
- * 函数而非常量:在使用点求值 i18n.t,避免模块顶层冻结语言。
- */
 export function budgetDisabledHint(): string {
   return i18n.t('models.picker.budgetDisabledHint');
 }
 
-/** 行/展开区消费的最小模型形状(SectionModel 与 capabilities MobileModelOption 都满足)。 */
 export interface PickerRowModel {
   id: string;
   efforts: readonly string[];
@@ -45,7 +32,6 @@ export interface PickerRowModel {
   supportsUltrafastMode?: boolean;
 }
 
-/** 上下文窗口 tokens → 紧凑展示("1M" / "272K" / "8192")。移植桌面 formatContextWindow。 */
 export function formatContextWindow(tokens: number): string {
   if (tokens >= 1_000_000) {
     const m = tokens / 1_000_000;
@@ -58,8 +44,6 @@ export function formatContextWindow(tokens: number): string {
   return String(tokens);
 }
 
-// 供应商完整展示名:三个内置 id 对齐桌面 zh-CN settings.providers.<id>.title,
-// 自定义供应商回退目录里的 provider.name(桌面 providerDisplayName 同序)。
 const PROVIDER_TITLE: Record<string, string> = {
   anthropic: 'Anthropic',
   openai: 'OpenAI',
@@ -67,7 +51,6 @@ const PROVIDER_TITLE: Record<string, string> = {
 };
 
 export function providerDisplayTitle(p: Pick<ProviderView, 'id' | 'name'>): string {
-  // Names belong to the source computer, not the phone's signed-in account.
   if (p.id === 'xd') return p.name?.startsWith('Cindy AI · ') ? p.name : PROVIDER_TITLE.xd;
   return PROVIDER_TITLE[p.id] ?? p.name;
 }
@@ -91,7 +74,6 @@ const COMPACT_NUMBER_4 = new Intl.NumberFormat('en-US', {
   useGrouping: false,
 });
 
-/** 对齐桌面 formatModelPriceAmount:小于 1 分保留最多 4 位,否则最多 2 位,不补零。 */
 function compactNumber(value: number): string {
   return (value > 0 && value < 0.01 ? COMPACT_NUMBER_4 : COMPACT_NUMBER_2).format(value);
 }
@@ -104,7 +86,6 @@ function compactPercent(discount: number): string {
   return COMPACT_NUMBER_2.format(discount * 100);
 }
 
-// 各价格维度的缩放比例小于这个阈值时视为浮点噪声,按标准价展示。对齐桌面 modelPriceFormat。
 const MIN_EFFECTIVE_PRICE_GAP = 0.0005;
 
 function inferInputOutputDiscount(
@@ -130,7 +111,6 @@ function inferInputOutputDiscount(
   return gaps.every((gap) => Math.abs(gap - gaps[0]) < 1e-9) ? gaps[0] : undefined;
 }
 
-/** 单价行(对齐桌面 zh-CN priceTip:「输入 $3 · 输出 $15 / 百万 token」);无价返回 null。 */
 export function formatPriceLine(
   price: { inputUsdPerMtok: number; outputUsdPerMtok: number } | undefined,
 ): string | null {
@@ -141,7 +121,6 @@ export function formatPriceLine(
   });
 }
 
-/** 模型选项页的价格块:折后价 + 可选折扣说明。无报价 → null。 */
 export interface PickerPricePresentation {
   title: string;
   amountsLine: string;
@@ -149,12 +128,6 @@ export interface PickerPricePresentation {
   discountPct?: number;
 }
 
-/**
- * 模型选项页价格展示。报价表给标准价;目录 CatalogModel.cost 给折后价(桌面同口径)。
- * 目录缺失时回退报价上的 costDiscount。比例不一致时不挂折扣,避免把混用价当成折后价。
- * v1 通道只有 XD USD 扁平表:明确非 xd 的供应商行不读这张表(对齐桌面 provider-aware
- * 查找);provider === null 是旧被控端扁平回退,仍可用。
- */
 export function presentPickerPrice(args: {
   pricing: MobileModelPricingMap | null;
   provider: ProviderView | null;
@@ -217,10 +190,6 @@ export function presentPickerPrice(args: {
   };
 }
 
-/**
- * 行展开区顶部的元信息行(供应商完整名 · {contextWindow} 上下文 · 快速)。
- * 单价改由 presentPickerPrice 单独成块,对齐桌面 ModelConfigFlyout。全部缺失 → null。
- */
 export function buildRowMetaLine(args: {
   provider: Pick<ProviderView, 'id' | 'name'> | null;
   model: Pick<SectionModel, 'id' | 'contextWindow' | 'supportsFastMode'>;
@@ -234,10 +203,6 @@ export function buildRowMetaLine(args: {
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
-/**
- * effort 档完整展示名(桌面 modelEffortLabel 同序):客户端 i18n → 模型级
- * effortDisplayNames → agent capabilities effortLevels → 简中兼容词表 → 原 id。
- */
 export function effortLabelFor(
   model: Pick<PickerRowModel, 'effortDisplayNames'>,
   effort: string,
@@ -252,11 +217,6 @@ export function effortLabelFor(
 }
 
 
-/**
- * 会话页 composer / 新会话草稿摘要用的 effort 展示名。
- * runtime.effortOptions 来自被控端 zh-CN 兼容快照，这里走 effortLabelFor
- * 按当前 app 语言覆盖（英文 Extra High、简中 超高）。
- */
 export function effortLabelFromRuntime(
   runtime: Pick<MobileSessionRuntimeOptions, 'currentModel' | 'effortOptions'>,
   effort: string | null | undefined,
@@ -275,7 +235,6 @@ export function effortLabelFromRuntime(
   );
 }
 
-/** 父 Pressable 的完整无障碍名称：基础选择动作 + 当前可见元信息的完整语义。 */
 export function modelRowAccessibilityLabel(args: {
   baseLabel: string;
   subscriptionLabel?: string | null;
@@ -287,7 +246,6 @@ export function modelRowAccessibilityLabel(args: {
     .join(', ');
 }
 
-/** 选中行判定:分段模式比 (providerId, modelId) 双键;flat(providerId null)只比模型 id。 */
 export function isSelectedRow(args: {
   providerId: string | null;
   modelId: string;
@@ -300,10 +258,6 @@ export function isSelectedRow(args: {
   );
 }
 
-/**
- * 行级 Fast 可编辑性(桌面 fastEditable 同口径)= agent 能力 hasFastMode ×
- * 该 (供应商, 模型) 条目自己的 supportsFastMode(per-provider 现查,不读拍平列表)。
- */
 export function rowFastEditable(args: {
   provider: ProviderView | undefined;
   modelId: string;
@@ -314,10 +268,6 @@ export function rowFastEditable(args: {
   return modelSupportsFastMode(args.provider, args.modelId, args.agentKind);
 }
 
-/**
- * 某行当前要展示的 effort(桌面 rowEffortOf 同口径):选中行 → live;非选中行 →
- * 注入记忆 → 模型默认。无 effort 档返回 null(行不显示 effort 标签)。
- */
 export function rowEffortOf(args: {
   model: PickerRowModel;
   providerId: string | null;
@@ -337,10 +287,6 @@ export function rowEffortOf(args: {
   return cand && model.efforts.includes(cand) ? cand : model.defaultEffort ?? model.efforts[0] ?? null;
 }
 
-/**
- * 行内 Fast 闪电是否点亮(桌面 fastOnOf 同口径):fastEditable 门控 → 选中行 live fastMode,
- * 非选中行读该 (供应商, 模型) 注入记忆,缺省 false。严格 per-(供应商, 模型),不跨来源串。
- */
 export function rowFastOn(args: {
   model: PickerRowModel;
   providerId: string | null;
@@ -356,12 +302,6 @@ export function rowFastOn(args: {
   return args.memory?.getFast(args.agentKind, args.providerId, args.model.id) ?? false;
 }
 
-/**
- * budget 档置灰判定(桌面 budgetDisabledOf 同口径,key 判定换成被控端 presence 探测):
- * `openai-codex/` 或 `codex/` 前缀且被控端明确无 key 才置灰。自定义/组织供应商目录里的
- * 同前缀模型走该供应商自己的路由,不吃 Cindy 网关 key gate。没传 provider 时保持原前缀判定。
- * 'unknown'(旧被控端 / 拉取失败)不置灰,宁可放行到被控端请求期报错也不误伤。
- */
 export function budgetRowDisabled(
   modelId: string,
   keyStatus: DeviceApiKeyStatus,

@@ -31,7 +31,6 @@ export function AudioPlayerScrubber({ enabled, time, duration, label, valueText,
             pending.current = target;
             onPreview(target);
           } else if (screenReader && Math.abs(target - time) > 0.01) {
-            // VoiceOver adjusts the slider without a touch editing session.
             onSeek(target);
           }
         }} />

@@ -1,11 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { countUpFrames } from '../quota-tray-tube';
 
-// PR #11277 review (Codex P1, 2026-11-18): the tray card's count-up read every displayed amount
-// as an en-US number, so a German "31,17" counted to 3117 and "1.234" to 1.234 before snapping
-// to the real text. Entry: countUpFrames, which CountUp renders frame by frame. Unit tier: pure
-// Intl formatting, no DOM. Minimal failing input: the first row. Every frame must be written the
-// way the final text is, and text no locale writes back exactly must not animate at all.
 const fr = new Intl.NumberFormat('fr').format(1234.5);
 
 describe('countUpFrames', () => {

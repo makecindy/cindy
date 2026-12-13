@@ -10,6 +10,11 @@ const portraits = {
   dash: '../desktop/resources/legacy-teammate-avatars/dash.png',
   lizi: '../desktop/resources/legacy-teammate-avatars/lizi.png',
 };
+const androidPortraits = {
+  cindy: 'assets/bot-presets/cindy.webp',
+  dash: 'assets/bot-presets/dash.webp',
+  lizi: 'assets/bot-presets/lizi.webp',
+};
 
 function extensionInfo() {
   return {
@@ -37,8 +42,6 @@ function configureProject(project, config, platformRoot, projectRoot) {
   fs.copyFileSync(path.resolve(projectRoot, 'modules/cindy-notification-state/ios/NotificationRetirement.swift'), path.join(directory, 'NotificationRetirement.swift'));
   const keychainGroup = `$(AppIdentifierPrefix)${config.ios.bundleIdentifier}.agent-net-notifications`;
   fs.writeFileSync(path.join(directory, 'Info.plist'), plist.default.build({ ...extensionInfo(), CindyAgentNetKeychainGroup: keychainGroup }));
-  // Communication Notifications belongs to the containing app target. Xcode
-  // cannot provision this capability for a notification service extension.
   fs.writeFileSync(path.join(directory, `${TARGET}.entitlements`), plist.default.build({ 'keychain-access-groups': [keychainGroup] }));
   for (const [name, file] of Object.entries(portraits)) {
     fs.copyFileSync(path.resolve(projectRoot, file), path.join(directory, `teammate-${name}.png`));
@@ -83,8 +86,9 @@ module.exports = function withCommunicationNotifications(config) {
     const res = path.join(mod.modRequest.platformProjectRoot, 'app/src/main/res');
     fs.mkdirSync(path.join(res, 'drawable-nodpi'), { recursive: true });
     fs.mkdirSync(path.join(res, 'raw'), { recursive: true });
-    for (const [name, file] of Object.entries(portraits)) {
-      fs.copyFileSync(path.resolve(mod.modRequest.projectRoot, file), path.join(res, 'drawable-nodpi', `cindy_teammate_${name}.png`));
+    for (const [name, file] of Object.entries(androidPortraits)) {
+      fs.rmSync(path.join(res, 'drawable-nodpi', `cindy_teammate_${name}.png`), { force: true });
+      fs.copyFileSync(path.resolve(mod.modRequest.projectRoot, file), path.join(res, 'drawable-nodpi', `cindy_teammate_${name}.webp`));
     }
     fs.writeFileSync(path.join(res, 'raw/cindy_chat_keep.xml'),
       '<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="@drawable/cindy_teammate_*" />');
@@ -102,7 +106,6 @@ module.exports = function withCommunicationNotifications(config) {
     mod.modResults.NSUserActivityTypes = [...new Set([...(mod.modResults.NSUserActivityTypes ?? []), 'INSendMessageIntent'])];
     return mod;
   });
-  // EAS needs extension credentials before prebuild creates the native target.
   const experimental = config.extra?.eas?.build?.experimental ?? {};
   config.extra = { ...config.extra, eas: { ...config.extra?.eas, build: {
     ...config.extra?.eas?.build,

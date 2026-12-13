@@ -10,7 +10,6 @@ const start = source.indexOf('  const openGroupPrimary = () => {');
 const accessibility = source.indexOf('  const accessibilityTitle', start);
 const press = source.indexOf('  const handlePress', accessibility);
 const body = source.slice(start, accessibility) + source.slice(press, source.indexOf('  return (', press));
-// Execute the actual row handler while keeping native rendering out of this unit test.
 const handler = new Function('group', 'statusTarget', 'attention', 'rightStatus', 'groupExpanded',
   'selectionMode', 'onPressSelection', 'onOpenSession', 'onToggleAutomationGroup', 'item',
   ts.transpileModule(`${body}\nreturn handlePress;`, {

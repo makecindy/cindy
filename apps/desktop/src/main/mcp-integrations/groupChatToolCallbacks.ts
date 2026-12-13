@@ -18,9 +18,7 @@ export interface GroupChatToolCallbackDeps {
     sessionId: string | undefined,
     operation: (assertCurrent: () => Promise<void>) => Promise<T>,
   ): Promise<T>;
-  /** Must verify live owner-action authority when a `botSessionLinks.role === 'group'` lane calls a group tool. */
   authorizeGroupLane?(sessionId: string, botId: string): Promise<GroupLaneGrant>;
-  /** Returns active owner-mode `sourceGroup` for `@Cindy` or Bot group turns when live. */
   readLiveGroupSource?(sessionId: string): MessageSourceGroup | undefined;
 }
 
@@ -107,7 +105,6 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
       deps.readLiveGroupSource?.(callerSessionId)?.groupId ??
       service.defaultGroupForSession(callerSessionId);
 
-    // If caller is an active Orca worker, also honor its lead session's group boundary and default group.
     if (db) {
       const [workerLead] = await db.drizzle
         .select({ leadSessionId: orcaTeams.leadSessionId })

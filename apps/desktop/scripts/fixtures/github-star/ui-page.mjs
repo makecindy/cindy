@@ -18,7 +18,6 @@ export default {
     narrow: { about: 'Long translations wrap on a narrow window', viewport: { width: 320, height: 320 } },
   },
   async ready(page) {
-    // The runner reduces motion by default; this fixture explicitly previews animation.
     await page.emulateMedia({ reducedMotion: 'no-preference' });
   },
   async check(page, ui) {

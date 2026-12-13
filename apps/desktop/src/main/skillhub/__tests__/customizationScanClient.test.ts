@@ -58,7 +58,6 @@ describe('bounded customization discovery', () => {
     });
     expect(child.kill).toHaveBeenCalledOnce();
 
-    // A hung/failed run must not poison the next refresh.
     const refresh = client.scan('pi', { workingDirs: ['/project'] });
     child.reply();
     expect(await refresh).toEqual({ items: [], errors: [] });

@@ -1,15 +1,3 @@
-/**
- * 自建中转的本机配置与秘密(按当前账号隔离)。
- *
- * - `config.json`:当前用哪个中转(官方 / 自建)、本机中转的开启设置、部署到服务器的中转记录(一台服务器一条)。
- *   不含秘密。记录列表存在 `deployments`;同时把其中一条写进旧字段 `deployment`,装回旧版本时仍能看到它。
- * - `secrets/<中转ID>.enc`:本机在这个中转上的设备凭证与签名私钥,经 Electron safeStorage
- *   (钥匙串 / DPAPI)加密。Linux 只有明文后端(basic_text)时不保存,直接报不可用。
- *   用户(本机中转 / 部署的服务器中转)与成员(加入的中转)都按中转 ID 各存一份:切走再切回不用重新加入。
- *
- * device-link 的地址、认证方案、token、签名与 REST 都从这里同步读取当前选择(内存缓存,按账号作用域
- * 失效),因此读取不能有异步 IO;写入是原子替换。
- */
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -32,7 +20,6 @@ const CONFIG_VERSION = 2;
 const RELAY_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export type RelayRole = 'owner' | 'member';
-/** 当前中转从哪来:本机开启 / 部署到服务器 / 加入别人的。 */
 export type RelayOrigin = 'host' | 'server' | 'join';
 
 export interface ActiveRelay {
@@ -41,13 +28,8 @@ export interface ActiveRelay {
   baseUrl: string;
   role: RelayRole;
   origin: RelayOrigin;
-  /** 本机在这个中转上的设备 ID。 */
   deviceId: string;
   ownerPublicKey: string;
-  /**
-   * 别人分享给这个账号的中转(§5.5):本账号在那台中转上有自己的网络(只走 V2),`relayId` 是这个网络的 ID,
-   * `ownerPublicKey` 是本账号自己的根公钥。`ownerName` 是分享者在链接里写的名字。
-   */
   shared?: { ownerName: string | null };
 }
 
@@ -56,14 +38,11 @@ export interface RelayHostSettings {
   port: number;
   listenAll: boolean;
   externalUrl: string | null;
-  /** 本机中转数据对应的中转 ID;null = 还没初始化过。 */
   relayId: string | null;
 }
 
-/** 部署到服务器上的中转(本机是其拥有者)。 */
 export interface RelayDeployment {
   sshHostId: string;
-  /** 访问地址:域名或公网 IP(证书签给它)。 */
   address: string;
   baseUrl: string;
   relayId: string;
@@ -71,26 +50,19 @@ export interface RelayDeployment {
   ownerPublicKey: string;
   relayVersion: string;
   deployedAt: string;
-  /** 上次部署 / 升级是否走完;未完成时保留身份,重试不会与服务器上已初始化的数据冲突。 */
   complete: boolean;
 }
 
 export interface RelayConfig {
   version: typeof CONFIG_VERSION;
-  /** null = 使用 Cindy 官方中转。 */
   active: ActiveRelay | null;
   host: RelayHostSettings;
-  /** 部署到服务器的中转,按部署顺序;中转 ID 与 SSH 主机都不重复。 */
   deployments: RelayDeployment[];
 }
 
-/** 本机在某个中转上的秘密。 */
 export interface RelaySecrets {
-  /** 旧版(V1)中转凭证;只走 V2 的网络为空字符串,此时必有 `agentNet`。 */
   credential: string;
-  /** Ed25519 私钥种子(base64url)。 */
   seed: string;
-  /** V2 keys use this same account-scoped safeStorage boundary, never renderer state or plaintext JSON. */
   agentNet?: {
     version: 2;
     signingPrivateKey: string;
@@ -189,7 +161,6 @@ function parseDeployment(raw: unknown): RelayDeployment | null {
   };
 }
 
-/** 新版本存 `deployments`;只有旧字段 `deployment` 时(旧版本写的)按一条读入。重复的中转或服务器只留第一条。 */
 function parseDeployments(value: Record<string, unknown>): RelayDeployment[] {
   const raw = Array.isArray(value.deployments) ? value.deployments : [value.deployment];
   const result: RelayDeployment[] = [];
@@ -206,7 +177,6 @@ function parseConfig(raw: unknown): RelayConfig {
   if (!raw || typeof raw !== 'object') return structuredClone(DEFAULT_CONFIG);
   const value = raw as Record<string, unknown>;
   const host = (value.host ?? {}) as Partial<RelayHostSettings>;
-  // 第 1 版没有设备签名:它的中转身份与凭证不再可用,只保留本机中转的端口等设置。
   const current = value.version === CONFIG_VERSION;
   return {
     version: CONFIG_VERSION,
@@ -222,7 +192,6 @@ function parseConfig(raw: unknown): RelayConfig {
   };
 }
 
-/** 写给旧版本看的那一条:正在用的优先,否则第一条。 */
 function legacyDeployment(config: RelayConfig): RelayDeployment | null {
   return config.deployments.find((d) => d.relayId === config.active?.relayId) ?? config.deployments[0] ?? null;
 }
@@ -236,7 +205,6 @@ function readSecretsFile(relayId: string): RelaySecrets | null {
   try {
     const encrypted = fs.readFileSync(secretsFile(relayId), 'utf8');
     const parsed = JSON.parse(safeStorage.decryptString(Buffer.from(encrypted, 'base64'))) as Partial<RelaySecrets>;
-    // 只走 V2 的网络没有旧版凭证(空字符串),但必须带着 V2 身份。
     const credentialOk = isString(parsed.credential) || (parsed.credential === '' && Boolean(parsed.agentNet));
     return credentialOk && typeof parsed.credential === 'string' && isString(parsed.seed)
       ? { credential: parsed.credential, seed: parsed.seed, ...(parsed.agentNet ? { agentNet: parsed.agentNet } : {}) } : null;
@@ -246,13 +214,11 @@ function readSecretsFile(relayId: string): RelaySecrets | null {
   }
 }
 
-/** 第 1 版的秘密文件:不再使用,迁移时删掉,不让旧凭证留在磁盘上。 */
 function removeLegacySecrets(): void {
   for (const name of ['credential.enc', 'owner-credential.enc']) {
     try {
       fs.rmSync(relayDataPath(name), { force: true });
     } catch {
-      // 尽力而为
     }
   }
 }
@@ -289,13 +255,10 @@ export function readRelaySecrets(relayId: string, options?: { fresh?: boolean })
   return cachedSecrets(load(), relayId);
 }
 
-/** 当前使用的自建中转与秘密;使用官方中转时返回 null。同步、无 IO(命中缓存时)。 */
 export function activeSelfHostedRelay(): ActiveSelfHostedRelay | null {
-  // 账号作用域还没提交时(启动早期 / 登出)一律走官方中转,不读任何账号私有文件。
   if (!getActiveAppSession().dataOwnerId) return null;
   const state = load();
   const active = state.config.active;
-  // 秘密缺失(钥匙串被清 / 换机):退回官方,避免拿空凭证无限重连。
   const secrets = active ? cachedSecrets(state, active.relayId) : null;
   if (!active || !secrets) return null;
   return {
@@ -311,12 +274,10 @@ export function activeSelfHostedRelay(): ActiveSelfHostedRelay | null {
   };
 }
 
-/** 当前中转的来源(界面区分本机中转 / 服务器中转 / 加入的中转)。 */
 export function activeRelayOrigin(): RelayOrigin | null {
   return activeSelfHostedRelay() ? load().config.active!.origin : null;
 }
 
-/** 启动时把本模块登记为 device-link 的中转来源(见 selfHostedRelayRouting.ts)。 */
 export function installSelfHostedRelayRouting(): void {
   setSelfHostedRelaySource(activeSelfHostedRelay);
 }
@@ -334,7 +295,6 @@ function writeAtomically(file: string, content: string): void {
 }
 
 function requireSignedIn(): void {
-  // 未登录(没有账号作用域)时拒绝写入,不把私有状态落到临时命名空间。
   if (!getActiveAppSession().dataOwnerId) throw new Error('NOT_SIGNED_IN');
 }
 
@@ -359,7 +319,6 @@ export function deleteRelaySecrets(relayId: string): void {
   load().secrets.set(relayId, null);
 }
 
-/** 测试与账号切换后强制重新读取。 */
 export function invalidateRelayConfigCache(): void {
   cache = null;
 }

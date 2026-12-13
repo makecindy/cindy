@@ -1,10 +1,4 @@
 // @vitest-environment jsdom
-//
-// Codex 子代理卡与 Claude 子代理卡的形态一致性回归。
-//
-// Cindy 的子代理 UI 只有一张卡(AgentTaskCard):Claude 靠 SDK 的 task_progress 驱动,
-// Codex 此前没有数据源、只能渲染一句「已启动」就地收口。补上子线程实时事件后,两者必须
-// 长得一样 —— 同样的 provider·状态·tokens·工具调用数·耗时,且 codex 不多出冗余文案。
 
 import { render } from '@testing-library/react';
 import type { ReactNode } from 'react';
@@ -86,7 +80,6 @@ describe('AgentTaskCard codex subagent live state', () => {
 
     expect(text).toContain('chat.agentTask.provider.codex');
     expect(text).toContain('chat.agentTask.status.running');
-    // tokens / 工具调用数 / 耗时三项都由 update.usage 驱动,与 Claude 卡同一渲染路径。
     expect(text).toContain('chat.agentTask.tokens:{"count":"143.6k"}');
     expect(text).toContain('chat.agentTask.toolUses');
     expect(text).toContain('2m 50s');
@@ -98,7 +91,6 @@ describe('AgentTaskCard codex subagent live state', () => {
     );
     const text = container.textContent ?? '';
 
-    // 冗余文案:title 与运行状态已经表达了「已启动」,Claude 卡在运行中也没有这行。
     expect(text).not.toContain('chat.agentTask.subagentStarted');
     expect(text).not.toContain('/root/');
     expect(text).toContain('scout');
@@ -106,7 +98,6 @@ describe('AgentTaskCard codex subagent live state', () => {
   });
 
   it('keeps the localized receipt for history replay (no live update)', () => {
-    // 历史回放拿不到 live update(agent_task_update 不落库),回执是唯一可读摘要。
     const { container } = render(<AgentTaskCard toolCall={spawnToolCall()} result="/root/scout" />);
     expect(container.textContent ?? '').toContain('chat.agentTask.subagentStarted');
     expect(container.textContent ?? '').not.toContain('/root/');
@@ -161,11 +152,9 @@ describe('AgentTaskCard codex subagent live state', () => {
       />,
     );
 
-    // Live activity line shows the active running command directly on the card.
     const liveLine = container.querySelector('[data-agent-task-live-activity="true"]');
     expect(liveLine?.textContent).toContain('pnpm --filter @cindy/maker-core test');
 
-    // Expanded inline area shows recent steps + error summary.
     const steps = container.querySelector('[data-agent-task-recent-activities="true"]');
     expect(steps?.textContent).toContain('chat.agentTask.recentActivity');
     expect(steps?.textContent).toContain('translator.ts');
@@ -173,7 +162,6 @@ describe('AgentTaskCard codex subagent live state', () => {
     expect(steps?.textContent).toContain('Permission denied');
     expect(steps?.textContent).toContain('pnpm --filter @cindy/maker-core test');
 
-    // A reachable sidebar opens the Codex run directly from its live card.
     expect(container.querySelector('[data-agent-task-open-subagents="true"]')).toBeTruthy();
   });
 });

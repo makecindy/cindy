@@ -1,7 +1,6 @@
 import { groupUsageCostRows, messageUsageCostRows } from '@cindy/maker-shared/usage-cost-details';
 import type { DbClient } from '../localDb/client/DbClient.js';
 
-/** Read the existing message ledger; billing remains owned by its original writers. */
 export async function readSessionCostDetails(db: DbClient, sessionId: string, clientId?: string) {
   const rows = await db.query<{ clientId: string; role: string; agentMeta: string | null }>(
     clientId ? `WITH target AS (
@@ -38,7 +37,6 @@ export async function readSessionCostDetails(db: DbClient, sessionId: string, cl
       const value = JSON.parse(row.agentMeta ?? '{}');
       if (value && typeof value === 'object' && !Array.isArray(value)) meta = value;
     } catch {
-      /* old metadata */
     }
     return messageUsageCostRows(meta, row.role);
   }));

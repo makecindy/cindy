@@ -1,12 +1,3 @@
-/**
- * MarkdownOutlinePanel — Markdown 文件目录大纲视图。
- *
- * 两种呈现形态共用同一套列表渲染与语义 Token（遵循 DESIGN.md §2 / §5 / §6）：
- * - `rail`：宽容器下并排停靠在正文右侧（1px `--border-default` 分隔，`--surface` 底色，无阴影）。
- * - `popover`：窄容器（如标准右侧栏宽度）下点顶部按钮浮层展开（12px 圆角、`--cmd-palette-bg`、
- *   `--cmd-palette-border`、`--shadow-menu`）。
- */
-
 import { useEffect, useMemo, useRef } from 'react';
 import { X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -37,7 +28,6 @@ export function MarkdownOutlinePanel({
   const { t } = useTranslation();
   const activeBtnRef = useRef<HTMLButtonElement | null>(null);
 
-  // 归一化起始层级：若全文只用 ## / ###，最浅层不额外左缩进，节省窄栏空间。
   const minLevel = useMemo(() => {
     let min = 6;
     for (const h of headings) {
@@ -46,7 +36,6 @@ export function MarkdownOutlinePanel({
     return min;
   }, [headings]);
 
-  // 滚动正文切换活动标题时，确保目录中对应项在可视区内（不抢焦点、不平滑抖动）。
   useEffect(() => {
     const el = activeBtnRef.current;
     if (!el || typeof el.scrollIntoView !== 'function') return;

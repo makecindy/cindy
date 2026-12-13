@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import { lstatSync } from 'node:fs';
 import path from 'node:path';
 
 import type { ContributionRequest } from '../../shared/pluginContributionContract.js';
@@ -56,9 +57,9 @@ export interface PreparedEntry {
   publishingSourceKey: string;
   pinned: boolean;
   directory: string;
+  directoryIdentity?: string;
   filePath: string;
   summary: PreparedPluginContribution;
-  /** An idempotency key for this fixed package submission. */
   idempotencyKey: string;
   expiresAt: number;
 }
@@ -66,7 +67,6 @@ export interface PreparedEntry {
 const entries = new Map<string, PreparedEntry>();
 const TTL_MS = 30 * 60_000;
 
-/** Source and approval are independent gates. Neither proves code authorship. */
 export function readContributionInstallation(instanceId: string, expected?: ContributionInstallationBinding) {
   const ghost = findInstalledGhostByInstanceId(getGhostManager().list(), instanceId);
   if (!ghost) throwIpcError('NOT_FOUND', 'Installed plugin not found');
@@ -78,7 +78,7 @@ export function readContributionInstallation(instanceId: string, expected?: Cont
     ghost.builtin)
     throwIpcError('PERMISSION_DENIED', 'Only an approved, non-reserved public or local installation can be published');
   const record = new PluginMarketLedger(ownerScopedUserDataPath('plugin-market', 'ledger.v1.json'))
-    .installationForAuthorization({ ghostId: ghost.manifest.id, namespace: ghost.namespace });
+    .installationForAuthorizationReadOnly({ ghostId: ghost.manifest.id, namespace: ghost.namespace });
   if (record && (record.scope !== 'public' || record.organizationId !== null))
     throwIpcError('PERMISSION_DENIED', 'Private plugin resources cannot be converted to public');
   if (record?.installed && record.source !== 'market' && record.source !== 'legacy-adopted')
@@ -89,35 +89,57 @@ export function readContributionInstallation(instanceId: string, expected?: Cont
   return { ghost, source };
 }
 
-async function prune(): Promise<void> {
-  const owner = contributionOwnerKey();
-  for (const [id, entry] of entries) {
-    if (entry.pinned || (entry.owner === owner && entry.expiresAt > Date.now())) continue;
-    entries.delete(id);
-    await fs.rm(entry.directory, { recursive: true, force: true }).catch(() => undefined);
+function directoryIdentity(directory: string): string {
+  const stat = lstatSync(directory, { bigint: true });
+  if (!stat.isDirectory() || !stat.ino) throwIpcError('PRECONDITION_FAILED', 'Prepared directory changed');
+  return stat.dev + ':' + stat.ino;
+}
+
+function assertDirectory(directory: string, identity: string): void {
+  if (directoryIdentity(directory) !== identity)
+    throwIpcError('PRECONDITION_FAILED', 'Prepared directory changed');
+}
+
+async function removeArtifact(directory: string, identity: string | undefined) {
+  if (!identity) return;
+  try {
+    assertDirectory(directory, identity);
+    await fs.rm(directory, { recursive: true, force: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
 }
 
-/** Never accepts a source path. Main resolves the exact approved installation. */
+async function prune(assertCurrent?: () => void): Promise<void> {
+  const owner = contributionOwnerKey();
+  for (const [id, entry] of entries) {
+    if (entry.pinned || (assertCurrent && entry.owner !== owner) || (entry.owner === owner && entry.expiresAt > Date.now())) continue;
+    assertCurrent?.();
+    entries.delete(id);
+    await removeArtifact(entry.directory, entry.directoryIdentity).catch(() => undefined);
+  }
+}
+
 export async function prepareInstalledContribution(
   instanceId: string,
   _source: 'manual' | 'ai' = 'manual',
   expected?: ContributionInstallationBinding,
+  assertCurrent?: () => void,
 ): Promise<PreparedPluginContribution> {
-  // Host records the source on its request; the byte snapshot is source independent.
   void _source;
   const owner = contributionOwnerKey();
-  // Every caller owns its own preview. A disposed StrictMode render must not
-  // discard another caller's identical package or idempotency key.
-  return prepare(owner, instanceId, expected);
+  return prepare(owner, instanceId, expected, assertCurrent);
 }
 
 async function prepare(
   owner: string,
   instanceId: string,
   expected?: ContributionInstallationBinding,
+  assertCurrent?: () => void,
 ): Promise<PreparedPluginContribution> {
-  await prune();
+  assertCurrent?.();
+  await prune(assertCurrent);
+  assertCurrent?.();
   assertContributionOwner(owner);
   if ([...entries.values()].filter((entry) => entry.owner === owner && !entry.pinned).length >= 8)
     throwIpcError('PRECONDITION_FAILED', 'Too many prepared contributions');
@@ -130,11 +152,20 @@ async function prepare(
   assertContributionOwner(owner);
   if (snapshot.status !== 'prepared')
     throwIpcError('PRECONDITION_FAILED', 'Plugin package could not be prepared');
-  const directory = await fs.mkdtemp(path.join(app.getPath('temp'), 'cindy-contribution-'));
+  assertCurrent?.();
+  const temp = await fs.realpath(app.getPath('temp'));
+  assertCurrent?.();
+  const directory = await fs.mkdtemp(path.join(temp, 'cindy-contribution-'));
+  const identity = directoryIdentity(directory);
   const filePath = path.join(directory, 'plugin.cindy');
   try {
+    assertCurrent?.();
+    assertDirectory(directory, identity);
     await fs.writeFile(filePath, snapshot.bytes, { flag: 'wx', mode: 0o600 });
+    assertCurrent?.();
+    assertDirectory(directory, identity);
     const inspected = await manager.inspect(filePath);
+    assertCurrent?.();
     assertContributionOwner(owner);
     if ('rejection' in inspected)
       throwIpcError('PRECONDITION_FAILED', `Plugin package validation failed: ${inspected.rejection.reason}`);
@@ -171,9 +202,9 @@ async function prepare(
       sizeBytes: snapshot.bytes.byteLength,
       expiresAt: new Date(expiresAt).toISOString(),
     };
-    // Another caller may have filled the last slot during the asynchronous work.
     if ([...entries.values()].filter((entry) => entry.owner === owner && !entry.pinned).length >= 8)
       throwIpcError('PRECONDITION_FAILED', 'Too many prepared contributions');
+    assertDirectory(directory, identity);
     entries.set(preparedId, {
       owner,
       approvalToken: approval,
@@ -182,6 +213,7 @@ async function prepare(
       publishingSourceKey: JSON.stringify(source),
       pinned: false,
       directory,
+      directoryIdentity: identity,
       filePath,
       summary,
       idempotencyKey: crypto.randomUUID(),
@@ -191,12 +223,12 @@ async function prepare(
       const entry = entries.get(preparedId);
       if (!entry || entry.pinned) return;
       entries.delete(preparedId);
-      void fs.rm(entry.directory, { recursive: true, force: true }).catch(() => undefined);
+      void removeArtifact(entry.directory, entry.directoryIdentity).catch(() => undefined);
     }, TTL_MS);
     timer.unref();
     return summary;
   } catch (error) {
-    await fs.rm(directory, { recursive: true, force: true }).catch(() => undefined);
+    await removeArtifact(directory, identity).catch(() => undefined);
     throw error;
   }
 }
@@ -206,11 +238,13 @@ export function getPreparedContribution(preparedId: string): PreparedEntry {
   if (!entry || entry.expiresAt <= Date.now())
     throwIpcError('PRECONDITION_FAILED', 'Prepared contribution expired');
   assertContributionOwner(entry.owner);
+  if (entry.directoryIdentity) assertDirectory(entry.directory, entry.directoryIdentity);
   return entry;
 }
 
 export function assertPreparedInstallation(entry: PreparedEntry): void {
   assertContributionOwner(entry.owner);
+  if (entry.directoryIdentity) assertDirectory(entry.directory, entry.directoryIdentity);
   const current = readContributionInstallation(entry.summary.instanceId).ghost;
   if (
     !current ||
@@ -246,7 +280,7 @@ export async function releasePreparedContribution(preparedId: string): Promise<v
   const entry = entries.get(preparedId);
   if (!entry) return;
   entries.delete(preparedId);
-  await fs.rm(entry.directory, { recursive: true, force: true }).catch(() => undefined);
+  await removeArtifact(entry.directory, entry.directoryIdentity).catch(() => undefined);
 }
 
 onQuit('plugin-contribution-previews', async () => {

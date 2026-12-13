@@ -1,12 +1,3 @@
-/**
- * Local history of the Cindy balance, used to estimate daily burn for the menu bar.
- *
- * The server only reports the current balance, so main records what it observes. Rises
- * (top-ups, grants) are ignored; only drops count as spending. Samples older than the
- * retention window are dropped on every write, and the file holds amounts only. It lives in
- * the signed-in account's own data folder, so another account never sees it.
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -18,9 +9,7 @@ const log = createLogger('menubar:credit-samples');
 const DAY_MS = 86_400_000;
 export const CREDIT_SAMPLE_RETENTION_MS = 30 * DAY_MS;
 export const CREDIT_BURN_WINDOW_MS = 7 * DAY_MS;
-/** Burn needs at least this much observed history to say anything useful. */
 export const CREDIT_BURN_MIN_SPAN_MS = DAY_MS;
-/** Samples closer together than this replace each other instead of piling up. */
 const MIN_SAMPLE_GAP_MS = 10 * 60_000;
 const MAX_SAMPLES = 2_000;
 
@@ -31,16 +20,12 @@ export interface CreditSample {
 
 interface CreditSampleFile {
   version: 1;
-  /** Account scope plus currency; samples from another account or region are discarded. */
   key: string;
   samples: CreditSample[];
 }
 
-/** Adds a sample, keeping the list sorted, pruned and not denser than one per 10 minutes. */
 export function appendCreditSample(samples: readonly CreditSample[], next: CreditSample, nowMs: number): CreditSample[] {
   const kept = samples.filter((sample) => nowMs - sample.atMs <= CREDIT_SAMPLE_RETENTION_MS && sample.atMs < next.atMs);
-  // Measured from the sample before the newest one: the newest is the running tail of the current
-  // 10 minutes and gets replaced, so frequent reads still leave one sample per 10 minutes.
   const anchor = kept[kept.length - 2];
   if (anchor && next.atMs - anchor.atMs < MIN_SAMPLE_GAP_MS) {
     kept[kept.length - 1] = next;
@@ -50,7 +35,6 @@ export function appendCreditSample(samples: readonly CreditSample[], next: Credi
   return kept.slice(-MAX_SAMPLES);
 }
 
-/** Average daily spending over the last week, or null without a day of history. */
 export function estimateDailyBurn(samples: readonly CreditSample[], nowMs: number): number | null {
   const recent = samples.filter((sample) => nowMs - sample.atMs <= CREDIT_BURN_WINDOW_MS);
   if (recent.length < 2) return null;
@@ -64,7 +48,6 @@ export function estimateDailyBurn(samples: readonly CreditSample[], nowMs: numbe
   return spent / (span / DAY_MS);
 }
 
-/** Largest balance seen recently, the fallback for "full" when the server has no pool totals. */
 export function largestCreditSample(samples: readonly CreditSample[]): number | null {
   let largest: number | null = null;
   for (const sample of samples) {
@@ -75,16 +58,13 @@ export function largestCreditSample(samples: readonly CreditSample[]): number | 
 
 export class CreditSampleStore {
   private cache: CreditSampleFile | null = null;
-  /** File the cache was read from; the path follows the signed-in account. */
   private cachePath: string | null = null;
 
   constructor(private readonly filePath: () => string = () => ownerScopedUserDataPath('menubar-credit-samples.json')) {}
 
-  /** Records an observation and returns the samples recorded under the same key. */
   record(key: string, available: number, atMs: number): CreditSample[] {
     const target = this.filePath();
     const file = this.load(target);
-    // A region or currency change makes old amounts meaningless.
     const base = file.key === key ? file.samples : [];
     const samples = appendCreditSample(base, { atMs, available }, atMs);
     this.cache = { version: 1, key, samples };
@@ -124,7 +104,6 @@ export class CreditSampleStore {
       try {
         fs.rmSync(temp, { force: true });
       } catch {
-        // Nothing else to clean up.
       }
     }
   }

@@ -206,7 +206,6 @@ describe('ReanimatedSwipeable UI-thread full swipe', () => {
 
     act(() => root.render(<ReanimatedSwipeable {...props} />));
 
-    // Simulate a fast flick where onUpdate stopped at -215 but release carried -250 at -1200pt/s.
     act(() => {
       runtime.panConfig?.onActivate?.();
       runtime.panConfig?.onUpdate?.({ translationX: -215, velocityX: -1200 });
@@ -216,9 +215,7 @@ describe('ReanimatedSwipeable UI-thread full swipe', () => {
 
     expect(onFullSwipe).toHaveBeenCalledExactlyOnceWith(SwipeDirection.LEFT);
     expect(onWillOpen).not.toHaveBeenCalled();
-    // Never starts the backward snap spring toward -148.
     expect(runtime.springs).toEqual([]);
-    // Locks full-swipe pill state and sweeps off-screen (-420 - 12 = -432) immediately.
     expect(committed.value).toBe(true);
     expect(captured.translation?.value).toBe(-432);
     expect(captured.rightProgress?.value).toBe(1);
@@ -266,7 +263,6 @@ describe('ReanimatedSwipeable UI-thread full swipe', () => {
     expect(onWillClose).toHaveBeenCalledOnce();
     expect(onClose).toHaveBeenCalledOnce();
     expect(captured.translation?.value).toBe(0);
-    // Spring target is 0 (close), never +148.
     expect(runtime.springs[0]?.toValue).toBe(0);
   });
 
@@ -291,7 +287,6 @@ describe('ReanimatedSwipeable UI-thread full swipe', () => {
       ),
     );
 
-    // Drag past threshold then pull back to -190 before releasing -> normal panel open.
     act(() => {
       runtime.panConfig?.onActivate?.();
       runtime.panConfig?.onUpdate?.({ translationX: -260, velocityX: -300 });
@@ -304,7 +299,6 @@ describe('ReanimatedSwipeable UI-thread full swipe', () => {
     expect(onWillOpen).toHaveBeenCalledWith(SwipeDirection.LEFT, -190);
     expect(runtime.springs[0]?.toValue).toBe(-148);
 
-    // System-canceled drag past threshold must not trigger full swipe.
     onWillOpen.mockClear();
     runtime.springs = [];
     act(() => {
@@ -351,12 +345,10 @@ describe('ReanimatedSwipeable UI-thread full swipe', () => {
     expect(committed.value).toBe(true);
     expect(captured.rightProgress?.value).toBe(1);
 
-    // Rollback via close() clears committed state and returns to 0.
     act(() => ref.current?.close());
     expect(committed.value).toBe(false);
     expect(captured.translation?.value).toBe(0);
 
-    // Trigger again, then verify reset() clears committed state AND right progress.
     act(() => {
       runtime.panConfig?.onActivate?.();
       runtime.panConfig?.onDeactivate?.({ translationX: -280, velocityX: -600 });
@@ -385,7 +377,6 @@ describe('ReanimatedSwipeable UI-thread full swipe', () => {
         </ReanimatedSwipeable>,
       ),
     );
-    // Only onRowLayout writes rowWidth on initial mount; config SharedValues start initialized.
     expect(runtime.sharedValueWrites).toBe(1);
 
     runtime.sharedValueWrites = 0;
@@ -405,7 +396,6 @@ describe('ReanimatedSwipeable UI-thread full swipe', () => {
     );
     expect(runtime.sharedValueWrites).toBe(0);
 
-    // Changing an actual config value writes only that SharedValue.
     act(() =>
       root.render(
         <ReanimatedSwipeable
@@ -448,7 +438,6 @@ describe('ReanimatedSwipeable UI-thread full swipe', () => {
       ),
     );
 
-    // Dragging only to -240 without ever reaching 248 never arms or commits.
     act(() => {
       runtime.panConfig?.onActivate?.();
       runtime.panConfig?.onUpdate?.({ translationX: -240, velocityX: -200 });
@@ -457,8 +446,6 @@ describe('ReanimatedSwipeable UI-thread full swipe', () => {
     expect(onFullSwipe).not.toHaveBeenCalled();
     expect(committed.value).toBe(false);
 
-    // Once armed at -248, slight fingertip roll-off on lift (-240, velocityX +400)
-    // stays inside the 12pt hysteresis band (>= 236) where the label is still visible -> commits!
     act(() => ref.current?.reset());
     onWillOpen.mockClear();
     runtime.timings = [];
@@ -471,7 +458,6 @@ describe('ReanimatedSwipeable UI-thread full swipe', () => {
     expect(committed.value).toBe(true);
     expect(onWillOpen).not.toHaveBeenCalled();
 
-    // Same hysteresis protection for right full-swipe (+248 -> lift at +240, velocityX -400).
     act(() => ref.current?.reset());
     onFullSwipe.mockClear();
     onWillOpen.mockClear();
@@ -483,7 +469,6 @@ describe('ReanimatedSwipeable UI-thread full swipe', () => {
     expect(onFullSwipe).toHaveBeenCalledExactlyOnceWith(SwipeDirection.RIGHT);
     expect(onWillOpen).not.toHaveBeenCalled();
 
-    // Pulling back past the 12pt hysteresis band (-260 -> -234 < 236) disarms cleanly and settles at panel.
     act(() => ref.current?.reset());
     onFullSwipe.mockClear();
     onWillOpen.mockClear();
@@ -565,13 +550,10 @@ describe('ReanimatedSwipeable UI-thread full swipe', () => {
     expect(onFullSwipe).toHaveBeenCalledExactlyOnceWith(SwipeDirection.LEFT);
     expect(onWillOpen).not.toHaveBeenCalled();
     expect(committed.value).toBe(true);
-    // Stays in place at -252: no full-row slideOut timing and no snap-back spring.
     expect(captured.translation?.value).toBe(-252);
     expect(runtime.timings).toEqual([]);
     expect(runtime.springs).toEqual([]);
 
-    // Nudging the held row (even rightward) while an async action is settling must
-    // neither clear `committed` nor fire `onSwipeableFullSwipe` a second time.
     act(() => {
       runtime.panConfig?.onActivate?.();
       runtime.panConfig?.onUpdate?.({ translationX: 10, velocityX: 60 });
@@ -582,8 +564,6 @@ describe('ReanimatedSwipeable UI-thread full swipe', () => {
     expect(committed.value).toBe(true);
     expect(captured.translation?.value).toBe(-252);
 
-    // Rollback or non-removing actions can still close cleanly from the held offset,
-    // after which normal dragging works again.
     act(() => ref.current?.close());
     expect(committed.value).toBe(false);
     expect(runtime.springs.some((s) => s.toValue === 0)).toBe(true);

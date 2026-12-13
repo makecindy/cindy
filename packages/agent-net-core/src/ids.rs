@@ -1,5 +1,3 @@
-//! 加密通道内交换的连接号。完整快照带代次并单独确认，重传和乱序都不会复活已作废的号。
-
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -20,7 +18,6 @@ struct Id {
 struct Route {
     path: u64,
     sequence: u32,
-    /// 号不够时先沿用原号，新号到了以后再换。
     waiting: bool,
 }
 
@@ -31,7 +28,6 @@ pub(crate) struct ConnectionIds {
     remote_generation: u64,
     remote_max_sequence: u32,
     routes: Vec<Route>,
-    /// 还没在对端的新快照里消失的作废号。不收到新快照就不能忘，确认包可能先到。
     retired: Vec<u32>,
     generation: u64,
     sent_generation: u64,
@@ -90,7 +86,6 @@ impl ConnectionIds {
         true
     }
 
-    /// 当前路径第一次用号，或换网以后给它换号。返回（线上号，是否换号，是否号不够）。
     pub(crate) fn address(&mut self, path: u64, rotate: bool) -> (u32, bool, bool) {
         let index = self.routes.iter().position(|route| route.path == path);
         if let Some(index) = index
@@ -137,8 +132,6 @@ impl ConnectionIds {
         (rotations, exhausted)
     }
 
-    /// 没在用的号不能分给另一条路径：见过该号的旁观者会把两个地址对上。
-    /// 从没用过的备用号保留；已用过且离开路径的号发通知作废。
     pub(crate) fn retain_paths(&mut self, mut keep: impl FnMut(u64) -> bool) {
         let mut index = 0;
         while index < self.routes.len() {
@@ -162,7 +155,6 @@ impl ConnectionIds {
         matches!(frame.first(), Some(&UPDATE | &ACK))
     }
 
-    /// 只在认证、重放检查之后调用。先验证完整快照，再改本地状态。
     pub(crate) fn receive(&mut self, frame: &[u8], destination: u32) -> Result<u64, PacketError> {
         let generation = u64::from_be_bytes(frame.get(1..9).ok_or(PacketError::Malformed)?.try_into().map_err(|_| PacketError::Malformed)?);
         if generation == 0 {
@@ -228,7 +220,6 @@ impl ConnectionIds {
         if self.ack.is_some() { Some(0) } else { self.due_at }
     }
 
-    /// 返回（明文帧长，是否重传）。最大 107 字节，最小握手 MTU 也放得下。
     pub(crate) fn write(&mut self, now_us: u64, retry_us: u64, out: &mut [u8]) -> Option<(usize, bool)> {
         if let Some(generation) = self.ack.take() {
             out[0] = ACK;

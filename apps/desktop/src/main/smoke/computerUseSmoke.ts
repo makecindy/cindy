@@ -27,7 +27,6 @@ const requested =
   process.env.XDT_ISOLATED === '1' &&
   (process.env.CINDY_CUA_SMOKE === '1' || cursorGoalDemo || desktopPointerSmoke);
 
-/** Explicit, isolated, real-driver smoke. It operates only on its own disposable window. */
 export async function runComputerUseSmokeIfRequested(mainWindow?: BrowserWindow): Promise<void> {
   if (!started && !app.isPackaged && process.env.XDT_ISOLATED === '1'
     && process.env.XDT_UI_MOCK === '1' && process.env.CINDY_CUA_SMOKE === 'folder-picker'
@@ -106,7 +105,6 @@ export async function runComputerUseSmokeIfRequested(mainWindow?: BrowserWindow)
       );
       const first = (result.content as Array<{ text?: string }>)[0];
       const payload = JSON.parse(first?.text ?? '{}') as Record<string, any>;
-      // Keep evidence metadata, never retain the system menu / recent-items AX tree.
       report.lastResult = {
         ok: payload.ok,
         errorCode: payload.errorCode,
@@ -119,8 +117,6 @@ export async function runComputerUseSmokeIfRequested(mainWindow?: BrowserWindow)
       return payload;
     };
     if (desktopPointerSmoke) {
-      // Explicit foreground smoke through the production Cindy MCP/host/driver.
-      // The only click destination is this disposable fixture; no user's apps.
       window.show();
       window.focus();
       const rect = await window.webContents.executeJavaScript(`(() => {
@@ -153,8 +149,6 @@ export async function runComputerUseSmokeIfRequested(mainWindow?: BrowserWindow)
       const clicked = await call('click', { ...pointer, capture_id: fresh.data.capture_id });
       check(clicked.ok, 'fresh desktop click is delivered');
       check(await window.webContents.executeJavaScript("document.getElementById('count').textContent") === '1', 'desktop click reached own fixture exactly once');
-      // This explicit native smoke shares the real HID clock. Capture only after
-      // the click's events have settled; a new picture is not a timing exemption.
       currentStep = 'wait for native input to settle';
       const idleDeadline = Date.now() + 10_000;
       while (powerMonitor.getSystemIdleTime() < 3) {
@@ -191,8 +185,6 @@ export async function runComputerUseSmokeIfRequested(mainWindow?: BrowserWindow)
       return;
     }
     if (cursorGoalDemo) {
-      // Exercise the real MCP -> host -> native driver path, without clicks or typing.
-      // Closing the disposable fixture ends the demo; otherwise it lasts two minutes.
       let previousSession: unknown;
       for (let step = 0; step < 12 && !window.isDestroyed(); step += 1) {
         const bounds = window.getContentBounds();
@@ -291,8 +283,6 @@ export async function runComputerUseSmokeIfRequested(mainWindow?: BrowserWindow)
         value,
       'independent DOM confirms exact input',
     );
-    // An unknown input now triggers a bounded observation and invalidates the
-    // previous credentials. Obtain an explicit fresh snapshot before clicking.
     state = await call('get_window_state', { ...targetArgs, include_screenshot: false });
     button = windowStateElements(state.data).find(
       (item) => item.role === 'AXButton' && item.label === 'Increment smoke count',
@@ -322,8 +312,6 @@ export async function runComputerUseSmokeIfRequested(mainWindow?: BrowserWindow)
       ],
       timeout_ms: 2000,
     });
-    // The driver deliberately does not trust web AXValue. The DOM oracle above
-    // proves the input independently; preserve unknown instead of claiming success.
     check(
       !textVerification.ok && textVerification.outcome?.status === 'unknown',
       'untrusted web value is not reported as verified',
@@ -406,12 +394,10 @@ export async function runComputerUseSmokeIfRequested(mainWindow?: BrowserWindow)
       postcheckTool: typed.postcheck?.tool,
       outcomeUnknown: typed.data?.outcome_unknown,
     };
-    // Retain the failed input verdict while completing independent recovery cases.
     if (nativeTypingPassed)
       checks.push('bounded postcheck and independent DOM confirm multilingual native typing');
     let dragPassed = true;
     if (process.platform === 'darwin') {
-      // Fixture setup only; the selection itself must be produced by real drag.
       const rect = await window.webContents.executeJavaScript(
         '(()=>{const e=document.getElementById("message");e.value="abcdefghijklmno";e.setSelectionRange(0,0);const r=e.getBoundingClientRect();return {x:r.x,y:r.y}})()',
       );
@@ -438,7 +424,6 @@ export async function runComputerUseSmokeIfRequested(mainWindow?: BrowserWindow)
       report.drag = { passed: dragPassed, effect: drag.data?.effect, outcome: drag.outcome };
       if (dragPassed) checks.push('independent DOM confirms drag selection');
     }
-    // Exercise safe, real driver failure recovery without launching an unrelated app.
     const missingApp = await call('launch_app', { name: `Cindy Smoke Missing ${sessionId}` });
     check(
       !missingApp.ok && missingApp.errorCode === 'APP_NOT_INSTALLED',

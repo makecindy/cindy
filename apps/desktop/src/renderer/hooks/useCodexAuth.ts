@@ -1,11 +1,3 @@
-/**
- * useCodexAuth — ChatGPT/OpenAI OAuth UI hook（走 maker.auth.* Codex IPC）。
- *
- * 系统 Codex CLI 与 Cindy 管理的 OpenAI 连接拥有不同生命周期；本 hook 只管理后者的
- * renderer 状态。登录进度、持久失效原因和初始快照通过确定性状态机合并，避免异步
- * 事件到达顺序改变最终 UI。
- */
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -53,9 +45,7 @@ type CodexAuthMachineState = {
   ui: CodexUiState;
   reconnectReason: string | null;
   reconnectCredentialScope?: 'system-shared' | 'instance-isolated' | 'unknown';
-  /** 成功登录、明确断开或失效广播等持久认证变化的序号。 */
   authRevision: number;
-  /** 登录进度和暂时失败也会推进，用于判断初始快照能否替换当前显示。 */
   eventRevision: number;
 };
 
@@ -141,8 +131,6 @@ function replaceUi(
   ui: CodexUiState,
   revision: 'snapshot' | 'event' | 'auth',
 ): CodexAuthMachineState {
-  // Main's dev write policy is process-wide. Logout broadcasts intentionally omit it, so once
-  // observed it must remain authoritative across local/event state replacements.
   const nextUi: CodexUiState = machine.ui.oauthWritesBlocked
     ? { ...ui, oauthWritesBlocked: true }
     : ui;
@@ -186,22 +174,12 @@ function restoreReconnectOr(
   );
 }
 
-/**
- * 合并 main 快照、push 广播和本地登录动作的纯状态机。
- *
- * `login-pending` 只是瞬时进度，不能让初始快照完全失效。快照若随后带回持久的
- * OAuth 失效原因，状态机只在后台记住原因并保持 pending 画面；cancel/timeout 到达后
- * 再恢复 reconnect-required。真正较新的成功、失效或明确断开广播仍会让旧快照失效。
- */
 function reduceCodexAuthMachine(
   machine: CodexAuthMachineState,
   event: CodexAuthMachineEvent,
 ): CodexAuthMachineState {
   switch (event.type) {
     case 'observer-disabled':
-      // A disabled observer intentionally misses auth broadcasts. Drop the previous
-      // activation's snapshot so re-enabling cannot expose stale recovery state while
-      // the new authoritative getState() request is still pending.
       if (
         machine.ui.kind === 'loading' &&
         machine.reconnectReason === null &&
@@ -250,7 +228,6 @@ function reduceCodexAuthMachine(
         return replaceUi(withReason, snapshot, 'snapshot');
       }
 
-      // 进度或暂时失败比请求发起时更新；普通快照不能把当前画面切回去。
       if (
         machine.ui.kind === 'login-pending' ||
         machine.eventRevision !== event.requestedAt.eventRevision
@@ -320,7 +297,6 @@ function reduceCodexAuthMachine(
   }
 }
 
-/** ChatGPT 连接只认 OAuth；Cindy AI API key 不能让 OpenAI provider 显示为已连接。 */
 export function isChatGptConnectionConnected(
   state: CodexUiState,
   providerConnected: boolean,
@@ -364,14 +340,12 @@ function observeCodexAuthSnapshot(result: CodexLoginResult): void {
   codexCredentialEpoch += 1;
 }
 
-/** 新登录动作产生新的凭证候选；旧账号级探测即使随后成功也不能证明这次登录已恢复。 */
 function beginCodexAuthCredentialAttempt(): void {
   codexCredentialEpoch += 1;
 }
 
 onCodexLoginStarted(beginCodexAuthCredentialAttempt);
 
-/** preload 会把同一个 payload fan-out 给多个 hook；按对象去重，只推进一次全局凭证代次。 */
 function observeCodexAuthStateEvent(payload: object, result: CodexLoginResult): void {
   if (observedCodexAuthEvents.has(payload)) return;
   observedCodexAuthEvents.add(payload);
@@ -383,10 +357,6 @@ function observeCodexAuthStateEvent(payload: object, result: CodexLoginResult): 
   codexCredentialEpoch += 1;
 }
 
-/**
- * 用账号级 app-server RPC 验证 ChatGPT 登录真的可用；本地 auth.json 存在只算候选，
- * 不能直接把失效横幅切成“已恢复”。并发的设置页/横幅观察者共用一次探测。
- */
 export function verifyCodexAuthRecovery(
   candidate: CodexLoginResult,
 ): Promise<CodexRecoveryVerification> {
@@ -401,8 +371,6 @@ export function verifyCodexAuthRecovery(
       await window.electronAPI.maker.usage.getCodexRateLimits();
       accountRpcVerified = true;
     } catch {
-      // 继续读取 authoritative auth state：明确再次失效时应立刻返回 invalid；其它失败保留
-      // 原提示与手动“重新检测”入口。
     }
     try {
       const state = (await window.electronAPI.maker.auth.getState(AGENT_KIND)) as CodexLoginResult;
@@ -410,13 +378,10 @@ export function verifyCodexAuthRecovery(
       if (!state.authenticated && isCodexOAuthReconnectRequired(state.errorReason)) {
         return { status: 'invalid', state };
       }
-      // Main 只有在账号 RPC 对应的 owner / marker / credential 仍未变化，且恢复边界成功
-      // 持久化后才会清掉 recoveryRequiredReason。RPC resolve 本身不等于恢复已提交。
       if (accountRpcVerified && state.authenticated && !state.recoveryRequiredReason) {
         return { status: 'verified' };
       }
     } catch {
-      // 状态也读不到时仍归为检测失败，保留原失效提示与手动“重新检测”入口。
     }
     return epoch === codexCredentialEpoch ? { status: 'failed' } : { status: 'stale' };
   })().finally(() => {
@@ -428,11 +393,6 @@ export function verifyCodexAuthRecovery(
   return run;
 }
 
-/**
- * 将共享 Codex 登录绑定到真实发起它的 React owner。
- *
- * 观察型 useCodexAuth 实例不会获得 lease，因此卸载时不会取消别的窗口发起的登录。
- */
 export function useOwnedCodexLogin(): (
   mode?: 'browser' | 'device-code' | 'local',
 ) => Promise<CodexLoginResult> {
@@ -479,8 +439,6 @@ export function useOwnedCodexLogin(): (
 
 export function useCodexAuth(options?: {
   enabled?: boolean;
-  /** 调用方已确认是本机共享 OpenAI 连接的认证错误；包括没有失效 marker 的普通 401。
-   * 只要求验证候选登录，不更改 Main 凭证或全局错误分类。 */
   recoveryHint?: {
     reason: string;
     credentialScope?: 'system-shared' | 'instance-isolated' | 'unknown';
@@ -573,8 +531,6 @@ export function useCodexAuth(options?: {
       const generation = verificationGenerationRef.current + 1;
       verificationGenerationRef.current = generation;
       setRecoveryCheck('checking');
-      // recoveryHint 只负责把已知的会话错误投影到当前 observer 的 UI，不能参与全局凭证
-      // epoch。多个横幅可能携带不同错误字符串，但它们仍在验证同一份 Main auth snapshot。
       const verification = await verifyCodexAuthRecovery(credentialCandidate);
       if (
         !isObserverActive(observerEpoch) ||
@@ -678,7 +634,6 @@ export function useCodexAuth(options?: {
     });
   }, [enabled, recoveryHintCredentialScope, recoveryHintReason, transition]);
 
-  // 必须先订阅、再读取初始快照，避免两者之间出现漏事件窗口。
   useEffect(() => {
     if (!enabled) return undefined;
     const off = window.electronAPI.maker.auth.onStateChanged((payload) => {
@@ -818,9 +773,6 @@ export function useCodexAuth(options?: {
       setRecoveryCheck('idle');
       transition({ type: 'cancelled' });
     } catch (error) {
-      // Cancel may race with a just-persisted OAuth token. If durable cleanup failed,
-      // keep the UI aligned with Main's authoritative state instead of claiming that
-      // the account disconnected.
       try {
         const raw = await window.electronAPI.maker.auth.getState(AGENT_KIND);
         const result = raw as CodexLoginResult;
@@ -843,8 +795,6 @@ export function useCodexAuth(options?: {
       setRecoveryCheck('idle');
       transition({ type: 'logout-success' });
     } catch (error) {
-      // main 可能在 marker 提交前失败（仍已连接），也可能在 marker 提交后的文件清理阶段
-      // 失败（已权威断开）。重读一次状态，避免 UI 假报成功或永久停在过期连接态。
       try {
         const raw = await window.electronAPI.maker.auth.getState(AGENT_KIND);
         const result = raw as CodexLoginResult;
@@ -854,7 +804,6 @@ export function useCodexAuth(options?: {
           void verifyRecoveredState(result);
         }
       } catch {
-        // 状态查询也失败时保留当前 UI；原始 logout 错误仍交给调用方展示。
       }
       throw error;
     }

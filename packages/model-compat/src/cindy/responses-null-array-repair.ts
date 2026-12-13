@@ -1,21 +1,5 @@
 import { Transform, type TransformCallback } from "node:stream";
 
-/**
- * Repairs Responses output items whose required array fields were serialized as `null`.
- *
- * Some third-party models proxied through a Responses passthrough emit
- * `response.output_item.added` items such as `{ type: 'reasoning', summary: null }` or
- * `{ type: 'message', content: null }`. Codex's `ResponseItem` parser tolerates missing ids and
- * unknown fields but requires these arrays, so the item is dropped and every following
- * `output_text.delta` is discarded as "without active item" (#4251). The wire contract says
- * these fields are arrays, so the only semantics-preserving repair is `null -> []`.
- *
- * Added events also initialize absent summary/content arrays, output_text.text, and
- * function/custom tool argument buffers (#4509). Terminal missing fields are never invented.
- * Item types, ids, call ids and unknown fields pass through byte for
- * byte, and frames that need no repair are re-emitted exactly as received.
- */
-
 interface JsonObject {
   [key: string]: unknown;
 }
@@ -24,13 +8,11 @@ function isObject(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Array fields Codex requires per item type. `reasoning.content` is optional and stays as is. */
 const REQUIRED_ARRAY_FIELDS: Readonly<Record<string, readonly string[]>> = {
   reasoning: ["summary"],
   message: ["content"],
 };
 
-/** Returns the repaired item, or null when the item needs no repair. */
 export function repairResponsesItemNullArrays(
   item: unknown,
 ): JsonObject | null {
@@ -46,10 +28,6 @@ export function repairResponsesItemNullArrays(
   return next;
 }
 
-/** Only added items may initialize missing fields before later deltas populate them.
- * Never apply this to terminal items: empty tool arguments there could execute a
- * different command, and empty text could hide missing upstream output.
- */
 function repairAddedItem(item: unknown): JsonObject | null {
   if (!isObject(item) || typeof item.type !== "string") return null;
   let next = repairResponsesItemNullArrays(item);
@@ -92,13 +70,6 @@ function repairOutputList(output: unknown): unknown[] | null {
   return changed ? next : null;
 }
 
-/**
- * Returns the repaired Responses SSE event, or null when the event needs no repair.
- *
- * Covers `response.output_item.added` / `response.output_item.done` (`event.item`) and every
- * event carrying a full `response.output` array (`response.completed`, `response.incomplete`,
- * non-streaming bodies wrapped by the caller).
- */
 export function repairResponsesEventNullArrays(
   event: unknown,
 ): JsonObject | null {
@@ -121,18 +92,10 @@ export function repairResponsesEventNullArrays(
   return null;
 }
 
-/**
- * A single SSE frame is never larger than a few KiB in practice; a frame that grows past this
- * bound without a delimiter is forwarded verbatim instead of being buffered forever. Failing
- * open here is deliberate: this transform only repairs, it must never turn a working stream
- * into a proxy error.
- */
 const MAX_PENDING_FRAME_BYTES = 16 * 1024 * 1024;
 
-/** One SSE event boundary: a line break (LF or CRLF) followed by an empty line. */
 const FRAME_BOUNDARY = /\r?\n\r?\n/;
 
-/** SSE frame rewriter; unrelated frames are re-emitted byte for byte. */
 export class ResponsesNullArrayRepairTransform extends Transform {
   private readonly decoder = new TextDecoder();
   private pending = "";
@@ -153,8 +116,6 @@ export class ResponsesNullArrayRepairTransform extends Transform {
       }
       return null;
     }
-    // An item frame (including done-only), another output family, or an
-    // unrecognized frame makes output loss ambiguous. Leave it to Codex.
     if (isObject(event) &&
         (event.type === "response.created" || event.type === "response.in_progress")) return null;
     this.diagnoseOrphanText = false;
@@ -165,8 +126,6 @@ export class ResponsesNullArrayRepairTransform extends Transform {
         [event.output, event.response.output].some(
           (output) => output !== undefined && (!Array.isArray(output) || output.length > 0),
         )) return null;
-    // Codex treats response.incomplete as terminal. A generic response.failed
-    // provider error can be retried by the native streaming client.
     return {
       ...event,
       type: "response.incomplete",
@@ -196,8 +155,6 @@ export class ResponsesNullArrayRepairTransform extends Transform {
     const repaired = diagnosis ?? repairResponsesEventNullArrays(event);
     if (!repaired) return frame + delimiter;
     let firstData = true;
-    // Preserve id/retry/comments/extension lines and their original line endings.
-    // Empty later data lines add only trailing JSON whitespace to the SSE data.
     if (diagnosis) frame = frame.replace(/^event:[^\r\n]*/gm, "event: response.incomplete");
     return frame.replace(/^data:[^\r\n]*/gm, () => {
       if (!firstData) return "data:";
@@ -207,10 +164,6 @@ export class ResponsesNullArrayRepairTransform extends Transform {
   }
 
   private drainFrames(): void {
-    // SSE ends a line with LF or CRLF and an event with a blank line, so the four
-    // boundaries `\n\n`, `\r\n\r\n`, `\n\r\n` and `\r\n\n` are all legal and may be
-    // mixed by one upstream (same convention as the proxy's own frame reader).
-    // The matched delimiter is re-emitted verbatim.
     for (;;) {
       const match = FRAME_BOUNDARY.exec(this.pending);
       if (!match) return;
@@ -246,12 +199,6 @@ export class ResponsesNullArrayRepairTransform extends Transform {
   }
 }
 
-/**
- * Builds the repair transform for one upstream response, or null when the body is not a plain
- * (uncompressed) SSE stream. Local Codex Responses routes can also opt into the
- * orphan-text diagnostic. Non-SSE and compressed bodies are left untouched rather than
- * rejected: the repair is best effort and must not change how such responses are delivered.
- */
 export function createResponsesNullArrayRepairTransform(response: {
   contentType: string;
   contentEncoding: string;
@@ -266,11 +213,6 @@ export function createResponsesNullArrayRepairTransform(response: {
   return new ResponsesNullArrayRepairTransform(response.diagnoseOrphanText);
 }
 
-/**
- * Chains response transforms into one so a proxy that accepts a single transform can run
- * several. Bytes flow `head -> ... -> tail`; the chained transform ends only after the tail
- * ends, and an error in any stage fails the whole chain. Null stages are skipped.
- */
 export function chainResponseTransforms(
   ...stages: Array<Transform | null | undefined>
 ): Transform | null {
@@ -298,8 +240,6 @@ class ChainedTransform extends Transform {
       const next = stages[index + 1];
       if (next) stage.pipe(next);
     }
-    // Readable-side backpressure: when the consumer stops reading, stop pulling
-    // from the tail (pipe then throttles every earlier stage) until `_read` runs.
     this.tail.on("data", (chunk: Buffer) => {
       if (!this.push(chunk)) this.tail.pause();
     });

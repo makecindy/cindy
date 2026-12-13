@@ -20,8 +20,6 @@ afterEach(() => {
 });
 
 describe('WeChat reliable worker transactions', () => {
-  // #15765, DB tier: exercise the live lease sweep and the startup sweep against
-  // the same accepted turn and queued image. Delivery recovery must replay only the receipt.
   it.each(['delivery pump', 'restart'])('records a queued image expiry once during %s', (sweep) => {
     const db = createDb();
     const bindingEpoch = 'epoch-1';
@@ -454,9 +452,6 @@ describe('WeChat reliable worker transactions', () => {
     );
   });
 
-  // #6492 unit regression through the real worker transaction: deleting a
-  // companion cancels pending/dispatching input and releases staged attachments.
-  // Restart recovery is covered separately and must continue requeuing input.
   it('cancels deleted companion work without closing authorization or removing final replies', () => {
     const db = createDb();
     activate(db, 'epoch-1', null);
@@ -595,9 +590,6 @@ describe('WeChat reliable worker transactions', () => {
     expect(readTaskStatus(db, 'task-1')).toBe('accepted_running');
   });
 
-  // Regression: beforeProviderStart marks accepted before Pi rejects image input.
-  // Exercise the real worker transaction (db tier); the old dispatching-only CAS
-  // silently left accepted_running blocking all later messages in this session.
   it.each(['dispatching', 'accepted_running', 'waiting_desktop'] as const)(
     'settles a rejected send from %s exactly once and releases the session queue', (status) => {
       const db = createDb();

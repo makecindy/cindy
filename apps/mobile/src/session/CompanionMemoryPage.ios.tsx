@@ -8,7 +8,6 @@ import { ComposerNativeSection as Section } from './ComposerNativeSection';
 import type { CompanionMemoryPageProps } from './CompanionMemoryPage';
 import { COMPANION_MEMORY_TITLE_MAX, companionMemoryDate, companionMemoryFieldLabel } from './useCompanionMemory';
 
-/** Native owns the text while typing; a replaced draft remounts it through `draftGeneration`. */
 function Field({ label, value, onChange, busy, multiline = false }: { label: string; value: string; onChange(value: string): void; busy: boolean; multiline?: boolean }) {
   const text = useNativeState(value);
   return <TextField text={text} onTextChange={onChange} axis={multiline ? 'vertical' : 'horizontal'} maxLength={multiline ? undefined : COMPANION_MEMORY_TITLE_MAX}
@@ -29,7 +28,6 @@ function SearchField({ query, placeholder, label, clearLabel, onChange }: { quer
   </HStack>;
 }
 
-/** SwiftUI rendering of the saved-memories page inside the teammate settings Form. */
 export function CompanionMemoryPage({ memory: m, online, botName, memoryEnabled }: CompanionMemoryPageProps) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();

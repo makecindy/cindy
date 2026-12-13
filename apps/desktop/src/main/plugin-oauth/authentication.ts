@@ -34,12 +34,10 @@ const sameAction = (a: PluginOauthAction, b: PluginOauthAction) =>
   a.expectedRevision === b.expectedRevision;
 const domain = (id: string) => `authenticated-plugin-oauth-v3:${id}`;
 
-/** Persistent signing key with a new boot identifier; ephemeral keys remain per handshake. */
 export class OauthHostIdentity {
   private readonly pair;
   readonly descriptor: PluginOauthPublicIdentity;
   constructor(stored?: OauthSigningKey) {
-    // Production supplies the secure store key. In-memory identities are useful to protocol tests.
     this.pair = stored
       ? {
           privateKey: createPrivateKey({
@@ -187,7 +185,7 @@ export class AuthenticatedOauthHost {
       const key = new OauthBox(),
         id = randomUUID(),
         expiresAtMs = this.now() + PLUGIN_OAUTH_TTL_MS;
-      key.seal(hello.publicKey, domain(id), 'offer', {}); // validate X25519 before any authorization side effect
+      key.seal(hello.publicKey, domain(id), 'offer', {});
       const reply = {
         version: 3 as const,
         id,
@@ -204,7 +202,6 @@ export class AuthenticatedOauthHost {
           peer,
         ),
       );
-      // Retire old keys for new requests; accepted responses keep their original key and lease.
       for (const c of previous) this.connections.delete(c.id);
       this.connections.set(id, {
         id,
@@ -262,8 +259,6 @@ export class AuthenticatedOauthHost {
       try {
         this.assertCurrent(c);
         const result = await this.deps.request(peer, request);
-        // A successful close invalidates the page before the response guard can run.
-        // Release its slot here while still enforcing the guard on the reply.
         if (request.op === 'settings' && request.command.kind === 'close') c.finished = true;
         this.assertCurrent(c);
         if (request.op === 'start') {
@@ -300,7 +295,6 @@ export class AuthenticatedOauthHost {
   }
 }
 
-/** Verify the signed handshake before sending start or opening any authorization page. No legacy identity/channel fallback. */
 export async function authenticateOauthController(deps: {
   target: PluginOauthPeerIdentity;
   trustIdentity(target: PluginOauthPeerIdentity, assertCurrent: () => void): Promise<void>;

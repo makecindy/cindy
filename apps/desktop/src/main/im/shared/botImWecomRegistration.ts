@@ -1,10 +1,3 @@
-/**
- * 伙伴自有企业微信连接的扫码授权会话。
- *
- * 协议与 设置 → IM 机器人 相同(企微 ai/qc 二维码), 但成功的凭证直接落成一条伙伴连接,
- * 不经过 renderer。轮次语义与飞书一致: 每次 begin 推进 runId, 旧轮次的结果一律丢弃;
- * cancel 广播 cancelled 并让在途轮次失效。
- */
 import type {
   WecomAppRegistrationBeginResult,
   WecomAppRegistrationPollResult,
@@ -19,9 +12,7 @@ import type {
 export interface WecomConnectionRegistrationOptions {
   request: () => Promise<WecomAppRegistrationBeginResult>;
   poll: (scode: string) => Promise<WecomAppRegistrationPollResult>;
-  /** 授权成功后落成连接; 抛错即按失败收口。 */
   commit: (success: WecomAppRegistrationSuccessResult, isCurrent: () => boolean) => Promise<void>;
-  /** 轮次之外仍然有效的条件(账号未切换、伙伴仍可用)。 */
   isCurrent: () => boolean;
   onStatus: (status: BotImWecomRegistrationStatus) => void;
 }

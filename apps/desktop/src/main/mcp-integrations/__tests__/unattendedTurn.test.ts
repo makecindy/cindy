@@ -40,7 +40,6 @@ describe('unattended turn marker', () => {
     expect(takeUnattendedPlanReviewDeclines('p')).toBe(0);
     first();
 
-    // 上一轮没收口的记录不能带进下一轮。
     noteUnattendedPlanReviewDeclined('p');
     const second = beginUnattendedTurn('p');
     expect(takeUnattendedPlanReviewDeclines('p')).toBe(0);

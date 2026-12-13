@@ -1,9 +1,6 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { DiscordFinalTextOutbox, type DiscordFinalTextStorage } from '../finalTextOutbox.js';
 
-// unit: complete/drain/hasCompleted are the production durable-delivery entrypoints.
-// Existing streaming tests only cover one process. These minimal restart/receipt inputs cover persisted output,
-// confirmed-prefix replay, unknown POST outcomes, changed authorization, TTL and storage failure without real waits.
 afterEach(() => vi.useRealTimers());
 function harness() {
   let contents: string | null = null;
@@ -21,9 +18,6 @@ function harness() {
   return { create, send, prepare, removeProgress, store, warn, get json() { return JSON.parse(contents!); }, set contents(v: string | null) { contents = v; }, get contents() { return contents; }, offline: () => { ready = false; }, online: () => { ready = true; }, revoke: () => { authorization = 'grant-2'; }, changeIdentity: () => { identity = 'other:owner'; }, advance: (ms: number) => { now += ms; } };
 }
 describe('Discord text-only outbox', () => {
-  // #10002 review: empty terminal text must permit immediate media delivery without a rejected empty POST.
-  // #10002 /4594780091, unit: complete -> persisted ledger -> fresh drain.
-  // A pending final previously lost its progress id, so recovery could never remove it.
   it('removes progress after offline recovery, without coupling cleanup to media', async () => {
     const h = harness(); h.offline(); const first = h.create();
     await first.complete('trigger', 'g/10/20', 'finished', '20|7'); first.stop();
@@ -38,9 +32,6 @@ describe('Discord text-only outbox', () => {
       await restarted.drain(); expect(removeProgress).toHaveBeenCalledOnce();
     } finally { restarted.stop(); }
   });
-  // #10002 /4595193275, unit: real complete -> persisted recovery drain.
-  // Earlier recovery coverage only removed progress successfully. A permanent 403
-  // must not retry that deletion or prevent the next lane's progress cleanup.
   it.each([400, 403])('finishes rejected progress cleanup and continues other lanes after HTTP %s', async status => {
     const h = harness(); h.offline(); const first = h.create();
     await first.complete('first', 'g/10/20', 'first final', '20|7');
@@ -91,7 +82,6 @@ describe('Discord text-only outbox', () => {
     }
   });
 
-  // Recovery invokes drain directly; a held POST must not strand unrelated pending finals.
   it('continues recovery after an uncertain POST while never resending that entry', async () => {
     const h = harness(); h.offline(); const first = h.create();
     await first.complete('first', 'g/10/20', 'unknown');

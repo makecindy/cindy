@@ -1,8 +1,3 @@
-/*
- * Integration. Desktop proxy → real loopback HTTP → production SkillHub binding
- * and a loopback Hub/OSS fixture. A single renamed project Skill is enough to
- * reproduce a committed remote publication whose local profile becomes held.
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -182,18 +177,34 @@ test('cancelling active B while recovery is proving A', {timeout:12000}, async t
   console.log('CROSS', {before,after,cancel,row,snapshot,commits:f.commits.length});
   assert.equal(before.includes(f.name),true);assert.deepEqual(after,before,'cancelling B keeps the historical receipt');assert.equal(row?.version,'1.1.0','remote committed A should reconcile after B is cancelled');
 });
-test('DELETE 404 keeps the historical receipt without replaying it', async t=>{
+test('delete waits for the historical publication receipt and is never replayed', {timeout:12000}, async t=>{
   const c={holdCommit:true,holdDelete:true};const f=await fixture(t,c);
   assert.equal((await f.publish()).success,true);await f.resetRoute(false);
   const before=f.stages();assert.equal(before.length,1);
-  assert.equal((await f.invoke('delete-published',[{name:f.name}],null)).success,true);
+  c.missing=true;
+  assert.equal((await capture(f.invoke('delete-published',[{name:f.name}],null))).code,'REMOTE_RESULT_UNKNOWN');
   await f.resetRoute();const remaining=f.stages();const retry=await capture(f.publish());
-  const cancel=await f.invoke('cancel-publish');
-  console.log('DELETE 404',{remaining,retry,cancel,afterCancel:f.stages().length,requests:f.requests});
-  assert.deepEqual(remaining,before,'a 404 cannot prove deletion, so recovery keeps the receipt');
+  await f.invoke('cancel-publish');
+  assert.deepEqual(remaining,before,'a read 404 cannot settle the publication receipt');
   assert.equal(retry.code,'REMOTE_RESULT_UNKNOWN');
-  assert.equal(f.requestsOf('DELETE','/skills/'+f.name),1,'rebuild and cancel never replay DELETE');
+  assert.equal(f.requestsOf('DELETE','/skills/'+f.name),0,'the unresolved receipt blocks remote deletion');
   assert.deepEqual(f.stages(),before,'cancel keeps the historical receipt');
+  const retired=deferred();
+  const receiptDir=path.join(f.work,before[0]);
+  const remove=fs.rmSync;
+  t.mock.method(fs,'rmSync',(target,options)=>{
+    remove(target,options);
+    if(target===receiptDir) retired.resolve();
+  });
+  c.missing=false;
+  assert.equal((await f.resetRoute()).success,true);
+  await retired.promise;
+  assert.equal((await f.invoke('delete-published',[{name:f.name}],null)).success,true);
+  assert.equal(f.held(),true,'the hold during deletion does not discard its acknowledgement');
+  await f.resetRoute();await f.invoke('cancel-publish');
+  assert.equal(f.requestsOf('DELETE','/skills/'+f.name),1,'rebuild and cancel never replay DELETE');
+  assert.equal(f.commits.length,1,'management does not replay the historical publication');
+  assert.deepEqual(f.stages(),[],'the publication receipt settles before deletion');
 });
 for(const rebuild of [true,false]) test('pre-dispatch retry without cancel rebuild='+rebuild,async t=>{
   const c={holdOnToken:2,missing:true};const f=await fixture(t,c);

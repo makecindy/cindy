@@ -7,11 +7,13 @@ import {
   clearDiscoveredProviderModels,
   getActiveCatalog,
   getActiveCatalogRevision,
+  getActiveCustomProviderConfigs,
   setActiveCatalog,
   setManagedProviders,
   setActiveCatalogChangedListener,
   setAnthropicDiscoveredModels,
   setCustomProviderConfigs,
+  setCustomProviders,
   setDiscoveredCodexModels,
   setDiscoveredProviderMediaModels,
   setDiscoveredProviderModels,
@@ -54,6 +56,22 @@ describe('active catalog revision', () => {
     expect(listener).toHaveBeenCalledOnce();
     expect(listener.mock.results[0]?.value).toMatchObject({ revision: start + 1 });
     expect(listener.mock.results[0]?.value.ids).toContain('gpt-next-live');
+  });
+
+  it('tells saved provider configurations that are not loaded apart from there being none', () => {
+    setCustomProviders([]);
+    expect(getActiveCustomProviderConfigs()).toBeNull();
+    setCustomProviderConfigs([]);
+    expect(getActiveCustomProviderConfigs()).toEqual([]);
+    const config = {
+      id: 'relay',
+      name: 'Relay',
+      runtimes: { codex: { baseUrl: 'https://relay.example/v1', models: [{ id: 'm-1', name: 'M 1' }] } },
+    };
+    setCustomProviderConfigs([config]);
+    expect(getActiveCustomProviderConfigs()).toEqual([config]);
+    setCustomProviders([]);
+    expect(getActiveCustomProviderConfigs()).toBeNull();
   });
 
   it('keeps legacy custom xai isolated across catalog refresh and owner config reload', () => {
@@ -206,9 +224,6 @@ describe('active catalog revision', () => {
   });
 
   it('refreshes xAI catalog metadata and routing without replacing other providers', () => {
-    // registry-free 克隆：server Catalog 可更新 xAI routing/metadata；账号快照只在
-    // computeMerged 阶段决定 membership。这里隔离 registry 实体化层，只验证 provider
-    // plane 更新不会连带替换其他 provider。
     const current = structuredClone(BUNDLED_CATALOG);
     delete (current as { modelRegistry?: unknown }).modelRegistry;
     const incoming = structuredClone(current);

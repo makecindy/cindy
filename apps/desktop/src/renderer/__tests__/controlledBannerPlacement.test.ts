@@ -1,8 +1,3 @@
-/**
- * 依据：远程连接提示重设计（旧输入框宽胶囊 ControlledBanner 退场，改由底栏极简计数胶囊、
- * 头像菜单入口、居中 DeviceStatusModal 及新设备一次性提醒承接）。
- * tier: unit
- */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 

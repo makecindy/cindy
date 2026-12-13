@@ -4,9 +4,6 @@ import { DESKTOP_MOTION, desktopFrameChange } from '../../../shared/remoteDeskto
 
 type NativeFrame = string | NativeCaptureFrame | NativeUnchangedFrame | null;
 
-// Window-only streams can mark the whole picture dirty on each update. For those
-// and older backends, sample the JPEG decoder's reduced CPU image off the paint
-// path. JPEG supports decoding at 1/8 size in each dimension.
 const MOTION_SAMPLE_MS = 150;
 async function jpegMotionSample(bytes: Uint8Array<ArrayBuffer>, width: number, height: number) {
   const desiredWidth = Math.ceil(width / 8);
@@ -40,7 +37,6 @@ function decodeFrameBytes(jpeg: string): Uint8Array<ArrayBuffer> {
     try {
       return decoder.fromBase64(jpeg);
     } catch (error) {
-      // atob reports malformed frames with the renderer's original DOMException.
       if (!(error instanceof SyntaxError)) throw error;
     }
   }
@@ -50,10 +46,6 @@ function decodeFrameBytes(jpeg: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-/** Converts the bounded native fallback frames into the existing WebRTC video
- * transport. Serial pulls/decode keep both IPC and image memory bounded.
- * `read(keyframe)` may answer "unchanged" unless `keyframe` asks for the picture.
- */
 export async function nativeCaptureStream(
   read: (keyframe: boolean) => Promise<NativeFrame>,
   alive: () => boolean,
@@ -68,7 +60,6 @@ export async function nativeCaptureStream(
   refresh(): void;
   hold(): void;
   resume(): boolean;
-  /** Stops pulling frames while nobody watches; unpausing asks for a full picture. */
   setPaused(paused: boolean): void;
 }> {
   const canvas = document.createElement('canvas');
@@ -110,12 +101,8 @@ export async function nativeCaptureStream(
   let timer: ReturnType<typeof setTimeout> | null = null;
   let epoch = 0;
   let lastFrame = performance.now();
-  // The canvas holds no current picture: the next read must return one.
   let needPicture = true;
-  // A display change yields no frames for a while; it must not end the stream.
   let held = false;
-  // A late subscriber or a keyframe request needs a new canvas frame even if
-  // the picture is static. Copy one pixel only on explicit transport feedback.
   const refresh = () => {
     if (!stopped && !paused && !held && !needPicture)
       context.drawImage(canvas, 0, 0, 1, 1, 0, 0, 1, 1);
@@ -125,7 +112,6 @@ export async function nativeCaptureStream(
     const frame = await read(needPicture);
     if (!frame || stopped || !alive() || current !== epoch) return false;
     if (typeof frame === 'object' && 'unchanged' in frame) {
-      // Never accept "unchanged" for a canvas that was cleared meanwhile.
       if (needPicture) return false;
       const now = performance.now();
       cursor(frame.cursor);
@@ -146,11 +132,8 @@ export async function nativeCaptureStream(
       context.drawImage(bitmap, 0, 0);
       const now = performance.now();
       const change = typeof frame === 'string' ? undefined : frame.change;
-      // The capture's own changed area replaces reading pixels back.
       if (typeof change === 'number') report(now, change > DESKTOP_MOTION.changedShare);
       else sample(bytes, bitmap, now);
-      // A fallback frame includes the pointer in its pixels. Clear the last
-      // independent cursor so switching backends cannot leave two pointers.
       cursor(typeof frame === 'string' ? null : frame.cursor);
       needPicture = false;
       lastFrame = now;
@@ -209,8 +192,6 @@ export async function nativeCaptureStream(
     hold: () => {
       held = true;
     },
-    // Drop frames already requested for the previous display; keep the picture.
-    // False when the stream already ended, so the caller rebuilds instead.
     resume: () => {
       if (stopped || stream.getVideoTracks()[0]?.readyState !== 'live') return false;
       held = false;
@@ -226,14 +207,11 @@ export async function nativeCaptureStream(
       if (paused) {
         if (timer) clearTimeout(timer);
         timer = null;
-        // A frame still in flight belongs to the paused period.
         epoch++;
         return;
       }
-      // The capture may have restarted while paused; start from a full picture.
       needPicture = true;
       lastFrame = performance.now();
-      // A pull still in flight schedules the next one itself.
       if (!timer && !pulling) timer = setTimeout(() => void pull(), 0);
     },
   };

@@ -23,7 +23,6 @@ function TopicRow({ deviceId, thread, onSelect }: {
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
-  // The existing reader batches task titles, including on hosts whose topic summaries omit titles.
   const task = useRemoteCompanionQuery<RemoteSession>(deviceId, 'local-db:sessions:get', [thread.id]);
   const session = task.value;
   const available = task.online && !task.error && session?.id === thread.id && session.source === 'bot' && session.status === 'active';
@@ -43,7 +42,6 @@ export function CompanionThreadIndex({ deviceId, deviceName, botId, sessions, on
   const focused = useIsFocused();
   const rows = sessions.filter(row => row.role === 'thread' && row.status === 'active' && row.threadRoot);
   const selection = useRef<{ task: RemoteSession; thread: ProfileSession; owner: ReturnType<typeof getMobileAuthOwner> } | null>(null);
-  // A native sheet may finish dismissing after the original chat header has unmounted.
   useLayoutEffect(() => () => { selection.current = null; }, [deviceId, botId, focused, online]);
   return <CompanionSheet visible={visible} onClose={onClose} initialSnap="full" title={t('groupChat.thread.indexTitle')}
     onClosed={() => {

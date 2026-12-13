@@ -8,7 +8,6 @@ import { htmlImgToImageNode } from './htmlImage';
 
 const previewParser = unified().use(remarkParse).use(remarkGfm);
 
-/** Extract readable text without HTML output or link destinations. */
 export function markdownPreviewText(
   markdown: string,
   options: { includeImageAlt?: boolean; imageFallback?: string } = {},
@@ -16,7 +15,6 @@ export function markdownPreviewText(
   return markdownTextPreview(richAnswerText(markdown), options);
 }
 
-/** Project already-extracted Markdown; fenced examples are literal code. */
 export function markdownTextPreview(
   markdown: string,
   options: { includeImageAlt?: boolean; imageFallback?: string } = {},
@@ -24,9 +22,6 @@ export function markdownTextPreview(
   return projectMarkdownPreview(markdown, options).text;
 }
 
-/** Streaming already-extracted Markdown: recognize an unfinished destination.
- * Synthetic closers never enter the source or final projection, and code nodes
- * remain code. The flag lets a stream skip parsing ordinary URL characters. */
 export function streamingMarkdownPreviewText(markdown: string): { text: string; pendingLink: boolean } {
   return projectMarkdownPreview(markdown, {}, true);
 }
@@ -36,14 +31,10 @@ function projectMarkdownPreview(
   options: { includeImageAlt?: boolean; imageFallback?: string },
   streaming = false,
 ): { text: string; pendingLink: boolean } {
-  // Marked's link regex can backtrack for minutes on short bracketed code spans.
-  // These previews run on Main after DB replies, so use the existing remark parser.
   const source = markdown;
   let root = previewParser.parse(source);
   let pendingLink = false;
   if (streaming && source.includes('](')) {
-    // Parenthesized/angle destinations and optional quoted titles use the same
-    // parser, rather than a second Markdown grammar in the stream accumulator.
     for (const closing of [')'.repeat(32), '>)', '")', "')"]) {
       const continued = previewParser.parse(source + closing);
       const candidates: Nodes[] = [continued];
@@ -72,7 +63,6 @@ function projectMarkdownPreview(
       parts.push(node);
       continue;
     }
-    // Ignore the unused synthetic closing characters after the recovered link.
     if (pendingLink && (node.position?.start.offset ?? 0) >= source.length) continue;
     switch (node.type) {
       case 'text':

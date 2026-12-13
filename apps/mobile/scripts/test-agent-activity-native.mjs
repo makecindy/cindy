@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// Native integration: execute the production Codable schema and freshness policy.
-// ActivityKit itself is unavailable on macOS; only its marker protocol is stubbed.
-// This covers old APNs payloads without timestamps and mixed running/waiting tasks,
-// which TS projection tests cannot detect. The widget is separately iOS-typechecked.
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

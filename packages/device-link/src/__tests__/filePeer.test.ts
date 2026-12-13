@@ -7,6 +7,7 @@ import {
   parseFilePeerFile,
   parseFilePeerPreview,
   parseFilePeerRequest,
+  parseFilePeerVideoCompat,
 } from "../filePeer";
 import { REMOTE_INVOKE_ALLOWLIST } from "../allowlist";
 
@@ -35,7 +36,6 @@ describe("file transfer signaling", () => {
     { action: "offer", sdp: "a".repeat(131073) },
     { action: "close", connection: "../other" },
     { action: "open", connection, url: 1 },
-    // 2026-11-17 session transport: the bounds an Agent-Net peer may ask for are the data channel's.
     { action: "stream-read", connection, ticket: "t", offset: 0, maxBytes: 1 },
     { action: "stream-read", connection, ticket: connection, offset: -1, maxBytes: 1 },
     { action: "stream-read", connection, ticket: connection, offset: 0, maxBytes: 0 },
@@ -90,7 +90,6 @@ describe("file transfer signaling", () => {
       ...base,
       preview: { maxWidth: 513, format: 'webp' },
     });
-    // Unknown/invalid preview shapes must never reject the open request; degrade cleanly to original file.
     for (const bad of [
       undefined,
       null,
@@ -111,11 +110,28 @@ describe("file transfer signaling", () => {
       expect(parseFilePeerPreview(bad)).toBeUndefined();
       expect(parseFilePeerRequest({ ...base, preview: bad })).toEqual(base);
     }
-    // Range reads target original file offsets and ignore any preview hint.
     const range = { start: 0, end: 1023, version: 'a'.repeat(64) };
     expect(parseFilePeerRequest({ ...base, range, preview: { maxWidth: 1024, format: 'webp' } })).toEqual({
       ...base,
       range,
+    });
+  });
+  it("parses optional videoCompat on open requests with or without range and ignores unknown values", () => {
+    const base = { action: "open", connection, url: "xdt-file://local/?path=/tmp/clip.webm" };
+    const range = { start: 0, end: 4095, version: "b".repeat(64) };
+    expect(parseFilePeerVideoCompat("mp4")).toBe("mp4");
+    for (const bad of [undefined, null, "", "h264", "webm", 1, true, {}]) {
+      expect(parseFilePeerVideoCompat(bad)).toBeUndefined();
+      expect(parseFilePeerRequest({ ...base, videoCompat: bad })).toEqual(base);
+    }
+    expect(parseFilePeerRequest({ ...base, videoCompat: "mp4" })).toEqual({
+      ...base,
+      videoCompat: "mp4",
+    });
+    expect(parseFilePeerRequest({ ...base, range, videoCompat: "mp4" })).toEqual({
+      ...base,
+      range,
+      videoCompat: "mp4",
     });
   });
   it("accepts empty files, optional preview marker, and rejects unbounded metadata", () => {

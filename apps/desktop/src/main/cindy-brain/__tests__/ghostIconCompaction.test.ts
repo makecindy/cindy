@@ -27,8 +27,6 @@ import { createPluginResourceProjection } from '../pluginResourceProjection.js';
 import { RemotePluginManagement } from '../remotePluginManagement.js';
 
 async function makeOversizedPng(width = 300, height = 300): Promise<Buffer> {
-  // Deterministic high-entropy RGBA pixels with alpha channel so uncompressed/level-0 PNG
-  // lands around ~360 KiB (> 217 KiB / > 290,000 data URL chars, <= 512 KiB legacy limit).
   const channels = 4;
   const raw = Buffer.alloc(width * height * channels);
   let state = 0x12345678;
@@ -90,7 +88,6 @@ describe('ghostIconCompaction', () => {
     const meta = await sharp(encodedBytes).metadata();
     expect(meta.hasAlpha).toBe(true);
 
-    // Second call hits content-hash LRU cache without touching sharp again.
     let calledAgain = false;
     setSharpForTest((() => {
       calledAgain = true;
@@ -262,17 +259,7 @@ describe('ghostIconCompaction', () => {
     expect(manager.list()[0]).toMatchObject({ enabled: true, approval: { state: 'approved' } });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：compactIconDataUrlForRemoteList 与 createPluginResourceProjection.list()/get()；
-  //   验证 <256 KiB 的中等大 PNG 插件图标在远程列表投影时自动压为 ≤16 KiB WebP 缩略图并保留透明通道、
-  //   小图标零开销跳过 sharp、缓存复用与 portable 缓存隔离、以及 sharp 不可用时优雅回退。
-  // - Bug／规则依据：2026-12-07 航班弱网日志实测 maker:remote-resources:list 单次回包 774 KB；
-  //   此前 <256 KiB 图标全部原样内联，5–10 个插件即膨胀至数百 KB。
-  // - 现有覆盖缺口：原有单测只测 >256 KiB 的超大图标压进 256 KiB，未覆盖 50–200 KiB 常见插件图标在列表中的瘦身与缓存隔离。
-  // - 最小失败输入：4 个携带 ~100 KiB PNG 图标的已装插件在 projection.list() 下的总 JSON 字节数。
-  // - tier：unit（真实 sharp 编码，无网络/定时器）。
   it('远程插件列表将 >16 KiB 常见大图标压为 WebP 缩略图大幅削减回包，小图标零开销透传且不干扰 portable 缓存', async () => {
-    // <= 16 KiB icon passes through without loading sharp.
     let sharpCalled = false;
     setSharpForTest((() => {
       sharpCalled = true;
@@ -283,7 +270,6 @@ describe('ghostIconCompaction', () => {
     expect(sharpCalled).toBe(false);
     setSharpForTest(null);
 
-    // Construct a ~95 KiB PNG (~127 KB base64, well below the 256 KB portable threshold that previously bypassed compaction).
     const makeMediumPng = async (seedBase: number): Promise<string> => {
       const width = 200;
       const height = 200;
@@ -340,7 +326,6 @@ describe('ghostIconCompaction', () => {
     const listJsonBytes = Buffer.byteLength(JSON.stringify(listed));
     expect(listJsonBytes).toBeLessThan(rawTotalChars * 0.2);
 
-    // Repeat list() hits content-hash cache without invoking sharp again.
     let calledAgain = false;
     setSharpForTest((() => {
       calledAgain = true;
@@ -353,7 +338,6 @@ describe('ghostIconCompaction', () => {
     expect(listedAgain.revision).toBe(listed.revision);
     expect(calledAgain).toBe(false);
 
-    // Uncached icon with sharp unavailable gracefully falls back to original without throwing.
     const uncachedIcon = await (async () => {
       setSharpForTest(null);
       const url = await makeMediumPng(0x9999);

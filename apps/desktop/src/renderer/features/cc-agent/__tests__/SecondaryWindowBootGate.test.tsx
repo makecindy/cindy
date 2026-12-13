@@ -110,13 +110,6 @@ describe('SecondaryWindowBootGate', () => {
     setDataOwnerGeneration(null);
   });
 
-  // 测试价值:
-  // - 生产入口与可观察结果: SecondaryWindowBootGate；验证 `?bootSession=/cc-agent/new` 的副窗直接落到
-  //   `/cc-agent/new` 并还原通用新建的路由状态（上次创建工作区、本机继承或远程设备继承），不触发会话解析。
-  // - Bug／规则依据: 左侧导航「新建」支持在新窗口打开，新建副窗需与同窗点击「新建」保持一致的默认工作区行为。
-  // - 现有覆盖缺口: 此前仅覆盖任务与 /bots/* 副窗，未覆盖 /cc-agent/new 启动目标与 bootDevice 透传。
-  // - 最小失败输入: bootSession='/cc-agent/new' 且 bootDevice 为 null / 'local' / 'device-remote'。
-  // - tier: unit（jsdom）。
   it('opens /cc-agent/new directly and preserves generic workspace and device inheritance state', async () => {
     mocks.getBootSessionId.mockReturnValue('/cc-agent/new');
     mocks.getBootDeviceId.mockReturnValue(null);
@@ -174,7 +167,6 @@ describe('SecondaryWindowBootGate', () => {
     );
     expect(mocks.getSessionFor).not.toHaveBeenCalled();
 
-    // Carried remote draft workspace hints reconstruct route state on clean `/cc-agent/new` and fall back to hint deviceName.
     cleanup();
     mocks.navigate.mockReset();
     mocks.getBootSessionId.mockReturnValue(
@@ -219,7 +211,6 @@ describe('SecondaryWindowBootGate', () => {
     expect(mocks.getSessionFor).not.toHaveBeenCalled();
   });
 
-  // Unit regression: these sidebar targets have no local task row at window boot.
   it.each([
     '/bots/mate',
     '/bots/groups/group-1',
@@ -287,15 +278,6 @@ describe('SecondaryWindowBootGate', () => {
     );
   });
 
-  // 测试价值:
-  // - 生产入口与可观察结果: SecondaryWindowBootGate 的预热 spare 待命与热指派握手；验证 spare 在收到
-  //   assign 前停留在 BootGate（不跳回 /cc-agent）、先注册 assign 监听再报 renderer-ready、收到 assign
-  //   后同步活跃 turn、导航到解析路由，并在 BootGate 卸载后仍可靠上报 presentation-ready。
-  // - Bug／规则依据: 会话副窗预热池双阶段握手（renderer-ready / presentation-ready），避免冷启动卡顿
-  //   与导航卸载取消首帧回报。
-  // - 现有覆盖缺口: 此前仅测冷启动 URL 参数，未覆盖 spare 待命与动态指派。
-  // - 最小失败输入: waitingForAssignment=true 挂载 BootGate，随后通过 onSecondaryWindowAssign 推送指派。
-  // - tier: unit（jsdom）。
   it('waits in spare mode, subscribes before reporting renderer-ready, and emits presentation-ready even after unmount', async () => {
     mocks.waitingForAssignment = true;
     mocks.getBootSessionId.mockReturnValue(null);
@@ -343,7 +325,6 @@ describe('SecondaryWindowBootGate', () => {
         expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/hot-task-1', { replace: true }),
       );
 
-      // 模拟导航到目标会话路由后 BootGate 立即卸载，presentation-ready 仍必须送达 main
       view.unmount();
       await waitFor(() =>
         expect(notifySecondaryWindowPresentationReady).toHaveBeenCalledExactlyOnceWith(7),

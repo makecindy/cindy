@@ -232,9 +232,6 @@ describe('media download approval and network recovery', () => {
     expect(mocks.release).toHaveBeenCalledOnce();
   });
 
-  // 2026-10-30 线上回归：X 任务的 Seedance 成片连续四次在正好 120 秒失败，字节当时还在以 40 KB/s 到达。
-  // 入口 downloadMediaResult，unit；相邻用例的响应体都瞬时结束，没有覆盖慢速传输。
-  // 最小失败输入：每 20 秒一个分块，持续 5 分钟。
   describe('slow transfers', () => {
     let chunks = 0;
     let end: 'close' | 'stall' = 'close';
@@ -258,7 +255,6 @@ describe('media download approval and network recovery', () => {
       chunks = count;
       end = completion;
     }
-    /** 文件操作全换成内存实现，时序只由假时钟决定；真实磁盘 I/O 跟不上时钟推进，负载高时会拉偏耗时。 */
     async function settle(ctx: MediaDownloadContext) {
       const written: Uint8Array[] = [];
       vi.spyOn(fs, 'mkdtemp').mockResolvedValue('/nonexistent/cindy-media-download');

@@ -13,9 +13,7 @@ import {
 } from './workspacePrefsStore.js';
 
 export interface WorkspacePrefsMirrorDeps {
-  /** 当前可镜像的绑定集合身份；null 表示没有 live binding。 */
   getLiveBindingKey(channel: HookPrefsChannel): string | null;
-  /** multi-team 下只允许向仍处于当前绑定集合的 team 写回。 */
   isMirrorTargetCurrent(channel: HookPrefsChannel, teamId: string | null): boolean;
   getRemoteSnapshotGeneration(channel: HookPrefsChannel): number;
   getRemotePrefs(channel: HookPrefsChannel): Promise<HookPrefsView>;
@@ -34,7 +32,6 @@ export interface WorkspacePrefsMirrorDeps {
 
 export interface WorkspacePrefsMirror {
   (channel: HookPrefsChannel): Promise<void>;
-  /** 账号 owner 切换时失效旧回调，并允许新 owner 立即启动独立 flight。 */
   invalidateOwnerBoundary(): void;
 }
 
@@ -47,10 +44,6 @@ function completePatch(row: HookWorkspacePrefs): HookPrefsPatch {
   };
 }
 
-/**
- * 每个渠道只允许一轮重连镜像在途。server clean 行只落本机；只有仍为当前正本的
- * dirty 行会写回，避免旧 prefs.get 快照覆盖稍后到达的 /model 更新。
- */
 export function createWorkspacePrefsMirror(
   deps: WorkspacePrefsMirrorDeps,
 ): WorkspacePrefsMirror {
@@ -131,8 +124,6 @@ export function createWorkspacePrefsMirror(
           continue;
         }
         deps.onLocalPrefsChanged(channel, { before, server: remote.prefs });
-        // 回调里可能又写了这个渠道的行并要求再镜像一轮(共用配置投影、项目改名搬移);
-        // 这一轮此刻还占着 flight, 那次请求只能由这里接着跑。
         if (requestedGeneration !== triggerGeneration(channel)) continue;
         return;
       } catch (error) {

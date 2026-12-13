@@ -50,7 +50,6 @@ describe('native cloud MCP credentials', () => {
     expect(screen.getByText('https://example.com/mcp')).toBeTruthy();
     expect(screen.getByText('X-API-Key')).toBeTruthy();
     expect(f.manage.mock.calls.filter(([c]) => c.operation !== 'list')).toHaveLength(0);
-    // The page header reloads the category; the section offers a retry only after a failure.
     expect(screen.queryByRole('button', { name: 'cloudSettings.reload' })).toBeNull();
   });
   it('does not interpret blank token or closing the form as credential removal', async () => {
@@ -70,7 +69,6 @@ describe('native cloud MCP credentials', () => {
     const save = screen.getAllByRole('button', { name: 'settings.mcp.save' })[0];
     fireEvent.click(save);
     fireEvent.click(save);
-    // How it ended is a toast, as the client's MCP page says a save.
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith('settings.mcp.toast.updated'));
     expect(toast.success).toHaveBeenCalledTimes(1);
     expect(f.manage.mock.calls.filter(([c]) => c.operation === 'run')).toHaveLength(1);
@@ -105,7 +103,6 @@ describe('native cloud MCP credentials', () => {
     });
     fireEvent.change(f.token, { target: { value: 'synthetic-secret' } });
     fireEvent.click(screen.getAllByRole('button', { name: 'settings.mcp.save' })[0]);
-    // Read back on its own from the operation 2 s later (no 「检查授权状态」 button).
     await waitFor(
       () => expect(spy.mock.calls.some(([c]) => c.operation === 'status')).toBe(true),
       { timeout: 4_000 },
@@ -116,7 +113,6 @@ describe('native cloud MCP credentials', () => {
   }, 10_000);
 });
 
-// Add, edit and delete use the local dialog and delete confirmation.
 describe('native cloud MCP servers', () => {
   const open = async () => {
     Object.assign(window, {
@@ -164,7 +160,6 @@ describe('native cloud MCP servers', () => {
     expect(f.runs()[0]).toMatchObject({
       values: { name: 'Team Tools 2', url: 'https://example.com/sse', transport: 'sse' },
     });
-    // The first server has a token and a header: the dialog says why its URL cannot move yet.
     fireEvent.click(screen.getAllByRole('button', { name: 'settings.mcp.editAria' })[0]);
     expect(screen.getByText(/cloudSettings\.mcpClearCredentialsBeforeUrl/)).toBeTruthy();
     fireEvent.change(field('url'), { target: { value: 'https://example.org/mcp' } });

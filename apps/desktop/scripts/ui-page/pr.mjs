@@ -1,11 +1,8 @@
-// `pr.md`: the run described for the PR template's「UI 变化」section. The last line is a
-// placeholder that `pnpm ui:check:publish` replaces with the published screenshots.
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const PLATFORM = { darwin: 'macOS', win32: 'Windows', linux: 'Linux' };
 
-// Arguments are pasted back into a shell, so quote anything a shell would expand.
 const shellArg = (arg) =>
   /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`;
 
@@ -59,7 +56,6 @@ export function prSnippet(summary, argv) {
         `  - 对照两侧都用当前版本：${page.compare.currentOnBothSides.map((file) => `\`${file}\``).join('、')}`,
       );
   }
-  // `--focus` measurements: the last capture where the element was visible, before → now.
   for (const variant of variants) {
     const now = variant.focus?.at(-1);
     if (!now) continue;
@@ -90,11 +86,8 @@ export function prSnippet(summary, argv) {
 const THEMES = ['light', 'dark'];
 
 const captureName = (file) => path.basename(file, '.png').replace(/\.focus$/, '');
-// `--focus` crops when the run made them, so the changed element is legible in the PR.
 const shotsOf = (variant) =>
   variant?.focus?.length ? variant.focus.map((item) => item.file) : (variant?.screenshots ?? []);
-// One capture of a before/after pair. The crop is used only when both sides have it: the
-// element may exist on one side only, and a crop next to a full page is not comparable.
 const pairedShots = (before, after, name) => {
   const crop = (variant) => variant.focus?.find((item) => item.capture === name)?.file;
   const full = (variant) => variant.screenshots.find((file) => captureName(file) === name);
@@ -103,11 +96,6 @@ const pairedShots = (before, after, name) => {
   return { before: b ?? null, after: a };
 };
 
-/**
- * Captures for the PR description, as rows of side-by-side columns. With `--compare`: every
- * capture whose before and after differ, 改前 | 改后, in run order. Otherwise: each scenario's
- * last capture, Light | Dark. `cases` limits the scenarios.
- */
 export async function prShots(summary, dir, { cases } = {}) {
   const variants = summary.variants.filter(
     (variant) => variant.role === 'after' && (!cases?.length || cases.includes(variant.case)),
@@ -120,7 +108,6 @@ export async function prShots(summary, dir, { cases } = {}) {
       const before = summary.variants.find(
         (other) => other.role === 'before' && other.id === variant.id,
       );
-      // No pre-change render: nothing this page loads changed since the ref.
       if (!before) continue;
       for (const name of variant.screenshots.map(captureName)) {
         const { before: pair, after: file } = pairedShots(before, variant, name);

@@ -5,7 +5,6 @@ import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionAc
 import { getSessionDeviceId, remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import type { ReactNode } from 'react';
 
-/** Resolve the execution owner before reading its phase; remote IDs are not local sessions. */
 export function TeammateProcessStatus({ sessionId, children }: { sessionId?: string; children: ReactNode }) {
   const { t } = useTranslation();
   const deviceId = useSyncExternalStore(remoteProjectsStore.subscribe,

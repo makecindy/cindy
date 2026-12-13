@@ -8,7 +8,6 @@ import { fileIdentity } from './uninstallJournal';
 
 const log = createLogger('skillhub:registry-reconciliation');
 
-/** Background scan maintenance is a writer too; stale scan snapshots grant no writes. */
 export async function reconcileScannedInstall(
   record: { skillName: string; installPath: string; entry: StoredInstall },
   orphan: boolean,
@@ -31,9 +30,7 @@ export async function reconcileScannedInstall(
       if (index < 0) return;
       const base = record.installPath.slice(0, index);
       const link = path.join(base || os.homedir(), '.claude', 'skills', record.skillName);
-      // Existing entries belong to their current owner, including external links.
       if (fileIdentity(link) !== null) return;
-      // Keep final validation and link creation synchronous inside the lease.
       fs.mkdirSync(path.dirname(link), { recursive: true });
       if (fileIdentity(record.installPath, true) !== sourceIdentity) return;
       fs.symlinkSync(record.installPath, link, process.platform === 'win32' ? 'junction' : 'dir');

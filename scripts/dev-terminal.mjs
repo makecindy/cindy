@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-/**
- * Launch a declared repository dev script in a dedicated macOS terminal tab
- * (Ghostty when installed, or Terminal.app fallback via CINDY_DEV_TERMINAL).
- *
- * Usage:
- *   pnpm dev:terminal <script> [args...]
- *   pnpm dev:terminal --title "My Tab" <script> [args...]
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -155,12 +147,6 @@ export function buildDarwinDetachedPnpmCommand({
   return `${darwinEnvPrefix(env)}${darwinDetachedTerminalGuardPrefix()}${darwinStaleDevEnvUnset(env)}${darwinStaleCliProxyBridgeUnset()}${hostUnset}cd ${shellSingleQuote(posixRoot)} && ${devEnvPrefix(env, 'darwin')}${hostPrefix}${extraMobileEnvPrefix(env)}${quotedInvocation}; ${exitGuard}`;
 }
 
-/**
- * Opt-in helper for manual macOS dev entrypoints (`dev:host`, `mobile:sim:start`, etc.).
- * Detaches into a named Ghostty / Terminal.app tab when `--detach-terminal` is passed
- * explicitly, or when `CINDY_DEV_TERMINAL_DETACH=1` is set in an interactive human shell
- * (headless callers such as `mobile:sim:up` stay inline so their child-exit supervision works).
- */
 export function maybeDetachDevCommandInDarwinTerminal({
   scriptName,
   label = scriptName,

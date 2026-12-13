@@ -67,7 +67,6 @@ interface Target {
   uninstall: ReturnType<typeof inspectLocalSkillTarget>;
 }
 
-/** Adapt existing SkillHub services, preserving their locks, backups and trash semantics. */
 export function createRemoteSkillsHost(
   options: RegisterSkillhubIpcOptions,
   marketService: SkillhubMarketService,

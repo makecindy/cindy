@@ -1,28 +1,4 @@
 import { prChecksInFlight, prNumberLabel } from '@cindy/maker-shared';
-/**
- * GitContextBadge — 会话顶栏的 git 上下文徽标(session-git-pr-context)。
- *
- * 组成:
- *   - 分支 chip:GitBranch 图标 + 分支名(detached 显示短 sha)。分支按信任度取:
- *     遥测/worktree/远端执行端推断出的真实工作目录 HEAD(可信)→ PR 源分支(head.ref,
- *     worktree 已删时兜底)→ working_dir HEAD(低信任,仅在无 PR 时最后兜底)。
- *     HEAD 变化(用户/agent 切分支)由 useSessionGitContext 实时推送刷新。
- *   - PR chip(最多 MAX_STATUS_QUERIES 条，固定与手动优先级在前):
- *     整组悬停显示 PR 信息，点击固定浮窗；浮窗已固定时再次点击标识，或点浮窗内链接，打开 PR 网页；
- *     右上角齿轮进入设置与关联管理(共享访客除外)。
- *
- * PR 状态视觉:用 lucide 图标形状区分四态(色弱友好),颜色只用已注册 token:
- *   open   GitPullRequest        --diff-add-fg(语义绿,规则 16 豁免色)
- *   draft  GitPullRequestDraft   --text-tertiary
- *   merged GitMerge              --focus-ring(语义蓝;项目无紫 token,不为此新增)
- *   closed GitPullRequestClosed  --error-fg(语义红)
- *   未知(查询失败)               GitPullRequest + --text-tertiary,汇总面板给原因
- *
- * 本机 gh 缺失 / 未登录时(prGuidanceFor):浮窗内提供内置安装和设备码登录入口。
- * 授权成功立即刷新状态。不复用 unresolved 的
- * `--status-bar-accent` 5px 角点(DESIGN.md 该点只表示未解决 review)。
- * SSH / device-link / review 只读任务不提供引导，仍可在浮窗内打开 PR 链接。
- */
 
 import {
   GitBranch,
@@ -68,13 +44,11 @@ import {
 type PrSummary = string | null;
 
 export function GitContextBadge({ session }: { session: Session }) {
-  // A task switch discards transient panels and their pending close timers.
   return <GitContextBadgeContent key={session.id} session={session} />;
 }
 
 function GitContextBadgeContent({ session }: { session: Session }) {
   const [summary, setSummary] = useState<PrSummary>(null);
-  // Owned here, not by a chip: removing the PR it was opened from must not close it.
   const [managerOpen, setManagerOpen] = useState(false);
   const badgeRef = useRef<HTMLDivElement>(null);
   const { t } = useTranslation();
@@ -87,19 +61,15 @@ function GitContextBadgeContent({ session }: { session: Session }) {
     );
   }, [prRefs]);
 
-  // 工作目录 HEAD 的可读分支名(branch 名 / detached 短 sha)。
   const localBranch =
     head?.kind === 'branch'
       ? head.branch
       : head?.kind === 'detached'
         ? `${t('ccAgent.gitContext.detached')} ${head.shortSha}`
         : null;
-  // 首条 PR(固定、手动顺序优先，其次最近提及)的源分支(head.ref);worktree 已删时兜底分支。
   const mostRecentPr = prRefs[0];
   const mostRecentPrStatus = mostRecentPr ? prStatuses.get(prStatusKey(mostRecentPr)) : undefined;
   const prBranch = mostRecentPrStatus?.ok ? mostRecentPrStatus.branch : null;
-  // 优先级:遥测/worktree 真实目录分支(可信)→ PR 源分支 → working_dir 兜底
-  //(仅在无 PR 引用时;有 PR 则宁可留空也不退回共享分支冒充)。
   const branchLabel = pickBranchLabel({
     localBranch,
     prBranch,
@@ -189,17 +159,14 @@ function PrChip({
   const [setupAction, setSetupAction] = useState<PrGuidanceAction | null>(null);
   const { remoteHostId, deviceLinkDeviceId } = session;
   const readOnly = session.source === 'review';
-  // The shared-task host rejects association reads from guests.
   const canManage = !isSharedTaskPeer(deviceLinkDeviceId ?? '');
   const summaryOpen = summary === prRef.id;
   const [settingsOpen, setSettingsOpen] = useState(false);
-  // A remote task's card is read from its computer by the task page; shared-task guests have none.
   const prCard = useSessionPrCard(session.id, prStatusKey(prRef),
     (summaryOpen || settingsOpen) && canManage && !readOnly);
   useEffect(() => {
     if (!prCard || (status?.ok && (status.status === 'merged' || status.status === 'closed'))) setSettingsOpen(false);
   }, [prCard, status]);
-  // 跟进区域的交互保活：指针在区域内、焦点在区域内、设置菜单打开，任一为真都暂停悬停收起。
   const cardHold = useRef({ pointer: false, focus: false, menu: false });
   const panelHovered = useRef(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -269,7 +236,6 @@ function PrChip({
   );
 
   const handleClick = () => {
-    // A second click on an already pinned panel opens the PR page.
     if (summaryOpen && clickedOpen.current) {
       closeSummary();
       void window.electronAPI.openExternal(sessionPrUrl(prRef));
@@ -282,10 +248,8 @@ function PrChip({
     setSummary(prRef.id);
   };
 
-  // Unknown counts stay distinct from a confirmed zero.
   const unresolved = status?.ok ? status.unresolvedCount : null;
   const checks = status?.ok ? (status.checks ?? null) : null;
-  // One check signal in the header; the panel retains every category.
   const CheckIcon = !checks
     ? CircleHelp
     : checks.failed > 0
@@ -372,7 +336,6 @@ function PrChip({
             }}
             onBlur={(event) => {
               pointerFocus.current = false;
-              // Moving into the panel (to reach association management) keeps it open.
               if (panelRef.current?.contains(event.relatedTarget as Node | null)) return;
               if (keyboardPreview.current) {
                 keyboardPreview.current = false;
@@ -385,7 +348,6 @@ function PrChip({
                 event.stopPropagation();
                 closeSummary();
               }
-              // The panel is portaled, so Tab cannot reach it on its own.
               if (event.key === 'Tab' && !event.shiftKey && summaryOpen) {
                 const link = panelRef.current?.querySelector<HTMLAnchorElement>('a');
                 if (link) {
@@ -395,7 +357,6 @@ function PrChip({
               }
             }}
             onClick={(event) => {
-              // A click pins an existing hover preview instead of toggling it closed.
               event.preventDefault();
               handleClick();
             }}
@@ -421,7 +382,6 @@ function PrChip({
                   {unresolved > 99 ? '99+' : unresolved}
                 </span>
               )}
-              {/* Checks no longer gate a merged PR; the panel keeps the details. */}
               {kind !== 'merged' && (
                 <span
                   className={cn(
@@ -470,7 +430,7 @@ function PrChip({
               if (event.key === 'Escape') {
                 event.stopPropagation();
                 closeSummary();
-                pointerFocus.current = true; // Returning focus must not reopen the preview.
+                pointerFocus.current = true;
                 triggerRef.current?.focus();
               } else if (event.key === 'Tab' && event.shiftKey && event.target === panelRef.current?.querySelector('a')) {
                 event.preventDefault();

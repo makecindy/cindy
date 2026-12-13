@@ -1,10 +1,3 @@
-/**
- * 客户端构建期端点自举配置。
- *
- * 运行期业务端点的唯一事实源是 region 对应的 config/endpoint*.json；构建期烘焙
- * region 与 CN/Global 两份清单的 CDN 基址。基址直接取仓内正本的 cdnBaseUrl，
- * 避免再维护一份 production-endpoints.json 镜像。
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +5,6 @@ import { fileURLToPath } from 'node:url';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const CLIENT_BUILD_REGIONS = Object.freeze(['cn', 'global', 'dev']);
 
-/** 规范化并校验构建 region。 */
 export function resolveClientBuildRegion(authRegion) {
   const region = authRegion?.trim() || 'global';
   if (!CLIENT_BUILD_REGIONS.includes(region)) {
@@ -21,7 +13,6 @@ export function resolveClientBuildRegion(authRegion) {
   return region;
 }
 
-/** 返回 region 对应的仓内端点清单正本路径。 */
 export function clientEndpointManifestPath(authRegion, repoRoot = REPO_ROOT) {
   const region = resolveClientBuildRegion(authRegion);
   const fileByRegion = { cn: 'endpoint.json', global: 'endpoint.global.json', dev: 'endpoint.dev.json' };
@@ -72,10 +63,6 @@ export function loadEndpointManifestBaseUrl(options = {}) {
   return normalized;
 }
 
-/**
- * 返回当前构建区域之外的另一份受信任清单基址。CN/Global 互为对端；
- * dev 以 CN 身份运行，仍只把 Global 作为对端。
- */
 export function loadPeerEndpointManifestBaseUrl(options = {}) {
   const region = resolveClientBuildRegion(options.authRegion);
   return loadEndpointManifestBaseUrl({
@@ -84,7 +71,6 @@ export function loadPeerEndpointManifestBaseUrl(options = {}) {
   });
 }
 
-/** Desktop 正式构建所需的公开 Vite 变量。 */
 export function desktopClientBuildEnv({ allowEnvOverride = true, authRegion, repoRoot } = {}) {
   const region = resolveClientBuildRegion(
     authRegion ||
@@ -106,7 +92,6 @@ export function desktopClientBuildEnv({ allowEnvOverride = true, authRegion, rep
   };
 }
 
-/** Mobile/EAS 构建所需的公开变量。 */
 export function mobileClientBuildEnv({ authRegion, repoRoot } = {}) {
   const region = resolveClientBuildRegion(
     authRegion || process.env.EXPO_PUBLIC_CINDY_AUTH_REGION?.trim(),
@@ -120,11 +105,6 @@ export function mobileClientBuildEnv({ authRegion, repoRoot } = {}) {
   };
 }
 
-/**
- * Mobile JS bundle 额外需要对端区域清单基址；CindyDev 还需要 CN Release
- * 清单基址供内部运行时切换。与 mobileClientBuildEnv 分开，避免把这些纯 JS
- * 变量加入 app.config 的既有 Expo extra / runtime fingerprint。
- */
 export function mobileClientBundleEnv(options = {}) {
   const buildEnv = mobileClientBuildEnv(options);
   const authRegion = buildEnv.EXPO_PUBLIC_CINDY_AUTH_REGION;
@@ -146,19 +126,12 @@ export function mobileClientBundleEnv(options = {}) {
   };
 }
 
-/**
- * 合并最终传给 Mobile bundling 子进程的环境。正式构建必须主动删除 runner
- * 可能残留的 CindyDev Release 清单变量，不能只依赖 app.config.js 在子进程内清理。
- */
 export function mobileClientBundleProcessEnv({
   authRegion,
   baseEnv = process.env,
   repoRoot,
 } = {}) {
   const bundleEnv = mobileClientBundleEnv({ authRegion, repoRoot });
-  // These callers build installable iOS/Android Release bundles. Region "dev"
-  // selects endpoints, not Babel's build mode. Do not inherit an agent/server's
-  // development environment into the production Worklets transform.
   const env = { ...baseEnv, ...bundleEnv, NODE_ENV: 'production', BABEL_ENV: 'production' };
   if (bundleEnv.EXPO_PUBLIC_CINDY_AUTH_REGION !== 'dev') {
     delete env.EXPO_PUBLIC_CINDY_DEV_RELEASE_ENDPOINT_MANIFEST_BASE_URL;

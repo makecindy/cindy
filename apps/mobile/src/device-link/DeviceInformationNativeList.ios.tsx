@@ -42,11 +42,6 @@ import { iconSize, spacing } from '@/theme/tokens';
 import type { DeviceInformationNativeListProps } from './DeviceInformationNativeList.types';
 import type { PeerUpdateEntry } from './peerAppUpdateStore';
 
-/**
- * 设备详情(iOS):系统 insetGrouped 分组列表,与设备管理列表、设置页同一套原生观感。
- * 原生负责分组、行、按钮、下拉刷新与读屏;设备图标与 CPU / 内存 / 磁盘的仪表卡片是业务图形,
- * 继续由 React Native 绘制并通过 RNHostView 嵌入(没有对应的原生控件)。
- */
 export function DeviceInformationNativeList({
   glyph,
   title,
@@ -56,7 +51,9 @@ export function DeviceInformationNativeList({
   onOpenRemoteTerminal,
   onImportSessions,
   onOpenProviderShares,
+  onOpenMcpServers,
   update,
+  agentNetUpgrade,
   liveStatus,
   appVersion,
   fields,
@@ -105,7 +102,6 @@ export function DeviceInformationNativeList({
         ]}
         testID="deviceInformation.list"
       >
-        {/* 1. 设备身份:无底色,直接放在页面背景上(远程桌面入口位于顶栏右侧)。 */}
         <Section>
           <HStack
             spacing={spacing.lg}
@@ -143,7 +139,6 @@ export function DeviceInformationNativeList({
           </HStack>
         </Section>
 
-        {/* 2. 远程更新:只在可更新 / 更新中时出现;单独的反馈也放在这一组。 */}
         {update && (updateEntry?.kind === 'available' || updateEntry?.kind === 'updating' || update.feedback) ? (
           <Section
             title={t('devices.management.peerUpdate.sectionTitle')}
@@ -204,7 +199,14 @@ export function DeviceInformationNativeList({
           </Section>
         ) : null}
 
-        {/* 3. 实时负载仪表:原生分组标题 + 刷新按钮;仪表卡片是自绘业务图形,整行透明。 */}
+        {agentNetUpgrade ? (
+          <Section>
+            <VStack modifiers={clearRow}>
+              <RNHostView matchContents={{ vertical: true }}>{agentNetUpgrade}</RNHostView>
+            </VStack>
+          </Section>
+        ) : null}
+
         {liveStatus ? (
           <Section
             header={(
@@ -240,7 +242,6 @@ export function DeviceInformationNativeList({
           </Section>
         ) : null}
 
-        {/* 4. 系统与版本 */}
         <Section title={t('devices.management.systemSection')}>
           <AppVersionRow {...appVersion} entry={versionEntry} />
           {fields.map(({ key, label, value }) => (
@@ -256,7 +257,6 @@ export function DeviceInformationNativeList({
           ))}
         </Section>
 
-        {/* 5. 管理操作:导入、我分享的供应商与重命名为普通行,删除为系统 destructive 行。 */}
         <Section title={t('devices.management.manageSection')}>
           {onOpenRemoteTerminal ? (
             <Button
@@ -280,6 +280,14 @@ export function DeviceInformationNativeList({
               onPress={onOpenProviderShares}
               modifiers={[disabled(busy), tint(colors.textPrimary)]}
               testID="deviceInformation.providerShares"
+            />
+          ) : null}
+          {onOpenMcpServers ? (
+            <Button
+              label={t('settings.mcp.title')}
+              onPress={onOpenMcpServers}
+              modifiers={[disabled(busy), tint(colors.textPrimary)]}
+              testID="deviceInformation.mcpServers"
             />
           ) : null}
           {onEditIcon ? (
@@ -309,10 +317,6 @@ export function DeviceInformationNativeList({
   );
 }
 
-/**
- * Cindy 版本行:版本号与更新探测状态合在同一行。可更新时点按发起确认,已是最新 / 检查失败时
- * 点按重新检查;其余状态只读。
- */
 function AppVersionRow({
   value,
   eligible,

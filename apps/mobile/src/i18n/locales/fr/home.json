@@ -1,8 +1,8 @@
 {
   "drawer": {
-    "openA11y": "Ouvrir la liste des sessions",
-    "closeA11y": "Fermer la liste des sessions",
+    "openA11y": "Ouvrir la liste des tâches",
+    "closeA11y": "Fermer la liste des tâches",
     "home": "Accueil",
-    "empty": "Aucune session"
+    "empty": "Aucune tâche"
   }
 }

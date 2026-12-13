@@ -82,8 +82,6 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-// A direct enterprise SSO login can have a valid membership but no personal privacy consent.
-// Exercise policy discovery, turn capture and the daily upload through the real settings store.
 it('delivers enterprise SSO usage without granting personal analytics consent', async () => {
   closeLegacyConsentMigration();
   const settingsFile = path.join(dir, 'analytics-settings.json');
@@ -104,13 +102,13 @@ it('delivers enterprise SSO usage without granting personal analytics consent', 
     expect(startCompanyUsage()).toBeUndefined();
     expect(ports.fetch).not.toHaveBeenCalled();
     ports.getAuthState.mockReturnValue(state);
-    onAuthChange(); // Enterprise SSO finishes without going through the personal consent dialog.
+    onAuthChange();
     await vi.advanceTimersByTimeAsync(0);
     const record = startCompanyUsage();
     expect(record).toBeTypeOf('function');
     record!([{ model: 'gpt-5', ...counts }]);
     expect(isAnalyticsAllowed()).toBe(false);
-    settingsChanged(isAnalyticsAllowed()); // Auth replay with the personal statistics gate still closed.
+    settingsChanged(isAnalyticsAllowed());
     const opens = vi.spyOn(fs, 'openSync');
     try {
       for (let i = 0; i < 100; i++) startCompanyUsage();
@@ -129,8 +127,6 @@ it('delivers enterprise SSO usage without granting personal analytics consent', 
   } finally { vi.useRealTimers(); }
 });
 
-// Unit, PR #14779: the ACP eligibility test covered an unknown engine, but a known
-// engine without reportsUsage must also be denied before a public model can reach the outbox.
 it('captures only reported public usage from registered ACP engines that declare usage', async () => {
   const batches: unknown[] = [];
   ports.fetch.mockImplementation(async (url, options) => {
@@ -246,9 +242,6 @@ it('keeps the policy until its 12-hour recheck and ignores unchanged identity no
   }
 });
 
-// Unit regression for discussion_r4654181708: the public service previously waited 12 hours
-// after a single offline request. Existing delivery tests only retried via manual refresh.
-// Fake time and synthetic responses verify recovery, durable withdrawal and batch idempotency.
 it.each(['policy', 'withdrawal', 'batch'] as const)(
   'automatically retries a failed %s after five minutes and restores the normal cadence',
   async (failure) => {
@@ -294,7 +287,6 @@ it.each(['policy', 'withdrawal', 'batch'] as const)(
         const file = path.join(dir, 'analytics-settings.json');
         const saved = JSON.parse(readFileSync(file, 'utf8'));
         expect(saved).toMatchObject({ analyticsEnabled: false, privacyConsentAccepted: true });
-        // A durable withdrawal from an older client must also retry while settings are unreadable.
         writeFileSync(file, JSON.stringify({ ...saved, legacyConsentMigrationClosed: 'bad' }));
       }
       await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);

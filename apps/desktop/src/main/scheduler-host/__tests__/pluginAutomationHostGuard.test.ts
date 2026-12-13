@@ -1,4 +1,3 @@
-// Unit tier: actual scheduler runner boundary, two synthetic devices and controlled account replies.
 import { afterEach, expect, it, vi } from 'vitest';
 import type { FireContext, Schedule, ScheduleRunner } from '@cindy/maker-scheduler';
 import { withPluginAutomationHost } from '../pluginAutomationHostGuard.js';

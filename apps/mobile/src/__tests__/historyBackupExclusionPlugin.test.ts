@@ -23,8 +23,6 @@ describe("Android/iOS history backup exclusion and CindyHistoryStorage native co
       ).not.toBe(false);
     }
 
-    // Evaluate the ENTIRE real Expo plugin chain (app.json + app.config.ts) against an AndroidManifest
-    // so any future plugin that overwrites android:fullBackupContent / android:dataExtractionRules fails immediately.
     const { getConfig } = require(
       require.resolve("@expo/config", { paths: [mobileRoot] }),
     ) as {
@@ -74,8 +72,6 @@ describe("Android/iOS history backup exclusion and CindyHistoryStorage native co
       "android:dataExtractionRules": "@xml/secure_store_data_extraction_rules",
     });
 
-    // Verify the shipped expo-secure-store XML rules remain include-only sharedpref (never including files/ or root/)
-    // in both <cloud-backup> and <device-transfer>, while still excluding SecureStore credentials.
     const secureStoreDir = dirname(
       require.resolve("expo-secure-store/package.json", { paths: [mobileRoot] }),
     );

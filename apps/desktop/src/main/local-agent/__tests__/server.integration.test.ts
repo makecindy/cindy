@@ -1,9 +1,3 @@
-/**
- * 测试价值：createLocalAgentServer 的真实 loopback 授权、MCP、恢复与撤销协议。
- * 依据：本机接入必须独立授权、不重放副作用、不跨授权恢复；既有 device-link 测试不经过此接口。
- * 最小失败输入：无凭据 models、同 id 不同 payload、另一 grant 的 resume、超过批次大小的单事件。
- * tier: integration（真实临时文件与 socket）；单文件实测 1.43s（含 750ms 握手超时边界）。
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -53,7 +47,7 @@ async function fixture(overrides: Partial<LocalAgentServerDeps> = {}) {
   const call = vi.fn(async () => ({})),
     close = vi.fn(async () => {});
   let bridge: Parameters<LocalAgentServerDeps['open']>[1];
-  const open = vi.fn(async (_input, value) => {
+  const open = vi.fn<LocalAgentServerDeps['open']>(async (_input, value) => {
     bridge = value;
     return { id: 'native-session', resumed: Boolean(_input.resume), call, close };
   });
@@ -126,9 +120,137 @@ async function fixture(overrides: Partial<LocalAgentServerDeps> = {}) {
 }
 
 describe('local application authorization and lifecycle', () => {
-  // #7631: only the owner setting may publish app sessions. RPC parameters
-  // cannot enable it; the preference survives an API restart without allowing
-  // the caller to select an existing Cindy task.
+  it('runs ephemeral turns without reading a native ID or writing any resume state', async () => {
+    const f = await fixture();
+    expect((await f.rpc('capabilities')).result).toMatchObject({
+      protocol: 1,
+      features: { ephemeralSessions: true, isolatedSessions: true, toolPolicy: true },
+    });
+    const secret = await f.connect();
+    const file = path.join(f.directory, 'grants.json');
+    const before = await fs.readFile(file, 'utf8');
+    const readId = vi.fn(() => 'should-never-be-read');
+    f.open.mockImplementationOnce(async (_, bridge) => ({
+      get id() { return readId(); },
+      resumed: false,
+      call: async () => {
+        bridge.emit({ type: 'turn_end', data: { status: 'completed' } });
+        return {};
+      },
+      close: f.close,
+    }));
+    grantWrites.fail = true;
+    const params = { ephemeral: true, toolPolicy: 'client-only', access: undefined, tools: [] };
+    const opened = await f.start(secret, 'review', params);
+    expect(opened).toEqual({ result: { sessionId: 'review', resumed: false } });
+    expect(f.open.mock.calls[0][0]).toMatchObject({ ephemeral: true, access: 'none', tools: [] });
+    expect(f.open.mock.calls[0][0]).not.toHaveProperty('resume');
+    const run = { sessionId: 'review' };
+    expect(await f.rpc('send', { ...run, parts: [{ type: 'text', text: 'review' }] }, secret)).toEqual({ result: {} });
+    expect((await f.rpc('events', { ...run, cursor: 0 }, secret)).result.events[0].event.type).toBe('turn_end');
+    expect(await f.rpc('session/close', run, secret)).toEqual({ result: {} });
+    expect(f.close).toHaveBeenCalledOnce();
+    expect(readId).not.toHaveBeenCalled();
+    expect((await f.rpc('interrupt', run, secret)).error.code).toBe('SESSION_UNAVAILABLE');
+    expect(await f.start(secret, 'review', params)).toEqual(opened);
+    await f.restart();
+    expect(f.close).toHaveBeenCalledTimes(2);
+    expect(await fs.readFile(file, 'utf8')).toBe(before);
+    expect((await f.start(secret, 'reopen', { resume: run.sessionId })).error.code).toBe('RESUME_UNAVAILABLE');
+  });
+
+  it('rejects ambiguous ephemeral requests before opening and preserves explicit durable resume', async () => {
+    const f = await fixture();
+    const secret = await f.connect();
+    const saved = (await f.start(secret)).result.id;
+    expect(saved).toEqual(expect.any(String));
+    for (const params of [
+      { ephemeral: 'true' }, { ephemeral: 1 }, { ephemeral: null },
+      ...[saved, 'unknown', '', null].map((resume) => ({ ephemeral: true, resume })),
+    ]) {
+      expect((await f.start(secret, 'bad', params)).error.code).toBe('INVALID_REQUEST');
+    }
+    expect(f.open).toHaveBeenCalledOnce();
+    expect((await f.start(secret, 'restored', { ephemeral: false, resume: saved })).result)
+      .toEqual({ id: saved, sessionId: 'restored', resumed: true });
+  });
+
+  it('keeps ephemeral sessions within the same authorization, visibility and live session limits', async () => {
+    const f = await fixture();
+    const first = await f.connect({ id: 'org.example.review', name: 'Review' });
+    const other = await f.connect();
+    const params = { ephemeral: true };
+    expect((await f.start('invalid', 'review', params)).error.code).toBe('UNAUTHORIZED');
+    await f.server().setCreateVisibleSessions(f.server().connections()[0].id, true);
+    f.open.mockImplementationOnce(async () => ({
+      id: 'native', resumed: false, visibleSessionId: 'visible-task', call: f.call, close: f.close,
+    }));
+    expect((await f.start(first, 'review', params)).result)
+      .toEqual({ sessionId: 'review', resumed: false, cindySessionId: 'visible-task' });
+    expect(f.open.mock.calls[0][0].visibleSession).toEqual({ title: 'Review', clientId: 'org.example.review' });
+    expect((await f.start(first, 'review', params)).error.code).toBe('SESSION_EXISTS');
+    expect((await f.rpc('session/close', { sessionId: 'review' }, other)).error.code).toBe('SESSION_UNAVAILABLE');
+    const opened = await Promise.all(Array.from({ length: 15 }, (_, i) =>
+      f.start(other, String(i), { ...params, createVisibleSessions: true })));
+    expect(opened.every((response) => response.result)).toBe(true);
+    expect(f.open.mock.calls.at(-1)![0].visibleSession).toBeUndefined();
+    expect((await f.start(other, 'overflow', params)).error.code).toBe('BUSY');
+    expect((await f.start(first, 'durable')).error.code).toBe('BUSY');
+    await f.server().revoke(f.server().connections()[1].id);
+    expect(f.close).toHaveBeenCalledTimes(15);
+    expect((await f.start(first, 'durable')).result.id).toEqual(expect.any(String));
+  });
+
+  it('waits for a late ephemeral runtime on shutdown and reports unconfirmed cleanup', async () => {
+    const entered = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    const close = vi.fn(async () => {}).mockRejectedValueOnce(new Error('exit unconfirmed'));
+    const f = await fixture({
+      open: async () => {
+        entered.resolve();
+        await held.promise;
+        return { id: 'late', resumed: false, call: async () => ({}), close };
+      },
+    });
+    const secret = await f.connect();
+    const opening = f.start(secret, 'review', { ephemeral: true }).catch(() => undefined);
+    await entered.promise;
+    const stopping = f.server().close();
+    held.resolve();
+    await expect(stopping).rejects.toMatchObject({ code: 'RUNTIME_CLOSE_UNCONFIRMED' });
+    expect((await opening)?.result).toBeUndefined();
+    await f.restart();
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(await fs.readFile(path.join(f.directory, 'grants.json'), 'utf8')).bindings).toEqual({});
+  });
+
+  it('releases the slot on failed startup and expires abandoned ephemeral sessions and their tool bridges', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    try {
+      const f = await fixture();
+      const secret = await f.connect();
+      const params = { ephemeral: true };
+      f.open.mockRejectedValueOnce(new Error('startup failed'));
+      expect((await f.start(secret, 'review', params)).error.code).toBe('LOCAL_AGENT_FAILED');
+      expect((await f.start(secret, 'review', params)).result.sessionId).toBe('review');
+      const bridge = f.bridge();
+      await vi.advanceTimersByTimeAsync(181_000);
+      expect(f.close).toHaveBeenCalledOnce();
+      expect((await f.rpc('interrupt', { sessionId: 'review' }, secret)).error.code).toBe('SESSION_UNAVAILABLE');
+      expect((await f.start(secret, 'review', params)).result.sessionId).toBe('review');
+      const stale = await fetch(bridge.url, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${bridge.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      });
+      expect(stale.status).toBe(403);
+      await stale.arrayBuffer();
+      await f.server().close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('defaults to private sessions and persists visibility independently for each authorized app', async () => {
     const f = await fixture();
     const first = await f.connect({ id: 'org.example.first', name: 'First' });
@@ -190,7 +312,6 @@ describe('local application authorization and lifecycle', () => {
       } else if (mode === 'malformed') {
         response.end('{');
       }
-      // A stalled non-Cindy endpoint must hit the client's handshake timeout.
     });
     cleanups.push(async () => {
       endpoint.closeAllConnections();
@@ -215,7 +336,6 @@ describe('local application authorization and lifecycle', () => {
     }
     expect(requests).toBe(4);
   });
-  // Connection codes replace public registration: test independent parsing against a real endpoint.
   it('accepts only bounded versioned loopback codes without creating a mapping or scanning profiles', async () => {
     const f = await fixture({ instanceInfo: { kind: 'development', region: 'cn' } });
     const code = formatLocalAgentConnectionCode(f.server().rpc);
@@ -318,8 +438,6 @@ describe('local application authorization and lifecycle', () => {
       await legacy.disconnect();
     }
   });
-  // Revoking the token is immediate; unconfirmed native shutdown must be reported
-  // and retained for cleanup, rather than claiming that an executor has stopped.
   it('reports an unconfirmed close and retries cleanup without restoring revoked authority', async () => {
     const f = await fixture(),
       secret = await f.connect();
@@ -413,6 +531,14 @@ describe('local application authorization and lifecycle', () => {
     expect(Object.keys(JSON.parse(await fs.readFile(file, 'utf8')).bindings)).toHaveLength(4096);
     await f.restart();
     expect((await f.rpc('models', {}, secret)).result.models).toEqual([model]);
+    expect((await f.start(secret, 'permanent')).error.code).toBe('RESUME_LIMIT');
+    const before = await fs.readFile(file, 'utf8');
+    const review = f.start(secret, 'review', { ephemeral: true });
+    await vi.waitFor(() => expect(releases).toHaveLength(3));
+    releases[2]();
+    expect(await review).toEqual({ result: { sessionId: 'review', resumed: false } });
+    await f.rpc('session/close', { sessionId: 'review' }, secret);
+    expect(await fs.readFile(file, 'utf8')).toBe(before);
   });
   it('does not let a late failed open close the newer run reusing its public session ID', async () => {
     let release!: () => void, began!: () => void;
@@ -614,8 +740,6 @@ describe('local application authorization and lifecycle', () => {
     });
   });
 
-  // 通用 API 契约：任意应用独立授权、相同会话/请求编号不串线，名称不是认证身份。
-  // 原覆盖只有 HHH 且会话名不同，无法发现全局 sessionId 冲突；最小输入为两个应用的 run。
   it('authorizes unrelated clients and namespaces identical session and request IDs by grant', async () => {
     const approve = vi.fn(async () => true);
     const f = await fixture({ approve });
@@ -853,7 +977,6 @@ describe('local application authorization and lifecycle', () => {
     try {
       const interrupt = (nonce: string) =>
         f.rpc('interrupt', { sessionId: 'run' }, secret, `${nonce}:1`);
-      // session/open above already holds one of the grant's 32 process slots.
       for (let i = 0; i < 31; i++) await interrupt(`process${String(i).padStart(3, '0')}`);
       expect((await interrupt('restarted')).error.code).toBe('CLIENT_LIMIT');
       vi.setSystemTime(Date.now() + 10 * 60_000);

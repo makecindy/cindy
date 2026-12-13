@@ -5,7 +5,8 @@ import { useFocusEffect } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkAvailabilityState } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { toDeviceListItems } from '@/device-link/devices';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { cacheRemoteResourceHome, readRemoteResourceSnapshot } from '@/device-link/remoteResourceCache';
@@ -22,12 +23,11 @@ import { startBoundedStartupRead } from './mobileHomeStartup';
 const NO_TARGETS: RemoteResourceHostTarget[] = [];
 export const TEAMMATE_COLLECTION_ID = 'teammates';
 
-/** Discover real host capabilities; no provisioning, bot creation, or name-based identity guessing. */
 export function useTeammateRoster(enabled = true) {
   const { user, accountGeneration } = useAuth();
   const { t, i18n } = useTranslation();
-  const { readDeviceList, invoke, openLink, connectionEpoch, status, presenceVersion, availabilityVersion } = useDeviceLink();
-  const discoveryPresenceVersion = availabilityVersion ?? presenceVersion;
+  const { readDeviceList, invoke, openLink } = useDeviceLinkActions();
+  const { connectionEpoch, status, availabilityVersion: discoveryPresenceVersion } = useDeviceLinkAvailabilityState();
   const revoked = useRevokedDevices();
   const binding = `${user?.id ?? ''}:${accountGeneration}`;
   const discoveryKey = JSON.stringify([binding, connectionEpoch, discoveryPresenceVersion, status, i18n.language, [...revoked]]);
@@ -49,7 +49,6 @@ export function useTeammateRoster(enabled = true) {
   const lastCollections = useRef<{ binding: string; home: RemoteHomeCollection[] }>({ binding: '', home: [] });
   const failedHosts = useRef(new Set<string>());
   const lastCreateTargets = useRef<{ binding: string; targets: RemoteResourceHostTarget[] }>({ binding: '', targets: NO_TARGETS });
-  // Hosts whose manifest advertises group chats (bot-group-chat.md §8); an older desktop never does.
   const lastGroupTargets = useRef<{ binding: string; targets: RemoteResourceHostTarget[] }>({ binding: '', targets: NO_TARGETS });
   const [discovery, setDiscovery] = useState<{
     binding: string; ready: boolean; loading: boolean; settled: boolean; targets: RemoteResourceHostTarget[]; createTargets: RemoteResourceHostTarget[];
@@ -69,8 +68,6 @@ export function useTeammateRoster(enabled = true) {
       const cachedItems = snapshot.items[TEAMMATE_COLLECTION_ID]?.length ? snapshot.items[TEAMMATE_COLLECTION_ID]
         : readRemoteCollectionCache(binding, TEAMMATE_COLLECTION_ID);
       const previous = collections.find(collection => collection.id === TEAMMATE_COLLECTION_ID && collection.resourceKind === 'bot');
-      // Home capabilities and roster rows are saved independently. Until the
-      // directory/manifest answers, both caches are navigation hints.
       const hosts = new Map([...(previous?.targets ?? []), ...cachedItems.map(row => row.host)]
         .map(host => [host.deviceId, host]));
       if (hosts.size) collections = previous
@@ -94,11 +91,7 @@ export function useTeammateRoster(enabled = true) {
           ? capabilities.groupTargets : old.binding === binding ? old.groupTargets : NO_TARGETS,
         targets: old.binding === binding && JSON.stringify(old.targets) === JSON.stringify(filtered) ? old.targets : filtered }));
     };
-    // Cached capabilities are navigation hints; authorization stays at the host.
     publish(collections);
-    // During relay startup the cached directory remains a navigation hint, but
-    // the roster must stay in its loading state until a live directory read.
-    // The status dependency reruns this coordinator after the relay is online.
     if (status === 'stopped' || status === 'connecting') return;
     const failures: unknown[] = [];
     let error: string | null = null;
@@ -122,14 +115,10 @@ export function useTeammateRoster(enabled = true) {
         deviceId: row.device.deviceId, name: row.device.name, canOpen: row.canOpen, state: row.state,
       }));
       const targets = remoteResourceDiscoveryTargets(devices, collections);
-      // Drop removed/disabled/revoked hosts even if the optional manifest call fails.
       collections = collections.map((collection) => ({ ...collection,
         targets: collection.targets.filter((host) => targets.some((target) => target.deviceId === host.deviceId)),
       }));
       publish(collections);
-      // Healthy shards keep their last capabilities. A failed peer must not
-      // repeatedly reopen other computers or make their roster read start over,
-      // whether triggered by background retry or a Home focus return within the reuse window.
       const reuseTarget = (deviceId: string) => {
         const stamp = validatedHosts.current.at.get(deviceId);
         return !isVisibleRefresh && (retryOnly ? !retryHosts.has(deviceId)
@@ -230,15 +219,12 @@ export function useTeammateRoster(enabled = true) {
   }, [connectionEpoch, discover, discoveryKey, discoveryPresenceVersion, enabled, requestDiscover, status]));
   const ready = discovery.binding === binding && discovery.ready;
   const list = useRemoteResourceList(TEAMMATE_COLLECTION_ID, ready ? discovery.targets : NO_TARGETS, enabled && ready);
-  // Discover refreshes targets too: newly online hosts and newly created rosters are not stranded.
   const refresh = useCallback(async () => { await requestDiscover({ reason: 'visible' }); await list.refresh(); }, [requestDiscover, list.refresh]);
   const items = list.items.filter(row => row.item.ref.kind === 'bot' && !revoked.has(row.host.deviceId)
     && (!ready || discovery.targets.some(host => host.deviceId === row.host.deviceId)));
   return { ...list, items,
     isOnline: (host: RemoteResourceHostTarget) => ready && !revoked.has(host.deviceId) && list.isOnline(host),
     targets: ready ? discovery.targets : NO_TARGETS,
-    /** Computers with group chats; empty until discovery ran, and for older desktops. */
-    // Stable reference (revocation is applied at discovery and again to the listed rows).
     groupTargets: ready ? discovery.groupTargets : NO_TARGETS,
     createTargets: ready && status === 'online' ? discovery.createTargets.filter((host) => !revoked.has(host.deviceId) && list.isOnline(host)) : NO_TARGETS,
     authoritative: ready && !discovery.loading && !list.loading && !list.syncing && status === 'online' && !discovery.error

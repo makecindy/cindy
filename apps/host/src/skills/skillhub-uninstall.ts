@@ -114,7 +114,7 @@ export function createSkillhubUninstall(ports: {
         const link = cleanup.links.find(link => link.path === cleanup.operationPath);
         if (state === 'same' && link && fs.readlinkSync(link.path) === link.value
           && compareFileIdentity(link.path, cleanup.sourceIdentity, true) === 'same') return 'cleanup';
-      } catch { /* Only explicit retry can abandon this unresolved legacy receipt. */ }
+      } catch { }
       return 'abandon-link';
     }
     if (state === 'same' && cleanup.phase === 'prepared' && !cleanup.linkOnly
@@ -132,7 +132,7 @@ export function createSkillhubUninstall(ports: {
     catch (error) {
       try {
         if (!nativeTrashLockBusy(token)) executing.get(token)?.release();
-      } catch { /* Lock identity is uncertain; let the independent deadline release the lease. */ }
+      } catch { }
       throw error;
     } finally { finishing.delete(token); }
   }
@@ -169,7 +169,6 @@ export function createSkillhubUninstall(ports: {
             const atOriginal = compareFileIdentity(original, cleanup.operationIdentity);
             const stat = fs.lstatSync(staged, { bigint: true });
             current.check();
-            // The same-volume hard link publishes a file without replacing a successor.
             try {
               if (stat.isFile()) {
                 if (atOriginal !== 'same') fs.linkSync(staged, original);

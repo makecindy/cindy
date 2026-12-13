@@ -31,7 +31,6 @@ import {
 } from '../built-in-skills';
 
 const roots: string[] = [];
-/** The fixture bundle ships exactly one version record. */
 const BUILT_IN_SKILLS_BUNDLE_VERSION = BUILT_IN_SKILLS_BUNDLE_VERSION_BASE + 1;
 
 function fixture() {
@@ -76,8 +75,6 @@ function fixture() {
   ): Promise<T> => operation();
   const replaceDirectoryEntryAtomically = process.platform === 'win32'
     ? async (replacement: string, destination: string) => {
-      // Unit-test adapter only. The native helper has a dedicated Windows smoke
-      // test; keep these filesystem fixtures independent from Electron's app stub.
       const previousTarget = await fs.promises.readlink(destination);
       await fs.promises.unlink(destination);
       try {
@@ -111,8 +108,6 @@ afterEach(() => {
 });
 
 describe('built-in Skills', () => {
-  // Unit: the theme entry needs a real managed Skill, including its verification
-  // resources. Listing metadata alone cannot prove that a user can load it.
   it('ships the theme creator and its verification resources through the managed bundle', async () => {
     const input = fixture();
     const result = await prepareBuiltInSkills({
@@ -129,8 +124,6 @@ describe('built-in Skills', () => {
     }
   });
 
-  // Unit: older releases shipped three Skills. A missing new resource must not
-  // make those authenticated, already-active Skills disappear during upgrade.
   it.each([83, 97, 98, 99, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112].flatMap(bundleVersion => ['success', 'missing-source'].map(mode => ({ bundleVersion, mode }))))('upgrades the pre-theme bundle $bundleVersion without losing existing Skills ($mode)', async ({ bundleVersion, mode }) => {
     const input = fixture();
     const previous = await prepareBuiltInSkills({ ...input, bundleVersion });
@@ -154,20 +147,13 @@ describe('built-in Skills', () => {
   });
 
   it('stays above every bundle version pre-release builds of the /pr removal wrote', async () => {
-    // Builds that still shipped the built-in /pr reached 78. A lower number would make
-    // prepareBuiltInSkills keep their newer bundle (and its pr/ folder) instead of replacing it.
     const shipped = await readBuiltInSkillsBundleVersion(
       path.resolve(__dirname, '../../../../resources/system-skills'),
     );
     expect(shipped).toBeGreaterThan(78);
-    // The hand-incremented number ended at the base; every shipped bundle since has a record.
     expect(shipped).toBeGreaterThan(BUILT_IN_SKILLS_BUNDLE_VERSION_BASE);
   });
 
-  // Unit: the version is no longer a constant two pull requests both edit; it is counted from
-  // record files in the bundle. Rule: docs/dev-rules/credentials-and-local-storage.md
-  // 「Cindy 托管的预装技能」. Minimal failing input: a bundle without its records directory
-  // must be refused rather than read as a low version, which would keep stale installed bytes.
   it('counts one bundle version per record file and refuses a bundle without records', async () => {
     const input = fixture();
     const records = path.join(input.bundledRoot, BUILT_IN_SKILLS_VERSION_RECORDS_DIRECTORY);
@@ -191,9 +177,6 @@ describe('built-in Skills', () => {
     await expect(readBuiltInSkillsBundleVersion(input.bundledRoot)).rejects.toThrow(/version records are empty/);
   });
 
-  // Unit: the new authoring Skill must survive real bundle materialization with
-  // every referenced chapter readable. Synthetic Skill fixtures did not cover
-  // shipping missing resources or diverging legacy-tool documentation.
   it('ships the plugin creator and all its references through the managed bundle', async () => {
     const input = fixture();
     const result = await prepareBuiltInSkills({
@@ -212,16 +195,12 @@ describe('built-in Skills', () => {
     }
     const references = path.join(plugin.absolutePath, 'references');
     const chapters = fs.readdirSync(references).filter(file => file.endsWith('.md')).sort();
-    // The legacy tool and native Skill loaders consume the same shipped bytes,
-    // even though capability filenames no longer encode the legacy chapter order.
     let remainingGuide = FORGE_GUIDE;
     for (const file of chapters) {
       const chapter = fs.readFileSync(path.join(references, file), 'utf8');
       expect(remainingGuide).toContain(chapter);
       remainingGuide = remainingGuide.replace(chapter, '');
     }
-    // Shipped examples are executable assets, not guide chapters. They must also
-    // survive the production Skill copy (a link to a missing example is unusable).
     for (const example of ['static/ghost.json', 'static/main.js', 'static/ui/page.html', 'loader/main.js', 'loader/ui/page.html', 'files/main.js', 'REFERENCE.md', 'README.md']) {
       expect(fs.statSync(path.join(references, 'examples/interactive-pages', example)).isFile()).toBe(true);
     }
@@ -229,8 +208,6 @@ describe('built-in Skills', () => {
     expect(new Set(referencePaths.map((file) => path.basename(file)))).toEqual(new Set(chapters));
   });
 
-  // Unit: existing installations have only the two previous built-ins. Updating
-  // must add the creator automatically and retain the other Skills' stable paths.
   it.each(['success', 'missing-source'] as const)('upgrades a two-Skill bundle without losing existing Skills (%s)', async (mode) => {
     const input = fixture();
     const previous = await prepareBuiltInSkills({ ...input, bundleVersion: 12 });
@@ -238,7 +215,6 @@ describe('built-in Skills', () => {
     const root = path.join(input.appDataDir, 'Cindy', 'shared-system-skills');
     const manifestPath = path.join(root, '.cindy-system-skills.json');
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-    // Model the previous shipped bundle, which did not contain this Skill.
     delete manifest.fingerprints['cindy-plugin-creator'];
     fs.writeFileSync(manifestPath, JSON.stringify(manifest));
     fs.rmSync(plugin.absolutePath, { recursive: true });
@@ -325,7 +301,6 @@ describe('built-in Skills', () => {
     expect(fs.readFileSync(path.join(repairedDescriptor.absolutePath, 'SKILL.md'), 'utf8')).toContain(
       '# Creator',
     );
-    // Repair publishes a new official copy; the user's modified bytes remain intact.
     expect(fs.readFileSync(path.join(firstImmutablePath, 'SKILL.md'), 'utf8')).toBe('# Tampered\n');
 
     fs.appendFileSync(path.join(input.source, 'SKILL.md'), '\nUpdated\n');
@@ -629,7 +604,6 @@ describe('built-in Skills', () => {
     const committedCreatorBytes = fs.realpathSync(upgraded.descriptors[0]!.absolutePath);
     expect(committedCreatorBytes).not.toBe(oldCreatorBytes);
 
-    // Simulate termination after the manifest commit but before .active moved.
     fs.unlinkSync(activePath);
     fs.symlinkSync(oldActiveTarget, activePath, process.platform === 'win32' ? 'junction' : 'dir');
     const sharedLink = path.join(builtInSkillPluginRoot(input.userDataDir), 'skills', 'cindy-skill-creator');
@@ -730,9 +704,6 @@ describe('built-in Skills', () => {
     },
   );
 
-  // Unit P02 preparation regression: committed-bundle verification serialized
-  // independent directories too. Existing publication/race cases do not check
-  // this scheduling. A Promise gate exposes concurrency without timing or sleeps.
   it('prepares an existing bundle with bounded independent verification reads', async () => {
     const input = fixture();
     await prepareBuiltInSkills(input);
@@ -765,10 +736,6 @@ describe('built-in Skills', () => {
     }
   });
 
-  // Unit P02 source-planning regression: even after installed-bundle parallelism,
-  // the four bundled sources were still awaited serially. Gate the public prepare
-  // entry (no timing threshold); failed reads must drain before releasing its lease,
-  // retain descriptor warning order and leave the committed bundle unchanged.
   it.each([false, true])('reads bundled source fingerprints in four lanes and drains failures (errors=%s)', async (errors) => {
     const input = fixture();
     await prepareBuiltInSkills(input);
@@ -798,7 +765,6 @@ describe('built-in Skills', () => {
     try {
       expect(started).toBe(4);
       releaseFirst();
-      // Let the first rejection propagate; the other three lanes remain gated.
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(settled).toBe(false);
     } finally {
@@ -814,9 +780,6 @@ describe('built-in Skills', () => {
     }
   });
 
-  // Unit P02 regression: one discovery serialized four independent bundle reads.
-  // Existing integrity tests cover bytes/races, not bounded scheduling. Block the
-  // first directory stat (no sleeps) and require all four verification lanes.
   it('verifies independent built-in Skills in bounded parallel lanes without changing catalog order', async () => {
     const input = fixture();
     await prepareBuiltInSkills(input);
@@ -842,8 +805,6 @@ describe('built-in Skills', () => {
     }
   });
 
-  // Unit: yielding identity verification must reject a publication that changes
-  // while bytes are being read; synchronous tampering coverage has no such race.
   it('withholds official identity when the manifest changes during async verification', async () => {
     const input = fixture();
     await prepareBuiltInSkills(input);
@@ -855,11 +816,6 @@ describe('built-in Skills', () => {
     await expect(builtInSkillDescriptorsAsync(input.userDataDir, input.appDataDir)).resolves.toHaveLength(4);
   });
 
-  // Unit, PR #8493: changes to an already-hashed Skill must be rejected even
-  // when its manifest and active target stay unchanged. Mutate during a later
-  // Skill read, without sleeps; earlier corruption tests only changed pre-read data.
-  // A linked app-data parent exercises the logical/physical path difference seen
-  // under macOS /var folders on every platform (engineering conventions section 3.3).
   it.each(['rewrite', 'add-file', 'replace-directory'] as const)(
     'rejects %s in an earlier Skill while a later Skill is being hashed', async damage => {
       const input = fixture();
@@ -961,8 +917,6 @@ describe('built-in Skills', () => {
     const root = path.join(input.appDataDir, 'Cindy', 'shared-system-skills');
     const orphanBundle = 'v10-aaaaaaaaaaaaaaaa-00000000-0000-0000-0000-000000000000';
     const orphanRoot = path.join(root, '.versions', orphanBundle);
-    // Copy the immutable bundle, not its .active junction/symlink. The orphan
-    // must be a separate directory, including on Windows without symlink rights.
     const bundleRoot = fs.realpathSync(path.dirname(initial.descriptors[0]!.absolutePath));
     fs.cpSync(bundleRoot, orphanRoot, {
       recursive: true,
@@ -1336,9 +1290,6 @@ describe('built-in Skills', () => {
     ).toBe(path.join('/app/resources', 'system-skills'));
   });
 
-  // Unit regression (maker:list-agent-skills identity perf): warm repeat calls re-verify
-  // every bundle entry via async lstat without re-reading every file byte, and still reject
-  // post-warm same-size rewrites (restored mtime) and added files.
   it.each(['rewrite-same-size', 'add-file'] as const)(
     'reuses metadata-verified stamps on warm calls and still rejects post-warm %s tampering',
     async (damage) => {

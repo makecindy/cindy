@@ -26,15 +26,12 @@ describe('model effort inheritance through the execution catalog', () => {
     for (const source of ['offline', 'legacy-server'] as const) {
       const catalog = structuredClone(BUNDLED_CATALOG);
       if (source === 'legacy-server') {
-        // Shape of the public Pi declaration: old defaults, no capability evidence.
         catalog.providers.find(p => p.id === 'openai')!.models.pi = [{
           id: 'chatgpt/gpt-5.6-sol', name: 'Sol', contextWindow: 272_000,
           efforts: ['minimal', 'xhigh', 'max'], defaultEffort: 'xhigh',
         }];
       }
       setActiveCatalog(catalog);
-      // Codex/Claude membership comes only from the account list; it reports the
-      // model without capability metadata, so shared defaults decide the tiers.
       setDiscoveredCodexModels([{
         id: 'gpt-5.6-sol', name: 'gpt-5.6-sol', contextWindow: 272_000,
         efforts: [], defaultEffort: null, discoveredMetadata: {},
@@ -42,7 +39,7 @@ describe('model effort inheritance through the execution catalog', () => {
       const models = openAiModels();
       for (const agent of ['claude-code', 'codex', 'pi'] as const) {
         const model = models[agent]!.find(m => m.id === (agent === 'codex' ? 'gpt-5.6-sol' : 'chatgpt/gpt-5.6-sol'))!;
-        expect(model.defaultEffort, `${source}/${agent}`).toBe('medium');
+        expect(model.defaultEffort, `${source}/${agent}`).toBe('high');
         expect(model.efforts, `${source}/${agent}`).toEqual(agent === 'codex' ? [...standard, 'ultra'] : standard);
       }
     }
@@ -78,7 +75,7 @@ describe('model effort inheritance through the execution catalog', () => {
     expect(openAiModels().codex!.find(m => m.id === discovered.id))
       .toMatchObject({ efforts: ['high'], defaultEffort: 'high' });
     expect(openAiModels().pi!.find(m => m.id === `chatgpt/${discovered.id}`))
-      .toMatchObject({ efforts: standard, defaultEffort: 'medium' });
+      .toMatchObject({ efforts: standard, defaultEffort: 'high' });
 
     setLocalCatalogOverrides(sanitizeModelCatalogOverrides({ version: 1, patches: {
       'openai:chatgpt/gpt-6-astra': { perAgent: { pi: { efforts: ['low', 'max'], defaultEffort: 'max' } } },
@@ -115,7 +112,7 @@ describe('model effort inheritance through the execution catalog', () => {
       expect(resolvePiRuntimeModelDescriptor(active, 'openai', id)?.defaultEffort).toBe(defaultEffort);
     };
     setActiveCatalog(catalog);
-    assertDefault('high'); // Shared medium would otherwise clamp down to low.
+    assertDefault('high');
     const route = catalog.modelRegistry!.models.flatMap(m => m.routes)
       .find(r => r.providerId === 'openai' && r.modelId === 'gpt-6-astra')!;
     route.forceOverrides = { defaultEffort: 'low' };
@@ -143,7 +140,7 @@ describe('model effort inheritance through the execution catalog', () => {
       discoveredMetadata: { efforts: ['low', 'high', 'max', 'ultra'], defaultEffort: 'ultra' },
     })));
     expect(openAiModels().pi!.find(m => m.id === 'chatgpt/gpt-6-astra'))
-      .toMatchObject({ efforts: standard, defaultEffort: 'medium' });
+      .toMatchObject({ efforts: standard, defaultEffort: 'high' });
     expect(openAiModels().pi!.find(m => m.id === 'chatgpt/unknown-future-model'))
       .toMatchObject({ efforts: ['low', 'high', 'max'], defaultEffort: 'max' });
   });

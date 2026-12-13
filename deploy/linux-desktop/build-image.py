@@ -21,7 +21,6 @@ BASE_INPUTS = ('runtime-base/Dockerfile', 'runtime-base/packages.lock',
                'normalize-timestamps.py')
 SOURCE_DATE_EPOCH = '1789344000'
 VERSION = r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}'
-# Download locations that may point at a mirror of the same artifacts.
 SOURCE_ARGS = ('DEBIAN_SNAPSHOT_URL', 'DEBIAN_BUILD_MIRROR', 'CHROME_DEB_URL', 'GH_TARBALL_URL',
                'DOCKER_TARBALL_URL', 'COMPOSE_BINARY_URL', 'BUILDX_BINARY_URL', 'UV_TARBALL_URL',
                'JQ_BINARY_URL', 'RIPGREP_TARBALL_URL', 'MISE_BINARY_URL',
@@ -67,7 +66,6 @@ def write_combined_dockerfile(context):
                     context / 'Dockerfile.combined.dockerignore')
 
 def registry_cache(repository):
-    # No tag, digest, URL credentials, or Buildx CSV options in the input.
     if not re.fullmatch(r'[a-z0-9][a-z0-9.-]+(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+', repository):
         raise ValueError('INVALID_BUILD_CACHE_REPOSITORY')
     return {'base': repository + ':cindy-cloud-cn-amd64-base',
@@ -91,8 +89,6 @@ def base_recipe_commit(revision):
 
 def export(revision, destination, *paths):
     destination.mkdir(parents=True, exist_ok=True)
-    # Some Git installations apply LFS filters to archive, others export pointers.
-    # Normalize to pointers so both paths use the same verified hydration below.
     data = git('archive', revision, *paths, env={**os.environ, 'GIT_LFS_SKIP_SMUDGE': '1'})
     with tarfile.open(fileobj=io.BytesIO(data)) as archive:
         archive.extractall(destination, filter='data')
@@ -108,9 +104,6 @@ def export(revision, destination, *paths):
             raise ValueError('INVALID_LFS_POINTER:' + name)
         sha, size = match[1].decode(), int(match[2])
         before = target.stat()
-        # Archive pointers can survive even when checkout hydrated the files.
-        # Resolve the committed pointer through Git LFS (local object cache first),
-        # never copy potentially dirty worktree bytes or trust download success.
         with tempfile.NamedTemporaryFile(dir=target.parent) as staged:
             result = subprocess.run(['git', '-c', 'lfs.fetchinclude=', '-c', 'lfs.fetchexclude=',
                                      '-c', 'lfs.skipdownloaderrors=false', 'lfs', 'smudge', name],
@@ -148,7 +141,6 @@ def prepare(output, revision, version, cloud_revision):
               'recipeFiles': {p.relative_to(recipe).as_posix(): digest(p.read_bytes())
                               for p in sorted(recipe.rglob('*')) if p.is_file()}}
     stage_recipe_contexts(context)
-    # The exported source has no .git; the packaging step reads its commit here.
     (context / 'build-recipe/source-commit').write_text(revision + '\n')
     (recipe / 'build-inputs.json').write_text(json.dumps(inputs, indent=2) + '\n')
     write_combined_dockerfile(context)
@@ -175,8 +167,6 @@ def run_build(output, name, args, cwd):
         if result.returncode == 0:
             return
         if attempt == 1 and transient:
-            # Resume the same solve/cache once. Keep first-failure evidence; never hide
-            # a second failure or retry compiler, authentication or integrity errors.
             shutil.copyfile(logfile, output / (name + '-attempt-1.log'))
             print(f'{name}: retrying one interrupted source fetch', flush=True)
             continue
@@ -216,20 +206,12 @@ def bake_plan(output, tag, revision, entrypoint_sha, no_cache, version, cloud_re
         targets['prepared'] = prepared
         targets['materialize'] = {**graph, 'target': 'prepared-materialized',
                                   'output': ['type=cacheonly']}
-        # The base max history and prepared min chain describe overlapping
-        # ancestors. Importing both can select a different parent and re-run
-        # preparation even when the complete prepared result exists remotely.
-        # Hydrate only the prepared chain first. Runtime/records then consume
-        # that local snapshot; only the base exporter imports its max history.
         for target in targets.values():
             target['cache-from'] = []
         if not no_cache:
             base['cache-from'] = ['type=registry,ref=' + refs['base']]
             prepared['cache-from'] = ['type=registry,ref=' + refs['prepared']]
             targets['materialize']['cache-from'] = list(prepared['cache-from'])
-        # Base history rarely changes; preserve its existing max cache. Export
-        # only the prepared filesystem chain for the application. Packaging
-        # scratch and /layer duplicate the final bytes and are rebuilt per version.
         for name, mode in [('base', 'max'), ('prepared', 'min')]:
             targets[name]['cache-to'] = ['type=registry,ref=' + refs[name]
                 + ',mode=' + mode + ',image-manifest=true,oci-mediatypes=true']
@@ -279,10 +261,6 @@ def main():
             args.version, args.cloud_revision, inputs['baseRecipeCommit'], args.cache_repository, sources), indent=2) + '\n')
         command = ['docker', 'buildx', 'bake', '--builder', args.builder,
                    '--allow=fs.write=' + str(output), '--progress=plain', '-f', str(plan)]
-        # Metadata-only cache hits do not restore the prepared filesystem. Mount
-        # its chain in a separate network-free solve before parallel exporters;
-        # otherwise max/min parent selection can re-execute installation.
-        # Explicit cold builds retain no-cache for the entire graph.
         if args.cache_repository and not args.no_cache:
             run_build(output, 'prepare-build', command + ['--metadata-file',
                 str(output / 'prepare-metadata.json'), 'prepared'], context)

@@ -27,7 +27,6 @@ class CindyWindowLayoutModule : Module() {
   }
 }
 
-/** One transparent probe per React window, matching the iOS geometry contract. */
 class CindyWindowLayoutView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   private val onGeometryChange by EventDispatcher()
   private var scope: CoroutineScope? = null
@@ -39,9 +38,6 @@ class CindyWindowLayoutView(context: Context, appContext: AppContext) : ExpoView
     importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
     isClickable = false
     isFocusable = false
-    // React's hit test ignores the JS pointerEvents prop on ExpoView, so this
-    // full-window probe would capture every touch. It treats a disabled view
-    // as box-none, and the probe has no children to receive touches.
     isEnabled = false
   }
 
@@ -59,8 +55,6 @@ class CindyWindowLayoutView(context: Context, appContext: AppContext) : ExpoView
             publishGeometry()
           }
           .collect { info ->
-            // Flat continuous displays have a crease but no logical division.
-            // Physical hinges remain separating even when opened flat.
             folds = info.displayFeatures.filterIsInstance<FoldingFeature>().filter { it.isSeparating }
             publishGeometry()
           }
@@ -84,8 +78,6 @@ class CindyWindowLayoutView(context: Context, appContext: AppContext) : ExpoView
     getLocationInWindow(origin)
     val regions = folds.map { fold ->
       val bounds = fold.bounds
-      // WindowManager uses window-relative physical pixels; RN uses local dp.
-      // Do not Rect.intersect/isEmpty: zero-thickness folds are valid separators.
       mapOf(
         "kind" to "division",
         "x" to (bounds.left - origin[0]) / density,

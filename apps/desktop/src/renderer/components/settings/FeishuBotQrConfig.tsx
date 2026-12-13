@@ -13,7 +13,6 @@ import {
 
 const SERVICES = ['feishu', 'lark'] as const;
 
-/** 开放平台控制台入口: 扫码建出来的应用得用户自己去后台补事件订阅。 */
 const OPEN_PLATFORM_URL: Record<FeishuBotService, string> = {
   feishu: 'https://open.feishu.cn/app?lang=zh-CN',
   lark: 'https://open.larksuite.com/app',
@@ -27,9 +26,7 @@ export function FeishuBotQrConfig({
 }: {
   service: FeishuBotService;
   setService: (service: FeishuBotService) => void;
-  /** 伙伴页传入自己的 IPC; 设置页不传, 走个人 bot 的授权通道。 */
   transport?: FeishuBotRegistrationTransport;
-  /** 授权并建连完成(伙伴页据此刷新连接列表并关闭弹窗)。 */
   onConnected?: () => void;
 }) {
   const { t } = useTranslation();

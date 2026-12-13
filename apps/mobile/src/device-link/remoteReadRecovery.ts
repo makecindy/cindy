@@ -1,6 +1,5 @@
 import { connectionRecoverySyncRetryDelayMs, isAutoRecoveringRemoteError } from './remoteStatus';
 
-/** Retry failed reads only while their owning page/connection is current. Never replay writes. */
 export function createRemoteReadRecovery(retry: () => void, current: () => boolean) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let attempt = 0;

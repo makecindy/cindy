@@ -3,7 +3,6 @@ import { acknowledgeGroupReply } from '@/lib/sessionAttentionStore';
 import type { BotGroupDetail, BotGroupMessageView } from '../../../shared/botGroupChat';
 import { getCompanionCloudSnapshot } from './companionCloudStore';
 
-/** Both timelines consume the same local result identity, never the whole task. */
 export function acknowledgeVisibleGroupTaskResults(
   group: BotGroupDetail,
   messages: readonly BotGroupMessageView[],

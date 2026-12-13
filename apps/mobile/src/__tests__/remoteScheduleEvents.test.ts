@@ -62,7 +62,6 @@ describe('remote schedule event store', () => {
     expect(remoteScheduleEventStore.getSnapshot('dev-1')).toMatchObject({
       runsVersion: 2,
       scheduleListVersion: 1,
-      // changed 与 fired 都会重拉侧栏索引(fired:认领清空了下次运行时间并插入运行中)。
       sessionIndexVersion: 2,
       unreadVersion: 1,
       version: 2,
@@ -70,7 +69,6 @@ describe('remote schedule event store', () => {
     expect(remoteScheduleEventStore.getSnapshot('dev-2')).toMatchObject({
       runsVersion: 0,
       scheduleListVersion: 1,
-      // ready:宿主冷启 / 切账号后重标中断、重算下次运行,索引一并重拉。
       sessionIndexVersion: 1,
       unreadVersion: 0,
       version: 1,
@@ -108,14 +106,11 @@ describe('remote schedule event store', () => {
 
     remoteScheduleEventStore.invalidateDeviceMirrors(deviceIds);
 
-    // 整波只 notify 一轮,而不是逐台 N 轮——逐台通知在设备数超过 React 嵌套
-    // 更新上限时致命退出(2026-09-10 Android 冷启动,40/80 台隔离复现)。
     expect(sub).toHaveBeenCalledTimes(1);
     const snapshot = remoteScheduleEventStore.getMirrorInvalidationSnapshot();
     expect(snapshot.size).toBe(count);
     for (const deviceId of deviceIds) expect(snapshot.get(deviceId)).toBeGreaterThan(0);
 
-    // Repeated offline verdicts without fresh data are not new transitions.
     remoteScheduleEventStore.invalidateDeviceMirrors(deviceIds);
     expect(sub).toHaveBeenCalledTimes(1);
     expect(remoteScheduleEventStore.getMirrorInvalidationSnapshot()).toBe(snapshot);
@@ -202,7 +197,6 @@ describe('remote schedule event store', () => {
       expect(remoteScheduleEventStore.getSnapshot('dev-1')).toBe(before);
       expect(getScheduleIndexInvalidationVersion('dev-1')).toBe(invalidationVersion);
 
-      // 未知的新类型仍走保守的全量刷新。
       remoteScheduleEventStore.apply('dev-1', { type: 'future-event' });
       expect(sub).toHaveBeenCalledTimes(1);
       expect(getScheduleIndexInvalidationVersion('dev-1')).toBe(invalidationVersion + 1);
@@ -216,7 +210,6 @@ describe('remote schedule event store', () => {
   });
 
   it('unreadClearVersion 只随未读清除类事件(read / all-read)递增', () => {
-    // fired / completed 属非清除类(none / may-increase),不 bump。
     remoteScheduleEventStore.apply('dev-1', { type: 'fired', scheduleId: 'sched-1', runId: 'run-1' });
     remoteScheduleEventStore.apply('dev-1', {
       type: 'completed', scheduleId: 'sched-1', runId: 'run-1', sessionId: 'chat-1',
@@ -243,15 +236,7 @@ describe('remote schedule event store', () => {
     expect(remoteScheduleEventStore.getMirrorInvalidationSnapshot().size).toBe(0);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：remoteScheduleEventStore.apply + loadSharedSessionScheduleIndex + applyRemoteScheduleTimingsToIndex 在「首次未加载/旧主机无时间戳」与「现代端跨 >=2 个 60s tick 稳态 skip + 兼容 changed 去重 + 掉帧恢复 + 失败恢复」下的真实请求计数与视图状态。
-  // - 规则依据：docs/dev-rules/protocol-compatibility.md、docs/dev-rules/server-channel-review.md 与 docs/dev-rules/remote-and-mobile-adaptation.md。
-  // - 现有覆盖缺口：既有测试未覆盖跨多个 60s tick 下现代手机 0 次 sessions:list、忽略同次 skippedRunId 兼容 changed、掉帧/首次加载兜底与失败恢复重拉。
-  // - 最小失败输入：跨 2 个 60s tick 的 fired→skipped→+10s changed(skippedRunId) 流，外加掉帧 skipped、首次未种入索引和 failed→skipped(preRunCheckSucceeded:true)。
-  // - tier：unit（集成消费管道计数对比）。
   it('eliminates sessions:list and duplicate compat-changed reads across >=2 60s skip ticks while preserving legacy reconciliation, dropped-frame, first-load, and failure recovery', async () => {
-    // 0) First-load unseeded state: before loadSharedSessionScheduleIndex seeds the device record,
-    // a patchable skipped still bumps sessionIndexVersion (and keeps sessionListVersion=0 for empty sessionId).
     remoteScheduleEventStore.apply('unseeded-host', {
       type: 'skipped',
       scheduleId: 'sched-first',
@@ -267,7 +252,6 @@ describe('remote schedule event store', () => {
       scheduleListVersion: 0,
     });
 
-    // Old Host (skipped omits timestamps): still refreshes sessionIndex without touching sessionListVersion.
     remoteScheduleEventStore.apply('old-host', {
       type: 'skipped',
       scheduleId: 'sched-legacy',
@@ -279,8 +263,6 @@ describe('remote schedule event store', () => {
       sessionListVersion: 0,
     });
 
-    // Multi-tick (>= 2 × 60s) comparison between Modern Mobile (devices/[deviceId].tsx real version triggers)
-    // and Legacy Mobile (pre-fix sessionIndexVersion -> loadSessions & non-deduped +10s changed).
     let hostNextFireAt = 60_000;
     let hostRunning = false;
     let hostFailedRun: { id: string; firedAt: number; finishedAt: number; errorMsg: string } | null = null;
@@ -340,7 +322,7 @@ describe('remote schedule event store', () => {
     } as unknown as Parameters<typeof loadSharedSessionScheduleIndex>[1];
 
     let modernRawIndex = await loadSharedSessionScheduleIndex('modern-dev', maker);
-    modernSessionsListCalls += 1; // initial mount loadSessions()
+    modernSessionsListCalls += 1;
     let prevSnap = remoteScheduleEventStore.getSnapshot('modern-dev');
     const syncModernScreen = async () => {
       const snap = remoteScheduleEventStore.getSnapshot('modern-dev');
@@ -362,7 +344,6 @@ describe('remote schedule event store', () => {
         remoteScheduleEventStore.getSnapshot('modern-dev').scheduleTimings,
       );
 
-    // Legacy Mobile baseline counters (pre-fix devices/[deviceId].tsx + ignoring skipped timings/skippedRunId):
     let legacySessionsListCalls = 0;
     let legacyChangedReconciles = 0;
     let legacyNextFireAt = 60_000;
@@ -376,12 +357,10 @@ describe('remote schedule event store', () => {
       }
     };
 
-    // Reset post-bootstrap counters before the 2 × 60s steady-state skip ticks.
     modernSessionsListCalls = 0;
     modernScheduleListCalls = 0;
     modernIndexRunsCalls = 0;
 
-    // Steady-state Tick 1 (t = 60s -> +10s compat changed) and Tick 2 (t = 120s -> +10s compat changed)
     for (const [tickIdx, firedAt] of [60_000, 120_000].entries()) {
       const runId = `r-skip-${tickIdx + 1}`;
       hostRunning = true;
@@ -406,14 +385,12 @@ describe('remote schedule event store', () => {
       remoteScheduleEventStore.apply('modern-dev', skippedEvent);
       await syncModernScreen();
       applyLegacyEvent(skippedEvent);
-      // Skipped itself triggered 0 index reads and 0 sessions:list reads, while patching nextFireAt & running=false in-place!
       expect(modernIndexRunsCalls).toBe(indexCallsBeforeSkip);
       expect(modernEffectiveIndex().get('sess-1')).toMatchObject({
         running: false,
         nextFireAt: hostNextFireAt,
       });
 
-      // +10s delayed compatibility changed with skippedRunId: ignored by Modern Mobile, reconciled by Legacy Mobile.
       const compatChanged = { type: 'changed', scheduleId: 'sched-1', skippedRunId: runId };
       const versionBeforeCompatChanged = remoteScheduleEventStore.getVersion('modern-dev');
       remoteScheduleEventStore.apply('modern-dev', compatChanged);
@@ -422,9 +399,6 @@ describe('remote schedule event store', () => {
       expect(remoteScheduleEventStore.getVersion('modern-dev')).toBe(versionBeforeCompatChanged);
     }
 
-    // Proof across 2 × 60s steady-state skip ticks:
-    // - Modern Mobile did 0 sessions:list reads (vs Legacy 6) and 0 extra reads for skipped/+10s compat changed (only 2 fired index reads).
-    // - Legacy Mobile executed 2 bounded +10s changed reconciliations and caught up to 180_000.
     expect(modernSessionsListCalls).toBe(0);
     expect(modernScheduleListCalls).toBe(2);
     expect(modernIndexRunsCalls).toBe(2);
@@ -433,7 +407,6 @@ describe('remote schedule event store', () => {
     expect(legacySessionsListCalls).toBe(6);
     expect(legacyNextFireAt).toBe(180_000);
 
-    // 3) Dropped skipped frame recovery: fired(r-drop) arrives, skipped(r-drop) is lost, +10s compat changed(skippedRunId='r-drop') arrives -> Modern Mobile reconciles!
     hostRunning = true;
     remoteScheduleEventStore.apply('modern-dev', { type: 'fired', scheduleId: 'sched-1', runId: 'r-drop' });
     await syncModernScreen();
@@ -452,7 +425,6 @@ describe('remote schedule event store', () => {
       nextFireAt: 240_000,
     });
 
-    // 4) Failure -> subsequent pre-run recovery skipped: reloads index & clears failure banner even before real changed arrives.
     hostFailedRun = { id: 'r-fail', firedAt: 240_000, finishedAt: 240_030, errorMsg: 'gh network error' };
     hostNextFireAt = 300_000;
     remoteScheduleEventStore.apply('modern-dev', {
@@ -463,7 +435,7 @@ describe('remote schedule event store', () => {
     });
     await syncModernScreen();
     expect(modernEffectiveIndex().get('sess-1')?.latestFailedRun?.runId).toBe('r-fail');
-    expect(modernSessionsListCalls).toBe(0); // empty sessionId failure still never pulls sessions:list
+    expect(modernSessionsListCalls).toBe(0);
 
     hostFailedRun = null;
     hostNextFireAt = 360_000;

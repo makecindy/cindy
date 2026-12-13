@@ -1,13 +1,8 @@
 import assert from 'node:assert/strict';
 
-// Browser-tier regression for duplicate source rails when remotely viewing a task.
-// The former performance/group fixtures do not cover equivalent account records.
-// Minimal input: two target records with equal verified account keys and models,
-// plus a distinct viewer catalog. Observe both the rail and selectable model rows.
-// Only host catalog data is replaced. Production filtering and rail rendering stay real.
 export default {
   name: 'model-selector-remote-repro', entry: './fixture.tsx', viewport: { width: 780, height: 650 },
-  real: 'Production ModelSelector and its source-folding/rail rendering',
+  real: 'Production ModelSelector, draft-model loading gate, and source-folding/rail rendering',
   notCovered: 'Live MBP screenshot identity, credentials, actual network or task failover',
   stubs: {
     'src/renderer/hooks/useAgentCapabilities': { partial: 'const state = { capabilities: { hasFastMode: false, availableModels: [{ id: "gpt-6-astra", displayName: "GPT-6-Astra" }], effortLevels: [{ id: "high", displayName: "High" }], permissionModes: [] }, loading: false, error: null }; export const useAgentCapabilities = () => state;' },
@@ -17,6 +12,8 @@ export default {
     'src/renderer/features/provider-group/useLocalProviderGroups': { partial: 'export const useLocalProviderGroups = () => ({});' },
   },
   cases: {
+    'draft-pending-local': { about: 'A local project restore keeps the dormant model, engine mark and effort shortcut hidden until the draft resolves', viewport: { width: 440, height: 140 } },
+    'draft-pending-remote': { about: 'Remote engine follow shows the remote loading label despite a ready catalog, then reveals the resolved draft', viewport: { width: 440, height: 140 } },
     'saved-draft-source-unavailable': { about: 'An unavailable saved local model stays visible and opens the picker for a replacement' },
     local: { about: 'Task opened on its own computer: equivalent sources fold' },
     default: { about: 'Same task opened remotely: equivalent sources also fold' },
@@ -29,6 +26,31 @@ export default {
     'remote-other-distinct': { about: 'Task on another computer: a third computer with a different account stays listed' },
   },
   async check(page, ui) {
+    if (ui.case === 'draft-pending-local' || ui.case === 'draft-pending-remote') {
+      const pill = page.locator('[data-repro-trigger]');
+      const localLoading = await ui.t('newChat.modelSelector.trigger.loading');
+      const remoteLoading = await ui.t('newChat.modelSelector.remoteLoading');
+      const remote = ui.case === 'draft-pending-remote';
+      const loading = pill.getByText(remote ? remoteLoading : localLoading, { exact: true });
+      const spinner = pill.locator('.animate-spinner');
+      const engine = pill.locator('[data-composer-engine-mark="codex"]');
+      await loading.waitFor();
+      await spinner.waitFor();
+      assert.equal(await pill.getByText(remote ? localLoading : remoteLoading, { exact: true }).count(), 0);
+      assert.equal(await pill.getByText('GPT-6-Astra', { exact: true }).count(), 0);
+      assert.equal(await pill.getByText('Restored model', { exact: true }).count(), 0);
+      assert.equal(await engine.count(), 0);
+      assert.equal(await pill.getByRole('button').count(), 1);
+
+      await page.evaluate(() => window.dispatchEvent(new Event('fixture:draft-model-restored')));
+      await pill.getByText('Restored model', { exact: true }).waitFor();
+      await engine.waitFor();
+      assert.equal(await loading.count(), 0);
+      assert.equal(await spinner.count(), 0);
+      assert.equal(await pill.getByText('GPT-6-Astra', { exact: true }).count(), 0);
+      assert.equal(await pill.getByRole('button').count(), 2);
+      return;
+    }
     if (ui.case === 'saved-draft-source-unavailable') {
       const trigger = page.locator('[data-repro-trigger] button').first();
       await trigger.getByText(/gpt-6-astra/i).waitFor();

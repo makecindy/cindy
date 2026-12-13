@@ -67,7 +67,6 @@ describe('git-review scopeResolver', () => {
       fallbackWorktreePath: '/repo/wt-store',
       fallbackWorkingDir: '/repo/main',
     });
-    // 生产侧会对 workdir/repoRoot 做 path.resolve,win32 下补盘符,期望值同样 resolve。
     expect(scope).toMatchObject({
       workdir: path.resolve('/repo/wt-store'),
       repoRoot: path.resolve('/repo/wt-store'),

@@ -52,9 +52,6 @@ beforeEach(() => { vi.useFakeTimers(); clearSharedTaskInvitationIntent(); clearP
 afterEach(() => { clearSharedTaskInvitationIntent(); clearProviderShareLinkIntent(); clearRelayJoinIntent(); clearQrLoginIntent(); clearQrAddAccountSession(); clearChatInvite(); clearGiftCard(); resetShortcutIntentStateForTests(); vi.useRealTimers(); });
 
 describe('mobile native deep-link redirects', () => {
-  // Contract: iOS 18+ Action Button / Control Center Controls open `<scheme>://shortcut/...`.
-  // The native intent handler must queue the parsed action and return `/` (cold) or `null` (warm)
-  // so expo-router never renders a 404 screen, and deduplicate repeated nonces.
   it.each([true, false])('intercepts shortcut control deep links without 404 (initial=%s)', (initial) => {
     for (const scheme of ['cindy', 'cindycn', 'cindydev']) {
       const path = `${scheme}://shortcut/voice-new-task?deviceId=mac-1&nonce=n-${scheme}-${initial}`;
@@ -63,11 +60,9 @@ describe('mobile native deep-link redirects', () => {
         kind: 'voice_new_task',
         deviceId: 'mac-1',
       });
-      // Replaying the same nonce must not enqueue a second launch.
       expect(redirectSystemPath({ path, initial: false })).toBeNull();
       expect(consumePendingShortcutAction()).toBeNull();
     }
-    // Malformed shortcut paths still never fall through to unmatched routes.
     expect(redirectSystemPath({ path: 'cindy://shortcut/unknown', initial })).toBe(initial ? '/' : null);
     expect(consumePendingShortcutAction()).toBeNull();
   });
@@ -78,8 +73,6 @@ describe('mobile native deep-link redirects', () => {
     }
   });
 
-  // 契约：礼品卡兑换码等同于余额，原生入口必须在交给路由前把它收进内存。此前没有任何用例
-  // 覆盖 gift 链接；单元层即可验证（一条原生 URL，无网络、存储或原生运行时）。
   it.each([true, false])('receives gift card links without routing their redeem code (initial=%s)', initial => {
     for (const path of ['cindy://gift/G0123456789ABCDE', 'cindycn://gift/G012-3456-789A-BCDE', '/gift/G0123456789ABCDE']) {
       const route = redirectSystemPath({ path, initial });
@@ -88,15 +81,10 @@ describe('mobile native deep-link redirects', () => {
       expect(getChatInviteIntent()).toBeNull();
       clearGiftCard();
     }
-    // 残缺的链接也不落到 404 页：面板里提示兑换码无效。
     expect(redirectSystemPath({ path: 'cindy://gift/oops', initial })).toBe(initial ? '/' : null);
     expect(getGiftCardIntent()).toMatchObject({ invalidLink: true });
   });
 
-  // A2 contract: the actual native entry must redact the invite before routing,
-  // preserve it across login, and never replace an active confirmation. Existing
-  // shared-task/provider tests do not cover group invitations. Unit tier: one
-  // native URL plus account changes, no network, storage or native runtime.
   it.each([true, false])('receives group invitations without routing their token (initial=%s)', initial => {
     for (const path of [
       `cindy://chat-invite/${invitation}`,
@@ -112,22 +100,17 @@ describe('mobile native deep-link redirects', () => {
     }
   });
 
-  // Server contract docs/chat-server-public-addresses.md: a group's public address opens the same confirmation
-  // (never a route), from its native link or its share-site link, as one canonical intent. Unit tier, no network.
   it('opens a group public address from either link form as one canonical invitation', () => {
     for (const path of ['cindy://public-group/cindy', 'cindycn://public-group/cindy', '/public-group/cindy', 'https://share.example.test/g/cindy']) {
       expect(redirectSystemPath({ path, initial: true })).toBe('/');
       expect(getChatInviteIntent()).toMatchObject({ link: 'cindy://public-group/cindy', hasOtherInvitation: false });
       clearChatInvite();
     }
-    // A malformed address still never routes; it opens the sheet that says the link is invalid.
     expect(redirectSystemPath({ path: 'cindy://public-group/Bad_Name', initial: false })).toBeNull();
     expect(getChatInviteIntent()).toMatchObject({ link: 'cindy://chat-invite/' });
     clearChatInvite();
   });
 
-  // Unit regression: two ingress hosts for one share ID must keep one intent;
-  // the prior same-URL case did not distinguish invitation identity from its host.
   it('keeps opaque share references outside router state and deduplicates the same share', () => {
     const link = `https://share.example.test/chat-invite/${'s'.repeat(32)}`;
     expect(redirectSystemPath({ path: link, initial: true })).toBe('/');
@@ -194,7 +177,7 @@ describe('mobile native deep-link redirects', () => {
     redirectSystemPath({ path: `cindy://chat-invite/${shareInvitation}`, initial: false });
     expect(getChatInviteIntent()).toEqual({ ...target, hasOtherInvitation: true });
     closeChatInvite(target.id);
-    expect(getChatInviteIntent()).toBeNull(); // No pending FIFO is exposed after closing.
+    expect(getChatInviteIntent()).toBeNull();
   });
 
   it('shares manual entry with the external host and ignores a stale close callback', () => {
@@ -219,8 +202,6 @@ describe('mobile native deep-link redirects', () => {
     expect(getPendingSharedTaskInvitationIntent()).toBeNull();
   });
 
-  // #8205: the production native entry receives singular session links, while
-  // Expo's page route is plural and uses the normalized query names.
   describe('session task links', () => {
     it.each([true, false])('routes canonical and legacy links with their device and message target (initial=%s)', initial => {
       for (const path of [
@@ -274,7 +255,6 @@ describe('mobile native deep-link redirects', () => {
     });
   });
 
-  // Unit through Expo's cold/warm entry. A copied guest link must open the scoped task screen.
   it('opens an already joined task from the copied link without creating an invitation', () => {
     const peer = sharedTaskHostPeer('share', 'host');
     const link = buildMobileSessionDeepLink('task', { deviceId: peer });
@@ -316,7 +296,6 @@ describe('mobile native deep-link redirects', () => {
       const route = redirectSystemPath({ path, initial });
       expect(route).toBe('/provider-share');
       expect(takeProviderShareLinkIntent()).toEqual({ link });
-      // 取走即清空;共享任务的邀请不受影响。
       expect(peekProviderShareLinkIntentForTest()).toBeNull();
       expect(getPendingSharedTaskInvitationIntent()).toBeNull();
     }
@@ -350,8 +329,6 @@ describe('mobile native deep-link redirects', () => {
     expect(peekProviderShareLinkIntentForTest()).toBeNull();
   });
 
-  // Self-hosted relay join (docs/self-hosted-relay-plan.md §5.1): the one-time join code is a secret,
-  // so the router only ever sees the bare join page; the parsed link lives in memory for that page.
   it.each([true, false])('routes relay join links to the join page without the join code (initial=%s)', initial => {
     for (const path of [
       relayIncoming,
@@ -375,7 +352,6 @@ describe('mobile native deep-link redirects', () => {
   it('keeps nothing for malformed relay join links and forgets a valid one after expiry or an account switch', () => {
     for (const path of [
       relayIncoming.replace('c=' + relayCode, 'c=short'),
-      // Pre-signature links carry no owner key / pairing secret, so the certificate could never be checked.
       relayUnsignedIncoming,
       'cindy://relay/join?u=' + encodeURIComponent('ftp://relay.home.example') + '&c=' + relayCode,
       'xdt-maker://relay/join?u=https%3A%2F%2Frelay.home.example&c=' + relayCode,
@@ -389,14 +365,12 @@ describe('mobile native deep-link redirects', () => {
     expect(getPendingRelayJoinIntent()).toBeNull();
 
     redirectSystemPath({ path: relayIncoming, initial: false });
-    setMobileAuthOwner('first'); // the first sign-in claims a link scanned while signed out
+    setMobileAuthOwner('first');
     expect(getPendingRelayJoinIntent()?.link).not.toBeNull();
     invalidateMobileAuthOwnerForSwitch();
     expect(getPendingRelayJoinIntent()).toBeNull();
   });
 
-  // 首次登录的真实账号发布顺序：匿名扫码 → switching 缓存清理 → 账号提交。
-  // 旧测试只直接 setMobileAuthOwner，漏掉了会清空扫码意图的中间步骤。tier: unit，生产深链入口。
   it('preserves an anonymous relay join through fresh-login cleanup and clears it on a later account switch', () => {
     expect(redirectSystemPath({ path: relayIncoming, initial: true })).toBe('/relay-join');
     const original = getPendingRelayJoinIntent();
@@ -474,14 +448,6 @@ describe('mobile native deep-link redirects', () => {
     })).toBe('/sessions/session-1');
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：经 app/+native-intent.ts 的 redirectSystemPath 拦截系统相机
-  //   Universal Link / App Link 与官网兜底自定义 scheme，把扫码凭据留在内存 intent 中，
-  //   冷启动回 '/'、热唤起返 null，绝不把 scanToken 留进路由或触发 404。
-  // - Bug／规则依据：docs/dev-rules/protocol-compatibility/auth-signup-qr-login.md（系统相机直连唤起）。
-  // - 现有覆盖缺口：此前 nativeIntent.test.ts 无 cindy_login 深链拦截用例。
-  // - 最小失败输入：https://cindy.cn/app/login?cindy_login=<valid> 或残缺 /app/login 未拦截落到原路径。
-  // - tier：unit；纯进程内调用 redirectSystemPath 与内存 store。
   it.each([true, false])('captures QR login Universal Links and scheme fallbacks without leaking tokens to routes (initial=%s)', (initial) => {
     clearQrLoginIntent();
     const payload = {
@@ -497,7 +463,6 @@ describe('mobile native deep-link redirects', () => {
     const cases = [
       universalCn,
       encodeQrLoginUrl('https://cindy.app/app/login', { ...payload, region: 'global' }),
-      // 与 mock 的 WECHAT_UNIVERSAL_LINK (https://login.example.com/app/) 同源同前缀，确认不被微信回调抢走。
       encodeQrLoginUrl('https://login.example.com/app/login', payload),
       encodeQrLoginUrl('https://cindy.cn/download/', payload),
       `cindycn://qr-login?cindy_login=${encoded}`,
@@ -516,7 +481,6 @@ describe('mobile native deep-link redirects', () => {
       expect(getPendingQrLoginIntent()).toBeNull();
     }
 
-    // 参数残缺或非法时同样拦截，避免把原始参数带入路由或展示 404。
     for (const malformed of [
       'https://cindy.cn/app/login?cindy_login=broken',
       'https://cindy.app/app/login',
@@ -528,13 +492,11 @@ describe('mobile native deep-link redirects', () => {
       expect(takePendingQrLoginIntent()?.payload).toBeNull();
     }
 
-    // 2 分钟 TTL 到期后自动清除未消费的内存 intent。
     expect(redirectSystemPath({ path: universalCn, initial })).toBe(initial ? '/' : null);
     expect(getPendingQrLoginIntent()?.payload?.id).toBe(payload.id);
     vi.advanceTimersByTime(2 * 60_000);
     expect(getPendingQrLoginIntent()).toBeNull();
 
-    // 普通不带 cindy_login 的下载页路径不得误拦。
     expect(redirectSystemPath({ path: 'https://cindy.cn/download/', initial: false })).toBe('https://cindy.cn/download/');
     expect(getPendingQrLoginIntent()).toBeNull();
   });

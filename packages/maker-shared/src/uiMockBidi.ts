@@ -1,6 +1,5 @@
 import type { UiMockTask } from './uiMock';
 
-/** Synthetic mixed-script text for layout, editing and copy regression checks. */
 export const UI_MOCK_BIDI_TEXT = [
   'سلام، فایل index.html با API 123 آماده است.',
   'English paragraph: API 123 and https://example.com/docs.',

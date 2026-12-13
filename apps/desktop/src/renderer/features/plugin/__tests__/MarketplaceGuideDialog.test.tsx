@@ -7,7 +7,6 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-// 用真实的 en 资源渲染:硬编码中文标签会直接暴露在断言里。
 const enGuide: Record<string, string> = {
   structureLabelManifest: 'manifest',
   structureLabelGhostCard: 'Plugin card',
@@ -34,14 +33,11 @@ describe('MarketplaceGuideDialog', () => {
     const tree = screen.getByText(/my-marketplace\//);
     const text = tree.textContent ?? '';
 
-    // 路径本身不翻译。
     expect(text).toContain('.agents/plugins/marketplace.json');
     expect(text).toContain('ghost.json');
-    // 箭头后的标签必须来自 locale 资源。
     expect(text).toContain('manifest');
     expect(text).toContain('Plugin card');
     expect(text).toContain('Plugin entry');
-    // 英文界面下不得残留中文标签。
     expect(text).not.toMatch(/[一-鿿]/);
   });
 
@@ -57,7 +53,6 @@ describe('MarketplaceGuideDialog', () => {
     await vi.waitFor(() => expect(writeText).toHaveBeenCalled());
 
     const payload = copied.at(-1) ?? '';
-    // 复制出来的内容与界面上看到的是同一份(不能一处本地化、一处仍是中文)。
     expect(payload).toContain(displayed.trim());
     expect(payload).not.toMatch(/[一-鿿]/);
     vi.unstubAllGlobals();

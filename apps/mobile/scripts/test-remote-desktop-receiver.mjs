@@ -4,8 +4,6 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-// Execute the production state machine with controllable framework callbacks.
-// Only framework imports are replaced; no production logic is rewritten.
 const directory = mkdtempSync(join(tmpdir(), "cindy-receiver-test-"));
 try {
   const source = readFileSync(

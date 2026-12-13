@@ -13,12 +13,6 @@ import {
   type OrcaDiagnosticsDeps,
 } from '../orcaDiagnostics';
 
-// Synthetic, non-secret fixtures shaped like provider keys. They are assembled
-// from parts so the literal prefix never appears anywhere in this file: the
-// repository's secret gate hard-fails on credential-shaped literals even inside
-// test fixtures, and these strings exist only to prove the exit redacts them.
-// The runtime values are unchanged, so every assertion below still covers the
-// exact same redaction behaviour.
 const SYNTHETIC_KEY = ['sk', 'liveabcdef123456'].join('-');
 const SYNTHETIC_PROJ_KEY = ['sk', 'proj', 'QQQQQQQQQQQQQQQQQQQQ'].join('-');
 
@@ -58,9 +52,6 @@ function createDeps(overrides: Partial<OrcaDiagnosticsDeps> = {}): OrcaDiagnosti
 }
 
 describe('orca diagnostics read-only helpers', () => {
-  // #12038: existing fixtures only supplied running/not_running, so they could
-  // not catch loss of a real pending interaction. Unit tier, in-memory host
-  // state -> canonical reader -> production diagnostics; no approval executes.
   it.each(['permission', 'ask_user_question'] as const)('projects pending %s and clears it without changing queue or team ownership', async (kind) => {
     const state = createAgentIslandState();
     const meta = { sessionId: 'worker-session-1', title: 'ACP fixture' };
@@ -266,9 +257,6 @@ describe('orca diagnostics read-only helpers', () => {
     expect(deps.readLatestTurnError).toHaveBeenCalledWith('worker-session-1');
   });
 
-  // 出口兜底:readLatestTurnError 的注释承诺「已脱敏」,但那是注入方当前的行为而不是
-  // 出口能验证的契约。这里故意注入含合成凭据的摘要,钉住「出网前再脱一层」这件事 ——
-  // 只测注入方自己脱敏过的干净文本是测不出这个保证的。
   it('redacts synthetic credentials injected through readLatestTurnError before they leave the exit', async () => {
     const deps = createDeps({
       readLatestTurnError: vi.fn(async () => ({
@@ -293,10 +281,7 @@ describe('orca diagnostics read-only helpers', () => {
       message: 'upstream rejected key=[REDACTED_KEY] with Bearer [REDACTED] payload',
       reason: 'provider-upstream-error principal aigw:[REDACTED]',
       sdkError: 'unauthorized token: [REDACTED]',
-      // 注意:matcher 连值后面的那个双引号一起吃掉了,这是 redactSensitiveText 的
-      // 既有行为;这里钉的是「原始串不再出现」,不是 JSON 仍然可解析。
       toolLoop: '{"kind":"consecutive","count":3,"hint":"api_key=[REDACTED]}',
-      // createdAt 是 number → 出口转 ISO,不进脱敏路径。
       createdAt: '2026-02-02T02:40:00.000Z',
     });
   });
@@ -352,7 +337,6 @@ describe('projectOrcaTurnErrorSummary', () => {
     expect(summary).toEqual({
       message: 'provider refused key=[REDACTED_KEY] with Bearer [REDACTED] payload',
       reason: 'provider-upstream-error',
-      // 「token:」规则排在裸 key 前缀规则之前,故这里是 [REDACTED] 而不是 [REDACTED_KEY]。
       sdkError: 'unauthorized token: [REDACTED]',
       toolLoop: '{"kind":"consecutive","count":3}',
       createdAt: 1_770_000_000_000,
@@ -379,11 +363,7 @@ describe('projectOrcaTurnErrorSummary', () => {
   });
 });
 
-// PR2 unit: ownership affects archive behavior; cwd alone cannot distinguish inherited trees.
-// Existing diagnostics only cover the directory and queue state.
 it('reports only Worker-owned checkouts and never queries local ownership for execution-device Workers', async () => {
-  // Persisted execution identity remains authoritative before remote runtime
-  // restoration has tracked this proxy (#12038). Its local activity is unrelated.
   const deps = createDeps({ readSessionActivity: vi.fn(async () => ({ phase: 'needs-interaction', interactionKind: 'permission' })) });
   const [base] = await deps.listWorkersByLead('lead');
   deps.listWorkersByLead = async () => ['owned', 'inherited', 'remote'].map(sessionId => ({...base!, sessionId,

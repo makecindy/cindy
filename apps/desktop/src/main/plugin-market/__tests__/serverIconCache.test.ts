@@ -46,7 +46,6 @@ describe('createPluginMarketServerIconCache', () => {
     expect(saved).toBe(`cindy-media://blobs/${PNG_SHA256}.png`);
     expect(fetchPublic).toHaveBeenCalledTimes(1);
 
-    // Rotated presigned URL or expired (null) URL still hits local disk with zero network calls.
     const rotatedHit = await cache.resolve({
       sha256: PNG_SHA256,
       variant: 'full',
@@ -63,7 +62,6 @@ describe('createPluginMarketServerIconCache', () => {
     expect(expiredHit).toBe(saved);
     expect(fetchPublic).toHaveBeenCalledTimes(1);
 
-    // Tampered bytes for full variant are rejected.
     const wrongSha = 'f'.repeat(64);
     expect(
       await cache.resolve({

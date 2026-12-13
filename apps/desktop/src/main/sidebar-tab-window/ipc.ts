@@ -1,13 +1,3 @@
-/**
- * registerSidebarTabWindowIpc —— 右侧栏页签独立窗口的 IPC 注册。
- *
- * 全部委托给 SidebarTabWindowsController,这里只做:
- *  - sender 归属校验:弹出 / 搬入 / 聚焦 / 关闭由主窗发起(弹出窗口自己也可以
- *    对自己承载的页签发 close-for-tab:页签在它里面被关掉 / guest 自关时);
- *    就绪握手、取指派、合并回侧边栏、收编新建页签只认弹出窗口自身;
- *  - payload 运行时校验(throwIpcError INVALID_PARAMS)。
- */
-
 import { ipcMain, type BrowserWindow } from 'electron';
 
 import { MAKER_INVOKE } from '../maker-ipc/channels.js';
@@ -89,7 +79,6 @@ function parseTabRow(raw: unknown, name: string): { id: string; kind: string; st
   return { id, kind, state: tab.state };
 }
 
-/** 弹出时主窗交付的不可持久化会话整桶快照(与 RSB 窗口 handoff 同一形状)。 */
 function parseHandoff(raw: unknown): RsbWindowTabSnapshot | null {
   if (raw === undefined || raw === null) return null;
   const snapshot = requireObject(raw, 'handoff');
@@ -111,7 +100,6 @@ function parseHandoff(raw: unknown): RsbWindowTabSnapshot | null {
   return { sessionId, tabs, activeTabId, persistable: false };
 }
 
-/** 合并回侧边栏时弹出窗口交回的单页签快照。 */
 function parseReturnSnapshot(raw: unknown): SidebarTabReturnSnapshot | null {
   if (raw === undefined || raw === null) return null;
   const snapshot = requireObject(raw, 'snapshot');
@@ -175,7 +163,6 @@ function parseOpenRequest(raw: unknown): SidebarTabWindowOpenRequest {
   const position = parsePosition(obj.position);
   return {
     tabId: requireId(obj.tabId, 'tabId'),
-    // 全局页签(插件视图)不属于任何任务:sessionId 为 null。
     sessionId: optionalNullableString(obj.sessionId, 'sessionId') ?? null,
     context: parseContext(obj.context),
     handoff: parseHandoff(obj.handoff),
@@ -248,8 +235,6 @@ export function registerSidebarTabWindowIpc(opts: {
     }
     controller.closeForTab(id);
   });
-
-  // ── 弹出窗口自身 ─────────────────────────────────────────────────────
 
   ipcMain.handle(SIDEBAR_TAB_WINDOW_GET_ASSIGNMENT_CHANNEL, (event) => {
     assertTrustedAppRendererEvent(event);

@@ -43,7 +43,6 @@ const mocks = vi.hoisted(() => ({
       distance?: number;
     }) => void
   >,
-  /** Which rule the six task keys follow; drives whether they are clickable. */
   agentSource: 'sidebar' as string,
   layout: null as ReturnType<typeof createWorkLouderCodexDefaultSettings>['layout'] | null,
   deviceEnabled: true,
@@ -393,7 +392,6 @@ describe('WorkLouderCodexSettings', () => {
   it('sets all six task keys at once, since they follow one shared rule', async () => {
     render(<WorkLouderCodexSettings onBack={vi.fn()} />);
 
-    // One control for the set, not one per key.
     await chooseSelectOption(
       'settings.shortcuts.workLouderCodex.agentKeys.source.label',
       'settings.shortcuts.workLouderCodex.agentKeys.source.options.last-sent',
@@ -419,7 +417,6 @@ describe('WorkLouderCodexSettings', () => {
     mocks.agentSource = 'custom';
     render(<WorkLouderCodexSettings onBack={vi.fn()} />);
 
-    // Now each key is its own target, and its editor writes only that slot.
     fireEvent.click(screen.getByRole('button', { name: /AG02/ }));
     await chooseSelectOption('settings.shortcuts.workLouderCodex.actions.choose', 'New Task');
 
@@ -436,7 +433,6 @@ describe('WorkLouderCodexSettings', () => {
         name: /settings\.shortcuts\.workLouderCodex\.layout\.keyboard\.analogStick/,
       }),
     );
-    // One select per direction; the first is "up".
     const [up] = screen.getAllByRole('combobox', {
       name: 'settings.shortcuts.workLouderCodex.actions.choose',
     });

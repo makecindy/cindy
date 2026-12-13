@@ -1,33 +1,5 @@
 import { colorRegistry } from '../themes/color-registry';
 import '../themes/colors';
-/**
- * markdownDiffBlock.test.ts
- * ---------------------------------------------------------------------------
- * Regression tests for: markdown ```diff fenced code blocks now render via
- * MarkdownDiffBlock (GitHub-standard red/green) instead of highlight.js.
- *
- * Static-source scan for the small structural/token contract —
- * keeps tests in the node vitest env and avoids dragging in jsdom +
- * react-dom for what are essentially structural / token contracts.
- *
- * Parser regressions invoke the production parseDiffText entry. PR #10019
- * routes patch fences here; a hunk with +++counter; / ---counter; must retain
- * real add/del rows (DESIGN §2). The former copied parser missed this behavior.
- * Minimum input: one unified hunk with these prefixed changes. Tier: unit.
- *
- * Contracts asserted:
- *   F1  Theme color registry pins GitHub-standard diff foreground/background
- *       tokens; globals.css only keeps the highlight.js display override.
- *   F2  MarkdownDiffBlock renders three columns (line# gutter, symbol col,
- *       content col) with the correct token bindings — same skeleton as
- *       DiffView so the visual matches.
- *   F3  MarkdownRenderer's `pre` renderer detects language-diff and routes
- *       to <MarkdownDiffBlock raw=.../>, leaving non-diff blocks on the
- *       default <pre><code> path.
- *   F4  inline code path is gated by structure (not fenced) AND no className.
- *   F5  parseDiffText: '+' / '-' produce add / del; '+++' / '---' / '@@'
- *       hunk headers stay as ctx (no color bleed onto file headers).
- */
 
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -80,7 +52,6 @@ describe('F1 — theme tokens use GitHub-standard diff foregrounds', () => {
   });
 
   it('backgrounds use GitHub-standard red/green for full-row fill', () => {
-    // diff 颜色现在由主题 token 注册,组件只消费 var(--diff-*)。
     expect(registeredColorBlock('diff-add-bg')).toMatchObject({ light: '#f0fff4' });
     expect(registeredColorBlock('diff-del-bg')).toMatchObject({ light: '#ffeef0' });
     expect(registeredColorBlock('diff-add-bg')).toMatchObject({ dark: '#033a16' });
@@ -90,9 +61,6 @@ describe('F1 — theme tokens use GitHub-standard diff foregrounds', () => {
   });
 
   it('hljs-addition / hljs-deletion are display:block so backgrounds reach the right edge', () => {
-    // F-MSG-6 full-row fill (2026-04-21) — highlight.js wraps each diff line
-    // in an inline span; without display:block the colored band stops at the
-    // last text glyph instead of stretching to the container edge.
     expect(globalsSrc).toMatch(
       /\.hljs-addition\s*,\s*\.hljs-deletion\s*\{\s*display:\s*block;?\s*\}/,
     );
@@ -102,11 +70,8 @@ describe('F1 — theme tokens use GitHub-standard diff foregrounds', () => {
     const addFgBlock = registeredColorBlock('diff-add-fg');
     const delFgBlock = registeredColorBlock('diff-del-fg');
 
-    // The old light-mode add was #262626 (Near Black) and dark-mode add was
-    // #d4d4d4 (Soft Gray). Those must no longer be tied to --diff-add-fg.
     expect(Object.values(addFgBlock)).not.toContain('#262626');
     expect(Object.values(addFgBlock)).not.toContain('#d4d4d4');
-    // Old del was Stone #737373 in both modes.
     expect(Object.values(delFgBlock)).not.toContain('#737373');
   });
 });
@@ -131,7 +96,6 @@ describe('F2 — MarkdownDiffBlock renders the three-column diff skeleton', () =
   it('symbol column writes "+" / "-" / " " and uses add/del foreground tokens', () => {
     expect(diffBlockSrc).toMatch(/text-\[var\(--diff-del-fg\)\]/);
     expect(diffBlockSrc).toMatch(/text-\[var\(--diff-add-fg\)\]/);
-    // The ternary that picks the glyph
     expect(diffBlockSrc).toMatch(/'-'\s*:\s*line\.type === 'add'\s*\?\s*'\+'\s*:\s*' '/);
   });
 
@@ -148,7 +112,6 @@ describe('F3 — MarkdownRenderer routes ```diff to MarkdownDiffBlock', () => {
   });
 
   it('exports a `pre` renderer that returns <MarkdownDiffBlock raw=...> for diff blocks', () => {
-    // Source must contain the JSX route, which guarantees the runtime swap.
     expect(rendererSrc).toMatch(/<MarkdownDiffBlock\s+raw=\{raw\}\s*\/>/);
   });
 
@@ -157,8 +120,6 @@ describe('F3 — MarkdownRenderer routes ```diff to MarkdownDiffBlock', () => {
   });
 
   it('detector regex matches both `language-diff` and bare `diff` className', () => {
-    // Re-derive the regex literal from source to make sure the contract
-    // itself doesn't drift (e.g. someone removes the language- prefix arm).
     const match = rendererSrc.match(/return\s+(\/.+\/)\.test\(className\)/);
     expect(match, 'isDiffCodeChild regex literal not found').toBeTruthy();
     const literal = match?.[1];
@@ -167,11 +128,10 @@ describe('F3 — MarkdownRenderer routes ```diff to MarkdownDiffBlock', () => {
     expect(regex.test('language-diff hljs')).toBe(true);
     expect(regex.test('diff')).toBe(true);
     expect(regex.test('language-js hljs')).toBe(false);
-    expect(regex.test('language-different')).toBe(false); // word-boundary safety
+    expect(regex.test('language-different')).toBe(false);
   });
 
   it('default pre fallthrough still renders <pre className=...> for non-diff blocks', () => {
-    // 非 diff 代码块现在先落到 CodeBlockPre,再由 CodeBlockPre 渲染真实 <pre>。
     expect(rendererSrc).toMatch(/return\s+<CodeBlockPre\s+\{\.\.\.props\}>\{children\}<\/CodeBlockPre>/);
     expect(rendererSrc).toMatch(/function\s+CodeBlockPre[\s\S]*<pre[\s\S]*className=\{cn\(/);
     expect(rendererSrc).toMatch(/border-\[var\(--msg-code-block-border\)\]/);
@@ -179,10 +139,6 @@ describe('F3 — MarkdownRenderer routes ```diff to MarkdownDiffBlock', () => {
 });
 
 describe('F4 — inline code 分派判据', () => {
-  // 判据从「有没有 className」改成「结构标记 + 没有 className」:className 只在
-  // 带语言标注时由 rehype-highlight 下发,```(无语言)围栏与缩进代码块会漏判成
-  // 行内 code。这里锚定两个合取项都在,防止任一半被删回退。
-  // 行为级断言见 markdownFencedCodeInline.test.ts。
   it('inline 分支同时要求「非 fenced 结构」与「无 className」', () => {
     expect(rendererSrc).toMatch(
       /const\s+isFencedCode\s*=\s*node\?\.properties\?\.\[FENCED_CODE_PROP\]\s*!==\s*undefined/,

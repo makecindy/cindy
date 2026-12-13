@@ -1,20 +1,15 @@
 import type { AgentSessionHandle } from '../base-agent.js';
 
-/** Only the trusted host supplies this policy; functions never cross device-link. */
 export interface FastModePolicy {
   isAllowed(): boolean;
   subscribe(listener: () => Promise<void>): () => void;
-  /** Keeps a native turn's stale Fast payload suppressed after a restriction is lifted. */
   isRequestAllowed?(): boolean;
   onFastModeChanged?(enabled: boolean | 'ultrafast'): void;
 }
 
-/** Native engines can retain a turn's speed through tool loops. Enforce again at the trusted HTTP/WS exit. */
 export function standardSpeedRequest(body: unknown): unknown | null {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
   const record = body as Record<string, unknown>;
-  // Responses WebSocket control events are not inference requests. Unknown
-  // speed fields can invalidate otherwise valid session/cancel/item frames.
   if (typeof record.type === 'string' && record.type !== 'response.create') return null;
   const next: Record<string, unknown> = { ...record };
   if (Array.isArray(record.messages)) {
@@ -29,10 +24,6 @@ export function standardSpeedRequest(body: unknown): unknown | null {
   return next;
 }
 
-/**
- * Serialize native updates with user changes. Checking inside the queue prevents a
- * late Fast enable from overtaking a prohibition. Allowing Fast again never enables it.
- */
 export function withFastModePolicy(
   handle: AgentSessionHandle,
   policy?: FastModePolicy,
@@ -54,7 +45,6 @@ export function withFastModePolicy(
       }
     });
   const off = policy.subscribe(enforce);
-  // Policy may have tightened while the native process was starting.
   if (!policy.isAllowed()) void enforce().catch(() => undefined);
   const guarded = new Set(['send', 'steer', 'setModel', 'compactSession']);
   return new Proxy(handle, {

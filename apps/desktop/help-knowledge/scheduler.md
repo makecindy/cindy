@@ -12,6 +12,7 @@ summary: Automations run a prompt (or a script) for you on a schedule, once, or 
 - Pick the **model** (and reasoning effort); for built-in providers the engine (Claude Code, Codex, or Pi) follows the model, and local or remote/shared plugin engines (ACP) are also supported for new-session automations (including worktrees) and temporary model switching on bound local desktop sessions. Project automations (`.cindy/automations/schedules.json`) use built-in engines only.
 - **Schedule**: **Automatic** or **Manually** (runs only when you click Run now). For Automatic, choose a preset — every N minutes, hourly, daily, weekdays, weekly, or monthly — in **Cron** mode (fixed clock times) or **Relative interval** mode (waits that long after the previous run finishes). Tick **Once** to run a single time at the next scheduled slot.
 - **Run session**: **New each run**, **Continuous session** (every run continues the same session), or **Bind existing session**.
+- When binding an ACP companion's main conversation, leave the model override empty to use the companion's current model. Explicit overrides are rejected when saving. If a companion switches to ACP, `schedule_get` and `schedule_list` report `modelSelectionWarning` for existing incompatible bindings. Clear `modelAgentKind`, `model`, `providerId`, `effort`, and `modelAgentDeviceId` with `null` and set `fastMode` to `false` in one `schedule_update`. Ordinary desktop ACP tasks still support temporary model selection.
 - Optional: **Silent run** (successful runs don't notify by default; the prompt says when to notify, and failures still notify), send the result to a Feishu bot or WeCom group, and a **Pre-run check** — a command that decides whether a round runs or is skipped (**Generate with AI** can write it for you).
 - **Execution** can also be **Script only**: run a command in a project directory without an AI turn.
 - You can also ask an agent in any session to set up an automation for you.
@@ -28,7 +29,7 @@ summary: Automations run a prompt (or a script) for you on a schedule, once, or 
 
 **Notes:**
 
-- Automations run locally: they only fire while Cindy is running on this computer (closing the window to the tray is fine). Runs missed while the app was closed are not made up — the next one fires at the next scheduled time. To stop the computer from sleeping, turn on **Keep computer awake** in **Settings > General > App Behavior**.
+- Automations run locally: they only fire while Cindy is running on this computer (closing the window to the tray is fine). Runs missed while the app was closed are not made up — the next one fires at the next scheduled time. To stop the computer from sleeping, choose **Screen off, stay awake** in **Settings > General > When You're Away** (or **Use privacy screen instead of locking**, which also keeps it awake).
 - Automation runs are normal sessions; in the sidebar they're grouped under the automation's name (marked "Created by automation"), with Run now / Edit / Pause there too.
 - A limited number of runs execute at the same time; others show "Waiting for a slot" and start as soon as one frees up.
 - If several Cindy instances share the same account data on this computer, they coordinate so a due run fires only once.

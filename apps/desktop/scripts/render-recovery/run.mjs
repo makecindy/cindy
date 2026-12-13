@@ -38,7 +38,6 @@ if (
 const profile = await mkdtemp(path.join(os.tmpdir(), 'cindy-render-probe-'));
 env.RENDER_PROBE_PROFILE = profile;
 await mkdir(outputDir, { recursive: true });
-// A reused local output directory must not supply evidence from an earlier run.
 for (const file of ['report.json', 'events.jsonl', 'baseline.png', 'after-idle.png']) {
   await rm(path.join(outputDir, file), { force: true });
 }
@@ -73,7 +72,6 @@ try {
         '',
       ].join('\n'),
     ).catch((error) => {
-      // A CI summary failure must not overwrite the original diagnostic report.
       process.stderr.write(`Could not write step summary: ${error.message}\n`);
     });
   }
@@ -96,6 +94,5 @@ try {
 try {
   await rm(profile, { recursive: true, force: true, maxRetries: 3 });
 } catch {
-  /* Runner teardown also removes its temporary profile. */
 }
 process.exitCode = resultExitCode;

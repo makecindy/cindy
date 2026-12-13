@@ -1,20 +1,3 @@
-/**
- * upstream-response-idle 看门狗的挂起感知回归测试(#1015,分层自愈不变量第 6 处)。
- *
- * 背景:PR #944 确立「壁钟差 ≠ 清醒时间」——系统挂起(合盖睡眠)期间进程被冻结,
- * 裸 setTimeout 在唤醒后立刻到期,会把一条其实还健康的 turn 判死。前 5 处已按
- * 分片计时修复,claude-code 的 armUpstreamResponseIdle 是漏下的第 6 处:合盖
- * 40 分钟再打开,SDK 连接其实还活着,旧实现的 30min 裸定时器却立刻开火,推
- * upstream_response_idle_timeout 终态 error 并 interrupt 一条健康 turn。
- *
- * 覆盖(假时钟 + 可控 SDK 流):
- *  - 正常清醒静默满阈值 → 开火(interrupt + 终态 error);
- *  - 系统挂起 8 小时 → 不开火(该片作废、额度重开);随后清醒走满仍开火
- *    (吸收不等于豁免);
- *  - 工具执行期间(pendingToolIds 非空)→ 停表不开火;tool_result 配对完
- *    重新起表、走满开火;
- *  - turn 正常结束 → 清表,不再开火。
- */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -80,7 +63,6 @@ function createDeps(toolLoopReviewer: ToolLoopReviewer = async () => 'stop'): Ag
   };
 }
 
-/** 可控 SDK 消息流(与 auto-continued-turn-in-flight.test.ts 同款 harness)。 */
 function createControlledStream() {
   const items: unknown[] = [];
   let waiter: { resolve: (r: IteratorResult<unknown>) => void; reject: (e: unknown) => void } | null = null;
@@ -163,7 +145,7 @@ async function startSessionWithStream(
       void (async () => {
         try {
           for await (const item of prompt) { acceptedInputs.push(item); }
-        } catch { /* end / abort 都算正常收尾 */ }
+        } catch { }
       })();
     }
     return fakeQuery;
@@ -227,7 +209,6 @@ async function startPendingRemoteApproval(kind: 'permission' | 'ask_user_questio
   return {
     ...session, approval, resolveDecision, rejectDecision,
     async cleanup() {
-      // Close settles any interaction still pending after a failed assertion.
       session.stream.end();
       await session.handle.close();
       await approval.catch(() => undefined);
@@ -298,7 +279,6 @@ function userToolResult(
   };
 }
 
-/** 假时钟下的条件等待:每步推 1ms 假时间并排空微任务(累计消耗可忽略)。 */
 async function pumpUntil(cond: () => boolean, label: string): Promise<void> {
   for (let i = 0; i < 300; i++) {
     if (cond()) return;
@@ -399,7 +379,6 @@ afterEach(async () => {
 
 describe('upstream-response-idle watchdog suspend awareness', () => {
   it('清醒静默满阈值 → 开火;系统挂起 8 小时 → 不开火,随后清醒走满仍开火', async () => {
-    // 150s = 60s + 60s + 30s 三个分片,覆盖"满片消耗"与"尾片短于片长"两种形态。
     process.env.XDT_CC_SSE_IDLE_TIMEOUT_MS = '150000';
     const { handle, stream, events, fakeQuery, collected } = await startSessionWithStream();
 
@@ -407,18 +386,15 @@ describe('upstream-response-idle watchdog suspend awareness', () => {
     await handle.send({ type: 'user', content: 'long silent turn' });
     expect(handle.isTurnRunning?.()).toBe(true);
 
-    // 模拟合盖 8 小时:壁钟猛跳但定时器只"走"一个分片 —— 片尾发现真实耗时远超
-    // 片长,判为被冻结,该片作废、完整重判(不开火、额度重开)。
     vi.setSystemTime(Date.now() + 8 * 3_600_000);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(idleTimeoutError(events)).toBeUndefined();
     expect(fakeQuery.interrupt).not.toHaveBeenCalled();
     expect(handle.isTurnRunning?.()).toBe(true);
 
-    // 吸收不等于豁免:醒来后清醒地连续静默满 150s(60+60+30)→ 仍然开火。
     await vi.advanceTimersByTimeAsync(60_000);
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(idleTimeoutError(events)).toBeUndefined(); // 120s < 150s,还差尾片
+    expect(idleTimeoutError(events)).toBeUndefined();
     await vi.advanceTimersByTimeAsync(30_000);
     await pumpUntil(() => idleTimeoutError(events) !== undefined, 'watchdog fired after awake quota');
     expect(fakeQuery.interrupt).toHaveBeenCalled();
@@ -461,7 +437,6 @@ describe('upstream-response-idle watchdog suspend awareness', () => {
       expect(handle.isTurnRunning?.()).toBe(false);
       expect(acceptedInputs).toHaveLength(1);
 
-      // Acknowledged interruption ends this turn; only an explicit new send runs again.
       stream.emit(successResult());
       await vi.advanceTimersByTimeAsync(5);
       await handle.send({ type: 'user', content: 'next explicit input' });
@@ -485,8 +460,6 @@ describe('upstream-response-idle watchdog suspend awareness', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     await handle.send({ type: 'user', content: 'run a long tool' });
 
-    // Streaming arguments are upstream work. Progress keeps refreshing its budget,
-    // even when the total argument-generation duration exceeds that budget.
     stream.emit({
       type: 'stream_event',
       event: { type: 'content_block_start', index: 0,
@@ -504,20 +477,17 @@ describe('upstream-response-idle watchdog suspend awareness', () => {
       expect(fakeQuery.interrupt).not.toHaveBeenCalled();
     }
 
-    // assistant 发起 tool_use → ball 交回客户端,watchdog 停表。
     stream.emit(assistantToolUse('toolu_long'));
     await vi.advanceTimersByTimeAsync(5);
-    // 远超阈值的工具执行(20 分钟)也不开火。
     await vi.advanceTimersByTimeAsync(20 * 60_000);
     expect(idleTimeoutError(events)).toBeUndefined();
     expect(fakeQuery.interrupt).not.toHaveBeenCalled();
     expect(handle.isTurnRunning?.()).toBe(true);
 
-    // tool_result 配对完 → ball 回上游,立即重新起表(完整额度)。
     stream.emit(userToolResult('toolu_long'));
     await vi.advanceTimersByTimeAsync(5);
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(idleTimeoutError(events)).toBeUndefined(); // 60s < 120s
+    expect(idleTimeoutError(events)).toBeUndefined();
     await vi.advanceTimersByTimeAsync(60_000);
     await pumpUntil(() => idleTimeoutError(events) !== undefined, 'watchdog fired after tool completion');
     expect(fakeQuery.interrupt).toHaveBeenCalled();
@@ -563,14 +533,13 @@ describe('upstream-response-idle watchdog suspend awareness', () => {
       const session = await startPendingRemoteApproval(kind);
       const { handle, stream, events, fakeQuery } = session;
       try {
-        await vi.advanceTimersByTimeAsync(90_000); // idle=60s, remote approval deadline=110s
+        await vi.advanceTimersByTimeAsync(90_000);
         expect(idleTimeoutError(events)).toBeUndefined();
         expect(fakeQuery.interrupt).not.toHaveBeenCalled();
         session.resolveDecision(kind === 'ask_user_question'
           ? { kind, answers: {} }
           : { kind, behavior: 'allow' });
         await expect(session.approval).resolves.toMatchObject({ kind });
-        // Approval proves executable input even if the full assistant is delayed.
         await vi.advanceTimersByTimeAsync(120_000);
         expect(fakeQuery.interrupt).not.toHaveBeenCalled();
         stream.emit(userToolResult('toolu_remote_approval'));
@@ -645,7 +614,7 @@ describe('upstream-response-idle watchdog suspend awareness', () => {
       session.resolveDecision({ kind: 'permission', behavior: 'deny' });
       await session.approval;
       await vi.advanceTimersByTimeAsync(120_000);
-      expect(session.fakeQuery.interrupt).toHaveBeenCalledOnce(); // only the explicit Stop
+      expect(session.fakeQuery.interrupt).toHaveBeenCalledOnce();
       session.stream.emit(userToolResult('toolu_remote_approval'));
       await pumpUntil(() => session.events.some(e => e.type === 'tool_result_full'), 'next turn tool result');
       await vi.advanceTimersByTimeAsync(60_001);
@@ -712,8 +681,6 @@ describe('Claude Code tool-loop guard runtime integration', () => {
       await handle.send({ type: 'user', content: 'correct the edit and continue' });
       for (let i = 0; i < 20; i++) {
         const id = `edit-${i}`;
-        // Keep the file fixed (or consistently absent for missing-field
-        // errors). Each corrected attempt/result is a separate SDK batch.
         stream.emit({
           type: 'assistant', parent_tool_use_id: parentToolUseId ?? null,
           message: { role: 'assistant', content: [{
@@ -795,7 +762,6 @@ describe('Claude Code tool-loop guard runtime integration', () => {
     }
   });
 
-  // #15687: replay SDK tool_use and tool_result blocks through ClaudeCodeAgent.
   it.each([true, false])('scheduler replay with no auxiliary candidate (invalidArgs=%s)', async invalidArgs => {
     const reviewer = vi.fn<ToolLoopReviewer>(async () => 'no_candidate');
     const { handle, stream, events, fakeQuery, collected } = await startSessionWithStream(undefined, reviewer);
@@ -974,7 +940,6 @@ describe('Claude Code tool-loop guard runtime integration', () => {
         await pumpUntil(() => events.filter(e => e.type === 'tool_result_full').length === i + 1, 'bash delivered');
       }
       expect(reviewer).toHaveBeenCalledOnce();
-      // 复核未返回时进入权限确认,用户正在看确认卡。
       void canUseTool!('Bash', { command: 'rm -rf build' }, { toolUseID: 'needs-approval' });
       await vi.advanceTimersByTimeAsync(0);
       decide('stop');
@@ -1010,7 +975,6 @@ describe('Claude Code tool-loop guard runtime integration', () => {
       }
       await pumpUntil(() => reviewer.mock.calls.length === 1, 'sidechain review started');
       expect(reviewer.mock.calls[0]?.[0].assistantExplanation).toBe('Child is observing the running job.');
-      // 子代理先结束:父 Agent 调用拿到结果。
       stream.emit(userToolResult('toolu_task', 'subagent finished'));
       await pumpUntil(() => events.some(e => e.type === 'tool_result_full'
         && (e.data as { toolUseId?: string }).toolUseId === 'toolu_task'), 'task result delivered');
@@ -1053,7 +1017,6 @@ describe('Claude Code tool-loop guard runtime integration', () => {
         await handle.setModel?.(models[round]!);
       }
       expect(toolLoopError(events)).toBeUndefined();
-      // 切模型只清检测轨迹;本 turn 已用完 3 次复核,新的疑似放行且不增加费用。
       for (let i = 0; i < 4; i++) await emitBash(`r3-${i}`, 'gh run view 3');
       await vi.advanceTimersByTimeAsync(0);
       expect(reviewer).toHaveBeenCalledTimes(3);
@@ -1247,8 +1210,6 @@ describe('Claude Code tool-loop guard runtime integration', () => {
   });
 
   it('x-ai/grok 网关形态会话下 4 个不同 Grep 的 ABCD 轮转同样会被中断', async () => {
-    // x-ai/ 是网关侧 grok 命名空间(classification.ts 与 xai/ 分开登记),
-    // toSdkModelString 原样透传,顶层会话模型即该形态 —— 不得漏出 guard 覆盖。
     const { handle, stream, events, fakeQuery, collected } = await startSessionWithStream(
       'x-ai/grok-4.6',
     );
@@ -1318,7 +1279,6 @@ describe('Claude Code tool-loop guard runtime integration', () => {
   });
 
   it('deepseek 会话下裸 id 形态的 deepseek sidechain 仍受 guard 保护', async () => {
-    // 流内原始 id 是 deepseek-v4-flash(无 deepseek/ 前缀),家族前缀匹配不得漏判。
     const result = await runStableAbabLoop(
       await startSessionWithStream('deepseek/deepseek-v4-flash'),
       'delegate the investigation to a deepseek subagent',

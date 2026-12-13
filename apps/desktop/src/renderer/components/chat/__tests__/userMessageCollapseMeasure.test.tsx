@@ -45,7 +45,7 @@ describe('useUserMessageAutoCollapse measurement reuse', () => {
 
   it('measures new content synchronously, then reuses the result on remount', () => {
     const content = `reuse-${Math.random()}`;
-    mirrorHeight = 50; // 5 lines > threshold 3
+    mirrorHeight = 50;
     const first = render(createElement(Probe, { content }));
     expect(heightReads).toBe(1);
     expect(collapsed(first.container)).toBe('true');
@@ -53,12 +53,9 @@ describe('useUserMessageAutoCollapse measurement reuse', () => {
 
     heightReads = 0;
     const second = render(createElement(Probe, { content }));
-    // Remount starts from the remembered result without forcing layout.
     expect(heightReads).toBe(0);
     expect(collapsed(second.container)).toBe('true');
 
-    // The observer still re-measures on the next animation frame (coalescing bursts
-    // to avoid ResizeObserver loop notifications) and corrects a width change.
     const pendingRafs: FrameRequestCallback[] = [];
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
       pendingRafs.push(cb);

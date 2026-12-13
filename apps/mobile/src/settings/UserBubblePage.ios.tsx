@@ -54,7 +54,6 @@ import { UserBubbleHueSlider, hexToHue, hueToHex } from "./UserBubbleHueSlider";
 const CUSTOM = "custom";
 const HUE_ROW_HEIGHT = 44;
 
-/** 首次切到自定义时,色带从当前预设的色相(默认则梦境)起步。 */
 function pickerSeed(preference: UserBubblePreference): string {
   if (preference.startsWith("#")) return preference;
   return hueToHex(hexToHue(userBubbleSeed(preference === "default" ? "blue" : preference)!));
@@ -64,10 +63,6 @@ const SWATCH = frame({ width: 24, height: 24 });
 let rememberedCustom: string | null = null;
 const RAINBOW = [0, 60, 120, 180, 240, 300, 359].map(hueToHex);
 
-/**
- * iOS「我的消息气泡」:顶部实时预览(RN,与会话气泡同款),下方原生 Form。
- * 预设与「自定义颜色」同在一个 inline Picker(系统勾选行);选中自定义才在其下展开色带。
- */
 export function UserBubblePage() {
   const { t } = useTranslation();
   const router = useRouter();
@@ -75,14 +70,11 @@ export function UserBubblePage() {
   const styles = useThemedStyles(makeStyles);
   const { preference, setPreference, colors: saved } =
     useUserBubbleAppearance();
-  // 拖动中的颜色只留在本页;松手才写全局偏好,避免所有已挂载的会话气泡逐帧重绘。
   const [draft, setDraft] = useState<string | null>(null);
   const bubble = draft
     ? resolveMobileUserBubbleColors(parseUserBubblePreference(draft), mode, colors)
     : saved;
   const custom = preference.startsWith("#");
-  // 偏好异步加载,首帧可能还是 default;起点在点按「自定义颜色」时再取。
-  // 选过的自定义色记在模块级,App 运行期间离开页面再回来也能恢复。
   const [lastCustom, setLastCustomState] = useState(rememberedCustom);
   const setLastCustom = (hex: string) => {
     rememberedCustom = hex;
@@ -96,7 +88,6 @@ export function UserBubblePage() {
   }, [preference]);
   const [dragging, setDragging] = useState(false);
   const label = (name: string) => t(`settings.appearance.userBubble.${name}`);
-  // 写入失败时内存里已是新值,所以「重试」要强制再写一次,不能被「没变化」跳过。
   const select = (next: UserBubblePreference, force = false) => {
     if (!force && next === preference) return;
     void setPreference(next).catch(() =>
@@ -200,7 +191,6 @@ export function UserBubblePage() {
               </HStack>
             </Picker>
             {custom ? (
-              // 尺寸交给原生行决定(含系统行内边距),RN 只填满这一行;maxWidth 取大数撑满行宽。
               <HStack modifiers={[frame({ height: HUE_ROW_HEIGHT }), frame({ maxWidth: 10000 })]}>
                 <RNHostView>
                   <View style={styles.hueRow}>
@@ -235,8 +225,6 @@ const makeStyles = (colors: ThemeColors) =>
       paddingTop: spacing.lg,
       paddingBottom: spacing.sm,
     },
-    // 与 MessageRenderer 的 bubble + bubbleCompact + userBubble 一致(示例是单行短句,
-    // 真实对话里走 compact 密度),预览即实际效果;那边改样式时这里要同步。
     bubble: {
       alignSelf: "flex-end",
       maxWidth: "86%",

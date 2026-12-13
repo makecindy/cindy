@@ -17,7 +17,6 @@ import { THEME_PREFERENCES, useTheme } from '@/theme';
 import { supportsAppWallpaper, useAppWallpaper } from '@/theme/wallpaper';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 
-/** 外观：显示模式、阅读字号与状态色、壁纸、我的气泡与 App 图标。 */
 export default function AppearanceSettingsScreen() {
   const { t } = useTranslation();
   const push = useGuardedPush();
@@ -42,12 +41,10 @@ export default function AppearanceSettingsScreen() {
     setAppearancePickerSnap('half');
     setAppearancePickerOpen(true);
   }, []);
-  // 显示模式:默认跟随系统,手动选择浅色 / 深色即持久化 override(恢复跟随系统 = 清除 override)
   const selectAppearance = useCallback((next: string) => {
     const nextPreference = THEME_PREFERENCES.find((option) => option === next);
     if (!nextPreference) return;
     setAppearancePickerOpen(false);
-    // 本次会话已切换;只有本机存储写失败时提示下次启动会回到原设置。
     setThemePreference(nextPreference).catch(() => {
       Alert.alert(t('settings.appearance.modeLabel'), t('settings.appearance.saveFailed'));
     });

@@ -1,11 +1,3 @@
-/**
- * useAgentIslandSettings — macOS Agent Island 的全局开关。
- *
- * 与通知设置同源存储在 localStorage,默认关闭;用户显式开启后才持久化。renderer 是
- * 用户偏好的持久化位置;main 进程通过轻量 IPC 接收当前开关,负责真正隐藏 native
- * island。
- */
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
@@ -33,7 +25,6 @@ const SOUND_STORAGE_KEY = 'notifications.agentIslandSoundSettings';
 const MASCOT_SKIN_STORAGE_KEY = 'notifications.agentIslandMascotSkin';
 const DISPLAY_TARGET_STORAGE_KEY = 'notifications.agentIslandDisplayTarget';
 const SUBTLE_REMINDERS_STORAGE_KEY = 'notifications.agentIslandSubtleReminders';
-/** Present only when the user overrode the default (on). */
 const LIVE_ACTIVITY_STORAGE_KEY = 'notifications.agentIslandLiveActivity';
 const DEFAULT_ENABLED = false;
 const DEFAULT_SUBTLE_REMINDERS = false;
@@ -45,7 +36,6 @@ function notifySubscribers(): void {
   for (const cb of subscribers) cb();
 }
 
-/** Observe preferences without syncing native state or loading display options. */
 export function subscribeAgentIslandSettings(onChange: () => void): () => void {
   subscribers.add(onChange);
   window.addEventListener('storage', onChange);
@@ -60,7 +50,6 @@ function persistAgentIslandDisplayTargetLocally(target: AgentIslandDisplayTarget
   try {
     localStorage.setItem(DISPLAY_TARGET_STORAGE_KEY, JSON.stringify(target));
   } catch {
-    // localStorage 不可用时忽略，主进程仍使用本次解析出的目标。
     return;
   }
   notifySubscribers();
@@ -86,14 +75,12 @@ export function isAgentIslandSupported(): boolean {
   return isAgentIslandSupportedPlatform(window.electronAPI?.platform, window.electronAPI?.osRelease);
 }
 
-/** 同步读 localStorage。坏数据按默认关闭处理。 */
 export function getAgentIslandEnabled(): boolean {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw === 'true') return true;
     if (raw === 'false') return false;
   } catch {
-    // localStorage 不可用——退回默认。
   }
   return DEFAULT_ENABLED;
 }
@@ -104,7 +91,6 @@ export function getAgentIslandSubtleReminders(): boolean {
     if (raw === 'true') return true;
     if (raw === 'false') return false;
   } catch {
-    // localStorage 不可用时使用当前默认值。
   }
   return DEFAULT_SUBTLE_REMINDERS;
 }
@@ -158,7 +144,6 @@ export function getAgentIslandLiveActivity(): boolean {
     if (raw === 'true') return true;
     if (raw === 'false') return false;
   } catch {
-    // localStorage 不可用时使用当前默认值。
   }
   return DEFAULT_AGENT_ISLAND_LIVE_ACTIVITY;
 }
@@ -206,7 +191,6 @@ async function updateAgentIslandLiveActivityOverride(next: boolean | null): Prom
   return true;
 }
 
-/** Whether this Mac can show Cindy as a Live Activity (macOS 27.3+, addon shipped). */
 export async function loadAgentIslandLiveActivitySupport(): Promise<boolean> {
   if (!isAgentIslandSupported()) return false;
   const getSupport = window.electronAPI?.agentIsland?.getLiveActivitySupport;
@@ -242,7 +226,6 @@ export function getAgentIslandMascotSkin(): AgentIslandMascotSkin {
     const raw = localStorage.getItem(MASCOT_SKIN_STORAGE_KEY);
     if (isAgentIslandMascotSkin(raw)) return raw;
   } catch {
-    // ignore
   }
   return DEFAULT_AGENT_ISLAND_MASCOT_SKIN;
 }
@@ -417,7 +400,6 @@ export async function setAgentIslandEnabled(next: boolean): Promise<boolean> {
   try {
     localStorage.setItem(STORAGE_KEY, String(next));
   } catch {
-    // localStorage 不可用——忽略,UI 仍以内存值为准。
   }
   notifySubscribers();
   return true;
@@ -433,7 +415,6 @@ export async function setAgentIslandSoundSettings(next: AgentIslandSoundSettings
   try {
     localStorage.setItem(SOUND_STORAGE_KEY, JSON.stringify(settings));
   } catch {
-    // ignore
   }
   notifySubscribers();
   return true;
@@ -449,7 +430,6 @@ export async function resetAgentIslandSoundSettings(): Promise<boolean> {
   try {
     localStorage.removeItem(SOUND_STORAGE_KEY);
   } catch {
-    // ignore
   }
   notifySubscribers();
   return true;
@@ -464,7 +444,6 @@ export async function setAgentIslandMascotSkin(next: AgentIslandMascotSkin): Pro
   try {
     localStorage.setItem(MASCOT_SKIN_STORAGE_KEY, next);
   } catch {
-    // ignore
   }
   notifySubscribers();
   return true;

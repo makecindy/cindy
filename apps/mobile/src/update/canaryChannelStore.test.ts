@@ -79,15 +79,12 @@ describe('canaryChannelStore', () => {
     expect(resolveUpdateChannelForDevice()).toBe('release');
     expect(resolveUpdateChannelForDevice({ defaultToBeta: false })).toBe('release');
 
-    // 专用 0.999.0 TF 包未开 Beta 开关也自动落到 beta，且不向 AsyncStorage 写任何持久化状态
     expect(resolveUpdateChannelForDevice({ defaultToBeta: true })).toBe('beta');
     expect(storage.size).toBe(0);
 
-    // 灰度账号在 TF 包上仍优先走 canary
     await syncCanaryChannel(true);
     expect(resolveUpdateChannelForDevice({ defaultToBeta: true })).toBe('canary');
 
-    // 清除灰度后回到 beta（而非 release）
     await clearCanaryChannel();
     expect(resolveUpdateChannelForDevice({ defaultToBeta: true })).toBe('beta');
     expect(resolveUpdateChannelForDevice({ defaultToBeta: false })).toBe('release');

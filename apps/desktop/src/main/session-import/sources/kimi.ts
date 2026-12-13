@@ -1,16 +1,3 @@
-/**
- * Kimi 来源适配器（换引擎续做），覆盖两代产品：
- *
- * - Kimi Code（`$KIMI_CODE_HOME`，缺省 `~/.kimi-code`）：
- *   `sessions/<目录键>/<会话编号>/state.json` + `agents/main/wire.jsonl`。wire 每行一个事件，
- *   `context.append_message` 是写进上下文的消息，`context.undo` / `context.clear` 撤回；
- *   子 Agent 在 `agents/agent-N/` 下，只计数；
- * - Kimi CLI（`$KIMI_SHARE_DIR`，缺省 `~/.kimi`）：`sessions/<md5(工作目录)>/<会话编号>/context.jsonl`
- *   （OpenAI 风格消息，撤回时工具自己会截断这个文件），工作目录从 `kimi.json` 按 md5 反查。
- *
- * 两代的会话编号可能相同，Kimi CLI 的加 `cli:` 前缀区分。
- */
-
 import { createHash } from 'node:crypto';
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
@@ -35,7 +22,6 @@ async function subdirs(dir: string): Promise<string[]> {
   return entries.filter((e) => e.isDirectory()).map((e) => path.join(dir, e.name));
 }
 
-/** OpenAI / kosong 风格的消息（content 可以是字符串或 parts，工具调用在 tool_calls / toolCalls）。 */
 export function parseKimiMessage(msg: Record<string, unknown>, key: string, createdAt: number): NormalizedMessage[] {
   const role = str(msg.role);
   const out: NormalizedMessage[] = [];
@@ -84,7 +70,6 @@ export function parseKimiMessage(msg: Record<string, unknown>, key: string, crea
   return out;
 }
 
-/** Kimi Code：读 wire.jsonl，按 append / undo / clear 还原上下文里的消息。 */
 async function codeMessages(dir: string, opts: { maxBytes?: number; signal?: AbortSignal; onBytes?: (n: number) => void } = {}) {
   const wire = path.join(dir, 'agents', 'main', 'wire.jsonl');
   const items: Array<{ msg: Record<string, unknown>; at: number }> = [];
@@ -101,7 +86,6 @@ async function codeMessages(dir: string, opts: { maxBytes?: number; signal?: Abo
     else if (type === 'context.undo') items.splice(Math.max(0, items.length - Math.max(0, Number(obj.count) || 0)));
     else if (type === 'context.clear') items.length = 0;
   }
-  // 少数版本不把用户输入追加进上下文：此时用 turn.prompt 补上，按时间合并。
   if (!items.some((it) => str(it.msg.role) === 'user')) {
     items.push(...prompts);
     items.sort((a, b) => a.at - b.at);
@@ -109,7 +93,6 @@ async function codeMessages(dir: string, opts: { maxBytes?: number; signal?: Abo
   return items;
 }
 
-/** Kimi CLI：context.jsonl 里以 `_` 开头的 role 是控制行。 */
 async function cliMessages(dir: string, opts: { maxBytes?: number; signal?: AbortSignal; onBytes?: (n: number) => void } = {}) {
   const items: Array<{ msg: Record<string, unknown>; at: number }> = [];
   for await (const line of readLines(path.join(dir, 'context.jsonl'), opts)) {
@@ -214,7 +197,6 @@ async function* read(session: SourceSession, ctx: ReadContext): AsyncIterable<No
   const locator = JSON.parse(session.locator) as KimiLocator;
   const opts = { signal: ctx.signal, onBytes: ctx.onBytes };
   const items = locator.kind === 'code' ? await codeMessages(locator.dir, opts) : await cliMessages(locator.dir, opts);
-  // 没有逐条时间（Kimi CLI）时交给写入层从任务创建时间起顺序递增。
   for (const [i, { msg, at }] of items.entries()) {
     if (ctx.signal?.aborted) return;
     yield* parseKimiMessage(msg, `${i}`, at);

@@ -1,7 +1,3 @@
-/**
- * Test-only receipt wording, read at runtime so the catalogs' literal types stay out of typecheck.
- * Production installs the same table from the catalogs its process already loads.
- */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

@@ -1,14 +1,3 @@
-/**
- * Host IPC bindings for the `provider-catalog` family:
- * - `maker:provider:local-cli-scan`
- * - `maker:provider:presets`
- *
- * Both are reads of state the Host already owns: its active catalog (presets, model registry) and
- * the machine's agent CLI logins. The scan is advisory, so a probe failure degrades to an empty
- * list exactly as on the Desktop. Neither channel writes, and reads stay available during a
- * desktop handover.
- */
-
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { Catalog, ProviderPreset } from '@cindy/model-providers';
 import type { LocalCliDetection } from '../../../desktop/src/shared/localCliDetect.js';

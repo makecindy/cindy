@@ -1,7 +1,3 @@
-/** Electron's macOS OSCrypt caches the first keychain failure for the process.
- * Only a new process can retry that read. Consume observed auth failures; never
- * probe safeStorage here (the probe itself can request keychain access).
- */
 export const AUTH_CREDENTIAL_RECOVERY_ARG = '--cindy-auth-recovery-attempted';
 
 export interface AuthCredentialRecoveryDeps {
@@ -30,7 +26,6 @@ export function createAuthCredentialRecovery(deps: AuthCredentialRecoveryDeps) {
   let exhaustionReported = false;
   let checking = false;
   let timer: unknown | null = null;
-  // Events invalidate an async busy result even if the screen has unlocked again.
   let screenEpoch = 0;
   let explicitlyLocked = false;
   let lastEvent: Parameters<AuthCredentialRecoveryDeps['onEvent']>[0] | null = null;
@@ -73,7 +68,6 @@ export function createAuthCredentialRecovery(deps: AuthCredentialRecoveryDeps) {
     if (!eligible() || attempted || checking) return;
     if (!screenUsable()) {
       report('waiting-for-unlock');
-      // Also covers a missed unlock event or a temporarily unknown system state.
       request(30_000);
       return;
     }
@@ -83,7 +77,6 @@ export function createAuthCredentialRecovery(deps: AuthCredentialRecoveryDeps) {
     try {
       busy = await deps.isBusy();
     } catch {
-      // A failed activity query must never interrupt work.
     } finally {
       checking = false;
     }
@@ -101,8 +94,6 @@ export function createAuthCredentialRecovery(deps: AuthCredentialRecoveryDeps) {
     exhaustionReported = true;
     report('relaunching');
     try {
-      // Preserve profile/passive flags. The successor inherits the one-attempt
-      // budget; a later ordinary user launch starts a fresh recovery episode.
       deps.relaunch([...deps.argv, AUTH_CREDENTIAL_RECOVERY_ARG]);
     } catch {
       report('relaunch-failed');

@@ -11,8 +11,7 @@ import {
 import {
   GHOST_MODEL_REQUEST_MAX_CHARS,
   type GhostControlPointData,
-  type GhostModelRoute,
-  type GhostRuntimePointData,
+  type GhostModelPayloadPointData,
 } from '../../shared/ghost.js';
 import {
   assertRuntimeRequestShape,
@@ -41,7 +40,6 @@ const compressors: typeof decompressors = {
 };
 
 const MODEL_REQUEST_PATH_RE = /\/(?:responses|messages|chat\/completions)\/?(?:\?.*)?$/;
-/** Per-process CSPRNG key for deterministic, unguessable per-session retention tokens. */
 const PROCESS_RETENTION_TOKEN_SECRET = randomBytes(32);
 
 export interface PreRetainedModelRequestItem extends ModelRequestRetainedItem {
@@ -50,11 +48,12 @@ export interface PreRetainedModelRequestItem extends ModelRequestRetainedItem {
 
 export interface ModelRequestPayloadRunInput {
   sessionId: string;
-  route: GhostModelRoute;
+  route: GhostModelPayloadPointData['route'];
   request?: Record<string, unknown>;
   preRetained?: readonly PreRetainedModelRequestItem[];
   failure?: 'request-too-large';
   companionPayloadTargets?: readonly CompanionPayloadTarget[];
+  explicitTaskSelection?: boolean;
   onCompanionDispatch?(): void;
   onCompanionRewrite?(isCurrent: () => Promise<boolean>): void;
   signal?: AbortSignal;
@@ -71,23 +70,18 @@ export type ModelRequestPayloadRunResult =
 export interface ModelRequestPayloadRunnerDeps {
   control(): ReturnType<typeof createRuntimePluginControl>;
   readSettings(sessionId: string): RuntimePluginSettings | undefined;
+  readTaskSettings?(sessionId: string): RuntimePluginSettings | undefined;
   changed?(sessionId: string, pluginId: string, phase: string): void;
   retention?: ToolResultRetention;
   rootDir?: string;
   readOwnerId?: () => string;
-  /** Optional secret override for deterministic unit tests; defaults to the per-process CSPRNG key. */
   tokenSecret?: Buffer | string;
 }
 
-/**
- * Shared cross-Harness executor for `will-model-request` (`phase: 'payload'`).
- *
- * Used by Pi (`cindy-bridge` via `runtimePlugins.ts`), Claude Code (`anthropicCompatProxyHostCore`),
- * and Codex (`codex-proxy-host` HTTP + WebSocket). Oversized requests (> 1 MiB) are compacted
- * into `__cindy_retained__:<token>` placeholders backed by Host custody so plugins can fold long
- * histories and page back originals via `cindy.host.call('lifecycle', 'original', ...)` while
- * untouched messages are restored byte-for-byte before dispatch.
- */
+function isModelRequestSelectionChanged(error: unknown): boolean {
+  return error instanceof RuntimePluginControlError && error.failure && error.reason === 'selection-changed';
+}
+
 export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerDeps) {
   const retention = deps.retention ?? getToolResultRetention();
   const resolveRoot = () => deps.rootDir ?? defaultRetentionRoot();
@@ -95,7 +89,8 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
   const tokenSecret = deps.tokenSecret ?? PROCESS_RETENTION_TOKEN_SECRET;
 
   async function runPayload(input: ModelRequestPayloadRunInput): Promise<ModelRequestPayloadRunResult> {
-    const targets = deps.readSettings(input.sessionId)?.['will-model-request'];
+    const readSettings = input.explicitTaskSelection && deps.readTaskSettings ? deps.readTaskSettings : deps.readSettings;
+    const targets = readSettings(input.sessionId)?.['will-model-request'];
     if (!targets?.length && !input.companionPayloadTargets?.length) return { kind: 'unchanged' };
     const skipOptimization = targets?.some((target) => target.onFailure === 'skip-optimization');
 
@@ -110,8 +105,6 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       const rootDir = resolveRoot();
       const ownerId = readOwnerId();
       if (input.preRetained?.length) {
-        // Pi bridge already compacted oversized strings into local `tool-retention` files.
-        // Keep only tokens present in this latest request for this session before checking disk caps.
         const keepTokens = new Set<string>();
         const parsedItems: Array<{
           token: string;
@@ -135,7 +128,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
         for (const { token, preview, declaredChars, trustedFile } of parsedItems) {
           if (trustedFile) {
             let chars = declaredChars;
-            try { chars = statSync(trustedFile).size / 2; } catch { /* keep declared */ }
+            try { chars = statSync(trustedFile).size / 2; } catch { }
             const existing = retention.meta(token);
             const alreadyCurrent = Boolean(
               existing
@@ -155,7 +148,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
                 point: 'will-model-request',
               });
               if (!stored && !retention.meta(token)) {
-                try { rmSync(trustedFile, { force: true }); } catch { /* best effort */ }
+                try { rmSync(trustedFile, { force: true }); } catch { }
               }
             }
             publicItems.push({ token, chars, preview });
@@ -178,7 +171,6 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
             GHOST_MODEL_REQUEST_MAX_CHARS,
           );
           pluginRequest = compacted.request;
-          // Retain only the latest request's externalized set for this session; free stale files before cap checks.
           const keepTokens = new Set<string>(compacted.retained?.map((item) => item.token) ?? []);
           retention.pruneSessionPoint(input.sessionId, 'will-model-request', keepTokens);
           if (compacted.retained?.length) {
@@ -197,11 +189,9 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
                 && existsSync(existing.file)
                 && isTrustedRetentionFile(existing.file, item.token, rootDir)
               ) {
-                // Stable cross-request handle already stored on disk; zero write.
                 continue;
               }
               if (!retention.canPut(item.token, text.length, { sessionId: input.sessionId, point: 'will-model-request' })) {
-                // Host disk cap reached: skip writing before touching disk; readback truthfully reports unretained.
                 continue;
               }
               const file = writeRetainedPayloadFile(rootDir, item.token, text);
@@ -215,7 +205,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
                 point: 'will-model-request',
               });
               if (!stored) {
-                try { rmSync(file, { force: true }); } catch { /* best effort */ }
+                try { rmSync(file, { force: true }); } catch { }
               }
             }
           }
@@ -260,14 +250,15 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
         },
       } };
     });
-    const initialData: GhostRuntimePointData = {
+    const initialData: GhostModelPayloadPointData = {
       sessionId: input.sessionId,
       route: input.route,
       phase: 'payload',
       request: pluginRequest,
       ...(retainedForPlugin?.length ? { retained: retainedForPlugin } : {}),
     };
-    const pending = deps.control().run<GhostRuntimePointData>(
+    const { onCompanionRewrite } = input;
+    const pending = deps.control().run<GhostModelPayloadPointData>(
       'will-model-request',
       input.sessionId,
       async () => initialData,
@@ -281,17 +272,28 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       input.signal,
       inputError,
       budget,
-      { companionPayloadTargets, onCompanionRewrite: input.onCompanionRewrite },
+      {
+        companionPayloadTargets,
+        explicitTaskSelection: input.explicitTaskSelection,
+        onCompanionRewrite: onCompanionRewrite && (check => onCompanionRewrite(async () => {
+          try {
+            return await check();
+          } catch (error) {
+            if (isModelRequestSelectionChanged(error)) return false;
+            throw error;
+          }
+        })),
+      },
     );
 
     if (!pending) return { kind: 'unchanged' };
 
-    let finalData: GhostRuntimePointData;
+    let finalData: GhostModelPayloadPointData;
     try {
       finalData = await pending;
     } catch (error) {
+      if (isModelRequestSelectionChanged(error)) return { kind: 'unchanged' };
       if (error instanceof RuntimePluginControlError) {
-        if (error.failure && error.reason === 'selection-changed') return { kind: 'unchanged' };
         if (error.action === 'skip-optimization') return { kind: 'degraded' };
         if (error.action === 'skip') return { kind: 'skip', reason: error.reason || 'Plugin skipped model request', failure: error.failure, pluginId: error.pluginId };
         if (error.action === 'block') return { kind: 'block', reason: error.reason || 'Plugin blocked model request', failure: error.failure, pluginId: error.pluginId };
@@ -302,9 +304,6 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
 
     if (finalData === initialData || !finalData.request) return { kind: 'unchanged' };
 
-    // For in-process callers (Claude Code / Codex proxies), restore surviving placeholders
-    // strictly from THIS request's own `localKeptTexts` map before forwarding upstream.
-    // For Pi bridge (`preRetained`), return the compact request so the bridge rehydrates locally.
     const outRequest = localKeptTexts
       ? (rehydrateModelRequestPayload(finalData.request, (token) => localKeptTexts!.get(token)) as Record<string, unknown>)
       : finalData.request;
@@ -344,12 +343,14 @@ function writeLocalPluginAbortResponse(
   }));
 }
 
-export interface RuntimeModelRequestProxyIdentity {
+interface RuntimeModelRequestCompanionScope {
+  companionEligible?(): boolean;
+}
+
+export interface RuntimeModelRequestProxyIdentity extends RuntimeModelRequestCompanionScope {
   sessionId?: string | null;
   agentKind: 'cc' | 'codex';
   providerId?: string | null;
-  /** The route can prove this request belongs to the local root session. */
-  companionEligible?(): boolean;
 }
 
 export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRunnerDeps & {
@@ -358,7 +359,7 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
 }) {
   const runner = createModelRequestPayloadRunner(deps);
 
-  function companionTargetsFor(identity: RuntimeModelRequestProxyIdentity, signal?: AbortSignal) {
+  function companionTargetsFor(identity: RuntimeModelRequestCompanionScope & { sessionId?: string | null }, signal?: AbortSignal) {
     const isRouteCurrent = identity.companionEligible;
     if (!identity.sessionId || !isRouteCurrent || signal?.aborted
       || !deps.hasCompanionPayloadPlugins?.()) return;
@@ -375,6 +376,28 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
           isGrantCurrent: () => target.payloadScope.isGrantCurrent() && eligible(),
         },
       }))).catch(() => []);
+  }
+
+  async function prepareManagedModelRequest(
+    identity: RuntimeModelRequestCompanionScope & { sessionId: string; harnessId: string; providerId: string },
+    request: Record<string, unknown>,
+    signal: AbortSignal,
+  ) {
+    if (signal.aborted || identity.companionEligible?.() === false) return { kind: 'unchanged' } as const;
+    const companionPayloadTargets = await companionTargetsFor(identity, signal);
+    if (signal.aborted || identity.companionEligible?.() === false) return { kind: 'unchanged' } as const;
+    let isCurrent: (() => Promise<boolean>) | undefined;
+    const outcome = await runner.runPayload({
+      sessionId: identity.sessionId,
+      route: { agentKind: 'acp', harnessId: identity.harnessId, providerId: identity.providerId,
+        model: typeof request.model === 'string' ? request.model : '' },
+      request,
+      signal,
+      companionPayloadTargets,
+      explicitTaskSelection: true,
+      onCompanionRewrite: check => { isCurrent = check; },
+    });
+    return outcome.kind === 'transformed' ? { ...outcome, isCurrent } : outcome;
   }
 
   async function transformParsedBody(
@@ -406,10 +429,6 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
     return null;
   }
 
-  /**
-   * Wrap a proxy `RoutingDecision` for Claude Code / Codex local HTTP requests.
-   * Fast-path synchronous no-op when no `will-model-request` plugin is selected for the session.
-   */
   function withRuntimeModelRequestPolicy(
     decision: RoutingDecision | null,
     identity: RuntimeModelRequestProxyIdentity,
@@ -500,14 +519,12 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
           reencode ? isCurrent => { companionRewriteCurrent = isCurrent; } : undefined);
         if (!transformed) return upstream;
         const bytes = Buffer.from(JSON.stringify(transformed));
-        // Scoped-only routes retain their original headers even if authorization
-        // disappears before delivery. Keep the encoding if the bytes used it.
         if (reencode) {
           try {
             const encoded = await reencode(bytes);
             if (companionRewriteCurrent && !await companionRewriteCurrent()) return upstream;
             return { ...upstream, body: encoded };
-          } catch { /* Preserve the original encoding and bytes on failure. */ }
+          } catch { }
           return upstream;
         }
         return { ...upstream, body: bytes };
@@ -527,7 +544,6 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
       : withRuntimeModelRequestPolicy(decision, identity, ctx);
   }
 
-  /** Transform a Codex WebSocket Responses frame when `will-model-request` is selected. */
   async function transformWebSocketModelRequest(
     request: Buffer,
     parsed: unknown,
@@ -544,6 +560,7 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
 
   return {
     runPayload: runner.runPayload,
+    prepareManagedModelRequest,
     withRuntimeModelRequestPolicy,
     withScopedRuntimeModelRequestPolicy,
     transformWebSocketModelRequest,

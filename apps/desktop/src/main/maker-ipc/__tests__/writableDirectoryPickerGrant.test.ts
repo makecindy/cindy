@@ -48,7 +48,6 @@ describe('Main-owned writable directory picker grants', () => {
       requestedDirs: [output, second],
       previousDirs: [],
     })).rejects.toThrow(/system picker/i);
-    // All-or-nothing validation keeps the first grant available after the failed batch.
     await expect(consumeWritableDirectoryPickerGrants({
       scopeId: 'session-a',
       senderId: 7,
@@ -105,9 +104,6 @@ describe('Main-owned writable directory picker grants', () => {
     })).rejects.toThrow(/changed after it was selected/i);
   });
 
-  // #7395: use the production issue/consume entry with controlled now, no real wait.
-  // The existing one-use/target-swap cases did not exercise expiry or its error code.
-  // Tier: unit (existing unique temporary filesystem fixture).
   it.each([299_999, 300_000, 300_001])('classifies the five-minute boundary at %dms', async (now) => {
     const output = join(fixture, 'output');
     mkdirSync(output);
@@ -148,8 +144,6 @@ describe('Main-owned writable directory picker grants', () => {
     })).rejects.toMatchObject({ code: 'WRITABLE_DIRECTORY_UNAVAILABLE' });
   });
 
-  // 「添加目录」最近列表：只有最近项目里的路径能拿到与系统选择器同等的授权，
-  // 其余路径不留授权，保存时仍被拒。Tier: unit（同一临时目录 fixture）。
   it.each([
     { name: 'recent project', recent: true, present: true, expected: null },
     { name: 'path outside the recent list', recent: false, present: true, expected: 'WRITABLE_DIRECTORY_AUTHORIZATION_REQUIRED' },
@@ -179,8 +173,6 @@ describe('Main-owned writable directory picker grants', () => {
   });
 });
 
-// Unit: a project form shows the physical target, but the native picker still remembers
-// which folder was selected and refuses consent if that link moves before the save.
 it('pins a project selection to the displayed target and the original picker choice', async () => {
   const root = mkdtempSync(join(tmpdir(), 'cindy-project-picker-'));
   try {

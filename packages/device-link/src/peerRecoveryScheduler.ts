@@ -1,13 +1,11 @@
 export type PeerRecoveryPhase = 'idle' | 'queued' | 'running' | 'waiting-retry';
 
 export interface PeerRecoveryResult {
-  /** True when this peer still has transient work and needs a later retry. */
   retry: boolean;
 }
 
 export interface PeerRecoverySchedulerOptions {
   maxConcurrent?: number;
-  /** Desktop retries must not keep the Node process alive. */
   unrefRetryTimers?: boolean;
   retryBaseMs?: number;
   retryMaxMs?: number;
@@ -33,11 +31,6 @@ const DEFAULT_MAX_CONCURRENT = 6;
 const DEFAULT_RETRY_BASE_MS = 2_000;
 const DEFAULT_RETRY_MAX_MS = 30_000;
 
-/**
- * Transient open intent created by a peer-level transport reset. Generations never reuse
- * within this provider lifetime, so an old A recovery cannot clear a newer A intent after
- * cancel → reacquire (the same ABA fence used by the scheduler itself).
- */
 export class PeerRecoveryOpenIntentRegistry {
   private readonly generations = new Map<string, number>();
   private nextGeneration = 0;
@@ -68,8 +61,6 @@ export class PeerRecoveryOpenIntentRegistry {
   }
 
   clear(): void {
-    // Keep nextGeneration monotonic: a settling pre-clear run must never collide with a
-    // post-clear intent if the provider/client is replaced while its promise unwinds.
     this.generations.clear();
   }
 
@@ -78,12 +69,6 @@ export class PeerRecoveryOpenIntentRegistry {
   }
 }
 
-/**
- * Runs recovery independently per remote device while sharing a small global
- * concurrency budget. A slow peer occupies at most one slot, so it cannot hold
- * every other desktop behind its timeout. Each peer owns its own rerun flag,
- * retry attempt and timer.
- */
 export class PeerRecoveryScheduler {
   private readonly runPeer: (deviceId: string) => Promise<PeerRecoveryResult>;
   private readonly onError?: PeerRecoverySchedulerOptions['onError'];
@@ -99,7 +84,6 @@ export class PeerRecoveryScheduler {
   private activeDeviceIds: ReadonlySet<string> = new Set();
   private readonly listeners = new Set<() => void>();
 
-  /** Cached read-only UI projection; it never schedules recovery work. */
   getActiveDeviceIds = (): ReadonlySet<string> => this.activeDeviceIds;
 
   subscribe = (listener: () => void): (() => void) => {
@@ -115,7 +99,7 @@ export class PeerRecoveryScheduler {
     if (next.size === this.activeDeviceIds.size && [...next].every((id) => this.activeDeviceIds.has(id))) return;
     this.activeDeviceIds = next;
     for (const listener of this.listeners) {
-      try { listener(); } catch { /* UI observers must not affect recovery scheduling. */ }
+      try { listener(); } catch { }
     }
   }
 
@@ -147,8 +131,6 @@ export class PeerRecoveryScheduler {
       clearTimeout(entry.retryTimer);
       entry.retryTimer = null;
     }
-    // A cancelled generation may still be settling. Keep the next generation
-    // serialized behind it so one peer never has two recovery runs in flight.
     if (entry.running) {
       entry.rerun = true;
       this.publishActiveDeviceIds();
@@ -161,7 +143,6 @@ export class PeerRecoveryScheduler {
     for (const deviceId of deviceIds) this.request(deviceId);
   }
 
-  /** Cancels one peer without touching any other peer's timers or work. */
   cancel(deviceId: string, resetAttempt = true): void {
     const entry = this.entries.get(deviceId);
     if (!entry) return;
@@ -180,10 +161,6 @@ export class PeerRecoveryScheduler {
     this.publishActiveDeviceIds();
   }
 
-  /**
-   * Relay/background lifecycle gate. In-flight promises cannot be force-cancelled,
-   * but generation fencing makes their late scheduling result inert.
-   */
   pause(): void {
     if (this.paused) return;
     this.paused = true;
@@ -199,7 +176,6 @@ export class PeerRecoveryScheduler {
     this.drain();
   }
 
-  /** Clears all queued/timed work while retaining safe fences for settling runs. */
   clear(): void {
     this.cancelAll(true);
     for (const [deviceId, entry] of this.entries) {
@@ -272,7 +248,6 @@ export class PeerRecoveryScheduler {
       try {
         this.onError?.(deviceId, error);
       } catch {
-        // Diagnostics must never strand the scheduler's active-slot accounting.
       }
       this.finish(deviceId, entry, generation, { retry: true });
       return;
@@ -283,7 +258,6 @@ export class PeerRecoveryScheduler {
         try {
           this.onError?.(deviceId, error);
         } catch {
-          // Diagnostics must never strand the scheduler's active-slot accounting.
         }
         this.finish(deviceId, entry, generation, { retry: true });
       },

@@ -1,11 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SPEAKER_FILTER_NOTICE_MS } from '@cindy/voice-input-core';
 
-/**
- * "Ignored another voice" notice for one dictation surface. Each muted window
- * from the voiceprint filter calls `show`; the notice clears a few seconds
- * after the last one, or immediately on `clear` when a run starts.
- */
 export function useSpeakerFilterNotice(): {
   visible: boolean;
   show: () => void;

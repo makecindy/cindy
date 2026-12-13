@@ -427,9 +427,6 @@ describe("ConversationShareSvg", () => {
     expect(text).not.toContain("private-secret");
   });
 
-  // #10103 / unit: rich-list layout tests do not reach whole-message redaction.
-  // A long child plus a synthetic secret must keep its level on every exported
-  // line without exposing the secret or repeating the list marker.
   it.each([1, 2])("keeps wrapped redacted list lines at depth %s", (depth) => {
     const layout = buildConversationShareSvgLayout({
       allShareableIds: ["m"],
@@ -457,7 +454,6 @@ describe("ConversationShareSvg", () => {
     }
   });
 
-  // Image splitting must not trim the serialized list prefix after redaction.
   it.each([1, 2])("keeps nested text after a redacted image at depth %s", (depth) => {
     const url = "cindy-media://list-image";
     const layout = buildConversationShareSvgLayout({
@@ -581,8 +577,6 @@ describe("ConversationShareSvg 群聊头像与发言人布局", () => {
       width: 390,
     });
 
-    // m1 (left), m2 collapsed (no duplicate avatar), m4 after gap (restored left), m5 self (right)
-    // A delegated reply on the right gets a single icon with room beside the name.
     const marked = layout.bubbles.filter(bubble => bubble.buddyIcon);
     expect(marked).toHaveLength(1);
     expect(marked[0]!.textBlocks[0]!.lines).toEqual(["Me"]);

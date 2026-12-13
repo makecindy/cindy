@@ -1,5 +1,3 @@
-/** Unit: the native resolver is untrusted input, not device admission. Public
- * fixture keys exercise the production verifier and late native-handle cleanup. */
 import { afterEach, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { certificatePayload, delegationPayload, type Delegation, type DeviceCertificate } from '@cindy/agent-net-protocol';
@@ -27,8 +25,6 @@ const plain = { v: 2 as const, networkId: 'unit-native-lan', subject: 'unit-memb
   transportKey: toBase64Url(new Uint8Array(32).fill(19)), role: 'member' as const, issuedAt: Date.now() - 1000,
   expiresAt: Date.now() + 86_400_000, serial: 'unit-certificate' };
 const certificate: DeviceCertificate = { ...plain, signature: toBase64Url(crypto.ed25519Sign(root, utf8(certificatePayload(plain)))) };
-// Unit: the portable host uses Noble rather than Node's crypto. A host-signed
-// resource grant must have the same scope/lifetime policy on both platforms.
 it('verifies the host delegation and rejects changed membership, expiry and an unrelated root', () => {
   const unsigned: Omit<Delegation, 'signature'> = { v: 2, id: 'unit-grant', kind: 'shared-task',
     networkId: plain.networkId, hostDeviceId: plain.deviceId, resourceId: 'unit-task', guestDeviceId: 'unit-guest',

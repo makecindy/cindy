@@ -3,15 +3,12 @@ import { useState } from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
-// The shared-quota rail observes auth; this component fixture has no auth host.
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null }));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
-  // ScheduleChips 经模型面板的远程位置候选间接加载 i18n 初始化。
   initReactI18next: { type: '3rdParty', init: () => undefined },
 }));
-// These cases mount the timing chip only; device/auth state belongs to the model picker.
 vi.mock('@/hooks/useModelRouteDevices', () => ({ useModelRouteDevices: () => ({ devices: undefined }) }));
 
 import { ScheduleChip } from '../ScheduleChips';
@@ -111,10 +108,6 @@ it.each([7, 28, 59])('switches a stale Cron from the current %i-minute interval 
   expect(onChange).not.toHaveBeenCalled();
 });
 
-// Issue 15195, regression: the popover closed only when the pointer landed on the outer
-// column, so the gap between the two cards and the empty area under the shorter
-// right-hand card — both owned by the inner two-column row — left it stuck open.
-// The row is the popover content's second child: the mode card, then the row.
 function scheduleChipColumns(): HTMLElement {
   const content = screen.getByRole('dialog');
   return content.firstElementChild!.children[1] as HTMLElement;

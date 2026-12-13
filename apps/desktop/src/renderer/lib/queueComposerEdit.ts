@@ -212,9 +212,6 @@ function collectInlineReplacements(entry: QueuedMessage, text: string): InlineRe
 
   const mentionsByWireText = new Map<string, AgentInputMention>();
   for (const mention of entry.mentions ?? []) {
-    // Inline serialization force-quotes an otherwise simple path when prose
-    // punctuation immediately follows it. Accept both current wire spellings
-    // when rebuilding a queued message so editing does not discard the chip.
     mentionsByWireText.set(mentionWireText(mention), mention);
     mentionsByWireText.set(mentionWireText(mention, true), mention);
   }
@@ -357,7 +354,6 @@ export function queueMessageToComposerEditDraft(
     (entry.chatMessage.retryFiles ?? []).map((file) => [file.id, file]),
   );
   const attachments: AttachedFile[] = (entry.files ?? []).map(({ pathOrigin: _, ...file }) => {
-    // 队列里的文件归队列 / 历史所有:草稿侧移除附件不得清理它们(共享引用)。
     const meta = queuedAnnotationEditMeta(file, retryFilesById.get(file.id));
     const restored = meta ? toEditableAnnotatedAttachment(file, meta) : file;
     return { ...restored, cacheUrlShared: true, stagedPathShared: true };
