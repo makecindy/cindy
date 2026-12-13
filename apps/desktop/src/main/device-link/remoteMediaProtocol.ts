@@ -232,32 +232,16 @@ function serveLocal(
   const buffer = entry.bytes;
   const totalSize = buffer.byteLength;
   const range = parseRangeHeader(rangeHeader, totalSize);
-  if (range) {
-    const slice = buffer.subarray(range.start, range.end + 1);
-    const body = slice.buffer.slice(
-      slice.byteOffset,
-      slice.byteOffset + slice.byteLength,
-    ) as ArrayBuffer;
-    return new Response(body, {
-      status: 206,
-      headers: {
-        'Content-Type': entry.mimeType,
-        'Content-Length': String(slice.byteLength),
-        'Content-Range': `bytes ${range.start}-${range.end}/${totalSize}`,
-        'Accept-Ranges': 'bytes',
-        'Cache-Control': 'no-cache',
-      },
-    });
-  }
-  const body = buffer.buffer.slice(
-    buffer.byteOffset,
-    buffer.byteOffset + buffer.byteLength,
-  ) as ArrayBuffer;
+  const view = range ? buffer.subarray(range.start, range.end + 1) : buffer;
+  const body = view.buffer instanceof ArrayBuffer
+    ? new Uint8Array(view.buffer, view.byteOffset, view.byteLength)
+    : new Uint8Array(view);
   return new Response(body, {
-    status: 200,
+    status: range ? 206 : 200,
     headers: {
       'Content-Type': entry.mimeType,
-      'Content-Length': String(totalSize),
+      'Content-Length': String(view.byteLength),
+      ...(range ? { 'Content-Range': `bytes ${range.start}-${range.end}/${totalSize}` } : {}),
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'no-cache',
     },
@@ -468,7 +452,10 @@ export function registerRemoteMediaProtocolHandler(): void {
     handleRemoteMedia(request.url, request.headers.get('range'), request.signal),
   );
   if (!sweepTimer) {
-    sweepTimer = setInterval(() => void cache.sweepIdleStreams(), cache.__testing.STREAM_TTL_MS);
+    sweepTimer = setInterval(() => {
+      cache.sweepIdleLocalEntries();
+      void cache.sweepIdleStreams();
+    }, cache.__testing.STREAM_TTL_MS);
     sweepTimer.unref?.();
   }
 }

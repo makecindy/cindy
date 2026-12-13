@@ -191,7 +191,7 @@ describe('runPendingDbSlimmingAtStartup', () => {
       result: {
         status: 'failed',
         reason: 'database-in-use',
-        originalDatabaseRestored: true,
+        originalDatabaseRestored: false,
       },
     });
     expect(readDbSlimmingRequest(tmpDir)).toBeNull();
@@ -358,7 +358,7 @@ describe('runPendingDbSlimmingAtStartup', () => {
       result: {
         status: 'failed',
         reason: 'cleanup-failed',
-        originalDatabaseRestored: true,
+        originalDatabaseRestored: false,
       },
     });
     expect(readDbSlimmingRequest(tmpDir)).toBeNull();
@@ -392,7 +392,7 @@ describe('runPendingDbSlimmingAtStartup', () => {
       result: {
         status: 'failed',
         reason: 'cleanup-failed',
-        originalDatabaseRestored: true,
+        originalDatabaseRestored: false,
       },
     });
     expect(readDbSlimmingRequest(tmpDir)).toBeNull();

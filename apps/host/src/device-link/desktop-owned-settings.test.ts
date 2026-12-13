@@ -94,6 +94,7 @@ async function fixture(t: TestContext, settingsAuthority?: 'host' | 'desktop', s
       terminator: { endsKeySessions: true,
         terminateFingerprints: async () => effect('terminateFingerprints', { supported: true, terminated: 0, unmapped: 0 })(),
         terminateAll: async () => effect('terminateAll', { supported: true, terminated: 0, unmapped: 0 })() },
+      connectTunnel: async () => { effects.push('connectTunnel'); throw new Error('No sshd in this test'); },
     },
   });
   const server = createHostServer({ instanceId: 'fixture', token: 'fake-token',
