@@ -53,6 +53,7 @@ describe('repairMermaidSource', () => {
     'A -->|first\n→ second| B',
     'A e→1@--> B',
     'A |id|@--> B',
+    'A →|id|@--> B',
     'A@{label: yes}|id|@--> B',
     'A |id|@x@--> B',
     'A e→1@\n--> B',
@@ -211,6 +212,58 @@ describe('repairMermaidSource', () => {
     expect(repairMermaidSource(header + '  // A → B\ngraph TD\nA → B')).toBe(
       header + '  %% A → B\ngraph TD\nA --> B',
     );
+  });
+
+  it.each(['→', '⟶', '➔', '➜', '⇒', '⟹'])('修复前置注释和 %s 连线时保留跨行边文字', (arrow) => {
+    const label = '|first\n→ second| B';
+    expect(repairMermaidSource('// note\nflowchart TD\nA ' + arrow + label)).toBe(
+      '%% note\nflowchart TD\nA -->' + label,
+    );
+  });
+
+  it.each(['z1', '|id|', 'e→1', 'e(foo:bar)'])('修复带边标识 %s 的连线时保留两侧文字', (id) => {
+    const tail = '\n// gap\n|first\n→ second| B';
+    expect(repairMermaidSource('// note\nflowchart TD\nA ' + id + '@→' + tail + ' → C')).toBe(
+      '%% note\nflowchart TD\nA ' + id + '@-->' + tail.replace('//', '%%') + ' --> C',
+    );
+  });
+
+  it.each([
+    "%%{init: {\n  flowchart: { curve: 'linear' }\n}}%%",
+    '%%{init: {}}%% %%{init: {\r\n  graph: {}\r\n}}%%',
+    '%% example %%{init: {\n  flowchart: {}\n}}%%',
+    '%% example %%{init: {"theme":"dark"}}%% flowchart TD',
+  ])('判断图类型时跳过完整的多行配置 (%s)', (directive) => {
+    const chart = directive + '\nsequenceDiagram\nA->>B: first → second';
+    expect(repairMermaidSource('// note\n' + chart)).toBe('%% note\n' + chart);
+  });
+
+  it('跨过多行配置后仍修复实际的流程图连线', () => {
+    const directive = '%%{init: {\n  "flowchart": { "curve": "linear" }\n}}%%\n';
+    expect(repairMermaidSource('// note\n' + directive + 'graph TD\nA → B')).toBe(
+      '%% note\n' + directive + 'graph TD\nA --> B',
+    );
+    expect(repairMermaidSource(directive + '// note\ngraph TD\nA → B')).toBe(
+      directive + '%% note\ngraph TD\nA --> B',
+    );
+  });
+
+  it('同行图声明之前的配置和后续跨行标签都保留原文', () => {
+    const body = 'flowchart TD; A -->|first\n→ second| B';
+    const one = "%%{init: {'theme':'dark'}}%% ";
+    const multi = "%%{init: {\n  'fontFamily': 'x → y'}}%% ";
+    for (const directive of [one, multi]) {
+      expect(repairMermaidSource('// note\n' + directive + body)).toBe('%% note\n' + directive + body);
+      expect(repairMermaidSource('// note\n' + directive + body + ' → C')).toBe('%% note\n' + directive + body + ' --> C');
+    }
+  });
+
+  it.each([
+    '%%{init: {\n "flowchart": { "curve": "linear" }\n}}%%\nflowchart TD\n',
+    '%%{init: {"theme":"dark"}}%% flowchart TD\n',
+  ])('不把正文行注释当成前置注释 (%s)', (prefix) => {
+    const body = 'A -->|first\n→ second| B\nA e→1@--> B';
+    expect(repairMermaidSource(prefix + '// gap\n' + body)).toBe(prefix + '%% gap\n' + body);
   });
 
   it('前置 // 注释不让时序图正文套用流程图规则', () => {
