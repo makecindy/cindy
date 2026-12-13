@@ -56,6 +56,7 @@ vi.mock('@/hooks/useDevicesProviders', spyModule(['useDevicesProviders']));
 vi.mock('@/components/settings/SubscriptionPlacement', spyModule(['useSubscriptionPlacementTargets']));
 
 import { ProvidersSection } from '@/components/settings/ProvidersSection';
+import { modelGroupSourceKey } from '../../../../shared/modelGroups';
 import {
   LOCAL_ONLY_PROVIDERS_PAGE_FEATURES,
   ProvidersPageSourceProvider,
@@ -294,8 +295,10 @@ function renderPage(
   allowed: boolean,
   apiCalls: string[],
   persistedProviderOrder?: string[],
+  configure?: (source: ProvidersPageSource) => void,
 ) {
   const source = testSource([provider], allowed, apiCalls, persistedProviderOrder);
+  configure?.(source);
   render(
     <MemoryRouter initialEntries={[`/settings?tab=providers&connect=${provider.id}`]}>
       <ModelSettingsSourceContext.Provider value={modelSettings(apiCalls)}>
@@ -322,6 +325,32 @@ describe('providers page capabilities', () => {
   it('names each feature once', () => {
     const features: readonly ProvidersPageFeature[] = [...LOCAL_ONLY_PROVIDERS_PAGE_FEATURES, ...SOURCE_PROVIDERS_PAGE_FEATURES];
     expect(new Set(features).size).toBe(features.length);
+  });
+
+  it('supplies account labels to the provider-wide task list', async () => {
+    const read = vi.fn(async () => ({
+      providerId: 'openai', kind: 'openai', configured: true, strategy: 'order',
+      accounts: [
+        { id: 'first', identity: 'First account', status: 'ready' },
+        { id: 'second', label: 'Second account', status: 'ready' },
+      ],
+    } as const));
+    const providerTasks = vi.fn<ProvidersPageHooks['useProviderTasksInUse']>();
+    renderPage({ ...openai, subscriptionAccountKeys: ['first', 'second'] }, true, [], undefined, source => {
+      providerTasks.mockImplementation(source.hooks.useProviderTasksInUse);
+      source.hooks.useProviderTasksInUse = providerTasks;
+      const subscriptionAccounts: ProvidersPageSourceApi['subscriptionAccounts'] = {
+        command: read as unknown as ProvidersPageSourceApi['subscriptionAccounts']['command'],
+        onChanged: () => () => {},
+      };
+      source.api = new Proxy(source.api, {
+        get: (api, key) => key === 'subscriptionAccounts' ? subscriptionAccounts : Reflect.get(api, key),
+      });
+    });
+
+    const accountKey = modelGroupSourceKey({ providerId: 'openai', accountId: 'second' });
+    await waitFor(() => expect(providerTasks.mock.lastCall?.[2]?.sourceLabels?.get(accountKey)).toBe('OpenAI · Second account'));
+    expect(read).toHaveBeenCalledWith({ action: 'read', providerId: 'openai' });
   });
 
   it('does not auto-persist the order of an organization-managed provider', async () => {
