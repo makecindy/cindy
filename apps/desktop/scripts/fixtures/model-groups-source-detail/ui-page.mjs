@@ -152,7 +152,7 @@ export default {
       await page.keyboard.press('Escape');
       await menu.waitFor({ state: 'hidden' });
       assert.equal(await dialog.isVisible(), true);
-      assert.equal(await select.evaluate(node => node === document.activeElement), true);
+      await select.and(page.locator(':focus')).waitFor();
       await openMenu();
       await options.nth(1).click();
       await dialog.getByText(await ui.t('settings.providers.tasksInUse.modelFilterTotal', { shown: '2', total: '4' }), { exact: true }).waitFor();
@@ -174,7 +174,7 @@ export default {
       await options.nth(2).click();
       await page.keyboard.press('Escape');
       await dialog.waitFor({ state: 'hidden' });
-      assert.equal(await pill(2).evaluate(node => node === document.activeElement), true);
+      await page.locator('[data-source-route-member="2"] [data-provider-tasks-pill] button:focus').waitFor();
       await pill(2).click();
       await select.waitFor();
       assert.equal(await select.textContent(), all);
