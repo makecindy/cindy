@@ -118,6 +118,7 @@ const SCRIPT_CAPABILITY_SET: ReadonlySet<ScriptCapability> = new Set(SCRIPT_CAPA
 
 export interface RunNowOptions {
   deferToCaller?: boolean;
+  returnOnAccept?: boolean;
   internalRoutine?: true;
   canDispatch?: () => boolean;
   expectedSchedule?: ScheduleMutationGuard;
@@ -347,6 +348,7 @@ export interface SchedulerOptions {
     scheduleId: string;
     runId: string;
     errorMsg: string;
+    autoPaused?: boolean;
   }) => Promise<void> | void;
   instanceId?: string;
   processId?: number;
@@ -501,6 +503,7 @@ export function normalizeScheduleModelGroup(value: unknown): string | undefined 
 const DEFER_ESCALATION_MAX_RETRY_MS = 15 * 60_000;
 const DEFER_WARN_FIRST_COUNT = 5;
 const DEFER_WARN_EVERY_COUNT = 10;
+const MAX_CONSECUTIVE_PERMISSION_BLOCKS = 2;
 
 function computeDeferredRetryMs(baseRetryMs: number, consecutiveCount: number): number {
   const safeBase = Math.max(1, baseRetryMs);
@@ -529,6 +532,7 @@ export class Scheduler extends EventEmitter {
 
   private readonly activeSchedules = new Map<string, Schedule>();
   private readonly consecutiveDeferrals = new Map<string, { count: number; firstAt: number; lastReason?: string }>();
+  private readonly consecutivePermissionBlocks = new Map<string, { count: number; tools: string[] }>();
   private readonly persistentPrecheck = new Map<string, {
     generation: number;
     state?: {
@@ -804,6 +808,7 @@ export class Scheduler extends EventEmitter {
     this.inflightControllers.clear();
     this.inflightByschedule.clear();
     this.consecutiveDeferrals.clear();
+    this.consecutivePermissionBlocks.clear();
     this.persistentPrecheck.clear();
     this.stopHeartbeatLoopIfIdle();
     this.sessionIdToRunId.clear();
@@ -1469,7 +1474,7 @@ export class Scheduler extends EventEmitter {
     await this.executePreparedDispatch(schedule, runId, firedAt, { kind: 'timed', plannedFireAt, scheduledIntervalMs }, assertFireContext);
   }
 
-  private async executePreparedDispatch(schedule: Schedule, runId: string, firedAt: number, dispatch: PreparedDispatch, assertFireContext?: () => void): Promise<DispatchResult> {
+  private async executePreparedDispatch(schedule: Schedule, runId: string, firedAt: number, dispatch: PreparedDispatch, assertFireContext?: () => void, onDetached?: () => void): Promise<DispatchResult> {
     const timed = dispatch.kind === 'timed';
     const options = timed ? undefined : dispatch.options;
     const recovery = timed ? undefined : dispatch.recovery;
@@ -1501,6 +1506,41 @@ export class Scheduler extends EventEmitter {
       ...(schedule.silentWhenIdle ? { silent: true } : {}),
     });
 
+    if (!timed && options?.returnOnAccept && !recovery) {
+      let background: Promise<DispatchResult>;
+      try {
+        background = this.runInBackground(() =>
+          this.runAcceptedDispatch(schedule, runId, firedAt, dispatch, controller, assertFireContext),
+        );
+      } catch (err) {
+        this.unregisterInflight(schedule.id, runId);
+        this.silencedRuns.delete(runId);
+        this.quietFailedRuns.delete(runId);
+        throw err;
+      }
+      onDetached?.();
+      void background
+        .catch((err) => {
+          this.logger?.warn?.('schedule detached runNow failed', {
+            scheduleId: schedule.id,
+            runId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        })
+        .finally(() => {
+          this.finishInflightAttempt(runId);
+        });
+      return { runId };
+    }
+
+    return this.runAcceptedDispatch(schedule, runId, firedAt, dispatch, controller, assertFireContext);
+  }
+
+  private async runAcceptedDispatch(schedule: Schedule, runId: string, firedAt: number, dispatch: PreparedDispatch, controller: AbortController, assertFireContext?: () => void): Promise<DispatchResult> {
+    const timed = dispatch.kind === 'timed';
+    const options = timed ? undefined : dispatch.options;
+    const recovery = timed ? undefined : dispatch.recovery;
+
     let sessionId: string | undefined;
     let resultText: string | undefined;
     let runError: string | undefined;
@@ -1511,6 +1551,7 @@ export class Scheduler extends EventEmitter {
     let skipped = false;
     let nextCheckAt: number | undefined;
     let preRunCheckSucceeded = false;
+    let permissionBlocked: { count: number; tools: string[] } | undefined;
     let knownSessionId: string | undefined;
     let persistentBackoffMs: number | undefined;
     let lastNonHostPersistedHookResult: PreRunHookRunResult | undefined;
@@ -1609,6 +1650,8 @@ export class Scheduler extends EventEmitter {
         deferRetryMs = result.deferRetryMs;
         deferReason = result.deferReason;
         skipped = result.skipped ?? false;
+        permissionBlocked = result.permissionBlocked;
+        if (permissionBlocked) this.unsilencePermissionBlockedRun(runId);
         if (result.preRunCheckSucceeded) preRunCheckSucceeded = true;
         if (result.nextCheckAt !== undefined) nextCheckAt = result.nextCheckAt;
       }
@@ -1801,10 +1844,18 @@ export class Scheduler extends EventEmitter {
         },
       );
     if (skippedPersisted) {
+      this.consecutivePermissionBlocks.delete(schedule.id);
       await this.finishSkippedRun(schedule, runId, sessionId ?? '', preRunCheckSucceeded, finish);
     } else {
       const updated = timed || !wasAborted || stallAborted ? await finish() : undefined;
-      this.emitScheduleChanged(schedule.id, updated?.status !== schedule.status ? updated : undefined);
+      const completedCleanly = !wasAborted && !stallAborted && runError === undefined;
+      if (!completedCleanly && !deferred) this.consecutivePermissionBlocks.delete(schedule.id);
+      const autoPaused = completedCleanly
+        ? await this.handlePermissionBlockCircuitBreaker(schedule, runId, updated ?? null, permissionBlocked)
+        : false;
+      if (!autoPaused) {
+        this.emitScheduleChanged(schedule.id, updated?.status !== schedule.status ? updated : undefined);
+      }
     }
     return { runId, ...(silenced ? { silenced: true } : {}) };
   }
@@ -2134,10 +2185,13 @@ export class Scheduler extends EventEmitter {
       ...(precheckOnly ? { precheckOnly: true } : {}),
       ...(manualAdmissionBypass ? { bypassExecutionSlotGate: true } : {}),
     });
+    let detached = false;
     try {
-      return await this.runNowInner(id, runId, options, undefined, this.runner, assertFireContext, loaded);
+      return await this.runNowInner(id, runId, options, undefined, this.runner, assertFireContext, loaded, () => {
+        detached = true;
+      });
     } finally {
-      this.finishInflightAttempt(runId);
+      if (!detached) this.finishInflightAttempt(runId);
     }
   }
 
@@ -2184,7 +2238,7 @@ export class Scheduler extends EventEmitter {
     }
   }
 
-  private async runNowInner(id: string, runId: string, options?: RunNowOptions, recovery?: ScheduleRun, runner: ScheduleRunner = this.runner, assertFireContext = this.captureFireContext?.(), loaded?: Schedule | null): Promise<{ runId: string; deferred?: boolean; silenced?: boolean }> {
+  private async runNowInner(id: string, runId: string, options?: RunNowOptions, recovery?: ScheduleRun, runner: ScheduleRunner = this.runner, assertFireContext = this.captureFireContext?.(), loaded?: Schedule | null, onDetached?: () => void): Promise<{ runId: string; deferred?: boolean; silenced?: boolean }> {
     let continuationAccepted = false;
     try {
     const schedule = loaded === undefined ? await this.storage.get(id) : loaded;
@@ -2230,7 +2284,7 @@ export class Scheduler extends EventEmitter {
       onTurnAccepted: () => { continuationAccepted = true; },
       isTurnAccepted: () => continuationAccepted,
       expectedScheduleRevision, expectedUpdatedAt, hadInMemoryBackoffAtStart, persistentResetGenAtStart,
-    }, assertFireContext);
+    }, assertFireContext, onDetached);
     } catch (error) {
       if (recovery && !continuationAccepted && this.inflightAttempts.has(runId) && !this.abandonedRuns.has(runId)) {
         await this.storage.updateRun(runId, {
@@ -2660,6 +2714,7 @@ export class Scheduler extends EventEmitter {
     this.invalidScheduleIds.delete(id);
     this.resetPersistentPrecheck(id);
     const deferralCleared = this.consecutiveDeferrals.delete(id);
+    this.consecutivePermissionBlocks.delete(id);
     this.activeSchedules.delete(id);
     if (deferralCleared) this.emitRuntimeState();
     this.emitScheduleChanged(id, updated);
@@ -2692,6 +2747,7 @@ export class Scheduler extends EventEmitter {
     this.invalidScheduleIds.delete(id);
     this.resetPersistentPrecheck(id);
     const deferralCleared = this.consecutiveDeferrals.delete(id);
+    this.consecutivePermissionBlocks.delete(id);
     if (updated.status === 'active') this.activeSchedules.set(id, updated);
     else this.activeSchedules.delete(id);
     if (deferralCleared) this.emitRuntimeState();
@@ -2754,6 +2810,7 @@ export class Scheduler extends EventEmitter {
     this.invalidScheduleIds.delete(id);
     this.resetPersistentPrecheck(id, { deleteEntry: true });
     const deferralCleared = this.consecutiveDeferrals.delete(id);
+    this.consecutivePermissionBlocks.delete(id);
     this.pendingReplans.delete(id);
     this.replanLatestIssue.delete(id);
     this.replanWriteReceipts.delete(id);
@@ -4386,14 +4443,74 @@ export class Scheduler extends EventEmitter {
     return runError ? `${base} (${runError})` : base;
   }
 
+  private async handlePermissionBlockCircuitBreaker(
+    schedule: Schedule,
+    runId: string,
+    updated: Schedule | null,
+    permissionBlocked: { count: number; tools: string[] } | undefined,
+  ): Promise<boolean> {
+    if (!permissionBlocked || permissionBlocked.count <= 0) {
+      this.consecutivePermissionBlocks.delete(schedule.id);
+      return false;
+    }
+    const prev = this.consecutivePermissionBlocks.get(schedule.id);
+    const count = (prev?.count ?? 0) + 1;
+    const tools = [...new Set([...(prev?.tools ?? []), ...permissionBlocked.tools])].slice(0, 6);
+    this.consecutivePermissionBlocks.set(schedule.id, { count, tools });
+    if (count < MAX_CONSECUTIVE_PERMISSION_BLOCKS) {
+      return false;
+    }
+    if (updated?.status !== 'active') {
+      this.consecutivePermissionBlocks.delete(schedule.id);
+      return false;
+    }
+    let paused = false;
+    try {
+      await this.serializeScheduleMutation(schedule.id, async () => {
+        const latest = await this.storage.get(schedule.id);
+        if (latest?.status !== 'active') return;
+        await this.persistPaused(schedule.id);
+        paused = true;
+      });
+    } catch (err) {
+      this.logger?.warn?.('scheduler: failed to auto-pause permission-blocked schedule', {
+        scheduleId: schedule.id,
+        runId,
+        error: String(err),
+      });
+      return false;
+    }
+    if (!paused) return false;
+    const toolSummary = tools.length > 0 ? ` (${tools.join(', ')})` : '';
+    const reason = `Auto-paused after ${count} consecutive runs blocked by unattended permission approval${toolSummary}. Switch the task to Auto-review or approve the tool, then resume the schedule.`;
+    this.logger?.warn?.('scheduler: auto-paused schedule after consecutive unattended permission blocks', {
+      scheduleId: schedule.id,
+      runId,
+      consecutivePermissionBlocks: count,
+      tools,
+    });
+    void this.notifyForcedFailure(schedule.id, runId, reason, { autoPaused: true });
+    return true;
+  }
+
+  private unsilencePermissionBlockedRun(runId: string): void {
+    if (!this.notifyRun(runId)) this.silencedRuns.delete(runId);
+  }
+
   private async notifyForcedFailure(
     scheduleId: string,
     runId: string,
     errorMsg: string,
+    extra?: { autoPaused?: boolean },
   ): Promise<void> {
     if (!this.notifyForcedFailureHook) return;
     try {
-      await this.runInBackground(() => this.notifyForcedFailureHook!({ scheduleId, runId, errorMsg }));
+      await this.runInBackground(() => this.notifyForcedFailureHook!({
+        scheduleId,
+        runId,
+        errorMsg,
+        ...(extra?.autoPaused ? { autoPaused: true } : {}),
+      }));
     } catch (err) {
       this.logger?.warn?.('scheduler: notifyForcedFailure hook threw', {
         scheduleId,

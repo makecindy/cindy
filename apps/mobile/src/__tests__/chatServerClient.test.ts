@@ -965,8 +965,16 @@ describe('direct Chat Server client', () => {
       expect.objectContaining({ type: 'card', data: expect.objectContaining({ messageId: id(20) }) }), { type: 'text', text },
     ] })]);
   });
-  it('retries a lost quoted-send response with the identical posted content', async () => {
-    const original = message(20);
+  it.each([null, id(2), id(3)])('rejects a thread quote outside the requested root (%s)', async threadRootId => {
+    const request = vi.fn().mockImplementation(async (path: string) => path.endsWith('/members') ? snapshot().members : { ...message(20), threadRootId });
+    const client = createChatServerClient(request);
+    await expect(client.send(id(1), { clientId: 'invalid-thread-quote', text: 'Continue', threadRootId: id(10),
+      mentions: { all: false, botIds: [] }, quote: { messageId: id(20) } })).rejects.toThrow('QUOTE_UNAVAILABLE');
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([undefined, id(10)])('retries a lost quoted-send response with the identical posted content (thread %s)', async threadRootId => {
+    const original = { ...message(20), threadRootId: threadRootId ?? null };
     let lost = true;
     const request = vi.fn().mockImplementation(async (path: string, method?: string) => {
       if (method === 'POST') {
@@ -976,7 +984,7 @@ describe('direct Chat Server client', () => {
       return path.endsWith('/members') ? snapshot().members : original;
     });
     const client = createChatServerClient(request);
-    const input = { clientId: 'lost-quote-operation', text: 'Agreed', mentions: { all: false, botIds: [] }, quote: { messageId: id(20) } };
+    const input = { threadRootId, clientId: 'lost-quote-operation', text: 'Agreed', mentions: { all: false, botIds: [] }, quote: { messageId: id(20) } };
     await expect(client.send(id(1), input)).rejects.toThrow('NETWORK_ERROR');
     const posted = request.mock.calls.at(-1);
     original.deleted = true;
@@ -1907,6 +1915,14 @@ it('projects group thread summaries with participation and persistent @mention t
   })]);
   expect(view.threads?.[0]?.responders?.map(r => r.authorBotId)).toEqual([id(10), id(11)]);
 
+  const later = { ...mentionReply, id: id(26), seq: message(26).seq, content: [{ type: 'text', text: '@Me already read' }] };
+  const partial = chatGroupView({ snapshot: {
+    ...snap, reads: [{ thread_key: root.id, read_seq: root.seq }], mentionReadIds: [later.id], messages: [later, mentionReply, root],
+  }, messages: [root], before: null }, id(10));
+  expect(partial.threads?.[0]).toMatchObject({
+    unread: { mentioned: true }, lastMention: { messageId: mentionReply.id }, lastReply: { text: '@Me already read' },
+  });
+
   const broadcastReply = { ...message(23), authorId: id(11), author: { kind: 'human', name: 'Peer' }, threadRootId: root.id, mentions: [id(10)], mentionAudience: 'humans' as const, content: [{ type: 'text', text: '@所有人 check update' }] };
   const broadcastSnap = { ...snapshot(), messages: [broadcastReply, root], reads: [{ thread_key: root.id, read_seq: broadcastReply.seq, following: false }] };
   const broadcastView = chatGroupView({ snapshot: broadcastSnap, messages: [root], before: null }, id(10));
@@ -2258,11 +2274,107 @@ describe('topic mode projection, optional title send, and delete capability', ()
     await expect(client.manageGroup(id(1), id(10), { type: 'update', expectedRevision: 1, chatMode: 'topic' }, 'op-1')).rejects.toThrow('CHAT_UNAVAILABLE');
     await expect(client.manageGroup(id(1), undefined, { type: 'deleteMessage', messageId: id(30) }, 'op-2')).rejects.toThrow('CHAT_UNAVAILABLE');
 
+    await expect(client.manageGroup(id(1), id(10), { type: 'update', expectedRevision: 1, botReplyInThread: true }, 'op-thread')).rejects.toThrow('CHAT_UNAVAILABLE');
     caps = { groupTopicMode: 1, groupMessageDelete: 1 };
     const client2 = createChatServerClient(request as never);
     await client2.manageGroup(id(1), id(10), { type: 'update', expectedRevision: 1, chatMode: 'topic', topicPostPermission: 'managers' }, 'op-3');
     await client2.manageGroup(id(1), undefined, { type: 'deleteMessage', messageId: id(30) }, 'op-4');
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}`, 'PATCH', expect.objectContaining({ chatMode: 'topic', topicPostPermission: 'managers' }), id(10));
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/messages/${id(30)}`, 'DELETE', { operationId: 'op-4' }, undefined);
+  });
+
+  it('deletes a companion via cloud with purge or keep_project disposition markers and capability-gated PATCH', async () => {
+    const actorId = id(50);
+    const humanId = id(51);
+    const calls: Array<{ route: string; method: string; body: unknown }> = [];
+    let caps: Record<string, unknown> = { companionHome: true };
+    const request = vi.fn(async (route: string, method = 'GET', body?: unknown) => {
+      if (route === '/me') return { actor: { id: humanId, kind: 'human' }, capabilities: caps };
+      calls.push({ route, method, body });
+      return { ok: true };
+    });
+    const legacyClient = createChatServerClient(request as never);
+    await legacyClient.deleteCompanion(actorId, 'purge');
+    expect(calls).toEqual([
+      { route: '/preferences', method: 'POST', body: expect.objectContaining({ key: `companion.deleted.v2:${actorId}`, value: { actorId, disposition: 'purge' } }) },
+      { route: `/actors/${actorId}`, method: 'PATCH', body: { disabled: true, homeDeviceId: null } },
+    ]);
+
+    calls.length = 0;
+    await legacyClient.deleteCompanion(actorId, 'keep_project');
+    expect(calls).toEqual([
+      {
+        route: '/preferences',
+        method: 'POST',
+        body: expect.objectContaining({
+          key: `companion.deleted.v2:${actorId}`,
+          value: { actorId, disposition: 'keep_project' },
+        }),
+      },
+      { route: `/actors/${actorId}`, method: 'PATCH', body: { disabled: true, homeDeviceId: null } },
+    ]);
+
+    calls.length = 0;
+    caps = { companionHome: true, companionDeleteDisposition: 1 };
+    const modernClient = createChatServerClient(request as never);
+    await modernClient.capabilities();
+    await modernClient.deleteCompanion(actorId, 'keep_project');
+    expect(calls.find(call => call.method === 'PATCH')).toEqual({
+      route: `/actors/${actorId}`,
+      method: 'PATCH',
+      body: { disabled: true, homeDeviceId: null, deleteDisposition: 'keep_project' },
+    });
+
+    calls.length = 0;
+    let patchCount = 0;
+    const fallbackRequest = vi.fn(async (route: string, method = 'GET', body?: unknown) => {
+      if (route === '/me') return { actor: { id: humanId, kind: 'human' }, capabilities: { companionHome: true, companionDeleteDisposition: 1 } };
+      calls.push({ route, method, body });
+      if (route === `/actors/${actorId}` && method === 'PATCH') {
+        patchCount += 1;
+        if (patchCount === 1) throw Object.assign(new Error('INVALID_INPUT'), { status: 400, code: 'INVALID_INPUT' });
+      }
+      return { ok: true };
+    });
+    const fallbackClient = createChatServerClient(fallbackRequest as never);
+    await fallbackClient.capabilities();
+    await fallbackClient.deleteCompanion(actorId, 'purge');
+    expect(calls.filter(call => call.method === 'PATCH')).toEqual([
+      { route: `/actors/${actorId}`, method: 'PATCH', body: { disabled: true, homeDeviceId: null, deleteDisposition: 'purge' } },
+      { route: `/actors/${actorId}`, method: 'PATCH', body: { disabled: true, homeDeviceId: null } },
+    ]);
+  });
+
+  it('exposes a retired companion for roster reconciliation without treating disabled sync as a retirement', async () => {
+    const rows = [
+      { id: id(50), kind: 'bot', externalId: 'retired', homeDeviceId: null, disabled: true },
+      { id: id(51), kind: 'bot', externalId: 'local', homeDeviceId: 'mac', disabled: true },
+      { id: id(52), kind: 'bot', externalId: 'live', homeDeviceId: 'mac', disabled: false },
+    ];
+    const request = vi.fn(async () => rows);
+    const client = createChatServerClient(request as never);
+    expect((await client.actors()).map(actor => actor.externalId)).toEqual(['live']);
+    expect(await client.actors({ includeRetiredCompanions: true })).toMatchObject([
+      { externalId: 'retired', retired: true }, { externalId: 'live' },
+    ]);
+  });
+
+  it('retries retirement only when the stored deletion disposition matches the request', async () => {
+    const actorId = id(50);
+    const key = `companion.deleted.v2:${actorId}`;
+    const conflict = Object.assign(new Error('REVISION_CONFLICT'), { status: 409, code: 'REVISION_CONFLICT' });
+    const request = vi.fn(async (route: string, method = 'GET', _body?: unknown) => {
+      if (route === '/me') return { actor: { id: id(51), kind: 'human' } };
+      if (route === '/preferences' && method === 'POST') throw conflict;
+      if (route === `/preferences?key=${encodeURIComponent(key)}`) return [{ key, value: { actorId, disposition: 'keep_project' } }];
+      return { ok: true };
+    });
+    const client = createChatServerClient(request as never);
+
+    await expect(client.deleteCompanion(actorId, 'purge')).rejects.toBe(conflict);
+    expect(request.mock.calls.some(([, method]) => method === 'PATCH')).toBe(false);
+
+    await client.deleteCompanion(actorId, 'keep_project');
+    expect(request).toHaveBeenCalledWith(`/actors/${actorId}`, 'PATCH', { disabled: true, homeDeviceId: null });
   });
 });

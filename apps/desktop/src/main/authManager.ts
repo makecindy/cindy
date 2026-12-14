@@ -4259,7 +4259,7 @@ export function hasNoPersistedAuthCredentials(): boolean {
   );
 }
 
-export async function enterLocalMode(): Promise<AuthState> {
+export async function enterLocalMode(validateBeforeCommit?: () => boolean): Promise<AuthState> {
   assertNotClientModeLocalAuthWrite('enterLocalMode');
   assertInstanceAuthMutationAllowed();
   stopColdStartRecovery();
@@ -4268,16 +4268,18 @@ export async function enterLocalMode(): Promise<AuthState> {
   await withAccountFreeOwnerCommit({
     reason: 'enter-local-mode',
     nextMode: 'local',
+    validateBeforeCommit,
   });
   return snapshotAuthState();
 }
 
-export async function exitLocalMode(): Promise<AuthState> {
+export async function exitLocalMode(validateBeforeCommit?: () => boolean): Promise<AuthState> {
   assertNotClientModeLocalAuthWrite('exitLocalMode');
   if (getActiveAppSession().mode !== 'local') return snapshotAuthState();
   await withAccountFreeOwnerCommit({
     reason: 'exit-local-mode',
     nextMode: 'signed-out',
+    validateBeforeCommit,
   });
   return snapshotAuthState();
 }

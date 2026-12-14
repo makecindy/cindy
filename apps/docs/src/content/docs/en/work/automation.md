@@ -11,6 +11,7 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/workdir-browse/WorkdirBrowseRoute.tsx"
   - "apps/desktop/src/main/scheduler-host/quietRunArchive.ts"
   - "apps/desktop/src/main/scheduler-host/runner.ts"
+  - "apps/desktop/src/main/scheduler-host/pre-run-hook.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/remote.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/index.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/webhookEndpointCore.ts"
@@ -39,6 +40,8 @@ When binding an ACP companion's main conversation, leave the model override empt
 Check the automation name and the script that ran. When available, Cindy shows the script filename, error code and number of consecutive failed checks. Normal skips do not count as failures. Records from older computers may only show a short message.
 
 Expand **Error Details** to see the original error. Select **Diagnose** to include the check information in a draft, then review it before sending. The task itself did not run.
+
+If you see `MODULE_NOT_FOUND` or `Cannot find module`, compare the path in the error with the automation’s working directory. A missing file can stop the check even when another warning appears first. If several automations share a name, check each path and pause only the one you confirm points to a retired workspace.
 
 ## Will an automation still run after I archive its task?
 

@@ -44,6 +44,9 @@ export class MakerMemoryStore {
   private readonly logger: Logger;
   private initialized = false;
   private syncedFileStats: Map<string, { mtimeMs: number; size: number }> | null = null;
+  private ftsGeneration = 0;
+  private ftsStale = false;
+  private ftsRepair: Promise<void> | null = null;
   readonly config: MemoryConfig;
 
   constructor(private readonly deps: MakerMemoryStoreDeps) {
@@ -82,7 +85,7 @@ export class MakerMemoryStore {
     await this.sanityCheck();
     const all = await this.storage.list();
     this.assertScopeOk();
-    this.fts.rebuild(all);
+    this.ftsRebuild(all);
     if (this.deps.nativeFileEdits) {
       this.syncedFileStats = await this.storage.statEntries();
     }
@@ -152,24 +155,34 @@ export class MakerMemoryStore {
     filename: string,
     expectedUpdatedAt: string,
     changes: Pick<WriteOptions, 'title' | 'description' | 'body'>,
+    canIndex?: () => boolean,
   ): Promise<MemoryRecord> {
     this.assertScopeOk();
     await this.init();
     this.syncedFileStats = null;
-    const saved = await this.storage.update(filename, expectedUpdatedAt, changes);
+    const saved = await this.storage.update(filename, expectedUpdatedAt, changes, canIndex);
     if (filename !== 'MEMORY.md') {
-      await this.syncWrite({ ok: true, filename });
+      await this.syncWrite({ ok: true, filename }, canIndex);
     }
     return saved;
   }
 
-  private async syncWrite(result: WriteResult): Promise<WriteResult> {
+  private skipHeldIndex(canIndex?: () => boolean): boolean {
+    if (!canIndex || canIndex()) return false;
+    this.ftsGeneration++;
+    this.ftsStale = true;
+    return true;
+  }
+
+  private async syncWrite(result: WriteResult, canIndex?: () => boolean): Promise<WriteResult> {
+    if (this.skipHeldIndex(canIndex)) return result;
     this.assertScopeOk();
     try {
       const rec = await this.storage.read(result.filename);
+      if (this.skipHeldIndex(canIndex)) return result;
       this.assertScopeOk();
       this.syncedFileStats = null;
-      this.fts.upsert(rec);
+      this.ftsUpsert(rec);
     } catch (e) {
       if (e instanceof MemoryError && e.code === 'not-ready') throw e;
       this.logger.warn('memory fts upsert failed (file written ok, will rebuild on next sanity)', {
@@ -180,16 +193,17 @@ export class MakerMemoryStore {
     return result;
   }
 
-  async delete(filename: string, expectedUpdatedAt?: string): Promise<void> {
+  async delete(filename: string, expectedUpdatedAt?: string, canIndex?: () => boolean): Promise<void> {
     this.assertScopeOk();
     await this.init();
     this.syncedFileStats = null;
-    await this.storage.delete(filename, expectedUpdatedAt);
+    await this.storage.delete(filename, expectedUpdatedAt, canIndex);
+    if (this.skipHeldIndex(canIndex)) return;
     this.assertScopeOk();
     this.syncedFileStats = null;
     if (filename === 'MEMORY.md') return;
     try {
-      this.fts.delete(filename);
+      this.ftsDelete(filename);
     } catch (e) {
       this.logger.warn('memory fts delete failed (file already removed, will rebuild on next sanity)', {
         filename,
@@ -217,12 +231,12 @@ export class MakerMemoryStore {
       if (!this.syncedFileStats) {
         const records = await this.storage.list();
         this.assertScopeOk();
-        this.fts.rebuild(records);
+        this.ftsRebuild(records);
         this.syncedFileStats = currentStats;
       } else {
         for (const filename of this.syncedFileStats.keys()) {
           if (!currentStats.has(filename)) {
-            this.fts.delete(filename);
+            this.ftsDelete(filename);
           }
         }
         for (const [filename, cur] of currentStats) {
@@ -231,18 +245,49 @@ export class MakerMemoryStore {
           try {
             const rec = await this.storage.read(filename);
             this.assertScopeOk();
-            this.fts.upsert(rec);
+            this.ftsUpsert(rec);
           } catch (e) {
             if (e instanceof MemoryError && e.code === 'not-ready') throw e;
-            this.fts.delete(filename);
+            this.ftsDelete(filename);
           }
         }
         this.syncedFileStats = currentStats;
       }
     }
+    await this.repairStaleFts();
     const hits = await this.fts.search(query, opts);
     this.assertScopeOk();
     return hits;
+  }
+
+  private async repairStaleFts(): Promise<void> {
+    while (this.ftsStale) {
+      this.ftsRepair ??= this.rebuildStaleFts().finally(() => { this.ftsRepair = null; });
+      await this.ftsRepair;
+    }
+  }
+
+  private async rebuildStaleFts(): Promise<void> {
+    const generation = this.ftsGeneration;
+    const records = await this.storage.list();
+    this.assertScopeOk();
+    this.fts.rebuild(records);
+    if (this.ftsGeneration === generation) this.ftsStale = false;
+  }
+
+  private ftsUpsert(record: MemoryRecord): void {
+    this.ftsGeneration++;
+    this.fts.upsert(record);
+  }
+
+  private ftsDelete(filename: string): void {
+    this.ftsGeneration++;
+    this.fts.delete(filename);
+  }
+
+  private ftsRebuild(records: MemoryRecord[]): void {
+    this.ftsGeneration++;
+    this.fts.rebuild(records);
   }
 
   async consolidate(opts: ConsolidateOptions): Promise<ConsolidateResult> {
@@ -288,7 +333,7 @@ export class MakerMemoryStore {
       const all = await this.storage.list();
       this.assertScopeOk();
       this.syncedFileStats = null;
-      this.fts.rebuild(all);
+      this.ftsRebuild(all);
     } catch (e) {
       if (e instanceof MemoryError && e.code === 'not-ready') throw e;
       this.logger.warn('consolidate fts rebuild failed', { error: String(e) });
@@ -327,7 +372,7 @@ export class MakerMemoryStore {
     }
     this.assertScopeOk();
     this.syncedFileStats = null;
-    try { this.fts.rebuild([]); } catch { }
+    try { this.ftsRebuild([]); } catch { }
     return { removedCount: all.length };
   }
 
@@ -339,7 +384,7 @@ export class MakerMemoryStore {
       this.logger.info('memory fts inconsistent, rebuilding', { fileCount, ftsCount });
       const all = await this.storage.list();
       this.assertScopeOk();
-      this.fts.rebuild(all);
+      this.ftsRebuild(all);
     }
   }
 

@@ -9,8 +9,8 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 type HistoryRow = { status: string; agentKind: string | null; sdkSessionId: string | null; clearedAt?: number | null };
 type RuntimePorts<L> = Parameters<typeof createSessionActionRuntime<HistoryRow, L>>[0];
 
-export function bindSessionHistoryTree<L>(profile: string, lease: DomainAdmissionLease,
-  ports: Omit<SessionTreePorts<L>, 'assertWriter' | 'runtime'> & { runtime: RuntimePorts<L> }, rewind: RewindOrchestrationPorts) {
+export function bindSessionHistoryTree<L>(profile: string, lease: DomainAdmissionLease & { assertDeliveryCurrent?(): void },
+  ports: Omit<SessionTreePorts<L>, 'assertWriter' | 'runtime'> & { runtime: RuntimePorts<L>; assertWriteGeneration?(committed: boolean): void }, rewind: RewindOrchestrationPorts) {
   const checkLease = captureDomainAdmission(profile, lease);
   const runtime = ports.runtime;
   function actions() {
@@ -42,8 +42,10 @@ export function bindSessionHistoryTree<L>(profile: string, lease: DomainAdmissio
         }
       },
       discard: (id: string) => prepare.release(id),
-    }, assertWriter() {
-      checkLease();
+    }, assertWriter(committed = false) {
+      if (committed && typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+      else checkLease();
+      ports.assertWriteGeneration?.(committed);
       if (realpathSync.native(getUserDataDir()) !== lease.profile)
         throwIpcError('PERMISSION_DENIED', 'Task history profile changed');
     } };

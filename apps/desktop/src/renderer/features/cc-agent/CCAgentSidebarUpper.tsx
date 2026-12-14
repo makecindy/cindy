@@ -1,9 +1,7 @@
 import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
-import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
+import { remoteProjectAliases, useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { readBindingActionState } from './lib/sessionBindingAction';
-import { projectKeyForDeepLink } from '../../../shared/projectKeys';
 import { isUnknownRunNowOutcome } from '@/features/scheduler/lib/runNowOutcome';
-import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { useHeaderProjectMenu, useProjectSettings, setProjectSettings } from '@/state/headerProjectMenu';
 import { rememberDeviceTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import { HeaderProjectDropdown } from './sidebar/HeaderProjectDropdown';
@@ -55,6 +53,7 @@ import { provisionalDraftTaskId, subscribeProvisionalDraftTask } from './provisi
 import { toast } from '@/lib/toast';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import { useCCSessions, useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
+import { useSyncActiveSessionList } from './hooks/useSyncActiveSessionList';
 import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
 import { subscribeDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
@@ -145,11 +144,7 @@ import {
   useOrcaLeadWorkerAttention,
   useSessionAttentionKindsWithOrcaLeads,
 } from './lib/orcaLeadWorkerAttention';
-import {
-  consumePendingProjectFocus,
-  markProjectLocated,
-  usePendingProjectFocus,
-} from '@/state/pendingProjectFocus';
+import { useSidebarProjectFocus } from './hooks/useSidebarProjectFocus';
 import {
   requestConversationSearch,
   useConversationSearchRequest,
@@ -167,7 +162,7 @@ import { useOrcaWorkerAttentionWatcher } from './hooks/useOrcaWorkerAttentionWat
 import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
 import { markCompletedTaskHandled, shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
-import { scrollProjectGroupIntoView, useMarkActiveTaskUnpinned } from './lib/scrollIntoNearestView';
+import { useMarkActiveTaskUnpinned } from './lib/scrollIntoNearestView';
 import { SidebarScrollAnchorProbe, useSidebarScrollAnchor } from './sidebar/SidebarScrollAnchor';
 import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
 import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
@@ -214,7 +209,6 @@ import {
 import { isTaskListSession, isOrcaWorkerSession, orcaWorkerSessionRoute, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import {
   buildProjectKeyComparisonSet,
-  findProjectRepresentativeKey,
   isProjectHidden,
   projectKeyComparisonSetHas,
   sidebarSessionsWithHiddenProjectsAsDialogues,
@@ -227,6 +221,13 @@ import {
 } from './lib/sidebarProjectRestore';
 import { PinnedSection, type PinnedSidebarEntry } from './sidebar/sections/PinnedSection';
 import { ProjectSettingsDialog } from './sidebar/ProjectSettingsDialog';
+import { HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT } from '@cindy/maker-shared/project-alias-sync';
+import {
+  pruneRemoteDeviceProjectImports,
+  refreshProjectImports,
+  startProjectImportsSubscription,
+  subscribeProjectImportCompletion,
+} from './lib/projectImportStore';
 import { ProjectNode as ProjectNodeView } from './sidebar/sections/ProjectNode';
 import { compareDialogueSessions, type DialogueSortBy } from './sidebar/sections/DialogueSection';
 import { hasSettledOnlineDeviceSection } from './lib/mainListModel';
@@ -356,11 +357,9 @@ import {
   useRemoteDevices,
   useRemoteProjectSessions,
   useRemoteRecentWorkdirs,
-  useInitialRemoteRecentWorkdirsLoading,
 } from '@/features/device-link/remoteProjectsStore';
 import {
   selectVisibleSessions,
-  setSelectedMachineIdTransient,
   MACHINE_ALL,
   MACHINE_LOCAL,
 } from '@/features/device-link/selectedMachineStore';
@@ -810,17 +809,13 @@ export function CCAgentSidebarUpper() {
   }, [allSessionsForAttention, hiddenProjectComparisonKeys, projectKeyScope]);
   const filesProjectKey = filesSession ? projectIdentityKeyForSession(filesSession) : null;
 
-  const { refreshSessions } = sessionsHook;
-  const prevSessionRef = useRef(activeSessionId);
-  useEffect(() => {
-    if (activeSessionId && activeSessionId !== prevSessionRef.current) {
-      prevSessionRef.current = activeSessionId;
-      const isInList = sessionsHook.sessions.some((s) => s.id === activeSessionId);
-      if (!isInList) {
-        refreshSessions();
-      }
-    }
-  }, [activeSessionId, refreshSessions, sessionsHook.sessions]);
+  useSyncActiveSessionList({
+    activeSessionId,
+    activeViewedDeviceId,
+    includeArchived,
+    visibleLocalSessions: sessionsHook.sessions,
+    allLocalSessions: allSessionsForAttentionRaw,
+  });
 
   useEffect(() => {
     if (taskListMode !== 'inbox' && filter.status === 'active') return;
@@ -1208,9 +1203,13 @@ function ExpandedView({
             scheduleId,
           ]);
         } catch (e) {
-          toast.error(
-            t('scheduler.toast.runFailed', { error: e instanceof Error ? e.message : String(e) }),
-          );
+          if (isUnknownRunNowOutcome(e)) {
+            toast.info(t('scheduler.toast.runOutcomeUnknown'));
+          } else {
+            toast.error(
+              t('scheduler.toast.runFailed', { error: e instanceof Error ? e.message : String(e) }),
+            );
+          }
         } finally {
           pendingRunNowIdsRef.current.delete(busyKey);
         }
@@ -1840,59 +1839,16 @@ function ExpandedView({
     [projectUniverse.projects],
   );
 
-  const pendingFocus = usePendingProjectFocus();
-  const initialRemoteCatalogsLoading = useInitialRemoteRecentWorkdirsLoading();
-  const selfDeviceId = useOptionalAuthDeviceId();
-  const isLoadingSessions = sessionsHook.isLoading;
-  useEffect(() => {
-    if (!pendingFocus) return;
-    if (isLoadingSessions) return;
-    const targetDir = pendingFocus.workingDir;
-    const opensSession = Boolean(pendingFocus.sessionId);
-    const targetKey = projectKeyForDeepLink(targetDir, selfDeviceId) ?? `local:${targetDir}`;
-    const representativeKey = findProjectRepresentativeKey(
-      groupsWithPinnedProjects.projects,
-      targetKey,
-      projectKeyScope,
-    );
-    if (representativeKey) {
-      collapse.expand(representativeKey);
-      if (!opensSession) {
-        requestAnimationFrame(() => {
-          scrollProjectGroupIntoView(
-            sidebarScrollRef.current,
-            document.querySelector(`[data-project-workingdir="${CSS.escape(representativeKey)}"]`),
-          );
-          markProjectLocated(representativeKey);
-        });
-      }
-    } else if (opensSession) {
-    } else if (selectedMachineId !== MACHINE_ALL) {
-      setSelectedMachineIdTransient(MACHINE_ALL);
-      return;
-    } else if (
-      targetKey.startsWith('device:') &&
-      (isLoadingSidebarSessions || [...initialRemoteCatalogsLoading.keys()].some(
-        (deviceId) => targetKey.startsWith(deviceLinkProjectKey(deviceId, '')),
-      ))
-    ) {
-      return;
-    } else {
-      toast.warning(t('ccAgent.sidebar.deepLink.projectNotFound'));
-    }
-    consumePendingProjectFocus();
-  }, [
-    pendingFocus,
-    selfDeviceId,
-    isLoadingSidebarSessions,
-    initialRemoteCatalogsLoading,
-    groupsWithPinnedProjects.projects,
-    collapse,
-    isLoadingSessions,
+  const sidebarScrollRef = useRef<HTMLDivElement>(null);
+  useSidebarProjectFocus({
+    projects: groupsWithPinnedProjects.projects,
     projectKeyScope,
+    expand: collapse.expand,
+    sidebarScrollRef,
     selectedMachineId,
-    t,
-  ]);
+    isLoadingSessions: sessionsHook.isLoading,
+    isLoadingSidebarSessions,
+  });
 
   useEffect(
     () =>
@@ -2371,7 +2327,6 @@ function ExpandedView({
   const selectionAnchorSessionIdRef = useRef(selectionAnchorSessionId);
   selectionAnchorSessionIdRef.current = selectionAnchorSessionId;
   const [bulkActionPending, setBulkActionPending] = useState<BulkSessionAction | null>(null);
-  const sidebarScrollRef = useRef<HTMLDivElement>(null);
   const [organizeMenuPos, setOrganizeMenuPos] = useState<{ x: number; y: number } | null>(null);
   const handleSidebarBlankContextMenu = useStableCallback((event: React.MouseEvent) => {
     event.preventDefault();
@@ -2881,6 +2836,82 @@ function ExpandedView({
   const handleCreateProject = useStableCallback((target: DialogueDeviceTarget | null) =>
     setCreatingProject({ target }),
   );
+
+  useEffect(() => {
+    const stopImports = startProjectImportsSubscription();
+    const stopCompletion = subscribeProjectImportCompletion((event) => {
+      filter.ensureProjectIncluded(
+        event.deviceId
+          ? deviceLinkProjectKey(event.deviceId, event.createdDirectory)
+          : `local:${event.createdDirectory}`,
+      );
+      toast.success(t('projectSettings.importCompletedToast', { name: event.job.name }));
+    });
+    return () => {
+      stopImports();
+      stopCompletion();
+    };
+  }, [filter, t]);
+
+  const onlineRemoteDeviceIds = useMemo(
+    () =>
+      switcherDevices
+        .filter((device) => device.online)
+        .map((device) => device.deviceId)
+        .sort(),
+    [switcherDevices],
+  );
+  const onlineRemoteImportKey = onlineRemoteDeviceIds.join(',');
+  const remoteAliasSnapshots = useSyncExternalStore(
+    remoteProjectAliases.subscribe,
+    remoteProjectAliases.getSnapshot,
+  );
+  const readyRemoteImportKey = useMemo(
+    () =>
+      onlineRemoteDeviceIds
+        .filter(
+          (deviceId) =>
+            (remoteAliasSnapshots.get(deviceId)?.settingsVersion ?? 0) >=
+            HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT,
+        )
+        .join(','),
+    [onlineRemoteDeviceIds, remoteAliasSnapshots],
+  );
+  const remoteImportsOwnerKey = `${sidebarSettingsSnapshot.dataOwnerId ?? ''}:${sidebarSettingsSnapshot.ownerGeneration}`;
+  const hydratedRemoteImportsRef = useRef<Set<string>>(new Set());
+  const hydratedRemoteImportsOwnerRef = useRef(remoteImportsOwnerKey);
+  useEffect(() => {
+    const onlineIds = new Set(onlineRemoteImportKey ? onlineRemoteImportKey.split(',') : []);
+    pruneRemoteDeviceProjectImports(onlineIds);
+    for (const deviceId of [...hydratedRemoteImportsRef.current]) {
+      if (!onlineIds.has(deviceId)) {
+        hydratedRemoteImportsRef.current.delete(deviceId);
+      }
+    }
+  }, [onlineRemoteImportKey]);
+  useEffect(() => {
+    if (hydratedRemoteImportsOwnerRef.current !== remoteImportsOwnerKey) {
+      hydratedRemoteImportsOwnerRef.current = remoteImportsOwnerKey;
+      hydratedRemoteImportsRef.current.clear();
+    }
+    if (!sidebarSettingsSnapshot.dataOwnerId) return;
+    const readyIds = new Set(readyRemoteImportKey ? readyRemoteImportKey.split(',') : []);
+    for (const deviceId of [...hydratedRemoteImportsRef.current]) {
+      if (!readyIds.has(deviceId)) {
+        hydratedRemoteImportsRef.current.delete(deviceId);
+      }
+    }
+    for (const deviceId of readyIds) {
+      if (hydratedRemoteImportsRef.current.has(deviceId)) continue;
+      hydratedRemoteImportsRef.current.add(deviceId);
+      const ownerKeyAtStart = remoteImportsOwnerKey;
+      void refreshProjectImports(deviceId).then((loaded) => {
+        if (!loaded && hydratedRemoteImportsOwnerRef.current === ownerKeyAtStart) {
+          hydratedRemoteImportsRef.current.delete(deviceId);
+        }
+      });
+    }
+  }, [readyRemoteImportKey, remoteImportsOwnerKey, sidebarSettingsSnapshot.dataOwnerId]);
 
   const handleCreateDialogue = useStableCallback((deviceTarget?: DialogueDeviceTarget | null) => {
       let target: DialogueDeviceTarget | null;
@@ -3486,7 +3517,13 @@ function ExpandedView({
       const succeededIds = new Set(
         candidates.filter((session) => !failed.has(session.id)).map((session) => session.id),
       );
-      if (localTaskDeleted) await refreshSessions();
+      if (localTaskDeleted) {
+        try {
+          await refreshSessions();
+        } catch (err) {
+          log.error('[bulk session delete] refresh sessions failed', err);
+        }
+      }
 
       if (viewedSessionId && succeededIds.has(viewedSessionId)) {
         const redirectRoute = await resolveSessionRemovalRedirect(

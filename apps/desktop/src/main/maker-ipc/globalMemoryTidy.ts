@@ -157,11 +157,12 @@ export async function readGlobalMemoryTidyState(ownerRoot: string): Promise<Glob
 export async function writeGlobalMemoryTidyState(
   ownerRoot: string,
   state: GlobalMemoryTidyState,
-  beforePublish?: () => void,
+  assertWritable?: () => void,
 ): Promise<void> {
+  assertWritable?.();
   await fs.mkdir(ownerRoot, { recursive: true });
   const file = path.join(ownerRoot, GLOBAL_MEMORY_TIDY_STATE_FILE);
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${file}.${crypto.randomUUID()}.tmp`;
   const persisted: GlobalMemoryTidyState = {
     version: 1,
     ...(state.cadenceOverride !== undefined ? { cadenceOverride: state.cadenceOverride } : {}),
@@ -174,9 +175,16 @@ export async function writeGlobalMemoryTidyState(
     bots: state.bots,
     globalSkillsReviewedAt: state.globalSkillsReviewedAt,
   };
-  await fs.writeFile(tmp, `${JSON.stringify(persisted, null, 2)}\n`, 'utf8');
+  assertWritable?.();
+  const handle = await fs.open(tmp, 'wx');
   try {
-    beforePublish?.();
+    try {
+      assertWritable?.();
+      await handle.writeFile(`${JSON.stringify(persisted, null, 2)}\n`, 'utf8');
+    } finally {
+      await handle.close();
+    }
+    assertWritable?.();
     await fs.rename(tmp, file);
   } catch (error) {
     await fs.rm(tmp, { force: true });
@@ -463,6 +471,7 @@ export interface GlobalMemoryTidyCoordinatorDeps {
     tidySessionId?: string | null,
   ): Promise<boolean>;
   globalSkillsDir?: string;
+  scheduled?<T>(run: () => Promise<T>): Promise<T>;
   now?: () => number;
   log?: { info(msg: string, meta?: Record<string, unknown>): void; warn(msg: string, meta?: Record<string, unknown>): void };
 }
@@ -680,16 +689,19 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
     }
   }
 
+  function scheduledRun(): void {
+    const tick = () => run({ manual: false });
+    void (deps.scheduled ? deps.scheduled(tick) : tick()).catch(() => {});
+  }
+
   function start(): void {
     stop();
     startupTimer = setTimeout(() => {
       startupTimer = null;
-      void run({ manual: false }).catch(() => {});
+      scheduledRun();
     }, STARTUP_CHECK_DELAY_MS);
     startupTimer.unref?.();
-    periodicTimer = setInterval(() => {
-      void run({ manual: false }).catch(() => {});
-    }, PERIODIC_CHECK_INTERVAL_MS);
+    periodicTimer = setInterval(scheduledRun, PERIODIC_CHECK_INTERVAL_MS);
     periodicTimer.unref?.();
   }
 

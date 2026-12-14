@@ -11,6 +11,7 @@ export interface WindowGeometry {
   barEdge: 'none' | 'left' | 'right';
   regions: ReservedRegion[];
   reservedRegionsSupported: boolean;
+  keyboardOverlap?: number;
   windowControls?: LayoutRect;
 }
 
