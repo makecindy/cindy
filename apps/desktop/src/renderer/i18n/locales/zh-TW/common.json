@@ -9122,7 +9122,7 @@
           "botDeviceOffline": "{{device}} · 離線",
           "botUnavailableNotice": "原夥伴已無法使用，請選擇其他夥伴，或將按鍵用途改為任務鍵或動作鍵。",
           "botPausedNotice": "該夥伴目前已暫停，按下按鍵會開啟其對話頁以便恢復。",
-          "botEmptyNotice": "先在側邊欄建立或加入夥伴，再綁定到這顆按鍵。"
+          "botEmptyNotice": "先在側邊欄建立或加入夥伴，再將夥伴繫結到這顆按鍵。"
         },
         "layout": {
           "editor": {
