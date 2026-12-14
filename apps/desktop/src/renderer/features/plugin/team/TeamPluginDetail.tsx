@@ -29,7 +29,7 @@ import {
   memberDetail,
   memberLabel,
   type AudienceDraft,
-} from '../audience/audienceDraft';
+} from '@cindy/plugin-protocol/audience-draft';
 import type { GhostPluginListItem } from '../lib/ghostPluginViewModel';
 import { contributionErrorKey } from '../lib/useContributionPreview';
 import { PluginDetailHero } from '../PluginDetailHero';

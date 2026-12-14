@@ -4,7 +4,22 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { classifyOllamaPullError } from '../../../shared/localModelRuntime.js';
 
-import { fetchOllamaVersion, OllamaHttpError, streamOllamaPull } from '../ollamaClient.js';
+import { fetchOllamaShow, fetchOllamaVersion, OllamaHttpError, streamOllamaPull } from '../ollamaClient.js';
+
+it.each([
+  [{ values: ['low', 'high'], default: 'high' }, { kind: 'levels', efforts: ['low', 'high'], defaultEffort: 'high' }],
+  [{ values: [false, true] }, { kind: 'toggle' }],
+  [{ values: [false] }, { kind: 'unsupported' }],
+  [{ values: ['low', false] }, undefined],
+  [{ values: ['high', 'high'] }, undefined],
+  [undefined, undefined],
+] as const)('reads only explicitly supported thinking values from show: %j', async (thinking, expected) => {
+  const show = await fetchOllamaShow(async () => new Response(JSON.stringify({
+    thinking, capabilities: ['thinking'], details: { context_length: 4096 },
+  }), { headers: { 'content-type': 'application/json' } }), 'local');
+  expect(show.thinking).toEqual(expected);
+  expect(show.contextLength).toBe(4096);
+});
 
 describe('fetchOllamaVersion', () => {
   it('accepts a version JSON body', async () => {

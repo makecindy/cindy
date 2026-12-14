@@ -349,8 +349,10 @@ export function createHostServer(input) {
       ].includes(url.pathname);
       const ownerRequest = imControl || (url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/auth/') && url.pathname !== '/api/me')
         || ['/control/platform', '/control/remote', '/events', '/chat', '/sessions', '/plugins'].includes(url.pathname) || url.pathname.startsWith('/sessions/');
+      const deletionControl = deps.ipcRoute?.deletionReplies && nativeDocument() && documentStream &&
+        url.pathname === hostIpcPath(DOCUMENT_LIFETIME_CONTROL) && request.method === 'POST';
       if (ownerRequest) {
-        if (!nativeUninstallDrain && (ownerPaused || logoutFlight || deps.isOwnerReady?.() === false)) {
+        if (!nativeUninstallDrain && (ownerPaused || logoutFlight || (!deletionControl && deps.isOwnerReady?.() === false))) {
           if (request.method === 'POST' && url.pathname.startsWith('/api/relaunch/')) {
             if (!isWebAuthorized(request, deps)) { send(response, 401, { error: 'unauthorized' }); return; }
             if (!isTrustedNativeClient()) {
@@ -567,6 +569,10 @@ export function createHostServer(input) {
         const body = await readJson(request, avatarEdit ? PROFILE_UPDATE_BODY_LIMIT
           : skillEdit ? 6 * (1024 * 1024 + 32768) + 4096
             : promptMigration ? 6 * 16777216 + 4096 : undefined);
+        if (deletionControl && deps.isOwnerReady?.() === false &&
+            body?.operation !== 'retire' && body?.operation !== 'release') {
+          send(response, 409, { error: 'owner_runtime_unavailable' }); return;
+        }
         if (url.pathname === '/api/auth/logout') {
           const result = await logout();
           send(response, 200, result, { 'set-cookie': 'cindy_host_web=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
@@ -599,6 +605,17 @@ export function createHostServer(input) {
           response.once('close', onClose);
           if (request.aborted || response.destroyed || response.closed) controller.abort();
           const replyCleanup = [];
+          const confirming = deps.ipcRoute.deletionReplies && nativeDocument() && documentStream &&
+            channel === 'auth:account-deletion:confirm';
+          const excludeSelf = () => { finishOwnerRequest?.(); finishOwnerRequest = undefined; };
+          const cleanup = () => {
+            for (const release of replyCleanup.splice(0)) release();
+          };
+          const timeout = confirming && setTimeout(() => { controller.abort(); response.destroy(); }, 120_000);
+          if (confirming) {
+            controller.signal.addEventListener('abort', () => { excludeSelf(); cleanup(); }, { once: true });
+            documentStream.signal.addEventListener('abort', onAborted, { once: true });
+          }
           try {
             const routed = await deps.ipcRoute.handle({
               channel, caller: documentFromUntrusted ? null : webPrompt && caller ? `local-api:${deps.instanceId}` : caller,
@@ -609,13 +626,25 @@ export function createHostServer(input) {
               ...(webPrompt && { assertCallerAuthorized: () => { if (!isWebAuthorized(request, deps) || ownerRequestUnavailable()) throw new Error('CALLER_REVOKED'); } }),
               ...(documentStream && (channel === DOCUMENT_LIFETIME_CONTROL || (deps.ipcRoute.documentPolicy ?? HOST_IPC_DOCUMENT_POLICY).requiresDocumentConnection(channel)) && nativeDocument() && {
                 documentStream,
+                ...((confirming || deletionControl) && { deletionTransport: {
+                  connected: () => nativeDocument() && !response.destroyed && !response.writableEnded &&
+                    !controller.signal.aborted && ingressOwnerDrain === ownerDrainGeneration && documentStream.connected(),
+                  next: () => {
+                    const active = deps.readSessionOwnerStamp?.();
+                    return active?.dataOwnerId === null && active.ownerGeneration === body.owner.ownerGeneration + 1;
+                  },
+                  excludeSelf,
+                } }),
                 assertCallerAuthorized() {
                   if (!nativeDocument() || controller.signal.aborted || !documentStream.current(body.owner))
                     throw createIpcError('PERMISSION_DENIED', 'Window connection changed');
                 },
               }),
               ...(trustedNativeClient && { platformClient: deps.platformClient?.() }),
-              onReplyFinished: release => replyCleanup.push(release),
+              onReplyFinished: release => {
+                if (confirming && controller.signal.aborted) release();
+                else replyCleanup.push(release);
+              },
               ...(imBindingCall && trustedNativeClient && {
                 ownerRuntimeIsCurrent: () => ingressOwnerDrain === ownerDrainGeneration && !ownerRequestUnavailable(),
               }),
@@ -623,12 +652,23 @@ export function createHostServer(input) {
             const finalizeReply = routed.prepareReply && !response.destroyed && await routed.prepareReply();
             if (!response.writableEnded && !response.destroyed) {
               const result = finalizeReply ? finalizeReply() : routed;
-              send(response, result.status, result.body);
+              if (routed.consumeReply && result.body.ok) {
+                const bytes = JSON.stringify(result.body);
+                if (!routed.consumeReply()) send(response, 409, { error: 'owner_runtime_unavailable' });
+                else {
+                  response.writeHead(result.status, JSON_HEADERS);
+                  response.end(bytes);
+                }
+              } else send(response, result.status, result.body);
             }
           } finally {
+            if (confirming) {
+              clearTimeout(timeout);
+              documentStream.signal.removeEventListener('abort', onAborted);
+            }
             request.off('aborted', onAborted);
             response.off('close', onClose);
-            for (const release of replyCleanup) release();
+            cleanup();
           }
           return;
         }
@@ -805,14 +845,18 @@ export function createHostServer(input) {
             id: streamId, signal: controller.signal,
             ...windowOpenProof(key, deps.instanceId, streamId, challenge, AbortSignal.any([controller.signal, windows.signal])),
             retire() { controller.abort(); },
+            connected() {
+              return !controller.signal.aborted && documentStreams.get(streamId) === stream && nativeDocument()
+                && !response.destroyed && !response.writableEnded && !stopping && !ownerPaused && !logoutFlight
+                && ingressOwnerDrain === ownerDrainGeneration;
+            },
             current(stamp) {
               const active = deps.readSessionOwnerStamp?.();
               if (active?.dataOwnerId !== requestedOwner || active.ownerGeneration !== requestedGeneration) {
                 windows.abort();
                 return false;
               }
-              return !controller.signal.aborted && documentStreams.get(streamId) === stream && nativeDocument()
-                && !response.destroyed && !response.writableEnded && !ownerRequestUnavailable() && ingressOwnerDrain === ownerDrainGeneration
+              return stream.connected() && !ownerRequestUnavailable()
                 && stamp?.dataOwnerId === requestedOwner && stamp.ownerGeneration === requestedGeneration;
             },
             registerDocument(document) {

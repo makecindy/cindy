@@ -22,6 +22,7 @@ import {
 
 interface DbWorkerStartupOptions extends DbWorkerRuntimeOptions {
   betterSqliteModulePath?: string;
+  corruptionFlag?: Int32Array;
 }
 
 const workerPort = parentPort;
@@ -46,6 +47,9 @@ activeWorkerPort.on('message', async (req: RpcRequest) => {
   const startedAt = performance.timeOrigin + performance.now();
   const timing = () => ({ startedAt, finishedAt: performance.timeOrigin + performance.now() });
   try {
+    if (startupOptions.corruptionFlag && Atomics.load(startupOptions.corruptionFlag, 0)) {
+      corruptionError ??= new Error('database corruption reported by another connection');
+    }
     startDbRequest(req.startState);
     const state = req.memberAdmission;
     const result = state ? requireReadyDb().transaction(() => {
@@ -96,6 +100,8 @@ function setDatabase(opts: DbWorkerStartupOptions): void {
     });
     initError = null;
     if (typeof opts.dbPath === 'string' && opts.dbPath && opts.dbPath !== ':memory:') {
+      const isCorrupt = () => corruptionError !== null ||
+        Boolean(startupOptions.corruptionFlag && Atomics.load(startupOptions.corruptionFlag, 0));
       const onBackgroundCorruption = (err: unknown) => {
         if (corruptionError) return;
         corruptionError = err;
@@ -108,7 +114,7 @@ function setDatabase(opts: DbWorkerStartupOptions): void {
         { postLog: (payload) => postEvent('log', payload) },
         {
           initialDelayMs: opts.optimizeInitialDelayMs,
-          isCorrupt: () => corruptionError !== null,
+          isCorrupt,
           onCorruption: onBackgroundCorruption,
         },
       );
@@ -118,7 +124,7 @@ function setDatabase(opts: DbWorkerStartupOptions): void {
         { postLog: (payload) => postEvent('log', payload) },
         {
           idleDelayMs: opts.walCheckpointIdleDelayMs,
-          isCorrupt: () => corruptionError !== null,
+          isCorrupt,
           onCorruption: onBackgroundCorruption,
         },
       );

@@ -511,6 +511,21 @@ describe('sanitizePresets', () => {
     }
   });
 });
+describe('NVIDIA NIM retired models', () => {
+  it('omits the retired DeepSeek V4.1 Flash from all runtimes while keeping active NVIDIA and other-provider models', () => {
+    const nvidia = BUNDLED_CATALOG.presets?.find(preset => preset.id === 'nvidia')!;
+    const retiredId = 'deepseek-ai/deepseek-v4.1-flash';
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const runtime = nvidia.runtimes[agent]!;
+      expect(runtime.models.some(model => model.id === retiredId)).toBe(false);
+      expect(runtime.models.some(model => model.id === 'nvidia/nemotron-3.5-lightning-30b-a3b')).toBe(true);
+    }
+
+    const openCodeGo = BUNDLED_CATALOG.presets?.find(preset => preset.id === 'opencode-go')!;
+    expect(openCodeGo.runtimes.pi?.models.some(model => model.id === 'deepseek-v4.1-flash')).toBe(true);
+  });
+});
+
 describe('parseCatalog presets 容错', () => {
   it('presets 含坏条目时目录仍解析成功、坏条目被清洗', () => {
     const parsed = parseCatalog(minimalCatalog({ presets: [VALID_PRESET, { broken: true }] as never }));

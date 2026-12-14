@@ -54,6 +54,8 @@
     "reset": "Reset to Default"
   },
   "appearance": {
+    "chatSnow": "Snow in chats",
+    "chatSnowSaveFailed": "Couldn’t save the snow setting. Try again.",
     "title": "Appearance",
     "modeLabel": "Appearance Mode",
     "options": {
