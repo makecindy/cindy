@@ -162,26 +162,31 @@ function acknowledgeBatch(batch: IncomingShareBatch): boolean {
 function canRetainShareOwner(
   owner: MobileAuthOwnerGeneration,
   current: MobileAuthOwnerGeneration,
-  restored?: MobileAuthOwnerGeneration,
+  retainedSource?: MobileAuthOwnerGeneration,
 ): boolean {
   if (owner.switching || current.switching) return false;
   return (owner.accountKey === current.accountKey && owner.generation === current.generation)
     || (!owner.accountKey && !!current.accountKey && current.generation === owner.generation + 1)
-    || (!!restored && owner.accountKey === restored.accountKey && owner.generation === restored.generation);
+    || (!!retainedSource && owner.accountKey === retainedSource.accountKey && owner.generation === retainedSource.generation);
 }
 
 function observeIncomingShareOwner(
   listener: (previous: MobileAuthOwnerGeneration, current: MobileAuthOwnerGeneration,
-    restored?: MobileAuthOwnerGeneration) => void,
+    retainedSource?: MobileAuthOwnerGeneration) => void,
   previous = getMobileAuthOwner(),
 ): () => void {
   let switching = !!previous.switching;
   const changed = () => {
     const current = getMobileAuthOwner();
     if (current.switching) { switching = true; return; }
-    const restored = switching && !previous.switching && previous.accountKey === current.accountKey
+    const sameOwner = previous.accountKey === current.accountKey;
+    const firstLogin = !previous.accountKey && !!current.accountKey;
+    const retainedSource = switching
+      && !previous.switching
+      && current.generation === previous.generation + 2
+      && (sameOwner || firstLogin)
       ? previous : undefined;
-    listener(previous, current, restored);
+    listener(previous, current, retainedSource);
     previous = current;
     switching = false;
   };
@@ -192,10 +197,10 @@ function observeIncomingShareOwner(
 function updateIncomingShareOwner(
   _previous: MobileAuthOwnerGeneration,
   owner: MobileAuthOwnerGeneration,
-  restored?: MobileAuthOwnerGeneration,
+  retainedSource?: MobileAuthOwnerGeneration,
 ): void {
   const discarded = pendingBatches.filter((batch) => {
-    return !canRetainShareOwner(batch.owner, owner, restored);
+    return !canRetainShareOwner(batch.owner, owner, retainedSource);
   });
   for (const batch of discarded) {
     pendingBatches.splice(pendingBatches.indexOf(batch), 1);
@@ -260,8 +265,8 @@ export function watchIncomingShareAccount(
   native: IncomingShareNative,
   previous = getMobileAuthOwner(),
 ): () => void {
-  return observeIncomingShareOwner((previous, current, restored) => {
-    if (!canRetainShareOwner(previous, current, restored)) {
+  return observeIncomingShareOwner((previous, current, retainedSource) => {
+    if (!canRetainShareOwner(previous, current, retainedSource)) {
       let raw: SharePayload[] | undefined;
       try {
         raw = native.getSharedPayloads();
