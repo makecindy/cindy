@@ -15113,7 +15113,8 @@
       "useAvatar": "Pakai ini",
       "liveAvatars": "Avatar langsung",
       "liveBlackCat": "Kucing Hitam Minimalis",
-      "liveBlackCatHint": "Bereaksi langsung terhadap status percakapan"
+      "liveBlackCatHint": "Bereaksi langsung terhadap status percakapan",
+      "remoteCreateUnsupported": "{{device}} memerlukan versi Cindy yang lebih baru untuk membuat rekan dari jarak jauh."
     },
     "import": {
       "title": "Impor Rekan",
@@ -15339,7 +15340,16 @@
         "offline": "Tidak bisa terhubung ke cloud. Coba lagi nanti",
         "stillClearing": "Isi di cloud masih dihapus. Nyalakan lagi sinkronisasi setelah selesai",
         "failed": "Tidak bisa mengubah sinkronisasi cloud untuk {{name}}. Coba lagi nanti"
-      }
+      },
+      "requestRemoteControl": "Minta Kontrol Jarak Jauh",
+      "requestRemoteControlPurpose": "Terhubung ke rekan {{name}} dari komputer lain",
+      "requestRemoteControlPending": "Permintaan dikirim ke “{{device}}”. Menunggu persetujuan di komputer tersebut…",
+      "requestRemoteControlEnabled": "Kontrol jarak jauh aktif di “{{device}}”. Menyambungkan kembali…",
+      "requestRemoteControlDeclined": "Permintaan kontrol jarak jauh ditolak di “{{device}}”.",
+      "requestRemoteControlExpired": "Konfirmasi di “{{device}}” habis waktu.",
+      "requestRemoteControlBusy": "“{{device}}” sedang memproses permintaan lain atau baru saja menerima permintaan. Coba lagi sebentar lagi.",
+      "requestRemoteControlNoResponse": "“{{device}}” tidak merespons. Mungkin tidak terjangkau atau menjalankan versi Cindy yang lebih lama.",
+      "requestRemoteControlUnavailable": "Tidak dapat menghubungi “{{device}}”. Pastikan komputer tersebut online."
     },
     "market": {
       "heading": "Temukan Rekan",
@@ -15850,6 +15860,41 @@
       "metaWorkspace": "Ruang kerja",
       "metaGoal": "Tujuan",
       "summaryDone_one": "{{count}} selesai"
+    },
+    "configSync": {
+      "title": "Salin Konfigurasi “{{name}}”",
+      "description": "Salin persona, profil, Skill pribadi, dan preferensi kemampuan ke komputer lain tanpa memindahkan komputer utama.",
+      "syncToComputer": "Salin Konfigurasi ke Komputer Lain…",
+      "copyToThisComputer": "Salin Konfigurasi ke Komputer Ini…",
+      "copyHereShort": "Salin Konfigurasi ke Sini",
+      "settingsLocalRow": "Salin konfigurasi ke komputer lain",
+      "settingsRemoteRow": "Salin konfigurasi ke komputer ini",
+      "targetComputer": "Komputer Tujuan",
+      "noTargetComputer": "Tidak ada komputer online lain yang mengaktifkan kontrol jarak jauh.",
+      "modeLabel": "Tujuan",
+      "modeCreate": "Rekan independen baru",
+      "modeUpdate": "Perbarui rekan yang ada",
+      "newBuddyName": "Nama Rekan Baru",
+      "targetBuddy": "Rekan yang Ada",
+      "confirmOverwrite": "Timpa deskripsi, persona, avatar, Skill pribadi, dan preferensi kemampuan milik “{{name}}”. Riwayat obrolan, memori, file kerja, model, izin, dan saluran IM tetap utuh.",
+      "scopeIncluded": "Disalin: persona, deskripsi, konteks pengguna, avatar, Skill pribadi, dan preferensi kemampuan.",
+      "scopeExcluded": "Tidak disalin: riwayat obrolan, memori, file ruang kerja, koneksi IM, kredensial, dan rahasia. Model dan izin mengikuti pengaturan default komputer tujuan.",
+      "submitCreate": "Salin sebagai Rekan Baru",
+      "submitUpdate": "Timpa Konfigurasi",
+      "created": "Konfigurasi disalin ke rekan baru “{{name}}” di {{device}}.",
+      "updated": "Konfigurasi “{{name}}” diperbarui di {{device}}.",
+      "openBuddy": "Buka Rekan",
+      "missingCapabilitiesNotice": "{{count}} kemampuan yang direferensikan belum terpasang di komputer tujuan ({{items}}).",
+      "partialSkillsNotice": "{{count}} Skill pribadi gagal disalin.",
+      "errors": {
+        "snapshotMissing": "Belum ada cuplikan konfigurasi tersinkronisasi di cloud untuk “{{name}}”. Online-kan komputer utamanya atau aktifkan kontrol jarak jauh terlebih dahulu.",
+        "remoteUnsupported": "{{device}} memerlukan versi Cindy yang lebih baru untuk menyalin konfigurasi.",
+        "remoteOffline": "{{device}} sedang offline. Online-kan lalu coba lagi.",
+        "remoteControlOff": "{{device}} tidak mengizinkan kontrol jarak jauh.",
+        "remoteModelUnavailable": "Atur model default rekan yang tersedia di {{device}}, lalu coba lagi.",
+        "cindyBlocked": "Identitas Cindy default tidak dapat disalin ke komputer lain.",
+        "failed": "Gagal menyalin konfigurasi “{{name}}” ke {{device}}."
+      }
     }
   },
   "common": {

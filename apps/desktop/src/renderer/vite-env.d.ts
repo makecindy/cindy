@@ -4993,6 +4993,10 @@ interface ElectronAPI {
     ) => () => void;
     onRemoteControlConsentDismissed?: (cb: (requestId: string) => void) => () => void;
     answerRemoteControlConsent?: (requestId: string, confirmed: boolean) => Promise<boolean>;
+    requestRemoteControlConsent?: (
+      deviceId: string,
+      purpose: string,
+    ) => Promise<import('../shared/deviceLinkIpc').RemoteControlConsentResult>;
     /** 本机远程终端显式开关变更后推送 */
     onRemoteTerminalEnabledChanged?: (cb: (payload: { remoteTerminalEnabled: boolean }) => void) => () => void;
     /** 「保持电脑唤醒」在其它共享 userData 实例被翻转后推送 */
@@ -6609,6 +6613,9 @@ interface ElectronAPI {
     switchCompanionHome: (botId: string, targetDeviceId: string, options?: import('../shared/companionCloud').CompanionSwitchOptions) => Promise<import('../shared/companionCloud').CompanionCloudActionResult>;
     getCompanionTranscript: (botId: string, before?: string) => Promise<import('../shared/companionCloud').CompanionTranscriptPage>;
     getCompanionHomeChoices: (botId: string) => Promise<import('../shared/companionCloud').CompanionHomeChoices>;
+    getCompanionProfileSnapshot?: (
+      botId: string,
+    ) => Promise<import('../shared/companionCloud').CompanionProfileConfigResult>;
     setCompanionCloudSync: (
       botId: string,
       enabled: boolean,

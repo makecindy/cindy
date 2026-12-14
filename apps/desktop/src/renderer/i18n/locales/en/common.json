@@ -15128,7 +15128,8 @@
       "useAvatar": "Use this portrait",
       "liveAvatars": "Live avatars",
       "liveBlackCat": "Minimalist Black Cat",
-      "liveBlackCatHint": "Reacts live to conversation states"
+      "liveBlackCatHint": "Reacts live to conversation states",
+      "remoteCreateUnsupported": "{{device}} needs a newer version of Cindy to create buddies remotely."
     },
     "import": {
       "title": "Import a buddy",
@@ -15355,7 +15356,16 @@
         "offline": "Can’t reach the cloud. Try again later",
         "stillClearing": "Still deleting what the cloud kept. Turn sync back on once it’s done",
         "failed": "Couldn’t change cloud sync for {{name}}. Try again later"
-      }
+      },
+      "requestRemoteControl": "Request Remote Control",
+      "requestRemoteControlPurpose": "Connect to buddy {{name}} from another computer",
+      "requestRemoteControlPending": "Request sent to “{{device}}”. Waiting for approval on that computer…",
+      "requestRemoteControlEnabled": "Remote control is now enabled on “{{device}}”. Reconnecting…",
+      "requestRemoteControlDeclined": "Remote control request was declined on “{{device}}”.",
+      "requestRemoteControlExpired": "The approval prompt on “{{device}}” timed out.",
+      "requestRemoteControlBusy": "“{{device}}” is handling another prompt or received a request recently. Try again shortly.",
+      "requestRemoteControlNoResponse": "“{{device}}” did not respond. It may be unreachable or running an older version of Cindy.",
+      "requestRemoteControlUnavailable": "Could not reach “{{device}}” to request remote control. Check that it is online."
     },
     "market": {
       "heading": "Discover Buddies",
@@ -15866,6 +15876,41 @@
       "metaSource": "Source",
       "metaWorkspace": "Workspace",
       "metaGoal": "Goal"
+    },
+    "configSync": {
+      "title": "Copy “{{name}}” Configuration",
+      "description": "Copy persona, profile, skills, and capability preferences to another computer without moving the main computer.",
+      "syncToComputer": "Copy Config to Another Computer…",
+      "copyToThisComputer": "Copy Config to This Computer…",
+      "copyHereShort": "Copy Config Here",
+      "settingsLocalRow": "Copy configuration to another computer",
+      "settingsRemoteRow": "Copy configuration to this computer",
+      "targetComputer": "Target Computer",
+      "noTargetComputer": "No other online computer with remote control enabled is available.",
+      "modeLabel": "Destination",
+      "modeCreate": "New independent buddy",
+      "modeUpdate": "Update existing buddy",
+      "newBuddyName": "New Buddy Name",
+      "targetBuddy": "Existing Buddy",
+      "confirmOverwrite": "Overwrite description, persona, avatar, personal skills, and capability preferences of “{{name}}”. Chat history, memory, workspace files, model, permissions, and channel bindings stay untouched.",
+      "scopeIncluded": "Copies: persona, description, user context, avatar, personal skills, and capability preferences.",
+      "scopeExcluded": "Does not copy: chat history, memory, workspace files, IM bindings, credentials, or secrets. Model and permissions follow the target computer’s defaults.",
+      "submitCreate": "Copy as New Buddy",
+      "submitUpdate": "Overwrite Configuration",
+      "created": "Copied configuration to new buddy “{{name}}” on {{device}}.",
+      "updated": "Updated configuration for “{{name}}” on {{device}}.",
+      "openBuddy": "Open Buddy",
+      "missingCapabilitiesNotice": "{{count}} referenced capabilities are not installed on the target computer ({{items}}).",
+      "partialSkillsNotice": "{{count}} personal skills could not be copied.",
+      "errors": {
+        "snapshotMissing": "No synced configuration snapshot is available in the cloud for “{{name}}”. Bring its main computer online to sync or enable remote control first.",
+        "remoteUnsupported": "{{device}} needs a newer version of Cindy to copy buddy configurations.",
+        "remoteOffline": "{{device}} is offline. Bring it online and try again.",
+        "remoteControlOff": "{{device}} does not allow remote control.",
+        "remoteModelUnavailable": "Set an available default buddy model on {{device}}, then try again.",
+        "cindyBlocked": "Default Cindy identity cannot be copied across computers.",
+        "failed": "Could not copy “{{name}}” configuration to {{device}}. Try again."
+      }
     }
   },
   "common": {
