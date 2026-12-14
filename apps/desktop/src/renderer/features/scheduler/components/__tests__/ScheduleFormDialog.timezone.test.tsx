@@ -393,4 +393,49 @@ describe('ScheduleFormDialog timezone defaults and searchable selector', () => {
     fireEvent.click(screen.getByText('scheduler.editor.fields.manually'));
     expect(screen.queryByRole('button', { name: 'scheduler.editor.fields.timezone' })).toBeNull();
   });
+
+  it('ignores IME composing key events before navigation or Enter selection, then selects on normal Enter', () => {
+    mockSystemTimezone('Asia/Seoul');
+    render(
+      <ScheduleFormDialog
+        open
+        initial={makeSchedule({ timezone: 'America/Chicago' })}
+        onOpenChange={() => {}}
+        onSubmit={async () => {}}
+      />,
+    );
+
+    const trigger = getTimezoneTrigger();
+    fireEvent.click(trigger);
+
+    const search = screen.getByPlaceholderText('scheduler.editor.timezone.searchPlaceholder') as HTMLInputElement;
+    fireEvent.change(search, { target: { value: 'UTC+9' } });
+    const listbox = screen.getByRole('listbox', { name: 'scheduler.editor.fields.timezone' });
+    const firstId = within(listbox).getAllByRole('option')[0]!.id;
+    expect(search.getAttribute('aria-activedescendant')).toBe(firstId);
+
+    fireEvent.keyDown(search, { key: 'Enter', isComposing: true });
+    expect(screen.getByPlaceholderText('scheduler.editor.timezone.searchPlaceholder')).toBeTruthy();
+    expect(trigger.textContent).toContain('America/Chicago');
+
+    fireEvent.keyDown(search, { key: 'Enter', keyCode: 229 });
+    expect(screen.getByPlaceholderText('scheduler.editor.timezone.searchPlaceholder')).toBeTruthy();
+    expect(trigger.textContent).toContain('America/Chicago');
+
+    fireEvent.compositionStart(search);
+    fireEvent.keyDown(search, { key: 'ArrowDown' });
+    expect(search.getAttribute('aria-activedescendant')).toBe(firstId);
+    fireEvent.keyDown(search, { key: 'Enter' });
+    expect(screen.getByPlaceholderText('scheduler.editor.timezone.searchPlaceholder')).toBeTruthy();
+    expect(trigger.textContent).toContain('America/Chicago');
+    fireEvent.keyDown(search, { key: 'Escape' });
+    expect(screen.getByPlaceholderText('scheduler.editor.timezone.searchPlaceholder')).toBeTruthy();
+    fireEvent.compositionEnd(search);
+
+    fireEvent.change(search, { target: { value: 'America/New_York' } });
+    fireEvent.keyDown(search, { key: 'Enter' });
+    expect(screen.queryByPlaceholderText('scheduler.editor.timezone.searchPlaceholder')).toBeNull();
+    expect(trigger.textContent).toContain('纽约');
+    expect(trigger.getAttribute('title')).toContain('America/New_York');
+  });
 });

@@ -78,6 +78,7 @@ export function TimezoneSelect({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const isComposingRef = useRef(false);
 
   const orderedZones = useMemo(() => {
     if (!open) return { common: [] as string[], remaining: [] as string[] };
@@ -231,6 +232,7 @@ export function TimezoneSelect({
   const handleOpenChange = useCallback((nextOpen: boolean) => {
     setOpen(nextOpen);
     if (!nextOpen) {
+      isComposingRef.current = false;
       setQuery('');
       setHighlightedIndex(-1);
     }
@@ -248,6 +250,14 @@ export function TimezoneSelect({
     : undefined;
 
   const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (
+      isComposingRef.current
+      || event.nativeEvent.isComposing
+      || event.keyCode === 229
+      || event.nativeEvent.keyCode === 229
+    ) {
+      return;
+    }
     const count = flatOptions.length;
     if (event.key === 'ArrowDown') {
       if (count === 0) return;
@@ -323,6 +333,11 @@ export function TimezoneSelect({
           event.preventDefault();
           searchInputRef.current?.focus();
         }}
+        onEscapeKeyDown={(event) => {
+          if (isComposingRef.current || event.isComposing || event.keyCode === 229) {
+            event.preventDefault();
+          }
+        }}
         className="flex max-h-[var(--radix-popover-content-available-height)] w-[280px] max-w-[calc(100vw-32px)] flex-col gap-1.5 overflow-hidden border-[var(--border-default)] bg-[var(--surface-elevated)] p-1.5 text-13 text-[var(--text-primary)] [-webkit-app-region:no-drag]"
       >
         <SearchInput
@@ -337,6 +352,12 @@ export function TimezoneSelect({
           aria-controls={listboxId}
           aria-autocomplete="list"
           aria-activedescendant={activeOptionId}
+          onCompositionStart={() => {
+            isComposingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            isComposingRef.current = false;
+          }}
           onKeyDown={handleSearchKeyDown}
         />
         <div
