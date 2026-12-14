@@ -24728,7 +24728,6 @@
       "set": "Tujuan ditetapkan, mulai berjalan otomatis",
       "cleared": "Tujuan dihapus"
     },
-    "wakeByMessage": "Klien ini belum bisa membangunkan tujuan secara langsung. Kirim pesan untuk melanjutkan.",
     "wake": "Wake goal",
     "networkResumeNotice": "Jaringan pulih — melanjutkan target"
   },

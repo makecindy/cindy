@@ -24627,7 +24627,6 @@
       "set": "目標已設，自此推進",
       "cleared": "目標已清"
     },
-    "wakeByMessage": "此端尚不可徑喚目標。發一言即可續行。",
     "wake": "喚醒目標",
     "networkResumeNotice": "網路已復，續推目標"
   },

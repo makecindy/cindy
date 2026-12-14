@@ -25053,7 +25053,6 @@
       "set": "Objetivo establecido: trabajando para alcanzarlo",
       "cleared": "Objetivo quitado"
     },
-    "wakeByMessage": "Este cliente no puede despertar el objetivo directamente. Envía un mensaje para continuar.",
     "wake": "Despertar objetivo",
     "networkResumeNotice": "Red restablecida — reanudando el objetivo"
   },
