@@ -1508,7 +1508,7 @@ export interface ChatServerApi {
   ownedBots(): Promise<ChatServerResult<{ bots: Array<{ actorId: string; botId?: string; name: string; avatar?: string | null; homeDeviceId?: string | null }> }>>;
   refreshProfile(): Promise<ChatServerResult<Record<never, never>>>;
   status(): Promise<{ enabled: boolean; connected: boolean; personalMask?: boolean }>;
-  thread(input: { groupId: string; rootId: string; before?: number; sourceMessageIds?: string[]; markRead?: boolean }): Promise<ChatServerResult<{
+  thread(input: { groupId: string; rootId: string; before?: number; sourceMessageIds?: string[]; markRead?: boolean; cacheOnly?: boolean }): Promise<ChatServerResult<{
     root: BotGroupMessageView; replies: BotGroupMessageView[]; hasMore: boolean;
     pageOldestSequence?: number;
     pageNewestSequence?: number;
@@ -1518,6 +1518,7 @@ export interface ChatServerApi {
     readBefore?: number;
     following?: boolean;
   }>>;
+  cachedThread?(input: { groupId: string; rootId: string; before?: number; sourceMessageIds?: string[] }): ReturnType<ChatServerApi['thread']>;
   listThreads?(input: {
     groupId: string;
     scope?: 'mine' | 'all';
