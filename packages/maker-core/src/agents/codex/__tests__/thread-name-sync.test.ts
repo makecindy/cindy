@@ -71,7 +71,7 @@ describe('CodexThreadNameSync (#16538)', () => {
 
   it('syncs non-empty title once, dedupes repeats, and skips blank names', async () => {
     const processA = { id: 'proc-a' };
-    let target: CodexThreadNameTarget | null = {
+    const target: CodexThreadNameTarget = {
       threadId: 'thread-1',
       historyHome: '/home/a',
       sqliteHome: '/home/a',
@@ -289,6 +289,84 @@ describe('CodexThreadNameSync (#16538)', () => {
     expect(dispatchedToStaleTarget).toBe(false);
   });
 
+  it('shares -32601 unsupported process cache across sessions on the same processToken and resets on restart', async () => {
+    const processA = { id: 'shared-proc-a' };
+    const processB = { id: 'shared-proc-b' };
+    const requestA = vi
+      .fn<CodexThreadNameSyncDeps['request']>()
+      .mockRejectedValueOnce(Object.assign(new Error('Method not found'), { code: -32601 }));
+    const requestB = vi.fn<CodexThreadNameSyncDeps['request']>(async () => ({}));
+    const requestReopened = vi.fn<CodexThreadNameSyncDeps['request']>(async () => ({}));
+    const requestRestarted = vi.fn<CodexThreadNameSyncDeps['request']>(async () => ({}));
+
+    const syncSession1 = createCodexThreadNameSync({
+      initialTitle: 'Session 1',
+      isActive: () => true,
+      getCurrentTarget: () => ({
+        threadId: 'thread-s1',
+        historyHome: '/home/a',
+        sqliteHome: '/home/a',
+        processToken: processA,
+      }),
+      request: requestA,
+      logger,
+    });
+    const syncSession2 = createCodexThreadNameSync({
+      initialTitle: 'Session 2',
+      isActive: () => true,
+      getCurrentTarget: () => ({
+        threadId: 'thread-s2',
+        historyHome: '/home/a',
+        sqliteHome: '/home/a',
+        processToken: processA,
+      }),
+      request: requestB,
+      logger,
+    });
+
+    await syncSession1.syncCurrentThread();
+    expect(requestA).toHaveBeenCalledTimes(1);
+
+    await syncSession2.syncCurrentThread();
+    await syncSession2.setTitle('Session 2 Renamed');
+    expect(requestB).not.toHaveBeenCalled();
+
+    syncSession1.dispose();
+    const reopenedSameProcess = createCodexThreadNameSync({
+      initialTitle: 'Session 1 Reopened',
+      isActive: () => true,
+      getCurrentTarget: () => ({
+        threadId: 'thread-s1',
+        historyHome: '/home/a',
+        sqliteHome: '/home/a',
+        processToken: processA,
+      }),
+      request: requestReopened,
+      logger,
+    });
+    await reopenedSameProcess.syncCurrentThread();
+    expect(requestReopened).not.toHaveBeenCalled();
+
+    const restartedProcessSession = createCodexThreadNameSync({
+      initialTitle: 'After Restart',
+      isActive: () => true,
+      getCurrentTarget: () => ({
+        threadId: 'thread-s3',
+        historyHome: '/home/a',
+        sqliteHome: '/home/a',
+        processToken: processB,
+      }),
+      request: requestRestarted,
+      logger,
+    });
+    await restartedProcessSession.syncCurrentThread();
+    expect(requestRestarted).toHaveBeenCalledExactlyOnceWith(
+      Method.ThreadNameSet,
+      { threadId: 'thread-s3', name: 'After Restart' },
+      expect.objectContaining({ existingProcess: processB }),
+    );
+  });
+
   it('Maker.syncSessionTitle updates live and in-flight starting Codex sessions without spawning idle sessions', async () => {
     const storage = createMemoryStorage([
       {
@@ -360,9 +438,14 @@ describe('CodexThreadNameSync (#16538)', () => {
           async close() {
             endEvents();
           },
-          async *events() {
-            await eventsClosed;
-          },
+          events: () => ({
+            [Symbol.asyncIterator]: () => ({
+              next: async () => {
+                await eventsClosed;
+                return { value: undefined, done: true as const };
+              },
+            }),
+          }),
           getUsageSnapshot: () => ({
             tokenUsage: 0,
             contextTokens: 0,
@@ -426,5 +509,148 @@ describe('CodexThreadNameSync (#16538)', () => {
     maker.syncSessionTitle('codex-live', 'Renamed After Close');
     expect(startSpy).toHaveBeenCalledTimes(1);
     expect(syncedTitles).toEqual([]);
+  });
+
+  it('reads persisted title by generated session id after rename so thread switches never revert to stale opts.title', async () => {
+    const storage = createMemoryStorage();
+    let capturedStartOpts: StartSessionOptions | undefined;
+    let titleDuringStart: string | null | undefined;
+    const processA = { id: 'generated-proc-a' };
+    let currentThreadId = 'thread-gen-1';
+    const request = vi.fn<CodexThreadNameSyncDeps['request']>(async () => ({}));
+    let threadSync: ReturnType<typeof createCodexThreadNameSync> | undefined;
+
+    class FakeCodexAgent extends BaseAgent {
+      readonly kind = 'codex' as const;
+      readonly capabilities = {
+        switchModel: { supported: true } as const,
+        availableModels: [],
+        hasFastMode: false,
+        effort: { supported: true } as const,
+        effortLevels: [],
+        reasoningDisplay: [],
+        permissionModes: [],
+        setPermissionModeMidSession: { supported: true } as const,
+        multimodal: {
+          text: { supported: true } as const,
+          image: { supported: true } as const,
+          file: { supported: false, reason: 'not-implemented' } as const,
+        },
+        fork: { supported: true } as const,
+        rewind: { supported: true } as const,
+        abort: { supported: true } as const,
+        sameTurnSteer: { supported: true } as const,
+        memory: { supported: { supported: false, reason: 'not-implemented' } as const },
+        extraDirs: { supported: false, reason: 'not-implemented' } as const,
+      };
+
+      async startSession(opts: StartSessionOptions): Promise<AgentSessionHandle> {
+        capturedStartOpts = opts;
+        titleDuringStart = await opts.readSessionTitle?.();
+        let active = true;
+        threadSync = createCodexThreadNameSync({
+          initialTitle: opts.sessionTitle,
+          isActive: () => active,
+          getCurrentTarget: () => ({
+            threadId: currentThreadId,
+            historyHome: '/home/gen',
+            sqliteHome: '/home/gen',
+            processToken: processA,
+          }),
+          request,
+          logger,
+        });
+        await threadSync.syncCurrentThread({ readLatestTitle: opts.readSessionTitle });
+        let endEvents!: () => void;
+        const eventsClosed = new Promise<void>((resolve) => {
+          endEvents = resolve;
+        });
+        return {
+          id: currentThreadId,
+          agentKind: 'codex',
+          model: opts.model,
+          async send() {},
+          async steer() {},
+          async abort() {},
+          async close() {
+            active = false;
+            threadSync?.dispose();
+            endEvents();
+          },
+          events: () => ({
+            [Symbol.asyncIterator]: () => ({
+              next: async () => {
+                await eventsClosed;
+                return { value: undefined, done: true as const };
+              },
+            }),
+          }),
+          getUsageSnapshot: () => ({
+            tokenUsage: 0,
+            contextTokens: 0,
+            contextWindow: 0,
+            costUsd: 0,
+          }),
+          setInteractionResolver() {},
+          async syncTitle(title) {
+            await threadSync?.setTitle(title);
+          },
+        };
+      }
+    }
+
+    const fakeAgent = new FakeCodexAgent({
+      binaryPath: process.execPath,
+      auth: {
+        getState: async () => ({ authenticated: true }),
+        getAuthEnv: async () => ({}),
+        triggerLogin: async () => ({ authenticated: true }),
+        logout: async () => {},
+      },
+      logger,
+      runtimeConfig: {},
+    });
+
+    const maker = new Maker({
+      agents: { codex: fakeAgent },
+      storage,
+      logger,
+    });
+
+    const session = await maker.createSession({
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'gpt-5.4',
+      title: 'Initial Generated Title',
+    });
+
+    expect(titleDuringStart).toBe('Initial Generated Title');
+    expect(request.mock.calls.map(([, params]) => params)).toEqual([
+      { threadId: 'thread-gen-1', name: 'Initial Generated Title' },
+    ]);
+
+    await storage.update(session.id, { title: 'Renamed Generated Title' });
+    maker.syncSessionTitle(session.id, 'Renamed Generated Title');
+    await vi.waitFor(() =>
+      expect(request.mock.calls.map(([, params]) => params)).toEqual([
+        { threadId: 'thread-gen-1', name: 'Initial Generated Title' },
+        { threadId: 'thread-gen-1', name: 'Renamed Generated Title' },
+      ]),
+    );
+
+    expect(await capturedStartOpts?.readSessionTitle?.()).toBe('Renamed Generated Title');
+
+    currentThreadId = 'thread-gen-2';
+    await threadSync?.syncCurrentThread({ readLatestTitle: capturedStartOpts?.readSessionTitle });
+    expect(request.mock.calls.map(([, params]) => params)).toEqual([
+      { threadId: 'thread-gen-1', name: 'Initial Generated Title' },
+      { threadId: 'thread-gen-1', name: 'Renamed Generated Title' },
+      { threadId: 'thread-gen-2', name: 'Renamed Generated Title' },
+    ]);
+
+    await storage.update(session.id, { title: '' });
+    expect(await capturedStartOpts?.readSessionTitle?.()).toBe('');
+
+    await session.close();
   });
 });

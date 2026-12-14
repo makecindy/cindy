@@ -311,7 +311,45 @@ describe('CodexAgent thread/name/set integration (#16538)', () => {
 
       await expect(handle.syncTitle?.('Second Title')).resolves.toBeUndefined();
       expect(nameSetCalls()).toHaveLength(1);
+
+      const siblingHandle = await agent.startSession({
+        sessionId: 'sess-old-codex-2',
+        workingDir: root,
+        model: 'gpt-5.4',
+        sessionTitle: 'Sibling Same Process Task',
+      });
+      expect(siblingHandle.id).toBeTruthy();
+      expect(createdTransports).toHaveLength(1);
+      expect(nameSetCalls()).toHaveLength(1);
+
       await handle.close();
+      await siblingHandle.close();
+
+      const reopenedHandle = await agent.startSession({
+        sessionId: 'sess-old-codex-3',
+        workingDir: root,
+        model: 'gpt-5.4',
+        sessionTitle: 'Reopened Same Process Task',
+      });
+      expect(reopenedHandle.id).toBeTruthy();
+      expect(createdTransports).toHaveLength(1);
+      expect(nameSetCalls()).toHaveLength(1);
+      await reopenedHandle.close();
+
+      control.failNameSetError = null;
+      await createdTransports[0]!.close('mock-restart');
+      const restartedHandle = await agent.startSession({
+        sessionId: 'sess-new-codex',
+        workingDir: root,
+        model: 'gpt-5.4',
+        sessionTitle: 'After App Server Restart',
+      });
+      expect(createdTransports).toHaveLength(2);
+      expect(nameSetCalls()).toEqual([
+        { threadId: handle.id, name: 'Old Binary Task' },
+        { threadId: restartedHandle.id, name: 'After App Server Restart' },
+      ]);
+      await restartedHandle.close();
     } finally {
       await agent.dispose();
     }

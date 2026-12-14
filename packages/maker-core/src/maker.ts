@@ -816,10 +816,8 @@ export class Maker {
                   if (this.pendingSessionTitles.has(id)) {
                     return this.pendingSessionTitles.get(id);
                   }
-                  if (opts.id) {
-                    const stored = await this.storage.get(id).catch(() => null);
-                    if (stored?.title) return stored.title;
-                  }
+                  const stored = await this.storage.get(id).catch(() => null);
+                  if (stored) return stored.title;
                   return opts.title;
                 },
               }

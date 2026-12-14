@@ -8,6 +8,7 @@ import {
 
 export const CODEX_THREAD_NAME_SYNC_TIMEOUT_MS = 5_000;
 const MAX_SYNC_ATTEMPTS_PER_PASS = 8;
+const unsupportedProcesses = new WeakSet<object>();
 
 export interface CodexThreadNameTarget {
   readonly threadId: string;
@@ -103,7 +104,6 @@ export function createCodexThreadNameSync(deps: CodexThreadNameSyncDeps): CodexT
   let lastSynced: SyncedThreadRecord | null = null;
   let disposed = false;
   let inFlight: Promise<void> | null = null;
-  const unsupportedProcesses = new WeakSet<object>();
   let unsupportedWithoutProcessToken = false;
 
   const isUnsupportedFor = (processToken: object | null): boolean =>
@@ -183,6 +183,7 @@ export function createCodexThreadNameSync(deps: CodexThreadNameSyncDeps): CodexT
         if (disposed || signal?.aborted || !deps.isActive()) return;
         const currentTarget = deps.getCurrentTarget();
         if (!currentTarget?.threadId || !desiredTitle) return;
+        if (isUnsupportedFor(currentTarget.processToken ?? null)) return;
         if (
           lastSynced &&
           lastSynced.name === desiredTitle &&
