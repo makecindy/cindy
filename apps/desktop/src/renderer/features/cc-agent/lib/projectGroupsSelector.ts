@@ -70,7 +70,8 @@ function sameOptions(a: GroupSessionsOptions, b: GroupSessionsOptions): boolean 
     a.localPlatform === b.localPlatform &&
     a.persistentRemoteProjects === b.persistentRemoteProjects &&
     a.includeEmptyRemoteProjects === b.includeEmptyRemoteProjects &&
-    samePersistentProjects(a.persistentLocalProjects, b.persistentLocalProjects)
+    samePersistentProjects(a.persistentLocalProjects, b.persistentLocalProjects) &&
+    samePersistentProjects(a.registeredLocalProjects, b.registeredLocalProjects)
   );
 }
 

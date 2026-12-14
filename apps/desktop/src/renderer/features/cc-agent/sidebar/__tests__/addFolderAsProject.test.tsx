@@ -13,7 +13,13 @@ import {
   type HostProjectAliasesSnapshot,
 } from '@cindy/maker-shared/project-alias-sync';
 import type { Session } from '@/lib/ccAgent.types';
-import type { ProjectNode } from '../../lib/projectGrouping';
+import {
+  groupSessions,
+  type PersistentLocalProject,
+  type PersistentRemoteProject,
+  type ProjectNode,
+} from '../../lib/projectGrouping';
+import { createProjectGroupsSelector } from '../../lib/projectGroupsSelector';
 import { ProjectSettingsDialog } from '../ProjectSettingsDialog';
 import {
   canAddFolderAsProject,
@@ -368,5 +374,99 @@ describe('Add folder as project (#14756)', () => {
       (view.getByRole('button', { name: 'projectSettings.createAction' }) as HTMLButtonElement)
         .disabled,
     ).toBe(true);
+  });
+
+  it('preserves registered-project status when creator/activity filters clear persistent lists or hide empty remote projects', () => {
+    const localSession = {
+      id: 'local-1',
+      title: 'Local task',
+      workingDir: '/Users/dev/registered-local',
+      workspaceKind: 'project',
+      status: 'active',
+      createdAt: '2026-10-01T00:00:00Z',
+      updatedAt: '2026-10-01T00:00:00Z',
+      _count: { messages: 1 },
+    } as Session;
+    const unregisteredLocalSession = {
+      ...localSession,
+      id: 'local-2',
+      workingDir: '/Users/dev/ad-hoc-folder',
+    } as Session;
+    const remoteSession = {
+      ...localSession,
+      id: 'remote-1',
+      workingDir: '/home/ubuntu/registered-remote',
+      deviceLinkDeviceId: REMOTE_DEVICE_ID,
+      deviceLinkDeviceName: 'Work Mac',
+      deviceLinkConnectionStatus: 'connected',
+    } as Session;
+    const unregisteredRemoteSession = {
+      ...remoteSession,
+      id: 'remote-2',
+      workingDir: '/home/ubuntu/ad-hoc-remote',
+    } as Session;
+
+    const registeredLocal: PersistentLocalProject[] = [
+      { workingDir: '/Users/dev/registered-local', lastUsedAt: '2026-10-01T00:00:00Z', knownAgentKinds: ['cc'] },
+      { workingDir: '/Users/dev/empty-registered-local', lastUsedAt: '2026-10-01T00:00:00Z', knownAgentKinds: ['cc'] },
+    ];
+    const registeredRemote: PersistentRemoteProject[] = [
+      {
+        workingDir: '/home/ubuntu/registered-remote',
+        lastUsedAt: '2026-10-01T00:00:00Z',
+        knownAgentKinds: ['codex'],
+        deviceLinkDeviceId: REMOTE_DEVICE_ID,
+        deviceLinkDeviceName: 'Work Mac',
+        deviceLinkConnectionStatus: 'connected',
+      },
+      {
+        workingDir: '/home/ubuntu/empty-registered-remote',
+        lastUsedAt: '2026-10-01T00:00:00Z',
+        knownAgentKinds: ['codex'],
+        deviceLinkDeviceId: REMOTE_DEVICE_ID,
+        deviceLinkDeviceName: 'Work Mac',
+        deviceLinkConnectionStatus: 'connected',
+      },
+    ];
+
+    const grouped = groupSessions(
+      [localSession, unregisteredLocalSession, remoteSession, unregisteredRemoteSession],
+      {
+        persistentLocalProjects: [],
+        registeredLocalProjects: registeredLocal,
+        persistentRemoteProjects: registeredRemote,
+        includeEmptyRemoteProjects: false,
+      },
+    );
+
+    expect(grouped.projects.map((p) => p.workingDir).sort()).toEqual([
+      '/Users/dev/ad-hoc-folder',
+      '/Users/dev/registered-local',
+      '/home/ubuntu/ad-hoc-remote',
+      '/home/ubuntu/registered-remote',
+    ]);
+    const byDir = new Map(grouped.projects.map((p) => [p.workingDir, p]));
+    expect(byDir.get('/Users/dev/registered-local')?.isPersistentLocal).toBeUndefined();
+    expect(byDir.get('/Users/dev/registered-local')?.isRegisteredProject).toBe(true);
+    expect(canAddFolderAsProject(byDir.get('/Users/dev/registered-local')!)).toBe(false);
+    expect(canAddFolderAsProject(byDir.get('/Users/dev/ad-hoc-folder')!)).toBe(true);
+
+    expect(byDir.get('/home/ubuntu/registered-remote')?.isPersistentRemote).toBeUndefined();
+    expect(byDir.get('/home/ubuntu/registered-remote')?.isRegisteredProject).toBe(true);
+    expect(canAddFolderAsProject(byDir.get('/home/ubuntu/registered-remote')!)).toBe(false);
+    expect(canAddFolderAsProject(byDir.get('/home/ubuntu/ad-hoc-remote')!)).toBe(true);
+
+    const select = createProjectGroupsSelector();
+    const sessions = [unregisteredLocalSession];
+    const before = select(sessions, { persistentLocalProjects: [], registeredLocalProjects: [] });
+    expect(canAddFolderAsProject(before.projects[0]!)).toBe(true);
+    const after = select(sessions, {
+      persistentLocalProjects: [],
+      registeredLocalProjects: [
+        { workingDir: '/Users/dev/ad-hoc-folder', lastUsedAt: '2026-10-02T00:00:00Z', knownAgentKinds: [] },
+      ],
+    });
+    expect(after.projects[0]?.isRegisteredProject).toBe(true);
+    expect(canAddFolderAsProject(after.projects[0]!)).toBe(false);
   });
 });

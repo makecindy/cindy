@@ -27,6 +27,7 @@ export function useProjectGroups(
   projectAliasMembers?: readonly Session[],
   persistentRemoteProjects?: readonly PersistentRemoteProject[],
   includeEmptyRemoteProjects = true,
+  registeredLocalProjects?: readonly PersistentLocalProject[],
 ): ProjectGroupsResult {
   const { i18n } = useStableTranslation();
   const language = i18n.resolvedLanguage ?? i18n.language;
@@ -43,6 +44,7 @@ export function useProjectGroups(
       projectAliasMembers,
       includePinnedInProjects,
       persistentLocalProjects,
+      registeredLocalProjects,
       persistentRemoteProjects,
       includeEmptyRemoteProjects,
       localPlatform,
@@ -57,6 +59,7 @@ export function useProjectGroups(
     projectAliasMembers,
     includePinnedInProjects,
     persistentLocalProjects,
+    registeredLocalProjects,
     persistentRemoteProjects,
     includeEmptyRemoteProjects,
     localPlatform,

@@ -75,7 +75,7 @@ export interface AddFolderAsProjectRequest {
 }
 
 export function canAddFolderAsProject(project: ProjectNodeData): boolean {
-  if (project.isPersistentLocal || project.isPersistentRemote) return false;
+  if (project.isRegisteredProject || project.isPersistentLocal || project.isPersistentRemote) return false;
   if (!project.workingDir.trim()) return false;
   if (project.remoteHostId) return false;
   if (project.scope === 'remote' && !project.deviceLinkDeviceId) return false;

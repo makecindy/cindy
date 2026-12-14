@@ -44,6 +44,7 @@ export interface ProjectNode {
   latestActivityAt: string;
   isPersistentLocal?: boolean;
   isPersistentRemote?: boolean;
+  isRegisteredProject?: boolean;
   persistentKnownAgentKinds?: readonly string[];
 }
 
@@ -112,6 +113,7 @@ export interface GroupSessionsOptions {
   includeDraftsInProjects?: boolean;
   provisionalDraftTaskId?: string | null;
   persistentLocalProjects?: readonly PersistentLocalProject[];
+  registeredLocalProjects?: readonly PersistentLocalProject[];
   persistentRemoteProjects?: readonly PersistentRemoteProject[];
   includeEmptyRemoteProjects?: boolean;
   localPlatform?: string;
@@ -522,10 +524,12 @@ export function groupSessions(
   }
 
   const persistentProjectKeys = new Set<string>();
+  const registeredProjectKeys = new Set<string>();
   const persistentLastUsedByKey = new Map<string, string>();
   const persistentKnownAgentKindsByKey = new Map<string, Set<string>>();
   const registerProject = (key: string, project: PersistentLocalProject) => {
     persistentProjectKeys.add(key);
+    registeredProjectKeys.add(key);
     const current = persistentLastUsedByKey.get(key);
     if (!current || toMs(project.lastUsedAt) > toMs(current)) {
       persistentLastUsedByKey.set(key, project.lastUsedAt);
@@ -560,6 +564,14 @@ export function groupSessions(
     }
     registerProject(projectKey, project);
   }
+  for (const project of options.registeredLocalProjects ?? []) {
+    const workingDir = normalizeWorkingDir(project.workingDir);
+    if (!workingDir) continue;
+    const seedKey = projectIdentityKey('local', workingDir, null);
+    const comparisonKey = projectKeyComparisonKey(seedKey, localPlatform);
+    const projectKey = (comparisonKey && localProjectKeyByComparison.get(comparisonKey)) ?? seedKey;
+    if (groups.has(projectKey)) registeredProjectKeys.add(projectKey);
+  }
   for (const project of options.persistentRemoteProjects ?? []) {
     const workingDir = normalizeWorkingDir(project.workingDir);
     if (!workingDir) continue;
@@ -570,6 +582,7 @@ export function groupSessions(
       groups.set(key, []);
       identityByKey.set(key, { ...project, workingDir: representative.workingDir, scope: 'remote', remoteHostId: null });
     }
+    registeredProjectKeys.add(key);
     if (options.includeEmptyRemoteProjects !== false) {
       registerProject(key, project);
       const knownKinds = persistentKnownAgentKindsByKey.get(key);
@@ -683,6 +696,7 @@ export function groupSessions(
       latestActivityAt: latestIso,
       isPersistentLocal: (identity?.scope === 'local' && persistentProjectKeys.has(projectKey)) || undefined,
       isPersistentRemote: (identity?.scope === 'remote' && persistentProjectKeys.has(projectKey)) || undefined,
+      isRegisteredProject: registeredProjectKeys.has(projectKey) || undefined,
       persistentKnownAgentKinds: persistentProjectKeys.has(projectKey)
         ? Array.from(persistentKnownAgentKindsByKey.get(projectKey) ?? []).sort()
         : undefined,

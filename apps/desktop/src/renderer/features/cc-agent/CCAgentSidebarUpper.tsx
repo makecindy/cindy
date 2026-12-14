@@ -1813,6 +1813,7 @@ function ExpandedView({
     projectAliasMembers,
     visiblePersistentRemoteProjects,
     includeEmptyRemoteProjects,
+    visiblePersistentLocalProjects,
   );
   const groupsWithPinnedProjects = useProjectGroups(
     activityFilteredSessions,
@@ -1828,6 +1829,7 @@ function ExpandedView({
     projectAliasMembers,
     visiblePersistentRemoteProjects,
     includeEmptyRemoteProjects,
+    visiblePersistentLocalProjects,
   );
   const activeWorkingDirs = useMemo(
     () => allProjectGroups.projects.map((p) => p.projectKey),
