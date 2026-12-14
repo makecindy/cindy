@@ -417,6 +417,7 @@ export const MAKER_INVOKE = {
   COMPANION_CLOUD_SWITCH_HOME: 'maker:companion-cloud:switch-home',
   COMPANION_CLOUD_TRANSCRIPT: 'maker:companion-cloud:transcript',
   COMPANION_CLOUD_HOME_CHOICES: 'maker:companion-cloud:home-choices',
+  COMPANION_CLOUD_PROFILE_SNAPSHOT: 'maker:companion-cloud:profile-snapshot',
   COMPANION_CLOUD_CINDY_COPIES: 'maker:companion-cloud:cindy-copies',
   COMPANION_CLOUD_ATTACHMENT: 'maker:companion-cloud:attachment',
   COMPANION_CLOUD_DISMISS_NOTICES: 'maker:companion-cloud:dismiss-notices',
