@@ -91,6 +91,7 @@ export interface ConnectionRemovalDeps {
   listPayload(): BotImConnectionListPayload;
   log: { info(message: string): void; warn(message: string): void };
   assertCurrent?(): void;
+  assertCommittedOwner?(): void;
 }
 
 export async function removeConnection(deps: ConnectionRemovalDeps, id: string): Promise<BotImConnectionRemoveResult> {
@@ -99,6 +100,12 @@ export async function removeConnection(deps: ConnectionRemovalDeps, id: string):
   deps.assertWritable(record.channel);
   const live = deps.live(id);
   const deliveryDirectory = record.channel === 'imessage' ? deps.directDeliveryDirectory(id) : undefined;
+  const settle = deps.assertCommittedOwner ?? deps.assertCurrent;
+  if (deps.assertCommittedOwner) {
+    deps.assertCurrent?.();
+    await deps.removeRecord(id);
+    deps.assertCommittedOwner();
+  }
   let archivedSessionIds: string[] = [];
   if (record.botContextId) {
     try {
@@ -111,20 +118,20 @@ export async function removeConnection(deps: ConnectionRemovalDeps, id: string):
     const transport = live.transport;
     try {
       for (const sessionId of archivedSessionIds) {
-        deps.assertCurrent?.();
+        settle?.();
         try {
           await transport.orchestrator.turnRunner.disposeOneSession(sessionId);
         } catch (err) {
           deps.log.warn(`bot im connection ${id}: dispose lane ${sessionId} failed: ${String(err)}`);
         }
       }
-      deps.assertCurrent?.();
+      settle?.();
       try {
         await transport.orchestrator.disposeAllSessions();
       } catch (err) {
         deps.log.warn(`bot im connection ${id}: disposeAllSessions failed: ${String(err)}`);
       }
-      deps.assertCurrent?.();
+      settle?.();
       try {
         if (transport.kind === 'telegram' || transport.kind === 'discord') await transport.im.disconnect();
         else await transport.im.clearCredentials();
@@ -135,12 +142,12 @@ export async function removeConnection(deps: ConnectionRemovalDeps, id: string):
       await live.release();
     }
   }
-  deps.assertCurrent?.();
+  settle?.();
   if (deliveryDirectory) deps.clearDirectDeliveries(deliveryDirectory);
-  deps.assertCurrent?.();
+  settle?.();
   deps.purgeSecrets(record);
-  deps.assertCurrent?.();
-  await deps.removeRecord(id);
+  settle?.();
+  if (!deps.assertCommittedOwner) await deps.removeRecord(id);
   deps.log.info(`bot im connection ${id} (${record.channel}) removed archivedLanes=${archivedSessionIds.length}`);
   deps.broadcastChanged();
   return { ...deps.listPayload(), archivedSessionIds };

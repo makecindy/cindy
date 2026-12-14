@@ -247,6 +247,7 @@ test('lifecycle commits and publishes for the original writer and refuses a resu
   const changes: string[] = [];
   const unused = async () => { throw new Error('unexpected side effect'); };
   const service = assembleGroupBotLifecycle(source, () => ({
+    withTaskInputSuspended: async (_ids, work) => work(),
     closeSession: unused, resolveBotCanonicalSession: id => resolveBotCanonicalSession(id, db),
     userDataDir: () => root, ownerScopedUserDataPath: () => root, isAppSessionBoundaryPending: () => false,
     activeOwnerScopeKey: () => 'room-owner', deleteProfileAndDetachSessions: unused, removeRecentProject: unused,

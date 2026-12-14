@@ -1,3 +1,4 @@
+import { chatMessageMentions } from '../session/botGroupMentions';
 import { botGroupMentionAudience } from '@cindy/maker-shared/botGroupMentions';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupMessageHeadline, canDeleteBotGroupMessage, chatGroupNotificationPreference, botGroupStopRunEpoch, botGroupExecutionThreadScope, canStopBotGroupWork, canStopBotGroupPlan, isBotGroupThreadShareAllowed, normalizeBotGroupTopicTitle, type BotGroupChatMode, type BotGroupTopicPostPermission } from '@cindy/maker-shared/botGroupChat';
 import { botGroupPictureAvatar, botGroupPictureUrl, readBotGroupProcessCard, type BotGroupMention } from '@cindy/maker-shared/botGroupChat';
@@ -129,8 +130,8 @@ export interface ChatLoadOptions {
   maxBackfillNetworkPages?: number;
 }
 export type ChatRequest = <T>(path: string, method?: 'GET' | 'POST' | 'PATCH' | 'DELETE', body?: unknown, actorId?: string, signal?: AbortSignal) => Promise<T>;
-export interface ChatActor { id: string; kind: string; externalId: string; name: string; avatar: string | null; homeDeviceId: string | null }
-export interface ChatCapabilities { companionHome: boolean }
+export interface ChatActor { id: string; kind: string; externalId: string; name: string; avatar: string | null; homeDeviceId: string | null; retired?: true }
+export interface ChatCapabilities { companionHome: boolean; companionDeleteDisposition?: boolean }
 export type ChatSetHomeResult = { ok: true; homeDeviceId: string } | { ok: false; homeDeviceId: string | null };
 export interface ChatHistoryPage { messages: ChatMessage[]; before: string | null; historyRevision?: string; messageUpdates?: ChatMessage[] }
 export type ChatGroupSettingsAction =
@@ -450,12 +451,6 @@ function chatMemberIdentity(member: ChatMember, members: readonly ChatMember[], 
   return { botId: member.id, name: memberName(member, members, selfId), ...chatMemberAvatar(avatar), avatarColor: '' };
 }
 
-function chatMessageMentions(message: ChatMessage): BotGroupMention {
-  return { all: message.mentionAudience === 'humans' || message.mentionAudience === 'everyone',
-    ...(message.mentionAudience === 'bots' || message.mentionAudience === 'everyone' ? { allBots: true } : {}),
-    botIds: message.mentions ?? [] };
-}
-
 export function chatGroupView(
   serverPage: ChatPage,
   selfId: string,
@@ -604,11 +599,12 @@ export function chatGroupView(
     return { replies: replies.slice(0, 2).reverse().map(preview),
       responders: replies.filter(reply => { if (authors.has(reply.authorId)) return false; authors.add(reply.authorId); return true; }).slice(0, 3).reverse().map(preview) };
   };
-  const threadUnreadFor = (rootId: string) => {
+  const threadReadSeq = (rootId: string) =>
+    BigInt(chatCursor(page.snapshot.reads?.find(read => read.thread_key === rootId)?.read_seq ?? '0'));
+  const threadUnreadFor = (rootId: string, read = threadReadSeq(rootId)) => {
     if (!page.snapshot.reads) return undefined;
-    const read = page.snapshot.reads.find(read => read.thread_key === rootId)?.read_seq ?? '0';
     const unread = page.snapshot.messages.filter(reply => reply.threadRootId === rootId && !reply.deleted && reply.origin !== 'system'
-      && reply.origin !== 'import' && reply.authorId !== selfId && BigInt(chatCursor(reply.seq)) > BigInt(chatCursor(read)));
+      && reply.origin !== 'import' && reply.authorId !== selfId && BigInt(chatCursor(reply.seq)) > read);
     const latest = unread.reduce((max, reply) => Math.max(max, Number(chatCursor(reply.seq))), 0);
     const mentionReadIds = page.snapshot.mentionReadIds;
     return {
@@ -685,7 +681,13 @@ export function chatGroupView(
         && message.mentions?.includes(selfId)
         && message.mentionAudience !== 'humans'
         && message.mentionAudience !== 'everyone').sort(compareSeqDesc);
-      const latestMention = mentions[0];
+      const read = threadReadSeq(rootId);
+      const unread = threadUnreadFor(rootId, read) ?? { count: 0, mentioned: false };
+      const unreadMention = unread.mentioned && page.snapshot.mentionReadIds?.length
+        ? mentions.find(message => message.threadRootId === rootId && message.origin !== 'import'
+          && BigInt(chatCursor(message.seq)) > read && !page.snapshot.mentionReadIds?.includes(message.id))
+        : undefined;
+      const latestMention = unreadMention ?? mentions[0];
       const seenResponders = new Set<string>();
       const responders = replies.filter(reply => {
         if (seenResponders.has(reply.authorId)) return false;
@@ -712,7 +714,7 @@ export function chatGroupView(
         ...(rootFallback ? { rootKind: rootFallback.kind } : {}),
         ...(rootCreatedAt !== undefined && Number.isFinite(rootCreatedAt) ? { rootCreatedAt } : {}),
         replyCount: Math.max(root?.replyCount ?? 0, replies.length),
-        unread: threadUnreadFor(rootId) ?? { count: 0, mentioned: false },
+        unread,
         following: followed.has(rootId),
         ...(participated ? { participated: true } : {}),
         ...(mentions.length > 0 ? { mentionedMe: true } : {}),
@@ -862,7 +864,7 @@ export function chatGroupView(
         && !mayStopWork(members, selfId, execution.bot_id, execution.requester_id)) }, supportsAttachments: true };
 }
 
-type ChatMe = { actor: { id: string; kind: string }; groupAssistantActorId?: unknown; capabilities?: { groupLifecycleVersion?: number; conversationListStateVersion?: number; groupSingleSpeaker?: number; independentReplies?: number; personalMentionHistory?: number; personalMask?: number; groupMemberAvatar?: number; groupAvatar?: number; groupMentionAudiences?: number; groupMemberMentionAll?: number; groupMemberInvites?: number; groupNotificationSettings?: number; groupAssistant?: number; groupThreadIndex?: number; groupBotReplyInThread?: number; groupTopicMode?: number; groupMessageDelete?: number; groupOwnerTransferLeave?: number; groupDissolveHide?: number } };
+type ChatMe = { actor: { id: string; kind: string }; groupAssistantActorId?: unknown; capabilities?: { companionHome?: boolean; companionDeleteDisposition?: number; groupLifecycleVersion?: number; conversationListStateVersion?: number; groupSingleSpeaker?: number; independentReplies?: number; personalMentionHistory?: number; personalMask?: number; groupMemberAvatar?: number; groupAvatar?: number; groupMentionAudiences?: number; groupMemberMentionAll?: number; groupMemberInvites?: number; groupNotificationSettings?: number; groupAssistant?: number; groupThreadIndex?: number; groupBotReplyInThread?: number; groupTopicMode?: number; groupMessageDelete?: number; groupOwnerTransferLeave?: number; groupDissolveHide?: number } };
 
 export interface ChatThreadListOptions {
   chatMode?: BotGroupChatMode;
@@ -1031,6 +1033,8 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
   let supportsBotReplyInThread = false;
   let supportsTopicMode = false;
   let supportsMessageDelete = false;
+  let supportsCompanionDeleteDisposition = false;
+  let capabilitiesKnown = !!account.known;
   function adopt(capabilities: ChatMe['capabilities']) {
     supportsDissolve = capabilities?.groupLifecycleVersion === 1;
     supportsOwnerTransferLeave = capabilities?.groupOwnerTransferLeave === 1;
@@ -1051,6 +1055,8 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     supportsBotReplyInThread = capabilities?.groupBotReplyInThread === 1;
     supportsTopicMode = capabilities?.groupTopicMode === 1;
     supportsMessageDelete = capabilities?.groupMessageDelete === 1;
+    supportsCompanionDeleteDisposition = capabilities?.companionDeleteDisposition === 1;
+    capabilitiesKnown = true;
   }
   if (account.known) adopt(account.known.capabilities);
   async function identity(options?: { allowStale?: boolean; signal?: AbortSignal }) {
@@ -1370,18 +1376,26 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       return identity(options);
     },
     async capabilities(): Promise<ChatCapabilities> {
-      const me = await request<{ actor?: { kind?: string }; capabilities?: { companionHome?: unknown } }>('/me');
-      return { companionHome: me?.actor?.kind === 'human' && me.capabilities?.companionHome === true };
+      const me = await request<{ actor?: { kind?: string }; capabilities?: ChatMe['capabilities'] }>('/me');
+      const human = me?.actor?.kind === 'human';
+      if (human) adopt(me.capabilities);
+      const companionHome = human && me.capabilities?.companionHome === true;
+      return {
+        companionHome,
+        ...(companionHome && me.capabilities?.companionDeleteDisposition === 1 ? { companionDeleteDisposition: true } : {}),
+      };
     },
-    async actors(): Promise<ChatActor[]> {
+    async actors(options?: { includeRetiredCompanions?: boolean }): Promise<ChatActor[]> {
       const rows = await request<Array<ChatActor & { disabled?: unknown }>>('/actors');
       if (!Array.isArray(rows)) throw new Error('INVALID_CHAT_ACTORS');
       return rows.flatMap(row => {
-        if (row.disabled === true) return [];
+        const retired = row.disabled === true && row.kind === 'bot' && row.homeDeviceId === null;
+        if (row.disabled === true && !(retired && options?.includeRetiredCompanions)) return [];
         try { chatId(row.id); } catch { return []; }
         if (typeof row.externalId !== 'string' && row.externalId != null) return [];
         return [{ id: row.id, kind: String(row.kind), externalId: row.externalId ?? '', name: typeof row.name === 'string' ? row.name : '',
-          avatar: typeof row.avatar === 'string' ? row.avatar : null, homeDeviceId: typeof row.homeDeviceId === 'string' && row.homeDeviceId ? row.homeDeviceId : null }];
+          avatar: typeof row.avatar === 'string' ? row.avatar : null, homeDeviceId: typeof row.homeDeviceId === 'string' && row.homeDeviceId ? row.homeDeviceId : null,
+          ...(retired ? { retired: true as const } : {}) }];
       });
     },
     async cindyCompanionIds(actors: readonly ChatActor[], previous: readonly string[] = [], current = () => true): Promise<string[]> {
@@ -1414,6 +1428,42 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         const conflict = chatRejection(error, 409, 'HOME_DEVICE_CONFLICT');
         if (!conflict) throw error;
         return { ok: false, homeDeviceId: typeof conflict.homeDeviceId === 'string' && conflict.homeDeviceId ? conflict.homeDeviceId : null };
+      }
+    },
+    async deleteCompanion(actorId: string, disposition: 'purge' | 'keep_project' = 'purge'): Promise<void> {
+      const id = chatId(actorId);
+      if (!capabilitiesKnown) await identity({ allowStale: true }).catch(() => undefined);
+      const key = `companion.deleted.v2:${id}`;
+      await request('/preferences', 'POST', {
+        operationId: key,
+        key,
+        expectedRevision: 0,
+        value: { actorId: id, disposition },
+      }).catch(async error => {
+        if (!chatRejection(error, 409, 'REVISION_CONFLICT')) throw error;
+        const rows = await request<Array<{ key: string; value?: { actorId?: unknown; disposition?: unknown } }>>(
+          `/preferences?key=${encodeURIComponent(key)}`,
+        );
+        const current = Array.isArray(rows) ? rows.find(row => row.key === key)?.value : undefined;
+        if (current?.actorId !== id || current?.disposition !== disposition) throw error;
+      });
+      const patchBase = { disabled: true, homeDeviceId: null };
+      if (!supportsCompanionDeleteDisposition) {
+        await request(`/actors/${id}`, 'PATCH', patchBase).catch(error => {
+          if (!chatRejection(error, 404, 'ACTOR_NOT_FOUND')) throw error;
+        });
+        return;
+      }
+      try {
+        await request(`/actors/${id}`, 'PATCH', { ...patchBase, deleteDisposition: disposition });
+      } catch (error) {
+        if (chatRejection(error, 400, 'INVALID_INPUT')) {
+          await request(`/actors/${id}`, 'PATCH', patchBase).catch(fallbackError => {
+            if (!chatRejection(fallbackError, 404, 'ACTOR_NOT_FOUND')) throw fallbackError;
+          });
+          return;
+        }
+        if (!chatRejection(error, 404, 'ACTOR_NOT_FOUND')) throw error;
       }
     },
     async companionRoom(actorId: string, name: string, hash: (text: string) => Promise<string>): Promise<string> {
