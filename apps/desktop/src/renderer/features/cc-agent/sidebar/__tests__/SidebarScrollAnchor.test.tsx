@@ -474,4 +474,42 @@ describe('sidebar scroll anchoring', () => {
     expect(list.scrollTop).toBe(initialScroll + 16);
     expect(readingRows[0].getBoundingClientRect().top).toBe(0);
   });
+
+  it('skips layout measurement when layoutKey is unchanged and resumes when layoutKey changes', () => {
+    function KeyedSidebar({ groups, activeTask }: { groups: Group[]; activeTask: string }) {
+      const listRef = useRef<HTMLDivElement>(null);
+      const tracker = useSidebarScrollAnchor(listRef, { disabled: false });
+      const layoutKey = groups.map((group) => `${group.key}:${group.tasks.join(',')}`).join('|');
+      return (
+        <div ref={listRef} data-testid="sidebar-list" data-active={activeTask}>
+          <SidebarScrollAnchorProbe tracker={tracker} layoutKey={layoutKey} />
+          {groups.map((group) => (
+            <div key={group.key}>
+              <div data-scroll-key={`g:${group.key}`}>{group.key}</div>
+              {group.tasks.map((task) => (
+                <div key={task} data-scroll-key={`t:${task}`} data-selected={task === activeTask ? 'true' : undefined}>
+                  {task}
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect');
+    const page = render(<KeyedSidebar groups={initialGroups} activeTask="b1" />);
+    listElement().scrollTop = 3 * ROW_HEIGHT;
+    rectSpy.mockClear();
+
+    page.rerender(<KeyedSidebar groups={initialGroups} activeTask="b2" />);
+
+    expect(rectSpy).not.toHaveBeenCalled();
+    expect(listElement().scrollTop).toBe(3 * ROW_HEIGHT);
+
+    page.rerender(<KeyedSidebar groups={promote(initialGroups, 'delta')} activeTask="b2" />);
+
+    expect(rectSpy).toHaveBeenCalled();
+    expect(listElement().scrollTop).toBe(6 * ROW_HEIGHT);
+  });
 });

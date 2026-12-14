@@ -3812,7 +3812,20 @@ function ExpandedView({
             } as React.CSSProperties
           }
         >
-          <SidebarScrollAnchorProbe tracker={sidebarScrollAnchor} />
+          <SidebarScrollAnchorProbe
+            tracker={sidebarScrollAnchor}
+            layoutKey={[
+              searchActive ? '1' : '0',
+              taskListMode,
+              hasVisibleSidebarContent ? '1' : '0',
+              remoteSessionBootstrapFailures.length > 0 ? '1' : '0',
+              remoteDeviceDirectoryStatus,
+              remoteSessionBootstrapLoadingDevices.length > 0 ? '1' : '0',
+              selectedMachinePlaceholder ?? '',
+              sortedPinnedEntries.length > 0 ? '1' : '0',
+              [...collapse.collapsed].sort().join(','),
+            ].join('|')}
+          />
           <SidebarTopNav section="scrollable" />
           {searchActive ? (
             <div

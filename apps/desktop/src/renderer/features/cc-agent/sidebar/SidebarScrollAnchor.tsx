@@ -77,7 +77,16 @@ function finishSidebarCommit(tracker: SidebarScrollAnchorTracker): void {
   if (snapshot && list) applyAnchor(tracker, list, snapshot);
 }
 
-class SidebarScrollAnchorCommitProbe extends Component<{ tracker: SidebarScrollAnchorTracker }> {
+class SidebarScrollAnchorCommitProbe extends Component<{
+  tracker: SidebarScrollAnchorTracker;
+  layoutKey?: string;
+}> {
+  shouldComponentUpdate(nextProps: { tracker: SidebarScrollAnchorTracker; layoutKey?: string }): boolean {
+    if (nextProps.tracker !== this.props.tracker) return true;
+    if (this.props.layoutKey === undefined && nextProps.layoutKey === undefined) return true;
+    return nextProps.layoutKey !== this.props.layoutKey;
+  }
+
   getSnapshotBeforeUpdate(): null {
     beginSidebarCommit(this.props.tracker);
     return null;
@@ -92,8 +101,14 @@ class SidebarScrollAnchorCommitProbe extends Component<{ tracker: SidebarScrollA
   }
 }
 
-export function SidebarScrollAnchorProbe({ tracker }: { tracker: SidebarScrollAnchorTracker | undefined }) {
-  return tracker ? <SidebarScrollAnchorCommitProbe tracker={tracker} /> : null;
+export function SidebarScrollAnchorProbe({
+  tracker,
+  layoutKey,
+}: {
+  tracker: SidebarScrollAnchorTracker | undefined;
+  layoutKey?: string;
+}) {
+  return tracker ? <SidebarScrollAnchorCommitProbe tracker={tracker} layoutKey={layoutKey} /> : null;
 }
 
 const USER_SCROLL_INPUTS = ['wheel', 'touchmove'] as const;
