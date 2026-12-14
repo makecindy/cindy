@@ -1336,3 +1336,34 @@ it.each([[false, false], [false, true], [true, false]])(
     await view.close();
   },
 );
+
+it('binds a fresh phone proxy after reconnect and drops tool calls from the old binding', async () => {
+  state.getUserCloseEpoch.mockReturnValue(1);
+  try {
+    await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="App" />));
+    const originalKey = state.prepare.mock.calls[0][1];
+    const originalHandler = state.props.onMessage;
+    const emit = (handler: typeof originalHandler, key: string, message: Record<string, unknown>) => act(async () => {
+      handler({ nativeEvent: { data: JSON.stringify({ key, message: { jsonrpc: '2.0', ...message } }) } });
+    });
+    const ready = { method: 'ui/notifications/sandbox-proxy-ready' };
+    await emit(originalHandler, originalKey, ready);
+    await act(async () => changeAppState('background'));
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    state.getUserCloseEpoch.mockReturnValue(2);
+    await act(async () => changeAppState('active'));
+    const nextKey = state.prepare.mock.calls[1][1];
+    const nextHandler = state.props.onMessage;
+    expect(nextKey).not.toBe(originalKey);
+    await emit(nextHandler, nextKey, ready);
+    const message = (id: number) => ({ id, method: 'tools/call', params: { name: 'save' } });
+    await emit(originalHandler, originalKey, message(1));
+    await emit(nextHandler, originalKey, message(2));
+    await emit(nextHandler, nextKey, message(3));
+    const requests = state.invoke.mock.calls.map(([, , [, input]]) => input);
+    expect(requests.filter(i => i.op === 'open')).toHaveLength(2);
+    expect(requests.filter(i => i.op === 'message').map(i => i.message)).toEqual([{ jsonrpc: '2.0', ...message(3) }]);
+  } finally {
+    state.getUserCloseEpoch.mockReturnValue(0);
+  }
+});

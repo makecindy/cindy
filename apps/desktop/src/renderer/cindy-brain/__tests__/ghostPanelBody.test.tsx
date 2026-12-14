@@ -256,3 +256,38 @@ describe('GhostWebviewBody 单活许可序列化', () => {
     ]);
   });
 });
+
+it('hands a task-scoped page back after moving windows without reusing the old WebView permit', async () => {
+  const registry = new GhostPanelGuestRegistry();
+  let owner = 1;
+  (window as unknown as { electronAPI: unknown }).electronAPI = {
+    logToMain: vi.fn(),
+    ghosts: {
+      acquirePanelSlot: (key: string, requestId?: string, scope?: string) =>
+        registry.acquire(key, { requestId, ownerId: owner, scope }),
+      releasePanelSlot: (key: string, token: string, scope?: string) =>
+        Promise.resolve({ released: registry.release(key, token, owner, scope) }),
+    },
+  };
+  const scope = 'task:secret-session-id';
+  const tokens = [];
+  try {
+    for (owner of [1, 2, 1]) {
+      const view = render(body('main-view.html'));
+      await act(async () => {});
+      const webview = view.container.querySelector('webview')!;
+      const token = registry.activeToken(instanceId, scope);
+      expect(token).toBeTruthy();
+      expect(stripGhostPanelSlotTokenFromUrl(webview.getAttribute('src')!)).toEqual({
+        cleanUrl: 'cindy-ghost://canvas/main-view.html?session=secret-session-id', token,
+      });
+      tokens.push(token);
+      view.unmount();
+      expect(webview.isConnected).toBe(false);
+      expect(registry.hasActiveHolderForInstance(instanceId)).toBe(false);
+    }
+    expect(new Set(tokens).size).toBe(3);
+  } finally {
+    registry.dispose();
+  }
+});
