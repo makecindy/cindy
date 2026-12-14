@@ -5227,6 +5227,7 @@ describe('Chat Server result delivery and refresh', () => {
     queued.retrySourceClientId = `bot-group:${roomId}:${execution.id}:${execution.epoch}:local-bot`;
     let snapshot: AgentInputQueuedMessage[] = [];
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(),
       isTurnRunning: () => true, hasPendingInteraction: () => false,
       getAgentKind: () => 'codex', getSdkSessionId: async () => undefined,
@@ -8080,6 +8081,20 @@ describe('Chat Server result delivery and refresh', () => {
       if (!result.ok) return;
       expect(Object.keys(result.group.threadShareUpdates!)).toHaveLength(201);
       expect(Object.values(result.group.threadShareUpdates!).every(share => share.status === 'available')).toBe(true);
+    });
+
+    it('targets the remaining unread thread mention without changing the latest reply', async () => {
+      const earlier = { ...replies[0], mentions: [selfId] };
+      const later = { ...replies[2], mentions: [selfId] };
+      fixture.handle.mockImplementation((route, method, body) => route.endsWith('/snapshot')
+        ? { body: { room: room(roomId), members, messages: [later, earlier, root], cursor: '4',
+          reads: [{ thread_key: rootId, read_seq: '1' }], mentionReadIds: [later.id] } }
+        : threadResponse(route, method, body));
+      const result = await service.getGroup(roomId);
+      if (!result.ok) throw new Error('Expected group');
+      expect(result.group.threads?.[0]).toMatchObject({
+        unread: { mentioned: true }, lastMention: { messageId: earlier.id }, lastReply: { authorName: 'Alice' },
+      });
     });
 
     it('counts replies from others after the read position, names an @mention, and shows nothing without read state', async () => {

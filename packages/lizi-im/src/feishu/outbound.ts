@@ -11,13 +11,16 @@ import { fileURLToPath } from 'node:url';
 import * as Lark from '@larksuiteoapi/node-sdk';
 
 import { getHost, getLog, getScope, scopeSlot } from './moduleScope.js';
-import { createFeishuRestHttp, createFeishuTenantRest, missingCardWritePermission } from './restHttp.js';
+import { createFeishuRestHttp, createFeishuTenantRest, missingFeishuPermissions } from './restHttp.js';
 import { buildInteractiveCardV1, buildMarkdownCardV2 } from './cards.js';
-import { decodeLaneUserId } from './codec.js';
+import { decodeLaneUserId, isFeishuMessageId, isFeishuTopicId } from './codec.js';
 import * as ownerGuard from './ownerGuard.js';
 import { parseIncoming } from './incomingContent.js';
 import type { AttachmentRef } from './incomingContent.js';
 import { messages as transportMessages } from './messages.js';
+import {
+  completeLegacyTopicLookup, initializeTopicRoots, legacyTopicLookupBinding, readTopicAnchor, rememberTopicRoot,
+} from './storage.js';
 import type {
   IMMessageEvent,
   InteractiveCardSpec,
@@ -318,6 +321,7 @@ function createOutState() {
     lastBoundCreds: null as BotCredentials | null,
     accountEpoch: 0,
     laneAnchors: new Map<string, LaneAnchorState>(),
+    legacyTopicLookups: new Set<string>(),
     threadReplyUnsupported: new Set<string>(),
     patchableOpeners: new Map<string, string>(),
     openerTriggers: new Map<string, string>(),
@@ -377,6 +381,7 @@ export function bindClient(c: BotCredentials): void {
     ...(redact && { logger: getLog() }),
   });
   S().client = client;
+  if (scope.scheduledTopicUpgrade) initializeTopicRoots();
 }
 
 export function unbindClient(): void {
@@ -395,7 +400,7 @@ interface LaneAnchorState {
 }
 
 
-export function pushReplyAnchor(laneUserId: string, messageId: string): void {
+export function pushReplyAnchor(laneUserId: string, messageId: string, topicRootId?: string): void {
   const state = S().laneAnchors.get(laneUserId) ?? {
     queue: [],
     held: null,
@@ -404,6 +409,7 @@ export function pushReplyAnchor(laneUserId: string, messageId: string): void {
   };
   state.queue.push(messageId);
   S().laneAnchors.set(laneUserId, state);
+  if (topicRootId) rememberTopicRoot(laneUserId, topicRootId);
 }
 
 export function pushPatchableOpener(
@@ -541,13 +547,15 @@ function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; thre
     return resolveSendTarget('', { ...opts, threadTs: userId });
   }
   const lane = decodeLaneUserId(userId);
-  if (!lane && opts?.threadTs) {
-    if (opts.threadTs.startsWith('feishu-topic:')) {
-      const match = /^feishu-topic:(om_[A-Za-z0-9_-]+):(omt_[A-Za-z0-9_-]+):(oc_[A-Za-z0-9_-]+)$/.exec(opts.threadTs);
-      if (!match) throw new Error('Invalid Feishu topic scope');
-      return { kind: 'reply', messageId: match[1]!, replyInThread: true, requireThread: true,
-        expectedThread: { threadId: match[2]!, chatId: match[3]! } };
+  if (opts?.threadTs?.startsWith('feishu-topic:')) {
+    const match = /^feishu-topic:(om_[A-Za-z0-9_-]+):(omt_[A-Za-z0-9_-]+):(oc_[A-Za-z0-9_-]+)$/.exec(opts.threadTs);
+    if (!match || (lane && (lane.threadId !== match[2] || lane.chatId !== match[3]))) {
+      throw new Error('Invalid Feishu topic scope');
     }
+    return { kind: 'reply', messageId: match[1]!, replyInThread: true, requireThread: true,
+      expectedThread: { threadId: match[2]!, chatId: match[3]! } };
+  }
+  if (!lane && opts?.threadTs) {
     if (!opts.threadTs.startsWith('om_')) throw new Error('Invalid Feishu reply message id');
     return replyTarget(opts.threadTs, true);
   }
@@ -777,6 +785,86 @@ async function createMessage(
 
 export async function sendNotification(userId: string, markdown: string): Promise<{ messageId: string; chatId?: string }> {
   return createMessage({ kind: 'open_id', id: userId }, 'interactive', JSON.stringify(buildInteractiveCardV1({ body: markdown, buttons: [] })));
+}
+
+const FEISHU_MESSAGE_DELETED_CODE = 230110;
+
+interface GroupTopicMessage {
+  message_id?: string;
+  chat_id?: string;
+  thread_id?: string;
+  root_id?: string;
+  deleted?: boolean;
+}
+
+export async function resolveGroupTopicReplyAnchor(
+  userId: string, assertCurrent?: () => void | Promise<void>,
+  readBindingCreatedAt?: () => Promise<number | undefined>,
+): Promise<string | undefined> {
+  const lane = decodeLaneUserId(userId);
+  if (!lane || !isFeishuTopicId(lane.threadId)) return;
+  const anchor = readTopicAnchor(userId);
+  if (anchor === null || (!anchor && !readBindingCreatedAt)) return;
+  const client = ensureClient();
+  const epoch = S().accountEpoch;
+  const current = async () => {
+    if (client !== S().client || epoch !== S().accountEpoch) throw new Error('CARD_ROUTE_CHANGED');
+    await assertCurrent?.();
+    if (client !== S().client || epoch !== S().accountEpoch) throw new Error('CARD_ROUTE_CHANGED');
+  };
+  await current();
+  if (!anchor) {
+    const createdAt = await readBindingCreatedAt?.();
+    await current();
+    if (createdAt === undefined) return;
+    const binding = legacyTopicLookupBinding(userId, createdAt);
+    if (!binding) return;
+    const key = JSON.stringify([binding, userId]);
+    const lookups = S().legacyTopicLookups;
+    if (lookups.has(key)) return;
+    lookups.add(key);
+    try {
+      const signal = AbortSignal.timeout(3000);
+      const request = {
+        method: 'GET', url: 'open-apis/im/v1/messages',
+        params: { container_id_type: 'thread', container_id: lane.threadId, page_size: 1 },
+        signal, retryHistoryToken: false,
+      };
+      const result = await client.request<{
+        code?: number; data?: { items?: GroupTopicMessage[]; has_more?: boolean };
+      }>(request).catch((error: unknown) => ({ code: thrownBusinessCode(error), data: undefined }));
+      await current();
+      if (signal.aborted) return;
+      if (result?.code === FEISHU_MESSAGE_DELETED_CODE) {
+        completeLegacyTopicLookup(userId, binding);
+        return;
+      }
+      if (result?.code !== 0) return;
+      const item = result.data?.items?.[0];
+      if (!item) {
+        if (result.data?.has_more === false) completeLegacyTopicLookup(userId, binding);
+        return;
+      }
+      if (item.chat_id !== lane.chatId || item.thread_id !== lane.threadId || !isFeishuMessageId(item.message_id)) return;
+      if (item.deleted) {
+        if (item.root_id === item.message_id || result.data?.has_more === false) completeLegacyTopicLookup(userId, binding);
+        return;
+      }
+      if (completeLegacyTopicLookup(userId, binding, item.message_id)) return item.message_id;
+    } finally {
+      lookups.delete(key);
+    }
+    return;
+  }
+  const signal = AbortSignal.timeout(3000);
+  const res = await client.request<{ code?: number; data?: { items?: GroupTopicMessage[] } }>({
+    method: 'GET', url: 'open-apis/im/v1/messages/' + encodeURIComponent(anchor.id), signal,
+  }).catch(() => undefined);
+  await current();
+  if (signal.aborted || res?.code !== 0) return;
+  const item = res.data?.items?.[0];
+  if (item && !item.deleted && item.message_id === anchor.id && item.chat_id === lane.chatId &&
+    item.thread_id === lane.threadId && (!anchor.isRoot || !item.root_id || item.root_id === anchor.id)) return anchor.id;
 }
 
 async function requireSendTarget(userId: string, opts?: { advanceRound?: boolean; threadTs?: string; replyTo?: ReplyPin }): Promise<SendTarget> {
@@ -1247,12 +1335,14 @@ export async function patchCardRaw(messageId: string, cardJson: unknown): Promis
 export async function sendCardRaw(
   userId: string,
   cardJson: unknown,
-  opts?: { threadTs?: string; advanceRound?: boolean; replyTo?: ReplyPin },
+  opts?: { threadTs?: string; advanceRound?: boolean; replyTo?: ReplyPin; assertCurrent?: () => void },
 ): Promise<{ messageId: string }> {
   return withSendTarget(userId, { advanceRound: true, ...opts }, (target) => createMessage(
     target,
     'interactive',
     JSON.stringify(cardJson),
+    undefined,
+    opts?.assertCurrent,
   ));
 }
 
@@ -2470,14 +2560,15 @@ export class FeishuApiError extends Error {
   readonly code: number | undefined;
   readonly httpStatus: number | undefined;
   readonly apiMsg: string;
-  readonly missingCardWritePermission: boolean;
-  constructor(args: { code?: number; httpStatus?: number; msg: string; missingCardWritePermission?: boolean }) {
+  readonly missingPermissions: readonly string[];
+  permissionApp?: Pick<BotCredentials, 'service' | 'appId'>;
+  constructor(args: { code?: number; httpStatus?: number; msg: string; missingPermissions?: readonly string[] }) {
     super(`feishu api ${args.httpStatus ?? ''} code=${args.code ?? '?'} ${args.msg}`.replace(/\s+/g, ' ').trim());
     this.name = 'FeishuApiError';
     this.code = args.code;
     this.httpStatus = args.httpStatus;
     this.apiMsg = args.msg;
-    this.missingCardWritePermission = args.missingCardWritePermission === true;
+    this.missingPermissions = args.code === 99991672 ? args.missingPermissions ?? [] : [];
   }
 }
 
@@ -2487,9 +2578,9 @@ function toFeishuApiError(err: unknown): FeishuApiError {
   if (r && (typeof r.status === 'number' || r.data)) {
     return new FeishuApiError({
       code: typeof r.data?.code === 'number' ? r.data.code : undefined,
-      missingCardWritePermission: missingCardWritePermission(r.data),
+      missingPermissions: missingFeishuPermissions(r.data),
       httpStatus: typeof r.status === 'number' ? r.status : undefined,
-      msg: r.data?.msg ?? (err instanceof Error ? err.message : String(err)),
+      msg: r.data?.code === 99991672 ? 'Feishu permission denied' : r.data?.msg ?? (err instanceof Error ? err.message : String(err)),
     });
   }
   return new FeishuApiError({ msg: err instanceof Error ? err.message : String(err) });
@@ -2497,8 +2588,8 @@ function toFeishuApiError(err: unknown): FeishuApiError {
 
 function unwrapApiResponse<T extends { code?: number; msg?: string }>(res: T): T {
   if (typeof res?.code === 'number' && res.code !== 0) {
-    throw new FeishuApiError({ code: res.code, httpStatus: 200, msg: res.msg ?? 'rejected',
-      missingCardWritePermission: missingCardWritePermission(res) });
+    throw new FeishuApiError({ code: res.code, httpStatus: 200, msg: res.code === 99991672 ? 'Feishu permission denied' : res.msg ?? 'rejected',
+      missingPermissions: missingFeishuPermissions(res) });
   }
   return res;
 }
@@ -2522,7 +2613,12 @@ export async function callApi(args: {
     });
     return unwrapApiResponse((res ?? {}) as { code?: number; msg?: string }) as Record<string, unknown>;
   } catch (err) {
-    throw toFeishuApiError(err);
+    const failure = toFeishuApiError(err);
+    const creds = S().creds;
+    if (failure.missingPermissions.length && S().client === c && creds) {
+      failure.permissionApp = { service: creds.service, appId: creds.appId };
+    }
+    throw failure;
   }
 }
 
