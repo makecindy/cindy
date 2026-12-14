@@ -5648,7 +5648,7 @@ export class AgentInputCoordinator {
       state.directSteeringItems.length === 0 &&
       state.acceptedSteersByUuid.size === 0 &&
       state.pendingEdits.size === 0 &&
-      state.queueEditLocks.length === 0 &&
+      state.queueEditLocks.size === 0 &&
       state.queueInteractionLocks.length === 0 &&
       state.interactionLocksPreservedOnStop.length === 0 &&
       state.activeTurn === null &&
