@@ -163,6 +163,8 @@ export function createHostIpcRoute(deps) {
     const requestReplyChecks = [];
     const ctx = Object.freeze({
       caller: audience,
+      ...(trustedNativeClient === true && stream && validDocument && documentPolicy.requiresDocumentLifetime(channel)
+        ? { nativeHostInstance: deps.instanceId } : {}),
       ...(callerDocument !== undefined ? { callerDocument } : {}),
       ...(trustedNativeClient && callerDocument && channel === 'maker:worker:project-context' && body.pickedProject?.path === body.args[1]
         && Array.isArray(body.pickedProject?.ancestors) && typeof body.pickedProject.canonical === 'string'

@@ -30,7 +30,7 @@ const h = vi.hoisted(() => ({
   ] as Array<Record<string, unknown>>,
 }));
 
-vi.mock('../../../../main/ownerContext.js', () => ({ ownerScopedPath: () => h.file }));
+vi.mock(import('../../../../main/ownerContext.js'), async original => ({ ...await original(), ownerScopedPath: () => h.file }));
 vi.mock('../../../../main/maker-host/logger-adapter.js', () => ({
   desktopMakerLogger: { child: () => ({ info: vi.fn(), warn: vi.fn() }) },
 }));
