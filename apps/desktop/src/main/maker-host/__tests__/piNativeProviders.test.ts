@@ -57,8 +57,46 @@ import {
 } from '../pi-host.js';
 import * as gatewayModelCatalog from '../pi-gateway-model-catalog.js';
 import { getActiveCatalog, setActiveCatalog, setCustomProviderConfigs, setCustomProviders, setDiscoveredCodexModels, setXdGatewayModels, setXaiDiscoveredModels, setLocalCatalogOverrides } from '../active-catalog.js';
+import { toPlainRuntimeModel } from '../../local-model-runtime/managedOllamaProvider.js';
 import { EMPTY_MODEL_CATALOG_OVERRIDES, sanitizeModelCatalogOverrides } from '../model-plane/localCatalogOverrides.js';
 import { deriveAvailableModels, resolvePiRuntimeModelDescriptor } from '../catalog-to-descriptors.js';
+
+it('projects manual levels, automatic levels and a binary Pi toggle from the active catalog', () => {
+  const cfg = {
+    id: 'local-test', name: 'Local', auth: { method: 'none' as const },
+    runtimes: { pi: { baseUrl: 'http://127.0.0.1:11434/v1', wireProtocol: 'openai-chat' as const, models: [
+      toPlainRuntimeModel('unknown'),
+      toPlainRuntimeModel('levels', 8192, { kind: 'levels', efforts: ['low', 'high'], defaultEffort: 'high' }),
+      toPlainRuntimeModel('binary', 8192, { kind: 'toggle' }),
+      toPlainRuntimeModel('disabled', 8192, { kind: 'unsupported' }),
+    ] } },
+  };
+  const provider = buildUserProvider(cfg, BUNDLED_CATALOG);
+  const resolve = () => buildPiNativeProvidersFromConfigs([cfg], () => null, undefined, undefined, getActiveCatalog()).providers[0].models;
+  try {
+    setCustomProviders([provider]);
+    const automatic = resolve();
+    expect(automatic[0].reasoning).toBe(false);
+    expect(automatic[1]).toMatchObject({ reasoning: true, thinkingLevelMap: { low: 'low', medium: null, high: 'high' } });
+    expect(automatic[2]).toMatchObject({ reasoning: true, thinkingLevelMap: { off: 'none', xhigh: 'medium' } });
+    expect(automatic[3].reasoning).toBe(false);
+    const patch = (id: string) => encodeURIComponent(provider.id) + ':' + id;
+    setLocalCatalogOverrides(sanitizeModelCatalogOverrides({ version: 1, patches: {
+      [patch('unknown')]: { perAgent: { pi: { reasoningOverride: 'low-medium-high' } } },
+      [patch('levels')]: { perAgent: { pi: { reasoningOverride: 'omit' } } },
+      [patch('disabled')]: { perAgent: { pi: { reasoningOverride: 'low-high' } } },
+    } }).overrides);
+    const manual = resolve();
+    expect(manual[0]).toMatchObject({ reasoning: true, thinkingLevelMap: { low: 'low', medium: 'medium', high: 'high' } });
+    expect(manual[1].reasoning).toBe(false);
+    expect(manual[3].reasoning).toBe(false);
+    setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+    expect(resolve()).toEqual(automatic);
+  } finally {
+    setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+    setCustomProviders([]);
+  }
+});
 
 type Cfg = Parameters<typeof buildPiNativeProvidersFromConfigs>[0][number];
 
