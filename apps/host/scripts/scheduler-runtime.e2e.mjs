@@ -556,7 +556,30 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     onUndispatchedUserTurn: queue.cancelUndispatchedHostTurn,
   };
   await hostScheduler.start(startup);
-  const invoke = (method, ...args) => hostScheduler.operations['maker:schedule:' + method](...args);
+  const waitForRunSettled = (runId) => {
+    const scheduler = hostScheduler.mcp.getScheduler();
+    if (!scheduler) return Promise.resolve();
+    const isInflight = () => scheduler.getRuntimeSnapshot().inFlightRuns.some(run => run.runId === runId);
+    if (!isInflight()) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        scheduler.off('runtime-state', onState);
+        reject(new Error(`scheduled run ${runId} did not settle`));
+      }, 30_000);
+      const onState = () => {
+        if (isInflight()) return;
+        clearTimeout(timeout);
+        scheduler.off('runtime-state', onState);
+        resolve();
+      };
+      scheduler.on('runtime-state', onState);
+    });
+  };
+  const invoke = async (method, ...args) => {
+    const result = await hostScheduler.operations['maker:schedule:' + method](...args);
+    if (method === 'run-now' && result?.runId) await waitForRunSettled(result.runId);
+    return result;
+  };
   const input = {
     name: 'Headless Agent timer', prompt: 'fixture prompt', kind: 'cron',
     cronExpr: '0 9 * * *', timezone: 'UTC', recurring: false, manual: true, intervalMs: 150,
@@ -1099,7 +1122,8 @@ setInterval(() => {}, 1000);
       assert.match(rejected.error.message, /does not support/);
       assert.deepEqual(await call('maker:schedule:get', selectionPlan.id), savedPlan);
     }
-    await call('maker:schedule:run-now', selectionPlan.id);
+    const firstSelectionRun = await call('maker:schedule:run-now', selectionPlan.id);
+    await waitForRunSettled(firstSelectionRun.runId);
     const [updatedRun] = await call('maker:schedule:list-runs', selectionPlan.id, 1);
     assert.equal(updatedRun.status, 'success', JSON.stringify(updatedRun));
     assert.deepEqual(remoteSendSettings.at(-1), { model: 'fixture-model', effort: 'high', fastMode: true });
@@ -1107,7 +1131,8 @@ setInterval(() => {}, 1000);
       ['live', 'model'], ['live', 'effort'], ['live', 'Fast at runtime'],
       ['cold', 'provider'], ['cold', 'Fast'], ['cold', 'Fast at runtime'], ['cold', null],
     ]) {
-      await call('maker:schedule:run-now', selectionPlan.id);
+      const boundaryRun = await call('maker:schedule:run-now', selectionPlan.id);
+      await waitForRunSettled(boundaryRun.runId);
       const [raceRun] = await call('maker:schedule:list-runs', selectionPlan.id, 1);
       assert.equal(raceRun.status, 'success', JSON.stringify(raceRun));
       const raceId = raceRun.sessionId;
@@ -1167,7 +1192,8 @@ setInterval(() => {}, 1000);
       ['live', 'source revoked after apply'], ['cold', 'Fast withdrawn after apply'],
       ['live', 'wrong receipt device'], ['cold', 'wrong receipt device'],
     ]) {
-      await call('maker:schedule:run-now', selectionPlan.id);
+      const runtimeRun = await call('maker:schedule:run-now', selectionPlan.id);
+      await waitForRunSettled(runtimeRun.runId);
       const [run] = await call('maker:schedule:list-runs', selectionPlan.id, 1);
       assert.equal(run.status, 'success', JSON.stringify(run));
       const id = run.sessionId;
@@ -1755,17 +1781,15 @@ setInterval(() => {}, 1000);
   const [manualProject] = (await invoke('list')).filter(row => row.projectConfigId === manualConfig.id);
   const beforeManual = sent.length;
   projectBootstrapBarrier = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
-  const manualFire = invoke('run-now', manualProject.id);
+  const manualFire = await hostScheduler.operations['maker:schedule:run-now'](manualProject.id);
   try {
-    await Promise.race([projectBootstrapBarrier.entered.promise, manualFire.then(() => {
-      assert.fail('the manual fire did not reach session preparation');
-    })]);
+    await projectBootstrapBarrier.entered.promise;
     homeGeneration++;
     projectBootstrapBarrier.release.resolve();
-    const { runId } = await manualFire;
+    await waitForRunSettled(manualFire.runId);
     assert.equal((await invoke('get', manualProject.id)).nextFireAt, undefined);
     const [manualRun] = await invoke('list-runs', manualProject.id, 5);
-    assert.equal(manualRun?.id, runId);
+    assert.equal(manualRun?.id, manualFire.runId);
     assert.equal(manualRun?.status, 'skipped', 'manual interruption must be visible without a retry');
     projectEngine.clock.now = () => projectNow() + 600_000;
     await projectEngine.tick();

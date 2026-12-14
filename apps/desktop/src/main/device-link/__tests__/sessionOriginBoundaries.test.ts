@@ -218,7 +218,12 @@ describe('session-level origin persistence and privacy boundaries', () => {
     });
     expect(redactSharedGuestPush('local-db:sessions:patched', {
       sessionId: 'shared-1',
-      patch: { createdBySession: row.createdBySession, modelGroupCurrentBinding: row.modelGroupCurrentBinding, runtimeLastRouteChange: row.runtimeLastRouteChange },
+      patch: {
+        createdBySession: row.createdBySession,
+        modelGroupBinding: row.modelGroupBinding,
+        modelGroupCurrentBinding: row.modelGroupCurrentBinding,
+        runtimeLastRouteChange: row.runtimeLastRouteChange,
+      },
     })).toEqual({ sessionId: 'shared-1', patch: { createdBySession: null } });
   });
 
