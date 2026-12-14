@@ -386,6 +386,95 @@ describe('plugin engines with the settings from Settings → Model providers', (
     expect(whenXaiDisconnected.map((item) => item.providerId)).toEqual([`acp-plugin:${KEY}`]);
   });
 
+  it('excludes xAI subscription routes when a harness lacks openai-responses support while keeping custom Anthropic providers', async () => {
+    const grok: PluginHarness = {
+      key: 'grok-acp:grok',
+      ghostId: 'grok-acp',
+      harnessId: 'grok',
+      name: 'Grok Harness',
+      protocol: 'acp',
+      availability: { state: 'available' },
+      hostModelRouting: { protocols: ['openai-responses'], providers: ['xai'] },
+      hostModelRoutingDeclared: true,
+    };
+    const anthropicOnly: PluginHarness = {
+      key: 'claude-acp:claude',
+      ghostId: 'claude-acp',
+      harnessId: 'claude',
+      name: 'Anthropic Only Harness',
+      protocol: 'acp',
+      availability: { state: 'available' },
+      hostModelRouting: { protocols: ['anthropic-messages'] },
+      hostModelRoutingDeclared: true,
+    };
+    const multiProtocol: PluginHarness = {
+      key: 'multi-acp:multi',
+      ghostId: 'multi-acp',
+      harnessId: 'multi',
+      name: 'Multi Protocol Harness',
+      protocol: 'acp',
+      availability: { state: 'available' },
+      hostModelRouting: { protocols: ['openai-responses', 'anthropic-messages'] },
+      hostModelRoutingDeclared: true,
+    };
+    register([grok, anthropicOnly, multiProtocol]);
+
+    const bundledProviders = buildRegistry(BUNDLED_CATALOG, { xai: true });
+    const secondaryXai: ProviderView = {
+      ...bundledProviders.find((item) => item.id === 'xai')!,
+      id: 'xai-work',
+      name: 'xAI Work',
+      source: 'user',
+      auth: { method: 'oauth', native: 'xai' },
+    };
+    const customAnthropic: ProviderView = {
+      id: 'xai-custom-messages',
+      name: 'Custom Messages Relay',
+      source: 'user',
+      connected: true,
+      agents: ['claude-code'],
+      auth: { method: 'apiKey' },
+      routing: {
+        'claude-code': {
+          upstream: 'https://messages.invalid/v1',
+          wireProtocol: 'anthropic-messages',
+          authStrategy: 'api-key-header',
+        },
+      },
+      models: {
+        'claude-code': [
+          {
+            id: 'claude-relay-1',
+            name: 'Claude Relay 1',
+            contextWindow: 200_000,
+            efforts: ['low', 'high'],
+            defaultEffort: 'high',
+            status: 'active',
+          },
+        ],
+      },
+    };
+
+    const discovered = pluginEngineDescriptors(listPluginEngineViews(), {
+      hostModelCatalog: {
+        providers: [...bundledProviders, secondaryXai, customAnthropic],
+      },
+    });
+    const providerIds = discovered.map((item) => item.providerId);
+    expect(providerIds).toContain('acp-plugin:grok-acp:grok@xai');
+    expect(providerIds).toContain('acp-plugin:grok-acp:grok@xai-work');
+    expect(providerIds).toContain('acp-plugin:multi-acp:multi@xai');
+    expect(providerIds).toContain('acp-plugin:multi-acp:multi@xai-work');
+    expect(providerIds).toContain('acp-plugin:claude-acp:claude@xai-custom-messages');
+    expect(providerIds).not.toContain('acp-plugin:claude-acp:claude@xai');
+    expect(providerIds).not.toContain('acp-plugin:claude-acp:claude@xai-work');
+
+    const multiXai = discovered.find((item) => item.providerId === 'acp-plugin:multi-acp:multi@xai')!;
+    const grok420 = multiXai.models.find((model) => model.id === 'xai/grok-4.20' || model.id === 'grok-4.20');
+    expect(grok420).toBeDefined();
+    expect(grok420!.efforts).toEqual(['low', 'medium', 'high']);
+  });
+
   it('keeps the default unavailable when all listed models are turned off', async () => {
     const ipc = register([dsh({ hostModelRouting: { protocols: ['openai-responses'] }, hostModelRoutingDeclared: true })]);
     await ipc.set({ key: KEY, models: { ids: ['deepseek-v4', 'deepseek-lite'], disabled: true } });

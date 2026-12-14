@@ -370,6 +370,7 @@ export function matchingHostRoutedPluginHarnesses<T extends HostRoutedPluginEngi
   }
   if (!isByok && entryProtocols.size === 0) return [];
   const isXaiSubscription = () => isHostModelXaiSubscription(entry.providerId, provider);
+  const xaiSubscription = !isByok && isXaiSubscription();
   return engines.filter((engine) => {
     if (engine.deviceId) return false;
     if (engine.accountProviderOf || engine.key.includes('~')) return false;
@@ -387,8 +388,22 @@ export function matchingHostRoutedPluginHarnesses<T extends HostRoutedPluginEngi
     if (engine.boundByokModels !== undefined) return false;
     const routing = engine.hostModelRouting;
     if (!routing || !matchesHostModelProviderAllowlist(routing.providers, entry.providerId, { xai: isXaiSubscription })) return false;
-    return routing.protocols.some((protocol) => entryProtocols.has(protocol));
+    const protocols = xaiSubscription
+      ? routing.protocols.filter((protocol) => protocol === 'openai-responses')
+      : routing.protocols;
+    return protocols.some((protocol) => entryProtocols.has(protocol));
   });
+}
+
+function hostRoutedEffectiveProtocols(
+  engine: Pick<PluginEngineView, 'hostModelRouting'>,
+  provider?: HostModelProviderIdentity | null,
+): readonly string[] {
+  const protocols = engine.hostModelRouting?.protocols ?? [];
+  if (provider?.auth?.native === 'xai') {
+    return protocols.filter((protocol) => protocol === 'openai-responses');
+  }
+  return protocols;
 }
 
 function pickHostRoutedPluginHarnessCapability<
@@ -400,12 +415,13 @@ function pickHostRoutedPluginHarnessCapability<
     capabilities: Partial<Record<string, TCap>>;
   },
   preferredAgent?: string | null,
+  provider?: HostModelProviderIdentity | null,
 ): TCap | undefined {
   if (entry.providerId?.startsWith('byok-')) {
     return supportsPluginEngineHostProvider(engine, entry.providerId) ? entry.capabilities['claude-code'] : undefined;
   }
-  const supported = engine.hostModelRouting?.protocols;
-  if (!supported?.length) return undefined;
+  const supported = hostRoutedEffectiveProtocols(engine, provider);
+  if (!supported.length) return undefined;
   const supportedSet = new Set<string>(supported);
   const matches = (cap: TCap | undefined): boolean =>
     Boolean(cap && outboundApiProtocols(cap.outboundApi).some((protocol) => supportedSet.has(protocol)));
@@ -432,9 +448,10 @@ export function resolveHostRoutedPluginHarnessModelId(
   },
   preferredAgent?: string | null,
   fallbackModelId?: string | null,
+  provider?: HostModelProviderIdentity | null,
 ): string {
   if (entry.providerId?.startsWith("byok-") && engine.boundByokModels !== undefined) return entry.modelId;
-  const matched = pickHostRoutedPluginHarnessCapability(engine, entry, preferredAgent);
+  const matched = pickHostRoutedPluginHarnessCapability(engine, entry, preferredAgent, provider);
   if (matched) {
     if (preferredAgent && matched === entry.capabilities[preferredAgent]) {
       return matched.wireModelId ?? fallbackModelId ?? entry.modelId;
@@ -453,6 +470,7 @@ export function resolveHostRoutedPluginHarnessModelIds(
     candidates?: readonly string[];
     capabilities: Partial<Record<string, { outboundApi?: string | null; wireModelId?: string | null }>>;
   },
+  provider?: HostModelProviderIdentity | null,
 ): Array<{ agent: string | null; modelId: string }> {
   const orderedAgents: string[] = [];
   const pushAgent = (agent: string | null | undefined) => {
@@ -473,13 +491,14 @@ export function resolveHostRoutedPluginHarnessModelIds(
       entry,
       agent,
       cap?.wireModelId ?? entry.modelId,
+      provider,
     );
     if (!modelId || seen.has(modelId)) continue;
     seen.add(modelId);
     resolved.push({ agent, modelId });
   }
   if (resolved.length === 0) {
-    const fallback = resolveHostRoutedPluginHarnessModelId(engine, entry, entry.recommended, entry.modelId);
+    const fallback = resolveHostRoutedPluginHarnessModelId(engine, entry, entry.recommended, entry.modelId, provider);
     if (fallback) resolved.push({ agent: entry.recommended ?? null, modelId: fallback });
   }
   return resolved;
@@ -502,9 +521,10 @@ export function resolveHostRoutedPluginHarnessEfforts(
     >;
   },
   preferredAgent?: string | null,
+  provider?: HostModelProviderIdentity | null,
 ): { efforts: PluginEngineEffort[]; defaultEffort: PluginEngineEffort | '' } {
-  const supported = engine.hostModelRouting?.protocols;
-  if (!supported?.length) return { efforts: [], defaultEffort: '' };
+  const supported = hostRoutedEffectiveProtocols(engine, provider);
+  if (!supported.length) return { efforts: [], defaultEffort: '' };
   const supportedSet = new Set<string>(supported);
   const effortSet = new Set<PluginEngineEffort>();
   for (const cap of Object.values(entry.capabilities)) {
@@ -514,7 +534,7 @@ export function resolveHostRoutedPluginHarnessEfforts(
     }
   }
   const efforts = PLUGIN_ENGINE_EFFORTS.filter((effort) => effortSet.has(effort));
-  const matched = pickHostRoutedPluginHarnessCapability(engine, entry, preferredAgent);
+  const matched = pickHostRoutedPluginHarnessCapability(engine, entry, preferredAgent, provider);
   const declaredDefault = matched?.defaultEffort;
   const defaultEffort = isPluginEngineEffort(declaredDefault) && efforts.includes(declaredDefault)
     ? declaredDefault

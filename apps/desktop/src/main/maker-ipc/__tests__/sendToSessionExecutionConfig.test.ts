@@ -1240,6 +1240,133 @@ describe('resolveSendToSessionCreateRoute', () => {
         });
         expect(readLocalHostModelCatalog).not.toHaveBeenCalled();
       });
+
+      it('rejects xAI subscription routes for harnesses lacking openai-responses while allowing custom Anthropic providers', async () => {
+        const anthropicOnlyEngine = grokEngine({
+          key: 'claude-acp:claude',
+          providerId: 'acp-plugin:claude-acp:claude',
+          ghostId: 'claude-acp',
+          harnessId: 'claude',
+          name: 'Anthropic Only Harness',
+          hostModelRouting: { protocols: ['anthropic-messages'] },
+        });
+        const multiProtocolEngine = grokEngine({
+          key: 'multi-acp:multi',
+          providerId: 'acp-plugin:multi-acp:multi',
+          ghostId: 'multi-acp',
+          harnessId: 'multi',
+          name: 'Multi Protocol Harness',
+          hostModelRouting: { protocols: ['openai-responses', 'anthropic-messages'] },
+        });
+        const baseXai = buildRegistry(BUNDLED_CATALOG, { xai: true }).find((item) => item.id === 'xai')!;
+        const secondaryXai: ProviderView = {
+          ...baseXai,
+          id: 'xai-work',
+          name: 'xAI Work',
+          source: 'user',
+          auth: { method: 'oauth', native: 'xai' },
+        };
+        const customAnthropic: ProviderView = {
+          id: 'custom-anthropic',
+          name: 'Custom Anthropic',
+          source: 'user',
+          connected: true,
+          agents: ['claude-code'],
+          auth: { method: 'apiKey' },
+          routing: {
+            'claude-code': {
+              upstream: 'https://messages.invalid/v1',
+              wireProtocol: 'anthropic-messages',
+              authStrategy: 'api-key-header',
+            },
+          },
+          models: {
+            'claude-code': [
+              {
+                id: 'claude-relay-1',
+                name: 'Claude Relay 1',
+                contextWindow: 200_000,
+                efforts: ['low', 'high'],
+                defaultEffort: 'high',
+                status: 'active',
+              },
+            ],
+          },
+        };
+        const deps = {
+          ...pluginDeps({ local: [anthropicOnlyEngine, multiProtocolEngine] }),
+          readLocalHostModelCatalog: vi.fn(async () => hostCatalog({ xai: true }, {}, [secondaryXai, customAnthropic])),
+        };
+
+        for (const hostId of ['xai', 'xai-work']) {
+          for (const model of ['grok-4.7', 'xai/grok-4.7']) {
+            expect(await resolveSendToSessionCreateRoute({
+              source: fableSource(),
+              sourceAgentDeviceId: null,
+              sourceIsSsh: false,
+              overrides: {
+                agentKind: 'acp',
+                providerId: `acp-plugin:claude-acp:claude@${hostId}`,
+                model,
+              },
+            }, deps)).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
+          }
+        }
+
+        expect(await resolveSendToSessionCreateRoute({
+          source: fableSource(),
+          sourceAgentDeviceId: null,
+          sourceIsSsh: false,
+          overrides: {
+            agentKind: 'acp',
+            providerId: 'acp-plugin:claude-acp:claude@custom-anthropic',
+            model: 'claude-relay-1',
+            effort: 'high',
+          },
+        }, deps)).toMatchObject({
+          ok: true,
+          config: {
+            agentKind: 'acp',
+            providerId: 'acp-plugin:claude-acp:claude@custom-anthropic',
+            model: 'claude-relay-1',
+            effort: 'high',
+            fastMode: false,
+          },
+        });
+
+        expect(await resolveSendToSessionCreateRoute({
+          source: fableSource(),
+          sourceAgentDeviceId: null,
+          sourceIsSsh: false,
+          overrides: {
+            agentKind: 'acp',
+            providerId: 'acp-plugin:multi-acp:multi@xai',
+            model: 'xai/grok-4.20',
+            effort: 'xhigh',
+          },
+        }, deps)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+
+        expect(await resolveSendToSessionCreateRoute({
+          source: fableSource(),
+          sourceAgentDeviceId: null,
+          sourceIsSsh: false,
+          overrides: {
+            agentKind: 'acp',
+            providerId: 'acp-plugin:multi-acp:multi@xai',
+            model: 'xai/grok-4.20',
+            effort: 'high',
+          },
+        }, deps)).toMatchObject({
+          ok: true,
+          config: {
+            agentKind: 'acp',
+            providerId: 'acp-plugin:multi-acp:multi@xai',
+            model: 'xai/grok-4.20',
+            effort: 'high',
+            fastMode: false,
+          },
+        });
+      });
     });
   });
 });

@@ -446,6 +446,13 @@ function resolveHostRoutedPluginEngineConfig(params: {
       message: `${engine.name} 不支持绑定宿主模型供应商 "${hostProviderId}"，请重新选择模型或引擎。`,
     };
   }
+  if (isXaiSub(hostProviderId) && !engine.hostModelRouting?.protocols.includes('openai-responses')) {
+    return {
+      ok: false,
+      errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+      message: `${engine.name} 不支持宿主模型供应商 "${hostProviderId}" 所需的 openai-responses 协议，请重新选择模型或引擎。`,
+    };
+  }
   if (isProviderDisabled(hostModelAccess, hostProviderId) || provider?.suspended === true) {
     return {
       ok: false,
@@ -505,6 +512,7 @@ function resolveHostRoutedPluginEngineConfig(params: {
       entry,
       entry.recommended,
       entry.capabilities[entry.recommended]?.wireModelId ?? entry.modelId,
+      provider,
     );
     if (
       canonicalId
@@ -515,14 +523,14 @@ function resolveHostRoutedPluginEngineConfig(params: {
     ) {
       canonicalValidModels.push(canonicalId);
     }
-    for (const { agent: candidateAgent, modelId: candidateModelId } of resolveHostRoutedPluginHarnessModelIds(engine, entry)) {
+    for (const { agent: candidateAgent, modelId: candidateModelId } of resolveHostRoutedPluginHarnessModelIds(engine, entry, provider)) {
       if (!candidateModelId || candidateModelId === PLUGIN_ENGINE_DEFAULT_MODEL) continue;
       if (isHostRoutedModelDisabled(hostProviderId, candidateModelId, hostModelAccess, provider)) continue;
       if (!supportsPluginEngineHostModel(engine, hostProviderId, candidateModelId, isXaiSub)) continue;
       if (compatibleModels.has(candidateModelId)) continue;
       compatibleModels.set(
         candidateModelId,
-        resolveHostRoutedPluginHarnessEfforts(engine, entry, candidateAgent ?? entry.recommended),
+        resolveHostRoutedPluginHarnessEfforts(engine, entry, candidateAgent ?? entry.recommended, provider),
       );
     }
   }

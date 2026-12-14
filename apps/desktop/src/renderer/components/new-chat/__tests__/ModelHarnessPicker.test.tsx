@@ -382,6 +382,21 @@ describe('model harness choices', () => {
       ),
     ).toEqual([chatHarness]);
 
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [grokEngine, anthropicHarness, chatHarness],
+        {
+          providerId: 'xai',
+          capabilities: {
+            codex: { outboundApi: 'openai-responses' },
+            'claude-code': { outboundApi: 'anthropic-messages' },
+          },
+        },
+        null,
+        { source: 'builtin', auth: { native: 'xai' } },
+      ),
+    ).toEqual([grokEngine]);
+
     const approvedMessages = { ...anthropicHarness, byokModelRelay: true as const };
     expect(matchingHostRoutedPluginHarnesses(
       [anthropicHarness, { ...approvedMessages, hostModelRouting: undefined },

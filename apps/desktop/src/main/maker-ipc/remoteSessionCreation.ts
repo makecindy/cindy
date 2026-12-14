@@ -4,8 +4,14 @@ import type { openSession, OpenedSessionRow } from '../localDb/sessionOpening.js
 import type { TaskActionDeliveryGuard } from './taskActionAuthorization.js';
 import type { RemoteSessionCreation, RemoteSessionCreated } from '../../shared/remoteSessionCreation.js';
 import { resolveSessionExecutionSelection, type SessionExecutionSelection } from './sessionExecutionSelection.js';
-import { resolveSendToSessionPluginEngineConfig } from './sendToSessionExecutionConfig.js';
-import type { PluginEngineView } from '../../shared/pluginEngines.js';
+import {
+  resolveSendToSessionPluginEngineConfig,
+  type SendToSessionHostModelCatalog,
+} from './sendToSessionExecutionConfig.js';
+import {
+  pluginEngineHostProviderIdFromProviderId,
+  type PluginEngineView,
+} from '../../shared/pluginEngines.js';
 import type { SessionCreatedBy } from '../../shared/sessionOrigin.js';
 import type { HandoffWorkingDirValidation } from './handoffWorkingDir.js';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
@@ -26,6 +32,7 @@ export function createRemoteSessionExecutionResolver(deps: {
   readDefault(): SessionExecutionSelection | undefined;
   readRemoteRouting(deviceId: string, agent: AgentKind): Promise<Parameters<typeof resolveSessionExecutionSelection>[0]['providerRouting']>;
   readLocalPluginEngines?: () => readonly PluginEngineView[];
+  readLocalHostModelCatalog?: () => Promise<SendToSessionHostModelCatalog>;
   readRemotePluginEngines?: (deviceId: string) => Promise<readonly PluginEngineView[]>;
 }) {
   return async (input: RemoteSessionCreation): Promise<Execution> => {
@@ -35,11 +42,22 @@ export function createRemoteSessionExecutionResolver(deps: {
         throw Object.assign(new Error('无效的插件引擎运行位置。'), { code: 'INVALID_ARGS' });
       }
       let engines: readonly PluginEngineView[];
+      let hostModelCatalog: SendToSessionHostModelCatalog | undefined;
       if (!deviceId) {
         if (!deps.readLocalPluginEngines) {
           throw Object.assign(new Error('Plugin engines are not supported on this computer'), { code: 'UNSUPPORTED_CAPABILITY' });
         }
         engines = deps.readLocalPluginEngines();
+        if (pluginEngineHostProviderIdFromProviderId(input.providerId?.trim()) && deps.readLocalHostModelCatalog) {
+          try {
+            hostModelCatalog = await deps.readLocalHostModelCatalog();
+          } catch (error) {
+            throw Object.assign(
+              new Error(`Cannot read host model catalog: ${error instanceof Error ? error.message : String(error)}`),
+              { code: 'PROVIDER_ROUTE_UNAVAILABLE' },
+            );
+          }
+        }
       } else {
         if (!deps.readRemotePluginEngines) {
           throw Object.assign(new Error(`Cannot read plugin engines of provider_device_id "${deviceId}"`), { code: 'PROVIDER_ROUTE_UNAVAILABLE' });
@@ -65,6 +83,7 @@ export function createRemoteSessionExecutionResolver(deps: {
         engines,
         agentDeviceId: deviceId,
         locationChanged: Boolean(deviceId),
+        ...(hostModelCatalog ? { hostModelCatalog } : {}),
       });
       if (!resolved.ok) throw Object.assign(new Error(resolved.message), { code: resolved.errorCode });
       return {

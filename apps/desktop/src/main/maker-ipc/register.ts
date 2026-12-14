@@ -16278,6 +16278,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         },
         readRemoteRouting: async (id, agent) => deviceWorkerRoutingContext(await readDeviceProviderViews(remoteBackgroundInvoke, id), agent),
         readLocalPluginEngines: () => listPluginEngineViews(),
+        readLocalHostModelCatalog: async () => ({
+          providers: await getDesktopProviderService({ allowSideEffects: false }).listProviders({
+            allowSideEffects: false,
+            snapshotOnly: true,
+            includeAccountPresentation: false,
+            includeMediaReadiness: false,
+          }),
+          hostModelAccess: readModelDisableOverrides(),
+        }),
         readRemotePluginEngines: (id) => readOfferedRemotePluginEngines(id),
       }),
       prepareWorktree: async (id, directory, baseRef) => {

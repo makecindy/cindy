@@ -391,4 +391,47 @@ describe('local companion host-routed plugin harness dispatch (#17572)', () => {
       errorCode: 'INVALID_ARGS',
     });
   });
+
+  it('does not advertise or dispatch built-in xAI routes for anthropic-messages-only harnesses lacking openai-responses', async () => {
+    const anthropicOnlyHarness: PluginHarness = {
+      key: '_root__claude-acp:claude',
+      ghostId: '_root__claude-acp',
+      harnessId: 'claude',
+      name: 'Claude Messages Harness',
+      protocol: 'acp',
+      availability: { state: 'available', version: '0.1.0' },
+      hostModelRouting: { protocols: ['anthropic-messages'] },
+      hostModelRoutingDeclared: true,
+    };
+    host.harnesses = [grokHarness(), anthropicOnlyHarness];
+    const env = makeDeps({ xai: true });
+
+    const registry = new XdtHelperToolRegistry();
+    registerListAvailableModelsTool(registry, {
+      listAvailableModels: async () => ({
+        ok: true,
+        agentDeviceId: null,
+        pluginEngines: pluginEngineDescriptors(listPluginEngineViews(), {
+          hostModelCatalog: {
+            providers: env.providers,
+            hostModelAccess: env.hostModelAccess,
+          },
+        }),
+      }),
+    });
+
+    const payload = parseMcpPayload(await registry.call('list_available_models', { agent: 'acp' }));
+    expect(payload.plugin_engines?.map((item) => item.provider_id)).toEqual([`acp-plugin:${GROK_KEY}@xai`]);
+
+    expect(await resolveSendToSessionCreateRoute({
+      source: { agentKind: 'claude-code', model: 'claude-opus-5', fastMode: false },
+      sourceAgentDeviceId: null,
+      sourceIsSsh: false,
+      overrides: {
+        agentKind: 'acp',
+        providerId: 'acp-plugin:_root__claude-acp:claude@xai',
+        model: 'xai/grok-4.7',
+      },
+    }, env.routeDeps)).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
+  });
 });

@@ -440,11 +440,12 @@ function hostRoutedPluginEngineDescriptors(
         entry,
         entry.recommended,
         entry.capabilities[entry.recommended]?.wireModelId ?? entry.modelId,
+        provider,
       );
       if (!routedModelId || routedModelId === PLUGIN_ENGINE_DEFAULT_MODEL) continue;
       if (!supportsPluginEngineHostModel(view, provider.id, routedModelId, isXaiSub)) continue;
       if (isHostRoutedModelDisabled(provider.id, routedModelId, hostModelAccess, provider)) continue;
-      const { efforts } = resolveHostRoutedPluginHarnessEfforts(view, entry, entry.recommended);
+      const { efforts } = resolveHostRoutedPluginHarnessEfforts(view, entry, entry.recommended, provider);
       addModel(view, provider, {
         id: routedModelId,
         label: entry.displayName,

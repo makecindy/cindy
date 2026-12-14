@@ -1,3 +1,4 @@
+import { BUNDLED_CATALOG, buildRegistry, type ModelDisableOverrides } from '@cindy/model-providers';
 import { createModelGroupSessionStart } from '../../model-groups/sessionStart.js';
 import { createRemoteSessionOpener, createRemoteSessionExecutionResolver } from '../remoteSessionCreation.js';
 import { validateHandoffWorkingDir } from '../handoffWorkingDir.js';
@@ -526,6 +527,177 @@ describe('maker:session:handoff (receiving computer)', () => {
     expect(resolveLocal).not.toHaveBeenCalled();
     expect(insert).toHaveBeenCalledOnce();
     expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('resolves destination-local host-routed plugin-engine creation for pure and hybrid harnesses and enforces host catalog checks', async () => {
+    const pureKey = 'grok-acp:grok';
+    const hybridKey = 'hybrid-acp:hybrid';
+    const anthropicKey = 'anthropic-acp:claude';
+    const pureEngine = {
+      key: pureKey,
+      providerId: `acp-plugin:${pureKey}`,
+      ghostId: 'grok-acp',
+      harnessId: 'grok',
+      name: 'Grok Harness',
+      availability: { state: 'available' as const },
+      suspended: true as const,
+      models: [],
+      permissionModes: [{ id: 'ask' as const, displayName: 'Ask' }],
+      defaultPermissionMode: 'ask' as const,
+      hostModelRouting: { protocols: ['openai-responses' as const], providers: ['xai'] },
+      hostModelRoutingDeclared: true as const,
+    };
+    const hybridEngine = {
+      key: hybridKey,
+      providerId: `acp-plugin:${hybridKey}`,
+      ghostId: 'hybrid-acp',
+      harnessId: 'hybrid',
+      name: 'Hybrid Harness',
+      availability: { state: 'available' as const },
+      models: [{ id: 'hybrid-own', displayName: 'Hybrid Own' }],
+      permissionModes: [{ id: 'default' as const, displayName: 'Default' }],
+      defaultPermissionMode: 'default' as const,
+      hostModelRouting: { protocols: ['openai-responses' as const] },
+      hostModelRoutingDeclared: true as const,
+    };
+    const anthropicOnlyEngine = {
+      key: anthropicKey,
+      providerId: `acp-plugin:${anthropicKey}`,
+      ghostId: 'anthropic-acp',
+      harnessId: 'claude',
+      name: 'Anthropic Only Harness',
+      availability: { state: 'available' as const },
+      models: [],
+      permissionModes: [{ id: 'ask' as const, displayName: 'Ask' }],
+      defaultPermissionMode: 'ask' as const,
+      hostModelRouting: { protocols: ['anthropic-messages' as const] },
+      hostModelRoutingDeclared: true as const,
+    };
+
+    const runCase = async (params: {
+      providerId: string;
+      model: string;
+      effort?: 'low' | 'medium' | 'high';
+      agentDeviceId?: string;
+      connected?: Record<string, boolean>;
+      hostModelAccess?: ModelDisableOverrides;
+      catalogThrows?: boolean;
+    }) => {
+      const { id, deps, insert, rows } = creationFixture();
+      const readLocalHostModelCatalog = vi.fn(async () => {
+        if (params.catalogThrows) throw new Error('provider service unavailable');
+        const hostModelAccess = params.hostModelAccess ?? {};
+        return {
+          providers: buildRegistry(BUNDLED_CATALOG, params.connected ?? { xai: true }, {}, hostModelAccess),
+          hostModelAccess,
+        };
+      });
+      deps.resolveExecution = createRemoteSessionExecutionResolver({
+        isSelfDeviceId: (deviceId) => deviceId === 'destination-self',
+        resolveLocal: vi.fn(),
+        readDefault: () => undefined,
+        readRemoteRouting: vi.fn(),
+        readLocalPluginEngines: () => [pureEngine, hybridEngine, anthropicOnlyEngine],
+        readRemotePluginEngines: async () => [pureEngine, hybridEngine],
+        readLocalHostModelCatalog,
+      });
+      const send = vi.fn(async () => ({
+        ok: true as const, agentKind: 'acp', wakeKind: 'queued' as const,
+        targetTitle: null, targetLastUserSendAt: null,
+      }));
+      const handle = createSessionHandoffHandler({
+        create: createRemoteSessionOpener(deps), supportsPluginEngineCreate: true, send, validate: async () => true,
+      });
+      const result = await handle('source-device', {
+        ...request,
+        sessionId: id,
+        action: 'create',
+        create: {
+          permissionMode: 'ask',
+          agentKind: 'acp',
+          providerId: params.providerId,
+          model: params.model,
+          ...(params.effort ? { effort: params.effort } : {}),
+          ...(params.agentDeviceId ? { agentDeviceId: params.agentDeviceId } : {}),
+        },
+      });
+      return { id, result, rows, insert, send, readLocalHostModelCatalog };
+    };
+
+    const pureSuccess = await runCase({
+      providerId: `acp-plugin:${pureKey}@xai`,
+      model: 'grok-4.7',
+      effort: 'high',
+    });
+    expect(pureSuccess.result).toMatchObject({
+      ok: true, wakeKind: 'created', agentKind: 'acp',
+      providerId: `acp-plugin:${pureKey}@xai`, model: 'grok-4.7', effort: 'high', fastMode: false, agentDeviceId: null,
+    });
+    expect(pureSuccess.rows.get(pureSuccess.id)).toMatchObject({
+      agentKind: 'acp', providerId: `acp-plugin:${pureKey}@xai`, model: 'grok-4.7', effort: 'high',
+    });
+    expect(pureSuccess.readLocalHostModelCatalog).toHaveBeenCalledTimes(1);
+    expect(pureSuccess.insert).toHaveBeenCalledOnce();
+    expect(pureSuccess.send).toHaveBeenCalledOnce();
+
+    const hybridSuccess = await runCase({
+      providerId: `acp-plugin:${hybridKey}@xai`,
+      model: 'grok-4.7',
+      agentDeviceId: 'destination-self',
+    });
+    expect(hybridSuccess.result).toMatchObject({
+      ok: true, wakeKind: 'created', agentKind: 'acp',
+      providerId: `acp-plugin:${hybridKey}@xai`, model: 'grok-4.7', agentDeviceId: null,
+    });
+    expect(hybridSuccess.readLocalHostModelCatalog).toHaveBeenCalledTimes(1);
+
+    const standalone = await runCase({
+      providerId: `acp-plugin:${hybridKey}`,
+      model: 'hybrid-own',
+    });
+    expect(standalone.result).toMatchObject({
+      ok: true, wakeKind: 'created', agentKind: 'acp', providerId: `acp-plugin:${hybridKey}`, model: 'hybrid-own',
+    });
+    expect(standalone.readLocalHostModelCatalog).not.toHaveBeenCalled();
+
+    const disconnected = await runCase({
+      providerId: `acp-plugin:${hybridKey}@xai`,
+      model: 'grok-4.7',
+      connected: { xai: false },
+    });
+    expect(disconnected.result).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
+    expect(disconnected.insert).not.toHaveBeenCalled();
+
+    const disabled = await runCase({
+      providerId: `acp-plugin:${pureKey}@xai`,
+      model: 'grok-4.7',
+      hostModelAccess: { disabledProviders: { xai: true } },
+    });
+    expect(disabled.result).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
+    expect(disabled.insert).not.toHaveBeenCalled();
+
+    const catalogFailure = await runCase({
+      providerId: `acp-plugin:${pureKey}@xai`,
+      model: 'grok-4.7',
+      catalogThrows: true,
+    });
+    expect(catalogFailure.result).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
+    expect(catalogFailure.insert).not.toHaveBeenCalled();
+
+    const thirdHostRemote = await runCase({
+      providerId: `acp-plugin:${pureKey}@xai`,
+      model: 'grok-4.7',
+      agentDeviceId: 'third-computer',
+    });
+    expect(thirdHostRemote.result).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
+    expect(thirdHostRemote.readLocalHostModelCatalog).not.toHaveBeenCalled();
+
+    const unsupportedProtocol = await runCase({
+      providerId: `acp-plugin:${anthropicKey}@xai`,
+      model: 'xai/grok-4.7',
+    });
+    expect(unsupportedProtocol.result).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
+    expect(unsupportedProtocol.insert).not.toHaveBeenCalled();
   });
 
   it('supports two-phase async worktree creation, preflight rejection, fast-path rollback, and capability advertisement', async () => {
