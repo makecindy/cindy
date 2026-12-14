@@ -184,7 +184,11 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     this.gateway = opts.gatewayFactory?.(events) ?? createDiscordGateway(events, opts.gatewayOptions);
   }
 
-  async init(): Promise<void> {
+  init(): Promise<void> {
+    return this.initChecked();
+  }
+
+  async initChecked(check?: () => void): Promise<void> {
     this.disposing = false;
     this.finalTextOutbox.start();
     this.suppressNextOnlineNotice = false;
@@ -208,7 +212,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       this.ownerUserId && this.host.secrets.read(this.key(RUNTIME_ACTIVE_SECRET_KEY)),
     );
 
-    await this.reconnectPreviousGateway(token);
+    await this.reconnectPreviousGateway(token, check);
   }
 
   async dispose(): Promise<void> {

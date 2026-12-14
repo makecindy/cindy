@@ -68,8 +68,9 @@ export function createHostDiscord(ports: HostDiscordPorts) {
     assertOwner();
     ports.assertWritable();
   };
+  let released = false;
   const connection = createSerializedConnectionLifecycle({
-    startConnection: () => im.init(),
+    startConnection: () => { released = false; return im.init(); },
     beforeStopConnection: () => attached.drain(),
     stopConnection: () => im.dispose(),
     onStartError: () => log.warn('Discord connection could not start'),
@@ -193,6 +194,25 @@ export function createHostDiscord(ports: HostDiscordPorts) {
   };
 
   return {
+    regionalPersonal(check: () => void, busy: () => boolean) {
+      check();
+      const run = (action: () => Promise<unknown>) => connection.runWhileStarted(async () => {
+        check();
+        await action();
+        check();
+      });
+      return {
+        identity() { check(); return im.getStatus().kind === 'connected' ? im.botContextId || null : null; },
+        isBusy() { check(); return busy(); },
+        stop: () => run(async () => { released = true; await im.dispose(); }),
+        start: () => run(async () => {
+          if (!released) return im.reconnect(check);
+          try { await im.initChecked(check); } catch (error) { await im.dispose(); throw error; }
+          released = false;
+        }),
+        clear: () => run(() => im.disconnect(check)),
+      };
+    },
     start: () => connection.start(),
     pause() {
       connectionId = randomUUID();
