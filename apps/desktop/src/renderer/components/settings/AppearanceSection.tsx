@@ -343,33 +343,35 @@ function FontSizeRow({
   return (
     <SettingsBlock {...setting.anchorProps}>
       <TrackbarRow
-        label={setting.title}
+        label={
+          <div className="flex flex-wrap items-center gap-2">
+            <span>{setting.title}</span>
+            <DefaultOverrideControls isCustomized={isCustomized} onReset={onReset} />
+          </div>
+        }
         description={setting.description}
         descriptionId={hintId}
         value={
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <SettingsTextInput
-              {...setting.controlProps}
-              type="number"
-              aria-label={setting.title}
-              aria-describedby={hintId}
-              {...limits}
-              step={1}
-              value={draft ?? String(value)}
-              onChange={setDraft}
-              onBlur={commit}
-              onKeyDown={(event) => {
-                if (event.key !== 'Enter') return;
-                if (event.currentTarget === document.activeElement) event.currentTarget.blur();
-                else commit();
-              }}
-              size="md"
-              mono
-              className="w-[72px] shrink-0"
-              inputClassName="px-3 text-right"
-            />
-            <DefaultOverrideControls isCustomized={isCustomized} onReset={onReset} />
-          </div>
+          <SettingsTextInput
+            {...setting.controlProps}
+            type="number"
+            aria-label={setting.title}
+            aria-describedby={hintId}
+            {...limits}
+            step={1}
+            value={draft ?? String(value)}
+            onChange={setDraft}
+            onBlur={commit}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter') return;
+              if (event.currentTarget === document.activeElement) event.currentTarget.blur();
+              else commit();
+            }}
+            size="md"
+            mono
+            className="w-[72px] shrink-0"
+            inputClassName="px-3 text-right"
+          />
         }
       >
         <Slider
