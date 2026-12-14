@@ -10,6 +10,7 @@ import {
   type SafetyRefusalActiveIdentity,
   type SafetyRefusalEpisodeState,
 } from '@cindy/maker-shared/safety-refusal-ui-state';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { callbacksFromSessionModule } from './loadSidebarCallback';
 
 const sessionCallback = callbacksFromSessionModule('CCAgentSessionView.tsx');
@@ -54,6 +55,7 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
     const finishSwitch = vi.fn();
     const toast = { success: vi.fn(), warning: vi.fn() };
     const switchTaskByModelGroup = sessionCallback('switchTaskByModelGroup', {
+      getDataOwnerGeneration, isDataOwnerGenerationCurrent,
       sessionId: 's1',
       hasPendingAgentSendDispatch: () => false,
       hasPendingAgentSwitchOperation: () => false,
@@ -100,6 +102,8 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
 
     const unbindModelGroupSession = vi.fn(async () => true);
     const detachTaskModelGroup = sessionCallback('detachTaskModelGroup', {
+      getDataOwnerGeneration, isDataOwnerGenerationCurrent, sessionNavigationVersionRef: { current: 1 },
+      hasPendingAgentSendDispatch: () => false,
       sessionId: 's1',
       hasPendingAgentSwitchOperation: () => false,
       beginAgentSwitchOperation: () => finishSwitch,
@@ -113,7 +117,7 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
       t: (key: string) => key,
     });
 
-    expect(detachTaskModelGroup()).toBe(true);
+    expect(await detachTaskModelGroup()).toBe(true);
     expect(safetyRefusalEpisodeRef.current?.switchedModel).toBeNull();
     expect(setDetachedBindingKey).toHaveBeenCalledWith('s1\u0000route:expert');
     await Promise.resolve();
@@ -123,7 +127,7 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
     expect(safetyRefusalEpisodeRef.current?.switchedModel).toEqual({
       model: 'claude-sonnet-4-6',
     });
-    expect(detachTaskModelGroup()).toBe(true);
+    expect(await detachTaskModelGroup()).toBe(true);
     expect(safetyRefusalEpisodeRef.current?.switchedModel).toEqual({
       model: 'claude-sonnet-4-6',
     });
