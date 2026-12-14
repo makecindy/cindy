@@ -4670,6 +4670,7 @@ assertRouteCurrent();
     const compactingTurnIds = new Set<string>();
     const completedSummaryRecoveryTurnIds = new Set<string>();
     const normalModelWorkTurnIds = new Set<string>();
+    const nonSilentCompletionTurnIds = new Set<string>();
     const noteRecoveryModelWork = (turnId: string, item?: unknown): void => {
       if ((item as { type?: unknown } | undefined)?.type !== 'contextCompaction') normalModelWorkTurnIds.add(turnId);
     };
@@ -6459,6 +6460,9 @@ assertRouteCurrent();
       activeToolContexts.clear();
       approvalDenials.clear();
       completedActiveToolTurns.clear();
+      nonSilentCompletionTurnIds.clear();
+      asyncQuestionItemsByTurn.clear();
+      normalModelWorkTurnIds.clear();
       capabilitySelectionTextByTurnId.clear();
       capabilitySelectionTextByThreadId.clear();
       descendantParentThreadByThreadId.clear();
@@ -11294,9 +11298,13 @@ assertRouteCurrent();
       }
       if (completedTurnIds.has(turn.id)) return;
       completedTurnIds.add(turn.id);
+      const hasAsyncQuestion = (asyncQuestionItemsByTurn.get(turn.id)?.size ?? 0) > 0;
       asyncQuestionItemsByTurn.delete(turn.id);
       compactingTurnIds.delete(turn.id);
+      const hadNormalModelWork = normalModelWorkTurnIds.has(turn.id);
       normalModelWorkTurnIds.delete(turn.id);
+      const hasNonSilentCompletion = nonSilentCompletionTurnIds.has(turn.id) || hasAsyncQuestion;
+      nonSilentCompletionTurnIds.delete(turn.id);
       completedSummaryRecoveryTurnIds.delete(turn.id);
       abandonPendingCapabilitySteersForTurn(turn.id);
       const completedCapabilitySelectionText =
@@ -11558,6 +11566,7 @@ assertRouteCurrent();
         yieldClaim.capabilitySelectionText = completedCapabilitySelectionText;
         yieldClaim.autoReviewIntent = currentAutoReviewIntent;
       }
+      let hasPlanForReview = false;
       if (!suppressSuccessfulYieldBoundary && yieldClaim?.state !== 'awaiting') {
         const livePlan = proposedPlanText?.trim() || null;
         proposedPlanText = null;
@@ -11568,6 +11577,7 @@ assertRouteCurrent();
           : (existingYieldClaim?.deferredPlanCapabilitySelectionText || completedCapabilitySelectionText);
         if (planCycleActive && (completedTurnWasPlanMode || deferredPlan)) {
           if (planForReview) {
+            hasPlanForReview = true;
             void runPlanReviewFlow(planForReview, planReviewTurnId, planCapabilitySelection);
           } else {
             planCycleActive = false;
@@ -11586,6 +11596,28 @@ assertRouteCurrent();
         if (interactionContinuation && interactionCanFinish(interactionContinuation)) {
           retireInteractionClaim(interactionContinuation, false);
         }
+        const hadModelWork =
+          hadNormalModelWork ||
+          codexDoneUsage.completionTokens > 0 ||
+          codexDoneUsage.reasoningTokens > 0;
+        const isSilentStop =
+          turn.status === 'completed' &&
+          !yieldClaim &&
+          !interactionContinuation &&
+          !hasPlanForReview &&
+          !hasNonSilentCompletion &&
+          finalAssistantText.trim().length === 0 &&
+          hadModelWork;
+        if (isSilentStop) {
+          log.warn('codex turn completed without a user-facing assistant reply', {
+            threadId,
+            turnId: turn.id,
+            model: turnOriginByTurnId.get(turn.id)?.model ?? activeTurnModel ?? mutableModel,
+            hadNormalModelWork,
+            completionTokens: codexDoneUsage.completionTokens,
+            reasoningTokens: codexDoneUsage.reasoningTokens,
+          });
+        }
         const idleStatusEvent: AgentEvent = {
           type: 'status',
           data: {
@@ -11600,6 +11632,7 @@ assertRouteCurrent();
           data: {
             type: 'codex/event/task_complete',
             result: finalAssistantText,
+            ...(isSilentStop ? { silentStop: true } : {}),
             usage: codexDoneUsage,
             requestUsage: usageTracker.getRequestMetering(),
             raw: turn,
@@ -11650,10 +11683,71 @@ assertRouteCurrent();
       return type === null || !ITEM_TYPES_WITHOUT_MODEL_WORK.has(type);
     };
 
+    const confirmsCodexOrcaWorkerDispatch = (item: {
+      type?: unknown;
+      server?: unknown;
+      tool?: unknown;
+      status?: unknown;
+      result?: unknown;
+      error?: unknown;
+    }): boolean => {
+      if (item.type !== 'mcpToolCall' || item.server !== 'cindy_orca' || item.tool !== 'send_to_worker') {
+        return false;
+      }
+      if (item.status !== 'completed' || item.error) return false;
+      const result = item.result as { content?: unknown[]; structuredContent?: unknown } | null | undefined;
+      const matchesReceipt = (candidate: unknown): boolean => {
+        if (!candidate || typeof candidate !== 'object') return false;
+        const receipt = candidate as { ok?: unknown; wake_kind?: unknown };
+        return receipt.ok === true
+          && (receipt.wake_kind === 'resumed'
+            || receipt.wake_kind === 'already-active'
+            || receipt.wake_kind === 'queued');
+      };
+      if (matchesReceipt(result?.structuredContent)) return true;
+      if (!Array.isArray(result?.content)) return false;
+      const text = result.content
+        .map((block) => {
+          if (typeof block === 'string') return block;
+          if (!block || typeof block !== 'object') return '';
+          const rec = block as { type?: unknown; text?: unknown };
+          return rec.type === 'text' && typeof rec.text === 'string' ? rec.text : '';
+        })
+        .filter(Boolean)
+        .join('\n');
+      if (!text) return false;
+      try {
+        return matchesReceipt(JSON.parse(text));
+      } catch {
+        return false;
+      }
+    };
+
     const noteAssistantReplyCandidate = (
       turnId: string,
-      item: { type?: unknown; text?: unknown; phase?: unknown } | null | undefined,
+      item: {
+        type?: unknown;
+        text?: unknown;
+        phase?: unknown;
+        server?: unknown;
+        tool?: unknown;
+        status?: unknown;
+        result?: unknown;
+        error?: unknown;
+        savedPath?: unknown;
+      } | null | undefined,
     ): void => {
+      if (item?.type === 'imageGeneration') {
+        const hasImagePayload =
+          (typeof item.result === 'string' && item.result.trim().length > 0) ||
+          (typeof item.savedPath === 'string' && item.savedPath.trim().length > 0);
+        if (item.status !== 'failed' && hasImagePayload) nonSilentCompletionTurnIds.add(turnId);
+        return;
+      }
+      if (item && confirmsCodexOrcaWorkerDispatch(item)) {
+        nonSilentCompletionTurnIds.add(turnId);
+        return;
+      }
       if (item?.type !== 'agentMessage' || typeof item.text !== 'string') return;
       const text = finalizeCodexCitationText(item.text);
       if (text.length === 0) return;
@@ -12132,6 +12226,9 @@ assertRouteCurrent();
         activeToolContexts.clear();
         approvalDenials.clear();
         completedActiveToolTurns.clear();
+        nonSilentCompletionTurnIds.clear();
+        asyncQuestionItemsByTurn.clear();
+        normalModelWorkTurnIds.clear();
         capabilitySelectionTextByTurnId.clear();
         capabilitySelectionTextByThreadId.clear();
         descendantParentThreadByThreadId.clear();
@@ -12836,6 +12933,8 @@ assertRouteCurrent();
           activeToolContexts.clear();
           approvalDenials.clear();
           completedActiveToolTurns.clear();
+          nonSilentCompletionTurnIds.clear();
+          asyncQuestionItemsByTurn.clear();
           capabilitySelectionTextByTurnId.clear();
           capabilitySelectionTextByThreadId.clear();
           descendantParentThreadByThreadId.clear();
@@ -13173,6 +13272,9 @@ assertRouteCurrent();
       activeToolContexts.clear();
       approvalDenials.clear();
       completedActiveToolTurns.clear();
+      nonSilentCompletionTurnIds.clear();
+      asyncQuestionItemsByTurn.clear();
+      normalModelWorkTurnIds.clear();
       capabilitySelectionTextByTurnId.clear();
       capabilitySelectionTextByThreadId.clear();
       descendantParentThreadByThreadId.clear();

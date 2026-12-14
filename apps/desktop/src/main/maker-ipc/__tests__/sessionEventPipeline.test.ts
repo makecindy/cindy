@@ -1598,6 +1598,27 @@ describe('production Session event pipeline', () => {
     await h.dispose();
   });
 
+  it('holds Codex silent-stop turns open across Done status and dispatches silent-stop decision (#19122)', async () => {
+    const h = harness(undefined, 'codex');
+    h.emit(event('status', { status: 'Done', isRunning: false }, { source: 'codex' }));
+    h.emit(event(
+      'done',
+      {
+        type: 'codex/event/task_complete',
+        result: '',
+        silentStop: true,
+        raw: { id: 'turn-codex-empty-1', status: 'completed' },
+      },
+      { source: 'codex' },
+    ));
+    expect(h.activity.isSessionInTurn('task')).toBe(true);
+    expect(h.deps.silentStopAutoResumeGuard.noteProgress).not.toHaveBeenCalled();
+    expect(h.deps.notifyGoalIdleAfterTurnSettled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(h.deps.handleSilentStopTurnEnd).toHaveBeenCalledOnce();
+    await h.dispose();
+  });
+
   it.each(['pi', 'claude-code', 'codex'] as const)(
     'records the applied %s context after status delivery without catalog substitution',
     async (agentKind) => {
