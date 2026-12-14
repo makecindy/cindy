@@ -14,12 +14,15 @@ import {
   type OrcaRemoteWorkerCompanionSummary,
   type OrcaRemoteWorkerOpenRequest,
   type OrcaRemoteWorkerOpenResult,
+  type OrcaRemoteWorkerModel,
   type OrcaRemoteWorkerModelsRequest,
   type OrcaRemoteWorkerModelsResult,
 } from '@cindy/device-link';
+import type { AgentKind } from '@cindy/maker-core';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 import { revokedWorkerModelAccess } from './orcaServiceFailure.js';
 import { createLogger } from '../logger.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 
 import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
 import type { OrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
@@ -52,6 +55,7 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare'>;
   broadcastSessionCreated(sessionId: string): void;
   isSelfDeviceId?(deviceId: string): boolean;
+  readVisibleLocalModels?(agent: AgentKind): Promise<readonly OrcaRemoteWorkerModel[]>;
   resolveAgentSelection?(request: OrcaRemoteWorkerOpenRequest): Promise<OrcaRemoteWorkerOpenRequest>;
   resolveBotWorkerSpec?(botId: string): Promise<RemoteCompanionWorkerSpecResult>;
   linkBotToCollabSession?(botId: string, sessionId: string): Promise<boolean>;
@@ -141,6 +145,14 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
         throw error;
       }
       assertOwner();
+    } else if (deps.readVisibleLocalModels && !modelGroup && request.agentDeviceId == null
+      && request.model && request.providerId == null) {
+      assertOwner();
+      const models = await deps.readVisibleLocalModels(request.agentKind);
+      assertOwner();
+      const providerId = models.find(model => model.id === request.model)?.defaultProviderId;
+      if (!providerId) throwIpcError('PROVIDER_ROUTE_UNAVAILABLE', 'Choose a visible Worker model');
+      request = { ...request, providerId };
     }
     const { row } = await deps.openSession({
       id: request.sessionId,

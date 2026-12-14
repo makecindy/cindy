@@ -12742,6 +12742,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     );
   });
 
+  const readVisibleOrcaWorkerRoutingContext = async (snapshotOnly?: boolean) => {
+    await waitForModelVisibilityMirror();
+    const discoveryDeps = {
+      providerService: getDesktopProviderService({ allowSideEffects: !snapshotOnly }),
+      getCatalog: getActiveCatalog,
+      discoveryVisibility: getModelVisibilityOverride,
+    };
+    return snapshotOnly
+      ? readOrcaWorkerProviderRoutingContextSnapshot(discoveryDeps)
+      : readOrcaWorkerProviderRoutingContext(discoveryDeps);
+  };
   const writeOrcaRemoteLead = async (sessionId: string, lead: OrcaRemoteLead, expected?: { origin: string; deviceId: string | null }) => {
     const [updated] = await getDbClient()
       .drizzle.update(sessions)
@@ -12831,6 +12842,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       openSession,
       modelGroupStart: modelGroupSessionStart,
       isSelfDeviceId: deviceId => deviceId === getSelfDeviceId(),
+      readVisibleLocalModels: async agent => {
+        const routing = await readVisibleOrcaWorkerRoutingContext(true);
+        return localAvailableModels(maker.getCapabilities(agent).availableModels, routing.availability[agent] ?? [],
+          routing.resolveDefaultProviderIdForModel, agent);
+      },
       resolveBotWorkerSpec: resolveLocalBotWorkerSpec,
       linkBotToCollabSession: async (botId, sessionId) => Boolean(await linkBotToCollabSession(botId, sessionId)),
       unlinkBotCollabSession,
@@ -23440,15 +23456,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ...(localRoutes.mergedProviderRoutes.length ? { mergedProviderRoutes: localRoutes.mergedProviderRoutes } : {}),
           };
         }
-        await waitForModelVisibilityMirror();
-        const discoveryDeps = {
-          providerService: getDesktopProviderService({ allowSideEffects: !snapshotOnly }),
-          getCatalog: getActiveCatalog,
-          discoveryVisibility: getModelVisibilityOverride,
-        };
-        const providerRouting = snapshotOnly
-          ? await readOrcaWorkerProviderRoutingContextSnapshot(discoveryDeps)
-          : await readOrcaWorkerProviderRoutingContext(discoveryDeps);
+        const providerRouting = await readVisibleOrcaWorkerRoutingContext(snapshotOnly);
         const result: Record<
           string,
           Array<{

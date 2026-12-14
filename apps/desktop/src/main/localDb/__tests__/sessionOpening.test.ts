@@ -297,21 +297,24 @@ describe('visible provider defaults for new remote Workers', () => {
     const admission = vi.fn<(selection: SessionOpenBody) => void>();
     const bootstrapSession = vi.fn<OpenerDeps['bootstrapSession']>();
     const storedRow = () => h.values.mock.calls.at(-1)?.[0] as OpenedSessionRow | undefined;
-    const openerDeps = {
-      openSession: ((input, commit) => {
+    const openerDeps: OpenerDeps = {
+      openSession(input, commit) {
         admission(input.body);
         return openSession(input, commit);
-      }) as typeof openSession,
+      },
       readVisibleLocalModels, captureOwner, resolveAgentSelection, modelGroupStart: { prepare },
       insertSession: async (row: OpenedSessionRow) => { await h.values(row).run(); },
       bootstrapSession, broadcastSessionCreated: vi.fn(),
     };
     const createHost = () => createOrcaRemoteWorkerHost({
       getCaller: () => ({ controllerDeviceId: remoteLead.leadDeviceId }),
-      readSession: async () => {
+      readSession: async sessionId => {
         const row = storedRow();
-        return row ? { ...row, status: 'active', orcaRemoteLead: parseOrcaRemoteLead(row.orcaRemoteLead),
-          agentKind: dbToMakerEngineKind(row.agentKind) } : null;
+        return row?.id === sessionId ? {
+          status: 'active', orcaRemoteLead: parseOrcaRemoteLead(row.orcaRemoteLead),
+          workingDir: row.workingDir ?? null, agentKind: dbToMakerEngineKind(row.agentKind), model: row.model,
+          providerId: row.providerId, agentDeviceId: row.agentDeviceId,
+        } : null;
       },
       openSession: createOrcaRemoteWorkerSessionOpener(openerDeps),
       writeRemoteLead: vi.fn(),
@@ -354,7 +357,9 @@ describe('visible provider defaults for new remote Workers', () => {
     expect(fixture.storedRow()?.providerId).toBe('qa-a');
     hidden.push('qa-b');
     await expect(fixture.createHost().open(implicitRequest)).resolves.toMatchObject({ sessionId: implicitRequest.sessionId });
-    const resumed: MakerSessionCreateOpts = { agentKind: workerAgent, model: workerModel, providerId: 'qa-b' };
+    const resumed: MakerSessionCreateOpts = {
+      agentKind: workerAgent, model: workerModel, providerId: 'qa-b', workingDir: '/dialogue/remote-worker',
+    };
     const reconcile = createSessionOptionsReconciler({ log: { warn: vi.fn() }, readSession: async () => fixture.storedRow() });
     await reconcile(implicitRequest.sessionId, resumed);
     expect(resumed.providerId).toBe('qa-a');
@@ -386,7 +391,9 @@ describe('visible provider defaults for new remote Workers', () => {
 
   it('rejects a fully hidden model before opening or inserting a session', async () => {
     const fixture = setupRoutes(['qa-a', 'qa-b']);
-    await expect(fixture.createHost().open(implicitRequest)).rejects.toThrow('[PROVIDER_ROUTE_UNAVAILABLE] Choose a visible Worker model');
+    await expect(fixture.createHost().open(implicitRequest)).rejects.toMatchObject({
+      code: 'PROVIDER_ROUTE_UNAVAILABLE', message: '[PROVIDER_ROUTE_UNAVAILABLE] Choose a visible Worker model',
+    });
     expect(fixture.admission).not.toHaveBeenCalled();
     expect(h.values).not.toHaveBeenCalled();
     expect(fixture.bootstrapSession).not.toHaveBeenCalled();
