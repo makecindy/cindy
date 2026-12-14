@@ -341,7 +341,7 @@ describe('cindy-subagent extension source', () => {
     const flush = runner.indexOf('function flushStatusNow()');
     expect(flush).toBeGreaterThan(-1);
     const body = runner.slice(flush, runner.indexOf('function flushTerminalStatus()', flush));
-    expect(body).toMatch(/try \{\s*atomicWriteJson\(statusPath, statusPayload\(\)\);\s*\} catch/);
+    expect(body).toMatch(/try \{\s*atomicWriteJson\(statusPath, payload\);[\s\S]*?\} catch/);
     expect(runner).toContain('writeResultArtifact(terminalResultPayload(state.state));');
   });
 
@@ -414,6 +414,42 @@ describe('cindy-subagent extension source', () => {
     const body = runner.slice(fn, runner.indexOf('function main()', fn));
     expect(body).toContain('const markerBytes = Buffer.byteLength(marker, \'utf8\');');
     expect(body).toContain('if (state.transcriptBytes + markerBytes <= MAX_TRANSCRIPT_BYTES)');
+  });
+
+  it('keeps status fsync while decoupling heartbeat, deduplicating unchanged status writes, and buffering transcript appends', () => {
+    const runner = CINDY_SUBAGENT_RUNNER_SOURCE;
+    const statusFlushMatch = /const STATUS_FLUSH_MS = (\d+);/.exec(runner);
+    const heartbeatMatch = /const HEARTBEAT_MS = (\d+);/.exec(runner);
+    expect(Number(statusFlushMatch?.[1])).toBeGreaterThanOrEqual(500);
+    expect(Number(heartbeatMatch?.[1])).toBeGreaterThanOrEqual(2_000);
+    expect(Number(heartbeatMatch?.[1])).toBeLessThan(15_000);
+
+    const atomicStart = runner.indexOf('function atomicWriteJson(file, value)');
+    const atomicEnd = runner.indexOf('\nfunction ', atomicStart + 1);
+    const atomicBody = runner.slice(atomicStart, atomicEnd);
+    expect(atomicBody).toContain('fsyncTempFd(fd);');
+
+    const flushStart = runner.indexOf('function flushStatusNow()');
+    const flushEnd = runner.indexOf('function flushTerminalStatus()', flushStart);
+    const flushBody = runner.slice(flushStart, flushEnd);
+    expect(flushBody).toContain('statusContentDigest(');
+    expect(flushBody).toContain('state.lastStatusDigest');
+    expect(flushBody).toContain('armHeartbeat();');
+
+    expect(runner).toMatch(/function armHeartbeat\(\)[\s\S]*?clearTimeout\(state\.heartbeatTimer\)[\s\S]*?writeHeartbeatNow\(\)/);
+    expect(runner).not.toMatch(/setInterval\([\s\S]*?HEARTBEAT_MS/);
+    expect(runner).toContain("const heartbeatPath = path.join(config.runDir, 'heartbeat.json');");
+
+    const transcriptStart = runner.indexOf('function safeAppendTranscript');
+    const mainStart = runner.indexOf('function main()', transcriptStart);
+    const transcriptHelpers = runner.slice(transcriptStart, mainStart);
+    expect(transcriptHelpers).not.toContain('fs.appendFileSync(');
+    expect(transcriptHelpers).toContain('function flushTranscriptNow(');
+    expect(runner).toMatch(/process\.on\('exit'[\s\S]*?flushTranscriptNow\(state, true\)/);
+    for (const site of runner.matchAll(/state\.terminal = true;/g)) {
+      const windowBefore = runner.slice(Math.max(0, (site.index ?? 0) - 400), site.index ?? 0);
+      expect(windowBefore).toContain('flushTranscriptNow(state, true);');
+    }
   });
 
   it('declares the watchdog constants exactly once in the composed module', () => {
