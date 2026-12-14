@@ -6,10 +6,13 @@ import type { ProviderView } from '@cindy/model-providers';
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
 import { sessionsStore } from '../../../src/renderer/lib/sessionsStore';
 import { providerTaskKey, type ProviderTaskRouteIndex } from '../../../src/renderer/components/settings/providerTaskRows';
-import { modelGroupCandidateKey, type ModelGroupResolveResult, type ModelGroupsConfig, type ModelGroupSourceRoute } from '../../../src/shared/modelGroups';
+import { modelGroupCandidateKey, modelGroupSourceKey, type ModelGroupAlignmentPlanView, type ModelGroupAlignmentTaskView, type ModelGroupResolveResult, type ModelGroupsConfig, type ModelGroupSourceRoute } from '../../../src/shared/modelGroups';
 import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../../../src/main/model-groups/pick';
 import { evaluateModelGroupBeforeSend } from '../../../src/main/model-groups/turnRouting';
 import type { SubscriptionPoolView } from '../../../src/shared/subscriptionAccounts';
+import { collectRemoteProviderGroups } from '../../../src/shared/remoteProviderGroups';
+import type { ProviderGroupConfig } from '../../../src/shared/providerGroup';
+import type { PluginEngineView } from '../../../src/shared/pluginEngines';
 
 const provider = (id: string, name: string, models: [string, string][], extra: Record<string, unknown> = {}) => ({
   id, name, source: 'builtin', agents: ['codex'], auth: { method: 'oauth' }, connected: true, routing: { codex: {} },
@@ -50,8 +53,7 @@ const catalog = (providers: ProviderView[]) => ({
   ownerGeneration: 1,
 });
 
-Object.assign(window, {
-  sourceDetailFixture: {
+const sourceDetailFixture = {
     local: catalog(localProviders),
     remote: new Map([['share:alex', catalog(shareProviders)]]),
     selectable: { devices: [] },
@@ -70,8 +72,9 @@ Object.assign(window, {
     pluginEngines: [],
     devicesPluginEngines: { catalogues: new Map(), read: async () => {} },
     localGroups: {},
-  },
-});
+};
+
+Object.assign(window, { sourceDetailFixture });
 
 const taskRouteIndex: ProviderTaskRouteIndex = {
   selfDeviceId: null,
@@ -115,6 +118,54 @@ const modelFilterSessions: Session[] = [
     },
   },
   { ...fixtureSessions[1]!, id: 'shared-same-model-session', title: '复核发布记录' },
+];
+
+const deviceId = 'preview-device';
+const groupProvider = provider('preview-group', '研发电脑组', GPT);
+const memberProvider = provider('preview-member', '测试 API', GPT, { remoteInvocationEnabled: true });
+const secondaryMember = provider('preview-secondary-member', '备用 API', GPT, { remoteInvocationEnabled: true });
+const pluginEngine = {
+  key: 'demo-harness:demo', providerId: 'acp-plugin:demo-harness:demo', ghostId: 'demo-harness',
+  harnessId: 'demo', name: '演示插件引擎', availability: { state: 'available' },
+  models: [{ id: 'gpt-6.2-astra', displayName: 'GPT-6.2-Astra' }],
+} as PluginEngineView;
+const groupConfig: ProviderGroupConfig = {
+  strategy: 'expiring', autoSwitch: true,
+  members: [
+    { key: 'local', kind: 'local', agentDeviceId: null, providerId: groupProvider.id, weight: 1, limit: 1, paused: false },
+    ...[memberProvider, secondaryMember].map(item => ({
+      key: `device:${deviceId}:${item.id}`, kind: 'device' as const, agentDeviceId: deviceId,
+      providerId: item.id, weight: 1, limit: 1, paused: false,
+    })),
+  ],
+};
+const coverageLocal = [...localProviders, groupProvider];
+const coverageRemote = new Map([...taskRouteIndex.remote, [deviceId, catalog([memberProvider, secondaryMember])]]);
+const coverageIndex: ProviderTaskRouteIndex = {
+  ...taskRouteIndex,
+  local: coverageLocal,
+  remote: coverageRemote,
+  engines: [{ deviceId: null, engine: pluginEngine }],
+  visible: new Set([...taskRouteIndex.visible, providerTaskKey(null, groupProvider.id), providerTaskKey(null, pluginEngine.providerId)]),
+  groupMembers: collectRemoteProviderGroups(
+    Array.from(coverageRemote, ([id, value]) => ({ deviceId: id, providers: value.providers })),
+    { [groupProvider.id]: groupConfig },
+  ).memberOf,
+};
+const coverageSources: ModelGroupSourceRoute['sources'] = [
+  { providerId: groupProvider.id },
+  { providerId: memberProvider.id, agentDeviceId: deviceId },
+  { providerId: pluginEngine.providerId, sameModelsOnly: true },
+];
+const coverageSessions: Session[] = [
+  ...fixtureSessions,
+  { ...fixtureSessions[0]!, id: 'account-session', title: '检查线上配额', providerId: 'openai',
+    modelGroupBinding: { ...fixtureSessions[0]!.modelGroupBinding!, currentAccountId: 'default' } },
+  { ...fixtureSessions[0]!, id: 'group-session', title: '整理构建脚本', providerId: groupProvider.id },
+  { ...fixtureSessions[0]!, id: 'group-secondary-session', title: '核对接口文档', providerId: secondaryMember.id, agentDeviceId: deviceId },
+  { ...fixtureSessions[0]!, id: 'group-member-session', title: '复核部署差异', providerId: memberProvider.id, agentDeviceId: deviceId },
+  { ...fixtureSessions[0]!, id: 'plugin-session', title: '验证插件输出', providerId: pluginEngine.providerId,
+    agentKind: 'acp' as Session['agentKind'], model: 'gpt-6.2-astra' },
 ];
 
 const longModel = 'GPT-6.2-Enterprise-Long-Context-Model-For-Large-Document-Review-And-Audit';
@@ -188,7 +239,7 @@ async function inspectTurnRouting(cause: 'disabled' | 'unavailable' | 'ready') {
   }, 'fixture-credits-task', { ...current, source: 'user' }, { forceCurrentUnavailable: cause !== 'disabled' });
 }
 
-function buildInitialConfig(weighted: boolean, mixedTier: boolean, creditsDemo: boolean): ModelGroupsConfig {
+function buildInitialConfig(weighted: boolean, mixedTier: boolean, creditsDemo: boolean, coverage: boolean, disabledShare: boolean): ModelGroupsConfig {
   const strategy = weighted ? 'weighted' : 'expiring';
   const route: ModelGroupSourceRoute = {
     id: 'auto:openai',
@@ -198,8 +249,9 @@ function buildInitialConfig(weighted: boolean, mixedTier: boolean, creditsDemo: 
     sources: [
       { providerId: 'openai', accountId: 'default', ...(weighted ? { weight: 3 } : {}) },
       { providerId: 'openai', accountId: 'second', ...(weighted ? { off: true } : {}), ...(creditsDemo ? { allowCredits: true } : {}) },
+      ...(coverage ? coverageSources : []),
       { providerId: 'byok-1', ...(weighted ? { weight: 2 } : {}), ...(creditsDemo ? { off: true } : {}) },
-      { providerId: 'openai', agentDeviceId: 'share:alex', ...(creditsDemo ? { off: true } : {}) },
+      { providerId: 'openai', agentDeviceId: 'share:alex', ...(creditsDemo || disabledShare ? { off: true } : {}) },
       ...(mixedTier ? [{ providerId: 'mixed-kimi' }] : []),
     ],
   };
@@ -211,7 +263,7 @@ function buildInitialConfig(weighted: boolean, mixedTier: boolean, creditsDemo: 
       strategy,
       parent: { id: 'auto:openai', name: 'OpenAI' },
       candidates: route.sources.filter((source) => source.providerId !== 'mixed-kimi').map((source) => ({
-        agentKind: 'codex' as const,
+        agentKind: source.providerId === pluginEngine.providerId ? 'acp' as const : 'codex' as const,
         providerId: source.providerId,
         ...(source.accountId ? { accountId: source.accountId } : {}),
         ...(source.agentDeviceId ? { agentDeviceId: source.agentDeviceId } : {}),
@@ -224,18 +276,24 @@ function buildInitialConfig(weighted: boolean, mixedTier: boolean, creditsDemo: 
   };
 }
 
-function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo }: {
-  weighted: boolean; mixedTier: boolean; showTasks: boolean; creditsDemo: boolean;
+function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo, alignment, coverage, disabledShare }: {
+  weighted: boolean; mixedTier: boolean; showTasks: boolean; creditsDemo: boolean; alignment: boolean; coverage: boolean; disabledShare: boolean;
 }) {
-  const [config, setConfig] = useState<ModelGroupsConfig>(() => buildInitialConfig(weighted, mixedTier, creditsDemo));
+  const [config, setConfig] = useState<ModelGroupsConfig>(() => buildInitialConfig(weighted, mixedTier, creditsDemo, coverage, disabledShare));
   const { options, localProvidersLoaded } = useSourceOptions();
-  const route = config.sourceRoutes?.[0] ?? buildInitialConfig(weighted, mixedTier, creditsDemo).sourceRoutes![0];
+  const route = config.sourceRoutes?.[0] ?? buildInitialConfig(weighted, mixedTier, creditsDemo, coverage, disabledShare).sourceRoutes![0];
   const [persisted, setPersisted] = useState<ModelGroupsConfig | null>(null);
   useEffect(() => {
     if (creditsDemo && creditsPersistence) void creditsPersistence.read().then(setPersisted);
   }, [creditsDemo]);
   const persistedSources = persisted?.autoSources?.[route.id] ?? config.autoSources?.[route.id];
-  const visibleRoute = persistedSources ? { ...route, sources: persistedSources } : route;
+  const alignmentRoute = useState<ModelGroupSourceRoute>(() => ({
+    ...route, sources: [
+      { providerId: 'openai', accountId: 'default', weight: 1 },
+      { providerId: 'openai', accountId: 'second', weight: 3 },
+    ],
+  }))[0];
+  const visibleRoute = alignment ? alignmentRoute : persistedSources ? { ...route, sources: persistedSources } : route;
   if (creditsDemo) {
     creditsRoute = {
       ...config.routes[0],
@@ -252,7 +310,7 @@ function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo }: {
           config={config}
           options={options}
           localProvidersLoaded={localProvidersLoaded}
-          taskRouteIndex={showTasks ? taskRouteIndex : undefined}
+          taskRouteIndex={coverage ? coverageIndex : showTasks ? taskRouteIndex : undefined}
           save={async (change) => {
             if (creditsDemo && creditsPersistence) {
               const current = { ...config, sourceRoutes: [visibleRoute], autoSources: persisted?.autoSources };
@@ -279,9 +337,38 @@ function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo }: {
 void mountPage({
   route: '/settings?tab=model-groups',
   host: (ctx) => {
-    const weighted = ctx.data.mode === 'weighted';
+    const weighted = ctx.data.mode === 'weighted' || ctx.data.mode === 'alignment';
     const now = Date.parse('2026-11-28T10:00:00Z');
     const creditsDemo = ctx.data.mode === 'credits';
+    const coverage = ctx.data.mode === 'source-coverage';
+    if (coverage) {
+      Object.assign(sourceDetailFixture, {
+        local: catalog(coverageLocal),
+        remote: coverageRemote,
+        modelRouteDevices: { devices: [...sourceDetailFixture.modelRouteDevices.devices, { deviceId, name: '演示电脑' }], leadAgentDeviceId: null },
+        pluginEngines: [pluginEngine],
+        localGroups: { [groupProvider.id]: groupConfig },
+      });
+    }
+    const disabledShare = ctx.data.mode === 'next-turn-source-changes';
+    const shareTask = fixtureSessions[1]!;
+    const localTask = fixtureSessions[0]!;
+    const effective = (providerId: string, agentDeviceId: string | null) => ({
+      agentKind: 'codex' as const, model: shareTask.model, providerId, agentDeviceId, effort: null, fastMode: false,
+    });
+    const settledRows = () => sessionStorage.getItem('next-turn-source-changes') === 'settled' ? [
+      { ...shareTask, runtimeEffective: effective('byok-1', null) },
+      { ...localTask, runtimeEffective: effective('openai', 'share:alex') },
+    ] : [shareTask, localTask];
+    if (disabledShare) Object.assign(window, {
+      markSourceTransfer: () => sessionsStore.patchLocal(shareTask.id, { runtimePending: {
+        generation: 1, source: 'agent', profile: effective('byok-1', null),
+      } }),
+      settleSourceTransfers: () => {
+        sessionStorage.setItem('next-turn-source-changes', 'settled');
+        for (const row of settledRows()) sessionsStore.patchLocal(row.id, { runtimeEffective: row.runtimeEffective, runtimePending: null });
+      },
+    });
     firstAccountHasQuota = ctx.data.firstAccountHasQuota === true;
     if (creditsDemo) Object.assign(window, { inspectCreditsRouting, inspectTurnRouting });
     const usage = (balance: string, usedPercent = 100) => ({
@@ -336,15 +423,60 @@ void mountPage({
         },
       ],
     });
+    let applied = false;
+    const alignmentPlan = async (): Promise<ModelGroupAlignmentPlanView> => {
+      const blocked = ctx.data.alignmentState === 'blocked';
+      const first = modelGroupSourceKey({ providerId: 'openai', accountId: 'default' });
+      const second = modelGroupSourceKey({ providerId: 'openai', accountId: 'second' });
+      const model = 'gpt-6.2-sol';
+      const targetKey = modelGroupCandidateKey({ providerId: 'openai', accountId: 'second', agentKind: 'codex', model });
+      const view = (title: string, i: number): ModelGroupAlignmentTaskView => ({
+        sessionId: `fixture-align-${i}`, title, model, providerId: 'openai', agentKind: 'codex',
+        activeAt: Date.now() - (i + 1) * 10 * 60_000, running: false,
+      });
+      const proposed: ModelGroupAlignmentTaskView[] = blocked ? [] : ['整理发布记录', '核对订单摘要', '补全测试说明'].map((title, i) => ({
+        ...view(title, i), destination: { source: second, providerId: 'openai', model },
+        reasons: i === 0 ? ['cache-expired', 'shorter'] : i === 1 ? ['cache-expired'] : ['shorter'],
+      }));
+      const unchanged: ModelGroupAlignmentTaskView[] = [
+        { ...view('检查跨端消息', 3), running: true, stayReason: 'running' },
+        { ...view('同步迭代计划', 4), running: true, stayReason: 'running' },
+        ...['检查安装包', '更新需求清单', '检查入口文案'].map((title, i) => ({ ...view(title, i + 5), stayReason: 'at-target' as const })),
+      ];
+      if (blocked) unchanged.push(...['整理发布记录', '核对订单摘要', '补全测试说明'].map((title, i) => ({
+        ...view(title, i), stayReason: 'context' as const,
+      })));
+      const planId = 'fixture-plan';
+      const sources = [
+        { key: first, actual: applied ? 3 : 6, projected: blocked ? 6 : 3, target: 2 },
+        { key: second, actual: applied ? 5 : 2, projected: blocked ? 2 : 5, target: 6 },
+      ];
+      const moves = proposed.map(task => ({ sessionId: task.sessionId, title: task.title, from: first, to: second, targetKey }));
+      requestAnimationFrame(() => requestAnimationFrame(() => Object.assign(window, { alignmentFixtureReady: true })));
+      return { planId, total: 8, unassigned: 0, sources, aligned: applied, moves: applied ? [] : moves,
+        blocked: blocked ? ['running', 'context'] : [], details: {
+          older: 4, actualRatio: applied ? [3, 5] : [3, 1], targetRatio: [1, 3],
+          sources: sources.map((source, i) => ({ ...source, actual: i ? 2 : 6 })),
+          pending: applied ? proposed.map(task => ({ ...task, planId })) : [], proposed: applied ? [] : proposed,
+          unchanged, unchangedCounts: [{ reason: 'running', count: 2 }, { reason: 'at-target', count: 3 }, ...(blocked ? [{ reason: 'context' as const, count: 3 }] : [])],
+        } };
+    };
     return {
-      ...(ctx.data.mode === 'source-tasks' || ctx.data.mode === 'source-task-model-filter'
-        ? { localDb: { sessions: { list: async () => ctx.data.mode === 'source-task-model-filter' ? modelFilterSessions : fixtureSessions } } }
+      ...(coverage || ctx.data.mode === 'source-tasks' || ctx.data.mode === 'source-task-model-filter' || disabledShare
+        ? { localDb: { sessions: { list: async () => coverage ? coverageSessions
+          : ctx.data.mode === 'source-task-model-filter' ? modelFilterSessions : disabledShare ? settledRows() : fixtureSessions } } }
         : {}),
       subscriptionAccounts: {
         command: async () => pool,
         onChanged: () => () => undefined,
       },
       modelGroups: {
+        ...(ctx.data.mode === 'alignment' ? {
+          alignmentPlan,
+          alignmentApply: async () => { applied = true; return { planId: 'fixture-plan', pending: 3 }; },
+          alignmentUndo: async () => { applied = false; return { undone: 3 }; },
+        } : {}),
+        ...(disabledShare ? { get: async () => buildInitialConfig(false, false, false, false, true) } : {}),
         resolve: async () => {
           if (!creditsDemo || !creditsRoute) return resolveResult();
           const facts = creditsRoute.candidates.map(demoCandidateFacts);
@@ -359,6 +491,7 @@ void mountPage({
       },
     };
   },
-  render: (ctx) => <SourceDetailDemo weighted={ctx.data.mode === 'weighted'} mixedTier={ctx.data.mode === 'mixed-tier'}
-    showTasks={ctx.data.mode === 'source-tasks' || ctx.data.mode === 'source-task-model-filter'} creditsDemo={ctx.data.mode === 'credits'} />,
+  render: (ctx) => <SourceDetailDemo weighted={ctx.data.mode === 'weighted' || ctx.data.mode === 'alignment'} alignment={ctx.data.mode === 'alignment'} mixedTier={ctx.data.mode === 'mixed-tier'}
+    showTasks={ctx.data.mode === 'source-tasks' || ctx.data.mode === 'source-task-model-filter' || ctx.data.mode === 'next-turn-source-changes'}
+    creditsDemo={ctx.data.mode === 'credits'} coverage={ctx.data.mode === 'source-coverage'} disabledShare={ctx.data.mode === 'next-turn-source-changes'} />,
 });

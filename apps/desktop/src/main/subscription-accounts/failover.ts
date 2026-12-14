@@ -1,3 +1,4 @@
+import type { AgentKind } from '@cindy/model-providers';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { readPool } from './store.js';
 import { accountProviderId, providerAccounts } from './placement.js';
@@ -35,6 +36,12 @@ export interface AccountFailoverDeps {
 
 interface BoundAccount extends TaskPoolAccount {
   model: string | undefined;
+}
+
+function failoverAgentKind(agentKind: string | null | undefined): AgentKind {
+  if (agentKind === 'cc' || agentKind === 'claude-code') return 'claude-code';
+  if (agentKind === 'pi') return 'pi';
+  return 'codex';
 }
 
 function boundAccount(sessionId: string, row: AccountFailoverSession): BoundAccount | null {
@@ -105,7 +112,7 @@ export async function readSubscriptionAccountSwitch(
       : null;
   }
   const bound = local ? boundAccount(sessionId, row) : null;
-  const agent = row.agentKind === 'pi' ? 'pi' : 'codex';
+  const agent = failoverAgentKind(row.agentKind);
   const reason = bound && readSubscriptionAccountBlockReason(bound.provider, bound.accountId, bound.model, agent);
   if (!bound || !reason) return null;
   if (await readModelGroupRoutedAccount(sessionId, bound.providerId)) return null;
@@ -199,7 +206,7 @@ export async function prepareSubscriptionAccountFailover(
   if (!local) return false;
   const bound = row && boundAccount(sessionId, row);
   if (!bound || deps.isRunning(sessionId)) return false;
-  const agent = row?.agentKind === 'pi' ? 'pi' : 'codex';
+  const agent = failoverAgentKind(row?.agentKind);
   const reason = readSubscriptionAccountBlockReason(bound.provider, bound.accountId, bound.model, agent);
   if (!reason) return false;
   if (await readModelGroupRoutedAccount(sessionId, bound.providerId)) return false;

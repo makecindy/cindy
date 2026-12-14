@@ -174,7 +174,7 @@ export interface OrcaCollaborationSettings {
 export const DEFAULT_ORCA_COLLABORATION_SETTINGS: OrcaCollaborationSettings = {
   workerSoftLimit: 5,
   workerHardLimit: 8,
-  workerIdleReleaseMinutes: 0,
+  workerIdleReleaseMinutes: 30,
 };
 
 export const DEFAULT_ORCA_WORKER_PERMISSION_MODE: OrcaWorkerPermissionMode = 'bypassPermissions';

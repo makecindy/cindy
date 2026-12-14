@@ -1409,6 +1409,40 @@ it('shows the chosen host model while an existing task is waiting to switch to a
   }
 });
 
+it('restores the current and next local models from separate records when the composer mounts', async () => {
+  const sessionId = 'local-manual-choice-after-reload';
+  const sourceA = { ...sshNativeCodexProvider([sshModel('gpt-5.4', { name: 'GPT-5.4' })]), id: 'source-a', name: 'Simulated A' };
+  const sourceB = { ...sshNativeCodexProvider([sshModel('gpt-5.5', { name: 'GPT-5.5' })]), id: 'source-b', name: 'Simulated B' };
+  const current = { agentKind: 'codex' as const, model: 'gpt-5.4', providerId: sourceA.id, effort: null, fastMode: false };
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof api.maker.getSessionAgentSwitchIntent>>>();
+  const getSessionAgentSwitchIntent = vi.fn(() => pending.promise);
+  const maker = new Proxy(api.maker, { get: (target, key) => key === 'getSessionAgentSwitchIntent'
+    ? getSessionAgentSwitchIntent : Reflect.get(target, key) });
+  window.electronAPI = new Proxy(api, { get: (target, key) => key === 'maker' ? maker : Reflect.get(target, key) });
+  h.localProviders = [sourceA, sourceB];
+  h.renderRealModelSelector = true;
+  h.t = (key, options) => {
+    if (key === 'newChat.modelSelector.trigger.currentAndNext') return `Current: ${options?.current} · Next message: ${options?.next}`;
+    if (key === 'newChat.modelSelector.trigger.aria' || key === 'newChat.modelSelector.trigger.ariaWithEffort') {
+      return `Choose model. Current: ${options?.model}`;
+    }
+    return key;
+  };
+  try {
+    render(<ChatInput {...props} sessionId={sessionId} deviceLinkDeviceId={null} hideRuntimeControls={false}
+      initialModel={current.model} initialProviderId={current.providerId} runtimeEffective={current} onSend={vi.fn()} />);
+    await screen.findByText(/GPT-5.4/i);
+    expect(getSessionAgentSwitchIntent).toHaveBeenCalledExactlyOnceWith(sessionId);
+    await act(async () => pending.resolve({ targetAgentKind: 'codex', providerId: sourceB.id, model: 'gpt-5.5' }));
+    const trigger = await screen.findByRole('button', { name: /Current: .*GPT-5.4.*Simulated A.*Next message: .*GPT-5.5.*Simulated B/i });
+    expect(trigger.textContent).toContain('GPT-5.5');
+  } finally {
+    cleanup();
+    h.renderRealModelSelector = false;
+    makerChatStore.clearAgentSwitchIntent(sessionId);
+  }
+});
+
 it('shows opt-in composer actions only for established local drafts', async () => {
   h.ghosts = [{ enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
     manifest: { schemaVersion: 3, id: 'polish', name: 'Polish', kind: 'chip', entry: 'main.js', version: '1',

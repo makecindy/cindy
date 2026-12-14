@@ -1506,6 +1506,10 @@ interface ElectronAPI {
     bindSession: (request: import('../shared/modelGroups').ModelGroupBindSessionRequest) => Promise<import('../shared/modelGroups').ModelGroupBindSessionResult>;
     unbindSession: (request: { sessionId: string }) => Promise<{ ok: boolean; unbound: boolean }>;
     getSessionBinding: (request: { sessionId: string }) => Promise<import('../shared/modelGroups').ModelGroupSessionBindingView | null>;
+    alignmentPlan: (request: { routeId: string }) => Promise<import('../shared/modelGroups').ModelGroupAlignmentPlanView>;
+    alignmentApply: (request: { routeId: string; planId: string }) => Promise<{ planId: string; pending: number }>;
+    alignmentUndo: (request: { routeId: string; planId: string }) => Promise<{ undone: number }>;
+    alignmentPending: (request: { routeId: string }) => Promise<import('../shared/modelGroups').ModelGroupAlignmentPendingView[]>;
     switchOffer: (request: { sessionId: string; providerGroupExhausted?: boolean; excludeCurrentModel?: boolean }) => Promise<import('../shared/modelGroups').ModelGroupSwitchOffer | null>;
     applySwitchOffer: (request: {
       sessionId: string;
@@ -2859,6 +2863,7 @@ interface ElectronAPI {
       chatId: string;
       mode: import('../shared/botImConnection').BotImGroupActivationMode;
     }) => Promise<import('../shared/botImConnection').BotImConnectionGroupsPayload>;
+    setFeishuReplySetting?: (payload: import('../shared/botImConnection').FeishuReplySettingInput) => Promise<import('../shared/botImConnection').BotImConnectionListPayload>;
     /** Discord 连接的服务器频道白名单（可选：旧电脑没有）；默认空 = 不开放。 */
     listDiscordChannels?: (payload: {
       id: string;
@@ -3423,7 +3428,7 @@ interface ElectronAPI {
       workdir: string;
       absPath: string;
       modifiedWindow?: { startMs: number; endMs: number | null };
-    }) => Promise<{ verdict: 'file' | 'directory' | 'nonfile' | 'forbidden' | 'unknown' }>;
+    }) => Promise<import('../shared/chatFileStat').ChatFileStatResult>;
     /** SSH 会话的 `~` / `~/...` 展开与存在性判定(经远端 statAbs)。 */
     chatResolveHome?: (params: {
       origin: { kind: 'ssh'; remoteHostId: string };

@@ -220,7 +220,8 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ScreenBackButton } from '@/components/MobilePrimitives';
 import { PaperPlaneIcon } from '@/components/PaperPlaneIcon';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkNewSessionState } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import type {
   MobileAtResourceItem,
   MobileSlashCommand,
@@ -404,7 +405,7 @@ import {
 import {
   remoteSessionStore,
   useRemoteNewMakerWorktreeBranchPreference,
-  useRemoteSessions,
+  useRemoteDeviceWorkspaceSessions,
 } from '@/session/remoteSessionStore';
 import { buildSessionComposerLayout } from '@/session/sessionComposerLayout';
 import { keyboardAvoidingBehaviorForPlatform } from '@/session/mobileNativeShellLayout';
@@ -712,24 +713,27 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     getSelfHostedRelayRouteGeneration,
     getSelfHostedRelayRouteGeneration,
   );
+  const [selectedDeviceId, setSelectedDeviceId] = useState(routeDeviceId);
+  const [selectedDeviceName, setSelectedDeviceName] = useState(routeDeviceName);
   const {
     getConnectionEpoch,
-    getDevicePresenceEpoch,
     getPresenceAvailability,
-    getPresenceSnapshots,
     invoke,
     openLink,
     holdBackgroundConnection,
     subscribe,
     unsubscribe,
     onAgentsChanged,
+  } = useDeviceLinkActions();
+  const {
     status: deviceLinkStatus,
     connectionEpoch,
-    presenceVersion,
-    availabilityVersion,
+    deviceConnectionEpoch,
+    deviceAvailable,
+    devicePresenceEpoch: worktreePresenceEpoch,
     rosterVersion,
-    lastPresenceBatch,
-  } = useDeviceLink();
+    presenceSnapshots: livePresenceSnapshots,
+  } = useDeviceLinkNewSessionState(selectedDeviceId);
   const revokedDevices = useRevokedDevices();
   const deviceLinkStatusRef = useRef(deviceLinkStatus);
   deviceLinkStatusRef.current = deviceLinkStatus;
@@ -743,17 +747,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
   const routeDeviceExplicit = !!routeDeviceId
     && (readRouteString(params.deviceExplicit) === '1' || !!initialWorkingDir || routeDeviceOptions.length <= 1);
-  const [selectedDeviceId, setSelectedDeviceId] = useState(routeDeviceId);
-  const [selectedDeviceName, setSelectedDeviceName] = useState(routeDeviceName);
   const deviceOptions = useMemo(
     () => {
-      void presenceVersion;
-      void availabilityVersion;
       void rosterVersion;
-      void lastPresenceBatch;
       return mergeLiveNewSessionDeviceOptions({
         routeOptions: routeDeviceOptions,
-        presenceSnapshots: getPresenceSnapshots?.() ?? [],
+        presenceSnapshots: livePresenceSnapshots,
         revokedDeviceIds: revokedDevices,
         selfDeviceId: auth.deviceId,
         pinnedDeviceIds: selectedDeviceId ? [selectedDeviceId] : (routeDeviceId ? [routeDeviceId] : []),
@@ -761,10 +760,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     },
     [
       auth.deviceId,
-      availabilityVersion,
-      getPresenceSnapshots,
-      lastPresenceBatch,
-      presenceVersion,
+      livePresenceSnapshots,
       revokedDevices,
       rosterVersion,
       routeDeviceId,
@@ -815,16 +811,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
   const selectedDeviceLabel = selectedDeviceId ? deviceDisplayName(selectedDeviceId, selectedDeviceOption?.name || selectedDeviceName, deviceOptions) : t('session.new.selectDevice');
   const maker = useMobileMakerTransport(selectedDeviceId);
-  const sessions = useRemoteSessions();
+  const workspaceSessions = useRemoteDeviceWorkspaceSessions(selectedDeviceId);
   const projectAliases = useRemoteProjectAliases([selectedDeviceId]);
   const projectInfoSnapshots = useProjectInfoSnapshots();
   const projectInfo = projectInfoSnapshots.get(selectedDeviceId);
   useSyncExternalStore(subscribeColdStart, getColdStartRevision, getColdStartRevision);
   const cachedWorkspaces = getColdStartValue('directories', selectedDeviceId);
-  const deviceAvailable = getPresenceAvailability(selectedDeviceId);
-  const deviceConnectionEpoch = selectedDeviceId
-    ? (getConnectionEpoch?.(selectedDeviceId) ?? connectionEpoch)
-    : connectionEpoch;
   const registeredProjects = useRegisteredProjects(
     selectedDeviceId,
     invoke,
@@ -833,13 +825,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
   const projectOptions = useMemo(
     () => buildNewSessionProjectOptions({
-      sessions: sessions.filter((session) => session.deviceLinkDeviceId === selectedDeviceId && !session.cacheSeeded),
+      sessions: workspaceSessions,
       deviceId: selectedDeviceId,
       projectAliases,
       registered: registeredProjects.rows,
       cached: cachedWorkspaces ?? undefined,
     }),
-    [selectedDeviceId, sessions, projectAliases, registeredProjects.rows, cachedWorkspaces],
+    [selectedDeviceId, workspaceSessions, projectAliases, registeredProjects.rows, cachedWorkspaces],
   );
   const recentWorkspaces = useMemo(
     () => mergeRecentWorkspaceOptions({
@@ -2010,9 +2002,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const WorkspaceIcon = draft.workspaceKind === 'dialogue' ? MessageCircle : Folder;
   const agentLabel = mobileAgentLabel(draft.agentKind);
   const worktreeConnectionEpoch = deviceConnectionEpoch;
-  const worktreePresenceEpoch = selectedDeviceId
-    ? (getDevicePresenceEpoch?.(selectedDeviceId) ?? presenceVersion)
-    : presenceVersion;
   const worktreeTarget = {
     deviceId: selectedDeviceId ?? '',
     workingDir: draft.workspaceKind === 'project' ? draft.workingDir.trim() : '',
@@ -2314,6 +2303,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
 
   const patchDraft = useCallback((patch: Partial<NewSessionDraft>) => {
+    const previousFirstMessage = firstMessageRef.current;
     patchNewSessionDraft(
       {
         firstMessageRef,
@@ -2325,7 +2315,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       },
       patch,
     );
-    if (patch.firstMessage !== undefined) {
+    if (patch.firstMessage !== undefined && firstMessageRef.current !== previousFirstMessage) {
       syncedComposerDraftRef.current?.syncText(firstMessageRef.current);
     }
   }, [editRecoveredDraft, firstMessageStore]);
@@ -2471,6 +2461,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   }, [patchDraft, setFirstMessageSelection]);
 
   const setFirstMessageDraft = useCallback((next: SetStateAction<string>) => {
+    const previousFirstMessage = firstMessageRef.current;
     setNewSessionFirstMessage(
       {
         firstMessageRef,
@@ -2482,7 +2473,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       },
       next,
     );
-    syncedComposerDraftRef.current?.syncText(firstMessageRef.current);
+    if (firstMessageRef.current !== previousFirstMessage) {
+      syncedComposerDraftRef.current?.syncText(firstMessageRef.current);
+    }
   }, [editRecoveredDraft, firstMessageStore]);
 
   const cancelVoiceForDeviceSwitch = useCallback(() => {
@@ -4976,6 +4969,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       pastePlaceholderCount={pastePlaceholderCount}
       pendingUploads={pendingUploads}
       previews={attachmentPreviews}
+      sending={creating}
       removeDisabled={creating}
       testIDPrefix="newSession"
     />
@@ -6862,7 +6856,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         style={[styles.keyboard, wallpaperUnderHeader && { marginTop: headerHeight }]}
       >
         <View style={[styles.screen, paneHeader && styles.paneScreen, composerDock.enabled && { paddingHorizontal: composerGeometry.horizontalInset }]}>
-          {Platform.OS !== 'ios' || paneHeader || buildLabel || creating ? (
+          {Platform.OS !== 'ios' || paneHeader || buildLabel ? (
             <View style={[styles.topBar, paneHeader && styles.paneTopBar]}>
             {paneHeader ? (
                 <NativeChromeBackButton
@@ -6879,9 +6873,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             {buildLabel ? (
               <Text numberOfLines={1} style={styles.buildLabel}><Text style={readingSurface}>{buildLabel}</Text></Text>
             ) : null}
-            {creating ? (
-                <ActivityIndicator color={colors.textSecondary} style={readingSurface} />
-              ) : null}
           </View>
           ) : null}
 
@@ -7390,6 +7381,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 draftContent={draftContent}
                 creationPending={creationPending}
                 creating={creating}
+                showCreateProgress={creating && !(goalBusy && contextSheetOpen && contextSheetView === 'goal')}
                 worktreeCreateBlocked={worktreeCreateBlocked}
                 worktreeBranchPreferenceSaving={worktreeBranchPreferenceSaving}
                 worktreeControlCaptionKey={worktreeControlCaptionKey}
@@ -8095,7 +8087,7 @@ interface NewSessionComposerPaletteProps {
   contextSheetOpen: boolean;
   creating: boolean;
   maker: ReturnType<typeof useMobileMakerTransport>;
-  openLink: ReturnType<typeof useDeviceLink>['openLink'];
+  openLink: ReturnType<typeof useDeviceLinkActions>['openLink'];
   pendingGoalSkillRef: RefObject<string | null>;
   onSlashCommandsChange: (commands: MobileSlashCommand[]) => void;
   selectComposerPlugin: (plugin: ComposerPlugin, roster: ComposerPlugin[]) => void;
@@ -8386,6 +8378,7 @@ interface NewSessionComposerInputProps {
   draftContent: { attachmentCount: number };
   creationPending: boolean;
   creating: boolean;
+  showCreateProgress: boolean;
   worktreeCreateBlocked: boolean;
   worktreeBranchPreferenceSaving: boolean;
   worktreeControlCaptionKey: string | null;
@@ -8450,6 +8443,7 @@ function NewSessionComposerInput({
   draftContent,
   creationPending,
   creating,
+  showCreateProgress,
   worktreeCreateBlocked,
   worktreeBranchPreferenceSaving,
   worktreeControlCaptionKey,
@@ -8537,7 +8531,8 @@ function NewSessionComposerInput({
     [selectedDraftWithText, draftContent],
   );
   const composerHasMessage = firstMessage.trim().length > 0;
-  const composerShowCreateButton = composerHasMessage
+  const composerShowCreateButton = showCreateProgress
+    || composerHasMessage
     || attachmentsCount > 0
     || pendingUploadsCount > 0
     || voiceStartPending
@@ -8550,7 +8545,7 @@ function NewSessionComposerInput({
     && !voiceIsProcessing
     && !worktreeCreateBlocked
     && !mainCheckoutBusy;
-  const voiceProcessingIndicator = useMobileVoiceProcessingIndicator(voiceState);
+  const voiceProcessingIndicator = useMobileVoiceProcessingIndicator(voiceState, { sending: creating });
   const voiceRecordingTimer = useMobileVoiceRecordingTimer({
     expanded: voiceIsListening || voiceStartPending || voiceProcessingIndicator.stopping,
     counting: voiceIsListening,
@@ -8693,7 +8688,7 @@ function NewSessionComposerInput({
 
   const renderCreateButton = () => (
     <Pressable
-      accessibilityLabel={creating ? t('session.new.creatingSession') : t('session.new.createAndSend')}
+      accessibilityLabel={showCreateProgress ? t('session.new.creatingSession') : t('session.new.createAndSend')}
       accessibilityHint={createValidation
         ?? (worktreeBranchPreferenceSaving
             ? t('session.new.worktreeBranchSaving')
@@ -8702,10 +8697,7 @@ function NewSessionComposerInput({
               : undefined)}
       accessibilityRole="button"
       accessibilityState={{
-        busy: creating
-          || voiceIsProcessing
-          || worktreeBranchPreferenceSaving
-          || undefined,
+        busy: showCreateProgress || worktreeBranchPreferenceSaving || undefined,
         disabled: !canCreate || undefined,
       }}
       disabled={!canCreate}
@@ -8713,13 +8705,13 @@ function NewSessionComposerInput({
       onPress={() => { playHaptic('commit'); void create(); }}
       style={({ pressed }) => [
         styles.sendButton,
-        !canCreate && styles.sendButtonDisabled,
+        !canCreate && !showCreateProgress && styles.sendButtonDisabled,
         pressed && canCreate && styles.sendButtonPressed,
       ]}
       testID="newSession.createButton"
     >
-      {creating ? (
-        <ActivityIndicator color={colors.textSecondary} size="small" />
+      {showCreateProgress ? (
+        <ActivityIndicator color={colors.ctaText} size="small" />
       ) : (
         <PaperPlaneIcon
           color={canCreate ? colors.ctaText : colors.textSecondary}
@@ -8784,7 +8776,10 @@ function NewSessionComposerInput({
       <Pressable
         accessibilityLabel={voiceIsListening ? t('session.common.voiceStopRecording') : t('session.new.voiceInput')}
         accessibilityRole="button"
-        accessibilityState={{ busy: voiceIsProcessing || undefined, disabled: creating || undefined }}
+        accessibilityState={{
+          busy: (!creating && voiceIsProcessing) || undefined,
+          disabled: creating || voiceIsProcessing || undefined,
+        }}
         disabled={creating || voiceIsProcessing}
         hitSlop={10}
         onPress={() => {

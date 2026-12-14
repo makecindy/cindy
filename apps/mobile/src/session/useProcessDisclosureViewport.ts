@@ -1,6 +1,6 @@
 import { createContext, useCallback, useRef, useState } from 'react';
 
-export const ProcessDisclosureViewport = createContext<((shrinkingBy: number) => void) | null>(null);
+export const ProcessDisclosureViewport = createContext<((shrinkingBy: number, userMessageKey?: string) => void) | null>(null);
 
 export function useProcessDisclosureViewport(read: () => {
   offsetY: number; contentHeight: number; viewportHeight: number;

@@ -13,9 +13,12 @@ import { MarkdownRenderer } from '../MarkdownRenderer';
 import { ImageLightbox } from '../ImageLightbox';
 import { ChatSessionFileProvider } from '../ChatSessionFileContext';
 import {
+  buildRemoteMediaUrl,
+  parseRemoteMediaManualRetry,
   parseRemoteMediaPreview,
   parseRemoteMediaUrl,
   stripRemoteMediaPreview,
+  stripRemoteMediaRetry,
 } from '../../../../shared/remoteMediaUrl';
 
 const PNG =
@@ -370,5 +373,21 @@ describe('shared production image interactions', () => {
     fireEvent.contextMenu(screen.getByAltText('preview'));
     expect(screen.queryByRole('menuitem')).toBeNull();
     expect(fileCopy).not.toHaveBeenCalled();
+  });
+
+  it('appends a fresh manual retry token in ImageLightbox without mutating canonical save/copy URLs', async () => {
+    const remoteSrc = buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, managed);
+    render(<ImageLightbox src={remoteSrc} onClose={vi.fn()} />);
+    const img = document.querySelector('[data-lightbox-layer] img')!;
+    expect(img.getAttribute('src')).toBe(remoteSrc);
+    fireEvent.error(img);
+    fireEvent.click(screen.getByRole('button', { name: label('attachmentPreview.retry') }));
+    await waitFor(() => {
+      const retried = document.querySelector('[data-lightbox-layer] img')?.getAttribute('src') ?? '';
+      expect(parseRemoteMediaManualRetry(retried)).toBeTruthy();
+      expect(stripRemoteMediaRetry(retried)).toBe(remoteSrc);
+    });
+    fireEvent.click(screen.getByRole('button', { name: label('chat.media.saveAs') }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith({ url: remoteSrc }));
   });
 });

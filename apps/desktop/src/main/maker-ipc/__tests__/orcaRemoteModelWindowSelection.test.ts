@@ -225,6 +225,80 @@ describe('Orca remote-Agent window protection at send', () => {
     expect(h.runtime.setModel).not.toHaveBeenCalled();
     expect(h.persist).not.toHaveBeenCalled();
   });
+
+  it('verifies a cold zero-token remote Claude worker re-selecting the same model using the executor catalog window', async () => {
+    const agentKind = 'claude-code' as const;
+    const row = {
+      source: null, status: 'active', orcaRole: 'worker', agentKind: 'cc', model: 'claude-fable-5-2',
+      providerId: 'anthropic', agentDeviceId: 'executor', effort: 'max', fastMode: false,
+      remoteHostId: null, sdkSessionId: 'native-empty', clearedAt: null, contextTokens: 0, contextWindow: 0,
+    };
+    const pending = createPendingAgentSwitchRegistry();
+    const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
+    const rebuild = vi.fn();
+    const persist = vi.fn(async () => {});
+    const rollover = createContextOverflowRollover({
+      getSessionRow: async () => ({ ...row }),
+      getLiveSession: () => undefined,
+      drainPersistQueue: vi.fn(async () => {}),
+      closeSession: vi.fn(async () => {}),
+      commitRebuild: rebuild,
+      listMessages: async () => [{ role: 'user', content: 'solve', clientId: 'u1', createdAt: 1 }],
+      findLatestRebuildMeta: async () => null,
+      setPendingHandoff: vi.fn(),
+      replayUserMessage: async () => ({ accepted: true }),
+      withCloseSuppressed: async (_id, run) => run(),
+      resolveVerifiedWindow: () => null,
+      log,
+    });
+    const readProviders = vi.fn(async (): Promise<DeviceProviderCatalogRead> => ({
+      stale: false,
+      views: [{
+        id: 'anthropic',
+        routing: { [agentKind]: {} },
+        models: { [agentKind]: [{ id: 'claude-fable-5-2', contextWindow: 1_000_000, contextWindowVerified: true }] },
+      } as unknown as ProviderView],
+    }));
+    const applyRemote = createAgentDeviceRuntimeSelection(() => ({
+      broadcastSessionPatched: vi.fn(),
+      maker: { getSession: () => undefined, closeSession: vi.fn(async () => {}) },
+      agentSwitchPending: pending,
+      isSessionInTurn: () => false,
+      assertAgentDeviceRouteUsable: vi.fn(async () => null),
+      readUsableAgentDeviceCatalog: readProviders,
+      resolveHandoffWindow: async () => null,
+      contextOverflowRolloverHolder: rollover,
+      agentSwitchDeps: { onPendingSwitchChanged: vi.fn(), clearProviderGroupBinding: vi.fn(async () => {}) },
+      wakeSessionInputAfterCredentialSwitch: vi.fn(),
+      persistSessionFields: persist,
+      updateScheduledPreference: vi.fn(async () => {}),
+      reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
+      markRemoteSettingPersistedInsideHandler: vi.fn(),
+      broadcastSessionRuntimeProjection: async () => {},
+      log,
+    }) as unknown as ReturnType<Parameters<typeof createAgentDeviceRuntimeSelection>[0]>);
+    const selectSameAgentModel = createSelectSameAgentModel({
+      applySessionRuntimeSelection: (sessionId, model, providerId, selection, internalOptions) => applyRemote({
+        sessionId, model, providerId, atomicSelection: selection, internalOptions, runtimeStatus: row,
+        confirmedContextWindow: selection.confirmedContextWindow,
+        assertRuntimeOwnerCurrent: () => {},
+        assertSharedTaskCurrent: { admit: () => {} },
+        supersededByOwnerBoundary: () => false,
+      }),
+    });
+    const deps = {
+      pendingSwitches: pending, getLiveSession: () => undefined, getSessionRow: async () => row,
+      assertAgentDeviceRouteUsable: vi.fn(async () => null), selectSameAgentModel, log,
+    } as unknown as MakerSessionAgentSwitchHandlerDeps;
+    await selectSameAgentModel('s1', {
+      sameAgentSelection: true, targetAgentKind: agentKind, model: 'claude-fable-5-2',
+      providerId: 'anthropic', effort: 'max', fastMode: false,
+    } satisfies PendingAgentSwitchIntent, false);
+    await expect(applyPendingAgentSwitchIfIdle(deps, 's1')).resolves.toBeUndefined();
+    expect(rebuild).not.toHaveBeenCalled();
+    expect(persist).toHaveBeenCalledOnce();
+    expect(pending.get('s1')).toBeUndefined();
+  });
 });
 
 function guestContext() {

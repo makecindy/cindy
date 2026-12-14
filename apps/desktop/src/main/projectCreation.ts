@@ -208,7 +208,9 @@ export async function reserveNewProject(
     assertCurrent();
     const lexical = validateLocalProjectDirectory(root);
     if (!lexical.ok) throwIpcError('INVALID_PARAMS', lexical.message);
-    await fs.mkdir(root, { recursive: true });
+    if (path.dirname(lexical.workingDir) !== lexical.workingDir) {
+      await fs.mkdir(root, { recursive: true });
+    }
     const valid = await validateExistingLocalProjectDirectory(root);
     if (!valid.ok) throwIpcError('INVALID_PARAMS', valid.message);
     const name = projectCreationFolderName(input.name || repository?.name || 'Project');
