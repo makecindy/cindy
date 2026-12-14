@@ -154,7 +154,6 @@ try {
       continue;
     }
     if (entry.documentScope === 'connection') {
-      // Without a window the proxy must deny locally. Probe the Host separately with the same contract.
       const requestsBefore = sent.length;
       await assert.rejects(pinnedProxy.invoke(entry, []), { code: 'PERMISSION_DENIED' }, entry.channel);
       assert.deepEqual(sent.slice(requestsBefore).filter(request => request.path !== HOST_IPC_MANIFEST_PATH), [], entry.channel);
