@@ -711,7 +711,13 @@ configureWindowsAtomicRename({
   sourceFile: hostRuntimeLayout().atomicRenameSource ?? undefined,
   cacheDir: path.join(profileDir, 'windows-atomic-rename'),
 });
-const cutoverStartup = await captureCutoverStartup(profileDir, process.argv.includes('--handover-to-host'));
+const managedPhase = process.argv.some(arg => arg.startsWith('--managed-handover='))
+  ? await (await import('../../desktop/src/main/profileHandoverLauncher.js')).managedServe(hostRuntimeLayout(),
+    resolveHostAppDataDir(), resolveHostRegion(), profileDir, (await import('./agent/retirement-coordinator.js')).localWriterBoot)
+  : undefined;
+const cutoverStartup = managedPhase && process.platform === 'win32'
+  ? await captureCutoverStartup(profileDir, true, { enabled: true })
+  : await captureCutoverStartup(profileDir, process.argv.includes('--handover-to-host'));
 mkdirSync(profileDir, { recursive: true, mode: 0o700 });
 const serviceLease = acquireHostServiceLease(profileDir);
 if (!serviceLease.held) throw new Error(`Cindy Host profile is busy (${serviceLease.reason}). Use status or stop for this profile.`);
@@ -721,7 +727,16 @@ let cutoverSignal: AbortSignal | undefined;
 const isHostProfileHeldSync = (): boolean =>
   cutoverSignal?.aborted === true || queueHeldForDesktop?.() === true || (runtime.state === 'blocked' && runtime.coexistence?.state === 'desktop-running');
 const profileOccupancy = await startHostProfileCutover(profileDir, cutoverStartup,
-  process.env.CINDY_HOST_DRIZZLE_DIR?.trim() || hostRuntimeLayout().drizzleDir, isHostProfileHeldSync, serviceLease.release);
+  process.env.CINDY_HOST_DRIZZLE_DIR?.trim() || hostRuntimeLayout().drizzleDir, isHostProfileHeldSync, serviceLease.release).catch((error: unknown) => {
+    if (managedPhase === 'preflight' && error instanceof Error && 'code' in error && error.code === 'WRITER_RESTART_REQUIRED')
+      process.exit(75);
+    throw error;
+  });
+if (managedPhase === 'preflight') {
+  profileOccupancy.release();
+  serviceLease.release();
+  process.exit(1);
+}
 cutoverSignal = profileOccupancy.signal;
 initLogger({ userDataDir: profileDir, isPackaged: true, logDir: path.join(profileDir, 'logs') });
 setCcDebugTailingEnabled(process.env.XDT_CC_DEBUG_NET === '1');
@@ -2601,10 +2616,18 @@ const hostModelGroups = createHostModelGroups({
     reference: usagePricing.readReferenceModelPricing(),
   }),
   createDbMessage: (sessionId, body) => insertSessionMessage(sessionId, body),
+  hasLiveSession: id => !!agentGraph?.maker.getSession(id),
+  rebuildForAccountChange: async (id, assertCurrent) => {
+    const recovery = inputQueue.contextRecoveryRollover();
+    if (!recovery || inputQueue.isTurnRunning(id)) throwIpcError('PRECONDITION_FAILED', 'Session recovery is unavailable');
+    await recovery.prepareNativeSessionRecovery(id, 'retain-route', assertCurrent, undefined,
+      { accountSelection: true, replay: inputQueue.accountSelectionReplay(id) });
+  },
   readPendingSessionTarget: (sessionId) => runtimeSelection.readPendingTarget(sessionId),
   markPendingModelGroupPick: (sessionId, pickedKey) => runtimeSelection.markPendingModelGroupPick(sessionId, pickedKey),
   onBindingChanged: (sessionId) => runtimeSelection.broadcastBindingProjection(sessionId),
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
+  profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
 });
 let hostWorktreeLifecycle: HostWorktreeLifecycle | null = null;
 let hostWorktreeProvisioning: HandoffProvisioningService | null = null;
