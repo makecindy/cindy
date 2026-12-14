@@ -45,12 +45,12 @@ describe('useProjectOrderHold', () => {
     vi.restoreAllMocks();
   });
 
-  it('uses the already selected draft project when archiving another project from new', () => {
+  it.each(['b', null])('preserves the draft selection %s when archiving another project from new', draftKey => {
     const { result, rerender } = mount({ ...initialProps, viewed: 'new' });
-    act(() => selectDraftProject('b'));
+    act(() => selectDraftProject(draftKey));
     act(() => { holdProjectOrderForArchive(':latest'); });
     rerender(archived);
-    act(() => selectDraftProject('b'));
+    act(() => selectDraftProject(draftKey));
     expect(result.current).toEqual([older, dialogue, b]);
     act(() => selectDraftProject('a'));
     expect(result.current).toBe(archived.entries);

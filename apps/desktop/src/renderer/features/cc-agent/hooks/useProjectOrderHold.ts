@@ -77,9 +77,10 @@ export function useProjectOrderHold(
       setHold(current => {
         const projects = applyProjectOrderHold(entries, current?.heldKeys, comparisonKey).filter(entry => entry.kind === 'project');
         if (projects.length < 2) return current;
+        const initialProjectKey = draftKey !== undefined ? draftKey : target.project.projectKey;
         const activeProjectKey = viewedKey !== undefined
           ? viewedKey
-          : targetProjectKey ?? (current ? current.targetProjectKey : draftKey ?? target.project.projectKey);
+          : targetProjectKey ?? (current ? current.targetProjectKey : initialProjectKey);
         return {
           holdId,
           scope,
