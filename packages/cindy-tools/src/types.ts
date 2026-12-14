@@ -2,6 +2,22 @@ import type { NavIconResult, NavIconWarning } from '@cindy/plugin-protocol/nav-i
 import type { z } from 'zod';
 import type { ForgeSimulationScenario } from './ghost/forgeSimulationSchema.js';
 
+export type GhostRosterItem = Pick<CindyGhostInfo, 'id' | 'name' | 'command' | 'recall' | 'namespace'> & {
+  instanceKey?: string;
+};
+
+export interface GhostRosterRank {
+  score: number;
+  lastUsedAt?: number;
+  installedAt?: number;
+}
+
+export interface GhostRosterOptions {
+  now?: number;
+  ranking?: ReadonlyMap<string, GhostRosterRank>;
+  readBrief?(item: GhostRosterItem): string | undefined;
+}
+
 export interface CindyGhostToolInfo {
   name: string;
   description: string;
@@ -390,7 +406,8 @@ export interface CindyGhostsMcpDeps {
     setupPlan?: CindyGhostSetupPlan;
     agentToolUseId?: string;
   }): Promise<CindyGhostCallResult>;
-  getRosterItems?(): Array<Pick<CindyGhostInfo, 'id' | 'name' | 'command' | 'recall' | 'namespace'>>;
+  getRosterItems?(): GhostRosterItem[];
+  getRosterOptions?(): GhostRosterOptions | undefined;
   startupTools?: readonly {
     name: string;
     ghostId: string;

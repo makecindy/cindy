@@ -1,7 +1,6 @@
 import { isBoundInboxSession } from '../hook-control/inboxBinding.js';
 import { normalizePrTrigger } from '@cindy/maker-scheduler/pr-trigger';
 import { projectHandoffPreview } from '../maker-ipc/agentHandoff.js';
-import { richAnswerText } from '@cindy/maker-shared/rich-answer';
 
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { getImSidebarSessionChannel } from '@cindy/maker-shared/session-list';
@@ -161,7 +160,7 @@ export function finalizePlainPreview(
 function computePlainPreview(text: string, role: string | null | undefined): string | null {
   let next = text;
   if (isSyntheticTriggerText(next)) return null;
-  if (role === 'assistant') next = richAnswerText(stripInternalWebCitations(next));
+  if (role === 'assistant') next = stripInternalWebCitations(next);
   const collapsed = markdownPreviewText(next);
   if (!collapsed) return null;
   return collapsed.length > PREVIEW_MAX_CHARS ? collapsed.slice(0, PREVIEW_MAX_CHARS) : collapsed;

@@ -810,6 +810,7 @@ export class DeviceLinkClient {
   private relayChallengeBytes = 0;
   private relayChallengeFrames = 0;
   private readonly peerTransport = new Map<string, PeerTransportState>();
+  private readonly supersededInboundPeers = new Set<string>();
   private readonly pendingInboundLinkOffers = new Map<string, PendingInboundLinkOffer>();
   private readonly timeoutCloseNotifyTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private legacyInboundChain: Promise<void> | null = null;
@@ -1767,6 +1768,7 @@ export class DeviceLinkClient {
         `control link closed locally (${reason})`,
       );
       if (peer) {
+        this.supersededInboundPeers.delete(dst);
         this.markPeerLinkDown(peer);
         peer.explicitlyClosed = true;
         peer.unlinkedLegacyResponseIds.clear();
@@ -1781,6 +1783,41 @@ export class DeviceLinkClient {
     }
     this.detachDirectPath(dst, 'link-closed');
     this.notifyLinkClosed(dst, reason);
+  }
+
+  retireSupersededInboundPeer(dst: string): void {
+    const peer = this.peerTransport.get(dst);
+    if (!peer || !peer.linkAcceptedInbound) return;
+    this.cancelTimeoutCloseNotify(dst);
+    this.pendingInboundLinkOffers.delete(dst);
+    this.clearStalledPeerRecovery(peer);
+    peer.linkAcceptedInbound = false;
+    if (this.hasPendingRequestsTo(dst)) {
+      this.supersededInboundPeers.add(dst);
+      return;
+    }
+    this.finishSupersededInboundPeerRetirement(dst, peer);
+  }
+
+  private finishSupersededInboundPeerRetirement(dst: string, peer: PeerTransportState): void {
+    this.supersededInboundPeers.delete(dst);
+    this.cancelPendingLinkConfirmation(dst, peer, true);
+    peer.reliable = false;
+    peer.remoteStreamId = null;
+    peer.remoteBaseSeq = 1;
+    peer.receive.clear();
+    this.markPeerLinkDown(peer);
+    this.abandonReliablePending(dst, 'superseded by Agent-Net session');
+  }
+
+  private maybeFinishSupersededInboundPeerRetirement(dst: string): void {
+    if (!this.supersededInboundPeers.has(dst) || this.hasPendingRequestsTo(dst)) return;
+    const peer = this.peerTransport.get(dst);
+    if (!peer || peer.linkAcceptedInbound) {
+      this.supersededInboundPeers.delete(dst);
+      return;
+    }
+    this.finishSupersededInboundPeerRetirement(dst, peer);
   }
 
   private notifyLinkClosed(dst: string, reason: LinkCloseReason, sendGuard?: OutboundSendGuard): void {
@@ -1989,7 +2026,11 @@ export class DeviceLinkClient {
           setUnderlyingControls: (controls) => ctx.setUnderlyingControls(controls),
         }),
       );
-      if (coalesced) return coalesced.catch(logAdmissionError);
+      if (coalesced) {
+        return coalesced
+          .catch(logAdmissionError)
+          .finally(() => this.maybeFinishSupersededInboundPeerRetirement(dst));
+      }
     }
     const directGuards = () => {
       if (packageBlock && this.hasBackgroundTransferPressure(dst))
@@ -2007,7 +2048,12 @@ export class DeviceLinkClient {
       dst, priority,
       slotBudgetMs, send, { channel: payload.channel, request: createRequestId(), source: options?.diagnosticSource ?? 'client' },
       options?.cancelBeforeWrite,
-    )).catch(logAdmissionError);
+    ))
+      .catch(logAdmissionError)
+      .finally(() => {
+        this.listingReadCoalescer.onInvokeSettled(dst, payload.channel);
+        this.maybeFinishSupersededInboundPeerRetirement(dst);
+      });
   }
 
   sendInvokeResult(
@@ -2145,6 +2191,7 @@ export class DeviceLinkClient {
       peer.explicitlyClosed = false;
       this.setPeerPushDeflate(dst, peer, []);
     }
+    this.supersededInboundPeers.delete(dst);
     peer.linkAcceptedInbound = true;
     peer.duplicateOpenRepair = null;
     peer.acceptedInboundLinkOpen = { requestId, envelope: accept };
@@ -2372,7 +2419,13 @@ export class DeviceLinkClient {
           }
         }
         if (retired && transportSnapshot) transportSnapshot.retired = retired;
-        logFinished('timeout', undefined, undefined, transportSnapshot);
+        if (cancelled) {
+          this.log.debug(
+            `device-link request cancelled ${requestDescription} elapsed=${Math.max(0, Math.round(this.monotonicNow() - startedMonotonicAt))}ms`,
+          );
+        } else {
+          logFinished('timeout', undefined, undefined, transportSnapshot);
+        }
         const BeforeWriteError = retired && !cancelled ? RetiredUnwrittenRequest : DeviceLinkError;
         const err = firstWriteAt === undefined
           ? new BeforeWriteError('BACKPRESSURE', `request expired before socket write within ${sendWaitMs}ms`)
@@ -2380,7 +2433,7 @@ export class DeviceLinkClient {
         err.inFlight = firstWriteAt !== undefined;
         reject(err);
       };
-      let timer = setTimeout(expire, sendWaitMs);
+      let timer = setTimeout(() => expire(false), sendWaitMs);
 
       const pendingRequest: PendingRequest = {
         expireIfOverdue: () => {
@@ -2412,7 +2465,7 @@ export class DeviceLinkClient {
           deadlineMonotonicAt = Math.min(firstWriteAt + timeout, startedMonotonicAt + sendWaitMs + timeout);
           deadlineWallAt = Math.min(Date.now() + timeout, startedAt + sendWaitMs + timeout);
           clearTimeout(timer);
-          timer = setTimeout(expire, Math.max(0, Math.min(
+          timer = setTimeout(() => expire(false), Math.max(0, Math.min(
             deadlineMonotonicAt - this.monotonicNow(), deadlineWallAt - Date.now(),
           )));
           pendingRequest.timer = timer;
@@ -2551,6 +2604,10 @@ export class DeviceLinkClient {
             ? err
             : new DeviceLinkError('INTERNAL', err instanceof Error ? err.message : String(err));
         pendingRequest.reject(deviceLinkErr);
+      }
+    }).finally(() => {
+      if (env.dst && expectKind === 'invoke-result') {
+        this.maybeFinishSupersededInboundPeerRetirement(env.dst);
       }
     });
   }
@@ -3578,6 +3635,7 @@ export class DeviceLinkClient {
               if (this.opts.shouldCloseRevokedLinkAccept?.(accepted)) this.notifyAbandonedLinkAccept(env.src);
               return true;
             }
+            this.supersededInboundPeers.delete(env.src);
             this.setPeerCapabilities(
               env.src,
               accepted?.capabilities,
@@ -3765,6 +3823,7 @@ export class DeviceLinkClient {
           peer.explicitlyClosed = true;
           peer.unlinkedLegacyResponseIds.clear();
           this.cancelTimeoutCloseNotify(env.src);
+          this.supersededInboundPeers.delete(env.src);
           peer.linkAcceptedInbound = false;
           peer.reliable = false;
           peer.remoteStreamId = null;
@@ -3894,7 +3953,7 @@ export class DeviceLinkClient {
         : this.resolveInboundInvokeDeadlineAt(peer, env, meta, receivedAt);
       stream.ready.set(meta.seq, {
         env,
-        json: parsed.data,
+        json: '',
         bytes,
         hasDecoded: true,
         decodedPayload,
@@ -3979,7 +4038,7 @@ export class DeviceLinkClient {
         }
         stream.ready.set(meta.seq, {
           env,
-          json,
+          json: '',
           bytes: assembly.bytes,
           hasDecoded: true,
           decodedPayload,
@@ -4040,8 +4099,6 @@ export class DeviceLinkClient {
           let logical: Envelope;
           try {
             const payload = ready.hasDecoded ? ready.decodedPayload : decodeTransportJson(ready.json);
-            ready.hasDecoded = false;
-            ready.decodedPayload = undefined;
             logical = { ...ready.env, payload };
             if (logical.kind === 'invoke-result') this.receivedDiagnosticBytes.set(logical, deliveredBytes);
             if (logical.kind === 'invoke' && ready.readyDeadlineAt !== undefined) {
@@ -5898,10 +5955,10 @@ export class DeviceLinkClient {
     let peerAttempts = this.outboundRouteGenerationByPeer.get(deviceId);
     const generationRuns = peerAttempts?.get(id);
     if (!generationRuns) {
-      const totalIds = Array.from(this.outboundRouteGenerationByPeer.values()).reduce(
-        (sum, attempts) => sum + attempts.size,
-        0,
-      );
+      let totalIds = 0;
+      for (const attempts of this.outboundRouteGenerationByPeer.values()) {
+        totalIds += attempts.size;
+      }
       if (
         (peerAttempts?.size ?? 0) >= MAX_OUTBOUND_ROUTE_IDS_PER_PEER
         || totalIds >= MAX_OUTBOUND_ROUTE_IDS_TOTAL
@@ -6050,10 +6107,10 @@ export class DeviceLinkClient {
       }
       if (peerAttempts.size === 0) this.settledOutboundRouteGenerationByPeer.delete(deviceId);
     }
-    let totalIds = Array.from(this.settledOutboundRouteGenerationByPeer.values()).reduce(
-      (sum, attempts) => sum + attempts.size,
-      0,
-    );
+    let totalIds = 0;
+    for (const attempts of this.settledOutboundRouteGenerationByPeer.values()) {
+      totalIds += attempts.size;
+    }
     if (totalIds <= MAX_SETTLED_OUTBOUND_ROUTE_IDS_TOTAL) return;
     for (const [deviceId, peerAttempts] of this.settledOutboundRouteGenerationByPeer) {
       while (peerAttempts.size > 0 && totalIds > MAX_SETTLED_OUTBOUND_ROUTE_IDS_TOTAL) {
@@ -7459,6 +7516,7 @@ export class DeviceLinkClient {
       }
     }
     this.peerTransport.clear();
+    this.supersededInboundPeers.clear();
     this.peerOfflineNotifiedGeneration.clear();
     this.outboundRouteGenerationByPeer.clear();
     this.settledOutboundRouteGenerationByPeer.clear();

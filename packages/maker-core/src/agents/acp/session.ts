@@ -21,6 +21,7 @@ import {
 } from '../base-agent.js';
 import {
   ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE,
+  ACP_MODEL_NOT_OFFERED_MESSAGE,
   byokModelRelayErrorMessage,
   byokModelRelayErrorReason,
   ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE,
@@ -96,7 +97,7 @@ import {
   isAcpWriteToolKind,
   isAcpWriteWithinAllowedDirs,
 } from './sandbox.js';
-import type { AcpLineTransport, AcpTransportClosed } from './line-transport.js';
+import type { AcpByokModelEffort, AcpLineTransport, AcpTransportClosed } from './line-transport.js';
 import {
   ACP_ELICITATION_CREATE_METHOD,
   ACP_ERROR_AUTH_REQUIRED,
@@ -156,6 +157,21 @@ export const ACP_IN_TURN_TEXT_IDLE_MS = 15_000;
 export const ACP_COMPACT_TIMEOUT_MS = 10 * 60_000;
 export const ACP_COMMAND_LIST_GRACE_MS = 3_000;
 const COMPACTING_STATUS = 'Compacting context…';
+const MAX_WAITING_TOOL_LABEL_CHARS = 48;
+
+function formatAcpWaitingToolLabel(tool: AcpToolCallFields): string {
+  const raw = acpToolDisplayName(tool).replace(/\s+/g, ' ').trim();
+  if (!raw) return 'tool';
+  if (raw.length <= MAX_WAITING_TOOL_LABEL_CHARS) return raw;
+  return `${raw.slice(0, MAX_WAITING_TOOL_LABEL_CHARS - 1).trimEnd()}…`;
+}
+
+function formatAcpAwaitingOpenToolsStatus(openTools: readonly AcpToolCallFields[]): string | null {
+  if (openTools.length === 0) return null;
+  const label = formatAcpWaitingToolLabel(openTools[openTools.length - 1]!);
+  if (openTools.length === 1) return `Waiting for background tool: ${label}`;
+  return `Waiting for ${openTools.length} background tools: ${label}`;
+}
 
 const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
   '.png': 'image/png',
@@ -353,6 +369,12 @@ export class AcpNetworkError extends Error {
     super(formatAcpNetworkErrorMessage(classified, detail));
     this.name = 'AcpNetworkError';
     if (classified.proxy) this.proxy = classified.proxy;
+  }
+}
+
+class AcpModelNotOfferedError extends Error {
+  constructor(model: string, readonly hasAlternatives: boolean) {
+    super(`The agent does not offer model "${model}"`);
   }
 }
 
@@ -564,6 +586,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
         }
       }
     }
+    addByokModelEffortMeta(sessionParams, opts.transport.byokModelEffort);
     if (!snapshot && init.agentCapabilities.sessionCapabilities.systemPrompt && opts.personalSystemPrompt) {
       sessionParams.systemPrompt = { mode: 'append', content: [{ type: 'text', text: opts.personalSystemPrompt }] };
     }
@@ -675,6 +698,8 @@ interface ActiveTurn {
   contextSelection: string;
   contextSnapshot?: Pick<UsageSnapshot, 'contextTokens' | 'contextWindow'>;
   settled: boolean;
+  awaitingOpenTools?: boolean;
+  awaitingOpenToolsStatus?: string;
   cancelTimer: ReturnType<typeof setTimeout> | null;
   gate: TurnGate | null;
   compaction?: AcpCompaction;
@@ -787,6 +812,13 @@ function mergeGates(running: TurnGate, incoming: TurnGate): TurnGate {
   return { policy, toolsDisabled: running.toolsDisabled || incoming.toolsDisabled };
 }
 
+function addByokModelEffortMeta(params: AcpRecord, state?: AcpByokModelEffort): void {
+  const byokModelEffort = state?.read();
+  if (!byokModelEffort?.efforts.length) return;
+  const meta = asRecord(params._meta);
+  params._meta = { ...meta, cindy: { ...asRecord(meta.cindy), byokModelEffort } };
+}
+
 interface AcpSessionInit {
   connection: AcpConnection;
   init: AcpInitializeResult;
@@ -846,7 +878,7 @@ export class AcpSession {
   private writableDirs: string[];
   private libraryRoot: string | null | undefined;
   private directoryGeneration = 0;
-  private directoryGrantsDirty = false;
+  private directoryGrantsDirty: boolean;
   private initialDirectoryBriefingPending: boolean;
   private compactionDynamicBriefingPending = false;
   private readonly hasContextSnapshot: boolean;
@@ -953,8 +985,13 @@ export class AcpSession {
   private readonly autoReviewUnavailableNotice: ReturnType<typeof createAutoReviewUnavailableNotice>;
   private readonly autoReviewConfirmUndeliveredNotice: ReturnType<typeof createAutoReviewConfirmUndeliveredNotice>;
 
+  private readonly byokModelEffort?: AcpByokModelEffort;
+  private readonly byokRouteModel?: string;
+
   constructor(init: AcpSessionInit) {
     this.connection = init.connection;
+    this.byokModelEffort = init.options.transport.byokModelEffort;
+    this.byokRouteModel = this.byokModelEffort ? init.options.model : undefined;
     this.imagePromptByteLimit = init.options.imagePromptByteLimit;
     this.cwd = init.options.cwd;
     this.reviewMode = init.options.reviewMode === true;
@@ -969,6 +1006,7 @@ export class AcpSession {
       ? undefined
       : init.options.libraryRoot;
     this.initialDirectoryBriefingPending = !this.reviewMode && init.resumeOutcome === 'new';
+    this.directoryGrantsDirty = !this.reviewMode && init.resumeOutcome !== 'new';
     this.captureSessionId = init.options.captureSessionId ?? init.sessionId;
     this.cindySessionId = init.options.cindySessionId;
     this.providerId = init.options.providerId;
@@ -1134,6 +1172,7 @@ export class AcpSession {
   }
 
   getEffort(): Effort | null {
+    if (this.byokModelEffort) return this.byokModelEffort.read().effort;
     return currentEffort(findEffortOption(this.configOptions));
   }
 
@@ -1352,8 +1391,10 @@ export class AcpSession {
         onResult: (reply) => {
           if (reply.outcome === 'injected' && this.turn === turn) {
             this.clearInTurnTextIdleClose();
+            const wasAwaitingOpenTools = this.clearAwaitingOpenTools(turn);
             this.generationTiming.noteSteerInjected(this.now());
             this.emit(this.translator.flushPending());
+            if (wasAwaitingOpenTools) this.emitRunningStatus();
           }
         },
       });
@@ -1426,6 +1467,10 @@ export class AcpSession {
   }
 
   async setModel(model: string, opts?: { effort?: Effort }): Promise<void> {
+    if (model === this.byokRouteModel && opts?.effort) {
+      await this.setEffort(opts.effort);
+      return;
+    }
     await this.selectModel(model);
     if (opts?.effort) {
       try {
@@ -1443,7 +1488,9 @@ export class AcpSession {
       model = this.initialModel;
     }
     if (!option) throw new NotSupportedError('switchModel', { supported: false, reason: 'sdk-missing' });
-    if (!option.options.some((entry) => entry.value === model)) throw new Error(`The agent does not offer model "${model}"`);
+    if (!option.options.some((entry) => entry.value === model)) {
+      throw new AcpModelNotOfferedError(model, option.options.length > 0);
+    }
     if (option.currentValue !== model) {
       await this.setConfigValue(option.id, model);
       this.autoReviewDecisionCache.clear();
@@ -1454,6 +1501,12 @@ export class AcpSession {
   }
 
   async setEffort(effort: Effort): Promise<void> {
+    if (this.byokModelEffort) {
+      if (!this.byokModelEffort.set(effort)) {
+        throw new RangeError('The selected effort is not offered by this enterprise model.');
+      }
+      return;
+    }
     const option = findEffortOption(this.configOptions);
     const mapped = mapEffortValues(option).find((entry) => entry.effort === effort);
     if (!option || !mapped) throw new NotSupportedError('effort', { supported: false, reason: 'sdk-missing' });
@@ -1704,10 +1757,12 @@ export class AcpSession {
       this.backgroundPermission = null;
       this.resetTurnChangeCaptureState();
       if (!assertCurrent) this.pushCompactionEvent(this.compactionStatus(true));
-      const delivery = this.connection.request('session/prompt', {
+      const params: AcpRecord = {
         sessionId: this.id,
         prompt: [{ type: 'text', text: `/${ACP_COMPACT_COMMAND}` }],
-      }, { timeoutMs: null });
+      };
+      addByokModelEffortMeta(params, this.byokModelEffort);
+      const delivery = this.connection.request('session/prompt', params, { timeoutMs: null });
       if (assertCurrent) {
         this.emit(this.translator.flushPending());
         this.pushCompactionEvent(this.compactionStatus(true));
@@ -1836,7 +1891,12 @@ export class AcpSession {
           || mapped instanceof AcpNetworkError || error instanceof AcpConnectionClosedError) {
           throw mapped;
         }
-        if (this.requireSelectedModel) throw error;
+        if (this.requireSelectedModel) {
+          if (requestedModel !== 'default' && error instanceof AcpModelNotOfferedError && error.hasAlternatives) {
+            throw new Error(ACP_MODEL_NOT_OFFERED_MESSAGE, { cause: error });
+          }
+          throw error;
+        }
         const modelOption = findModelOption(this.configOptions);
         if (
           this.resumeOutcome === 'new' &&
@@ -1924,25 +1984,45 @@ export class AcpSession {
           if (!this.reviewMode && !this.ended) this.trackAgentContext(0, true, replay);
         }
         return;
-      default:
+      default: {
         if (STATE_UPDATES.has(update.sessionUpdate)) return;
         if (this.translator.isRejectedToolUpdate(update)) return;
         if (this.turn?.compaction) {
           this.logger?.debug('acp: dropped output of the compaction turn', { update: String(update.sessionUpdate) });
           return;
         }
-        this.emit(this.translator.handleUpdate(update, !!this.turn && !replay));
+        const isToolUpdate = update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update';
+        const updatedToolCallId = isToolUpdate ? asNonEmptyString(update.toolCallId) : undefined;
+        const wasTrackedToolBeforeUpdate = Boolean(
+          updatedToolCallId && this.translator.getToolCall(updatedToolCallId),
+        );
+        const translatedEvents = this.translator.handleUpdate(update, !!this.turn && !replay);
+        this.emit(translatedEvents);
         if (this.turn) {
+          let awaitingStatusChanged = false;
+          if (this.turn.awaitingOpenTools) {
+            if (isToolUpdate && wasTrackedToolBeforeUpdate) {
+              awaitingStatusChanged = this.refreshAwaitingOpenTools(this.turn);
+            } else if (translatedEvents.length > 0) {
+              awaitingStatusChanged = this.clearAwaitingOpenTools(this.turn);
+            }
+          }
           if (update.sessionUpdate === 'agent_message_chunk') {
             const block = asRecord(update.content);
             if (!replay && block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
               delete this.turn.pendingAutoDenial;
             }
-            this.armInTurnTextIdleClose(this.turn);
-          } else {
+            if (translatedEvents.length > 0) {
+              this.armInTurnTextIdleClose(this.turn);
+            }
+          } else if (isToolUpdate && wasTrackedToolBeforeUpdate) {
+            if (this.translator.openTools().length === 0) {
+              this.clearInTurnTextIdleClose();
+            }
+          } else if (translatedEvents.length > 0) {
             this.clearInTurnTextIdleClose();
           }
-          if (this.observeTurnSpeedUpdate(update)) {
+          if (this.observeTurnSpeedUpdate(update) || awaitingStatusChanged) {
             this.emitRunningStatus();
           }
           if (
@@ -1958,6 +2038,7 @@ export class AcpSession {
         this.lastBackgroundAt = this.now();
         this.armOpenToolCap();
         this.armBackgroundSegmentClose();
+      }
     }
   }
 
@@ -1982,6 +2063,12 @@ export class AcpSession {
       this.inTurnTextIdleTimer = null;
       if (!this.ended && this.turn === turn && !turn.settled && !turn.compaction) {
         this.emit(this.translator.flushPendingText());
+        const waitingStatus = formatAcpAwaitingOpenToolsStatus(this.translator.openTools());
+        if (waitingStatus) {
+          turn.awaitingOpenTools = true;
+          turn.awaitingOpenToolsStatus = waitingStatus;
+          this.emitRunningStatus();
+        }
       }
     }, ACP_IN_TURN_TEXT_IDLE_MS);
     this.inTurnTextIdleTimer.unref?.();
@@ -1991,6 +2078,28 @@ export class AcpSession {
     if (!this.inTurnTextIdleTimer) return;
     clearTimeout(this.inTurnTextIdleTimer);
     this.inTurnTextIdleTimer = null;
+  }
+
+  private clearAwaitingOpenTools(turn: ActiveTurn | null = this.turn): boolean {
+    if (!turn?.awaitingOpenTools) return false;
+    turn.awaitingOpenTools = false;
+    delete turn.awaitingOpenToolsStatus;
+    return true;
+  }
+
+  private refreshAwaitingOpenTools(turn: ActiveTurn | null = this.turn): boolean {
+    if (!turn?.awaitingOpenTools) return false;
+    const nextWaiting = formatAcpAwaitingOpenToolsStatus(this.translator.openTools());
+    if (!nextWaiting) {
+      turn.awaitingOpenTools = false;
+      delete turn.awaitingOpenToolsStatus;
+      return true;
+    }
+    if (nextWaiting !== turn.awaitingOpenToolsStatus) {
+      turn.awaitingOpenToolsStatus = nextWaiting;
+      return true;
+    }
+    return false;
   }
 
   async handleRequest(method: string, params: AcpRecord, signal: AbortSignal): Promise<unknown> {
@@ -2138,10 +2247,8 @@ export class AcpSession {
         const grantOptions = { bypassPermissions: this.permissionMode === 'bypassPermissions' };
         if (this.initialDirectoryBriefingPending) {
           directoryGrantsText = formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions);
-        } else if (this.directoryGrantsDirty) {
+        } else if (this.directoryGrantsDirty || this.compactionDynamicBriefingPending) {
           directoryGrantsText = formatPluginEngineDirectoryGrantsUpdate(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions);
-        } else if (this.compactionDynamicBriefingPending) {
-          directoryGrantsText = formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions);
         }
         if (directoryGrantsText) hostParts.push(directoryGrantsText);
       }
@@ -2263,6 +2370,7 @@ export class AcpSession {
     const usageModel = this.model;
     const choices = findModelOption(this.configOptions)?.options.filter(choice => choice.value === usageModel);
     const usagePrice = choices?.length === 1 ? choices[0]?.referencePrice : undefined;
+    addByokModelEffortMeta(params, this.byokModelEffort);
     this.connection.request('session/prompt', params, { timeoutMs: null, onSent }).then(
       (result) => {
         if (this.turn !== turn) return;
@@ -2380,7 +2488,8 @@ export class AcpSession {
       usageModel: first.usageModel,
       ...(turn.usageReceipts.every(part => part.usageModel === first.usageModel && isDeepStrictEqual(part.usagePrice, first.usagePrice))
         ? first.usagePrice && { usagePrice: first.usagePrice }
-        : { usageParts: turn.usageReceipts }),
+        : {}),
+      usageParts: turn.usageReceipts,
     } : undefined;
     if (turn.compaction) {
       this.backgroundPermission = null;
@@ -2475,10 +2584,23 @@ export class AcpSession {
     this.armOpenToolCap();
   }
 
+  private currentRunningStatus(): string {
+    if (this.turn?.awaitingOpenTools) {
+      const waiting = formatAcpAwaitingOpenToolsStatus(this.translator.openTools());
+      if (waiting) {
+        this.turn.awaitingOpenToolsStatus = waiting;
+        return waiting;
+      }
+      this.turn.awaitingOpenTools = false;
+      delete this.turn.awaitingOpenToolsStatus;
+    }
+    return 'running';
+  }
+
   private emitRunningStatus(now = this.now()): void {
     this.emit([{
       type: 'status',
-      data: { status: 'running', ...this.generationTiming.statusData(this.usage, now), isRunning: true },
+      data: { status: this.currentRunningStatus(), ...this.generationTiming.statusData(this.usage, now), isRunning: true },
     }]);
   }
 
@@ -2932,8 +3054,11 @@ export class AcpSession {
       else this.emit(settled);
       const scopedId = child ? child.taskId + '/' + fields.toolCallId : fields.toolCallId;
       this.notePermissionRejected(scopedId);
-      if (!child && this.turn && this.generationTiming.observeToolCall(scopedId, 'failed', this.now())) {
-        this.emitRunningStatus();
+      if (!child && this.turn) {
+        const speedChanged = this.generationTiming.observeToolCall(scopedId, 'failed', this.now());
+        const awaitingChanged = this.refreshAwaitingOpenTools(this.turn);
+        if (this.translator.openTools().length === 0) this.clearInTurnTextIdleClose();
+        if (speedChanged || awaitingChanged) this.emitRunningStatus();
       }
     };
     const noteAndRejectEarly = (denialText: string): AcpPermissionOutcome => {
@@ -2946,8 +3071,11 @@ export class AcpSession {
       else this.emit(combined);
       const scopedId = child ? child.taskId + '/' + nativeCall.toolCallId : nativeCall.toolCallId;
       this.notePermissionRejected(scopedId);
-      if (!child && this.turn && this.generationTiming.observeToolCall(scopedId, 'failed', this.now())) {
-        this.emitRunningStatus();
+      if (!child && this.turn) {
+        const speedChanged = this.generationTiming.observeToolCall(scopedId, 'failed', this.now());
+        const awaitingChanged = this.refreshAwaitingOpenTools(this.turn);
+        if (this.translator.openTools().length === 0) this.clearInTurnTextIdleClose();
+        if (speedChanged || awaitingChanged) this.emitRunningStatus();
       }
       return selected(reject);
     };
@@ -3004,13 +3132,23 @@ export class AcpSession {
         formatPermissionDenial('system', 'Subagent working directory does not match the session directory scope.'),
       );
     }
+    const wasTrackedBeforePermission = !child && Boolean(
+      fields && this.translator.getToolCall(fields.toolCallId),
+    );
     const { events, toolCall: nativeCall } = (child?.translator ?? this.translator)
       .noteToolCall(fields ?? { toolCallId: `acp-permission-${randomUUID()}` });
     if (child) this.subagents.tools(child, events);
     else this.emit(events);
     const toolCall = child ? { ...nativeCall, toolCallId: child.taskId + '/' + nativeCall.toolCallId } : nativeCall;
-    if (!child && this.turn && this.generationTiming.observeToolCall(toolCall.toolCallId, toolCall.status, this.now())) {
-      this.emitRunningStatus();
+    if (!child && this.turn) {
+      const awaitingChanged = !wasTrackedBeforePermission
+        ? this.clearAwaitingOpenTools(this.turn)
+        : false;
+      if (!wasTrackedBeforePermission) this.clearInTurnTextIdleClose();
+      const speedChanged = this.generationTiming.observeToolCall(toolCall.toolCallId, toolCall.status, this.now());
+      if (speedChanged || awaitingChanged) {
+        this.emitRunningStatus();
+      }
     }
     const mcpTarget = resolveAcpMcpApprovalTarget(toolCall, this.acceptedMcpServers);
     const rejectDecision = (denialText: string): AcpPermissionOutcome => {
@@ -3018,8 +3156,13 @@ export class AcpSession {
       const settled = (child?.translator ?? this.translator).rejectToolCall(nativeCall.toolCallId, denialText);
       if (child) this.subagents.tools(child, settled);
       else this.emit(settled);
-      if (!child && this.turn && this.generationTiming.observeToolCall(toolCall.toolCallId, 'failed', this.now())) {
-        this.emitRunningStatus();
+      if (!child && this.turn) {
+        const speedChanged = this.generationTiming.observeToolCall(toolCall.toolCallId, 'failed', this.now());
+        const awaitingChanged = this.refreshAwaitingOpenTools(this.turn);
+        if (this.translator.openTools().length === 0) this.clearInTurnTextIdleClose();
+        if (speedChanged || awaitingChanged) {
+          this.emitRunningStatus();
+        }
       }
       return selected(reject);
     };
@@ -3248,8 +3391,16 @@ export class AcpSession {
     };
     const request = annotatePermissionRequestForAutoReview(baseRequest, autoReviewDecision);
     const pauseId = request.requestId;
-    if (this.turn && this.generationTiming.pauseInteraction(pauseId, this.now())) {
-      this.emitRunningStatus();
+    if (this.turn) {
+      let awaitingChanged = false;
+      if (!child) {
+        this.clearInTurnTextIdleClose();
+        awaitingChanged = this.clearAwaitingOpenTools(this.turn);
+      }
+      const paused = this.generationTiming.pauseInteraction(pauseId, this.now());
+      if (paused || awaitingChanged) {
+        this.emitRunningStatus();
+      }
     }
     try {
       const decision = await untilAborted(resolver(request, controller.signal), controller.signal);
@@ -3317,8 +3468,13 @@ export class AcpSession {
       questions: form.questions,
     };
     const pauseId = request.requestId;
-    if (this.turn && this.generationTiming.pauseInteraction(pauseId, this.now())) {
-      this.emitRunningStatus();
+    if (this.turn) {
+      this.clearInTurnTextIdleClose();
+      const awaitingChanged = this.clearAwaitingOpenTools(this.turn);
+      const paused = this.generationTiming.pauseInteraction(pauseId, this.now());
+      if (paused || awaitingChanged) {
+        this.emitRunningStatus();
+      }
     }
     try {
       const decision = await untilAborted(resolver(request, controller.signal), controller.signal);
@@ -3637,7 +3793,16 @@ export class AcpSession {
   }
 
   private buildCapabilities(): Capabilities {
-    return buildAcpCapabilities({ ...this.initializeResult, steering: this.steeringOffered }, this.configOptions, this.agentCommands);
+    const capabilities = buildAcpCapabilities(
+      { ...this.initializeResult, steering: this.steeringOffered }, this.configOptions, this.agentCommands,
+    );
+    const byokEfforts = this.byokModelEffort?.read().efforts;
+    if (!byokEfforts) return capabilities;
+    return {
+      ...capabilities,
+      effort: byokEfforts.length ? { supported: true } : { supported: false, reason: 'sdk-missing' },
+      effortLevels: byokEfforts.map(id => ({ id, displayName: id })),
+    };
   }
 
   private applyAgentCommands(names: readonly string[]): void {

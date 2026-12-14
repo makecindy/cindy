@@ -19,6 +19,7 @@ export interface HostAssemblyEvent {
 
 export interface HostAssemblyCore {
   readonly admission: AdmissionLease;
+  readonly currentAdmission: () => AdmissionLease | null;
   readonly profileDir: string;
   readonly profile: ReturnType<typeof createHostProfile>;
   readonly ownerId: () => string | null;
@@ -51,8 +52,8 @@ export function createHostAssemblyContext(
   sources: HostAssemblySources,
   families: readonly FamilyPortRegistration[] = HOST_FAMILY_ASSEMBLY,
 ): HostAssemblyContext {
-  function currentAdmission() {
-    const lease = sources.admission;
+  function currentAdmission(): AdmissionLease | null {
+    const lease = sources.admission ?? null;
     if (lease) {
       if (lease.profile !== realpathSync(sources.profileDir)) throw new AdmissionError('HANDOVER_UNVERIFIED');
       lease.assertCurrent();
@@ -65,6 +66,7 @@ export function createHostAssemblyContext(
       if (!lease) throw new AdmissionError('HANDOVER_UNVERIFIED');
       return lease;
     },
+    currentAdmission,
     profileDir: sources.profileDir,
     get profile() {
       return sources.profile;

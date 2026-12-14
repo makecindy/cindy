@@ -1,5 +1,6 @@
 import { openMaintenanceDirectory, type MaintenanceDirectory } from '../utils/maintenanceDirectory.js';
 import type Database from 'better-sqlite3';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -84,13 +85,21 @@ class DbSlimmingMaintenanceError extends Error {
 type RecoveryRequest = DbSlimmingRequestRecord & { originalDatabaseRestored?: boolean };
 
 export function needsDbSlimmingRecovery(dbFilePath: string, request: DbSlimmingRequestRecord): boolean {
-  if (request.phase !== 'scheduled') return true;
+  if (request.phase !== 'scheduled' || request.displacedRollbackVerified === true) return true;
   const { rollback, work } = maintenancePaths(dbFilePath, request);
   return (
     hasDisplacedStaging(work) ||
     pathExistsNoFollow(rollback) ||
     (!pathExistsNoFollow(dbFilePath) && [work, dbFilePath + '.slimming-backup'].some(file => pathExistsNoFollow(file)))
   );
+}
+
+export function canCancelDbSlimmingMaintenance(dbFilePath: string, request: DbSlimmingRequestRecord): boolean {
+  try {
+    return !needsDbSlimmingRecovery(dbFilePath, request);
+  } catch {
+    return false;
+  }
 }
 
 export function hasRestoredScheduledDatabase(dbFilePath: string, request: RecoveryRequest): boolean {
@@ -119,25 +128,38 @@ export async function runDbSlimmingMaintenance(
   options: RunDbSlimmingMaintenanceOptions,
 ): Promise<RunDbSlimmingMaintenanceOutcome> {
   const now = options.now ?? Date.now;
-  let request: RecoveryRequest = options.request;
-  let originalDatabaseRestored = hasRestoredScheduledDatabase(options.dbFilePath, request);
+  const pending: RecoveryRequest = options.request;
+  const { displacedRollbackVerified, ...unverifiedRequest } = pending;
+  let request: RecoveryRequest = unverifiedRequest;
+  let originalDatabaseRestored = hasRestoredScheduledDatabase(options.dbFilePath, pending);
   let replacementInstalled = request.phase === 'replacement-installed';
   let committed = request.phase === 'committed';
 
-  reportProgress(options, 'preparing', 2, request.phase === 'scheduled');
+  reportProgress(options, 'preparing', 2, canCancelDbSlimmingMaintenance(options.dbFilePath, pending));
 
   const { paths, pinned, backupFailure } = resolveBackupPaths(options.dbFilePath, request);
+  const checkpointDisplacedRollback = () => writeDbSlimmingRequest(options.userDataDir, {
+    ...request,
+    displacedRollbackVerified: true,
+  });
   try {
+    let resumedDisplacedRollback = false;
     try {
-      if (hasDisplacedStaging(paths.work)) {
-        throw new DbSlimmingMaintenanceError(
-          'recovery-failed',
-          'database cleanup has unresolved displaced recovery files',
-          false,
-        );
+      if (displacedRollbackVerified === true || hasDisplacedStaging(paths.work)) {
+        await verifyInterruptedDisplacedRollback(options.dbFilePath, paths, pending, options.log);
+        if (request.phase !== 'rollback-completed' || displacedRollbackVerified !== true) {
+          request = {
+            ...request,
+            phase: 'rollback-completed',
+            rollbackFailureReason: request.rollbackFailureReason ?? 'cleanup-failed',
+            originalDatabaseRestored: true,
+            displacedRollbackVerified: true,
+          };
+          writeDbSlimmingRequest(options.userDataDir, request);
+        }
+        resumedDisplacedRollback = true;
       }
     } catch (probeError) {
-      if (probeError instanceof DbSlimmingMaintenanceError) throw probeError;
       throw new DbSlimmingMaintenanceError(
         'recovery-failed',
         probeError instanceof Error ? probeError.message : 'database recovery state could not be inspected',
@@ -158,7 +180,7 @@ export async function runDbSlimmingMaintenance(
     }
 
     if (request.phase === 'rollback-completed') {
-      const originalDatabaseReady = verifyDatabaseFile(options.dbFilePath);
+      const originalDatabaseReady = resumedDisplacedRollback || verifyDatabaseFile(options.dbFilePath);
       const result: DbSlimmingResultRecord = {
         id: request.id,
         ownerId: request.ownerId,
@@ -179,7 +201,10 @@ export async function runDbSlimmingMaintenance(
         });
         return { result, originalDatabaseReady };
       }
-      if (originalDatabaseReady && !finalizeFailedCleanup(options.userDataDir, paths)) {
+      if (originalDatabaseReady && (
+        (resumedDisplacedRollback && !removeDatabaseFamily(displacedStagingBase(paths.work))) ||
+        !finalizeFailedCleanup(options.userDataDir, paths)
+      )) {
         options.log.warn('database slimming rollback cleanup will be retried', {
           requestId: request.id,
         });
@@ -238,7 +263,7 @@ export async function runDbSlimmingMaintenance(
     ) {
       let restored = false;
       try {
-        restored = restoreOriginalDatabase(options.dbFilePath, paths, options.log);
+        restored = restoreOriginalDatabase(options.dbFilePath, paths, options.log, checkpointDisplacedRollback);
       } catch (restoreError) {
         throw new DbSlimmingMaintenanceError(
           'recovery-failed',
@@ -402,7 +427,7 @@ export async function runDbSlimmingMaintenance(
       (replacementInstalled || request.phase === 'swap-prepared')
     ) {
       try {
-        const restored = restoreOriginalDatabase(options.dbFilePath, paths, options.log);
+        const restored = restoreOriginalDatabase(options.dbFilePath, paths, options.log, checkpointDisplacedRollback);
         originalDatabaseRestored = restored || originalDatabaseRestored;
         originalDatabaseReady = true;
       } catch (restoreError) {
@@ -1018,6 +1043,13 @@ function assertStandaloneDatabaseSnapshot(filePath: string, label: string): void
   if (stat.size <= 0n) {
     throw new Error(`${label} is empty`);
   }
+  assertNoPendingDatabaseSidecars(filePath, label);
+  if (!verifyDatabaseFile(filePath)) {
+    throw new Error(`${label} failed integrity checks`);
+  }
+}
+
+function assertNoPendingDatabaseSidecars(filePath: string, label: string): void {
   for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
     const sidecarStat = lstatOrNull(`${filePath}${suffix}`);
     if (sidecarStat === null) continue;
@@ -1027,9 +1059,6 @@ function assertStandaloneDatabaseSnapshot(filePath: string, label: string): void
     if (suffix !== '-shm' && sidecarStat.size > 0n) {
       throw new Error(`${label} has uncheckpointed sidecar state`);
     }
-  }
-  if (!verifyDatabaseFile(filePath)) {
-    throw new Error(`${label} failed integrity checks`);
   }
 }
 
@@ -1041,6 +1070,66 @@ function hasDisplacedStaging(workPath: string): boolean {
   const base = displacedStagingBase(workPath);
   return [base, ...SQLITE_SIDECAR_SUFFIXES.map((suffix) => `${base}${suffix}`)]
     .some((candidate) => pathExistsNoFollow(candidate));
+}
+
+async function databaseFileDigest(filePath: string): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of fs.createReadStream(filePath)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+async function verifyLegacyDisplacedCopy(displaced: string, original: string, work: string): Promise<void> {
+  if (pathExistsNoFollow(work) || !isNonEmptyRegularFile(displaced) || !isNonEmptyRegularFile(original) ||
+      (await databaseFileDigest(displaced)) !== (await databaseFileDigest(original))) {
+    throw new Error('displaced recovery database could contain different data');
+  }
+}
+
+async function verifyInterruptedDisplacedRollback(
+  dbFilePath: string,
+  paths: MaintenancePaths,
+  request: RecoveryRequest,
+  log: DbSlimmingMaintenanceLog,
+): Promise<void> {
+  if (request.phase === 'committed') throw new Error('committed cleanup has unexpected displaced recovery files');
+  const displaced = displacedStagingBase(paths.work);
+  const displacedExists = pathExistsNoFollow(displaced);
+  if (displacedExists && !isNonEmptyRegularFile(displaced)) {
+    throw new Error('displaced recovery database must be a non-empty regular file');
+  }
+  assertNoPendingDatabaseSidecars(displaced, 'displaced recovery database');
+  assertNoPendingDatabaseSidecars(paths.work, 'database cleanup working copy');
+  assertNoPendingDatabaseSidecars(paths.rollback, 'database rollback source');
+
+  if (!pathExistsNoFollow(dbFilePath)) {
+    if (!displacedExists || request.displacedRollbackVerified === true || request.phase === 'rollback-completed' ||
+        SQLITE_SIDECAR_SUFFIXES.some((suffix) => pathExistsNoFollow(`${dbFilePath}${suffix}`))) {
+      throw new Error('missing live database has unresolved recovery files');
+    }
+    const source = paths.defaultDirectoryBackup ? paths.backupFinal : paths.rollback;
+    if (!source) throw new Error('missing live database has no rollback source');
+    await verifyLegacyDisplacedCopy(displaced, source, paths.work);
+    restoreOriginalDatabase(dbFilePath, paths, log);
+    return;
+  }
+
+  if (pathExistsNoFollow(paths.rollback)) {
+    throw new Error('live database has a competing rollback source');
+  }
+  if (request.displacedRollbackVerified !== true) {
+    assertNoPendingDatabaseSidecars(dbFilePath, 'live database');
+    await verifyLegacyDisplacedCopy(displaced, dbFilePath, paths.work);
+  }
+  if (!verifyDatabaseFile(dbFilePath)) {
+    throw new Error('live database failed integrity checks after interrupted rollback');
+  }
+  if (paths.defaultDirectoryBackup && paths.backupPrevious && pathExistsNoFollow(paths.backupPrevious)) {
+    const backup = paths.backupFinal;
+    if (!backup || pathExistsNoFollow(backup)) throw new Error('interrupted rollback has competing backup files');
+    assertNoPendingDatabaseSidecars(backup, 'database backup');
+    assertStandaloneDatabaseSnapshot(paths.backupPrevious, 'previous database backup');
+    renameWithRetry(paths.backupPrevious, backup);
+  }
 }
 
 function removeEmptyProbeSidecars(dbFilePath: string): void {
@@ -1140,13 +1229,14 @@ function installVerifiedSource(
   return {
     cleanupDisplaced: () => {
       if (workFamilyExists) {
-        removeDatabaseFamily(displacedBase);
+        if (!removeDatabaseFamily(displacedBase)) throw new Error('displaced recovery files could not be removed');
         return;
       }
       if (pathExistsNoFollow(displacedBase)) {
         renameWithRetry(displacedBase, workPath);
       }
       removeSidecars(displacedBase);
+      if (hasDisplacedStaging(workPath)) throw new Error('displaced recovery sidecars could not be removed');
     },
     rollbackSwap: () => {
       let movedBack = false;
@@ -1169,25 +1259,22 @@ function restoreOriginalDatabase(
   dbFilePath: string,
   paths: MaintenancePaths,
   log: DbSlimmingMaintenanceLog,
+  checkpointDisplacedRollback?: () => void,
 ): boolean {
   let restored = false;
   let cleanupDisplaced: () => void = () => {};
   let rollbackSwap: () => void = () => {};
+  const defaultBackup = paths.defaultDirectoryBackup ? paths.backupFinal : null;
   const replacementWasInstalled = pathExistsNoFollow(dbFilePath) && !pathExistsNoFollow(paths.work);
   if (paths.defaultDirectoryBackup) {
-    const backup = paths.backupFinal;
-    if (!backup) throw new Error('default backup path is missing during rollback');
+    if (!defaultBackup) throw new Error('default backup path is missing during rollback');
     if (lstatOrNull(paths.rollback)?.isSymbolicLink()) {
       throw new Error('original database rollback path must not be a symbolic link');
     }
     if (!pathExistsNoFollow(dbFilePath) || replacementWasInstalled) {
-      assertStandaloneDatabaseSnapshot(backup, 'original database backup');
-      ({ cleanupDisplaced, rollbackSwap } = installVerifiedSource(backup, dbFilePath, paths.work));
+      assertStandaloneDatabaseSnapshot(defaultBackup, 'original database backup');
+      ({ cleanupDisplaced, rollbackSwap } = installVerifiedSource(defaultBackup, dbFilePath, paths.work));
       restored = true;
-    }
-    if (paths.backupPrevious && pathExistsNoFollow(paths.backupPrevious)) {
-      assertStandaloneDatabaseSnapshot(paths.backupPrevious, 'previous database backup');
-      renameWithRetry(paths.backupPrevious, backup);
     }
   } else {
     const rollbackStat = lstatOrNull(paths.rollback);
@@ -1201,11 +1288,18 @@ function restoreOriginalDatabase(
       restored = true;
     }
   }
-  if (!verifyDatabaseFile(dbFilePath)) {
+  try {
+    if (!verifyDatabaseFile(dbFilePath)) throw new Error('original database could not be restored');
+    restrictDbFilePermissions(dbFilePath);
+    if (restored && hasDisplacedStaging(paths.work)) checkpointDisplacedRollback?.();
+  } catch (error) {
     rollbackSwap();
-    throw new Error('original database could not be restored');
+    throw error;
   }
-  restrictDbFilePermissions(dbFilePath);
+  if (defaultBackup && paths.backupPrevious && pathExistsNoFollow(paths.backupPrevious)) {
+    assertStandaloneDatabaseSnapshot(paths.backupPrevious, 'previous database backup');
+    renameWithRetry(paths.backupPrevious, defaultBackup);
+  }
   cleanupDisplaced();
   if (restored) log.warn('database slimming replacement rolled back', { databaseName: path.basename(dbFilePath) });
   return restored;

@@ -551,6 +551,10 @@ export function applySessionRuntimeOverrideForStart(
   return runtimeOverride;
 }
 
+export function peekSessionRouteChange(sessionId: string): SessionRuntimeRouteChange | null {
+  return states.get(sessionId)?.lastRouteChange ?? null;
+}
+
 export function getSessionRuntimeControlSnapshot(sessionId: string): SessionRuntimeControlSnapshot {
   const state = states.get(sessionId);
   if (!state) {
@@ -615,6 +619,7 @@ const EFFORT_ORDER: readonly Effort[] = [
   'xhigh',
   'max',
   'ultra',
+  'persistent',
 ];
 
 export function resolveCompatibleSessionRuntimeEffort(

@@ -36,6 +36,7 @@ import {
   resetPendingCreatedTaskWorkspacesForTests,
 } from '@/state/lastCreatedTaskWorkspace';
 import {
+  __resetForTest as resetNewMakerDraft,
   getDraft,
   patchDraft,
   rebaseDraftFromStorage,
@@ -334,7 +335,7 @@ describe('unified new-task route state and entry helpers', () => {
 
   it.each([null, 'xai'])('calibrates direct local session defaults with automatic Grok provider %s', (providerId) => {
     const draft = getDraft();
-    patchDraft({ lastByVendor: { ...draft.lastByVendor, cc: {
+    patchDraft({ defaultTupleCustomized: true, lastByVendor: { ...draft.lastByVendor, cc: {
       ...draft.lastByVendor.cc, model: 'grok-4.6', providerId,
     } } });
     const xai = makeProvider(
@@ -392,5 +393,22 @@ describe('unified new-task route state and entry helpers', () => {
     expect(xaiOnly.providerId).toBe(providerId);
     expect(xaiOnly.model).toBe('grok-4.7');
     expect(xaiOnly.effort).toBe('medium');
+  });
+
+  it('uses the catalog effort of the sole Claude API connection for a fresh local draft', () => {
+    resetNewMakerDraft();
+    localStorage.clear();
+    setNewMakerDraftOwner(OWNER_ID);
+    const model = catalogModel('claude-sonnet-5-5');
+    const customProvider: ProviderView = {
+      ...makeProvider('custom:claude-api', { 'claude-code': [model] }, 'api'),
+      source: 'user',
+    };
+    const options = { providers: [customProvider] };
+    expect(getDraft().lastByVendor.cc.effort).toBe('medium');
+    expect(resolveDirectLocalSessionDefaults('cc', options))
+      .toMatchObject({ providerId: customProvider.id, model: model.id, effort: 'high' });
+    patchDraft({ defaultTupleCustomized: true });
+    expect(resolveDirectLocalSessionDefaults('cc', options).effort).toBe('medium');
   });
 });

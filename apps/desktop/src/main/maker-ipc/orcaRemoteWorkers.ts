@@ -56,7 +56,7 @@ import {
 
 const CAPS_PROBE_TIMEOUT_MS = 5_000;
 const RELEASE_RETRY_MS = 5 * 60_000;
-const EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+const EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
 const REMOTE_DIR_ERRORS = new Set([
   'REMOTE_WORKDIR_NOT_FOUND',
   'REMOTE_WORKDIR_NOT_DIRECTORY',
@@ -427,6 +427,12 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       assertOwner(owner);
       if (!devices.some(device => device.deviceId === deviceId && isExecutionDeviceCandidate(device))) {
         throw new Error('[REMOTE_AGENT_DEVICE_UNREACHABLE] Worker execution computer is unavailable');
+      }
+      if (request.snapshotOnly || request.omitLocations) {
+        const caps = await probeSupported(deviceId);
+        assertOwner(owner);
+        if (!caps || caps.modelCatalogSnapshot !== true)
+          throw new Error('[UNSUPPORTED_CAPABILITY] The execution computer does not support model catalog snapshots');
       }
       try {
         const result = await invoke(deviceId, ORCA_REMOTE_WORKER_MODELS_CHANNEL, [request]) as OrcaRemoteWorkerModelsResult;

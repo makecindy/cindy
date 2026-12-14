@@ -29,6 +29,7 @@ export interface ModelGroupInnerQuota {
   urgency: number | null;
   fiveHourTight: boolean;
   headroom: number | null;
+  minWindowLeft?: number | null;
 }
 
 export interface ModelGroupCandidateFactsOptions {
@@ -37,6 +38,7 @@ export interface ModelGroupCandidateFactsOptions {
   cachedQuota?: boolean;
   freshQuota?: boolean;
   continuingSourceKey?: string;
+  boundQuotaSource?: { key: string; accountId: string };
 }
 
 export interface ModelGroupCandidateFacts {
@@ -52,16 +54,24 @@ export interface ModelGroupCandidateFacts {
   payAsYouGo?: boolean;
   credits?: true;
   soleSubscriptionAccount?: true;
+  excludeLimitedFallback?: true;
   running?: number;
   qualityPenalty?: number;
   effort?: string;
   fastMode?: true | 'ultrafast';
 }
 
-export function modelGroupCandidateHasQuota(candidate: ModelGroupCandidate, fact: ModelGroupCandidateFacts | undefined, now: number): boolean {
+export function modelGroupCandidateHasQuota(
+  candidate: ModelGroupCandidate,
+  fact: ModelGroupCandidateFacts | undefined,
+  now: number,
+  route?: Pick<ModelGroupRoute, 'reservePercent'>,
+): boolean {
   if (candidate.off || !fact?.available) return false;
   const limited = fact.inner?.limited ?? (fact.windows ? quotaWindowsScheduleState(fact.windows, now).limited : false);
-  return !limited;
+  if (limited) return false;
+  const reservePercent = route ? candidateReservePercent(route, candidate) : (candidate.via?.reservePercent ?? 0);
+  return !quotaBelowReserve(fact.windows, fact.inner, reservePercent, now).hit;
 }
 
 export interface ModelGroupPick {
@@ -84,6 +94,46 @@ export function modelGroupHeadroom(
     if (!tightest || left < tightest.left) tightest = { left, window };
   }
   return tightest;
+}
+
+export function candidateReservePercent(
+  route: Pick<ModelGroupRoute, 'reservePercent'>,
+  candidate: { via?: { reservePercent?: number } },
+): number {
+  return Math.max(route.reservePercent ?? 0, candidate.via?.reservePercent ?? 0);
+}
+
+export function quotaBelowReserve(
+  windows: readonly ModelGroupTraceQuota[] | null | undefined,
+  inner: ModelGroupInnerQuota | null | undefined,
+  reservePercent: number,
+  now: number,
+): { hit: boolean; quota: ModelGroupTraceQuota | null } {
+  if (reservePercent <= 0) return { hit: false, quota: null };
+  if (inner) {
+    if (inner.limited) return { hit: true, quota: null };
+    const tightestInnerLeft = typeof inner.minWindowLeft === 'number' && Number.isFinite(inner.minWindowLeft)
+      ? (typeof inner.headroom === 'number' && Number.isFinite(inner.headroom)
+          ? Math.min(inner.minWindowLeft, inner.headroom)
+          : inner.minWindowLeft)
+      : (typeof inner.headroom === 'number' && Number.isFinite(inner.headroom) ? inner.headroom : null);
+    if (tightestInnerLeft !== null && tightestInnerLeft <= reservePercent) {
+      return { hit: true, quota: null };
+    }
+    return { hit: false, quota: null };
+  }
+  const live = (windows ?? []).filter((window) => window.resetAtMs === null || window.resetAtMs > now);
+  if (live.length > 0) {
+    let tightest: { left: number; window: ModelGroupTraceQuota } | null = null;
+    for (const window of live) {
+      const left = Math.max(0, 100 - window.usedPercent);
+      if (!tightest || left < tightest.left) tightest = { left, window };
+    }
+    if (tightest && tightest.left <= reservePercent) {
+      return { hit: true, quota: tightest.window };
+    }
+  }
+  return { hit: false, quota: null };
 }
 
 function keepsCurrent(
@@ -293,6 +343,8 @@ export function pickModelGroupCandidate(
     const payAsYouGo = fact?.payAsYouGo === true && quota === null && !fact?.inner;
     const innerTier = candidate.tier ?? DEFAULT_MODEL_GROUP_TIER;
     const outerTier = (candidate.via ?? candidate).tier ?? DEFAULT_MODEL_GROUP_TIER;
+    const reservePercent = candidateReservePercent(route, candidate);
+    const reserveCheck = quotaBelowReserve(fact?.windows, fact?.inner, reservePercent, now);
     return {
       candidate, index, key: modelGroupCandidateKey(candidate),
       preservesContext: options.preservesContext?.(candidate) ?? false,
@@ -300,6 +352,9 @@ export function pickModelGroupCandidate(
       usable: !candidate.off && fact?.available === true,
       limited: fact?.inner ? fact.inner.limited : state?.limited ?? false,
       limitedUntilMs: fact?.inner ? (fact.inner.limitedUntilMs ?? null) : state?.resetAtMs ?? null,
+      belowReserve: reserveCheck.hit,
+      reservePercent,
+      reserveQuota: reserveCheck.quota,
       tight: fact?.inner ? fact.inner.fiveHourTight : fiveHourTightFor({
         running, fiveHourLeft: state?.fiveHourLeft, fiveHourTight: state?.fiveHourTight,
       }),
@@ -322,7 +377,7 @@ export function pickModelGroupCandidate(
     };
   });
   const anyVision = !!options.needsImage && rows.some(row =>
-    row.usable && (!row.limited || row.credits) && facts[row.index]?.acceptsImage === true);
+    row.usable && !row.belowReserve && (!row.limited || row.credits) && facts[row.index]?.acceptsImage === true);
   if (anyVision) {
     for (const row of rows) {
       if (facts[row.index]?.acceptsImage === true) continue;
@@ -338,9 +393,9 @@ export function pickModelGroupCandidate(
   for (const row of rows) if (row.group) groups.set(row.group, [...(groups.get(row.group) ?? []), row]);
   for (const [group, members] of groups) {
     const inUsable = members.filter((row) => row.usable);
-    const inReady = inUsable.filter((row) => !row.limited);
+    const inReady = inUsable.filter((row) => !row.limited && !row.belowReserve);
     groupSize.set(group, inUsable.length);
-    const available = inReady.length > 0 ? inReady : inUsable.filter((row) => row.credits);
+    const available = inReady.length > 0 ? inReady : inUsable.filter((row) => row.limited && !row.belowReserve && row.credits);
     if (available.length === 0) continue;
     const strategy = members[0].candidate.via!.strategy;
     const inPool = strategy === 'expiring' ? available : preferRecoveryPeers(available, options.recoveryPriority);
@@ -379,7 +434,7 @@ export function pickModelGroupCandidate(
   const outerLast = options.lastPickedRowKey ?? (lastRow ? entryKey(lastRow) : options.lastPickedKey ?? null);
   const enabledOuter = rows.filter((row) => !row.candidate.off && !benched.has(row.index));
   const usable = rows.filter((row) => row.usable && !benched.has(row.index));
-  const ready = usable.filter((row) => !row.limited);
+  const ready = usable.filter((row) => !row.limited && !row.belowReserve);
   const current = options.keepKey ? rows.find((row) => row.key === options.keepKey) : undefined;
   type Row = (typeof rows)[number];
   const pickAmong = (available: readonly Row[]): { picked: Row; why: ModelGroupTraceWhy; weightStep?: RouteWeightStep } => {
@@ -430,20 +485,21 @@ export function pickModelGroupCandidate(
   let why: ModelGroupTraceWhy = 'only';
   let weightStep: RouteWeightStep | undefined;
   let creditsExcludedIndices: number[] | undefined;
-  const credited = ready.length === 0 ? usable.filter((row) => row.limited && row.credits) : [];
+  const credited = ready.length === 0 ? usable.filter((row) => row.limited && !row.belowReserve && row.credits) : [];
   if (ready.length > 0) {
     ({ picked, why, weightStep } = pickAmong(ready));
   } else if (credited.length > 0) {
     ({ picked, weightStep } = pickAmong(credited));
     why = 'creditsFallback';
   } else {
-    const recovering = usable.filter((row) => !row.creditsExcluded);
+    const recovering = usable.filter((row) => !row.belowReserve && !row.creditsExcluded && facts[row.index]?.excludeLimitedFallback !== true);
     if (recovering.length > 0) {
       picked = recovering.reduce((best, row) =>
         (row.limitedUntilMs ?? Number.POSITIVE_INFINITY) < (best.limitedUntilMs ?? Number.POSITIVE_INFINITY) ? row : best);
       why = usable.length === 1 ? 'only' : 'soonest';
-    } else if (usable.length > 0) {
-      creditsExcludedIndices = usable.map((row) => row.index);
+    } else {
+      const excluded = usable.filter((row) => row.limited && !row.belowReserve && row.creditsExcluded);
+      if (excluded.length > 0) creditsExcludedIndices = excluded.map((row) => row.index);
     }
   }
 
@@ -456,13 +512,22 @@ export function pickModelGroupCandidate(
       ...(row.candidate.agentDeviceId ? { agentDeviceId: row.candidate.agentDeviceId } : {}),
       ...(row.candidate.accountId ? { accountId: row.candidate.accountId } : {}),
       modelName: fact?.modelName || row.candidate.model, sourceName: fact?.sourceName || row.candidate.providerId,
-      quota: row.quota,
+      quota: row.belowReserve ? (row.reserveQuota ?? row.quota) : row.quota,
     };
     if (row === picked) return { ...base, state: 'picked', why, ...(row.limited ? { limitedUntilMs: row.limitedUntilMs } : {}) };
     if (row.candidate.off) return { ...base, state: 'skipped', why: 'off' };
     if (fact?.available !== true) return { ...base, state: 'skipped', why: 'unavailable' };
     if (row.noVision) return { ...base, state: 'skipped', why: 'noVision' };
-    if (row.limited) return { ...base, state: 'skipped', why: 'limited', limitedUntilMs: row.limitedUntilMs };
+    if (row.limited) {
+      return {
+        ...base,
+        state: 'skipped',
+        why: 'limited',
+        limitedUntilMs: row.limitedUntilMs,
+        ...(row.belowReserve ? { reservePercent: row.reservePercent } : {}),
+      };
+    }
+    if (row.belowReserve) return { ...base, state: 'skipped', why: 'belowReserve', reservePercent: row.reservePercent };
     const isBenchedMember = !!row.group && benched.has(row.index);
     const effectiveStrategy = isBenchedMember ? row.candidate.via!.strategy : route.strategy;
     const reserveRank = (reason: ModelGroupTraceWhy): number => (
@@ -490,7 +555,7 @@ export function pickModelGroupCandidate(
     const innerOutcome = effectiveStrategy === 'expiring'
       ? standbyReasonFor(
         row,
-        isBenchedMember ? groups.get(row.group!)!.filter((other) => other.usable && !other.limited) : ready,
+        isBenchedMember ? groups.get(row.group!)!.filter((other) => other.usable && !other.limited && !other.belowReserve) : ready,
         (entry) => (isBenchedMember ? entry.innerTier : entry.outerTier),
       )
       : { state: 'standby' as const, why: 'standby' as ModelGroupTraceWhy };

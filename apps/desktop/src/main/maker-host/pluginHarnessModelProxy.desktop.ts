@@ -50,7 +50,7 @@ const openDesktopProxy = createPluginHarnessModelProxyOpener({
 
 export async function openDesktopPluginHarnessModelProxy(
   harnessKey: string,
-  route: { providerId: string; model?: string },
+  route: NonNullable<import('@cindy/maker-core').AcpEndpointConnectOptions['hostModelRoute']>,
   sessionId?: string,
 ): Promise<PluginHarnessModelProxyHandle> {
   if (route.providerId.startsWith('byok-')) return openDesktopByokModelRelay(harnessKey, route, sessionId);
