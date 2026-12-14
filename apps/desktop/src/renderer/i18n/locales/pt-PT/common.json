@@ -15267,7 +15267,8 @@
       "useAvatar": "Utilizar este retrato",
       "liveAvatars": "Avatares ao vivo",
       "liveBlackCat": "Gato Preto Minimalista",
-      "liveBlackCatHint": "Reage ao vivo aos estados da conversa"
+      "liveBlackCatHint": "Reage ao vivo aos estados da conversa",
+      "remoteCreateUnsupported": "{{device}} precisa de uma versão mais recente do Cindy para criar amigos remotamente."
     },
     "import": {
       "title": "Importar um amigo",
@@ -15495,7 +15496,16 @@
         "offline": "Não foi possível ligar à nuvem. Tente novamente mais tarde",
         "stillClearing": "Ainda a apagar o que ficou na nuvem. Volte a ativar a sincronização quando terminar",
         "failed": "Não foi possível alterar a sincronização na nuvem de {{name}}. Tente novamente mais tarde"
-      }
+      },
+      "requestRemoteControl": "Pedir controlo remoto",
+      "requestRemoteControlPurpose": "Ligar ao amigo {{name}} a partir de outro computador",
+      "requestRemoteControlPending": "Pedido enviado para «{{device}}». A aguardar aprovação nesse computador…",
+      "requestRemoteControlEnabled": "Controlo remoto ativado em «{{device}}». A voltar a ligar…",
+      "requestRemoteControlDeclined": "O pedido de controlo remoto foi recusado em «{{device}}».",
+      "requestRemoteControlExpired": "A confirmação em «{{device}}» expirou.",
+      "requestRemoteControlBusy": "«{{device}}» está a tratar outro pedido ou recebeu um recentemente. Tente novamente em breve.",
+      "requestRemoteControlNoResponse": "«{{device}}» não respondeu. Pode estar inacessível ou com uma versão antiga do Cindy.",
+      "requestRemoteControlUnavailable": "Não foi possível contactar «{{device}}». Verifique se está online."
     },
     "market": {
       "heading": "Descobrir amigos",
@@ -16014,6 +16024,42 @@
       "metaSource": "Origem",
       "metaWorkspace": "Espaço",
       "metaGoal": "Objetivo"
+    },
+    "configSync": {
+      "title": "Copiar configuração de «{{name}}»",
+      "description": "Copia personalidade, perfil, Skills próprios e preferências de capacidades para outro computador sem mover o computador principal.",
+      "syncToComputer": "Copiar configuração para outro computador…",
+      "copyToThisComputer": "Copiar configuração para este computador…",
+      "copyHereShort": "Copiar configuração para aqui",
+      "settingsLocalRow": "Copiar configuração para outro computador",
+      "settingsRemoteRow": "Copiar configuração para este computador",
+      "targetComputer": "Computador de destino",
+      "noTargetComputer": "Nenhum outro computador online com controlo remoto ativado.",
+      "modeLabel": "Destino",
+      "modeCreate": "Novo amigo independente",
+      "modeUpdate": "Atualizar amigo existente",
+      "newBuddyName": "Nome do novo amigo",
+      "targetBuddy": "Amigo existente",
+      "confirmOverwrite": "Substituir descrição, personalidade, avatar, Skills próprios e preferências de capacidades de «{{name}}». Histórico, memória, ficheiros, modelo, permissões e canais mantêm-se intactos.",
+      "scopeIncluded": "Copia: personalidade, descrição, contexto do utilizador, avatar, Skills próprios e preferências de capacidades.",
+      "scopeExcluded": "Não copia: histórico de conversas, memória, ficheiros da área de trabalho, ligações de IM, credenciais ou segredos. Modelo e permissões seguem as predefinições do destino.",
+      "submitCreate": "Copiar como novo amigo",
+      "submitUpdate": "Substituir configuração",
+      "created": "Configuração copiada para o novo amigo «{{name}}» em {{device}}.",
+      "updated": "Configuração de «{{name}}» atualizada em {{device}}.",
+      "openBuddy": "Abrir amigo",
+      "missingCapabilitiesNotice": "{{count}} capacidades referenciadas não estão instaladas no computador de destino ({{items}}).",
+      "partialSkillsNotice": "{{count}} Skills próprios não puderam ser copiados.",
+      "errors": {
+        "snapshotMissing": "Não existe snapshot de configuração sincronizado na nuvem para «{{name}}». Coloque o computador principal online ou ative o controlo remoto primeiro.",
+        "remoteUnsupported": "{{device}} precisa de uma versão mais recente do Cindy para copiar configurações.",
+        "remoteOffline": "{{device}} está offline. Coloque-o online e tente novamente.",
+        "remoteControlOff": "{{device}} não permite controlo remoto.",
+        "remoteModelUnavailable": "Defina um modelo predefinido disponível em {{device}} e tente novamente.",
+        "cindyBlocked": "A identidade predefinida do Cindy não pode ser copiada entre computadores.",
+        "failed": "Não foi possível copiar a configuração de «{{name}}» para {{device}}.",
+        "partialRemoteCreate": "“{{createdName}}” foi criado em “{{device}}”, mas a aplicação das definições falhou. Confirme abaixo para voltar a tentar a atualização."
+      }
     }
   },
   "common": {

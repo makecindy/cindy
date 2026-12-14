@@ -98,6 +98,8 @@ import {
 } from './companionVoiceActivity';
 import { BotCreateMenu } from './BotCreateMenu';
 import { BotDeleteDialog } from './BotDeleteDialog';
+import { BotConfigSyncDialog, useOnlineControllableComputers } from './BotConfigSyncDialog';
+import type { BotConfigSyncSource } from './botConfigSync';
 import { BotGroupSidebarRow } from './BotGroupSidebarRow';
 import { BotGroupSidebarAvatar } from './BotGroupAvatars';
 import { refreshBotGroups, useBotGroupList } from './botGroupStore';
@@ -391,6 +393,8 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   };
   const cloud = useCompanionCloud();
   const rosterRemoteBots = useRemoteBots();
+  const controllablePeers = useOnlineControllableComputers();
+  const [configSyncSource, setConfigSyncSource] = useState<BotConfigSyncSource | null>(null);
   const remoteBots = useMemo(() => cloudRemoteBots(cloud, rosterRemoteBots), [rosterRemoteBots, cloud]);
   const devices = useDeviceLinkDeviceList();
   const self = devices?.find((device) => device.isSelf);
@@ -1034,6 +1038,12 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
               <Copy size={14} className="mr-2" />
               {t('bots.list.duplicate')}
             </DropdownMenuItem>
+            {controllablePeers.length > 0 ? (
+              <DropdownMenuItem onSelect={() => setConfigSyncSource({ kind: 'local', bot })}>
+                <Copy size={14} className="mr-2" />
+                {t('bots.configSync.syncToComputer')}
+              </DropdownMenuItem>
+            ) : null}
           </>
         )}
         <DropdownMenuSeparator />
@@ -1379,6 +1389,10 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
         const selected = menuRemoteBot.id === botId && menuRemoteBot.deviceId === deviceId;
         const canCloudDelete = isCloudCompanionRemote(cloud, menuRemoteBot)
           && typeof companionCloudApi()?.deleteCompanion === 'function';
+        const cloudSyncedRemote = isCloudCompanionRemote(cloud, menuRemoteBot);
+        const canSyncRemoteConfig = menuRemoteBot.templateId !== 'cindy'
+          && menuRemoteBot.id !== 'cindy-default'
+          && (menuRemoteBot.online || cloudSyncedRemote);
         return (
           <>
             <DropdownMenuItem onSelect={() => void openTargetInNewWindow(route)}>
@@ -1390,6 +1404,21 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
               <EyeOff size={14} className="mr-2" />
               {t('bots.list.hide')}
             </DropdownMenuItem>
+            {canSyncRemoteConfig ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onSelect={() => setConfigSyncSource({
+                    kind: 'remote',
+                    bot: menuRemoteBot,
+                    cloudSynced: cloudSyncedRemote,
+                  })}
+                >
+                  <Copy size={14} className="mr-2" />
+                  {t('bots.configSync.copyToThisComputer')}
+                </DropdownMenuItem>
+              </>
+            ) : null}
             {canCloudDelete ? (
               <>
                 <DropdownMenuSeparator />
@@ -2172,6 +2201,13 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
           />
         );
       })() : null}
+      <BotConfigSyncDialog
+        source={configSyncSource}
+        open={configSyncSource !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfigSyncSource(null);
+        }}
+      />
       <BotDeleteDialog
         bot={deleteTarget}
         onOpenChange={(open) => {
