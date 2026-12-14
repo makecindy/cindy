@@ -384,6 +384,27 @@ describe('buildCcRemoteHttpMcpServers', () => {
     );
   });
 
+  it('cleanup closes the session instance when supported by the bridge', async () => {
+    const { bridge, spies } = fakeBridge();
+    const closeSessionInstance = vi.fn();
+    const bridgeWithClose = Object.assign(bridge, { closeSessionInstance });
+    const { cleanup } = await buildCcRemoteHttpMcpServers(
+      { host: HOST, sessionId: 's1', sessionInstanceId: 'inst-42', workingDir: '/remote/repo' },
+      {
+        ensureBridgeStarted: async () => ({ port: 38080, serverNames: ['cindy_orca'], bridge: bridgeWithClose }),
+        ensureForward: vi.fn(async () => 47921),
+        getBridgeToken: async () => 'tok',
+        synthesizeVendorOptions: async () => ({}),
+      },
+    );
+    cleanup();
+    expect(spies.unregisterSessionCtx).toHaveBeenCalledWith(
+      's1',
+      expect.objectContaining({ sessionId: 's1', sessionInstanceId: 'inst-42' }),
+    );
+    expect(closeSessionInstance).toHaveBeenCalledWith('inst-42');
+  });
+
   it('re-registering the same session overwrites instead of accumulating (resume/rebuild)', async () => {
     const { bridge, spies, registered } = fakeBridge();
     const deps = {

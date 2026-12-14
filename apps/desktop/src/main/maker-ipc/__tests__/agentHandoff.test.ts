@@ -93,6 +93,10 @@ describe('visible handoff decisions and inputs', () => {
 
     const replay = buildUserReplayHandoff(full, opts, 'u2');
     expect(replay?.userClientId).toBe('u2');
+    expect(buildUserReplayHandoff(full, opts, { sourceClientIds: ['u2'], retryClientId: 'u2-retry' })).toEqual({
+      userClientId: 'u2-retry',
+      text: replay?.text,
+    });
     expect(replay?.text).toContain('Run the existing suite first.');
     expect(replay?.text).toContain('The existing test suite passed.');
     expect(replay?.text).toContain('pnpm test --run');

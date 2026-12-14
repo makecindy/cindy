@@ -590,4 +590,31 @@ describe('model catalog failure recovery', () => {
     expect(values.a.providers).toEqual([]);
     expect(getCachedDeviceProviders('a', { allowRetainedDisplay: true })).toBeUndefined();
   });
+
+  it('clears loading when fresh-invalidate supersedes an in-flight read or stale reread cancels', async () => {
+    const read = state.makers.get('a')!.listProviders;
+    let resolveFirst!: (value: ReturnType<typeof catalog>) => void;
+    read.mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }));
+    await render('a', true);
+    expect(values.a.loading).toBe(true);
+
+    await act(async () => { invalidateDeviceProvidersForRefresh('a'); });
+    expect(values.a.loading).toBe(false);
+    await act(async () => { resolveFirst(catalog('stale-first')); });
+    expect(values.a.loading).toBe(false);
+
+    read.mockResolvedValueOnce(catalog('cached'));
+    await render('b', false);
+    await render('a', false);
+    expect(values.a.ready).toBe(true);
+    expect(values.a.loading).toBe(false);
+
+    await act(async () => { markDeviceProvidersStale('a'); });
+    read.mockImplementationOnce(() => new Promise(() => undefined));
+    await render('a', true);
+    expect(values.a.loading).toBe(true);
+
+    await render('a', false);
+    expect(values.a.loading).toBe(false);
+  });
 });
