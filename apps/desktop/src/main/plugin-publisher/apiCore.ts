@@ -1,0 +1,179 @@
+import {
+  CINDY_CLIENT_VERSION_HEADER,
+  parseCommitPluginMemberUploadResponse,
+  parsePluginMemberUploadStatusResponse,
+  parsePreparePluginMemberUploadRequest,
+  parsePreparePluginMemberUploadResponse,
+  type CommitPluginMemberUploadResponse,
+  type PluginMemberUploadStatusResponse,
+  type PreparePluginMemberUploadRequest,
+  type PreparePluginMemberUploadResponse,
+} from '@cindy/plugin-protocol';
+
+import { createLogger } from '../logger.js';
+import { ServerApiError, type ApiFetchOptions } from '../serverApiClient.js';
+
+const PLUGIN_PUBLISHER_API_TIMEOUT_MS = 15_000;
+export const UNKNOWN_FAILURE_CODE_REPORT_LIMIT = 64;
+const CONNECTION_UNAUTHORIZED_CODES = new Set([
+  'CONNECTION_UNAUTHORIZED',
+  'INVALID_CONNECTION_TOKEN',
+  'CONNECTION_TOKEN_EXPIRED',
+]);
+
+export class PluginPublisherApiError extends Error {
+  constructor(
+    readonly code: string,
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'PluginPublisherApiError';
+  }
+}
+
+export type PluginPublisherFetch = <T>(apiPath: string, options: Omit<ApiFetchOptions, 'baseUrl'>) => Promise<T>;
+
+export interface PluginPublisherApiDeps {
+  getClientVersion(): string;
+  getToken(): Promise<string>;
+  invalidateToken(): void;
+  unknownFailureCodeReporter?: UnknownFailureCodeReporter;
+  fetchImpl?: PluginPublisherFetch;
+}
+
+export interface UnknownFailureCodeReporter {
+  report(code: string): void;
+}
+
+export function createUnknownFailureCodeReporter(
+  reportUnknownCode: (code: string) => void,
+): UnknownFailureCodeReporter {
+  const reportedCodes = new Set<string>();
+  return {
+    report(code) {
+      if (reportedCodes.has(code)) return;
+      if (reportedCodes.size >= UNKNOWN_FAILURE_CODE_REPORT_LIMIT) return;
+      reportedCodes.add(code);
+      reportUnknownCode(code);
+    },
+  };
+}
+
+const log = createLogger('plugin-publisher');
+const defaultUnknownFailureCodeReporter = createUnknownFailureCodeReporter((code) => {
+  log.warn('plugin publisher received unknown member upload failure code', { code });
+});
+
+function wrapError(error: unknown): never {
+  if (error instanceof PluginPublisherApiError) throw error;
+  if (error instanceof ServerApiError) {
+    throw new PluginPublisherApiError(error.code, error.statusCode, error.message);
+  }
+  throw error;
+}
+
+export class PluginPublisherApiCore {
+  private readonly unknownFailureCodeReporter: UnknownFailureCodeReporter;
+
+  constructor(
+    private readonly deps: PluginPublisherApiDeps,
+    private readonly defaultFetch?: PluginPublisherFetch,
+  ) {
+    this.unknownFailureCodeReporter =
+      deps.unknownFailureCodeReporter ?? defaultUnknownFailureCodeReporter;
+  }
+
+  private reportUnknownFailureCode(code: string): void {
+    this.unknownFailureCodeReporter.report(code);
+  }
+
+  private inspectFailures(statuses: readonly PluginMemberUploadStatusResponse[]): void {
+    for (const status of statuses) {
+      if (status.failure?.knownCode === null) {
+        this.reportUnknownFailureCode(status.failure.code);
+      }
+    }
+  }
+
+  private async authorizedFetch<T>(
+    apiPath: string,
+    options: Omit<ApiFetchOptions, 'baseUrl' | 'token' | 'skipAutoRefresh'>,
+  ): Promise<T> {
+    const fetchImpl = this.deps.fetchImpl ?? this.defaultFetch;
+    if (!fetchImpl) throw new PluginPublisherApiError('TRANSPORT_UNAVAILABLE', 0, 'Plugin publisher transport unavailable');
+    const request = async (token: string): Promise<T> =>
+      fetchImpl<T>(apiPath, {
+        cache: 'no-store',
+        timeoutMs: PLUGIN_PUBLISHER_API_TIMEOUT_MS,
+        redactErrorDetails: true,
+        logLabel: '/api/publisher',
+        allowedRedactedErrorCodes: [
+          'FORBIDDEN',
+          'MEMBERSHIP_INACTIVE',
+          'INVALID_PARAMS',
+          'RATE_LIMITED',
+          'RATE_LIMIT_UNAVAILABLE',
+          'AUTH_CONTEXT_UNAVAILABLE',
+          'STORAGE_UNAVAILABLE',
+          'CONNECTION_UNAUTHORIZED',
+          'INVALID_CONNECTION_TOKEN',
+          'CONNECTION_TOKEN_EXPIRED',
+          'PLUGIN_NAMESPACE_CLIENT_REQUIRED',
+          'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE',
+          'PLUGIN_NAMESPACE_CONFIG_REQUIRED',
+          'PUBLISH_GHOST_ID_INVALID',
+          'PLUGIN_GHOST_ID_RESERVED',
+        ],
+        ...options,
+        headers: { ...options.headers, [CINDY_CLIENT_VERSION_HEADER]: this.deps.getClientVersion() },
+        token,
+        skipAutoRefresh: true,
+      });
+
+    try {
+      return await request(await this.deps.getToken());
+    } catch (error) {
+      if (
+        error instanceof ServerApiError &&
+        error.statusCode === 401 &&
+        CONNECTION_UNAUTHORIZED_CODES.has(error.code)
+      ) {
+        this.deps.invalidateToken();
+        try {
+          return await request(await this.deps.getToken());
+        } catch (retryError) {
+          wrapError(retryError);
+        }
+      }
+      wrapError(error);
+    }
+  }
+
+  async prepare(input: PreparePluginMemberUploadRequest): Promise<PreparePluginMemberUploadResponse> {
+    const body = parsePreparePluginMemberUploadRequest(input);
+    const raw = await this.authorizedFetch<unknown>('/api/publisher/uploads', {
+      method: 'POST',
+      body,
+    });
+    return parsePreparePluginMemberUploadResponse(raw);
+  }
+
+  async commit(uploadId: string): Promise<CommitPluginMemberUploadResponse> {
+    const raw = await this.authorizedFetch<unknown>(
+      `/api/publisher/uploads/${encodeURIComponent(uploadId)}/commit`,
+      { method: 'POST', body: {} },
+    );
+    return parseCommitPluginMemberUploadResponse(raw);
+  }
+
+  async status(uploadId: string): Promise<PluginMemberUploadStatusResponse> {
+    const raw = await this.authorizedFetch<unknown>(
+      `/api/publisher/uploads/${encodeURIComponent(uploadId)}`,
+      { method: 'GET' },
+    );
+    const response = parsePluginMemberUploadStatusResponse(raw);
+    this.inspectFailures([response]);
+    return response;
+  }
+}
