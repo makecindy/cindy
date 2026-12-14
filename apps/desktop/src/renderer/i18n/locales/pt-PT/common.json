@@ -10606,6 +10606,7 @@
         "uiHost": "Fornecer interfaces e ações do anfitrião no Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "composerPet": "Mostrar um animal acima da caixa de texto. Recebe os movimentos relativos do ponteiro na conversa, a atividade de escrita, a posição do cursor e o estado da tarefa, sem o texto da mensagem.",
           "viewScope": "Mostrar uma página do plugin ({{scope}})",
           "view": "Mostrar uma página {{scope}} com «{{name}}»",
           "resource": "Usar o recurso de {{kind}} «{{name}}»",

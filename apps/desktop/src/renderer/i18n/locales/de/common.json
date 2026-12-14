@@ -10506,6 +10506,7 @@
         "uiHost": "Oberflächen und Host-Aktionen in Cindy bereitstellen",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "composerPet": "Ein Haustier über dem Eingabefeld anzeigen. Es erhält relative Mausbewegungen im Chat, Tippaktivität, Cursorposition und Aufgabenstatus, ohne Nachrichtentext.",
           "viewScope": "Plugin-Seite anzeigen ({{scope}})",
           "view": "{{scope}} Seite mit „{{name}}“ anzeigen",
           "resource": "{{kind}}-Ressource „{{name}}“ verwenden",

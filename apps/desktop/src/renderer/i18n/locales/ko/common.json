@@ -10444,6 +10444,7 @@
         "uiHost": "Cindy에 인터페이스 및 호스트 작업 제공",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "composerPet": "입력창 위에 반려동물을 표시합니다. 메시지 내용은 제외하고 채팅 영역의 상대적 포인터 움직임, 입력 상태, 커서 위치, 작업 상태를 받습니다.",
           "viewScope": "플러그인 페이지 표시({{scope}})",
           "view": "“{{name}}” 리소스로 {{scope}} 페이지 표시",
           "resource": "{{kind}} 리소스 “{{name}}” 사용",

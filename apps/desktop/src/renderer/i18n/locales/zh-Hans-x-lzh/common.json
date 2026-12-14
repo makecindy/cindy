@@ -10410,6 +10410,7 @@
         "uiHost": "于 Cindy 提供界面及宿主操作",
         "uiHostAccess": "{{subject}}：{{access}}",
         "hostUi": {
+          "composerPet": "置宠于输入框上，知指针相移、录入动静、光标所在与任务之态，不取文辞。",
           "viewScope": "提供法器页面（{{scope}}）",
           "view": "显示{{scope}}页面，使用资源「{{name}}」",
           "resource": "使用{{kind}}资源「{{name}}」",
