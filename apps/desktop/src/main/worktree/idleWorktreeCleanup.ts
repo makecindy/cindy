@@ -552,7 +552,7 @@ export interface IdleCleanupDeps {
 
 async function readMainWorktreeBranches(baseRepo: string): Promise<Pick<WorktreeCleanupCandidatesResponse, 'mainBranch' | 'defaultBranch'>> {
   const gitDir = path.join(baseRepo, '.git');
-  if (!(await fs.lstat(gitDir).catch(() => null))?.isDirectory()) return {};
+  if (!(await fs.lstat(gitDir, { bigint: true }).catch(() => null))?.isDirectory()) return {};
   const readRef = (file: string, limit = 4096) => readBoundedFileNoFollow(path.join(gitDir, file), limit, {
     containWithin: gitDir, nonBlocking: true,
   }).then(bytes => bytes?.toString('utf8').trim()).catch(() => undefined);
