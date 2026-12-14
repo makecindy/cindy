@@ -6866,6 +6866,7 @@ export class DeviceLinkClient {
     const budget = this.recoveryPassBudget();
     let framesSpent = 0;
     const head = peer.pending.values().next().value;
+    const guardedRelayHeadPending = head?.sent && head.path === 'relay' && head.sendGuard !== undefined;
     const headCoolingOnOrderedRelay = Boolean(
       !opts.ignoreInterval
       && head?.sent
@@ -6897,6 +6898,7 @@ export class DeviceLinkClient {
         continue;
       }
       if (pending.path === 'direct' && pending.sent && !opts.ignoreInterval) {
+        if (guardedRelayHeadPending) continue;
         this.detachDirectPath(dst, 'ack-timeout');
         return;
       }
