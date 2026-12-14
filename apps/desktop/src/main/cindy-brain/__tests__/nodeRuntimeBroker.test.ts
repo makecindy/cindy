@@ -4380,7 +4380,9 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       ];
       for (const item of childCases) {
         const fakeChild = new FakeUtilityProcess();
-        const fork = vi.fn(() => fakeChild);
+        const fork = vi.fn<(modulePath: string, args?: string[], options?: { cwd?: string }) => FakeUtilityProcess>(
+          () => fakeChild,
+        );
         const worker = createUtilityNodeWorkerProcess(
           path.resolve(ghost.dir, 'node', 'engine.cjs'),
           item.cwd,
@@ -4389,7 +4391,7 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
           item.childArgs,
         );
         try {
-          expect((fork.mock.calls[0]?.[2] as { cwd: string }).cwd).toBe(item.expected);
+          expect(fork.mock.calls[0]?.[2]?.cwd).toBe(item.expected);
         } finally {
           fakeChild.pid = undefined;
           worker.kill();
