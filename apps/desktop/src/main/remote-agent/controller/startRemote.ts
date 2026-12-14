@@ -1608,6 +1608,7 @@ async function prepareAndStartRemoteAgentSession(
       firstStarted = started;
       controller = createRemoteAgentHandle({
         link,
+        sendDiagnosticHop: deps.sendDiagnosticHop,
         started,
         runtimeSelectionDeviceId: deps.runtimeSelectionDeviceId,
         sharedReconnectSendEvidence: () => {

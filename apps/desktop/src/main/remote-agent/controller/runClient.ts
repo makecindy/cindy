@@ -2,7 +2,9 @@ import { setTimeout as delayFor } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 
-import { noteRemoteSendFailure, recordSendDiagnostic, remoteSendFailureOf, type RemoteSendHop } from '../sendDiagnostics';
+import {
+  noteRemoteSendFailure, recordSendDiagnostic, remoteSendFailureOf, type SendInvokeTimeoutStage, type RemoteSendHop,
+} from '../sendDiagnostics';
 
 import {
   DeviceLinkError,
@@ -249,6 +251,7 @@ export class RemoteAgentRunClient implements PolledRun {
             : Math.min(UPLOAD_SLOTS_PER_PEER, window + 1);
           return;
         } catch (error) {
+          this.recordInvokeTimeout(error, 'upload-invoke-timeout', { uploadRef: uploadId.slice(0, 8), chunkIndex: index, attempt: attempt + 1 });
           if (attempt >= UPLOAD_CHUNK_RETRIES || failure || this.closed || !isRetryableLinkError(error)) throw error;
           window = 1;
           await sleep(UPLOAD_RETRY_BASE_MS * 2 ** attempt);
@@ -321,9 +324,7 @@ export class RemoteAgentRunClient implements PolledRun {
         });
       } catch (error) {
         this.started = null;
-        if (this.sendDiagnosticHop && isInvokeResultTimeout(error)) {
-          this.recordInvokeTimeout(error, this.sendDiagnosticHop, 'open-invoke-timeout');
-        }
+        this.recordInvokeTimeout(error, 'open-invoke-timeout');
         throw error;
       }
       if (this.closed) {
@@ -365,7 +366,8 @@ export class RemoteAgentRunClient implements PolledRun {
         assertScheduledModelCurrent();
       }
     };
-    const hop = method === 'send' ? this.sendDiagnosticHop : undefined;
+    const sendMethod = method === 'send' || method === 'steer' ? method : undefined;
+    const hop = sendMethod ? this.sendDiagnosticHop : undefined;
     const startedAt = performance.now();
     let receiptMissing = false;
     let receivedResult: boolean | undefined;
@@ -426,7 +428,9 @@ export class RemoteAgentRunClient implements PolledRun {
         if (!isInvokeResultTimeout(error)) throw error;
         if (hop) {
           receiptMissing = true;
-          this.recordInvokeTimeout(error, hop, 'send-invoke-timeout', callId);
+          this.recordInvokeTimeout(error, sendMethod === 'steer' ? 'steer-invoke-timeout' : 'send-invoke-timeout', {
+            callRef: callId.slice(0, 8),
+          });
           if (receivedResult !== undefined) recordResult(receivedResult);
         }
         return await waitForStreamResult(result, error, signal);
@@ -437,10 +441,13 @@ export class RemoteAgentRunClient implements PolledRun {
     }
   }
 
-  private recordInvokeTimeout(error: Error, hop: RemoteSendHop,
-    stage: 'open-invoke-timeout' | 'send-invoke-timeout', callId?: string): void {
+  private recordInvokeTimeout(error: unknown, stage: SendInvokeTimeoutStage,
+    info?: { callRef?: string; uploadRef?: string; requestRef?: string; chunkIndex?: number; attempt?: number; pushSeq?: number },
+  ): void {
+    const hop = this.sendDiagnosticHop;
+    if (!hop || !isInvokeResultTimeout(error)) return;
     const fields = {
-      hop, stage, runRef: this.runId.slice(0, 8), callRef: callId?.slice(0, 8),
+      ...info, hop, stage, runRef: this.runId.slice(0, 8),
       firstWrite: error.message.includes('after first socket write') ? 'observed' : 'unknown',
     } as const;
     noteRemoteSendFailure(error, fields);
@@ -461,6 +468,7 @@ export class RemoteAgentRunClient implements PolledRun {
             ...(this.holdsRemote() ? { hold: true } : {}) }]), this.deliveryAbort.signal);
           return;
         } catch (error) {
+          this.recordInvokeTimeout(error, 'push-invoke-timeout', { pushSeq: seq, attempt });
           if (this.closed) return;
           const retryable = isRetryableLinkError(error) && attempt < MAX_PUSH_DELIVER_ATTEMPTS;
           this.log?.warn(retryable ? 'remote agent: push failed; retrying' : 'remote agent: push failed', {
@@ -646,6 +654,7 @@ export class RemoteAgentRunClient implements PolledRun {
         await invoke([{ op: 'reply', runId: this.runId, requestId, payload }]);
         return;
       } catch (error) {
+        if (payload) this.recordInvokeTimeout(error, 'reply-invoke-timeout', { requestRef: requestId.slice(0, 8), attempt });
         if (this.closed || signal.aborted) return;
         const retryable = isRetryableLinkError(error) && attempt < MAX_REPLY_DELIVER_ATTEMPTS;
         this.log?.warn(retryable ? 'remote agent: reply failed; retrying' : 'remote agent: reply failed', {

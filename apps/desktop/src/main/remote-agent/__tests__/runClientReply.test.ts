@@ -7,6 +7,7 @@ import { createDeviceUnresponsiveError } from '../../device-link/responsivenessT
 import { RemoteAgentPoller } from '../controller/poller';
 import { remoteAgentInvoker, remoteAgentLinkError, RemoteAgentRunClient } from '../controller/runClient';
 import { withScheduledModelDispatch, withoutScheduledModelDispatch } from '../controller/scheduledModelDispatch';
+import { sendDiagnosticPowerContext } from '../sendDiagnostics';
 
 const diagnosticInfo = vi.hoisted(() => vi.fn());
 vi.mock('../../logger.js', async (load) => {
@@ -22,7 +23,9 @@ vi.mock('../../logger.js', async (load) => {
 afterEach(() => vi.useRealTimers());
 
 it('records both missing-receipt hops and matching results without another dispatch or logging content', async () => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  vi.useFakeTimers({ now: 1_000, toFake: ['Date', 'setTimeout', 'clearTimeout', 'performance'] });
+  sendDiagnosticPowerContext.start();
+  sendDiagnosticPowerContext.notePower('suspend', 900);
   diagnosticInfo.mockClear();
   for (const hop of ['local-to-host', 'host-to-executor'] as const) {
     const runId = randomUUID();
@@ -42,12 +45,14 @@ it('records both missing-receipt hops and matching results without another dispa
       client.onData(Buffer.from(JSON.stringify({ t: 'result', callId, ok: true, value: 'private result' }) + '\n'), false);
       await expect(sending).resolves.toBe('private result');
       if (index === 0) {
-        expect(diagnosticInfo).toHaveBeenCalledWith('invoke timeout', {
+        expect(diagnosticInfo).toHaveBeenCalledWith('invoke timeout', expect.objectContaining({
           hop, stage: 'send-invoke-timeout', runRef: runId.slice(0, 8), callRef: callId.slice(0, 8), firstWrite: 'observed',
-        });
-        expect(diagnosticInfo).toHaveBeenCalledWith('result received without invoke receipt', {
+          powerState: 'suspended', sinceSuspendMs: 100,
+        }));
+        expect(diagnosticInfo).toHaveBeenCalledWith('result received without invoke receipt', expect.objectContaining({
           hop, runRef: runId.slice(0, 8), callRef: callId.slice(0, 8), outcome: 'ok', elapsedMs: 0,
-        });
+          powerState: 'suspended', sinceSuspendMs: 100,
+        }));
       }
     }
     expect(invoke).toHaveBeenCalledTimes(2);
@@ -58,6 +63,50 @@ it('records both missing-receipt hops and matching results without another dispa
   expect(JSON.stringify(diagnosticInfo.mock.calls)).not.toContain('private');
 });
 
+
+it('records an upload timeout after wake and leaves upload retry and input dispatch counts intact', async () => {
+  vi.useFakeTimers({ now: 2_000, toFake: ['Date', 'setTimeout', 'clearTimeout', 'performance'] });
+  sendDiagnosticPowerContext.start();
+  sendDiagnosticPowerContext.notePower('suspend', 1_000);
+  sendDiagnosticPowerContext.notePower('resume', 1_500);
+  sendDiagnosticPowerContext.noteConnectivity('network-changed');
+  diagnosticInfo.mockClear();
+  const uploads: string[] = [];
+  const invoke = vi.fn(async (args: unknown[]) => {
+    const request = parseRemoteAgentRequest(args[0]);
+    if (request.op === 'upload') {
+      uploads.push(request.uploadId);
+      if (uploads.length === 1) throw Object.assign(new Error('no invoke-result after first socket write: private upload details'), { code: 'INVOKE_TIMEOUT' });
+    }
+    if (request.op === 'call') {
+      client.onData(Buffer.from(JSON.stringify({ t: 'result', callId: request.callId, ok: true, value: 'accepted' }) + '\n'), false);
+    }
+    return {};
+  });
+  const runId = randomUUID();
+  const client = new RemoteAgentRunClient(runId, {
+    invoke, unregister() {},
+  } as unknown as RemoteAgentPoller, {
+    onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+    onRequest: async () => ({ type: 'callback' }),
+  }, randomUUID, undefined, 'host-to-executor');
+  try {
+    const sending = client.call('send', ['private prompt '.repeat(32_768)]);
+    await vi.waitFor(() => expect(uploads).toHaveLength(1));
+    await vi.runAllTimersAsync();
+    await expect(sending).resolves.toBe('accepted');
+    expect(uploads).toHaveLength(2);
+    expect(new Set(uploads).size).toBe(1);
+    expect(invoke.mock.calls.filter(([args]) => parseRemoteAgentRequest(args[0]).op === 'call')).toHaveLength(1);
+    expect(diagnosticInfo).toHaveBeenCalledExactlyOnceWith('invoke timeout', expect.objectContaining({
+      hop: 'host-to-executor', stage: 'upload-invoke-timeout', runRef: runId.slice(0, 8), uploadRef: uploads[0].slice(0, 8),
+      chunkIndex: 0, attempt: 1, firstWrite: 'observed', powerState: 'awake', networkChangedSinceResume: true, relayOnlineSinceResume: false,
+    }));
+    expect(JSON.stringify(diagnosticInfo.mock.calls)).not.toContain('private');
+  } finally {
+    client.abandon('fixture-complete');
+  }
+});
 
 it('allows the compensating model call outside an aborted scheduled scope', async () => {
   const paused = new AbortController();

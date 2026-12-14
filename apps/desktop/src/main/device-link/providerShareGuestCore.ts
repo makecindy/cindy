@@ -349,6 +349,12 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
     return allReceived(runtime).find((share) => share.shareId === shareId) ?? null;
   }
 
+  function shareDirectoryUnavailable(message: string): Error {
+    const error = new Error(message);
+    noteRemoteSendFailure(error, { hop: 'local-to-host', stage: 'share-directory' });
+    return error;
+  }
+
   function resolveRemoteAgentTarget(agentDeviceId: string): string {
     const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
     if (!shareId) return agentDeviceId;
@@ -362,9 +368,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       if (hidden) throw new Error('[REMOTE_AGENT_SHARE_LEGACY_DISABLED] encrypted-only connections block this older share');
       if (!runtime || !current(runtime) || !runtime.listConfirmed || isShareLocallyUnavailable(runtime, shareId)
         || cross.hasUnconfirmedReceivedList()) {
-        const error = new Error(PROVIDER_SHARE_UNAVAILABLE_MESSAGE);
-        noteRemoteSendFailure(error, { hop: 'local-to-host', stage: 'share-directory' });
-        throw error;
+        throw shareDirectoryUnavailable(PROVIDER_SHARE_UNAVAILABLE_MESSAGE);
       }
       throw removed();
     }
@@ -694,7 +698,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
       if (!shareId) return agentDeviceId;
       const rt = runtime;
-      if (!rt || !current(rt)) throw new Error('[DEVICE_LINK_NOT_CONNECTED] provider sharing is not ready');
+      if (!rt || !current(rt)) throw shareDirectoryUnavailable('[DEVICE_LINK_NOT_CONNECTED] provider sharing is not ready');
       assertReceivedShareNotRemoved(shareId);
       const localUnavailable = () => isShareLocallyUnavailable(rt, shareId)
         || (rt.listUnavailable && rt.received.some(share => share.shareId === shareId));
@@ -719,9 +723,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
         }
       }
       if (localUnavailable() || cross.isShareListUnavailable(shareId)) {
-        const error = new Error('[DEVICE_LINK_NOT_CONNECTED] shared provider service is unavailable');
-        noteRemoteSendFailure(error, { hop: 'local-to-host', stage: 'share-directory' });
-        throw error;
+        throw shareDirectoryUnavailable('[DEVICE_LINK_NOT_CONNECTED] shared provider service is unavailable');
       }
       if (findReceivedShare(shareId)) return resolveRemoteAgentTarget(agentDeviceId);
       if (rt.fetchedAt === 0) await refreshReceivedShares('resolve');
@@ -734,7 +736,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       if (!current(rt)) throw new Error('[DEVICE_LINK_NOT_CONNECTED] provider sharing account changed');
       assertReceivedShareNotRemoved(shareId);
       if (findReceivedShare(shareId)) return resolveRemoteAgentTarget(agentDeviceId);
-      if (rt.fetchedAt === 0 || !crossReady) throw new Error('[DEVICE_LINK_NOT_CONNECTED] shared providers are not loaded yet');
+      if (rt.fetchedAt === 0 || !crossReady) throw shareDirectoryUnavailable('[DEVICE_LINK_NOT_CONNECTED] shared providers are not loaded yet');
       return resolveRemoteAgentTarget(agentDeviceId);
     },
 

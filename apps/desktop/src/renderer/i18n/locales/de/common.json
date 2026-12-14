@@ -16966,7 +16966,6 @@
     }
   },
   "newChat": {
-    "orcaReportDeliveryNotConfirmed": "Die Zustellung dieses Orca-Berichts konnte nicht bestätigt werden. Er wurde aus der Sendewarteschlange entfernt.",
     "homeSuggestions": {
       "shuffle": "Mehr anzeigen",
       "dismiss": "Nicht mehr anzeigen",

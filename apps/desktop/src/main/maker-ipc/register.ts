@@ -920,7 +920,6 @@ import {
 } from '../../shared/orca-worker-permission-mode.js';
 import { t } from '../i18n.desktop.js';
 import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth } from '../logger.js';
-import { recordSendDiagnostic, sendDiagnosticRef } from '../remote-agent/sendDiagnostics.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../diagnostics/hostDiagnosticsCore.js';
 import { createSessionActionRuntime, type SessionRuntimeAction } from './sessionActionRuntime.js';
 import { hasPendingMessageRewind } from '../localDb/agentHandoffPendingQueries.js';
@@ -25375,13 +25374,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       queuedAttachmentOwnership.transferCurrent(id, from, to);
       const owner = queuedAttachmentOwnership.getCurrentOwnerId(id, to);
       queueMicrotask(() => markQueuedAttachmentDurableAfterSnapshot(id, to, owner));
-    },
-    onFailedOrcaReportDiscarded: (sessionId, clientId) => {
-      void createDbMessage(sessionId, {
-        clientId: `orca-report-delivery-failed:${clientId}`,
-        role: 'error',
-        content: { message: t('newChat.orcaReportDeliveryNotConfirmed'), diagnosticOnly: true, dismissed: true },
-      }).catch(() => recordSendDiagnostic('history notice write failed', 'orca-report', { clientRef: sendDiagnosticRef(clientId) }));
     },
     onDiscardedQueuedMessage: (sessionId, item, opts) => {
       void settleTaskActionInput(item).catch(() => undefined);

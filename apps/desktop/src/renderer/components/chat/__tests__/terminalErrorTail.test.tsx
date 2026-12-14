@@ -81,19 +81,6 @@ describe('terminal error tail across noninteractive boundaries', () => {
     expect(findDismissedErrorTailMessage(messages, 'dispatch')).toBeNull();
   });
 
-  it('shows a discarded Orca report as history without a retry banner', () => {
-    const message = 'Could not confirm delivery of this Orca report. It was removed from the send queue.';
-    const clientId = 'orca-report-delivery-failed:report-1';
-    const [notice] = makerChatStore.__mapServerMessagesForTest([{
-      id: clientId, clientId, sessionId: 'terminal-tail', role: 'error',
-      content: { message, diagnosticOnly: true, dismissed: true },
-      createdAt: new Date().toISOString(),
-    } as Message]);
-    expect(notice).toMatchObject({ role: 'error', content: message, diagnosticOnly: true, errorDismissed: true });
-    expect(findErrorTailMessage([notice!])).toBeNull();
-    expect(findDismissedErrorTailMessage([notice!])).toBeNull();
-  });
-
   it('does not scan past dismissed or disposed failures to revive an older error', () => {
     const messages = restoredRows();
     const earlier = { ...messages[1]!, clientId: 'earlier' };

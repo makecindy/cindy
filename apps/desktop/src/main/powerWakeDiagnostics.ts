@@ -26,6 +26,7 @@ export interface ResponsivenessWindowLike {
 export interface PowerEventDiagnosticsDeps {
   powerMonitor: PowerMonitorLike;
   now?: () => number;
+  onPowerEvent?: (event: 'suspend' | 'resume', atMs: number) => void;
   logger?: Pick<typeof log, 'info' | 'warn'>;
 }
 
@@ -39,6 +40,7 @@ export function installPowerEventDiagnostics(deps: PowerEventDiagnosticsDeps): (
       'suspend',
       () => {
         suspendedAtMs = now();
+        deps.onPowerEvent?.('suspend', suspendedAtMs);
         logger.info('system suspend');
       },
       { source: deps.powerMonitor },
@@ -46,8 +48,10 @@ export function installPowerEventDiagnostics(deps: PowerEventDiagnosticsDeps): (
     onPowerMonitorEvent(
       'resume',
       () => {
-        const sleptMs = suspendedAtMs === null ? null : Math.max(0, now() - suspendedAtMs);
+        const resumedAtMs = now();
+        const sleptMs = suspendedAtMs === null ? null : Math.max(0, resumedAtMs - suspendedAtMs);
         suspendedAtMs = null;
+        deps.onPowerEvent?.('resume', resumedAtMs);
         logger.info('system resume', sleptMs === null ? {} : { sleptMs });
       },
       { source: deps.powerMonitor },

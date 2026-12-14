@@ -16880,7 +16880,6 @@
     }
   },
   "newChat": {
-    "orcaReportDeliveryNotConfirmed": "这条 Orca 汇报未能确认送达，已从发送队列移除。",
     "homeSuggestions": {
       "shuffle": "换一批",
       "dismiss": "不再显示",

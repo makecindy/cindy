@@ -17127,7 +17127,6 @@
     }
   },
   "newChat": {
-    "orcaReportDeliveryNotConfirmed": "La livraison de ce rapport Orca n’a pas pu être confirmée. Il a été retiré de la file d’envoi.",
     "homeSuggestions": {
       "shuffle": "Afficher plus",
       "dismiss": "Ne plus afficher",
