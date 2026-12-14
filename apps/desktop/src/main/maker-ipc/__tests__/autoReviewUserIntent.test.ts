@@ -194,6 +194,20 @@ describe('steer authorization restoration', () => {
 });
 
 describe('restored Auto authorization', () => {
+  it.each(['turn', 'steer'] as const)('clears earlier authorization at a shared guest %s, including replay', delivery => {
+    const guestText = 'Review the summary.';
+    const owner = { ...user('Use the approved draft.', 'owner'), createdAt: 1 };
+    const guest = { ...user(guestText, 'guest'), createdAt: 2,
+      agentMeta: { sharedTaskAuthor: { memberId: 'guest' }, autoReviewUserText: guestText, delivery } };
+    const history = [owner, guest];
+    expect(restoreAutoReviewUserIntent(history)).toBe('');
+    expect(restoreAutoReviewUserIntent(history, { clientId: 'guest', content: guest.content, authoredText: guestText })).toBe('');
+    const projection = createAutoReviewIntentProjection();
+    expect(projection.reviewState(history)).toEqual({ intent: '', unverified: true });
+    const followup = { ...user('Read the draft only.', 'followup'), createdAt: 3 };
+    expect(restoreAutoReviewUserIntent([...history, followup])).toBe('Read the draft only.');
+  });
+
   it('retains literal UI trigger text as a user restriction', () => {
     expect(restoreAutoReviewUserIntent([user('Publish now.'), user('[UI_ACTION_TRIGGER] do not publish')]))
       .toEqual({earlierUserMessages:['Publish now.'],currentUserMessage:'[UI_ACTION_TRIGGER] do not publish',historyOmitted:true});

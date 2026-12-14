@@ -68,6 +68,19 @@ function stored(db: Database.Database) {
 }
 
 describe('durable Auto authority projection', () => {
+  it.each(['turn', 'steer'] as const)('drops the prior Lead intent after a shared guest %s when appending or rebuilding', delivery => {
+    const db = open();
+    add(db, 'lead-input', 'lead', 1, 'Use the approved draft.');
+    expect(read(db).reviewIntent).toBe('Use the approved draft.');
+    add(db, 'guest-input', 'lead', 2, 'Review the summary.', 'user', {
+      sharedTaskAuthor: { memberId: 'guest' }, autoReviewUserText: 'Review the summary.', delivery,
+    });
+    const expected = { earlierUserMessages: [], currentUserMessage: '', historyOmitted: true };
+    expect(read(db).reviewIntent).toEqual(expected);
+    db.prepare('UPDATE auto_review_projections SET projected_revision=-1').run();
+    expect(read(db).reviewIntent).toEqual(expected);
+  });
+
   it.each(['insert', 'answer', 'delete', 'clear', 'rewind'])(
     'keeps %s writes and rebuilds evidence after corrupt summaries with live and legacy connections',
     (operation) => {
