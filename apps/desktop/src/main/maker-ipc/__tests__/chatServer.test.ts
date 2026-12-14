@@ -9556,6 +9556,48 @@ describe('Chat Server directed sends', () => {
     expect(posts()[1]![2]).toEqual(first);
   });
 
+  it.each([true, false])('revalidates companion reaction eligibility on the auth retry (revoked=%s)', async revoked => {
+    const profile = { id: 'local-bot', displayName: 'Bot', status: 'active' };
+    fixture.profiles = [profile];
+    fixture.token = 'isolated-test-token';
+    const requestStart = fixture.requests.length;
+    const reactionRoute = `/conversations/${roomId}/messages/${rootId}/reactions`;
+    const reactionPosts = () => fixture.handle.mock.calls.filter(([route, method]) =>
+      route === reactionRoute && method === 'POST');
+    const response = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, method, body) =>
+      route === reactionRoute && method === 'POST' && fixture.token === 'isolated-test-token'
+        ? { status: 401, body: { error: { code: 'TOKEN_EXPIRED' } } }
+        : route === reactionRoute && method === 'POST'
+          ? { body: {} }
+          : response(route, method, body));
+    fixture.refresh.mockImplementation(async () => {
+      if (revoked) profile.status = 'archived';
+      fixture.token = 'renewed-test-token';
+      return true;
+    });
+    try {
+      const outcome = await service.agentTools!.setReaction({
+        groupId: roomId,
+        messageId: rootId,
+        emoji: '👀',
+        present: true,
+        asBotId: profile.id,
+      });
+      expect(fixture.refresh).toHaveBeenCalledOnce();
+      expect(outcome).toMatchObject(revoked
+        ? { ok: false, errorCode: 'BOT_UNAVAILABLE' }
+        : { ok: true, actor_id: botId, emoji: '👀', present: true });
+      expect(reactionPosts()).toHaveLength(revoked ? 1 : 2);
+      const reactionWire = fixture.requests.slice(requestStart).filter(r => r.url.endsWith(reactionRoute));
+      expect(reactionWire).toHaveLength(revoked ? 1 : 2);
+      expect(reactionWire.every(r => r.actor === botId)).toBe(true);
+    } finally {
+      fixture.token = 'isolated-test-token';
+      fixture.refresh.mockReset().mockResolvedValue(true);
+    }
+  });
+
   it.each([true, false])('revalidates companion eligibility on the auth retry (revoked=%s)', async revoked => {
     const profile = { id: 'local-bot', displayName: 'Bot', status: 'active' };
     fixture.profiles = [profile];

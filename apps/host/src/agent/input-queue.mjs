@@ -532,6 +532,7 @@ export function createInputQueue(deps) {
       });
     }
     const turnNotificationRegistry = createTurnNotificationRegistry({
+      pendingQueue: id => coordinator.getQueueControlSnapshot(id).pendingQueue,
       isProjectKeyMuted: isProjectKeyMutedSync,
     });
     setTurnSilenceProbe(sessionId => turnNotificationRegistry.isSilenced(sessionId));
@@ -568,7 +569,7 @@ export function createInputQueue(deps) {
         return orcaTerminal ? autoResume.autoResumeBookkeeping.stashOrcaSuppressedTerminal(id, orcaTerminal) : false;
       },
       assertCurrent, isCurrent,
-      prepareUnhealthySession: async id => {
+      prepareUnhealthySession: async (id, _retry, freshInputClientId) => {
         assertCurrent();
         const refresh = companionResourceRefreshes.get(id);
         if (refresh) {
@@ -577,7 +578,7 @@ export function createInputQueue(deps) {
           assertCurrent();
           if (refreshed && companionResourceRefreshes.get(id) === refresh) companionResourceRefreshes.delete(id);
         }
-        const rebuilt = await rollover?.prepareUnhealthySession(id);
+        const rebuilt = await rollover?.prepareUnhealthySession(id, freshInputClientId);
         assertCurrent();
         return rebuilt;
       },
