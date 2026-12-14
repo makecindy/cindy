@@ -53,6 +53,7 @@ export function getTeamEnableDisplay(run: TeamEnableRun, snapshot: OrcaMemberCre
 
 type TeamRunInput = OrcaMemberCreationQueueInput & {
   readonly members: readonly TeamEnableMember[];
+  readonly translate: (key: string) => string;
 };
 
 type TeamEndEvent = {
@@ -203,7 +204,7 @@ export const orcaTeamEnableRuns = {
       ? new Map(draft.members.map(member => [member.id, JSON.stringify(member.values)]))
       : null;
     const deviceId = createsCompanionLead ? undefined : (input.leadDeviceId ?? getStickySessionDeviceId(input.leadSessionId));
-    const rememberMember = input.single ? undefined : createTeamSubmissionRecorder(owner, deviceId);
+    const rememberMember = input.single ? undefined : createTeamSubmissionRecorder(owner, input.translate, deviceId);
     const valuesByMember = new Map(draft.members.map(({ id, values }) => [id, values]));
     const rememberedMemberIds = new Set<string>();
     const queue = createOrcaMemberCreationQueue(input);

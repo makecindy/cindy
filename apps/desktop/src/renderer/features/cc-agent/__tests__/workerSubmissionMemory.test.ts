@@ -43,7 +43,7 @@ it.each(['failed GET', 'newer agent after first receipt'] as const)('preserves t
     sent.push(mutation);
     return current;
   } } } });
-  const remember = createTeamSubmissionRecorder(getDataOwnerGeneration(), 'execution-host');
+  const remember = createTeamSubmissionRecorder(getDataOwnerGeneration(), key => key, 'execution-host');
   remember(first);
   await vi.waitFor(() => expect(sent).toHaveLength(1));
   expect(current.roles.find(item => item.role === 'reviewer')).toMatchObject({ task: first.initialTask, permission: 'auto' });
@@ -66,7 +66,7 @@ it('leaves a remote Host task and engine intact for an empty team task', async (
   setDataOwnerGeneration('remote-empty-review');
   const invoke = vi.fn();
   vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
-  const remember = createTeamSubmissionRecorder(getDataOwnerGeneration(), 'execution-host');
+  const remember = createTeamSubmissionRecorder(getDataOwnerGeneration(), key => key, 'execution-host');
   remember({ ...first, initialTask: '' });
   await Promise.resolve();
   await Promise.resolve();
@@ -93,6 +93,7 @@ it('remembers a Worker once when the roster confirms a lost creation receipt', a
     .mockResolvedValue({ teamId: 'existing-team', workers: [worker] });
   const members = [{ id: 'reviewer', form: first, displayName: 'Reviewer' }];
   const run = orcaTeamEnableRuns.start({
+    translate: key => key,
     leadSessionId, members,
     expectedTeamId: 'existing-team',
     readActiveTeamState: async () => ({ teamId: 'existing-team', hardLimit: 5, workers: [] }),

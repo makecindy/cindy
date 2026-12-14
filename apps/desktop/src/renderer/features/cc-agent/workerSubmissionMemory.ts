@@ -4,7 +4,6 @@ import {
   type OrcaWorkerRolesMutation,
 } from '@cindy/device-link';
 import { isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import i18n from '@/i18n';
 import { getCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import {
   isWorkerBuiltInModelSelection,
@@ -167,11 +166,15 @@ function teamModelRoute(form: CreateWorkerForm, values: WorkerDraftValues | unde
   };
 }
 
-export function createTeamSubmissionRecorder(owner: DataOwnerGeneration, leadDeviceId?: string) {
+export function createTeamSubmissionRecorder(
+  owner: DataOwnerGeneration,
+  translate: (key: string) => string,
+  leadDeviceId?: string,
+) {
   let pending = Promise.resolve();
   return (form: CreateWorkerForm, values?: WorkerDraftValues) => {
     if (form.botId || form.carrySourceContext !== undefined || !isDataOwnerGenerationCurrent(owner)) return;
-    const task = workerSubmittedTask(form.role, values?.initialTask ?? form.initialTask, i18n.t, true);
+    const task = workerSubmittedTask(form.role, values?.initialTask ?? form.initialTask, translate, true);
     const permission = form.followsWorkerPermissionDefault ? undefined : form.workerPermissionMode;
     const remember = () => rememberWorkerSubmission({
       owner, leadDeviceId, executionDeviceId: form.executionDeviceId, role: form.role, ...task,

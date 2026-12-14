@@ -263,8 +263,6 @@ function model(id: string, efforts = ['high'], defaultEffort = 'high') {
   return { id, efforts, defaultEffort, supportsFastMode: true };
 }
 
-vi.mock('@/i18n', () => ({ default: { t: (key: string) => key } }));
-
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string, values?: Record<string, unknown>) =>
     key === 'orca.teamView.fillInitialTask' ? `${key} ${values?.task}`
@@ -826,6 +824,7 @@ describe('CreateWorkerPopover', () => {
     let run: ReturnType<typeof orcaTeamEnableRuns.start>;
     const submit = vi.fn<NonNullable<CreateWorkerPopoverProps['teamEnable']>['onSubmit']>((members, draft, canvas) => {
       run = orcaTeamEnableRuns.start({
+        translate: key => key,
         leadSessionId, leadDeviceId, members, append: create,
         readActiveTeamState: async () => ({ teamId: activeTeamId, hardLimit: 5, workers }),
         ...(appendTeamId ? { expectedTeamId: appendTeamId } : { enableFirst: create }),
@@ -1058,7 +1057,9 @@ describe('CreateWorkerPopover', () => {
     const enableFirst = vi.fn(() => response.promise);
     const user = userEvent.setup();
     const onSubmit = vi.fn<NonNullable<CreateWorkerPopoverProps['teamEnable']>['onSubmit']>((members, draft) =>
-      Boolean(orcaTeamEnableRuns.start({ leadSessionId: 'fifth-review-queue-fails', members, enableFirst,
+      Boolean(orcaTeamEnableRuns.start({
+        translate: key => key,
+        leadSessionId: 'fifth-review-queue-fails', members, enableFirst,
         readActiveTeamState: async () => ({ teamId: null, hardLimit: 5, workers: [] }),
         append: async () => ({ status: 'not-created', leadSessionId: 'fifth-review-queue-fails',
           error: { code: 'OTHER', cause: new Error('Host rejected Worker') } }),
@@ -1999,6 +2000,7 @@ describe('CreateWorkerPopover', () => {
       const { runs, viewing } = useSyncExternalStore(orcaTeamEnableRuns.subscribe, orcaTeamEnableRuns.getSnapshot);
       const start = (members: readonly TeamEnableMember[], submittedDraft: WorkerTeamDraft, canvas?: WorkerTeamCanvas) => {
         const run = orcaTeamEnableRuns.start({
+          translate: key => key,
           leadSessionId, expectedTeamId: 'team', members, append,
           single: isTeam ? undefined : true,
           readActiveTeamState: async () => ({ teamId: 'team', hardLimit: 8, workers: roster }),
@@ -2136,6 +2138,7 @@ describe('CreateWorkerPopover', () => {
     } as const;
     const members = [{ id: 'worker', form, displayName: 'Developer' }];
     const run = orcaTeamEnableRuns.start({
+      translate: key => key,
       leadSessionId: 'companion-source', members,
       enableFirst: async () => created, append: vi.fn(),
       readActiveTeamState: async () => ({ teamId: null, hardLimit: 5, workers: [] }),
@@ -2190,6 +2193,7 @@ describe('CreateWorkerPopover', () => {
     const members = [{ id: 'reviewer', displayName: 'Reviewer', form: { ...member, initialTask: '' } }];
     try {
       const run = orcaTeamEnableRuns.start({
+        translate: key => key,
         leadSessionId, members,
         enableFirst, append: vi.fn(),
         readActiveTeamState: async () => ({ teamId: null, hardLimit: 5, workers: [] }),
@@ -2273,6 +2277,7 @@ describe('CreateWorkerPopover', () => {
     const first = Promise.withResolvers<OrcaMemberCreationResult>();
     const enableFirst = vi.fn(() => first.promise);
     const run = orcaTeamEnableRuns.start({
+      translate: key => key,
       leadSessionId, members: queueMembers, enableFirst, append: async () => created('next-worker'),
       readActiveTeamState: async () => ({
         teamId: enableFirst.mock.calls.length ? 'team' : null, hardLimit: 5,
@@ -4590,6 +4595,7 @@ describe('CreateWorkerPopover', () => {
     let run: ReturnType<typeof orcaTeamEnableRuns.start> | undefined;
     act(() => {
       run = orcaTeamEnableRuns.start({
+        translate: key => key,
         leadSessionId: 'lead', expectedTeamId: 'multi-device', members,
         readActiveTeamState: async () => ({ teamId: 'multi-device', hardLimit: 5, workers: [] }),
         append: sendAppend,
@@ -4775,6 +4781,7 @@ describe('CreateWorkerPopover', () => {
     let run: ReturnType<typeof orcaTeamEnableRuns.start>;
     await act(async () => {
       run = orcaTeamEnableRuns.start({
+        translate: key => key,
         leadSessionId: 'lead', expectedTeamId: appendTeam.id,
         readActiveTeamState: async () => ({ teamId: appendTeam.id, hardLimit: 8, workers: [] }),
         members: draft.members.map(({ id, values }) => ({
@@ -4830,6 +4837,7 @@ describe('CreateWorkerPopover', () => {
     let run: ReturnType<typeof orcaTeamEnableRuns.start>;
     await act(async () => {
       run = orcaTeamEnableRuns.start({
+        translate: key => key,
         leadSessionId: 'lead', expectedTeamId: appendTeam.id, readActiveTeamState: async () => makeRoster([]), readRoster,
         members: draft.members.slice(0, 2).map(({ id, values }) => ({
           id, displayName: id, form: { role: id, initialTask: values.initialTask, agent: 'codex', model: 'gpt-5.5', providerId: null },

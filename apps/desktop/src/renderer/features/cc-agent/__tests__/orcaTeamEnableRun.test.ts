@@ -242,6 +242,7 @@ describe('Orca team enable progress', () => {
     const leadB = 'companion-lead-b';
     const readTeamA = vi.fn(async (id: string) => id === source ? noTeam : teamWithFirst());
     const teamA = orcaTeamEnableRuns.start({
+      translate: key => key,
       leadSessionId: source, members, enableFirst: async () => firstCreated(leadA),
       append: requestCreateOrcaMember, readActiveTeamState: readTeamA,
     }, draft, vi.fn(), { viewId, createsCompanionLead: true })!;
@@ -252,6 +253,7 @@ describe('Orca team enable progress', () => {
     expect(teamA.queue.canRetry('next')).toBe(true);
 
     const teamB = orcaTeamEnableRuns.start({
+      translate: key => key,
       leadSessionId: source, members: members.slice(0, 1), enableFirst: async () => firstCreated(leadB),
       append: requestCreateOrcaMember, readActiveTeamState: async () => noTeam,
     }, draft, vi.fn(), { viewId, createsCompanionLead: true })!;
@@ -282,6 +284,7 @@ describe('Orca team enable progress', () => {
       status: 'uncertain', leadSessionId, error: { code: 'OTHER', cause: new Error('Connection dropped before receipt') },
     }));
     const input = {
+      translate: (key: string) => key,
       leadSessionId, leadDeviceId: 'remote-device', expectedTeamId: appendTeam.id,
       members: members.slice(0, 1), readActiveTeamState: async () => roster, readRoster, append,
     };
@@ -313,6 +316,7 @@ describe('Orca team enable progress', () => {
     const roster = Promise.withResolvers<OrcaActiveTeamCreationState>();
     const appendTeam = { id: 'old-team', existingMembers: [{ id: 'first-worker', name: 'Existing member', executionDeviceId: null }] };
     const run = orcaTeamEnableRuns.start({
+      translate: key => key,
       leadSessionId, members, expectedTeamId: appendTeam.id, append: requestCreateOrcaMember,
       readActiveTeamState: () => {
         readStarted.resolve();
@@ -341,6 +345,7 @@ describe('Orca team enable progress', () => {
     const leadSessionId = 'task-lead';
     const enableFirst = vi.fn(async () => firstCreated(leadSessionId));
     const run = orcaTeamEnableRuns.start({
+      translate: key => key,
       leadSessionId, members, enableFirst, append: requestCreateOrcaMember,
       readActiveTeamState: async () => {
         if (!enableFirst.mock.calls.length) return noTeam;
@@ -371,6 +376,7 @@ describe('Orca team enable progress', () => {
       const enableFirst = vi.fn(() => { firstWrite.resolve(); return receipt.promise; });
       const onFirstCreated = vi.fn();
       const run = orcaTeamEnableRuns.start({
+        translate: key => key,
         leadSessionId: source, members, enableFirst, append: requestCreateOrcaMember,
         readActiveTeamState: async () => enableFirst.mock.calls.length ? teamWithFirst() : noTeam,
       }, draft, onFirstCreated, { viewId, createsCompanionLead: companion })!;
@@ -403,6 +409,7 @@ describe('Orca team enable progress', () => {
     const receipt = Promise.withResolvers<OrcaMemberCreationResult>();
     const enableFirst = vi.fn(() => { firstWrite.resolve(); return receipt.promise; });
     const run = orcaTeamEnableRuns.start({
+      translate: key => key,
       leadSessionId: 'source', members, enableFirst, append: requestCreateOrcaMember,
       readActiveTeamState: async () => noTeam,
       readRoster: async () => noTeam,
