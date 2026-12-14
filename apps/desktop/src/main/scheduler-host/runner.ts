@@ -19,6 +19,7 @@ import {
   type ScheduledModelSelection,
   type ScheduledModelSelectionLease,
 } from '../maker-ipc/scheduledModelSelection';
+import type { PiModelSelectionOptions } from '../maker-ipc/sessionRuntimeSelectionApply.js';
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT, UI_ACTION_TRIGGER_PREFIX } from '../../shared/interruptedTurn.js';
 import { workingDirEquals } from '../../shared/workingDir.js';
@@ -251,8 +252,13 @@ function scheduledBuiltinAgentKind(kind: EngineKind | undefined): AgentKind | un
   return kind;
 }
 
-function hasScheduledRouteOverride(schedule: Schedule): boolean {
-  return !!(schedule.model?.trim() || schedule.providerId?.trim());
+function scheduledPiModelSelectionOptions(schedule: Schedule): PiModelSelectionOptions {
+  return {
+    refreshPiConfiguration: true,
+    source: 'agent',
+    applyingUnattendedSelection: !!(schedule.model?.trim() || schedule.providerId?.trim()),
+    routeChangeAttribution: { by: 'scheduler', reason: 'scheduled' },
+  };
 }
 
 function legacyCrossHarnessModelAgentKind(
@@ -346,7 +352,7 @@ export interface MakerScheduleRunnerDeps {
     model: string,
     providerId: string | null,
     previousRoute: { model: string; providerId: string | null },
-    options?: { refreshPiConfiguration?: boolean; source?: 'user' | 'agent'; applyingUnattendedSelection?: boolean },
+    options?: PiModelSelectionOptions,
   ) => Promise<{ status: 'applied' | 'deferred' }>;
   onSessionCreated?: (sessionId: string) => void;
   schedulerQueue?: SchedulerQueueDeps;
@@ -2390,7 +2396,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       const applied = await this.deps.applyPiModelSelectionUnderLock(
         sessionId, model, createProviderId,
         { model: heartbeatModel ?? model, providerId: heartbeatProviderId },
-        { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: hasScheduledRouteOverride(schedule) },
+        scheduledPiModelSelectionOptions(schedule),
       );
       if (applied.status !== 'applied') throw new Error('Scheduled Pi model selection was deferred');
       resumeSessionId = (await this.deps.maker.getSessionMeta(sessionId))?.sdkSessionId ?? undefined;
@@ -2472,7 +2478,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           const applied = await this.deps.applyPiModelSelectionUnderLock(
             session.id, model, reusedPiRouteProviderId,
             { model: session.model, providerId: getSessionProvider(session.id) ?? heartbeatProviderId },
-            { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: hasScheduledRouteOverride(schedule) },
+            scheduledPiModelSelectionOptions(schedule),
           );
           if (applied.status !== 'applied') throw new Error('Scheduled Pi model selection was deferred');
           if (this.deps.maker.getSession(session.id) !== session) {
@@ -2709,7 +2715,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         const applied = await this.deps.applyPiModelSelectionUnderLock(
           session.id, runtimeModel, verdict.providerId,
           { model: session.model, providerId: currentProviderId },
-          { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: hasScheduledRouteOverride(schedule) },
+          scheduledPiModelSelectionOptions(schedule),
         );
         if (applied.status !== 'applied') throw new Error('Scheduled Pi model selection was deferred');
         if (this.deps.maker.getSession(session.id) !== session) {
@@ -3923,7 +3929,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     const applied = await this.deps.applyPiModelSelectionUnderLock(
       sessionId, model, providerId,
       { model: live?.model ?? baseline.model ?? model, providerId: currentProviderId },
-      { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: hasScheduledRouteOverride(schedule) },
+      scheduledPiModelSelectionOptions(schedule),
     );
     if (applied.status !== 'applied') {
       throw new QueuedPiRouteSyncError('Scheduled Pi model selection was deferred');
