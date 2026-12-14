@@ -963,6 +963,26 @@ it('turns an input-helper failure into a control release instead of a session st
   expect(h.owner.dead).toBe(false);
 });
 
+it('arms Windows caption dragging only for a held remote primary button', () => {
+  vi.stubGlobal('process', { ...process, platform: 'win32' });
+  const setRemoteCaptionDrag = vi.fn();
+  registerRemoteDesktopIpc(undefined, {
+    name: () => undefined,
+    revoke: async () => {},
+    setRemoteCaptionDrag,
+  });
+  const down = { kind: 'button', button: 0, down: true, x: 0.5, y: 0.5 };
+  h.deps.input([{ ...down, button: 2 }, { kind: 'move', x: 0.4, y: 0.5 }]);
+  expect(setRemoteCaptionDrag).not.toHaveBeenCalled();
+  h.deps.input([down]);
+  h.deps.input([{ ...down, down: false }]);
+  h.deps.input([down, { kind: 'release' }]);
+  expect(setRemoteCaptionDrag.mock.calls).toEqual([[true], [false], [true], [false]]);
+  h.hostInput.mockImplementationOnce(() => { throw new Error('DESKTOP_INPUT_UNAVAILABLE'); });
+  expect(() => h.deps.input([down])).toThrow('DESKTOP_INPUT_UNAVAILABLE');
+  expect(setRemoteCaptionDrag).toHaveBeenLastCalledWith(false);
+});
+
 it('releases control when the input host refuses a batch before injecting it', () => {
   h.hostInput.mockImplementationOnce(() => {
     throw new Error('DESKTOP_INPUT_UNAVAILABLE');

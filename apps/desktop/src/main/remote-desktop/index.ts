@@ -412,6 +412,7 @@ export interface RemoteDesktopControllerDirectory {
   name(peer: string): string | undefined;
   revoke(peer: string): Promise<void>;
   notifyRemoteDesktopEnabled?(enabled: boolean): void;
+  setRemoteCaptionDrag?(enabled: boolean): void;
   notifyRemoteDesktopSessionChanged?(state: { peer: string; controlling: boolean } | null): void;
 }
 let controllerDirectory: RemoteDesktopControllerDirectory | null = null;
@@ -1922,17 +1923,28 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       return;
     }
     try {
+      if (process.platform === 'win32') {
+        for (const event of events) {
+          if (event.kind === 'release' || (event.kind === 'button' && event.button === 0))
+            controllerDirectory?.setRemoteCaptionDrag?.(event.kind === 'button' && event.down);
+        }
+      }
       return input.input(events, sequence);
     } catch (error) {
+      controllerDirectory?.setRemoteCaptionDrag?.(false);
       void remoteDesktop.releaseControl(true);
       throw error;
     }
   },
   stopInput: () => {
+    controllerDirectory?.setRemoteCaptionDrag?.(false);
     input.stop();
     liveSession?.release();
   },
-  releaseInput: () => input.release(),
+  releaseInput: () => {
+    controllerDirectory?.setRemoteCaptionDrag?.(false);
+    return input.release();
+  },
   windowDisplay: process.platform === 'darwin' ? {
     switchInput: (id) => input.switchInput(id),
     moveHere: (id) => input.moveWindowHere(id),
