@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -95,7 +96,55 @@ describe('DeviceSwitcherPill', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
-  it('renders nothing when no peer devices are available', () => {
+  it('lets a restored remote selection switch to the local computer before the peer roster arrives', () => {
+    const onSelection = vi.fn();
+    function DraftDevicePicker() {
+      const [value, setValue] = useState<string | null>('restored-device');
+      const [open, setOpen] = useState(false);
+      return (
+        <DeviceSwitcherPill
+          devices={[]}
+          value={value}
+          onChange={(id, name) => { onSelection(id, name); setValue(id); }}
+          open={open}
+          onOpenChange={setOpen}
+        />
+      );
+    }
+    render(<DraftDevicePicker />);
+
+    const trigger = screen.getByRole('button', {
+      name: 'newChat.deviceSwitcher.label: restored-device',
+    });
+    expect(onSelection).not.toHaveBeenCalled();
+    fireEvent.click(trigger);
+    const options = screen.getAllByTestId('create-agent-device-option');
+    expect(options.map((option) => option.textContent)).toEqual([
+      'ccAgent.sidebar.machineSwitcher.localMachinenewChat.deviceSwitcher.localHint',
+    ]);
+    fireEvent.click(options[0]);
+    expect(onSelection).toHaveBeenCalledExactlyOnceWith(null, null);
+    expect(screen.queryByTestId('create-agent-device-pill')).toBeNull();
+  });
+
+  it('keeps the local option available if an open remote picker loses its peer roster', () => {
+    const onChange = vi.fn();
+    const onOpenChange = vi.fn();
+    const picker = (devices: SelectableDevice[]) => (
+      <DeviceSwitcherPill devices={devices} value="dev-5" onChange={onChange} open onOpenChange={onOpenChange} />
+    );
+    const { rerender } = render(picker(PEERS));
+    expect(screen.getAllByTestId('create-agent-device-option')).toHaveLength(6);
+
+    rerender(picker([]));
+    expect(onChange).not.toHaveBeenCalled();
+    const local = screen.getByTestId('create-agent-device-option');
+    fireEvent.click(local);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(null, null);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('renders nothing when local is selected and no peer devices are available', () => {
     const { container } = render(
       <DeviceSwitcherPill
         devices={[]}
