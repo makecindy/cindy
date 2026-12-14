@@ -163,7 +163,11 @@ import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
 import { markCompletedTaskHandled, shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
 import { useMarkActiveTaskUnpinned } from './lib/scrollIntoNearestView';
-import { SidebarScrollAnchorProbe, useSidebarScrollAnchor } from './sidebar/SidebarScrollAnchor';
+import {
+  SidebarScrollAnchorProbe,
+  SidebarScrollAnchorProvider,
+  useSidebarScrollAnchor,
+} from './sidebar/SidebarScrollAnchor';
 import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
 import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
 import { useSidebarFilter, useSidebarFilterGc, type UseSidebarFilterReturn } from './hooks/useSidebarFilter';
@@ -3812,6 +3816,7 @@ function ExpandedView({
             } as React.CSSProperties
           }
         >
+          <SidebarScrollAnchorProvider tracker={sidebarScrollAnchor}>
           <SidebarScrollAnchorProbe
             tracker={sidebarScrollAnchor}
             layoutKey={[
@@ -4062,6 +4067,7 @@ function ExpandedView({
               </>
             )}
           </div>
+          </SidebarScrollAnchorProvider>
         </div>
       </div>
 

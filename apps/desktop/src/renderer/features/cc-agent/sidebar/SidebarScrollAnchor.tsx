@@ -1,4 +1,12 @@
-import { Component, useLayoutEffect, useRef, type RefObject } from 'react';
+import {
+  Component,
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 
 import { isSortableSettling } from '@/components/sidebar/SortableList';
 import {
@@ -101,14 +109,32 @@ class SidebarScrollAnchorCommitProbe extends Component<{
   }
 }
 
+const SidebarScrollAnchorContext = createContext<SidebarScrollAnchorTracker | undefined>(undefined);
+
+export function SidebarScrollAnchorProvider({
+  tracker,
+  children,
+}: {
+  tracker: SidebarScrollAnchorTracker | undefined;
+  children: ReactNode;
+}) {
+  return (
+    <SidebarScrollAnchorContext.Provider value={tracker}>
+      {children}
+    </SidebarScrollAnchorContext.Provider>
+  );
+}
+
 export function SidebarScrollAnchorProbe({
   tracker,
   layoutKey,
 }: {
-  tracker: SidebarScrollAnchorTracker | undefined;
+  tracker?: SidebarScrollAnchorTracker;
   layoutKey?: string;
 }) {
-  return tracker ? <SidebarScrollAnchorCommitProbe tracker={tracker} layoutKey={layoutKey} /> : null;
+  const contextTracker = useContext(SidebarScrollAnchorContext);
+  const resolved = tracker ?? contextTracker;
+  return resolved ? <SidebarScrollAnchorCommitProbe tracker={resolved} layoutKey={layoutKey} /> : null;
 }
 
 const USER_SCROLL_INPUTS = ['wheel', 'touchmove'] as const;

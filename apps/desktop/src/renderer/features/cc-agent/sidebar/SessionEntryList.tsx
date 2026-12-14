@@ -22,6 +22,20 @@ import type { SessionMoveTarget } from './sessionMoveTarget';
 import { useCollapsibleShowAll } from './hooks/useCollapsibleShowAll';
 import { SessionCard } from './SessionCard';
 import { sessionRowKey } from './sessionRowKey';
+import { SidebarScrollAnchorProbe } from './SidebarScrollAnchor';
+
+function renderedEntriesLayoutKey(
+  entries: readonly SidebarSessionEntry[],
+  overflowing: boolean,
+): string {
+  return `${overflowing ? '1' : '0'}|${entries
+    .map((entry) =>
+      entry.kind === 'session'
+        ? `s:${entry.session.id}`
+        : `a:${entry.group.id}:${entry.group.sessions.map((session) => session.id).join(',')}`,
+    )
+    .join('|')}`;
+}
 
 function entryIsActive(entry: SidebarSessionEntry, activeSessionId?: string): boolean {
   if (!activeSessionId) return false;
@@ -208,12 +222,15 @@ export function SessionEntryList({
 
   if (!collapsible) {
     return (
-      <SessionEntryRows
-        entries={entries}
-        notifications={notifications}
-        foldExemptSessionIds={foldExemptSessionIds}
-        {...props}
-      />
+      <>
+        <SidebarScrollAnchorProbe layoutKey={renderedEntriesLayoutKey(entries, false)} />
+        <SessionEntryRows
+          entries={entries}
+          notifications={notifications}
+          foldExemptSessionIds={foldExemptSessionIds}
+          {...props}
+        />
+      </>
     );
   }
 
@@ -234,6 +251,7 @@ export function SessionEntryList({
 
   return (
     <>
+      <SidebarScrollAnchorProbe layoutKey={renderedEntriesLayoutKey(visibleEntries, isOverflowing)} />
       <SessionEntryRows
         entries={visibleEntries}
         notifications={notifications}
