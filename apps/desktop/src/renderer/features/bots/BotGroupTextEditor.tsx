@@ -340,8 +340,6 @@ export function BotGroupTextEditor({
       }
       inline.push(...botGroupInlineText(value.slice(offset)));
       let rebuilt = normalizeBotGroupEditorDoc(inline);
-      // List indentation belongs to the projected text, not to the folded paste.
-      // A quote prefix can move the same atom into a plain paragraph.
       if (chips.some(chip => chip.node.attrs.text.includes('\n')) &&
         botGroupEditorText(editor.schema.nodeFromJSON(rebuilt)) !== value) {
         rebuilt = botGroupListDoc(value) ?? botGroupDraftDoc(value);

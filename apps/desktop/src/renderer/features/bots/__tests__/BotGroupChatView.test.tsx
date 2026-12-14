@@ -2710,6 +2710,35 @@ describe('BotGroupChatView', () => {
     await waitFor(() => expect(mocks.sendBotGroupMessage.mock.calls[0]?.[0].text).toBe(draft));
   });
 
+  it('keeps the picked namesake when typing a list after a hard break', async () => {
+    const user = userEvent.setup();
+    const members = ['picked', 'other'].map(botId => ({ ...detail().members[0]!, botId, name: 'Ann' }));
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ members }) });
+    renderView();
+    await user.type(await screen.findByRole('textbox'), '- ');
+    const input = screen.getByRole('textbox') as HTMLElement & { editor: Editor };
+    const newline = () => fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    const paste = (text: string) => fireEvent.paste(input, { clipboardData: { items: [], getData: () => text } });
+    newline();
+    paste('@');
+    fireEvent.click((await screen.findAllByRole('option', { name: /Ann/ }))[0]!);
+    newline();
+    paste('-');
+    act(() => {
+      const { view, state } = input.editor;
+      const { from, to } = state.selection;
+      view.someProp('handleTextInput', handler =>
+        handler(view, from, to, ' ', () => state.tr.insertText(' ', from, to)));
+    });
+    paste('first');
+    expect(input.querySelector('ul > li')?.textContent).toBe('first');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(mocks.sendBotGroupMessage.mock.calls[0]?.[0]).toMatchObject({
+      text: '@Ann \n- first',
+      mentions: { all: false, botIds: ['picked'] },
+    }));
+  });
+
   it.each([false, true])('keeps the picked namesake when earlier list items are renumbered (topic %s)', async (inTopic) => {
     const user = userEvent.setup();
     const members = [
