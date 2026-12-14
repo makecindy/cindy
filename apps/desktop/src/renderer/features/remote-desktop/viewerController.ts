@@ -286,6 +286,7 @@ export class DesktopViewerController {
     });
     this.runtime = mountRemoteDesktopViewer(root, (message) => this.message(message), {
       desktop: true,
+      lowLatencyVideo: globalThis.window?.electronAPI?.platform === 'win32',
       net: REMOTE_DESKTOP_NETWORK,
       iceServers: REMOTE_DESKTOP_ICE_SERVERS,
       keyCodes: DESKTOP_KEY_CODES,
