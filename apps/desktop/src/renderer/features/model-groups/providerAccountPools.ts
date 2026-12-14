@@ -13,6 +13,7 @@ import { tightestRemainingPercent } from '@/lib/quotaHeadline';
 import {
   accountRemainingPercent,
   accountResetSoon as sharedAccountResetSoon,
+  hasResolvedPluginWindowModels,
   labelHasModelScope,
   scopedLabelAppliesToModel,
   windowsRemainingPercent,
@@ -351,14 +352,18 @@ export function shareAccountQuotaWindows(
   account: ProviderShareQuotaAccount, nowMs: number, models: readonly PluginQuotaModelRef[] = [],
 ): ProviderShareQuotaAccount['windows'] {
   if (account.state !== 'ready') return [];
+  const hasResolvedModelScopes = hasResolvedPluginWindowModels(account.windows);
   return account.windows.filter((window) => Number.isFinite(window.remainingPercent)
     && (window.resetsAt === null || window.resetsAt > nowMs)
-    && !(Array.isArray(window.models) && window.models.length === 0)
-    && (models.length === 0
-      || (Array.isArray(window.models)
-        ? models.some((model) => Boolean(model.id && window.models!.includes(model.id)))
-        : (window.kind !== 'scoped' && !labelHasModelScope(window.label))
-          || models.some((model) => scopedLabelAppliesToModel(window.label, model)))));
+    && (!Array.isArray(window.models)
+      ? (models.length === 0
+        || (window.kind !== 'scoped' && !labelHasModelScope(window.label))
+        || models.some((model) => scopedLabelAppliesToModel(window.label, model)))
+      : (hasResolvedModelScopes || window.models.length > 0
+        ? window.models.length > 0 && (models.length === 0
+          || models.some((model) => Boolean(model.id && window.models!.includes(model.id))))
+        : labelHasModelScope(window.label)
+          && (models.length === 0 || models.some((model) => scopedLabelAppliesToModel(window.label, model))))));
 }
 
 export function shareAccountLeftPercent(

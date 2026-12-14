@@ -2220,4 +2220,35 @@ describe('dynamic lizi MCP session context', () => {
       workerId: 'worker-1',
     });
   });
+
+  it('isolates concurrent shared Orca servers on the same deps across distinct sessions', async () => {
+    const deps = createOrcaDeps({
+      getWorkspaceInfo: vi.fn(async ({ leadSessionId }) => ({
+        ok: true,
+        team_id: `team-${leadSessionId}`,
+        status: 'active',
+        worker_count: leadSessionId === 'lead-a' ? 1 : 2,
+        workers: [],
+      })),
+    });
+    const serverA = createOrcaMcpServer(deps, {
+      agentKind: 'claude-code',
+      workingDir: '/repo-a',
+      sessionId: 'lead-a',
+    });
+    const serverB = createOrcaMcpServer(deps, {
+      agentKind: 'codex',
+      workingDir: '/repo-b',
+      sessionId: 'lead-b',
+    });
+
+    const [resA, resB] = await Promise.all([
+      tools(serverA).get_workspace_info.handler({}) as Promise<never>,
+      tools(serverB).get_workspace_info.handler({}) as Promise<never>,
+    ]);
+    expect(parse(resA)).toMatchObject({ ok: true, worker_count: 1 });
+    expect(parse(resB)).toMatchObject({ ok: true, worker_count: 2 });
+    expect(deps.getWorkspaceInfo).toHaveBeenCalledWith({ leadSessionId: 'lead-a' });
+    expect(deps.getWorkspaceInfo).toHaveBeenCalledWith({ leadSessionId: 'lead-b' });
+  });
 });
