@@ -16,7 +16,8 @@ const fileCache = vi.hoisted(() => ({ readLatest: vi.fn(), readInline: vi.fn(), 
 vi.mock('@/device-link/peerMediaStream', () => ({ openPeerMediaStream: async () => null }));
 vi.mock('@/device-link/peerFileCache', () => ({ createPeerFileCache: async () => fileCache }));
 import { isDirectPreviewableMediaUrl, resolveMobileRemoteMedia } from "@/session/remoteMedia";
-import { fetchRemoteAbsFileOnce } from '@/session/remoteAbsFileFetch';
+import { resolveMobileInvokeTimeoutMs } from '@/device-link/invokeTimeouts';
+import { fetchRemoteAbsFileToUrl, fetchRemoteAbsFileOnce } from '@/session/remoteAbsFileFetch';
 import {
   setMobileAuthOwner,
   __testing as authOwnerTesting,
@@ -39,6 +40,124 @@ function harness() {
     maker: createMobileMakerTransport({ deviceId: "dev-1", invoke }),
   };
 }
+
+describe('complete absolute file downloads', () => {
+  const version = 'a'.repeat(64);
+  const path = 'C:/work/video.mp4';
+  const bytes = Buffer.alloc(FILE_INLINE_MAX_BYTES + 1, 17);
+  const metadata = { size: bytes.length, version, mimeType: 'video/mp4', ossKey: '', transferRequired: true, supportsFileExport: true };
+
+  it.each(['offline', 'cancel', 'switch', 'changed', 'stalled', 'presign', 'lateSwitch', 'accept'] as const)(
+    'does not replay or deliver an interrupted transfer on %s', async mode => {
+      vi.useFakeTimers();
+      const uninstall = installPeerFileDownload(async () => null);
+      let cancelled = false;
+      const remove = vi.fn();
+      const actions: string[] = [];
+      const presignGet = vi.fn(async () => {
+        if (mode === 'presign') throw new Error('NETWORK_UNAVAILABLE');
+        if (mode === 'lateSwitch') setMobileAuthOwner('other');
+        return { getUrl: 'https://example.com/video', expiresAt: '2099-01-01T00:00:00Z' };
+      });
+      let started!: () => void;
+      const ready = new Promise<void>(resolve => { started = resolve; });
+      const invoke = vi.fn(async (_device, _channel, [request]) => {
+        if (request.prepareOnly) return metadata;
+        const action = request.fileExport.action;
+        actions.push(action);
+        if (action === 'start') {
+          started();
+          return { transferId: 'transfer', uploaded: 0 };
+        }
+        if (action === 'accept' && mode === 'accept') throw new Error('INVOKE_TIMEOUT');
+        if (action !== 'status') return {};
+        if (mode === 'offline') throw new Error('NOT_CONNECTED');
+        if (mode === 'switch') setMobileAuthOwner('other');
+        if (mode === 'cancel') cancelled = true;
+        if (mode === 'stalled' || mode === 'cancel') {
+          await new Promise(resolve => setTimeout(resolve, 5000));
+          return { transferId: 'transfer', uploaded: 0 };
+        }
+        return { size: mode === 'changed' ? bytes.length - 1 : bytes.length, version, mimeType: metadata.mimeType, ossKey: 'video' };
+      });
+      try {
+        const maker = createMobileMakerTransport({ deviceId: 'd', invoke: invoke as RemoteInvoke });
+        const done = fetchRemoteAbsFileToUrl({
+          maker, deviceId: 'd', stream: false, openLink: async () => {}, presignGet,
+          isCancelled: () => cancelled, deleteOssObject: remove,
+        }, path);
+        const check = expect(done).rejects.toThrow();
+        await ready;
+        await vi.advanceTimersByTimeAsync(100_000);
+        await check;
+        expect(actions.filter(action => action === 'start')).toHaveLength(1);
+        expect(actions.filter(action => action === 'status').length).toBeLessThanOrEqual(18);
+        if (mode === 'switch' || mode === 'lateSwitch') expect(actions).not.toContain('cancel');
+        else if (mode !== 'presign') expect(actions).toContain('cancel');
+        if (mode === 'presign' || mode === 'accept') expect(remove).toHaveBeenCalledExactlyOnceWith('video');
+        else expect(remove).not.toHaveBeenCalled();
+        expect(presignGet).toHaveBeenCalledTimes(mode === 'presign' || mode === 'lateSwitch' ? 1 : 0);
+      } finally { uninstall(); vi.useRealTimers(); authOwnerTesting.reset(); }
+    },
+  );
+
+  it('keeps an old Host on its existing single full fetch after a direct miss', async () => {
+    const uninstall = installPeerFileDownload(async () => null);
+    const invoke = vi.fn(async (_device, _channel, [request]) => {
+      expect(request).not.toHaveProperty('fileExport');
+      return request.prepareOnly ? { ...metadata, supportsFileExport: undefined }
+        : { size: bytes.length, version, mimeType: metadata.mimeType, ossKey: 'legacy' };
+    });
+    try {
+      const maker = createMobileMakerTransport({ deviceId: 'd', invoke: invoke as RemoteInvoke });
+      const presignGet = async () => ({ getUrl: 'https://example.com/legacy', expiresAt: '2099-01-01T00:00:00Z' });
+      expect(await fetchRemoteAbsFileToUrl({ maker, deviceId: 'd', stream: false, openLink: async () => {}, presignGet }, path))
+        .toBe('https://example.com/legacy');
+      expect(invoke).toHaveBeenCalledTimes(2);
+    } finally { uninstall(); }
+  });
+
+  it.each([23_820, 31_000, 91_000, 135_000])('delivers one intact upload after %i ms without extending an invoke', async delay => {
+    vi.useFakeTimers();
+    const uninstall = installPeerFileDownload(async () => null);
+    const uploaded = Buffer.alloc(bytes.length);
+    const start = vi.fn();
+    let prepared!: () => void;
+    const ready = new Promise<void>(resolve => { prepared = resolve; });
+    const began = Date.now();
+    const invoke = vi.fn(async (_device, channel, [request]) => {
+      const budget = resolveMobileInvokeTimeoutMs(channel, [request])!;
+      expect(budget).toBe(30_000);
+      if (request.prepareOnly) { prepared(); return metadata; }
+      const action = request.fileExport?.action;
+      if (action === 'accept') return { ok: true };
+      if (action !== 'status') start();
+      if (action === 'start') {
+        expect(request.fileExport.version).toBe(version);
+        return { transferId: 'transfer', uploaded: 0 };
+      }
+      const wait = Math.min(action === 'status' ? 5000 : budget, delay - (Date.now() - began));
+      await new Promise(resolve => setTimeout(resolve, wait));
+      if (wait >= budget) throw new Error('INVOKE_TIMEOUT');
+      const sent = Math.floor(bytes.length * (Date.now() - began) / delay);
+      bytes.copy(uploaded, 0, 0, sent);
+      return sent < bytes.length ? { transferId: 'transfer', uploaded: sent }
+        : { size: sent, version, mimeType: metadata.mimeType, ossKey: 'video' };
+    });
+    try {
+      const maker = createMobileMakerTransport({ deviceId: 'd', invoke: invoke as RemoteInvoke });
+      const presignGet = vi.fn(async () => ({ getUrl: 'https://example.com/video', expiresAt: '2099-01-01T00:00:00Z' }));
+      const done = fetchRemoteAbsFileToUrl({ maker, deviceId: 'd', stream: false, openLink: async () => {}, presignGet }, path);
+      const check = expect(done).resolves.toBe('https://example.com/video');
+      await ready;
+      await vi.advanceTimersByTimeAsync(delay + 1000);
+      await check;
+      expect(start).toHaveBeenCalledOnce();
+      expect(presignGet).toHaveBeenCalledExactlyOnceWith('video');
+      expect(uploaded.equals(bytes)).toBe(true);
+    } finally { uninstall(); vi.useRealTimers(); }
+  });
+});
 
 describe("mobile maker transport", () => {
   it("confirms the Host's ambiguous creation precheck against the same task's deletion status", async () => {
