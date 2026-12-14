@@ -72,6 +72,7 @@ import {
 import { lockSessionRoute } from './session-route-lock.mjs';
 import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { CONTEXT_OVERFLOW_REASON } from '../../../../packages/maker-core/src/agents/shared/context-overflow-error.ts';
+import { createPiTranslateContext, translatePiEvent } from '../../../../packages/maker-core/src/agents/pi/translator.ts';
 import { RECOVERY_SHUTDOWN_WAIT_MS, contextRecoveryKind, createHostContextRecovery } from './context-recovery.ts';
 import { createHostCodexThreadStorage } from './codex-thread-storage.ts';
 import { createHostContextRecoveryWiring } from './context-recovery-wiring.ts';
@@ -3250,6 +3251,23 @@ test('a queued-row steer retried after its row was delivered reports the deliver
   await h.queue.dispose();
 });
 
+test('remote queue edit unlocks are scoped to the device and edit attempt', async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const id = 'edit-recovery';
+  await enqueue(h, id, { clientId: 'running', text: 'running' });
+  await h.queue.enqueue(id, { clientId: 'queued', text: 'queued' });
+  const lock = (device, editLockId, locked) => runDeviceLinkInvokeContext({
+    controllerDeviceId: device, controllerPlatform: 'ios', channel: 'maker:input:set-edit-lock',
+  }, () => h.queue.setEditLock(id, 'queued', locked, { editLockId }));
+  assert.equal((await lock('a', 'one', true)).editLockId, 'one');
+  assert.deepEqual((await lock('b', 'one', false)).queueEditLocks, ['queued']);
+  await lock('a', 'two', true);
+  await lock('a', 'one', false);
+  assert.deepEqual((await lock('a', 'one', false)).queueEditLocks, ['queued']);
+  assert.deepEqual((await lock('a', 'two', false)).queueEditLocks, []);
+});
+
 test('a queued row another controller is editing cannot be steered', async () => {
   const h = createHarness();
   await enqueue(h, 'steer-editing', { clientId: 'running', text: 'running' });
@@ -3268,6 +3286,29 @@ test('a queued row another controller is editing cannot be steered', async () =>
 });
 
 const trustedHandoff = fields => ({ validateTarget: async () => ({ ok: true }), taskActionDeliveryGuard: async () => {}, ...fields });
+
+test('silent script dispatch hands the original archive policy to the last queued turn', { timeout: 30_000 }, async t => {
+  const archived = Promise.withResolvers();
+  const calls = [];
+  const h = createHarness({ onQuietSilentTurnArchive(id, policy) {
+    calls.push({ id, policy });
+    archived.resolve();
+  } });
+  t.after(() => h.queue.dispose());
+  const id = 'silent-script';
+  const policy = { startedAtMs: 100, priorArchivedAt: 50, createdForSilentDispatch: false };
+  const handoff = trustedHandoff({ silent: true, origin: { kind: 'scheduler', scheduleId: 'weekly', scheduleName: 'Weekly' } });
+  await enqueueUntilSent(h, id, { clientId: 'first', text: 'first' }, 1, { ...handoff, quietArchiveOnSilentComplete: policy });
+  await h.queue.enqueue(id, { clientId: 'second', text: 'second' }, handoff);
+  const second = Promise.withResolvers();
+  t.after(h.maker.onSent(sessionId => { if (sessionId === id) second.resolve(); }));
+  h.maker.getSession(id).emit({ type: 'done', data: {} });
+  await second.promise;
+  assert.deepEqual(calls, []);
+  h.maker.getSession(id).emit({ type: 'done', data: {} });
+  await archived.promise;
+  assert.deepEqual(calls, [{ id, policy }]);
+});
 
 for (const [kind, handoff] of [
   ['scheduler', trustedHandoff({ origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'Fixture', runId: 'run' } })],
@@ -5962,6 +6003,61 @@ test('context recovery assembly: a steer in flight when the replay is accepted i
   assert.deepEqual(replayed.sent, [`${r.marker('assembled-steer').handoff}\n\nlong task`, 'steer:also this']);
 });
 
+for (const [failure, switchAfter] of [
+  ['none', 0], ['reject', 0], ['throw', 0], ['reject', 1], ['throw', 2],
+]) test(`context recovery assembly: account retry sends the failed input once after persistence (${failure}, switch after ${switchAfter})`, { timeout: 30_000 }, async t => {
+  const r = await assembledRecovery(t, { isContextRecoveryOpen: () => false });
+  const id = 'account-retry';
+  const first = await r.overflow(id, 'retry this input');
+  const { queue, maker } = r.h;
+  await waitFor(() => queue.projection(id).recovery?.kind === 'active-turn');
+  const switchAccount = async () => {
+    const previous = queue.projection(id).recovery.item.clientId;
+    await queue.contextRecoveryRollover().prepareNativeSessionRecovery(id, 'retain-route', () => {}, undefined,
+      { accountSelection: true, replay: queue.accountSelectionReplay(id) });
+    assert.equal(queue.projection(id).recovery?.item.clientId, previous);
+    assert.match(await r.handoffs.peek(id), /retry this input/);
+  };
+  if (!switchAfter) await switchAccount();
+  if (failure !== 'none') {
+    const create = maker.createSession.bind(maker);
+    let remaining = 2;
+    const intercept = session => {
+      const send = session.send.bind(session);
+      session.send = async (message, options) => {
+        if (!remaining) return send(message, options);
+        remaining--;
+        options.onTurnReserved?.(++session.generation);
+        await options.beforeProviderStart?.();
+        await options.onAccepted?.(options.signal);
+        if (failure === 'throw') throw new Error('provider did not start');
+        return { accepted: false, reason: 'cancelled-before-dispatch' };
+      };
+      return session;
+    };
+    if (switchAfter) intercept(first);
+    maker.createSession = async opts => intercept(await create(opts));
+    for (let i = 0; i < 2; i++) {
+      const previous = queue.projection(id).recovery.item.clientId;
+      await queue.retryLastError(id);
+      await waitFor(() => queue.projection(id).recovery?.kind === 'active-turn'
+        && queue.projection(id).recovery.item.clientId !== previous);
+      assert.equal(r.rows(id, 'user').length, i + 2);
+      if (i + 1 < switchAfter) continue;
+      if (i + 1 === switchAfter) await switchAccount();
+      assert.equal(r.marker(id).consumed, false);
+      r.handoffs.clear(id);
+      assert.match(await r.handoffs.peek(id, 'unrelated'), /retry this input/);
+    }
+  }
+  await queue.retryLastError(id);
+  await waitFor(() => maker.getSession(id) && maker.getSession(id) !== first && maker.getSession(id).sent.length);
+  assert.equal(maker.getSession(id).sent.length, 1);
+  assert.equal(maker.getSession(id).sent[0].split('retry this input').length, 2);
+  await waitFor(() => r.marker(id).consumed);
+  assert.equal(await r.handoffs.peek(id), null);
+});
+
 test('context recovery assembly: onRebuilt changes nothing once the runtime is closing, the task is closed or the owner changed', { timeout: 30_000 }, async t => {
   let owner = { id: 'owner-a' };
   const r = await assembledRecovery(t, { isContextRecoveryOpen: () => false, getOwner: () => owner });
@@ -6195,6 +6291,56 @@ test('pre-send recovery: a healthy decision cannot reuse the next owner\'s live 
   await waitFor(() => changed && Boolean(r.h.queue.projection(r.id).error));
   assert.equal(getStatus.mock.callCount(), 0, 'the old send never inspects the replacement owner\'s live session');
   assert.deepEqual(r.first.sent, ['first']);
+});
+
+test('Pi request body rejection after image tools hands off text once on the next ordinary input', async t => {
+  t = lifoCleanup(t);
+  const db = await recoveryDatabase(t);
+  const id = 'pi-body-limit';
+  await db.createTask(id);
+  db.db.prepare("UPDATE sessions SET agent_kind = 'pi' WHERE id = ?").run(id);
+  const { h } = assembledRuntime(t, db, {
+    readSession: async id => ({ id, status: 'active', agentKind: 'pi', model: 'stored-model',
+      workingDir: db.root, providerId: 'xd', permissionMode: 'ask', planModeEnabled: false }),
+  });
+  await h.queue.enqueue(id, { clientId: 'original', text: 'Compare the diagrams' });
+  await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
+  const first = h.maker.getSession(id);
+  db.db.prepare('UPDATE sessions SET sdk_session_id = ? WHERE id = ?').run('old-pi', id);
+  first.getUsageSnapshot = () => ({ contextTokens: 15_600, contextWindow: 100_000 });
+  const ctx = createPiTranslateContext(quiet);
+  const sink = { push: event => first.emit({ ...event, sessionTurnGeneration: first.generation, sessionInstanceId: first.instanceId }) };
+  const tool = { toolCallId: 'read-diagram', toolName: 'read' };
+  const data = Buffer.from('old-image-payload'.repeat(512)).toString('base64');
+  const sdkError = '413 {"error":{"type":"request_too_large","message":"Upstream rejected this request as too large."}}';
+  for (const event of [
+    { type: 'agent_start' },
+    { type: 'message_end', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text: 'First diagram checked' }] } },
+    { type: 'tool_execution_start', ...tool, args: { path: 'diagram.png' } },
+    { type: 'tool_execution_end', ...tool, result: { content: [{ type: 'image', mimeType: 'image/png', data }] } },
+    { type: 'compaction_start', reason: 'threshold' },
+    { type: 'compaction_end', reason: 'threshold', result: { tokensBefore: 30_000, estimatedTokensAfter: 15_600 } },
+    { type: 'message_end', message: { role: 'assistant', stopReason: 'error', content: [], errorMessage: sdkError } },
+    { type: 'agent_end' }, { type: 'agent_settled' },
+  ]) translatePiEvent(event, sink, ctx);
+  const rows = role => db.db.prepare('SELECT content FROM messages WHERE session_id = ? AND role = ?').all(id, role);
+  await waitFor(() => rows('error').length === 1 && !h.queue.projection(id).turnInProgress);
+  assert.equal(JSON.parse(rows('error')[0].content).sdkError, sdkError);
+  assert.equal(rows('tool_result').length, 1);
+  assert.equal(rows('context_rebuild').length, 0);
+  await h.queue.enqueue(id, { clientId: 'follow-up', text: 'Summarize now' });
+  await waitFor(() => h.maker.getSession(id)?.sent.some(text => text.endsWith('Summarize now')));
+  const live = h.maker.getSession(id);
+  assert.equal(rows('context_rebuild').length, 1);
+  assert.notEqual(live, first);
+  assert.equal(db.db.prepare('SELECT sdk_session_id FROM sessions WHERE id = ?').get(id).sdk_session_id, null);
+  assert.deepEqual(first.sent, ['Compare the diagrams']);
+  assert.equal(live.sent.length, 1);
+  assert.equal(live.sent[0].split('Compare the diagrams').length, 2);
+  assert.match(live.sent[0], /First diagram checked/);
+  assert.equal(live.sent[0].split('Summarize now').length, 2);
+  assert.ok(!live.sent[0].includes(data.slice(0, 64)));
+  assert.equal(rows('user').length, 2);
 });
 
 for (const full of [false, true]) {

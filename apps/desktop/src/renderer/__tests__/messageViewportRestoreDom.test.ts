@@ -294,12 +294,13 @@ describe('MessageStream follow-latest lifecycle', () => {
   const older: ChatMessage = { clientId: 'older', role: 'user', content: 'Earlier message' };
 
   function mountStream(sessionId: string, focusMessageClientId?: string,
-    initialReadSource?: makerChatModule.HistoryReadSource, initialMessages = [recent]) {
+    initialReadSource?: makerChatModule.HistoryReadSource, initialMessages = [recent],
+    searchProps: Pick<React.ComponentProps<typeof MessageStream>, 'readingLocation' | 'onResumeTimeline' | 'historyVisibleAfter'> = {}) {
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
     const renderStream = (messages: ChatMessage[], historyReadSource = initialReadSource) => {
       const stream = createElement(MessageStream, {
-        historyReadSource, sessionId, messages, focusMessageClientId, workingDir: '', historyLoaded: true,
+        ...searchProps, historyReadSource, sessionId, messages, focusMessageClientId, workingDir: '', historyLoaded: true,
       });
       root.render(createElement(MemoryRouter, null,
         createElement(ConfirmDialogProvider, { children: createElement(TooltipProvider, null, stream) }),
@@ -364,6 +365,41 @@ describe('MessageStream follow-latest lifecycle', () => {
       throw error;
     }
   }
+
+  it('mounts only the visible historical section and its gap when the live tail is elsewhere', async () => {
+    const target = { ...older, id: 'stored-0034', clientId: '18454-client-0034', createdAt: new Date(34).toISOString() };
+    const latest = { ...recent, id: 'stored-tail', createdAt: new Date(1200).toISOString() };
+    const parent = { ...target, id: 'stored-parent', clientId: 'before-promotion', createdAt: new Date(33).toISOString() };
+    const tail = new HistoryViewController<HistoryChatMessage>({
+      page: async before => ({ version: 1, items: projectHistoryView(before ? [parent, target] : [latest], false, true),
+        nextCursor: null, hasMore: false }),
+      details: vi.fn(), expanded: vi.fn(),
+    });
+    await tail.refresh();
+    const section = await tail.openReadingWindow('successor', row => row.id === target.id, () => true);
+    if (!section) throw new Error('Missing projected section');
+    const history = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
+    const resume = vi.fn(async () => {});
+    const focus = vi.spyOn(focusAnimation, 'animateFocusScroll').mockReturnValue(() => {});
+    const mounted = mountStream('search-reading-window', target.clientId, 'outline', [latest], {
+      readingLocation: { tail, section }, onResumeTimeline: resume, historyVisibleAfter: 34,
+    });
+    try {
+      const exact = mounted.viewport.querySelector('[data-message-client-id="18454-client-0034"]');
+      expect(exact).not.toBeNull();
+      expect(focus.mock.calls.at(-1)?.[0].getTarget()).toBe(exact);
+      expect(mounted.viewport.querySelector('[data-message-client-id="before-promotion"]')).toBeNull();
+      expect(mounted.viewport.querySelector('[data-message-client-id="recent"]')).toBeNull();
+      const gap = mounted.viewport.querySelector('[data-history-gap] button');
+      expect(gap).not.toBeNull();
+      await act(async () => { fireEvent.click(gap!); });
+      expect(resume).toHaveBeenCalledWith(target);
+    } finally {
+      mounted.dispose();
+      history.mockRestore();
+      focus.mockRestore();
+    }
+  });
 
   it.each([false, true])('saves the viewport on leave only for a consumed follow request (%s)', (consumeBeforeLeaving) => {
     const sessionId = `follow-on-leave-${consumeBeforeLeaving}`;
