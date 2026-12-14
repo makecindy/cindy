@@ -24,7 +24,13 @@ function deferred() {
 function installApi(platform: 'darwin' | 'linux', initiallyEnabled = false) {
   let enabled = initiallyEnabled;
   let keepAwake = false;
-  const state = (): AwayGuardState => ({ available: true, enabled, delaySeconds: null, permission: 'granted' });
+  const state = (): AwayGuardState => ({
+    available: true,
+    enabled,
+    delaySeconds: null,
+    permission: 'granted',
+    image: { kind: 'default' },
+  });
   const privacyGate = deferred();
   const awakeGate = deferred();
   const setAwayGuardEnabled = vi.fn(async (next: boolean) => {
