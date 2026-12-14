@@ -871,9 +871,10 @@ describe('createChannelModelGroupOverloadFallback', () => {
     }
   });
 
-  it('switches to a different model immediately on provider safety refusal when Smart Routing auto-switch is enabled', () => {
+  it.each([undefined, 'invalid_request', 'invalid_request_error'])('switches to a different model immediately on provider safety refusal with SDK tag %s when Smart Routing auto-switch is enabled', (sdkError) => {
     const refusal = {
       reason: 'provider-safety-refusal',
+      sdkError,
       message: 'This content was flagged for possible cybersecurity risk.',
     };
     expect(isPreDispatchFallbackCandidateError(refusal)).toBe(false);

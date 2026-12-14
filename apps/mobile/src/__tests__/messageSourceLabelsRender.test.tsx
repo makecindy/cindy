@@ -4,6 +4,8 @@ import { palettes, type ThemeMode } from '@/theme/tokens';
 import { act, createElement, useContext, useImperativeHandle, useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { Platform } from "react-native";
+import { MessageHistoryActive, MessageHistoryPositioning as LongReplyHistoryPositioning } from "@/session/messageHistoryActivity";
+import { getMobileMessageWebViewMetrics, resetMobileMessageWebViewMetrics } from "@/session/mobileMessageWebViewMetrics";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 vi.mock('react-native-reanimated', async () => ({
   default: { View: (await import('react-native')).View },
@@ -68,6 +70,7 @@ const viewportHarness = vi.hoisted(() => ({
   window: { width: 402, height: 874, scale: 3, fontScale: 1 },
   windowListeners: new Set<() => void>(),
   opacityTargets: new Set<HTMLElement>(),
+  onAmount: undefined as ((row: { key: string; size: number; scrollSize: number; sizeVisible: number }) => void) | undefined,
 }));
 
 vi.mock("react-native", async () => {
@@ -121,7 +124,14 @@ vi.mock("react-native", async () => {
     return view({ ...props, nativeRef });
   }
   return {
-    View: view,
+    View: (props: any) => {
+      React.useLayoutEffect(() => {
+        if (props.testID === 'message.mathFormula' || props.testID === 'message.mermaidDiagram') {
+          props.onLayout?.({ nativeEvent: { layout: { width: 360 } } });
+        }
+      }, [props.testID, props.onLayout]);
+      return view({ ...props, nativeRef: props.ref });
+    },
     Text: (props: any) => view({ ...props, nativeText: true }),
     Pressable: view,
     ScrollView: ({ children, onScroll, ref, ...props }: any) => viewportHarness.mediaLayouts
@@ -203,6 +213,7 @@ vi.mock("@legendapp/list/react-native", () => ({
     ), [data, props.extraData, viewportHarness.memoizedCells ? null : renderItem]);
   },
   useRecyclingState: (initial: any) => useState(initial),
+  useViewabilityAmount: (callback: typeof viewportHarness.onAmount) => { viewportHarness.onAmount = callback; },
   useViewability: () => {},
 }));
 vi.mock("lucide-react-native", () => ({
@@ -347,15 +358,15 @@ vi.mock("@/session/ImageLightbox", () => ({
   ),
 }));
 vi.mock("@/session/McpAppCard", () => ({ McpAppCard: () => null }));
-vi.mock("@/session/mermaidWebView", () => ({ MermaidDiagram: () => null }));
-vi.mock("@/session/mathWebView", () => ({ MathFormulaWebView: () => null }));
+vi.mock("expo-file-system", () => ({ Directory: class {}, File: class {}, Paths: {} }));
 vi.mock("@/session/mediaPlayerWebView", () => ({
   RemoteMediaPlayerWebView: () => null,
 }));
 vi.mock("@/session/MessageActionSheet", () => ({
-  MessageActionSheet: ({ items }: any) =>
+  MessageActionSheet: ({ items, onAction }: any) =>
     createElement("div", {
       "data-menu-items": items.map((item: any) => item.id).join(","),
+      onClick: items.some((item: any) => item.id === "delete") ? () => onAction("delete") : undefined,
     }),
 }));
 vi.mock("@/session/AuthorizationMessageCard", () => ({
@@ -414,7 +425,9 @@ import {
 import { shareSelectionStore } from "@/session/shareSelectionStore";
 import { attachCompanionStartedTasks, companionProcessItems } from "@/session/companionConversationPresentation";
 import { SessionOriginBanner } from "@/session/CompanionTaskLinks";
-import { remoteSessionStore } from "@/session/remoteSessionStore";
+import { remoteSessionStore, useRemoteSessionMessages } from "@/session/remoteSessionStore";
+import { messageReadingPosition } from "@/session/messageReadingPosition";
+import { currentMyQuestion, deriveMyQuestions } from "@/session/myQuestions";
 import { providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import type { RemoteMessage } from "@/session/types";
 
@@ -463,6 +476,106 @@ function mount(messages: RemoteMessage[], props: Record<string, unknown> = {}) {
 
 beforeAll(async () => {
   await i18n.changeLanguage("zh-CN");
+});
+
+it.each([
+  ['android', false], ['android', true], ['ios', false], ['ios', true],
+] as const)('admits only onscreen Markdown blocks beyond twenty viewports on %s (companion=%s)', (platform, companion) => {
+  const originalPlatform = Platform.OS;
+  Platform.OS = platform;
+  vi.useFakeTimers();
+  resetMobileMessageWebViewMetrics();
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const text = [
+    '$$x^2$$', '', '```cindy-ui',
+    JSON.stringify({ version: 1, seq: 1, op: 'create', kind: 'details', id: 'more', props: { label: 'More' } }),
+    JSON.stringify({ seq: 2, op: 'create', kind: 'markdown', id: 'extra', parent: 'more', props: { text: '$$x^3$$' } }),
+    '```', '', '```mermaid', 'graph TD; A-->B', '```',
+  ].join('\n');
+  const items = buildMobileMessageRenderItems([{ ...msg('long', text, { turnCompleted: true }), role: 'assistant' }]);
+  const render = (foreground = true, active = true) => act(() => root.render(
+    <LongReplyHistoryPositioning.Provider value={foreground}>
+      <MessageHistoryActive.Provider value={active}>
+        <MessageRenderer items={items} companion={companion} />
+      </MessageHistoryActive.Provider>
+    </LongReplyHistoryPositioning.Provider>,
+  ));
+  let offset = 0;
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const math = this.querySelector('[data-testid="message.mathFormula"]');
+    return new DOMRect(0, (math ? 40 : 23700) - offset, 360, math ? 60 : 220);
+  });
+  const tick = (ms = 400) => act(() => { vi.advanceTimersByTime(ms); });
+  const expectMounted = (math: number, mermaid: number, mounts: number) => {
+    expect(getMobileMessageWebViewMetrics()).toMatchObject({ mountedByKind: { math, mermaid }, mounts });
+  };
+  try {
+    render();
+    const list = viewportHarness.list;
+    expect(list.data).toHaveLength(1);
+    expect(host.querySelectorAll('[data-testid="message.mathFormula"]')).toHaveLength(2);
+    expect(list.viewabilityConfig.itemVisiblePercentThreshold).toBe(5);
+    const report = (size: number, sizeVisible: number, key = items[0]!.key) => act(() => {
+      viewportHarness.onAmount!({ key, size, sizeVisible, scrollSize: 800 });
+    });
+    const scroll = (y: number) => {
+      offset = y;
+      act(() => list.onScroll({ nativeEvent: { contentOffset: { y }, contentSize: { height: 24000 }, layoutMeasurement: { height: 800 } } }));
+    };
+    report(550, 5);
+    report(16000, 799);
+    report(24000, 0);
+    report(24000, 800, 'recycled');
+    tick();
+    expectMounted(0, 0, 0);
+    expect(rect).not.toHaveBeenCalled();
+    report(16001, 800);
+    tick();
+    expectMounted(1, 0, 1);
+    report(24000, 800);
+    rect.mockClear();
+    for (let step = 1; step <= 10; step++) {
+      scroll(step);
+      tick(5);
+    }
+    expect(rect).not.toHaveBeenCalled();
+    tick(80);
+    expect(rect).toHaveBeenCalledTimes(2);
+    tick();
+    expectMounted(1, 0, 1);
+    scroll(12000);
+    tick(80);
+    expectMounted(0, 0, 1);
+    scroll(23200);
+    tick(79);
+    expectMounted(0, 0, 1);
+    tick(1);
+    if (platform === 'android') expectMounted(0, 0, 1);
+    tick();
+    expectMounted(0, 1, 2);
+    render(false);
+    tick();
+    expectMounted(0, 0, 2);
+    render();
+    tick();
+    expectMounted(0, 1, 3);
+    render(false, false);
+    tick();
+    expectMounted(0, 0, 3);
+    report(24000, 0);
+    render();
+    tick();
+    expectMounted(0, 0, 3);
+  } finally {
+    act(() => root.unmount());
+    viewportHarness.onAmount = undefined;
+    rect.mockRestore();
+    resetMobileMessageWebViewMetrics();
+    vi.useRealTimers();
+    Platform.OS = originalPlatform;
+  }
 });
 
 it.each(['light', 'dark'] as const)('keeps message and live work rows transparent over wallpaper while tinting user bubbles in %s mode', mode => {
@@ -1029,6 +1142,82 @@ describe("device source label", () => {
 describe("message delete entry", () => {
   const menus = (html: string) =>
     [...html.matchAll(/data-menu-items="([^"]*)"/g)].map((m) => m[1]);
+
+  it.each(["menu", "push", "window reset"])("keeps saving the current question after deletion in a mounted task (%s)", (source) => {
+    const device = "reader";
+    const session = "s";
+    const bookmark = () => messageReadingPosition(device, session).read();
+    const remove = (id: string) => remoteSessionStore.removeMessages(session, [id], device);
+    const list = () => viewportHarness.list;
+    const current = () => currentMyQuestion(deriveMyQuestions(list().data), list().data, bookmark());
+    const event = (y: number) => ({ nativeEvent: {
+      contentOffset: { y }, contentSize: { height: list().data.length * 300 }, layoutMeasurement: { height: 240 },
+    } });
+    const drag = (y: number) => act(() => {
+      list().onScrollBeginDrag(event(y + 90));
+      list().onScroll(event(y));
+      list().onScrollEndDrag(event(y));
+    });
+    function History() {
+      const messages = useRemoteSessionMessages(session);
+      return <MessageRenderer items={buildMobileMessageRenderItems(messages)} remoteDeviceId={device}
+        scrollResetKey={session} onDeleteMessage={remove} />;
+    }
+    const rows: RemoteMessage[] = [
+      msg("q1", "First?", null), { ...msg("m1", "First answer", { turnCompleted: true }), role: "assistant" },
+      msg("q2", "Second?", null), { ...msg("m2", "Second answer", { turnCompleted: true }), role: "assistant" },
+    ];
+    remoteSessionStore.setMessages(session, rows);
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const show = (active: boolean) => act(() => root.render(
+      <MessageHistoryActive.Provider value={active}>
+        <MessageHistoryPositioning.Provider value={active}><History /></MessageHistoryPositioning.Provider>
+      </MessageHistoryActive.Provider>,
+    ));
+    viewportHarness.contentLength = 1200;
+    try {
+      show(true);
+      const first = host.querySelector("section");
+      expect(first).not.toBeNull();
+      drag(30);
+      expect(current()).toBe("q1");
+      const oldScroll = list().onScroll;
+      act(() => {
+        if (source === "menu") host.querySelectorAll<HTMLElement>('[data-menu-items*="delete"]')[3].click();
+        else if (source === "push") {
+          remoteSessionStore.applyRemotePush(device, "local-db:messages:deleted", { sessionId: session, clientIds: ["m2"] });
+        } else {
+          remoteSessionStore.invalidateSessionMessageWindow(session, device);
+          remoteSessionStore.setMessages(session, rows.slice(0, 3));
+        }
+      });
+      expect(remoteSessionStore.getMessages(session).map(m => m.clientId)).toEqual(["q1", "m1", "q2"]);
+      expect(host.querySelector("section")).toBe(first);
+      expect(bookmark()).toBeUndefined();
+      viewportHarness.contentLength = 900;
+      drag(330);
+      expect(current()).toBe("q1");
+      const saved = bookmark();
+      expect(saved?.anchor?.key).toBe(list().data[1].key);
+      act(() => oldScroll(event(30)));
+      expect(bookmark()).toBe(saved);
+      show(false);
+      act(() => list().onScroll(event(30)));
+      show(true);
+      expect(bookmark()).toBe(saved);
+      drag(350);
+      expect(bookmark()?.anchor?.viewportOffset).toBe(-50);
+      expect(current()).toBe("q1");
+      act(() => remove("m1"));
+      expect(bookmark()).toBeUndefined();
+    } finally {
+      act(() => root.unmount());
+      viewportHarness.contentLength = undefined;
+      remoteSessionStore.setMessages(session, []);
+    }
+  });
 
   it("stays in the More menu while the session still looks running locally", () => {
     const messages = [msg("u1", "first", null), msg("u2", "second", null)];

@@ -2,7 +2,7 @@
 
 import { EventEmitter } from 'node:events';
 import { useEffect } from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -23,7 +23,7 @@ vi.mock('@/lib/logger', () => ({
 import { PrRefsProvider, useLocalPrAuthAlerts, usePrRefsForSession, usePrActions, usePrStatus, usePrStatuses, useTaskPrArchiveEligibility } from '../PrRefsContext';
 import { __testing as dataOwnerGenerationTesting, setDataOwnerGeneration } from '../dataOwnerGeneration';
 import { __testing as remotePushFenceTesting } from '@/lib/remoteDataOwnerPushFence';
-import { PR_REFS_CHANGED_CHANNEL, PR_STATUS_CHANGED_CHANNEL } from '@cindy/device-link';
+import { PR_REFS_CHANGED_CHANNEL, PR_STATUS_CHANGED_CHANNEL, providerShareHostPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import {
@@ -231,6 +231,146 @@ describe('remote task association invalidation', () => {
       expect(invoke).toHaveBeenCalledWith('home', 'git-context:pr-status', [
         { sessionId: 'remote-child', queries: [{ owner: 'a', repo: 'b', prNumber: 1 }] },
       ]);
+    },
+  );
+});
+
+describe('remote PR read permissions', () => {
+  const pr = { owner: 'a', repo: 'b', prNumber: 1 };
+  const mr = { ...pr, provider: 'gitlab' as const, host: 'gitlab.example.com', prNumber: 2 };
+  const refsChannel = 'git-context:pr-refs:list';
+  const prChannel = 'git-context:pr-status';
+  const mrChannel = 'git-context:mr-status';
+
+  function setup(invoke: (device: string, channel: string, args: unknown[]) => Promise<unknown>) {
+    vi.useFakeTimers();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const events = new EventEmitter();
+    const listen = (event: string) => (fn: () => void) => {
+      events.on(event, fn);
+      return () => events.off(event, fn);
+    };
+    const gitContext = {
+      listAllPrRefs: vi.fn().mockResolvedValue([]),
+      listPrRefs: vi.fn().mockResolvedValue([]),
+      onPrRefsChanged: listen('local'),
+      getPrStatuses: vi.fn().mockResolvedValue([]),
+    };
+    window.electronAPI = {
+      gitContext,
+      deviceLink: { invoke, onPeerLinkReopened: listen('open'), onPeerLinkReset: listen('reset') },
+    } as never;
+    const { result, unmount } = renderHook(
+      () => ({ ...usePrActions(), ...usePrStatuses('remote') }),
+      { wrapper: PrRefsProvider },
+    );
+    onTestFinished(() => {
+      unmount();
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    });
+    return { events, gitContext, result, ...result.current };
+  }
+
+  it.each([sharedTaskHostPeer('task', 'host'), providerShareHostPeer('share', 'host')])(
+    'blocks explicit and implicit scoped PR reads for %s',
+    async (peer) => {
+      const invoke = vi.fn().mockResolvedValue([]);
+      const api = setup(invoke);
+      const release = api.registerPrConsumer('guest', peer);
+      const stop = api.ensurePrStatus('guest', pr, peer);
+      const stopImplicit = api.ensurePrStatus('guest', mr);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+        api.invalidateRemotePrRefs('guest');
+        api.fetchStatusesForSession('guest');
+        api.events.emit('local', { sessionId: 'guest' });
+        api.events.emit('open', { deviceId: peer });
+        api.events.emit('reset', { deviceId: peer, offline: false });
+        window.dispatchEvent(new Event('focus'));
+        await vi.advanceTimersByTimeAsync(2 * PR_STATUS_REFRESH_INTERVAL_MS);
+      });
+      stopImplicit();
+      stop();
+      release();
+      expect(invoke).not.toHaveBeenCalled();
+      expect(api.gitContext.listPrRefs).not.toHaveBeenCalled();
+      expect(api.gitContext.getPrStatuses).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not carry a late denial across link recovery or block sibling sessions', async () => {
+    let rejectOld!: (reason: Error) => void;
+    const old = new Promise<never>((_, reject) => { rejectOld = reject; });
+    const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]) => {
+      if (args[0] === 'blocked') throw new Error('[PERMISSION_DENIED] denied');
+      return [];
+    }).mockImplementationOnce(() => old);
+    const api = setup(invoke);
+    const release = api.registerPrConsumer('late', 'home');
+    api.events.emit('open', { deviceId: 'home' });
+    const releaseBlocked = api.registerPrConsumer('blocked', 'home');
+    await act(async () => {
+      rejectOld(new Error('[PERMISSION_DENIED] old link'));
+      await vi.advanceTimersByTimeAsync(0);
+      window.dispatchEvent(new Event('focus'));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(invoke.mock.calls.map(([, , args]) => args[0])).toEqual(['late', 'blocked', 'late']);
+    releaseBlocked();
+    release();
+  });
+
+  it('keeps earlier PR results when a later batch only contains denied MRs', async () => {
+    const refs = [pr, ...Array.from({ length: 10 }, (_, index) => ({ ...mr, prNumber: index + 2 }))];
+    const invoke = vi.fn(async (_device: string, channel: string) => {
+      if (channel === refsChannel) return refs;
+      if (channel === mrChannel) throw new Error('[PERMISSION_DENIED] denied');
+      return [{ ...pr, ok: true, status: 'open' }];
+    });
+    const api = setup(invoke);
+    const release = api.registerPrConsumer('remote', 'home');
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual([refsChannel, prChannel, mrChannel]);
+    expect(api.result.current.statuses.get('github:github.com/a/b#1')?.ok).toBe(true);
+    expect(api.result.current.refreshError).toBe(true);
+    release();
+  });
+
+  it.each([refsChannel, prChannel, mrChannel])(
+    'remembers PERMISSION_DENIED on %s across invalidation, hover, focus and timers until link recovery',
+    async (denied) => {
+      const invoke = vi.fn(async (_device: string, channel: string) => {
+        if (channel === denied) throw Object.assign(new Error('denied'), { code: 'PERMISSION_DENIED' });
+        return channel === refsChannel ? [pr, mr] : [];
+      });
+      const calls = (channel: string) => invoke.mock.calls.filter(([, name]) => name === channel).length;
+      const api = setup(invoke);
+      const release = api.registerPrConsumer('remote', 'home');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+        api.events.emit('open', { deviceId: 'other' });
+        api.events.emit('reset', { deviceId: 'home', offline: true });
+        api.invalidateRemotePrRefs('remote');
+        api.fetchStatusesForSession('remote');
+        window.dispatchEvent(new Event('focus'));
+        await vi.advanceTimersByTimeAsync(16 * 60_000);
+      });
+      if (denied !== refsChannel) {
+        const stop = api.ensurePrStatus('remote', denied === prChannel ? pr : mr);
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        stop();
+        expect(calls(denied === prChannel ? mrChannel : prChannel)).toBeGreaterThan(1);
+      }
+      expect(calls(denied)).toBe(1);
+      for (const event of ['open', 'reset']) {
+        await act(async () => {
+          api.events.emit(event, { deviceId: 'home', offline: false });
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(calls(denied)).toBe(event === 'open' ? 2 : 3);
+      }
+      release();
     },
   );
 });
