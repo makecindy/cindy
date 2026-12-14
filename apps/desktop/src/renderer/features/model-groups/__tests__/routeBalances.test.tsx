@@ -1840,4 +1840,31 @@ describe('credits left on spent OpenAI subscriptions', () => {
     expect(creditsAt(routeBalanceKey('r'))).toEqual({ unlimited: false, balance: 100 });
     expect(creditsAt(routeBalanceKey(sourceRoute.id))).toEqual({ unlimited: false, balance: 1000 });
   });
+
+  it('matches shared ACP windows by group label when every window has empty models and ignores empty windows once resolved', () => {
+    const nowMs = Date.now();
+    const resetsAt = nowMs + 4 * HOUR * 1000;
+    const unresolvedAccount = {
+      state: 'ready' as const,
+      updatedAt: nowMs,
+      balance: null,
+      windows: [
+        { kind: 'session' as const, label: 'Gemini models · 5h', remainingPercent: 85, resetsAt, windowMinutes: 300, models: [] },
+        { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 32, resetsAt, windowMinutes: 10_080, models: [] },
+        { kind: 'session' as const, label: 'Unused', remainingPercent: 0, resetsAt, windowMinutes: 300, models: [] },
+      ],
+    };
+    expect(shareAccountLeftPercent(unresolvedAccount, nowMs, { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' })).toBe(85);
+    expect(shareAccountLeftPercent(unresolvedAccount, nowMs, { id: 'claude-opus-4-7', displayName: 'Claude Opus 4.7' })).toBe(32);
+
+    const resolvedAccount = {
+      ...unresolvedAccount,
+      windows: [
+        { kind: 'session' as const, label: 'Gemini models · 5h', remainingPercent: 85, resetsAt, windowMinutes: 300, models: ['gemini-4-neon'] },
+        { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt, windowMinutes: 10_080, models: [] },
+      ],
+    };
+    expect(shareAccountLeftPercent(resolvedAccount, nowMs, { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' })).toBe(85);
+    expect(shareAccountLeftPercent(resolvedAccount, nowMs, { id: 'claude-opus-4-7', displayName: 'Claude Opus 4.7' })).toBeNull();
+  });
 });
