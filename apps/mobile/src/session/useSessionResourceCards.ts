@@ -55,7 +55,17 @@ export function useSessionResourceCards(
     unsubscribe,
     onRemoteResourceChanged,
   } = useDeviceLinkActions();
-  const { status, connectionEpoch } = useDeviceLinkPeerConnection();
+  const peer = useDeviceLinkPeerConnection(deviceId);
+  const status = peer.online ? 'online' : 'stopped';
+  const targetConnection = useRef({ epoch: peer.connectionEpoch, online: peer.online, generation: 0 });
+  if (targetConnection.current.epoch !== peer.connectionEpoch || targetConnection.current.online !== peer.online) {
+    targetConnection.current = {
+      epoch: peer.connectionEpoch,
+      online: peer.online,
+      generation: targetConnection.current.generation + 1,
+    };
+  }
+  const connectionEpoch = targetConnection.current.generation;
   const { accountGeneration } = useAuth();
   const { t, i18n } = useTranslation();
   const binding = JSON.stringify([
