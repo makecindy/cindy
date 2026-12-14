@@ -6861,9 +6861,9 @@
         "title": "Automatisation du navigateur",
         "description": "Un navigateur dédié aux Agents, distinct de votre Chrome habituel",
         "toggleAria": "Activer ou désactiver l'automatisation du navigateur",
-        "toggleHint": "Le réglage du navigateur de ce projet s’applique au démarrage ou au redémarrage de ses sessions Agent.",
+        "toggleHint": "Le réglage du navigateur de ce projet s’applique aux nouvelles sessions Agent et se synchronise automatiquement avec les sessions en cours compatibles (les sessions occupées l’appliquent dès qu’elles sont inactives ou au tour suivant).",
         "userDefaultScopeHint": "Ce réglage modifie la valeur par défaut sur cet ordinateur. Pour modifier le réglage d’un projet distant, ouvre les paramètres sur l’ordinateur où le projet s’exécute.",
-        "userDefaultToggleHint": "Quand le réglage par défaut du navigateur change, Codex local se met à jour automatiquement dès qu’il est inactif. Vos tâches et l’historique du chat sont conservés. Codex recharge les réglages de tous les outils intégrés, en donnant la priorité à ceux du projet. Pi et les autres Agents appliquent le réglage par défaut du navigateur lors de leur prochain démarrage ou redémarrage.",
+        "userDefaultToggleHint": "Quand le réglage par défaut du navigateur change, Codex local se met à jour automatiquement dès qu’il est inactif. Vos tâches et l’historique du chat sont conservés. Codex recharge les réglages de tous les outils intégrés, en donnant la priorité à ceux du projet. Pi et les autres Agents compatibles synchronisent aussi automatiquement le réglage par défaut du navigateur lorsqu’ils sont inactifs ou au tour suivant.",
         "noProjectHint": "Ouvrez les Paramètres depuis une tâche de projet pour activer ou désactiver l'automatisation du navigateur pour ce projet.",
         "detected": "{{browser}} détecté",
         "snapDetected": "{{browser}} au format Snap détecté. Le bac à sable Snap empêche le navigateur autonome d’accéder au répertoire de profil de Cindy ; passez au navigateur de la barre latérale ou installez un paquet natif (comme Google Chrome .deb).",
@@ -7154,7 +7154,7 @@
       "description": "Définissez les réglages par défaut des outils ou adaptez-les à un projet. Les paramètres du projet sont prioritaires.",
       "empty": "Aucun outil disponible.",
       "toggleAria": "Activer/désactiver l'outil {{name}}",
-      "toggleHint": "Les sessions Agent nouvelles ou redémarrées utilisent ces réglages d’outils.",
+      "toggleHint": "Les nouvelles sessions Agent et les sessions en cours compatibles synchronisent automatiquement ces réglages d’outils.",
       "loadFailed": "Échec du chargement de la liste des outils",
       "scopePicker": {
         "ariaLabel": "Changer la portée des paramètres des outils intégrés",
@@ -7170,8 +7170,8 @@
         "productTooltip": "Hérité des valeurs par défaut du produit Cindy"
       },
       "toast": {
-        "enabled": "{{name}} activé : prend effet à la prochaine session",
-        "disabled": "{{name}} désactivé : prend effet à la prochaine session",
+        "enabled": "{{name}} activé : s’applique automatiquement aux sessions Agent nouvelles et compatibles en cours",
+        "disabled": "{{name}} désactivé : s’applique automatiquement aux sessions Agent nouvelles et compatibles en cours",
         "toggleFailed": "Échec du changement d'état de l'outil",
         "cannotModifyEssential": "{{name}} est un outil essentiel et ne peut pas être désactivé."
       },
@@ -11552,7 +11552,7 @@
       "dialog": {
         "createTitle": "Ajouter un serveur MCP",
         "editTitle": "Modifier le serveur MCP",
-        "desc": "MCP distant http / sse uniquement. Les nouvelles sessions peuvent l'appeler après l'enregistrement ; les sessions en cours ne sont pas affectées.",
+        "desc": "MCP distant http / sse uniquement. Après l’enregistrement, les nouvelles sessions Agent l’utilisent et les sessions en cours compatibles le synchronisent automatiquement dès qu’elles sont inactives ou au tour suivant.",
         "embeddedGuide": "Ton assistant a ouvert ce formulaire pour configurer MCP pour la tâche en cours. Suis les instructions du fournisseur de services pour vérifier les informations préremplies, compléter les champs manquants et enregistrer la configuration.",
         "teammateDesc": "MCP distant http / sse uniquement. Après l'enregistrement, votre ami l'ajoute à ses outils et peut l'utiliser dès le prochain message de cette conversation, sans nouvelle tâche."
       },
@@ -11586,7 +11586,7 @@
       },
       "deleteConfirm": {
         "title": "Supprimer « {{name}} » ?",
-        "message": "Les nouvelles sessions ne chargeront plus ce MCP.",
+        "message": "Après la suppression, les nouvelles sessions Agent ne chargeront plus ce MCP, et les sessions en cours compatibles synchronisent le retrait dès qu’elles sont inactives ou au tour suivant.",
         "confirm": "Supprimer"
       },
       "duplicates": {
@@ -24997,6 +24997,7 @@
       "set": "Objectif défini : travail en cours",
       "cleared": "Objectif effacé"
     },
+    "wakeByMessage": "Ce client ne peut pas réveiller l’objectif directement. Envoyez un message pour continuer.",
     "wake": "Réveiller l'objectif",
     "networkResumeNotice": "Réseau rétabli — reprise de l’objectif"
   },
