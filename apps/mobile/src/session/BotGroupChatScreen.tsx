@@ -2688,15 +2688,12 @@ function MobileTopicCardBody({ children }: { children: ReactNode }) {
   const collapsed = overflows && !expanded;
 
   return <View style={styles.topicCardBodyWrap}>
-    <View
-      style={collapsed ? styles.topicCardBodyCollapsed : undefined}
-      onLayout={event => {
-        if (!overflows && event.nativeEvent.layout.height > MOBILE_TOPIC_CARD_COLLAPSE_THRESHOLD) {
-          setOverflows(true);
-        }
-      }}
-    >
-      {children}
+    <View style={collapsed ? styles.topicCardBodyCollapsed : undefined}>
+      {/* Measure the full body, not the clipped viewport, as the pane changes width. */}
+      <View style={styles.botMessageContent}
+        onLayout={event => setOverflows(event.nativeEvent.layout.height > MOBILE_TOPIC_CARD_COLLAPSE_THRESHOLD)}>
+        {children}
+      </View>
     </View>
     {collapsed ? <View style={styles.topicCardExpandBar}>
       <Pressable
@@ -3002,14 +2999,12 @@ function BotGroupTimelineItem({
               deviceId={member?.homeDeviceId || deviceId || ''} /> : null}
             {messageTitle ? <Text style={styles.topicCardTitle} testID="botGroup.message.title">{messageTitle}</Text> : null}
             <MobileTopicCardBody>
-              <View style={styles.botMessageContent}>
-                {quoteDisplay ? <BotGroupQuote surface="card" display={quoteDisplay} onPress={interactive ? onLocateQuote : undefined} /> : null}
-                {renderAttachments('left')}
-                {content.trim() ? <BotGroupMarkdownText selectable={false} messageId={message.id} messageKey={`group:${deviceId}:${groupId}:${message.id}`} richContent active={richContentActive} interactive={interactive} onOpenDiagram={onOpenDiagram} content={content} authorKind={message.authorKind} mentionContext={contentMentionContext} /> : null}
-                {message.task ? <BotGroupTaskCard task={message.task} owned={member !== undefined && member.isOwned !== false}
-                  deviceId={member?.homeDeviceId || deviceId || ''} /> : null}
-                <BotGroupHandoffFiles files={message.files} />
-              </View>
+              {quoteDisplay ? <BotGroupQuote surface="card" display={quoteDisplay} onPress={interactive ? onLocateQuote : undefined} /> : null}
+              {renderAttachments('left')}
+              {content.trim() ? <BotGroupMarkdownText selectable={false} messageId={message.id} messageKey={`group:${deviceId}:${groupId}:${message.id}`} richContent active={richContentActive} interactive={interactive} onOpenDiagram={onOpenDiagram} content={content} authorKind={message.authorKind} mentionContext={contentMentionContext} /> : null}
+              {message.task ? <BotGroupTaskCard task={message.task} owned={member !== undefined && member.isOwned !== false}
+                deviceId={member?.homeDeviceId || deviceId || ''} /> : null}
+              <BotGroupHandoffFiles files={message.files} />
             </MobileTopicCardBody>
             <BotGroupMessageTasks
               liveTasks={message.liveTasks ?? (message.liveTask ? [message.liveTask] : undefined)}
@@ -3240,7 +3235,9 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   topicCardContent: { paddingHorizontal: spacing.md, paddingTop: spacing.md, paddingBottom: spacing.sm, gap: spacing.xs },
   topicCardTitle: { color: colors.textPrimary, fontSize: typeScale.bodyLarge, lineHeight: lineHeight.body, fontWeight: fontWeight.semibold },
   topicCardBodyWrap: { position: 'relative' },
-  topicCardBodyCollapsed: { maxHeight: MOBILE_TOPIC_CARD_COLLAPSED_HEIGHT, overflow: 'hidden' },
+  // A native View still clips with 'scroll', but Yoga measures its children at full height.
+  // With 'hidden' a long Text can report the clipped height and repeatedly toggle overflow.
+  topicCardBodyCollapsed: { maxHeight: MOBILE_TOPIC_CARD_COLLAPSED_HEIGHT, overflow: Platform.OS === 'web' ? 'hidden' : 'scroll' },
   topicCardExpandBar: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingTop: spacing.lg, paddingBottom: spacing.xs, alignItems: 'center', justifyContent: 'flex-end', backgroundColor: colors.surfaceElevated },
   topicCardCollapseRow: { paddingTop: spacing.sm, alignItems: 'center' },
   topicCardExpandPill: { paddingHorizontal: spacing.lg, minHeight: 28, borderRadius: radius.pill, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, backgroundColor: colors.surfaceElevated, alignItems: 'center', justifyContent: 'center' },
