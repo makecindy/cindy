@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   listBotImConnections, personalFeishuReply, readBotImConnection, secretKeyPrefixFor, setBotImConnectionDiscordChannelAccess,
   addBotImConnectionRecord,
@@ -34,7 +35,7 @@ Pick<BotImConnectionAddPorts, 'addRecord' | 'updateRecord' | 'removeRecord'> {
 const keys: Record<BotImChannel, readonly string[]> = {
   imessage: BLUEBUBBLES_SECRET_KEYS,
   telegram: ['telegram-bot-token', 'telegram-owner-user-id', 'telegram-bot-runtime-active', 'telegram-updates-offset', 'telegram-bot-offline'],
-  feishu: ['feishu_bot_app_id', 'feishu_bot_app_secret', 'feishu_bot_service', 'feishu_bot_owner_open_id', 'feishu_bot_lifecycle_announcement'],
+  feishu: ['feishu_bot_app_id', 'feishu_bot_app_secret', 'feishu_bot_service', 'feishu_bot_owner_open_id', 'feishu_bot_lifecycle_announcement', 'feishu_bot_topic_roots'],
   discord: ['discord-bot-token', 'discord-owner-user-id', 'discord-bot-runtime-active', 'discord-bot-lifecycle-announcement'],
   wecom: ['wecom-bot-id', 'wecom-bot-secret', 'wecom-owner-user-id'],
   dingtalk: ['dingtalk-bot-app-key', 'dingtalk-bot-app-secret', 'dingtalk-bot-owner-user-id'],
@@ -142,11 +143,34 @@ export function createTeammateSources(runtime: TeammateRuntime, assertWrite: () 
     listPayload, removal,
     async setDiscordAccess(id, access) {
       write();
-      const row = await setBotImConnectionDiscordChannelAccess(id, access, write);
+      const original = readBotImConnection(id);
+      if (original?.channel !== 'discord') throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
+      const lookup = runtime.live;
+      const notify = runtime.broadcast;
+      if (typeof lookup !== 'function' || typeof notify !== 'function')
+        throwIpcError('PRECONDITION_FAILED', 'Discord runtime unavailable');
+      const live = lookup.call(runtime, id);
+      if (live?.kind !== 'discord')
+        throwIpcError('PRECONDITION_FAILED', 'Discord connection unavailable');
+      const snapshot = structuredClone(discordChannelsViewOf(id, original, live));
+      const beforeCommit = () => {
+        write();
+        if (runtime.live !== lookup || runtime.broadcast !== notify || lookup.call(runtime, id) !== live
+          || !isDeepStrictEqual(readBotImConnection(id), original))
+          throwIpcError('PRECONDITION_FAILED', 'Discord connection changed');
+      };
+      beforeCommit();
+      const row = await setBotImConnectionDiscordChannelAccess(id, access, beforeCommit);
       check();
       if (!row) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
-      broadcast();
-      return discordChannelsViewOf(id, row, runtime.live(id));
+      const receipt = { ...snapshot, access: row.discordChannelAccess ?? { channels: [] } };
+      try {
+        await notify.call(runtime);
+      } catch {
+        log.warn('Discord channel access committed but the connection change could not be broadcast');
+      }
+      check();
+      return receipt;
     },
     feishuRegistration: {
       ...registration, activeOwnerKey: () => account.ownerKey,
