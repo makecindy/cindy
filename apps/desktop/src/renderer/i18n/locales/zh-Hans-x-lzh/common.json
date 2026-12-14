@@ -21961,6 +21961,7 @@
       "boundPluginEngineSelectionLocationRecovery": "所选法器引擎之所在不可行此自运。宜于自运模型设定中择可用电脑之引擎。",
       "boundPluginEngineTaskLocationRecovery": "所系差事之法器引擎所在不可行此自运。宜移其引擎至可用之电脑，或另系相容差事。",
       "boundPluginEngineModelRecovery": "自运所设模型与所系差事之法器引擎不合。宜设自运循差事之模型。",
+      "sleepCatchUp": "休眠后补行（原定 {{time}}）",
       "queueWaitTimeoutRecovery": "排候逾时，提示词未发。待所系任务闲，按「{{action}}」补行。",
       "prHookStatusOnlyRecovery": "此轮仅核 PR 之态，未行前置检查脚本。遇所选之变方行；欲每轮行之，请改触发之条件为「有变」。",
       "automationHost": {
