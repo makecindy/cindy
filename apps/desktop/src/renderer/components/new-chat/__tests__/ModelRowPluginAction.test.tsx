@@ -78,7 +78,7 @@ describe('ModelRowPluginAction', () => {
     const onRowClick = vi.fn();
     render(
       <div onClick={onRowClick}>
-        <ModelRowPluginAction entry={makeEntry()} target={target} disabled={false} />
+        <ModelRowPluginAction entry={makeEntry()} target={target} disabled={false} overlayClassName="z-modal-popover-nested" />
       </div>,
     );
 
@@ -92,7 +92,7 @@ describe('ModelRowPluginAction', () => {
 
     fireEvent.click(trigger);
     expect(onRowClick).not.toHaveBeenCalled();
-    expect(await screen.findByText('Model not enabled for current key')).toBeTruthy();
+    expect((await screen.findByText('Model not enabled for current key')).closest('.z-modal-popover-nested')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' }));
     await waitFor(() => {

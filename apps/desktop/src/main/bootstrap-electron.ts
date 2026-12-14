@@ -3900,7 +3900,7 @@ registerGhostIpc(() => hostGhostComposerRead, {
   hostToolReaders: {
     modelPriceOverrides: { read: () => readModelPriceOverridesSnapshot(), displayProvider: id => displayPricingProvider(id) },
     providerInfo: query => readDesktopProviderInfo(query),
-    modelProbe: query => {
+    modelProbe: (query, signal) => {
       const ownerId = getActiveAppSession().dataOwnerId;
       return runDesktopModelProbe(query, {
         assertSessionActive: () => {
@@ -3911,7 +3911,7 @@ registerGhostIpc(() => hostGhostComposerRead, {
         isProviderMutating: providerId => isProviderRouteMutationInProgress(providerId),
         isCustomProvider: providerId => getActiveCatalog().providers.some(provider => provider.id === providerId && provider.source === 'user'),
         testConnection: (input, signal) => testProviderConnection(input, undefined, signal),
-      });
+      }, signal);
     },
   },
 });

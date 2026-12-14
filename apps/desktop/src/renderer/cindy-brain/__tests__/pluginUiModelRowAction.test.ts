@@ -95,6 +95,19 @@ describe('pluginUiModelRowAction', () => {
     expect(parseModelPickerRowActionResult({ status: 'unknown' })).toBeNull();
   });
 
+  it.each([
+    null,
+    {},
+    { content: [{ type: 'text', text: 'broken' }] },
+    { isError: true, structuredContent: { status: 'ok' } },
+    { structuredContent: {}, content: [{ type: 'text', text: '{"status":"ok"}' }] },
+  ])('never marks a malformed or failed response as connected (%j)', async (raw) => {
+    const entry = makeEntry();
+    mcpApps.mockResolvedValueOnce(raw);
+    await runModelPickerRowAction(entry, target, 'Failed');
+    expect(readModelPickerRowActionState(modelPickerRowActionKey(entry, target))).toMatchObject({ status: 'error' });
+  });
+
   it('invokes plugin-action with model context and cancels cleanly', async () => {
     let resolveCall!: (value: unknown) => void;
     mcpApps.mockImplementation((_sessionId: unknown, payload: { op: string }) => {
@@ -133,7 +146,7 @@ describe('pluginUiModelRowAction', () => {
   it('clears cached results and ignores stale in-flight responses across data owner switches', async () => {
     setDataOwnerGeneration('account-a', 1);
     let resolveCall!: (value: unknown) => void;
-    mcpApps.mockImplementation(() => new Promise((resolve) => {
+    mcpApps.mockResolvedValue({}).mockImplementationOnce(() => new Promise((resolve) => {
       resolveCall = resolve;
     }));
 
@@ -143,6 +156,7 @@ describe('pluginUiModelRowAction', () => {
     expect(readModelPickerRowActionState(key)).toMatchObject({ status: 'running' });
 
     setDataOwnerGeneration('account-b', 2);
+    expect(mcpApps).toHaveBeenCalledWith(null, { op: 'plugin-action-cancel', requestId: mcpApps.mock.calls[0]![1].requestId });
     expect(readModelPickerRowActionState(key)).toBeUndefined();
 
     resolveCall({ structuredContent: { status: 'ok', latencyMs: 120, summary: 'Connected' } });

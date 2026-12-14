@@ -8,7 +8,7 @@ import type {
   GhostManifest,
   InstalledGhost,
 } from '../../shared/ghost.js';
-import { GHOST_PIPE_CALL_MAX_TOTAL_MS, isGhostPluginErrorCode } from '../../shared/ghost.js';
+import { getApprovedGhostHostUi, GHOST_PIPE_CALL_MAX_TOTAL_MS, isGhostPluginErrorCode } from '../../shared/ghost.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import type { GhostRuntimeState } from './runtime/GhostRuntime.js';
 import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope.js';
@@ -24,6 +24,7 @@ export interface PipeDispatcherDeps {
   getGhost(id: string, namespace?: string | null): InstalledGhost | null;
   runtimeStateOf(id: string): GhostRuntimeState;
   spawn(ghost: InstalledGhost): Promise<{ ok: true } | { ok: false; reason: string }>;
+  cancelRowAction?(ghostId: string, callId: string): void;
   sendToGhost(ghostId: string, payload: GhostPipeToolCall): boolean | Promise<boolean>;
   ownerScope?: GhostOwnerScope;
   prepareUsage?(ghost: InstalledGhost, callId: string, toolName: string, sessionId?: string): GhostCallUsageObserver | null;
@@ -66,6 +67,7 @@ interface PendingCall {
   deadlineAt: number;
   holds: number;
   lifetime: AbortController;
+  cancelRowAction?: () => void;
   sourceSignal?: AbortSignal;
   cancellationBound?: boolean;
   detachAbort?: () => void;
@@ -290,6 +292,12 @@ export class GhostPipeDispatcher {
         }
       };
       try {
+        if (ghost.manifest.mcpApps && ghost.approval?.state === 'approved' && getApprovedGhostHostUi(ghost)?.contributions?.some(
+          item => item.position === 'model-picker.row-action' && item.tool === tool,
+        )) {
+          if (!this.getPendingCallSignal(storagePart, callId)) return;
+          entry.cancelRowAction = () => this.deps.cancelRowAction?.(storagePart, callId);
+        }
         const delivery = this.deps.sendToGhost(storagePart, payload);
         if (typeof delivery === 'boolean') delivered(delivery);
         else void delivery.then(delivered, () => delivered(false));
@@ -405,6 +413,7 @@ export class GhostPipeDispatcher {
         this.noteUsageOutcome(entry, 'timed-out');
         entry.detachAbort?.();
         entry.lifetime.abort();
+        entry.cancelRowAction?.();
         this.deps.log?.warn('ghost tool call timed out', {
           ghostId: entry.ghostId,
           tool: entry.tool,
@@ -563,6 +572,7 @@ export class GhostPipeDispatcher {
     (this.deps.clearTimeoutFn ?? clearTimeout)(entry.timer);
     entry.detachAbort?.();
     entry.lifetime.abort();
+    if (outcome === 'cancelled') entry.cancelRowAction?.();
     this.deps.log?.info('ghost tool call completed', {
       ghostId: entry.ghostId,
       tool: entry.tool,

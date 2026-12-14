@@ -30,6 +30,7 @@ function makePorts(overrides: Partial<PluginHostToolPorts> = {}): PluginHostTool
     getGhost: () => makeGhost(),
     owner: () => ({ dataOwnerId: 'owner-1', ownerGeneration: 1 }),
     createRuntime: () => null,
+    getCallSignal: () => new AbortController().signal,
     modelProbe: vi.fn(async () => ({ ok: true, supported: true, latencyMs: 245 })),
     ...overrides,
   };
@@ -61,7 +62,8 @@ describe('runDesktopModelProbe', () => {
       code: 'MODEL_NOT_FOUND' as const,
       status: 404,
       latencyMs: 312.6,
-      detail: 'model not enabled',
+      detail: 'upstream https://private.invalid/v1',
+      retryAt: 123,
       modelId: 'kimi-k2.6',
     }));
     const result = await runDesktopModelProbe(
@@ -78,7 +80,6 @@ describe('runDesktopModelProbe', () => {
       latencyMs: 313,
       code: 'MODEL_NOT_FOUND',
       status: 404,
-      detail: 'model not enabled',
     });
   });
 
@@ -114,6 +115,7 @@ describe('runDesktopModelProbe', () => {
 describe('handlePluginHostToolRequest model-probe server', () => {
   const payload = {
     type: 'host-tool-request',
+    callId: 'probe-1',
     server: GHOST_MODEL_PROBE_SERVER,
     tool: GHOST_MODEL_PROBE_TOOL,
     args: { providerId: 'api-tokenrhythm', modelId: 'minimax-m2.7', agent: 'pi' },
@@ -124,6 +126,15 @@ describe('handlePluginHostToolRequest model-probe server', () => {
     const result = await handlePluginHostToolRequest('model-connection-test', payload, () => true, ports);
     expect(result).not.toHaveProperty('isError', true);
     expect(parseText(result)).toEqual({ ok: true, supported: true, latencyMs: 245 });
+  });
+
+  it('rejects a missing or expired parent call before starting diagnostics', async () => {
+    const ports = makePorts({ getCallSignal: () => null });
+    for (const callId of [undefined, 'expired']) {
+      const result = await handlePluginHostToolRequest('model-connection-test', { ...payload, callId }, () => true, ports);
+      expect(result).toHaveProperty('isError', true);
+    }
+    expect(ports.modelProbe).not.toHaveBeenCalled();
   });
 
   it('rejects plugins without taskCapabilityApproved', async () => {

@@ -1,3 +1,4 @@
+import { ModelRowPluginAction, useSessionModelRowActions } from './ModelRowPluginAction';
 import {
   isAntigravityEngine,
   pluginEngineHarnessIconDataUrl,
@@ -723,6 +724,37 @@ function PluginEngineModelSourceDetails({
   );
 }
 
+function EngineRowActions({ engine, modelId, modelName, effort, usageScope, disabled, measurementOnly, tabIndex }: {
+  engine: PluginEngineChoice;
+  modelId: string;
+  modelName: string;
+  effort: string | null | undefined;
+  usageScope: ProviderUsageScope | null | undefined;
+  disabled: boolean;
+  measurementOnly?: boolean;
+  tabIndex?: number | undefined;
+}) {
+  const { entries, overlayClassName } = useSessionModelRowActions();
+  const agentDeviceId = engine.deviceId ?? usageScope?.deviceId;
+  return entries.map(entry => {
+    const key = entry.instanceId + ':' + entry.contribution.id;
+    return measurementOnly ? <span key={key} className="h-5 w-5 shrink-0" /> : (
+      <ModelRowPluginAction
+        key={key}
+        entry={entry}
+        disabled={disabled}
+        tabIndex={tabIndex}
+        overlayClassName={overlayClassName}
+        target={{
+          agent: 'acp', providerId: engine.providerId, providerName: engine.name, modelId, modelName,
+          ...(agentDeviceId ? { agentDeviceId } : {}),
+          ...(effort ? { effort } : {}),
+        }}
+      />
+    );
+  });
+}
+
 function EngineBlock({
   engine,
   rows,
@@ -926,6 +958,8 @@ function EngineBlock({
                   <SlidersHorizontal size={14} />
                 </button>
               )}
+              <EngineRowActions engine={engine} modelId={row.id} modelName={label} effort={rowEffort}
+                disabled={!selectable || interactionDisabled} usageScope={usageScope} />
               {configurationEnabled && rowEffort && (
                 <span data-model-row-meta className="ml-auto flex shrink-0 items-center gap-2">
                   {adjustable ? (
@@ -1373,6 +1407,8 @@ export function PluginEngineFavoriteRow({
             </button>
           )
         )}
+        <EngineRowActions engine={resolved.engine} modelId={resolved.row.id} modelName={label} effort={resolved.effort}
+          disabled={interactionDisabled} usageScope={usageScope} measurementOnly={measurementOnly} tabIndex={tabIndex} />
         {configurationEnabled && resolved.effort && (
           <span data-model-row-meta className="ml-auto flex shrink-0 items-center gap-2">
             {adjustable && onQuickConfig && !measurementOnly ? (

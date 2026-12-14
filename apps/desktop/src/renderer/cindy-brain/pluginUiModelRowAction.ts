@@ -80,9 +80,8 @@ function parseOutcomePayload(value: unknown): ModelPickerRowActionOutcome | null
 }
 
 export function parseModelPickerRowActionResult(raw: unknown): ModelPickerRowActionOutcome | null {
-  if (!isPlainObject(raw)) return null;
-  const direct = parseOutcomePayload(raw.structuredContent);
-  if (direct) return direct;
+  if (!isPlainObject(raw) || raw.isError === true || raw.ok === false) return null;
+  if ('structuredContent' in raw) return parseOutcomePayload(raw.structuredContent);
   if (Array.isArray(raw.content)) {
     for (const block of raw.content) {
       if (!isPlainObject(block) || block.type !== 'text' || typeof block.text !== 'string') continue;
@@ -106,6 +105,8 @@ export function modelPickerRowActionKey(entry: PluginUiEntry, target: ModelPicke
     target.agent,
     target.modelId,
     target.agentDeviceId ?? '',
+    target.effort ?? '',
+    target.fast ?? false,
   ]);
 }
 
@@ -140,10 +141,6 @@ export function cancelModelPickerRowAction(cacheKey: string): void {
     states.delete(cacheKey);
   }
   notify();
-  void window.electronAPI.maker.mcpApps(null, {
-    op: 'plugin-action-cancel',
-    requestId: active.requestId,
-  }).catch(() => {});
 }
 
 export async function runModelPickerRowAction(
@@ -156,6 +153,9 @@ export async function runModelPickerRowAction(
   const owner = getDataOwnerGeneration();
   const requestId = crypto.randomUUID();
   const controller = new AbortController();
+  controller.signal.addEventListener('abort', () => {
+    void window.electronAPI.maker.mcpApps(null, { op: 'plugin-action-cancel', requestId }).catch(() => {});
+  }, { once: true });
   controllers.set(cacheKey, { requestId, controller });
   states.set(cacheKey, { status: 'running', requestId });
   notify();
@@ -188,10 +188,10 @@ export async function runModelPickerRowAction(
       states.set(cacheKey, { ...outcome, updatedAt: Date.now() });
       return;
     }
-    const isError = isPlainObject(raw) && raw.isError === true;
     states.set(cacheKey, {
-      status: isError ? 'error' : 'ok',
-      ...(isError ? { summary: fallbackErrorMessage, detail: fallbackErrorMessage } : {}),
+      status: 'error',
+      summary: fallbackErrorMessage,
+      detail: fallbackErrorMessage,
       updatedAt: Date.now(),
     });
   } catch {

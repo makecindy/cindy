@@ -357,6 +357,7 @@ async function requestCurrentPluginHostToolCall(id: string, payload: unknown, cu
     getGhost: findGhostHostToolTargetForInstanceId, owner: getActiveDataOwnerPushStamp,
     modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
     ...desktopPluginHostToolReaders,
+    getCallSignal: (pluginId, callId) => getGhostPipeDispatcher().getPendingCallSignal(pluginId, callId),
     createRuntime: (server, caller, revision) => {
       const root = server === 'cindy_docs' || server === 'cindy_computer' ? ownerScopedUserDataPath('ghost-fs', caller.pluginId) : '';
       const runtime = createHostToolRuntime(
@@ -3105,6 +3106,7 @@ export function getGhostPipeDispatcher(): GhostPipeDispatcher {
       runtimeStateOf: (id) => getGhostRuntime().stateOf(id),
       spawn: (ghost) => getGhostRuntime().spawnForTool(ghost),
       sendToGhost: (ghostId, payload) => sendToGhostLogic(ghostId, payload),
+      cancelRowAction: (ghostId, callId) => sendToGhostLogic(ghostId, { type: 'tool-cancel', callId }),
       onActivity: noteGhostInteractiveActivity,
       prepareUsage: (ghost, callId, toolName, sessionId) => {
         const invocation = pluginInvocations.begin(installedGhostStoragePart(ghost), 'tool',

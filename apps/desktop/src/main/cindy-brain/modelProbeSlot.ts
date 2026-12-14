@@ -13,6 +13,7 @@ export async function runDesktopModelProbe(
   deps: ModelProbeSlotDeps,
   signal?: AbortSignal,
 ): Promise<GhostModelProbeResult> {
+  signal?.throwIfAborted();
   deps.assertSessionActive?.();
   if (!deps.isCustomProvider(query.providerId)) {
     return { ok: false, supported: false, latencyMs: 0, code: 'UNSUPPORTED_PROVIDER' };
@@ -24,6 +25,7 @@ export async function runDesktopModelProbe(
     { kind: 'saved', providerId: query.providerId, agent: query.agent, modelId: query.modelId },
     signal,
   );
+  signal?.throwIfAborted();
   deps.assertSessionActive?.();
   if (deps.isProviderMutating?.(query.providerId)) {
     throw new Error('PROVIDER_CONFIG_MUTATING');
@@ -34,8 +36,5 @@ export async function runDesktopModelProbe(
     latencyMs: Number.isFinite(result.latencyMs) && result.latencyMs >= 0 ? Math.round(result.latencyMs) : 0,
     ...(result.code ? { code: result.code } : {}),
     ...(result.status !== undefined ? { status: result.status } : {}),
-    ...(result.detail ? { detail: result.detail } : {}),
-    ...(result.billingCode ? { billingCode: result.billingCode } : {}),
-    ...(result.retryAt !== undefined ? { retryAt: result.retryAt } : {}),
   };
 }

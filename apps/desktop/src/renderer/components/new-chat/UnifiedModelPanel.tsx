@@ -105,8 +105,7 @@ import { UnifiedModelRail } from './UnifiedModelRail';
 import { useUnifiedRowActions, withOptimisticConfig } from './useUnifiedRowActions';
 import { useUnifiedModelWindow } from './useUnifiedModelWindow';
 import { UnifiedModelRow } from './UnifiedModelRow';
-import { ModelRowPluginAction } from './ModelRowPluginAction';
-import { usePluginUiModelPickerRowActions } from '@/cindy-brain/PluginUiContributions';
+import { ModelRowPluginAction, useSessionModelRowActions } from './ModelRowPluginAction';
 import {
   UnifiedQuickConfigFooter,
   type UnifiedQuickConfigLeading,
@@ -1854,7 +1853,7 @@ function UnifiedModelPanelContent({
     [priceOf, providers, t],
   );
 
-  const rowActionEntries = usePluginUiModelPickerRowActions();
+  const { entries: rowActionEntries } = useSessionModelRowActions();
   const renderRowPluginActions = (
     target: {
       providerId: string;
@@ -1874,6 +1873,7 @@ function UnifiedModelPanelContent({
       <ModelRowPluginAction
         key={`${entry.instanceId}:${entry.contribution.id}`}
         entry={entry}
+        overlayClassName={overlayClassName}
         target={target}
         disabled={disabled}
         narrow={narrowRows}
@@ -2178,6 +2178,16 @@ function UnifiedModelPanelContent({
         entry={row.entry}
         anchor={row.anchor}
         config={null}
+        rowActionCount={mainOption || measurementOnly ? rowActionEntries.length : 0}
+        rowActions={!measurementOnly && mainOption ? renderRowPluginActions({
+          providerId: mainOption.providerId,
+          modelId: row.entry.modelId,
+          agent: 'acp',
+          providerName: mainOption.engine.name,
+          modelName: localizedModelName(row.entry.displayName, t),
+          ...(effort ? { effort } : {}),
+          ...(deviceId ? { agentDeviceId: deviceId } : {}),
+        }, !favoriteTarget || rowIsDisabled(row), navigation?.tabIndex) : undefined}
         pluginMark={measurementOnly ? <span className="h-3 w-3 shrink-0" /> : (
           <>
             <PluginEngineIcon iconDataUrl={iconDataUrl} size={12} />

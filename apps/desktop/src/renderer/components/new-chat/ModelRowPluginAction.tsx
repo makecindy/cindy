@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { createContext, useContext, useState, type ReactNode } from 'react';
 import { CheckCircle2, CircleAlert, Plug, RotateCw, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -6,7 +6,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Spinner } from '@/components/ui/spinner';
 import { cn } from '@/lib/utils';
 import { MAIN_VIEW_ICONS } from '@/cindy-brain/mainViewIcons';
-import type { PluginUiEntry } from '@/cindy-brain/PluginUiContributions';
+import { usePluginUiModelPickerRowActions, type PluginUiEntry } from '@/cindy-brain/PluginUiContributions';
 import {
   cancelModelPickerRowAction,
   modelPickerRowActionKey,
@@ -14,6 +14,21 @@ import {
   useModelPickerRowActionState,
   type ModelPickerRowActionTarget,
 } from '@/cindy-brain/pluginUiModelRowAction';
+
+const RowActions = createContext<{ entries: readonly PluginUiEntry[]; overlayClassName?: string | undefined }>({ entries: [] });
+
+export function SessionModelRowActions({ enabled, overlayClassName, children }: {
+  enabled: boolean;
+  overlayClassName?: string | undefined;
+  children: ReactNode;
+}) {
+  const entries = usePluginUiModelPickerRowActions();
+  return <RowActions.Provider value={{ entries: enabled ? entries : [], overlayClassName }}>{children}</RowActions.Provider>;
+}
+
+export function useSessionModelRowActions() {
+  return useContext(RowActions);
+}
 
 function resolveRowActionIcon(name: string | undefined) {
   if (!name || name === 'plug') return Plug;
@@ -29,12 +44,14 @@ export function ModelRowPluginAction({
   target,
   disabled,
   narrow = false,
+  overlayClassName,
   tabIndex = 0,
 }: {
   entry: PluginUiEntry;
   target: ModelPickerRowActionTarget;
   disabled: boolean;
   narrow?: boolean;
+  overlayClassName?: string | undefined;
   tabIndex?: number | undefined;
 }) {
   const { t } = useTranslation();
@@ -84,6 +101,9 @@ export function ModelRowPluginAction({
       disabled={disabled && !isRunning}
       title={tooltip}
       aria-label={tooltip}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+      }}
       onClick={(event) => {
         event.stopPropagation();
         if (isRunning) {
@@ -132,7 +152,7 @@ export function ModelRowPluginAction({
           sideOffset={8}
           onClick={(event) => event.stopPropagation()}
           onPointerDown={(event) => event.stopPropagation()}
-          className="w-64 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-3 text-12 shadow-[var(--shadow-menu)]"
+          className={cn('w-64 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-3 text-12 shadow-[var(--shadow-menu)]', overlayClassName)}
         >
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
@@ -152,7 +172,7 @@ export function ModelRowPluginAction({
                 event.stopPropagation();
                 setOpen(false);
               }}
-              className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]"
+              className="flex h-5 w-5 shrink-0 items-center justify-center rounded-lg text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]"
             >
               <X size={12} aria-hidden="true" />
             </button>

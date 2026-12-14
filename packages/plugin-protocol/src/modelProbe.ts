@@ -17,9 +17,6 @@ export interface GhostModelProbeResult {
   readonly latencyMs: number;
   readonly code?: string;
   readonly status?: number;
-  readonly detail?: string;
-  readonly billingCode?: string;
-  readonly retryAt?: number;
 }
 
 export function parseGhostModelProbeRequest(value: unknown): GhostModelProbeRequest | null {
