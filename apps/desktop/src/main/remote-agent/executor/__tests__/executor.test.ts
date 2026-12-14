@@ -266,6 +266,54 @@ describe('Claude Code style file tools', () => {
     expect(result.content[0]).toMatchObject({ type: 'image', mimeType: 'image/png' });
   });
 
+  it('validates image headers and rejects empty, corrupted, and Git LFS pointer media files', async () => {
+    const { executor } = makeExecutor('normal', { allowVideoRead: true, videoMaxBytes: 1024 });
+    const lfsPointer = [
+      'version https://git-lfs.github.com/spec/v1',
+      `oid sha256:${'a'.repeat(64)}`,
+      'size 2679210',
+      '',
+    ].join('\n');
+
+    const emptyPng = path.join(project, 'empty.png');
+    const lfsPng = path.join(project, 'lfs.png');
+    const badPng = path.join(project, 'corrupted.png');
+    const jpegAsPng = path.join(project, 'misnamed.png');
+    const lfsMp4 = path.join(project, 'lfs.mp4');
+
+    fs.writeFileSync(emptyPng, Buffer.alloc(0));
+    fs.writeFileSync(lfsPng, lfsPointer, 'utf8');
+    fs.writeFileSync(badPng, '<html>404 Not Found</html>', 'utf8');
+    fs.writeFileSync(jpegAsPng, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]));
+    fs.writeFileSync(lfsMp4, lfsPointer, 'utf8');
+
+    const emptyResult = await executor.callTool('Read', { file_path: emptyPng });
+    expect(emptyResult.isError).toBe(true);
+    expect(emptyResult.content[0]).toMatchObject({ type: 'text' });
+    expect(text(emptyResult)).toContain('Image file is empty');
+
+    const lfsImageResult = await executor.callTool('Read', { file_path: lfsPng });
+    expect(lfsImageResult.isError).toBe(true);
+    expect(lfsImageResult.content[0]).toMatchObject({ type: 'text' });
+    expect(text(lfsImageResult)).toContain('Git LFS pointer');
+    expect(text(lfsImageResult)).toContain('git lfs pull');
+
+    const badResult = await executor.callTool('Read', { file_path: badPng });
+    expect(badResult.isError).toBe(true);
+    expect(badResult.content[0]).toMatchObject({ type: 'text' });
+    expect(text(badResult)).toContain('not a valid PNG, JPEG, GIF, or WebP image');
+
+    const misnamedResult = await executor.callTool('Read', { file_path: jpegAsPng });
+    expect(misnamedResult.isError).not.toBe(true);
+    expect(misnamedResult.content[0]).toMatchObject({ type: 'image', mimeType: 'image/jpeg' });
+
+    const lfsVideoResult = await executor.callTool('Read', { file_path: lfsMp4 });
+    expect(lfsVideoResult.isError).toBe(true);
+    expect(lfsVideoResult.content[0]).toMatchObject({ type: 'text' });
+    expect(text(lfsVideoResult)).toContain('Git LFS pointer');
+    expect(text(lfsVideoResult)).toContain('git lfs pull');
+  });
+
   it('returns short videos as MCP resource blobs only when allowVideoRead is enabled, with size/empty guards and virtualized URI', async () => {
     const bytes = Buffer.from('00000018667479706d70343200000000', 'hex');
     const clip = path.join(project, 'preview clip.mp4');

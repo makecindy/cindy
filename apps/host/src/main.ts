@@ -230,6 +230,7 @@ import { createHostSessionDirectories, createLegacyHostExtraDirs } from './assem
 import { createMaintenanceServices, type ReceiverPorts } from './assembly/maintenance-services.js';
 import { isValidGhostId } from '../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart, resolveInstalledGhost, resolvePluginInstanceQuery } from '../../desktop/src/shared/pluginIdentity.js';
+import { createWave4RuntimeOwners } from './agent/wave4/runtimeOwners.js';
 import { createLiveRuntimePorts, createModelOperationScope, createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
 
 import { createProviderGroupStore } from '../../desktop/src/main/provider-group/storeCore.js';
@@ -454,6 +455,7 @@ import { hostReviewPdf } from './assembly/review/pdf.js';
 import { createHostAttachments } from './attachments.js';
 import { createSubagentReadService } from '../../desktop/src/main/localDb/ipc/subagentReadService.js';
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.js';
+import { registerPiUserDataMarkers, registerUserDataMarkers } from '../../desktop/src/main/process-monitor/agent-scan.js';
 import { configureUserDataDir, configureAppDataDir, getAppDataDir, getUserDataDir } from '../../desktop/src/main/userDataPath.js';
 import { botProfiles, messages as messageTable, sessions as sessionTable } from '../../desktop/src/main/localDb/schema.js';
 import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';
@@ -696,6 +698,8 @@ const PORT = Number(process.env.CINDY_HOST_PORT ?? '3456');
 if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65535) throw new Error('CINDY_HOST_PORT must be a valid port');
 const profileDir = resolveHostDataDir();
 configureUserDataDir(profileDir);
+registerUserDataMarkers(profileDir);
+registerPiUserDataMarkers(profileDir);
 configureAppDataDir(resolveHostAppDataDir());
 refuseSkillProjectionOwnerCommit();
 bindHostUiText();
@@ -1410,6 +1414,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
 
   const pluginOwner = activeOwnerScopeKey();
   const completeLiveStartup = liveRuntime.beginStartup();
+  const completeWave4Startup = await wave4.beginStartup();
+  const databaseEpoch = ownerDatabaseEpoch;
   const originalDatabase = getCurrentDbClientSnapshot();
   const credentials = await createCredentialStore({ userDataDir: dataDir,
     keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined });
@@ -1456,11 +1462,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       modelKeyWriter.store('xd', value, () => { check(); modelKeyWriter.assertCurrent(); });
       return true;
     },
-    request: (route, method) => {
+    request: (route, method, signal) => {
       const baseUrl = readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl;
       if (!baseUrl) throw new Error('Model access endpoint is unavailable');
       const beforeDispatch = modelOperation.current();
-      return serverApi(route, { baseUrl, method, redactErrorDetails: true, beforeDispatch,
+      return serverApi(route, { baseUrl, method, signal, redactErrorDetails: true, beforeDispatch,
         authAdmission: beforeDispatch && (() => { beforeDispatch(); return true; }) });
     },
     publish: status => {
@@ -1471,6 +1477,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   });
+  const originalModelAccess = modelAccess;
   const webhookBase = readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').webhookApiBaseUrl;
   receiverPorts = webhookBase ? { ownerRoot: ownerScopedPath(dataDir, ownerId), credentials, logger: hostLog,
     options: { local: false, remote: {
@@ -2315,6 +2322,23 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   }
   const accountEpoch = getActiveDataOwnerPushStamp().ownerGeneration;
   const accountRealm = account.realm;
+  const originalRuntimeCurrent = () => isHostRuntimeLivenessOpen({ localOwner, authClosed, shuttingDown }) && toolOwnerCurrent()
+    && runtime.state === 'ready' && activeOwner === ownerId && !!originalDatabase && originalDatabase.userId === ownerId
+    && originalDatabase.client === client && originalDatabase === getCurrentDbClientSnapshot();
+  completeWave4Startup({
+    current: () => originalRuntimeCurrent() && account.realm === accountRealm && ownerDatabaseEpoch === databaseEpoch
+      && modelAccess === originalModelAccess,
+    rotate(scope) {
+      const assertBeforeCommit = () => {
+        scope.assertBeforeCommit();
+        if (modelAccess !== originalModelAccess) throwIpcError('PRECONDITION_FAILED', 'Model service retired');
+        modelKeyWriter.assertCurrent();
+      };
+      return modelOperation.run(assertBeforeCommit, () =>
+        originalModelAccess.rotateForOwner({ signal: scope.signal, assertBeforeCommit }, modelKeyWriter));
+    },
+    im: { official: captureOfficialIm },
+  });
   completeLiveStartup({ credentials, accountSnapshot: () => {
     if (accountUser?.id !== ownerId || !account.authenticated || account.realm !== accountRealm ||
       (accountRealm !== 'cn' && accountRealm !== 'global') || getActiveDataOwnerPushStamp().ownerGeneration !== accountEpoch)
@@ -2322,9 +2346,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     return { owner: ownerId, generation: accountEpoch, realm: accountRealm, passportId: accountUser.passportId,
       savedAccounts: listSavedAccountsFromVault(readAuthAccountVaultFromStore(credentials),
         accountVaultKey(accountRealm, ownerId), !hostWriteRefusal() && !accountSwitcher.isBusy()) };
-  }, current: () => isHostRuntimeLivenessOpen({ localOwner, authClosed, shuttingDown }) && toolOwnerCurrent()
-    && runtime.state === 'ready' && activeOwner === ownerId && !!originalDatabase && originalDatabase.userId === ownerId
-    && originalDatabase.client === client && originalDatabase === getCurrentDbClientSnapshot() });
+  }, current: originalRuntimeCurrent });
 }
 
 function projectWorktreeProtected(id: string) {
@@ -3034,7 +3056,7 @@ const declareStartupResume = (): void => {
 };
 
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
-  liveRuntime.retire();
+  liveRuntime.retire(); stopWave4Ingress();
   retireMaintenance();
   hostConfirmations?.retireDocuments();
   migrationProgress.finish();
@@ -3562,15 +3584,28 @@ const wiredMaintenance = createMaintenanceServices({
   holdGeneration: inputQueue.profileHoldGeneration, assertWritable: assertHostIpcWritable,
   provisioning: () => hostWorktreeProvisioning, receiver: () => receiverPorts,
 });
+function captureOfficialIm() {
+  const lease = sessionControlAdmission?.current();
+  return lease && telegram ? telegram.captureOfficialConnection(lease) : null;
+}
+const wave4 = createWave4RuntimeOwners({
+  ...taskWriteAdmission, profileDir, instanceId,
+  admission: () => profileOccupancy.admission,
+  heldReason: hostWriteRefusal,
+  captureDocument: (req, lease) => hostConfirmations?.captureDocument(req, readSessionOwnerStamp, lease) ?? null,
+  orca: () => orca, maker: () => agentGraph?.maker ?? null,
+  git: { isTurnRunning: inputQueue.isTurnRunning,
+    getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir) },
+});
+function stopWave4Ingress() {
+  void wave4.retire().catch(error => hostLog.warn('Owner runtime retirement failed', { error }));
+}
 const retireMaintenance = () => { void wiredMaintenance.retire().catch(error => hostLog.warn('receiver retirement failed', { error })); };
-const releaseMaintenanceOwner = onAppSessionInvalidated(() => { liveRuntime.retire(); retireMaintenance(); hostConfirmations?.retireDocuments(); });
+const releaseMaintenanceOwner = onAppSessionInvalidated(() => { liveRuntime.retire(); stopWave4Ingress(); retireMaintenance(); hostConfirmations?.retireDocuments(); });
 const releaseMaintenanceHold = profileHolds.subscribe(retireMaintenance);
 const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiringServices = {
   ...liveRuntime.ports,
-  captureOfficialIm() {
-    const lease = sessionControlAdmission?.current();
-    return lease && telegram ? telegram.captureOfficialConnection(lease) : null;
-  },
+  captureOfficialIm, captureWave4: wave4.capture, registerWave4Media: wave4.registerMedia,
   captureMaintenance: wiredMaintenance.capture,
   get pluginSkillProjection() {
     const captured = wiredMaintenance.capture();
@@ -4150,7 +4185,7 @@ const serverDeps = {
   logout: async () => {
     await startup;
     logoutInFlight = true;
-    liveRuntime.retire();
+    liveRuntime.retire(); stopWave4Ingress();
     authClosed = true;
     loginFlow.cancel();
     await accountSwitcher.waitForIdle();
@@ -4594,6 +4629,7 @@ let stopIdleImMaintenance: (() => void) | undefined;
 
 async function disposeOwnerRuntime(): Promise<void> {
   liveRuntime.retire();
+  await wave4.retire();
   currentProtection = null;
   stopIdleImMaintenance?.();
   stopIdleImMaintenance = undefined;

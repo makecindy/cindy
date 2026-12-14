@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
 import type { TFunction } from 'i18next';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
@@ -152,6 +152,7 @@ it('keeps the companion thread and its editor across detach and merge with the a
     const view = render(<LocaleProvider><ConfirmDialogProvider><Tooltip.Provider><WallpaperSettingsProvider desktopBackground={false}>
       {detached ? topic : <MemoryRouter><WorktreeProvider>{topic}</WorktreeProvider></MemoryRouter>}
     </WallpaperSettingsProvider></Tooltip.Provider></ConfirmDialogProvider></LocaleProvider>);
+    await act(() => vi.dynamicImportSettled());
     await waitFor(() => {
       expect(view.container.textContent, stage).not.toContain('rightSidebar.panelError.title');
       expect(view.container.textContent, stage).toContain('Topic question');
