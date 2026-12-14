@@ -13,6 +13,7 @@ export default {
     'group-quote': { about: 'Quote a consecutive reply and redirect it to another member' },
     'group-quote-topic': { about: 'Quote a consecutive reply in topic mode' },
     'group-actions': { about: 'Bare topic rows keep message menus reachable for every author' },
+    'group-task-cards': { about: 'Task cards in bare thread panels lift off the surface with a visible border and elevated fill' },
     'group-member-mention': { about: 'Left-click avatar/name directly mentions; right-click opens member menu without hover card' },
     group: { about: 'Group topic with a long source message and working follow switch, with and without wallpaper' },
     'group-attachments': { about: 'Thread + menu, image-only send and tray reset at narrow panel width' },
@@ -98,6 +99,35 @@ export default {
       await menu.waitFor();
       await ui.capture('member-context-menu-bot');
       await page.keyboard.press('Escape');
+      return;
+    }
+    if (ui.case === 'group-task-cards') {
+      const liveCards = panel.getByTestId('bot-group-live-task');
+      await liveCards.first().waitFor();
+      assert.equal(await liveCards.count(), 2);
+      assert.equal(await panel.getByTestId('bot-group-private-task').count(), 1);
+      assert.equal(await panel.getByTestId('bot-group-task').count(), 1);
+      const surfaces = await panel.evaluate(aside => {
+        const panelBg = getComputedStyle(aside).backgroundColor;
+        return [...aside.querySelectorAll('[data-testid="bot-group-live-task"], [data-testid="bot-group-private-task"], [data-testid="bot-group-task"]')].map(card => {
+          const style = getComputedStyle(card);
+          return {
+            testId: card.getAttribute('data-testid'),
+            bg: style.backgroundColor,
+            panelBg,
+            borderWidth: style.borderTopWidth,
+            borderColor: style.borderTopColor,
+          };
+        });
+      });
+      for (const item of surfaces) {
+        assert.notEqual(item.bg, item.panelBg, `${item.testId}: card surface contrasts with bare thread panel`);
+        assert.notEqual(item.borderWidth, '0px', `${item.testId}: card has a visible border in thread`);
+      }
+      await ui.capture('task-cards');
+      await page.getByRole('button', { name: 'Wallpaper', exact: true }).click();
+      await page.locator('html[data-wallpaper-active="true"]').waitFor({ state: 'attached' });
+      await ui.capture('task-cards-wallpaper');
       return;
     }
     if (ui.case === 'group-actions') {
