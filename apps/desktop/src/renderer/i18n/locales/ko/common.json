@@ -24329,6 +24329,7 @@
         "cancel": "취소"
       },
       "addRole": "역할 추가",
+      "useCustomRole": "이 역할 사용",
       "moreSettings": "추가 설정",
       "executionDeviceLabel": "실행 기기",
       "thisComputer": "이 기기",

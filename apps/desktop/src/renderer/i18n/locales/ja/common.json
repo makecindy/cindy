@@ -24329,6 +24329,7 @@
         "cancel": "キャンセル"
       },
       "addRole": "ロールを追加",
+      "useCustomRole": "このロールを使う",
       "moreSettings": "その他の設定",
       "executionDeviceLabel": "実行デバイス",
       "thisComputer": "このデバイス",

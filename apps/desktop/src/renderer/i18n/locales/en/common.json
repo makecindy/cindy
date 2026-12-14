@@ -24469,6 +24469,7 @@
         "cancel": "Cancel"
       },
       "addRole": "Add Role",
+      "useCustomRole": "Use role",
       "moreSettings": "More Settings",
       "executionDeviceLabel": "Run on",
       "thisComputer": "Local",

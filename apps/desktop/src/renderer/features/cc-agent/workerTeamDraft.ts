@@ -66,6 +66,7 @@ export interface WorkerTeamCanvas {
     name: string;
     model?: string;
     engineName?: string;
+    projectName?: string;
     followsCompanionModel: boolean;
     permission?: WorkerTeamMemberPermission;
     avatar?: BotAvatarProps['bot'];

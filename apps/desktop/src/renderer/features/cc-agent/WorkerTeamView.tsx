@@ -103,6 +103,7 @@ export interface WorkerTeamViewProps {
   devices: readonly WorkerTeamDevice[];
   devicesReady?: boolean;
   roles: readonly string[];
+  removeRole?: (role: string) => Promise<boolean>;
   companions: readonly SelectableCompanion[];
   limits: WorkerTeamLimits | null;
   onOpenLimitSettings?: () => void;
@@ -112,6 +113,7 @@ export interface WorkerTeamViewProps {
   memberError?: (id: string) => string | undefined;
   memberNotice?: (id: string) => string | undefined;
   modelLabel: (draft: WorkerDraftValues, id: string) => string | undefined;
+  projectName?: (id: string) => string | undefined;
   engineName?: (id: string) => string | undefined;
   memberPermission?: (id: string) => WorkerTeamMemberPermission | undefined;
   Editor: ComponentType<WorkerTeamEditorProps>;
@@ -132,6 +134,7 @@ interface TeamMemberCard {
   member: WorkerMemberDraft;
   name: string;
   model?: string;
+  projectName?: string;
   companion: SelectableCompanion | null;
   avatar?: BotAvatarProps['bot'];
   engineName?: string;
@@ -144,8 +147,8 @@ interface TeamMemberCard {
 }
 
 export function WorkerTeamView({
-  open, onClose, lead, draft, existingMembers, occupiedLabels = [], existingMemberHostId, draftMemoryScope = null, onDraftChange, devices, devicesReady = true, roles, companions, limits, onOpenLimitSettings,
-  restoreMember, changeRole, validateMember, memberError, memberNotice, modelLabel, engineName, memberPermission, Editor, favoritesContext, onSubmit, title, headerControls,
+  open, onClose, lead, draft, existingMembers, occupiedLabels = [], existingMemberHostId, draftMemoryScope = null, onDraftChange, devices, devicesReady = true, roles, removeRole, companions, limits, onOpenLimitSettings,
+  restoreMember, changeRole, validateMember, memberError, memberNotice, modelLabel, projectName, engineName, memberPermission, Editor, favoritesContext, onSubmit, title, headerControls,
   onArchiveExistingMember, archivingExistingMember = false, prepareAllMembers = false, submitLabel, submitHint, autoOpenAddMember = false, activeCreationDeviceIds, memberStatus, progress,
 }: WorkerTeamViewProps) {
   const { t } = useTranslation();
@@ -260,6 +263,7 @@ export function WorkerTeamView({
       name: progress?.memberDisplay?.get(member.id)?.name ?? names[index],
       model: progress?.memberDisplay?.get(member.id)?.model ?? modelLabel(values, member.id),
       permission: memberPermission?.(member.id),
+      projectName: projectName?.(member.id),
       companion,
       favoriteIssues,
       valid: validDraft && available && companionAvailable && !favoriteIssues.length,
@@ -347,12 +351,11 @@ export function WorkerTeamView({
     return () => { canceled = true; };
   }, [open, autoAddPending, showingProgress, count, limitsReady, canAdd, devicesReady, favoritesChecking, dialogContent, reducedMotion]);
   const selectedCompanionKeys = new Set(draft.members.map(({ values }) => values.selectedBotKey));
-  const availableCompanions = companions.filter((companion) => {
-    if (selectedCompanionKeys.has(companion.key) || !companion.supported) return false;
-    if (companion.kind === 'local') return true;
-    const device = deviceById.get(companion.deviceId);
-    return device?.online === true && device.supported && device.supportsCompanionWorker === true;
-  });
+  const companionsForDevice = (deviceId: string | null, currentKey?: string | null) => {
+    if (deviceId !== null && deviceById.get(deviceId)?.online !== true) return [];
+    return companions.filter((companion) => companion.deviceId === deviceId
+      && (companion.key === currentKey || !selectedCompanionKeys.has(companion.key)));
+  };
 
   const deviceDirectory = useDeviceLinkDeviceList();
   const authDeviceId = useCurrentAuthDeviceId();
@@ -470,6 +473,8 @@ export function WorkerTeamView({
       const target = current.members.find(member => member.id === id);
       if (!target) return current;
       const values = typeof update === 'function' ? update(target.values) : update;
+      if (values.selectedBotKey && values.selectedBotKey !== target.values.selectedBotKey
+        && current.members.some((member) => member.id !== id && member.values.selectedBotKey === values.selectedBotKey)) return current;
       return values === target.values ? current : {
         ...current, members: current.members.map(member => member.id === id ? { ...member, values } : member),
       };
@@ -479,6 +484,12 @@ export function WorkerTeamView({
     if (selectedId === null || settlingDraftScope.current?.() === false) return;
     updateMember(selectedId, update);
   }, [selectedId, updateMember]);
+
+  const forgetRole = removeRole && (async (role: string) => {
+    if (await removeRole(role)) onDraftChange((current) => ({
+      ...current, customRoles: current.customRoles.filter((item) => item !== role),
+    }));
+  });
 
   const replaceMemberRole = (id: string, role: string, customRole: boolean) => {
     const values = selected?.member.values;
@@ -630,11 +641,11 @@ export function WorkerTeamView({
     const directory = values.executionDeviceId
       ? values.remoteDirMode === 'path' && values.remoteDir
       : values.project.target && 'directory' in values.project.target && values.project.target.directory;
-    const branch = !values.executionDeviceId && values.project.worktreeChecked
-      ? values.project.sourceBranch.replace(/^refs\/heads\//, '') : '';
+    const usesWorktree = !values.executionDeviceId && values.project.worktreeChecked;
+    const branch = usesWorktree ? values.project.sourceBranch.replace(/^refs\/(?:heads|remotes)\//, '') : '';
     const usesTaskDirectory = values.executionDeviceId ? values.remoteDirMode === 'dialogue'
       : values.project.target && 'dialogue' in values.project.target;
-    const project = branch || (directory && pathBasename(directory))
+    const project = (usesWorktree && card.projectName) || (directory && pathBasename(directory))
       || t(usesTaskDirectory ? 'orca.teamView.taskDirectory' : 'orca.teamView.followLeadProject');
     const status = (progress?.memberStatus ?? memberStatus)?.get(id);
     const isSelected = !progress && selectedId === id;
@@ -681,7 +692,8 @@ export function WorkerTeamView({
           </span>
           <span className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
             {branch ? <GitBranch size={13} className="shrink-0" aria-hidden /> : <Folder size={13} className="shrink-0" aria-hidden />}
-            <span title={branch || directory || project} className={cn('truncate', branch && 'font-mono')}>{project}</span>
+            <span title={directory || project} className={cn('min-w-0 truncate', branch && 'max-w-[65%]')}>{project}</span>
+            {branch && <span title={branch} className="min-w-0 truncate font-mono">· {branch}</span>}
           </span>
           {task && (
             <span id={`${id}-task`} className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
@@ -773,7 +785,8 @@ export function WorkerTeamView({
       triggerRef={deviceId === null ? localAddTriggerRef : undefined}
       blockedReason={blockedReason}
       roles={roleChoices}
-      companions={availableCompanions.filter((companion) => companion.deviceId === deviceId)}
+      companions={companionsForDevice(deviceId)}
+      removeRole={forgetRole}
       roleLabel={roleLabel}
       onAddRole={(role, customRole) => addMember({ kind: 'worker', role, executionDeviceId: deviceId }, customRole)}
       onAddCompanion={(companion) => addMember({ kind: 'companion', companion })}
@@ -1043,7 +1056,7 @@ export function WorkerTeamView({
                   {progress ? progress.details : <>
                     {selected ? (
                       <>
-                        <div className="mb-1 flex min-w-0 items-center gap-2">
+                        <div className="mb-1 flex min-w-0 shrink-0 items-center gap-2">
                           <TeamMemberAvatar bot={selected.companion?.bot} />
                           {selected.member.values.selectedBotKey ? <h2 className="min-w-0 flex-1 text-14 font-medium [overflow-wrap:anywhere]">{selected.name}</h2> : (
                             <TeamChangeRole
@@ -1051,6 +1064,7 @@ export function WorkerTeamView({
                               currentRole={selected.member.values.selectedRole}
                               roles={roleChoices}
                               roleLabel={roleLabel}
+                              removeRole={forgetRole}
                               onChoose={(role, customRole) => replaceMemberRole(selected.member.id, role, customRole)}
                             />
                           )}
@@ -1058,11 +1072,12 @@ export function WorkerTeamView({
                             {selected.member.values.selectedBotKey ? t('orca.teamView.companionBadge') : t('orca.createWorker.plainWorker')}
                           </span>
                         </div>
-                        <p className="mb-4 truncate text-12 text-[var(--text-secondary)]" title={selectedDeviceName}>
+                        <p className="mb-4 shrink-0 truncate text-12 text-[var(--text-secondary)]" title={selectedDeviceName}>
                           {selectedDeviceSubtitle}
                         </p>
                         {selected.favoriteIssues.length > 0 && <p role="status" className="mb-3 text-12 text-[var(--warning-fg)]">{memberIssue(selected)}</p>}
-                        {!prepareAllMembers && <Editor key={selected.member.id} member={selected.member} singleDevice={singleDevice} onChange={updateSelectedMember} voiceRef={voiceRef} settlingVoice={settlingVoice} />}
+                        {!prepareAllMembers && <Editor key={selected.member.id} member={selected.member} singleDevice={singleDevice}
+                          companionChoices={companionsForDevice(selected.member.values.executionDeviceId, selected.member.values.selectedBotKey)} onChange={updateSelectedMember} voiceRef={voiceRef} settlingVoice={settlingVoice} />}
                       </>
                     ) : (
                       <div className="flex h-full min-h-[120px] flex-col items-center justify-center gap-2 text-center">
@@ -1091,6 +1106,7 @@ export function WorkerTeamView({
                         member={member}
                         singleDevice={singleDevice}
                         inactive={member.id !== selectedId}
+                        companionChoices={member.id === selectedId ? companionsForDevice(member.values.executionDeviceId, member.values.selectedBotKey) : undefined}
                         onChange={member.id === selectedId ? updateSelectedMember : (update) => updateMember(member.id, update)}
                         voiceRef={member.id === selectedId ? voiceRef : null}
                         settlingVoice={settlingVoice}
@@ -1233,9 +1249,10 @@ interface TeamRoleOptionsProps {
   roleLabel: (role: string) => string;
   onChoose: (role: string, customRole: boolean) => void;
   currentRole?: string | null;
+  removeRole?: (role: string) => Promise<void>;
 }
 
-function TeamRoleOptions({ roles, roleLabel, onChoose, currentRole }: TeamRoleOptionsProps) {
+function TeamRoleOptions({ roles, roleLabel, onChoose, currentRole, removeRole }: TeamRoleOptionsProps) {
   const [custom, setCustom] = useState(false);
   const [customRole, setCustomRole] = useState('');
   const input = useRef<HTMLInputElement>(null);
@@ -1244,30 +1261,26 @@ function TeamRoleOptions({ roles, roleLabel, onChoose, currentRole }: TeamRoleOp
   }, [custom]);
 
   return (
-    <form onKeyDown={(event) => {
-      if (event.key === 'Enter' && isComposing(event.nativeEvent)) event.preventDefault();
-    }} onSubmit={(event) => {
-      event.preventDefault();
-      const name = resolveCustomWorkerRole(customRole, roleLabel);
-      if (name) onChoose(name, !roles.includes(name));
-    }}>
-      <WorkerRoleField
-        listedRoles={roles}
-        displayName={roleLabel}
-        selectedRole={custom ? null : currentRole ?? ''}
-        customRole={customRole}
-        rolesEditable={false}
-        isSubmitting={false}
-        roleInputRef={input}
-        selectRole={(role) => role === null ? setCustom(true) : onChoose(role, false)}
-        removeRole={() => {}}
-        onCustomRoleChange={setCustomRole}
-      />
-    </form>
+    <WorkerRoleField
+      listedRoles={roles}
+      displayName={roleLabel}
+      selectedRole={custom ? null : currentRole ?? ''}
+      customRole={customRole}
+      rolesEditable={!!removeRole}
+      isSubmitting={false}
+      roleInputRef={input}
+      selectRole={(role) => role === null ? setCustom(true) : onChoose(role, false)}
+      removeRole={(role) => removeRole?.(role)}
+      onCustomRoleChange={setCustomRole}
+      onConfirmCustomRole={() => {
+        const name = resolveCustomWorkerRole(customRole, roleLabel);
+        if (name) onChoose(name, !roles.includes(name));
+      }}
+    />
   );
 }
 
-function TeamChangeRole({ name, currentRole, roles, roleLabel, onChoose }: TeamRoleOptionsProps & { name: string }) {
+function TeamChangeRole({ name, currentRole, roles, roleLabel, onChoose, removeRole }: TeamRoleOptionsProps & { name: string }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   return (
@@ -1279,7 +1292,7 @@ function TeamChangeRole({ name, currentRole, roles, roleLabel, onChoose }: TeamR
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" collisionPadding={8} className={TEAM_POPOVER_CLASS} aria-label={t('orca.createWorker.roleLabel')} onEscapeKeyDown={preventCompositionEscape}>
-        <TeamRoleOptions roles={roles} roleLabel={roleLabel} currentRole={currentRole} onChoose={(role, customRole) => {
+        <TeamRoleOptions roles={roles} roleLabel={roleLabel} currentRole={currentRole} removeRole={removeRole} onChoose={(role, customRole) => {
           setOpen(false);
           onChoose(role, customRole);
         }} />
@@ -1334,7 +1347,7 @@ function DisabledTeamActionTip({ label, reason, children }: {
 }
 
 function TeamAddMember({
-  label, name, description, roles, roleLabel, companions, open, onOpenChange, triggerRef, blockedReason, onAddRole, onAddCompanion, portalContainer,
+  label, name, description, roles, roleLabel, companions, open, onOpenChange, triggerRef, blockedReason, onAddRole, onAddCompanion, portalContainer, removeRole,
 }: {
   label: string;
   name: string;
@@ -1348,9 +1361,15 @@ function TeamAddMember({
   blockedReason?: string;
   portalContainer: HTMLElement | null;
   onAddRole: TeamRoleOptionsProps['onChoose'];
+  removeRole?: TeamRoleOptionsProps['removeRole'];
   onAddCompanion: (choice: SelectableCompanion) => void;
 }) {
   const { t } = useTranslation();
+  const [companionKey, setCompanionKey] = useState<string | null>(null);
+  const selectedCompanion = companions.find((companion) => companion.key === companionKey);
+  useEffect(() => {
+    if (!open) setCompanionKey(null);
+  }, [open]);
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <DisabledTeamActionTip label={label} reason={blockedReason}>
@@ -1381,12 +1400,9 @@ function TeamAddMember({
             <X size={14} aria-hidden />
           </Button>
         </div>
-        {companions.length ? (
-          <WorkerMemberField eligibleCompanions={companions} selectedCompanion={null} wrapCompanionNames selectCompanion={(companion) => {
-            if (!companion) return;
-            onOpenChange(false);
-            onAddCompanion(companion);
-          }} />
+        {companions.length || companionKey !== null ? (
+          <WorkerMemberField eligibleCompanions={companions} selectedCompanionKey={companionKey} wrapCompanionNames
+            selectCompanion={(companion) => setCompanionKey(companion?.key ?? null)} />
         ) : (
           <div className="mb-4">
             <p className="mb-2 text-12 text-[var(--text-secondary)]">{t('orca.createWorker.memberLabel')}</p>
@@ -1395,10 +1411,16 @@ function TeamAddMember({
             </span>
           </div>
         )}
-        <TeamRoleOptions roles={roles} roleLabel={roleLabel} onChoose={(role, customRole) => {
+        {companionKey !== null ? (
+          <Button type="button" size="sm" variant="secondary" className="mb-4" disabled={!selectedCompanion?.supported} onClick={() => {
+            if (!selectedCompanion?.supported) return;
+            onOpenChange(false);
+            onAddCompanion(selectedCompanion);
+          }}>{t('orca.teamView.addMember')}</Button>
+        ) : <TeamRoleOptions roles={roles} roleLabel={roleLabel} removeRole={removeRole} onChoose={(role, customRole) => {
           onOpenChange(false);
           onAddRole(role, customRole);
-        }} />
+        }} />}
         <p className="text-12 text-[var(--text-secondary)]">{t('orca.teamView.addMemberHint')}</p>
       </PopoverContent>
     </Popover>

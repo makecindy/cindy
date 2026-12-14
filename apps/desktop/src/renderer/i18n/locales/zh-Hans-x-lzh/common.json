@@ -24329,6 +24329,7 @@
         "cancel": "罢"
       },
       "addRole": "增角色",
+      "useCustomRole": "用此职",
       "moreSettings": "其余规制",
       "executionDeviceLabel": "行于何机",
       "thisComputer": "此机",

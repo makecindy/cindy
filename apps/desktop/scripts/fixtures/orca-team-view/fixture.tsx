@@ -80,10 +80,10 @@ const moreDevices: readonly WorkerTeamDevice[] = ['Linux 服务器', '公司 iMa
   deviceId: `extra-${index}`, name, platform: null, online: true, supported: true,
 }));
 const localBuddy: Extract<SelectableCompanion, { kind: 'local' }> = {
-  key: 'local:planner', kind: 'local', id: 'planner', name: '日程助手', description: '',
+  key: 'local:planner', kind: 'local', id: 'planner', name: '日程助手', description: '整理日程和会议安排。',
   deviceId: null, deviceName: null, supported: true,
   bot: {
-    id: 'planner', name: '日程助手', description: '', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet',
+    id: 'planner', name: '日程助手', description: '整理日程和会议安排。', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet',
     status: 'active', capabilities: { harness: 'codex', model: 'fixture-buddy', providerId, effort: 'low' },
   } as Extract<SelectableCompanion, { kind: 'local' }>['bot'],
 };
@@ -300,7 +300,7 @@ function Fixture({ scenario }: { scenario: string }) {
   );
 }
 
-function FixtureEditor({ member, onChange, voiceRef, settlingVoice, singleDevice }: WorkerTeamEditorProps) {
+function FixtureEditor({ member, onChange, voiceRef, settlingVoice, singleDevice, companionChoices }: WorkerTeamEditorProps) {
   const { t } = useTranslation();
   const values = member.values;
   const local = values.executionDeviceId === null;
@@ -327,6 +327,11 @@ function FixtureEditor({ member, onChange, voiceRef, settlingVoice, singleDevice
     voiceRef={voiceRef}
     settlingVoice={settlingVoice}
     singleDevice={singleDevice}
+    identity={{
+      eligibleCompanions: companionChoices ?? [],
+      selectedCompanionKey: values.selectedBotKey,
+      selectCompanion: (companion) => patch({ selectedBotKey: companion?.key ?? null }),
+    }}
     permission={{
       effectivePermission: values.selectedWorkerPermissionMode,
       resettingPermission: false,

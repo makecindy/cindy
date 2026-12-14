@@ -280,6 +280,7 @@ interface PreparedTeamMember {
 }
 
 interface TeamMemberPreparation {
+  projectName?: string;
   permission: WorkerTeamMemberPermission;
   prepared: PreparedTeamMember | null;
 }
@@ -453,6 +454,7 @@ function CreateWorkerPopoverForm({
       if (!next && !existing) return current;
       if (next && existing?.permission.mode === next.permission.mode
         && existing.permission.followingDefault === next.permission.followingDefault
+        && existing.projectName === next.projectName
         && existing.prepared?.values === next.prepared?.values
         && existing.prepared?.fingerprint === next.prepared?.fingerprint
         && existing.prepared?.modelLabel === next.prepared?.modelLabel
@@ -1683,8 +1685,7 @@ function CreateWorkerPopoverForm({
         confirmText: t('orca.createWorker.removePresetConfirm.confirm'),
         cancelText: t('orca.createWorker.removePresetConfirm.cancel'),
       });
-      if (!confirmed) return;
-      if (selectedRole === role) selectRole(listedRoles.find((item) => item !== role) ?? null);
+      if (!confirmed) return false;
       if (leadDeviceId) {
         setRemoteRoles((current) =>
           current?.deviceId === leadDeviceId && current.prefs
@@ -1702,13 +1703,14 @@ function CreateWorkerPopoverForm({
         void Promise.resolve()
           .then(() => window.electronAPI.deviceLink.invoke(leadDeviceId, ORCA_WORKER_ROLES_APPLY, [mutation]))
           .catch(() => setRemoteRolesRequest((value) => value + 1));
-        return;
+        return true;
       }
       const ownerId = getDataOwnerGeneration().dataOwnerId;
       writeWorkerCreationPrefs(forgetWorkerRole(readWorkerCreationPrefs(), ownerId, role));
       setPrefs((current) => forgetWorkerRole(current, ownerId, role));
+      return true;
     },
-    [builtinRoleName, confirmDialog, leadDeviceId, listedRoles, selectRole, selectedRole, t],
+    [builtinRoleName, confirmDialog, leadDeviceId, t],
   );
   const selectedAgentDeviceId = activePluginEngine
     ? (activePluginEngine.engine.deviceId ?? null)
@@ -2029,6 +2031,8 @@ function CreateWorkerPopoverForm({
   useLayoutEffect(() => {
     if (!preparedMemberId || !reportTeamMember) return;
     reportTeamMember(preparedMemberId, {
+      projectName: projectEnabled && project.context && !project.dialogueSelected
+        ? workerProjectName(project.context) : undefined,
       permission: { mode: effectivePermission, followingDefault: followingPermission },
       prepared: canCreate ? {
         values: draft,
@@ -2456,6 +2460,11 @@ function CreateWorkerPopoverForm({
     {teamMember && !teamMember.inactive && (
       <WorkerTeamMemberFields
         {...teamMember}
+        identity={companionPickerEnabled ? {
+          eligibleCompanions: teamMember.companionChoices ?? [],
+          selectedCompanionKey: selectedBotKey,
+          selectCompanion,
+        } : null}
         permission={permissionField}
         model={modelField}
         moreSettings={moreSettingsField}
@@ -2525,7 +2534,7 @@ function CreateWorkerPopoverForm({
 
         <WorkerFormFields
           value={draft}
-          member={{ eligibleCompanions, selectedCompanion, selectCompanion }}
+          member={{ eligibleCompanions, selectedCompanionKey: selectedBotKey, selectCompanion }}
           role={{
             listedRoles,
             displayName: roleDisplayName,
@@ -2533,7 +2542,11 @@ function CreateWorkerPopoverForm({
             isSubmitting,
             roleInputRef,
             selectRole,
-            removeRole,
+            removeRole: async (role) => {
+              if (await removeRole(role) && selectedRole === role) {
+                selectRole(listedRoles.find((item) => item !== role) ?? null);
+              }
+            },
             onCustomRoleChange: (customRole) => patchDraft({ customRole }),
           }}
           task={{
@@ -2586,6 +2599,7 @@ function CreateWorkerPopoverForm({
           devices={teamProgress?.canvas?.devices ?? teamDevices}
           devicesReady={teamProgress?.canvas !== undefined || !executionDevicesEnabled || singleExecutionDevices !== null}
           roles={listedRoles}
+          removeRole={rolesEditable ? removeRole : undefined}
           companions={eligibleCompanions}
           progress={teamProgress}
           limits={appendTeamLimits === undefined ? teamLimits : appendTeamLimits}
@@ -2600,6 +2614,7 @@ function CreateWorkerPopoverForm({
           changeRole={changeTeamMemberRole}
           validateMember={(values, id) => Boolean(preparedFor(values, id))}
           modelLabel={(values, id) => preparedFor(values, id)?.modelLabel}
+          projectName={(id) => memberPreparations.get(id)?.projectName}
           memberNotice={id => teamEnable?.newTask?.recheckMembers?.has(id) ? t('orca.newTaskTeam.recheckMember') : undefined}
           memberError={id => showPermissionConflicts && permissionConflicts.has(id) ? t('orca.teamView.permissionConflict') : undefined}
           engineName={(id) => memberPreparations.get(id)?.prepared?.pluginEngineName}
@@ -2660,6 +2675,7 @@ function CreateWorkerPopoverForm({
                   name: displayNames[index],
                   engineName: entry?.pluginEngineName,
                   model: followsCompanionModel ? undefined : entry?.modelLabel,
+                  projectName: memberPreparations.get(id)?.projectName,
                   followsCompanionModel,
                   permission: memberPreparations.get(id)?.permission,
                   avatar: companion ? {

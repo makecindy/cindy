@@ -24332,6 +24332,7 @@
         "cancel": "取消"
       },
       "addRole": "添加角色",
+      "useCustomRole": "使用此角色",
       "moreSettings": "更多设置",
       "executionDeviceLabel": "运行电脑",
       "thisComputer": "本机",

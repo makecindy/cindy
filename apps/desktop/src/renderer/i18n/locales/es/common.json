@@ -24753,6 +24753,7 @@
         "cancel": "Cancelar"
       },
       "addRole": "Agregar rol",
+      "useCustomRole": "Usar rol",
       "moreSettings": "Más configuración",
       "executionDeviceLabel": "Ejecutar en",
       "thisComputer": "Local",
