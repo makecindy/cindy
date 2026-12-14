@@ -6,13 +6,14 @@ import { isSharedGuestTurnActive } from '../../maker-host/sharedGuestTurnRegistr
 const guestAuthor = { deviceId: 'guest-device', name: 'Guest' };
 
 function setup(sessionId: string, steer: () => Promise<void>, options: {
+  agentKind?: 'codex' | 'pi';
   generation?: () => number;
   consume?: () => void;
 } = {}) {
   const session = {
     id: sessionId,
     instanceId: `inst-${sessionId}`,
-    agentKind: 'codex',
+    agentKind: options.agentKind ?? 'codex',
     capabilities: { sameTurnSteer: { supported: true } },
     getStatus: () => 'active',
     isTurnRunning: () => true,
@@ -71,6 +72,8 @@ describe('guest steer into a running shared session turn', () => {
     'Codex turn/steer did not acknowledge within 10000ms',
     'Codex steer cancelled before acceptance; delivery uncertain (request already dispatched)',
     'ACP steering delivery uncertain',
+    'pi rpc timeout after 30000ms: steer',
+    'pi rpc timeout after 15000ms: prompt',
   ])('keeps the guest restriction until the turn changes after %s', async (message) => {
     const id = 'uncertain-' + message;
     let generation = 1;
@@ -79,6 +82,36 @@ describe('guest steer into a running shared session turn', () => {
     await expect(steer(id, '插一句', { sharedTaskAuthor: guestAuthor })).rejects.toThrow(message);
     expect(isSharedGuestTurnActive(id)).toBe(true);
     generation++;
+    expect(isSharedGuestTurnActive(id)).toBe(false);
+  });
+
+  it.each(['steer', 'prompt'])('keeps a timed out Pi %s restricted when a concurrent steer is rejected', async commandType => {
+    const id = 'guest-pi-overlap-' + commandType;
+    let generation = 1;
+    let first = true;
+    const steer = setup(id, async () => {
+      if (!first) throw Object.assign(new Error('RPC timeout'), { code: 'PI_RPC_TIMEOUT', commandType });
+      first = false;
+      await expect(steer(id, '第二条', { sharedTaskAuthor: guestAuthor })).rejects.toThrow('RPC timeout');
+      throw new Error('pi steer rejected: busy');
+    }, { agentKind: 'pi', generation: () => generation });
+
+    await expect(steer(id, '第一条', { sharedTaskAuthor: guestAuthor })).rejects.toThrow('pi steer rejected');
+    expect(isSharedGuestTurnActive(id)).toBe(true);
+    generation++;
+    expect(isSharedGuestTurnActive(id)).toBe(false);
+  });
+
+  it.each([
+    Object.assign(new Error('pi rpc timeout after 30000ms: get_state'), { code: 'PI_RPC_TIMEOUT', commandType: 'get_state' }),
+    new Error('pi rpc timeout after 30000ms: steer_extra'),
+    new Error('pi prompt rejected: pi rpc timeout after 30000ms: prompt'),
+    new Error('pi steer cancelled before acceptance'),
+  ])('releases the guest restriction after a definite Pi failure: $message', async error => {
+    const id = 'guest-pi-failed-' + error.message;
+    const steer = setup(id, async () => { throw error; }, { agentKind: 'pi' });
+
+    await expect(steer(id, '插一句', { sharedTaskAuthor: guestAuthor })).rejects.toThrow(error.message);
     expect(isSharedGuestTurnActive(id)).toBe(false);
   });
 
