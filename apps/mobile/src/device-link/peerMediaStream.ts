@@ -1,7 +1,7 @@
 import { File } from 'expo-file-system';
 import { getRandomBytesAsync, randomUUID } from 'expo-crypto';
 import { openNativeByteStream, toBase64Url, type NativeMediaStream } from '@cindy/agent-net/portable';
-import { FILE_PEER_MAX_BYTES, FILE_PEER_RANGE_BYTES, validFileVersion, type DeviceFileResult } from '@cindy/device-link';
+import { FILE_PEER_MAX_BYTES, FILE_PEER_RANGE_BYTES, validFileVersion, type DeviceFileResult, type FilePeerVideoCompat } from '@cindy/device-link';
 import { MobileAgentNetEngine } from './agentNetNative';
 import { tryMobilePeerFileRange, peerMediaUri, releasePeerMedia, recordPeerMediaPlayback } from './peerFileRegistry';
 
@@ -10,24 +10,24 @@ const streams = new Set<NativeMediaStream>();
 let opening = 0;
 
 export async function openPeerMediaStream(device: string, url: string, metadata: DeviceFileResult,
-  current: () => boolean, signal?: AbortSignal): Promise<DeviceFileResult | null> {
+  current: () => boolean, signal?: AbortSignal, videoCompat?: FilePeerVideoCompat): Promise<DeviceFileResult | null> {
   if (!MobileAgentNetEngine.available() || !validFileVersion(metadata.version) ||
     !Number.isSafeInteger(metadata.size) || metadata.size <= 0 || metadata.size > FILE_PEER_MAX_BYTES ||
     !/^(video|audio)\//.test(metadata.mimeType)) return null;
   for (const stream of streams) if (!stream.isOpen()) streams.delete(stream);
   if (streams.size + opening >= 4) return null;
   opening++;
-  try { return await open(device, url, metadata, current, signal); }
+  try { return await open(device, url, metadata, current, signal, videoCompat); }
   finally { opening--; }
 }
 
 async function open(device: string, url: string, metadata: DeviceFileResult,
-  current: () => boolean, signal?: AbortSignal): Promise<DeviceFileResult | null> {
+  current: () => boolean, signal?: AbortSignal, videoCompat?: FilePeerVideoCompat): Promise<DeviceFileResult | null> {
   const guard = () => { if (!current() || signal?.aborted) throw new Error('FILE_PEER_CANCELLED'); };
   const fetchRange = async (start: number, end: number, readSignal?: AbortSignal, activity?: ReadActivity) => {
     guard();
     const value = await tryMobilePeerFileRange(device, url, { start, end, version: metadata.version! }, readSignal,
-      loaded => activity?.('active', loaded), () => activity?.('active'));
+      loaded => activity?.('active', loaded), () => activity?.('active'), videoCompat);
     if (!value) { guard(); return null; }
     const uri = peerMediaUri(value);
     try {

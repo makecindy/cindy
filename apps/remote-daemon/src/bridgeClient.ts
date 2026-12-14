@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { RevokeReceipt } from './edge/edgeManager.js';
 import fs from 'node:fs/promises';
 import WebSocket from 'ws';
 import {
@@ -124,6 +125,8 @@ export class RemoteDaemonBridgeClient {
   private token = '';
   private ws: WebSocket | null = null;
   private connected = false;
+  private revokeScope?: string;
+  private revision = 0;
   private daemonVersion: string | null = null;
   private activeRemoteDesktop: ActiveRemoteDesktopSummary | null = null;
   private upgradeSnapshot: UpgradeStateSnapshot | null = null;
@@ -212,6 +215,8 @@ export class RemoteDaemonBridgeClient {
         },
       });
       this.ws = ws;
+      this.connected = false;
+      this.revokeScope = undefined;
       let settled = false;
 
       const timer = setTimeout(() => {
@@ -224,6 +229,7 @@ export class RemoteDaemonBridgeClient {
       timer.unref?.();
 
       ws.once('open', () => {
+        if (this.ws !== ws) return ws.close();
         this.send({
           type: 'hello',
           protocolVersion: REMOTE_DAEMON_BRIDGE_PROTOCOL_VERSION,
@@ -246,6 +252,12 @@ export class RemoteDaemonBridgeClient {
         const msg = parsed as DaemonToUpstreamMessage;
         if (msg.type === 'welcome') {
           clearTimeout(timer);
+          if (this.ws !== ws) {
+            ws.close();
+            return reject(new Error('REMOTE_DAEMON_CONNECTION_REPLACED'));
+          }
+          this.revokeScope = 'revokeScope' in msg && typeof msg.revokeScope === 'string' ? msg.revokeScope : undefined;
+          this.revision = 0;
           this.connected = true;
           this.daemonVersion = msg.daemonVersion;
           this.activeRemoteDesktop = msg.activeRemoteDesktop;
@@ -411,6 +423,10 @@ export class RemoteDaemonBridgeClient {
 
       ws.once('close', (code, reasonBuf) => {
         clearTimeout(timer);
+        if (this.ws !== ws && this.ws) {
+          if (!settled) reject(new Error('REMOTE_DAEMON_CONNECTION_REPLACED'));
+          return;
+        }
         this.connected = false;
         this.daemonSupportsOutboundPreSendCheck = false;
         this.inboundLinks.clear();
@@ -576,7 +592,7 @@ export class RemoteDaemonBridgeClient {
     this.send({ type: 'outbound-close-link', targetDeviceId, reason });
   }
 
-  private send(msg: UpstreamToDaemonMessage): void {
+  private send(msg: UpstreamToDaemonMessage & { revision?: number }): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     this.ws.send(JSON.stringify(msg));
   }
@@ -586,7 +602,7 @@ export class RemoteDaemonBridgeClient {
   }
 
   syncEdgeConfig(config: RemoteDaemonEdgeConfig): void {
-    this.send({ type: 'edge-config-sync', config });
+    this.send({ type: 'edge-config-sync', config, revision: ++this.revision });
   }
 
   async configureEdge(config: RemoteDaemonEdgeConfig): Promise<RemoteDaemonEdgeState> {
@@ -595,6 +611,8 @@ export class RemoteDaemonBridgeClient {
       method: 'POST',
       headers: {
         ...this.authHeaders(),
+        'x-cindy-revoke-scope': this.revokeScope ?? '',
+        'x-cindy-edge-revision': String(++this.revision),
         'content-type': 'application/json',
       },
       body: JSON.stringify(config),
@@ -612,25 +630,36 @@ export class RemoteDaemonBridgeClient {
     this.send({ type: 'edge-revoke', reason });
   }
 
-  async revokeEdgeAndWait(reason: RemoteDaemonEdgeRevokeReason): Promise<void> {
-    if (!this.endpoint) {
-      this.revokeEdge(reason);
-      return;
+  revokeEdgeAndWait(reason: RemoteDaemonEdgeRevokeReason, options: { receipt: true }): Promise<RevokeReceipt>;
+  revokeEdgeAndWait(reason: RemoteDaemonEdgeRevokeReason): Promise<void>;
+  async revokeEdgeAndWait(reason: RemoteDaemonEdgeRevokeReason, _options?: { receipt: true }): Promise<void | RevokeReceipt> {
+    const scope = this.revokeScope;
+    const revision = this.revision;
+    const socket = this.ws;
+    if (!this.endpoint || !this.isConnected) return { status: 'failed', reason: 'disconnected' };
+    if (!scope) return { status: 'failed', reason: 'unconfirmed' };
+    try {
+      const res = await fetch(`${this.endpoint.url}/api/edge/revoke`, {
+        method: 'POST', signal: AbortSignal.timeout(2000), redirect: 'error',
+        headers: { ...this.authHeaders(), 'content-type': 'application/json' },
+        body: JSON.stringify({ reason, scope, revision }),
+      });
+      if (res.status === 409) return { status: 'failed', reason: 'stale_connection' };
+      if (res.ok) {
+        const data = await res.json() as { scope?: unknown; revision?: unknown; receipt?: RevokeReceipt; edge?: RemoteDaemonEdgeState };
+        if (scope !== data.scope || revision !== data.revision || socket !== this.ws ||
+            !this.isConnected || revision !== this.revision) return { status: 'failed', reason: 'stale_connection' };
+        if (data.receipt?.status === 'confirmed') {
+          if (data.edge) this.edgeState = data.edge;
+          return { status: 'confirmed' };
+        }
+        if (data.receipt?.status === 'pending_reconcile') return { status: 'pending_reconcile', reason: 'cleanup_failed' };
+        if (data.receipt?.reason === 'marker_failed') return { status: 'failed', reason: 'marker_failed' };
+      }
+    } catch {
+      return { status: 'failed', reason: 'unconfirmed' };
     }
-    const res = await fetch(`${this.endpoint.url}/api/edge/revoke`, {
-      method: 'POST',
-      headers: {
-        ...this.authHeaders(),
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({ reason }),
-    });
-    if (!res.ok) {
-      this.revokeEdge(reason);
-      return;
-    }
-    const payload = (await res.json()) as { edge?: RemoteDaemonEdgeState };
-    if (payload.edge) this.edgeState = payload.edge;
+    return { status: 'failed', reason: 'unconfirmed' };
   }
 
   sendPush(

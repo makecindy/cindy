@@ -17,10 +17,14 @@ import {
   type ModelGroupRoute,
   type ModelGroupsConfig,
   type ModelGroupSelection,
+  type ModelGroupTraceWhy,
 } from '../../shared/modelGroups.js';
 import {
-  pickModelGroupCandidate,
+  candidateReservePercent,
   modelGroupCandidateHasQuota,
+  modelGroupHeadroom,
+  pickModelGroupCandidate,
+  quotaBelowReserve,
   type ModelGroupCandidateFacts,
   type ModelGroupCandidateFactsOptions,
   type ModelGroupPick,
@@ -97,11 +101,20 @@ export interface ModelGroupTurnDecisionSwitch {
   crossLocation: boolean;
   crossAccount?: boolean;
   requiresHandoffForWindow?: boolean;
+  currentBelowReserve?: true;
+}
+
+export interface ModelGroupTurnDecisionBlock {
+  action: 'block';
+  reason: 'below-reserve';
+  groupName: string;
+  reasons: ModelGroupTraceWhy[];
 }
 
 export type ModelGroupTurnDecision =
   | ModelGroupTurnDecisionKeep
-  | ModelGroupTurnDecisionSwitch;
+  | ModelGroupTurnDecisionSwitch
+  | ModelGroupTurnDecisionBlock;
 
 export interface ModelGroupStatefulPickInput {
   selection: ModelGroupSelection;
@@ -135,6 +148,10 @@ export interface ModelGroupTurnRoutingDeps {
 function isLimitedInTrace(traceEntry: { state: string; why: string; limitedUntilMs?: number | null } | undefined): boolean {
   if (!traceEntry) return false;
   return traceEntry.why === 'limited' || ('limitedUntilMs' in traceEntry && traceEntry.limitedUntilMs !== undefined);
+}
+
+function isBelowReserveInTrace(traceEntry: { state: string; why: string } | undefined): boolean {
+  return traceEntry?.state === 'skipped' && traceEntry.why === 'belowReserve';
 }
 
 export async function evaluateModelGroupBeforeSend(
@@ -195,10 +212,18 @@ export async function evaluateModelGroupBeforeSend(
     && (current.lastTurnEndedAt ?? 0) > 0;
   const continuingSourceKey = hasRunNativeThread ? currentKey : undefined;
   const context = recoveryContext(bindingActive ? storedBinding : null, current, turn);
+  const boundCandidate = bindingActive && !currentLocation && !sshHostId && route.candidates.find((candidate) =>
+    !candidate.accountId && modelGroupCandidateKey(candidate) === currentKey && candidateReservePercent(route, candidate) > 0);
+  const boundQuotaAccount = boundCandidate ? deps.readTaskAccount?.(sessionId, current.providerId) : undefined;
   const candidateFacts = await deps.candidateFacts(
     route,
     context,
-    { ...(sshHostId ? { sshHostId } : {}), cachedQuota: true, continuingSourceKey },
+    {
+      ...(sshHostId ? { sshHostId } : {}),
+      cachedQuota: true,
+      continuingSourceKey,
+      ...(boundQuotaAccount ? { boundQuotaSource: { key: currentKey, accountId: boundQuotaAccount } } : {}),
+    },
   );
 
   const currentIdx = route.candidates.findIndex((c) => modelGroupCandidateKey(c) === currentKey);
@@ -234,10 +259,15 @@ export async function evaluateModelGroupBeforeSend(
 
   const hoursRedirected = target.via.some((e) => e.type === 'hours');
   const currentInRoute = currentIdx >= 0;
+  const currentReservePercent = currentCandidate ? candidateReservePercent(route, currentCandidate) : 0;
+  const currentBelowReserve = currentInRoute && (
+    isBelowReserveInTrace(currentTrace)
+    || quotaBelowReserve(currentFact?.windows, currentFact?.inner, currentReservePercent, now).hit
+  );
   const currentUnavailable = turn.forceCurrentUnavailable === true
     ? true
     : currentInRoute
-      ? (currentCandidate?.off === true || currentFact?.available !== true || isLimitedInTrace(currentTrace))
+      ? (currentCandidate?.off === true || currentFact?.available !== true || isLimitedInTrace(currentTrace) || currentBelowReserve)
       : !hoursRedirected;
 
   const triggerUnavailable = autoSwitchOn && currentUnavailable;
@@ -246,7 +276,8 @@ export async function evaluateModelGroupBeforeSend(
     !c.off
     && facts[idx]?.available === true
     && facts[idx]?.acceptsImage === true
-    && !isLimitedInTrace(fullPick.trace[idx]),
+    && !isLimitedInTrace(fullPick.trace[idx])
+    && !isBelowReserveInTrace(fullPick.trace[idx]),
   );
   const triggerImage = turn.hasImages === true
     && currentFact?.acceptsImage === false
@@ -271,7 +302,10 @@ export async function evaluateModelGroupBeforeSend(
   const cacheExpired = staleAndHeavy || (leftByHours && idleMs !== null && idleMs >= cacheTtlMs);
 
   const usablePick = (pick: ReturnType<typeof pickModelGroupCandidate>) =>
-    pick.index !== null && !('limitedUntilMs' in pick.trace[pick.index]) ? pick : null;
+    pick.index !== null
+      && !('limitedUntilMs' in pick.trace[pick.index])
+      && !isBelowReserveInTrace(pick.trace[pick.index])
+      ? pick : null;
 
   const makeFilteredRoute = (predicate: (c: ModelGroupCandidate, index: number) => boolean): ModelGroupRoute => ({
     ...route,
@@ -325,6 +359,20 @@ export async function evaluateModelGroupBeforeSend(
       crossLocation,
       ...(crossAccount ? { crossAccount: true } : {}),
       ...(requiresHandoffForWindow ? { requiresHandoffForWindow: true } : {}),
+      ...(currentBelowReserve ? { currentBelowReserve: true as const } : {}),
+    };
+  };
+
+  const blockBelowReserve = (): ModelGroupTurnDecisionBlock => {
+    const skipped = [...new Set(fullPick.trace.filter((entry) => entry.state === 'skipped').map((entry) => entry.why))];
+    const reasons: ModelGroupTraceWhy[] = skipped.includes('belowReserve')
+      ? skipped
+      : ['belowReserve', ...skipped];
+    return {
+      action: 'block',
+      reason: 'below-reserve',
+      groupName: target.groupName,
+      reasons,
     };
   };
 
@@ -337,7 +385,7 @@ export async function evaluateModelGroupBeforeSend(
       && alignment.targetKey !== currentKey && !excludedCandidateKeys?.has(alignment.targetKey)
       && !currentLocation && !sshHostId && !current.readOnlyLocal
       && !selection.deviceId && !candidate.agentDeviceId && isSameEngine(candidate, current)
-      && modelGroupCandidateHasQuota(candidate, fact, now)
+      && modelGroupCandidateHasQuota(candidate, fact, now, route)
       && modelGroupAlignmentFitsContext(contextTokens, Math.max(current.contextWindow ?? 0, currentWindow ?? 0), fact.contextWindow, candidate.agentKind === 'acp')
       && (!turn.hasImages || fact.acceptsImage === true)) {
       const planned = switchTo('alignment', { ...fullPick, index });
@@ -359,7 +407,10 @@ export async function evaluateModelGroupBeforeSend(
     });
     const isUsable = (fact: ModelGroupCandidateFacts, idx: number) => {
       const candidate = route.candidates[idx];
-      return !candidate.off && fact.available
+      return !candidate.off
+        && fact.available
+        && !isBelowReserveInTrace(fullPick.trace[idx])
+        && !quotaBelowReserve(fact.windows, fact.inner, candidateReservePercent(route, candidate), now).hit
         && (!isLimitedInTrace(fullPick.trace[idx]) || (fact.credits === true && candidate.allowCredits === true));
     };
     const needsImage = turn.hasImages === true && eligibleFacts.some((fact, idx) => isUsable(fact, idx) && fact.acceptsImage);
@@ -384,13 +435,17 @@ export async function evaluateModelGroupBeforeSend(
       : null;
     const selected = stateful && stateful.pick.index !== null ? stateful.pick.trace[stateful.pick.index] : undefined;
     if (!stateful || !selected || ('limitedUntilMs' in selected && selected.why !== 'creditsFallback')) {
-      return { action: 'keep', reason: 'no-alternative' };
+      return currentBelowReserve ? blockBelowReserve() : { action: 'keep', reason: 'no-alternative' };
     }
     const traceSourceName = currentTrace?.sourceName;
     return switchTo('source-disabled', stateful.pick, {
       fromSource: traceSourceName && traceSourceName !== current.providerId ? traceSourceName : target.groupName,
       ...(stateful.decisionId ? { decisionId: stateful.decisionId } : {}),
     });
+  }
+
+  if (currentBelowReserve && !autoSwitchOn) {
+    return blockBelowReserve();
   }
 
   if (!triggerUnavailable && !triggerImage && !cacheExpired) {
@@ -411,7 +466,9 @@ export async function evaluateModelGroupBeforeSend(
       : () => false;
     const eligible = makeFilteredRoute((c, idx) => {
       const key = modelGroupCandidateKey(c);
-      return key !== currentKey && !excludedCandidateKeys?.has(key) && !sameExhaustedSource(c)
+      const hasCandidateQuota = currentBelowReserve && !turn.forceCurrentUnavailable
+        && modelGroupHeadroom(facts[idx]?.windows ?? null, now) !== null;
+      return key !== currentKey && !excludedCandidateKeys?.has(key) && (!sameExhaustedSource(c) || hasCandidateQuota)
         && (cause !== 'image-input' || facts[idx]?.acceptsImage === true);
     });
     picked = pickRecoveryCandidate(eligible, facts, {
@@ -436,6 +493,7 @@ export async function evaluateModelGroupBeforeSend(
   }
 
   if (!picked || picked.index === null) {
+    if (currentBelowReserve) return blockBelowReserve();
     return { action: 'keep', reason: 'no-alternative' };
   }
   return switchTo(cause, picked);

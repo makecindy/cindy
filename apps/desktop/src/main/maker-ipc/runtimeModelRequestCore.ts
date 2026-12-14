@@ -5,7 +5,9 @@ import { brotliCompress, brotliDecompress, gzip, gunzip, zstdCompress, zstdDecom
 import type { RequestTransformCtx, RoutingDecision } from '@cindy/anthropic-compat-proxy';
 import {
   compactModelRequestForPlugin,
+  createModelRequestIdentity,
   rehydrateModelRequestPayload,
+  type ModelRequestIdentity,
   type ModelRequestRetainedItem,
 } from '@cindy/maker-core/tool-lifecycle';
 import {
@@ -48,6 +50,8 @@ export interface PreRetainedModelRequestItem extends ModelRequestRetainedItem {
 
 export interface ModelRequestPayloadRunInput {
   sessionId: string;
+  requestIdentity?: ModelRequestIdentity;
+  onRequestIdentity?: (identity: ModelRequestIdentity) => void;
   route: GhostModelPayloadPointData['route'];
   request?: Record<string, unknown>;
   preRetained?: readonly PreRetainedModelRequestItem[];
@@ -282,8 +286,12 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
         },
       } };
     });
+    const { requestId, requestStartedAt } = input.requestIdentity ?? createModelRequestIdentity();
+    input.onRequestIdentity?.({ requestId, requestStartedAt });
     const initialData: GhostModelPayloadPointData = {
       sessionId: input.sessionId,
+      requestId,
+      requestStartedAt,
       route: input.route,
       phase: 'payload',
       request: pluginRequest,
@@ -385,6 +393,7 @@ interface RuntimeModelRequestCompanionScope {
 export interface RuntimeModelRequestProxyIdentity extends RuntimeModelRequestCompanionScope {
   requestEligible?(): boolean;
   isReadbackAvailable?(pluginInstance: string, tool: string): Promise<boolean>;
+  onRequestIdentity?: ModelRequestPayloadRunInput['onRequestIdentity'];
   sessionId?: string | null;
   agentKind: 'cc' | 'codex';
   providerId?: string | null;
@@ -450,6 +459,7 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
     const model = typeof bodyObj.model === 'string' ? bodyObj.model : '';
     const outcome = await runner.runPayload({
       sessionId: identity.sessionId,
+      onRequestIdentity: identity.onRequestIdentity,
       route: {
         agentKind: identity.agentKind,
         providerId: identity.providerId ?? '',

@@ -395,10 +395,11 @@ export interface HostModelGroupSkippedSource {
   modelName: string;
   sourceName: string;
   agentDeviceId?: string;
-  why: 'off' | 'unavailable' | 'limited' | 'tight' | 'noVision';
+  why: 'off' | 'unavailable' | 'limited' | 'belowReserve' | 'tight' | 'noVision';
+  reservePercent?: number;
 }
 
-const SKIPPED_WHY = new Set<HostModelGroupSkippedSource['why']>(['off', 'unavailable', 'limited', 'tight', 'noVision']);
+const SKIPPED_WHY = new Set<HostModelGroupSkippedSource['why']>(['off', 'unavailable', 'limited', 'belowReserve', 'tight', 'noVision']);
 const MAX_SKIPPED_SOURCES = 32;
 
 export interface HostModelGroupSwitchOffer {
@@ -424,22 +425,44 @@ const num = (value: unknown): number | null => (typeof value === 'number' && Num
 const fastModeOf = (value: unknown): true | 'ultrafast' | undefined =>
   value === true || value === 'ultrafast' ? value : undefined;
 
+function parseSkippedSource(item: unknown): HostModelGroupSkippedSource | null {
+  const entry = record(item);
+  const pickWhy = entry?.pickWhy;
+  const why = typeof pickWhy === 'string' && SKIPPED_WHY.has(pickWhy as HostModelGroupSkippedSource['why'])
+    ? pickWhy
+    : entry?.why;
+  if (entry?.state !== 'skipped' || typeof why !== 'string' || !SKIPPED_WHY.has(why as HostModelGroupSkippedSource['why'])) return null;
+  const model = str(entry.model, 256);
+  const providerId = str(entry.providerId, 256);
+  const agentDeviceId = str(entry.agentDeviceId, 256);
+  const rawReserve = num(entry.reservePercent);
+  const reservePercent = rawReserve !== null && Number.isInteger(rawReserve) && rawReserve >= 1 && rawReserve <= 99
+    ? rawReserve
+    : undefined;
+  return {
+    modelName: str(entry.modelName, 256) || model,
+    sourceName: str(entry.sourceName, 256) || providerId,
+    ...(agentDeviceId ? { agentDeviceId } : {}),
+    why: why as HostModelGroupSkippedSource['why'],
+    ...(reservePercent !== undefined ? { reservePercent } : {}),
+  };
+}
+
 function parseSkippedSources(trace: unknown): HostModelGroupSkippedSource[] {
   if (!Array.isArray(trace)) return [];
-  return trace.slice(0, MAX_SKIPPED_SOURCES).flatMap((item) => {
-    const entry = record(item);
-    const why = entry?.why;
-    if (entry?.state !== 'skipped' || typeof why !== 'string' || !SKIPPED_WHY.has(why as HostModelGroupSkippedSource['why'])) return [];
-    const model = str(entry.model, 256);
-    const providerId = str(entry.providerId, 256);
-    const agentDeviceId = str(entry.agentDeviceId, 256);
-    return [{
-      modelName: str(entry.modelName, 256) || model,
-      sourceName: str(entry.sourceName, 256) || providerId,
-      ...(agentDeviceId ? { agentDeviceId } : {}),
-      why: why as HostModelGroupSkippedSource['why'],
-    }];
-  });
+  const isReserveReason = (entry: HostModelGroupSkippedSource) =>
+    entry.why === 'belowReserve' || (entry.why === 'limited' && entry.reservePercent !== undefined);
+  const skipped = trace.slice(0, MAX_SKIPPED_SOURCES)
+    .map(parseSkippedSource)
+    .filter((entry): entry is HostModelGroupSkippedSource => entry !== null);
+  if (skipped.some(isReserveReason)) return skipped;
+  for (let index = MAX_SKIPPED_SOURCES; index < trace.length; index++) {
+    const entry = parseSkippedSource(trace[index]);
+    if (entry && isReserveReason(entry)) {
+      return [...skipped.slice(0, MAX_SKIPPED_SOURCES - 1), entry];
+    }
+  }
+  return skipped;
 }
 
 export function parseHostModelGroupResult(raw: unknown): HostModelGroupResult | null {
@@ -694,7 +717,9 @@ export function hostModelGroupUnavailableText(
   const skipped = result && result.outcome !== 'routed' ? result.skipped ?? [] : [];
   const reasons = skipped.map((entry) => t('models.modelGroups.picker.skippedSource', {
     source: formatHostModelGroupSwitchOfferModel(entry, t, deviceName),
-    reason: t(`models.modelGroups.why.${entry.why}`),
+    reason: entry.why === 'belowReserve' && entry.reservePercent
+      ? t('models.modelGroups.why.belowReservePercent', { percent: entry.reservePercent })
+      : t(`models.modelGroups.why.${entry.why}`),
   })).join(t('models.modelGroups.why.separator'));
   return reasons
     ? t('models.modelGroups.picker.switchUnavailableWhy', { name, reasons })
@@ -819,6 +844,7 @@ export function applyHostModelGroupResult(
   options?: {
     taskEffort?: boolean;
     taskEffortLevel?: string;
+    requireBinding?: boolean;
     throwOnError?: (error: unknown) => boolean;
   },
 ): Promise<void> {
@@ -854,12 +880,13 @@ export function applyHostModelGroupResult(
   if (result.decisionId) void maker.commitModelGroupDecision(result.decisionId).catch(() => undefined);
   let bindTask: Promise<unknown> = Promise.resolve();
   if (result.outcome === 'routed') {
-    bindTask = Promise.resolve(maker.bindModelGroupSession(buildBindPayload(result.route))).catch(() => undefined);
+    bindTask = Promise.resolve(maker.bindModelGroupSession(buildBindPayload(result.route)));
   }
   if (note) void maker.writeModelGroupRouteNote({ sessionId, note }).catch(() => undefined);
+  if (options?.requireBinding) return bindTask.then(() => undefined);
   return new Promise<void>((resolve) => {
     const timer = setTimeout(resolve, BIND_AWAIT_BUDGET_MS);
-    void bindTask.finally(() => {
+    void bindTask.catch(() => undefined).finally(() => {
       clearTimeout(timer);
       resolve();
     });

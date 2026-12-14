@@ -100,6 +100,7 @@ async function replay(
     if (event.type === 'done' && event.sessionTurnGeneration === replayGeneration) completed.resolve();
   });
   const coordinator = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     emitProjection() {}, isTurnRunning: () => false, hasPendingInteraction: () => false,
     getAgentKind: () => 'codex', getSdkSessionId: async () => session.sdkSessionId,
     loadQueueSnapshot: loadAgentInputQueueSnapshot, persistQueueSnapshot: saveAgentInputQueueSnapshot,

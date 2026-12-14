@@ -93,6 +93,7 @@ const liveTaskCard = z.object({
   quote: quote.optional(),
   requesterId: z.string().uuid().nullable(),
   lastLine: z.string().optional(),
+  resultMentionOp: z.string().nullish(),
   turns: z.array(z.string()).optional(),
   outbox: z.array(z.object({ op: z.string(), kind: z.enum(['reply', 'result']), text: z.string(),
     deduplicateRequester: z.literal(true).optional(),

@@ -12,6 +12,7 @@ import {
   listWin32LogicalDriveRoots,
   listWin32ProcessesNative,
   readUtf16ZeroTerminated,
+  readWin32ProcessIdentityNative,
 } from '../win32NativeProbe.js';
 
 describe('win32NativeProbe pure helpers', () => {
@@ -94,6 +95,64 @@ describe('win32NativeProbe pure helpers', () => {
     });
     expect(brokenKoffi.listLogicalDriveRoots()).toBeNull();
     expect(brokenKoffi.listProcesses()).toBeNull();
+    expect(brokenKoffi.readProcessIdentity(1234)).toEqual({ status: 'fallback' });
+    expect(nonWin.readProcessIdentity(1234)).toEqual({ status: 'fallback' });
+    expect(nonWin.readProcessIdentity(0)).toEqual({ status: 'missing' });
+    expect(nonWin.readProcessIdentity(-5)).toEqual({ status: 'missing' });
+  });
+
+  it('reads single-PID Win32 process identity natively and distinguishes missing from ok', () => {
+    let lastError = 0;
+    let exited = false;
+    const creationTicks = 123_456n;
+    const imagePath = 'C:\\Program Files\\nodejs\\node.exe';
+    const commandLine = '"C:\\Program Files\\nodejs\\node.exe" script.js';
+    const probe = createWin32NativeProbe({
+      platform: 'win32',
+      loadKoffi: () => ({
+        sizeof: () => 8,
+        load: (lib) => ({
+          func: (sig) => {
+            if (sig.includes('SetLastError')) return (code) => { lastError = Number(code); return 0; };
+            if (sig.includes('GetLastError')) return () => lastError;
+            if (sig.includes('OpenProcess')) return (_access, _inherit, pid) => {
+              if (pid === 9999) { lastError = 87; return 0n; }
+              return 42n;
+            };
+            if (sig.includes('GetProcessTimes')) return (_h, creation, exit) => {
+              (creation as Buffer).writeBigUInt64LE(creationTicks, 0);
+              (exit as Buffer).writeBigUInt64LE(exited ? 1n : 0n, 0);
+              return 1;
+            };
+            if (sig.includes('QueryFullProcessImageNameW')) return (_h, _flags, buf, sizeBuf) => {
+              (buf as Buffer).write(imagePath, 0, 'utf16le');
+              (sizeBuf as Buffer).writeUInt32LE(imagePath.length, 0);
+              return 1;
+            };
+            if (lib === 'ntdll.dll') return (_h, _cls, buf) => {
+              const layout = getWin32StructLayouts(8).unicodeString;
+              const bytes = Buffer.from(commandLine, 'utf16le');
+              (buf as Buffer).writeUInt16LE(bytes.length, layout.lengthOffset);
+              (buf as Buffer).writeUInt16LE(bytes.length + 2, layout.maximumLengthOffset);
+              (buf as Buffer).writeBigUInt64LE(0n, layout.bufferPointerOffset);
+              bytes.copy(buf as Buffer, layout.size);
+              return 0;
+            };
+            return () => 1;
+          },
+        }),
+      }),
+    });
+
+    expect(probe.readProcessIdentity(9999)).toEqual({ status: 'missing' });
+    expect(probe.readProcessIdentity(4321)).toEqual({
+      status: 'ok',
+      creationTimeTicks: (FILETIME_TO_DOTNET_TICKS_OFFSET + creationTicks).toString(),
+      executablePath: imagePath,
+      commandLine,
+    });
+    exited = true;
+    expect(probe.readProcessIdentity(4321)).toEqual({ status: 'missing' });
   });
 });
 
@@ -150,5 +209,13 @@ describe.runIf(process.platform === 'win32')('win32NativeProbe live Windows veri
     expect(self!.creationTimeTicks).toMatch(/^\d+$/);
     expect(self!.workingSetBytes).toBeGreaterThan(0);
     expect(self!.cpuTime100ns).not.toBeNull();
+
+    const identity = readWin32ProcessIdentityNative(process.pid);
+    expect(identity.status).toBe('ok');
+    if (identity.status === 'ok') {
+      expect(identity.creationTimeTicks).toBe(self!.creationTimeTicks);
+      expect(identity.executablePath.toLowerCase()).toContain('node');
+      expect(identity.commandLine.length).toBeGreaterThan(0);
+    }
   });
 });

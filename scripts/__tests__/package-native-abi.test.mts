@@ -503,8 +503,11 @@ test('ordinary Desktop startup stays on its original path without both packaged 
   };
   const entry = mainFile('index.ts');
   const [branch, ...otherStartup] = entry.statements.filter(statement => !ts.isImportDeclaration(statement));
-  assert.deepEqual(otherStartup, [], 'Startup must be contained in the selected branch');
+  assert.deepEqual(otherStartup.filter(statement => !ts.isFunctionDeclaration(statement)), [], 'Startup must be contained in the selected branch');
   assert.ok(branch && ts.isIfStatement(branch) && branch.elseStatement && ts.isBlock(branch.elseStatement));
+  const startDesktop = otherStartup.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === 'startDesktop');
+  assert.ok(startDesktop && ts.isFunctionDeclaration(startDesktop) && startDesktop.body);
+  assert.match(branch.elseStatement.getText(entry), /launchDesktop\(protocol, startDesktop\)/);
   const smoke = mainFile('packagedNativeAbiSmoke.ts');
   const selector = smoke.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === 'isPackagedNativeAbiSmoke');
   assert.ok(selector && ts.isFunctionDeclaration(selector) && selector.body);
@@ -525,8 +528,8 @@ test('ordinary Desktop startup stays on its original path without both packaged 
     }
   }
   const ordinaryStages = [
-    'initializeInstanceConfig', 'prepareCindyVersionStartup', 'configureUserDataDir',
-    'configureGpuRenderingPolicy', 'dispatchCindyVersionStartup', 'beginDesktopDevInstance',
+    'initializeInstanceConfig', 'configureGpu', 'prepareCindyVersionStartup', 'configureUserDataDir',
+    'configureGpu', 'dispatchCindyVersionStartup', 'beginDesktopDevInstance',
     'bootstrap-electron', 'bootstrapElectron', 'dispatch',
   ];
   const calls: string[] = [];
@@ -540,7 +543,7 @@ test('ordinary Desktop startup stays on its original path without both packaged 
     }
     ts.forEachChild(node, visit);
   }
-  visit(branch.elseStatement);
+  visit(startDesktop.body);
   assert.deepEqual(calls.filter(call => ordinaryStages.includes(call)), ordinaryStages);
 });
 
