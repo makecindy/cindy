@@ -4,7 +4,7 @@ import { createBailianPersonalAccountUsage, hasBailianPersonalUsageRoute, withBa
 import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import { BAILIAN_CODING_DASHBOARD, isBailianCodingUsageRoute, isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
 
-import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { createHmac, randomUUID, scryptSync } from 'node:crypto';
 
 import type { AgentKind, Provider } from '@cindy/model-providers';
 
@@ -410,8 +410,27 @@ function syncCacheOwner(ownerStamp: ReturnType<OwnerStampReader>): void {
   }
 }
 
+const credentialFingerprints = new Map<string, string>();
+const CREDENTIAL_FINGERPRINT_SALT = 'cindy.provider-usage.persisted-key.v1';
+
+function credentialFingerprint(key: string): string {
+  const cached = credentialFingerprints.get(key);
+  if (cached !== undefined) {
+    credentialFingerprints.delete(key);
+    credentialFingerprints.set(key, cached);
+    return cached;
+  }
+  const fingerprint = scryptSync(key, CREDENTIAL_FINGERPRINT_SALT, 16).toString('hex');
+  credentialFingerprints.set(key, fingerprint);
+  if (credentialFingerprints.size > MAX_CACHE_ENTRIES) {
+    const oldest = credentialFingerprints.keys().next().value;
+    if (oldest !== undefined) credentialFingerprints.delete(oldest);
+  }
+  return fingerprint;
+}
+
 function persistedProviderUsageKey(resolution: ProviderAccountUsageResolution): string {
-  const credentialHash = createHash('sha256').update(resolution.key).digest('hex').slice(0, 32);
+  const credentialHash = credentialFingerprint(resolution.key);
   return usagePersistenceKey('provider-usage', [resolution.integrationId, resolution.endpoint, credentialHash]);
 }
 
