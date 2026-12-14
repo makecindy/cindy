@@ -821,6 +821,7 @@ import {
   issueWritableDirectoryRecentGrant,
   WritableDirectoryPickerGrantError,
 } from './maker-ipc/writableDirectoryPickerGrant.js';
+import { inspectProjectFolder } from './projectCreation.js';
 import { projectDirectoryGrantScope } from './projectInfoAuthorization.js';
 import { abortAllProjectImports, hasActiveProjectImports } from './projectImportCore.js';
 import { configureProjectDirectoryProbe } from './projectDirectoryValidation.js';
@@ -8393,7 +8394,6 @@ const registerIpcHandlers = () => {
       senderId: event.sender.id, scopeId, requestedDirs: [input.parent], previousDirs: [],
       projectPaths: [input.parent], checkOnly: true,
     });
-    const { inspectProjectFolder } = await import('./projectCreation.js');
     const folder = await inspectProjectFolder(input.name, input.parent);
     const current = projectWindowOwnerStamp();
     if (isAppSessionBoundaryPending() || owner.dataOwnerId !== current.dataOwnerId || owner.ownerGeneration !== current.ownerGeneration)
