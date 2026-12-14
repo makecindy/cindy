@@ -211,7 +211,9 @@ export async function reserveNewProject(
     assertCurrent();
     const lexical = validateLocalProjectDirectory(root);
     if (!lexical.ok) throwIpcError('INVALID_PARAMS', lexical.message);
-    if (!input.importParent) await fs.mkdir(root, { recursive: true });
+    if (!input.importParent && path.dirname(lexical.workingDir) !== lexical.workingDir) {
+      await fs.mkdir(root, { recursive: true });
+    }
     const valid = await validateExistingLocalProjectDirectory(root);
     if (!valid.ok) throwIpcError('INVALID_PARAMS', valid.message);
     if (input.importParent) requireCanonicalProjectDirectory(root, valid.workingDir);

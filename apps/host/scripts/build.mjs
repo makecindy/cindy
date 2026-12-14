@@ -4,7 +4,6 @@ import syncFs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire, isBuiltin } from 'node:module';
-import { createHash } from 'node:crypto';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
@@ -19,6 +18,7 @@ import { redundantCopies } from '../src/release-dependency-copies.mjs';
 import { stageHostBuiltinGhostSeeds } from '../src/runtime-layout.mjs';
 import { runtimeDependencyPlugin } from './runtime-dependency-plugin.mjs';
 
+const { releaseIdentity, stageSqliteVec, writeChecksums } = await tsImport('./host-package-release.ts', import.meta.url);
 const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_MAIN, HOST_PACKAGE_SHIM, isElectronPackage } = await tsImport('./host-package-inputs.ts', import.meta.url);
 
 const { buildReviewPdfEntries } = await tsImport('./host-package-pdf.ts', import.meta.url);
@@ -171,13 +171,10 @@ try {
   await fs.access(path.join(web, 'index.html'));
   assertWebRegion(web, devEndpoints ? 'dev' : region);
   const metadata = {
-    version: (await readJson(path.join(desktop, 'package.json'))).version, region,
+    ...releaseIdentity(process.env, (await readJson(path.join(desktop, 'package.json'))).version), region,
     ...(devEndpoints && { environment: 'dev' }),
     platform: process.platform, arch: process.arch, modules: process.versions.modules,
     nodeVersion: process.versions.node,
-    ...(process.platform === 'darwin' && process.env.GITHUB_ACTIONS === 'true' && {
-      commit: process.env.GITHUB_SHA, runId: process.env.GITHUB_RUN_ID,
-    }),
   };
   const resources = path.join(staging, 'resources');
   const bin = path.join(staging, 'bin');
@@ -210,7 +207,8 @@ try {
   }
   const vec = process.platform === 'win32' ? 'vec0.dll' : process.platform === 'darwin' ? 'vec0.dylib' : 'vec0.so';
   await fs.mkdir(path.join(resources, 'native'));
-  await fs.copyFile(path.join(desktop, 'native', 'sqlite-vec', platformKey, vec), path.join(resources, 'native', vec));
+  await stageSqliteVec(path.join(desktop, 'native', 'sqlite-vec', platformKey, vec),
+    path.join(resources, 'native', vec), process.env.CINDY_HOST_SQLITE_VEC_PATH);
 
   metadata.harnesses = harnessSelection.harnesses;
   for (const name of harnessSelection.harnesses) {
@@ -232,16 +230,18 @@ try {
       '-o', path.join(helperRoot, 'cindy-windows-atomic-rename.exe'),
     ], { timeout: 180_000, windowsHide: true, stdio: 'inherit' });
   }
+  const preserveBundles = process.platform === 'darwin' && process.env.CINDY_HOST_MAC_BUNDLE_LINKS === '1';
+  const runtimeCopy = { recursive: true, dereference: !preserveBundles, verbatimSymlinks: preserveBundles };
   const browserExecutable = chromium.executablePath();
   const browserRoot = process.platform === 'darwin'
     ? path.resolve(browserExecutable, '../../../..') : path.dirname(browserExecutable);
   await fs.access(browserExecutable, syncFs.constants.X_OK);
-  await fs.cp(browserRoot, path.join(resources, 'chromium'), { recursive: true, dereference: true });
+  await fs.cp(browserRoot, path.join(resources, 'chromium'), runtimeCopy);
   metadata.chromiumExecutable = path.join('resources', 'chromium', path.relative(browserRoot, browserExecutable));
   if (process.platform === 'darwin' || process.platform === 'win32') {
     const executable = desktopRequire('electron');
     const electronRoot = process.platform === 'darwin' ? path.resolve(executable, '../../../..') : path.dirname(executable);
-    await fs.cp(electronRoot, path.join(resources, 'credential-runtime'), { recursive: true, dereference: true });
+    await fs.cp(electronRoot, path.join(resources, 'credential-runtime'), runtimeCopy);
     metadata.electronBinary = path.join('resources', 'credential-runtime', path.relative(electronRoot, executable));
     await fs.copyFile(path.join(host, 'src/credentials/electron-codec.cjs'), path.join(bin, 'electron-codec.cjs'));
     await fs.copyFile(path.join(host, 'src/chromium-proxy-worker.cjs'), path.join(bin, 'chromium-proxy-worker.cjs'));
@@ -316,17 +316,7 @@ try {
   await fs.writeFile(path.join(staging, 'runtime-dependencies.json'), JSON.stringify(Object.fromEntries(dependencyRecords), null, 2) + '\n');
   await fs.writeFile(path.join(staging, 'client-migration.json'), JSON.stringify(clientMigrationContract) + '\n');
   await fs.writeFile(path.join(staging, 'release.json'), JSON.stringify(metadata, null, 2) + '\n');
-  const checksums = {};
-  async function inventory(dir) {
-    for (const item of await fs.readdir(dir, { withFileTypes: true })) {
-      const file = path.join(dir, item.name);
-      if (item.isDirectory()) await inventory(file);
-      else if (item.isFile()) checksums[path.relative(staging, file).split(path.sep).join('/')] = createHash('sha256').update(await fs.readFile(file)).digest('hex');
-      else throw new Error(`Unexpected link or special file in release: ${file}`);
-    }
-  }
-  await inventory(staging);
-  await fs.writeFile(path.join(staging, 'SHA256SUMS.json'), JSON.stringify(checksums, null, 2) + '\n');
+  await writeChecksums(staging, preserveBundles);
   await fs.rename(staging, output);
   console.log(`Built Cindy Host ${metadata.version} for ${platformKey}: ${output}`);
 } catch (error) {

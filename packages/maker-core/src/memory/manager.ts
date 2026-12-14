@@ -48,6 +48,7 @@ export interface MakerMemoryManagerDeps {
   logger: Logger;
   config?: Partial<MemoryConfig>;
   initialEnabled?: boolean;
+  maxOpenStores?: number;
 }
 
 export interface MakerMemoryState {
@@ -457,7 +458,11 @@ export class MakerMemoryManager {
     const storeKey = localMemoryPathIdentity(scopePath);
     const cached = this.stores.get(storeKey);
     if (cached) {
-      if (cached.independent || cached.generation === this.poolGeneration) return cached.store;
+      if (cached.independent || cached.generation === this.poolGeneration) {
+        this.stores.delete(storeKey);
+        this.stores.set(storeKey, cached);
+        return cached.store;
+      }
       try {
         cached.db.close();
       } catch {
@@ -628,6 +633,7 @@ export class MakerMemoryManager {
       } catch {
       }
     }
+    this.stores.delete(storeKey);
     this.stores.set(storeKey, {
       scopeKey: scopePath,
       store,
@@ -635,8 +641,41 @@ export class MakerMemoryManager {
       independent: independentScope,
       generation: this.poolGeneration,
     });
+    this.evictExcessStores(storeKey);
     this.logger.debug('memory store opened', { workdir: absWorkdir, sanitized });
     return store;
+  }
+
+  private evictExcessStores(keepKey: string): void {
+    const rawLimit = this.deps.maxOpenStores;
+    const limit = typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.floor(rawLimit)
+      : 32;
+    const userKey = localMemoryPathIdentity(normalizeLocalMemoryPath(USER_MEMORY_SCOPE_KEY));
+    while (this.stores.size > limit) {
+      let victimKey: string | undefined;
+      for (const candidate of this.stores.keys()) {
+        if (candidate === keepKey || candidate === userKey) continue;
+        victimKey = candidate;
+        break;
+      }
+      if (victimKey === undefined) {
+        for (const candidate of this.stores.keys()) {
+          if (candidate === keepKey) continue;
+          victimKey = candidate;
+          break;
+        }
+      }
+      if (victimKey === undefined) break;
+      const victim = this.stores.get(victimKey);
+      this.stores.delete(victimKey);
+      if (victim) {
+        try {
+          victim.db.close();
+        } catch {
+        }
+      }
+    }
   }
 
   memoryScopesFor(scopeKey: string): { user: string | null; project: string | null } {

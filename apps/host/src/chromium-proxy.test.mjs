@@ -307,6 +307,7 @@ function launchServe(t, { startHostSystemProxySettings, resolveAccountUser, warn
     resolveHostAppDataDir: () => profileDir,
     discoverHostOwner: () => ({}), readAdoptedSessionState: async () => ({ authenticated: true, realm: 'global' }),
     resolveHostStartupOwner, createDesktopScanner: () => async () => [],
+    localModeCutover: null, localAdmission: null, hasLocalModeTransition: () => false, readsLocalStartup: () => false,
     configureUserDataDir() {}, configureAppDataDir() {},
     reconcileHostSkillProjectionOwner: async () => undefined,
     warnIfNoAgentBinaries() {}, harnessBinaries: { status: () => ({}) },

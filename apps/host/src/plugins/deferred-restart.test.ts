@@ -243,6 +243,8 @@ async function fixture(t: TestContext, extra: Record<string, unknown> = {},
       const ghost = current();
       await created.node.startResident(ghost);
       assert.equal(created.node.isRunningInstall(ghost), true);
+      assert.deepEqual(await created.node.handleRequest(id, { type: 'node-request', method: 'version' }),
+        { ok: true, result: ghost.manifest.version });
       return ghost;
     },
     request: (method: string) => created.node.handleRequest(id, { type: 'node-request', method }),

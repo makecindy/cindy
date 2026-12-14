@@ -295,8 +295,12 @@ export function PeerFileTransport() {
         },
       };
       pending.current.set(key, entry);
+      const assertReceiving = () => {
+        if (done || streams.current.get(id) !== stream) throw new Error("FILE_PEER_CANCELLED");
+      };
       const read = (offset: number, maxBytes: number) => link.invoke<unknown>(stream.device, FILE_PEER_CHANNEL,
-        [{ action: "stream-read", connection: stream.remote, ticket, offset, maxBytes }]).then((result) => {
+        [{ action: "stream-read", connection: stream.remote, ticket, offset, maxBytes }],
+        { preSend: assertReceiving }).then((result) => {
         if (typeof result !== "string") throw new Error("FILE_PEER_BLOCK");
         return result;
       });
@@ -320,7 +324,7 @@ export function PeerFileTransport() {
         while (queue.length) {
           const block = queue.shift()!;
           const base64 = await block.data;
-          if (done) return;
+          assertReceiving();
           if (block.bytes === 0) { if (base64 !== "") throw new Error("FILE_PEER_BLOCK"); break; }
           if (!writeSink(sink, block.offset, base64) || sinks.current.get(sink)?.offset !== block.offset + block.bytes)
             throw new Error("FILE_PEER_BLOCK");
@@ -425,6 +429,7 @@ export function PeerFileTransport() {
     };
     let connection: {
       id: string;
+      closeLocal: () => void;
       remote: string;
       device: string;
       rpc: boolean;
@@ -517,14 +522,22 @@ export function PeerFileTransport() {
         }
       }
     };
+    const createLocalClose = (id: string) => {
+      let closed = false;
+      return () => {
+        if (closed) return;
+        closed = true;
+        if (!current()) streams.current.delete(id);
+        else void command("close", [id]).catch(() => {});
+      };
+    };
     const close = (notify = true) => {
       clearTimeout(idle);
       const old = connection;
       connection = null;
       if (old) {
         clearRpcSlots(old.id);
-        if (!current()) streams.current.delete(old.id);
-        if (current()) void command("close", [old.id]).catch(() => {});
+        old.closeLocal();
         if (notify && epoch.current === generation && liveOwner.current === transportOwner)
           void link
             .invoke(old.device, FILE_PEER_CHANNEL, [
@@ -547,7 +560,6 @@ export function PeerFileTransport() {
         p.reject(new Error('FILE_PEER_UNAVAILABLE'));
       }
     };
-    const transportCurrent = current;
     const unregisterReset = installPeerReset((device) => {
       deviceGenerations.set(device, {});
       partialResume.current.clearForDevice(device);
@@ -618,7 +630,9 @@ export function PeerFileTransport() {
       )
         close();
       clearTimeout(idle);
+      let transferConnection = connection;
       const id = connection?.id ?? randomUUID();
+      let closeLocal = connection?.closeLocal;
       let remote = connection?.remote,
         target: File | undefined,
         complete = false;
@@ -628,7 +642,7 @@ export function PeerFileTransport() {
       });
       const cancel = () => {
         rejectReceive(id, 'FILE_PEER_CANCELLED');
-        if (current()) void command("close", [id]).catch(() => {});
+        if (current()) closeLocal?.();
       };
       signal?.addEventListener("abort", cancel, { once: true });
       const invoke = (request: unknown) => {
@@ -680,9 +694,10 @@ export function PeerFileTransport() {
             if (!opened || typeof opened.connection !== "string" || !/^[a-f0-9-]{36}$/.test(opened.connection))
               throw new Error("FILE_PEER_ANSWER");
             remote = opened.connection;
-            streams.current.set(id, { device, remote });
             if (!current() || signal?.aborted) throw new Error("FILE_PEER_CANCELLED");
             if (requireDirectStream && !hasDirectStream(device)) return null;
+            streams.current.set(id, { device, remote });
+            closeLocal = createLocalClose(id);
           } else if (requireDirectStream) {
             mobileDebugLog("debug", "files", "direct transfer skipped", {
               trace,
@@ -707,6 +722,7 @@ export function PeerFileTransport() {
           if (!current() || signal?.aborted)
             throw new Error("FILE_PEER_CANCELLED");
           step = "offer";
+          closeLocal = createLocalClose(id);
           const sdp = await command("offer", [
             id,
             servers,
@@ -736,6 +752,7 @@ export function PeerFileTransport() {
           }
           connection = {
             id,
+            closeLocal,
             remote,
             device,
             rpc: caps.streaming === true,
@@ -746,6 +763,7 @@ export function PeerFileTransport() {
             path: 'unknown',
             reuseMs: filePeerReuseMs(caps.idleMs, caps.sessionBound),
           };
+          transferConnection = connection;
           mobileDebugLog("debug", "files", "direct transfer connected", {
             trace,
             ms: Date.now() - startedAt,
@@ -894,7 +912,7 @@ export function PeerFileTransport() {
             slow = true;
             mobileDebugLog('debug', 'files', 'slow transfer fallback', { trace, reason, path: connection?.path });
             rejectReceive(id, 'FILE_PEER_SLOW');
-            void command('close', [id]).catch(() => {});
+            closeLocal?.();
           }
           if (slow || sampling) return;
           sampling = true;
@@ -1042,10 +1060,13 @@ export function PeerFileTransport() {
           if (target?.exists) target.delete();
         } catch {
         }
-        if (complete && current()) scheduleIdle();
-        else {
-          close();
-          if (transportCurrent()) void command("close", [id]).catch(() => {});
+        if (transferConnection) {
+          if (connection === transferConnection) {
+            if (complete && current()) scheduleIdle();
+            else close();
+          }
+        } else {
+          closeLocal?.();
           if (remote && liveOwner.current === transportOwner)
             void link.invoke(device, FILE_PEER_CHANNEL, [
               { action: 'close', connection: remote },

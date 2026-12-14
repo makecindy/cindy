@@ -115,10 +115,11 @@ import {
   hydrateGroupThreadTabState,
 } from '@/features/bots/botGroupSidebarSession';
 import { ThreadPanel } from '@/features/bots/ThreadPanel';
-import { preloadBotGroupDetail } from '@/features/bots/botGroupDetailCache';
+import { beginBotGroupDetailRead, clearBotGroupDetails, preloadBotGroupDetail } from '@/features/bots/botGroupDetailCache';
 import { __resetTabHostingForTest } from '../lib/tabHosting';
 import {
   __testing as dataOwnerTesting,
+  getDataOwnerGeneration,
   setDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { DmThreadTabBody } from '../plugins/dm-thread/DmThreadTabBody';
@@ -631,5 +632,63 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
         topicKey: groupThreadTopicKey(groupId, 'root-main'),
       }),
     );
+  });
+
+  it('reuses a live cached group detail in GroupThreadTabBody without an immediate getBotGroup reload', async () => {
+    clearBotGroupDetails();
+    setDataOwnerGeneration('user-cached', 1);
+    const getBotGroup = vi.fn(async () => ({ ok: true, group: { id: 'g-cached', members: [], messages: [], round: { status: 'idle', speakers: [] } } }));
+    let onChanged: ((payload: { groupId?: string; change?: string }, stamp?: unknown) => void) | undefined;
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      ...(window as unknown as { electronAPI: Record<string, unknown> }).electronAPI,
+      maker: {
+        listBotGroups: vi.fn(async () => ({ ok: true, groups: [] })),
+        getBotGroup,
+        onBotGroupChanged: vi.fn((cb) => {
+          onChanged = cb;
+          return () => {};
+        }),
+        chatServer: {
+          mask: vi.fn(async () => ({ ok: true, masked: false })),
+          mentions: vi.fn(async () => ({ ok: true, mentions: [] })),
+        },
+      },
+    };
+    const commit = beginBotGroupDetailRead(getDataOwnerGeneration(), 'g-cached', false);
+    commit({
+      id: 'g-cached',
+      name: 'Cached Group',
+      serverBacked: true,
+      members: [],
+      messages: [],
+      round: { status: 'idle', speakers: [] },
+    } as never);
+
+    render(
+      <GroupThreadTabBody
+        state={{ groupId: 'g-cached', rootId: 'root-cached', title: 'Topic' }}
+        ctx={{
+          tabId: 't-cached',
+          sessionId: botGroupSidebarSessionId('g-cached'),
+          workdir: '',
+          remoteHostId: null,
+          patchState: vi.fn(),
+          onVisibilityChange: () => () => {},
+          setCloseInterceptor: () => () => {},
+        }}
+      />,
+      { wrapper: ConfirmDialogProvider },
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-chat-thread-panel').textContent).toBe('g-cached:root-cached');
+    });
+    expect(getBotGroup).not.toHaveBeenCalled();
+
+    act(() => {
+      onChanged?.({ groupId: 'g-cached', change: 'messages' }, { dataOwnerId: 'user-cached', generation: 1 });
+    });
+    expect(getBotGroup).not.toHaveBeenCalled();
+    clearBotGroupDetails();
   });
 });

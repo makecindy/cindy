@@ -1,3 +1,4 @@
+import { chatMessageMentions } from '../session/botGroupMentions';
 import { botGroupMentionAudience } from '@cindy/maker-shared/botGroupMentions';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupMessageHeadline, canDeleteBotGroupMessage, chatGroupNotificationPreference, botGroupStopRunEpoch, botGroupExecutionThreadScope, canStopBotGroupWork, canStopBotGroupPlan, isBotGroupThreadShareAllowed, normalizeBotGroupTopicTitle, type BotGroupChatMode, type BotGroupTopicPostPermission } from '@cindy/maker-shared/botGroupChat';
 import { botGroupPictureAvatar, botGroupPictureUrl, readBotGroupProcessCard, type BotGroupMention } from '@cindy/maker-shared/botGroupChat';
@@ -450,12 +451,6 @@ function chatMemberIdentity(member: ChatMember, members: readonly ChatMember[], 
   return { botId: member.id, name: memberName(member, members, selfId), ...chatMemberAvatar(avatar), avatarColor: '' };
 }
 
-function chatMessageMentions(message: ChatMessage): BotGroupMention {
-  return { all: message.mentionAudience === 'humans' || message.mentionAudience === 'everyone',
-    ...(message.mentionAudience === 'bots' || message.mentionAudience === 'everyone' ? { allBots: true } : {}),
-    botIds: message.mentions ?? [] };
-}
-
 export function chatGroupView(
   serverPage: ChatPage,
   selfId: string,
@@ -604,11 +599,12 @@ export function chatGroupView(
     return { replies: replies.slice(0, 2).reverse().map(preview),
       responders: replies.filter(reply => { if (authors.has(reply.authorId)) return false; authors.add(reply.authorId); return true; }).slice(0, 3).reverse().map(preview) };
   };
-  const threadUnreadFor = (rootId: string) => {
+  const threadReadSeq = (rootId: string) =>
+    BigInt(chatCursor(page.snapshot.reads?.find(read => read.thread_key === rootId)?.read_seq ?? '0'));
+  const threadUnreadFor = (rootId: string, read = threadReadSeq(rootId)) => {
     if (!page.snapshot.reads) return undefined;
-    const read = page.snapshot.reads.find(read => read.thread_key === rootId)?.read_seq ?? '0';
     const unread = page.snapshot.messages.filter(reply => reply.threadRootId === rootId && !reply.deleted && reply.origin !== 'system'
-      && reply.origin !== 'import' && reply.authorId !== selfId && BigInt(chatCursor(reply.seq)) > BigInt(chatCursor(read)));
+      && reply.origin !== 'import' && reply.authorId !== selfId && BigInt(chatCursor(reply.seq)) > read);
     const latest = unread.reduce((max, reply) => Math.max(max, Number(chatCursor(reply.seq))), 0);
     const mentionReadIds = page.snapshot.mentionReadIds;
     return {
@@ -631,6 +627,11 @@ export function chatGroupView(
       }
     }
     for (const update of page.messageUpdates ?? []) if (update.deleted) poolById.set(update.id, update);
+    const isTopicMode = room.chat_mode === 'topic';
+    const isStandaloneTopicRoot = (message: ChatMessage) =>
+      !message.threadRootId && !message.deleted && message.origin !== 'system'
+      && !readBotGroupThreadShareCard(message)
+      && !message.content.some(block => block.type === 'card' && block.namespace === 'cindy.plan');
     const rootIds = new Set<string>();
     const repliesByRoot = new Map<string, ChatMessage[]>();
     for (const message of poolById.values()) {
@@ -641,7 +642,7 @@ export function chatGroupView(
           list.push(message);
           repliesByRoot.set(message.threadRootId, list);
         }
-      } else if ((!message.deleted || retainedRoot(message)) && (message.replyCount ?? 0) > 0) {
+      } else if ((!message.deleted || retainedRoot(message)) && ((message.replyCount ?? 0) > 0 || (isTopicMode && isStandaloneTopicRoot(message)))) {
         rootIds.add(message.id);
       }
     }
@@ -675,7 +676,7 @@ export function chatGroupView(
       const root = poolById.get(rootId);
       if (root?.deleted && !retainedRoot(root)) continue;
       const replies = (repliesByRoot.get(rootId) ?? []).sort(compareSeqDesc);
-      if (root && (root.replyCount ?? 0) === 0 && replies.length === 0) continue;
+      if (root && (root.replyCount ?? 0) === 0 && replies.length === 0 && !(isTopicMode && isStandaloneTopicRoot(root))) continue;
       const latest = replies[0];
       const participated = (root ? isSelfActivity(root) : false) || replies.some(isSelfActivity);
       const mentions = [
@@ -685,7 +686,13 @@ export function chatGroupView(
         && message.mentions?.includes(selfId)
         && message.mentionAudience !== 'humans'
         && message.mentionAudience !== 'everyone').sort(compareSeqDesc);
-      const latestMention = mentions[0];
+      const read = threadReadSeq(rootId);
+      const unread = threadUnreadFor(rootId, read) ?? { count: 0, mentioned: false };
+      const unreadMention = unread.mentioned && page.snapshot.mentionReadIds?.length
+        ? mentions.find(message => message.threadRootId === rootId && message.origin !== 'import'
+          && BigInt(chatCursor(message.seq)) > read && !page.snapshot.mentionReadIds?.includes(message.id))
+        : undefined;
+      const latestMention = unreadMention ?? mentions[0];
       const seenResponders = new Set<string>();
       const responders = replies.filter(reply => {
         if (seenResponders.has(reply.authorId)) return false;
@@ -701,7 +708,7 @@ export function chatGroupView(
         ...(root && !root.deleted && root.origin !== 'system' ? [root] : []),
       ]);
       const rootCreatedAt = root ? Date.parse(root.createdAt) : undefined;
-      const rootPlainText = root && !root.deleted ? plainTextFor(root) : '';
+      const rootPlainText = root && !root.deleted ? (root.title?.trim() || plainTextFor(root)) : '';
       const rootFallback = root && !root.deleted && !rootPlainText ? describeBotGroupThreadRootFallback(root) : null;
       summaries.push({
         rootId,
@@ -712,7 +719,7 @@ export function chatGroupView(
         ...(rootFallback ? { rootKind: rootFallback.kind } : {}),
         ...(rootCreatedAt !== undefined && Number.isFinite(rootCreatedAt) ? { rootCreatedAt } : {}),
         replyCount: Math.max(root?.replyCount ?? 0, replies.length),
-        unread: threadUnreadFor(rootId) ?? { count: 0, mentioned: false },
+        unread,
         following: followed.has(rootId),
         ...(participated ? { participated: true } : {}),
         ...(mentions.length > 0 ? { mentionedMe: true } : {}),
@@ -2201,7 +2208,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         const root = row.root;
         if (!root || (root.deleted && (options.chatMode !== 'topic' || row.replyCount <= 0))) continue;
         const rootCreatedAt = Date.parse(root.createdAt);
-        const rootPlainText = plainTextFor(root);
+        const rootPlainText = root.deleted ? '' : (root.title?.trim() || plainTextFor(root));
         const rootFallback = !root.deleted && !rootPlainText ? describeBotGroupThreadRootFallback(root) : null;
         const latest = row.latestReply;
         const mention = row.lastMention;

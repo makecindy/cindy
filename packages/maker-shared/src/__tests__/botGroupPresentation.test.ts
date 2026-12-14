@@ -41,6 +41,9 @@ import {
   formatBotGroupThreadRootTitle,
   hasActionableGroupThreads,
   isBotGroupThreadActionable,
+  botGroupThreadPreview,
+  runningBotGroupThreadIds,
+  includeRunningThreadRoots,
   isBotGroupThreadMine,
   pickBotGroupThreadDisplayRefs,
 } from '../botGroupPresentation.js';
@@ -50,7 +53,7 @@ import {
   ambiguousBotGroupMentionLabels, BOT_GROUP_BROADCAST_MENTION_LABELS, resolveBotGroupMentions,
   splitBotGroupRelaySteps, stripLeadingBotGroupMentions,
 } from '../botGroupMentions.js';
-import { botGroupDeletedThreadRootIds, botGroupMessageHeadline, botGroupThreadMutationSignature, botGroupThreadReadSignature, canDeleteBotGroupMessage, canPostNewBotGroupTopic, chatGroupTalkRouteKey, groupLaneOfRouteKey, isBotGroupThreadShareAllowed, isChatOnlyGroupLane, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, normalizeBotGroupTopicTitle, resolveBotGroupEffectiveThreadRootId, BOT_GROUP_RUNTIME_FAILURE_CODES, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
+import { botGroupThreadMentionReads, botGroupDeletedThreadRootIds, botGroupMessageHeadline, botGroupThreadMutationSignature, botGroupThreadReadSignature, canDeleteBotGroupMessage, canPostNewBotGroupTopic, chatGroupTalkRouteKey, groupLaneOfRouteKey, isBotGroupThreadShareAllowed, isChatOnlyGroupLane, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, normalizeBotGroupTopicTitle, resolveBotGroupEffectiveThreadRootId, BOT_GROUP_RUNTIME_FAILURE_CODES, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
 
 it('labels eligible group computers from the directory without changing their routing IDs', () => {
   const computers = ['c', 'a', 'b'].map(id => ({ id, name: id }));
@@ -899,6 +902,77 @@ describe('in-group thread index filtering and quiet unread projection', () => {
     thread({ rootId: 'followed-unread', following: true, unread: { count: 3, mentioned: false, latest: 12 }, lastReply: { authorName: 'Eve', text: 'New build ready', createdAt: 400 } }),
     thread({ rootId: 'unrelated', unread: { count: 4, mentioned: false }, lastReply: { authorName: 'Frank', text: 'Lunch plans', createdAt: 500 } }),
   ];
+
+  it('uses one unread mention for preview and focus only in mine, then returns to the visible tail', () => {
+    const row = thread({
+      rootId: 'billing', mentionedMe: true, unread: { count: 2, mentioned: true },
+      lastMention: { messageId: 'm1', authorName: 'Alice', text: '@me\nverify', createdAt: 10 },
+      lastReply: { authorName: 'Bob', text: 'invoice.pdf', createdAt: 20 },
+    });
+    expect(botGroupThreadPreview(row, 'mine')).toEqual({ authorName: 'Alice', text: '@me verify', focusMessageId: 'm1' });
+    const latest = { authorName: 'Bob', text: 'invoice.pdf', focusMessageId: undefined };
+    expect(botGroupThreadPreview(row, 'all')).toStrictEqual(latest);
+    expect(botGroupThreadPreview({ ...row, unread: { count: 0, mentioned: false } }, 'mine')).toStrictEqual(latest);
+    expect(botGroupThreadPreview({ ...row, lastMention: null }, 'mine')).toStrictEqual(latest);
+    expect(botGroupThreadPreview({ ...row, lastReply: null }, 'all')).toBeNull();
+  });
+
+  it('excludes an individually read mention and focuses only an available unread alternative in the same thread', () => {
+    const stale = threads[2]!;
+    const remaining = { ...stale, lastMention: { messageId: 'earlier', authorName: 'Sam', text: '@me first', createdAt: 120 } };
+    const reads = botGroupThreadMentionReads('unread-mention:1:0#m-new,other', [remaining]);
+    expect(botGroupThreadPreview(stale, 'mine', reads)).toEqual({ authorName: 'Sam', text: '@me first', focusMessageId: 'earlier' });
+    expect(botGroupThreadPreview(stale, 'all', reads)?.text).toBe('@me deploy now');
+    expect(botGroupThreadPreview({ ...stale, rootId: 'other' }, 'mine', reads)).toBeNull();
+    expect(botGroupThreadPreview(stale, 'mine', botGroupThreadMentionReads('#m-new,earlier', [remaining]))).toBeNull();
+  });
+
+  it('only fills a visible active root missing from the index before its first reply', () => {
+    const root: BotGroupMessageView = {
+      id: 'first', sequence: 1, kind: 'message', authorKind: 'user', isSelf: true, authorBotId: null,
+      authorName: 'Jo', title: 'Report', content: 'Build a report', noticeCode: null, planId: null,
+      files: [], attachments: [], mentions: { all: false, botIds: [] }, createdAt: 100,
+    };
+    const ids = new Set(['first', 'deleted', 'other', 'old', 'hidden']);
+    const rows = includeRunningThreadRoots([], ids, [
+      root, { ...root, id: 'deleted', deleted: true }, { ...root, id: 'other', isSelf: false },
+      { ...root, id: 'old', replyCount: 1 }, { ...root, id: 'inactive' },
+    ]);
+    expect(rows.map(item => item.rootId)).toEqual(['first', 'other']);
+    expect(filterBotGroupThreads(rows, 'mine', 'report').recent).toMatchObject([{ rootId: 'first', rootText: 'Report' }]);
+    const named = { ...root, isSelf: false, mentions: { all: false, botIds: ['viewer'] } };
+    const mine = (message: BotGroupMessageView, viewer: string) =>
+      filterBotGroupThreads(includeRunningThreadRoots([], ids, [message], { selfActorId: viewer }), 'mine', '');
+    expect(mine(named, 'viewer').recent).toMatchObject([{ rootId: 'first', mentionedMe: true, unread: { count: 0 } }]);
+    expect(mine(named, 'other').recent).toEqual([]);
+    expect(mine({ ...named, mentions: { ...named.mentions, all: true } }, 'viewer').recent).toEqual([]);
+    const followed = (threadReadSignature: string, followOverrides?: ReadonlyMap<string, boolean>) =>
+      filterBotGroupThreads(includeRunningThreadRoots([], ids, [{ ...root, isSelf: false }], {
+        threadReadSignature, followOverrides,
+      }), 'mine', '').recent;
+    expect(followed('FIRST:0:1#')).toMatchObject([{ rootId: 'first', following: true, unread: { count: 0 } }]);
+    expect(followed('first:0:0|other:0:1')).toEqual([]);
+    expect(followed('first:0:1', new Map([['first', false]]))).toEqual([]);
+    const indexed = [thread({ rootId: 'first' })];
+    expect(includeRunningThreadRoots(indexed, ids, [root])).toBe(indexed);
+    expect(includeRunningThreadRoots([], new Set(), [root])).toEqual([]);
+  });
+
+  it('retains a topic until its final running speaker finishes, excluding main, unknown and inactive work', () => {
+    const speaker = { botId: 'a', sessionId: null, activity: 'reply', executionStatus: 'running', threadRootId: 't' } as const;
+    const round = { status: 'running' as const, canContinue: false };
+    const other = { ...speaker, botId: 'b' };
+    expect([...runningBotGroupThreadIds({ ...round, speakers: [
+      speaker, other, { ...speaker, threadRootId: null }, { ...speaker, threadRootId: undefined },
+      { ...speaker, threadRootId: 'queue', executionStatus: 'queued' },
+      { ...speaker, threadRootId: 'waiting', executionStatus: 'needs_input' },
+      { ...speaker, threadRootId: 'stopped', stopping: true },
+      { ...speaker, threadRootId: 'unknown', executionStatus: undefined },
+    ] })]).toEqual(['t']);
+    expect([...runningBotGroupThreadIds({ ...round, speakers: [other] })]).toEqual(['t']);
+    expect(runningBotGroupThreadIds({ ...round, speakers: [] }).size).toBe(0);
+    expect(runningBotGroupThreadIds({ ...round, speakers: [speaker], status: 'idle' }).size).toBe(0);
+  });
 
   it('keeps participated and read @mentions discoverable under mine while keeping notifications quiet', () => {
     expect(isBotGroupThreadMine(threads[0]!)).toBe(true);

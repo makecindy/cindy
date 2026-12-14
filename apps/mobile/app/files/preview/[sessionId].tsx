@@ -97,6 +97,7 @@ import { iconSize, iconStroke, radius, spacing, typeScale } from '@/theme/tokens
 const MAX_RENDERED_LINES = 5000;
 const NOTICE_DISMISS_MS = 2500;
 const PDF_PREVIEWS_INLINE = pdfPreviewsInline(Platform.OS);
+const MARKDOWN_BACK_GESTURE_DISTANCE = { end: 44 };
 
 type TextPreviewState =
   | { status: 'loading' }
@@ -624,9 +625,13 @@ function RemoteFilePreviewContent() {
         singleAbsPath ?? initialRelPath,
         /\.pdf$/i.test(singleAbsPath ?? initialRelPath) ? 'pdf' : undefined,
       );
+  const markdownOwnsSwipe = Platform.OS === 'ios' && markdownPagerPageKey === current?.key;
   const previewScreenOptions = useMemo(
-    () => ({ fullScreenGestureEnabled: disableFullScreenPopGesture ? false : undefined }),
-    [disableFullScreenPopGesture],
+    () => ({
+      fullScreenGestureEnabled: disableFullScreenPopGesture ? false : undefined,
+      gestureResponseDistance: markdownOwnsSwipe ? MARKDOWN_BACK_GESTURE_DISTANCE : undefined,
+    }),
+    [disableFullScreenPopGesture, markdownOwnsSwipe],
   );
 
   if (!current || !siblings) {
@@ -1682,28 +1687,31 @@ function ImagePreviewPage({
   }, [visible, fullUrl, onOpenLightbox]);
 
   const displayUri = fullUrl ?? thumbUri;
+  const retryAction = {
+    accessibilityLabel: t('files.preview.a11yRetryOriginal'),
+    label: t('files.preview.retry'),
+    onPress: () => {
+      setFailure(null);
+      setAttempt(attempt + 1);
+    },
+    testID: 'filePreview.imageRetry',
+  };
   return (
-    <Pressable
-      accessibilityLabel={t('files.preview.a11yViewImage', { name: item.name })}
-      disabled={!displayUri}
-      onPress={() => displayUri && onOpenLightbox(fullUrl ?? displayUri)}
-      style={styles.imagePage}
-      testID="filePreview.imagePage"
-    >
+    <View style={styles.imagePage} testID="filePreview.imagePage">
       {displayUri ? (
-        <Image contentFit="contain" recyclingKey={displayUri} source={{ uri: displayUri }} style={styles.imageFull} />
+        <Pressable
+          accessibilityLabel={t('files.preview.a11yViewImage', { name: item.name })}
+          accessibilityRole="button"
+          onPress={() => onOpenLightbox(displayUri)}
+          style={styles.imageFull}
+        >
+          <Image contentFit="contain" recyclingKey={displayUri} source={{ uri: displayUri }} style={styles.imageFull} />
+        </Pressable>
       ) : failure ? (
         <View style={styles.imageStateWrap} testID="filePreview.imageError">
           <GenericGlyph name={item.name} />
           <Text style={styles.hintText}>{t('files.preview.fetchOriginalFailed', { detail: failure })}</Text>
-          <MainWindowActionButton
-            action={{
-              accessibilityLabel: t('files.preview.a11yRetryOriginal'),
-              label: t('files.preview.retry'),
-              onPress: () => setAttempt((n) => n + 1),
-              testID: 'filePreview.imageRetry',
-            }}
-          />
+          <MainWindowActionButton action={retryAction} />
         </View>
       ) : (
         <View style={styles.imageStateWrap} testID="filePreview.imageLoading">
@@ -1712,11 +1720,20 @@ function ImagePreviewPage({
         </View>
       )}
       {displayUri && !fullUrl ? (
-        <Text style={styles.imageUpgradeHint}>
-          {failure ? t('files.preview.originalFailedThumb') : t('files.preview.fetchingOriginalHint')}
-        </Text>
+        <View pointerEvents="box-none" style={styles.imageUpgradeNotice}>
+          <View pointerEvents="none">
+            <Text style={styles.imageUpgradeHint}>
+              {failure ? t('files.preview.originalFailedThumb') : t('files.preview.fetchingOriginalHint')}
+            </Text>
+          </View>
+          {failure || attempt > 0 ? (
+            <View>
+              <MainWindowActionButton action={{ ...retryAction, busy: !failure }} />
+            </View>
+          ) : null}
+        </View>
       ) : null}
-    </Pressable>
+    </View>
   );
 }
 
@@ -1869,14 +1886,18 @@ const makeStyles = (colors: ThemeColors) => {
       lineHeight: lineHeight.caption,
     },
     avPlayer: { flex: 1, width: '100%' },
-    imageUpgradeHint: {
+    imageUpgradeNotice: {
+      alignItems: 'center',
       bottom: spacing.md,
+      gap: spacing.xs,
+      position: 'absolute',
+      width: '100%',
+    },
+    imageUpgradeHint: {
       color: colors.textTertiary,
       fontSize: typeScale.footnote,
       lineHeight: lineHeight.caption,
-      position: 'absolute',
       textAlign: 'center',
-      width: '100%',
     },
     pdfView: { flex: 1 },
     bigPage: {
