@@ -640,6 +640,7 @@ export interface BotsReplaceCanonicalSessionArgs {
   expectedCanonicalSessionId: string | null;
   compatibilityMissingCanonicalSessionId?: string | null;
   expectedProfileVersion: number;
+  allowRotateActive?: boolean;
   session: {
     id: string;
     title: string;

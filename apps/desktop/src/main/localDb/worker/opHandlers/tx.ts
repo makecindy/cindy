@@ -647,6 +647,7 @@ function botsReplaceCanonicalSession(
           'compatibilityMissingCanonicalSessionId',
         );
   const expectedVersion = expectNumber(p.expectedProfileVersion, 'expectedProfileVersion');
+  const allowRotateActive = p.allowRotateActive === true;
   const s = asRecord(p.session, 'session');
   const now = expectNumber(p.now, 'now');
   return db.transaction(() => {
@@ -688,7 +689,7 @@ function botsReplaceCanonicalSession(
       const previous = db
         .prepare('SELECT status FROM sessions WHERE id = ?')
         .get(canonicalSessionId) as { status: string } | undefined;
-      if (previous && previous.status !== 'deleted') {
+      if (previous && previous.status !== 'deleted' && !allowRotateActive) {
         return { created: false, canonicalSessionId, archivedCanonicalSessionId: null };
       }
     }
@@ -724,9 +725,11 @@ function botsReplaceCanonicalSession(
       now,
       botId,
     );
-    const canonicalEventType = canonicalSessionId || missingCanonicalSessionId
-      ? 'canonical-recovered'
-      : 'canonical-created';
+    const canonicalEventType = allowRotateActive && canonicalSessionId
+      ? 'canonical-rotated'
+      : canonicalSessionId || missingCanonicalSessionId
+        ? 'canonical-recovered'
+        : 'canonical-created';
     db.prepare(
       `INSERT INTO bot_lifecycle_events
       (id, bot_id, session_id, event_type, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)`,

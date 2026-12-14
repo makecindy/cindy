@@ -853,4 +853,50 @@ describe('Bot named worker transactions', () => {
     });
   });
 
+  it('rotates an active canonical session into history only when allowRotateActive is true', () => {
+    tx(db, { name: 'bots.createProfile', args: {
+      id: 'rotate-bot', displayName: 'Rotate Bot', description: '', avatar: '', avatarColor: 'blue',
+      identitySource: 'identity', capabilitiesJson: JSON.stringify({ modelChain: [] }), now: 1,
+    } });
+    const first = tx(db, { name: 'bots.replaceCanonicalSession', args: {
+      botId: 'rotate-bot', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+      session: { id: 'rotate-session-1', title: 'Rotate Bot', workingDir: '/tmp/rotate-1',
+        workspaceKind: 'dialogue', model: 'temporary', effort: 'high', permissionMode: 'ask',
+        agentKind: 'codex', remoteHostId: null, providerId: null, extraDirs: '[]',
+        source: 'bot', createdAt: 2, updatedAt: 2 }, now: 2,
+    } });
+    expect(first).toEqual({ created: true, canonicalSessionId: 'rotate-session-1', archivedCanonicalSessionId: null });
+
+    const skippedWithoutFlag = tx(db, { name: 'bots.replaceCanonicalSession', args: {
+      botId: 'rotate-bot', expectedCanonicalSessionId: 'rotate-session-1', expectedProfileVersion: 1,
+      session: { id: 'rotate-session-ignored', title: 'Rotate Bot', workingDir: '/tmp/rotate-ignored',
+        workspaceKind: 'dialogue', model: 'temporary', effort: 'high', permissionMode: 'ask',
+        agentKind: 'codex', remoteHostId: null, providerId: null, extraDirs: '[]',
+        source: 'bot', createdAt: 3, updatedAt: 3 }, now: 3,
+    } });
+    expect(skippedWithoutFlag).toEqual({ created: false, canonicalSessionId: 'rotate-session-1', archivedCanonicalSessionId: null });
+
+    const rotated = tx(db, { name: 'bots.replaceCanonicalSession', args: {
+      botId: 'rotate-bot', expectedCanonicalSessionId: 'rotate-session-1', expectedProfileVersion: 1,
+      allowRotateActive: true,
+      session: { id: 'rotate-session-2', title: 'Rotate Bot', workingDir: '/tmp/rotate-2',
+        workspaceKind: 'dialogue', model: 'temporary', effort: 'high', permissionMode: 'ask',
+        agentKind: 'codex', remoteHostId: null, providerId: null, extraDirs: '[]',
+        source: 'bot', createdAt: 4, updatedAt: 4 }, now: 4,
+    } });
+    expect(rotated).toEqual({ created: true, canonicalSessionId: 'rotate-session-2', archivedCanonicalSessionId: 'rotate-session-1' });
+    expect(db.prepare('SELECT canonical_session_id FROM bot_profiles WHERE id = ?').pluck().get('rotate-bot'))
+      .toBe('rotate-session-2');
+    expect(db.prepare('SELECT status FROM sessions WHERE id = ?').pluck().get('rotate-session-1'))
+      .toBe('archived');
+    expect(db.prepare('SELECT status FROM sessions WHERE id = ?').pluck().get('rotate-session-2'))
+      .toBe('active');
+    expect(db.prepare('SELECT role, archived_at FROM bot_session_links WHERE session_id = ?').get('rotate-session-1'))
+      .toEqual({ role: 'history', archived_at: 4 });
+    expect(db.prepare('SELECT role, archived_at FROM bot_session_links WHERE session_id = ?').get('rotate-session-2'))
+      .toEqual({ role: 'canonical', archived_at: null });
+    expect(db.prepare('SELECT event_type FROM bot_lifecycle_events WHERE session_id = ?').pluck().get('rotate-session-2'))
+      .toBe('canonical-rotated');
+  });
+
 });

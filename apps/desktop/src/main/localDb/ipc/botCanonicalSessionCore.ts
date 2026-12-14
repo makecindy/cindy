@@ -19,6 +19,7 @@ export interface CreateBotCanonicalSessionInput {
   expectedCanonicalSessionId: string | null;
   expectedProfileVersion: number;
   recoverMissingOnly?: boolean;
+  allowRotateActive?: boolean;
 }
 
 export type CreateBotCanonicalSessionResult = {
@@ -98,6 +99,9 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
     if (!Number.isInteger(input.expectedProfileVersion) || input.expectedProfileVersion < 1) {
       throwIpcError('INVALID_PARAMS', 'expectedProfileVersion 必须是正整数');
     }
+    if (input.recoverMissingOnly && input.allowRotateActive) {
+      throwIpcError('INVALID_PARAMS', 'recoverMissingOnly 与 allowRotateActive 不能同时启用');
+    }
     const expectedProfileVersion = input.expectedProfileVersion;
     owner.assertCurrent();
     const client = owner.client;
@@ -169,6 +173,7 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
         expectedCanonicalSessionId: recoverableCompatibilityMirror ? null : expectedCanonicalSessionId,
         compatibilityMissingCanonicalSessionId: recoverableCompatibilityMirror ? expectedCanonicalSessionId : null,
         expectedProfileVersion,
+        ...(input.allowRotateActive ? { allowRotateActive: true } : {}),
         session: botSessionPayload(insertRow),
         now,
       }, undefined, owner.assertWritable);
