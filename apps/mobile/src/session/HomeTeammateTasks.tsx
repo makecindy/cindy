@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { memo, useState, type ReactNode } from 'react';
 import { LayoutAnimation, Pressable, StyleSheet, View } from 'react-native';
 import { ChevronDown, ChevronRight, Circle, CircleCheck, Clock } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
@@ -40,7 +40,7 @@ const MINI_AVATAR_SIZE = iconSize.lg;
 const GLYPH_SLOT_SIZE = iconSize.md;
 const PARTNER_ROW_AVATAR_SIZE = TEAMMATE_AVATAR.row;
 
-function animateExpandToggle() {
+export function animateExpandToggle() {
   if (typeof LayoutAnimation?.configureNext === 'function' && LayoutAnimation.Presets?.easeInEaseOut) {
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
   }
@@ -122,7 +122,7 @@ export const MobileTaskStatusGlyph = memo(function MobileTaskStatusGlyph({
   );
 });
 
-const TaskRowAge = memo(function TaskRowAge({ timestampMs }: { timestampMs: number }) {
+export const TaskRowAge = memo(function TaskRowAge({ timestampMs }: { timestampMs: number }) {
   const styles = useThemedStyles(makeStyles);
   const { t } = useTranslation();
   const now = useMinuteNow();
@@ -138,18 +138,24 @@ const TaskRowAge = memo(function TaskRowAge({ timestampMs }: { timestampMs: numb
   );
 });
 
+export function useTeammateTaskStyles() {
+  return useThemedStyles(makeStyles);
+}
+
 export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
   teammateKey,
   summary,
   expanded,
   lastPartner,
   onOpenTask,
+  children,
 }: {
   teammateKey: string;
-  summary: MobileTeammateTasksSummary;
+  summary?: MobileTeammateTasksSummary;
   expanded: boolean;
   lastPartner: boolean;
-  onOpenTask(session: RemoteSession): void;
+  onOpenTask?(session: RemoteSession): void;
+  children?: ReactNode;
 }) {
   const { t } = useTranslation();
   const { colors, mode } = useTheme();
@@ -160,8 +166,8 @@ export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
   const activeFill = resolveSidebarActiveFill(colors, mode, wallpaper);
   const [showAll, setShowAll] = useState(false);
 
-  const tasks = summary.sidebarTasks;
-  if (tasks.length === 0 || !expanded) return null;
+  const tasks = onOpenTask && summary ? summary.sidebarTasks : [];
+  if ((!tasks.length && !children) || !expanded) return null;
 
   const limit = showAll ? MAX_NESTED_EXPANDED : MAX_NESTED_PREVIEW;
   const visibleTasks = tasks.slice(0, limit);
@@ -182,7 +188,7 @@ export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
             accessibilityRole="button"
             accessibilityLabel={title}
             accessibilityState={activeSelection.highlightSidebarSelection ? { selected: active } : undefined}
-            onPress={() => onOpenTask(item.session)}
+            onPress={() => onOpenTask?.(item.session)}
             style={({ pressed }) => [
               styles.nestedRow,
               activeSelection.highlightSidebarSelection && styles.sidebarTaskRow,
@@ -228,6 +234,7 @@ export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
           </Text>
         </Pressable>
       ) : null}
+      {children}
     </View>
   );
 });

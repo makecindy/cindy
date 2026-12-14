@@ -4,9 +4,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const selection = createContext<'none' | 'custom'>('none');
 const h = vi.hoisted(() => ({ selected: 'none' as 'none' | 'custom', mode: 'light' as 'dark' | 'light', awaiting: new Set<string>(), unread: new Set<string>(),
-  listeners: new Set<() => void>(), rowRenders: [] as string[] }));
+  listeners: new Set<() => void>(), rowRenders: [] as string[], query: vi.fn() }));
+vi.mock('@/session/useRemoteCompanionQuery', () => ({ useRemoteCompanionQuery: h.query }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
+  LayoutAnimation: { configureNext: vi.fn(), Presets: { easeInEaseOut: {} } },
   View: ({ children, testID, style }: any) => el('div', { 'data-testid': testID, style: Object.assign({}, ...[style].flat().filter(Boolean)) }, children),
   Pressable: ({ children, testID, accessibilityLabel, disabled, onPress, onLongPress, style }: any) => {
     if (testID?.startsWith('teammates.item.')) h.rowRenders.push(testID);
@@ -62,6 +64,7 @@ vi.mock('@/components/MobilePrimitives', () => ({ MainWindowEmptyState: ({ title
   StatusDot: ({ tone }: any) => el('i', { 'data-testid': 'status-dot', 'data-tone': tone }) }));
 vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: () => null }));
 vi.mock('lucide-react-native', () => ({
+  ChevronDown: () => null, ChevronRight: () => null, MessageSquare: () => null,
   Pin: ({ testID }: any) => el('i', { 'data-testid': testID ?? 'icon-pin' }),
   PinOff: () => null, RefreshCw: () => null, Search: () => null, X: () => null,
 }));
@@ -113,6 +116,93 @@ it.each(['dark', 'light'] as const)('backs the real companion name and reply pre
       wallpaperReadingFill(palettes[mode].surface, mode, { visibility: 100, blur: 0 }));
   }
 });
+function topicList() {
+  const row = { ...item, item: { ...item.item, links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'dm' } }] } };
+  const onSelect = vi.fn();
+  const onOpen = vi.fn();
+  const toggle = vi.fn();
+  const show = (expanded = true, online = true) => act(async () => root.render(el(Rows, {
+    items: [row] as never, isOnline: () => online, onSelect,
+    teammateKeyForRow: () => 'tm', onToggleTeammateTasks: toggle, expandedTasksByKey: { tm: expanded },
+    threads: { active: true, refreshKey: 1, onOpen },
+  })));
+  return { row, onSelect, onOpen, toggle, show };
+}
+
+it('opens an existing topic under its companion without querying collapsed rows or changing the main conversation', async () => {
+  const { row, onSelect, onOpen, toggle, show } = topicList();
+  const first = { sessionId: 'old', rootSessionId: 'dm', rootClientId: 'm1', lastReplyAt: 42, replyCount: 1 };
+  const recent = { ...first, sessionId: 'recent', rootClientId: 'm2', lastReplyAt: 162 };
+  const session = { id: 'recent', title: 'Trip details', status: 'active', source: 'bot' };
+  h.query.mockReset().mockImplementation((_device, channel, args) => ({
+    online: true,
+    value: channel === 'local-db:bots:dm-thread:list'
+      ? [first, { ...recent, sessionId: 'foreign', rootSessionId: 'another' }, recent]
+      : args[0] === 'recent' ? session : { ...session, id: args[0], title: 'Earlier plans' },
+  }));
+  const button = (id: string) => node.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
+  await show(false);
+  expect(h.query).not.toHaveBeenCalled();
+  expect(button('teammates.tasksToggle.host.bot')).not.toBeNull();
+  await act(async () => button('teammates.tasksToggle.host.bot')!.click());
+  expect(toggle).toHaveBeenCalledWith('tm', false);
+  await show(true);
+  expect(h.query).toHaveBeenCalledWith('host', 'local-db:bots:dm-thread:list', [{ botId: 'bot', rootSessionId: 'dm' }],
+    expect.objectContaining({ active: true, refreshKey: 1 }));
+  expect(node.textContent).toMatch(/Trip details.*Earlier plans/);
+  expect(h.query.mock.calls.some(([, , args]) => args[0] === 'foreign')).toBe(false);
+  await act(async () => button('home.teammateThread.recent')!.click());
+  expect(onOpen).toHaveBeenCalledWith(row, session, recent);
+  expect(onSelect).not.toHaveBeenCalled();
+  await act(async () => button('teammates.item.host.bot')!.click());
+  expect(onSelect).toHaveBeenCalledWith(row);
+  await show(true, false);
+  expect(button('home.teammateThread.recent')).toBeNull();
+  await show(false);
+  expect(button('home.teammateThread.recent')).toBeNull();
+});
+
+it('loads only visible topic titles and excludes archived, empty or mismatched sessions', async () => {
+  const topics = Array.from({ length: 8 }, (_, i) => ({
+    rootSessionId: 'dm', rootClientId: 'm' + i, sessionId: 'thread' + i, replyCount: i, lastReplyAt: i,
+  }));
+  const titles = new Set<string>();
+  h.query.mockReset().mockImplementation((_device, channel, args) => {
+    if (channel === 'local-db:bots:dm-thread:list') return { online: true, value: topics };
+    const id = args[0];
+    titles.add(id);
+    return { online: true, value: {
+      id: id === 'thread1' ? 'other' : id, title: id,
+      status: id === 'thread2' ? 'archived' : 'active', source: id === 'thread3' ? 'desktop' : 'bot',
+    } };
+  });
+  await topicList().show();
+  expect([...titles]).toEqual(['thread7', 'thread6', 'thread5']);
+  const toggle = node.querySelector<HTMLButtonElement>('[data-testid="home.teammateThreadsMore.bot"]')!;
+  await act(async () => toggle.click());
+  expect(titles.has('thread0')).toBe(false);
+  expect(node.textContent).toContain('thread4');
+  expect(node.textContent).not.toMatch(/thread[123]/);
+  await act(async () => toggle.click());
+  expect(node.textContent).not.toContain('thread4');
+});
+
+it('offers a retry for a failed topic list and keeps older hosts usable', async () => {
+  const retry = vi.fn();
+  const { show } = topicList();
+  const renderIssue = async (cause: unknown) => {
+    h.query.mockReturnValue({ online: true, value: null, error: true, cause, refresh: retry });
+    await show();
+  };
+  await renderIssue(new Error('unavailable'));
+  await act(async () => node.querySelector<HTMLButtonElement>('[data-testid="home.teammateTasks.tm"] button')!.click());
+  expect(retry).toHaveBeenCalledOnce();
+  await renderIssue({ code: 'CHANNEL_NOT_ALLOWED' });
+  expect(node.textContent).toContain('groupChat.thread.unavailableTitle');
+  expect(node.textContent).not.toContain('devices.resources.retry');
+  expect(node.querySelector('[data-testid="teammates.item.host.bot"]')).not.toBeNull();
+});
+
 it('marks an offline teammate in words, without device identity', async () => {
   await render(false);
   expect(node.textContent).not.toMatch(/Computer identity/);
