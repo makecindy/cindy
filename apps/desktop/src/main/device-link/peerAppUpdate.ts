@@ -24,6 +24,7 @@ export interface PeerAppUpdateCheckResult {
   currentVersion: string;
   targetVersion?: string;
   reason?: string;
+  channelChecked?: boolean;
 }
 
 export type PeerAppUpdateApplyResult =
@@ -40,7 +41,7 @@ export interface PeerAppUpdatePorts {
   platform: NodeJS.Platform;
   runtimeKind?: 'desktop' | 'host';
   appVersion(): string;
-  check(): Promise<PeerAppUpdateCheckResult>;
+  check(options?: { refreshChannel?: boolean }): Promise<PeerAppUpdateCheckResult>;
   apply(options: {
     expectedVersion?: string;
     beforeRelaunch: () => Promise<boolean>;
@@ -120,7 +121,7 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     ) {
       return statusCache.checked;
     }
-    const checked = await ports.check();
+    const checked = await ports.check({ refreshChannel: !useCache });
     if (checked.status === 'available' || checked.status === 'no_installable_update' || checked.status === 'unsupported') {
       statusCache = { checked, currentVersion, at: ports.now() };
     } else {
@@ -160,6 +161,7 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     const base = {
       version: PEER_APP_UPDATE_VERSION,
       currentVersion: checked.currentVersion || ports.appVersion(),
+      ...(forceRefresh && checked.channelChecked === true ? { channelChecked: true } : {}),
       platform: ports.platform,
       ...policy,
     };
@@ -199,7 +201,7 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
         return {
           ...base,
           state: 'failed',
-          errorCode: 'manifest_failed',
+          errorCode: checked.status === 'manual_download' ? 'manual_download' : 'manifest_failed',
           ...(lastErrorCode ? { lastErrorCode } : {}),
         };
     }

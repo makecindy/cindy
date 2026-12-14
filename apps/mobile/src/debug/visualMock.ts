@@ -245,6 +245,10 @@ const mockConnectionRoutes = new Map<string, DeviceConnectionReading>([
   ...managementSamples.map(({ deviceId, route }) => [deviceId, route] as const),
 ]);
 
+const mockPeerUpdatePolicies = new Map<string, {
+  autoRelaunchOnIdle: boolean;
+  autoUpdateWindow: { startHour: number; durationHours: number } | null;
+}>();
 const mockUpdatedVersions = new Map<string, string>();
 const mockPeerUpdateProgress = new Map<string, { targetVersion: string; startedAt: number }>();
 
@@ -774,7 +778,34 @@ async function visualMockInvoke<T = unknown>(
     return visualMockMachineStatus(_deviceId) as T;
   }
   if (channel === PEER_APP_UPDATE_CHANNEL) {
-    const request = args[0] as { action?: string; expectedVersion?: string } | undefined;
+    const request = args[0] as import('@cindy/device-link').PeerAppUpdateRequest | undefined;
+    if (_deviceId === VISUAL_MOCK_DEVICE_ID) {
+      const stored = mockPeerUpdatePolicies.get(_deviceId) ?? { autoRelaunchOnIdle: false, autoUpdateWindow: null };
+      if (request?.action === 'set-policy') {
+        const { action, ...patch } = request;
+        mockPeerUpdatePolicies.set(_deviceId, { ...stored, ...patch });
+      }
+      if (request?.action !== 'install') {
+        const progress = mockPeerUpdateProgress.get(_deviceId);
+        const elapsed = progress ? Date.now() - progress.startedAt : 0;
+        if (elapsed >= 7_000 && elapsed < 17_000) {
+          throw new DeviceLinkError('DEVICE_OFFLINE', 'Restarting the visual mock device');
+        }
+        const status = visualMockPeerUpdateStatus(_deviceId);
+        const live = request?.action === 'status' && request.forceRefresh && status.currentVersion === '2.4.0'
+          ? { ...status, state: 'available', targetVersion: '2.5.0' }
+          : status;
+        return {
+          ...live,
+          ...(_deviceId === VISUAL_MOCK_DEVICE_ID && request?.action === 'status' && request.forceRefresh
+            && live.state !== 'downloading' && live.state !== 'relaunching' ? { channelChecked: true } : {}),
+          ...(mockPeerUpdatePolicies.get(_deviceId) ?? stored),
+          canManageAutoUpdate: true,
+          unattendedInstallSupported: true,
+          timeZone: 'Asia/Shanghai',
+        } as T;
+      }
+    }
     if (request?.action === 'install') {
       const targetVersion = request.expectedVersion ?? '2.4.0';
       mockPeerUpdateProgress.set(_deviceId, { targetVersion, startedAt: Date.now() });

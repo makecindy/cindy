@@ -1991,11 +1991,12 @@ function agentUpdateUnsupportedReason(): string | null {
   return agentUpdateApplyBlockReason();
 }
 
-export async function checkAppUpdateForAgent(): Promise<{
+export async function checkAppUpdateForAgent(options: { refreshChannel?: boolean } = {}): Promise<{
   status: string;
   currentVersion: string;
   targetVersion?: string;
   reason?: string;
+  channelChecked?: boolean;
 }> {
   const currentVersion = app.getVersion();
   const unsupported = agentUpdateUnsupportedReason();
@@ -2008,8 +2009,10 @@ export async function checkAppUpdateForAgent(): Promise<{
   ) {
     return { status: 'downloading', currentVersion, targetVersion: downloadingVersion };
   }
-  if (currentStatus === 'ready' && readyVersion && advancesVersion(readyVersion)) {
-    return { status: 'ready', currentVersion, targetVersion: readyVersion };
+  const stagedVersion = currentStatus === 'ready' && readyChannelEpoch === updateChannelEpoch
+    && readObservedEnableBetaFromDisk() === observedEnableBeta && advancesVersion(readyVersion) ? readyVersion : undefined;
+  if (stagedVersion && !options.refreshChannel) {
+    return { status: 'ready', currentVersion, targetVersion: stagedVersion };
   }
   const manifest = await fetchAppUpdateManifest();
   if (!manifest) return { status: 'manifest_failed', currentVersion, reason: '无法读取当前渠道的更新信息。' };
@@ -2017,11 +2020,17 @@ export async function checkAppUpdateForAgent(): Promise<{
   if (relation === 'invalid') return {
     status: 'manifest_failed', currentVersion, reason: '当前渠道的更新版本信息无效。',
   };
-  if (relation === 'newer' && resolveUpdateAsset(manifest)) {
-    return { status: 'available', currentVersion, targetVersion: manifest.app.version };
+  if (relation === 'newer') {
+    if (stagedVersion === manifest.app.version) {
+      return { status: 'ready', currentVersion, targetVersion: stagedVersion, channelChecked: true };
+    }
+    if (resolveUpdateAsset(manifest)) {
+      return { status: 'available', currentVersion, targetVersion: manifest.app.version, channelChecked: true };
+    }
+    if (options.refreshChannel) return { status: 'manual_download', currentVersion, targetVersion: manifest.app.version };
   }
   return {
-    status: 'no_installable_update', currentVersion,
+    status: 'no_installable_update', currentVersion, channelChecked: relation !== 'newer',
     reason: '当前渠道没有适用于这台设备的可安装更新；也可能已是最新版本。',
   };
 }
@@ -2081,7 +2090,7 @@ export async function applyConfirmedAppUpdateForAgent(options: {
   const unsupported = agentUpdateUnsupportedReason();
   if (unsupported) return { status: 'failed', reason: unsupported, errorCode: 'unsupported' };
   if (isRelaunching || autoRelaunchInProgress) return relaunchInProgress;
-  if (currentStatus !== 'ready') {
+  if (currentStatus !== 'ready' || (options.expectedVersion && readyVersion !== options.expectedVersion)) {
     const result = await checkForUpdate();
     if (result !== 'ready') {
       return { status: 'failed', reason: AGENT_UPDATE_FAILURE_REASONS[result], errorCode: result };

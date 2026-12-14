@@ -29,6 +29,7 @@ import {
   formatPowerStatus,
   resolveLiveDeviceBusy,
 } from '@/device-link/machineStatusPresentation';
+import { isDesktopDevicePlatform } from '@/device-link/machineStatusPresentation';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { PeerUpdateConfirmModal } from '@/device-link/PeerUpdateConfirmModal';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
@@ -94,7 +95,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   const { apiFetch } = useAuth();
   const focused = useIsFocused();
   const manager = useDeviceManagement(apiFetch, focused, 'management');
-  const { status: linkStatus } = useDeviceLink();
+  const { status: linkStatus } = useDeviceLink(deviceId);
   const revoked = useRevokedDevices();
   const unresponsiveDevices = useUnresponsiveDevices();
   const deviceUnresponsive = !!deviceId && unresponsiveDevices.has(deviceId);
@@ -167,7 +168,8 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   }, [device, liveStatus, monitoring.updateEntry]);
 
   const onConfirmUpdate = useCallback(async () => {
-    if (!updateTarget || updateSubmitting) return;
+    if (!updateTarget || updateSubmitting || !canOpen || linkStatus !== 'online'
+      || updateTarget.deviceId !== deviceId) return;
     const target = updateTarget;
     setUpdateSubmitting(true);
     setUpdateModalError(null);
@@ -183,24 +185,27 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
       );
       if (result.ok) {
         setUpdateTarget(null);
-        setUpdateFeedback(
-          t(
-            result.state === 'relaunching'
-              ? 'devices.management.peerUpdate.feedback.relaunching'
-              : 'devices.management.peerUpdate.feedback.started',
-            { name: target.deviceName, version: result.targetVersion },
-          ),
-        );
-      } else if (isStalePeerUpdateTarget(result)) {
+        if (Platform.OS !== 'ios') {
+          setUpdateFeedback(
+            t(
+              result.state === 'relaunching'
+                ? 'devices.management.peerUpdate.feedback.relaunching'
+                : 'devices.management.peerUpdate.feedback.started',
+              { name: target.deviceName, version: result.targetVersion },
+            ),
+          );
+        }
+      } else if (Platform.OS === 'ios' || isStalePeerUpdateTarget(result)) {
         setUpdateTarget(null);
         setUpdateFeedback(peerUpdateErrorMessage(result, target.deviceName, t));
+        if (Platform.OS === 'ios' && !isStalePeerUpdateTarget(result)) void monitoring.checkUpdate();
       } else {
         setUpdateModalError(peerUpdateErrorMessage(result, target.deviceName, t));
       }
     } finally {
       setUpdateSubmitting(false);
     }
-  }, [monitoring, t, updateSubmitting, updateTarget]);
+  }, [canOpen, deviceId, linkStatus, monitoring, t, updateSubmitting, updateTarget]);
 
   const unknown = t('devices.management.unknown');
   const isLiveBusy = resolveLiveDeviceBusy(liveStatus, presentation?.state === 'busy');
@@ -326,7 +331,8 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   const openMcpServers = () => push({ pathname: '/settings/mcp', params: { deviceId } });
   const onCheckUpdateAgain = () => {
     setUpdateFeedback(null);
-    void monitoring.checkUpdate();
+    if (monitoring.updateEligible && linkStatus === 'online') void monitoring.checkUpdate();
+    else void onNativeRefresh();
   };
 
   const remoteDesktopLabel = t('remoteDesktop.title');
@@ -393,9 +399,15 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
           onImportSessions={canOpen ? openImportSessions : null}
           onOpenProviderShares={canOpen ? openProviderShares : null}
           onOpenMcpServers={canOpen ? openMcpServers : null}
-          update={monitoring.updateEligible ? {
+          update={!device.isSelf && isDesktopDevicePlatform(device.platform) ? {
             entry: monitoring.updateEntry,
             feedback: updateFeedback,
+            blocked: !canOpen ? heroStatusText : linkStatus !== 'online'
+              ? t('devices.management.peerUpdate.checkFailed')
+              : !monitoring.updateEligible ? t('devices.management.peerUpdate.unsupported') : null,
+            onCheckAgain: onCheckUpdateAgain,
+            policy: monitoring.updatePolicy,
+            onSavePolicy: monitoring.saveUpdatePolicy,
             submitting: updateSubmitting,
             onRequestUpdate,
           } : null}

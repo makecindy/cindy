@@ -1,3 +1,5 @@
+import { useRef, useState } from 'react';
+import { DEFAULT_AUTO_UPDATE_WINDOW_DURATION_HOURS } from '@cindy/device-link';
 import {
   Button,
   HStack,
@@ -5,11 +7,13 @@ import {
   Image,
   LabeledContent,
   List,
+  Picker,
   ProgressView,
   RNHostView,
   Section,
   Spacer,
   Text,
+  Toggle,
   VStack,
 } from '@expo/ui/swift-ui';
 import {
@@ -29,9 +33,11 @@ import {
   listSectionSpacing,
   listStyle,
   monospacedDigit,
+  pickerStyle,
   refreshable,
   scrollContentBackground,
   shapes,
+  tag,
   textSelection,
   tint,
   truncationMode,
@@ -40,7 +46,7 @@ import { useTranslation } from 'react-i18next';
 import { useTheme } from '@/theme';
 import { iconSize, spacing } from '@/theme/tokens';
 import type { DeviceInformationNativeListProps } from './DeviceInformationNativeList.types';
-import type { PeerUpdateEntry } from './peerAppUpdateStore';
+import type { MobilePeerUpdatePolicyPatch, PeerUpdateEntry } from './peerAppUpdateStore';
 
 export function DeviceInformationNativeList({
   glyph,
@@ -63,7 +69,7 @@ export function DeviceInformationNativeList({
   onDelete,
   onRefresh,
 }: DeviceInformationNativeListProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { mode, colors } = useTheme();
   const secondary = foregroundStyle({ type: 'hierarchical', style: 'secondary' });
   const tertiary = foregroundStyle({ type: 'hierarchical', style: 'tertiary' });
@@ -81,12 +87,31 @@ export function DeviceInformationNativeList({
     : update?.entry;
   const versionEntry: PeerUpdateEntry | undefined = update?.submitting ? updateEntry : appVersion.entry;
 
+  const verifiedAt = updateEntry?.kind === 'available' || updateEntry?.kind === 'up-to-date'
+    ? updateEntry.verifiedAt : undefined;
+  const verifiedTime = verifiedAt === undefined ? null : new Date(verifiedAt).toLocaleString(i18n.language, {
+    dateStyle: 'short',
+    timeStyle: 'medium',
+  });
+  const updateIssue = update?.blocked ?? (
+    updateEntry?.kind === 'unsupported'
+      ? t('devices.management.peerUpdate.unsupported')
+      : updateEntry?.kind === 'unavailable'
+        ? t(updateProblemKey(updateEntry.reason))
+        : null
+  );
+  const runningVersion = updateEntry && 'currentVersion' in updateEntry ? updateEntry.currentVersion : null;
   const updateFootnotes = update
     ? [
         updateEntry?.kind === 'updating' ? t('devices.management.peerUpdate.updatingFooter') : null,
         updateEntry?.kind === 'available' && updateEntry.busy
           ? t('devices.management.peerUpdate.confirm.busyWarning')
           : null,
+        runningVersion && updateEntry?.kind !== 'updating' && updateEntry?.kind !== 'available'
+          ? t('devices.management.peerUpdate.currentVersion', { version: runningVersion }) : null,
+        verifiedTime ? t('devices.management.peerUpdate.verifiedAt', { time: verifiedTime }) : null,
+        updateEntry?.kind === 'available' && updateEntry.legacyChannel
+          ? t('devices.management.peerUpdate.legacyChannel') : null,
         update.feedback,
       ].filter((line): line is string => Boolean(line))
     : [];
@@ -139,7 +164,7 @@ export function DeviceInformationNativeList({
           </HStack>
         </Section>
 
-        {update && (updateEntry?.kind === 'available' || updateEntry?.kind === 'updating' || update.feedback) ? (
+        {update ? (
           <Section
             title={t('devices.management.peerUpdate.sectionTitle')}
             footer={updateFootnotes.length > 0 ? (
@@ -151,7 +176,9 @@ export function DeviceInformationNativeList({
                 <Image systemName="arrow.up.circle.fill" size={iconSize.xxl} color={colors.statusReady} />
                 <VStack alignment="leading" spacing={2}>
                   <Text modifiers={[font({ textStyle: 'body', weight: 'medium' }), lineLimit(1)]}>
-                    {t('devices.management.peerUpdate.availableTitle', { version: updateEntry.targetVersion })}
+                    {t(updateEntry.legacyChannel && updateEntry.ready
+                      ? 'devices.management.peerUpdate.downloadedTitle'
+                      : 'devices.management.peerUpdate.availableTitle', { version: updateEntry.targetVersion })}
                   </Text>
                   <Text modifiers={[font({ textStyle: 'footnote' }), secondary, monospacedDigit(), lineLimit(1)]}>
                     {`${updateEntry.currentVersion} → ${updateEntry.targetVersion}`}
@@ -195,7 +222,21 @@ export function DeviceInformationNativeList({
                 </VStack>
                 <Spacer />
               </HStack>
+            ) : (
+              <Text testID="deviceInformation.peerUpdate.result">
+                {updateIssue ?? (updateEntry?.kind === 'up-to-date' && verifiedTime
+                  ? t('devices.management.peerUpdate.noAvailableNow')
+                  : t('devices.management.peerUpdate.checking'))}
+              </Text>
+            )}
+            {updateEntry?.kind !== 'updating' && !update.submitting && updateEntry?.kind !== 'checking' ? (
+              <Button
+                label={updateIssue ? t('devices.management.retry') : t('devices.management.peerUpdate.checkAgain')}
+                onPress={update.onCheckAgain}
+                testID="deviceInformation.peerUpdate.checkAgain"
+              />
             ) : null}
+            <IdleUpdatePolicyRows policy={update.policy} save={update.onSavePolicy} />
           </Section>
         ) : null}
 
@@ -317,6 +358,106 @@ export function DeviceInformationNativeList({
   );
 }
 
+function updateProblemKey(reason: string | undefined): string {
+  switch (reason) {
+    case 'ACCESS_REVOKED': return 'devices.presentation.deviceList.status.accessRevoked';
+    case 'REMOTE_DISABLED': return 'devices.presentation.deviceList.status.remoteDisabled';
+    case 'legacy_channel_unverified': return 'devices.management.peerUpdate.legacyChannel';
+    case 'DEVICE_OFFLINE': return 'devices.management.peerUpdate.computerOffline';
+    case 'restart_unverified':
+    case 'running_previous_version': return 'devices.management.peerUpdate.restartUnverified';
+    case 'manual_download':
+    case 'relaunch_not_started':
+    case 'relaunch_cancelled': return 'devices.management.peerUpdate.installUnverified';
+    default: return 'devices.management.peerUpdate.checkFailed';
+  }
+}
+
+function IdleUpdatePolicyRows({
+  policy,
+  save,
+}: {
+  policy: NonNullable<DeviceInformationNativeListProps['update']>['policy'];
+  save: NonNullable<DeviceInformationNativeListProps['update']>['onSavePolicy'];
+}) {
+  const { t } = useTranslation();
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const savingRef = useRef(false);
+  const window = policy?.autoUpdateWindow;
+
+  async function onChange(patch: MobilePeerUpdatePolicyPatch) {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    setFailed(false);
+    try {
+      setFailed(!await save(patch));
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  }
+
+  return (
+    <>
+      {policy ? (
+        <Toggle
+          label={t('devices.management.peerUpdate.idleInstall')}
+          isOn={policy.autoRelaunchOnIdle}
+          onIsOnChange={(value) => void onChange({ autoRelaunchOnIdle: value })}
+          modifiers={[disabled(saving)]}
+          testID="deviceInformation.peerUpdate.idleInstall"
+        />
+      ) : null}
+      {policy?.autoRelaunchOnIdle && policy.timeZone ? (
+        <>
+          <Picker<string>
+            label={t('devices.management.peerUpdate.windowStart')}
+            selection={window ? String(window.startHour) : 'any'}
+            onSelectionChange={(hour) => void onChange({
+              autoUpdateWindow: hour === 'any' ? null : {
+                startHour: Number(hour),
+                durationHours: window?.durationHours ?? DEFAULT_AUTO_UPDATE_WINDOW_DURATION_HOURS,
+              },
+            })}
+            modifiers={[pickerStyle('menu'), disabled(saving)]}
+            testID="deviceInformation.peerUpdate.windowStart"
+          >
+            <Text modifiers={[tag('any')]}>{t('devices.management.peerUpdate.anyTime')}</Text>
+            {Array.from({ length: 24 }, (_, hour) => (
+              <Text key={hour} modifiers={[tag(String(hour))]}>{String(hour).padStart(2, '0') + ':00'}</Text>
+            ))}
+          </Picker>
+          {window ? (
+            <Picker<string>
+              label={t('devices.management.peerUpdate.windowDuration')}
+              selection={String(window.durationHours)}
+              onSelectionChange={(hours) => void onChange({
+                autoUpdateWindow: { startHour: window.startHour, durationHours: Number(hours) },
+              })}
+              modifiers={[pickerStyle('menu'), disabled(saving)]}
+              testID="deviceInformation.peerUpdate.windowDuration"
+            >
+              {Array.from({ length: 24 }, (_, index) => index + 1).map((hours) => (
+                <Text key={hours} modifiers={[tag(String(hours))]}>
+                  {t('devices.management.peerUpdate.windowHours', { count: hours })}
+                </Text>
+              ))}
+            </Picker>
+          ) : null}
+          <Text>{t('devices.management.peerUpdate.desktopTimeZone', { zone: policy.timeZone })}</Text>
+        </>
+      ) : null}
+      {saving || failed ? (
+        <Text testID="deviceInformation.peerUpdate.policyFeedback">
+          {t(saving ? 'devices.management.peerUpdate.savingPolicy' : 'devices.management.peerUpdate.policyUnverified')}
+        </Text>
+      ) : null}
+    </>
+  );
+}
+
 function AppVersionRow({
   value,
   eligible,
@@ -340,12 +481,7 @@ function AppVersionRow({
       </Text>
     </HStack>
   ) : live.kind === 'up-to-date' ? (
-    <HStack spacing={spacing.xs} alignment="center" testID="deviceInformation.peerUpdate.upToDate">
-      <Image systemName="checkmark.circle.fill" size={iconSize.sm} color={colors.statusReady} />
-      <Text modifiers={[secondary, monospacedDigit(), lineLimit(1)]}>
-        {`${live.currentVersion} · ${t('devices.management.peerUpdate.upToDate')}`}
-      </Text>
-    </HStack>
+    <Text modifiers={[secondary, monospacedDigit(), lineLimit(1)]}>{live.currentVersion}</Text>
   ) : live.kind === 'available' ? (
     <HStack spacing={spacing.xs} alignment="center">
       <Image systemName="arrow.up.circle.fill" size={iconSize.sm} color={colors.statusReady} />

@@ -493,6 +493,23 @@ describe('agent-facing managed app update check', () => {
     expect(spawnProcess).not.toHaveBeenCalled();
   });
 
+  it('checks beyond a staged version when the remote channel requests a fresh result', async () => {
+    download.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, 'update');
+      return { path: targetPath, size: 123 };
+    });
+    const service = await freshUpdateService('darwin');
+    expect(await service.checkForUpdate(updateManifest('0.0.65'))).toBe('ready');
+    fetchManifest.mockResolvedValueOnce(updateManifest('0.0.66'));
+    expect(await service.checkAppUpdateForAgent({ refreshChannel: true })).toMatchObject({
+      status: 'available', currentVersion: '0.0.64', targetVersion: '0.0.66', channelChecked: true,
+    });
+    fetchManifest.mockResolvedValueOnce(null);
+    expect(await service.checkAppUpdateForAgent({ refreshChannel: true })).toMatchObject({ status: 'manifest_failed' });
+    expect(download).toHaveBeenCalledOnce();
+  });
+
   describe('confirmed Agent install', () => {
     beforeEach(() => {
       readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });

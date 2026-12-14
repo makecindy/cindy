@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import type { DeviceView } from '@cindy/device-link';
 import type { DeviceListItem } from '@cindy/maker-shared/device-list';
 import { useDeviceLink } from './DeviceLinkContext';
@@ -14,6 +14,8 @@ import {
   canProbeMobilePeerUpdate,
   peerAppUpdateStore,
   probeMobilePeerUpdate,
+  saveMobilePeerUpdatePolicy,
+  type MobilePeerUpdatePolicyPatch,
   startMobilePeerUpdate,
   syncMobilePeerUpdateVersion,
   type PeerUpdateEntry,
@@ -32,6 +34,7 @@ const DETAIL_LIVE_STATUS_INTERVAL_MS = 15_000;
 
 const selectMachineStatuses = () => machineStatusStore.getSnapshot().entries;
 const selectPeerUpdates = () => peerAppUpdateStore.getSnapshot().entries;
+const selectPeerPolicies = () => peerAppUpdateStore.getSnapshot().policies;
 const selectWolSnapshot = () => mobileWolStore.getSnapshot();
 
 function useAppForeground(): boolean {
@@ -188,17 +191,19 @@ export function useSingleDeviceLiveMonitoring(
   canOpen: boolean,
   focused: boolean,
 ) {
-  const link = useDeviceLink();
+  const link = useDeviceLink(device?.deviceId);
   const foreground = useAppForeground();
   const statuses = useSyncExternalStore(machineStatusStore.subscribe, selectMachineStatuses, selectMachineStatuses);
   const updates = useSyncExternalStore(peerAppUpdateStore.subscribe, selectPeerUpdates, selectPeerUpdates);
+  const policies = useSyncExternalStore(peerAppUpdateStore.subscribe, selectPeerPolicies, selectPeerPolicies);
   const [refreshingStatus, setRefreshingStatus] = useState(false);
 
   const deviceId = device?.deviceId ?? '';
   const statusEligible = Boolean(device && device.online && canOpen && isDesktopDevicePlatform(device.platform));
   const updateEligible = Boolean(device && canProbeMobilePeerUpdate(device, canOpen));
   const statusEntry: MachineStatusEntry | undefined = deviceId && statusEligible ? statuses.get(deviceId) : undefined;
-  const updateEntry: PeerUpdateEntry | undefined = deviceId && updateEligible ? updates.get(deviceId) : undefined;
+  const updateEntry: PeerUpdateEntry | undefined = deviceId && updateEligible && link.status === 'online'
+    ? updates.get(deviceId) : undefined;
 
   useEffect(() => {
     if (deviceId) syncMobilePeerUpdateVersion(deviceId, device?.appVersion);
@@ -224,7 +229,10 @@ export function useSingleDeviceLiveMonitoring(
 
   useEffect(() => {
     if (!activeOnline || !updateEligible || !deviceId) return;
-    void probeMobilePeerUpdate(link.invoke, deviceId, { observedVersion: device?.appVersion });
+    void probeMobilePeerUpdate(link.invoke, deviceId, {
+      force: Platform.OS === 'ios',
+      observedVersion: device?.appVersion,
+    });
   }, [activeOnline, device?.appVersion, deviceId, link.connectionEpoch, link.invoke, updateEligible]);
 
   const refreshStatus = useCallback(async () => {
@@ -274,17 +282,26 @@ export function useSingleDeviceLiveMonitoring(
       currentVersion: string,
       onBackgroundError?: (errorCode: string) => void,
     ): Promise<StartPeerUpdateResult> => {
-      if (!deviceId) return Promise.resolve({ ok: false, code: 'UNREACHABLE' });
+      if (!deviceId || !updateEligible || !activeOnlineRef.current) {
+        return Promise.resolve({ ok: false, code: 'UNREACHABLE' });
+      }
       return startMobilePeerUpdate(link.invoke, deviceId, expectedVersion, currentVersion, onBackgroundError);
     },
-    [deviceId, link.invoke],
+    [deviceId, link.invoke, updateEligible],
   );
+
+  const saveUpdatePolicy = useCallback((patch: MobilePeerUpdatePolicyPatch) => {
+    if (!deviceId || !updateEligible || !activeOnlineRef.current) return Promise.resolve(false);
+    return saveMobilePeerUpdatePolicy(link.invoke, deviceId, patch);
+  }, [deviceId, link.invoke, updateEligible]);
 
   return {
     statusEligible,
     updateEligible,
     statusEntry,
     updateEntry,
+    updatePolicy: updateEligible && activeOnline ? policies.get(deviceId) : undefined,
+    saveUpdatePolicy,
     refreshingStatus,
     refreshStatus,
     checkUpdate,
