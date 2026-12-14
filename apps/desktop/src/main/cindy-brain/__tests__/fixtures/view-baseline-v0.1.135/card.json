@@ -1,8 +1,0 @@
-{
-  "version": 1,
-  "serverId": "example",
-  "serverRevision": "revision",
-  "resourceUri": "ui://example/app",
-  "tool": { "name": "form", "inputSchema": { "type": "object" } },
-  "arguments": {}
-}

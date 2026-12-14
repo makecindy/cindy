@@ -162,6 +162,7 @@ const requests = [
 
 async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p>', options: {
   uninitialized?: boolean;
+  disposeDocument?: McpAppsHostDeps['disposeDocument'];
   peerPluginInstances?: string[];
   viewState?: McpAppsHostDeps['viewState'];
   localPluginEnvironment?: McpAppsHostDeps['localPluginEnvironment'];
@@ -266,6 +267,7 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
     composerCaller: options.composerCaller,
     localPluginEnvironment: caller => options.localPluginEnvironment?.(caller),
     viewState: options.viewState,
+    disposeDocument: options.disposeDocument,
     hasComposerAttachment: options.hasComposerAttachment,
     ...(options.sendComposerAttachment ? { sendComposerAttachment: options.sendComposerAttachment } : {}),
     connection: current => peerConnections.get(current.id) ?? connection,
@@ -1678,6 +1680,27 @@ it('keeps custom MCP out of the host retention pool', async () => {
   await f.host.setSuspended('renderer:1', 'task', f.viewId, true);
   await expect(f.host.waitForRetentionRelease('renderer:1', 'task', f.viewId, Date.now())).resolves.toBe(false);
   await expect(f.host.assertViewAuthorized('renderer:1', 'task', f.viewId)).resolves.toBeUndefined();
+});
+
+it('reaps ordinary views after more than 60 seconds idle on the next sweep', async () => {
+  vi.useFakeTimers();
+  const caller = 'renderer:1';
+  const disposeDocument = vi.fn();
+  const { host, viewId } = await fixture(caller, true, undefined, { uninitialized: true, disposeDocument });
+  const active = await host.open(caller, 'task', 'active-card', {});
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(disposeDocument).not.toHaveBeenCalled();
+  host.context(caller, 'task', active.viewId, { theme: 'dark' });
+
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(disposeDocument).toHaveBeenCalledExactlyOnceWith(viewId);
+  await expect(host.assertViewAuthorized(caller, 'task', viewId)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
+
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(disposeDocument).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(disposeDocument.mock.calls).toEqual([[viewId], [active.viewId]]);
+  await expect(host.assertViewAuthorized(caller, 'task', active.viewId)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
 });
 
 it('caps each device at four views and restores only the released caller’s capacity', async () => {
