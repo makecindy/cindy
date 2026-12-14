@@ -756,6 +756,34 @@ describe('resumable cross-computer copy', () => {
     expect(state.exported).not.toHaveBeenCalled();
   });
 
+  it('rejects a task whose agent runs on another computer with MIGRATION_REMOTE_AGENT_UNSUPPORTED while keeping same-machine project move available', async () => {
+    const row = state.rows.get('A')!.get('fork')!;
+    row.agentDeviceId = 'B';
+    await expect(start()).rejects.toThrow('MIGRATION_REMOTE_AGENT_UNSUPPORTED');
+    await expect(
+      requestTaskMigration({ action: 'estimate', sessionId: 'fork' }),
+    ).rejects.toThrow('MIGRATION_REMOTE_AGENT_UNSUPPORTED');
+    expect(state.exported).not.toHaveBeenCalled();
+    expect(state.snapshot).not.toHaveBeenCalled();
+
+    vi.mocked(moveSessionProjectFromHost).mockResolvedValueOnce({
+      ok: true,
+      sessionId: 'fork',
+      workingDir: '/another',
+      projectDir: '/another',
+      workspaceKind: 'project',
+    });
+    const moved = await requestTaskMigration({
+      action: 'move-project',
+      sessionId: 'fork',
+      workingDir: '/another',
+    });
+    expect(moved.projectMove).toMatchObject({ sessionId: 'fork', workingDir: '/another' });
+
+    row.status = 'archived';
+    await expect(start()).rejects.toThrow('MIGRATION_TASK_UNSUPPORTED');
+  });
+
   it('rejects an idle runtime whose terminal delivery or accepted queue is still pending', async () => {
     state.boundaryBusy = true;
     await expect(start()).rejects.toThrow('MIGRATION_TASK_RUNNING');
@@ -2073,6 +2101,20 @@ describe('resumable cross-computer copy', () => {
       expect(
         (await requestTaskMigration({ action: 'move-info', sessionId: 'fork' })).moveInfo,
       ).toMatchObject({ blocked: 'MIGRATION_FEISHU_TASK' });
+      expect(state.snapshot).not.toHaveBeenCalled();
+    });
+
+    it('reports MIGRATION_REMOTE_AGENT_UNSUPPORTED on move-info and startMove once the task switches to another computer’s agent', async () => {
+      const row = state.rows.get('A')!.get('fork')!;
+      expect(
+        (await requestTaskMigration({ action: 'move-info', sessionId: 'fork' })).moveInfo?.blocked,
+      ).toBeUndefined();
+      row.agentDeviceId = 'B';
+      await expect(startMove({ autoContinue: true })).rejects.toThrow('MIGRATION_REMOTE_AGENT_UNSUPPORTED');
+      expect(
+        (await requestTaskMigration({ action: 'move-info', sessionId: 'fork' })).moveInfo,
+      ).toMatchObject({ blocked: 'MIGRATION_REMOTE_AGENT_UNSUPPORTED' });
+      expect(state.exported).not.toHaveBeenCalled();
       expect(state.snapshot).not.toHaveBeenCalled();
     });
 

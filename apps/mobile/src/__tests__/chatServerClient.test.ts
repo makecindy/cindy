@@ -1915,6 +1915,14 @@ it('projects group thread summaries with participation and persistent @mention t
   })]);
   expect(view.threads?.[0]?.responders?.map(r => r.authorBotId)).toEqual([id(10), id(11)]);
 
+  const later = { ...mentionReply, id: id(26), seq: message(26).seq, content: [{ type: 'text', text: '@Me already read' }] };
+  const partial = chatGroupView({ snapshot: {
+    ...snap, reads: [{ thread_key: root.id, read_seq: root.seq }], mentionReadIds: [later.id], messages: [later, mentionReply, root],
+  }, messages: [root], before: null }, id(10));
+  expect(partial.threads?.[0]).toMatchObject({
+    unread: { mentioned: true }, lastMention: { messageId: mentionReply.id }, lastReply: { text: '@Me already read' },
+  });
+
   const broadcastReply = { ...message(23), authorId: id(11), author: { kind: 'human', name: 'Peer' }, threadRootId: root.id, mentions: [id(10)], mentionAudience: 'humans' as const, content: [{ type: 'text', text: '@所有人 check update' }] };
   const broadcastSnap = { ...snapshot(), messages: [broadcastReply, root], reads: [{ thread_key: root.id, read_seq: broadcastReply.seq, following: false }] };
   const broadcastView = chatGroupView({ snapshot: broadcastSnap, messages: [root], before: null }, id(10));

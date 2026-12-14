@@ -4836,7 +4836,7 @@ export function ModelSelector({
         current: `${agentOptionOf(currentAgentKind === 'claude-code' ? 'cc' : currentAgentKind).label} · ${displayLabel}`,
         next: `${silentSwitchAgent.label} · ${displayLabel}`,
       })
-    : currentSelection && agentIdentity?.state === 'pending' && currentAgentKind
+    : currentSelection && (agentIdentity?.state === 'pending' || selectionPreparation) && currentAgentKind
     ? t('newChat.modelSelector.trigger.currentAndNext', {
         current: describeSelection(currentSelection),
         next: describeSelection({ agentKind: currentAgentKind, model: modelId, providerId: currentProviderId ?? null, effort: showEffort ? effort : null, fastMode: triggerFastOn }),
@@ -5463,7 +5463,7 @@ export function ModelSelector({
   const effortShortcutLabel = effortShortcut?.kind === 'route' && !isManagedCustomRoute
     ? effortShortcut.title
     : `${effortMenuLabel} · ${effortShortcut?.title ?? ''}`;
-  const triggerAriaLabel = effortShortcut?.kind === 'model'
+  const triggerAriaLabel = effortShortcut?.kind === 'model' && !pendingSelectionTitle
     ? t('newChat.modelSelector.trigger.aria', { model: displayIdentityLabel })
     : ariaLabel;
   const toolbarPillChrome =

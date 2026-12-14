@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
+import { enterLegacyWriter, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
 import { admitHostProfile } from './handover-admission.js';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
 import { authenticateCutoverClient, retireDesktopTransports } from '../../../desktop/src/main/host-cutover-launch.js';
@@ -125,6 +126,7 @@ test('Linux retries interrupted import and publication, denies released registra
   db.exec("CREATE TABLE migration_meta(key,value); INSERT INTO migration_meta VALUES('schema_version','0')");
   db.close();
   prepareMigrationRuntimeManifest(join(paths.source, account), drizzle, 0);
+  const original = readFileSync(join(paths.source, account));
   const captured = await captureCutoverStartup(paths.target, true);
   const ledger = join(paths.target, 'writer-admission.sqlite');
   const ledgerBefore = readFileSync(ledger);
@@ -162,6 +164,9 @@ test('Linux retries interrupted import and publication, denies released registra
       }
       const occupancy = await admit();
       try {
+        await assert.rejects(admit(), { code: 'WRITER_STILL_RUNNING' });
+        occupancy.admission!.assertCurrent();
+        assert.deepEqual(readFileSync(join(paths.source, account)), original);
         assert.throws(() => writeFileSync(join(registry, 'legacy.json.tmp'), '{}', { flag: 'wx' }), { code: 'EACCES' });
         assert.equal(readFileSync(join(paths.target, 'settings.json'), 'utf8'), '{"enabled":true}');
         assert.equal(lstatSync(join(paths.target, 'host-api-token'), { throwIfNoEntry: false }), undefined);
@@ -302,3 +307,52 @@ test('a fresh Linux receipt preserves the pending adoption marker and rejects it
   assert.equal(existsSync(paths.receipt), false);
   assert.deepEqual(readFileSync(marker), bytes);
 });
+
+for (const change of ['replacement', 'symlink', 'permissions'] as const) {
+  test('T1 Linux sealed registry denies concurrent legacy writers and invalidates live and resumed admission on ' + change, {
+    skip: process.platform === 'win32' || process.getuid?.() === 0,
+  }, async t => {
+    const { paths, registry, clock } = fixture(t);
+    const file = join(paths.source, 'cindy-original.db');
+    const db = new DatabaseSync(file);
+    try { db.exec("CREATE TABLE tasks(title); INSERT INTO tasks VALUES('original')"); }
+    finally { db.close(); }
+    const original = readFileSync(file);
+    const other = enterLegacyWriter(paths.target);
+    try {
+      await assert.rejects(openLinuxCutover(paths, clock), { code: 'WRITER_STILL_RUNNING' });
+      assert.equal(existsSync(join(paths.receipt, 'registry')), false);
+      assert.equal(lstatSync(registry).mode & 0o777, 0o700);
+    } finally { other.release(); }
+    const live = await openLinuxCutover(paths, clock);
+    const moved = registry + '-original';
+    const denied = { code: 'HANDOVER_UNVERIFIED' };
+    try {
+      await live.cutover.verifyRetirement(paths.target);
+      live.cutover.sealRetirement!();
+      assert.equal(linuxDesktopTarget(paths, paths.source), paths.target);
+      assert.equal(lstatSync(registry).mode & 0o777, 0o500);
+      await Promise.all(['one', 'two'].map(id =>
+        assert.rejects(writeFile(join(registry, id + '.json.tmp'), '{}', { flag: 'wx' }), { code: 'EACCES' })));
+      assert.deepEqual(readdirSync(registry), []);
+      live.cutover.assertCurrent();
+      if (change === 'permissions') chmodSync(registry, 0o700);
+      else {
+        renameSync(registry, moved);
+        if (change === 'symlink') symlinkSync(moved, registry);
+        else mkdirSync(registry, { mode: 0o500 });
+      }
+      assert.throws(() => linuxDesktopTarget(paths, paths.source), denied);
+      assert.throws(live.cutover.assertCurrent, denied);
+      assert.equal(live.signal.aborted, true);
+      await assert.rejects(openLinuxCutover(paths, clock), denied);
+      assert.deepEqual(readFileSync(file), original);
+    } finally {
+      live.release();
+      if (existsSync(moved)) {
+        rmSync(registry, { recursive: true, force: true });
+        renameSync(moved, registry);
+      }
+    }
+  });
+}
