@@ -1,10 +1,13 @@
 {
   "profileHandover": {
-    "WRITER_RESTART_REQUIRED": "Beende die ältere Version von Cindy vollständig. Falls die Übergabe weiterhin nicht gelingt, starte den Computer neu und versuche es erneut.",
+    "WRITER_RESTART_REQUIRED": "Die Übergabe wurde erfasst. Starte den Computer einmal neu und starte dann den Cindy-Hintergrunddienst. Falls du schon neu gestartet hast, sende den Code unten an den Support.",
     "WRITER_UPGRADE_REQUIRED": "Aktualisiere Cindy und öffne dieses Profil danach erneut.",
     "HOST_PROFILE_ADOPTED": "Dieses Profil nutzt jetzt den Cindy-Hintergrunddienst. Schließe die ältere App und öffne den aktualisierten Cindy-Client.",
-    "WRITER_STILL_RUNNING": "Ein anderer Cindy-Prozess verwendet dieses Profil. Beende ihn vollständig und versuche es erneut.",
-    "HANDOVER_UNVERIFIED": "Cindy konnte die Übergabe nicht bestätigen. Schließe die ältere App und prüfe den Profilordner, bevor du es erneut versuchst."
+    "WRITER_STILL_RUNNING": "Eine ältere oder weitere Instanz von Cindy nutzt dieses Profil noch. Beende sie vollständig, auch im Infobereich, und versuche es erneut.",
+    "HANDOVER_UNVERIFIED": "Cindy konnte den Profilordner oder den Hintergrunddienst nicht verifizieren. Behalte die Dateien, prüfe den Profilpfad und sende den Code unten an den Support.",
+    "HOST_OFFLINE": "Der Cindy-Hintergrunddienst ist nicht erreichbar. Starte ihn auf diesem Computer und öffne dann Cindy.",
+    "HOST_BUSY": "Der Cindy-Hintergrunddienst startet gerade oder ist beschäftigt. Versuche es später erneut. Bleibt die Antwort aus, sende den Code unten an den Support.",
+    "HANDOVER_PENDING": "Die Profilübergabe ist unvollständig. Starte dieselbe oder eine neuere Version des Cindy-Hintergrunddienstes, um fortzufahren. Verwende keine ältere Version und lösche keine Dateien manuell."
   },
   "antigravityVerification": {
     "title": "Google-Konto bestätigen",

@@ -1,10 +1,13 @@
 {
   "profileHandover": {
-    "WRITER_RESTART_REQUIRED": "請完全結束舊版 Cindy。若仍無法完成切換，請重新啟動電腦後再試一次。",
+    "WRITER_RESTART_REQUIRED": "系統已記錄交接狀態。請重新啟動電腦一次，再啟動 Cindy 背景服務。若已重新啟動，請將下方代碼提供給支援團隊，無需再次重啟。",
     "WRITER_UPGRADE_REQUIRED": "請更新 Cindy，再重新開啟這份設定檔。",
     "HOST_PROFILE_ADOPTED": "這份設定檔已切換到 Cindy 背景服務。請關閉舊版桌面應用程式，並開啟新版 Cindy 用戶端。",
-    "WRITER_STILL_RUNNING": "其他 Cindy 處理程序正在使用這份設定檔。請完全結束後再試一次。",
-    "HANDOVER_UNVERIFIED": "無法確認資料交接。請關閉舊版應用程式，並確認設定檔位置後再試一次。"
+    "WRITER_STILL_RUNNING": "舊版或其他 Cindy 程序仍在使用這份設定檔。請完全結束所有舊版及其他執行個體，包括系統匣中的程式，再試一次。",
+    "HANDOVER_UNVERIFIED": "無法確認設定檔目錄或背景服務的身分。請保留原始檔案、確認設定檔位置，並將下方代碼提供給支援團隊。",
+    "HOST_OFFLINE": "無法連線至 Cindy 背景服務。請先啟動本機的 Cindy 背景服務，再開啟 Cindy。",
+    "HOST_BUSY": "Cindy 背景服務正在啟動或忙碌中。請稍後再試，若仍無回應，請將下方代碼提供給支援團隊。",
+    "HANDOVER_PENDING": "設定檔切換尚未完成。請啟動相同或更新版本的 Cindy 背景服務以繼續切換。請勿降版或手動刪除檔案。"
   },
   "antigravityVerification": {
     "title": "驗證 Google 帳戶",
