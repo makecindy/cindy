@@ -45,10 +45,20 @@ export function createRemoteSyncRunner(task: () => Promise<void>): RemoteSyncRun
   let runAgain = false;
 
   async function drain(): Promise<void> {
-    do {
-      runAgain = false;
-      await task();
-    } while (runAgain);
+    let failure: { reason: unknown } | undefined;
+    try {
+      do {
+        runAgain = false;
+        try {
+          await task();
+        } catch (reason) {
+          failure ??= { reason };
+        }
+      } while (runAgain);
+      if (failure) throw failure.reason;
+    } finally {
+      inFlight = null;
+    }
   }
 
   return {
@@ -57,10 +67,11 @@ export function createRemoteSyncRunner(task: () => Promise<void>): RemoteSyncRun
         runAgain = true;
         return inFlight;
       }
-      inFlight = drain().finally(() => {
-        inFlight = null;
-      });
-      return inFlight;
+      let resolveFlight!: (result: Promise<void>) => void;
+      const flight = new Promise<void>(resolve => { resolveFlight = resolve; });
+      inFlight = flight;
+      resolveFlight(drain());
+      return flight;
     },
     isRunning(): boolean {
       return !!inFlight;
@@ -177,43 +188,39 @@ export function createRemoteSyncCoordinator(
 ): RemoteSyncCoordinator {
   let contextKey: string | null = null;
   let generation = 0;
-  let inFlight: Promise<void> | null = null;
   let pending: PendingRemoteSync | null = null;
   let controller: AbortController | null = null;
 
-  const drain = async (): Promise<void> => {
-    let firstError: unknown = null;
-    while (pending) {
-      const next = pending;
-      pending = null;
-      const capturedGeneration = ++generation;
-      const runController = new AbortController();
-      controller = runController;
-      try {
-        const run: RemoteSyncRun = {
-          reasons: [...next.reasons],
-          replaceMessages: next.replaceMessages,
-          isStale: () => generation !== capturedGeneration || runController.signal.aborted,
-          signal: runController.signal,
-          satisfy(reason) {
-            if (generation !== capturedGeneration || !pending) return;
-            pending.reasons.delete(reason);
-            if (pending.reasons.size === 0 && !pending.replaceMessages) pending = null;
-          },
-        };
-        const result = task(run);
-        void result.catch(() => undefined);
-        await waitForRemoteSync(runController.signal, () => result);
-      } catch (error) {
-        const cancelled = runController.signal.aborted;
-        runController.abort();
-        if (!cancelled && generation === capturedGeneration) firstError ??= error;
-      } finally {
-        if (controller === runController) controller = null;
-      }
+  const runner = createRemoteSyncRunner(async () => {
+    if (!pending) return;
+    const next = pending;
+    pending = null;
+    const capturedGeneration = ++generation;
+    const runController = new AbortController();
+    controller = runController;
+    try {
+      const run: RemoteSyncRun = {
+        reasons: [...next.reasons],
+        replaceMessages: next.replaceMessages,
+        isStale: () => generation !== capturedGeneration || runController.signal.aborted,
+        signal: runController.signal,
+        satisfy(reason) {
+          if (generation !== capturedGeneration || !pending) return;
+          pending.reasons.delete(reason);
+          if (pending.reasons.size === 0 && !pending.replaceMessages) pending = null;
+        },
+      };
+      const result = task(run);
+      void result.catch(() => undefined);
+      await waitForRemoteSync(runController.signal, () => result);
+    } catch (error) {
+      const cancelled = runController.signal.aborted;
+      runController.abort();
+      if (!cancelled && generation === capturedGeneration) throw error;
+    } finally {
+      if (controller === runController) controller = null;
     }
-    if (firstError !== null) throw firstError;
-  };
+  });
 
   return {
     setContext(nextContextKey: string): void {
@@ -230,16 +237,11 @@ export function createRemoteSyncCoordinator(
         pending = null;
       }
       pending = mergeRemoteSyncRequest(pending, request);
-      if (inFlight) return inFlight;
-      inFlight = drain().finally(() => {
-        inFlight = null;
-      });
-      void inFlight.catch(() => undefined);
-      return inFlight;
+      const flight = runner.run();
+      void flight.catch(() => undefined);
+      return flight;
     },
-    isRunning(): boolean {
-      return inFlight !== null;
-    },
+    isRunning: runner.isRunning,
   };
 }
 

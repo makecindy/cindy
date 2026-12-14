@@ -114,6 +114,34 @@ describe('remote sync task runner', () => {
     expect(starts).toEqual([0, 1]);
   });
 
+  it('does not lose a device refresh as the previous read settles', async () => {
+    const read = deferred();
+    const task = vi.fn(() => read.promise);
+    const runner = createRemoteSyncRunner(task);
+
+    const initial = runner.run();
+    read.resolve();
+    await read.promise;
+    await Promise.all([initial, runner.run()]);
+
+    expect(task).toHaveBeenCalledTimes(2);
+    expect(runner.isRunning()).toBe(false);
+  });
+
+  it('completes a queued device refresh and still reports the first failure', async () => {
+    const task = vi.fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(undefined);
+    const runner = createRemoteSyncRunner(task);
+
+    const initial = runner.run();
+    expect(runner.run()).toBe(initial);
+
+    await expect(initial).rejects.toThrow('offline');
+    expect(task).toHaveBeenCalledTimes(2);
+    expect(runner.isRunning()).toBe(false);
+  });
+
   it('runs again normally after the previous drain finishes', async () => {
     let count = 0;
     const runner = createRemoteSyncRunner(async () => {
@@ -205,6 +233,25 @@ describe('remote sync coordinator', () => {
 
     gates[1].resolve();
     await first;
+    expect(coordinator.isRunning()).toBe(false);
+  });
+
+  it('runs a rewind requested as a passive snapshot settles', async () => {
+    const read = deferred();
+    const reasons: string[] = [];
+    const coordinator = createRemoteSyncCoordinator(run => {
+      reasons.push(...run.reasons);
+      return read.promise;
+    });
+    coordinator.setContext('dev-1:session-1');
+
+    const initial = coordinator.request({ reason: 'passive-refresh' });
+    read.resolve();
+    await read.promise;
+    await Promise.resolve();
+    await Promise.all([initial, coordinator.request({ reason: 'rewind-commit', replaceMessages: true })]);
+
+    expect(reasons).toEqual(['passive-refresh', 'rewind-commit']);
     expect(coordinator.isRunning()).toBe(false);
   });
 
