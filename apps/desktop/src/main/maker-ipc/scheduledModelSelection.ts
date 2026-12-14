@@ -399,3 +399,81 @@ export async function applyScheduledModelSelection(
   }
   return resolved;
 }
+
+export async function runScheduledModelSelectionUnderLock(
+  sessionId: string,
+  selection: ScheduledModelSelection,
+  deps: {
+    takeOverVisibleSession: (sessionId: string) => Promise<void>;
+    restorePendingSwitch?: (sessionId: string) => Promise<void>;
+    hasUserPendingSwitch: (sessionId: string) => boolean;
+    restoreArchivedSession: (sessionId: string, signal?: AbortSignal) => Promise<void>;
+    reconcileBotModelRoute: (sessionId: string) => Promise<void>;
+    applyPendingAgentSwitchIfIdle: (sessionId: string, signal?: AbortSignal) => Promise<void>;
+    replayPendingContextWindowBudget: (sessionId: string) => Promise<void>;
+    beginScheduledModelScope: (sessionId: string) => Promise<unknown>;
+    applyScheduledProfile: (
+      sessionId: string,
+      selection: ScheduledModelSelection,
+      signal?: AbortSignal,
+      assertModelCurrent?: () => void,
+    ) => Promise<ScheduledModelSelection>;
+    runProviderGroupBeforeSend: (sessionId: string, signal?: AbortSignal) => Promise<boolean>;
+    prepareUnhealthySessionForSend: (sessionId: string) => Promise<boolean>;
+    readSessionRouteSnapshot: (sessionId: string) => Promise<{
+      agentKind: EngineKind;
+      model?: string | null;
+      providerId?: string | null;
+      agentDeviceId?: string | null;
+    } | null>;
+  },
+  options?: {
+    signal?: AbortSignal;
+    assertModelCurrent?: () => void;
+  },
+): Promise<ScheduledModelSelection> {
+  const signal = options?.signal;
+  await deps.takeOverVisibleSession(sessionId);
+  signal?.throwIfAborted();
+  await deps.restorePendingSwitch?.(sessionId);
+  if (!signal?.aborted && deps.hasUserPendingSwitch(sessionId)) {
+    await deps.restoreArchivedSession(sessionId, signal);
+  }
+  await deps.reconcileBotModelRoute(sessionId);
+  await deps.applyPendingAgentSwitchIfIdle(sessionId, signal);
+  await deps.replayPendingContextWindowBudget(sessionId);
+  signal?.throwIfAborted();
+  await deps.beginScheduledModelScope(sessionId);
+  let resolvedSelection = await deps.applyScheduledProfile(
+    sessionId,
+    selection,
+    signal,
+    options?.assertModelCurrent,
+  );
+  const providerGroupChecked = signal?.aborted
+    ? false
+    : await deps.runProviderGroupBeforeSend(sessionId, signal);
+  const recovered = signal?.aborted
+    ? false
+    : await deps.prepareUnhealthySessionForSend(sessionId);
+  if (recovered || providerGroupChecked) {
+    const row = await deps.readSessionRouteSnapshot(sessionId);
+    if (!row) throw new Error('The task route changed');
+    if (row.model === resolvedSelection.model && row.agentKind === resolvedSelection.agentKind) {
+      const nextDeviceId = row.agentDeviceId ?? null;
+      const deviceChanged = nextDeviceId !== (resolvedSelection.agentDeviceId ?? null);
+      const nextProviderId = deviceChanged
+        ? (row.providerId ?? null)
+        : (row.providerId ?? resolvedSelection.providerId);
+      if (deviceChanged || nextProviderId !== resolvedSelection.providerId) {
+        resolvedSelection = {
+          ...resolvedSelection,
+          providerId: nextProviderId,
+          agentDeviceId: nextDeviceId,
+        };
+      }
+    }
+  }
+  signal?.throwIfAborted();
+  return resolvedSelection;
+}

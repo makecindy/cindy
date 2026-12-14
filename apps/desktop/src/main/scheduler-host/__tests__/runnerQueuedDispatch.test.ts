@@ -435,6 +435,7 @@ function createRunnerHarness(
     metaModel?: string;
     checkModelRoute?: MakerScheduleRunnerDeps['checkModelRoute'];
     acquirePendingAgentSwitch?: MakerScheduleRunnerDeps['acquirePendingAgentSwitch'];
+    applyScheduledModelSelectionUnderLock?: MakerScheduleRunnerDeps['applyScheduledModelSelectionUnderLock'];
     prepareModelPreferences?: MakerScheduleRunnerDeps['prepareModelPreferences'];
     resolveModelSelection?: MakerScheduleRunnerDeps['resolveModelSelection'];
     bootstrapSession?: MakerScheduleRunnerDeps['bootstrapSession'];
@@ -447,7 +448,7 @@ function createRunnerHarness(
   const notifier: Notifier & { notify: ReturnType<typeof vi.fn> } = {
     notify: vi.fn(async () => undefined),
   };
-  let liveSession = session;
+  let liveSession: Session | undefined = session;
   const makerListeners = new Set<MakerEventListener>();
   const maker = {
     createSession: vi.fn(async () => liveSession),
@@ -479,9 +480,10 @@ function createRunnerHarness(
     bootstrapSession: opts.bootstrapSession,
     checkModelRoute: opts.checkModelRoute,
     acquirePendingAgentSwitch: opts.acquirePendingAgentSwitch,
+    applyScheduledModelSelectionUnderLock: opts.applyScheduledModelSelectionUnderLock,
     prepareModelPreferences: opts.prepareModelPreferences,
     applyPiModelSelectionUnderLock: opts.applyPiModelSelectionUnderLock ?? (async (_id, model, providerId) => {
-      await liveSession.setModel(model, { providerId });
+      await liveSession!.setModel(model, { providerId });
       mocks.getSessionProvider.mockReturnValue(providerId);
       return { status: 'applied' as const };
     }),
@@ -494,10 +496,12 @@ function createRunnerHarness(
     logger,
     notifier,
     maker,
-    replaceLiveSession(nextSession: Session) {
+    replaceLiveSession(nextSession: Session | undefined) {
       liveSession = nextSession;
-      for (const listener of [...makerListeners]) {
-        listener({ type: 'session:created', session: nextSession });
+      if (nextSession) {
+        for (const listener of [...makerListeners]) {
+          listener({ type: 'session:created', session: nextSession });
+        }
       }
     },
     makerListenerCount() {
@@ -3603,6 +3607,319 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
 
     expect(queue.enqueueCalls).toHaveLength(0);
     expect(notifier.notify).toHaveBeenCalled();
+  });
+
+  it('一次性跨引擎触发撞上忙碌 ACP 会话:排队等待空闲并在 onPreparing 切换至 Codex 后投递', async () => {
+    const acp = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(acp.session, { agentKind: 'acp', model: 'gemini-4-neon' });
+    const codex = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(codex.session, { agentKind: 'codex', model: 'gpt-6.3-astra' });
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      userSendAt: null,
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      agentDeviceId: null,
+      remoteHostId: null,
+    });
+    const queue = createQueueHarness({ busy: true });
+    const acquirePendingAgentSwitch = vi.fn(async () => {
+      throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
+    });
+    const prepareModelPreferences = vi.fn(async () => undefined);
+    let harnessApi!: ReturnType<typeof createRunnerHarness>;
+    const applyScheduledModelSelectionUnderLock = vi.fn(async (_id, sel) => {
+      harnessApi.replaceLiveSession(codex.session);
+      mocks.getSessionProvider.mockReturnValue('openai-0b90b56c');
+      mocks.getSessionRowSnapshot.mockResolvedValue({
+        status: 'active',
+        userSendAt: null,
+        agentKind: 'codex',
+        model: sel.model,
+        providerId: 'openai-0b90b56c',
+        agentDeviceId: null,
+        remoteHostId: null,
+      });
+      return { ...sel, providerId: 'openai-0b90b56c', agentDeviceId: null };
+    });
+    harnessApi = createRunnerHarness(acp.session, queue.deps, {
+      metaModel: 'gemini-4-neon',
+      acquirePendingAgentSwitch,
+      applyScheduledModelSelectionUnderLock,
+      prepareModelPreferences,
+      availableModels: [{ id: 'gpt-6.3-astra', efforts: ['max'], defaultEffort: 'high' }],
+    });
+
+    const firePromise = harnessApi.runner.fire(
+      heartbeatSchedule({
+        recurring: false,
+        agentKind: 'codex',
+        modelAgentKind: 'codex',
+        model: 'gpt-6.3-astra',
+        providerId: 'openai-0b90b56c',
+        effort: 'max',
+      }),
+      createFireContext(),
+    );
+
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    expect(acquirePendingAgentSwitch).not.toHaveBeenCalled();
+    expect(applyScheduledModelSelectionUnderLock).not.toHaveBeenCalled();
+
+    await queue.accept();
+    expect(applyScheduledModelSelectionUnderLock).toHaveBeenCalledOnce();
+    expect(prepareModelPreferences).not.toHaveBeenCalled();
+    expect(codex.listenerCount()).toBe(1);
+    expect(acp.listenerCount()).toBe(0);
+
+    codex.emit({ type: 'done', data: {}, source: 'codex' });
+    await expect(firePromise).resolves.toMatchObject({ sessionId: SESSION_ID });
+    expect(harnessApi.notifier.notify).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ status: 'failed' }));
+  });
+
+  it('一次性触发从忙碌 Codex 切到 ACP 插件引擎:onPreparing 落库后懒启动 ACP 并按插件引擎投递', async () => {
+    const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const codex = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(codex.session, { agentKind: 'codex', model: 'gpt-6.3-astra' });
+    const acp = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(acp.session, { agentKind: 'acp', model: 'gemini-4-neon' });
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      userSendAt: null,
+      agentKind: 'codex',
+      model: 'gpt-6.3-astra',
+      providerId: 'openai-0b90b56c',
+      agentDeviceId: null,
+      remoteHostId: null,
+    });
+    const queue = createQueueHarness({ busy: true });
+    const admitPluginEngine = vi.fn(async () => ({ model: 'gemini-4-neon', effort: 'high' }));
+    let harnessApi!: ReturnType<typeof createRunnerHarness>;
+    const applyScheduledModelSelectionUnderLock = vi.fn(async (_id, sel) => {
+      harnessApi.replaceLiveSession(undefined);
+      mocks.getSessionProvider.mockReturnValue(null);
+      mocks.getSessionRowSnapshot.mockResolvedValue({
+        status: 'active',
+        userSendAt: null,
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: AGY,
+        agentDeviceId: null,
+        remoteHostId: null,
+      });
+      return { ...sel, agentKind: 'acp' as const, providerId: AGY, agentDeviceId: null, fastMode: false as const };
+    });
+    harnessApi = createRunnerHarness(codex.session, queue.deps, {
+      metaModel: 'gpt-6.3-astra',
+      applyScheduledModelSelectionUnderLock,
+      admitPluginEngine,
+    });
+
+    const firePromise = harnessApi.runner.fire(
+      heartbeatSchedule({
+        recurring: false,
+        agentKind: 'acp',
+        modelAgentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: AGY,
+        effort: 'high',
+      }),
+      createFireContext(),
+    );
+
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    const req = enqueueLast(queue);
+    await req.onPreparing?.();
+    expect(applyScheduledModelSelectionUnderLock).toHaveBeenCalledOnce();
+
+    harnessApi.replaceLiveSession(acp.session);
+    await req.onAccepted({ permissionMode: 'ask', planMode: false });
+    expect(admitPluginEngine).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: AGY,
+      model: 'gemini-4-neon',
+    }));
+    expect(acp.listenerCount()).toBe(1);
+
+    acp.emit({ type: 'done', data: {} });
+    await expect(firePromise).resolves.toMatchObject({ sessionId: SESSION_ID });
+  });
+
+  it('一次性跨设备触发撞上忙碌会话:排队等待空闲并在 onPreparing 切换至远端设备后投递', async () => {
+    const localCc = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(localCc.session, { agentKind: 'claude-code', model: 'claude-opus-4-6', agentDeviceId: null });
+    const remoteCodex = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(remoteCodex.session, { agentKind: 'codex', model: 'gpt-6.3-astra', agentDeviceId: 'studio-remote' });
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      userSendAt: null,
+      agentKind: 'cc',
+      model: 'claude-opus-4-6',
+      providerId: 'anthropic',
+      agentDeviceId: null,
+      remoteHostId: null,
+    });
+    const queue = createQueueHarness({ busy: true });
+    let harnessApi!: ReturnType<typeof createRunnerHarness>;
+    const applyScheduledModelSelectionUnderLock = vi.fn(async (_id, sel) => {
+      harnessApi.replaceLiveSession(remoteCodex.session);
+      mocks.getSessionProvider.mockReturnValue('openai-remote');
+      mocks.getSessionRowSnapshot.mockResolvedValue({
+        status: 'active',
+        userSendAt: null,
+        agentKind: 'codex',
+        model: sel.model,
+        providerId: 'openai-remote',
+        agentDeviceId: 'studio-remote',
+        remoteHostId: null,
+      });
+      return { ...sel, providerId: 'openai-remote', agentDeviceId: 'studio-remote' };
+    });
+    harnessApi = createRunnerHarness(localCc.session, queue.deps, {
+      metaModel: 'claude-opus-4-6',
+      applyScheduledModelSelectionUnderLock,
+    });
+
+    const firePromise = harnessApi.runner.fire(
+      heartbeatSchedule({
+        recurring: false,
+        agentKind: 'codex',
+        modelAgentKind: 'codex',
+        modelAgentDeviceId: 'studio-remote',
+        model: 'gpt-6.3-astra',
+        providerId: 'openai-remote',
+      }),
+      createFireContext(),
+    );
+
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    expect(applyScheduledModelSelectionUnderLock).toHaveBeenCalledOnce();
+    expect(remoteCodex.listenerCount()).toBe(1);
+
+    remoteCodex.emit({ type: 'done', data: {}, source: 'codex' });
+    await expect(firePromise).resolves.toMatchObject({ sessionId: SESSION_ID });
+  });
+
+  it('排队态延迟切模在 onPreparing 遇到路由不可用时通知失败且不按旧引擎投递', async () => {
+    const acp = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(acp.session, { agentKind: 'acp', model: 'gemini-4-neon' });
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      userSendAt: null,
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      agentDeviceId: null,
+      remoteHostId: null,
+    });
+    const queue = createQueueHarness({ busy: true });
+    const applyScheduledModelSelectionUnderLock = vi.fn(async () => {
+      throw new Error('MODEL_SELECTION_UNAVAILABLE: provider offline');
+    });
+    const { runner, notifier } = createRunnerHarness(acp.session, queue.deps, {
+      metaModel: 'gemini-4-neon',
+      applyScheduledModelSelectionUnderLock,
+    });
+
+    const firePromise = runner.fire(
+      heartbeatSchedule({
+        recurring: false,
+        agentKind: 'codex',
+        modelAgentKind: 'codex',
+        model: 'gpt-6.3-astra',
+      }),
+      createFireContext(),
+    );
+
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    await expect(firePromise).rejects.toThrow(/provider offline/);
+    expect(notifier.notify).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ status: 'failed', errorMsg: expect.stringContaining('provider offline') }),
+    );
+    expect(acp.listenerCount()).toBe(0);
+  });
+
+  it('排队态延迟切模在派发前失效时跳过切模并不发送失败通知', async () => {
+    const acp = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(acp.session, { agentKind: 'acp', model: 'gemini-4-neon' });
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      userSendAt: null,
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      agentDeviceId: null,
+      remoteHostId: null,
+    });
+    const queue = createQueueHarness({ busy: true });
+    let stillCurrent = true;
+    const applyScheduledModelSelectionUnderLock = vi.fn();
+    const { runner, notifier } = createRunnerHarness(acp.session, queue.deps, {
+      metaModel: 'gemini-4-neon',
+      applyScheduledModelSelectionUnderLock,
+    });
+
+    const firePromise = runner.fire(
+      heartbeatSchedule({
+        recurring: false,
+        agentKind: 'codex',
+        modelAgentKind: 'codex',
+        model: 'gpt-6.3-astra',
+      }),
+      { ...createFireContext(), canDispatch: () => stillCurrent },
+    );
+
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    stillCurrent = false;
+    await queue.accept();
+    await expect(firePromise).resolves.toMatchObject({
+      sessionId: SESSION_ID,
+      deferred: true,
+      deferReason: 'routine-dispatch-invalidated',
+    });
+    expect(applyScheduledModelSelectionUnderLock).not.toHaveBeenCalled();
+    expect(notifier.notify).not.toHaveBeenCalled();
+  });
+
+  it('排队态延迟切模在 onPreparing 再次遇到会话忙碌时按 SESSION_RUNNING 失败且不投递', async () => {
+    const acp = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(acp.session, { agentKind: 'acp', model: 'gemini-4-neon' });
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      userSendAt: null,
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      agentDeviceId: null,
+      remoteHostId: null,
+    });
+    const queue = createQueueHarness({ busy: true });
+    const applyScheduledModelSelectionUnderLock = vi.fn(async () => {
+      throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
+    });
+    const { runner, notifier } = createRunnerHarness(acp.session, queue.deps, {
+      metaModel: 'gemini-4-neon',
+      applyScheduledModelSelectionUnderLock,
+    });
+
+    const firePromise = runner.fire(
+      heartbeatSchedule({
+        recurring: false,
+        agentKind: 'codex',
+        modelAgentKind: 'codex',
+        model: 'gpt-6.3-astra',
+      }),
+      createFireContext(),
+    );
+
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    await expect(firePromise).rejects.toThrow(/SESSION_RUNNING/);
+    expect(notifier.notify).toHaveBeenCalledOnce();
+    expect(acp.listenerCount()).toBe(0);
   });
 
   it('一次性排队派发:本轮没配 Fast 也要把会话的 Fast 关掉(标准速度)', async () => {

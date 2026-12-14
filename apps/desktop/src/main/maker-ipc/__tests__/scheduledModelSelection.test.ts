@@ -14,6 +14,7 @@ import {
   reconcileScheduledModelRouteBeforeBaseline,
   resolveScheduledModelSelection,
   resolveScheduledModelSelectionWithRefresh,
+  runScheduledModelSelectionUnderLock,
   type ScheduledModelSelection,
   ScheduledModelSelectionBusyError,
 } from '../scheduledModelSelection';
@@ -1787,5 +1788,106 @@ describe('a send while the saved baseline points at an unreachable computer', ()
     moved.deps.apply.mockImplementationOnce(async () => { moved.switchOwner(); throw new Error('offline'); });
     await expect(moved.scope.restoreBeforeSend('task')).rejects.toThrow('Account changed');
     expect(moved.onRestoreDeferred).not.toHaveBeenCalled();
+  });
+});
+
+describe('runScheduledModelSelectionUnderLock', () => {
+  it('runs route preparation in order and reconciles relocated provider and device after recovery', async () => {
+    const order: string[] = [];
+    const targetSelection: ScheduledModelSelection = {
+      agentKind: 'codex',
+      agentDeviceId: null,
+      model: 'gpt-6.3-astra',
+      providerId: 'openai-primary',
+      effort: 'max',
+      fastMode: false,
+    };
+    const assertModelCurrent = vi.fn();
+    const resolved = await runScheduledModelSelectionUnderLock(
+      'sess-1',
+      targetSelection,
+      {
+        takeOverVisibleSession: async () => { order.push('takeOverVisibleSession'); },
+        restorePendingSwitch: async () => { order.push('restorePendingSwitch'); },
+        hasUserPendingSwitch: () => true,
+        restoreArchivedSession: async () => { order.push('restoreArchivedSession'); },
+        reconcileBotModelRoute: async () => { order.push('reconcileBotModelRoute'); },
+        applyPendingAgentSwitchIfIdle: async () => { order.push('applyPendingAgentSwitchIfIdle'); },
+        replayPendingContextWindowBudget: async () => { order.push('replayPendingContextWindowBudget'); },
+        beginScheduledModelScope: async () => { order.push('beginScheduledModelScope'); },
+        applyScheduledProfile: async (_id, sel, _sig, assertCurrent) => {
+          order.push('applyScheduledProfile');
+          assertCurrent?.();
+          return sel;
+        },
+        runProviderGroupBeforeSend: async () => {
+          order.push('runProviderGroupBeforeSend');
+          return true;
+        },
+        prepareUnhealthySessionForSend: async () => {
+          order.push('prepareUnhealthySessionForSend');
+          return false;
+        },
+        readSessionRouteSnapshot: async () => {
+          order.push('readSessionRouteSnapshot');
+          return {
+            agentKind: 'codex',
+            model: 'gpt-6.3-astra',
+            providerId: 'openai-backup',
+            agentDeviceId: 'studio-2',
+          };
+        },
+      },
+      { assertModelCurrent },
+    );
+
+    expect(order).toEqual([
+      'takeOverVisibleSession',
+      'restorePendingSwitch',
+      'restoreArchivedSession',
+      'reconcileBotModelRoute',
+      'applyPendingAgentSwitchIfIdle',
+      'replayPendingContextWindowBudget',
+      'beginScheduledModelScope',
+      'applyScheduledProfile',
+      'runProviderGroupBeforeSend',
+      'prepareUnhealthySessionForSend',
+      'readSessionRouteSnapshot',
+    ]);
+    expect(assertModelCurrent).toHaveBeenCalledOnce();
+    expect(resolved).toMatchObject({
+      agentKind: 'codex',
+      model: 'gpt-6.3-astra',
+      providerId: 'openai-backup',
+      agentDeviceId: 'studio-2',
+    });
+  });
+
+  it('stops before mutating scope or profile when aborted', async () => {
+    const controller = new AbortController();
+    const beginScheduledModelScope = vi.fn(async () => undefined);
+    const applyScheduledProfile = vi.fn(async (_id: string, sel: ScheduledModelSelection) => sel);
+    await expect(
+      runScheduledModelSelectionUnderLock(
+        'sess-abort',
+        selection,
+        {
+          takeOverVisibleSession: async () => { controller.abort(new Error('cancelled')); },
+          hasUserPendingSwitch: () => false,
+          restoreArchivedSession: async () => undefined,
+          reconcileBotModelRoute: async () => undefined,
+          applyPendingAgentSwitchIfIdle: async () => undefined,
+          replayPendingContextWindowBudget: async () => undefined,
+          beginScheduledModelScope,
+          applyScheduledProfile,
+          runProviderGroupBeforeSend: async () => false,
+          prepareUnhealthySessionForSend: async () => false,
+          readSessionRouteSnapshot: async () => null,
+        },
+        { signal: controller.signal },
+      ),
+    ).rejects.toThrow('cancelled');
+    expect(beginScheduledModelScope).not.toHaveBeenCalled();
+    expect(applyScheduledProfile).not.toHaveBeenCalled();
   });
 });

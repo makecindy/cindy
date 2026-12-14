@@ -49,6 +49,7 @@ vi.mock('../../maker-ipc/register.js', () => ({
   findSchedulerUsageLimitWait: mocks.quotaWait,
   getSessionLastUserActionAt: mocks.lastUserActionAt,
   applyPiImModelSelectionUnderLock: vi.fn(), acquirePendingAgentSwitchForDirectSend: vi.fn(),
+  applyScheduledModelSelectionUnderLock: vi.fn(),
   readSessionPermanentModelGroupSelection: vi.fn(async () => null),
   recoverScheduledBoundModelGroup: vi.fn(async () => false),
   prepareScheduledModelPreferencesUnderLock: vi.fn(), recordDispatchedModel: vi.fn(),
@@ -237,6 +238,7 @@ describe('scheduler queue wiring', () => {
 
     mocks.runnerDeps?.commitBoundModelGroupDecision?.('dec-wired');
     expect(sessionStartMod.commitDesktopBoundScheduleModelGroupDecision).toHaveBeenCalledExactlyOnceWith('dec-wired');
+    expect(mocks.runnerDeps?.applyScheduledModelSelectionUnderLock).toBeTypeOf('function');
   });
   it('keeps a follow-up active when its PR changes during the merge lookup', async () => {
     const schedule = { id: 'follow', status: 'active', recurring: true, createdAt: 0,

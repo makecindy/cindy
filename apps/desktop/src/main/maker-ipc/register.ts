@@ -454,6 +454,7 @@ import {
   createScheduledModelScope,
   createScheduledModelSelectionResolver,
   reconcileScheduledModelRouteBeforeBaseline,
+  runScheduledModelSelectionUnderLock,
   type ScheduledModelSelection,
   ScheduledModelSelectionBusyError,
   type ScheduledModelSelectionLease,
@@ -6415,6 +6416,7 @@ export const resolveScheduledBillingFallback: ScheduledBillingFallback = async (
   await scheduledBillingFallback?.(...args) ?? null;
 
 let prepareScheduledModelPreferencesHolder: ((sessionId: string, override: boolean) => Promise<void>) | null = null;
+let applyScheduledModelSelectionUnderLockHolder: ((sessionId: string, selection: ScheduledModelSelection, signal?: AbortSignal, assertModelCurrent?: () => void) => Promise<ScheduledModelSelection>) | null = null;
 let scheduledSessionBootstrapHolder: ScheduledSessionBootstrap | null = null;
 let imSessionBootstrapHolder: ImSessionBootstrap | null = null;
 let recordDispatchedModelHolder: ((sessionId: string, clientId: string) => void) | null = null;
@@ -6447,6 +6449,11 @@ export function recordDispatchedModel(sessionId: string, clientId: string): void
 export async function prepareScheduledModelPreferencesUnderLock(sessionId: string, override: boolean) {
   if (!prepareScheduledModelPreferencesHolder) throw new Error('Scheduled model selection is not initialized');
   return prepareScheduledModelPreferencesHolder(sessionId, override);
+}
+
+export function applyScheduledModelSelectionUnderLock(sessionId: string, selection: ScheduledModelSelection, signal?: AbortSignal, assertModelCurrent?: () => void): Promise<ScheduledModelSelection> {
+  if (!applyScheduledModelSelectionUnderLockHolder) throw new Error('Scheduled model selection is not initialized');
+  return withScheduledModelDispatch({ signal }, () => withSendToSessionLock(sessionId, () => applyScheduledModelSelectionUnderLockHolder!(sessionId, selection, signal, assertModelCurrent), () => 'queued-send:applyScheduledModelSelection', signal));
 }
 
 export interface SessionRouteSelection {
@@ -14347,6 +14354,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (override) await scheduledModelScope.begin(sessionId);
     else await scheduledModelScope.restoreBeforeSend(sessionId);
   };
+  applyScheduledModelSelectionUnderLockHolder = (sessionId, selection, signal, assertModelCurrent) =>
+    runScheduledModelSelectionUnderLock(sessionId, selection, {
+      takeOverVisibleSession: (id) => takeOverLocalAgentVisibleSession(id, true),
+      restorePendingSwitch: (id) => agentSwitchPending.restore?.(id) ?? Promise.resolve(),
+      hasUserPendingSwitch: (id) => isUserPendingAgentSwitchIntent(agentSwitchPending.get(id)),
+      restoreArchivedSession: (id, sig) => restoreArchivedSessionForSend(id, { routeLockHeld: true, signal: sig }),
+      reconcileBotModelRoute: (id) => reconcileBotModelRoute(id, true),
+      applyPendingAgentSwitchIfIdle: (id, sig) => applyPendingAgentSwitchIfIdle(agentSwitchDeps, id, { bootstrapAfterSwitch: true, signal: sig, scheduled: true }),
+      replayPendingContextWindowBudget: (id) => replayPendingSessionContextWindowBudgetUnderLock(id),
+      beginScheduledModelScope: (id) => scheduledModelScope.begin(id),
+      applyScheduledProfile: (id, sel, sig, assertCurrent) => applyScheduledProfile(id, sel, sig, assertCurrent),
+      runProviderGroupBeforeSend: (id, sig) => runProviderGroupBeforeSend({ providerGroupService, sessionId: id, signal: sig, scheduled: true, log }),
+      prepareUnhealthySessionForSend,
+      readSessionRouteSnapshot: async (id) => {
+        const row = await getSessionRowSnapshotStrict(id);
+        return row ? { agentKind: dbToMakerEngineKind(row.agentKind), model: row.model, providerId: row.providerId, agentDeviceId: row.agentDeviceId } : null;
+      },
+    }, { signal, assertModelCurrent });
   scheduledSessionBootstrapHolder = createScheduledSessionBootstrap((options, assertAccess, inheritDesktopPrompt) =>
     bootstrapSession(options as MakerSessionCreateOpts, assertAccess, false, undefined, inheritDesktopPrompt), async (options, assertAccess) => {
       if (!options.id || options.resumeSessionId || maker.getSession(options.id)) return false;
@@ -23841,28 +23866,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (botInput?.source === 'bot' && isShadowedCompanionSession(botInput, isCompanionShadowed)) {
         throwIpcError('PRECONDITION_FAILED', SHADOWED_COMPANION_INPUT_MESSAGE);
       }
-      if (args[2] && typeof args[2] === 'object') {
-        if (botInput?.orcaRole === 'worker' || parseOrcaRemoteLead(botInput?.orcaRemoteLead)) workerInputs.add(args[2]);
-        else workerInputs.delete(args[2]);
-        const origin = (args[3] as { origin?: AgentInputQueuedMessage['origin'] } | undefined)?.origin;
-        if (botInput?.source === 'bot' && botInput.agentDeviceId && !botInput.remoteHostId
-          && ['canonical', 'thread'].includes(botInput.role ?? '')
-          && ((origin?.kind === 'scheduler' && origin.runId) || ownsQuotaRoute())) {
-          scheduledQuotaInputs.add(args[2]);
-        } else scheduledQuotaInputs.delete(args[2]);
-        const groupBinding = !ownsQuotaRoute() && botInput && isModelGroupRecoverySource(botInput.source)
-          ? await activeModelGroupBinding(sessionId, botInput) : null;
-        if (groupBinding) {
-          modelGroupInputs.set(args[2], (await isModelGroupAutoSwitchEnabledForSelection(groupBinding.selection)) ? 'enabled' : 'disabled');
-        } else {
-          modelGroupInputs.delete(args[2]);
-        }
-        if (botInput?.source === 'bot' && ['canonical', 'delegation', 'group', 'channel', 'thread', 'routine'].includes(botInput.role ?? '')) {
-          botFallbackInputs.add(args[2]);
-        } else {
-          botFallbackInputs.delete(args[2]);
-        }
-      }
       if (botInput?.source === CINDY_MAKE_SESSION_SOURCE && (args[3] as Record<PropertyKey, unknown> | undefined)?.[CINDY_MAKE_TASK_DISPATCH] !== true) {
         await assertCindyMakeTaskReady(sessionId);
       }
@@ -23875,8 +23878,34 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       const queuedClientId = (args[3] as { persistUserMessage?: { clientId?: string } } | undefined)
         ?.persistUserMessage?.clientId;
-      await runSchedulerQueuedPreparation(queuedClientId, schedulerQueuedPromptPreparations,
+      const ranQueuedPreparation = await runSchedulerQueuedPreparation(queuedClientId, schedulerQueuedPromptPreparations,
         () => { if (queuedClientId) schedulerQueuedPromptDiscardWatchers.delete(queuedClientId); });
+      if (args[2] && typeof args[2] === 'object') {
+        const refreshed = ranQueuedPreparation && botInput ? await getSessionRowSnapshot(sessionId) : null;
+        const taggedInput = refreshed && botInput
+          ? { ...botInput, agentKind: refreshed.agentKind ?? botInput.agentKind, providerId: refreshed.providerId, model: refreshed.model ?? botInput.model, agentDeviceId: refreshed.agentDeviceId ?? null }
+          : botInput;
+        if (taggedInput?.orcaRole === 'worker' || parseOrcaRemoteLead(taggedInput?.orcaRemoteLead)) workerInputs.add(args[2]);
+        else workerInputs.delete(args[2]);
+        const origin = (args[3] as { origin?: AgentInputQueuedMessage['origin'] } | undefined)?.origin;
+        if (taggedInput?.source === 'bot' && taggedInput.agentDeviceId && !taggedInput.remoteHostId
+          && ['canonical', 'thread'].includes(taggedInput.role ?? '')
+          && ((origin?.kind === 'scheduler' && origin.runId) || ownsQuotaRoute())) {
+          scheduledQuotaInputs.add(args[2]);
+        } else scheduledQuotaInputs.delete(args[2]);
+        const groupBinding = !ownsQuotaRoute() && taggedInput && isModelGroupRecoverySource(taggedInput.source)
+          ? await activeModelGroupBinding(sessionId, taggedInput) : null;
+        if (groupBinding) {
+          modelGroupInputs.set(args[2], (await isModelGroupAutoSwitchEnabledForSelection(groupBinding.selection)) ? 'enabled' : 'disabled');
+        } else {
+          modelGroupInputs.delete(args[2]);
+        }
+        if (taggedInput?.source === 'bot' && ['canonical', 'delegation', 'group', 'channel', 'thread', 'routine'].includes(taggedInput.role ?? '')) {
+          botFallbackInputs.add(args[2]);
+        } else {
+          botFallbackInputs.delete(args[2]);
+        }
+      }
       const isAutoResumeSend =
         (args[3] as { persistUserMessage?: { autoResume?: boolean } } | undefined)
           ?.persistUserMessage?.autoResume === true;
