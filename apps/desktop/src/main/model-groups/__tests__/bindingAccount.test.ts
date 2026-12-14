@@ -19,6 +19,7 @@ vi.mock('../../localDb/ipc/messages.js', () => ({}));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 vi.mock('../../ownerContext.js', () => ({
   activeDataOwnerId: () => 'owner',
+  configureOwnerContext: () => {},
   ownerScopedPath: (name: string) => join(task.dir, name),
 }));
 vi.mock('../../device-link/invoke-context.js', () => ({
