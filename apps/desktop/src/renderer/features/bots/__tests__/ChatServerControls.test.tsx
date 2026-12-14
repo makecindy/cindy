@@ -2077,5 +2077,90 @@ describe('chat interaction controls', () => {
       expect(screen.queryByRole('textbox', { name: k('replyPlaceholder') })).toBeNull();
       expect(screen.getByText('bots.groupChat.errors.topicRootDeleted')).toBeTruthy();
     });
+    it('renders the root message immediately from loaded group messages while replies are still loading', async () => {
+      let resolveThread!: (value: unknown) => void;
+      mocks.thread.mockReturnValue(new Promise(resolve => { resolveThread = resolve; }));
+      const rootMessage: BotGroupMessageView = { ...message, id: 'cold-root', content: 'Visible root immediately', replyCount: 1 };
+      const replyMessage: BotGroupMessageView = { ...message, id: 'cold-reply', sequence: 2, threadRootId: 'cold-root', content: 'Arrived reply' };
+      render(<ChatThreadPanel group={{ ...group, messages: [rootMessage] }} rootId="cold-root" onClose={vi.fn()} />);
+      expect(screen.getByText('Visible root immediately')).toBeTruthy();
+      expect(screen.getByTestId('bot-group-thread-replies').textContent).toContain('bots.groupChat.server.replyCount');
+      await act(async () => {
+        resolveThread({ ok: true, root: rootMessage, replies: [replyMessage], hasMore: false });
+      });
+      await screen.findByText('Arrived reply');
+    });
+
+    it('hydrates cached thread replies immediately via cacheOnly while the authoritative read is still pending', async () => {
+      let resolveAuthoritative!: (value: unknown) => void;
+      const rootMessage: BotGroupMessageView = { ...message, id: 'cache-root', content: 'Cached root', replyCount: 1 };
+      const cachedReply: BotGroupMessageView = { ...message, id: 'cache-reply-1', sequence: 2, threadRootId: 'cache-root', content: 'Cached reply instant' };
+      const freshReply: BotGroupMessageView = { ...message, id: 'cache-reply-2', sequence: 3, threadRootId: 'cache-root', content: 'Fresh reply arrived' };
+      mocks.thread.mockImplementation((input: { cacheOnly?: boolean }) => {
+        if (input.cacheOnly) {
+          return Promise.resolve({ ok: true, historyRevision: 'rev-cache-only', root: rootMessage, replies: [cachedReply], hasMore: false });
+        }
+        return new Promise(resolve => { resolveAuthoritative = resolve; });
+      });
+      render(<ChatThreadPanel group={{ ...group, id: 'room-cache-only', historyRevision: 'rev-cache-only', messages: [rootMessage] }} rootId="cache-root" onClose={vi.fn()} />);
+      await screen.findByText('Cached reply instant');
+      expect(screen.queryByTestId('bot-group-thread-skeleton')).toBeNull();
+      await act(async () => {
+        resolveAuthoritative({ ok: true, historyRevision: 'rev-cache-only', root: rootMessage, replies: [cachedReply, freshReply], hasMore: false });
+      });
+      await screen.findByText('Fresh reply arrived');
+    });
+
+    it('delays thread reply skeletons by 150ms, skips them for zero-reply roots, and removes them once replies arrive', async () => {
+      vi.useFakeTimers();
+      try {
+        let resolveThread!: (value: unknown) => void;
+        mocks.thread.mockImplementation(() => new Promise(resolve => { resolveThread = resolve; }));
+        const emptyRoot: BotGroupMessageView = { ...message, id: 'zero-root', content: 'No replies root', replyCount: 0 };
+        const first = render(<ChatThreadPanel group={{ ...group, id: 'room-skel-zero', messages: [emptyRoot] }} rootId="zero-root" onClose={vi.fn()} />);
+        await act(async () => { vi.advanceTimersByTime(300); });
+        expect(screen.queryByTestId('bot-group-thread-skeleton')).toBeNull();
+        first.unmount();
+
+        const slowRoot: BotGroupMessageView = { ...message, id: 'slow-root', content: 'Slow root', replyCount: 2 };
+        const slowReply: BotGroupMessageView = { ...message, id: 'slow-reply', sequence: 2, threadRootId: 'slow-root', content: 'Loaded after skeleton' };
+        render(<ChatThreadPanel group={{ ...group, id: 'room-skel-slow', messages: [slowRoot] }} rootId="slow-root" onClose={vi.fn()} />);
+        await act(async () => { vi.advanceTimersByTime(100); });
+        expect(screen.queryByTestId('bot-group-thread-skeleton')).toBeNull();
+        await act(async () => { vi.advanceTimersByTime(60); });
+        expect(screen.getByTestId('bot-group-thread-skeleton')).toBeTruthy();
+        await act(async () => {
+          resolveThread({ ok: true, root: slowRoot, replies: [slowReply], hasMore: false });
+          await Promise.resolve();
+        });
+        expect(screen.queryByTestId('bot-group-thread-skeleton')).toBeNull();
+        expect(screen.getByText('Loaded after skeleton')).toBeTruthy();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('places the follow action on the replies divider in embedded tabs and floats a compact pill once scrolled past it', async () => {
+      mocks.thread.mockResolvedValue({ ok: true, root: message, replies: [], hasMore: false, following: false });
+      render(<ChatThreadPanel embedded group={group} rootId="root" onClose={vi.fn()} />);
+      const divider = await screen.findByTestId('bot-group-thread-replies');
+      await waitFor(() => expect(within(divider).getByRole('button', { name: k('thread.follow') })).toBeTruthy());
+      const panel = divider.closest('[data-thread-panel-embedded]') as HTMLElement;
+      const viewport = panel.querySelector('[data-group-mention-viewport]') as HTMLElement;
+      expect(panel.querySelector('header')).toBeNull();
+      expect(panel.firstElementChild?.contains(viewport)).toBe(true);
+      expect(panel.querySelector('[data-thread-follow-floating]')).toBeNull();
+
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: 500, left: 0, right: 400, width: 400, height: 500, x: 0, y: 0, toJSON: () => ({}) });
+      const dividerRect = vi.spyOn(divider, 'getBoundingClientRect').mockReturnValue({ top: -40, bottom: -16, left: 0, right: 400, width: 400, height: 24, x: 0, y: -40, toJSON: () => ({}) });
+      Object.defineProperty(viewport, 'scrollTop', { configurable: true, writable: true, value: 240 });
+      fireEvent.scroll(viewport);
+      expect(panel.querySelector('[data-thread-follow-floating]')).toBeTruthy();
+
+      dividerRect.mockReturnValue({ top: 120, bottom: 144, left: 0, right: 400, width: 400, height: 24, x: 0, y: 120, toJSON: () => ({}) });
+      viewport.scrollTop = 0;
+      fireEvent.scroll(viewport);
+      expect(panel.querySelector('[data-thread-follow-floating]')).toBeNull();
+    });
   });
 });
