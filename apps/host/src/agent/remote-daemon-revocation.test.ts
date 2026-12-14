@@ -11,7 +11,7 @@ import { accountVaultKey, type AuthRegion, type AuthTokenPair } from '@cindy/aut
 import { PROTOCOL_VERSION } from '@cindy/device-link';
 import { beginAppSessionBoundary, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { emptyAuthAccountVault, writeAuthAccountVaultToStore } from '../../../desktop/src/main/authAccountVaultCore.js';
-import { configureProjectionBoundaryOwnerCommit, readGhostSkillProjectionBoundaryState } from '../../../desktop/src/main/authBoundaryQuarantine.js';
+import { readGhostSkillProjectionBoundaryState } from '../../../desktop/src/main/authBoundaryQuarantine.js';
 import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.js';
 import { writeResourceSessionToVault } from '../../../desktop/src/main/authRefreshCommit.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -22,7 +22,7 @@ import { serializeHostSession } from '../auth/device-identity.mjs';
 import { attachHostToRemoteDaemon, type AttachedHostRemoteDaemonBridge } from '../remote-daemon-bridge.js';
 import { createOwnerBoundaryStop, runOwnerBoundary } from './owner-boundary.js';
 import { createHostEdgeRetirement } from './remote-daemon-revocation.js';
-import { reconcileHostSkillProjectionOwner } from './skill-projection-owner.js';
+import { allowSkillProjectionOwnerCommit, reconcileHostSkillProjectionOwner, refuseSkillProjectionOwnerCommit } from './skill-projection-owner.js';
 
 async function fixture(t: TestContext, environment = false) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-edge-'));
@@ -289,17 +289,9 @@ function makeMembership(id: string) {
   };
 }
 
-async function waitUntil(predicate: () => boolean, timeoutMs = 4000) {
-  const deadline = Date.now() + timeoutMs;
-  while (!predicate()) {
-    if (Date.now() >= deadline) throw new Error('Timed out waiting for condition');
-    await new Promise(resolve => setTimeout(resolve, 20));
-  }
-}
-
 async function createAccountSwitchDaemonHarness(
   t: TestContext,
-  options: { initialOwner: 'owner-a' | null; failEnsureOwner?: string; delayAttachMs?: number },
+  options: { initialOwner: 'owner-a' | null; failEnsureOwner?: string; holdAttach?: boolean },
 ) {
   const f = await fixture(t);
   f.bridge.dispose();
@@ -307,9 +299,9 @@ async function createAccountSwitchDaemonHarness(
   fs.mkdirSync(appDataDir, { recursive: true });
   configureUserDataDir(f.dir);
   configureAppDataDir(appDataDir);
-  configureProjectionBoundaryOwnerCommit(() => false);
+  refuseSkillProjectionOwnerCommit();
   t.after(() => {
-    configureProjectionBoundaryOwnerCommit(() => true);
+    allowSkillProjectionOwnerCommit();
   });
   if (options.initialOwner) {
     await reconcileHostSkillProjectionOwner({ userDataDir: f.dir, ownerId: options.initialOwner });
@@ -362,15 +354,20 @@ async function createAccountSwitchDaemonHarness(
   const attachCalls: Array<{ owner: string | null; boundaryPending: boolean }> = [];
   const ensureSnapshots: Array<{ owner: string; intentExists: boolean; clears: number }> = [];
   const attachGates: Array<() => void> = [];
+  const stateEvents = new EventEmitter();
   let appSessionBoundaryCalls = 0;
   const makeDeviceLink = (owner: string | null) => ({
     sameAccountCapabilities: () => [],
     buildRemoteDaemonEdgeConfig: async () => {
       if (owner) syncedOwners.push(owner);
+      stateEvents.emit('change');
       return { ...f.original, credential: randomUUID() };
     },
-    setDelegatedToDaemon: (delegated: boolean) => { delegatedStates.push({ owner, delegated }); },
-    setDaemonEdgeStatus: () => {},
+    setDelegatedToDaemon: (delegated: boolean) => {
+      delegatedStates.push({ owner, delegated });
+      stateEvents.emit('change');
+    },
+    setDaemonEdgeStatus: () => { stateEvents.emit('change'); },
     sshAccessSignedOut: async () => undefined,
     dispatchDaemonBusinessInvoke: async () => undefined,
     handleDaemonInboundLinkAccepted: () => {},
@@ -386,11 +383,8 @@ async function createAccountSwitchDaemonHarness(
     isHostRemoteDaemonOptIn: () => true,
     attachHostToRemoteDaemon: async (opts: Parameters<typeof attachHostToRemoteDaemon>[0]) => {
       attachCalls.push({ owner: activeOwner, boundaryPending: isAppSessionBoundaryPending() });
-      if (options.delayAttachMs) {
-        await new Promise<void>(resolve => {
-          const timer = setTimeout(resolve, options.delayAttachMs);
-          attachGates.push(() => { clearTimeout(timer); resolve(); });
-        });
+      if (options.holdAttach) {
+        await new Promise<void>(resolve => { attachGates.push(resolve); });
       }
       return attachHostToRemoteDaemon({ ...opts, rootDir: f.rootDir });
     },
@@ -526,6 +520,11 @@ adoptAuthenticatedAccount = (...args) => { __origAdopt(...args); account = __sta
     for (const release of attachGates) release();
     wired.getBridge()?.dispose();
   });
+  const waitFor = async (predicate: () => boolean) => {
+    while (!predicate()) {
+      await once(stateEvents, 'change', { signal: AbortSignal.timeout(4000) });
+    }
+  };
   return {
     f,
     wired,
@@ -533,6 +532,7 @@ adoptAuthenticatedAccount = (...args) => { __origAdopt(...args); account = __sta
     ensureSnapshots,
     delegatedStates,
     syncedOwners,
+    waitFor,
     getAppSessionBoundaryCalls: () => appSessionBoundaryCalls,
     releaseAttachGates: () => { for (const release of attachGates.splice(0)) release(); },
   };
@@ -543,12 +543,17 @@ test('account switch via activateRuntime reattaches the daemon and reconciles pe
   await h.wired.maybeAttachHostRemoteDaemon();
   assert(h.wired.getBridge());
   assert.equal(h.wired.getDaemonOwner(), 'owner-a');
-  await waitUntil(() => h.syncedOwners.includes('owner-a'));
+  await h.waitFor(() => h.syncedOwners.includes('owner-a'));
   const beforeSwitchAttachCount = h.attachCalls.length;
   h.f.failCleanup(true);
   const result = await h.wired.accountSwitcher.switchAccount({ accountKey: accountVaultKey('global', 'owner-b') });
   assert.deepEqual(result, { switched: true });
-  await waitUntil(() => h.wired.getBridge() !== null && h.wired.getDaemonOwner() === 'owner-b' && !fs.existsSync(h.f.intent));
+  await h.waitFor(() =>
+    h.wired.getBridge() !== null &&
+    h.wired.getDaemonOwner() === 'owner-b' &&
+    !fs.existsSync(h.f.intent) &&
+    h.syncedOwners.includes('owner-b'),
+  );
   assert.deepEqual(h.ensureSnapshots, [{ owner: 'owner-b', intentExists: true, clears: 0 }]);
   assert.equal(h.getAppSessionBoundaryCalls(), 0);
   assert.equal(h.attachCalls.length, beforeSwitchAttachCount + 1);
@@ -565,7 +570,11 @@ test('signed-out login via adoptCompletedLogin reattaches the daemon after activ
     outcome: { status: 'ok', accessToken: 'acc-b', refreshToken: 'ref-b-login', membership: makeMembership('owner-b') },
     realm: 'global',
   });
-  await waitUntil(() => h.wired.getBridge() !== null && h.wired.getDaemonOwner() === 'owner-b');
+  await h.waitFor(() =>
+    h.wired.getBridge() !== null &&
+    h.wired.getDaemonOwner() === 'owner-b' &&
+    h.syncedOwners.includes('owner-b'),
+  );
   assert.equal(h.getAppSessionBoundaryCalls(), 0);
   assert(h.attachCalls.every(call => call.boundaryPending === false));
   assert(h.syncedOwners.includes('owner-b'));
@@ -579,7 +588,12 @@ test('account switch rollback via reopenPreviousRuntime reattaches the daemon an
   const beforeRollbackAttachCount = h.attachCalls.length;
   h.f.failCleanup(true);
   await assert.rejects(h.wired.accountSwitcher.switchAccount({ accountKey: accountVaultKey('global', 'owner-b') }));
-  await waitUntil(() => h.wired.getBridge() !== null && h.wired.getDaemonOwner() === 'owner-a' && !fs.existsSync(h.f.intent));
+  await h.waitFor(() =>
+    h.wired.getBridge() !== null &&
+    h.wired.getDaemonOwner() === 'owner-a' &&
+    !fs.existsSync(h.f.intent) &&
+    h.delegatedStates.some(entry => entry.owner === 'owner-a' && entry.delegated === true),
+  );
   assert.deepEqual(h.ensureSnapshots, [{ owner: 'owner-a', intentExists: true, clears: 0 }]);
   assert.equal(h.getAppSessionBoundaryCalls(), 1);
   assert.equal(h.attachCalls.length, beforeRollbackAttachCount + 1);
@@ -589,7 +603,7 @@ test('account switch rollback via reopenPreviousRuntime reattaches the daemon an
 });
 
 test('maybeAttachHostRemoteDaemon blocks while boundary is pending and deduplicates concurrent attaches', async t => {
-  const h = await createAccountSwitchDaemonHarness(t, { initialOwner: 'owner-a', delayAttachMs: 200 });
+  const h = await createAccountSwitchDaemonHarness(t, { initialOwner: 'owner-a', holdAttach: true });
   const release = beginAppSessionBoundary();
   try {
     await h.wired.maybeAttachHostRemoteDaemon();
