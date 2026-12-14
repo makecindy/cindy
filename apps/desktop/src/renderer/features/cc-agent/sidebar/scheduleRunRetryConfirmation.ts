@@ -1,31 +1,40 @@
+interface UnknownScheduleRun {
+  confirmation?: AbortController;
+}
+
 export function createScheduleRunRetryConfirmation() {
-  const unknownRuns = new Map<string, AbortController | null>();
+  const unknownRuns = new Map<string, UnknownScheduleRun>();
 
   return {
     markUnknown(scheduleId: string) {
-      if (!unknownRuns.has(scheduleId)) unknownRuns.set(scheduleId, null);
-    },
-    markResolved(scheduleId: string) {
-      unknownRuns.get(scheduleId)?.abort();
-      unknownRuns.delete(scheduleId);
+      unknownRuns.get(scheduleId)?.confirmation?.abort();
+      unknownRuns.set(scheduleId, {});
     },
     needsConfirmation(scheduleId: string) {
       return unknownRuns.has(scheduleId);
     },
     async confirm(scheduleId: string, ask: (signal: AbortSignal) => Promise<boolean>) {
-      if (unknownRuns.get(scheduleId) !== null) return false;
+      const unknownRun = unknownRuns.get(scheduleId);
+      if (!unknownRun || unknownRun.confirmation) return null;
 
       const controller = new AbortController();
-      unknownRuns.set(scheduleId, controller);
+      unknownRun.confirmation = controller;
+      const isCurrent = () => unknownRuns.get(scheduleId) === unknownRun;
       try {
         const confirmed = await ask(controller.signal);
-        return confirmed && !controller.signal.aborted;
+        if (!confirmed || !isCurrent()) return null;
+        return {
+          isCurrent,
+          markResolved() {
+            if (isCurrent()) unknownRuns.delete(scheduleId);
+          },
+        };
       } finally {
-        if (unknownRuns.get(scheduleId) === controller) unknownRuns.set(scheduleId, null);
+        unknownRun.confirmation = undefined;
       }
     },
     clear() {
-      for (const controller of unknownRuns.values()) controller?.abort();
+      for (const run of unknownRuns.values()) run.confirmation?.abort();
       unknownRuns.clear();
     },
   };

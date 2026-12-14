@@ -8,11 +8,12 @@ describe('sidebar schedule retry confirmation', () => {
     retry.markUnknown('schedule-1');
 
     const ask = vi.fn().mockResolvedValue(true);
-    await expect(retry.confirm('schedule-1', ask)).resolves.toBe(true);
+    const approval = await retry.confirm('schedule-1', ask);
+    expect(approval?.isCurrent()).toBe(true);
     expect(ask).toHaveBeenCalledTimes(1);
     expect(retry.needsConfirmation('schedule-2')).toBe(false);
 
-    retry.markResolved('schedule-1');
+    approval?.markResolved();
     expect(retry.needsConfirmation('schedule-1')).toBe(false);
   });
 
@@ -22,10 +23,22 @@ describe('sidebar schedule retry confirmation', () => {
     const decision = Promise.withResolvers<boolean>();
     const ask = vi.fn(() => decision.promise);
     const first = retry.confirm('schedule-1', ask);
-    await expect(retry.confirm('schedule-1', ask)).resolves.toBe(false);
+    await expect(retry.confirm('schedule-1', ask)).resolves.toBeNull();
     decision.resolve(false);
-    await expect(first).resolves.toBe(false);
+    await expect(first).resolves.toBeNull();
     expect(ask).toHaveBeenCalledTimes(1);
+    expect(retry.needsConfirmation('schedule-1')).toBe(true);
+  });
+
+  it('does not let a completed retry clear a more recent unknown outcome', async () => {
+    const retry = createScheduleRunRetryConfirmation();
+    retry.markUnknown('schedule-1');
+    const approval = await retry.confirm('schedule-1', async () => true);
+    expect(approval?.isCurrent()).toBe(true);
+
+    retry.markUnknown('schedule-1');
+    expect(approval?.isCurrent()).toBe(false);
+    approval?.markResolved();
     expect(retry.needsConfirmation('schedule-1')).toBe(true);
   });
 
@@ -40,6 +53,12 @@ describe('sidebar schedule retry confirmation', () => {
     expect(ask.mock.calls[0][0].aborted).toBe(true);
     expect(retry.needsConfirmation('schedule-1')).toBe(false);
     decision.resolve(true);
-    await expect(first).resolves.toBe(false);
+    await expect(first).resolves.toBeNull();
+
+    retry.markUnknown('schedule-2');
+    const approved = await retry.confirm('schedule-2', async () => true);
+    expect(approved?.isCurrent()).toBe(true);
+    retry.clear();
+    expect(approved?.isCurrent()).toBe(false);
   });
 });

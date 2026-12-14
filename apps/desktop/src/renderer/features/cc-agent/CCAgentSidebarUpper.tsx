@@ -1163,16 +1163,20 @@ function ExpandedView({
   const pendingRunCleanupsRef = useRef<Map<string, () => void>>(new Map());
   const pendingRunNowIdsRef = useRef<Set<string>>(new Set());
   const [scheduleRunRetry] = useState(createScheduleRunRetryConfirmation);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const unsubscribe = subscribeDataOwnerGeneration(scheduleRunRetry.clear);
     return () => {
       unsubscribe();
       scheduleRunRetry.clear();
+    };
+  }, [scheduleRunRetry]);
+  useEffect(() => {
+    return () => {
       pendingRunCleanupsRef.current.forEach((c) => c());
       pendingRunCleanupsRef.current.clear();
       pendingRunNowIdsRef.current.clear();
     };
-  }, [scheduleRunRetry]);
+  }, []);
 
   const markSessionsRead = useMarkSessionsRead();
 
@@ -1222,14 +1226,15 @@ function ExpandedView({
       }
 
       const retryOwner = getDataOwnerGeneration();
+      let retryApproval: Awaited<ReturnType<typeof scheduleRunRetry.confirm>> = null;
       if (action === 'run' && scheduleRunRetry.needsConfirmation(scheduleId)) {
         if (pendingRunNowIdsRef.current.has(scheduleId)) return;
-        const confirmed = await scheduleRunRetry.confirm(scheduleId, (signal) => confirmDialog({
+        retryApproval = await scheduleRunRetry.confirm(scheduleId, (signal) => confirmDialog({
           title: scheduleName,
           description: t('scheduler.toast.runOutcomeUnknown'),
           confirmText: t('scheduler.button.runNow'),
         }, signal));
-        if (!confirmed || !isDataOwnerGenerationCurrent(retryOwner)) return;
+        if (!retryApproval?.isCurrent() || !isDataOwnerGenerationCurrent(retryOwner)) return;
       }
 
       if (action === 'run') {
@@ -1288,7 +1293,7 @@ function ExpandedView({
           }
           return;
         }
-        if (isDataOwnerGenerationCurrent(retryOwner)) scheduleRunRetry.markResolved(scheduleId);
+        if (isDataOwnerGenerationCurrent(retryOwner)) retryApproval?.markResolved();
         return;
       }
 
