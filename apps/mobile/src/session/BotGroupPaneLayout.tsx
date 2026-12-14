@@ -5,7 +5,7 @@ import { Stack, useLocalSearchParams } from 'expo-router';
 import { useIsFocused } from 'expo-router/react-navigation';
 import { GestureDetector } from '@/platform/gestureHandler';
 import { PaneViewportProvider, useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
-import { sharedStatusRowTrailingReserve, sharedStatusRowDrawerTop } from '@/platform/windowGeometry';
+import { sharedStatusRowTrailingReserve, sharedStatusRowDrawerTop, windowDivision } from '@/platform/windowGeometry';
 import { MessageHistoryOverlay } from './RecentMessageHistories';
 import { useSessionPaneLayout, useSessionSidebarWidthPreference } from './ResidentHomeList';
 import { SessionListDrawer } from './SessionListDrawer';
@@ -31,7 +31,14 @@ export function BotGroupPaneLayout({ children }: { children: (drawerCoveringChat
   const preference = useSessionSidebarWidthPreference();
   const layout = buildWideSessionNavLayout({ windowWidth: width, preferredWidth: preference.width,
     trailingReserve: sharedStatusRowTrailingReserve(geometry, headerHeight) });
-  const { persistent, detail } = paneLayout;
+  const { persistent } = paneLayout;
+  const division = Platform.OS === 'android' && !persistent ? windowDivision(geometry) : null;
+  const detail = division?.axis === 'vertical'
+    ? (division.first.width > division.second.width ? division.first : division.second)
+    : paneLayout.detail;
+  const frame = persistent ? { x: 0, width } : paneLayout.detail;
+  const marginLeft = detail.x - frame.x;
+  const marginRight = Math.max(0, frame.width - marginLeft - detail.width);
   const drawer = useConversationTaskDrawer({ enabled: layout.enabled && !threadRootId, persistent, width: layout.drawerWidth });
   const viewport = useMemo(() => ({ x: detail.x, y: detail.y, width: detail.width, height }),
     [detail.x, detail.y, detail.width, height]);
@@ -41,9 +48,7 @@ export function BotGroupPaneLayout({ children }: { children: (drawerCoveringChat
   return <View style={styles.root}>
     <WallpaperBackdrop />
     <GestureDetector gesture={drawer.sessionListDrawerPullGesture}>
-      <View style={[styles.root, persistent && {
-        marginLeft: detail.x, marginRight: Math.max(0, width - detail.x - detail.width),
-      }]} accessibilityElementsHidden={drawer.sessionListDrawerOverlayMounted}
+      <View style={[styles.root, { marginLeft, marginRight }]} accessibilityElementsHidden={drawer.sessionListDrawerOverlayMounted}
         importantForAccessibility={drawer.sessionListDrawerOverlayMounted ? 'no-hide-descendants' : 'auto'}>
         <PaneViewportProvider value={viewport}>{children(drawer.sessionListDrawerOverlayMounted)}</PaneViewportProvider>
       </View>

@@ -11,14 +11,20 @@ import BotGroupChatRoute from '../../app/companions/groups/[groupId]';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const state = vi.hoisted(() => ({ width: 1000, mounts: 0, unmounts: 0, drawer: null as any }));
+const screen = vi.hoisted(() => ({
+  os: 'ios',
+  regions: [] as WindowGeometry['regions'],
+  viewport: null as { x: number; y: number; width: number; height: number } | null,
+  insets: { top: 0, right: 0, bottom: 0, left: 0 },
+}));
 const geometry = (): WindowGeometry => ({
-  width: state.width, height: 800, insets: { top: 0, right: 0, bottom: 0, left: 0 },
-  regularWidth: state.width >= 600, regularHeight: true, barEdge: 'none', regions: [], reservedRegionsSupported: false,
+  width: state.width, height: 800, insets: screen.insets,
+  regularWidth: state.width >= 600, regularHeight: true, barEdge: 'none', regions: screen.regions, reservedRegionsSupported: screen.os === 'android',
 });
 vi.mock('react-native', async () => {
   const React = await import('react');
   return {
-    Platform: { OS: 'ios' }, BackHandler: { addEventListener: () => ({ remove() {} }) },
+    Platform: { get OS() { return screen.os; } }, BackHandler: { addEventListener: () => ({ remove() {} }) },
     StyleSheet: { create: (v: any) => v },
     useWindowDimensions: () => ({ width: state.width, height: 800 }),
     View: ({ children, style }: any) => {
@@ -30,7 +36,13 @@ vi.mock('react-native', async () => {
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }) }));
 vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true }));
 vi.mock('@/platform/gestureHandler', () => ({ GestureDetector: ({ children }: any) => children }));
-vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => geometry(), PaneViewportProvider: ({ children }: any) => children }));
+vi.mock('@/platform/AdaptiveWindowContext', () => ({
+  useAdaptiveWindow: () => geometry(),
+  PaneViewportProvider: ({ value, children }: React.PropsWithChildren<{ value: typeof screen.viewport }>) => {
+    screen.viewport = value;
+    return children;
+  },
+}));
 vi.mock('@/session/useSessionHeaderHeight', () => ({ useSessionHeaderHeight: () => 44 }));
 vi.mock('expo-router', () => ({ Stack: { Screen: () => null }, useLocalSearchParams: () => ({ groupId: 'g1', deviceId: 'mac', deviceName: 'Mac' }) }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
@@ -49,6 +61,8 @@ const roots: ReturnType<typeof createRoot>[] = [];
 afterEach(() => {
   act(() => roots.splice(0).forEach(root => root.unmount()));
   state.width = 1000; state.mounts = 0; state.unmounts = 0; state.drawer = null;
+  screen.os = 'ios'; screen.regions = []; screen.viewport = null;
+  screen.insets = { top: 0, right: 0, bottom: 0, left: 0 };
 });
 
 it('places the routed group chat beside a persistent sidebar and keeps it mounted through fold and unfold', () => {
@@ -83,4 +97,43 @@ it('places the routed group chat beside a persistent sidebar and keeps it mounte
   expect(Number(pane().getAttribute('data-margin-left'))).toBe(wide.detail.x);
   expect(state.mounts).toBe(1);
   expect(state.unmounts).toBe(0);
+});
+
+it('keeps the Android group chat and viewport on one side of the hinge when the task list no longer fits', () => {
+  const host = document.createElement('div'), root = createRoot(host); roots.push(root);
+  screen.os = 'android';
+  screen.insets = { top: 24, right: 12, bottom: 20, left: 8 };
+  const render = (width: number, regions: WindowGeometry['regions']) => {
+    state.width = width;
+    screen.regions = regions;
+    act(() => root.render(<BotGroupChatRoute />));
+    const pane = host.querySelector('[data-group]')!.parentElement!;
+    return [Number(pane.dataset.marginLeft), Number(pane.dataset.marginRight)];
+  };
+  const hinge = (x: number, width: number) => [{ kind: 'division' as const, x, y: 0, width, height: 800 }];
+  expect(render(800, hinge(344, 24))).toEqual([368, 12]);
+  expect(state.drawer.persistent).toBe(true);
+  expect(render(660, hinge(334, 32))).toEqual([0, 314]);
+  expect(screen.viewport).toMatchObject({ x: 8, width: 326 });
+  expect(state.drawer.persistent).toBe(false);
+  expect(render(660, hinge(228, 20))).toEqual([240, 0]);
+  expect(screen.viewport).toMatchObject({ x: 248, width: 400 });
+  expect(render(660, hinge(228, 0))).toEqual([220, 0]);
+  expect(render(660, [{ kind: 'division', x: 0, y: 400, width: 660, height: 20 }])).toEqual([0, 0]);
+  expect(render(660, [])).toEqual([0, 0]);
+  expect(screen.viewport).toMatchObject({ x: 8, width: 640 });
+  expect(state.mounts).toBe(1);
+  expect(state.unmounts).toBe(0);
+});
+
+it('leaves an ordinary Android phone group conversation full width', () => {
+  const host = document.createElement('div'), root = createRoot(host); roots.push(root);
+  screen.os = 'android';
+  state.width = 390;
+  act(() => root.render(<BotGroupChatRoute />));
+  const pane = host.querySelector('[data-group]')!.parentElement!;
+  expect(pane.dataset.marginLeft).toBe('0');
+  expect(pane.dataset.marginRight).toBe('0');
+  expect(screen.viewport).toMatchObject({ x: 0, width: 390 });
+  expect(state.drawer.persistent).toBe(false);
 });
