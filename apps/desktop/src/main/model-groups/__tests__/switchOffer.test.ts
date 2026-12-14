@@ -931,6 +931,65 @@ describe('model group session bindings', () => {
     expect(pinLocalSource).toHaveBeenCalledExactlyOnceWith(sessionId, { providerId: route.providerId });
   });
 
+  it('reconciles a late bind against an active native account while letting pre-create binds replace stale pins', async () => {
+    const providerId = 'acp-plugin:test:engine';
+    const baseRoute = { agentKind: 'acp' as const, providerId, model: 'B', accountId: 'acct-b' };
+    const selection = { type: 'route' as const, id: 'pool-route' };
+    let target: {
+      status: 'active';
+      agentKind: 'acp';
+      providerId: string;
+      model: string;
+      sdkSessionId: string | null;
+    } | null = null;
+    const cancelDeferredRouteChoice = vi.fn(async () => true);
+    const pinLocalSource = vi.fn();
+    const readTaskAccount = vi.fn((_sid: string, _providerId: string, nativeSessionId?: string | null) => (
+      nativeSessionId === 'native-a' ? 'acct-a' : undefined
+    ));
+    const handlers = createModelGroupHandlers({
+      isDeviceLink: () => true,
+      deviceLinkOrigin: () => 'owner',
+      readTaskAccount,
+      runtime: () => { throw new Error('Unexpected runtime lookup'); },
+      readSessionTarget: async () => target,
+      routeNotePorts: {} as never,
+      cancelDeferredRouteChoice,
+      pinLocalSource,
+      hasLiveSession: () => false,
+      rebuildForAccountChange: vi.fn(),
+    });
+
+    await handlers.bindSession({ sessionId: 'prebind-task', selection, route: baseRoute });
+    expect(readModelGroupSessionBinding('prebind-task')?.pickedKey).toBe(modelGroupCandidateKey(baseRoute));
+    expect(pinLocalSource).toHaveBeenLastCalledWith('prebind-task', {
+      providerId,
+      accountId: 'acct-b',
+      replace: true,
+    });
+
+    target = { status: 'active', agentKind: 'acp', providerId, model: 'B', sdkSessionId: null };
+    await handlers.bindSession({ sessionId: 'deferred-task', selection, route: baseRoute });
+    expect(readModelGroupSessionBinding('deferred-task')?.pickedKey).toBe(modelGroupCandidateKey(baseRoute));
+    expect(pinLocalSource).toHaveBeenLastCalledWith('deferred-task', {
+      providerId,
+      accountId: 'acct-b',
+    });
+
+    cancelDeferredRouteChoice.mockClear();
+    target = { status: 'active', agentKind: 'acp', providerId, model: 'B', sdkSessionId: 'native-a' };
+    await handlers.bindSession({ sessionId: 'legacy-remote-task', selection, route: baseRoute });
+    expect(readTaskAccount).toHaveBeenLastCalledWith('legacy-remote-task', providerId, 'native-a');
+    expect(readModelGroupSessionBinding('legacy-remote-task')?.pickedKey).toBe(
+      modelGroupCandidateKey({ ...baseRoute, accountId: 'acct-a' }),
+    );
+    expect(pinLocalSource).toHaveBeenLastCalledWith('legacy-remote-task', {
+      providerId,
+      accountId: 'acct-a',
+    });
+    expect(cancelDeferredRouteChoice).not.toHaveBeenCalled();
+  });
+
   it.each(['match', 'other-device', 'other-model', 'deferred-route', 'unmarked'])(
     'confirms only the persisted and marked pending remote candidate (%s)', async (mode) => {
       const sessionId = 'pending-recovery';
