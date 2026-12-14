@@ -1101,6 +1101,23 @@ describe('createResponsesChatHandler', () => {
     expect(buildHeaders).not.toHaveBeenCalled();
   });
 
+  it.each([200, 204])('reports a bodyless HTTP %s as a bridge failure', async (status) => {
+    const onUpstreamError = vi.fn();
+    const handler = createResponsesChatHandler({
+      upstreamBase: 'https://provider.example/v1',
+      buildHeaders: async () => ({}),
+      onUpstreamError,
+    }, { fetchImpl: async () => new Response(null, { status }) });
+    const res = new FakeResponse();
+    await handler.handle({ parsedBody: { model: 'm', input: 'hi' }, res: res as never });
+    expect(res.status).toBe(502);
+    expect(JSON.parse(res.chunks.join(''))).toMatchObject({
+      error: { type: 'server_error', code: 'upstream_empty_response' },
+    });
+    expect(onUpstreamError).not.toHaveBeenCalled();
+    expect(res.listenerCount('close')).toBe(0);
+  });
+
   it('runs the provider error callback before returning the original status', async () => {
     const order: string[] = [];
     const handler = createResponsesChatHandler({

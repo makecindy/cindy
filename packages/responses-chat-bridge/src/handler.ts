@@ -300,7 +300,7 @@ export function createResponsesChatHandler(
         }
       };
 
-      if (!upstream.ok || !upstream.body) {
+      if (!upstream.ok) {
         const text = upstreamErrorText ?? await readErrorText(upstream);
         log.warn?.('responses-chat bridge upstream error', {
           model: request.model,
@@ -314,6 +314,12 @@ export function createResponsesChatHandler(
           upstream.status,
           responsesError(upstream.status, 'upstream_error', text || `provider returned HTTP ${upstream.status}`),
         );
+        return;
+      }
+
+      if (!upstream.body) {
+        res.off('close', abortUpstream);
+        writeJson(res, 502, responsesError(502, 'upstream_empty_response', 'provider returned a successful response without a body'));
         return;
       }
 
