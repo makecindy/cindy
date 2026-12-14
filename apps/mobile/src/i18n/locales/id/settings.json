@@ -54,6 +54,7 @@
     "reset": "Pulihkan default"
   },
   "appearance": {
+    "chatSnow": "Salju di obrolan",
     "title": "Tampilan",
     "modeLabel": "Mode tampilan",
     "options": {

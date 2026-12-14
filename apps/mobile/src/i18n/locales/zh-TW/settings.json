@@ -54,6 +54,7 @@
     "reset": "恢復預設"
   },
   "appearance": {
+    "chatSnow": "聊天飄雪",
     "title": "外觀",
     "modeLabel": "顯示模式",
     "options": {

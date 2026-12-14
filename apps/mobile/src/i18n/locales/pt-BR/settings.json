@@ -54,6 +54,7 @@
     "reset": "Restaurar padrão"
   },
   "appearance": {
+    "chatSnow": "Neve nas conversas",
     "title": "Aparência",
     "modeLabel": "Modo de aparência",
     "options": {

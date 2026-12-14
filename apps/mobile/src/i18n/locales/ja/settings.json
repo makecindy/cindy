@@ -54,6 +54,7 @@
     "reset": "初期設定に戻す"
   },
   "appearance": {
+    "chatSnow": "チャットの雪エフェクト",
     "title": "外観",
     "modeLabel": "表示モード",
     "options": {

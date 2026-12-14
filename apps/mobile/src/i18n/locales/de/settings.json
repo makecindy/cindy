@@ -54,6 +54,7 @@
     "reset": "Auf Standard zurücksetzen"
   },
   "appearance": {
+    "chatSnow": "Schneeeffekt im Chat",
     "title": "Darstellung",
     "modeLabel": "Darstellung",
     "options": {

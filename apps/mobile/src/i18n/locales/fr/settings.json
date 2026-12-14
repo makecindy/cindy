@@ -54,6 +54,7 @@
     "reset": "Rétablir le réglage par défaut"
   },
   "appearance": {
+    "chatSnow": "Neige dans les conversations",
     "title": "Apparence",
     "modeLabel": "Mode d'apparence",
     "options": {

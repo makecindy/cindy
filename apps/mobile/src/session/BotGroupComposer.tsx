@@ -1,3 +1,4 @@
+import { ChatSnow } from './ChatSnow';
 import { useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useComposerResize } from './useComposerResize';
@@ -670,7 +671,7 @@ export function BotGroupComposer({
       leading={!topic || hasAttachments ? leading : undefined}
       trailing={trailing}
       testID="botGroup.composer.row"
-    /></View>
+    /><ChatSnow /></View>
     <ContextSheet
       visible={sheetOpen}
       onClose={() => setSheetOpen(false)}

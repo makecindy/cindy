@@ -54,6 +54,7 @@
     "reset": "Restablecer valor predeterminado"
   },
   "appearance": {
+    "chatSnow": "Nieve en los chats",
     "title": "Apariencia",
     "modeLabel": "Modo de apariencia",
     "options": {

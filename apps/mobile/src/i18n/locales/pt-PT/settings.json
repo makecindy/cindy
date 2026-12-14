@@ -54,6 +54,7 @@
     "reset": "Repor predefinição"
   },
   "appearance": {
+    "chatSnow": "Neve nas conversas",
     "title": "Aspeto",
     "modeLabel": "Modo de aspeto",
     "options": {
