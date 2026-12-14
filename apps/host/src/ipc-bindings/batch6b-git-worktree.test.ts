@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -41,6 +42,21 @@ function fingerprint(root: string, observeMtimes = false) {
 async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
   context.mock.method(os, 'loadavg', () => [0, 0, 0]);
   const t = lifoCleanup(context);
+  const priorityCommands: string[] = [];
+  const launchAtNormalPriority = (run: typeof childProcess.spawn | typeof childProcess.execFile) =>
+    (file: string, args: unknown, ...rest: unknown[]) => {
+      if (file === '/usr/sbin/taskpolicy' && Array.isArray(args) && args[0] === '-b') {
+        priorityCommands.push(args[1]);
+        return Reflect.apply(run, childProcess, [args[1], args.slice(2), ...rest]);
+      }
+      return Reflect.apply(run, childProcess, [file, args, ...rest]);
+    };
+  if (process.platform === 'darwin') {
+    const spawn = context.mock.method(childProcess, 'spawn', launchAtNormalPriority(childProcess.spawn));
+    const exec = context.mock.method(childProcess, 'execFile', launchAtNormalPriority(childProcess.execFile));
+    syncBuiltinESMExports();
+    t.after(() => { spawn.mock.restore(); exec.mock.restore(); syncBuiltinESMExports(); });
+  }
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-git-nav-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const profile = path.join(root, 'profile');
@@ -160,7 +176,7 @@ async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
       ? [{ ...(args[0] as object), viewId: 'test-candidates', forceRefresh: true }]
       : [true, false, 'test-overview', repo, { forceRefresh: true }]);
   };
-  return { t, root, profile, repo, linked, idle, foreign, quarantine, outside, nested, otherRepo, db, git, lifecycle, outcomes, invoke, read,
+  return { t, root, profile, repo, linked, idle, foreign, quarantine, outside, nested, otherRepo, db, git, lifecycle, outcomes, invoke, read, priorityCommands,
     switchOwner: () => { owner = { dataOwnerId: 'synthetic-b', ownerGeneration: 2 }; },
   };
 }
@@ -214,7 +230,7 @@ test('Host scoped overview probes only a small sample of the selected repository
 });
 
 test('Host measures only the registered local session worktree and shares the size cache', { timeout: 15_000 }, async t => {
-  const { db, foreign, invoke } = await fixture(t);
+  const { db, foreign, invoke, priorityCommands } = await fixture(t);
   worktreeProbeMetrics.reset();
   const request = (sessionId: string, viewId: string) =>
     invoke('worktree:current-size:v1', [{ sessionId, viewId }]);
@@ -232,6 +248,7 @@ test('Host measures only the registered local session worktree and shares the si
   assert.deepEqual((await request('session-a', 'own-size-cached')).body.result, responses[0].body.result);
   assert.deepEqual(worktreeProbeMetrics.snapshot().map(({ key, count }) => [key, count]),
     process.platform === 'win32' ? [] : [['current-size:du', 1]]);
+  if (process.platform === 'darwin') assert.deepEqual(priorityCommands, ['du']);
   db.prepare("UPDATE sessions SET remote_host_id = 'host-a' WHERE id = 'session-a'").run();
   assert.equal((await request('session-a', 'remote-size')).body.result, null);
   assert.equal((await invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'with-path', path: foreign }])).status, 400);
