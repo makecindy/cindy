@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
   warning: vi.fn(),
   error: vi.fn(),
   references: new Map<string, unknown>(),
+  showSyntheticSessionPicker: false,
   loading: false,
   remoteCatalogStatus: 'ready' as 'ready' | 'unsupported' | 'error',
   localLoading: false,
@@ -91,13 +92,26 @@ vi.mock('@/components/ui/tooltip', () => ({ Tip: ({ children }: { children?: Rea
 vi.mock('../TemplateGallery', () => ({ TemplateGallery: () => null }));
 vi.mock('../WebhookAccountManager', () => ({ WebhookAccountManager: () => null }));
 vi.mock('../TemplateParamForm', () => ({ TemplateParamForm: () => null }));
-vi.mock('../BoundSessionCard', () => ({ BoundSessionCard: () => null }));
+vi.mock('../BoundSessionCard', () => ({
+  BoundSessionCard: ({ sessionId }: { sessionId: string }) => state.showSyntheticSessionPicker
+    ? <output data-testid="synthetic-persistent-session">{sessionId}</output> : null,
+}));
 vi.mock('@/features/model-groups/modelGroupsClient', async (importOriginal) => ({
   ...await importOriginal<object>(),
   useModelGroups: () => ({ config: { routes: state.modelGroupIds.map((id) => ({ id, name: id, strategy: 'order', sources: [] })) } }),
 }));
 vi.mock('../ScheduleChips', () => ({
-  ProjectChip: () => null, ScheduleChip: () => null, ScheduleSettingsButton: () => null, ThreadPickerInline: () => null,
+  ProjectChip: () => null, ScheduleChip: () => null, ScheduleSettingsButton: () => null,
+  ThreadPickerInline: ({ deviceId, value, onSelect }: {
+    deviceId?: string | null; value: string; onSelect: (session: { id: string; agentKind: 'codex' }) => void;
+  }) => state.showSyntheticSessionPicker ? (
+    <>
+      <output data-testid="synthetic-bound-session">{value}</output>
+      <button type="button" onClick={() => onSelect({ id: deviceId ? 'second-task' : 'first-task', agentKind: 'codex' })}>
+        Select synthetic task
+      </button>
+    </>
+  ) : null,
   ModelEffortChip: ({ onSelect, followModel, ...selection }: { onSelect: (choice: unknown) => void; pluginEngines?: PluginEnginesPickerProps; followModel?: { label: string; active: boolean; onFollow: () => void } }) => (
     <>
     {followModel && <button data-active={String(followModel.active)} onClick={followModel.onFollow}>{followModel.label}</button>}
@@ -150,6 +164,7 @@ it('keeps localized switch guidance and redacted diagnostics after a rejected sa
 beforeEach(() => {
   vi.clearAllMocks();
   state.references.clear();
+  state.showSyntheticSessionPicker = false;
   state.hiddenModels.clear();
   state.claudeModels = [];
   state.alternativeProviders = [];
@@ -741,6 +756,48 @@ it('edits a remote automation using the host share, reopens it and switches back
   await waitFor(() => expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({
     model: 'shared', modelAgentDeviceId: '', agentDeviceId: undefined, fastMode: false,
   }), true, host));
+});
+
+it.each(['bound', 'persistent'] as const)('does not restore another computer’s task when switching to %s', (mode) => {
+  state.showSyntheticSessionPicker = true;
+  const onSubmit = vi.fn(async () => {});
+  const onTargetDeviceChange = vi.fn();
+  const remote = { deviceId: 'fixture-computer', name: 'Second computer', platform: 'macos', online: true };
+  vi.stubGlobal('electronAPI', {
+    ...window.electronAPI,
+    deviceLink: { invoke: vi.fn(async (_id: string, channel: string) =>
+      channel === 'maker:schedule:webhook-receiver' ? 'local' : []) },
+  });
+  render(<ScheduleFormDialog open initial={null}
+    initialValues={{ name: 'Draft', prompt: 'Read test data' }}
+    selectableDevices={[remote]} onTargetDeviceChange={onTargetDeviceChange}
+    onOpenChange={() => {}} onSubmit={onSubmit} />);
+
+  const runMode = (name: string) => fireEvent.click(screen.getByRole('radio', {
+    name: `scheduler.editor.runSession.${name}`,
+  }));
+  const bound = () => screen.getByTestId('synthetic-bound-session').textContent;
+  const chooseTask = () => fireEvent.click(screen.getByRole('button', { name: 'Select synthetic task' }));
+
+  runMode('bound');
+  chooseTask();
+  expect(bound()).toBe('first-task');
+  runMode('fresh');
+  runMode('bound');
+  expect(bound()).toBe('first-task');
+
+  fireEvent.click(screen.getByTestId('create-agent-device-pill'));
+  fireEvent.click(screen.getByRole('button', { name: /Second computer/ }));
+  expect(onTargetDeviceChange).toHaveBeenCalledExactlyOnceWith('fixture-computer');
+  runMode(mode);
+  if (mode === 'persistent') {
+    expect(screen.queryByTestId('synthetic-persistent-session')).toBeNull();
+    runMode('bound');
+  }
+  expect(bound()).toBe('__pending__');
+  chooseTask();
+  expect(bound()).toBe('second-task');
+  expect(onSubmit).not.toHaveBeenCalled();
 });
 
 it('validates an override at the bound task location even without a saved device', async () => {

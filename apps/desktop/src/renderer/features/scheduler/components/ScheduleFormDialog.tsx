@@ -886,6 +886,7 @@ export function ScheduleFormDialog({
     ],
   );
 
+  const clearDeviceSessionBinding = formApi.clearDeviceSessionBinding;
   const handleSwitchTargetDevice = useCallback(
     (nextDeviceId: string | null) => {
       if (nextDeviceId === activeTargetDeviceId) return;
@@ -893,7 +894,7 @@ export function ScheduleFormDialog({
       onTargetDeviceChange?.(nextDeviceId);
       setField('workingDir', '');
       setField('useWorktree', false);
-      setField('targetSessionId', '');
+      clearDeviceSessionBinding();
       setField('model', '');
       setField('providerId', '');
       setField('effort', '');
@@ -909,7 +910,7 @@ export function ScheduleFormDialog({
       setHookTestResult(null);
       setSubmitError(null);
     },
-    [activeTargetDeviceId, form.webhookPreset, onTargetDeviceChange, setField],
+    [activeTargetDeviceId, clearDeviceSessionBinding, form.webhookPreset, onTargetDeviceChange, setField],
   );
 
   const currentModel = useMemo(() => {
