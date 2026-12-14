@@ -184,6 +184,7 @@ export async function readSessionMenuAccountUsage(
   reader: Reader,
   accountProvider?: OpenAiAccountProvider,
   modelLabel?: string | null,
+  requireFresh = false,
 ): Promise<SessionMenuAccountUsage> {
   if (session.remoteHostId?.trim()) return empty("unavailable");
   const provider = session.providerId?.trim() || null;
@@ -237,6 +238,9 @@ export async function readSessionMenuAccountUsage(
   const model = session.model.trim();
   const claudeRoute = await readDefaultClaudeRoute(session, reader);
   const family = sessionSubscriptionFamily(session, accountProvider, claudeRoute);
+  if (requireFresh && family === 'codex' && session.agentKind === 'codex') {
+    return readCodexAccount(session, reader, true);
+  }
   if (family) return SUBSCRIPTION_READERS[family](session, reader);
   const gateway =
     provider === "xd" ||
@@ -380,6 +384,7 @@ async function readXaiAccount(
 async function readCodexAccount(
   session: RemoteSession,
   reader: Reader,
+  requireFresh = false,
 ): Promise<SessionMenuAccountUsage> {
   let raw: unknown;
   let byLimitId: unknown;
@@ -392,15 +397,23 @@ async function readCodexAccount(
       : reader.getAccountUsage("codex");
   try {
     const result = await (session.providerId && session.providerId !== 'openai' ? reader.getCodexRateLimits(session.providerId) : reader.getCodexRateLimits());
+    if (requireFresh && result.providerId && result.providerId !== (session.providerId || 'openai')) return empty('unavailable');
+    if (requireFresh && [result, result.rateLimits, selectCodexUsageForModel({
+      byLimitId:result.rateLimitsByLimitId, modelId:session.model, fallback:result.rateLimits,
+    })]
+      .some(item => record(item).stale === true)) return empty('unavailable');
     raw = result.rateLimits;
     byLimitId = result.rateLimitsByLimitId;
     plan = result.account.planType;
     observedAt = Date.now();
     const usage = record(await readAccountUsage());
+    if (requireFresh && result.account.accountId && usage.accountId && usage.accountId !== result.account.accountId)
+      return empty('unavailable');
     creditSources = [usage, ...Object.values(record(usage.appServerBuckets))];
   } catch (error) {
     if ((session.providerId && session.providerId !== 'openai') || !shouldFallbackToLegacyCodexUsage(error)) throw error;
     raw = await readAccountUsage();
+    if (requireFresh && record(raw).stale === true) return empty('unavailable');
   }
   return projectCodexAccount(
     raw,

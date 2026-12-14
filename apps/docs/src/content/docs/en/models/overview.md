@@ -4,6 +4,8 @@ description: "Send a first message using Cindy AI, a subscription, an API key or
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/status/BuddyQuotaBar.tsx"
+  - "apps/mobile/src/session/BuddyQuotaBar.tsx"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
@@ -42,3 +44,9 @@ If a task appears in native Codex Recents:
 3. If you want to reuse the login with isolated history, state that requirement in your feedback. Do not manually delete or move Codex state databases, session files or the entire configuration directory to clear Recents: that can affect native tasks and resuming older sessions.
 
 Include the Cindy version, connection history and whether a new task appears. Credentials, full directory paths and conversation content are not needed.
+
+## Check Codex limits in a companion conversation
+
+Open a companion conversation on desktop or mobile. Above the composer, you can see the model and the percentage remaining for the five-hour and weekly windows. Select the row to see local reset times. Select it again to collapse the details.
+
+A dash means a reading is unavailable. It does not mean 0%. After switching models or accounts, allow about 30 seconds for a refresh. If a dash persists, check whether the active model uses a Codex subscription that reports both windows.

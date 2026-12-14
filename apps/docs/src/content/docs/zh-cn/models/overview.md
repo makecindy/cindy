@@ -4,6 +4,8 @@ description: "用 Cindy AI、订阅账号、API Key 或本机服务发出第一�
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/status/BuddyQuotaBar.tsx"
+  - "apps/mobile/src/session/BuddyQuotaBar.tsx"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
@@ -42,3 +44,9 @@ verifiedRevision: fa2df5c3dbcf90b2db7ef52b13ebbc13d68885d7
 3. 若希望复用登录但隔离历史，请在反馈中说明这一需求。不要为清除 Recents 手动删除或搬移 Codex 状态库、会话文件或整个配置目录，以免影响原生任务和旧会话恢复。
 
 反馈只需包含 Cindy 版本、接入经过和新任务是否可见；无需提交凭据、完整目录或会话正文。
+
+## 在伙伴对话里查看 Codex 额度
+
+在电脑或手机上打开伙伴对话。输入框上方会显示模型名称，以及 5 小时和每周两个时间段的剩余额度。点击这一行可查看各自的本地重置时间，再点一次收起。
+
+横线表示没有可显示的读数，和 0% 不同。刚切换账号或模型时，请等一次刷新，通常约 30 秒。如果一直显示横线，请检查当前模型是否使用提供这两个额度窗口的 Codex 订阅。
