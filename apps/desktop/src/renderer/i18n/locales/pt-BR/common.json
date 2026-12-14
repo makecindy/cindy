@@ -12397,6 +12397,7 @@
     "monthlyLimitLabel": "Ciclo {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Tarefa {{cost}}",
+    "sessionEstimateLabel": "Valor estimado {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",

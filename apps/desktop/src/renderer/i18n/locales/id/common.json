@@ -12279,6 +12279,7 @@
     "monthlyLimitLabel": "Siklus ini {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Tugas {{cost}}",
+    "sessionEstimateLabel": "Perkiraan nilai {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
