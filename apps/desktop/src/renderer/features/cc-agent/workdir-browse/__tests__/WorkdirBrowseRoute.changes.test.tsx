@@ -12,7 +12,7 @@ const state = vi.hoisted(() => ({
   tabsBarProps: null as Record<string, unknown> | null,
   diffViewProps: null as Record<string, unknown> | null,
   fileBodyMounts: 0,
-  diffState: { data: null as unknown, loading: false, error: null, errorCode: null },
+  diffState: { data: null as unknown, loading: false, error: null as string | null, errorCode: null as string | null },
   useReviewFileDiff: vi.fn(),
   storeAddTab: vi.fn(),
   saveSelectedFile: vi.fn(),
@@ -93,7 +93,8 @@ vi.mock('@/features/right-sidebar/plugins/review/useReviewGitState', () => ({
     return state.diffState;
   },
 }));
-vi.mock('../changes/ChangeDiffView', () => ({
+vi.mock('../changes/ChangeDiffView', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../changes/ChangeDiffView')>()),
   ChangeDiffView: (props: Record<string, unknown>) => {
     state.diffViewProps = props;
     return <div data-testid="change-diff-view" />;
@@ -235,6 +236,23 @@ describe('WorkdirBrowseRoute changes view', () => {
     render(<WorkdirBrowseRoute />);
     expect(screen.queryByTestId('diff-tools')).toBeNull();
     expect(state.tabsBarProps?.pinnedTab).toMatchObject({ label: 'ccAgent.workdirBrowse.changes.title' });
+  });
+
+  it('keeps the pinned tab on the changes title until the selected file owns the loaded diff', () => {
+    state.params = new URLSearchParams('view=changes&change=unstaged%3Ab.ts');
+    withDiff(fileDiff('a.ts'));
+    state.diffState.loading = true;
+    const view = render(<WorkdirBrowseRoute />);
+    expect(state.tabsBarProps?.pinnedTab).toMatchObject({ label: 'ccAgent.workdirBrowse.changes.title', statusLetter: null });
+    expect(screen.queryByTestId('diff-tools')).toBeNull();
+    state.diffState = { ...state.diffState, loading: false, error: 'boom', errorCode: 'GIT_FAILED' };
+    view.rerender(<WorkdirBrowseRoute />);
+    expect(state.tabsBarProps?.pinnedTab).toMatchObject({ label: 'ccAgent.workdirBrowse.changes.title' });
+    expect(screen.queryByTestId('diff-tools')).toBeNull();
+    withDiff(fileDiff('b.ts'));
+    view.rerender(<WorkdirBrowseRoute />);
+    expect(state.tabsBarProps?.pinnedTab).toMatchObject({ label: 'b.ts', statusLetter: 'M' });
+    expect(screen.getByTestId('diff-tools')).toBeTruthy();
   });
 
   it('closing the pinned tab returns to the previously open file', () => {

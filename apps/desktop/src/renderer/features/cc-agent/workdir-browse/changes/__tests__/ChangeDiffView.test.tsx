@@ -4,6 +4,7 @@ import { useEffect, type ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { FileDiff, ReviewFileDiffData, ReviewScope } from '@/lib/gitReview.types';
+import type { ChangeSelection } from '../changesParams';
 
 const mocks = vi.hoisted(() => ({
   imagePreview: vi.fn(),
@@ -90,8 +91,14 @@ function loaded(d: FileDiff, repoRoot: string | null = '/repo'): ChangeDiffState
 
 const IDLE: ChangeDiffState = { data: null, loading: false, error: null, errorCode: null };
 const SELECTION = { source: 'unstaged' as const, path: 'src/app.ts' };
+const LOGO = { source: 'unstaged' as const, path: 'logo.png' };
 
-function renderView(state: ChangeDiffState, selection = SELECTION as typeof SELECTION | null, workdir = '/repo', deviceId: string | null = null) {
+function renderView(
+  state: ChangeDiffState,
+  selection: ChangeSelection | null = SELECTION,
+  workdir = '/repo',
+  deviceId: string | null = null,
+) {
   const onOpenFile = vi.fn();
   const view = render(
     <ChangeDiffView
@@ -127,6 +134,19 @@ describe('ChangeDiffView states', () => {
   it('reads the diff quietly before the first render', () => {
     renderView({ ...IDLE, loading: true });
     expect(screen.getByRole('status').textContent).toContain('ccAgent.workdirBrowse.changes.diffLoading');
+  });
+
+  it('ignores a cached diff that belongs to another selection', () => {
+    renderView({ ...loaded(diff('src/app.ts')), loading: true }, { source: 'unstaged', path: 'src/other.ts' });
+    expect(screen.getByRole('status').textContent).toContain('ccAgent.workdirBrowse.changes.diffLoading');
+    expect(mocks.diffMounts).toBe(0);
+    cleanup();
+    renderView({ ...loaded(diff('src/app.ts')), error: 'boom' }, { source: 'staged', path: 'src/app.ts' });
+    expect(screen.getByRole('alert').textContent).toContain('ccAgent.workdirBrowse.changes.diffError');
+    expect(mocks.diffMounts).toBe(0);
+    cleanup();
+    renderView({ ...loaded(diff('src/app.ts', { oldPath: 'src/old.ts', status: 'renamed' })), loading: true }, SELECTION);
+    expect(mocks.diffMounts).toBe(1);
   });
 
   it('shows a raw failure with its message', () => {
@@ -175,14 +195,25 @@ describe('ChangeDiffView diff body', () => {
     const { rerender } = renderView(loaded(diff('src/app.ts')));
     expect(mocks.diffMounts).toBe(1);
     rerender(
-      <ChangeDiffView sessionId="s1" deviceId={null} workdir="/repo" selection={SELECTION} state={loaded(diff('other.ts'))} onOpenFile={vi.fn()} />,
+      <ChangeDiffView
+        sessionId="s1"
+        deviceId={null}
+        workdir="/repo"
+        selection={{ source: 'unstaged', path: 'other.ts' }}
+        state={loaded(diff('other.ts'))}
+        onOpenFile={vi.fn()}
+      />,
     );
     expect(mocks.diffMounts).toBe(2);
     expect(screen.getByTestId('plain-diff').getAttribute('data-diff-id')).toBe('unstaged:other.ts');
   });
 
   it('offers to open the working-tree file relative to the browsed folder', () => {
-    const { onOpenFile } = renderView(loaded(diff('packages/app.ts'), '/repo'), SELECTION, '/repo/packages');
+    const { onOpenFile } = renderView(
+      loaded(diff('packages/app.ts'), '/repo'),
+      { source: 'unstaged', path: 'packages/app.ts' },
+      '/repo/packages',
+    );
     const onOpenFileProp = mocks.diffProps.at(-1)?.onOpenFile as undefined | (() => void);
     expect(onOpenFileProp).toBeTypeOf('function');
     onOpenFileProp!();
@@ -192,13 +223,13 @@ describe('ChangeDiffView diff body', () => {
   it('does not offer to open deleted files or files outside the browsed folder', () => {
     renderView(loaded(diff('src/app.ts', { status: 'deleted' })));
     expect(mocks.diffProps.at(-1)?.onOpenFile).toBeUndefined();
-    renderView(loaded(diff('packages/app.ts'), '/repo'), SELECTION, '/repo/apps');
+    renderView(loaded(diff('packages/app.ts'), '/repo'), { source: 'unstaged', path: 'packages/app.ts' }, '/repo/apps');
     expect(mocks.diffProps.at(-1)?.onOpenFile).toBeUndefined();
   });
 
   it('loads image previews through the local review API with the full diff', async () => {
     mocks.imagePreview.mockResolvedValue({ diffId: 'x', old: null, new: null, maxBytes: 1 });
-    renderView(loaded(diff('logo.png', { isBinary: true })));
+    renderView(loaded(diff('logo.png', { isBinary: true })), LOGO);
     const loadImagePreview = mocks.diffProps.at(-1)?.loadImagePreview as (d: FileDiff) => Promise<unknown>;
     const target = diff('logo.png', { isBinary: true, hunks: [{ index: 0 }] as never });
     await loadImagePreview(target);
@@ -213,7 +244,7 @@ describe('ChangeDiffView diff body', () => {
 
   it('trims the diff before sending it to another device', async () => {
     mocks.imagePreview.mockResolvedValue({ diffId: 'x', old: null, new: null, maxBytes: 1 });
-    renderView(loaded(diff('logo.png', { isBinary: true })), SELECTION, '/repo', 'device-9');
+    renderView(loaded(diff('logo.png', { isBinary: true })), LOGO, '/repo', 'device-9');
     const loadImagePreview = mocks.diffProps.at(-1)?.loadImagePreview as (d: FileDiff) => Promise<unknown>;
     await loadImagePreview(diff('logo.png', { isBinary: true, hunks: [{ index: 0 }] as never, rawPatch: '@@' }));
     const payload = mocks.imagePreview.mock.calls.at(-1)?.[0] as { diff: Record<string, unknown> };
@@ -233,7 +264,7 @@ describe('ChangeDiffView diff body', () => {
 
   it('turns an oversize remote payload into the readable notice', async () => {
     mocks.imagePreview.mockRejectedValue(new Error('GIT_REVIEW_REMOTE_OVERSIZE: too big'));
-    renderView(loaded(diff('logo.png', { isBinary: true })), SELECTION, '/repo', 'device-9');
+    renderView(loaded(diff('logo.png', { isBinary: true })), LOGO, '/repo', 'device-9');
     const loadImagePreview = mocks.diffProps.at(-1)?.loadImagePreview as (d: FileDiff) => Promise<unknown>;
     await expect(loadImagePreview(diff('logo.png'))).rejects.toThrow('rightSidebar.review.remote.oversizeDesc');
   });

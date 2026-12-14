@@ -3,7 +3,10 @@ import { useTranslation } from 'react-i18next';
 
 import { WorkdirBrowseSidebar } from '../../../src/renderer/features/cc-agent/workdir-browse/WorkdirBrowseSidebar';
 import { FileTabsBar } from '../../../src/renderer/features/cc-agent/workdir-browse/FileTabsBar';
-import { ChangeDiffView } from '../../../src/renderer/features/cc-agent/workdir-browse/changes/ChangeDiffView';
+import {
+  ChangeDiffView,
+  visibleChangeDiffState,
+} from '../../../src/renderer/features/cc-agent/workdir-browse/changes/ChangeDiffView';
 import { DiffTools } from '../../../src/renderer/features/cc-agent/workdir-browse/changes/DiffTools';
 import { changeStatusLetter, changeStatusTone } from '../../../src/renderer/features/cc-agent/workdir-browse/changes/changeRows';
 import { resolveChangeOpenRelPath } from '../../../src/renderer/features/cc-agent/workdir-browse/changes/changeOpenPath';
@@ -124,7 +127,7 @@ function Fixture() {
   const changesActive = isChangesView(params);
   const selection = changesActive ? readChangeSelection(params) : null;
   const diffState = useReviewFileDiff(sessionId, selection, 0, null, workdir, changesActive);
-  const changeDiff = changesActive ? (diffState.data?.diff ?? null) : null;
+  const changeDiff = changesActive ? (visibleChangeDiffState(diffState, selection).data?.diff ?? null) : null;
   const prefs = useChangesViewPrefs();
   const changeStatusLabel = useChangeStatusLabel();
   const changesTitle = t('ccAgent.workdirBrowse.changes.title');

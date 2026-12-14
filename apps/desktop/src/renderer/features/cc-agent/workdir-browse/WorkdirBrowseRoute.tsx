@@ -48,7 +48,7 @@ import { useChatRailResize } from './hooks/useChatRailResize';
 import { useChatRailCollapsed } from './hooks/useChatRailCollapsed';
 import { FileBodyView, type FileBodyHandle } from './FileBodyView';
 import { useReviewFileDiff } from '@/features/right-sidebar/plugins/review/useReviewGitState';
-import { ChangeDiffView } from './changes/ChangeDiffView';
+import { ChangeDiffView, visibleChangeDiffState } from './changes/ChangeDiffView';
 import { DiffTools } from './changes/DiffTools';
 import { changeStatusLetter, changeStatusTone } from './changes/changeRows';
 import { resolveChangeOpenRelPath } from './changes/changeOpenPath';
@@ -158,7 +158,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
     browsableWorkdir,
     changesActive,
   );
-  const changeDiff = changesActive ? (changeDiffState.data?.diff ?? null) : null;
+  const changeDiff = changesActive ? (visibleChangeDiffState(changeDiffState, changeSelection).data?.diff ?? null) : null;
   const changesPrefs = useChangesViewPrefs();
   const changeStatusLabel = useChangeStatusLabel();
   const rail = useChatRailResize();

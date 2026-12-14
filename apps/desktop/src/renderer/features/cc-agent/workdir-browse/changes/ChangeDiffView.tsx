@@ -20,6 +20,13 @@ export interface ChangeDiffState {
   errorCode: string | null;
 }
 
+export function visibleChangeDiffState(state: ChangeDiffState, selection: ChangeSelection | null): ChangeDiffState {
+  const diff = state.data?.diff;
+  if (!diff) return state;
+  const owns = selection !== null && diff.source === selection.source && diff.path === selection.path;
+  return owns ? state : { ...state, data: null };
+}
+
 export interface ChangeDiffViewProps {
   sessionId: string;
   deviceId: string | null;
@@ -59,6 +66,7 @@ export function ChangeDiffView({
 }: ChangeDiffViewProps) {
   const { t } = useTranslation();
   const prefs = useChangesViewPrefs();
+  state = visibleChangeDiffState(state, selection);
   const diff = state.data?.diff ?? null;
 
   const loadImagePreview = useCallback(
