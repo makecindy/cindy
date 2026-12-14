@@ -652,6 +652,152 @@ describe('agent-facing managed app update check', () => {
     }
   });
 
+  it('does not overwrite or launch an older confirmed version when a newer update finishes staging while apply awaits a stale manifest', async () => {
+    readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
+    download.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, `payload:${path.basename(targetPath)}`);
+      return { path: targetPath, size: 123 };
+    });
+    const service = await freshUpdateService('darwin');
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const beforeRelaunch = vi.fn(async () => true);
+    try {
+      let resolveStaleManifest!: (manifest: unknown) => void;
+      fetchManifest.mockImplementationOnce(() => new Promise((resolve) => {
+        resolveStaleManifest = resolve;
+      }));
+
+      const applyPromise = service.applyConfirmedAppUpdateForAgent({
+        expectedVersion: '0.0.65',
+        beforeRelaunch,
+      });
+      await vi.waitFor(() => { expect(resolveStaleManifest).toBeTypeOf('function'); });
+
+      expect(await service.checkForUpdate(updateManifest('0.0.66'))).toBe('ready');
+      expect(download).toHaveBeenCalledTimes(1);
+
+      resolveStaleManifest(updateManifest('0.0.65'));
+      await expect(applyPromise).resolves.toMatchObject({
+        status: 'failed',
+        errorCode: 'version_changed',
+        stagedVersion: '0.0.66',
+      });
+      expect(download).toHaveBeenCalledTimes(1);
+      expect(beforeRelaunch).not.toHaveBeenCalled();
+      expect(spawnProcess).not.toHaveBeenCalled();
+      const info = JSON.parse(fs.readFileSync(path.join(TEST_USER_DATA, 'updates', 'patch-info.json'), 'utf8'));
+      expect(info.version).toBe('0.0.66');
+      expect(fs.existsSync(path.join(TEST_USER_DATA, 'updates', info.fileName))).toBe(true);
+    } finally {
+      service.stopUpdateService();
+      exitSpy.mockRestore();
+    }
+  });
+
+  it('does not retry with a stale manifest or overwrite a newer update currently downloading when apply awaits a stale manifest', async () => {
+    readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
+    let finishNewDownload!: () => void;
+    download.mockImplementation(({ targetPath }: { targetPath: string }) => new Promise((resolve) => {
+      const write = () => {
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        fs.writeFileSync(targetPath, `payload:${path.basename(targetPath)}`);
+        return { path: targetPath, size: 123 };
+      };
+      if (download.mock.calls.length === 1) {
+        finishNewDownload = () => resolve(write());
+        return;
+      }
+      resolve(write());
+    }));
+    const service = await freshUpdateService('darwin');
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const beforeRelaunch = vi.fn(async () => true);
+    try {
+      let resolveStaleManifest!: (manifest: unknown) => void;
+      fetchManifest.mockImplementationOnce(() => new Promise((resolve) => {
+        resolveStaleManifest = resolve;
+      }));
+
+      const applyPromise = service.applyConfirmedAppUpdateForAgent({
+        expectedVersion: '0.0.65',
+        beforeRelaunch,
+      });
+      await vi.waitFor(() => { expect(resolveStaleManifest).toBeTypeOf('function'); });
+
+      const newerCheck = service.checkForUpdate(updateManifest('0.0.66'));
+      await vi.waitFor(() => { expect(download).toHaveBeenCalledTimes(1); });
+
+      resolveStaleManifest(updateManifest('0.0.65'));
+      const settled = applyPromise.then((value) => value);
+      finishNewDownload();
+      expect(await newerCheck).toBe('ready');
+
+      await expect(settled).resolves.toMatchObject({
+        status: 'failed',
+        errorCode: 'version_changed',
+        stagedVersion: '0.0.66',
+      });
+      expect(download).toHaveBeenCalledTimes(1);
+      expect(beforeRelaunch).not.toHaveBeenCalled();
+      expect(spawnProcess).not.toHaveBeenCalled();
+      const info = JSON.parse(fs.readFileSync(path.join(TEST_USER_DATA, 'updates', 'patch-info.json'), 'utf8'));
+      expect(info.version).toBe('0.0.66');
+      expect(fs.existsSync(path.join(TEST_USER_DATA, 'updates', info.fileName))).toBe(true);
+    } finally {
+      service.stopUpdateService();
+      exitSpy.mockRestore();
+    }
+  });
+
+  it('does not overwrite a newer update when apply joins an in-flight check that finishes staging after a stale manifest', async () => {
+    readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
+    download.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, `payload:${path.basename(targetPath)}`);
+      return { path: targetPath, size: 123 };
+    });
+    const service = await freshUpdateService('darwin');
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const beforeRelaunch = vi.fn(async () => true);
+    try {
+      let resolveStaleManifest!: (manifest: unknown) => void;
+      let resolveLiveManifest!: (manifest: unknown) => void;
+      fetchManifest
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveStaleManifest = resolve; }))
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveLiveManifest = resolve; }));
+
+      const applyPromise = service.applyConfirmedAppUpdateForAgent({
+        expectedVersion: '0.0.65',
+        beforeRelaunch,
+      });
+      await vi.waitFor(() => { expect(resolveStaleManifest).toBeTypeOf('function'); });
+
+      const newerCheck = service.checkForUpdate();
+      await vi.waitFor(() => { expect(resolveLiveManifest).toBeTypeOf('function'); });
+
+      resolveStaleManifest(updateManifest('0.0.65'));
+      await Promise.resolve();
+      resolveLiveManifest(updateManifest('0.0.66'));
+
+      expect(await newerCheck).toBe('ready');
+      await expect(applyPromise).resolves.toMatchObject({
+        status: 'failed',
+        errorCode: 'version_changed',
+        stagedVersion: '0.0.66',
+      });
+      expect(download).toHaveBeenCalledTimes(1);
+      expect(beforeRelaunch).not.toHaveBeenCalled();
+      expect(spawnProcess).not.toHaveBeenCalled();
+      const info = JSON.parse(fs.readFileSync(path.join(TEST_USER_DATA, 'updates', 'patch-info.json'), 'utf8'));
+      expect(info.version).toBe('0.0.66');
+      expect(fs.existsSync(path.join(TEST_USER_DATA, 'updates', info.fileName))).toBe(true);
+    } finally {
+      service.stopUpdateService();
+      exitSpy.mockRestore();
+    }
+  });
+
   describe('confirmed Agent install', () => {
     beforeEach(() => {
       readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
@@ -1867,8 +2013,8 @@ describe('native architecture switch for Rosetta-translated macOS builds', () =>
         fs.readFileSync(path.join(TEST_USER_DATA, 'updates', 'patch-info.json'), 'utf8'),
       );
       expect(updatedInfo).toMatchObject({ version: '0.0.65', targetArch: 'arm64' });
-      const scriptPath = (spawnProcess.mock.calls[0]?.[1] as string[])[0];
-      const script = fs.readFileSync(scriptPath, 'utf8');
+      const [, spawnArgs] = (spawnProcess.mock.calls[0] ?? []) as unknown as [string, string[]];
+      const script = fs.readFileSync(spawnArgs[0], 'utf8');
       expect(script).toContain('xdt-maker-0.0.65-arm64.zip');
       expect(script).not.toContain('xdt-maker-0.0.65-x64.zip');
     } finally {

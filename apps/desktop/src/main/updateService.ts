@@ -1993,9 +1993,9 @@ function agentUpdateUnsupportedReason(): string | null {
 
 type AgentChannelEvaluation =
   | { kind: 'manifest_failed'; reason: string }
-  | { kind: 'manual_download'; targetVersion: string; manifest: Manifest }
-  | { kind: 'no_installable_update'; manifest: Manifest }
-  | { kind: 'installable'; targetVersion: string; targetArch: string | undefined; manifest: Manifest };
+  | { kind: 'manual_download'; targetVersion: string }
+  | { kind: 'no_installable_update' }
+  | { kind: 'installable'; targetVersion: string; targetArch: string | undefined };
 
 function readStagedPatchForAgent(
   currentVersion: string,
@@ -2027,12 +2027,11 @@ function evaluateManifestForAgent(manifest: Manifest | null, currentVersion: str
         kind: 'installable',
         targetVersion: manifest.app.version,
         targetArch: getAppUpdateTargetArch(manifest),
-        manifest,
       };
     }
-    return { kind: 'manual_download', targetVersion: manifest.app.version, manifest };
+    return { kind: 'manual_download', targetVersion: manifest.app.version };
   }
-  return { kind: 'no_installable_update', manifest };
+  return { kind: 'no_installable_update' };
 }
 
 export async function checkAppUpdateForAgent(options: { refreshChannel?: boolean } = {}): Promise<{
@@ -2106,16 +2105,21 @@ export async function applyConfirmedAppUpdateForAgent(options: {
   beforeSpawn?: () => boolean;
 }): Promise<AgentConfirmedAppUpdateResult> {
   const currentVersion = app.getVersion();
+  const targetVersionChanged = (
+    actualVersion: string | undefined,
+    expectedVersion: string,
+  ): AgentConfirmedAppUpdateResult => ({
+    status: 'failed',
+    reason: `当前渠道的新版本是 ${actualVersion ?? '未知版本'}，与确认的 ${expectedVersion} 不同，本次没有安装；请重新发起更新。`,
+    errorCode: 'version_changed',
+    ...(actualVersion ? { stagedVersion: actualVersion } : {}),
+  });
   const versionChanged = (): AgentConfirmedAppUpdateResult | null => {
     if (!options.expectedVersion) return null;
-    const current = currentStatus === 'superseding' ? downloadingVersion : readyVersion;
-    if (current === options.expectedVersion && currentStatus !== 'superseding') return null;
-    return {
-      status: 'failed',
-      reason: `当前渠道的新版本是 ${current ?? '未知版本'}，与确认的 ${options.expectedVersion} 不同，本次没有安装；请重新发起更新。`,
-      errorCode: 'version_changed',
-      ...(current ? { stagedVersion: current } : {}),
-    };
+    const isDownloading = currentStatus === 'downloading' || currentStatus === 'superseding';
+    const current = isDownloading ? downloadingVersion : readyVersion;
+    if (current === options.expectedVersion && !isDownloading) return null;
+    return targetVersionChanged(current, options.expectedVersion);
   };
   const relaunchCancelled: AgentConfirmedAppUpdateResult = {
     status: 'failed', reason: '更新已下载，但本次没有重启。', errorCode: 'relaunch_cancelled',
@@ -2163,6 +2167,24 @@ export async function applyConfirmedAppUpdateForAgent(options: {
   if (!channelUnchanged || shouldAbortStagedPatchApply()) {
     return { status: 'failed', reason: AGENT_UPDATE_FAILURE_REASONS.idle, errorCode: 'idle' };
   }
+  const confirmedTargetVersion = options.expectedVersion ?? evaluation.targetVersion;
+  if (
+    (currentStatus === 'downloading' || currentStatus === 'superseding')
+    && downloadingVersion
+    && (
+      compareAppUpdateVersions(downloadingVersion, evaluation.targetVersion) === 'newer'
+      || (options.expectedVersion && downloadingVersion !== options.expectedVersion)
+    )
+  ) {
+    return targetVersionChanged(downloadingVersion, confirmedTargetVersion);
+  }
+  const stagedBeforeCheck = readStagedPatchForAgent(currentVersion);
+  if (
+    stagedBeforeCheck
+    && compareAppUpdateVersions(stagedBeforeCheck.version, evaluation.targetVersion) === 'newer'
+  ) {
+    return targetVersionChanged(stagedBeforeCheck.version, confirmedTargetVersion);
+  }
   const stagedTargetMatches = (): boolean => {
     const staged = readStagedPatchForAgent(currentVersion);
     return staged !== null
@@ -2172,17 +2194,7 @@ export async function applyConfirmedAppUpdateForAgent(options: {
   const stagedMatches = stagedTargetMatches()
     && (!options.expectedVersion || evaluation.targetVersion === options.expectedVersion);
   if (!stagedMatches) {
-    const joinedInFlight = inFlightCheck !== null;
-    let result = await checkForUpdate(evaluation.manifest);
-    if (
-      result === 'ready'
-      && joinedInFlight
-      && !stagedTargetMatches()
-      && updateChannelEpoch === channelEpochAtStart
-      && readObservedEnableBetaFromDisk() === enableBetaAtStart
-    ) {
-      result = await checkForUpdate(evaluation.manifest);
-    }
+    const result = await checkForUpdate();
     if (result !== 'ready') {
       return { status: 'failed', reason: AGENT_UPDATE_FAILURE_REASONS[result], errorCode: result };
     }
@@ -2190,13 +2202,12 @@ export async function applyConfirmedAppUpdateForAgent(options: {
   const changedAfterDownload = versionChanged();
   if (changedAfterDownload) return changedAfterDownload;
   if (!stagedTargetMatches()) {
+    const stagedAfterCheck = readStagedPatchForAgent(currentVersion);
+    if (stagedAfterCheck && stagedAfterCheck.version !== confirmedTargetVersion) {
+      return targetVersionChanged(stagedAfterCheck.version, confirmedTargetVersion);
+    }
     if (options.expectedVersion && evaluation.targetVersion !== options.expectedVersion) {
-      return {
-        status: 'failed',
-        reason: `当前渠道的新版本是 ${evaluation.targetVersion}，与确认的 ${options.expectedVersion} 不同，本次没有安装；请重新发起更新。`,
-        errorCode: 'version_changed',
-        stagedVersion: evaluation.targetVersion,
-      };
+      return targetVersionChanged(evaluation.targetVersion, options.expectedVersion);
     }
     if (currentStatus === 'ready' && readyVersion === evaluation.targetVersion && readyTargetArch !== evaluation.targetArch) {
       return { status: 'failed', reason: AGENT_UPDATE_FAILURE_REASONS.download_failed, errorCode: 'download_failed' };
