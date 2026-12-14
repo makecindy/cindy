@@ -1694,7 +1694,7 @@ import { registerStopAgentTaskHandler } from './stopAgentTaskHandler.js';
 import { createPiSubagentControl } from './piSubagentControlCore.js';
 import { registerStopSessionBackgroundTasksHandler } from './stopSessionBackgroundTasksHandler.js';
 import { registerProviderHandlers } from './providerHandlers.js';
-import { readModelImageInputOverride, writeModelImageInputOverride } from '../maker-host/model-catalog-override-store.js';
+import { readModelImageInputOverride, writeModelImageInputOverride, writeModelReasoningOverride } from '../maker-host/model-catalog-override-store.js';
 import { createLocalCliScanDeps, scanLocalCliAuth } from './localCliDetect.js';
 import { registerMcpHandlers } from './mcpHandlers.js';
 import { listMcpDuplicates, saveMcpDuplicateChoice } from '../maker-host/mcp-duplicate-preferences.js';
@@ -9793,6 +9793,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return configured && sessionId ? { ...configured, pendingApply: true } : configured;
     },
     readModelImageInputOverride,
+    writeModelReasoningOverride: (targets, value, assertWritable) => writeModelReasoningOverride(targets, value, async () => {
+      syncLocalCatalogOverridesIntoActiveCatalog();
+      const piTargets = targets.filter(target => target.agent === 'pi');
+      if (piTargets.length) await refreshContextSettings(piTargets);
+    }, { assertWritable }),
     writeModelImageInputOverride: (targets, value) => writeModelImageInputOverride(targets, value, async () => {
       syncLocalCatalogOverridesIntoActiveCatalog();
       const piTargets = targets.filter(target => target.agent === 'pi');

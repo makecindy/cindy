@@ -933,6 +933,21 @@ describe('chatBridgeCapabilitiesForRoute', () => {
     }
   });
 
+  it('only opts custom chat routes with declared levels into reasoning_effort', async () => {
+    const { chatBridgeCapabilitiesForRoute } = await freshCodexProxyHost();
+    const model = { id: 'local', name: 'Local', userModelConfig: { id: 'local', name: 'Local' },
+      contextWindow: 8192, efforts: ['low', 'high'] as ('low' | 'high')[], defaultEffort: 'low' as const };
+    const route = (override?: 'low-high' | 'omit') =>
+      chatBridgeCapabilitiesForRoute('http://localhost:11434/v1', 'local', undefined, undefined,
+        { ...model, reasoningOverride: override });
+    expect(route().reasoningField).toBeUndefined();
+    expect(route('low-high').reasoningField).toBe('reasoning_effort');
+    expect(route('omit').reasoningField).toBe('none');
+    const body = { model: 'local', input: 'hello', reasoning: { effort: 'high' } };
+    expect(translateResponsesRequest(body, { capabilities: route('low-high') })).toMatchObject({ reasoning_effort: 'high' });
+    expect(translateResponsesRequest(body, { capabilities: route('omit') })).not.toHaveProperty('reasoning_effort');
+  });
+
   it('does not forward unsupported passthrough fields into the translator', async () => {
     const { chatBridgeCapabilitiesForRoute } = await freshCodexProxyHost();
     const capabilities = chatBridgeCapabilitiesForRoute(

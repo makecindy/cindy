@@ -1628,8 +1628,16 @@ function isLoopbackChatUpstream(upstream: string): boolean {
   realModel: string,
   fallback: ChatBridgeCapabilities = CHAT_BRIDGE_DEFAULT_CAPABILITIES,
   selected?: ModelInterfaceSnapshot,
+  model?: CatalogModel,
 ): ChatBridgeCapabilities {
   let capabilities = fallback;
+  if (model?.reasoningOverride === 'omit') {
+    capabilities = { ...capabilities, reasoningField: 'none' };
+  } else if (model?.userModelConfig && model.efforts.length && !model.thinkingToggle &&
+      (model.reasoningOverride || model.userModelConfig.reasoningEfforts?.length || model.discoveredMetadata?.efforts?.length) &&
+      capabilities.reasoningField === undefined) {
+    capabilities = { ...capabilities, reasoningField: 'reasoning_effort' };
+  }
   if (isDeepSeekReasoningHistoryRoute(upstream, realModel)) {
     capabilities = { ...capabilities, reasoningHistoryField: 'reasoning_content' };
   }
@@ -1721,6 +1729,7 @@ function createChatBridgeDecision(
     realModel,
     baseCapabilities,
     route.routing.modelInterface,
+    catalogNativeModel,
   );
   const systemMessagePolicy = chatBridgeSystemMessagePolicyForRoute(
     route.providerId,
@@ -1755,6 +1764,10 @@ function createChatBridgeDecision(
         ? rewriteChatBridgeModel(body.model, stripPrefix) : realModel);
       const catalogSelected = getActiveCatalog().providers.find(p => p.id === providerId)?.models.codex?.find(m => m.id === (requestModelOverride ?? wireModel));
       const selected = catalogSelected && modelWithInterface(catalogSelected, route.routing.modelInterface);
+      if (catalogSelected?.reasoningOverride === 'omit' && isPlainObject(body)) {
+        const { reasoning: _reasoning, reasoning_effort: _effort, ...rest } = body;
+        body = rest;
+      }
       const standard = selected?.api ? invocationModelRecord(selected, route.routing.upstream) : !route.routing.requestPath
         ? providerModelRecord(actualModel, route.routing.upstream, 'openai-chat') : undefined;
       const upstream = standard
