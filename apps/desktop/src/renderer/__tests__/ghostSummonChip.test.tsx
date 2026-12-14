@@ -15,6 +15,7 @@ import {
 } from '@/cindy-brain/ghostCommand';
 import type { HostCapabilityDirectiveDisplay } from '@/cindy-brain/hostCapabilityInvocation';
 import type { InstalledGhost } from '../../shared/ghost';
+import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 import { collectGhostCallsByUserTurn } from '@/components/chat/MessageStream';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { UserMessage } from '@/components/chat/UserMessage';
@@ -29,6 +30,7 @@ const { installedGhostsMock } = vi.hoisted(() => ({
 
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
   useInstalledGhosts: () => installedGhostsMock(),
+  useInstalledGhostByInstance: (id?: string) => id ? installedGhostsMock().find(ghost => installedGhostStoragePart(ghost) === id) : undefined,
 }));
 
 const commandDirective: GhostDirectiveDisplay = {

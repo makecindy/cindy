@@ -94,7 +94,7 @@ function createPluginImConnectionFile(
 }
 
 const file = createPluginImConnectionFile(
-  ownerScopedUserDataPath, activeOwnerScopeKey, desktopMakerLogger.child('plugin-im-connections'),
+  name => ownerScopedUserDataPath(name), () => activeOwnerScopeKey(), desktopMakerLogger.child('plugin-im-connections'),
 );
 
 export function pluginImOwnerGuard(): () => void {
