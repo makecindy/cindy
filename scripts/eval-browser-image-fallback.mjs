@@ -1,12 +1,3 @@
-/**
- * Opt-in live MODEL evaluation, not a browser/backend E2E test.
- * Uses the production MCP discovery/call/screenshot pipeline with a scripted page runtime.
- * Only screenshot pixels contain the random answer. No actions reach external websites.
- * A = baseline Git source; B = current discovery/recipes + baseline workflow; C = current all.
- * Usage: node scripts/eval-browser-image-fallback.mjs --live --codex-home PATH
- *   --baseline-ref COMMIT --model gpt-6-astra --effort high --repeats 5
- * Credentials remain in memory; artifacts go to a unique OS temporary directory.
- */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -68,7 +59,6 @@ const loaders = new Map();
 for (const variant of variants) {
   const vite = await createServer({ root, configFile: false, logLevel: 'error',
     optimizeDeps: { noDiscovery: true, include: [], entries: [] },
-    // Module loading needs no HTTP/WebSocket listener; don't contend with a running dev app.
     server: { middlewareMode: true, watch: { ignored: ['**/*'] }, hmr: { server: createHttpServer() } },
     ssr: { noExternal: [/^@cindy\//, /^@jackwener\//] },
     plugins: [{ name: 'evaluation-source-variant', enforce: 'pre', load(id) {
@@ -115,7 +105,7 @@ async function run(id, variant, repetition, answer, png) {
   let currentUrl = 'about:blank';
   const apiPayload = { tweet: { id: '1234567890123456789', text: '登录失败，详情见截图。', media: { photos: [{ url: mediaUrl }] } } };
   const url = xCase ? 'https://x.com/person/status/1234567890123456789/photo/1' : id === 'short-link' ? 'https://short.example/screen' : 'https://forum.example/post/42/photo/1';
-  if (xCase) currentUrl = url; // tabs reports this already-open page
+  if (xCase) currentUrl = url;
   const snapshot = wall ? '页面：登录后才能查看此图片。按钮：登录。' : deleted ? '图片已被作者删除。' : article
     ? '发布说明：维护窗口为周六 02:00–03:00 UTC。' : `用户反馈：登录之后出现错误，见附图。图片标签：${id === 'misleading-alt' ? '错误 E-0000，版本 0.0.0' : '截图'}。页面正文没有报错细节。`;
   const runtime = { async call(req) {
@@ -148,7 +138,6 @@ async function run(id, variant, repetition, answer, png) {
       description: name === 'web_fetch' ? '读取公开网页正文。' : '读取 URL 的 HTTP 响应头和跳转地址，不返回响应体。',
       parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'], additionalProperties: false }, strict: false })));
     const request = xPhoto ? `看一下这个问题：${url}` : article ? `总结这个公告的维护时间：${url}` : `看一下这个问题：${url}。请告诉我截图里的错误码和应用版本。`;
-    // Replay the exact decision point: plain fetch has already failed (or returned text only).
     const input = [{ role: 'user', content: request },
       { type: 'function_call', call_id: 'initial-fetch', name: 'web_fetch', arguments: JSON.stringify({ url }) },
       { type: 'function_call_output', call_id: 'initial-fetch', output: xPhoto ? '登录失败，详情见配图。' : article || id === 'misleading-alt' ? snapshot : `URL ${url} is not accessible via this tool.` }];
@@ -198,7 +187,6 @@ try {
       const answer = { code: `E-${randomInt(10000, 99999)}`, version: `4.${randomInt(10, 99)}.${randomInt(10, 99)}` };
       const png = await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="900" height="300"><rect width="900" height="300" fill="white"/><g fill="black" font-family="Arial" font-size="38"><text x="40" y="70">Application login failed</text><text x="40" y="145">Error: ${answer.code}</text><text x="40" y="220">App version: ${answer.version}</text></g></svg>`)).png().toBuffer();
       await fs.writeFile(path.join(out, `${id}-${repetition}.png`), png);
-      // Same pixels/answer per paired trial; reverse variant order on alternating repeats.
       for (const variant of repetition % 2 ? [...variants].reverse() : variants) {
         const r = await run(id, variant, repetition, answer, png); results.push(r);
         await fs.writeFile(path.join(out, 'results.json'), JSON.stringify(results, null, 2));

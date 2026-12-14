@@ -2,7 +2,8 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import type { Editor } from '@tiptap/core';
 import { Schema } from '@tiptap/pm/model';
-import { EditorState, type Transaction } from '@tiptap/pm/state';
+import { history, undo as pmUndo } from '@tiptap/pm/history';
+import { EditorState, TextSelection, type Transaction } from '@tiptap/pm/state';
 import type { VoiceInputRendererEvent } from '@cindy/voice-input-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -35,7 +36,6 @@ vi.mock('@/hooks/useVoiceInputUsageStats', () => ({
   recordVoiceInputRefinementUsage: vi.fn(),
 }));
 vi.mock('../workletUrl', () => ({ getVoiceInputWorkletUrl: () => '' }));
-// Deliver an already accepted transcript without opening a microphone/ASR session.
 vi.mock('../eventScope', () => ({
   dispatchVoiceInputEvent: (
     event: VoiceInputRendererEvent,
@@ -90,7 +90,6 @@ function mountDictation(rawTranscriptText?: string) {
     visibleTexts.push(state.doc.textContent + (draftPlugin.getState(state)?.text ?? ''));
     listeners.forEach((listener) => listener({ transaction }));
   };
-  // Real ProseMirror documents, steps and mappings; only the editor view is stubbed.
   const editor = {
     get state() {
       return state;
@@ -192,6 +191,54 @@ afterEach(() => {
 });
 
 describe('in-app dictionary learning after undo', () => {
+  it('keeps text-target dictionary learning clean after restoring raw ASR, then learns a real edit', () => {
+    let onEvent!: (event: VoiceInputRendererEvent) => void;
+    vi.stubGlobal('electronAPI', { voiceInput: {
+      onEvent: (listener: typeof onEvent) => { onEvent = listener; return vi.fn(); },
+      cancel: vi.fn().mockResolvedValue({ ok: true }),
+    } });
+    let text = '前文：';
+    const textTarget = {
+      getText: () => text,
+      getSelection: () => ({ from: text.length, to: text.length }),
+      replace: (range: { from: number; to: number }, replacement: string) => {
+        text = text.slice(0, range.from) + replacement + text.slice(range.to);
+        return { start: range.from, end: range.from + replacement.length };
+      },
+      focus: vi.fn(),
+    };
+    const hook = renderHook(() => useVoiceInput(null, true, undefined, { textTarget }));
+    const raw = '使用 cloud code';
+    const refined = '使用 Cloud Code。';
+    act(() => onEvent({
+      type: 'submitted', runId: 'run-field-undo', text: refined,
+      segment: {
+        id: 'segment-field-undo', source: 'mic', status: 'submitted', text: refined,
+        basedOnText: raw, updatedAt: Date.now(),
+      },
+    }));
+    expect(text).toBe('前文：' + refined);
+
+    act(() => expect(hook.result.current.handleUndoKeyDown(new KeyboardEvent('keydown', {
+      key: 'z', metaKey: true, cancelable: true,
+    }))).toBe(true));
+    expect(text).toBe('前文：' + raw);
+    act(() => hook.result.current.inspectTextTargetValue(text));
+    act(() => vi.advanceTimersByTime(15_000));
+    expect(mocks.advise).not.toHaveBeenCalled();
+
+    text = '前文：使用 Codex Code。';
+    act(() => hook.result.current.inspectTextTargetValue(text));
+    act(() => vi.advanceTimersByTime(15_000));
+    expect(mocks.advise).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      source: 'in_app',
+      rawTranscriptText: raw,
+      beforeText: raw,
+      afterText: '使用 Codex Code。',
+    }));
+    hook.unmount();
+  });
+
   it('keeps pre-refined text visible on confirmation and retains the raw source for learning', () => {
     const raw = '呃使用 cloud code。';
     const dictation = mountDictation(raw);
@@ -268,4 +315,216 @@ describe('in-app dictionary learning after undo', () => {
       expect(mocks.advise).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('splits post-stop refinement into its own ProseMirror undo step without dirty dictionary learning', () => {
+    let onEvent!: (event: VoiceInputRendererEvent) => void;
+    vi.stubGlobal('electronAPI', {
+      voiceInput: {
+        onEvent: (listener: typeof onEvent) => {
+          onEvent = listener;
+          return vi.fn();
+        },
+        cancel: vi.fn().mockResolvedValue({ ok: true }),
+      },
+    });
+    const draftPlugin = createVoiceInputDraftPlugin();
+    let state = EditorState.create({
+      doc: schema.node('doc', null, [schema.node('paragraph')]),
+      plugins: [history(), draftPlugin],
+    });
+    const listeners = new Set<(payload: { transaction: Transaction }) => void>();
+    const dispatch = (transaction: Transaction) => {
+      state = state.apply(transaction);
+      listeners.forEach((listener) => listener({ transaction }));
+    };
+    const editor = {
+      get state() {
+        return state;
+      },
+      view: {
+        get state() {
+          return state;
+        },
+        dispatch,
+      },
+      isDestroyed: false,
+      commands: { focus: vi.fn() },
+      on: (_event: string, listener: (payload: { transaction: Transaction }) => void) =>
+        listeners.add(listener),
+      off: (_event: string, listener: (payload: { transaction: Transaction }) => void) =>
+        listeners.delete(listener),
+    } as unknown as Editor;
+
+    const hook = renderHook(() => useVoiceInput(editor, true));
+    const raw = '呃使用 cloud code';
+    const refined = '使用 Cloud Code。';
+    act(() => {
+      onEvent({
+        type: 'submitted',
+        runId: 'run-undo',
+        text: raw,
+        segment: { id: 'seg-1', source: 'mic', status: 'submitted', text: raw, updatedAt: Date.now() },
+      });
+    });
+    expect(state.doc.textContent).toBe(raw);
+
+    act(() => {
+      onEvent({
+        type: 'refined',
+        runId: 'run-undo',
+        text: refined,
+        segment: { id: 'seg-1', source: 'mic', status: 'refined', text: refined, updatedAt: Date.now() },
+        range: { id: 'range-1', segmentIds: ['seg-1'], startOffset: 0, endOffset: raw.length, userTouched: false },
+      });
+    });
+    expect(state.doc.textContent).toBe(refined);
+
+    act(() => {
+      expect(pmUndo(state, dispatch)).toBe(true);
+    });
+    expect(state.doc.textContent).toBe(raw);
+    act(() => vi.advanceTimersByTime(15_000));
+    expect(mocks.advise).not.toHaveBeenCalled();
+
+    act(() => {
+      expect(pmUndo(state, dispatch)).toBe(true);
+    });
+    expect(state.doc.textContent).toBe('');
+    hook.unmount();
+  });
+
+  it('supports two-step Cmd/Ctrl+Z on pre-refined pause confirmation via handleUndoKeyDown', () => {
+    let onEvent!: (event: VoiceInputRendererEvent) => void;
+    vi.stubGlobal('electronAPI', {
+      voiceInput: {
+        onEvent: (listener: typeof onEvent) => {
+          onEvent = listener;
+          return vi.fn();
+        },
+        cancel: vi.fn().mockResolvedValue({ ok: true }),
+      },
+    });
+    const draftPlugin = createVoiceInputDraftPlugin();
+    let state = EditorState.create({
+      doc: schema.node('doc', null, [schema.node('paragraph')]),
+      plugins: [history(), draftPlugin],
+    });
+    const listeners = new Set<(payload: { transaction: Transaction }) => void>();
+    const dispatch = (transaction: Transaction) => {
+      state = state.apply(transaction);
+      listeners.forEach((listener) => listener({ transaction }));
+    };
+    const editor = {
+      get state() {
+        return state;
+      },
+      view: {
+        get state() {
+          return state;
+        },
+        dispatch,
+      },
+      isDestroyed: false,
+      commands: { focus: vi.fn() },
+      on: (_event: string, listener: (payload: { transaction: Transaction }) => void) =>
+        listeners.add(listener),
+      off: (_event: string, listener: (payload: { transaction: Transaction }) => void) =>
+        listeners.delete(listener),
+    } as unknown as Editor;
+
+    const hook = renderHook(() => useVoiceInput(editor, true));
+    const raw = '呃使用 cloud code。';
+    const refined = '使用 Cloud Code。';
+    act(() => {
+      onEvent({
+        type: 'submitted',
+        runId: 'run-pre',
+        text: refined,
+        segment: {
+          id: 'seg-pre',
+          source: 'mic',
+          status: 'submitted',
+          text: refined,
+          basedOnText: raw,
+          updatedAt: Date.now(),
+        },
+      });
+    });
+    expect(state.doc.textContent).toBe(refined);
+    expect(hook.result.current.canUndoRefinement).toBe(true);
+
+    const undoEvent = new KeyboardEvent('keydown', {
+      key: 'z',
+      metaKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      cancelable: true,
+    });
+    const preventDefault = vi.spyOn(undoEvent, 'preventDefault');
+    let handled = false;
+    act(() => {
+      handled = hook.result.current.handleUndoKeyDown(undoEvent);
+    });
+    expect(handled).toBe(true);
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(undoEvent.defaultPrevented).toBe(true);
+    expect(state.doc.textContent).toBe(raw);
+    act(() => vi.advanceTimersByTime(15_000));
+    expect(mocks.advise).not.toHaveBeenCalled();
+
+    act(() => {
+      expect(pmUndo(state, dispatch)).toBe(true);
+    });
+    expect(state.doc.textContent).toBe('');
+    hook.unmount();
+  });
+
+  it('restores selected editor text after undoing a pre-refined dictation twice', () => {
+    let onEvent!: (event: VoiceInputRendererEvent) => void;
+    vi.stubGlobal('electronAPI', { voiceInput: {
+      onEvent: (listener: typeof onEvent) => { onEvent = listener; return vi.fn(); },
+      cancel: vi.fn().mockResolvedValue({ ok: true }),
+    } });
+    const draftPlugin = createVoiceInputDraftPlugin();
+    let state = EditorState.create({
+      doc: schema.node('doc', null, [schema.node('paragraph', null, [schema.text('旧内容')])]),
+      plugins: [history(), draftPlugin],
+    });
+    state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 1, 4)));
+    const listeners = new Set<(payload: { transaction: Transaction }) => void>();
+    const dispatch = (transaction: Transaction) => {
+      state = state.apply(transaction);
+      listeners.forEach((listener) => listener({ transaction }));
+    };
+    const editor = {
+      get state() { return state; },
+      view: { get state() { return state; }, dispatch },
+      isDestroyed: false,
+      commands: { focus: vi.fn() },
+      on: (_event: string, listener: (payload: { transaction: Transaction }) => void) => listeners.add(listener),
+      off: (_event: string, listener: (payload: { transaction: Transaction }) => void) => listeners.delete(listener),
+    } as unknown as Editor;
+    const hook = renderHook(() => useVoiceInput(editor, true));
+    act(() => onEvent({
+      type: 'submitted', runId: 'run-replace', text: '润色文本',
+      segment: {
+        id: 'seg-replace', source: 'mic', status: 'submitted', text: '润色文本',
+        basedOnText: '识别原文', updatedAt: Date.now(),
+      },
+    }));
+    expect(state.doc.textContent).toBe('润色文本');
+    act(() => expect(hook.result.current.handleUndoKeyDown(new KeyboardEvent('keydown', {
+      key: 'z',
+      metaKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      cancelable: true,
+    }))).toBe(true));
+    expect(state.doc.textContent).toBe('识别原文');
+    act(() => expect(pmUndo(state, dispatch)).toBe(true));
+    expect(state.doc.textContent).toBe('旧内容');
+    hook.unmount();
+  });
 });

@@ -87,21 +87,17 @@ describe('forcedUpdateStore', () => {
   });
 
   it('compare-and-clear:revision 已前进 → 旧结论作废,不解除', () => {
-    // 竞态:核对发起时读到 revision=1,在途期间另一条路径写入更新的强更目标(revision=2),
-    // 旧结论带着 1 回来时不得把用户放进业务树。
     enterForcedUpdate(target());
     const stale = getForcedUpdateRevision();
-    enterForcedUpdate(target({ version: '2.1.0' })); // 更新的观察落地
+    enterForcedUpdate(target({ version: '2.1.0' }));
     clearForcedUpdate(stale);
     expect(getForcedUpdateTarget()?.version).toBe('2.1.0');
   });
 
   it('等值目标的无守卫写入也推进 revision → 在途旧结论作废', () => {
-    // 另一条检查路径的迟到响应写入**相同**目标时,状态没变但确实是一次新观察落地;
-    // 若不推进 revision,在途核对基于旧 revision 的"解除"结论仍会通过 compare。
     enterForcedUpdate(target());
     const stale = getForcedUpdateRevision();
-    enterForcedUpdate(target()); // 等值、无 expectedRevision
+    enterForcedUpdate(target());
     expect(getForcedUpdateRevision()).not.toBe(stale);
     clearForcedUpdate(stale);
     expect(getForcedUpdateTarget()).not.toBeNull();
@@ -110,7 +106,7 @@ describe('forcedUpdateStore', () => {
   it('等值目标的带守卫写入不推进 revision(自己的刷新不该作废自己)', () => {
     enterForcedUpdate(target());
     const rev = getForcedUpdateRevision();
-    enterForcedUpdate(target(), rev); // 核对回来发现目标没变
+    enterForcedUpdate(target(), rev);
     expect(getForcedUpdateRevision()).toBe(rev);
   });
 

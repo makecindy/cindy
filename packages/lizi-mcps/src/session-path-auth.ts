@@ -1,11 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
-/**
- * Host-owned authorization for a local filesystem path that resolved outside
- * the current session workingDir. Cindy Desktop registers this once; other
- * hosts may leave it unset, in which case the path stays fail-closed.
- */
 export type SessionPathAuthorizationRequest = {
   sessionId?: string;
   sessionInstanceId?: string;
@@ -39,10 +34,6 @@ export function resolveAbsoluteSessionPath(root: string, inputPath: string): str
   return path.isAbsolute(inputPath) ? path.resolve(inputPath) : path.resolve(rootAbs, inputPath);
 }
 
-/**
- * Identity shown on the Host grant card and used for later I/O. Follows
- * existing ancestors so a workdir symlink cannot hide an outside target.
- */
 export async function resolveCanonicalSessionPath(root: string, inputPath: string): Promise<string> {
   const lexical = resolveAbsoluteSessionPath(root, inputPath);
   const tail: string[] = [];
@@ -61,11 +52,6 @@ export async function resolveCanonicalSessionPath(root: string, inputPath: strin
   }
 }
 
-/**
- * Re-resolve the granted path and reject any symlink in the remaining
- * ancestor chain. Missing leaf/parent is allowed so write targets can be
- * bound before they exist.
- */
 export async function authorizedSessionPathStillBound(
   workingDir: string,
   authorized: string,

@@ -4,9 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseModelFavorites, providerShareParsers, type ProviderShareReceived } from '@cindy/device-link';
 import type { ModelFavoritesHostApi } from '../../shared/modelFavoritesSync';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { modelConfigCopyIdentity } from '@/state/modelConfigCopy';
 import {
-  __resetForTest, addModelFavorite, listModelFavorites, setModelFavoritesOwner, useModelFavorites,
+  __resetForTest, accessHostModelFavorites, addModelFavorite, listModelFavorites, setModelFavoritesOwner, useModelFavorites,
 } from '@/state/modelFavorites';
+import * as hostFavorites from '@/state/modelFavorites';
 import {
   parseProviderShareFavoriteSource, providerShareFavoriteSource, reconcileProviderShareFavorites,
   useProviderShareFavorites, useProviderShareFavoriteCleanupFailed,
@@ -20,8 +22,11 @@ const share = (shareId = 's1', memberId = 'm1'): ProviderShareReceived => ({
   owner: { displayName: 'Owner', avatarUrl: null, region: 'global' },
 });
 const config = { providerId: 'anthropic', modelId: 'opus', agent: 'cc' as const, effort: 'high' as const, fast: true as const };
-const publish = (received: ProviderShareReceived[], confirmed = true, dataOwnerId = 'recipient', ownerGeneration = 1) => {
-  reconcileProviderShareFavorites({ received, confirmedRegions: confirmed ? ['global', 'cn'] : [], ownerStamp: { dataOwnerId, ownerGeneration } });
+const publish = (received: ProviderShareReceived[], confirmed = true, dataOwnerId = 'recipient', ownerGeneration = 1, leftMemberIds?: string[]) => {
+  reconcileProviderShareFavorites({
+    received, confirmedRegions: confirmed ? ['global', 'cn'] : [], ownerStamp: { dataOwnerId, ownerGeneration },
+    leftMemberIds,
+  });
 };
 const mount = (deviceId = 'share:s1') => renderHook(() => useProviderShareFavorites(deviceId, useModelFavorites()));
 
@@ -35,8 +40,6 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('recipient-owned shared model favorites', () => {
-  // #8028 r4429989411 / unit: B's membership is absent/different on A.
-  // Exercise real projections and writes; never infer membership from an old favorite.
   it.each(['missing', 'different'])('uses B membership when A membership is %s and rejects replaced grants', mode => {
     publish(mode === 'missing' ? [] : [share('s1', 'a-member')], false);
     const bShare = share('s1', 'b-member');
@@ -70,8 +73,10 @@ describe('recipient-owned shared model favorites', () => {
   it('aggregates only exact, available grants for the current account', () => {
     const sources = renderHook(() => useProviderShareFavoriteSources());
     expect([...sources.result.current.values()]).toEqual(['share:s1', 'share:s2']);
-    act(() => publish([{ ...share(), status: 'paused' }, { ...share('s2', 'm2'), hostOnline: false }]));
+    act(() => publish([{ ...share(), status: 'paused' }, { ...share('s2', 'm2'), hostCapable: false }]));
     expect(sources.result.current.size).toBe(0);
+    act(() => publish([share(), { ...share('s2', 'm2'), hostOnline: false, hostCapable: false }]));
+    expect([...sources.result.current.values()]).toEqual(['share:s1', 'share:s2']);
     act(() => publish([share('s1', 'replacement')]));
     expect(sources.result.current.has(providerShareFavoriteSource(share()))).toBe(false);
     expect(sources.result.current.get(providerShareFavoriteSource(share('s1', 'replacement')))).toBe('share:s1');
@@ -136,7 +141,7 @@ describe('recipient-owned shared model favorites', () => {
     act(() => publish([received]));
     expect(view.result.current.items).toHaveLength(1);
     const failed = renderHook(() => useProviderShareFavoriteCleanupFailed());
-    act(() => publish([]));
+    act(() => publish([], true, 'recipient', 1, [received.memberId]));
     expect(failed.result.current).toBe(false);
     expect(listModelFavorites()).toEqual([expect.objectContaining(config)]);
   });
@@ -145,12 +150,13 @@ describe('recipient-owned shared model favorites', () => {
     const localShare = { ...share(), owner: { ...share().owner, region } };
     const peerRegion = region === 'cn' ? 'global' as const : 'cn' as const;
     const peerShare = { ...share('peer', 'peer-member'), owner: { ...share().owner, region: peerRegion } };
-    // 模拟重启前已有对方区域收藏，启动后该区域尚未成功加载。
     addModelFavorite({ ...config, providerId: providerShareFavoriteSource(peerShare) });
     publish([], false);
     const view = mount();
-    const update = (received: ProviderShareReceived[], confirmedRegions: Array<'cn' | 'global'>) => {
-      reconcileProviderShareFavorites({ received, confirmedRegions, ownerStamp: { dataOwnerId: 'recipient', ownerGeneration: 1 } });
+    const update = (received: ProviderShareReceived[], confirmedRegions: Array<'cn' | 'global'>, leftMemberIds?: string[]) => {
+      reconcileProviderShareFavorites({ received, confirmedRegions, ownerStamp: { dataOwnerId: 'recipient', ownerGeneration: 1 },
+        leftMemberIds,
+      });
     };
     act(() => update([localShare], [region]));
     act(() => view.result.current.store.add(config));
@@ -159,12 +165,10 @@ describe('recipient-owned shared model favorites', () => {
     const uid = view.result.current.items[0]!.uid;
     act(() => view.result.current.store.update(uid, { effort: 'low' }));
     expect(view.result.current.items[0]?.effort).toBe('low');
-    // 已确认区域撤权立即清理，未知区域继续保留。
-    act(() => update([], [region]));
+    act(() => update([], [region], [localShare.memberId]));
     expect(view.result.current.items).toEqual([]);
     expect(listModelFavorites()).toEqual([expect.objectContaining({ providerId: providerShareFavoriteSource(peerShare) })]);
-    // 对方区域恢复并确认空名单后，才清掉它的最后一条收藏。
-    act(() => update([], [region, peerRegion]));
+    act(() => update([], [region, peerRegion], [peerShare.memberId]));
     expect(listModelFavorites()).toEqual([]);
   });
 
@@ -181,10 +185,31 @@ describe('recipient-owned shared model favorites', () => {
     expect(listModelFavorites()).toHaveLength(3);
     act(() => a.result.current.store.add({ ...config, effort: 'low' }));
     expect(a.result.current.items).toHaveLength(2);
-    // 换账号再回来强制从持久化值加载，配置和来源仍完整。
     act(() => { setModelFavoritesOwner('other'); setModelFavoritesOwner('recipient'); });
     expect(a.result.current.items[0]).toMatchObject(config);
     expect(b.result.current.items).toHaveLength(1);
+  });
+
+  it('keeps ultrafast when editing a locally stored shared favorite', () => {
+    const view = mount();
+    const ultra = { ...config, fast: 'ultrafast' as const };
+    act(() => view.result.current.store.add(ultra));
+    const uid = view.result.current.items[0]!.uid;
+    const writes = vi.spyOn(hostFavorites, 'accessHostModelFavorites');
+    act(() => view.result.current.store.update(uid, { effort: 'low' }));
+    const update = writes.mock.calls.find((call) => call[1]?.kind === 'update')?.[1];
+    expect(update).toMatchObject({
+      kind: 'update',
+      item: { effort: 'low', fast: 'ultrafast' },
+    });
+    const saved = view.result.current.items[0]!;
+    const current = { ...ultra, effort: 'low' as const };
+    expect(saved).toMatchObject(current);
+    expect(modelConfigCopyIdentity(saved)).toBe(modelConfigCopyIdentity(current));
+    act(() => view.result.current.store.add(current));
+    expect(view.result.current.items).toHaveLength(1);
+    expect(listModelFavorites()).toHaveLength(1);
+    expect(hostFavorites.accessHostModelFavorites('recipient').find((item) => item.uid === uid)?.fast).toBe('ultrafast');
   });
 
   it('edits and removes only the selected copy while preserving its share source', () => {
@@ -208,7 +233,26 @@ describe('recipient-owned shared model favorites', () => {
       publish([], true, 'recipient', 0);
     });
     expect(listModelFavorites()).toHaveLength(1);
-    expect(view.result.current.items).toHaveLength(1);
+    expect(view.result.current.items).toHaveLength(0);
+  });
+
+  it.each(['missing', 'provider alias'] as const)('restores the same favorite after transient %s in a confirmed list', (interruption) => {
+    const original = share();
+    const view = mount();
+    act(() => view.result.current.store.add(config));
+    const saved = view.result.current.items;
+    expect(saved).toHaveLength(1);
+    const stored = accessHostModelFavorites('recipient');
+    expect(stored).toHaveLength(1);
+
+    const next = interruption === 'missing' ? [] : [{ ...original, providerId: 'anthropic-sub-old' }];
+    act(() => publish([...next, share('s2', 'm2')]));
+    act(() => publish([original, share('s2', 'm2')]));
+
+    expect({
+      visible: view.result.current.items,
+      onDisk: accessHostModelFavorites('recipient'),
+    }).toEqual({ visible: saved, onDisk: stored });
   });
 
   it('clears revoked shares including the last share and a replaced membership, preserving unrelated favorites', () => {
@@ -221,7 +265,7 @@ describe('recipient-owned shared model favorites', () => {
     expect(a.result.current.items).toEqual([]);
     expect(() => staleStore.add(config)).toThrow('Shared favorite source unavailable');
     expect(b.result.current.items).toHaveLength(1);
-    act(() => publish([]));
+    act(() => publish([], true, 'recipient', 1, ['m1', 'm2']));
     expect(listModelFavorites()).toEqual([expect.objectContaining(config)]);
   });
 
@@ -238,7 +282,7 @@ describe('recipient-owned shared model favorites', () => {
     expect(listModelFavorites()).toEqual([]);
     act(() => { setDataOwnerGeneration('recipient', 3); setModelFavoritesOwner('recipient'); });
     expect(listModelFavorites()).toHaveLength(1);
-    act(() => publish([], true, 'recipient', 3));
+    act(() => publish([], true, 'recipient', 3, ['m1']));
     expect(listModelFavorites()).toEqual([]);
   });
 
@@ -252,11 +296,11 @@ describe('recipient-owned shared model favorites', () => {
     expect(() => view.result.current.store.remove(uid)).toThrow('quota');
     expect(view.result.current.items).toEqual([{ uid, ...config }]);
     const failed = renderHook(() => useProviderShareFavoriteCleanupFailed());
-    act(() => publish([]));
+    act(() => publish([], true, 'recipient', 1, ['m1', 'm2']));
     expect(failed.result.current).toBe(true);
     expect(listModelFavorites()).toHaveLength(1);
     writes.mockRestore();
-    act(() => publish([]));
+    act(() => publish([], true, 'recipient', 1, ['m1', 'm2']));
     expect(failed.result.current).toBe(false);
     expect(listModelFavorites()).toEqual([]);
   });

@@ -1,8 +1,16 @@
-/** Host-owned input provenance; shared by desktop and headless queue execution. */
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
-import type { MessageSourceDevice } from '@cindy/maker-shared/message-source';
+import { isAsyncQuestionReplyClientId, parseAsyncQuestionReplyWireText } from '@cindy/maker-shared/interaction';
+import { isHookSchedulerOrigin, type MessageSourceDevice } from '@cindy/maker-shared/message-source';
 import { extractPlainText } from './agentHandoff.js';
 import { currentAutoReviewResourceIntent, readAutoReviewUserText } from './autoReviewUserIntent.js';
+
+export function isIndependentSchedulerOrigin(origin: AgentInputQueuedMessage['origin']): boolean {
+  return origin?.kind === 'scheduler' && !origin.runId && !isHookSchedulerOrigin(origin);
+}
+
+export function canRecoverDirectSessionOrigin(origin: AgentInputQueuedMessage['origin']): boolean {
+  return !origin || origin.kind === 'session' || isIndependentSchedulerOrigin(origin);
+}
 
 export const TRUSTED_DESKTOP_QUEUE_ORIGIN = Symbol('trusted-desktop-queue-origin');
 export const TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT = 'trustedDesktopPiCommandAuthorization';
@@ -50,22 +58,40 @@ function withoutDesktopAuthorization(
   return explicitUserItem;
 }
 
+function readQueuedAutoReviewUserText(item: AgentInputQueuedMessage): string {
+  const direct = readAutoReviewUserText(item.persistedContent, item.text);
+  if (direct !== null) return direct;
+  if (isAsyncQuestionReplyClientId(item.clientId)) {
+    const parsed = parseAsyncQuestionReplyWireText(item.text);
+    if (parsed) {
+      const plain = readAutoReviewUserText(item.persistedContent, parsed.displayText);
+      if (plain !== null) {
+        return parsed.hasAuthoredAnswer || !parsed.isNativeFormat ? plain : '';
+      }
+      return parsed.hasAuthoredAnswer
+        ? currentAutoReviewResourceIntent(item.persistedContent, parsed.displayText)
+        : '';
+    }
+    if (
+      item.files?.length &&
+      item.text.split('\n').every((line) => line.length === 0 || line.startsWith('> '))
+    ) {
+      return '';
+    }
+  }
+  return currentAutoReviewResourceIntent(item.persistedContent, item.text);
+}
+
 export function stampTrustedDesktopQueuedOrigin(
   item: AgentInputQueuedMessage,
   deviceLinkInvoke: boolean,
   preserveSemanticOrigin = false,
 ): AgentInputQueuedMessage {
   const explicitUserItem = withoutDesktopAuthorization(item, preserveSemanticOrigin);
-  // This function is called only after trusted input IPC validation, including queue edits.
-  // Preserve the user's text independently of any later plugin rewrite, without granting
-  // mobile inputs the separate Pi desktop-command privilege.
   delete explicitUserItem.autoReviewUserText;
   const ordinary = !item.autoResume && item.originalSyntheticTrigger === undefined
     && (!item.origin || (item.origin as { kind: string }).kind === 'desktop');
-  // Keep the complete input until the shared atomic history budget is applied.
-  // Pre-compacting a revocation would leave older grants beside an omission marker.
-  if (ordinary) explicitUserItem.autoReviewUserText =
-    readAutoReviewUserText(item.persistedContent, item.text) ?? currentAutoReviewResourceIntent(item.persistedContent, item.text);
+  if (ordinary) explicitUserItem.autoReviewUserText = readQueuedAutoReviewUserText(item);
   if (deviceLinkInvoke || !canTrustDesktopPiCommand(item)) return explicitUserItem;
   const receipt: TrustedDesktopPiCommandSnapshot = {
     version: 1,
@@ -83,15 +109,6 @@ export function stampTrustedDesktopQueuedOrigin(
   } as unknown as AgentInputQueuedMessage;
 }
 
-/**
- * Stamp device-link provenance at the trusted input IPC boundary.  The queue
- * drains after that AsyncLocalStorage context has ended, so the marker must
- * travel with the main-owned item into the send transaction.
- *
- * 消息来源字段同样在这里无条件覆盖:wire 带来的 `sourceDevice` / `sourcePlugin` /
- * `agentOmitsTriggerPrefix` 一律剥掉,`sourceDevice` 只写入 main 从 invoke context
- * 读到的同账号控制端(共享任务访客、未知平台、本机输入都不写)。
- */
 export function stampTrustedDeviceLinkQueuedOrigin(
   item: AgentInputQueuedMessage,
   deviceLinkInvoke: boolean,
@@ -100,7 +117,6 @@ export function stampTrustedDeviceLinkQueuedOrigin(
   const stamped = { ...item };
   if (deviceLinkInvoke) stamped.fromDeviceLinkClient = true;
   else delete stamped.fromDeviceLinkClient;
-  // 跳过插件消息钩子只能由本机界面发起；手机/其它电脑的请求一律经执行电脑上的插件过一遍。
   if (deviceLinkInvoke) delete stamped.bypassGhostHooks;
   delete stamped.sourceDevice;
   delete stamped.sourcePlugin;

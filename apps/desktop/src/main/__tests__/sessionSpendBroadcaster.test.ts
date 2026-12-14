@@ -1,14 +1,11 @@
-/**
- * sessionSpendBroadcaster tests for session-level context snapshot persistence.
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { createDrizzleProxy } from '../localDb/client/drizzleProxy';
 import type { DbTransport } from '../localDb/client/DbTransport';
 
+const electronWindows = vi.hoisted(() => ({ list: [] as unknown[] }));
 vi.mock('electron', () => ({
-  BrowserWindow: { getAllWindows: () => [] },
+  BrowserWindow: { getAllWindows: () => electronWindows.list },
 }));
 
 vi.mock('../logger.js', () => ({
@@ -37,7 +34,7 @@ vi.mock('../localDb/client/current', () => ({
   }),
 }));
 
-import { recordSessionContextSnapshot } from '../sessionSpendBroadcaster.js';
+import { broadcastSessionTokens, recordSessionContextSnapshot } from '../sessionSpendBroadcaster.js';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -51,8 +48,6 @@ beforeEach(() => {
 });
 
 describe('recordSessionContextSnapshot', () => {
-  // #10198: previous coverage checked only .set arguments, not the persisted
-  // snapshot a reopened task reads (standard tier, SQLite, no file/network IO).
   it('reads the lower compaction watermark from a reopened database', async () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, context_tokens INTEGER,
@@ -102,5 +97,15 @@ describe('recordSessionContextSnapshot', () => {
     expect(setMock).toHaveBeenCalledWith({ contextTokens: 0, contextWindow: 200000, contextWindowRuntime: 200000 });
     expect(runMock).toHaveBeenCalledTimes(1);
     expect(getMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the desktop sessionSpendBroadcaster', () => {
+  it('broadcasts to the open Electron windows', () => {
+    const send = vi.fn();
+    electronWindows.list = [{ isDestroyed: () => false, webContents: { send } }];
+    broadcastSessionTokens({ sessionId: 'task', totalTokens: 3 });
+    electronWindows.list = [];
+    expect(send).toHaveBeenCalledWith('usage:session-tokens-changed', { sessionId: 'task', totalTokens: 3 });
   });
 });

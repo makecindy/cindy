@@ -8,20 +8,23 @@ export type WechatIlinkErrorCode =
   | "HTTP_ERROR"
   | "NETWORK_ERROR"
   | "PROTOCOL_ERROR"
+  | "SEND_REJECTED"
   | "TIMEOUT"
   | "UNSUPPORTED";
 
-/** Stable, secret-free error surfaced across the package boundary. */
 export class WechatIlinkError extends Error {
   constructor(
     readonly code: WechatIlinkErrorCode,
     message: string,
     readonly retryable: boolean,
-    options?: { cause?: unknown },
+    options?: { cause?: unknown; ret?: number },
   ) {
     super(message, options);
+    this.ret = options?.ret;
     this.name = "WechatIlinkError";
   }
+
+  readonly ret?: number;
 }
 
 export function asWechatIlinkError(error: unknown): WechatIlinkError {

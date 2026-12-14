@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import { createOrcaWorkerResumeScheduler } from '../orcaWorkerResumeScheduler';
@@ -27,7 +30,6 @@ describe('createOrcaWorkerResumeScheduler', () => {
     await expect(first).resolves.toBe(true);
     expect(scheduler.pendingCount()).toBe(0);
 
-    // A settled entry must not be reused: the next request starts a fresh resume.
     resume.mockResolvedValueOnce(false);
     await expect(scheduler.request({ sessionId: 'worker-1' })).resolves.toBe(false);
     expect(resume).toHaveBeenCalledTimes(2);
@@ -182,7 +184,6 @@ describe('createOrcaWorkerResumeScheduler', () => {
     await expect(first).resolves.toBe(false);
     expect(scheduler.pendingCount()).toBe(0);
 
-    // A settled cancelled entry must not poison the next request.
     await expect(scheduler.request({ sessionId: 'worker-1' })).resolves.toBe(true);
     expect(resume).toHaveBeenCalledTimes(2);
   });
@@ -205,6 +206,93 @@ describe('createOrcaWorkerResumeScheduler', () => {
     expect(scheduler.pendingCount()).toBe(0);
   });
 
+  it('yields to a send that is already using the session', async () => {
+    const resume = vi.fn(async () => true);
+    const scheduler = createOrcaWorkerResumeScheduler({
+      resume,
+      withSessionLock: (_sessionId, task) => task(),
+      hasActiveSend: (sessionId) => sessionId === 'worker-1',
+    });
+
+    await expect(scheduler.request({ sessionId: 'worker-1' })).resolves.toBe(false);
+    expect(resume).not.toHaveBeenCalled();
+    expect(scheduler.pendingCount()).toBe(0);
+
+    await expect(scheduler.request({ sessionId: 'worker-2' })).resolves.toBe(true);
+    expect(resume).toHaveBeenCalledTimes(1);
+  });
+
+  it('queues a send behind a wake that already holds the lock', async () => {
+    const order: string[] = [];
+    let releaseResume!: (value: boolean) => void;
+    const resumeGate = new Promise<boolean>((resolve) => {
+      releaseResume = resolve;
+    });
+    const tails = new Map<string, Promise<unknown>>();
+    const withSessionLock = <T>(sessionId: string, task: () => Promise<T>): Promise<T> => {
+      const previous = tails.get(sessionId) ?? Promise.resolve();
+      const next = previous.then(task);
+      tails.set(
+        sessionId,
+        next.catch(() => undefined),
+      );
+      return next;
+    };
+    const scheduler = createOrcaWorkerResumeScheduler({
+      resume: async () => {
+        order.push('resume');
+        return resumeGate;
+      },
+      withSessionLock,
+    });
+
+    const warm = scheduler.request({ sessionId: 'worker-1' });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const send = withSessionLock('worker-1', async () => {
+      order.push('send');
+      return 'sent';
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(order).toEqual(['resume']);
+
+    releaseResume(true);
+    await expect(warm).resolves.toBe(true);
+    await expect(send).resolves.toBe('sent');
+    expect(order).toEqual(['resume', 'send']);
+  });
+
+  it('shares the in-flight wake instead of yielding to its own lock', async () => {
+    let release!: (value: boolean) => void;
+    let warmingUp = false;
+    const gate = new Promise<boolean>((resolve) => {
+      release = resolve;
+    });
+    const resume = vi.fn(async () => {
+      warmingUp = true;
+      return gate;
+    });
+    const scheduler = createOrcaWorkerResumeScheduler({
+      resume,
+      withSessionLock: (_sessionId, task) => task(),
+      hasActiveSend: () => warmingUp,
+    });
+
+    const first = scheduler.request({ sessionId: 'worker-1' });
+    await Promise.resolve();
+    expect(warmingUp).toBe(true);
+
+    const second = scheduler.request({ sessionId: 'worker-1' });
+    expect(resume).toHaveBeenCalledTimes(1);
+
+    release(true);
+    await expect(first).resolves.toBe(true);
+    await expect(second).resolves.toBe(true);
+    expect(resume).toHaveBeenCalledTimes(1);
+  });
+
   it('ignores cancel for sessions without an in-flight resume', () => {
     const scheduler = createOrcaWorkerResumeScheduler({
       resume: async () => true,
@@ -212,5 +300,20 @@ describe('createOrcaWorkerResumeScheduler', () => {
     });
     expect(() => scheduler.cancel('worker-1')).not.toThrow();
     expect(scheduler.pendingCount()).toBe(0);
+  });
+
+  it('wires the send-priority dependency at every assembly point', () => {
+    const sources = [
+      '../../../main/maker-ipc/register.ts',
+      '../../../../../host/src/agent/orca.ts',
+    ];
+    const missing = sources.filter((relativePath) => {
+      const source = readFileSync(fileURLToPath(new URL(relativePath, import.meta.url)), 'utf8');
+      const at = source.lastIndexOf('createOrcaWorkerResumeScheduler');
+      if (at < 0) return false;
+      return !source.slice(at, at + 2000).includes('hasActiveSend');
+    });
+
+    expect(missing, `装配点缺少 hasActiveSend：${missing.join(', ')}`).toEqual([]);
   });
 });

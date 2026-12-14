@@ -136,12 +136,18 @@ describe('personal contribution authority', () => {
     await expect(new Api().list(listInput)).rejects.toThrow('OWNER_CHANGED');
     expect(harness.refresh).not.toHaveBeenCalled();
   });
+  it('requires a scoped refresh on 401', async () => {
+    harness.fetch.mockRejectedValueOnce(new ServerApiError('TOKEN_EXPIRED', 401, 'expired'));
+    await expect(new Api().list(listInput)).rejects.toThrow('ACCOUNT_REAUTH_REQUIRED');
+    expect(harness.refresh).not.toHaveBeenCalled();
+    expect(harness.fetch).toHaveBeenCalledTimes(1);
+  });
   it('rechecks the captured owner after refresh and does not send a retry under another identity', async () => {
     harness.fetch.mockRejectedValueOnce(new ServerApiError('TOKEN_EXPIRED', 401, 'expired'));
-    harness.refresh.mockImplementationOnce(async () => {
-      harness.owner = 'B:2';
-    });
-    await expect(new Api().list(listInput)).rejects.toThrow('OWNER_CHANGED');
+    const refresh = vi.fn(async () => { harness.owner = 'B:2'; return true; });
+    await expect(new Api(undefined, { assertCurrent() {}, refresh }).list(listInput)).rejects.toThrow('OWNER_CHANGED');
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(harness.refresh).not.toHaveBeenCalled();
     expect(harness.fetch).toHaveBeenCalledTimes(1);
   });
 });
@@ -153,10 +159,8 @@ it('stops before HTTP when the requesting AI session loses its write permission'
   expect(harness.fetch).not.toHaveBeenCalled();
 });
 
-// changes reuses the production request/subject fence. Existing list tests do not
-// cover the token protocol; malformed counts or another subject must fail (unit).
 it('reads a validated changes token and rejects a different subject or negative count', async () => {
-  const result = { subject, queriedAt: page().queriedAt, changedAt: null, eventCount: 0 };
+  const result = { subject, queriedAt: page().queriedAt, changedAt: null, eventCount: 0, readUpdatedAt: null };
   harness.fetch.mockResolvedValue(result);
   const api = new Api();
   await expect(api.changes()).resolves.toEqual(result);
@@ -167,8 +171,26 @@ it('reads a validated changes token and rejects a different subject or negative 
   await expect(api.changes()).rejects.toThrow('Invalid contribution response');
 });
 
-// Additive fields must preserve old detail payloads and keep archive on the
-// existing disabled enum, so an older client can still parse the page (unit).
+it('reads and writes synced contribution review read markers with subject validation', async () => {
+  const readsResult = { subject, queriedAt: page().queriedAt, readUpdatedAt: page().queriedAt, reads: { 'plugin-1': 'k1' } };
+  harness.fetch.mockResolvedValue(readsResult);
+  const api = new Api();
+  await expect(api.reviewReads()).resolves.toEqual(readsResult);
+  expect(harness.fetch).toHaveBeenCalledWith(
+    '/api/plugin-contributions/review-reads',
+    expect.objectContaining({ method: 'GET', expectedErrors: [{ status: 404 }, { status: 405 }] }),
+  );
+  await expect(api.markReviewReads([{ pluginId: 'plugin-1', key: 'k1', decidedAt: page().queriedAt }])).resolves.toEqual(readsResult);
+  expect(harness.fetch).toHaveBeenCalledWith(
+    '/api/plugin-contributions/review-reads',
+    expect.objectContaining({
+      method: 'PUT',
+      body: { reads: [{ pluginId: 'plugin-1', key: 'k1', decidedAt: page().queriedAt }] },
+      expectedErrors: [{ status: 404 }, { status: 405 }],
+    }),
+  );
+});
+
 it.each([undefined, null, '停止维护'])('accepts old and additive author detail fields: %s', async reason => {
   const result = { ...page(), plugin: {
     pluginId: 'plugin', ghostId: 'hello', scope: 'public', namespace: null, name: 'Hello', description: null, icon: null,

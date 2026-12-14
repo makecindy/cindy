@@ -9,6 +9,7 @@ import { TelegramApiError } from '@cindy/im';
 
 import {
   beginChannelToolScope,
+  beginTelegramReplyMediaScope,
   resetChannelToolScopeForTests,
   type TelegramToolScope,
   type TelegramToolTransport,
@@ -200,7 +201,7 @@ describe('cindy_telegram_bot sends into the current lane', () => {
     });
   });
 
-  it('send_media goes through the transport; guests may only upload files inside the task directory', async () => {
+  it.each(['turn', 'late-answer'])('send_media enforces guest file limits for %s', async (mode) => {
     const t = fakeTransport();
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-mcp-'));
     try {
@@ -213,12 +214,14 @@ describe('cindy_telegram_bot sends into the current lane', () => {
       fs.writeFileSync(inside, 'png');
       fs.writeFileSync(outside, 'fixture');
       const escapeDir = path.join(workingDir, 'outside-link');
-      // A file reached through a directory link still escapes realpath containment;
-      // Windows junctions keep this regression runnable without symlink privileges.
       fs.symlinkSync(outsideDir, escapeDir, process.platform === 'win32' ? 'junction' : 'dir');
       const escapeLink = path.join(escapeDir, 'private.txt');
+      const releaseReply = mode === 'late-answer' ? beginTelegramReplyMediaScope({
+        sessionId: 's-1', sessionInstanceId: 'i-1',
+        scope: { im: t, laneUserId: 'g/-100/7', requesterIsOwner: false }, isActive: () => true,
+      }) : () => {};
       await withServer(
-        groupScope(t),
+        mode === 'turn' ? groupScope(t) : null,
         async (call) => {
           expect(await call('send_media', { kind: 'photo', path: inside, caption: 'c' })).toMatchObject({
             ok: true,
@@ -230,7 +233,6 @@ describe('cindy_telegram_bot sends into the current lane', () => {
             ok: false,
             errorCode: 'PERMISSION_DENIED',
           });
-          // 回归(PR #6289 review): 工作目录里指向外面的 symlink 之前按字面路径放行。
           expect(await call('send_media', { kind: 'document', path: escapeLink })).toMatchObject({
             ok: false,
             errorCode: 'PERMISSION_DENIED',
@@ -242,7 +244,7 @@ describe('cindy_telegram_bot sends into the current lane', () => {
         },
         { workingDir },
       );
-      // The owner may send any absolute path (same as the Feishu send_file_to_user tool).
+      releaseReply();
       await withServer(ownerDmScope(t), async (call) => {
         expect(await call('send_media', { kind: 'document', path: outside })).toMatchObject({ ok: true });
       });
@@ -351,7 +353,6 @@ describe('cindy_telegram_bot owner-only and call_api boundaries', () => {
     await withServer(groupScope(t, { requesterIsOwner: true }), async (call) => {
       expect(await call('call_api', { method: 'getUpdates' })).toMatchObject({ errorCode: 'PERMISSION_DENIED' });
       expect(await call('call_api', { method: 'setWebhook', params: { url: 'https://x' } })).toMatchObject({ errorCode: 'PERMISSION_DENIED' });
-      // Owner in a group still cannot redirect to another chat (group text is member-controlled).
       expect(await call('call_api', { method: 'sendMessage', params: { chat_id: '-999', text: 'leak' } })).toMatchObject({
         errorCode: 'PERMISSION_DENIED',
       });
@@ -360,7 +361,6 @@ describe('cindy_telegram_bot owner-only and call_api boundaries', () => {
       expect(t.calls.at(-1)).toEqual({ method: 'sendDice', params: { emoji: '🎲', chat_id: '-100', message_thread_id: 7 } });
       expect(t.echoes.at(-1)).toMatchObject({ text: '[sendDice]' });
       await call('call_api', { method: 'banChatMember', params: { user_id: 5 } });
-      // Non-send methods get the chat but not the topic id.
       expect(t.calls.at(-1)).toEqual({ method: 'banChatMember', params: { user_id: 5, chat_id: '-100' } });
       await call('call_api', { method: 'getMe' });
       expect(t.calls.at(-1)).toEqual({ method: 'getMe', params: {} });
@@ -386,8 +386,45 @@ describe('cindy_telegram_bot owner-only and call_api boundaries', () => {
       const r = await call('call_api', { method: 'sendMessage', params: { chat_id: '-100', text: 'to the group' } });
       expect(r).toMatchObject({ ok: true });
       expect(t.calls.at(-1)).toEqual({ method: 'sendMessage', params: { chat_id: '-100', text: 'to the group' } });
-      // Cross-chat sends are not echoed into the DM lane window (nothing to echo for a DM anyway).
       expect(t.echoes).toEqual([]);
     });
+  });
+});
+
+describe('background reply media', () => {
+  it('sends all media sources only to the admitted topic without granting other tools', async () => {
+    const t = fakeTransport();
+    let active = true;
+    const release = beginTelegramReplyMediaScope({
+      sessionId: 's-1', sessionInstanceId: 'i-1', scope: { im: t, laneUserId: 'g/-100/7' },
+      isActive: () => active,
+    });
+    try {
+      await withServer(null, async call => {
+        for (const kind of ['photo', 'document', 'video', 'audio', 'voice', 'animation', 'sticker', 'video_note']) {
+          for (const [source, value, transportField] of [
+            ['path', '/outside-task/result.bin', 'absPath'],
+            ['url', 'https://example.com/result', 'url'],
+            ['file_id', 'telegram-file-id', 'fileId'],
+          ]) {
+            expect(await call('send_media', { kind, [source]: value, caption: 'result', reply_to_message_id: '81' })).toMatchObject({ ok: true });
+            expect(t.sendMedia).toHaveBeenLastCalledWith('g/-100/7', {
+              kind, [transportField]: value, caption: 'result', replyToMessageId: '81',
+            });
+          }
+        }
+        expect(await call('send_text', { text: 'hi' })).toMatchObject({ errorCode: 'NO_ACTIVE_TELEGRAM_SCOPE' });
+        expect(await call('call_api', { method: 'sendMessage', params: { chat_id: '-200', text: 'hi' } })).toMatchObject({ errorCode: 'NO_ACTIVE_TELEGRAM_SCOPE' });
+        expect(await call('send_media', { kind: 'document', path: 'relative.txt' })).toMatchObject({ errorCode: 'PATH_NOT_ABSOLUTE' });
+        expect(await call('send_media', { kind: 'document', path: '/result.txt', reply_to_message_id: 'invalid' })).toMatchObject({ errorCode: 'INVALID_MESSAGE_ID' });
+        active = false;
+        expect(await call('send_media', { kind: 'document', path: '/result.txt' })).toMatchObject({ errorCode: 'NO_ACTIVE_TELEGRAM_SCOPE' });
+        expect(t.sendMedia).toHaveBeenCalledTimes(24);
+      });
+      active = true;
+      await withServer(null, async call => {
+        expect(await call('send_media', { kind: 'document', path: '/result.txt' })).toMatchObject({ errorCode: 'NO_ACTIVE_TELEGRAM_SCOPE' });
+      }, { contextInstanceId: 'replacement' });
+    } finally { release(); }
   });
 });

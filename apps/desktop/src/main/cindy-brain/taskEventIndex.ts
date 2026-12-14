@@ -1,20 +1,53 @@
 import { encodeCursor } from '@cindy/mcps/history-cursor';
+import { GHOST_COMPOSER_STATE_TOPIC, type GhostComposerState } from '@cindy/plugin-protocol';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import {
   declaredGhostTaskEventTopics, ghostTaskEventApproved,
-  type GhostTaskEventTopic, type GhostTaskEventData, type InstalledGhost,
+  type GhostTaskEventTopic, type GhostTaskEventData, type GhostNativeRecoveryData, type InstalledGhost,
 } from '../../shared/ghost.js';
 import type { TaskChangeEvent } from '../localDb/taskEvents.js';
 import { tryGetDbClient } from '../localDb/client/current.js';
 import { createLogger } from '../logger.js';
 import type { GhostSubscriptionGateway } from './subscriptionGateway.js';
+import { isToolExecutionEvent, projectToolExecutionEvent } from './toolExecutionEvents.js';
 
 const log = createLogger('ghost-task-events');
 
-/** Rebuilt only on roster changes. Event delivery never enumerates installed plugins. */
 export class GhostTaskEventIndex {
   private owner: DataOwnerPushStamp | undefined;
   private readonly topics = new Map<GhostTaskEventTopic, InstalledGhost[]>();
+
+  wantsToolEvent(type: string): boolean { return this.topics.has('tool-execution') && isToolExecutionEvent(type); }
+
+  publishTool(sessionId: string, event: { type: string; data?: unknown; source?: string },
+    owner: DataOwnerPushStamp, gateway: () => GhostSubscriptionGateway): void {
+    const ghosts = this.topics.get('tool-execution');
+    if (!ghosts?.length || !this.owner || owner.dataOwnerId !== this.owner.dataOwnerId
+      || owner.ownerGeneration !== this.owner.ownerGeneration || !isToolExecutionEvent(event.type)) return;
+    gateway().publishIndexed(ghosts, 'tool-execution', 'did-tool-execution', projectToolExecutionEvent(sessionId, event));
+  }
+
+  wantsNativeRecovery(): boolean { return this.topics.has('native-recovery'); }
+
+  wantsComposerSnapshot(owner: DataOwnerPushStamp): boolean {
+    return this.topics.has(GHOST_COMPOSER_STATE_TOPIC) && this.owner?.dataOwnerId === owner.dataOwnerId &&
+      this.owner.ownerGeneration === owner.ownerGeneration;
+  }
+
+  publishComposerSnapshot(data: GhostComposerState, owner: DataOwnerPushStamp, stillCurrent: () => boolean,
+    gateway: () => GhostSubscriptionGateway): void {
+    const ghosts = this.topics.get(GHOST_COMPOSER_STATE_TOPIC);
+    if (!ghosts?.length || !this.wantsComposerSnapshot(owner)) return;
+    gateway().publishComposerSnapshot(ghosts, data, stillCurrent);
+  }
+
+  publishNativeRecovery(data: GhostNativeRecoveryData, owner: DataOwnerPushStamp,
+    gateway: () => GhostSubscriptionGateway): void {
+    const ghosts = this.topics.get('native-recovery');
+    if (!ghosts?.length || !this.owner || owner.dataOwnerId !== this.owner.dataOwnerId
+      || owner.ownerGeneration !== this.owner.ownerGeneration) return;
+    gateway().publishIndexed(ghosts, 'native-recovery', 'did-native-recovery', data);
+  }
 
   subscribedKinds(): TaskChangeEvent['kind'][] {
     return [...(this.topics.has('message') ? ['message' as const] : []),
@@ -40,17 +73,12 @@ export class GhostTaskEventIndex {
     if (!this.owner || owner.dataOwnerId !== this.owner.dataOwnerId || owner.ownerGeneration !== this.owner.ownerGeneration) return;
     const topic = event.kind === 'message' ? 'message' : 'task-state';
     const subscribed = this.topics.get(topic);
-    // No projection, JSON parsing, cursor encoding, filesystem lookup or runtime wake at zero subscribers.
     if (!subscribed?.length) return;
-    // A cursor read retains its original recipients. The gateway still checks
-    // their live approval; a replacement install cannot inherit pending data.
     const ghosts = pendingRecipients ?? subscribed;
     let data: GhostTaskEventData;
     if (event.kind === 'message') {
       const msg = event.message;
       if (msg.role !== 'user' && msg.role !== 'assistant') return;
-      // The write path deliberately avoids reading content back after INSERT.
-      // Resolve only its committed cursor position, and only for subscribed messages.
       if (msg.rowid === undefined) {
         const db = tryGetDbClient();
         if (!db) return;
@@ -58,7 +86,6 @@ export class GhostTaskEventIndex {
           'SELECT rowid FROM messages WHERE id = ? AND session_id = ? AND rewind_at IS NULL', [msg.id, event.sessionId],
         ).then(row => {
           if (!row || !Number.isSafeInteger(row.rowid) || row.rowid < 1 || db !== tryGetDbClient()) return;
-          // Re-enter the indexed owner/subscription checks after the async read.
           this.publish({ ...event, message: { ...msg, rowid: row.rowid } }, owner, gateway, ghosts);
         }).catch(() => log.warn('committed message cursor lookup failed'));
         return;
@@ -73,7 +100,6 @@ export class GhostTaskEventIndex {
   }
 }
 
-/** Select state facts from the canonical projection; content needs separate message approval. */
 function taskState(raw: Record<string, unknown>): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   for (const key of ['status', 'changedAtMs']) if (key in raw) result[key] = raw[key];
@@ -88,7 +114,6 @@ function taskState(raw: Record<string, unknown>): Record<string, unknown> {
   return result;
 }
 
-/** Keep ordinary content; project Host attachments without their file URLs/paths. */
 function taskMessageContent(raw: unknown): unknown {
   let parsed = raw;
   if (typeof raw === 'string') { try { parsed = JSON.parse(raw); } catch { return raw; } }

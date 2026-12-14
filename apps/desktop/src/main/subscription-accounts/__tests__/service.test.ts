@@ -1,18 +1,16 @@
-/** Unit: an old resumable task without task:<id> must not masquerade as a new
- * allocation. Runtime tests cover recorded bindings; these exercise the owner
- * command's legacy metadata lookup, native fallback and owner-switch fence. */
 import { beforeEach, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   owner: 'owner-a',
   run: vi.fn(),
+  readPool: vi.fn(),
   meta: vi.fn(),
   provider: vi.fn(),
   binding: vi.fn(),
   migrate: vi.fn(),
   place: vi.fn(),
 }));
-vi.mock('../runtime.js', () => ({ runSubscriptionAccountCommand: h.run }));
+vi.mock('../runtime.js', () => ({ runSubscriptionAccountCommand: h.run, readSubscriptionPool: h.readPool }));
 vi.mock('../store.js', () => ({ readAccountBinding: h.binding, migrateLegacyCodexAccounts: h.migrate,
   readLegacyCodexAccountId: () => 'imported' }));
 vi.mock('../placement.js', () => ({ placeSubscriptionAccount: h.place,
@@ -48,6 +46,7 @@ beforeEach(() => {
   h.meta.mockReset().mockResolvedValue({ agentKind: 'claude-code', sdkSessionId: 'native-a' });
   h.provider.mockReset().mockReturnValue('anthropic');
   h.binding.mockReset().mockReturnValue(null);
+  h.readPool.mockReset().mockResolvedValue({ configured: true, boundAccountId: 'original', accounts: [{ id: 'original' }] });
   h.migrate.mockReset().mockResolvedValue(undefined);
   h.place.mockReset().mockResolvedValue(undefined);
 });
@@ -59,6 +58,8 @@ it('keeps an old resumable task unknown until its original account is known', as
   h.binding.mockReturnValue({ accountId: 'original' });
   expect((await read()).boundAccountId).toBe('original');
   expect(h.binding).toHaveBeenLastCalledWith('native:native-a', 'anthropic');
+  expect((await read()).accounts).toEqual([{ id: 'original' }]);
+  expect(h.readPool).toHaveBeenLastCalledWith('anthropic', false, 'task-a', 'native-a');
 });
 
 it('previews a new provider without borrowing another provider native session', async () => {
@@ -85,8 +86,6 @@ it('rejects an owner switch during the metadata lookup', async () => {
   expect(h.binding).not.toHaveBeenCalled();
 });
 
-// PR #10405, unit: registration awaited migration before changing account placement without
-// rechecking the signed-in owner; previous tests covered only the read-only metadata lookup.
 it('stops legacy placement after the owner changes during registration', async () => {
   h.migrate.mockImplementation(async () => { h.owner = 'owner-b'; });
   await expect(executeSubscriptionAccountCommand({ action: 'merge', providerId: 'openai-old', target: 'openai' }))

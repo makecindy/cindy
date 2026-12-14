@@ -20,6 +20,7 @@ import {
   AgentNotAuthenticatedError,
   AgentStartupCleanupPendingError,
   AgentStartupStoppedError,
+  AgentStartupResourcesReleasedError,
   LOCAL_AGENT_CLIENT,
   TurnPermissionPolicyUnsupportedError,
   type AgentSessionHandle,
@@ -30,9 +31,8 @@ import type { AgentKind, PermissionMode } from './types/common.js';
 import type { AgentEvent } from './types/events.js';
 import { fingerprintPiProjectSkillEntrypoint } from './agents/pi/project-resource-assembly.js';
 
-/** A generator that never completes — simulates a live session handle. */
 async function* neverEndingIterator(): AsyncGenerator<AgentEvent> {
-  await new Promise<never>(() => {}); // never resolves
+  await new Promise<never>(() => {});
   yield undefined as never;
 }
 
@@ -85,6 +85,24 @@ function createLogger() {
   return logger;
 }
 
+describe('Maker session creation source', () => {
+  it('keeps the initial source when reopening a task', async () => {
+    const storage = createStorage();
+    const maker = new Maker({ agents: { codex: createAgent(async () => createHandle({ id: 'thread' })) },
+      storage, logger: createLogger() });
+    const base = { agentKind: 'codex' as const, workingDir: '/repo', model: 'm' };
+    try {
+      for (const id of ['automatic', 'ordinary']) {
+        const automatic = id === 'automatic';
+        const session = await maker.createSession({ ...base, id, creationSource: automatic ? 'scheduler' : undefined });
+        await maker.closeSessionIfCurrent(session, 'runtime-refresh');
+        await maker.createSession({ ...base, id, creationSource: automatic ? undefined : 'scheduler' });
+        expect((await storage.get(id))?.creationSource).toBe(automatic ? 'scheduler' : undefined);
+      }
+    } finally { await maker.shutdown(); }
+  });
+});
+
 describe('Maker atomic idle close', () => {
   it('records runtime refresh only after an idle close is accepted', async () => {
     let busy = true;
@@ -121,8 +139,6 @@ describe('Maker agent status', () => {
     });
   });
 
-  // Unit regression: offline startup registers agents with a lazy runtime getter.
-  // Status must report the missing install instead of rejecting the IPC.
   it('reports a registered agent whose lazy runtime is not installed as binary-missing', async () => {
     const agent = createAgent(async () => undefined, 'claude-code');
     Object.assign(agent, {
@@ -138,6 +154,24 @@ describe('Maker agent status', () => {
     });
   });
 
+  it('skips agent.getAuthState when binaryOnly is requested', async () => {
+    const getAuthState = vi.fn(async () => {
+      throw new Error('auth probe should not run');
+    });
+    const agent = createAgent(async () => undefined, 'claude-code');
+    Object.assign(agent, {
+      getBinaryPath: () => '/usr/local/bin/claude',
+      getAuthState,
+    });
+    const maker = new Maker({ agents: { 'claude-code': agent }, storage: createStorage(), logger: createLogger() });
+    await expect(maker.getAgentStatus('claude-code', { binaryOnly: true })).resolves.toEqual({
+      binaryReady: true,
+      binaryPath: '/usr/local/bin/claude',
+      authReady: false,
+    });
+    expect(getAuthState).not.toHaveBeenCalled();
+  });
+
   it('registers an optional agent after construction idempotently', () => {
     const maker = new Maker({
       agents: {},
@@ -148,6 +182,13 @@ describe('Maker agent status', () => {
 
     expect(maker.registerAgent('pi', pi)).toBe(true);
     expect(maker.registerAgent('pi', pi)).toBe(false);
+    expect(maker.listAvailableAgents()).toEqual(['pi']);
+  });
+
+  it('keeps a registered plugin engine out of the built-in engine roster', () => {
+    const maker = new Maker({ agents: {}, storage: createStorage(), logger: createLogger() });
+    maker.registerAgent('pi', createAgent(async () => undefined, 'pi'));
+    expect(maker.registerAgent('acp', { ...createAgent(async () => undefined), kind: 'acp' } as BaseAgent)).toBe(true);
     expect(maker.listAvailableAgents()).toEqual(['pi']);
   });
 });
@@ -178,8 +219,6 @@ function createAgent(
 }
 
 describe('Maker Pi managed-package skill boundary', () => {
-  // PB97, unit: preview listings must consume the Host's async verified paths
-  // without calling the synchronous fallback; active tasks retain their snapshot.
   it('uses async activation facts for previews, but preserves live and SSH filtering', async () => {
     const source = '/fixture/disabled-skill';
     const fallback = vi.fn(() => { throw new Error('blocking fallback'); });
@@ -311,6 +350,37 @@ describe('Maker Pi managed-package skill boundary', () => {
       options.includeManagedPiPackages
     ))).toEqual([true, true, false, false]);
   });
+
+  it('lists plugin-engine skills via fallback when no local acp engine is registered, honoring disabled paths and remoteHostId', async () => {
+    const storage = createStorage();
+    const fallback = vi.fn(async () => [
+      { name: 'poteto-mode', description: 'Workflow', path: '/skills/poteto-mode/SKILL.md', scope: 'user' as const },
+      { name: 'muted', path: '/skills/muted/SKILL.md', scope: 'repo' as const },
+      { name: 'no-path' },
+    ]);
+    const maker = new Maker({
+      agents: {},
+      storage,
+      logger: createLogger(),
+      listFallbackPluginEngineSkills: fallback,
+    });
+    const res = await maker.listAgentSkills('acp', { workingDir: '/repo' }, async () => ['/skills/muted/SKILL.md']);
+    expect(res).toEqual({
+      skills: [{
+        kind: 'agent-skill',
+        name: 'poteto-mode',
+        description: 'Workflow',
+        source: 'skill',
+        path: '/skills/poteto-mode/SKILL.md',
+        scope: 'user',
+        enabled: true,
+      }],
+    });
+    expect(await maker.listAgentSkills('acp', { workingDir: '/repo', remoteHostId: 'ssh-host' })).toEqual({ skills: [] });
+
+    const withoutFallback = new Maker({ agents: {}, storage, logger: createLogger() });
+    await expect(withoutFallback.listAgentSkills('acp', { workingDir: '/repo' })).rejects.toThrow();
+  });
 });
 
 function createHandle(args: {
@@ -346,9 +416,6 @@ function createDeferred<T = void>(): {
 }
 
 describe('application-owned session lifecycle', () => {
-  // PR #7697 / 4401270741: visible apps enter createSession, not the already
-  // covered startLocalAgentSession. Unit: no local runtime, a remote handle,
-  // and an application capability must still produce a persisted usable task.
   it.each(['device-one', 'share:one'])('creates a visible application task on %s without a local engine', async deviceId => {
     const storage = createStorage(), handle = createHandle({ id: 'remote-visible' });
     handle.send = vi.fn(async () => {});
@@ -371,6 +438,24 @@ describe('application-owned session lifecycle', () => {
     } finally { await maker.shutdown(); }
     expect(handle.close).toHaveBeenCalledOnce();
   });
+  it('does not start an agent on another computer when preparation sets hard read-only access', async () => {
+    const startDeviceAgentSession = vi.fn(async () => createHandle({ id: 'must-not-launch' }));
+    const maker = new Maker({
+      agents: {},
+      storage: createStorage(),
+      logger: createLogger(),
+      startDeviceAgentSession,
+      lifecycleHooks: { prepareStartOptions: (_, opts) => { opts.readOnlyTools = true; } },
+    });
+    try {
+      await expect(maker.createSession({
+        id: 'group-readonly', agentKind: 'codex', model: 'm', workingDir: '/repo', agentDeviceId: 'device-one',
+      })).rejects.toThrow('Read-only project access requires a supported local engine');
+      expect(startDeviceAgentSession).not.toHaveBeenCalled();
+    } finally {
+      await maker.shutdown();
+    }
+  });
   it('routes an application session to its selected device without requiring a local engine', async () => {
     const storage = createStorage(), handle = createHandle({ id: 'remote-native' });
     const startDeviceAgentSession = vi.fn(async () => handle);
@@ -383,9 +468,23 @@ describe('application-owned session lifecycle', () => {
     expect(await storage.list()).toEqual([]);
     await maker.shutdown();
   });
-  // Production entry: Maker.startLocalAgentSession. Core rules §1/§2 require the
-  // existing Session lifecycle, without creating or enumerating private task rows.
-  // Existing createSession tests exercise persistent tasks, not this entry (unit).
+  it('stores the ordinary recovery mode from the first write for a visible application task', async () => {
+    const storage = createStorage();
+    const create = vi.spyOn(storage, 'create');
+    const maker = new Maker({ agents: { codex: createAgent(async () => createHandle({ id: 'app-thread' })) },
+      storage, logger: createLogger() });
+    try {
+      const session = await maker.createSession({ id: 'visible', agentKind: 'codex', workingDir: '/repo',
+        permissionMode: 'bypassPermissions', model: 'm',
+        [LOCAL_AGENT_CLIENT]: { url: 'http://127.0.0.1:1', token: 'invalid-fixture', hostToolsOnly: true } });
+      expect(session.permissionModeState.mode).toBe('bypassPermissions');
+      expect(create.mock.calls[0][0].permissionMode).toBe('ask');
+      expect((await storage.get('visible'))?.permissionMode).toBe('ask');
+    } finally {
+      await maker.shutdown();
+    }
+  });
+
   it('uses normal continuation settlement without storing an application transcript in Cindy tasks', async () => {
     const storage = createStorage(), queue = createAsyncQueue<AgentEvent>();
     const handle = createHandle({ id: 'native-client' });
@@ -705,8 +804,6 @@ describe('Maker local Pi package generation fence', () => {
 });
 
 describe('Maker initial plan persistence', () => {
-  // A second, best-effort provider write could leave a valid task with a default
-  // route after a crash. Creation must hand storage the same identity as startup.
   it.each(['xd', null, undefined])('stores initial provider %s with the new task', async (providerId) => {
     const storage = createStorage();
     const handle = createHandle({ id: 'provider-handle' });
@@ -893,8 +990,6 @@ describe('Maker session creation singleflight', () => {
     expect(startSession).toHaveBeenCalledTimes(2);
   });
 
-  // 轮 40-w4-t5 CRITICAL:agent-agnostic 回滚 —— startSession 成功后 storage 写
-  // 失败时, PI(无 codexThreadClaim)的 handle 也必须 close, 否则远端残留。
   it('closes the agent handle when session storage fails (non-Codex/PI path)', async () => {
     const closeSpy = vi.fn(async () => undefined);
     const startSession = vi.fn(async () => {
@@ -920,7 +1015,6 @@ describe('Maker session creation singleflight', () => {
     };
 
     await expect(maker.createSession(options)).rejects.toThrow('db lock');
-    // handle 被 close(agent-agnostic 回滚) —— 即使没有 codexThreadClaim。
     expect(closeSpy).toHaveBeenCalledTimes(1);
     expect(startSession).toHaveBeenCalledTimes(1);
     void origCreate;
@@ -1070,11 +1164,6 @@ describe('Maker session creation singleflight', () => {
   });
 
   it('reports which sessions failed to detach instead of resolving as if none did', async () => {
-    // The caller that matters is the account boundary: it hands the runtime to
-    // a different owner right after this resolves. A PI session whose detach
-    // threw may still have a live process owning durable children that hold
-    // credentials the outgoing account cannot revoke, so "shutdown resolved"
-    // was never the same statement as "nothing survived".
     const failing = createHandle({ id: 'stuck-pi-thread', agentKind: 'pi' });
     failing.close = vi.fn(async () => { throw new Error('termination unconfirmed'); });
     const clean = createHandle({ id: 'clean-claude-thread', agentKind: 'claude-code' });
@@ -1466,18 +1555,34 @@ describe('Maker session close events', () => {
     queue.end();
   });
 
-  it('recycles drifted pi runtimes with the runtime-refresh reason for direct senders', async () => {
+  it.each(['none', 'task', 'continuation', 'unavailable'] as const)('recycles drifted pi runtimes after background %s settles', async (kind) => {
     const queue = createAsyncQueue<AgentEvent>();
     const handle = createHandle({ id: 'drifted', agentKind: 'pi' });
     handle.hasProjectResourceDrift = () => true;
+    let busy = kind !== 'none';
+    handle.listBackgroundTasks = () => {
+      if (busy && kind === 'unavailable') throw new Error('snapshot unavailable');
+      return busy && kind === 'task' ? [{ taskId: 'subagent', taskType: 'local_agent' }] : [];
+    };
+    handle.countPendingWakeContinuations = () => busy && kind === 'continuation' ? 1 : 0;
     handle.events = () => queue;
     const start = vi.fn().mockResolvedValue(handle);
     const maker = new Maker({ agents: { pi: createAgent(start, 'pi') }, storage: createStorage(), logger: createLogger() });
     const session = await maker.createSession({ id: 'drifted', agentKind: 'pi' as const, workingDir: '/repo', model: 'm' });
-    expect(await maker.recyclePiRuntimeIfResourcesDrifted(session)).toBe(true);
-    expect(maker.getSessionCloseReason(session)).toBe('runtime-refresh');
-    expect(maker.getSession(session.id)).toBeUndefined();
-    queue.end();
+    try {
+      if (busy) {
+        expect(await maker.recyclePiRuntimeIfResourcesDrifted(session)).toBe(false);
+        expect(maker.getSession(session.id)).toBe(session);
+        expect(session.hasStartedClosing()).toBe(false);
+      }
+      busy = false;
+      expect(await maker.recyclePiRuntimeIfResourcesDrifted(session)).toBe(true);
+      expect(maker.getSessionCloseReason(session)).toBe('runtime-refresh');
+      expect(maker.getSession(session.id)).toBeUndefined();
+    } finally {
+      queue.end();
+      await session.close();
+    }
   });
 
   it('recycle is a no-op when project resources have not drifted', async () => {
@@ -1584,7 +1689,6 @@ describe('Maker session close events', () => {
     const session = await maker.createSession({ id: 'transient-thread', agentKind: 'pi', workingDir: '/repo', model: 'm' });
 
     await maker.closeSession(session.id, 'runtime-refresh');
-    // 请求入口只问一次：调用方的抑制窗口在 close 返回后即释放，到钩子里再问必然错过。
     expect(transientSamples).toEqual([true]);
     transient = false;
     hookGate.resolve();
@@ -1713,7 +1817,10 @@ describe('Maker before-start lifecycle hook', () => {
       agents: { codex: createAgent(startSession) },
       storage: createStorage(),
       logger: createLogger(),
-      lifecycleHooks: { onBeforeStart },
+      lifecycleHooks: {
+        prepareStartOptions: (_id, options) => { options.workingDir = '/prepared'; },
+        onBeforeStart,
+      },
     });
 
     await maker.createSession({
@@ -1726,7 +1833,7 @@ describe('Maker before-start lifecycle hook', () => {
     expect(order).toEqual(['prepare', 'start']);
     expect(onBeforeStart).toHaveBeenCalledWith({
       agentKind: 'codex',
-      workingDir: '/repo',
+      workingDir: '/prepared',
     });
   });
 
@@ -2006,6 +2113,39 @@ describe('Maker start-option lifecycle hooks', () => {
     await vi.waitFor(() => expect(leased.size).toBe(0));
   });
 
+  it('retries unpublished adapter cleanup before reopening a guarded task', async () => {
+    const stopped = createDeferred();
+    let guarded = false;
+    const retryCleanup = vi.fn().mockRejectedValueOnce(new Error('still unconfirmed'))
+      .mockImplementation(async () => { stopped.resolve(); });
+    const pending = new AgentStartupCleanupPendingError('startup cleanup pending', {
+      cause: new Error('native unsubscribe failed'), whenStopped: stopped.promise, retryCleanup,
+    });
+    const startSession = vi.fn().mockRejectedValueOnce(pending)
+      .mockResolvedValueOnce(createHandle({ id: 'reopened-thread' }));
+    const onStartCleanupSucceeded = vi.fn(async () => { guarded = false; });
+    const maker = new Maker({
+      agents: { codex: createAgent(startSession) }, storage: createStorage(), logger: createLogger(),
+      lifecycleHooks: {
+        prepareStartOptions: () => { if (guarded) throw new Error('workdir still guarded'); },
+        onStartFailed: ({ runtimeMayBeAlive }) => { guarded = runtimeMayBeAlive === true; },
+        onStartCleanupSucceeded,
+      },
+    });
+    const options: CreateSessionOptions = { id: 'guarded-reopen', agentKind: 'codex', workingDir: '/repo', model: 'gpt-5.4' };
+    await expect(maker.createSession(options)).rejects.toBe(pending);
+    expect(guarded).toBe(true);
+    await expect(maker.createSession(options)).rejects.toThrow('Previous session startup cleanup is still pending');
+    expect(guarded).toBe(true);
+    expect(startSession).toHaveBeenCalledOnce();
+    const reopened = await maker.createSession(options);
+    expect(retryCleanup).toHaveBeenCalledTimes(2);
+    expect(onStartCleanupSucceeded).toHaveBeenCalledOnce();
+    expect(guarded).toBe(false);
+    expect(startSession).toHaveBeenCalledTimes(2);
+    await reopened.close();
+  });
+
   it('does not release adapter startup resources when exit confirmation fails', async () => {
     let rejectStopped!: (error: unknown) => void;
     const whenStopped = new Promise<void>((_resolve, reject) => { rejectStopped = reject; });
@@ -2031,9 +2171,6 @@ describe('Maker start-option lifecycle hooks', () => {
     expect(onStartCleanupSucceeded).not.toHaveBeenCalled();
   });
 
-  // Unit #10271: the scheduler needs actual exit evidence for one admitted-account retry.
-  // Existing cases only checked cause unwrapping; opt-in must retain the real wrapper
-  // without forwarding the host setting to adapters or changing ordinary callers.
   it.each([
     ...(['codex', 'claude-code', 'pi'] as const).flatMap((kind) =>
       [new TypeError('startup RPC failed'), 'non-Error startup failure'].map((error) => ({ kind, error, preserve: false }))),
@@ -2097,6 +2234,17 @@ describe('Maker start-option lifecycle hooks', () => {
       sessionId: 'unknown-startup-exit', stage: 'agent-start', runtimeMayBeAlive: true,
     }));
     expect(onStartCleanupSucceeded).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('releases task resources without claiming shared-process exit (preserve: %s)', async preserve => {
+    const cause = new Error('post-resume startup failed');
+    const onStartFailed = vi.fn();
+    const agent = createAgent(vi.fn().mockRejectedValue(new AgentStartupResourcesReleasedError(cause)));
+    const maker = new Maker({ agents: { codex: agent }, storage: createStorage(), logger: createLogger(),
+      lifecycleHooks: { onStartFailed } });
+    await expect(maker.createSession({ id: 'released-thread', agentKind: 'codex', workingDir: '/repo',
+      model: 'gpt-5.4', preserveStartupStoppedError: preserve })).rejects.toBe(cause);
+    expect(onStartFailed).toHaveBeenCalledWith(expect.objectContaining({ runtimeMayBeAlive: false, error: cause }));
   });
 
   it('does not run the success hook when agent startup fails', async () => {
@@ -2416,7 +2564,10 @@ describe('Maker Pi runtime skill status', () => {
         generation: 1,
         status: 'loaded',
         source: 'pi:get_commands',
-        commands: [],
+        commands: [{
+          name: 'skill:poteto-mode', source: 'skill',
+          sourceInfo: { path: '/pstack/skills/poteto-mode/SKILL.md', scope: 'user', origin: 'package' },
+        }],
         managedPackageSkills: [
           {
             sourcePath: managedPath,
@@ -2484,6 +2635,9 @@ describe('Maker Pi runtime skill status', () => {
         name: 'unproven-at-launch',
         runtimeStatus: 'unknown',
         origin: 'package',
+      }),
+      expect.objectContaining({
+        name: 'poteto-mode', runtimeCommandName: 'skill:poteto-mode', runtimeStatus: 'loaded',
       }),
     ]);
     expect(active.skills.some((skill) => skill.name === 'installed-after-start')).toBe(false);
@@ -3058,8 +3212,6 @@ describe('Session turn send guard', () => {
       expect(session.isTurnRunning()).toBe(false);
       expect(session.getStatus()).toBe('active');
 
-      // A pure validateSendOptions failure happens before origin installation,
-      // so it must not arm the 250 ms terminal-drain fence or close the Session.
       await vi.advanceTimersByTimeAsync(300);
       await expect(send()).rejects.toBe(preflightError);
 
@@ -3441,8 +3593,25 @@ describe('Session turn send guard', () => {
       releaseAccepted = resolve;
     });
     const events = createAsyncQueue<AgentEvent>();
+    let terminalEventConsumed!: () => void;
+    const terminalEventObserved = new Promise<void>((resolve) => {
+      terminalEventConsumed = resolve;
+    });
     const handle = createHandle({ id: 'thread-1' });
-    handle.events = () => events;
+    handle.events = () => ({
+      [Symbol.asyncIterator]() {
+        const inner = events[Symbol.asyncIterator]();
+        let yieldedCount = 0;
+        return {
+          async next() {
+            if (yieldedCount === 1) terminalEventConsumed();
+            const result = await inner.next();
+            if (!result.done) yieldedCount += 1;
+            return result;
+          },
+        };
+      },
+    });
     handle.send = vi.fn(async () => undefined);
     const session = new Session({
       id: 'session-1',
@@ -3452,11 +3621,9 @@ describe('Session turn send guard', () => {
       capabilities: createAgent(async () => handle).capabilities,
       logger: createLogger(),
     });
-    const terminalEventObserved = new Promise<void>((resolve) => {
-      const unsubscribe = session.onEvent(() => {
-        unsubscribe();
-        resolve();
-      });
+    const seen: AgentEvent[] = [];
+    session.onEvent((event) => {
+      seen.push(event);
     });
 
     const firstSend = session.send('first', { onAccepted: () => acceptedReady });
@@ -3464,6 +3631,7 @@ describe('Session turn send guard', () => {
     events.push({ type: 'status', data: { isRunning: false }, source: 'codex' });
     await terminalEventObserved;
 
+    expect(seen).toEqual([]);
     await expect(session.send('second')).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
     expect(handle.send).not.toHaveBeenCalled();
 
@@ -3505,7 +3673,9 @@ describe('Session turn send guard', () => {
   });
 
   it('emits a terminal error and closes the session after the event iterator crashes', async () => {
-    const crash = new Error('events crashed');
+    const crash = new Error('events crashed token=private-fixture');
+    const logger = createLogger();
+    const logCrash = vi.spyOn(logger, 'error');
     let crashIterator!: () => void;
     const crashReady = new Promise<void>((resolve) => {
       crashIterator = resolve;
@@ -3534,7 +3704,7 @@ describe('Session turn send guard', () => {
       workDir: '/repo',
       handle,
       capabilities: createAgent(async () => handle).capabilities,
-      logger: createLogger(),
+      logger,
     });
     const order: string[] = [];
     const terminalEvents: AgentEvent[] = [];
@@ -3564,9 +3734,17 @@ describe('Session turn send guard', () => {
       type: 'error',
       data: expect.objectContaining({
         reason: 'session_event_loop_crashed',
+        message: 'Session event loop stopped unexpectedly: Error: events crashed token=[REDACTED]',
         isTerminal: true,
       }),
     }));
+    expect(session.getObservedCurrentTurnTerminal()).toMatchObject({
+      kind: 'error', message: 'Session event loop stopped unexpectedly: Error: events crashed token=[REDACTED]',
+    });
+    expect(logCrash).toHaveBeenCalledWith('event loop crashed', expect.objectContaining({
+      stack: expect.stringContaining('maker.test.ts'),
+    }));
+    expect(JSON.stringify(logCrash.mock.calls)).not.toContain('private-fixture');
     expect(order).toEqual(['error']);
     expect(closedObserved).toBe(false);
     expect(handle.close).toHaveBeenCalledTimes(1);
@@ -3861,7 +4039,6 @@ describe('Session turn send guard', () => {
     await closePromise;
     expect(session.getStatus()).toBe('closed');
     expect(handle.close).toHaveBeenCalledTimes(1);
-    // An external close that began first keeps ownership of the cause.
     expect(session.wasClosedByRuntime()).toBe(false);
   });
 
@@ -4397,8 +4574,6 @@ describe('Session permission mode leases', () => {
     expect(handle.send).toHaveBeenCalledOnce();
   });
 
-  // Regression: an IM turn lease must not postpone any owner permission choice.
-  // Exercise the public Session API while retaining the lease that fences new sends.
   it.each(['ask', 'auto', 'bypassPermissions'] as const)('applies %s immediately during a host turn lease without admitting another turn', async (mode) => {
     const handle = createHandle({ id: 'permission-host-lease-thread' });
     const applied: PermissionMode[] = [];
@@ -4452,9 +4627,6 @@ describe('Session permission mode leases', () => {
 });
 
 describe('Maker invalid-resume persistence bridge', () => {
-  // PR #7684: a visible local app uses createSession, unlike the private bridge.
-  // Exercise late invalid-history detection during Session.send: it must not
-  // clear the app's saved native id or authorize an automatic replay (unit).
   it.each(['claude-code', 'pi'] as const)('does not recover or replay a visible %s local app session', async (agentKind) => {
     const storage = createStorage();
     const replay = vi.fn();
@@ -4515,9 +4687,80 @@ describe('Maker invalid-resume persistence bridge', () => {
     expect((await storage.get('session-1'))?.sdkSessionId).toBeUndefined();
   });
 
+  it('closes a late startup without replacing the newly selected plugin checkpoint', async () => {
+    const storage = createStorage();
+    const id = 'switching';
+    await storage.create({ id, agentKind: 'claude-code', workDir: '/repo', title: 'Test', model: 'old' });
+    const handle = createHandle({ id: 'late-id', agentKind: 'claude-code' });
+    const maker = new Maker({
+      agents: { 'claude-code': createAgent(async () => {
+        await storage.update(id, { agentKind: 'acp', providerId: 'acp-plugin:example:engine', sdkSessionId: 'plugin-id' });
+        return handle;
+      }, 'claude-code') },
+      storage, logger: createLogger(),
+    });
+    await expect(maker.createSession({ id, agentKind: 'claude-code', workingDir: '/repo', model: 'old' }))
+      .rejects.toThrow('ownership changed');
+    expect((await storage.get(id))?.sdkSessionId).toBe('plugin-id');
+    expect(maker.getSession(id)).toBeUndefined();
+  });
+
+  it('keeps the native identity and returns the failure when a plugin resume is unavailable', async () => {
+    const storage = createStorage();
+    await storage.create({
+      id: 'session-1',
+      agentKind: 'acp',
+      workDir: '/repo',
+      title: 'Resume me',
+      model: 'default',
+      providerId: 'acp-plugin:dsh-acp:dsh',
+      sdkSessionId: 'sdk-old',
+    });
+    const failure = new Error('[PLUGIN_ENGINE_RESUME_UNAVAILABLE] The plugin engine could not restore the previous conversation.');
+    const startSession = vi.fn(async (opts: CreateSessionOptions) => {
+      expect(opts.onInvalidResumeSession).toBeUndefined();
+      throw new AgentStartupStoppedError(failure);
+    });
+    const maker = new Maker({
+      agents: { acp: { ...createAgent(startSession), kind: 'acp' } as BaseAgent },
+      storage,
+      logger: createLogger(),
+    });
+    await expect(maker.createSession({
+      id: 'session-1',
+      agentKind: 'acp',
+      workingDir: '/repo',
+      model: 'default',
+      providerId: 'acp-plugin:dsh-acp:dsh',
+      resumeSessionId: 'sdk-old',
+    })).rejects.toBe(failure);
+    expect(startSession).toHaveBeenCalledOnce();
+    expect((await storage.get('session-1'))?.sdkSessionId).toBe('sdk-old');
+  });
+
+  it.each([
+    { name: 'none when the start froze none', extra: {}, expected: undefined },
+    { name: 'the frozen text otherwise', extra: { hostStartupPreferences: { userPrompt: 'MY PERSONAL' } }, expected: 'MY PERSONAL' },
+  ])('gives a plugin engine only personal instructions frozen at start: $name', async ({ extra, expected }) => {
+    const startSession = vi.fn<(opts: CreateSessionOptions) => Promise<AgentSessionHandle>>(async () => createHandle({ id: 'sdk-1' }));
+    const maker = new Maker({
+      agents: { acp: { ...createAgent(startSession), kind: 'acp' } as BaseAgent },
+      storage: createStorage(),
+      logger: createLogger(),
+      lifecycleHooks: {
+        prepareStartOptions: async (_sessionId, opts) => {
+          opts.userPrompt = `${opts.userPrompt ?? ''}\n\nORCA LEAD ROLE`;
+        },
+      },
+    });
+    await maker.createSession({
+      id: 'session-1', agentKind: 'acp', workingDir: '/repo', model: 'default',
+      providerId: 'acp-plugin:dsh-acp:dsh', userPrompt: 'MY PERSONAL', ...extra,
+    });
+    expect(startSession.mock.lastCall?.[0].userPrompt).toBe(expected);
+  });
+
   it('injects a compare-and-clear callback for fresh (non-resume) Claude sessions too', async () => {
-    // 全新会话(无 resumeSessionId)也可能把首个 turn 崩溃前落库的 fresh sdk id 变成幽灵 id,
-    // 需要同一把 CAS 才能清掉。之前该回调只对 resume 会话装配,全新会话会漏。
     const storage = createStorage();
     let captured: CreateSessionOptions['onInvalidResumeSession'];
     const startSession = vi.fn(async (opts: CreateSessionOptions) => {
@@ -4534,15 +4777,12 @@ describe('Maker invalid-resume persistence bridge', () => {
       agentKind: 'claude-code',
       workingDir: '/repo',
       model: 'claude-opus-4-6',
-      // 无 resumeSessionId —— 全新会话
     });
 
     expect(captured).toBeDefined();
-    // fresh id 已落库;CAS 能把它清掉(index.ts 的 fresh-session self-reference 恢复会调它)。
     expect((await storage.get('session-fresh'))?.sdkSessionId).toBe('sdk-fresh');
     expect(await captured?.('sdk-fresh')).toBe(true);
     expect((await storage.get('session-fresh'))?.sdkSessionId).toBeUndefined();
-    // CAS 不匹配(已清)时再次调用返回 false,不误覆盖。
     expect(await captured?.('sdk-fresh')).toBe(false);
   });
 
@@ -4634,7 +4874,6 @@ describe('Maker invalid-resume persistence bridge', () => {
     expect(compareAndClear).toHaveBeenCalledTimes(1);
     expect((await storage.get('session-1'))?.sdkSessionId).toBeUndefined();
 
-    // CAS 后晚到的旧 query 事件必须跳过；fresh query 的新 id 仍按原路径回填。
     freshEvents.push({ type: 'session_id', data: 'sdk-old', source: 'claude-code' });
     freshEvents.push({ type: 'session_id', data: 'sdk-fresh', source: 'claude-code' });
     await vi.waitFor(async () =>
@@ -4645,8 +4884,6 @@ describe('Maker invalid-resume persistence bridge', () => {
   });
 });
 
-// F6-A, unit: cancellation must fence real Maker dedup/publication, not only
-// Desktop's outer promise. Deferred native/storage boundaries are the inputs.
 describe('cancelled creation ownership', () => {
   it.each(['prepare', 'native', 'storage', 'succeeded'] as const)(
     'cleans a cancelled %s attempt before starting its replacement', async stage => {
@@ -4751,7 +4988,6 @@ describe('cancelled creation ownership', () => {
   });
 });
 
-// F6-A handoff: Maker may have published before Desktop's final role await.
 it('does not reuse a published session while cancelled creation cleanup is pending', async () => {
   const gate = createDeferred();
   const firstHandle = createHandle({ id: 'first-native' });
@@ -4772,8 +5008,6 @@ it('does not reuse a published session while cancelled creation cleanup is pendi
   await maker.shutdown();
 });
 
-// F6-C, unit: rejected cleanup (not only timeout) must remain distinguishable
-// from a failed native startup; otherwise hosts may relocate route/history.
 it.each(['unpublished', 'published'] as const)(
   'classifies rejected %s cleanup without losing ownership or its cause', async publication => {
     const gate = createDeferred();
@@ -4816,3 +5050,497 @@ it.each(['unpublished', 'published'] as const)(
     await maker.shutdown();
   },
 );
+
+describe('Maker synchronous app quit reservation', () => {
+  it.each(['claude-code', 'codex'] as const)('fences both %s registries and preserves adapter shutdown terminals', async (agentKind) => {
+    const handles: AgentSessionHandle[] = [];
+    const maker = new Maker({ storage: createStorage(), logger: createLogger(),
+      agents: { [agentKind]: createAgent(async () => {
+        const handle = createHandle({ id: `quit-${handles.length}`, agentKind });
+        handle.close = vi.fn(async () => {});
+        handle.abort = vi.fn(async () => {});
+        handles.push(handle);
+        return handle;
+      }, agentKind) } });
+    const task = await maker.createSession({ id: 'quit-task', agentKind, workingDir: '/repo', model: 'm' });
+    const client = await maker.startLocalAgentSession(agentKind, { sessionId: 'quit-client', workingDir: '/repo', model: 'm',
+      [LOCAL_AGENT_CLIENT]: { url: 'http://127.0.0.1:1', token: 'fixture', hostToolsOnly: true } });
+    const seen: AgentEvent[] = [];
+    task.onEvent(event => seen.push(event));
+    client.onEvent(event => seen.push(event));
+    await task.send('task');
+    await client.send('client');
+    maker.prepareForAppQuit();
+    maker.prepareForAppQuit();
+    expect(seen).toEqual([]);
+    for (const handle of handles) {
+      expect(handle.close).not.toHaveBeenCalled();
+      expect(handle.abort).not.toHaveBeenCalled();
+    }
+    await expect(maker.createSession({ id: 'too-late', agentKind, workingDir: '/repo', model: 'm' }))
+      .rejects.toThrow('shutting down');
+    await maker.shutdown({ reason: 'app-quit' });
+    for (const handle of handles) expect(handle.close).toHaveBeenCalledOnce();
+    expect(seen.map(event => [event.type, event.data])).toEqual(agentKind === 'claude-code' ? [
+      ['done', { status: 'cancelled' }], ['done', { status: 'cancelled' }],
+    ] : []);
+    expect(maker.listActiveSessions()).toEqual([]);
+  });
+});
+
+describe('ordinary task on-demand checkout', () => {
+  function fixture(
+    activate = vi.fn(async (_signal: AbortSignal) => {}),
+    hooks: {
+      beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
+      onBeforeStart?: (ctx: { agentKind: string; workingDir?: string }) => void | Promise<void>;
+    } = {},
+  ) {
+    const read = createAsyncQueue<AgentEvent>(), write = createAsyncQueue<AgentEvent>();
+    const initial = createHandle({ id: '1111' }), next = createHandle({ id: '1111' });
+    initial.events = () => read;
+    next.events = () => write;
+    initial.send = vi.fn(async () => {});
+    next.send = vi.fn(async () => {});
+    initial.close = vi.fn(async () => read.end());
+    next.close = vi.fn(async () => write.end());
+    initial.setPermissionMode = vi.fn(async () => {});
+    initial.setPlanMode = vi.fn(async () => {});
+    initial.setEffort = vi.fn(async () => {});
+    next.setExtraDirs = vi.fn(async () => {});
+    next.setWritableDirs = vi.fn(async () => {});
+    const snapshot = { commit: 'a'.repeat(40), read: vi.fn(), activate } as {
+      commit: string;
+      read: ReturnType<typeof vi.fn>;
+      activate: typeof activate;
+      activated?: boolean;
+    };
+    const query = { requested: false, snapshot, invoke: vi.fn() };
+    const start = vi.fn(async (opts: CreateSessionOptions) => opts.readOnlyTools ? initial : next);
+    const storage = createStorage();
+    const agent = createAgent(start);
+    agent.capabilities.setPermissionModeMidSession = { supported: true };
+    agent.capabilities.extraDirs = { supported: true };
+    agent.capabilities.writableDirs = { supported: true };
+    agent.capabilities.permissionModes.push({ id: 'ask', displayName: 'Ask' }, { id: 'bypassPermissions', displayName: 'Bypass' });
+    const maker = new Maker({ agents: { codex: agent }, storage, logger: createLogger(),
+      lifecycleHooks: {
+        prepareStartOptions: (_, options) => {
+          options.imProjectQuery = query;
+          options.readOnlyTools = true;
+        },
+        ...(hooks.beforeTurn ? { beforeTurn: hooks.beforeTurn } : {}),
+        ...(hooks.onBeforeStart ? { onBeforeStart: hooks.onBeforeStart } : {}),
+      },
+    });
+    const open = () => maker.createSession({
+      id: 'snapshot', agentKind: 'codex', workingDir: '/isolated', model: 'm', permissionMode: 'bypassPermissions', extraDirs: ['/base'],
+    });
+    return { storage, open, initial, next, query, read, write, start, maker };
+  }
+
+  it('reads without checkout then upgrades once under the original task, with a single terminal event and preserved read-only usage', async () => {
+    const f = fixture();
+    const session = await f.open();
+    const terminal: AgentEvent[] = [];
+    const events: AgentEvent[] = [];
+    session.onEvent(event => {
+      events.push({ ...event });
+      if (event.type === 'done' && event.turnContinuationId === undefined) terminal.push(event);
+    });
+    try {
+      await session.send('What changed?');
+      expect(f.start.mock.calls[0][0]).toMatchObject({ readOnlyTools: true, extraDirs: [], writableDirs: [] });
+      expect(f.initial.send).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('snapshot_read') }), expect.anything());
+      f.read.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(terminal).toHaveLength(1));
+      expect(f.query.snapshot.activate).not.toHaveBeenCalled();
+      await session.send('Fix it');
+      f.query.requested = true;
+      const readOnlyUsage = { promptTokens: 120, completionTokens: 18 };
+      f.read.push({ type: 'status', source: 'codex', data: { isRunning: false } });
+      f.read.push({ type: 'done', source: 'codex', data: { usage: readOnlyUsage } });
+      await vi.waitFor(() => expect(f.next.send).toHaveBeenCalledOnce());
+      expect(f.start.mock.calls[1][0]).toMatchObject({
+        workingDir: '/isolated', resumeSessionId: '1111', readOnlyTools: undefined, imProjectQuery: undefined,
+      });
+      expect(f.next.send).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('Fix it') }), expect.anything());
+      expect(terminal).toHaveLength(1);
+      expect(session.getObservedCurrentTurnTerminal().kind).toBe('none');
+      const continuationStatus = events.find(
+        event => event.type === 'status' && (event.data as { isRunning?: boolean } | null)?.isRunning === false && event.turnContinuationId !== undefined,
+      );
+      const continuationDone = events.find(
+        event => event.type === 'done' && event.turnContinuationId !== undefined,
+      );
+      expect(continuationStatus?.turnContinuationId).toEqual(expect.any(Number));
+      expect(continuationDone).toMatchObject({
+        type: 'done',
+        source: 'codex',
+        turnContinuationId: continuationStatus?.turnContinuationId,
+        data: { usage: readOnlyUsage },
+      });
+      expect(session.beginTurnContinuationWait(continuationDone?.turnContinuationId)).toBe('active');
+      f.write.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(terminal).toHaveLength(2));
+      await session.send('Thanks');
+      expect(f.next.send).toHaveBeenLastCalledWith({ type: 'user', content: 'Thanks' }, expect.anything());
+      expect(f.query.snapshot.activate).toHaveBeenCalledOnce();
+      expect(await f.storage.list()).toHaveLength(1);
+    } finally { await f.maker.shutdown(); }
+  });
+
+  it('carries the latest permission mode into a promoted checkout', async () => {
+    const f = fixture();
+    const session = await f.open();
+    try {
+      await session.send('Build');
+      await session.setPermissionMode('ask');
+      f.query.requested = true;
+      f.read.push({ type: 'done', data: { status: 'completed' } });
+      await vi.waitFor(() => expect(f.start).toHaveBeenCalledTimes(2));
+      expect(f.start.mock.calls[1][0].permissionMode).toBe('ask');
+    } finally { await f.maker.shutdown(); }
+  });
+
+  it('propagates a stop during the first writable dispatch to the in-flight send', async () => {
+    const f = fixture();
+    const ready = createDeferred<AbortSignal>();
+    const finish = createDeferred();
+    const session = await f.open();
+    f.next.send = async (_, options) => {
+      ready.resolve(options!.signal!);
+      await finish.promise;
+      options!.signal!.throwIfAborted();
+    };
+    try {
+      await session.send('Build');
+      f.query.requested = true;
+      f.read.push({ type: 'done', data: {} });
+      const signal = await ready.promise;
+      const stopping = session.abort();
+      await vi.waitFor(() => expect(signal.aborted).toBe(true));
+      finish.resolve();
+      await stopping;
+    } finally { finish.resolve(); await f.maker.shutdown(); }
+  });
+
+  it.each([{ status: 'cancelled' }, { status: 'failed' }, { raw: { status: 'interrupted' } }, { silentStop: true },
+    { subtype: 'error_during_execution' }])('does not promote an unsuccessful engine result %o', async data => {
+    const f = fixture();
+    const session = await f.open();
+    const terminal = createDeferred();
+    session.onEvent(event => { if (event.type === 'done') terminal.resolve(); });
+    try {
+      await session.send('Build');
+      f.query.requested = true;
+      f.read.push({ type: 'done', data });
+      await terminal.promise;
+      expect(f.query.snapshot.activate).not.toHaveBeenCalled();
+      expect(f.start).toHaveBeenCalledOnce();
+    } finally { await f.maker.shutdown(); }
+  });
+
+  it.each(['cancelled', 'failed', 'closed'])('never falls back to a writable directory when %s', async reason => {
+    const gate = createDeferred();
+    const activate = vi.fn(async (_signal: AbortSignal) => {
+      if (reason === 'failed') throw new Error('checkout failed');
+      await gate.promise;
+    });
+    const f = fixture(activate);
+    const session = await f.open();
+    const events: AgentEvent[] = [];
+    session.onEvent(event => events.push(event));
+    try {
+      await session.send('Run tests');
+      f.query.requested = true;
+      f.read.push({ type: 'done', data: { cancelled: reason === 'cancelled' } });
+      if (reason === 'closed') {
+        await vi.waitFor(() => expect(activate).toHaveBeenCalledOnce());
+        const closing = session.close();
+        gate.resolve();
+        await closing;
+        expect(activate.mock.calls[0][0].aborted).toBe(true);
+      } else {
+        await vi.waitFor(() => expect(events.some(event => event.type === (reason === 'failed' ? 'error' : 'done'))).toBe(true));
+        expect(activate).toHaveBeenCalledTimes(reason === 'failed' ? 1 : 0);
+      }
+      expect(f.next.send).not.toHaveBeenCalled();
+      expect(f.start).toHaveBeenCalledOnce();
+    } finally { gate.resolve(); await f.maker.shutdown(); }
+  });
+
+  it('runs onBeforeStart on checkout activation and applies beforeTurn project directories before first continuation send', async () => {
+    const order: string[] = [];
+    const onBeforeStart = vi.fn(async () => { order.push('onBeforeStart'); });
+    const beforeTurn = vi.fn(async (session: Session) => {
+      order.push(`beforeTurn:${String(Boolean(session.imProjectQuery?.snapshot?.activated))}`);
+      if (session.imProjectQuery?.snapshot?.activated) {
+        await session.setExtraDirs(['/extra-read']);
+        await session.setWritableDirs(['/extra-write']);
+      }
+    });
+    const f = fixture(vi.fn(async () => { order.push('activate'); }), { beforeTurn, onBeforeStart });
+    const originalNextSend = f.next.send;
+    f.next.send = vi.fn(async (msg, opts) => {
+      order.push('next.send');
+      return originalNextSend(msg, opts);
+    });
+    const session = await f.open();
+    try {
+      expect(onBeforeStart).not.toHaveBeenCalled();
+      await session.send('Edit file');
+      expect(f.next.setExtraDirs).not.toHaveBeenCalled();
+      f.query.requested = true;
+      f.read.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(f.next.send).toHaveBeenCalledOnce());
+      expect(order).toEqual(['beforeTurn:false', 'activate', 'onBeforeStart', 'beforeTurn:true', 'next.send']);
+      expect(onBeforeStart).toHaveBeenCalledWith({ agentKind: 'codex', workingDir: '/isolated' });
+      expect(f.next.setExtraDirs).toHaveBeenCalledWith(['/extra-read'], undefined, undefined);
+      expect(f.next.setWritableDirs).toHaveBeenCalledWith(['/extra-write'], undefined);
+      f.write.push({ type: 'done', data: {} });
+    } finally { await f.maker.shutdown(); }
+  });
+
+  it('closes the newly resumed engine if continuation send fails and retries in writable mode', async () => {
+    const retryWrite = createAsyncQueue<AgentEvent>();
+    const retryNext = createHandle({ id: '1111' });
+    retryNext.events = () => retryWrite;
+    retryNext.send = vi.fn(async () => {});
+    retryNext.close = vi.fn(async () => retryWrite.end());
+    let writeCount = 0;
+    const activate = vi.fn(async () => {});
+    const f = fixture(activate);
+    f.next.send = vi.fn(async () => { throw new Error('continuation failed'); });
+    f.start.mockImplementation(async (opts: CreateSessionOptions) => (
+      opts.readOnlyTools ? f.initial : (writeCount++ === 0 ? f.next : retryNext)
+    ));
+    const session = await f.open();
+    const events: AgentEvent[] = [];
+    session.onEvent(event => events.push(event));
+    try {
+      await session.send('Edit file');
+      f.query.requested = true;
+      f.read.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(events.some(event => event.type === 'error')).toBe(true));
+      expect(f.next.close).toHaveBeenCalledWith({ reason: 'navigation' });
+      const err = events.find(event => event.type === 'error');
+      expect((err?.data as { message?: string })?.message).toContain('continuation failed');
+      expect(session.getStatus()).toBe('active');
+      expect(f.query.snapshot.activated).toBe(true);
+
+      await session.send('Retry after transient send failure');
+      expect(activate).toHaveBeenCalledOnce();
+      expect(f.start).toHaveBeenCalledTimes(3);
+      expect(f.start.mock.calls[2][0]).toMatchObject({
+        workingDir: '/isolated', resumeSessionId: '1111', readOnlyTools: undefined, imProjectQuery: undefined,
+      });
+      expect(retryNext.send).toHaveBeenCalledWith({ type: 'user', content: 'Retry after transient send failure' }, expect.anything());
+      retryWrite.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(events.some(event => event.type === 'done' && event.turnContinuationId === undefined)).toBe(true));
+    } finally { retryWrite.end(); await f.maker.shutdown(); }
+  });
+
+  it.each(['resume', 'beforeTurn'] as const)(
+    'stays active and retries in writable mode when %s fails after checkout activation',
+    async stage => {
+      const retryWrite = createAsyncQueue<AgentEvent>();
+      const retryNext = createHandle({ id: '1111' });
+      retryNext.events = () => retryWrite;
+      retryNext.send = vi.fn(async () => {});
+      retryNext.close = vi.fn(async () => retryWrite.end());
+      retryNext.setExtraDirs = vi.fn(async () => {});
+      retryNext.setWritableDirs = vi.fn(async () => {});
+      let writeCount = 0;
+      let beforeTurnCount = 0;
+      const activate = vi.fn(async () => {});
+      const f = fixture(activate, {
+        beforeTurn: async session => {
+          beforeTurnCount++;
+          if (session.imProjectQuery?.snapshot?.activated) {
+            if (stage === 'beforeTurn' && beforeTurnCount === 2) throw new Error('beforeTurn transient failure');
+            await session.setExtraDirs(['/extra-read']);
+            await session.setWritableDirs(['/extra-write']);
+          }
+        },
+      });
+      f.start.mockImplementation(async (opts: CreateSessionOptions) => {
+        if (opts.readOnlyTools) return f.initial;
+        if (stage === 'resume' && writeCount++ === 0) throw new Error('resume transient failure');
+        return writeCount++ === 0 ? f.next : retryNext;
+      });
+      const session = await f.open();
+      const events: AgentEvent[] = [];
+      session.onEvent(event => events.push(event));
+      try {
+        await session.send('Edit file');
+        f.query.requested = true;
+        f.read.push({ type: 'done', data: {} });
+        await vi.waitFor(() => expect(events.some(event => event.type === 'error')).toBe(true));
+        expect(session.getStatus()).toBe('active');
+        expect(f.query.snapshot.activated).toBe(true);
+        if (stage === 'beforeTurn') expect(f.next.close).toHaveBeenCalledWith({ reason: 'navigation' });
+
+        await session.send('Retry writable');
+        expect(activate).toHaveBeenCalledOnce();
+        expect(retryNext.setExtraDirs).toHaveBeenCalledWith(['/extra-read'], undefined, undefined);
+        expect(retryNext.setWritableDirs).toHaveBeenCalledWith(['/extra-write'], undefined);
+        expect(retryNext.send).toHaveBeenCalledWith({ type: 'user', content: 'Retry writable' }, expect.anything());
+        retryWrite.push({ type: 'done', data: {} });
+      } finally { retryWrite.end(); await f.maker.shutdown(); }
+    },
+  );
+
+  it('reopens a read-only engine so a failed checkout activation can be retried on the next send', async () => {
+    const retryEvents = createAsyncQueue<AgentEvent>();
+    const retryInitial = createHandle({ id: '1111' });
+    retryInitial.events = () => retryEvents;
+    retryInitial.send = vi.fn(async () => {});
+    retryInitial.close = vi.fn(async () => retryEvents.end());
+    let attempt = 0;
+    const activate = vi.fn(async () => {
+      if (attempt++ === 0) throw new Error('disk full');
+    });
+    const f = fixture(activate);
+    let readOnlyCount = 0;
+    f.start.mockImplementation(async (opts: CreateSessionOptions) => (
+      opts.readOnlyTools ? (readOnlyCount++ === 0 ? f.initial : retryInitial) : f.next
+    ));
+    const session = await f.open();
+    const events: AgentEvent[] = [];
+    session.onEvent(event => events.push(event));
+    try {
+      await session.send('Edit file');
+      f.query.requested = true;
+      f.read.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(events.some(event => event.type === 'error')).toBe(true));
+      expect(session.getStatus()).toBe('active');
+      expect(f.initial.close).toHaveBeenCalledWith({ reason: 'navigation' });
+      expect(f.start).toHaveBeenCalledTimes(1);
+      expect(f.next.send).not.toHaveBeenCalled();
+
+      await session.setPermissionMode('ask');
+      expect(f.initial.setPermissionMode).not.toHaveBeenCalled();
+
+      await session.send('Retry edit');
+      expect(f.start).toHaveBeenCalledTimes(2);
+      expect(f.start.mock.calls[1][0]).toMatchObject({
+        readOnlyTools: true, extraDirs: [], writableDirs: [], permissionMode: 'ask', resumeSessionId: '1111',
+      });
+      expect(f.initial.send).toHaveBeenCalledTimes(1);
+      expect(retryInitial.send).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('Retry edit') }), expect.anything());
+
+      f.query.requested = true;
+      retryEvents.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(f.next.send).toHaveBeenCalledOnce());
+      expect(activate).toHaveBeenCalledTimes(2);
+      expect(f.start.mock.calls[2][0]).toMatchObject({
+        workingDir: '/isolated', permissionMode: 'ask', readOnlyTools: undefined, imProjectQuery: undefined,
+      });
+      f.write.push({ type: 'done', data: {} });
+    } finally { await f.maker.shutdown(); }
+  });
+
+  it('reports turn running and pending host operation throughout checkout continuation wait and closes cleanly', async () => {
+    const activateGate = createDeferred();
+    const f = fixture(vi.fn(async () => { await activateGate.promise; }));
+    const session = await f.open();
+    const statusObservations: Array<{ running: boolean; hostPending: boolean; continuationId: number | undefined }> = [];
+    const doneObservations: Array<{ running: boolean; hostPending: boolean; continuationId: number | undefined }> = [];
+    let settled = false;
+    session.onEvent(event => {
+      const data = event.data as { isRunning?: boolean } | null;
+      if (event.type === 'status' && data?.isRunning === false && event.turnContinuationId !== undefined) {
+        statusObservations.push({
+          running: session.isTurnRunning(),
+          hostPending: session.hasPendingHostOperation(),
+          continuationId: event.turnContinuationId,
+        });
+      }
+      if (event.type === 'done' && event.turnContinuationId !== undefined) {
+        doneObservations.push({
+          running: session.isTurnRunning(),
+          hostPending: session.hasPendingHostOperation(),
+          continuationId: event.turnContinuationId,
+        });
+      }
+      if (event.type === 'done' && event.turnContinuationId === undefined) {
+        settled = true;
+      }
+    });
+    try {
+      await session.send('Edit file');
+      f.query.requested = true;
+      f.read.push({ type: 'status', source: 'codex', data: { isRunning: false } });
+      await vi.waitFor(() => expect(statusObservations).toHaveLength(1));
+      expect(statusObservations[0]).toEqual({
+        running: true,
+        hostPending: true,
+        continuationId: expect.any(Number),
+      });
+      expect(session.isTurnRunning()).toBe(true);
+      expect(session.hasPendingHostOperation()).toBe(true);
+
+      f.read.push({ type: 'done', source: 'codex', data: {} });
+      await vi.waitFor(() => expect(doneObservations).toHaveLength(1));
+      expect(doneObservations[0]).toEqual({
+        running: true,
+        hostPending: true,
+        continuationId: statusObservations[0].continuationId,
+      });
+      await vi.waitFor(() => expect(f.query.snapshot.activate).toHaveBeenCalledOnce());
+      expect(session.isTurnRunning()).toBe(true);
+      expect(session.hasPendingHostOperation()).toBe(true);
+
+      activateGate.resolve();
+      await vi.waitFor(() => expect(f.next.send).toHaveBeenCalledOnce());
+      f.write.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(settled).toBe(true));
+      expect(session.isTurnRunning()).toBe(false);
+      expect(session.hasPendingHostOperation()).toBe(false);
+    } finally {
+      activateGate.resolve();
+      await f.maker.shutdown();
+    }
+  });
+
+  it('clears pending continuation liveness after terminal cancel or session close', async () => {
+    const f = fixture();
+    const session = await f.open();
+    const terminal = createDeferred();
+    let seenStatusContinuation = false;
+    session.onEvent(event => {
+      if (event.type === 'status' && event.turnContinuationId !== undefined) {
+        seenStatusContinuation = true;
+      }
+      if (event.type === 'done' && event.turnContinuationId === undefined) {
+        terminal.resolve();
+      }
+    });
+    try {
+      await session.send('Try edit');
+      f.query.requested = true;
+      f.read.push({ type: 'status', source: 'codex', data: { isRunning: false } });
+      await vi.waitFor(() => expect(seenStatusContinuation).toBe(true));
+      expect(session.isTurnRunning()).toBe(true);
+
+      f.read.push({ type: 'done', source: 'codex', data: { cancelled: true } });
+      await terminal.promise;
+      expect(session.isTurnRunning()).toBe(false);
+      expect(session.hasPendingHostOperation()).toBe(false);
+
+      await session.send('Try close while waiting');
+      seenStatusContinuation = false;
+      f.query.requested = true;
+      f.read.push({ type: 'status', source: 'codex', data: { isRunning: false } });
+      await vi.waitFor(() => expect(seenStatusContinuation).toBe(true));
+      expect(session.isTurnRunning()).toBe(true);
+
+      await session.close();
+      expect(session.isTurnRunning()).toBe(false);
+      expect(session.hasPendingHostOperation()).toBe(false);
+    } finally {
+      await f.maker.shutdown();
+    }
+  });
+});

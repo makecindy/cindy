@@ -13,14 +13,18 @@ export default {
     'legacy-split': { about: 'Older host live error with discarded ciphertext details' },
     'history-split': { about: 'Persisted legacy error with discarded ciphertext details' },
     overflow: { about: 'Concrete context overflow retains its own guidance' },
+    'overflow-tail': { about: 'Reopened request overflow without a queued input', viewport: { width: 320, height: 440 } },
     narrow: { about: 'Recovery guidance at 320 px', viewport: { width: 320, height: 440 } },
   },
   async check(page, ui) {
-    const expected = ui.case === 'overflow' ? 'chat.errorBanner.contextOverflow' : 'chat.errorBanner.remoteCompactEncryptedContent';
-    const other = ui.case === 'overflow' ? 'chat.errorBanner.remoteCompactEncryptedContent' : 'chat.errorBanner.contextOverflow';
+    const overflow = ui.case.startsWith('overflow');
+    const expected = overflow ? 'chat.errorBanner.contextOverflow' : 'chat.errorBanner.remoteCompactEncryptedContent';
+    const other = overflow ? 'chat.errorBanner.remoteCompactEncryptedContent' : 'chat.errorBanner.contextOverflow';
     assert.ok(await page.getByText(await ui.t(expected), { exact: true }).isVisible());
     assert.equal(await page.getByText(await ui.t(other), { exact: true }).count(), 0);
-    if (!ui.case.startsWith('history')) {
+    if (ui.case === 'overflow-tail') {
+      assert.equal(await page.getByTitle(await ui.t('chat.errorBanner.retryTitle'), { exact: true }).count(), 0);
+    } else if (!ui.case.startsWith('history')) {
       await page.getByTitle(await ui.t('chat.errorBanner.retryTitle'), { exact: true }).click();
       assert.equal(await page.locator('[data-retries]').getAttribute('data-retries'), '1');
     }

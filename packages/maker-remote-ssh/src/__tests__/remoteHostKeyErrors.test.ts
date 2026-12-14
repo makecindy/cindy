@@ -1,27 +1,33 @@
 import { EventEmitter } from "node:events";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+let holdHandshake = false;
+const clients: FakeClient[] = [];
 class FakeClient extends EventEmitter {
+  verifyPending?: () => void;
+  constructor() { super(); clients.push(this); }
   connect(config: {
     hostVerifier: (key: Buffer, verify: (valid: boolean) => void) => void;
   }): void {
-    config.hostVerifier(Buffer.from("changed-key"), (valid) => {
+    this.verifyPending = () => config.hostVerifier(Buffer.from("changed-key"), (valid) => {
       this.emit(
         valid ? "ready" : "error",
         new Error("Host denied (verification failed)"),
       );
     });
+    if (!holdHandshake) this.verifyPending();
   }
   end(): void {
     this.emit("close");
   }
 }
 
-vi.mock("ssh2", () => ({ Client: vi.fn(() => new FakeClient()) }));
+vi.mock("ssh2", async (original) => ({ ...await original<typeof import("ssh2")>(), Client: vi.fn(() => new FakeClient()) }));
 vi.mock("../credentials.js", () => ({
   resolveAuth: vi.fn(async () => ({ label: "agent" })),
 }));
 
+import { ConnectionPool } from "../ConnectionPool.js";
 import { RemoteHost } from "../RemoteHost.js";
 import { hostKeyFingerprint, type HostKeyStore } from "../hostKeys.js";
 
@@ -128,5 +134,268 @@ describe("SSH host key connection errors", () => {
       filePath: store.filePath,
       fingerprint: hostKeyFingerprint(Buffer.from("changed-key")),
     });
+  });
+});
+
+afterEach(() => { holdHandshake = false; clients.length = 0; vi.useRealTimers(); });
+const matching = hostKeyFingerprint(Buffer.from("changed-key"));
+function keyStore(value: string | null = null) {
+  return { reload: vi.fn(), get: vi.fn(async () => value),
+    set: vi.fn(async (_key: string, next: string) => { value = next; }) };
+}
+async function handshakeClient(index = clients.length - 1) {
+  await vi.waitFor(() => expect(clients[index]?.verifyPending).toBeTypeOf('function'));
+  clients[index].verifyPending!();
+}
+describe('pinned device hosts', () => {
+  const pinned = { ...config, id: 'cindy-studio', managedByCindy: true, hostKeyAlias: 'cindy-device-abc', strictHostKeyChecking: true };
+  it.each([null, 'SHA256:old'])('refuses an explicit connect without the pinned key (stored %s)', async (value) => {
+    const store = keyStore(value);
+    const pool = new ConnectionPool({ logger, hostKeys: store });
+    pool.add(pinned);
+    try {
+      await expect(pool.connect(pinned.id)).rejects.toMatchObject({
+        code: value === null ? 'SSH_HOST_UNVERIFIED' : 'SSH_HOST_KEY_MISMATCH',
+      });
+      expect(store.get).toHaveBeenCalledWith('cindy-device-abc');
+      expect(store.set).not.toHaveBeenCalled();
+    } finally { await pool.dispose(); }
+  });
+  it('connects when the alias holds the presented key', async () => {
+    const store = keyStore(matching);
+    const pool = new ConnectionPool({ logger, hostKeys: store });
+    pool.add(pinned);
+    try {
+      await expect(pool.connect(pinned.id)).resolves.toBeUndefined();
+      expect(store.get).toHaveBeenCalledWith('cindy-device-abc');
+    } finally { await pool.dispose(); }
+  });
+  it.each(['SHA256:rotated', null] as const)(
+    're-verifies an already-ready pinned host when its stored fingerprint changes to %s',
+    async (nextStored) => {
+      let stored: string | null = matching;
+      const store = {
+        reload: vi.fn(),
+        get: vi.fn(async () => stored),
+        set: vi.fn(async (_key: string, next: string) => { stored = next; }),
+      };
+      const pool = new ConnectionPool({ logger, hostKeys: store });
+      pool.add(pinned);
+      try {
+        await expect(pool.connect(pinned.id)).resolves.toBeUndefined();
+        expect(pool.get(pinned.id)?.getStatus()).toBe('ready');
+        stored = nextStored;
+        await expect(pool.connect(pinned.id, { allowFirstTrust: false })).rejects.toMatchObject({
+          code: nextStored === null ? 'SSH_HOST_UNVERIFIED' : 'SSH_HOST_KEY_MISMATCH',
+        });
+        expect(store.set).not.toHaveBeenCalled();
+      } finally { await pool.dispose(); }
+    },
+  );
+  it.each([matching, 'SHA256:rotated'] as const)(
+    'cancels connect() when disconnect() runs during async ready trust re-check (stored %s)',
+    async (nextStored) => {
+      let releaseGet: ((value: string | null) => void) | null = null;
+      let holdNextGet = false;
+      const store = {
+        reload: vi.fn(),
+        get: vi.fn(async () => {
+          if (!holdNextGet) return matching;
+          holdNextGet = false;
+          return await new Promise<string | null>((resolve) => { releaseGet = resolve; });
+        }),
+        set: vi.fn(async () => undefined),
+      };
+      const pool = new ConnectionPool({ logger, hostKeys: store });
+      pool.add(pinned);
+      try {
+        await expect(pool.connect(pinned.id)).resolves.toBeUndefined();
+        expect(clients).toHaveLength(1);
+
+        holdNextGet = true;
+        const pendingConnect = pool.connect(pinned.id, { allowFirstTrust: false });
+        await vi.waitFor(() => expect(releaseGet).toBeTypeOf('function'));
+
+        await pool.disconnect(pinned.id);
+        releaseGet!(nextStored);
+
+        await expect(pendingConnect).rejects.toThrow('SSH connection attempt cancelled');
+        expect(pool.get(pinned.id)?.getStatus()).toBe('disconnected');
+        expect(clients).toHaveLength(1);
+        expect(store.set).not.toHaveBeenCalled();
+      } finally { await pool.dispose(); }
+    },
+  );
+  it('cancels in-flight ready re-check on pool.remove() and prevents removed host objects from reconnecting', async () => {
+    let releaseGet: ((value: string | null) => void) | null = null;
+    let holdNextGet = false;
+    const store = {
+      reload: vi.fn(),
+      get: vi.fn(async () => {
+        if (!holdNextGet) return matching;
+        holdNextGet = false;
+        return await new Promise<string | null>((resolve) => { releaseGet = resolve; });
+      }),
+      set: vi.fn(async () => undefined),
+    };
+    const pool = new ConnectionPool({ logger, hostKeys: store });
+    const hostObj = pool.add(pinned);
+    try {
+      await expect(pool.connect(pinned.id)).resolves.toBeUndefined();
+      expect(clients).toHaveLength(1);
+
+      holdNextGet = true;
+      const pendingConnect = pool.connect(pinned.id, { allowFirstTrust: false });
+      await vi.waitFor(() => expect(releaseGet).toBeTypeOf('function'));
+
+      await pool.remove(pinned.id);
+      releaseGet!('SHA256:rotated');
+
+      await expect(pendingConnect).rejects.toThrow('SSH connection attempt cancelled');
+      await expect(hostObj.connect({ allowFirstTrust: false })).rejects.toThrow('SSH connection attempt cancelled');
+      expect(hostObj.getStatus()).toBe('disconnected');
+      expect(clients).toHaveLength(1);
+    } finally { await pool.dispose(); }
+  });
+  it('shares one reconnect across concurrent ready re-checks and does not clobber a newer ready connection', async () => {
+    let releaseGet: ((value: string | null) => void) | null = null;
+    let holdNextGet = false;
+    let stored: string | null = matching;
+    const store = {
+      reload: vi.fn(),
+      get: vi.fn(async () => {
+        if (!holdNextGet) return stored;
+        holdNextGet = false;
+        return await new Promise<string | null>((resolve) => { releaseGet = resolve; });
+      }),
+      set: vi.fn(async () => undefined),
+    };
+    const pool = new ConnectionPool({ logger, hostKeys: store });
+    pool.add(pinned);
+    try {
+      await expect(pool.connect(pinned.id)).resolves.toBeUndefined();
+      expect(clients).toHaveLength(1);
+
+      stored = 'SHA256:rotated';
+      holdNextGet = true;
+      const first = pool.connect(pinned.id, { allowFirstTrust: false });
+      const second = pool.connect(pinned.id, { allowFirstTrust: false });
+      await vi.waitFor(() => expect(releaseGet).toBeTypeOf('function'));
+      releaseGet!('SHA256:rotated');
+
+      const [r1, r2] = await Promise.allSettled([first, second]);
+      expect(r1).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ code: 'SSH_HOST_KEY_MISMATCH' }) });
+      expect(r2).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ code: 'SSH_HOST_KEY_MISMATCH' }) });
+      expect(clients).toHaveLength(2);
+
+      stored = matching;
+      await expect(pool.connect(pinned.id)).resolves.toBeUndefined();
+      expect(clients).toHaveLength(3);
+      releaseGet = null;
+      holdNextGet = true;
+      const staleCaller = pool.connect(pinned.id, { allowFirstTrust: false });
+      await vi.waitFor(() => expect(releaseGet).toBeTypeOf('function'));
+
+      await pool.disconnect(pinned.id);
+      await expect(pool.connect(pinned.id)).resolves.toBeUndefined();
+      expect(clients).toHaveLength(4);
+      expect(pool.get(pinned.id)?.getStatus()).toBe('ready');
+
+      releaseGet!('SHA256:rotated');
+      await expect(staleCaller).rejects.toThrow('SSH connection attempt cancelled');
+      expect(pool.get(pinned.id)?.getStatus()).toBe('ready');
+      expect(clients).toHaveLength(4);
+    } finally { await pool.dispose(); }
+  });
+});
+
+describe('trusted-only SSH connections (#8403)', () => {
+  it.each([null, matching, 'SHA256:old'])('enforces handshake trust without writing: %s', async value => {
+    const store = keyStore(value);
+    const pool = new ConnectionPool({ logger, hostKeys: store });
+    pool.add(config);
+    try {
+      const result = pool.connect(config.id, { allowFirstTrust: false });
+      if (value === matching) await expect(result).resolves.toBeUndefined();
+      else await expect(result).rejects.toMatchObject({ code: value === null ? 'SSH_HOST_UNVERIFIED' : 'SSH_HOST_KEY_MISMATCH' });
+      expect(store.set).not.toHaveBeenCalled();
+    } finally { await pool.dispose(); }
+  });
+  it.each([false, true])('preserves active TOFU and automatic refusal; active first = %s', async activeFirst => {
+    holdHandshake = true;
+    const store = keyStore();
+    const host = new RemoteHost(config, { logger, hostKeys: store });
+    const first = host.connect({ allowFirstTrust: activeFirst });
+    const second = host.connect({ allowFirstTrust: !activeFirst });
+    const active = activeFirst ? first : second;
+    const automatic = activeFirst ? second : first;
+    const denied = expect(automatic).rejects.toMatchObject({ code: 'SSH_HOST_UNVERIFIED' });
+    try {
+      await handshakeClient(0);
+      await denied;
+      if (!activeFirst) await handshakeClient(1);
+      await active;
+      expect(store.set).toHaveBeenCalledTimes(1);
+      expect(host.getStatus()).toBe('ready');
+    } finally { await host.disconnect(); }
+  });
+  it('does not resurrect an explicit disconnect when an active caller joins a failing probe', async () => {
+    holdHandshake = true;
+    const store = keyStore();
+    const host = new RemoteHost(config, { logger, hostKeys: store });
+    const off = host.onStatus(snapshot => {
+      if (snapshot.status === 'failed') void host.disconnect();
+    });
+    try {
+      const outcomes = Promise.allSettled([host.connect({ allowFirstTrust: false }), host.connect()]);
+      holdHandshake = false;
+      await handshakeClient(0);
+      expect(await outcomes).toEqual([
+        { status: 'rejected', reason: expect.objectContaining({ code: 'SSH_HOST_UNVERIFIED' }) },
+        { status: 'rejected', reason: expect.objectContaining({ code: 'SSH_HOST_UNVERIFIED' }) },
+      ]);
+      expect(clients).toHaveLength(1);
+      expect(host.getStatus()).toBe('disconnected');
+      expect(store.set).not.toHaveBeenCalled();
+    } finally { off(); await host.disconnect(); }
+  });
+  it('joins a matching active handshake without replacing it', async () => {
+    holdHandshake = true;
+    const store = keyStore(matching);
+    const host = new RemoteHost(config, { logger, hostKeys: store });
+    try {
+      const active = host.connect();
+      const automatic = host.connect({ allowFirstTrust: false });
+      await handshakeClient(0);
+      await Promise.all([active, automatic]);
+      expect(clients).toHaveLength(1);
+      expect(store.set).not.toHaveBeenCalled();
+    } finally { await host.disconnect(); }
+  });
+  it('keeps trusted-only policy on automatic reconnect after trust removal', async () => {
+    vi.useFakeTimers();
+    let value: string | null = matching;
+    const store = { reload: vi.fn(), get: vi.fn(async () => value), set: vi.fn() };
+    const host = new RemoteHost(config, { logger, hostKeys: store });
+    const onStatus = vi.fn();
+    host.onStatus(onStatus);
+    try {
+      await host.connect({ allowFirstTrust: false });
+      value = null;
+      clients[0].emit('close');
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(host.getStatus()).toBe('failed');
+      expect(host.snapshot().lastError).toContain('SSH_HOST_UNVERIFIED');
+      expect(onStatus).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'failed' }),
+        expect.objectContaining({ code: 'SSH_HOST_UNVERIFIED' }),
+      );
+      expect(store.set).not.toHaveBeenCalled();
+      expect(host.retryAfterNetworkChange()).toBe(false);
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(clients).toHaveLength(2);
+      await host.connect();
+      expect(store.set).toHaveBeenCalledTimes(1);
+    } finally { await host.disconnect(); }
   });
 });

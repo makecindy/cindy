@@ -1,8 +1,5 @@
-/**
- * 分享的人这边的「需要换一台」凭证(provider-groups.md §6.1)：凭证紧挨在错误前面到达，只给那次错误用；
- * 交接后登记给下一次打开，带走即用掉；用户亲自接手时作废。
- */
 import { describe, expect, it } from 'vitest';
+import { RelaySwitchTrace } from '../../remote-agent/relaySwitchLogging';
 
 import {
   createProviderGroupGuestSwitch,
@@ -53,6 +50,31 @@ describe('provider group guest switch tokens', () => {
     tokens.drop('s1');
     expect(tokens.takeForOpen('s1')).toBeUndefined();
   });
+
+  it.each(['unclaimed expiry', 'armed expiry', 'user takeover'] as const)(
+    'logs only the observed end of the handoff on %s', scenario => {
+      let now = 0;
+      const rows: Record<string, unknown>[] = [];
+      const trace = new RelaySwitchTrace('visitor', 'bd2edd3a-98f0-4fe3-a658-c4e3ccd21ad6', 'quota',
+        (_message, fields) => rows.push(fields));
+      const tokens = createProviderGroupGuestSwitch(() => now);
+      tokens.offer('s1', 'fixture-token', trace);
+      if (scenario === 'unclaimed expiry') {
+        now += PROVIDER_GROUP_SWITCH_OFFER_TTL_MS + 1;
+        expect(tokens.hasOffer('s1')).toBe(false);
+        expect(tokens.claim('s1')).toBe(false);
+      } else {
+        expect(tokens.claim('s1')).toBe(true);
+        if (scenario === 'armed expiry') now += PROVIDER_GROUP_SWITCH_ARMED_TTL_MS + 1;
+        else tokens.drop('s1');
+        expect(tokens.takeForOpen('s1')).toBeUndefined();
+      }
+      expect(rows).toEqual([expect.objectContaining({
+        stage: 'handoff', outcome: 'abandoned', reason: scenario === 'user takeover' ? 'cancelled' : 'invalid-offer',
+      })]);
+      expect(trace.reason).toBe('quota');
+    },
+  );
 
   it('marks the next send after the user takes over as a new round, only for tasks that got tokens', () => {
     const tokens = createProviderGroupGuestSwitch(() => 0);

@@ -65,7 +65,6 @@ import { requirePackageName } from '../../../opencli-vendor/clis/packagist/utils
 import { render } from '../../../opencli-vendor/src/pipeline/template.js';
 import { wrapForEval } from '../../../opencli-vendor/src/browser/utils.js';
 
-// Wrap the native namespace so tests can replace only the subprocess boundary.
 vi.mock('node:child_process', async importOriginal => ({
   ...await importOriginal<typeof import('node:child_process')>(),
 }));
@@ -78,10 +77,6 @@ afterEach(() => {
 });
 
 describe("bundled OpenCLI recipes", () => {
-  // User-requested X video support, unit. executeAdapter + the actual page
-  // expressions must not post a preview while upload/processing is pending.
-  // Existing tests never exercised twitter/post. Minimal input: one local MP4
-  // with a preview, an enabled button and a still-active media progressbar.
   it.each(['ready', 'fallback-mp4', 'fallback-mov', 'rejected', 'timeout', 'image'])(
     'publishes X attachments only after processing succeeds (%s)', async mode => {
       vi.useFakeTimers();
@@ -124,7 +119,6 @@ describe("bundled OpenCLI recipes", () => {
           if (selector.includes('tweetTextarea')) return [box];
           if (selector.includes('tweetButton')) return [button];
           if (selector.includes('alert')) return sent ? [toast] : attached && mode === 'rejected' ? [error] : [];
-          // X's character-count progressbar remains present even when media is ready.
           if (selector.includes('progressbar')) return [visible];
           return [];
         },
@@ -151,7 +145,6 @@ describe("bundled OpenCLI recipes", () => {
           [mode === 'image' ? 'images' : 'video']: file }, page, undefined, undefined,
         { read: readFileSync, open: file => openSync(file, 'r'), temporaryRoot: dir });
         const checked = running.then(value => ({ value, error: undefined }), error => ({ value: undefined, error }));
-        // Allow the host's asynchronous cleanup to schedule before draining time.
         await vi.runAllTimersAsync();
         const outcome = await checked;
         if (mode === 'rejected' || mode === 'timeout') {
@@ -170,8 +163,6 @@ describe("bundled OpenCLI recipes", () => {
       } finally { await rm(dir, { recursive: true, force: true }); }
     });
 
-  // Same feature/entry, unit: malformed input must fail before navigation or
-  // upload. The prior image-only sender had no video validation at all.
   it.each(['format', 'empty', 'oversize', 'mixed'])('rejects invalid X video input before opening the composer (%s)', async mode => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-x-video-input-'));
     const file = path.join(dir, mode === 'format' ? 'clip.webm' : 'clip.mp4');
@@ -192,10 +183,6 @@ describe("bundled OpenCLI recipes", () => {
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
-  // #6826 / 4354589825, unit: the real publishing entries must retain the
-  // original failure without advertising an already-cleaned diagnostic file.
-  // Existing temporary-file tests covered cleanup, but never adapter errors.
-  // Minimal states: pending Instagram preview, missing XHS entry, failed video injection.
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-publish-error-'));
     const file = path.join(dir, site === 'wechat-channels' ? 'clip.mp4' : 'image.jpg');
@@ -232,9 +219,6 @@ describe("bundled OpenCLI recipes", () => {
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
-  // #6826 / 4354393901, unit: real LinkedIn sender + real host page with
-  // in-memory transport and fake clock. Previous tests never reached insertText.
-  // Text insertion must reach CDP; a transport error must stop before Send.
   it.each(['ok', 'input-error', 'composer-mismatch'])('runs the verified sender through native text input (%s)', async mode => {
     vi.useFakeTimers();
     const calls: BrowserControlRequest[] = [];
@@ -276,9 +260,6 @@ describe("bundled OpenCLI recipes", () => {
       if (mode === 'ok') expect(inserted).toBe(message);
     } finally { await page.dispose(); }
   });
-  // #6826 CodeQL URL family, unit: real adapter helpers must distinguish
-  // a site's host from attacker-controlled prefixes, suffixes and query text.
-  // Existing navigation tests used only legitimate origins.
   it.each(['https://evilqianwen.com', 'https://qianwen.com.evil.test', 'https://evil.test/?qianwen.com'])
     ('does not reuse an unrelated Qianwen page: %s', async url => {
       expect(await qwen.isOnQianwen({ evaluate: async () => url })).toBe(false);
@@ -306,9 +287,6 @@ describe("bundled OpenCLI recipes", () => {
     expect(jd.detectJdPageState('123').isProductPage).toBe(true);
   });
 
-  // CodeQL backtracking family, unit: actual parser/evaluate helpers. Cover
-  // valid object/mixed templates, IIFEs and title/name results; strict timing
-  // and adversarial large-input checks are run separately from default unit.
   it('preserves template, title and evaluate results with unambiguous parsing', () => {
     expect(render('${{ { value: args.n } }}', { args: { n: 3 } })).toEqual({ value: 3 });
     expect(render('${{ args.n }}-${{ args.n + 1 }}', { args: { n: 3 } })).toBe('3-4');
@@ -321,8 +299,6 @@ describe("bundled OpenCLI recipes", () => {
     expect(requirePackageName('vendor/foo-bar.123').full).toBe('vendor/foo-bar.123');
     expect(() => requirePackageName('vendor/foo..bar')).toThrow('not a valid Composer name');
   });
-  // #6826 / 4353868420, unit: metadata discovery and execution must reject the
-  // retired code-extraction mode before any browser operation. No previous OTP case.
   it.each([true, false, 'true'])('rejects Proton code mode %s before page effects', async value => {
     const effect = vi.fn(async () => { throw new Error('unexpected mailbox read'); });
     const start = vi.fn();
@@ -349,9 +325,6 @@ describe("bundled OpenCLI recipes", () => {
     expect(goto).not.toHaveBeenCalled();
   });
 
-  // #6826 capture-cap recurrence, unit: real web reader + session owner.
-  // Saturation of 101 concurrent requests must fail before content extraction;
-  // an empty fallback on capture errors would falsely report network idle.
   it('rejects saturated network capture instead of extracting a falsely idle page', async () => {
     vi.useFakeTimers();
     const sessions = new RecipeBrowserSessions();
@@ -381,9 +354,6 @@ describe("bundled OpenCLI recipes", () => {
     } finally { sessions.dispose(); }
   });
 
-  // #6826 / review 4353609017, unit: the real Gemini activation helper and
-  // host page must resume a hidden response, including a reused bound tab.
-  // Earlier foreground-login tests never exercised tab discovery/selection.
   it.each(['gemini-target', 'other-target'])('activates the hidden Gemini response bound to %s', async targetId => {
     let visible = false;
     const page = new OpenCliPage({ targetId, call: async request => {
@@ -427,10 +397,6 @@ describe("bundled OpenCLI recipes", () => {
     expect(page.getActivePage()).toBe('bound');
   });
 
-  // #6826 / review 4353330401, unit: real Instagram adapter + host page.
-  // Earlier tests did not enter the ten-item pre-share recovery branch. A
-  // failed composer must be dismissed before the next navigation, without
-  // pretending the host can reset its browser window. No real account writes.
   it('cleans the Instagram composer before retrying a ten-item post', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-instagram-recovery-'));
     try {
@@ -465,9 +431,6 @@ describe("bundled OpenCLI recipes", () => {
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
-  // #6826 log privacy, unit tier: the real search adapter must retain full,
-  // partial and no-URL results without copying account activity to host stderr.
-  // Existing registration/file tests never executed detail enrichment.
   it('returns LinkedIn detail results and errors without terminal diagnostics', async () => {
     const terminal = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -503,8 +466,6 @@ describe("bundled OpenCLI recipes", () => {
     expect(error).not.toHaveBeenCalled();
   });
 
-  // Shared logger/progress must not bypass the adapter boundary when verbose
-  // flags are inherited; counters/results still work. No host logger is added.
   it('keeps framework logs and progress out of host stderr', () => {
     vi.stubEnv('OPENCLI_VERBOSE', '1');
     const terminal = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
@@ -518,8 +479,6 @@ describe("bundled OpenCLI recipes", () => {
     expect(terminal).not.toHaveBeenCalled();
   });
 
-  // #6826 foreground regression, unit tier. Use the real login adapter/page
-  // with an in-memory transport: previous navigation tests omitted metadata.
   it.each([undefined, 'existing-target'])('focuses interactive login before probing from %s', async targetId => {
     const calls: BrowserControlRequest[] = [];
     const result = await runOpenCliAdapter('midjourney/login', {}, { targetId, call: async request => {
@@ -550,8 +509,6 @@ describe("bundled OpenCLI recipes", () => {
     expect(calls.map(request => request.action)).toEqual(['navigate', 'focus']);
   });
 
-  // Forced screenshots have no opt-out. Exclusion must happen at discovery
-  // and direct execution, before drawing mutates a user's canvas (unit tier).
   it.each(['geogebra/triangle', 'geogebra/hexagon'])('defers mandatory file export %s before page effects', async id => {
     const effect = vi.fn(async () => { throw new Error('unexpected canvas mutation'); });
     const start = vi.fn();
@@ -562,9 +519,6 @@ describe("bundled OpenCLI recipes", () => {
     expect(effect).not.toHaveBeenCalled();
   });
 
-  // #6826 export-mode recurrence, unit tier. Earlier tests only exercised
-  // link flags and web/stdout, missing optional archive/browser-download modes.
-  // Every retired argument must disappear and fail before execution begins.
   it('rejects retired export arguments before any browser or network effect', async () => {
     const cases: Array<[string, Record<string, unknown>, string, unknown]> = [
       ['twitter/bookmarks', { all: true }, 'resume-file', 'resume.json'],
@@ -606,8 +560,6 @@ describe("bundled OpenCLI recipes", () => {
     expect(loadRecipes().get('opencli:mubu/doc')!.inputs).toHaveProperty('output');
   });
 
-  // Unsupported adapter API regression: real adapter + real OpenCliPage,
-  // fake transport and timers. Old page.waitForTimeout always throws after goto.
   it('runs Maimai talent search using the supported five-second delay', async () => {
     vi.useFakeTimers();
     const calls: BrowserControlRequest[] = [];
@@ -629,8 +581,6 @@ describe("bundled OpenCLI recipes", () => {
     } finally { await page.dispose(); }
   });
 
-  // #6826 download recurrence, unit tier. Generic downloader tests missed the
-  // X composer consumer; real DNS/redirect policy with an in-memory dispatcher.
   it.each(['http://127.0.0.1/private', 'https://private.example/image', 'https://public.example/redirect'])(
     'rejects private X image downloads before exposing upload bytes (%s)', async url => {
       const agent = new MockAgent();
@@ -652,8 +602,6 @@ describe("bundled OpenCLI recipes", () => {
     },
   );
 
-  // First oversized chunk and absent/false length headers: cancel with bounded
-  // pipe read-ahead rather than buffering the full body as the old consumer did.
   it.each(['missing', 'understated', 'oversized'])('bounds X image streams with %s Content-Length', async header => {
     const release = vi.fn(async () => {});
     const cancel = vi.fn();
@@ -694,8 +642,6 @@ describe("bundled OpenCLI recipes", () => {
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
-  // Credential-family audit, unit tier. Optional public APIs must not inherit
-  // reusable launch-environment keys. Existing tests never supplied such keys.
   it('keeps public research APIs anonymous even with ambient API keys', async () => {
     vi.stubEnv('SEMANTIC_SCHOLAR_API_KEY', 'invalid-fixture-s2-key');
     vi.stubEnv('NCBI_API_KEY', 'invalid-fixture-ncbi-key');
@@ -705,9 +651,6 @@ describe("bundled OpenCLI recipes", () => {
     expect(fetch.mock.calls[0][1].headers).not.toHaveProperty('x-api-key');
     expect(new URL(buildEutilsUrl('esearch', { term: 'fixture' })).searchParams.has('api_key')).toBe(false);
   });
-  // #6826 source-copy TOCTOU, unit tier. The shared copy entry must return an
-  // invocation-owned snapshot, not the original path after approving its bytes.
-  // Earlier converter cases did not exercise this separate copy source entry.
   it('copies approved bytes instead of reopening a replaced source path', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-recipe-copy-test-'));
     const source = path.join(dir, 'source.png');
@@ -726,10 +669,6 @@ describe("bundled OpenCLI recipes", () => {
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
-  // #6826 file boundary: actual media preparation / story entry, unit tier.
-  // Prior upload tests never exercised converters reopening a checked path.
-  // Replace the original immediately after broker approval; subprocess fakes
-  // must still see approved bytes. Native macOS capability stays platform-owned.
   it.each(['feed', 'story', 'video', 'video-story', 'conversion-failure'])('isolates %s conversion from source replacement and cleans staged bytes', async kind => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-recipe-convert-test-'));
     const video = kind.startsWith('video');
@@ -783,9 +722,6 @@ describe("bundled OpenCLI recipes", () => {
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
-  // #6826 file-state recurrence, unit tier. Real uploader and broker-approved
-  // descriptors; old tests never reached multipart init with task-only files.
-  // The old resume write fails after init, before any part can be transferred.
   it.each([null, 'init', 'transfer', 'finish'])('uploads without disk state and closes the input after failure at %s', async fail => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-recipe-tos-test-'));
     const file = path.join(dir, 'clip.mp4');
@@ -833,8 +769,6 @@ describe("bundled OpenCLI recipes", () => {
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
-  // #6826 quota regression, unit tier. Actual adapter result must survive a
-  // broker denying all optional files; older coverage never ran quota/account.
   it.each(['quota', 'account'])('returns current Midjourney %s without historical snapshot files', async command => {
     const io = vi.fn(() => { throw new Error('host denied optional state'); });
     const result = await executeAdapter(`midjourney/${command}`, {}, {
@@ -845,9 +779,6 @@ describe("bundled OpenCLI recipes", () => {
     expect(io).not.toHaveBeenCalled();
   });
 
-  // #6826 credentials-and-local-storage: production broker, unit tier. Prior
-  // file tests did not cover a missing encrypted entry with a legacy file present.
-  // Only invalid fixture credentials are written under an isolated temp root.
   it('keeps secret reads and writes in the invoking host store, including missing entries and late calls', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-recipe-secret-test-'));
     const legacy = path.join(dir, 'legacy.json');
@@ -879,8 +810,6 @@ describe("bundled OpenCLI recipes", () => {
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
-  // #6826 file boundary recurrence; unit tier. Real adapter input checks must
-  // reject an existing absolute path without the host before browser effects.
   it.each(['mercury', 'wechat-channels', 'midjourney'])('brokers %s input metadata before browser effects', async site => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-recipe-stat-test-'));
     const file = path.join(dir, site === 'wechat-channels' ? 'clip.mp4' : 'receipt.png');
@@ -897,9 +826,6 @@ describe("bundled OpenCLI recipes", () => {
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
-  // #6826 upload regression; real page upload entry + actual external runtime
-  // path resolver, unit tier. Source workdir is outside the runtime upload root.
-  // Existing screenshot-temp tests never tried a normal adapter upload.
   it.each([false, true])('stages approved uploads in the runtime root and cleans after failure=%s', async fail => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-recipe-upload-test-'));
     const uploadRoot = path.join(dir, 'uploads');
@@ -927,8 +853,6 @@ describe("bundled OpenCLI recipes", () => {
     } finally { await page.dispose(); await rm(dir, { recursive: true, force: true }); }
   });
 
-  // #6826 resource-limit regression; real article/download production entries,
-  // unit tier with local streams. Old coverage used only a small single image.
   it('limits article image count and leaves remaining links remote', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-recipe-image-test-'));
     const urls = Array.from({ length: 25 }, (_, i) => `https://example.test/${i}.png`);
@@ -949,8 +873,6 @@ describe("bundled OpenCLI recipes", () => {
   it.each([8, 10])('counts %s MiB progress across image batches without exceeding the article budget', async sizeMiB => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-recipe-total-test-'));
     const urls = Array.from({ length: 16 }, (_, i) => `https://example.test/${i}.png`);
-    // Simulate byte progress through the public downloader callback; actual
-    // stream rejection/cleanup is covered separately without large disk writes.
     const fetch = vi.spyOn(downloads, 'httpDownload').mockImplementation(async (_url, _path, options) => {
       options?.onProgress?.(sizeMiB * 1024 * 1024, 0);
       await Promise.resolve();
@@ -987,9 +909,6 @@ describe("bundled OpenCLI recipes", () => {
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
-  // #6826 security regression; unit tier. Real download -> real SSRF shell,
-  // fake DNS and in-memory HTTP dispatcher. Previously image downloads could
-  // reach private literals, private DNS answers and private redirect targets.
   it.each(['http://127.0.0.1/private', 'https://private.example/image', 'https://public.example/redirect'])(
     'does not save bytes from a private download target (%s)', async (url) => {
       const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'cindy-recipe-network-test-')));
@@ -1003,7 +922,6 @@ describe("bundled OpenCLI recipes", () => {
         lookupFn: (async (host: string) => [{ address: host === 'private.example' ? '10.0.0.1' : '8.8.8.8', family: 4 }]) as unknown as guardedNetwork.LookupFn,
         dispatcherFactory: () => agent,
       }));
-      // The old unguarded implementation would save these fake private bytes.
       vi.spyOn(network, 'fetchWithNodeNetwork').mockResolvedValue(new Response('private bytes'));
       try {
         const result = await withRecipeHost(undefined, () => httpDownload(url, path.join(dir, 'image.png')), {
@@ -1015,8 +933,6 @@ describe("bundled OpenCLI recipes", () => {
     },
   );
 
-  // Same production path, public success verifies bytes/MIME/final URL and the
-  // shared redirect credential policy; no real network or account is involved.
   it('saves a public redirected download and strips credentials across origins', async () => {
     const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'cindy-recipe-network-test-')));
     const agent = new MockAgent();
@@ -1044,9 +960,6 @@ describe("bundled OpenCLI recipes", () => {
     } finally { await agent.close().catch(() => undefined); await rm(dir, { recursive: true, force: true }); }
   });
 
-  // #6826 networkidle regression; unit tier. Real web/read and capture owner,
-  // with multiple polls before loadingFinished; older tests explicitly opted
-  // into retention and did not exercise the reader's default polling path.
   it('waits for an unfinished request and its following quiet period before extracting web content', async () => {
     vi.useFakeTimers();
     const sessions = new RecipeBrowserSessions();
@@ -1076,9 +989,6 @@ describe("bundled OpenCLI recipes", () => {
     } finally { sessions.dispose(); }
   });
 
-  // #6826 file-check regression, unit tier. Actual text readers and host IO;
-  // older write tests did not inspect relative files before reading them.
-  // Two interleaved tasks with the same filename must retain separate content.
   it.each([readUtf8File, (file: string) => resolvePayload({ file }), async (file: string) => {
     const result = await prepareChatGPTFilePaths([file]);
     if (!result.ok) throw new Error(result.reason);
@@ -1105,9 +1015,6 @@ describe("bundled OpenCLI recipes", () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  // #6826 output-scope convergence. Real adapter entries, unit tier with
-  // fake browser. Earlier tests granted an output callback that Desktop no
-  // longer provides; defaults must return links without attempting a save.
   it.each(['gemini/image', 'qwen/image'])('returns %s links without a local export by default', async id => {
     const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'cindy-recipe-default-test-')));
     const url = 'https://example.test/generated.png';
@@ -1138,8 +1045,6 @@ describe("bundled OpenCLI recipes", () => {
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
-  // A checked metadata path cannot become a write capability. Real shared
-  // writer/screenshot, unit tier; valid task paths still reject before writing.
   it('rejects local exports while allowing a content-only web read', async () => {
     const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'cindy-recipe-output-test-')));
     const image = path.join(dir, 'image.png');
@@ -1193,9 +1098,6 @@ describe("bundled OpenCLI recipes", () => {
     for (const file of paths) await expect(access(path.dirname(file))).rejects.toThrow();
   });
 
-  // #6826 security review: real adapter entries, unit tier with fake browser
-  // and network. Existing tests did not cover cross-site cookies or direct
-  // file reads. Minimal inputs: foreign cookie and an unbrokered local PNG.
   it('does not forward foreign cookies when the browser returns mixed domains', async () => {
     const getCookies = vi.fn(async () => [
       { name: 'session', value: 'fake-own', domain: '.chatgpt.com' },
@@ -1240,9 +1142,6 @@ describe("bundled OpenCLI recipes", () => {
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
-  // Review #6826: goto must await the requested DOM settle interval on both
-  // initial open and existing-tab navigation. Unit tier, real page JS with
-  // fake timers/DOM; no prior adapter test exercised navigation options.
   it.each([undefined, 'existing-target'])('honors navigation settlement from target %s', async (targetId) => {
     vi.useFakeTimers();
     vi.stubGlobal('document', { body: {} });
@@ -1267,8 +1166,6 @@ describe("bundled OpenCLI recipes", () => {
     expect(call.mock.calls.map(([request]) => request.action)).toEqual(['navigate']);
   });
 
-  // Review #6826: a fresh tab must remain selected when recovery closes the old
-  // tab by ID or index; closing the current tab clears it. Unit/public page API.
   it.each(['old-target', 0])('preserves the fresh target when closing old tab %s', async (target) => {
     const calls: BrowserControlRequest[] = [];
     const page = new OpenCliPage({ targetId: 'old-target', call: async (request) => {
@@ -1356,9 +1253,6 @@ describe("bundled OpenCLI recipes", () => {
     expect(call).not.toHaveBeenCalled();
   });
 
-  // #6822 compatibility: existing native-step tests do not cover adapter preflight
-  // or persistence of an adapter with empty steps. Real MCP entry, unit tier;
-  // minimum input is an invalid limit, followed by one failed browser attempt.
   it('keeps adapters usable after bad inputs and persists real failures across sessions', async () => {
     const saved = new Map<string, Recipe>();
     let version = 0;
@@ -1468,9 +1362,6 @@ describe("bundled OpenCLI recipes", () => {
     expect(calls.at(-1)?.recipeCommand?.method).toBe("Cindy.end");
   });
 
-  // Product decision 2026-10-23: exclusions must disappear from discovery and
-  // execution, while independent Cindy recipes remain discoverable. Unit tier;
-  // the previous all-catalog assertion did not cover this selected-catalog contract.
   it("exposes the selected catalog and rejects excluded recipes through the public MCP entry", async () => {
     const server = createBrowserMcpServer({
       getRuntime: () => ({ call: vi.fn() }),
@@ -1511,7 +1402,6 @@ describe("bundled OpenCLI recipes", () => {
         expect(JSON.stringify(all)).not.toContain(`opencli:${id}`);
         await expect(executeAdapter(id, {}, {} as IPage)).rejects.toThrow('Unknown bundled adapter');
       }
-      // Discovery and execution share the selected content/link-only defaults.
       for (const [site, command, arg, expected] of [
         ['gemini', 'image', 'sd', true],
         ['qwen', 'image', 'sd', true],

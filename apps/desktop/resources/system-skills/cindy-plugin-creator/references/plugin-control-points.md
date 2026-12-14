@@ -1,5 +1,52 @@
 ## 4.6.2 控制节点:在 Cindy 的流程关键点先问你(subscribe.hooks)
 
+### 无模型增量检查
+
+先检测 `cindy.checks`，再调用 `list()`；缺少 API 或返回 `PERMISSION_DENIED` 时保留原功能。
+调用方须声明 `agent.checks: true`，且用户单独批准该能力。
+自带检查处理器的来源插件也须批准该能力，并声明 `agent.checkSources: ["mail"]`（最多 16 个小写短名称）。
+旧安装记录缺少 `checksCapabilityApproved` 不会因宿主升级自动获权。
+
+已安装、已批准的 root Gmail / Google Calendar 可直接复用原来的 accounts/run 只读工具，
+不修改来源插件，也不要求它们新声明检查能力。兼容桥固定命令和参数，最多每邮箱一条索引、
+每日历一条事件，账号列表前后复核；分页未读完、账号过多、结果形状未知一律 unknown。
+仅 Host 读取工具结果，调用方只得到三态。调用没有会话、路径、写权限或发布卡片窗口；
+不是通用跨插件工具调用入口。其它未接入来源继续走原增量读取，不伪报完整覆盖。
+
+```js
+const available = await cindy.checks.list();
+// {ok:true, providers:[{providerId, name, sources:["mail"]}]}
+const result = await cindy.checks.probe([{providerId, source:"mail", from, to}]);
+// {ok:true, results:[{providerId,source,from,to,state:"changed"|"unchanged"|"unknown"}]}
+```
+
+`providerId` 必须原样取自 list，不按名称拼接。最多 16 项，时间为 ISO、范围不超过 31 天；
+同一插件每 30 秒最多一批，重复项合并。每项包括唤醒最多 20 秒。`unchanged` 只在该范围内
+全部账号和路径成功检查后返回；断线、缺权限、分页未完成、超时一律 `unknown`。宿主只转发
+三态，不转发任何来源正文、消息 id、账号或凭证。来源网络仍受自己的白名单和授权约束，
+不能伪造 Agent callId，也不能调用其它插件工具来绕过授权。
+
+来源处理器：
+```js
+cindy.onHostMessage(async msg => {
+  if (msg.type !== 'change-check') return;
+  let state = 'unknown';
+  try { state = await checkOwnAccounts(msg.source, msg.from, msg.to); } catch {}
+  cindy.send({type:'change-check-result', requestId:msg.requestId, state});
+});
+```
+
+宿主内置 `@cindy/local-history` / `cindy` 只检查当前账号本机可见的用户及助手消息是否新增，
+不读取正文；排除删除、回退和调度器产生的自动化轮次，同一会话中的真人新回复仍计入。
+它不代表其它电脑历史、飞书或 Slack。来源绑定必须明确覆盖全部已配置路径，否则保留
+Agent 增量读取。`unknown` 不能推进进度。检查与进度提交之间若配置、账号或来源变化，
+丢弃结果。前置节点总时限仍为 30 秒，提交与回裁决须留余量。
+
+新自动化可在 `cindy.agent.requestSchedule` 追加 `preRunCheck:true`，前提是 `control-points`
+报告该插件 `will-schedule-run.active:true`。宿主只把本插件、`onFailure:'allow'` 预填到
+原生创建表单，用户仍须保存且可关闭。不改模型、执行电脑或既有任务，不按名称认领旧任务。
+已有自动化由用户在原任务的前置检查中选择插件，不另建重复任务。
+
 控制节点是 Cindy 预先埋在流程关键点的 `will-` 拦截点。用户在某个自动化的
 「前置检查」里选了你的插件,或在新任务的模型选择器里选了你发布的模型(§4.6.3),到了节点主机就停下来
 问你,**不经过 Agent、不花模型回合**。插件不会自动管所有任务:只问选了它的那些任务。你可以在插件里调自己的规则、外部决策
@@ -17,6 +64,8 @@
 | `will-model-request` | App 正常发起的本机 Pi 轮次内，每次模型请求，包含工具结果后的继续请求 | allow / route（select 阶段）/ transform（payload 阶段）/ skip / block | 每次请求的 select＋payload 合计 1 秒 |
 | `will-compose-context` | App 内正常发起的新一轮装配消息时，为选了该插件的任务补参考资料 | allow / context / skip / block | 2 秒 |
 | `will-search-memory` | 所选任务调用已有 `cindy_memory.memory_search` 时 | allow / memories | 1.5 秒，失败保留 Cindy 结果 |
+| `will-tool-call` | 所选本机任务的原生工具调用前 | allow / block / tool | 每次调用独立 1 秒，所选插件共享 |
+| `did-tool-result` | 原生工具结果进入后续处理前；这是同步控制节点，不是 topic | allow / block / tool | 每个结果独立 1 秒，所选插件共享 |
 | `system-prompt` | 装配所选任务的系统提示词；由清单 `systemPrompt` 静态提供，不发送询问 | 无运行期裁决 | 不启动插件 |
 
 运行时用 `host-request` 查当前 Cindy 实际提供哪些节点,别靠版本号猜:
@@ -24,22 +73,23 @@
 ```js
 const r = await cindy.request({ kind: 'control-points' });
 // r.points = [{ id, actions, timeoutMs, declared, active }]
-// active=false:声明了但用户还没在安装/更新确认里批准,用户还不能在任务里选你。
+// 任务运行时节点：active 表示整包安装批准有效、已启用且 manifest 已声明。
+// 旧的自动化／例行任务／新任务节点仍沿用原节点批准记录。
 // 旧版 Cindy 不认识该请求会报错 —— 当作"没有控制节点",保留其它功能。
 ```
 
 ### 声明
 
 ```json
-"slots": ["subscribe", "network"],
 "subscribe": { "hooks": ["will-schedule-run"] },
 "network": { "hosts": ["api.openai.com"], "secrets": [ ... ] }
 ```
 
 - 控制节点**不要求** `launch: "resident"`:不在跑时主机会按需拉起,唤醒耗时计入同一时限。
-- 每个节点在安装确认里是独立一行权限;只有用户确认看到过的节点,用户才能在任务的「前置检查」
-  里选你。插件更新时新增节点会再次请用户确认。
-- 写上当前 Cindy 还不认识的节点名可以装,但不会生效,也不会在 Cindy 升级后自动生效。
+- 每个节点在安装／更新确认里单列展示能力；接受即安装／更新整包，拒绝就不安装／更新。
+  任务运行时节点不另存分项批准、不在首次或逐次调用时请求确认；任务里的勾选只是选择提供者。
+  `will-schedule-run`、`will-routine-run`、`will-start-task` 保留原节点批准规则。
+- 当前 Cindy 不认识的节点名可以保留，但不执行；旧三个节点继续沿用原有升级批准语义。
 
 ### 收到询问、回裁决
 
@@ -148,7 +198,7 @@ cindy.send({
 
 在 v3 清单声明 `subscribe: { hooks: ["will-start-turn", "will-model-request"] }`。安装／更新
 确认分别展示权限，用户仍须在任务菜单的「任务插件」中选择；安装或启用不会替所有任务选择。
-没有选择时不唤醒插件、不读取消息或模型目录。新任务选模保持原来的“一次”语义。
+声明 `subscribe.defaultOn` 的纯优化插件除外（见下文「默认生效」）。没有选择时也不唤醒插件、不读取消息或模型目录。新任务选模保持原来的“一次”语义。
 
 发送接入范围仅限 **App 内正常发起的新轮次**。个人 IM、官方 hook 和同轮插话不执行这里的
 轮前准备或资料收集，也不通过这些入口装配／更新静态片段、安装逐请求回调。已经由 App
@@ -166,19 +216,28 @@ cindy.send({
   使用 Pi 原生虚拟模型路由，实际响应记实际模型，不永久改任务的模型选择。
 - `phase: "payload"`：额外带 `request`（供应商请求 JSON 正文，无连接密钥和认证头）。可回
   `{ type: "event-verdict", hookId, action: "transform", request: { ...msg.data.request, max_tokens: 2048 } }`。
-  可以处理参数和正文，包括模型字段；宿主只校验请求结构仍合法及序列化后最多 1048576 字符，不按字段设业务白名单。
+  可以处理参数和正文（如成批折叠历史工具调用／结果，不改落库历史），包括模型字段；宿主校验请求结构仍合法及序列化后最多 4 194 304 字符（4 MiB），不按字段设业务白名单。
   后选插件读取前一个插件处理后的正文。日志只记任务、来源插件和处理阶段，不记录正文。
+  - **大载荷上下文（超过 1 MiB 触发三档压缩，上限 4 MiB）**：请求正文超过 1 MiB 时，宿主按三档（> 4 000 字符留 2 000 字符预览 → > 512 字符留 256 字符预览 → > 256 字符零预览）把超长字符串字段替换为占位符 `__cindy_retained__:<token>`，并在 `msg.data.retained` 附 `[{ token, chars, preview }]`。`token` 为按会话与原文内容派生的确定性 16 位十六进制句柄（宿主进程内随机密钥 HMAC，不可猜测）：留存表按会话隔离，每个会话保留其**最近一次模型请求**的外置集合，跨轮未改动的历史长文本复用同一 `token` 且不重复写盘，退出最近请求的旧条目随即清理；当宿主总留存磁盘占用触达 512 MiB 上限时，超额新条目在写盘前直接跳过、读回如实返回空页，但不影响本次请求按内存快照逐字节还原。worker 空闲回收后仍可凭当前请求内的 `token` 通过 `cindy.host.call('lifecycle', 'original', { token, offset, limit })` 分页读回；内容变动或不同会话生成不同 `token`。插件删除或改写旧消息即可完成折叠，未改动的占位符在返回 `transform` 后由宿主按本次请求的原文**逐字节还原**（保住前缀缓存）。
+  - **冷启动预热**：任务开启新一轮发送准备时，宿主会对本任务选中的 `will-model-request` / `did-tool-result` / `will-tool-call` 插件及其按需 Node 工作进程做非阻塞预热，减少冷启动落入 1 秒请求预算的概率。
+  - **优化失败放行**：支持 `onFailure: "skip-optimization"`，超时、报错、超出预算或遇到未支持引擎／直连路径时原请求照常发给模型，不中断对话。
+  - **默认生效（`subscribe.defaultOn: true`）**：只声明优化节点的插件可声明。用户在安装确认里同意后，它对本机所有任务生效：任务对同一节点显式选了插件时以任务选择为准，默认插件排后；一律按 `skip-optimization` 运行，不会挡住或改坏请求；只进 `payload` 阶段。确认里单列一行「对本机所有任务生效，可读取发给模型的完整请求」。`defaultOn` 只能为 `true`，`hooks` 至少一项且全为优化节点，否则清单无效。
 
-| 引擎 | 每轮开始前路由 | 每次模型请求前路由／正文处理 |
-| --- | --- | --- |
-| Claude Code | 支持 | 不支持：无对应请求入口 |
-| Codex | 支持 | 不支持：无对应请求入口 |
-| 本机 Pi | 支持 | 支持：原生虚拟模型＋`before_provider_request` |
-| SSH／设备托管 Pi | 支持每轮开始前路由 | 不支持逐请求处理 |
+| 引擎 | 每轮开始前路由 | 每次模型请求前路由（`select`） | 每次模型请求正文处理（`payload`） |
+| --- | --- | --- | --- |
+| 本机 Claude Code | 支持 | 不支持 | 支持：本地代理层（不改落库历史；CLI 直连订阅不经代理时按任务策略放行） |
+| 本机 Codex | 支持 | 不支持 | 支持：本地代理层（HTTP 与 WebSocket Responses，不改落库历史） |
+| 本机 Pi | 支持 | 支持：原生虚拟模型 | 支持：原生 `before_provider_request`（大载荷由桥接就地外置与还原） |
+| 本机 ACP 宿主模型路由 | 视引擎支持 | 不支持 | 支持：普通本地模型代理，限显式批准的伙伴或任务 |
+| SSH／设备托管／自有账号直连的 ACP | 视引擎支持 | 不支持 | 不支持（`skip-optimization` / `allow` 放行） |
 
-超时、未批准、被停用、非法结果或不可用路由都走该任务为该插件设置的出错策略。`skip` 跳过
+超时、整包安装批准失效、被停用、非法结果或不可用路由都走该任务为该插件设置的出错策略。`skip` 跳过
 本次回复，`block` 停止并报错；插件不能更改出错策略。逐请求阶段发生时，Pi 已接受本次输入，
-`skip` 通过 Pi 原生取消收尾，`block` 通过错误生命周期返回，不伪装成已完成的模型回复。数据只传给选中的插件。
+`skip` 通过 Pi 原生取消收尾，`block` 通过错误生命周期返回，不伪装成已完成的模型回复。数据只传给选中的插件和默认生效的插件。
+
+任务上下文、记忆、原生工具与静态提示词的控制节点见 §4.6.2.1。
+
+## 4.6.2.1 任务上下文、工具与系统提示
 
 ### 上下文与记忆提供者
 
@@ -189,7 +248,7 @@ cindy.send({
 
 仅 App 内正常发起的新轮次询问该节点，只发送尚未附加引用历史、交接、应用资料或环境说明的
 当前原文；IM、hook 和同轮插话不询问资料提供者。原生非模型命令沿既有判定跳过资料装配。
-资料不进入自动审核的授权来源；原消息的附件边界和主人原话保持不变。
+资料不进入自动审核的授权来源；原消息的附件边界和用户原话保持不变。
 
 返回示例：
 
@@ -200,7 +259,7 @@ cindy.send({ type: 'event-verdict', hookId: msg.hookId, action: 'context',
 
 每个块的 `id` 唯一、最多 128 字符；最多 32 块、正文合计最多 32768 字符。宿主给每组资料
 加来源插件，再受同一附带资料预算约束。资料复用消息附带 `context` 的普通消息通道；不进
-system prompt，不改变显示／落库的主人原话，也不进入自动审核的用户授权来源。原生控制命令
+system prompt，不改变显示／落库的用户原话，也不进入自动审核的用户授权来源。原生控制命令
 （如 `/compact`）不追加资料。`sessionContext: true` 仍只是工具参数里的任务／目录元数据，
 不是模型上下文注入通道。
 
@@ -227,6 +286,104 @@ Cindy 原有结果与插件结果各保留自身排序，交替合并
 原有检索仍正常返回；这个节点只有“照常检索”的出错策略。源任务／账号失效后丢弃迟到结果。
 Claude Code、Codex、Pi 都复用同一个检索入口；多插件仅调用任务实际选择的提供者。
 
+### 原生工具生命周期
+
+在 `subscribe.hooks` 声明 `will-tool-call` / `did-tool-result`，再由用户在现有「任务插件」中选择。
+只依赖整包安装批准、启用状态和声明，不追加节点批准。选择变更复用引擎的运行时刷新：在途轮不被打断，
+结束后回收旧实例，下次发送使用新选择。插件停用、更新、卸载或账号变化后，旧回包不能生效。
+这类选择、安装或账号失效在调用前和结果后都按原生默认放行（no-op），不触发该插件的 `onFailure:block`。
+仅支持本机执行的任务；SSH、远程供应商、共享访客与 Review 不装这些钩子。
+没有选择时不装插件工具钩子、不复制工具参数或结果、不启动 RPC 或每工具计时器。
+
+数据为 `{sessionId,engine,phase,toolName,toolCallId,input,result?,isError?}`，`engine` 是
+`claude-code / pi`，`phase` 是 `call / result`；协议保留 `codex` 枚举，但此通道不为 Codex 装配钩子。
+名称与数据按引擎原生语义保留，Pi MCP 使用原生网关工具名和输入。
+失败且未执行的工具不保证有结果节点。
+
+```js
+if (msg.type === 'event' && msg.name === 'will-tool-call') {
+  if (msg.data.engine === 'pi') {
+    cindy.send({ type: 'event-verdict', hookId: msg.hookId, action: 'tool',
+      tool: { input: { ...msg.data.input, /* Pi 原生工具参数 */ } } });
+  } else {
+    cindy.send({ type: 'event-verdict', hookId: msg.hookId, action: 'allow' });
+  }
+}
+```
+
+`allow` 只是不反对，不授予权限。`block` 拒绝调用或停止原生后续处理；结果节点发生前的副作用不回滚。
+`tool` 的字段为 `{decision?:'deny'|'ask',reason?,input?,result?,additionalContext?}`；不能返回
+`decision:'allow'`。`input` 仅 Pi 调用前支持，Claude 不支持改参；`result` 只用于结果后。
+多个插件沿既有控制节点串行处理，后一个收到前一个改过的输入／结果，补充上下文按顺序连接；
+拒绝短路。Pi 实际执行与权限审核使用同一份变换后的参数。
+
+| 能力 | Claude Code / SDK | Codex 0.167.2 | Pi 1.5.2 |
+| --- | --- | --- | --- |
+| 调用前 | 原生 PreToolUse：deny、ask、additionalContext；不支持改参，不接管 SDK 的钩子执行顺序 | 不接入：见下方原生信任边界 | cindy-bridge 的 tool_call：改参、block；仍走原有权限门 |
+| 结果后 | PostToolUse 可替换结果、补上下文；PostToolUseFailure 只补上下文／停止，不能替换结果 | 不接入 | tool_result 可返回 `{content?,details?,isError?}`；停止使用原生 `ctx.abort()`，不会撤销工具 |
+| 结果格式 | `tool.result` 为原生 updatedToolOutput | 不接入 | `tool.result` 为原生 tool_result 返回对象 |
+
+Claude 的结果替换必须符合该工具的原生输出结构。Bash 使用含 `stdout`、`stderr`、`interrupted`、
+`isImage` 的对象；用纯字符串替换会被原生忽略并保留原结果。可保留原结构，只修改需要的字段：
+`tool: { result: { ...msg.data.result, stdout: "替换后的输出" } }`。
+MCP 输出按原生语义透传；Cindy 不把字符串自动转成 Bash 结果，也不校正工具的输出 schema。
+参见 [Claude PostToolUse 原生结果契约](https://code.claude.com/docs/en/hooks#posttooluse-decision-control)。
+
+不支持的动作按任务所选 `onFailure: allow / block` 处理。Codex 没有下发工具结果的通道（内建 shell 在自身进程内执行），
+返回 `result` 的裁决会被直接拒绝，不会静默吞掉；需要改写结果的插件应在 Codex 任务上声明
+`onFailure: "skip-optimization"`，让原结果照常返回。单次事件／裁决 JSON 最多 1 MiB，
+原生传输帧上限仍适用，不发送截断后冒充完整的数据。每工具等待独立，不消费轮前 5 秒预算。
+静默超时或既有熔断后沿用引擎默认行为，不制造拒绝；正常送达的插件失败／不支持动作按任务策略处理。
+超时不会取消已经执行的工具。
+
+#### 大结果：预览 + 分页读回
+
+超过 1 MiB 的**工具结果**不会让钩子失败，也不会被截断后当作完整数据交给你：
+
+- `msg.data.result` 为预览：Pi 为文本块数组（合并文本前 4 000 字符 + 其余非文本块与 `isError`/`details` 原样），Claude Code 为原生结果对象中将最长字符串字段原地缩为前 4 000 字符（保持字段名与对象形态）。
+- 同一份数据额外带 `retained: { token, chars }`。`chars` 是保留正文的字符数（不是整个载荷的
+  JSON 长度），`token` 是不可预测的 16 位十六进制读回句柄。没有 `retained` 时你拿到的就是完整结果。
+
+```js
+// token 来自 did-tool-result 的 msg.data.retained 或 will-model-request 的 msg.data.retained[]
+let offset = 0;
+const parts = [];
+for (;;) {
+  const page = await cindy.host.call('lifecycle', 'original', { token: msg.data.retained.token, offset, limit: 20000 });
+  if (page.isError) break;                       // 权限或参数问题，见下面的错误码
+  const body = JSON.parse(page.content[0].text);  // { ok, text, nextOffset, chars }
+  parts.push(body.text);
+  if (body.nextOffset === null) break;
+  offset = body.nextOffset;
+}
+```
+
+- 每页最多 20 000 字符，`limit` 只能更小；`nextOffset` 读尽为 `null`。
+- 越界、跨账号、已被淘汰或不存在的句柄返回空串 + `nextOffset: null`，不是错误，不要再重试。
+  `chars` 是宿主实际保存的长度（句柄不存在或已淘汰时为 0），可能小于 `retained.chars`
+  （单条过大时只保留前缀）。
+- 只有声明了产生该句柄的控制点（`did-tool-result` 或 `will-model-request`）、启用、安装批准有效、
+  且**当前任务仍选中该插件**时可读：畸形 token 或其它操作是 `INVALID_PARAMS`，未声明／未选中／批准失效是 `PERMISSION_DENIED`。
+- 原文由宿主私有目录（`0o700` / `0o600`）或本机 Pi agent home 的 `tool-retention/<token>.txt`（UTF-16LE）保存：
+  按会话隔离（并发会话互不挤出）：`will-model-request` 按每会话最近一次请求的外置集合留存、退出最近请求的旧条目随即连同文件删除，`did-tool-result` 每会话最多 256 条 FIFO 淘汰；全宿主共享 512 MiB 磁盘总上限，触顶时超额新条目在写盘前跳过、读回如实返回空页。崩溃残留一天后清理；不上传、不进日志，任务关闭、切号或宿主重启后失效。
+  不向插件暴露任何宿主机文件路径。
+- 预算按**实际发出的帧**（即预览）计，不按原文：60 M 字符的结果只要预览装得下就照常交给插件；
+  只有预览自己超出帧上限时才按错误处理。调用节点的巨型参数照旧失败，收存只针对结果。
+
+Codex 原生具备 PreToolUse／PostToolUse，且 `hooks/list` 可读取原生信任信息；但本通道不复制其内部
+指纹算法、合成配置路径，也不建立额外线程来生成信任。因此不自动装配 Codex 插件工具钩子；
+不会改用户 config、信任记录或启用全局 trust bypass，不能把原生能力表等同于本通道已支持。
+Review 的 hooks 禁用与共享访客隔离保留。Pi 在既有 cindy-bridge 上接线；原生扩展与用户自行安装的扩展保持原顺序与能力。
+原生实例启动时只为当时选中的点安装钩子；未选中的点不注册、不序列化、不发 IPC。
+已装的点每次触发都实时读取当前选择与账号；在途选择或账号变化时，旧答复按原生默认处理，不额外拒绝。
+各插件答复的安装校验沿用主干 apply 前后检查，不另做整段处理结束后的贡献者终检。
+新加入此前未注册的点需要下个原生实例，保存设置不额外重建运行实例；已有点的新选择按下次触发读取。
+这不承诺下一条消息会重新装配钩子，也不提供通用热更新机制。
+
+这些节点不是全局 `aroundExecute`。插件自己提供的工具可在自己的 Node / JS handler 中包装执行、
+计时和可安全重试的业务调用；通用取消沿用 `ghost_call` / Node 通道。不要重放任意 Bash、Edit 或网络写入，
+也不要把超时解释成原操作未执行。只读审计优先使用现有任务事件／历史，不用同步钩子拖住每个工具。
+
 ### 静态系统提示词片段
 
 v3 清单直接声明 `systemPrompt`，不要在 `subscribe.hooks` 写 `system-prompt`：
@@ -245,15 +402,15 @@ v3 清单直接声明 `systemPrompt`，不要在 `subscribe.hooks` 写 `system-p
 最多 32768 字符。`agentKinds` 可选，未写时对全部支持的引擎生效。当前唯一作用范围是用户
 明确选择了本插件的任务，不能声明全局范围。
 
-安装／更新确认以独立权限行显示完整片段、顺序、范围和引擎；更改这些内容需要重新确认该项
-权限。插件详情也展示原文。用户随后在任务菜单的「任务插件」中选择系统指令提供者，从下一次
+安装／更新确认单列显示完整片段、顺序、范围和引擎；更改这些内容仍参与整包更新确认，
+不另存或请求片段的分项批准。插件详情也展示原文。用户随后在任务菜单的「任务插件」中选择系统指令提供者，从下一次
 App 内正常发起的新轮次生效。片段先按 `order` 升序，再按 `插件 id:片段 id` 字典序排列；多个插件共用这个
-次序，宿主还限制装配总量。只有所选且已批准、已启用的插件可以参与。停用、卸载或不支持
+次序，宿主还限制装配总量。只有任务已选择、整包安装批准有效且已启用的声明插件可以参与。停用、卸载或不支持
 当前执行位置时，使用用户为该插件选择的出错策略。
 
 片段进入真正的系统指令通道，放在原有固定前缀之后；未选择时提示词字节保持原样，不启动
 插件。Claude Code／Codex 复用现有任务级系统指令尾段；Pi 使用原生 `before_agent_start`
-在完整原生提示词之后追加。选择变化时宿主通过既有会话恢复流程更新下次运行，不改主人原话。
+在完整原生提示词之后追加。选择变化时宿主通过既有会话恢复流程更新下次运行，不改用户原话。
 
 | 引擎与位置 | 静态系统片段 |
 | --- | --- |
@@ -262,8 +419,7 @@ App 内正常发起的新轮次生效。片段先按 `order` 升序，再按 `�
 | 本机／SSH Pi | 支持，原生 `before_agent_start` |
 | 设备托管 Pi | 不支持，设备传输尚无宿主静态片段入口 |
 
-这是未发布能力。旧宿主会忽略未知 `systemPrompt`；仅使用这些新增节点的开发示例不得宣称
-旧正式版已支持。发布时把 `minCindyVersion` 写成实际首个支持版本；运行期用 `control-points`
+旧宿主会忽略未知 `systemPrompt`；运行期用 `control-points`
 探测新能力，静态片段是否获准由返回的 `declared / active` 判断。
 
 最小开发示例：[Runtime Context Example](examples/runtime-context/README.md)，含完整清单与可直接打包的 `main.js`。

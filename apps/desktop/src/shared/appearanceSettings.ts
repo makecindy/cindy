@@ -1,13 +1,8 @@
+import { APP_ICONS, isAppIcon, type AppIcon } from '@cindy/maker-shared/app-icons';
 import { DEFAULT_FONT_SIZES } from './generated/appearance-tokens';
 import { normalizePluginAppearanceSettings, type PluginAppearanceSettingsFields } from './pluginAppearance';
 import type { AppearanceFontResource } from './pluginAppearance';
-
-/**
- * Desktop appearance preferences shared by main, preload and renderer.
- *
- * The persisted file contains only user overrides; callers normally consume
- * the effective snapshot returned by main.
- */
+import type { DownloadProgress } from './downloadProgress';
 
 export interface AppearanceOverrides extends PluginAppearanceSettingsFields {
   density?: number;
@@ -22,40 +17,31 @@ export interface AppearanceOverrides extends PluginAppearanceSettingsFields {
   windowZoom?: number;
   wallpaperId?: WallpaperId;
   wallpaperOverlay?: number;
-  /** null removes the explicit visibility override. */
   wallpaperVisibility?: number | null;
-  /** Explicit desktop transparency; absent/null means opaque, never inherit artwork. */
   desktopVisibility?: number | null;
-  /** Blur radius in CSS pixels; null removes the override (default: off). */
   wallpaperBlur?: number | null;
   wallpaperMotion?: WallpaperMotion;
   appIcon?: AppIcon;
 }
 
-/** macOS Dock icon choices; mark and wordmark also have light and dark artwork. */
-export const APP_ICONS = ['default', 'cat', 'wordmark', 'mark'] as const;
-export type AppIcon = (typeof APP_ICONS)[number];
-
-export function isAppIcon(value: unknown): value is AppIcon {
-  return APP_ICONS.includes(value as AppIcon);
-}
+export { APP_ICONS, isAppIcon, type AppIcon };
 
 export type WallpaperMotion = 'static' | 'dynamic';
 
 export const WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL =
   'appearance-settings:wallpaper-download-progress';
 
-/** Local Desktop transfer telemetry; never persisted or sent through device-link. */
 export interface WallpaperDownloadProgress {
   wallpaperId: WallpaperId;
   kind: 'image' | 'video';
   loaded: number;
   total: number;
+  download?: DownloadProgress;
 }
 
 export interface AppearanceSettings extends PluginAppearanceSettingsFields {
-  /** Read-only projection from the Host override owner, never a writable field. */
   customizedKeys?: readonly string[];
+  singleWallpaperUrlDuringPlaylist?: string;
   density: number;
   motion: number;
   terminalFontResource?: AppearanceFontResource;
@@ -68,19 +54,15 @@ export interface AppearanceSettings extends PluginAppearanceSettingsFields {
   windowZoom: number;
   wallpaperId: WallpaperId;
   wallpaperOverlay: number;
-  /** Absent for legacy/default preferences; derive visibility from the theme's old veil. */
   wallpaperVisibility?: number | null;
-  /** Explicit desktop transparency; absent/null means opaque, never inherit artwork. */
   desktopVisibility?: number | null;
   wallpaperBlur?: number | null;
   wallpaperMotion: WallpaperMotion;
   appIcon: AppIcon;
-  /** Read-only, host-owned media reference; never accepted by set-patch. */
   customWallpaperUrl?: string;
   customWallpaperFallbackUrl?: string;
 }
 
-/** Keep the terminal's existing platform fallbacks independent of code fonts. */
 export const DEFAULT_TERMINAL_FONT_FAMILY =
   '"SF Mono", Menlo, Monaco, "Cascadia Code", "Courier New", monospace';
 
@@ -111,7 +93,6 @@ export const APPEARANCE_LIMITS = {
   wallpaperBlur: { min: 0, max: 20, step: 1 },
 } as const;
 
-/** Current picker order; saved selections also accept the hidden compatibility IDs below. */
 export const SELECTABLE_WALLPAPER_IDS = [
   'none',
   'cindy-whisper',
@@ -130,7 +111,6 @@ export const SELECTABLE_WALLPAPER_IDS = [
   'custom',
 ] as const;
 
-/** Removed from the picker; saved selections keep working until the user switches away. */
 export const RETIRED_WALLPAPER_IDS = ['cindy-window', 'cindy-studio', 'cindy-dream'] as const;
 export const WALLPAPER_IDS = [...SELECTABLE_WALLPAPER_IDS, ...RETIRED_WALLPAPER_IDS] as const;
 export type WallpaperId = (typeof WALLPAPER_IDS)[number];
@@ -146,7 +126,6 @@ export function isCustomWallpaperVideo(value: unknown): boolean {
   return normalizeCustomWallpaperUrl(value).endsWith('.mp4');
 }
 
-/** Keep existing 0–60% preferences visually unchanged; extend to a fully opaque veil. */
 export function getWallpaperVeil(overlay: number, isDark: boolean): number {
   const strength = clampAppearanceWallpaperOverlay(overlay);
   const base = isDark ? 65 : 55;
@@ -168,7 +147,6 @@ export function clampAppearanceWallpaperBlur(value: number): number {
   );
 }
 
-/** Old settings retain their exact Light/Dark appearance until explicitly adjusted. */
 export function getWallpaperVisibility(
   settings: Pick<AppearanceSettings, 'wallpaperOverlay' | 'wallpaperVisibility'>,
   isDark: boolean,
@@ -179,7 +157,6 @@ export function getWallpaperVisibility(
     : (100 - getWallpaperVeil(settings.wallpaperOverlay, isDark)) / 100;
 }
 
-/** Reuse the control, but never interpret a legacy artwork preference as desktop opt-in. */
 export function getBackgroundVisibility(
   settings: Pick<AppearanceSettings, 'wallpaperId' | 'wallpaperOverlay' | 'wallpaperVisibility' | 'desktopVisibility'>,
   isDark: boolean,
@@ -204,6 +181,31 @@ export function clampAppearanceWallpaperOverlay(
     ),
     2,
   );
+}
+
+const MAX_APPEARANCE_FONT_FAMILY_LENGTH = 256;
+
+export function isValidAppearanceSetting(key: string, value: unknown): value is string | number | null {
+  if (key === 'appIcon') return isAppIcon(value);
+  if (key === 'desktopVisibility') {
+    return value === null || (typeof value === 'number' && Number.isFinite(value)
+      && value >= APPEARANCE_LIMITS.wallpaperVisibility.min && value <= APPEARANCE_LIMITS.wallpaperVisibility.max);
+  }
+  if (key === 'uiFamily' || key === 'codeFamily' || key === 'terminalFamily') {
+    return typeof value === 'string' && value.length <= MAX_APPEARANCE_FONT_FAMILY_LENGTH
+      // eslint-disable-next-line no-control-regex
+      && !/[\x00-\x1f]/.test(value);
+  }
+  if (key === 'wallpaperId') return (WALLPAPER_IDS as readonly unknown[]).includes(value);
+  if (key === 'wallpaperMotion') return value === 'static' || value === 'dynamic';
+  if (key === 'wallpaperOverlay' || key === 'wallpaperVisibility' || key === 'wallpaperBlur') {
+    const limits = APPEARANCE_LIMITS[key];
+    return typeof value === 'number' && Number.isFinite(value) && value >= limits.min && value <= limits.max;
+  }
+  if (key !== 'uiSize' && key !== 'codeSize' && key !== 'terminalSize' && key !== 'windowZoom') return false;
+  const limits = APPEARANCE_LIMITS[key];
+  return typeof value === 'number' && Number.isFinite(value) && value >= limits.min && value <= limits.max
+    && (key === 'windowZoom' || Number.isInteger(value));
 }
 
 export function clampAppearanceUiSize(
@@ -257,6 +259,7 @@ export function normalizeAppearanceSettings(raw: unknown): AppearanceSettings {
   const value = raw as Record<string, unknown>;
   return {
     ...normalizePluginAppearanceSettings(value),
+    ...(typeof value.singleWallpaperUrlDuringPlaylist === 'string' ? { singleWallpaperUrlDuringPlaylist: normalizeCustomWallpaperUrl(value.singleWallpaperUrlDuringPlaylist) } : {}),
     ...(Array.isArray(value.customizedKeys) && value.customizedKeys.length <= 128 && value.customizedKeys.every(key => typeof key === 'string')
       ? { customizedKeys: value.customizedKeys as string[] } : {}),
     density: typeof value.density === 'number' && Number.isFinite(value.density) ? Math.min(1.25, Math.max(0.75, value.density)) : 1,
@@ -309,7 +312,7 @@ function normalizeWallpaperId(value: unknown): WallpaperId {
 }
 
 function normalizeFamily(value: unknown): string {
-  return typeof value === 'string' ? value.trim().slice(0, 256) : '';
+  return typeof value === 'string' ? value.trim().slice(0, MAX_APPEARANCE_FONT_FAMILY_LENGTH) : '';
 }
 
 function clampInteger(value: number, min: number, max: number, fallback: number): number {

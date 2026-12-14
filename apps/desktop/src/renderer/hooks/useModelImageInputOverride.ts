@@ -5,6 +5,7 @@ import {
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
+import { useModelSettingsSource } from '@/components/settings/modelSettingsSource';
 import type {
   ModelImageInputTarget,
   ModelImageInputView,
@@ -13,11 +14,16 @@ import type {
 const log = createLogger('UseModelImageInputOverride');
 const EMPTY: ModelImageInputView = { value: null, mixed: false };
 
-/** Requests never outlive their model or owner; catalog pushes cannot supersede a save. */
 export function useModelImageInputOverride(target: ModelImageInputTarget | null) {
   const key = JSON.stringify(target);
   const stableTarget = useMemo<ModelImageInputTarget | null>(() => JSON.parse(key), [key]);
   const [state, setState] = useState({ ...EMPTY, key, loading: true, error: false });
+  const source = useModelSettingsSource();
+  const remote = source !== null;
+  const sourceRef = useRef(source);
+  sourceRef.current = source;
+  const maker = () => sourceRef.current?.maker ?? window.electronAPI?.maker;
+  const unavailable = remote && !source.maker.getModelImageInputOverride;
   const generation = useRef(0);
   const pendingWrite = useRef<{
     request: number;
@@ -27,7 +33,6 @@ export function useModelImageInputOverride(target: ModelImageInputTarget | null)
 
   const run = useCallback(
     async (write?: { value: boolean | null }) => {
-      // A save owns its result and recovery; provider notifications must not supersede it.
       if (
         !write &&
         pendingWrite.current?.request === generation.current &&
@@ -37,10 +42,12 @@ export function useModelImageInputOverride(target: ModelImageInputTarget | null)
         return;
       }
       const request = ++generation.current;
-      if (!stableTarget) {
+      const api = maker();
+      if (!stableTarget || !api?.getModelImageInputOverride || !api.setModelImageInputOverride) {
         setState({ ...EMPTY, key, loading: false, error: false });
         return;
       }
+      const { getModelImageInputOverride, setModelImageInputOverride } = api;
       const owner = getDataOwnerGeneration();
       if (write) pendingWrite.current = { request, owner, refresh: false };
       const stamp = { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
@@ -49,7 +56,7 @@ export function useModelImageInputOverride(target: ModelImageInputTarget | null)
         let view: ModelImageInputView;
         do {
           if (pendingWrite.current?.request === request) pendingWrite.current.refresh = false;
-          view = await window.electronAPI.maker.getModelImageInputOverride(stableTarget);
+          view = await getModelImageInputOverride(stableTarget);
         } while (
           current() &&
           pendingWrite.current?.request === request &&
@@ -60,11 +67,7 @@ export function useModelImageInputOverride(target: ModelImageInputTarget | null)
       setState((prev) => ({ ...prev, loading: true, error: false }));
       try {
         let view = write
-          ? await window.electronAPI.maker.setModelImageInputOverride(
-              stableTarget,
-              write.value,
-              stamp,
-            )
+          ? await setModelImageInputOverride(stableTarget, write.value, stamp)
           : await read();
         if (write && current() && pendingWrite.current?.refresh) {
           view = await read();
@@ -72,8 +75,6 @@ export function useModelImageInputOverride(target: ModelImageInputTarget | null)
         if (current()) setState({ ...view, key, loading: false, error: false });
       } catch (error) {
         log.warn('model image input request failed', error);
-        // A failed runtime refresh is rolled back by main. Read the committed
-        // value even if rollback/readback also failed; never retain a stale edit.
         if (write && current()) {
           try {
             const view = await read();
@@ -95,9 +96,7 @@ export function useModelImageInputOverride(target: ModelImageInputTarget | null)
     setState({ ...EMPTY, key, loading: stableTarget !== null, error: false });
     let active = true;
     let observedOwner = getDataOwnerGeneration();
-    const unsubscribeOwner = window.electronAPI?.onAuthStateChange?.(() => {
-      // AuthContext publishes the accepted owner fence synchronously while
-      // handling this push. Wait until every listener has seen the event.
+    const unsubscribeOwner = remote ? undefined : window.electronAPI?.onAuthStateChange?.(() => {
       queueMicrotask(() => {
         if (!active || isDataOwnerGenerationCurrent(observedOwner)) return;
         observedOwner = getDataOwnerGeneration();
@@ -105,7 +104,7 @@ export function useModelImageInputOverride(target: ModelImageInputTarget | null)
         void run();
       });
     });
-    const unsubscribe = window.electronAPI?.maker?.onProvidersChanged?.(() => {
+    const unsubscribe = remote ? undefined : window.electronAPI?.maker?.onProvidersChanged?.(() => {
       void run();
     });
     void run();
@@ -115,8 +114,8 @@ export function useModelImageInputOverride(target: ModelImageInputTarget | null)
       unsubscribe?.();
       generation.current += 1;
     };
-  }, [run, stableTarget, key]);
+  }, [run, stableTarget, key, remote]);
 
   const setValue = useCallback((value: boolean | null) => run({ value }), [run]);
-  return { ...(state.key === key ? state : { ...EMPTY, loading: true, error: false }), setValue };
+  return { ...(state.key === key ? state : { ...EMPTY, loading: true, error: false }), unavailable, setValue };
 }

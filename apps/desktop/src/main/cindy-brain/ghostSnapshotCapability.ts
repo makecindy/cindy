@@ -22,18 +22,25 @@ export interface GhostSnapshotProcess {
 }
 
 let createWorker: ((parentDir: string) => GhostSnapshotProcess) | undefined;
+const guardedWriters = new Set<() => Promise<void>>();
 
-/** The shell supplies only a process transport; the shared worker enforces identity and receipts. */
+export async function stopGuardedGhostSnapshotWrites(): Promise<void> {
+  await Promise.all([...guardedWriters].map(stop => stop()));
+}
+
 export function configureGhostSnapshotProcess(factory: (parentDir: string) => GhostSnapshotProcess): void {
   createWorker = factory;
 }
 
 export function mutateGhostSnapshotWithStableParent(
   request: GhostSnapshotMutationRequest,
+  assertCurrent?: () => void,
 ): Promise<void> {
+  assertCurrent?.();
   if (!createWorker) return Promise.reject(new Error('ghost snapshot process is not configured'));
   const child = createWorker(request.parentDir);
-  return new Promise((resolve, reject) => {
+  let stop = () => {};
+  const done = new Promise<void>((resolve, reject) => {
     let settled = false;
     let ready = false;
     const finish = (error?: Error): void => {
@@ -45,15 +52,19 @@ export function mutateGhostSnapshotWithStableParent(
         (shutdownError) => reject(error ?? shutdownError),
       );
     };
+    stop = () => finish(new Error('Ghost snapshot write was interrupted for profile handoff'));
     const timer = setTimeout(() => finish(new Error('ghost snapshot worker timed out')), 30_000);
     timer.unref?.();
     child.on('message', (message: unknown) => {
-      if (!message || typeof message !== 'object') return;
+      if (settled || !message || typeof message !== 'object') return;
       const value = message as { type?: unknown; ok?: unknown; message?: unknown };
       if (!ready && value.type === 'ready') {
         ready = true;
         const { parentDir: _parentDir, ...workerRequest } = request;
-        try { child.postMessage({ type: 'mutate', request: workerRequest }); }
+        try {
+          assertCurrent?.();
+          child.postMessage({ type: 'mutate', request: workerRequest });
+        }
         catch (error) { finish(error instanceof Error ? error : new Error(String(error))); }
       } else if (value.ok === true) finish();
       else if (value.ok === false) finish(new Error(String(value.message ?? 'ghost snapshot worker failed')));
@@ -61,4 +72,8 @@ export function mutateGhostSnapshotWithStableParent(
     child.on('error', (error) => finish(new Error(String(error))));
     child.on('exit', (code) => { if (!settled) finish(new Error(`ghost snapshot worker exited (${code})`)); });
   });
+  if (!assertCurrent) return done;
+  const stopAndWait = () => { stop(); return done.catch(() => {}); };
+  guardedWriters.add(stopAndWait);
+  return done.finally(() => guardedWriters.delete(stopAndWait));
 }

@@ -6,6 +6,7 @@ import { getActiveSelfHostedRelay } from './selfHostedRelayRouting';
 import { currentMobileAgentNetIdentity, currentMobileAgentNetModeIdentity } from './agentNetIdentity';
 import { getMobileAgentNetPreferences } from './agentNetPreferences';
 import { MobileAgentNetEngine } from './agentNetNative';
+import { mobileAgentNetIdentityRefused } from './agentNetRefusal';
 import { mobileRelayAuthCrypto } from './relayAuthCrypto';
 import { getOfficialAgentNetApiBaseUrl } from '@/config/env';
 
@@ -24,7 +25,7 @@ export function mobileAgentNetTransportProof(peer: string, requestId: string): u
       deviceId = cached?.api.identity.deviceId ?? existing!.deviceId;
     } else return undefined;
     const plain = { v: 2 as const, deviceId, to: peer, requestId,
-      enabled: preferences.ready && preferences.enabled && MobileAgentNetEngine.available()
+      enabled: preferences.ready && preferences.enabled && MobileAgentNetEngine.available() && !mobileAgentNetIdentityRefused()
         && (route ? !!route.signing?.agentNet : !!getOfficialAgentNetApiBaseUrl()), at: Date.now() };
     return { ...plain, signature: toBase64Url(mobileRelayAuthCrypto.ed25519Sign(key, utf8(transportModePayload(plain)))) };
   } catch { return undefined; } finally { key?.fill(0); }

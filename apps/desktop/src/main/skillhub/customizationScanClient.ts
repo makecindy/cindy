@@ -28,11 +28,9 @@ function isResult(value: unknown, engine: AgentCustomization['engine']): value i
   );
 }
 
-/** Only discovery runs here. Main still owns managed Skills and all file-operation grants. */
 export class CustomizationScanClient {
   private readonly jobs = new Map<string, ScanJob>();
   private disposed = false;
-  // kill() requests termination; native I/O can delay the actual exit.
   private readonly children = new Set<CustomizationScanChild>();
   private readonly killRequested = new Set<CustomizationScanChild>();
 
@@ -58,11 +56,9 @@ export class CustomizationScanClient {
     failure: (message: string) => T,
   ): Promise<T> {
     if (this.disposed) return failure('Customization scanner stopped');
-    // YAML anchors may create cycles; the utility-process packet supports them.
     let key: string;
     try { key = JSON.stringify(task); } catch { key = randomUUID(); }
     const existing = this.jobs.get(key);
-    // Agents append host-managed Skills. Never share their mutable result arrays.
     if (existing) return structuredClone(await existing.result) as T;
     if (this.children.size >= (this.options.maxConcurrent ?? 6)) {
       return failure('Customization scanner busy; retry after the pending scan');
@@ -81,9 +77,6 @@ export class CustomizationScanClient {
       if (child && !exited) this.killChild(child);
       resolve(value);
     };
-    // File approval can wait indefinitely inside native scandir/open. Main owns
-    // the timer and kills the isolated process, rather than racing uncancellable
-    // I/O on Main's event loop or its shared libuv pool.
     const timer = setTimeout(() => finish(failure('Customization scan timed out')), this.options.timeoutMs ?? 15_000);
     timer.unref?.();
     this.jobs.set(key, { result, stop: () => finish(failure('Customization scanner stopped')) });
@@ -114,7 +107,7 @@ export class CustomizationScanClient {
   private killChild(child: CustomizationScanChild): void {
     if (this.killRequested.has(child)) return;
     this.killRequested.add(child);
-    try { child.kill(); } catch { /* Retain the slot until exit confirms cleanup. */ }
+    try { child.kill(); } catch { }
   }
 
   dispose(): void {

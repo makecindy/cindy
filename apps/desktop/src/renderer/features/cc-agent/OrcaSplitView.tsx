@@ -1,15 +1,10 @@
-/**
- * OrcaSplitView — doc 模式 chat rail 内的 Lead / Worker toggle。
- *
- * 当前唯一 consumer 是 WorkdirBrowseRoute。普通协同工作区已经收敛为 Lead 主视图
- * + 右侧栏「协同」tab,这里不再承载宽屏 split / resize / maximize 逻辑。
- */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
 
 import { VendorIcon } from '@/components/sidebar/VendorIcon';
 import { useCCSessions } from '@/hooks/useCCSessions';
+import { usePluginEngineIdentity } from '@/hooks/usePluginEngines';
 import { useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
 import { cn } from '@/lib/utils';
 import { CCAgentSessionView } from './CCAgentSessionView';
@@ -30,14 +25,8 @@ import { mergeSessionSources } from './lib/mergeSessionSources';
 type TogglePane = 'lead' | 'worker';
 
 export interface OrcaSplitViewProps {
-  /** Lead session id. 调用方负责保证存在; 找不到时本组件渲染 "lead not found" 占位。 */
   leadSessionId: string;
-  /**
-   * 找不到 Worker session 时占位文案。默认 'Waiting for worker'(英文)。doc 模式
-   * 可传 i18n 翻译, 但通常协同启动后 worker 立刻被创建, 这个占位很少看到。
-   */
   workerEmptyLabel?: string;
-  /** 当前 OrcaSplitView 是否应代表屏幕可见内容上报给 Agent Island。 */
   reportAgentIslandVisibility?: boolean;
 }
 
@@ -76,21 +65,35 @@ export function OrcaSplitView({
 
   const leadAgentKind = normalizeOrcaDisplayAgentKind(leadSession?.agentKind);
   const leadVendor = orcaVendorForAgentKind(leadAgentKind);
+  const leadPluginIdentity = usePluginEngineIdentity(
+    leadAgentKind === 'acp' ? leadSession?.providerId : null,
+    leadSession?.agentDeviceId || leadSession?.deviceLinkDeviceId || undefined,
+  );
   const leadPaneLabel = t('orca.split.leadLabel', {
-    agent: orcaAgentLabel(leadAgentKind),
+    agent: orcaAgentLabel(leadAgentKind, leadPluginIdentity.name),
   });
   const leadPaneIcon = (
     <VendorIcon
       vendor={leadVendor}
       size={leadVendor === 'cc' ? 14 : 13}
       className="text-current"
+      iconDataUrl={leadAgentKind === 'acp' ? leadPluginIdentity.iconDataUrl : undefined}
     />
   );
   const workerAgentKind = normalizeOrcaDisplayAgentKind(
     selectedWorkerRecord?.agent ?? workerSession?.agentKind,
   );
+  const workerPluginIdentity = usePluginEngineIdentity(
+    workerAgentKind === 'acp'
+      ? (workerSession?.providerId ?? selectedWorkerRecord?.providerId)
+      : null,
+    workerSession?.agentDeviceId
+      ?? selectedWorkerRecord?.agentDeviceId
+      ?? workerSession?.deviceLinkDeviceId
+      ?? undefined,
+  );
   const workerPaneLabel = t('orca.split.workerLabel', {
-    agent: orcaAgentLabel(workerAgentKind),
+    agent: orcaAgentLabel(workerAgentKind, workerPluginIdentity.name),
   });
   const attention = useWorkerAttentionSnapshot();
   const agentIslandVisibleSessionIds = useMemo(() => {
@@ -172,7 +175,7 @@ export function OrcaSplitView({
               <button
                 type="button"
                 aria-label={t('newChat.collaboration.stopAria')}
-                className="inline-flex h-4 w-4 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-muted/70 hover:text-foreground group-hover/worker:opacity-100 focus-visible:opacity-100"
+                className="inline-flex h-4 w-4 items-center justify-center rounded-full text-muted-foreground opacity-0 transition-opacity hover:bg-muted/70 hover:text-foreground group-hover/worker:opacity-100 focus-visible:opacity-100"
                 onClick={() => {
                   void requestStopCollab();
                 }}

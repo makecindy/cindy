@@ -1,7 +1,16 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { NOTIFY_TITLE_MAX_LENGTH, NOTIFY_BODY_MAX_LENGTH, NOTIFY_DEEP_LINK_MAX_LENGTH } from '@cindy/device-link';
-import { mobileNotificationIdentity, MobileNotifyDeduper, buildBotGroupNotifyPayload, buildPermissionAlert, buildQuestionAlert, buildSessionNotifyPayload } from '../mobileNotify';
+import { mobileNotificationIdentity, MobileNotifyDeduper, buildBotGroupNotifyPayload, buildPermissionAlert, buildQuestionAlert, buildSessionNotifyPayload, shouldSuppressForActivity } from '../mobileNotify';
+
+describe('shouldSuppressForActivity', () => {
+  it('keeps explicit schedule alerts even when the task activity projection has no attention', () => {
+    expect(shouldSuppressForActivity('done', { phase: 'completed', attention: false }, true)).toBe(false);
+    expect(shouldSuppressForActivity('done', { phase: 'completed', attention: false })).toBe(true);
+    expect(shouldSuppressForActivity('needs-reply', { phase: 'running', attention: true })).toBe(true);
+    expect(shouldSuppressForActivity('needs-reply', { phase: 'needs-interaction', attention: true })).toBe(false);
+  });
+});
 
 describe('buildSessionNotifyPayload', () => {
   it('identifies only teammate replies and isolates the same bot on different hosts', () => {
@@ -77,7 +86,6 @@ describe('buildSessionNotifyPayload', () => {
     expect(a).toMatch(/^[0-9a-f]{32}$/);
     expect(Buffer.byteLength(a, 'utf8')).toBeLessThanOrEqual(64);
     expect(a).not.toBe(b);
-    // 同输入确定性(轮换/重发时系统层才能正确合并)
     expect(buildSessionNotifyPayload(longDevice).collapseId).toBe(a);
   });
 
@@ -96,7 +104,6 @@ describe('buildSessionNotifyPayload', () => {
     expect(Object.fromEntries(query)).toEqual({
       deviceId: 'desktop-abcd', resourceCollectionId: 'teammates', resourceId: 'bot/1', resourceKind: 'bot',
     });
-    // Ordinary tasks keep the original link.
     expect(buildSessionNotifyPayload(base).deepLink).toBe('/sessions/session-1234?deviceId=desktop-abcd');
   });
 
@@ -153,7 +160,6 @@ describe('MobileNotifyDeduper', () => {
 it('uses final-message identity for completed replies, allowing distinct replies within five seconds', () => {
   const dedupe = new MobileNotifyDeduper();
   expect(dedupe.shouldSend('bot', 'done', 100, 'answer-1')).toBe(true);
-  // A relay rejection leaves the first answer eligible for a later attempt.
   expect(dedupe.shouldSend('bot', 'done', 101, 'answer-1')).toBe(true);
   dedupe.recordSent('bot', 'done', 101, 'answer-1');
   expect(dedupe.shouldSend('bot', 'done', 102, 'answer-1')).toBe(false);
@@ -174,6 +180,7 @@ describe('buildBotGroupNotifyPayload', () => {
       title: '官网介绍页',
       body: '咪咪做完了「策划」，等你继续',
       selfDeviceId: 'desk-1',
+      eventId: 'plan-1:0:done:1000',
     });
     expect(payload).toMatchObject({
       category: 'session-needs-reply',
@@ -182,9 +189,52 @@ describe('buildBotGroupNotifyPayload', () => {
       deepLink: '/companions/groups/g%201?deviceId=desk-1',
     });
     expect(payload.collapseId).toBe(createHash('sha256').update('desk-1:bot-group:g 1').digest('hex').slice(0, 32));
-    expect(buildBotGroupNotifyPayload({ groupId: 'g', title: ' ', body: 'x', selfDeviceId: 'd' }).title).toBe('g');
-    expect(buildBotGroupNotifyPayload({ groupId: 'g', title: 'x'.repeat(500), body: 'y', selfDeviceId: 'd' }).title)
+    expect(buildBotGroupNotifyPayload({ groupId: 'g', title: ' ', body: 'x', selfDeviceId: 'd', eventId: 'step-1' }).title).toBe('g');
+    expect(buildBotGroupNotifyPayload({ groupId: 'g', title: 'x'.repeat(500), body: 'y', selfDeviceId: 'd', eventId: 'step-1' }).title)
       .toHaveLength(NOTIFY_TITLE_MAX_LENGTH);
+  });
+
+  it('gives each step event its own notification tag while keeping group collapse and sender stable', () => {
+    const opts = {
+      groupId: 'g-2',
+      title: '设计评审群',
+      body: '小满完成了本轮任务',
+      selfDeviceId: 'desk-1',
+      teammateBotId: 'xiaoman',
+      eventId: 'plan-1:0:failed:1000',
+    };
+    const failed = buildBotGroupNotifyPayload(opts);
+    const retried = buildBotGroupNotifyPayload({ ...opts, eventId: 'plan-1:0:done:2000' });
+    const nextStep = buildBotGroupNotifyPayload({ ...opts, eventId: 'plan-1:1:done:3000' });
+    const ids = [failed.notificationId, retried.notificationId, nextStep.notificationId];
+    for (const id of ids) expect(id).toMatch(/^[a-f0-9-]{36}$/);
+    expect(new Set(ids).size).toBe(3);
+    expect(buildBotGroupNotifyPayload(opts).notificationId).toBe(failed.notificationId);
+    expect(retried).toMatchObject({ collapseId: failed.collapseId, deepLink: failed.deepLink, sender: failed.sender });
+    expect(nextStep).toMatchObject({ collapseId: failed.collapseId, deepLink: failed.deepLink, sender: failed.sender });
+  });
+
+  it('attaches sender identity and avatar when acting companion is provided', () => {
+    const payload = buildBotGroupNotifyPayload({
+      groupId: 'g-2',
+      title: '设计评审群',
+      body: '小满做完了「设计」，等你继续',
+      selfDeviceId: 'desk-1',
+      eventId: 'plan-1:0:done:1000',
+      teammateBotId: 'xiaoman',
+      teammateAvatar: { kind: 'preset', value: 'cindy' },
+    });
+    expect(payload.sender).toEqual({
+      id: createHash('sha256').update('desk-1:bot:xiaoman').digest('hex'),
+      avatar: { kind: 'preset', value: 'cindy' },
+    });
+    expect(buildBotGroupNotifyPayload({
+      groupId: 'g-2',
+      title: '设计评审群',
+      body: '完成',
+      selfDeviceId: 'desk-1',
+      eventId: 'plan-1:0:done:1000',
+    }).sender).toBeUndefined();
   });
 });
 
@@ -195,13 +245,6 @@ it('shares one exact event identity across mirrored senders but not newer events
   expect(mobileNotificationIdentity('host', 'task', 'done', 'turn:1:3')).not.toBe(id);
 });
 
-// 测试价值
-// - 生产入口与可观察结果：buildPermissionAlert / buildSessionNotifyPayload 决定手机通知上是否出现「批准」
-//   以及正文写什么；手机和手表上点「批准」会直接放行电脑上的这次操作。
-// - 规则依据：docs/product-rules/notification-actions.md（看不全、说不清或高风险的操作不能在通知上批准）。
-// - 现有覆盖缺口：此前通知没有按钮，没有任何用例约束这条边界。
-// - 最小失败输入：超长命令、高风险命令、原始 MCP 参数各一条；任一条带出 action 即越界。
-// - tier：unit，纯函数。
 describe('buildPermissionAlert', () => {
   const question = (kind: string, plugin?: string) => `Q:${kind}${plugin ? `:${plugin}` : ''}`;
   const request = (toolName: string, input: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
@@ -257,8 +300,6 @@ describe('buildSessionNotifyPayload 的通知按钮', () => {
   });
 });
 
-// 提问通知:生产入口 buildQuestionAlert / buildSessionNotifyPayload,决定手机通知上写什么问题、给哪些选项按钮。
-// 规则依据 docs/product-rules/notification-actions.md「提问」;此前提问的通知只有固定文案,没有任何用例。
 describe('buildQuestionAlert', () => {
   const ask = (question: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
     ({ kind: 'ask_user_question', requestId: 'q-1', questions: [question], ...extra });

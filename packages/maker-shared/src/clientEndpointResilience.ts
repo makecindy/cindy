@@ -76,7 +76,27 @@ export function parseTrustedEndpointSnapshot(
 
 const bundledManifests = { cn: cnManifest, global: globalManifest };
 
-/** Custom/self-hosted discovery must never fall back to Cindy production. */
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 0x2f) end -= 1;
+  return value.slice(0, end);
+}
+
+export function getOfficialAgentNetPeerBase(apiBase: string): string | null {
+  const normalized = trimTrailingSlashes(apiBase.trim());
+  if (!normalized) return null;
+  const cnBase = trimTrailingSlashes(
+    (cnManifest.agentNetApiBaseUrl ?? '').trim(),
+  );
+  const globalBase = trimTrailingSlashes(
+    (globalManifest.agentNetApiBaseUrl ?? '').trim(),
+  );
+  if (!cnBase || !globalBase || cnBase === globalBase) return null;
+  if (normalized === cnBase) return globalBase;
+  if (normalized === globalBase) return cnBase;
+  return null;
+}
+
 export function getBundledEndpointManifest(
   region: ClientEndpointRegion,
   sourceUrl: string,
@@ -86,7 +106,6 @@ export function getBundledEndpointManifest(
   return JSON.stringify(manifest);
 }
 
-/** Mirrors are build-time trust anchors, never supplied by downloaded/cache data. */
 export function getEndpointManifestMirrors(
   region: ClientEndpointRegion,
   sourceUrl: string,
@@ -117,7 +136,6 @@ export function readTrustedEndpointCache(
   return parsed ? { parsed, text: entry.manifestText } : null;
 }
 
-/** Bounds optional storage and buggy transports too; late completion cannot apply endpoints. */
 async function bounded<T>(
   operation: () => T | Promise<T>,
   timeoutMs: number,
@@ -141,7 +159,6 @@ async function bounded<T>(
 export interface ResilientEndpointDeps {
   region: ClientEndpointRegion;
   sourceUrl: string;
-  /** Transport must cancel its request at timeoutMs; no credentials are sent. */
   fetchText(
     url: string,
     timeoutMs: number,
@@ -149,19 +166,16 @@ export interface ResilientEndpointDeps {
   readCache?(): unknown | Promise<unknown>;
   writeCache?(entry: EndpointManifestCacheEntry): unknown | Promise<unknown>;
   timeoutMs?: number;
-  /** Host/build injected only. Undefined selects the compiled anchors. */
   mirrorUrls?: readonly string[];
   bundledText?: string | null;
 }
 
-/** One complete snapshot per resolution. Primary configuration errors remain fatal. */
 export async function resolveResilientEndpointManifest(
   deps: ResilientEndpointDeps,
 ): Promise<ResilientEndpointResult> {
   if (!deps.sourceUrl)
     return { ok: false, reason: 'fetch-failed:missing-manifest-base-url' };
   const timeoutMs = deps.timeoutMs ?? ENDPOINT_DISCOVERY_TIMEOUT_MS;
-  // At most one independent mirror keeps the whole discovery budget bounded.
   const mirrorUrls =
     deps.mirrorUrls ?? getEndpointManifestMirrors(deps.region, deps.sourceUrl);
   const urls = [...new Set([deps.sourceUrl, ...mirrorUrls])].slice(0, 2);
@@ -209,12 +223,10 @@ export async function resolveResilientEndpointManifest(
         fetched.text,
         deps.region,
       );
-      // A mirror cannot redirect authentication to another region, even on old region-less manifests.
       if (index > 0 && !restorable) {
         reason = 'untrusted-mirror-endpoints';
         continue;
       }
-      // Do not persist custom endpoint domains that the offline reader cannot trust.
       if (restorable)
         await bounded(
           () =>

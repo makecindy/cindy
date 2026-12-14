@@ -1,10 +1,5 @@
 import { stackState, reduceStack } from './navigationFixture';
 // @vitest-environment jsdom
-// Test value: real Host + intent/native entry; a controlled sheet substitutes only
-// the separately-owned preview/accept UI. Protects A2's login, single-presentation
-// and current-account navigation contract, absent from nativeIntent's pure tests.
-// Minimum failure: a login-delayed link or an old onJoined callback after switching.
-// Unit tier, in-memory React rendering; no native/network/credential access.
 import { act, createElement, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -99,7 +94,6 @@ describe('the single mobile invitation host', () => {
     expect(reset.routes[0]).toEqual(home);
     expect(reset.routes).toHaveLength(2);
     expect(reset.routes[1]).toEqual({ name: 'companions/groups/[groupId]', params: { groupId } });
-    // Execute the actual Expo stack reducer: native/system GO_BACK must land on home.
     const stack = StackRouter({});
     const config = { routeNames: appState().routeNames, routeParamList: {}, routeGetIdList: {} };
     const joined = reduceStack(stack, stackState(config), { type: 'RESET', payload: reset }, config);
@@ -130,7 +124,6 @@ describe('the single mobile invitation host', () => {
     expect(latest()).toMatchObject({ visible: false, retainTargetWhenHidden: true });
     act(() => { old.onJoined(groupId); old.onClose(); });
     expect(h.push).not.toHaveBeenCalled(); expect(getChatInviteIntent()?.link).toBe(link);
-    // The synchronous owner can publish before AuthContext renders its new user.
     act(() => setMobileAuthOwner('other'));
     expect(latest().visible).toBe(false);
     signIn('other'); render();
@@ -168,14 +161,12 @@ describe('the single mobile invitation host', () => {
     act(() => old.onJoined(groupId)); expect(h.push).not.toHaveBeenCalled();
     ready = true; render(); const active = latest();
     act(() => root.unmount());
-    root = createRoot(container); // afterEach owns the fresh empty root.
+    root = createRoot(container);
     active.onJoined(groupId);
     expect(h.push).not.toHaveBeenCalled(); expect(getChatInviteIntent()?.link).toBe(link);
   });
 });
 
-// Native regression: Expo's actual container has __root -> app stack. Flat mocks
-// previously passed while Open Group dismissed the sheet and stayed on Home.
 it.each([false, true])('opens the group inside the real Expo root (warm=%s)', warm => {
   h.wrapped = true;
   const home = { name: 'index', key: 'mounted-home' };

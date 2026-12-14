@@ -1,9 +1,3 @@
-/**
- * Interface preferences live in renderer localStorage, which Main cannot read. When another
- * computer asks for a setup snapshot, Main asks one ready app window for the whitelisted keys
- * (same pattern as model favorites). No window, an owner change or a late reply yields null,
- * and the snapshot reports the section as unavailable instead of guessing.
- */
 import { randomUUID } from 'node:crypto';
 import { ipcMain, type WebContents } from 'electron';
 
@@ -18,11 +12,10 @@ import {
   getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
 } from '../appSessionState.js';
-import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { guardTrustedAppRendererIpcOnEvent } from '../security/trustedAppRenderer.js';
 
 const REPLY_TIMEOUT_MS = 8000;
 
-/** Keeps only whitelisted, bounded string preferences from a renderer reply. */
 export function sanitizeRendererPrefs(raw: unknown): Record<string, string> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const out: Record<string, string> = {};
@@ -45,7 +38,7 @@ export function registerSetupMigrationRendererHost(): SetupMigrationRendererHost
   const hosts = new Map<number, WebContents>();
   const pending = new Map<string, { sender: number; settle(reply?: SetupMigrationHostReply): void }>();
   ipcMain.on(SETUP_MIGRATION_IPC.HOST_READY, (event) => {
-    assertTrustedAppRendererEvent(event);
+    if (!guardTrustedAppRendererIpcOnEvent(event, SETUP_MIGRATION_IPC.HOST_READY)) return;
     const id = event.sender.id;
     if (hosts.has(id)) return;
     hosts.set(id, event.sender);
@@ -55,7 +48,7 @@ export function registerSetupMigrationRendererHost(): SetupMigrationRendererHost
     });
   });
   ipcMain.on(SETUP_MIGRATION_IPC.HOST_REPLY, (event, reply: SetupMigrationHostReply) => {
-    assertTrustedAppRendererEvent(event);
+    if (!guardTrustedAppRendererIpcOnEvent(event, SETUP_MIGRATION_IPC.HOST_REPLY)) return;
     if (!reply || typeof reply.requestId !== 'string') return;
     const request = pending.get(reply.requestId);
     if (request?.sender === event.sender.id) request.settle(reply);

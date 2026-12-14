@@ -49,7 +49,6 @@ func resolveGamepadFamily(from controller: GCController) -> String {
   {
     return "nintendo"
   }
-  // Wired Xbox pads often advertise USB product "Controller" and vendor Microsoft.
   if haystack.contains("xbox")
     || haystack.contains("elite")
     || haystack.contains("microsoft")
@@ -73,7 +72,6 @@ func batteryStateName(_ state: GCDeviceBattery.State) -> String {
   }
 }
 
-/// Best-effort USB vs Bluetooth from IOHID. GameController does not expose transport.
 func controllerTransport(for controller: GCController) -> String {
   let controllerTokens = transportMatchTokens(controller.vendorName, controller.productCategory)
   if controllerTokens.isEmpty { return "unknown" }
@@ -113,7 +111,6 @@ func transportMatchTokens(_ values: String?...) -> Set<String> {
       if token.count >= 3 { tokens.insert(token) }
     }
   }
-  // Generic Microsoft HID tokens would match keyboards, mice, and dongles.
   tokens.subtract([
     "usb", "hid", "device", "microsoft", "sony", "nintendo", "controller",
     "interactive", "entertainment",
@@ -153,7 +150,6 @@ let GAMEPAD_FAMILIES = ["xbox", "playstation", "nintendo", "generic"]
 
 final class XboxGamepadReporter {
   private var observed: [String: GCController] = [:]
-  /// nil until the first refresh, so an empty device list still gets logged once.
   private var lastSeenSummary: String?
   private var lastPresenceSignature: [String: String] = [:]
   private var switch2UsbWanted = false

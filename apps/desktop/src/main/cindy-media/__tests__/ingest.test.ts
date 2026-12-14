@@ -1,11 +1,3 @@
-/**
- * ingest.test.ts — cindy-media 统一入库助手单测。
- * 覆盖:主路径(落盘+入账+挂引用)、全局去重(同内容多引用)、多 ref、
- * "先字节后记账"崩溃语义(记账失败字节仍在)、白名单外 mime 零副作用拒绝。
- * 文件落 os.tmpdir() 临时目录并收尾清理(规则 23);账本用内存 SQLite +
- * 真实 migration 建表(与 ledger.test.ts 同源做法,不手写建表语句)。
- */
-
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -17,6 +9,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { LedgerDb } from '../ledger';
 import type { MediaRefCompensationScope } from '../refCompensationJournal.desktop';
 import { fileSymlinkFixture } from './fileSymlinkFixture';
+import { captureUnhandledRejections, createAsyncProxyLedgerDb, drainAsyncTurn } from './asyncProxyDb';
 import { dataOwnerStorageKey } from '../../dataOwnerPath';
 
 let tmpUserData = '';
@@ -65,7 +58,7 @@ const { default: migration0071 } = (await import('../../../../drizzle/scripts/00
 const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7, 7]);
 const PNG_HASH = createHash('sha256').update(PNG_BYTES).digest('hex');
 
-function freshDb(): LedgerDb {
+function freshRawDb(): Database.Database {
   const raw = new Database(':memory:');
   raw.pragma('foreign_keys = ON');
   const sqlText = fs.readFileSync(MIGRATION_0070, 'utf8');
@@ -74,13 +67,16 @@ function freshDb(): LedgerDb {
     if (trimmed) raw.exec(trimmed);
   }
   migration0071.run(raw);
-  return drizzle(raw, { schema }) as unknown as LedgerDb;
+  return raw;
+}
+
+function freshDb(): LedgerDb {
+  return drizzle(freshRawDb(), { schema }) as unknown as LedgerDb;
 }
 
 let db: LedgerDb;
 
 beforeAll(async () => {
-  // Use the store's native realpath so injected attacks also match Windows 8.3 aliases.
   tmpUserData = await fsp.realpath(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-media-ingest-test-')));
 });
 
@@ -226,7 +222,6 @@ describe('ingestMedia(全局去重)', () => {
       db,
     );
     expect(db.select().from(schema.mediaBlobs).all()[0].isCache).toBe(true);
-    // 同字节被聊天附件(非 cache)引用 → 必须降级,否则 cache 回收器会清掉用户附件
     await ingest.ingestMedia(
       {
         buffer: PNG_BYTES,
@@ -236,7 +231,6 @@ describe('ingestMedia(全局去重)', () => {
       db,
     );
     expect(db.select().from(schema.mediaBlobs).all()[0].isCache).toBe(false);
-    // 反向不升:后续再有 cache 写入,非 cache 粘性保持
     await ingest.ingestMedia(
       { buffer: PNG_BYTES, mimeType: 'image/png', isCache: true, refs: [] },
       db,
@@ -356,7 +350,7 @@ describe('ingestMedia(崩溃语义:先字节后记账)', () => {
   it('记账失败照样抛错,但字节已落盘(无账 blob 交对账兜底,不产生坏账)', async () => {
     const bytes = Buffer.from('ledger-will-fail-on-this-one');
     const hash = createHash('sha256').update(bytes).digest('hex');
-    const brokenDb = drizzle(new Database(':memory:'), { schema }) as unknown as LedgerDb; // 未建表 → recordBlob 必炸
+    const brokenDb = drizzle(new Database(':memory:'), { schema }) as unknown as LedgerDb;
     await expect(
       ingest.ingestMedia({ buffer: bytes, mimeType: 'image/png', refs: [] }, brokenDb),
     ).rejects.toThrow();
@@ -364,7 +358,6 @@ describe('ingestMedia(崩溃语义:先字节后记账)', () => {
   });
 
   it('作用域断言在记账后失效时停止挂引用', async () => {
-    let checks = 0;
     await expect(
       ingest.ingestMedia(
         {
@@ -372,8 +365,7 @@ describe('ingestMedia(崩溃语义:先字节后记账)', () => {
           mimeType: 'image/png',
           refs: [{ refKind: 'ghost-gallery', refId: 'art' }],
           assertStillValid: () => {
-            checks += 1;
-            if (checks === 3) throw new Error('owner scope changed');
+            if (db.select().from(schema.mediaBlobs).all().length > 0) throw new Error('owner scope changed');
           },
           refCompensationScope: compensationScope(),
         },
@@ -386,7 +378,6 @@ describe('ingestMedia(崩溃语义:先字节后记账)', () => {
   });
 
   it('作用域在 addRef 返回后失效时精确回滚本次引用', async () => {
-    let checks = 0;
     await expect(
       ingest.ingestMedia(
         {
@@ -394,8 +385,7 @@ describe('ingestMedia(崩溃语义:先字节后记账)', () => {
           mimeType: 'image/png',
           refs: [{ refKind: 'session-attachment', refId: 'deleted-session' }],
           assertStillValid: () => {
-            checks += 1;
-            if (checks === 4) throw new Error('session was deleted');
+            if (db.select().from(schema.mediaRefs).all().length > 0) throw new Error('session was deleted');
           },
           refCompensationScope: compensationScope(),
         },
@@ -717,4 +707,85 @@ it('compensates an entire recovery larger than one journal shard when its final 
   })).rejects.toThrow('last attachment failed');
   expect(await db.select().from(schema.mediaRefs)).toEqual([]);
   expect(fs.readdirSync(scope.journalDir).filter(name => name.endsWith('.json'))).toEqual([]);
+});
+
+describe('ingestMedia on worker-backed drizzle proxy', () => {
+  it('rolls back earlier refs when a subsequent async addRef insert fails', async () => {
+    const raw = freshRawDb();
+    let refInsertCount = 0;
+    const proxyDb = createAsyncProxyLedgerDb(raw, async (op, sqlText, _params, execute) => {
+      if (op === 'run' && sqlText.includes('insert into "media_refs"')) {
+        refInsertCount += 1;
+        if (refInsertCount === 2) throw new Error('second ref insert failed');
+      }
+      return execute();
+    });
+    try {
+      const unhandled = await captureUnhandledRejections(async () => {
+        await expect(
+          ingest.ingestMedia(
+            {
+              buffer: PNG_BYTES,
+              mimeType: 'image/png',
+              refs: [
+                { refKind: 'session-attachment', refId: 'sess-first' },
+                { refKind: 'session-attachment', refId: 'sess-second' },
+              ],
+            },
+            proxyDb,
+          ),
+        ).rejects.toThrow('second ref insert failed');
+      });
+      expect(unhandled).toEqual([]);
+      expect(raw.prepare('select id from media_refs').all()).toEqual([]);
+    } finally {
+      raw.close();
+    }
+  });
+
+  it('keeps pending compensation marker until async addRef settles and compensates lost-ACK writes', async () => {
+    const raw = freshRawDb();
+    const insertStarted = Promise.withResolvers<void>();
+    const releaseInsert = Promise.withResolvers<void>();
+    const proxyDb = createAsyncProxyLedgerDb(raw, async (op, sqlText, _params, execute) => {
+      if (op === 'run' && sqlText.includes('insert into "media_refs"')) {
+        insertStarted.resolve();
+        await releaseInsert.promise;
+        execute();
+        throw new Error('lost acknowledgement after insert');
+      }
+      return execute();
+    });
+    const scope = compensationScope();
+    try {
+      const unhandled = await captureUnhandledRejections(async () => {
+        let settled = false;
+        const pending = ingest.ingestMedia(
+          {
+            buffer: PNG_BYTES,
+            mimeType: 'image/png',
+            refs: [{ refKind: 'session-attachment', refId: 'sess-comp' }],
+            refCompensationScope: scope,
+          },
+          proxyDb,
+        ).finally(() => {
+          settled = true;
+        });
+        await insertStarted.promise;
+        await drainAsyncTurn();
+        expect(settled).toBe(false);
+        expect(fs.readdirSync(scope.journalDir).filter(name => name.endsWith('.pending.json'))).toHaveLength(1);
+        expect(raw.prepare('select id from media_refs').all()).toEqual([]);
+
+        releaseInsert.resolve();
+        await expect(pending).rejects.toThrow('lost acknowledgement after insert');
+      });
+      expect(unhandled).toEqual([]);
+      expect(raw.prepare('select id from media_refs').all()).toEqual([]);
+      expect(fs.readdirSync(scope.journalDir).filter(name => name.endsWith('.json'))).toEqual([]);
+    } finally {
+      releaseInsert.resolve();
+      raw.close();
+    }
+  });
 });

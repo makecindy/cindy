@@ -1,9 +1,12 @@
 import { MODEL_SPECTRUM_COLORS } from '@cindy/model-providers/branding';
 import { colorRegistry } from './color-registry';
+import { setThemeRowGlide } from './decorationGlide';
+import { serializeThemeDecorationCss } from './decorations';
 import { Emitter } from './event';
 import type { ColorIdentifier, ColorValue, Theme } from './types';
 
 const THEME_STYLE_ID = 'theme-vars';
+const THEME_DECORATION_STYLE_ID = 'theme-decorations';
 
 export function resolveThemeValue(
   theme: Theme,
@@ -19,9 +22,6 @@ export function resolveThemeValue(
     return currentDefault;
   }
 
-  // The legacy CSS defined shared tokens in :root and only overrode the
-  // tokens that changed in .dark. Preserve that exact cascade for root-only
-  // tokens after moving to a single injected :root block.
   if (theme.type === 'dark') {
     return colorRegistry.resolveDefault(id, 'light');
   }
@@ -29,10 +29,6 @@ export function resolveThemeValue(
   return null;
 }
 
-/**
- * 把一个 theme 展开成"所有 colorRegistry 注册过的 token : 解析后值"的 JSON
- * colors map,用于"导出当前主题作为本地副本"功能。解析为 null 的 token 跳过。
- */
 export function exportThemeColors(theme: Theme): Record<string, ColorValue> {
   const out: Record<string, ColorValue> = {};
   for (const contribution of colorRegistry.getColors()) {
@@ -47,7 +43,6 @@ export function exportThemeColors(theme: Theme): Record<string, ColorValue> {
 function serializeThemeCss(theme: Theme): string {
   const declarations = Object.entries(exportThemeColors(theme))
     .map(([id, value]) => `--${id}:${value}`);
-  // This existing model-name/brand palette is shared with Mobile, outside user theme overrides.
   MODEL_SPECTRUM_COLORS[theme.type].forEach((color, index) => {
     declarations.push(`--model-spectrum-${index + 1}:${color}`);
   });
@@ -59,14 +54,16 @@ export class ThemeService {
   private currentTheme: Theme | null = null;
 
   applyTheme(theme: Theme): void {
-    const style = this.getOrCreateThemeStyle();
+    const style = this.getOrCreateStyle(THEME_STYLE_ID);
     style.textContent = serializeThemeCss(theme);
+    const decorations = serializeThemeDecorationCss(theme, id => resolveThemeValue(theme, id));
+    const decorationStyle = decorations ? this.getOrCreateStyle(THEME_DECORATION_STYLE_ID) : document.getElementById(THEME_DECORATION_STYLE_ID);
+    if (decorationStyle) decorationStyle.textContent = decorations;
+    setThemeRowGlide(theme.decorations?.row?.selected?.glideMs);
 
     const root = document.documentElement;
     root.dataset.theme = theme.id;
     root.classList.toggle('dark', theme.type === 'dark');
-    // Keep Chromium's native form controls (including number-input spinners)
-    // on the same color scheme as the active application theme.
     root.style.colorScheme = theme.type;
 
     this.currentTheme = theme;
@@ -80,7 +77,6 @@ export class ThemeService {
     return resolveThemeValue(this.currentTheme, id);
   }
 
-  /** 当前已激活的主题对象(尚未 applyTheme 时为 null)。供欢迎页读取 logo 初值。 */
   getCurrentTheme(): Theme | null {
     return this.currentTheme;
   }
@@ -89,14 +85,14 @@ export class ThemeService {
     return this.didChangeTheme.event(listener);
   }
 
-  private getOrCreateThemeStyle(): HTMLStyleElement {
-    const existing = document.getElementById(THEME_STYLE_ID);
+  private getOrCreateStyle(id: string): HTMLStyleElement {
+    const existing = document.getElementById(id);
     if (existing instanceof HTMLStyleElement) {
       return existing;
     }
 
     const style = document.createElement('style');
-    style.id = THEME_STYLE_ID;
+    style.id = id;
     document.head.appendChild(style);
     return style;
   }

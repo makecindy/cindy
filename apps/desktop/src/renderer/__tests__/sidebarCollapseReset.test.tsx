@@ -17,7 +17,6 @@ function renderShowAll(initialCollapsed = false) {
     },
     { initialProps: { sectionCollapsed: initialCollapsed } },
   );
-  // 模拟用户点过「显示全部」——复位逻辑只在 showAll=true 时有意义。
   act(() => {
     rendered.result.current.setShowAll(true);
   });
@@ -112,6 +111,30 @@ describe('SectionCollapse unmount after animation', () => {
       vi.advanceTimersByTime(1);
     });
     expect(queryByText('visible')).toBeNull();
+  });
+
+  it('waits for the scaled --motion-base before unmounting and resetting showAll', () => {
+    document.documentElement.style.setProperty('--motion-base', '400ms');
+    try {
+      const { rerender, queryByText } = render(
+        <SectionCollapse collapsed={false}>visible</SectionCollapse>,
+      );
+      const list = renderShowAll();
+      rerender(<SectionCollapse collapsed>visible</SectionCollapse>);
+      list.rerender({ sectionCollapsed: true });
+      act(() => {
+        vi.advanceTimersByTime(399);
+      });
+      expect(queryByText('visible')).not.toBeNull();
+      expect(list.result.current.showAll).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(queryByText('visible')).toBeNull();
+      expect(list.result.current.showAll).toBe(false);
+    } finally {
+      document.documentElement.style.removeProperty('--motion-base');
+    }
   });
 
   it('remounts immediately when re-expanded before the animation ends', () => {

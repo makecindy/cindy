@@ -1,17 +1,3 @@
-/**
- * 端点类 import.meta.env 使用守门(静态断言)。
- *
- * 远程端点清单上线后,端点必须走 clientEndpointsService 运行期读取;任何新增的
- * 模块级 / 散点 `import.meta.env.VITE_<端点>` 读取都会把该端点静默钉死在构建期
- * 烘焙值上——不报错、typecheck 拦不住,只有改 OSS 清单时才暴露。本测试扫描
- * src 全量 .ts/.tsx 源码,把端点类 VITE_* 的直接读取限制在两个白名单文件里:
- *  - src/shared/endpoints.ts(烘焙值权威源)
- *  - src/main/clientEndpointsService.ts(烘焙 map 组装)
- *
- * 新端点消费一律走 getClientEndpoint()(main)或 electronAPI.clientEndpoints
- * (renderer),不要扩白名单。VITE_CINDY_AUTH_REGION 等
- * 非端点构建身份不在管控范围。
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,11 +7,8 @@ import { describe, expect, it } from 'vitest';
 const SRC_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 const ENDPOINT_ENV_KEYS = [
-  // 现役:本区与对端的两份端点清单自举基址。
   'VITE_ENDPOINT_MANIFEST_BASE_URL',
   'VITE_ENDPOINT_MANIFEST_PEER_BASE_URL',
-  // 以下为已退役键(2026-07 端点清单重构后不再注入)——保留在名单里防复活:
-  // 谁重新读它们,拿到的永远是空串/漂移值。
   'VITE_API_BASE_URL',
   'VITE_CINDY_AUTH_BASE_URL',
   'VITE_DEVICE_LINK_API_BASE_URL',
@@ -38,8 +21,6 @@ const ENDPOINT_ENV_KEYS = [
   'VITE_CDN_INTERNAL_BASE_URL',
 ];
 
-// clientEndpointsService 已不再读 import.meta.env(烘焙 map 随 baked 兜底退役),
-// 白名单收缩为唯一的烘焙适配层。
 const ALLOWED_FILES = new Set([path.join('shared', 'endpoints.ts')]);
 
 const PATTERN = new RegExp(`import\\.meta\\.env\\.(?:${ENDPOINT_ENV_KEYS.join('|')})\\b`);

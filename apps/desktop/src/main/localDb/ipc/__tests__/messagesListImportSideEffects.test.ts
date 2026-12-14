@@ -1,14 +1,3 @@
-/**
- * messagesListImportSideEffects.test.ts — #318 A3。
- * ------------------------------------------------------------------------------------
- * 验证 `local-db:messages:list` 只为旧版导入的任务（codex-/claude- 前缀）运行一次存量接入：
- *   - 普通任务 → 不接入;
- *   - 旧导入任务 → 打开前接入这一条;
- *   - device-link 分页仍跳过;
- *   - 接入失败 → 被吞并(warn),不冒泡。
- * 既覆盖可注入纯函数 `runMessagesListImportSideEffects`,也通过真实 handler + 真实
- * `runDeviceLinkInvokeContext`(AsyncLocalStorage)做一次集成断言。
- */
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -141,6 +130,17 @@ describe('local-db:messages:list × import side-effects (integration)', () => {
     expect(adoptMock).toHaveBeenCalledTimes(1);
     expect(adoptMock).toHaveBeenCalledWith('codex-s1');
     expect(Array.isArray(rows)).toBe(true);
+  });
+
+  it('device-link 旧 Codex 导入任务的历史视图首页 → 接入这一条', async () => {
+    createDb('codex-s1');
+    registerMessageIpc();
+    const channel = 'local-db:messages:view';
+    await runDeviceLinkInvokeContext({ controllerDeviceId: 'ctrl-1', channel },
+      () => h.handlers.get(channel)!({}, 'codex-s1', {}));
+
+    expect(adoptMock).toHaveBeenCalledTimes(1);
+    expect(adoptMock).toHaveBeenCalledWith('codex-s1');
   });
 
   it('device-link 分页 invoke(带 beforeTs)→ 跳过接入(#318 性能语义)', async () => {

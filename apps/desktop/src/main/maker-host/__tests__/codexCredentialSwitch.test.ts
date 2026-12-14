@@ -44,9 +44,6 @@ describe('shouldCloseSessionForCredentialSwitch codex mode', () => {
   });
 
   it('closes a proxy-active OAuth Codex session when switching to XD gateway routing (远端压缩身份边界)', () => {
-    // 订阅直连 thread 以 OpenAI 身份 provider 创建(远端压缩),身份 thread 级冻结;
-    // 切到网关路由必须关会话重建,否则远端压缩请求会打到不支持它的上游(硬失败)。
-    // host 仍复用(方案 A 的 host 级放宽不变),只是本会话关闭重建。
     expect(shouldCloseSessionForCredentialSwitch({
       agentKind: 'codex',
       currentProviderId: 'openai',
@@ -68,7 +65,6 @@ describe('shouldCloseSessionForCredentialSwitch codex mode', () => {
     })).toBe(false);
   });
 
-  // 导入的外部 Codex 线程记录的是 openai，Cindy 按路由身份恢复会被拒绝（会话导入 #新导入器）。
   it.each([
     ['xd', 'openai/gpt-6.1-sol', 'cindy_gateway'],
     ['xd', 'codex/gpt-5.5', 'cindy_codex'],
@@ -127,7 +123,6 @@ describe('shouldCloseSessionForCredentialSwitch codex mode', () => {
       nextModel: 'gpt-5.5',
       currentCodexProxyActive: true,
     })).toBe(false);
-    // 隐式来源两侧,注入形态解析同为 oauth 家族 → 不跨边界,保持热切。
     expect(shouldCloseSessionForCredentialSwitch({
       agentKind: 'codex',
       currentProviderId: null,
@@ -140,8 +135,6 @@ describe('shouldCloseSessionForCredentialSwitch codex mode', () => {
   });
 
   it('closes when the live thread is still OpenAI even if the provider store already says DeepSeek', () => {
-    // 现场回归:provider store 已被选择器提前写成新来源,仅比较 current/next 会误判为
-    // 同一家族；thread/start 的实际响应仍是 cindy_openai,必须以它为准重建。
     const input = {
       agentKind: 'codex',
       currentProviderId: 'deepseek',
@@ -170,10 +163,6 @@ describe('shouldCloseSessionForCredentialSwitch codex mode', () => {
   });
 
   it('rebuilds when the live thread reports a non-Cindy provider before switching to Cindy', () => {
-    // Older app-server/provider combinations report `openai` or a vendor id
-    // instead of Cindy's cindy_* aliases. That is still a sticky thread
-    // identity; hot-switching would reuse response items that the Cindy route
-    // cannot resolve (`Item ... not found`, store=false).
     const input = {
       agentKind: 'codex',
       currentProviderId: 'openai',
@@ -222,6 +211,34 @@ describe('shouldCloseSessionForCredentialSwitch codex mode', () => {
     } as const;
     expect(isCodexThreadModelProviderIdentityMismatch(input)).toBe(false);
     expect(shouldCloseSessionForCredentialSwitch(input)).toBe(false);
+  });
+
+  it('keeps a split OpenAI subscription on the builtin OpenAI thread family', () => {
+    const openai = BUNDLED_CATALOG.providers.find((provider) => provider.id === 'openai');
+    expect(openai?.auth.native).toBeUndefined();
+    const splitId = 'openai-sub-12345678';
+    setActiveCatalog({
+      ...BUNDLED_CATALOG,
+      providers: [
+        ...BUNDLED_CATALOG.providers,
+        { ...openai!, id: splitId, name: 'Work', subscriptionPool: 'openai' },
+      ],
+    });
+    const input = {
+      agentKind: 'codex' as const,
+      currentProviderId: splitId,
+      nextProviderId: splitId,
+      currentModel: 'gpt-6.2-sol',
+      nextModel: 'gpt-6.2-sol',
+      currentCodexProxyActive: true,
+      currentCodexThreadModelProviderId: 'cindy_openai',
+    };
+    expect(isCodexThreadModelProviderIdentityMismatch(input)).toBe(false);
+    expect(shouldCloseSessionForCredentialSwitch(input)).toBe(false);
+    expect(isCodexThreadModelProviderIdentityMismatch({
+      ...input,
+      currentCodexThreadModelProviderId: 'cindy_gateway',
+    })).toBe(true);
   });
 
   it('keeps a raw OpenAI identity for the implicit OAuth route', () => {
@@ -338,7 +355,6 @@ describe('shouldCloseSessionForCredentialSwitch codex mode', () => {
       nextModel: 'xai/grok-4.3',
       currentCodexProxyActive: true,
     })).toBe(false);
-    // 隐式来源 + env-key spawn:解析为 gateway 家族,不涉及远端压缩身份,保持热切。
     expect(shouldCloseSessionForCredentialSwitch({
       agentKind: 'codex',
       currentProviderId: null,
@@ -359,7 +375,6 @@ describe('shouldCloseSessionForCredentialSwitch codex mode', () => {
       nextModel: 'xai/grok-4.3',
       currentCodexProxyActive: true,
     })).toBe(true);
-    // 隐式来源 + oauth spawn:解析为订阅家族(thread 是 OpenAI 身份)→ 必须关会话重建。
     expect(shouldCloseSessionForCredentialSwitch({
       agentKind: 'codex',
       currentProviderId: null,
@@ -369,7 +384,6 @@ describe('shouldCloseSessionForCredentialSwitch codex mode', () => {
       currentCodexProxyActive: true,
       codexAuthInjection: 'oauth-bearer',
     })).toBe(true);
-    // 隐式来源且未提供注入形态:无法证明不跨边界 → 保守关闭。
     expect(shouldCloseSessionForCredentialSwitch({
       agentKind: 'codex',
       currentProviderId: null,
@@ -481,6 +495,19 @@ describe('shouldCloseSessionForCredentialSwitch Pi routing', () => {
 });
 
 describe('shouldCloseSessionForCredentialSwitch', () => {
+  it('restarts Claude when switching between custom connections with different deferred tool support', () => {
+    const providers = [false, true].map(supportsDeferredTools => buildUserProvider({
+      id: supportsDeferredTools ? 'deferred' : 'inline', name: 'Messages', runtimes: { 'claude-code': {
+        baseUrl: 'https://example.test', models: [{ id: 'local', name: 'Local' }], supportsDeferredTools,
+      } },
+    }));
+    setActiveCatalog({ ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, ...providers] });
+    const input = { agentKind: 'claude-code' as const,
+      currentProviderId: providers[1]!.id, nextProviderId: providers[0]!.id, currentModel: 'local', nextModel: 'local',
+    };
+    expect(shouldCloseSessionForCredentialSwitch(input)).toBe(true);
+    expect(shouldCloseSessionForCredentialSwitch({ ...input, appliedClaudeToolSearch: 'auto:10' })).toBe(false);
+  });
   it('closes local Claude sessions when switching from XD key to Anthropic OAuth', () => {
     expect(shouldCloseSessionForCredentialSwitch({
       agentKind: 'claude-code',
@@ -717,7 +744,6 @@ describe('prepareLocalCodexCredentialModeSwitch', () => {
       closeSession: vi.fn(async () => undefined),
     };
 
-    // 方向是日志里唯一的"为什么要切"现场证据(2026-07-03 排队假死排查因缺它多绕一轮)。
     await expect(prepareLocalCodexCredentialModeSwitch({
       maker,
       fromMode: 'oauth-bearer',
@@ -738,8 +764,6 @@ describe('prepareLocalCodexCredentialModeSwitch', () => {
       closeSession: vi.fn(async () => undefined),
     };
 
-    // 隐式来源 host 的原始登记值是 undefined(显示成 fallback),归一化生效形态才说明
-    // 实际钥匙(2026-07-04 实排:"fallback -> gateway-key" 还得 ps 看进程参数确认)。
     await expect(prepareLocalCodexCredentialModeSwitch({
       maker,
       fromModeEffective: 'oauth-bearer',

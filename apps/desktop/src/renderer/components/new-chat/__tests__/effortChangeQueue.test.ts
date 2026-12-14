@@ -234,12 +234,39 @@ describe('effort change coordinator', () => {
     const applyRuntime = vi.fn(async () => undefined);
     coordinator.setCommittedEffort('session-a', 'xhigh');
 
-    // 模拟 initialEffort 由其它窗口 / 控制路径的 sessions:patched 更新。没有本地 runtime
-    // 目标时只水合 cache，不因组件首次挂载额外触碰 runtime。
     coordinator.adoptExternalEffort('session-a', 'high', applyRuntime);
 
     expect(coordinator.getCommittedEffort('session-a')).toBe('high');
     expect(applyRuntime).not.toHaveBeenCalled();
+  });
+
+  it('宿主已提交运行时档位时，先到的旧回显不会向宿主重复写入', async () => {
+    const coordinator = createEffortChangeCoordinator();
+    const persistGate = deferred();
+    let savedEffort: Effort = 'medium';
+    const applyRuntime = vi.fn(async (_sessionId: string, effort: Effort) => {
+      await persistGate.promise;
+      savedEffort = effort;
+    });
+    const pipeline = {
+      persist: async (sessionId: string, effort: Effort) => {
+        if (effort === 'high') {
+          coordinator.adoptExternalEffort(sessionId, 'medium', applyRuntime);
+        }
+        savedEffort = effort;
+      },
+      onCommitted: () => {},
+    };
+
+    await enqueueEffortChange(coordinator, 'session-a', 'low', pipeline);
+    const lastWrite = enqueueEffortChange(coordinator, 'session-a', 'high', pipeline);
+    await lastWrite;
+    persistGate.resolve();
+    await coordinator.awaitRuntimeSettled('session-a');
+
+    expect(applyRuntime).not.toHaveBeenCalled();
+    expect(savedEffort).toBe('high');
+    expect(coordinator.getCommittedEffort('session-a')).toBe('high');
   });
 
   it('外部 session patch 会抢占旧 runtime attempt 并在其迟到完成后修复终态', async () => {

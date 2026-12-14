@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({
   root: '', routines: [] as Routine[], runs: [] as Array<Record<string, unknown>>, bindings: {} as Record<string, unknown>,
   write: vi.fn(), remove: vi.fn(), moveMemory: vi.fn(async () => 0),
   projectMode: true, updateProfile: vi.fn(), repository: vi.fn(),
+  proof: null as Set<string> | null, readProof: vi.fn(), broadcast: vi.fn(),
 }));
 vi.mock('electron', () => ({ app: { getPath: () => h.root } }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn() }) }));
@@ -19,6 +20,7 @@ vi.mock('../../localDb/ipc/bots.js', () => ({
   readBotSettingsProfile: async () => ({ name: 'Ada', capabilities: { projectMode: h.projectMode } }),
   updateBotProfile: h.updateProfile,
   setNewTeammateSetup: vi.fn(),
+  broadcastBotTaskListChanged: h.broadcast,
 }));
 vi.mock('../../maker-host/bot-model-chain-settings-store.js', () => ({ readEffectiveBotModelChain: async () => [] }));
 vi.mock('../botProfileFolder.js', () => ({
@@ -28,11 +30,14 @@ vi.mock('../botProfileFolder.js', () => ({
   },
 }));
 vi.mock('../botProjectMode.js', () => ({
-  prepareBotProjectWorkspace: async () => ({ workingDir: path.join(h.root, 'bots', 'import_ada', 'workspace'), skippedSkillLinks: [] }),
   ensureBotProjectAutomations: vi.fn(async () => true),
   moveTeammateMemoryIntoProject: h.moveMemory,
+  ensureTeammateProjectIgnored: async () => 'ready',
   ensureTeammateTemplate: async () => false,
   ensureWorkspaceRepository: h.repository,
+}));
+vi.mock('../botProjectMode.desktop.js', () => ({
+  prepareBotProjectWorkspace: async () => ({ workingDir: path.join(h.root, 'bots', 'import_ada', 'workspace'), skippedSkillLinks: [] }),
   nameBotProject: async () => {},
 }));
 vi.mock('../botV1Routines.js', () => ({
@@ -41,6 +46,7 @@ vi.mock('../botV1Routines.js', () => ({
     return { routines, runs: h.runs.filter(run => routines.some(item => item.id === run.routineId)), next: {}, unreadable: null };
   },
   removeV1Routine: async (_root: string, id: string) => { h.remove(id); h.routines = h.routines.filter(routine => routine.id !== id); },
+  readV1NeverDispatchedSessionIds: async (root: string) => { h.readProof(root); return h.proof; },
 }));
 vi.mock('../botRoutineAutomations.js', () => ({
   writeRoutineAutomations: async (_dir: string, routine: Routine, options: { paused?: boolean }) => {
@@ -51,8 +57,16 @@ vi.mock('../botRoutineAutomations.js', () => ({
 vi.mock('../../bot-import/runtime.js', () => ({
   companionEnvironmentStore: { read: async () => ({ automations: h.bindings }) },
 }));
+vi.mock('../globalMemoryTidyRuntime.js', () => ({
+  runLegacyTeammateMemoryReviewCleanup: vi.fn(async () => ({
+    skipped: true, schedulesRemoved: 0, sessionsArchived: 0, checkFilesRemoved: 0, recentWorkdirsRemoved: 0, preservedCustom: 0,
+  })),
+  startGlobalMemoryTidy: vi.fn(),
+  stopGlobalMemoryTidy: vi.fn(),
+}));
 
-import { carryLegacyTodos, migrateTeammateToV2 } from '../botV2Migration.js';
+import { carryLegacyTodos, migrateTeammateToV2, migrateTeammatesToV2 } from '../botV2Migration.js';
+import { getDbClient } from '../../localDb/client/current.js';
 import { todoCheckRoutineId } from '../../bot-autonomy/todoCheckRoutine.js';
 
 const BOT = 'import_ada';
@@ -69,9 +83,6 @@ beforeEach(async () => {
 });
 afterEach(async () => { await fs.rm(h.root, { recursive: true, force: true }); });
 
-// Teammate V2 (2026-11-08): without the routine engine, the upgrade reads the V1 routines itself.
-// Retired built-ins are removed, not carried; an imported job runs again only if its handover
-// finished and it needs nothing but its prompt.
 it('carries the teammate\'s own routines, drops retired built-ins and holds imported jobs that cannot run alone', async () => {
   h.routines = [
     routine('own'),
@@ -89,19 +100,15 @@ it('carries the teammate\'s own routines, drops retired built-ins and holds impo
   expect(h.write.mock.calls).toEqual([['own', false], ['handover-pending', true], ['command-job', true]]);
   expect(h.remove.mock.calls.map(([id]) => id)).toEqual(['own', 'handover-pending', 'command-job', 'nightly', 'follow', todoCheckRoutineId(BOT)]);
   const home = path.join(h.root, 'bots', BOT);
-  // The exact definitions are archived before anything is removed.
   const archived = JSON.parse(await fs.readFile(path.join(home, 'v1-archive', 'routines.json'), 'utf8')) as Routine[];
   expect(archived.map(row => row.id)).toHaveLength(6);
   const carryover = await fs.readFile(path.join(home, 'workspace', 'CARRYOVER.md'), 'utf8');
   expect(carryover).toContain('command-job: needs the script, command or monitor it ran at its source; created paused');
-  // The receipt makes a rerun a no-op, apart from the one-time move of its memory into the project.
   await expect(migrateTeammateToV2(BOT, h.root)).resolves.toBe('already');
   expect(h.write).toHaveBeenCalledTimes(3);
   expect(h.moveMemory).toHaveBeenCalledWith({ botId: BOT, ownerRoot: h.root, workspace: path.join(home, 'workspace') });
 });
 
-// PR #9314 review: a build that still had the project-mode switch could turn an upgraded teammate
-// off, and the receipt then stopped every later start from correcting it, leaving it on removed V1 paths.
 it('turns project mode back on for an upgraded teammate whose switch was turned off', async () => {
   await expect(migrateTeammateToV2(BOT, h.root)).resolves.toBe('migrated');
   h.updateProfile.mockReset();
@@ -110,8 +117,6 @@ it('turns project mode back on for an upgraded teammate whose switch was turned 
   expect(h.updateProfile).toHaveBeenCalledWith({ id: BOT, capabilities: { projectMode: true } });
 });
 
-// #10216 unit: the V2 receipt bypasses prepare, but must still retry a failed first
-// commit on later starts. Git failure must not prevent this buddy from starting.
 it('retries repository setup after the V2 receipt without blocking startup on Git failure', async () => {
   await expect(migrateTeammateToV2(BOT, h.root)).resolves.toBe('migrated');
   h.repository.mockRejectedValueOnce(new Error('Author identity unknown'));
@@ -124,8 +129,6 @@ it('retries repository setup after the V2 receipt without blocking startup on Gi
   ]);
 });
 
-// PR #9314 review: a teammate taken over from a computer still on V1 arrived with its open todos
-// in the cloud, and they were dropped: they now join the project's CARRYOVER.md, once.
 it('carries the open todos a V1 computer uploaded into the project, once', async () => {
   const items = [{ title: 'Ship the fix', status: 'open', createdAt: '2026-11-01T00:00:00Z' }, { title: 'Done one', status: 'done' }];
   await carryLegacyTodos(BOT, h.root, items);
@@ -135,9 +138,6 @@ it('carries the open todos a V1 computer uploaded into the project, once', async
   expect(carryover).not.toContain('Done one');
 });
 
-// QA 2026-11-10: the upgrade deleted a routine's runs (results, the events that started them,
-// queued ones) without keeping them, counted an unreadable state file as "nothing open", and
-// skipped its todos when the project already had a carryover file.
 it('keeps routine runs, reports unreadable files and adds to an existing carryover', async () => {
   h.routines = [routine('own')];
   h.runs = [
@@ -146,7 +146,6 @@ it('keeps routine runs, reports unreadable files and adds to an existing carryov
   ];
   const home = path.join(h.root, 'bots', BOT);
   await fs.mkdir(path.join(home, 'workspace'), { recursive: true });
-  // QA recheck: an existing file that already had one of the items got the whole list again.
   await fs.writeFile(path.join(home, 'workspace', 'CARRYOVER.md'), '# Earlier\n\n- from another computer\n- Already here\n');
   await fs.writeFile(path.join(home, 'todos.v1.json'), JSON.stringify({ items: [{ title: 'Ship it', status: 'open' }, { title: 'Already here', status: 'open' }] }));
   await fs.writeFile(path.join(home, 'working-memory.json'), '{"threads": [');
@@ -168,4 +167,26 @@ it('retries instead of finishing when a state file cannot be read', async () => 
   await fs.mkdir(path.join(home, 'todos.v1.json'), { recursive: true });
   await expect(migrateTeammateToV2(BOT, h.root)).rejects.toThrow();
   await expect(fs.lstat(path.join(home, 'v2-migration.json'))).rejects.toThrow();
+});
+
+it('deletes empty single-run tasks only with readable proof and then refreshes the teammate', async () => {
+  const queryOne = vi.fn(async (): Promise<unknown> => ({ 1: 1 }));
+  const tx = vi.fn(async () => ({ removed: 2, botIds: ['bot-a'] }));
+  vi.mocked(getDbClient).mockReturnValue({ queryOne, tx,
+    drizzle: { select: () => ({ from: () => ({ where: async () => [] }) }) } } as never);
+  h.readProof.mockReset(); h.broadcast.mockReset();
+
+  h.proof = null;
+  await migrateTeammatesToV2();
+  expect(h.readProof).toHaveBeenCalledWith(h.root);
+  expect(tx).not.toHaveBeenCalled();
+
+  h.proof = new Set(['s1', 's2']);
+  await migrateTeammatesToV2();
+  expect(tx).toHaveBeenCalledExactlyOnceWith('bots.pruneEmptyLegacyRoutineHistory', { neverDispatchedSessionIds: ['s1', 's2'] });
+  expect(h.broadcast).toHaveBeenCalledExactlyOnceWith('bot-a');
+
+  queryOne.mockResolvedValueOnce(undefined); h.readProof.mockReset();
+  await migrateTeammatesToV2();
+  expect(h.readProof).not.toHaveBeenCalled();
 });

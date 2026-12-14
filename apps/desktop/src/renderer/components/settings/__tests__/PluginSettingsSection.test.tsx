@@ -8,9 +8,6 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-// Unit, real settings form + IPC boundary. New registered fields must save through
-// the shared namespace, reject invalid edits and reset; existing settings tests
-// exercise only built-in sections. Minimal input: one bounded number and a switch.
 it('edits declared fields, preserves invalid input locally and restores defaults', async () => {
   const fields: GhostHostUiSetting[] = [
     { id: 'size', title: 'Size', type: 'number', default: 12, min: 10, max: 20 },
@@ -30,7 +27,7 @@ it('edits declared fields, preserves invalid input locally and restores defaults
   expect(screen.getByRole('button', { name: 'pluginUi.save' }).hasAttribute('disabled')).toBe(true);
   expect(invoke).toHaveBeenCalledTimes(1);
   fireEvent.change(size, { target: { value: '18' } });
-  fireEvent.click(screen.getByRole('switch', { name: 'Enabled' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Enabled' }));
   fireEvent.click(screen.getByRole('button', { name: 'pluginUi.save' }));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith(null, { op: 'plugin-settings', instanceId: 'local__demo', operation: 'update', patch: { size: 18, enabled: false } }));
   await waitFor(() => expect(screen.getByRole('button', { name: 'settings.defaults.restore' }).hasAttribute('disabled')).toBe(false));

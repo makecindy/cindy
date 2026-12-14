@@ -1,21 +1,21 @@
-/**
- * networkSlot.test.ts — network 槽代理 fetch 单测(纯 DI,无 Electron)。
- * 覆盖:载荷校验、卡槽+详单双闸、URL 硬校验、域名白名单(精确/通配)、
- * 危险 header 剥离、凭证注入(值不回流沙箱/未配置快速失败/按域名限流向)、
- * 重定向逐跳守门、响应文本化与截断、错误折叠、在途并发闸、callId 归因。
- */
-
 import { createHash } from 'node:crypto';
+import { WebSocketServer } from 'ws';
 
 import { afterAll, describe, it, expect, vi } from 'vitest';
 
 import { GhostNetworkSlot, type NetworkSlotDeps } from '../networkSlot';
+import { HostNetworkConnections } from '../networkConnections';
+import { GhostConnectionManager } from '../ghostConnections';
+import { GhostSavedCredentialManager } from '../ghostSavedCredentials';
 import { createMcpAppsManualResolver } from '../mcpAppsManualHeaders';
+import { GHOST_SAVED_CREDENTIAL_MARKER } from '../../../shared/pluginAccountReuse';
 import {
+  GHOST_FETCH_BODY_MAX_BYTES,
   GHOST_FETCH_DIR_UPLOAD_MAX_BYTES_PER_FILE,
   GHOST_FETCH_DIR_UPLOAD_MAX_TOTAL_BYTES,
   GHOST_FETCH_INFLIGHT_LIMIT,
   GHOST_FETCH_MEDIA_MAX_BYTES,
+  GHOST_FETCH_RAW_FILE_MAX_BYTES,
   GHOST_FETCH_RESPONSE_MAX_BYTES,
   GHOST_FETCH_UPLOAD_MAX_BYTES_PER_FILE,
   type GhostNetworkNeeds,
@@ -27,7 +27,6 @@ function fakeGhost(
     id?: string;
     enabled?: boolean;
     trust?: InstalledGhost['trust'];
-    /** null = 有槽无详单(老包语义);undefined = 默认 brave+tavily 双域名。 */
     network?: GhostNetworkNeeds | null;
   } = {},
 ): InstalledGhost {
@@ -64,7 +63,6 @@ function fakeGhost(
   } as InstalledGhost;
 }
 
-/** 构造一个可控的 Response 假体(headers 用真 Headers)。 */
 function fakeResponse(params: {
   status?: number;
   headers?: Record<string, string>;
@@ -117,7 +115,6 @@ function makeSlot(overrides: Partial<NetworkSlotDeps> = {}): {
     hash: 'a'.repeat(64),
     ext: '.png',
   }));
-  // 与生产 blobStore 白名单同精神的最小集(测试只需要区分"受支持/不受支持")。
   const isSupportedMediaMime = (mime: string) =>
     ['image/png', 'image/jpeg', 'video/mp4', 'audio/mpeg'].includes(mime);
   const deps: NetworkSlotDeps = {
@@ -128,11 +125,8 @@ function makeSlot(overrides: Partial<NetworkSlotDeps> = {}): {
     fetchPublicImpl: fetchPublicImpl as unknown as NetworkSlotDeps['fetchPublicImpl'],
     saveGhostMedia: saveGhostMedia as unknown as NetworkSlotDeps['saveGhostMedia'],
     isSupportedMediaMime,
-    // 缺省"查无此媒体":上传套件按需覆盖。
     readGhostMedia: async () => null,
-    // 缺省"查无此票":目录上传套件按需覆盖。
     takeDirDeposit: () => null,
-    // 缺省"票据无效":下行落盘套件按需覆盖。
     writeSaveDeposit: async () => null,
     ...overrides,
   };
@@ -140,6 +134,419 @@ function makeSlot(overrides: Partial<NetworkSlotDeps> = {}): {
 }
 
 const BRAVE_URL = 'https://api.search.brave.com/res/v1/web/search?q=hi';
+
+describe('plugin cloud metadata boundary', () => {
+  it.each(['http://169.254.169.254', 'http://100.100.100.200', 'http://[fd00:ec2::254]',
+    'https://169.254.169.254', 'https://[::ffff:6464:64c8]', 'https://[64:ff9b::6464:64c8]',
+    'http://169.254.0.23', 'https://169.254.0.23', 'http://[::ffff:a9fe:17]'])
+    ('rejects initial, redirected and WebSocket metadata origin %s', async origin => {
+      const start = 'https://start.example.test';
+      const wsOrigin = origin.replace(/^http/, 'ws');
+      const socket = vi.spyOn(HostNetworkConnections.prototype, 'openWebSocket').mockResolvedValue('never-open');
+      const fetch = vi.fn(async (url: string) => new Response('{}', { status: new URL(url).origin === start ? 302 : 200,
+        headers: new URL(url).origin === start ? { location: origin } : { 'content-type': 'application/json' } }));
+      const h = makeSlot({ getGhost: () => fakeGhost({ network: { hosts: [start, origin, wsOrigin] } }),
+        fetchImpl: fetch,
+      });
+      try {
+        expect(await h.slot.handleFetchRequest('web-search', { url: origin })).toMatchObject({ ok: false, errorCode: 'NETWORK_INSECURE_ORIGIN' });
+        expect(fetch).not.toHaveBeenCalled();
+        expect(await h.slot.handleFetchRequest('web-search', { url: start })).toMatchObject({ ok: false, errorCode: 'NETWORK_INSECURE_ORIGIN' });
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(await h.slot.handleNetworkRequest('web-search', { op: 'open', url: wsOrigin })).toMatchObject({ ok: false, errorCode: 'NETWORK_INSECURE_ORIGIN' });
+        expect(socket).not.toHaveBeenCalled();
+      } finally { socket.mockRestore(); await h.slot.disposeAll(); }
+    });
+
+  it.each(['http://10.0.0.5', 'http://169.254.1.1', 'http://100.100.100.201', 'http://[fd00:ec2::255]'])
+    ('keeps ordinary private/link-local origin %s usable', async origin => {
+      const h = makeSlot({ getGhost: () => fakeGhost({ network: { hosts: [origin] } }) });
+      try {
+        expect(await h.slot.handleFetchRequest('web-search', { url: origin })).toMatchObject({ ok: true });
+        expect(h.fetchImpl).toHaveBeenCalledOnce();
+      } finally { await h.slot.disposeAll(); }
+    });
+});
+
+describe('saved credential Host injection', () => {
+  it.each([
+    ['http://8.8.8.8:8080', false], ['ws://8.8.8.8:8080', false],
+    ['http://10.0.0.5:8080', false], ['ws://127.0.0.1:8080', false],
+    ['http://gitlab.internal:8080', false], ['http://127.attacker.example:8080', false],
+    ['http://localhost:8080', false], ['http://api.localhost:8080', false],
+    ['http://[fd00::1]:8080', false], ['https://api.example.com:8443', true], ['wss://api.example.com:8443', true],
+  ] as const)('injects a user key into %s only when the origin transport is allowed (%s)', async (origin, allowed) => {
+    const open = vi.spyOn(HostNetworkConnections.prototype, 'openWebSocket').mockResolvedValue('opaque');
+    const h = makeSlot({
+      getGhost: () => fakeGhost({ network: { hosts: [origin], secrets: [{ key: 'key', label: 'Own',
+        inject: { header: 'Authorization', format: 'Bearer {value}', hosts: [origin] } }] } }),
+      readSecret: vi.fn(() => 'synthetic-host-only-key'),
+    });
+    try {
+      const webSocket = origin.startsWith('ws');
+      const result = webSocket ? await h.slot.handleNetworkRequest('web-search', { op: 'open', url: origin + '/api' })
+        : await h.slot.handleFetchRequest('web-search', { url: origin + '/api' });
+      expect(result).toMatchObject({ ok: allowed });
+      if (allowed) {
+        const init = webSocket ? open.mock.calls[0]?.[1] : h.fetchImpl.mock.calls[0]?.[1];
+        expect(init).toMatchObject({ headers: { Authorization: 'Bearer synthetic-host-only-key' } });
+      } else {
+        expect(open).not.toHaveBeenCalled();
+        expect(h.fetchImpl).not.toHaveBeenCalled();
+        expect(h.readSecret).not.toHaveBeenCalled();
+      }
+    } finally { open.mockRestore(); await h.slot.disposeAll(); }
+  });
+
+  it('resolves a reference inside the Host and rechecks it before returning', async () => {
+    let valid = true;
+    const assertCurrent = () => { if (!valid) throw new Error('CREDENTIAL_REFERENCE_CHANGED'); };
+    const resolveSavedCredential = vi.fn(() => ({ value: 'source-private-token', assertCurrent }));
+    const h = makeSlot({ readSecret: () => GHOST_SAVED_CREDENTIAL_MARKER, resolveSavedCredential });
+    expect(await h.slot.handleFetchRequest('web-search', { url: BRAVE_URL })).toMatchObject({ ok: true });
+    expect(h.fetchImpl.mock.calls[0]?.[1]).toMatchObject({ headers: { 'X-Subscription-Token': 'source-private-token' } });
+    expect(resolveSavedCredential).toHaveBeenCalledWith('web-search', 'brave_api_key');
+    h.fetchImpl.mockImplementationOnce(async () => { valid = false; return fakeResponse(); });
+    const revoked = await h.slot.handleFetchRequest('web-search', { url: BRAVE_URL });
+    expect(revoked).toMatchObject({ ok: false });
+    expect(JSON.stringify(revoked)).not.toContain('source-private-token');
+  });
+
+  it('rejects a marker without an approved reference and does no reference lookup for an ordinary key', async () => {
+    const resolveSavedCredential = vi.fn(() => null);
+    const unused = makeSlot({ resolveSavedCredential });
+    expect(await unused.slot.handleFetchRequest('web-search', { url: BRAVE_URL })).toMatchObject({ ok: true });
+    expect(unused.readSecret).toHaveBeenCalledTimes(1);
+    expect(resolveSavedCredential).not.toHaveBeenCalled();
+    const forged = makeSlot({ readSecret: () => GHOST_SAVED_CREDENTIAL_MARKER, resolveSavedCredential });
+    expect(await forged.slot.handleFetchRequest('web-search', { url: BRAVE_URL })).toMatchObject({ ok: false });
+    expect(forged.fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+describe('host network connections', () => {
+  async function holdThreeHttp(overrides: Partial<NetworkSlotDeps> = {}) {
+    let finish!: (response: Response) => void;
+    const response = new Promise<Response>(resolve => { finish = resolve; });
+    let started!: () => void;
+    const allStarted = new Promise<void>(resolve => { started = resolve; });
+    let count = 0;
+    const h = makeSlot({
+      getGhost: () => fakeGhost({ network: { hosts: ['api.search.brave.com', 'wss://socket.example.test'],
+        secrets: [{ key: 'key', label: 'Socket key', inject: {
+          header: 'Authorization', format: 'Bearer {value}', hosts: ['wss://socket.example.test'],
+        } }] } }),
+      readSecret: () => 'synthetic-key',
+      fetchImpl: async () => { if (++count === 3) started(); return response; },
+      ...overrides,
+    });
+    const pending = Array.from({ length: 3 }, () => h.slot.handleFetchRequest('web-search', { url: BRAVE_URL }));
+    await allStarted;
+    return { slot: h.slot, async close() {
+      finish(fakeResponse());
+      await Promise.all(pending);
+      await h.slot.disposeAll();
+    } };
+  }
+
+  it('reserves the shared fourth slot before parallel WS credential awaits', async () => {
+    const open = vi.spyOn(HostNetworkConnections.prototype, 'openWebSocket').mockResolvedValue('opaque');
+    const h = await holdThreeHttp();
+    try {
+      const results = await Promise.all(Array.from({ length: 4 }, () => h.slot.handleNetworkRequest('web-search', {
+        op: 'open', url: 'wss://socket.example.test/events',
+      })));
+      expect(results.filter(result => result.ok)).toHaveLength(1);
+      expect(results.filter(result => !result.ok)).toHaveLength(3);
+      expect(open).toHaveBeenCalledOnce();
+    } finally { open.mockRestore(); await h.close(); }
+    expect(h.slot.hasInFlightRequests('web-search')).toBe(false);
+  });
+
+  it.each(['missing', 'credential-revoked', 'plugin-cancelled', 'owner-cancelled', 'handshake-failed'] as const)(
+    'releases the WS reservation after %s so a fresh request fits', async failure => {
+      let epoch = 0;
+      let missing = failure === 'missing';
+      const openWebSocket = HostNetworkConnections.prototype.openWebSocket;
+      const open = vi.spyOn(HostNetworkConnections.prototype, 'openWebSocket').mockResolvedValue('opaque');
+      if (failure === 'handshake-failed') open.mockImplementationOnce(function (this: HostNetworkConnections, owner, input) {
+        return openWebSocket.call(this, owner, { ...input, agent: async () => { throw new Error('NETWORK_WEBSOCKET_FAILED'); } });
+      });
+      const h = await holdThreeHttp({ readSecret: () => GHOST_SAVED_CREDENTIAL_MARKER,
+        resolveSavedCredential: () => {
+          const captured = epoch;
+          return missing ? null : { value: 'synthetic-key', assertCurrent: () => {
+            if (captured !== epoch) throw new Error('CREDENTIAL_REFERENCE_CHANGED');
+          } };
+        },
+      });
+      try {
+        const pending = h.slot.handleNetworkRequest('web-search', { op: 'open', url: 'wss://socket.example.test/events' });
+        if (failure === 'credential-revoked') epoch++;
+        if (failure === 'plugin-cancelled') h.slot.disposeGhost('web-search');
+        if (failure === 'owner-cancelled') await h.slot.disposeAll();
+        expect(await pending).toMatchObject({ ok: false });
+        expect(open).toHaveBeenCalledTimes(failure === 'handshake-failed' ? 1 : 0);
+        missing = false;
+        expect(await h.slot.handleNetworkRequest('web-search', { op: 'open', url: 'wss://socket.example.test/events' }))
+          .toMatchObject({ ok: true, connectionId: 'opaque' });
+      } finally { open.mockRestore(); await h.close(); }
+      expect(h.slot.hasInFlightRequests('web-search')).toBe(false);
+    },
+  );
+
+  it('returns headers before EOF, reads UTF-8 incrementally, and retains cursors', async () => {
+    let source!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({ start(controller) { source = controller; } });
+    const { slot } = makeSlot({ fetchImpl: async () => new Response(body, { headers: { 'content-type': 'text/event-stream' } }) });
+    const opened = await slot.handleFetchRequest('web-search', { url: BRAVE_URL, as: 'stream' });
+    expect(opened).toMatchObject({ ok: true, status: 200, connectionId: expect.any(String) });
+    if (!opened.ok || !('connectionId' in opened)) return;
+    try {
+      const bytes = new TextEncoder().encode('你好');
+      source.enqueue(bytes.slice(0, 2));
+      source.enqueue(bytes.slice(2));
+      const first = await slot.handleNetworkRequest('web-search', { op: 'read', connectionId: opened.connectionId, cursor: 0, waitMs: 1000 });
+      expect(first).toMatchObject({ ok: true, events: [{ type: 'text', data: '你好', sequence: 1 }], nextCursor: 1, resetRequired: false });
+      expect(await slot.handleNetworkRequest('other-plugin', { op: 'read', connectionId: opened.connectionId })).toMatchObject({ ok: false });
+      expect(await slot.handleNetworkRequest('web-search', { op: 'read', connectionId: opened.connectionId, cursor: 0 })).toMatchObject({ events: [{ data: '你好' }] });
+      source.close();
+      expect(await slot.handleNetworkRequest('web-search', { op: 'read', connectionId: opened.connectionId, cursor: 1, waitMs: 1000 })).toMatchObject({ ok: true, closed: true, events: [{ type: 'end' }] });
+    } finally { slot.disposeAll(); }
+  });
+
+  it.each([
+    ['application/x-ndjson; charset=utf-8', 'stream', true],
+    ['application/x-ndjson', 'text', false],
+    ['application/octet-stream', 'stream', false],
+  ] as const)('handles %s as %s without widening other response modes (%s)', async (contentType, as, accepted) => {
+    const data = '{"ok":true}\n';
+    const { slot } = makeSlot({ fetchImpl: async () => new Response(data, { headers: { 'content-type': contentType } }) });
+    try {
+      const opened = await slot.handleFetchRequest('web-search', { url: BRAVE_URL, as });
+      expect(opened).toMatchObject({ ok: accepted });
+      if (!accepted || !opened.ok || !('connectionId' in opened)) return;
+      expect(opened.connectionId).toEqual(expect.any(String));
+      expect(await slot.handleNetworkRequest('web-search', { op: 'read', connectionId: opened.connectionId, cursor: 0, waitMs: 1000 }))
+        .toMatchObject({ ok: true, events: expect.arrayContaining([expect.objectContaining({ type: 'text', data })]) });
+    } finally { await slot.disposeAll(); }
+  });
+
+  it('cancels a pending stream read when its call ends and releases the guarded transport', async () => {
+    const signal = new AbortController();
+    const release = vi.fn(async () => {});
+    const cancel = vi.fn();
+    const { slot } = makeSlot({
+      getGhost: () => fakeGhost({ network: null }),
+      inFlightCallInfo: () => ({ ghostId: 'web-search', channel: 'session', sessionId: 's', remoteHostId: null }),
+      getCallSignal: () => signal.signal,
+      fetchPublicImpl: async () => ({ response: new Response(new ReadableStream({ cancel }), { headers: { 'content-type': 'text/plain' } }), release }),
+    });
+    const opened = await slot.handleFetchRequest('web-search', { url: 'https://public.example.com/events', as: 'stream', callId: 'c1' });
+    expect(opened).toMatchObject({ ok: true, connectionId: expect.any(String) });
+    if (!opened.ok || !('connectionId' in opened)) return;
+    const reading = slot.handleNetworkRequest('web-search', { op: 'read', connectionId: opened.connectionId, waitMs: 1000 });
+    signal.abort();
+    expect(await reading).toMatchObject({ ok: false });
+    await slot.disposeAll();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it.each(['installation', 'credential', 'direct-key'] as const)('requires an exact WS origin, exchanges real frames, and closes on %s revocation', async boundary => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await new Promise<void>(resolve => server.once('listening', resolve));
+    const address = server.address();
+    if (typeof address !== 'object' || !address) throw new Error('missing loopback address');
+    const origin = 'wss://socket.example.test';
+    const open = HostNetworkConnections.prototype.openWebSocket;
+    const transport = vi.spyOn(HostNetworkConnections.prototype, 'openWebSocket')
+      .mockImplementation(function (this: HostNetworkConnections, owner, input) {
+        return open.call(this, owner, { ...input, url: `ws://127.0.0.1:${address.port}/echo` });
+      });
+    let current = true;
+    let authorization: string | undefined;
+    server.on('connection', (socket, request) => {
+      authorization = request.headers.authorization;
+      socket.on('message', (data, binary) => socket.send(data, { binary }));
+    });
+    const { slot } = makeSlot({
+      getGhost: () => fakeGhost({ network: { hosts: [origin], secrets: [{ key: 'own', label: 'Own key', inject: { header: 'Authorization', format: 'Bearer {value}', hosts: [origin] } }] } }),
+      readSecret: () => boundary === 'credential' ? GHOST_SAVED_CREDENTIAL_MARKER
+        : boundary === 'direct-key' && !current ? null : 'host-only-key',
+      resolveSavedCredential: () => ({ value: 'host-only-key', assertCurrent: () => {
+        if (!current) throw new Error('CREDENTIAL_REFERENCE_CHANGED');
+      } }),
+      captureRequestGuard: () => () => { if (boundary === 'installation' && !current) throw new Error('installation changed'); },
+    });
+    try {
+      expect(await slot.handleNetworkRequest('web-search', { op: 'open', url: 'ws://127.0.0.1:1/forbidden' })).toMatchObject({ ok: false });
+      const opened = await slot.handleNetworkRequest('web-search', { op: 'open', url: `${origin}/echo`, headers: { Authorization: 'forged' } });
+      expect(opened).toMatchObject({ ok: true, connectionId: expect.any(String) });
+      if (!opened.ok || !('connectionId' in opened)) return;
+      expect(authorization).toBe('Bearer host-only-key');
+      expect(await slot.handleNetworkRequest('web-search', { op: 'send', connectionId: opened.connectionId, data: 'hello' })).toMatchObject({ ok: true });
+      const received = await slot.handleNetworkRequest('web-search', { op: 'read', connectionId: opened.connectionId, cursor: 0, waitMs: 1000 });
+      expect(received).toMatchObject({ ok: true, events: [{ type: 'text', data: 'hello' }] });
+      expect(JSON.stringify(received)).not.toContain('host-only-key');
+      expect(await slot.handleNetworkRequest('web-search', { op: 'send', connectionId: opened.connectionId, data: 'AQID', binary: true })).toMatchObject({ ok: true });
+      expect(await slot.handleNetworkRequest('web-search', { op: 'read', connectionId: opened.connectionId, cursor: 1, waitMs: 1000 })).toMatchObject({ events: [{ type: 'binary', data: 'AQID' }] });
+      current = false;
+      expect(await slot.handleNetworkRequest('web-search', { op: 'send', connectionId: opened.connectionId, data: 'late' })).toMatchObject({ ok: false });
+      expect(await slot.handleNetworkRequest('web-search', { op: 'close', connectionId: opened.connectionId })).toMatchObject({ ok: false });
+    } finally {
+      transport.mockRestore();
+      await slot.disposeAll();
+      for (const client of server.clients) client.terminate();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  it.each([
+    ['user', 'removed'], ['user', 'replaced'], ['gh-cli', 'removed'], ['gh-cli', 'replaced'],
+  ] as const)('closes a stream on the next read after its directly stored %s key is %s', async (source, change) => {
+    const keys = new Map([['brave_api_key', 'synthetic-direct-key']]);
+    const ghost = fakeGhost();
+    ghost.manifest.network!.secrets![0]!.source = source;
+    const cancel = vi.fn();
+    const { slot } = makeSlot({
+      getGhost: () => ghost,
+      readSecret: (_id, key) => keys.get(key) ?? null,
+      fetchImpl: async () => new Response(new ReadableStream({ cancel }), { headers: { 'content-type': 'text/event-stream' } }),
+    });
+    try {
+      const opened = await slot.handleFetchRequest('web-search', { url: BRAVE_URL, as: 'stream' });
+      expect(opened).toMatchObject({ ok: true, connectionId: expect.any(String) });
+      if (!opened.ok || !('connectionId' in opened)) return;
+      if (change === 'removed') keys.delete('brave_api_key');
+      else keys.set('brave_api_key', 'synthetic-replacement-key');
+      expect(await slot.handleNetworkRequest('web-search', { op: 'read', connectionId: opened.connectionId }))
+        .toMatchObject({ ok: false, errorCode: 'NETWORK_CONNECTION_UNAVAILABLE' });
+      expect(slot.hasInFlightRequests('web-search')).toBe(false);
+    } finally {
+      await slot.disposeAll();
+    }
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it.each(['secret', 'connection'] as const)('closes a stream when a reused %s rotates without invalidating its reference', async kind => {
+    const data = new Map<string, string>();
+    const vault = {
+      read: (id: string, key: string) => data.get(`${id}\0${key}`) ?? null,
+      store: (id: string, key: string, value: string) => { data.set(`${id}\0${key}`, value); return true; },
+      remove: (id: string, key: string) => { data.delete(`${id}\0${key}`); }, readTail: () => null,
+    };
+    const target = fakeGhost({ network: { hosts: ['api.search.brave.com'], secrets: [{ key: 'token', label: 'PAT',
+      inject: { header: 'Authorization', format: 'Bearer {value}' } }] } });
+    const source = fakeGhost({ id: 'source', network: kind === 'secret' ? target.manifest.network : {
+      hosts: [], connections: [{ key: 'token', label: 'PAT', inject: { header: 'Authorization', format: 'Bearer {value}' } }],
+    } });
+    const sources = [target, source].map(ghost => ({ instanceKey: ghost.manifest.id, name: ghost.manifest.name, manifest: ghost.manifest }));
+    const connections = new GhostConnectionManager({ vault });
+    const manager = new GhostSavedCredentialManager({ vault, connections, connectionSources: () => sources,
+      connectionSource: id => sources.find(item => item.instanceKey === id) ?? null,
+      captureTarget: id => id, withMutationLock: async (_id, task) => task(),
+    });
+    let accountId = 'saved';
+    if (kind === 'secret') vault.store('source', 'token', 'synthetic-original');
+    else {
+      const added = connections.upsert('source', 'token', { host: 'api.search.brave.com', token: 'synthetic-original', max: 5 });
+      if (!added.ok) throw new Error('fixture connection');
+      accountId = added.connection.id;
+    }
+    expect(await manager.reuse('web-search', 'token', { kind, instanceKey: 'source', secretKey: 'token', accountId })).toEqual({ ok: true });
+    const cancel = vi.fn();
+    const fetchImpl = vi.fn().mockResolvedValueOnce(new Response(new ReadableStream({ cancel }), { headers: { 'content-type': 'text/plain' } }))
+      .mockImplementation(async () => new Response('fresh', { headers: { 'content-type': 'text/plain' } }));
+    const { slot } = makeSlot({ getGhost: () => target, readSecret: vault.read,
+      resolveSavedCredential: (id, key) => manager.resolve(id, key), fetchImpl });
+    try {
+      const opened = await slot.handleFetchRequest('web-search', { url: BRAVE_URL, as: 'stream' });
+      expect(opened).toMatchObject({ ok: true, connectionId: expect.any(String) });
+      if (!opened.ok || !('connectionId' in opened)) return;
+      if (kind === 'secret') vault.store('source', 'token', 'synthetic-replacement');
+      else connections.upsert('source', 'token', { host: 'api.search.brave.com', token: 'synthetic-replacement', max: 5 });
+      expect(await slot.handleNetworkRequest('web-search', { op: 'read', connectionId: opened.connectionId }))
+        .toMatchObject({ ok: false, errorCode: 'NETWORK_CONNECTION_UNAVAILABLE' });
+      expect(slot.hasInFlightRequests('web-search')).toBe(false);
+      expect(await slot.handleFetchRequest('web-search', { url: BRAVE_URL })).toMatchObject({ ok: true, body: 'fresh' });
+      expect(fetchImpl.mock.calls[1]![1].headers.Authorization).toBe('Bearer synthetic-replacement');
+      expect(manager.list('web-search', 'token').accounts).toMatchObject([{ status: 'connected' }]);
+    } finally { await slot.disposeAll(); }
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it.each(['membership', 'audience', 'host', 'login-email'] as const)('closes an identity stream after its %s changes', async change => {
+    const resolution = { membershipId: 'original', audience: 'service', allowedHosts: ['api.search.brave.com'] };
+    let email = 'original@example.test';
+    const cancel = vi.fn();
+    const { slot } = makeSlot({
+      getGhost: () => fakeGhost({ network: { hosts: ['api.search.brave.com'], secrets: [{ key: 'token', label: 'Identity',
+        source: change === 'login-email' ? 'login-email' : 'oidc-token',
+        inject: { header: 'Authorization', format: 'Bearer {value}' } }] } }),
+      getLoginEmail: () => email,
+      connectionTokens: { resolve: () => ({ ...resolution }), getToken: async () => 'synthetic-identity', invalidate: vi.fn() },
+      fetchImpl: async () => new Response(new ReadableStream({ cancel }), { headers: { 'content-type': 'text/plain' } }),
+    });
+    try {
+      const opened = await slot.handleFetchRequest('web-search', { url: BRAVE_URL, as: 'stream' });
+      expect(opened).toMatchObject({ ok: true, connectionId: expect.any(String) });
+      if (!opened.ok || !('connectionId' in opened)) return;
+      if (change === 'membership') resolution.membershipId = 'replacement';
+      if (change === 'audience') resolution.audience = 'replacement';
+      if (change === 'host') resolution.allowedHosts = [];
+      if (change === 'login-email') email = 'replacement@example.test';
+      expect(await slot.handleNetworkRequest('web-search', { op: 'read', connectionId: opened.connectionId }))
+        .toMatchObject({ ok: false, errorCode: 'NETWORK_CONNECTION_UNAVAILABLE' });
+      expect(slot.hasInFlightRequests('web-search')).toBe(false);
+    } finally { await slot.disposeAll(); }
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('bounds stream history, reports a cursor gap, and expires abandoned connections', async () => {
+    vi.useFakeTimers();
+    let source!: ReadableStreamDefaultController<Uint8Array>;
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({ start(controller) { source = controller; }, cancel });
+    const { slot } = makeSlot({ fetchImpl: async () => new Response(body, { headers: { 'content-type': 'text/plain' } }) });
+    try {
+      const opened = await slot.handleFetchRequest('web-search', { url: BRAVE_URL, as: 'stream' });
+      expect(opened).toMatchObject({ ok: true, connectionId: expect.any(String) });
+      if (!opened.ok || !('connectionId' in opened)) return;
+      source.enqueue(new Uint8Array(1024 * 1024 + 64 * 1024).fill(97));
+      const result = await slot.handleNetworkRequest('web-search', { op: 'read', connectionId: opened.connectionId, cursor: 0, waitMs: 1000 });
+      expect(result).toMatchObject({ ok: true, resetRequired: true, nextCursor: 3 });
+      expect(JSON.stringify(result).length).toBeLessThan(200_000);
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(await slot.handleNetworkRequest('web-search', { op: 'read', connectionId: opened.connectionId })).toMatchObject({ ok: false });
+      await slot.disposeAll();
+      expect(cancel).toHaveBeenCalledOnce();
+    } finally { await slot.disposeAll(); vi.useRealTimers(); }
+  });
+
+  it('fences a connection still preparing credentials when the plugin stops', async () => {
+    let finish!: (value: string) => void;
+    const token = new Promise<string>(resolve => { finish = resolve; });
+    let started!: () => void;
+    const exchanging = new Promise<void>(resolve => { started = resolve; });
+    const calls: string[] = [];
+    const { slot } = makeSlot({
+      getGhost: () => fakeGhost({ network: { hosts: ['https://api.example.com:8443'], secrets: [{ key: 'own', label: 'Own key',
+        inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['https://api.example.com:8443'] },
+        exchange: { url: 'https://auth.example.com/token', bodyFormat: '{"key":"{value}"}', tokenPath: 'token' },
+      }] } }),
+      readSecret: () => 'synthetic-key',
+      fetchImpl: async url => { calls.push(url); started(); return new Response(JSON.stringify({ token: await token }), { headers: { 'content-type': 'application/json' } }); },
+    });
+    const pending = slot.handleFetchRequest('web-search', { url: 'https://api.example.com:8443/events', as: 'stream' });
+    await exchanging;
+    slot.disposeGhost('web-search');
+    finish('temporary');
+    expect(await pending).toMatchObject({ ok: false });
+    expect(calls).toEqual(['https://auth.example.com/token']);
+    await slot.disposeAll();
+  });
+});
 
 describe('network request installation binding', () => {
   it.each(['redirect-credential', '401-response'] as const)('does not dispatch or invalidate after replacement during %s', async (phase) => {
@@ -234,6 +641,80 @@ describe('network request installation binding', () => {
 });
 
 describe('networkSlot · 载荷与 URL 校验', () => {
+  it.each([
+    ['http://public.example:8080', false], ['http://8.8.8.8:8080', false],
+    ['http://gitlab.internal:8080', false], ['http://127.attacker.example:8080', false],
+    ['http://10.0.0.5:8080', true], ['http://localhost:8080', true],
+    ['http://127.0.0.1:8080', true], ['http://[::1]:8080', true],
+  ] as const)('checks plaintext %s before both initial and redirected dispatch (%s)', async (origin, allowed) => {
+    for (const redirected of [false, true]) {
+      const { slot, fetchImpl } = makeSlot({ getGhost: () => fakeGhost({
+        network: { hosts: ['https://start.example', origin] },
+      }) });
+      if (redirected) fetchImpl.mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: origin + '/data' } }));
+      try {
+        const result = await slot.handleFetchRequest('web-search', { url: redirected ? 'https://start.example/data' : origin + '/data' });
+        expect(result).toMatchObject(allowed ? { ok: true } : { ok: false, errorCode: 'NETWORK_INSECURE_ORIGIN' });
+        expect(fetchImpl).toHaveBeenCalledTimes((redirected ? 1 : 0) + (allowed ? 1 : 0));
+      } finally { await slot.disposeAll(); }
+    }
+  });
+
+  it.each([
+    ['ws://public.example:8080', false], ['ws://gitlab.internal:8080', false],
+    ['ws://10.0.0.5:8080', true], ['ws://127.0.0.1:8080', true], ['ws://localhost:8080', true],
+  ] as const)('checks plaintext WebSocket %s without reading credentials or opening a blocked socket (%s)', async (origin, allowed) => {
+    const open = vi.spyOn(HostNetworkConnections.prototype, 'openWebSocket').mockResolvedValue('opaque');
+    const { slot, readSecret } = makeSlot({ getGhost: () => fakeGhost({ network: { hosts: [origin] } }) });
+    try {
+      expect(await slot.handleNetworkRequest('web-search', { op: 'open', url: origin + '/echo' }))
+        .toMatchObject(allowed ? { ok: true } : { ok: false, errorCode: 'NETWORK_INSECURE_ORIGIN' });
+      expect(open).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      expect(readSecret).not.toHaveBeenCalled();
+    } finally { open.mockRestore(); await slot.disposeAll(); }
+  });
+
+  it('never forwards or resolves a TLS credential after a redirect to a private plaintext origin', async () => {
+    const hosts = ['https://secure.example', 'http://127.0.0.1:8080'];
+    const { slot, fetchImpl, readSecret } = makeSlot({ getGhost: () => fakeGhost({ network: { hosts,
+      secrets: [{ key: 'brave_api_key', label: 'Private', inject: { header: 'Authorization', format: 'Bearer {value}', hosts } }],
+    } }) });
+    fetchImpl.mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: hosts[1] + '/data' } }));
+    try {
+      expect(await slot.handleFetchRequest('web-search', { url: hosts[0] + '/data' })).toMatchObject({ ok: false });
+      expect(fetchImpl).toHaveBeenCalledOnce();
+      expect(readSecret).toHaveBeenCalledOnce();
+      expect(fetchImpl.mock.calls[0]?.[1].headers.Authorization).toBe('Bearer BSA-secret');
+    } finally { await slot.disposeAll(); }
+  });
+
+  it('allows declared local origins and custom ports, with credentials scoped to that exact origin', async () => {
+    const network = { hosts: ['api.search.brave.com', 'https://api.search.brave.com:8443', 'http://127.0.0.1:8080'], secrets: [
+      { key: 'brave_api_key', label: 'Default TLS key', inject: { header: 'X-Default-Key', format: '{value}' } },
+      { key: 'tavily_api_key', label: 'Custom origin key', inject: { header: 'X-Custom-Key', format: '{value}', hosts: ['https://api.search.brave.com:8443'] } },
+    ] };
+    const { slot, fetchImpl } = makeSlot({ getGhost: () => fakeGhost({ network }) });
+    expect(await slot.handleFetchRequest('web-search', { url: 'https://api.search.brave.com:8443/data' })).toMatchObject({ ok: true });
+    expect(fetchImpl.mock.calls[0]?.[1].headers).toMatchObject({ 'X-Custom-Key': 'tvly-secret' });
+    expect(fetchImpl.mock.calls[0]?.[1].headers['X-Default-Key']).toBeUndefined();
+    expect(await slot.handleFetchRequest('web-search', { url: 'http://127.0.0.1:8080/data' })).toMatchObject({ ok: true });
+    expect(fetchImpl.mock.calls[1]?.[1].headers['X-Default-Key']).toBeUndefined();
+    expect(fetchImpl.mock.calls[1]?.[1].headers['X-Custom-Key']).toBeUndefined();
+    expect(await slot.handleFetchRequest('web-search', { url: 'http://127.0.0.1:8081/data' })).toMatchObject({ ok: false });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not let an Agent call expand an old domain approval to HTTP or a custom port', async () => {
+    const { slot, fetchImpl, fetchPublicImpl } = makeSlot({
+      inFlightCallInfo: () => ({ ghostId: 'web-search', sessionId: 's', remoteHostId: null, channel: 'session' }),
+    });
+    for (const url of ['http://api.search.brave.com/data', 'https://api.search.brave.com:8443/data']) {
+      expect(await slot.handleFetchRequest('web-search', { url, callId: 'call-agent' })).toMatchObject({ ok: false });
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(fetchPublicImpl).not.toHaveBeenCalled();
+  });
+
   it('url 缺失/非 https/带端口/内嵌凭证/不是绝对地址一律拒', async () => {
     const { slot } = makeSlot();
     for (const url of [
@@ -257,8 +738,7 @@ describe('networkSlot · 载荷与 URL 校验', () => {
     expect((await slot.handleFetchRequest('web-search', { url: BRAVE_URL, method: 'PUT', body: 'x' })).ok).toBe(true);
     expect((await slot.handleFetchRequest('web-search', { url: BRAVE_URL, method: 'PATCH', body: 'x' })).ok).toBe(true);
     expect((await slot.handleFetchRequest('web-search', { url: BRAVE_URL, method: 'DELETE' })).ok).toBe(true);
-    expect((await slot.handleFetchRequest('web-search', { url: BRAVE_URL, body: 'x' })).ok).toBe(false); // GET 带 body
-    // DELETE 带 body:少数 REST API 的既定形态(GitHub 移除 assignee/reviewer),2026-07-14 放行。
+    expect((await slot.handleFetchRequest('web-search', { url: BRAVE_URL, body: 'x' })).ok).toBe(false);
     expect((await slot.handleFetchRequest('web-search', { url: BRAVE_URL, method: 'DELETE', body: 'x' })).ok).toBe(true);
     expect((await slot.handleFetchRequest('web-search', { url: BRAVE_URL, callId: '' })).ok).toBe(false);
     expect((await slot.handleFetchRequest('web-search', { url: BRAVE_URL, callId: 'x'.repeat(129) })).ok).toBe(false);
@@ -270,9 +750,9 @@ describe('networkSlot · 载荷与 URL 校验', () => {
     expect((await slot.handleFetchRequest('web-search', { url: 'https://api.tavily.com/search' })).ok).toBe(true);
     for (const url of [
       'https://evil.com/x',
-      'https://evil-api.search.brave.com/x', // 前缀伪装
-      'https://api.search.brave.com.evil.com/x', // 后缀伪装
-      'https://tavily.com/x', // 通配不命中裸域
+      'https://evil-api.search.brave.com/x',
+      'https://api.search.brave.com.evil.com/x',
+      'https://tavily.com/x',
     ]) {
       const r = await slot.handleFetchRequest('web-search', { url });
       expect(r.ok, url).toBe(false);
@@ -387,7 +867,6 @@ describe('networkSlot · 能力资格审', () => {
     let live = true;
     const guardedFetch: NetworkSlotDeps['fetchPublicImpl'] = vi.fn(
       async (_url, _init, beforeDispatch) => {
-        // 模拟代理选择 / DNS 守门 await 期间外层 ghost_call 已经交卷。
         live = false;
         await beforeDispatch();
         throw new Error('unreachable');
@@ -458,15 +937,14 @@ describe('networkSlot · headers 消毒与凭证注入', () => {
     expect(r1.ok).toBe(true);
     const braveHeaders = fetchImpl.mock.calls[0][1].headers as Record<string, string>;
     expect(braveHeaders['X-Subscription-Token']).toBe('BSA-secret');
-    expect(braveHeaders['X-Api-Key']).toBeUndefined(); // tavily 的 key 不进 brave 请求
+    expect(braveHeaders['X-Api-Key']).toBeUndefined();
 
     const r2 = await slot.handleFetchRequest('web-search', { url: 'https://api.tavily.com/search' });
     expect(r2.ok).toBe(true);
     const tavilyHeaders = fetchImpl.mock.calls[1][1].headers as Record<string, string>;
-    expect(tavilyHeaders['X-Api-Key']).toBe('Bearer tvly-secret'); // format 模板生效
+    expect(tavilyHeaders['X-Api-Key']).toBe('Bearer tvly-secret');
     expect(tavilyHeaders['X-Subscription-Token']).toBeUndefined();
 
-    // 凭证值不回流:返回体是响应内容,不含注入值。
     expect(JSON.stringify(r1)).not.toContain('BSA-secret');
     expect(JSON.stringify(r2)).not.toContain('tvly-secret');
   });
@@ -486,7 +964,6 @@ describe('networkSlot · headers 消毒与凭证注入', () => {
       headers: { 'X-Subscription-Token': 'forged-value' },
     });
     const sent = fetchImpl.mock.calls[0][1].headers as Record<string, string>;
-    // 注入头由主机独占:最终值必须是保险库的,不是沙箱报的。
     expect(sent['X-Subscription-Token']).toBe('BSA-secret');
   });
 
@@ -497,12 +974,9 @@ describe('networkSlot · headers 消毒与凭证注入', () => {
       headers: { 'x-subscription-token': 'forged-lowercase', 'X-API-KEY': 'forged-other' },
     });
     const sent = fetchImpl.mock.calls[0][1].headers as Record<string, string>;
-    // 该凭证头在最终对象里恰好一个键(规范大小写),值是保险库的。
     const variants = Object.keys(sent).filter((k) => k.toLowerCase() === 'x-subscription-token');
     expect(variants).toEqual(['X-Subscription-Token']);
     expect(sent['X-Subscription-Token']).toBe('BSA-secret');
-    // 另一条声明凭证(tavily 的 X-Api-Key)不在 brave 请求的注入范围内:
-    // 意识的伪造变体也要删干净,且不注入。
     expect(Object.keys(sent).some((k) => k.toLowerCase() === 'x-api-key')).toBe(false);
   });
 
@@ -600,12 +1074,10 @@ describe('networkSlot · 重定向逐跳守门', () => {
       channel: 'session' as const,
     };
     const inFlightCallInfo = vi.fn()
-      // 入口资格、首跳资格与重定向目标预检仍在途。
       .mockReturnValueOnce(liveCall)
       .mockReturnValueOnce(liveCall)
       .mockReturnValueOnce(liveCall)
       .mockReturnValueOnce(liveCall)
-      // 真正发起第二跳前已经交卷。
       .mockReturnValue(null);
     const release = vi.fn(async () => undefined);
     const guardedFetch = vi.fn(async () => ({
@@ -673,9 +1145,8 @@ describe('networkSlot · 响应收敛', () => {
   });
 
   it('流式响应按硬顶截断并取消流,不整体缓冲(防恶意白名单服务器 OOM 主进程)', async () => {
-    // 模拟一个"吐不完"的流:每 chunk 64KB,远超响应上限;记录 cancel 是否被调。
     let cancelled = false;
-    const chunk = new Uint8Array(64 * 1024).fill(97); // 'a'
+    const chunk = new Uint8Array(64 * 1024).fill(97);
     const stream = new ReadableStream<Uint8Array>({
       pull(controller) {
         controller.enqueue(chunk);
@@ -707,8 +1178,6 @@ describe('networkSlot · 响应收敛', () => {
   it('大文本闸:>1MB 文本读体需占全局闸,闸被占时结构化拒绝并断流;小文本不受影响;释放后可再读', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
-    // >1MB 的文本流(2MB 单 chunk),每次调用新建流;小请求返回缺省小 JSON。
-    // 断流(reader.cancel)语义由上面的无限流测试覆盖,这里只验闸行为。
     const bigTextResponse = () => {
       let sent = false;
       return {
@@ -739,17 +1208,13 @@ describe('networkSlot · 响应收敛', () => {
         return { url: 'cindy-media://blobs/abc.png', hash: 'a'.repeat(64), ext: '.png' };
       }) as unknown as NetworkSlotDeps['saveGhostMedia'],
     });
-    // 媒体单占住全局闸(卡在落仓)。
     const media = slot.handleFetchRequest('web-search', { url: BRAVE_URL, as: 'media' });
     await new Promise((r) => setTimeout(r, 0));
-    // 大文本:过门槛要闸,闸被占 → 结构化拒绝。
     const bigBusy = await slot.handleFetchRequest('web-search', { url: 'https://api.tavily.com/big' });
     expect(bigBusy.ok).toBe(false);
     if (!bigBusy.ok) expect(bigBusy.message).toContain('正忙');
-    // 小文本(≤1MB)不碰闸:闸被占也照常成功。
     const small = await slot.handleFetchRequest('web-search', { url: 'https://api.tavily.com/small' });
     expect(small.ok && 'body' in small).toBe(true);
-    // 闸释放后大文本可读,读完闸随请求结束释放,可连续再读。
     release();
     expect((await media).ok).toBe(true);
     for (let i = 0; i < 2; i++) {
@@ -759,9 +1224,6 @@ describe('networkSlot · 响应收敛', () => {
     }
   });
 
-  // 插件协议:网络层失败给稳定 errorCode,原因码进 message。undici 只抛 `fetch failed`,
-  // 真实原因在 cause(可能再套 AggregateError);2026-10-31 证书过期时插件只拿到
-  // 「请求失败:fetch failed」无法定位。识别不出的异常保持原文、不打码,避免误标网络错误。
   const coded = (code: string, message = '') => Object.assign(new Error(message), { code });
   const undiciFailure = (cause?: unknown) => new TypeError('fetch failed', cause === undefined ? undefined : { cause });
   it.each([
@@ -769,7 +1231,6 @@ describe('networkSlot · 响应收敛', () => {
       'TLS_ERROR', '请求失败:HTTPS 证书或加密连接校验失败(CERT_HAS_EXPIRED: certificate has expired)'],
     ['DNS 失败', undiciFailure(coded('ENOTFOUND', 'getaddrinfo ENOTFOUND api.search.brave.com')),
       'DNS_FAILED', '请求失败:域名解析失败(getaddrinfo ENOTFOUND api.search.brave.com)'],
-    // 外层 AggregateError 不带 code,只有子错误带:验证会遍历 errors。
     ['多地址连接全被拒(AggregateError)', undiciFailure(
       new AggregateError([coded('ECONNREFUSED', 'connect ECONNREFUSED 10.0.0.1:443')], '')),
     'CONNECTION_REFUSED', '请求失败:连接被拒绝(connect ECONNREFUSED 10.0.0.1:443)'],
@@ -1353,8 +1814,6 @@ describe('networkSlot · 媒体模式(as:media,字节不进沙箱)', () => {
   });
 
   it('content-length 预检:声明超上限直接拒,不读体不落仓', async () => {
-    // 探针:precheck 拒绝路径连 response.body 属性都不该碰(ReadableStream 的
-    // pull 会被预填充机制眼下就调一次,不能当探针)。
     let bodyRead = false;
     const resp = {
       status: 200,
@@ -1391,7 +1850,7 @@ describe('networkSlot · 媒体模式(as:media,字节不进沙箱)', () => {
       }) as unknown as NetworkSlotDeps['saveGhostMedia'],
     });
     const first = slot.handleFetchRequest('web-search', { url: BRAVE_URL, as: 'media' });
-    await new Promise((r) => setTimeout(r, 0)); // 让第一单进入读体/落仓段
+    await new Promise((r) => setTimeout(r, 0));
     const second = await slot.handleFetchRequest('web-search', { url: BRAVE_URL, as: 'media' });
     expect(second.ok).toBe(false);
     if (!second.ok) expect(second.message).toContain('正忙');
@@ -1411,7 +1870,6 @@ describe('networkSlot · 媒体模式(as:media,字节不进沙箱)', () => {
     const r = await slot.handleFetchRequest('web-search', { url: BRAVE_URL, as: 'media' });
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.message).toContain('磁盘写入失败');
-    // 闸已释放:下一单正常。
     const { slot: ok } = makeSlot({ fetchImpl: async () => pngResponse() });
     expect((await ok.handleFetchRequest('web-search', { url: BRAVE_URL, as: 'media' })).ok).toBe(true);
   });
@@ -1437,7 +1895,6 @@ describe('networkSlot · 在途并发闸', () => {
     const pending = Array.from({ length: GHOST_FETCH_INFLIGHT_LIMIT }, () =>
       slot.handleFetchRequest('web-search', { url: BRAVE_URL }),
     );
-    // 名额占满:第 N+1 单立即被拒。
     const overflow = await slot.handleFetchRequest('web-search', { url: BRAVE_URL });
     expect(overflow.ok).toBe(false);
     if (!overflow.ok) expect(overflow.message).toContain('上限');
@@ -1445,7 +1902,6 @@ describe('networkSlot · 在途并发闸', () => {
     release();
     const results = await Promise.all(pending);
     expect(results.every((r) => r.ok)).toBe(true);
-    // 名额释放后可再发。
     expect((await slot.handleFetchRequest('web-search', { url: BRAVE_URL })).ok).toBe(true);
   });
 });
@@ -1453,7 +1909,6 @@ describe('networkSlot · 在途并发闸', () => {
 describe('networkSlot · 登录邮箱派生凭证(source:login-email)', () => {
   const PAGES_URL = 'https://api.pages.example.com/list';
 
-  /** xd-pages 形态的详单:X-Pages-Token = pages_<登录邮箱>(inject.format 派生)。 */
   const pagesNetwork: GhostNetworkNeeds = {
     hosts: ['api.pages.example.com'],
     secrets: [
@@ -1496,7 +1951,6 @@ describe('networkSlot · 登录邮箱派生凭证(source:login-email)', () => {
     expect(r.ok).toBe(false);
     if (!r.ok) {
       expect(r.message).toContain('不合法');
-      // 失败路径同样守"邮箱不进沙箱"不变量:message 直达第三方意识代码。
       expect(r.message).not.toContain('not-an-email');
     }
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -1562,6 +2016,29 @@ describe('networkSlot · GitHub CLI 优先凭证(source:gh-cli)', () => {
     });
   }
 
+  it('uses App authorization for approved GitHub requests without returning its token to the plugin', async () => {
+    const readApp = vi.fn(async () => 'synthetic-app-access');
+    const readSecret = vi.fn(() => 'github_pat_fallback');
+    const { slot, fetchImpl } = makeGithubSlot({ readGhCliToken: async () => null, readSecret, readGithubAppToken: readApp });
+    const result = await slot.handleFetchRequest('web-search', { url: GITHUB_URL });
+    expect(result.ok).toBe(true);
+    expect(fetchImpl.mock.calls[0][1].headers).toMatchObject({ Authorization: 'Bearer synthetic-app-access' });
+    expect(JSON.stringify(result)).not.toContain('synthetic-app-access');
+    expect(readApp).toHaveBeenCalledOnce();
+    expect(readSecret).not.toHaveBeenCalled();
+  });
+
+  it('falls back to saved PAT when gh CLI is absent and GitHub App refresh fails', async () => {
+    const { slot, fetchImpl } = makeGithubSlot({
+      readGhCliToken: async () => null,
+      readGithubAppToken: async () => { throw new Error('refresh failed'); },
+      readSecret: () => 'github_pat_fallback',
+    });
+    const result = await slot.handleFetchRequest('web-search', { url: GITHUB_URL });
+    expect(result.ok).toBe(true);
+    expect(fetchImpl.mock.calls[0][1].headers).toMatchObject({ Authorization: 'Bearer github_pat_fallback' });
+  });
+
   it('本机 gh token 优先于保险库 PAT，且令牌不回流沙箱', async () => {
     const readSecret = vi.fn(() => 'github_pat_fallback');
     const { slot, fetchImpl } = makeGithubSlot({
@@ -1609,7 +2086,6 @@ describe('networkSlot · GitHub CLI 优先凭证(source:gh-cli)', () => {
     expect(unavailable.fetchImpl).not.toHaveBeenCalled();
   });
 
-  // Contract: shared gh eligibility comes from approval + declaration, not name/trust.
   it.each([null, 'local', 'acme'])('approved ordinary instance in %s can use gh without official trust', async namespace => {
     const readGhCliToken = vi.fn(async () => 'synthetic-gh-token');
     const { slot, fetchImpl } = makeGithubSlot({
@@ -1650,13 +2126,82 @@ describe('networkSlot · GitHub CLI 优先凭证(source:gh-cli)', () => {
       expect(fetchImpl).not.toHaveBeenCalled();
     }
   });
+
+  it('forwards x-github-sso / x-ratelimit-* headers, invalidates gh-cli cache on SAML 403, and retries GET only when token changed', async () => {
+    const ssoUrl = 'https://github.com/orgs/acme/sso?authorization_request=TESTREQ123';
+    const ssoHeader = `required; url=${ssoUrl}`;
+
+    {
+      let currentToken = 'synthetic-old-gh-token';
+      const invalidateGhCliToken = vi.fn(() => { currentToken = 'synthetic-new-gh-token'; });
+      const readGhCliToken = vi.fn(async () => currentToken);
+      const fetchImpl = vi.fn()
+        .mockResolvedValueOnce(new Response('{"message":"Resource protected by organization SAML enforcement"}', {
+          status: 403,
+          headers: { 'content-type': 'application/json', 'x-github-sso': ssoHeader, 'x-ratelimit-remaining': '4999' },
+        }))
+        .mockResolvedValueOnce(new Response('{"full_name":"acme/ios"}', {
+          status: 200,
+          headers: { 'content-type': 'application/json', 'x-ratelimit-remaining': '4998', 'x-github-sso': 'partial-results; organizations=42' },
+        }));
+      const { slot } = makeGithubSlot({ readGhCliToken, invalidateGhCliToken, fetchImpl });
+      const res = await slot.handleFetchRequest('web-search', { url: GITHUB_URL });
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.status).toBe(200);
+        expect(res.headers['x-github-sso']).toBe('partial-results; organizations=42');
+        expect(res.headers['x-ratelimit-remaining']).toBe('4998');
+      }
+      expect(invalidateGhCliToken).toHaveBeenCalledOnce();
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect((fetchImpl.mock.calls[0][1].headers as Record<string, string>).Authorization).toBe('Bearer synthetic-old-gh-token');
+      expect((fetchImpl.mock.calls[1][1].headers as Record<string, string>).Authorization).toBe('Bearer synthetic-new-gh-token');
+    }
+
+    {
+      const invalidateGhCliToken = vi.fn();
+      const readGhCliToken = vi.fn(async () => 'synthetic-same-gh-token');
+      const fetchImpl = vi.fn(async () => new Response('{"message":"SAML"}', {
+        status: 403,
+        headers: { 'content-type': 'application/json', 'x-github-sso': ssoHeader },
+      }));
+      const { slot } = makeGithubSlot({ readGhCliToken, invalidateGhCliToken, fetchImpl });
+      const res = await slot.handleFetchRequest('web-search', { url: GITHUB_URL });
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.status).toBe(403);
+        expect(res.headers['x-github-sso']).toBe(ssoHeader);
+      }
+      expect(invalidateGhCliToken).toHaveBeenCalledOnce();
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    }
+
+    {
+      let currentToken = 'synthetic-old-gh-token';
+      const invalidateGhCliToken = vi.fn(() => { currentToken = 'synthetic-new-gh-token'; });
+      const readGhCliToken = vi.fn(async () => currentToken);
+      const fetchImpl = vi.fn(async () => new Response('{"message":"SAML"}', {
+        status: 403,
+        headers: { 'content-type': 'application/json', 'x-github-sso': ssoHeader },
+      }));
+      const { slot } = makeGithubSlot({ readGhCliToken, invalidateGhCliToken, fetchImpl });
+      const res = await slot.handleFetchRequest('web-search', {
+        url: GITHUB_URL,
+        method: 'POST',
+        body: '{}',
+      });
+      expect(res.ok).toBe(true);
+      if (res.ok) expect(res.status).toBe(403);
+      expect(invalidateGhCliToken).toHaveBeenCalledOnce();
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    }
+  });
 });
 
 describe('networkSlot · 目录上传(uploadDir,过户票据)', () => {
   const DEPLOY_URL = 'https://api.search.brave.com/deploy';
   const VALID_TOKEN = '11111111-2222-4333-8444-555555555555';
 
-  /** 两个文件的假过户货物(read 闭包回固定字节)。 */
   function fakeDeposit() {
     const enc = (s: string) => new TextEncoder().encode(s);
     return {
@@ -1692,7 +2237,7 @@ describe('networkSlot · 目录上传(uploadDir,过户票据)', () => {
   });
 
   it('票据无效(伪造/已用/过期统一话术):结构化失败,不发请求', async () => {
-    const { slot, fetchImpl } = makeSlot(); // 缺省 takeDirDeposit → null
+    const { slot, fetchImpl } = makeSlot();
     const r = await slot.handleFetchRequest('web-search', {
       url: DEPLOY_URL,
       method: 'POST',
@@ -1708,7 +2253,7 @@ describe('networkSlot · 目录上传(uploadDir,过户票据)', () => {
     const { slot, fetchImpl } = makeSlot({ takeDirDeposit });
     const cases: Array<Record<string, unknown>> = [
       { url: DEPLOY_URL, method: 'POST', uploadDir: { token: 'not-a-uuid' } },
-      { url: DEPLOY_URL, uploadDir: { token: VALID_TOKEN } }, // GET
+      { url: DEPLOY_URL, uploadDir: { token: VALID_TOKEN } },
       { url: DEPLOY_URL, method: 'POST', body: 'x', uploadDir: { token: VALID_TOKEN } },
       {
         url: DEPLOY_URL, method: 'POST',
@@ -1732,9 +2277,6 @@ describe('networkSlot · 目录上传(uploadDir,过户票据)', () => {
   });
 
   it('读盘期间总量超限整单拒(过户后文件被撑大也兜得住)', async () => {
-    // 单块恰好取目录通道的单文件上限(不触发单文件拒),块数按总量上限动态算,
-    // 恰好超过总限一块——只有总量分支能拦住。原用例误用媒体上传的 64MB 常量,
-    // 每块先撞单文件检查,总量分支永远走不到。
     const big = new Uint8Array(GHOST_FETCH_DIR_UPLOAD_MAX_BYTES_PER_FILE);
     const count =
       Math.floor(GHOST_FETCH_DIR_UPLOAD_MAX_TOTAL_BYTES / big.byteLength) + 1;
@@ -1778,7 +2320,6 @@ describe('networkSlot · 凭证交换(key 换令牌二段式)', () => {
   const EXCHANGE_URL = 'https://aigc.example.com/api/v1/state/token';
   const API_URL = 'https://aigc.example.com/api/v1/message';
 
-  /** mivo 形态的交换型凭证详单(JSON body 模板 + tokenPath)。 */
   function exchangeNetwork(exchangeOverrides: Record<string, unknown> = {}): GhostNetworkNeeds {
     return {
       hosts: ['aigc.example.com'],
@@ -1801,9 +2342,7 @@ describe('networkSlot · 凭证交换(key 换令牌二段式)', () => {
   function makeExchangeSlot(params: {
     exchangeOverrides?: Record<string, unknown>;
     rawKey?: string;
-    /** 交换端点的响应序列(逐次消费,耗尽后复用最后一个)。 */
     tokenResponses?: Array<() => Response | Promise<Response>>;
-    /** 业务端点的响应序列(同上)。 */
     apiResponses?: Array<() => Response | Promise<Response>>;
   } = {}) {
     const tokenResponses = params.tokenResponses ?? [
@@ -1834,7 +2373,6 @@ describe('networkSlot · 凭证交换(key 换令牌二段式)', () => {
     return { slot, fetchImpl, readSecret };
   }
 
-  /** fetchImpl 里发往交换端点 / 业务端点的调用清单。 */
   function exchangeCalls(fetchImpl: ReturnType<typeof vi.fn>) {
     return fetchImpl.mock.calls.filter((c) => c[0] === EXCHANGE_URL);
   }
@@ -1852,7 +2390,6 @@ describe('networkSlot · 凭证交换(key 换令牌二段式)', () => {
     expect(ex[0][1].method).toBe('POST');
     expect(ex[0][1].headers['Content-Type']).toBe('application/json');
     expect(ex[0][1].redirect).toBe('manual');
-    // 模板占位被原始 key 填充,且是合法 JSON。
     const exchangeBody = JSON.parse(ex[0][1].body as string);
     expect(exchangeBody).toEqual({ id: '', sub: 'mivo-raw-key', name: '' });
 
@@ -1879,7 +2416,7 @@ describe('networkSlot · 凭证交换(key 换令牌二段式)', () => {
     await slot.handleFetchRequest('web-search', { url: API_URL });
     expect(exchangeCalls(fetchImpl)).toHaveLength(1);
 
-    raw = 'key-B'; // 用户在设置页换了 key → sourceValue 失配,下一单重换
+    raw = 'key-B';
     await slot.handleFetchRequest('web-search', { url: API_URL });
     expect(exchangeCalls(fetchImpl)).toHaveLength(2);
     const lastApi = apiCalls(fetchImpl).at(-1)!;
@@ -1893,11 +2430,11 @@ describe('networkSlot · 凭证交换(key 换令牌二段式)', () => {
       await slot.handleFetchRequest('web-search', { url: API_URL });
       expect(exchangeCalls(fetchImpl)).toHaveLength(1);
 
-      vi.setSystemTime(Date.now() + 30_000); // 未过期:仍走缓存
+      vi.setSystemTime(Date.now() + 30_000);
       await slot.handleFetchRequest('web-search', { url: API_URL });
       expect(exchangeCalls(fetchImpl)).toHaveLength(1);
 
-      vi.setSystemTime(Date.now() + 31_000); // 过期:重换
+      vi.setSystemTime(Date.now() + 31_000);
       await slot.handleFetchRequest('web-search', { url: API_URL });
       expect(exchangeCalls(fetchImpl)).toHaveLength(2);
     } finally {
@@ -1936,7 +2473,7 @@ describe('networkSlot · 凭证交换(key 换令牌二段式)', () => {
       expect(r.status).toBe(401);
       expect(r.body).toContain('bad key');
     }
-    expect(apiCalls(fetchImpl)).toHaveLength(2); // 恰好重试一次,不无限循环
+    expect(apiCalls(fetchImpl)).toHaveLength(2);
     expect(exchangeCalls(fetchImpl)).toHaveLength(2);
   });
 
@@ -1998,13 +2535,11 @@ describe('networkSlot · 凭证交换(key 换令牌二段式)', () => {
     const jsonBody = JSON.parse(exchangeCalls(json.fetchImpl)[0][1].body as string);
     expect(jsonBody.sub).toBe(trickyKey);
 
-    // $ 序列回归:字符串形态 replace 会解释 $& / $` / $',key 含 $ 必须原样进 body。
     for (const dollarKey of ['ab$&cd', 'p$`q', "$'z", 'a$1b']) {
       const d = makeExchangeSlot({ rawKey: dollarKey });
       await d.slot.handleFetchRequest('web-search', { url: API_URL });
       const body = JSON.parse(exchangeCalls(d.fetchImpl)[0][1].body as string);
       expect(body.sub, dollarKey).toBe(dollarKey);
-      // 注入头里的令牌同样不受 $ 解释影响(inject.format 函数式替换)。
       const api = apiCalls(d.fetchImpl)[0];
       expect(api[1].headers.Authorization).toBe('Bearer tok-1');
     }
@@ -2031,7 +2566,7 @@ describe('networkSlot · 凭证交换(key 换令牌二段式)', () => {
     });
     const p1 = slot.handleFetchRequest('web-search', { url: API_URL });
     const p2 = slot.handleFetchRequest('web-search', { url: API_URL });
-    for (let i = 0; i < 10; i++) await Promise.resolve(); // 让两单都走到交换等待点
+    for (let i = 0; i < 10; i++) await Promise.resolve();
     resolveToken(fakeResponse({ body: '{"session":"tok-shared"}' }));
     const [r1, r2] = await Promise.all([p1, p2]);
     expect(r1.ok && r2.ok).toBe(true);
@@ -2047,7 +2582,6 @@ describe('networkSlot · 上传通道(upload,字节不进沙箱)', () => {
   const HASH_B = 'b'.repeat(64);
   const UPLOAD_URL = 'https://api.search.brave.com/api/v1/file/';
 
-  /** 两条已知媒体的假总仓:HASH_A=png 3 字节,HASH_B=mp4 5 字节;其余 null。 */
   function fakeMediaStore(): NetworkSlotDeps['readGhostMedia'] {
     return async (_ghostId: string, hash: string) => {
       if (hash === HASH_A) {
@@ -2071,7 +2605,7 @@ describe('networkSlot · 上传通道(upload,字节不进沙箱)', () => {
     const r = await slot.handleFetchRequest('web-search', {
       url: UPLOAD_URL,
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' }, // 意识乱塞的 content-type 必须被覆盖
+      headers: { 'Content-Type': 'application/json' },
       upload: { hashes: [HASH_A, HASH_B] },
     });
     expect(r.ok).toBe(true);
@@ -2083,13 +2617,11 @@ describe('networkSlot · 上传通道(upload,字节不进沙箱)', () => {
     const boundaryMatch = /^multipart\/form-data; boundary=(----cindy-ghost-[0-9a-f-]+)$/.exec(init.headers['Content-Type']);
     expect(boundaryMatch, init.headers['Content-Type']).toBeTruthy();
     const boundary = boundaryMatch![1];
-    // 两个 part + 收尾分界符;字段名缺省 file;文件名 = 指纹前 16 位 + 总仓后缀。
     expect(text).toContain(`Content-Disposition: form-data; name="file"; filename="${HASH_A.slice(0, 16)}.png"`);
     expect(text).toContain(`Content-Disposition: form-data; name="file"; filename="${HASH_B.slice(0, 16)}.mp4"`);
     expect(text).toContain('Content-Type: image/png');
     expect(text).toContain('Content-Type: video/mp4');
     expect(text.endsWith(`--${boundary}--\r\n`)).toBe(true);
-    // 文件字节原样在体内(3 字节 png 的 \x01\x02\x03)。
     expect(Array.from(init.body).join(',')).toContain('1,2,3');
   });
 
@@ -2103,7 +2635,6 @@ describe('networkSlot · 上传通道(upload,字节不进沙箱)', () => {
     expect(r.ok).toBe(true);
     const { text, init } = bodyOf(fetchImpl);
     expect(text).toContain('name="attachment"');
-    // brave 声明凭证命中本域名:X-Subscription-Token 照常注入。
     expect(init.headers['X-Subscription-Token']).toBe('BSA-secret');
   });
 
@@ -2122,14 +2653,14 @@ describe('networkSlot · 上传通道(upload,字节不进沙箱)', () => {
   it('载荷校验:非 POST/与 body 互斥/与 as:media 互斥/坏指纹/重复指纹/超条数/坏 field 一律拒', async () => {
     const { slot, fetchImpl } = makeSlot({ readGhostMedia: fakeMediaStore() });
     const bads: Array<Record<string, unknown>> = [
-      { url: UPLOAD_URL, upload: { hashes: [HASH_A] } }, // 缺省 GET
+      { url: UPLOAD_URL, upload: { hashes: [HASH_A] } },
       { url: UPLOAD_URL, method: 'DELETE', upload: { hashes: [HASH_A] } },
       { url: UPLOAD_URL, method: 'POST', body: '{}', upload: { hashes: [HASH_A] } },
       { url: UPLOAD_URL, method: 'POST', as: 'media', upload: { hashes: [HASH_A] } },
       { url: UPLOAD_URL, method: 'POST', upload: { hashes: [] } },
       { url: UPLOAD_URL, method: 'POST', upload: { hashes: ['not-a-hash'] } },
-      { url: UPLOAD_URL, method: 'POST', upload: { hashes: [HASH_A.toUpperCase()] } }, // 大写拒
-      { url: UPLOAD_URL, method: 'POST', upload: { hashes: [HASH_A, HASH_A] } }, // 重复
+      { url: UPLOAD_URL, method: 'POST', upload: { hashes: [HASH_A.toUpperCase()] } },
+      { url: UPLOAD_URL, method: 'POST', upload: { hashes: [HASH_A, HASH_A] } },
       { url: UPLOAD_URL, method: 'POST', upload: { hashes: Array.from({ length: 5 }, (_, i) => String(i).repeat(64).slice(0, 64)) } },
       { url: UPLOAD_URL, method: 'POST', upload: { hashes: [HASH_A], field: 'bad field!' } },
       { url: UPLOAD_URL, method: 'POST', upload: 'yes' },
@@ -2152,7 +2683,6 @@ describe('networkSlot · 上传通道(upload,字节不进沙箱)', () => {
     expect(r1.ok).toBe(false);
     if (!r1.ok) expect(r1.message).toContain('单文件上限');
 
-    // 每个 60MB × 3 = 180MB > 128MB 总量顶。
     const chunk = new Uint8Array(60 * 1024 * 1024);
     const total = makeSlot({
       readGhostMedia: async () => ({ buffer: chunk, mimeType: 'image/png', ext: '.png' }),
@@ -2178,7 +2708,7 @@ describe('networkSlot · 上传通道(upload,字节不进沙箱)', () => {
     const p1 = slot.handleFetchRequest('web-search', {
       url: UPLOAD_URL, method: 'POST', upload: { hashes: [HASH_A] },
     });
-    for (let i = 0; i < 10; i++) await Promise.resolve(); // 让 p1 拿到闸
+    for (let i = 0; i < 10; i++) await Promise.resolve();
     const r2 = await slot.handleFetchRequest('web-search', {
       url: UPLOAD_URL, method: 'POST', upload: { hashes: [HASH_B] },
     });
@@ -2187,7 +2717,6 @@ describe('networkSlot · 上传通道(upload,字节不进沙箱)', () => {
 
     release();
     expect((await p1).ok).toBe(true);
-    // 闸已释放:再来一单成功。
     const r3 = await slot.handleFetchRequest('web-search', {
       url: UPLOAD_URL, method: 'POST', upload: { hashes: [HASH_A] },
     });
@@ -2196,7 +2725,6 @@ describe('networkSlot · 上传通道(upload,字节不进沙箱)', () => {
 });
 
 describe('networkSlot · 多连接(connections,动态白名单 + 按 host 注入)', () => {
-  /** 连接声明 + 静态白名单并存的详单(gitlab 声明由用户在设置页添加地址)。 */
   const CONN_NETWORK: GhostNetworkNeeds = {
     hosts: ['api.search.brave.com'],
     secrets: [
@@ -2210,14 +2738,12 @@ describe('networkSlot · 多连接(connections,动态白名单 + 按 host 注入
       { key: 'gitlab', label: 'GitLab 实例', inject: { header: 'Private-Token', format: '{value}' } },
     ],
   };
-  /** 纯连接详单(hosts 为空——connections 在场时校验允许):动态地址是唯一放行域。 */
   const CONN_ONLY_NETWORK: GhostNetworkNeeds = {
     hosts: [],
     connections: [
       { key: 'gitlab', label: 'GitLab 实例', inject: { header: 'Private-Token', format: 'Bearer {value}' } },
     ],
   };
-  /** connections deps 假体:host → token 的固定映射(null = 未添加/token 缺失)。 */
   const connDeps = (
     tokens: Record<string, string | null>,
     inject: { header: string; format: string } = { header: 'Private-Token', format: '{value}' },
@@ -2227,6 +2753,33 @@ describe('networkSlot · 多连接(connections,动态白名单 + 按 host 注入
       const value = tokens[hostname];
       return value === null || value === undefined ? null : { value, ...inject };
     },
+  });
+
+  it.each(['removed', 'replaced'] as const)('closes a dynamic PAT stream when its connection is %s', async change => {
+    const tokens: Record<string, string | null> = { 'gitlab.example.com': 'synthetic-original' };
+    const connections = connDeps(tokens, CONN_ONLY_NETWORK.connections![0]!.inject);
+    const tokenFor = vi.spyOn(connections, 'tokenFor');
+    const cancel = vi.fn();
+    const fetchImpl = vi.fn().mockResolvedValueOnce(new Response(new ReadableStream({ cancel }), { headers: { 'content-type': 'text/plain' } }))
+      .mockImplementation(async () => new Response('fresh', { headers: { 'content-type': 'text/plain' } }));
+    const { slot } = makeSlot({ getGhost: () => fakeGhost({ network: CONN_ONLY_NETWORK }), connections, fetchImpl });
+    try {
+      const opened = await slot.handleFetchRequest('web-search', { url: 'https://gitlab.example.com/events', as: 'stream' });
+      expect(opened).toMatchObject({ ok: true, connectionId: expect.any(String) });
+      if (!opened.ok || !('connectionId' in opened)) return;
+      if (change === 'removed') delete tokens['gitlab.example.com'];
+      else tokens['gitlab.example.com'] = 'synthetic-replacement';
+      expect(await slot.handleNetworkRequest('web-search', { op: 'read', connectionId: opened.connectionId }))
+        .toMatchObject({ ok: false, errorCode: 'NETWORK_CONNECTION_UNAVAILABLE' });
+      expect(slot.hasInFlightRequests('web-search')).toBe(false);
+      if (change === 'replaced') {
+        tokenFor.mockClear();
+        expect(await slot.handleFetchRequest('web-search', { url: 'https://gitlab.example.com/events' })).toMatchObject({ ok: true, body: 'fresh' });
+        expect(fetchImpl.mock.calls[1]![1].headers['Private-Token']).toBe('Bearer synthetic-replacement');
+        expect(tokenFor).toHaveBeenCalledOnce();
+      }
+    } finally { await slot.disposeAll(); }
+    expect(cancel).toHaveBeenCalledOnce();
   });
 
   it('用户添加的连接地址放行并注入该地址自己的 token;意识伪造的同名头被覆盖', async () => {
@@ -2241,9 +2794,7 @@ describe('networkSlot · 多连接(connections,动态白名单 + 按 host 注入
     expect(r.ok).toBe(true);
     const sent = fetchImpl.mock.calls[0][1].headers as Record<string, string>;
     expect(sent['Private-Token']).toBe('glpat-real');
-    // 伪造值的大小写变体已被删干净(凭证头主机独占)。
     expect(sent['private-token']).toBeUndefined();
-    // 静态白名单域名照旧走 secrets 注入,不吃连接 token。
     const brave = await slot.handleFetchRequest('web-search', { url: BRAVE_URL });
     expect(brave.ok).toBe(true);
     const sentBrave = fetchImpl.mock.calls[1][1].headers as Record<string, string>;
@@ -2258,14 +2809,13 @@ describe('networkSlot · 多连接(connections,动态白名单 + 按 host 注入
     });
     for (const url of [
       'https://other.example.com/x',
-      'https://sub.gitlab.example.com/x', // 连接地址不吃通配,子域不放行
+      'https://sub.gitlab.example.com/x',
       'https://evil-gitlab.example.com/x',
     ]) {
       const r = await slot.handleFetchRequest('web-search', { url });
       expect(r.ok, url).toBe(false);
       if (!r.ok) {
         expect(r.message).toContain('白名单');
-        // 带"去设置页添加连接"指引(声明了 connections 的意识专属话术)。
         expect(r.message).toContain('添加');
       }
     }
@@ -2293,8 +2843,71 @@ describe('networkSlot · 多连接(connections,动态白名单 + 按 host 注入
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it('glab-cli 连接声明:阻断未批准实例;异步注入 Bearer 令牌并在重定向跳剥除 Authorization', async () => {
+    const glabNet: GhostNetworkNeeds = {
+      hosts: ['cdn.example.com'],
+      connections: [
+        { key: 'gitlab_conn', label: 'GitLab 实例', source: 'glab-cli', inject: { header: 'PRIVATE-TOKEN', format: '{value}' } },
+      ],
+    };
+    const asyncConns: NonNullable<NetworkSlotDeps['connections']> = {
+      hostsFor: async () => ['git.example.com'],
+      tokenFor: async (_id, host) =>
+        host === 'git.example.com'
+          ? { value: 'glab-oauth-tok', header: 'Authorization', format: 'Bearer {value}', hostManaged: true }
+          : null,
+    };
+    const unapproved = makeSlot({
+      getGhost: () => ({ ...fakeGhost({ network: glabNet }), approval: { state: 'invalid' as const } }),
+      connections: asyncConns,
+    });
+    const blocked = await unapproved.slot.handleFetchRequest('web-search', { url: 'https://git.example.com/api/v4/user' });
+    expect(blocked).toMatchObject({ ok: false, message: expect.stringContaining('glab-cli') });
+
+    const fetchImpl: ReturnType<typeof vi.fn> = vi.fn()
+      .mockImplementationOnce(async () => fakeResponse({ status: 302, headers: { location: 'https://cdn.example.com/asset' } }))
+      .mockImplementationOnce(async () => fakeResponse());
+    const { slot } = makeSlot({
+      getGhost: () => fakeGhost({ network: glabNet }),
+      fetchImpl: fetchImpl as unknown as NetworkSlotDeps['fetchImpl'],
+      connections: asyncConns,
+    });
+    const ok = await slot.handleFetchRequest('web-search', {
+      url: 'https://git.example.com/api/v4/projects',
+      headers: { Authorization: 'Bearer forged', 'PRIVATE-TOKEN': 'forged' },
+    });
+    expect(ok.ok).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const hop1 = fetchImpl.mock.calls[0][1].headers as Record<string, string>;
+    const hop2 = fetchImpl.mock.calls[1][1].headers as Record<string, string>;
+    expect(hop1['Authorization']).toBe('Bearer glab-oauth-tok');
+    expect(hop1['PRIVATE-TOKEN']).toBeUndefined();
+    expect(hop2['Authorization']).toBeUndefined();
+    expect(hop2['PRIVATE-TOKEN']).toBeUndefined();
+
+    let releaseHosts!: (hosts: string[]) => void;
+    const pendingHosts = new Promise<string[]>((resolve) => { releaseHosts = resolve; });
+    const tokenFor = vi.fn(async () => ({
+      value: 'new-owner-token', header: 'Authorization', format: 'Bearer {value}', hostManaged: true,
+    }));
+    let revision = 'rev-1';
+    const raceSlot = makeSlot({
+      getGhost: () => fakeGhost({ network: glabNet }),
+      captureRequestGuard: () => {
+        const expected = revision;
+        return () => { if (revision !== expected) throw new Error('PLUGIN_REPLACED'); };
+      },
+      connections: { hostsFor: () => pendingHosts, tokenFor },
+    });
+    const inFlight = raceSlot.slot.handleFetchRequest('web-search', { url: 'https://git.example.com/api/v4/projects' });
+    revision = 'rev-2';
+    releaseHosts(['git.example.com']);
+    expect(await inFlight).toEqual({ ok: false, message: '请求失败:PLUGIN_REPLACED' });
+    expect(tokenFor).not.toHaveBeenCalled();
+    expect(raceSlot.fetchImpl).not.toHaveBeenCalled();
+  });
+
   it('跨连接地址重定向:逐跳重验放行域,并换注目标地址自己的 token', async () => {
-    // 与 makeSlot 内部同款宽类型(mock.calls 才能按 [url, init] 下标取参)。
     const fetchImpl: ReturnType<typeof vi.fn> = vi.fn(
       async () => fakeResponse({ status: 302, headers: { location: 'https://b.example.com/next' } }),
     );
@@ -2313,7 +2926,6 @@ describe('networkSlot · 多连接(connections,动态白名单 + 按 host 注入
     const firstHeaders = fetchImpl.mock.calls[0][1].headers as Record<string, string>;
     const secondHeaders = fetchImpl.mock.calls[1][1].headers as Record<string, string>;
     expect(firstHeaders['Private-Token']).toBe('token-a');
-    // 第二跳注入的是 b.example.com 自己的 token,a 的绝不跟着走。
     expect(secondHeaders['Private-Token']).toBe('token-b');
   });
 
@@ -2333,9 +2945,6 @@ describe('networkSlot · 多连接(connections,动态白名单 + 按 host 注入
   });
 });
 
-// Handoff copies leave only through upload.handoff, scoped to the receiving instance.
-// Rule: plugin-security-and-authoring.md §4 handoff. Gap: third upload source.
-// Tier: unit with the real store; minimum inputs are one copy and a foreign instance.
 describe('Handoff file upload', async () => {
   const fs = await import('node:fs');
   const os = await import('node:os');
@@ -2360,8 +2969,6 @@ describe('Handoff file upload', async () => {
     expect(await slot.handleFetchRequest('other', upload({ handoff: [copy!.ref] }))).toMatchObject({ ok: false, errorCode: 'HANDOFF_UNAVAILABLE' });
     expect(fetchImpl).not.toHaveBeenCalled();
   });
-  // Codex 4431420859: the copy folder is user-visible, so its file can change after
-  // opening. Uploads read at most the stored size and refuse a grown or shortened copy.
   it('refuses a copy that grows or shrinks after it was opened', async () => {
     for (const change of ['grow', 'shrink'] as const) {
       const [changed] = await store.import('web-search', [{ name: `${change}.csv`, bytes: new TextEncoder().encode('1,2') }], () => {});
@@ -2380,7 +2987,6 @@ describe('Handoff file upload', async () => {
       expect(fetchImpl).not.toHaveBeenCalled();
     }
   });
-  // Sliding expiry: a successful upload is a use and renews the copy for 7 days.
   it('renews the copy after a successful upload', async () => {
     const day = 24 * 60 * 60_000;
     const clock = { now: 0 };
@@ -2401,8 +3007,6 @@ describe('Handoff file upload', async () => {
   });
 });
 
-// B4/B6 production slot: the missing cases are Library streams and transport reuse.
-// tier: unit; minimum failure inputs are a two-chunk response and an over-limit header.
 describe('Library file transfer', () => {
   const libraryGhost = () => { const ghost = fakeGhost(); ghost.manifest.library = true; return ghost; };
   it('uses the normal authenticated POST for Library multipart and reports separate phases', async () => {
@@ -2445,8 +3049,6 @@ describe('Library file transfer', () => {
   });
 });
 
-// Regression for Node-held bearer + Host-granted multipart (unit/DI). Existing
-// upload tests use vault headers and do not exercise the private Node boundary.
 describe('private Node authenticated uploads', () => {
   const url = 'https://api.search.brave.com/upload';
   const token = '11111111-2222-4333-8444-555555555555';
@@ -2489,16 +3091,6 @@ describe('private Node authenticated uploads', () => {
   });
 });
 
-// 测试价值(MCP Apps 手册头)
-// - 生产入口与可观察结果：handleFetchRequest 实际发给 fetchImpl / fetchPublicImpl 的请求头；
-//   resolver 用 createMcpAppsManualResolver 的生产实现(版本号 + sha256 拼 CDN 地址)。
-// - 规则依据：plugin-network.md「MCP Apps 手册头」——按 mcpApps.ui 的模型可见工具默认带、
-//   mcpAppsManual 显式覆盖、插件自带同名头剥除、只发往 network 已声明主机(逐跳重判)、
-//   开发版 0.0.0 不带。
-// - 现有覆盖缺口：此前没有任何 Host 自动附加的非凭证请求头。
-// - 最小失败输入：app-only 工具调用、mcpAppsManual:false、插件伪造的小写同名头、
-//   302 跳到未声明主机、appVersion 0.0.0。
-// - tier：unit(纯 DI 假 fetch，无 Electron)。
 describe('networkSlot · MCP Apps 手册头', () => {
   const MANUAL = new TextEncoder().encode('# manual\n');
   const SHA = 'f'.repeat(64);
@@ -2597,5 +3189,257 @@ describe('networkSlot · MCP Apps 手册头', () => {
     const { slot, fetchImpl } = setup();
     expect(await slot.handleFetchRequest('pages', { url: 'https://api.example.com/view', mcpAppsManual: 'yes' })).toMatchObject({ ok: false });
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+it('routes deferred download hosts to installation review instead of normal networking', async () => {
+  const ghost = { ...fakeGhost({ network: null }), deferredDownloadHosts: ['downloads.factory.ai'] };
+  const onDeferredNetworkAccess = vi.fn();
+  const h = makeSlot({ getGhost: () => ghost, onDeferredNetworkAccess });
+  expect(await h.slot.handleFetchRequest('web-search', { url: 'https://downloads.factory.ai/file' }))
+    .toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+  expect(await h.slot.handleNetworkRequest('web-search', { op: 'open', url: 'wss://downloads.factory.ai/events' }))
+    .toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+  expect(onDeferredNetworkAccess.mock.calls).toEqual([[ghost], [ghost]]);
+  expect(h.fetchImpl).not.toHaveBeenCalled();
+  expect(h.fetchPublicImpl).not.toHaveBeenCalled();
+  expect(h.readSecret).not.toHaveBeenCalled();
+});
+
+describe('networkSlot · 路线 A 通用文件传输能力', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { GhostHandoffStore } = await import('../handoffStore');
+
+  it('允许 5 MiB 以内的文本/JSON Base64 请求体并拦截超限请求', async () => {
+    const { slot, fetchImpl } = makeSlot();
+    const smallImageJson = JSON.stringify({ contentBytes: 'A'.repeat(700 * 1024) });
+    expect(await slot.handleFetchRequest('web-search', {
+      url: 'https://api.search.brave.com/attachments',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: smallImageJson,
+    })).toMatchObject({ ok: true });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    const overLimit = 'a'.repeat(GHOST_FETCH_BODY_MAX_BYTES + 1);
+    expect(await slot.handleFetchRequest('web-search', {
+      url: 'https://api.search.brave.com/attachments',
+      method: 'POST',
+      body: overLimit,
+    })).toMatchObject({ ok: false });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it('rawFile 支持 handoff 分段 PUT/PATCH、保留 Content-Range 并在 2xx 后续期', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ghost-rawfile-handoff-'));
+    try {
+      const day = 24 * 60 * 60_000;
+      const clock = { now: 0 };
+      const store = new GhostHandoffStore({ root: () => root, now: () => clock.now });
+      const [copy] = await store.import('web-search', [{ name: 'payload.bin', bytes: new TextEncoder().encode('abcdefghij') }], () => {});
+      clock.now = 6 * day;
+      const { slot, fetchImpl } = makeSlot({
+        readHandoffFileRange: (id, ref, offset, length, maxBytes) => store.readRange(id, ref, offset, length, maxBytes),
+        touchHandoffFiles: (id, refs) => store.touch(id, refs),
+      });
+      const res = await slot.handleFetchRequest('web-search', {
+        url: 'https://api.search.brave.com/upload-session',
+        method: 'PUT',
+        headers: { 'Content-Range': 'bytes 2-5/10', 'Content-Type': 'application/octet-stream' },
+        rawFile: { ref: copy!.ref, offset: 2, length: 4 },
+      });
+      expect(res).toMatchObject({ ok: true });
+      const call = (fetchImpl.mock.calls as unknown as [string, { method: string; headers: Record<string, string>; body: Uint8Array }][])[0]!;
+      expect(call[1].method).toBe('PUT');
+      expect(call[1].headers['Content-Range']).toBe('bytes 2-5/10');
+      expect(call[1].headers['Content-Type']).toBe('application/octet-stream');
+      expect(new TextDecoder().decode(call[1].body)).toBe('cdef');
+      expect((await store.list('web-search')).find((item) => item.ref === copy!.ref)?.expiresAt).toBe(13 * day);
+      expect(await slot.handleFetchRequest('web-search', {
+        url: 'https://api.search.brave.com/upload-session',
+        method: 'GET',
+        rawFile: { ref: copy!.ref },
+      })).toMatchObject({ ok: false });
+      expect(await slot.handleFetchRequest('web-search', {
+        url: 'https://api.search.brave.com/upload-session',
+        method: 'PUT',
+        rawFile: { ref: copy!.ref, offset: 8, length: 5 },
+      })).toMatchObject({ ok: false, errorCode: 'RANGE_INVALID' });
+      expect(await slot.handleFetchRequest('web-search', {
+        url: 'https://api.search.brave.com/upload-session',
+        method: 'PUT',
+        rawFile: { ref: copy!.ref, offset: 0, length: GHOST_FETCH_RAW_FILE_MAX_BYTES + 1 },
+      })).toMatchObject({ ok: false, errorCode: 'TOO_LARGE', limitBytes: GHOST_FETCH_RAW_FILE_MAX_BYTES });
+      expect(await slot.handleFetchRequest('other', {
+        url: 'https://api.search.brave.com/upload-session',
+        method: 'PUT',
+        rawFile: { ref: copy!.ref },
+      })).toMatchObject({ ok: false, errorCode: 'HANDOFF_UNAVAILABLE' });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rawFile 支持 library 分段读取与 cindy-media 切片并校验权限', async () => {
+    const libraryGhost = fakeGhost();
+    libraryGhost.manifest.library = true;
+    const readLibraryFile = vi.fn<NonNullable<NetworkSlotDeps['readLibraryFile']>>(async (_id, _p, _sig, rangeHeader) => {
+      if (rangeHeader === 'bytes=1-3') {
+        return new Response(new TextEncoder().encode('123'), {
+          status: 206,
+          headers: { 'Content-Type': 'application/pdf', 'Content-Length': '3' },
+        });
+      }
+      return new Response(null, { status: 416 });
+    });
+    const hash = 'a'.repeat(64);
+    const readGhostMedia = vi.fn<NetworkSlotDeps['readGhostMedia']>(async () => {
+      throw new Error('must not read full media blob');
+    });
+    const readGhostMediaRange = vi.fn<NonNullable<NetworkSlotDeps['readGhostMediaRange']>>(async (_id, h, offset, length) => {
+      if (h !== hash) return null;
+      if (offset === 99) return 'range_invalid';
+      if (offset === 0 && length === undefined) return 'too_large';
+      return { bytes: new TextEncoder().encode('456'), totalSize: 10, mimeType: 'image/png' };
+    });
+    const { slot, fetchImpl } = makeSlot({
+      getGhost: (id) => (id === 'web-search' ? libraryGhost : null),
+      readLibraryFile,
+      readGhostMedia,
+      readGhostMediaRange,
+    });
+    expect(await slot.handleFetchRequest('web-search', {
+      url: 'https://api.search.brave.com/upload',
+      method: 'PATCH',
+      rawFile: { ref: 'library:docs/a.pdf', offset: 1, length: 3 },
+    })).toMatchObject({ ok: true });
+    expect(readLibraryFile).toHaveBeenCalledWith('web-search', 'docs/a.pdf', expect.any(AbortSignal), 'bytes=1-3');
+    const libCall = (fetchImpl.mock.calls as unknown as [string, { headers: Record<string, string>; body: Uint8Array }][])[0]!;
+    expect(libCall[1].headers['Content-Type']).toBe('application/pdf');
+    expect(new TextDecoder().decode(libCall[1].body)).toBe('123');
+    expect(await slot.handleFetchRequest('web-search', {
+      url: 'https://api.search.brave.com/upload',
+      method: 'PUT',
+      rawFile: { ref: 'library:docs/a.pdf', offset: 99, length: 2 },
+    })).toMatchObject({ ok: false, errorCode: 'RANGE_INVALID' });
+    expect(await slot.handleFetchRequest('web-search', {
+      url: 'https://api.search.brave.com/upload',
+      method: 'PUT',
+      rawFile: { ref: `cindy-media:${hash}`, offset: 4, length: 3 },
+    })).toMatchObject({ ok: true });
+    expect(readGhostMedia).not.toHaveBeenCalled();
+    expect(readGhostMediaRange).toHaveBeenCalledWith('web-search', hash, 4, 3, GHOST_FETCH_RAW_FILE_MAX_BYTES, expect.any(AbortSignal));
+    const mediaCall = (fetchImpl.mock.calls as unknown as [string, { headers: Record<string, string>; body: Uint8Array }][])[1]!;
+    expect(mediaCall[1].headers['Content-Type']).toBe('image/png');
+    expect(new TextDecoder().decode(mediaCall[1].body)).toBe('456');
+    expect(await slot.handleFetchRequest('web-search', {
+      url: 'https://api.search.brave.com/upload',
+      method: 'PUT',
+      rawFile: { ref: `cindy-media:${hash}`, offset: 99, length: 2 },
+    })).toMatchObject({ ok: false, errorCode: 'RANGE_INVALID' });
+    expect(await slot.handleFetchRequest('web-search', {
+      url: 'https://api.search.brave.com/upload',
+      method: 'PUT',
+      rawFile: { ref: `cindy-media:${hash}` },
+    })).toMatchObject({ ok: false, errorCode: 'TOO_LARGE', limitBytes: GHOST_FETCH_RAW_FILE_MAX_BYTES });
+  });
+
+  it('auth:none 跳过托管凭证注入、剥除声明凭证头且不在 401 时重试', async () => {
+    const fetchImpl = vi.fn<NetworkSlotDeps['fetchImpl']>()
+      .mockResolvedValueOnce(fakeResponse({ status: 307, headers: { location: 'https://api.tavily.com/upload-part' } }))
+      .mockResolvedValueOnce(fakeResponse({ status: 401, body: '{"error":"expired"}' }));
+    const { slot } = makeSlot({ fetchImpl });
+    const res = await slot.handleFetchRequest('web-search', {
+      url: 'https://api.search.brave.com/upload-part',
+      method: 'PUT',
+      auth: 'none',
+      headers: { 'X-Subscription-Token': 'forged', Authorization: 'Bearer forged' },
+      body: 'chunk',
+    });
+    expect(res).toMatchObject({ ok: true, status: 401 });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const firstHeaders = (fetchImpl.mock.calls as unknown as [string, { headers: Record<string, string> }][])[0]![1].headers;
+    const secondHeaders = (fetchImpl.mock.calls as unknown as [string, { headers: Record<string, string> }][])[1]![1].headers;
+    expect(firstHeaders['X-Subscription-Token']).toBeUndefined();
+    expect(firstHeaders['Authorization']).toBeUndefined();
+    expect(secondHeaders['Authorization']).toBeUndefined();
+    expect(await slot.handleFetchRequest('web-search', {
+      url: 'https://evil.example.com/upload',
+      method: 'PUT',
+      auth: 'none',
+    })).toMatchObject({ ok: false });
+    expect(await slot.handleFetchRequest('web-search', {
+      url: 'https://api.search.brave.com/upload',
+      auth: 'invalid',
+    })).toMatchObject({ ok: false });
+  });
+
+  it('可续传响应头透传 range/upload-offset/tus-resumable，308 不跳转，location 仅在合法 200/201 暴露', async () => {
+    const fetchImpl = vi.fn<NetworkSlotDeps['fetchImpl']>()
+      .mockResolvedValueOnce(fakeResponse({
+        status: 201,
+        headers: {
+          'content-type': 'application/json',
+          location: 'https://api.tavily.com/uploads/sess-1',
+          'upload-offset': '0',
+          'tus-resumable': '1.0.0',
+        },
+        body: '{}',
+      }))
+      .mockResolvedValueOnce(fakeResponse({
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          location: 'https://evil.example.com/steal',
+        },
+        body: '{}',
+      }))
+      .mockResolvedValueOnce(fakeResponse({
+        status: 308,
+        headers: {
+          'content-type': 'text/plain',
+          range: 'bytes=0-524287',
+        },
+        body: '',
+      }))
+      .mockResolvedValueOnce(fakeResponse({
+        status: 307,
+        headers: { location: 'https://api.tavily.com/v2/init' },
+      }))
+      .mockResolvedValueOnce(fakeResponse({
+        status: 201,
+        headers: {
+          'content-type': 'application/json',
+          location: 'session/1',
+        },
+        body: '{}',
+      }));
+    const { slot } = makeSlot({ fetchImpl });
+    const created = await slot.handleFetchRequest('web-search', { url: 'https://api.search.brave.com/init', method: 'POST' });
+    expect(created).toMatchObject({
+      ok: true,
+      status: 201,
+      headers: {
+        location: 'https://api.tavily.com/uploads/sess-1',
+        'upload-offset': '0',
+        'tus-resumable': '1.0.0',
+      },
+    });
+    const blockedLoc = await slot.handleFetchRequest('web-search', { url: 'https://api.search.brave.com/init', method: 'POST' });
+    expect(blockedLoc).toMatchObject({ ok: true, status: 200 });
+    if (blockedLoc.ok) expect(blockedLoc.headers.location).toBeUndefined();
+    const resume = await slot.handleFetchRequest('web-search', { url: 'https://api.search.brave.com/upload', method: 'PUT', body: 'part' });
+    expect(resume).toMatchObject({
+      ok: true,
+      status: 308,
+      headers: { range: 'bytes=0-524287' },
+    });
+    const redirectedRelative = await slot.handleFetchRequest('web-search', { url: 'https://api.search.brave.com/api/init', method: 'POST' });
+    expect(redirectedRelative).toMatchObject({
+      ok: true,
+      status: 201,
+      headers: { location: 'https://api.tavily.com/v2/session/1' },
+    });
   });
 });

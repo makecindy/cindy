@@ -1,14 +1,14 @@
-/** Test value: real branchSync entry points must fetch one ref and only fast-forward.
- * No previous suite covers this manual action. Minimal inputs: one bare remote,
- * two diverging commits / an overlapping dirty file / a branch in another checkout.
- * Tier: git-integration (real Git ref/index/worktree semantics, no network).
- */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { readBranchSyncStatus, readOriginDefaultBranch, syncBranch } from '../branchSync';
+import {
+  readBranchSyncStatus,
+  readOriginDefaultBranch,
+  syncBranch,
+  tryFastForwardDefaultBranchAfterMerge,
+} from '../branchSync';
 import * as gitModule from '../gitExec';
 vi.mock('../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
@@ -45,8 +45,6 @@ function commit(cwd: string, file: string, content: string) {
 }
 beforeAll(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-branch-sync-'));
-  // Git for Windows does not accept Node's \\.\nul as a config file. An empty
-  // fixture also isolates production syncBranch calls from the user's config.
   fs.writeFileSync(path.join(root, 'gitconfig'), '');
   vi.stubEnv('GIT_CONFIG_GLOBAL', path.join(root, 'gitconfig'));
   vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
@@ -66,6 +64,8 @@ function fixture() {
   const branch = `case-${++sequence}`;
   const repo = path.join(root, branch);
   git(root, 'clone', remote, repo);
+  git(repo, 'config', 'user.name', 'Cindy Test');
+  git(repo, 'config', 'user.email', 'test@example.invalid');
   git(repo, 'checkout', '-b', branch);
   git(repo, 'push', '-u', 'origin', branch);
   git(seed, 'checkout', '-B', branch, 'main');
@@ -91,9 +91,6 @@ it('fetches and fast-forwards the checked-out branch while preserving unrelated 
   expect(fs.readFileSync(path.join(f.repo, 'keep'), 'utf8')).toBe('uncommitted');
   expect(result.status.dirtyFiles).toBe(1);
 });
-// Regression: unpack-objects is silent while receiving a single large blob.
-// The real sync entry must select a receiver that emits byte progress even for
-// fewer than 100 objects; fake progress tests cannot detect the wrong Git mode.
 it('reports receiving progress for a small object count instead of silently unpacking it', async () => {
   const f = fixture();
   f.advance();
@@ -196,6 +193,19 @@ it('falls back to origin/same-name without upstream configuration; disables miss
   fs.writeFileSync(path.join(f.repo, 'dirty-without-remote'), 'user changes');
   expect((await syncBranch(f.req)).status).toMatchObject({ blocked: 'no-remote', dirtyFiles: 1 });
 });
+it('runs checkout authorization before Git probes that checkout', async () => {
+  const fixtureRepo = fixture();
+  const denied = new Error('checkout authorization denied');
+  const resolveAuthorizedCheckout = vi.fn(async () => { throw denied; });
+  const gitExec = vi.spyOn(gitModule, 'gitExec');
+  try {
+    await expect(readBranchSyncStatus(fixtureRepo.req, { readOnly: true, resolveAuthorizedCheckout })).rejects.toBe(denied);
+    expect(resolveAuthorizedCheckout).toHaveBeenCalledOnce();
+    expect(gitExec.mock.calls.some(([args]) => args.includes('status') || args.includes('--git-common-dir'))).toBe(false);
+  } finally {
+    gitExec.mockRestore();
+  }
+});
 it('uses a valid origin/HEAD, otherwise main then master, and never upstream', async () => {
   const f = fixture();
   git(f.repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${f.branch}`);
@@ -243,9 +253,6 @@ it('disables a branch with no upstream when only a non-origin remote is configur
   expect((await readBranchSyncStatus(f.req)).blocked).toBe('no-remote');
 });
 
-// PR #7059 regressions, git-integration tier: preflight checks alone cannot
-// protect duplicate checkouts, ignored local files, or a checkout before writing.
-// Existing clean/dirty fast-forward cases do not exercise these Git behaviors.
 it('refuses a branch forced into multiple worktrees without changing either checkout', async () => {
   const f = fixture();
   const checkout = path.join(root, 'duplicate-checkout');
@@ -310,4 +317,117 @@ it('refuses an unchecked-branch write if another worktree checks it out after pr
   } finally {
     spy.mockRestore();
   }
+});
+
+it('detects conflict-free divergence with merge-tree and rebases cleanly when strategy=rebase', async () => {
+  const f = fixture();
+  f.advance('remote-file');
+  commit(f.repo, 'local-file', 'local non-overlapping commit');
+  git(f.repo, 'fetch', 'origin');
+
+  const preflight = await readBranchSyncStatus(f.req);
+  expect(preflight).toMatchObject({
+    blocked: 'diverged',
+    ahead: 1,
+    behind: 1,
+    divergedConflict: false,
+  });
+
+  expect(await syncBranch(f.req)).toMatchObject({ updated: 0, status: { blocked: 'diverged' } });
+
+  const synced = await syncBranch({ ...f.req, strategy: 'rebase' });
+  expect(synced).toMatchObject({
+    updated: 1,
+    syncedMode: 'rebase',
+    status: { ahead: 1, behind: 0 },
+  });
+  expect(synced.status.blocked).toBeUndefined();
+  expect(fs.existsSync(path.join(f.repo, 'remote-file'))).toBe(true);
+  expect(fs.existsSync(path.join(f.repo, 'local-file'))).toBe(true);
+});
+
+it('reports conflicting paths via merge-tree and refuses rebase without leaving rebase in progress', async () => {
+  const f = fixture();
+  f.advance('base');
+  const before = commit(f.repo, 'base', 'local conflicting change');
+  git(f.repo, 'fetch', 'origin');
+
+  const preflight = await readBranchSyncStatus(f.req);
+  expect(preflight).toMatchObject({
+    blocked: 'diverged',
+    divergedConflict: true,
+    divergedConflictFiles: ['base'],
+  });
+
+  const attempted = await syncBranch({ ...f.req, strategy: 'rebase' });
+  expect(attempted).toMatchObject({
+    updated: 0,
+    status: { blocked: 'diverged', divergedConflict: true },
+  });
+  expect(git(f.repo, 'rev-parse', 'HEAD')).toBe(before);
+  expect(fs.existsSync(path.join(f.repo, '.git', 'rebase-merge'))).toBe(false);
+});
+
+it('keeps an ignored file when the remote starts tracking its path', async () => {
+  const f = fixture();
+  commit(f.repo, '.gitignore', 'config.json\n');
+  fs.writeFileSync(path.join(f.repo, 'config.json'), 'private local config');
+  f.advance('config.json');
+  const local = commit(f.repo, 'local-file', 'local change');
+  git(f.repo, 'fetch', 'origin');
+  expect(await readBranchSyncStatus(f.req)).toMatchObject({ blocked: 'diverged', divergedConflict: true });
+  expect(await syncBranch({ ...f.req, strategy: 'rebase' })).toMatchObject({ updated: 0 });
+  expect(git(f.repo, 'rev-parse', 'HEAD')).toBe(local);
+  expect(fs.readFileSync(path.join(f.repo, 'config.json'), 'utf8')).toBe('private local config');
+});
+
+it('refuses automatic rebase of local merge commits', async () => {
+  const f = fixture();
+  git(f.repo, 'checkout', '-b', 'side');
+  commit(f.repo, 'side-file', 'side change');
+  git(f.repo, 'checkout', f.branch);
+  git(f.repo, 'merge', '--no-ff', 'side', '-m', 'merge side');
+  const local = git(f.repo, 'rev-parse', 'HEAD');
+  f.advance('remote-file');
+  git(f.repo, 'fetch', 'origin');
+  expect(await readBranchSyncStatus(f.req)).toMatchObject({ blocked: 'diverged', divergedConflict: true });
+  expect(await syncBranch({ ...f.req, strategy: 'rebase' })).toMatchObject({ updated: 0 });
+  expect(git(f.repo, 'rev-parse', 'HEAD')).toBe(local);
+});
+
+it('auto fast-forwards clean default branch after merge and skips dirty or ahead checkouts', async () => {
+  const repo = path.join(root, `auto-ff-${++sequence}`);
+  git(root, 'clone', remote, repo);
+  git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+
+  git(seed, 'checkout', 'main');
+  const nextSha = commit(seed, 'merged-pr.txt', 'merged PR commit');
+  git(seed, 'push', 'origin', 'main');
+
+  const dirtyBefore = git(repo, 'rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(repo, 'scratch.txt'), 'uncommitted');
+  expect(await tryFastForwardDefaultBranchAfterMerge(repo)).toEqual({
+    status: 'skipped',
+    reason: 'dirty',
+  });
+  expect(git(repo, 'rev-parse', 'HEAD')).toBe(dirtyBefore);
+
+  fs.unlinkSync(path.join(repo, 'scratch.txt'));
+  expect(await tryFastForwardDefaultBranchAfterMerge(repo, async () => true)).toEqual({
+    status: 'skipped', reason: 'busy',
+  });
+  expect(git(repo, 'rev-parse', 'HEAD')).toBe(dirtyBefore);
+  expect(await tryFastForwardDefaultBranchAfterMerge(repo)).toEqual({
+    status: 'updated',
+    branch: 'main',
+    updated: 1,
+  });
+  expect(git(repo, 'rev-parse', 'HEAD')).toBe(nextSha);
+
+  const aheadSha = commit(repo, 'local-unpushed.txt', 'unpushed');
+  expect(await tryFastForwardDefaultBranchAfterMerge(repo)).toEqual({
+    status: 'skipped',
+    reason: 'ahead',
+  });
+  expect(git(repo, 'rev-parse', 'HEAD')).toBe(aheadSha);
 });

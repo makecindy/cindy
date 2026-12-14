@@ -86,6 +86,23 @@ describe('mobile controllable device filter', () => {
     expect(items.find((item) => item.device.deviceId === 'offline')?.statusDetail).toContain('10 分钟前在线');
   });
 
+  it('uses singular and plural last-seen times for offline computers in English', async () => {
+    const previousLanguage = i18n.language;
+    try {
+      await i18n.changeLanguage('en');
+      const lastSeen = Date.UTC(2026, 0, 1);
+      const offline = device({ online: false, lastSeenAt: new Date(lastSeen).toISOString() });
+      const label = (minutes: number) => toDeviceListItems([offline], lastSeen + minutes * 60_000)[0].statusDetail;
+      expect([1, 2, 60, 120, 1440, 2880].map(label)).toEqual([
+        'Online 1 minute ago', 'Online 2 minutes ago',
+        'Online 1 hour ago', 'Online 2 hours ago',
+        'Online 1 day ago', 'Online 2 days ago',
+      ]);
+    } finally {
+      await i18n.changeLanguage(previousLanguage);
+    }
+  });
+
   it('defaults the visible list to controllable devices while keeping unavailable diagnostics behind a toggle', () => {
     const items = toDeviceListItems([
       device({ deviceId: 'disabled', name: 'A disabled', remoteControlEnabled: false }),
@@ -169,9 +186,6 @@ describe('mobile controllable device filter', () => {
   });
 });
 describe('directory display budget observation', () => {
-  // HomeSurface uses this production scheduler after render observes expiry.
-  // A new REST source or account can replace the budget before the microtask;
-  // the old callback must not clear that new directory. tier: unit, no real wait.
   it('does not retire a replacement directory from an older render observation', async () => {
     const budget = { token: 1, owner: 1, expired: true, retired: false, retireScheduled: false };
     const retired: Array<[number, number]> = [];
@@ -185,9 +199,6 @@ describe('directory display budget observation', () => {
     await Promise.resolve();
     expect(retired).toEqual([[2, 2]]);
   });
-  // 测试价值：HomeSurface 的 render 投影用同一观察函数；墙钟/单调钟任一越过绝对
-  // deadline 即 sticky 到期，回拨不复活，旧端无 deadline 保持原生命周期。
-  // tier：unit（受控 clock，无计时器依赖）。
   it('latches either absolute clock and survives a rollback', () => {
     const wall = { wallUntil: 1_000, monoUntil: 999_999, expired: false };
     expect(observeDirectoryBudgetExpiry(wall, 999, 0)).toBe(false);

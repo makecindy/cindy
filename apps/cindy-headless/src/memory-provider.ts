@@ -6,7 +6,6 @@ export interface MemoryMcpProviderOptions {
   logger?: Logger;
 }
 
-/** Headless-only adapter around Cindy's existing Maker Memory MCP factory. */
 export function createMemoryMcpProvider(options: MemoryMcpProviderOptions): McpProvider {
   return {
     name: 'cindy_memory',

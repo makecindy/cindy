@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createInstance } from 'i18next';
 import type {
   BillingPaymentOrder,
+  BillingPurchasedGiftCard,
+  BillingPurchasedGiftCardCode,
   BillingSubscription,
   BillingSubscriptionPortalResult,
+  BillingTaxInvoice,
 } from '../../../../shared/billing';
 
 import en from '../../../i18n/locales/en/common.json';
@@ -27,8 +30,6 @@ const billingLocales = {
   ...invoiceLocales, de, es, fr, 'pt-BR': ptBR, 'pt-PT': ptPT,
   'zh-Hans-x-lzh': zhHansLzh, 'zh-Hant-x-lzh': zhHantLzh,
 };
-// The page formats period ends in the machine's local time zone. Build the instants that
-// tests read back as a calendar date from local noon, so the date holds in every zone.
 const localNoon = (year: number, month: number, day: number) => new Date(year, month - 1, day, 12).toISOString();
 
 const i18n = createInstance();
@@ -57,10 +58,6 @@ const modelCatalogMocks = vi.hoisted(() => ({
 
 const authState = vi.hoisted(() => ({ dataOwnerId: 'account-fixture' as string | null }));
 
-/**
- * 计费页只用 useSearchParams 消费 `?intent=topup|subscribe|plan-change` 深链，不需要真的挂 Router：
- * 用一个可读写的 URLSearchParams 替身，既能驱动深链分支，也能断言参数被摘除。
- */
 const routerState = vi.hoisted(() => ({ search: '' as string }));
 
 const checkout = {
@@ -94,6 +91,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
       if (
         [
           'billing.settings.supportHint',
+          'billing.usage.promotionalDetails.rolloverName',
           'billing.orders.invoice.personalInvoicePolicy',
           'billing.orders.invoice.invoiceTitleHint',
           'billing.orders.invoice.emailSubject',
@@ -119,8 +117,6 @@ vi.mock('@/features/feature-context', () => ({
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ dataOwnerId: authState.dataOwnerId }),
 }));
-// 只覆写 useSearchParams(深链 ?intent=topup 的读写口),其余导出保留真实实现 ——
-// 全量替换会让后续用到 Link / useNavigate 等导出的用例拿到 undefined 才炸在别处。
 vi.mock('react-router-dom', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-router-dom')>()),
   useSearchParams: () => [
@@ -139,8 +135,6 @@ vi.mock('@/lib/toast', () => ({
     success: uiMocks.toastSuccess,
   },
 }));
-// 只替换 hook 本身:同模块的 phaseForOrder 是纯函数,订单记录的状态文案刻意复用它
-// (支付弹窗与列表必须由同一个判据推导),整模块 mock 掉会把那条依赖一起挖空。
 vi.mock('../useBillingCheckout', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../useBillingCheckout')>()),
   useBillingCheckout: () => checkout,
@@ -149,7 +143,13 @@ vi.mock('qrcode', () => ({
   toDataURL: vi.fn(async () => 'data:image/png;base64,fixture'),
 }));
 
-import { BillingPage } from '../BillingPage';
+import { BillingPage, PURCHASED_CARDS_RETRY_DELAYS_MS } from '../BillingPage';
+import {
+  EMAIL_REFRESH_DELAY_MS,
+  EMAIL_REFRESH_MAX_PAGES,
+  EMAIL_REFRESH_MAX_ROUNDS,
+  usePurchasedGiftCards,
+} from '../usePurchasedGiftCards';
 import * as QRCode from 'qrcode';
 
 beforeEach(async () => {
@@ -439,6 +439,7 @@ describe('BillingPage remote catalog rendering', () => {
           getCurrentSubscription: vi.fn(async () => ({ subscription: null })),
           listOrders: vi.fn(async () => ({ orders: [], nextCursor: null })),
           listPaymentHistory: vi.fn(async () => ({ records: [], nextCursor: null })),
+          listPurchasedGiftCards: vi.fn(async () => ({ cards: [], nextCursor: null, emailSupported: false })),
           openPaymentRedirect: vi.fn(async () => ({ success: true })),
         },
         maker: {
@@ -447,6 +448,13 @@ describe('BillingPage remote catalog rendering', () => {
         openExternal: vi.fn(),
       },
     });
+  });
+
+  it('opens Usage history from the balance usage section', async () => {
+    routerState.search = 'tab=billing';
+    render(<BillingPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'billing.usage.viewUsage' }));
+    expect(routerState.search).toBe('tab=usage');
   });
 
   it('shows the server ledger total and all three balance pools', async () => {
@@ -665,12 +673,13 @@ describe('BillingPage remote catalog rendering', () => {
     expect(screen.queryByText((text) => text.startsWith('billing.recovery'))).toBeNull();
   });
 
-  it('shows usage progress and each promotional grant with its own state and expiry', async () => {
+  it('sorts active grants first and each group by expiry while preserving usage details', async () => {
+    const now = Date.now();
     window.electronAPI.billing.getCreditUsage = vi.fn(async () => ({
-      available: '66',
+      available: '68',
       plan: { remaining: '40', used: '60', total: '100' },
       purchased: { remaining: '20', used: '30', total: '50' },
-      promotional: { remaining: '6', used: '6', total: '12' },
+      promotional: { remaining: '8', used: '6', total: '14' },
       promotionalGrants: [
         {
           grantId: 'welcome',
@@ -678,7 +687,7 @@ describe('BillingPage remote catalog rendering', () => {
           originalAmount: '10',
           usedAmount: '4',
           remainingAmount: '6',
-          expiresAt: '2026-08-01T00:00:00Z',
+          expiresAt: new Date(now + 3 * 86_400_000).toISOString(),
           state: 'active' as const,
         },
         {
@@ -687,7 +696,7 @@ describe('BillingPage remote catalog rendering', () => {
           originalAmount: '2',
           usedAmount: '2',
           remainingAmount: '0',
-          expiresAt: '2026-08-02T00:00:00Z',
+          expiresAt: new Date(now + 86_400_000).toISOString(),
           state: 'depleted' as const,
         },
         {
@@ -696,7 +705,7 @@ describe('BillingPage remote catalog rendering', () => {
           originalAmount: '5',
           usedAmount: '1.25',
           remainingAmount: '0',
-          expiresAt: '2026-07-01T00:00:00Z',
+          expiresAt: new Date(now).toISOString(),
           state: 'expired' as const,
         },
         {
@@ -705,8 +714,17 @@ describe('BillingPage remote catalog rendering', () => {
           originalAmount: '3',
           usedAmount: '0.5',
           remainingAmount: '0',
-          expiresAt: '2026-08-03T00:00:00Z',
+          expiresAt: new Date(now + 2 * 86_400_000).toISOString(),
           state: 'voided' as const,
+        },
+        {
+          grantId: 'active-sooner',
+          displayName: 'Active sooner',
+          originalAmount: '2',
+          usedAmount: '0',
+          remainingAmount: '2',
+          expiresAt: new Date(now + 2 * 86_400_000).toISOString(),
+          state: 'active' as const,
         },
       ],
       promotionalGrantsComplete: true,
@@ -719,19 +737,29 @@ describe('BillingPage remote catalog rendering', () => {
     render(<BillingPage />);
 
     expect(await screen.findByText('Welcome grant')).toBeTruthy();
+    expect(screen.getByText('Depleted grant')).toBeTruthy();
+    expect(screen.getByText('Voided grant')).toBeTruthy();
+    expect(screen.getAllByRole('listitem')).toHaveLength(5);
     expect(screen.getByText('billing.usage.promotionalDetails.unnamed')).toBeTruthy();
-    expect(screen.getByText('billing.usage.promotionalDetails.states.active')).toBeTruthy();
+    expect(screen.getAllByText('billing.usage.promotionalDetails.states.active')).toHaveLength(2);
     expect(screen.getByText('billing.usage.promotionalDetails.states.depleted')).toBeTruthy();
     expect(screen.getByText('billing.usage.promotionalDetails.states.expired')).toBeTruthy();
     expect(screen.getByText('billing.usage.promotionalDetails.states.voided')).toBeTruthy();
 
-    const grantRows = within(screen.getByRole('list')).getAllByRole('listitem');
+    const grantRows = screen.getAllByRole('listitem');
+    for (const [index, name] of [
+      'Active sooner', 'Welcome grant', 'billing.usage.promotionalDetails.unnamed',
+      'Depleted grant', 'Voided grant',
+    ].entries()) {
+      expect(within(grantRows[index]).getByText(name)).toBeTruthy();
+    }
     const formatter = new Intl.NumberFormat('en', { style: 'currency', currency: 'CNY' });
     for (const [row, usedAmount] of [
-      [grantRows[0], 4],
-      [grantRows[1], 2],
+      [grantRows[0], 0],
+      [grantRows[1], 4],
       [grantRows[2], 1.25],
-      [grantRows[3], 0.5],
+      [grantRows[3], 2],
+      [grantRows[4], 0.5],
     ] as const) {
       const usedLabel = within(row).getByText('billing.usage.promotionalDetails.used');
       expect(usedLabel.nextElementSibling?.textContent).toBe(formatter.format(usedAmount));
@@ -743,6 +771,177 @@ describe('BillingPage remote catalog rendering', () => {
     expect(screen.queryByText(legacyWarningKey)).toBeNull();
     expect(screen.getAllByRole('progressbar')).toHaveLength(3);
     expect(window.electronAPI.billing.getBalance).not.toHaveBeenCalled();
+  });
+
+  it.each([21, 30])('pages %s grants from the title with disabled boundary buttons and no extra requests', async (count) => {
+    window.electronAPI.billing.getCreditUsage = vi.fn(async () => ({
+      available: '0',
+      plan: { remaining: '0', used: null, total: null },
+      purchased: { remaining: '0', used: '0', total: '0' },
+      promotional: { remaining: '0', used: null, total: null },
+      promotionalGrants: Array.from({ length: count }, (_, index) => ({
+        grantId: `history-${index}`, displayName: `Past grant ${index + 1}`,
+        originalAmount: '1', usedAmount: '0', remainingAmount: '0',
+        expiresAt: '2020-01-01T00:00:00Z', state: 'expired' as const,
+      })),
+      promotionalGrantsComplete: false, promotionalGrantConsistency: 'OBSERVED' as const,
+      ledgerUpdatedAt: null, scale: 9 as const, observedAt: '2026-11-17T00:00:00Z',
+    }));
+    render(<BillingPage />);
+    await screen.findByText('Past grant 1');
+    const header = within(screen.getByRole('heading', {
+      name: 'billing.usage.promotionalDetails.title',
+    }).parentElement!);
+    const previous = header.getByRole('button', { name: 'billing.orders.history.previous' });
+    const next = header.getByRole('button', { name: 'billing.orders.history.next' });
+    expect(header.getByText(`billing.usage.promotionalDetails.count:{"count":${count}}`)).toBeTruthy();
+    expect(header.getByText('1/3')).toBeTruthy();
+    expect(previous.hasAttribute('disabled')).toBe(true);
+    expect(next.hasAttribute('disabled')).toBe(false);
+    expect(screen.getAllByRole('listitem')).toHaveLength(10);
+    expect(screen.getByText('Past grant 10')).toBeTruthy();
+    expect(screen.queryByText('Past grant 11')).toBeNull();
+    fireEvent.click(previous);
+    expect(header.getByText('1/3')).toBeTruthy();
+    fireEvent.click(next);
+    expect(header.getByText('2/3')).toBeTruthy();
+    expect(screen.getByText('Past grant 11')).toBeTruthy();
+    expect(screen.getAllByRole('listitem')).toHaveLength(10);
+    expect(previous.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(next);
+    expect(header.getByText('3/3')).toBeTruthy();
+    expect(next.hasAttribute('disabled')).toBe(true);
+    expect(previous.hasAttribute('disabled')).toBe(false);
+    expect(screen.getAllByRole('listitem')).toHaveLength(count - 20);
+    expect(screen.getByText(`Past grant ${count}`)).toBeTruthy();
+    expect(screen.queryByText('Past grant 20')).toBeNull();
+    fireEvent.click(next);
+    expect(header.getByText('3/3')).toBeTruthy();
+    fireEvent.click(previous);
+    expect(header.getByText('2/3')).toBeTruthy();
+    expect(screen.getByText('Past grant 11')).toBeTruthy();
+    expect(screen.getByText(`billing.usage.promotionalDetails.incomplete:{"count":${count}}`)).toBeTruthy();
+    expect(window.electronAPI.billing.getCreditUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([0, 9, 10])('shows %s grants without pagination and retains the empty state', async (count) => {
+    window.electronAPI.billing.getCreditUsage = vi.fn(async () => ({
+      available: '0',
+      plan: { remaining: '0', used: null, total: null },
+      purchased: { remaining: '0', used: '0', total: '0' },
+      promotional: { remaining: '0', used: '0', total: '0' },
+      promotionalGrants: Array.from({ length: count }, (_, index) => ({
+        grantId: `past-${index}`, displayName: `Past grant ${index + 1}`, originalAmount: '1',
+        usedAmount: '0', remainingAmount: '0', expiresAt: '2020-01-01T00:00:00Z',
+        state: 'expired' as const,
+      })),
+      promotionalGrantsComplete: true, promotionalGrantConsistency: 'OBSERVED' as const,
+      ledgerUpdatedAt: null, scale: 9 as const, observedAt: '2026-11-17T00:00:00Z',
+    }));
+    render(<BillingPage />);
+    expect(await screen.findByText(count > 0
+      ? 'Past grant 1' : 'billing.usage.promotionalDetails.empty')).toBeTruthy();
+    expect(screen.queryAllByRole('listitem')).toHaveLength(count);
+    expect(screen.queryByRole('button', { name: 'billing.orders.history.previous' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'billing.orders.history.next' })).toBeNull();
+  });
+
+  it.each([
+    ['en', 'Rollover grant'],
+    ['zh-CN', '滚存额度'],
+  ])('localizes rollover grants in %s and preserves other grant names', async (locale, name) => {
+    await i18n.changeLanguage(locale);
+    const grant = {
+      originalAmount: '10', usedAmount: '0', remainingAmount: '10',
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(), state: 'active' as const,
+    };
+    window.electronAPI.billing.getCreditUsage = vi.fn(async () => ({
+      available: '30',
+      plan: { remaining: '0', used: null, total: null },
+      purchased: { remaining: '0', used: '0', total: '0' },
+      promotional: { remaining: '30', used: '0', total: '30' },
+      promotionalGrants: [
+        { ...grant, grantId: 'rollover', displayName: 'Server fallback',
+          source: { type: 'subscription_rollover' as const } },
+        { ...grant, grantId: 'other', displayName: '滚存额度' },
+        { ...grant, grantId: 'null-source', displayName: 'Other gift', source: null },
+      ],
+      promotionalGrantsComplete: true, promotionalGrantConsistency: 'OBSERVED' as const,
+      ledgerUpdatedAt: null, scale: 9 as const, observedAt: '2026-11-17T00:00:00Z',
+    }));
+    render(<BillingPage />);
+    const rows = within(await screen.findByRole('list')).getAllByRole('listitem');
+    expect(within(rows[0]).getByText(name)).toBeTruthy();
+    expect(screen.queryByText('Server fallback')).toBeNull();
+    expect(within(rows[1]).getByText('滚存额度')).toBeTruthy();
+    expect(within(rows[2]).getByText('Other gift')).toBeTruthy();
+  });
+
+  it('shows gift card and localized rollover names from the same usage response', async () => {
+    const grant = {
+      originalAmount: '10', usedAmount: '0', remainingAmount: '10',
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(), state: 'active' as const,
+    };
+    window.electronAPI.billing.getCreditUsage = vi.fn(async () => ({
+      available: '30',
+      plan: { remaining: '0', used: '0', total: '0' },
+      purchased: { remaining: '0', used: '0', total: '0' },
+      promotional: { remaining: '30', used: '0', total: '30' },
+      promotionalGrants: [
+        { ...grant, grantId: 'gift', displayName: 'Server gift fallback',
+          source: { type: 'gift_card' as const, senderName: 'Sample sender' } },
+        { ...grant, grantId: 'rollover', displayName: 'Server rollover fallback',
+          source: { type: 'subscription_rollover' as const } },
+        { ...grant, grantId: 'other', displayName: 'Other grant', source: null },
+      ],
+      promotionalGrantsComplete: true, promotionalGrantConsistency: 'OBSERVED' as const,
+      ledgerUpdatedAt: null, scale: 9 as const, observedAt: '2026-11-17T00:00:00Z',
+    }));
+    render(<BillingPage />);
+    const rows = within(await screen.findByRole('list')).getAllByRole('listitem');
+    expect(within(rows[0]).getByText('billing.usage.promotionalDetails.giftCard:{"sender":"Sample sender"}')).toBeTruthy();
+    expect(within(rows[1]).getByText('Rollover grant')).toBeTruthy();
+    expect(within(rows[2]).getByText('Other grant')).toBeTruthy();
+    expect(screen.queryByText('Server gift fallback')).toBeNull();
+    expect(screen.queryByText('Server rollover fallback')).toBeNull();
+  });
+
+  it('names a redeemed gift card with its sender, and keeps other grants as they were', async () => {
+    const grant = (grantId: string, extra: Record<string, unknown>) => ({
+      grantId,
+      displayName: null,
+      originalAmount: '20',
+      usedAmount: '0',
+      remainingAmount: '20',
+      expiresAt: '2026-08-01T00:00:00Z',
+      state: 'active' as const,
+      ...extra,
+    });
+    window.electronAPI.billing.getCreditUsage = vi.fn(async () => ({
+      available: '60',
+      plan: { remaining: '0', used: '0', total: '0' },
+      purchased: { remaining: '0', used: '0', total: '0' },
+      promotional: { remaining: '60', used: '0', total: '60' },
+      promotionalGrants: [
+        grant('gift', { source: { type: 'gift_card' as const, senderName: 'Cindy Team' } }),
+        grant('named', { displayName: 'Welcome grant' }),
+        grant('plain', {}),
+      ],
+      promotionalGrantsComplete: true,
+      promotionalGrantConsistency: 'OBSERVED' as const,
+      ledgerUpdatedAt: '2026-07-23T12:00:00Z',
+      scale: 9 as const,
+      observedAt: '2026-07-23T12:00:00Z',
+    }));
+
+    render(<BillingPage />);
+
+    expect(await screen.findByText('Welcome grant')).toBeTruthy();
+    const rows = within(screen.getByRole('list')).getAllByRole('listitem');
+    expect(within(rows[0]).getByText((text) => text.startsWith('billing.usage.promotionalDetails.giftCard'))).toBeTruthy();
+    expect(rows[0].textContent).toContain('Cindy Team');
+    expect(within(rows[2]).getByText('billing.usage.promotionalDetails.unnamed')).toBeTruthy();
+    expect(screen.getAllByText((text) => text.startsWith('billing.usage.promotionalDetails.giftCard'))).toHaveLength(1);
   });
 
   it('refreshes the balance and XD models once when a top-up succeeds', async () => {
@@ -824,6 +1023,538 @@ describe('BillingPage remote catalog rendering', () => {
     expect(modelCatalogMocks.refreshBuiltinProviderModels).toHaveBeenCalledTimes(1);
   });
 
+  it('offers Buy Gift Card only when the catalog sells gift cards', async () => {
+    const view = render(<BillingPage />);
+    await screen.findByText('billing.giftCard.action');
+    expect(screen.queryByText('billing.giftCardPurchase.action')).toBeNull();
+    view.unmount();
+
+    const getCatalog = window.electronAPI.billing.getCatalog as ReturnType<typeof vi.fn>;
+    getCatalog.mockResolvedValueOnce({
+      products: [{
+        code: 'gift_card', name: 'Gift card', kind: 'GIFT_CARD', level: null, sortOrder: 2,
+        offers: [{
+          code: 'gift_card_100', interval: null, currency: 'cny', amount: '100', minAmount: null,
+          maxAmount: null, creditAmount: '100', rolloverCap: null,
+          purchaseOptions: [{ id: 'listing_alipay', provider: 'alipay', capability: 'ONE_TIME_PAYMENT', paymentAction: 'QR_CODE' }],
+        }],
+      }],
+    });
+    render(<BillingPage />);
+    expect(await screen.findByText('billing.giftCardPurchase.action')).toBeTruthy();
+  });
+
+  it('turns a paid gift card checkout into the cards-ready dialog for that order', async () => {
+    const giftOrder = {
+      orderId: 'order_gift',
+      productCode: 'gift_card',
+      offerCode: 'gift_card_100',
+      amount: '200',
+      currency: 'cny',
+      status: 'PENDING' as const,
+      paymentAction: null,
+      productKind: 'GIFT_CARD' as const,
+      quantity: 2,
+      createdAt: '2026-11-19T08:00:00.000Z',
+      updatedAt: '2026-11-19T08:00:00.000Z',
+    };
+    const purchased = (cardId: string, orderId: string, codeTail: string) => ({
+      cardId, orderId, faceCode: 'cat', face: null, amount: '100', currency: 'cny', senderName: '小鱼',
+      message: '生日快乐', codeTail, status: 'UNCLAIMED' as const, claimedAt: null,
+      claimedByName: null, purchasedAt: '2026-11-19T08:01:00.000Z', email: null,
+    });
+    const listPurchasedGiftCards = vi.fn(async () => ({
+      cards: [
+        purchased('card_1', 'order_gift', '7KQ2'),
+        purchased('card_2', 'order_gift', 'M3XD'),
+        purchased('card_old', 'order_old', 'Q8TR'),
+      ],
+      nextCursor: null,
+      emailSupported: false,
+    }));
+    window.electronAPI.billing.listPurchasedGiftCards = listPurchasedGiftCards;
+    window.electronAPI.billing.revealPurchasedGiftCard = vi.fn(async () => ({
+      code: 'C012-3456-789A-BCDE',
+      claimUrl: 'https://share.example.test/gift?face=cat#C012-3456-789A-BCDE',
+    }));
+    Object.assign(checkout.state, {
+      open: true,
+      kind: 'TOPUP',
+      phase: 'AWAITING_PAYMENT',
+      order: giftOrder,
+    });
+    const view = render(<BillingPage />);
+    await waitFor(() => expect(listPurchasedGiftCards).toHaveBeenCalledTimes(1));
+    const getBalance = window.electronAPI.billing.getBalance as ReturnType<typeof vi.fn>;
+    const balanceCalls = getBalance.mock.calls.length;
+
+    Object.assign(checkout.state, { phase: 'COMPLETED', order: { ...giftOrder, status: 'SUCCEEDED' } });
+    view.rerender(<BillingPage />);
+
+    await screen.findByText('billing.giftCardPurchase.done.title:{"count":2}');
+    expect(checkout.close).toHaveBeenCalled();
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getAllByText(/billing\.giftCardPurchase\.done\.cardTitle/)).toHaveLength(2);
+    expect(within(dialog).queryByText(/Q8TR/)).toBeNull();
+    expect(modelCatalogMocks.refreshBuiltinProviderModels).not.toHaveBeenCalled();
+    expect(getBalance.mock.calls.length).toBe(balanceCalls);
+
+    fireEvent.click(within(dialog).getAllByRole('button', { name: /billing\.giftCardPurchase\.actions\.copyLink/ })[0]!);
+    await waitFor(() => expect(uiMocks.clipboardWriteText)
+      .toHaveBeenCalledWith('https://share.example.test/gift?face=cat#C012-3456-789A-BCDE'));
+    expect(window.electronAPI.billing.revealPurchasedGiftCard).toHaveBeenCalledWith({ cardId: 'card_1', faceCode: 'cat' });
+  });
+
+  it.each([
+    ['an outage', () => new Error('timeout'), true],
+    ['an old server', () => Object.assign(new Error('[NOT_FOUND] no route'), { code: 'NOT_FOUND' as const }), false],
+  ])('shows the purchased-card load failure after %s only when it is real', async (_label, failure, shown) => {
+    const list = vi.fn(async () => {
+      throw failure();
+    });
+    window.electronAPI.billing.listPurchasedGiftCards = list;
+    render(<BillingPage />);
+    await waitFor(() => expect(list).toHaveBeenCalled());
+    if (shown) {
+      expect(await screen.findByText('billing.giftCardPurchase.list.loadFailed')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'billing.giftCardPurchase.list.retry' })).toBeTruthy();
+    } else {
+      await waitFor(() => expect(screen.queryByText('billing.giftCardPurchase.list.loadFailed')).toBeNull());
+      expect(screen.queryByText('billing.giftCardPurchase.list.title')).toBeNull();
+    }
+  });
+
+  it('shows a card held by a pending refund or chargeback as processing, without actions', async () => {
+    const held = {
+      cardId: 'card_held', orderId: 'order_gift', faceCode: 'cat', face: null, amount: '100', currency: 'cny',
+      senderName: '小鱼', message: null, codeTail: '7KQ2', status: 'ON_HOLD' as const, claimedAt: null,
+      claimedByName: null, purchasedAt: '2026-11-19T08:01:00.000Z', email: null,
+    };
+    window.electronAPI.billing.listPurchasedGiftCards = vi.fn(async () => ({
+      cards: [held], nextCursor: null, emailSupported: true,
+    }));
+    render(<BillingPage />);
+    expect(await screen.findByText(/billing\.giftCardPurchase\.list\.status\.onHold/)).toBeTruthy();
+    expect(screen.getByRole('img', { name: /billing\.giftCard\.cardLabel/ }).closest('.opacity-50')).toBeNull();
+    expect(screen.queryByText(/billing\.giftCardPurchase\.list\.status\.refunded/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /billing\.giftCardPurchase\.actions\./ })).toBeNull();
+  });
+
+  it.each([
+    ['shows the cards once they appear', 3, 'billing.giftCardPurchase.done.title:{"count":1}'],
+    ['gives up after a bounded wait', 1 + PURCHASED_CARDS_RETRY_DELAYS_MS.length, 'billing.giftCardPurchase.done.missing'],
+  ])('keeps fetching a paid order\'s cards (%s)', async (_label, reads, text) => {
+    vi.useFakeTimers();
+    try {
+      const issued = {
+        cardId: 'card_new', orderId: 'order_gift', faceCode: 'cat', face: null, amount: '100', currency: 'cny',
+        senderName: '小鱼', message: null, codeTail: '7KQ2', status: 'UNCLAIMED' as const, claimedAt: null,
+        claimedByName: null, purchasedAt: '2026-11-19T08:01:00.000Z', email: null,
+      };
+      const empty = { cards: [], nextCursor: null, emailSupported: false };
+      const list = vi.fn()
+        .mockResolvedValueOnce(empty)
+        .mockRejectedValueOnce(new Error('timeout'))
+        .mockResolvedValue(reads === 3 ? { ...empty, cards: [issued] } : empty);
+      window.electronAPI.billing.listPurchasedGiftCards = list;
+      const giftOrder = {
+        orderId: 'order_gift', productCode: 'gift_card', offerCode: 'gift_card_100', amount: '100',
+        currency: 'cny', status: 'PENDING' as const, paymentAction: null, productKind: 'GIFT_CARD' as const,
+        quantity: 1, createdAt: '2026-11-19T08:00:00.000Z', updatedAt: '2026-11-19T08:00:00.000Z',
+      };
+      Object.assign(checkout.state, { open: true, kind: 'TOPUP', phase: 'AWAITING_PAYMENT', order: giftOrder });
+      const view = render(<BillingPage />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(list).toHaveBeenCalledTimes(1);
+      Object.assign(checkout.state, { phase: 'COMPLETED', order: { ...giftOrder, status: 'SUCCEEDED' } });
+      view.rerender(<BillingPage />);
+      for (const delay of [...PURCHASED_CARDS_RETRY_DELAYS_MS, 30_000]) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(delay);
+        });
+      }
+      expect(list).toHaveBeenCalledTimes(reads);
+      expect(screen.getByText(text)).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops fetching a paid order\'s cards once the dialog is closed', async () => {
+    vi.useFakeTimers();
+    try {
+      const list = vi.fn(async () => ({ cards: [], nextCursor: null, emailSupported: false }));
+      window.electronAPI.billing.listPurchasedGiftCards = list;
+      const giftOrder = {
+        orderId: 'order_gift', productCode: 'gift_card', offerCode: 'gift_card_100', amount: '100',
+        currency: 'cny', status: 'PENDING' as const, paymentAction: null, productKind: 'GIFT_CARD' as const,
+        quantity: 1, createdAt: '2026-11-19T08:00:00.000Z', updatedAt: '2026-11-19T08:00:00.000Z',
+      };
+      Object.assign(checkout.state, { open: true, kind: 'TOPUP', phase: 'AWAITING_PAYMENT', order: giftOrder });
+      const view = render(<BillingPage />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      Object.assign(checkout.state, { phase: 'COMPLETED', order: { ...giftOrder, status: 'SUCCEEDED' } });
+      view.rerender(<BillingPage />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(list).toHaveBeenCalledTimes(2);
+      fireEvent.click(screen.getByRole('button', { name: 'billing.actions.close' }));
+      for (const delay of PURCHASED_CARDS_RETRY_DELAYS_MS) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(delay);
+        });
+      }
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['rejected', 'reject'],
+    ['resolved', 'resolve'],
+  ])('does nothing once unmounted when a code request comes back %s', async (_label, outcome) => {
+    const list = vi.fn(async () => ({ cards: [], nextCursor: null, emailSupported: false }));
+    window.electronAPI.billing.listPurchasedGiftCards = list;
+    let settle: (ok: boolean) => void = () => undefined;
+    window.electronAPI.billing.revealPurchasedGiftCard = vi.fn(() => new Promise<BillingPurchasedGiftCardCode>((resolve, reject) => {
+      settle = (ok) => (ok
+        ? resolve({ code: 'C012-3456-789A-BCDE', claimUrl: null })
+        : reject(Object.assign(new Error('[PRECONDITION_FAILED] claimed'), { code: 'PRECONDITION_FAILED' as const })));
+    }));
+    const { result, unmount } = renderHook(() => usePurchasedGiftCards());
+    const copied = result.current.copy({
+      cardId: 'card_1', orderId: 'order_gift', faceCode: 'cat', face: null, amount: '100', currency: 'cny',
+      senderName: '小鱼', message: null, codeTail: '7KQ2', status: 'UNCLAIMED', claimedAt: null,
+      claimedByName: null, purchasedAt: '2026-11-19T08:01:00.000Z', email: null,
+    }, 'code');
+    unmount();
+    settle(outcome === 'resolve');
+    await expect(copied).resolves.toBe(false);
+    expect(uiMocks.toastError).not.toHaveBeenCalled();
+    expect(uiMocks.toastSuccess).not.toHaveBeenCalled();
+    expect(uiMocks.clipboardWriteText).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  describe('sending a bought card by email', () => {
+    const freezeClock = () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-11-19T08:06:00.000Z'));
+    };
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+    const later = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOString();
+    const card = (overrides: Partial<BillingPurchasedGiftCard> = {}): BillingPurchasedGiftCard => ({
+      cardId: 'card_mail', orderId: 'order_gift', faceCode: 'cat', face: null, amount: '100', currency: 'cny',
+      senderName: '小鱼', message: '生日快乐', codeTail: '7KQ2', status: 'UNCLAIMED', claimedAt: null,
+      claimedByName: null, purchasedAt: '2026-11-19T08:01:00.000Z', email: null, ...overrides,
+    });
+    const delivery = (
+      status: NonNullable<BillingPurchasedGiftCard['email']>['status'],
+      nextInSeconds = 60,
+    ): BillingPurchasedGiftCard['email'] => ({
+      recipient: 'friend@example.com', status, updatedAt: '2026-11-19T08:05:00.000Z',
+      nextAvailableAt: later(nextInSeconds),
+    });
+    const page = (cards: BillingPurchasedGiftCard[], emailSupported = true) =>
+      ({ cards, nextCursor: null, emailSupported });
+
+    async function openEmailDialog() {
+      const more = await screen.findByRole('button', { name: 'billing.giftCardPurchase.actions.more' });
+      fireEvent.pointerDown(more, { button: 0, ctrlKey: false });
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'billing.giftCardPurchase.actions.sendEmail' }));
+      return screen.findByLabelText('billing.giftCardPurchase.email.recipient') as Promise<HTMLInputElement>;
+    }
+
+    it('sends an unclaimed card to the address the buyer typed and shows it as sending', async () => {
+      window.electronAPI.billing.listPurchasedGiftCards = vi.fn(async () => page([card()]));
+      const send = vi.fn(async () => ({ ok: true as const, card: card({ email: delivery('PENDING') }) }));
+      window.electronAPI.billing.sendPurchasedGiftCardEmail = send;
+      render(<BillingPage />);
+
+      const input = await openEmailDialog();
+      expect(input.value).toBe('');
+      fireEvent.change(input, { target: { value: ' friend@example.com ' } });
+      fireEvent.click(screen.getByRole('button', { name: 'billing.giftCardPurchase.email.send' }));
+
+      await waitFor(() => expect(send).toHaveBeenCalledWith({ cardId: 'card_mail', email: 'friend@example.com' }));
+      expect(uiMocks.toastSuccess).toHaveBeenCalledWith('billing.giftCardPurchase.toasts.emailQueued:{"email":"friend@example.com"}');
+      expect(await screen.findByText('billing.giftCardPurchase.email.status.sending:{"email":"friend@example.com"}')).toBeTruthy();
+      expect(screen.queryByLabelText('billing.giftCardPurchase.email.recipient')).toBeNull();
+      expect(window.electronAPI.billing.listPurchasedGiftCards).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['INVALID_EMAIL', () => ({ ok: false as const, reason: 'INVALID_EMAIL' as const }), 'billing.giftCardPurchase.email.invalid'],
+      ['NOT_AVAILABLE', () => ({ ok: false as const, reason: 'NOT_AVAILABLE' as const }), 'billing.giftCardPurchase.toasts.unavailable'],
+      ['COOLDOWN', () => ({ ok: false as const, reason: 'COOLDOWN' as const, retryAt: Date.now() + 42_000 }), 'billing.giftCardPurchase.email.cooldown:{"seconds":42}'],
+      ['COOLDOWN without a deadline', () => ({ ok: false as const, reason: 'COOLDOWN' as const, retryAt: null }), 'billing.giftCardPurchase.email.cooldown:{"seconds":60}'],
+    ])('explains %s in the dialog', async (_reason, result, message) => {
+      freezeClock();
+      window.electronAPI.billing.listPurchasedGiftCards = vi.fn(async () => page([card()]));
+      window.electronAPI.billing.sendPurchasedGiftCardEmail = vi.fn(async () => result());
+      render(<BillingPage />);
+      const input = await openEmailDialog();
+      fireEvent.change(input, { target: { value: 'friend@example.com' } });
+      fireEvent.click(screen.getByRole('button', { name: 'billing.giftCardPurchase.email.send' }));
+      expect(await screen.findByText(message)).toBeTruthy();
+      expect(screen.getByLabelText('billing.giftCardPurchase.email.recipient')).toBeTruthy();
+      expect(uiMocks.toastSuccess).not.toHaveBeenCalled();
+    });
+
+    it('starts from the last recipient and waits out the cooldown before sending again', async () => {
+      freezeClock();
+      window.electronAPI.billing.listPurchasedGiftCards = vi.fn(async () =>
+        page([card({ email: delivery('SENT', 30) })]));
+      render(<BillingPage />);
+      expect(await screen.findByText('billing.giftCardPurchase.email.status.sent:{"email":"friend@example.com"}')).toBeTruthy();
+      const input = await openEmailDialog();
+      expect(input.value).toBe('friend@example.com');
+      expect(screen.getByText('billing.giftCardPurchase.email.cooldown:{"seconds":30}')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'billing.giftCardPurchase.email.send' }).hasAttribute('disabled')).toBe(true);
+    });
+
+    it('does not offer sending by email when the server cannot send', async () => {
+      window.electronAPI.billing.listPurchasedGiftCards = vi.fn(async () => page([card()], false));
+      render(<BillingPage />);
+      const more = await screen.findByRole('button', { name: 'billing.giftCardPurchase.actions.more' });
+      fireEvent.pointerDown(more, { button: 0, ctrlKey: false });
+      await screen.findByRole('menuitem', { name: 'billing.giftCardPurchase.actions.copyCode' });
+      expect(screen.queryByRole('menuitem', { name: 'billing.giftCardPurchase.actions.sendEmail' })).toBeNull();
+    });
+
+    it.each([
+      ['keeps waiting', () => delivery('SENDING'), 'visible', 1 + EMAIL_REFRESH_MAX_ROUNDS],
+      ['stops once sent', () => delivery('SENT'), 'visible', 2],
+      ['pauses while hidden', () => delivery('SENDING'), 'hidden', 1],
+      ['keeps going after a failed read', 'fail-then-sent', 'visible', 3],
+    ] as const)('re-reads delivery status at most a few times (%s)', async (_label, next, visibility, reads) => {
+      vi.useFakeTimers();
+      const visibilityState = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(visibility);
+      try {
+        const list = next === 'fail-then-sent'
+          ? vi.fn()
+            .mockResolvedValueOnce(page([card({ email: delivery('PENDING') })]))
+            .mockRejectedValueOnce(new Error('offline'))
+            .mockResolvedValue(page([card({ email: delivery('SENT') })]))
+          : vi.fn()
+            .mockResolvedValueOnce(page([card({ email: delivery('PENDING') })]))
+            .mockResolvedValue(page([card({ email: next() })]));
+        window.electronAPI.billing.listPurchasedGiftCards = list;
+        const { result, unmount } = renderHook(() => usePurchasedGiftCards());
+        await act(async () => {
+          await result.current.reload();
+        });
+        for (let round = 0; round < EMAIL_REFRESH_MAX_ROUNDS + 2; round += 1) {
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(EMAIL_REFRESH_DELAY_MS);
+          });
+        }
+        expect(list).toHaveBeenCalledTimes(reads);
+        unmount();
+      } finally {
+        visibilityState.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it('re-reads the page that holds an emailed card loaded through "load more"', async () => {
+      vi.useFakeTimers();
+      try {
+        const older = card({ cardId: 'card_older', email: delivery('PENDING') });
+        const list = vi.fn(async (payload: { limit: number; cursor?: string }) => payload.cursor === 'cursor_2'
+          ? page([list.mock.calls.length > 2 ? { ...older, email: delivery('SENT') } : older])
+          : { ...page([card()]), nextCursor: 'cursor_2' });
+        window.electronAPI.billing.listPurchasedGiftCards = list;
+        const { result, unmount } = renderHook(() => usePurchasedGiftCards());
+        await act(async () => {
+          await result.current.reload();
+        });
+        await act(async () => {
+          await result.current.loadMore();
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(EMAIL_REFRESH_DELAY_MS);
+        });
+        expect(list).toHaveBeenLastCalledWith({ limit: 20, cursor: 'cursor_2' });
+        expect(result.current.state.cards.find((item) => item.cardId === 'card_older')?.email?.status).toBe('SENT');
+        unmount();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('forgets a cached code once that code is redeemed, however it was typed', async () => {
+      const reveal = vi.fn(async () => ({ code: 'C012-3456-789A-BCDE', claimUrl: null }));
+      window.electronAPI.billing.revealPurchasedGiftCard = reveal;
+      window.electronAPI.billing.listPurchasedGiftCards = vi.fn(async () => page([card()]));
+      const { result, unmount } = renderHook(() => usePurchasedGiftCards());
+      await act(async () => {
+        await result.current.reload();
+      });
+      await act(async () => {
+        await result.current.reveal(card());
+        await result.current.reveal(card());
+      });
+      expect(reveal).toHaveBeenCalledTimes(1);
+      act(() => result.current.forgetCode('c0123456789abcde'));
+      await act(async () => {
+        await result.current.reveal(card());
+      });
+      expect(reveal).toHaveBeenCalledTimes(2);
+      unmount();
+    });
+
+    it('does not let a late send-to-email result overwrite a newer reload', async () => {
+      const pending = card();
+      const redeemed = { ...pending, status: 'REDEEMED_BY_YOU' as const, claimedAt: '2026-11-19T08:10:00.000Z' };
+      let resolveSend: (value: unknown) => void = () => undefined;
+      window.electronAPI.billing.sendPurchasedGiftCardEmail = vi.fn(
+        () => new Promise((resolve) => { resolveSend = resolve; }),
+      ) as never;
+      const list = vi.fn()
+        .mockResolvedValueOnce(page([pending]))
+        .mockResolvedValue(page([redeemed]));
+      window.electronAPI.billing.listPurchasedGiftCards = list;
+      const { result, unmount } = renderHook(() => usePurchasedGiftCards());
+      await act(async () => {
+        await result.current.reload();
+      });
+      let sent: Promise<unknown> = Promise.resolve();
+      act(() => {
+        sent = result.current.sendEmail(pending, 'friend@example.com');
+      });
+      await act(async () => {
+        await result.current.reload();
+      });
+      await act(async () => {
+        resolveSend({ ok: true, card: { ...pending, email: delivery('PENDING') } });
+        await sent;
+      });
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+      expect(result.current.state.cards.map((item) => item.status)).toEqual(['REDEEMED_BY_YOU']);
+      unmount();
+    });
+
+    it('drops an email-status refresh that started before a newer reload', async () => {
+      vi.useFakeTimers();
+      try {
+        const pending = card({ email: delivery('PENDING') });
+        let resolveStale: (value: unknown) => void = () => undefined;
+        const list = vi.fn()
+          .mockResolvedValueOnce(page([pending]))
+          .mockImplementationOnce(() => new Promise((resolve) => { resolveStale = resolve; }))
+          .mockResolvedValueOnce(page([{ ...pending, status: 'REDEEMED_BY_YOU', email: delivery('SENT') }]));
+        window.electronAPI.billing.listPurchasedGiftCards = list;
+        const { result, unmount } = renderHook(() => usePurchasedGiftCards());
+        await act(async () => {
+          await result.current.reload();
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(EMAIL_REFRESH_DELAY_MS);
+        });
+        expect(list).toHaveBeenCalledTimes(2);
+        await act(async () => {
+          await result.current.reload();
+        });
+        await act(async () => {
+          resolveStale(page([pending]));
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(result.current.state.cards.map((item) => [item.status, item.email?.status]))
+          .toEqual([['REDEEMED_BY_YOU', 'SENT']]);
+        unmount();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('re-reads at most a few pages per round, one request at a time', async () => {
+      vi.useFakeTimers();
+      try {
+        let active = 0;
+        let peak = 0;
+        const list = vi.fn(async (payload: { limit: number; cursor?: string }) => {
+          active += 1;
+          peak = Math.max(peak, active);
+          await Promise.resolve();
+          active -= 1;
+          const index = payload.cursor ? Number(payload.cursor.slice('cursor_'.length)) : 1;
+          return {
+            ...page([card({ cardId: `card_${index}`, email: delivery('PENDING') })]),
+            nextCursor: index < 5 ? `cursor_${index + 1}` : null,
+          };
+        });
+        window.electronAPI.billing.listPurchasedGiftCards = list;
+        const { result, unmount } = renderHook(() => usePurchasedGiftCards());
+        await act(async () => {
+          await result.current.reload();
+        });
+        for (let loaded = 1; loaded < 5; loaded += 1) {
+          await act(async () => {
+            await result.current.loadMore();
+          });
+        }
+        expect(result.current.state.cards).toHaveLength(5);
+        const before = list.mock.calls.length;
+        peak = 0;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(EMAIL_REFRESH_DELAY_MS);
+        });
+        expect(list.mock.calls.length - before).toBe(EMAIL_REFRESH_MAX_PAGES);
+        expect(peak).toBe(1);
+        unmount();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  it('refreshes the balance and XD models once a gift card is redeemed', async () => {
+    const card = {
+      status: 'AVAILABLE' as const,
+      amount: '20',
+      faceCode: 'cindy',
+      face: null,
+      senderName: 'Cindy Team',
+      message: null,
+      destination: 'PROMOTIONAL' as const,
+      claimDeadline: '2026-12-31T16:00:00.000Z',
+      validityDays: 90,
+      claimedAt: null,
+    };
+    window.electronAPI.billing.previewGiftCard = vi.fn(async () => ({ ok: true as const, card }));
+    window.electronAPI.billing.redeemGiftCard = vi.fn(async () => ({
+      ok: true as const,
+      card: { ...card, status: 'CLAIMED_BY_YOU' as const, claimedAt: '2026-11-16T12:00:00.000Z' },
+      credit: { state: 'APPLIED' as const, amount: '20', expiresAt: '2027-02-14T12:00:00.000Z' },
+    }));
+    const getBalance = window.electronAPI.billing.getBalance;
+    render(<BillingPage />);
+    await waitFor(() => expect(getBalance).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(await screen.findByRole('button', { name: 'billing.giftCard.action' }));
+    const input = within(await screen.findByRole('alertdialog'));
+    fireEvent.change(input.getByRole('textbox'), { target: { value: 'C0123456789ABCDE' } });
+    fireEvent.click(input.getByRole('button', { name: 'billing.giftCard.continue' }));
+    const confirm = await screen.findByRole('button', { name: 'billing.giftCard.confirmAction' });
+    expect(modelCatalogMocks.refreshBuiltinProviderModels).not.toHaveBeenCalled();
+    fireEvent.click(confirm);
+
+    await waitFor(() =>
+      expect(modelCatalogMocks.refreshBuiltinProviderModels).toHaveBeenCalledWith('xd'),
+    );
+    expect(modelCatalogMocks.refreshBuiltinProviderModels).toHaveBeenCalledTimes(1);
+    expect(getBalance).toHaveBeenCalledTimes(2);
+  });
+
   it('switches to the expired hint once the server stops issuing the payment action', async () => {
     const order = {
       orderId: 'order_expiring_action',
@@ -848,7 +1579,6 @@ describe('BillingPage remote catalog rendering', () => {
     });
 
     const view = render(<BillingPage />);
-    // 服务端仍下发的动作以服务端为准展示，不用本地时钟提前藏码。
     const qrCode = await screen.findByAltText('billing.checkout.qrAlt');
     expect(qrCode.parentElement?.querySelectorAll('img')).toHaveLength(2);
     expect(vi.mocked(QRCode.toDataURL)).toHaveBeenCalledWith(
@@ -857,7 +1587,6 @@ describe('BillingPage remote catalog rendering', () => {
     );
     expect(screen.queryByText('billing.checkout.actionExpiredBody')).toBeNull();
 
-    // 服务端判定过期后轮询响应把动作置空：切换为过期提示，不再显示二维码。
     Object.assign(checkout.state, { order: { ...order, paymentAction: null } });
     view.rerender(<BillingPage />);
     expect(await screen.findByText('billing.checkout.actionExpiredBody')).toBeTruthy();
@@ -943,8 +1672,6 @@ describe('BillingPage remote catalog rendering', () => {
   });
 
   it('深链 ?intent=topup 直接打开充值弹窗，并把参数摘掉防返回/刷新重复弹', async () => {
-    // 供应商设置页的账户资产模块「余额充值」走的就是这条深链：充值弹窗依赖本页的
-    // 目录 / 选项 / checkout 状态，跨 feature 只投递意图。
     routerState.search = 'tab=billing&intent=topup';
 
     render(<BillingPage />);
@@ -1052,11 +1779,14 @@ describe('BillingPage remote catalog rendering', () => {
     await waitFor(() => expect(screen.queryByText('Configured top-up')).toBeNull());
 
     fireEvent.click(screen.getByText('billing.settings.subscriptionCard.action'));
+    await screen.findByText('Configured subscription');
+    expect(screen.getByText(/^billing\.comparison\.rolloverMonthlySummary:/)).toBeTruthy();
     fireEvent.click(
       (await screen.findByText('Configured subscription'))
         .closest('section')!
         .querySelector('button')!,
     );
+    expect(screen.getByText(/^billing\.comparison\.rolloverMonthly:/)).toBeTruthy();
     expect(screen.getByText('stripe')).toBeTruthy();
     expect(screen.queryByText('alipay')).toBeNull();
     fireEvent.click(screen.getByText('stripe').closest('button')!);
@@ -1197,7 +1927,11 @@ describe('BillingPage remote catalog rendering', () => {
       .mockResolvedValueOnce(catalog)
       .mockResolvedValueOnce(unavailableCatalog);
     render(<BillingPage />);
-    fireEvent.click(await screen.findByText('billing.settings.subscriptionCard.action'));
+    const subscriptionAction = await screen.findByText('billing.settings.subscriptionCard.action');
+    await waitFor(() =>
+      expect(subscriptionAction.closest('button')).toHaveProperty('disabled', false),
+    );
+    fireEvent.click(subscriptionAction);
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(await within(dialog).findByRole('button', { name: /Configured subscription/ }));
     fireEvent.click(screen.getByText('billing.actions.refreshCatalog'));
@@ -1595,7 +2329,7 @@ describe('BillingPage remote catalog rendering', () => {
         ).toBeTruthy();
         expect(
           within(currentColumn).getByText(
-            `billing.comparison.rollover:{"amount":"$${(Number(expectedAmount) * 5).toFixed(2)}","period":"billing.comparison.nextPeriod.MONTH"}`,
+            `billing.comparison.rolloverMonthlySummary:{"amount":"$${(Number(expectedAmount) * 5).toFixed(2)}","period":"billing.comparison.nextPeriod.MONTH"}`,
           ),
         ).toBeTruthy();
       };
@@ -2409,8 +3143,6 @@ describe('BillingPage plan change', () => {
     await selectSubscriptionManagementAction('billing.settings.subscriptionCard.cancelAction');
     expect(uiMocks.confirm).toHaveBeenCalledTimes(1);
 
-    // 弹窗还开着时账号被换掉:section 按 dataOwnerId 重挂,但弹窗挂在 AuthProvider
-    // 之外仍然存活。此时确认不能落到新账号的订阅上。
     authState.dataOwnerId = 'account-switched';
     view.rerender(<BillingPage />);
     await openSubscriptionManagementMenu();
@@ -2561,7 +3293,6 @@ describe('BillingPage plan change', () => {
     });
     fireEvent.click(screen.getByText('billing.planChange.confirm'));
     await screen.findByText('billing.planChange.appliedTitle');
-    // APPLIED refreshes subscription, catalog, and balance exactly once more.
     await waitFor(() => expect(billing.getBalance).toHaveBeenCalledTimes(2));
     expect(billing.getCurrentSubscription).toHaveBeenCalledTimes(2);
     expect(modelCatalogMocks.refreshBuiltinProviderModels).toHaveBeenCalledWith('xd');
@@ -2883,7 +3614,6 @@ describe('BillingPage plan change', () => {
   });
 
   it('keeps new selection enabled when no current subscription exists (no INCOMPLETE task)', async () => {
-    // 服务端不再把未支付的首购作为“当前订阅”下发；页面必须允许正常重新选择。
     const billing = billingMocks();
     billing.getCurrentSubscription = vi.fn(async () => ({
       subscription: null,
@@ -3154,13 +3884,10 @@ describe('BillingPage plan change', () => {
     await waitFor(() =>
       expect(billing.cancelPlanChange).toHaveBeenCalledWith({ planChangeId: 'plan_change_down' }),
     );
-    // The canceled settle re-syncs the subscription projection for the banner.
     await waitFor(() => expect(billing.getCurrentSubscription).toHaveBeenCalledTimes(2));
   });
 
   it('ignores non-SCHEDULED pending changes and reopens target selection instead', async () => {
-    // 兼容旧服务端：即使投影里出现 AWAITING_PAYMENT，也不再提供“继续支付”入口；
-    // 变更套餐总是回到目标选择，由服务端在新报价时自动替换旧动作。
     const qr = {
       type: 'QR_CODE' as const,
       value: 'https://qr.alipay.example/plan-change',
@@ -3202,17 +3929,11 @@ describe('BillingPage plan change', () => {
   });
 });
 
-/**
- * 生产入口 BillingPage：全部已付订阅/充值沿用原行结构并可翻页，读取失败可重试。
- * 用户 2026-11-05 要求不改布局；无订单仍不显示整组，不新增商品名/账期行。
- * 新增回归的最小输入是已结束订阅账单、第二页失败及退款/零元账单；tier: unit/jsdom。
- */
 describe('BillingPage order history', () => {
   const order = (over: Partial<BillingPaymentOrder> = {}): BillingPaymentOrder => ({
     orderId: 'ord_8f21c4de9a',
     productCode: 'credit_topup',
     offerCode: 'credit_topup_custom',
-    // 刻意与余额 / 赠送池的数字不同:同一页里重复的金额会让断言抓错节点。
     amount: '33',
     currency: 'cny',
     status: 'SUCCEEDED',
@@ -3257,7 +3978,10 @@ describe('BillingPage order history', () => {
           getCurrentSubscription: vi.fn(async () => ({ subscription: null })),
           listOrders,
           listPaymentHistory,
+          listPurchasedGiftCards: vi.fn(async () => ({ cards: [], nextCursor: null, emailSupported: false })),
           openPaymentRedirect: vi.fn(async () => ({ success: true })),
+          createRefundRequest: vi.fn(async () => ({ ok: false, reason: 'UNSUPPORTED' })),
+          cancelRefundRequest: vi.fn(),
         },
         maker: {
           refreshBuiltinProviderModels: modelCatalogMocks.refreshBuiltinProviderModels,
@@ -3268,12 +3992,189 @@ describe('BillingPage order history', () => {
     return listPaymentHistory;
   };
 
-  const openBillingRequest = async (kind: 'invoice' | 'refund') => {
-    fireEvent.click(await screen.findByRole('button', { name: `billing.orders.${kind}.action` }));
+  const submitRefundReason = async (reason = '买错了') => {
+    const dialog = await screen.findByRole('alertdialog');
+    const submit = within(dialog).getByRole('button', { name: 'billing.orders.refundRequest.submit' });
+    expect((submit as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: reason } });
+    fireEvent.click(submit);
   };
 
-  // 用户要求帮助入口位于内容末尾且能打开反馈邮件；原用例只覆盖纯文本。
-  // 最小输入：无订单/一笔成功订单；unit/jsdom 验证真实页面，不启动邮件应用。
+  const requestedInvoice = (sourceId: string): BillingTaxInvoice => ({
+    id: 'inv_1',
+    sourceType: 'CREDIT_TOPUP',
+    sourceId,
+    status: 'REQUESTED',
+    titleType: 'personal',
+    title: 'Existing invoice title',
+    deliveryEmail: 'user@example.com',
+    amount: '33',
+    currency: 'cny',
+    invoiceNumber: null,
+    issuedAt: null,
+    createdAt: '2026-08-01T14:00:00.000Z',
+    updatedAt: '2026-08-01T14:00:00.000Z',
+  });
+
+  const openBillingRequest = async (kind: 'invoice' | 'refund', reason?: string) => {
+    fireEvent.click(await screen.findByRole('button', { name: `billing.orders.${kind}.action` }));
+    if (kind === 'refund') {
+      await submitRefundReason(reason);
+      await screen.findByRole('button', { name: 'billing.orders.refund.sendAction' });
+    }
+  };
+
+  const refundRequest = (status: string, message: string | null = null) => ({
+    id: 'rr_1', status, reason: '买错了', message, refundedAmount: null,
+    createdAt: '2026-12-02T02:00:00.000Z', updatedAt: '2026-12-02T02:00:00.000Z',
+  });
+
+  it('submits an in-app refund request and shows its progress on the order', async () => {
+    const history = install([order()]);
+    const fixture = (await history()).records[0]!;
+    history.mockResolvedValueOnce({ records: [fixture], nextCursor: null })
+      .mockResolvedValue({ records: [{ ...fixture, refundRequest: refundRequest('SUBMITTED') }], nextCursor: null });
+    const billing = window.electronAPI.billing as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    billing.createRefundRequest!.mockResolvedValueOnce({ ok: true, request: refundRequest('SUBMITTED') });
+
+    render(<BillingPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.refund.action' }));
+    await submitRefundReason('  买错了  ');
+
+    await waitFor(() => expect(billing.createRefundRequest).toHaveBeenCalledWith({
+      sourceType: 'CREDIT_TOPUP', sourceId: fixture.sourceId, reason: '买错了',
+    }));
+    expect(uiMocks.toastSuccess).toHaveBeenCalledWith('billing.orders.refundRequest.submitted');
+    expect(await screen.findByText('billing.orders.refundRequest.status.SUBMITTED')).toBeTruthy();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(window.electronAPI.openExternal).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'billing.orders.refundRequest.viewAction' })).toBeTruthy();
+  });
+
+  it('shows the submit receipt before history returns, preserves it over stale history, then shows newer progress', async () => {
+    const history = install([order()]);
+    const [fixture] = (await history()).records;
+    const submitted = refundRequest('SUBMITTED');
+    let finishRefresh!: (result: unknown) => void;
+    history.mockResolvedValueOnce({ records: [fixture], nextCursor: null })
+      .mockImplementationOnce(() => new Promise((resolve) => { finishRefresh = resolve; }))
+      .mockResolvedValueOnce({ records: [{
+        ...fixture, refundRequest: { ...submitted, status: 'REFUNDING', updatedAt: '2026-12-02T03:00:00.000Z' },
+      }], nextCursor: null });
+    vi.mocked(window.electronAPI.billing.createRefundRequest).mockResolvedValueOnce({
+      ok: true, request: { ...submitted, status: 'SUBMITTED' },
+    });
+
+    render(<BillingPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.refund.action' }));
+    await submitRefundReason();
+    expect(await screen.findByRole('button', { name: 'billing.orders.refundRequest.viewAction' })).toBeTruthy();
+    await act(async () => finishRefresh({ records: [fixture], nextCursor: null }));
+    fireEvent.click(screen.getByRole('button', { name: 'billing.orders.refundRequest.viewAction' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(await within(dialog).findByText('billing.orders.refundRequest.status.REFUNDING')).toBeTruthy();
+  });
+
+  it.each([
+    { status: 'SUBMITTED', withdrawable: true },
+    { status: 'REFUNDING', withdrawable: false },
+  ])('shows $status progress, limits withdrawal, and preserves the receipt if refresh fails', async ({ status, withdrawable }) => {
+    const history = install([order()]);
+    const fixture = (await history()).records[0]!;
+    history.mockResolvedValueOnce({ records: [{ ...fixture, refundRequest: refundRequest(status) }], nextCursor: null })
+      .mockResolvedValueOnce({ records: [{ ...fixture, refundRequest: refundRequest(status) }], nextCursor: null })
+      .mockRejectedValueOnce(new Error('History unavailable after withdrawal'));
+    const billing = window.electronAPI.billing as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    billing.cancelRefundRequest!.mockResolvedValueOnce({ ok: true, request: refundRequest('CANCELED') });
+
+    render(<BillingPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.refundRequest.viewAction' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText(`billing.orders.refundRequest.statusHint.${status}`)).toBeTruthy();
+    expect(within(dialog).queryByRole('textbox')).toBeNull();
+    if (!withdrawable) {
+      expect(within(dialog).queryByRole('button', { name: 'billing.orders.refundRequest.cancelAction' })).toBeNull();
+      return;
+    }
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'billing.orders.refundRequest.cancelAction' }));
+    await waitFor(() => expect(billing.cancelRefundRequest).toHaveBeenCalledWith({ requestId: 'rr_1' }));
+    expect(uiMocks.toastSuccess).toHaveBeenCalledWith('billing.orders.refundRequest.canceled');
+    expect(await screen.findByRole('button', { name: 'billing.orders.refund.action' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'billing.orders.history.retry' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'billing.orders.refundRequest.viewAction' })).toBeNull();
+  });
+
+  it('refreshes refund progress on the current order page and keeps showing the result when the refund finishes', async () => {
+    const history = install([order()], 'older');
+    const [first] = (await history()).records;
+    const older = { ...first, recordId: 'CREDIT_TOPUP:older', sourceId: 'older', refundRequest: refundRequest('SUBMITTED') };
+    let finishRefresh!: (result: unknown) => void;
+    history.mockResolvedValueOnce({ records: [first], nextCursor: 'older' })
+      .mockResolvedValueOnce({ records: [older], nextCursor: null })
+      .mockImplementationOnce(() => new Promise((resolve) => { finishRefresh = resolve; }));
+
+    render(<BillingPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.history.next' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.refundRequest.viewAction' }));
+
+    const dialog = await screen.findByRole('alertdialog');
+    expect(history).toHaveBeenCalledTimes(4);
+    expect(history).toHaveBeenLastCalledWith({ limit: 10, cursor: 'older' });
+    expect(within(dialog).getByText('billing.orders.refundRequest.status.SUBMITTED')).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: 'billing.orders.refundRequest.cancelAction' })).toBeNull();
+
+    await act(async () => finishRefresh({ records: [{
+      ...older,
+      refundRequest: refundRequest('REFUNDED'),
+      refundSummary: { status: 'REFUNDED', refundedMinor: 3300, refundedAmount: '33' },
+    }], nextCursor: null }));
+
+    expect(within(dialog).getByText('billing.orders.refundRequest.status.REFUNDED')).toBeTruthy();
+    expect(within(dialog).queryByRole('textbox')).toBeNull();
+    expect(within(dialog).queryByRole('button', { name: 'billing.orders.refundRequest.cancelAction' })).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'billing.actions.close' }));
+    expect(await screen.findByText('billing.orders.history.refunded')).toBeTruthy();
+  });
+
+  it('shows why the last request was declined and drops the refund entry once fully refunded', async () => {
+    const history = install([order()]);
+    const fixture = (await history()).records[0]!;
+    history.mockResolvedValueOnce({ records: [{ ...fixture, refundRequest: refundRequest('REJECTED', '额度已基本用完') }], nextCursor: null });
+    const { unmount } = render(<BillingPage />);
+    expect(await screen.findByText('billing.orders.refundRequest.status.REJECTED')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'billing.orders.refund.action' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText('额度已基本用完')).toBeTruthy();
+    expect(within(dialog).getByRole('textbox')).toBeTruthy();
+    unmount();
+
+    history.mockResolvedValueOnce({ records: [{
+      ...fixture, refundSummary: { status: 'REFUNDED', refundedMinor: 3300, refundedAmount: '33' },
+      refundRequest: refundRequest('REFUNDED'),
+    }], nextCursor: null });
+    render(<BillingPage />);
+    expect(await screen.findByText('billing.orders.history.refunded')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'billing.orders.refund.action' })).toBeNull();
+  });
+
+  it('hides new tax invoice requests while a refund request is active, but keeps existing invoice status visible', async () => {
+    const history = install([order()]);
+    const fixture = (await history()).records[0]!;
+    history.mockResolvedValueOnce({
+      records: [
+        { ...fixture, recordId: 'CREDIT_TOPUP:ord_no_inv', sourceId: 'ord_no_inv', taxInvoice: null, refundRequest: refundRequest('SUBMITTED') },
+        { ...fixture, recordId: 'CREDIT_TOPUP:ord_with_inv', sourceId: 'ord_with_inv', taxInvoice: { ...requestedInvoice('ord_with_inv'), status: 'VOID_REQUESTED' }, refundRequest: refundRequest('WAITING_INVOICE_VOID') },
+      ],
+      nextCursor: null,
+      taxInvoiceSupported: true,
+    });
+
+    render(<BillingPage />);
+    expect(await screen.findByText('billing.orders.refundRequest.status.WAITING_INVOICE_VOID')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'billing.orders.invoice.action' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'billing.orders.invoice.selfService.statuses.VOID_REQUESTED' })).toBeTruthy();
+  });
+
   it.each([false, true])('opens feedback email from the page footer (has orders: %s)', async (hasOrders) => {
     await i18n.changeLanguage('zh-CN');
     install(hasOrders ? [order()] : []);
@@ -3307,16 +4208,14 @@ describe('BillingPage order history', () => {
     ));
   });
 
-  // 用户确认的退款入口必须生成反馈邮箱草稿；原开票测试未覆盖该收件人和友好问题提示。
-  // 最小输入：一笔成功充值，直接点击该行退款按钮；tier: unit/jsdom，无真实发信。
-  it('opens a refund draft for the feedback inbox with the friendly issue prompt', async () => {
+  it('opens a refund draft for the feedback inbox with the submitted reason', async () => {
     await i18n.changeLanguage('zh-CN');
     const history = install([order()]);
     const fixture = (await history()).records[0]!;
     history.mockResolvedValue({ records: [{ ...fixture, provider: 'alipay', providerTransactionId: 'alipay_refund_fixture' }], nextCursor: null });
 
     render(<BillingPage />);
-    await openBillingRequest('refund');
+    await openBillingRequest('refund', '  重复扣款 & <备注>？\n第二行 + 100%  ');
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByText('alipay_refund_fixture')).toBeTruthy();
     expect(within(dialog).getByRole('button', { name: 'feedback@cindy.app' })).toBeTruthy();
@@ -3332,7 +4231,8 @@ describe('BillingPage order history', () => {
     expect(body).toContain(`订单号：${fixture.sourceId}`);
     expect(body).toContain('渠道交易号：alipay_refund_fixture');
     expect(body).toContain('支付金额：¥33.00');
-    expect(body).toContain('遇到的问题：\n（请简单描述您遇到的情况）');
+    expect(body).toContain('遇到的问题：\n重复扣款 & <备注>？\n第二行 + 100%\n\n');
+    expect(body).not.toContain('（请简单描述您遇到的情况）');
     expect(body).not.toContain('退款原因');
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   });
@@ -3376,6 +4276,7 @@ describe('BillingPage order history', () => {
       expect(body.split('\n').find((line) => line.startsWith(fields.paymentMethod))).toContain(provider);
       expect(body.split('\n').find((line) => line.startsWith(resources.billing.orders.refund.fields.amount)))
         .toContain(new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol' }).format(33));
+      expect(body).toContain('买错了');
       expect(body).not.toMatch(/\{\{|billing\.orders\.|退款原因|Refund reason/);
       expect(body.split('\n').some((line) => line.startsWith(fields.invoiceTitle))).toBe(false);
       expect(mailto.searchParams.get('subject')).toContain(fixture.sourceId);
@@ -3383,7 +4284,7 @@ describe('BillingPage order history', () => {
       expect(gmail.searchParams.get('body')).toBe(body);
       expect(uiMocks.confirm).toHaveBeenCalledWith(expect.objectContaining({
         description: 'billing.orders.refund.gmailFallbackDescription',
-      }));
+      }), expect.any(AbortSignal));
       await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     },
   );
@@ -3420,6 +4321,222 @@ describe('BillingPage order history', () => {
     fireEvent.click(screen.getByRole('button', { name: 'billing.orders.history.previous' }));
     await screen.findByText('CN¥33.00');
     expect(history).toHaveBeenLastCalledWith({ limit: 10 });
+  });
+
+  it('keeps the invoice draft open when a pending page returns no records', async () => {
+    const history = install([order()], 'page_two');
+    const [first] = (await history()).records;
+    let finishPage!: (value: unknown) => void;
+    history.mockResolvedValueOnce({ records: [first], nextCursor: 'page_two', taxInvoiceSupported: true })
+      .mockImplementationOnce(() => new Promise((resolve) => { finishPage = resolve; }));
+    render(<BillingPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.history.next' }));
+    await openBillingRequest('invoice');
+    const title = screen.getByLabelText('billing.orders.invoice.fields.invoiceTitle');
+    fireEvent.change(title, { target: { value: 'Draft invoice title' } });
+
+    await act(async () => {
+      finishPage({ records: [], nextCursor: null });
+    });
+
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByLabelText('billing.orders.invoice.fields.invoiceTitle')).toHaveProperty(
+      'value', 'Draft invoice title',
+    );
+    fireEvent.click(within(dialog).getByRole('button', { name: 'billing.actions.close' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'billing.orders.title' })).toBeNull();
+  });
+
+  it.each([
+    { action: 'submit', readFirst: false, readStatus: null, expectedStatus: 'REQUESTED' },
+    { action: 'withdraw', readFirst: false, readStatus: 'REQUESTED', expectedStatus: null },
+    { action: 'submit', readFirst: false, readStatus: 'ISSUED', expectedStatus: 'ISSUED' },
+    { action: 'submit', readFirst: true, readStatus: 'ISSUED', expectedStatus: 'ISSUED' },
+    { action: 'withdraw', readFirst: true, readStatus: 'ISSUED', expectedStatus: 'ISSUED' },
+    { action: 'withdraw', readFirst: true, readStatus: 'REQUESTED', expectedStatus: null },
+  ] as const)('reconciles a $action receipt and $readStatus history (read first: $readFirst)', async ({
+    action, readFirst, readStatus, expectedStatus,
+  }) => {
+    const history = install([order()]);
+    const [first] = (await history()).records;
+    history.mockClear();
+    const invoice = requestedInvoice(first.sourceId);
+    const withdrawing = action === 'withdraw';
+    let finishRefresh!: (value: unknown) => void;
+    let finishWrite!: (value: { ok: true; invoice: BillingTaxInvoice }) => void;
+    history.mockResolvedValueOnce({
+      records: [{ ...first, taxInvoice: withdrawing ? invoice : null }],
+      nextCursor: null,
+      taxInvoiceSupported: true,
+    }).mockImplementationOnce(() => new Promise((resolve) => { finishRefresh = resolve; }));
+    const write = vi.fn(() => new Promise<{ ok: true; invoice: BillingTaxInvoice }>((resolve) => {
+      finishWrite = resolve;
+    }));
+    if (withdrawing) window.electronAPI.billing.cancelTaxInvoice = write;
+    else window.electronAPI.billing.createTaxInvoice = write;
+
+    render(<BillingPage />);
+    const invoiceAction = withdrawing ? 'billing.orders.invoice.selfService.statuses.REQUESTED' : 'billing.orders.invoice.action';
+    const orderButton = await screen.findByRole('button', { name: invoiceAction });
+    fireEvent.click(screen.getByRole('button', { name: 'billing.actions.refreshCatalog' }));
+    fireEvent.click(orderButton);
+    const dialog = screen.getByRole('dialog');
+    if (!withdrawing) {
+      fireEvent.change(within(dialog).getByLabelText('billing.orders.invoice.fields.invoiceTitle'), {
+        target: { value: 'Invoice title' },
+      });
+      fireEvent.change(within(dialog).getByLabelText('billing.orders.invoice.selfService.deliveryEmail'), {
+        target: { value: 'user@example.com' },
+      });
+    }
+    const submit = withdrawing ? 'cancelAction' : 'submitAction';
+    fireEvent.click(within(dialog).getByRole('button', { name: `billing.orders.invoice.selfService.${submit}` }));
+    expect(write).toHaveBeenCalledTimes(1);
+
+    const resolveRead = () => act(async () => {
+      const taxInvoice = readStatus === 'ISSUED'
+        ? { ...invoice, status: readStatus, updatedAt: '2026-08-01T16:00:00.000Z' }
+        : readStatus === 'REQUESTED' ? invoice : null;
+      finishRefresh({
+        records: [{ ...first, amount: '44', amountPaidMinor: 4400, taxInvoice }],
+        nextCursor: null,
+        taxInvoiceSupported: true,
+      });
+    });
+    const resolveWrite = () => act(async () => {
+      const updatedInvoice: BillingTaxInvoice = withdrawing
+        ? { ...invoice, status: 'CANCELED', updatedAt: '2026-08-01T15:00:00.000Z' }
+        : invoice;
+      finishWrite({ ok: true, invoice: updatedInvoice });
+    });
+
+    if (readFirst) {
+      await resolveRead();
+      expect(screen.getByText('CN¥44.00')).toBeTruthy();
+      await resolveWrite();
+    } else {
+      await resolveWrite();
+      expect(screen.queryByRole('dialog')).toBeNull();
+      await resolveRead();
+    }
+    expect(screen.getByText('CN¥44.00')).toBeTruthy();
+    if (withdrawing && readFirst && readStatus === 'ISSUED') {
+      const details = within(screen.getByRole('dialog'));
+      expect(details.getByText('billing.orders.invoice.selfService.statuses.ISSUED')).toBeTruthy();
+      expect(details.queryByRole('button', { name: 'billing.orders.invoice.selfService.cancelAction' })).toBeNull();
+      fireEvent.click(details.getByRole('button', { name: 'billing.actions.close' }));
+    }
+    expect(screen.getByRole('button', {
+      name: expectedStatus ? `billing.orders.invoice.selfService.statuses.${expectedStatus}` : 'billing.orders.invoice.action',
+    })).toBeTruthy();
+    expect(history).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the visible invoice version when the same order is refreshed with an older snapshot', async () => {
+    const history = install([order()]);
+    const [first] = (await history()).records;
+    history.mockClear();
+    const invoice = requestedInvoice(first.sourceId);
+    const issued = { ...invoice, status: 'ISSUED', updatedAt: '2026-08-01T16:00:00.000Z' };
+    history.mockResolvedValueOnce({
+      records: [{ ...first, taxInvoice: issued }], nextCursor: null, taxInvoiceSupported: true,
+    }).mockResolvedValueOnce({
+      records: [{ ...first, amount: '44', amountPaidMinor: 4400, taxInvoice: invoice }],
+      nextCursor: null,
+      taxInvoiceSupported: true,
+    });
+
+    render(<BillingPage />);
+    const issuedLabel = 'billing.orders.invoice.selfService.statuses.ISSUED';
+    await screen.findByRole('button', { name: issuedLabel });
+    fireEvent.click(screen.getByRole('button', { name: 'billing.actions.refreshCatalog' }));
+    await screen.findByText('CN¥44.00');
+    expect(screen.getByRole('button', { name: issuedLabel })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'billing.orders.invoice.selfService.statuses.REQUESTED' })).toBeNull();
+    expect(history).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([true, false])('keeps the draft after a conflict (invoice found for this order: %s)', async (matchesOrder) => {
+    const history = install([order(), order({ orderId: 'another_order' })]);
+    const [first, second] = (await history()).records;
+    history.mockClear();
+    const otherOrder = matchesOrder ? first : second;
+    const invoice = requestedInvoice(otherOrder.sourceId);
+    history.mockResolvedValueOnce({ records: [first, second], nextCursor: null, taxInvoiceSupported: true })
+      .mockResolvedValueOnce({
+        records: [first, second].map((record) =>
+          record.recordId === otherOrder.recordId ? { ...record, taxInvoice: invoice } : record,
+        ),
+        nextCursor: null,
+        taxInvoiceSupported: true,
+      });
+    const submitRequest = vi.fn().mockResolvedValue({ ok: false, reason: 'NOT_AVAILABLE' });
+    window.electronAPI.billing.createTaxInvoice = submitRequest;
+
+    render(<BillingPage />);
+    const [firstAction] = await screen.findAllByRole('button', { name: 'billing.orders.invoice.action' });
+    fireEvent.click(firstAction);
+    const dialog = within(screen.getByRole('dialog'));
+    const title = dialog.getByLabelText('billing.orders.invoice.fields.invoiceTitle');
+    fireEvent.change(title, { target: { value: 'Draft invoice title' } });
+    fireEvent.change(dialog.getByLabelText('billing.orders.invoice.selfService.deliveryEmail'), {
+      target: { value: 'draft@example.com' },
+    });
+    const submitLabel = 'billing.orders.invoice.selfService.submitAction';
+    const detailsLabel = 'billing.orders.invoice.selfService.detailTitle';
+    await act(async () => {
+      fireEvent.click(dialog.getByRole('button', { name: submitLabel }));
+    });
+    expect(title).toHaveProperty('value', 'Draft invoice title');
+    expect(dialog.getByLabelText('billing.orders.invoice.fields.invoiceTitle')).toBe(title);
+    expect(history).toHaveBeenCalledTimes(2);
+
+    if (matchesOrder) {
+      const viewInvoice = dialog.getByRole('button', { name: detailsLabel });
+      expect(dialog.queryByRole('button', { name: submitLabel })).toBeNull();
+      fireEvent.submit(title.closest('form')!);
+      expect(submitRequest).toHaveBeenCalledTimes(1);
+      fireEvent.click(viewInvoice);
+      const details = within(screen.getByRole('dialog'));
+      expect(details.getByRole('heading', { name: detailsLabel })).toBeTruthy();
+      expect(details.getByRole('button', { name: 'billing.orders.invoice.selfService.cancelAction' })).toBeTruthy();
+      const close = details.getByRole('button', { name: 'billing.actions.close' });
+      await waitFor(() => expect(document.activeElement).toBe(close));
+      fireEvent.click(close);
+      const updatedOrderAction = screen.getByRole('button', { name: 'billing.orders.invoice.selfService.statuses.REQUESTED' });
+      await waitFor(() => expect(document.activeElement).toBe(updatedOrderAction));
+    } else {
+      expect(dialog.queryByRole('button', { name: detailsLabel })).toBeNull();
+      expect(dialog.getByRole('button', { name: submitLabel })).toBeTruthy();
+    }
+  });
+
+  it.each([
+    ['request', 'billing.orders.invoice.action'],
+    ['detail', 'billing.orders.invoice.selfService.statuses.REQUESTED'],
+    ['mail', 'billing.orders.invoice.action'],
+  ])('returns focus to the order after closing the %s invoice view', async (view, action) => {
+    const history = install([order()]);
+    const [first] = (await history()).records;
+    if (view !== 'mail') {
+      history.mockResolvedValueOnce({
+        records: [{ ...first, taxInvoice: view === 'detail' ? requestedInvoice(first.sourceId) : null }],
+        nextCursor: null,
+        taxInvoiceSupported: true,
+      });
+    }
+    render(<BillingPage />);
+    const opener = await screen.findByRole('button', { name: action });
+    opener.focus();
+    fireEvent.click(opener);
+    const dialog = screen.getByRole(view === 'mail' ? 'alertdialog' : 'dialog');
+    if (view === 'detail') {
+      fireEvent.keyDown(dialog, { key: 'Escape' });
+    } else {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'billing.actions.close' }));
+    }
+    await waitFor(() => expect(document.activeElement).toBe(opener));
   });
 
   it('retains the visible page when the next page fails and retries that request', async () => {
@@ -3503,7 +4620,6 @@ describe('BillingPage order history', () => {
     expect(await screen.findByText('billing.orders.title')).toBeTruthy();
     expect(screen.getByText('billing.orders.count:{"count":1}')).toBeTruthy();
     expect(screen.getByText('billing.orders.description')).toBeTruthy();
-    // 展示首尾并固定脱敏中段，不把完整订单号写进可见文本或原生 title。
     const orderIdButton = screen.getByRole('button', {
       name: 'billing.orders.copy.action:{"id":"c2309a98****51f13c7f"}',
     });
@@ -3694,7 +4810,7 @@ describe('BillingPage order history', () => {
       confirmText: 'billing.orders.invoice.gmailFallbackConfirm',
       cancelText: 'billing.actions.close',
       autoFocusConfirm: true,
-    });
+    }, expect.any(AbortSignal));
   });
 
   it('also tries Gmail when opening the mail app rejects', async () => {
@@ -3821,7 +4937,6 @@ describe('BillingPage order history', () => {
       }),
     ).toBeTruthy();
     expect(shortOrderButton.className).toContain('max-w-full');
-    // 长订单号为同行的两个操作按钮让出空间；行高由真实 UI 场景核对，悬停提示继续脱敏。
     expect(shortOrderButton.querySelector('span')?.getAttribute('title')).toBe(
       'billing.orders.orderId:{"id":"ord_8f****c4de9a"}',
     );
@@ -3880,7 +4995,6 @@ describe('BillingPage order history', () => {
     await screen.findByText('billing.orders.title');
     const baseline = listOrders.mock.calls.length;
 
-    // 支付阶段变化仍读取服务端已确认历史，未付款的本次尝试不进入记录。
     checkout.state = {
       ...initialState,
       open: true,
@@ -3890,12 +5004,10 @@ describe('BillingPage order history', () => {
     rerender(<BillingPage />);
     await waitFor(() => expect(listOrders.mock.calls.length).toBe(baseline + 1));
 
-    // 失败落位后仍只读取成功历史，错误提示由支付弹窗承接。
     checkout.state = { ...checkout.state, phase: 'FAILED' };
     rerender(<BillingPage />);
     await waitFor(() => expect(listOrders.mock.calls.length).toBe(baseline + 2));
 
-    // 同一相位重复渲染不重拉:effect 只认「相位变化」,不是每次 render 都打接口。
     rerender(<BillingPage />);
     await screen.findByText('billing.orders.title');
     expect(listOrders.mock.calls.length).toBe(baseline + 2);
@@ -3942,7 +5054,6 @@ describe('BillingPage order history', () => {
     await screen.findByText('billing.orders.title');
     expect(screen.getByText('alipay')).toBeTruthy();
     expect(screen.queryByText('billing.paymentActions.QR_CODE')).toBeNull();
-    // 缺支付方式的那一单占位,不把列整掉。
     expect(screen.getByText('—')).toBeTruthy();
   });
 

@@ -1,12 +1,3 @@
-/**
- * 续跑信号层: 四条信号各自的订阅 / 发布 / 退订与相互隔离。
- *
- * 这一层只做进程内 fan-out, **不含**任何"哪一轮才算续跑"的判定 —— 判定全在 coordinator
- * 侧(它手里有 originalSyntheticTrigger 与 clientId), 见 agent-input-coordinator 的用例。
- * 这里要锁的是: 四条通道不互相串台、clientId 原样透传(它是消费方唯一的归属键)、
- * 监听方抛错不会顺着信号炸回用户的发送事务。
- */
-
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
@@ -25,7 +16,6 @@ afterEach(() => {
   resetUiContinuationListenersForTest();
 });
 
-/** 一次性订阅全部四条通道, 收集各自收到的参数。 */
 function collectAll() {
   const retry: Array<[string, string]> = [];
   const dispatching: Array<[string, string]> = [];
@@ -82,7 +72,6 @@ describe('uiContinuationSignal', () => {
   });
 
   it('监听方抛错被吞掉, 且不影响同通道的其它监听方', () => {
-    // 回流是增强而非关键路径: 绝不能让一个监听方的异常顺着信号炸回用户的发送事务。
     const seen: string[] = [];
     onUiContinuation(() => {
       throw new Error('listener boom');

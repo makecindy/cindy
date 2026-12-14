@@ -8,7 +8,6 @@ type PinStore = {
   set(key: string, value: string): Promise<void>;
 };
 const pending = new Map<string, Promise<void>>();
-/** Native secure storage only. A changed pin can never be approved by an authorization card. */
 export async function pinMobilePluginIdentity(
   store: PinStore,
   identity: PluginOauthPeerIdentity,
@@ -27,7 +26,7 @@ export async function pinMobilePluginIdentity(
     .catch(() => {})
     .then(async () => {
       assertCurrent();
-      const previous = await store.get(key); // A failed read is never an empty pin.
+      const previous = await store.get(key);
       assertCurrent();
       if (previous !== null) {
         if (previous !== identity.publicKey)

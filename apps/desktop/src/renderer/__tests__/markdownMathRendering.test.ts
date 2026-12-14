@@ -1,20 +1,3 @@
-/**
- * markdownMathRendering.test.ts
- * ---------------------------------------------------------------------------
- * LaTeX 数学公式渲染的两层回归:
- *
- * 1. 管线级真实渲染:normalizeMathDelimiters → ReactMarkdown(remark-math +
- *    rehype-katex),用 renderToStaticMarkup 验证四种定界符
- *    (`$...$` / `$$...$$` / `\(...\)` / `\[...\]`)都产出 KaTeX HTML,
- *    且 code block 内的定界符不被渲染。插件组合与 MarkdownRenderer 中
- *    REMARK/REHYPE_PLUGINS 的 math 相关部分一致(完整组件依赖 Electron
- *    上下文,无法在 node env 挂载,故此处只镜像 math 链路)。
- *
- * 2. source-contract 锚定:grep MarkdownRenderer 源码,确保 remarkMath /
- *    rehypeKatex / normalizeMathDelimiters / katex CSS 四个接线点不被
- *    静默移除(任一缺失都是 silent regression:公式退回原文显示)。
- */
-
 import { describe, it, expect } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -34,6 +17,7 @@ function renderMath(markdown: string): string {
     createElement(ReactMarkdown, {
       remarkPlugins: [remarkGfm, remarkMath, remarkStrictInlineMath],
       rehypePlugins: [[rehypeKatex, { strict: 'ignore', errorColor: 'inherit' }]],
+      urlTransform: (url) => (url.startsWith('cindy://') ? url : url),
       children: normalizeDisplayMathFences(normalizeMathDelimiters(markdown)),
     }),
   );
@@ -181,12 +165,10 @@ $$`);
     const extraDollars = '$$$$\n$$$x$$$';
     expect(normalizeDisplayMathFences(extraDollars)).toBe(extraDollars);
 
-    // 流式未闭合行首 $$I_n = \begin{cases} 拆出开围栏，避免首行被 mathFlow 当 meta 吞掉
     expect(normalizeDisplayMathFences('$$I_n = \\begin{cases}\na')).toBe(
       '$$\nI_n = \\begin{cases}\na',
     );
 
-    // 容器边界保护: 引用块 / 列表项内未闭合 $$ 不得跨越容器边界吞并外部公式
     const quoteBoundary = '> $$\n> x = 1\n\n正文 $$y$$';
     expect(normalizeDisplayMathFences(quoteBoundary)).toBe(quoteBoundary);
     const quoteHtml = renderMath(quoteBoundary);
@@ -196,17 +178,81 @@ $$`);
     const listBoundary = '- $$\n  x = 1\n\n正文 $$y$$';
     expect(normalizeDisplayMathFences(listBoundary)).toBe(listBoundary);
 
-    // 容器内代码围栏保护: 引用块 / 列表内的 ~~~ 与 ``` 代码块保持原样
     const containerCode = '> ~~~tex\n> $$x$$\n> ~~~\n\n- ```tex\n  $$y$$\n  ```';
     expect(normalizeDisplayMathFences(containerCode)).toBe(containerCode);
     expect(renderMath(containerCode)).not.toContain('class="katex"');
 
-    // 对抗性未闭合反引号长度序列(k 种长度各一次)必须保持 O(n) 线性完成
     const adversarialTicks = Array.from({ length: 400 }, (_, i) => '`'.repeat(i + 1)).join('a');
     const adversarial = `$$x$$\n${adversarialTicks}`;
     const started = Date.now();
     normalizeDisplayMathFences(adversarial);
     expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it('截图同形回归: 含转义方括号链接的表格/有序列表与货币混排不炸版、不吞格式', () => {
+    const md = [
+      '| 类别 | 数量 | 说明与代表项 |',
+      '| --- | ---: | --- |',
+      '| 过期的历史定时任务单次执行记录 | 10 | 10 月中下旬的 `torchlight2` 旧巡检/汇总记录，如 [\\[Schedule\\] torchlight2 PR 审查与合并](cindy://session/b379a11d?device=d1)、[\\[Schedule\\] torchlight2 每日汇总](cindy://session/a7f9e8c6?device=d1) 等 |',
+      '',
+      '1. [NAS管理](cindy://session/s1)（11-20）— 运维记录。',
+      '2. [\\[飞书·Cindy·CRT鸣谢添加感谢zkyo创意\\] 805a77](cindy://session/s2)（10-21）— 待确认。',
+      '3. [新西兰公司年报缴纳指南](cindy://session/s3)（10-11）— 核对 GST（$11,629.25）入账，付款码更新为 `GST31032027`。',
+      '4. [码头泊位有效期查询](cindy://session/s4)（09-28）— 催交 NZ$5M 第三方责任险保单凭证。',
+    ].join('\n');
+
+    const html = renderMath(md);
+    expect(html).not.toContain('class="katex"');
+    expect(html).not.toContain('katex-display');
+    expect(html).not.toContain('katex-error');
+    expect(html).toContain('<table>');
+    expect(html).toContain('<code>torchlight2</code>');
+    expect(html).toContain(
+      '<a href="cindy://session/b379a11d?device=d1">[Schedule] torchlight2 PR 审查与合并</a>',
+    );
+    expect(html).toContain(
+      '<a href="cindy://session/a7f9e8c6?device=d1">[Schedule] torchlight2 每日汇总</a>',
+    );
+    expect(html).toContain(
+      '<a href="cindy://session/s2">[飞书·Cindy·CRT鸣谢添加感谢zkyo创意] 805a77</a>',
+    );
+    expect(html).toContain('<code>GST31032027</code>');
+    expect(html).toContain('<a href="cindy://session/s4">码头泊位有效期查询</a>');
+    expect((html.match(/<li>/g) ?? []).length).toBe(4);
+  });
+
+  it('同段货币 $ 之间保留行内代码、链接与加粗, 且不影响同行后续真实公式', () => {
+    const withCodeAndLink = renderMath(
+      '核对 GST（$11,629.25）入账，并将付款码更新为 `GST31032027`。\n查看 [码头泊位](https://example.com/berth) 的 **NZ$5M** 保单。',
+    );
+    expect(withCodeAndLink).not.toContain('class="katex"');
+    expect(withCodeAndLink).toContain('<code>GST31032027</code>');
+    expect(withCodeAndLink).toContain('<a href="https://example.com/berth">码头泊位</a>');
+    expect(withCodeAndLink).toContain('<strong>NZ$5M</strong>');
+
+    const sameLineNoBacktick = renderMath(
+      '需支付 $100 查看 **[账单详情](https://example.com/bill)** 的 NZ$5M 凭证。',
+    );
+    expect(sameLineNoBacktick).not.toContain('class="katex"');
+    expect(sameLineNoBacktick).toContain(
+      '<strong><a href="https://example.com/bill">账单详情</a></strong>',
+    );
+
+    const currencyThenMath = renderMath('花了 $5 买了 $x+1$ 个苹果。');
+    expect(currencyThenMath).toContain('$5');
+    expect(currencyThenMath).toContain('class="katex"');
+    expect(currencyThenMath).not.toContain('katex-error');
+  });
+
+  it('大量松散单 $ 与不等长 $ 序列在词法层保持线性完成', () => {
+    const ladder = Array.from({ length: 200 }, (_, i) => '$'.repeat((i % 5) + 1) + 'a ').join('');
+    const repeated = '$5 '.repeat(20000);
+    const started = Date.now();
+    const html1 = renderMath(ladder);
+    const html2 = renderMath(repeated);
+    expect(Date.now() - started).toBeLessThan(1500);
+    expect(html1).not.toContain('class="katex"');
+    expect(html2).not.toContain('class="katex"');
   });
 });
 
@@ -239,9 +285,6 @@ describe('MarkdownRenderer — math 接线 source contract', () => {
   });
 
   it('normalizeMathDelimiters 在渲染前调用且 emitSourceLines 走保行数模式', () => {
-    // 输入是流式修复层的输出(repairStreamingMarkdown,跟随 streamFade 总开关:
-    // 关闭动效 / reduced-motion / 非流式时 repairedContent === throttledContent
-    // 原引用,与动效引入前的渲染路径逐位一致)。
     expect(source).toContain('normalizeMarkdownRendererContent(repairedContent, emitSourceLines)');
     expect(source).toContain('normalizeMathDelimiters(content, { preserveLineCount })');
     expect(source).toContain('preserveLineCount ? normalized : normalizeDisplayMathFences(normalized)');

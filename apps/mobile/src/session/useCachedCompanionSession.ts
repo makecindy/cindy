@@ -5,7 +5,6 @@ import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { cachedBotIdForSession, cachedBotItem, readRemoteResourceSnapshot,
   remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
 
-/** An exact saved conversation link supplies presentation, never dispatch authority. */
 export function useCachedCompanionSession(deviceId: string, sessionId: string) {
   const { user, accountGeneration } = useAuth();
   const owner = getMobileAuthOwner();

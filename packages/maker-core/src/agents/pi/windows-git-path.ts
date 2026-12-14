@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
+import { isCanonicalBase64 } from '@cindy/maker-shared';
 
 import {
   buildWindowsNetworkDriveProbeScript,
@@ -12,16 +13,6 @@ import {
 } from './windows-git-path-powershell.js';
 
 export type WindowsPathKind = 'file' | 'directory';
-
-/**
- * Windows Git/PATH helpers for the future Pi shell integration.
- *
- * Behavior is adapted from oh-my-pi's `crates/pi-shell/src/windows.rs`
- * (https://github.com/can1357/oh-my-pi, commit 326d24bd40d9858e24e1036ae739c27c72eeb543).
- * The upstream project is MIT-licensed; this small, dependency-free port is
- * compatible with Cindy's Apache-2.0 distribution. It is intentionally not
- * wired into PiAgent or any production startup path in this PR.
- */
 
 export interface WindowsGitPathProbes {
   readRegistryInstallPaths: () => readonly string[];
@@ -46,21 +37,24 @@ export const WINDOWS_GIT_REGISTRY_KEYS = [
 
 const WINDOWS_GIT_EXECUTABLE = 'git.exe';
 const WINDOWS_PATH_PROBE_TIMEOUT_MS = 3_000;
+const MSYS_SUBSYSTEM_DIRS = new Set([
+  'usr',
+  'clangarm64',
+  'ucrt64',
+  'clang64',
+  'clang32',
+]);
 
-/**
- * PowerShell emits each registry value as UTF-16LE Base64. The transport is
- * therefore ASCII-only and cannot be corrupted by the active Windows console
- * code page before Node receives it.
- */
+function isMsysSubsystemDirectory(name: string): boolean {
+  const lower = name.toLowerCase();
+  return MSYS_SUBSYSTEM_DIRS.has(lower) || lower.startsWith('mingw');
+}
+
 export function decodeWindowsRegistryBase64Lines(output: string): string[] {
   const values: string[] = [];
   for (const rawLine of output.split(/\r?\n/)) {
     const line = rawLine.trim();
-    if (
-      line.length === 0
-      || line.length % 4 !== 0
-      || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(line)
-    ) {
+    if (line.length === 0 || !isCanonicalBase64(line)) {
       continue;
     }
     const bytes = Buffer.from(line, 'base64');
@@ -104,17 +98,13 @@ function defaultReadRegistryInstallPaths(logger?: WindowsGitPathLogger): readonl
   }
 }
 
-/** Decode the ASCII-only records emitted by the bounded PowerShell path probe. */
 export function decodeWindowsPathKindLines(output: string): Map<string, WindowsPathKind> {
   const kinds = new Map<string, WindowsPathKind>();
   for (const rawLine of output.split(/\r?\n/)) {
     const match = rawLine.trim().match(/^([FD])\t(.+)$/);
     if (!match) continue;
     const encoded = match[2];
-    if (
-      encoded.length % 4 !== 0
-      || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)
-    ) {
+    if (!isCanonicalBase64(encoded)) {
       continue;
     }
     const bytes = Buffer.from(encoded, 'base64');
@@ -127,7 +117,6 @@ export function decodeWindowsPathKindLines(output: string): Map<string, WindowsP
   return kinds;
 }
 
-/** Preserve records emitted before a bounded native probe fails or times out. */
 export function decodeWindowsPathKindsFromProbeError(error: unknown): Map<string, WindowsPathKind> {
   const partialOutput = (error as { stdout?: string | Buffer } | undefined)?.stdout;
   if (typeof partialOutput === 'string') return decodeWindowsPathKindLines(partialOutput);
@@ -137,14 +126,9 @@ export function decodeWindowsPathKindsFromProbeError(error: unknown): Map<string
 
 function isWindowsUncPath(candidate: string): boolean {
   if (!candidate.startsWith('\\\\') && !candidate.startsWith('//')) return false;
-  // Device paths (`\\?\` and `\\.\`) are not network shares.
   return !/^\\\\[?.]\\/.test(candidate);
 }
 
-/**
- * Keep network candidates in a separate native probe: an offline UNC share or
- * mapped network drive must not consume the timeout for local Git paths.
- */
 export function partitionWindowsProbeCandidates(
   candidates: readonly string[],
   networkDriveLetters: ReadonlySet<string>,
@@ -173,7 +157,7 @@ function windowsGitInstallRootForProbeCandidate(candidate: string): string | und
   if (name !== 'bin') return undefined;
   const parent = path.win32.dirname(normalized);
   const parentName = path.win32.basename(parent).toLowerCase();
-  return parentName === 'usr' || parentName.startsWith('mingw')
+  return isMsysSubsystemDirectory(parentName)
     ? path.win32.dirname(parent)
     : parent;
 }
@@ -266,19 +250,11 @@ function defaultProbeWindowsPathKindBatches(
     warnWindowsGitPathProbeDiagnostics(logger, 'path-kinds', output);
     return decodeWindowsPathKindLines(output);
   } catch (error) {
-    // The coordinator's private kill-on-close job owns any nested probes,
-    // including when execFileSync terminates the coordinator on timeout.
     warnWindowsGitPathProbeFailure(logger, 'path-kinds', error);
     return decodeWindowsPathKindsFromProbeError(error);
   }
 }
 
-/**
- * Resolve local and network filesystem metadata in separate bounded native
- * subprocesses. A disconnected UNC share or mapped drive can never delay
- * local Git discovery, and can delay its own best-effort batch only up to the
- * configured timeout.
- */
 function defaultProbeWindowsPathKinds(
   candidates: readonly string[],
   logger?: WindowsGitPathLogger,
@@ -298,8 +274,6 @@ function defaultProbeWindowsPathKinds(
 function isFullyQualifiedWindowsPath(candidate: string): boolean {
   if (!path.win32.isAbsolute(candidate)) return false;
   const root = path.win32.parse(candidate).root;
-  // `\foo` and `/foo` resolve against the process's current drive on Windows.
-  // Only drive-rooted, UNC and device paths are stable discovery inputs.
   return root !== '\\' && root !== '/';
 }
 
@@ -311,8 +285,6 @@ function windowsExecutableCandidatesOnPath(
   const candidates: string[] = [];
   for (const rawDirectory of pathValue.split(';')) {
     const directory = rawDirectory.trim().replace(/^"|"$/g, '');
-    // Blank and relative PATH entries both mean the current directory on
-    // Windows. Discovery must never inspect or execute workspace files.
     if (!directory || !isFullyQualifiedWindowsPath(directory)) continue;
     candidates.push(path.win32.join(directory, executableName));
   }
@@ -365,7 +337,7 @@ export function gitInstallRootFromPath(gitPath: string): string | undefined {
   if (parentName.toLowerCase() === 'bin') {
     const grandparent = path.win32.dirname(parent);
     const grandparentName = path.win32.basename(grandparent).toLowerCase();
-    if (grandparentName === 'usr' || grandparentName.startsWith('mingw')) {
+    if (isMsysSubsystemDirectory(grandparentName)) {
       return path.win32.dirname(grandparent);
     }
     return grandparent;
@@ -380,6 +352,13 @@ function hasGitCommand(directory: string, probes: WindowsGitFileProbes): boolean
   return ['git.exe', 'git.cmd', 'git.bat'].some((name) => probes.isFile(path.win32.join(directory, name)));
 }
 
+function hasMsysUsrBinTools(usrBin: string, probes: WindowsGitFileProbes): boolean {
+  if (!probes.isDirectory(usrBin)) return false;
+  return hasGitCommand(usrBin, probes)
+    || probes.isFile(path.win32.join(usrBin, 'ls.exe'))
+    || probes.isFile(path.win32.join(usrBin, 'bash.exe'));
+}
+
 function pathExecutableValidatesInstallRoot(
   gitPath: string,
   installRoot: string,
@@ -392,18 +371,14 @@ function pathExecutableValidatesInstallRoot(
   if (parentName === 'cmd') {
     const bin = path.win32.join(root, 'bin');
     const usrBin = path.win32.join(root, 'usr', 'bin');
-    return hasGitCommand(bin, probes)
-      || hasGitCommand(usrBin, probes)
-      || probes.isFile(path.win32.join(usrBin, 'ls.exe'));
+    return hasGitCommand(bin, probes) || hasMsysUsrBinTools(usrBin, probes);
   }
   if (parentName !== 'bin') return true;
   const grandparentName = path.win32.basename(path.win32.dirname(parent)).toLowerCase();
-  if (grandparentName === 'usr' || grandparentName.startsWith('mingw')) return true;
+  if (isMsysSubsystemDirectory(grandparentName)) return true;
   const cmd = path.win32.join(root, 'cmd');
   const usrBin = path.win32.join(root, 'usr', 'bin');
-  return hasGitCommand(cmd, probes)
-    || hasGitCommand(usrBin, probes)
-    || probes.isFile(path.win32.join(usrBin, 'ls.exe'));
+  return hasGitCommand(cmd, probes) || hasMsysUsrBinTools(usrBin, probes);
 }
 
 export function gitPathsForInstallRoot(
@@ -417,7 +392,7 @@ export function gitPathsForInstallRoot(
   const bin = path.win32.join(root, 'bin');
   if (hasGitCommand(bin, probes)) candidates.push(bin);
   const usrBin = path.win32.join(root, 'usr', 'bin');
-  if (hasGitCommand(usrBin, probes) || probes.isFile(path.win32.join(usrBin, 'ls.exe'))) candidates.push(usrBin);
+  if (hasMsysUsrBinTools(usrBin, probes)) candidates.push(usrBin);
   return uniqueWindowsPaths(candidates);
 }
 
@@ -435,6 +410,7 @@ function installRootProbeCandidates(installRoot: string): string[] {
     }
   }
   candidates.push(path.win32.join(root, 'usr', 'bin', 'ls.exe'));
+  candidates.push(path.win32.join(root, 'usr', 'bin', 'bash.exe'));
   return candidates;
 }
 
@@ -496,8 +472,6 @@ export function resolveWindowsGitPath({
     readRegistryInstallPaths: () => defaultReadRegistryInstallPaths(logger),
     findGitExecutablesOnPath: defaultFindGitExecutablesOnPath,
     probePathKinds: (candidates) => defaultProbeWindowsPathKinds(candidates, logger),
-    // The production resolver replaces these placeholders with one batched
-    // snapshot. They remain injectable for cross-platform pure-function tests.
     isDirectory: () => false,
     isFile: () => false,
     ...overrides,

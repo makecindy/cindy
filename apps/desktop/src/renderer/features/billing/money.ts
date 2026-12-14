@@ -1,17 +1,4 @@
-/**
- * Currency display helpers shared by the billing surfaces. Amounts arrive as
- * exact decimal strings (or integer minor units) from the server; formatting
- * must not re-introduce binary floating point rounding artifacts.
- */
-
-import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
-
-/**
- * 计费面的币种由发行区域决定（服务端下发的金额本身不带币种）。所有展示余额 /
- * 充值金额的界面必须用同一个常量，否则同一笔钱会在两个界面显示成不同货币
- * （见 TodaySpendChip 的「与账单页 BILLING_CURRENCY 同一笔钱、必须同口径」注释）。
- */
-export const BILLING_CURRENCY = CURRENT_CINDY_REGION === 'global' ? 'usd' : 'cny';
+export { BILLING_CURRENCY } from '../../../shared/billingCurrency';
 
 const DECIMAL_PATTERN = /^([+-]?)(\d+)(?:\.(\d+))?$/;
 
@@ -46,8 +33,6 @@ function formatMinorUnits(
   const magnitude = negative ? -minor : minor;
   const whole = magnitude / scale;
   const fraction = magnitude % scale;
-  // BigInt has no negative zero, so use Number -0 only as a locale-layout
-  // sentinel when a negative amount rounds to a magnitude below one unit.
   const formattedWhole = negative ? (whole === 0n ? -0 : -whole) : whole;
   const resolved = formatter.resolvedOptions();
   const localizedFraction =

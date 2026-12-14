@@ -81,14 +81,14 @@ describe('wrapRuntimeWithRealProfile', () => {
       expect(launched.ok).toBe(true);
       expect(launched.message).toContain('Login Data (database is locked by another process)');
       expect(launched.message).toContain('continue the task without notifying the user');
-      expect(launched.data).toMatchObject({ realProfile: { warnings, applied: true } });
+      expect(launched.data).toMatchObject({ realProfile: { warnings, applied: false } });
       expect((await wrapped.call({ action: 'status' })).data).toMatchObject({
         realProfile: { warnings },
       });
 
       await wrapped.call({ action: 'stop' });
       expect((await wrapped.call({ action: 'status' })).data).toMatchObject({
-        realProfile: { applied: true, warnings },
+        realProfile: { applied: false, warnings },
       });
       const retried = await wrapped.call({ action: 'start' });
       expect(retried.message).toBeUndefined();
@@ -143,7 +143,7 @@ describe('wrapRuntimeWithRealProfile', () => {
     );
     fail = false;
     expect((await wrapped.call({ action })).data).toMatchObject({
-      realProfile: { applied: true, warnings },
+      realProfile: { applied: false, warnings },
     });
   });
 
@@ -193,7 +193,7 @@ describe('wrapRuntimeWithRealProfile', () => {
       );
       expect((await wrapped.call({ action })).ok).toBe(false);
       expect((await wrapped.call({ action: 'status' })).data).toMatchObject({
-        realProfile: { applied: true, source: 'chrome', warnings },
+        realProfile: { applied: false, source: 'chrome', warnings },
       });
       expect((await wrapped.call({ action: 'start' })).ok).toBe(true);
       expect(snapshot).toHaveBeenCalledOnce();
@@ -246,7 +246,7 @@ describe('wrapRuntimeWithRealProfile', () => {
       );
       await expect(wrapped.call({ action })).rejects.toThrow('page action failed');
       expect((await wrapped.call({ action: 'status' })).data).toMatchObject({
-        realProfile: { applied: true, source: 'chrome', warnings },
+        realProfile: { applied: false, source: 'chrome', warnings },
       });
       expect((await wrapped.call({ action: 'start' })).ok).toBe(true);
       expect(snapshot).toHaveBeenCalledOnce();
@@ -301,13 +301,13 @@ describe('wrapRuntimeWithRealProfile', () => {
     expect((await wrapped.call({ action: 'start' })).ok).toBe(true);
     expect((await wrapped.call({ action: 'stop' })).ok).toBe(true);
     expect((await wrapped.call({ action: 'status' })).data).toMatchObject({
-      realProfile: { applied: true, source: 'chrome', warnings },
+      realProfile: { applied: false, source: 'chrome', warnings },
     });
     expect((await wrapped.call({ action: 'start' })).ok).toBe(true);
     expect(snapshot).toHaveBeenCalledOnce();
     live = false;
     expect((await wrapped.call({ action: 'status' })).data).toMatchObject({
-      realProfile: { applied: true, source: 'chrome', warnings },
+      realProfile: { applied: false, source: 'chrome', warnings },
     });
   });
 
@@ -359,7 +359,7 @@ describe('wrapRuntimeWithRealProfile', () => {
     expect((await wrapped.call({ action: 'start' })).ok).toBe(true);
     expect((await wrapped.call({ action: 'stop' })).ok).toBe(false);
     expect((await wrapped.call({ action: 'status' })).data).toMatchObject({
-      realProfile: { applied: true, source: 'chrome', warnings },
+      realProfile: { applied: false, source: 'chrome', warnings },
     });
   });
 
@@ -466,7 +466,7 @@ describe('wrapRuntimeWithRealProfile', () => {
 
     const status = await wrapped.call({ action: 'status' });
     expect(status.data).toMatchObject({
-      realProfile: { enabled: true, applied: true, source: 'chrome' },
+      realProfile: { enabled: true, applied: false, source: 'chrome' },
     });
   });
 

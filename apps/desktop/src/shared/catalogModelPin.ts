@@ -1,12 +1,3 @@
-/**
- * A stable catalog route pin for one-shot text work.
- *
- * The provider and model ids may contain `:`, so the provider segment is URI
- * encoded while the model remains the final opaque segment. Keep this parser
- * shared by persistence, IPC and execution so a value accepted by Settings is
- * always decoded the same way at dispatch time.
- */
-
 export const CATALOG_MODEL_PIN_PREFIX = 'cat:';
 
 export type CatalogModelPinAgentKind = 'codex' | 'claude-code' | 'pi';
@@ -15,17 +6,30 @@ export interface CatalogModelPinRoute {
   providerId: string;
   agentKind: CatalogModelPinAgentKind;
   model: string;
+  agentDeviceId?: string;
 }
 
 const CATALOG_MODEL_PIN_AGENTS = new Set<CatalogModelPinAgentKind>(['codex', 'claude-code', 'pi']);
 
-/** Encode an exact provider × runtime × model route. */
 export function encodeCatalogModelPin(route: CatalogModelPinRoute): string {
+  if (route.agentDeviceId) {
+    return `remote-cat:${encodeURIComponent(route.agentDeviceId)}:${encodeCatalogModelPin({ ...route, agentDeviceId: undefined })}`;
+  }
   return `${CATALOG_MODEL_PIN_PREFIX}${encodeURIComponent(route.providerId)}:${route.agentKind}:${route.model}`;
 }
 
-/** Decode a catalog pin; malformed or unsupported-runtime values return null. */
 export function decodeCatalogModelPin(raw: string): CatalogModelPinRoute | null {
+  if (raw.startsWith('remote-cat:')) {
+    const separator = raw.indexOf(':', 'remote-cat:'.length);
+    if (separator < 0) return null;
+    try {
+      const agentDeviceId = decodeURIComponent(raw.slice('remote-cat:'.length, separator));
+      const local = raw.slice(separator + 1);
+      if (!agentDeviceId || /[\u0000-\u001f\u007f]/.test(agentDeviceId) || !local.startsWith(CATALOG_MODEL_PIN_PREFIX)) return null;
+      const route = decodeCatalogModelPin(local);
+      return route ? { ...route, agentDeviceId } : null;
+    } catch { return null; }
+  }
   if (!raw.startsWith(CATALOG_MODEL_PIN_PREFIX)) return null;
   const rest = raw.slice(CATALOG_MODEL_PIN_PREFIX.length);
   const firstSep = rest.indexOf(':');

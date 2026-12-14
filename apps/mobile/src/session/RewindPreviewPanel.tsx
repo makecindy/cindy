@@ -100,6 +100,14 @@ export function RewindPreviewPanel({
           </View>
         ) : null}
 
+        {canConfirm && state.queuedBatchMessages?.length ? (
+          <View style={styles.fileList}>
+            <Text style={styles.note}>{t('interaction.rewind.queuedBatchMessages')}</Text>
+            {state.queuedBatchMessages.map((row, index) => (
+              <Text key={row.clientId} selectable style={styles.filePath}>{index + 1}. {row.content || row.clientId}</Text>
+            ))}
+          </View>
+        ) : null}
         {state.kind === 'empty' && state.note ? (
           <Text selectable style={styles.note}>{state.note}</Text>
         ) : null}

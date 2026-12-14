@@ -11,6 +11,7 @@ import { sessions } from '../../localDb/schema.js';
 import {
   createPiIdleReleaseWatcher,
   createPiIdleReleaseClose,
+  createPiIdleReleaseCandidateQueries,
   piIdleReleaseCandidateWhere,
   piIdleReleaseIdleSince,
   type PiIdleReleaseCandidate,
@@ -31,7 +32,7 @@ function createDeps(overrides: Partial<PiIdleReleaseWatcherDeps> = {}) {
     isTurnRunning: vi.fn<() => boolean>(() => false),
     listBackgroundTasks: vi.fn<() => readonly unknown[]>(() => []),
     countPendingWakeContinuations: vi.fn<() => number>(() => 0),
-    manageAsyncUserQuestions: vi.fn(() => ({ questions: [] })),
+    manageAsyncUserQuestions: vi.fn<() => { questions: Array<{ request_id: string; question: string; status: 'pending' | 'answer_in_flight' }> }>(() => ({ questions: [] })),
     closeIfIdle: vi.fn<() => Promise<boolean>>(async () => true),
   };
   const deps: PiIdleReleaseWatcherDeps = {
@@ -58,8 +59,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-// #10424, unit: use real Maker/Session teardown and resume. Mock-only watcher
-// tests cannot catch close facts that accidentally clean task resources or IDs.
 it('retires only the Pi runtime and resumes the same native identity', async () => {
   const rows = new Map<string, SessionMeta>();
   const storage: SessionStorage = {
@@ -106,14 +105,12 @@ it('retires only the Pi runtime and resumes the same native identity', async () 
     closeSession: createPiIdleReleaseClose(maker, suppression.withSuppressed),
   });
   try {
-    // Async cards survive turn completion, unlike synchronous interactions.
     first.setInteractionListener(() => new Promise(() => {}));
     const question = first.askUserQuestionAsync([{ question: 'Continue?' }]);
     await watcher.scanNow();
     expect(handles[0].close).not.toHaveBeenCalled();
     expect(first.manageAsyncUserQuestions({ action: 'list' }).questions).toHaveLength(1);
     first.manageAsyncUserQuestions({ action: 'withdraw', request_ids: [question.request_id], reason: 'Answered in test' });
-    // An exclusive native operation is visible only to Session's atomic gate.
     handles[0].hasPendingHostOperation = () => true;
     await watcher.scanNow();
     expect(handles[0].close).not.toHaveBeenCalled();
@@ -145,9 +142,27 @@ it('retires only the Pi runtime and resumes the same native identity', async () 
 });
 
 describe('createPiIdleReleaseWatcher', () => {
-  // #10424: scan/recheck SQL excluded bot and scheduler processes indefinitely.
-  // Unit tier: an idle source row in real in-memory SQLite must reach release;
-  // preselected candidate mocks cannot detect a missing source in the predicate.
+  it('lists and rechecks candidates through the shared queries', async () => {
+    const sqlite = new Database(':memory:');
+    try {
+      sqlite.exec(`CREATE TABLE sessions (
+        id TEXT PRIMARY KEY, agent_kind TEXT, status TEXT, source TEXT, orca_role TEXT,
+        hidden_at INTEGER, remote_host_id TEXT, agent_device_id TEXT,
+        updated_at INTEGER, last_turn_ended_at INTEGER, user_send_at INTEGER
+      )`);
+      const insert = sqlite.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      insert.run('idle', 'pi', 'active', 'desktop', null, null, null, null, 0, 10, 0);
+      insert.run('recent', 'pi', 'active', 'desktop', null, null, null, null, 0, 90_000, 0);
+      insert.run('codex', 'codex', 'active', 'desktop', null, null, null, null, 0, 0, 0);
+      const queries = createPiIdleReleaseCandidateQueries(() => ({ drizzle: drizzle(sqlite) }));
+      await expect(queries.listCandidates(60_000)).resolves.toEqual([{ id: 'idle', idleSinceMs: 10 }]);
+      await expect(queries.readIdleSinceMs('idle')).resolves.toBe(10);
+      await expect(queries.readIdleSinceMs('codex')).resolves.toBeNull();
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it.each(['active', 'archived'])('releases idle %s host-owned runtimes through the database filter', async (status) => {
     const sqlite = new Database(':memory:');
     try {
@@ -192,7 +207,6 @@ describe('createPiIdleReleaseWatcher', () => {
         'bot', 'desktop', 'hidden-bot', 'hidden-scheduler', 'plugin', 'scheduler',
       ]);
       expect(session.closeIfIdle).toHaveBeenCalledTimes(6);
-      // Each existing busy gate must also protect the newly eligible SQL rows.
       for (const [mock, busy, idle] of [
         [session.isTurnRunning, true, false],
         [session.listBackgroundTasks, [{ taskId: 'background' }], []],
@@ -201,13 +215,11 @@ describe('createPiIdleReleaseWatcher', () => {
         [vi.mocked(deps.hasPendingInput), true, false],
       ] as const) {
         session.closeIfIdle.mockClear();
-        // The tuple covers synchronous and asynchronous runtime capabilities.
         (mock as ReturnType<typeof vi.fn>).mockImplementation(() => busy);
         await watcher.scanNow();
         expect(session.closeIfIdle).not.toHaveBeenCalled();
         (mock as ReturnType<typeof vi.fn>).mockImplementation(() => idle);
       }
-      // Recheck newly admitted sources too: both activity and ownership can change.
       vi.mocked(deps.withSessionLock).mockImplementation(async (id, task) => {
         if (['plugin', 'bot', 'scheduler'].includes(id)) {
           sqlite.prepare('UPDATE sessions SET user_send_at = 100000 WHERE id = ?').run(id);
@@ -298,7 +310,6 @@ describe('createPiIdleReleaseWatcher', () => {
   });
 
   it('rechecks the idle clock after waiting for the session lock', async () => {
-    // now=120_000、TTL=1min：候选快照已过期，锁内复核发现 30s 前刚有活动。
     const { deps, session, watcher } = createDeps({
       readIdleSinceMs: vi.fn(async () => 90_000),
     });
@@ -404,5 +415,37 @@ describe('createPiIdleReleaseWatcher', () => {
     watcher.stop();
     await vi.advanceTimersByTimeAsync(50);
     expect(listCandidates).toHaveBeenCalledOnce();
+  });
+
+  it('releases Pi sessions with pending async questions at the bounded cap while protecting answer_in_flight', async () => {
+    let nowMs = 30 * 60_000;
+    const { deps, session, watcher } = createDeps({
+      readIdleReleaseMinutes: vi.fn(() => 15),
+      now: vi.fn(() => nowMs),
+    });
+    session.manageAsyncUserQuestions.mockReturnValue({
+      questions: [{ request_id: 'q-pi', question: 'Pick?', status: 'pending' }],
+    });
+
+    await watcher.scanNow();
+    nowMs = 119 * 60_000;
+    await watcher.scanNow();
+    expect(session.closeIfIdle).not.toHaveBeenCalled();
+
+    nowMs = 120 * 60_000;
+    await watcher.scanNow();
+    expect(session.closeIfIdle).toHaveBeenCalledOnce();
+    expect(deps.log.info).toHaveBeenCalledWith(
+      'piIdleWatcher: released idle session',
+      expect.objectContaining({ sessionId: 'session-1', idleThresholdMin: 120 }),
+    );
+
+    session.closeIfIdle.mockClear();
+    session.manageAsyncUserQuestions.mockReturnValue({
+      questions: [{ request_id: 'q-flight', question: 'Sending', status: 'answer_in_flight' }],
+    });
+    nowMs = 240 * 60_000;
+    await watcher.scanNow();
+    expect(session.closeIfIdle).not.toHaveBeenCalled();
   });
 });

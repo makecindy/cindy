@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 describe('database cleanup and upgrade startup order', () => {
   it('derives both the cleanup database path and request owner from the same user id', () => {
     const source = readFileSync(path.resolve(__dirname, '..', 'index.ts'), 'utf8');
-    const pathBinding = source.indexOf('const filePath = dbPath(userId)');
+    const pathBinding = source.indexOf('filePath = dbPath(userId)');
     const cleanup = source.indexOf('? await runSlimming({', pathBinding);
     const cleanupBlock = source.slice(cleanup, source.indexOf('})', cleanup) + 2);
 
@@ -26,7 +26,7 @@ describe('database cleanup and upgrade startup order', () => {
       open,
     );
     const migration = source.indexOf(
-      'runMigrations: () => runMigrations(db, filePath)',
+      'runMigrations: () => whileAvailable(() => runMigrations(db, filePath,',
       schemaStartup,
     );
 

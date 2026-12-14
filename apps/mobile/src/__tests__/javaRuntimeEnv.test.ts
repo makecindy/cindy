@@ -39,7 +39,6 @@ describe('Java runtime environment for Gradle', () => {
     const result = resolveJavaRuntimeEnv(baseEnv);
 
     expect(result).toEqual({ ...testEnv, KEEP: 'unchanged' });
-    // gradlew.bat must fall back to the already validated PATH Java.
     expect(result).not.toHaveProperty('JAVA_HOME');
     expect(baseEnv.JAVA_HOME).toBe(configuredHome);
   });

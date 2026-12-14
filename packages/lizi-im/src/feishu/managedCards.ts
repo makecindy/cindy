@@ -303,7 +303,7 @@ export function receiveManagedCardAction(
     entry.expiresAt <= Date.now() ||
     typeof sender !== 'string' ||
     !sender ||
-    (!check(sender) && (!group || !scope.guests)) ||
+    (!check(sender) && (!group || !scope.guestsFor(entry.chatId))) ||
     !isCurrent() ||
     !scope.events.listenerCount('message')
   )

@@ -1,17 +1,11 @@
-/**
- * The latest user ask and assistant reply of a local task (get_task_digest). One bounded query on
- * Cindy's own database; instruction blocks such as `<system-reminder>` are stripped. Read only.
- */
 import { and, desc, eq, gt, inArray, isNull } from 'drizzle-orm';
 import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 
 import { getDbClient } from '../localDb/client/current.js';
 import { messages, sessions } from '../localDb/schema.js';
 
-/** How far back to look for the latest user ask / assistant reply. */
 const LAST_EXCHANGE_ROWS = 20;
 
-/** Drop angle-bracket instruction blocks (such as `<system-reminder>…</system-reminder>`) and stray tags. */
 function stripInstructionBlocks(text: string): string {
   let out = text;
   for (let pass = 0; pass < 4; pass += 1) {
@@ -61,7 +55,6 @@ async function sessionMessageWhere(sessionId: string) {
   return { db, where: and(...where) };
 }
 
-/** 最后一条用户消息与最后一条助手文字(各取清洗后的全文,由调用方再截断)。 */
 export function lastExchange(items: readonly { role: 'user' | 'assistant'; text: string }[]): {
   lastUserAsk: string | null;
   lastAssistantLine: string | null;
@@ -72,15 +65,12 @@ export function lastExchange(items: readonly { role: 'user' | 'assistant'; text:
     const text = cleanText(items[index].text);
     if (!text) continue;
     if (items[index].role === 'user') {
-      // Shared with remote history: coordination and recovery inputs carry the
-      // same durable marker and must not replace the user's actual request.
       if (!isSyntheticTriggerText(text)) lastUserAsk ??= text;
     } else lastAssistantLine ??= text;
   }
   return { lastUserAsk, lastAssistantLine };
 }
 
-/** 本机任务的最近用户消息 / 助手回复:一条有界查询。 */
 export async function readSessionLastExchange(sessionId: string) {
   const { db, where } = await sessionMessageWhere(sessionId);
   const rows = await db

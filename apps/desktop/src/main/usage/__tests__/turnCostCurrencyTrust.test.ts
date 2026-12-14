@@ -48,13 +48,9 @@ afterEach(() => {
 
 describe('inferred currency downgrades the money to an estimate', () => {
   it('marks money approximate when the quote currency was guessed locally', () => {
-    // 报价数值来自服务端、币种由本地推断时,这一笔能不能和账单对上取决于猜得对不对。
-    // 金额仍是真实计费(kind 保持 actual-cost,否则会被并进订阅价值统计),但不能再
-    // 自称精确。
     const money = computePriceQuoteTurnMoney(
       TOKENS,
       gatewayQuote('claude-fable-5', { currencyInferred: true }),
-      'USD',
     );
     expect(money).toMatchObject({
       currency: 'USD',
@@ -65,15 +61,13 @@ describe('inferred currency downgrades the money to an estimate', () => {
   });
 
   it('keeps a server-declared currency exact', () => {
-    const money = computePriceQuoteTurnMoney(TOKENS, gatewayQuote('claude-fable-5'), 'USD');
+    const money = computePriceQuoteTurnMoney(TOKENS, gatewayQuote('claude-fable-5'));
     expect(money).toMatchObject({ approximate: false, kind: 'actual-cost' });
     expect(money?.estimateReasons).toBeUndefined();
   });
 });
 
 describe('long-context turns pick the right pricing band', () => {
-  // 定档只看本轮实际 input token 落进哪个 band，不看模型 id 的 `[1m]` 后缀 ——
-  // 后缀只说明会话开了大窗口，不代表这一轮真的超过阈值。
   const BANDED = gatewayQuote('claude-fable-5', {
     inputTokenPriceBands: [
       { minInputTokens: 200_001, inputPerMtok: 20, outputPerMtok: 75, cacheReadPerMtok: 2 },
@@ -81,7 +75,6 @@ describe('long-context turns pick the right pricing band', () => {
   });
 
   it('charges the long-context band once the turn crosses the threshold', () => {
-    // 实测形态：40 万 token 上下文的轮次此前一律按 200K 档标准价记账。
     const resolved = resolveTurnCost({
       rawModel: 'claude-fable-5[1m]',
       tokens: {
@@ -93,7 +86,6 @@ describe('long-context turns pick the right pricing band', () => {
       pricing: catalog(BANDED),
       context: XD_GATEWAY,
     });
-    // 1000*20 + 1000*75 + 400000*2 = 895_000 → 0.895
     expect(resolved.money?.amount).toBeCloseTo(0.895, 10);
   });
 
@@ -104,7 +96,6 @@ describe('long-context turns pick the right pricing band', () => {
       pricing: catalog(BANDED),
       context: XD_GATEWAY,
     });
-    // 1000*10 + 1000*50 = 60_000 → 0.06，与不带后缀的同轮一致。
     expect(resolved.money?.amount).toBeCloseTo(0.06, 10);
   });
 
@@ -135,8 +126,6 @@ describe('output lag detection', () => {
   }
 
   it('flags a huge input turn that reports almost no output', () => {
-    // 实测形态:40 万 token 的上下文写进 cache,output 只报 7 —— 真实的长回复被上游
-    // 结算延后到了下一轮。
     expect(
       detectOutputLag(
         [delta({ inputTokensDelta: 131, cacheCreateTokensDelta: 404_534, outputTokensDelta: 7 })],

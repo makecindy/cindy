@@ -8,6 +8,8 @@ import {
   SelectionQuoteContext,
   sliceRenderedSelection,
 } from '@/session/selectionQuote';
+import { MessageHistoryActive } from '@/session/messageHistoryActivity';
+import { MessageListItemViewableContext } from '@/session/messageListVisibility';
 import { SelectionMenuText } from '@/session/SelectionMenuText';
 
 const bridge = vi.hoisted(() => ({
@@ -82,9 +84,6 @@ describe('handleSelectionQuoteMenuAction', () => {
     expect(commitQuote).not.toHaveBeenCalled();
   });
 
-  // User requirement: the native selection action opens a separate draft, not
-  // a full-message quote in the main task. Existing tests only covered quote.
-  // Minimal failure: side-chat action + a UTF-16 selection across rendered lines. Tier: unit.
   it('opens a side chat with only the selected rendered text and preserves the main draft', () => {
     const mainDraft = ['keep this draft'];
     const sideDraft: string[] = [];
@@ -109,8 +108,6 @@ describe('handleSelectionQuoteMenuAction', () => {
   });
 });
 
-// Native event routing/lifecycle has no previous coverage. A removed TextView's
-// event must never create a side chat in another task (unit; native UI is tested on emulator).
 describe('SelectionMenuText', () => {
   const roots: ReturnType<typeof createRoot>[] = [];
   afterEach(() => {
@@ -119,14 +116,14 @@ describe('SelectionMenuText', () => {
     bridge.attach.mockClear();
     bridge.detach.mockClear();
   });
-  function mount(ctx: React.ContextType<typeof SelectionQuoteContext>) {
+  function mount(ctx: React.ContextType<typeof SelectionQuoteContext>, selectable = true) {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
     roots.push(root);
     act(() => root.render(createElement(SelectionQuoteContext.Provider, { value: ctx },
-      createElement(SelectionMenuText, { selectable: true }, 'rendered message'))));
+      createElement(SelectionMenuText, { selectable }, 'rendered message'))));
     act(() => container.querySelector('span')!.click());
     return root;
   }
@@ -154,9 +151,31 @@ describe('SelectionMenuText', () => {
     expect(bridge.attach).not.toHaveBeenCalled();
   });
 
+  it.each(['streaming', 'read-only'] as const)(
+    'enables quote and side-chat after %s ends without another layout',
+    (initialState) => {
+      const commitQuote = vi.fn();
+      const askInSideChat = vi.fn();
+      const ctx = { commitQuote, askInSideChat };
+      const root = mount(initialState === 'read-only' ? null : ctx, initialState !== 'streaming');
+      expect(bridge.attach).not.toHaveBeenCalled();
+
+      act(() => root.render(createElement(SelectionQuoteContext.Provider, { value: ctx },
+        createElement(SelectionMenuText, { selectable: true }, 'rendered message'))));
+
+      expect(bridge.attach).toHaveBeenCalledExactlyOnceWith(
+        42, expect.any(String), expect.any(String), expect.any(String),
+      );
+      const registration = (bridge.attach.mock.calls[0] as unknown as [number, string])[1];
+      for (const action of ['quote', 'side-chat']) {
+        bridge.listeners.forEach(listener => listener({ registration, action, text: 'selected words' }));
+      }
+      expect(commitQuote).toHaveBeenCalledExactlyOnceWith('selected words');
+      expect(askInSideChat).toHaveBeenCalledExactlyOnceWith('selected words');
+    },
+  );
+
   it('keeps an open menu usable when a same-task render replaces the side-chat callback', () => {
-    // The native ActionMode retains the registration from menu creation. Replacing
-    // it on ordinary renders makes the eventual tap silently disappear.
     const commitQuote = vi.fn();
     const oldDraft: string[] = [];
     const newDraft: string[] = [];
@@ -168,5 +187,44 @@ describe('SelectionMenuText', () => {
     bridge.listeners.forEach(listener => listener({ registration, action: 'side-chat', text: 'selected words' }));
     expect(oldDraft).toEqual([]);
     expect(newDraft).toEqual(['selected words']);
+  });
+
+  it('shares one native listener across multiple blocks and detaches when hidden or offscreen', () => {
+    const commitQuote = vi.fn();
+    const ctx = { commitQuote };
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const renderBlocks = (historyActive: boolean, viewable: boolean) => act(() => root.render(
+      createElement(MessageHistoryActive.Provider, { value: historyActive },
+        createElement(MessageListItemViewableContext.Provider, { value: viewable },
+          createElement(SelectionQuoteContext.Provider, { value: ctx },
+            createElement('div', null,
+              createElement(SelectionMenuText, { selectable: true }, 'first'),
+              createElement(SelectionMenuText, { selectable: true }, 'second'),
+            )))),
+    ));
+    renderBlocks(true, true);
+    act(() => container.querySelectorAll('span').forEach(span => span.click()));
+    expect(bridge.attach).toHaveBeenCalledTimes(2);
+    expect(bridge.listeners.size).toBe(1);
+    const [firstReg, secondReg] = bridge.attach.mock.calls.map(call => (call as unknown as [number, string])[1]);
+    bridge.listeners.forEach(listener => listener({ registration: secondReg, action: 'quote', text: 'second text' }));
+    expect(commitQuote).toHaveBeenCalledExactlyOnceWith('second text');
+
+    renderBlocks(false, true);
+    expect(bridge.detach).toHaveBeenCalledWith(firstReg);
+    expect(bridge.detach).toHaveBeenCalledWith(secondReg);
+    expect(bridge.listeners.size).toBe(0);
+
+    renderBlocks(true, false);
+    expect(bridge.attach).toHaveBeenCalledTimes(2);
+    expect(bridge.listeners.size).toBe(0);
+
+    renderBlocks(true, true);
+    expect(bridge.attach).toHaveBeenCalledTimes(4);
+    expect(bridge.listeners.size).toBe(1);
   });
 });

@@ -5,11 +5,6 @@ export interface ConversationShareAssetGate {
   finish(): ReadonlySet<string>;
 }
 
-/**
- * One prepared export owns this latch. The first result for each asset wins;
- * finish freezes the successful subset, including when the decode deadline
- * expires. Late native callbacks cannot change the capture layout.
- */
 export function createConversationShareAssetGate(
   keys: readonly string[],
 ): ConversationShareAssetGate {

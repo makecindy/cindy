@@ -1,9 +1,3 @@
-/**
- * registerResourceUsageWindowIpc —— 资源用量子窗口的 IPC 注册。
- *
- * open / close 由可信 Cindy 页面调用；ready 还会核验 sender 确实属于当前资源窗口。
- */
-
 import { ipcMain } from 'electron';
 
 import {

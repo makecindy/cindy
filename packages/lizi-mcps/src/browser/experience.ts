@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import { deferredRecipeIssue, type MergedRecipe } from './recipe-loader.js';
 
-/** Persist only execution shape and counters, never URLs, selectors, scripts or values. */
 export const BrowserExperienceSchema = z.object({
   site: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$/),
   actions: z
@@ -19,7 +18,6 @@ export interface BrowserExperienceStore {
   list(site: string): Promise<BrowserExperience[]>;
 }
 
-/** A bounded per-task trace; navigation starts a flow, the first successful read ends it. */
 export class BrowserExperienceRecorder {
   private readonly flows = new Map<string, { site: string; actions: ExperienceAction[] }>();
 
@@ -38,7 +36,6 @@ export class BrowserExperienceRecorder {
       if (this.flows.size >= 32) this.flows.delete(this.flows.keys().next().value!);
       this.flows.set(target, { site: parsed.hostname, actions: ['navigate'] });
     } catch {
-      /* Not an observable web flow. */
     }
   }
 
@@ -59,26 +56,27 @@ export class BrowserExperienceRecorder {
   }
 }
 
-/** Host matching is boundary-aware. A match only suggests a recipe, never executes it. */
 export function suggestRecipes(
   recipes: Map<string, MergedRecipe>,
   site: string,
   intent = '',
   profile = '',
   url?: string,
+  runnable: (recipe: MergedRecipe['recipe']) => boolean = () => true,
 ) {
   const terms = intent
     .toLowerCase()
     .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean);
   let pathSegments: string[] | undefined;
-  try { if (url) pathSegments = new URL(url).pathname.split('/').filter(Boolean); } catch { /* site-only discovery */ }
+  try { if (url) pathSegments = new URL(url).pathname.split('/').filter(Boolean); } catch { }
   return [...recipes.values()]
     .filter(({ recipe }) => {
       if (recipe.validation?.state === 'suspended') return false;
       if (recipe.validation?.state === 'candidate' && deferredRecipeIssue(recipe)) return false;
       if (recipe.validation?.profile !== undefined && recipe.validation.profile !== profile)
         return false;
+      if (!runnable(recipe)) return false;
       return [recipe.validation?.site, ...(recipe.match ?? [])].some((host) => {
         if (!host) return false;
         const normalized = host.toLowerCase().replace(/^www\./, '');
@@ -96,8 +94,6 @@ export function suggestRecipes(
       return { ...entry, specificity, score: terms.filter((term) => haystack.includes(term)).length };
     })
     .filter(entry => !pathSegments || terms.length > 0 || !entry.recipe.recommendationPaths?.length || entry.specificity > 0)
-    // Explicit intent wins; for navigation prefer the matching resource reader,
-    // then other reads. This ranks suggestions only, never authorizes execution.
     .sort((a, b) => b.score - a.score || b.specificity - a.specificity
       || Number(b.recipe.access === 'read') - Number(a.recipe.access === 'read')
       || a.recipe.id.localeCompare(b.recipe.id))

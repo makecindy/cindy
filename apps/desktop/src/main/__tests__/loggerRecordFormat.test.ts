@@ -1,16 +1,3 @@
-/**
- * loggerRecordFormat.test.ts —— main 日志「记录边界」这条安全不变量的**写侧**锁。
- *
- * 上报侧按行首特征识别记录边界并据此判断来源是否放行（`main/log-upload/mainLogReader.ts`）。
- * 因此写侧必须保证「除记录首行外没有行以边界特征开头」，否则被封禁来源的多行内容里可以嵌入
- * 伪造的放行来源记录头，把用户内容伪装成基础设施日志送出去。
- *
- * 纯函数层的行为在 `log-upload/__tests__/recordBoundary.test.ts` 已覆盖；这一份要钉住的是
- * **`emit()` 确实调用了转义、且哨兵确实被写出来**，所以走真实落盘。
- *
- * 注意 `initLogger()` 是模块级幂等的(一个进程只能 init 一次),因此整个文件共用一个日志目录、
- * 在 beforeAll 里 init 一次;各用例靠自己的唯一标记串在同一份文件里定位内容。
- */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -28,7 +15,14 @@ import {
   MAIN_LOG_RECORD_HEAD_RE,
   RECORD_FORMAT_SENTINEL_MSG,
 } from '../../shared/mainLogRecordFormat';
-import { createLogger, initLogger } from '../logger';
+import { createLogger, initLogger, setLogLevel } from '../logger';
+import { diagnosticOperation, StallDiagnostics } from '@cindy/device-link';
+import { collectLogs } from '../log-upload/collect';
+import { RELAY_SWITCH_LOG_EVENT, RELAY_SWITCH_LOG_SCOPE, RelaySwitchTrace, relaySwitchReason } from '../remote-agent/relaySwitchLogging';
+import { createSessionStartTimer, logSessionStartTiming } from '../maker-ipc/sessionStartTiming';
+
+import { observeExplicitAbort, receiveExplicitStop } from '../maker-ipc/explicitStopDiagnostics';
+import { createAgentNetSharingDiagnostics } from '../device-link/agentNetSharingDiagnostics';
 
 let logDir = '';
 
@@ -41,12 +35,6 @@ afterAll(() => {
   fs.rmSync(logDir, { recursive: true, force: true });
 });
 
-/**
- * 读当天 main 日志,轮询等到 `expected` 出现为止。
- *
- * 落盘走 fs.WriteStream(有内部缓冲),写入不保证在同一 tick 可见;固定 sleep 会在慢机器上
- * 变成偶发失败,所以轮询到出现或超时。
- */
 async function readMainLogContaining(expected: string, timeoutMs = 2_000): Promise<string> {
   const deadline = Date.now() + timeoutMs;
   let content = '';
@@ -65,7 +53,6 @@ async function readMainLogContaining(expected: string, timeoutMs = 2_000): Promi
   }
 }
 
-/** 取一段内容里所有命中 head 正则的行的 scope。 */
 function recordScopes(content: string): string[] {
   return content
     .split('\n')
@@ -75,6 +62,179 @@ function recordScopes(content: string): string[] {
 }
 
 describe('main 日志的记录边界（写侧）', () => {
+  it('collects bounded sharing renewal diagnostics without private identifiers or error text', async () => {
+    setLogLevel('info');
+    try {
+      const diagnostic = createAgentNetSharingDiagnostics({ kind: 'shared-task', role: 'guest', resourceId: 'PRIVATE_RESOURCE' });
+      const grant = { id: 'PRIVATE_GRANT', expiresAt: Date.now() + 1000 };
+      for (let index = 0; index < 12; index++) {
+        diagnostic({ stage: 'renew', outcome: 'started', grant });
+        diagnostic({ stage: 'renew', outcome: 'failed', grant, retryMs: 5000,
+          activeGrant: { id: 'PRIVATE_ACTIVE_GRANT', expiresAt: grant.expiresAt },
+          error: { code: 'PRIVATE_CODE', message: 'PRIVATE_TOKEN\n[2026-01-01] forged', status: 503 } });
+      }
+      diagnostic({ stage: 'relay-close', outcome: 'closed', grant, closeCode: 4410, serverReason: 'access unavailable' });
+      diagnostic({ stage: 'replace', outcome: 'ok', grant });
+      diagnostic({ stage: 'connect', outcome: 'failed', grant, error: new Error('AGENT_NET_UPGRADE_401') });
+      diagnostic({ stage: 'connect', outcome: 'failed', grant, error: new Error('AGENT_NET_UPGRADE_401_PRIVATE_TOKEN') });
+      await readMainLogContaining('"failures":2');
+      const collected = await collectLogs({
+        logDir, listDir: dir => fs.promises.readdir(dir),
+        openFile: async file => {
+          const data = await fs.promises.readFile(file).catch(() => null);
+          return data && { size: async () => data.length,
+            read: async (offset: number, length: number) => data.subarray(offset, offset + length), close: async () => {} };
+        },
+        now: Date.now, homeDir: '/unused-home', joinPath: path.join, yieldToEventLoop: async () => {},
+      }, { reason: 'manual', anchors: [] });
+      const rows = collected.records.filter(row => row.scope === 'device-link' && row.msg.startsWith('agent-net sharing diagnostic '))
+        .map(row => JSON.parse(row.msg.slice('agent-net sharing diagnostic '.length)));
+      expect(rows.map(row => row.stage)).toEqual(['renew', 'renew', 'relay-close', 'replace', 'connect', 'connect']);
+      expect(rows[1]).toMatchObject({ outcome: 'failed', code: 'OTHER', status: 503, retryMs: 5000 });
+      expect(rows[1].activeGrant).toMatch(/^[a-f0-9]{16}$/);
+      expect(rows[1].activeRemainingMs).toBeTypeOf('number');
+      expect(rows[2]).toMatchObject({ closeCode: 4410, serverReason: 'access unavailable', failures: 12, suppressed: 11 });
+      expect(rows[4]).toMatchObject({ code: 'AGENT_NET_UPGRADE_401', status: 401 });
+      expect(rows[5]).toMatchObject({ code: 'OTHER' });
+      expect(rows.every(row => /^[a-f0-9]{16}$/.test(row.resource) && /^[a-f0-9]{16}$/.test(row.grant))).toBe(true);
+      expect(JSON.stringify(rows)).not.toContain('PRIVATE_');
+    } finally { setLogLevel('trace'); }
+  });
+
+  it('preserves remote-agent operation labels through INFO writing and collection', async () => {
+    setLogLevel('info');
+    const diagnostics = new StallDiagnostics(message => createLogger('device-link').info(message));
+    try {
+      for (const command of [{ op: 'caps' }, { op: 'open' }, { op: 'PRIVATE_OP' }, { op: 'call', method: 'send' }]) {
+        diagnostics.record('request', { request: 'cafefeed', outcome: 'timeout',
+          operation: diagnosticOperation({ channel: 'maker:remote-agent:v1',
+            args: [{ ...command, payload: { json: 'PRIVATE_BODY' }, token: 'PRIVATE_TOKEN' }] }) });
+      }
+      diagnostics.flush();
+      await readMainLogContaining('"operation":"call:send"');
+      const collected = await collectLogs({
+        logDir, listDir: dir => fs.promises.readdir(dir),
+        openFile: async file => {
+          const data = await fs.promises.readFile(file).catch(() => null);
+          return data && { size: async () => data.length,
+            read: async (offset: number, length: number) => data.subarray(offset, offset + length), close: async () => {} };
+        },
+        now: Date.now, homeDir: '/unused-home', joinPath: path.join, yieldToEventLoop: async () => {},
+      }, { reason: 'manual', anchors: [] });
+      const rows = collected.records.filter(row => row.scope === 'device-link' && row.msg.includes('cafefeed'))
+        .map(row => JSON.parse(row.msg.slice('device-link diagnostic '.length)));
+      expect(rows.map(row => row.operation)).toEqual(['caps', 'open', 'other-remote-agent', 'call:send']);
+      expect(JSON.stringify(rows)).not.toContain('PRIVATE_');
+    } finally { diagnostics.flush(); setLogLevel('trace'); }
+  });
+
+  it('keeps sanitized account switch records on disk and out of manual and crash uploads', async () => {
+    const originalRun = '12345678-0123-4567-89ab-0123456789ab';
+    const nextRun = 'abcdefab-0123-4567-89ab-0123456789ab';
+    const sensitive = ['PRIVATE_CREDENTIAL', 'PRIVATE_TASK_ID', 'PRIVATE_ACCOUNT_ID', 'PRIVATE_DEVICE_ID',
+      'PRIVATE_MESSAGE', 'PRIVATE_HANDOFF', '/Users/PRIVATE_USER/PRIVATE_PATH', 'PRIVATE_ERROR'];
+    const trace = new RelaySwitchTrace('host', originalRun, relaySwitchReason({
+      code: sensitive[0],
+      message: sensitive.join(' '),
+    }, 'run')).forOpen(nextRun)!;
+    trace.downstream(sensitive[0]);
+    trace.record('handoff', 'attempted');
+    trace.record('handoff', 'failed');
+
+    const disk = await readMainLogContaining(RELAY_SWITCH_LOG_EVENT);
+    const rows = disk.split('\n').filter(line => line.includes(RELAY_SWITCH_LOG_EVENT));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain(RELAY_SWITCH_LOG_SCOPE);
+    expect(rows[0]).toContain('"runRef":"abcdefab-0123"');
+    expect(rows[0]).toContain('"previousRunRef":"12345678-0123"');
+    expect(rows[0]).not.toContain('downstreamRunRef');
+    for (const value of [...sensitive, originalRun, nextRun]) expect(rows[0]).not.toContain(value);
+
+    const inputs = {
+      logDir, listDir: (dir: string) => fs.promises.readdir(dir),
+      openFile: async (file: string) => {
+        const data = await fs.promises.readFile(file).catch(() => null);
+        return data && { size: async () => data.length,
+          read: async (offset: number, length: number) => data.subarray(offset, offset + length), close: async () => {} };
+      },
+      now: Date.now, homeDir: '/unused-home', joinPath: path.join, yieldToEventLoop: async () => {},
+    };
+    for (const reason of ['manual', 'crash-immediate', 'crash-backfill'] as const) {
+      const { records, stats } = await collectLogs(inputs, { reason, anchors: [Date.now()] });
+      expect(stats.droppedBySource).toBeGreaterThan(0);
+      expect(records.some(record => record.scope === RELAY_SWITCH_LOG_SCOPE || record.msg.includes(RELAY_SWITCH_LOG_EVENT))).toBe(false);
+    }
+  });
+
+  it('uploads task start timing with fixed stage names only', async () => {
+    setLogLevel('info');
+    try {
+      let clock = 1_000;
+      for (const agentKind of ['codex', 'PRIVATE_KIND']) {
+        const timer = createSessionStartTimer({ agentKind, start: 'new', now: () => clock });
+        clock += 40; timer.lap('prepare');
+        clock += 9_000; timer.lap('providerGroup');
+        timer.attempt();
+        clock += 1_200; timer.lap('agentStart');
+        logSessionStartTiming(timer.finish('started'));
+      }
+      await readMainLogContaining('"agentKind":"other"');
+      const collected = await collectLogs({
+        logDir, listDir: dir => fs.promises.readdir(dir),
+        openFile: async file => {
+          const data = await fs.promises.readFile(file).catch(() => null);
+          return data && { size: async () => data.length,
+            read: async (offset: number, length: number) => data.subarray(offset, offset + length), close: async () => {} };
+        },
+        now: Date.now, homeDir: '/unused-home', joinPath: path.join, yieldToEventLoop: async () => {},
+      }, { reason: 'manual', anchors: [] });
+      const rows = collected.records.filter(row => row.scope === 'session-start-timing')
+        .map(row => JSON.parse(row.msg.slice('session start timing '.length)));
+      expect(rows).toEqual([
+        { agentKind: 'codex', start: 'new', outcome: 'started', attempts: 1, totalMs: 10_240,
+          stagesMs: { prepare: 40, providerGroup: 9_000, agentStart: 1_200 }, restMs: 0 },
+        { agentKind: 'other', start: 'new', outcome: 'started', attempts: 1, totalMs: 10_240,
+          stagesMs: { prepare: 40, providerGroup: 9_000, agentStart: 1_200 }, restMs: 0 },
+      ]);
+      expect(JSON.stringify(collected.records)).not.toContain('PRIVATE_');
+    } finally { setLogLevel('trace'); }
+  });
+
+  it('collects correlated explicit stop outcomes while abort and close are pending', async () => {
+    const record = receiveExplicitStop('PRIVATE_SESSION', true, { stopRequestId: 'PRIVATE_REQUEST' });
+    record('lookup-found');
+    let acknowledge!: () => void;
+    const session = {
+      abort: () => new Promise<void>(resolve => { acknowledge = resolve; }),
+      getTurnGeneration: () => 16, getStatus: () => 'aborting' as const, hasStartedClosing: () => true,
+      isTurnRunning: () => true, getTurnControlSnapshot: () => { throw new Error('closing'); },
+    };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pending = observeExplicitAbort(session, record);
+      vi.advanceTimersByTime(30_000);
+      acknowledge();
+      await pending;
+    } finally { vi.useRealTimers(); }
+    await readMainLogContaining('"stage":"abort-returned"');
+    const collected = await collectLogs({
+      logDir, listDir: dir => fs.promises.readdir(dir),
+      openFile: async file => {
+        const data = await fs.promises.readFile(file).catch(() => null);
+        return data && { size: async () => data.length,
+          read: async (offset: number, length: number) => data.subarray(offset, offset + length), close: async () => {} };
+      },
+      now: Date.now, homeDir: '/unused-home', joinPath: path.join, yieldToEventLoop: async () => {},
+    }, { reason: 'manual', anchors: [] });
+    const rows = collected.records.filter(row => row.scope === 'explicit-stop')
+      .map(row => JSON.parse(row.msg.slice('explicit stop '.length)));
+    expect(rows.map(row => row.stage)).toEqual(['received', 'lookup-found', 'abort-issued',
+      'abort-unconfirmed', 'close-unconfirmed', 'abort-returned']);
+    expect(new Set(rows.map(row => row.request)).size).toBe(1);
+    expect(rows.at(-1)).toMatchObject({ generation: 16, source: 'device-link' });
+    expect(JSON.stringify(rows)).not.toContain('PRIVATE_');
+  });
+
   it('打开当天文件时写下格式哨兵，且哨兵本身是一条合法记录', async () => {
     const content = await readMainLogContaining(RECORD_FORMAT_SENTINEL_MSG);
 
@@ -110,7 +270,6 @@ describe('main 日志的记录边界（写侧）', () => {
     const content = await readMainLogContaining(marker);
     const scopes = recordScopes(content);
 
-    // 这两个 scope 只存在于被封禁记录的正文里,绝不该被识别成记录头。
     expect(scopes).not.toContain('xx-fake-process');
     expect(scopes).not.toContain('xx-fake-auth');
     expect(scopes).toContain('voice-input:recorder');

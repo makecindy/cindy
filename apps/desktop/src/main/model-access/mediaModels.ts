@@ -5,9 +5,11 @@ import {
   MODEL_ACCESS_MODELS_PATH,
   parseListModelsResponse,
   type MediaCapability,
+  type AgentKind,
   type ModelDisableOverrides,
   type ModelCatalogEntry,
 } from '@cindy/model-providers';
+import type { ModelAccessGatewayModel } from '../../shared/modelAccess.js';
 import {
   MODEL_ACCESS_INVOCATION_GUIDE_PATH,
   MODEL_ACCESS_INVOCATION_GUIDES_PATH,
@@ -17,8 +19,12 @@ import {
 } from '../../shared/mediaInvocation.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { supportsMediaCapability } from '../cindy-media/mediaCapabilities.js';
+import { listSharedImageModels } from '../cindy-media/sharedImageCatalog.js';
 import { supportsLegacyMediaInput } from '../cindy-media/legacyMediaInvocation.js';
-import { listProviderMediaModels } from '../cindy-media/providerMediaRuntime.js';
+import { listProviderMediaModels, providerMediaGuideScope, providerMediaGuideProtocol, providerMediaGuideTarget } from '../cindy-media/providerMediaRuntime.js';
+import { resolveMediaGuide, type MediaGuideSource } from '../cindy-media/guideResolver.js';
+import { createLocalGuideStore, type MediaGuideTarget } from '../cindy-media/localGuideStore.js';
+import { activeDataOwnerId, isOwnerBoundaryPending, ownerScopedPath } from '../ownerContext.js';
 import { isCatalogMediaModelVisible } from '../cindy-brain/mediaDisplayVisibility.js';
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { serverApiFetch, ServerApiError } from '../serverApiClient.desktop.js';
@@ -28,6 +34,31 @@ const MEDIA_GUIDE_PREFLIGHT_TIMEOUT_MS = 5_000;
 const CINDY_AI_PROVIDER_ID = 'xd';
 const MEDIA_MODELS_PATH =
   `${MODEL_ACCESS_MODELS_PATH}?schemaVersion=${MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION}` as const;
+
+export const localMediaGuides = createLocalGuideStore(() => {
+  if (!activeDataOwnerId() || isOwnerBoundaryPending()) throw new Error('OWNER_SCOPE_CHANGED');
+  return ownerScopedPath('media-guides.json');
+});
+
+async function readPublicGuide(modelId: string, protocol: string) {
+  try { return await fetchMediaInvocationGuide(modelId, protocol, MEDIA_GUIDE_PREFLIGHT_TIMEOUT_MS); }
+  catch (error) {
+    if (error instanceof ServerApiError && error.code === 'MEDIA_INVOCATION_GUIDE_NOT_FOUND') return null;
+    throw error;
+  }
+}
+
+export async function getMediaGuide(target: MediaGuideTarget, source: MediaGuideSource = 'auto') {
+  target = providerMediaGuideTarget(target);
+  const connectionScope = providerMediaGuideScope(target);
+  if (!connectionScope) throw new Error('MEDIA_DECLARATION_REQUIRED');
+  const protocol = providerMediaGuideProtocol(target) ?? 'gateway';
+  const resolved = await resolveMediaGuide(source, {
+    readCustom: () => localMediaGuides.read(target, connectionScope)?.guide ?? null,
+    readOfficial: async () => (await readPublicGuide(target.modelId, protocol))?.guide ?? null,
+  });
+  return resolved ? { ...resolved, protocol } : null;
+}
 
 export type MediaGuideCompatibilityErrorCode =
   | 'CLIENT_UPGRADE_REQUIRED'
@@ -54,8 +85,17 @@ export class MediaModelCatalogError extends Error {
   }
 }
 
+class MediaCatalogIdentityChangedError extends MediaModelCatalogError {
+  constructor(message = '媒体模型目录身份已变化，请重试。') {
+    super(message);
+    this.name = 'MediaCatalogIdentityChangedError';
+  }
+}
+
 export interface UnavailableMediaModel {
   modelId: string;
+  providerId?: string;
+  sourceAgent?: AgentKind;
   errorCode:
     | MediaGuideCompatibilityErrorCode
     | 'GUIDE_NOT_AVAILABLE'
@@ -71,10 +111,11 @@ export interface ExecutableMediaModelsResult {
   candidateCount: number;
 }
 
-export type ExecutableMediaModel = ModelCatalogEntry & { providerId: string };
+export type ExecutableMediaModel = ModelCatalogEntry & { providerId: string; guideDriven?: boolean; sourceAgent?: AgentKind; sourceAgents?: AgentKind[] };
 type GatewayMediaCatalogEntry = ModelCatalogEntry & {
   availability?: 'available' | 'requires_payment';
 };
+type GatewayMediaCatalogInput = GatewayMediaCatalogEntry | ModelAccessGatewayModel;
 
 interface ExecutableMediaSnapshot {
   models: ModelCatalogEntry[];
@@ -86,56 +127,129 @@ interface ExecutableMediaSnapshot {
 const MEDIA_GUIDE_REFRESH_BACKOFF_INITIAL_MS = 30_000;
 const MEDIA_GUIDE_REFRESH_BACKOFF_MAX_MS = 5 * 60_000;
 
-let executableMediaSnapshot: ExecutableMediaSnapshot | null = null;
+interface MediaCatalogScope {
+  endpoint: string;
+  ownerId: string;
+}
+
+function currentMediaCatalogScope(): MediaCatalogScope {
+  let ownerId = '';
+  try {
+    ownerId = activeDataOwnerId() ?? '';
+  } catch {
+    ownerId = '';
+  }
+  return {
+    endpoint: getClientEndpoint('modelAccessApiBaseUrl'),
+    ownerId,
+  };
+}
+
+function isSameMediaCatalogScope(a: MediaCatalogScope | null, b: MediaCatalogScope): boolean {
+  return a !== null && a.endpoint === b.endpoint && a.ownerId === b.ownerId;
+}
+
+function mediaCatalogFlightKey(generation: number, scope: MediaCatalogScope): string {
+  return JSON.stringify([generation, scope.endpoint, scope.ownerId]);
+}
+
+let executableMediaSnapshotEntry: {
+  scope: MediaCatalogScope;
+  snapshot: ExecutableMediaSnapshot;
+} | null = null;
+let executableMediaBackoff: {
+  scope: MediaCatalogScope;
+  failures: number;
+  nextRefreshAt: number;
+  lastError: unknown;
+} | null = null;
 let executableMediaRefreshInflight: Promise<ExecutableMediaSnapshot> | null = null;
+let executableMediaRefreshInflightKey: string | null = null;
+const gatewayMediaModelsInflightByKey = new Map<string, Promise<GatewayMediaCatalogEntry[]>>();
 let executableMediaCacheGeneration = 0;
-let executableMediaRefreshFailures = 0;
-let executableMediaNextRefreshAt = 0;
-let executableMediaLastRefreshError: unknown = null;
+
+function getScopedExecutableMediaSnapshot(
+  scope: MediaCatalogScope = currentMediaCatalogScope(),
+): ExecutableMediaSnapshot | null {
+  if (
+    executableMediaSnapshotEntry &&
+    isSameMediaCatalogScope(executableMediaSnapshotEntry.scope, scope)
+  ) {
+    return executableMediaSnapshotEntry.snapshot;
+  }
+  return null;
+}
+
+function getScopedRefreshBackoff(scope: MediaCatalogScope) {
+  if (
+    executableMediaBackoff &&
+    isSameMediaCatalogScope(executableMediaBackoff.scope, scope)
+  ) {
+    return executableMediaBackoff;
+  }
+  return null;
+}
 
 export function resetExecutableMediaModelCache(): void {
   executableMediaCacheGeneration += 1;
-  executableMediaSnapshot = null;
+  executableMediaSnapshotEntry = null;
+  executableMediaBackoff = null;
   executableMediaRefreshInflight = null;
-  executableMediaRefreshFailures = 0;
-  executableMediaNextRefreshAt = 0;
-  executableMediaLastRefreshError = null;
+  executableMediaRefreshInflightKey = null;
+  gatewayMediaModelsInflightByKey.clear();
 }
 
 export function isMediaModelExecutable(
   modelId: string,
   capability: MediaCapability,
 ): boolean {
-  return executableMediaSnapshot?.capabilitiesByModel.get(modelId)?.has(capability) === true;
+  return getScopedExecutableMediaSnapshot()?.capabilitiesByModel.get(modelId)?.has(capability) === true;
 }
 
 export function isMediaModelExecutableForLegacyInput(
   modelId: string,
   capability: MediaCapability,
 ): boolean {
+  const snapshot = getScopedExecutableMediaSnapshot();
   return (
-    executableMediaSnapshot?.legacyCapabilitiesByModel.get(modelId)?.has(capability) === true &&
-    isMediaModelExecutable(modelId, capability)
+    snapshot?.legacyCapabilitiesByModel.get(modelId)?.has(capability) === true &&
+    snapshot.capabilitiesByModel.get(modelId)?.has(capability) === true
   );
 }
 
 export { supportsMediaCapability } from '../cindy-media/mediaCapabilities.js';
 
-function availableProviderMediaModels(capability?: MediaCapability): ExecutableMediaModel[] {
-  return listProviderMediaModels()
+function mapProviderMediaModels(
+  models: readonly ReturnType<typeof listProviderMediaModels>[number][],
+  capabilities: readonly MediaCapability[],
+): ExecutableMediaModel[] {
+  return models
     .filter(
-      (model) => capability === undefined || supportsMediaCapability(model.modalities, capability),
+      (model) => capabilities.every(capability => supportsMediaCapability(model.modalities, capability)),
     )
     .map((model) => ({
       id: model.id,
       name: model.name,
       providerId: model.providerId,
+      ...(model.guideDriven ? { guideDriven: true } : {}),
+      ...(model.sourceAgent ? { sourceAgent: model.sourceAgent } : {}),
+      ...(model.sourceAgents ? { sourceAgents: [...model.sourceAgents] } : {}),
       mode: model.mode,
       modalities: {
         input: [...model.modalities.input],
         output: [...model.modalities.output],
       },
     }));
+}
+
+async function availableProviderMediaModels(
+  capabilities: readonly MediaCapability[] = [],
+  includeSharedImages = true,
+  providerId?: string,
+): Promise<ExecutableMediaModel[]> {
+  const shared = includeSharedImages && capabilities.every(capability => capability === 'image.generate')
+    ? await listSharedImageModels(providerId) : [];
+  return mapProviderMediaModels([...listProviderMediaModels(capabilities), ...shared], capabilities);
 }
 
 function mergeMediaModels(
@@ -145,7 +259,7 @@ function mergeMediaModels(
   const seen = new Set<string>();
   const models: ExecutableMediaModel[] = [];
   for (const model of [...preferred, ...fallback]) {
-    const key = `${model.providerId}\u0000${model.id}`;
+    const key = JSON.stringify([model.providerId, model.mode, model.id]);
     if (seen.has(key)) continue;
     seen.add(key);
     models.push(model);
@@ -153,10 +267,6 @@ function mergeMediaModels(
   return models;
 }
 
-/**
- * Gateway mode 决定媒体类型；客户端沿用既有 provider/model 停用准入。
- * `defaultEnabled` 是聊天选择器的默认展示轴，不参与媒体能力准入。
- */
 export function filterEnabledGatewayMediaModels<
   T extends {
     id: string;
@@ -190,46 +300,67 @@ export function filterEnabledGatewayMediaModels<
   });
 }
 
-/**
- * Cindy Core 的媒体模型发现入口。模型仍来自 Model Access 对 Gateway model-groups
- * 的实时投影；Gateway mode 决定图片/视频模型类型。Guide 独立按 modelId
- * 懒取，不参与模型发现。
- */
-async function fetchGatewayMediaModels(): Promise<GatewayMediaCatalogEntry[]> {
-  const payload = await serverApiFetch<unknown>(MEDIA_MODELS_PATH, {
-    baseUrl: () => getClientEndpoint('modelAccessApiBaseUrl'),
-    timeoutMs: MEDIA_MODEL_REQUEST_TIMEOUT_MS,
-    logLabel: MEDIA_MODELS_PATH,
-    headers: { 'X-Cindy-Model-Capabilities': 'display_pricing' },
-  });
-  if (
-    typeof payload !== 'object' ||
-    payload === null ||
-    !('schemaVersion' in payload) ||
-    payload.schemaVersion !== MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION
-  ) {
-    throw new MediaModelCatalogError(
-      '媒体模型目录当前不可用，请稍后重试或使用其他工具。',
-      `expected schemaVersion ${MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION}`,
-    );
+async function fetchGatewayMediaModels(options?: {
+  bypassInflight?: boolean;
+}): Promise<GatewayMediaCatalogEntry[]> {
+  const generation = executableMediaCacheGeneration;
+  const scope = currentMediaCatalogScope();
+  const flightKey = mediaCatalogFlightKey(generation, scope);
+  let flight = options?.bypassInflight
+    ? undefined
+    : gatewayMediaModelsInflightByKey.get(flightKey);
+  const ownsFlight = flight === undefined;
+  if (!flight) {
+    flight = (async (): Promise<GatewayMediaCatalogEntry[]> => {
+      const payload = await serverApiFetch<unknown>(MEDIA_MODELS_PATH, {
+        baseUrl: () => scope.endpoint,
+        timeoutMs: MEDIA_MODEL_REQUEST_TIMEOUT_MS,
+        logLabel: MEDIA_MODELS_PATH,
+        headers: { 'X-Cindy-Model-Capabilities': 'display_pricing' },
+      });
+      if (
+        typeof payload !== 'object' ||
+        payload === null ||
+        !('schemaVersion' in payload) ||
+        payload.schemaVersion !== MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION
+      ) {
+        throw new MediaModelCatalogError(
+          '媒体模型目录当前不可用，请稍后重试或使用其他工具。',
+          `expected schemaVersion ${MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION}`,
+        );
+      }
+      const parsed = parseListModelsResponse(payload);
+      if (!parsed.ok) {
+        throw new MediaModelCatalogError(
+          '媒体模型目录当前不可用，请稍后重试或使用其他工具。',
+          parsed.error,
+        );
+      }
+      return parsed.value.models.filter(
+        (model) => model.mode === 'image_generation' || model.mode === 'video_generation',
+      );
+    })();
+    gatewayMediaModelsInflightByKey.set(flightKey, flight);
   }
-  const parsed = parseListModelsResponse(payload);
-  if (!parsed.ok) {
-    throw new MediaModelCatalogError(
-      '媒体模型目录当前不可用，请稍后重试或使用其他工具。',
-      parsed.error,
-    );
+  try {
+    const models = await flight;
+    const afterScope = currentMediaCatalogScope();
+    if (!isSameMediaCatalogScope(scope, afterScope)) {
+      throw new MediaCatalogIdentityChangedError();
+    }
+    return models;
+  } finally {
+    if (ownsFlight && gatewayMediaModelsInflightByKey.get(flightKey) === flight) {
+      gatewayMediaModelsInflightByKey.delete(flightKey);
+    }
   }
-  return parsed.value.models.filter(
-    (model) => model.mode === 'image_generation' || model.mode === 'video_generation',
-  );
 }
 
 export async function listAvailableMediaModels(
   capability?: MediaCapability,
-  options?: { skipGateway?: boolean },
+  options?: { skipGateway?: boolean; providerId?: string },
 ): Promise<ExecutableMediaModel[]> {
-  const providerModels = availableProviderMediaModels(capability);
+  const providerModels = await availableProviderMediaModels(capability ? [capability] : [], true, options?.providerId);
   if (options?.skipGateway) return providerModels;
   try {
     const gatewayModels = filterEnabledGatewayMediaModels(
@@ -242,12 +373,16 @@ export async function listAvailableMediaModels(
           CINDY_AI_PROVIDER_ID,
           model.id,
           'defaultEnabled' in model ? model.defaultEnabled : undefined,
+          undefined,
+          model.mode === 'video_generation' ? 'video' : 'image',
         ),
       )
       .map((model) => ({ ...model, providerId: CINDY_AI_PROVIDER_ID }));
     return mergeMediaModels(gatewayModels, providerModels);
   } catch (error) {
-    if (providerModels.length > 0) return providerModels;
+    if (providerModels.length > 0 && !(error instanceof MediaCatalogIdentityChangedError)) {
+      return providerModels;
+    }
     throw error;
   }
 }
@@ -312,12 +447,14 @@ function parseResolvedGuidePayload(
   return parsed.value;
 }
 
-async function fetchMediaInvocationGuideBatch(): Promise<{
+async function fetchMediaInvocationGuideBatch(
+  endpoint?: string,
+): Promise<{
   byModel: Map<string, unknown>;
   duplicateModelIds: Set<string>;
 }> {
   const payload = await serverApiFetch<unknown>(MODEL_ACCESS_INVOCATION_GUIDES_PATH, {
-    baseUrl: () => getClientEndpoint('modelAccessApiBaseUrl'),
+    baseUrl: () => endpoint ?? getClientEndpoint('modelAccessApiBaseUrl'),
     timeoutMs: MEDIA_GUIDE_PREFLIGHT_TIMEOUT_MS,
     logLabel: MODEL_ACCESS_INVOCATION_GUIDES_PATH,
   });
@@ -379,14 +516,50 @@ function unavailableFromGuideError(modelId: string, error: unknown): Unavailable
   };
 }
 
-async function buildExecutableMediaSnapshot(): Promise<ExecutableMediaSnapshot> {
-  // The snapshot is itself an execution authorization source for legacy media
-  // paths, not just a cache behind listExecutableMediaModels. Never record a
-  // v5 paid-only model as executable even when it has a valid invocation Guide.
-  const models = (await fetchGatewayMediaModels()).filter(
-    (model) => model.availability !== 'requires_payment',
-  );
-  const batch = await fetchMediaInvocationGuideBatch();
+function filterExecutableGatewayMediaCandidates(
+  models: readonly GatewayMediaCatalogInput[],
+): GatewayMediaCatalogEntry[] {
+  const candidates: GatewayMediaCatalogEntry[] = [];
+  for (const model of models) {
+    if (
+      (model.mode !== 'image_generation' && model.mode !== 'video_generation') ||
+      model.availability === 'requires_payment'
+    ) {
+      continue;
+    }
+    const { efforts: _efforts, defaultEffort: _defaultEffort, perAgent: _perAgent, ...rest } = model;
+    candidates.push(rest);
+  }
+  return candidates;
+}
+
+async function buildExecutableMediaSnapshot(
+  prefetchedGatewayModels?: readonly GatewayMediaCatalogInput[],
+  options?: { bypassGatewayModelsInflight?: boolean; endpoint?: string },
+): Promise<ExecutableMediaSnapshot> {
+  let models: GatewayMediaCatalogEntry[];
+  let batch: { byModel: Map<string, unknown>; duplicateModelIds: Set<string> };
+  if (prefetchedGatewayModels !== undefined) {
+    models = filterExecutableGatewayMediaCandidates(prefetchedGatewayModels);
+    if (models.length === 0) {
+      return {
+        models,
+        capabilitiesByModel: new Map(),
+        legacyCapabilitiesByModel: new Map(),
+        unavailableByModel: new Map(),
+      };
+    }
+    batch = await fetchMediaInvocationGuideBatch(options?.endpoint);
+  } else {
+    const [modelsResult, batchResult] = await Promise.allSettled([
+      fetchGatewayMediaModels({ bypassInflight: options?.bypassGatewayModelsInflight }),
+      fetchMediaInvocationGuideBatch(options?.endpoint),
+    ]);
+    if (modelsResult.status === 'rejected') throw modelsResult.reason;
+    models = filterExecutableGatewayMediaCandidates(modelsResult.value);
+    if (batchResult.status === 'rejected') throw batchResult.reason;
+    batch = batchResult.value;
+  }
   const capabilitiesByModel = new Map<string, ReadonlySet<MediaCapability>>();
   const legacyCapabilitiesByModel = new Map<string, ReadonlySet<MediaCapability>>();
   const unavailableByModel = new Map<string, UnavailableMediaModel>();
@@ -439,65 +612,139 @@ async function buildExecutableMediaSnapshot(): Promise<ExecutableMediaSnapshot> 
   return { models, capabilitiesByModel, legacyCapabilitiesByModel, unavailableByModel };
 }
 
-async function getExecutableMediaSnapshot(forceRefresh = false): Promise<ExecutableMediaSnapshot> {
-  if (executableMediaSnapshot && !forceRefresh) return executableMediaSnapshot;
-  if (executableMediaRefreshInflight) return executableMediaRefreshInflight;
-  if (!forceRefresh && Date.now() < executableMediaNextRefreshAt) {
-    if (executableMediaSnapshot) return executableMediaSnapshot;
+async function getExecutableMediaSnapshot(
+  forceRefresh = false,
+  prefetchedGatewayModels?: readonly GatewayMediaCatalogInput[],
+): Promise<ExecutableMediaSnapshot> {
+  const bypassInflight = forceRefresh || prefetchedGatewayModels !== undefined;
+  const scope = currentMediaCatalogScope();
+  const scopedSnapshot = getScopedExecutableMediaSnapshot(scope);
+  if (scopedSnapshot && !bypassInflight) return scopedSnapshot;
+  const existingFlightKey = mediaCatalogFlightKey(executableMediaCacheGeneration, scope);
+  if (
+    !bypassInflight &&
+    executableMediaRefreshInflight &&
+    executableMediaRefreshInflightKey === existingFlightKey
+  ) {
+    return executableMediaRefreshInflight;
+  }
+  const scopedBackoff = getScopedRefreshBackoff(scope);
+  if (!bypassInflight && scopedBackoff && Date.now() < scopedBackoff.nextRefreshAt) {
+    if (scopedSnapshot) return scopedSnapshot;
     throw (
-      executableMediaLastRefreshError ??
+      scopedBackoff.lastError ??
       new MediaModelCatalogError('媒体调用说明目录暂时不可用，请稍后重试。')
     );
   }
 
+  if (bypassInflight) {
+    executableMediaCacheGeneration += 1;
+  }
   const generation = executableMediaCacheGeneration;
-  const refresh = buildExecutableMediaSnapshot();
-  executableMediaRefreshInflight = refresh;
+  const flightKey = mediaCatalogFlightKey(generation, scope);
+  const flight = (async (): Promise<ExecutableMediaSnapshot> => {
+    try {
+      const snapshot = await buildExecutableMediaSnapshot(prefetchedGatewayModels, {
+        bypassGatewayModelsInflight: forceRefresh && prefetchedGatewayModels === undefined,
+        endpoint: scope.endpoint,
+      });
+      const afterScope = currentMediaCatalogScope();
+      if (!isSameMediaCatalogScope(scope, afterScope)) {
+        throw new MediaCatalogIdentityChangedError();
+      }
+      if (generation !== executableMediaCacheGeneration) {
+        const currentSnapshot = getScopedExecutableMediaSnapshot(afterScope);
+        if (currentSnapshot) {
+          return currentSnapshot;
+        }
+        const newerFlightKey = mediaCatalogFlightKey(executableMediaCacheGeneration, afterScope);
+        if (
+          newerFlightKey !== flightKey &&
+          executableMediaRefreshInflight &&
+          executableMediaRefreshInflightKey === newerFlightKey
+        ) {
+          try {
+            return await executableMediaRefreshInflight;
+          } catch (newerError) {
+            if (
+              newerError instanceof MediaCatalogIdentityChangedError ||
+              !isSameMediaCatalogScope(scope, currentMediaCatalogScope())
+            ) {
+              throw newerError instanceof MediaCatalogIdentityChangedError
+                ? newerError
+                : new MediaCatalogIdentityChangedError();
+            }
+            return snapshot;
+          }
+        }
+        return snapshot;
+      }
+      executableMediaSnapshotEntry = { scope: afterScope, snapshot };
+      executableMediaBackoff = null;
+      return snapshot;
+    } catch (error) {
+      const afterScope = currentMediaCatalogScope();
+      if (!isSameMediaCatalogScope(scope, afterScope)) {
+        throw error instanceof MediaCatalogIdentityChangedError
+          ? error
+          : new MediaCatalogIdentityChangedError();
+      }
+      if (generation === executableMediaCacheGeneration) {
+        const failures = (getScopedRefreshBackoff(afterScope)?.failures ?? 0) + 1;
+        const multiplier = 2 ** Math.min(failures - 1, 10);
+        executableMediaBackoff = {
+          scope: afterScope,
+          failures,
+          nextRefreshAt:
+            Date.now() +
+            Math.min(
+              MEDIA_GUIDE_REFRESH_BACKOFF_INITIAL_MS * multiplier,
+              MEDIA_GUIDE_REFRESH_BACKOFF_MAX_MS,
+            ),
+          lastError: error,
+        };
+      }
+      const currentSnapshot = getScopedExecutableMediaSnapshot(afterScope);
+      if (currentSnapshot) {
+        return currentSnapshot;
+      }
+      throw error;
+    }
+  })();
+  executableMediaRefreshInflight = flight;
+  executableMediaRefreshInflightKey = flightKey;
   try {
-    const snapshot = await refresh;
-    if (generation !== executableMediaCacheGeneration) {
-      throw new MediaModelCatalogError('媒体模型目录身份已变化，请重试。');
-    }
-    executableMediaSnapshot = snapshot;
-    executableMediaRefreshFailures = 0;
-    executableMediaNextRefreshAt = 0;
-    executableMediaLastRefreshError = null;
-    return snapshot;
-  } catch (error) {
-    if (generation === executableMediaCacheGeneration) {
-      executableMediaRefreshFailures += 1;
-      const multiplier = 2 ** Math.min(executableMediaRefreshFailures - 1, 10);
-      executableMediaNextRefreshAt =
-        Date.now() +
-        Math.min(
-          MEDIA_GUIDE_REFRESH_BACKOFF_INITIAL_MS * multiplier,
-          MEDIA_GUIDE_REFRESH_BACKOFF_MAX_MS,
-        );
-      executableMediaLastRefreshError = error;
-    }
-    if (executableMediaSnapshot) return executableMediaSnapshot;
-    throw error;
+    return await flight;
   } finally {
-    if (executableMediaRefreshInflight === refresh) executableMediaRefreshInflight = null;
+    if (executableMediaRefreshInflight === flight) {
+      executableMediaRefreshInflight = null;
+      executableMediaRefreshInflightKey = null;
+    }
   }
 }
 
-/**
- * 当前客户端真正可执行的媒体模型投影。一次批量 Guide 成功会重建全部图片/视频能力；
- * 后续调用只读内存，目录或身份变化时由 reset 显式失效。
- */
 export async function listExecutableMediaModels(
   capabilities: readonly MediaCapability[] = [],
-  options: { includeDisabled?: boolean; forceRefresh?: boolean } = {},
+  options: {
+    includeDisabled?: boolean;
+    forceRefresh?: boolean;
+    skipGateway?: boolean;
+    includeSharedImages?: boolean;
+    gatewayModels?: readonly GatewayMediaCatalogInput[];
+  } = {},
 ): Promise<ExecutableMediaModelsResult> {
-  const providerModels = availableProviderMediaModels().filter((model) =>
-    capabilities.every((capability) => supportsMediaCapability(model.modalities, capability)),
-  );
+  const includeSharedImages = options.includeSharedImages ?? true;
+  const providerModels =
+    includeSharedImages && capabilities.every((capability) => capability === 'image.generate')
+      ? await availableProviderMediaModels(capabilities, true)
+      : mapProviderMediaModels(listProviderMediaModels(capabilities), capabilities);
+  if (options.skipGateway || (!options.includeDisabled && isProviderDisabled(readModelDisableOverrides(), CINDY_AI_PROVIDER_ID)))
+    return { models: providerModels, unavailable: [], candidateCount: providerModels.length };
   let snapshot: ExecutableMediaSnapshot;
   try {
-    snapshot = await getExecutableMediaSnapshot(options.forceRefresh === true);
+    snapshot = await getExecutableMediaSnapshot(options.forceRefresh === true, options.gatewayModels);
   } catch (error) {
-    if (providerModels.length > 0) {
+    if (providerModels.length > 0 && !(error instanceof MediaCatalogIdentityChangedError)) {
       return { models: providerModels, unavailable: [], candidateCount: providerModels.length };
     }
     throw error;
@@ -514,6 +761,8 @@ export async function listExecutableMediaModels(
       CINDY_AI_PROVIDER_ID,
       model.id,
       'defaultEnabled' in model ? model.defaultEnabled : undefined,
+      undefined,
+      model.mode === 'video_generation' ? 'video' : 'image',
     );
   });
   const gatewayModels: ExecutableMediaModel[] = [];

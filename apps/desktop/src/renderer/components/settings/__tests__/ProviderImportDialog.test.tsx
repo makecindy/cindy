@@ -67,11 +67,6 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-// #7760, unit: actual file button hands only an opaque id to the existing review;
-// prior dialog tests do not cover guidance, sample downloads, native picker
-// cancellation/errors or late replies. Minimal inputs: open without selecting,
-// expand format help, download the sample, then select/cancel a native file.
-// Measured standalone on Windows: 1.90s (16 tests, 2026-10-29).
 describe('ProviderImportFileButton', () => {
   function openGuide() {
     fireEvent.click(screen.getByRole('button', { name: 'settings.providers.import.fromFile' }));
@@ -176,8 +171,6 @@ describe('ProviderImportFileButton', () => {
   });
 });
 
-// Batch UI, standard tier: real component + existing IPC contracts. Smallest
-// distinguishing input is two drafts; exercise selection, partial writes and departure.
 describe('ProviderImportBatchDialog', () => {
   const ids = ['draft-a', 'draft-b'];
   const start = () => fireEvent.click(screen.getByRole('button', { name: 'settings.providers.import.batchImport' }));
@@ -209,6 +202,18 @@ describe('ProviderImportBatchDialog', () => {
     start();
     await waitFor(() => expect(screen.getAllByText('settings.providers.import.batchStatus.saved')).toHaveLength(2));
     expect(maker.confirmProviderImport.mock.calls).toEqual([['draft-a'], ['draft-b'], ['draft-a']]);
+  });
+
+  it('allows reselecting a cancelled local import without showing an import failure', async () => {
+    maker.confirmProviderImport.mockRejectedValueOnce(new Error('[MUTATION_CANCELLED] Cancelled'));
+    render(<ProviderImportBatchDialog importIds={['draft-a']} onClose={vi.fn()} onDone={vi.fn()} />);
+    const entry = await screen.findByRole('checkbox', { name: 'draft-a' });
+    start();
+    await waitFor(() => expect((entry as HTMLInputElement).checked).toBe(false));
+    expect(screen.queryByText('settings.providers.import.batchStatus.failed')).toBeNull();
+    fireEvent.click(entry);
+    start();
+    await screen.findByText('settings.providers.import.batchStatus.saved');
   });
 
   it('defers OAuth and interruption consent to individual review without automatically authorizing', async () => {
@@ -317,7 +322,6 @@ describe('ProviderImportDialog', () => {
     await screen.findByText('Vendor Demo');
     const next = deferred<ProviderImportPreview>();
     maker.previewProviderImport.mockImplementationOnce(() => next.promise);
-    // The destination is the shared Select: open it and choose the existing connection.
     Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
     fireEvent.keyDown(screen.getByRole('combobox', { name: 'settings.providers.import.destination' }), { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('option', { name: /old-connection/ }));

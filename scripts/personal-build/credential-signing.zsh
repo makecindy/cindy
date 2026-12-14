@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Shared by both personal launch paths; does not read credential contents.
 credential_signing_note() { print -r -- "$*"; }
-# 远程桌面的凭证助手在开发版里现场编译，必须用开发者证书签名：CINDY_REMOTE_CREDENTIALS_SIGNING_IDENTITY
+# Personal 随包凭证助手和普通开发版编译缓存均使用同一张开发者证书：CINDY_REMOTE_CREDENTIALS_SIGNING_IDENTITY
 # 要是钥匙串里 Apple Development / Developer ID 证书的 40 位指纹。登录 shell 不读 ~/.zshrc，这里按顺序找：
 # 环境变量 → 交互式 zsh 配置 → 已编译助手所用的证书（保持同一张，避免重新授权）→ 钥匙串里唯一的开发证书。
 is_fp() { printf '%s' "$1" | grep -Eq '^[A-Fa-f0-9]{40}$'; }

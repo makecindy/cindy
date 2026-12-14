@@ -5,9 +5,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRemoteSyncCoordinator, waitForCachedSubscription } from '@/device-link/remoteSyncTask';
 import { createTransientTopicSubscriptionCoordinator } from '@/device-link/transientTopicSubscription';
 import { SubscriptionAcknowledgements } from '@/device-link/subscriptionAcknowledgements';
-import { runConnectionScopedSessionMetadataRead, waitForIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingleFlight';
+import { runConnectionScopedSessionMetadataRead, runSessionPendingInteractionsSnapshotSingleFlight, waitForIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingleFlight';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
+import type { PendingInteraction } from '@/session/types';
+import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
 import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import { shouldClearOperationErrorAfterSync } from '@/session/sessionSyncErrorRecovery';
+import { createLatestWriteGuard } from '@/session/swipeRowRegistry';
+import { SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchControl';
 import { resolveEffectiveConnectionError } from '@/components/connectionBannerVisibility';
 import {
   bridgeLatestMessagePage,
@@ -16,8 +21,6 @@ import {
 } from '@/session/messagePaging';
 import { HistoryViewController, isHistoryViewUnavailable, projectHistoryView } from '@cindy/maker-shared/message-window';
 
-// Execute the actual page callbacks, not a duplicate orchestration written for tests.
-// This catches a helper becoming disconnected from the screen during integration.
 const source = ts.createSourceFile('screen.tsx', readFileSync(
   resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -31,6 +34,10 @@ function pageCallback(name: string, bindings: Record<string, unknown>): (...args
       && node.initializer && ts.isCallExpression(node.initializer)
       && node.initializer.expression.getText(source) === 'useCallback') {
       expression = node.initializer.arguments[0];
+    }
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'useEffect') {
+      const callback = node.arguments[0];
+      if (callback && ts.isFunctionExpression(callback) && callback.name?.text === name) expression = callback;
     }
     ts.forEachChild(node, visit);
   };
@@ -49,7 +56,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function historyAvailable(status: string, presence: boolean | null): boolean {
+function historyAvailable(status: string, presence: boolean | null, sideChatPending = false): boolean {
   let expression: ts.Expression | undefined;
   const visit = (node: ts.Node) => {
     if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'remoteHistoryAvailable') {
@@ -59,8 +66,8 @@ function historyAvailable(status: string, presence: boolean | null): boolean {
   };
   visit(source);
   if (!expression) throw new Error('Missing production history availability gate');
-  return new Function('status', 'getPresenceAvailability', 'deviceId',
-    `return ${expression.getText(source)};`)(status, () => presence, 'd1');
+  return new Function('status', 'getPresenceAvailability', 'deviceId', 'sideChatPending',
+    `return ${expression.getText(source)};`)(status, () => presence, 'd1', sideChatPending);
 }
 const tick = () => new Promise((done) => setTimeout(done, 0));
 afterEach(() => vi.useRealTimers());
@@ -92,13 +99,13 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     getSessions: () => reopen ? [session] : [],
     captureActiveSessionSnapshotEpoch: () => 0,
     captureInputProjectionAuthorityEpoch: () => 0,
-    getPendingInteractions: () => [],
+    syncPendingInteractions: remoteSessionStore.syncPendingInteractions.bind(remoteSessionStore),
     isSessionMessageWindowSynced: vi.fn(() => false),
     setMessages: vi.fn((_id, rows) => { state.rows = rows; }),
     setLatestMessageWindow: vi.fn((_id, rows) => { state.rows = rows; }),
     latestMessageWindowNeedsBridge: vi.fn(() => false),
     markSessionMessagesSynced: vi.fn(),
-    setPendingInteractions: vi.fn(), setInputProjectionIfCurrent: vi.fn(),
+    setInputProjectionIfCurrent: vi.fn(),
     setActiveSessionSnapshots: vi.fn(),
     mergeEarlierMessages: vi.fn((_id, rows) => { state.rows = [...rows, ...state.rows]; return true; }),
   };
@@ -106,28 +113,31 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     getSession: vi.fn(async () => session),
     listMessages: vi.fn(async () => page),
     input: { getProjection: vi.fn(async () => ({})) },
-    getPendingInteractions: vi.fn(async () => []),
+    getPendingInteractions: vi.fn(async (): Promise<PendingInteraction[]> => []),
     listActiveSessions: vi.fn(async () => []),
   };
+  const leavingMissingSession = { current: false };
+  const isRestoringSession = vi.fn(() => false);
   const bindings = {
+    leavingMissingSession, isExplicitRemoteNotFoundError, isRestoringSession, confirmRestoredSession: vi.fn(),
+    returnFromMissingSession: vi.fn(() => { leavingMissingSession.current = isRestoringSession(); }),
     params: { resourceKind: '' }, readRouteParam: (value: string) => value, t: (key: string) => key,
     mobileDebugLog: vi.fn(),
     remoteHistoryAvailable,
     deviceId: 'd1', deviceName: 'test', sessionId: 's1',
     historyView: { snapshot: { ready: false }, view: { refresh: async (): Promise<void> => undefined, getSnapshot: (): { ready: boolean; error: unknown } => ({ ready: false, error: new Error('[CHANNEL_NOT_ALLOWED] legacy host') }) } },
-    remoteSessionStore: store, maker, isHistoryViewUnavailable, shouldBlockSessionSync: () => false,
+    remoteSessionStore: store, sessionMetaWriteGuard: createLatestWriteGuard(), SESSION_MODEL_SELECTION_FIELDS, maker, isHistoryViewUnavailable, shouldBlockSessionSync: () => false,
     readAckEpochRef: { current: 1 }, readAckGateGenRef: { current: 1 },
     sessionSubscriptionIdentityRef: { current: JSON.stringify(['d1', 's1', 1]) },
     createRemoteSyncReopenCoordinator: () => ({ captureVersion: () => 0 }),
     reopenLink: async () => undefined, openLink: async () => undefined,
     subscribe: async () => undefined,
     sessionsSubscriptionCoordinatorRef: { current: createTransientTopicSubscriptionCoordinator() },
-    // Retry delays / transport single-flight are tested separately; preserve callbacks and fences here.
     waitForCachedSubscription: (async () => undefined) as typeof waitForCachedSubscription,
     retryRemoteSyncRead: (_run: unknown, read: () => unknown) => read(),
     runConnectionScopedSessionMetadataRead, waitForIndependentSnapshotReads, syncSessionMessageWindow,
     runSessionProjectionSnapshotSingleFlight: (_scope: unknown, _epoch: unknown, read: () => unknown) => read(),
-    runSessionPendingInteractionsSnapshotSingleFlight: (_scope: unknown, _pending: unknown, read: () => unknown) => read(),
+    runSessionPendingInteractionsSnapshotSingleFlight,
     runSessionMessagesSnapshotSingleFlight: (_scope: unknown, _limit: unknown, _fence: unknown, read: () => unknown) => read(),
     listMessagesWithPayloadRetry: (read: (limit: number) => unknown) => read(20),
     withTransientRemoteRetry: (read: () => unknown) => read(),
@@ -164,9 +174,81 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
 }
 
 describe('production session recovery callbacks', () => {
-  // Existing callback-execution guard: PR #6325 missed a focused reconnect where
-  // only the new list topic is ACKed. Use the real waiter and ACK table here so
-  // an old completed Promise cannot start the actual page's history read early.
+  it('keeps a pushed question when detail and recovery share an older empty list', async () => {
+    remoteSessionStore.clear();
+    const f = fixture();
+    const started = deferred<void>();
+    const result = deferred<PendingInteraction[]>();
+    f.maker.getPendingInteractions.mockImplementationOnce(() => {
+      started.resolve();
+      return result.promise;
+    });
+    const detail = f.sync();
+    await started.promise;
+    const duplicate = vi.fn(async () => []);
+    const recovery = remoteSessionStore.syncPendingInteractions('s1', 'd1', version =>
+      runSessionPendingInteractionsSnapshotSingleFlight(
+        { deviceId: 'd1', sessionId: 's1', connectionEpoch: 1 }, version, duplicate,
+      ), () => true, { finalizeStreaming: true });
+    result.resolve([]);
+    remoteSessionStore.applyRemotePush('d1', 'maker:interaction-request', {
+      sessionId: 's1', request: { kind: 'ask_user_question', requestId: 'q' },
+    });
+    await Promise.all([detail, recovery]);
+    expect(f.state.syncError).toBeNull();
+    expect(duplicate).not.toHaveBeenCalled();
+    expect(remoteSessionStore.getVisiblePendingInteractions('s1')).toMatchObject([{ request: { requestId: 'q' } }]);
+    await f.sync();
+    expect(f.maker.getPendingInteractions).toHaveBeenCalledTimes(2);
+    expect(remoteSessionStore.getVisiblePendingInteractions('s1')).toEqual([]);
+  });
+
+  it.each([null, 'create-failed', 'enqueue-failed'] as const)(
+    'loads existing host history after running creation transitions to %s', async status => {
+      const f = fixture();
+      const reads: Promise<unknown>[] = [];
+      const bindings = {
+        prevCreationStatusRef: { current: 'running' }, creationTask: status ? { status } : null,
+        pendingHostCreationStatus: null,
+        sessionId: 's1', deviceId: 'd1', setError: f.setError,
+        load: () => reads.push(f.sync()),
+        getCurrentMobileOutboxRecords: () => [{ deviceId: 'd1', item: { sessionId: 's1' }, creation: {} }],
+        mobileDurableOutbox: { update: async () => {} }, getMobileAuthOwner: () => 'owner',
+        isMobileAuthOwnerCurrent: () => true, dismissNewSessionCreation: vi.fn(),
+      };
+      await pageCallback('syncAfterCreationTransition', bindings)();
+      await Promise.resolve();
+      await Promise.all(reads);
+      expect(f.state.rows).toEqual(status === 'create-failed' ? [] : page.messages);
+      expect(f.maker.getSession).toHaveBeenCalledTimes(status === 'create-failed' ? 0 : 1);
+    },
+  );
+
+  it('defers reload after transient task dismissal until pending host creation succeeds', async () => {
+    const f = fixture();
+    const reads: Promise<unknown>[] = [];
+    const prevCreationStatusRef = { current: 'running' as string | null };
+    const run = (pendingHostCreationStatus: 'running' | 'create-failed' | null) => pageCallback('syncAfterCreationTransition', {
+      prevCreationStatusRef, creationTask: null, pendingHostCreationStatus,
+      sessionId: 's1', deviceId: 'd1', setError: f.setError,
+      load: () => reads.push(f.sync()),
+      getCurrentMobileOutboxRecords: () => [],
+      mobileDurableOutbox: { update: async () => {} }, getMobileAuthOwner: () => 'owner',
+      isMobileAuthOwnerCurrent: () => true, dismissNewSessionCreation: vi.fn(),
+    })();
+    await run('running');
+    await Promise.all(reads);
+    expect(f.maker.getSession).not.toHaveBeenCalled();
+    await run('create-failed');
+    await Promise.all(reads);
+    expect(f.maker.getSession).not.toHaveBeenCalled();
+    await run('running');
+    await run(null);
+    await Promise.all(reads);
+    expect(f.maker.getSession).toHaveBeenCalledTimes(1);
+    expect(f.state.rows).toEqual(page.messages);
+  });
+
   it('waits for current detail ACK before the cached reconnect read', async () => {
     vi.useFakeTimers();
     const f = fixture(true);
@@ -192,14 +274,25 @@ describe('production session recovery callbacks', () => {
   });
 
   it.each([null, true])('recovers cached history with an online relay and presence=%s', async (presence) => {
-    // A failed roster request leaves presence unknown even after link/subscription
-    // recovery. Evaluate the real page gate and then execute its real sync callback.
     const f = fixture(true, historyAvailable('online', presence));
     await f.sync();
     expect(f.maker.getSession).toHaveBeenCalledTimes(1);
     expect(f.maker.listMessages).toHaveBeenCalledTimes(1);
     expect(f.state.rows).toEqual(page.messages);
     expect(f.state.readAck).not.toBeNull();
+  });
+
+  it('keeps remote history reads paused until side chat creation is confirmed', async () => {
+    const pending = fixture(false, historyAvailable('online', true, true));
+    await pending.sync();
+    await pending.earlier();
+    expect(pending.maker.getSession).not.toHaveBeenCalled();
+    expect(pending.maker.listMessages).not.toHaveBeenCalled();
+    expect(pending.maker.input.getProjection).not.toHaveBeenCalled();
+
+    const ready = fixture(false, historyAvailable('online', true, false));
+    await ready.sync();
+    expect(ready.maker.listMessages).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -216,6 +309,15 @@ describe('production session recovery callbacks', () => {
     expect(f.state.readAck).toBeNull();
   });
 
+  it('leaves a deleted restored task without publishing the missing-row error', async () => {
+    const f = fixture();
+    f.bindings.isRestoringSession.mockReturnValue(true);
+    f.maker.getSession.mockRejectedValueOnce(new Error('[NOT_FOUND] task removed'));
+    await f.sync();
+    expect(f.bindings.returnFromMissingSession).toHaveBeenCalledOnce();
+    expect(f.state.syncError).toBeNull();
+    expect(f.store.upsertDeviceSession).not.toHaveBeenCalled();
+  });
   it.each(['id', 'source', 'host'])('rejects a roster-linked task with the wrong %s before authorizing controls', async (mismatch) => {
     const f = fixture(); f.bindings.params.resourceKind = 'bot';
     f.maker.getSession.mockResolvedValue({ ...session, id: mismatch === 'id' ? 'other' : 's1', source: mismatch === 'source' ? 'manual' : 'bot' } as typeof session);
@@ -285,7 +387,6 @@ describe('production session recovery callbacks', () => {
     f.bindings.historyView.snapshot.ready = true;
     f.bindings.historyView.view = view;
     read.mockRejectedValueOnce(new Error('[CHANNEL_NOT_ALLOWED] downgraded Host'));
-    // Call the actual callback again with the new view binding.
     const coordinator = createRemoteSyncCoordinator(pageCallback('syncSession', f.bindings));
     coordinator.setContext('d1:s1:2');
     await coordinator.request({ reason: 'manual' });
@@ -493,7 +594,7 @@ describe('production session recovery callbacks', () => {
     const retry = deferred<typeof page>();
     f.maker.listMessages.mockReturnValue(retry.promise);
     const result = f.earlier();
-    await f.earlier(); // Same-tick duplicate must not send a second page request.
+    await f.earlier();
     expect(f.state.historyLoading).toBe(true);
     expect(f.state.historyError).toContain('history');
     expect(f.maker.listMessages).toHaveBeenCalledTimes(2);
@@ -511,7 +612,7 @@ describe('production session recovery callbacks', () => {
     const old = deferred<typeof page>();
     f.maker.listMessages.mockReturnValue(old.promise);
     const result = f.earlier();
-    f.bindings.historyRequestSeqRef.current += 1; // The screen invalidates this synchronously on task switch.
+    f.bindings.historyRequestSeqRef.current += 1;
     f.bindings.historyRequestInFlightRef.current = null;
     const next = deferred<typeof page>();
     f.maker.listMessages.mockReturnValue(next.promise);
@@ -525,11 +626,42 @@ describe('production session recovery callbacks', () => {
     expect(f.state.historyLoading).toBe(false);
     expect(f.store.mergeEarlierMessages).toHaveBeenCalledTimes(1);
   });
+
+  it('fences stale in-flight getSession metadata against model writes started before or during metadata loading', async () => {
+    const f = fixture();
+    const pendingMeta = deferred<typeof session>();
+    f.maker.getSession.mockReturnValueOnce(pendingMeta.promise);
+    const run = f.sync();
+    await tick();
+    f.bindings.sessionMetaWriteGuard.begin('s1', ['model', 'providerId', 'modelGroupBinding']);
+    pendingMeta.resolve(session);
+    await run;
+    expect(f.store.upsertDeviceSession).toHaveBeenCalledWith(
+      'd1',
+      'test',
+      session,
+      { preserveFields: ['model', 'providerId', 'modelGroupBinding'] },
+    );
+
+    f.store.upsertDeviceSession.mockClear();
+    const writeGuard = f.bindings.sessionMetaWriteGuard.begin('s1', ['model', 'providerId', 'modelGroupBinding']);
+    const overlappingMeta = deferred<typeof session>();
+    f.maker.getSession.mockReturnValueOnce(overlappingMeta.promise);
+    const overlappingRun = f.sync();
+    await tick();
+    writeGuard.markSettled();
+    overlappingMeta.resolve(session);
+    await overlappingRun;
+    expect(f.store.upsertDeviceSession).toHaveBeenCalledWith(
+      'd1',
+      'test',
+      session,
+      { preserveFields: ['model', 'providerId', 'modelGroupBinding'] },
+    );
+  });
 });
 
-// Run the production push routing tail with real projection generations.
 describe('destructive remote history pushes', () => {
-  // Delete (including initial-page races) is exercised through the real store in remoteHistoryReentry.test.ts.
   it.each(['clear', 'archive'])('retires old pages on %s without an unrelated activity event', async (operation) => {
     const context = readFileSync(resolve(process.cwd(), 'src/device-link/DeviceLinkContext.tsx'), 'utf8');
     const parsed = ts.createSourceFile('context.tsx', context, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);

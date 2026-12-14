@@ -5,25 +5,26 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { ContextSheet } from '@/session/ContextSheet.ios';
+import { ContextSheetMediaAddButton, useContextSheetMediaSelection } from '@/session/ContextSheetMediaSelection';
 import { RecentPhotosStrip } from '@/session/ContextSheetMediaViews';
+import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUpload';
 
-// Regression: selecting a recent photo focused the composer while the native
-// sheet was dismissing, leaving a focused WebView without a working keyboard.
-// Existing row tests only cover launching pickers, not the shared photo strip.
-// Unit tier: real sheet + strip, with native dismissal delivered separately.
 const native = vi.hoisted(() => ({ onClosed: undefined as (() => void) | undefined }));
 vi.mock('@/session/ContextSheet', async () => import('@/session/ContextSheet.ios'));
 vi.mock('@/session/ComposerSheet', () => ({
-  ComposerSheet: ({ aboveContent, children, onClosed }: any) => {
+  ComposerSheet: ({ aboveContent, children, footer, onClosed }: any) => {
     native.onClosed = onClosed;
-    return <div>{aboveContent}{children}</div>;
+    return <div>{aboveContent}{children}{footer}</div>;
   },
 }));
 vi.mock('@/session/ComposerNativeSection', () => ({ ComposerNativeSection: () => null }));
 vi.mock('@/components/NativeErrorNotice.ios', () => ({ NativeErrorNotice: () => null }));
 vi.mock('@/platform/chrome/nativeGlassButtonStyle.ios', () => ({ useNativeGlassButtonStyle: () => [] }));
-vi.mock('@expo/ui/swift-ui', () => ({}));
-vi.mock('@expo/ui/swift-ui/modifiers', () => ({}));
+vi.mock('@expo/ui/swift-ui', () => ({
+  Button: ({ children, onPress, testID }: any) => <button onClick={onPress} data-testid={testID}>{children}</button>,
+  Text: () => null,
+}));
+vi.mock('@expo/ui/swift-ui/modifiers', () => ({ disabled: () => null, foregroundStyle: () => null, frame: () => null }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
@@ -40,6 +41,7 @@ vi.mock('@/theme', () => ({
   fontWeight: {}, iconSize: {}, iconStroke: {}, lineHeight: {}, radius: {}, spacing: {}, typeScale: {},
   useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}),
 }));
+vi.mock('@/session/mobileImageAttachment', () => ({ buildMobileImageAttachmentCandidate: vi.fn() }));
 vi.mock('@/session/useContextSheetMediaAssets', () => ({
   useContextSheetMediaAssets: () => ({ status: 'ready', assets: [
     { id: 'screenshot', uri: 'ph://screenshot', filename: 'screen.png' },
@@ -50,30 +52,48 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const cleanups: (() => void)[] = [];
 afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()); });
 
-function mount(onToggleAsset: React.ComponentProps<typeof RecentPhotosStrip>['onToggleAsset']) {
+type AddAssets = React.ComponentProps<typeof ContextSheetMediaAddButton>['onAddAssets'];
+
+function Sheet({ visible, addAssets, remainingSlots, onLimitReached, onClose }: {
+  visible: boolean; addAssets: AddAssets; remainingSlots: () => number; onLimitReached: () => void; onClose: () => void;
+}) {
+  const selection = useContextSheetMediaSelection({ open: visible, getRemainingSlots: remainingSlots, onLimitReached });
+  return (
+    <ContextSheet visible={visible} onClose={onClose} title="Attachments"
+      keyboardAvoidingBehavior={undefined}
+      footer={selection.assets.length > 0
+        ? <ContextSheetMediaAddButton onAddAssets={addAssets} selection={selection} testID="addPhotos" /> : undefined}
+      media={<RecentPhotosStrip enabled={visible} selectedAssetIds={new Set()} selection={selection}
+        onToggleAsset={(asset, dismiss) => addAssets([asset], dismiss)} />}>
+      {null}
+    </ContextSheet>
+  );
+}
+
+function mount(addAssets: AddAssets, remainingSlots: () => number, onLimitReached: () => void) {
   const host = document.createElement('div');
   const root = createRoot(host);
   const events: string[] = [];
   const render = (visible: boolean) => act(() => root.render(
-    <ContextSheet visible={visible} onClose={() => events.push('close')} title="Attachments"
-      keyboardAvoidingBehavior={undefined}
-      media={<RecentPhotosStrip enabled={visible} selectedAssetIds={new Set()}
-        onToggleAsset={onToggleAsset} />}>
-      {null}
-    </ContextSheet>,
+    <Sheet visible={visible} addAssets={addAssets} remainingSlots={remainingSlots}
+      onLimitReached={onLimitReached} onClose={() => events.push('close')} />,
   ));
   render(true);
   cleanups.push(() => act(() => root.unmount()));
-  return { events, render, select: (index = 0) => act(() => (host.querySelectorAll('button')[index] as HTMLButtonElement).click()) };
+  const tap = (testID: string) => act(() => (host.querySelector(`[data-testid="${testID}"]`) as HTMLButtonElement).click());
+  return {
+    events, render,
+    select: (id = 'screenshot') => tap(`contextSheet.mediaThumb.${id}`),
+    pick: (id: string) => tap(`contextSheet.mediaSelect.${id}`),
+    addPicked: () => tap('addPhotos'),
+    canAddPicked: () => host.querySelector('[data-testid="addPhotos"]') !== null,
+  };
 }
 
-// Execute the task page's production callback, as the composer lifecycle tests do,
-// without importing the entire network/native task screen. The focus double models
-// the observed iOS state: an already focused editor cannot reopen its hidden keyboard.
 const page = ts.createSourceFile('session.tsx', readFileSync('app/sessions/[sessionId].tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let selectPhotoCode = '';
 function findSelection(node: ts.Node) {
-  if (ts.isVariableDeclaration(node) && node.name.getText(page) === 'toggleMediaAssetAttachment'
+  if (ts.isVariableDeclaration(node) && node.name.getText(page) === 'addMediaAssetAttachments'
     && node.initializer && ts.isCallExpression(node.initializer)) {
     selectPhotoCode = ts.transpileModule('const select = ' + node.initializer.arguments[0].getText(page), {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -90,6 +110,7 @@ function setup(pendingCount = 0) {
   const bindings = {
     mediaTapAcceptedRef: { current: false }, mediaAssetAttachments: {}, uploadingMediaAssetIds: new Set(),
     attachments: [], getPendingUploadCount: () => pendingCount, MOBILE_MAX_ATTACHMENTS: 20, t: (key: string) => key,
+    contextSheetMediaUploadCandidates,
     setAttachmentError: vi.fn(), enqueueUploads: vi.fn(), auth: { getAccessToken: () => 'mock' },
     setContextSheetOpen: vi.fn(), requestAnimationFrame: (callback: () => void) => frames.push(callback),
     composerInputRef: { current: {
@@ -98,7 +119,9 @@ function setup(pendingCount = 0) {
     } },
   };
   const select = new Function(...Object.keys(bindings), selectPhotoCode + '\nreturn select;')(...Object.values(bindings));
-  return { ...mount(select), bindings, frames, keyboardVisible: () => keyboardVisible,
+  const limit = () => bindings.setAttachmentError(bindings.t('session.common.maxAttachments'));
+  return { ...mount(select, () => bindings.MOBILE_MAX_ATTACHMENTS - pendingCount, limit),
+    bindings, frames, keyboardVisible: () => keyboardVisible,
     finishFrame: () => act(() => frames.splice(0).forEach(frame => frame())) };
 }
 
@@ -131,7 +154,7 @@ it('does not steal focus if the sheet reopens before dismissal', () => {
 it('keeps the first photo when another thumbnail is tapped during dismissal', () => {
   const screen = setup();
   screen.select();
-  screen.select(1);
+  screen.select('other');
   expect(screen.bindings.enqueueUploads).toHaveBeenCalledExactlyOnceWith(
     [expect.objectContaining({ sourceId: 'screenshot' })], expect.anything());
   expect(screen.events).toEqual(['close']);
@@ -143,4 +166,40 @@ it('keeps the sheet open and shows the limit error when no attachment slot remai
   expect(screen.events).toEqual([]);
   expect(screen.bindings.setAttachmentError).toHaveBeenCalledWith('session.common.maxAttachments');
   expect(screen.bindings.enqueueUploads).not.toHaveBeenCalled();
+});
+
+it('keeps circle-picked photos in the sheet until its bottom button adds them together', () => {
+  const screen = setup();
+  screen.pick('other');
+  screen.select('screenshot');
+  expect(screen.bindings.enqueueUploads).not.toHaveBeenCalled();
+  expect(screen.events).toEqual([]);
+  screen.addPicked();
+  const [candidates] = screen.bindings.enqueueUploads.mock.calls[0];
+  expect(candidates.map((item: any) => [item.sourceId, item.incomingShareOrder.index]))
+    .toEqual([['other', 0], ['screenshot', 1]]);
+  expect(new Set(candidates.map((item: any) => item.incomingShareOrder.batchId)).size).toBe(1);
+  expect(screen.bindings.enqueueUploads).toHaveBeenCalledOnce();
+  expect(screen.events).toEqual(['close']);
+});
+
+it('drops picked photos when the sheet is closed without adding them', () => {
+  const screen = setup();
+  screen.pick('other');
+  screen.render(false);
+  screen.render(true);
+  expect(screen.canAddPicked()).toBe(false);
+  screen.select('screenshot');
+  expect(screen.bindings.enqueueUploads).toHaveBeenCalledExactlyOnceWith(
+    [expect.objectContaining({ sourceId: 'screenshot' })], expect.anything());
+});
+
+it('stops picking at the last attachment slot and shows the limit error', () => {
+  const screen = setup(19);
+  screen.pick('screenshot');
+  screen.pick('other');
+  expect(screen.bindings.setAttachmentError).toHaveBeenLastCalledWith('session.common.maxAttachments');
+  screen.addPicked();
+  expect(screen.bindings.enqueueUploads).toHaveBeenCalledExactlyOnceWith(
+    [expect.objectContaining({ sourceId: 'screenshot' })], expect.anything());
 });

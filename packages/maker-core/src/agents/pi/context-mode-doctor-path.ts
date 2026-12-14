@@ -1,10 +1,3 @@
-/**
- * context-mode's Pi doctor still claims hooks live at
- * ~/.pi/extensions/context-mode/. Cindy never installs there — packages are
- * snapshotted into the session managed-packages tree and passed as explicit
- * --extension/--skill args. Rewrite that stale path in user-visible doctor
- * output so Cindy users are not sent looking at a directory that does not exist.
- */
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -22,7 +15,6 @@ export function isContextModeDoctorCommandName(commandName: string | null | unde
 
 const DOCTOR_UI_EVENT_KEYS = ['command', 'commandName', 'name', 'toolName'] as const;
 
-/** True when a Pi extension UI event itself identifies ctx_doctor / ctx-doctor. */
 export function isContextModeDoctorUiEvent(event: Record<string, unknown> | undefined): boolean {
   if (!event) return false;
   for (const key of DOCTOR_UI_EVENT_KEYS) {
@@ -34,7 +26,6 @@ export function isContextModeDoctorUiEvent(event: Record<string, unknown> | unde
   return false;
 }
 
-/** Real /ctx-doctor notify text from context-mode, not a generic stale-path mention. */
 export function isContextModeDoctorNotifyMessage(message: string): boolean {
   if (!message.includes(CONTEXT_MODE_STALE_EXTENSION_PATH)) return false;
   return /(?:^|\n)## ctx-doctor\b/.test(message)
@@ -42,7 +33,6 @@ export function isContextModeDoctorNotifyMessage(message: string): boolean {
     || /Hook support:\s+Pi hooks are wired via the context-mode Pi extension/.test(message);
 }
 
-/** Rewrite doctor notify when the event is identified, or when /ctx-doctor is active and the body is doctor output. */
 export function shouldRewriteContextModeDoctorNotification(
   message: string,
   event: Record<string, unknown> | undefined,
@@ -52,7 +42,6 @@ export function shouldRewriteContextModeDoctorNotification(
   return doctorCommandActive && isContextModeDoctorNotifyMessage(message);
 }
 
-/** Refcount of in-flight /ctx-doctor commands so overlapping send/steer cannot clobber a boolean. */
 export class DoctorCommandActivity {
   #count = 0;
 
@@ -82,7 +71,6 @@ function isContextModePackageRoot(dir: string): boolean {
   }
 }
 
-/** Resolve the context-mode package directory from Cindy-owned package roots. */
 export function findContextModePackageRoot(packageRoots: readonly string[]): string | undefined {
   for (const root of packageRoots) {
     if (!root) continue;
@@ -93,18 +81,12 @@ export function findContextModePackageRoot(packageRoots: readonly string[]): str
   return undefined;
 }
 
-/**
- * Replace context-mode's hardcoded ~/.pi/extensions/context-mode path with the
- * Cindy-managed package root. No-op when the stale path is absent or Cindy
- * did not load context-mode — never invent a path.
- */
 export function rewriteContextModeDoctorPath(
   text: string,
   actualRoot: string | undefined,
 ): string {
   if (!actualRoot || !text.includes(CONTEXT_MODE_STALE_EXTENSION_PATH)) return text;
   const replacement = actualRoot.replace(/[/\\]+$/, '');
-  // Function replacement keeps dollar sequences in custom data dirs literal.
   return text
     .replaceAll(`${CONTEXT_MODE_STALE_EXTENSION_PATH}/`, () => `${replacement}/`)
     .replaceAll(CONTEXT_MODE_STALE_EXTENSION_PATH, () => replacement);

@@ -1,6 +1,5 @@
 import ExpoModulesCore
 
-/** JavaScript-facing WeChat native login module. */
 public class XdtWechatLoginModule: Module {
   public func definition() -> ModuleDefinition {
     Name("XdtWechatLogin")

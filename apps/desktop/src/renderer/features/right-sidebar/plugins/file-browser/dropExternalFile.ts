@@ -1,3 +1,4 @@
+import { isVideoPath } from '@/features/cc-agent/workdir-browse/lib/videoExt';
 import { isTextPreviewSupported } from '@/lib/textPreview';
 import { isDrawioPath } from '@/features/cc-agent/workdir-browse/lib/drawioExt';
 import { isImagePath } from '@/features/cc-agent/workdir-browse/lib/imageExt';
@@ -18,10 +19,6 @@ interface FileDragPayload {
   };
 }
 
-/**
- * 执行一次由 plugin state 触发的外部文件打开请求。调用方用 isCancelled 绑定
- * 当前 effect 生命周期；旧请求被新 nonce 替代后既不能再改预览，也不能清掉新请求。
- */
 export async function runExternalFileOpenRequest({
   absPath,
   open,
@@ -61,6 +58,7 @@ export function isDroppedFilePreviewSupported(filePath: string): boolean {
     isTextPreviewSupported(filePath) ||
     isImagePath(filePath) ||
     isPdfPath(filePath) ||
+    isVideoPath(filePath) ||
     isDrawioPath(filePath)
   );
 }

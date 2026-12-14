@@ -1,4 +1,3 @@
-/** Desktop compatibility entry; Node Host imports the common factory. */
 import { desktopCodexLocalSessions } from './codexLocalSessions.desktop.js';
 import type { SqlRow, CodexThreadSummary, CodexThreadStateDump, ImportSharedCodexThreadParams, ImportSharedCodexThreadResult, CodexHistoryOversizedClass, CodexSessionIndexEntry } from './codexLocalSessionsCore.js';
 export type { SqlScalar, SqlRow, CodexThreadSummary, CodexThreadStateDump, ImportSharedCodexThreadParams, ImportSharedCodexThreadResult, CodexHistoryOversizedClass } from './codexLocalSessionsCore.js';
@@ -15,8 +14,14 @@ export async function readCodexThreadStorageForArchiveAsync(threadId: string): P
   return desktopCodexLocalSessions.readCodexThreadStorageForArchiveAsync(threadId);
 }
 
-export async function prepareExternalCodexSessionForResume(threadId: string): Promise<string | undefined> {
-  return desktopCodexLocalSessions.prepareExternalCodexSessionForResume(threadId);
+export function locateChildRollout(storage: { sqliteHome: string; historyHome: string }, childId: string) {
+  return desktopCodexLocalSessions.locateChildRollout(storage, childId);
+}
+
+export async function prepareExternalCodexSessionForResume(
+  threadId: string, subscription?: Parameters<typeof desktopCodexLocalSessions.prepareExternalCodexSessionForResume>[1],
+): Promise<string | undefined> {
+  return desktopCodexLocalSessions.prepareExternalCodexSessionForResume(threadId, subscription);
 }
 
 export function normalizeCodexWindowsPath(value: string): string {

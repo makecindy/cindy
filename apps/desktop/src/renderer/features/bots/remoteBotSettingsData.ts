@@ -1,4 +1,5 @@
 import {
+  COMPANION_DELETE_KEEP_PROJECT_PRIMITIVE,
   REMOTE_RESOURCE_GET_CHANNEL,
   REMOTE_RESOURCE_PROTOCOL_VERSION,
   type RemoteResource,
@@ -7,9 +8,11 @@ import {
   type RemoteActionDescriptor,
 } from '@cindy/device-link';
 import { normalizeBotModelChain, type BotModelRoute } from '../../../shared/botModelChain';
+import { normalizeModelGroupsConfig, type ModelGroupsConfig } from '../../../shared/modelGroups';
 
 export type SettingsValues = Record<string, string | boolean>;
 export interface SettingsPanel {
+  creationModelAvailable?: boolean;
   invitationAvailable?: boolean;
   dismissAction?: RemoteActionDescriptor;
   id: string;
@@ -18,6 +21,7 @@ export interface SettingsPanel {
   action?: RemoteActionDescriptor;
   values: SettingsValues;
   entries: Array<{ id: string; title: SettingsPanel['title']; resourceId: string }>;
+  modelGroups?: ModelGroupsConfig;
 }
 export interface RemoteBotSettingsData {
   resource: RemoteResource;
@@ -56,7 +60,6 @@ function parseAvatar(value: unknown): RemoteResourceAvatar | undefined {
     ...(string(avatar.color, 64) ? { color: avatar.color } : {}),
   };
 }
-/** Bound traversal before inspecting nested host data; do not stringify an unbounded payload. */
 function boundedResponse(raw: unknown): boolean {
   let nodes = 20_000;
   let characters = 2_000_000;
@@ -122,7 +125,6 @@ function parseAction(raw: unknown): RemoteActionDescriptor | undefined {
   return action as unknown as RemoteActionDescriptor;
 }
 
-/** Interpret only the finite forms advertised by the host, never local Bot IPC. */
 export function parseRemoteBotSettings(
   raw: unknown,
   ref: RemoteResourceRef,
@@ -170,9 +172,14 @@ export function parseRemoteBotSettings(
     panels.push({
       id: block.id,
       title: isText(block.title) ? block.title : (action?.label ?? block.id),
-      text: block.fallbackMarkdown,
+      text: block.id === 'project-automations' && string(data.plainText, 64_000)
+        ? data.plainText : block.fallbackMarkdown,
       action,
       values,
+      ...(ref.id === 'create' && block.id === 'create' && typeof data.creationModelChain === 'string'
+        ? { creationModelAvailable: readRemoteBotModelChain(data.creationModelChain).length > 0 } : {}),
+      ...(block.id === 'models' && data.modelGroups !== undefined
+        ? { modelGroups: normalizeModelGroupsConfig(data.modelGroups) } : {}),
       ...(block.id === 'follow-up' ? {
         invitationAvailable: data.invitationAvailable === true,
         dismissAction: actions.get(String(record(data.operationActions).dismiss ?? '')),
@@ -202,7 +209,7 @@ export const botSettingsRef = (id: string): RemoteResourceRef => ({
 });
 export const settingsClient = (locale: string) => ({
   protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION,
-  primitives: ['status', 'session-link', 'markdown', 'form', 'action', 'list'],
+  primitives: ['status', 'session-link', 'markdown', 'form', 'action', 'list', COMPANION_DELETE_KEEP_PROJECT_PRIMITIVE],
   locale,
 });
 export async function readRemoteBotSettings(deviceId: string, id: string, locale: string) {

@@ -1,29 +1,3 @@
-/**
- * Tiptap 扩展 —— composer 纯文本 Markdown 列表的兼容缩进。
- *
- * 结构化 bullet / ordered list 由 schema 和原生列表布局负责；本扩展只处理
- * 粘贴或旧草稿中仍为文本的列表，以及待办 / 引用前缀。当某一"行"
- * (段落内以 hardBreak 划分)以列表 / 待办 / 引用前缀开头
- * (`1. ` / `- ` / `- [ ] ` / `> ` 等,与列表接续共用 matchListPrefix 判定),
- * 单行段落使用 node decoration,hardBreak 分隔的多行段落按行使用 inline
- * decoration；连续数字/字母正文使用 marker/body 两个盒子，避免长串把
- * 列表标记单独挤到上一行。包含 inline atom/pill 的段落使用段落级 fallback
- * 容器和每行前缀槽位，避免 inline decoration 在 atom 边界被拆成多个 block。
- * 所有路径都把前缀的确定性估算宽度写入 CSS 变量，不在 plugin view
- * 阶段读取布局或回写 decoration DOM。
- * CSS 将列表行作为独立的换行容器:首行用负 text-indent 把标记悬挂在左侧,
- * 自动换行后的续行则从正文起点开始。用户打完 `1. `(空格落下)那一刻
- * 缩进立即出现,即"已进入列表状态"的视觉信号;空项退出(前缀被删)时缩进
- * 同步消失。
- *
- * 与 CjkPunctDecoration 相同的设计约束:
- * - decoration 只是渲染层,doc JSON / 草稿存储 / 发送内容里没有任何痕迹;
- * - doc 没变直接复用 DecorationSet,变了全量重扫(chat input 文本量小,
- *   全量成本可忽略,不值得做增量映射);
- * - IME composition 开始前临时移除 decoration,结束后的下一轮 task 再按
- *   当前 doc 补算,避免微软拼音输入时改写 composition DOM;
- * - 这是兼容文本行的视觉缩进,不改变 doc JSON / 发送文本。
- */
 import { Extension } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
@@ -44,9 +18,15 @@ import { hasCjkContextPunctuation } from './CjkPunctuationUtils';
 
 const TAB_SIZE = 8;
 
+export interface ListCompositionScope {
+  from: number;
+  to: number;
+}
+
 type ListDecorationPluginState = {
   decorations: DecorationSet;
   suspendedForComposition: boolean;
+  compositionScope: ListCompositionScope | null;
 };
 
 type CompositionMeta = 'suspend' | 'resume';
@@ -55,11 +35,120 @@ const PLUGIN_STATE_KEY = new PluginKey<ListDecorationPluginState>(
   'composerListIndentDecorationState',
 );
 
-/** 行内一个非文本 inline 节点(mention chip 等)的占位符,与 applyListContinuation 一致。 */
+type ListDecorationLayout = 'node' | 'paragraph';
+const NODE_LAYOUT_SPEC = { composerListLayout: 'node' satisfies ListDecorationLayout };
+const PARAGRAPH_LAYOUT_SPEC = {
+  composerListLayout: 'paragraph' satisfies ListDecorationLayout,
+};
+
+function decorationLayout(decoration: Decoration): ListDecorationLayout | null {
+  const layout = (decoration.spec as { composerListLayout?: unknown }).composerListLayout;
+  return layout === 'node' || layout === 'paragraph' ? layout : null;
+}
+
+function overlapsScope(range: { from: number; to: number }, scope: ListCompositionScope): boolean {
+  return range.from < scope.to && range.to > scope.from;
+}
+
+function resolveCompositionScope(
+  decorations: DecorationSet,
+  state: EditorState,
+): ListCompositionScope | null {
+  const { $from, $to } = state.selection;
+  if (!$from.parent.isTextblock || !$to.parent.isTextblock) return null;
+  if ($from.depth === 0 || $to.depth === 0) return null;
+  const blockFrom = $from.before();
+  const blockTo = $to.after();
+  const owned = decorations
+    .find(blockFrom, blockTo)
+    .filter((decoration) => overlapsScope(decoration, { from: blockFrom, to: blockTo }));
+  if (owned.length === 0) return null;
+  if (owned.every((decoration) => decorationLayout(decoration) === 'node')) return null;
+  if (!$from.sameParent($to) || owned.some((d) => decorationLayout(d) === 'paragraph')) {
+    return { from: blockFrom, to: blockTo };
+  }
+
+  const contentStart = $from.start();
+  let lineFrom = contentStart;
+  let lineTo = $from.end();
+  let foundLineEnd = false;
+  $from.parent.forEach((child, offset) => {
+    if (child.type.name !== 'hardBreak') return;
+    const breakPos = contentStart + offset;
+    if (breakPos < $from.pos) {
+      lineFrom = breakPos + child.nodeSize;
+    } else if (breakPos >= $to.pos && !foundLineEnd) {
+      lineTo = breakPos;
+      foundLineEnd = true;
+    }
+  });
+  return { from: lineFrom, to: lineTo };
+}
+
+export function listDecorationCompositionScope(state: EditorState): ListCompositionScope | null {
+  const pluginState = PLUGIN_STATE_KEY.getState(state);
+  if (!pluginState) return null;
+  if (pluginState.suspendedForComposition) return pluginState.compositionScope;
+  return resolveCompositionScope(pluginState.decorations, state);
+}
+
+function isQuotePrefix(prefix: string): boolean {
+  return prefix.trimStart().startsWith('>');
+}
+
+function classNames(...names: string[]): string {
+  return names.filter(Boolean).join(' ');
+}
+
+function addFallbackPrefixedLine(
+  decorations: Decoration[],
+  block: PMNode,
+  contentBase: number,
+  line: { start: number; end: number },
+  prefixLength: number,
+  prefix: string,
+  options: { prefixHasCjkPunctuation: boolean; longRunBody: boolean },
+): void {
+  const from = contentBase + line.start;
+  const to = contentBase + line.end;
+  const prefixTo = from + prefixLength;
+  const quote = isQuotePrefix(prefix);
+  decorations.push(
+    Decoration.inline(from, prefixTo, {
+      class: classNames(
+        'composer-list-fallback-prefix',
+        prefix.includes('\t') ? 'composer-list-tab-indent' : '',
+        options.prefixHasCjkPunctuation ? 'composer-list-cjk-font' : '',
+        quote ? 'composer-list-quote' : '',
+      ),
+      'data-composer-list-prefix-length': String(prefixLength),
+      style: listPrefixIndentStyle(prefix),
+    }),
+  );
+  if (prefixTo >= to) return;
+  if (options.longRunBody) {
+    decorations.push(
+      Decoration.inline(prefixTo, to, {
+        class: classNames('composer-list-fallback-long-run-body', quote ? 'composer-list-quote' : ''),
+      }),
+    );
+    return;
+  }
+  if (!quote) return;
+  block.nodesBetween(prefixTo - contentBase, to - contentBase, (node, pos) => {
+    if (!node.isText) return false;
+    const segmentFrom = Math.max(contentBase + pos, prefixTo);
+    const segmentTo = Math.min(contentBase + pos + node.nodeSize, to);
+    if (segmentFrom < segmentTo) {
+      decorations.push(
+        Decoration.inline(segmentFrom, segmentTo, { class: 'composer-list-quote' }),
+      );
+    }
+    return false;
+  });
+}
+
 const ATOM_PLACEHOLDER = '\uFFFC';
-// 只有正文整体是一个没有自然断点的数字/字母串时才拆成 marker/body。
-// 普通句子里偶然出现长 token 时，交给 overflow-wrap:anywhere，保留空格
-// 的自然断词行为，避免把整句变成逐字断行。
 const LONG_ALPHANUMERIC_BODY_RE = /^\s*[A-Za-z0-9]{12,}\s*$/;
 interface ListIndentValues {
   ch: number;
@@ -73,13 +162,11 @@ function listPrefixIndentValues(prefix: string): ListIndentValues {
     if (char >= '0' && char <= '9') {
       ch += 1;
     } else if (char === '\t') {
-      // Reserve a full 8ch slot for each tab. The browser's native tab advance
-      // is at most 8ch, so this remains safe when an earlier full-width marker
-      // contributes `em` that cannot participate in deterministic ch-only
-      // tab-stop arithmetic.
       ch += TAB_SIZE;
     } else if (char === '、' || char === '\u3000') {
       em += 1;
+    } else if (char === '>') {
+      ch += 1;
     } else {
       ch += 0.4;
     }
@@ -110,28 +197,19 @@ function addLongRunDecoration(
   markerClass = '',
 ): void {
   const prefixTo = from + prefixLength;
-  const markerClassSuffix = markerClass ? ` ${markerClass}` : '';
+  const quoteClass = isQuotePrefix(prefix) ? 'composer-list-quote' : '';
   decorations.push(
     Decoration.inline(from, prefixTo, {
-      class: `composer-list-long-run-marker${markerClassSuffix}`,
+      class: classNames('composer-list-long-run-marker', markerClass, quoteClass),
       style: listPrefixIndentStyle(prefix),
     }),
     Decoration.inline(prefixTo, to, {
-      class: 'composer-list-long-run-body',
+      class: classNames('composer-list-long-run-body', quoteClass),
       style: listPrefixIndentStyle(prefix),
     }),
   );
 }
 
-/**
- * 将列表前缀换算成当前字体下的近似宽度。
- *
- * ChatInput 已启用 tabular-nums,所以数字直接用 1ch;句点、空格、方括号等
- * 窄字符按 0.4ch 估算;中文顿号按全角 1em。这里只生成数字和 CSS 单位,
- * 不会透传用户文本。Tab 使用固定 tab stop 估算，不再用 Range 实测后
- * 直接改 decoration DOM：ProseMirror 的 DOMObserver 会尝试恢复这类外部
- * style 变更，在 Chromium 中可能与 plugin view 形成更新循环并卡死 renderer。
- */
 export function listPrefixIndentStyle(prefix: string): string {
   const { ch, em } = listPrefixIndentValues(prefix);
   const positive = listIndentValue({ ch, em });
@@ -141,10 +219,6 @@ export function listPrefixIndentStyle(prefix: string): string {
     .join('');
 }
 
-/**
- * 扫描 doc,给所有"列表行"的整行内容生成 inline decoration。
- * 返回的 from/to 是 doc-level position。导出以便单测直接断言范围。
- */
 export function buildListIndentDecorations(
   doc: PMNode,
   slashCommandMatches: ReadonlyArray<Pick<SlashCommandMatch, 'from' | 'to'>> = [],
@@ -153,11 +227,9 @@ export function buildListIndentDecorations(
   const decorations: Decoration[] = [];
 
   doc.descendants((block, blockPos) => {
-    if (!block.isTextblock) return true; // 继续下钻找 textblock
-    const contentBase = blockPos + 1; // +1 跨过 textblock 的开标记
+    if (!block.isTextblock) return true;
+    const contentBase = blockPos + 1;
 
-    // 段落内按 hardBreak 切行;occupied 与 doc position 一一对应
-    // (text 每字符 1、atom 节点占位符 1)。
     let lineText = '';
     let lineStartOffset = 0;
     let lineEndOffset = 0;
@@ -179,7 +251,6 @@ export function buildListIndentDecorations(
     };
     block.nodesBetween(0, block.content.size, (node, pos) => {
       if (node.type.name === 'hardBreak') {
-        // `pos` is the end of the current line in the textblock content.
         lineEndOffset = pos;
         flushLine();
         hardBreaks.push(pos);
@@ -198,14 +269,11 @@ export function buildListIndentDecorations(
       return false;
     });
     lineEndOffset = block.content.size;
-    flushLine(); // 段落最后一行
+    flushLine();
 
-    const compatibilityMatch = (line: (typeof lines)[number]) => {
-      return matchListPrefix(line.text);
-    };
     const lineMatches = lines.map((line) => ({
       line,
-      match: compatibilityMatch(line),
+      match: /[\r\n]/.test(line.text) ? null : matchListPrefix(line.text),
     }));
     const hasFallbackLine = lineMatches.some(({ line, match }) => {
       if (!match) return false;
@@ -224,29 +292,40 @@ export function buildListIndentDecorations(
         (lines.length > 1 && (overlapsVoiceReplacement || hasCjkPunctuation))
       );
     });
-    const fallbackPrefixes = lineMatches
+    const matchedPrefixes = lineMatches
       .filter(({ match }) => Boolean(match))
-      .map(({ line, match }) => listPrefixIndentValues(line.text.slice(0, match!.prefixLength)));
-    const fallbackStyle = widestListIndentValue(fallbackPrefixes);
+      .map(({ line, match }) => line.text.slice(0, match!.prefixLength));
+    const fallbackStyle = widestListIndentValue(matchedPrefixes.map(listPrefixIndentValues));
 
     if (hasFallbackLine) {
+      const quoteOnly = matchedPrefixes.every(isQuotePrefix);
       decorations.push(
-        Decoration.node(blockPos, blockPos + block.nodeSize, {
-          class: 'composer-list-fallback-container',
-          style: `--composer-list-fallback-indent:${fallbackStyle};`,
-        }),
+        Decoration.node(
+          blockPos,
+          blockPos + block.nodeSize,
+          {
+            class: classNames(
+              'composer-list-fallback-container',
+              quoteOnly ? 'composer-list-quote-container' : '',
+            ),
+            style: `--composer-list-fallback-indent:${fallbackStyle};`,
+          },
+          PARAGRAPH_LAYOUT_SPEC,
+        ),
       );
       hardBreaks.forEach((breakPos) => {
         decorations.push(
-          Decoration.node(contentBase + breakPos, contentBase + breakPos + 1, {
-            class: 'composer-list-fallback-break',
-          }),
+          Decoration.node(
+            contentBase + breakPos,
+            contentBase + breakPos + 1,
+            { class: 'composer-list-fallback-break' },
+            PARAGRAPH_LAYOUT_SPEC,
+          ),
         );
       });
     }
 
-    const addLineDecoration = (line: (typeof lines)[number]) => {
-      const match = compatibilityMatch(line);
+    const addLineDecoration = ({ line, match }: (typeof lineMatches)[number]) => {
       if (!match) {
         if (hasFallbackLine && lines.length > 1 && line.end > line.start) {
           const hasCjkPunctuation = hasCjkContextPunctuation(line.text);
@@ -272,30 +351,10 @@ export function buildListIndentDecorations(
         match !== null && hasCjkContextPunctuation(line.text, 0, match.prefixLength);
       const lineClass = hasTabPrefix ? 'composer-list-tab-indent' : '';
       if (hasFallbackLine) {
-        // The paragraph-level fallback supplies the available line width. The
-        // prefix gets a fixed slot (the widest marker in the paragraph), while
-        // atoms and slash pills remain ordinary inline content inside the same
-        // line flow. This avoids a width:100% wrapper being split at atom edges.
-        decorations.push(
-          Decoration.inline(from, from + match.prefixLength, {
-            class: [
-              'composer-list-fallback-prefix',
-              hasTabPrefix ? 'composer-list-tab-indent' : '',
-              prefixHasCjkPunctuation ? 'composer-list-cjk-font' : '',
-            ]
-              .filter(Boolean)
-              .join(' '),
-            'data-composer-list-prefix-length': String(match.prefixLength),
-            style: listPrefixIndentStyle(prefix),
-          }),
-        );
-        if (LONG_ALPHANUMERIC_BODY_RE.test(body) && !hasTabPrefix) {
-          decorations.push(
-            Decoration.inline(from + match.prefixLength, to, {
-              class: 'composer-list-fallback-long-run-body',
-            }),
-          );
-        }
+        addFallbackPrefixedLine(decorations, block, contentBase, line, match.prefixLength, prefix, {
+          prefixHasCjkPunctuation,
+          longRunBody: LONG_ALPHANUMERIC_BODY_RE.test(body) && !hasTabPrefix,
+        });
         return;
       }
       if (LONG_ALPHANUMERIC_BODY_RE.test(body) && !hasTabPrefix) {
@@ -311,7 +370,13 @@ export function buildListIndentDecorations(
       }
       decorations.push(
         Decoration.inline(from, to, {
-          class: `composer-list-line-indent ${lineClass}`.trim(),
+          class: [
+            'composer-list-line-indent',
+            lineClass,
+            isQuotePrefix(prefix) ? 'composer-list-quote' : '',
+          ]
+            .filter(Boolean)
+            .join(' '),
           'data-composer-list-prefix-length': String(match.prefixLength),
           style: listPrefixIndentStyle(prefix),
         }),
@@ -319,8 +384,7 @@ export function buildListIndentDecorations(
     };
 
     if (lines.length === 1) {
-      const [line] = lines;
-      const match = line && compatibilityMatch(line);
+      const [{ line, match }] = lineMatches;
       const prefix = match ? line.text.slice(0, match.prefixLength) : '';
       const body = line && match ? line.text.slice(match.prefixLength) : '';
       const from = line ? contentBase + line.start : contentBase;
@@ -328,21 +392,15 @@ export function buildListIndentDecorations(
       const prefixHasCjkPunctuation =
         match !== null && hasCjkContextPunctuation(line.text, 0, match.prefixLength);
       const hasTabPrefix = prefix.includes('\t');
-      // A node decoration stays on the paragraph even when CjkPunctDecoration
-      // adds nested inline spans, so punctuation cannot split the list wrapper.
       if (line && match && hasFallbackLine) {
-        decorations.push(
-          Decoration.inline(from, from + match.prefixLength, {
-            class: [
-              'composer-list-fallback-prefix',
-              hasTabPrefix ? 'composer-list-tab-indent' : '',
-              prefixHasCjkPunctuation ? 'composer-list-cjk-font' : '',
-            ]
-              .filter(Boolean)
-              .join(' '),
-            'data-composer-list-prefix-length': String(match.prefixLength),
-            style: listPrefixIndentStyle(prefix),
-          }),
+        addFallbackPrefixedLine(
+          decorations,
+          block,
+          contentBase,
+          line,
+          match.prefixLength,
+          prefix,
+          { prefixHasCjkPunctuation, longRunBody: false },
         );
       } else if (
         line &&
@@ -351,13 +409,22 @@ export function buildListIndentDecorations(
         (!hasLongAlphanumericBody || prefix.includes('\t'))
       ) {
         decorations.push(
-          Decoration.node(blockPos, blockPos + block.nodeSize, {
-            class: ['composer-list-block-indent', hasTabPrefix ? 'composer-list-tab-indent' : '']
-              .filter(Boolean)
-              .join(' '),
-            'data-composer-list-prefix-length': String(match.prefixLength),
-            style: listPrefixIndentStyle(prefix),
-          }),
+          Decoration.node(
+            blockPos,
+            blockPos + block.nodeSize,
+            {
+              class: [
+                'composer-list-block-indent',
+                hasTabPrefix ? 'composer-list-tab-indent' : '',
+                isQuotePrefix(prefix) ? 'composer-list-quote' : '',
+              ]
+                .filter(Boolean)
+                .join(' '),
+              'data-composer-list-prefix-length': String(match.prefixLength),
+              style: listPrefixIndentStyle(prefix),
+            },
+            NODE_LAYOUT_SPEC,
+          ),
         );
       } else if (
         line &&
@@ -394,10 +461,10 @@ export function buildListIndentDecorations(
         );
       }
     } else {
-      lines.forEach(addLineDecoration);
+      lineMatches.forEach(addLineDecoration);
     }
 
-    return false; // textblock 内部已手动扫过,不再下钻
+    return false;
   });
 
   return DecorationSet.create(doc, decorations);
@@ -422,21 +489,38 @@ export const ComposerListIndentDecoration = Extension.create({
                 null,
               ),
               suspendedForComposition: false,
+              compositionScope: null,
             };
           },
           apply(tr: Transaction, old: ListDecorationPluginState, oldState: EditorState) {
             const compositionMeta = tr.getMeta(PLUGIN_STATE_KEY) as CompositionMeta | undefined;
             if (compositionMeta === 'suspend') {
+              const scope = resolveCompositionScope(old.decorations, oldState);
+              const suspended = scope
+                ? old.decorations
+                    .find(scope.from, scope.to)
+                    .filter((decoration) => overlapsScope(decoration, scope))
+                : [];
               return {
-                decorations: DecorationSet.empty,
+                decorations:
+                  suspended.length > 0 ? old.decorations.remove(suspended) : old.decorations,
                 suspendedForComposition: true,
+                compositionScope: scope,
               };
             }
 
             const rosterUpdate = getSlashCommandRosterUpdate(tr);
             const voiceReplacement = resolveVoiceInputReplacementRange(tr, oldState);
             if (old.suspendedForComposition && compositionMeta !== 'resume') {
-              return old;
+              if (!tr.docChanged) return old;
+              const scope = old.compositionScope;
+              return {
+                decorations: old.decorations.map(tr.mapping, tr.doc),
+                suspendedForComposition: true,
+                compositionScope: scope
+                  ? { from: tr.mapping.map(scope.from, -1), to: tr.mapping.map(scope.to, 1) }
+                  : null,
+              };
             }
             if (
               compositionMeta !== 'resume' &&
@@ -454,6 +538,7 @@ export const ComposerListIndentDecoration = Extension.create({
                 voiceReplacement.range,
               ),
               suspendedForComposition: false,
+              compositionScope: null,
             };
           },
         },
@@ -478,10 +563,6 @@ export const ComposerListIndentDecoration = Extension.create({
             },
             compositionend(view) {
               if (resumeTimer !== null) clearTimeout(resumeTimer);
-              // ProseMirror's own compositionend handler runs after custom
-              // handlers and flushes pending DOM records in a microtask.
-              // A timer restores decorations after that flush, never while
-              // EditorView.composing still owns the native IME DOM.
               resumeTimer = setTimeout(() => {
                 resumeTimer = null;
                 if (view.isDestroyed || view.composing) return;

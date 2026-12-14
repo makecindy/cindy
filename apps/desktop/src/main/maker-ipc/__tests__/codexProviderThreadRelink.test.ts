@@ -50,9 +50,6 @@ describe('isXdOpenAiCodexProviderTransition', () => {
 });
 
 describe('Codex writer transfer SQLite commit', () => {
-  // Regression: list activity advanced updatedAt during a model switch and was
-  // mistaken for a different writer. Check both the read gate and the final CAS;
-  // the former revision test incorrectly required this harmless update to fail.
   it.each(['unchanged', 'activity', 'sdk', 'model', 'provider', 'archived', 'deleted', 'agent', 'remote', 'effort', 'fast', 'directory'])('preserves task identity across %s updates', async (change) => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, agent_kind TEXT, remote_host_id TEXT, sdk_session_id TEXT, model TEXT, provider_id TEXT, effort TEXT, fast_mode INTEGER, updated_at INTEGER, working_dir TEXT);
@@ -74,7 +71,6 @@ describe('Codex writer transfer SQLite commit', () => {
       const before = sqlite.prepare('SELECT * FROM sessions ORDER BY id').all();
       const matched = await db.drizzle.select({ id: sessions.id }).from(sessions).where(codexThreadTransferSourcePredicate(snapshot));
       expect(matched).toEqual(compatible ? [{ id: 'S' }] : []);
-      // Activity may also arrive after readSource, while the native fork awaits.
       if (change === 'activity') sqlite.exec("UPDATE sessions SET updated_at = 3 WHERE id = 'S'");
       expect(await commitCodexThreadTransfer(db, snapshot, { sdkSessionId: 'child', model: 'target', providerId: 'cprov-fixture', fastMode: true })).toBe(compatible);
       const after = sqlite.prepare('SELECT * FROM sessions ORDER BY id').all();

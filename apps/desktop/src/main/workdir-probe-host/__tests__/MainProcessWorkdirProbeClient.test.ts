@@ -144,4 +144,74 @@ describe('MainProcessWorkdirProbeClient', () => {
     resolveSlow({ isDirectory: () => true });
     await Promise.resolve();
   });
+
+  it('keeps guarded writes independent while preserving the shared I/O limit', async () => {
+    const slot = Promise.withResolvers<{ isDirectory(): boolean }>();
+    const mkdir = vi.fn(async () => {});
+    const client = new MainProcessWorkdirProbeClient({
+      log, maxInFlight: 1,
+      fs: { stat: () => slot.promise, mkdir, realpath: async (dir) => dir, readdir: async () => [] },
+    });
+    let current = true;
+    const blocker = client.probe('/busy', '/busy', 5_000);
+    const stale = client.probe('/project', '/project', 5_000, 'mkdir', () => current);
+    current = false;
+    const replacement = client.probe('/project', '/project', 5_000, 'mkdir', () => true);
+    try {
+      expect(mkdir).not.toHaveBeenCalled();
+      slot.resolve({ isDirectory: () => true });
+      await expect(stale).resolves.toEqual({ ok: false, code: 'WORKDIR_PROBE_UNAVAILABLE' });
+      await expect(replacement).resolves.toEqual({ ok: true, isDirectory: true });
+      expect(mkdir).toHaveBeenCalledExactlyOnceWith('/project');
+    } finally {
+      slot.resolve({ isDirectory: () => true });
+      client.dispose();
+      await blocker;
+    }
+  });
+
+  it('bounds runBounded concurrency and retains a timed-out slot until I/O settles', async () => {
+    vi.useFakeTimers();
+    const slow = Promise.withResolvers<string>();
+    let active = 0;
+    let maxActive = 0;
+    let secondStarted = false;
+    const client = new MainProcessWorkdirProbeClient({ log, maxInFlight: 1 });
+    try {
+      const first = client
+        .runBounded('/slow/a', 'check:/slow/a', 20, async () => {
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          try {
+            return await slow.promise;
+          } finally {
+            active -= 1;
+          }
+        })
+        .catch((error) => error);
+      const second = client.runBounded('/slow/b', 'check:/slow/b', 1_000, async () => {
+        secondStarted = true;
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        try {
+          return 'ok';
+        } finally {
+          active -= 1;
+        }
+      });
+
+      await vi.advanceTimersByTimeAsync(20);
+      await expect(first).resolves.toMatchObject({ code: 'WORKDIR_PROBE_TIMEOUT' });
+      expect(secondStarted).toBe(false);
+      expect(maxActive).toBe(1);
+
+      slow.resolve('late');
+      await expect(second).resolves.toBe('ok');
+      expect(secondStarted).toBe(true);
+      expect(maxActive).toBe(1);
+    } finally {
+      slow.resolve('cleanup');
+      client.dispose();
+    }
+  });
 });

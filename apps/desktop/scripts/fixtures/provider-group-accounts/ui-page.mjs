@@ -38,7 +38,7 @@ export default {
       data: { long: true },
     },
     single: {
-      about: 'One account keeps the original card with no account name',
+      about: 'One account displays its own quota without a repeated account name',
       data: { single: true },
     },
     'single-added-paused': {
@@ -49,9 +49,6 @@ export default {
       about: 'One added account needs login and never borrows the unused default quota',
       data: { singleAdded: 'signed-out' },
     },
-    // 2026-11-11: jsdom and settled screenshots missed an empty quota block
-    // shrinking the clicked row. Hold the real account read and sample browser
-    // geometry on every animation frame, through opening, loading and completion.
     'pending-accounts': {
       about: 'The local row never shrinks while its account list is pending',
       data: { pending: true },
@@ -143,8 +140,10 @@ export default {
     }
     const accounts = page.getByTestId('provider-group-member-account');
     if (ui.case === 'single') {
-      await page.waitForTimeout(150);
-      assert.equal(await accounts.count(), 0);
+      await accounts.first().waitFor();
+      assert.equal(await accounts.count(), 1);
+      assert.equal(await accounts.getByText('first@example.com', { exact: true }).count(), 0);
+      assert.equal(await accounts.getByRole('progressbar').count(), 3);
       return;
     }
     if (ui.case === 'single-added-paused') {
@@ -168,7 +167,6 @@ export default {
       return;
     }
     assert.equal(await accounts.count(), 2);
-    // Every account's bars share one column, whatever each account's own labels and numbers are.
     const bars = await page.getByRole('progressbar').evaluateAll((elements) =>
       elements.map((element) => {
         const box = element.getBoundingClientRect();

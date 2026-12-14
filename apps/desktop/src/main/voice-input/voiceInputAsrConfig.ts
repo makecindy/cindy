@@ -50,10 +50,6 @@ export function buildLiteLlmRealtimeWebSocketUrl(
   return url.toString();
 }
 
-// Handshake-stage failures (issue #220: HTTP 404 when the effective XD
-// gateway does not expose the provider-specific ASR passthrough routes) are
-// undiagnosable without knowing which address was dialed. host + pathname is
-// credential-free: auth rides in headers and the query only carries the model.
 export function describeAsrWebSocketTarget(url: string): string {
   try {
     const parsed = new URL(url);
@@ -63,9 +59,6 @@ export function describeAsrWebSocketTarget(url: string): string {
   }
 }
 
-// Gateway/upstream trace ids observed on XD LiteLLM and common fronting
-// proxies. Surfacing one in the handshake error lets server-side logs be
-// correlated without any client-side secret exposure.
 const ASR_HANDSHAKE_TRACE_HEADERS = ['x-request-id', 'x-litellm-call-id', 'cf-ray'] as const;
 
 export function describeAsrHandshakeTraceId(
@@ -85,9 +78,5 @@ export function liteLlmRealtimeHeaders(profileOrProvider: VoiceInputAsrProfile |
     ? getVoiceInputAsrProfile(profileOrProvider)
     : profileOrProvider;
   const headerModel = profile.realtime?.litellmHeaderModel;
-  // Some LiteLLM passthroughs select the upstream model through a gateway
-  // header (OpenAI passthrough); others select it in the endpoint query
-  // (DashScope/Qwen). Keeping this on the profile prevents future models from
-  // inheriting the wrong routing convention.
   return headerModel ? { 'x-litellm-model': headerModel } : {};
 }

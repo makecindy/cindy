@@ -1,48 +1,71 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BotGroupCapabilityNotice } from '../BotGroupCapabilityNotice';
-import { BotGroupRuntimeFailureNotice } from '../BotGroupRuntimeFailureNotice';
+import { BotGroupInlineFailureNote, BotGroupRuntimeFailureNotice } from '../BotGroupRuntimeFailureNotice';
 import zhCN from '../../../i18n/locales/zh-CN/common.json';
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, { name }: { name: string }) => {
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, params?: { name?: string }) => {
   const code = key.split('.').at(-1)!;
   const values = key.includes('.capability.') ? zhCN.bots.groupChat.notice.capability
     : key.includes('.runtimeFailureReason.') ? zhCN.bots.groupChat.notice.runtimeFailureReason
+    : key.includes('.runtimeFailureDiagnostic.') ? zhCN.bots.groupChat.notice.runtimeFailureDiagnostic
+    : key.includes('.errorBanner.') ? zhCN.chat.errorBanner
+    : key.includes('.failureHint.') ? zhCN.bots.groupChat.failureHint
     : zhCN.bots.groupChat.notice.runtimeFailure;
-  return (values[code as keyof typeof values] as string).replace('{{name}}', name);
+  return String(values[code as keyof typeof values] ?? key).replace('{{name}}', params?.name ?? '');
 } }) }));
 afterEach(cleanup);
 
 describe('group failure notice', () => {
-  it('explains an unclaimed attempt without claiming the computer is offline or suggesting another model', () => {
-    const { container } = render(<BotGroupRuntimeFailureNotice name="A" code="RUNTIME_TIMEOUT" reason="unclaimed_timeout" />);
-    expect(container.textContent).toContain('未能在等待期限内开始处理');
-    expect(container.textContent).toContain('本次请求已结束');
-    expect(container.textContent).toContain('伙伴的主人');
-    expect(container.textContent).toContain('网络是否连接');
-    expect(container.textContent).not.toMatch(/已离线|已关机|其他可用模型/);
+  it('renders inline failure note and reveals failure details in popover on click', () => {
+    render(<BotGroupInlineFailureNote members={[]} failures={[{
+      executionId: 'e9',
+      epoch: 3,
+      sourceMessageId: 'm1',
+      botId: 'b1',
+      botName: 'Nova',
+      code: 'RUNTIME_TIMEOUT',
+      planId: null,
+      updatedAt: 450,
+    }]} />);
+    const trigger = screen.getByTestId('bot-group-inline-failure');
+    expect(trigger.textContent).toContain('Nova');
+    fireEvent.click(trigger);
+    expect(screen.getByTestId('bot-group-inline-failure-popover').textContent).toContain('回复超时');
+  });
+
+  it('explains an unclaimed attempt in an error notice card without claiming offline or suggesting another model', () => {
+    render(<BotGroupRuntimeFailureNotice name="A" code="RUNTIME_TIMEOUT" reason="unclaimed_timeout" />);
+    const card = screen.getByRole('alert');
+    expect(card.getAttribute('data-notice-tone')).toBe('error');
+    expect(card.textContent).toContain('未能在等待期限内开始处理');
+    expect(card.textContent).toContain('这次请求已结束');
+    expect(card.textContent).toContain('伙伴的所属成员');
+    expect(card.textContent).toContain('网络是否连接');
+    expect(card.textContent).not.toMatch(/已离线|已关机|其他可用模型/);
   });
   it.each([undefined, 'future-reason'])('keeps the generic timeout for older or unknown reasons: %s', reason => {
     const { container } = render(<BotGroupRuntimeFailureNotice name="A" code="RUNTIME_TIMEOUT" reason={reason} />);
-    expect(container.textContent).toContain('本次回复超时');
+    expect(container.textContent).toContain('回复超时');
   });
   it('does not override another error with an inapplicable timeout reason', () => {
     const { container } = render(<BotGroupRuntimeFailureNotice name="A" code="AUTH_REQUIRED" reason="unclaimed_timeout" />);
     expect(container.textContent).toContain('重新认证');
   });
-  it('shows the image failure and the actual recovery settings', () => {
+  it('shows the image failure summary and recovery advice in separate tiers', () => {
     render(<BotGroupRuntimeFailureNotice name="m" code="IMAGE_INPUT_UNSUPPORTED" />);
-    expect(screen.getByText(/当前模型不支持图片/).textContent).toContain('设置 → 个性化 → 视觉桥');
-    expect(screen.getByText(/当前模型不支持图片/).textContent).toContain('重新发送');
+    const card = screen.getByRole('alert');
+    expect(card.textContent).toContain('当前模型不支持图片');
+    expect(card.textContent).toContain('请切换到支持图片的模型后再试');
+    expect(card.textContent).not.toContain('视觉桥');
   });
-  // #6835: unit render entry must show the limit and recovery, not an unavailable notice.
   it.each([
     ['REMOTE_DEVICE_LIMIT', '设备'],
     ['REMOTE_TOTAL_LIMIT', '任务总数'],
   ])('explains %s with a recovery action', (code, reason) => {
     render(<BotGroupRuntimeFailureNotice name="Bot" code={code} />);
-    const text = screen.getByText(/已达上限/).textContent;
+    const text = screen.getByRole('alert').textContent ?? '';
     expect(text).toContain('Bot');
     expect(text).toContain(reason);
     expect(text).toContain('远程与分享');
@@ -53,22 +76,51 @@ describe('group failure notice', () => {
   });
   it('explains upstream capacity and offers a retry without attributing it to request frequency', () => {
     render(<BotGroupRuntimeFailureNotice name="m" code="UPSTREAM_OVERLOADED" />);
-    expect(screen.getByText(/模型服务暂时繁忙/).textContent).toContain('稍后重新发送');
-    expect(screen.getByText(/模型服务暂时繁忙/).textContent).toContain('其他可用模型');
+    const text = screen.getByRole('alert').textContent ?? '';
+    expect(text).toContain('模型服务暂时繁忙');
+    expect(text).toContain('稍后重新发送');
+    expect(text).toContain('其他可用模型');
+  });
+  it('toggles and copies executor-local redacted error details only when localDiagnostic is present', async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    render(
+      <BotGroupRuntimeFailureNotice
+        name="Cindy"
+        code="RUNTIME_ERROR"
+        diagnostic={{
+          stage: 'runtime',
+          httpStatus: 400,
+          errorCode: 'context_length_exceeded',
+          summary: 'maximum context length exceeded',
+          recordedAt: 1,
+        }}
+      />,
+    );
+    expect(screen.queryByText(/maximum context length exceeded/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '查看错误详情' }));
+    expect(screen.getByText(/maximum context length exceeded/).textContent).toContain('http=400');
+    expect(screen.getByText(/maximum context length exceeded/).textContent).toContain('code=context_length_exceeded');
+    fireEvent.click(screen.getByRole('button', { name: '复制' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining('maximum context length exceeded')));
+    expect(screen.getByRole('button', { name: '已复制' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '收起错误详情' }));
+    expect(screen.queryByText(/maximum context length exceeded/)).toBeNull();
   });
 });
 
-// Unit: operation failures must be visible without claiming the whole reply failed.
 describe('group operation capability notice', () => {
   it.each([
     ['GROUP_AUTHORIZATION_REQUIRED', '群内授权已失效'],
     ['GROUP_AUTHORIZATION_UNAVAILABLE', '暂时无法核验'],
     ['ATTACHMENTS_UNAVAILABLE', '部分附件未交给'],
-  ])('shows the actual reason %s with a next action', (code, reason) => {
-    const { container } = render(<BotGroupCapabilityNotice name="Writer" code={code} />);
-    expect(container.textContent).toContain('Writer');
-    expect(container.textContent).toContain(reason);
-    expect(container.textContent).not.toContain('回复失败');
+  ])('shows the actual reason %s in a warning notice card without red error tone', (code, reason) => {
+    render(<BotGroupCapabilityNotice name="Writer" code={code} />);
+    const card = screen.getByRole('status');
+    expect(card.getAttribute('data-notice-tone')).toBe('warning');
+    expect(card.textContent).toContain('Writer');
+    expect(card.textContent).toContain(reason);
+    expect(card.textContent).not.toContain('回复失败');
   });
   it('does not expose an unknown diagnostic', () => {
     const { container } = render(<BotGroupCapabilityNotice name="Writer" code="private diagnostic" />);

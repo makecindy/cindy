@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// #6916, unit: mount the production hook and observe names, invalidation, reconnect
-// and late replies. Existing project-order tests do not cover alias snapshots.
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -164,4 +162,16 @@ it('rejects late old-account/device replies and clears old-account names immedia
   await render(['b']);
   await act(async () => resolve(rows('Private old name')));
   expect(view.size).toBe(0);
+});
+it('issues only one initial alias read per device instead of duplicating on topic subscribe', async () => {
+  let resolveInitial!: (value: unknown) => void;
+  h.invoke.mockImplementationOnce(() => new Promise((done) => { resolveInitial = done; }));
+  await render(['a']);
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    resolveInitial(rows('Single Read'));
+    await Promise.resolve();
+  });
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+  expect(remoteProjectAlias(view, 'a', '/repo/app')).toBe('Single Read');
 });

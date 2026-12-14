@@ -3,7 +3,6 @@ import { resolve } from 'node:path';
 import * as ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 
-// Execute the actual shared composer callback without mounting the editor/model tree.
 const source = ts.createSourceFile('ChatInput.tsx', readFileSync(resolve(__dirname,
   '../../../components/new-chat/ChatInput.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let callback = '';
@@ -19,14 +18,14 @@ const compiled = ts.transpileModule(`const handle = ${callback};`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
 }).outputText;
 
-function fixture() {
+function fixture(localAppToolPolicy: 'native' | 'client-only' | null = null) {
   const runtime = vi.fn(async (): Promise<void> => undefined);
   const persist = vi.fn(async () => undefined);
   const changed = vi.fn();
   const confirm = vi.fn(async () => true);
   const error = vi.fn();
   const env = {
-    sessionId: 'bot-canonical', settingsLocked: false,
+    sessionId: 'bot-canonical', settingsLocked: false, localAppToolPolicy,
     activePermissionModeRef: { current: 'bypassPermissions' },
     requiresFullAccessConfirmation: (_previous: string, next: string) => next === 'bypassPermissions',
     confirmDialog: confirm, t: (key: string) => key,
@@ -42,6 +41,14 @@ function fixture() {
 }
 
 describe('companion canonical task uses the standard live permission switch', () => {
+  it.each(['native', 'client-only'] as const)('leaves %s permissions with the controlling app', async policy => {
+    const f = fixture(policy);
+    await f.change('bypassPermissions', { confirmFullAccess: true });
+    expect(f.confirm).not.toHaveBeenCalled();
+    expect(f.runtime).not.toHaveBeenCalled();
+    expect(f.changed).not.toHaveBeenCalled();
+  });
+
   it('waits for the Host commit before reporting success without a second DB write', async () => {
     const f = fixture();
     let release!: () => void;

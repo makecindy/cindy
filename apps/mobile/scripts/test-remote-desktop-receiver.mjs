@@ -4,8 +4,6 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-// Execute the production state machine with controllable framework callbacks.
-// Only framework imports are replaced; no production logic is rewritten.
 const directory = mkdtempSync(join(tmpdir(), "cindy-receiver-test-"));
 try {
   const source = readFileSync(
@@ -28,7 +26,17 @@ try {
     ),
     "utf8",
   );
-  writeFileSync(input, numbers + "\n" + source + "\n" + fixture);
+  const codecs = readFileSync(
+    new URL(
+      "../modules/cindy-remote-presentation/ios/RemoteDesktopCodecPreference.swift",
+      import.meta.url,
+    ),
+    "utf8",
+  ).replace(/^import WebRTC\n/gm, "import Foundation\n");
+  writeFileSync(
+    input,
+    numbers + "\n" + codecs + "\n" + source + "\n" + fixture,
+  );
   execFileSync(
     "xcrun",
     ["swiftc", "-parse-as-library", input, "-o", executable],

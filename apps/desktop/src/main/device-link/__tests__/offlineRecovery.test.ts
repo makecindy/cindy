@@ -1,10 +1,9 @@
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { DeviceLinkError } from '@cindy/device-link';
+import { DeviceLinkError, isProviderSharePeer, providerShareHostPeer } from '@cindy/device-link';
 import { ensureInvokeLinkReady } from '../linkRecovery';
 
-// Execute the production probe adapter without starting Electron or a real relay.
 const source = ts.createSourceFile('index.ts', readFileSync(new URL('../index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 let probe!: ts.PropertyAssignment;
 function findProbe(node: ts.Node): void {
@@ -28,14 +27,21 @@ function harness() {
     return { ok: true, result: [] };
   });
   const dependencies = {
-    DeviceLinkError, ensureInvokeLinkReady,
-    client: { needsLinkRecovery: (peer: string) => peer === 'recovering', invoke },
+    DeviceLinkError, ensureInvokeLinkReady, isProviderSharePeer,
+    client: {
+      needsLinkRecovery: (peer: string) => peer === 'recovering',
+      isLinkReady: (peer: string) => peer === 'healthy',
+      invoke,
+    },
     parseSharedTaskPeer: () => null,
     activeOwnerScopeKey: () => scope,
     linkTornDown: false,
     isAppSessionBoundaryPending: () => false,
     arbiter: { isOwner: () => true },
     openLinkCloseEpochs: epochs,
+    daemonOutboundLinks: new Set<string>(),
+    isDelegatedToLiveDaemon: () => false,
+    invokeOutboundViaRemoteDaemon: async () => ({ ok: true, result: [] }),
     revokedByRemote: revoked,
     assertRemoteControlTargetEnabled: () => { if (disabled) throw new Error('disabled'); },
     openRemoteLink: reopen,
@@ -77,4 +83,16 @@ it('does not reopen a peer whose access was already revoked', async () => {
   await expect(h.run('recovering', 'local-db:sessions:list', [])).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
   expect(h.reopen).not.toHaveBeenCalled();
   expect(h.invoke).not.toHaveBeenCalled();
+});
+
+it('reopens a closed provider-share host link before sending a caps probe', async () => {
+  const h = harness();
+  const target = providerShareHostPeer('share-1', 'exec-m');
+  const pending = h.run(target, 'maker:remote-agent:v1', [{ op: 'caps' }]);
+  expect(h.invoke).not.toHaveBeenCalled();
+  expect(h.reopen).toHaveBeenCalledExactlyOnceWith(target, { observed: false });
+  h.release();
+  await expect(pending).resolves.toEqual({ ok: true, result: [] });
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+  expect(h.invoke.mock.calls[0]?.[0]).toBe(target);
 });

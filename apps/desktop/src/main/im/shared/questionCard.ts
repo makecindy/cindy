@@ -4,16 +4,38 @@ import type { InteractionRequest } from '@cindy/maker-core';
 import type { InteractiveCardSpec } from '@cindy/im';
 import type { QuestionControls } from '../../maker-ipc/interactionRouter';
 import { imText } from './imText';
-import { encodeAskOptionAnswers, formatAskAnswersForDisplay } from './interactionCardModel';
+import {
+  encodeAskOptionAnswers,
+  formatAskAnswersForDisplay,
+  formatAskOptionPreviewLines,
+  IM_ASK_TOTAL_PREVIEW_MAX_BYTES,
+} from './interactionCardModel';
 
 export type QuestionRequest = Extract<InteractionRequest, { kind: 'ask_user_question' }>;
 
-/** One shared choice model for every IM transport. Host owns the final answer. */
+const MAX_CARD_BUTTONS = 24;
+
+export interface QuestionCardLook {
+  title?: string;
+  submitLabel?: string;
+  single?: boolean;
+  muted?: (line: string) => string;
+}
+
+const RECEIPT_TITLE_ANSWER_MAX = 60;
+
+function withMultiSelectHint(question: QuestionRequest['questions'][number]): string {
+  if (!question.multiSelect) return question.question;
+  const hint = imText('imBot.text.questions.multiSelectHint');
+  return question.question.includes(hint.trim()) ? question.question : `${question.question}${hint}`;
+}
+
 export function createQuestionCard(
   request: QuestionRequest,
   controls: QuestionControls,
   publish: (card: InteractiveCardSpec, closed: boolean) => Promise<void>,
   hint?: string,
+  look: QuestionCardLook = {},
 ) {
   const id = `aq:${randomUUID()}`;
   const selections = new Map<number, Set<number>>();
@@ -21,6 +43,7 @@ export function createQuestionCard(
   let revision = 0;
   let closed = false;
   let submitted = false;
+  let settledAnswers: Record<string, string> | undefined;
   let tail = Promise.resolve();
   const requiresSubmit = request.questions.length > 1
     || request.questions.some(q => q.multiSelect || q.answerConstraints?.required === false);
@@ -31,26 +54,85 @@ export function createQuestionCard(
     return encodeAskOptionAnswers(q.multiSelect === true,
       [...(selections.get(qi) ?? [])].sort((a, b) => a - b).map(oi => q.options![oi].label));
   };
-  const body = () => request.questions.map((q, i) => [
-    `${i + 1}. ${q.question}${q.multiSelect ? imText('imBot.text.questions.multiSelectHint') : ''}`,
-    ...(q.options ?? []).map((o, j) => `${i + 1}·${j + 1}. ${o.label}${o.description ? ` — ${o.description}` : ''}`),
-    ...(answerFor(i) ? [imText('imBot.text.questions.resolved', { option: formatAskAnswersForDisplay({ value: answerFor(i) }) })] : []),
-  ].join('\n')).join('\n\n');
+  const shownAnswer = (qi: number): string => {
+    if (!settledAnswers) return answerFor(qi);
+    const q = request.questions[qi];
+    return settledAnswers[answerKey(q)] ?? settledAnswers[q.question] ?? (q.header ? settledAnswers[q.header] : undefined) ?? '';
+  };
+  const displayAnswer = (qi: number): string => formatAskAnswersForDisplay({ value: shownAnswer(qi) });
+  const resolvedLine = (qi: number): string[] => displayAnswer(qi)
+    ? [imText('imBot.text.questions.resolved', { option: displayAnswer(qi) })]
+    : [];
+  const muted = (text: string): string => look.muted
+    ? text.split('\n').map(line => (line.trim() ? look.muted!(line) : line)).join('\n')
+    : text;
+  const hintText = (): string => muted(hint ?? imText('imBot.text.questions.cardHint'));
+  const body = () => {
+    if (look.single) return singleBody();
+    const previewBudget = { remainingBytes: IM_ASK_TOTAL_PREVIEW_MAX_BYTES };
+    return request.questions.map((q, i) => [
+      `${i + 1}. ${withMultiSelectHint(q)}`,
+      ...(q.options ?? []).flatMap((o, j) => [
+        `${i + 1}·${j + 1}. ${o.label}${o.description ? ` — ${o.description}` : ''}`,
+        ...formatAskOptionPreviewLines(o.preview, previewBudget),
+      ]),
+      ...resolvedLine(i),
+    ].join('\n')).join('\n\n');
+  };
+  const choiceButtonsOmitted = (): boolean =>
+    request.questions.reduce((count, q) => count + (q.options?.length ?? 0), 0) + (requiresSubmit ? 1 : 0)
+      > MAX_CARD_BUTTONS;
+  const singleBody = (): string => {
+    const q = request.questions[0];
+    const options = q.options ?? [];
+    const detailed = options.some(o => o.description || o.preview?.trim());
+    const previewBudget = { remainingBytes: IM_ASK_TOTAL_PREVIEW_MAX_BYTES };
+    return [
+      withMultiSelectHint(q),
+      ...(detailed || choiceButtonsOmitted()
+        ? ['', ...options.flatMap((o, j) => [
+          `${j + 1}. ${detailed ? `**${o.label}**` : o.label}${o.description ? ` ${muted(o.description)}` : ''}`,
+          ...formatAskOptionPreviewLines(o.preview, previewBudget),
+        ])]
+        : []),
+      ...resolvedLine(0).flatMap(line => ['', line]),
+    ].join('\n');
+  };
+  const receipt = (): InteractiveCardSpec | undefined => {
+    if (!look.single || !(closed || submitted)) return undefined;
+    const q = request.questions[0];
+    const answer = displayAnswer(0);
+    const question = muted(q.question);
+    const base = { buttonLayout: 'list' as const, buttons: [] };
+    if (!answer) {
+      return settledAnswers
+        ? { ...base, title: look.title ?? '❓', body: `${question}\n\n${imText('imBot.text.questions.expired')}` }
+        : undefined;
+    }
+    const label = q.header?.trim();
+    if (answer.length > RECEIPT_TITLE_ANSWER_MAX || answer.includes('\n')) {
+      return { ...base, title: label ? `✅ ${label}` : '✅', body: `${answer}\n\n${question}` };
+    }
+    return { ...base, body: question, title: label
+      ? imText('imBot.text.questions.resolvedLabeled', { label, option: answer })
+      : imText('imBot.text.questions.resolved', { option: answer }) };
+  };
   const render = (status?: string): InteractiveCardSpec => {
+    const done = receipt();
+    if (done) return done;
     const choices = request.questions.flatMap((q, qi) => (q.options ?? []).map((o, oi) => ({
       id: `${id}:${revision}:${qi}:${oi}`,
-      label: `${selections.get(qi)?.has(oi) ? '✓ ' : ''}${qi + 1}·${oi + 1} ${o.label}`,
+      label: `${selections.get(qi)?.has(oi) ? '✓ ' : ''}${look.single ? '' : `${qi + 1}·${oi + 1} `}${o.label}`,
     })));
     const submit = requiresSubmit ? [{
-      id: `${id}:${revision}:submit`, label: imText('imBot.text.questions.submitLabel'),
+      id: `${id}:${revision}:submit`, label: look.submitLabel ?? imText('imBot.text.questions.submitLabel'),
     }] : [];
     return {
-      title: '❓',
-      body: `${body()}\n\n${status ?? hint ?? imText('imBot.text.questions.cardHint')}`,
+      title: look.title ?? '❓',
+      body: [body(), status ?? hintText()].filter(Boolean).join('\n\n'),
+      buttonLayout: 'list',
       buttons: closed || submitted ? [] : [
-        // Hook interaction.request allows 24 buttons. Oversized forms retain all
-        // choices in the numbered body and the same text-answer/submit path.
-        ...(choices.length + submit.length <= 24 ? choices : []),
+        ...(choices.length + submit.length <= MAX_CARD_BUTTONS ? choices : []),
         ...submit,
       ],
     };
@@ -64,10 +146,11 @@ export function createQuestionCard(
   const ready = update();
   const completed = controls.settled.then(decision => {
     closed = true;
-    const answers = decision.kind === 'ask_user_question' ? formatAskAnswersForDisplay(decision.answers) : '';
-    return update(answers
-      ? imText('imBot.text.questions.resolved', { option: answers })
-      : imText('imBot.text.questions.expired'));
+    settledAnswers = decision.kind === 'ask_user_question' ? decision.answers : {};
+    const answers = formatAskAnswersForDisplay(settledAnswers);
+    if (!answers) return update(imText('imBot.text.questions.expired'));
+    return update(request.questions.some((_, qi) => displayAnswer(qi))
+      ? '' : imText('imBot.text.questions.resolved', { option: answers }));
   }, () => { closed = true; return update(); }).catch(() => undefined);
   return {
     id, ready, completed,
@@ -106,9 +189,16 @@ export function createQuestionCard(
           const value = answerFor(qi);
           answers[answerKey(q)] = value;
         });
-        if (!Object.keys(answers).length || request.questions.some(q =>
+        const missing = request.questions.flatMap((q, qi) =>
           (!answers[answerKey(q)] && q.answerConstraints?.required !== false)
-            || askAnswerError(q, answers[answerKey(q)]!))) return false;
+            || askAnswerError(q, answers[answerKey(q)]!) ? [qi + 1] : []);
+        if (!Object.keys(answers).length || missing.length > 0) {
+          const warning = look.single || request.questions.length === 1
+            ? imText('imBot.text.questions.unansweredSingle')
+            : imText('imBot.text.questions.unanswered', { numbers: missing.join(imText('imBot.text.questions.numberSeparator')) });
+          await update(`${warning}\n${hintText()}`);
+          return false;
+        }
         submitted = true;
         controls.answer({ kind: 'ask_user_question', answers });
         await update();

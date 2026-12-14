@@ -127,6 +127,7 @@ import {
   revokeLegacyGhostProtocolPartition,
   setGhostAppContextProvider,
   setGhostAgentModelsProvider,
+  setGhostModelPreferencesProvider,
   setGhostModelPickerProvider,
   setGhostKvStore,
   setGhostConnectionsHandler,
@@ -135,6 +136,8 @@ import {
   setGhostMediaModelsProvider,
 } from '../electronSandboxAdapter';
 import { createGhostAgentModelsCache } from '../../ghostAgentModels.js';
+import { createGhostModelPreferencesProvider } from '../../ghostModelPreferences.js';
+import { agentDeviceFavoriteSource, providerShareFavoriteSource } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
 
 function ghost(id: string): InstalledGhost {
@@ -631,17 +634,26 @@ describe('electronSandboxAdapter owner partition', () => {
     const cancelled = (details: Record<string, unknown>): boolean => {
       const callback = vi.fn();
       handler?.(details, callback);
+      expect(callback).toHaveBeenCalledTimes(1);
       return callback.mock.calls[0]?.[0].cancel as boolean;
     };
     const panelUrl = 'cindy-ghost://loopback-embed/panel.html';
     const page = 'http://127.0.0.1:50365/control?udid=x';
-    // 面板把本机页面装进 <iframe>
+    const disposed = (): never => {
+      throw new Error('Render frame was disposed before WebFrameMain could be accessed');
+    };
+    for (const details of [
+      { url: page, resourceType: 'xhr', get frame() { return disposed(); }, referrer: page },
+      { url: page, resourceType: 'xhr', frame: { get url() { return disposed(); } }, referrer: page },
+      { url: page, resourceType: 'subFrame', frame: { get parent() { return disposed(); } }, referrer: panelUrl },
+      { url: page, resourceType: 'subFrame', frame: { parent: { get url() { return disposed(); } } }, referrer: panelUrl },
+    ]) {
+      expect(cancelled(details)).toBe(true);
+    }
     expect(cancelled({ url: page, resourceType: 'subFrame', frame: { url: 'about:blank', parent: { url: panelUrl } } })).toBe(false);
     expect(cancelled({ url: page, resourceType: 'subFrame', referrer: panelUrl })).toBe(false);
-    // 本机页面自己的更深一层子帧(控制页把设备画面再套一层 iframe):同端口才放行
     expect(cancelled({ url: 'http://127.0.0.1:50365/simulators/x?handheld=1', resourceType: 'subFrame', frame: { url: 'about:blank', parent: { url: page } } })).toBe(false);
     expect(cancelled({ url: 'http://127.0.0.1:50365/simulators/x?handheld=1', resourceType: 'subFrame', referrer: page })).toBe(false);
-    // 子帧内回到同一主机:端口的资源与 WebSocket
     for (const [url, resourceType] of [
       ['http://127.0.0.1:50365/control.js', 'script'],
       ['http://127.0.0.1:50365/control.css', 'stylesheet'],
@@ -651,7 +663,6 @@ describe('electronSandboxAdapter owner partition', () => {
     ] as const) {
       expect(cancelled({ url, resourceType, frame: { url: page } }), `${resourceType} ${url}`).toBe(false);
     }
-    // 拒绝:顶层导航、面板页自己直连回环、换端口、换主机、非回环父帧、HTTPS 伪装
     for (const details of [
       { url: page, resourceType: 'mainFrame', frame: { url: panelUrl } },
       { url: 'http://127.0.0.1:50365/control-api', resourceType: 'xhr', frame: { url: panelUrl } },
@@ -661,7 +672,6 @@ describe('electronSandboxAdapter owner partition', () => {
       { url: 'http://10.0.0.5:50365/x', resourceType: 'xhr', frame: { url: page } },
       { url: page, resourceType: 'subFrame', frame: { url: 'about:blank', parent: { url: 'cindy-ghost://other-ghost/panel.html' } } },
       { url: page, resourceType: 'subFrame', frame: { url: 'about:blank', parent: { url: 'https://evil.example/' } } },
-      // 更深的子帧跨到另一个回环端口/主机:拒绝
       { url: 'http://127.0.0.1:1/control?udid=x', resourceType: 'subFrame', frame: { url: 'about:blank', parent: { url: page } } },
       { url: 'http://10.0.0.5:50365/control?udid=x', resourceType: 'subFrame', frame: { url: 'about:blank', parent: { url: page } } },
       { url: page, resourceType: 'subFrame' },
@@ -775,8 +785,6 @@ describe('electronSandboxAdapter owner partition', () => {
     handle.destroy();
   });
 
-  // 更新重启的 forceQuit 先逐个 destroy 全部 BrowserWindow,before-quit 才 destroyAll;
-  // 已销毁窗口再读 webContents 抛 Object has been destroyed,曾打断整个 destroyAll。
   it('收尾已被外部销毁的逻辑沙箱时不再访问窗口，且解除管子验身绑定', () => {
     const handle = electronSandboxAdapter.create(ghost('gone-first'));
     const win = harness.BrowserWindow.mock.results[0]!.value as {
@@ -804,8 +812,6 @@ describe('Host model picker endpoint', () => {
   beforeEach(() => {
     kvEndpoint.readBoundedBodyText.mockImplementation((request: Request) => request.text());
   });
-  // New interactive route: catalog tests cover GET only. Minimal POST must use the
-  // physical plugin identity; author-supplied remote origins must be rejected. Tier: unit.
   it('opens only from a same-instance POST and returns a credential-free selection', async () => {
     const route = { agentKind: 'codex', providerId: 'provider', model: 'model', effort: '', fastMode: false };
     const provider = vi.fn().mockResolvedValue({ ok: true, route });
@@ -843,7 +849,6 @@ describe('Host model picker endpoint', () => {
 });
 
 describe('read-only agent model directory', () => {
-  // 测试价值：生产入口 protocolHandler GET /agent-models；#7452 远程位置/400/503/60s 缓存；原用例只覆盖无参。tier=unit
   it('identifies the organization instance when a root plugin has the same id', async () => {
     const provider = vi.fn().mockResolvedValue({ ok: true, models: [] });
     setGhostAgentModelsProvider(provider);
@@ -1030,4 +1035,83 @@ it('rejects failed in-flight model reads after owner changes', async () => {
   harness.activeOwner = { mode: 'cloud', dataOwnerId: 'owner-b', generation: 2 };
   reject(new Error('old visibility mirror cleared'));
   expect((await pending).status).toBe(403);
+});
+
+describe('model favorites and recents (agent.modelPreferences)', () => {
+  it('gates both endpoints on the declaration and only exposes this computer\'s entries', async () => {
+    const local = { uid: 'fav-1', providerId: 'openai', modelId: 'gpt', agent: 'codex' as const, effort: 'high' };
+    const remote = { ...local, uid: 'fav-2', providerId: agentDeviceFavoriteSource({ deviceId: 'box', providerId: 'openai' }) };
+    const shared = { ...local, uid: 'fav-3', providerId: providerShareFavoriteSource({ shareId: 's', memberId: 'm', providerId: 'anthropic', owner: { region: 'global' } }) };
+    const { uid: _uid, ...recent } = local;
+    const read = vi.fn(async () => ({ favorites: [local, remote, shared], recents: [recent, { ...recent, providerId: remote.providerId }] }));
+    const apply = vi.fn(async () => [local, remote]);
+    const installs = new Map<string, InstalledGhost>();
+    setGhostModelPreferencesProvider(createGhostModelPreferencesProvider({
+      getGhost: (id) => installs.get(id), ownerKey: () => harness.activeOwner.dataOwnerId ?? '', read, apply,
+    }));
+    const plain = ghost('prefs-plain');
+    const declared = { ...ghost('prefs-declared'), manifest: { ...ghost('prefs-declared').manifest, agent: { modelPreferences: true } } };
+    for (const installed of [plain, declared]) { installs.set(installed.manifest.id, installed); ensureGhostProtocolRegistered(installed); }
+    const handlerFor = (id: string) => harness.sessions.get(approvedPartition(`cindy-ghost-owner:cloud:opaque-owner-a:${id}`))!.protocolHandler!;
+    const call = (id: string, path: string, method = 'GET') =>
+      handlerFor(id)(new Request(`cindy-ghost://${id}/${path}`, { method, ...(method === 'POST' ? { body: 'x' } : {}) }));
+    const body = (value: unknown) => kvEndpoint.readBoundedBodyText.mockResolvedValueOnce(JSON.stringify(value));
+    const add = { kind: 'add', item: { providerId: 'openai', modelId: 'gpt', agent: 'codex' } };
+
+    for (const [path, method] of [['model-preferences', 'GET'], ['model-preferences/favorites', 'POST']] as const) {
+      if (method === 'POST') body(add);
+      const denied = await call('prefs-plain', path, method);
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    }
+    expect(read).not.toHaveBeenCalled();
+    expect(apply).not.toHaveBeenCalled();
+
+    const got = await call('prefs-declared', 'model-preferences');
+    expect(got.status).toBe(200);
+    expect(got.headers.get('cache-control')).toBe('no-store');
+    expect(await got.json()).toEqual({ ok: true, favorites: [local], recents: [recent] });
+    expect((await call('prefs-declared', 'model-preferences?owner=other')).status).toBe(400);
+    expect((await call('prefs-declared', 'model-preferences', 'POST')).status).toBe(405);
+    expect((await call('prefs-declared', 'model-preferences/favorites')).status).toBe(405);
+
+    body(add);
+    const added = await call('prefs-declared', 'model-preferences/favorites', 'POST');
+    expect([added.status, await added.json()]).toEqual([200, { ok: true, favorites: [local] }]);
+    expect(apply).toHaveBeenCalledExactlyOnceWith({ kind: 'add', item: expect.objectContaining(add.item) });
+
+    for (const invalid of [{ kind: 'remove', expected: remote }, { kind: 'add', item: { ...add.item, providerId: shared.providerId } }, { kind: 'rename' }]) {
+      body(invalid);
+      const rejected = await call('prefs-declared', 'model-preferences/favorites', 'POST');
+      expect([rejected.status, (await rejected.json()).errorCode]).toEqual([400, 'INVALID_REQUEST']);
+    }
+    expect(apply).toHaveBeenCalledOnce();
+
+    apply.mockRejectedValueOnce(Object.assign(new Error('changed'), { code: 'PRECONDITION_FAILED' }));
+    body({ kind: 'remove', expected: local });
+    const conflict = await call('prefs-declared', 'model-preferences/favorites', 'POST');
+    expect([conflict.status, (await conflict.json()).errorCode]).toEqual([409, 'CONFLICT']);
+
+    read.mockRejectedValueOnce(new Error('no app window'));
+    const unavailable = await call('prefs-declared', 'model-preferences');
+    expect([unavailable.status, (await unavailable.json()).errorCode]).toEqual([503, 'NOT_AVAILABLE']);
+  });
+
+  it('does not write favorites when the page went stale while its body was read', async () => {
+    const apply = vi.fn(async () => []);
+    const installed = { ...ghost('prefs-stale'), manifest: { ...ghost('prefs-stale').manifest, agent: { modelPreferences: true } } };
+    setGhostModelPreferencesProvider(createGhostModelPreferencesProvider({
+      getGhost: (id) => (id === installed.manifest.id ? installed : undefined),
+      ownerKey: () => harness.activeOwner.dataOwnerId ?? '', read: vi.fn(), apply,
+    }));
+    ensureGhostProtocolRegistered(installed);
+    let finishBody!: (body: string) => void;
+    kvEndpoint.readBoundedBodyText.mockReturnValueOnce(new Promise<string>((resolve) => { finishBody = resolve; }));
+    const handler = harness.sessions.get(approvedPartition(`cindy-ghost-owner:cloud:opaque-owner-a:${installed.manifest.id}`))!.protocolHandler!;
+    const pending = handler(new Request(`cindy-ghost://${installed.manifest.id}/model-preferences/favorites`, { method: 'POST', body: 'x' }));
+    harness.activeOwner = { mode: 'cloud', dataOwnerId: 'owner-b', generation: 2 };
+    finishBody(JSON.stringify({ kind: 'add', item: { providerId: 'openai', modelId: 'gpt', agent: 'codex' } }));
+    expect((await pending).status).toBe(403);
+    expect(apply).not.toHaveBeenCalled();
+  });
 });

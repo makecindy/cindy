@@ -1,10 +1,5 @@
 import type { AudioGate, AudioTrace } from '@cindy/voice-input-core';
 
-/**
- * Opening the microphone must not wait for AsyncStorage / Keychain. Hold the
- * first PCM locally until createMobileSpeakerGate's bounded hydration finishes;
- * no unfiltered samples reach the ASR while the account's settings are unknown.
- */
 export class MobilePendingAudioGate implements AudioGate {
   private gate?: AudioGate;
   private ready = false;
@@ -26,7 +21,6 @@ export class MobilePendingAudioGate implements AudioGate {
       onError(error);
       throw error;
     });
-    // finish() observes failure. Never leak an unhandled rejection if cancelled.
     void this.resolved.catch(() => undefined);
   }
 

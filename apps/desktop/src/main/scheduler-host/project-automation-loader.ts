@@ -1,4 +1,5 @@
-import { promises as fs } from 'node:fs';
+import { lstatSync, promises as fs } from 'node:fs';
+import { pinDirectory } from '../utils/pinnedDirectory.js';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -12,23 +13,18 @@ import type {
   Scheduler,
   UpdateScheduleInput,
 } from '@cindy/maker-scheduler';
+import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 
 import { projectAutomationConsents, schedules, sessions } from '../localDb/schema';
 import { projectAutomationConsentToRow } from '../localDb/mapper';
+import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths';
+import { normalizeWorkingDirForStorage } from '../../shared/workingDir';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../shared/projectAutomationPaths';
 import { migrateLegacyXdmakerDir } from '../utils/legacyXdmakerMigration';
-import type { DrizzleScheduleStorage, SchedulerDrizzleDb } from './storage.desktop';
+import type { DrizzleScheduleStorage, SchedulerDrizzleDb } from './storage';
+import { assertProjectWrite, projectHasResource, projectOperationPath } from '../utils/importProjectOperationLease.js';
+import type { TeammateProjectState } from './ownTeammateProject';
 
-/**
- * ProjectAutomationLoader reads .cindy/automations/schedules.json and syncs it
- * into the scheduler DB.
- *
- * Repository changes are previews until the user confirms that exact snapshot.
- * Explicit editor writes apply only the selected schedule, never import siblings.
- * Existing schedules keep their saved definition; repository contents cannot
- * mutate it in the background. The legacy consent table is toast bookkeeping,
- * not evidence that the user approved an import.
- */
 const AUTOMATIONS_REL_PATH = path.join(...PROJECT_AUTOMATION_REL_SEGMENTS);
 const CACHE_TTL_MS = 5_000;
 const PROJECT_SCHEDULE_ID_RE = /^[a-z0-9][a-z0-9-]*$/;
@@ -48,25 +44,19 @@ export interface ProjectScheduleConfig {
   manual?: boolean;
   intervalMs?: number;
   expireAt?: number;
-  agentKind?: 'claude-code' | 'codex' | 'pi';
-  /** 显式模型选择的 Harness；省略时保留旧配置的跟随绑定任务语义。 */
-  modelAgentKind?: 'claude-code' | 'codex' | 'pi';
+  agentKind?: 'claude-code' | 'codex' | 'pi' | 'acp';
+  modelAgentKind?: 'claude-code' | 'codex' | 'pi' | 'acp';
   modelAgentDeviceId?: string;
+  followTeammateModel?: boolean;
   model?: string;
-  /** 可选：显式来源(供应商)id。省略 → 走原生默认来源（与旧配置字节级一致）。详见 Schedule.providerId。 */
   providerId?: string;
-  /** Agent 运行位置，相对项目自动化所在电脑；省略 = 本机。 */
   agentDeviceId?: string;
   effort?: string;
-  /** Codex Fast 模式开关，仅 Codex 有意义。详见 Schedule.fastMode。 */
+  modelGroup?: string;
   fastMode?: boolean | 'ultrafast';
   useWorktree?: boolean;
   persistentSession?: boolean;
   silentWhenIdle?: boolean;
-  /**
-   * 前置检查脚本(Pre-run Hook)。省略 = 未启用;reconcile 恒带 key,配置文件里
-   * 删掉即清空 DB 里的 hook。与 renderer projectAutomationConfig.ts 同形。
-   */
   preRunHook?: { command: string; timeoutMs?: number };
   notify?: { desktop?: boolean; feishu?: boolean; wecomGroup?: boolean };
 }
@@ -109,15 +99,18 @@ export class ProjectAutomationLoader {
   private readonly cache = new Map<string, { value: CachedRead; ts: number }>();
   private readonly inflight = new Map<string, Promise<CachedRead>>();
   private readonly listeners = new Set<Listener>();
+  private readonly mutationTails = new Map<string, Promise<void>>();
 
   constructor(
     private readonly deps: {
       scheduler: Scheduler;
-      storage: DrizzleScheduleStorage;
+      storage: Pick<DrizzleScheduleStorage, 'list'>;
+      runProjectMutation?<T>(workingDir: string, mutation: () => Promise<T>): Promise<T>;
       getDb: () => SchedulerDrizzleDb;
       logger: Logger;
-      /** A project of one of this account's teammates: Cindy's own folder, synced without asking. */
-      isOwnTeammateProject?: (workingDir: string) => Promise<boolean>;
+      getTeammateProjectState?: (workingDir: string) => Promise<TeammateProjectState | null>;
+      supportsDesktopNotification?: boolean;
+      validateSchedule?: (schedule: ProjectCreateScheduleInput, config: ProjectScheduleConfig) => Promise<void>;
     },
   ) {}
 
@@ -133,6 +126,14 @@ export class ProjectAutomationLoader {
     return result.kind === 'loaded' ? result.schedules : null;
   }
 
+  async followsTeammateModel(workingDir: string, id: string): Promise<boolean> {
+    const read = await this.readProjectAutomationsFromDisk(workingDir);
+    if (read.kind !== 'loaded') throw new Error('schedule route unavailable: project automation config unreadable');
+    const config = read.schedules.find(item => item.id === id);
+    if (!config) throw new Error('schedule route unavailable: project automation was removed');
+    return config.followTeammateModel === true && !config.model?.trim();
+  }
+
   computeHash(content: string): string {
     return createHash('sha256').update(content).digest('hex');
   }
@@ -142,6 +143,7 @@ export class ProjectAutomationLoader {
   }
 
   async saveConsent(workingDir: string, configHash: string): Promise<void> {
+    assertProjectWrite();
     const now = Date.now();
     const row = projectAutomationConsentToRow({
       workingDir,
@@ -167,8 +169,20 @@ export class ProjectAutomationLoader {
   }
 
   async reconcile(workingDir: string, approvedHash?: string): Promise<ReconcileResult> {
-    // Never accept a cached snapshot for an approval: the file may have changed
-    // while its confirmation was visible.
+    return this.serializeProjectMutation(workingDir, () => this.reconcileUnlocked(workingDir, approvedHash));
+  }
+
+  private async reconcileUnlocked(workingDir: string, approvedHash?: string): Promise<ReconcileResult> {
+    const workingDirSpelling = workingDirStoragePath(workingDir);
+    const workingDirKeyValue = workingDirKey(workingDir);
+    if (getManagedWorktreeBasePath(workingDirSpelling)
+      || getManagedWorktreeBasePath(await physicalWorkingDir(workingDir, true))) {
+      return { workingDir, inserted: 0, updated: 0, deleted: 0, skipped: null };
+    }
+    const teammateState = await this.deps.getTeammateProjectState?.(workingDirKeyValue);
+    if (teammateState === 'deleted') {
+      return { workingDir, inserted: 0, updated: 0, deleted: 0, skipped: null };
+    }
     const read = await this.readProjectAutomations(workingDir, { force: true });
     if (read.kind === 'migration-incomplete') {
       return { workingDir, inserted: 0, updated: 0, deleted: 0, skipped: 'migration-incomplete' };
@@ -186,9 +200,7 @@ export class ProjectAutomationLoader {
     const lastReconciledHash = await this.getLastHash(workingDir);
     const hashChanged = lastReconciledHash !== read.configHash;
 
-    const existing = (await this.deps.storage.list()).filter(
-      (schedule) => schedule.source === 'project' && sameWorkingDir(schedule.workingDir, workingDir),
-    );
+    const existing = await this.projectSchedulesIn(workingDir);
     const byConfigId = new Map(
       existing
         .filter((schedule) => typeof schedule.projectConfigId === 'string')
@@ -199,12 +211,11 @@ export class ProjectAutomationLoader {
     const removed = existing.filter((s) => !s.projectConfigId || !configIds.has(s.projectConfigId));
     const changed = removed.length > 0 || read.schedules.some((config) => {
       const current = byConfigId.get(config.id);
-      return !current || schedulesDiffer(current, config, workingDir);
+      return !current || schedulesDiffer(current, config, current.workingDir ?? workingDir,
+        this.deps.supportsDesktopNotification);
     });
-    // A teammate's project is Cindy's own folder, not something brought in from elsewhere: sync it
-    // directly. Only a real teammate project of this account: a folder that merely looks like one asks.
     if (changed && approvedHash !== read.configHash
-      && !(await this.deps.isOwnTeammateProject?.(workingDir).catch(() => false))) {
+      && !teammateState) {
       const pendingImport = {
         workingDir, configHash: read.configHash, schedules: read.schedules,
         removedNames: removed.map((s) => s.name),
@@ -220,16 +231,21 @@ export class ProjectAutomationLoader {
     for (const config of read.schedules) {
       const current = byConfigId.get(config.id);
       if (!current) {
-        await this.deps.scheduler.create(
-          scheduleConfigToCreateInput(config, workingDir) as ProjectCreateScheduleInput,
-        );
+        const input = scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
+        if (this.deps.validateSchedule) await this.deps.validateSchedule(input, config);
+        await this.deps.scheduler.create(input);
         inserted += 1;
         continue;
       }
-      if (schedulesDiffer(current, config, workingDir)) {
+      if (schedulesDiffer(current, config, current.workingDir ?? workingDir,
+        this.deps.supportsDesktopNotification)) {
+        if (this.deps.validateSchedule) {
+          const input = scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
+          await this.deps.validateSchedule(input, config);
+        }
         await this.deps.scheduler.update(
           current.id,
-          scheduleConfigToUpdateInput(config, workingDir) as ProjectUpdateScheduleInput,
+          scheduleConfigToUpdateInput(config, workingDir, this.deps.supportsDesktopNotification),
         );
         updated += 1;
       }
@@ -265,9 +281,21 @@ export class ProjectAutomationLoader {
   async upsertSchedule(
     workingDir: string,
     config: ProjectScheduleConfig,
-    /** Host writers (a teammate's own automations) must not replace a file they cannot read whole. */
     options: { keepUnreadable?: boolean } = {},
   ): Promise<ReconcileResult> {
+    return this.serializeProjectMutation(workingDir, () => this.upsertScheduleUnlocked(workingDir, config, options));
+  }
+
+  private async upsertScheduleUnlocked(
+    workingDir: string,
+    config: ProjectScheduleConfig,
+    options: { keepUnreadable?: boolean },
+  ): Promise<ReconcileResult> {
+    if (await this.deps.getTeammateProjectState?.(workingDirKey(workingDir)) === 'deleted') {
+      const err = new Error('project automations belong to a deleted teammate');
+      (err as { code?: string }).code = 'PRECONDITION_FAILED';
+      throw err;
+    }
     if (!isProjectScheduleConfig(config)) {
       throwInvalidParams('invalid project schedule config');
     }
@@ -281,6 +309,11 @@ export class ProjectAutomationLoader {
       throw err;
     }
     const schedules = read.kind === 'loaded' ? read.schedules : [];
+    const previous = schedules.find(item => item.id === config.id);
+    config = { ...config, followTeammateModel: config.model?.trim() ? undefined
+      : config.followTeammateModel ?? previous?.followTeammateModel };
+    const input = scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
+    if (this.deps.validateSchedule) await this.deps.validateSchedule(input, config);
     const next: ProjectAutomationsFile = {
       version: 1,
       schedules: [
@@ -288,18 +321,18 @@ export class ProjectAutomationLoader {
         config,
       ],
     };
-    const writtenContent = await this.writeProjectAutomationsFile(workingDir, next);
-    // The save action approves this one definition, not unrelated repository data.
-    const current = (await this.deps.storage.list()).find((s) => s.source === 'project'
-      && sameWorkingDir(s.workingDir, workingDir) && s.projectConfigId === config.id);
+    const current = (await this.projectSchedulesIn(workingDir))
+      .find((s) => s.projectConfigId === config.id);
     const inserted = current ? 0 : 1;
-    const updated = current && schedulesDiffer(current, config, workingDir) ? 1 : 0;
+    const updated = current && schedulesDiffer(current, config, current.workingDir ?? workingDir,
+      this.deps.supportsDesktopNotification) ? 1 : 0;
+    const writtenContent = await this.writeProjectAutomationsFile(workingDir, next);
     try {
-      if (!current) await this.deps.scheduler.create(scheduleConfigToCreateInput(config, workingDir));
-      else if (updated) await this.deps.scheduler.update(current.id, scheduleConfigToUpdateInput(config, workingDir));
+      if (!current) await this.deps.scheduler.create(input);
+      else if (updated) await this.deps.scheduler.update(
+        current.id, scheduleConfigToUpdateInput(config, workingDir, this.deps.supportsDesktopNotification),
+      );
     } catch (err) {
-      // A rejected save (e.g. a model its computer cannot run) must not leave the rejected
-      // choice in the project file while the saved automation keeps its old configuration.
       await this.restoreProjectAutomationsFile(workingDir, read, writtenContent);
       throw err;
     }
@@ -309,18 +342,24 @@ export class ProjectAutomationLoader {
   }
 
   async removeSchedule(workingDir: string, id: string): Promise<ReconcileResult> {
+    return this.serializeProjectMutation(workingDir, () => this.removeScheduleUnlocked(workingDir, id));
+  }
+
+  private async removeScheduleUnlocked(workingDir: string, id: string): Promise<ReconcileResult> {
     if (!id.trim()) {
       throwInvalidParams('project schedule id is required');
     }
     const read = await this.readProjectAutomationsFromDisk(workingDir);
-    if (read.kind === 'loaded') {
-      await this.writeProjectAutomationsFile(workingDir, {
-        version: 1, schedules: read.schedules.filter((item) => item.id !== id),
-      });
+    const selected = (await this.projectSchedulesIn(workingDir)).filter(s => s.projectConfigId === id);
+    const published = read.kind === 'loaded' ? await this.writeProjectAutomationsFile(workingDir, {
+      version: 1, schedules: read.schedules.filter(item => item.id !== id),
+    }) : null;
+    try {
+      for (const schedule of selected) await this.deps.scheduler.delete(schedule.id);
+    } catch (error) {
+      if (published) await this.restoreProjectAutomationsFile(workingDir, read, published);
+      throw error;
     }
-    const selected = (await this.deps.storage.list()).filter((s) => s.source === 'project'
-      && sameWorkingDir(s.workingDir, workingDir) && s.projectConfigId === id);
-    for (const schedule of selected) await this.deps.scheduler.delete(schedule.id);
     return { workingDir, inserted: 0, updated: 0, deleted: selected.length, skipped: null };
   }
 
@@ -337,14 +376,70 @@ export class ProjectAutomationLoader {
     }
   }
 
-  async deleteProjectSchedules(workingDir: string): Promise<number> {
-    const existing = (await this.deps.storage.list()).filter(
-      (schedule) => schedule.source === 'project' && sameWorkingDir(schedule.workingDir, workingDir),
-    );
-    for (const schedule of existing) {
-      await this.deps.scheduler.delete(schedule.id);
+  async deleteProjectSchedules(workingDir: string, cleanup?: {
+    assertCurrent(): void;
+    finish(): Promise<void>;
+  }): Promise<number> {
+    return this.serializeProjectMutation(workingDir, async () => {
+      cleanup?.assertCurrent();
+      const existing = await this.projectSchedulesIn(workingDir);
+      for (const schedule of existing) {
+        cleanup?.assertCurrent();
+        await this.deps.scheduler.delete(schedule.id);
+      }
+      cleanup?.assertCurrent();
+      await cleanup?.finish();
+      if (cleanup) this.cache.delete(path.resolve(workingDir));
+      return existing.length;
+    });
+  }
+
+  async migrateProjectSchedules(
+    fromWorkingDir: string,
+    toWorkingDir: string,
+    assertCurrent?: () => void,
+  ): Promise<number> {
+    if (sameWorkingDir(fromWorkingDir, toWorkingDir)) return 0;
+    const oldSpelling = workingDirStoragePath(fromWorkingDir);
+    return this.serializeProjectMutation(fromWorkingDir, async () => {
+      assertCurrent?.();
+      const allSchedules = await this.deps.storage.list();
+      const moving = allSchedules.filter(schedule => sameWorkingDir(schedule.workingDir, fromWorkingDir));
+      for (const schedule of moving) {
+        assertCurrent?.();
+        await this.deps.scheduler.update(schedule.id, { workingDir: toWorkingDir });
+      }
+      assertCurrent?.();
+      const db = this.deps.getDb();
+      if (typeof db?.delete === 'function') {
+        await db.delete(projectAutomationConsents).where(eq(projectAutomationConsents.workingDir, oldSpelling));
+      }
+      this.cache.delete(path.resolve(fromWorkingDir));
+      this.cache.delete(path.resolve(toWorkingDir));
+      return moving.length;
+    });
+  }
+
+  private async serializeProjectMutation<T>(workingDir: string, mutation: () => Promise<T>): Promise<T> {
+    const run = () => this.enqueueProjectMutation(workingDir, mutation);
+    return this.deps.runProjectMutation ? this.deps.runProjectMutation(workingDir, run) : run();
+  }
+
+  private async enqueueProjectMutation<T>(workingDir: string, mutation: () => Promise<T>): Promise<T> {
+    const key = workingDirKey(workingDir);
+    const previous = this.mutationTails.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const tail = previous.then(() => gate);
+    this.mutationTails.set(key, tail);
+    await previous;
+    try {
+      assertProjectWrite();
+      return await mutation();
+    } finally {
+      release();
+      if (this.mutationTails.get(key) === tail) this.mutationTails.delete(key);
     }
-    return existing.length;
   }
 
   private async readProjectAutomations(
@@ -364,7 +459,8 @@ export class ProjectAutomationLoader {
     if (!pending || options.force) {
       pending = this.readProjectAutomationsFromDisk(workingDir);
       this.inflight.set(key, pending);
-      pending.finally(() => this.inflight.delete(key));
+      const release = () => { if (this.inflight.get(key) === pending) this.inflight.delete(key); };
+      void pending.then(release, release);
     }
     const value = await pending;
     this.cache.set(key, { value, ts: Date.now() });
@@ -372,9 +468,9 @@ export class ProjectAutomationLoader {
   }
 
   private async readProjectAutomationsFromDisk(workingDir: string): Promise<CachedRead> {
-    const migration = await migrateLegacyXdmakerDir(workingDir);
+    const migration = await migrateLegacyXdmakerDir(workingDir, projectHasResource() ? projectOperationPath : undefined);
     if (!migration.complete) return { kind: 'migration-incomplete' };
-    const filePath = path.join(workingDir, AUTOMATIONS_REL_PATH);
+    const filePath = projectOperationPath(path.join(workingDir, AUTOMATIONS_REL_PATH));
     let content: string;
     try {
       content = await fs.readFile(filePath, 'utf8');
@@ -410,28 +506,29 @@ export class ProjectAutomationLoader {
     }
   }
 
-  /** Best effort: restore only our own write, never a later edit seen after validation settles. */
   private async restoreProjectAutomationsFile(
-    workingDir: string, read: CachedRead, writtenContent: string,
+    workingDir: string, read: CachedRead, written: { content: string; identity: { dev: bigint; ino: bigint } | null },
   ): Promise<void> {
-    const filePath = path.join(workingDir, AUTOMATIONS_REL_PATH);
+    const filePath = projectOperationPath(path.join(workingDir, AUTOMATIONS_REL_PATH), true);
     let tmpPath: string | undefined;
     try {
       if (read.kind !== 'loaded' && read.kind !== 'missing') return;
       if (read.kind === 'loaded') {
         tmpPath = `${filePath}.tmp.${randomUUID()}`;
-        await fs.writeFile(tmpPath, read.content, 'utf8');
+        await fs.writeFile(tmpPath, read.content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
       }
-      // Compare raw bytes, not parsed configs: even a partial external edit must survive.
-      // Stage the restoration before this check so its I/O cannot hide a newer write.
-      if (await fs.readFile(filePath, 'utf8') !== writtenContent) return;
+      if (written.identity) {
+        const stat = await fs.lstat(filePath, { bigint: true });
+        if (!stat.isFile() || !stat.ino || stat.ino !== written.identity.ino || stat.dev !== written.identity.dev) return;
+      }
+      if (await fs.readFile(filePath, 'utf8') !== written.content) return;
+      projectOperationPath(path.join(workingDir, AUTOMATIONS_REL_PATH), true);
       if (tmpPath) {
         await fs.rename(tmpPath, filePath);
       } else {
         await fs.rm(filePath, { force: true });
       }
     } catch (restoreErr) {
-      // Deleting the file while validation was pending is also a later user decision.
       if ((restoreErr as NodeJS.ErrnoException).code === 'ENOENT') return;
       this.deps.logger.warn?.('[project-automation] restore after rejected save failed', {
         workingDir,
@@ -451,37 +548,109 @@ export class ProjectAutomationLoader {
   private async writeProjectAutomationsFile(
     workingDir: string,
     file: ProjectAutomationsFile,
-  ): Promise<string> {
-    const filePath = path.join(workingDir, AUTOMATIONS_REL_PATH);
-    const dir = path.dirname(filePath);
-    await fs.mkdir(dir, { recursive: true });
-    const tmpPath = path.join(dir, `schedules.json.tmp.${randomUUID()}`);
+  ) {
+    const logical = path.join(workingDir, AUTOMATIONS_REL_PATH);
+    let filePath = projectOperationPath(logical);
     const content = `${JSON.stringify(file, null, 2)}\n`;
-    await fs.writeFile(tmpPath, content, 'utf8');
-    await fs.rename(tmpPath, filePath);
-    // A read cached before this write (e.g. "no file yet") must not hide it.
-    this.cache.delete(path.resolve(workingDir));
-    return content;
+    const scoped = projectHasResource();
+    const pins: ReturnType<typeof pinDirectory>[] = [];
+    const verify = () => {
+      assertProjectWrite();
+      if (!pins.length) return;
+      const named = lstatSync(path.dirname(projectOperationPath(logical)), { bigint: true });
+      const pin = pins[pins.length - 1];
+      if (!named.isDirectory() || !named.ino || named.dev !== pin.stat.dev || named.ino !== pin.stat.ino) {
+        throw new Error('Project automation directory changed');
+      }
+    };
+    try {
+      if (scoped) {
+        let directory = workingDir;
+        let parent = pinDirectory(workingDir, directory, { allowChildChanges: true });
+        pins.push(parent);
+        for (const component of PROJECT_AUTOMATION_REL_SEGMENTS.slice(0, -1)) {
+          directory = path.join(directory, component);
+          const anchored = path.join(parent.path, component);
+          assertProjectWrite();
+          if (!lstatSync(anchored, { bigint: true, throwIfNoEntry: false })) {
+            try { await fs.mkdir(anchored); } catch (error) { if (!isNodeError(error) || error.code !== 'EEXIST') throw error; }
+          }
+          assertProjectWrite();
+          const next = pinDirectory(workingDir, directory, { allowChildChanges: true });
+          pins.push(next);
+          const named = lstatSync(anchored, { bigint: true });
+          if (!named.isDirectory() || !named.ino || named.dev !== next.stat.dev || named.ino !== next.stat.ino) {
+            throw new Error('Project automation directory changed');
+          }
+          parent = next;
+        }
+        filePath = path.join(parent.path, path.basename(logical));
+      } else {
+        await fs.mkdir(path.dirname(filePath), { recursive: true });
+      }
+      const tmpPath = path.join(path.dirname(filePath), `schedules.json.tmp.${randomUUID()}`);
+      verify();
+      await fs.writeFile(tmpPath, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+      try {
+        const identity = scoped ? await fs.lstat(tmpPath, { bigint: true }) : null;
+        verify();
+        await fs.rename(tmpPath, filePath);
+        this.cache.delete(path.resolve(workingDir));
+        return { content, identity };
+      } finally { await fs.rm(tmpPath, { force: true }); }
+    } finally { for (const pin of pins.reverse()) pin.close(); }
+  }
+
+  private async projectSchedulesIn(workingDir: string): Promise<Schedule[]> {
+    const target = await physicalWorkingDir(workingDir);
+    const bySpelling = new Map<string, string>();
+    const matches: Schedule[] = [];
+    for (const schedule of await this.deps.storage.list()) {
+      if (schedule.source !== 'project' || !schedule.workingDir) continue;
+      let physical = bySpelling.get(schedule.workingDir);
+      if (physical === undefined) {
+        physical = await physicalWorkingDir(schedule.workingDir);
+        bySpelling.set(schedule.workingDir, physical);
+      }
+      if (physical === target) matches.push(schedule);
+    }
+    return matches;
   }
 
   private async listKnownWorkingDirs(): Promise<string[]> {
     const found = new Map<string, string>();
-    const add = (workingDir: string | null | undefined) => {
+    const seenSpellings = new Set<string>();
+    const add = async (workingDir: string | null | undefined) => {
       if (!workingDir) return;
-      found.set(path.resolve(workingDir), workingDir);
+      const spelling = workingDirStoragePath(workingDir);
+      if (seenSpellings.has(spelling)) return;
+      seenSpellings.add(spelling);
+      const physicalPath = await physicalWorkingDir(workingDir, true);
+      if (getManagedWorktreeBasePath(physicalPath)
+        || getManagedWorktreeBasePath(spelling)) return;
+      const key = process.platform === 'win32' ? physicalPath.toLowerCase() : physicalPath;
+      if (!found.has(key)) found.set(key, workingDir);
     };
 
     const projectSchedules = await this.deps.getDb()
       .select({ workingDir: schedules.workingDir })
       .from(schedules)
       .where(and(eq(schedules.source, 'project'), isNotNull(schedules.workingDir)));
-    for (const row of projectSchedules) add(row.workingDir);
+    for (const row of projectSchedules) await add(row.workingDir);
 
     const projectSessions = await this.deps.getDb()
-      .select({ workingDir: sessions.workingDir })
+      .select({
+        workingDir: sessions.workingDir,
+        projectDir: sessions.projectDir,
+        remoteHostId: sessions.remoteHostId,
+      })
       .from(sessions)
       .where(isNotNull(sessions.workingDir));
-    for (const row of projectSessions) add(row.workingDir);
+    for (const row of projectSessions) {
+      if (row.remoteHostId) continue;
+      await add(row.workingDir);
+      await add(sessionProjectDirectory(row));
+    }
 
     return [...found.values()];
   }
@@ -508,7 +677,7 @@ export class ProjectAutomationLoader {
   }
 }
 
-type ProjectCreateScheduleInput = CreateScheduleInput & {
+export type ProjectCreateScheduleInput = CreateScheduleInput & {
   source: 'project';
   projectConfigId: string;
 };
@@ -521,6 +690,7 @@ type ProjectUpdateScheduleInput = UpdateScheduleInput & {
 function scheduleConfigToCreateInput(
   config: ProjectScheduleConfig,
   workingDir: string,
+  supportsDesktopNotification = true,
 ): ProjectCreateScheduleInput {
   return {
     name: config.name,
@@ -535,42 +705,42 @@ function scheduleConfigToCreateInput(
     intervalMs: config.intervalMs,
     expireAt: config.expireAt,
     agentKind: config.agentKind ?? 'claude-code',
-    // 恒带 key：配置删除显式选择后，reconcile 清除已保存的标记。
     modelAgentKind: config.modelAgentKind,
     modelAgentDeviceId: config.modelAgentDeviceId,
     model: config.model,
     providerId: config.providerId,
-    // 恒带 key：配置删掉运行位置时清除已保存的位置。
     agentDeviceId: config.agentDeviceId,
     effort: config.effort,
+    modelGroup: config.modelGroup?.trim() || undefined,
     fastMode: config.fastMode,
     workspaceKind: 'project',
     workingDir,
     useWorktree: config.useWorktree ?? false,
     persistentSession: config.persistentSession ?? false,
     silentWhenIdle: config.silentWhenIdle ?? false,
-    // 恒带 key:配置省略 → undefined → update patch 双列写 NULL(清空既有 hook),
-    // 与表单 buildScheduleInput 的「关闭前置检查」落库通道同一契约。
     preRunHook: config.preRunHook?.command?.trim()
       ? { command: config.preRunHook.command, timeoutMs: config.preRunHook.timeoutMs }
       : undefined,
-    notify: normalizeNotify(config.notify),
+    notify: normalizeNotify(config.notify, supportsDesktopNotification),
   };
 }
 
 function scheduleConfigToUpdateInput(
   config: ProjectScheduleConfig,
   workingDir: string,
+  supportsDesktopNotification?: boolean,
 ): ProjectUpdateScheduleInput {
-  return scheduleConfigToCreateInput(config, workingDir);
+  const input = scheduleConfigToCreateInput(config, workingDir, supportsDesktopNotification);
+  return input.persistentSession ? input : { ...input, targetSessionId: undefined };
 }
 
 export function schedulesDiffer(
   schedule: Schedule,
   config: ProjectScheduleConfig,
   workingDir: string,
+  supportsDesktopNotification?: boolean,
 ): boolean {
-  const expected = scheduleConfigToUpdateInput(config, workingDir);
+  const expected = scheduleConfigToUpdateInput(config, workingDir, supportsDesktopNotification);
   return (
     schedule.name !== expected.name ||
     schedule.prompt !== expected.prompt ||
@@ -587,11 +757,13 @@ export function schedulesDiffer(
     (schedule.providerId ?? undefined) !== (expected.providerId ?? undefined) ||
     (schedule.agentDeviceId ?? undefined) !== (expected.agentDeviceId ?? undefined) ||
     schedule.effort !== expected.effort ||
+    (schedule.modelGroup ?? undefined) !== (expected.modelGroup ?? undefined) ||
     (schedule.fastMode ?? false) !== (expected.fastMode ?? false) ||
     schedule.workspaceKind !== expected.workspaceKind ||
     !sameWorkingDir(schedule.workingDir, workingDir) ||
     schedule.useWorktree !== expected.useWorktree ||
     schedule.persistentSession !== expected.persistentSession ||
+    (!expected.persistentSession && !!schedule.targetSessionId) ||
     schedule.silentWhenIdle !== expected.silentWhenIdle ||
     (schedule.preRunHook?.command ?? '') !== (expected.preRunHook?.command ?? '') ||
     (schedule.preRunHook?.timeoutMs ?? undefined) !== (expected.preRunHook?.timeoutMs ?? undefined) ||
@@ -603,9 +775,10 @@ export function schedulesDiffer(
 
 function normalizeNotify(
   notify: ProjectScheduleConfig['notify'] | undefined,
+  supportsDesktopNotification: boolean,
 ): ScheduleNotifyConfig {
   return {
-    desktop: notify?.desktop ?? true,
+    desktop: supportsDesktopNotification && (notify?.desktop ?? true),
     feishu: notify?.feishu ?? false,
     wecomGroup: notify?.wecomGroup ?? false,
   };
@@ -616,12 +789,27 @@ export const __testing = {
 };
 
 function sameWorkingDir(a: string | undefined, b: string): boolean {
-  if (!a) return false;
-  const left = path.resolve(a);
-  const right = path.resolve(b);
-  return process.platform === 'win32'
-    ? left.toLowerCase() === right.toLowerCase()
-    : left === right;
+  return !!a && workingDirKey(a) === workingDirKey(b);
+}
+
+async function physicalWorkingDir(workingDir: string, preserveCase = false): Promise<string> {
+  let physical: string;
+  try {
+    physical = await fs.realpath(workingDir);
+  } catch {
+    physical = path.resolve(workingDir);
+  }
+  const normalized = normalizeWorkingDirForStorage(physical) ?? physical;
+  return process.platform === 'win32' && !preserveCase ? normalized.toLowerCase() : normalized;
+}
+
+function workingDirStoragePath(workingDir: string): string {
+  return normalizeWorkingDirForStorage(path.resolve(workingDir)) ?? path.resolve(workingDir);
+}
+
+function workingDirKey(workingDir: string): string {
+  const resolved = path.resolve(workingDir);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
 function isProjectAutomationsFile(value: unknown): value is ProjectAutomationsFile {
@@ -647,6 +835,7 @@ function isProjectScheduleConfig(value: unknown): value is ProjectScheduleConfig
     typeof config.prompt === 'string' &&
     typeof config.cronExpr === 'string' &&
     config.cronExpr.trim() !== '' &&
+    optionalBoolean(config.followTeammateModel) &&
     optionalString(config.timezone) &&
     optionalBoolean(config.recurring) &&
     optionalBoolean(config.manual) &&
@@ -654,6 +843,11 @@ function isProjectScheduleConfig(value: unknown): value is ProjectScheduleConfig
     optionalNumber(config.expireAt) &&
     optionalAgentKind(config.agentKind) &&
     optionalAgentKind(config.modelAgentKind) &&
+    ((config.agentKind !== 'acp' && config.modelAgentKind !== 'acp') || (
+      typeof config.providerId === 'string' &&
+      config.providerId.startsWith('acp-plugin:') &&
+      config.providerId.length > 'acp-plugin:'.length
+    )) &&
     (config.modelAgentDeviceId === undefined || (typeof config.modelAgentDeviceId === 'string' &&
       (config.modelAgentDeviceId === '' || (config.modelAgentDeviceId.trim() !== '' &&
         !!config.modelAgentKind && typeof config.providerId === 'string' && config.providerId.trim() !== '')))) &&
@@ -665,6 +859,7 @@ function isProjectScheduleConfig(value: unknown): value is ProjectScheduleConfig
       typeof config.model === 'string' && config.model.trim() !== ''
     )) &&
     optionalString(config.effort) &&
+    (config.modelGroup === undefined || (typeof config.modelGroup === 'string' && config.modelGroup.trim().length <= 64)) &&
     (optionalBoolean(config.fastMode) || config.fastMode === 'ultrafast') &&
     optionalBoolean(config.useWorktree) &&
     optionalBoolean(config.persistentSession) &&
@@ -698,7 +893,7 @@ function optionalNumber(value: unknown): boolean {
 }
 
 function optionalAgentKind(value: unknown): boolean {
-  return value === undefined || value === 'claude-code' || value === 'codex' || value === 'pi';
+  return value === undefined || value === 'claude-code' || value === 'codex' || value === 'pi' || value === 'acp';
 }
 
 function optionalNotify(value: unknown): boolean {

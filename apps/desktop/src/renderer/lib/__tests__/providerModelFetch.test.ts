@@ -225,6 +225,29 @@ describe('resolveProviderConnectionProbeRoute', () => {
       wireProtocol: 'openai-responses',
     });
   });
+
+  it.each([
+    { label: 'connection-level Gemini protocol', fields: { wireProtocol: 'google-generative-ai' as const,
+      models: [{ id: 'gemini-3.8-flash' }] }, baseUrl: 'https://llm-hub.example' },
+    { label: 'model route declaring Gemini', fields: { wireProtocol: 'openai-chat' as const,
+      models: [{ id: 'gemini-3.8-flash', route: { baseUrl: 'https://gemini.example/v1beta',
+        wireProtocol: 'google-generative-ai' as const } }] }, baseUrl: 'https://gemini.example/v1beta' },
+  ])('probes Pi natively for a $label without a per-model API', ({ fields: input, baseUrl }) => {
+    expect(
+      resolveProviderConnectionProbeRoute('pi', { baseUrl: 'https://llm-hub.example', requestPath: '', ...input }),
+    ).toEqual({ api: 'google-generative-ai', baseUrl, wireProtocol: 'google-generative-ai' });
+  });
+
+  it('keeps an explicit per-model API on a Gemini connection on its own bridge route', () => {
+    expect(
+      resolveProviderConnectionProbeRoute('pi', {
+        baseUrl: 'https://llm-hub.example',
+        requestPath: '',
+        wireProtocol: 'google-generative-ai',
+        models: [{ id: 'chat-model', piApi: 'openai-completions' }],
+      }),
+    ).toEqual({ baseUrl: 'https://llm-hub.example', wireProtocol: 'openai-chat' });
+  });
 });
 
 describe('areProviderRequestUrlsAllowed', () => {
@@ -252,7 +275,6 @@ describe('areProviderRequestUrlsAllowed', () => {
   });
 });
 
-// 一个纯自定义鉴权头供应商的编辑态基线:headers 为空(密文头 main-only,不回读进表单)。
 const headerAuthBaseline: SavedProviderProbeBaseline = {
   baseUrl: 'https://gw.example/v1',
   requestPath: '/responses',
@@ -272,7 +294,6 @@ describe('modelFetchCanReuseSavedCredentials', () => {
         'none',
       ),
     ).toBe(true);
-    // baseUrl 改到新主机 → 不复用(否则已存密文头会被并到用户新填的任意主机上,外泄凭证)。
     expect(
       modelFetchCanReuseSavedCredentials(
         { baseUrl: 'https://evil.example/v1', modelsUrl: 'https://gw.example/v1/models' },
@@ -280,7 +301,6 @@ describe('modelFetchCanReuseSavedCredentials', () => {
         'none',
       ),
     ).toBe(false);
-    // modelsUrl 改动同样是新请求目标 → 不复用。
     expect(
       modelFetchCanReuseSavedCredentials(
         { baseUrl: 'https://gw.example/v1', modelsUrl: 'https://other.example/models' },
@@ -288,7 +308,6 @@ describe('modelFetchCanReuseSavedCredentials', () => {
         'none',
       ),
     ).toBe(false);
-    // 鉴权模式变了(none → apiKey)→ 语义不同,不复用。
     expect(
       modelFetchCanReuseSavedCredentials(
         { baseUrl: 'https://gw.example/v1', modelsUrl: 'https://gw.example/v1/models' },
@@ -530,7 +549,6 @@ describe('connectionTestCanUseSaved', () => {
         'none',
       ),
     ).toBe(false);
-    // 编辑态的空白占位行(name 为空)与基线空头视为一致 → 仍走 saved 探测。
     expect(
       connectionTestCanUseSaved(
         { ...connForm, headers: [{ name: '', value: '' }] },

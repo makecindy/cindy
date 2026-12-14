@@ -1,12 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { projectWorkActivities, summarizeTeammateWork, teammateWorkSummaryText } from '../workActivityProjection.js';
-import { botGroupProcessCard, readBotGroupProcessCard, readBotGroupProcessNotes, type BotGroupProcessMessage } from '../botGroupChat.js';
+import { compactAcpToolInput } from '../toolUseDescriptor.js';
+import { projectBotGroupProcess, botGroupProcessCard, readBotGroupProcessCard, readBotGroupProcessNotes, type BotGroupProcessMessage } from '../botGroupChat.js';
 const ref = { groupId: 'group', executionId: 'execution', sessionId: 'lane', clientId: 'bot-group:group:execution:bot' };
 const row = (clientId: string, role: string, content: unknown, agentMeta?: BotGroupProcessMessage['agentMeta']): BotGroupProcessMessage => ({ clientId, role, content, agentMeta });
 const progress = (id: string, text: unknown) => row(id, 'assistant', text, { assistantPhase: 'commentary' });
-// Unit regression for the 2026-11-01 report: a failed attempt dominated the
-// collapsed summary even while useful work continued. Existing tests only
-// checked retained error counts, not the text users actually saw.
 it('shows the active action, then the latest action, without amplifying earlier failures', () => {
   const tool = (clientId: string, file: string) => ({ clientId, content: '', toolName: 'Read', toolInput: { file_path: `/repo/${file}` } });
   const children = [{ kind: 'tools', key: 'tools', toolCalls: [tool('failed', 'missing.md'), tool('active', 'skills.md'), tool('done', 'notes.md')],
@@ -30,9 +28,29 @@ it.each([
     verb: () => 'Use', intentVerb: () => 'Run', updateFilesLabel: () => 'Update files',
   })).toBe(expected);
 });
-// Unit: new optional locator contract and the same bounded history reader used by
-// Desktop and Mobile group/Thread disclosures. Verify observable content boundaries.
 describe('group process record', () => {
+  it.each([
+    '[UI_ACTION_TRIGGER] Continue.',
+    JSON.stringify({ text: '[UI_ACTION_TRIGGER] Continue.', images: [], files: [] }),
+    { text: '[UI_ACTION_TRIGGER] Continue.', images: [], files: [] },
+  ])('keeps process notes across an unflagged hidden user: %j', async content => {
+    const source = row(ref.clientId, 'user', 'Request');
+    const hidden = row('hidden', 'user', content);
+    const rows = [source, progress('first', 'Checking'), hidden, progress('after', 'Found the cause'),
+      row('next', 'user', JSON.stringify({ text: 'Next request', files: [] })), progress('other', 'Other turn')];
+    expect(await readBotGroupProcessNotes(ref, async () => rows, () => false))
+      .toEqual([{ id: 'first', text: 'Checking' }, { id: 'after', text: 'Found the cause' }]);
+  });
+  it('keeps metadata-only triggers but preserves the completed-turn boundary and failed-attempt filtering', async () => {
+    const source = row(ref.clientId, 'user', 'Request');
+    const hidden = row('hidden', 'user', '', { isSyntheticTrigger: true });
+    const rows = [source, hidden, progress('first', 'Checking'),
+      row('failed', 'assistant', 'Failed attempt', { failedSamplingAttempt: true, turnCompleted: true }),
+      progress('after', 'Recovered'), row('final', 'assistant', 'Answer', { turnCompleted: true }),
+      row('late-hidden', 'user', '[UI_ACTION_TRIGGER] Continue.'), progress('other', 'Another turn')];
+    expect(await readBotGroupProcessNotes(ref, async () => rows, () => false))
+      .toEqual([{ id: 'first', text: 'Checking' }, { id: 'after', text: 'Recovered' }]);
+  });
   it('posts a locator only; unsupported revisions are left to existing card fallback', () => {
     const card = botGroupProcessCard(ref);
     expect(readBotGroupProcessCard(card)).toEqual(ref);
@@ -67,16 +85,33 @@ describe('group process record', () => {
   });
 });
 
-// Unit regression: stage prose used to be separated from one bottom activity log.
-// Minimal input: initial thinking, note, failed command, note, retry, final seal.
-// Exercise the actual reader + projection used by both group timelines; old note-only
-// coverage could not detect lost/reordered tools or duplicated final answers.
+it.each(['Write', 'Edit', 'Change file'])('keeps the compacted ACP %s target in group work summaries', toolName => {
+  const path = '/repo/review.ts';
+  const acp = { kind: 'edit', path };
+  const input = compactAcpToolInput(toolName, { path: 'stale', content: 'x'.repeat(8192) }, acp);
+  const content = { toolName, input, acpKind: acp.kind, acpLocations: [{ path }] };
+  for (const running of [false, true]) {
+    const summary = (data: typeof content & { mcpToolName?: string }) => {
+      const segment = projectBotGroupProcess([row('edit', 'tool_use', data)], running).segments[0];
+      if (segment.kind !== 'work') throw new Error('expected work segment');
+      return summarizeTeammateWork(projectWorkActivities(segment.items, running).activities);
+    };
+    expect(summary(content)).toMatchObject({ kinds: ['edit'], running,
+      latestTool: { kind: 'file', fileName: 'review.ts', filePath: path } });
+    expect(summary({ ...content, mcpToolName: 'mcp:server:lookup' })).toMatchObject({
+      kinds: ['tools'], latestTool: { kind: 'mcp', tool: 'lookup' },
+    });
+  }
+});
+
+const FAILED_COMMAND_RESULT = '<tool_use_error>Command failed: exit code 1</tool_use_error>';
+
 it('keeps thinking and tool summaries between their original stage notes', async () => {
   const { readBotGroupProcessMessages, projectBotGroupProcess } = await import('../botGroupProcess.js');
   const { projectWorkActivities, summarizeTeammateWork } = await import('../workActivityProjection.js');
   const call = (id: string) => row(id, 'tool_use', { toolName: 'exec_command', input: { cmd: 'pnpm test' }, toolUseId: id });
   const rows = [row(ref.clientId, 'user', 'Request'), row('thinking', 'thinking', 'Reasoning'),
-    progress('first', 'Checking'), call('failed'), { ...row('failure', 'tool_result', 'Command failed: exit code 1'), toolUseId: 'failed' },
+    progress('first', 'Checking'), call('failed'), { ...row('failure', 'tool_result', FAILED_COMMAND_RESULT), toolUseId: 'failed' },
     progress('second', 'Retrying'), call('retry'), { ...row('success', 'tool_result', 'Process exited with code 0'), toolUseId: 'retry' },
     row('final', 'assistant', 'Final answer', { assistantPhase: 'final_answer', turnCompleted: true }), progress('future', 'Other turn')]
     .map((message, index) => ({ ...message, createdAt: new Date(1700000000000 + index * 1000).toISOString() }));
@@ -93,8 +128,6 @@ it('keeps thinking and tool summaries between their original stage notes', async
   expect(JSON.stringify(messages)).not.toContain('Final answer');
 });
 
-// Unit regression: a successful retry of the same read must not erase the failed
-// attempt from teammate summaries or details. Ordinary task read dedup stays intact.
 it('retains a failed read followed by a successful retry within one stage', async () => {
   const { projectBotGroupProcess } = await import('../botGroupProcess.js');
   const { projectWorkActivities, summarizeTeammateWork } = await import('../workActivityProjection.js');
@@ -111,8 +144,6 @@ it('retains a failed read followed by a successful retry within one stage', asyn
   expect(projectWorkActivities(segment.items, false).activities).toHaveLength(1);
 });
 
-// PR review: Pi text has no assistantPhase. Exercise actual reader/projection,
-// including a legacy unsealed final, so grouping cannot erase stage notes.
 it('preserves unlabelled Pi stage text while excluding sealed and legacy final answers', async () => {
   const { readBotGroupProcessMessages, projectBotGroupProcess } = await import('../botGroupProcess.js');
   const source = row(ref.clientId, 'user', 'Request');
@@ -130,18 +161,12 @@ it('preserves unlabelled Pi stage text while excluding sealed and legacy final a
   }
 });
 
-// 2026-11-05 group/private-chat parity regression (unit): the group reader stopped
-// on the final seal and dropped a thinking block persisted afterwards. Existing
-// coverage placed every activity before the answer. Only the original turn may
-// be read; raw reasoning and the next request must remain outside the projection.
 it('retains late work records after the final answer without reading another turn', async () => {
   const { readBotGroupProcessMessages, projectBotGroupProcess } = await import('../botGroupProcess.js');
   const rows = [row(ref.clientId, 'user', 'Request'),
     row('final', 'assistant', 'Answer', { turnCompleted: true }),
     row('late-thinking', 'thinking', { text: 'Private reasoning', durationMs: 2000 }),
     row('next', 'user', 'Next request'), row('other-thinking', 'thinking', 'Other turn')];
-  // Put the late block in the next page as well as in the same page: history
-  // pagination must not change which activity can be expanded.
   for (const paged of [false, true]) {
     const messages = await readBotGroupProcessMessages(ref, async cursor =>
       paged && cursor === ref.clientId ? rows.slice(0, 2) : rows, () => false);
@@ -153,8 +178,6 @@ it('retains late work records after the final answer without reading another tur
   }
 });
 
-// Real group-lane metadata marks all events private to keep them out of the Bot
-// private conversation. That routing flag must not erase this group's own work.
 it('retains group-lane work while excluding unrelated private replies and raw reasoning', async () => {
   const { readBotGroupProcessMessages, projectBotGroupProcess } = await import('../botGroupProcess.js');
   const meta = { botPrivateReply: true, botGroupLane: true, replyToClientId: ref.clientId };
@@ -172,8 +195,6 @@ it('retains group-lane work while excluding unrelated private replies and raw re
   expect(JSON.stringify(messages)).not.toMatch(/Unrelated private reply|Raw reasoning|Answer/);
 });
 
-// Extended acceptance: exact tool IDs must survive late persistence without
-// borrowing a result from the next user turn.
 it.each([false, true])('pairs a tool result persisted after the answer (error: %s)', async failed => {
   const { readBotGroupProcessMessages, projectBotGroupProcess } = await import('../botGroupProcess.js');
   const resultText = failed ? 'Error: test file is unavailable' : 'Late successful result';

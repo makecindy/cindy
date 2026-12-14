@@ -1,10 +1,5 @@
 import type { StoredInstall, StoredManifest } from './types.js';
 
-/**
- * Registry records written by released clients predate catalogScope and all
- * point at the historical XD catalog. The added field is optional to older
- * clients, so persisting it is an append-only, downgrade-safe migration.
- */
 export function migrateStoredManifest(manifest: StoredManifest): {
   manifest: StoredManifest;
   changed: boolean;

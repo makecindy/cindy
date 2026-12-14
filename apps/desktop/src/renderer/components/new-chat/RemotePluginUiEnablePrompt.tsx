@@ -1,3 +1,4 @@
+import { pluginSourceWarningKey } from '@cindy/maker-shared/mcp-apps';
 import { toast } from '@/lib/toast';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -63,8 +64,6 @@ function OwnerPrompt({ deviceId }: { deviceId: string }) {
     wasOnline.current = directory.online;
     if (!directory.online) {
       abort.current?.abort();
-      // Each directory Hook starts offline while getState is pending. A new
-      // composer must not invalidate another composer's live shared entry.
       if (disconnected) invalidateRemotePluginUiConsent(deviceId);
       return;
     }
@@ -96,9 +95,9 @@ function OwnerPrompt({ deviceId }: { deviceId: string }) {
               description: directory.target?.name ?? deviceId,
               content: (
                 <>
-                  <p className="text-13 text-[var(--text-secondary)]">
-                    {t(`mcpApps.pluginTrust.${consent.trust ?? 'unverified'}`)}
-                  </p>
+                  {pluginSourceWarningKey(consent.installationSource) && <p className="text-13 text-[var(--warning-fg)]">
+                    {t(pluginSourceWarningKey(consent.installationSource)!)}
+                  </p>}
                   <GhostInstallConsentContent facts={consent.facts} capabilityOnly />
                 </>
               ),
@@ -116,7 +115,6 @@ function OwnerPrompt({ deviceId }: { deviceId: string }) {
             operationRef.current !== id
           )
             return;
-          // Mark before send. A missing receipt is queried; an approval is never replayed.
           answered.current.add(consent.requestId);
           await invoke('answer', {
             operationId: id,
@@ -172,8 +170,6 @@ function OwnerPrompt({ deviceId }: { deviceId: string }) {
       if (!current() || operationRef.current !== id) return;
       const code = extractIpcError(error)?.code;
       if (['INVALID_PARAMS', 'NOT_FOUND', 'PRECONDITION_FAILED', 'UNSUPPORTED_CAPABILITY', 'PERMISSION_DENIED'].includes(code ?? '')) {
-        // The Host rejected begin before creating an operation. Only an explicit
-        // user action may retry against the refreshed install/approval snapshot.
         operationRef.current = undefined;
         setOperation(undefined);
         setUnknown(false);
@@ -183,7 +179,6 @@ function OwnerPrompt({ deviceId }: { deviceId: string }) {
       }
       setUnknown(true);
     }
-    // Even uncertain begin is only reconciled, never resubmitted.
     if (current()) setOperation(id);
   };
   if (!current() || (!item && !ready && !unknown)) return null;

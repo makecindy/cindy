@@ -1,9 +1,9 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { currentDeviceOperation } from '../commands/remoteTaskCommandsCore.js';
 import { activeDataOwnerId } from '../ownerContext.js';
 import { getDbClient, getCurrentDbClientSnapshot } from '../localDb/client/current.js';
-import { sessions } from '../localDb/schema.js';
 import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
 import { setSessionRestoreObserver } from '../localDb/sessionRestoreRetention.js';
+import { recordTaskArchiveRestores } from './restoreObserver.js';
 import { patchSessionMetaInDb } from '../localDb/ipc/sessions.js';
 import { isProvisionalSession } from '../localDb/provisionalSessions.js';
 import { createLogger } from '../logger.js';
@@ -35,6 +35,20 @@ const unavailable: ArchiveProtection = {
   drafts: new Set(),
   remoteUnknown: false,
 };
+export function isProjectProtectedFromHibernation(id: string): boolean {
+  if (!runtime || !platform?.canRun()) return true;
+  const state = platform.protection();
+  return !state.ready || state.remoteUnknown || state.viewed.has(id) || state.drafts.has(id) ||
+    runtime.waiting(id) || isTaskBusyForArchive(id);
+}
+export function isTaskBusyForArchive(id: string): boolean {
+  return !runtime || runtime.busy(id) || isProvisionalSession(id);
+}
+export async function isTaskWaitingOrPendingForArchive(id: string): Promise<boolean> {
+  if (!runtime) return true;
+  if (runtime.waiting(id)) return true;
+  return runtime.pending(id);
+}
 export const taskArchiveEngine = createTaskArchiveEngine({
   scope: () => {
     const scope = taskManagementScope();
@@ -62,7 +76,7 @@ export const taskArchiveEngine = createTaskArchiveEngine({
   read: (id) =>
     getDbClient().queryOne<ArchiveCandidateRow>(`${ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [id]),
   protection: () => (runtime && platform ? platform.protection() : unavailable),
-  busy: (id) => isProvisionalSession(id) || !runtime || runtime.busy(id),
+  busy: isTaskBusyForArchive,
   waiting: (id) => runtime?.waiting(id) ?? false,
   pending: (id) => (runtime ? runtime.pending(id) : Promise.resolve(true)),
   withLock: withSessionRouteLock,
@@ -88,13 +102,11 @@ const scheduler = createTaskArchiveScheduler({
   warn: () => log.warn('Idle task archive scheduling interrupted'),
 });
 
-/** MainLayout reports only after mounting; runtime + every window must be ready. */
 export function refreshTaskArchiveReadiness(): void {
   let ready = false;
   try {
     ready = Boolean(runtime && platform?.canRun() && platform.protection().ready);
   } catch {
-    // Account/database boundaries are not ready for background maintenance.
   }
   scheduler.setReady(ready);
 }
@@ -103,38 +115,14 @@ export function requestTaskArchiveCheck(force = true): void {
   scheduler.request(force);
 }
 
-/** Metadata is persisted before restoring, including manual/remote/Agent restores. */
-setSessionRestoreObserver(async (ids, db) => {
-  const scope = taskManagementScope();
-  const current = getCurrentDbClientSnapshot();
-  if (!current || current.client.drizzle !== db || current.userId !== activeDataOwnerId()) {
-    throw new Error('TASK_ARCHIVE_SCOPE_CHANGED');
-  }
-  for (let offset = 0; offset < ids.length; offset += 128) {
-    const rows = await db
-      .select({ id: sessions.id })
-      .from(sessions)
-      .where(
-        and(
-          inArray(sessions.id, [...ids.slice(offset, offset + 128)]),
-          eq(sessions.status, 'archived'),
-        ),
-      );
-    if (scope !== taskManagementScope()) throw new Error('TASK_ARCHIVE_SCOPE_CHANGED');
-    await taskManagementStore.restored(
-      rows.map((row) => row.id),
-      Date.now(),
-    );
-    if (scope !== taskManagementScope()) throw new Error('TASK_ARCHIVE_SCOPE_CHANGED');
-  }
-});
-
-/** UI and Agent settings share persistence, notifications and scheduling. */
 export async function updateTaskArchiveSettings(patch: Partial<TaskArchiveSettings> | null) {
+  const check = currentDeviceOperation();
+  check?.();
   const scope = taskManagementScope();
   taskArchiveEngine.invalidate();
   const value =
-    patch === null ? await taskManagementStore.reset() : await taskManagementStore.update(patch);
+    patch === null ? await taskManagementStore.reset(check) : await taskManagementStore.update(patch, check);
+  check?.();
   if (scope !== taskManagementScope()) throw new Error('TASK_ARCHIVE_SCOPE_CHANGED');
   platform?.settingsChanged();
   requestTaskArchiveCheck();
@@ -143,6 +131,7 @@ export async function updateTaskArchiveSettings(patch: Partial<TaskArchiveSettin
 
 export function configureTaskArchivePlatform(next: typeof platform): void {
   platform = next;
+  setSessionRestoreObserver(next ? recordTaskArchiveRestores : null);
   refreshTaskArchiveReadiness();
 }
 export function configureTaskArchiveRuntime(next: typeof runtime): void {

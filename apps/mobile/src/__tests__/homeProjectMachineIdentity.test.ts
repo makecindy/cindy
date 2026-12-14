@@ -4,7 +4,6 @@ import type { MobileHomeDeviceFilterItem, MobileHomeProjectGroup } from '@/sessi
 import { buildHomeProjectMachineIdentities } from '@/session/homeProjectMachineIdentity';
 
 const connected = {
-  status: 'online' as const,
   getPresenceAvailability: (_deviceId: string): boolean | null => true,
   unresponsiveDevices: new Set<string>(),
   revokedDevices: new Set<string>(),
@@ -33,7 +32,7 @@ describe('project machine identity parity with Desktop', () => {
       selectedDeviceId: null,
     }, connected);
     expect([...result.values()].map((item) => item.displayLabel)).toEqual(['Windows', 'MacBook', 'MacBook']);
-    expect(result.get('a')).toEqual({ displayLabel: 'Windows', disconnected: false, hideLabel: false });
+    expect(result.get('a')).toEqual({ deviceId: 'win', displayLabel: 'Windows', disconnected: false, hideLabel: false });
   });
 
   it('only disambiguates visible projects on distinct same-named devices, ignoring case and padding', () => {
@@ -55,12 +54,9 @@ describe('project machine identity parity with Desktop', () => {
       projects: [project('a', 'mac', 'MacBook')],
       deviceFilters: [device('mac', 'MacBook', false)], selectedDeviceId: 'mac',
     }, { ...connected, getPresenceAvailability: () => false });
-    expect(result.get('a')).toEqual({ displayLabel: 'MacBook', disconnected: true, hideLabel: true });
+    expect(result.get('a')).toEqual({ deviceId: 'mac', displayLabel: 'MacBook', disconnected: true, hideLabel: true });
   });
 
-  // Regression: reopening a task list first paints cached tasks without its local
-  // device roster. Unit coverage previously equated that unknown/failed list state
-  // with disconnection; exercise the production icon projection across the gap.
   it('keeps the project connected across roster loading, stale offline rows and refreshed rows', () => {
     const home = {
       projects: [project('a', 'mac', 'MacBook')],
@@ -73,15 +69,13 @@ describe('project machine identity parity with Desktop', () => {
       [device('mac', 'MacBook')],
     ]) {
       expect(buildHomeProjectMachineIdentities({ ...home, deviceFilters }, connected).get('a'))
-        .toEqual({ displayLabel: 'MacBook', disconnected: false, hideLabel: false });
+        .toEqual({ deviceId: 'mac', displayLabel: 'MacBook', disconnected: false, hideLabel: false });
     }
   });
 
   it.each([
     ['unknown presence', { getPresenceAvailability: (): boolean | null => null }, false],
     ['offline or remote disabled', { getPresenceAvailability: (): boolean | null => false }, true],
-    ['relay reconnecting', { status: 'connecting' as const }, true],
-    ['relay stopped', { status: 'stopped' as const }, true],
     ['unresponsive host', { unresponsiveDevices: new Set(['mac']) }, true],
     ['revoked host', { revokedDevices: new Set(['mac']) }, true],
   ] as const)('uses shared evidence for %s even while the roster says ready', (_label, evidence, disconnected) => {

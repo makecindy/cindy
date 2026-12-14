@@ -1,3 +1,4 @@
+import { clearGlmFlashDiscovery, hasGlmFlashDiscovery } from '../../shared/glmRealtimeDiscovery.js';
 import { randomUUID } from 'node:crypto';
 import {
   isLoopbackProviderUrl,
@@ -36,7 +37,12 @@ function describeRuntimes(runtimes: CustomProviderConfig['runtimes']) {
         ...(runtime.modelsUrl ? { modelsUrl: publicEndpoint(runtime.modelsUrl) } : {}),
         wireProtocol: runtime.wireProtocol,
         supportsImageGeneration: runtime.supportsImageGeneration,
-        models: runtime.models.map((model) => ({ id: model.id, name: model.name })),
+        imageApi: runtime.imageApi,
+        videoApi: runtime.videoApi,
+        models: runtime.models.map((model) => ({ id: model.id, name: model.name,
+          ...(model.mode ? { mode: model.mode } : {}),
+          ...(model.modalities ? { modalities: model.modalities } : {}),
+        })),
       },
     ]),
   );
@@ -50,7 +56,6 @@ const busyReceipt = (busyCount: number) => ({
   busyCount,
 });
 
-/** Agent configuration uses Settings transactions; secrets never cross the tool boundary. */
 export async function manageProviderConnection(
   change: Change,
   api: Actions,
@@ -71,7 +76,6 @@ export async function manageProviderConnection(
   if (change.action === 'test') {
     const result = await api.test(change.providerId, change.agent);
     await guard();
-    // Upstream error bodies can echo authentication material. Only classification crosses MCP.
     return {
       providerId: change.providerId,
       verification: {
@@ -114,7 +118,6 @@ export async function manageProviderConnection(
     if (busy && !interrupt) return busyReceipt(busy);
     const keys: Partial<Record<AgentKind, string>> = {};
     try {
-      // Reuse an answer only for identical endpoint sets; never silently share it across origins.
       const groups = new Map<string, AgentKind[]>();
       for (const [agent, runtime] of Object.entries(runtimes)) {
         if (!runtime) continue;
@@ -233,14 +236,17 @@ export async function manageProviderConnection(
   }
   const fetched = change.action === 'refreshModels' ? await api.fetch(config, change.agent) : null;
   await guard();
-  if (fetched && !fetched.ok)
-    return {
-      ok: false,
-      providerId: change.providerId,
-      errorCode: fetched.code ?? 'MODEL_DISCOVERY_FAILED',
-      status: fetched.status,
-      saved: false,
-    };
+  const catalogFailure = fetched && !fetched.ok ? {
+    ok: false,
+    providerId: change.providerId,
+    errorCode: fetched.code ?? 'MODEL_DISCOVERY_FAILED',
+    status: fetched.status,
+  } : null;
+  const flashAccessRevoked = fetched?.glmFlashProbe === 'unavailable'
+    && config.runtimes[change.agent]?.models.some(hasGlmFlashDiscovery);
+  if (catalogFailure && !flashAccessRevoked) {
+    return { ...catalogFailure, saved: false };
+  }
   const next = (current: CustomProviderConfig): CustomProviderConfig => {
     keepCurrent(current);
     const runtime = current.runtimes[change.agent]!;
@@ -252,7 +258,10 @@ export async function manageProviderConnection(
             name: model.name ?? runtime.models.find((old) => old.id === model.id)?.name ?? model.id,
             ...(model.name !== undefined ? { nameExplicit: true } : {}),
           }))
-        : mergeDiscoveredRuntimeModels(runtime.models, fetched?.models ?? []);
+        : mergeDiscoveredRuntimeModels(
+          fetched?.glmFlashProbe === 'unavailable' ? runtime.models.map(clearGlmFlashDiscovery) : runtime.models,
+          fetched?.models ?? [],
+        );
     return {
       ...current,
       runtimes: { ...current.runtimes, [change.agent]: { ...runtime, models } },
@@ -260,6 +269,7 @@ export async function manageProviderConnection(
   };
   const result = await api.update(config, {}, guard, next, interrupt);
   await guard();
+  if (result.ok && catalogFailure) return { ...catalogFailure, saved: true };
   return {
     ...result,
     saved: result.ok,

@@ -36,6 +36,7 @@ describe('navigation projection', () => {
     ['ordinary', [user('u2')]],
     ['steer', [user('u2'), user('steer', { delivery: 'steer' })]],
     ['synthetic', [user('synthetic', { isSyntheticTrigger: true })]],
+    ['automation', [user('auto', { automationOrigin: { kind: 'scheduler', scheduleId: 'nightly' } })]],
     ['system user', [user('system', { systemCardType: 'compact' })]],
     ['empty user', [user('empty', { content: '' })]],
     [
@@ -68,7 +69,6 @@ describe('navigation projection', () => {
         expect(actual).toEqual(deriveNavRailEntries(messages));
         if (content.trim()) expect(actual[0]).toBe(first[0]);
       }
-      // Nonempty updates use only the suffix. Empty transitions deliberately rebuild.
       for (const [rows] of derive.mock.calls.slice(0, 4))
         expect(rows.some((row) => row.clientId === 'u1')).toBe(false);
       messages = [
@@ -85,16 +85,17 @@ describe('navigation projection', () => {
   );
 
   it('keeps array identity when the visible excerpt is unchanged, including after a sealed answer', () => {
-    for (const sealed of [false, true]) {
+    for (const sealed of [false, true]) for (const copyHistory of [false, true]) {
       const project = createMessageNavigationProjection();
       const rows = [
         ...prefix,
-        user('u2'),
+        user('u2', { sourceDevice: { deviceId: 'phone', platform: 'mobile' } }),
         ...(sealed ? [answer('seal', { turnCompleted: true })] : []),
         answer('live', { content: 'x'.repeat(220), isStreaming: true }),
       ];
       const first = project(rows, true);
-      const next = [...rows.slice(0, -1), { ...rows.at(-1)!, content: 'x'.repeat(240) }];
+      const history = rows.slice(0, -1).map((row) => (copyHistory ? { ...row } : row));
+      const next = [...history, { ...rows.at(-1)!, content: 'x'.repeat(240) }];
       expect(project(next, true)).toBe(first);
       expect(project(next, true)).toEqual(deriveNavRailEntries(next));
     }
@@ -112,6 +113,41 @@ describe('navigation projection', () => {
       [],
     ])
       expect(project(next, true)).toEqual(deriveNavRailEntries(next));
+  });
+
+  it('updates the excerpt on a relocated card during streaming and refreshes changed answer metadata', () => {
+    const project = createMessageNavigationProjection();
+    const card: ChatMessage = { clientId: 'card', role: 'ask_user', content: 'Choose?', askUserStatus: 'answered',
+      askUserRequestId: 'q1', askUserQuestions: [{ id: 'choice', question: 'Choose?' }], askUserAnswers: { choice: 'Yes' },
+      askUserAnsweredBy: { kind: 'shared_member', displayName: 'Lin' } };
+    const boundary = user('question-reply:answered:q1:digest', { isSyntheticTrigger: true });
+    const live = answer('live', { isStreaming: true });
+    const thinking = { ...live, role: 'thinking' as const, content: 'Thinking' };
+    const whileThinking = project([card, ...prefix, boundary, thinking], true);
+    expect(whileThinking.map(entry => entry.id)).toEqual(['u1', 'card']);
+    expect(project([card, ...prefix, boundary, { ...thinking, content: 'Still thinking' }], true))
+      .toBe(whileThinking);
+    const rows = [card, ...prefix, boundary, live];
+    const first = project(rows, true);
+    expect(first.map(entry => entry.id)).toEqual(['u1', 'card']);
+    const streaming = project([card, ...prefix, boundary, { ...live, content: 'Next' }], true);
+    expect(streaming[0]).toBe(first[0]);
+    expect(streaming[1]).toMatchObject({ id: 'card', isAnswer: true, responderName: 'Lin', answerExcerpt: 'Next' });
+    const updated = { ...card, askUserAnsweredBy: { kind: 'shared_member' as const, displayName: 'Mei' } };
+    expect(project([updated, ...prefix, boundary, live], true)[1]).toMatchObject({ responderName: 'Mei' });
+  });
+
+  it('deduplicates a card outside the queued message turn on streaming updates', () => {
+    const project = createMessageNavigationProjection();
+    const queued = user('question-reply:q1:digest', { content: 'Yes' });
+    const card: ChatMessage = { clientId: 'card', role: 'ask_user', content: 'Choose?', askUserStatus: 'answered',
+      askUserRequestId: 'q1', askUserReply: 'Yes' };
+    const next = user('later');
+    const live = answer('live', { isStreaming: true });
+    project([queued, next, card, live], true);
+    expect(project([queued, next, card, { ...live, content: 'Updated' }], true)).toEqual(
+      deriveNavRailEntries([queued, next, card, { ...live, content: 'Updated' }]),
+    );
   });
 });
 

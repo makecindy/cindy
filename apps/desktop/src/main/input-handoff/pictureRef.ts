@@ -5,17 +5,12 @@ import type { SessionPathAuthorization } from '@cindy/mcps';
 import * as blobStore from '../cindy-media/blobStore.desktop.js';
 import { classifyLocalAttachmentPath } from '../cindy-brain/ghostLocalPathGrant.js';
 import * as imageCacheStore from '../imageCacheStore.desktop.js';
-
-/**
- * Reads the screenshot an agent passes to request_input_handoff(image): a local
- * image path (relative to the task folder) or a managed media URL. The bytes
- * only feed the host's QR reader; nothing from them goes back to the agent.
- * A file outside the task folder goes through the task's file grant first,
- * as media.import_image does.
- */
+import { getSharp } from '../utils/lazySharp.js';
 
 const MAX_BYTES = 20 * 1024 * 1024;
-const IMAGE_MIME: Readonly<Record<string, string>> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg' };
+const IMAGE_MIME: Readonly<Record<string, string>> = {
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
+};
 
 export type HandoffPictureRead =
   | { ok: true; bytes: Buffer }
@@ -24,10 +19,18 @@ export type HandoffPictureRead =
 const notFound = (): HandoffPictureRead => ({
   ok: false,
   errorCode: 'IMAGE_NOT_FOUND',
-  message: 'Cindy cannot read that picture. Pass the path of a PNG or JPEG screenshot (absolute, or relative to the task folder), or a cindy-media:// URL.',
+  message: 'Cindy cannot read that picture. Pass the path of a PNG, JPEG or WebP screenshot (absolute, or relative to the task folder), or a cindy-media:// URL.',
 });
 
-const notAnImage = (): HandoffPictureRead => ({ ok: false, errorCode: 'NOT_AN_IMAGE', message: 'Pass a PNG or JPEG screenshot.' });
+const missingHere = (file: string): HandoffPictureRead => ({
+  ok: false,
+  errorCode: 'IMAGE_NOT_FOUND',
+  message: `There is no file at ${file} on the computer running Cindy. If the screenshot was saved where the agent runs (a remote agent), save it into the task folder or pass a cindy-media:// URL instead.`,
+});
+
+const notAnImage = (): HandoffPictureRead => ({ ok: false, errorCode: 'NOT_AN_IMAGE', message: 'Pass a PNG, JPEG or WebP screenshot.' });
+
+const isWebp = (bytes: Buffer) => bytes.length >= 12 && bytes.toString('latin1', 0, 4) === 'RIFF' && bytes.toString('latin1', 8, 12) === 'WEBP';
 
 function localPath(ref: string, workingDir: string | undefined): string | null {
   try {
@@ -43,12 +46,21 @@ function localPath(ref: string, workingDir: string | undefined): string | null {
 }
 
 async function readFile(file: string): Promise<HandoffPictureRead> {
+  let bytes: Buffer;
   try {
     const stat = await fs.stat(file);
     if (!stat.isFile() || stat.size === 0 || stat.size > MAX_BYTES) return notFound();
-    return { ok: true, bytes: await fs.readFile(file) };
+    bytes = await fs.readFile(file);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? missingHere(file) : notFound();
+  }
+  if (!isWebp(bytes)) return { ok: true, bytes };
+  try {
+    return { ok: true, bytes: await getSharp()(bytes, { limitInputPixels: 40_000_000 }).png().toBuffer() };
   } catch {
-    return notFound();
+    return notAnImage();
+  } finally {
+    bytes.fill(0);
   }
 }
 
@@ -60,10 +72,16 @@ export async function readHandoffPicture(
   const trimmed = ref.trim();
   const file = localPath(trimmed, workingDir);
   if (!file) return notFound();
-  // Host-managed media of this account; resolveSafe already confined it to the store.
   if (trimmed.startsWith('cindy-media://') || trimmed.startsWith('xdt-image://')) return readFile(file);
   const source = classifyLocalAttachmentPath(file, workingDir ?? null, { mimeForExt: (ext) => IMAGE_MIME[ext] ?? null });
-  if (source.kind === 'not-local') return notFound();
+  if (source.kind === 'not-local') {
+    try {
+      await fs.stat(file);
+      return notFound();
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code === 'ENOENT' ? missingHere(file) : notFound();
+    }
+  }
   if (source.kind === 'unsupported-type') return notAnImage();
   if (source.kind === 'outside-workdir') {
     const grant = await authorize(source.absPath);

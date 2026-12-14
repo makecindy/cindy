@@ -1,3 +1,4 @@
+import { releaseFailure } from './agent/profile-hold.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs';
@@ -5,16 +6,22 @@ import os from 'node:os';
 import path from 'node:path';
 import { request as httpRequest } from 'node:http';
 import { createWebAuth } from './web-auth.mjs';
+import { createEventHub } from './events.mjs';
 import { WebSocket } from 'ws';
 import { createPlatformClientBridge } from './platform/client-bridge.ts';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 
 import { createHostServer } from './server.mjs';
+import { HOST_IM_STATUS_INVALIDATED } from '../../desktop/src/shared/imClientControl.ts';
+import { pinMaintenanceControl, publishHostEndpoint, readHostProcessStatus } from './control.mjs';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { createOwnerBoundaryStop, runOwnerBoundary } from './agent/owner-boundary.ts';
+import { markSessionTurnEnded, drainSessionActiveTurnWrites } from '../../desktop/src/main/localDb/sessionActiveTurn.ts';
+import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 
 const TOKEN = 'test-token-value';
 
-// Real socket, bridge and RPC; only the signed-client executor is synthetic.
-// Covers authentication, freeze admission and lost replies without real input.
 test('platform socket pins Host and owner and never replays a lost operation', async t => {
   let ownerCurrent = true;
   const bridge = createPlatformClientBridge({ ownerId: 'fixture-owner',
@@ -89,6 +96,37 @@ async function withServer(t, deps) {
   };
 }
 
+test('maintenance control is opt-in, rejects web or unpinned senders and keeps the original endpoint', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'fixed-maintenance-'));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(profile, 'host-api-token'), TOKEN);
+  const route = '/control/maintenance-restart';
+  const headers = { authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': 'H0' };
+  const opts = { method: 'POST', headers, body: '{}' };
+  const closed = await withServer(t, { instanceId: 'H0' });
+  assert.equal((await closed(route, opts)).status, 404);
+  let calls = 0;
+  const deps = { instanceId: 'H0', token: TOKEN, probe: () => ({}),
+    readOwnerStamp: () => ({ dataOwnerId: 'alice', ownerGeneration: 1 }),
+    maintenanceControl: () => { calls++; return { status: 200, body: { host: 'H0' } }; },
+  };
+  const request = await withServer(t, deps);
+  for (const extra of [{ origin: 'http://localhost' }, { authorization: '' }, { 'x-cindy-host-instance': '' }]) {
+    assert.ok((await request(route, { ...opts, headers: { ...headers, ...extra } })).status >= 400);
+  }
+  assert.equal((await request(route, { ...opts, headers: { authorization: `Bearer ${TOKEN}` } })).status, 403);
+  assert.equal(calls, 0);
+  const pinnedServer = createHostServer(deps);
+  await new Promise(resolve => pinnedServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => pinnedServer.close());
+  publishHostEndpoint(profile, `http://127.0.0.1:${pinnedServer.address().port}`, 'H0');
+  const invoke = pinMaintenanceControl(profile, 'H0');
+  publishHostEndpoint(profile, 'http://127.0.0.1:1', 'H1');
+  assert.throws(() => pinMaintenanceControl(profile, 'H0'));
+  assert.deepEqual(await invoke({ action: 'prepare' }), { host: 'H0' });
+  assert.equal(calls, 1);
+});
+
 test('health is public while task data requires the profile bearer', async (t) => {
   const request = await withServer(t);
   assert.equal((await request('/health')).status, 200);
@@ -101,6 +139,35 @@ test('health is public while task data requires the profile bearer', async (t) =
   assert.equal(allowed.status, 200);
   assert.deepEqual(allowed.body.sessions.map((s) => s.id), ['s1']);
   assert.equal((await request('/sessions', { headers: { authorization: 'Bearer wrong' } })).status, 401);
+});
+
+test('Host status carries the legacy plugin census without exposing it to paired browsers', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-status-legacy-'));
+  const webAuth = createWebAuth();
+  const cookie = `cindy_host_web=${webAuth.exchange(webAuth.pair())}`;
+  const report = { count: 1, installIds: ['legacy-fixture'] };
+  const chromium = { available: false, code: 'CHROMIUM_SYSTEM_LIBRARIES_MISSING',
+    message: 'Chromium is missing system libraries: libgbm.so.1.', missingLibraries: ['libgbm.so.1'] };
+  const instanceId = 'status-fixture';
+  const server = createHostServer({ token: TOKEN, instanceId, webAuth,
+    probe: () => ({ status: 'ok', clientProtocol: 1, pid: process.pid, instanceId }),
+    legacyPluginApprovals: () => report, pluginChromium: () => chromium });
+  let removeEndpoint;
+  t.after(() => { removeEndpoint?.(); server.close(); fs.rmSync(profile, { recursive: true, force: true }); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  fs.writeFileSync(path.join(profile, 'host-api-token'), TOKEN);
+  removeEndpoint = publishHostEndpoint(profile, baseUrl, instanceId);
+  const status = await readHostProcessStatus(profile);
+  assert.deepEqual(status.legacyPluginApprovals, report);
+  assert.deepEqual(status.pluginChromium, chromium);
+  for (const headers of [{}, { cookie }, { authorization: `Bearer ${TOKEN}`, origin: baseUrl }]) {
+    const response = await fetch(`${baseUrl}/health`, { headers });
+    assert.equal(response.status, 200);
+    const health = await response.json();
+    assert.equal(Object.hasOwn(health, 'legacyPluginApprovals'), false);
+    assert.equal(Object.hasOwn(health, 'pluginChromium'), false);
+  }
 });
 
 test('model-access retry performs synchronization and Codex route reads the actual runtime', async t => {
@@ -130,7 +197,6 @@ test('plugin confirmation replies use the authenticated controller, never a call
     resolvePluginConfirmation: (caller, kind, requestId, confirmed) => {
       replies.push({ caller, kind, requestId, confirmed }); return caller === authenticated;
     },
-    requestPluginTaskApproval: async (id, capability) => ({ granted: id === 'demo' && capability === 'host-tools:terminal' }),
   });
   const body = JSON.stringify({ requestId: 'pending', confirmed: true, caller: 'web:forged' });
   const headers = { cookie, 'content-type': 'application/json' };
@@ -140,8 +206,8 @@ test('plugin confirmation replies use the authenticated controller, never a call
   assert.equal((await request('/api/ghosts/confirm/resolve', { method: 'POST', headers,
     body: JSON.stringify({ requestId: 'pending', confirmed: 'yes' }) })).status, 400);
   assert.equal(replies.length, 1);
-  assert.deepEqual((await request('/api/ghosts/request-task-approval', { method: 'POST', headers,
-    body: JSON.stringify({ id: 'demo', capability: 'host-tools:terminal' }) })).body, { granted: true });
+  assert.equal((await request('/api/ghosts/request-task-approval', { method: 'POST', headers,
+    body: JSON.stringify({ id: 'demo', capability: 'host-tools:terminal' }) })).status, 404);
 });
 
 test('managed stop requires the profile bearer and the current instance, never a browser cookie', async (t) => {
@@ -160,8 +226,29 @@ test('managed stop requires the profile bearer and the current instance, never a
   assert.equal(stopped, 1);
 });
 
-// Pinned client handover: a reused address must not accept the old client's writes.
-// Existing stop tests only fence stop itself; enqueue and event attachment need it too.
+test('an attach request declares startup resume only with the capability in its body, and the Host advertises it only when wired', async t => {
+  const declared = [];
+  const probe = () => ({ pid: 42, runtime: { state: 'ready' }, remote: { status: 'online' } });
+  const request = await withServer(t, { instanceId: 'current', probe, declareStartupResume: () => declared.push('declared') });
+  const headers = { authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': 'current' };
+  const attach = body => request('/control/attachment', { method: 'POST', headers, ...(body === undefined ? {} : { body }) });
+
+  for (const body of [undefined, 'null', '{ not json', JSON.stringify({ capabilities: 'startup-resume-v1' }), JSON.stringify({ capabilities: ['other'] })]) {
+    const reply = await attach(body);
+    assert.equal(reply.status, 200);
+    assert.deepEqual(reply.body.capabilities, ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync', 'startup-resume-v1']);
+  }
+  assert.deepEqual(declared, []);
+  assert.equal((await attach(JSON.stringify({ capabilities: ['startup-resume-v1'] }))).status, 200);
+  assert.deepEqual(declared, ['declared']);
+  assert.equal((await attach(undefined)).status, 200);
+  assert.deepEqual(declared, ['declared']);
+
+  const unwired = await withServer(t, { instanceId: 'current', probe });
+  const reply = await unwired('/control/attachment', { method: 'POST', headers, body: JSON.stringify({ capabilities: ['startup-resume-v1'] }) });
+  assert.deepEqual(reply.body.capabilities, ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync']);
+});
+
 test('a pinned client can inspect its Host but cannot write to or subscribe to a replacement', async t => {
   let writes = 0;
   const request = await withServer(t, { instanceId: 'current',
@@ -169,7 +256,8 @@ test('a pinned client can inspect its Host but cannot write to or subscribe to a
     input: { enqueue: () => { writes++; return {}; } } });
   const headers = { authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': 'current' };
   const current = await request('/control/attachment', { method: 'POST', headers });
-  assert.deepEqual(current.body, { protocol: 1, instanceId: 'current', pid: 42, ready: true, remoteReady: true, clientHandoffReady: false });
+  assert.deepEqual(current.body, { protocol: 1, instanceId: 'current', pid: 42, ready: true, remoteReady: true, clientHandoffReady: false,
+    capabilities: ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync'] });
   assert.equal((await request('/control/attachment', { method: 'POST' })).status, 401);
   for (const pathname of ['/api/input/enqueue', '/events']) {
     const response = await request(pathname, { method: pathname === '/events' ? 'GET' : 'POST',
@@ -178,6 +266,24 @@ test('a pinned client can inspect its Host but cannot write to or subscribe to a
     assert.equal(response.body.error, 'host_instance_changed');
   }
   assert.equal(writes, 0);
+});
+
+test('idle shutdown stops listening immediately and awaits authentication cancellation once', async t => {
+  const auth = Promise.withResolvers();
+  const cancelPendingAuth = t.mock.fn(() => auth.promise);
+  const server = createHostServer({ token: TOKEN, cancelPendingAuth });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const stop = server.stopAccepting();
+  let stopped = false;
+  void stop.then(() => { stopped = true; });
+  assert.equal(server.listening, false);
+  assert.equal(server.stopAccepting(), stop);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(stopped, false);
+  assert.equal(cancelPendingAuth.mock.callCount(), 1);
+  auth.resolve();
+  await stop;
 });
 
 test('shutdown stops listening and waits for in-flight storage work before disposal', async (t) => {
@@ -200,6 +306,42 @@ test('shutdown stops listening and waits for in-flight storage work before dispo
   assert.deepEqual(await (await response).json(), { sessions: [] });
   await drain;
   assert.equal(drained, true);
+});
+
+test('shutdown reaches owner disposal while an admitted request is still pending', async t => {
+  const entered = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  const server = createHostServer({ token: TOKEN, listSessions: () => {
+    entered.resolve();
+    return pending.promise;
+  } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const response = fetch(`http://127.0.0.1:${server.address().port}/sessions`, { headers: { authorization: `Bearer ${TOKEN}` } });
+  t.after(async () => {
+    pending.resolve([]);
+    server.closeAllConnections();
+    server.close();
+    await Promise.allSettled([response]);
+  });
+  await entered.promise;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let disposed = false;
+  const boundary = runOwnerBoundary(createOwnerBoundaryStop({ beginStop() {} }), {
+    beforeDispose: () => server.stopAccepting(),
+    dispose: async () => { disposed = true; },
+  });
+  assert.equal(server.listening, false);
+  t.mock.timers.tick(4999);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(disposed, false);
+  const repeated = server.stopAccepting();
+  t.mock.timers.tick(1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(disposed, true);
+  await Promise.all([boundary, repeated]);
+  t.mock.timers.reset();
+  pending.reject(new Error('late failure'));
+  assert.equal((await response).status, 500);
 });
 
 test('logout requires the bearer and reports server revocation', async (t) => {
@@ -248,8 +390,58 @@ test('expired browser sessions release only their own authenticated controller',
   assert.deepEqual(released, [firstCaller, secondCaller]);
 });
 
-// Account teardown must not close storage underneath another request or accept
-// more private work while two clients are concurrently signing out.
+for (const failure of ['cancelPendingAuth rejects', 'platformClient.close throws', 'webAuth.clear throws']) {
+  test(`logout, when ${failure}: the stop begins before the platform client closes, every other step still runs, the logout still reaches dispose, and the stop is released`, async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-logout-boundary-'));
+    const sqlite = new Database(path.join(root, 'markers.sqlite'));
+    sqlite.exec('CREATE TABLE sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER); INSERT INTO sessions(id) VALUES (\'after\')');
+    setCurrentDbClient({ drizzle: drizzle(sqlite) }, 'logout-boundary-test');
+    t.after(() => { clearCurrentDbClient(); sqlite.close(); fs.rmSync(root, { recursive: true, force: true }); });
+    const order = [];
+    let stopping = false;
+    const boundary = createOwnerBoundaryStop({ beginStop: () => { stopping = true; order.push('begin'); } });
+    const webAuth = createWebAuth();
+    const clear = webAuth.clear;
+    webAuth.clear = () => {
+      clear();
+      if (failure === 'webAuth.clear throws') throw new Error('revoke failed: secret-detail');
+    };
+    let cancels = 0;
+    const warnings = [];
+    const request = await withServer(t, {
+      webAuth,
+      serverLog: { warn: (message, fields) => warnings.push({ message, fields }) },
+      beginOwnerBoundaryStop: () => boundary.begin(),
+      platformClient: () => ({ close: () => {
+        order.push('close');
+        if (failure === 'platformClient.close throws') throw new Error('platform close failed: secret-detail');
+      } }),
+      cancelPendingAuth: async () => {
+        cancels++;
+        if (failure === 'cancelPendingAuth rejects') throw new Error('login cancel failed: secret-detail');
+      },
+      logout: async () => {
+        const { errors } = await runOwnerBoundary(boundary, { dispose: async () => { order.push('dispose'); stopping = false; } });
+        if (errors.length) throw errors[0];
+        return { signedOut: true };
+      },
+    });
+    const response = await request('/logout', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` } });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.signedOut, true, 'signed out cleanly');
+    assert.deepEqual(order, ['begin', 'close', 'begin', 'dispose']);
+    assert.equal(cancels, 1, 'the pending sign-in was cancelled');
+    const step = { 'cancelPendingAuth rejects': 'cancel pending sign-in', 'platformClient.close throws': 'close platform client',
+      'webAuth.clear throws': 'revoke web sessions' }[failure];
+    assert.deepEqual(warnings.map(w => w.fields), [{ step, error: 'Error' }], 'one warning, with the step and the error name');
+    assert.ok(!JSON.stringify(warnings).includes('secret-detail'), 'no error message in the log');
+    assert.equal(stopping, false, 'the stopped input runtime was replaced');
+    markSessionTurnEnded('after');
+    await drainSessionActiveTurnWrites('after');
+    assert.equal(typeof sqlite.prepare('SELECT last_turn_ended_at AS endedAt FROM sessions WHERE id = ?').get('after').endedAt, 'number');
+  });
+}
+
 test('logout drains owner requests, revokes streams and serializes concurrent callers', async (t) => {
   let enter;
   let release;
@@ -290,8 +482,6 @@ test('history requires the bearer and returns the requested page', async (t) => 
   assert.deepEqual(page.body.messages, [{ id: 'm1', sessionId: 's1', limit: 5 }]);
 });
 
-// Queue recovery reads durable state before it answers. Serializing the Promise
-// itself used to produce {} and silently hide the restored queue after restart.
 test('input projection awaits recovery and steer includes the authoritative state', async (t) => {
   const projection = { sessionId: 's', pendingQueue: [{ clientId: 'saved' }], queuePaused: true };
   const request = await withServer(t, { input: {
@@ -301,6 +491,17 @@ test('input projection awaits recovery and steer includes the authoritative stat
   const init = { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ sessionId: 's' }) };
   assert.deepEqual((await request('/api/input/projection', init)).body, projection);
   assert.deepEqual((await request('/api/input/steer', init)).body, { ok: true, projection });
+});
+
+test('steer forwards the remote steer options to the input queue', async (t) => {
+  const calls = [];
+  const request = await withServer(t, { input: {
+    steer: async (...args) => { calls.push(args); return true; },
+  } });
+  const body = { sessionId: 's', item: { clientId: 'c' }, options: { removeFromQueue: true, expectedClearBoundaryMs: null } };
+  const init = { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(body) };
+  assert.deepEqual((await request('/api/input/steer', init)).body, { ok: true });
+  assert.deepEqual(calls, [['s', { clientId: 'c' }, undefined, { removeFromQueue: true, expectedClearBoundaryMs: null }]]);
 });
 
 test('me reports the bound owner without leaking credentials', async (t) => {
@@ -347,8 +548,39 @@ test('unknown routes and internal failures stay JSON', async (t) => {
   assert.equal(failed.body.message, 'storage offline');
 });
 
-// Only an Error's message is part of the client contract. Any other thrown value
-// may stringify to a stack or an internal path, so no error body may echo it.
+test('typed errors from /api entries answer with their table status; anything else stays 500', async (t) => {
+  const typed = (code, text = `[${code}] refused`) => Object.assign(new Error(text), { code });
+  let failure;
+  const request = await withServer(t, { updateSession: () => { throw failure; } });
+  const call = () => request('/api/sessions/update', { method: 'POST',
+    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionId: 's', patch: { model: 'small' } }) });
+  for (const [code, status] of [['MODEL_WINDOW_PROTECTION_UNAVAILABLE', 409], ['PRECONDITION_FAILED', 409],
+    ['INVALID_PARAMS', 400], ['HOOK_ENDPOINT_UNAVAILABLE', 503], ['UNSUPPORTED_CAPABILITY', 501]]) {
+    failure = typed(code);
+    const answer = await call();
+    assert.equal(answer.status, status, code);
+    assert.deepEqual(answer.body, { error: code, message: `[${code}] refused` });
+  }
+  for (const reason of ['HOST_PROFILE_RELEASE_FAILED', 'FUTURE_REASON']) {
+    failure = Object.assign(typed('PRECONDITION_FAILED', '[PRECONDITION_FAILED] ' +
+      (reason === 'FUTURE_REASON' ? 'unrelated refusal' : '/private/fixture.db')), { reason });
+    const answer = await call();
+    const release = releaseFailure();
+    assert.equal(answer.status, 409);
+    assert.deepEqual(answer.body, reason === release.reason
+      ? { error: release.code, reason, message: `[${release.code}] ${release.message}` }
+      : { error: release.code, message: '[PRECONDITION_FAILED] unrelated refusal' });
+  }
+  for (const untyped of [typed('NOT_IN_TABLE'), typed('INVALID_PARAMS', '[NOT_FOUND] mismatch'),
+    new Error('[INVALID_PARAMS] no code property')]) {
+    failure = untyped;
+    const answer = await call();
+    assert.equal(answer.status, 500, untyped.message);
+    assert.deepEqual(answer.body, { error: 'internal_error', message: untyped.message });
+  }
+});
+
 test('thrown values that are not errors are never serialised to the client', async (t) => {
   const raw = { toString: () => 'boom\n    at internal (/private/host/internal.js:1:1)' };
   const request = await withServer(t, {
@@ -364,10 +596,37 @@ test('thrown values that are not errors are never serialised to the client', asy
   assert.deepEqual(capabilities.body, { error: 'agent_not_registered', message: 'Unexpected error' });
 });
 
+test('effort, Fast mode, thinking, permission and Plan routes pass the desktop IPC arguments to their entries', async (t) => {
+  const calls = [];
+  const request = await withServer(t, {
+    setSessionEffort: (...args) => { calls.push(['effort', ...args]); return { deferred: true, superseded: false, pendingUntilSend: true }; },
+    setSessionFastMode: (...args) => { calls.push(['fast', ...args]); return undefined; },
+    setSessionThinkingEnabled: (...args) => { calls.push(['thinking', ...args]); return undefined; },
+    setSessionPermissionMode: (...args) => { calls.push(['permission', ...args]); return true; },
+    setSessionPlanMode: (...args) => { calls.push(['plan', ...args]); return undefined; },
+  });
+  const headers = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' };
+  const post = (path, body) => request(path, { method: 'POST', headers, body: JSON.stringify(body) });
+  const effort = await post('/api/sessions/set-effort', { sessionId: 's1', effort: 'low' });
+  assert.equal(effort.status, 200);
+  assert.deepEqual(effort.body, { deferred: true, superseded: false, pendingUntilSend: true });
+  assert.equal((await post('/api/sessions/set-fast-mode', { sessionId: 's1', fastMode: 'ultrafast' })).status, 200);
+  assert.equal((await post('/api/sessions/set-thinking-enabled', { sessionId: 's1', enabled: false })).status, 200);
+  const permission = await post('/api/sessions/set-permission-mode', { sessionId: 's1', mode: 'auto' });
+  assert.equal(permission.status, 200);
+  assert.equal(permission.body, true);
+  assert.equal((await post('/api/sessions/set-plan-mode', { sessionId: 's1', enabled: true })).status, 200);
+  assert.deepEqual(calls, [['effort', 's1', 'low'], ['fast', 's1', 'ultrafast'], ['thinking', 's1', false],
+    ['permission', 's1', 'auto'], ['plan', 's1', true]]);
+});
+
 test('cross-engine switch returns a deferred intent and exposes it for the renderer', async (t) => {
   let intent = null;
+  let forwarded = null;
   const request = await withServer(t, {
-    switchSessionAgent: (sessionId, targetAgentKind, model, providerId) => {
+    switchSessionAgent: (...args) => {
+      forwarded = args;
+      const [, targetAgentKind, model, providerId] = args;
       intent = { targetAgentKind, model, providerId };
       return { switched: false, agentKind: targetAgentKind, model, engineReady: true, deferred: true };
     },
@@ -384,9 +643,12 @@ test('cross-engine switch returns a deferred intent and exposes it for the rende
       model: 'group/deepseek',
       providerId: 'magpie-debian',
       effort: 'high',
+      options: { confirmedContextWindow: 128_000 },
+      thinking: false,
     }),
   });
   assert.equal(switched.status, 200);
+  assert.deepEqual(forwarded, ['s1', 'pi', 'group/deepseek', 'magpie-debian', 'high', undefined, { confirmedContextWindow: 128_000 }, false]);
   assert.equal(switched.body.deferred, true);
   assert.equal(switched.body.switched, false);
   assert.equal(switched.body.agentKind, 'pi');
@@ -404,8 +666,6 @@ test('cross-engine switch returns a deferred intent and exposes it for the rende
   });
 });
 
-// Regression: a stranger could GET / then reuse its cookie to read every task.
-// Exercise real HTTP with an isolated fake profile; no real credentials (unit).
 test('browser pairing gates boot data, cookies and API access', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-web-auth-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -430,6 +690,28 @@ test('browser pairing gates boot data, cookies and API access', async (t) => {
   assert.equal((await request('/api/sessions/list', { method: 'POST', headers: { cookie } })).status, 401);
 });
 
+test('task plugin settings require the pinned desktop client and obey the profile hold', async t => {
+  const calls = [];
+  let held = false;
+  const auth = createWebAuth();
+  const cookie = `cindy_host_web=${auth.exchange(auth.pair())}`;
+  const request = await withServer(t, { webAuth: auth, instanceId: 'live',
+    runtimePluginSettings: (id, settings) => { calls.push([id, settings]); return settings ?? {}; },
+    profileHold: () => held ? 'HOST_PROFILE_IN_USE_BY_DESKTOP: fixture hold' : null,
+  });
+  const invoke = (headers, settings) => request('/api/runtime-plugins',
+    { method: 'POST', headers, body: JSON.stringify({ sessionId: 'task', value: settings }) });
+  const trusted = { authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': 'live' };
+  assert.equal((await invoke({ cookie })).status, 403);
+  assert.equal((await invoke({ authorization: trusted.authorization })).status, 403);
+  assert.equal((await invoke(trusted)).status, 200);
+  assert.equal((await invoke(trusted, {})).status, 200);
+  held = true;
+  assert.equal((await invoke(trusted)).status, 409);
+  assert.equal((await invoke(trusted, {})).status, 409);
+  assert.deepEqual(calls, [['task', undefined], ['task', {}]]);
+});
+
 test('expired pairing codes and browser sessions cannot authorize a client', () => {
   let now = 0;
   const auth = createWebAuth({ now: () => now });
@@ -442,8 +724,6 @@ test('expired pairing codes and browser sessions cannot authorize a client', () 
   assert.equal(auth.accepts(`cindy_host_web=${session}`), false);
 });
 
-// Remote enablement is an operator action, scoped to this running instance.
-// A browser cookie or stale discovery file cannot toggle an unrelated process.
 test('remote control changes require the local profile bearer and current instance', async t => {
   let called = 0;
   const request = await withServer(t, { instanceId: 'live', remoteControl: async (action, body) => { called++; return { action, deviceId: body.deviceId }; } });
@@ -478,8 +758,6 @@ test('expired-account boundary revokes browser access and drains admitted writes
   assert.equal(drained, true);
 });
 
-// Regression: a disconnected embedded browser queues get-health. The HTTP
-// boundary must cancel it before draining writers, without a replacement window.
 for (const boundary of ['logout', 'expired-owner', 'stop']) {
   test(`${boundary} cancels platform waits before draining HTTP`, { timeout: 5000 }, async t => {
     const bridge = createPlatformClientBridge({ ownerId: 'fixture-owner', assertCurrent() {} });
@@ -505,3 +783,87 @@ for (const boundary of ['logout', 'expired-owner', 'stop']) {
     assert.equal(bridge.status().waiting, 0);
   });
 }
+
+test('a refused owner request says why when the Host knows, and stays a bare error otherwise', async t => {
+  const reason = { reason: 'HOST_PROFILE_IN_USE_BY_DESKTOP', message: 'Quit the desktop app, then restart the Host.' };
+  const ask = async ownerUnavailableReason => {
+    const server = createHostServer({ token: TOKEN, instanceId: 'fixture-host', probe: () => ({}), isOwnerReady: () => false,
+      ...(ownerUnavailableReason ? { ownerUnavailableReason } : {}) });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => server.close());
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/sessions/list`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: '{}' });
+    return { status: response.status, body: await response.json() };
+  };
+  assert.deepEqual(await ask(() => reason), { status: 409, body: { error: 'owner_runtime_unavailable', ...reason } });
+  assert.deepEqual(await ask(() => null), { status: 409, body: { error: 'owner_runtime_unavailable' } });
+  assert.deepEqual(await ask(undefined), { status: 409, body: { error: 'owner_runtime_unavailable' } });
+});
+
+test('private Host pushes are native-only in live SSE and both replay modes', async t => {
+  const instanceId = 'fixture-host';
+  const events = createEventHub();
+  const webAuth = createWebAuth();
+  const server = createHostServer({ token: TOKEN, instanceId, events, webAuth, probe: () => ({}) });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const webHeaders = { cookie: 'cindy_host_web=' + webAuth.exchange(webAuth.pair()) };
+  const nativeHeaders = { authorization: 'Bearer ' + TOKEN, 'x-cindy-host-instance': instanceId };
+
+  async function open(query, headers) {
+    const response = await fetch(base + '/events?' + query, { headers, signal: AbortSignal.timeout(4_000) });
+    assert.equal(response.status, 200);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    return {
+      cancel: () => reader.cancel(),
+      async through(predicate) {
+        const received = [];
+        for (;;) {
+          const boundary = buffer.indexOf('\n\n');
+          if (boundary < 0) {
+            const chunk = await reader.read();
+            assert.equal(chunk.done, false, 'SSE closed before the expected frame');
+            buffer += decoder.decode(chunk.value, { stream: true });
+            continue;
+          }
+          const lines = buffer.slice(0, boundary).split('\n');
+          buffer = buffer.slice(boundary + 2);
+          const data = lines.find(line => line.startsWith('data: '));
+          if (!data) continue;
+          const frame = JSON.parse(data.slice(6));
+          received.push(frame);
+          if (predicate(frame)) return received;
+        }
+      },
+    };
+  }
+
+  const web = await open('protocol=2', webHeaders);
+  const native = await open('protocol=2', nativeHeaders);
+  const ready = frame => frame.type === 'host_stream' && frame.phase === 'ready';
+  const [start] = await web.through(ready);
+  await native.through(ready);
+  const channels = ['ghosts:recommendations-changed', 'ghosts:unread-snapshot', 'ghosts:badge',
+    'ghosts:recent-usage-changed', 'ghosts:workdir-prefs-changed', 'ghosts:errand-prefs-changed',
+    HOST_IM_STATUS_INVALIDATED, 'maker:goal:status-changed', 'worktree:create-progress'];
+  const full = channels.map(channel => events.publish({ type: 'plugin_push', channel,
+    payload: { privateFixture: channel }, ownerStamp: { dataOwnerId: 'fixture-owner', ownerGeneration: 1 } }));
+  const fence = events.publish({ type: 'done', sessionId: 'public-task' });
+  const end = frame => frame.type === 'done';
+  const hidden = [...full.map(({ seq }) => ({ type: 'host_event_hidden', seq })), fence];
+  assert.deepEqual(await web.through(end), hidden);
+  assert.deepEqual(await native.through(end), [...full, fence]);
+  await Promise.all([web.cancel(), native.cancel()]);
+
+  for (const query of ['protocol=2&since=0&runtime=' + start.runtime, 'since=0']) {
+    const replay = await open(query, webHeaders);
+    assert.deepEqual((await replay.through(end)).filter(event => event.type !== 'host_stream'), hidden);
+    await replay.cancel();
+  }
+  const replay = await open('protocol=2&since=0&runtime=' + start.runtime, nativeHeaders);
+  assert.deepEqual((await replay.through(end)).filter(event => event.type !== 'host_stream'), [...full, fence]);
+  await replay.cancel();
+});

@@ -1,26 +1,31 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PluginPublisherApiDeps } from '../api.js';
-import type { PluginPublisherOrchestratorDeps } from '../orchestrator.js';
+import type { PluginPublisherOrchestrator, PluginPublisherOrchestratorDeps } from '../orchestrator.js';
 
 const mocks = vi.hoisted(() => ({
-  auth: vi.fn(), refresh: vi.fn(), authListener: vi.fn(),
+  broadcast: vi.fn(() => 0), auth: vi.fn(), refresh: vi.fn(), authListener: vi.fn(),
   owner: vi.fn(() => ({ dataOwnerId: 'member-1', ownerGeneration: 1 })),
-  create: vi.fn(), start: vi.fn(() => ({ transferId: 'transfer-1', uploadId: null })),
+  create: vi.fn(), start: vi.fn<PluginPublisherOrchestrator['start']>(() => ({ transferId: 'transfer-1', uploadId: null })),
+  realm: vi.fn(() => 'cn'), fetch: vi.fn(),
   abort: vi.fn(), getToken: vi.fn(async () => 'connection-token'), invalidate: vi.fn(),
   inspect: vi.fn(), catalog: vi.fn(),
+  readInstallation: vi.fn(), prepareInstalled: vi.fn(), getPrepared: vi.fn(), releasePrepared: vi.fn(async () => undefined),
 }));
 
 vi.mock('electron', () => ({ app: { getVersion: () => '1.0.0' } }));
 vi.mock('../../plugin-market/api.js', () => ({
   PluginMarketApi: class { catalog = mocks.catalog; },
 }));
-vi.mock('../../appSessionState.js', () => ({ getActiveDataOwnerPushStamp: mocks.owner }));
-vi.mock('../../authManager.js', () => ({
-  getAuthState: mocks.auth, refresh: mocks.refresh, onAuthStateChange: mocks.authListener,
+vi.mock('../../appSessionState.js', () => ({
+  getActiveDataOwnerPushStamp: mocks.owner, isAppSessionBoundaryPending: () => false, activeOwnerScopeKey: () => 'owner-1',
 }));
+vi.mock('../../authManager.js', () => ({
+  getAuthState: mocks.auth, refresh: mocks.refresh, onAuthStateChange: mocks.authListener, getActiveAuthRealm: mocks.realm,
+}));
+vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: mocks.fetch }));
 vi.mock('../../cindy-brain/index.js', () => ({
   getConnectionTokenProvider: () => ({ getToken: mocks.getToken, invalidate: mocks.invalidate }),
-  getGhostManager: () => ({ inspect: mocks.inspect }), sendToTrustedAppWindows: () => 1,
+  getGhostManager: () => ({ inspect: mocks.inspect }), sendToTrustedAppWindows: mocks.broadcast,
 }));
 vi.mock('../../cindy-brain/connectionAudienceResolver.js', () => ({
   isReservedConnectionPluginSlug: () => false,
@@ -31,6 +36,12 @@ vi.mock('../api.js', () => ({
   PluginPublisherApi: class {
     constructor(public deps: PluginPublisherApiDeps) {}
   },
+}));
+vi.mock('../../plugin-contributions/prepared.js', () => ({
+  readContributionInstallation: mocks.readInstallation,
+  prepareInstalledContribution: mocks.prepareInstalled,
+  getPreparedContribution: mocks.getPrepared,
+  releasePreparedContribution: mocks.releasePrepared,
 }));
 vi.mock('../orchestrator.js', () => ({
   PluginPublisherOrchestrator: class {},
@@ -224,10 +235,111 @@ describe('publisher old-token organization compatibility', () => {
   });
 });
 
-// Unit: publish is a new upload; keep strict inspection but expose the resource
-// rejection so authors can repair the HTML instead of retrying a generic failure.
 it('reports the invalid page when inspecting a new upload', async () => {
   (await host()).getPluginPublisherOrchestrator();
   mocks.inspect.mockResolvedValueOnce({ rejection: { code: 'file-invalid', reason: 'mcpApps.ui.resources 文件 ui/page.html 必须是包内普通文件且不超过 4194304 字节' } });
   await expect(dependencies().inspectPackage('/tmp/helper.cindy')).rejects.toThrow('mcpApps.ui.resources 文件 ui/page.html');
+});
+
+describe('publish targets reported to the Agent', () => {
+  it.each([
+    ['signed out', { isAuthenticated: false, user: null }, null],
+    ['personal', { isAuthenticated: true, user: { id: 'p-1', membershipKind: 'personal' } }, ['public']],
+    ['organization', member('acme'), ['organization', 'public']],
+    ['organization without a claimed namespace yet', member(null), ['organization', 'public']],
+    ['organization with an invalid namespace', member('Bad Slug!'), null],
+    ['unknown membership kind', { isAuthenticated: true, user: { id: 'x-1', membershipKind: 'guest' } }, null],
+  ])('%s', async (_name, state, expected) => {
+    mocks.auth.mockReturnValue(state);
+    expect((await host()).currentPublishTargets()).toEqual(expected);
+  });
+});
+
+describe('publishing an installed plugin to the organization from the UI', () => {
+  const destroyed = vi.fn(() => false);
+  const requester = { id: 7, isDestroyed: destroyed, mainFrame: {}, once: vi.fn(), on: vi.fn(), send: vi.fn() } as unknown as import('electron').WebContents;
+  const entry = { filePath: '/tmp/prepared/demo.cindy', pinned: false };
+  beforeEach(() => {
+    mocks.auth.mockReturnValue(member('acme'));
+    destroyed.mockReturnValue(false);
+    entry.pinned = false;
+    mocks.readInstallation.mockReturnValue({ source: { kind: 'local' } });
+    mocks.prepareInstalled.mockResolvedValue({ preparedId: 'prepared-1', ghostId: 'demo', sha256: 'a'.repeat(64) });
+    mocks.getPrepared.mockReturnValue(entry);
+  });
+
+  it('refuses a market installation without preparing or starting anything', async () => {
+    mocks.readInstallation.mockReturnValue({ source: { kind: 'public' } });
+    await expect((await host()).startInstalledPluginPublish('instance-1', undefined, requester))
+      .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(mocks.prepareInstalled).not.toHaveBeenCalled();
+    expect(mocks.start).not.toHaveBeenCalled();
+  });
+
+  it('refuses without an organization identity', async () => {
+    mocks.auth.mockReturnValue({ isAuthenticated: true, user: { id: 'p-1', membershipKind: 'personal' } });
+    await expect((await host()).startInstalledPluginPublish('instance-1', undefined, requester))
+      .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(mocks.readInstallation).not.toHaveBeenCalled();
+    expect(mocks.prepareInstalled).not.toHaveBeenCalled();
+  });
+
+  it('pins the prepared local package for the transfer and releases it when the transfer ends', async () => {
+    const result = await (await host()).startInstalledPluginPublish('instance-1', undefined, requester);
+    expect(result).toEqual({ transferId: 'transfer-1', uploadId: null });
+    expect(entry.pinned).toBe(true);
+    const [filePath, extras] = mocks.start.mock.calls[0] as unknown as [string, { sourceBinding: {
+      manifestId: string; packageSha256: string; onTerminal: () => Promise<void> } }];
+    expect(filePath).toBe('/tmp/prepared/demo.cindy');
+    expect(extras.sourceBinding).toMatchObject({ manifestId: 'demo', packageSha256: 'a'.repeat(64) });
+    expect(mocks.releasePrepared).not.toHaveBeenCalled();
+    await extras.sourceBinding.onTerminal();
+    expect(mocks.releasePrepared).toHaveBeenCalledWith('prepared-1');
+  });
+
+  it('requires reauthentication for an installed publish with a missing namespace', async () => {
+    mocks.auth.mockReturnValue(member());
+    await expect((await host()).startInstalledPluginPublish('instance-1', undefined, requester))
+      .rejects.toMatchObject({ code: 'ACCOUNT_REAUTH_REQUIRED' });
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    expect(mocks.start).not.toHaveBeenCalled();
+  });
+
+  it('uses the live organization lease when loading the installed publish audience', async () => {
+    await (await host()).startInstalledPluginPublish('instance-1', undefined, requester);
+    const audienceContext = mocks.start.mock.calls[0][1]?.sourceBinding?.network?.audienceContext;
+    assert(audienceContext);
+    const load = () => audienceContext({ ghostId: 'demo', orgSlug: 'acme' }, new AbortController().signal);
+    mocks.fetch.mockResolvedValueOnce({ exists: false });
+    await expect(load()).resolves.toMatchObject({ kind: 'editable', isNew: true });
+
+    mocks.fetch.mockImplementationOnce(async () => {
+      mocks.realm.mockReturnValueOnce('global');
+      return { exists: false };
+    });
+    await expect(load()).resolves.toEqual({ kind: 'locked' });
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a closed requester out of confirmation and cleans the artifact once', async () => {
+    await (await host()).startInstalledPluginPublish('instance-1', undefined, requester);
+    const [, transfer] = mocks.start.mock.calls[0] as unknown as [string, {
+      confirm: NonNullable<PluginPublisherOrchestratorDeps['confirm']>;
+      sourceBinding: { onTerminal(): Promise<void> };
+    }];
+    destroyed.mockReturnValue(true);
+    await expect(transfer.confirm({ orgSlug: 'acme', orgName: 'Acme', ghostId: 'demo',
+      name: 'Demo', version: '1', sizeBytes: 1 }, new AbortController().signal))
+      .resolves.toMatchObject({ confirmed: false });
+    await Promise.all([transfer.sourceBinding.onTerminal(), transfer.sourceBinding.onTerminal()]);
+    expect(mocks.broadcast).not.toHaveBeenCalled();
+    expect(mocks.releasePrepared).toHaveBeenCalledExactlyOnceWith('prepared-1');
+  });
+
+  it('releases the prepared package when the transfer cannot start', async () => {
+    mocks.start.mockImplementationOnce(() => { throw new Error('publisher unavailable'); });
+    await expect((await host()).startInstalledPluginPublish('instance-1', undefined, requester))
+      .rejects.toThrow('publisher unavailable');
+    expect(mocks.releasePrepared).toHaveBeenCalledWith('prepared-1');
+  });
 });

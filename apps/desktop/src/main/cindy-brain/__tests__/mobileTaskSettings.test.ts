@@ -17,7 +17,10 @@ const route = {
   effort: 'medium',
   fastMode: true,
 };
-function setup() {
+function setup(
+  validate: (config: PluginTaskConfig) => Promise<void> = async () => {},
+  pluginEngines: Parameters<typeof MobileTaskSettings['prototype']['read']> extends never ? never : Array<Record<string, unknown>> = [],
+) {
   let config: PluginTaskConfig = {
     workingDir: '/private/selected-directory',
     permissionMode: 'plan',
@@ -27,9 +30,10 @@ function setup() {
   const service = new MobileTaskSettings({
     read: () => config,
     write,
-    validate: async () => {},
+    validate,
     providers,
     agents: async () => ['codex'],
+    pluginEngines: () => pluginEngines as never,
   });
   return {
     service,
@@ -42,8 +46,6 @@ function setup() {
   };
 }
 describe('native mobile task preferences', () => {
-  // unit: the remote user settings use the same choices as the local picker;
-  // saving full access keeps the Host-owned directory and returns the saved mode.
   it('offers the ordinary three modes and persists an explicit full-access choice', async () => {
     const h = setup(), before = h.service.read('plugin', 'installed-1');
     expect(before.permissionModes).toEqual(['ask', 'auto', 'bypassPermissions']);
@@ -135,5 +137,81 @@ describe('native mobile task preferences', () => {
       ),
     ).rejects.toThrow('OWNER_CHANGED');
     expect(h.write).not.toHaveBeenCalled();
+  });
+  it('saves a remote run location without the Host catalog and clears it for a Host model', async () => {
+    const validate = vi.fn(async (_config: PluginTaskConfig) => {});
+    const h = setup(validate),
+      before = h.service.read('plugin', 'installed-1');
+    expect(before.remoteRoutes).toBe(true);
+    const remote = { ...route, providerId: 'only-on-share', agentDeviceId: 'share:abc' };
+    const saved = await h.service.update(
+      'plugin', 'installed-1', { expectedRevision: before.revision, model: remote }, () => {});
+    expect(h.providers).not.toHaveBeenCalled();
+    expect(validate).toHaveBeenLastCalledWith(expect.objectContaining({ agentDeviceId: 'share:abc' }));
+    expect(saved.config).toEqual({ ...remote, permissionMode: 'plan' });
+    const local = await h.service.update(
+      'plugin', 'installed-1', { expectedRevision: saved.revision, model: route }, () => {});
+    expect(local.config).toEqual({ ...route, permissionMode: 'plan' });
+    await expect(h.service.update('plugin', 'installed-1',
+      { expectedRevision: local.revision, model: { ...route, agentDeviceId: 'local' } }, () => {}))
+      .rejects.toThrow('PLUGIN_SETTINGS_INVALID');
+    const restored = await h.service.update('plugin', 'installed-1',
+      { expectedRevision: local.revision, model: remote }, () => {});
+    const reset = await h.service.update('plugin', 'installed-1',
+      { expectedRevision: restored.revision, model: null }, () => {});
+    expect(reset.config).toEqual({ permissionMode: 'plan' });
+  });
+  it('preserves the remote source in legacy model echoes and accepts an explicit same-named Host choice', async () => {
+    const h = setup(), remote = { ...route, agentDeviceId: 'share:abc' };
+    const saved = await h.service.update('plugin', 'installed-1',
+      { expectedRevision: h.service.read('plugin', 'installed-1').revision, model: remote }, () => {});
+    const permission = await h.service.update('plugin', 'installed-1',
+      { expectedRevision: saved.revision, model: route, permissionMode: 'auto' }, () => {});
+    expect(permission.config).toEqual({ ...remote, permissionMode: 'auto' });
+    const tuned = await h.service.update('plugin', 'installed-1',
+      { expectedRevision: permission.revision, model: { ...route, effort: 'high', fastMode: false } }, () => {});
+    expect(tuned.config).toEqual({ ...remote, effort: 'high', fastMode: false, permissionMode: 'auto' });
+    expect(h.providers).not.toHaveBeenCalled();
+    const local = await h.service.update('plugin', 'installed-1',
+      { expectedRevision: tuned.revision, model: { ...route, agentDeviceId: null } }, () => {});
+    expect(local.config).toEqual({ ...route, agentDeviceId: null, permissionMode: 'auto' });
+  });
+
+  it('saves validated plugin-engine (acp) routes and rejects invalid fastMode or provider prefix', async () => {
+    const validate = vi.fn(async () => {});
+    const h = setup(validate, [{
+      key: 'antigravity:agy',
+      providerId: 'acp-plugin:antigravity:agy',
+      ghostId: 'antigravity',
+      harnessId: 'agy',
+      name: 'Antigravity',
+      availability: { state: 'available' },
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high'] }],
+      permissionModes: [],
+      defaultPermissionMode: 'ask',
+    }]);
+    const before = h.service.read('plugin', 'installed-1');
+    const acp = {
+      agentKind: 'acp',
+      providerId: 'acp-plugin:antigravity:agy',
+      model: 'gemini-4-neon',
+      effort: 'high',
+      fastMode: false,
+    };
+    const saved = await h.service.update('plugin', 'installed-1',
+      { expectedRevision: before.revision, model: acp }, () => {});
+    expect(saved.config).toEqual({ ...acp, permissionMode: 'plan' });
+    const grouped = await h.service.update('plugin', 'installed-1',
+      { expectedRevision: saved.revision, model: { ...acp, modelGroup: 'dashen' } }, () => {});
+    expect(grouped.config).toEqual({ ...acp, modelGroup: 'dashen', permissionMode: 'plan' });
+    await expect(h.service.update('plugin', 'installed-1',
+      { expectedRevision: grouped.revision, model: { ...acp, fastMode: true } }, () => {}))
+      .rejects.toThrow('PLUGIN_SETTINGS_INVALID');
+    await expect(h.service.update('plugin', 'installed-1',
+      { expectedRevision: grouped.revision, model: { ...acp, providerId: 'openai' } }, () => {}))
+      .rejects.toThrow('PLUGIN_SETTINGS_INVALID');
+    await expect(h.service.update('plugin', 'installed-1',
+      { expectedRevision: grouped.revision, model: { ...acp, model: 'missing-model' } }, () => {}))
+      .rejects.toThrow('PLUGIN_MODEL_UNAVAILABLE');
   });
 });

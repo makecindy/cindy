@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
 
-// Issue #8954: real FileBodyView geometry in Chromium; jsdom selection tests do
-// not exercise wrapping or scrolling. A continuous path in a 180px pane used
-// to overflow horizontally. Short height also protects access to both ends.
-// Tier: opt-in UI integration, outside the unit suite.
 export default {
   name: 'file-body-error',
   entry: './fixture.tsx',
   viewport: { width: 180, height: 160 },
-  real: 'FileBodyView error branch, product typography, themes and translations',
+  real: 'useFileContent reloads, FileBodyView load/save error branches, product typography, themes and translations',
   notCovered: 'Filesystem/IPC, full sidebar interaction and OS clipboard; these require full mock-client acceptance',
   cases: {
+    'target-changed': {
+      about: 'Retargeting to a large remote file retains the dirty editor; rejected save explains how to reopen safely',
+      viewport: { width: 360, height: 320 },
+    },
     default: {
       about: 'Continuous Windows path wraps in a narrow pane and scrolls from start to end',
       data: { message: `Error: ENOENT: no such file or directory, realpath 'C:\\projects\\${'VeryLongDirectoryName'.repeat(12)}\\missing.txt'` },
@@ -26,6 +26,20 @@ export default {
     },
   },
   async check(page, ui) {
+    if (ui.case === 'target-changed') {
+      const editor = page.locator('.cm-content');
+      await editor.fill('Unsaved draft');
+      await ui.emit('file-event', { workdir: '/fixture', relPath: 'alias', type: 'change' });
+      assert.equal(await editor.textContent(), 'Unsaved draft');
+      await editor.press(ui.platform === 'darwin' ? 'Meta+s' : 'Control+s');
+      const alert = page.getByRole('alert');
+      await alert.waitFor({ state: 'visible' });
+      assert.equal(await alert.textContent(), await ui.t('ccAgent.workdirBrowse.fileBody.saveFailed', {
+        message: await ui.t('ccAgent.workdirBrowse.fileBody.targetChanged'),
+      }));
+      assert.equal(await editor.textContent(), 'Unsaved draft');
+      return;
+    }
     const viewport = page.locator('[data-error-viewport]');
     const error = viewport.locator(':scope > div');
     const geometry = await error.evaluate(el => {
@@ -69,8 +83,6 @@ export default {
       await ui.capture('scrolled-to-end');
       await error.evaluate(el => { el.scrollTop = 0; });
     }
-    // Use a real pointer gesture, not Range.addRange(), to catch inherited
-    // user-select:none. Triple click selects the whole error paragraph.
     const point = await error.evaluate(el => {
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
       const node = walker.nextNode();

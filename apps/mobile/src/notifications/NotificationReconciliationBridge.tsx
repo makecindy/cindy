@@ -9,7 +9,6 @@ import Notifications from './nativeNotifications';
 import { reconcileDeliveredNotifications } from './notificationReconciliation';
 import { isPushSupported } from './pushNotifications';
 
-/** Reconcile delivered IDs after foreground/reconnect; never infer read from Home pagination. */
 export function NotificationReconciliationBridge() {
   const auth = useAuth();
   const chat = useChatClient();
@@ -43,7 +42,7 @@ export function NotificationReconciliationBridge() {
                   assertCurrent: () => { if (!current()) throw new Error('NOTIFICATION_LIFETIME_ENDED'); },
                 });
                 if (result && Array.isArray(result.ids)) ids.push(...result.ids.map(id => `${auth.user?.id}:${id}`));
-              } catch { /* Task service failure must not block chat retirement. */ }
+              } catch { }
             }
             const messages = items.filter(item => item.chat);
             if (messages.length && current()) {
@@ -56,7 +55,7 @@ export function NotificationReconciliationBridge() {
                     { ids: own.map(item => item.id) }, undefined, abort.signal);
                   if (result?.recipientId === self && Array.isArray(result.ids)) ids.push(...result.ids.map(id => `${self}:${id}`));
                 }
-              } catch { /* Chat discovery/query failure must preserve task results and later batches. */ }
+              } catch { }
             }
             return ids;
           },
@@ -69,7 +68,7 @@ export function NotificationReconciliationBridge() {
             }
           },
         });
-      } catch { /* Offline/old servers retain notifications; a later foreground repairs. */ }
+      } catch { }
       finally { running = false; if (requested) { requested = false; schedule(); } }
     };
     const schedule = () => {

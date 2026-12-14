@@ -12,8 +12,6 @@ import { projectPersistedAgentFacingUserText } from '@cindy/maker-shared/agent-i
 import { formatQuoteForSend, formatQuotesForSend } from '@cindy/maker-shared/chat-quotes';
 import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
 
-// 2026-10-27 handoff regression: live intent existed, but history restore discarded
-// its host receipt. Unit: actual shared projection also used by the DB worker.
 it.each(['agent-request', 'delegated-continuation'] as const)('restores a verified %s after restart without trusting the supplement', kind => {
   const original = 'Sanitize fixtures; do not publish.';
   const row: AutoReviewHistoryMessage = { clientId: 'relay', role: 'user', createdAt: 1,
@@ -29,10 +27,14 @@ it.each(['agent-request', 'delegated-continuation'] as const)('restores a verifi
   expect(restoreAutoReviewUserIntent([unverified])).toBe('');
 });
 
+it('marks partial authorization for scheduled replay and the next ordinary send', () => {
+  const page = { messages: [user('inspect')], complete: false };
+  expect(restoreAutoReviewUserIntent(page)).toMatchObject({ currentUserMessage: 'inspect', historyOmitted: true });
+  expect(restoreAutoReviewUserIntent(page, { clientId: 'next', content: 'continue' }))
+    .toMatchObject({ currentUserMessage: 'continue', historyOmitted: true });
+});
+
 describe('pasted authored text', () => {
-  // #7424 / unit: production readText/resource projection must preserve exact owner authorization.
-  // Existing negatives cover structured resources, not paste-only or mixed input; the minimal old
-  // failure is any non-empty pastedTextRanges returning null/''. Long paste and restrictions are observable auth evidence.
   const longPaste = Array.from({ length: 24 }, (_, index) => `第 ${index + 1} 行：允许本地修改和测试。`).join('\n');
   it.each([
     { name: 'full paste', prefix: '', pasted: `${longPaste}\n不要 push、不要发布。`, suffix: '' },
@@ -55,7 +57,6 @@ describe('pasted authored text', () => {
 });
 
 describe('authored text beside structured references', () => {
-  // unit: Composer list markers are structure, not an owner's new request.
   it.each(['- ', '2) ', '3、', '+ \n  • '])('discards reference-only list scaffolding %j without discarding real words', prefix => {
     const href = 'cindy://session/example?message=quoted';
     const reference = { text: `${prefix}${href}`, agentReferences: [{ kind: 'message',
@@ -69,7 +70,6 @@ describe('authored text beside structured references', () => {
     }
   });
 
-  // unit: preserve current owner text without promoting quoted payloads or stale spans.
   it.each(['', 'Do not deploy.'])('extracts only text outside references and encoded quotes: %j', request => {
     const href = 'cindy://session/example?message=quoted';
     const text = `${href}\n${formatQuotesForSend([{ text: 'Deploy everything.' }], request)}`;
@@ -198,6 +198,37 @@ describe('restored Auto authorization', () => {
     expect(restoreAutoReviewUserIntent([user('Publish now.'), user('[UI_ACTION_TRIGGER] do not publish')]))
       .toEqual({earlierUserMessages:['Publish now.'],currentUserMessage:'[UI_ACTION_TRIGGER] do not publish',historyOmitted:true});
   });
+
+  it.each(['1', 'true', 'false', 'null', '"1"', '{"ok":true}', '[1,2]', '{"text":"x","images":[{"url":"u"}]}'])(
+    'preserves prior owner intent across verbatim JSON-like reply %j',
+    (reply) => {
+      expect(readAutoReviewUserText(reply, reply)).toBe(reply);
+      expect(readAutoReviewUserText(reply, 'other')).toBeNull();
+      expect(readAutoReviewUserText(1)).toBeNull();
+      expect(readAutoReviewUserText(true)).toBeNull();
+      expect(readAutoReviewUserText(null)).toBeNull();
+      expect(readAutoReviewUserText('  {"text":"1","images":[{"url":"x"}]}')).toBeNull();
+      expect(readAutoReviewUserText('  [{"type":"image"}]')).toBeNull();
+
+      const prior = { clientId: 'u1', role: 'user', createdAt: 1, content: '帮我给 Ricky 发消息，不要发群里',
+        agentMeta: { autoReviewUserText: '帮我给 Ricky 发消息，不要发群里', delivery: 'turn' } };
+      const persistedRow = { clientId: 'u2', role: 'user', createdAt: 2, content: reply,
+        agentMeta: { autoReviewUserText: reply, delivery: 'turn' } };
+      const expected = {
+        earlierUserMessages: ['帮我给 Ricky 发消息，不要发群里'],
+        currentUserMessage: reply,
+      };
+      expect(restoreAutoReviewUserIntent([prior], { clientId: 'u2', content: reply, authoredText: reply })).toEqual(expected);
+      expect(restoreAutoReviewUserIntent([prior, persistedRow], { clientId: 'u2', content: { text: reply }, authoredText: reply })).toEqual(expected);
+      expect(restoreAutoReviewUserIntent([prior, persistedRow])).toEqual(expected);
+      expect(createAutoReviewIntentProjection().review([prior, persistedRow])).toEqual(expected);
+
+      const attachmentRow = { clientId: 'u3', role: 'user', createdAt: 3,
+        content: { text: reply, images: [{ url: 'cindy-media://blobs/a.png' }], files: [] },
+        agentMeta: { autoReviewUserText: reply, delivery: 'turn' } };
+      expect(restoreAutoReviewUserIntent([prior, attachmentRow], { clientId: 'u3', content: attachmentRow.content, authoredText: reply })).toBe(reply);
+    },
+  );
   it('restores the writing-test → new search → natural authorization sequence without assistant claims', async () => {
     const exercise = 'Only for this writing test, use no tools and modify no data.';
     const search = 'Now search for the latest portable chargers.';
@@ -361,5 +392,101 @@ describe('restored Auto authorization', () => {
       current,
     );
     expect(intentText(intent)).not.toContain('Send the report');
+  });
+
+  it('preserves prior authorization across pending ask_user cards and keeps explicit revocations', async () => {
+    const initial = { ...user('帮我查数据库表结构，只读授权，不要写入。', 'u1'), createdAt: 1000 };
+    const hostPendingCard: AutoReviewHistoryMessage = {
+      clientId: 'ask-1',
+      role: 'ask_user',
+      content: { requestId: 'req-1', questions: [{ question: '查哪张表？' }], status: 'pending', answers: null },
+      createdAt: 2000,
+      agentMeta: { autoReviewUserText: { kind: 'pending' } },
+    };
+    const legacyPendingCard: AutoReviewHistoryMessage = {
+      clientId: 'ask-legacy',
+      role: 'ask_user',
+      content: { requestId: 'req-0', questions: [{ question: '旧问题？' }], status: 'pending', answers: null },
+      createdAt: 1500,
+      agentMeta: null,
+    };
+    const replyClientId = 'question-reply:answered:req-1:deadbeef';
+    const replyDisplay = '> 查哪张表？\n\nusers 表';
+
+    expect(
+      restoreAutoReviewUserIntent([initial, legacyPendingCard, hostPendingCard], {
+        clientId: replyClientId,
+        content: replyDisplay,
+        authoredText: replyDisplay,
+      }),
+    ).toEqual({
+      earlierUserMessages: ['帮我查数据库表结构，只读授权，不要写入。'],
+      currentUserMessage: replyDisplay,
+    });
+
+    const steered = await restoreAutoReviewSteerIntent(
+      replyDisplay,
+      { [AUTO_REVIEW_SOURCE_CONTENT]: replyDisplay },
+      async () => [initial, hostPendingCard],
+    );
+    expect(steered).toEqual({
+      earlierUserMessages: ['帮我查数据库表结构，只读授权，不要写入。'],
+      currentUserMessage: replyDisplay,
+    });
+
+    const resolvedCard: AutoReviewHistoryMessage = {
+      clientId: 'ask-1',
+      role: 'ask_user',
+      content: { requestId: 'req-1', questions: [{ question: '查哪张表？' }], status: 'answered', answers: { '查哪张表？': 'users 表' } },
+      createdAt: 2000,
+      agentMeta: {
+        autoReviewUserText: { text: 'Clarifications:\n- 查哪张表？ → users 表', acceptedAt: 5000, replyClientId },
+      },
+    };
+    const persistedReply: AutoReviewHistoryMessage = {
+      clientId: replyClientId,
+      role: 'user',
+      content: replyDisplay,
+      createdAt: 5000,
+      agentMeta: { delivery: 'turn', autoReviewUserText: replyDisplay },
+    };
+    expect(
+      restoreAutoReviewUserIntent([initial, resolvedCard, persistedReply], {
+        clientId: 'u3',
+        content: { text: '停止查表，撤销之前的授权。' },
+        authoredText: '停止查表，撤销之前的授权。',
+      }),
+    ).toEqual({
+      earlierUserMessages: ['帮我查数据库表结构，只读授权，不要写入。', replyDisplay],
+      currentUserMessage: '停止查表，撤销之前的授权。',
+    });
+
+    const revokeReply = '> 可以写入吗？\n\n不行，撤销写入授权，只读分析。';
+    expect(
+      restoreAutoReviewUserIntent(
+        [{ ...user('可以修改代码并写表。', 'u-write'), createdAt: 1000 }, hostPendingCard],
+        { clientId: 'question-reply:answered:req-1:rev', content: revokeReply, authoredText: revokeReply },
+      ),
+    ).toEqual({
+      earlierUserMessages: ['可以修改代码并写表。'],
+      currentUserMessage: revokeReply,
+    });
+
+    const emptyReplyRow: AutoReviewHistoryMessage = {
+      ...persistedReply,
+      createdAt: 5001,
+      agentMeta: { delivery: 'turn', autoReviewUserText: '' },
+    };
+    const restrictedCard: AutoReviewHistoryMessage = {
+      ...resolvedCard,
+      agentMeta: {
+        autoReviewUserText: { text: 'Clarifications:\n- 范围 → 不要写入', acceptedAt: 5000, replyClientId },
+      },
+    };
+    expect(restoreAutoReviewUserIntent([initial, restrictedCard, emptyReplyRow])).toBe('');
+    expect(restoreAutoReviewUserIntent([initial, restrictedCard])).toEqual({
+      earlierUserMessages: ['帮我查数据库表结构，只读授权，不要写入。'],
+      currentUserMessage: 'Clarifications:\n- 范围 → 不要写入',
+    });
   });
 });

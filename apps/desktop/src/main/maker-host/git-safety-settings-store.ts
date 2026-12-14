@@ -1,13 +1,4 @@
-/**
- * git-safety-settings-store —— Git safety workflow machine settings.
- *
- * File: <userData>/git-safety-settings.json
- *   { "mode": "existing-git" }
- *
- * New installs snapshot existing Git projects without initializing empty
- * folders. The override file stores only customized fields, so future default
- * changes can flow to users who never changed the setting.
- */
+import { validateAdditionalSettingsOverrides } from '../../shared/settingsEditableCatalog.js';
 
 import { getUserDataDir } from '../userDataPath.js';
 import path from 'node:path';
@@ -19,15 +10,20 @@ import {
   type OverrideSettingsState,
 } from './override-settings-file.js';
 
+import { inspectSettingsFile, isSettingBoolean, validateOptionalSettingsFields } from './settings-inspection.js';
+
 const log = desktopMakerLogger.child('git-safety-settings-store');
 
 export type GitSafetyMode = 'off' | 'existing-git' | 'all-projects';
+export function inspectGitSafetySettings() {
+  return inspectSettingsFile({ filePath: settingsFilePath, defaults: derive(DEFAULTS), normalize: raw => derive(normalize(raw)),
+    validate: (raw) => validateOptionalSettingsFields(raw, { mode: value => ['off', 'existing-git', 'all-projects'].includes(String(value)), autoSnapshotEnabled: isSettingBoolean }),
+  });
+}
 
 export interface GitSafetySettings {
   mode: GitSafetyMode;
-  /** Derived compatibility field for existing snapshot consumers. */
   autoSnapshotEnabled: boolean;
-  /** Whether an empty local non-Git project may be bootstrapped. */
   autoInitProjectGit: boolean;
 }
 
@@ -82,8 +78,6 @@ function mergeOverrides({
 }): Record<string, unknown> {
   const updated = { ...overrides };
   if (Object.prototype.hasOwnProperty.call(patch, 'mode')) {
-    // Keep an explicit selection even when it matches today's default. This
-    // preserves the user's choice if the default changes in a later release.
     updated.mode = next.mode;
     delete updated.autoSnapshotEnabled;
   }
@@ -91,6 +85,7 @@ function mergeOverrides({
 }
 
 const store = createOverrideSettingsFile<PersistedGitSafetySettings>({
+  validateOverrides: raw => validateAdditionalSettingsOverrides('gitSafety', raw),
   filePath: settingsFilePath,
   defaults: DEFAULTS,
   normalize,
@@ -100,10 +95,12 @@ const store = createOverrideSettingsFile<PersistedGitSafetySettings>({
 });
 
 export function readGitSafetySettings(): GitSafetySettings {
+  store.invalidateIfChanged();
   return derive(store.read());
 }
 
 export function readGitSafetySettingsState(): OverrideSettingsState<GitSafetySettings> {
+  store.invalidateIfChanged();
   const state = store.readState();
   return {
     ...state,
@@ -115,12 +112,12 @@ export function readGitSafetySettingsState(): OverrideSettingsState<GitSafetySet
 export function writeGitSafetyMode(
   mode: GitSafetyMode,
 ): OverrideSettingsState<GitSafetySettings> {
+  store.invalidateIfChanged();
   store.writePatch({ mode });
   log.info('git safety setting written', { mode });
   return readGitSafetySettingsState();
 }
 
-/** Compatibility for callers still sending the old boolean during migration. */
 export function writeGitSafetyAutoSnapshotEnabled(
   autoSnapshotEnabled: boolean,
 ): OverrideSettingsState<GitSafetySettings> {
@@ -133,5 +130,5 @@ export function resetGitSafetySettings(): GitSafetySettings {
 
 export const __testing = { mergeOverrides, normalize };
 
-/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
 export const gitSafetyPortableSettings = portableOverrideSettings(store);
+export function getGitSafetySettingsStore() { return store; }

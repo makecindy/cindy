@@ -77,11 +77,6 @@ export interface WechatCompatibilityPolicyOptions {
   fetchTimeoutMs?: number;
 }
 
-/**
- * Production values intentionally live in source instead of environment or
- * remote endpoint configuration. A release may populate these only after the
- * independent signing key and immutable HTTPS location have been provisioned.
- */
 export const WECHAT_COMPATIBILITY_POLICY_PRODUCTION_CONFIG = Object.freeze({
   manifestUrl: null,
   publicKeySpkiBase64: null,

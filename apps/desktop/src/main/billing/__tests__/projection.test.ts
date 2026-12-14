@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { BILLING_CURRENCY } from '../../../shared/billingCurrency.js';
 
 import {
   projectBillingCatalog,
@@ -7,8 +8,13 @@ import {
   projectBillingPaymentHistory,
   projectBillingPaymentOrder,
   projectBillingPlanChange,
+  projectGiftCardPurchasePolicy,
   projectModelAccessBalance,
   projectModelAccessCreditUsage,
+  projectPurchasedGiftCardCode,
+  isPurchasedGiftCardCursor,
+  isPurchasedGiftCardId,
+  projectPurchasedGiftCardList,
 } from '../projection.js';
 
 const now = '2026-07-23T12:00:00.000Z';
@@ -26,9 +32,9 @@ function historyRecord(overrides: Record<string, unknown> = {}) {
 
 describe('paid history projection', () => {
   it('projects settled invoice data and removes private provider fields', () => {
-    const record = historyRecord();
+    const record = historyRecord({ quantity: 1 });
     expect(projectBillingPaymentHistory({ records: [{ ...record, providerSnapshot: { private: true } }], nextCursor: 'next_page' }))
-      .toEqual({ records: [record], nextCursor: 'next_page' });
+      .toEqual({ records: [{ ...record, refundRequest: null }], nextCursor: 'next_page' });
   });
 
   it('preserves legacy unknown amounts and payment times', () => {
@@ -36,7 +42,20 @@ describe('paid history projection', () => {
       amountPaidMinor: null, amount: null, paidAt: null, productName: null,
       refundSummary: { status: null, refundedMinor: 100, refundedAmount: '1.00' },
     });
-    expect(projectBillingPaymentHistory({ records: [record], nextCursor: null }).records).toEqual([record]);
+    expect(projectBillingPaymentHistory({ records: [record], nextCursor: null }).records)
+      .toEqual([{ ...record, quantity: 1, refundRequest: null }]);
+  });
+
+  it('keeps gift card orders with their card count and refuses one without a count', () => {
+    const giftCard = historyRecord({
+      recordId: 'GIFT_CARD:order_9', sourceType: 'GIFT_CARD', sourceId: 'order_9', subscriptionId: null,
+      billingReason: null, periodStartAt: null, periodEndAt: null, quantity: 2,
+    });
+    expect(projectBillingPaymentHistory({ records: [giftCard], nextCursor: null }).records[0])
+      .toMatchObject({ sourceType: 'GIFT_CARD', quantity: 2 });
+    expect(() => projectBillingPaymentHistory({
+      records: [{ ...giftCard, quantity: undefined }], nextCursor: null,
+    })).toThrow();
   });
 
   it('accepts older history responses without a transaction reference', () => {
@@ -51,6 +70,26 @@ describe('paid history projection', () => {
     { refundSummary: { status: 'REFUNDED', refundedMinor: -1, refundedAmount: '0' } },
   ])('fails the entire page rather than silently dropping a malformed paid record: %j', (overrides) => {
     expect(() => projectBillingPaymentHistory({ records: [historyRecord(), historyRecord(overrides)], nextCursor: null })).toThrow();
+  });
+
+  it('attaches the latest refund request and degrades an unknown one to none', () => {
+    const request = {
+      id: 'rr_1', sourceType: 'SUBSCRIPTION_INVOICE', sourceId: 'invoice_1', status: 'REJECTED', reason: '不需要了',
+      message: '该账单已使用大部分额度', refundedAmount: null, createdAt: now, updatedAt: now,
+    };
+    const page = projectBillingPaymentHistory({
+      records: [
+        historyRecord({ refundRequest: request }),
+        historyRecord({ recordId: 'CREDIT_TOPUP:o2', sourceType: 'CREDIT_TOPUP', sourceId: 'o2', refundRequest: { ...request, status: 'LATER_STATE' } }),
+        historyRecord({ recordId: 'CREDIT_TOPUP:o3', sourceType: 'CREDIT_TOPUP', sourceId: 'o3' }),
+      ],
+      nextCursor: null,
+    });
+    expect(page.records.map((record) => record.refundRequest)).toEqual([
+      { id: 'rr_1', status: 'REJECTED', reason: '不需要了', message: '该账单已使用大部分额度', refundedAmount: null, createdAt: now, updatedAt: now },
+      null,
+      null,
+    ]);
   });
 
   it('rejects unbounded cursors at the main-process boundary', () => {
@@ -134,6 +173,7 @@ describe('billing response projection', () => {
           {
             grantId: 'welcome',
             displayName: 'Welcome',
+            source: { type: 'subscription_rollover' },
             originalAmount: '2',
             usedAmount: '1',
             remainingAmount: '1',
@@ -144,6 +184,7 @@ describe('billing response projection', () => {
           {
             grantId: 'expired',
             displayName: null,
+            source: null,
             originalAmount: '5',
             usedAmount: '1.25',
             remainingAmount: '0',
@@ -176,6 +217,7 @@ describe('billing response projection', () => {
         {
           grantId: 'welcome',
           displayName: 'Welcome',
+          source: { type: 'subscription_rollover' },
           originalAmount: '2',
           usedAmount: '1',
           remainingAmount: '1',
@@ -185,6 +227,7 @@ describe('billing response projection', () => {
         {
           grantId: 'expired',
           displayName: null,
+          source: null,
           originalAmount: '5',
           usedAmount: '1.25',
           remainingAmount: '0',
@@ -207,6 +250,55 @@ describe('billing response projection', () => {
       scale: 9,
       observedAt: '2026-07-23T12:00:00.123456789Z',
     });
+  });
+
+  it('keeps rollover and gift card objects while dropping string and malformed sources', () => {
+    const grant = (grantId: string, source: unknown) => ({
+      grantId,
+      displayName: null,
+      originalAmount: '1',
+      usedAmount: '0',
+      remainingAmount: '1',
+      expiresAt: '2026-08-01T00:00:00Z',
+      state: 'active',
+      ...(source === undefined ? {} : { source }),
+    });
+    const sources: unknown[] = [
+      { type: 'gift_card', senderName: 'Cindy Team', cardId: 'internal' },
+      undefined,
+      null,
+      { type: 'coupon', senderName: 'Someone' },
+      { type: 'gift_card', senderName: '' },
+      { type: 'gift_card', senderName: 'x'.repeat(81) },
+      { type: 'gift_card' },
+      'gift_card',
+      'subscription_rollover',
+      { type: 'subscription_rollover', cardId: 'internal' },
+      'x'.repeat(4096),
+    ];
+    const usage = projectModelAccessCreditUsage({
+      available: String(sources.length),
+      plan: { remaining: '0', used: '0', total: '0' },
+      purchased: { remaining: '0', used: '0', total: '0' },
+      promotional: { remaining: String(sources.length), used: '0', total: String(sources.length) },
+      promotionalGrants: sources.map((source, index) => grant(`grant-${index}`, source)),
+      promotionalGrantsComplete: true,
+      promotionalGrantConsistency: 'OBSERVED',
+      ledgerUpdatedAt: null,
+      scale: 9,
+      observedAt: '2026-07-23T12:00:00Z',
+    });
+
+    expect(usage.promotionalGrants[0].source).toEqual({ type: 'gift_card', senderName: 'Cindy Team' });
+    expect(usage.promotionalGrants[2].source).toBeNull();
+    expect(usage.promotionalGrants[9].source).toEqual({ type: 'subscription_rollover' });
+    for (const projected of [
+      usage.promotionalGrants[1],
+      ...usage.promotionalGrants.slice(3, 9),
+      usage.promotionalGrants[10],
+    ]) {
+      expect(projected).not.toHaveProperty('source');
+    }
   });
 
   it('rejects inconsistent pool identities and dishonest promotional histories', () => {
@@ -968,5 +1060,225 @@ describe('plan change projection', () => {
       }),
     });
     expect(projected.subscription?.pendingPlanChange).toMatchObject({ targetPlan: null });
+  });
+});
+
+describe('gift card purchase projection', () => {
+  const giftCardProduct = (offers: unknown[]) => ({
+    code: 'gift_card', name: 'Cindy 礼品卡', kind: 'GIFT_CARD', level: null, sortOrder: 3, offers,
+  });
+  const giftOffer = (overrides: Record<string, unknown> = {}) => ({
+    code: 'gift_card_100', name: null, interval: null, currency: 'cny', amount: '100',
+    minAmount: null, maxAmount: null, creditAmount: '100', rolloverCap: null,
+    salesState: 'AVAILABLE', purchasable: true, unavailableReason: null,
+    purchaseOptions: [{ id: 'listing_alipay', provider: 'alipay', capability: 'ONE_TIME_PAYMENT', paymentAction: 'QR_CODE' }],
+    ...overrides,
+  });
+
+  it('keeps fixed and buyer-entered gift card amounts and drops offers whose credit differs from the face value', () => {
+    const catalog = projectBillingCatalog({
+      products: [giftCardProduct([
+        giftOffer(),
+        giftOffer({ code: 'gift_card_200', amount: '200', creditAmount: '200.000000000' }),
+        giftOffer({ code: 'gift_card_odd', creditAmount: '120' }),
+        giftOffer({ code: 'gift_card_custom', amount: null, creditAmount: null, minAmount: '100', maxAmount: '500' }),
+        giftOffer({ code: 'gift_card_custom_odd', amount: null, creditAmount: '100', minAmount: '100', maxAmount: '500' }),
+        giftOffer({ code: 'gift_card_sub_cent', amount: '20.001', creditAmount: '20.001' }),
+        giftOffer({ code: 'gift_card_custom_sub_cent', amount: null, creditAmount: null, minAmount: '1.005', maxAmount: '500' }),
+        giftOffer({ code: 'gift_card_custom_long', amount: null, creditAmount: null, minAmount: '100.500000000', maxAmount: '500' }),
+        giftOffer({ code: 'gift_card_huge', amount: '1234567890123', creditAmount: '1234567890123' }),
+        giftOffer({ code: 'gift_card_zero', amount: '0', creditAmount: '0.00' }),
+        giftOffer({ code: 'gift_card_custom_zero', amount: null, creditAmount: null, minAmount: '0', maxAmount: '500' }),
+      ])],
+    });
+    expect(catalog.products).toHaveLength(1);
+    expect(catalog.products[0]).toMatchObject({ kind: 'GIFT_CARD', level: null });
+    expect(catalog.products[0]!.offers.map((offer) => offer.code))
+      .toEqual(['gift_card_100', 'gift_card_200', 'gift_card_custom', 'gift_card_custom_long']);
+    expect(catalog.products[0]!.offers[2]).toMatchObject({ amount: null, minAmount: '100', maxAmount: '500' });
+    expect(catalog.products[0]!.offers[0]!.purchaseOptions[0]).toMatchObject({ capability: 'ONE_TIME_PAYMENT' });
+  });
+
+  it('carries the product kind and card count on orders and fails closed on an unknown kind', () => {
+    const giftOrder = (overrides: Record<string, unknown> = {}) =>
+      order({ productKind: 'GIFT_CARD', quantity: 3, currency: BILLING_CURRENCY, ...overrides });
+    expect(projectBillingPaymentOrder(giftOrder()))
+      .toMatchObject({ productKind: 'GIFT_CARD', quantity: 3 });
+    expect(projectBillingPaymentOrder(order())).not.toHaveProperty('productKind');
+    expect(() => projectBillingPaymentOrder(order({ productKind: 'VOUCHER' }))).toThrow();
+    expect(() => projectBillingPaymentOrder(giftOrder({ quantity: 0 }))).toThrow();
+    expect(() => projectBillingPaymentOrder(giftOrder({ quantity: undefined }))).toThrow();
+    expect(() => projectBillingPaymentOrder(giftOrder({ currency: BILLING_CURRENCY === 'usd' ? 'eur' : 'usd' }))).toThrow();
+  });
+
+  it('reads the purchase limits with the gift card currency casing and never offers more than the window allows', () => {
+    expect(projectGiftCardPurchasePolicy({
+      currency: 'CNY', dailyLimit: 5, windowHours: 24, remaining: 9, maxQuantityPerOrder: 5,
+      maxOrderAmount: '1000', minFaceValue: '100', maxFaceValue: '1000',
+      faces: ['cindy', 'cat', '../x'], maxSenderNameLength: 40, maxMessageLength: 120,
+    })).toEqual({
+      currency: 'cny', dailyLimit: 5, windowHours: 24, remaining: 5, maxQuantityPerOrder: 5,
+      maxOrderAmount: '1000', minFaceValue: '100', maxFaceValue: '1000',
+      faces: ['cindy', 'cat'], faceCatalog: [], maxSenderNameLength: 40, maxMessageLength: 120, emailCooldownSeconds: null,
+    });
+    expect(projectGiftCardPurchasePolicy({
+      currency: 'CNY', dailyLimit: 5, windowHours: 24, remaining: 5, maxQuantityPerOrder: 5,
+      maxOrderAmount: '1000', faces: ['cindy'], maxSenderNameLength: 40, maxMessageLength: 120,
+    })).toMatchObject({ minFaceValue: null, maxFaceValue: null, emailCooldownSeconds: null });
+    expect(projectGiftCardPurchasePolicy({
+      currency: 'CNY', dailyLimit: 5, windowHours: 24, remaining: 5, maxQuantityPerOrder: 5,
+      maxOrderAmount: '1000', emailCooldownSeconds: 60, faces: ['cindy'], maxSenderNameLength: 40, maxMessageLength: 120,
+    })).toMatchObject({ emailCooldownSeconds: 60 });
+    expect(() => projectGiftCardPurchasePolicy({ currency: 'USD', dailyLimit: 5 })).toThrow();
+    const base = {
+      currency: 'CNY', dailyLimit: 5, windowHours: 24, remaining: 5, maxQuantityPerOrder: 5,
+      maxOrderAmount: '1000', faces: ['cindy'], maxSenderNameLength: 40, maxMessageLength: 120,
+    };
+    for (const malformed of [
+      { minFaceValue: 'abc' }, { maxFaceValue: 100 }, { minFaceValue: '1.005' }, { maxOrderAmount: '1000.001' },
+      { maxOrderAmount: '1234567890123' }, { maxOrderAmount: '0' }, { minFaceValue: '0.00' },
+      { emailCooldownSeconds: -1 }, { emailCooldownSeconds: 1.5 },
+    ]) {
+      expect(() => projectGiftCardPurchasePolicy({ ...base, ...malformed })).toThrow();
+    }
+    expect(projectGiftCardPurchasePolicy({ ...base, maxOrderAmount: '1000.000000000' })).toMatchObject({ maxOrderAmount: '1000.000000000' });
+    expect(projectGiftCardPurchasePolicy({ ...base, emailCooldownSeconds: 0 })).toMatchObject({ emailCooldownSeconds: 0 });
+    expect(projectGiftCardPurchasePolicy({ ...base, minFaceValue: null, maxFaceValue: null }))
+      .toMatchObject({ minFaceValue: null, maxFaceValue: null });
+  });
+
+  const purchasedCard = (overrides: Record<string, unknown> = {}) => ({
+    cardId: 'card_1', orderId: 'order_9', faceCode: 'cat', amount: '100', currency: BILLING_CURRENCY.toUpperCase(),
+    senderName: '小鱼', message: null, codeTail: '7KQ2', status: 'UNCLAIMED',
+    claimedAt: null, claimedByName: null, purchasedAt: now, ...overrides,
+  });
+
+  it('reads server card faces and drops only the face details it cannot draw', () => {
+    const snow = {
+      code: 'snow',
+      names: { en: 'Snow · Night', 'zh-CN': '雪 · 夜色' },
+      imageUrl: 'https://model-access.example.com/api/public/gift-cards/faces/snow.webp?v=0123456789ab',
+      amount: { x: 80, baseline: 676, size: 228, maxWidth: 480, color: '#F3EDE2' },
+    };
+    const policy = projectGiftCardPurchasePolicy({
+      currency: 'CNY', dailyLimit: 5, windowHours: 24, remaining: 5, maxQuantityPerOrder: 5,
+      maxOrderAmount: '1000', faces: ['snow', 'cindy'], maxSenderNameLength: 40, maxMessageLength: 120,
+      faceCatalog: [snow, { ...snow, code: 'cindy', imageUrl: 'javascript:alert(1)' }, { ...snow, code: 'leap' }, snow],
+    });
+    expect(policy.faces).toEqual(['snow', 'cindy']);
+    expect(policy.faceCatalog).toEqual([snow]);
+    const list = projectPurchasedGiftCardList({
+      cards: [
+        purchasedCard({ faceCode: 'snow', face: snow }),
+        purchasedCard({ cardId: 'card_2', face: { ...snow, code: 'cat', amount: { ...snow.amount, color: 'red' } } }),
+        purchasedCard({ cardId: 'card_3', face: snow }),
+      ],
+      nextCursor: null,
+    });
+    expect(list.cards.map((card) => [card.cardId, card.faceCode, card.face])).toEqual([
+      ['card_1', 'snow', snow],
+      ['card_2', 'cat', null],
+      ['card_3', 'cat', null],
+    ]);
+  });
+
+  it('shows the claimer name only for cards someone else claimed', () => {
+    const list = projectPurchasedGiftCardList({
+      cards: [
+        purchasedCard({ status: 'CLAIMED', claimedAt: now, claimedByName: '阿杰' }),
+        purchasedCard({ cardId: 'card_2', status: 'REDEEMED_BY_YOU', claimedAt: now, claimedByName: '小鱼' }),
+        purchasedCard({ cardId: 'card_1' }),
+      ],
+      nextCursor: 'next.page_1',
+    });
+    expect(list.cards.map((card) => [card.cardId, card.claimedByName, card.currency])).toEqual([
+      ['card_1', '阿杰', BILLING_CURRENCY],
+      ['card_2', null, BILLING_CURRENCY],
+    ]);
+    expect(list.nextCursor).toBe('next.page_1');
+    expect(isPurchasedGiftCardCursor(list.nextCursor)).toBe(true);
+    for (const cursor of ['abc=', 'a/b', 'x'.repeat(513), '']) {
+      expect(() => projectPurchasedGiftCardList({ cards: [], nextCursor: cursor })).toThrow();
+      expect(isPurchasedGiftCardCursor(cursor)).toBe(false);
+    }
+    expect(() => projectPurchasedGiftCardList({ cards: [purchasedCard({ status: 'SOLD' })], nextCursor: null })).toThrow();
+    expect(() => projectPurchasedGiftCardList({ cards: [purchasedCard({ amount: '1.005' })], nextCursor: null })).toThrow();
+    expect(() => projectPurchasedGiftCardList({ cards: [purchasedCard({ currency: 'EUR' })], nextCursor: null })).toThrow();
+    expect(() => projectPurchasedGiftCardList({ cards: [purchasedCard({ amount: '1234567890123' })], nextCursor: null })).toThrow();
+    expect(() => projectPurchasedGiftCardList({ cards: [purchasedCard({ amount: '0' })], nextCursor: null })).toThrow();
+    expect(isPurchasedGiftCardId('card_1') && isPurchasedGiftCardId('3f2b8c1e-0a4d-4c55-9f1e-2b7d9c0e6a11')).toBe(true);
+    expect(() => projectPurchasedGiftCardList({ cards: [purchasedCard({ cardId: '../card_1' })], nextCursor: null })).toThrow();
+    expect(projectPurchasedGiftCardList({ cards: [purchasedCard({ amount: '100.500000000' })], nextCursor: null })
+      .cards.map((card) => card.amount)).toEqual(['100.500000000']);
+    expect(projectPurchasedGiftCardList({ cards: [purchasedCard({ status: 'ON_HOLD' })], nextCursor: null })
+      .cards.map((card) => card.status)).toEqual(['ON_HOLD']);
+  });
+
+  it('reads the email delivery, tells whether the server can send by email, and rejects a malformed one', () => {
+    const email = {
+      recipient: 'friend@example.com', status: 'SENT',
+      updatedAt: '2026-11-19T08:05:00.000Z', nextAvailableAt: '2026-11-19T08:06:00.000Z',
+    };
+    const list = projectPurchasedGiftCardList({
+      cards: [
+        purchasedCard({ email }),
+        purchasedCard({ cardId: 'card_4', email: null }),
+      ],
+      nextCursor: null,
+    });
+    expect(list.cards.map((card) => card.email?.status ?? null)).toEqual(['SENT', null]);
+    expect(list.emailSupported).toBe(true);
+    for (const malformed of [{ ...email, status: 'BOUNCED' }, { ...email, nextAvailableAt: 'soon' }, 'sent']) {
+      expect(() => projectPurchasedGiftCardList({ cards: [purchasedCard({ email: malformed })], nextCursor: null }))
+        .toThrow();
+    }
+    expect(projectPurchasedGiftCardList({ cards: [purchasedCard()], nextCursor: null }))
+      .toMatchObject({ emailSupported: false, cards: [{ email: null }] });
+    expect(projectPurchasedGiftCardList({ cards: [], nextCursor: null }).emailSupported).toBe(false);
+  });
+
+  it('accepts only a well-formed redeem code and returns it in display form', () => {
+    expect(projectPurchasedGiftCardCode({ code: 'c012-3456-789a-bcde' })).toEqual({ code: 'C012-3456-789A-BCDE' });
+    expect(() => projectPurchasedGiftCardCode({ code: 'C012-3456' })).toThrow();
+  });
+
+  it('projects taxInvoice records, sets taxInvoiceSupported when present, and rejects malformed invoices', () => {
+    const taxInvoice = {
+      id: 'inv_1',
+      sourceType: 'SUBSCRIPTION_INVOICE',
+      sourceId: 'invoice_1',
+      status: 'ISSUED',
+      titleType: 'personal',
+      title: '张三',
+      deliveryEmail: 'user@example.com',
+      amount: '11.00',
+      currency: 'cny',
+      invoiceNumber: '26120400000000000001',
+      issuedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const projected = projectBillingPaymentHistory({
+      records: [
+        historyRecord({ quantity: 1, taxInvoice }),
+        historyRecord({ recordId: 'CREDIT_TOPUP:ord_2', sourceType: 'CREDIT_TOPUP', sourceId: 'ord_2', quantity: 1, taxInvoice: null }),
+      ],
+      nextCursor: null,
+    });
+    expect(projected.taxInvoiceSupported).toBe(true);
+    expect(projected.records[0]?.taxInvoice).toEqual(taxInvoice);
+    expect(projected.records[1]?.taxInvoice).toBeNull();
+
+    const legacy = projectBillingPaymentHistory({
+      records: [historyRecord({ quantity: 1 })],
+      nextCursor: null,
+    });
+    expect(legacy.taxInvoiceSupported).toBeUndefined();
+    expect(legacy.records[0]?.taxInvoice).toBeUndefined();
+
+    expect(() => projectBillingPaymentHistory({
+      records: [historyRecord({ quantity: 1, taxInvoice: { ...taxInvoice, status: 'UNKNOWN' } })],
+      nextCursor: null,
+    })).toThrow();
   });
 });

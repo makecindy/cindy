@@ -137,9 +137,6 @@ it('holds a synthesis response that arrives during noise and cancels a suspended
   expect(TestAudioContext.latest.state).toBe('closed');
 });
 
-// Unit regression: transport can now deliver a complete MP3. Old coverage only
-// supplied PCM; compressed bytes must decode at their actual rate and never play
-// after cancellation, including a late browser decoder result.
 function decodedAudio() {
   return {
     duration: 0.1, length: 4800, sampleRate: 48000, numberOfChannels: 2,

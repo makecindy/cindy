@@ -72,7 +72,6 @@ export function rejectedPublishedReviewFromVersions(
   const rejected = latestRejectedVersionFromVersions(versions);
   if (!rejected) return null;
   const latest = latestVersion?.trim() ?? '';
-  // On a first publication, latestVersion is the rejected version itself, not an approved market version.
   const isRejectedFirstVersion = rejected.version === latest
     && normalizeScanStatus(latestVersionStatus ?? '') === 'rejected'
     && (versions ?? []).some((item) => readStringField(item, 'version') === latest

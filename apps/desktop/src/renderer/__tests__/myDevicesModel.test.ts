@@ -8,8 +8,6 @@ import {
 } from '@/components/settings/myDevicesModel';
 
 describe('canBeControlledPlatform（手机不展示「我控制它」）', () => {
-  // App routing: a Mac running another App is a controller, not another Cindy
-  // computer. Existing platform-only coverage missed this input. Unit.
   it.each([undefined, 'cindy', 'cindy-friend', 'other-app'])('app=%s preserves legacy Cindy and hides computer controls for other Apps', app => {
     expect(canBeControlledPlatform('darwin', app)).toBe(app === undefined || app === 'cindy');
   });
@@ -75,5 +73,7 @@ describe('resolveActiveConnectionIssue（本机卡片的原因行）', () => {
     expect(resolveActiveConnectionIssue('connecting', authFailed)).toBe(authFailed);
     expect(resolveActiveConnectionIssue('online', authFailed)).toBeNull();
     expect(resolveActiveConnectionIssue('online', unstable)).toBe(unstable);
+    const relayDown = { kind: 'agent-net-relay-down' as const };
+    expect(resolveActiveConnectionIssue('online', relayDown)).toBe(relayDown);
   });
 });

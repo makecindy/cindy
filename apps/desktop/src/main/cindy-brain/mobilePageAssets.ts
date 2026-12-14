@@ -15,7 +15,7 @@ import {
 } from './ghostContentTree.js';
 import { ghostFileMime } from './runtime/ghostFiles.js';
 
-const CHUNK_BYTES = 48 * 1024; // Divisible by 3: mobile can join independently encoded chunks.
+const CHUNK_BYTES = 48 * 1024;
 const snapshots = new WeakMap<PluginPageFile, { stat: BigIntStats; root: string }>();
 const WEB_FILE = /\.(?:html|js|mjs|css|json|txt|png|jpe?g|gif|webp|svg|ico|woff2?)$/i;
 

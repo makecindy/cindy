@@ -1,40 +1,50 @@
+import { profileReleaseFixture } from '../test-support/profile-release-fixture.mjs';
+import { bindHostProfileServices } from './profile-services.ts';
+import { releaseFailure } from './profile-hold.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { readMemorySettings, createHostMemoryManager } from './memory.mjs';
+import { createRequire } from 'node:module';
+
+import { createHostMemoryManager, attachAgentsToMakerMemory } from './memory.ts';
+import { readHostMemorySettings } from './memory-settings.ts';
+import { commitHostMemorySettings } from './memory-settings.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { beginAppSessionBoundary } from '../../../desktop/src/main/appSessionState.ts';
+import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.ts';
+import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
+import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { createHostAutoReview } from './auto-review.ts';
+import { hostOutbound } from '../outbound.mjs';
+import { getModelAccessCredentialsStore } from '../../../desktop/src/main/model-access/credentialsStore.ts';
+import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
+import { setModelsDisabled } from '../../../desktop/src/main/maker-host/model-disable-store.ts';
 
-/**
- * The toggle decides whether cindy_memory is registered at all, so a corrupt or
- * partial file must fall back to the defaults instead of disabling memory.
- */
-test('reads the owner memory settings, defaulting missing or corrupt fields', () => {
+const require = createRequire(new URL('../../../desktop/package.json', import.meta.url));
+const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
+
+test('runtime reads fail closed without a cloud migration receipt or with corrupt settings', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-memory-settings-'));
   try {
     const file = path.join(root, 'memory-settings.json');
-    assert.deepEqual(readMemorySettings(root), { maker: true, claudeCode: true, codex: true, pi: true });
-
-    fs.writeFileSync(file, JSON.stringify({ maker: false }));
-    assert.deepEqual(readMemorySettings(root), { maker: false, claudeCode: true, codex: true, pi: true });
-
+    assert.equal(readHostMemorySettings(root, 'local-v1').maker, true);
+    assert.equal(readHostMemorySettings(root, 'cloud-fixture').maker, false);
     fs.writeFileSync(file, '{ not json');
-    assert.equal(readMemorySettings(root).maker, true);
-
-    fs.writeFileSync(file, JSON.stringify({ maker: 'yes' }));
-    assert.equal(readMemorySettings(root).maker, true, 'a non-boolean is ignored');
+    assert.equal(readHostMemorySettings(root, 'local-v1'), null);
+    assert.equal(fs.readFileSync(file, 'utf8'), '{ not json');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
-// The old Host wired a constant owner/generation: a retained MCP call could
-// still open the outgoing owner's memory during sign-out or after switching.
-// Unit: call the real factory's getStore under a boundary, then another owner;
-// rejection must precede creating either owner's SQLite or storage directory.
 test('memory retained by an old task cannot reopen storage across an account boundary', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-memory-boundary-'));
   let manager, release;
@@ -52,4 +62,259 @@ test('memory retained by an old task cannot reopen storage across an account bou
     configureHostOwner({ userDataDir: root, ownerId: null });
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+async function hostMemoryFixture(t, ownerId, makeReview, queue = { profileHoldReason: () => null }) {
+  t = lifoCleanup(t);
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'host-memory-review-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  configureHostOwner({ userDataDir: root, ownerId });
+  t.after(() => configureHostOwner({ userDataDir: root, ownerId: null }));
+  const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
+  delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
+  t.after(() => { if (sharedProfile !== undefined) process.env.XDT_OFFICIAL_SHARED_PROFILE = sharedProfile; });
+  configureAppDataDir(path.join(root, 'app-data'));
+  const layout = hostRuntimeLayout();
+  const opened = await openOwnerDatabase({ userDataDir: root, ownerId, isPackaged: false,
+    drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+  const database = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => opened.db.close() });
+  setCurrentDbClient(database, ownerId);
+  t.after(async () => { clearCurrentDbClient(); await database.dispose(); });
+  opened.db.exec(`INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES ('task-memory','desktop','active',1,1);`);
+
+  await commitHostMemorySettings({
+    ownerRoot: ownerScopedUserDataPath(), ownerId, change: { kind: 'migrate', legacyValue: null },
+    assertWritable() {}, stillCurrent: () => true, canApplyRuntime: () => true,
+    captureCodexRuntimeAdmission: () => () => true, getRuntime: () => null,
+  });
+  const memory = bindHostProfileServices(queue).memory({ userDataDir: root, ownerId, review: makeReview?.(root) });
+  const { manager } = memory;
+  t.after(() => manager.dispose());
+  const oneShots = [];
+  attachAgentsToMakerMemory(manager, { 'claude-code': { oneShot: async prompt => { oneShots.push(prompt); return 'merge nothing'; } } });
+  const helperDecisions = [];
+  const hooks = { duringHistoryDecision: () => {} };
+  const provider = memory.providers({
+    readsAccountHistory: async sessionId => { helperDecisions.push(sessionId); hooks.duringHistoryDecision(); return false; },
+    deviceId: () => 'host-device',
+  }).find(p => p.name === 'cindy_memory');
+  const connect = async (workingDir, sessionId = 'task-memory') => {
+    const { instance } = provider.toClaudeSdkConfig({ sessionId, agentKind: 'claude-code', workingDir });
+    const client = new Client({ name: 'host-memory-test', version: '1' });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([client.connect(a), instance.connect(b)]);
+    t.after(async () => { await client.close(); await instance.close(); });
+    return Object.assign((name, args = {}) => client.callTool({ name: 'call_tool', arguments: { name, args } }), {
+      listTools: () => client.callTool({ name: 'list_tools', arguments: {} }),
+    });
+  };
+  return { root, db: opened.db, drizzle: opened.drizzle, database, ownerId, oneShots, connect, helperDecisions, hooks, manager };
+}
+
+const NOTE = { type: 'project', name: 'release-notes', title: 'Release notes', description: 'Where the release notes live', body: 'docs/release.md' };
+
+test('profile hold refuses memory store tools and preserves the existing files', async t => {
+  const message = 'HOST_PROFILE_IN_USE_BY_DESKTOP: The desktop window is using this profile.';
+  const fixture = profileReleaseFixture(t);
+  const f = await hostMemoryFixture(t, 'memory-hold-owner', () => ({
+    isOneShotRouteDisabled: async () => false,
+    reviewOneShot: async () => 'Keep the note',
+  }), fixture.queue);
+  const call = await f.connect(f.root);
+  const body = result => JSON.parse(result.content[0].text);
+  const seed = await call('memory_write', NOTE);
+  assert.equal(body(seed).ok, true);
+  const filename = body(seed).data.filename;
+  const scope = path.join(f.root, 'owners', dataOwnerStorageKey(f.ownerId), 'maker-memory');
+  const snapshot = () => fs.readdirSync(scope, { recursive: true, withFileTypes: true })
+    .map(entry => path.join(entry.parentPath, entry.name)).sort()
+    .map(file => [file, fs.statSync(file).isDirectory() ? null : fs.readFileSync(file)]);
+  const before = snapshot();
+  const cases = [
+    ['memory_list', {}],
+    ['memory_read', { filename }],
+    ['memory_search', { query: 'release' }],
+    ['memory_review', {}],
+    ['memory_write', { ...NOTE, name: 'second-note' }],
+    ['memory_consolidate', { sources: ['project_second-note.md'], target: { ...NOTE, name: 'merged-note' } }],
+    ['memory_delete', { filename }],
+  ];
+  await fixture.occupy(message);
+  for (const [tool, args] of cases) {
+    const result = await call(tool, args);
+    assert.equal(result.isError, true, tool);
+    assert.deepEqual(body(result), { ok: false, code: 'PRECONDITION_FAILED', message: '[PRECONDITION_FAILED] ' + message }, tool);
+  }
+  await fixture.failRelease();
+  assert.deepEqual(body(await call('memory_write', NOTE)), { ok: false, ...releaseFailure() });
+  const cold = await f.connect(path.join(f.root, 'cold-task'));
+  assert.equal(body(await cold('memory_list')).code, 'PRECONDITION_FAILED');
+  assert.equal(body(await call.listTools()).ok, true);
+  assert.equal(body(await call('session_search', { query: 'release' })).ok, true);
+  assert.deepEqual(snapshot(), before);
+  await fixture.recover();
+  for (const [tool, args] of cases) {
+    const result = await call(tool, args);
+    assert.equal(body(result).ok, true, JSON.stringify({ tool, result }));
+  }
+});
+
+test('profile hold fences engine store initialization and Pi digest writes', async t => {
+  let held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: The desktop window is using this profile.';
+  const f = await hostMemoryFixture(t, 'memory-engine-hold-owner', undefined, { profileHoldReason: () => held });
+  const workdir = path.join(f.root, 'engine-task');
+  const note = { ...NOTE, type: 'digest' };
+  await assert.rejects(f.manager.getStore(workdir), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(f.manager.write(workdir, note), { code: 'PRECONDITION_FAILED' });
+  assert.equal(fs.existsSync(path.join(f.root, 'owners', dataOwnerStorageKey(f.ownerId), 'maker-memory')), false);
+  held = null;
+  const written = await f.manager.write(workdir, note);
+  assert.equal((await (await f.manager.getStore(workdir)).read(written.filename)).body, NOTE.body);
+});
+
+test('memory_review respects the auxiliary chain, holds and the request owner', async t => {
+  let held = null, defaultDisabled = false;
+  let onRequest = () => {};
+  const requests = [];
+  t.mock.method(hostOutbound, 'outboundUndiciFetch', async (_url, init) => {
+    requests.push(JSON.parse(init.body));
+    onRequest();
+    return Response.json({ choices: [{ message: { content: 'Keep both notes' } }],
+      usage: { prompt_tokens: 9, completion_tokens: 4 } });
+  });
+  const endpoint = 'https://memory-unit.test';
+  const f = await hostMemoryFixture(t, 'memory-review-owner', userDataDir => {
+    getModelAccessCredentialsStore().setServerCredentials(endpoint);
+    return createHostAutoReview({
+      userDataDir,
+      getMaker: () => ({ listAvailableAgents: () => [] }),
+      gateway: { credential: 'fixture-key', endpoint },
+      providerConfig: { publicViews: async () => defaultDisabled
+        ? [{ id: 'xd', connected: true, suspended: true, agents: ['claude-code'], models: {} }] : [] },
+      logger: { debug() {}, info() {}, warn() {} },
+    }).memoryReview(() => held);
+  });
+  const workdir = path.join(f.root, 'project');
+  fs.mkdirSync(workdir);
+  const call = await f.connect(workdir);
+  const written = await call('memory_write', NOTE);
+  assert.notEqual(written.isError, true, JSON.stringify(written));
+  const settings = ownerScopedUserDataPath('auxiliary-model-settings.json');
+  const chain = models => fs.writeFileSync(settings, JSON.stringify({ models }));
+  const selected = 'litellm-deepseek-v4-flash';
+  const model = 'deepseek/deepseek-v4-flash';
+  const review = () => call('memory_review');
+  const refuse = async pattern => {
+    requests.length = 0;
+    const result = await review();
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, pattern);
+    assert.deepEqual(requests, []);
+  };
+  chain([selected]);
+  await t.test('dispatches the selected auxiliary model', async () => {
+    const result = await review();
+    assert.equal(result.isError, undefined, JSON.stringify(result));
+    assert.deepEqual(requests.map(request => request.model), [model]);
+  });
+  await t.test('skips a disabled auxiliary candidate with zero requests', async () => {
+    setModelsDisabled('xd', [model], true);
+    try { await refuse(/auxiliary model chain produced no text/); }
+    finally { setModelsDisabled('xd', [model], false); }
+  });
+  await t.test('rejects an unavailable auxiliary chain without falling back', async () => {
+    chain(['codex-gpt-5.4-mini']);
+    try { await refuse(/auxiliary model chain produced no text/); }
+    finally { chain([selected]); }
+  });
+  await t.test('returns the Host hold refusal with zero requests', async () => {
+    held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: The desktop window is using this profile.';
+    try { await refuse(/"code":"PRECONDITION_FAILED".*desktop window/); }
+    finally { held = null; }
+  });
+  await t.test('records the usage once in the database captured before dispatch', async () => {
+    const incoming = [];
+    const incomingDb = { drizzle: { insert() { incoming.push(true); throw new Error('wrong account'); } } };
+    f.db.exec('DELETE FROM auxiliary_usage_receipts');
+    onRequest = () => setCurrentDbClient(incomingDb, 'next-memory-owner');
+    try { await review(); }
+    finally { setCurrentDbClient(f.database, f.ownerId); onRequest = () => {}; }
+    assert.deepEqual(f.db.prepare('SELECT source, model, input_tokens, output_tokens FROM auxiliary_usage_receipts').all(),
+      [{ source: 'memory-review', model, input_tokens: 9, output_tokens: 4 }]);
+    assert.deepEqual(incoming, []);
+  });
+  await t.test('rejects a disabled default source with zero requests', async () => {
+    defaultDisabled = true;
+    try { await refuse(/one-shot route for 'claude-code' is disabled/); }
+    finally { defaultDisabled = false; }
+    const result = await review();
+    assert.equal(result.isError, undefined, JSON.stringify(result));
+    assert.deepEqual(requests.map(request => request.model), [model]);
+  });
+  assert.deepEqual(f.oneShots, []);
+});
+
+test('a memory written from a teammate project lands in the project folder, as on the desktop', async t => {
+  const ownerId = 'memory-project-owner';
+  const f = await hostMemoryFixture(t, ownerId);
+  const workspace = path.join(f.root, 'owners', dataOwnerStorageKey(ownerId), 'bots', 'helper', 'workspace');
+  fs.mkdirSync(workspace, { recursive: true });
+  const call = await f.connect(workspace);
+  const written = await call('memory_write', NOTE);
+  assert.notEqual(written.isError, true, JSON.stringify(written));
+  assert.deepEqual(fs.readdirSync(path.join(workspace, '.cindy', 'memory')).filter(name => name.endsWith('.md') && name.includes('release-notes')).length, 1);
+});
+
+test('session_search on the Host finds task history, with the desktop checks on the caller', async t => {
+  const f = await hostMemoryFixture(t, 'memory-search-owner');
+  f.db.exec(`INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES ('task-earlier','desktop','active',1,1);
+    INSERT INTO messages(id,client_id,session_id,role,content,created_at)
+      VALUES ('m-earlier','c-earlier','task-earlier','user','"where is the release checklist"',1);`);
+  const workdir = path.join(f.root, 'project');
+  fs.mkdirSync(workdir);
+
+  const search = await (await f.connect(workdir))('session_search', { query: 'checklist' });
+  assert.notEqual(search.isError, true, JSON.stringify(search));
+  const { hits } = JSON.parse(search.content[0].text).data;
+  assert.deepEqual(hits.map(hit => [hit.sessionId, hit.messageId, hit.sessionUrl]),
+    [['task-earlier', 'm-earlier', 'cindy://session/task-earlier?device=host-device']]);
+  assert.deepEqual(f.helperDecisions, ['task-memory']);
+
+  const stranger = await (await f.connect(workdir, 'task-elsewhere'))('session_search', { query: 'checklist' });
+  assert.equal(stranger.isError, true);
+  assert.match(stranger.content[0].text, /unavailable for this task/);
+});
+
+test('a memory call from a task outside the current account is refused, as on the desktop', async t => {
+  const f = await hostMemoryFixture(t, 'memory-access-owner');
+  const workdir = path.join(f.root, 'project');
+  fs.mkdirSync(workdir);
+  const refused = { isError: true, content: [{ type: 'text', text: JSON.stringify({
+    ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE', message: 'Account data is unavailable for this task.' }) }] };
+
+  const previousAccountTask = await f.connect(workdir, 'task-previous-account');
+  assert.deepEqual(await previousAccountTask('memory_write', NOTE), refused);
+  assert.deepEqual(await previousAccountTask('memory_search', { query: 'release' }), refused);
+
+  const task = await f.connect(workdir);
+  clearCurrentDbClient();
+  assert.deepEqual(await task('memory_write', NOTE), refused);
+
+  const stored = fs.readdirSync(f.root, { recursive: true }).filter(name => String(name).includes('release-notes'));
+  assert.deepEqual(stored, []);
+});
+
+test('session_search refuses its result when the account changes during the call', async t => {
+  const f = await hostMemoryFixture(t, 'memory-midcall-owner');
+  f.db.exec(`INSERT INTO messages(id,client_id,session_id,role,content,created_at)
+    VALUES ('m-own','c-own','task-memory','user','"where is the release checklist"',1);`);
+  const workdir = path.join(f.root, 'project');
+  fs.mkdirSync(workdir);
+  const search = await f.connect(workdir);
+  const next = createDbClientForHandle({ db: f.db, drizzle: f.drizzle });
+  f.hooks.duringHistoryDecision = () => setCurrentDbClient(next, f.ownerId);
+  const result = await search('session_search', { query: 'checklist' });
+  assert.deepEqual(f.helperDecisions, ['task-memory']);
+  assert.deepEqual(result, { isError: true, content: [{ type: 'text', text: JSON.stringify({
+    ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE', message: 'Account data is unavailable for this task.' }) }] });
 });

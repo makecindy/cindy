@@ -1,19 +1,86 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+interface MockSecondaryWindowInstance {
+  destroyed: boolean;
+  focused: boolean;
+  minimized: boolean;
+  currentUrl: string;
+  listeners: Map<string, Array<(...args: unknown[]) => void>>;
+  webContentsListeners: Map<string, Array<(...args: unknown[]) => void>>;
+  webContents: {
+    on: ReturnType<typeof vi.fn>;
+    once: ReturnType<typeof vi.fn>;
+    setWindowOpenHandler: ReturnType<typeof vi.fn>;
+    getURL: () => string;
+  };
+  on: ReturnType<typeof vi.fn>;
+  once: ReturnType<typeof vi.fn>;
+  isDestroyed: () => boolean;
+  isFocused: () => boolean;
+  isMinimized: () => boolean;
+  emit: (event: string, ...args: unknown[]) => void;
+  emitWebContents: (event: string, ...args: unknown[]) => void;
+}
+
 const mocks = vi.hoisted(() => ({
   loadURL: vi.fn(),
   loadFile: vi.fn(),
   installWindowZoomRestoration: vi.fn(),
+  browserWindowOptions: [] as Array<Record<string, unknown>>,
+  readWindowThemeSnapshot: vi.fn<() => { mode: string; needsTransparentWindow?: boolean } | null>(() => null),
+  createdWindows: [] as MockSecondaryWindowInstance[],
 }));
 vi.mock('electron', () => ({
   BrowserWindow: class {
-    webContents = { on: vi.fn(), once: vi.fn(), setWindowOpenHandler: vi.fn() };
-    once = vi.fn();
+    destroyed = false;
+    focused = false;
+    minimized = false;
+    currentUrl = '';
+    listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+    webContentsListeners = new Map<string, Array<(...args: unknown[]) => void>>();
+    webContents = {
+      on: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
+        const list = this.webContentsListeners.get(event) ?? [];
+        list.push(listener);
+        this.webContentsListeners.set(event, list);
+      }),
+      once: vi.fn(),
+      isDestroyed: () => this.destroyed,
+      send: vi.fn(),
+      setWindowOpenHandler: vi.fn(),
+      getURL: () => this.currentUrl,
+    };
+    on = vi.fn((event: string, listener: (...args: unknown[]) => void) => {
+      const list = this.listeners.get(event) ?? [];
+      list.push(listener);
+      this.listeners.set(event, list);
+    });
+    once = vi.fn((event: string, listener: (...args: unknown[]) => void) => {
+      const list = this.listeners.get(event) ?? [];
+      list.push(listener);
+      this.listeners.set(event, list);
+    });
+    isDestroyed = () => this.destroyed;
+    isFocused = () => this.focused;
+    isMinimized = () => this.minimized;
+    isVisible = () => false;
+    emit = (event: string, ...args: unknown[]) => {
+      if (event === 'closed') this.destroyed = true;
+      for (const listener of [...(this.listeners.get(event) ?? [])]) listener(...args);
+    };
+    emitWebContents = (event: string, ...args: unknown[]) => {
+      for (const listener of [...(this.webContentsListeners.get(event) ?? [])]) listener(...args);
+    };
     hookWindowMessage = vi.fn();
     loadURL = mocks.loadURL;
     loadFile = mocks.loadFile;
+    constructor(options: Record<string, unknown>) {
+      mocks.browserWindowOptions.push(options);
+      mocks.createdWindows.push(this);
+    }
   },
   app: { isPackaged: false },
+  ipcMain: { on: vi.fn(), handle: vi.fn() },
   nativeTheme: { shouldUseDarkColors: false },
   screen: {},
   shell: {},
@@ -37,17 +104,60 @@ vi.mock('../appearance-settings-ipc.js', () => ({
 vi.mock('../mainWindowFullscreenStartup.js', () => ({
   installWindowFullscreenStateBroadcast: vi.fn(),
 }));
-vi.mock('../window-theme-mode-store.js', () => ({ readWindowThemeSnapshot: () => null }));
+vi.mock('../macFullscreenRecovery.js', () => ({
+  installMacFullscreenDesyncRecovery: vi.fn(),
+}));
+vi.mock('../window-theme-mode-store.js', () => ({
+  readWindowThemeSnapshot: () => mocks.readWindowThemeSnapshot(),
+}));
 
-import { openSessionInNewWindow } from '../secondary-windows';
+import {
+  __resetSecondaryWindowsForTests,
+  findSecondaryWindowForGroupChat,
+  findSecondaryWindowForSession,
+  openSessionInNewWindow,
+  registerSecondaryWindowIpc,
+  updateSecondaryWindowVisibleSessions,
+} from '../secondary-windows';
+import { sidebarWindowExpansion } from '../sidebarWindowExpansion';
+import {
+  configureGpuRenderingPolicy,
+  resetActiveGpuRenderingPolicyForTest,
+} from '../gpuRenderingPolicy';
+import { createGpuFallbackArgument } from '../../shared/windowBackdrop';
+import { createVoiceGlobalShortcutSupportedArgument } from '../../shared/voiceInputData';
+import type { BrowserWindow } from 'electron';
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.browserWindowOptions.length = 0;
+  mocks.readWindowThemeSnapshot.mockReturnValue(null);
+  mocks.createdWindows.length = 0;
   vi.stubGlobal('MAIN_WINDOW_VITE_NAME', 'main_window');
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  for (const win of mocks.createdWindows) {
+    if (!win.destroyed) win.emit('closed');
+  }
+  mocks.createdWindows.length = 0;
+  resetActiveGpuRenderingPolicyForTest();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe('session window link targets', () => {
+  it('binds the configured foreground input observer to the new app window', () => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173/');
+    const bindForegroundInput = vi.fn();
+    registerSecondaryWindowIpc({ bindForegroundInput });
+    try {
+      openSessionInNewWindow('task', null);
+      expect(bindForegroundInput).toHaveBeenCalledExactlyOnceWith(mocks.createdWindows[0]);
+    } finally {
+      __resetSecondaryWindowsForTests();
+    }
+  });
+
   it('encodes remote device and message anchors into the development window URL', () => {
     vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173/');
     openSessionInNewWindow('task/1', null, 'remote-device', undefined, 'message/1?x=2&y=3');
@@ -78,12 +188,414 @@ describe('session window link targets', () => {
     });
   });
 
-  // 副窗从 /cc-agent/boot 导航到 canonical route（以及后续切换任务）都是页面内
-  // hash 导航，不会触发 did-finish-load。漏装这个 hook 的后果是副窗切任务后
-  // 缩放掉回该 URL 的旧记录，用户看到字体变小。
   it('installs zoom restoration for the boot-route in-page navigation', () => {
     vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', undefined);
     openSessionInNewWindow('task', null);
     expect(mocks.installWindowZoomRestoration).toHaveBeenCalledOnce();
+  });
+
+  it('allows dragged-out secondary windows to shrink to a compact 360x420 floor', () => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', undefined);
+    openSessionInNewWindow('task', null);
+    expect(mocks.browserWindowOptions[0]).toMatchObject({
+      minWidth: 360,
+      minHeight: 420,
+    });
+  });
+
+  it('uses a non-transparent macOS window with hud vibrancy by default and respects persisted transparent hint', () => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', undefined);
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+
+    openSessionInNewWindow('task-default', null);
+    expect(mocks.browserWindowOptions[0]).toMatchObject({
+      transparent: false,
+      backgroundColor: '#00000000',
+      vibrancy: 'hud',
+    });
+
+    mocks.readWindowThemeSnapshot.mockReturnValue({ mode: 'dark', needsTransparentWindow: true });
+    openSessionInNewWindow('task-transparent', null);
+    expect(mocks.browserWindowOptions[1]).toMatchObject({
+      transparent: true,
+      backgroundColor: '#00000000',
+      vibrancy: 'hud',
+    });
+  });
+
+  it('disables macOS transparency and hud vibrancy for secondary windows when GPU fallback is active', () => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', undefined);
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+    mocks.readWindowThemeSnapshot.mockReturnValue({ mode: 'light', needsTransparentWindow: true });
+    configureGpuRenderingPolicy({
+      platform: 'darwin',
+      env: { XDT_DISABLE_HARDWARE_ACCELERATION: '1' },
+      commandLine: { appendSwitch: vi.fn() },
+      disableHardwareAcceleration: vi.fn(),
+    });
+
+    openSessionInNewWindow('task-gpu-fallback', null);
+    const options = mocks.browserWindowOptions[0]!;
+    expect(options).toMatchObject({
+      transparent: false,
+      backgroundColor: '#f8f8f6',
+    });
+    expect(options.vibrancy).toBeUndefined();
+    expect((options.webPreferences as { additionalArguments?: string[] }).additionalArguments).toContain(
+      createGpuFallbackArgument(),
+    );
+  });
+
+  it('enables webviewTag with explicit Electron security webPreferences on secondary windows', () => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', undefined);
+    openSessionInNewWindow('task-rsb', null);
+    expect(mocks.browserWindowOptions[0]?.webPreferences).toMatchObject({
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      nodeIntegrationInSubFrames: false,
+      nodeIntegrationInWorker: false,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      experimentalFeatures: false,
+      plugins: false,
+      webviewTag: true,
+      navigateOnDragDrop: false,
+    });
+  });
+
+  it('uses standalone bounds when source window is expanded for its right sidebar', () => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', undefined);
+    let bounds = { x: 100, y: 80, width: 1000, height: 760 };
+    const sourceWin = {
+      isDestroyed: () => false,
+      isMaximized: () => false,
+      isFullScreen: () => false,
+      isSimpleFullScreen: () => false,
+      getBounds: () => ({ ...bounds }),
+      setBounds: (next: typeof bounds) => {
+        bounds = { ...next };
+      },
+      once: vi.fn(),
+    } as unknown as BrowserWindow;
+    const workArea = { x: 0, y: 0, width: 2560, height: 1440 };
+
+    sidebarWindowExpansion.update(sourceWin, 400, workArea);
+    expect(bounds.width).toBe(1400);
+
+    try {
+      openSessionInNewWindow('task-rsb', sourceWin);
+      expect(mocks.browserWindowOptions[0]).toMatchObject({
+        x: 130,
+        y: 110,
+        width: 1000,
+        height: 760,
+      });
+    } finally {
+      sidebarWindowExpansion.update(sourceWin, 0, workArea);
+    }
+  });
+
+  it('passes computed voice global shortcut support via additionalArguments for Linux X11 and Wayland secondary windows', () => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', undefined);
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+
+    vi.stubEnv('DISPLAY', ':160');
+    vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+    vi.stubEnv('WAYLAND_DISPLAY', '');
+    try {
+      openSessionInNewWindow('task-linux-x11', null);
+      const x11Args = (mocks.browserWindowOptions[0]!.webPreferences as { additionalArguments?: string[] })
+        .additionalArguments;
+      expect(x11Args).toContain(createVoiceGlobalShortcutSupportedArgument(true));
+
+      vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+      vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
+      openSessionInNewWindow('task-linux-wayland', null);
+      const waylandArgs = (mocks.browserWindowOptions[1]!.webPreferences as { additionalArguments?: string[] })
+        .additionalArguments;
+      expect(waylandArgs).toContain(createVoiceGlobalShortcutSupportedArgument(false));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+describe('secondary window target matching', () => {
+  it('matches booting, navigated, Orca worker, companion, and group secondary windows', () => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173/');
+
+    openSessionInNewWindow('task/1', null, 'remote-mac');
+    const remoteTaskWin = mocks.createdWindows.at(-1)!;
+    expect(findSecondaryWindowForSession({ sessionId: 'task/1', deviceId: 'remote-mac' })).toEqual({
+      window: remoteTaskWin,
+      matchKind: 'booting',
+    });
+    expect(findSecondaryWindowForSession({ sessionId: 'task/1' })).toBeNull();
+    expect(findSecondaryWindowForSession({ sessionId: 'task/1', deviceId: 'other-mac' })).toBeNull();
+
+    remoteTaskWin.currentUrl =
+      'http://localhost:5173/?secondaryWindow=1&bootSession=task%2F1&bootDevice=remote-mac#/cc-agent/task%2F1';
+    expect(findSecondaryWindowForSession({ sessionId: 'task/1', deviceId: 'remote-mac' })).toEqual({
+      window: remoteTaskWin,
+      matchKind: 'direct',
+    });
+    remoteTaskWin.currentUrl =
+      'http://localhost:5173/?secondaryWindow=1&bootSession=task%2F1&bootDevice=remote-mac#/cc-agent/other-task';
+    expect(findSecondaryWindowForSession({ sessionId: 'task/1', deviceId: 'remote-mac' })).toBeNull();
+    expect(findSecondaryWindowForSession({ sessionId: 'other-task' })).toEqual({
+      window: remoteTaskWin,
+      matchKind: 'direct',
+    });
+
+    remoteTaskWin.currentUrl =
+      'http://localhost:5173/?secondaryWindow=1&bootSession=lead-1#/cc-agent/lead-1?worker=worker-1';
+    expect(findSecondaryWindowForSession({ sessionId: 'worker-1' })).toEqual({
+      window: remoteTaskWin,
+      matchKind: 'direct',
+    });
+    updateSecondaryWindowVisibleSessions(remoteTaskWin as unknown as BrowserWindow, ['lead-1', 'split-2']);
+    expect(findSecondaryWindowForSession({ sessionId: 'split-2' })).toEqual({
+      window: remoteTaskWin,
+      matchKind: 'navigate',
+    });
+
+    remoteTaskWin.currentUrl =
+      'http://localhost:5173/?secondaryWindow=1&bootSession=file-task#/cc-agent/files/file-task';
+    updateSecondaryWindowVisibleSessions(remoteTaskWin as unknown as BrowserWindow, null);
+    expect(findSecondaryWindowForSession({ sessionId: 'file-task' })).toEqual({
+      window: remoteTaskWin,
+      matchKind: 'navigate',
+    });
+    updateSecondaryWindowVisibleSessions(remoteTaskWin as unknown as BrowserWindow, 'file-task');
+    expect(findSecondaryWindowForSession({ sessionId: 'file-task' })).toEqual({
+      window: remoteTaskWin,
+      matchKind: 'direct',
+    });
+
+    openSessionInNewWindow('/bots/remote/studio/bot%2Fa', null);
+    const companionWin = mocks.createdWindows.at(-1)!;
+    companionWin.currentUrl =
+      'http://localhost:5173/?secondaryWindow=1&bootSession=%2Fbots%2Fremote%2Fstudio%2Fbot%252Fa#/bots/remote/studio/bot%2Fa';
+    expect(
+      findSecondaryWindowForSession({
+        sessionId: 'bot-session-1',
+        deviceId: 'studio',
+        companion: { botId: 'bot/a', deviceId: 'studio' },
+      }),
+    ).toEqual({ window: companionWin, matchKind: 'direct' });
+
+    openSessionInNewWindow('/bots/groups/group-1', null);
+    const groupWin = mocks.createdWindows.at(-1)!;
+    expect(findSecondaryWindowForGroupChat({ groupId: 'group-1' })).toEqual({
+      window: groupWin,
+      isBooting: true,
+    });
+    groupWin.currentUrl =
+      'http://localhost:5173/?secondaryWindow=1&bootSession=%2Fbots%2Fgroups%2Fgroup-1#/bots/groups/group-1';
+    expect(findSecondaryWindowForGroupChat({ groupId: 'group-1' })).toEqual({
+      window: groupWin,
+      isBooting: false,
+    });
+    expect(
+      findSecondaryWindowForGroupChat({ groupId: 'group-1', conversationKind: 'direct' }),
+    ).toBeNull();
+
+    groupWin.emit('closed');
+    expect(findSecondaryWindowForGroupChat({ groupId: 'group-1' })).toBeNull();
+  });
+
+  it('prefers focused, non-minimized, and most recently focused duplicate secondary windows', () => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173/');
+
+    openSessionInNewWindow('shared-task', null);
+    const first = mocks.createdWindows.at(-1)!;
+    first.currentUrl = 'http://localhost:5173/?secondaryWindow=1&bootSession=shared-task#/cc-agent/shared-task';
+
+    openSessionInNewWindow('shared-task', null);
+    const second = mocks.createdWindows.at(-1)!;
+    second.currentUrl = 'http://localhost:5173/?secondaryWindow=1&bootSession=shared-task#/cc-agent/shared-task';
+
+    expect(findSecondaryWindowForSession({ sessionId: 'shared-task' })?.window).toBe(second);
+
+    first.emit('focus');
+    expect(findSecondaryWindowForSession({ sessionId: 'shared-task' })?.window).toBe(first);
+
+    first.minimized = true;
+    expect(findSecondaryWindowForSession({ sessionId: 'shared-task' })?.window).toBe(second);
+
+    first.minimized = false;
+    first.focused = true;
+    expect(findSecondaryWindowForSession({ sessionId: 'shared-task' })?.window).toBe(first);
+  });
+
+  it('rejects stale reported sessions after route change, companion mismatches, and cross-device collisions while forcing companion settings back to chat', () => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173/');
+
+    openSessionInNewWindow('lead-1', null);
+    const orcaWin = mocks.createdWindows.at(-1)!;
+    orcaWin.currentUrl = 'http://localhost:5173/?secondaryWindow=1&bootSession=lead-1#/cc-agent/lead-1';
+    updateSecondaryWindowVisibleSessions(orcaWin as unknown as BrowserWindow, ['lead-1', 'worker-1']);
+    expect(findSecondaryWindowForSession({ sessionId: 'worker-1' })).toEqual({
+      window: orcaWin,
+      matchKind: 'navigate',
+    });
+
+    orcaWin.emitWebContents('did-navigate-in-page', {}, 'about:blank', false);
+    expect(findSecondaryWindowForSession({ sessionId: 'worker-1' })).toEqual({
+      window: orcaWin,
+      matchKind: 'navigate',
+    });
+
+    orcaWin.currentUrl = 'http://localhost:5173/?secondaryWindow=1&bootSession=lead-1#/bots/groups/g1';
+    orcaWin.emitWebContents('did-navigate-in-page', {}, orcaWin.currentUrl, true);
+    updateSecondaryWindowVisibleSessions(orcaWin as unknown as BrowserWindow, 'lead-1');
+    expect(findSecondaryWindowForSession({ sessionId: 'lead-1' })).toBeNull();
+    expect(findSecondaryWindowForSession({ sessionId: 'worker-1' })).toBeNull();
+
+    updateSecondaryWindowVisibleSessions(orcaWin as unknown as BrowserWindow, ['split-task']);
+    expect(findSecondaryWindowForSession({ sessionId: 'split-task' })).toEqual({
+      window: orcaWin,
+      matchKind: 'navigate',
+    });
+    orcaWin.currentUrl = 'http://localhost:5173/?secondaryWindow=1&bootSession=lead-1#/settings?tab=providers';
+    expect(findSecondaryWindowForSession({ sessionId: 'split-task' })).toBeNull();
+    orcaWin.currentUrl = 'http://localhost:5173/?secondaryWindow=1&bootSession=lead-1#/cc-agent/new';
+    expect(findSecondaryWindowForSession({ sessionId: 'split-task' })).toBeNull();
+
+    orcaWin.currentUrl = 'http://localhost:5173/?secondaryWindow=1&bootSession=lead-1#/cc-agent/files/lead-1?file=a.ts';
+    orcaWin.emitWebContents('did-navigate-in-page', {}, orcaWin.currentUrl, true);
+    updateSecondaryWindowVisibleSessions(orcaWin as unknown as BrowserWindow, 'lead-1');
+    orcaWin.currentUrl = 'http://localhost:5173/?secondaryWindow=1&bootSession=lead-1#/cc-agent/files/lead-1?file=b.ts';
+    orcaWin.emitWebContents('did-navigate-in-page', {}, orcaWin.currentUrl, true);
+    expect(findSecondaryWindowForSession({ sessionId: 'lead-1' })).toEqual({
+      window: orcaWin,
+      matchKind: 'direct',
+    });
+
+    openSessionInNewWindow('/bots/bot-1', null);
+    const botWin = mocks.createdWindows.at(-1)!;
+    botWin.currentUrl = 'http://localhost:5173/?secondaryWindow=1&bootSession=%2Fbots%2Fbot-1#/bots/bot-1?settings=1';
+    expect(
+      findSecondaryWindowForSession({
+        sessionId: 'bot-current',
+        companion: { botId: 'bot-1', deviceId: null },
+      }),
+    ).toEqual({ window: botWin, matchKind: 'navigate' });
+
+    botWin.currentUrl =
+      'http://localhost:5173/?secondaryWindow=1&bootSession=%2Fbots%2Fbot-1#/bots/bot-1/session/bot-current?settings=1&settingsPage=model';
+    expect(
+      findSecondaryWindowForSession({
+        sessionId: 'bot-current',
+        companion: { botId: 'bot-1', deviceId: null },
+      }),
+    ).toEqual({ window: botWin, matchKind: 'navigate' });
+
+    botWin.currentUrl =
+      'http://localhost:5173/?secondaryWindow=1&bootSession=%2Fbots%2Fbot-1#/bots/bot-1/session/bot-old';
+    expect(
+      findSecondaryWindowForSession({
+        sessionId: 'bot-current',
+        companion: { botId: 'bot-1', deviceId: null },
+      }),
+    ).toBeNull();
+    expect(findSecondaryWindowForSession({ sessionId: 'bot-old' })).toEqual({
+      window: botWin,
+      matchKind: 'direct',
+    });
+    expect(findSecondaryWindowForSession({ sessionId: 'bot-old', deviceId: 'remote-mac' })).toBeNull();
+
+    botWin.currentUrl =
+      'http://localhost:5173/?secondaryWindow=1&bootSession=%2Fbots%2Fbot-1#/bots/bot-1/history/bot-old';
+    expect(
+      findSecondaryWindowForSession({
+        sessionId: 'bot-current',
+        companion: { botId: 'bot-1', deviceId: null },
+      }),
+    ).toBeNull();
+
+    openSessionInNewWindow('/bots/remote/studio/bot-r', null);
+    const remoteBotWin = mocks.createdWindows.at(-1)!;
+    remoteBotWin.currentUrl =
+      'http://localhost:5173/?secondaryWindow=1&bootSession=%2Fbots%2Fremote%2Fstudio%2Fbot-r#/bots/remote/studio/bot-r?settings=1';
+    expect(
+      findSecondaryWindowForSession({
+        sessionId: 'remote-current',
+        deviceId: 'studio',
+        companion: { botId: 'bot-r', deviceId: 'studio' },
+      }),
+    ).toEqual({ window: remoteBotWin, matchKind: 'navigate' });
+    remoteBotWin.currentUrl =
+      'http://localhost:5173/?secondaryWindow=1&bootSession=%2Fbots%2Fremote%2Fstudio%2Fbot-r#/bots/remote/studio/bot-r/session/remote-old';
+    expect(
+      findSecondaryWindowForSession({
+        sessionId: 'remote-current',
+        deviceId: 'studio',
+        companion: { botId: 'bot-r', deviceId: 'studio' },
+      }),
+    ).toBeNull();
+
+    openSessionInNewWindow('same-id', null);
+    const localWin = mocks.createdWindows.at(-1)!;
+    expect(findSecondaryWindowForSession({ sessionId: 'same-id', deviceId: 'remote-mac' })).toBeNull();
+    localWin.currentUrl = 'http://localhost:5173/?secondaryWindow=1&bootSession=same-id#/cc-agent/same-id';
+    expect(findSecondaryWindowForSession({ sessionId: 'same-id' })).toEqual({
+      window: localWin,
+      matchKind: 'direct',
+    });
+    expect(findSecondaryWindowForSession({ sessionId: 'same-id', deviceId: 'remote-mac' })).toBeNull();
+
+    openSessionInNewWindow('worker-remote', null, 'remote-mac');
+    const remoteWorkerWin = mocks.createdWindows.at(-1)!;
+    remoteWorkerWin.currentUrl =
+      'http://localhost:5173/?secondaryWindow=1&bootSession=worker-remote&bootDevice=remote-mac#/cc-agent/lead-remote?worker=worker-remote';
+    expect(
+      findSecondaryWindowForSession({ sessionId: 'worker-remote', deviceId: 'remote-mac' }),
+    ).toEqual({ window: remoteWorkerWin, matchKind: 'direct' });
+    expect(findSecondaryWindowForSession({ sessionId: 'worker-remote' })).toBeNull();
+    expect(
+      findSecondaryWindowForSession({ sessionId: 'worker-remote', deviceId: 'other-mac' }),
+    ).toBeNull();
+  });
+
+  it('treats /cc-agent/new boot windows as unbound until they navigate to a created session', () => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173/');
+
+    openSessionInNewWindow('/cc-agent/new', null);
+    const newTaskWin = mocks.createdWindows.at(-1)!;
+    const loadedUrl = new URL(mocks.loadURL.mock.calls.at(-1)![0]);
+    expect(loadedUrl.hash).toBe('#/cc-agent/boot');
+    expect(loadedUrl.searchParams.get('bootSession')).toBe('/cc-agent/new');
+    expect(findSecondaryWindowForSession({ sessionId: '/cc-agent/new' })).toBeNull();
+    expect(findSecondaryWindowForSession({ sessionId: 'new' })).toBeNull();
+
+    newTaskWin.currentUrl =
+      'http://localhost:5173/?secondaryWindow=1&bootSession=%2Fcc-agent%2Fnew#/cc-agent/new';
+    expect(findSecondaryWindowForSession({ sessionId: '/cc-agent/new' })).toBeNull();
+    expect(findSecondaryWindowForSession({ sessionId: 'new' })).toBeNull();
+
+    newTaskWin.currentUrl =
+      'http://localhost:5173/?secondaryWindow=1&bootSession=%2Fcc-agent%2Fnew#/cc-agent/created-1';
+    expect(findSecondaryWindowForSession({ sessionId: 'created-1' })).toEqual({
+      window: newTaskWin,
+      matchKind: 'direct',
+    });
+
+    const remoteDraftBootSession = '/cc-agent/new?workingDir=%2Fremote%2Fapp&deviceName=Remote+Mac';
+    openSessionInNewWindow(remoteDraftBootSession, null, 'remote-mac');
+    const remoteDraftWin = mocks.createdWindows.at(-1)!;
+    const remoteLoadedUrl = new URL(mocks.loadURL.mock.calls.at(-1)![0]);
+    expect(remoteLoadedUrl.searchParams.get('bootSession')).toBe(remoteDraftBootSession);
+    expect(remoteLoadedUrl.searchParams.get('bootDevice')).toBe('remote-mac');
+    expect(findSecondaryWindowForSession({ sessionId: remoteDraftBootSession, deviceId: 'remote-mac' })).toBeNull();
+    expect(findSecondaryWindowForSession({ sessionId: 'new', deviceId: 'remote-mac' })).toBeNull();
+
+    remoteDraftWin.currentUrl =
+      'http://localhost:5173/?secondaryWindow=1&bootSession=%2Fcc-agent%2Fnew%3FworkingDir%3D%252Fremote%252Fapp&bootDevice=remote-mac#/cc-agent/remote-created-1?device=remote-mac';
+    expect(findSecondaryWindowForSession({ sessionId: 'remote-created-1', deviceId: 'remote-mac' })).toEqual({
+      window: remoteDraftWin,
+      matchKind: 'direct',
+    });
   });
 });

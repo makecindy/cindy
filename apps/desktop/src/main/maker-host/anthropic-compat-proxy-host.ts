@@ -1,32 +1,12 @@
-/**
- * Desktop 端 anthropic-compat-proxy 生命周期管理 ——
- *
- * 负责在 splash 阶段(getMaker() 之前)启动一个本地 loopback 代理,把
- * Claude Code 子进程的 ANTHROPIC_BASE_URL 指向这个代理。代理在转发到真上游
- * 前会:
- *   - Claude 自家模型(claude-*)请求字节透传,延迟 0
- *   - 非 Claude 模型(gpt-5.4 / kimi / glm 等)的请求,strip Anthropic-only
- *     字段(output_config / thinking / cache_control / betas),避免 litellm
- *     转发到 Azure backend 时返回 "Unknown parameter" 400
- *
- * 失败兜底: 代理起不来时(端口冲突 / OS 异常),fallback 直接返回真上游 URL
- * +打 ERROR 日志。Claude Code 仍能跑(只是非 Anthropic 模型会报 400),不阻塞
- * 整个 app 启动。
- *
- * dispose: 由 bootstrap-electron.ts 的 onQuit 注册器在退出阶段调用。
- */
-
-// The proxy itself lives in anthropicCompatProxyHostCore.ts (shared with the Node Host).
-// This module builds the single Desktop instance. Its ports resolve the Desktop modules
-// when called, never when this module loads.
 import type { RoutingTransform } from '@cindy/anthropic-compat-proxy';
-import { createAttachmentRecovery } from './oversized-attachment-recovery.js';
+import { createAttachmentRecovery, createRequestSizeController } from './oversized-attachment-recovery.js';
 import { outboundFetch } from './outbound-fetch.desktop.js';
 import { isOpenAiSubscriptionProviderId } from './codex-account-auth.desktop.js';
 import { createPiWebSocketRequestPreparer, resolvePiWebSocketUpstream, piWebSocketTransforms } from './pi-subscription-websocket.js';
 import { isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId } from './subscription-account-auth.js';
 import { getPiNativeSubscriptionHandler, getResponsesBridgeHandler } from './anthropic-responses-bridge-host.js';
 import { subscriptionRequestAllowsFast, withSubscriptionFastRequestPolicy } from './subscription-fast-request-policy.js';
+import { withRuntimeModelRequestPolicy } from './runtime-model-request-policy.js';
 import { resolveDesktopOutboundProxy } from './outbound-proxy-resolver.js';
 import { claudeUpstreamEndpoint } from './runtime-configs.js';
 import { readSilentEncryptedRetrySettings } from './silent-encrypted-retry-store.js';
@@ -34,6 +14,7 @@ import { createAnthropicCompatProxyHost } from './anthropicCompatProxyHostCore.j
 
 const desktopProxy = createAnthropicCompatProxyHost({
   createAttachmentRecovery: (...args) => createAttachmentRecovery(...args),
+  createRequestSizeController: (...args) => createRequestSizeController(...args),
   outboundFetch: (...args) => outboundFetch(...args),
   isOpenAiSubscriptionProviderId: (...args) => isOpenAiSubscriptionProviderId(...args),
   createPiWebSocketRequestPreparer: (...args) => createPiWebSocketRequestPreparer(...args),
@@ -45,6 +26,7 @@ const desktopProxy = createAnthropicCompatProxyHost({
   getResponsesBridgeHandler: (...args) => getResponsesBridgeHandler(...args),
   subscriptionRequestAllowsFast: (...args) => subscriptionRequestAllowsFast(...args),
   withSubscriptionFastRequestPolicy: (...args) => withSubscriptionFastRequestPolicy(...args),
+  withRuntimeModelRequestPolicy: (...args) => withRuntimeModelRequestPolicy(...args),
   resolveDesktopOutboundProxy: (...args) => resolveDesktopOutboundProxy(...args),
   claudeUpstreamEndpoint: (...args) => claudeUpstreamEndpoint(...args),
   readSilentEncryptedRetrySettings: (...args) => readSilentEncryptedRetrySettings(...args),
@@ -92,6 +74,10 @@ export function isAnthropicCompatProxyHandleReady(): boolean {
 
 export function getClaudeEndpoint(): string {
   return desktopProxy.getClaudeEndpoint();
+}
+
+export function resolveClaudeAgentEndpoint(): Promise<string> {
+  return desktopProxy.resolveClaudeAgentEndpoint();
 }
 
 export async function disposeAnthropicCompatProxy(): Promise<void> {

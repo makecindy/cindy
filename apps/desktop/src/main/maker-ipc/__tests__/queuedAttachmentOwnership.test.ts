@@ -3,6 +3,27 @@ import { describe, expect, it, vi } from 'vitest';
 import { QueuedAttachmentOwnershipRegistry } from '../queuedAttachmentOwnership';
 
 describe('QueuedAttachmentOwnershipRegistry', () => {
+  it('transfers attached parts before discarding the removed queue row and survives editing', async () => {
+    const registry = new QueuedAttachmentOwnershipRegistry();
+    const cleanups = [vi.fn(), vi.fn()];
+    for (const [index, id] of ['a', 'b'].entries()) {
+      const owner = registry.register('s', id, undefined, { parts: [{
+        refs: [id], cleanup: cleanups[index]!, receipt: { kind: 'cache', url: id },
+      }] })!;
+      registry.activateCurrentOwner('s', id, owner);
+    }
+    registry.transferCurrent('s', 'b', 'a');
+    await registry.discardClient('s', 'b');
+    expect(registry.getCurrentReceipts('s', 'a').map(r => r.url)).toEqual(['a', 'b']);
+    expect(cleanups[1]).not.toHaveBeenCalled();
+    const surviving = registry.retainReferencedOwners('s', 'a', null, ref => ref === 'b');
+    registry.activateCurrentOwner('s', 'a', surviving!);
+    await registry.discardSuperseded('s', 'a');
+    expect(registry.getCurrentReceipts('s', 'a').map(r => r.url)).toEqual(['b']);
+    expect(cleanups[0]).toHaveBeenCalledOnce();
+    expect(cleanups[1]).not.toHaveBeenCalled();
+  });
+
   it('defers discard during persistence and transfers ownership to the durable row', async () => {
     const cleanup = vi.fn(async () => {});
     const registry = new QueuedAttachmentOwnershipRegistry();
@@ -200,7 +221,6 @@ describe('QueuedAttachmentOwnershipRegistry', () => {
     const otherLocal = vi.fn(async () => {});
     const newLocal = vi.fn(async () => {});
     const registry = new QueuedAttachmentOwnershipRegistry();
-    // One enqueue materialised two attachments; the edit keeps one of them.
     const enqueuedOwnerId = registry.register('session-1', 'client-1', undefined, {
       cleanupAfterDurable: remote,
       parts: [
@@ -228,7 +248,6 @@ describe('QueuedAttachmentOwnershipRegistry', () => {
     expect(otherLocal).toHaveBeenCalledTimes(1);
     expect(keptLocal).not.toHaveBeenCalled();
     expect(newLocal).not.toHaveBeenCalled();
-    // The remote source moved with the kept attachment and waits for the durable boundary.
     expect(remote).not.toHaveBeenCalled();
 
     await registry.markDurable('session-1', 'client-1', survivor!);
@@ -248,11 +267,9 @@ describe('QueuedAttachmentOwnershipRegistry', () => {
     });
     registry.activateCurrentOwner('session-1', 'client-1', firstOwnerId!);
 
-    // Edit 1 keeps the first image; its discard waits for the queue snapshot.
     registry.retainReferencedOwners('session-1', 'client-1', null, (ref) =>
       ref === 'cindy-media://blobs/first.png',
     );
-    // Edit 2 is accepted meanwhile: it keeps the first image and adds a new one.
     const secondOwnerId = registry.register('session-1', 'client-1', undefined, {
       parts: [{ refs: ['cindy-media://blobs/second.png'], cleanup: secondLocal }],
     });
@@ -262,7 +279,6 @@ describe('QueuedAttachmentOwnershipRegistry', () => {
     );
     registry.activateCurrentOwner('session-1', 'client-1', survivor!);
 
-    // Both deferred discards now run; neither may release media edit 2 still uses.
     await registry.discardSuperseded('session-1', 'client-1');
     await registry.discardSuperseded('session-1', 'client-1');
 
@@ -282,10 +298,8 @@ describe('QueuedAttachmentOwnershipRegistry', () => {
       parts: [{ refs: ['cindy-media://blobs/old.png'], cleanup: acceptedLocal }],
     });
     registry.activateCurrentOwner('session-1', 'client-1', acceptedOwnerId!);
-    // Edit 1 drops the old image and is accepted without a copy of its own.
     expect(registry.retainReferencedOwners('session-1', 'client-1', null, () => false)).toBeNull();
     registry.restoreCurrentOwner('session-1', 'client-1', null);
-    // Edit 2 has materialised a new image but is still preparing when edit 1's discard runs.
     const pendingOwnerId = registry.register('session-1', 'client-1', undefined, {
       parts: [{ refs: ['cindy-media://blobs/new.png'], cleanup: pendingLocal }],
     });

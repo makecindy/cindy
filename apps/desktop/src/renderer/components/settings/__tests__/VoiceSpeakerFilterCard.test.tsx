@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { VoiceSpeakerFilterStatus } from '../../../../shared/voiceSpeakerFilter';
+import { initialDownloadProgress } from '../../../../shared/downloadProgress';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -89,6 +90,26 @@ describe('VoiceSpeakerFilterCard', () => {
     expect(api.downloadModels).toHaveBeenCalledTimes(1);
   });
 
+  it('shows the shared download meter while models download and still lets the user cancel', async () => {
+    mockStatus({
+      ...baseStatus,
+      modelState: 'downloading',
+      downloadedBytes: 14_000_000,
+      download: {
+        ...initialDownloadProgress('retrying', baseStatus.totalBytes),
+        loaded: 14_000_000,
+        percent: 48,
+        attempt: 2,
+        retryReason: 'network',
+      },
+    });
+    renderCard({ enabled: true });
+    expect((await screen.findByRole('progressbar')).getAttribute('aria-valuenow')).toBe('48');
+    expect(screen.getByText('downloadProgress.retry.network')).toBeTruthy();
+    fireEvent.click(screen.getByText('settings.voiceInput.speakerFilter.model.cancel'));
+    expect(api.cancelDownload).toHaveBeenCalledOnce();
+  });
+
   it('does not download again when the models are already there', async () => {
     mockStatus({ ...baseStatus, modelState: 'ready' });
     renderCard();
@@ -128,5 +149,23 @@ describe('VoiceSpeakerFilterCard', () => {
     expect(await screen.findByText('settings.voiceInput.speakerFilter.unsupported')).toBeTruthy();
     const toggle = screen.getByRole('switch', { name: 'settings.voiceInput.speakerFilter.ariaLabel' });
     expect((toggle as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('renders and downloads speaker models on Linux when main reports supported', async () => {
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: { platform: 'linux', voiceInput: { speakerFilter: api } },
+    });
+    mockStatus(baseStatus);
+    const { onEnabledChange } = renderCard();
+    const toggle = await screen.findByRole('switch', { name: 'settings.voiceInput.speakerFilter.ariaLabel' });
+    await vi.waitFor(() => expect((toggle as HTMLButtonElement).disabled).toBe(false));
+
+    await act(async () => {
+      fireEvent.click(toggle);
+    });
+
+    expect(onEnabledChange).toHaveBeenCalledWith(true);
+    expect(api.downloadModels).toHaveBeenCalledTimes(1);
   });
 });

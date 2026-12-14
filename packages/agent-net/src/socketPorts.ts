@@ -4,13 +4,16 @@ export interface SocketUplink {
   readonly kind: 'agent-net';
   readonly devices: DeviceView[];
   readonly notifications?: boolean;
+  readonly relayRttMs?: number | null;
+  probeRelay?(): void;
   readonly delegations?: Delegation[];
   readonly delegationRequests?: DelegationRequest[];
+  readonly udp?: { session: Uint8Array; key: Uint8Array; probe?: boolean } | null;
   send(deviceId: string, data: Uint8Array): void;
   presence(enabled: boolean, capabilities: readonly string[], metadata?: import('@cindy/agent-net-protocol').DeviceMetadata): void;
   onDatagram(receive: (deviceId: string, data: Uint8Array) => void): void;
   on(event: 'directory', listener: () => void): unknown;
-  once(event: 'close', listener: (code: number) => void): unknown;
+  once(event: 'close', listener: (code: number, serverReason?: string, localReason?: string) => void): unknown;
   close(): void;
 }
 export interface SocketClient {
@@ -20,9 +23,15 @@ export interface SocketClient {
   readonly identity: { deviceId: string; signingKey: string; transportKey: string };
   readonly delegation?: Delegation;
   connect(): Promise<SocketUplink>;
-  directory?(): Promise<DeviceView[]>;
+  directory?(signal?: AbortSignal): Promise<DeviceView[]>;
+  directorySnapshot?(signal?: AbortSignal): Promise<{ devices: DeviceView[]; delegations?: Delegation[] }>;
+  resetMediaRoutes?(): void;
 }
-export interface SocketDiscovery { start(): void; close(): void; }
+export interface SocketDiscovery { start(): void; updatePort?(port: number): void; close(): void; }
+export interface PeerRule {
+  allowed: readonly string[] | null;
+  refused: readonly string[];
+}
 export interface DiscoveryOptions {
   networkId: string;
   port: number;
@@ -34,14 +43,25 @@ export interface PortableSocketOptions {
   assertCurrent?(): void;
   userId: string;
   lanDiscovery?: boolean;
-  /** Opt-in until the App's business authority and scoped dispatch are installed. */
   scoped?: boolean;
   cachedDirectory?: DeviceView[];
   directoryExpiresAt?: number;
+  initialCandidates?: ReadonlyMap<string, { address: string; port: number }>;
+  initialPeerPathPreferences?: Readonly<Record<string, import('./types.js').PathPreference>>;
+  deferRelay?: boolean;
+  verifyUpgradeRefusal?: boolean;
+  peerRule?: PeerRule;
   onDirectory?(directory: DeviceView[]): void;
+  onRelayConnected?(attempt: number): void;
+  onRelayConnectFailed?(reason: string, attempt: number, retryMs: number): void;
+  onRelayReplaced?(): void;
+  onRelayClosed?(code: number, serverReason?: string, localReason?: string, grant?: Pick<Delegation, 'id' | 'expiresAt'>): void;
   onDelegationRequests?(requests: DelegationRequest[]): void;
   onDelegations?(delegations: Delegation[]): void;
   onPathChanged?(deviceId: string, path: 'direct' | 'relay' | null): void;
+  onDirectAddress?(deviceId: string, address: { address: string; port: number }): void;
+  onUdpRebound?(reason: import('./types.js').UdpRebindReason): void;
+  onIdentityRefused?(reason: string): boolean;
   bindings: {
     notify?(recipient: DeviceView, payload: import('@cindy/device-link-protocol').NotifyPayload, signal: AbortSignal, client: SocketClient): Promise<void>;
     verifyCertificate(rootPublicKey: string, certificate: DeviceCertificate, now?: number): boolean;

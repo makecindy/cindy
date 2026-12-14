@@ -1,4 +1,3 @@
-/** Developer-only automatic preparation and supervised activation. Never replaces a packaged app. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -7,12 +6,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { managedConfig, runtimeEnv } from './managed.mjs';
 import { prepare, main, run, packageHash, verifyReport, verifyUpgradeSnapshot } from '../personal-build.mjs';
 import {acquire} from './lock.mjs';
+import {prepareDatabasePlan, validateDatabasePlan, runDatabasePlan} from './database-upgrade.mjs';
+import {preflightPersonalLauncher, preflightSharedStartup} from './startup-preflight.mjs';
+import {activatePreparedCandidate} from './activation-stages.mjs';
 export {acquire} from './lock.mjs';
 import {installFixedRuntime, preflightFixedRuntime} from './fixed-install.mjs';
 import { nativeIdentity, verifyDeveloperSignature, designatedRequirement } from './native-capabilities.mjs';
 import { checkCheckout } from './checkout-guard.mjs';
 import { RecoveryJournal, durableWrite, compatibility } from './recovery.mjs';
-import {appRegistry,registeredApps,reconcileRegistrations} from './app-registry.mjs';
+import {appExtensions,appRegistry,registeredApps,registeredExtensions,reconcileRegistrations} from './app-registry.mjs';
+import {interfaceDigest, verifyInterface} from './interface-assets.mjs';
 import {treeIdentity} from './runtime-store.mjs';
 import {publishSupervisorControl, shouldYieldSupervisor, requestSupervisorRelease} from './supervisor-handoff.mjs';
 
@@ -22,6 +25,27 @@ const read = p => JSON.parse(fs.readFileSync(p, 'utf8'));
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const hash = v => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const root = c => path.join(c.runtime.stateDir, 'automatic');
+const startupResumeMarker = c => path.join(c.runtime.dataDir, 'resume-interrupted-tasks-on-startup.json');
+function requestInterruptedTaskResumeOnStartup(c) {
+  if (!c?.runtime?.dataDir) return () => {};
+  const file = startupResumeMarker(c);
+  const payload = { resume: true, reason: 'application-update', at: Date.now() };
+  try {
+    fs.mkdirSync(c.runtime.dataDir, { recursive: true, mode: 0o700 });
+    durableWrite(file, payload);
+    const expected = JSON.stringify(payload, null, 2) + '\n';
+    return () => {
+      try {
+        if (fs.readFileSync(file, 'utf8') === expected) fs.unlinkSync(file);
+      } catch { }
+    };
+  } catch (e) {
+    try {
+      if (c.runtime.stateDir) status(c, 'startup-resume-marker-failed', { error: e.message });
+    } catch { }
+    return () => {};
+  }
+}
 const journal = c => new RecoveryJournal(path.join(root(c), 'journal.json'));
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
 const git = (cwd, ...args) => run('git', ['-C', cwd, ...args], cwd);
@@ -39,9 +63,6 @@ function config(file) {
   check(typeof c.automatic.mock === 'boolean' && (!c.automatic.mock || c.runtime.mode === 'isolated' && !c.automatic.requireRemote), 'Mock acceptance requires an isolated profile with requireRemote=false');
   return c;
 }
-/** Release identity of the bundled local plugins: stable plugin identity and content only.
- * index.json also records where each bundle was prepared (temporary checkouts, PR list), which
- * differs between preparations of identical plugin bytes and must not change the release. */
 export function localPluginsIdentity(dir) {
   const index = JSON.parse(fs.readFileSync(path.join(dir, 'index.json'), 'utf8'));
   const entries = (index.plugins ?? []).map(p => [p.id, p.namespace ?? null, p.version]).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
@@ -57,20 +78,17 @@ export function releaseDescriptor(directory) {
   const plugins = fs.existsSync(seeds) ? packageHash(seeds) : hash([]);
   const personalDir = path.join(directory, 'apps/desktop/resources/personal-plugins');
   const localPlugins = fs.existsSync(path.join(personalDir, 'index.json')) ? localPluginsIdentity(personalDir) : null;
-  // Git subtree IDs cover every descendant without emitting multi-megabyte file inventories.
   const fingerprint = paths => hash(git(directory, 'ls-tree', 'HEAD', '--', ...paths));
   const migrations = fingerprint(['apps/desktop/drizzle']);
   const runtime = fingerprint(['pnpm-lock.yaml', 'package.json', 'apps/desktop/package.json', 'pnpm-workspace.yaml', 'apps/desktop/electron.vite.config.ts', '.npmrc']);
-  // A migration-free change can still rewrite settings/credentials/plugin state. Defer those too.
   const dataCode = fingerprint(['apps/desktop/src/main', 'apps/desktop/src/preload', 'packages', 'scripts', 'patches']);
   let monitorProtocol = 0;
-  try { git(directory, 'cat-file', '-e', 'HEAD:apps/desktop/src/main/personalBuildMonitor.ts'); monitorProtocol = 1; } catch { /* Older bootstrap needs an observed first upgrade. */ }
+  try { git(directory, 'cat-file', '-e', 'HEAD:apps/desktop/src/main/personalBuildMonitor.ts'); monitorProtocol = 1; } catch { }
   if (localPlugins) {
     try { git(directory, 'cat-file', '-e', 'HEAD:apps/desktop/src/main/cindy-brain/personalPluginUpdates.ts'); }
     catch { throw new Error('This candidate cannot apply local plugin bundles; include the personal plugin update implementation first'); }
   }
   const native = nativeIdentity(directory);
-  // Preserve existing release identities when no local bundle exists.
   return { monitorProtocol, id: hash(native ? [tree, plugins, localPlugins, native] : localPlugins ? [tree, plugins, localPlugins] : [tree, plugins]), directory: path.resolve(directory), head, tree, plugins, localPlugins, migrations, runtime, dataCode };
 }
 function verifyRelease(r) {
@@ -80,15 +98,11 @@ function verifyRelease(r) {
 function status(c, phase, extra = {}) { durableWrite(path.join(root(c), 'status.json'), { phase, at: Date.now(), ...extra }); }
 
 async function stopLaunch(c, release, launched, dataDir = c.runtime.dataDir) {
-  // A LaunchServices app is reparented outside the wrapper tree. Stop its exact
-  // verified PID first; normal app exit lets the Terminal/runner finish as well.
-  // Tearing down their process groups first can strand the app without its UI server.
+  if (launched?.dir) durableWrite(path.join(launched.dir, 'cancelled.json'), {generation:launched.generation});
   const owned = snapshot(c, release, dataDir);
   check(!owned.unknown, 'Process identity unavailable; cleanup deferred');
   if (owned.pid) await stopOwned(c, release, dataDir);
   if (launched && !launched.exited && launched.child.pid) {
-    // macOS script creates a second process group for its PTY command. Include descendant
-    // groups whose leader is in our child tree; killing only script's group leaves builds alive.
     const report = spawnSync('ps', ['-axo', 'pid=,ppid=,pgid='], { encoding: 'utf8' });
     check(report.status === 0, 'Cannot identify launch runner descendants; recovery deferred');
     const rows = report.stdout.trim().split('\n').map(line => line.trim().split(/\s+/).map(Number));
@@ -100,8 +114,6 @@ async function stopLaunch(c, release, launched, dataDir = c.runtime.dataDir) {
       try { process.kill(-group, 'SIGTERM'); } catch (e) { if (e.code !== 'ESRCH') throw e; }
     }
     const deadline = Date.now() + 15000;
-    // script may exit before its PTY descendants finish their normal shutdown.
-    // Give both the runner and its owned groups the same grace period.
     while ((!launched.exited || [...groups].some(group => alive(-group))) && Date.now() < deadline) await sleep(100);
     check(launched.exited, 'Launch runner did not stop; recovery deferred');
     for (const group of groups) check(!alive(-group), 'Launch descendants still running; recovery deferred');
@@ -113,8 +125,12 @@ function snapshot(c, release, dataDir = c.runtime.dataDir) {
     cwd: release.directory, encoding: 'utf8', timeout: 15000, maxBuffer: 4 * 1024 * 1024,
     env: { ...runtimeEnv(c, cli), XDT_USER_DATA_DIR: dataDir },
   });
-  let report; try { report = JSON.parse(result.stdout); } catch { return { unknown: true }; }
-  if (!report.processScan?.ok) return { unknown: true };
+  if (result.error || result.signal) return { unknown: true, reason: result.error?.code ?? result.signal };
+  let report;
+  try { report = JSON.parse(result.stdout); }
+  catch { return { unknown: true, reason: `invalid whoami output (exit ${result.status})` }; }
+  if (report?.processScan?.ok !== true || !Array.isArray(report.instances))
+    return { unknown: true, reason: report?.processScan?.code ?? 'invalid process scan' };
   const instance = report.instances?.find(i => i.rootDir === release.directory && i.commit === release.head && i.commitVerified && i.userDataDir === dataDir && i.region === c.region);
   return { pid: instance?.pid, ready: instance?.ready === true, unknown: false };
 }
@@ -130,10 +146,7 @@ function hasLaunchRunner(c, release, dataDir = c.runtime.dataDir) {
   }
   return false;
 }
-// Keep credential identity resolution inside the launched terminal, before the
-// restart wrapper snapshots its environment. Legacy and supervised starts share it.
 export const personalLaunchCommand = 'source "$PERSONAL_TOOLS_DIR/credential-signing.zsh" || exit 1; resolve_signing_identity || exit 1; exec "$@"';
-/** ps comm is the executable path, not argv: a grep/shell mentioning the app is not an owner. */
 export function fixedAppProcesses(table, app) {
   const executable = path.join(app, 'Contents/MacOS/Electron');
   return table.split('\n').flatMap(line => {
@@ -148,14 +161,51 @@ function assertFixedAppStopped(app) {
   check(pids.length === 0, `Personal app is still running (PID ${pids.join(', ')}); no replacement`);
   return false;
 }
+function extensionsMatch(actual, expected) {
+  return expected.length === 0
+    ? actual.length === 0
+    : actual.length === expected.length && expected.every(ext => actual.includes(ext));
+}
+function ensureFixedExtensionRegistration(c, app) {
+  if (process.platform !== 'darwin' || !app || !fs.existsSync(app + '.personal-install.json')) return;
+  try {
+    const installed = read(app + '.personal-install.json'), id = installed.inputs?.bundleId;
+    if (!/^app\.cindy\.personal\.[a-f0-9]{16}$/.test(id)) return;
+    const extId = `${id}.agent-activity`, expected = appExtensions(app), current = registeredExtensions(extId);
+    if (extensionsMatch(current, expected)) return;
+    const stateRoot = fs.realpathSync(c.runtime.stateDir), appParent = fs.realpathSync(path.dirname(app));
+    const retiredPrefix = '.' + path.basename(app) + '.previous-';
+    const result = reconcileRegistrations(app, {
+      paths: [],
+      extensionPaths: current,
+      managed: copy => copy.startsWith(stateRoot + path.sep) || (path.dirname(copy) === appParent && path.basename(copy).startsWith(retiredPrefix)),
+      verify: copy => verifyDeveloperSignature(copy, installed.signingIdentity),
+      isRunning: copy => { try { return assertFixedAppStopped(copy); } catch { return true; } },
+      sameBundle: copy => {
+        const p = spawnSync('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleIdentifier', path.join(copy, 'Contents/Info.plist')], { encoding: 'utf8' });
+        return p.status === 0 && p.stdout.trim() === id;
+      },
+    });
+    const remaining = registeredExtensions(extId);
+    if (!result.ok || !extensionsMatch(remaining, expected)) {
+      const errors = [result.registrationError, ...result.results.filter(r => r.state !== 'unregistered').map(r => `${r.path}: ${r.reason}`)].filter(Boolean);
+      if (!errors.length) errors.push('PlugInKit extension registration still has stale or missing entries');
+      durableWrite(app + '.personal-install.json', { ...installed, registrationPending: { app, errors, at: Date.now() } });
+    }
+  } catch (error) {
+    try {
+      const installed = read(app + '.personal-install.json');
+      durableWrite(app + '.personal-install.json', { ...installed, registrationPending: { app, errors: [error.message], at: Date.now() } });
+    } catch { }
+  }
+}
 function start(c, release, { mock = false, beforeSpawn = () => {} } = {}) {
   check(process.stdin.isTTY, 'Run the personal developer launcher in Terminal; a live TTY is required for the repository startup wrapper');
   verifyRelease(release);
+  if (!mock) preflightSharedStartup(c, release);
   const isolated = mock || c.runtime.mode !== 'shared';
   if (isolated) {
     const needsCandidateGuard = mock || c.automatic.mock === true;
-    // Smoke requires the candidate's guard; normal recovery can inspect legacy releases
-    // with the same classifier bundled with this tool. Never use profile-only ownership.
     const preflight = spawnSync(c.runtime.node, ['--input-type=module','-e',
       'const m=await import(process.argv[1]); if(m.PERSONAL_SAFE_ISOLATED_START!==1)throw Error("Candidate lacks safe isolated startup; rebuild with the startup guard"); const root=process.argv[2]; m.assertNoRestartTargets(m.scanRestartProcessTable().filter(p=>m.isRepositoryDesktopDevProcess(p,[root])),root,[root]);',
       (needsCandidateGuard ? pathToFileURL(path.join(release.directory,'scripts/restart-desktop-remote.mjs')) : new URL('../restart-desktop-remote.mjs',import.meta.url)).href, release.directory],
@@ -165,19 +215,30 @@ function start(c, release, { mock = false, beforeSpawn = () => {} } = {}) {
   const nativeFile = path.join(release.directory, 'apps/desktop/resources/personal-native.json');
   const runtime = fs.existsSync(nativeFile) ? read(nativeFile).runtime : null;
   const destination = c.runtime.mode === 'shared' ? c.runtime.personalApp : null;
+  let assetDigest = release.assetDigest;
+  if (mock && runtime && destination) {
+    const desktop = path.join(release.directory, 'apps/desktop');
+    const compile = spawnSync(c.runtime.node, ['scripts/dev-remote-env.mjs', c.runtime.node,
+      'scripts/build-personal-assets.mjs', `--region=${c.region}`], {
+      cwd: desktop, stdio: 'inherit', env: {...runtimeEnv(c, cli), CINDY_PERSONAL_ASSET_DIGEST: ''},
+    });
+    if (compile.error) throw compile.error;
+    check(compile.status === 0, 'Personal interface build failed before smoke');
+    assetDigest = interfaceDigest(release.directory);
+  } else if (assetDigest) verifyInterface(release.directory, assetDigest);
   const fixedApp = runtime && !mock && destination ? installFixedRuntime(runtime, destination, {verifySignature:verifyDeveloperSignature, isRunning:assertFixedAppStopped, registry:appRegistry()}) : null;
+  if (fixedApp) ensureFixedExtensionRegistration(c, fixedApp);
   const generation = randomUUID(), dir = path.join(root(c), 'launches', generation);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); fs.chmodSync(dir, 0o700);
   const env = runtimeEnv(c, cli);
   delete env.CINDY_PERSONAL_FIXED_APP;
+  delete env.CINDY_PERSONAL_ASSET_DIGEST;
+  if (assetDigest) env.CINDY_PERSONAL_ASSET_DIGEST = assetDigest;
   if (fixedApp) env.CINDY_PERSONAL_FIXED_APP = fixedApp;
   for (const name of ['XDT_ISOLATED', 'XDT_ISOLATED_NAME', 'XDT_ISOLATED_AUTH', 'XDT_ISOLATED_AUTH_PROOF', 'XDT_USER_DATA_DIR', 'XDT_USER_DATA_DIR_EPOCH']) delete env[name];
   env.CINDY_PERSONAL_MONITOR_DIR = dir; env.CINDY_PERSONAL_GENERATION = generation;
   const mode = mock ? [`--isolated=personal-smoke-${generation.slice(0, 8)}`, '--mock'] : c.runtime.mode === 'shared' ? ['--shared'] : [`--isolated=${c.name}`, ...(c.automatic.mock ? ['--mock'] : [])];
   const log = path.join(dir, 'console.log');
-  // Keep coordinator output in a file, but pass the existing terminal input.
-  // The repository wrapper uses that terminal for the dev server and owns its
-  // single PTY + bounded log drain. Never pipe the PTY through the supervisor.
   const output = fs.openSync(log, 'a', 0o600);
   let child;
   try {
@@ -191,13 +252,13 @@ function start(c, release, { mock = false, beforeSpawn = () => {} } = {}) {
   let exited = false, error, exitCode;
   child.once('error', e => { error = e; exited = true; }); child.once('exit', (code) => { exitCode = code; exited = true; });
   if (child.pid) durableWrite(path.join(dir, 'runner.json'), { pid: child.pid, directory: release.directory, smoke: mock, generation });
-  return { generation, dir, log, child, mode, get exited() { return exited; }, get error() { return error; }, get exitCode() { return exitCode; } };
+  return { generation, dir, log, child, mode, assetDigest, get exited() { return exited; }, get error() { return error; }, get exitCode() { return exitCode; } };
 }
 export function readHeartbeat(runInfo, expectedPid, { now = Date.now(), remote = true } = {}) {
   try {
     const h = read(path.join(runInfo.dir, 'heartbeat.json'));
     if (h.protocol !== 1 || !Number.isFinite(h.at) || !Number.isSafeInteger(h.pid) || h.generation !== runInfo.generation || h.pid !== expectedPid || h.at > now || now - h.at > 10_000) return null;
-    return { ...h, healthy: h.ready === true && (!remote || h.remoteReady === true) };
+    return { ...h, healthy: h.ready === true && (!runInfo.assetDigest || (h.interactive === true && h.assetDigest === runInfo.assetDigest)) && (!remote || h.remoteReady === true) };
   } catch { return null; }
 }
 async function waitReady(c, release, launched, dataDir, requireHeartbeat) {
@@ -206,7 +267,11 @@ async function waitReady(c, release, launched, dataDir, requireHeartbeat) {
     if (launched.error) throw launched.error;
     if (launched.exited && launched.exitCode !== 0) throw new Error(`Desktop startup wrapper failed (exit ${launched.exitCode}); see ${launched.log}`);
     const s = snapshot(c, release, dataDir);
-    if (s.ready && s.pid && (!requireHeartbeat || readHeartbeat(launched, s.pid, { remote: c.automatic.requireRemote })?.healthy)) return s.pid;
+    const heartbeat = s.pid && requireHeartbeat ? readHeartbeat(launched, s.pid, {
+      remote: dataDir === c.runtime.dataDir && c.automatic.requireRemote,
+    }) : null;
+    if (heartbeat?.interfaceFailure) throw Error(`Main window failed to load (code ${heartbeat.interfaceFailure}); see ${launched.log}`);
+    if (s.ready && s.pid && (!requireHeartbeat || heartbeat?.healthy)) return s.pid;
     if (launched.exited && !s.pid && !s.unknown) throw new Error('Application exited before readiness');
     await sleep(2000);
   }
@@ -223,18 +288,17 @@ async function stopOwned(c, release, dataDir = c.runtime.dataDir, expectedPid) {
     runnerActive: () => hasLaunchRunner(c, release, dataDir),
   });
 }
-/** Instance records disappear during will-quit, before the OS process necessarily exits.
- * Retain the original PID across every observation; absence from whoami alone is not shutdown. */
 export async function waitForOwnedShutdown(pid, {
   inspect, runnerActive, isAlive = alive, wait = sleep, now = Date.now, timeoutMs = 60000,
 }) {
   const deadline = now() + timeoutMs;
+  let observed;
   while (now() < deadline) {
-    const observed = inspect();
-    check(!observed.unknown, 'Process state unknown during shutdown');
-    if (!isAlive(pid) && !observed.pid && !runnerActive()) return;
+    observed = inspect();
+    if (!observed.unknown && !isAlive(pid) && !observed.pid && !runnerActive()) return;
     await wait(1000);
   }
+  if (observed?.unknown) throw new Error(`Process state unknown during shutdown of PID ${pid}: ${observed.reason ?? 'scan unavailable'}`);
   throw new Error(`Application PID ${pid} did not exit normally; no forced kill or version switch`);
 }
 
@@ -245,7 +309,7 @@ async function smoke(c, release) {
   try {
     const startup = await import(pathToFileURL(path.join(c.app.checkout, 'scripts/restart-desktop-remote.mjs')));
     profile = startup.defaultIsolatedUserDataDir(launched.mode[0].slice('--isolated='.length), c.region);
-    await waitReady(c, release, launched, profile, false);
+    await waitReady(c, release, launched, profile, !!launched.assetDigest);
   } catch(error) { failure=error; }
   try { await stopLaunch(c, release, launched, profile); } catch(error) { cleanupErrors.push(error); }
   if(process.platform==='darwin') {
@@ -263,7 +327,8 @@ async function smoke(c, release) {
   if(cleanupErrors.length) throw new AggregateError([...(failure?[failure]:[]),...cleanupErrors],
     [failure?.message,...cleanupErrors.map(error=>error.message)].filter(Boolean).join('; '));
   if(failure) throw failure;
-  return { at: Date.now(), profile, log: launched.log, registrationWarnings };
+  if (launched.assetDigest) verifyInterface(release.directory, launched.assetDigest);
+  return { at: Date.now(), profile, log: launched.log, registrationWarnings, assetDigest: launched.assetDigest };
 }
 export async function automaticCheck(file) {
   const c = config(file), unlock = acquire(path.join(root(c), 'prepare.lock'));
@@ -278,17 +343,13 @@ export async function automaticCheck(file) {
     if (release.monitorProtocol !== 1) { compat.compatible = false; compat.reasons.push('host health protocol missing'); }
     if (!compat.compatible) { status(c, 'deferred', { reasons: compat.reasons, report: path.join(out, 'report.json') }); return; }
     await main(['check', '--report', path.join(out, 'report.json')]);
-    release = releaseDescriptor(report.directory); // Native artifacts participate in the checked identity.
-    // The first comparison predates the native receipt; repeat it on the final identity so an
-    // unchanged or previously rejected release never reruns assets, smoke startup or publication.
+    release = releaseDescriptor(report.directory);
     if (release.id === state.good.id || blockedAutomaticCandidate(state, release.id)) { status(c, 'unchanged-or-rejected', { id: release.id }); return; }
-    // Materialize assets before activation; recovery never depends on downloading a replacement runtime.
     run(c.runtime.node, ['scripts/ensure-dev-runtime-assets.mjs'], report.directory);
     verifyUpgradeSnapshot(c, report);
     const proof = await smoke(c, release);
     verifyUpgradeSnapshot(c, report);
-    // Publish only a complete candidate; supervisor owns the promotion journal independently.
-    durableWrite(path.join(root(c), 'candidate.json'), { ...release, prepared: true, smoke: proof, buildReport: path.join(out, 'report.json') });
+    durableWrite(path.join(root(c), 'candidate.json'), { ...release, assetDigest: proof.assetDigest, prepared: true, smoke: proof, buildReport: path.join(out, 'report.json') });
     status(c, 'prepared', { id: release.id });
   } catch (e) { status(c, 'preparation-failed', { error: e.message }); throw e; }
   finally { unlock(); }
@@ -300,6 +361,7 @@ function candidate(c, s) {
   try {
     const v = read(path.join(root(c), 'candidate.json'));
     if (v.monitorProtocol !== 1 || !v.prepared || !v.smoke || v.id === s.good.id || blockedAutomaticCandidate(s, v.id) || !compatibility(s.good, v).compatible) return null;
+    if (requiresPrebuilt(c, v) && (!v.assetDigest || v.assetDigest !== v.smoke.assetDigest)) return null;
     verifyRelease(v); return v;
   } catch { return null; }
 }
@@ -318,10 +380,13 @@ export async function trial(c, store, release, operations = {}) {
   const inspect = operations.snapshot || snapshot;
   const wait = operations.sleep || sleep;
   const stop = operations.stopLaunch || stopLaunch;
-  let launched, pid;
+  let launched, pid, waitingForStartup = false;
+  const cancelStartupResume = requestInterruptedTaskResumeOnStartup(c);
   try {
     launched = startTrial(store, beforeSpawn => launch(c, release, { beforeSpawn }));
+    waitingForStartup = true;
     pid = await ready(c, release, launched, c.runtime.dataDir, true);
+    waitingForStartup = false;
     while (store.read().phase === 'trial') {
       const state = store.read(), h = heartbeat(launched, pid, { remote: c.automatic.requireRemote });
       const s = inspect(c, release);
@@ -331,8 +396,10 @@ export async function trial(c, store, release, operations = {}) {
     if (store.read().phase === 'stable') return { launched, pid };
     throw new Error('Health probation failed');
   } catch (e) {
+    cancelStartupResume();
     if (store.read().phase === 'trial') store.reject(e.message);
     await stop(c, release, launched);
+    if (launched && waitingForStartup) e.cleanedStartupFailure = true;
     throw e;
   }
 }
@@ -362,7 +429,6 @@ const BOOTSTRAP_FILES = new Set([
   'apps/desktop/src/main/__tests__/personalBuildMonitor.test.ts',
   'scripts/restart-desktop-remote.mjs',
 ]);
-/** Explicit first handover only: install the health bridge without changing data/runtime/plugins. */
 export function validateBootstrap(report, current, changedFiles) {
   check(report?.kind === 'personal-health-bootstrap' && report.checked === true && report.smoke?.ready === true, 'Bootstrap needs completed checks and an isolated startup');
   check(report.baseline?.verified === true && report.baseline.directory === current && report.baseline.readyProof?.head === report.baseline.head, 'Bootstrap needs the observed current baseline');
@@ -380,12 +446,13 @@ export function validateManualUpgrade(report, c, state, release) {
     report.dataDir === c.runtime.dataDir && report.region === c.region, 'Manual upgrade identity/profile changed');
   check(release.monitorProtocol === 1 && report.smoke?.ready === true && report.smoke.releaseId === release.id,
     'Manual upgrade needs a successful isolated startup for this candidate');
-  check(release.migrations === state.good.migrations && !release.dbScript,
+  if (report.databaseUpgrade) validateDatabasePlan(report.databaseUpgrade, c, state.good, release);
+  else check(release.migrations === state.good.migrations && !release.dbScript,
     'Manual upgrade does not permit migration changes or private database scripts');
   check(!state.rejected.some(r => r.id === release.id), 'Candidate was rejected; inspect before retrying');
   return release;
 }
-async function prepareManualUpgrade(file, reportFile, output) {
+async function prepareManualUpgrade(file, reportFile, output, databasePlanFile) {
   const c = config(file), unlock = acquire(path.join(root(c), 'prepare.lock'));
   try {
     check(c.automatic.enabled !== true, 'Keep automatic switching disabled');
@@ -393,11 +460,14 @@ async function prepareManualUpgrade(file, reportFile, output) {
     const state = journal(c).read(), report = verifyReport(reportFile);
     check(state.phase === 'stable' && report.state === 'checked', 'Finish checks/recovery before manual preparation');
     const release = releaseDescriptor(report.directory);
-    check(release.migrations === state.good.migrations && !release.dbScript, 'Migration changes need a separate migration workflow');
+    const databaseUpgrade = databasePlanFile ? validateDatabasePlan(read(databasePlanFile), c, state.good, release) : undefined;
+    if (databaseUpgrade) runDatabasePlan(databaseUpgrade, 'preflight');
+    else check(release.migrations === state.good.migrations && !release.dbScript, 'Migration changes need a separate migration workflow');
     check(release.monitorProtocol === 1, 'Candidate lacks host health protocol');
     check(!state.rejected.some(r => r.id === release.id), 'Candidate was previously rejected');
     const old = snapshot(c, state.good);
     check(old.pid && old.ready && !old.unknown, 'Manual upgrade needs an observed ready baseline');
+    preflightSharedStartup(c, release, databaseUpgrade);
     preflightInstallation(c, release);
     run(c.runtime.node, ['scripts/ensure-dev-runtime-assets.mjs'], report.directory);
     verifyUpgradeSnapshot(c, report);
@@ -405,7 +475,7 @@ async function prepareManualUpgrade(file, reportFile, output) {
     verifyUpgradeSnapshot(c, report);
     verifyRelease(release);
     durableWrite(output, { kind: 'personal-manual-upgrade', checked: true, buildReport: path.resolve(reportFile),
-      baseline: state.good, candidate: release, dataDir: c.runtime.dataDir, region: c.region,
+      baseline: state.good, candidate: release, dataDir: c.runtime.dataDir, region: c.region, databaseUpgrade,
       smoke: { ...proof, ready: true, releaseId: release.id }, rollbackPolicy: 'manual' });
   } finally { unlock(); }
 }
@@ -417,15 +487,28 @@ function manualCandidate(c, store, manualFile) {
   const manual = validateManualUpgrade(report, c, state, release);
   check(manual.id !== state.good.id && manual.directory !== state.good.directory, 'Candidate is already selected');
   verifyRelease(manual); verifyRelease(state.good);
+  if (report.databaseUpgrade) runDatabasePlan(report.databaseUpgrade, 'preflight');
+  preflightSharedStartup(c, manual, report.databaseUpgrade);
+  if (requiresPrebuilt(c, manual)) {
+    check(report.smoke.assetDigest, 'Prepare the candidate again with prebuilt interface verification');
+    manual.assetDigest = report.smoke.assetDigest;
+  }
   preflightInstallation(c, manual);
   return { manual, baseline: state.good };
 }
+function requiresPrebuilt(c, release) {
+  const file = path.join(release.directory, 'apps/desktop/resources/personal-native.json');
+  return c.runtime.mode === 'shared' && fs.existsSync(file) && !!read(file).runtime;
+}
 function preflightInstallation(c, release) {
+  if (release.assetDigest) verifyInterface(release.directory, release.assetDigest);
   const file = path.join(release.directory, 'apps/desktop/resources/personal-native.json');
   const runtime = fs.existsSync(file) ? read(file).runtime : null;
   const destination = c.runtime.mode === 'shared' ? c.runtime.personalApp : null;
-  if (runtime && destination) preflightFixedRuntime(runtime, destination,
-    {verifySignature: verifyDeveloperSignature, requirement: designatedRequirement});
+  if (runtime && destination) {
+    preflightPersonalLauncher(c.runtime.node, release.directory, destination);
+    preflightFixedRuntime(runtime, destination, {verifySignature: verifyDeveloperSignature, requirement: designatedRequirement});
+  }
 }
 async function verifyLaunchProfile(c) {
   const startup = await import(pathToFileURL(path.join(c.app.checkout, 'scripts/restart-desktop-remote.mjs')));
@@ -433,9 +516,6 @@ async function verifyLaunchProfile(c) {
   check(path.resolve(expected) === c.runtime.dataDir, 'Configured data directory does not match the actual launch profile');
 }
 
-/** One-use manual handover. Hold the same lock from preflight through the new supervisor's
- * lifetime. In particular, never stop the app and THEN discover an occupied supervisor lock.
- * Injected process operations keep failure/race tests away from the real desktop/profile. */
 export async function restartWithSupervisorLock(lockFile, expectedPid, { prepare, observe, stop, activate, record, handoff }) {
   check(Number.isSafeInteger(expectedPid) && expectedPid > 0, 'An explicit positive --expected-pid is required');
   let unlock, phase = 'preflight', verified = false, recovered = false;
@@ -470,8 +550,6 @@ async function restartManual(file, manualFile, expectedPid, output) {
   check(process.platform === 'darwin' && process.stdin.isTTY, 'Run the personal developer launcher in Terminal');
   check(Number.isSafeInteger(expectedPid) && expectedPid > 0, 'An explicit positive --expected-pid is required');
   const c = config(file), store = journal(c);
-  // Exclusive creation makes interrupted commands one-use. Inspect the receipt and live process;
-  // never replay an old restart approval against a later PID or an already activated candidate.
   fs.mkdirSync(path.dirname(output), { recursive: true, mode: 0o700 });
   const fd = fs.openSync(output, 'wx', 0o600);
   try { fs.writeFileSync(fd, JSON.stringify({ phase: 'created', at: Date.now() }) + '\n'); fs.fsyncSync(fd); }
@@ -493,7 +571,6 @@ async function restartManual(file, manualFile, expectedPid, output) {
     },
     observe: () => snapshot(c, baseline),
     stop: pid => stopOwned(c, baseline, c.runtime.dataDir, pid),
-    // No nested acquire, release/reacquire gap, or competing supervisor process.
     activate: onVerified => superviseLocked(file, c, store, undefined, manualFile, onVerified),
     record: state => durableWrite(output, { ...state, at: Date.now(), expectedPid,
       baseline: baseline?.id, candidate: manual?.id, report: path.resolve(manualFile),
@@ -534,20 +611,43 @@ async function superviseLocked(file, c, store, bootstrapFile, manualFile, onVeri
     store.init({ ...initial, verified: true }); current = { launched, pid };
   }
   let s = store.read();
-  // An interrupted trial never becomes good merely because it survived its supervisor.
   if (s.phase === 'trial') { await stopOwned(c, s.selected); s = store.recoverInterrupted(); }
   check(s.phase !== 'blocked', s.error || 'Recovery previously failed; inspect the journal before restarting');
   if (!current && s.phase === 'stable') {
     const existing = snapshot(c, s.good); check(!existing.unknown && !existing.pid && !hasLaunchRunner(c, s.good), 'A personal application is already running');
     let v = manual || bootstrap || (c.automatic.enabled === true ? candidate(c, s) : null);
     if (v && !manual && !bootstrap) {
-      try { verifyUpgradeSnapshot(c, verifyReport(v.buildReport)); preflightInstallation(c, v); }
+      try { verifyUpgradeSnapshot(c, verifyReport(v.buildReport)); preflightSharedStartup(c, v); preflightInstallation(c, v); }
       catch(e) { status(c, 'stale-candidate', {error:e.message}); v = null; }
     }
     if (v) {
       if (manual) store.beginManual(v, { prepared: true, stopped: true, manualRequested: true, smokeVerified: true, profileVerified: true });
       else store.begin(v, { compatible: true, prepared: true, idle: true, stopped: true });
-      try { current = await trial(c, store, v); } catch (e) { status(c, store.read().phase, { error: e.message }); }
+      try {
+        const databaseUpgrade = manualFile ? read(manualFile).databaseUpgrade : undefined;
+        current = await activatePreparedCandidate(store, v, {
+          databasePlan: databaseUpgrade,
+          migrate: plan => runDatabasePlan(plan, 'apply'),
+          verifyRetry: plan => {
+            const observed = snapshot(c, v);
+            check(!observed.unknown && !observed.pid && !hasLaunchRunner(c, v), 'Candidate shutdown not confirmed');
+            verifyRelease(v);
+            preflightSharedStartup(c, v, plan);
+            preflightInstallation(c, v);
+            runDatabasePlan(plan, 'verify-applied');
+          },
+          launch: release => trial(c, store, release),
+          record: (stage, extra = {}) => {
+            const event = {at:Date.now(), candidate:v.id, stage, ...extra};
+            fs.appendFileSync(path.join(root(c), 'activation-events.jsonl'), JSON.stringify(event) + '\n', {mode:0o600});
+            status(c, 'activation-stage', event);
+          },
+        });
+      } catch (e) {
+        if (store.read().phase === 'trial') store.reject(e.message);
+        status(c, store.read().phase, { error: e.message });
+        if (store.read().phase !== 'recovering') throw e;
+      }
     }
   }
   s = store.read();
@@ -563,7 +663,7 @@ async function superviseLocked(file, c, store, bootstrapFile, manualFile, onVeri
     c.automatic = config(file).automatic;
     s = store.read();
     const present = snapshot(c, s.good);
-    if (!present.unknown && !present.pid) break; // Respect the user's normal quit; no respawn loop.
+    if (!present.unknown && !present.pid) break;
     const control={appPid:current.pid,generation:current.launched.generation,releaseId:s.good.id};
     if(publishedGeneration!==control.generation) {
       publishSupervisorControl(path.join(root(c),'supervisor.lock'),control);
@@ -572,9 +672,8 @@ async function superviseLocked(file, c, store, bootstrapFile, manualFile, onVeri
     if(!background && c.automatic.enabled!==true && s.phase==='stable' && present.ready && present.pid===current.pid
       && shouldYieldSupervisor(path.join(root(c),'supervisor.lock'),control)) {
       status(c,'supervision-released',{id:s.good.id,pid:current.pid});
-      // Keep the child referenced: this terminal still carries its PTY until the runner exits.
       console.error('Supervision released. Keep this terminal open until the Cindy runner exits.');
-      return; // The caller's finally releases the lock; the app and its runner remain running.
+      return;
     }
     if (c.automatic.enabled === true && Date.now() >= nextCheck && !background) {
       nextCheck = Date.now() + c.automatic.intervalMinutes * 60000;
@@ -584,8 +683,6 @@ async function superviseLocked(file, c, store, bootstrapFile, manualFile, onVeri
     }
     const v = c.automatic.enabled === true ? candidate(c, s) : null;
     const h = readHeartbeat(current.launched, current.pid, { remote: c.automatic.requireRemote });
-    // A failed app trial never touches installed local plugins. Only the
-    // committed good release can request an update, once per launch.
     if (s.phase === 'stable' && s.good.localPlugins && h?.healthy && !h.busy && h.idle &&
         !pluginRequests.has(current.launched.generation)) {
       durableWrite(path.join(current.launched.dir, 'plugins-request.json'), {
@@ -595,10 +692,9 @@ async function superviseLocked(file, c, store, bootstrapFile, manualFile, onVeri
       pluginRequests.add(current.launched.generation);
     }
     if (v && h?.healthy && h.busy === false && h.idle === true) {
-      try { verifyUpgradeSnapshot(c, verifyReport(v.buildReport)); preflightInstallation(c, v); }
+      try { verifyUpgradeSnapshot(c, verifyReport(v.buildReport)); preflightSharedStartup(c, v); preflightInstallation(c, v); }
       catch (e) { status(c, 'stale-candidate', {error:e.message}); await sleep(60000); continue; }
       durableWrite(path.join(current.launched.dir, 'request.json'), { action: 'quit', generation: current.launched.generation, pid: current.pid, requireRemote: c.automatic.requireRemote, expiresAt: Date.now() + 10000 });
-      // The host rechecks all activity and exits normally. Silence is not an acknowledgement.
       const deadline = Date.now() + 30000; let stopped = false;
       while (Date.now() < deadline) {
         const p = snapshot(c, s.good);
@@ -633,9 +729,16 @@ export async function automaticCommand(command, options) {
   if (command === 'auto-check') return automaticCheck(options.config);
   if (command === 'auto-launch') return supervise(options.config);
   if (command === 'auto-bootstrap') { check(options.report, '--report required'); return supervise(options.config, options.report); }
+  if (command === 'database-plan') {
+    check(options.report && options.out && options['approve-database-upgrade'] === 'yes', 'Database upgrade requires explicit --approve-database-upgrade yes');
+    const c = config(options.config), state = journal(c).read(), build = verifyReport(options.report);
+    check(state.phase === 'stable' && build.state === 'checked', 'Prepare a checked candidate and stable baseline');
+    verifyUpgradeSnapshot(c, build);
+    return prepareDatabasePlan(c, state.good, releaseDescriptor(build.directory), build, path.resolve(options.out), { pr: options['approve-unmerged-migration-pr'] ? Number(options['approve-unmerged-migration-pr']) : undefined, buildReport: path.resolve(options.report) });
+  }
   if (command === 'manual-check') {
     check(options.report && options.out, '--report and --out required');
-    return prepareManualUpgrade(options.config, options.report, path.resolve(options.out));
+    return prepareManualUpgrade(options.config, options.report, path.resolve(options.out), options['database-plan']);
   }
   if (command === 'manual-activate') {
     check(options.report, '--report required');
@@ -673,7 +776,9 @@ export async function automaticCommand(command, options) {
     check(treeIdentity(app)===installed.digest,'Installed app changed; inspect before registry repair');
     const stateRoot=fs.realpathSync(c.runtime.stateDir), appParent=fs.realpathSync(path.dirname(app));
     const retiredPrefix='.'+path.basename(app)+'.previous-';
+    const extId=`${id}.agent-activity`, expectedExtensions=appExtensions(app);
     const result=reconcileRegistrations(app,{paths:registeredApps(id),
+      extensionPaths:registeredExtensions(extId),
       managed:copy=>copy.startsWith(stateRoot+path.sep) || (path.dirname(copy)===appParent && path.basename(copy).startsWith(retiredPrefix)),
       verify:copy=>verifyDeveloperSignature(copy,installed.signingIdentity),
       isRunning:copy=>{try{return assertFixedAppStopped(copy);}catch{return true;}},
@@ -681,9 +786,11 @@ export async function automaticCommand(command, options) {
         const p=spawnSync('/usr/libexec/PlistBuddy',['-c','Print :CFBundleIdentifier',path.join(copy,'Contents/Info.plist')],{encoding:'utf8'});
         return p.status===0&&p.stdout.trim()===id;
       }});
-    try { result.remaining=registeredApps(id); }
-    catch(error) { result.remaining=[];result.verificationError=error.message;result.ok=false; }
-    result.ok=result.ok&&result.remaining.length===1&&result.remaining[0]===app;
+    try {
+      result.remaining=registeredApps(id);
+      result.remainingExtensions=registeredExtensions(extId);
+    } catch(error) { result.remaining=[];result.remainingExtensions=[];result.verificationError=error.message;result.ok=false; }
+    result.ok=result.ok&&result.remaining.length===1&&result.remaining[0]===app&&extensionsMatch(result.remainingExtensions,expectedExtensions);
     if(result.ok && installed.registrationPending) { delete installed.registrationPending; durableWrite(app+'.personal-install.json',installed); }
     console.log(JSON.stringify(result,null,2));if(!result.ok)process.exitCode=1;return;
   }
@@ -696,7 +803,7 @@ export async function automaticCommand(command, options) {
   if (command === 'auto-recover') {
     const unlock = acquire(path.join(root(c), 'supervisor.lock'));
     try {
-    let stored; try { stored = journal(c).read(); } catch { /* Independent known-good receipt survives journal corruption; restart retains profile exclusivity guards. */ }
+    let stored; try { stored = journal(c).read(); } catch { }
     check(!(stored?.phase === 'blocked' && stored.rollbackPolicy === 'manual'), 'Manual upgrade failed; automatic code rollback is not safe');
     if (stored?.failed) { const p = snapshot(c, stored.failed); check(!p.unknown && !p.pid && !hasLaunchRunner(c, stored.failed), 'A failed candidate may still own the data profile'); }
     const good = read(path.join(root(c), 'known-good.json'));
@@ -706,8 +813,6 @@ export async function automaticCommand(command, options) {
     const launched = start(c, good);
     try { await waitReady(c, good, launched, c.runtime.dataDir, good.monitorProtocol === 1); }
     catch (e) { await stopLaunch(c, good, launched); throw e; }
-    // Preserve the old evidence, repair a blocked/corrupt journal only after observed recovery,
-    // and quarantine any pending candidate so manual rescue cannot immediately retry it.
     const store = journal(c), rejected = stored?.rejected || [];
     if (fs.existsSync(store.file)) fs.copyFileSync(store.file, `${store.file}.recovered-${randomUUID()}`, fs.constants.COPYFILE_EXCL);
     const pendingFile = path.join(root(c), 'candidate.json');

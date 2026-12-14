@@ -42,17 +42,18 @@ it('clips the input and held card at the selected region while measuring only th
     const bindings = { StyleSheet: { absoluteFill: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 } },
       adaptiveWindow: geometry, composerRegion: region, paneLayout: { detail: { x: 0, width: 800 } },
       windowDimensions: geometry, insets: geometry.insets, styles: {}, nativeComposerFrameAvailable: true, androidFrostedComposer: false,
-      sessionOperationLayout: { composerSlot: 'editable' }, shareSelectionActive: false,
+      sessionOperationLayout: { composerSlot: 'editable' }, shareSelectionActive: false, pendingInteractionDock: false,
       nativeShellLayout: { keyboardBottomInset: Math.max(0, keyboardHeight - 16) } };
     const clip = style(viewport, bindings);
     const input = style(layer, bindings);
     expect(clip).toMatchObject({ position: 'absolute', overflow: 'hidden', top: region.y, left: region.x,
       right: 800 - region.x - region.width, bottom: 800 - region.y - region.height });
-    // Expanded input/attachments remain under a real native clipping ancestor;
-    // the held card can extend above the measured input within that ancestor.
     expect(input.overflow).toBe('visible');
     expect(input.maxHeight).toBe(region.height);
     expect(input.bottom).toBe(-geometry.insets.bottom);
+    const pinned = style(layer, { ...bindings, pendingInteractionDock: true, pinPermissionActions: true,
+      sessionOperationLayout: { composerSlot: 'pending-interaction' }, topChromeHeight: 92, spacing: { sm: 8 } });
+    expect(pinned.maxHeight).toBe(Math.max(0, region.height - Math.max(0, 100 - region.y)));
   }
 });
 
@@ -67,23 +68,30 @@ it('keeps the newest row above the measured phone composer, including expanded i
   }
   visit(source);
   if (!inset) throw new Error('Missing production content bottom inset');
-  // Execute the actual SessionScreen prop and MessageRenderer padding helper.
-  const contentInset = new Function('bottomOverlayHeight', `
-    const companionInlineInteraction = false, shareSelectionActive = false,
-      nativeComposerFrameAvailable = true, sessionOperationLayout = { composerSlot: 'editable' },
+  const contentInset = new Function('bottomOverlayHeight', 'options = {}', `
+    const { companionInlineInteraction = false, activePendingCollapsed = false, os = 'ios',
+      activePendingKind = 'ask_user_question', composerSlot = 'editable' } = options;
+    const shareSelectionActive = false, inlineFeedbackInteraction = false, nativeComposerFrameAvailable = true,
+      sessionOperationLayout = { composerSlot }, Platform = { OS: os }, spacing = { md: 12 },
       MOBILE_MESSAGE_LIST_BOTTOM_PADDING = 132;
     return (${inset!.getText(source)});
   `);
   for (const keyboard of [0, 310]) for (const composer of [96, 132, 280]) for (const body of [64, 2400, 3000]) {
     const viewport = 844 - keyboard;
     const padding = mobileMessageListBottomPadding(composer, contentInset(composer));
-    // LegendList alignItemsAtEnd aligns short histories; long histories use the
-    // same end offset that the production tail follower verifies after resize.
     const height = Math.max(viewport, body + padding);
     const offset = mobileMessageListEndOffset({ contentHeight: height, viewportHeight: viewport, offsetY: 0 });
     const newestRowBottom = height - padding - offset;
     expect(newestRowBottom).toBe(viewport - composer);
-    expect(padding).toBe(composer); // No extra gap from a fixed minimum on small inputs.
+    expect(padding).toBe(composer);
   }
-  expect(contentInset(0)).toBe(132); // Only the as-yet unmeasured first layout uses the fallback.
+  expect(contentInset(0)).toBe(132);
+  const foldedQuestion = { companionInlineInteraction: true, activePendingCollapsed: true };
+  expect(contentInset(0, foldedQuestion)).toBe(144);
+  expect(contentInset(96, foldedQuestion)).toBe(108);
+  expect(contentInset(280, foldedQuestion)).toBe(292);
+  expect(contentInset(96, { ...foldedQuestion, activePendingCollapsed: false })).toBe(12);
+  expect(contentInset(96, { ...foldedQuestion, activePendingKind: 'permission' })).toBe(12);
+  expect(contentInset(96, { ...foldedQuestion, os: 'android' })).toBe(12);
+  expect(contentInset(96, { ...foldedQuestion, composerSlot: 'pending-interaction' })).toBe(12);
 });

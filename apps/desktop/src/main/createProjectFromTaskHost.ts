@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm';
 import {
-  activeOwnerScopeKey,
+  activeOwnerScopeKey, ownerScopedUserDataPath,
   getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
 } from './appSessionState.js';
@@ -17,11 +17,16 @@ import {
 import { assertSessionMovable, moveSessionProjectFromHost } from './mcp-integrations/moveSession.js';
 import { resolveProjectsRoot } from './mcp-integrations/projectManagement.js';
 import { writeProjectsRootDirectory } from './projects-root-settings.js';
+import { createProjectsRootStore, PROJECTS_ROOT_SETTINGS_FILE } from './ownerDirectorySettingsCore.js';
+import { createLogger } from './logger.js';
+import { upsertRecentWorkdir } from './localDb/ipc/recentWorkdirsCore.js';
+import { setProjectHidden } from './sidebarSettingsStoreCore.js';
+import { captureDataOwnerBroadcastScope } from './device-link/broadcast-tap.js';
+import { broadcastProjectAliasesChanged } from './localDb/ipc/projectAliases.js';
 import { setLocalProjectHidden } from './sidebarSettingsStore.js';
 import { throwIpcError } from './utils/ipcValidate.js';
 import { isIpcErrorCode } from '../shared/ipc-errors.js';
 
-/** Production wiring for the local UI entry; the native picker never crosses device-link. */
 export function createLocalProjectFromTaskHandlers(deps: {
   isSessionBusy(sessionId: string): boolean;
   chooseDirectory(): Promise<string | null>;
@@ -39,7 +44,7 @@ export function createLocalProjectFromTaskHandlers(deps: {
     readTask: (sessionId) =>
       inTaskContext(sessionId, async ({ client, assertCurrent }) => {
         const [row] = await client.drizzle
-          .select({ title: sessions.title, workingDir: sessions.workingDir, workspaceKind: sessions.workspaceKind })
+          .select({ title: sessions.title, projectDir: sessions.projectDir, workingDir: sessions.workingDir, workspaceKind: sessions.workspaceKind })
           .from(sessions)
           .where(eq(sessions.id, sessionId))
           .limit(1);
@@ -55,18 +60,43 @@ export function createLocalProjectFromTaskHandlers(deps: {
     },
     isManagedDialogueWorkspace,
     validateProjectDirectory: validateExistingLocalProjectDirectory,
-    registerProject: (sessionId, workingDir) => createProject({ callerSessionId: sessionId, workingDir }),
-    hideProject: async (directory) => {
-      await setLocalProjectHidden(directory, true, getActiveDataOwnerPushStamp());
+    async registerProject(sessionId, workingDir, guard) {
+      if (!guard) return createProject({ callerSessionId: sessionId, workingDir });
+      let writeDispatched = false;
+      const result = await withLocalProjectContext<{ workingDir: string }>(sessionId, async ({ client, owner, assertCurrent }) => {
+        const recipient = captureDataOwnerBroadcastScope();
+        const check = () => { assertCurrent(); guard(); };
+        check();
+        const registered = await upsertRecentWorkdir(workingDir, Date.now(), process.platform, client, check, () => {
+          writeDispatched = true;
+        });
+        check();
+        if (!registered) return { ok: false, errorCode: 'INTERNAL', message: 'Project registration failed' };
+        await setProjectHidden({ ...owner, projectKey: workingDir, hidden: false }, { assertWritable: check });
+        check();
+        broadcastProjectAliasesChanged(recipient);
+        return { ok: true, workingDir };
+      });
+      return { ...result, writeDispatched };
     },
-    moveTask: (sessionId, directory) =>
-      moveSessionProjectFromHost(deps.isSessionBusy, sessionId, directory, () => {}),
+    hideProject: async (directory, check) => {
+      const owner = getActiveDataOwnerPushStamp();
+      if (check) await setProjectHidden({ ...owner, projectKey: directory, hidden: true }, { assertWritable: check });
+      else await setLocalProjectHidden(directory, true, owner);
+    },
+    moveTask: (sessionId, directory, check) =>
+      moveSessionProjectFromHost(deps.isSessionBusy, sessionId, directory, check ?? (() => {})),
   };
   return createProjectFromTaskHandlers({
     service,
     resolveRoot: resolveCurrentProjectsRoot,
     chooseDirectory: deps.chooseDirectory,
-    writeRoot: writeProjectsRootDirectory,
+    async writeRoot(directory, check) {
+      if (!check) return writeProjectsRootDirectory(directory);
+      const store = createProjectsRootStore({ filePath: () => ownerScopedUserDataPath(PROJECTS_ROOT_SETTINGS_FILE),
+        scopeKey: activeOwnerScopeKey, log: createLogger('projects-root-settings') });
+      await store.updateAtomic(() => ({ directory }), { assertWritable: check });
+    },
   });
 }
 
@@ -78,7 +108,6 @@ function resolveCurrentProjectsRoot() {
   return resolveProjectsRoot(client);
 }
 
-/** Settings page: the stored value is only ever a picker result or null (follow the suggestion). */
 export function createProjectsRootSettingsHandlers(deps: { chooseDirectory(): Promise<string | null> }) {
   const mutate = async (choose: boolean) => {
     const scope = activeOwnerScopeKey();

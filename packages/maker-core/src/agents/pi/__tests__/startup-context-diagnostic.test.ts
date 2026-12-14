@@ -6,9 +6,6 @@ import { findPiCloudContextFile, piCloudContextDisplayPath } from '../startup-co
 
 vi.mock('node:child_process', () => ({ execFile: vi.fn() }));
 
-// #9855, unit: production metadata scan and its bounded failure exit. Existing
-// startSession cleanup tests do not distinguish dataless flags from sparse files,
-// shadows or blocked diagnostic processes. No file content or real iCloud used.
 describe('Pi startup context metadata diagnosis', () => {
   const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
   const cwd = path.join(os.tmpdir(), 'pi-cloud-project', 'child');

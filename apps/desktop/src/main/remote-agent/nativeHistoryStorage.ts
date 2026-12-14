@@ -11,10 +11,9 @@ import { writeMigratedTranscript } from '../session-share/migrationTranscriptWri
 import { claudeConfigDir } from './controller/projectFiles';
 import type { NativeHistoryStorage } from './nativeHistoryTransfer';
 
-/** Reuses the task-copy native writers without importing a second Cindy task or any credentials. */
 export function nativeHistoryStorage(userDataDir: string): NativeHistoryStorage {
   return {
-    async locate(kind, nativeId) {
+    async locate(kind, nativeId, checkpoint) {
       if (kind !== 'pi' && !/^[a-f0-9-]{36}$/i.test(nativeId)) throw new Error('NATIVE_HISTORY_INVALID_ID');
       if (kind === 'claude-code') {
         let file: string | null = null;
@@ -32,8 +31,9 @@ export function nativeHistoryStorage(userDataDir: string): NativeHistoryStorage 
         if (!rolloutPath) throw new Error('NATIVE_HISTORY_MISSING');
         return { file: rolloutPath, state };
       }
-      // Pi resumes by absolute JSONL path. Only native history within Cindy's Pi home is transferable.
-      const root = await fs.realpath(path.join(userDataDir, 'pi-agent-home'));
+      const root = await fs.realpath(checkpoint
+        ? path.join(userDataDir, 'pi-agent-home', 'sessions')
+        : path.join(userDataDir, 'pi-agent-home'));
       const file = await fs.realpath(nativeId);
       const relative = path.relative(root, file);
       if (!relative || relative.startsWith('..') || path.isAbsolute(relative) || !file.endsWith('.jsonl')) throw new Error('NATIVE_HISTORY_INVALID_ID');
@@ -44,8 +44,6 @@ export function nativeHistoryStorage(userDataDir: string): NativeHistoryStorage 
       const nativeId = context.id(manifest.nativeId);
       assertCurrent();
       if (manifest.kind === 'codex') {
-        // Codex's paginated rollout reader requires rollout-<timestamp>-<uuid>.jsonl.
-        // A descriptive prefix such as rollout-relocated is not resumable.
         const updatedAt = Date.now();
         const timestamp = new Date(updatedAt).toISOString().slice(0, 19).replaceAll(':', '-');
         const written = await importSharedCodexThread({

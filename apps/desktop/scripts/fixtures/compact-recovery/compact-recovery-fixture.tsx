@@ -1,12 +1,17 @@
 import { useState } from 'react';
 import { ErrorBanner } from '../../../src/renderer/components/chat/ErrorBanner';
 import { ErrorMessageCard } from '../../../src/renderer/components/chat/ErrorMessageCard';
+import { ErrorTailErrorBanner } from '../../../src/renderer/components/chat/InterruptedTurnBanner';
 import { mountPage, subscription } from '../../ui-page/harness';
 
 const error = 'Error running remote compact task: invalid_encrypted_content';
 
 function Fixture({ kind }: { kind: string }) {
   const [retries, setRetries] = useState(0);
+  if (kind === 'overflow-tail') {
+    return <div className="p-4"><ErrorTailErrorBanner errorText="API Error: 400 maximum context length exceeded"
+      agentKind="cc" onContinue={() => setRetries(retries + 1)} onDismiss={() => {}} /></div>;
+  }
   const message = kind === 'overflow'
     ? 'Error running remote compact task: maximum context length exceeded'
     : kind.endsWith('-split') ? 'Error running remote compact task' : error;

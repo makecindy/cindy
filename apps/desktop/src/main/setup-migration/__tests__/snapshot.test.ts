@@ -10,6 +10,7 @@ import {
   type SourceMcpFact,
 } from '../snapshot.js';
 import { buildSetupPlan } from '../plan.js';
+import { SETUP_SETTINGS_GROUPS } from '../settingsGroups.js';
 import { installFacts, planInputs, snapshot } from './fixtures.js';
 
 function deps(overrides: Partial<SetupSnapshotSourceDeps> = {}): SetupSnapshotSourceDeps {
@@ -42,6 +43,21 @@ function deps(overrides: Partial<SetupSnapshotSourceDeps> = {}): SetupSnapshotSo
 }
 
 describe('collectSetupSnapshot', () => {
+  it('carries a disabled tray card from Windows into the new Windows PC setup plan', async () => {
+    const group = SETUP_SETTINGS_GROUPS.find(group => group.id === 'menubar')!;
+    const result = await collectSetupSnapshot(deps({
+      platform: 'win32',
+      settingsGroups: [{ ...group, settings: { readCustomized: () => ({ enabled: false }), applyPatch: vi.fn() } }],
+    }));
+    expect(result.settings).toEqual([{ id: group.id, values: { enabled: false } }]);
+    const plan = buildSetupPlan(planInputs({
+      snapshot: result,
+      platform: 'win32',
+      settings: [{ id: group.id, platforms: group.platforms, customized: {} }],
+    }));
+    expect(plan.settings).toMatchObject([{ id: group.id, state: 'ready', changeCount: 1 }]);
+  });
+
   it('exports changed settings for this platform and parses on the other side', async () => {
     const result = await collectSetupSnapshot(deps());
     expect(result.settings).toEqual([
@@ -95,7 +111,6 @@ describe('collectSetupSnapshot', () => {
     ]);
     expect(JSON.stringify(result)).not.toContain('secret');
     expect(result.mcpServers[0]).not.toHaveProperty('token');
-    // Credentials in headers or the URL are dropped and listed to be entered again.
     expect(result.mcpServers.map(({ id, url, headers, hasToken }) => ({ id, url, headers, hasToken }))).toEqual([
       { id: 'docs', url: 'https://mcp.example.com', headers: {}, hasToken: true },
       { id: 'keyed', url: 'https://mcp.example.com/k', headers: {}, hasToken: true },
@@ -105,7 +120,6 @@ describe('collectSetupSnapshot', () => {
   });
 
   it('drops credentials carried in custom provider addresses and marks them to be entered again', async () => {
-    // Review repro (PR #6473): a query-string key in modelsUrl survived collect → JSON → parse.
     const key = 'TEST_ONLY_NOT_A_REAL_KEY_6473';
     const result = await collectSetupSnapshot(
       deps({
@@ -189,7 +203,6 @@ describe('projectPlugins', () => {
           { pluginId: 'custom:acme/custom-one', ghostId: 'custom-one', installed: true, sourceType: 'git-market', sourceMarketName: 'acme', defaultInstall: false },
           { pluginId: 'custom:local/folder-one', ghostId: 'folder-one', installed: true, sourceType: 'local-market', sourceMarketName: 'local', defaultInstall: false },
           { pluginId: 'p-org', ghostId: 'org-one', namespace: 'xd', installed: true, sourceType: 'server', sourceMarketName: null, defaultInstall: false },
-          // A root install of the same id must not claim the organization instance.
           { pluginId: 'p-root', ghostId: 'org-one', namespace: null, installed: true, sourceType: 'server', sourceMarketName: null, defaultInstall: false },
         ],
       },
@@ -211,7 +224,6 @@ describe('projectPlugins', () => {
 });
 
 describe('plugins when the official catalog was not read', () => {
-  // unit：服务端缺新接口时 snapshot 只剩自定义市场项，官方市场插件曾被误标为「只在那台电脑上，手动搬」。
   it('keeps official installs from the install record, leaves real manual installs local-only and reports partial', async () => {
     const ghost = (ghostId: string) => ({
       ghostId, name: ghostId, version: '1.0.0', namespace: null, instanceKey: `_root__${ghostId}`, enabled: true, builtin: false,
@@ -219,12 +231,10 @@ describe('plugins when the official catalog was not read', () => {
     const result = await collectSetupSnapshot(
       deps({
         readPlugins: async () => ({
-          // A same-id `local` development copy sits beside the official install.
           ghosts: [ghost('google-gmail'), { ...ghost('google-gmail'), namespace: 'local', instanceKey: 'local__google-gmail' },
             ghost('hand-made')],
           market: [],
           catalogUnavailable: true,
-          // A pre-namespace install record carries no namespace.
           installedServerRecords: [{ pluginId: 'plg_gmail', ghostId: 'google-gmail' }],
         }),
       }),

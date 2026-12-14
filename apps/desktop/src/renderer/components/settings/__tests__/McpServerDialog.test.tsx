@@ -38,6 +38,10 @@ afterEach(() => {
 
 it('associates field errors and focuses the first invalid field without sending a request', async () => {
   render(<McpServerDialog onSaved={vi.fn()} onClose={vi.fn()} />);
+  const dialog = screen.getByRole('dialog');
+  expect(dialog.getAttribute('aria-describedby')).toBeTruthy();
+  expect(document.getElementById(dialog.getAttribute('aria-describedby')!)?.textContent).toBe('settings.mcp.dialog.desc');
+  expect(screen.queryByText('settings.mcp.dialog.embeddedGuide')).toBeNull();
   fireEvent.click(save());
   expect(document.activeElement).toBe(field('name'));
   for (const name of ['name', 'url']) {
@@ -60,7 +64,6 @@ it('preserves create ID, transport, trimmed headers and raw token arguments', as
   change('name', ' Example ');
   change('url', ' https://example.test/mcp ');
   change('token', ' token ');
-  // transport 走共享分段控件(review P2):role=radio 的 radiogroup,不再是独立 button。
   expect(screen.getByRole('radiogroup', { name: 'settings.mcp.fields.transport' })).toBeTruthy();
   fireEvent.click(screen.getByRole('radio', { name: 'sse' }));
   fireEvent.change(screen.getByPlaceholderText('settings.mcp.fields.headerNamePlaceholder'), {
@@ -147,17 +150,11 @@ it('raises secret eye and remove-row tooltips above the z-10000 modal overlay', 
   render(<McpServerDialog onSaved={vi.fn()} onClose={vi.fn()} />);
   await waitFor(() => expect(document.activeElement).toBe(field('name')));
 
-  // Tip 经 Portal 渲染到 body,默认 z-[60] 会被 z-[10000] 模态层盖住;
-  // 弹窗内必须把提示抬到 z-[10001](review P2)。Radix Tooltip 1.2 的
-  // role="tooltip" 挂在 Content 内的 sr-only 副本上,带 z class 的可见层
-  // 是它的父节点(Popper.Content)。
   const eye = screen.getByRole('button', { name: 'settings.apiKey.showKey' });
   await user.hover(eye);
   const eyeTip = await screen.findByRole('tooltip');
   expect(eyeTip.textContent).toBe('settings.apiKey.showKey');
-  expect(eyeTip.parentElement!.className).toContain('z-[10001]');
-  // 模态 open 时 Radix 会把 body 置 pointer-events:none,userEvent.unhover 的
-  // 交互前检查会拒绝;直接派发 pointerleave 关闭提示(Radix 监听 pointer 事件)。
+  expect(eyeTip.parentElement!.className).toContain('z-tooltip');
   fireEvent.pointerLeave(eye);
   await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
 
@@ -165,7 +162,7 @@ it('raises secret eye and remove-row tooltips above the z-10000 modal overlay', 
   await user.hover(screen.getByRole('button', { name: 'settings.mcp.fields.removeRow 1' }));
   const removeTip = await screen.findByRole('tooltip');
   expect(removeTip.textContent).toBe('settings.mcp.fields.removeRow');
-  expect(removeTip.parentElement!.className).toContain('z-[10001]');
+  expect(removeTip.parentElement!.className).toContain('z-tooltip');
 });
 
 it('embeds the same Settings form and uses its existing save path with user-edited suggestions', async () => {
@@ -183,4 +180,30 @@ it('embeds the same Settings form and uses its existing save path with user-edit
   await waitFor(() => expect(onSaved).toHaveBeenCalledWith('custom_example-2'));
   expect(api.create).toHaveBeenCalledExactlyOnceWith({ id: 'custom_example-2', name: 'Example', transport: 'sse',
     url: 'http://example.test/mcp?key=public', headers: { 'X-Test': 'test-invalid-header' } }, 'test-invalid-token');
+});
+
+it('saves through a supplied persistence without touching this computer or its credentials', async () => {
+  const persistence = { create: vi.fn(async () => {}), update: vi.fn(async () => {}) };
+  const onSaved = vi.fn();
+  render(
+    <McpServerDialog
+      initial={{ ...initial, url: '', headers: {} }}
+      persistence={{ ...persistence, credentialsNote: <p>Credentials are managed elsewhere</p> }}
+      onSaved={onSaved}
+      onClose={vi.fn()}
+    />,
+  );
+  expect(screen.getByText('Credentials are managed elsewhere')).toBeTruthy();
+  expect(screen.queryByLabelText('settings.mcp.fields.token')).toBeNull();
+  fireEvent.click(save());
+  await waitFor(() => expect(onSaved).toHaveBeenCalledWith('custom_original'));
+  expect(persistence.update).toHaveBeenCalledWith({
+    id: 'custom_original',
+    name: 'Example',
+    transport: 'sse',
+    url: '',
+    headers: {},
+  });
+  expect(persistence.create).not.toHaveBeenCalled();
+  for (const local of [api.read, api.create, api.update]) expect(local).not.toHaveBeenCalled();
 });

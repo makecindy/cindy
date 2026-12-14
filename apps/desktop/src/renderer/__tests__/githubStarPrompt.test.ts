@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { transferableAbortController } from 'node:util';
 import {
   createGithubStarPrompt, installGithubStarPrompt, recordGithubStarPromptSend,
   recordGithubStarPromptCompletion,
@@ -15,12 +16,10 @@ vi.mock('@/i18n', () => {
   return { default: i18n, i18n };
 });
 
-// Unit: production controller/installer. A send plus idle used to interrupt active work,
-// queue behind other notices and repeat after restart. Toast rendering tests cannot cover
-// these eligibility races. Minimal input: accepted send, matching completion, quiet landing,
-// then one intervening activity/state change (including during the GitHub request).
 let cleanups: Array<() => void> = [];
+const NativeAbortController = transferableAbortController().constructor;
 beforeEach(() => {
+  vi.stubGlobal('AbortController', NativeAbortController);
   vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-09T00:00:00Z')); localStorage.clear();
   vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
@@ -29,6 +28,7 @@ afterEach(() => {
   cleanups.forEach(fn => fn()); cleanups = [];
   document.body.replaceChildren();
   toast.dismissAll(); vi.runOnlyPendingTimers(); vi.restoreAllMocks(); vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 function setup(checkValue: boolean | null = false, ownerId = 'user') {
   const show = vi.fn((_dismiss: () => void) => vi.fn());
@@ -143,7 +143,6 @@ describe('GitHub Star prompt', () => {
     eligible(h); await vi.advanceTimersByTimeAsync(60_000);
     if (change === 'owner') h.isCurrent.mockReturnValue(false);
     if (change === 'interaction') window.dispatchEvent(new Event('keydown'));
-    // The final safety check also covers state changes whose subscription has not fired yet.
     if (change === 'busy') h.isQuiet.mockReturnValue(false);
     resolve(false); await vi.advanceTimersByTimeAsync(0); expect(h.show).not.toHaveBeenCalled();
   });
@@ -209,11 +208,9 @@ describe('production notification admission', () => {
   });
 });
 
-// Exercise the live Maker event ingress too: status/hydration and automatic turns must
-// never count as a successful user task. Uses the existing IPC seam, not the reducer shortcut.
 describe('live task completion admission', () => {
   it.each(['success', 'status-only', 'stopped', 'error', 'scheduler', 'im', 'continuation', 'silent-stop', 'older-input', 'missing-input'])('handles %s without mistaking it for a clean user completion', async outcome => {
-    install(); // Cancel its synthetic completion and record a fresh, real task input below.
+    install();
     recordGithubStarPromptSend('live', 'user-input');
     let emit!: (payload: unknown) => void;
     let messageCreated!: (payload: unknown) => void;
@@ -256,8 +253,6 @@ describe('live task completion admission', () => {
   });
 });
 
-// The host adapter used by App must allow reading the completed task even when its
-// composer retains focus. The former landing-only policy never offered that opportunity.
 describe('desktop page and draft eligibility', () => {
   it('shows on the completed task with an empty focused composer, and never on unrelated pages', async () => {
     const router = createMemoryRouter([{ path: '*', element: null }], { initialEntries: ['/cc-agent/task'] });

@@ -1,6 +1,22 @@
-/** Same-account, read-only model discovery from the task computer's perspective. */
 export const CONTROLLED_MODEL_CATALOG_CHANNEL = 'maker:model-catalog:read';
 export const CONTROLLED_MODEL_CATALOG_CHANGED = 'maker:model-catalog:changed';
+export const CONTROLLED_MODEL_CATALOG_RETRY_SHARE = 'retry-share-directory';
+
+export const LIVE_SHARE_CATALOG_REQUEST = { liveShareCatalog: true } as const;
+
+export function isLiveShareCatalogRead(channel: string, args: unknown[]): boolean {
+  if (channel !== 'maker:provider:list' || args.length !== 1) return false;
+  const option = args[0];
+  return !!option && typeof option === 'object' && !Array.isArray(option)
+    && Object.keys(option).length === 1 && (option as { liveShareCatalog?: unknown }).liveShareCatalog === true;
+}
+export function readReceivedCatalogChangeSequence(payload: unknown): number | undefined {
+  if (!payload || typeof payload !== 'object') return undefined;
+  const { receivedChangeSequence } = payload as { receivedChangeSequence?: unknown };
+  return typeof receivedChangeSequence === 'number' && Number.isSafeInteger(receivedChangeSequence)
+    && receivedChangeSequence > 0 ? receivedChangeSequence : undefined;
+}
+
 export function isModelCatalogSourceChange(channel: string): boolean {
   return channel === 'maker:provider:changed' || channel === 'maker:agents:changed';
 }
@@ -14,7 +30,6 @@ export const MODEL_CATALOG_READ_CHANNELS = [
 export interface ControlledModelLocation {
   agentDeviceId: string;
   name: string;
-  /** Favorite identity only; not a credential or an execution authorization. */
   favoriteSource?: ControlledModelFavoriteSource;
 }
 
@@ -33,7 +48,6 @@ export function readControlledFavoriteSource(value: unknown, deviceId: string): 
   return { shareId: source.shareId, memberId: source.memberId, providerId: source.providerId, owner: { region: source.owner.region } };
 }
 
-// Renderer cache identity only. Never persist this as an Agent/device location.
 const PREFIX = 'model-catalog:';
 export function modelCatalogKey(deviceId: string | undefined, taskDeviceId?: string): string | undefined {
   if (!deviceId || !taskDeviceId || deviceId === taskDeviceId) return deviceId;
@@ -47,6 +61,6 @@ export function parseModelCatalogKey(key: string): { taskDeviceId: string; agent
     if (Array.isArray(value) && value.length === 2 && value.every(v => typeof v === 'string' && v.length > 0)) {
       return { taskDeviceId: value[0], agentDeviceId: value[1] };
     }
-  } catch { /* Not a catalog cache key. */ }
+  } catch { }
   return null;
 }

@@ -5,7 +5,6 @@ import { modalLayout } from './modalLayout';
 import { useMobileKeyboardState } from '@/session/useMobileKeyboardState';
 import { spacing } from '@/theme';
 
-/** The modal backdrop stays full-screen; form controls fit one usable, scrollable region. */
 export function ModalContentArea({ children }: { children: ReactNode }) {
   const geometry = useAdaptiveWindow();
   const keyboard = useMobileKeyboardState(Platform.OS !== 'android');

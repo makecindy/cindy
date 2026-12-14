@@ -1,21 +1,3 @@
-/**
- * agentDeviceModelMemory —— 远程 Agent(Agent 在同账号另一台电脑上运行)的模型档位记忆:
- * 按「电脑 + Agent + 供应商 + 模型」记 effort / Fast / thinking,localStorage 持久化,跨任务、
- * 跨重启在本机生效。
- *
- * 为什么单独一份(而非复用 providerModelMemory):
- *   远程 Agent 用的是那台电脑的供应商目录,来源 id 与本机的不是一回事(同叫 anthropic,可能是
- *   两个不同账号)。写进本机 providerModelMemory 会让本机任务带上那台的档位;而且本机那份
- *   会经 snapshotForSeed 同步给 main 与远程控制端,混进来会被当成本机的模型预设。
- *   也不写回那台电脑自己的记忆:远程调用只借用它的供应商,不改它本地的设置。
- *
- * 表里只存用户改过的值(override):没有该键 ⇒ 跟随那台电脑目录的当前默认;「恢复推荐」= 删键。
- *
- * 按 dataOwnerId 分区持久化(setAgentDeviceModelMemoryOwner),与 providerModelMemory 同一处切换,
- * 避免多账号互相继承档位。写入频率极低(只在用户改档 / 选模型时),同步写 localStorage,不做
- * batch / debounce —— 与 providerModelMemory 的取舍一致(热更新 relaunch 强退不丢最近一次改动)。
- */
-
 import { useSyncExternalStore } from 'react';
 
 import type { ModelMemoryAccessors } from '@/components/new-chat/ModelSelector';
@@ -24,17 +6,14 @@ import type { Effort } from '@/lib/userPreferences.types';
 
 const STORAGE_KEY = 'xdt:agentDeviceModelMemory:v1';
 
-/** 某台电脑某 (agent, 来源) 下每个模型的 override。 */
 interface Slot {
   effortByModel: Record<string, Effort>;
   fastByModel: Record<string, boolean | 'ultrafast'>;
   thinkingByModel: Record<string, boolean>;
 }
 
-/** deviceId → (`${agent}:${providerId}` → Slot)。 */
 type MemoryMap = Record<string, Record<string, Slot>>;
 
-/** 与 providerModelMemory snapshot 同形,供 resolveDeviceLinkDraftDefaults 按目标模型还原档位。 */
 export type AgentDeviceModelMemorySnapshot = Record<
   string,
   {
@@ -82,7 +61,6 @@ function isEmptySlot(slot: Slot): boolean {
   );
 }
 
-/** 损坏 / 手改的 localStorage 静默收敛,空槽、空设备一并丢弃。 */
 function sanitize(raw: unknown): MemoryMap {
   const out: MemoryMap = {};
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
@@ -105,8 +83,44 @@ function sanitize(raw: unknown): MemoryMap {
   return out;
 }
 
-// 进程内缓存(惰性加载)。读多写少,避免每次读都 parse localStorage。
 let cache: MemoryMap | null = null;
+
+interface PendingOp {
+  deviceId: string;
+  agent: AgentKind;
+  providerId: string;
+  model: string;
+  field: SlotField;
+  value: Slot[SlotField][string] | undefined;
+}
+
+const pendingOpsByStorageKey = new Map<string, PendingOp[]>();
+
+function applyMutation(map: MemoryMap, op: PendingOp): MemoryMap {
+  const key = slotKey(op.agent, op.providerId);
+  const device = map[op.deviceId] ?? {};
+  const slot = device[key] ?? { effortByModel: {}, fastByModel: {}, thinkingByModel: {} };
+  if (slot[op.field][op.model] === op.value) return map;
+  const nextField = { ...slot[op.field] } as Record<string, Slot[SlotField][string]>;
+  if (op.value === undefined) delete nextField[op.model];
+  else nextField[op.model] = op.value;
+  const nextSlot = { ...slot, [op.field]: nextField } as Slot;
+  const nextDevice = { ...device };
+  if (isEmptySlot(nextSlot)) delete nextDevice[key];
+  else nextDevice[key] = nextSlot;
+  const next = { ...map };
+  if (Object.keys(nextDevice).length === 0) delete next[op.deviceId];
+  else next[op.deviceId] = nextDevice;
+  return next;
+}
+
+function replayPendingOps(key: string, base: MemoryMap): MemoryMap {
+  const ops = pendingOpsByStorageKey.get(key);
+  if (!ops || ops.length === 0) return base;
+  let next = base;
+  for (const op of ops) next = applyMutation(next, op);
+  return next;
+}
 
 function loadFromStorage(): MemoryMap {
   if (typeof window === 'undefined') return {};
@@ -119,25 +133,22 @@ function loadFromStorage(): MemoryMap {
 }
 
 function load(): MemoryMap {
-  if (!cache) cache = loadFromStorage();
+  if (!cache) cache = replayPendingOps(storageKey(), loadFromStorage());
   return cache;
 }
 
-/**
- * 写前重读当前 owner 分区,避免另一个 renderer 刚写入的值被本窗口旧缓存整表覆盖。
- * localStorage 不可读时保留本窗口内存态,不能用空表抹掉尚未成功持久化的用户选择。
- */
 function freshMap(): MemoryMap {
   if (typeof window === 'undefined') return load();
+  const key = storageKey();
   let raw: string | null;
   try {
-    raw = window.localStorage.getItem(storageKey());
+    raw = window.localStorage.getItem(key);
   } catch {
     return load();
   }
-  if (raw === null) return load();
+  if (raw === null) return replayPendingOps(key, {});
   try {
-    return sanitize(JSON.parse(raw));
+    return replayPendingOps(key, sanitize(JSON.parse(raw)));
   } catch {
     return load();
   }
@@ -157,20 +168,37 @@ function getVersion(): number {
   return version;
 }
 
-/** React hook —— 订阅变更版本号(模型面板据此重算各行的档位 / Fast 显示)。 */
 export function useAgentDeviceModelMemoryVersion(): number {
   return useSyncExternalStore(subscribe, getVersion, getVersion);
 }
 
-function persist(next: MemoryMap): void {
+export function subscribeAgentDeviceModelMemory(listener: () => void): () => void {
+  return subscribe(listener);
+}
+
+function persist(next: MemoryMap, op: PendingOp): void {
+  const key = storageKey();
   cache = next;
-  emit();
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(storageKey(), JSON.stringify(next));
-  } catch {
-    // 写不进去时保留本窗口内存态,本次运行内仍然记得;下一次写入会再整表尝试落盘。
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(key, JSON.stringify(next));
+      pendingOpsByStorageKey.delete(key);
+    } catch {
+      const existing = pendingOpsByStorageKey.get(key) ?? [];
+      const filtered = existing.filter(
+        (item) =>
+          !(
+            item.deviceId === op.deviceId &&
+            item.agent === op.agent &&
+            item.providerId === op.providerId &&
+            item.model === op.model &&
+            item.field === op.field
+          ),
+      );
+      pendingOpsByStorageKey.set(key, [...filtered, op]);
+    }
   }
+  emit();
 }
 
 const removeStorageListener = (() => {
@@ -178,8 +206,7 @@ const removeStorageListener = (() => {
   const onStorage = (event: StorageEvent): void => {
     if (event.storageArea && event.storageArea !== window.localStorage) return;
     if (event.key !== null && event.key !== storageKey()) return;
-    // storage 事件可能迟到,event.newValue 不是当前真相;始终重读当前 owner 分区。
-    cache = loadFromStorage();
+    cache = replayPendingOps(storageKey(), loadFromStorage());
     emit();
   };
   window.addEventListener('storage', onStorage);
@@ -202,7 +229,6 @@ function readSlot(
   return load()[deviceId]?.[slotKey(agent, providerId)];
 }
 
-/** 写一个模型键;value 为 undefined = 删键(跟随默认)。同值 / 本就没有时短路,不落盘。 */
 function writeValue<F extends SlotField>(
   deviceId: string,
   agent: AgentKind,
@@ -212,23 +238,11 @@ function writeValue<F extends SlotField>(
   value: Slot[F][string] | undefined,
 ): void {
   if (!deviceId || !providerId || !model) return;
+  const op: PendingOp = { deviceId, agent, providerId, model, field, value };
   const map = freshMap();
-  const key = slotKey(agent, providerId);
-  const device = map[deviceId] ?? {};
-  const slot = device[key] ?? { effortByModel: {}, fastByModel: {}, thinkingByModel: {} };
-  // 磁盘已是目标值:不落盘。本窗口缓存若还是旧的,别窗那笔写入的 storage 事件会刷新它。
-  if (slot[field][model] === value) return;
-  const nextField = { ...slot[field] } as Record<string, Slot[F][string]>;
-  if (value === undefined) delete nextField[model];
-  else nextField[model] = value;
-  const nextSlot = { ...slot, [field]: nextField } as Slot;
-  const nextDevice = { ...device };
-  if (isEmptySlot(nextSlot)) delete nextDevice[key];
-  else nextDevice[key] = nextSlot;
-  const next = { ...map };
-  if (Object.keys(nextDevice).length === 0) delete next[deviceId];
-  else next[deviceId] = nextDevice;
-  persist(next);
+  const next = applyMutation(map, op);
+  if (next === map && !pendingOpsByStorageKey.has(storageKey())) return;
+  persist(next, op);
 }
 
 export function getAgentDeviceModelEffort(
@@ -307,7 +321,6 @@ export function setAgentDeviceModelThinking(
   writeValue(deviceId, agent, providerId, model, 'thinkingByModel', enabled);
 }
 
-/** 某台电脑的全部 override 快照(深拷贝);没有记录时返回 undefined。 */
 export function snapshotAgentDeviceModelMemory(
   deviceId: string,
 ): AgentDeviceModelMemorySnapshot | undefined {
@@ -324,11 +337,28 @@ export function snapshotAgentDeviceModelMemory(
   return out;
 }
 
-// 读写器按 deviceId 缓存,引用稳定(选择器 / 面板把它放进 memo 依赖)。读写都在调用时取当前
-// owner 分区,所以切账号不需要重建。
+export function snapshotAllAgentDeviceModelMemoryForOwner(
+  ownerId: string | null,
+): Record<string, AgentDeviceModelMemorySnapshot> | null {
+  if (activeDataOwnerId !== ownerId) return null;
+  const map = freshMap();
+  const out: Record<string, AgentDeviceModelMemorySnapshot> = {};
+  for (const [deviceId, device] of Object.entries(map)) {
+    const slots: AgentDeviceModelMemorySnapshot = {};
+    for (const [key, slot] of Object.entries(device)) {
+      slots[key] = {
+        effortByModel: { ...slot.effortByModel },
+        fastByModel: { ...slot.fastByModel },
+        thinkingByModel: { ...slot.thinkingByModel },
+      };
+    }
+    if (Object.keys(slots).length > 0) out[deviceId] = slots;
+  }
+  return out;
+}
+
 const accessorsByDevice = new Map<string, ModelMemoryAccessors>();
 
-/** 给模型选择器注入的读写器:读写这台电脑的档位记忆。 */
 export function agentDeviceModelMemoryAccessors(deviceId: string): ModelMemoryAccessors {
   let accessors = accessorsByDevice.get(deviceId);
   if (!accessors) {
@@ -337,7 +367,6 @@ export function agentDeviceModelMemoryAccessors(deviceId: string): ModelMemoryAc
         getAgentDeviceModelEffort(deviceId, agent, providerId, model),
       setEffort: (agent, providerId, model, effort) =>
         setAgentDeviceModelEffort(deviceId, agent, providerId, model, effort),
-      // 这里没有「来源上次选中的模型」要记,选中与只改档写的是同一份 override。
       setChoice: (agent, providerId, model, effort) =>
         setAgentDeviceModelEffort(deviceId, agent, providerId, model, effort),
       getFast: (agent, providerId, model) =>
@@ -348,6 +377,8 @@ export function agentDeviceModelMemoryAccessors(deviceId: string): ModelMemoryAc
         getAgentDeviceModelThinking(deviceId, agent, providerId, model),
       setThinking: (agent, providerId, model, enabled) =>
         setAgentDeviceModelThinking(deviceId, agent, providerId, model, enabled),
+      clearThinking: (agent, providerId, model) =>
+        writeValue(deviceId, agent, providerId, model, 'thinkingByModel', undefined),
       clearEffort: (agent, providerId, model) =>
         clearAgentDeviceModelEffort(deviceId, agent, providerId, model),
       clearFast: (agent, providerId, model) =>
@@ -358,7 +389,6 @@ export function agentDeviceModelMemoryAccessors(deviceId: string): ModelMemoryAc
   return accessors;
 }
 
-/** 随认证 dataOwnerId 切换命名空间,和 providerModelMemory / newMakerDraft 同步。 */
 export function setAgentDeviceModelMemoryOwner(ownerId: string | null): void {
   const normalized = typeof ownerId === 'string' && ownerId.trim().length > 0 ? ownerId : null;
   if (activeDataOwnerId === normalized) return;
@@ -367,17 +397,16 @@ export function setAgentDeviceModelMemoryOwner(ownerId: string | null): void {
   emit();
 }
 
-/** 测试用 —— 重置缓存 + 清 localStorage(其它代码不应调用)。 */
 export function __resetForTest(): void {
   const keyBeforeReset = storageKey();
   cache = null;
+  pendingOpsByStorageKey.clear();
   accessorsByDevice.clear();
   if (typeof window !== 'undefined') {
     try {
       window.localStorage.removeItem(keyBeforeReset);
       window.localStorage.removeItem(STORAGE_KEY);
     } catch {
-      // ignore
     }
   }
   activeDataOwnerId = null;

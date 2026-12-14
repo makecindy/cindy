@@ -92,8 +92,6 @@ describe('RemoteAgentLimitsSection', () => {
     expect(screen.queryByTestId('remote-agent-limit-perDevice')).toBeNull();
   });
 
-  // provider-sharing.md §3「闲置收回由提供方决定」：只有设置里带 idleMinutes 的电脑显示这一项；旧版电脑会拒绝
-  // 不认识的字段，所以读不到时既不显示也不提交。
   it('edits idle reclaim minutes only on computers that report the setting', async () => {
     const withIdle = (idleMinutes: number, isCustomized = false) => ({
       ...view(), value: { perDevice: 16, total: 64, idleMinutes }, defaults: { perDevice: 16, total: 64, idleMinutes: 30 },
@@ -136,5 +134,80 @@ describe('RemoteAgentLimitsSection', () => {
     render(<RemoteAgentLimitsSection deviceId="old-computer" />);
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('providerGroup.management.unsupported'));
     expect(screen.queryByTestId('remote-agent-limit-perDevice')).toBeNull();
+  });
+
+  it('shows guest-home retention only when remote invocation is enabled and enforces safe -1 defaults', async () => {
+    const withRetention = (
+      enabled = false,
+      days = -1,
+      isCustomized = false,
+    ) => ({
+      ...view(),
+      value: {
+        perDevice: 16,
+        total: 64,
+        idleMinutes: 30,
+        guestHomeRetentionEnabled: enabled,
+        guestHomeRetentionDays: days,
+      },
+      defaults: {
+        perDevice: 16,
+        total: 64,
+        idleMinutes: 30,
+        guestHomeRetentionEnabled: false,
+        guestHomeRetentionDays: -1,
+      },
+      isCustomized,
+      customizedKeys: isCustomized ? ['guestHomeRetentionEnabled', 'guestHomeRetentionDays'] : [],
+    });
+
+    command.mockResolvedValue(withRetention());
+    render(<RemoteAgentLimitsSection remoteInvocationEnabled={false} />);
+    await waitFor(() => expect(input('perDevice').value).toBe('16'));
+    expect(screen.queryByTestId('remote-agent-limit-guestHomeRetentionEnabled')).toBeNull();
+    expect(screen.queryByTestId('remote-agent-limit-guestHomeRetentionDays')).toBeNull();
+    cleanup();
+
+    command.mockResolvedValue(withRetention());
+    render(<RemoteAgentLimitsSection remoteInvocationEnabled />);
+    const checkbox = () => screen.getByTestId('remote-agent-limit-guestHomeRetentionEnabled') as HTMLInputElement;
+    const daysInput = () => screen.getByTestId('remote-agent-limit-guestHomeRetentionDays') as HTMLInputElement;
+    await waitFor(() => expect(checkbox().checked).toBe(false));
+    expect(daysInput().value).toBe('-1');
+    expect(daysInput().disabled).toBe(true);
+
+    fireEvent.click(checkbox());
+    expect(checkbox().checked).toBe(true);
+    expect(daysInput().disabled).toBe(false);
+    expect(daysInput().value).toBe('-1');
+    expect(button('save').disabled).toBe(true);
+    expect(screen.getByText('providerShare.runLimits.guestHomeRetentionInvalid')).toBeTruthy();
+
+    fireEvent.change(daysInput(), { target: { value: '14' } });
+    expect(button('save').disabled).toBe(false);
+    command.mockResolvedValue(withRetention(true, 14, true));
+    fireEvent.click(button('save'));
+    await waitFor(() => expect(command).toHaveBeenCalledWith(
+      { action: 'set-run-limits', limits: { guestHomeRetentionEnabled: true, guestHomeRetentionDays: 14 } },
+      undefined,
+    ));
+    await waitFor(() => expect(daysInput().value).toBe('14'));
+
+    fireEvent.click(checkbox());
+    expect(checkbox().checked).toBe(false);
+    expect(daysInput().disabled).toBe(true);
+    expect(daysInput().value).toBe('-1');
+    command.mockResolvedValue(withRetention(false, -1, true));
+    fireEvent.click(button('save'));
+    await waitFor(() => expect(command).toHaveBeenCalledWith(
+      { action: 'set-run-limits', limits: { guestHomeRetentionEnabled: false, guestHomeRetentionDays: -1 } },
+      undefined,
+    ));
+
+    cleanup();
+    command.mockResolvedValue(view());
+    render(<RemoteAgentLimitsSection deviceId="old-computer" remoteInvocationEnabled />);
+    await waitFor(() => expect(input('perDevice').value).toBe('16'));
+    expect(screen.queryByTestId('remote-agent-limit-guestHomeRetentionEnabled')).toBeNull();
   });
 });

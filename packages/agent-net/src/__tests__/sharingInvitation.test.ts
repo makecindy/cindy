@@ -1,6 +1,3 @@
-/** Unit: explicit V2 invitations pin an external relay/root/resource; the V1
- * configured-server restriction must not be widened. Minimal malformed inputs
- * cover credential URLs, scope confusion and ambiguous handoffs. No I/O. */
 import { expect, it, vi } from 'vitest';
 import { parseSharedTaskInvitation } from '@cindy/device-link';
 import { encodeAgentNetSharingInvitation, decodeAgentNetSharingInvitation, buildAgentNetSharingInvitation,
@@ -8,15 +5,17 @@ import { encodeAgentNetSharingInvitation, decodeAgentNetSharingInvitation, build
 import { toBase64Url, utf8 } from '../portableBytes.js';
 import { syncAgentNetSharingOrigins } from '../sharingOrigins.js';
 import { createPrivateNetwork, createDelegation, generateIdentity, issueCertificate, signature, verifyCertificate, verifySignature, verifyDelegation } from '@cindy/agent-net-relay';
-import { sharingOriginsPayload } from '@cindy/agent-net-protocol';
+import { sharingOriginsPayload, sharingOriginsPolicyValid } from '@cindy/agent-net-protocol';
 import { AgentNetSharingClient } from '../sharingClient.js';
 import { AgentNetSharingTransport } from '../sharingTransport.js';
 
 const receipt: AgentNetSharingInvitation = { v: 2, kind: 'shared-task', invitation: 'A'.repeat(43), networkId: 'private:unit-network',
   rootPublicKey: toBase64Url(new Uint8Array(32).fill(17)), resourceId: 'unit-resource', hostDeviceId: 'unit-host', region: 'global' };
-// Unit: a same-account relay may return public endpoints, but cannot forge
-// another device's origin signature or substitute its root. The previous URL
-// parser tests do not cover origin recovery. Real keys, memory HTTP port.
+const unitCard = (iat: number, exp: number) => ['e30', toBase64Url(utf8(JSON.stringify({ iat, exp }))), 'unit-signature'].join('.');
+const issuedCard = (skewMs = 0, lifetimeSec = 300) => {
+  const iat = Math.floor((Date.now() + skewMs) / 1000);
+  return { card: unitCard(iat, iat + lifetimeSec), expiresAt: new Date((iat + lifetimeSec) * 1000).toISOString() };
+};
 it('syncs only device-signed public origins from the pinned own-account network', async () => {
   const { identity, root, bootstrap } = createPrivateNetwork('Own network'), other = generateIdentity('other-device');
   const cert = issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: other, role: 'member' });
@@ -35,9 +34,26 @@ it('syncs only device-signed public origins from the pinned own-account network'
     origins: [origin], assertCurrent() {}, verifyCertificate, verifySignature });
   expect(found).toEqual([origin]); expect(request).toHaveBeenCalledTimes(2);
 });
-// Unit: a still-valid 50-second response is an old lease, not a fresh renewal.
-// Returning it caused repeated socket restarts once per second. Real host
-// signatures + fake HTTP/time isolate this untested lease boundary.
+it('deduplicates published sharing origins deterministically while preserving first-seen order', async () => {
+  const { identity, bootstrap } = createPrivateNetwork('Origin dedupe');
+  const first = { server: 'https://alpha.example.test', networkId: 'private:alpha', rootPublicKey: bootstrap.rootPublicKey, region: 'global' as const };
+  const second = { server: 'https://beta.example.test', networkId: 'private:beta', rootPublicKey: bootstrap.rootPublicKey, region: 'cn' as const };
+  const reorderedFirst = { region: 'global' as const, rootPublicKey: bootstrap.rootPublicKey, networkId: 'private:alpha', server: 'https://alpha.example.test' };
+  const invalid = { server: 'http://insecure.example.test', networkId: 'private:bad', rootPublicKey: bootstrap.rootPublicKey, region: 'global' as const };
+  let posted: unknown;
+  const request = vi.fn(async (method: string, _resource: string, body?: any): Promise<any> => {
+    if (method === 'POST') { posted = body; return { ok: true }; }
+    return { origins: [] };
+  });
+  await syncAgentNetSharingOrigins({
+    client: { certificate: bootstrap.ownerCertificate, rootPublicKey: bootstrap.rootPublicKey, request },
+    signer: { identity, sign: async text => signature(identity.signingPrivateKey, text), random: async () => '' },
+    origins: [first, invalid, second, ...Array.from({ length: 130 }, (_, i) => (i % 2 === 0 ? reorderedFirst : { ...second }))],
+    assertCurrent() {}, verifyCertificate, verifySignature,
+  });
+  expect(sharingOriginsPolicyValid(posted)).toBe(true);
+  expect((posted as { origins: unknown[] }).origins).toEqual([first, second]);
+});
 it('waits for a fresh host signature instead of accepting the expiring lease again', async () => {
   vi.useFakeTimers();
   const { identity: host, bootstrap } = createPrivateNetwork('Lease fixture'), guest = generateIdentity('guest');
@@ -47,13 +63,42 @@ it('waits for a fresh host signature instead of accepting the expiring lease aga
   const signer = { identity: guest, sign: async (text: string) => signature(guest.signingPrivateKey, text), random: async () => toBase64Url(new Uint8Array(18).fill(5)) };
   let calls = 0;
   const client = new AgentNetSharingClient({ base: 'https://relay.example.test', networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey,
-    signer, assertCurrent() {}, hash: bytes => bytes, getIdentityCard: async () => ({ card: 'unit-card', expiresAt: new Date(Date.now() + 300_000).toISOString() }),
+    signer, assertCurrent() {}, hash: bytes => bytes, getIdentityCard: async () => issuedCard(),
     fetch: async () => Response.json({ id: old.id, status: 'ready', networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey,
       certificate: bootstrap.ownerCertificate, delegation: ++calls === 1 ? old : fresh }) });
   const lease = new AgentNetSharingTransport({ client, applicant: signer, assertCurrent() {}, verifyCertificate, verifyDelegation,
     scope: { kind: old.kind, resourceId: old.resourceId, networkId: old.networkId, rootPublicKey: bootstrap.rootPublicKey, hostDeviceId: host.deviceId, memberId: scope.memberId, guestSubject: scope.guestSubject } });
   try { const pending = lease.acquire(); await vi.advanceTimersByTimeAsync(251); expect(await pending).toEqual(fresh); expect(calls).toBe(2); }
   finally { lease.close(); client.close(); vi.useRealTimers(); }
+});
+it('uses the card lifetime, not this clock, to accept, reuse and refresh identity cards', async () => {
+  vi.useFakeTimers();
+  const { identity, bootstrap } = createPrivateNetwork('Card fixture');
+  const signer = { identity, sign: async (text: string) => signature(identity.signingPrivateKey, text), random: async () => toBase64Url(new Uint8Array(18).fill(5)) };
+  const make = (card: () => { card: string; expiresAt: string }) => {
+    const sent: string[] = [], cards = vi.fn(async () => card());
+    const api = new AgentNetSharingClient({ base: 'https://relay.example.test', networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey,
+      signer, assertCurrent() {}, hash: bytes => bytes, getIdentityCard: cards,
+      fetch: async (_url, init) => {
+        const header = new Headers(init?.headers).get('authorization')!;
+        sent.push(JSON.parse(Buffer.from(header.slice('AgentNetIdentity '.length), 'base64url').toString()).card);
+        return Response.json({ ok: true });
+      } });
+    return { api, sent, cards, list: () => api.request('/api/device-link/shared-tasks', { method: 'GET' }) };
+  };
+  const skewed = make(() => issuedCard(15_000));
+  try {
+    await skewed.list(); await skewed.list();
+    expect(skewed.cards).toHaveBeenCalledTimes(1); expect(skewed.sent).toHaveLength(2);
+    expect(skewed.sent[1]).toBe(skewed.sent[0]);
+    vi.advanceTimersByTime(269_000); await skewed.list(); expect(skewed.cards).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(2_000); await skewed.list(); expect(skewed.cards).toHaveBeenCalledTimes(2);
+    for (const card of [() => issuedCard(0, 301), () => ({ card: 'opaque-token', expiresAt: new Date(Date.now() + 300_000).toISOString() })]) {
+      const rejected = make(card);
+      await expect(rejected.list()).rejects.toThrow('INVALID_AGENT_NET_IDENTITY_CARD'); expect(rejected.sent).toEqual([]);
+      rejected.api.close();
+    }
+  } finally { skewed.api.close(); vi.useRealTimers(); }
 });
 it.each(['shared-task', 'provider-share'] as const)('round-trips a %s web invitation and existing Cindy native handoff with the same pinned scope', kind => {
   const value = { ...receipt, kind }, server = 'https://relay.example.test';
@@ -71,7 +116,7 @@ it.each(['shared-task', 'provider-share'] as const)('round-trips a %s web invita
 it('rejects altered receipt shape, mismatched kind and insecure or ambiguous handoffs', () => {
   const link = buildAgentNetSharingInvitation(receipt, 'https://relay.example.test');
   const raw = (value: object) => 'an2.' + toBase64Url(utf8(JSON.stringify(value)));
-  for (const value of [{ ...receipt, v: 3 }, { ...receipt, kind: 'full-device' }, { ...receipt, rootPublicKey: 'bad' },
+  for (const value of [{ ...receipt, v: 4 }, { ...receipt, v: 3, networkId: 'account:user' }, { ...receipt, kind: 'full-device' }, { ...receipt, rootPublicKey: 'bad' },
     { ...receipt, unexpected: 'field' }]) expect(decodeAgentNetSharingInvitation(raw(value))).toBeNull();
   for (const value of [link + ' ' + link, link.replace('https://', 'http://'), link.replace('relay.', 'user:pass@relay.'),
     link.replace('/shared-task/', '/provider-share/'), link + '&unexpected=1']) expect(parseAgentNetSharingInvitation(value)).toBeNull();

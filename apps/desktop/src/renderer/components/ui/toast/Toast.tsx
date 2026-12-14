@@ -1,3 +1,4 @@
+import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { ConfettiBurst } from '@/components/ui/ConfettiBurst';
 import { Button } from '@/components/ui/button';
 import { Star, X, CircleCheck, CircleX, Info, LoaderCircle, TriangleAlert, type LucideIcon } from 'lucide-react';
@@ -6,6 +7,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { cn } from '@/lib/utils';
 import { Spinner } from '@/components/ui/spinner';
 import { toast, type ToastItem, type ToastVariant, type ToastActionPoint } from '@/lib/toast';
+import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
 interface VariantMeta {
   icon: LucideIcon;
@@ -15,8 +17,6 @@ interface VariantMeta {
 }
 
 export const VARIANT_MAP: Record<ToastVariant, VariantMeta> = {
-  // E5D 定稿 2026-07-17:info/success/warning/error 四色与全局状态色同值;2026-11-11 维护者裁决
-  // (A-15)改走对应 token,调整状态色时 Toast 自动同步,不再写死 hex。
   loading: {
     icon: LoaderCircle,
     color: 'var(--text-secondary)',
@@ -51,7 +51,6 @@ export const VARIANT_MAP: Record<ToastVariant, VariantMeta> = {
 
 export interface ToastProps {
   item: ToastItem;
-  /** Interactive content, such as a disclosure, in place of the plain message. */
   message?: React.ReactNode;
 }
 
@@ -103,10 +102,10 @@ export function Toast({ item, message }: ToastProps) {
   return (
     <div
       ref={panelRef}
+      style={WINDOW_NO_DRAG_STYLE}
       role={meta.role}
       aria-live={meta.ariaLive}
       data-state={item.exiting ? 'exiting' : 'entering'}
-      // Hover and keyboard focus independently pause the remaining duration.
       onMouseEnter={() => {
         hovering.current = item.pauseOnHover !== false;
         if (hovering.current) toast.pauseAutoDismiss(item.id);
@@ -125,15 +124,12 @@ export function Toast({ item, message }: ToastProps) {
         resumeIfIdle();
       }}
       className={cn(
-        // Short messages stay compact; long content and actions wrap within the viewport.
         'pointer-events-auto inline-flex max-w-full items-center gap-2',
-        // Multiline notifications are content containers; short notifications keep the pill.
         multiline || item.title ? 'rounded-xl' : 'rounded-full',
         item.title && 'relative w-96 flex-wrap gap-x-3 pr-10',
         item.placement === 'top-right' && 'shadow-[shadow:var(--shadow-menu)]',
         'border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)]',
-        // padding 对称
-        'px-4 py-[10px]',
+        'px-4 py-2.5',
       )}
     >
       <span className="inline-flex shrink-0">
@@ -150,11 +146,10 @@ export function Toast({ item, message }: ToastProps) {
 
       </span>
       {celebrationOrigin && !item.exiting && (
-        <ConfettiBurst origin={celebrationOrigin} zIndex={10101} onDone={() => setCelebrationOrigin(null)} />
+        <ConfettiBurst origin={celebrationOrigin} zIndex={Z_INDEX_LAYERS['toast-top']} onDone={() => setCelebrationOrigin(null)} />
       )}
 
       <span ref={messageRef} className="flex-1 min-w-0 max-w-[480px] text-13 font-medium leading-snug text-[var(--cmd-palette-item-text)] whitespace-pre-line [overflow-wrap:anywhere]">
-      {/* 来源身份头（第三方供文案时宿主画:图标+名字,内容是谁说的一眼可辨） */}
       {item.source && (
         <span className="mr-2 inline-flex max-w-full items-center gap-1.5 align-bottom">
           {item.source.iconDataUrl && (
@@ -174,7 +169,6 @@ export function Toast({ item, message }: ToastProps) {
         </span>
       )}
 
-      {/* Preserve diagnostic newlines and allow unbroken URLs to fit. */}
         {item.title && <span className="mb-1 block text-14 font-medium">{item.title}</span>}
         <span className={item.title ? 'text-[var(--text-secondary)] font-normal' : undefined}>{message ?? item.message}</span>
       </span>

@@ -1,5 +1,3 @@
-/** XD 媒体成员只由运行时 Gateway `/models` 投影，不能再回落打包目录。 */
-
 import { describe, expect, it } from 'vitest';
 import { BUNDLED_CATALOG } from '@cindy/model-providers';
 

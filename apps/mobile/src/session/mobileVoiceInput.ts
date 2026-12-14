@@ -25,12 +25,9 @@ import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 
 export const MOBILE_MAX_VOICE_AUDIO_BYTES = 64 * 1024 * 1024;
 
-// 语音错误文案:函数而非模块常量,调用时按当前语言取值(常量会把语言冻结在加载时)。
 export function mobileVoiceEmptyTranscriptError(): string {
   return i18n.t('composer.voice.emptyTranscript');
 }
-// controller 自己分类的失败:它的 message 是英文调试串,展示文案必须按 code 取。
-// 没有 code 的失败来自 provider(鉴权、配额、协议),那条 message 才是唯一的描述。
 const MOBILE_VOICE_ERROR_CODE_KEYS: Record<VoiceInputErrorCode, string> = {
   empty_transcript: 'composer.voice.emptyTranscript',
   connection_interrupted: 'composer.voice.connectionInterrupted',
@@ -39,8 +36,6 @@ const MOBILE_VOICE_ERROR_CODE_KEYS: Record<VoiceInputErrorCode, string> = {
 export function mobileVoiceErrorCodeMessage(code: VoiceInputErrorCode): string {
   return i18n.t(MOBILE_VOICE_ERROR_CODE_KEYS[code]);
 }
-// 失败但已识别的文字已经落进输入框:在原始失败原因后面补一句「没丢」。原因不能被
-// 替换掉——凭证过期、配额用尽和断网需要用户做的事完全不同。
 export function mobileVoiceTranscriptKeptError(message: string): string {
   return i18n.t('composer.voice.transcriptKept', { message });
 }
@@ -50,15 +45,9 @@ export function mobileVoiceMicPermissionError(): string {
 export function mobileVoiceRealtimeAudioUnavailableError(): string {
   return i18n.t('composer.voice.realtimeAudioUnavailable');
 }
-/**
- * Structured account rate limit from managed voice-session allocation (same
- * judgement as desktop). Every mobile ASR candidate shares that account quota,
- * so switching providers or reconnecting cannot get past it.
- */
 export function isMobileVoiceRateLimited(error: unknown): boolean {
   return error instanceof ApiError && error.code === 'RATE_LIMITED' && error.status === 429;
 }
-/** Only a recognized account limit replaces the generic failure text. */
 export function mobileVoiceRateLimitMessage(error: unknown): string | undefined {
   return isMobileVoiceRateLimited(error) ? i18n.t('composer.voice.rateLimited') : undefined;
 }
@@ -121,11 +110,6 @@ interface CloudVoiceDeps {
   fetch?: typeof fetch;
 }
 
-// Caps the model's output text and any single SSE event. The whole response
-// gets a far larger cap: each event wraps one or two characters in ~180 chars
-// of JSON, so a 64K response cap rejected every refinement over ~550
-// characters. 2M still bounds endless framing-only events while staying ~10x
-// above the managed server's 1,024-token output.
 const MAX_REFINER_RESPONSE_CHARS = 64_000;
 const MAX_REFINER_STREAM_CHARS = 2_000_000;
 const MAX_ERROR_DETAIL_CHARS = 1_000;
@@ -284,13 +268,7 @@ export function buildMobileVoiceRefinementContext(
     uiLanguage?: string;
     sourceLanguage?: string;
     refinementContext?: DictationRefinementContext;
-    /** Persisted per-host history, including the imported desktop snapshot. */
     localVoiceInputHistory?: readonly string[];
-    /**
-     * 从被控桌面拉来的词典快照。托管路径的 credential 本身不带词典
-     * (`createMobileCindyVoiceCredential` 只填语言与开关),词典改由
-     * `mobileVoiceDictionaryCache` 单独拉取并缓存。
-     */
     dictionaryEntries?: readonly MobileVoiceDictionaryEntry[];
   } = {},
 ): DictationRefinementContext {
@@ -326,11 +304,6 @@ export function buildMobileVoiceRefinementContext(
   };
 }
 
-/**
- * 托管润色客户端:请求目标(voice-server refine 端点 + 一次性授权)由
- * requestTargetProvider 现取,客户端不落任何推理 key,也不再支持用本机保存的
- * key 直拨上游(BYOK 已删除)。
- */
 export class MobileLiteLlmTextModelClient implements TextModelClient {
   private readonly deps?: CloudVoiceDeps;
   private readonly requestTargetProvider: (options?: { refreshAccessToken?: boolean }) => Promise<{ url: string; authorization: string }>;
@@ -352,8 +325,6 @@ export class MobileLiteLlmTextModelClient implements TextModelClient {
     onTextSnapshot?: (text: string) => void;
   }): Promise<T> {
     const fetchImpl = this.deps?.fetch ?? fetch;
-    // prompt_cache_key 让上游把 warmup 与真实润色路由到同一缓存分片;派生逻辑
-    // 必须与 makeMobileRefinerPromptCacheKey 完全一致(warmup 调用方用它预热)。
     const promptCacheKey = makeMobileRefinerPromptCacheKey({
       model: input.model,
       schemaName: input.schemaName,
@@ -361,9 +332,6 @@ export class MobileLiteLlmTextModelClient implements TextModelClient {
       system: input.system,
       scope: input.promptCacheScope,
     });
-    // The auth retry keeps the first target's URL: an ASR reconnect may have
-    // replaced the managed session meanwhile, and the request was already
-    // counted against the session it first resolved to.
     let targetUrl: string | undefined;
     const request = async (refreshAccessToken = false) => {
       const target = await this.requestTargetProvider({ refreshAccessToken });
@@ -422,11 +390,6 @@ export class MobileLiteLlmTextModelClient implements TextModelClient {
   }
 }
 
-/**
- * 派生托管润色的 prompt_cache_key。warmup(refine-warmup 端点)与真实润色请求
- * 必须用同一把 key,否则预热的是错误的缓存分片(与 desktop
- * makeRefinerPromptCacheKey 同构,哈希实现按移动端无 node crypto 改为纯 JS)。
- */
 export function makeMobileRefinerPromptCacheKey(input: {
   model: string;
   schemaName: string;
@@ -448,7 +411,6 @@ function extractPromptVersion(user: unknown): string | undefined {
   return typeof user.promptVersion === 'string' ? user.promptVersion : undefined;
 }
 
-/** 纯 JS 的稳定短哈希(两个不同种子的 FNV-1a 拼接,64bit 强度,非加密用途)。 */
 function shortStableHash(text: string): string {
   return `${fnv1aHex(text, 0x811c9dc5)}${fnv1aHex(text, 0x01234567)}`;
 }

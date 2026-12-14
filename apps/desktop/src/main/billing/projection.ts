@@ -4,9 +4,11 @@ import type {
   BillingCatalogProduct,
   BillingCurrentSubscription,
   BillingFulfillmentStatus,
+  BillingGiftCardPurchasePolicy,
   BillingOrderList,
   BillingPaymentHistory,
   BillingPaymentHistoryRecord,
+  BillingRefundRequest,
   BillingPaymentAction,
   BillingPaymentOrder,
   BillingPaymentOrderStatus,
@@ -15,20 +17,37 @@ import type {
   BillingPlanChangeStatus,
   BillingPlanChangeTargetPlan,
   BillingPurchaseOption,
+  BillingPurchasedGiftCard,
+  BillingPurchasedGiftCardEmail,
+  BillingPurchasedGiftCardList,
+  BillingPurchasedGiftCardStatus,
   BillingSubscription,
   BillingSubscriptionStatus,
+  BillingTaxInvoice,
+  BillingTaxInvoiceStatus,
 } from '../../shared/billing.js';
 import type {
   ModelAccessBalance,
   ModelAccessCreditPoolUsage,
   ModelAccessCreditUsage,
   ModelAccessPromotionalGrantState,
+  ModelAccessPromotionalGrantSource,
   ModelAccessPromotionalGrantUsage,
 } from '../../shared/modelAccess.js';
+import {
+  formatGiftCardCode,
+  normalizeGiftCardCode,
+  projectGiftCardFaceCatalog,
+  projectGiftCardFaceStyle,
+} from '@cindy/maker-shared/gift-card';
+import { BILLING_CURRENCY } from '../../shared/billingCurrency.js';
+
 import { isAllowedBillingRedirectUrl, isAllowedStripeBillingPortalUrl } from './paymentRedirect.js';
 
 const MAX_ID_LENGTH = 128;
+export const MAX_PAYMENT_HISTORY_ID_LENGTH = 191;
 const MAX_NAME_LENGTH = 128;
+const MAX_GIFT_SENDER_LENGTH = 80;
 const MAX_CURSOR_LENGTH = 512;
 const MAX_QR_VALUE_LENGTH = 4_096;
 const MAX_PROMOTIONAL_GRANTS = 1_000;
@@ -107,6 +126,31 @@ function decimal(value: unknown): string | null {
   return typeof value === 'string' && DECIMAL_PATTERN.test(value) ? value : null;
 }
 
+function trimTrailingZeros(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 48) end -= 1;
+  return value.slice(0, end);
+}
+
+function sameDecimal(left: string, right: string): boolean {
+  const normalize = (value: string) => {
+    if (!value.includes('.')) return value;
+    const trimmed = trimTrailingZeros(value);
+    return trimmed.endsWith('.') ? trimmed.slice(0, -1) : trimmed;
+  };
+  return normalize(left) === normalize(right);
+}
+
+function isGiftCardMoney(value: string): boolean {
+  const [whole = '', fraction = ''] = value.split('.');
+  return whole.length <= 12 && trimTrailingZeros(fraction).length <= 2 && /[1-9]/.test(value);
+}
+
+function giftCardMoney(input: unknown): string | null {
+  const parsed = decimal(input);
+  return parsed !== null && isGiftCardMoney(parsed) ? parsed : null;
+}
+
 function ledgerDecimal(value: unknown): { source: string; scaled: bigint } | null {
   if (typeof value !== 'string' || !LEDGER_DECIMAL_PATTERN.test(value)) return null;
   const negative = value.startsWith('-');
@@ -123,6 +167,10 @@ function currency(value: unknown): string | null {
 
 function nullable<T>(value: unknown, parse: (input: unknown) => T | null): T | null | undefined {
   return value === null ? null : (parse(value) ?? undefined);
+}
+
+function optional<T>(value: unknown, parse: (input: unknown) => T | null): T | null | undefined {
+  return value === undefined ? null : nullable(value, parse);
 }
 
 function isoTime(value: unknown): string | null {
@@ -234,6 +282,14 @@ function projectCreditPool(
   };
 }
 
+function projectPromotionalGrantSource(value: unknown): ModelAccessPromotionalGrantSource | null {
+  if (!isRecord(value)) return null;
+  if (value.type === 'subscription_rollover') return { type: 'subscription_rollover' };
+  if (value.type !== 'gift_card') return null;
+  const senderName = boundedString(value.senderName, MAX_GIFT_SENDER_LENGTH);
+  return senderName ? { type: 'gift_card', senderName } : null;
+}
+
 function projectPromotionalGrant(value: unknown): ModelAccessPromotionalGrantUsage {
   if (!isRecord(value)) invalidResponse();
   const grantId = boundedString(value.grantId);
@@ -271,9 +327,11 @@ function projectPromotionalGrant(value: unknown): ModelAccessPromotionalGrantUsa
   ) {
     invalidResponse();
   }
+  const source = projectPromotionalGrantSource(value.source);
   return {
     grantId,
     displayName,
+    ...(source ? { source } : value.source === null ? { source: null } : {}),
     originalAmount: originalAmount.source,
     usedAmount: usedAmount.source,
     remainingAmount: remainingAmount.source,
@@ -389,7 +447,7 @@ function projectPurchaseOption(
     return null;
   }
   const capability =
-    productKind === 'CREDIT_TOPUP'
+    productKind === 'CREDIT_TOPUP' || productKind === 'GIFT_CARD'
       ? value.capability === 'ONE_TIME_PAYMENT'
         ? value.capability
         : null
@@ -453,7 +511,35 @@ function projectOffer(
     minAmount !== null &&
     maxAmount !== null &&
     rolloverCap === null;
-  if (!isSubscription && !isFixedTopup && !isCustomTopup) return null;
+  const isFixedGiftCard =
+    productKind === 'GIFT_CARD' &&
+    interval === null &&
+    amount !== null &&
+    isGiftCardMoney(amount) &&
+    creditAmount !== null &&
+    sameDecimal(creditAmount, amount) &&
+    minAmount === null &&
+    maxAmount === null &&
+    rolloverCap === null;
+  const isCustomGiftCard =
+    productKind === 'GIFT_CARD' &&
+    interval === null &&
+    amount === null &&
+    creditAmount === null &&
+    minAmount !== null &&
+    isGiftCardMoney(minAmount) &&
+    maxAmount !== null &&
+    isGiftCardMoney(maxAmount) &&
+    rolloverCap === null;
+  if (
+    !isSubscription &&
+    !isFixedTopup &&
+    !isCustomTopup &&
+    !isFixedGiftCard &&
+    !isCustomGiftCard
+  ) {
+    return null;
+  }
 
   const optionIds = new Set<string>();
   const purchaseOptions = value.purchaseOptions
@@ -514,7 +600,6 @@ function projectOffer(
       return null;
     }
   } else if (purchaseOptions.length === 0) {
-    // Older servers only returned purchasable offers and had no availability projection.
     return null;
   }
   return {
@@ -536,7 +621,7 @@ function projectProduct(value: unknown): BillingCatalogProduct | null {
   if (
     !isRecord(value) ||
     !Array.isArray(value.offers) ||
-    (value.kind !== 'CREDIT_TOPUP' && value.kind !== 'SUBSCRIPTION')
+    (value.kind !== 'CREDIT_TOPUP' && value.kind !== 'SUBSCRIPTION' && value.kind !== 'GIFT_CARD')
   ) {
     return null;
   }
@@ -544,7 +629,7 @@ function projectProduct(value: unknown): BillingCatalogProduct | null {
   const name = boundedString(value.name, MAX_NAME_LENGTH);
   const kind = value.kind;
   const level =
-    kind === 'CREDIT_TOPUP'
+    kind !== 'SUBSCRIPTION'
       ? value.level === null
         ? null
         : undefined
@@ -597,6 +682,17 @@ export function projectBillingCatalog(value: unknown): BillingCatalog {
   return { products };
 }
 
+const MAX_ORDER_QUANTITY = 100;
+
+function orderQuantity(value: unknown): number | null {
+  return typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 1 &&
+    value <= MAX_ORDER_QUANTITY
+    ? value
+    : null;
+}
+
 function projectPaymentOrder(value: unknown): BillingPaymentOrder {
   if (!isRecord(value)) invalidResponse();
   const orderId = boundedString(value.orderId);
@@ -628,6 +724,15 @@ function projectPaymentOrder(value: unknown): BillingPaymentOrder {
     FULFILLMENT_STATUSES.has(value.fulfillmentStatus as BillingFulfillmentStatus)
       ? (value.fulfillmentStatus as BillingFulfillmentStatus)
       : undefined;
+  const productKind =
+    value.productKind === undefined
+      ? undefined
+      : value.productKind === 'CREDIT_TOPUP' || value.productKind === 'GIFT_CARD'
+        ? value.productKind
+        : null;
+  const quantity = value.quantity === undefined ? undefined : orderQuantity(value.quantity);
+  if (productKind === null || quantity === null) invalidResponse();
+  if (productKind === 'GIFT_CARD' && (quantity === undefined || orderCurrency !== BILLING_CURRENCY)) invalidResponse();
   return {
     orderId,
     productCode,
@@ -636,6 +741,8 @@ function projectPaymentOrder(value: unknown): BillingPaymentOrder {
     currency: orderCurrency,
     status,
     paymentAction: projectPaymentAction(value.paymentAction),
+    ...(productKind ? { productKind } : {}),
+    ...(quantity !== undefined ? { quantity } : {}),
     ...(fulfillmentStatus ? { fulfillmentStatus } : {}),
     createdAt,
     updatedAt,
@@ -658,21 +765,68 @@ export function projectBillingOrderList(value: unknown): BillingOrderList {
     try {
       orders.push(projectPaymentOrder(order));
     } catch {
-      // Unknown or malformed rows must not block recovery of the remaining orders.
     }
   }
   return { orders, nextCursor };
+}
+
+const TAX_INVOICE_STATUSES = new Set<BillingTaxInvoiceStatus>([
+  'REQUESTED',
+  'SENT',
+  'ISSUED',
+  'VOID_REQUESTED',
+  'VOIDED',
+  'REJECTED',
+  'CANCELED',
+]);
+
+function projectTaxInvoiceObject(raw: unknown): BillingTaxInvoice {
+  if (!isRecord(raw)) invalidResponse();
+  const id = boundedString(raw.id, 191);
+  const sourceType = raw.sourceType === 'CREDIT_TOPUP' || raw.sourceType === 'SUBSCRIPTION_INVOICE'
+    || raw.sourceType === 'GIFT_CARD'
+    ? raw.sourceType : null;
+  const sourceId = boundedString(raw.sourceId, 191);
+  const status = typeof raw.status === 'string' && TAX_INVOICE_STATUSES.has(raw.status as BillingTaxInvoiceStatus)
+    ? (raw.status as BillingTaxInvoiceStatus)
+    : null;
+  const titleType = raw.titleType === 'personal' || raw.titleType === 'company' ? raw.titleType : null;
+  const title = boundedString(raw.title, 200);
+  const deliveryEmail = nullable(raw.deliveryEmail, (input) => boundedString(input, 254));
+  const amount = decimal(raw.amount);
+  const invoiceCurrency = currency(raw.currency);
+  const invoiceNumber = nullable(raw.invoiceNumber, (input) => boundedString(input, 64));
+  const issuedAt = nullable(raw.issuedAt, isoTime);
+  const createdAt = isoTime(raw.createdAt);
+  const updatedAt = isoTime(raw.updatedAt);
+  if (!id || !sourceType || !sourceId || !status || !titleType || !title
+    || deliveryEmail === undefined || !amount || !invoiceCurrency
+    || invoiceNumber === undefined || issuedAt === undefined || !createdAt || !updatedAt) {
+    invalidResponse();
+  }
+  return {
+    id, sourceType, sourceId, status, titleType, title, deliveryEmail,
+    amount, currency: invoiceCurrency, invoiceNumber, issuedAt, createdAt, updatedAt,
+  };
+}
+
+export function projectBillingTaxInvoiceResponse(value: unknown): BillingTaxInvoice {
+  if (!isRecord(value)) invalidResponse();
+  return projectTaxInvoiceObject(value.invoice);
 }
 
 export function projectBillingPaymentHistory(value: unknown): BillingPaymentHistory {
   if (!isRecord(value) || !Array.isArray(value.records) || value.records.length > 100) invalidResponse();
   const nextCursor = value.nextCursor === null ? null : boundedString(value.nextCursor, 1024);
   if (value.nextCursor !== null && (!nextCursor || !/^[A-Za-z0-9_-]+$/.test(nextCursor))) invalidResponse();
+  let hasTaxInvoiceField = false;
   const records = value.records.map((raw): BillingPaymentHistoryRecord => {
     if (!isRecord(raw) || !isRecord(raw.refundSummary)) invalidResponse();
     const sourceType = raw.sourceType === 'CREDIT_TOPUP' || raw.sourceType === 'SUBSCRIPTION_INVOICE'
+      || raw.sourceType === 'GIFT_CARD'
       ? raw.sourceType : null;
-    const sourceId = boundedString(raw.sourceId, 191);
+    const quantity = raw.quantity === undefined && sourceType !== 'GIFT_CARD' ? 1 : orderQuantity(raw.quantity);
+    const sourceId = boundedString(raw.sourceId, MAX_PAYMENT_HISTORY_ID_LENGTH);
     const subscriptionId = nullable(raw.subscriptionId, (input) => boundedString(input, 191));
     const productName = nullable(raw.productName, (input) => boundedString(input, 256));
     const billingReason = nullable(raw.billingReason, (input) => boundedString(input, 64));
@@ -689,7 +843,7 @@ export function projectBillingPaymentHistory(value: unknown): BillingPaymentHist
     const refundStatus = nullable(refund.status, (input) => input === 'UNREFUNDED' || input === 'PARTIALLY_REFUNDED' || input === 'REFUNDED'
       ? input : null);
     const refundedAmount = decimal(refund.refundedAmount);
-    if (!sourceType || !sourceId || raw.recordId !== `${sourceType}:${sourceId}`
+    if (!sourceType || !sourceId || raw.recordId !== `${sourceType}:${sourceId}` || quantity === null
       || subscriptionId === undefined || productName === undefined || billingReason === undefined || provider === undefined
       || providerTransactionId === undefined
       || amount === undefined || !recordCurrency || paidAt === undefined || !createdAt
@@ -698,16 +852,252 @@ export function projectBillingPaymentHistory(value: unknown): BillingPaymentHist
       || (raw.amountPaidMinor !== null && (typeof raw.amountPaidMinor !== 'number'
         || !Number.isSafeInteger(raw.amountPaidMinor) || raw.amountPaidMinor < 0))
       || (amount === null) !== (raw.amountPaidMinor === null)) invalidResponse();
+    let taxInvoice: BillingTaxInvoice | null | undefined;
+    if (Object.prototype.hasOwnProperty.call(raw, 'taxInvoice')) {
+      hasTaxInvoiceField = true;
+      taxInvoice = raw.taxInvoice === null ? null : projectTaxInvoiceObject(raw.taxInvoice);
+    }
     return {
-      recordId: raw.recordId, sourceType, sourceId, subscriptionId, productName, billingReason, provider,
+      recordId: raw.recordId, sourceType, quantity, sourceId, subscriptionId, productName, billingReason, provider,
       providerTransactionId,
       amount, amountPaidMinor: raw.amountPaidMinor, currency: recordCurrency,
       paidAt, createdAt, periodStartAt, periodEndAt,
       refundSummary: { status: refundStatus, refundedMinor: refund.refundedMinor, refundedAmount },
+      refundRequest: historyRefundRequest(raw.refundRequest),
+      ...(taxInvoice !== undefined ? { taxInvoice } : {}),
     };
   });
-  // A malformed paid record is a failed page, never a silently incomplete history.
-  return { records, nextCursor };
+  return { records, nextCursor, ...(hasTaxInvoiceField ? { taxInvoiceSupported: true } : {}) };
+}
+
+function historyRefundRequest(value: unknown): BillingRefundRequest | null {
+  if (value === undefined || value === null) return null;
+  try {
+    return projectBillingRefundRequest(value);
+  } catch {
+    return null;
+  }
+}
+
+const REFUND_REQUEST_STATUSES = new Set<BillingRefundRequest['status']>([
+  'SUBMITTED', 'WAITING_INVOICE_VOID', 'REFUNDING', 'REFUNDED', 'REJECTED', 'ESCALATED', 'CANCELED',
+]);
+
+export function projectBillingRefundRequest(value: unknown): BillingRefundRequest {
+  if (!isRecord(value)) invalidResponse();
+  const id = boundedString(value.id, MAX_PAYMENT_HISTORY_ID_LENGTH);
+  const status = typeof value.status === 'string' && REFUND_REQUEST_STATUSES.has(value.status as BillingRefundRequest['status'])
+    ? value.status as BillingRefundRequest['status'] : null;
+  const reason = boundedString(value.reason, 1000);
+  const message = nullable(value.message, (input) => boundedString(input, 1000));
+  const refundedAmount = nullable(value.refundedAmount, decimal);
+  const createdAt = isoTime(value.createdAt);
+  const updatedAt = isoTime(value.updatedAt);
+  if (!id || !status || !reason || message === undefined || refundedAmount === undefined || !createdAt || !updatedAt) invalidResponse();
+  return { id, status, reason, message, refundedAmount, createdAt, updatedAt };
+}
+
+const FACE_CODE_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
+const CODE_TAIL_PATTERN = /^[0-9A-HJKMNP-TV-Z]{4}$/;
+const MAX_GIFT_MESSAGE_LENGTH = 240;
+const MAX_PURCHASED_GIFT_CARDS = 100;
+const PURCHASED_GIFT_CARD_STATUSES = new Set<BillingPurchasedGiftCardStatus>([
+  'UNCLAIMED',
+  'CLAIMED',
+  'REDEEMED_BY_YOU',
+  'REFUNDED',
+  'ON_HOLD',
+]);
+
+function giftCardCurrency(value: unknown): string | null {
+  return typeof value === 'string' && /^[A-Za-z]{3}$/.test(value) ? value.toLowerCase() : null;
+}
+
+function boundedCount(value: unknown, max: number): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= max
+    ? value
+    : null;
+}
+
+export function projectGiftCardPurchasePolicy(value: unknown): BillingGiftCardPurchasePolicy {
+  if (!isRecord(value) || !Array.isArray(value.faces)) invalidResponse();
+  const policyCurrency = giftCardCurrency(value.currency);
+  const dailyLimit = boundedCount(value.dailyLimit, MAX_ORDER_QUANTITY);
+  const windowHours = boundedCount(value.windowHours, 24 * 31);
+  const remaining = boundedCount(value.remaining, MAX_ORDER_QUANTITY);
+  const maxQuantityPerOrder = orderQuantity(value.maxQuantityPerOrder);
+  const maxOrderAmount = nullable(value.maxOrderAmount, giftCardMoney);
+  const maxSenderNameLength = boundedCount(value.maxSenderNameLength, MAX_GIFT_SENDER_LENGTH);
+  const maxMessageLength = boundedCount(value.maxMessageLength, MAX_GIFT_MESSAGE_LENGTH);
+  const faces = value.faces.filter(
+    (face): face is string => typeof face === 'string' && FACE_CODE_PATTERN.test(face),
+  );
+  const minFaceValue = optional(value.minFaceValue, giftCardMoney);
+  const maxFaceValue = optional(value.maxFaceValue, giftCardMoney);
+  const emailCooldownSeconds = optional(value.emailCooldownSeconds, (input) =>
+    boundedCount(input, 24 * 3_600),
+  );
+  if (
+    !policyCurrency ||
+    minFaceValue === undefined ||
+    maxFaceValue === undefined ||
+    emailCooldownSeconds === undefined ||
+    dailyLimit === null ||
+    !windowHours ||
+    remaining === null ||
+    maxQuantityPerOrder === null ||
+    maxOrderAmount === undefined ||
+    !maxSenderNameLength ||
+    maxMessageLength === null ||
+    faces.length === 0
+  ) {
+    invalidResponse();
+  }
+  return {
+    currency: policyCurrency,
+    dailyLimit,
+    windowHours,
+    remaining: Math.min(remaining, dailyLimit),
+    maxQuantityPerOrder,
+    maxOrderAmount,
+    minFaceValue,
+    maxFaceValue,
+    faces: [...new Set(faces)],
+    faceCatalog: projectGiftCardFaceCatalog(value.faceCatalog, faces),
+    maxSenderNameLength,
+    maxMessageLength,
+    emailCooldownSeconds,
+  };
+}
+
+function projectPurchasedGiftCard(value: unknown): BillingPurchasedGiftCard {
+  if (!isRecord(value)) invalidResponse();
+  const cardId = isPurchasedGiftCardId(value.cardId) ? value.cardId : null;
+  const orderId = boundedString(value.orderId);
+  const faceCode =
+    typeof value.faceCode === 'string' && FACE_CODE_PATTERN.test(value.faceCode)
+      ? value.faceCode
+      : null;
+  const amount = giftCardMoney(value.amount);
+  const listedCurrency = giftCardCurrency(value.currency);
+  const cardCurrency = listedCurrency === BILLING_CURRENCY ? listedCurrency : null;
+  const senderName = boundedString(value.senderName, MAX_GIFT_SENDER_LENGTH);
+  const message = nullable(value.message, (input) =>
+    typeof input === 'string' && input.length <= MAX_GIFT_MESSAGE_LENGTH ? input : null,
+  );
+  const codeTail =
+    typeof value.codeTail === 'string' && CODE_TAIL_PATTERN.test(value.codeTail)
+      ? value.codeTail
+      : null;
+  const status =
+    typeof value.status === 'string' &&
+    PURCHASED_GIFT_CARD_STATUSES.has(value.status as BillingPurchasedGiftCardStatus)
+      ? (value.status as BillingPurchasedGiftCardStatus)
+      : null;
+  const claimedAt = nullable(value.claimedAt, isoTime);
+  const claimedByName = nullable(value.claimedByName, (input) =>
+    boundedString(input, MAX_GIFT_SENDER_LENGTH),
+  );
+  const purchasedAt = isoTime(value.purchasedAt);
+  const email = optional(value.email, projectPurchasedGiftCardEmail);
+  if (
+    email === undefined ||
+    !cardId ||
+    !orderId ||
+    !faceCode ||
+    !amount ||
+    !cardCurrency ||
+    !senderName ||
+    message === undefined ||
+    !codeTail ||
+    !status ||
+    claimedAt === undefined ||
+    claimedByName === undefined ||
+    !purchasedAt
+  ) {
+    invalidResponse();
+  }
+  return {
+    cardId,
+    orderId,
+    faceCode,
+    face: projectGiftCardFaceStyle(value.face, faceCode),
+    amount,
+    currency: cardCurrency,
+    senderName,
+    message,
+    codeTail,
+    status,
+    claimedAt,
+    claimedByName: status === 'CLAIMED' ? claimedByName : null,
+    purchasedAt,
+    email,
+  };
+}
+
+export function isPurchasedGiftCardId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+}
+
+export function isPurchasedGiftCardCursor(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_.~-]{1,512}$/.test(value);
+}
+
+const GIFT_CARD_EMAIL_STATUSES = new Set<BillingPurchasedGiftCardEmail['status']>([
+  'PENDING',
+  'SENDING',
+  'SENT',
+  'FAILED',
+]);
+const MAX_EMAIL_LENGTH = 254;
+
+function projectPurchasedGiftCardEmail(value: unknown): BillingPurchasedGiftCardEmail | null {
+  if (!isRecord(value)) return null;
+  const recipient = boundedString(value.recipient, MAX_EMAIL_LENGTH);
+  const status =
+    typeof value.status === 'string' &&
+    GIFT_CARD_EMAIL_STATUSES.has(value.status as BillingPurchasedGiftCardEmail['status'])
+      ? (value.status as BillingPurchasedGiftCardEmail['status'])
+      : null;
+  const updatedAt = isoTime(value.updatedAt);
+  const nextAvailableAt = isoTime(value.nextAvailableAt);
+  if (!recipient || !recipient.includes('@') || !status || !updatedAt || !nextAvailableAt) return null;
+  return { recipient, status, updatedAt, nextAvailableAt };
+}
+
+export function projectSentPurchasedGiftCard(value: unknown): BillingPurchasedGiftCard {
+  if (!isRecord(value)) invalidResponse();
+  return projectPurchasedGiftCard(value.card);
+}
+
+export function projectPurchasedGiftCardList(value: unknown): BillingPurchasedGiftCardList {
+  if (
+    !isRecord(value) ||
+    !Array.isArray(value.cards) ||
+    value.cards.length > MAX_PURCHASED_GIFT_CARDS
+  ) {
+    invalidResponse();
+  }
+  if (value.nextCursor !== null && !isPurchasedGiftCardCursor(value.nextCursor)) invalidResponse();
+  const nextCursor = value.nextCursor as string | null;
+  const cardIds = new Set<string>();
+  const cards: BillingPurchasedGiftCard[] = [];
+  for (const raw of value.cards) {
+    const card = projectPurchasedGiftCard(raw);
+    if (cardIds.has(card.cardId)) continue;
+    cardIds.add(card.cardId);
+    cards.push(card);
+  }
+  const emailSupported =
+    value.cards.length > 0 && value.cards.every((raw) => isRecord(raw) && 'email' in raw);
+  return { cards, nextCursor, emailSupported };
+}
+
+export function projectPurchasedGiftCardCode(value: unknown): { code: string } {
+  if (!isRecord(value) || typeof value.code !== 'string' || value.code.length > 32) invalidResponse();
+  const code = normalizeGiftCardCode(value.code);
+  if (!code) invalidResponse();
+  return { code: formatGiftCardCode(code) };
 }
 
 function projectEffectivePlan(value: unknown): BillingSubscription['effectivePlan'] {
@@ -801,11 +1191,6 @@ function planChangeBase(value: unknown): BillingPlanChange | null {
   };
 }
 
-/**
- * Direct plan-change endpoint responses must parse; an unknown enum here means
- * the client cannot reason about the operation it just performed, so fail
- * closed by rejecting the response instead of guessing.
- */
 export function projectBillingPlanChange(value: unknown): BillingPlanChange {
   const change = planChangeBase(value);
   if (!change) invalidResponse();
@@ -846,12 +1231,6 @@ function projectPlanChangeTargetPlan(value: unknown): BillingPlanChangeTargetPla
   };
 }
 
-/**
- * Recovery projection embedded in the subscription. A malformed or unknown
- * entry is dropped (undefined) rather than failing the whole subscription:
- * the client then behaves like an older server and relies on server-side
- * rejection of conflicting writes.
- */
 function projectPendingPlanChange(value: unknown): BillingPendingPlanChange | null | undefined {
   if (value === null) return null;
   const change = planChangeBase(value);

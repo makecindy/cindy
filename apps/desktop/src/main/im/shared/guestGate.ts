@@ -1,0 +1,108 @@
+import type { IMMessageEvent } from '@cindy/im';
+
+import {
+  IM_CHAT_LEGACY_MEMBER_CHANNELS,
+  IM_CHAT_MEMBER_BREAKER_LIMIT,
+  type ImChatSettingsChannel,
+} from '../../../shared/imChatSettings.js';
+import { createLogger } from '../../logger.js';
+import { imChatIdOfLane } from './chatLanes.js';
+import { imChatSource, locallyUsedImChats, type ImChatEntry } from './chatSources.js';
+import {
+  imChatMembersAllowed,
+  isImChatMembersSeeded,
+  readImChatSettings,
+  seedImChatMembers,
+  writeImChatSettings,
+} from './chatSettingsStore.js';
+
+const log = createLogger('im/guest-gate');
+
+const streaks = new Map<string, number>();
+const seeding = new Map<string, Promise<void>>();
+
+function streakKey(channel: ImChatSettingsChannel, botId: string, chatId: string): string {
+  return `${channel}\n${botId}\n${chatId}`;
+}
+
+export function resetImChatMemberStreak(channel: ImChatSettingsChannel, botId: string, chatId: string): void {
+  streaks.delete(streakKey(channel, botId, chatId));
+}
+
+export function ensureImChatMembersSeeded(channel: ImChatSettingsChannel, botId: string): Promise<void> {
+  if (!IM_CHAT_LEGACY_MEMBER_CHANNELS.includes(channel) || !botId) return Promise.resolve();
+  const key = `${channel}\n${botId}`;
+  const inflight = seeding.get(key);
+  if (inflight) return inflight;
+  if (isImChatMembersSeeded(channel, botId)) return Promise.resolve();
+  const run = (async () => {
+    const chats = new Map<string, ImChatEntry>();
+    const add = (list: ImChatEntry[]) => { for (const chat of list) if (!chats.has(chat.chatId)) chats.set(chat.chatId, chat); };
+    add(await locallyUsedImChats(channel, botId));
+    const known = imChatSource(channel)?.known;
+    if (known) add(await known(botId));
+    seedImChatMembers(channel, botId, [...chats.values()].map(({ chatId, name }) => ({ chatId, name })));
+    log.info(`${channel} legacy member access recorded for ${chats.size} group(s)`);
+  })().catch((err: unknown) => {
+    log.warn(`${channel} legacy member access not recorded: ${err instanceof Error ? err.message : String(err)}`);
+  }).finally(() => {
+    seeding.delete(key);
+  });
+  seeding.set(key, run);
+  return run;
+}
+
+export interface PersonalGuestGate {
+  admit(event: IMMessageEvent, notify: (text: string) => Promise<void>): Promise<boolean>;
+  ownerSpoke(event: IMMessageEvent): void;
+}
+
+export function createPersonalGuestGate(channel: ImChatSettingsChannel, pausedNotice: () => string): PersonalGuestGate {
+  return {
+    async admit(event, notify) {
+      const botId = event.contextId;
+      const chatId = imChatIdOfLane(channel, event.senderId);
+      if (!chatId || !botId) return false;
+      void ensureImChatMembersSeeded(channel, botId);
+      if (!imChatMembersAllowed(channel, botId, chatId)) return false;
+      if (readImChatSettings(channel, botId, chatId)?.membersPaused) return false;
+      const key = streakKey(channel, botId, chatId);
+      const prior = streaks.get(key) ?? 0;
+      if (prior >= IM_CHAT_MEMBER_BREAKER_LIMIT) return false;
+      const count = prior + 1;
+      streaks.set(key, count);
+      if (count >= IM_CHAT_MEMBER_BREAKER_LIMIT) {
+        try {
+          writeImChatSettings(channel, botId, chatId, { membersPaused: true }, null);
+          streaks.delete(key);
+        } catch (err) {
+          log.warn(`${channel} member pause not saved: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        void notify(pausedNotice()).catch(() => {
+          log.warn(`${channel} member pause notice failed`);
+        });
+      }
+      return true;
+    },
+    ownerSpoke(event) {
+      const botId = event.contextId;
+      const chatId = imChatIdOfLane(channel, event.senderId);
+      if (!chatId || !botId) return;
+      void ensureImChatMembersSeeded(channel, botId);
+      streaks.delete(streakKey(channel, botId, chatId));
+      if (!readImChatSettings(channel, botId, chatId)?.membersPaused) return;
+      try {
+        writeImChatSettings(channel, botId, chatId, { membersPaused: false }, null);
+      } catch (err) {
+        log.warn(`${channel} member resume not saved: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+  };
+}
+
+export const __testing = {
+  reset(): void {
+    streaks.clear();
+    seeding.clear();
+  },
+};

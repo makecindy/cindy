@@ -7,10 +7,17 @@ import { accessSync, constants } from 'node:fs';
 import path from 'node:path';
 import type { RemoteClipboardContent } from '@cindy/device-link';
 import { isLinuxDesktopUnlocked } from './linuxSessionLock';
+import { isX11Clipboard, readX11ClipboardSnapshot, writeX11Clipboard } from './linuxX11Clipboard';
+import {
+  gnomeClipboardReady,
+  readGnomeClipboardSnapshot,
+  stopGnomeClipboard,
+  writeGnomeClipboard,
+} from './linuxGnomeClipboard';
 import { CLIPBOARD_IMAGE_BYTES, CLIPBOARD_IMAGE_PIXELS } from './clipboardLimits';
 
 const exec = promisify(execFile);
-export function supportsLinuxClipboard(): boolean {
+export function supportsHyprlandClipboard(): boolean {
   if (process.platform !== 'linux' || !process.env.HYPRLAND_INSTANCE_SIGNATURE) return false;
   try {
     accessSync('/usr/bin/wl-paste', constants.X_OK);
@@ -19,8 +26,9 @@ export function supportsLinuxClipboard(): boolean {
     return false;
   }
 }
-/** Remote transfers require an unlocked compositor. A local in-app copy skips
- * the probe: it is user-initiated, and older Hyprland lacks `solitaryBlockedBy`. */
+export function supportsLinuxClipboard(): boolean {
+  return isX11Clipboard() || gnomeClipboardReady() || supportsHyprlandClipboard();
+}
 interface LockOptions {
   checkLock?: boolean;
 }
@@ -46,8 +54,6 @@ async function read(args: string[], maxBuffer: number, checkLock = true): Promis
       error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
     )
       throw new Error('CLIPBOARD_TOO_LONG');
-    // Empty selection is distinct from failed compositor access. Never propagate
-    // subprocess exceptions: they can include clipboard contents in stdout.
     if (
       error &&
       typeof error === 'object' &&
@@ -63,7 +69,9 @@ export async function readLinuxClipboardSnapshot(
   primary = false,
   { checkLock = true }: LockOptions = {},
 ): Promise<{ formats: string[]; content: RemoteClipboardContent }> {
-  if (!supportsLinuxClipboard()) throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
+  if (isX11Clipboard()) return readX11ClipboardSnapshot(primary, { checkLock });
+  if (gnomeClipboardReady()) return readGnomeClipboardSnapshot(primary);
+  if (!supportsHyprlandClipboard()) throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
   const selection = primary ? ['--primary'] : [];
   const formats = (await read([...selection, '--list-types'], 16384, checkLock))
     .toString()
@@ -134,7 +142,6 @@ async function binary(): Promise<string> {
       await fs.access(target, constants.X_OK);
       return target;
     } catch {
-      /* Build this source. */
     }
     await exec('node', [path.join(source, 'build.mjs'), directory], {
       timeout: 60000,
@@ -151,17 +158,18 @@ async function binary(): Promise<string> {
   return building;
 }
 let writer: ChildProcessWithoutNullStreams | null = null;
-/** Like Electron's clipboard owner, an explicitly copied value survives the
- * remote lease until replacement or app exit. It never observes later copies. */
 export function stopLinuxClipboardWriter(): void {
   writer?.kill();
   writer = null;
+  stopGnomeClipboard();
 }
 export async function writeLinuxClipboard(
   content: RemoteClipboardContent,
   current: () => boolean,
   { checkLock = true }: LockOptions = {},
 ): Promise<void> {
+  if (isX11Clipboard()) return writeX11Clipboard(content, current, { checkLock });
+  if (gnomeClipboardReady()) return writeGnomeClipboard(content, current);
   const executable = await binary();
   await assertUnlocked(checkLock);
   if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');

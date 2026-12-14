@@ -1,11 +1,3 @@
-/**
- * ssh/add_host.ts — ssh_add_host tool
- *
- * 用户能在「设置 → 远程连接」添加主机，Agent 也能（agent-user-parity）。
- * 写入流程、校验与连接池刷新全部复用 desktop 设置页的同一实现（deps.addHost），
- * 这里只负责参数、错误分类，以及添加后试连一次让 Agent 知道认证是否可用。
- */
-
 import { z } from 'zod';
 
 import type { SshMcpDeps } from '../types.js';
@@ -48,7 +40,6 @@ export function registerSshAddHostTool(
       displayName: z.string().min(1).optional().describe('设置页显示的名称，默认同 alias'),
     },
     handler: async ({ alias, hostname, user, port, authMethod, identityFile, displayName }) => {
-      // 主机已写入、仅本地显示名／Agent Proxy 偏好没存上：主机可用，按已添加处理，不能让 Agent 重试。
       let prefsWarning: string | undefined;
       try {
         await deps.addHost({
@@ -97,7 +88,6 @@ export function registerSshAddHostTool(
         await deps.ensureReady(alias);
         return okPayload({ added: true, connected: true, host: hostBrief(added() ?? before, deps), ...extra });
       } catch (err) {
-        // 主机已保存（与设置页一致：连不上也保留），把试连结果交给 Agent 决定下一步。
         const classified = classifySshError(err, deps, added() ?? before);
         return okPayload({
           added: true,

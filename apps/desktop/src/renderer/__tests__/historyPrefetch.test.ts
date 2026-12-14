@@ -111,6 +111,7 @@ describe('wheel history intent', () => {
       let nestedOwnsScroll = false;
       const bindings = {
         root: { scrollHeight, clientHeight: 754, scrollTop: 0 },
+        bookmarkInvalidatedRef: { current: true },
         clearChipJumpSuppression: vi.fn(),
         isUpwardWheelIntent,
         shouldUnpinOnWheel,
@@ -143,9 +144,11 @@ describe('wheel history intent', () => {
       wheel({ deltaX: 0, deltaY: 0 });
       expect(fill).not.toHaveBeenCalled();
       expect(unpin).not.toHaveBeenCalled();
+      expect(bindings.bookmarkInvalidatedRef.current).toBe(true);
       wheel({ deltaX: 1, deltaY: -40 });
       expect(fill).toHaveBeenCalledTimes(1);
       expect(unpin).toHaveBeenCalledTimes(scrollHeight > 754 ? 1 : 0);
+      expect(bindings.bookmarkInvalidatedRef.current).toBe(false);
       wheel({ deltaX: 0, deltaY: 40 });
       expect(fill).toHaveBeenCalledTimes(1);
       wheel({ deltaX: 40, deltaY: -40 });

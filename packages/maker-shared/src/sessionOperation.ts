@@ -16,7 +16,6 @@ export type SessionMessageHistoryMode = 'hidden' | 'collapsed' | 'visible';
 export type SessionComposerDensity = 'compact' | 'expanded';
 export type SessionComposerPrimaryAction = 'none' | 'send' | 'stop';
 
-// Mirrors desktop ccAgent.layout.chatPlaceholder for existing session chat input.
 const DESKTOP_SESSION_CHAT_PLACEHOLDER_ZH_CN = '继续聊一聊…';
 
 export interface SessionComposerLayoutInput {
@@ -26,7 +25,6 @@ export interface SessionComposerLayoutInput {
   canStop: boolean;
   draftText: string;
   queueBusy: boolean;
-  /** 待发送的选中文字引用条数(chat-text-quote)。缺省 0;纯引用无草稿也可发送。 */
   quoteCount?: number;
   sendUnavailableReason?: string | null;
   sending: boolean;
@@ -76,34 +74,13 @@ export interface SessionComposerLayout {
 export interface SessionOperationLayoutInput {
   hasCurrentSession: boolean;
   hasActivePendingInteraction: boolean;
-  /**
-   * 待处理卡是否该接管输入框。
-   *
-   * 判据是**整个 pending 集合**里还有没有本端能终结的卡,调用方请用
-   * `pendingInteractionsBlockRemoteComposer(interactions)` 计算 —— 不要按「当前正在
-   * 看的那张卡能不能终结」传值:队列里还有权限 / 提问 / 计划卡在等回答时,用户切到
-   * 一张本端终结不了的卡不该把输入框放开,否则就绕过了那张阻塞交互。
-   *
-   * 传 false 时卡只展示、输入框继续可用;否则会话会被一张本端处理不了的卡锁死。
-   * 缺省 true 保持既有调用方语义。
-   */
   pendingInteractionBlocksComposer?: boolean;
   remoteUnavailableReason?: string | null;
   readOnlyReason?: string | null;
 }
 
-/** 待处理卡放哪:接管输入框 / 贴在输入框上方 / 不显示。 */
 export type SessionPendingInteractionPlacement = 'composer' | 'above-composer' | 'none';
 
-/**
- * 禁发理由的来源标识,locale 无关。
- *
- * `session-syncing` / `pending-interaction` 两条文案由本模型自己造(中文默认值),
- * 控制端要按 locale 翻译后再展示 —— 它会经 composer 与队列行的 accessibility
- * hint 读给用户,直出中文会让读屏在 en / ja / ko 下念混语(#530 review)。
- * `caller-provided` 表示理由是调用方传进来的(remoteUnavailableReason /
- * readOnlyReason),已由调用方负责本地化,原样展示即可。
- */
 export type SessionComposerDisabledReasonSource =
   | 'session-syncing'
   | 'pending-interaction'
@@ -112,7 +89,6 @@ export type SessionComposerDisabledReasonSource =
 export interface SessionOperationLayout {
   canUseComposer: boolean;
   composerDisabledReason: string | null;
-  /** 上面那条理由的来源;null 表示没有禁发理由。 */
   composerDisabledReasonSource: SessionComposerDisabledReasonSource | null;
   composerSlot: SessionComposerSlot;
   messageHistoryMode: SessionMessageHistoryMode;
@@ -155,10 +131,6 @@ export function buildSessionComposerLayout(
   const hasAttachments = input.attachmentCount > 0;
   const hasQuotes = (input.quoteCount ?? 0) > 0;
   const canSend = hasDraft || hasAttachments || hasQuotes;
-  // 语音生命周期(listening/submitting/refining)内发送槽常驻(对齐桌面主槽永远占位):
-  // 录音期间发送键就是「结束并发送」,转写落地前后布局都不变——否则首段转写让 canSend
-  // 翻 true 的瞬间发送键才冒出来,右对齐按钮组整体左移,语音按钮让出的位置正好被
-  // 停止任务按钮占据,手指原地再点一下会误停任务。
   const voiceBusy = isVoiceInputBusy(input.voiceState);
   const sendVisible = canSend || input.sending || voiceBusy;
   const stopVisible = input.canStop || input.queueBusy;
@@ -187,8 +159,6 @@ export function buildSessionComposerLayout(
     },
     density: shouldUseCompactComposer(input) ? 'compact' : 'expanded',
     input: {
-      // Disabling the native editor resigns first responder on iOS. Keep the
-      // draft editable; the send lock and captured-document handoff own sending.
       disabled: false,
       disabledReason: null,
       placeholder: buildComposerPlaceholder(input.voiceState, localizer),
@@ -200,10 +170,6 @@ export function buildSessionComposerLayout(
       sending: input.sending,
     }),
     send: {
-      // attachmentBusy 必须挡发送:附件仍在异步上传时(典型:粘贴图片,无系统
-      // picker 遮挡、UI 完全可交互),抢发会发出不含该附件的消息并把图滞留托盘。
-      // listening 期间即使草稿还空着也可按(语义是「结束录音并发送」,对齐桌面
-      // finish-and-send);submitting/refining 期间转写还没落地,禁用等润色完成。
       disabled: input.sending
         || input.attachmentBusy
         || sendUnavailableReason !== null
@@ -342,8 +308,6 @@ export function buildSessionOperationLayout(
     };
   }
 
-  // 本端处理不了的卡只贴在输入框上方:用户能看到电脑端在等什么、能取消(若该
-  // 类型支持),同时继续发消息 —— 卡不再是死路。
   const placement: SessionPendingInteractionPlacement = input.hasActivePendingInteraction
     ? 'above-composer'
     : 'none';

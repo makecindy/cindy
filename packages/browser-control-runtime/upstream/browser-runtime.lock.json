@@ -27,6 +27,10 @@
       "desc": "classify macOS Google Chrome Beta within the Chrome-only fallback"
     },
     {
+      "file": "extension/src/browser/chrome.executables.ts",
+      "desc": "prefer cached Playwright chrome-headless-shell on macOS when headless mode is requested to prevent Dock recent-apps pollution"
+    },
+    {
       "file": "extension/src/browser/chrome.ts",
       "desc": "read the selected managed Chrome profile for silent macOS startup"
     },
@@ -53,6 +57,18 @@
     {
       "file": "extension/src/browser/chrome.ts",
       "desc": "pass chipName into decorateOpenClawProfile instead of the disk key"
+    },
+    {
+      "file": "extension/src/browser/chrome.ts",
+      "desc": "contain Chrome spawn errors in bootstrap and launch, revalidate automatic executables and rediscover once after ENOENT"
+    },
+    {
+      "file": "extension/src/browser/chrome.ts",
+      "desc": "carry the host launch guard across profile writes and every managed Chrome spawn"
+    },
+    {
+      "file": "extension/src/browser/chrome.ts",
+      "desc": "pass effective headless mode into browser executable resolution so macOS headless launches prefer chrome-headless-shell"
     },
     {
       "file": "extension/src/browser/config.ts",
@@ -129,10 +145,18 @@
     {
       "file": "extension/src/browser/ssrf-policy-helpers.ts",
       "desc": "one-off hostname grants must also pass a strict hostnameAllowlist (else the loopback CDP endpoint is blocked by proxyAllowedHostnames and every proxied navigation fails)"
+    },
+    {
+      "file": "packages/net-policy/ip.ts",
+      "desc": "support explicit RFC 5180 benchmark fake-IP policy without allowing private networks"
+    },
+    {
+      "file": "leaf/src/infra/net/ssrf.ts",
+      "desc": "support explicit RFC 5180 benchmark fake-IP policy without allowing private networks"
     }
   ],
   "fileCount": 335,
-  "contentHash": "4384650a128fa29db23ef9bfbba184090b2c3f21b7e0a028b798a5b7a0e7b239",
+  "contentHash": "24e0d1f880a50dfa756b4e43ebcf688af28e16aa8cb1d7d58c0d888a9464b8d0",
   "fsSafe": {
     "package": "@openclaw/fs-safe",
     "version": "0.4.0"

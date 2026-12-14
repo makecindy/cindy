@@ -1,5 +1,32 @@
 {
+  "phoneDiagnostics": {
+    "metaPrefix": "自「",
+    "metaSuffix": "」· 已脱敏",
+    "recordingInfo": "唯录连接、语音设备等运行信息，不记对话，至多 {{mb}} MB、留 {{days}} 日。",
+    "recordingStatus": "方记录 · {{size}}",
+    "reproduceHint": "复现其事，返此点「已复现，上传」",
+    "estimateSize": "约 {{size}} KB",
+    "recent": "近 30 分钟",
+    "all": "全录（{{days}} 日内）",
+    "reproducedUpload": "已复现，上传",
+    "autoClose": "24 小时后自动止录",
+    "noUpload": "不上传",
+    "noThanks": "毋须",
+    "enable": "开录",
+    "upload": "上传",
+    "working": "方备…",
+    "uploading": "方上传…",
+    "sending": "方送任务…",
+    "failed": "未成，请重试。",
+    "retry": "重试",
+    "messageRecent": "手机诊断日志（近 30 分钟）",
+    "messageAll": "手机诊断日志（全录）",
+    "messageSinceEnabled": "手机诊断日志（自开录以来）",
+    "fileName": "手机诊断日志 {{time}}.ndjson.gz"
+  },
   "permission": {
+    "install": "纳",
+    "installSourceUnverified": "此机未示此自订之坊之库，不能自手机纳之。可先于彼机更新 Cindy 并刷新此坊，再令 Agent 试之；此处唯可却之，欲纳请于电脑定之。",
     "mcpComplete": "已毕",
     "mcpCancel": "罢",
     "mode": {
@@ -36,13 +63,21 @@
       "auto": "操作由 AI 模型裁可，审之或须多候；必要时仍请君确认。",
       "bypass": "常规操作径许，可访工作区外之卷、联网执行命令。",
       "plan": "惟析事定策，不改卷。"
-    }
+    },
+    "trustShareTitle": "信 {{name}}",
+    "trustShareTitleWithProvider": "信 {{name}}（{{provider}}）",
+    "trustShareScope": "及于差事所在机之此分享，此后不复弹出。",
+    "trustShareAction": "信任并准许",
+    "trustShareConfirm": "再点以确信任并准许",
+    "trustShareAccessibility": "信 {{name}} 之此分享并准许此举"
   },
   "planMode": {
     "label": "谋划式",
     "exit": "出谋划式"
   },
   "panel": {
+    "recommended": "所荐",
+    "recommendedOption": "{{label}}（所荐）",
     "questionUnanswered": "未答",
     "questionWithdrawn": "无须再答",
     "withdrawnDraft": "此问无须再答。\n{{reason}}\n草稿尚存，可另作补充发送。",
@@ -118,7 +153,22 @@
       "tooShort": "所填须足 {{count}} 字。",
       "tooLong": "所填勿逾 {{count}} 字。"
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "已略",
+    "answeredByCollaborator": "他员已答",
+    "answeredByCollaboratorNamed": "{{name}} 已答",
+    "partiallyAnswered": "已答其半（{{answered}}/{{total}}）",
+    "answerAsFollowUp": "补答",
+    "cancelFollowUp": "罢",
+    "sendFollowUp": "遣补答",
+    "followUpDisclaimer": "原问已逾时，呈后将附原题作新讯遣出，由 Agent 核察其尚合宜否。",
+    "answeredByOwner": "房主已答",
+    "closeAllAsync": "尽闭",
+    "jumpToSourceImages": "观对应之图",
+    "jumpToSourceContext": "寻原处",
+    "followedUpBelow": "下方已补答",
+    "followUpSending": "方遣补答…",
+    "addFollowUp": "续补"
   },
   "kinds": {
     "permission": {
@@ -153,6 +203,10 @@
       "title": "远程之请待理",
       "label": "请"
     },
+    "phone_diagnostics": {
+      "title": "手机诊断日志",
+      "label": "诊断日志"
+    },
     "input_handoff": {
       "title": "待君代书",
       "label": "代书"
@@ -162,6 +216,7 @@
     "readError": "回退之先览无从读取，请再同步后重试。",
     "noFilesNote": "此讯之后未察案中卷有改；续则除其后之言谈录。",
     "conversationOnlyNote": "今无可用之 Git 保存点，案中卷不可复原；续则除此讯之后之言谈录，卷不复旧态。",
+    "queuedBatchMessages": "同轮以下诸讯将一并撤回：",
     "gitSafetyDisabledNote": "Git 安全保存点未启，故今案中卷不可复原。请于机上规制中启之；续则除此讯之后之言谈录。",
     "moreFiles": "另有 {{count}} 卷",
     "stats": "{{count}} 卷 · +{{insertions}} / -{{deletions}} 行",
@@ -194,6 +249,17 @@
     "fromWorkerNamed": "Worker「{{role}}」之讯",
     "fromWorker": "Worker 之讯",
     "fromWorkerBatch": "系统所报 Worker 结果凡 {{count}}",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "Worker 所报凡 {{count}}",
+      "task": "他差事",
+      "autoDone": "Worker 事毕，自动回报",
+      "autoFailed": "Worker 中辍 · 自动回报",
+      "openTask": "启此差事",
+      "expand": "展全文",
+      "collapse": "收之"
+    },
     "emptyMessageBody": "（空讯）"
   },
   "contextSheet": {
@@ -205,7 +271,8 @@
       "complete": "已毕",
       "budgetLimited": "已至上限",
       "usageLimited": "耗用受限",
-      "capacityLimited": "模型繁忙"
+      "capacityLimited": "模型繁忙",
+      "networkWaiting": "候网络复通"
     },
     "goalLabel": "鹄",
     "goalObjectiveAccessibility": "鹄之所在",
@@ -230,7 +297,8 @@
     "enablePhotoPermission": "启照片权柄",
     "enable": "往启",
     "icloudTimeout": "图犹自 iCloud 取下，候之逾时。请察网络，稍后再试。",
-    "photoNotReadable": "此图暂不可读（或未自 iCloud 取下完毕），请稍后再试。"
+    "photoNotReadable": "此图暂不可读（或未自 iCloud 取下完毕），请稍后再试。",
+    "goalNetworkHint": "络道暂阻，待其复通自续其志"
   },
   "pluginSetup": {
     "remoteDesktop": "启桌面",
@@ -273,6 +341,7 @@
     "inlineFormActionGeneric": "于机上填一项设置"
   },
   "inputHandoff": {
+    "refreshVerification": "更新验证码",
     "originWarning": {
       "insecure": "此页未用安全连接，所书之内容或为他人所窥。",
       "ip-address": "此页用 IP 地址而非网域名称，请确其为君所期之站。",
@@ -295,7 +364,7 @@
       "expired": "候之过久，代书已终。"
     },
     "failure": {
-      "permission": "Cindy 无读此机界面之权柄。请于系统设置之辅助功能中许 Cindy。",
+      "permission": "Cindy 无法读取这台 Mac 的界面。请检查正在运行的这份 Cindy 的控制权限。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「System & App Protection Override」，旧版选「辅助功能」。若只允许 Cindy 控制部分 App，请把这个 App 也加进去。",
       "target_gone": "目标之窗已阖。",
       "unreadable": "此界面不可读。可于主机之上径自竟之，再交还 Agent。",
       "action_failed": "方才之举未生效，请察界面后再试。",
@@ -339,14 +408,14 @@
     "codeField": "验证码",
     "filledHint": "已有内容；留空则不变。",
     "record": {
-      "doneOn_one": "主人于 {{device}} 竟 {{count}} 步之书",
-      "doneOn_other": "主人于 {{device}} 竟 {{count}} 步之书",
-      "doneHost_one": "主人于宿主之机竟 {{count}} 步之书",
-      "doneHost_other": "主人于宿主之机竟 {{count}} 步之书",
-      "donePhone_one": "主人于手机竟 {{count}} 步之书",
-      "donePhone_other": "主人于手机竟 {{count}} 步之书",
-      "doneElsewhere_one": "主人于他器竟 {{count}} 步之书",
-      "doneElsewhere_other": "主人于他器竟 {{count}} 步之书",
+      "doneOn_one": "已于 {{device}} 竟 {{count}} 步之书",
+      "doneOn_other": "已于 {{device}} 竟 {{count}} 步之书",
+      "doneHost_one": "已于宿主之机竟 {{count}} 步之书",
+      "doneHost_other": "已于宿主之机竟 {{count}} 步之书",
+      "donePhone_one": "已于手机竟 {{count}} 步之书",
+      "donePhone_other": "已于手机竟 {{count}} 步之书",
+      "doneElsewhere_one": "已于他器竟 {{count}} 步之书",
+      "doneElsewhere_other": "已于他器竟 {{count}} 步之书",
       "done": "代书已毕",
       "nothingToFill": "无须书，已交还 Agent",
       "cancelled": "代书已罢",

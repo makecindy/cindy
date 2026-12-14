@@ -1,10 +1,50 @@
+import type { ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import { sidebarPinnedEntryComparisonKey } from '../../../../shared/sidebarSettings';
+import type { Session } from '@/lib/ccAgent.types';
+import type { TaskListMode } from '@/hooks/useTaskListMode';
+import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
+import type { PinnedSortBy } from '../hooks/helpers/sidebarFilterCore';
+import { sessionActivityMs } from './dateSessionGrouping';
+import type { ProjectNode } from './projectGrouping';
 
-/**
- * Pinned sidebar order stores conversations and projects in one persisted list.
- * Conversation ids remain unchanged for backward compatibility; project entries
- * use a reserved prefix followed by the stable project identity key.
- */
+export type PinnedSidebarEntry =
+  | { kind: 'session'; id: string; session: Session }
+  | {
+      kind: 'project';
+      id: string;
+      project: ProjectNode;
+      displaySessions: ProjectNode['sessions'];
+    };
+
+export function pinnedProjectDisplaySessions(
+  sessions: readonly Session[],
+  mode: TaskListMode,
+): Session[] {
+  return sessions.filter((session) => session.pinnedAt == null && (
+    mode !== 'inbox' || (session.status === 'active' && !isOrcaWorkerSession(session))
+  ));
+}
+
+export function sortPinnedSidebarEntries(
+  entries: readonly PinnedSidebarEntry[],
+  sortBy: PinnedSortBy,
+): PinnedSidebarEntry[] {
+  if (sortBy === 'manual') return Array.from(entries);
+  return entries
+    .map((entry) => ({
+      entry,
+      activity:
+        entry.kind === 'session'
+          ? sessionActivityMs(entry.session)
+          : entry.project.sessions.reduce(
+              (latest, session) => Math.max(latest, sessionActivityMs(session)),
+              0,
+            ),
+    }))
+    .sort((a, b) => b.activity - a.activity)
+    .map(({ entry }) => entry);
+}
+
 const PINNED_PROJECT_ENTRY_PREFIX = 'project:';
 
 export function pinnedProjectEntryId(projectKey: string): string {
@@ -21,15 +61,13 @@ export function isPinnedProjectEntryId(entryId: string): boolean {
   return projectKeyFromPinnedEntryId(entryId) !== null;
 }
 
-/** Comparison identity for mixed persisted pinned entries; conversation ids remain exact. */
-export function pinnedSidebarEntryComparisonKey(entryId: string, localPlatform: string): string {
+export function pinnedSidebarEntryComparisonKey(entryId: string, localPlatform: ProjectKeyComparisonScope): string {
   return sidebarPinnedEntryComparisonKey(entryId, localPlatform);
 }
 
-/** Build stable persisted ranks while retaining the first durable representative. */
 export function buildPinnedSidebarRank(
   order: readonly string[],
-  localPlatform: string,
+  localPlatform: ProjectKeyComparisonScope,
 ): Map<string, number> {
   const rank = new Map<string, number>();
   order.forEach((entryId, index) => {
@@ -39,16 +77,10 @@ export function buildPinnedSidebarRank(
   return rank;
 }
 
-/**
- * Project tokens are intentionally kept even when a project is temporarily
- * absent (machine/status filtering, remote disconnect, or no unpinned chats).
- * That prevents an unrelated conversation reorder from silently losing a
- * persisted project pin.
- */
 export function activePinnedSidebarEntryIds(
   manualOrder: readonly string[],
   pinnedSessionIds: readonly string[],
-  localPlatform: string = '',
+  localPlatform: ProjectKeyComparisonScope = '',
 ): string[] {
   const seen = new Set<string>();
   const active: string[] = [];

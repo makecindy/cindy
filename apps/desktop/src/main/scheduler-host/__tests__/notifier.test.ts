@@ -5,13 +5,14 @@ import type { FeishuIM } from '@cindy/im';
 
 import { showDesktopSessionEvent } from '../../notificationService';
 import { getMobileNotifyGeneration, sendMobileSessionNotify } from '../../device-link';
+import { buildSessionNotifyPayload } from '../../device-link/mobileNotify';
 import { DesktopNotifier } from '../notifier.desktop';
+import { getResolvedMainLocale, t } from '../../i18n.desktop';
 
 vi.mock('../../notificationService', () => ({
   showDesktopSessionEvent: vi.fn(),
 }));
 
-// 手机推送真实实现在 device-link host(依赖 electron/ws 全家桶),这里只验分发。
 vi.mock('../../device-link', () => ({
   getMobileNotifyGeneration: vi.fn(() => 7),
   sendMobileSessionNotify: vi.fn(() => true),
@@ -20,6 +21,25 @@ vi.mock('../../device-link', () => ({
 const isSessionNotificationsMutedSync = vi.fn((_sessionId: string): boolean => false);
 vi.mock('../../localDb/sessionFlagRegistry', () => ({
   isSessionNotificationsMutedSync: (sessionId: string) => isSessionNotificationsMutedSync(sessionId),
+}));
+
+const isSessionProjectMutedSync = vi.fn((_input: { workingDir?: string | null }): boolean => false);
+vi.mock('../../projectNotificationMuteStore', () => ({
+  isSessionProjectMutedSync: (input: { workingDir?: string | null }) => isSessionProjectMutedSync(input),
+}));
+
+const boundProject = { workingDir: '/worktree', projectDir: '/repo/bound' };
+const getSessionRowSnapshot = vi.fn(async (_sessionId: string) => boundProject);
+vi.mock('../../localDb/sessionDispatchSnapshot', () => ({
+  getSessionRowSnapshot: (sessionId: string) => getSessionRowSnapshot(sessionId),
+}));
+
+const readScheduleNotificationTeammate = vi.fn(async (_target: unknown) => undefined as {
+  teammateBotId: string;
+  teammateAvatar?: { kind: 'preset' | 'symbol' | 'jpeg'; value: string };
+} | undefined);
+vi.mock('../../localDb/sessionNotificationPreview', () => ({
+  readScheduleNotificationTeammate: (target: unknown) => readScheduleNotificationTeammate(target),
 }));
 
 const schedule = {
@@ -40,6 +60,7 @@ function run(status: ScheduleRun['status']): ScheduleRun {
 }
 
 function createNotifier(opts?: {
+  shouldSendFeishuOwnerNotification?: (schedule: Schedule) => Promise<boolean>;
   hasUnrecoveredMatchingFailure?: (run: ScheduleRun) => Promise<boolean>;
   sendFeishuSessionNotification?: (sessionId: string, text: string) => Promise<void>;
   sendMarkdownText?: ReturnType<typeof vi.fn>;
@@ -56,6 +77,7 @@ function createNotifier(opts?: {
   const warn = vi.fn();
   const publishMarkdown = opts?.publishMarkdown ?? vi.fn(async () => undefined);
   const notifier = new DesktopNotifier({
+    shouldSendFeishuOwnerNotification: opts?.shouldSendFeishuOwnerNotification,
     hasUnrecoveredMatchingFailure: opts?.hasUnrecoveredMatchingFailure,
     sendFeishuSessionNotification: opts?.sendFeishuSessionNotification,
     getMainWindow: () => null as BrowserWindow | null,
@@ -75,6 +97,72 @@ describe('DesktopNotifier desktop status mapping', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     isSessionNotificationsMutedSync.mockReset().mockReturnValue(false);
+    isSessionProjectMutedSync.mockReset().mockReturnValue(false);
+    readScheduleNotificationTeammate.mockReset().mockResolvedValue(undefined);
+  });
+
+  it('announces pending delivery as a completed run and retains its output', async () => {
+    const { notifier } = createNotifier();
+    await notifier.notify(schedule, { ...run('success'), groupNeedsConfirmation: true, resultText: 'fixture output' });
+    const body = vi.mocked(showDesktopSessionEvent).mock.calls.at(-1)?.[1].body;
+    expect(body).toBeTruthy();
+    expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'done', detail: body + '\n\nfixture output' }));
+  });
+
+  it.each([undefined, '/repo/old'])('绑定任务以当前项目判断免打扰，而非调度目录 %s', async (workingDir) => {
+    isSessionProjectMutedSync.mockImplementation(input => input === boundProject);
+    const { notifier, sendMarkdownText, publishMarkdown } = createNotifier();
+    const projectSchedule = {
+      ...schedule,
+      targetSessionId: 'session-1',
+      workingDir,
+      notify: { desktop: true, feishu: true, wecomGroup: true },
+    };
+
+    await notifier.notify(projectSchedule, run('success'));
+    expect(showDesktopSessionEvent).not.toHaveBeenCalled();
+    expect(sendMarkdownText).not.toHaveBeenCalled();
+    expect(sendMobileSessionNotify).not.toHaveBeenCalled();
+    expect(getSessionRowSnapshot).toHaveBeenCalledWith('session-1');
+    expect(publishMarkdown).toHaveBeenCalledOnce();
+
+    vi.clearAllMocks();
+    await notifier.notify(projectSchedule, { ...run('success'), completionNotificationRequested: true });
+    expect(getSessionRowSnapshot).not.toHaveBeenCalled();
+    expect(showDesktopSessionEvent).toHaveBeenCalledOnce();
+    expect(sendMarkdownText).toHaveBeenCalledOnce();
+    expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'done' }));
+
+    vi.clearAllMocks();
+    await notifier.notify(projectSchedule, { ...run('failed'), errorMsg: '任务失败' });
+    expect(getSessionRowSnapshot).not.toHaveBeenCalled();
+    expect(showDesktopSessionEvent).toHaveBeenCalledWith(expect.any(Function), {
+      sessionId: 'session-1',
+      title: '每日检查',
+      kind: 'error',
+    });
+    expect(sendMarkdownText).toHaveBeenCalledOnce();
+    expect(sendMobileSessionNotify).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'error', detail: '任务失败' }),
+    );
+  });
+
+  it('无关联任务的运行按调度目录判断项目免打扰', async () => {
+    isSessionProjectMutedSync.mockReturnValue(true);
+    const { notifier, sendMarkdownText, publishMarkdown } = createNotifier();
+    const projectSchedule = {
+      ...schedule,
+      workingDir: '/repo/muted',
+      notify: { desktop: true, feishu: true, wecomGroup: true },
+    } as Schedule;
+
+    await notifier.notify(projectSchedule, { ...run('success'), sessionId: undefined });
+    expect(getSessionRowSnapshot).not.toHaveBeenCalled();
+    expect(isSessionProjectMutedSync).toHaveBeenCalledWith({ workingDir: '/repo/muted' });
+    expect(showDesktopSessionEvent).not.toHaveBeenCalled();
+    expect(sendMarkdownText).not.toHaveBeenCalled();
+    expect(sendMobileSessionNotify).not.toHaveBeenCalled();
+    expect(publishMarkdown).toHaveBeenCalledTimes(1);
   });
 
   it('「消息免打扰」任务只断个人提醒，共享群通知照旧', async () => {
@@ -125,13 +213,14 @@ describe('DesktopNotifier desktop status mapping', () => {
     await notifier.notify(schedule, run('success'));
 
     expect(showDesktopSessionEvent).not.toHaveBeenCalled();
-    // 手机推送不受桌面开关影响(手机端自持开关;发送侧防打扰在 device-link 收口)
     expect(sendMobileSessionNotify).toHaveBeenCalledWith({
       sessionId: 'session-1',
       title: '每日检查',
       kind: 'done',
-      // notify() 入口(任何 await 之前)捕获的链路代次,原样透传
       generation: 7,
+      eventId: 'schedule-run:run-1',
+      attentionExempt: true,
+      linkToTeammate: false,
     });
   });
 
@@ -282,6 +371,17 @@ describe('DesktopNotifier desktop status mapping', () => {
 
 
 describe('Feishu notification origin receipt', () => {
+  it.each(['bound', 'unknown'] as const)('never substitutes an owner DM for %s channel output', async state => {
+    const sendFeishuSessionNotification = vi.fn(async () => undefined);
+    const { notifier, sendMarkdownText } = createNotifier({ sendFeishuSessionNotification,
+      shouldSendFeishuOwnerNotification: async () => {
+        if (state === 'unknown') throw new Error('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+        return false;
+      } });
+    await notifier.notify({ ...schedule, targetSessionId: 'original', notify: { desktop: false, feishu: true } }, run('success'));
+    expect(sendFeishuSessionNotification).not.toHaveBeenCalled();
+    expect(sendMarkdownText).not.toHaveBeenCalled();
+  });
   it('passes the original run session to the receipt writer', async () => {
     const sendFeishuSessionNotification = vi.fn(async () => undefined);
     const { notifier, sendMarkdownText } = createNotifier({ sendFeishuSessionNotification });
@@ -321,12 +421,96 @@ it('still reports a failure if its dedup history cannot be read', async () => {
 });
 
 
-it('does not notify a replacement account after the failure history read crosses logout', async () => {
+it.each(['failed', 'success'] as const)('does not notify a replacement account after a %s run lookup crosses logout', async status => {
   vi.clearAllMocks();
   vi.mocked(getMobileNotifyGeneration).mockReturnValueOnce(7).mockReturnValueOnce(8);
   const { notifier, sendMarkdownText } = createNotifier({ hasUnrecoveredMatchingFailure: async () => false });
-  await notifier.notify({ ...schedule, silentWhenIdle: true, notify: { desktop: true, feishu: true } }, run('failed'));
+  await notifier.notify({ ...schedule, silentWhenIdle: true, notify: { desktop: true, feishu: true } }, run(status));
   expect(showDesktopSessionEvent).not.toHaveBeenCalled();
   expect(sendMarkdownText).not.toHaveBeenCalled();
+  expect(sendMobileSessionNotify).not.toHaveBeenCalled();
+});
+
+it('includes a localized subscription-limit failure reason in the desktop OS notification body', async () => {
+  vi.clearAllMocks();
+  const futureReset = Date.now() + 86_400_000;
+  const { notifier } = createNotifier();
+  await notifier.notify(
+    { ...schedule, notify: { desktop: true, feishu: false } },
+    {
+      ...run('failed'),
+      errorMsg: `[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=${futureReset}`,
+    },
+  );
+  expect(showDesktopSessionEvent).toHaveBeenCalledWith(
+    expect.any(Function),
+    expect.objectContaining({
+      title: schedule.name,
+      kind: 'error',
+      body: expect.any(String),
+    }),
+  );
+  const payload = vi.mocked(showDesktopSessionEvent).mock.calls[0]?.[1];
+  expect(payload?.body?.trim().length).toBeGreaterThan(0);
+  expect(payload?.body).not.toContain('SUBSCRIPTION_ACCOUNT_LIMITED');
+});
+
+it('names a plugin-engine refusal instead of a model outage in the desktop OS notification body', async () => {
+  vi.clearAllMocks();
+  const { notifier } = createNotifier();
+  await notifier.notify(
+    { ...schedule, notify: { desktop: true, feishu: false } },
+    { ...run('failed'), errorMsg: 'Scheduled tasks is not available for tasks running on a plugin engine.' },
+  );
+  const payload = vi.mocked(showDesktopSessionEvent).mock.calls[0]?.[1];
+  expect(payload?.body).toBe(
+    t('ccAgent.sidebar.inbox.health.automationPluginEngineDesc', getResolvedMainLocale()),
+  );
+});
+
+it('forwards companion identity and avatar for companion-owned schedule runs and skips after logout', async () => {
+  vi.clearAllMocks();
+  readScheduleNotificationTeammate.mockResolvedValueOnce({
+    teammateBotId: 'bot-filo',
+    teammateAvatar: { kind: 'preset', value: 'cindy' },
+  });
+  const { notifier } = createNotifier();
+  await notifier.notify(
+    {
+      ...schedule,
+      targetSessionId: 'target-1',
+      workingDir: '/tmp/owners/o1/bots/bot-filo/workspace',
+      groupDelivery: { groupId: 'g-1', botId: 'bot-filo' } as Schedule['groupDelivery'],
+    },
+    { ...run('success'), resultText: '日报已生成' },
+  );
+  expect(readScheduleNotificationTeammate).toHaveBeenCalledWith({
+    sessionId: 'session-1',
+    targetSessionId: 'target-1',
+    workingDir: '/tmp/owners/o1/bots/bot-filo/workspace',
+    botId: 'bot-filo',
+  });
+  expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({
+    sessionId: 'session-1',
+    teammateBotId: 'bot-filo',
+    teammateAvatar: { kind: 'preset', value: 'cindy' },
+  }));
+
+  const [push] = vi.mocked(sendMobileSessionNotify).mock.lastCall!;
+  expect(buildSessionNotifyPayload({
+    ...push,
+    selfDeviceId: 'desktop-1',
+    fallbackBody: '已完成',
+  })).toMatchObject({
+    deepLink: '/sessions/session-1?deviceId=desktop-1',
+    sender: {
+      avatar: { kind: 'preset', value: 'cindy' },
+    },
+  });
+
+  vi.clearAllMocks();
+  readScheduleNotificationTeammate.mockResolvedValueOnce({ teammateBotId: 'bot-filo' });
+  vi.mocked(getMobileNotifyGeneration).mockReturnValueOnce(7).mockReturnValueOnce(7).mockReturnValueOnce(8);
+  await notifier.notify(schedule, run('success'));
   expect(sendMobileSessionNotify).not.toHaveBeenCalled();
 });

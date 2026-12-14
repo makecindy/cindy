@@ -1,5 +1,32 @@
 {
+  "phoneDiagnostics": {
+    "metaPrefix": "「",
+    "metaSuffix": "」から · 匿名化済み",
+    "recordingInfo": "接続・音声デバイス等のログのみ、チャットは含みません。最大 {{mb}} MB、{{days}} 日間保持。",
+    "recordingStatus": "記録中 · {{size}}",
+    "reproduceHint": "問題を再現して戻り、「再現済み、アップロード」をタップ",
+    "estimateSize": "約 {{size}} KB",
+    "recent": "直近 30 分",
+    "all": "すべて（{{days}} 日以内）",
+    "reproducedUpload": "再現済み、アップロード",
+    "autoClose": "24 時間後に自動で記録を停止",
+    "noUpload": "アップロードしない",
+    "noThanks": "今は不要",
+    "enable": "記録を開始",
+    "upload": "アップロード",
+    "working": "準備中…",
+    "uploading": "アップロード中…",
+    "sending": "タスクに送信中…",
+    "failed": "完了できませんでした。再試行してください。",
+    "retry": "再試行",
+    "messageRecent": "スマートフォンの診断ログ（直近 30 分）",
+    "messageAll": "スマートフォンの診断ログ（すべての記録）",
+    "messageSinceEnabled": "スマートフォンの診断ログ（記録開始以降）",
+    "fileName": "スマートフォンの診断ログ {{time}}.ndjson.gz"
+  },
   "permission": {
+    "install": "インストール",
+    "installSourceUnverified": "このコンピューターからこのカスタムマーケットのリポジトリ情報が届いていないため、スマートフォンからはインストールできません。そのコンピューターの Cindy とこのマーケットを更新してから、Agent に再試行させることができます。ここでは拒否のみできます。インストールするにはコンピューターで確認してください。",
     "mcpComplete": "完了",
     "mcpCancel": "キャンセル",
     "mode": {
@@ -15,9 +42,9 @@
     "kind": "権限",
     "deny": "拒否",
     "denyAccessibility": "権限リクエストを拒否",
-    "alwaysAllow": "このセッションで常に許可",
-    "alwaysAllowAccessibility": "このセッションで権限リクエストを常に許可",
-    "alwaysAllowConfirm": "このセッションで許可を確認",
+    "alwaysAllow": "このタスクで常に許可",
+    "alwaysAllowAccessibility": "このタスクで権限リクエストを常に許可",
+    "alwaysAllowConfirm": "このタスクで許可を確認",
     "allowOnce": "1回だけ許可",
     "allowOnceAccessibility": "権限リクエストを1回だけ許可",
     "allowOnceConfirm": "1回だけ許可を確認",
@@ -36,13 +63,21 @@
       "auto": "AI モデルが操作を承認するため、追加の待ち時間が生じる場合があります。必要に応じてあなたが確認します。",
       "bypass": "通常の操作はそのまま許可し、ワークスペース外のファイルやネットワークを使うコマンドも利用できます。",
       "plan": "分析と計画のみで、ファイルは変更しません。"
-    }
+    },
+    "trustShareTitle": "{{name}} を信頼",
+    "trustShareTitleWithProvider": "{{name}}（{{provider}}）を信頼",
+    "trustShareScope": "タスク実行パソコンのこの共有に適用され、以降は確認を省略します。",
+    "trustShareAction": "信頼して許可",
+    "trustShareConfirm": "もう一度タップして信頼して許可",
+    "trustShareAccessibility": "{{name}} のこの共有を信頼して許可"
   },
   "planMode": {
     "label": "プランモード",
     "exit": "プランモードを終了"
   },
   "panel": {
+    "recommended": "推奨",
+    "recommendedOption": "{{label}}（推奨）",
     "questionUnanswered": "未回答",
     "questionWithdrawn": "回答は不要になりました",
     "withdrawnDraft": "この質問への回答は不要になりました。\n{{reason}}\n下書きは保存されています。補足として送信できます。",
@@ -88,7 +123,7 @@
     "submitAnswerAccessibility": "回答を送信",
     "next": "次へ",
     "answerRequired": "回答を選択または入力すると続行できます。",
-    "submit": "送信",
+    "submit": "回答を送信",
     "sendAndContinue": "送信して続行",
     "closeAnswer": "閉じる",
     "planReviewTitle": "Claude のプランを確認",
@@ -118,7 +153,22 @@
       "tooShort": "{{count}}文字以上で入力してください。",
       "tooLong": "{{count}}文字以内で入力してください。"
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "スキップ済み",
+    "answeredByCollaborator": "他のメンバーが回答",
+    "answeredByCollaboratorNamed": "{{name}} が回答",
+    "partiallyAnswered": "一部回答済み（{{answered}}/{{total}}）",
+    "answerAsFollowUp": "あとから回答",
+    "cancelFollowUp": "キャンセル",
+    "sendFollowUp": "追補として送信",
+    "followUpDisclaimer": "この質問は期限切れです。元の質問を添えて新しいメッセージとして送信し、現在も有効か Agent が確認します。",
+    "answeredByOwner": "オーナーが回答",
+    "closeAllAsync": "すべて閉じる",
+    "jumpToSourceImages": "関連画像を見る",
+    "jumpToSourceContext": "元の位置へ移動",
+    "followedUpBelow": "下で補足回答済み",
+    "followUpSending": "補足回答を送信中…",
+    "addFollowUp": "さらに補足"
   },
   "kinds": {
     "permission": {
@@ -138,7 +188,7 @@
       "label": "Issue"
     },
     "rename_sessions_confirm": {
-      "title": "セッション名の変更を確認してください",
+      "title": "タスク名の変更を確認してください",
       "label": "名前変更"
     },
     "ghost_grant_confirm": {
@@ -153,6 +203,10 @@
       "title": "リモートリクエストの対応が必要です",
       "label": "リクエスト"
     },
+    "phone_diagnostics": {
+      "title": "スマートフォンの診断ログ",
+      "label": "診断ログ"
+    },
     "input_handoff": {
       "title": "代理入力が必要です",
       "label": "代理入力"
@@ -162,6 +216,7 @@
     "readError": "巻き戻しプレビューを読み込めませんでした。再同期してからやり直してください。",
     "noFilesNote": "このメッセージ以降にプロジェクトファイルの変更はありません。続行すると後のチャットが削除されます。",
     "conversationOnlyNote": "利用できる Git の保存ポイントがないため、プロジェクトファイルを復元できません。続行するとこのメッセージ以降のチャットが削除され、ファイルは以前の状態に戻りません。",
+    "queuedBatchMessages": "このターンの以下のメッセージがまとめて取り消されます：",
     "gitSafetyDisabledNote": "Git の安全な保存ポイントが無効なため、プロジェクトファイルを復元できません。パソコンの設定で有効にしてください。続行するとこのメッセージ以降のチャットが削除されます。",
     "moreFiles": "他に {{count}} 件のファイル",
     "stats": "{{count}} 件のファイル · +{{insertions}} / -{{deletions}} 行",
@@ -194,6 +249,17 @@
     "fromWorkerNamed": "Worker「{{role}}」からのメッセージ",
     "fromWorker": "Worker からのメッセージ",
     "fromWorkerBatch": "システムから報告された {{count}} 件の Worker 結果",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "Worker の報告 {{count}} 件",
+      "task": "別のタスク",
+      "autoDone": "Worker の完了後に自動で返送",
+      "autoFailed": "Worker が異常終了 · 自動で返送",
+      "openTask": "タスクを開く",
+      "expand": "全文を表示",
+      "collapse": "折りたたむ"
+    },
     "emptyMessageBody": "（空のメッセージ）"
   },
   "contextSheet": {
@@ -205,7 +271,8 @@
       "complete": "完了",
       "budgetLimited": "上限に到達",
       "usageLimited": "使用量制限中",
-      "capacityLimited": "モデルサービスが混雑"
+      "capacityLimited": "モデルサービスが混雑",
+      "networkWaiting": "ネットワーク復旧待ち"
     },
     "goalLabel": "ゴール",
     "goalObjectiveAccessibility": "ゴールの内容",
@@ -230,7 +297,8 @@
     "enablePhotoPermission": "写真アクセスをオンにする",
     "enable": "オンにする",
     "icloudTimeout": "写真がまだ iCloud からダウンロード中で、タイムアウトしました。ネットワークを確認して再試行してください。",
-    "photoNotReadable": "この写真は現在読み込めません（iCloud からのダウンロードが未完了の可能性があります）。後でもう一度お試しください。"
+    "photoNotReadable": "この写真は現在読み込めません（iCloud からのダウンロードが未完了の可能性があります）。後でもう一度お試しください。",
+    "goalNetworkHint": "ネットワークまたはプロキシが一時的に利用できません。復旧後に目標を自動で再開します"
   },
   "pluginSetup": {
     "remoteDesktop": "デスクトップを開く",
@@ -258,7 +326,7 @@
       "INLINE_INVALID": "設定内容が無効です。内容を確認してもう一度お試しください。",
       "INLINE_UNAVAILABLE": "このバージョンの Cindy ではチャット内でこの設定を保存できません。Cindy を更新してもう一度お試しください。",
       "SAVE_FAILED": "設定を保存できませんでした。もう一度お試しください。",
-      "WINDOW_CLOSED": "設定を開始したウィンドウが閉じられました。セッションに戻ってもう一度お試しください。",
+      "WINDOW_CLOSED": "設定を開始したウィンドウが閉じられました。タスクに戻ってもう一度お試しください。",
       "TARGET_UNAVAILABLE": "プラグインが無効、アンインストール済み、または利用できません。プラグインの状態を確認してもう一度お試しください。",
       "ASSESSMENT_FAILED": "設定状況を更新できませんでした。もう一度お試しください。",
       "TIMEOUT": "設定の待機時間を超えました。もう一度お試しください。"
@@ -273,6 +341,7 @@
     "inlineFormActionGeneric": "パソコンで設定を入力"
   },
   "inputHandoff": {
+    "refreshVerification": "QR コードを更新",
     "originWarning": {
       "insecure": "このページは安全な接続を使っていません。入力内容が他人に読まれる可能性があります。",
       "ip-address": "このページはドメインではなく IP アドレスを使っています。想定したサイトか確認してください。",
@@ -295,7 +364,7 @@
       "expired": "待ち時間が長すぎたため、代理入力は終了しました。"
     },
     "failure": {
-      "permission": "Cindy にこのコンピューターの画面を読む権限がありません。システム設定のアクセシビリティで Cindy を許可してください。",
+      "permission": "この Mac の画面を読み取れません。実行中の Cindy に操作の許可があるか確認してください。操作の許可は macOS 27.3 以降では「System & App Protection Override」、以前のバージョンでは「アクセシビリティ」で確認できます。Cindy に一部のアプリだけを許可している場合は、このアプリも追加してください。",
       "target_gone": "対象のウィンドウが閉じられました。",
       "unreadable": "この画面を読み取れません。ホストのコンピューターで直接完了してから Agent に戻してください。",
       "action_failed": "直前の操作が反映されませんでした。画面を確認してもう一度お試しください。",
@@ -482,7 +551,7 @@
     "anonymous": "匿名",
     "useAnonymous": "匿名の署名を使用",
     "envLine": "送信クライアント環境（送信時に自動で付加）:クライアント {{appVersion}} · {{platform}} {{arch}}（{{osVersion}}）· 表示言語 {{uiLanguage}}",
-    "runtimeLine": "Harness {{harness}} · Model ID {{modelId}}（このセッション）",
+    "runtimeLine": "Harness {{harness}} · Model ID {{modelId}}（このタスク）",
     "regionLine": "ビルドリージョン:{{region}}",
     "regionCodeCn": "CN",
     "regionCodeDev": "Dev",

@@ -1,0 +1,262 @@
+import {
+  IM_CHAT_DM_KEY,
+  type ImChatListSource,
+  type ImChatSettingsChannel,
+  type ImChatSettingsList,
+  type ImChatSettingsPatch,
+  type ImChatSettingsView,
+} from '../../../shared/imChatSettings.js';
+import type { ImDefaultPermissionMode } from '../../../shared/imDefaultSettings.js';
+import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
+import { createLogger } from '../../logger.js';
+import { listImProjectProviders, resolveImProjectRoute } from './chatOverrides.js';
+import { imChatSource, locallyUsedImChats, type ImChatEntry } from './chatSources.js';
+import {
+  imChatMembersAllowed,
+  listImChatSettings,
+  writeImChatSettings,
+  type ImChatSettingsUpdate,
+  type StoredImChatSettings,
+} from './chatSettingsStore.js';
+import { listProjectsForControl } from './controlProjects.js';
+import { ensureImChatMembersSeeded, resetImChatMemberStreak } from './guestGate.js';
+import { imProjectAliasForDir, imProjectPermissionMode, syncImProjectWorkspaces } from './imProjectPorts.js';
+import { readPersonalChannelChoice } from './personalChannelStore.js';
+import { projectToken } from './projectToken.js';
+
+const log = createLogger('im/chat-settings-service');
+
+const PERMISSION_ERROR_CODES = new Set([99991672, 99991679]);
+
+function isPermissionError(err: unknown): boolean {
+  const e = err as { code?: unknown; httpStatus?: unknown };
+  return (typeof e?.code === 'number' && PERMISSION_ERROR_CODES.has(e.code)) || e?.httpStatus === 403;
+}
+
+interface ProjectOption {
+  token: string;
+  name: string;
+  dir: string;
+  alias: string | null;
+  permissionMode: ImDefaultPermissionMode | null;
+}
+
+type ProjectConfig = NonNullable<NonNullable<ImChatSettingsView['project']>['config']>;
+
+async function projectOptions(): Promise<ProjectOption[]> {
+  await syncImProjectWorkspaces();
+  const projects = await listProjectsForControl({ projectsOnly: true, all: true });
+  return projects.flatMap((project) => {
+    const dir = normalizeWorkingDirForStorage(project.workingDir);
+    if (!dir) return [];
+    const alias = imProjectAliasForDir(dir);
+    return [{
+      token: projectToken(project.workingDir),
+      name: project.displayName,
+      dir,
+      alias,
+      permissionMode: alias ? imProjectPermissionMode(alias) : null,
+    }];
+  });
+}
+
+async function projectConfigs(
+  projects: readonly ProjectOption[],
+  boundDirs: ReadonlySet<string>,
+): Promise<Map<string, ProjectConfig>> {
+  const bound = projects.filter((project) => project.alias && boundDirs.has(project.dir));
+  if (bound.length === 0) return new Map();
+  const providers = await listImProjectProviders();
+  const entries = await Promise.all(
+    bound.map(async (project): Promise<[string, ProjectConfig]> => [
+      project.dir,
+      { route: await resolveImProjectRoute(project.alias!, providers), permissionMode: project.permissionMode },
+    ]),
+  );
+  return new Map(entries);
+}
+
+function viewOf(
+  channel: ImChatSettingsChannel,
+  botId: string,
+  chat: ImChatEntry,
+  stored: StoredImChatSettings | null,
+  projects: ProjectOption[],
+  configs: ReadonlyMap<string, ProjectConfig>,
+): ImChatSettingsView {
+  let project: ImChatSettingsView['project'] = null;
+  if (stored?.projectDir) {
+    const match = projects.find((option) => option.dir === stored.projectDir);
+    project = match
+      ? { token: match.token, name: match.name, available: true, config: configs.get(match.dir) ?? null }
+      : {
+          token: '',
+          name: stored.projectDir.split('/').filter(Boolean).pop() ?? '',
+          available: false,
+          config: null,
+        };
+  }
+  const dm = chat.chatId === IM_CHAT_DM_KEY;
+  const members = !dm && (imChatSource(channel)?.members?.get(chat.chatId) ?? imChatMembersAllowed(channel, botId, chat.chatId));
+  return {
+    chatId: chat.chatId,
+    kind: dm ? 'dm' : chat.kind,
+    name: dm ? null : chat.name ?? (channel === 'wecom' ? null : stored?.name ?? null),
+    avatarUrl: chat.avatarUrl,
+    project,
+    route: stored?.route ?? null,
+    permissionMode: stored?.permissionMode ?? null,
+    members,
+    membersPaused: members && stored?.membersPaused === true,
+  };
+}
+
+function channelProjectOf(
+  channel: ImChatSettingsChannel,
+  projects: readonly ProjectOption[],
+  configs: ReadonlyMap<string, ProjectConfig>,
+): ImChatSettingsList['channelProject'] {
+  const dir = readPersonalChannelChoice(channel).projectDir;
+  if (!dir) return null;
+  const match = projects.find((option) => option.dir === dir);
+  return match
+    ? { name: match.name, available: true, config: configs.get(match.dir) ?? null }
+    : { name: dir.split('/').filter(Boolean).pop() ?? '', available: false, config: null };
+}
+
+export async function listImChatSettingsForUi(
+  channel: ImChatSettingsChannel,
+  options: { refresh?: boolean; summary?: boolean } = {},
+): Promise<ImChatSettingsList> {
+  const projects = await projectOptions();
+  const publicProjects = projects.map(({ token, name, permissionMode }) => ({ token, name, permissionMode }));
+  const source = imChatSource(channel);
+  const botId = source?.botId() ?? null;
+  if (!source || !botId) {
+    return {
+      channel, connected: false, source: 'local', listError: null, chats: [], projects: publicProjects,
+      channelProject: channelProjectOf(channel, projects, new Map()),
+    };
+  }
+  await ensureImChatMembersSeeded(channel, botId);
+  const connected = source.connected();
+  let listSource: ImChatListSource = 'local';
+  let listError: ImChatSettingsList['listError'] = null;
+  const listed: ImChatEntry[] = [];
+  if (connected && source.remote) {
+    try {
+      listed.push(...await source.remote(options.refresh === true));
+      listSource = 'remote';
+    } catch (err) {
+      listError = isPermissionError(err) ? 'permission' : 'unavailable';
+      log.warn(`${channel} chat list unavailable (${listError}): ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  if (listSource === 'local') {
+    try {
+      if (source.known) listed.push(...await source.known(botId));
+    } catch (err) {
+      log.warn(`${channel} known chats unavailable: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  try {
+    listed.push(...await locallyUsedImChats(channel, botId));
+  } catch (err) {
+    log.warn(`${channel} local chat lookup failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const stored = new Map(listImChatSettings(channel, botId).map((entry) => [entry.chatId, entry.settings]));
+  const channelDir = readPersonalChannelChoice(channel).projectDir;
+  const boundDirs = new Set([
+    ...[...stored.values()].flatMap((settings) => (settings.projectDir ? [settings.projectDir] : [])),
+    ...(channelDir ? [channelDir] : []),
+  ]);
+  const configs = options.summary ? new Map<string, ProjectConfig>() : await projectConfigs(projects, boundDirs);
+  const chats: ImChatSettingsView[] = [
+    viewOf(channel, botId, { chatId: IM_CHAT_DM_KEY, name: null, avatarUrl: null, kind: 'group' },
+      stored.get(IM_CHAT_DM_KEY) ?? null, projects, configs),
+  ];
+  const seen = new Map<string, number>([[IM_CHAT_DM_KEY, 0]]);
+  const defaultKind = channel === 'discord' ? 'channel' as const : 'group' as const;
+  for (const chat of listed) {
+    const index = seen.get(chat.chatId);
+    if (index !== undefined) {
+      if (!chats[index].name && chat.name) chats[index] = { ...chats[index], name: chat.name };
+      continue;
+    }
+    seen.set(chat.chatId, chats.length);
+    chats.push(viewOf(channel, botId, chat, stored.get(chat.chatId) ?? null, projects, configs));
+  }
+  for (const [chatId, settings] of stored) {
+    if (seen.has(chatId)) continue;
+    chats.push(viewOf(channel, botId, { chatId, name: null, avatarUrl: null, kind: defaultKind }, settings, projects, configs));
+  }
+  return {
+    channel, connected, source: listSource, listError, chats, projects: publicProjects,
+    channelProject: channelProjectOf(channel, projects, configs),
+  };
+}
+
+export class ImChatSettingsError extends Error {
+  constructor(readonly reason: 'not-configured' | 'project-unavailable') {
+    super(reason === 'not-configured' ? 'bot is not configured' : 'project is no longer available');
+  }
+}
+
+export async function saveImChatSettings(
+  channel: ImChatSettingsChannel,
+  chatId: string,
+  patch: ImChatSettingsPatch,
+  name: string | null,
+  beforeWrite: () => void = () => {},
+): Promise<ImChatSettingsView> {
+  const source = imChatSource(channel);
+  const botId = source?.botId() ?? null;
+  if (!botId) throw new ImChatSettingsError('not-configured');
+  const projects = await projectOptions();
+  const update: ImChatSettingsUpdate = {};
+  if (patch.projectToken !== undefined) {
+    if (patch.projectToken === null) update.projectDir = null;
+    else {
+      const project = projects.find((option) => option.token === patch.projectToken);
+      if (!project) throw new ImChatSettingsError('project-unavailable');
+      update.projectDir = project.dir;
+    }
+  }
+  if (patch.route !== undefined) update.route = patch.route;
+  if (patch.permissionMode !== undefined) update.permissionMode = patch.permissionMode;
+  if (chatId === IM_CHAT_DM_KEY && patch.members !== undefined) throw new Error('IM_CHAT_SETTINGS_INVALID');
+  const platformMembers = patch.members !== undefined ? source?.members : undefined;
+  if (patch.members !== undefined) {
+    if (platformMembers) update.membersPaused = false;
+    else update.members = patch.members;
+  }
+  beforeWrite();
+  if (platformMembers && !platformMembers.set(chatId, patch.members!, name)) {
+    throw new Error('IM_CHAT_MEMBERS_NOT_SAVED');
+  }
+  const saved = writeImChatSettings(channel, botId, chatId, update, name);
+  if (patch.members !== undefined) resetImChatMemberStreak(channel, botId, chatId);
+  const configs = await projectConfigs(projects, new Set(saved?.projectDir ? [saved.projectDir] : []));
+  const kind = channel === 'discord' ? 'channel' as const : 'group' as const;
+  return viewOf(channel, botId, { chatId, name, avatarUrl: source?.cachedAvatar?.(botId, chatId) ?? null, kind },
+    saved ?? null, projects, configs);
+}
+
+export async function resumeImChatMembers(
+  channel: ImChatSettingsChannel,
+  chatId: string,
+  name: string | null,
+  beforeWrite: () => void = () => {},
+): Promise<ImChatSettingsView> {
+  const source = imChatSource(channel);
+  const botId = source?.botId() ?? null;
+  if (!botId) throw new ImChatSettingsError('not-configured');
+  beforeWrite();
+  const saved = writeImChatSettings(channel, botId, chatId, { membersPaused: false }, name);
+  resetImChatMemberStreak(channel, botId, chatId);
+  const projects = await projectOptions();
+  const configs = await projectConfigs(projects, new Set(saved?.projectDir ? [saved.projectDir] : []));
+  const kind = channel === 'discord' ? 'channel' as const : 'group' as const;
+  return viewOf(channel, botId, { chatId, name, avatarUrl: source?.cachedAvatar?.(botId, chatId) ?? null, kind },
+    saved ?? null, projects, configs);
+}

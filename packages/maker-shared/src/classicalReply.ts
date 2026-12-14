@@ -1,18 +1,3 @@
-/**
- * Classical reply styles: the AI answers in a classical register (文言 for the Chinese
- * editions today; Japanese 古文 / Korean 한문 editions can add their own family later),
- * shaped by the output style the user picked next to the language.
- *
- * The classical editions always answer that way. The modern Chinese editions offer the
- * same styles as an optional register: the interface stays modern and only the replies
- * turn classical, so a user can ask for 文言 without reading a 文言 interface.
- *
- * The choice belongs to the client the user is typing on, the same way the UI language
- * does: Desktop keeps it locally and Mobile sends it with each turn. Only a known style
- * id survives normalization, so wire values never become prompt text.
- */
-
-/** Classical UI editions by literary family. */
 export const CLASSICAL_FAMILY_BY_LOCALE = {
   'zh-Hant-x-lzh': 'lzh',
   'zh-Hans-x-lzh': 'lzh',
@@ -20,12 +5,6 @@ export const CLASSICAL_FAMILY_BY_LOCALE = {
 
 export type ClassicalFamily = (typeof CLASSICAL_FAMILY_BY_LOCALE)[keyof typeof CLASSICAL_FAMILY_BY_LOCALE];
 
-/**
- * Output styles a family offers, in menu order. The first one is the default; `plain`
- * keeps the classical interface but lets replies follow the user's own language.
- * `prompt` defines the form of the whole answer; the shared per-turn note enforces
- * that choice for every style. Adding a style is one entry here plus its label.
- */
 export const CLASSICAL_REPLY_STYLES = {
   lzh: [
     { id: 'prose', prompt: 'elegant, readable classical prose (文言): use concise literary syntax and natural classical diction throughout, not modern Chinese with a few archaic particles; keep it prose, without forced verse' },
@@ -45,16 +24,7 @@ export type ClassicalReplyStyleId = (typeof CLASSICAL_REPLY_STYLES)[ClassicalFam
 
 export const DEFAULT_CLASSICAL_REPLY_STYLE: ClassicalReplyStyleId = 'prose';
 
-/**
- * Interface editions whose replies may take a classical style. The classical editions
- * always offer it; the modern Chinese editions offer it optionally, keeping a modern
- * interface while replies follow the chosen register.
- */
-export const REPLY_STYLE_FAMILY_BY_LOCALE = {
-  ...CLASSICAL_FAMILY_BY_LOCALE,
-  'zh-CN': 'lzh',
-  'zh-TW': 'lzh',
-} as const satisfies Partial<Record<string, ClassicalFamily>>;
+export const REPLY_STYLE_FAMILY_BY_LOCALE = CLASSICAL_FAMILY_BY_LOCALE;
 
 export function classicalFamilyOf(locale: string | null | undefined): ClassicalFamily | null {
   if (typeof locale !== 'string') return null;
@@ -63,7 +33,6 @@ export function classicalFamilyOf(locale: string | null | undefined): ClassicalF
     : null;
 }
 
-/** The style family this interface edition may use, or null when it offers none. */
 export function replyStyleFamilyOf(locale: string | null | undefined): ClassicalFamily | null {
   if (typeof locale !== 'string') return null;
   return Object.prototype.hasOwnProperty.call(REPLY_STYLE_FAMILY_BY_LOCALE, locale)
@@ -71,20 +40,10 @@ export function replyStyleFamilyOf(locale: string | null | undefined): Classical
     : null;
 }
 
-/**
- * Style used while the user has not chosen one. A classical interface is itself the
- * choice, so it answers in that register; a modern interface stays ordinary until the
- * user asks for a literary style.
- */
 export function defaultClassicalReplyStyleFor(locale: string | null | undefined): ClassicalReplyStyleId {
   return classicalFamilyOf(locale) ? DEFAULT_CLASSICAL_REPLY_STYLE : 'plain';
 }
 
-/**
- * The classical interface and the modern Chinese interfaces keep separate style
- * choices: picking 唐诗 for a classical interface does not turn a modern interface's
- * replies literary, and each context starts from defaultClassicalReplyStyleFor.
- */
 export type ClassicalReplyStyleContext = 'classical' | 'modern';
 
 export function classicalReplyStyleContextOf(
@@ -101,7 +60,6 @@ export function isClassicalReplyStyle(value: unknown): value is ClassicalReplySt
   return typeof value === 'string' && ALL_STYLE_IDS.has(value);
 }
 
-/** The style's instruction within a family, or null when replies keep their usual language. */
 export function classicalStylePrompt(family: ClassicalFamily, style: ClassicalReplyStyleId): string | null {
   const entry = CLASSICAL_REPLY_STYLES[family].find((candidate) => candidate.id === style)
     ?? CLASSICAL_REPLY_STYLES[family][0];

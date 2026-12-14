@@ -33,6 +33,11 @@ describe('computeListContinuation', () => {
       expect(computeListContinuation('1、中文项')).toEqual({ action: 'continue', insert: '2、' });
     });
 
+    it('顿号前的长数字串是正文,不接续', () => {
+      expect(computeListContinuation('324325、123423、235233')).toBeNull();
+      expect(computeListContinuation('324325、')).toBeNull();
+    });
+
     it('保留缩进', () => {
       expect(computeListContinuation('  2. nested')).toEqual({ action: 'continue', insert: '  3. ' });
     });
@@ -44,9 +49,7 @@ describe('computeListContinuation', () => {
     });
 
     it('光标在标记后、正文前(`1. |todo`)不算空项 → 接续拆分,不退出', () => {
-      // 光标前 = "1. "(rest 空),但光标后仍有 "todo" → 整行非空 → continue
       expect(computeListContinuation('1. ', 'todo')).toEqual({ action: 'continue', insert: '2. ' });
-      // 光标后是空白也算空项
       expect(computeListContinuation('1. ', '   ')).toEqual({ action: 'exit' });
     });
 

@@ -5,19 +5,28 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SwipeableProps } from "@/platform/gestureHandler";
 import type { RemoteSession } from "@/session/types";
 import { SwipeableSessionRow } from "@/session/SwipeableSessionRow.ios";
+import { createSwipeRowRegistry } from "@/session/swipeRowRegistry";
 
 const runtime = vi.hoisted(() => ({
-  width: 400,
+  rowWidth: 400,
   translation: { value: 0 },
   props: null as SwipeableProps | null,
   reset: vi.fn(),
   close: vi.fn(),
-  timing: vi.fn((value: number) => value),
+  timing: vi.fn((value: number, _config?: { duration?: number }) => value),
+  sequence: vi.fn((...values: number[]) => values.at(-1) ?? 1),
+  holdRelease: vi.fn(),
+  holdDisclosure: vi.fn(),
   reactions: new Set<() => void>(),
   styles: [] as Array<() => Record<string, unknown>>,
+  pendingOnRN: null as Array<() => void> | null,
 }));
 vi.mock("react-native", () => ({
-  View: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+  View: ({ children, onLayout }: { children?: React.ReactNode; onLayout?: (event: { nativeEvent: { layout: { width: number } } }) => void }) => {
+    const width = runtime.rowWidth;
+    React.useLayoutEffect(() => onLayout?.({ nativeEvent: { layout: { width } } }), [onLayout, width]);
+    return <div>{children}</div>;
+  },
   Pressable: ({
     children,
     onPress,
@@ -32,7 +41,7 @@ vi.mock("react-native", () => ({
     </button>
   ),
   StyleSheet: { create: (value: unknown) => value },
-  Dimensions: { get: () => ({ width: runtime.width }), addEventListener: () => ({ remove() {} }) },
+  Dimensions: { get: () => ({ width: 900 }), addEventListener: () => ({ remove() {} }) },
 }));
 vi.mock("@/platform/gestureHandler", async () => {
   const { forwardRef, useImperativeHandle } = await import("react");
@@ -47,7 +56,6 @@ vi.mock("@/platform/gestureHandler", async () => {
         },
         close: runtime.close,
       }));
-      // RNGH renders actions before the parent's passive recycling effect.
       return (
         <>
           {props.renderLeftActions?.(
@@ -74,9 +82,14 @@ vi.mock("react-native-reanimated", async () => {
         <div>{children}</div>
       ),
     },
-    useSharedValue: (value: number) => useRef({ value }).current,
+    Easing: { bezier: () => (t: number) => t },
+    ReduceMotion: { System: "system" },
+    useSharedValue: <T,>(value: T) => useRef({ value }).current,
     useAnimatedStyle: (fn: () => Record<string, unknown>) => {
-      runtime.styles.push(fn);
+      useEffect(() => {
+        runtime.styles.push(fn);
+        return () => { runtime.styles = runtime.styles.filter((style) => style !== fn); };
+      }, [fn]);
       return {};
     },
     useAnimatedReaction: (
@@ -99,18 +112,28 @@ vi.mock("react-native-reanimated", async () => {
         };
       }, []);
     },
+    withSequence: runtime.sequence,
     withTiming: runtime.timing,
     interpolate: (x: number, [a, b]: number[], [c, d]: number[]) =>
       c + (d - c) * Math.max(0, Math.min(1, (x - a) / (b - a))),
   };
 });
+vi.mock("react-native-worklets", () => ({
+  scheduleOnRN: (fn: (...args: unknown[]) => void, ...args: unknown[]) => {
+    if (runtime.pendingOnRN) runtime.pendingOnRN.push(() => fn(...args));
+    else fn(...args);
+  },
+  scheduleOnUI: (fn: (...args: unknown[]) => void, ...args: unknown[]) => fn(...args),
+}));
 vi.mock("lucide-react-native", () =>
   Object.fromEntries(
     [
       "Check",
+      "CircleDashed",
       "Archive",
       "ArchiveRestore",
       "Ellipsis",
+      "Clock",
       "Pin",
       "PinOff",
     ].map((name) => [name, () => null]),
@@ -121,20 +144,31 @@ vi.mock("react-i18next", () => ({
 }));
 vi.mock("@/session/listDisclosureTransition", () => ({
   useDisclosurePrepare: () => () => {},
+  useDisclosureHold: () => runtime.holdDisclosure,
 }));
-vi.mock("@/session/swipeRowRegistry", () => ({
+vi.mock("@/i18n", () => ({ i18n: { t: (key: string) => key } }));
+vi.mock("@/session/swipeRowRegistry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/session/swipeRowRegistry")>()),
   pinToggleAction: () => ({ label: "pin" }),
-  statusToggleAction: () => ({ label: "archive", action: "archive" }),
+  statusToggleAction: (status?: string) =>
+    status === "archived"
+      ? { label: "restore", action: "restore" }
+      : { label: "archive", action: "archive" },
+}));
+vi.mock("@/components/AppText", () => ({
+  Text: ({ children }: { children?: React.ReactNode }) => <span>{children}</span>,
 }));
 vi.mock("@/theme", () => ({
+  fontWeight: { medium: "500" },
   iconSize: { swipeAction: 24 },
   iconStroke: { regular: 2 },
+  textStyles: { body: { fontSize: 16, lineHeight: 22 } },
   useTheme: () => ({ colors: {} }),
   useThemedStyles: (make: (colors: object) => unknown) => make({}),
 }));
 vi.mock("@/theme/tokens", () => ({
   radius: { pill: 9999 },
-  spacing: { md: 12 },
+  spacing: { sm: 8, md: 12, lg: 16 },
 }));
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -145,15 +179,15 @@ const controls = {
   onArchive: vi.fn(),
   onTogglePin: vi.fn(),
   onShowOptions: vi.fn(),
-  registry: { onRowOpen: vi.fn(), onRowClose: vi.fn(), closeOpenRow: vi.fn() },
+  registry: createSwipeRowRegistry(),
 };
-function render(id: string) {
+function render(id: string, status: RemoteSession['status'] = "active") {
   act(() =>
     root.render(
       <SwipeableSessionRow
         {...controls}
         testID="swipe"
-        session={{ id, status: "active" } as RemoteSession}
+        session={{ id, status } as RemoteSession}
       >
         row
       </SwipeableSessionRow>,
@@ -169,34 +203,90 @@ function release(direction: "left" | "right") {
 }
 beforeEach(() => {
   vi.clearAllMocks();
-  runtime.width = 400;
+  runtime.rowWidth = 400;
   runtime.translation.value = 0;
   runtime.styles = [];
+  runtime.pendingOnRN = null;
+  controls.registry = createSwipeRowRegistry();
+  vi.spyOn(controls.registry, "onRowClose");
   runtime.reactions.clear();
+  runtime.holdDisclosure.mockImplementation(() => runtime.holdRelease);
   host = document.createElement("div");
   root = createRoot(host);
 });
 afterEach(() => act(() => root.unmount()));
 
 describe("iOS swipe runtime contracts (mocked native boundary)", () => {
-  // #7083: refreshed row objects and rotation must not rebuild RNGH's worklet
-  // graph. Existing release tests do not compare the native callback boundary.
   it("keeps gesture callbacks stable while using the current width and recycled task", () => {
     render("a");
     const initial = runtime.props!;
     render("a");
     expect(runtime.props!.onSwipeableWillOpen).toBe(initial.onSwipeableWillOpen);
-    runtime.width = 800;
+    runtime.rowWidth = 800;
     render("b");
     expect(runtime.props!.onSwipeableWillOpen).toBe(initial.onSwipeableWillOpen);
     expect(runtime.props!.onSwipeableOpenStartDrag).toBe(initial.onSwipeableOpenStartDrag);
     expect(runtime.props!.onSwipeableClose).toBe(initial.onSwipeableClose);
-    drag(-260);
+    drag(-235);
     release("left");
     expect(controls.onArchive).not.toHaveBeenCalled();
-    drag(-500);
+    drag(-248);
     release("left");
     expect(controls.onArchive).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "b" }));
+  });
+  it("caps iPad/wide-row full swipe at 248pt with 100pt panel buffer and fires an asymmetric armed icon pulse", () => {
+    runtime.rowWidth = 1194;
+    render("ipad");
+    expect(runtime.props?.fullSwipeLeftThreshold).toBe(248);
+    expect(runtime.props?.fullSwipeRightThreshold).toBe(248);
+    drag(-247);
+    release("left");
+    expect(runtime.sequence).not.toHaveBeenCalled();
+    expect(controls.onArchive).not.toHaveBeenCalled();
+    drag(-248);
+    expect(runtime.props?.fullSwipeDisarmHysteresis).toBe(12);
+    expect(runtime.sequence).toHaveBeenCalledExactlyOnceWith(1.12, 1);
+    runtime.timing.mockClear();
+    runtime.sequence.mockClear();
+    drag(-240);
+    expect(runtime.timing).not.toHaveBeenCalled();
+    drag(-235);
+    expect(runtime.timing).toHaveBeenCalledWith(0, expect.objectContaining({ duration: 150 }));
+    expect(runtime.sequence).not.toHaveBeenCalled();
+    drag(-248);
+    expect(runtime.sequence).toHaveBeenCalledExactlyOnceWith(1.12, 1);
+    release("left");
+    expect(controls.onArchive).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "ipad" }));
+  });
+  it("arms and archives at 55% of the floating row", () => {
+    runtime.rowWidth = 320;
+    render("a");
+    drag(-175);
+    release("left");
+    expect(runtime.timing).not.toHaveBeenCalled();
+    expect(controls.onArchive).not.toHaveBeenCalled();
+    drag(-176);
+    expect(runtime.timing).toHaveBeenCalledWith(1, expect.anything());
+    release("left");
+    expect(controls.onArchive).toHaveBeenCalledOnce();
+  });
+  it.each([
+    ["left", -1, "onArchive"],
+    ["right", 1, "onMarkRead"],
+  ] as const)("keeps the %s panel unarmed when it settles on a 240-point row", (direction, sign, action) => {
+    runtime.rowWidth = 240;
+    render("a");
+    drag(sign * 100);
+    release(direction);
+    drag(sign * 148);
+    drag(sign * 159);
+    release(direction);
+    expect(runtime.timing).not.toHaveBeenCalledWith(1, expect.anything());
+    expect(controls[action]).not.toHaveBeenCalled();
+    drag(sign * 160);
+    expect(runtime.timing).toHaveBeenCalledWith(1, expect.anything());
+    release(direction);
+    expect(controls[action]).toHaveBeenCalledOnce();
   });
   it.each([
     ["left", -260, "onArchive"],
@@ -209,7 +299,7 @@ describe("iOS swipe runtime contracts (mocked native boundary)", () => {
       render("b");
       expect(runtime.reset).toHaveBeenCalledOnce();
       expect(runtime.translation.value).toBe(0);
-      expect(controls.registry.onRowClose).toHaveBeenCalledWith("a");
+      expect(controls.registry.onRowClose).toHaveBeenCalledWith(expect.stringMatching(/:a$/));
       drag(value);
       release(direction);
       expect(controls[action]).toHaveBeenCalledExactlyOnceWith(
@@ -232,7 +322,6 @@ describe("iOS swipe runtime contracts (mocked native boundary)", () => {
       expect(controls.onMarkRead).not.toHaveBeenCalled();
     },
   );
-  // User-requested contract: full swipe reads; pin remains a separate tap. Unit at native boundary.
   it.each([
     ["pinAction", "onTogglePin"],
     ["readAction", "onMarkRead"],
@@ -253,23 +342,237 @@ describe("iOS swipe runtime contracts (mocked native boundary)", () => {
     ).not.toHaveBeenCalled();
     expect(runtime.close).toHaveBeenCalledOnce();
   });
-  it("keeps layout width responsive in both directions and resets the armed state", () => {
+  it("labels both stretched capsules with their action names", () => {
+    render("a");
+    const label = (button: string) =>
+      host.querySelector(`[data-testid="swipe.${button}"] span`)?.textContent;
+    expect(label("readAction")).toBe("session.row.markRead");
+    expect(label("archiveAction")).toBe("archive");
+    expect(host.querySelector('[data-testid="swipe.pinAction"] span')).toBeNull();
+    expect(host.querySelector('[data-testid="swipe.optionsAction"] span')).toBeNull();
+  });
+  it.each([200, -200])("stretches the primary action beside the secondary one before arming via transforms only: %s", (value) => {
+    render("a");
+    drag(value);
+    const evaluated = runtime.styles.map((fn) => fn());
+    const layoutProps = ["width", "height", "left", "right", "top", "bottom", "margin", "padding"];
+    for (const style of evaluated) {
+      for (const prop of layoutProps) expect(style).not.toHaveProperty(prop);
+    }
+    const scaleXs = evaluated.flatMap((style) =>
+      ((style.transform as Array<Record<string, number>> | undefined) ?? [])
+        .map((t) => t.scaleX)
+        .filter((x): x is number => typeof x === "number"),
+    );
+    expect(scaleXs).toContain(52);
+    expect(scaleXs).not.toContain(120);
+    expect(runtime.timing).not.toHaveBeenCalled();
+  });
+  it("keeps GPU capsule stretch responsive in both directions and resets the armed state", () => {
+    const activePillExtensions = () =>
+      runtime.styles
+        .map((fn) => fn())
+        .filter((style) => style.opacity === 1)
+        .flatMap((style) =>
+          ((style.transform as Array<Record<string, number>> | undefined) ?? [])
+            .map((t) => t.scaleX)
+            .filter((x): x is number => typeof x === "number"),
+        );
     render("a");
     expect(runtime.timing).not.toHaveBeenCalled();
     drag(260);
-    expect(
-      runtime.styles.map((fn) => fn()).find((s) => s.width === 236),
-    ).toBeDefined();
+    expect(activePillExtensions()).toContain(180);
     drag(-260);
-    expect(
-      runtime.styles.map((fn) => fn()).find((s) => s.width === 236),
-    ).toBeDefined();
+    expect(activePillExtensions()).toContain(180);
     drag(-100);
+    expect(activePillExtensions()).toEqual([]);
     expect(
-      runtime.styles.map((fn) => fn()).filter((s) => s.width === 56),
-    ).toHaveLength(2);
-    expect(runtime.timing.mock.calls.map((call) => call[0])).toEqual([
-      1, 0, 1, 0,
-    ]);
+      runtime.timing.mock.calls
+        .filter((call) => call[1]?.duration === 150)
+        .map((call) => call[0]),
+    ).toEqual([1, 0, 1, 0]);
+    expect(runtime.sequence).toHaveBeenCalledTimes(2);
   });
+  it("wires UI-thread full-swipe thresholds and defers disclosure hold until dragging past the right panel", () => {
+    const order: string[] = [];
+    runtime.holdRelease.mockImplementation(() => order.push("release-hold"));
+    controls.onArchive.mockImplementation(() => order.push("archive"));
+    render("a");
+    expect(runtime.props?.fullSwipeLeftThreshold).toBeCloseTo(220);
+    expect(runtime.props?.fullSwipeRightThreshold).toBeCloseTo(220);
+    expect(runtime.props?.fullSwipeLeftExit).toBe("hold");
+    expect(runtime.props?.fullSwipeRightExit).toBe("close");
+    expect(runtime.props?.fullSwipeCommitted).toBeDefined();
+
+    act(() => runtime.props?.onSwipeableOpenStartDrag?.("left" as never));
+    drag(-120);
+    expect(runtime.holdDisclosure).not.toHaveBeenCalled();
+
+    drag(-160);
+    expect(runtime.holdDisclosure).toHaveBeenCalledExactlyOnceWith(true);
+    expect(runtime.holdRelease).not.toHaveBeenCalled();
+
+    drag(-148);
+    act(() => runtime.props?.onSwipeableFullSwipe?.("left" as never));
+    expect(order).toEqual(["archive", "release-hold"]);
+  });
+  it("releases disclosure hold on cancel, partial open, or unmount, and handles right full-swipe without double close", () => {
+    render("a");
+    act(() => runtime.props?.onSwipeableOpenStartDrag?.("left" as never));
+    drag(-160);
+    expect(runtime.holdDisclosure).toHaveBeenCalledExactlyOnceWith(true);
+    act(() => runtime.props?.onSwipeableWillClose?.("right" as never));
+    expect(runtime.holdRelease).toHaveBeenCalledOnce();
+
+    runtime.holdDisclosure.mockClear();
+    runtime.holdRelease.mockClear();
+    drag(0);
+    act(() => runtime.props?.onSwipeableOpenStartDrag?.("left" as never));
+    drag(-160);
+    expect(runtime.holdDisclosure).toHaveBeenCalledOnce();
+    drag(-148);
+    release("left");
+    expect(controls.onArchive).not.toHaveBeenCalled();
+    expect(runtime.holdRelease).toHaveBeenCalledOnce();
+
+    runtime.close.mockClear();
+    act(() => runtime.props?.onSwipeableFullSwipe?.("right" as never));
+    expect(controls.onMarkRead).toHaveBeenCalledOnce();
+    expect(runtime.close).not.toHaveBeenCalled();
+
+    runtime.holdDisclosure.mockClear();
+    runtime.holdRelease.mockClear();
+    drag(0);
+    act(() => runtime.props?.onSwipeableOpenStartDrag?.("left" as never));
+    drag(-160);
+    expect(runtime.holdDisclosure).toHaveBeenCalledOnce();
+    act(() => root.unmount());
+    expect(runtime.holdRelease).toHaveBeenCalledOnce();
+  });
+
+  it.each(["commit", "unmount"])("ignores a queued panel extension after %s", (end) => {
+    render("a");
+    act(() => runtime.props?.onSwipeableOpenStartDrag?.("left" as never));
+    const queued: Array<() => void> = [];
+    runtime.pendingOnRN = queued;
+    drag(-160);
+    expect(queued).toHaveLength(1);
+    if (end === "unmount") act(() => root.unmount());
+    else act(() => runtime.props?.onSwipeableFullSwipe?.("left" as never));
+    act(() => queued.forEach((dispatch) => dispatch()));
+    expect(runtime.holdDisclosure).not.toHaveBeenCalled();
+  });
+
+  it("closes the committed swipe when an archived row stays mounted", () => {
+    render("a");
+    act(() => runtime.props?.onSwipeableOpenStartDrag?.("left" as never));
+    act(() => runtime.props?.onSwipeableFullSwipe?.("left" as never));
+    expect(runtime.close).not.toHaveBeenCalled();
+    render("a", "archived");
+    expect(runtime.close).toHaveBeenCalledOnce();
+    expect(controls.registry.closeOpenRow()).toBe(false);
+  });
+});
+
+it('uses snooze in the inbox secondary slot, while ordinary rows retain More', () => {
+  const onSnooze = vi.fn();
+  const session = { id: 'follow', status: 'active' } as RemoteSession;
+  const draw = (inboxMode: boolean) => act(() => root.render(
+    <SwipeableSessionRow {...controls} onSnooze={onSnooze} inboxMode={inboxMode} session={session} testID="swipe">row</SwipeableSessionRow>,
+  ));
+  draw(true);
+  act(() => (host.querySelector('[data-testid="swipe.optionsAction"]') as HTMLButtonElement).click());
+  expect(onSnooze).toHaveBeenCalledWith(session);
+  expect(controls.onShowOptions).not.toHaveBeenCalled();
+  drag(-260);
+  release('left');
+  expect(controls.onArchive).toHaveBeenCalledWith(session);
+  draw(false);
+  act(() => (host.querySelector('[data-testid="swipe.optionsAction"]') as HTMLButtonElement).click());
+  expect(controls.onShowOptions).toHaveBeenCalledWith(session);
+  act(() => root.render(
+    <SwipeableSessionRow {...controls} onSnooze={onSnooze} pinnedSection session={session} testID="swipe">row</SwipeableSessionRow>,
+  ));
+  act(() => (host.querySelector('[data-testid="swipe.optionsAction"]') as HTMLButtonElement).click());
+  expect(controls.onShowOptions).toHaveBeenLastCalledWith(session, { pinnedSection: true });
+});
+
+it('hides right swipe actions and blocks full left swipe on inbox working rows while keeping right swipe', () => {
+  const onSnooze = vi.fn();
+  const onComplete = vi.fn();
+  const session = { id: 'working', status: 'active' } as RemoteSession;
+  act(() => root.render(
+    <SwipeableSessionRow
+      {...controls}
+      onSnooze={onSnooze}
+      onComplete={onComplete}
+      inboxMode
+      session={session}
+      testID="swipe"
+    >
+      row
+    </SwipeableSessionRow>,
+  ));
+  expect(host.querySelector('[data-testid="swipe.archiveAction"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="swipe.optionsAction"]')).not.toBeNull();
+
+  runtime.close.mockClear();
+  act(() => root.render(
+    <SwipeableSessionRow
+      {...controls}
+      onSnooze={onSnooze}
+      onComplete={onComplete}
+      inboxMode={false}
+      hideRightActions
+      session={session}
+      testID="swipe"
+    >
+      row
+    </SwipeableSessionRow>,
+  ));
+  expect(runtime.close).toHaveBeenCalledOnce();
+  expect(host.querySelector('[data-testid="swipe.archiveAction"]')).toBeNull();
+  expect(host.querySelector('[data-testid="swipe.optionsAction"]')).toBeNull();
+
+  drag(-260);
+  release('left');
+  expect(controls.onArchive).not.toHaveBeenCalled();
+  expect(onComplete).not.toHaveBeenCalled();
+
+  drag(260);
+  release('right');
+  expect(controls.onMarkRead).toHaveBeenCalledWith(session);
+
+  runtime.close.mockClear();
+  act(() => {
+    runtime.props?.onSwipeableFullSwipe?.("left" as never);
+  });
+  expect(runtime.close).toHaveBeenCalledOnce();
+  expect(controls.onArchive).not.toHaveBeenCalled();
+});
+
+it('uses close exit instead of hold for archived rows so in-place restore under All filter never deadlocks open', () => {
+  const activeSession = { id: 'restore-check', status: 'active' } as RemoteSession;
+  const archivedSession = { ...activeSession, status: 'archived' } as RemoteSession;
+  act(() => root.render(
+    <SwipeableSessionRow
+      {...controls}
+      session={archivedSession}
+      testID="swipe"
+    >
+      row
+    </SwipeableSessionRow>,
+  ));
+  expect(runtime.props?.fullSwipeLeftExit).toBe('close');
+
+  act(() => root.render(
+    <SwipeableSessionRow
+      {...controls}
+      session={activeSession}
+      testID="swipe"
+    >
+      row
+    </SwipeableSessionRow>,
+  ));
+  expect(runtime.props?.fullSwipeLeftExit).toBe('hold');
 });

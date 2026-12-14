@@ -10,7 +10,7 @@ import {
 } from '../../panels/BuiltinPanelBridge';
 import { __resetBuiltinPanelsForTest } from '../../panels/builtinPanels';
 import { __resetPanelRegistryForTest, registerPanelKind } from '../../panels/registry';
-import { LayoutRoot, normalizeSubMinFractions } from '../LayoutRoot';
+import { effectiveChatMinPx, LayoutRoot, normalizeSubMinFractions } from '../LayoutRoot';
 import { usePaneAtWindowTop, usePaneFill, usePaneAtWindowLeft } from '../panePlacement';
 
 const ghostPanelSyncMock = vi.hoisted(() => ({ version: 0 }));
@@ -23,7 +23,6 @@ vi.mock('../../cindy-brain/ghostPanels', async (importOriginal) => {
   };
 });
 
-/** stub electronAPI.layout:同步返回给定树 + 可手动触发 onChanged。 */
 let currentLayout: Layout;
 let changedListeners: Array<(payload: { layout: Layout }) => void>;
 const setLayoutMock = vi.fn<(layout: Layout) => Promise<void>>(async () => undefined);
@@ -67,7 +66,6 @@ function renderLayoutRoot() {
   );
 }
 
-/** row 容器 direct children 的 testid 顺序 —— 断言"顺序由树驱动"。 */
 function rowChildTestIds(): string[] {
   return [...screen.getByTestId('layout-root-content').children].map(
     (el) => el.getAttribute('data-testid') ?? '?',
@@ -307,9 +305,6 @@ describe('LayoutRoot · 树驱动的顺序与在场', () => {
     expect(screen.getAllByTestId('layout-divider')).toHaveLength(3);
   });
 
-  // Bug:左置 right-tabs 收起后仍挂载，曾遮蔽聊天列的窗口左边缘标记，导致上方页签组
-  // 不给 ChromeActions 留 no-drag 命中洞。现有测试只有展开布局；最小输入为零宽 right-tabs
-  // + 带上方页签组的聊天列。经真实 LayoutRoot 验证面板消费的边缘合同及展开恢复；tier:unit。
   it('左置 right-tabs 收起时将窗口左边缘交给聊天列，重新展开后收回', () => {
     registerPanelKind({
       kind: 'tab-group:top',
@@ -365,15 +360,6 @@ describe('LayoutRoot · 树驱动的顺序与在场', () => {
     expect(setLayoutMock).not.toHaveBeenCalled();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果:LayoutRoot 渲染「聊天列」(chat-main 与上下页签组同在一层
-  //   column split);可观察的是聊天列作为根级弹性区域(flex-1、不吃像素宽)、列内有横缝、
-  //   下方页签组填满格;接管态(设置页)只剩聊天区且撑满整列。
-  // - Bug / 规则依据:页签组可停在聊天区上 / 下边(页签组模型);根横排里只有包着聊天区
-  //   的那块是弹性的,否则聊天列会按份额被钉成固定宽、页签组在设置页冒出来。
-  // - 现有覆盖缺口:此前 column split 只有插件 grid 用例,聊天区从不在列里。
-  // - 最小失败输入:chat-column{chat-main, tab-group:bottom} + right-tabs。
-  // - tier:unit(jsdom)。
   it('聊天列:chat-main 与下方页签组同列,列是根级弹性区域;接管态只剩聊天区', () => {
     registerPanelKind({
       kind: 'tab-group:bottom',
@@ -416,8 +402,6 @@ describe('LayoutRoot · 树驱动的顺序与在场', () => {
       },
     };
     const rendered = renderLayoutRoot();
-    // 聊天列是最左的根级区域:列里的下方组贴着内容区左边(左栏收起时就是窗口左上角,
-    // 顶栏要给红绿灯让位);右边的面板不贴。
     expect(screen.getByTestId('p-bottom').getAttribute('data-window-left')).toBe('true');
     expect(screen.getByTestId('p-probe').getAttribute('data-window-left')).toBe('false');
     const column = document.querySelector<HTMLElement>('[data-layout-root-child-id="chat-column"]');
@@ -426,7 +410,6 @@ describe('LayoutRoot · 树驱动的顺序与在场', () => {
     expect(column!.style.width).toBe('');
     expect(screen.getByTestId('p-chat')).toBeTruthy();
     expect(screen.getByTestId('p-bottom').getAttribute('data-fill')).toBe('true');
-    // 列内一条横缝 + 根级一条竖缝。
     expect(screen.getAllByTestId('layout-divider')).toHaveLength(3);
 
     rendered.rerender(
@@ -476,7 +459,6 @@ describe('LayoutRoot · 树驱动的顺序与在场', () => {
     const rendered = renderLayoutRoot();
     expect(document.querySelector('[data-layout-root-child-id="grid-restored"]')).toBeNull();
 
-    // 注册表变更会同步通知 LayoutRoot(页签组 pane 动态注册走同一信号),包进 act。
     act(() => {
       registerPanelKind({
         kind: 'ghost:restored',
@@ -640,4 +622,115 @@ it('expands the saved standalone window when the initial session restores an ope
     .mockReturnValue({ width: 800 } as DOMRect);
   await act(async () => { rendered.rerender(view(true)); });
   expect(expand).toHaveBeenCalledExactlyOnceWith(802);
+});
+
+describe('LayoutRoot · 窄副窗多面板下限让步', () => {
+  it('effectiveChatMinPx 在宽窗保持 400px，窄窗按兄弟下限之和让步且不小于 0', () => {
+    expect(effectiveChatMinPx(800, 121)).toBe(400);
+    expect(effectiveChatMinPx(521, 121)).toBe(400);
+    expect(effectiveChatMinPx(360, 0)).toBe(360);
+    expect(effectiveChatMinPx(360, 121)).toBe(239);
+    expect(effectiveChatMinPx(360, 242)).toBe(118);
+    expect(effectiveChatMinPx(180, 242)).toBe(0);
+  });
+
+  it('按展开中的非 chat 根级兄弟为 --layout-chat-min 预留地板，嵌套非 chat 列可收缩', () => {
+    registerPanelKind({
+      kind: 'ghost:narrow-grid',
+      Component: () => <div data-testid="narrow-grid" />,
+      collapseMemory: 'global',
+    });
+    currentLayout = {
+      ...createDefaultLayout(),
+      content: {
+        type: 'split',
+        id: 'root',
+        direction: 'row',
+        children: [
+          {
+            fraction: 0.3,
+            node: {
+              type: 'split',
+              id: 'grid-narrow',
+              direction: 'column',
+              children: [
+                { fraction: 1, node: { type: 'pane', id: 'ng', panelKind: 'ghost:narrow-grid' } },
+              ],
+            },
+          },
+          { fraction: 0.4, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+          { fraction: 0.3, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+        ],
+      },
+    };
+
+    const view = (collapsed: boolean) => (
+      <BuiltinPanelBridgeProvider value={bridge}>
+        <LayoutRoot rightTabsCollapsed={collapsed} />
+      </BuiltinPanelBridgeProvider>
+    );
+    const rendered = render(view(false));
+    const root = screen.getByTestId('layout-root-content');
+    expect(root.style.getPropertyValue('--layout-chat-min')).toBe(
+      'min(400px, max(0px, calc(100cqw - 242px)))',
+    );
+    const grid = document.querySelector<HTMLElement>('[data-layout-root-child-id="grid-narrow"]');
+    expect(grid?.className).toContain('shrink');
+    expect(grid?.className).not.toContain('flex-none');
+
+    rendered.rerender(view(true));
+    expect(root.style.getPropertyValue('--layout-chat-min')).toBe(
+      'min(400px, max(0px, calc(100cqw - 121px)))',
+    );
+
+    rendered.rerender(
+      <BuiltinPanelBridgeProvider value={bridge}>
+        <LayoutRoot suppressNonChatPanels />
+      </BuiltinPanelBridgeProvider>,
+    );
+    expect(root.style.getPropertyValue('--layout-chat-min')).toBe('min(400px, 100cqw)');
+  });
+
+  it('窗口本身拉窄低于 680px 时自动收起右栏，仅内容区变窄（如展开左栏）不误收', () => {
+    const onAutoCollapse = vi.fn();
+    const expand = vi.fn(async () => 0);
+    window.electronAPI.windowSidebarExpansion = expand;
+    const origInnerWidth = window.innerWidth;
+    window.innerWidth = 1000;
+    try {
+      const view = (collapsed: boolean) => (
+        <BuiltinPanelBridgeProvider value={bridge}>
+          <LayoutRoot rightTabsCollapsed={collapsed} onRightTabsAutoCollapse={onAutoCollapse} />
+        </BuiltinPanelBridgeProvider>
+      );
+      const rendered = render(view(false));
+      const root = screen.getByTestId('layout-root-content');
+
+      root.getBoundingClientRect = () =>
+        ({ width: 1000, height: 600, top: 0, right: 1000, bottom: 600, left: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(onAutoCollapse).not.toHaveBeenCalled();
+
+      root.getBoundingClientRect = () =>
+        ({ width: 650, height: 600, top: 0, right: 650, bottom: 600, left: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(onAutoCollapse).not.toHaveBeenCalled();
+
+      window.innerWidth = 650;
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(onAutoCollapse).toHaveBeenCalledTimes(1);
+
+      expand.mockClear();
+      rendered.rerender(view(true));
+      expect(expand).not.toHaveBeenCalled();
+    } finally {
+      window.innerWidth = origInnerWidth;
+    }
+  });
 });

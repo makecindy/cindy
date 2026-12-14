@@ -18,6 +18,7 @@ import {
 } from "@cindy/maker-shared/usage-format";
 import { useRunningTokenRateHistory } from "../session/useRunningTokenRateHistory";
 import { RunningTokenRatePopover } from "@/session/RunningTokenRatePopover";
+import { remoteRetryLabelKey } from "@/session/autoResumePresentation";
 import {
   keyboardControlRegion,
   type ReservedRegion,
@@ -68,7 +69,6 @@ vi.mock("react-native", () => {
     useWindowDimensions: () => harness.window,
     ScrollView: view,
     Text: (props: any) => {
-      // Text is an accessibility element by default; plain Views are not.
       if (props.ref) props.ref.current = { testID: `text:${props.children}` };
       return view(props);
     },
@@ -106,9 +106,10 @@ vi.mock("@/components/AppText", async () => ({
   Text: (await import("react-native")).Text,
 }));
 vi.mock("react-native-svg", () => ({
-  default: ({ children }: any) => createElement("div", {}, children),
-  Path: () => null,
-  Circle: () => null,
+  default: ({ children, accessibilityLabel }: any) =>
+    createElement("svg", { "aria-label": accessibilityLabel }, children),
+  Path: ({ d }: any) => createElement("path", { d }),
+  Circle: ({ cx, cy, r }: any) => createElement("circle", { cx, cy, r }),
 }));
 vi.mock("@/platform/AdaptiveWindowContext", () => ({
   usePaneViewport: () => harness.viewport,
@@ -150,7 +151,6 @@ const gesture = async (name: string, x = 0, y = 0) =>
   act(async () => harness.press[name]({ nativeEvent: { pageX: x, pageY: y } }));
 const card = () => host.querySelector('[data-testid="session.tokenRate.card"]');
 
-// Exercise the actual status component without mounting the entire session route.
 const route = ts.createSourceFile(
   "session.tsx",
   readFileSync(resolve(process.cwd(), "app/sessions/[sessionId].tsx"), "utf8"),
@@ -194,6 +194,7 @@ const bindings = {
   iconSize: {},
   iconStroke: {},
   RunningTokenRatePopover,
+  remoteRetryLabelKey,
   useRunningTokenRateHistory,
   formatComposerActivityElapsed: () => "1s",
   formatComposerActivityTokenCount: () => "100",
@@ -223,7 +224,6 @@ it.each(["onPress", "onLongPress"])(
     expect(
       host.querySelector('[data-testid="session.tokenRate.trigger"]'),
     ).toBeNull();
-    // The only paired report may arrive at completion, after startedAt clears.
     await renderStatus({
       startedAt: null,
       outputTokens: 100,
@@ -288,6 +288,7 @@ it.each(["onPress", "onLongPress"])(
       );
     for (const inactive of [
       { sideTaskRunning: true },
+      { preparationLabel: "Preparing…" },
       ...[undefined, "overload", "rate-limit"].map((kind) => ({
         reconnectAttempt: { kind, attempt: 1, maxAttempts: 3 },
       })),
@@ -311,9 +312,12 @@ it.each(["onPress", "onLongPress"])(
         expect(host.textContent).toContain("1s");
         if (
           !("sideTaskRunning" in inactive) &&
-          !("reconnectAttempt" in inactive)
+          !("reconnectAttempt" in inactive) &&
+          !("preparationLabel" in inactive)
         ) {
           expect(host.textContent).toContain("session.screen.tokenCount");
+        } else {
+          expect(host.textContent).not.toContain("session.screen.tokenCount");
         }
       }
       await renderStatus({
@@ -380,7 +384,6 @@ it("floats without a backdrop and dismisses only on taps outside the card and tr
   const cardX = style.left;
   const cardY = style.top;
   const tap = harness.outsideTap!;
-  // Taps on the card or its trigger keep it open.
   expect(tap.contains(cardX + 10, cardY + 10)).toBe(true);
   expect(tap.contains(harness.anchor.x + 10, harness.anchor.y + 10)).toBe(true);
   expect(tap.contains(20, 20)).toBe(false);
@@ -519,18 +522,45 @@ it.each(["onPress", "onLongPress"])(
   },
 );
 
-it("uses paired generation samples, expires recent speed, and isolates a different task", async () => {
+it("shows recent throughput only in the pinned card while live speed is unavailable", async () => {
+  const speed = { rate: 50, average: 40, tokens: 80, elapsedMs: 2000, streaming: true, peak: 75 };
+  const renderStatus = (streaming: boolean, rate = speed.rate) => act(async () => root.render(
+    createElement(ActivityStatus, {
+      ...base, visible: true, sideTaskRunning: false, reconnectAttempt: null,
+      tokenUsage: 100, tokenSpeed: { ...speed, streaming, rate, totalOutputTokens: 5300 },
+    }),
+  ));
+  await renderStatus(true);
+  await gesture("onPress");
+  expect(card()!.textContent).toContain("50");
+  await renderStatus(false, speed.average);
+  expect(card()!.textContent).toContain("50");
+  expect(card()!.textContent).toContain("40 tok/s");
+  expect(card()!.textContent).toContain("5.3k tok");
+  expect(card()!.textContent).toContain("75 tok/s");
+  const trigger = () => host.querySelector('[data-testid="session.tokenRate.trigger"]')!;
+  expect(trigger().textContent).not.toContain("50 tok/s");
+  await renderStatus(true, 0);
+  expect(trigger().textContent).not.toContain("50 tok/s");
+  expect(card()!.textContent).toContain("50");
+  await renderStatus(true);
+  expect(card()!.textContent).toContain("50");
+});
+
+it("uses paired generation samples, keeps the last reading past a minute, and isolates a different task", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(1000);
   await render();
   await render({ outputTokens: 100, generationDurationMs: 1000 });
-  await render({ outputTokens: 150, generationDurationMs: 2000 });
+  await render({ outputTokens: 150, totalOutputTokens: 5300, generationDurationMs: 2000 });
   await gesture("onPress");
   expect(card()!.textContent).toContain("50");
   expect(card()!.textContent).toContain("75 tok/s");
+  expect(card()!.textContent).toContain("5.3k tok");
   expect(card()!.textContent).toContain("100 tok/s");
   await act(async () => vi.advanceTimersByTime(60_000));
-  expect(card()!.textContent).toContain("—");
+  expect(card()!.textContent).toContain("50");
+  expect(card()!.textContent).not.toContain("—");
   await render({ key: "other", sessionKey: "account/device/other" });
   expect(card()).toBeNull();
   await gesture("onPressIn");
@@ -548,7 +578,6 @@ it("moves screen reader focus into the pinned card and back to the trigger, exce
   await gesture("onLongPress");
   await layout();
   await gesture("onPressOut");
-  // Holding is a touch gesture; it never moves screen reader focus.
   expect(harness.focus).toEqual([]);
   for (const close of [
     async () => harness.back!(),
@@ -558,7 +587,6 @@ it("moves screen reader focus into the pinned card and back to the trigger, exce
       harness.press.onPress();
     },
     async () => {
-      // Rotation or a fold change closes the card automatically.
       harness.viewport = {
         ...harness.viewport,
         width: harness.viewport.width + 1,
@@ -611,11 +639,78 @@ it('keeps a slow new-task send in the activity row, then continues as thinking',
   const pill = () => pillNode()?.textContent;
   await show('connecting');
   expect(pill()).toBe('session.new.slowSend.connecting');
-  // Phases are announced (the old in-composer notice was a polite live region); thinking is not.
   expect(pillNode()?.getAttribute('aria-live')).toBe('polite');
   await show('sending');
   expect(pill()).toBe('session.new.slowSend.sending');
   await show(null);
   expect(pill()).toBe('session.screen.thinking');
   expect(pillNode()?.getAttribute('aria-live')).toBeNull();
+});
+
+it("renders the speed curve without permanent request or tail dots", async () => {
+  const history = {
+    startedAt: 1,
+    baseline: null,
+    lastReport: null,
+    samples: [
+      { durationMs: 1000, rate: 45, kind: "stream" as const },
+      { durationMs: 2000, rate: 62, kind: "request" as const },
+      { durationMs: 3000, rate: 58, kind: "stream" as const },
+    ],
+    peak: 62,
+    latestRate: 58,
+  };
+  await render({ history });
+  await gesture("onPressIn");
+  await gesture("onPress");
+  const svg = card()!.querySelector("svg")!;
+  expect(svg.querySelectorAll("circle")).toHaveLength(0);
+  expect(svg.querySelectorAll("path")).toHaveLength(3);
+
+  await render({
+    history: {
+      ...history,
+      samples: [{ durationMs: 1000, rate: 45, kind: "request" as const }],
+      latestRate: 45,
+      latestKind: "request" as const,
+    },
+  });
+  expect(card()!.querySelectorAll("circle")).toHaveLength(0);
+  expect(card()!.querySelectorAll("path")).toHaveLength(1);
+});
+
+it("shows thinking share in the mobile speed card when reported, and hides it when absent or on a new turn", async () => {
+  const renderStatus = (props: Record<string, unknown> = {}) => act(async () => root.render(
+    createElement(ActivityStatus, {
+      ...base, visible: true, sideTaskRunning: false, reconnectAttempt: null,
+      tokenUsage: 3096,
+      ...props,
+    }),
+  ));
+  await renderStatus({
+    startedAt: 1,
+    tokenSpeed: {
+      rate: 52, average: 48, tokens: 3096, elapsedMs: 10_000, streaming: false, peak: 64,
+      measurement: { latest: { kind: "request", rate: 52, atMs: 10_000, measuredAt: 20_000 }, average: 48 },
+      trace: {
+        durationMs: 10_000, requests: 2, speed: [[5_000, 44], [10_000, 52]],
+        requestRateTimes: [10_000], marks: [[5_000, -1, 1], [10_000, -1, 1]],
+        reportedOutputTokens: 3096, reportedThinkingTokens: 2793,
+      },
+    },
+  });
+  await gesture("onPressIn");
+  await gesture("onPress");
+  expect(card()!.textContent).toContain("session.screen.thinkingShare");
+  expect(card()!.textContent).toContain("90%");
+
+  await renderStatus({
+    startedAt: 2,
+    tokenSpeed: {
+      rate: 40, average: 40, tokens: 200, elapsedMs: 5_000, streaming: true, peak: 40,
+      measurement: { latest: { kind: "stream", rate: 40, atMs: 5_000, measuredAt: 30_000 }, average: null },
+    },
+  });
+  expect(card()!.textContent).not.toContain("session.screen.thinkingShare");
+  expect(card()!.textContent).not.toContain("90%");
 });

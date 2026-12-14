@@ -1,8 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
-import { CodexResetAutoUse, DEFAULT_CODEX_RESET_AUTO_USE, type CodexResetAutoUseDeps } from '../codexResetAutoUse';
+import { CodexRateLimitResetRejectedError } from '../codexRateLimitReset';
+import {
+  CodexResetAutoUse,
+  DEFAULT_CODEX_RESET_AUTO_USE,
+  classifyCodexResetAutoUseError,
+  resolveCodexAutoUseAccountChangeAction,
+  shouldResetCodexAutoUseBackoffForAccountChange,
+  type CodexResetAutoUseDeps,
+} from '../codexResetAutoUse';
 
-// Tier unit: observable redemption/resume boundaries. Fake time and RPC, never real credits.
 const NOW = 1_800_000_000_000;
 const DAY = 86_400_000;
 function snapshot(): MobileCodexRateLimitsResult {
@@ -23,7 +30,7 @@ function harness(value = snapshot()) {
     record: vi.fn(async () => {}), refreshWeb: vi.fn(async () => {}), restored: vi.fn(async () => {}), warn: vi.fn(),
   };
   const engine = new CodexResetAutoUse(deps);
-  return { value, deps, engine, advance: () => { now += 60_000; }, switchOwner: () => { scope = 'another'; } };
+  return { value, deps, engine, advance: (ms = 60_000) => { now += ms; }, switchOwner: () => { scope = 'another'; } };
 }
 describe('automatic Codex reset', () => {
   it.each([
@@ -43,7 +50,6 @@ describe('automatic Codex reset', () => {
     await h.engine.check('openai');
     expect(h.deps.consume).toHaveBeenCalledTimes(minutes === 60 ? 1 : 0);
   });
-  // Regression: the top-level snapshot may be the last model-specific bucket received.
   it.each([[100, 20, false], [20, 100, true]])('uses generic quota when model quota is %i and generic is %i', async (model, generic, expected) => {
     const h = harness();
     h.value.rateLimits.secondary!.usedPercent = model;
@@ -89,5 +95,216 @@ describe('automatic Codex reset', () => {
     const h = harness(); vi.mocked(h.deps.record).mockRejectedValue(new Error('disk full'));
     await h.engine.check('openai');
     expect(h.deps.consume).toHaveBeenCalledOnce(); expect(h.deps.restored).toHaveBeenCalledOnce();
+  });
+  it('backs off consecutive failures up to 15 minutes and resets after a successful check', async () => {
+    const h = harness();
+    vi.mocked(h.deps.read).mockRejectedValue(new Error('probe unavailable'));
+    const expectedMinutes = [1, 2, 4, 8, 15, 15];
+    let expectedCalls = 0;
+    for (const minutes of expectedMinutes) {
+      await h.engine.check('openai');
+      expectedCalls += 1;
+      expect(h.deps.read).toHaveBeenCalledTimes(expectedCalls);
+      expect(h.deps.warn).toHaveBeenCalledTimes(expectedCalls);
+      h.advance(minutes * 60_000 - 1);
+      await h.engine.check('openai');
+      expect(h.deps.read).toHaveBeenCalledTimes(expectedCalls);
+      h.advance(1);
+    }
+    vi.mocked(h.deps.read).mockResolvedValue(h.value);
+    h.value.autoUse!.settings.enabled = false;
+    await h.engine.check('openai');
+    expect(h.deps.read).toHaveBeenCalledTimes(expectedCalls + 1);
+    h.advance(30_000);
+    await h.engine.check('openai');
+    expect(h.deps.read).toHaveBeenCalledTimes(expectedCalls + 2);
+  });
+  it('clears failure backoff immediately on resetFailureBackoff without disturbing healthy cooldowns or other providers', async () => {
+    const h = harness();
+    vi.mocked(h.deps.read).mockRejectedValue(new Error('probe unavailable'));
+    await h.engine.check('openai');
+    h.advance(60_000);
+    await h.engine.check('openai');
+    await h.engine.check('openai-2');
+    h.advance(60_000);
+    await h.engine.check('openai-2');
+
+    h.engine.resetFailureBackoff('openai');
+    await h.engine.check('openai');
+    await h.engine.check('openai-2');
+    expect(vi.mocked(h.deps.read).mock.calls.filter(([id]) => id === 'openai')).toHaveLength(3);
+    expect(vi.mocked(h.deps.read).mock.calls.filter(([id]) => id === 'openai-2')).toHaveLength(2);
+
+    vi.mocked(h.deps.read).mockImplementation(async (id) => {
+      if (id === 'healthy') {
+        const clean = snapshot();
+        clean.autoUse!.settings.enabled = false;
+        return clean;
+      }
+      throw new Error('probe unavailable');
+    });
+    await h.engine.check('healthy');
+    h.engine.resetFailureBackoff();
+    await h.engine.check('healthy');
+    await h.engine.check('openai-2');
+    expect(vi.mocked(h.deps.read).mock.calls.filter(([id]) => id === 'healthy')).toHaveLength(1);
+    expect(vi.mocked(h.deps.read).mock.calls.filter(([id]) => id === 'openai-2')).toHaveLength(3);
+  });
+  it('does not let an in-flight failure re-impose backoff after resetFailureBackoff', async () => {
+    const h = harness();
+    let rejectRead!: (err: Error) => void;
+    vi.mocked(h.deps.read).mockImplementationOnce(() => new Promise((_res, rej) => { rejectRead = rej; }));
+    const inflight = h.engine.check('openai');
+    await Promise.resolve();
+    h.engine.resetFailureBackoff('openai');
+    rejectRead(new Error('stale probe failure'));
+    await inflight;
+
+    vi.mocked(h.deps.read).mockResolvedValue(h.value);
+    await h.engine.check('openai');
+    expect(h.deps.read).toHaveBeenCalledTimes(3);
+    expect(h.deps.consume).toHaveBeenCalledOnce();
+  });
+  it('preserves healthy 30s cooldown when resetFailureBackoff fires during an in-flight check', async () => {
+    const h = harness();
+    h.value.rateLimits.secondary!.usedPercent = 20;
+    h.value.resetOffer = null;
+    vi.mocked(h.deps.refreshWeb).mockImplementation(async () => {
+      h.engine.resetFailureBackoff();
+    });
+    await h.engine.check('openai-account:a1');
+    expect(h.deps.refreshWeb).toHaveBeenCalledWith('openai-account:a1', { redeemed: false });
+    await h.engine.check('openai-account:a1');
+    h.advance(29_999);
+    await h.engine.check('openai-account:a1');
+    expect(h.deps.read).toHaveBeenCalledTimes(1);
+    h.advance(1);
+    await h.engine.check('openai-account:a1');
+    expect(h.deps.read).toHaveBeenCalledTimes(2);
+  });
+  it('lets a backed-off provider retry immediately after resetFailureBackoff without hitting the 30s healthy cooldown', async () => {
+    const h = harness();
+    vi.mocked(h.deps.read).mockRejectedValueOnce(new Error('Subscription account unavailable'));
+    await h.engine.check('openai-account:b');
+    expect(h.deps.warn).toHaveBeenCalledWith({
+      providerId: 'openai-account:b',
+      stage: 'read',
+      category: 'account_unavailable',
+      failures: 1,
+      backoffMs: 60_000,
+    });
+    h.advance(10_000);
+    h.engine.resetFailureBackoff('openai-account:b');
+    vi.mocked(h.deps.read).mockResolvedValueOnce(h.value);
+    await h.engine.check('openai-account:b');
+    expect(h.deps.read).toHaveBeenCalledTimes(3);
+    expect(h.deps.refreshWeb).toHaveBeenCalledWith('openai-account:b', { redeemed: true });
+  });
+  it('keeps an unrelated in-flight failing provider backed off when another provider resets backoff', async () => {
+    const h = harness();
+    let rejectFailing!: (err: Error) => void;
+    vi.mocked(h.deps.read).mockImplementationOnce(() => new Promise((_res, rej) => { rejectFailing = rej; }));
+    const inflight = h.engine.check('openai-account:failing');
+    await Promise.resolve();
+    h.engine.resetFailureBackoff('openai-account:other');
+    rejectFailing(new Error('request timed out'));
+    await inflight;
+
+    expect(h.deps.warn).toHaveBeenCalledWith({
+      providerId: 'openai-account:failing',
+      stage: 'read',
+      category: 'timeout',
+      failures: 1,
+      backoffMs: 60_000,
+    });
+    h.advance(59_999);
+    await h.engine.check('openai-account:failing');
+    expect(h.deps.read).toHaveBeenCalledTimes(1);
+  });
+  it('prevents multi-account pooled refresh ping-pong and preserves failing account backoff', async () => {
+    const h = harness();
+    const healthySnapshot = snapshot();
+    healthySnapshot.rateLimits.secondary!.usedPercent = 20;
+    healthySnapshot.resetOffer = null;
+    const enabled = ['openai-account:a1', 'openai-account:a2', 'openai-account:failing'];
+    const selfRefreshing = new Set<string>();
+    const onPoolEvent = (provider: string, resetAccountId?: string, change?: 'usage' | 'load') => {
+      const action = resolveCodexAutoUseAccountChangeAction(
+        provider,
+        resetAccountId,
+        change,
+        id => (id === 'default' ? 'openai' : `openai-account:${id}`),
+      );
+      if (action.kind === 'reset-provider') {
+        if (selfRefreshing.has(action.providerId)) return;
+        h.engine.resetFailureBackoff(action.providerId);
+        void h.engine.check(action.providerId);
+      } else if (action.kind === 'reset-owner') {
+        h.engine.resetFailureBackoff();
+      }
+    };
+    vi.mocked(h.deps.read).mockImplementation(async (providerId) => {
+      if (providerId === 'openai-account:failing') throw new Error('PRECONDITION_FAILED: Subscription account unavailable');
+      return healthySnapshot;
+    });
+    vi.mocked(h.deps.refreshWeb).mockImplementation(async (providerId, options) => {
+      selfRefreshing.add(providerId);
+      try {
+        const accountId = providerId.replace('openai-account:', '');
+        if (options?.redeemed) onPoolEvent('openai', accountId, undefined);
+        else onPoolEvent('openai', undefined, 'usage');
+      } finally {
+        selfRefreshing.delete(providerId);
+      }
+    });
+
+    await Promise.all(enabled.map(id => h.engine.check(id)));
+    onPoolEvent('openai', 'a1', undefined);
+    await Promise.all(enabled.map(id => h.engine.check(id)));
+    const callsById = (id: string) => vi.mocked(h.deps.read).mock.calls.filter(([p]) => p === id).length;
+    expect(callsById('openai-account:a1')).toBe(1);
+    expect(callsById('openai-account:a2')).toBe(1);
+    expect(callsById('openai-account:failing')).toBe(1);
+
+    h.advance(60_000);
+    await Promise.all(enabled.map(id => h.engine.check(id)));
+    expect(callsById('openai-account:failing')).toBe(2);
+    h.advance(60_000);
+    await Promise.all(enabled.map(id => h.engine.check(id)));
+    expect(callsById('openai-account:failing')).toBe(2);
+  });
+  it.each([
+    ['openai account mutation', 'openai', undefined, undefined, true],
+    ['openai reset completion', 'openai', 'acct-1', undefined, true],
+    ['openai routine usage update', 'openai', undefined, 'usage' as const, false],
+    ['openai task load update', 'openai', undefined, 'load' as const, false],
+    ['non-openai account mutation', 'anthropic', undefined, undefined, false],
+  ])('decides whether subscription change clears failure backoff: %s', (_label, provider, resetId, change, expected) => {
+    expect(shouldResetCodexAutoUseBackoffForAccountChange(provider, resetId, change)).toBe(expected);
+  });
+  it.each([
+    ['pooled reset targets only that provider', 'openai', 'second', undefined, { kind: 'reset-provider', providerId: 'openai-account:second', check: true }],
+    ['default reset targets openai', 'openai', 'default', undefined, { kind: 'reset-provider', providerId: 'openai', check: true }],
+    ['legacy reset uses mapped provider id', 'openai', 'legacy', undefined, { kind: 'reset-provider', providerId: 'openai-legacy', check: true }],
+    ['structural pool mutation resets owner without immediate check', 'openai', undefined, undefined, { kind: 'reset-owner', check: false }],
+    ['routine usage update is ignored', 'openai', undefined, 'usage' as const, { kind: 'ignore' }],
+    ['routine load update is ignored', 'openai', undefined, 'load' as const, { kind: 'ignore' }],
+    ['anthropic events are ignored', 'anthropic', 'second', undefined, { kind: 'ignore' }],
+  ])('scopes account change notifications: %s', (_label, provider, resetId, change, expected) => {
+    const resolve = (id: string) => (id === 'default' ? 'openai' : id === 'legacy' ? 'openai-legacy' : `openai-account:${id}`);
+    expect(resolveCodexAutoUseAccountChangeAction(provider, resetId, change, resolve)).toEqual(expected);
+  });
+  it.each([
+    ['account scope changed', new Error('PRECONDITION_FAILED: Account scope changed'), 'account_scope_changed'],
+    ['account changed', new Error('PRECONDITION_FAILED: ChatGPT account changed'), 'account_changed'],
+    ['account unavailable', new Error('PRECONDITION_FAILED: Subscription account unavailable'), 'account_unavailable'],
+    ['rejected offer', new CodexRateLimitResetRejectedError('OFFER_EXPIRED', 'expired'), 'offer_rejected'],
+    ['rejected account change', new CodexRateLimitResetRejectedError('ACCOUNT_CHANGED', 'changed'), 'account_changed'],
+    ['timeout', new Error('RPC timed out after 10s'), 'timeout'],
+    ['connection closed', new Error('Codex account connection closed'), 'unreachable'],
+    ['unreachable', Object.assign(new Error('connect failed'), { code: 'ECONNREFUSED' }), 'unreachable'],
+    ['unknown secret-bearing error never leaks text', new Error('token=sk-secret user@example.com'), 'unknown'],
+  ])('classifies failure errors without leaking raw text: %s', (_label, err, expected) => {
+    expect(classifyCodexResetAutoUseError(err)).toBe(expected);
   });
 });

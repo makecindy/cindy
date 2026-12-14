@@ -1,5 +1,3 @@
-/** Electron wiring for the cancellable Forge icon conversion utility process. */
-
 import os from 'node:os';
 import path from 'node:path';
 import { utilityProcess } from 'electron';

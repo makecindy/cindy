@@ -28,4 +28,34 @@ describe('findCindyFileInArgv · 双击 .cindy 的启动参数识别', () => {
   it('多个候选取最后一个(OS 追加语义,最后者为本次双击目标)', () => {
     expect(findCindyFileInArgv(['app.exe', 'a.cindy', 'b.cindy'])).toBe('b.cindy');
   });
+
+  it.runIf(process.platform !== 'win32').each([
+    {
+      label: 'local file:/// URI with percent-encoded spaces',
+      argv: ['cindy', 'file:///home/user/my%20plugin.cindy'],
+      expected: '/home/user/my plugin.cindy',
+    },
+    {
+      label: 'file://localhost URI',
+      argv: ['cindy', 'file://localhost/tmp/Demo.CINDY'],
+      expected: '/tmp/Demo.CINDY',
+    },
+  ])('handles Linux desktop URI input: $label', ({ argv, expected }) => {
+    expect(findCindyFileInArgv(argv)).toBe(expected);
+  });
+
+  it.each([
+    {
+      label: 'remote host file:// URI is rejected',
+      argv: ['cindy', 'file://evil.example/share/bad.cindy'],
+      expected: null,
+    },
+    {
+      label: 'malformed percent-encoding in file:// URI is rejected',
+      argv: ['cindy', 'file:///tmp/%ZZbad.cindy'],
+      expected: null,
+    },
+  ])('rejects unusable desktop URI input: $label', ({ argv, expected }) => {
+    expect(findCindyFileInArgv(argv)).toBe(expected);
+  });
 });

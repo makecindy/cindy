@@ -1,5 +1,3 @@
-/** Observe Pi's accepted, expanded queue, never infer delivery from input text.
- * This self-contained function also runs in the generated subagent supervisor. */
 export function createPiCacheInputTracker(digest: (text: string) => string) {
   let steering: string[] = [];
   let followUp: string[] = [];
@@ -25,8 +23,6 @@ export function createPiCacheInputTracker(digest: (text: string) => string) {
         }
         const nextSteering = event.steering as string[];
         const nextFollowUp = event.followUp as string[];
-        // Pi's public queue bookkeeping matches text, steering first. Identical
-        // text in both queues is ambiguous even if it is later cleared.
         for (const text of [...steering, ...nextSteering]) {
           if (followUp.includes(text) || nextFollowUp.includes(text)) {
             if (ambiguous.size >= 1024) overflow = true;

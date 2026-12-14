@@ -7,6 +7,7 @@ import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuFixedAnchor,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
@@ -22,15 +23,11 @@ import { Pin } from 'lucide-react';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-// Keep CSS source assertions independent of Git's platform-specific checkout line endings.
 const globals = readFileSync(resolve(__dirname, '../../../styles/globals.css'), 'utf8').replace(
   /\r\n?/g,
   '\n',
 );
 
-// jsdom has no layout, so every row reports a zero rect; these tests cover the
-// behaviour that does not depend on geometry (target row, layer, a11y); the
-// nearest-row test stubs the boxes it needs.
 class ResizeObserverStub {
   observe() {}
   unobserve() {}
@@ -107,7 +104,6 @@ const rowIndex = (name: string) =>
 async function key(k: string) {
   await act(async () => {
     fireEvent.keyDown(document.activeElement ?? menu(), { key: k });
-    // Radix roving focus moves focus on the next task.
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
 }
@@ -151,8 +147,6 @@ describe('shared dropdown menu glide highlight', () => {
     expect(screen.queryByRole('menu', { name: 'Move' })).toBeNull();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Move' }));
     const submenu = await screen.findByRole('menu', { name: 'Move' });
-    // A nested submenu was clipped by the parent's glass/overflow. This unit
-    // regression checks the actual SubContent DOM boundary after opening it.
     expect(parentMenu.contains(submenu)).toBe(false);
     expect(document.body.contains(submenu)).toBe(true);
     expect(submenu.contains(screen.getByRole('menuitem', { name: 'Cindy' }))).toBe(true);
@@ -177,7 +171,6 @@ describe('shared dropdown menu glide highlight', () => {
     await key('ArrowDown');
     expect(layer.dataset.row).toBe(String(rowIndex('Name')));
     await key('ArrowDown');
-    // Separators only group visually: no second layer, no fade-out, still a slide.
     expect(layers()).toEqual([layer]);
     expect(layer.dataset.row).toBe(String(rowIndex('Show in Finder')));
     expect(layer.style.opacity).toBe('1');
@@ -187,7 +180,6 @@ describe('shared dropdown menu glide highlight', () => {
   it('picks the nearest row anywhere in the panel, including the separator strip', () => {
     render(<GroupedMenu />);
     const panel = menu();
-    // Panel 0–110px; rows Date 4–36, Name 36–68, separator 68–77, Show in Finder 77–109.
     const boxes: Record<string, [number, number]> = {
       Date: [4, 36],
       Name: [36, 68],
@@ -209,6 +201,14 @@ describe('shared dropdown menu glide highlight', () => {
     const name = String(rowIndex('Name'));
     const finder = String(rowIndex('Show in Finder'));
     expect(seen).toEqual([name, name, name, name, finder, finder]);
+    vi.spyOn(screen.getByRole('menuitem', { name: 'Name' }), 'getBoundingClientRect')
+      .mockReturnValue(DOMRect.fromRect({ x: 0, y: 36, width: 160, height: 32 }));
+    vi.spyOn(screen.getByRole('menuitem', { name: 'Show in Finder' }), 'getBoundingClientRect')
+      .mockReturnValue(DOMRect.fromRect({ x: 160, y: 36, width: 40, height: 32 }));
+    fireEvent.pointerMove(panel, { clientX: 180, clientY: 50 });
+    expect(layer.dataset.row).toBe(finder);
+    fireEvent.pointerMove(panel, { clientX: 80, clientY: 50 });
+    expect(layer.dataset.row).toBe(name);
     expect(layers()).toEqual([layer]);
   });
 
@@ -222,7 +222,6 @@ describe('shared dropdown menu glide highlight', () => {
     await key('End');
     await key('ArrowUp');
     expect(document.activeElement?.textContent).toBe('Custom');
-    // No second highlight on top of the caller's own focus background.
     expect(visibleLayer()).toBeUndefined();
   });
 
@@ -274,7 +273,6 @@ describe('shared dropdown menu glide highlight', () => {
   it('keeps one text colour on hover and moves data-menu-active with the highlight', async () => {
     render(<Menu />);
     const rename = screen.getByRole('menuitem', { name: 'Rename' });
-    // Only the weight changes on hover, not the colour.
     expect(rename.className).not.toContain('--menu-row-text');
     expect(rename.className).not.toContain('text-tertiary');
     expect(rename.className).toContain('duration-[var(--motion-instant)]');
@@ -334,8 +332,6 @@ describe('shared dropdown menu glide highlight', () => {
     for (const state of ['menu-active', 'highlighted', 'state=checked', 'state=open'])
       expect(rename.className).toContain(`data-[${state}]:font-medium`);
     expect(rename.className).toContain('transition-[background-color,font-weight]');
-    // The label keeps textContent (typeahead, accessible name) and carries an invisible,
-    // zero-height 500-weight copy in ::after that fixes its width.
     expect(rename.textContent).toBe('Rename');
     const label = rename.querySelector<HTMLElement>('[data-menu-label]')!;
     expect(label.dataset.menuLabel).toBe('Rename');
@@ -351,7 +347,6 @@ describe('shared dropdown menu glide highlight', () => {
     const checked = screen.getByRole('menuitemcheckbox', { name: 'Show details' });
     expect(checked.getAttribute('data-state')).toBe('checked');
     expect(checked.className).toContain('data-[state=checked]:font-medium');
-    // Typeahead still matches the visible label.
     await key('d');
     expect(document.activeElement?.textContent).toBe('Duplicate');
   });
@@ -376,7 +371,6 @@ describe('shared dropdown menu glide highlight', () => {
     const nested = screen
       .getAllByRole('menuitem')
       .find((el) => el.textContent === 'Long nameNested')!;
-    // A truncating span keeps its text inline and reserves the 500 width in its own ::after.
     const truncating = nested.querySelector<HTMLElement>('.truncate')!;
     expect(truncating.querySelector('[data-menu-label]')).toBeNull();
     expect(truncating.dataset.menuLabel).toBe('Long name');
@@ -406,8 +400,6 @@ describe('shared dropdown menu glide highlight', () => {
     expect(icon('Default icon').hasAttribute('data-menu-icon-stroke')).toBe(false);
     expect(icon('Default icon').getAttribute('stroke-width')).toBe('2');
     expect(icon('Explicit icon').hasAttribute('data-menu-icon-stroke')).toBe(true);
-    // The stroke rule lives in globals.css, scoped to shared rows and default-width icons;
-    // non-option blocks (menuSkipAttrs, data-menu-row="skip") keep their stroke.
     expect(globals).toMatch(
       /\[data-menu-row\]:not\(\[data-menu-row='skip'\]\) svg\.lucide\[stroke-width='2'\]:not\(\[data-menu-icon-stroke\]\) \{\s*stroke-width: 1\.5;\s*transition: stroke-width var\(--motion-instant\) var\(--motion-ease-out\);/,
     );
@@ -427,7 +419,6 @@ describe('shared dropdown menu glide highlight', () => {
       "[data-platform='win32'][data-theme='cindy-dark'] .bg-\\[var\\(--cmd-palette-bg\\)\\] {",
     );
     expect(glass).toBeGreaterThan(0);
-    // The Windows exception comes after (and is more specific than) the glass rule.
     expect(win).toBeGreaterThan(glass);
     expect(globals.slice(win, win + 200)).toMatch(
       /background: var\(--cmd-palette-bg\);\s*backdrop-filter: none;\s*-webkit-backdrop-filter: none;/,
@@ -475,7 +466,6 @@ describe('shared dropdown menu glide highlight', () => {
   it('keeps the same grey layer under a danger row, by pointer path or keyboard', async () => {
     render(<Menu />);
     const [layer] = layers();
-    // No light error fill; only the danger text is red.
     expect(layer.className).toContain('bg-sidebar-item-hover');
     expect(layer.className).not.toContain('error-bg');
     const remove = screen.getByRole('menuitem', { name: 'Delete' });
@@ -499,11 +489,9 @@ describe('shared dropdown menu glide highlight', () => {
     );
     const release = lockMenuWidth(panel);
     expect(panel.style.width).toBe('203.4px');
-    // Hover never re-measures: attribute / style changes on rows are ignored.
     natural = '205px';
     panel.setAttribute('data-anything', '1');
     expect(panel.style.width).toBe('203.4px');
-    // Rows or text changing re-measure from the natural width.
     const row = document.createElement('div');
     panel.append(row);
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -513,7 +501,6 @@ describe('shared dropdown menu glide highlight', () => {
     expect(panel.style.width).toBe('190px');
     release();
     expect(panel.style.width).toBe('');
-    // A caller-set inline width stays in charge.
     panel.style.width = '300px';
     lockMenuWidth(panel)();
     expect(panel.style.width).toBe('300px');
@@ -530,8 +517,6 @@ describe('shared dropdown menu glide highlight', () => {
         </DropdownMenuContent>
       </DropdownMenu>,
     );
-    // Sidebar menus pass only a width now; the untyped shadow-[var(--shadow-menu)] (a
-    // Tailwind shadow colour, no shadow) can no longer replace the shared default.
     const cls = menu().className;
     expect(cls).toContain('shadow-[shadow:var(--shadow-menu)]');
     expect(cls).not.toContain('shadow-[var(--shadow-menu)]');
@@ -546,7 +531,6 @@ describe('shared dropdown menu glide highlight', () => {
   });
 
   it('places the layer in layout px while the open animation scales the panel', () => {
-    // Panel laid out at 200×100, drawn at half size from (100, 50) mid-animation.
     const panel = document.createElement('div');
     panel.setAttribute('data-menu-panel', '');
     const layer = document.createElement('span');
@@ -562,7 +546,6 @@ describe('shared dropdown menu glide highlight', () => {
     size(panel, 200, 100);
     size(row, 188, 32);
     vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 50, 100, 50));
-    // Row at layout (6, 40) → drawn at (103, 70), 94×16.
     vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(103, 70, 94, 16));
     const detach = attachMenuHighlight(panel, layer, {
       current: (rows) => rows.find((r) => r.hasAttribute('data-highlighted')),
@@ -574,8 +557,25 @@ describe('shared dropdown menu glide highlight', () => {
     panel.remove();
   });
 
-  // #9687: the model picker inserts a cross-engine warning above the same open row.
-  // Unit tier: existing placement tests only covered the initial box, not a later layout.
+  it('removes the detached row highlight geometry when the model list changes', async () => {
+    const panel = document.createElement('div');
+    const layer = document.createElement('span');
+    const row = document.createElement('div');
+    row.setAttribute('data-menu-row', '');
+    panel.append(layer, row);
+    document.body.append(panel);
+    vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200, 400));
+    vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 1600, 200, 50));
+    const detach = attachMenuHighlight(panel, layer, { current: () => row.isConnected ? row : null });
+    try {
+      expect(layer.style.transform).toContain('1600px');
+      await act(async () => { row.remove(); });
+      expect(layer.style.opacity).toBe('0');
+      expect(layer.style.transform).toBe('');
+      expect(layer.style.height).toBe('0px');
+    } finally { detach(); panel.remove(); }
+  });
+
   it('repositions the same active row when content is inserted and removed above it', async () => {
     const panel = document.createElement('div');
     panel.setAttribute('data-menu-panel', '');
@@ -646,7 +646,6 @@ describe('shared dropdown menu glide highlight', () => {
     try {
       flush();
       expect(layer.style.transform).toBe('translate(8px, 40px)');
-      // A previous row grows; later the active row itself grows. Neither replaces DOM.
       expect(targets.has(preceding)).toBe(true);
       expect(targets.has(row)).toBe(true);
       expect(targets.has(layer)).toBe(false);
@@ -710,11 +709,9 @@ describe('shared dropdown menu glide highlight', () => {
     const styles = vi.spyOn(window, 'getComputedStyle');
     for (const y of [10, 20, 30, 40, 50])
       fireEvent.pointerMove(panel, { clientX: 100, clientY: y });
-    // Five moves inside one frame schedule a single update.
     expect(frames).toHaveLength(1);
     flush();
     expect(layer.dataset.row).toBe(String(rowIndex('Name')));
-    // Computed-style reads of the rows' clipping-ancestor candidates (inside the panel).
     const ancestorReads = () =>
       styles.mock.calls.filter(
         ([el]) =>
@@ -727,7 +724,176 @@ describe('shared dropdown menu glide highlight', () => {
     for (const y of [80, 90, 100]) fireEvent.pointerMove(panel, { clientX: 100, clientY: y });
     flush();
     expect(layer.dataset.row).toBe(String(rowIndex('Show in Finder')));
-    // Clipping ancestors are cached: later frames read no computed styles.
     expect(ancestorReads()).toBe(firstFrame);
+  });
+
+  it('closes on outside click without triggering underlying buttons, while keeping body unlocked and honoring explicit modal props', () => {
+    const onOutsideClick = vi.fn();
+    const onOutsidePointerDown = vi.fn();
+    const onOutsideContextMenu = vi.fn();
+    const onItemSelect = vi.fn();
+
+    const { unmount } = render(
+      <div>
+        <button
+          type="button"
+          onPointerDown={onOutsidePointerDown}
+          onClick={onOutsideClick}
+          onContextMenu={onOutsideContextMenu}
+        >
+          Outside Action
+        </button>
+        <DropdownMenu defaultOpen>
+          <DropdownMenuTrigger>Open</DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <DropdownMenuItem onSelect={onItemSelect}>First</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>,
+    );
+    expect(screen.getByRole('menu')).toBeTruthy();
+    expect(document.body.style.pointerEvents).toBe('');
+    expect(document.body.getAttribute('data-scroll-locked')).toBeNull();
+
+    const outsideBtn = screen.getByRole('button', { name: 'Outside Action' });
+    fireEvent.pointerDown(outsideBtn, { button: 0 });
+    fireEvent.mouseDown(outsideBtn, { button: 0 });
+    fireEvent.mouseUp(outsideBtn, { button: 0 });
+    fireEvent.click(outsideBtn, { button: 0 });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(onOutsidePointerDown).not.toHaveBeenCalled();
+    expect(onOutsideClick).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(outsideBtn, { button: 0 });
+    fireEvent.click(outsideBtn, { button: 0 });
+    expect(onOutsidePointerDown).toHaveBeenCalledTimes(1);
+    expect(onOutsideClick).toHaveBeenCalledTimes(1);
+    unmount();
+
+    onOutsideContextMenu.mockClear();
+    const rightClickView = render(
+      <div>
+        <button type="button" onContextMenu={onOutsideContextMenu}>
+          Another Row
+        </button>
+        <DropdownMenu defaultOpen>
+          <DropdownMenuTrigger>Open</DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <DropdownMenuItem>Item</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>,
+    );
+    const anotherRow = screen.getByRole('button', { name: 'Another Row' });
+    fireEvent.pointerDown(anotherRow, { button: 2 });
+    fireEvent.contextMenu(anotherRow);
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(onOutsideContextMenu).toHaveBeenCalledTimes(1);
+    rightClickView.unmount();
+
+    onOutsideClick.mockClear();
+    const explicitNonModal = render(
+      <div>
+        <button type="button" onClick={onOutsideClick}>
+          Outside NonModal
+        </button>
+        <DropdownMenu defaultOpen modal={false}>
+          <DropdownMenuTrigger>Open non-modal</DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <DropdownMenuItem>Item</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Outside NonModal' }));
+    expect(onOutsideClick).toHaveBeenCalledTimes(1);
+    explicitNonModal.unmount();
+
+    render(
+      <DropdownMenu defaultOpen modal>
+        <DropdownMenuTrigger>Open modal</DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <DropdownMenuItem>Modal item</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+    expect(screen.getByRole('menu')).toBeTruthy();
+    expect(document.body.style.pointerEvents).toBe('none');
+  });
+
+  it('blocks outside click-through even after a long press (>500ms) and releases cleanly afterward', () => {
+    vi.useFakeTimers();
+    try {
+      const onOutsideClick = vi.fn();
+      const onOutsideMouseUp = vi.fn();
+      const view = render(
+        <div>
+          <button type="button" onMouseUp={onOutsideMouseUp} onClick={onOutsideClick}>
+            Long Press Target
+          </button>
+          <DropdownMenu defaultOpen>
+            <DropdownMenuTrigger>Open</DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <DropdownMenuItem>First</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>,
+      );
+      const target = screen.getByRole('button', { name: 'Long Press Target' });
+      fireEvent.pointerDown(target, { button: 0 });
+      fireEvent.mouseDown(target, { button: 0 });
+      expect(screen.queryByRole('menu')).toBeNull();
+
+      vi.advanceTimersByTime(1500);
+      fireEvent.pointerUp(target, { button: 0 });
+      fireEvent.mouseUp(target, { button: 0 });
+      fireEvent.click(target, { button: 0 });
+      expect(onOutsideMouseUp).not.toHaveBeenCalled();
+      expect(onOutsideClick).not.toHaveBeenCalled();
+
+      fireEvent.pointerDown(target, { button: 0 });
+      fireEvent.click(target, { button: 0 });
+      expect(onOutsideClick).toHaveBeenCalledTimes(1);
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('portals DropdownMenuFixedAnchor to document.body (or portalContainer) with viewport coordinates', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    try {
+      const { container, rerender } = render(
+        <DropdownMenu open>
+          <DropdownMenuFixedAnchor x={320} y={180} />
+          <DropdownMenuContent>
+            <DropdownMenuItem>Copy</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>,
+      );
+      const anchor = document.body.querySelector<HTMLElement>('[data-fixed-menu-anchor]');
+      expect(anchor).not.toBeNull();
+      expect(container.contains(anchor)).toBe(false);
+      expect(anchor!.parentElement).toBe(document.body);
+      expect(anchor!.style.position).toBe('fixed');
+      expect(anchor!.style.left).toBe('320px');
+      expect(anchor!.style.top).toBe('180px');
+
+      rerender(
+        <DropdownMenu open>
+          <DropdownMenuFixedAnchor x={40} y={55} portalContainer={host} />
+          <DropdownMenuContent portalContainer={host}>
+            <DropdownMenuItem>Copy</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>,
+      );
+      const customAnchor = host.querySelector<HTMLElement>('[data-fixed-menu-anchor]');
+      expect(customAnchor).not.toBeNull();
+      expect(customAnchor!.style.left).toBe('40px');
+      expect(customAnchor!.style.top).toBe('55px');
+    } finally {
+      host.remove();
+    }
   });
 });

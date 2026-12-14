@@ -163,8 +163,6 @@ describe('legacy bare instance reclaim', () => {
   });
 });
 
-// Unit regression: confirmation must keep market identity as well as package
-// identity. Legacy receipts also require approved/stored manifest identities.
 describe('namespace confirmation evidence', () => {
   it.each([
     'matching', 'no-digest', 'changed-content', 'changed-approval', 'not-migrated', 'duplicate', 'other-org',

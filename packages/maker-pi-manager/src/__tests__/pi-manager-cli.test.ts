@@ -1,19 +1,5 @@
-/**
- * pi-manager CLI 层测试(轮 17 H-1:bin/pi-manager.ts 此前 0% 覆盖)。
- *
- * 测 parseArgs / splitFlag / printVersion / stripSensitiveEnv 的纯逻辑;
- * runDaemon/runBridge/selfDetach 是进程级(daemon 生命周期由集成测试覆盖)。
- *
- * 注意:
- * - 模块顶层有 void main(), import 时 process.argv 是 vitest → 走 help 分支
- *   printHelp + process.exit(0) —— 先拦 process.exit 防测试进程退出。
- * - parseArgs 的未知 flag 分支会 process.exit(2) —— 同样拦截断言。
- * - stripSensitiveEnv 直接改 process.env, 每个用例后还原。
- */
-
 import { describe, expect, it, vi, afterEach, beforeEach } from 'vitest';
 
-// 拦 process.exit:模块 import 时的 main() 会调 exit, 测试内未知 flag 也调。
 const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
 
 import {
@@ -119,7 +105,6 @@ describe('stripSensitiveEnv', () => {
   });
 
   afterEach(() => {
-    // 还原全部 env(测试可能删除键)
     process.env = { ...savedEnv };
   });
 
@@ -142,7 +127,7 @@ describe('stripSensitiveEnv', () => {
   it('strips bare credential keys by exact match (round 4 MEDIUM #7)', () => {
     process.env.API_KEY = 'sk-123';
     process.env.TOKEN = 'abc';
-    process.env.HOME = '/home/u'; // 不应被剥
+    process.env.HOME = '/home/u';
 
     const stripped = stripSensitiveEnv();
 
@@ -155,7 +140,7 @@ describe('stripSensitiveEnv', () => {
   it('strips suffix keys (_SECRET / _TOKEN / _AUTH) — deep-review 5 L-3', () => {
     process.env.MY_SECRET = 's3cr3t';
     process.env.MY_API_TOKEN = 'tok';
-    process.env.ENABLE_AUTH = 'true'; // _AUTH 后缀会误剥(已知过度保守, 断言现状)
+    process.env.ENABLE_AUTH = 'true';
 
     const stripped = stripSensitiveEnv();
 

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
+import fc from 'fast-check';
 import { Editor, Node } from '@tiptap/core';
 import Document from '@tiptap/extension-document';
 import Paragraph from '@tiptap/extension-paragraph';
@@ -11,6 +12,7 @@ import {
   ComposerBulletList,
   ComposerListItem,
   ComposerOrderedList,
+  handleComposerListEnter,
   handleStructuredListBackspace,
   handleStructuredListBreak,
   isTopLevelBlockSelection,
@@ -23,6 +25,7 @@ import {
 } from '@/components/new-chat/composerContentSerialization';
 import { parseChatQuoteSegments } from '@/lib/chatQuotes';
 import { COMPOSER_QUOTE_NODE_TYPE } from '@/lib/composerQuoteDocument';
+import { normalizeComposerDocumentJSON, plainTextToComposerDocument } from '@/lib/composerListDocument';
 
 const TestMentionChip = Node.create({
   name: 'mentionChip',
@@ -179,7 +182,7 @@ describe('composer structured list input rules', () => {
     expect(editor.state.doc.firstChild?.textContent).toBe('  - ');
   });
 
-  it.each(['0. ', '0001. '])('keeps %s as plain text', (typed) => {
+  it.each(['0. ', '0001. ', '123、', '324325、'])('keeps %s as plain text', (typed) => {
     const editor = makeEditor();
 
     typeThroughInputRules(editor, typed);
@@ -270,6 +273,82 @@ describe('composer structured list input rules', () => {
       ]);
     },
   );
+
+  it.each([
+    { afterIntro: false, existingItemText: '', followingText: '后面的正文' },
+    { afterIntro: true, existingItemText: '第一项', followingText: '后面的正文' },
+    { afterIntro: true, existingItemText: '', followingText: '' },
+  ])('keeps the following line outside a list (afterIntro=$afterIntro, text=$followingText)', ({
+    afterIntro,
+    existingItemText,
+    followingText,
+  }) => {
+    const intro = '说明';
+    const firstItem = '第一项';
+    const editor = makeEditor({
+      type: 'doc',
+      content: [{
+        type: 'paragraph',
+        content: [
+          ...(afterIntro ? [{ type: 'text', text: intro }, { type: 'hardBreak' }] : []),
+          ...(existingItemText ? [{ type: 'text', text: existingItemText }] : []),
+          { type: 'hardBreak' },
+          ...(followingText ? [{ type: 'text', text: followingText }] : []),
+        ],
+      }],
+    });
+    editor.commands.setTextSelection(afterIntro ? 2 + intro.length : 1);
+    typeThroughInputRules(editor, '1、');
+    if (existingItemText) {
+      editor.commands.setTextSelection(editor.state.selection.from + existingItemText.length);
+    } else {
+      typeThroughInputRules(editor, firstItem);
+    }
+    const newline = () => handleComposerListEnter(
+      editor.view,
+      new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true }),
+      'enter',
+    );
+    expect(newline()).toBe(true);
+    typeThroughInputRules(editor, '第二项');
+    expect(newline()).toBe(true);
+    expect(newline()).toBe(true);
+
+    const { doc, selection } = editor.state;
+    const listIndex = afterIntro ? 1 : 0;
+    expect(doc.child(listIndex).type.name).toBe('orderedList');
+    expect(doc.child(listIndex).childCount).toBe(2);
+    expect(doc.child(listIndex).firstChild?.textContent).toBe(firstItem);
+    expect(selection.$from.depth).toBe(1);
+    expect(selection.$from.parent.textContent).toBe('');
+    expect(doc.lastChild?.type.name).toBe('paragraph');
+    expect(doc.lastChild?.textContent).toBe(followingText);
+    expect(doc.childCount).toBe(listIndex + 3);
+  });
+
+  it('continues structured lists on plain Enter in smart mode when multiline is active', () => {
+    const editor = makeEditor({
+      type: 'doc',
+      content: [
+        {
+          type: 'bulletList',
+          content: [
+            {
+              type: 'listItem',
+              content: [{ type: 'paragraph', content: [{ type: 'text', text: 'first' }] }],
+            },
+          ],
+        },
+      ],
+    });
+    selectDocumentEnd(editor);
+
+    const enter = new KeyboardEvent('keydown', { key: 'Enter' });
+    expect(handleComposerListEnter(editor.view, enter, 'smart', false)).toBe(false);
+    expect(handleComposerListEnter(editor.view, enter, 'smart', true)).toBe(true);
+    expect(editor.state.doc.firstChild?.type.name).toBe('bulletList');
+    expect(editor.state.doc.firstChild?.childCount).toBe(2);
+  });
 
   it('turns a marker after an empty hard-break paragraph following a list into structure', () => {
     const editor = makeEditor({
@@ -750,7 +829,7 @@ describe('composer live plain-list promotion', () => {
     expect(editor.state.doc.lastChild?.type.name).toBe('paragraph');
   });
 
-  it('keeps optional CJK spacing during live promotion', () => {
+  it('leaves a CJK ordinal row literal when it lands outside input rules', () => {
     const editor = makeEditor({
       type: 'doc',
       content: [
@@ -762,8 +841,8 @@ describe('composer live plain-list promotion', () => {
     });
     selectDocumentEnd(editor);
 
-    expect(promoteTrailingPlainListParagraph(editor.view)).toBe(true);
-    expect(serializeEditorContent(editor).text).toBe('3、 项目');
+    expect(promoteTrailingPlainListParagraph(editor.view)).toBe(false);
+    expect(editor.state.doc.firstChild?.type.name).toBe('paragraph');
   });
 
   it('does not promote a multiline paragraph as one list item', () => {
@@ -1822,7 +1901,6 @@ describe('composer structured list serialization', () => {
     }]);
   });
 
-  // 近况里点一条待办插进来的 chip：发出去要带稳定 Todo ID，不能被当成文件提及。
   it('serializes a teammate Todo chip as a structured reference carrying its id', () => {
     const href = 'cindy://bot-todo/bot-1/todo-7';
     const editor = makeEditor({
@@ -1849,5 +1927,73 @@ describe('composer structured list serialization', () => {
       todoId: 'todo-7',
       title: '回 [MagicLizi] 的邮件',
     }]);
+  });
+});
+
+describe('properties from fix history', () => {
+  const sep = fc.constantFrom(' ', '  ', '\t');
+  const body = fc.constantFrom('', 'a', '中文 x', 'b  c', '`x`', '[ ] task');
+  const line = fc.oneof(
+    fc.tuple(fc.constantFrom('-', '+', '*', '•'), sep, body).map(([m, s, b]) => `${m}${s}${b}`),
+    fc.tuple(fc.oneof(fc.integer({ min: 1, max: 12 }), fc.integer({ min: 1, max: 999_999_999 })), fc.constantFrom('.', ')'), sep, body)
+      .map(([n, m, s, b]) => `${n}${m}${s}${b}`),
+    fc.tuple(fc.integer({ min: 1, max: 300 }), fc.constantFrom('', ' ', '中文')).map(([n, b]) => `${n}、${b}`),
+    fc.constantFrom('', 'plain', '中文 段落', '```', '```ts', '~~~', '  - nested', '   1. nested', '1.5 is a number', '-x', '\u200b', '#1 item', '> quote'),
+  );
+  const sendable = (lines: string[]) => {
+    const text = lines.join('\n');
+    return text.trimStart() === text && (text.trimEnd() === text || /^(?:[-+*•]|[1-9]\d{0,8}[.)])[ \t]+$/.test(lines.at(-1)!));
+  };
+  const hardBreakDoc = (lines: string[]) => {
+    const content: Record<string, unknown>[] = [];
+    lines.forEach((l, i) => {
+      if (i > 0) content.push({ type: 'hardBreak' });
+      if (l) content.push({ type: 'text', text: l });
+    });
+    return { type: 'doc', content: [{ type: 'paragraph', ...(content.length ? { content } : {}) }] };
+  };
+
+  it('pasted or restored text round-trips byte-for-byte through the structured editor', () => {
+    const editor = makeEditor();
+    fc.assert(
+      fc.property(fc.array(line, { minLength: 1, maxLength: 6 }), fc.boolean(), (lines, asDraft) => {
+        fc.pre(sendable(lines));
+        const text = lines.join('\n');
+        editor.commands.setContent(asDraft ? normalizeComposerDocumentJSON(hardBreakDoc(lines)) : plainTextToComposerDocument(text));
+        expect(serializeEditorContent(editor).text).toBe(text);
+      }),
+      { seed: 0x3d01, numRuns: 250 },
+    );
+  });
+
+  it('Enter on an item that renders nothing exits the list like an empty item', () => {
+    const editor = makeEditor();
+    const invisible = fc
+      .array(fc.constantFrom(' ', '\t', '\u00a0', '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff', '\u00ad'), { minLength: 1, maxLength: 4 })
+      .map((c) => c.join(''));
+    fc.assert(
+      fc.property(fc.constantFrom('bulletList', 'orderedList'), invisible, (listType, text) => {
+        editor.commands.setContent({
+          type: 'doc',
+          content: [{ type: listType, content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] }] }],
+        });
+        selectDocumentEnd(editor);
+        expect(handleStructuredListBreak(editor.view)).toBe(true);
+        expect(editor.getJSON().content).toEqual([{ type: 'paragraph' }]);
+      }),
+      { seed: 0x3d02, numRuns: 60 },
+    );
+  });
+
+  it('typing N、 builds a list exactly for ordinals 1–99', () => {
+    const editor = makeEditor();
+    fc.assert(
+      fc.property(fc.oneof(fc.integer({ min: 1, max: 120 }), fc.integer({ min: 1, max: 999_999_999 })), (n) => {
+        editor.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] });
+        typeThroughInputRules(editor, `${n}、`);
+        expect([n, editor.state.doc.firstChild?.type.name]).toEqual([n, n <= 99 ? 'orderedList' : 'paragraph']);
+      }),
+      { seed: 0x3d03, numRuns: 60 },
+    );
   });
 });

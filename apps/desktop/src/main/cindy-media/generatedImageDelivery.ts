@@ -7,22 +7,22 @@ import {
   REMOTE_AGENT_READ_MAX_BYTES,
 } from '@cindy/device-link';
 import { sessions, messages } from '../localDb/schema';
-import { broadcastMessageRow, createMessage } from '../localDb/ipc/messages';
 import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap';
+import type { DataOwnerBroadcastScope } from '../device-link/broadcastTapCore';
+import type { AgentMeta, Message, MessageRole } from '../../renderer/lib/ccAgent.types';
 import {
-  captureGeneratedImageStorage,
   generatedImageErrorCode,
-  releaseGeneratedImageUpstream,
-} from './generatedImageStorage';
+  type GeneratedImageInvoke,
+  type GeneratedImageStorageScope,
+} from './generatedImageStorageCore';
 import {
   generatedImageId,
   initialGeneratedImageRecord,
   type GeneratedImageCleanup,
   type GeneratedImageRecord,
 } from './generatedImageJournal';
-import { commitChatImageUrls } from './chatAttachments';
-import { MAX_GENERATED_IMAGE_BYTES } from './generatedMedia';
-import { t } from '../i18n.desktop';
+import type { LedgerDb } from './ledger';
+import { MAX_GENERATED_IMAGE_BYTES } from './generatedImageBytes';
 
 const taskFields = {
   id: sessions.id,
@@ -33,10 +33,51 @@ const taskFields = {
   workingDir: sessions.workingDir,
 };
 
-/** Additive journal metadata: old share aliases meant O, never a dynamic executor. */
 type LegacyImageOrigin = { legacyOwnerRoute?: string };
 
-export interface GeneratedImageDeliveryDeps {
+export interface GeneratedImageDeliveryPlatform {
+  captureGeneratedImageStorage(): GeneratedImageStorageScope;
+  releaseGeneratedImageUpstream(
+    storage: GeneratedImageStorageScope,
+    record: GeneratedImageRecord,
+    invoke: GeneratedImageInvoke,
+  ): Promise<void>;
+  createMessage(
+    sessionId: string,
+    body: {
+      clientId: string;
+      role: MessageRole;
+      content: unknown;
+      toolUseId?: string;
+      agentMeta?: AgentMeta | null;
+      agentKind?: 'cc' | 'codex' | 'pi' | null;
+      createdAt?: number;
+    },
+    opts: {
+      beforePublish?: () => Promise<void>;
+      deferMediaRefs?: boolean;
+      broadcastOwnerScope?: DataOwnerBroadcastScope | null;
+      shouldBroadcast?: () => boolean;
+    },
+  ): Promise<Message>;
+  broadcastMessageRow(
+    sessionId: string,
+    msg: Message,
+    ownerScope?: DataOwnerBroadcastScope | null,
+  ): void;
+  commitChatImageUrls(
+    params: {
+      sessionId: string;
+      urls: string[];
+      originKind?: 'user' | 'tool';
+      assertStillValid?: () => Promise<void>;
+    },
+    db?: LedgerDb,
+  ): Promise<{ committed: number; skipped: number; failed: number }>;
+  t(key: string): string;
+}
+
+export interface GeneratedImageDeliveryDeps extends GeneratedImageDeliveryPlatform {
   invoke(
     deviceId: string,
     channel: string,
@@ -44,11 +85,8 @@ export interface GeneratedImageDeliveryDeps {
     options?: { preSend?: () => void },
   ): Promise<{ ok: boolean; result?: unknown }>;
   publish(sessionId: string, event: AgentEvent, persistId: string, resolvedContent?: string): void;
-  /** Live routing is evidence of the image's source, not authorization for later access. */
   liveSharedTaskTarget?(sessionId: string, ownerRoute: string): string | null;
-  /** Locate the durable task and acquire a fresh, task-scoped executor lease. */
   authorizeSharedTaskHistory?(sessionId: string, ownerRoute: string): Promise<string>;
-  /** Resolve the share's original O identity; O enforces its existing guest/task access. */
   resolveSharedOwnerTarget?(ownerRoute: string): Promise<string>;
   readSource?(
     sessionId: string,
@@ -57,19 +95,26 @@ export interface GeneratedImageDeliveryDeps {
   ): Promise<{ buffer: Buffer; mimeType: string }>;
 }
 
-/**
- * One delivery attempt. `published` resolves with the tool events it published
- * live (or `[]` when it published none) as soon as they are broadcast, without
- * waiting for receipts or source release; it never rejects.
- */
 export interface GeneratedImageDeliveryRun {
   readonly completion: Promise<void>;
   readonly published: Promise<readonly AgentEvent[]>;
 }
 
-/** Deliberately has no Agent.send/imagegen dependency. Every retry reuses an existing artifact. */
 export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
   const inFlight = new Map<string, GeneratedImageDeliveryRun>();
+  const captureGeneratedImageStorage = () => deps.captureGeneratedImageStorage();
+  const releaseGeneratedImageUpstream: GeneratedImageDeliveryPlatform['releaseGeneratedImageUpstream'] =
+    (storage, record, invoke) => deps.releaseGeneratedImageUpstream(storage, record, invoke);
+  const createMessage: GeneratedImageDeliveryPlatform['createMessage'] = (sessionId, body, opts) =>
+    deps.createMessage(sessionId, body, opts);
+  const broadcastMessageRow: GeneratedImageDeliveryPlatform['broadcastMessageRow'] = (
+    sessionId,
+    msg,
+    ownerScope,
+  ) => deps.broadcastMessageRow(sessionId, msg, ownerScope);
+  const commitChatImageUrls: GeneratedImageDeliveryPlatform['commitChatImageUrls'] = (params, db) =>
+    deps.commitChatImageUrls(params, db);
+  const t = (key: string) => deps.t(key);
 
   async function authorizeSource(sessionId: string, source: string, assertCurrent: () => void) {
     assertCurrent();
@@ -80,8 +125,6 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
     const target = await deps.authorizeSharedTaskHistory(sessionId, ownerRoute);
     assertCurrent();
     const authorizedPeer = parseProviderSharePeer(target);
-    // A remembered executor may not be replaced by O (or another member), even when
-    // that machine would successfully acknowledge releasing an absent artifact.
     if (
       (peer && (peer.role !== 'host' || target !== source)) ||
       !authorizedPeer ||
@@ -206,7 +249,6 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
       offset = result.next;
       if (result.done === true) {
         if (offset !== result.bytes) throw new Error('INVALID_IMAGE');
-        // stage() performs the same byte/MIME validation as a live native event.
         const buffer = Buffer.concat(chunks, offset);
         if (createHash('sha256').update(buffer).digest('hex') !== expected.hash)
           throw new Error('INVALID_IMAGE');
@@ -215,11 +257,6 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
     }
   }
 
-  /**
-   * Start (or join) the delivery of one generated image. Live callers use
-   * `published` to hand the stored result to session listeners before the
-   * turn ends; recovery and retries only await `completion`.
-   */
   function start(
     sessionId: string,
     event: AgentEvent,
@@ -287,9 +324,6 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
       await cleanup(sessionId);
       return;
     }
-    // Never create another ambiguous share alias. Early direct events can precede
-    // live-handle registration; locate them before the first receipt is written.
-    // If O is unavailable, M keeps the recoverable artifact and no source is guessed.
     const existing = await storage.journal.read(scope, id);
     const source = existing
       ? existing.agentDeviceId
@@ -369,7 +403,6 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
           sourceReleased: true,
         }));
       } catch {
-        /* Retry the durable receipt on the next history load. */
       }
     }
 
@@ -431,7 +464,6 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
         },
       );
       await assertTask();
-      // Conditional update cannot rewrite a removed/rewound message or cross a task clear.
       const changed = await storage.snapshot.client.exec(
         `UPDATE messages SET content = ? WHERE session_id = ? AND client_id = ? AND role = 'tool_result'
          AND rewind_at IS NULL AND EXISTS (SELECT 1 FROM sessions WHERE id = ? AND status != 'deleted' AND cleared_at IS ?)`,
@@ -448,8 +480,6 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
         if (refs.failed || refs.committed + refs.skipped !== 1)
           throw new Error('MEDIA_PUBLISH_FAILED');
       }
-      // Idempotent createMessage returns the previous row without broadcasting on retry.
-      // Mobile consumes persisted row updates, so publish the committed content with its stable ID.
       broadcastMessageRow(sessionId, { ...resultMessage, content }, ownerScope);
       const useEvent: AgentEvent = {
         type: 'tool_use',
@@ -472,8 +502,6 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
       deps.publish(sessionId, useEvent, useClientId);
       deps.publish(sessionId, fullEvent, resultClientId, content);
       deps.publish(sessionId, summaryEvent, resultClientId, content);
-      // First publish wins: a later stored→failed fallback cannot retract what
-      // session listeners (IM / hook replies) already received.
       settlePublished([useEvent, fullEvent, summaryEvent]);
     }
 
@@ -516,7 +544,6 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
           if (!current || current.state === 'released') throw new Error('IMAGE_DELIVERY_RELEASED');
           return { ...current, state: 'stored', errorCode: undefined };
         });
-        // Cleanup failure cannot downgrade a durably published image.
       }
       await storage.unpin(scope, id).catch(() => undefined);
       await releaseSource(record);
@@ -535,7 +562,6 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
     }
   }
 
-  // Release-only enumeration: never passes an unknown artifact to the message writer.
   async function cleanupUnknown(receipt: GeneratedImageCleanup & LegacyImageOrigin) {
     const storage = captureGeneratedImageStorage();
     const origin = await historicalSource(receipt.sessionId, receipt, storage.assertCurrent);
@@ -564,7 +590,6 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
           generatedImageId(value.image) !== value.id
         )
           throw new Error('INVALID_IMAGE_DELIVERY');
-        // Legacy source images without an epoch cannot safely be ordered across a clear.
         const epoch = value.image.deliveryEpoch;
         if (
           !receipt.deleted &&
@@ -605,7 +630,6 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
       if (legacy) await cleanupUnknown(legacy).catch(() => undefined);
       try {
         const source = await currentSource(sessionId, session.agentDeviceId, storage.assertCurrent);
-        // Keep old O and new M enumeration receipts independent across a task clear.
         const scope = `cleanup:${sessionId}:${source}`;
         const receipt = await storage.journal.updateCleanup(scope, (previous) => ({
           ...previous,
@@ -618,7 +642,6 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
         }));
         await cleanupUnknown(receipt);
       } catch {
-        /* A later reconcile retries the cleared/deleted task without guessing its source. */
       }
       storage.assertCurrent();
     }
@@ -645,21 +668,21 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
             sourceReleased: true,
           }));
         } catch {
-          /* Retain the pending release receipt while the source is offline. */
         }
       }
     }
   }
 
-  async function recoverOnce(sessionId: string, imageId?: string) {
+  async function recoverOnce(sessionId: string, imageId: string | undefined, storage: ReturnType<typeof captureGeneratedImageStorage>) {
     await cleanup(sessionId);
-    const storage = captureGeneratedImageStorage();
+    storage.assertCurrent();
     const scope = `task:${sessionId}`;
     const records = await storage.journal.list(scope);
     if (imageId && !records.some((record) => record.id === imageId))
       throw new Error('MEDIA_SOURCE_MISSING');
     for (const record of records) {
       if (imageId && record.id !== imageId) continue;
+      storage.assertCurrent();
       if (record.state === 'stored' && (!record.agentDeviceId || record.sourceReleased)) {
         await storage.unpin(scope, record.id).catch(() => undefined);
         continue;
@@ -677,8 +700,6 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
       .where(eq(sessions.id, sessionId))
       .limit(1);
     if (!session?.agentDeviceId || session.status === 'deleted') return;
-    // Each stable result ID is checked by perform/assertTask. An unrelated tombstone or
-    // rewound row must not permanently disable recovery for all future paid outputs.
     const target = await authorizeSource(sessionId, session.agentDeviceId, storage.assertCurrent);
     for (const record of (await storage.journal.list(scope)) as Array<
       GeneratedImageRecord & LegacyImageOrigin
@@ -740,7 +761,7 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
     const key = `${storage.snapshot.clientEpoch}:${sessionId}:${imageId ?? ''}`;
     const existing = recoveries.get(key);
     if (existing) return existing;
-    const operation = recoverOnce(sessionId, imageId);
+    const operation = recoverOnce(sessionId, imageId, storage);
     recoveries.set(key, operation);
     try {
       await operation;
@@ -748,10 +769,12 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
       if (recoveries.get(key) === operation) recoveries.delete(key);
     }
   }
+  async function drainRecoveries() {
+    await Promise.allSettled([...recoveries.values()]);
+  }
   async function reconcile() {
     const storage = captureGeneratedImageStorage();
     const tasks = new Set<string>();
-    // A crash may precede the first image journal or cleanup receipt write.
     for (const session of await storage.db
       .select({ id: sessions.id })
       .from(sessions)
@@ -779,5 +802,5 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
       await cleanup(sessionId);
     }
   }
-  return { start, deliver, recover, cleanup, reconcile };
+  return { start, deliver, recover, cleanup, reconcile, drainRecoveries };
 }

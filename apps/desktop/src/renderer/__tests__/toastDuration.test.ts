@@ -1,15 +1,7 @@
-/**
- * toastDuration.test.ts
- * ---------------------------------------------------------------------------
- * warning 与 error 共用 8000ms 默认停留：警告常带操作指引，1.2s 读不完。
- * info / success 仍保持 1200ms。显式 duration 覆盖默认。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getToastSnapshot, toast } from '../lib/toast';
 
-/** 退出动画时长（与 lib/toast.ts 的 EXIT_ANIMATION_MS 对齐）+ 少量余量 */
 const EXIT_MS = 300 + 50;
 
 function item(id: string) {

@@ -4,7 +4,6 @@ import { unifiedModelKeyId } from '@cindy/model-providers';
 
 const matches = (models: string[], model: string) => models.some(id => unifiedModelKeyId(id) === unifiedModelKeyId(model));
 
-/** Member identity and the ledger are supplied by the authenticated host. */
 export function createMemberBudgetService(deps: {
   readPolicy(providerId: string, memberId: string): ProviderShareMemberBudget | null;
   readUsage(providerId: string, memberId: string): MemberTokenSnapshot;
@@ -21,7 +20,6 @@ export function createMemberBudgetService(deps: {
     return result;
   }
   function allows(providerId: string, model: string, memberId?: string): boolean {
-    // Owner and same-account calls never read a member policy or ledger.
     if (!memberId) return true;
     try {
       const policy = deps.readPolicy(providerId, memberId);

@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 
 import { isStrictCompatibleSchema } from '../strict-schema.js';
 
-/** 全必填 + additionalProperties:false 的最小合规对象 schema。 */
 function conforming(): Record<string, unknown> {
   return {
     type: 'object',
@@ -24,7 +23,6 @@ describe('isStrictCompatibleSchema', () => {
   it('存在 optional 字段(required 未覆盖全部 property)不合规 —— Edit 的 replace_all 形态', () => {
     const schema = conforming();
     (schema.properties as Record<string, unknown>).replace_all = { type: 'boolean' };
-    // required 仍是三个字段,replace_all 是 optional
     expect(isStrictCompatibleSchema(schema)).toBe(false);
   });
 
@@ -46,7 +44,6 @@ describe('isStrictCompatibleSchema', () => {
 
   it('缺 required 不合规(即使 properties 为空)', () => {
     expect(isStrictCompatibleSchema({ type: 'object', properties: {}, additionalProperties: false })).toBe(false);
-    // 空对象 + required:[] 合规
     expect(isStrictCompatibleSchema({
       type: 'object',
       properties: {},
@@ -76,7 +73,7 @@ describe('isStrictCompatibleSchema', () => {
     (schema.properties as Record<string, unknown>).nested = {
       type: 'object',
       properties: { a: { type: 'string' }, b: { type: 'string' } },
-      required: ['a'], // b 是 optional → 不合规
+      required: ['a'],
       additionalProperties: false,
     };
     (schema.required as string[]).push('nested');
@@ -88,7 +85,6 @@ describe('isStrictCompatibleSchema', () => {
       type: 'object',
       properties: {
         mode: { type: 'string', enum: ['a', 'b'] },
-        // 检查器有意要求每个节点显式带 type(保守面),裸 const 节点不合规
         tag: { type: 'string', const: 'fixed' },
         note: { type: ['string', 'null'], description: 'nullable' },
         list: { type: 'array', items: { type: 'string' } },

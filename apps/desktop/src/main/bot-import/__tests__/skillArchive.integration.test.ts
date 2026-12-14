@@ -9,10 +9,6 @@ import { importBotSkillDirectory } from '../../maker-ipc/botSkillStore.js';
 import { createImportBudget } from '../files.js';
 import { discoverImportSkills } from '../skills.js';
 
-// Integration #9583: real ciphertext/cleartext disk transfer above the former
-// per-file AND aggregate bounds. The unit smoke covers bounded chunks/recovery;
-// hundreds of MiB of disk I/O must not share its five-second CI deadline.
-// The separate tier is intentional; no unit assertion or size check is skipped.
 it('migrates a file and multiple Skills above 128 MiB, then restores without the source', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-large-import-'));
   const key = randomBytes(32);

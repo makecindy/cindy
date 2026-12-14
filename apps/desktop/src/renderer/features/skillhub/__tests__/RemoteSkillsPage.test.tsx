@@ -34,7 +34,6 @@ vi.mock('@/features/cc-agent/NewMakerDraftRoute', () => ({ NEW_MAKER_DRAFT_KEY: 
 vi.mock('@/lib/composerDraftStore', () => ({ plainTextToTiptapDoc: vi.fn(), saveDraft: vi.fn() }));
 vi.mock('@/state/newMakerDraft', () => ({ resetDraftWorkspaceTargets: vi.fn() }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
-// Local detail rendering has separate coverage; keep its production controls/executor here.
 vi.mock('../SkillhubDetailView', async () => {
   const { useEffect, useState } = await import('react');
   const { useSkillhubTarget } = await import('../SkillhubTargetContext');
@@ -112,13 +111,14 @@ const snapshot = (device: string) => ({
 });
 const requests = (action: string) =>
   mocks.invoke.mock.calls.filter((call) => call[2]?.[0]?.actionId === 'management:' + action);
-const page = (id = 'B', online = true, active = true) => (
+const page = (id = 'B', online = true, active = true, hideManagingNotice = false) => (
   <MemoryRouter initialEntries={['/skillhub/local']}>
     <RemoteSkillsPage
       key={id}
       device={{ deviceId: id, name: 'Computer ' + id }}
       online={online}
       active={active}
+      hideManagingNotice={hideManagingNotice}
     />
   </MemoryRouter>
 );
@@ -219,6 +219,19 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('full Skill Hub bound to the selected computer', () => {
+  it('keeps remote read failures in the remote notice without a local scan error', async () => {
+    const original = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (device, channel, args) => {
+      if (args[0].actionId === 'management:snapshot') throw new Error('remote unavailable');
+      return original(device, channel, args);
+    });
+    render(page());
+    fireEvent.click(screen.getByRole('radio', { name: 'skillhub.home.local' }));
+    await screen.findByText('skillhub.remote.readFailed');
+    expect(screen.queryByText('skillhub.home.scanFailed')).toBeNull();
+    expect(mocks.localScan).not.toHaveBeenCalled();
+  });
+
   it('shows original market cards/categories and target installed state together', async () => {
     render(page());
     await screen.findByText('Public skill');
@@ -235,6 +248,13 @@ describe('full Skill Hub bound to the selected computer', () => {
     expect(screen.getByText('settings.ghosts.remote.managingDescription')).toBeTruthy();
     expect(requests('snapshot')[0][2][0].input).toEqual({ installedOnly: true });
     expect(mocks.localScan).not.toHaveBeenCalled();
+  });
+  it('leaves the plain managing notice to the hosting page and keeps offline', async () => {
+    const ui = render(page('B', true, true, true));
+    await screen.findByText('Public skill');
+    expect(screen.queryByText('settings.ghosts.remote.managingDescription')).toBeNull();
+    ui.rerender(page('B', false, true, true));
+    expect(screen.getByText('settings.ghosts.remote.offlineNotice')).toBeTruthy();
   });
   it('paginates and sends category/search/organization filters to the selected Host', async () => {
     render(page());

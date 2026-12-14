@@ -1,43 +1,52 @@
-import { useContext, useEffect, useRef } from 'react';
+import { useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
+import { lazy, Suspense, useContext, useEffect, useRef, useState } from 'react';
 import { MainViewHistoryContext } from '@/contexts/MainViewHistoryContext';
 import { Outlet, useOutletContext, useParams, useLocation, useNavigate } from 'react-router-dom';
 
-import { useRegisterCCAgentSidebar } from '../cc-agent/useRegisterCCAgentSidebar';
-import { BotSettingsDrawer } from './BotSettingsDrawer';
-import { BotGroupSettingsDrawer } from './BotGroupSettingsDrawer';
+import { BotGroupRouteDetailContext, type BotGroupRouteDetail } from './botGroupRouteDetail';
 import { GroupMaskProvider } from './GroupMaskProvider';
+import { loadBotGroupSettingsDrawer, loadBotSettingsDrawer } from './botRoutePreload';
+import { BOT_GROUP_SETTINGS_PARAM } from './botGroupPresentation';
 import { useBotProfiles } from './botStore';
 import { useBotGroupSummary } from './botGroupStore';
 
-/**
- * 伙伴路由与任务共用同一个侧栏(伙伴段在置顶上方,2026-10-13 定稿):这里只注册
- * 任务侧栏,不再整栏切换成伙伴列表。设置抽屉仍挂在本布局,按自身路由自判开关。
- */
+const LazyBotSettingsDrawer = lazy(() =>
+  loadBotSettingsDrawer().then(({ BotSettingsDrawer }) => ({ default: BotSettingsDrawer })),
+);
+const LazyBotGroupSettingsDrawer = lazy(() =>
+  loadBotGroupSettingsDrawer().then(({ BotGroupSettingsDrawer }) => ({
+    default: BotGroupSettingsDrawer,
+  })),
+);
+
 export function BotsFeatureLayout() {
-  useRegisterCCAgentSidebar();
+  const focused = useSplitPaneFocus();
   const history = useContext(MainViewHistoryContext);
   const { botId, deviceId, groupId } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
   const bots = useBotProfiles();
   const selectedGroup = useBotGroupSummary(groupId ?? null);
-  const previousGroup = useRef(selectedGroup);
+  const [detail, setDetail] = useState<BotGroupRouteDetail | null>(null);
+  const showingDetail = detail !== null && detail.group.id === groupId;
+  const confirmed = showingDetail && detail.confirmed;
+  const displayedGroup = showingDetail ? detail.group : selectedGroup;
+  const previousGroup = useRef({ group: displayedGroup, confirmed });
   useEffect(() => {
     const previous = previousGroup.current;
-    previousGroup.current = selectedGroup;
-    // Both archive entry points refresh this summary. Only clear a group that
-    // became archived while selected; opening archived history stays supported.
-    if (selectedGroup?.archived && previous?.id === selectedGroup.id && !previous.archived) {
+    previousGroup.current = { group: displayedGroup, confirmed };
+    if (displayedGroup?.archived && previous.group?.id === displayedGroup.id && !previous.group.archived
+      && previous.confirmed) {
       navigate('/bots/list', { replace: true });
     }
-  }, [selectedGroup, navigate]);
+  }, [displayedGroup, confirmed, navigate]);
   useEffect(() => {
-    if (!history || deviceId || !botId || history.current.ignoredLocationKey === location.key) return;
+    if (!focused || !history || deviceId || !botId || history.current.ignoredLocationKey === location.key) return;
     const bot = bots.find(candidate => candidate.id === botId);
     if (bot && bot.status !== 'archived' && bot.status !== 'deleting') {
       history.current.lastBotId = bot.id;
     }
-  }, [history, botId, deviceId, bots, location.key]);
+  }, [focused, history, botId, deviceId, bots, location.key]);
   const shellContext = useOutletContext<{
     sidebarWidth?: number;
     rightSidebarCollapsed?: boolean;
@@ -46,7 +55,7 @@ export function BotsFeatureLayout() {
     setRightSidebarAvailable?: (available: boolean) => void;
     setRightSidebarSessionId?: (
       sessionId: string | null,
-      opts?: { initialCollapsed?: boolean; writeInitialCollapsedRecord?: boolean },
+      opts?: { initialCollapsed?: boolean; writeInitialCollapsedRecord?: boolean; subagentsAvailable?: boolean; partnerScope?: boolean },
     ) => void;
     setRightSidebarWorkdir?: (
       workdir: string,
@@ -54,13 +63,30 @@ export function BotsFeatureLayout() {
       deviceLinkDeviceId?: string | null,
     ) => void;
   } | null>();
+  const searchParams = new URLSearchParams(location.search);
+  const [botSettingsVisited, setBotSettingsVisited] = useState(false);
+  const [groupSettingsVisited, setGroupSettingsVisited] = useState(false);
+  if (focused && !botSettingsVisited && searchParams.get('settings') === '1') {
+    setBotSettingsVisited(true);
+  }
+  if (focused && !groupSettingsVisited && groupId && searchParams.get(BOT_GROUP_SETTINGS_PARAM) === '1') {
+    setGroupSettingsVisited(true);
+  }
   const content = (
-    <>
+    <BotGroupRouteDetailContext.Provider value={setDetail}>
       <Outlet context={shellContext} />
-      <BotSettingsDrawer />
-      <BotGroupSettingsDrawer />
-    </>
+      {focused && botSettingsVisited ? (
+        <Suspense fallback={null}>
+          <LazyBotSettingsDrawer />
+        </Suspense>
+      ) : null}
+      {focused && groupId && groupSettingsVisited ? (
+        <Suspense fallback={null}>
+          <LazyBotGroupSettingsDrawer detail={showingDetail ? detail.group : null} />
+        </Suspense>
+      ) : null}
+    </BotGroupRouteDetailContext.Provider>
   );
-  return groupId && new URLSearchParams(location.search).get('conversationKind') !== 'direct'
+  return groupId && searchParams.get('conversationKind') !== 'direct'
     ? <GroupMaskProvider groupId={groupId}>{content}</GroupMaskProvider> : content;
 }

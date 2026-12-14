@@ -91,6 +91,24 @@ describe('usage-limit reset continuation', () => {
   });
 });
 
+describe('network-recovery continuation', () => {
+  it('is its own row without reconnect attempt details', () => {
+    const presentation = getMobileAutoResumePresentation({
+      reason: 'network-recovery',
+      error: 'connect ECONNREFUSED 127.0.0.1:54620',
+      attempt: 1,
+      maxAttempts: 3,
+      sessionTotal: 1,
+    });
+    expect(presentation.info.networkRecovery).toBe(true);
+    expect(presentation.info.usageLimitReset).toBeUndefined();
+    expect(presentation.state).toBe('neutral');
+    expect(presentation.hasProgress).toBe(false);
+    expect(presentation.info.sessionTotal).toBeUndefined();
+    expect(presentation.canExpand).toBe(true);
+  });
+});
+
 
 describe('provider group computer switch', () => {
   it('reads the switch carried by a desktop auto-continue record', () => {

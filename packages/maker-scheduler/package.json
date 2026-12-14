@@ -9,10 +9,14 @@
   "exports": {
     ".": "./src/index.ts",
     "./cron": "./src/engine/cron.ts",
+    "./pr-trigger": "./src/pr-trigger.ts",
     "./types": "./src/types.ts",
     "./templates": "./src/builtin-templates.ts",
     "./template-engine": "./src/engine/template.ts",
-    "./webhook-formats": "./src/webhook-formats.ts"
+    "./webhook-formats": "./src/webhook-formats.ts",
+    "./plugin-events": "./src/plugin-events.ts",
+    "./github-item": "./src/github-item.ts",
+    "./precheck-transient": "./src/precheck-transient.ts"
   },
   "scripts": {
     "build": "tsc --noEmit",
@@ -28,6 +32,7 @@
     "@eslint/js": "^9.0.0",
     "@types/node": "*",
     "eslint": "^9.0.0",
+    "fast-check": "^4.11.0",
     "typescript": "^5.7.0",
     "typescript-eslint": "^8.0.0",
     "vitest": "^3.2.4"

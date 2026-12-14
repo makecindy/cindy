@@ -5,7 +5,6 @@ const format = "session-tag-catalog-v1";
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
 
-/** Per-request opt-in also works before link establishment. Old hosts ignore it. */
 export function requestSessionTagCatalog(
   payload: InvokePayload,
 ): InvokePayload {
@@ -19,7 +18,6 @@ export function requestSessionTagCatalog(
   return { ...payload, args };
 }
 
-/** Pack only the authorized result; never send unused directory entries. */
 export function encodeSessionTagCatalog(
   name: string | undefined,
   args: unknown[] | undefined,
@@ -32,9 +30,6 @@ export function encodeSessionTagCatalog(
     !Array.isArray(value)
   )
     return value;
-  // Index references preserve even differing snapshots of the same ID exactly.
-  // Numbering follows the snapshot text, not row order, so a task moving to the top
-  // does not renumber every other row (keeps repeated lists byte-stable for deltas).
   const byValue = new Map<string, unknown>();
   for (const row of value) {
     if (!record(row) || !Array.isArray(row.tags)) continue;
@@ -52,7 +47,6 @@ export function encodeSessionTagCatalog(
   return { format, sessions, tags };
 }
 
-/** Decode before consumers and before cached results are re-authorized. */
 export function decodeSessionTagCatalog(
   name: string | undefined,
   value: unknown,
@@ -90,7 +84,6 @@ export function decodeSessionTagCatalog(
   });
 }
 
-// These payloads contain host-owned settings. Never walk messages, tool results or content.
 const speedChannels = /^(?:local-db:(?:sessions|bots):|maker:(?:list-active$|get-new-maker-defaults$|new-maker-draft:changed$|model-favorites:|schedule:|session-model-pref:|session-sync$))/;
 const speedContainers = new Set([
   'sessions', 'session', 'items', 'value', 'patch', 'state', 'runtime',
@@ -99,7 +92,6 @@ const speedContainers = new Set([
   'capabilities', 'claudeCode', 'codex', 'pi',
 ]);
 
-/** Additive wire projection: old clients keep a boolean, new clients restore the exact tier. */
 export function encodeModelSpeedPayload(channel: string | undefined, value: unknown): unknown {
   return channel && speedChannels.test(channel) ? mapModelSpeed(value, false) : value;
 }

@@ -9,6 +9,7 @@ import {
   ownerDatabasePath,
   resolveHostDataDir,
   resolveHostRegion,
+  resolveHostAppDataDir,
 } from './profile-path.mjs';
 
 test('defaults to the global profile and reuses Desktop DB naming', () => {
@@ -19,6 +20,13 @@ test('defaults to the global profile and reuses Desktop DB naming', () => {
 test('accepts only explicit CN or global identities', () => {
   assert.equal(resolveHostRegion('cn'), 'cn');
   assert.throws(() => resolveHostRegion('dev'), /must be "cn" or "global"/);
+});
+
+test('a release answers its build region and refuses a CINDY_HOST_REGION of the other edition', () => {
+  assert.equal(resolveHostRegion(undefined, 'cn'), 'cn');
+  assert.equal(resolveHostRegion('cn', 'cn'), 'cn');
+  assert.throws(() => resolveHostRegion('global', 'cn'), /HOST_REGION_MISMATCH: this Cindy Host release is the cn edition, but CINDY_HOST_REGION is global/);
+  assert.throws(() => resolveHostRegion('cn', 'global'), /HOST_REGION_MISMATCH/);
 });
 
 test('explicit Host data dirs retain Desktop XDT_USER_DATA_DIR semantics', () => {
@@ -56,4 +64,14 @@ test('discovers a single-account profile and refuses to guess across accounts', 
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('the Host uses the app-data root passed by its launcher, refuses a relative one, and computes it otherwise', () => {
+  const passed = path.join(os.tmpdir(), 'cindy-passed-app-data');
+  assert.equal(resolveHostAppDataDir({ env: { CINDY_HOST_APP_DATA_DIR: passed, APPDATA: path.join(os.tmpdir(), 'other') } }), passed);
+  assert.equal(resolveHostDataDir({ env: { CINDY_HOST_APP_DATA_DIR: passed } }), path.join(passed, 'CindyHost', 'global'));
+  assert.throws(() => resolveHostAppDataDir({ env: { CINDY_HOST_APP_DATA_DIR: 'relative/app-data' } }), /must be an absolute directory/);
+  const computed = path.join(os.tmpdir(), 'cindy-computed-app-data');
+  assert.equal(resolveHostAppDataDir({ env: { APPDATA: computed } }), computed);
+  assert.equal(resolveHostAppDataDir({ env: { CINDY_HOST_APP_DATA_DIR: '', APPDATA: computed } }), computed);
 });

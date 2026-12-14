@@ -4,25 +4,35 @@ import type { HomeViewSession } from './homeViewSession';
 import { type HomeDisplayOrder } from './homeProjectOrder';
 export type { HomeDisplayOrder } from './homeProjectOrder';
 
-/** Keep existing rows in place, but always use their newest data. New rows append. */
+const isDeviceSection = (section: HomeSection) => section.key.startsWith('device:');
+const hasStableRows = (section: HomeSection) => section.key === HOME_MAIN_SECTION_KEY || isDeviceSection(section);
+const sectionOrderKey = (section: HomeSection) => 'section:' + section.key;
+
+function inDisplayOrder<T>(items: T[], key: (item: T) => string, ranks: ReadonlyMap<string, number>): T[] {
+  const rank = (item: T) => ranks.get(key(item)) ?? Number.MAX_SAFE_INTEGER;
+  for (let i = 1; i < items.length; i++) {
+    if (rank(items[i - 1]) > rank(items[i])) return items.slice().sort((a, b) => rank(a) - rank(b));
+  }
+  return items;
+}
+
 export function stabilizeHomeSections(sections: HomeSection[], previous: HomeDisplayOrder | null, scope: string): HomeSection[] {
   if (!previous || previous.scope !== scope) return sections;
-  const next = sections.map(section => {
-    if (section.key !== HOME_MAIN_SECTION_KEY) return section;
-    const remaining = new Map(section.data.map(row => [row.key, row]));
-    const data = [];
-    for (const key of previous.keys) {
-      const row = remaining.get(key);
-      if (row) { data.push(row); remaining.delete(key); }
-    }
-    data.push(...remaining.values());
-    return data.every((row, index) => row === section.data[index]) ? section : { ...section, data };
+  const ranks = new Map(previous.keys.map((key, index) => [key, index]));
+  const devices = inDisplayOrder(sections.filter(isDeviceSection), sectionOrderKey, ranks);
+  let deviceIndex = 0;
+  const next = sections.map(candidate => {
+    const section = isDeviceSection(candidate) ? devices[deviceIndex++] : candidate;
+    if (!hasStableRows(section)) return section;
+    const data = inDisplayOrder(section.data, row => row.key, ranks);
+    return data === section.data ? section : { ...section, data };
   });
   return next.every((section, index) => section === sections[index]) ? sections : next;
 }
 
 export function useStableHomeSections(input: {
   sections: HomeSection[];
+  collapsedGroups?: readonly string[];
   scope: string;
   revision: number;
   ready: boolean;
@@ -37,8 +47,6 @@ export function useStableHomeSections(input: {
   } | null>(null);
   const previous = committed.current?.session === input.session ? committed.current : null;
   const returning = previous && !previous.visible && input.visible;
-  // A remounted drawer is a new visit too. Only a genuinely cold view session
-  // restores the disk seed; the retained order marks that a visit already rendered.
   const reset = previous
     ? previous.revision !== input.revision || returning
     : input.session.has('displayOrder');
@@ -48,9 +56,11 @@ export function useStableHomeSections(input: {
   [input.ready, input.sections, baseline, input.scope]);
   useLayoutEffect(() => {
     if (!input.ready) return;
-    const keys = sections.find(section => section.key === HOME_MAIN_SECTION_KEY)?.data.map(row => row.key) ?? [];
-    // Local cache and identity reads settle independently. An empty projection before
-    // the first network result must not erase the restored order.
+    const keys = sections.flatMap(section => {
+      if (!hasStableRows(section)) return [];
+      const rows = section.data.map(row => row.key);
+      return isDeviceSection(section) ? [sectionOrderKey(section), ...rows] : rows;
+    });
     if (keys.length === 0 && !input.settled) {
       committed.current = {
         session: input.session,
@@ -72,5 +82,10 @@ export function useStableHomeSections(input: {
     input.session.write('displayOrder', order);
     input.onCommit(order);
   });
-  return sections;
+  return useMemo(() => {
+    if (!input.collapsedGroups?.length) return sections;
+    const collapsed = new Set(input.collapsedGroups);
+    return sections.map(section => isDeviceSection(section) && section.title !== null && collapsed.has(section.key)
+      ? { ...section, data: [] } : section);
+  }, [sections, input.collapsedGroups]);
 }

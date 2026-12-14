@@ -3,10 +3,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { TabKindHostContext } from '../../../types';
-import type { TerminalExitEvent } from '@/../shared/terminal-bridge';
+import type { TerminalCreateResult, TerminalExitEvent } from '@/../shared/terminal-bridge';
 
 const fit = vi.fn();
 let onExitHandler: ((event: unknown) => void) | undefined;
+let onRecoverHandler: ((event: { id: string }) => void) | undefined;
 const resize = vi.fn(async () => undefined);
 const entry = {
   terminal: {
@@ -25,6 +26,7 @@ const entry = {
   fitAddon: { fit },
   lastSize: { cols: 80, rows: 24 },
   ptyAttached: true,
+  output: undefined as XtermEntry['output'],
 };
 
 vi.mock('react-i18next', () => ({
@@ -36,18 +38,20 @@ vi.mock('react-i18next', () => ({
 }));
 vi.mock('@/components/ui/spinner', () => ({ Spinner: () => null }));
 vi.mock('../lib/xtermPool', () => ({
+  receiveXtermExit: () => true,
   getOrCreateXterm: () => entry,
   detachXterm: vi.fn(),
   getXtermExit: vi.fn(() => null),
   setXtermExit: vi.fn(),
   onXtermExit: vi.fn(() => () => undefined),
-  needsXtermAttach: () => !entry.ptyAttached,
   restartXterm: (params: Parameters<typeof window.electronAPI.terminal.create>[0]) => window.electronAPI.terminal.restart(params.id),
   attachXterm: (params: Parameters<typeof window.electronAPI.terminal.create>[0]) => window.electronAPI.terminal.create(params),
+  recoverHostXterm: vi.fn(),
 }));
 
 import { TerminalTabBody } from '../TerminalTabBody';
-import { detachXterm, getXtermExit, onXtermExit } from '../lib/xtermPool';
+import { detachXterm, getXtermExit, onXtermExit, recoverHostXterm } from '../lib/xtermPool';
+import { markPtyDetached, xtermEntries, type XtermEntry } from '../lib/xtermEntries';
 
 class TestResizeObserver {
   static callback: ResizeObserverCallback | null = null;
@@ -79,11 +83,14 @@ beforeEach(() => {
   vi.mocked(onXtermExit).mockReset();
   vi.mocked(onXtermExit).mockReturnValue(() => undefined);
   entry.ptyAttached = true;
+  entry.output = undefined;
   fit.mockClear();
   resize.mockClear();
   entry.terminal.open.mockClear();
   entry.terminal.onData.mockClear();
   onExitHandler = undefined;
+  onRecoverHandler = undefined;
+  vi.mocked(recoverHostXterm).mockReset();
   entry.terminal.cols = 80;
   entry.terminal.rows = 24;
   entry.lastSize = { cols: 80, rows: 24 };
@@ -105,6 +112,7 @@ beforeEach(() => {
         write: vi.fn(),
         onData: vi.fn(() => vi.fn()),
         onExit: vi.fn((handler: (event: unknown) => void) => { onExitHandler = handler; return vi.fn(); }),
+        onRecover: vi.fn((handler: (event: { id: string }) => void) => { onRecoverHandler = handler; return vi.fn(); }),
       },
     },
   });
@@ -112,12 +120,65 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  xtermEntries.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 
+describe('TerminalTabBody terminal capacity', () => {
+  it.each([
+    'TERMINAL_JOB_LIMIT',
+    'Error invoking remote method \'terminal:create\': Error: {"error":"internal_error","message":"TERMINAL_JOB_LIMIT"}',
+  ])('shows a capacity message and retries creation after %s', async (message) => {
+    entry.ptyAttached = false;
+    const create = vi.mocked(window.electronAPI.terminal.create);
+    create.mockRejectedValueOnce(new Error(message));
+    render(<TerminalTabBody state={{ created: false, exited: null, title: '', shellId: '', shellDisplayName: '' }} ctx={makeContext()} active />);
+
+    expect(await screen.findByText(/^rightSidebar\.terminal\.capacityReached/)).toBeTruthy();
+    expect(screen.queryByText(/TERMINAL_JOB_LIMIT/)).toBeNull();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' })));
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/^rightSidebar\.terminal\.capacityReached/)).toBeNull();
+  });
+});
+
 describe('TerminalTabBody exit display', () => {
+  it('keeps the same tab retryable through repeated capacity errors and clears the hint on success', async () => {
+    entry.ptyAttached = false;
+    const create = vi.mocked(window.electronAPI.terminal.create);
+    const limit = new Error("Error invoking remote method 'terminal:create': Error: [TERMINAL_JOB_LIMIT] The Host request failed");
+    create.mockRejectedValueOnce(limit).mockRejectedValueOnce(limit);
+    const ctx = makeContext();
+    render(<TerminalTabBody state={{ created: false, exited: null, title: '', shellId: '', shellDisplayName: '' }} ctx={ctx} active />);
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await screen.findByText('ipcError.TERMINAL_JOB_LIMIT {"detail":""}')).toBeTruthy();
+      expect(ctx.patchState).not.toHaveBeenCalled();
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' })));
+    }
+    expect(create.mock.calls.map(([params]) => params.id)).toEqual([ctx.tabId, ctx.tabId, ctx.tabId]);
+    expect(entry.ptyAttached).toBe(true);
+    expect(screen.queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
+  });
+
+  it('offers a non-destructive retry when the reconnect read fails', async () => {
+    const ctx = makeContext();
+    const exit = { code: 4, signal: null };
+    vi.mocked(recoverHostXterm).mockRejectedValueOnce(new Error('disconnected')).mockImplementationOnce(async () => {
+      vi.mocked(getXtermExit).mockReturnValue(exit);
+      return { generation: 'current', chunks: [], cursor: 0, hasMore: false, resetRequired: false, exit };
+    });
+    render(<TerminalTabBody state={{ created: true, exited: null, title: '', shellId: 'zsh', shellDisplayName: 'zsh' }} ctx={ctx} active />);
+    await act(async () => onRecoverHandler?.({ id: ctx.tabId }));
+    const retry = screen.getByRole('button', { name: 'commonUi.retry' });
+    await act(async () => fireEvent.click(retry));
+    expect(screen.queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'rightSidebar.terminal.restart' })).toBeTruthy();
+    expect(window.electronAPI.terminal.restart).not.toHaveBeenCalled();
+    expect(ctx.patchState).toHaveBeenCalledWith({ exited: exit });
+  });
   it.each([
     [{ code: 1, signal: '0' }, 'rightSidebar.terminal.processExited', { code: 1 }],
     [{ code: null, signal: '9' }, 'rightSidebar.terminal.processKilled', { signal: '9' }],
@@ -139,8 +200,6 @@ describe('TerminalTabBody exit display', () => {
 });
 
 describe('TerminalTabBody sidebar visibility', () => {
-  // Unit: #9815 discussion_r4528361916. A failed pending restart must restore
-  // the action in the replacement view, not just the now-unmounted initiator.
   it('shows the restored exit when restart rejects after the view remounts', async () => {
     const oldExit = { code: 0, signal: null };
     const listeners = new Set<(exit: TerminalExitEvent['exit']) => void>();
@@ -167,8 +226,6 @@ describe('TerminalTabBody sidebar visibility', () => {
     expect(listeners.size).toBe(0);
   });
 
-  // Unit: #9815 discussion_r4528102364. A returned window can have an old
-  // exit even though another window restarted the PTY; native attach is authoritative.
   it('reconciles an old exit after a window handoff before accepting input', async () => {
     const oldExit = { code: 0, signal: null };
     vi.mocked(getXtermExit).mockReturnValue(oldExit);
@@ -189,6 +246,22 @@ describe('TerminalTabBody sidebar visibility', () => {
     expect(screen.getByText('rightSidebar.terminal.restart')).toBeTruthy();
     expect(window.electronAPI.terminal.create).toHaveBeenCalledOnce();
     expect(screen.queryByText('rightSidebar.terminal.spawnFailed')).toBeNull();
+  });
+
+  it('hides an old restart action during fresh-window Host attach and clears the persisted exit', async () => {
+    const response = Promise.withResolvers<TerminalCreateResult>();
+    const ctx = makeContext();
+    entry.ptyAttached = false;
+    vi.mocked(window.electronAPI.terminal.create).mockReturnValue(response.promise);
+    render(<TerminalTabBody state={{ created: true, exited: { code: null, signal: null }, title: '', shellId: 'zsh', shellDisplayName: 'zsh' }} ctx={ctx} active />);
+    expect(window.electronAPI.terminal.create).toHaveBeenCalledOnce();
+    expect(screen.queryByText('rightSidebar.terminal.restart')).toBeNull();
+    await act(async () => {
+      entry.output = { generation: 'live', cursor: 0 };
+      response.resolve({ generation: 'live', shellId: 'zsh', shellDisplayName: 'zsh', pid: 42 });
+    });
+    expect(ctx.patchState).toHaveBeenCalledExactlyOnceWith({ created: true, shellId: 'zsh', shellDisplayName: 'zsh', exited: null });
+    expect(window.electronAPI.terminal.restart).not.toHaveBeenCalled();
   });
 
   it('does not fit or resize the PTY while the sidebar is collapsed, then refits when visible', () => {
@@ -220,6 +293,51 @@ describe('TerminalTabBody sidebar visibility', () => {
     expect(resize).toHaveBeenCalledWith('terminal-1', 100, 24);
   });
 
+  it('reattaches a yielded terminal only when its retained body becomes visible', async () => {
+    const ctx = makeContext();
+    const state = { created: true, exited: null, title: '', shellId: '', shellDisplayName: '' };
+    const create = window.electronAPI.terminal.create;
+    xtermEntries.set(ctx.tabId, entry as unknown as XtermEntry);
+    const view = render(<TerminalTabBody state={state} ctx={ctx} active />);
+    expect(create).not.toHaveBeenCalled();
+
+    markPtyDetached(ctx.tabId);
+    view.rerender(<TerminalTabBody state={state} ctx={ctx} active shellVisible={false} />);
+    view.rerender(<TerminalTabBody state={state} ctx={ctx} active={false} />);
+    expect(create).not.toHaveBeenCalled();
+
+    view.rerender(<TerminalTabBody state={state} ctx={ctx} active />);
+    await waitFor(() => expect(entry.ptyAttached).toBe(true));
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: ctx.tabId }));
+    expect(window.electronAPI.terminal.restart).not.toHaveBeenCalled();
+    expect(entry.terminal.open).toHaveBeenCalledOnce();
+
+    view.rerender(<TerminalTabBody state={state} ctx={ctx} active shellVisible={false} />);
+    view.rerender(<TerminalTabBody state={state} ctx={ctx} active />);
+    expect(create).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a pending attach through an ordinary collapse and reopen', async () => {
+    const ctx = makeContext();
+    const state = { created: false, exited: null, title: '', shellId: '', shellDisplayName: '' };
+    const result = { shellId: 'zsh' as const, shellDisplayName: 'zsh', pid: 42 };
+    let resolveAttach!: (value: typeof result) => void;
+    const create = vi.mocked(window.electronAPI.terminal.create);
+    create.mockReturnValueOnce(new Promise(resolve => { resolveAttach = resolve; }));
+    entry.ptyAttached = false;
+    const view = render(<TerminalTabBody state={state} ctx={ctx} active />);
+
+    view.rerender(<TerminalTabBody state={state} ctx={ctx} active shellVisible={false} />);
+    view.rerender(<TerminalTabBody state={state} ctx={ctx} active />);
+    expect(create).toHaveBeenCalledOnce();
+
+    view.rerender(<TerminalTabBody state={state} ctx={ctx} active shellVisible={false} />);
+    await act(async () => resolveAttach(result));
+    expect(ctx.patchState).toHaveBeenCalledWith(expect.objectContaining({
+      created: true, shellDisplayName: 'zsh',
+    }));
+  });
+
   it('releases an exited hidden view and restores it without creating a new PTY', () => {
     const ctx = makeContext();
     const state = { created: true, exited: { code: 0, signal: null }, title: '', shellId: '', shellDisplayName: '' };
@@ -231,8 +349,6 @@ describe('TerminalTabBody sidebar visibility', () => {
     expect(window.electronAPI.terminal.create).not.toHaveBeenCalled();
   });
 
-  // Unit: hydrateState clears persisted exit flags on each sidebar render.
-  // Native exit must remain visible and must not attempt create on an exited PTY.
   it('keeps the runtime exit when the parent hydrates away its exit patch', () => {
     let onExit!: (event: TerminalExitEvent) => void;
     vi.mocked(window.electronAPI.terminal.onExit).mockImplementation(listener => {

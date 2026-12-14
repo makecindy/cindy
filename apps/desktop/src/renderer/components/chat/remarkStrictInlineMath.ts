@@ -1,59 +1,220 @@
-/**
- * remarkStrictInlineMath — 把 remark-math 松散配对的 inlineMath 降级回原文。
- *
- * 背景:remark-math 的单 dollar 规则沿用 code-span 语义,内容允许首尾空白、
- * 允许横跨反引号,导致「价格在 $5 和 $10 之间」被配成公式「5 和」、
- * 「$10 …;`$HOME`」可能跨 code span 配对(模拟器实测误伤后收敛的结构性
- * 修复)。本插件在 parse 后用 Pandoc 风格紧贴规则复核每个 inlineMath,
- * 不满足的整体还原成原文 text 节点。**规则与 mobile parser 的 inline math
- * matcher 保持一致**(apps/mobile messageMarkdown.ts),两端语义对齐:
- *
- * - 内容首/尾是空白 → 降级(「$5 和 $」这类货币配对)。
- * - 内容含换行 → 降级。mobile 的 inline matcher 只接受单行公式,跨行内容
- *   是正文边界误配,不能交给 KaTeX 变成跨行排版或错误色文本。
- * - 内容含反引号 → 降级(合法 LaTeX 无 backtick,必是跨 code span 误判)。
- * - 闭合 $ 后紧跟数字 → 降级(「$5和$10」CJK 无空格形态)。
- *
- * 只处理 inlineMath;display math($$ 块)语义无歧义,不动。
- */
-
 import type { Plugin } from 'unified';
-import type { Root, Text } from 'mdast';
-import { visit } from 'unist-util-visit';
+import type { Root } from 'mdast';
+import type {
+  Code,
+  Construct,
+  Effects,
+  Event,
+  Extension,
+  State,
+  Token,
+  TokenizeContext,
+} from 'micromark-util-types';
 
-interface InlineMathNode {
-  type: 'inlineMath';
-  value: string;
-  position?: {
-    start: { offset?: number };
-    end: { offset?: number };
-  };
+const DOLLAR_SIGN = 36;
+const SPACE = 32;
+const BACKTICK = 96;
+
+const TOKEN_MATH_TEXT = 'mathText' as Token['type'];
+const TOKEN_MATH_TEXT_SEQUENCE = 'mathTextSequence' as Token['type'];
+const TOKEN_MATH_TEXT_DATA = 'mathTextData' as Token['type'];
+const TOKEN_MATH_TEXT_PADDING = 'mathTextPadding' as Token['type'];
+
+function isLineEnding(code: Code): boolean {
+  return code !== null && code < -2;
 }
 
-const remarkStrictInlineMath: Plugin<[], Root> = () => {
-  return (tree, file) => {
-    const source = String(file);
-    visit(tree, 'inlineMath', (node: InlineMathNode, index, parent) => {
-      if (!parent || index == null) return;
-      const start = node.position?.start.offset;
-      const end = node.position?.end.offset;
-      if (start == null || end == null) return;
-      const raw = source.slice(start, end);
-      // raw 形如 "$...$" / "$$...$$";剥定界符取内側原文(node.value 已被
-      // remark-math strip 过 padding,判首尾空白必须用原文)。
-      // 双 dollar 行内(`$$ a + b $$`)没有货币歧义,对齐 mobile 允许首尾空白与后接数字,
-      // 只排除纯空白、跨行与反引号;单 dollar 沿用 Pandoc 紧贴规则。
-      const isDoubleDollar = raw.startsWith('$$') && raw.endsWith('$$') && raw.length >= 4;
-      const inner = isDoubleDollar ? raw.slice(2, -2) : raw.slice(1, -1);
-      const nextChar = source[end] ?? '';
-      const loose = isDoubleDollar
-        ? !inner.trim() || inner.includes('\n') || inner.includes('`')
-        : /^\s|\s$/.test(inner) || inner.includes('\n') || inner.includes('`') || /^\d/.test(nextChar);
-      if (!loose) return;
-      const text: Text = { type: 'text', value: raw };
-      parent.children[index] = text;
-    });
-  };
+function isWhitespace(code: Code): boolean {
+  if (code === null) return false;
+  if (code < 0 || code === SPACE) return true;
+  return code > 127 && /\s/.test(String.fromCharCode(code));
+}
+
+function isAsciiDigit(code: Code): boolean {
+  return code !== null && code >= 48 && code <= 57;
+}
+
+function previous(this: TokenizeContext, code: Code): boolean {
+  return (
+    code !== DOLLAR_SIGN ||
+    this.events[this.events.length - 1]?.[1].type === 'characterEscape'
+  );
+}
+
+function tokenizeStrictMathText(
+  this: TokenizeContext,
+  effects: Effects,
+  ok: State,
+  nok: State,
+): State {
+  let sizeOpen = 0;
+  let size = 0;
+  let hasContent = false;
+  let hasNonSpace = false;
+  let lastWasWhitespace = false;
+
+  return start;
+
+  function start(code: Code): State | undefined {
+    effects.enter(TOKEN_MATH_TEXT);
+    effects.enter(TOKEN_MATH_TEXT_SEQUENCE);
+    return sequenceOpen(code);
+  }
+
+  function sequenceOpen(code: Code): State | undefined {
+    if (code === DOLLAR_SIGN) {
+      effects.consume(code);
+      sizeOpen += 1;
+      return sequenceOpen;
+    }
+
+    if (
+      code === null ||
+      isLineEnding(code) ||
+      code === BACKTICK ||
+      (sizeOpen === 1 && isWhitespace(code))
+    ) {
+      return nok(code);
+    }
+
+    effects.exit(TOKEN_MATH_TEXT_SEQUENCE);
+    return between(code);
+  }
+
+  function between(code: Code): State | undefined {
+    if (code === null || isLineEnding(code) || code === BACKTICK) {
+      return nok(code);
+    }
+
+    if (code === DOLLAR_SIGN) {
+      effects.enter(TOKEN_MATH_TEXT_SEQUENCE);
+      size = 0;
+      return sequenceClose(code);
+    }
+
+    if (code === SPACE) {
+      effects.enter('space');
+      effects.consume(code);
+      effects.exit('space');
+      hasContent = true;
+      lastWasWhitespace = true;
+      return between;
+    }
+
+    effects.enter(TOKEN_MATH_TEXT_DATA);
+    return data(code);
+  }
+
+  function data(code: Code): State | undefined {
+    if (
+      code === null ||
+      code === SPACE ||
+      code === DOLLAR_SIGN ||
+      code === BACKTICK ||
+      isLineEnding(code)
+    ) {
+      effects.exit(TOKEN_MATH_TEXT_DATA);
+      return between(code);
+    }
+
+    effects.consume(code);
+    hasContent = true;
+    const ws = isWhitespace(code);
+    if (!ws) hasNonSpace = true;
+    lastWasWhitespace = ws;
+    return data;
+  }
+
+  function sequenceClose(code: Code): State | undefined {
+    if (code === DOLLAR_SIGN) {
+      effects.consume(code);
+      size += 1;
+      return sequenceClose;
+    }
+
+    if (size !== sizeOpen) {
+      return nok(code);
+    }
+
+    if (
+      !hasContent ||
+      !hasNonSpace ||
+      (sizeOpen === 1 && (lastWasWhitespace || isAsciiDigit(code)))
+    ) {
+      return nok(code);
+    }
+
+    effects.exit(TOKEN_MATH_TEXT_SEQUENCE);
+    effects.exit(TOKEN_MATH_TEXT);
+    return ok(code);
+  }
+}
+
+function resolveStrictMathText(events: Event[]): Event[] {
+  let tailExitIndex = events.length - 4;
+  let headEnterIndex = 3;
+
+  if (
+    headEnterIndex < tailExitIndex &&
+    events[headEnterIndex][1].type === 'space' &&
+    events[tailExitIndex][1].type === 'space'
+  ) {
+    let probe = headEnterIndex;
+    while (++probe < tailExitIndex) {
+      if (events[probe][1].type === TOKEN_MATH_TEXT_DATA) {
+        events[tailExitIndex][1].type = TOKEN_MATH_TEXT_PADDING;
+        events[headEnterIndex][1].type = TOKEN_MATH_TEXT_PADDING;
+        headEnterIndex += 2;
+        tailExitIndex -= 2;
+        break;
+      }
+    }
+  }
+
+  let index = headEnterIndex - 1;
+  tailExitIndex += 1;
+  let enter: number | undefined;
+  while (++index <= tailExitIndex) {
+    if (enter === undefined) {
+      if (index !== tailExitIndex) enter = index;
+    } else if (index === tailExitIndex) {
+      events[enter][1].type = TOKEN_MATH_TEXT_DATA;
+      if (index !== enter + 2) {
+        events[enter][1].end = events[index - 1][1].end;
+        events.splice(enter + 2, index - enter - 2);
+        tailExitIndex -= index - enter - 2;
+        index = enter + 2;
+      }
+      enter = undefined;
+    }
+  }
+
+  return events;
+}
+
+const STRICT_MATH_TEXT_CONSTRUCT: Construct = {
+  name: 'mathText',
+  tokenize: tokenizeStrictMathText,
+  resolve: resolveStrictMathText,
+  previous,
+};
+
+const remarkStrictInlineMath: Plugin<[], Root> = function remarkStrictInlineMath() {
+  const data = this.data() as { micromarkExtensions?: Extension[] };
+  const extensions = data.micromarkExtensions;
+  if (!Array.isArray(extensions)) return;
+  for (let i = 0; i < extensions.length; i += 1) {
+    const ext = extensions[i];
+    if (ext?.text && DOLLAR_SIGN in ext.text) {
+      extensions[i] = {
+        ...ext,
+        text: {
+          ...ext.text,
+          [DOLLAR_SIGN]: STRICT_MATH_TEXT_CONSTRUCT,
+        },
+      };
+    }
+  }
 };
 
 export default remarkStrictInlineMath;

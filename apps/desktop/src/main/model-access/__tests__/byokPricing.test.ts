@@ -64,9 +64,6 @@ describe('enterprise reference price projection', () => {
   });
 });
 
-// Regression: the directory discount was discarded before reference money calculation.
-// Existing tests asserted that loss. Public build -> resolve verifies money and its kind;
-// two completed requests in different tiers expose both missing and double discounts. Tier: unit.
 describe('enterprise discounted reference money', () => {
   const tokens = { inputTokens: 100, outputTokens: 20, cacheReadTokens: 40, cacheCreateTokens: 10 };
   const larger = { inputTokens: 200, outputTokens: 30, cacheReadTokens: 50, cacheCreateTokens: 20 };
@@ -85,7 +82,7 @@ describe('enterprise discounted reference money', () => {
   it.each([undefined, 0, 0.2, 1])('applies discount %s once across input, output, caches and request tiers', (discount) => {
     const pricing = buildByokPricing([provider(pricedModel(discount))]);
     const quote = pricing['byok-a'][modelPricingKey(model.id, 'claude-code')];
-    const money = computePriceQuoteTurnMoney(tokens, quote, 'USD');
+    const money = computePriceQuoteTurnMoney(tokens, quote);
     expect(money?.amount).toBeCloseTo(0.00035 * (1 - (discount ?? 0)), 10);
     const resolved = resolveTurnCost({
       rawModel: model.id, tokens, pricing, context, sdkCostDelta: 99,
@@ -105,8 +102,6 @@ describe('enterprise discounted reference money', () => {
   });
 });
 
-// Regression: Pi-only BYOK has no generic or Claude Code price key. Existing managed tests
-// used Claude Code; resolveTurnCost must use the actual engine and preserve its old default. Tier: unit.
 it('prices a Pi-only enterprise model using its Pi quote', () => {
   const piOnly: ByokModel = { ...model, currency: 'USD', costDiscount: 0.2,
     agents: ['pi'], perAgent: { pi: { wireProtocol: 'openai-completions' } } };
@@ -122,9 +117,6 @@ it('prices a Pi-only enterprise model using its Pi quote', () => {
   expect(resolveTurnCost(request).money).toBeNull();
 });
 
-// Regression: threshold-only BYOK quotes omitted the base range and resolved to null.
-// Build -> resolve covers the directory projection and actual Pi pricing path, which
-// explicit-tier tests did not exercise. Minimal failure: exactly 200k input. Tier: unit.
 describe('enterprise threshold reference money', () => {
   const base: ByokModel = {
     ...model, currency: 'USD', agents: ['pi'], costDiscount: undefined,
@@ -164,10 +156,9 @@ describe('enterprise threshold reference money', () => {
   ] as const)('prices the %sk threshold at %s prompt tokens with %s cached', (threshold, prompt, cached, amount) => {
     const entry = thresholdModel(threshold);
     expect(resolve(entry, prompt, cached)?.amount).toBeCloseTo(amount, 12);
-    // The same directory rates must retain Cindy AI's existing overlay behavior.
     const gatewayQuote = gatewayModelPriceQuote(entry, 'USD');
     expect(computePriceQuoteTurnMoney({ inputTokens: prompt - cached, outputTokens: 10,
-      cacheReadTokens: cached, cacheCreateTokens: 0 }, gatewayQuote, 'USD')?.amount).toBeCloseTo(amount, 12);
+      cacheReadTokens: cached, cacheCreateTokens: 0 }, gatewayQuote)?.amount).toBeCloseTo(amount, 12);
   });
 
   it('keeps the base price when the directory has no threshold fields', () => {

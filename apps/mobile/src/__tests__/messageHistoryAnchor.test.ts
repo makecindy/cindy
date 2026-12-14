@@ -28,13 +28,10 @@ describe('messageHistoryAnchor', () => {
       targetOffset: 11_330,
     };
 
-    // LegendList.getState().scroll may already equal 11_330 here, but no new native onScroll has
-    // acknowledged it yet. The transaction must stay locked instead of re-enabling MVCP early.
     expect(mobileHistoryAnchorCorrectionStatus(correction, {
       nativeOffset: 8_000,
       nativeScrollSequence: 12,
     }, 2)).toBe('waiting');
-    // A residual native event at the old coordinate is not the command acknowledgment either.
     expect(mobileHistoryAnchorCorrectionStatus(correction, {
       nativeOffset: 8_000,
       nativeScrollSequence: 13,

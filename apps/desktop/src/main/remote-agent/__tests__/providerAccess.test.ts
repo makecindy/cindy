@@ -1,7 +1,3 @@
-/**
- * 「允许被远程调用」：Agent 替另一台电脑运行时只能用本机开放了的供应商。
- * 启动、换来源、进行中关掉授权后的下一条消息，都在运行 Agent 的这台核对。
- */
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -35,12 +31,10 @@ describe('resolveSharedProviderId', () => {
   it('only accepts an explicit source this computer opened for remote use', () => {
     expect(resolveSharedProviderId(views, sharedOnly(['spark']), 'claude-code', 'opus', 'spark')).toBe('spark');
     expect(resolveSharedProviderId(views, sharedOnly(['spark']), 'claude-code', 'opus', 'xd')).toBeNull();
-    // 授权名单里留着、但供应商已经不在了。
     expect(resolveSharedProviderId(views, sharedOnly(['gone']), 'claude-code', 'opus', 'gone')).toBeNull();
   });
 
   it('picks the default only among opened providers when no source is given', () => {
-    // xd 是本机的原生默认，但没开放，落到开放的 spark。
     expect(resolveSharedProviderId(views, sharedOnly(['spark']), 'claude-code', 'opus', null)).toBe('spark');
     expect(resolveSharedProviderId(views, sharedOnly(['xd']), 'claude-code', 'sonnet', undefined)).toBeNull();
     expect(resolveSharedProviderId(views, sharedOnly([]), 'claude-code', 'opus', null)).toBeNull();
@@ -88,14 +82,7 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-// Unit regression for review 4328468761 / provider-groups §4, sharing §12.
-// The host tests stubbed this production binder and missed that relay controllers
-// have no direct-share member. Minimum: an authorized same-account controller
-// binding a guest-isolated task. Verify the real proxy grant, including revocation.
 describe('guest proxy binding for direct shares and same-account group relays', () => {
-  // Regression companion to RemoteModelAccessDialog: one visible GPT row grants
-  // both exact IDs. Existing binder tests only covered Claude with unprefixed IDs.
-  // Unit: switching to Pi must retain its bridge ID and still enforce revocation.
   it('keeps the exact GPT route for Codex, Pi and Claude Code after a grouped grant', async () => {
     const rootId = 'gpt-6.1-sol';
     const bridgeId = 'chatgpt/gpt-6.1-sol';
@@ -131,8 +118,6 @@ describe('guest proxy binding for direct shares and same-account group relays', 
       binding?.release();
     }
   });
-  // Unit integration: native receipt metering zeroes terminal counters. A
-  // delegated M must retain turn metering until its receipts can reach O.
   it.each([false, true])('keeps the native usage owner correct for delegated=%s', async delegated => {
     const provider = { ...view('openai', []), auth: { method: 'oauth', native: 'codex' },
       models: { codex: [{ id: 'gpt', name: 'gpt', efforts: [], defaultEffort: null }] } } as unknown as ProviderView;
@@ -173,8 +158,6 @@ describe('guest proxy binding for direct shares and same-account group relays', 
     expect(checks).toEqual(['alice', 'alice', 'alice', undefined]);
   });
 
-  // Provider groups may route concurrent tasks from one guest device to two
-  // local providers on the same M. The real proxy binding must use the task ID (unit tier).
   it('pins each concurrent delegated task to its own local provider and model', async () => {
     const peer = providerShareGuestPeer('share-1', 'member-1', 'guest-device');
     const taskProviders = new Map([['task-spark', 'spark'], ['task-xd', 'xd']]);
@@ -229,7 +212,6 @@ describe('guest proxy binding for direct shares and same-account group relays', 
     expect(await binding?.allowsModel?.('sonnet')).toBe(true);
     binding?.release();
   });
-  // Unit: an async authorization response must not resurrect a replaced binding.
   it('rejects a failed grant query or one arriving after the task binding was released', async () => {
     let finish!: (allowed: boolean) => void;
     let unavailable = true;
@@ -288,7 +270,6 @@ describe('guest proxy binding for direct shares and same-account group relays', 
 });
 
 function recordingHandle(input: HostedStartInput, calls: { sends: number; models: unknown[][] }): AgentSessionHandle {
-  // 事件流保持打开到 close，任务才不会在第一次调用前就结束。
   let closed!: () => void;
   const untilClosed = new Promise<void>((resolve) => {
     closed = resolve;
@@ -404,7 +385,6 @@ describe('remote agent provider access on the computer running the agent', () =>
     const { host, calls, start } = await setup(new Set(['spark']));
     const handle = await start('spark');
     await handle.setModel!('opus');
-    // 不带来源的换模型仍原样到达 Agent；现在也会复核远程型号范围。
     expect(calls.models.at(-1)).toEqual(['opus', null]);
     await handle.close({ reason: 'navigation' });
     host.dispose();
@@ -416,7 +396,6 @@ describe('shared-provider guest models on the computer running the agent', () =>
 
   it('refuses to start a guest on a model the shared provider does not offer', async () => {
     const { host, inputs, binds, start } = await setup(new Set(['spark', 'xd']), guest);
-    // haiku 只有本机的 xd 提供：不能借它用到本机的其它供应商。
     await expect(start(null, 'haiku')).rejects.toThrow('REMOTE_AGENT_PROVIDER_NOT_ALLOWED');
     await expect(start('xd', 'opus')).rejects.toThrow('REMOTE_AGENT_PROVIDER_NOT_ALLOWED');
     expect(inputs).toHaveLength(0);
@@ -431,7 +410,6 @@ describe('shared-provider guest models on the computer running the agent', () =>
     expect(inputs[0]?.guestProvider).toEqual({ providerId: 'spark', modelIds: ['opus', 'sonnet'], routeToken: 'route-token' });
     expect(binds).toEqual([{ hostSessionId: inputs[0]!.hostSessionId, providerId: 'spark' }]);
 
-    // 只换模型(没带来源)也核对，并显式钉在分享的供应商上。
     await expect(handle.setModel!('haiku')).rejects.toThrow('REMOTE_AGENT_PROVIDER_NOT_ALLOWED');
     await expect(handle.setModel!('opus', { providerId: 'xd' })).rejects.toThrow('REMOTE_AGENT_PROVIDER_NOT_ALLOWED');
     await handle.setModel!('sonnet');
@@ -443,8 +421,6 @@ describe('shared-provider guest models on the computer running the agent', () =>
   });
 });
 
-/* 用户要求的型号授权此前只有目录隐藏；最小输入为允许一个型号，随后撤回。
- * 经生产 startRemoteAgentSession → host 协议验证创建、无来源切模型、发消息与插话；沿用本文件 unit fixture。 */
 describe.each([false, true])('remote model access, shared guest=%s', (guest) => {
   it('blocks a model on start, a model-only switch, and sends after access is revoked', async () => {
     const models = new Set(['opus']);

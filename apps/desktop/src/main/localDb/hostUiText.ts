@@ -1,11 +1,3 @@
-/**
- * Fallback copy for database startup failures.
- *
- * The Desktop installs its main-process i18n through `localDbHostUi().translate`,
- * so these strings only appear in a headless host (or a misconfigured Desktop),
- * where the locale is the operator's, not the user's.
- */
-
 import { uiText } from '../uiText.js';
 
 const FALLBACKS: Record<string, string> = {

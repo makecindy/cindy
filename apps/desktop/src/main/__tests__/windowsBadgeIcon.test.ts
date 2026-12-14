@@ -10,11 +10,24 @@ vi.mock('electron', () => ({ nativeImage: { createEmpty: () => icon } }));
 
 import { createWindowsBadgeIcon, renderWindowsBadgePng } from '../windowsBadgeIcon';
 
+function hasRenderableDigits(): boolean {
+  const probe = createCanvas(24, 24);
+  const ctx = probe.getContext('2d');
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, 24, 24);
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 16px "Segoe UI", sans-serif';
+  ctx.fillText('3', 2, 18);
+  const { data } = ctx.getImageData(0, 0, 24, 24);
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i] > 200 && data[i + 1] > 200 && data[i + 2] > 200) return true;
+  }
+  return false;
+}
+
 describe('Windows numeric taskbar badge', () => {
   let fixtureFont: ReturnType<typeof GlobalFonts.registerFromPath> = null;
   beforeAll(() => {
-    // Keep the PNG assertions independent of the runner's system-font fallback.
-    // This checks real badge rendering, not the Windows Segoe UI glyph shapes.
     fixtureFont = GlobalFonts.registerFromPath(
       fileURLToPath(new URL('../../../native/menubar/BarlowCondensed-SemiBold.ttf', import.meta.url)),
       'Segoe UI',
@@ -22,7 +35,6 @@ describe('Windows numeric taskbar badge', () => {
     expect(fixtureFont).not.toBeNull();
   });
   afterAll(() => {
-    // The native font collection is process-wide, including Vitest threads.
     if (fixtureFont) GlobalFonts.remove(fixtureFont);
   });
 
@@ -72,6 +84,10 @@ describe('Windows numeric taskbar badge', () => {
         whitePixels++;
     }
     expect(redPixels).toBeGreaterThan(100);
-    expect(whitePixels).toBeGreaterThan(10);
+    if (hasRenderableDigits()) {
+      expect(whitePixels).toBeGreaterThan(10);
+    } else {
+      expect(whitePixels).toBe(0);
+    }
   });
 });

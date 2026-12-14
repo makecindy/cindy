@@ -15,7 +15,6 @@ interface Source {
   assertCurrent(): void;
 }
 
-/** Reuse the package content-tree guard and the Library/media ownership gate. */
 export async function loadPluginAppearanceResource(
   source: Source, reference: string, expected: LoadedPluginAppearanceResource['kind'] | 'wallpaper',
 ): Promise<LoadedPluginAppearanceResource> {

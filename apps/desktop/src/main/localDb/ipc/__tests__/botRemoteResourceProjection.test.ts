@@ -26,6 +26,13 @@ const source = {
 };
 
 describe('bot remote resource projection', () => {
+  it('projects a cloud image avatar without changing its URL for desktop consumers', () => {
+    const avatar = 'https://avatars.example.invalid/cloud.png';
+    expect(botRemoteCollectionItemFromSource({ ...source, avatar }).display.avatar).toMatchObject({
+      kind: 'image', value: avatar, fallbackText: 'S',
+    });
+  });
+
   it('projects user-facing primitives and a standard session link', () => {
     expect(botRemoteCollectionItemFromSource(source)).toMatchObject({
       ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' },
@@ -48,7 +55,6 @@ describe('bot remote resource projection', () => {
     });
   });
 
-  // Mobile task rows draw the follow mark from these links; the revision must move when they do.
   it('links the open tasks a teammate looks after and revises the row when they change', () => {
     const before = botRemoteCollectionItemFromSource(source);
     const after = botRemoteCollectionItemFromSource({ ...source, followingSessionIds: ['task-a', 'task-b'] });
@@ -58,6 +64,25 @@ describe('bot remote resource projection', () => {
       { rel: 'following', target: { kind: 'session', sessionId: 'task-b' } },
     ]);
     expect(after.revision).not.toBe(before.revision);
+  });
+
+  it('projects pending choices across devices independently of turn completion', () => {
+    const closed = botRemoteCollectionItemFromSource(source);
+    const pending = botRemoteCollectionItemFromSource({ ...source, hasPendingChoice: true });
+    expect(pending.display.teammateActivity).toEqual({ ...closed.display.teammateActivity, hasPendingChoice: true });
+    expect(pending.revision).not.toBe(closed.revision);
+    expect(closed.display.teammateActivity).not.toHaveProperty('hasPendingChoice');
+  });
+
+  it('carries the conversation snooze and revises the row when it changes', () => {
+    const before = botRemoteCollectionItemFromSource(source);
+    const inboxSnooze = { snoozedUntil: '2026-11-21T01:00:00.000Z', snoozedAt: '2026-11-20T01:00:00.000Z', userSendAt: null };
+    const snoozed = botRemoteCollectionItemFromSource({ ...source, inboxSnooze });
+    expect(before.display).not.toHaveProperty('inboxSnooze');
+    expect(snoozed.display.inboxSnooze).toEqual(inboxSnooze);
+    expect(snoozed.revision).not.toBe(before.revision);
+    expect(botRemoteCollectionItemFromSource({ ...source, inboxSnooze: { ...inboxSnooze, userSendAt: '2026-11-20T02:00:00.000Z' } }).revision)
+      .not.toBe(snoozed.revision);
   });
 
   it('uses generic attention presentation without exposing Bot internals', () => {

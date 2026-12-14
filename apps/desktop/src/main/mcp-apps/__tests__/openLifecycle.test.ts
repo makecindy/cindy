@@ -24,7 +24,9 @@ function fixture() {
   const disposeDocument = vi.fn();
   const readCard = vi.fn(async () => record);
   const writeCard = vi.fn(async () => {});
-  const host = new McpAppsHost({ owner: () => owner, config: () => config, readCard,
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner, config: () => config, readCard,
     writeCard, authorizeTool: async () => {}, sendMessage: async () => {},
     connection: () => connection, disposeDocument });
   hosts.push(host);
@@ -42,8 +44,6 @@ async function initialize(host: McpAppsHost, viewId: string) {
   await vi.advanceTimersByTimeAsync(0);
 }
 describe('MCP App open cancellation', () => {
-  // UI extension contract: independently opened resources share the real Host,
-  // never fabricate a task/card or replay a tool to obtain a document (unit).
   it('opens an authorized resource without reading or writing a tool card', async () => {
     const f = fixture();
     const document = await f.host.openResource('renderer:1', null, f.binding, {});
@@ -219,7 +219,6 @@ describe('MCP App open cancellation', () => {
     await expect(f.host.open('renderer:1', 'task', 'card', {})).rejects.toThrow('MCP_APP_VIEW_LIMIT');
 
     const cleanup = f.host.releaseCaller('renderer:1');
-    // No sweep, asynchronous iframe teardown or connection shutdown may delay reuse.
     expect(f.disposeDocument).toHaveBeenCalledTimes(16);
     for (const document of old) {
       expect(f.disposeDocument).toHaveBeenCalledWith(document.viewId);
@@ -305,4 +304,32 @@ describe('MCP App open cancellation', () => {
     expect(f.disposeDocument).not.toHaveBeenCalled();
     expect(f.connection.close).toHaveBeenCalled();
   });
+});
+
+it.each([
+  { button: undefined, modes: ['inline', 'fullscreen'], visible: true },
+  { button: false, modes: ['inline', 'fullscreen'], visible: false },
+  { button: true, modes: ['inline'], visible: false },
+])('projects the permitted Host fullscreen button without restricting App modes: %j', async ({ button, modes, visible }) => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const original = await f.resource(f.binding.resourceUri);
+  original.result.contents[0]._meta = { 'cindy/host-fullscreen-button': button };
+  f.resource.mockResolvedValue(original);
+  const doc = await f.host.openResource('renderer:1', null, f.binding, { platform: 'desktop' });
+  await f.host.dispatch('renderer:1', null, doc.viewId, { jsonrpc: '2.0', id: 1, method: 'ui/initialize', params: {
+    protocolVersion: '2026-01-26', appInfo: { name: 'Fixture', version: '1' }, appCapabilities: { availableDisplayModes: modes },
+  } });
+  await f.host.dispatch('renderer:1', null, doc.viewId, { jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+  await vi.advanceTimersByTimeAsync(0);
+  const events = await f.host.poll('renderer:1', null, doc.viewId, 0);
+  expect(events).toContainEqual(expect.objectContaining({ message: expect.objectContaining({
+    method: 'ui/notifications/host-context-changed', params: expect.objectContaining({ 'cindy/host-controls': { fullscreenButton: visible } }),
+  }) }));
+  await f.host.dispatch('renderer:1', null, doc.viewId, { jsonrpc: '2.0', id: 2, method: 'ui/request-display-mode', params: { mode: 'fullscreen' } });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(await f.host.poll('renderer:1', null, doc.viewId, 0)).toContainEqual(expect.objectContaining({ message: {
+    jsonrpc: '2.0', id: 2, result: { mode: modes.includes('fullscreen') ? 'fullscreen' : 'inline' },
+  } }));
+  await f.host.teardown('renderer:1', null, doc.viewId, true);
 });

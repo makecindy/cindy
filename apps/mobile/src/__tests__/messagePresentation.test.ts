@@ -142,9 +142,10 @@ describe('messagePresentation', () => {
     expect(todoStatusPresentation('completed')).toEqual({ status: 'completed' });
   });
 
-  it('detects common textual and structured tool failures', () => {
+  it('re-exports the shared failure rule: explicit signals only, never keywords in the output', () => {
     expect(isToolErrorLike(tool('json', { secondaryBody: '{"status":"failed"}' }))).toBe(true);
-    expect(isToolErrorLike(tool('text', { secondaryBody: 'process exited with exit code 2' }))).toBe(true);
+    expect(isToolErrorLike(tool('exit', { secondaryBody: 'Exit code 2\nbuild stopped' }))).toBe(true);
+    expect(isToolErrorLike(tool('text', { secondaryBody: 'Tests  42 passed, 0 failed' }))).toBe(false);
     expect(isToolErrorLike(tool('ok', { secondaryBody: '{"ok":true}' }))).toBe(false);
   });
 

@@ -1,3 +1,4 @@
+import { InvalidArgsFeedback } from '../shared/invalidArgs.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { AndroidMcpCallContext, AndroidMcpDeps, LiziMcpSessionContext } from '../types.js';
@@ -38,7 +39,7 @@ export function createAndroidMcpServer(
     name: 'cindy_android',
     version: '0.1.0',
   });
-  const registry = new AndroidToolRegistry();
+  const registry = new AndroidToolRegistry(new InvalidArgsFeedback(options.getSessionContext));
   registerAndroidTools(registry, deps, () => readCallContext(options));
 
   server.tool(

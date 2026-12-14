@@ -4,11 +4,12 @@ import type { ChatHistoryState, ChatHistoryStore } from '@cindy/maker-shared/cha
 import type { HistoryDiskIO } from '@/session/historyDiskStore';
 
 const writes = new Map<string, Promise<unknown>>();
+const committed = new Map<string, { version: number | null; generation: string | null }>();
 let io: Promise<HistoryDiskIO> | undefined;
 let epoch = 0;
 let clearing: Promise<void> | undefined;
 const disk = () => io ??= import('@/session/historyDiskStoreExpo')
-  .then(({ createHistoryDiskIO }) => createHistoryDiskIO('chat-history-v1'))
+  .then(({ createHistoryDiskIO }) => createHistoryDiskIO('chat-history-v1', { storage: 'cache' }))
   .catch(error => { io = undefined; throw error; });
 async function persist(operation: () => Promise<void>) {
   try { await operation(); }
@@ -18,7 +19,6 @@ async function persist(operation: () => Promise<void>) {
   }
 }
 
-/** Private, disposable files share the existing atomic replacement backend; no AsyncStorage quota. */
 export function createMobileChatHistoryStore(owner: string, realm: string, endpoint: string, human: string, current: () => boolean): ChatHistoryStore {
   const generation = epoch;
   const versions = new Map<string, number | null>();
@@ -47,26 +47,38 @@ export function createMobileChatHistoryStore(owner: string, realm: string, endpo
       const value = decode(await files.read(key));
       versions.set(room, value?.version ?? null);
       generations.set(room, value?.state.generation ?? null);
+      committed.set(key, { version: value?.version ?? null, generation: value?.state.generation ?? null });
       return value?.state;
     }),
     write: (room, state) => serial(room, async (files, key) => {
-      const old = decode(await files.read(key));
-      if ((old?.version ?? null) !== (versions.get(room) ?? null)
-        || (old?.state.generation ?? null) !== (generations.get(room) ?? null)) throw new Error('CHAT_CACHE_CONFLICT');
+      let old = versions.has(room) ? committed.get(key) : undefined;
+      if (!old) {
+        const value = decode(await files.read(key));
+        old = { version: value?.version ?? null, generation: value?.state.generation ?? null };
+        committed.set(key, old);
+      }
+      if (old.version !== (versions.get(room) ?? null)
+        || old.generation !== (generations.get(room) ?? null)) throw new Error('CHAT_CACHE_CONFLICT');
       assertCurrent();
-      if (!state) { await persist(() => files.remove(key)); versions.set(room, null); generations.set(room, null); return; }
-      const version = (old?.version ?? 0) + 1;
+      if (!state) {
+        await persist(() => files.remove(key));
+        versions.set(room, null); generations.set(room, null); committed.set(key, { version: null, generation: null });
+        return;
+      }
+      const version = (old.version ?? 0) + 1;
       const payload = JSON.stringify({ version, state });
       await persist(() => files.write(key, payload));
       versions.set(room, version); generations.set(room, state.generation);
+      committed.set(key, { version, generation: state.generation });
     }),
   };
 }
 
-/** Fence old mounts synchronously, drain native writes, then remove every account's files. */
+export const mobileChatHistoryStoreEpoch = () => epoch;
+
 export function clearMobileChatHistoryStore(): Promise<void> {
   if (clearing) return clearing;
-  epoch++;
+  epoch++; committed.clear();
   const pending = [...writes.values()];
   clearing = (async () => {
     await Promise.allSettled(pending);

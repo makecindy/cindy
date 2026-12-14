@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { SetupMigrationPlan, SetupMigrationProgress } from '../../../../shared/setupMigration';
 import { applyRendererItems, rendererApplyCount } from '../applyRendererItems';
+import { checklistRoute } from '../checklistTargets';
 import { getSwallowActivationClickEnabled } from '../../../hooks/useSwallowActivationClickSettings';
 import { getAgentIslandSubtleReminders } from '../../../hooks/useAgentIslandSettings';
 import { applyPortableRendererPrefs, readPortableRendererPrefs } from '../rendererPrefs';
@@ -86,7 +87,6 @@ describe('applyRendererItems', () => {
       url: 'https://m.example.com',
       headers: { 'X-Team': 'a' },
     });
-    // Remote control was not selected, so it stays as it is.
     expect(calls.setRemoteControl).not.toHaveBeenCalled();
     expect(result.results).toEqual([
       { key: 'provider:or', outcome: 'done' },
@@ -151,10 +151,7 @@ describe('applyRendererItems', () => {
 });
 
 describe('portable renderer preferences', () => {
-  // PR #8848: the new reminder override was dropped during setup migration.
-  // Unit: export/import a saved boolean, read the production preference, and keep a target override.
-  // Existing cases cover generic preferences but did not include this newly added setting.
-  it.each([true, false])('moves the subtle-reminder override %s without replacing the target choice', (enabled) => {
+  it.each([true, false])('moves the subtle-reminder override %s without replacing the target choice', async (enabled) => {
     const key = 'notifications.agentIslandSubtleReminders';
     const source = new MemoryStorage();
     source.setItem(key, String(enabled));
@@ -164,12 +161,12 @@ describe('portable renderer preferences', () => {
     const target = new MemoryStorage();
     vi.stubGlobal('localStorage', target);
     try {
-      expect(applyPortableRendererPrefs(values, target, null)).toBe(1);
+      expect(await applyPortableRendererPrefs(values, target, null)).toBe(1);
       expect(target.getItem(key)).toBe(String(enabled));
       expect(getAgentIslandSubtleReminders()).toBe(enabled);
 
       target.setItem(key, String(!enabled));
-      expect(applyPortableRendererPrefs(values, target, null)).toBe(0);
+      expect(await applyPortableRendererPrefs(values, target, null)).toBe(0);
       expect(getAgentIslandSubtleReminders()).toBe(!enabled);
     } finally {
       vi.unstubAllGlobals();
@@ -183,7 +180,6 @@ describe('portable renderer preferences', () => {
     storage.setItem('sidebar-collapsed', 'true');
     storage.setItem('experimental.lsp', '1');
     storage.setItem('userPrompt.value.owner-a', 'mine');
-    // Another account that once signed in on this computer keeps its prompt here.
     storage.setItem('userPrompt.value.owner-b', 'not mine');
     storage.setItem('userPrompt.value', 'legacy');
     expect(readPortableRendererPrefs(storage, 'owner-a')).toEqual({
@@ -195,11 +191,11 @@ describe('portable renderer preferences', () => {
     expect(readPortableRendererPrefs(storage, null)).not.toHaveProperty('userPrompt.value.owner-a');
   });
 
-  it('writes only whitelisted values this computer has not set itself', () => {
+  it('writes only whitelisted values this computer has not set itself', async () => {
     const target = new MemoryStorage();
     target.setItem('theme', 'light');
     expect(
-      applyPortableRendererPrefs(
+      await applyPortableRendererPrefs(
         {
           theme: 'dark',
           language: 'ko',
@@ -218,13 +214,11 @@ describe('portable renderer preferences', () => {
     expect(target.getItem('cc-agent.sidebar.selectedMachines')).toBeNull();
   });
 
-  it('moves the misclick protection switch that the click handler actually reads', () => {
-    // Two-computer acceptance: only the main-side cache file moved, so the switch and
-    // Windows click handling stayed off on the new computer.
+  it('moves the misclick protection switch that the click handler actually reads', async () => {
     const source = new MemoryStorage();
     source.setItem('input.swallowActivationClick', 'true');
     const target = new MemoryStorage();
-    expect(applyPortableRendererPrefs(readPortableRendererPrefs(source, null), target, null)).toBe(1);
+    expect(await applyPortableRendererPrefs(readPortableRendererPrefs(source, null), target, null)).toBe(1);
     vi.stubGlobal('localStorage', target);
     try {
       expect(getSwallowActivationClickEnabled()).toBe(true);
@@ -234,9 +228,6 @@ describe('portable renderer preferences', () => {
   });
 });
 
-// #6473 B2: handled MCP failures must not be retried by the renderer executor.
-// Unit tier, real applyRendererItems; old tests only exercised selected/unavailable items.
-// Minimal input: one ready MCP removed by Main's handled set. Not run in edit window.
 it('does not create a ready MCP excluded by the handled set', async () => {
   const target = plan({ mcpServers: [{ key: 'mcp:docs', state: 'ready', server: { id: 'docs', name: 'Docs', transport: 'http', url: 'https://example.test/mcp', headers: {}, hasToken: true } }] });
   const calls = api();
@@ -245,4 +236,25 @@ it('does not create a ready MCP excluded by the handled set', async () => {
   const result = await applyRendererItems(target, keys, calls, () => {}, { completed: 2, total: 2 });
   expect(result.results).toEqual([]);
   expect(calls.createMcpServer).not.toHaveBeenCalled();
+});
+
+describe('checklistRoute deep links', () => {
+  it('routes SSH, providers, android-automation, and legacy plugin keys to their exact Settings destinations', () => {
+    expect(checklistRoute({ id: 'ssh', kind: 'ssh', label: '2' }))
+      .toBe('/settings?tab=remote-control&section=remoteControl.ssh');
+    expect(checklistRoute({ id: 'ssh-host:prod', kind: 'ssh-host', label: 'Prod', ref: 'prod' }))
+      .toBe('/settings?tab=remote-control&section=remoteControl.ssh');
+    expect(checklistRoute({ id: 'provider-sign-in:anthropic', kind: 'provider-sign-in', label: 'Claude', ref: 'anthropic' }))
+      .toBe('/settings?tab=providers&connect=anthropic');
+    expect(checklistRoute({ id: 'provider-key:or', kind: 'provider-key', label: 'OpenRouter', ref: 'or' }))
+      .toBe('/settings?tab=providers&connect=or');
+    expect(checklistRoute({ id: 'android-automation', kind: 'android-automation', label: 'android', ref: 'android' }))
+      .toBe('/settings?tab=computer-use');
+    expect(checklistRoute({ id: 'builtin-key:brave', kind: 'builtin-key', label: 'brave', ref: 'brave' }))
+      .toBe('/settings?tab=ghosts');
+    expect(checklistRoute({ id: 'builtin-key:gemini', kind: 'builtin-key', label: 'gemini', ref: 'gemini' }))
+      .toBe('/settings?tab=providers&connect=gemini');
+    expect(checklistRoute({ id: 'builtin-key:openai-images', kind: 'builtin-key', label: 'openai-images', ref: 'openai-images' }))
+      .toBe('/settings?tab=providers&connect=openai');
+  });
 });

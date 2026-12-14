@@ -52,8 +52,6 @@ it('deinterleaves bounded stereo PCM and erases sources and polling on stop', as
   expect(h.close).toHaveBeenCalledOnce();
 });
 
-// Unit regression: pausing MediaRecorder alone left PCM polling and AudioContext
-// running. Existing stop tests did not cover retaining the muxer's live track.
 it('suspends all PCM work while paused and resumes with the same live track', async () => {
   const h = setup();
   const read = vi.fn(async () => new Uint8Array(80));

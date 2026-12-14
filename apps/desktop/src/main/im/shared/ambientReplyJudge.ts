@@ -1,47 +1,19 @@
-/**
- * main/im/shared/ambientReplyJudge.ts
- * ---------------------------------------------------------------------------
- * 全响应·自主判断(ambient)群消息的「该不该插话」前置判定, 走 Cindy 的辅助模型链
- * (与伙伴群聊的分工判定同一条链, 见 maker-ipc/botGroupPlanDecider.ts)。
- *
- * 以前每条未被召唤的群消息都要起一整轮(拼群上下文、落库、跑主模型), 主模型再用
- * NO_REPLY 哨兵决定闭嘴 —— 群里聊得越热, 浪费的轮次越多, 专线历史也被一堆
- * 「NO_REPLY」轮次撑胖。现在先让辅助模型看一眼这条消息(带少量群上下文与机器人
- * 身份), 答 SKIP 就什么都不做: 不落库、不起轮次、不推进群窗口游标(这条消息留在
- * 窗口里, 下次真正开口时仍作为背景进 prompt)。
- *
- * 判不出来(没有辅助模型、超时、输出不合规)一律 `unknown`, 调用方按原路径起轮次,
- * 由主模型自己决定 —— 判定器只省钱, 不能把本来会说的话吞掉。
- *
- * 纯函数 + 注入 requestText; 不 import maker / 数据库, 单测直接注入替身。
- */
-
 import type { UtilityTextRequestOptions } from '../../utility-model/oneShotCandidates';
 import type { UtilityTextResult } from '../../../shared/utilityTextResult';
 
 export type AmbientReplyVerdict = 'reply' | 'skip' | 'unknown';
 
 export interface AmbientReplyJudgeInput {
-  /** 机器人在群里的名字(模型用它判断「是不是在叫我」)。 */
   botName: string;
-  /** 伙伴简介 / 个人 bot 的人格摘要(可空); 只截前几百字, 判定不需要整份 SOUL。 */
   botDescription: string;
-  /** 群窗口前缀(最近几条别人说的话, 可空)。 */
   groupContext: string;
-  /** 发言人一行(含主人标记, 可空)。 */
   speaker: string;
-  /** 本条消息正文。 */
   text: string;
-  /** 本条消息引用的那条(可空)。 */
   replyTo?: { author: string; text: string };
 }
 
 export type AmbientReplyJudge = (input: AmbientReplyJudgeInput, signal?: AbortSignal) => Promise<AmbientReplyVerdict>;
 
-/**
- * 每条 ambient 消息都要先过这一关, 判定慢了就是回复慢了: 单候选 5 秒、总预算 8 秒
- * (与分工判定同口径), 超出按 unknown 走原路径。
- */
 export const AMBIENT_JUDGE_CANDIDATE_TIMEOUT_MS = 5_000;
 export const AMBIENT_JUDGE_BUDGET_MS = 8_000;
 const AMBIENT_JUDGE_MAX_TOKENS = 8;
@@ -86,7 +58,6 @@ export function buildAmbientJudgePrompt(input: AmbientReplyJudgeInput): string {
   return lines.join('\n');
 }
 
-/** 只认整段输出里第一个 REPLY / SKIP 词(模型偶尔加标点或引号), 其它一律 null。 */
 export function parseAmbientJudgeVerdict(text: string): Exclude<AmbientReplyVerdict, 'unknown'> | null {
   const normalized = text.trim().toUpperCase();
   if (!normalized || normalized.length > 40) return null;

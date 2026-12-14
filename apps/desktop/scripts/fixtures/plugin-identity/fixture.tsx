@@ -1,8 +1,11 @@
+import { useState } from 'react';
 import { mountPage } from '../../ui-page/harness';
 import { useTranslation } from 'react-i18next';
 import { GhostPluginCard, MarketPluginCard } from '../../../src/renderer/features/plugin/GhostPluginPage';
-import { PluginDetailHeader } from '../../../src/renderer/features/plugin/GhostPluginDetailView';
+import { GhostPluginDetailView, PluginDetailHeader } from '../../../src/renderer/features/plugin/GhostPluginDetailView';
 import { MarketPluginDetailView } from '../../../src/renderer/features/plugin/MarketPluginDetailView';
+import type { InstalledGhost } from '../../../src/shared/ghost';
+import { toGhostPluginDetail, toGhostPluginListItem } from '../../../src/renderer/features/plugin/lib/ghostPluginViewModel';
 import type { PluginMarketItem } from '../../../src/shared/pluginMarket';
 import taptapIcon from './assets/taptap-cli.png?url';
 import notionIcon from './assets/notion.png?url';
@@ -27,6 +30,10 @@ const team: PluginMarketItem = { ...official, pluginId: 'fixture-team', ghostId:
 const custom: PluginMarketItem = { ...official, pluginId: 'fixture-custom', ghostId: 'cindy-ping',
   name: 'Cindy Ping', sourceType: 'git-market', sourceMarketName: 'My marketplace',
   description: 'Post expressions anywhere on your desktop.', downloadStatistics: undefined };
+const teamAddedOfficial: PluginMarketItem = { ...official, pluginId: 'fixture-team-added', ghostId: 'feishu', name: '飞书',
+  description: '连接飞书账号后读写云文档、多维表格、消息和日历。', organizationAdopted: true, installState: 'installed', enabled: true };
+const teamAddedCommunity: PluginMarketItem = { ...community, pluginId: 'fixture-team-added-community', ghostId: 'weekly-report',
+  name: '周报助手', description: '根据任务和日历起草周报。', organizationAdopted: true, downloadStatistics: { requestCount: '860' } };
 const recommendations = [official,
   { ...official, pluginId: 'fixture-notion', ghostId: 'notion', name: 'Notion',
     description: 'Search and update your workspace.', downloadStatistics: { requestCount: '3201' } },
@@ -52,12 +59,67 @@ const previewRecommendations: PluginMarketItem[] = [
     } },
 ];
 
+const byokFixture: InstalledGhost = {
+  manifest: {
+    schemaVersion: 3, kind: 'chip', id: 'byok-fixture-engine', name: 'BYOK 联调插件',
+    version: '1.0.2', description: '仅供本机 BYOK 主流程验证', entry: 'main.js',
+    harnesses: [{ id: 'test-engine', name: 'BYOK 联调引擎', protocol: 'acp', entry: 'engine.cjs',
+      byokModelRelay: { protocol: 'anthropic-messages' } }],
+  },
+  dir: '/fixtures/byok-fixture-engine', namespace: 'acme', namespaceState: 'confirmed',
+  enabled: true, approval: { state: 'approved', revision: 'fixture' },
+  byokManagedBy: ['Acme AI'],
+};
+const teamFixture: InstalledGhost = {
+  ...byokFixture, byokManagedBy: undefined,
+  manifest: { ...byokFixture.manifest, id: 'team-tool-fixture', name: '团队查询工具', description: '查询团队记录。',
+    tools: [{ name: 'lookup', description: 'Look up a record.' }] },
+};
+
+function ByokManagedFixture({ unbound = false }: { unbound?: boolean }) {
+  const { t } = useTranslation();
+  const [detailOpen, setDetailOpen] = useState(unbound);
+  const ghost = unbound ? { ...byokFixture, byokManagedBy: undefined, byokBindingRequired: true as const } : byokFixture;
+  if (detailOpen) return <GhostPluginDetailView ghost={null} detail={toGhostPluginDetail(ghost)}
+    panelStatus={null} onBack={() => setDetailOpen(false)} onToggle={noop} onUse={noop} onUpdate={noop}
+    onUpdateFromFile={noop} onUninstall={noop} toggleDisabled={false} />;
+  return <main className="mx-auto min-w-0 max-w-[944px] p-6">
+    <h2 className="mb-4 text-20 font-medium text-[var(--text-primary)]">{t('settings.ghosts.page.installedSection')}</h2>
+    <GhostPluginCard item={toGhostPluginListItem(ghost)} onManage={() => setDetailOpen(true)} onPrimary={noop} />
+    <GhostPluginCard item={toGhostPluginListItem(teamFixture)} onManage={noop} onPrimary={noop} />
+  </main>;
+}
+
 function PluginIdentityFixture({ mode }: { mode: string }) {
   const { t } = useTranslation();
   const recommended = mode === 'preview' ? previewRecommendations : recommendations;
   const detailPending = mode.startsWith('detail-loading');
   const pending = mode === 'install-loading';
-  return mode === 'market-detail'
+  if (mode === 'byok-managed' || mode === 'byok-unbound') return <ByokManagedFixture unbound={mode === 'byok-unbound'} />;
+  if (mode === 'team-added-detail') return <MarketPluginDetailView detail={{ ...teamAddedOfficial, installState: 'not-installed', enabled: null, manifest: {
+    schemaVersion: 3, id: 'feishu', name: '飞书', version: '1.0.0', kind: 'chip', entry: 'main.js',
+  } }} busy={false} onBack={noop} onInstall={noop} onIconLoadError={noop} />;
+  if (mode === 'team-added') return <main className="mx-auto min-w-0 max-w-[944px] p-6">
+    <section>
+      <h2 className="mb-4 text-20 font-medium text-[var(--text-primary)]">{t('settings.ghosts.page.marketSection')}</h2>
+      <div className="grid grid-cols-1 gap-3 min-[640px]:grid-cols-2">
+        {[{ ...teamAddedOfficial, installState: 'not-installed' as const, enabled: null }, teamAddedCommunity, official, team].map(item => <MarketPluginCard key={item.pluginId}
+          item={item} busy={false} onSelect={noop} onInstall={noop} onIconLoadError={noop} />)}
+      </div>
+    </section>
+    <section className="mt-6">
+      <h2 className="mb-4 text-20 font-medium text-[var(--text-primary)]">{t('settings.ghosts.page.installedSection')}</h2>
+      <div className="grid grid-cols-1 gap-3">
+        <GhostPluginCard item={{ id: 'feishu', name: '飞书', description: teamAddedOfficial.description ?? '', enabled: true,
+          origin: 'public', publisherKind: 'official', organizationAdopted: true }} marketItem={teamAddedOfficial} onPrimary={noop} onManage={noop} />
+        <GhostPluginCard item={{ id: 'github', name: 'GitHub', description: official.description ?? '', enabled: true,
+          origin: 'public', publisherKind: 'official' }} marketItem={{ ...official, installState: 'installed', enabled: true }} onPrimary={noop} onManage={noop} />
+      </div>
+    </section>
+  </main>;
+  return detailPending
+    ? <MarketPluginDetailView detail={community} refreshing busy={false} onBack={noop} onInstall={noop} onIconLoadError={noop} />
+    : mode === 'market-detail'
     ? <MarketPluginDetailView detail={{ ...community, manifest: {
       schemaVersion: 3, id: 'ntfy', name: 'ntfy', version: '1.0.0', kind: 'chip', entry: 'main.js',
     } }} busy={false} onBack={noop} onInstall={noop} onIconLoadError={noop} />
@@ -70,7 +132,7 @@ function PluginIdentityFixture({ mode }: { mode: string }) {
           <h2 className="mb-4 text-20 font-medium text-[var(--text-primary)]">{t('settings.ghosts.page.todayRecommendations')}</h2>
           <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,220px),1fr))] gap-3">
             {recommended.map(item => <MarketPluginCard compact key={item.pluginId} item={item}
-              busy={detailPending || pending} detailPending={detailPending && item.pluginId === official.pluginId}
+              busy={pending}
               pending={pending && item.pluginId === official.pluginId}
               onSelect={noop} onInstall={noop} onIconLoadError={noop} />)}
           </div>
@@ -79,7 +141,7 @@ function PluginIdentityFixture({ mode }: { mode: string }) {
           <h2 className="mb-4 text-20 font-medium text-[var(--text-primary)]">{t('settings.ghosts.page.marketSection')}</h2>
           <div className="grid grid-cols-1 gap-3 min-[640px]:grid-cols-2">
             {(mode === 'preview' ? previewRecommendations : [official, community, team, custom]).map(item => <MarketPluginCard key={item.pluginId}
-              item={item} busy={detailPending || pending} detailPending={detailPending && item.pluginId === official.pluginId}
+              item={item} busy={pending}
               pending={pending && item.pluginId === official.pluginId}
               onSelect={noop} onInstall={noop} onIconLoadError={noop} />)}
             {mode !== 'preview' ? <GhostPluginCard item={{ id: 'local-report', name: 'Weekly report', description: 'A plugin developed on this computer.', origin: 'local' }}

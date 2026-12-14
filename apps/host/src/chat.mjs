@@ -1,10 +1,4 @@
-/**
- * Chat endpoint: one prompt in, the repo's own agent events out as SSE.
- *
- * Events come from the shared queue and message persistence stream. The stream
- * ends on the product terminal event, so a client reconnect sees a real end
- * rather than a hang.
- */
+import { holdError } from './agent/profile-hold.ts';
 
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -47,7 +41,6 @@ function parseChatBody(raw) {
   return body;
 }
 
-/** Read the request body with a hard cap; the API is loopback-only and JSON. */
 async function readBody(request, limitBytes = 1_000_000) {
   let size = 0;
   const chunks = [];
@@ -59,7 +52,6 @@ async function readBody(request, limitBytes = 1_000_000) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-/** The streaming compatibility entry uses the same durable input service as the UI. */
 export function createChatHandler(deps) {
   return async function handleChat(request, response) {
     let payload;
@@ -72,7 +64,8 @@ export function createChatHandler(deps) {
     const sessionId = payload.sessionId ?? randomUUID();
     const clientId = payload.clientId ?? randomUUID();
     let unsubscribe = () => {};
-    const cleanup = () => { unsubscribe(); unsubscribe = () => {}; };
+    let offBoundaryStop = () => {};
+    const cleanup = () => { unsubscribe(); unsubscribe = () => {}; offBoundaryStop(); offBoundaryStop = () => {}; };
     response.once('close', cleanup);
     const write = event => {
       if (!response.destroyed && !response.writableEnded) response.write(`data: ${JSON.stringify(event)}\n\n`);
@@ -83,6 +76,10 @@ export function createChatHandler(deps) {
     };
     try {
       const stored = await deps.readSession(sessionId);
+      if (!stored) {
+        const held = deps.profileHold?.();
+        if (held) throw holdError(held);
+      }
       if (!stored) await deps.createSession({ id: sessionId,
         ...(payload.workDir ? { workingDir: payload.workDir, workspaceKind: 'project' } : { workspaceKind: 'dialogue' }),
         model: payload.model ?? deps.defaultModel,
@@ -94,43 +91,48 @@ export function createChatHandler(deps) {
         'cache-control': 'no-store', connection: 'keep-alive',
       });
       write({ type: 'session', sessionId, clientId });
+      offBoundaryStop = deps.onBoundaryStop?.(() => {
+        write({ type: 'input_receipt', sessionId, inputClientId: clientId, clientId, status: 'interrupted' });
+        end();
+      }) ?? (() => {});
+      let followingResume = false;
       unsubscribe = deps.events.subscribe(event => {
         if (event.type === 'auth_changed' && event.canEnterApp === false) { end(); return; }
         if (event.sessionId !== sessionId) return;
-        // Queue projections and questions remain task-wide; model events must
-        // belong to this exact input, not the turn ahead of it in the queue.
-        if (event.inputClientId && event.inputClientId !== clientId) return;
+        if (event.type === 'session_changed' && event.status === 'deleted') {
+          write({ type: 'input_receipt', sessionId, inputClientId: clientId, clientId, status: 'interrupted' });
+          end();
+          return;
+        }
+        const own = event.inputClientId === clientId || (followingResume && event.autoResumeOf === clientId);
+        if (event.inputClientId && !own) return;
         write(event);
-        // Dispatch can fail after admission (session start, pre-send preparation).
-        // The queue then keeps this input as the recoverable head and publishes
-        // only a projection with an error: no agent terminal event will follow,
-        // so release the stream with the same receipt a reconnect would get.
         const recovery = event.type === 'input_projection' ? event.projection?.recovery : null;
         if (recovery?.kind === 'queue-head' && recovery.clientId === clientId) {
           write({ type: 'input_receipt', sessionId, clientId, status: 'interrupted' });
           end();
           return;
         }
-        if (event.type === 'input_receipt' && event.inputClientId === clientId
-          && event.status === 'interrupted') {
+        if (event.type === 'input_receipt' && own
+          && (event.status === 'interrupted' || event.status === 'recorded')) {
           end();
           return;
         }
-        if (event.inputClientId === clientId && event.turnScope !== 'background'
+        if (own && event.turnScope !== 'background'
           && !isTurnContinuationBoundaryEvent(event)
-          && (event.type === 'done' || isTerminalTurnErrorEvent(event))) end();
+          && (event.type === 'done' || isTerminalTurnErrorEvent(event))) {
+          if (event.type === 'error' && event.autoResumePending) { followingResume = true; return; }
+          if (event.type === 'done' && event.silentStopPending) return;
+          end();
+        }
       });
       const projection = await deps.enqueue(sessionId, { clientId, text: payload.prompt });
       write({ type: 'input_projection', sessionId, projection });
-      // A reconnect with the same clientId is idempotent. Previously recorded
-      // input is not evidence of successful completion; history holds its result.
       const status = await deps.inputStatus(sessionId, clientId);
       if (status === 'recorded' || status === 'interrupted') {
         write({ type: 'input_receipt', sessionId, clientId, status });
         end();
       }
-      // Return after durable admission. The SSE subscription owns the response,
-      // and disconnecting the caller never aborts the accepted background work.
       if (response.destroyed || response.writableEnded) cleanup();
     } catch (error) {
       cleanup();

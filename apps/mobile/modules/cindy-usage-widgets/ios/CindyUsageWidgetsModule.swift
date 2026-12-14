@@ -1,11 +1,8 @@
 import ExpoModulesCore
 import WidgetKit
 
-/// Writes the widget store into the App Group the widget extension reads, then asks
-/// WidgetKit to redraw. The app group is the one expo-sharing already provisions.
 public final class CindyUsageWidgetsModule: Module {
   static let fileName = "usage-widget-snapshot.json"
-  /// Written by the widgets: computer id -> when a widget set to it last drew (seconds).
   static let pinsKey = "usageWidgetPins"
   static let pinMaxAge: TimeInterval = 2 * 24 * 3600
 
@@ -22,7 +19,24 @@ public final class CindyUsageWidgetsModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CindyUsageWidgets")
 
-    /// Returns false when the App Group is unavailable (for example a build signed without it).
+    Events("onBackgroundRefresh")
+
+    OnStartObserving("onBackgroundRefresh") {
+      DispatchQueue.main.async { [weak self] in
+        let refresh = UsageWidgetBackgroundRefresh.shared
+        refresh.onRequest = { [weak self] in self?.sendEvent("onBackgroundRefresh") }
+        if refresh.pending { self?.sendEvent("onBackgroundRefresh") }
+      }
+    }
+
+    OnStopObserving("onBackgroundRefresh") {
+      DispatchQueue.main.async { UsageWidgetBackgroundRefresh.shared.onRequest = nil }
+    }
+
+    AsyncFunction("finishBackgroundRefresh") { (success: Bool) in
+      UsageWidgetBackgroundRefresh.shared.finish(success: success)
+    }.runOnQueue(.main)
+
     Function("writeSnapshot") { (json: String) -> Bool in
       guard let url = try? self.fileURL() else { return false }
       do {
@@ -39,7 +53,6 @@ public final class CindyUsageWidgetsModule: Module {
       return String(data: data, encoding: .utf8)
     }
 
-    /// Computers some widget is set to, so the app asks them as well as the automatic one.
     Function("readPinnedDeviceIds") { () -> [String] in
       guard let group = self.group, let defaults = UserDefaults(suiteName: group),
             let pins = defaults.dictionary(forKey: Self.pinsKey) as? [String: Double]

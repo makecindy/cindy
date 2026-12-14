@@ -1,24 +1,19 @@
-/**
- * freshBase 单测 —— 自动 worktree 新鲜基底解析(resolveFreshSourceBranch)。
- * gitExec 全 mock(不碰真 git),覆盖 upstream/origin 选择、远端默认分支真值查询
- * (ls-remote --symref)、离线回退本地元数据、fetch 失败回退与 fail-open 各分支。
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { GitExecOpts } from '../gitExec';
 
 const mocks = vi.hoisted(() => ({
-  impl: undefined as undefined | ((args: readonly string[]) => string | undefined),
+  impl: undefined as
+    | undefined
+    | ((args: readonly string[]) => string | undefined | Promise<string | undefined>),
   calls: [] as { args: string[]; opts?: { timeoutMs?: number } }[],
 }));
 
 vi.mock('../gitExec', () => ({
-  // 与真实实现保持一致:freshBase 用它从每步网络预算里预留超时清理时间
   KILL_CLEANUP_BUDGET_MS: 3_000,
   gitExec: async (args: readonly string[], _cwd?: string, opts?: GitExecOpts) => {
     mocks.calls.push({ args: [...args], opts });
-    const out = mocks.impl?.(args);
+    const out = await mocks.impl?.(args);
     if (out === undefined) throw new Error(`git ${args.join(' ')} failed`);
     return { stdout: out, stderr: '' };
   },
@@ -28,7 +23,12 @@ vi.mock('../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
-import { resolveFreshSourceBranch } from '../freshBase';
+import {
+  refreshSelectedDefaultSource,
+  resolveExplicitSourceRef,
+  resolveFreshSourceBranch,
+  resolvePreferredSourceRef,
+} from '../freshBase';
 
 const REPO = '/repo';
 
@@ -54,10 +54,8 @@ describe('resolveFreshSourceBranch', () => {
     };
     const res = await resolveFreshSourceBranch(REPO, 'feature-x');
     expect(res).toEqual({ sourceBranch: 'refs/remotes/upstream/main', fetched: true, reason: undefined });
-    // 网络类命令必须带真超时(到点杀子进程,防与后续 createWorktree 抢仓库锁)
     expect(call('ls-remote')?.opts?.timeoutMs).toBeGreaterThan(0);
     expect(call('fetch')?.opts?.timeoutMs).toBeGreaterThan(0);
-    // 远端真值命中时不再读本地 symbolic-ref
     expect(call('symbolic-ref')).toBeUndefined();
   });
 
@@ -65,7 +63,6 @@ describe('resolveFreshSourceBranch', () => {
     mocks.impl = (args) => {
       const key = args.join(' ');
       if (key === 'remote get-url upstream') return 'git@github.com:up/repo.git';
-      // 本地 refs/remotes/upstream/HEAD 仍指旧的 main(不应被读到)
       if (key === 'symbolic-ref --short refs/remotes/upstream/HEAD') return 'upstream/main';
       if (key === 'ls-remote --symref upstream HEAD')
         return 'ref: refs/heads/trunk\tHEAD\ndef456\tHEAD';
@@ -76,9 +73,6 @@ describe('resolveFreshSourceBranch', () => {
     const res = await resolveFreshSourceBranch(REPO, 'feature-x');
     expect(res.sourceBranch).toBe('refs/remotes/upstream/trunk');
     expect(res.fetched).toBe(true);
-    // 回归:必须用显式目标 refspec——--single-branch/窄 refspec clone 里裸
-    // `fetch <remote> trunk` 只更新 FETCH_HEAD 不建 refs/remotes/<remote>/trunk,
-    // 后续 rev-parse 查不到就会退回陈旧基底
     expect(call('fetch')?.args).toEqual([
       'fetch',
       '--quiet',
@@ -114,14 +108,47 @@ describe('resolveFreshSourceBranch', () => {
     expect(res.fetched).toBe(true);
   });
 
+  it('fetch 成功但远端默认分支没有新提交、本地默认分支已领先 → 以本地默认分支为基底', async () => {
+    mocks.impl = (args) => {
+      const key = args.join(' ');
+      if (key === 'remote get-url origin') return 'git@github.com:me/repo.git';
+      if (key === 'ls-remote --symref origin HEAD') return 'ref: refs/heads/main\tHEAD\nabc123\tHEAD';
+      if (key === 'fetch --quiet origin +refs/heads/main:refs/remotes/origin/main') return '';
+      if (key === 'rev-parse --verify refs/remotes/origin/main') return 'abc123';
+      if (key === 'merge-base --is-ancestor refs/remotes/origin/main main') return '';
+      return undefined;
+    };
+    const res = await resolveFreshSourceBranch(REPO, 'main');
+    expect(res).toEqual({
+      sourceBranch: 'main',
+      fetched: true,
+      reason: 'local-default-ahead-of-remote',
+    });
+  });
+
+  it('fetch 成功且本地默认分支未领先（落后/分叉）→ 仍用刚 fetch 的远端 ref', async () => {
+    mocks.impl = (args) => {
+      const key = args.join(' ');
+      if (key === 'remote get-url origin') return 'git@github.com:me/repo.git';
+      if (key === 'ls-remote --symref origin HEAD') return 'ref: refs/heads/main\tHEAD\nabc123\tHEAD';
+      if (key === 'fetch --quiet origin +refs/heads/main:refs/remotes/origin/main') return '';
+      if (key === 'rev-parse --verify refs/remotes/origin/main') return 'abc123';
+      return undefined;
+    };
+    const res = await resolveFreshSourceBranch(REPO, 'main');
+    expect(res).toEqual({
+      sourceBranch: 'refs/remotes/origin/main',
+      fetched: true,
+      reason: undefined,
+    });
+  });
+
   it('fetch 失败但本地已有远端 ref 且 fallback 未领先 → 退用 stale ref', async () => {
     mocks.impl = (args) => {
       const key = args.join(' ');
       if (key === 'remote get-url origin') return 'git@github.com:me/repo.git';
       if (key === 'symbolic-ref --short refs/remotes/origin/HEAD') return 'origin/main';
       if (key === 'rev-parse --verify refs/remotes/origin/main') return 'abc123';
-      // ls-remote / fetch → undefined → 抛错(离线);
-      // merge-base --is-ancestor → 抛错 = 非祖先(fallback 未包含 stale ref,分叉/落后)
       return undefined;
     };
     const res = await resolveFreshSourceBranch(REPO, 'feature-x');
@@ -134,7 +161,6 @@ describe('resolveFreshSourceBranch', () => {
       if (key === 'remote get-url origin') return 'git@github.com:me/repo.git';
       if (key === 'symbolic-ref --short refs/remotes/origin/HEAD') return 'origin/main';
       if (key === 'rev-parse --verify refs/remotes/origin/main') return 'abc123';
-      // stale origin/main 是 fallback 的祖先(本地 main 有未推送提交)
       if (key === 'merge-base --is-ancestor refs/remotes/origin/main feature-x') return '';
       return undefined;
     };
@@ -180,7 +206,6 @@ describe('resolveFreshSourceBranch', () => {
         const key = args.join(' ');
         if (key === 'remote get-url origin') return 'git@github.com:me/repo.git';
         if (key.startsWith('ls-remote')) {
-          // 模拟离线挂满:整个总预算被 ls-remote 耗光
           vi.setSystemTime(Date.now() + 15_000);
           return undefined;
         }
@@ -190,7 +215,6 @@ describe('resolveFreshSourceBranch', () => {
       };
       const res = await resolveFreshSourceBranch(REPO, 'feature-x');
       expect(res).toEqual({ sourceBranch: 'refs/remotes/origin/main', fetched: false, reason: 'stale-remote-ref' });
-      // 预算耗尽后不得以全新预算发起第二次网络操作
       expect(call('fetch')).toBeUndefined();
     } finally {
       vi.useRealTimers();
@@ -216,8 +240,6 @@ describe('resolveFreshSourceBranch', () => {
       expect(res.fetched).toBe(true);
       const fetchOpts = call('fetch')?.opts;
       expect(fetchOpts?.timeoutMs).toBeGreaterThan(0);
-      // 剩余 5s 还要预留 3s 超时清理预算(KILL_CLEANUP_BUDGET_MS)——超时路径的
-      // 清理墙钟也必须落在共享 deadline 内,fetch 实际只拿 ≤2s
       expect(fetchOpts?.timeoutMs).toBeLessThanOrEqual(2_000);
     } finally {
       vi.useRealTimers();
@@ -235,8 +257,6 @@ describe('resolveFreshSourceBranch', () => {
       return undefined;
     };
     const res = await resolveFreshSourceBranch(REPO, 'feature-x');
-    // 刻意的 fail-open(行为契约):残留进程若真持锁,后续 git 写操作会以锁错误
-    // 显式失败,解析层不把降级环境变成必失败
     expect(res).toEqual({ sourceBranch: 'refs/remotes/origin/main', fetched: false, reason: 'stale-remote-ref' });
   });
 
@@ -269,5 +289,322 @@ describe('resolveFreshSourceBranch', () => {
     const res = await resolveFreshSourceBranch(REPO, 'feature-x');
     expect(res).toEqual({ sourceBranch: 'feature-x', fetched: false, reason: 'no-default-branch' });
     expect(call('fetch')).toBeUndefined();
+  });
+});
+
+it('keeps the selected origin default after a fetch timeout, without probing upstream', async () => {
+  mocks.impl = (args) => {
+    const key = args.join(' ');
+    if (key === 'symbolic-ref refs/remotes/origin/HEAD') return 'refs/remotes/origin/trunk';
+    if (key === 'rev-parse --verify refs/remotes/origin/trunk^{commit}') return 'old';
+    if (args[0] === 'fetch') throw new Error('timed out');
+    return undefined;
+  };
+  await expect(
+    refreshSelectedDefaultSource(REPO, 'refs/remotes/origin/trunk', 5000),
+  ).resolves.toBeUndefined();
+  expect(call('fetch')?.args).toEqual([
+    'fetch',
+    '--quiet',
+    'origin',
+    '+refs/heads/trunk:refs/remotes/origin/trunk',
+  ]);
+  expect(call('fetch')?.opts?.timeoutMs).toBeGreaterThan(0);
+  expect(call('fetch')?.opts?.timeoutMs).toBeLessThanOrEqual(2000);
+  expect(call('ls-remote')).toBeUndefined();
+  expect(call('remote get-url upstream')).toBeUndefined();
+});
+
+describe('resolveExplicitSourceRef', () => {
+  const impl = (args: readonly string[]) => {
+    const key = args.join(' ');
+    if (key === 'remote') return 'origin\nupstream';
+    if (key.startsWith('for-each-ref')) return '';
+    if (key === 'check-ref-format refs/heads/release/2.x') return '';
+    if (key === 'fetch --quiet origin +refs/heads/release/2.x:refs/remotes/origin/release/2.x') return '';
+    return undefined;
+  };
+
+  it('fetch 带真超时且不超过总预算、禁用终端提问', async () => {
+    mocks.impl = impl;
+    expect(await resolveExplicitSourceRef(REPO, 'origin/release/2.x', 15_000))
+      .toEqual({ sourceBranch: 'refs/remotes/origin/release/2.x', fetched: true });
+    const fetch = call('fetch') as { opts?: GitExecOpts } | undefined;
+    expect(fetch?.opts?.timeoutMs).toBeGreaterThan(0);
+    expect(fetch?.opts?.timeoutMs).toBeLessThanOrEqual(15_000 - 3_000);
+    expect(fetch?.opts?.extraEnv?.GIT_TERMINAL_PROMPT).toBe('0');
+  });
+
+  it('总预算 ≤0 → 不联网,沿用本地副本并回报没能刷新', async () => {
+    mocks.impl = impl;
+    expect(await resolveExplicitSourceRef(REPO, 'origin/release/2.x', 0))
+      .toEqual({ sourceBranch: 'refs/remotes/origin/release/2.x', fetched: false, reason: 'fetch-failed' });
+    expect(call('fetch')).toBeUndefined();
+  });
+});
+
+describe('freshBase in-flight single-flight coalescing', () => {
+  it('coalesces concurrent resolveFreshSourceBranch calls and fetches fresh after settlement', async () => {
+    let releaseFetch!: () => void;
+    let fetchCalls = 0;
+    const fetchEntered = new Promise<void>((resolve) => {
+      mocks.impl = async (args) => {
+        const key = args.join(' ');
+        if (key === 'remote get-url origin') return 'git@github.com:me/repo.git';
+        if (key === 'ls-remote --symref origin HEAD') return 'ref: refs/heads/main\tHEAD\nabc123\tHEAD';
+        if (key === 'fetch --quiet origin +refs/heads/main:refs/remotes/origin/main') {
+          fetchCalls += 1;
+          if (fetchCalls === 1) {
+            resolve();
+            await new Promise<void>((r) => {
+              releaseFetch = r;
+            });
+          }
+          return '';
+        }
+        if (key === 'rev-parse --verify refs/remotes/origin/main') return 'abc123';
+        return undefined;
+      };
+    });
+
+    const p1 = resolveFreshSourceBranch(REPO, 'feature-a');
+    await fetchEntered;
+    const p2 = resolveFreshSourceBranch(REPO, 'feature-a');
+    // real-wait: let the concurrent caller enter the single-flight map before releasing the gate.
+    await new Promise((r) => setTimeout(r, 15));
+    releaseFetch();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).toEqual({ sourceBranch: 'refs/remotes/origin/main', fetched: true, reason: undefined });
+    expect(r2).toEqual(r1);
+    expect(fetchCalls).toBe(1);
+
+    const r3 = await resolveFreshSourceBranch(REPO, 'feature-a');
+    expect(r3.fetched).toBe(true);
+    expect(fetchCalls).toBe(2);
+  });
+
+  it('coalesces concurrent refreshSelectedDefaultSource calls for the same ref', async () => {
+    let releaseFetch!: () => void;
+    let fetchCalls = 0;
+    const fetchEntered = new Promise<void>((resolve) => {
+      mocks.impl = async (args) => {
+        const key = args.join(' ');
+        if (key === 'symbolic-ref refs/remotes/origin/HEAD') return 'refs/remotes/origin/main';
+        if (key === 'rev-parse --verify refs/remotes/origin/main^{commit}') return 'abc123';
+        if (args[0] === 'fetch') {
+          fetchCalls += 1;
+          if (fetchCalls === 1) {
+            resolve();
+            await new Promise<void>((r) => {
+              releaseFetch = r;
+            });
+          }
+          return '';
+        }
+        return undefined;
+      };
+    });
+
+    const p1 = refreshSelectedDefaultSource(REPO, 'refs/remotes/origin/main', 5000);
+    await fetchEntered;
+    const p2 = refreshSelectedDefaultSource(REPO, 'refs/remotes/origin/main', 5000);
+    // real-wait: let the concurrent caller enter the single-flight map before releasing the gate.
+    await new Promise((r) => setTimeout(r, 15));
+    releaseFetch();
+    await Promise.all([p1, p2]);
+    expect(fetchCalls).toBe(1);
+
+    await refreshSelectedDefaultSource(REPO, 'refs/remotes/origin/main', 5000);
+    expect(fetchCalls).toBe(2);
+  });
+});
+
+describe('resolvePreferredSourceRef', () => {
+  const LOCAL = 'refs/heads/team/feature';
+  const REMOTE = 'refs/remotes/origin/team/feature';
+  const verify = (ref: string) => `rev-parse --verify --quiet --end-of-options ${ref}^{commit}`;
+
+  function repo(state: {
+    remotes?: string;
+    local?: boolean;
+    upstream?: string;
+    upstreamDetail?: { remote: string; remoteRef: string; trackingRef: string };
+    fetch?: 'ok' | 'missing' | 'offline';
+    staleRemote?: boolean;
+    ancestors?: Array<[string, string]>;
+    extra?: Record<string, string>;
+  }) {
+    return (args: readonly string[]) => {
+      const key = args.join(' ');
+      if (key === 'remote') return state.remotes ?? 'origin';
+      if (key.startsWith('check-ref-format refs/heads/')) return '';
+      if (key === verify(LOCAL)) return state.local ? 'aaa111' : undefined;
+      if (key === `for-each-ref --format=%(upstream:remotename)\t%(upstream:remoteref)\t%(upstream) ${LOCAL}`) {
+        const detail = state.upstreamDetail;
+        if (detail) return `${detail.remote}\t${detail.remoteRef}\t${detail.trackingRef}`;
+        return state.upstream ? `origin\trefs/heads/team/feature\t${state.upstream}` : '';
+      }
+      if (key.startsWith('for-each-ref --format=%(refname)')) return '';
+      if (args[0] === 'fetch') {
+        if (state.fetch === 'ok') return '';
+        if (state.fetch === 'missing') {
+          throw new Error("fatal: couldn't find remote ref refs/heads/team/feature");
+        }
+        return undefined;
+      }
+      if (key === verify(REMOTE)) return state.fetch === 'ok' || state.staleRemote ? 'bbb222' : undefined;
+      if (args[0] === 'merge-base' && args[1] === '--is-ancestor') {
+        return state.ancestors?.some(([a, d]) => a === args[2] && d === args[3]) ? '' : undefined;
+      }
+      return state.extra?.[key];
+    };
+  }
+
+  it('custom fetch mapping → fetches the real upstream branch into its own tracking ref', async () => {
+    const tracking = 'refs/remotes/origin/cache/team/feature';
+    mocks.impl = repo({
+      local: true,
+      fetch: 'ok',
+      upstreamDetail: { remote: 'origin', remoteRef: 'refs/heads/team/feature', trackingRef: tracking },
+    });
+    expect(await resolvePreferredSourceRef(REPO, 'team/feature'))
+      .toEqual({ sourceBranch: tracking, fetched: true });
+    expect(call('fetch')?.args).toEqual([
+      'fetch', '--quiet', 'origin', `+refs/heads/team/feature:${tracking}`,
+    ]);
+  });
+
+  it('remembered local branch name → fetches its remote counterpart and bases on the fresh remote ref', async () => {
+    mocks.impl = repo({ local: true, upstream: REMOTE, fetch: 'ok' });
+    expect(await resolvePreferredSourceRef(REPO, 'team/feature'))
+      .toEqual({ sourceBranch: REMOTE, fetched: true });
+    expect(call('fetch')?.args).toEqual(['fetch', '--quiet', 'origin', `+refs/heads/team/feature:${REMOTE}`]);
+    expect(call('fetch')?.opts?.timeoutMs).toBeGreaterThan(0);
+  });
+
+  it('remembered branch with no upstream and no local copy → still probes origin/<branch>', async () => {
+    mocks.impl = repo({ local: false, fetch: 'ok' });
+    expect(await resolvePreferredSourceRef(REPO, 'team/feature'))
+      .toEqual({ sourceBranch: REMOTE, fetched: true });
+  });
+
+  it.each(['origin/team/feature', REMOTE])('remembered remote form %s → explicit remote refresh', async (preferred) => {
+    mocks.impl = repo({ fetch: 'ok' });
+    expect(await resolvePreferredSourceRef(REPO, preferred))
+      .toEqual({ sourceBranch: REMOTE, fetched: true });
+    expect(call('fetch')?.args.at(-1)).toBe(`+refs/heads/team/feature:${REMOTE}`);
+  });
+
+  it('refs/heads/<branch> is treated like the plain local branch name', async () => {
+    mocks.impl = repo({ local: true, upstream: REMOTE, fetch: 'ok' });
+    expect(await resolvePreferredSourceRef(REPO, LOCAL))
+      .toEqual({ sourceBranch: REMOTE, fetched: true });
+  });
+
+  it('local branch has unpushed commits on top of the fetched remote → keeps the local branch', async () => {
+    mocks.impl = repo({ local: true, upstream: REMOTE, fetch: 'ok', ancestors: [[REMOTE, LOCAL]] });
+    expect(await resolvePreferredSourceRef(REPO, 'team/feature'))
+      .toEqual({ sourceBranch: 'team/feature', fetched: true, reason: 'local-ahead-of-remote' });
+  });
+
+  it('local branch equal to the fetched remote → uses the remote ref', async () => {
+    mocks.impl = repo({
+      local: true, upstream: REMOTE, fetch: 'ok', ancestors: [[REMOTE, LOCAL], [LOCAL, REMOTE]],
+    });
+    expect((await resolvePreferredSourceRef(REPO, 'team/feature'))?.sourceBranch).toBe(REMOTE);
+  });
+
+  it('offline and the stale remote ref is newer than the local branch → stale remote ref, flagged', async () => {
+    mocks.impl = repo({
+      local: true, upstream: REMOTE, fetch: 'offline', staleRemote: true, ancestors: [[LOCAL, REMOTE]],
+    });
+    expect(await resolvePreferredSourceRef(REPO, 'team/feature'))
+      .toEqual({ sourceBranch: REMOTE, fetched: false, reason: 'fetch-failed' });
+  });
+
+  it('offline and only the local branch exists → local branch, flagged as not refreshed', async () => {
+    mocks.impl = repo({ local: true, fetch: 'offline' });
+    expect(await resolvePreferredSourceRef(REPO, 'team/feature'))
+      .toEqual({ sourceBranch: 'team/feature', fetched: false, reason: 'fetch-failed' });
+  });
+
+  it('offline with a local branch that diverged from the stale remote ref → keeps the local branch', async () => {
+    mocks.impl = repo({ local: true, upstream: REMOTE, fetch: 'offline', staleRemote: true });
+    expect(await resolvePreferredSourceRef(REPO, 'team/feature'))
+      .toEqual({ sourceBranch: 'team/feature', fetched: false, reason: 'fetch-failed' });
+  });
+
+  it('branch deleted on the remote but still present locally → local branch, flagged', async () => {
+    mocks.impl = repo({ local: true, fetch: 'missing' });
+    expect(await resolvePreferredSourceRef(REPO, 'team/feature'))
+      .toEqual({ sourceBranch: 'team/feature', fetched: false, reason: 'not-on-remote' });
+  });
+
+  it('branch gone both locally and on the remote → null so the caller falls back to the default branch', async () => {
+    mocks.impl = repo({ local: false, fetch: 'missing' });
+    expect(await resolvePreferredSourceRef(REPO, 'team/feature')).toBeNull();
+  });
+
+  it('remote-form preference deleted on the remote → null even when a stale tracking ref remains', async () => {
+    mocks.impl = repo({ fetch: 'missing', staleRemote: true });
+    expect(await resolvePreferredSourceRef(REPO, 'origin/team/feature')).toBeNull();
+  });
+
+  it('remote-form preference offline with no local copy at all → null', async () => {
+    mocks.impl = repo({ fetch: 'offline' });
+    expect(await resolvePreferredSourceRef(REPO, REMOTE)).toBeNull();
+  });
+
+  it('no remote configured → uses the local branch without touching the network', async () => {
+    mocks.impl = repo({ remotes: '', local: true });
+    expect(await resolvePreferredSourceRef(REPO, 'team/feature')).toEqual({ sourceBranch: 'team/feature' });
+    expect(call('fetch')).toBeUndefined();
+  });
+
+  it('offline with no branch copy but a verifiable tag → used as-is, not refreshed', async () => {
+    mocks.impl = repo({ fetch: 'offline', extra: { [verify('v1.2.0')]: 'ccc333' } });
+    expect(await resolvePreferredSourceRef(REPO, 'v1.2.0')).toEqual({ sourceBranch: 'v1.2.0' });
+  });
+
+  it('a commit or tag that is not a branch anywhere → used as-is once verified', async () => {
+    mocks.impl = repo({
+      fetch: 'missing',
+      extra: { [verify('v1.2.0')]: 'ccc333' },
+    });
+    expect(await resolvePreferredSourceRef(REPO, 'v1.2.0')).toEqual({ sourceBranch: 'v1.2.0' });
+  });
+
+  it('other refs/ namespaces are verified locally without fetching', async () => {
+    mocks.impl = repo({ extra: { [verify('refs/tags/v1.2.0')]: 'ccc333' } });
+    expect(await resolvePreferredSourceRef(REPO, 'refs/tags/v1.2.0')).toEqual({ sourceBranch: 'refs/tags/v1.2.0' });
+    expect(call('fetch')).toBeUndefined();
+    mocks.calls = [];
+    expect(await resolvePreferredSourceRef(REPO, 'refs/tags/missing')).toBeNull();
+  });
+
+  it('rejects option-like or blank preferences without running git', async () => {
+    mocks.impl = repo({});
+    expect(await resolvePreferredSourceRef(REPO, '--upload-pack=x')).toBeNull();
+    expect(await resolvePreferredSourceRef(REPO, '   ')).toBeNull();
+    expect(mocks.calls).toEqual([]);
+  });
+
+  it('coalesces concurrent resolutions of the same preference into one fetch', async () => {
+    let fetchCalls = 0;
+    const base = repo({ local: true, upstream: REMOTE, fetch: 'ok' });
+    mocks.impl = async (args) => {
+      if (args[0] === 'fetch') {
+        fetchCalls += 1;
+        // real-wait: let the concurrent caller enter the single-flight map before releasing the gate.
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      return base(args);
+    };
+    const [a, b] = await Promise.all([
+      resolvePreferredSourceRef(REPO, 'team/feature'),
+      resolvePreferredSourceRef(REPO, 'team/feature'),
+    ]);
+    expect(a).toEqual(b);
+    expect(fetchCalls).toBe(1);
   });
 });

@@ -18,7 +18,6 @@ type DrizzleDb = BetterSQLite3Database<typeof schema>;
 
 const ITERATIONS = 1_000;
 const WARMUP = 100;
-// 全量 vitest 会和大量测试并发，worker 线程尾延迟会被调度噪声放大；严格性能门禁必须通过专用命令独立运行。
 const STRICT_PERF_GATE = process.env.XDT_DB_PROXY_PERF_STRICT === '1';
 
 let workerBundleDir: string | undefined;
@@ -29,6 +28,7 @@ const CREATE_TABLES = [
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL DEFAULT 'New Maker',
+      title_source TEXT,
       summary TEXT,
       provider_id TEXT,
       working_dir TEXT,
@@ -36,12 +36,14 @@ const CREATE_TABLES = [
       workspace_kind TEXT NOT NULL DEFAULT 'project',
       model TEXT NOT NULL DEFAULT 'claude-sonnet-4-6',
       scheduled_model_baseline TEXT,
+      pending_model_choice TEXT,
       effort TEXT NOT NULL DEFAULT 'high',
       permission_mode TEXT NOT NULL DEFAULT 'ask',
       status TEXT NOT NULL DEFAULT 'active',
       sdk_session_id TEXT,
       total_token_usage INTEGER NOT NULL DEFAULT 0,
       total_cost_usd REAL NOT NULL DEFAULT 0,
+      total_cost_usd_is_approximate INTEGER DEFAULT 0,
       total_cost_amount REAL NOT NULL DEFAULT 0,
       total_cost_currency TEXT,
       total_cost_is_approximate INTEGER NOT NULL DEFAULT 0,
@@ -52,6 +54,10 @@ const CREATE_TABLES = [
       plan_mode_enabled INTEGER NOT NULL DEFAULT 0,
       cleared_at INTEGER,
       pinned_at INTEGER,
+      snoozed_until INTEGER,
+      snoozed_at INTEGER,
+      archived_at INTEGER,
+      inbox_handled_at INTEGER,
       hidden_at INTEGER,
       notifications_muted INTEGER NOT NULL DEFAULT 0,
       user_send_at INTEGER,
@@ -62,6 +68,9 @@ const CREATE_TABLES = [
       forked_at_message_id TEXT,
       worktree_path TEXT,
       source TEXT NOT NULL DEFAULT 'desktop',
+      im_channel TEXT,
+      side_chat_promoted INTEGER NOT NULL DEFAULT 0,
+      side_chat_close_pending INTEGER NOT NULL DEFAULT 0,
       feishu_open_id TEXT,
       feishu_bot_app_id TEXT,
       im_bot_context_id TEXT,
@@ -75,9 +84,11 @@ const CREATE_TABLES = [
       remote_host_id TEXT,
       agent_device_id TEXT,
       orca_remote_lead TEXT,
+      created_by_session TEXT,
       active_turn_started_at INTEGER,
       active_turn_pid INTEGER,
       last_turn_ended_at INTEGER,
+      one_m INTEGER NOT NULL DEFAULT 0,
       list_preview TEXT,
       list_preview_role TEXT,
       list_message_count INTEGER,

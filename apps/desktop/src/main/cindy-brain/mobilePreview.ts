@@ -7,7 +7,6 @@ export type MobilePreviewReader = (
   url: string,
   assertCurrent: () => void,
 ) => Promise<{ status: number; mime: string; bytes: Uint8Array }>;
-/** One approved preview origin, bounded immutable response chunks, no cookies or arbitrary URL proxy. */
 export class MobilePluginPreview {
   private readonly responses = new Map<
     string,
@@ -87,13 +86,12 @@ export class MobilePluginPreview {
   }
 }
 
-const directAgent = new Agent();
+const directAgent = new Agent({ allowH2: false });
 const directFetch: typeof fetch = (url, init) =>
   undiciFetch(String(url), { ...init, dispatcher: directAgent } as Parameters<
     typeof undiciFetch
   >[1]) as unknown as Promise<Response>;
 
-/** Fetch redirects only within the same approved origin, and never inherit computer browser credentials. */
 export async function readMobilePreview(
   url: string,
   assertCurrent: () => void,

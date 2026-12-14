@@ -22,7 +22,7 @@ function deferred<T>() {
 function fixture() {
   const listeners = new Set<(event: VoiceConversationEvent) => void>();
   const api = {
-    startPlayback: vi.fn<VoiceConversationApi['startPlayback']>(async ({ callId }) => ({ callId })),
+    startPlayback: vi.fn<VoiceConversationApi['startPlayback']>(async ({ callId, messageId }) => ({ callId, replyText: messageId + ' text' })),
     speak: vi.fn<VoiceConversationApi['speak']>(async () => ({ sampleRate: 24000 })),
     readSpeech: vi.fn<VoiceConversationApi['readSpeech']>(async () => ({
       pcm: new ArrayBuffer(2),
@@ -73,13 +73,15 @@ it('reads all completed reply text in bounded order with the saved route and cle
   const markdown =
     '**Hello.** [Reference](https://example.test)\n```js\nprivateCode();\n```\n' +
     'A whole sentence. '.repeat(400);
-  await f.controller.start('reply', markdown, async () => selection);
+  f.api.startPlayback.mockImplementationOnce(async ({ callId }) => ({ callId, replyText: markdown }));
+  await f.controller.start('reply', 'stale window text', async () => selection);
   await vi.waitFor(() => expect(f.controller.getSnapshot().phase).toBe('idle'));
   expect(f.api.startPlayback).toHaveBeenCalledWith({
     ...selection,
     callId: expect.any(String),
     botId: 'bot',
     sessionId: 'canonical',
+    messageId: 'reply',
   });
   const parts = f.api.speak.mock.calls.map(([input]) => input.text);
   expect(parts.length).toBeGreaterThan(2);

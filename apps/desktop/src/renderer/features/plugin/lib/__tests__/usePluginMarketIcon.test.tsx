@@ -80,7 +80,57 @@ afterEach(() => {
 });
 
 describe('usePluginMarketIcon', () => {
-  // 市场只有短期 URL；已有本地图标缓存用例未覆盖旧占位图指纹。Tier: unit。
+  it('uses the list thumbnail, falls back to the original, and leaves detail on the original', () => {
+    const icon = {
+      mimeType: 'image/png', sha256: 'a'.repeat(64), sizeBytes: 90598,
+      url: 'https://plugins.example.test/icon.png?signature=original',
+      thumbnailUrl: 'https://plugins.example.test/icon.png?signature=thumbnail',
+      expiresAt: '2026-11-05T12:00:00.000Z',
+    };
+    const item: PluginMarketItem = { ...customItem('remote-icon'), sourceType: 'server', icon };
+    const card = renderHook(() => usePluginMarketIcon(item, { deferUntilVisible: true }));
+    const detail = renderHook(() => usePluginMarketIcon(item, { deferUntilVisible: false }));
+    expect(card.result.current.iconDataUrl).toBe(icon.thumbnailUrl);
+    expect(detail.result.current.iconDataUrl).toBe(icon.url);
+    const refresh = vi.fn();
+    act(() => card.result.current.onIconLoadError(refresh));
+    expect(card.result.current.iconDataUrl).toBe(icon.url);
+    expect(refresh).not.toHaveBeenCalled();
+    act(() => card.result.current.onIconLoadError(refresh));
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+
+  it('waits for remote card visibility before exposing its image URL', () => {
+    let callback: IntersectionObserverCallback;
+    const observer = { observe: vi.fn(), disconnect: vi.fn() };
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(next: IntersectionObserverCallback) { callback = next; }
+      observe = observer.observe;
+      disconnect = observer.disconnect;
+    });
+    const icon = {
+      mimeType: 'image/png', sha256: 'a'.repeat(64), sizeBytes: 90598,
+      url: 'https://plugins.example.test/icon.png',
+      thumbnailUrl: 'https://plugins.example.test/icon.png?resize=96',
+      expiresAt: '2026-11-05T12:00:00.000Z',
+    };
+    const item: PluginMarketItem = { ...customItem('remote-icon'), sourceType: 'server', icon };
+    const card = renderHook(() => usePluginMarketIcon(item, { deferUntilVisible: true }));
+    const target = document.createElement('span');
+    act(() => card.result.current.containerRef(target));
+    expect(observer.observe).toHaveBeenCalledWith(target);
+    expect(card.result.current.iconDataUrl).toBeUndefined();
+    const report = (isIntersecting: boolean) => act(() =>
+      callback([{ isIntersecting } as IntersectionObserverEntry], observer as unknown as IntersectionObserver));
+    report(false);
+    expect(card.result.current.iconDataUrl).toBeUndefined();
+    report(true);
+    expect(card.result.current.iconDataUrl).toBe(icon.thumbnailUrl);
+    expect(observer.disconnect).toHaveBeenCalled();
+    report(false);
+    expect(card.result.current.iconDataUrl).toBe(icon.thumbnailUrl);
+  });
+
   it('uses the server icon hash to hide only the historical placeholder and accepts its replacement', () => {
     const item: PluginMarketItem = {
       ...customItem('torch-announcements'),
@@ -719,5 +769,51 @@ describe('usePluginMarketIcon', () => {
     expect(__pluginMarketIconStoreStatsForTest().loadedDataSize).toBeLessThanOrEqual(
       16 * 1024 * 1024,
     );
+  });
+
+  it('waits for the local cache before using a URL and reuses the hit across link rotations', async () => {
+    const sha256 = 'c'.repeat(64);
+    const localBlobUrl = `cindy-media://blobs/${sha256}.png`;
+    let finish!: (url: string) => void;
+    const cachedServerIcon = vi.fn(() => new Promise<string>((resolve) => { finish = resolve; }));
+    (
+      window as unknown as {
+        electronAPI: {
+          pluginMarket: { localIcons: typeof localIcons; cachedServerIcon: typeof cachedServerIcon };
+        };
+      }
+    ).electronAPI = { pluginMarket: { localIcons, cachedServerIcon } };
+
+    const itemV1: PluginMarketItem = {
+      ...customItem('cached-market-icon'),
+      sourceType: 'server',
+      icon: {
+        mimeType: 'image/png',
+        sha256,
+        sizeBytes: 1234,
+        url: 'https://plugins.example.test/icon.png?sig=v1',
+        expiresAt: '2026-12-07T12:00:00.000Z',
+      },
+    };
+
+    const first = renderHook(() => usePluginMarketIcon(itemV1, { deferUntilVisible: false }));
+    expect(first.result.current.iconDataUrl).toBeUndefined();
+    expect(cachedServerIcon).toHaveBeenNthCalledWith(1, {
+      sha256,
+      variant: 'full',
+      url: itemV1.icon!.url,
+      fetch: true,
+    });
+    await act(async () => finish(localBlobUrl));
+    expect(first.result.current.iconDataUrl).toBe(localBlobUrl);
+    first.unmount();
+
+    const itemV2: PluginMarketItem = {
+      ...itemV1,
+      icon: { ...itemV1.icon!, url: 'https://plugins.example.test/icon.png?sig=v2-rotated' },
+    };
+    const second = renderHook(() => usePluginMarketIcon(itemV2, { deferUntilVisible: false }));
+    expect(second.result.current.iconDataUrl).toBe(localBlobUrl);
+    expect(cachedServerIcon).toHaveBeenCalledTimes(1);
   });
 });

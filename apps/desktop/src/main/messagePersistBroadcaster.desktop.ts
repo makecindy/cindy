@@ -1,8 +1,8 @@
-/** Desktop presentation around the shared durable message pipeline. */
 import { BrowserWindow } from 'electron';
 import { materializeToolProcessMedia } from './cindy-media/toolProcessMedia.js';
 import * as broadcastTap from './device-link/broadcast-tap.js';
 import { createMessagePersistence } from './messagePersistBroadcaster.js';
+import { orcaTeamRosterNotes } from './localDb/orcaTeamStore.js';
 import { assistantSamplingSettlements } from './assistantSamplingSettlement.js';
 import { commitMessageMediaRefs } from './cindy-media/chatAttachments.js';
 export type { DeferredTurnErrorRow } from './messagePersistBroadcaster.js';
@@ -38,12 +38,18 @@ const persistence = createMessagePersistence({
       try {
         if (ownerScope === null) win.webContents.send('local-db:session:error-persisted', payload);
         else win.webContents.send('local-db:session:error-persisted', payload, ownerStamp);
-      } catch { /* one closed window cannot block other clients */ }
+      } catch { }
     }
     if (ownerScope === null) broadcastTap.tapWindowBroadcast('local-db:session:error-persisted', payload);
     else broadcastTap.tapWindowBroadcast('local-db:session:error-persisted', payload, ownerStamp);
   },
 });
+
+export function noteSessionClearBoundary(sessionId: string, clearedAt: string | number | null | undefined): boolean {
+  if (!persistence.noteSessionClearBoundary(sessionId, clearedAt)) return false;
+  orcaTeamRosterNotes.forgetLeadContext(sessionId);
+  return true;
+}
 
 export const {
   retryFailedWrites,
@@ -56,7 +62,6 @@ export const {
   clearSessionThinkingSnapshots,
   getSessionThinkingSnapshots,
   getSessionTextSnapshot,
-  noteSessionClearBoundary,
   backgroundTurnPredatesSessionClear,
   noteSessionAgentKind,
   getSessionDbAgentKind,
@@ -77,6 +82,7 @@ export const {
   onAgentTaskUpdateEvent,
   preserveTurnPersistStateForBackground,
   onToolUseEvent,
+  persistAcpPlanTerminal,
   persistCodexPlanOnDone,
   persistCodexPlanOnTerminalError,
   prepareSyntheticToolEventForBroadcast,
@@ -90,12 +96,14 @@ export const {
   resetTurnPersistState,
   onStandaloneTextEvent,
   onAssistantTextEvent,
+  promotePluginProgress,
   flushAssistantBlock,
   sealAssistantBlockForLateFinal,
   reserveTurnErrorPersistId,
   releaseReservedTurnErrorPersistId,
   whenTurnErrorPersisted,
   onTurnErrorEvent,
+  recordStartupError,
   captureDeferredTurnError,
   persistDeferredTurnError,
   clearCodexPlanRowsForSession,

@@ -1,6 +1,5 @@
 import { stat } from 'node:fs/promises';
 
-/** Device-link creates must not persist a path that does not exist on this computer. */
 export async function remoteCreateWorkingDirError(dir: unknown): Promise<string | null> {
   if (dir == null || dir === '') return null;
   if (typeof dir !== 'string') return 'invalid workingDir: path must be a string';

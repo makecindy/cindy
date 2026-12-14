@@ -1,9 +1,9 @@
-# 交互页面按需参考
+# 插件交互视图按需参考
 
 从[§4.23 指南](../../plugin-interactive-pages.md)进入；完整代码以本目录示例为准。
 这里列作者需要查询的参数、能力和失败处理，不要求在每个页面都实现。
 交给生成页面的 LLM（后端里的模型或 Cindy 对话中的 AI）的规则只写在
-《Cindy MCP Apps 页面生成手册》（[PAGE-GENERATION.md](PAGE-GENERATION.md)）；宿主用 `ghost_forge_guide({section:"pages"})`
+《Cindy 交互视图生成手册》（[PAGE-GENERATION.md](PAGE-GENERATION.md)）；宿主用 `ghost_forge_guide({section:"pages"})`
 提供同一份，show_page 说明让 AI 写页面前先读。要兼容旧版 Cindy，可在插件里自带一份作退路。
 
 ## 清单
@@ -20,7 +20,8 @@
 | tools[工具名].resourceUri | 引用已声明资源；工具也必须在 tools[] 中 |
 | tools[工具名].visibility | model、app 或两者；有 UI 声明时省略代表两者 |
 
-CSP 各 origin 必须符合 network.hosts。只经工具调用后端时，connectDomains 和
+CSP 各 origin 必须符合 network.hosts。普通域名及 `*.domain` 沿用主机名匹配；精确 HTTP(S)/WS(S) origin 按协议、主机和端口匹配（默认端口等价，不能使用通配主机或端口）。
+只经工具调用后端时，connectDomains 和
 resourceDomains 都可为空。标准 SDK 由宿主提供，不必给 CDN 增加白名单。
 mcpApps 是 Cindy 的清单写法；标准页面使用 App SDK，不使用 window.openai。
 
@@ -80,7 +81,7 @@ sendMessage 消息仍会继续发送；不要因旧页面未收到回执而重�
 | --- | --- |
 | callServerTool | 调页面可见的本插件工具；检查 isError 和 Promise 拒绝 |
 | getHostContext / onhostcontextchanged | 初始主题、样式、尺寸约束及后续变化；回调中重新读取完整 context |
-| getHostCapabilities | 调可选能力前检查，尤其 downloadFile |
+| getHostCapabilities | 连接后检查可选能力，如 `downloadFile` 和[「加到输入框」](../../plugin-interactive-pages.md#93-加入当前任务输入框)所需的 `experimental['cindy/composer-attachment']`；资源可拖还要检查其中的 `drag?.version === 1` |
 | sendMessage | 向对话发送用户可见内容；只由明确点击触发，不用来隐藏执行写操作 |
 | updateModelContext | 提交需要 AI 了解的精简上下文，不触发完整页面重新生成 |
 | openLink | 打开外部链接，只在响应用户点击时调用；是否另外提示由宿主决定；不当宿主鉴权接口 |

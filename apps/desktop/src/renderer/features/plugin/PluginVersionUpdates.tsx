@@ -2,7 +2,6 @@ import type { ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-/** Updates stay secondary to the plugin's purpose and use controls. No persisted open state. */
 export function PluginVersionUpdates({ children, attention, open, onOpenChange }: {
   children: ReactNode;
   attention?: ReactNode;

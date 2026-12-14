@@ -1,8 +1,3 @@
-/**
- * handoffWorktree 单测 —— send_to_session create + use_worktree 的 worktree 准备逻辑。
- * 依赖全 mock(不碰真 git / Electron),覆盖 base repo 三种解析路径与失败分支。
- */
-
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -89,7 +84,7 @@ describe('resolveHandoffBaseRepo', () => {
         isGitRepo: true,
         isInsideWorktree: true,
         gitInstalled: true,
-        repoRoot: WT, // show-toplevel 在 linked worktree 里返回 worktree 根
+        repoRoot: WT,
       })),
       listAll: vi.fn(() => [meta({ sessionId: 'other-session' })]),
     });
@@ -162,8 +157,6 @@ describe('prepareHandoffWorktree', () => {
 
   it('dispatcher 是 worktree session(派生子任务)→ 不走 resolveFreshSource,跟随 dispatcher worktree 当前分支', async () => {
     const resolveFreshSource = vi.fn(async () => ({ sourceBranch: 'upstream/main' }));
-    // baseRepo 主 checkout 停在 main,dispatcher worktree 检出的是 xdt/auto-x1:
-    // 派生子任务必须拿到后者,否则丢 dispatcher 分支上的在途提交。
     const listBranches = vi.fn(async (repoDir: string) =>
       repoDir === WT
         ? { branches: ['main', 'xdt/auto-x1'], current: 'xdt/auto-x1' }
@@ -183,8 +176,6 @@ describe('prepareHandoffWorktree', () => {
   });
 
   it('派生子任务且 dispatcher worktree 处于 detached HEAD → 用 rev-parse HEAD 的 SHA 为源', async () => {
-    // rev-parse --abbrev-ref HEAD 在 detached 时返回字面量 "HEAD",不能当分支用;
-    // 登记分支可能落后实际检出位置,必须跟随实际 HEAD 提交
     const listBranches = vi.fn(async () => ({ branches: ['main'], current: 'HEAD' }));
     const resolveCommit = vi.fn(async () => 'abc123def456');
     const deps = makeDeps({
@@ -211,6 +202,55 @@ describe('prepareHandoffWorktree', () => {
     expect(deps.createWorktree).toHaveBeenCalledWith(
       expect.objectContaining({ sourceBranch: 'xdt/auto-x1' }),
     );
+  });
+
+  it.each([
+    ['远端分支已刷新', { sourceBranch: 'refs/remotes/origin/release/2.x', fetched: true }, undefined],
+    ['远端分支没连上,沿用本地副本', { sourceBranch: 'refs/remotes/origin/release/2.x', fetched: false }, 'fetch-failed'],
+    ['远端已没有这条分支,沿用本地副本', { sourceBranch: 'refs/remotes/origin/release/2.x', fetched: false, reason: 'not-on-remote' }, 'not-on-remote'],
+    ['本地分支,没有可刷新的东西', { sourceBranch: 'release/2.x' }, undefined],
+  ] as const)('显式基线:%s → 以解析结果为源,并如实回报是否陈旧', async (_label, explicit, stale) => {
+    const resolveFreshSource = vi.fn(async () => ({ sourceBranch: 'refs/remotes/origin/main' }));
+    const resolveExplicitSource = vi.fn(async () => explicit);
+    const deps = makeDeps({
+      getForSession: vi.fn(() => meta()),
+      listBranches: vi.fn(async () => ({ branches: ['main'], current: 'xdt/auto-x1' })),
+      resolveFreshSource,
+      resolveExplicitSource,
+    });
+    const res = await prepareHandoffWorktree(deps, 'disp-1', WT, { sourceRef: 'origin/release/2.x' });
+    expect(resolveExplicitSource).toHaveBeenCalledWith(BASE, 'origin/release/2.x');
+    expect(deps.createWorktree).toHaveBeenCalledWith(expect.objectContaining({ sourceBranch: explicit.sourceBranch }));
+    expect(res).toMatchObject({ ok: true, meta: { sourceBranch: explicit.sourceBranch } });
+    expect(res.ok && res.staleBaseReason).toBe(stale);
+    expect(resolveFreshSource).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['远端没有这条分支', { sourceBranch: 'refs/remotes/origin/gone', fetched: false, reason: 'not-on-remote' }, null, 'The remote has no such branch'],
+    ['没连上且本地没有副本', { sourceBranch: 'refs/remotes/origin/gone', fetched: false, reason: 'fetch-failed' }, null, 'could not be fetched'],
+    ['裸分支名只在远端存在', { sourceBranch: 'gone' }, null, 'pass it as "origin/<branch>"'],
+    ['基线可用但 worktree 因别的原因失败', { sourceBranch: 'refs/remotes/origin/gone', fetched: false, reason: 'fetch-failed' }, 'sha', null],
+  ] as const)('显式基线建不出 worktree(%s)→ 报错带下一步,不回退默认分支', async (_label, explicit, resolved, hint) => {
+    const resolveFreshSource = vi.fn(async () => ({ sourceBranch: 'refs/remotes/origin/main' }));
+    const createWorktree = vi.fn(async () => ({
+      ok: false as const,
+      error: { kind: 'unknown' as const, message: `worktree add 失败: ${explicit.sourceBranch}` },
+    }));
+    const deps = makeDeps({
+      resolveFreshSource,
+      resolveExplicitSource: vi.fn(async () => explicit),
+      resolveCommit: vi.fn(async () => resolved),
+      createWorktree,
+    });
+    const res = await prepareHandoffWorktree(deps, undefined, BASE, { sourceRef: 'origin/gone' });
+    expect(res.ok).toBe(false);
+    const message = res.ok === false ? res.message : '';
+    expect(message).toContain(explicit.sourceBranch);
+    if (hint) expect(message).toContain(hint);
+    else expect(message).toBe(`worktree add 失败: ${explicit.sourceBranch}`);
+    expect(createWorktree).toHaveBeenCalledTimes(1);
+    expect(resolveFreshSource).not.toHaveBeenCalled();
   });
 
   it('baseRepo 解析失败 → ok=false 带原因,不调 createWorktree', async () => {
@@ -245,16 +285,15 @@ describe('shouldRecycleHandoffWorktreeOnFailure', () => {
   });
 });
 
-// create_task_worktree:给已有任务自己绑定托管 worktree(不搬任务、不重启)。
-// 生产入口 prepareTaskWorktree;可观察结果是绑定到调用方 session 的 worktree 与错误码。
 describe('prepareTaskWorktree', () => {
   const caller = { workingDir: BASE, status: 'active', source: 'desktop' };
 
   it('binds a new worktree to the calling task, branched from the fresh remote default', async () => {
-    const resolveFreshSource = vi.fn(async () => ({ sourceBranch: 'refs/remotes/origin/main' }));
+    const resolveFreshSource = vi.fn(async () => ({ sourceBranch: 'refs/remotes/origin/main', fetched: true }));
     const deps = makeDeps({ resolveFreshSource });
     const res = await prepareTaskWorktree(deps, { sessionId: 'task-1', caller });
     expect(res).toMatchObject({ ok: true, created: true, meta: { sessionId: 'task-1' } });
+    expect(res).not.toHaveProperty('staleBaseReason');
     expect(resolveFreshSource).toHaveBeenCalledWith(BASE, 'main');
     expect(deps.createWorktree).toHaveBeenCalledWith({
       sessionId: 'task-1',
@@ -262,6 +301,16 @@ describe('prepareTaskWorktree', () => {
       name: 'fresh-name',
       sourceBranch: 'refs/remotes/origin/main',
     });
+  });
+
+  it.each([
+    ['a failed fetch', 'stale-remote-ref', 'stale-remote-ref'],
+    ['a repository without a remote', 'no-remote', undefined],
+  ] as const)('reports the stale base for %s only when the base may be behind', async (_label, reason, expected) => {
+    const resolveFreshSource = vi.fn(async () => ({ sourceBranch: 'refs/remotes/origin/main', fetched: false, reason }));
+    const res = await prepareTaskWorktree(makeDeps({ resolveFreshSource }), { sessionId: 'task-1', caller });
+    expect(res).toMatchObject({ ok: true, created: true });
+    expect((res as { staleBaseReason?: string }).staleBaseReason).toBe(expected);
   });
 
   it('returns the existing binding instead of creating a second worktree', async () => {
@@ -297,8 +346,6 @@ describe('prepareTaskWorktree', () => {
     expect(deps.detectCwd).toHaveBeenCalledWith(repo);
   });
 
-  // #9513:显式基线分支。默认路径取远端默认分支,给出 base_ref 时按该引用切出,
-  // 且引用解析不了必须报错而不是回退默认分支。
   it('branches from the explicit base ref instead of the remote default branch', async () => {
     const resolveFreshSource = vi.fn(async () => ({ sourceBranch: 'refs/remotes/origin/main' }));
     const deps = makeDeps({ resolveFreshSource });
@@ -353,5 +400,197 @@ describe('prepareTaskWorktree', () => {
     });
     const res = await prepareTaskWorktree(deps, { sessionId: 'task-1', caller });
     expect(res).toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
+  });
+
+  it('aborts promptly while awaiting a stalled resolveFreshSource without invoking createWorktree', async () => {
+    let releaseFresh!: (value: { sourceBranch: string; fetched: boolean }) => void;
+    let markFreshEntered!: () => void;
+    const freshEntered = new Promise<void>((resolve) => {
+      markFreshEntered = resolve;
+    });
+    const resolveFreshSource = vi.fn(
+      () =>
+        new Promise<{ sourceBranch: string; fetched: boolean }>((resolve) => {
+          releaseFresh = resolve;
+          markFreshEntered();
+        }),
+    );
+    const deps = makeDeps({ resolveFreshSource });
+    const controller = new AbortController();
+
+    const pending = prepareHandoffWorktree(deps, undefined, BASE, { signal: controller.signal });
+    await freshEntered;
+    controller.abort();
+
+    const res = await pending;
+    expect(res).toEqual({ ok: false, message: 'Worktree creation aborted' });
+    expect(deps.createWorktree).not.toHaveBeenCalled();
+    releaseFresh({ sourceBranch: 'refs/remotes/origin/main', fetched: true });
+  });
+});
+
+describe('prepareHandoffWorktree remembered source branch', () => {
+  const FRESH_DEFAULT = { sourceBranch: 'refs/remotes/origin/main', fetched: true };
+  const PREFERRED_REMOTE = 'refs/remotes/origin/team/feature';
+
+  function preferenceDeps(
+    preferred: string | null | undefined | (() => never),
+    resolved: { sourceBranch: string; fetched?: boolean; reason?: string } | null,
+    overrides: Partial<HandoffWorktreeDeps> = {},
+  ) {
+    const getPreferredSourceBranch = vi.fn(typeof preferred === 'function' ? preferred : () => preferred);
+    const resolvePreferredSource = vi.fn(async () => resolved);
+    const resolveFreshSource = vi.fn(async () => FRESH_DEFAULT);
+    const resolveExplicitSource = vi.fn(async (_repo: string, ref: string) => ({ sourceBranch: ref, fetched: true }));
+    const deps = makeDeps({
+      getPreferredSourceBranch,
+      resolvePreferredSource,
+      resolveFreshSource,
+      resolveExplicitSource,
+      ...overrides,
+    });
+    return { deps, getPreferredSourceBranch, resolvePreferredSource, resolveFreshSource, resolveExplicitSource };
+  }
+
+  it('bases a new task on the freshly fetched remembered branch instead of the remote default', async () => {
+    const t = preferenceDeps('team/feature', { sourceBranch: PREFERRED_REMOTE, fetched: true });
+    const res = await prepareHandoffWorktree(t.deps, undefined, BASE);
+    expect(res).toMatchObject({ ok: true });
+    expect(res).not.toHaveProperty('staleBaseReason');
+    expect(t.getPreferredSourceBranch).toHaveBeenCalledWith(BASE);
+    expect(t.resolvePreferredSource).toHaveBeenCalledWith(BASE, 'team/feature');
+    expect(t.resolveFreshSource).not.toHaveBeenCalled();
+    expect(t.deps.createWorktree).toHaveBeenCalledWith(
+      expect.objectContaining({ baseRepo: BASE, sourceBranch: PREFERRED_REMOTE }),
+    );
+  });
+
+  it('accepts an async preference reader (Node Host store)', async () => {
+    const t = preferenceDeps(undefined, { sourceBranch: PREFERRED_REMOTE, fetched: true }, {
+      getPreferredSourceBranch: vi.fn(async () => 'origin/team/feature'),
+    });
+    await prepareHandoffWorktree(t.deps, undefined, BASE);
+    expect(t.resolvePreferredSource).toHaveBeenCalledWith(BASE, 'origin/team/feature');
+    expect(t.deps.createWorktree).toHaveBeenCalledWith(expect.objectContaining({ sourceBranch: PREFERRED_REMOTE }));
+  });
+
+  it.each([
+    ['fetch-failed', 'fetch-failed'],
+    ['not-on-remote', 'not-on-remote'],
+    [undefined, 'fetch-failed'],
+  ] as const)('remembered branch that could not be refreshed (%s) → still used, flagged as stale', async (reason, expected) => {
+    const t = preferenceDeps('team/feature', {
+      sourceBranch: 'team/feature', fetched: false, ...(reason ? { reason } : {}),
+    });
+    const res = await prepareHandoffWorktree(t.deps, undefined, BASE);
+    expect(res).toMatchObject({ ok: true, staleBaseReason: expected });
+    expect(t.resolveFreshSource).not.toHaveBeenCalled();
+    expect(t.deps.createWorktree).toHaveBeenCalledWith(expect.objectContaining({ sourceBranch: 'team/feature' }));
+  });
+
+  it('local branch ahead of its remote → used without a stale flag', async () => {
+    const t = preferenceDeps('team/feature', {
+      sourceBranch: 'team/feature', fetched: true, reason: 'local-ahead-of-remote',
+    });
+    const res = await prepareHandoffWorktree(t.deps, undefined, BASE);
+    expect(res).toMatchObject({ ok: true });
+    expect(res).not.toHaveProperty('staleBaseReason');
+  });
+
+  it('remembered branch gone locally and on the remote → falls back to the fresh remote default', async () => {
+    const t = preferenceDeps('team/feature', null);
+    await prepareHandoffWorktree(t.deps, undefined, BASE);
+    expect(t.resolvePreferredSource).toHaveBeenCalled();
+    expect(t.resolveFreshSource).toHaveBeenCalledWith(BASE, 'main');
+    expect(t.deps.createWorktree).toHaveBeenCalledWith(expect.objectContaining({ sourceBranch: FRESH_DEFAULT.sourceBranch }));
+  });
+
+  it.each([
+    ['no preference saved', null],
+    ['no preference saved (undefined)', undefined],
+    ['a blank preference', '   '],
+    ['an option-like preference', '--upload-pack=evil'],
+  ])('%s → unchanged default behaviour, resolver never consulted', async (_label, preferred) => {
+    const t = preferenceDeps(preferred as string | null | undefined, { sourceBranch: 'never', fetched: true });
+    await prepareHandoffWorktree(t.deps, undefined, BASE);
+    expect(t.resolvePreferredSource).not.toHaveBeenCalled();
+    expect(t.resolveFreshSource).toHaveBeenCalledWith(BASE, 'main');
+    expect(t.deps.createWorktree).toHaveBeenCalledWith(expect.objectContaining({ sourceBranch: FRESH_DEFAULT.sourceBranch }));
+  });
+
+  it('a preference store that throws → unchanged default behaviour', async () => {
+    const t = preferenceDeps(() => {
+      throw new Error('store corrupt');
+    }, { sourceBranch: 'never', fetched: true });
+    const res = await prepareHandoffWorktree(t.deps, undefined, BASE);
+    expect(res).toMatchObject({ ok: true });
+    expect(t.resolvePreferredSource).not.toHaveBeenCalled();
+    expect(t.deps.createWorktree).toHaveBeenCalledWith(expect.objectContaining({ sourceBranch: FRESH_DEFAULT.sourceBranch }));
+  });
+
+  it('a resolver that throws → unchanged default behaviour', async () => {
+    const t = preferenceDeps('team/feature', null, {
+      resolvePreferredSource: vi.fn(async () => {
+        throw new Error('git exploded');
+      }),
+    });
+    await prepareHandoffWorktree(t.deps, undefined, BASE);
+    expect(t.deps.createWorktree).toHaveBeenCalledWith(expect.objectContaining({ sourceBranch: FRESH_DEFAULT.sourceBranch }));
+  });
+
+  it('preference reader without a resolver → preference ignored, never used unverified', async () => {
+    const t = preferenceDeps('team/feature', null, { resolvePreferredSource: undefined });
+    await prepareHandoffWorktree(t.deps, undefined, BASE);
+    expect(t.getPreferredSourceBranch).not.toHaveBeenCalled();
+    expect(t.deps.createWorktree).toHaveBeenCalledWith(expect.objectContaining({ sourceBranch: FRESH_DEFAULT.sourceBranch }));
+  });
+
+  it('explicit sourceRef still wins over the remembered branch', async () => {
+    const t = preferenceDeps('team/feature', { sourceBranch: PREFERRED_REMOTE, fetched: true });
+    await prepareHandoffWorktree(t.deps, undefined, BASE, { sourceRef: 'origin/release' });
+    expect(t.getPreferredSourceBranch).not.toHaveBeenCalled();
+    expect(t.resolveExplicitSource).toHaveBeenCalledWith(BASE, 'origin/release');
+    expect(t.deps.createWorktree).toHaveBeenCalledWith(expect.objectContaining({ sourceBranch: 'origin/release' }));
+  });
+
+  it('a sub-task derived from the dispatcher worktree still follows the dispatcher branch', async () => {
+    const t = preferenceDeps('team/feature', { sourceBranch: PREFERRED_REMOTE, fetched: true }, {
+      getForSession: vi.fn(() => meta()),
+      listBranches: vi.fn(async (repoDir: string) =>
+        repoDir === WT ? { branches: ['xdt/auto-x1'], current: 'xdt/auto-x1' } : { branches: ['main'], current: 'main' },
+      ),
+    });
+    await prepareHandoffWorktree(t.deps, 'disp-1', path.join(WT, 'sub'));
+    expect(t.getPreferredSourceBranch).not.toHaveBeenCalled();
+    expect(t.deps.createWorktree).toHaveBeenCalledWith(expect.objectContaining({ sourceBranch: 'xdt/auto-x1' }));
+  });
+
+  it('aborts while the remembered branch is being refreshed without creating a worktree', async () => {
+    let markEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      markEntered = resolve;
+    });
+    const t = preferenceDeps('team/feature', null, {
+      resolvePreferredSource: vi.fn(() => {
+        markEntered();
+        return new Promise<null>(() => undefined);
+      }),
+    });
+    const controller = new AbortController();
+    const pending = prepareHandoffWorktree(t.deps, undefined, BASE, { signal: controller.signal });
+    await entered;
+    controller.abort();
+    expect(await pending).toEqual({ ok: false, message: 'Worktree creation aborted' });
+    expect(t.deps.createWorktree).not.toHaveBeenCalled();
+  });
+
+  it('prepareTaskWorktree without base_ref uses the remembered branch', async () => {
+    const t = preferenceDeps('team/feature', { sourceBranch: PREFERRED_REMOTE, fetched: true });
+    const res = await prepareTaskWorktree(t.deps, {
+      sessionId: 'task-1',
+      caller: { workingDir: BASE, status: 'active', source: 'desktop' },
+    });
+    expect(res).toMatchObject({ ok: true, created: true });
+    expect(t.deps.createWorktree).toHaveBeenCalledWith(expect.objectContaining({ sourceBranch: PREFERRED_REMOTE }));
   });
 });

@@ -1,13 +1,19 @@
 import { isSafeGhostRelativePath } from './internal/ghostPath.js';
 import { validateCspDomains } from './appCsp.js';
 import { parseGhostHostUi, parseStoredGhostHostUi, type GhostHostUi } from './hostUi.js';
-/** First release with plugin pages; authoring floor, never a client install gate. */
+import { GHOST_TOOLS_MAX } from './internal/toolsLimit.js';
 export const PLUGIN_UI_MIN_CINDY_VERSION = '0.1.122-beta';
+export type GhostUiBrowserFeature = 'worker' | 'wasm';
 export interface GhostUiResource {
   uri: string;
   file: string;
+  assetRoot?: string;
+  localOnly?: boolean;
   csp?: { connectDomains?: string[]; resourceDomains?: string[]; frameDomains?: string[]; baseUriDomains?: string[] };
+  browserFeatures?: GhostUiBrowserFeature[];
   prefersBorder?: boolean;
+  hostFullscreenButton?: boolean;
+  initialHeight?: number;
   domain?: string;
   permissions?: { camera?: Record<string, never>; microphone?: Record<string, never>; geolocation?: Record<string, never>; clipboardWrite?: Record<string, never> };
 }
@@ -18,7 +24,16 @@ type UiManifest = { schemaVersion?: unknown; mcpApps?: unknown; tools?: unknown;
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const safeKey = (key: string) => /^[a-z][a-z0-9_-]{0,63}$/.test(key) && !['__proto__', 'constructor', 'prototype'].includes(key);
 const cspKeys = ['connectDomains', 'resourceDomains', 'frameDomains', 'baseUriDomains'] as const;
-/** Cindy manifest envelope; unknown extensions remain data, never grant authority. */
+const invalidInitialHeight = (value: unknown) => value !== undefined && !Number.isFinite(value);
+export function ghostMcpAppsValidationError(raw: unknown): string {
+  if (object(raw) && object(raw.ui) && Array.isArray(raw.ui.resources) && raw.ui.resources.length <= 16) {
+    const index = raw.ui.resources.findIndex(resource => object(resource) && invalidInitialHeight(resource.initialHeight));
+    if (index >= 0) return `mcpApps.ui.resources[${index}].initialHeight 必须是有限数字（CSS px）`;
+    const localOnlyIndex = raw.ui.resources.findIndex(resource => object(resource) && resource.localOnly !== undefined && typeof resource.localOnly !== 'boolean');
+    if (localOnlyIndex >= 0) return `mcpApps.ui.resources[${localOnlyIndex}].localOnly 必须是布尔值`;
+  }
+  return 'mcpApps.ui 页面或工具声明无效，页面域名必须在 network.hosts 内';
+}
 export function parseGhostMcpApps(raw: unknown, tools: readonly { name: string }[], hosts: readonly string[], safePath: (value: unknown) => boolean): GhostMcpApps | null {
   if (!object(raw)) return null;
   const ui = raw.ui === undefined ? undefined : parseGhostUi(raw.ui, tools, hosts, safePath);
@@ -27,16 +42,49 @@ export function parseGhostMcpApps(raw: unknown, tools: readonly { name: string }
     new Set(ui?.resources.map(resource => resource.uri) ?? []), new Set(tools.map(tool => tool.name)))) return null;
   return raw as GhostMcpApps;
 }
-export function parseGhostUi(raw: unknown, tools: readonly { name: string }[], hosts: readonly string[], safePath: (value: unknown) => boolean): GhostUiNeeds | null {
+export function parseGhostUi(
+  raw: unknown, tools: readonly { name: string }[], hosts: readonly string[], safePath: (value: unknown) => boolean,
+  source: 'package' | 'installed' = 'package',
+): GhostUiNeeds | null {
   if (!object(raw) || !Array.isArray(raw.resources) || !object(raw.tools) || (!raw.resources.length && !Object.keys(raw.tools).length) ||
-      raw.resources.length > 16 || Object.keys(raw.tools).length > 16) return null;
+      raw.resources.length > 16 || Object.keys(raw.tools).length > GHOST_TOOLS_MAX) return null;
   const uris = new Set<string>();
-  for (const resource of raw.resources) {
+  let resources = raw.resources;
+  for (const [index, resource] of raw.resources.entries()) {
     if (!object(resource) || typeof resource.uri !== 'string' || !resource.uri.startsWith('ui://') ||
         resource.uri.length <= 5 || /[\s\x00-\x1f\x7f]/.test(resource.uri) || uris.has(resource.uri) ||
         !safePath(resource.file) || typeof resource.file !== 'string' || !/\.html?$/i.test(resource.file) ||
         (resource.prefersBorder !== undefined && typeof resource.prefersBorder !== 'boolean') ||
+        (resource.hostFullscreenButton !== undefined && typeof resource.hostFullscreenButton !== 'boolean') ||
         (resource.domain !== undefined && typeof resource.domain !== 'string')) return null;
+    if (resource.assetRoot !== undefined && (typeof resource.assetRoot !== 'string' ||
+        !isSafeGhostRelativePath(resource.assetRoot) || !resource.file.startsWith(resource.assetRoot + '/') ||
+        resource.assetRoot.split('/').some(segment => segment.endsWith('.')))) {
+      if (source === 'package') return null;
+      if (resources === raw.resources) resources = raw.resources.slice();
+      const { assetRoot: _ignored, ...page } = resource;
+      resources[index] = page;
+    }
+    if (invalidInitialHeight(resource.initialHeight)) {
+      if (source === 'package') return null;
+      if (resources === raw.resources) resources = raw.resources.slice();
+      const { initialHeight: _ignored, ...page } = resources[index];
+      resources[index] = page;
+    }
+    if (resource.localOnly !== undefined && typeof resource.localOnly !== 'boolean') {
+      if (source === 'package') return null;
+      if (resources === raw.resources) resources = raw.resources.slice();
+      const { localOnly: _ignored, ...page } = resources[index];
+      resources[index] = page;
+    }
+    const features = resource.browserFeatures;
+    if (features !== undefined && (!Array.isArray(features) || features.length > 2 ||
+        features.some(feature => feature !== 'worker' && feature !== 'wasm') || new Set(features).size !== features.length)) {
+      if (source === 'package') return null;
+      if (resources === raw.resources) resources = raw.resources.slice();
+      const { browserFeatures: _ignored, ...page } = resources[index];
+      resources[index] = page;
+    }
     uris.add(resource.uri);
     if (resource.permissions !== undefined && (!object(resource.permissions) ||
         Object.entries(resource.permissions).some(([key, value]) =>
@@ -49,8 +97,13 @@ export function parseGhostUi(raw: unknown, tools: readonly { name: string }[], h
         try {
           const origins = validateCspDomains(resource.csp[key] as string[] | undefined);
           for (const origin of origins) {
-            const hostname = new URL(origin.replace(/:\*(\/?)$/, ':443$1')).hostname.toLowerCase();
-            if (!hosts.some(pattern => hostname === pattern || (pattern.startsWith('*.') && hostname.endsWith(pattern.slice(1)) && hostname.length > pattern.length - 1))) return null;
+            const wildcardPort = /:\*\/?$/.test(origin);
+            const url = new URL(origin.replace(/:\*(\/?)$/, ':443$1'));
+            const hostname = url.hostname.toLowerCase();
+            if (!hosts.some(pattern => {
+              if (pattern.includes('://')) return !wildcardPort && !hostname.includes('*') && pattern === url.origin;
+              return hostname === pattern || (pattern.startsWith('*.') && hostname.endsWith(pattern.slice(1)) && hostname.length > pattern.length - 1);
+            })) return null;
           }
         } catch { return null; }
       }
@@ -62,16 +115,15 @@ export function parseGhostUi(raw: unknown, tools: readonly { name: string }[], h
         (link.resourceUri !== undefined && (typeof link.resourceUri !== 'string' || !uris.has(link.resourceUri))) ||
         (link.visibility !== undefined && (!Array.isArray(link.visibility) || !link.visibility.length || link.visibility.some(v => v !== 'model' && v !== 'app')))) return null;
   }
-  return raw as unknown as GhostUiNeeds;
+  return (resources === raw.resources ? raw : { ...raw, resources }) as unknown as GhostUiNeeds;
 }
-/** Only valid declarations grant page authority, including on historical read paths. */
 export function getPluginToolUi(manifest: UiManifest): GhostUiNeeds | undefined {
   if ((manifest.schemaVersion !== undefined && manifest.schemaVersion !== 3) || !object(manifest.mcpApps)) return;
   const tools = manifest.tools ?? [];
   const hosts = object(manifest.network) ? manifest.network.hosts ?? [] : [];
   if (!Array.isArray(tools) || tools.some(tool => !object(tool) || typeof tool.name !== 'string') ||
       !Array.isArray(hosts) || hosts.some(host => typeof host !== 'string')) return;
-  return parseGhostUi(manifest.mcpApps.ui, tools, hosts, isSafeGhostRelativePath) ?? undefined;
+  return parseGhostUi(manifest.mcpApps.ui, tools, hosts, isSafeGhostRelativePath, 'installed') ?? undefined;
 }
 export function getPluginHostUi(manifest: UiManifest): GhostHostUi | undefined {
   if ((manifest.schemaVersion !== undefined && manifest.schemaVersion !== 3) || !object(manifest.mcpApps)) return;
@@ -82,7 +134,6 @@ export function getPluginHostUi(manifest: UiManifest): GhostHostUi | undefined {
     new Set(tools.map(tool => (tool as { name: string }).name))) ?? undefined;
 }
 
-/** Preserve only historical mcpApps data; every other validation rule still applies. */
 export function validateWithStoredMcpApps<R extends { ok: boolean; manifest?: { mcpApps?: unknown } }>(
   value: unknown, validate: (value: unknown) => R,
 ): R {
@@ -105,14 +156,13 @@ export function pluginUiDomains(manifest: UiManifest): string[] {
 export function pluginUiPermissionsExpand(previous: UiManifest, next: UiManifest): boolean {
   const previousUi = getPluginToolUi(previous), nextUi = getPluginToolUi(next);
   const remaining = [...(previousUi?.resources ?? [])];
-  // URI is an author's identifier, not a permission. A rename with the same file
-  // retains its baseline; each old resource can cover only one new resource.
   for (const resource of [...(nextUi?.resources ?? [])].sort((a, b) =>
     Number(previousUi?.resources.some(old => old.uri === b.uri)) - Number(previousUi?.resources.some(old => old.uri === a.uri)))) {
     let index = remaining.findIndex(old => old.uri === resource.uri);
     if (index < 0) index = remaining.findIndex(old => old.file === resource.file);
     const before = remaining[index];
-    if (!before || cspKeys.some(key => resource.csp?.[key]?.some(domain => !before.csp?.[key]?.includes(domain)))) return true;
+    if (!before || (before.localOnly === true && resource.localOnly !== true) ||
+      cspKeys.some(key => resource.csp?.[key]?.some(domain => !before.csp?.[key]?.includes(domain)))) return true;
     remaining.splice(index, 1);
   }
   return Object.keys(nextUi?.tools ?? {}).some(name => pluginToolVisible(next, name, 'app') && !pluginToolVisible(previous, name, 'app'));

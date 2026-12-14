@@ -1,9 +1,8 @@
 import { expect, it, vi } from 'vitest';
+import { GHOST_FETCH_BODY_MAX_BYTES, GHOST_NODE_NETWORK_REQUEST_MAX_CHARS } from '../../../shared/ghost.js';
 import { NodeHostServicesClient } from '../nodeHostServicesClient.js';
 import { NodeRequestScopes } from '../nodeRequestScope.js';
 
-// Standard unit: private-channel binding and cancellation had no coverage.
-// A stale async continuation must never upload files after its RPC ends.
 it('binds only within the exact live RPC and rejects pending work on completion', async () => {
   const scopes = new NodeRequestScopes();
   const sent: any[] = [];
@@ -54,7 +53,6 @@ it('releases bounded pending requests on timeout', async () => {
   }
 });
 
-// Host tools are autonomous capabilities: no task or active Agent RPC is attributed to them.
 it('sends Host tool requests without an RPC identity and preserves the raw result', async () => {
   const sent: any[] = [];
   const client = new NodeHostServicesClient(new NodeRequestScopes(), value => sent.push(value));
@@ -64,4 +62,62 @@ it('sends Host tool requests without an RPC identity and preserves the raw resul
   const result = { content: [{ type: 'text', text: '{"ok":true}' }] };
   client.reply({ reqId: 'host1', ok: true, result });
   await expect(call).resolves.toBe(result);
+});
+
+it('sends autonomous network requests through the private Host channel', async () => {
+  const sent: any[] = [];
+  const client = new NodeHostServicesClient(new NodeRequestScopes(), value => sent.push(value));
+  const call = client.network({ op: 'open', url: 'wss://stream.example.com/events' });
+  expect(sent[0]).toEqual({ type: 'network-request', reqId: 'host1', request: { op: 'open', url: 'wss://stream.example.com/events' } });
+  client.reply({ reqId: 'host1', ok: true, result: { ok: true, connectionId: 'opaque' } });
+  await expect(call).resolves.toEqual({ ok: true, connectionId: 'opaque' });
+});
+
+it('allows the Host media deadline to finish while retaining a bounded bridge timeout', async () => {
+  vi.useFakeTimers();
+  try {
+    const sent: any[] = [];
+    const client = new NodeHostServicesClient(new NodeRequestScopes(), value => sent.push(value));
+    let settled = false;
+    const pending = client.network({ op: 'fetch', url: 'https://example.test/video', as: 'media' });
+    void pending.then(() => { settled = true; }, () => { settled = true; });
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(settled).toBe(false);
+    const result = { ok: true, media: { url: 'cindy-media:fixture' } };
+    client.reply({ reqId: sent[0].reqId, ok: true, result });
+    await expect(pending).resolves.toEqual(result);
+    const missing = client.network({ op: 'fetch', url: 'https://example.test/video', as: 'media' }).catch(error => error.message);
+    await vi.advanceTimersByTimeAsync(360_000);
+    expect(await missing).toBe('NODE_HOST_OPERATION_FAILED');
+  } finally { vi.useRealTimers(); }
+});
+
+it('rejects an oversized network frame immediately without sending or retaining a request', async () => {
+  vi.useFakeTimers();
+  try {
+    const sent: any[] = [];
+    const client = new NodeHostServicesClient(new NodeRequestScopes(), value => sent.push(value));
+    const rejected = client.network({ op: 'fetch', url: 'https://example.test', body: 'x'.repeat(GHOST_FETCH_BODY_MAX_BYTES + 1) }).catch(error => error.message);
+    const rejectedEnvelope = client.network({ op: 'send', connectionId: 'c', data: 'x'.repeat(GHOST_NODE_NETWORK_REQUEST_MAX_CHARS + 1) }).catch(error => error.message);
+    expect(sent).toHaveLength(0);
+    await expect(rejected).resolves.toBe('NETWORK_INVALID_REQUEST');
+    await expect(rejectedEnvelope).resolves.toBe('NETWORK_INVALID_REQUEST');
+    for (let i = 0; i < 8; i++) {
+      const pending = client.network({ op: 'close', connectionId: 'closed' });
+      client.reply({ reqId: sent.at(-1).reqId, ok: true, result: { ok: true } });
+      await expect(pending).resolves.toEqual({ ok: true });
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+});
+
+it('allows a 5 MiB body with heavy JSON escaping through the Node network channel', async () => {
+  const sent: any[] = [];
+  const client = new NodeHostServicesClient(new NodeRequestScopes(), value => sent.push(value));
+  const body = '"'.repeat(GHOST_FETCH_BODY_MAX_BYTES);
+  const call = client.network({ op: 'fetch', url: 'https://example.test', method: 'POST', body });
+  expect(sent).toHaveLength(1);
+  expect(sent[0].request.body.length).toBe(GHOST_FETCH_BODY_MAX_BYTES);
+  client.reply({ reqId: sent[0].reqId, ok: true, result: { ok: true } });
+  await expect(call).resolves.toEqual({ ok: true });
 });

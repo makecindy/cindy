@@ -7,5 +7,10 @@ export type { PersistSessionStreamEventDeps, SessionStreamResult } from './sessi
 
 export function persistSessionStreamEvent(deps: PersistSessionStreamEventDeps,
   session: Session, prepared: PreparedSessionEvent) {
-  return persistSessionStreamEventCore({ ...deps, persistence, broadcastSubagentRunsChanged }, session, prepared);
+  return persistSessionStreamEventCore({
+    log: deps.log,
+    orcaTeamServiceForEvents: deps.orcaTeamServiceForEvents,
+    persistence,
+    broadcastSubagentRunsChanged,
+  }, session, prepared);
 }

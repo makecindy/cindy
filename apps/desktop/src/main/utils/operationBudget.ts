@@ -2,8 +2,6 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { setImmediate } from 'node:timers/promises';
 import path from 'node:path';
 
-// An async-local scope keeps nested Git probes, ownership repair and bootstrap
-// on the same budget. It never affects manual Git operations outside the scope.
 const current = new AsyncLocalStorage<OperationBudget>();
 const uncertainGitDirectories = new Set<string>();
 const directoryKey = (dir: string) =>
@@ -16,6 +14,22 @@ export function quarantineGitDirectory(dir: string): void {
 export function assertGitDirectoryReady(dir: string): void {
   if (uncertainGitDirectories.has(directoryKey(dir))) {
     throw new Error('Git process cleanup unconfirmed; repository writes disabled until restart');
+  }
+}
+
+export class SnapshotOperationDeadlineError extends Error {
+  constructor(message = 'Snapshot operation deadline exceeded', options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'SnapshotOperationDeadlineError';
+  }
+}
+
+export class SnapshotDispatchIntentDeadlineError extends SnapshotOperationDeadlineError {
+  constructor(cause: SnapshotOperationDeadlineError) {
+    super(
+      '[SNAPSHOT_DISPATCH_INTENT_TIMEOUT] Snapshot operation deadline exceeded before confirming the send record. The message was not sent.',
+      { cause },
+    );
   }
 }
 
@@ -35,7 +49,7 @@ export class OperationBudget {
 
   check(): void {
     if (!this.signal.aborted && performance.now() >= this.deadlineAtMs) {
-      this.cancel(new Error('Snapshot operation deadline exceeded'));
+      this.cancel(new SnapshotOperationDeadlineError());
     }
     this.signal.throwIfAborted();
   }
@@ -55,7 +69,7 @@ export class OperationBudget {
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
     const timer = setTimeout(
-      () => this.cancel(new Error('Snapshot operation deadline exceeded')),
+      () => this.cancel(new SnapshotOperationDeadlineError()),
       this.timeoutMs,
     );
     try {
@@ -64,8 +78,6 @@ export class OperationBudget {
         try {
           return await operationWait(Promise.resolve().then(task));
         } finally {
-          // Git owns termination and its bounded cleanup. Returning from a
-          // cancelled scope must not merely abandon still-running children.
           await this.drain();
         }
       });
@@ -84,11 +96,9 @@ export function operationCheckpoint(): void {
   current.getStore()?.check();
 }
 
-/** Only for interruptible waits/reads; writes must retain their cleanup owner. */
 export async function operationWait<T>(promise: T | PromiseLike<T>): Promise<T> {
   const scope = current.getStore();
   if (!scope) return promise;
-  // Attach handlers even when already aborted: the caller may have started IO.
   let abort!: () => void;
   const cancelled = new Promise<never>((_, reject) => {
     abort = () => reject(scope.signal.reason);
@@ -104,7 +114,6 @@ export async function operationWait<T>(promise: T | PromiseLike<T>): Promise<T> 
   }
 }
 
-/** Give Stop/deadline timers a turn during long cached filesystem scans. */
 export async function operationYield(index: number): Promise<void> {
   operationCheckpoint();
   if (current.getStore() && index % 256 === 0) {

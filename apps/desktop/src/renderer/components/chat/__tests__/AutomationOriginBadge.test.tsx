@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ navigate: vi.fn() }));
+vi.mock('@/lib/sessionService', async (original) => ({
+  ...await original<typeof import('@/lib/sessionService')>(),
+  resolveReferences: async ([sessionId]: string[]) => [{ sessionId, state: 'missing' }],
+}));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthDeviceId: () => 'local-device' }));
-vi.mock('@/lib/makerTransport', () => ({ getSessionFor: async () => null }));
+vi.mock('@/lib/makerTransport', () => ({ getSessionFor: async () => null, getSessionOnDevice: async (id: string) => remoteSession(id) }));
 
 vi.mock('react-router-dom', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react-router-dom')>();
@@ -18,6 +23,8 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
+import { companionChatTarget } from '@/features/bots/companionChatTarget';
+import { SessionNavigationModeProvider } from '@/features/cc-agent/embeddedSessionNavigation';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import {
   __resetStickySessionOriginForTest,
@@ -39,6 +46,7 @@ function remoteSession(id: string): Session {
 
 afterEach(() => {
   remoteProjectsStore.clear();
+  remoteProjectsStore.__resetPinnedOriginsForTest();
   __resetStickySessionOriginForTest();
   mocks.navigate.mockReset();
 });
@@ -46,9 +54,7 @@ afterEach(() => {
 describe('AutomationOriginBadge', () => {
   it('keeps a remote host task remote while the relay mirror is being rebuilt', () => {
     remoteProjectsStore.setDeviceSessions('dev-A', 'A', [remoteSession('host-task')]);
-    // The session view has already resolved (and cached) this task as remote.
     expect(getStickySessionDeviceId('host-task')).toBe('dev-A');
-    // Relay reconnect: the live registry is cleared before the snapshot returns.
     remoteProjectsStore.clear();
     const pin = vi.spyOn(remoteProjectsStore, 'pinSessionOrigin');
 
@@ -76,7 +82,79 @@ describe('AutomationOriginBadge', () => {
     expect(screen.getByText('chat.userMessage.sessionSent')).toBeTruthy();
   });
 
-  // Regression: cross-device source labels were inert. Exercise the real link routing hook.
+  it.each([
+    { sourceType: 'groupRequest', activation: 'click', senderBotId: undefined },
+    { sourceType: 'groupThread', activation: 'keyboard', senderBotId: 'bot-1' },
+  ] as const)(
+    'opens the source group for $sourceType via $activation and reports split-pane navigation',
+    async ({ sourceType, activation, senderBotId }) => {
+      const groupId = 'feedback#1';
+      const expectedRoute = '/bots/groups/feedback%231';
+      const onSessionNavigate = vi.fn();
+      render(
+        <SessionNavigationModeProvider mode="split-pane" onSessionNavigate={onSessionNavigate}>
+          <AutomationOriginBadge
+            automationOrigin={{
+              kind: 'session',
+              ...(senderBotId ? { senderBotId } : {}),
+              [sourceType]: { groupId, groupName: 'Feedback chat', speakerId: 'member-1' },
+            }}
+          />
+        </SessionNavigationModeProvider>,
+      );
+
+      const button = screen.getByRole('button', { name: /Feedback chat/ });
+      expect(button.getAttribute('data-split-pane-route-action')).toBe('');
+      expect(button.getAttribute('title')).toBe(
+        [
+          'chat.userMessage.groupViewChat',
+          `chat.userMessage.sourceIds.group:${groupId}`,
+          'chat.userMessage.sourceIds.member:member-1',
+          ...(senderBotId ? [`chat.userMessage.sourceIds.teammate:${senderBotId}`] : []),
+        ].join('\n'),
+      );
+      if (activation === 'keyboard') {
+        const user = userEvent.setup();
+        await user.tab();
+        expect(document.activeElement).toBe(button);
+        await user.keyboard('{Enter}');
+      } else {
+        fireEvent.click(button);
+      }
+      expect(companionChatTarget(expectedRoute)).toBe(expectedRoute);
+      expect(onSessionNavigate).toHaveBeenCalledWith(expectedRoute, expectedRoute);
+      expect(mocks.navigate).toHaveBeenCalledWith(expectedRoute);
+      expect(onSessionNavigate.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.navigate.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
+      );
+    },
+  );
+
+  it.each([
+    { label: 'sidebar-embedded view', mode: 'sidebar-embedded' as const, groupId: 'feedback' },
+    { label: 'traversal group id', mode: 'route-owner' as const, groupId: '..' },
+    { label: 'blank group id', mode: 'route-owner' as const, groupId: '   ' },
+  ])('shows the group source as static text in $label', ({ mode, groupId }) => {
+    render(
+      <SessionNavigationModeProvider mode={mode}>
+        <AutomationOriginBadge
+          automationOrigin={{
+            kind: 'session',
+            groupRequest: { groupId, groupName: 'Feedback chat', speakerId: 'member-1' },
+          }}
+        />
+      </SessionNavigationModeProvider>,
+    );
+
+    const text = screen.getByText(/Feedback chat/);
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(text.closest('[title]')?.getAttribute('title')).toBe(
+      `chat.userMessage.sourceIds.group:${groupId}\nchat.userMessage.sourceIds.member:member-1`,
+    );
+    fireEvent.click(text);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
   it.each(['dev-A', 'local-device'])('opens a device-qualified source on %s', async (deviceId) => {
     const pin = vi.spyOn(remoteProjectsStore, 'pinSessionOrigin');
     pin.mockClear();
@@ -92,7 +170,7 @@ describe('AutomationOriginBadge', () => {
     fireEvent.click(button);
     await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/source-task', undefined));
     if (deviceId === 'local-device') expect(pin).not.toHaveBeenCalled();
-    else expect(pin).toHaveBeenCalledWith(deviceId, 'source-task');
+    else expect(getStickySessionDeviceId('source-task')).toBe(deviceId);
   });
 
   it('lists the source session id under the existing tooltip line', () => {
@@ -177,5 +255,92 @@ describe('AutomationOriginBadge', () => {
       <AutomationOriginBadge automationOrigin={{ kind: 'session', orca: true, orcaSenderLabel: '前端' }} />,
     );
     expect(container.innerHTML).toBe('');
+  });
+
+  it('jumps to the anchored conversation turn for both same-device and cross-device session sources', async () => {
+    const onSessionNavigate = vi.fn();
+    const { unmount } = render(
+      <SessionNavigationModeProvider mode="split-pane" onSessionNavigate={onSessionNavigate}>
+        <AutomationOriginBadge
+          automationOrigin={{
+            kind: 'session',
+            senderSessionId: 'source-task',
+            senderMessageClientId: 'turn-user-12',
+            senderSessionTitle: 'Source',
+          }}
+        />
+      </SessionNavigationModeProvider>,
+    );
+    fireEvent.click(screen.getByRole('button'));
+    expect(onSessionNavigate).toHaveBeenCalledWith('source-task', 'source-task');
+    expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/source-task', {
+      state: {
+        searchJump: {
+          kind: 'conversation-search',
+          sessionId: 'source-task',
+          messageId: 'turn-user-12',
+          messageIdKind: 'clientId',
+          messageClientId: 'turn-user-12',
+        },
+      },
+    });
+    expect(onSessionNavigate.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.navigate.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
+    );
+    unmount();
+    mocks.navigate.mockReset();
+
+    render(
+      <AutomationOriginBadge
+        automationOrigin={{
+          kind: 'session',
+          senderSessionId: 'dev-A::remote-task',
+          senderMessageClientId: 'remote-turn-9',
+          senderSessionTitle: 'Remote Source',
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button'));
+    await waitFor(() =>
+      expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/remote-task', {
+        state: {
+          searchJump: {
+            kind: 'conversation-search',
+            sessionId: 'remote-task',
+            messageId: 'remote-turn-9',
+            messageIdKind: 'clientId',
+            messageClientId: 'remote-turn-9',
+          },
+        },
+      }),
+    );
+    expect(getStickySessionDeviceId('remote-task')).toBe('dev-A');
+  });
+
+  it('navigates to the anchored group message/thread while reporting the base group route to split-pane', () => {
+    const messageId = '11111111-1111-4111-8111-111111111111';
+    const threadRootId = '22222222-2222-4222-8222-222222222222';
+    const onSessionNavigate = vi.fn();
+    render(
+      <SessionNavigationModeProvider mode="split-pane" onSessionNavigate={onSessionNavigate}>
+        <AutomationOriginBadge
+          automationOrigin={{
+            kind: 'session',
+            groupThread: {
+              groupId: 'feedback#1',
+              groupName: 'Feedback chat',
+              speakerId: 'member-1',
+              messageId,
+              threadRootId,
+            },
+          }}
+        />
+      </SessionNavigationModeProvider>,
+    );
+    fireEvent.click(screen.getByRole('button'));
+    expect(onSessionNavigate).toHaveBeenCalledWith('/bots/groups/feedback%231', '/bots/groups/feedback%231');
+    expect(mocks.navigate).toHaveBeenCalledWith(
+      `/bots/groups/feedback%231?messageId=${messageId}&threadRootId=${threadRootId}`,
+    );
   });
 });

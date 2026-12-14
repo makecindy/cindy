@@ -15,12 +15,15 @@ import {
   type RemoteDesktopDisplayMode,
   type RemoteDesktopCapabilities,
   type RemoteDesktopDisplay,
+  type RemoteWindowDisplay,
+  type RemoteDesktopRequest,
   type RemoteDesktopLease,
   type RemoteDesktopPermissions,
   type RemoteDesktopIceRequest,
   type RemoteDesktopIceReply,
   type RemoteDesktopLeaseScreen,
   type RemoteLiveScreen,
+  type DesktopIceRouteOverride,
   desktopPermissionReady,
   isLiveScreenOnlyInput,
 } from '@cindy/device-link';
@@ -41,6 +44,8 @@ export type DesktopStopReason =
   | 'capture-stop'
   | 'user-stop'
   | 'remote-stop'
+  | 'privacy-exit'
+  | 'privacy-failed'
   | 'takeover'
   | 'resume-replaced'
   | 'shutdown'
@@ -49,8 +54,13 @@ export type DesktopStopReason =
   | 'display-failed'
   | 'input-failed'
   | 'screen-ended';
+const RESUMABLE_AFTER_COVER: ReadonlySet<DesktopStopReason> = new Set([
+  'heartbeat-expired',
+  'peer-offline',
+  'signaling-lost',
+  'privacy-failed',
+]);
 
-/** The one window a 代输入 live view shows; resolved by the host, never by a viewer. */
 export interface DesktopHandoffWindow {
   requestId: string;
   windowId: number;
@@ -58,32 +68,20 @@ export interface DesktopHandoffWindow {
   displayId: string;
   app: string;
   title?: string;
-  /** Window size in points, so the viewer lays the picture out at its own shape. */
   width: number;
   height: number;
 }
 
-/** A plugin screen a live screen lease shows; resolved by the host from the viewer's listed pick. */
 export interface DesktopLiveScreen {
   screen: RemoteDesktopLeaseScreen;
-  /** Picture size at rotation 0; the viewer lays the video out from its own frames. */
   width: number;
   height: number;
-  /** The picture's upright size now, once the screen has described itself. */
   shape?(): { width: number; height: number } | null;
-  /** Calls `listener` when that size changes; returns the unsubscribe. */
   watchShape?(listener: (shape: { width: number; height: number }) => void): () => void;
 }
 
-/** How long a `screenShape` request waits for a turn; under the viewer's channel timeout. */
 const SCREEN_SHAPE_WAIT_MS = 6000;
 
-/** What a live screen lease may do: nothing that reaches the desktop itself. */
-/**
- * What a live screen lease refuses from its viewer: desktop pointers, and
- * anything the device's descriptor did not offer (its buttons, as many fingers
- * as it takes, a keyboard). The plugin never sees these.
- */
 function refusedOnLiveScreen(
   screen: RemoteDesktopLeaseScreen,
   event: { kind: string } & Record<string, unknown>,
@@ -117,7 +115,6 @@ const LIVE_SCREEN_OPS = new Set([
   'screenShape',
 ]);
 
-/** What a window lease may do; everything else reaches past the window. */
 const HANDOFF_WINDOW_OPS = new Set([
   'stop',
   'heartbeat',
@@ -130,8 +127,17 @@ const HANDOFF_WINDOW_OPS = new Set([
   'frame',
 ]);
 
+function handoffPaste(request: { op: string; action?: unknown }): boolean {
+  return request.op === 'clipboard' && request.action === 'paste';
+}
+
+export interface DesktopOfferIceContext {
+  peerDeviceId: string;
+  region?: string;
+  route?: DesktopIceRouteOverride;
+}
+
 export interface DesktopControllerDeps {
-  /** Optional host setup before allocating the first lease or temporary output. */
   prepare?(current: () => boolean): Promise<void>;
   windowAction?(
     action: 'list' | 'activate' | 'desktop' | 'workspaceLeft' | 'workspaceRight' | 'omarchyMenu',
@@ -141,13 +147,6 @@ export interface DesktopControllerDeps {
   ): Promise<RemoteDesktopWindow[] | null>;
   stopWindowActions?(): Promise<void>;
   authorized(peer: string): boolean;
-  /**
-   * Trusted host authentication provider, never a controller-supplied flag.
-   * A nonempty ID identifies one verified credential session. Return null on
-   * expiry/revocation or while authentication is pending. A replacement session
-   * must have a new ID, even for the same peer. Omit only for legacy hosts that
-   * do not advertise credential authentication.
-   */
   authenticationSession?(peer: string): string | null;
   capabilities(): Promise<RemoteDesktopCapabilities>;
   permissions?(action: 'check' | 'guide'): Promise<RemoteDesktopPermissions>;
@@ -156,53 +155,43 @@ export interface DesktopControllerDeps {
     cursorOverlay?: boolean,
     lease?: string,
   ): Promise<string | RemoteDesktopCursorFrame | null>;
-  /** With `window`, input reaches only that window (a 代输入 live view). */
   startInput(displayId: string, window?: DesktopHandoffWindow): Promise<void>;
-  /**
-   * 代输入 live view: the window a pending request is about, raised so it can be
-   * shown, or null when the request is not waiting for the owner. Only the host
-   * picks the window; a viewer names nothing but the request.
-   */
   handoffWindow?(requestId: string, peer: string): Promise<DesktopHandoffWindow | null>;
-  /** Whether the request a window lease shows is still waiting; its lease ends when not. */
   handoffCurrent?(requestId: string): boolean;
-  /** A window lease ended; the request's card catches up with the window. */
   handoffEnded?(requestId: string): void;
-  /**
-   * Plugin live screens. `open` connects the lease's screen and calls `ended`
-   * if the plugin later drops it; `close` ends it. Input on such a lease goes
-   * through `input` like any other; the host routes it to the plugin.
-   */
   liveScreens?: {
     list(): Promise<RemoteLiveScreen[]>;
     open(plugin: string, id: string, ended: () => void, identity?: string): Promise<DesktopLiveScreen>;
     close(): void;
   };
-  input(events: DesktopInput[]): void;
+  input(events: DesktopInput[], sequence?: number): void | Promise<boolean>;
+  windowDisplay?: {
+    switchInput(displayId: string): Promise<boolean>;
+    moveHere(displayId: string): Promise<boolean>;
+    notify(lease: string, target: RemoteWindowDisplay): void;
+  };
   stopInput(): void;
   releaseInput?(): Promise<void>;
   stopVideo(): void;
-  /**
-   * Hold the current video stream across a display change instead of stopping
-   * it. Returns false when the active capture cannot follow a display change.
-   */
   pauseVideo?(): boolean;
-  /**
-   * Point a held video stream at the changed display. True only when the
-   * capture confirms a live stream follows it (e.g. not browser capture).
-   */
   resumeVideo?(display: RemoteDesktopDisplay): Promise<boolean>;
+  protectOnExit?(isCurrent: () => boolean, signal: AbortSignal): Promise<'covered' | void>;
   lockScreen?(isCurrent: () => boolean, signal: AbortSignal): Promise<void>;
+  coverLockFailure?(): Promise<void>;
+  hostIdle?(): { awayAfterMs: number; keepWhileWorking: boolean } | null;
+  exitCoverUp?(): boolean;
+  exitProtection?(): 'privacy-screen' | 'lock' | undefined;
   offer(
     lease: RemoteDesktopLease,
     sdp: string,
     settings?: RemoteDesktopVideoSettings,
     cursorOverlay?: boolean,
     attemptId?: string,
+    ice?: DesktopOfferIceContext,
   ): Promise<string>;
   ice?(request: RemoteDesktopIceRequest): Promise<RemoteDesktopIceReply>;
+  editableAt?(displayId: string, x: number, y: number): Promise<boolean>;
   displayModes?(displayId: string): Promise<RemoteDesktopDisplayMode[]>;
-  /** Local hardware presence; must not hide displays when remote access is revoked. */
   displayPresent?(displayId: string): boolean | Promise<boolean>;
   resolution?(
     displayId: string,
@@ -225,6 +214,7 @@ export interface DesktopControllerDeps {
     action: 'copy' | 'paste',
     text: string | undefined,
     isCurrent: () => boolean,
+    options?: { transient?: boolean },
   ): Promise<string | void>;
   clipboardContent?(
     action: 'copy' | 'paste',
@@ -238,26 +228,25 @@ export interface DesktopControllerDeps {
   stopPrivacyScreen?(): void;
   hostMute?(enabled: boolean): Promise<void>;
   stopHostMute?(): Promise<void>;
-  /** Pauses or resumes sending the lease's current video stream; rejects if not applied. */
   viewerHidden?(lease: string, hidden: boolean): Promise<void>;
-  /** The lease entered or left view-only background viewing (phone picture-in-picture). */
   videoBackground?(lease: string, background: boolean): void;
   changed(): void;
   now?: () => number;
 }
 
-/** One human lease, peer-bound, with finite lifetime even if the relay disappears. */
 export class RemoteDesktopController {
-  /** The open live screen's current upright shape. */
   private liveShape: DesktopLiveScreen['shape'] = undefined;
   private watchLiveShape: DesktopLiveScreen['watchShape'] = undefined;
   private active:
     | (RemoteDesktopLease & {
         peer: string;
-        readonly sourceDisplayId: string;
+        sourceDisplayId: string;
+        windowSequence?: number;
+        windowTarget?: { hint: RemoteWindowDisplay; expires: number };
         expires: number;
         lastInputAt: number;
         idleTimeoutMinutes?: number;
+        hostIdle?: boolean;
         diagnostics: {
           id: string;
           startedAt: number;
@@ -265,8 +254,15 @@ export class RemoteDesktopController {
           stopReason?: DesktopStopReason;
         };
         sequence: number;
+        lastClick?: {
+          x: number;
+          y: number;
+          generation: number;
+          delivered: Promise<boolean>;
+        };
         authenticationSession: string | undefined;
         backgroundViewing?: boolean;
+        mediaHeartbeatAt?: number;
         clipboardSync?: boolean;
         hostMute?: boolean;
         lockOnExit?: boolean;
@@ -286,6 +282,7 @@ export class RemoteDesktopController {
   } | null = null;
   private resolutionWrite: Promise<void> | null = null;
   private displayChanging = false;
+  private switchingScreen = false;
   private viewerGeometryManaged = false;
   private locking = false;
   private lockAbort: AbortController | null = null;
@@ -312,31 +309,65 @@ export class RemoteDesktopController {
       await Promise.all([this.deps.stopHostMute?.(), this.deps.stopWindowActions?.()]);
     }
   }
-  /** Revoke input synchronously; optional OS restoration must never retain it
-   * or stop a replacement helper after an asynchronous restore settles.
-   */
-  private revokeControl(preserveSafety = false): Promise<void> {
-    if (this.active) this.active.controlling = false;
+  private revokeControl(preserveSafety = false, cancelRecovery = !preserveSafety): Promise<void> {
+    if (cancelRecovery) this.settleInputRecovery('cancelled');
+    if (this.active) {
+      this.active.controlling = false;
+      this.active.windowSequence = undefined;
+      this.active.windowTarget = undefined;
+    }
     this.controlGeneration++;
     this.clipboardTransfer.reset();
     this.deps.stopInput();
-    // Repairing just the input helper must not expose a privacy-masked desktop
-    // or unmute the host without the viewer seeing a settings change.
     const restoring = preserveSafety
       ? Promise.resolve()
       : this.clearSafety().catch((error) => {
           log.warn('Safety restoration failed after control loss', error);
           throw error;
         });
+    if (!preserveSafety) {
+      this.trackSafetyRestoration(restoring);
+    }
     this.deps.changed();
     return restoring;
+  }
+  private trackSafetyRestoration(restoring: Promise<void>): void {
+    const settled = restoring.catch(() => {});
+    const chain = (this.safetyRestoring ?? Promise.resolve()).then(() => settled);
+    this.safetyRestoring = chain;
+    void chain.finally(() => {
+      if (this.safetyRestoring === chain) this.safetyRestoring = null;
+    });
+  }
+  private async waitForSafetyRestoration(): Promise<boolean> {
+    if (!this.safetyRestoring) return false;
+    while (this.safetyRestoring) {
+      const pending: Promise<void> = this.safetyRestoring;
+      await pending;
+      if (this.safetyRestoring === pending) break;
+    }
+    return true;
+  }
+  private settleInputRecovery(outcome: 'completed' | 'cancelled'): void {
+    const recovery = this.inputRecovery;
+    if (!recovery) return;
+    this.inputRecovery = null;
+    recovery.settle(outcome);
   }
   private clipboardTransfer = new ClipboardTransfer();
   private lastFrame = -Infinity;
   private controlGeneration = 0;
+  private startGeneration = 0;
   private inputStarting = false;
   private inputRecoveryUsed = false;
+  private safetyRestoring: Promise<void> | null = null;
+  private inputRecovery: {
+    active: NonNullable<RemoteDesktopController['active']>;
+    promise: Promise<'completed' | 'cancelled'>;
+    settle: (outcome: 'completed' | 'cancelled') => void;
+  } | null = null;
   private userStopped = new Map<string, string>();
+  private coveredExits = new Map<string, string>();
   private lastEnded: { peer: string; lease: string } | null = null;
   constructor(private readonly deps: DesktopControllerDeps) {}
   get state(): { peer: string; controlling: boolean } | null {
@@ -346,9 +377,11 @@ export class RemoteDesktopController {
   get displayId(): string | null {
     return this.active?.display.id ?? null;
   }
-  /** Expected mirror events must not end the lease while its new geometry is prepared. */
+  get leaseId(): string | null {
+    return this.active?.lease ?? null;
+  }
   get changingDisplay(): boolean {
-    return this.displayChanging;
+    return this.displayChanging && !this.switchingScreen;
   }
   displayGeometryMatches(id: string, width: number, height: number): boolean {
     const display = this.active?.display;
@@ -363,21 +396,17 @@ export class RemoteDesktopController {
     this.tick();
     return this.active?.lease === lease;
   }
-  /** The single window this lease shows, when it is a 代输入 live view. */
   handoffWindow(lease: string): DesktopHandoffWindow | null {
     return this.active?.lease === lease ? (this.active.handoff ?? null) : null;
   }
-  /** The plugin screen this lease shows, when it is a live screen lease. */
   liveScreen(lease: string): RemoteDesktopLeaseScreen | null {
     return this.active?.lease === lease ? (this.active.screen ?? null) : null;
   }
-  /** The 代输入 request finished: its live view has nothing left to show. */
   endHandoff(requestId: string): void {
     const active = this.active;
     if (active?.handoff?.requestId === requestId)
       void this.stop(active.peer, false, 'handoff-ended');
   }
-  /** Phone picture-in-picture views the lease without input: nothing to pause or restore. */
   get viewOnlyBackground(): boolean {
     return this.active?.backgroundViewing === true && !this.active.controlling;
   }
@@ -392,7 +421,6 @@ export class RemoteDesktopController {
     active.backgroundViewing = enabled;
     this.deps.videoBackground?.(active.lease, enabled);
   }
-  // Idle safety is elapsed time, independent of wall-clock corrections.
   private idleNow(): number {
     return this.deps.now?.() ?? performance.now();
   }
@@ -405,7 +433,6 @@ export class RemoteDesktopController {
       const session = this.deps.authenticationSession(peer);
       if (typeof session === 'string' && session.length > 0) return session;
     } catch {
-      // Native errors must not carry credential diagnostics into invoke replies.
     }
     throw new Error('DESKTOP_AUTHENTICATION_REQUIRED');
   }
@@ -413,7 +440,6 @@ export class RemoteDesktopController {
     try {
       return this.authenticationSession(peer) === session;
     } catch {
-      // A failing native provider must revoke existing access, not preserve it.
       return false;
     }
   }
@@ -427,13 +453,8 @@ export class RemoteDesktopController {
       this.lockAbort?.abort();
       void this.stop(undefined, false, 'authentication-changed');
     } else if (active.handoff && this.deps.handoffCurrent?.(active.handoff.requestId) === false) {
-      // The 代输入 request finished: nothing is left to show.
       void this.stop(undefined, false, 'handoff-ended');
-    } else if (
-      !this.locking &&
-      active.idleTimeoutMinutes &&
-      this.idleNow() - active.lastInputAt >= active.idleTimeoutMinutes * 60_000
-    ) {
+    } else if (!this.locking && this.idleExpired(active)) {
       this.idleStopped.add(active.peer);
       this.userStopped.set(active.peer, active.lease);
       void this.stop(active.peer, true, 'idle-timeout');
@@ -441,17 +462,29 @@ export class RemoteDesktopController {
       void this.stop(undefined, undefined, 'heartbeat-expired');
     }
   }
-  /** Losing the signaling socket is expected while the phone shows PiP.
-   * Only an authorized, view-only presentation may outlive it, and only while
-   * the media channel keeps renewing the existing bounded lease. */
+  private idleExpired(active: NonNullable<RemoteDesktopController['active']>): boolean {
+    if (!active.hostIdle) {
+      return Boolean(
+        active.idleTimeoutMinutes &&
+          this.idleNow() - active.lastInputAt >= active.idleTimeoutMinutes * 60_000,
+      );
+    }
+    const policy = this.deps.hostIdle?.() ?? { awayAfterMs: 10 * 60_000, keepWhileWorking: false };
+    if (policy.keepWhileWorking) {
+      active.lastInputAt = this.idleNow();
+      return false;
+    }
+    return this.idleNow() - active.lastInputAt >= policy.awayAfterMs;
+  }
   signalingLost(peer?: string): void {
     this.tick();
     const active = this.active;
     if (
       active &&
       (!peer || active.peer === peer) &&
-      active.backgroundViewing &&
-      !active.controlling
+      ((active.backgroundViewing && !active.controlling) ||
+        (active.mediaHeartbeatAt !== undefined &&
+          this.now() - active.mediaHeartbeatAt < REMOTE_DESKTOP_LEASE_MS))
     )
       return;
     this.stop(peer, undefined, peer ? 'peer-offline' : 'signaling-lost');
@@ -461,10 +494,23 @@ export class RemoteDesktopController {
     lockScreen = this.exitLockEnabled(),
     reason: DesktopStopReason = 'host-stop',
   ): Promise<void> {
+    const localUserStop = reason === 'user-stop' || reason === 'privacy-exit';
     if (peer && this.active?.peer !== peer) {
-      // Cancelling a takeover candidate must not revoke the current owner's work.
-      if (this.startingPeer === peer) this.startingPeer = null;
+      if (localUserStop) {
+        this.startGeneration++;
+        this.startingPeer = null;
+      } else if (this.startingPeer === peer) {
+        this.startingPeer = null;
+      }
       return Promise.resolve();
+    }
+    const cancelsStarting =
+      reason !== 'takeover' &&
+      reason !== 'resume-replaced' &&
+      (localUserStop || !peer || this.startingPeer === peer);
+    if (cancelsStarting) {
+      this.startGeneration++;
+      if (localUserStop || !peer || this.startingPeer === peer) this.startingPeer = null;
     }
     if (this.stopping) return this.stopping;
     const active = this.active;
@@ -480,31 +526,33 @@ export class RemoteDesktopController {
           lockScreen,
           controlling: active.controlling,
           backgroundViewing: active.backgroundViewing === true,
-          // Wall timestamps correlate events and expose the existing lease deadline;
-          // subtracting them would misreport durations when the system clock changes.
           startedAt: active.diagnostics.startedAt,
           expiresAt: active.expires,
           heartbeats,
         });
       } catch {
-        /* Diagnostics must never prevent revocation or cleanup. */
       }
     }
-    if (active && lockScreen && this.deps.lockScreen) {
-      // A protected connection that ends on loss of contact must not recover
-      // unattended and automatically unlock the computer again.
-      if (active.idleTimeoutMinutes) this.userStopped.set(active.peer, active.lease);
+    const protect =
+      reason === 'privacy-exit'
+        ? this.lockOrCover()
+        : reason === 'shutdown'
+          ? this.deps.lockScreen
+          : this.deps.protectOnExit ?? this.deps.lockScreen;
+    if (active && lockScreen && protect) {
+      if (active.idleTimeoutMinutes || active.hostIdle)
+        this.userStopped.set(active.peer, active.lease);
+      let covered = false;
       this.locking = true;
       const cancellation = new AbortController();
       this.lockAbort = cancellation;
       active.controlling = false;
       this.controlGeneration++;
+      this.settleInputRecovery('cancelled');
       this.deps.stopInput();
-      // The policy belongs to the host lease. Losing its heartbeat or receiving
-      // another stop must not cancel an accepted lock; revocation still can.
       const pending = Promise.resolve()
         .then(() =>
-          this.deps.lockScreen!(
+          protect(
             () =>
               this.active === active &&
               !cancellation.signal.aborted &&
@@ -513,52 +561,89 @@ export class RemoteDesktopController {
             cancellation.signal,
           ),
         )
+        .then((outcome) => {
+          covered = outcome === 'covered';
+        })
         .finally(async () => {
           this.stopping = null;
           this.lockAbort = null;
           this.locking = false;
           if (this.active === active) await this.stop(active.peer, false, reason);
+          if (
+            covered &&
+            RESUMABLE_AFTER_COVER.has(reason) &&
+            this.userStopped.get(active.peer) === active.lease
+          )
+            this.coveredExits.set(active.peer, active.lease);
         });
       this.stopping = pending;
-      // Timer/disconnect callers have no reply channel; explicit callers still
-      // receive the rejection. Privacy masks stay up until locking settles.
       void pending.catch(() => log.warn('Screen lock failed while ending remote desktop'));
       return pending;
     }
     if (this.active) this.lastEnded = { peer: this.active.peer, lease: this.active.lease };
     this.clipboardTransfer.reset();
     this.controlGeneration++;
+    this.settleInputRecovery('cancelled');
     const restoring = this.clearSafety().catch(() =>
       log.warn('Safety restoration failed after stop'),
     );
+    this.trackSafetyRestoration(restoring);
     this.active = null;
-    this.deps.stopInput();
-    this.deps.stopVideo();
-    if (active?.handoff) this.deps.handoffEnded?.(active.handoff.requestId);
-    if (active?.screen) this.deps.liveScreens?.close();
-    this.viewerDisplay?.dispose();
-    // Retain the handle until restoration completes (or can be retried after failure).
-    // EOF releases it asynchronously; a new lease must not bind stale geometry.
-    if (!this.viewerDisplay?.restore) this.viewerDisplay = null;
-    if (this.viewerDisplay || this.originalResolution)
-      void this.restoreStoppedDisplay().catch(() => {});
-    this.viewerGeometryManaged = false;
+    try {
+      this.deps.stopInput();
+      this.deps.stopVideo();
+      if (active?.handoff) this.deps.handoffEnded?.(active.handoff.requestId);
+      if (active?.screen) this.deps.liveScreens?.close();
+      this.viewerDisplay?.dispose();
+      if (!this.viewerDisplay?.restore) this.viewerDisplay = null;
+      if (this.viewerDisplay || this.originalResolution)
+        void this.restoreStoppedDisplay().catch(() => {});
+      this.viewerGeometryManaged = false;
+    } catch (cleanupError) {
+      try {
+        this.deps.changed();
+      } catch (notificationError) {
+        throw new AggregateError([cleanupError, notificationError], 'Remote desktop stop failed');
+      }
+      throw cleanupError;
+    }
     this.deps.changed();
     return restoring;
   }
-  private exitLockEnabled(): boolean {
+  private resumeOverCover(peer: string): boolean {
+    const stopped = this.userStopped.get(peer);
     return (
-      (this.active?.lockOnExit ?? this.active?.privacyLockOnExit) === true ||
-      Boolean(this.active?.idleTimeoutMinutes)
+      stopped !== undefined &&
+      this.coveredExits.get(peer) === stopped &&
+      this.deps.exitCoverUp?.() === true
     );
   }
-  /** A display change keeps the viewer's video only when it asked and capture can follow. */
+  private lockOrCover(): DesktopControllerDeps['lockScreen'] {
+    const { lockScreen, coverLockFailure } = this.deps;
+    if (!lockScreen || !coverLockFailure) return lockScreen;
+    return async (isCurrent, signal) => {
+      try {
+        await lockScreen(isCurrent, signal);
+      } catch (error) {
+        log.warn('Privacy exit lock not confirmed; keeping the desktop covered', error);
+        await coverLockFailure().catch(() => {
+          throw error;
+        });
+      }
+    };
+  }
+  private exitLockEnabled(): boolean {
+    if (this.active?.lockOnExit !== undefined) return this.active.lockOnExit;
+    return (
+      this.active?.privacyLockOnExit === true ||
+      Boolean(this.active?.idleTimeoutMinutes || this.active?.hostIdle)
+    );
+  }
   private holdVideo(keepVideo: boolean | undefined): boolean {
     if (keepVideo && this.deps.pauseVideo?.()) return true;
     this.deps.stopVideo();
     return false;
   }
-  /** A held stream that cannot follow the new display is stopped like before. */
   private async resumeVideo(display: RemoteDesktopDisplay): Promise<boolean> {
     if (await this.deps.resumeVideo?.(display).catch(() => false)) return true;
     this.deps.stopVideo();
@@ -592,7 +677,6 @@ export class RemoteDesktopController {
       requireCurrent();
       await this.deps.releaseInput?.();
       requireCurrent();
-      // Remove the temporary mirror before enumerating the physical monitor.
       if (this.viewerDisplay) {
         if (!this.viewerDisplay.restore) throw new Error('DESKTOP_VIEWER_DISPLAY_UNAVAILABLE');
         await this.viewerDisplay.restore(current);
@@ -651,7 +735,6 @@ export class RemoteDesktopController {
     if (this.active || (!this.viewerDisplay && !this.originalResolution)) return Promise.resolve();
     const handle = this.viewerDisplay;
     const pending = (async () => {
-      // A disconnect can arrive while the native write is still in flight.
       if (this.resolutionWrite) await this.resolutionWrite.catch(() => {});
       await handle?.restore?.(() => !this.active && this.viewerDisplay === handle);
       if (this.viewerDisplay === handle) this.viewerDisplay = null;
@@ -678,25 +761,13 @@ export class RemoteDesktopController {
       .catch(() => {});
     return pending;
   }
-  /** Join the same restoration used by disconnects before the process exits. */
   async stopAndRestore(): Promise<void> {
     try {
       await this.stop(undefined, undefined, 'shutdown');
     } finally {
-      // Locking retains the lease until it settles, even on failure. Only then
-      // can restoration start; process shutdown must also await that work.
       await this.restoreStoppedDisplay();
     }
   }
-  /**
-   * Input injection failed while the lease is still valid. Input belongs to the
-   * control bit, so release control and keep everything else: ending the lease
-   * here would tear down capture and media, and every phone tap would surface as
-   * a reconnect even though the desktop session itself is healthy. The viewer
-   * can ask again if recovery fails. Native failures opt into one immediate
-   * restart; layout changes only release until their geometry is confirmed.
-   * A pending start is cancelled, never recursively restarted.
-   */
   async releaseControl(recoverInput = false): Promise<void> {
     const active = this.active;
     if (!active || (!active.controlling && !this.inputStarting)) return;
@@ -708,13 +779,21 @@ export class RemoteDesktopController {
       !this.starting &&
       !this.displayChanging &&
       !active.backgroundViewing;
-    if (recover) this.inputRecoveryUsed = true;
+    let recovery: NonNullable<RemoteDesktopController['inputRecovery']> | null = null;
+    let recoveryOutcome: 'completed' | 'cancelled' = 'cancelled';
+    if (recover) {
+      this.inputRecoveryUsed = true;
+      let settle!: (outcome: 'completed' | 'cancelled') => void;
+      const promise = new Promise<'completed' | 'cancelled'>((resolve) => {
+        settle = resolve;
+      });
+      recovery = { active, promise, settle };
+      this.inputRecovery = recovery;
+    }
     try {
-      const restoring = this.revokeControl(recover);
+      const restoring = this.revokeControl(recover, !recover);
       const generation = this.controlGeneration;
       await restoring;
-      // A takeover can be awaiting capabilities before it changes the lease or
-      // generation. Its explicit decision takes precedence over this repair.
       if (
         !recover ||
         this.starting ||
@@ -728,18 +807,23 @@ export class RemoteDesktopController {
       const restartGeneration = this.controlGeneration;
       try {
         await restarting;
+        recoveryOutcome = 'completed';
       } catch (error) {
-        if (this.active === active && restartGeneration === this.controlGeneration)
-          await this.revokeControl();
+        if (this.active === active && restartGeneration === this.controlGeneration) {
+          await this.revokeControl(false, false);
+          recoveryOutcome = 'completed';
+        }
         throw error;
       }
     } catch (error) {
-      // The viewer retains its picture and can retry via the normal permission
-      // path. No recursive restart if the replacement helper also fails.
       if (recover) log.debug('Input recovery deferred', error);
+    } finally {
+      if (recovery) {
+        if (this.inputRecovery === recovery) this.inputRecovery = null;
+        recovery.settle(recoveryOutcome);
+      }
     }
   }
-  /** Starts input for the lease's current display; shared by `control` and `autoControl`. */
   private async takeControl(
     peer: string,
     active: NonNullable<RemoteDesktopController['active']>,
@@ -754,7 +838,6 @@ export class RemoteDesktopController {
     if (!active.controlling) {
       this.inputStarting = true;
       try {
-        // A live screen's input goes to its plugin; no desktop input helper.
         if (!active.screen)
           await (active.handoff
             ? this.deps.startInput(active.display.id, active.handoff)
@@ -774,8 +857,6 @@ export class RemoteDesktopController {
         this.require(peer, active.lease);
         active.controlling = true;
       } catch (error) {
-        // Leaving picture-in-picture kept the masks for a viewer about to resume
-        // control. If it cannot, a view-only lease must not stay masked and muted.
         if (!recovering && this.active === active && generation === this.controlGeneration)
           await this.clearSafety().catch((restoreError) =>
             log.warn('Safety restoration failed after control reacquisition', restoreError),
@@ -787,11 +868,6 @@ export class RemoteDesktopController {
     }
     this.deps.changed();
   }
-  /**
-   * `autoControl`: grant control inside the request that created or changed
-   * the lease. A refusal (input unavailable, permission missing) leaves the
-   * lease view only; the viewer then asks with `control` and shows that reply.
-   */
   private async withControl(
     peer: string,
     active: NonNullable<RemoteDesktopController['active']>,
@@ -800,12 +876,10 @@ export class RemoteDesktopController {
     try {
       await this.takeControl(peer, active);
     } catch (error) {
-      // A replaced or stopped lease is not a refusal; report it as before.
       if (this.active !== active) throw error;
     }
     return { ...reply, controlling: active.controlling };
   }
-  /** Explicit local disconnect must not be undone by the phone's recovery. */
   stopByUser(): void {
     const target = this.active ?? this.lastEnded;
     if (target) this.userStopped.set(target.peer, target.lease);
@@ -817,15 +891,18 @@ export class RemoteDesktopController {
       this.stopByUser();
       return;
     }
-    // Enter the existing lock/stop path before marking the lease stopped:
-    // subsequent phone input and recovery must be rejected while locking.
-    const ending = this.request(active.peer, { op: 'stop', lease: active.lease, lockScreen: true });
+    const ending = this.stop(active.peer, true, 'privacy-exit');
     this.userStopped.set(active.peer, active.lease);
     try {
       await ending;
     } finally {
       if (this.active === active) this.stop(active.peer, undefined, 'user-stop');
     }
+  }
+  privacyFailed(): Promise<void> {
+    const active = this.active;
+    if (!active) return Promise.resolve();
+    return this.stop(active.peer, undefined, 'privacy-failed');
   }
   private require(peer: string, lease: string) {
     this.tick();
@@ -836,15 +913,83 @@ export class RemoteDesktopController {
       throw new Error('DESKTOP_LEASE_EXPIRED');
     return active;
   }
-  /** Only the trusted capture renderer may forward live DataChannel pongs. */
   viewHeartbeat(lease: string): void {
     this.tick();
-    if (this.active?.lease === lease && this.active.backgroundViewing && !this.active.controlling) {
-      this.active.expires = this.now() + REMOTE_DESKTOP_LEASE_MS;
-      this.active.diagnostics.heartbeats.add({ receivedAt: this.now(), result: 'media-accepted' });
+    const active = this.active;
+    if (active?.lease !== lease) return;
+    active.mediaHeartbeatAt = this.now();
+    if (active.backgroundViewing && !active.controlling) {
+      active.expires = this.now() + REMOTE_DESKTOP_LEASE_MS;
+      active.diagnostics.heartbeats.add({ receivedAt: this.now(), result: 'media-accepted' });
     }
   }
-  /** Also used by the exact capture renderer's DataChannel bridge. */
+  windowFocused(id: string, serial: number): void {
+    this.tick();
+    const active = this.active;
+    if (!this.deps.windowDisplay || !active?.controlling || active.handoff || active.screen ||
+        active.backgroundViewing || this.displayChanging || active.windowSequence !== serial ||
+        active.display.id === id) return;
+    const hint = { id, serial };
+    active.windowTarget = { hint, expires: this.now() + 5000 };
+    this.deps.windowDisplay.notify(active.lease, hint);
+  }
+  private windowHint(active: NonNullable<RemoteDesktopController['active']>): RemoteWindowDisplay | undefined {
+    return active.controlling && !active.backgroundViewing && active.windowTarget &&
+      active.windowTarget.expires > this.now() ? active.windowTarget.hint : undefined;
+  }
+  private async switchDisplay(
+    peer: string,
+    active: NonNullable<RemoteDesktopController['active']>,
+    request: Extract<RemoteDesktopRequest, { op: 'switchDisplay' }>,
+  ): Promise<RemoteDesktopLease | null> {
+    if (!active.controlling || active.backgroundViewing) throw new Error('DESKTOP_VIEW_ONLY');
+    const adapter = this.deps.windowDisplay;
+    if (!adapter) throw new Error('DESKTOP_INPUT_UNSUPPORTED');
+    const checkAvailable = () => {
+      if (this.displayChanging || this.inputStarting || this.clipboardPending ||
+          this.privacyOperation || this.locking || this.starting) throw new Error('DESKTOP_DISPLAY_BUSY');
+    };
+    checkAvailable();
+    if (this.viewerDisplay || this.originalResolution) return null;
+    const generation = this.controlGeneration;
+    const current = () => this.require(peer, request.lease) === active &&
+      generation === this.controlGeneration && active.controlling && !active.backgroundViewing;
+    const matches = () => {
+      const hint = this.windowHint(active);
+      return request.serial === undefined || (hint?.serial === request.serial && hint.id === request.displayId);
+    };
+    if (!matches()) return null;
+    const caps = await this.deps.capabilities();
+    const display = caps.displays.find((item) => item.id === request.displayId);
+    if (!current() || !caps.enabled || !caps.canControl) throw new Error('DESKTOP_LEASE_EXPIRED');
+    if (!matches()) return null;
+    if (!display) throw new Error('DESKTOP_DISPLAY_BUSY');
+    checkAvailable();
+    if (this.viewerDisplay || this.originalResolution) return null;
+    this.switchingScreen = this.displayChanging = true;
+    active.lastClick = undefined;
+    active.windowSequence = undefined;
+    active.windowTarget = undefined;
+    let inputSwitched: boolean | undefined;
+    try {
+      inputSwitched = await adapter.switchInput(display.id);
+      if (!inputSwitched) throw new Error('DESKTOP_DISPLAY_BUSY');
+      if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
+      active.display = display;
+      active.sourceDisplayId = display.id;
+      this.viewerGeometryManaged = false;
+      const videoKept = this.holdVideo(true) && await this.resumeVideo(display);
+      if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
+      this.deps.changed();
+      return { lease: active.lease, display, controlling: true, videoKept };
+    } catch (error) {
+      if (inputSwitched !== false && this.active === active)
+        void this.stop(peer, false, 'display-failed');
+      throw error;
+    } finally {
+      this.switchingScreen = this.displayChanging = false;
+    }
+  }
   input(lease: string, sequence: number, events: unknown): void {
     const active = this.active;
     if (!active)
@@ -856,32 +1001,41 @@ export class RemoteDesktopController {
     const request = parseRemoteDesktopRequest({ op: 'input', lease, sequence, events });
     if (request.op !== 'input') return;
     this.require(active.peer, lease);
-    if (this.displayChanging) return; // Discard queued old-geometry input after authenticating it.
+    if (this.displayChanging) return;
     if (!active.controlling) throw new Error('DESKTOP_VIEW_ONLY');
-    // Touches and device buttons mean nothing to the desktop; pointers nothing to a device.
     if (
       request.events.some((event) =>
         active.screen ? refusedOnLiveScreen(active.screen, event) : isLiveScreenOnlyInput(event),
       )
     )
       throw new Error('INVALID_REQUEST');
-    if (sequence <= active.sequence) return; // never replay a click after retries/reconnect
+    if (sequence <= active.sequence) return;
     active.sequence = sequence;
     const generation = this.controlGeneration;
-    this.deps.input(request.events);
-    // Release-only cleanup is generated automatically and is not human activity.
+    const follow = this.deps.windowDisplay && !active.handoff && !active.screen;
+    if (follow && request.events.some((event) => event.kind !== 'move' && event.kind !== 'release')) {
+      active.windowSequence = sequence;
+      active.windowTarget = undefined;
+    }
+    const delivered = follow ? this.deps.input(request.events, sequence) : this.deps.input(request.events);
+    const last = request.events.at(-1);
+    active.lastClick =
+      this.deps.editableAt && last?.kind === 'button' && last.button === 0 && !last.down
+        ? {
+            x: last.x,
+            y: last.y,
+            generation,
+            delivered: Promise.resolve(delivered).then((value) => value !== false),
+          }
+        : undefined;
     if (request.events.some((event) => event.kind !== 'release'))
       active.lastInputAt = this.idleNow();
-    // Fresh user activity permits another repair, but an idle crash-looping
-    // helper cannot repeatedly restart itself after its ready handshake.
     if (generation === this.controlGeneration) this.inputRecoveryUsed = false;
   }
-  async request(peer: string, raw: unknown): Promise<unknown> {
+  async request(peer: string, raw: unknown, source: 'relay' | 'media' = 'relay'): Promise<unknown> {
     const request = parseRemoteDesktopRequest(raw);
     this.tick();
     if (request.op === 'capabilities') {
-      // Protected hosts use a separate, minimal pre-auth handshake. The normal
-      // capabilities response includes display information and is post-auth.
       const session = this.authenticationSession(peer);
       if (session !== undefined && !this.deps.authorized(peer)) throw new Error('DESKTOP_DISABLED');
       const viewerDisplay = this.viewerDisplay;
@@ -889,8 +1043,6 @@ export class RemoteDesktopController {
       if (!this.authenticationCurrent(peer, session))
         throw new Error('DESKTOP_AUTHENTICATION_REQUIRED');
       if (session !== undefined && !this.deps.authorized(peer)) throw new Error('DESKTOP_DISABLED');
-      // Keep the handle alive across the read: stop clears the lease before the
-      // helper disappears, and restoration can settle while capabilities awaits.
       const publicDisplays = caps.displays.filter(
         (display) =>
           display.id !== viewerDisplay?.displayId && display.id !== this.viewerDisplay?.displayId,
@@ -899,9 +1051,15 @@ export class RemoteDesktopController {
         ...caps,
         displays: publicDisplays,
         automaticReconnect: true,
-        idleLock: Boolean(this.deps.lockScreen),
+        idleLock: Boolean(this.deps.lockScreen && caps.lockOnExit !== false),
+        ...(this.deps.lockScreen && this.deps.hostIdle?.() ? { hostIdle: true } : {}),
+        ...(this.deps.lockScreen && this.deps.exitProtection?.()
+          ? { exitProtection: this.deps.exitProtection() }
+          : {}),
         connectionTakeover: true,
         autoControl: caps.canControl === true,
+        ...(this.deps.editableAt ? { editableClick: true } : {}),
+        ...(this.deps.windowDisplay && caps.canControl && publicDisplays.length > 1 ? { windowDisplay: true } : {}),
         resolutionRestore: Boolean(
           caps.displayModes && this.deps.resolution && this.deps.displayModes,
         ),
@@ -935,18 +1093,17 @@ export class RemoteDesktopController {
         ? this.withControl(peer, this.active, lease)
         : lease;
     }
-    return this.leaseRequest(peer, request);
+    return this.leaseRequest(peer, request, source);
   }
   private async start(
     peer: string,
     request: Extract<ReturnType<typeof parseRemoteDesktopRequest>, { op: 'start' }>,
   ): Promise<RemoteDesktopLease> {
     const authenticationSession = this.authenticationSession(peer);
-    if (request.resume && this.userStopped.has(peer))
+    if (request.resume && this.userStopped.has(peer) && !this.resumeOverCover(peer))
       throw new Error(this.idleStopped.has(peer) ? 'DESKTOP_IDLE_TIMEOUT' : 'DESKTOP_STOPPED');
     if (request.handoff !== undefined && !this.deps.handoffWindow)
       throw new Error('DESKTOP_HANDOFF_UNAVAILABLE');
-    // A window view resumes only as the same request's view; a display view only as itself.
     const resumesActive =
       request.resume &&
       this.active?.peer === peer &&
@@ -962,24 +1119,43 @@ export class RemoteDesktopController {
       (this.active && !request.takeover && !resumesActive)
     )
       throw new Error('DESKTOP_BUSY');
-    // Recovery must not grant another full idle period.
     const lastInputAt = resumesActive ? this.active!.lastInputAt : this.idleNow();
     this.starting = true;
     this.startingPeer = peer;
-    const generation = this.controlGeneration;
+    const generation = this.startGeneration;
     try {
       if (!this.active && (this.viewerDisplay || this.originalResolution))
         await this.restoreStoppedDisplay();
       if (!this.active && this.deps.prepare) {
         const current = () =>
           this.startingPeer === peer &&
-          generation === this.controlGeneration &&
+          generation === this.startGeneration &&
           this.deps.authorized(peer) &&
           this.authenticationCurrent(peer, authenticationSession);
         if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
         await this.deps.prepare(current);
         if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
       }
+      const assertStartCurrent = (requireNoActive: boolean): void => {
+        if (
+          this.startingPeer !== peer ||
+          generation !== this.startGeneration ||
+          !this.deps.authorized(peer)
+        )
+          throw new Error('DESKTOP_DISABLED');
+        if (!this.authenticationCurrent(peer, authenticationSession))
+          throw new Error('DESKTOP_AUTHENTICATION_REQUIRED');
+        if (this.locking || (requireNoActive && this.active)) throw new Error('DESKTOP_BUSY');
+        if (request.resume && this.userStopped.has(peer) && !this.resumeOverCover(peer))
+          throw new Error(this.idleStopped.has(peer) ? 'DESKTOP_IDLE_TIMEOUT' : 'DESKTOP_STOPPED');
+      };
+      const hadCleanup = Boolean(
+        this.active ||
+          this.safetyRestoring ||
+          this.viewerDisplay ||
+          this.originalResolution ||
+          this.displayRestoring,
+      );
       const caps = await this.deps.capabilities();
       if (!this.authenticationCurrent(peer, authenticationSession))
         throw new Error('DESKTOP_AUTHENTICATION_REQUIRED');
@@ -994,45 +1170,42 @@ export class RemoteDesktopController {
       const displayId = handoff?.displayId ?? request.displayId;
       let display = caps.displays.find((d) => d.id === displayId);
       if (!display) throw new Error('DESKTOP_DISPLAY_MISSING');
-      if (
-        this.startingPeer !== peer ||
-        generation !== this.controlGeneration ||
-        !this.deps.authorized(peer)
-      )
-        throw new Error('DESKTOP_DISABLED');
+      assertStartCurrent(false);
       if (caps.permissions && !desktopPermissionReady(caps.permissions.screenRecording))
         throw new Error('DESKTOP_SCREEN_PERMISSION_REQUIRED');
-      if (request.resume && this.userStopped.has(peer))
-        throw new Error(this.idleStopped.has(peer) ? 'DESKTOP_IDLE_TIMEOUT' : 'DESKTOP_STOPPED');
+      let stoppedActive = false;
       if (request.takeover && this.active) {
         this.userStopped.set(this.active.peer, this.active.lease);
-        void this.stop(this.active.peer, false, 'takeover');
+        stoppedActive = true;
+        await this.stop(this.active.peer, false, 'takeover');
+      } else if (resumesActive && this.active) {
+        stoppedActive = true;
+        await this.stop(peer, false, 'resume-replaced');
       }
-      // A lost start reply can leave our own lease alive. Rotate it using the
-      // existing cleanup so the new viewer can restart its input sequence at 0.
-      else if (resumesActive) this.stop(peer, false, 'resume-replaced');
-      if (this.viewerDisplay || this.originalResolution) {
-        const restorationGeneration = this.controlGeneration;
+      const hadSafetyWait = await this.waitForSafetyRestoration();
+      assertStartCurrent(true);
+      const restoredDisplay = Boolean(
+        this.viewerDisplay || this.originalResolution || this.displayRestoring,
+      );
+      if (restoredDisplay) {
         await this.restoreStoppedDisplay();
-        const restored = await this.deps.capabilities();
-        if (
-          this.startingPeer !== peer ||
-          restorationGeneration !== this.controlGeneration ||
-          !this.deps.authorized(peer) ||
-          !this.authenticationCurrent(peer, authenticationSession)
-        )
-          throw new Error('DESKTOP_LEASE_EXPIRED');
-        display = restored.displays.find((d) => d.id === displayId);
+      }
+      if (hadCleanup || stoppedActive || hadSafetyWait || restoredDisplay) {
+        const refreshed = await this.deps.capabilities();
+        assertStartCurrent(true);
+        if (refreshed.permissions && !desktopPermissionReady(refreshed.permissions.screenRecording))
+          throw new Error('DESKTOP_SCREEN_PERMISSION_REQUIRED');
+        display = refreshed.displays.find((d) => d.id === displayId);
         if (!display) throw new Error('DESKTOP_DISPLAY_MISSING');
       }
-      if (!request.resume) {
+      if (!request.resume || this.resumeOverCover(peer)) {
         this.userStopped.delete(peer);
         this.idleStopped.delete(peer);
+        this.coveredExits.delete(peer);
       }
       const lease: RemoteDesktopLease = handoff
         ? {
             lease: randomUUID(),
-            // The picture is the window, so the viewer lays it out at the window's shape.
             display: { ...display, width: handoff.width, height: handoff.height },
             controlling: false,
             window: { app: handoff.app, ...(handoff.title ? { title: handoff.title } : {}) },
@@ -1045,7 +1218,10 @@ export class RemoteDesktopController {
         expires: this.now() + REMOTE_DESKTOP_LEASE_MS,
         lastInputAt,
         idleTimeoutMinutes:
-          !handoff && this.deps.lockScreen ? request.idleTimeoutMinutes : undefined,
+          !handoff && this.deps.lockScreen && !this.deps.hostIdle?.()
+            ? request.idleTimeoutMinutes
+            : undefined,
+        hostIdle: !handoff && Boolean(this.deps.lockScreen && this.deps.hostIdle?.()),
         diagnostics: {
           id: createHash('sha256').update(lease.lease).digest('hex').slice(0, 16),
           startedAt: this.now(),
@@ -1053,7 +1229,6 @@ export class RemoteDesktopController {
         },
         sequence: -1,
         authenticationSession,
-        // Ending a look at one window never locks the whole computer.
         lockOnExit: handoff ? undefined : request.lockOnExit,
         ...(handoff ? { handoff } : {}),
       };
@@ -1064,12 +1239,6 @@ export class RemoteDesktopController {
       this.startingPeer = null;
     }
   }
-  /**
-   * A live screen lease: the video is one plugin screen and input goes to that
-   * plugin. Like a window lease it replaces nothing silently: the computer has
-   * one remote lease, so an active one needs `takeover` (or `resume` of this
-   * same screen). No screen recording or accessibility permission is involved.
-   */
   private async startScreen(
     peer: string,
     request: Extract<ReturnType<typeof parseRemoteDesktopRequest>, { op: 'start' }>,
@@ -1077,7 +1246,7 @@ export class RemoteDesktopController {
     const target = request.screen!;
     const authenticationSession = this.authenticationSession(peer);
     if (!this.deps.liveScreens) throw new Error('DESKTOP_SCREEN_UNAVAILABLE');
-    if (request.resume && this.userStopped.has(peer)) throw new Error('DESKTOP_STOPPED');
+    if (request.resume && this.userStopped.has(peer) && !this.resumeOverCover(peer)) throw new Error('DESKTOP_STOPPED');
     const resumesActive =
       request.resume &&
       this.active?.peer === peer &&
@@ -1092,24 +1261,33 @@ export class RemoteDesktopController {
       throw new Error('DESKTOP_BUSY');
     this.starting = true;
     this.startingPeer = peer;
-    let generation = this.controlGeneration;
+    const generation = this.startGeneration;
     const current = () =>
       this.startingPeer === peer &&
-      generation === this.controlGeneration &&
+      generation === this.startGeneration &&
       this.deps.authorized(peer) &&
       this.authenticationCurrent(peer, authenticationSession);
     try {
       if (!this.active && (this.viewerDisplay || this.originalResolution))
         await this.restoreStoppedDisplay();
       if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
+      if (this.locking) throw new Error('DESKTOP_BUSY');
       if (request.takeover && this.active) {
         this.userStopped.set(this.active.peer, this.active.lease);
         await this.stop(this.active.peer, false, 'takeover');
-      } else if (resumesActive) await this.stop(peer, false, 'resume-replaced');
-      // Retiring the previous lease is this start's own step, not a revocation.
-      if (this.startingPeer !== peer) throw new Error('DESKTOP_LEASE_EXPIRED');
-      generation = this.controlGeneration;
+      } else if (resumesActive && this.active) {
+        await this.stop(peer, false, 'resume-replaced');
+      }
+      await this.waitForSafetyRestoration();
       if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
+      if (this.locking || this.active) throw new Error('DESKTOP_BUSY');
+      if (request.resume && this.userStopped.has(peer) && !this.resumeOverCover(peer))
+        throw new Error('DESKTOP_STOPPED');
+      if (this.viewerDisplay || this.originalResolution || this.displayRestoring) {
+        await this.restoreStoppedDisplay();
+        if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
+        if (this.locking || this.active) throw new Error('DESKTOP_BUSY');
+      }
       const leaseId = randomUUID();
       const opened = await this.deps.liveScreens.open(target.plugin, target.id, () => {
         if (this.active?.lease === leaseId) void this.stop(undefined, false, 'screen-ended');
@@ -1118,11 +1296,14 @@ export class RemoteDesktopController {
         this.deps.liveScreens.close();
         throw new Error('DESKTOP_LEASE_EXPIRED');
       }
-      if (request.resume && this.userStopped.has(peer)) {
+      if (request.resume && this.userStopped.has(peer) && !this.resumeOverCover(peer)) {
         this.deps.liveScreens.close();
         throw new Error('DESKTOP_STOPPED');
       }
-      if (!request.resume) this.userStopped.delete(peer);
+      if (!request.resume || this.resumeOverCover(peer)) {
+        this.userStopped.delete(peer);
+        this.coveredExits.delete(peer);
+      }
       this.liveShape = opened.shape;
       this.watchLiveShape = opened.watchShape;
       const lease: RemoteDesktopLease = {
@@ -1148,7 +1329,6 @@ export class RemoteDesktopController {
         },
         sequence: -1,
         authenticationSession,
-        // A device screen never locks this computer, idle or not.
         lastInputAt: this.idleNow(),
       };
       this.deps.changed();
@@ -1164,11 +1344,11 @@ export class RemoteDesktopController {
       ReturnType<typeof parseRemoteDesktopRequest>,
       { op: 'capabilities' | 'permissions' | 'screens' | 'start' }
     >,
+    source: 'relay' | 'media',
   ): Promise<unknown> {
     const active = this.require(peer, request.lease);
-    if (active.handoff && !HANDOFF_WINDOW_OPS.has(request.op))
+    if (active.handoff && !HANDOFF_WINDOW_OPS.has(request.op) && !handoffPaste(request))
       throw new Error('DESKTOP_HANDOFF_WINDOW_ONLY');
-    // A plugin screen has no relay still picture: its video is WebRTC only.
     if (active.screen && request.op === 'frame') return { jpeg: null };
     if (active.screen && !LIVE_SCREEN_OPS.has(request.op)) throw new Error('DESKTOP_SCREEN_ONLY');
     if (
@@ -1177,6 +1357,20 @@ export class RemoteDesktopController {
     )
       throw new Error('DESKTOP_DISPLAY_BUSY');
     switch (request.op) {
+      case 'switchDisplay':
+        return this.switchDisplay(peer, active, request);
+      case 'moveWindowHere': {
+        if (!active.controlling || active.backgroundViewing) throw new Error('DESKTOP_VIEW_ONLY');
+        if (!this.deps.windowDisplay) throw new Error('DESKTOP_INPUT_UNSUPPORTED');
+        if (this.locking || this.starting || this.privacyOperation || this.inputStarting)
+          throw new Error('DESKTOP_DISPLAY_BUSY');
+        active.windowTarget = undefined;
+        active.windowSequence = undefined;
+        active.lastInputAt = this.idleNow();
+        const moved = await this.deps.windowDisplay.moveHere(active.display.id);
+        this.require(peer, active.lease);
+        return { moved };
+      }
       case 'windowAction': {
         if (!active.controlling) throw new Error('DESKTOP_VIEW_ONLY');
         if (!this.deps.windowAction) throw new Error('DESKTOP_INPUT_UNSUPPORTED');
@@ -1200,12 +1394,9 @@ export class RemoteDesktopController {
         if (!active.controlling) throw new Error('DESKTOP_VIEW_ONLY');
         if (!this.deps.privacyScreen) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
         active.privacyLockOnExit = request.lockOnExit === true;
-        // Lock preference changes join the same mask/capture initialization.
         if (this.privacyOperation?.enabled === request.enabled)
           return this.privacyOperation.promise;
         const generation = ++this.privacyGeneration;
-        // Masks outlive control while PiP views the lease; every revocation
-        // that must expose the desktop clears safety and bumps the generation.
         const current = () => {
           this.tick();
           return this.active === active && generation === this.privacyGeneration;
@@ -1271,11 +1462,8 @@ export class RemoteDesktopController {
         };
         this.displayChanging = true;
         try {
-          // Wait for held keys/buttons to be released in the old coordinate space.
           this.deps.stopInput();
           const videoKept = this.holdVideo(request.keepVideo);
-          // Safety effects belong to the old capture/control session, even though
-          // resizing retains its lease. Invalidate pending enables before waiting.
           await this.clearSafety();
           if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
           if (this.deps.releaseInput) await this.deps.releaseInput();
@@ -1340,7 +1528,6 @@ export class RemoteDesktopController {
                 }
               : {}),
           };
-          // Input restarts on the new geometry within the same request.
           return request.control ? await this.withControl(peer, active, reply) : reply;
         } catch (error) {
           if (this.active === active) this.stop(peer, false, 'display-failed');
@@ -1353,8 +1540,6 @@ export class RemoteDesktopController {
       case 'stop': {
         if (request.lockScreen && !this.deps.lockScreen)
           throw new Error('DESKTOP_LOCK_UNAVAILABLE');
-        // Plain stop is also used for viewer recovery and display handoff.
-        // Explicit exit sends lockScreen; involuntary host stops use the policy.
         await this.stop(
           peer,
           request.lockScreen === true && !active.handoff && !active.screen,
@@ -1385,10 +1570,12 @@ export class RemoteDesktopController {
         });
       }
       case 'heartbeat':
+        if (source === 'media') active.mediaHeartbeatAt = this.now();
         if (
           request.idleTimeoutMinutes !== undefined &&
           !active.handoff &&
           !active.screen &&
+          !active.hostIdle &&
           this.deps.lockScreen
         ) {
           if (active.idleTimeoutMinutes !== request.idleTimeoutMinutes)
@@ -1398,21 +1585,25 @@ export class RemoteDesktopController {
         if (request.lockOnExit !== undefined && !active.handoff && !active.screen)
           active.lockOnExit = request.lockOnExit;
         active.expires = this.now() + REMOTE_DESKTOP_LEASE_MS;
-        active.diagnostics.heartbeats.add({ receivedAt: this.now(), result: 'relay-accepted' });
+        if (this.inputRecovery?.active === active) {
+          await this.inputRecovery.promise;
+          this.require(peer, request.lease);
+          active.expires = this.now() + REMOTE_DESKTOP_LEASE_MS;
+        }
+        active.diagnostics.heartbeats.add({ receivedAt: this.now(), result: 'request-accepted' });
         {
-          // A device screen turns (by the viewer, the device or an app): the
-          // viewer lays the picture out at the shape it actually shows.
           const shape = active.screen ? this.liveShape?.() : null;
-          return shape
-            ? { controlling: active.controlling, shape }
-            : { controlling: active.controlling };
+          const windowDisplay = this.windowHint(active);
+          return {
+            controlling: active.controlling,
+            ...(shape ? { shape } : {}),
+            ...(windowDisplay ? { windowDisplay } : {}),
+          };
         }
       case 'presentation': {
         this.setBackgroundViewing(active, request.enabled);
         if (request.enabled) {
-          // PiP keeps watching the same lease: the masked, muted desktop stays
-          // protected; only input and clipboard sync need control.
-          await this.revokeControl(true);
+          await this.revokeControl(true, true);
           this.stopClipboardSync();
         } else {
           this.deps.changed();
@@ -1422,8 +1613,13 @@ export class RemoteDesktopController {
       case 'control': {
         if (!request.enabled) {
           if (this.locking) throw new Error('DESKTOP_BUSY');
-          await this.revokeControl();
+          await this.revokeControl(false, true);
           return { controlling: active.controlling };
+        }
+        if (this.inputRecovery?.active === active) {
+          const outcome = await this.inputRecovery.promise;
+          this.require(peer, request.lease);
+          if (outcome === 'cancelled') return { controlling: active.controlling };
         }
         await this.takeControl(peer, active);
         return { controlling: active.controlling };
@@ -1470,6 +1666,7 @@ export class RemoteDesktopController {
             request.action,
             request.action === 'paste' ? request.text : undefined,
             isCurrent,
+            { transient: Boolean(active.handoff) },
           );
           this.require(peer, request.lease);
           if (!isCurrent()) throw new Error('DESKTOP_VIEW_ONLY');
@@ -1478,13 +1675,35 @@ export class RemoteDesktopController {
           this.clipboardPending = false;
         }
       }
+      case 'editableClick': {
+        if (!active.controlling) throw new Error('DESKTOP_VIEW_ONLY');
+        const click = active.lastClick;
+        if (
+          !click ||
+          click.generation !== this.controlGeneration ||
+          request.sequence !== active.sequence ||
+          !this.deps.editableAt
+        ) return { editable: false };
+        active.lastClick = undefined;
+        const display = active.display;
+        const isCurrent = () =>
+          this.active === active &&
+          active.controlling &&
+          active.sequence === request.sequence &&
+          click.generation === this.controlGeneration &&
+          active.display === display &&
+          !this.displayChanging;
+        if (!(await click.delivered) || !isCurrent()) return { editable: false };
+        const editable = await this.deps.editableAt(display.id, click.x, click.y);
+        this.require(peer, request.lease);
+        return { editable: editable && isCurrent() };
+      }
       case 'input':
         this.input(request.lease, request.sequence, request.events);
         return { ok: true };
       case 'frame': {
         if (this.displayChanging) return { jpeg: null };
         const display = active.display;
-        // Compatibility transport: one small frame in flight, no replaying frame queue.
         if (this.framePending || this.now() - this.lastFrame < 250) return { jpeg: null };
         this.framePending = true;
         this.lastFrame = this.now();
@@ -1494,10 +1713,9 @@ export class RemoteDesktopController {
             request.cursorOverlay,
             active.lease,
           );
-          this.require(peer, request.lease); // revoke during capture must not leak the result
+          this.require(peer, request.lease);
           if (this.displayChanging || active.display !== display) return { jpeg: null };
           const frame = typeof jpeg === 'object' && jpeg !== null ? jpeg : { jpeg };
-          // Cursor metadata does not turn a relay frame into a local media frame.
           if (frame.jpeg && frame.jpeg.length > Math.ceil(REMOTE_DESKTOP_MAX_FRAME_BYTES / 3) * 4)
             return { jpeg: null };
           return frame;
@@ -1507,8 +1725,6 @@ export class RemoteDesktopController {
       }
       case 'displayModes': {
         if (!this.deps.displayModes) throw new Error('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
-        // The virtual capture display has only its current mode. System mode IDs
-        // belong to the monitor selected when this lease began.
         const modes = await this.deps.displayModes(active.sourceDisplayId);
         this.require(peer, request.lease);
         return modes;
@@ -1536,8 +1752,6 @@ export class RemoteDesktopController {
         };
         const beforeChange = () => {
           if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
-          // Release old geometry before the native write can emit display events.
-          // Completion must not inspect or stop a replacement lease.
           this.stop(peer, false, 'display-changed');
         };
         try {
@@ -1550,8 +1764,6 @@ export class RemoteDesktopController {
               if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
               if (!this.viewerDisplay.restore)
                 throw new Error('DESKTOP_VIEWER_DISPLAY_UNAVAILABLE');
-              // Finish the helper's original-mode write before applying a system
-              // mode; otherwise delayed cleanup can overwrite the user's choice.
               const restored = await this.viewerDisplay.restore(current);
               if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
               if (restored.width <= 0 || restored.height <= 0)
@@ -1579,6 +1791,11 @@ export class RemoteDesktopController {
           request.settings,
           request.cursorOverlay,
           request.attemptId,
+          {
+            peerDeviceId: active.peer,
+            region: request.iceRegion,
+            ...(request.iceRoute === undefined ? {} : { route: request.iceRoute }),
+          },
         );
         this.require(peer, request.lease);
         return { sdp };

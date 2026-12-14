@@ -1,14 +1,10 @@
-/**
- * githubIssueSubmitService 单测 —— 确认门(cancelled/timeout 时 postIssue 零调用)、
- * 用户编辑版优先、env 块拼装与 fallback locale、clamp、错误映射。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import {
   submitGithubIssueWithConfirm,
   type GithubIssueSubmitServiceDeps,
 } from '../githubIssueSubmitService';
+import { getIssueOsInfo } from '../issueOsInfo';
 import type { IssueConfirmDecision } from '../issueConfirmBridge';
 
 const REQ = {
@@ -51,6 +47,24 @@ function makeDeps(over: Partial<GithubIssueSubmitServiceDeps> = {}) {
 }
 
 describe('submitGithubIssueWithConfirm', () => {
+  it.each([
+    ['darwin', 'arm64', '27.0.0', '27.0.1', 'macOS', '27.0.1 · Darwin 27.0.0'],
+    ['darwin', 'arm64', '27.0.0', '', 'macOS', 'Darwin 27.0.0'],
+    ['win32', 'x64', '10.0.26300', undefined, 'win32', '10.0.26300'],
+  ] as const)(
+    'uses the same %s system version in confirmation and the submitted issue',
+    async (platform, arch, kernel, product, label, version) => {
+      const { deps, confirm, postIssue } = makeDeps({
+        getOsInfo: () => getIssueOsInfo(platform, arch, kernel, product),
+      });
+
+      await expect(submitGithubIssueWithConfirm(deps, REQ)).resolves.toMatchObject({ ok: true });
+
+      expect(confirm.mock.calls[0]?.[2]).toMatchObject({ platform: label, arch, osVersion: version });
+      expect(postIssue.mock.calls[0]?.[1]().description).toContain(`**OS**: ${label} ${arch} (${version})`);
+    },
+  );
+
   it('确认门: cancelled / timeout 时 postIssue 零调用', async () => {
     for (const [reason, errorCode] of [
       ['cancelled', 'USER_CANCELLED'],
@@ -192,6 +206,20 @@ describe('submitGithubIssueWithConfirm', () => {
     }
   });
 
+  it.each([
+    ['sess-1', 'ACP'],
+    ['another-session', 'Pi'],
+  ])('uses live ACP identity only for the feedback task (%s)', async (acpSessionId, harness) => {
+    const modelId = 'fixture-neon';
+    const isAcpSession = vi.fn((sessionId: string) => sessionId === acpSessionId);
+    const { deps, confirm, postIssue } = makeDeps({ isAcpSession, getTurnModelId: async () => modelId });
+
+    await expect(submitGithubIssueWithConfirm(deps, { ...REQ, agentKind: 'pi' })).resolves.toMatchObject({ ok: true });
+    expect(isAcpSession).toHaveBeenCalledExactlyOnceWith(REQ.sessionId);
+    expect(confirm.mock.calls[0]![2]).toMatchObject({ harness, modelId });
+    expect(postIssue.mock.calls[0]![1]().description).toContain(`**Harness**: ${harness}\n**Model ID**: \` ${modelId} \``);
+  });
+
   it('在确认卡出现前锁定本轮模型 ID，之后切换 session 模型不会改写提交值', async () => {
     let selectedModel = 'claude-sonnet-4-5';
     const getTurnModelId = vi.fn(async () => selectedModel);
@@ -283,7 +311,6 @@ describe('submitGithubIssueWithConfirm', () => {
     ] as const) {
       const { deps, confirm, postIssue } = makeDeps({ getRegion: () => region });
       await expect(submitGithubIssueWithConfirm(deps, REQ)).resolves.toMatchObject({ ok: true });
-      // 卡片展示的区域必须与最终写进 issue 的是同一个值。
       expect(confirm.mock.calls[0]![2]).toMatchObject({ region });
       expect(postIssue.mock.calls[0]![1]().description).toContain(label);
     }
@@ -292,12 +319,10 @@ describe('submitGithubIssueWithConfirm', () => {
   it('global 是默认区域: 不写版本区域行,「没有这一行」即国际版', async () => {
     const { deps, confirm, postIssue } = makeDeps({ getRegion: () => 'global' });
     await expect(submitGithubIssueWithConfirm(deps, REQ)).resolves.toMatchObject({ ok: true });
-    // 区域本身照常传给卡片(卡片自己决定不渲染),但正文里不能出现这一行。
     expect(confirm.mock.calls[0]![2]).toMatchObject({ region: 'global' });
     const description = postIssue.mock.calls[0]![1]().description!;
     expect(description).not.toContain('版本区域');
     expect(description).not.toContain('global');
-    // 其余 env 行不受影响,不能因为省略区域行把 env 块整段搞坏。
     expect(description).toContain('## 提交时的任务环境');
     expect(description).toContain('**OS**: darwin arm64 (25.5.0)');
     expect(description).toContain('**界面语言**: zh-CN');
@@ -504,9 +529,6 @@ describe('submitGithubIssueWithConfirm', () => {
   });
 
   it('记账的 url 由 issue 号派生,不采纳 postIssue 返回的原值', async () => {
-    // 账本**读取**侧用 isMyIssueUrl 强校验(必须指向本仓这一号 issue)。写入侧存原值
-    // 就两侧口径不一:返回 API 链接或别的 host 时,这条记录写得进去、读出来却被当坏
-    // 数据过滤掉 —— 平台读接口未就绪 / 离线时,用户看不到自己刚提交的那条。
     const onSubmitted = vi.fn();
     const { deps } = makeDeps({
       postIssue: vi.fn(async () => ({

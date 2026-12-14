@@ -21,7 +21,6 @@ describe('restoreCloudAvatar', () => {
     expect(fetchPublicImageBytes).not.toHaveBeenCalled();
   });
 
-  // #6897: replacement values must never become an edit to the cloud identity.
   it.each([null, '', 'http://cdn.example/avatar.png', `cindy-media://blobs/${'a'.repeat(64)}.png`])(
     'marks a nonportable cloud avatar %s as a local stand-in', async avatar => {
       fetchPublicImageBytes.mockReset();
@@ -50,6 +49,20 @@ describe('restoreCloudAvatar', () => {
     abort.abort();
     fetchPublicImageBytes.mockRejectedValue(new Error('The operation was aborted'));
     await expect(restoreCloudAvatar('https://cdn.example/avatar.png', abort.signal)).rejects.toThrow('AVATAR_UNAVAILABLE');
+  });
+
+  it('falls back to a local-only default avatar on transient failures when fallbackOnTransient is enabled', async () => {
+    fetchPublicImageBytes.mockRejectedValue(new Error('remote image request failed: HTTP 503'));
+    await expect(restoreCloudAvatar('https://cdn.example/avatar.png', undefined, { fallbackOnTransient: true }))
+      .resolves.toEqual({ portable: '🤖', fallback: true });
+    fetchPublicImageBytes.mockRejectedValue(new Error('OWNER_CHANGED'));
+    await expect(restoreCloudAvatar('https://cdn.example/avatar.png', undefined, { fallbackOnTransient: true }))
+      .rejects.toThrow('OWNER_CHANGED');
+    const abort = new AbortController();
+    abort.abort();
+    fetchPublicImageBytes.mockRejectedValue(new Error('The operation was aborted'));
+    await expect(restoreCloudAvatar('https://cdn.example/avatar.png', abort.signal, { fallbackOnTransient: true }))
+      .rejects.toThrow('AVATAR_UNAVAILABLE');
   });
 });
 

@@ -1,8 +1,4 @@
 import { createGlabCliTokenSource } from '../git-context/glabCliTokenSource';
-/**
- * git-context/ghCliTokenSource 单测 — gh 二进制探测、token 读取、
- * 正/负缓存与 in-flight 去重。execFile / exists 全 mock,零子进程。
- */
 
 import { describe, it, expect, vi } from 'vitest';
 
@@ -67,11 +63,9 @@ describe('createGhCliTokenSource', () => {
       negativeCacheTtlMs: 100,
       now: () => now,
     });
-    // 负缓存:两次调用只 spawn 一次
     expect(await src.readToken()).toBeNull();
     expect(await src.readToken()).toBeNull();
     expect(execFileFn).toHaveBeenCalledTimes(1);
-    // TTL 过期 + 用户已登录 → 重新探测拿到 token
     now = 200;
     result = 'gho_new';
     expect(await src.readToken()).toBe('gho_new');
@@ -92,11 +86,9 @@ describe('createGhCliTokenSource', () => {
       now: () => now,
     });
     expect(await src.readToken()).toBeNull();
-    // 负缓存 100ms 过期后(远早于正缓存 10s),登录态立即被发现
     now = 150;
     result = 'gho_fresh';
     expect(await src.readToken()).toBe('gho_fresh');
-    // 正缓存生效:之后的调用不再 spawn
     now = 200;
     expect(await src.readToken()).toBe('gho_fresh');
     expect(execFileFn).toHaveBeenCalledTimes(2);
@@ -119,8 +111,7 @@ describe('createGhCliTokenSource', () => {
     const execFileFn = vi.fn(
       (_file: string, args: string[], opts: { timeout: number }, cb: ExecCb) => {
         if (args[0] === 'api') {
-          expect(opts.timeout).toBeLessThanOrEqual(1_000);
-          cb(null, '', '');
+          cb(opts.timeout < 2_000 ? new Error('deadline exceeded') : null, '', '');
         } else {
           expect(opts.timeout).toBe(3_000);
           cb(null, 'gho_after_probe', '');
@@ -134,7 +125,7 @@ describe('createGhCliTokenSource', () => {
     expect(execFileFn).toHaveBeenCalledWith(
       expectedGhExecutable,
       ['api', '--hostname', 'github.com', 'user', '--silent'],
-      { timeout: expect.any(Number), env: expect.any(Object) },
+      { timeout: 15_000, env: expect.any(Object), windowsHide: true },
       expect.any(Function),
     );
     expect(await src.readToken()).toBe('gho_after_probe');
@@ -148,6 +139,20 @@ describe('createGhCliTokenSource', () => {
     const src = createGhCliTokenSource({ execFileFn, existsFn: () => false });
     expect(await src.probeAvailability()).toBe(false);
     expect(execFileFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a recent confirmation on timeout but clears it on HTTP 401', async () => {
+    const probe = execMock((_file, cb) => cb(null, '', ''));
+    const source = createGhCliTokenSource({ execFileFn: probe, existsFn: () => false });
+    for (const [error, stderr, expected] of [
+      [null, '', true],
+      [new Error('timeout'), '', true],
+      [new Error('rejected'), 'gh: Bad credentials (HTTP 401)', false],
+      [new Error('timeout'), '', false],
+    ] as const) {
+      probe.mockImplementationOnce((_bin, _args, _opts, cb: ExecCb) => cb(error, '', stderr));
+      expect(await source.probeAvailability()).toBe(expected);
+    }
   });
 
   describe('readTokenDetailed 保留失败原因', () => {
@@ -215,8 +220,6 @@ describe('createGhCliTokenSource', () => {
   });
 });
 
-// Unit: GitLab host-bound credentials must not inherit another host's CLI token.
-// Existing gh tests do not exercise per-host caches, glab errors or focus invalidation.
 describe('GitLab CLI credentials', () => {
   it('uses each host config, isolates caches and retries negative results after invalidation', async () => {
     let signedIn = false;
@@ -249,6 +252,7 @@ describe('GitLab CLI credentials', () => {
     expect(await source.readTokenDetailed('two.example.com')).toEqual({
       ok: false,
       reason: 'glab-not-logged-in',
+      authExpired: true,
     });
     source.invalidateNegativeCache();
     expect((await source.readTokenDetailed('two.example.com')).ok).toBe(true);

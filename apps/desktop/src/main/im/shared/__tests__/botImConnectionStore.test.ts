@@ -13,17 +13,23 @@ vi.mock('../../../maker-host/logger-adapter.js', () => ({
 vi.mock('../../ownerScopedStorage.js', () => ({
   ownerScopedImUserDataPath: (...parts: string[]) => path.join(h.root, 'owners', h.owner, ...parts),
 }));
-vi.mock('../../../appSessionState.js', () => ({ activeOwnerScopeKey: () => h.owner, isAppSessionBoundaryPending: () => false }));
+vi.mock('../../../appSessionState.js', () => ({
+  ownerScopedUserDataPath: (...parts: string[]) => path.join(h.root, 'owners', h.owner, ...parts),
+  activeOwnerScopeKey: () => h.owner,
+  isAppSessionBoundaryPending: () => false,
+}));
 
 import {
   addBotImConnectionRecord,
   archiveBotImTaskRow,
   listBotImConnections,
   listBotImConnectionsForBot,
+  personalFeishuReply,
   readBotImConnection,
   removeBotImConnectionRecord,
   secretKeyPrefixFor,
   setBotImConnectionDiscordChannelAccess,
+  setBotImConnectionFeishuReplySetting,
   setBotImConnectionGroupActivation,
   updateBotImConnectionRecord,
 } from '../botImConnectionStore';
@@ -106,7 +112,6 @@ describe('bot im connection store', () => {
     });
     await setBotImConnectionGroupActivation('111111111111', '-1002', 'always');
     expect(readBotImConnection('111111111111')?.groupActivation).toEqual({ '-1001': 'always', '-1002': 'always' });
-    // mention 是缺省: 清掉这一项, 全空时整个字段不落盘。
     await setBotImConnectionGroupActivation('111111111111', '-1001', 'mention');
     expect(readBotImConnection('111111111111')?.groupActivation).toEqual({ '-1002': 'always' });
     await setBotImConnectionGroupActivation('111111111111', '-1002', 'mention');
@@ -158,7 +163,6 @@ describe('bot im connection store', () => {
 
     expect((await setBotImConnectionDiscordChannelAccess('555555555555', { channels: [{ guildId, channelId }] }))?.discordChannelAccess)
       .toEqual({ channels: [{ guildId, channelId }] });
-    // 服务器级设置随记录保存；关闭的服务器把选择收进 savedChannels，channels 只放生效的。
     expect(
       (await setBotImConnectionDiscordChannelAccess('555555555555', {
         channels: [{ guildId, channelId }],
@@ -175,8 +179,61 @@ describe('bot im connection store', () => {
     expect(await setBotImConnectionDiscordChannelAccess('nope', { channels: [] })).toBeNull();
   });
 
-  // 用户明确要求只归档列表、不归档 session。既有存储测试没有行级显示偏好。
-  // 最小输入一条连接、两个任务行；unit 走真实文件入口验证并发合并、持久化与账号隔离。
+  it('isolates Feishu preferences by account and connection and merges simultaneous writes', async () => {
+    const change = (id: string, setting: 'progressCard' | 'reactions', enabled: boolean) =>
+      setBotImConnectionFeishuReplySetting({ id, setting, enabled });
+    expect(personalFeishuReply()).toBeUndefined();
+    await change('personal', 'progressCard', false);
+    const { id } = await addBotImConnectionRecord({ botId: 'bot-a', channel: 'feishu' });
+    expect(readBotImConnection(id)?.feishuReply).toBeUndefined();
+    expect(personalFeishuReply()).toEqual({ progressCard: false });
+    h.owner = 'owner-b';
+    expect(personalFeishuReply()).toBeUndefined();
+    h.owner = 'owner-a';
+    expect(personalFeishuReply()).toEqual({ progressCard: false });
+    for (const target of [id, 'personal']) {
+      const read = () => target === id ? readBotImConnection(id)?.feishuReply : personalFeishuReply();
+      await Promise.all([change(target, 'progressCard', false), change(target, 'reactions', false)]);
+      expect(read()).toEqual({ progressCard: false, reactions: false });
+      await change(target, 'progressCard', true);
+      expect(read()).toEqual({ reactions: false });
+      await change(target, 'reactions', true);
+      expect(read()).toBeUndefined();
+    }
+    await change(id, 'reactions', false);
+    expect(personalFeishuReply()).toBeUndefined();
+    expect(readBotImConnection(id)?.feishuReply).toEqual({ reactions: false });
+  });
+
+  it('stores only explicit opt-outs for Feishu connections', async () => {
+    const { id } = await addBotImConnectionRecord({ botId: 'bot-a', channel: 'feishu' });
+    const other = await addBotImConnectionRecord({ botId: 'bot-a', channel: 'telegram' });
+    const change = (id: string, enabled: boolean) =>
+      setBotImConnectionFeishuReplySetting({ id, setting: 'progressCard', enabled });
+    expect(await change(id, false)).toBe(true);
+    expect(readBotImConnection(id)?.feishuReply).toEqual({ progressCard: false });
+    expect(fs.readFileSync(file(), 'utf8')).toContain('"progressCard": false');
+    await change(id, true);
+    expect(readBotImConnection(id)).not.toHaveProperty('feishuReply');
+    expect(fs.readFileSync(file(), 'utf8')).not.toContain('feishuReply');
+    expect(await change(other.id, false)).toBe(false);
+    expect(await change('nope', false)).toBe(false);
+    const raw = JSON.parse(fs.readFileSync(file(), 'utf8'));
+    raw.connections[id].feishuReply = { progressCard: 'no', reactions: 0 };
+    raw.connections[other.id].feishuReply = { progressCard: false };
+    fs.writeFileSync(file(), JSON.stringify(raw));
+    expect(readBotImConnection(id)).not.toHaveProperty('feishuReply');
+    expect(readBotImConnection(other.id)).not.toHaveProperty('feishuReply');
+  });
+
+  it('does not save a Feishu setting if the writer loses access while acquiring the lock', async () => {
+    const { id } = await addBotImConnectionRecord({ botId: 'bot-a', channel: 'feishu' });
+    const before = fs.readFileSync(file(), 'utf8');
+    const check = vi.fn<() => void>(() => { throw new Error('owner changed'); }).mockImplementationOnce(() => undefined);
+    await expect(setBotImConnectionFeishuReplySetting({ id, setting: 'reactions', enabled: false }, check)).rejects.toThrow('owner changed');
+    expect(fs.readFileSync(file(), 'utf8')).toBe(before);
+  });
+
   it('persists row archives atomically per connection without changing its binding', async () => {
     const record = await addBotImConnectionRecord({ botId: 'bot-a', channel: 'feishu' }, { id: () => 'aaaaaaaaaaaa' });
     await Promise.all([archiveBotImTaskRow(record, 'session-main'), archiveBotImTaskRow(record, 'session-topic')]);
@@ -196,8 +253,6 @@ describe('bot im connection store', () => {
     expect(listBotImConnections()).toEqual([]);
   });
 
-  // PR #6899 review: accumulated archive markers must not consume the shared
-  // connection settings budget. Exercise the real file writer, not a mock.
   it.each(['count', 'bytes'] as const)('reserves connection settings space when archive %s capacity is reached', async (limit) => {
     const first = await addBotImConnectionRecord({ botId: 'bot-a', channel: 'feishu' }, { id: () => 'aaaaaaaaaaaa' });
     const second = await addBotImConnectionRecord({ botId: 'bot-b', channel: 'telegram' }, { id: () => 'bbbbbbbbbbbb' });
@@ -242,7 +297,6 @@ describe('bot im connection store', () => {
     const document = JSON.parse(fs.readFileSync(file(), 'utf8'));
     document.connections[record.id].archivedTaskRows = { obsolete: 1, rearchived: 2, dormant: 1 };
     fs.writeFileSync(file(), JSON.stringify(document));
-    // The runtime observed cutoff=1 before another writer rearchived this row.
     await archiveBotImTaskRow(record, 'new-session', [{ connection: record, cutoffs: { obsolete: 1, rearchived: 1 } }]);
     expect(readBotImConnection(record.id)?.archivedTaskRows).toEqual({
       rearchived: 2, dormant: 1, 'new-session': expect.any(Number),
@@ -260,9 +314,6 @@ describe('bot im connection store', () => {
     expect(readBotImConnection(second.id)?.archivedTaskRows?.['new-session']).toEqual(expect.any(Number));
   });
 
-  // Codex review: timestamp-only CAS cannot distinguish two archives in one ms.
-  // Real file entry points must retain a newer marker and atomically pair its anchor;
-  // previous tests only varied timestamps. Unit tier uses an isolated temporary file.
   it('preserves a same-millisecond rearchive while reclaiming an older observation', async () => {
     const at = Date.now();
     vi.spyOn(Date, 'now').mockReturnValue(at);

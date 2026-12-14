@@ -1,4 +1,13 @@
 {
+  "routeRecovery": {
+    "retrying": "Reintentando automáticamente",
+    "retryCurrentSource": "Reintentando con la fuente actual",
+    "sourceSwitched": "Se cambió a otra fuente",
+    "tryAnotherSource": "Probando otra fuente…",
+    "retryRecord": "Reintento automático",
+    "retrySucceeded": "El reintento automático tuvo éxito",
+    "retryFailed": "Falló el reintento automático"
+  },
   "imageDelivery": {
     "stored": "Imagen entregada",
     "failed": "Error en la entrega de la imagen. Vuelve a intentar transferir la imagen existente.",
@@ -26,6 +35,7 @@
       "searched": "Buscado",
       "fetched": "Obtenido",
       "used": "Usado",
+      "waited": "Esperado",
       "updateTodos": "Lista de tareas actualizada",
       "listed": "Enumerado",
       "inspect": "Inspeccionar contenido",
@@ -122,6 +132,28 @@
     "status": {
       "running": "En ejecución",
       "done": "Completado"
+    },
+    "collab": {
+      "wait": "Esperar al Subagent",
+      "waitCount_one": "Esperar a {{count}} Subagent",
+      "waitCount_other": "Esperar a {{count}} Subagents",
+      "waitCount_many": "Esperar a {{count}} Subagents",
+      "sendInput": "Enviar instrucciones al Subagent",
+      "sendInputCount_one": "Enviar instrucciones a {{count}} Subagent",
+      "sendInputCount_other": "Enviar instrucciones a {{count}} Subagents",
+      "sendInputCount_many": "Enviar instrucciones a {{count}} Subagents",
+      "resume": "Reanudar Subagent",
+      "resumeCount_one": "Reanudar {{count}} Subagent",
+      "resumeCount_other": "Reanudar {{count}} Subagents",
+      "resumeCount_many": "Reanudar {{count}} Subagents",
+      "close": "Cerrar Subagent",
+      "closeCount_one": "Cerrar {{count}} Subagent",
+      "closeCount_other": "Cerrar {{count}} Subagents",
+      "closeCount_many": "Cerrar {{count}} Subagents",
+      "spawn": "Iniciar Subagent",
+      "spawnCount_one": "Iniciar {{count}} Subagent",
+      "spawnCount_other": "Iniciar {{count}} Subagents",
+      "spawnCount_many": "Iniciar {{count}} Subagents"
     }
   },
   "agentActions": {
@@ -160,7 +192,19 @@
   "workGroup": {
     "working": "Trabajando…",
     "worked": "Trabajó durante {{duration}}",
-    "workDetails": "Detalles del trabajo"
+    "workDetails": "Detalles del trabajo",
+    "rhythm": {
+      "steps_one": "{{count}} paso",
+      "steps_many": "{{count}} pasos",
+      "steps_other": "{{count}} pasos",
+      "kind": {
+        "thinking": "Reflexión",
+        "looking": "Consulta",
+        "acting": "Ejecución",
+        "editing": "Edición",
+        "failed": "Errores"
+      }
+    }
   },
   "teammateProcess": {
     "retry": "Reintentar",
@@ -201,12 +245,31 @@
     },
     "failed_many": "Fallaron {{count}} llamadas"
   },
+  "geminiRateLimit": {
+    "retried": "Se reintentó automáticamente tras la espera indicada por Gemini",
+    "title": "Se alcanzó el límite de entrada por minuto de Gemini.",
+    "exhausted": "Gemini sigue limitado tras un reintento. Puedes volver a intentarlo manualmente.",
+    "retryIn": "Reintento automático en {{seconds}} s"
+  },
   "subscriptionAccountError": {
-    "limited": "La cuenta de suscripción de esta tarea ha alcanzado su límite de uso. Espera a que se restablezca o elige otra fuente de modelos. La cuenta no cambia automáticamente.",
-    "limitedUntil": "La cuenta de suscripción de esta tarea ha alcanzado su límite de uso. Restablecimiento previsto: {{resetAt}}. Espera hasta entonces o elige otra fuente de modelos. La cuenta no cambia automáticamente.",
+    "poolCooling": "Las cuentas de este modelo están en período de espera. Vuelve a intentarlo cuando termine.",
+    "poolVerification": "Abre los ajustes del proveedor de modelos en el equipo que ejecuta la tarea, completa la verificación de la cuenta y vuelve a intentarlo.",
+    "unreachable": "El servicio de cuentas de Codex no responde.",
+    "rechecking": "El servicio de cuentas de Codex no responde. Se reintentará a las {{resetAt}}.",
+    "poolModelLimited": "Se ha alcanzado el límite de uso de la suscripción para este modelo. Puedes cambiar de modelo.",
+    "poolRetryUntil": "Vuelve a intentarlo después de {{resetAt}}.",
+    "poolOtherSignedOut": "Otra cuenta de suscripción tiene la sesión cerrada. Inicia sesión en el equipo que ejecuta la tarea y vuelve a intentarlo.",
+    "poolUnavailable": "No hay ninguna cuenta de suscripción disponible para este modelo. Cambia de modelo o revisa las cuentas en el equipo que ejecuta la tarea.",
+    "limited": "La cuenta de suscripción de esta tarea ha alcanzado su límite de uso. Espera a que se restablezca o elige otra fuente de modelos.",
+    "limitedUntil": "La cuenta de suscripción de esta tarea ha alcanzado su límite de uso. Restablecimiento previsto: {{resetAt}}. Espera hasta entonces o elige otra fuente de modelos.",
     "loginRequired": "La cuenta de suscripción de esta tarea requiere iniciar sesión de nuevo. Hazlo en el ordenador que ejecuta la tarea y vuelve a intentarlo.",
+    "verificationRequired": "La cuenta de Google de esta tarea necesita verificación. Inicia sesión con esa cuenta en Google desde un navegador, completa la verificación y vuelve a intentarlo. También puedes cambiar a otra cuenta en los ajustes del proveedor de modelos.",
+    "licenseRequired": "La cuenta de Google de esta tarea no tiene licencia para este servicio. Si es una cuenta de trabajo o de centro educativo, pide a tu administrador que te asigne una licencia. Si es una cuenta personal, actualiza Antigravity a la última versión, vuelve a iniciar sesión y vuelve a intentarlo. También puedes cambiar a otra cuenta en los ajustes del proveedor de modelos.",
     "signingIn": "Se está iniciando sesión en la cuenta de suscripción de esta tarea. Vuelve a intentarlo cuando termine.",
     "unavailable": "La cuenta de suscripción asignada a esta tarea no se puede usar para esta solicitud. Revisa la cuenta en los ajustes del proveedor de modelos del ordenador que ejecuta la tarea o elige otra fuente de modelos.",
+    "providerGroupMemberPaused": "El ordenador asignado a esta tarea está pausado en su grupo de equipos y no hay ningún reemplazo disponible. Revisa la configuración del grupo de equipos o elige otra fuente de modelos.",
+    "providerGroupMemberRemoved": "El ordenador asignado a esta tarea se eliminó de su grupo de equipos y no hay ningún reemplazo disponible. Revisa la configuración del grupo de equipos o elige otra fuente de modelos.",
+    "providerGroupMemberUnavailable": "El ordenador asignado a esta tarea está pausado o ya no está disponible en su grupo de equipos. Revisa la configuración del grupo de equipos o elige otra fuente de modelos.",
     "legacy": "La cuenta de suscripción asignada a esta tarea no está disponible. Revisa el inicio de sesión y el uso en el ordenador que ejecuta la tarea o elige otra fuente de modelos. La cuenta no cambia automáticamente."
   }
 }

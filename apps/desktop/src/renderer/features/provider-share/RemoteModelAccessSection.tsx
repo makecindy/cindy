@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { unifiedModelKeyId } from '@cindy/model-providers';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { SearchInput } from '@/components/ui/search-input';
 import { Checkbox } from '@/components/ui/checkbox';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
@@ -16,8 +16,6 @@ import { ProviderShareDialog, ProviderShareDialogFooter, ProviderShareDialogTitl
 
 const key = 'providerShare.modelAccess.';
 
-// Group display rows only. Permissions and runtime routing still use every exact
-// catalog ID, including the chatgpt/ ID required by Pi and Claude Code.
 function modelAccessRows(models: RemoteModelAccessView['availableModels']) {
   const rows = new Map<string, { id: string; name: string; ids: string[] }>();
   for (const model of models) {
@@ -30,7 +28,10 @@ function modelAccessRows(models: RemoteModelAccessView['availableModels']) {
   return [...rows.values()];
 }
 
-export function RemoteModelAccessSection({ providerId, deviceId }: { providerId: string; deviceId?: string }) {
+export function RemoteModelAccessSection({ providerId, deviceId, poolName }: {
+  providerId: string; deviceId?: string;
+  poolName?: string;
+}) {
   const { t } = useTranslation();
   useOptionalAuthUser();
   const owner = getDataOwnerGeneration();
@@ -61,13 +62,17 @@ export function RemoteModelAccessSection({ providerId, deviceId }: { providerId:
     return () => { active = false; off(); };
   }, [providerId, deviceId, owner]);
   const currentView = isDataOwnerGenerationCurrent(viewOwner) ? view : null;
+  const selectedIds = new Set(currentView?.models);
+  const excludesModels = !deviceId && poolName === undefined && !error && currentView?.models != null
+    && currentView.availableModels.some(({ id }) => !selectedIds.has(id));
   return (
     <SettingsSection className="mt-6 shrink-0" testId="remote-model-access" headingLevel={3}
-      title={t(key + 'title')} description={t(key + 'description')}>
+      title={t(key + 'title')} description={poolName !== undefined ? t(key + 'followsPool', { pool: poolName }) : t(key + 'description')}>
       <SettingsCard>
         <SettingsRow
           title={currentView ? t(key + (currentView.models === null ? 'all' : 'selected'), { count: new Set(currentView.models?.map(unifiedModelKeyId)).size }) : t(key + 'loading')}
-          trailing={<Button ref={trigger} variant="secondary" size="sm" disabled={!currentView || Boolean(error)} onClick={() => setOpen(true)}>{t(key + 'choose')}</Button>}
+          hint={excludesModels ? t(key + 'selectionExcludesModels') : undefined}
+          trailing={<Button ref={trigger} variant="secondary" size="sm" disabled={!currentView || Boolean(error) || poolName !== undefined} onClick={() => setOpen(true)}>{t(key + 'choose')}</Button>}
         />
       </SettingsCard>
       {error && <ErrorNotice role="alert" message={t(error)} />}
@@ -110,7 +115,6 @@ export function RemoteModelAccessDialog({ providerId, deviceId, memberId, member
   const view = loadedOwner.current && isDataOwnerGenerationCurrent(loadedOwner.current) ? storedView : null;
   const providerAllows = (id: string) => !memberId || view?.providerModels === null || view?.providerModels.includes(id) === true;
   const available = view?.availableModels ?? [];
-  // Preserve explicit selections for temporarily missing models; users can remove them without silently expanding a grant.
   const missing = (view ? models ?? [] : []).filter((id) => !available.some((model) => model.id === id)).map((id) => ({ id, name: id }));
   const availableIds = new Set(available.map(model => model.id));
   const rows = modelAccessRows([...available, ...missing]).filter((model) => `${model.name} ${model.ids.join(' ')}`.toLowerCase().includes(search.toLowerCase()));
@@ -138,7 +142,7 @@ export function RemoteModelAccessDialog({ providerId, deviceId, memberId, member
         <Checkbox checked={models === null} disabled={!view || saving} onChange={(event) => setModels(event.target.checked ? null : [])} />
         {t(key + (memberId ? 'inherit' : 'allFuture'))}
       </label>
-      <div className="mt-3"><Input inputRef={searchRef} value={search} onChange={setSearch} placeholder={t(key + 'search')} aria-label={t(key + 'search')} disabled={!view || saving} /></div>
+      <div className="mt-3"><SearchInput inputRef={searchRef} value={search} onChange={setSearch} placeholder={t(key + 'search')} aria-label={t(key + 'search')} disabled={!view || saving} /></div>
       <div className="mt-2 max-h-72 shrink-0 overflow-y-auto overscroll-contain rounded-lg border border-[var(--border-default)] p-2" aria-busy={!view}>
         {rows.map((model) => {
           const allowedIds = model.ids.filter(id => availableIds.has(id) && providerAllows(id));

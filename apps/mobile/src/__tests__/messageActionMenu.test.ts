@@ -11,8 +11,6 @@ import { i18n } from '@/i18n';
 import { buildMobileMessageMenu } from '@/session/messageActionMenu';
 import { iconSize } from '@/theme/tokens';
 
-// Run the actual component hooks and callbacks; only native sheet animation is
-// injected. A click must close first, then dispatch once on the native onClosed.
 const sheetSource = ts.createSourceFile('MessageActionSheet.tsx', readFileSync(resolve(process.cwd(), 'src/session/MessageActionSheet.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const sheetFunction = sheetSource.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'MessageActionSheet');
 if (!sheetFunction) throw new Error('MessageActionSheet production component is missing');
@@ -33,12 +31,17 @@ const ActionSheet = executeSheet(sheetFunction.getText(sheetSource).replace('exp
   SheetModal: (props: any) => { sheet.props = props; return React.createElement('div', null, props.children); },
 });
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
 
 describe('mobile message action menu', () => {
+  it('preserves the read or stop intent in the selected menu key', () => {
+    const options = { canAddToChat: false, canCopyLink: false, canDelete: false, canRewind: false };
+    expect(buildMobileMessageMenu({ ...options, readAction: 'readAloud' })[0].id).toBe('read-aloud');
+    expect(buildMobileMessageMenu({ ...options, readAction: 'stopReadAloud' })[0].id).toBe('stop-read-aloud');
+  });
+
   it('matches desktop order, natural language, and destructive grouping', () => {
     expect(buildMobileMessageMenu({
       canAddToChat: true,
@@ -53,7 +56,6 @@ describe('mobile message action menu', () => {
     ]);
   });
 
-  // 任务运行中编辑收进菜单:位置与桌面 More 菜单一致(复制链接之后、回到此处之前)。
   it('lists edit before rewind while the task is running', () => {
     expect(buildMobileMessageMenu({
       canAddToChat: false, canCopyLink: true, canDelete: false, canEditInMenu: true, canRewind: true,

@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
+import { isSessionReadingTailFresh, syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import { shouldKeepOlderMessagesAffordance, type MessagePageRetryResult } from '@/session/messagePaging';
 import type { RemoteMessage, RemoteSession } from '@/session/types';
 import { resolveSessionMessageEmptyState, type MessageHistoryRead, type SessionMessageEmptyStateInput } from '@/session/sessionEmptyState';
 import { waitForIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingleFlight';
+import { createSessionMessageLifecycleController } from '@/session/sessionMessageLifecycle';
 import zhMessages from '@/i18n/locales/zh-CN/message.json';
 
 function deferred<T>() {
@@ -38,6 +39,7 @@ function historyFixture() {
     ...fixture(),
     historyConfirmation: {
       key: JSON.stringify(['d1', 's1', 1]), generation: 1, generationRef,
+      detailGeneration: 1,
       commit: (read: MessageHistoryRead) => { state.historyRead = read; },
     },
   };
@@ -53,11 +55,41 @@ function historyFixture() {
   return { input, state, presentation };
 }
 
-// #6519 / #6527, unit: execute the production history sync entry, including its
-// visit fence and success marking, then assert the production presentation.
-// Legacy AST callback cases bypassed this import boundary. Empty history plus a
-// failed sibling read, reconnect, or late visit is the smallest missing input.
 describe('history confirmation and empty presentation', () => {
+  it.each([
+    ['downgraded outline', true],
+    ['offline raw cache', false],
+  ] as const)('checks the reading tail only after a raw window is confirmed (%s)', async (_entry, stale) => {
+    const f = historyFixture();
+    let source: 'raw' | 'outline' = 'outline';
+    const input = { ...f.input, historyConfirmation: { ...f.input.historyConfirmation, source: () => source } };
+    const rawSnapshot = { ready: false, stale };
+    const fresh = (snapshot = rawSnapshot, cacheRestoring = false) => isSessionReadingTailFresh({
+      snapshot, cacheRestoring,
+      historyRead: f.state.historyRead, subscriptionIdentity: input.historyConfirmation.key,
+      detailGeneration: input.historyConfirmation.detailGeneration,
+    });
+    expect(fresh()).toBe(false);
+    expect(fresh({ ready: true, stale: true })).toBe(false);
+    await syncSessionMessageWindow(input);
+    expect(fresh({ ready: true, stale: false })).toBe(true);
+    expect(fresh()).toBe(false);
+    source = 'raw';
+    f.input.readLatest.mockRejectedValueOnce(new Error('[INVOKE_TIMEOUT] raw history'));
+    await expect(syncSessionMessageWindow(input)).rejects.toThrow('raw history');
+    expect(fresh()).toBe(false);
+    const rawPage = deferred<MessagePageRetryResult>();
+    f.input.readLatest.mockReturnValueOnce(rawPage.promise);
+    const reconnected = syncSessionMessageWindow(input);
+    expect(fresh()).toBe(false);
+    rawPage.resolve(page);
+    await reconnected;
+    expect(fresh()).toBe(true);
+    expect(fresh(rawSnapshot, true)).toBe(false);
+    input.historyConfirmation.key = JSON.stringify(['d1', 's1', 2]);
+    expect(fresh()).toBe(false);
+  });
+
   it('preserves invalidation across reconnect and a failed history read', async () => {
     const f = historyFixture();
     await syncSessionMessageWindow(f.input);
@@ -69,11 +101,41 @@ describe('history confirmation and empty presentation', () => {
     f.input.readLatest.mockRejectedValueOnce(new Error('[INVOKE_TIMEOUT] history'));
     await expect(syncSessionMessageWindow(f.input)).rejects.toThrow('history');
     expect(f.presentation(cached)).toEqual({ syncingWhileEmpty: true, emptyMessage: undefined });
-    expect(f.presentation({ ...cached, status: 'stopped' })).toEqual({
+    expect(f.presentation({ ...cached, status: 'online', targetAvailable: false })).toEqual({
       syncingWhileEmpty: false, emptyMessage: '历史消息尚未缓存，连接电脑后同步',
     });
     await syncSessionMessageWindow(f.input);
     expect(f.presentation(cached)).toEqual({ syncingWhileEmpty: false, emptyMessage: undefined });
+  });
+
+  it.each(['detail-blur', 'app-background'] as const)('does not reuse raw confirmation after %s', async (reason) => {
+    const f = historyFixture();
+    const lifecycle = createSessionMessageLifecycleController();
+    const first = lifecycle.enter('s1');
+    const read = (authority: typeof first) => syncSessionMessageWindow({
+      ...f.input,
+      isCurrent: () => lifecycle.canCommit(authority),
+      historyConfirmation: { ...f.input.historyConfirmation, detailGeneration: authority.generation, source: () => 'raw' },
+    });
+    const fresh = (detailGeneration?: number) => detailGeneration !== undefined && isSessionReadingTailFresh({
+      snapshot: { ready: false, stale: false }, cacheRestoring: false,
+      historyRead: f.state.historyRead, subscriptionIdentity: f.input.historyConfirmation.key, detailGeneration,
+    });
+    await read(first);
+    expect(fresh(first.generation)).toBe(true);
+
+    const latePage = deferred<MessagePageRetryResult>();
+    f.input.readLatest.mockReturnValueOnce(latePage.promise);
+    const lateRead = read(first);
+    lifecycle.leave('s1', reason, first);
+    expect(fresh()).toBe(false);
+    const next = lifecycle.enter('s1');
+    expect(fresh(next.generation)).toBe(false);
+    latePage.resolve(page);
+    await lateRead;
+    expect(fresh(next.generation)).toBe(false);
+    await read(next);
+    expect(fresh(next.generation)).toBe(true);
   });
 
   it('requires an uncached task to read its own history after a different task synced', async () => {
@@ -81,7 +143,7 @@ describe('history confirmation and empty presentation', () => {
     await syncSessionMessageWindow(f.input);
     expect(f.presentation()).toEqual({ syncingWhileEmpty: false, emptyMessage: undefined });
     f.input.historyConfirmation.key = JSON.stringify(['d1', 's2', 2]);
-    expect(f.presentation({ status: 'stopped' })).toEqual({
+    expect(f.presentation({ status: 'online', targetAvailable: false })).toEqual({
       syncingWhileEmpty: false, emptyMessage: '历史消息尚未缓存，连接电脑后同步',
     });
     expect(f.presentation()).toEqual({ syncingWhileEmpty: true, emptyMessage: undefined });
@@ -110,7 +172,7 @@ describe('history confirmation and empty presentation', () => {
     else f.input.isCurrent.mockReturnValue(false);
     history.resolve({ ...page, messages: [] });
     await result;
-    expect(f.presentation({ status: 'stopped' })).toEqual({
+    expect(f.presentation({ status: 'online', targetAvailable: false })).toEqual({
       syncingWhileEmpty: false, emptyMessage: '历史消息尚未缓存，连接电脑后同步',
     });
   });
@@ -122,8 +184,15 @@ describe('history confirmation and empty presentation', () => {
     f.input.storedSession = emptySession;
     f.input.readMetadata.mockResolvedValue(emptySession);
     f.input.isWindowSynced.mockReturnValue(true);
-    await syncSessionMessageWindow(f.input);
+    await syncSessionMessageWindow({
+      ...f.input, historyConfirmation: { ...f.input.historyConfirmation, source: () => 'raw' },
+    });
     expect(f.input.readLatest).not.toHaveBeenCalled();
+    expect(isSessionReadingTailFresh({
+      snapshot: { ready: false, stale: false }, cacheRestoring: false,
+      historyRead: f.state.historyRead, subscriptionIdentity: f.input.historyConfirmation.key,
+      detailGeneration: f.input.historyConfirmation.detailGeneration,
+    })).toBe(true);
     expect(f.presentation({ status: 'stopped' })).toEqual({ syncingWhileEmpty: false, emptyMessage: undefined });
   });
 });

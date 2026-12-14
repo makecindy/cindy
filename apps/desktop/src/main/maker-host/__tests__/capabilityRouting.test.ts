@@ -48,10 +48,6 @@ describe('desktop Computer Use capability routing', () => {
     });
   });
 
-  // CU-013 (2026-10-31 audit): the user's own cua-driver / cua MCP registrations
-  // in ~/.claude.json won the model's choice over cindy_computer in 26 of 45
-  // sessions, and connected with all tools in a sandbox where Computer Use was
-  // off. They are replaced regardless of the Cindy capability state.
   it('always replaces the user-registered desktop driver MCPs for Claude', () => {
     const claudeUserRoutes = (available: boolean) =>
       computerUseRoutes(buildDesktopCapabilityRoutingPolicy({ cindyComputerAvailable: available }))

@@ -1,8 +1,10 @@
 import { useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
 import { getDataOwnerGeneration, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import type { AgentIslandCompanionChatInput } from '../../../shared/agentIsland';
 import { AGENT_ISLAND_REMOTE_SESSIONS_MAX } from '../../../shared/agentIsland';
 import { canonicalBotSessionId, type BotProfile } from './botStore';
+import { botListSubtitleText } from './botListDisplay';
 import { markBotRead } from './botReadState';
 import { isRemoteBotUnread, type RemoteBot } from './remoteBotRoster';
 import { markRemoteBotRead } from './useRemoteBots';
@@ -15,6 +17,7 @@ export function buildCompanionIslandChats(
   visibleBots: readonly BotProfile[],
   unread: Readonly<Record<string, number>>,
   remoteBots: readonly RemoteBot[],
+  startChatPrompt: string,
 ): AgentIslandCompanionChatInput[] {
   const visibleIds = new Set(visibleBots.map(bot => bot.id));
   const chats = new Map<string, AgentIslandCompanionChatInput>();
@@ -27,23 +30,26 @@ export function buildCompanionIslandChats(
       visible: visibleIds.has(bot.id) && !bot.hiddenAt && bot.status !== 'archived' && bot.status !== 'deleting',
       unread: (unread[bot.id] ?? 0) > 0,
       lastMessageAt: bot.lastMessageAt ?? bot.createdAt,
-      preview: bot.lastMessageRole === 'assistant' ? bot.lastMessagePreview ?? '' : '',
+      preview: botListSubtitleText({
+        id: bot.id,
+        lastMessagePreview: bot.lastMessageRole === 'assistant' ? bot.lastMessagePreview : null,
+        description: bot.description,
+      }, startChatPrompt),
     });
   }
-  // Cached unread remains useful while its home is offline. The roster already handles revocation.
   for (const bot of remoteBots) {
     if (!bot.sessionId) continue;
     chats.set(bot.sessionId, {
       sessionId: bot.sessionId, botId: bot.id, deviceId: bot.deviceId,
       companion: { name: bot.name, avatar: bot.avatar, avatarColor: bot.avatarColor },
       visible: true, unread: isRemoteBotUnread(bot),
-      lastMessageAt: bot.lastReplyAt ?? bot.activityAt, preview: bot.preview,
+      lastMessageAt: bot.lastReplyAt ?? bot.activityAt,
+      preview: botListSubtitleText(bot, startChatPrompt),
     });
   }
   return [...chats.values()].slice(0, AGENT_ISLAND_REMOTE_SESSIONS_MAX);
 }
 
-/** Shares the sidebar's existing read positions; no second unread ledger or startup replay. */
 export function useCompanionIslandChats(
   allBots: readonly BotProfile[],
   visibleBots: readonly BotProfile[],
@@ -51,8 +57,10 @@ export function useCompanionIslandChats(
   remoteBots: readonly RemoteBot[],
 ): void {
   const owner = getDataOwnerGeneration();
-  const signature = JSON.stringify(buildCompanionIslandChats(allBots, visibleBots, unread, remoteBots));
-  // Re-send on reconnect so an unavailable avatar can use the existing thumbnail lookup again.
+  const { t } = useTranslation();
+  const signature = JSON.stringify(buildCompanionIslandChats(
+    allBots, visibleBots, unread, remoteBots, t('bots.list.startChat'),
+  ));
   const availability = remoteBots.map(bot => `${bot.deviceId}:${bot.id}:${bot.online}`).join('|');
   useEffect(() => {
     const set = window.electronAPI?.agentIsland?.setCompanionChats;

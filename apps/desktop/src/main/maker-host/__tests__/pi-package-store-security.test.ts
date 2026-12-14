@@ -13,9 +13,6 @@ import path from 'node:path';
 import type { PiPackageMutationRequest } from '../../../shared/piPackages.js';
 import { atomicWriteFileSync } from '../../utils/atomicWriteFile.js';
 
-// Windows 未开启 Developer Mode / 无 Create Symbolic Link 权限时，文件 symlink
-// 会返回 EPERM；目录 junction 不受此限制，但本文件的竞态用例必须替换单个文件。
-// 探测真实 OS 能力，避免把权限差异误报成产品回归。
 function canCreateFileSymlink(): boolean {
   const probeRoot = mkdtempSync(path.join(os.tmpdir(), 'cindy-pi-package-file-link-probe-'));
   const link = path.join(probeRoot, 'link');
@@ -31,9 +28,6 @@ function canCreateFileSymlink(): boolean {
 
 const canLinkFile = canCreateFileSymlink();
 
-// Peer Mains publish change tokens with an atomic rename. A plain writeFile
-// truncates first, and the directory watcher can observe that empty moment as
-// a missing token, which a recovery test would then count as a token edge.
 function writePeerToken(tokenPath: string, contents: string): void {
   atomicWriteFileSync(tokenPath, contents);
 }
@@ -51,6 +45,7 @@ const runtime = vi.hoisted(() => ({
   spawnError: null as Error | null,
   spawns: [] as Array<{ args: string[]; env: Record<string, string | undefined>; detached?: boolean }>,
   holdMutationCommand: false,
+  holdListCommand: false,
   pendingClose: null as null | ((code: number) => void),
   spawnHook: null as null | ((args: string[]) => void),
 }));
@@ -175,6 +170,7 @@ vi.mock('node:child_process', () => ({
       if (stderr) {
         for (const handler of stderrHandlers) handler(Buffer.from(stderr));
       }
+      if (runtime.holdListCommand && args.includes('list')) return;
       for (const handler of closeHandlers) handler((outcome?.exitCode ?? runtime.exitCode) as number);
     });
     return child;
@@ -187,6 +183,7 @@ async function createPackage(options?: {
   oversizedManifest?: boolean;
   lifecycleScript?: boolean;
   source?: string;
+  peerDependencies?: Record<string, string>;
 }): Promise<{
   root: string;
   source: string;
@@ -205,6 +202,7 @@ async function createPackage(options?: {
     version: '1.0.0',
     pi: { extensions: ['./extensions'], prompts },
     ...(options?.lifecycleScript ? { scripts: { postinstall: 'node generate.js' } } : {}),
+    ...(options?.peerDependencies ? { peerDependencies: options.peerDependencies } : {}),
   }));
   await fs.writeFile(path.join(root, 'extensions', 'index.ts'), `
     export default function setup(pi: any) {
@@ -249,6 +247,7 @@ beforeEach(async () => {
   runtime.version = '0.83.0';
   runtime.spawns = [];
   runtime.holdMutationCommand = false;
+  runtime.holdListCommand = false;
   runtime.pendingClose = null;
   runtime.spawnHook = null;
   loggerRuntime.warn.mockReset();
@@ -369,8 +368,6 @@ describe('Pi package executable-code boundary', () => {
     runtime.listOutput = `${entries.join('\n')}\n`;
 
     const store = await import('../pi-package-store.js');
-    // 本用例只验证超长元数据的截断与总量上限；固定时钟，避免慢速 runner 触发
-    // 单包检查时限后降级成 inspection-limit 投影（名称即来源、不截断）。
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
     let result: Awaited<ReturnType<typeof store.listPiPackages>>;
     try {
@@ -704,7 +701,6 @@ describe('Pi package executable-code boundary', () => {
       expect(result.packageRoots).toEqual([]);
       await vi.waitFor(() => expect(lockRuntime.calls).toHaveLength(1));
       expect(lockRuntime.calls[0]).toMatchObject({ label: 'pi-package-mutation', waitMs: 0 });
-      // Native loading is independent of both advisory analysis and its write.
       await expect(store.resolveManagedPiNativePackagePaths()).resolves.toEqual([root]);
     } finally {
       release();
@@ -788,6 +784,90 @@ describe('Pi package executable-code boundary', () => {
       release();
       await Promise.allSettled([first, ...(second ? [second] : [])]);
       clock?.mockRestore();
+      openSpy.mockRestore();
+    }
+  });
+
+  it('reuses a completed inspection across startups inside the longer cache window', async () => {
+    const { root } = await createSkillOnlyPackage('npm:long-lived-inspection');
+    const store = await import('../pi-package-store.js');
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const first = await store.resolveManagedPiPackageResources({
+        startupTraceId: '0123456789abcdef',
+      });
+      clock.mockReturnValue(now + 2_000);
+      const second = await store.resolveManagedPiPackageResources({
+        startupTraceId: 'fedcba9876543210',
+      });
+      expect(second).toEqual(first);
+      expect(second.packageRoots).toEqual([await fs.realpath(root)]);
+      expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each([
+    ['runtime', 'cindy-package-runtime-change-token', 'runtime:peer-edge\n'],
+    ['view', 'cindy-package-view-change-token', 'view:peer-edge\n'],
+  ])('re-inspects inside the cache window after a %s token edge', async (
+    _kind, tokenFileName, tokenContents,
+  ) => {
+    const { root } = await createSkillOnlyPackage(`npm:token-edge-${_kind}`);
+    const store = await import('../pi-package-store.js');
+    const tokenDir = path.join(runtime.userData, 'pi-package-home');
+    await fs.mkdir(tokenDir, { recursive: true });
+    const first = await store.resolveManagedPiPackageResources({
+      startupTraceId: '0123456789abcdef',
+    });
+    expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(1);
+
+    writePeerToken(path.join(tokenDir, tokenFileName), tokenContents);
+    const second = await store.resolveManagedPiPackageResources({
+      startupTraceId: 'fedcba9876543210',
+    });
+    expect(second).toEqual(first);
+    expect(second.packageRoots).toEqual([await fs.realpath(root)]);
+    expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(2);
+  });
+
+  it('does not cache an inspection that finished after a token edge', async () => {
+    const { root } = await createSkillOnlyPackage('npm:inflight-token-edge');
+    const canonicalRoot = await fs.realpath(root);
+    const tokenPath = path.join(runtime.userData, 'pi-package-home', 'cindy-package-runtime-change-token');
+    await fs.mkdir(path.dirname(tokenPath), { recursive: true });
+    const store = await import('../pi-package-store.js');
+    const open = fs.open.bind(fs);
+    let entered = false;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      if (!entered && path.resolve(String(args[0])) === path.join(canonicalRoot, 'package.json')) {
+        entered = true;
+        await gate;
+      }
+      return open(...args);
+    });
+    try {
+      const first = store.resolveManagedPiPackageResources({
+        startupTraceId: '0123456789abcdef',
+      });
+      await vi.waitFor(() => expect(entered).toBe(true));
+      writePeerToken(tokenPath, 'runtime:inflight-edge\n');
+      release();
+      await expect(first).resolves.toMatchObject({ packageRoots: [canonicalRoot] });
+      expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(1);
+
+      await fs.rm(tokenPath, { force: true });
+      const second = await store.resolveManagedPiPackageResources({
+        startupTraceId: 'fedcba9876543210',
+      });
+      expect(second.packageRoots).toEqual([canonicalRoot]);
+      expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(2);
+    } finally {
+      release();
       openSpy.mockRestore();
     }
   });
@@ -1653,9 +1733,6 @@ describe('Pi package executable-code boundary', () => {
       if (path.resolve(String(args[0])) === path.resolve(canonicalPackageFile)) {
         packageRealpathCalls += 1;
       }
-      // A fresh direct-file inspection resolves the root twice, compatibility
-      // resolves the entry twice, and fingerprinting starts with the fifth
-      // package-file realpath. Replace only after that realpath has returned.
       if (!replaced && packageRealpathCalls === 5) {
         replaced = true;
         await fs.rm(packageFile);
@@ -2060,8 +2137,6 @@ describe('Pi package executable-code boundary', () => {
       promptTemplates: [ancestorPrompt],
       packageRoots: [ancestorRoot, descendantRoot],
     }, snapshotRoot, {
-      // The ancestor tree itself has six entries. Copying the descendant as a
-      // second package root must therefore hit the shared aggregate limit.
       maxEntries: 6,
       maxBytes: 1024 * 1024,
       maxDurationMs: 10_000,
@@ -2108,9 +2183,6 @@ describe('Pi package executable-code boundary', () => {
 
     const store = await import('../pi-package-store.js');
     const snapshotRoot = path.join(runtime.userData, 'aggregate-package-budget');
-    // 聚合上限的投影只留在内存（不落盘），listPiPackages 只能在 1 秒检查缓存内读到它；
-    // 缓存过期后的重新检查会按磁盘状态重置投影。慢速 Windows runner 上快照阶段会跨过
-    // 这 1 秒（#9850），所以固定时钟，让本用例只验证条目预算，不受耗时影响。
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
     let snapshot: Awaited<ReturnType<typeof store.resolveManagedPiPackageResources>>;
     let listed: Awaited<ReturnType<typeof store.listPiPackages>>;
@@ -2300,7 +2372,7 @@ describe('Pi package executable-code boundary', () => {
       snapshotUnavailablePackages: Array<{ retryAfterEpochMs?: number }>;
     };
     expect(state.snapshotUnavailablePackages).toHaveLength(1);
-    Object.assign(state, { version: 4 }); // Earlier PR builds wrote this version.
+    Object.assign(state, { version: 4 });
     delete state.snapshotUnavailablePackages[0]!.retryAfterEpochMs;
     await fs.writeFile(statePath, JSON.stringify(state));
 
@@ -2308,6 +2380,47 @@ describe('Pi package executable-code boundary', () => {
     vi.resetModules();
     const nextStore = await import('../pi-package-store.js');
     const recoveredRoot = path.join(runtime.userData, 'legacy-v4-recovered-snapshot');
+    await expect(nextStore.resolveManagedPiPackageResources({
+      snapshotRoot: recoveredRoot,
+    })).resolves.toMatchObject({
+      skills: [expect.objectContaining({
+        path: path.join(recoveredRoot, '0', 'skills', 'managed-skill', 'SKILL.md'),
+      })],
+      packageRoots: [path.join(recoveredRoot, '0')],
+    });
+    await expect(nextStore.listPiPackages()).resolves.toMatchObject({
+      packages: [expect.objectContaining({ source, enabled: true })],
+    });
+  });
+
+  it('retries a persisted inspection-limit recorded under a previous snapshot budget', async () => {
+    const { source } = await createSkillOnlyPackage('npm:previous-snapshot-budget');
+    const store = await import('../pi-package-store.js');
+    await expect(store.resolveManagedPiPackageResources({
+      snapshotRoot: path.join(runtime.userData, 'previous-budget-limited-snapshot'),
+      snapshotLimits: {
+        maxEntries: 1,
+        maxBytes: 1024 * 1024,
+        maxDurationMs: 10_000,
+      },
+    })).resolves.toMatchObject({ packageRoots: [] });
+
+    const statePath = path.join(
+      runtime.userData,
+      'pi-package-home',
+      'cindy-package-state.json',
+    );
+    const state = JSON.parse(await fs.readFile(statePath, 'utf8')) as {
+      snapshotUnavailablePackages: Array<{ snapshotBudget?: string }>;
+    };
+    expect(state.snapshotUnavailablePackages).toHaveLength(1);
+    delete state.snapshotUnavailablePackages[0]!.snapshotBudget;
+    await fs.writeFile(statePath, JSON.stringify(state));
+
+    // reset-modules: simulate the upgrade restart that reads the older state file.
+    vi.resetModules();
+    const nextStore = await import('../pi-package-store.js');
+    const recoveredRoot = path.join(runtime.userData, 'previous-budget-recovered-snapshot');
     await expect(nextStore.resolveManagedPiPackageResources({
       snapshotRoot: recoveredRoot,
     })).resolves.toMatchObject({
@@ -2335,7 +2448,7 @@ describe('Pi package executable-code boundary', () => {
       packageRoots: [],
     });
 
-    await store.listPiPackages(); // Wait for the optional background cache write.
+    await store.listPiPackages();
     const statePath = path.join(
       runtime.userData,
       'pi-package-home',
@@ -2361,9 +2474,6 @@ describe('Pi package executable-code boundary', () => {
           ? { snapshotRoot: path.join(runtime.userData, 'inspection-limit-second-snapshot') }
           : { startupTraceId: 'fedcba9876543210' }),
       });
-      // The durable negative identity includes one bounded package.json digest
-      // so in-place upgrades invalidate it. Reuse must still avoid walking,
-      // fingerprinting, or copying the package tree.
       const openedPaths = await Promise.all(openSpy.mock.calls.map(async ([candidate]) => (
         path.resolve(await fs.realpath(String(candidate)))
       )));
@@ -2430,6 +2540,59 @@ describe('Pi package executable-code boundary', () => {
       oversizedSource,
     ]);
   });
+
+  it('keeps healthy npm siblings available while fingerprinting a shared resolver tree', async () => {
+    const npmRoot = path.join(runtime.userData, 'pi-package-home', 'npm');
+    const nodeModulesRoot = path.join(npmRoot, 'node_modules');
+    const sources = ['npm:shared-tree-first', 'npm:shared-tree-second'];
+    const lines = ['User packages:'];
+    for (const [index, source] of sources.entries()) {
+      const root = path.join(nodeModulesRoot, `shared-tree-${index}`);
+      await fs.mkdir(path.join(root, 'extensions'), { recursive: true });
+      await fs.writeFile(path.join(root, 'package.json'), JSON.stringify({
+        name: `shared-tree-${index}`,
+        version: '1.0.0',
+        pi: { extensions: ['./extensions/index.js'] },
+      }));
+      await fs.writeFile(
+        path.join(root, 'extensions', 'index.js'),
+        'export default function setup() {}\n',
+      );
+      if (index === 0) {
+        await fs.mkdir(path.join(root, 'data'));
+        for (let file = 0; file < 40; file += 1) {
+          await fs.writeFile(path.join(root, 'data', `${file}.txt`), 'payload');
+        }
+      }
+      lines.push(`  ${source}`, `    ${root}`);
+    }
+    runtime.listOutput = `${lines.join('\n')}\n`;
+
+    const store = await import('../pi-package-store.js');
+    const originalRealpath = fs.realpath.bind(fs);
+    let now = Date.now();
+    let realpathCalls = 0;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const realpathSpy = vi.spyOn(fs, 'realpath').mockImplementation(async (...args) => {
+      const result = await originalRealpath(...args as Parameters<typeof fs.realpath>);
+      if (String(args[0]).includes(nodeModulesRoot)) {
+        realpathCalls += 1;
+        now += 60;
+      }
+      return result;
+    });
+    let result;
+    try {
+      result = await store.listPiPackages();
+    } finally {
+      realpathSpy.mockRestore();
+      nowSpy.mockRestore();
+    }
+
+    expect(realpathCalls).toBeGreaterThan(0);
+    expect(result.packages.map((pkg) => ({ source: pkg.source, warning: pkg.warning ?? null })))
+      .toEqual(sources.map((source) => ({ source, warning: null })));
+  }, 30_000);
 
   it('retries an inspection-stage duration limit instead of persisting it', async () => {
     const { root, source } = await createSkillOnlyPackage('npm:inspection-duration-retry');
@@ -2567,9 +2730,6 @@ describe('Pi package executable-code boundary', () => {
       await fs.writeFile(deepPayload, Buffer.from('.'));
       now += 24 * 60 * 60 * 1_000;
 
-      // Root directory metadata is not a content identity. Pin it to the value
-      // captured for the failed installation so this regression stays
-      // deterministic on filesystems that happen to touch directory timestamps.
       lstatSpy = vi.spyOn(fs, 'lstat').mockImplementation(async (target, options) => (
         path.resolve(String(target)) === canonicalRoot
           ? stableRootStat
@@ -2669,8 +2829,6 @@ describe('Pi package executable-code boundary', () => {
   );
 
   it('does not run a skipped descendant extension from an unverified ancestor snapshot', async () => {
-    // The aggregate snapshot warning lives in the one-second inspection cache.
-    // Control only Date so slow CI cannot expire it during real filesystem I/O.
     const now = Date.now();
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(now);
@@ -2724,8 +2882,6 @@ describe('Pi package executable-code boundary', () => {
       snapshot = await store.resolveManagedPiPackageResources({
         snapshotRoot,
         snapshotLimits: {
-          // The ancestor tree has nine entries. Its nested extension root is
-          // skipped when the same tree is encountered as the next package.
           maxEntries: 9,
           maxBytes: 1024 * 1024,
           maxDurationMs: 10_000,
@@ -2746,9 +2902,7 @@ describe('Pi package executable-code boundary', () => {
         { source: descendantRoot, enabled: true, warning: 'inspection-limit' },
       ],
     });
-    // After the cache expires, a fresh inspection clears this transient warning
-    // without disabling either native package or changing the returned snapshot.
-    vi.setSystemTime(now + 2_000);
+    vi.setSystemTime(now + 31_000);
     const refreshed = await store.listPiPackages();
     expect(refreshed.packages).toMatchObject([
       { source: ancestorRoot, enabled: true },
@@ -2788,8 +2942,6 @@ describe('Pi package executable-code boundary', () => {
         });
         expect(listener).not.toHaveBeenCalled();
 
-        // Wall-clock exhaustion depends on current machine load. It fails this
-        // session closed but must not become a durable package disable.
         nowSpy.mockReturnValue(now + 2_000);
         await expect(store.listPiPackages()).resolves.toMatchObject({
           packages: [{ source, enabled: true }],
@@ -3897,14 +4049,11 @@ describe('Pi package executable-code boundary', () => {
         );
       });
 
-      // Recover the old legacy baseline while runtime observation stays down.
       legacyReadBlocked = false;
       writePeerToken(legacyToken, 'runtime:old\n');
       // real-wait: observe a full filesystem polling window to reject duplicate or stale runtime events.
       await new Promise((resolve) => setTimeout(resolve, 500));
 
-      // Simulate another Main publishing only the runtime edge while its legacy
-      // mirror write fails. The legacy file intentionally stays on the old token.
       writePeerToken(runtimeToken, 'runtime:peer-edge\n');
       // real-wait: observe a full filesystem polling window to reject duplicate or stale runtime events.
       await new Promise((resolve) => setTimeout(resolve, 300));
@@ -3962,8 +4111,6 @@ describe('Pi package executable-code boundary', () => {
         expect.objectContaining({ tokenKind: 'runtime', failureCategory: 'io-failure' }),
       ));
 
-      // Legacy is absent, so its successful read established a valid null
-      // recovery baseline before another Main publishes only the runtime edge.
       writePeerToken(runtimeToken, 'runtime:peer-only-after-null\n');
       runtimeReadBlocked = false;
       writePeerToken(runtimeToken, 'runtime:peer-only-after-null\n');
@@ -4099,8 +4246,6 @@ describe('Pi package executable-code boundary', () => {
         timeout: 2_000,
       });
       expect(listener.mock.calls.filter(([origin]) => origin === 'external-runtime')).toHaveLength(1);
-      // Keep runtime observation down for another poll. The already-notified
-      // legacy edge must not become a new recovery comparison baseline.
       // real-wait: observe a full filesystem polling window to reject duplicate or stale runtime events.
       await new Promise((resolve) => setTimeout(resolve, 500));
       expect(listener.mock.calls.filter(([origin]) => origin === 'external-runtime')).toHaveLength(1);
@@ -4296,7 +4441,6 @@ describe('Pi package executable-code boundary', () => {
     const openSpy = vi.spyOn(fs, 'open').mockImplementation((async (target, flags, mode) => {
       const tokenPath = path.resolve(String(target));
       if (!tokenPaths.delete(tokenPath)) return originalOpen(target, flags, mode);
-      // Exercise slow initial I/O: a 50 ms sleep must not stand in for readiness.
       // real-wait: inject slow initial filesystem I/O before the observer establishes its baseline.
       await new Promise((resolve) => setTimeout(resolve, 100));
       const handle = await originalOpen(target, flags, mode);
@@ -4311,7 +4455,6 @@ describe('Pi package executable-code boundary', () => {
     }) as typeof fs.open);
     const unsubscribe = store.onPiPackagesChanged(listener);
     try {
-      // All three baseline values must be captured before publishing the peer edge.
       await vi.waitFor(() => expect(initialReadsClosed.size).toBe(3));
       expect(listener).not.toHaveBeenCalled();
       await fs.writeFile(path.join(tokenDir, filename), `${nextToken}\n`);
@@ -4356,8 +4499,6 @@ describe('Pi package executable-code boundary', () => {
 
   it('does not let an immediate view publication overwrite a peer runtime invalidation', async () => {
     const { source } = await createPackage();
-    // Keep this race on the directory-watch path. A missing package home is
-    // only observed by the 2 s fallback poll, which would equal the wait below.
     await fs.mkdir(path.join(runtime.userData, 'pi-package-home'), { recursive: true });
     const firstStore = await import('../pi-package-store.js');
     const listener = vi.fn();
@@ -4372,8 +4513,6 @@ describe('Pi package executable-code boundary', () => {
       await secondStore.resolveManagedPiPackageResources({
         snapshotRoot: path.join(runtime.userData, 'view-after-runtime-snapshot'),
         snapshotLimits: {
-          // Deterministic limits publish a durable advisory view. Duration
-          // failures remain transient and intentionally do not publish one.
           maxEntries: 1,
           maxBytes: 1024 * 1024,
           maxDurationMs: 10_000,
@@ -4400,10 +4539,6 @@ describe('Pi package executable-code boundary', () => {
     }
   });
 
-  // CI #6656 / job 129924709772: a queued token event from the old directory
-  // can observe the first new token before the 2 s fallback poll reattaches.
-  // The real-OS case below cannot force that event ordering. Unit: keep real
-  // token files and the public subscription, control only fs.watch callbacks.
   it('reattaches on a queued token event from a replaced directory before notifying peers', async () => {
     const callbacks: Array<(event: 'rename', name: string) => void> = [];
     const watchSpy = vi.spyOn(fsSync, 'watch').mockImplementation(((...args: unknown[]) => {
@@ -4427,7 +4562,6 @@ describe('Pi package executable-code boundary', () => {
       await fs.rm(home, { recursive: true, force: true });
       await fs.mkdir(home, { recursive: true });
       publish('after');
-      // This is the old handle's queued token event, not a directory-name event.
       callbacks[0]!('rename', tokenName);
       await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(2));
       expect(watchSpy).toHaveBeenCalledTimes(2);
@@ -4442,9 +4576,6 @@ describe('Pi package executable-code boundary', () => {
   });
 
   it('reattaches the directory watcher after the package home is replaced', async () => {
-    // Replacing the watched directory leaves a handle bound to the old one on
-    // some platforms without an 'error' event. The fallback poll must replace it,
-    // otherwise every later peer change waits for the 2 s poll.
     const home = path.join(runtime.userData, 'pi-package-home');
     await fs.mkdir(home, { recursive: true });
     const store = await import('../pi-package-store.js');
@@ -4460,10 +4591,6 @@ describe('Pi package executable-code boundary', () => {
       publishPeerRuntimeToken('before-replace');
       await waitForNotifications(1, 1_500);
 
-      // On a loaded runner, token reads started by the old handle's events can
-      // finish after the directory is recreated and the next token is written,
-      // while the reattach attempt already failed on the missing directory.
-      // Hold those reads back so that ordering happens on every run.
       const open = fs.open.bind(fs);
       const slowTokenReads = vi.spyOn(fs, 'open').mockImplementation(async (...args: Parameters<typeof fs.open>) => {
         if (String(args[0]).includes('change-token')) await new Promise((resolve) => setTimeout(resolve, 40));
@@ -4472,15 +4599,12 @@ describe('Pi package executable-code boundary', () => {
       try {
         await fs.rm(home, { recursive: true, force: true });
         await fs.mkdir(home, { recursive: true });
-        // The first edge may arrive through events still queued on the old handle
-        // or through the fallback poll, depending on the platform.
         publishPeerRuntimeToken('first-after-replace');
       } finally {
         slowTokenReads.mockRestore();
       }
       await waitForNotifications(2, 5_000);
 
-      // The watcher is reattached, so the next edge must not wait for the poll.
       publishPeerRuntimeToken('second-after-replace');
       await waitForNotifications(3, 1_000);
     } finally {
@@ -4926,13 +5050,9 @@ describe('Pi package executable-code boundary', () => {
         },
       }));
       if (oversized) {
-        // A sparse file crosses the production snapshot byte budget without
-        // creating 10,000 directory entries. The previous entry-limit fixture
-        // timed out on Windows due to filesystem setup rather than the code
-        // under test, while this still exercises the same inspection quarantine.
         const paddingFile = path.join(root, 'unused-padding.bin');
         await fs.writeFile(paddingFile, '');
-        await fs.truncate(paddingFile, 128 * 1024 * 1024 + 1);
+        await fs.truncate(paddingFile, 256 * 1024 * 1024 + 1);
       }
       return root;
     };
@@ -5049,6 +5169,71 @@ describe('Pi package executable-code boundary', () => {
       issuePiPackageMutationGrant(request),
     )).resolves.toMatchObject({ affectedPackage: { source, enabled: true } });
   });
+
+  it('rejects a parent replaced by a symlink before reading its children', async () => {
+    const packageRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pi-parent-swap-pkg-'));
+    const outsideRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pi-parent-swap-outside-'));
+    roots.push(packageRoot, outsideRoot);
+    const canonicalPackageRoot = await fs.realpath(packageRoot);
+    const dataDir = path.join(canonicalPackageRoot, 'data');
+    const payload = path.join(dataDir, 'payload.txt');
+    const outsideData = path.join(outsideRoot, 'data');
+    const outsidePayload = path.join(outsideData, 'payload.txt');
+    await fs.mkdir(path.join(packageRoot, 'extensions'), { recursive: true });
+    await fs.mkdir(dataDir);
+    await fs.mkdir(outsideData);
+    await fs.writeFile(path.join(packageRoot, 'package.json'), JSON.stringify({
+      name: 'parent-swap',
+      version: '1.0.0',
+      pi: { extensions: ['./extensions/index.js'] },
+    }));
+    await fs.writeFile(
+      path.join(packageRoot, 'extensions', 'index.js'),
+      'export default function setup() {}\n',
+    );
+    await fs.writeFile(payload, 'inside');
+    await fs.writeFile(outsidePayload, 'outside');
+    const source = 'npm:parent-swap';
+    runtime.listOutput = `User packages:\n  ${source}\n    ${packageRoot}\n`;
+
+    const store = await import('../pi-package-store.js');
+    await mutateAuthorized(store, { action: 'set-enabled', source, enabled: true });
+
+    const originalLstat = fs.lstat.bind(fs);
+    const originalOpen = fs.open.bind(fs);
+    let swapped = false;
+    const payloadOpens: string[] = [];
+    const lstatSpy = vi.spyOn(fs, 'lstat').mockImplementation(async (...args) => {
+      const stat = await originalLstat(...args as Parameters<typeof fs.lstat>);
+      if (!swapped && path.resolve(String(args[0])) === payload) {
+        swapped = true;
+        await fs.rm(dataDir, { recursive: true, force: true });
+        await fs.symlink(outsideData, dataDir, process.platform === 'win32' ? 'junction' : 'dir');
+      }
+      return stat;
+    });
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      if (path.resolve(String(args[0])) === payload) {
+        payloadOpens.push(String(args[0]));
+      }
+      return originalOpen(...args as Parameters<typeof fs.open>);
+    });
+    let snapshot;
+    try {
+      snapshot = await store.resolveManagedPiPackageResources({
+        snapshotRoot: path.join(runtime.userData, 'parent-swap-snapshot'),
+      });
+    } finally {
+      openSpy.mockRestore();
+      lstatSpy.mockRestore();
+    }
+
+    expect(swapped).toBe(true);
+    expect(payloadOpens).toEqual([]);
+    expect(snapshot).toEqual({
+      extensions: [], skills: [], promptTemplates: [], packageRoots: [],
+    });
+  }, 30_000);
 
   it('does not project convention resources that resolve outside the package root', async () => {
     const packageRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pi-package-confined-'));
@@ -5470,10 +5655,13 @@ describe('Pi package executable-code boundary', () => {
   });
 
   it('keeps completed list and compatibility stages ok when manifest entries exceed the limit', async () => {
-    await createPackage({ oversizedManifest: true });
+    await createPackage({
+      oversizedManifest: true,
+      peerDependencies: { '@mariozechner/pi-coding-agent': '>=0.1.0' },
+    });
     const store = await import('../pi-package-store.js');
     await store.resolveManagedPiPackageResources({ startupTraceId: '0123456789abcdef' });
-    await store.listPiPackages(); // Drain optional cache persistence before cleanup.
+    await store.listPiPackages();
     const events = loggerRuntime.info.mock.calls
       .filter(([message]) => message === 'pi startup stage')
       .map(([, fields]) => fields as Record<string, unknown>);
@@ -5485,6 +5673,64 @@ describe('Pi package executable-code boundary', () => {
       { stage: 'package-fingerprint', status: 'skipped' },
       { stage: 'package-snapshot', status: 'skipped' },
     ]);
+  });
+
+  it('avoids redundant pi --version spawns, coalesces concurrent list probes, and bounds small-file fingerprint buffers', async () => {
+    const { root } = await createPackage();
+    await fs.writeFile(path.join(root, 'empty.txt'), '');
+    await fs.writeFile(path.join(root, 'tiny.txt'), 'hello');
+    const store = await import('../pi-package-store.js');
+
+    const allocSpy = vi.spyOn(Buffer, 'allocUnsafe');
+    try {
+      runtime.holdListCommand = true;
+      let onListSpawned!: () => void;
+      const listSpawned = new Promise<void>((resolve) => {
+        onListSpawned = resolve;
+      });
+      runtime.spawnHook = (args) => {
+        if (args[0] === 'list') onListSpawned();
+      };
+      const listPromise = store.listPiPackages();
+      await listSpawned;
+
+      let settledTokenStats = 0;
+      let onTokensChecked!: () => void;
+      const tokensChecked = new Promise<void>((resolve) => {
+        onTokensChecked = resolve;
+      });
+      const origStat = fs.stat.bind(fs);
+      let nativePathsPromise: ReturnType<typeof store.resolveManagedPiNativePackagePaths>;
+      const statSpy = vi.spyOn(fs, 'stat').mockImplementation(((...args: Parameters<typeof fs.stat>) => {
+        const result = origStat(...args);
+        if (String(args[0]).includes('change-token')) {
+          void result.catch(() => undefined).finally(() => {
+            settledTokenStats += 1;
+            if (settledTokenStats === 3) onTokensChecked();
+          });
+        }
+        return result;
+      }) as typeof fs.stat);
+      try {
+        nativePathsPromise = store.resolveManagedPiNativePackagePaths();
+        await tokensChecked;
+      } finally {
+        statSpy.mockRestore();
+      }
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      runtime.holdListCommand = false;
+      runtime.pendingClose?.(0);
+      const [listed, nativePaths] = await Promise.all([listPromise, nativePathsPromise]);
+      expect(listed.available).toBe(true);
+      expect(nativePaths).toEqual([root]);
+      expect(runtime.spawns.filter(({ args }) => args[0] === 'list')).toHaveLength(1);
+      expect(runtime.spawns.some(({ args }) => args.includes('--version'))).toBe(false);
+      expect(allocSpy.mock.calls.some(([size]) => size >= 256 * 1024)).toBe(false);
+    } finally {
+      runtime.holdListCommand = false;
+      allocSpy.mockRestore();
+    }
   });
 
   it('marks only the list stage degraded when package listing fails before inspection', async () => {
@@ -5610,5 +5856,253 @@ describe('native Pi core management', () => {
     expect(runtime.spawns.map(call => call.args)).toEqual([['--version'], ['--version']]);
     expect(await executePiNativeManagementCommand({ kind: 'version' })).toMatchObject({ version: '0.85.1' });
     expect((await fs.readdir(runtime.userData)).some(name => name.includes('runtime-change'))).toBe(false);
+  });
+});
+
+describe('Pi package fingerprint ordering', () => {
+  const SORTED_EXTRAS: Array<[string, string]> = [
+    ['a.txt', 'alpha\n'],
+    ['B.txt', 'bravo\n'],
+    ['a10.txt', 'ten\n'],
+    ['a2.txt', 'two\n'],
+    ['dir-a/c.txt', 'charlie\n'],
+    ['dir-a/nested/d.txt', 'delta\n'],
+    ['dir-b/e.txt', 'echo\n'],
+  ];
+  const GOLDEN = process.platform === 'win32'
+    ? 'f796212cf78487ac79c916f5f8fe7d5cf1a6b9435f442e1e24e692873ccbfc5d'
+    : '6d9c8a36f9dd70facb03d551788c8e18a44ebd938c34329eb6b55e5e4574b88b';
+
+  async function createFingerprintPackage(
+    source: string,
+    extras: Array<[string, string]>,
+  ): Promise<{ root: string; source: string }> {
+    const pkg = await createPackage({ source });
+    for (const [relative, contents] of extras) {
+      await fs.mkdir(path.dirname(path.join(pkg.root, relative)), { recursive: true });
+      await fs.writeFile(path.join(pkg.root, relative), contents);
+    }
+    const normalizeModes = async (dir: string): Promise<void> => {
+      for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+        const entryPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          await normalizeModes(entryPath);
+          await fs.chmod(entryPath, process.platform === 'win32' ? 0o666 : 0o755);
+        } else {
+          await fs.chmod(entryPath, process.platform === 'win32' ? 0o666 : 0o644);
+        }
+      }
+    };
+    await normalizeModes(pkg.root);
+    await fs.chmod(pkg.root, process.platform === 'win32' ? 0o666 : 0o755);
+    return pkg;
+  }
+
+  async function approvedFingerprint(source: string): Promise<string> {
+    const state = JSON.parse(await fs.readFile(
+      path.join(runtime.userData, 'pi-package-home', 'cindy-package-state.json'),
+      'utf8',
+    )) as { approvedExtensionFingerprints: Record<string, string> };
+    return state.approvedExtensionFingerprints[source]!;
+  }
+
+  it('keeps the sorted-tree approval fingerprint byte-identical and revokes it on a byte change', async () => {
+    const { root, source } = await createFingerprintPackage(
+      'npm:fingerprint-golden',
+      SORTED_EXTRAS,
+    );
+    const store = await import('../pi-package-store.js');
+    await mutateAuthorized(store, { action: 'set-enabled', source, enabled: true });
+    expect(await approvedFingerprint(source)).toBe(GOLDEN);
+
+    await fs.writeFile(path.join(root, 'dir-a', 'c.txt'), 'charlie changed\n');
+    await mutateAuthorized(store, { action: 'set-enabled', source, enabled: true });
+    expect(await approvedFingerprint(source)).not.toBe(GOLDEN);
+  });
+
+  it('commits out-of-order concurrent reads in sorted order with at most 8 in-flight opens', async () => {
+    const raceExtras = Array.from({ length: 16 }, (_, index) => [
+      `race/${String(index).padStart(2, '0')}.txt`,
+      `race-${index}\n`,
+    ] as [string, string]);
+    const first = await createFingerprintPackage('npm:fingerprint-race-baseline', raceExtras);
+    const second = await createFingerprintPackage('npm:fingerprint-race-gated', raceExtras);
+    const manifest = await fs.readFile(path.join(first.root, 'package.json'));
+    await fs.writeFile(path.join(second.root, 'package.json'), manifest);
+
+    runtime.listOutput = [
+      'User packages:',
+      `  ${first.source}`,
+      `    ${first.root}`,
+      `  ${second.source}`,
+      `    ${second.root}`,
+      '',
+    ].join('\n');
+    const store = await import('../pi-package-store.js');
+    await mutateAuthorized(store, { action: 'set-enabled', source: first.source, enabled: true });
+    const baseline = await approvedFingerprint(first.source);
+
+    const originalOpen = fs.open.bind(fs);
+    const canonicalSecondRoot = await fs.realpath(second.root);
+    const firstFile = path.join(canonicalSecondRoot, 'race', '00.txt');
+    const lastFile = path.join(canonicalSecondRoot, 'race', '07.txt');
+    let active = 0;
+    let maxActive = 0;
+    let gated = false;
+    let laterOpened = false;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      try {
+        const openedPath = path.resolve(String(args[0]));
+        if (!laterOpened && openedPath === lastFile) laterOpened = true;
+        if (!gated && openedPath === firstFile) {
+          gated = true;
+          await gate;
+        }
+        return await originalOpen(...args);
+      } finally {
+        active -= 1;
+      }
+    });
+    try {
+      const mutation = mutateAuthorized(store, {
+        action: 'set-enabled',
+        source: second.source,
+        enabled: true,
+      });
+      await vi.waitFor(() => expect(laterOpened).toBe(true));
+      release();
+      await mutation;
+    } finally {
+      release();
+      openSpy.mockRestore();
+    }
+
+    expect(gated).toBe(true);
+    expect(maxActive).toBeGreaterThan(1);
+    expect(maxActive).toBeLessThanOrEqual(8);
+    expect(await approvedFingerprint(second.source)).toBe(baseline);
+  });
+
+  it('counts ordinary files, including empty ones, against the entry budget', async () => {
+    const root = path.join(runtime.userData, 'fingerprint-entry-budget');
+    await fs.mkdir(root, { recursive: true });
+    for (let index = 0; index < 24; index += 1) {
+      await fs.writeFile(path.join(root, `empty-${String(index).padStart(2, '0')}.txt`), '');
+    }
+    const store = await import('../pi-package-store.js');
+    await expect(store.__testing.fingerprintPiPackageTree(root, {
+      maxEntries: 10,
+      maxBytes: 1024 * 1024,
+      maxDurationMs: 10_000,
+    })).rejects.toMatchObject({
+      name: 'PiPackageSnapshotLimitError', scope: 'package', reason: 'entries',
+    });
+  });
+
+  it('reserves file bytes before opening so the byte budget rejects early', async () => {
+    const root = path.join(runtime.userData, 'fingerprint-byte-budget');
+    await fs.mkdir(root, { recursive: true });
+    const payload = Buffer.alloc(3 * 1024 * 1024, 7);
+    for (const name of ['a.bin', 'b.bin']) await fs.writeFile(path.join(root, name), payload);
+    const store = await import('../pi-package-store.js');
+    const originalOpen = fs.open.bind(fs);
+    let opens = 0;
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      if (String(args[0]).includes('fingerprint-byte-budget')) opens += 1;
+      return originalOpen(...args);
+    });
+    try {
+      await expect(store.__testing.fingerprintPiPackageTree(root, {
+        maxEntries: 100,
+        maxBytes: 4 * 1024 * 1024,
+        maxDurationMs: 10_000,
+      })).rejects.toMatchObject({
+        name: 'PiPackageSnapshotLimitError', scope: 'package', reason: 'bytes',
+      });
+      expect(opens).toBe(0);
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('bounds buffered bytes while keeping file reads concurrent', async () => {
+    const root = path.join(runtime.userData, 'fingerprint-inflight-budget');
+    await fs.mkdir(root, { recursive: true });
+    const payload = Buffer.alloc(3 * 1024 * 1024, 9);
+    for (let index = 0; index < 5; index += 1) {
+      await fs.writeFile(path.join(root, `part-${index}.bin`), payload);
+    }
+    const store = await import('../pi-package-store.js');
+    const originalOpen = fs.open.bind(fs);
+    let active = 0;
+    let maxActive = 0;
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      if (!String(args[0]).includes('fingerprint-inflight-budget')) return originalOpen(...args);
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      try {
+        return await originalOpen(...args);
+      } finally {
+        active -= 1;
+      }
+    });
+    try {
+      await expect(store.__testing.fingerprintPiPackageTree(root, {
+        maxEntries: 100,
+        maxBytes: 64 * 1024 * 1024,
+        maxDurationMs: 10_000,
+      })).resolves.toEqual(expect.any(String));
+      expect(maxActive).toBeGreaterThan(1);
+      expect(maxActive).toBeLessThanOrEqual(2);
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('stops at the reserved size when a file grows during fingerprinting', async () => {
+    const root = path.join(runtime.userData, 'fingerprint-growing-file');
+    await fs.mkdir(root, { recursive: true });
+    const originalSize = 512 * 1024;
+    const growingFile = path.join(root, 'growing.bin');
+    await fs.writeFile(growingFile, Buffer.alloc(originalSize, 5));
+    const store = await import('../pi-package-store.js');
+    const originalOpen = fs.open.bind(fs);
+    let bytesRead = 0;
+    let grown = false;
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation((async (...args) => {
+      const handle = await originalOpen(...args);
+      if (!String(args[0]).includes('fingerprint-growing-file')) return handle;
+      const originalRead = handle.read.bind(handle);
+      return {
+        stat: (...statArgs: Parameters<typeof handle.stat>) => handle.stat(...statArgs),
+        read: async (...readArgs: Parameters<typeof handle.read>) => {
+          const result = await originalRead(...readArgs);
+          bytesRead += result.bytesRead;
+          if (!grown && result.bytesRead > 0) {
+            grown = true;
+            await fs.appendFile(growingFile, Buffer.alloc(1024 * 1024, 6));
+          }
+          return result;
+        },
+        close: (...closeArgs: Parameters<typeof handle.close>) => handle.close(...closeArgs),
+      } as Awaited<ReturnType<typeof fs.open>>;
+    }) as typeof fs.open);
+    try {
+      await expect(store.__testing.fingerprintPiPackageTree(root, {
+        maxEntries: 100,
+        maxBytes: 64 * 1024 * 1024,
+        maxDurationMs: 10_000,
+      })).rejects.toThrow('Pi extension package changed while fingerprinting');
+      expect(grown).toBe(true);
+      expect(bytesRead).toBe(originalSize);
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 });

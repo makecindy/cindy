@@ -1,14 +1,3 @@
-//! 测试价值
-//! - 生产入口与可观察结果：`agent_net_udp::Endpoint` 的 `connect` / `listen` / `poll` / `rebind`，在本机回环的真实 UDP 套接字和
-//!   真实时钟上断言：几条连接共用一个端口各收各的数据，客户端换了端口（知道和不知道两种）以后服务端按连接号找到它、
-//!   验证新地址、把数据换过去，数据完整。
-//! - Bug／规则依据：`docs/agent-net-plan.md` 第 5 步（真实 UDP 和网络切换）。驱动层第一次接上真实套接字，模拟器里的路径号
-//!   在这里要变成真实地址，按连接号分发、Windows 上 ICMP 引起的收包错误、换端口后旧套接字的处理都只有这里测得到。
-//! - 现有覆盖缺口：`migration.rs` 只在模拟器里换地址，`sim/src/bin/migrate.rs` 是要手动跑的公网测试。
-//! - 最小失败输入：固定的两个场景，数据量写在用例里。
-//! - tier：Rust integration，本机回环上的真实 UDP 和真实时钟，不访问外网。计时只设宽松的上限，不比快慢。
-//! - 实测耗时：2026-11-05，Windows 本机 0.1–1.1 秒（不含编译）：不告诉连接的那次换端口，要看那一刻有没有确认要发，没有就等安静 1 秒后的探测。
-
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
@@ -45,7 +34,6 @@ fn server() -> Endpoint<Crypto> {
     server
 }
 
-/// 双方各自的一端：要发的流、已经发出和收到的字节。
 struct Side {
     stream: u64,
     to_send: u64,
@@ -82,7 +70,6 @@ impl Side {
     }
 }
 
-/// 三个客户端连同一个服务端口，各自双向传 1 MB：每条连接只收到发给自己的数据，连接号各不相同，没有认不出的包。
 #[test]
 fn connections_share_one_port() {
     let mut server = server();
@@ -128,9 +115,6 @@ fn connections_share_one_port() {
     assert_eq!(server.stats().unknown_destination, 0);
 }
 
-/// 下载途中客户端换了两次端口：第一次告诉连接，第二次不告诉（和 NAT 换端口一样）。服务端两次都按连接号认出它、
-/// 验证新地址后把数据换过去，最后发往的就是客户端现在的端口，数据完整。不告诉的那次要等客户端安静 1 秒后探测，
-/// 整个过程 15 秒内完成。回环上 IP 不变，驱动要认出这两次都只换了端口，服务端换过去时不重量往返和带宽。
 #[test]
 fn a_rebound_client_is_followed() {
     let mut server = server();

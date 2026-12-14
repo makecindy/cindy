@@ -13,7 +13,6 @@ function readTerminalFonts(raw: unknown): TerminalFontSettings {
   return { terminalFamily: terminalFontResource && !isAppearanceFontReady('terminalFont', terminalFamily) ? '' : terminalFamily, terminalSize };
 }
 
-/** Read-only in both sidebar hosts; the detached window needs no settings Provider. */
 export function useTerminalFontSettings(): TerminalFontSettings {
   const [settings, setSettings] = useState(() =>
     readTerminalFonts(window.electronAPI?.appearanceSettings?.getSync?.()),
@@ -39,8 +38,6 @@ export function useTerminalFontSettings(): TerminalFontSettings {
       }
     };
     const unsubscribe = bridge.onChanged(receive);
-    // The preload cache also receives changes while this component is absent.
-    // Subscribe before reading again to close the render-to-effect gap.
     receive(bridge.getSync());
     return () => { generation++; unsubscribe(); };
   }, []);

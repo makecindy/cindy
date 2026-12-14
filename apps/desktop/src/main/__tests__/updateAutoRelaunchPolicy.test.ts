@@ -66,4 +66,20 @@ describe('update auto relaunch policy', () => {
   it('blocks unattended relaunch when apply needs interactive auth', () => {
     expect(check({ requiresInteractiveAuth: true })).toBe('interactive-auth');
   });
+
+  it('enforces optional daily autoUpdateWindow including midnight wrap-around', () => {
+    const nightWindow = { startHour: 3, durationHours: 2 };
+    expect(check({ autoUpdateWindow: nightWindow, localHour: 2 })).toBe('outside-update-window');
+    expect(check({ autoUpdateWindow: nightWindow, localHour: 3 })).toBeNull();
+    expect(check({ autoUpdateWindow: nightWindow, localHour: 4 })).toBeNull();
+    expect(check({ autoUpdateWindow: nightWindow, localHour: 5 })).toBe('outside-update-window');
+
+    const wrapWindow = { startHour: 23, durationHours: 2 };
+    expect(check({ autoUpdateWindow: wrapWindow, localHour: 22 })).toBe('outside-update-window');
+    expect(check({ autoUpdateWindow: wrapWindow, localHour: 23 })).toBeNull();
+    expect(check({ autoUpdateWindow: wrapWindow, localHour: 0 })).toBeNull();
+    expect(check({ autoUpdateWindow: wrapWindow, localHour: 1 })).toBe('outside-update-window');
+
+    expect(check({ autoUpdateWindow: null, localHour: 14 })).toBeNull();
+  });
 });

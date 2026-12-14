@@ -1,0 +1,26 @@
+// swift-tools-version: 5.9
+import PackageDescription
+
+let package = Package(
+  name: "CindyWatchVoiceCore",
+  platforms: [.macOS(.v13)],
+  targets: [
+    .target(
+      name: "CindyWatchVoiceCore",
+      path: "ios",
+      exclude: [
+        "CindyWatchVoiceModule.swift",
+        "CindyWatchVoice.podspec",
+      ],
+      sources: [
+        "CindyWatchVoiceCodec.swift",
+        "CindyWatchVoiceSessionState.swift",
+      ]
+    ),
+    .testTarget(
+      name: "CindyWatchVoiceTests",
+      dependencies: ["CindyWatchVoiceCore"],
+      path: "tests"
+    ),
+  ]
+)

@@ -1,28 +1,11 @@
-/**
- * remotePathVerdictCache.test.ts
- * ---------------------------------------------------------------------------
- * 钉住 remoteFileOpen 的 verdict 缓存不变量 A:
- *
- *   **`unknown` 不是结论,只是「这一次没问到」——不得与 file/directory/nonfile
- *   同层缓存,必须能自愈重验。**
- *
- * 它没有类型保护:把 unknown 写回 verdictCache 一行就能改回去,编译照过、用例若只
- * 断言「verify 返回 unknown」也照过,但线上表现是**一次断链把该路径永久钉死成纯
- * 文本**(peek 有值 → 调用方跳过重验;叠上歧义形状不吃乐观点亮那道门槛,链路恢复
- * 后 `src/components` 再也不会点亮)。PR #1144 review 实捉。
- *
- * 用例刻意覆盖三种**错误修法**,让它们各自挂在不同断言上:
- *   ① 把 unknown 当结论缓存        → 「TTL 过后自愈重验」失败
- *   ② 干脆完全不缓存 unknown        → 「TTL 内不重复打 IPC」失败(那会招回
- *                                      2026-07 的重验风暴事故)
- *   ③ 把确定态也改成 TTL           → 「确定态永久缓存」失败
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { setDataOwnerGeneration } from '../contexts/dataOwnerGeneration';
 import {
   _clearRemotePathVerdictCache,
+  MAX_CONCURRENT_REMOTE_STATS,
   peekRemotePathVerdict,
+  peekRemotePathVerdictForRender,
   remotePathVerdictKey,
   subscribeRemotePathVerdictChange,
   verifyRemotePathCached,
@@ -33,7 +16,6 @@ const ORIGIN: RemoteFileOrigin = { kind: 'device', deviceId: 'dev-1' };
 const WORKDIR = '/remote/proj';
 const ABS = '/remote/proj/src/components';
 
-/** stub window.electronAPI.fileBrowser.chatStat,返回 spy。 */
 function stubChatStat(impl: () => Promise<{ verdict: string }>) {
   const chatStat = vi.fn(impl);
   vi.stubGlobal('window', { electronAPI: { fileBrowser: { chatStat } } });
@@ -78,7 +60,7 @@ describe('unknown 的生命周期(不变量 A)', () => {
     await verify();
     expect(chatStat).toHaveBeenCalledTimes(1);
 
-    vi.setSystemTime(new Date('2026-07-31T00:00:20Z')); // +20s,仍在 30s TTL 内
+    vi.setSystemTime(new Date('2026-07-31T00:00:20Z'));
     await expect(verify()).resolves.toBe('unknown');
     expect(chatStat, 'TTL 内又发了一次 stat').toHaveBeenCalledTimes(1);
   });
@@ -91,7 +73,7 @@ describe('unknown 的生命周期(不变量 A)', () => {
     await expect(verify()).resolves.toBe('unknown');
 
     down = false;
-    vi.setSystemTime(new Date('2026-07-31T00:00:31Z')); // +31s,TTL 已过
+    vi.setSystemTime(new Date('2026-07-31T00:00:31Z'));
     await expect(verify(), '一次断链把该路径永久钉死了').resolves.toBe('directory');
     expect(chatStat).toHaveBeenCalledTimes(2);
     expect(peek()).toBe('directory');
@@ -99,6 +81,36 @@ describe('unknown 的生命周期(不变量 A)', () => {
 });
 
 describe('确定态仍是无 TTL 永久缓存(切走再回来不闪烁)', () => {
+  it('isolates same-path verdicts, in-flight reads and notifications by SSH host and session', async () => {
+    const hostA = { ...ORIGIN, ssh: { remoteHostId: 'ssh-a', sessionId: 'session-a' } };
+    const hostB = { ...ORIGIN, ssh: { remoteHostId: 'ssh-b', sessionId: 'session-a' } };
+    const otherSession = { ...hostA, ssh: { ...hostA.ssh, sessionId: 'session-b' } };
+    const chatStat = stubChatStat(async () => ({ verdict: 'nonfile' }));
+    const keys: string[] = [];
+    subscribeRemotePathVerdictChange((key) => keys.push(key));
+    await expect(verify()).resolves.toBe('nonfile');
+
+    let completeHostA!: (result: { verdict: string }) => void;
+    chatStat.mockImplementationOnce(() => new Promise((resolve) => { completeHostA = resolve; }));
+    chatStat.mockResolvedValueOnce({ verdict: 'directory' });
+    chatStat.mockRejectedValueOnce(new Error('offline'));
+    const checking = verifyRemotePathCached(hostA, WORKDIR, ABS);
+    expect(verifyRemotePathCached(hostA, WORKDIR, ABS)).toBe(checking);
+    await expect(verifyRemotePathCached(hostB, WORKDIR, ABS)).resolves.toBe('directory');
+    await expect(verifyRemotePathCached(otherSession, WORKDIR, ABS)).resolves.toBe('unknown');
+    completeHostA({ verdict: 'file' });
+    await expect(checking).resolves.toBe('file');
+
+    expect(chatStat).toHaveBeenCalledTimes(4);
+    expect([ORIGIN, hostA, hostB, otherSession].map((origin) =>
+      peekRemotePathVerdictForRender(origin, WORKDIR, ABS),
+    )).toEqual(['nonfile', 'file', 'directory', 'unknown']);
+    expect(keys).toEqual([ORIGIN, hostB, otherSession, hostA].map((origin) =>
+      remotePathVerdictKey(origin, WORKDIR, ABS),
+    ));
+    expect(new Set(keys).size).toBe(4);
+  });
+
   it('file / directory / nonfile 都进 peek,且远超 TTL 后也不再打 IPC', async () => {
     for (const [wire, expected] of [
       ['file', 'file'],
@@ -110,7 +122,7 @@ describe('确定态仍是无 TTL 永久缓存(切走再回来不闪烁)', () => 
       await expect(verify()).resolves.toBe(expected);
       expect(peek(), `${wire} 未进确定态缓存`).toBe(expected);
 
-      vi.setSystemTime(new Date('2026-07-31T01:00:00Z')); // +1h,远超 unknown 的 TTL
+      vi.setSystemTime(new Date('2026-07-31T01:00:00Z'));
       await expect(verify()).resolves.toBe(expected);
       expect(chatStat, `${wire} 被当成短 TTL 缓存、过期后重发了 stat`).toHaveBeenCalledTimes(1);
       vi.setSystemTime(new Date('2026-07-31T00:00:00Z'));
@@ -119,9 +131,6 @@ describe('确定态仍是无 TTL 永久缓存(切走再回来不闪烁)', () => 
 });
 
 describe('缓存变化的通知(渲染态是缓存的纯派生,变化必须有通道)', () => {
-  // 渲染层不自己存结论,只在收到「本 key 变了」时重新派生。所以缓存的**两种**变化都要
-  // 通知:确定态落库(可能把别处的乐观点亮降级成纯文本)、unknown 负缓存到期(该重验了)。
-  // 三轮 review 各捉到这个状态机的一条边,合并成本节的不变量。
   const mine = () => remotePathVerdictKey(ORIGIN, WORKDIR, ABS);
 
   it('确定态落库时通知本 key —— 另一挂载点的乐观点亮才能降级', () => {
@@ -147,7 +156,7 @@ describe('缓存变化的通知(渲染态是缓存的纯派生,变化必须有�
     const keys: string[] = [];
     subscribeRemotePathVerdictChange((k) => keys.push(k));
     await verify();
-    expect(keys).toHaveLength(1); // 落负缓存那一次
+    expect(keys).toHaveLength(1);
 
     vi.setSystemTime(new Date('2026-07-31T00:00:31Z'));
     await vi.advanceTimersByTimeAsync(30_000);
@@ -158,8 +167,6 @@ describe('缓存变化的通知(渲染态是缓存的纯派生,变化必须有�
   });
 
   it('通知**按 key**,订阅方自己过滤 —— 不是全量广播', async () => {
-    // ⚠️ 这条断言方向刻意与「合并成一次通知」相反。按 key 通知是必须的:一屏几十个
-    // 引用各自订阅,全量广播会让首屏 N 次 stat 引发 N×N 次重渲染。
     stubChatStat(() => Promise.reject(new Error('link down')));
     const keys: string[] = [];
     subscribeRemotePathVerdictChange((k) => keys.push(k));
@@ -197,5 +204,121 @@ describe('并发去重', () => {
     const [a, b, c] = await Promise.all([verify(), verify(), verify()]);
     expect([a, b, c]).toEqual(['unknown', 'unknown', 'unknown']);
     expect(chatStat).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds concurrent chatStat calls per remote device while preserving per-path dedupe and independent origins', async () => {
+    const resolvers: Array<() => void> = [];
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const chatStat = stubChatStat(() => {
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      return new Promise((resolve) => {
+        resolvers.push(() => {
+          inFlight -= 1;
+          resolve({ verdict: 'file' });
+        });
+      });
+    });
+
+    const totalPaths = MAX_CONCURRENT_REMOTE_STATS * 3;
+    const calls = Array.from({ length: totalPaths }, (_, index) =>
+      verifyRemotePathCached(ORIGIN, WORKDIR, `/remote/proj/file-${index}.ts`),
+    );
+    const dupes = [
+      verifyRemotePathCached(ORIGIN, WORKDIR, '/remote/proj/file-0.ts'),
+      verifyRemotePathCached(ORIGIN, WORKDIR, `/remote/proj/file-${totalPaths - 1}.ts`),
+    ];
+    expect(dupes[0]).toBe(calls[0]);
+    expect(dupes[1]).toBe(calls[totalPaths - 1]);
+    expect(chatStat).toHaveBeenCalledTimes(MAX_CONCURRENT_REMOTE_STATS);
+    expect(peakInFlight).toBe(MAX_CONCURRENT_REMOTE_STATS);
+
+    const otherDevice: RemoteFileOrigin = { kind: 'device', deviceId: 'dev-2' };
+    const otherCall = verifyRemotePathCached(otherDevice, WORKDIR, '/remote/proj/other.ts');
+    expect(chatStat).toHaveBeenCalledTimes(MAX_CONCURRENT_REMOTE_STATS + 1);
+
+    while (resolvers.length > 0) {
+      const next = resolvers.shift()!;
+      next();
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+
+    const verdicts = await Promise.all([...calls, otherCall]);
+    expect(verdicts.every((verdict) => verdict === 'file')).toBe(true);
+    expect(chatStat).toHaveBeenCalledTimes(totalPaths + 1);
+  });
+});
+
+describe('deleted remote workdir', () => {
+  it('short-circuits queued and later siblings, then retries on demand at the original deadline', async () => {
+    const until = Date.now() + 30_000;
+    const stat = stubChatStat(async () => ({ verdict: 'nonfile', workdirMissingUntil: until }));
+    const paths = Array.from({ length: 100 }, (_, i) => WORKDIR + '/' + i);
+    const results = await Promise.all(paths.map(path => verifyRemotePathCached(ORIGIN, WORKDIR, path)));
+    expect(results.every(result => result === 'nonfile')).toBe(true);
+    expect(stat).toHaveBeenCalledTimes(MAX_CONCURRENT_REMOTE_STATS);
+    await vi.advanceTimersByTimeAsync(29_999);
+    await expect(verify()).resolves.toBe('nonfile');
+    await expect(verifyRemotePathCached(ORIGIN, WORKDIR, ABS, { startMs: 0, endMs: null })).resolves.toBe('nonfile');
+    expect(stat).toHaveBeenCalledTimes(MAX_CONCURRENT_REMOTE_STATS);
+    expect(peekRemotePathVerdictForRender(ORIGIN, WORKDIR, ABS)).toBe('nonfile');
+    const listener = vi.fn();
+    subscribeRemotePathVerdictChange(listener);
+    stat.mockResolvedValue({ verdict: 'file' });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(listener).not.toHaveBeenCalled();
+    expect(peekRemotePathVerdictForRender(ORIGIN, WORKDIR, ABS)).toBeUndefined();
+    await expect(verify()).resolves.toBe('file');
+    await expect(verifyRemotePathCached(ORIGIN, WORKDIR, paths[0])).resolves.toBe('file');
+  });
+
+  it.each(['unknown', 'nonfile'])('preserves %s and never polls a rejected root', async (verdict) => {
+    const stat = stubChatStat(async () => ({ verdict, workdirMissingUntil: Date.now() + 30_000 }));
+    await expect(verify()).resolves.toBe(verdict);
+    const sibling = WORKDIR + '/other';
+    await expect(verifyRemotePathCached(ORIGIN, WORKDIR, sibling)).resolves.toBe(verdict);
+    expect(peekRemotePathVerdictForRender(ORIGIN, WORKDIR, sibling)).toBe(verdict);
+    const onChange = vi.fn(() => { void verify(); });
+    subscribeRemotePathVerdictChange(onChange);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(stat).toHaveBeenCalledTimes(1);
+    stat.mockResolvedValue({ verdict: 'file' });
+    await expect(verify()).resolves.toBe('file');
+    expect(stat).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps outside paths, SSH and other devices independent of a missing root', async () => {
+    const stat = stubChatStat(async () => ({ verdict: 'nonfile', workdirMissingUntil: Date.now() + 30_000 }));
+    await verify();
+    stat.mockResolvedValue({ verdict: 'unknown' });
+    await expect(verifyRemotePathCached(ORIGIN, WORKDIR, '/other')).resolves.toBe('unknown');
+    await expect(verifyRemotePathCached({ ...ORIGIN, deviceId: 'b' }, WORKDIR, ABS)).resolves.toBe('unknown');
+    await expect(verifyRemotePathCached({ ...ORIGIN, ssh: { remoteHostId: 'h', sessionId: 's' } }, WORKDIR, ABS)).resolves.toBe('unknown');
+    setDataOwnerGeneration('next');
+    await expect(verify()).resolves.toBe('unknown');
+    expect(stat).toHaveBeenCalledTimes(5);
+  });
+
+  it('drops previous generation verdicts, queued work and late replies while keeping subscriptions', async () => {
+    const stat = stubChatStat(async () => ({ verdict: 'directory' }));
+    await verify();
+    let finish!: () => void;
+    const pending = new Promise<{ verdict: string }>(resolve => {
+      finish = () => resolve({ verdict: 'file' });
+    });
+    stat.mockReturnValue(pending);
+    const old = Array.from({ length: 8 }, (_, i) => verifyRemotePathCached(ORIGIN, WORKDIR, WORKDIR + '/' + i));
+    const listener = vi.fn();
+    subscribeRemotePathVerdictChange(listener);
+    setDataOwnerGeneration('next');
+    stat.mockResolvedValue({ verdict: 'nonfile' });
+    await expect(verify()).resolves.toBe('nonfile');
+    finish();
+    expect(await Promise.all(old)).toEqual(Array(8).fill('unknown'));
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(stat).toHaveBeenCalledTimes(2 + MAX_CONCURRENT_REMOTE_STATS);
   });
 });

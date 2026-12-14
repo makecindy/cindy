@@ -11,10 +11,6 @@ type HomeDeviceSyncTask<T> = {
   reject: (reason?: unknown) => void;
 };
 
-/**
- * Shared Home device-work limiter. Separate list/reseed/schedule/project-order triggers all
- * enter the same pool, so overlapping effects cannot each create their own six-device burst.
- */
 export class HomeDeviceSyncLimiter {
   private readonly maxConcurrent: number;
   private readonly foregroundQueue: HomeDeviceSyncTask<unknown>[] = [];
@@ -58,12 +54,6 @@ export class HomeDeviceSyncLimiter {
   }
 }
 
-/**
- * 首页列表级同步范围：
- * - “所有任务”同步全部当前可控制设备；
- * - 单设备筛选只同步该设备；
- * - 不可控制设备只保留设备清单 / presence，不发列表级请求。
- */
 export function resolveHomeDeviceSyncIds(
   devices: readonly HomeDeviceSyncCandidate[],
   selectedDeviceId: string | null,
@@ -84,7 +74,6 @@ export interface HomeDeviceSyncScopeDiff {
   release: string[];
 }
 
-/** Returns the owner changes needed to move an existing list subscription set to `desired`. */
 export function diffHomeDeviceSyncScope(
   current: ReadonlySet<string>,
   desired: readonly string[],
@@ -96,14 +85,11 @@ export function diffHomeDeviceSyncScope(
   };
 }
 
-/**
- * Runs per-device home work with a shared, bounded worker pool while preserving result order.
- * Peer failures remain values owned by the caller; one slow peer occupies only its own worker.
- */
 export async function runHomeDeviceSyncBatch<T, R>(
   items: readonly T[],
   run: (item: T, index: number) => Promise<R>,
   maxConcurrent: number = HOME_DEVICE_SYNC_CONCURRENCY,
+  { stopOnError = false }: { stopOnError?: boolean } = {},
 ): Promise<R[]> {
   if (items.length === 0) return [];
   const normalizedMaxConcurrent = normalizeConcurrency(maxConcurrent);
@@ -114,14 +100,16 @@ export async function runHomeDeviceSyncBatch<T, R>(
   let failed = false;
 
   await Promise.all(Array.from({ length: concurrency }, async () => {
-    while (nextIndex < items.length) {
+    while (nextIndex < items.length && (!stopOnError || !failed)) {
       const index = nextIndex;
       nextIndex += 1;
       try {
         results[index] = await run(items[index], index);
       } catch (error) {
-        // An unexpected caller error must not strand devices still queued behind this
-        // worker. Drain the batch, then preserve the original rejection semantics.
+        if (stopOnError) {
+          failed = true;
+          throw error;
+        }
         if (!failed) firstError = error;
         failed = true;
       }
@@ -135,4 +123,77 @@ function normalizeConcurrency(value: number): number {
   return Number.isFinite(value)
     ? Math.max(1, Math.floor(value))
     : HOME_DEVICE_SYNC_CONCURRENCY;
+}
+
+export async function readHomeSessionList<T extends { id: string; updatedAt?: string }>(
+  status: 'active' | 'archived' | 'all',
+  read: (status: 'active' | 'archived' | 'all') => Promise<T[]>,
+): Promise<T[]> {
+  if (status !== 'all') return read(status);
+  const byId = new Map<string, T>();
+  for (const filter of ['active', 'archived'] as const) {
+    const rows = await read(filter);
+    for (const row of Array.isArray(rows) ? rows : []) byId.set(row.id, row);
+  }
+  return [...byId.values()].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
+}
+
+export const HOME_HYDRATE_MUTATION_RERUN_DELAYS_MS = [600, 1500, 3000] as const;
+
+export interface HomeHydrateRerunTracker {
+  onExternalStart(deviceId: string): void;
+  onSettled(deviceId: string): void;
+  scheduleMutationRerun(deviceId: string, run: () => void): boolean;
+  cancel(deviceId: string): void;
+  cancelAll(): void;
+}
+
+export function createHomeHydrateRerunTracker(
+  delaysMs: readonly number[] = HOME_HYDRATE_MUTATION_RERUN_DELAYS_MS,
+): HomeHydrateRerunTracker {
+  const attempts = new Map<string, number>();
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  const clearTimer = (deviceId: string) => {
+    const timer = timers.get(deviceId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timers.delete(deviceId);
+    }
+  };
+
+  return {
+    onExternalStart(deviceId) {
+      clearTimer(deviceId);
+      attempts.delete(deviceId);
+    },
+    onSettled(deviceId) {
+      clearTimer(deviceId);
+      attempts.delete(deviceId);
+    },
+    scheduleMutationRerun(deviceId, run) {
+      clearTimer(deviceId);
+      const attempt = attempts.get(deviceId) ?? 0;
+      if (attempt >= delaysMs.length) {
+        attempts.delete(deviceId);
+        return false;
+      }
+      attempts.set(deviceId, attempt + 1);
+      const timer = setTimeout(() => {
+        if (timers.get(deviceId) === timer) timers.delete(deviceId);
+        run();
+      }, delaysMs[attempt]);
+      timers.set(deviceId, timer);
+      return true;
+    },
+    cancel(deviceId) {
+      clearTimer(deviceId);
+      attempts.delete(deviceId);
+    },
+    cancelAll() {
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+      attempts.clear();
+    },
+  };
 }

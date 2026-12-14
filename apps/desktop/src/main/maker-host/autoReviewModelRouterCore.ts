@@ -1,25 +1,15 @@
-/**
- * The Auto-review model router, shared by Desktop and the Node Host. Moved verbatim from
- * auto-review-model-router.ts, which now binds the Desktop defaults. The candidate table and
- * the per-candidate request are required here; each launcher passes its own.
- */
 import type { AutoReviewDecision } from '@cindy/maker-core';
 
-import type { UtilityTextResult } from '../../shared/utilityTextResult.js';
+import type { UtilityTextAttempt, UtilityTextResult } from '../../shared/utilityTextResult.js';
 import {
   DEDICATED_AUTO_REVIEW_CANDIDATES,
   type AutoReviewAuxiliaryFallback,
   type DedicatedAutoReviewCandidate,
 } from '../utility-model/oneShotCandidatesCore.js';
 import { requestUtilityTextWithinTimeout } from '../utility-model/utilityTextTimeout.js';
-import { parseAutoPermissionReviewDecision } from './auto-permission-reviewer.js';
+import { parseAutoPermissionReviewDecision, type AutoReviewTextFailure } from './auto-permission-reviewer.js';
 
 export const AUTO_REVIEW_CANDIDATE_TIMEOUT_MS = 12_000;
-/**
- * 内置链的预算 = 每个候选一次完整超时 + 4s 余量。按候选数推导:一个候选整段超时后先让给
- * 下一个,而不是在原位重试吃掉后续候选的时间;兜底候选本机不可用(立即 no_candidate)时,
- * 省下的预算留给超时候选在所有兜底之后再试一次。
- */
 export const AUTO_REVIEW_CHAIN_TIMEOUT_MS =
   DEDICATED_AUTO_REVIEW_CANDIDATES.length * AUTO_REVIEW_CANDIDATE_TIMEOUT_MS + 4_000;
 export const AUTO_REVIEW_AUXILIARY_TIMEOUT_MS = 40_000;
@@ -39,7 +29,7 @@ export interface AutoReviewModelRouterDeps {
   requestCandidate: (
     prompt: string,
     candidate: DedicatedAutoReviewCandidate,
-    opts: { timeoutMs: number; signal?: AbortSignal },
+    opts: { timeoutMs: number; signal?: AbortSignal; sessionId?: string },
   ) => Promise<UtilityTextResult>;
   createAuxiliaryFallback?: () => AutoReviewAuxiliaryFallback | undefined;
   parseDecision?: (text: string) => AutoReviewDecision | null;
@@ -62,6 +52,7 @@ function sleepWithSignal(ms: number, signal: AbortSignal): Promise<void> {
 
 function transientCandidateFailure(result: UtilityTextResult): boolean {
   if (result.ok) return false;
+  if (result.attempts.some((attempt) => attempt.reason === 'http_error' && attempt.quotaExhausted)) return false;
   return result.attempts.some((attempt) => {
     if (attempt.status !== 'failed') return false;
     if (
@@ -111,7 +102,18 @@ function candidateTimeoutFailure(
 function safeFailureReason(result: UtilityTextResult): string {
   if (result.ok) return 'none';
   const failed = result.attempts.find((attempt) => attempt.status === 'failed');
-  return failed?.reason ?? result.reason;
+  return failed?.reason ?? result.attempts[0]?.reason ?? result.reason;
+}
+
+function reviewFailure(result: UtilityTextResult): AutoReviewTextFailure['failure'] {
+  if (result.ok) return result.text.trim() ? 'malformed' : 'empty_response';
+  const failed = result.attempts.find((attempt) => attempt.status === 'failed');
+  if (failed?.reason === 'http_error') return 'http_error';
+  if (failed?.reason === 'timeout' || result.reason === 'timeout') return 'timeout';
+  if (failed?.reason === 'empty_response' || result.reason === 'empty_response') return 'empty_response';
+  if (failed || result.attempts.some((attempt) => attempt.reason === 'auth_probe_failed')) return 'request_failed';
+  return result.reason === 'no_candidate' && result.attempts.length > 0
+    ? 'no_available_model' : 'configuration_unavailable';
 }
 
 interface PendingCandidateAttempt {
@@ -119,34 +121,36 @@ interface PendingCandidateAttempt {
   attempt: number;
 }
 
-/**
- * Runs the dedicated Auto-review chain, then an explicitly customized auxiliary chain.
- *
- * Each candidate owns its HTTP timeout and receives the chain AbortSignal, and gets at most
- * AUTO_REVIEW_TRANSIENT_RETRY_ATTEMPTS attempts. A transient failure is retried in place only
- * when the budget still covers one full timeout per pending attempt (untried candidates and
- * earlier deferred retries); otherwise the retry joins the end of the queue. A full timeout
- * therefore cannot starve fallback or an earlier, higher-priority retry, and fallbacks that
- * are unavailable locally (`no_candidate` returns immediately) do not waste the budget
- * reserved for them.
- * The auxiliary phase has its own bounded budget, shares parent cancellation, and
- * cannot replace any valid dedicated decision (including block and ask).
- */
 export function createAutoReviewModelRouter(
   deps: AutoReviewModelRouterDeps,
-): (prompt: string, signal?: AbortSignal) => Promise<string | null> {
+): (prompt: string, signal?: AbortSignal, sessionId?: string) => Promise<string | AutoReviewTextFailure | null> {
   const candidates = deps.candidates;
   const requestCandidate = deps.requestCandidate;
   const parseDecision = deps.parseDecision ?? parseAutoPermissionReviewDecision;
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? sleepWithSignal;
 
-  return async (prompt, parentSignal) => {
+  return async (prompt, parentSignal, sessionId?: string) => {
     const startedAt = now();
+    let failure: AutoReviewTextFailure['failure'] = 'no_available_model';
+    const reviewCandidates: UtilityTextAttempt[] = [];
+    let quotaExhausted = false;
+    const recordFailure = (result: UtilityTextResult) => {
+      if (!result.ok) {
+        reviewCandidates.push(...result.attempts);
+        quotaExhausted ||= result.attempts.some((attempt) => attempt.reason === 'http_error' && attempt.quotaExhausted === true);
+      }
+      const next = reviewFailure(result);
+      if (next !== 'no_available_model' || failure === 'no_available_model') failure = next;
+    };
+    let auxiliaryState = 'not_configured';
     let auxiliaryFallback: AutoReviewAuxiliaryFallback | undefined;
     try {
       auxiliaryFallback = deps.createAuxiliaryFallback?.();
+      if (auxiliaryFallback) auxiliaryState = 'configured';
     } catch {
+      auxiliaryState = 'configuration_unavailable';
+      failure = 'configuration_unavailable';
       deps.logger.warn('auto-review auxiliary fallback unavailable', { reason: 'configuration_unavailable' });
     }
     const deadlineAt = startedAt + AUTO_REVIEW_CHAIN_TIMEOUT_MS;
@@ -163,9 +167,7 @@ export function createAutoReviewModelRouter(
       while (queue.length > 0 && !controller.signal.aborted) {
         const { candidate, attempt } = queue.shift()!;
         const remainingMs = deadlineAt - now();
-        if (remainingMs <= 0) break;
-        // A retry always gets a full candidate timeout; a truncated one mostly just delays
-        // the confirmation card.
+        if (remainingMs <= 0) { failure = 'timeout'; break; }
         if (attempt > 1 && remainingMs < AUTO_REVIEW_CANDIDATE_TIMEOUT_MS) {
           deps.logger.warn('auto-review model candidate retry skipped', {
             candidateId: candidate.id,
@@ -182,14 +184,12 @@ export function createAutoReviewModelRouter(
         try {
           const timeoutMs = Math.min(AUTO_REVIEW_CANDIDATE_TIMEOUT_MS, remainingMs);
           result = await requestUtilityTextWithinTimeout(
-            (signal) => requestCandidate(prompt, candidate, { timeoutMs, signal }),
+            (signal) => requestCandidate(prompt, candidate, { timeoutMs, signal, sessionId }),
             timeoutMs,
             controller.signal,
             () => candidateTimeoutFailure(candidate),
           );
         } catch {
-          // Credential refresh and catalog probes are runtime boundaries too. A thrown
-          // candidate must not skip the remaining controlled providers or leak details.
           result = candidateRequestFailure(candidate);
         }
         const durationMs = now() - attemptStartedAt;
@@ -208,6 +208,7 @@ export function createAutoReviewModelRouter(
             });
             return JSON.stringify(decision);
           }
+          recordFailure(result);
           deps.logger.warn('auto-review model candidate returned malformed decision', {
             candidateId: candidate.id,
             providerId: candidate.providerId,
@@ -217,9 +218,8 @@ export function createAutoReviewModelRouter(
           });
           continue;
         }
+        recordFailure(result);
 
-        // Queued work keeps its order: a retry may only jump ahead when the budget still covers
-        // one full timeout for every pending attempt, including earlier deferred retries.
         const pendingAttempts = queue.length;
         const retriable = attempt < AUTO_REVIEW_TRANSIENT_RETRY_ATTEMPTS
           && transientCandidateFailure(result)
@@ -255,6 +255,7 @@ export function createAutoReviewModelRouter(
               (signal) => auxiliaryFallback(prompt, {
                 timeoutMs: AUTO_REVIEW_CANDIDATE_TIMEOUT_MS,
                 signal,
+                sessionId,
                 validateResponse: (text) => parseDecision(text) !== null,
               }),
               timeoutMs,
@@ -271,10 +272,12 @@ export function createAutoReviewModelRouter(
               });
               return JSON.stringify(decision);
             }
+            recordFailure(result);
             deps.logger.warn('auto-review auxiliary fallback failed', {
               reason: result.ok ? 'malformed_decision' : safeFailureReason(result),
             });
           } catch {
+            failure = 'request_failed';
             deps.logger.warn('auto-review auxiliary fallback failed', { reason: 'request_failed' });
           }
         }
@@ -285,10 +288,13 @@ export function createAutoReviewModelRouter(
     }
 
     deps.logger.warn('auto-review model chain exhausted', {
+      reason: parentSignal?.aborted ? 'cancelled' : controller.signal.aborted ? 'timeout' : failure,
+      auxiliaryFallback: auxiliaryState,
       candidates: candidates.length,
       aborted: controller.signal.aborted,
       durationMs: now() - startedAt,
     });
-    return null;
+    if (parentSignal?.aborted) return null;
+    return { failure: quotaExhausted ? 'quota_exhausted' : controller.signal.aborted ? 'timeout' : failure, reviewCandidates };
   };
 }

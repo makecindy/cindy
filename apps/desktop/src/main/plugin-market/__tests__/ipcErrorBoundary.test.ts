@@ -3,11 +3,9 @@ import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-/**
- * The IPC registration module imports Electron and the full Ghost host graph,
- * so guard its error-boundary contract using the established main-process
- * source-test pattern.
- */
+import { createIpcError, isIpcError } from '../../../shared/ipc-errors.js';
+import { pluginMarketIpcError } from '../ipcError.js';
+
 describe('Plugin Market IPC error boundary', () => {
   const registerSource = readFileSync(
     resolve(process.cwd(), 'src/main/plugin-market/registerIpc.ts'),
@@ -17,6 +15,7 @@ describe('Plugin Market IPC error boundary', () => {
     resolve(process.cwd(), 'src/main/plugin-market/service.ts'),
     'utf8',
   ).replace(/\r\n/g, '\n');
+  const lifecycleSource = readFileSync(new URL('../marketLifecycleCore.ts', import.meta.url), 'utf8');
   const bootstrapSource = readFileSync(
     resolve(process.cwd(), 'src/main/bootstrap-electron.ts'),
     'utf8',
@@ -30,18 +29,46 @@ describe('Plugin Market IPC error boundary', () => {
     'utf8',
   ).replace(/\r\n/g, '\n');
 
-  it('preserves structured errors and normalizes unexpected failures', () => {
-    const start = registerSource.indexOf('async function invokePluginMarket');
-    const end = registerSource.indexOf('\n}\n\n/** 注册 renderer', start);
-    const body = registerSource.slice(start, end);
+  it('preserves structured errors and normalizes unexpected failures through the shared boundary', () => {
+    const passthrough = pluginMarketIpcError(Object.assign(new Error('secret upstream detail'), {
+      code: 'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE', statusCode: 403,
+    }));
+    expect(isIpcError(passthrough)).toBe(true);
+    expect(passthrough).toMatchObject({
+      code: 'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE',
+      message: '[PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE] Plugin market operation failed',
+    });
 
-    expect(body).toContain('if (isIpcError(error)) throw error;');
-    expect(body).toContain('isPluginMarketPassthroughErrorCode(error.code)');
-    expect(body).toContain("throwIpcError(error.code, 'Plugin market operation failed');");
-    expect(body).toContain("throwIpcError('INTERNAL', 'Plugin market operation failed');");
-    // The three new catalog/query/recommendation entry points must use the same
-    // sanitized boundary as the existing fourteen market operations.
-    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(17);
+    const typed = createIpcError('PRECONDITION_FAILED', 'Plugin market is busy');
+    expect(pluginMarketIpcError(typed)).toBe(typed);
+
+    expect(pluginMarketIpcError(Object.assign(new Error('secret'), { code: 'PLUGIN_MARKET_ENDPOINT_UNSUPPORTED', statusCode: 404 }))).toBeNull();
+    expect(pluginMarketIpcError(new Error('secret'))).toBeNull();
+
+    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(23);
+    const invokeStart = registerSource.indexOf('async function invokePluginMarket');
+    const invokeEnd = registerSource.indexOf('\n}\n\n/** 注册 renderer', invokeStart);
+    expect(registerSource.slice(invokeStart, invokeEnd)).toContain('pluginMarketIpcError(error)');
+
+  });
+
+  it('refuses the local review handlers only when attached to a Host', () => {
+    expect(bootstrapSource).toContain('registerPluginMarketIpc({ hostAttached: hostClientMode });');
+    for (const channel of [
+      'plugin-market:review-target',
+      'plugin-market:reviews',
+      'plugin-market:my-review',
+    ]) {
+      const start = registerSource.indexOf(`ipcMain.handle('${channel}'`);
+      expect(start, channel).toBeGreaterThan(-1);
+      const end = registerSource.indexOf('\n  });', start);
+      const body = registerSource.slice(start, end);
+      const trusted = body.indexOf('assertTrustedAppRendererEvent(event);');
+      const guard = body.indexOf(`if (hostAttached) return unsupportedOnAttachedHost('${channel}')`);
+      expect(trusted, channel).toBeGreaterThanOrEqual(0);
+      expect(guard, channel).toBeGreaterThan(trusted);
+      expect(body.match(/service\(\)/g)?.length ?? 0, channel).toBe(1);
+    }
   });
 
   it('validates local icon keys with the same reserved-prefix contract as the service', () => {
@@ -61,11 +88,28 @@ describe('Plugin Market IPC error boundary', () => {
   it('forwards the validated selected-manifest facts without a compatibility override', () => {
     const start = registerSource.indexOf("ipcMain.handle(\n    'plugin-market:install'");
     const end = registerSource.indexOf("ipcMain.handle('plugin-market:uninstall'", start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
     const body = registerSource.slice(start, end);
 
     expect(body).not.toContain('allowHostIncompatible');
-    expect(body).toContain('requireObject(obj.expectedManifest)');
-    expect(body).toContain('...(expectedManifest !== undefined ? { expectedManifest } : {})');
+    const trusted = body.indexOf('assertTrustedAppRendererEvent(event);');
+    const validate = body.indexOf('const selection = marketInstallSelection(options);');
+    const install = body.indexOf('await service().install(');
+    expect(trusted).toBeGreaterThanOrEqual(0);
+    expect(validate).toBeGreaterThan(trusted);
+    expect(install).toBeGreaterThan(validate);
+    expect(body.slice(install)).toMatch(/service\(\)\.install\(\s*requireString\(pluginId, 'pluginId'\),\s*selection,/);
+
+    const parserStart = lifecycleSource.indexOf('export function marketInstallSelection(');
+    const parserEnd = lifecycleSource.indexOf('\n}', parserStart);
+    expect(parserStart).toBeGreaterThanOrEqual(0);
+    expect(parserEnd).toBeGreaterThan(parserStart);
+    const parser = lifecycleSource.slice(parserStart, parserEnd);
+    expect(parser).not.toContain('allowHostIncompatible');
+    expect(parser).toContain('requireObject(obj.expectedManifest)');
+    expect(parser).toContain('...(expectedManifest !== undefined ? { expectedManifest } : {})');
+    expect(parser).toContain('...(isPluginMarketInstallEntry(obj?.installSource) ? { installSource: obj.installSource } : {})');
   });
 
   it('guards removal notice consumption and signals trusted app windows only', () => {
@@ -80,18 +124,28 @@ describe('Plugin Market IPC error boundary', () => {
     const signalStart = registerSource.indexOf('function signalRemovalNoticeAvailable()');
     const signalEnd = registerSource.indexOf('\n}\n', signalStart);
     const signalBody = registerSource.slice(signalStart, signalEnd);
-    // 出站广播必须走共享的可信窗口收口(isDestroyed + isTrustedAppRendererWindow
-    // 判据都在 helper 里),不允许退回手写 getAllWindows 循环。
     expect(signalBody).toContain('sendToTrustedAppWindows(REMOVAL_NOTICE_AVAILABLE_CHANNEL');
     expect(signalBody).not.toContain('getAllWindows');
   });
 
   it('refuses renderer-supplied local paths and only grants them via the picker', () => {
-    // 本地目录授权边界:Renderer 直传绝对路径不构成授权,必须由 Main 原生
-    // 目录选择器签发(用户的选择即授权)。此断言防止有人退回"直传即添加"。
-    expect(registerSource).toContain("parsed.source.type === 'local'");
-    expect(registerSource).toContain('Local folders must be added via the directory picker');
-    expect(registerSource).toContain("ipcMain.handle('plugin-market:pick-local-source'");
+    const add = registerSource.indexOf("ipcMain.handle('plugin-market:add-source'");
+    const pick = registerSource.indexOf("ipcMain.handle('plugin-market:pick-local-source'");
+    expect(add).toBeGreaterThanOrEqual(0);
+    expect(pick).toBeGreaterThan(add);
+    const addBody = registerSource.slice(add, pick);
+    const validate = addBody.indexOf('const source = marketSourceSelection(payload);');
+    expect(validate).toBeGreaterThanOrEqual(0);
+    expect(addBody.indexOf('service().addSource(source)')).toBeGreaterThan(validate);
+    const parserStart = lifecycleSource.indexOf('export function marketSourceSelection(');
+    const parserEnd = lifecycleSource.indexOf('\n}', parserStart);
+    expect(parserStart).toBeGreaterThanOrEqual(0);
+    expect(parserEnd).toBeGreaterThan(parserStart);
+    expect(lifecycleSource.slice(parserStart, parserEnd)).toMatch(
+      /if \(parsed\.ok && parsed\.source\.type === 'local'\) \{\s*throwIpcError\('INVALID_PARAMS', 'Local folders must be added via the directory picker'\);/,
+    );
+    expect(registerSource.slice(pick, registerSource.indexOf('\n  });', pick)))
+      .toContain('service().addLocalSourceFromPicker(hint)');
     expect(serviceSource).toContain('addLocalSourceFromPicker');
     expect(serviceSource).toContain("properties: ['openDirectory']");
   });
@@ -109,6 +163,10 @@ describe('Plugin Market IPC error boundary', () => {
     const syncEnd = registerSource.indexOf('\n}\n\n/**\n * Preserve stable IPC errors', syncStart);
     const syncBody = registerSource.slice(syncStart, syncEnd);
     expect(syncBody).toContain('const snapshot = await snapshotAndSignalRemovalNotice({');
+    expect(syncBody).toContain('void service().refreshCustomGitSourcesForBackground({');
+    expect(syncBody.indexOf('await snapshotAndSignalRemovalNotice({')).toBeLessThan(
+      syncBody.indexOf('void service().refreshCustomGitSourcesForBackground({'),
+    );
     expect(syncBody).toContain('onDefaultReconciliationOutcome: (outcome) => {');
     expect(syncBody).toContain("reconciliationOutcome ?? 'completed'");
     expect(syncBody).toContain('defaultMarketPluginSyncOutcome(');
@@ -138,12 +196,13 @@ describe('Plugin Market IPC error boundary', () => {
     expect(serviceSource).toContain("const outcome = completed ? 'completed' : 'failed';");
     expect(serviceSource).toContain('options.onDefaultReconciliationOutcome?.(outcome);');
     expect(serviceSource).toContain(
-      'await this.applyDefaultInstalls(plugins, currentOrganization, owner, ledger, refresh)',
+      'await this.applyDefaultInstalls(plugins, currentOrganization, owner, ledger, refresh, upgradeTrigger)',
     );
-    expect(serviceSource).toContain('await this.applyAutomaticUpgrades(plugins, customDiscovery.entries, owner, ledger, refresh)');
+    expect(serviceSource).toContain(
+      'await this.applyAutomaticUpgrades(plugins, customDiscovery.entries, owner, ledger, refresh, upgradeTrigger)',
+    );
     expect(serviceSource).toContain('if (error instanceof SilentUpgradeBusyError) {');
 
-    // Capability boundary: catalog readers cannot initiate install/update/removal maintenance.
     expect(registerSource).toContain('discoveryOnly: true');
     expect(registerSource).toContain('plugin-market:update-consent-holds-changed');
     expect(registerSource).toContain('onConsentHoldsChanged:');
@@ -165,13 +224,13 @@ describe('Plugin Market IPC error boundary', () => {
       "if (dataOwnerId === null) return needsRetry ? 'failed' : 'completed';",
     );
     expect(ownerTaskBody.indexOf('dataOwnerId === null')).toBeLessThan(
-      ownerTaskBody.indexOf("syncDefaultMarketPlugins('owner-ready')"),
+      ownerTaskBody.indexOf("syncDefaultMarketPlugins('owner-ready'"),
     );
     expect(ownerTaskBody).not.toContain("builtinOutcome === 'failed') return builtinOutcome");
     expect(ownerTaskBody).toContain("outcome === 'retry-pending' ? 'failed' : outcome");
     expect(ownerTaskBody).toContain("builtinOutcome === 'failed'");
     expect(ownerTaskBody).toContain('const marketOutcome = await marketPostCommitStep.run(');
-    expect(ownerTaskBody).toContain("return syncDefaultMarketPlugins('owner-ready');");
+    expect(ownerTaskBody).toContain("return syncDefaultMarketPlugins('owner-ready'");
     expect(ownerTaskBody).toContain("marketOutcome === 'failed'");
     expect(ownerTaskBody).toContain("marketOutcome === 'deferred'");
     expect(ownerTaskBody).toContain('await reconcileGhostOauthAccountsForActiveOwner()');
@@ -197,28 +256,23 @@ describe('Plugin Market IPC error boundary', () => {
     expect(ownerSyncBody).toContain('if (scope === pluginMarketSyncInFlightScope) return;');
     expect(ownerSyncBody).toContain('void marketPostCommitStep.run(scope,');
     expect(ownerSyncBody).toContain('pluginMarketSyncInFlightScope = null;');
-    expect(bootstrapSource).toContain('PLUGIN_MARKET_PERIODIC_SYNC_MS = 30 * 60 * 1000');
+    expect(bootstrapSource).toContain('pluginMarketSyncScheduler.startPeriodic();');
     expect(bootstrapSource).toContain("syncPluginMarketForActiveOwner(30_000, 'resume');");
   });
 });
 
-// All production cache deletions must pass the lease boundary. Keep this
-// cross-file contract in guard; cacheLease runtime behavior remains in unit.
 describe('缓存删除收口(结构门禁)', () => {
   const sourcesDir = resolve(
     __dirname,
     '..',
     'sources',
   );
-  // 容忍链式换行(fs.promises\n.rm(…)):否则漏数 cacheLease/git 的真实删除点。
   const countRawDeletions = (file: string): number =>
     [
       ...readFileSync(resolve(sourcesDir, file), 'utf8')
         .matchAll(/fs\s*\.\s*(?:promises\s*\.\s*)?rm(?:Sync|dir)?\s*\(/g),
     ].length;
 
-  // 门禁扩到整个 sources/,而不只 index.ts:任一 lease 管理的文件新增直接删除点
-  // 就是又一个绕过租约守卫的口子——这正是此前每一轮返工的形态。
   it.each(['index.ts', 'store.ts', 'discover.ts', 'parse.ts', 'preflight.ts'])(
     'sources/%s never deletes filesystem paths directly',
     (file) => {
@@ -227,9 +281,6 @@ describe('缓存删除收口(结构门禁)', () => {
   );
 
   it('git.ts only deletes its own private clone staging, nothing else', () => {
-    // git.ts 的唯一直接删除是它自己 clone 出的 `<dest>.staging-<uuid>` 私有目录
-    // (UUID 私有、同函数内建同函数内删、从不被租约持有),是经过审阅的例外。
-    // 断言"只删 stagingPath":出现任何删别的路径的调用都要重新确认边界。
     const git = readFileSync(resolve(sourcesDir, 'git.ts'), 'utf8');
     const deletions = [...git.matchAll(/\.\s*rm(?:Sync|dir)?\s*\(\s*([A-Za-z]+)/g)].map((m) => m[1]);
     expect(deletions).toEqual(['stagingPath']);

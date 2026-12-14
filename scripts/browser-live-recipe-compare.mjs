@@ -1,11 +1,3 @@
-/**
- * Opt-in, read-only live integration experiment, not a unit test.
- * Production entry: BrowserToolRegistry -> registerBrowserTools -> real runtime.
- * Evidence gap: prior Google Play runs needed a second observation after every
- * click. Compare that path with explicit readiness + extraction, split/recipe.
- * All selectors/fields come from a separately inspected plan, never credentials.
- * Only attach to the already-authorized Cindy browser; never start/stop Chrome.
- */
 import fs from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import os from 'node:os';
@@ -14,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { createServer } from 'vite';
+import { completeSnapshot, navigationRef } from './browser-live-snapshot.mjs';
 
 const opt = (name) => process.argv.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
 const sourceRoot = opt('source-root');
@@ -38,11 +31,8 @@ const report = {
   scope: '真实页面生产工具调用；不含模型推理和宿主 MCP 往返；配方只在实验进程内注册',
 };
 const checksOf = (step) => [...new Set([step.readyText, ...(step.checks ?? [])])];
-// Use supported locator + URL conditions. The pilot exposed that wait.fn with
-// a function-source string is truthy in the installed Playwright version.
 const readySelector = (step) => '#main-content' + checksOf(step).map((text) => `:has-text(${JSON.stringify(text)})`).join('');
 try {
-  // Vite expands the production import.meta.glob catalog. No mocked recipe loader.
   vite = await createServer({ root: sourceRoot, configFile: false, appType: 'custom',
     optimizeDeps: { noDiscovery: true, include: [], entries: [] },
     server: { middlewareMode: true, watch: null }, logLevel: 'error' });
@@ -120,31 +110,23 @@ try {
     report.runs.push(active);
     await call({ action: 'navigate', url: plan.startUrl }, false);
     await wait({ expectedPath: new URL(plan.startUrl).pathname, readyText: plan.startReadyText }, false);
-    // Registry/catalog initialization is measured as setup, not hidden in the first recipe.
     await call({ action: 'siteguide' }, false);
     const started = performance.now();
     let observed = await snapshot();
     for (const [i, step] of plan.steps.entries()) {
       let evidence, structured;
       if (mode === 'snapshot') {
-        const lines = (observed.data?.snapshot ?? '').split('\n');
-        const matches = Object.entries(observed.data?.refs ?? {}).filter(([id, ref]) => {
-          if (ref.role !== step.role || ref.name !== step.name) return false;
-          if (!step.href) return true;
-          const line = lines.findIndex((t) => t.includes(`[ref=${id}]`));
-          return lines[line + 1]?.trim() === `- /url: ${step.href}`;
-        });
-        if (matches.length !== 1) throw new Error(`导航控件不唯一或缺失：${step.name}`);
-        const result = await call({ action: 'act', request: { kind: 'click', ref: matches[0][0] }, afterSnapshot: step.afterSnapshot });
+        observed = await completeSnapshot(observed, call);
+        const ref = navigationRef(observed, step);
+        const result = await call({ action: 'act', request: { kind: 'click', ref }, afterSnapshot: step.afterSnapshot });
         observed = result.afterSnapshot;
         if (!observed?.ok) throw new Error('点击成功但观察失败，停止，不重复动作');
+        observed = await completeSnapshot(observed, call);
         const ready = () => new URL(observed.data.url).pathname === step.expectedPath && checksOf(step).every((t) => observed.data.snapshot.includes(t));
         if (!ready()) {
           active.staleObservations++;
-          // Same explicit readiness predicate in every arm; snapshot arm still
-          // incurs the premature read that the experiment is investigating.
           await wait(step);
-          observed = await snapshot();
+          observed = await completeSnapshot(await snapshot(), call);
         }
         if (!ready()) throw new Error(`缺少页面验收结果：${step.name}`);
         evidence = observed.data.snapshot;
@@ -229,7 +211,6 @@ try {
   if (active) active.ok = false;
   console.error(report.error);
 } finally {
-  // Disconnect only this client; leave Chrome and its login intact.
   await disconnect?.({ cdpUrl });
   await vite?.close();
   await fs.rm(tempRoot, { recursive: true, force: true });

@@ -1,8 +1,25 @@
+import { remoteAgentBusyReason } from '../../shared/remoteAgentLimits.js';
+
+export class BotCapabilityRefreshDeferredError extends Error {
+  readonly code = 'PRECONDITION_FAILED';
+
+  constructor() {
+    super('[PRECONDITION_FAILED] 伙伴能力正在刷新，请稍后再发送');
+  }
+}
+
+export class BotRuntimeBecameBusyError extends Error {
+  constructor() {
+    super('Bot runtime became busy before compact refresh');
+  }
+}
+
 export interface BotCompactRuntimeSession {
   readonly id: string;
   readonly instanceId: string;
   isTurnRunning(): boolean;
   listBackgroundTasks(): ReadonlyArray<unknown>;
+  countPendingWakeContinuations?(): number;
 }
 
 export interface BotCompactBoundary {
@@ -15,14 +32,9 @@ export interface BotCompactBoundary {
 
 export type BotCompactRuntimeRefreshOutcome = 'refreshed' | 'not-bot' | 'deferred';
 
-/** Send admission adds one outcome: the refresh stays pending, but the input
- * may run on the current runtime because only background jobs block it. */
-export type BotCapabilityEpochSendOutcome = BotCompactRuntimeRefreshOutcome | 'kept-current-runtime';
+type BotRuntimeRefreshAttempt = BotCompactRuntimeRefreshOutcome | 'refresh-failed';
+export type BotCapabilityEpochSendOutcome = BotRuntimeRefreshAttempt | 'kept-current-runtime';
 
-/** Model switching may already bootstrap the latest Profile. Do not close that
- * fresh handle again: a native thread may not persist a rollout until its first
- * turn. An unchanged (including busy) handle still needs the safe refresh path.
- */
 export async function refreshBotRuntimeAfterModelSelection<T>(deps: {
   current(): T | undefined;
   select(): Promise<void>;
@@ -43,33 +55,34 @@ export interface BotCompactRuntimeRefreshDeps {
   ): Promise<BotCompactRuntimeRefreshOutcome>;
   now?: () => number;
   onError?: (sessionId: string, error: unknown) => void;
+  onReady?: (sessionId: string) => void;
 }
 
-/**
- * Preserve the live runtime when a frozen Bot resource changed. The preflight
- * must finish before close, and ownership is checked again immediately before
- * the destructive half of the swap.
- */
+export function botRuntimeRefreshNeedsReplacement(snapshot: {
+  runtimeEpochChanged: boolean;
+  runtimeEpochBaseline: boolean;
+} | null | undefined): boolean {
+  return !snapshot || !snapshot.runtimeEpochBaseline || snapshot.runtimeEpochChanged;
+}
+
 export async function replaceBotRuntimeAfterPreflight<T>(deps: {
-  preflight(): Promise<void>;
+  preflight(): Promise<boolean>;
   isCurrentOwner(): boolean;
+  isIdle?(): boolean;
   close(): Promise<void>;
   bootstrap(): Promise<T>;
-}): Promise<T> {
-  await deps.preflight();
+}): Promise<T | null> {
+  if (!await deps.preflight()) return null;
   if (!deps.isCurrentOwner()) {
     throw new Error('Bot runtime owner changed before compact refresh');
+  }
+  if (deps.isIdle && !deps.isIdle()) {
+    throw new BotRuntimeBecameBusyError();
   }
   await deps.close();
   return deps.bootstrap();
 }
 
-/**
- * Explicit Bot resource changes may arrive during a product turn. Defer their
- * runtime refresh until the turn settles. Native compact_boundary alone does
- * not register a refresh. This coordinator owns the instance-scoped pending
- * state; the host callback owns close/bootstrap.
- */
 export function createBotCompactRuntimeRefreshCoordinator(
   deps: BotCompactRuntimeRefreshDeps,
 ) {
@@ -80,7 +93,7 @@ export function createBotCompactRuntimeRefreshCoordinator(
   >();
   const inFlight = new Map<string, {
     entry: { session: BotCompactRuntimeSession; boundary: BotCompactBoundary };
-    operation: Promise<BotCompactRuntimeRefreshOutcome>;
+    operation: Promise<BotRuntimeRefreshAttempt | Error>;
   }>();
 
   function noteBoundary(session: BotCompactRuntimeSession): BotCompactBoundary {
@@ -99,9 +112,9 @@ export function createBotCompactRuntimeRefreshCoordinator(
     return boundary;
   }
 
-  async function attempt(
+  async function attemptRefresh(
     session: BotCompactRuntimeSession,
-  ): Promise<BotCompactRuntimeRefreshOutcome> {
+  ): Promise<BotRuntimeRefreshAttempt | Error> {
     const entry = pending.get(session.id);
     if (!entry || entry.session !== session || entry.boundary.sessionInstanceId !== session.instanceId) {
       return 'not-bot';
@@ -109,13 +122,13 @@ export function createBotCompactRuntimeRefreshCoordinator(
     const existing = inFlight.get(session.id);
     if (existing) {
       if (existing.entry === entry) return existing.operation;
-      // A newer boundary/instance must not consume the old refresh's receipt.
       await existing.operation;
-      return attempt(session);
+      return attemptRefresh(session);
     }
     if (
       session.isTurnRunning()
       || session.listBackgroundTasks().length > 0
+      || (session.countPendingWakeContinuations?.() ?? 0) > 0
       || deps.hasPendingInteraction(session.id)
     ) {
       return 'deferred';
@@ -123,17 +136,23 @@ export function createBotCompactRuntimeRefreshCoordinator(
 
     const operation = (async () => deps.refresh(session, entry.boundary))()
       .then((outcome) => {
-        if (
-          outcome !== 'deferred'
-          && pending.get(session.id) === entry
-        ) {
+        const current = pending.get(session.id);
+        if (outcome !== 'deferred' && current === entry) {
           pending.delete(session.id);
+        }
+        if (outcome !== 'deferred' && (current === entry || (!current && outcome === 'refreshed'))) {
+          deps.onReady?.(session.id);
         }
         return outcome;
       })
       .catch((error) => {
+        if (error instanceof BotRuntimeBecameBusyError) return 'deferred' as const;
         deps.onError?.(session.id, error);
-        return 'deferred' as const;
+        const current = pending.get(session.id);
+        if (current === entry || !current) deps.onReady?.(session.id);
+        const limit = remoteAgentBusyReason(error);
+        if (limit === 'DEVICE_LIMIT' || limit === 'TOTAL_LIMIT') return new Error(`[REMOTE_AGENT_BUSY] [${limit}]`);
+        return 'refresh-failed' as const;
       })
       .finally(() => {
         if (inFlight.get(session.id)?.operation === operation) inFlight.delete(session.id);
@@ -142,14 +161,12 @@ export function createBotCompactRuntimeRefreshCoordinator(
     return operation;
   }
 
-  /** Background jobs live inside the runtime, so refresh (close + bootstrap)
-   * must wait for them. Unlike a running turn or a pending interaction, they do
-   * not stop the session from taking a new turn on its current runtime. */
   function isBlockedOnlyByBackgroundTasks(session: BotCompactRuntimeSession): boolean {
     return !session.isTurnRunning()
       && !deps.hasPendingInteraction(session.id)
       && !inFlight.has(session.id)
-      && session.listBackgroundTasks().length > 0;
+      && (session.listBackgroundTasks().length > 0
+        || (session.countPendingWakeContinuations?.() ?? 0) > 0);
   }
 
   function clearForClosedSession(session: BotCompactRuntimeSession): void {
@@ -163,7 +180,15 @@ export function createBotCompactRuntimeRefreshCoordinator(
 
   return {
     noteBoundary,
-    attempt,
+    async attempt(session: BotCompactRuntimeSession): Promise<BotCompactRuntimeRefreshOutcome> {
+      const outcome = await attemptRefresh(session);
+      return outcome instanceof Error || outcome === 'refresh-failed' ? 'deferred' : outcome;
+    },
+    async attemptForSend(session: BotCompactRuntimeSession): Promise<BotRuntimeRefreshAttempt> {
+      const outcome = await attemptRefresh(session);
+      if (outcome instanceof Error) throw outcome;
+      return outcome;
+    },
     clearForClosedSession,
     isBlockedOnlyByBackgroundTasks,
     hasPending: (sessionId: string, session?: BotCompactRuntimeSession) => {
@@ -179,13 +204,6 @@ export type BotCompactRuntimeRefreshCoordinator = ReturnType<
   typeof createBotCompactRuntimeRefreshCoordinator
 >;
 
-/** Only live Bot chats require a capability refresh before accepting input.
- * Ordinary and delegated tasks also emit compaction events, but keep their
- * existing runtime and queue semantics. Resolve ownership before the busy gate.
- * Background jobs never block input (a turn's end does not wait for them): the
- * input runs on the current runtime and the refresh waits for a truly idle
- * session (turn end / agent_task_update retry it).
- */
 export async function prepareBotCapabilityEpochBeforeSend<T extends {
   role: string;
   source: string;
@@ -197,8 +215,8 @@ export async function prepareBotCapabilityEpochBeforeSend<T extends {
   coordinator: BotCompactRuntimeRefreshCoordinator;
 }): Promise<BotCapabilityEpochSendOutcome> {
   const row = await deps.readSession();
-  if (!row || (row.role !== 'canonical' && row.role !== 'group' && row.role !== 'channel' && row.role !== 'thread' && row.role !== 'routine')
-    || row.source !== 'bot' || row.status !== 'active' || !row.workingDir) {
+  if (!row || (row.role !== 'canonical' && row.role !== 'group' && row.role !== 'channel' && row.role !== 'thread' && row.role !== 'routine' && row.role !== 'collab')
+    || (row.source !== 'bot' && row.role !== 'collab') || row.status !== 'active' || !row.workingDir) {
     return 'not-bot';
   }
   const { coordinator } = deps;
@@ -206,7 +224,8 @@ export async function prepareBotCapabilityEpochBeforeSend<T extends {
     if (!await deps.preflight({ ...row, workingDir: row.workingDir })) return 'not-bot';
     coordinator.noteBoundary(session);
   }
-  const outcome = await coordinator.attempt(session);
+  const outcome = await coordinator.attemptForSend(session);
   if (!coordinator.hasPending(session.id, session)) return outcome;
-  return coordinator.isBlockedOnlyByBackgroundTasks(session) ? 'kept-current-runtime' : 'deferred';
+  if (coordinator.isBlockedOnlyByBackgroundTasks(session)) return 'kept-current-runtime';
+  return outcome === 'refresh-failed' ? outcome : 'deferred';
 }

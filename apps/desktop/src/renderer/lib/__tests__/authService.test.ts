@@ -1,12 +1,18 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAuthService, type AuthState } from '../authService';
+
+const route = vi.hoisted(() => ({ navigate: vi.fn(), error: vi.fn(), exitLocalMode: vi.fn() }));
+vi.mock('@/lib/toast', () => ({ toast: { error: route.error } }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-router-dom', () => ({ useNavigate: () => route.navigate }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ mode: 'local', exitLocalMode: route.exitLocalMode }) }));
 
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ info: vi.fn(), error: vi.fn() }),
 }));
 
-// 真实服务入口的 unit 回归：旧服务重复初始化且不回放快照；推送后的旧返回会倒退身份。
-// 相邻 AuthContext 测试替换了服务，无法覆盖此顺序。最小输入是未完成初始化 + 一次新推送。
 const signedOut: AuthState = {
   user: null,
   mode: 'signed-out',
@@ -20,6 +26,7 @@ const signedOut: AuthState = {
   hasAccountDeletionReceipt: false,
   accountDeletionRestored: false,
   credentialStoreUnavailable: false,
+  recoveringSession: false,
 };
 const local: AuthState = {
   ...signedOut,
@@ -99,9 +106,6 @@ describe('renderer auth service', () => {
     expect(service.getSnapshot()).toEqual(local);
   });
 
-  // Unit: isolated mock startup broadcasts pending generation 0, then returns
-  // committed generation 1 without another push. The old version-only guard
-  // discarded that completion forever; the existing tests only use older replies.
   it.each(['local', 'signed-out'] as const)('accepts a newer committed %s generation after a pending push', async (mode) => {
     const service = createAuthService();
     const pending = service.initialize();
@@ -141,6 +145,30 @@ describe('renderer auth service', () => {
     expect(createAuthService().getSnapshot()).toBeNull();
   });
 
+  it('keeps the Host start-failure reason, and only that, across normalization', async () => {
+    const service = createAuthService();
+    const listener = vi.fn();
+    service.onAuthStateChange(listener);
+    push({ ...signedOut, hostUnavailable: { reason: 'HOST_DATABASE_LOCKED' } });
+    push({ ...signedOut, hostUnavailable: { reason: 'HOST_SOME_FUTURE_CODE' } } as unknown as AuthState);
+    push(signedOut);
+    expect(listener.mock.calls.map(([state]) => state.hostUnavailable)).toEqual([
+      { reason: 'HOST_DATABASE_LOCKED' },
+      { reason: 'HOST_START_FAILED' },
+      undefined,
+    ]);
+    expect(listener.mock.calls[2][0]).toStrictEqual(signedOut);
+  });
+
+  it('preserves recoveringSession across normalization', () => {
+    const service = createAuthService();
+    const listener = vi.fn();
+    service.onAuthStateChange(listener);
+    push({ ...signedOut, recoveringSession: true });
+    push(signedOut);
+    expect(listener.mock.calls.map(([state]) => state.recoveringSession)).toEqual([true, false]);
+  });
+
   it('propagates a real initialization failure without inventing an auth snapshot', async () => {
     const service = createAuthService();
     const pending = service.initialize();
@@ -148,4 +176,23 @@ describe('renderer auth service', () => {
     await expect(pending).rejects.toThrow('unavailable');
     expect(service.getSnapshot()).toBeNull();
   });
+});
+
+it('keeps the local page on a refused exit and navigates with returnTo only after the retry succeeds', async () => {
+  const { useSignInToCindy } = await import('../../hooks/useSignInToCindy');
+  const service = createAuthService();
+  const exit = vi.fn().mockRejectedValueOnce(Error('Window retired')).mockRejectedValueOnce(Error('Exit refused')).mockResolvedValueOnce(signedOut);
+  Object.assign(window.electronAPI, { authExitLocal: exit });
+  route.exitLocalMode.mockImplementation(() => service.exitLocalMode());
+  let click!: () => Promise<void>;
+  function SignIn() { click = useSignInToCindy('/plugins'); return null; }
+  renderToStaticMarkup(createElement(SignIn));
+  await expect(click()).rejects.toThrow('Window retired');
+  const notified = new Promise<void>(resolve => { route.error.mockImplementationOnce(resolve); });
+  void click();
+  await notified;
+  expect(route.error.mock.calls).toEqual([['login.errors.AUTH_REQUEST_FAILED'], ['login.errors.AUTH_REQUEST_FAILED']]);
+  expect(route.navigate).not.toHaveBeenCalled();
+  await click();
+  expect(route.navigate.mock.calls).toEqual([['/login', { state: { returnTo: '/plugins' } }]]);
 });

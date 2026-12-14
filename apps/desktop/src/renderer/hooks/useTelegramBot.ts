@@ -5,10 +5,8 @@ import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 
 const log = createLogger('useTelegramBot');
-/** Telegram 数字 user id(私聊 chat id 同值);现网长度 5-15 位左右, 放宽到 4-20。 */
-const OWNER_USER_ID_PATTERN = /^\d{4,20}$/;
-/** BotFather token 形态: `<botId>:<secret>` — 只做粗校验挡手滑。 */
-const BOT_TOKEN_PATTERN = /^\d+:[A-Za-z0-9_-]{20,}$/;
+export const OWNER_USER_ID_PATTERN = /^\d{4,20}$/;
+export const BOT_TOKEN_PATTERN = /^\d+:[A-Za-z0-9_-]{20,}$/;
 
 interface TelegramBotCache {
   ownerUserId: string;
@@ -18,13 +16,6 @@ interface TelegramBotCache {
 
 let cachedState: TelegramBotCache | null = null;
 
-/**
- * 把传输层状态翻成当前语言的失败原因。
- *
- * main 层的 `reason` 是诊断原文——既有英文技术串(`network unreachable`)也有硬编码
- * 中文,直接塞进 toast 会给非中文用户拼出混合语言。稳定分类走 `code` → i18n key;
- * 只有旧路径/其它渠道没带 code 时才回退 reason(总比空白强)。
- */
 export function describeTelegramStatusFailure(
   status: TelegramBotTransportStatus,
   t: (key: string) => string,
@@ -42,18 +33,16 @@ export interface UseTelegramBotReturn {
   status: TelegramBotTransportStatus;
   botUsername: string | null;
   validationError: string | null;
+  saveTimedOut: boolean;
   isSaving: boolean;
   isDisconnecting: boolean;
-  /** 上线/下线切换在途(与解绑分开, 两个按钮各自禁用)。 */
   isTogglingOnline: boolean;
   canConnect: boolean;
   connect: () => Promise<boolean>;
   disconnect: () => Promise<void>;
-  /** 只切轮询, 保留 token 与绑定信息 —— 与 disconnect(清凭证)是两个动作。 */
   setOnline: (online: boolean) => Promise<void>;
 }
 
-/** 个人 Telegram bot 设置卡的状态钩子 — 与 useDiscordBot 同构(token 手填模式)。 */
 export function useTelegramBot(): UseTelegramBotReturn {
   const { t } = useTranslation();
   const [token, setTokenState] = useState('');
@@ -65,6 +54,7 @@ export function useTelegramBot(): UseTelegramBotReturn {
     () => cachedState?.status ?? { kind: 'idle' },
   );
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [saveTimedOut, setSaveTimedOut] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isDisconnecting, setIsDisconnecting] = useState(false);
   const [isTogglingOnline, setIsTogglingOnline] = useState(false);
@@ -97,6 +87,7 @@ export function useTelegramBot(): UseTelegramBotReturn {
   useEffect(() => {
     const unsub = window.electronAPI.telegramBot.onStatusChange((update) => {
       setStatus(update.status);
+      if (update.status.kind === 'connected') setSaveTimedOut(false);
       setBotUsername(update.botUsername);
       cachedState = {
         ownerUserId: cachedState?.ownerUserId ?? '',
@@ -110,11 +101,13 @@ export function useTelegramBot(): UseTelegramBotReturn {
   const setToken = useCallback((v: string) => {
     setTokenState(v);
     setValidationError(null);
+    setSaveTimedOut(false);
   }, []);
 
   const setOwnerUserId = useCallback((v: string) => {
     setOwnerUserIdState(v);
     setValidationError(null);
+    setSaveTimedOut(false);
   }, []);
 
   const connect = useCallback(async () => {
@@ -136,6 +129,7 @@ export function useTelegramBot(): UseTelegramBotReturn {
     }
 
     setValidationError(null);
+    setSaveTimedOut(false);
     setIsSaving(true);
     try {
       const result = await window.electronAPI.telegramBot.setConfig({
@@ -144,13 +138,18 @@ export function useTelegramBot(): UseTelegramBotReturn {
       });
       const canonicalOwnerUserId = result.ownerUserId ?? '';
       setStatus(result.status);
-      setOwnerUserIdState(canonicalOwnerUserId);
+      if (!result.saveTimedOut) setOwnerUserIdState(canonicalOwnerUserId);
       setBotUsername(result.botUsername);
       cachedState = {
         ownerUserId: canonicalOwnerUserId,
         botUsername: result.botUsername,
         status: result.status,
       };
+      if (result.saveTimedOut) {
+        setSaveTimedOut(true);
+        toast.error(t('settings.telegramBot.connectTimedOut'));
+        return false;
+      }
       if (result.saveErrorStatus?.kind === 'error' || result.status.kind === 'error') {
         toast.error(t('logic.toasts.telegramBotConnectFailed'));
         return false;
@@ -173,10 +172,18 @@ export function useTelegramBot(): UseTelegramBotReturn {
     try {
       const result = await window.electronAPI.telegramBot.disconnect();
       setStatus(result.status);
+      if (result.status.kind === 'error') {
+        if (cachedState) cachedState = { ...cachedState, status: result.status };
+        toast.error(t('logic.toasts.telegramBotDisconnectFailed', {
+          message: describeTelegramStatusFailure(result.status, t),
+        }));
+        return;
+      }
       setOwnerUserIdState('');
       setTokenState('');
       setBotUsername(null);
       setValidationError(null);
+      setSaveTimedOut(false);
       cachedState = {
         ownerUserId: '',
         botUsername: null,
@@ -199,15 +206,11 @@ export function useTelegramBot(): UseTelegramBotReturn {
       try {
         const result = await window.electronAPI.telegramBot.setOnline({ online });
         setStatus(result.status);
-        // 与 disconnect 的关键差异: 绑定信息一律保留, 不清 owner/botUsername。
         cachedState = {
           ownerUserId: cachedState?.ownerUserId ?? '',
           botUsername: cachedState?.botUsername ?? null,
           status: result.status,
         };
-        // IPC 正常 resolve ≠ 切换成功: 上线可能因 token 失效/网络不可达落到 error,
-        // 下线可能因安全存储写不进而保持原样。只有真到达目标态才报成功, 否则用户
-        // 会拿到一个「其实没发生」的确认。
         const reached = online ? result.status.kind === 'connected' : result.status.kind === 'offline';
         if (!reached) {
           toast.error(
@@ -248,6 +251,7 @@ export function useTelegramBot(): UseTelegramBotReturn {
     status,
     botUsername,
     validationError,
+    saveTimedOut,
     isSaving,
     isDisconnecting,
     isTogglingOnline,

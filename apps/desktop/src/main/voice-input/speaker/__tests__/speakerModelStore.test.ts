@@ -4,7 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 
-// Tiny models with real content hashes exercise the same cache validation as production.
 vi.mock('@cindy/voice-input-core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cindy/voice-input-core')>();
   const assets = [
@@ -73,6 +72,34 @@ describe('SpeakerModelStore', () => {
       vadModel: path.join(dir, speakerModelLocalName(SPEAKER_MODEL_ASSETS[0])),
       embeddingModel: path.join(dir, speakerModelLocalName(SPEAKER_MODEL_ASSETS[1])),
     });
+  });
+
+  it('reports all models as one download, counting models already on disk', async () => {
+    fs.writeFileSync(
+      path.join(dir, speakerModelLocalName(SPEAKER_MODEL_ASSETS[0])),
+      Buffer.alloc(8),
+    );
+    let seen: unknown;
+    const store: InstanceType<typeof SpeakerModelStore> = new SpeakerModelStore({
+      dir: () => dir,
+      cdnBaseUrl: () => 'https://cdn.example.com/',
+      download: (async (options: DownloadCall & { onProgress?: (event: unknown) => void }) => {
+        await Promise.resolve();
+        options.onProgress?.({ loaded: 4, total: 16, percent: 25, speedBps: 2 });
+        seen = store.getState().download;
+        fs.writeFileSync(options.targetPath, Buffer.alloc(16));
+        return { path: options.targetPath, size: 16, sha256: options.sha256, fromCache: false };
+      }) as never,
+    });
+    await store.ensureDownloaded();
+    expect(seen).toMatchObject({
+      phase: 'downloading',
+      loaded: 12,
+      total: 24,
+      percent: 50,
+      etaSeconds: 6,
+    });
+    expect(store.getState().download).toBeUndefined();
   });
 
   it('joins a running download instead of starting another', async () => {
@@ -173,7 +200,6 @@ describe('SpeakerModelStore', () => {
       fs.utimesSync(file, new Date(0), new Date(0));
       return data;
     });
-    // A fresh store has no cached result and must validate the files on disk.
     const reopened = createStore(fakeDownload([]));
     expect(reopened.getState().modelState).toBe('missing');
     expect(reopened.getModelPaths()).toBeNull();

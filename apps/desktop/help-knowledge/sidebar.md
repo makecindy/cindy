@@ -10,7 +10,7 @@ The left sidebar lists your sessions. It's the main way to navigate and organize
 
 - Archived sessions are hidden from the default list, but they are not deleted. Two ways to find one:
   1. **Search** (top of the sidebar): search covers archived sessions by default, because its **Status** filter starts at **All**. Click a result to open it.
-  2. **Sidebar settings → Session status → Archived** (or **All**): the main list then shows archived sessions. Open **Sidebar settings** from the sliders button at the right end of the list header (it appears when you hover over the header), from **Sidebar settings** in the list-header dropdown, or by right-clicking a blank area of the sidebar.
+  2. **Sidebar settings → Session status → Archived** (or **All**): the main list then shows archived sessions. Open **Sidebar settings** from the sliders button at the right end of the list header (it appears when you hover over the header) or by right-clicking a blank area of the sidebar.
 - While **Archived** is selected, the sliders button stays visible and shows a small dot so you remember the list isn't the normal view. **All** shows no dot. Switch back to **Active** to return to the normal list.
 - To restore: hover over an archived row and click the **Unarchive** (undo arrow) button, or right-click the row (or use its **⋮** menu, or the **⋯** menu in the open session's header) and choose **Unarchive**. Archived rows show an archive icon in place of the usual status icon.
 - Sending a new message in an archived session restores it to **Active** automatically. An automation linked to an archived session also restores it the next time it runs.
@@ -28,9 +28,9 @@ The left sidebar lists your sessions. It's the main way to navigate and organize
 
 **Device scope (the list header title):**
 
-- The main list header title is a dropdown that names what you're looking at: **All sessions**, **Local**, a remote device's name, or **N devices**. Click it to switch scope: **All**, **Local**, or a connected remote device (click a row to switch to that device alone; click the checkbox at the right of a row, or Cmd/Ctrl-click, to select several). The menu also has **Remote desktop** (when another desktop computer can be controlled), **Remote connection settings**, and **Sidebar settings**.
+- The main list header title is a dropdown that names what you're looking at: **All sessions**, **Local**, a remote device's name, or **N devices**. Click it to switch scope: **All**, **Local**, or a connected remote device (click a row to switch to that device alone; click the checkbox at the right of a row, or Cmd/Ctrl-click, to select several). The menu also has **Remote desktop** (when another desktop computer can be controlled) and **Remote connection settings**.
 - The scope applies to the whole sidebar, including **Pinned**.
-- With no remote devices, the title still reads **All sessions ▾** and the menu only has **Remote connection settings** and **Sidebar settings**. The header stays visible even when the list is empty or remote sessions are still loading.
+- With no remote devices, the title still reads **All sessions ▾** and the menu only has **Remote connection settings**. The header stays visible even when the list is empty or remote sessions are still loading.
 
 **Sidebar settings menu** (each row shows its current value and opens a submenu):
 
@@ -52,11 +52,11 @@ The left sidebar lists your sessions. It's the main way to navigate and organize
 - In a project's **⋮** menu, choose **Pin project** / **Unpin project** to pin the whole project. Pinned projects and sessions share one draggable order.
 - The **Pinned** header has its own view-style button: **Text**, **Cards**, or **List** (Cards is only available in Pinned).
 
-**Automatic task groups:**
+**Automation session groups:**
 
-- When expanded, the history includes the task opened by the group header, whether read or unread. When collapsed, that task is omitted from the unread child rows because it is already represented by the header. Pinned tasks stay out of the ordinary list.
+- When expanded, the history includes the session opened by the group header, whether read or unread. When collapsed, that session is omitted from the unread child rows because it is already represented by the header. Pinned sessions stay out of the ordinary list.
 
-- Collapsed automatic task groups still show every unread run that is not silent, including successfully completed runs, plus failures and runs waiting for your reply. These rows are not limited to the first five. Silent successful runs and read history stay hidden; reading a run removes it from this list once it no longer needs attention.
+- Collapsed automation session groups still show every unread run that is not silent, including successfully completed runs, plus failures and runs waiting for your reply. These rows are not limited to the first five. Silent successful runs and read history stay hidden; reading a run removes it from this list once it no longer needs attention.
 
 **Collapse / expand all groups:**
 
@@ -64,20 +64,20 @@ The left sidebar lists your sessions. It's the main way to navigate and organize
 
 **Searching:**
 
-- Click **Search** at the top of the sidebar and type. It matches session **titles and message content** (keyword and semantic matches), shows matching snippets, and jumps to the matching message when you click a result.
+- In the expanded sidebar, **Search** stays below **New** as you scroll past it. If you hid it using **Customize**, open **More → Search**. Type a session name or keyword. It matches session **titles and message content** (keyword and semantic matches), shows matching snippets, and jumps to the matching message when you click a result.
 - The sliders button in the search box opens **Search criteria**: **Sort by** (Relevance / Recently active / Oldest active), **Status** (Active / Archived / **All**, default All), **Harness** (All / Claude Code / Codex / Pi), **Last activity**, and **Projects**. A dot on the button means a filter is narrowing results. Filters other than sort reset when you close search.
-- To search inside one project, choose **Search sessions in this project** from the project's **⋮** menu; the Chat group's menu has **Search This Chat Group**.
+- To search inside one project, choose **Search sessions** from the project's **⋮** menu; the Chat group's menu has **Search This Chat Group**.
 
 **Right-click / ⋮ menu on a session:**
 
-- Regular session: **Pin / Unpin**, **Rename**, **Tags**, **Copy session link** (a `cindy://session/<id>` link), **Share Task**, **Move task** (to another project, to Chat, or copy to another computer), **Export session…**, **Open in new window**, **Archived**, **Delete**. Some items are hidden for remote sessions.
+- Regular session: **Pin / Unpin**, **Rename**, **Tags**, **Copy session link** (a `cindy://session/<id>` link), **Share Session**, **Move session** (to another project, to Chat, or copy to another computer), **Export session…**, **Open in new window**, **Archived**, **Delete**. Some items are hidden for remote sessions.
 - Archived session: **Rename**, **Tags**, **Copy session link**, **Export session…**, **Unarchive**, **Delete**.
 - **Tags:** pick up to seven favorite colored tags directly in the menu, or choose **More tags** to create, edit, or reorder tags. Tags show as colored dots after the session title.
 - Double-click a session title to rename it.
 
 **Project menu (⋮ or right-click on a project row):**
 
-- **Rename project**, **Pin project**, **Search sessions in this project**, **Show Files**, **Open in file manager**, **Copy Project Link**, **Sync Codex sessions for this project**, **Remove Project from Sidebar**, **Archive all** / **Restore all**. Remote projects show a shorter menu. The **+** button on a project row starts a new session in that directory.
+- **Rename project**, **Pin project**, **Search sessions**, **View task files**, **Open in file manager**, **Copy Project Link**, **Sync Codex sessions for this project**, **Remove Project from Sidebar**, **Archive all** / **Restore all**. Remote projects show a shorter menu. The **+** button on a project row starts a new session in that directory.
 
 **Removing a project from the sidebar:**
 

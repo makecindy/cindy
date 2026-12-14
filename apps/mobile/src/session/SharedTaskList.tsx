@@ -1,11 +1,12 @@
 import { TaskDrawerPresentationProvider } from './TaskDrawerPresentation';
 import { createContext, useCallback, useContext, useId, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
-import { View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { useSegments } from 'expo-router';
 import { NavigationContext, NavigationRouteContext, useIsFocused } from 'expo-router/react-navigation';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { NavigationActionContext } from '@/utils/NavigationActionContext';
 import { useTheme } from '@/theme';
+import { useWallpaper } from '@/theme/wallpaper';
 import { HomePresentationFocus } from './HomePresentationFocus';
 import { NativeTaskDrawerHost, NativeHistorySlot } from './NativeResidentHistory';
 import { LocalHomeList, useSessionPaneLayout } from './ResidentHomeList';
@@ -24,9 +25,6 @@ const Context = createContext<{
   release(owner: string): void;
 } | null>(null);
 
-/** One native Home per account, above task/group route lifetimes. Persistent
- * columns dock here too, so a new native Screen never covers the list with an
- * empty slot. Floating drawers supply their own slot in the Modal as before. */
 export function SharedTaskListProvider({ children }: { children: ReactNode }) {
   const surfaceId = `shared-task-list:${useId()}`;
   const [entry, setEntry] = useState<Entry | null>(null);
@@ -37,9 +35,22 @@ export function SharedTaskListProvider({ children }: { children: ReactNode }) {
     || segments[0] === 'companions' && segments[1] === 'groups' && segments[2] === '[groupId]';
   const column = persistent && detail;
   const { colors } = useTheme();
-  const publish = useCallback((next: Entry) => setEntry(next), []);
-  // Retain the last tree during blur/unmount -> focus/mount handoff. A delayed
-  // departure cannot clear the new owner's props or navigation authority.
+  const { selected } = useWallpaper();
+  const publish = useCallback((next: Entry) => setEntry(previous => (
+    previous
+    && previous.owner === next.owner
+    && previous.width === next.width
+    && previous.height === next.height
+    && previous.active === next.active
+    && previous.children === next.children
+    && previous.onDock === next.onDock
+    && previous.navigation === next.navigation
+    && previous.route === next.route
+    && previous.actionNavigation === next.actionNavigation
+    && previous.handleHref === next.handleHref
+      ? previous
+      : next
+  )), []);
   const release = useCallback((owner: string) => setEntry(current =>
     current?.owner === owner && current.active ? { ...current, active: false } : current), []);
   const context = useMemo(() => ({ surfaceId, publish, release }), [surfaceId, publish, release]);
@@ -61,7 +72,8 @@ export function SharedTaskListProvider({ children }: { children: ReactNode }) {
         accessibilityElementsHidden={!entry.active}
         style={{ position: 'absolute', left: 0, top: 0, bottom: 0,
           width: entry.width + geometry.insets.left, paddingLeft: geometry.insets.left, paddingTop: geometry.insets.top,
-          backgroundColor: colors.surface }}>
+          backgroundColor: selected === 'none' ? colors.surface : 'transparent',
+          borderRightWidth: selected === 'none' ? 0 : StyleSheet.hairlineWidth, borderRightColor: colors.border }}>
         <NativeHistorySlot surfaceId={surfaceId} selected onDock={entry.onDock} style={{ flex: 1 }} />
       </View> : null}
     </> : null}
@@ -71,8 +83,6 @@ export function SharedTaskListProvider({ children }: { children: ReactNode }) {
 
 export function useSharedTaskList() { return useContext(Context); }
 
-/** Bridge the focused route's callbacks/contexts into the single retained tree.
- * The children element changes props, not its key/type, across route owners. */
 export function SharedTaskListContent({ width, height, active, children, onDock, retainPresentation = false }: {
   width: number; height: number; active: boolean; children: ReactNode; onDock?: () => void; retainPresentation?: boolean;
 }) {
@@ -88,8 +98,8 @@ export function SharedTaskListContent({ width, height, active, children, onDock,
     context?.publish({ owner, width, height, active, children, onDock, navigation, route, actionNavigation, handleHref });
   }, [context, owner, focused, retainPresentation, width, height, active, children, onDock, navigation, route, actionNavigation, handleHref]);
   useLayoutEffect(() => {
-    if (!focused) context?.release(owner);
+    if (!focused && !retainPresentation) context?.release(owner);
     return () => context?.release(owner);
-  }, [context, owner, focused]);
+  }, [context, owner, focused, retainPresentation]);
   return null;
 }

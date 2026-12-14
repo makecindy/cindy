@@ -31,7 +31,6 @@ describe('publish progress event filter', () => {
 
   it('clears the active publish name when closing during background scanning', () => {
     const here = dirname(fileURLToPath(import.meta.url));
-    // Windows checkout(core.autocrlf)下源码是 CRLF;归一成 LF 后含 \n 的正则/片段断言才跨平台成立。
     const source = readFileSync(resolve(here, '../../PublishDialog.tsx'), 'utf8').replace(/\r\n/g, '\n');
     const scanningCloseBranch = source.match(/if \(pubState\.phase === 'scanning'\) \{[\s\S]*?return;\n {4}\}/)?.[0] ?? '';
 

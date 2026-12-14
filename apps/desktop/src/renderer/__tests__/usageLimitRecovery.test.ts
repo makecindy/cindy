@@ -68,7 +68,6 @@ describe('usage limit recovery detection', () => {
         remote,
       )?.resetAtMs,
     ).toBeNull();
-    // 带时区的钟点与相对时长不受影响。
     expect(
       extractUsageLimitRecoveryHint(
         { sdkError: 'rate_limit', message: "You've hit your limit · resets 11pm (UTC)" },
@@ -121,6 +120,24 @@ describe('usage limit recovery detection', () => {
         NOW,
       ),
     ).toEqual({ resetAtMs: null });
+    expect(
+      extractUsageLimitRecoveryHint(
+        {
+          codexErrorInfo: 'rateLimitExceeded',
+          message: 'Too many requests',
+        },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: null });
+    expect(
+      extractUsageLimitRecoveryHint(
+        {
+          errorStatus: 429,
+          message: 'Your prompt was flagged as potentially violating our usage policy.',
+        },
+        NOW,
+      ),
+    ).toBeNull();
   });
 
   it('parses the real Claude session-limit wording with a named timezone', () => {
@@ -134,8 +151,6 @@ describe('usage limit recovery detection', () => {
     ).toEqual({ resetAtMs: Date.parse('2026-01-24T13:10:00.000Z') });
   });
 
-  // Unit regression: the screenshot's text-only five-hour error was not recognized,
-  // so its explicit timezone/reset was lost. Existing cases only covered session/weekly.
   it.each(["You've hit your 5-hour limit", 'You’ve hit your 5-hour limit'])(
     'parses the five-hour deadline without SDK metadata: %s', (message) => {
       expect(extractUsageLimitRecoveryHint(
@@ -210,14 +225,54 @@ describe('usage limit recovery detection', () => {
     expect(
       extractUsageLimitRecoveryHint({ message: 'insufficient_quota: add billing credits' }, NOW),
     ).toBeNull();
+    expect(
+      extractUsageLimitRecoveryHint({ message: 'HTTP 402: Usage limit reached' }, NOW),
+    ).toBeNull();
   });
 
   it('keeps an upstream overload that also says "rate limit exceeded" out of the limit path', () => {
-    // 实录文案同时命中限额正则与过载短语，过载短语必须优先(否则会按限额的周期
-    // 重置去安排自动续跑，issue #7897)。
     expect(
       extractUsageLimitRecoveryHint(
         { message: 'rate limit exceeded: The engine is currently overloaded, please try again later' },
+        NOW,
+      ),
+    ).toBeNull();
+  });
+
+  it('uses structured OpenAI codes before rate, billing or overload wording', () => {
+    expect(extractUsageLimitRecoveryHint({
+      errorStatus: 429, message: '{"error":{"code":"credit_balance_exhausted","message":"upstream overloaded"}}',
+    }, NOW)).toBeNull();
+    expect(extractUsageLimitRecoveryHint({
+      errorStatus: 429, message: '{"error":{"code":"rate_limit_exceeded","type":"insufficient_quota"}}',
+    }, NOW)).toEqual({ resetAtMs: null });
+  });
+
+  it('recognizes plugin-engine quota limits and excludes plugin overload', () => {
+    const expectedReset = NOW + (2 * 3600 + 13 * 60 + 2) * 1000;
+    expect(
+      extractUsageLimitRecoveryHint(
+        {
+          message:
+            'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h13m2s.',
+        },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: expectedReset });
+    expect(
+      extractUsageLimitRecoveryHint(
+        {
+          reason: 'acp-usage-limit',
+          usageLimit: true,
+          usageResetAt: expectedReset,
+          message: 'Individual quota reached.',
+        },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: expectedReset, isAccountUsageLimit: true });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { reason: 'acp-overloaded', message: 'The plugin engine service is temporarily busy.' },
         NOW,
       ),
     ).toBeNull();

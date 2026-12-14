@@ -1,16 +1,20 @@
+import { unicodeListMarkerAtStart } from './remarkUnicodeListMarkers';
+
 export interface StreamingMarkdownChunk {
-  /** 原文中的稳定起点，可直接作为 React key 与淡入状态分片 key。 */
   start: number;
   content: string;
 }
 
 function isTopLevelContinuation(line: string): boolean {
-  return (
-    /^[\t ]/.test(line) ||
-    /^[-+*][\t ]+/.test(line) ||
-    /^\d{1,9}[.)][\t ]+/.test(line) ||
-    line.startsWith('>')
-  );
+  const first = line.charCodeAt(0);
+  if (first === 9 || first === 32 || first === 62) return true;
+  if (first === 45 || first === 43 || first === 42) {
+    const second = line.charCodeAt(1);
+    return second === 9 || second === 32;
+  }
+  if (first >= 48 && first <= 57) return /^\d{1,9}[.)][\t ]+/.test(line);
+  if (first < 128) return false;
+  return unicodeListMarkerAtStart.test(line);
 }
 
 interface FenceState {
@@ -36,69 +40,195 @@ function isDirectiveClose(trimmedLine: string): boolean {
   return /^:::[\t ]*$/.test(trimmedLine);
 }
 
-function hasGlobalMarkdownDefinitions(markdown: string): boolean {
-  // 引用式链接定义会反向影响前面的 block；一旦出现就保留整篇解析，避免稳定前缀
-  // 被拆开后失去定义上下文。围栏里的误命中只会少做一次优化，不影响正确性。
-  return /^ {0,3}\[(?:\\[^\r\n]|[^\]\\\r\n])+\]:/m.test(markdown);
+const GLOBAL_MARKDOWN_DEF_LINE_RE = /^ {0,3}\[(?:\\[^\r\n]|[^\]\\\r\n])+\]:/;
+const MATH_BLOCK_LINE_RE = /^ {0,3}\$\$[\t ]*$/;
+const ATX_HEADING_LINE_RE = /^ {0,3}#{1,6}(?:[\t ]|$)/;
+const THEMATIC_BREAK_LINE_RE =
+  /^ {0,3}(?:\*(?:[\t ]*\*){2,}|-(?:[\t ]*-){2,}|_(?:[\t ]*_){2,})[\t ]*$/;
+const SETEXT_UNDERLINE_LINE_RE = /^ {0,3}(?:=+|-+)[\t ]*$/;
+const EMPTY_CONTAINER_MARKER_RE = /^ {0,3}(?:>|[-+*]|\d{1,9}[.)])[\t ]*$/;
+const HTML_SPECIAL_BLOCK_LINE_RE = /^ {0,3}<(?:!--|\?|!\[CDATA\[|![A-Za-z])/;
+const HTML_TAG_LINE_RE = /^ {0,3}<\/?([A-Za-z][A-Za-z0-9-]*)(?:[\t />]|$)/;
+
+const BLOCK_HTML_TAGS = new Set([
+  'address',
+  'article',
+  'aside',
+  'base',
+  'basefont',
+  'blockquote',
+  'body',
+  'caption',
+  'center',
+  'col',
+  'colgroup',
+  'dd',
+  'details',
+  'dialog',
+  'dir',
+  'div',
+  'dl',
+  'dt',
+  'fieldset',
+  'figcaption',
+  'figure',
+  'footer',
+  'form',
+  'frame',
+  'frameset',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'head',
+  'header',
+  'hr',
+  'html',
+  'iframe',
+  'legend',
+  'li',
+  'link',
+  'main',
+  'menu',
+  'menuitem',
+  'nav',
+  'noframes',
+  'ol',
+  'optgroup',
+  'option',
+  'p',
+  'param',
+  'pre',
+  'script',
+  'search',
+  'section',
+  'style',
+  'summary',
+  'table',
+  'tbody',
+  'td',
+  'textarea',
+  'tfoot',
+  'th',
+  'thead',
+  'title',
+  'tr',
+  'track',
+  'ul',
+]);
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 }
 
-function hasMultipleHeadings(markdown: string): boolean {
-  const lines = markdown.split(/\r?\n/);
-  let headingCount = 0;
-  let fence: FenceState | null = null;
+function isTagNameChar(code: number): boolean {
+  return isAsciiLetter(code) || (code >= 48 && code <= 57) || code === 45;
+}
 
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index];
-    const fenceRun = readFenceRun(line);
-    if (fenceRun) {
-      if (!fence) fence = { marker: fenceRun.marker, length: fenceRun.length };
-      else if (
-        fenceRun.marker === fence.marker &&
-        fenceRun.length >= fence.length &&
-        fenceRun.rest.trim().length === 0
-      ) {
-        fence = null;
+function isAttrNameStart(code: number): boolean {
+  return isAsciiLetter(code) || code === 95 || code === 58;
+}
+
+function isAttrNameChar(code: number): boolean {
+  return isAttrNameStart(code) || (code >= 48 && code <= 57) || code === 46 || code === 45;
+}
+
+function isInlineWs(code: number): boolean {
+  return code === 32 || code === 9;
+}
+
+function isUnquotedAttrValueChar(code: number): boolean {
+  return (
+    code !== 32 &&
+    code !== 9 &&
+    code !== 34 &&
+    code !== 39 &&
+    code !== 61 &&
+    code !== 60 &&
+    code !== 62 &&
+    code !== 96
+  );
+}
+
+function hasOnlyTrailingInlineWs(line: string, from: number): boolean {
+  for (let i = from; i < line.length; i++) {
+    if (!isInlineWs(line.charCodeAt(i))) return false;
+  }
+  return true;
+}
+
+function isType7HtmlBlockStart(line: string, leadingSpaces: number): boolean {
+  const len = line.length;
+  let pos = leadingSpaces;
+  if (pos >= len || line.charCodeAt(pos) !== 60) return false;
+  pos += 1;
+  if (pos >= len) return false;
+
+  if (line.charCodeAt(pos) === 47) {
+    pos += 1;
+    if (pos >= len || !isAsciiLetter(line.charCodeAt(pos))) return false;
+    pos += 1;
+    while (pos < len && isTagNameChar(line.charCodeAt(pos))) pos += 1;
+    while (pos < len && isInlineWs(line.charCodeAt(pos))) pos += 1;
+    if (pos >= len || line.charCodeAt(pos) !== 62) return false;
+    return hasOnlyTrailingInlineWs(line, pos + 1);
+  }
+
+  if (!isAsciiLetter(line.charCodeAt(pos))) return false;
+  pos += 1;
+  while (pos < len && isTagNameChar(line.charCodeAt(pos))) pos += 1;
+
+  while (pos < len) {
+    const wsStart = pos;
+    while (pos < len && isInlineWs(line.charCodeAt(pos))) pos += 1;
+    const hadWs = pos > wsStart;
+    if (pos >= len) return false;
+    const ch = line.charCodeAt(pos);
+    if (ch === 62) return hasOnlyTrailingInlineWs(line, pos + 1);
+    if (ch === 47) {
+      if (pos + 1 < len && line.charCodeAt(pos + 1) === 62) {
+        return hasOnlyTrailingInlineWs(line, pos + 2);
       }
-      continue;
+      return false;
     }
-    if (fence) continue;
+    if (!hadWs || !isAttrNameStart(ch)) return false;
+    pos += 1;
+    while (pos < len && isAttrNameChar(line.charCodeAt(pos))) pos += 1;
 
-    const isAtx = /^ {0,3}#{1,6}(?:[\t ]+|$)/.test(line);
-    const isSetext =
-      line.trim().length > 0 &&
-      index + 1 < lines.length &&
-      /^ {0,3}(?:=+|-+)[\t ]*$/.test(lines[index + 1]);
-    if ((isAtx || isSetext) && ++headingCount > 1) return true;
+    const afterName = pos;
+    while (pos < len && isInlineWs(line.charCodeAt(pos))) pos += 1;
+    if (pos < len && line.charCodeAt(pos) === 61) {
+      pos += 1;
+      while (pos < len && isInlineWs(line.charCodeAt(pos))) pos += 1;
+      if (pos >= len) return false;
+      const quote = line.charCodeAt(pos);
+      if (quote === 39 || quote === 34) {
+        const closeIndex = line.indexOf(quote === 39 ? "'" : '"', pos + 1);
+        if (closeIndex === -1) return false;
+        pos = closeIndex + 1;
+      } else {
+        const valStart = pos;
+        while (pos < len && isUnquotedAttrValueChar(line.charCodeAt(pos))) pos += 1;
+        if (pos === valStart) return false;
+      }
+    } else {
+      pos = afterName;
+    }
   }
   return false;
 }
 
-function hasPotentialHtmlBlock(markdown: string): boolean {
-  return /^ {0,3}<(?:!--|\?|!\[CDATA\[|![A-Za-z]|\/?[A-Za-z][A-Za-z0-9-]*(?:[\t />]|$))/m.test(
-    markdown,
-  );
-}
-
-function needsWholeDocumentContext(markdown: string): boolean {
-  return (
-    hasGlobalMarkdownDefinitions(markdown) ||
-    hasMultipleHeadings(markdown) ||
-    hasPotentialHtmlBlock(markdown)
-  );
+function isGlobalHtmlBlockLine(line: string): boolean {
+  if (HTML_SPECIAL_BLOCK_LINE_RE.test(line)) return true;
+  const tagMatch = HTML_TAG_LINE_RE.exec(line);
+  return tagMatch !== null && BLOCK_HTML_TAGS.has(tagMatch[1].toLowerCase());
 }
 
 export const STREAMING_MARKDOWN_THROTTLE_BASE_MS = 100;
 export const STREAMING_MARKDOWN_THROTTLE_MAX_MS = 400;
 
-/**
- * Choose a bounded stream update interval from the amount of Markdown work.
- *
- * Multi-heading documents intentionally stay one ReactMarkdown tree so heading
- * ids, reference definitions, and raw HTML keep their document-wide context.
- * Increasing the interval for those expensive trees reduces repeated parse /
- * highlight work without changing the rendered source or chunk boundaries.
- * The caller still flushes the latest value when streaming ends.
- */
 export function getStreamingMarkdownThrottleInterval(markdown: string): number {
   const length = markdown.length;
   let interval = STREAMING_MARKDOWN_THROTTLE_BASE_MS;
@@ -109,65 +239,157 @@ export function getStreamingMarkdownThrottleInterval(markdown: string): number {
   if (length > 160_000) interval = 325;
   if (length > 320_000) interval = STREAMING_MARKDOWN_THROTTLE_MAX_MS;
 
-  // Length is intentionally the only signal here. This function runs on
-  // every incoming token before the throttle can coalesce it; scanning for
-  // headings or HTML at that point would recreate the O(n) work we are trying
-  // to avoid. The length buckets conservatively cover long multi-heading,
-  // fenced-code, and HTML-heavy documents alike.
   return Math.min(interval, STREAMING_MARKDOWN_THROTTLE_MAX_MS);
 }
 
-/**
- * 把流式 Markdown 切成已经封口的顶层前缀块与仍在增长的尾块。
- *
- * 分界只落在代码围栏 / directive 外的空行，并且下一条非空行必须是新的顶层块；
- * 缩进、列表和引用的续行不会被拆开。这样已封口块可由 React.memo 永久复用，
- * 后续 token 只会让最后一个块重新走 Markdown 解析。
- */
 export function splitStreamingMarkdownChunks(markdown: string): StreamingMarkdownChunk[] {
-  if (
-    (!markdown.includes('\n\n') && !markdown.includes('\r\n\r\n')) ||
-    needsWholeDocumentContext(markdown)
-  ) {
+  if (!markdown.includes('\n\n') && !markdown.includes('\r\n\r\n')) {
     return [{ start: 0, content: markdown }];
   }
 
   const boundaries: number[] = [];
   let pendingBoundary: number | null = null;
   let fence: FenceState | null = null;
+  let globalFence: FenceState | null = null;
+  let canSkipGlobalFence = true;
   let mathBlock = false;
   let directiveDepth = 0;
+  let inType7HtmlBlock = false;
+  let inParagraph = false;
   let lineStart = 0;
 
   while (lineStart <= markdown.length) {
     const newlineIndex = markdown.indexOf('\n', lineStart);
-    const lineEnd = newlineIndex === -1 ? markdown.length : newlineIndex;
+    const rawLineEnd = newlineIndex === -1 ? markdown.length : newlineIndex;
+    const lineEnd =
+      rawLineEnd > lineStart && markdown.charCodeAt(rawLineEnd - 1) === 13
+        ? rawLineEnd - 1
+        : rawLineEnd;
     const nextLineStart = newlineIndex === -1 ? markdown.length : newlineIndex + 1;
-    const line = markdown.slice(lineStart, lineEnd).replace(/\r$/, '');
+    const line = markdown.slice(lineStart, lineEnd);
     const trimmedLine = line.trimStart();
+
+    if (inType7HtmlBlock) {
+      if (trimmedLine.length === 0) {
+        inType7HtmlBlock = false;
+        inParagraph = false;
+        if (!fence && !mathBlock && directiveDepth === 0 && newlineIndex !== -1) {
+          pendingBoundary = nextLineStart;
+        }
+      }
+      if (newlineIndex === -1) break;
+      lineStart = nextLineStart;
+      continue;
+    }
+
+    let leadingSpaces = 0;
+    while (
+      leadingSpaces < 4 &&
+      leadingSpaces < line.length &&
+      line.charCodeAt(leadingSpaces) === 32
+    ) {
+      leadingSpaces += 1;
+    }
+    const leadChar =
+      leadingSpaces < 4 && leadingSpaces < line.length ? line.charCodeAt(leadingSpaces) : -1;
+    const fenceRun = leadChar === 96 || leadChar === 126 ? readFenceRun(line) : null;
+
+    if (canSkipGlobalFence && fenceRun) {
+      if (!globalFence) {
+        if (!(fenceRun.marker === '`' && fenceRun.rest.includes('`'))) {
+          if (leadingSpaces === 0) {
+            globalFence = { marker: fenceRun.marker, length: fenceRun.length };
+          } else {
+            canSkipGlobalFence = false;
+          }
+        }
+      } else if (
+        fenceRun.marker === globalFence.marker &&
+        fenceRun.length >= globalFence.length &&
+        fenceRun.rest.trim().length === 0
+      ) {
+        globalFence = null;
+      }
+    } else if (!globalFence) {
+      if (leadChar === 91 && GLOBAL_MARKDOWN_DEF_LINE_RE.test(line)) {
+        return [{ start: 0, content: markdown }];
+      }
+      if (leadChar === 60 && isGlobalHtmlBlockLine(line)) {
+        return [{ start: 0, content: markdown }];
+      }
+    }
 
     if (pendingBoundary !== null && trimmedLine.length > 0) {
       if (!isTopLevelContinuation(line)) boundaries.push(pendingBoundary);
       pendingBoundary = null;
     }
 
-    const fenceRun = readFenceRun(line);
+    if (
+      !fence &&
+      !globalFence &&
+      !mathBlock &&
+      directiveDepth === 0 &&
+      !inParagraph &&
+      leadChar === 60 &&
+      isType7HtmlBlockStart(line, leadingSpaces)
+    ) {
+      inType7HtmlBlock = true;
+      if (newlineIndex === -1) break;
+      lineStart = nextLineStart;
+      continue;
+    }
+
     if (fenceRun) {
       if (!fence) {
-        fence = { marker: fenceRun.marker, length: fenceRun.length };
+        if (!(fenceRun.marker === '`' && fenceRun.rest.includes('`'))) {
+          fence = { marker: fenceRun.marker, length: fenceRun.length };
+          inParagraph = false;
+        } else if (!mathBlock && directiveDepth === 0) {
+          inParagraph = true;
+        }
       } else if (
         fenceRun.marker === fence.marker &&
         fenceRun.length >= fence.length &&
         fenceRun.rest.trim().length === 0
       ) {
         fence = null;
+        inParagraph = false;
       }
-    } else if (!fence && directiveDepth === 0 && /^ {0,3}\$\$[\t ]*$/.test(line)) {
+    } else if (!fence && directiveDepth === 0 && leadChar === 36 && MATH_BLOCK_LINE_RE.test(line)) {
       mathBlock = !mathBlock;
-    } else if (!fence && !mathBlock && isDirectiveOpen(trimmedLine)) {
-      directiveDepth += 1;
-    } else if (!fence && !mathBlock && directiveDepth > 0 && isDirectiveClose(trimmedLine)) {
-      directiveDepth -= 1;
+      inParagraph = false;
+    } else if (!fence && !mathBlock && trimmedLine.charCodeAt(0) === 58) {
+      if (isDirectiveOpen(trimmedLine)) {
+        directiveDepth += 1;
+        inParagraph = false;
+      } else if (directiveDepth > 0 && isDirectiveClose(trimmedLine)) {
+        directiveDepth -= 1;
+        inParagraph = false;
+      } else if (directiveDepth === 0) {
+        inParagraph = true;
+      }
+    } else if (!fence && !mathBlock && directiveDepth === 0) {
+      if (trimmedLine.length === 0) {
+        inParagraph = false;
+      } else if (
+        (leadChar === 35 && ATX_HEADING_LINE_RE.test(line)) ||
+        ((leadChar === 42 || leadChar === 45 || leadChar === 95) &&
+          THEMATIC_BREAK_LINE_RE.test(line)) ||
+        (inParagraph && (leadChar === 61 || leadChar === 45) && SETEXT_UNDERLINE_LINE_RE.test(line)) ||
+        (!inParagraph &&
+          (leadingSpaces === 4 ||
+            line.charCodeAt(0) === 9 ||
+            ((leadChar === 62 ||
+              leadChar === 45 ||
+              leadChar === 43 ||
+              leadChar === 42 ||
+              (leadChar >= 48 && leadChar <= 57)) &&
+              EMPTY_CONTAINER_MARKER_RE.test(line))))
+      ) {
+        inParagraph = false;
+      } else {
+        inParagraph = true;
+      }
     }
 
     if (

@@ -15,6 +15,8 @@ import type {
   ProviderShareReceivedSnapshot,
 } from '../../../../shared/providerShare';
 import { ProviderShareGlobalHost } from '../ProviderShareGlobalHost';
+import { requestProviderShareJoin } from '../joinIntent';
+import { resetPluginEnginesStoreForTests } from '@/hooks/usePluginEngines';
 import { resetProviderShareStoreForTests } from '../providerShareStore';
 
 vi.mock('react-i18next', () => ({
@@ -28,6 +30,7 @@ vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn(), info:
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => bus.auth }));
 vi.mock('@/lib/remoteCatalogSnapshot', () => ({ refreshRemoteCatalogSnapshot: vi.fn(async () => undefined) }));
 vi.mock('@/hooks/useDeviceProviders', () => ({
+  hasDeviceProvidersInterest: () => false,
   getCachedDeviceProviders: () => null,
   isSubscriptionShareCatalogStale: () => false,
   hasSubscriptionShareCatalog: () => false,
@@ -93,6 +96,7 @@ const receivedShare: ProviderShareReceived = {
 const membership = (): ProviderShareReceivedSnapshot => ({
   ownerStamp: { dataOwnerId: bus.auth.dataOwnerId, ownerGeneration: bus.auth.dataOwnerGeneration },
   confirmedRegions: ['global'], received: bus.received,
+  leftMemberIds: bus.received.length ? [] : [receivedShare.memberId],
 });
 
 beforeEach(() => {
@@ -140,7 +144,13 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => { cleanup(); resetProviderShareStoreForTests(); vi.restoreAllMocks(); });
+afterEach(() => {
+  cleanup();
+  resetProviderShareStoreForTests();
+  resetPluginEnginesStoreForTests();
+  localProviderGroupsTesting.reset();
+  vi.restoreAllMocks();
+});
 
 function LocationProbe() {
   const location = useLocation();
@@ -188,7 +198,7 @@ describe('ProviderShareGlobalHost', () => {
     });
     const view = renderHost();
     await waitFor(() => expect(finish).toBeTypeOf('function'));
-    const old = { ...membership(), received: [] };
+    const old = { ...membership(), received: [], leftMemberIds: [receivedShare.memberId] };
     bus.auth = { ...bus.auth, dataOwnerGeneration: 2 };
     setDataOwnerGeneration('recipient', 2);
     view.rerender(<MemoryRouter><ProviderShareGlobalHost /><LocationProbe /></MemoryRouter>);
@@ -206,12 +216,17 @@ describe('ProviderShareGlobalHost', () => {
   });
 
   it('queues pending requests found at startup and approves from the dialog', async () => {
+    const groups = Promise.withResolvers<Record<string, never>>();
+    vi.mocked(window.electronAPI.providerGroup.command).mockReturnValueOnce(groups.promise);
     renderHost();
     const dialog = await screen.findByTestId('provider-share-approve-dialog');
     expect(dialog.textContent).toContain('providerShare.approve.title');
     expect(screen.getByTestId('provider-share-pairing-code').textContent).toBe('4827');
 
-    fireEvent.click(screen.getByRole('button', { name: 'providerShare.approve.approve' }));
+    await act(async () => { groups.resolve({}); });
+    const approve = screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement;
+    expect(approve.disabled).toBe(false);
+    fireEvent.click(approve);
     await waitFor(() => expect(screen.queryByTestId('provider-share-approve-dialog')).toBeNull());
     expect(bus.command).toHaveBeenCalledWith({ action: 'approve', requestId: 'req-1' });
     const { toast } = await import('@/lib/toast');
@@ -225,7 +240,6 @@ describe('ProviderShareGlobalHost', () => {
     await waitFor(() => expect(screen.queryByTestId('provider-share-approve-dialog')).toBeNull());
     expect(bus.command).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'approve' }));
 
-    // main 重连后重新推送同一条申请：本次运行已弹过，不再弹。
     act(() => {
       for (const listener of bus.requested) {
         listener({ request, share: { shareId: 'share-1', providerId: 'xd', providerLabel: 'Cindy AI' } });
@@ -277,7 +291,40 @@ describe('ProviderShareGlobalHost', () => {
     );
   });
 
-  // provider-sharing.md §4.1 第 4 步：审批弹窗跟着生成链接的电脑。
+  it('delivers reversed decisions to the open request and the original closed request', async () => {
+    currentOwner = ownerState([]);
+    const linkFor = (id: string) => `https://fixture.test/provider-share/join#${id}`;
+    const previewFor = (id: string) => ({
+      ...receivedShare, shareId: `share-${id}`, providerLabel: `Provider ${id}`,
+      owner: { ...receivedShare.owner, displayName: `Owner ${id}` },
+      state: 'unused' as const, expiresAt: request.expiresAt,
+    });
+    const pendingFor = (id: string) => ({
+      requestId: `request-${id}`, pairingCode: id === 'A' ? '1111' : '2222',
+      status: 'pending' as const, expiresAt: request.expiresAt,
+    });
+    renderHost();
+    await waitFor(() => expect(bus.settled.size).toBeGreaterThan(0));
+    for (const id of ['A', 'B']) {
+      bus.command.mockResolvedValueOnce(previewFor(id));
+      act(() => requestProviderShareJoin(linkFor(id)));
+      const send = await screen.findByRole('button', { name: 'providerShare.apply.send' });
+      bus.command.mockResolvedValueOnce(pendingFor(id));
+      fireEvent.click(send);
+      expect((await screen.findByTestId('provider-share-pairing-code')).textContent).toBe(pendingFor(id).pairingCode);
+    }
+    const deliver = (id: string, status: 'approved' | 'rejected') => act(() => {
+      for (const listener of bus.settled) listener({ state: { ...pendingFor(id), status }, preview: previewFor(id) });
+    });
+    deliver('B', 'approved');
+    const title = await screen.findByText(/providerShare\.apply\.doneTitle:/);
+    expect(title.textContent).toContain('Owner B');
+    deliver('A', 'rejected');
+    const { toast } = await import('@/lib/toast');
+    expect(toast.info).toHaveBeenCalledWith(expect.stringContaining('Owner A'), expect.anything());
+    expect(screen.getByText(/providerShare\.apply\.doneTitle:/).textContent).toContain('Provider B');
+  });
+
   it('does not pop requests on this computer\'s share when another computer generated the link', async () => {
     currentOwner = { ...ownerState(), quietRequestIds: ['req-1'] };
     renderHost();
@@ -315,7 +362,9 @@ describe('ProviderShareGlobalHost', () => {
     expect(dialog.textContent).toContain('Kai');
     expect(dialog.textContent).toContain('providerShare.approve.calloutRemote:');
     expect(dialog.textContent).not.toContain('providerShare.approve.callout:');
-    fireEvent.click(screen.getByRole('button', { name: 'providerShare.approve.approve' }));
+    const approve = screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement;
+    await waitFor(() => expect(approve.disabled).toBe(false));
+    fireEvent.click(approve);
     await waitFor(() => expect(screen.queryByTestId('provider-share-approve-dialog')).toBeNull());
     expect(groupCommand).toHaveBeenCalledWith({
       action: 'remote-manage',
@@ -364,7 +413,6 @@ describe('ProviderShareGlobalHost', () => {
       const approve = screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement;
       expect(approve.disabled).toBe(true);
       fireEvent.click(approve);
-      // 弹窗会读本机组设置(list)，这里只确认没把同意转给那台电脑。
       expect(groupCommand).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'remote-manage' }));
       const reject = screen.getByRole('button', { name: 'providerShare.approve.reject' }) as HTMLButtonElement;
       expect(reject.disabled).toBe(false);
@@ -406,7 +454,7 @@ describe('ProviderShareGlobalHost', () => {
     expect(screen.getByTestId('provider-share-approve-dialog').textContent).toContain('providerShare.approve.calloutClaudeEmail');
   });
 
-  const groupConfig = { strategy: 'least', autoSwitch: true, members: [{ kind: 'local' }] };
+  const groupConfig = { strategy: 'expiring', autoSwitch: true, members: [{ kind: 'local' }] };
 
   it('waits for local group settings before enabling approval', async () => {
     let finish!: (groups: Record<string, unknown>) => void;
@@ -417,6 +465,7 @@ describe('ProviderShareGlobalHost', () => {
     await screen.findByTestId('provider-share-approve-dialog');
     const approve = screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement;
     expect(approve.disabled).toBe(true);
+    await waitFor(() => expect(finish).toBeTypeOf('function'));
     await act(async () => finish({ xd: groupConfig }));
     await waitFor(() => expect(approve.disabled).toBe(false));
     expect(screen.getByTestId('provider-share-approve-dialog').textContent).toContain('providerShare.approve.calloutGroup:');
@@ -437,6 +486,7 @@ describe('ProviderShareGlobalHost', () => {
     await waitFor(() => expect(approve.disabled).toBe(false));
     expect(screen.getByTestId('provider-share-approve-dialog').textContent).toContain('providerShare.approve.callout:');
     await act(async () => changed());
+    await waitFor(() => expect(finish).toBeTypeOf('function'));
     expect(approve.disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'providerShare.approve.reject' }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(approve);
@@ -454,10 +504,10 @@ describe('ProviderShareGlobalHost', () => {
     });
     renderHost();
     await screen.findByTestId('provider-share-approve-dialog');
-    await waitFor(() => expect(window.electronAPI.providerGroup.command).toHaveBeenCalled());
+    expect((await screen.findByRole('status')).textContent).toBe('providerGroup.section.loadFailed');
+    expect(window.electronAPI.providerGroup.command).toHaveBeenCalled();
     expect((screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'providerShare.approve.reject' }) as HTMLButtonElement).disabled).toBe(false);
-    expect(screen.getByRole('status').textContent).toBe('providerGroup.section.loadFailed');
     groups.mockResolvedValue({ xd: groupConfig });
     await act(async () => changed());
     await waitFor(() => expect((screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement).disabled).toBe(false));
@@ -516,5 +566,51 @@ describe('ProviderShareGlobalHost', () => {
       for (const listener of bus.manage) listener({ providerId: 'xd' });
     });
     expect(screen.getByTestId('location').textContent).toBe('/settings?tab=providers&shareProvider=xd');
+  });
+
+  it('enables approval with the plugin-engine callout only when the shareSupported plugin engine is present', async () => {
+    localCatalog.providers = [];
+    let engines = [{
+      key: 'dsh-acp:dsh',
+      providerId: 'acp-plugin:dsh-acp:dsh',
+      ghostId: 'dsh-acp',
+      harnessId: 'dsh',
+      name: 'DeepSeek Harness',
+      availability: { state: 'available' as const },
+      remoteUse: { supported: true, shareSupported: false, enabled: true },
+      models: [],
+      permissionModes: [],
+      defaultPermissionMode: 'default',
+    }];
+    let notifyEngines: ((list: typeof engines) => void) | null = null;
+    Object.assign(window.electronAPI, {
+      maker: {
+        listPluginEngines: vi.fn(async () => engines),
+        onPluginEnginesChanged: (cb: (list: typeof engines) => void) => { notifyEngines = cb; return () => { notifyEngines = null; }; },
+      },
+    });
+    currentOwner = {
+      ready: true,
+      shares: [{
+        shareId: 'share-plugin',
+        providerId: 'acp-plugin:dsh-acp:dsh',
+        providerLabel: 'DeepSeek Harness',
+        createdAt: '2026-10-01T00:00:00Z',
+        members: [],
+        requests: [request],
+      }],
+    };
+    renderHost();
+    const dialog = await screen.findByTestId('provider-share-approve-dialog');
+    const approve = screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement;
+    await waitFor(() => expect(window.electronAPI.maker.listPluginEngines).toHaveBeenCalled());
+    expect(approve.disabled).toBe(true);
+
+    engines = [{ ...engines[0]!, remoteUse: { supported: true, shareSupported: true, enabled: true } }];
+    await act(async () => { notifyEngines?.(engines); });
+    await waitFor(() => expect(approve.disabled).toBe(false));
+    expect(dialog.textContent).toContain('providerShare.approve.calloutPluginEngine');
+    fireEvent.click(approve);
+    await waitFor(() => expect(bus.command).toHaveBeenCalledWith({ action: 'approve', requestId: 'req-1' }));
   });
 });

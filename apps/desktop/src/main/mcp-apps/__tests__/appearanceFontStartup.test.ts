@@ -19,11 +19,6 @@ vi.mock('../../cindy-brain/pluginAppearanceResources.js', () => ({ loadPluginApp
 vi.mock('../../custom-wallpaper.js', () => ({ savePluginWallpaper: vi.fn(), revokePluginWallpaper: async () => false }));
 import { configurePluginAppearanceFiles, reconcilePluginAppearanceSources } from '../appearance.js';
 
-// Real Main bridge/service; PR #9496 / discussion_r4536355442: font-only
-// persisted selections must be reconciled when the registry becomes ready.
-// appearance.test.ts starts the singleton with wallpaper instead. A separate
-// module-initialization lifecycle preserves that cold-start coverage without
-// resetModules. Minimum input: one stale font source, no wallpaper. tier: unit.
 it('clears stale font-only selections on cold startup without reading font files', async () => {
   const describe = vi.fn(), read = vi.fn();
   configurePluginAppearanceFiles({ describe, read });
