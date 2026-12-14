@@ -1,14 +1,31 @@
+import type { HostWallpaperProgressFrame } from '@cindy/maker-shared/host-event-stream';
 import type { HostIpcHandlerContext, HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { createRequestDocumentRegistry, type DocumentRegistration, type RequestDocumentScope } from './assembly/request-document.js';
 import { WindowConfirmationBridge } from '../../desktop/src/main/windowConfirmationBridge.js';
 import type { GhostConfirmPush } from '../../desktop/src/main/cindy-brain/ghostConfirmDialogBridge.js';
 import type { GhostInstallConsentRequest } from '../../desktop/src/shared/ghostInstallConsent.js';
+import type { RegionalPushFrame, SendToDocument } from './agent/wave4/imRegionalPush.js';
 
 type Confirm = Omit<GhostConfirmPush, 'requestId'>;
 type Install = Omit<GhostInstallConsentRequest, 'requestId'>;
 interface Event { type: 'plugin_push'; channel: string; payload: unknown }
 
-export function createHostConfirmations(options: { current(): boolean }) {
+export interface HostWindowEndorsement {
+  readonly windowRole: 'main' | 'secondary';
+  readonly connectionGeneration: number;
+  readonly sendWallpaperProgress?: (payload: Pick<HostWallpaperProgressFrame, 'downloadId' | 'progress'>) => boolean;
+}
+
+interface DocumentSender {
+  (event: Event): boolean;
+  bindWindow?(registration: DocumentRegistration, active: () => boolean): HostWindowEndorsement;
+  retireWindow?(): void;
+}
+
+export function createHostConfirmations(options: {
+  current(): boolean;
+  onRegistered?(registration: DocumentRegistration, endorsement: HostWindowEndorsement): void;
+}) {
   const confirms = new WindowConfirmationBridge<Confirm>();
   const installs = new WindowConfirmationBridge<Install>();
   const connections = new Map<number, { caller: string; document?: DocumentRegistration; send(event: Event): boolean }>();
@@ -61,16 +78,19 @@ export function createHostConfirmations(options: { current(): boolean }) {
     }
   }
 
-  function connectDocument(caller: string, document: string, owner: HostIpcOwnerStamp, send: (event: Event) => boolean, parent: AbortSignal) {
+  function connectDocument(caller: string, document: string, owner: HostIpcOwnerStamp, send: DocumentSender, parent: AbortSignal) {
     if (parent.aborted || !caller || !document || !owner.dataOwnerId || !current()) return null;
     const id = ++sequence;
     const lifetime = new AbortController();
-    const registration = { connection: Symbol(), document, owner: { ...owner }, signal: lifetime.signal };
+    const registration = Object.freeze({ connection: Symbol(), document, owner: Object.freeze({ ...owner }), signal: lifetime.signal });
+    let state = send.bindWindow ? 'pending' : 'bound';
     const cancel = () => {
+      if (lifetime.signal.aborted) return;
       parent.removeEventListener('abort', cancel);
       targets.delete(registration);
       connections.delete(id);
       lifetime.abort();
+      send.retireWindow?.();
       confirms.cancelRequester(id);
       installs.cancelRequester(id);
     };
@@ -80,7 +100,32 @@ export function createHostConfirmations(options: { current(): boolean }) {
     return {
       bindAuthenticatedRequest(context: HostIpcHandlerContext) {
         if (!current() || lifetime.signal.aborted) return false;
+        if (state === 'binding') return false;
         documents.bindAuthenticatedRequest(context, registration);
+        if (state === 'pending') {
+          state = 'binding';
+          try {
+            if (!options.onRegistered || !send.bindWindow || context.caller !== 'local' || !context.assertCallerAuthorized
+              || context.callerDocument !== document || context.owner.dataOwnerId !== registration.owner.dataOwnerId
+              || context.owner.ownerGeneration !== registration.owner.ownerGeneration) throw new Error('Invalid window binding');
+            context.signal.throwIfAborted();
+            context.assertCallerAuthorized();
+            const endorsement = send.bindWindow(registration, () => state === 'bound' && current()
+              && targets.get(registration)?.id === id && connections.get(id)?.document === registration);
+            const result: unknown = options.onRegistered(registration, endorsement);
+            if (result !== undefined) {
+              void Promise.resolve(result).catch(() => undefined);
+              throw new Error('Expected synchronous window registration');
+            }
+            context.signal.throwIfAborted();
+            context.assertCallerAuthorized();
+            if (!current() || lifetime.signal.aborted) throw new Error('Window retired');
+            state = 'bound';
+          } catch {
+            cancel();
+            return false;
+          }
+        }
         return true;
       },
       resolve(kind: 'confirm' | 'install', requestId: string, confirmed: unknown) {
@@ -91,7 +136,19 @@ export function createHostConfirmations(options: { current(): boolean }) {
     };
   }
 
+  const sendToDocument: SendToDocument = (registration, frame) => {
+    const target = targets.get(registration);
+    if (!target || !current() || registration.signal.aborted || registration.document !== frame.document ||
+        registration.owner.dataOwnerId !== frame.ownerStamp?.dataOwnerId ||
+        registration.owner.ownerGeneration !== frame.ownerStamp?.ownerGeneration) return false;
+    const connection = connections.get(target.id);
+    if (connection?.document !== registration) return false;
+    const send = connection.send as { regional?(frame: RegionalPushFrame): boolean };
+    return send.regional?.(frame) === true;
+  };
+
   return {
+    sendToDocument,
     captureDocument: documents.capture,
     confirmDocument: (scope: RequestDocumentScope, payload: Confirm) => request(payload.ghostId, 'confirm', payload, scope),
     installDocument: (scope: RequestDocumentScope, payload: Install) => request(payload.facts.ghostId, 'install', payload, scope),

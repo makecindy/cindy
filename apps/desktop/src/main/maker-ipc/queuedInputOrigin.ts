@@ -1,8 +1,51 @@
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { isAsyncQuestionReplyClientId, parseAsyncQuestionReplyWireText } from '@cindy/maker-shared/interaction';
 import { isHookSchedulerOrigin, type MessageSourceDevice } from '@cindy/maker-shared/message-source';
-import { extractPlainText } from './agentHandoff.js';
+import { extractPlainText, type UserReplayTarget } from './agentHandoff.js';
 import { currentAutoReviewResourceIntent, readAutoReviewUserText } from './autoReviewUserIntent.js';
+
+export function isAutomaticInputReplay(item: AgentInputQueuedMessage): boolean {
+  return item.autoResume === true && !!item.retrySourceClientId && item.originalSyntheticTrigger !== 'continue';
+}
+
+export function visibleReplayClientId(item: AgentInputQueuedMessage): string {
+  return isAutomaticInputReplay(item) ? item.replayOf?.visibleClientId ?? item.retrySourceClientId! : item.clientId;
+}
+
+function recoveryReplaySource(item: AgentInputQueuedMessage): NonNullable<AgentInputQueuedMessage['replayOf']> {
+  const prior = item.replayOf;
+  const visibleClientId = visibleReplayClientId(item);
+  let earlierVisibleClientIds = prior?.earlierVisibleClientIds;
+  if (prior && prior.visibleClientId !== visibleClientId) {
+    earlierVisibleClientIds = [...(earlierVisibleClientIds ?? []), prior.visibleClientId];
+  }
+  return {
+    clientId: prior?.pendingDispatch ? prior.clientId : item.clientId,
+    visibleClientId,
+    ...(earlierVisibleClientIds ? { earlierVisibleClientIds } : {}),
+  };
+}
+
+export function accountReplayTarget(items: readonly AgentInputQueuedMessage[], phase: 'recovery' | 'sending'): UserReplayTarget | undefined {
+  const sources = items.map(item => {
+    if (phase === 'recovery') return recoveryReplaySource(item);
+    if (item.replayOf) return item.replayOf;
+    const clientId = isAutomaticInputReplay(item) ? item.retrySourceClientId : item.supersedesUserClientId;
+    return { clientId, visibleClientId: clientId ?? item.clientId, earlierVisibleClientIds: undefined };
+  });
+  const retryClientId = sources[0]?.clientId;
+  if (!retryClientId) return;
+  const ids = sources.flatMap(source => [...(source.earlierVisibleClientIds ?? []), source.visibleClientId]);
+  return { retryClientId, sourceClientIds: [...new Set(ids)] };
+}
+
+export function replayIdentity(item: AgentInputQueuedMessage, automatic: boolean) {
+  return {
+    retrySourceClientId: item.retrySourceClientId ?? item.supersedesUserClientId ?? item.clientId,
+    supersedesUserClientId: automatic ? undefined : item.clientId,
+    replayOf: { ...recoveryReplaySource(item), pendingDispatch: true as const },
+  };
+}
 
 export function isIndependentSchedulerOrigin(origin: AgentInputQueuedMessage['origin']): boolean {
   return origin?.kind === 'scheduler' && !origin.runId && !isHookSchedulerOrigin(origin);

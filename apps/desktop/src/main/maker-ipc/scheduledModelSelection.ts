@@ -36,8 +36,8 @@ type ScheduledModelSelectionFailureReason = keyof typeof scheduledModelSelection
 const plainSelectionIdentifier = /^[a-z0-9][a-z0-9._-]*$/i;
 const namespacedSelectionModel = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*(?::[a-z0-9][a-z0-9._-]*)?$/i;
 const xaiAccountSelectionSource = /^xai~[a-z0-9][a-z0-9_-]*$/i;
-const catalogConfirmedSelections = new WeakSet<ScheduledModelSelection>();
-const runtimeConfirmedSources = new WeakSet<ScheduledModelSelection>();
+const catalogConfirmedSelections = new WeakSet<Pick<ScheduledModelSelection, 'model' | 'providerId'>>();
+const runtimeConfirmedSources = new WeakSet<Pick<ScheduledModelSelection, 'model' | 'providerId'>>();
 const credentialBoundary = /[._:/@~-]/g;
 const knownSelectionCredential = /(?:^|[^a-z0-9])(?:gh[pousr]_|github_pat_|xox[abposr]-|hf_[a-z0-9]{20,}|npm_[a-z0-9]{36}|glpat-[a-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[a-z0-9]{16,}|gsk_[a-z0-9]{52}|xai-[a-z0-9]{80})/;
 
@@ -117,10 +117,15 @@ export function formatScheduledModelSelectionFailure(
 }
 
 export class ScheduledModelSelectionApplyError extends Error {
-  constructor(selection: ScheduledModelSelection, reason: ScheduledModelSelectionFailureReason) {
+  constructor(
+    selection: Pick<ScheduledModelSelection, 'model' | 'providerId'>,
+    reason: ScheduledModelSelectionFailureReason,
+    catalogConfirmed = false,
+  ) {
     super(formatScheduledModelSelectionFailure(
       selection.model, selection.providerId, reason,
-      catalogConfirmedSelections.has(selection), runtimeConfirmedSources.has(selection),
+      catalogConfirmed || catalogConfirmedSelections.has(selection),
+      runtimeConfirmedSources.has(selection),
     ));
   }
 }
@@ -521,4 +526,25 @@ export async function applyScheduledModelSelection(
     await deps.applyModel(resolved);
   }
   return resolved;
+}
+
+export function reconcileResolvedSelectionRoute(
+  resolvedSelection: ScheduledModelSelection,
+  row: { agentKind?: string | null; model?: string | null; providerId?: string | null; agentDeviceId?: string | null },
+  toEngineKind: (dbKind: string | null | undefined) => EngineKind,
+): ScheduledModelSelection {
+  if (row.model !== resolvedSelection.model || toEngineKind(row.agentKind) !== resolvedSelection.agentKind) {
+    return resolvedSelection;
+  }
+  const nextDeviceId = row.agentDeviceId ?? null;
+  const deviceChanged = nextDeviceId !== (resolvedSelection.agentDeviceId ?? null);
+  const nextProviderId = deviceChanged ? (row.providerId ?? null) : (row.providerId ?? resolvedSelection.providerId);
+  if (!deviceChanged && nextProviderId === resolvedSelection.providerId) {
+    return resolvedSelection;
+  }
+  return {
+    ...resolvedSelection,
+    providerId: nextProviderId,
+    agentDeviceId: nextDeviceId,
+  };
 }

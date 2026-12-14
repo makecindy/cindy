@@ -1,4 +1,5 @@
 import { AppServerResponseError } from './app-server/client.js';
+import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../shared/tool-lifecycle.js';
 import { createHash } from 'node:crypto';
 import { execFileSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -2666,11 +2667,50 @@ describe('CodexAgent permissions', () => {
     const receipt = events.find(e => e.type === 'account_usage' &&
       (e.data as { type?: string }).type === 'codex/usage_receipt');
     expect(receipt?.data).toMatchObject({ isSubagent: true, rootTurnId: 'turn-1' });
+    expect(receipt?.turnScope).toBe('background');
+    const { usage: { segments: [child] } } = receipt!.data as { usage: { segments: Record<symbol, unknown>[] } };
+    expect(child![MODEL_SUBAGENT_USAGE]).toEqual({ childId: 'child-usage', includedInTurnTotal: false });
+    expect(child![MODEL_REQUEST_SOURCE]).toEqual({ agent: 'codex', threadId: 'child-usage', turnId: 'child-turn' });
+    expect(JSON.stringify(child)).not.toContain('child-turn');
     expect((receipt?.data as { usage: { segments: unknown[] } }).usage.segments)
       .toEqual([expect.objectContaining({ model: expectedModel, requestModel: childModel, priceVariant: 'priority', modelConfirmed: true })]);
     handlers.turnCompleted!({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'completed' } });
     await sending;
     await handle.close();
+  });
+
+  it('keeps new child receipts distinct when the same Codex session resumes twice', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent);
+    const readReceipt = async (turnId: string) => {
+      const handle = await agent.startSession({
+        sessionId: 'child-usage-resume', resumeSessionId: '123e4567-e89b-12d3-a456-426614174000',
+        providerId: 'openai', model: 'gpt-5.4', workingDir: '/repo',
+      });
+      try {
+        const handlers = host.getThreadHandlers()!;
+        const threadId = 'same-child';
+        handlers.descendantThreadStarted!({ thread: { id: threadId, parentThreadId: 'resume-thread-id' } });
+        handlers.descendantNotification!(threadId, 'turn/started', { threadId, turn: { id: turnId } });
+        const usage = { totalTokens: 35, inputTokens: 30, outputTokens: 5, cachedInputTokens: 10 };
+        handlers.descendantNotification!(threadId, 'thread/tokenUsage/updated', {
+          threadId, turnId, tokenUsage: { total: usage, last: usage },
+        });
+        for await (const event of handle.events()) {
+          if (event.type !== 'account_usage') continue;
+          const data = event.data as { type: string; isSubagent?: boolean; usage: { segments: { id: string }[] } };
+          if (data.type === 'codex/usage_receipt' && data.isSubagent) return data.usage.segments[0]!.id;
+        }
+        throw new Error('Missing child usage receipt');
+      } finally {
+        await handle.close();
+      }
+    };
+    const first = await readReceipt('first');
+    const second = await readReceipt('second');
+    expect(first).toMatch(/^codex-child:/);
+    expect(second).toMatch(/^codex-child:/);
+    expect(second).not.toBe(first);
   });
 
   it.skipIf(process.platform !== 'win32')('rejects Windows Review runtimes without a disableable native image reader', async () => {
@@ -2771,9 +2811,10 @@ describe('CodexAgent permissions', () => {
     const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-im-query-'));
     tempRoots.push(workspace);
     const agent = new CodexAgent(createDeps({}, {
-      mcpProviders: [{ name: 'cindy_group_history',
-        toClaudeSdkConfig: () => ({ type: 'sdk', name: 'cindy_group_history', instance: {} }) }],
-      getMcpToolApprovalPolicy: () => 'auto-approve',
+      mcpProviders: ['cindy_group_history', 'cindy'].map(name => ({
+        name, toClaudeSdkConfig: () => ({ type: 'sdk', name, instance: {} }),
+      })),
+      getMcpToolApprovalPolicy: call => call.serverName === 'cindy' ? 'prompt' : 'auto-approve',
     }));
     const host = installFakeHost(agent, (method) => {
       if (method === Method.ConfigRead) return { config: {} };
@@ -2782,13 +2823,17 @@ describe('CodexAgent permissions', () => {
       if (method === Method.TurnStart) return { turn: { id: 'im-turn' } };
       return undefined;
     }, { userAgent: 'mock-codex/0.156.0' });
-    const snapshot = { commit: 'c'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn() };
+    const captureFullAccess = vi.fn(() => () => true);
+    const snapshot = { commit: 'c'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn(), captureFullAccess };
     const imProjectQuery = { requested: false, invoke: vi.fn(async () => 'scoped history'),
       ...(mode === 'ordinary' ? { snapshot } : {}) };
     const handle = await agent.startSession({
-      sessionId: 'im-query', model: 'gpt-5.5', workingDir: workspace, readOnlyTools: true, imProjectQuery,
+      sessionId: 'im-query', sessionInstanceId: 'query-instance', model: 'gpt-5.5', workingDir: workspace,
+      permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery,
     });
     try {
+      const resolve = vi.fn(async () => ({ kind: 'permission' as const, behavior: 'deny' as const }));
+      handle.setInteractionResolver(resolve);
       const thread = host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1];
       expect(thread).toMatchObject({
         permissions: 'cindy-review-readonly', approvalPolicy: 'never',
@@ -2810,6 +2855,13 @@ describe('CodexAgent permissions', () => {
       expect(committed).toMatchObject({ success: mode === 'ordinary' });
       expect(snapshot.read).toHaveBeenCalledTimes(mode === 'ordinary' ? 1 : 0);
       expect(imProjectQuery.invoke).toHaveBeenCalledTimes(1);
+      const search = await call({ tool: 'cindy_project_query', arguments: {
+        operation: 'search_issues_and_prs', arguments_json: '{"owner":"owner","repo":"repo","q":"macOS in:title"}',
+      } });
+      expect(search.success).toBe(mode === 'ordinary');
+      if (mode === 'ordinary') expect(captureFullAccess).toHaveBeenCalledWith('im-query', 'query-instance');
+      expect(resolve).toHaveBeenCalledTimes(mode === 'ordinary' ? 0 : 1);
+      expect(imProjectQuery.invoke).toHaveBeenCalledTimes(mode === 'ordinary' ? 2 : 1);
       expect(imProjectQuery.requested).toBe(false);
       await expect(call()).resolves.toMatchObject({ success: true });
       expect(imProjectQuery.requested).toBe(true);
@@ -7816,6 +7868,9 @@ describe('CodexAgent fast mode service tier', () => {
       model: 'xai/grok-4.7', providerId: null, credentialMode: 'provider-oauth',
     });
     expect(resolveUsagePriceVariant).toHaveBeenCalledWith({ threadId: 'start-thread-id', inputTokens: 30, outputTokens: 5, cacheReadTokens: 10 });
+    const { segments } = (events.find(e => e.type === 'done')?.data as { usage: { segments: { [MODEL_REQUEST_SOURCE]?: unknown }[] } }).usage;
+    expect(segments[0]?.[MODEL_REQUEST_SOURCE]).toEqual({ agent: 'codex', threadId: 'start-thread-id', turnId: 'turn-1' });
+    expect(JSON.stringify(segments)).not.toContain('start-thread-id');
     expect((events.find(e => e.type === 'done')?.data as { usage: { segments: unknown[] } }).usage.segments)
       .toEqual([expect.objectContaining({ inputTokens: 20, outputTokens: 5, cacheReadTokens: 10, priceVariant,
         model: reportedModel ?? 'xai/grok-4.7', modelConfirmed: Boolean(reportedModel) })]);
@@ -18511,6 +18566,59 @@ describe('CodexAgent MCP thread context hooks', () => {
       }
     },
   );
+
+  it.each([
+    ['interaction_timeout', 'the user did not reject it'],
+    ['auto-block', 'Cindy Auto-review denied this tool call'],
+    ['no_interaction_route', 'Cindy could not approve this tool call'],
+    ['user-denied', 'User denied this tool call via Cindy'],
+    ['ambiguous', null],
+    ['completed', null],
+    ['resolved', null],
+  ] as const)('attributes a denied MCP call only to its live tool item: %s', async (cause, reason) => {
+    const agent = new CodexAgent(createDeps({}, {
+      reviewAutoPermissionAction: async () => ({ verdict: 'block', reason: 'private reviewer text' }),
+      getMcpToolApprovalPolicy: () => 'prompt-each-time',
+    }));
+    const host = installFakeHost(agent, method => method === Method.TurnStart ? { turn: { id: 'mcp-turn' } } : undefined);
+    const handle = await agent.startSession({ sessionId: 'mcp-feedback', model: 'gpt-5.5', providerId: 'xd',
+      workingDir: '/repo', permissionMode: cause === 'auto-block' ? 'auto' : 'ask' });
+    const events: AgentEvent[] = [];
+    const collect = (async () => { for await (const event of handle.events()) events.push(event); })();
+    await handle.send({ type: 'user', content: 'Report the result.' });
+    const handlers = host.getThreadHandlers()!;
+    const turn = { threadId: 'start-thread-id', turnId: 'mcp-turn' };
+    const item = { type: 'mcpToolCall', id: 'report', server: 'cindy_helper', tool: 'send_to_session', arguments: { silent: true } };
+    const finish = () => handlers.itemCompleted!({ ...turn, item: {
+      ...item, status: 'failed', error: { message: 'user rejected MCP tool call' },
+    } });
+    handlers.itemStarted!({ ...turn, item });
+    if (cause === 'ambiguous') handlers.itemStarted!({ ...turn, item: { ...item, id: 'other' } });
+    handle.setInteractionResolver(async () => {
+      if (cause === 'completed') finish();
+      if (cause === 'resolved') handlers.serverRequestResolved!({ threadId: turn.threadId, requestId: 17 });
+      return { kind: 'permission', behavior: 'deny', reason: reason ? cause : 'interaction_timeout' };
+    });
+    const result = await handlers.mcpServerElicitation!({ ...turn, serverName: item.server, mode: 'form',
+      message: 'Allow tool call', requestedSchema: {},
+      _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: item.tool, tool_params: item.arguments },
+    }, { requestId: 17 });
+    expect(result).toEqual({ action: 'decline', content: null, _meta: null });
+    if (cause !== 'completed') finish();
+    await handle.close();
+    await collect;
+    const feedback = host.request.mock.calls.filter(([method]) => method === Method.TurnSteer);
+    expect(feedback).toHaveLength(reason ? 1 : 0);
+    if (reason) expect(feedback[0]?.[1]).toMatchObject({
+      threadId: turn.threadId, expectedTurnId: turn.turnId, input: [{ text: expect.stringContaining(reason) }],
+    });
+    const full = events.find(event => event.type === 'tool_result_full');
+    expect(full?.data).toMatchObject({ toolUseId: item.id, isError: true,
+      fullText: reason ? expect.stringContaining(reason) : 'user rejected MCP tool call' });
+    if (reason) expect(JSON.stringify(full)).not.toContain('user rejected MCP tool call');
+    expect(JSON.stringify([full, feedback])).not.toContain('private reviewer text');
+    expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(1);
+  });
 
   it('passes MCP tool params to host policy and auto-approves safe inner calls', async () => {
     const policy = vi.fn(() => 'auto-approve' as const);

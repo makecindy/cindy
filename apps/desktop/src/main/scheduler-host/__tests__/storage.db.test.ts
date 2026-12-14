@@ -313,6 +313,40 @@ function createStorageHarness(queries?: { query: string; params: unknown[] }[], 
   };
 }
 
+it('keeps on-time SQLite run bytes unchanged and adds a plain note only for a sleep catch-up', async () => {
+  const plannedAt = Date.parse('2026-12-14T14:05:00Z');
+  const resultText = '原始结果  \n第二行';
+  const note = 'Catch-up after sleep. Originally scheduled for 2026-12-14 14:05:00 UTC.';
+  const run = async (canTick?: ConstructorParameters<typeof Scheduler>[0]['canTick'], lateMs = 0) => {
+    const h = createStorageHarness();
+    let now = plannedAt - 60_000;
+    const scheduler = new Scheduler({
+      canTick, storage: h.storage, clock: { now: () => now }, suspendGapMs: 0, generateId: () => 'run-id',
+      runner: { fire: async () => ({ sessionId: '', resultText }) },
+    });
+    try {
+      await h.storage.insert(baseSchedule({ cronExpr: '* * * * *', timezone: 'UTC',
+        createdAt: now, updatedAt: now, nextFireAt: plannedAt,
+      }));
+      await scheduler.start();
+      now = plannedAt + lateMs;
+      await scheduler.tick();
+      return h.sqlite.prepare('SELECT * FROM schedule_runs').get();
+    } finally {
+      await scheduler.stop();
+      h.close();
+    }
+  };
+  const baseline = await run();
+  expect(baseline).toMatchObject({ status: 'success', result_text: resultText, error_msg: null });
+  expect(await run(() => true)).toEqual(baseline);
+  const backgroundDelay = await run(() => true, 180_000);
+  expect(backgroundDelay).toMatchObject({ result_text: resultText, fired_at: plannedAt + 180_000 });
+  expect(await run(due => due ? 'sleep-catch-up' : true, 180_000)).toEqual({
+    ...(backgroundDelay as object), result_text: resultText + '\n\n' + note,
+  });
+});
+
 it('bounds timed-out replans and restores a claimed interval through the worker', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'scheduler-replan-'));
   const dbPath = join(dir, 'scheduler.db');

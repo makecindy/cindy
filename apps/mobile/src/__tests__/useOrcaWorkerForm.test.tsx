@@ -174,6 +174,22 @@ it.each([false, true])('permits remote providers on the selected work computer o
   else expect(latest!.form.agentDeviceId).toBeUndefined();
 });
 
+it('applies the Lead computer remote default only while creating on another computer', async () => {
+  const lead = { ...fakeMaker(), orca: { ...oldComputer(),
+    listExecutionDevices: async () => ({ devices: [{ deviceId: 'b', supported: true }] }),
+    getCollaborationSettings: async () => ({ remoteWorkerModel: { agent: 'pi', model: 'target-model', effort: 'low' } }),
+  } } as unknown as MobileMakerTransport;
+  const remote = fakeMaker();
+  await act(async () => { root.render(<ExecutionProbe maker={lead} target={() => remote} />); await flush(); });
+  const local = { agent: 'codex' as const, model: { id: 'local-model', effort: 'high', fast: false, providerId: 'work' } };
+  await act(async () => { latest!.patch({ ...local, modelSelectionExplicit: true }); await flush(); });
+  await act(async () => { latest!.patch({ executionDeviceId: 'b' }); await flush(); });
+  expect(latest!.submission).toMatchObject({ executionDeviceId: 'b', agent: 'pi',
+    model: { id: 'target-model', effort: 'low', providerId: null } });
+  await act(async () => { latest!.patch({ executionDeviceId: undefined }); await flush(); });
+  expect(latest!.form).toMatchObject(local);
+});
+
 it('reads selectable devices from the Lead and reads Agent/model capabilities from the chosen device', async () => {
   const lead = { ...fakeMaker(), listAvailableAgents: vi.fn(async () => ['codex']), orca: { ...oldComputer(), listExecutionDevices: vi.fn(async () => ({ devices: [
     { deviceId: 'b', name: 'B', supported: true }, { deviceId: 'old', supported: false },
