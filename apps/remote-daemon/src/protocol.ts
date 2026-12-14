@@ -255,6 +255,8 @@ export type UpstreamToDaemonMessage =
 export type DaemonToUpstreamMessage =
   | {
       type: 'welcome';
+      revokeScope?: string;
+      durableRevocation?: boolean;
       protocolVersion: number;
       daemonVersion: string;
       instanceId: string;
