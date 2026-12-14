@@ -25,6 +25,7 @@ import { LOCAL_PROFILE_DATA_OWNER_ID } from '../profile/profileRegistryModel.js'
 import { setHostClientMode } from '../host-client-mode.js';
 import { configureWorktreeAutoCleanupPolicyStore } from '../worktree/autoCleanupPolicyCore.js';
 import { runIdleWorktreeAutoCleanupIfEnabled, scheduleIdleWorktreeAutoCleanupAfterPolicyChange } from '../worktree/idleWorktreeCleanup.js';
+import { onWebContentsEvent, onceWebContentsEvent } from '../webContentsEventHubCore.js';
 
 const bind = createGhostProductionCallbacks<{
   loginNativeProvider(event: object, provider: string, key?: string, method?: string): Promise<unknown>;
@@ -55,6 +56,7 @@ function fixture(hostClientMode = false, extra: Record<string, unknown> = {}) {
   const mainWindowRef = { isDestroyed: () => false };
   const api = bind({
     hostClientMode, createNativeOAuthCommands, createLocalModeRequest, hostLocalModeAuthorizer, localModeWindow: undefined, authManager,
+    onWebContentsEvent, onceWebContentsEvent,
     matchesHostIpcOwnerStamp, isDataOwnerPushStamp, LOCAL_PROFILE_DATA_OWNER_ID,
     isCloudManagementInvocation: () => false, isAppSessionBoundaryPending: () => false,
     projectWindowOwnerStamp: () => owner, assertTrustedAppRendererEvent: vi.fn(),

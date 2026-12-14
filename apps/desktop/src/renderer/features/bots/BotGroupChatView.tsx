@@ -83,7 +83,7 @@ import { BotGroupAssistantDeviceCard } from './BotGroupAssistantDeviceCard';
 import { focusBotGroupComposer } from './botGroupTextInput';
 import { BotGroupThreadHint } from './BotGroupThreadHint';
 import { canResumeGroupMentionReading, captureGroupMentionReadingIntent, claimGroupMentionPaneReading, invalidateGroupMentionReadingIntent, useGroupMentionPaneFocus, useGroupMentionReadingPreviewGuard } from './useGroupMentionPaneFocus';
-import { findThreadMessageElement, flashThreadTarget } from './BotGroupThreadViews';
+import { findThreadMessageElement } from './BotGroupThreadViews';
 import {
   BotGroupHeaderStatusText,
   BotGroupProgressStrip,
@@ -474,7 +474,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const [jumpTarget, setJumpTarget] = useState<string | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const mentionJump = useRef<{ messageId: string; readingIntent: number; generation: number } | null>(null);
-  const [highlightIsMention, setHighlightIsMention] = useState(false);
   const [unverifiedOriginals, setUnverifiedOriginals] = useState<ReadonlySet<string>>(NO_IDS);
   const loadingOlderRef = useRef<Promise<void> | null>(null);
   const locatingRef = useRef<symbol | null>(null);
@@ -1332,12 +1331,12 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     threadCloseAnimationRef.current = null;
   }, [threadPanelKey]);
   const revealMainMessage = useCallback((messageId: string) => {
+    const scroller = scrollRef.current;
     const target = findThreadMessageElement(contentRef.current, messageId);
-    if (!target) return false;
+    if (!scroller || !target) return false;
     jumpingToBottomRef.current = false;
     stickToBottomRef.current = false;
-    flashThreadTarget(target);
-    return true;
+    return locateGroupMessage(scroller, target, { align: 'center' });
   }, []);
   useEffect(() => {
     if (!useNativeSidebar || !groupId) return;
@@ -1739,25 +1738,20 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     mentionJump.current = null;
     if (personalMention && request.generation !== quoteLocateGeneration.current) return;
     mentionPositionLocked.current = personalMention;
+    if (!locateGroupMessage(scroller, target, { align: personalMention ? 'nearest' : 'center' })) {
+      mentionPositionLocked.current = false;
+      return;
+    }
     if (personalMention) {
-      if (!locateGroupMessage(scroller, target)) { mentionPositionLocked.current = false; return; }
       if (canResumeGroupMentionReading(request.readingIntent)) {
         claimGroupMentionPaneReading(target);
         resumeMentionReading();
       }
     } else {
-      const targetRect = target.getBoundingClientRect();
-      const scrollRect = scroller.getBoundingClientRect();
-      const centeredTop = scroller.scrollTop + targetRect.top - scrollRect.top - scroller.clientTop
-        + (targetRect.height - scroller.clientHeight) / 2;
-      scroller.scrollTop = Math.max(0, Math.min(centeredTop, scroller.scrollHeight - scroller.clientHeight));
-    }
-    if (!personalMention) {
       viewportRef.current?.reconcileViewport(target.closest<HTMLElement>('[data-render-item-key]') ?? undefined);
       target.focus({ preventScroll: true });
+      resumeMentionReading();
     }
-    if (!personalMention) resumeMentionReading();
-    setHighlightIsMention(personalMention);
     setHighlightId(jumpTarget);
   }, [jumpTarget, rows, resumeMentionReading]);
   useEffect(() => {
@@ -2300,7 +2294,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   edit={editingMessageId === message.id ? editSession ?? undefined : undefined}
                   onOpenThread={group.serverBacked && !direct ? onOpenThread : undefined}
                   onChanged={onChanged}
-                  highlighted={highlightId === message.id && !highlightIsMention}
                   focusable={jumpTarget === message.id || highlightId === message.id}
                   entering={enterAfter !== null && (message.pending === true || message.sequence > enterAfter)}
                   canContinue={message.id === continueId}

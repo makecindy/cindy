@@ -2,6 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { ChannelReplyUnavailableError, type ChannelReplyRequest } from '../maker-ipc/channelReplyRequest';
 
+const replyOriginRevision = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
 interface ReplyOriginMutation { targetSessionId: string; request?: ChannelReplyRequest }
 const mutation = new AsyncLocalStorage<ReplyOriginMutation>();
 
@@ -71,14 +73,18 @@ export class ScheduleReplyOrigins implements ScheduleReplyOriginPersistence {
     });
   }
 
-  async read(id: string, targetSessionId: string): Promise<ChannelReplyRequest | null> {
+  async read(id: string, targetSessionId: string, isActiveStandaloneRun?: () => boolean): Promise<ChannelReplyRequest | null> {
     const storage = this.capture();
     storage.assertCurrent();
     const raw = await storage.read(id);
     storage.assertCurrent();
     if (raw === null) return null;
     const value = JSON.parse(raw);
-    if (value?.version !== 1 || value.state !== 'active' || value.targetSessionId !== targetSessionId) {
+    if (value?.version !== 1 || value.state !== 'active') throw new ChannelReplyUnavailableError();
+    if (value.targetSessionId === null && value.request === null &&
+        typeof value.revision === 'string' && replyOriginRevision.test(value.revision) &&
+        isActiveStandaloneRun?.()) return null;
+    if (value.targetSessionId !== targetSessionId) {
       throw new ChannelReplyUnavailableError();
     }
     if (value.request === null) return null;

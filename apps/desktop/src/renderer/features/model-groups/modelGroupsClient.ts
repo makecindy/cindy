@@ -1,4 +1,5 @@
-import type { ModelGroupBindSessionResult, ModelGroupDeferredChoice } from '../../../shared/modelGroups';
+import { confirmSessionRoute } from './confirmSessionRoute';
+import type { ModelGroupDeferredChoice } from '../../../shared/modelGroups';
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
@@ -360,22 +361,18 @@ export async function bindModelGroupSession(
   selection: ModelGroupSelection,
   result: ModelGroupResolveResult | Pick<ModelGroupSwitchOffer, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'> | null,
   options: { taskEffort?: boolean; taskEffortLevel?: string } = {},
-): Promise<void> {
-  const route: { agentKind: ModelGroupCandidate['agentKind']; providerId: string; model: string; agentDeviceId?: string; accountId?: string } | null =
-    !result ? null : 'outcome' in result ? (result.outcome === 'routed' ? result.route : null) : result;
-  if (!route) return;
-  const binding: ModelGroupBindSessionResult = await window.electronAPI.modelGroups.bindSession({
-    sessionId,
-    selection,
-    route: {
-      agentKind: route.agentKind, providerId: route.providerId, model: route.model,
-      ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
-      ...(route.accountId ? { accountId: route.accountId } : {}),
-    },
-    ...(options.taskEffort !== undefined ? { taskEffort: options.taskEffort } : {}),
-    ...(options.taskEffort === true && options.taskEffortLevel ? { taskEffortLevel: options.taskEffortLevel } : {}),
-  }).catch((err: unknown) => log.warn('model group session binding failed', err));
-  if (!binding?.deferred && result && 'outcome' in result) commitModelGroupDecision(result);
+): Promise<boolean> {
+  try {
+    const confirmed = await confirmSessionRoute(
+      sessionId, selection, result, options,
+      request => window.electronAPI.modelGroups.bindSession(request),
+    );
+    if (confirmed && result && 'outcome' in result) commitModelGroupDecision(result);
+    return confirmed;
+  } catch (err) {
+    log.warn('model group session binding failed', err);
+    return false;
+  }
 }
 
 export async function stageSessionModelGroup(
@@ -563,6 +560,9 @@ export async function isModelGroupSwitchOfferCurrent(
       : await window.electronAPI.modelGroups.switchOffer({ sessionId, ...hint });
     return !!latest && latest.agentKind === offer.agentKind && latest.providerId === offer.providerId && latest.model === offer.model
       && (latest.agentDeviceId ?? null) === (offer.agentDeviceId ?? null)
+      && (latest.accountId ?? null) === (offer.accountId ?? null)
+      && (latest.effort ?? null) === (offer.effort ?? null) && (latest.fastMode ?? false) === (offer.fastMode ?? false)
+      && (latest.selection.deviceId ?? null) === (offer.selection.deviceId ?? null)
       && latest.selection.type === offer.selection.type && latest.selection.id === offer.selection.id;
   } catch (err) {
     log.warn('model group switch offer recheck failed', err);

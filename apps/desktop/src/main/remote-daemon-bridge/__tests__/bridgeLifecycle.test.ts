@@ -466,6 +466,23 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
         expect(edgeStates.some((s) => s.mode === 'delegated-relay' && s.connected)).toBe(true);
       });
 
+      const client = mod.getActiveRemoteDaemonBridge()!;
+      const legacyRevoke = vi.spyOn(client, 'revokeEdge');
+      const revoke = vi.spyOn(client, 'revokeEdgeAndWait');
+      const conflict = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 409 }));
+      try {
+        await mod.revokeRemoteDaemonEdge('account-switch');
+        expect(conflict).toHaveBeenCalledOnce();
+        expect(mod.getRemoteDaemonEdgeState()?.connected).toBe(true);
+        revoke.mockRejectedValueOnce(new Error('transport closed'));
+        await mod.revokeRemoteDaemonEdge('logout');
+        expect(legacyRevoke).not.toHaveBeenCalled();
+        expect(mod.getRemoteDaemonEdgeState()?.connected).toBe(true);
+      } finally {
+        conflict.mockRestore();
+        revoke.mockRestore();
+        legacyRevoke.mockRestore();
+      }
       await mod.revokeRemoteDaemonEdge('logout');
       await vi.waitFor(() => {
         expect(daemon?.getStatus().deviceLinkConnected).toBe(false);
