@@ -10505,7 +10505,7 @@
         "uiHost": "Provide interfaces and Host actions in Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
-          "composerPet": "Show a pet above the chat input. It receives relative pointer movements, typing activity, caret position and task status, without message text.",
+          "composerPet": "Show a pet above the chat input. It receives relative pointer movements in the chat area, typing activity, caret position and session status, without message text.",
           "viewScope": "Show a plugin page ({{scope}})",
           "view": "Show a {{scope}} page using “{{name}}”",
           "resource": "Use the {{kind}} resource “{{name}}”",
