@@ -110,10 +110,16 @@ export function createQianfanPersonalUsageAdapter(currentOwner: () => string, is
         return result;
       }
       const fetchedAt = Date.now();
+      const previousReady = binding.cache?.result.status === 'ready' ? binding.cache.result : null;
+      const effective: Result = result.status === 'ready'
+        ? result
+        : previousReady
+          ? { ...previousReady, stale: true, error: result.status === 'unavailable' ? result.error : 'unknown' }
+          : result;
       const until = result.status === 'ready' && result.snapshot.kind === 'qianfan-personal-quota'
         ? Math.min(fetchedAt + TTL, result.snapshot.expiresAt) : fetchedAt + MIN_RETRY;
-      binding.cache = { result, fetchedAt, until };
-      return result;
+      binding.cache = { result: effective, fetchedAt, until };
+      return effective;
     }).finally(() => { binding.pending = undefined; });
     return binding.pending;
   }

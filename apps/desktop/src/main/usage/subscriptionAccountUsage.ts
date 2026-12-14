@@ -17,6 +17,11 @@ import {
   clearXaiAccountCapacity,
   observeXaiCapacityQuota,
 } from './subscriptionCapacityQuota.js';
+import {
+  readPersistedUsageSnapshot,
+  usagePersistenceKey,
+  writePersistedUsageSnapshot,
+} from './usageSnapshotPersistenceCore.js';
 
 type Snapshot = ClaudeSubscriptionUsageSnapshot | XaiSubscriptionUsageSnapshot;
 let broadcast: (providerId: string, snapshot: Snapshot | null) => void = () => {};
@@ -31,18 +36,26 @@ export function setSubscriptionAccountUsageBroadcaster(
 
 const readers = new Map<string, ReturnType<typeof createReader>>();
 addProviderSecretsClearedListener(() => readers.clear());
+function isPersistedXaiSnapshot(value: unknown): value is XaiSubscriptionUsageSnapshot {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
 function createReader(providerId: string) {
   const scope = activeOwnerScopeKey();
   const current = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === scope;
+  const persistKey = usagePersistenceKey('xai-account', [providerId]);
   let snapshot: Snapshot | null = null;
+  let hydrated = false;
   const record = async (value: Snapshot | null) => {
     if (!current()) return;
     snapshot = value;
+    hydrated = true;
     if (value && 'creditUsagePercent' in value) {
       observeXaiCapacityQuota(providerId, value, value.updatedAt ?? Date.now());
     } else if (value === null) {
       clearXaiAccountCapacity(providerId);
     }
+    void writePersistedUsageSnapshot(persistKey, value, { isCurrent: current });
     broadcast(providerId, value);
   };
   const common = {
@@ -66,8 +79,22 @@ function createReader(providerId: string) {
             accessToken: credentials.accessToken,
             fetchFn: outboundFetch,
           }),
-    readCachedSnapshot: async () =>
-      current() ? (snapshot as XaiSubscriptionUsageSnapshot | null) : null,
+    readCachedSnapshot: async () => {
+      if (!current()) return null;
+      if (snapshot !== null || hydrated) return snapshot as XaiSubscriptionUsageSnapshot | null;
+      hydrated = true;
+      const persisted = await readPersistedUsageSnapshot<XaiSubscriptionUsageSnapshot>(persistKey, {
+        validate: (value) => (isPersistedXaiSnapshot(value) ? value : null),
+      });
+      if (!current()) return null;
+      if (snapshot === null && persisted) {
+        snapshot = persisted.data;
+        if ('creditUsagePercent' in persisted.data) {
+          observeXaiCapacityQuota(providerId, persisted.data, persisted.data.updatedAt ?? persisted.savedAt);
+        }
+      }
+      return snapshot as XaiSubscriptionUsageSnapshot | null;
+    },
     isUnauthorizedError: (error) => error instanceof XaiSubscriptionUsageUnauthorizedError,
     isRateLimitedError: (error) => error instanceof XaiSubscriptionUsageRateLimitedError,
   });

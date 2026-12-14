@@ -4,7 +4,7 @@ import { createBailianPersonalAccountUsage, hasBailianPersonalUsageRoute, withBa
 import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import { BAILIAN_CODING_DASHBOARD, isBailianCodingUsageRoute, isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
 
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 
 import type { AgentKind, Provider } from '@cindy/model-providers';
 
@@ -44,6 +44,12 @@ import {
 import { isOpenCodeGoProvider, parseOpenCodeGoUsage } from '../../shared/opencodeGoUsage.js';
 import { STEP_FUN_ORIGIN, STEP_FUN_PLAN_USAGE_ENDPOINT, isStepFunPlanProvider, parseStepFunPlanUsage, stepFunPlanUsageEndpoint } from '../../shared/stepFunPlanUsage.js';
 import { ADAPTIVE_QUOTA_TIERS, shouldRefreshAdaptiveQuota } from '../usage/adaptiveQuotaRefresh.js';
+import {
+  canReadPersistedUsageSnapshots,
+  readPersistedUsageSnapshot,
+  usagePersistenceKey,
+  writePersistedUsageSnapshot,
+} from '../usage/usageSnapshotPersistenceCore.js';
 import { createMakerLogger } from './logger-adapter.js';
 
 const log = createMakerLogger('provider-account-usage');
@@ -376,6 +382,7 @@ interface CacheRecord {
 }
 
 const cache = new Map<string, CacheRecord>();
+let cacheOwnerStampKey = '';
 const usageIdentities = new Map<string, string>();
 const codingBindingIdentities = new Map<string, string>();
 let nextUsageIdentity = 0n;
@@ -393,6 +400,40 @@ function internUsageIdentity(identities: Map<string, string>, value: string): st
     if (oldest !== undefined) identities.delete(oldest);
   }
   return id;
+}
+
+function syncCacheOwner(ownerStamp: ReturnType<OwnerStampReader>): void {
+  const key = `${ownerStamp.dataOwnerId ?? 'local'}:${ownerStamp.generation}`;
+  if (key !== cacheOwnerStampKey) {
+    cacheOwnerStampKey = key;
+    cache.clear();
+  }
+}
+
+function persistedProviderUsageKey(resolution: ProviderAccountUsageResolution): string {
+  const credentialHash = createHash('sha256').update(resolution.key).digest('hex').slice(0, 32);
+  return usagePersistenceKey('provider-usage', [resolution.integrationId, resolution.endpoint, credentialHash]);
+}
+
+function extractSnapshotResetTimes(snapshot: ProviderAccountUsageSnapshot, now: number): number[] {
+  const raw = snapshot.kind === 'kimi-coding-quota' || snapshot.kind === 'opencode-go-quota' || snapshot.kind === 'command-code-quota'
+    ? snapshot.windows.map(window => window.resetsAt)
+    : snapshot.kind === 'stepfun-plan-quota'
+      ? snapshot.buckets.flatMap(bucket => [bucket.resetsAt, bucket.expiresAt]).filter(time => time === null || time > now)
+    : snapshot.kind === 'copilot-quota' || snapshot.kind === 'mimo-token-plan-quota'
+      ? [snapshot.resetsAt].filter(time => time === null || time > now)
+    : snapshot.kind === 'zhipu-coding-plan-quota'
+      ? [snapshot.fiveHour?.resetsAt, snapshot.weekly?.resetsAt]
+      : [];
+  return raw.filter((time): time is number => time != null && Number.isFinite(time) && time > 0);
+}
+
+function isPersistedProviderUsageSnapshot(
+  value: unknown,
+  expectedKind: ProviderAccountUsageSnapshot['kind'],
+): value is ProviderAccountUsageSnapshot {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value)
+    && (value as { kind?: unknown }).kind === expectedKind);
 }
 
 function setCacheRecord(cacheKey: string, record: CacheRecord): void {
@@ -819,6 +860,7 @@ export async function readProviderAccountUsage(
   allowLocalOnly = true,
 ): Promise<ProviderAccountUsageResult> {
   const ownerStamp = ownerStampReader();
+  syncCacheOwner(ownerStamp);
   const provider = providerReader(request.providerId);
   if (isQianfanPersonalProvider(provider, request.agent)) {
     return allowLocalOnly && reason !== 'after-limit' ? readQianfanPersonalUsage(request) : { status: 'unsupported' };
@@ -944,7 +986,29 @@ async function readResolvedAccountUsage(
   shareRead: boolean,
 ): Promise<ProviderAccountUsageResult> {
   const now = accountUsageNow();
-  const record = cache.get(cacheKey);
+  const persistKey = persistedProviderUsageKey(resolution);
+  let record = cache.get(cacheKey);
+  if (!record && canReadPersistedUsageSnapshots()) {
+    const expectedKind = INTEGRATIONS[resolution.integrationId].kind;
+    const persisted = await readPersistedUsageSnapshot<ProviderAccountUsageSnapshot>(persistKey, {
+      now: accountUsageNow,
+      validate: (value) => (isPersistedProviderUsageSnapshot(value, expectedKind) ? value : null),
+    });
+    if (!current()) return { status: 'unavailable', error: 'updating' };
+    record = cache.get(cacheKey);
+    if (!record && persisted) {
+      const hydrated: CacheRecord = {
+        snapshot: persisted.data,
+        fetchedAt: persisted.savedAt,
+        resetsAtMs: extractSnapshotResetTimes(persisted.data, now),
+        refreshedActivitySeq: shareRead ? activitySequence : currentActivitySeq(),
+        lastAttemptAt: persisted.savedAt,
+        retryAt: 0,
+      };
+      setCacheRecord(cacheKey, hydrated);
+      record = hydrated;
+    }
+  }
   const structuredQuota = resolution.integrationId === 'kimi-coding-quota-v1'
     || resolution.integrationId === 'opencode-go-quota-v1'
     || resolution.integrationId === 'command-code-quota-v1'
@@ -977,7 +1041,7 @@ async function readResolvedAccountUsage(
     return { status: 'unavailable', error: 'throttled', retryAt: record.retryAt };
   }
   const activitySeqBefore = shareRead ? activitySequence : currentActivitySeq();
-  if (refreshBlocked && record.snapshot && isCacheRecordFresh(record, now, currentActivitySeq())) {
+  if (refreshBlocked && record?.snapshot && isCacheRecordFresh(record, now, currentActivitySeq())) {
     return { status: 'ready', snapshot: record.snapshot, stale: false, agent: resolution.agent };
   }
   if (
@@ -1014,25 +1078,18 @@ async function readResolvedAccountUsage(
         return readConcurrentCacheOutcome(latest, fetchedAt, currentActivitySeq(), resolution.agent, 'unknown');
       }
     }
-    const resetTimes = snapshot.kind === 'kimi-coding-quota' || snapshot.kind === 'opencode-go-quota' || snapshot.kind === 'command-code-quota'
-      ? snapshot.windows.map(window => window.resetsAt)
-      : snapshot.kind === 'stepfun-plan-quota'
-        ? snapshot.buckets.flatMap(bucket => [bucket.resetsAt, bucket.expiresAt]).filter(time => time === null || time > fetchedAt)
-      : snapshot.kind === 'copilot-quota' || snapshot.kind === 'mimo-token-plan-quota'
-        ? [snapshot.resetsAt].filter(time => time === null || time > fetchedAt)
-      : snapshot.kind === 'zhipu-coding-plan-quota'
-        ? [snapshot.fiveHour?.resetsAt, snapshot.weekly?.resetsAt]
-        : [];
+    const resetTimes = extractSnapshotResetTimes(snapshot, fetchedAt);
     setCacheRecord(cacheKey, {
       snapshot,
       checkedAfterGoLimit: afterGoLimit,
       ...(deepSeekOrder !== undefined ? { deepSeekOrder } : {}),
       fetchedAt,
-      resetsAtMs: resetTimes.filter((time): time is number => time != null && Number.isFinite(time) && time > 0),
+      resetsAtMs: resetTimes,
       refreshedActivitySeq: activitySeqBefore,
       lastAttemptAt: fetchedAt,
       retryAt: 0,
     });
+    void writePersistedUsageSnapshot(persistKey, snapshot, { isCurrent: current, now: accountUsageNow });
     return { status: 'ready', snapshot, stale: false, agent: resolution.agent };
   } catch (err) {
     if (!current()) return { status: 'unavailable', error: 'updating' };
@@ -1049,6 +1106,7 @@ async function readResolvedAccountUsage(
         retryAt: newestDeepSeekOutcome ? latest?.retryAt ?? 0 : 0,
         ...(newestDeepSeekOutcome ? { deepSeekOrder } : {}),
       });
+      void writePersistedUsageSnapshot(persistKey, null, { isCurrent: current, now: accountUsageNow });
       return { status: 'unavailable', error: code };
     }
     log.warn(
@@ -1098,6 +1156,7 @@ async function readResolvedAccountUsage(
 
 export function resetProviderAccountUsageForTest(): void {
   cache.clear();
+  cacheOwnerStampKey = '';
   usageIdentities.clear();
   codingBindingIdentities.clear();
   providerActivitySeq.clear();

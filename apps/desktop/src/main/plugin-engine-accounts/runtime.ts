@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import { pluginPoolUnavailableMessage, type PluginPoolRejection } from '@cindy/maker-shared/error-redaction';
 import { claudeModelFamily } from '@cindy/maker-shared/subscription-usage';
 import type { GoogleCapacityPlan } from '@cindy/maker-shared/subscription-capacity';
-import type { GhostHarnessAccountStatus, GhostHarnessUsage } from '@cindy/plugin-protocol';
+import { parseGhostHarnessUsage, type GhostHarnessAccountStatus, type GhostHarnessUsage } from '@cindy/plugin-protocol';
 
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -15,6 +15,12 @@ import {
   readPluginEngineCapacityEstimates,
   reconcilePluginCapacityPlan,
 } from '../usage/subscriptionCapacityQuota.js';
+import {
+  canReadPersistedUsageSnapshots,
+  readPersistedUsageSnapshot,
+  usagePersistenceKey,
+  writePersistedUsageSnapshot,
+} from '../usage/usageSnapshotPersistenceCore.js';
 import {
   cancelPluginHarnessAccountLogin,
   getPluginHarnessRegistry,
@@ -690,7 +696,19 @@ async function readUsage(
 ): Promise<GhostHarnessUsage | null> {
   if (!liveEngine(ref.engineKey)?.reportsUsage) return null;
   const key = accountKey(ref.engineKey, accountId);
-  const cached = state.usage.get(key);
+  const persistKey = usagePersistenceKey('plugin-pool-usage', [ref.engineKey, accountId]);
+  let cached = state.usage.get(key);
+  if (!cached && canReadPersistedUsageSnapshots()) {
+    const persisted = await readPersistedUsageSnapshot<GhostHarnessUsage>(persistKey, {
+      validate: (value) => parseGhostHarnessUsage(value) ?? null,
+    });
+    if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return null;
+    cached = state.usage.get(key);
+    if (!cached && persisted && !blocksUsage(state.status.get(key))) {
+      cached = { usage: persisted.data, at: persisted.savedAt, timedOut: false };
+      state.usage.set(key, cached);
+    }
+  }
   if (!force && cached && Date.now() - cached.at < USAGE_FRESH_MS) return cached.usage;
   const flight = state.usageFlights.get(key);
   if (flight) return firstReading ? flight.firstReading : flight.complete;
@@ -750,6 +768,11 @@ async function readUsage(
     const readAt = Date.now();
     const previousUsage = state.usage.get(key)?.usage ?? null;
     state.usage.set(key, { usage, at: failed ? cached?.at ?? 0 : readAt, timedOut });
+    if (!failed) {
+      void writePersistedUsageSnapshot(persistKey, usage, {
+        isCurrent: () => runtime === state && state.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending(),
+      });
+    }
     if (!failed && usage && state.status.get(key)?.capacityPlan === planAtRequest
       && (!planAtRequest || (usage === probeResult && probeStartedAtMs > planAtRequest.changedAtMs))) {
       observePluginEngineCapacityQuota(ref.engineKey, accountId, usage, readAt, undefined, planAtRequest);
