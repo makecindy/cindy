@@ -3,7 +3,10 @@ import type { AttachedFile } from '@/lib/fileTypes';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
+import { Button } from '@/components/ui/button';
 import { worktreeCreationStore } from '@/lib/worktreeCreationStore';
 import { shouldApplyControlledDraftMirror } from '../draftModelPending';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -53,6 +56,7 @@ import { controlledComputerSupportsRemoteAgent, selectControlledTaskAgentDevices
 import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from '../draftDirectoryRecovery';
 import { getRemoteCreateEngineErrorMessage } from '@/lib/remoteCapabilityNotices';
+import { isDraftRemoteAccessDenied } from '../draftRemoteAccessDenied';
 import { getRemoteWorkingDirErrorMessage } from '../remoteWorkingDirErrors';
 import { applyDraftSourceRouteAttach } from '@/components/new-chat/modelSelectorSmartRouting';
 import { extractIpcError } from '@/utils/ipcError';
@@ -216,13 +220,17 @@ function visitSession(node: ts.Node) {
     && node.arguments[0]?.getText(sessionViewSource).includes('const pending = consumePending(sessionId)')) {
     sessionCallbacks.pending = node.arguments[0];
   }
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+    && node.left.getText(sessionViewSource) === 'creationPreview?.editAfterFailure' && ts.isJsxElement(node.right)) {
+    sessionCallbacks.creationFailureAlert = node;
+  }
   ts.forEachChild(node, visitSession);
 }
 visitSession(sessionViewSource);
 function sessionExecutable(name: string) {
   if (!sessionCallbacks[name]) throw new Error(`SessionView ${name} callback missing`);
   return ts.transpileModule(`(${sessionCallbacks[name].getText(sessionViewSource)})`, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
   }).outputText;
 }
 
@@ -803,7 +811,7 @@ async function submit(options: {
     getRemoteWorktreeCleanupPendingMessage,
     onDemandWorktreeRequest, precreateRemoteDraftWorktree, makeRemoteWorktreeProgress: () => ({ start: noop, named: noop, end: noop }),
     showWorktreeError: (error: unknown) => errors.push(error),
-    getRemoteWorkingDirErrorMessage, getRemoteCreateEngineErrorMessage,
+    isDraftRemoteAccessDenied, getRemoteWorkingDirErrorMessage, getRemoteCreateEngineErrorMessage,
     emitAutoTitlePreview: vi.fn(), emitAutoTitlePreviewCleared: noop, restoreRemoteOptimisticDraft: vi.fn(),
     normalizeAutoTitle: () => options.titlePreview ?? null,
     isLocalGoalWorktreeCleanupPendingError: () => false,
@@ -898,6 +906,7 @@ describe('draft remote creation failures', () => {
     const show = runInNewContext(executable('toastCreateSessionFailed'), {
       createSessionErrorHandledRef: { current: handled },
       createSessionErrorRef: { current: error },
+      isDraftRemoteAccessDenied,
       t: (key: string) => key,
       toast: { error: toastError },
     });
@@ -934,6 +943,17 @@ describe('draft remote creation failures', () => {
       editAfterFailure: expect.any(Function), failureMessage: accessGuidance,
     }));
     expect(result.toastError).toHaveBeenCalledExactlyOnceWith(accessGuidance);
+  });
+
+  it.each([accessGuidance, undefined])('renders the preview failure alert with message %s', (failureMessage) => {
+    const alert = runInNewContext(sessionExecutable('creationFailureAlert'), {
+      React, Button, t: (key: string) => key,
+      creationPreview: { editAfterFailure: vi.fn(), failureMessage },
+    });
+    const markup = renderToStaticMarkup(alert);
+    expect(markup).toContain('role="alert"');
+    expect(markup).toContain(`>${failureMessage ?? fallback}<button`);
+    expect(markup).toContain('>ccAgent.draft.directoryRecovery.edit</button>');
   });
 
   it.each([
