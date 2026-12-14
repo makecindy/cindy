@@ -42,7 +42,7 @@ import {
 } from '../../../shared/providerShareCredentialConsent';
 import { registerSharedProviderTrustAction } from './sharedProviderTrustActions';
 import { assertRemoteRuntimeSelectionReceipt, encodeSendOptions, encodeUserMessage } from '../wire';
-import { rememberRemoteSendRejection, remoteSendDiagnosticScope, type RemoteSendHop } from '../sendDiagnostics';
+import { clearRemoteSendRejection, rememberRemoteSendRejection, type RemoteSendHop } from '../sendDiagnostics';
 import { isRetryableLinkError, RemoteAgentRemoteError, type RemoteAgentRunClient } from './runClient';
 import { localPlanReview, RemoteEventProjection } from './eventProjection';
 import { RemoteTurnTerminalOwnership, startsRemoteProductTurn } from '../turnLifecycle';
@@ -459,8 +459,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   let pendingExtraDirs = 0;
 
   async function sendLike(method: 'send' | 'steer', message: UserMessage, opts?: SendOptions): Promise<void> {
-    const diagnostic = method === 'send' ? remoteSendDiagnosticScope.getStore() : undefined;
-    if (diagnostic) diagnostic.rejection = undefined;
+    if (method === 'send') clearRemoteSendRejection();
     const encoded = await encodeSendOptions(opts, readImage);
     const wireMessage = await encodeUserMessage(message, readImage);
     const projectMessage = (wire: typeof wireMessage) => {

@@ -9168,8 +9168,12 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(projection.errorRetryText).toBe('first');
   });
 
-  it('records the preparation failure of an already persisted input without changing recovery', async () => {
-    const observed = vi.spyOn(sendDiagnostics, 'recordSendDiagnostic').mockImplementation(() => {});
+  it.each([false, true])('keeps persisted-input recovery when its diagnostic fails=%s', async fail => {
+    const record = sendDiagnostics.recordSendDiagnostic;
+    const fault = vi.fn(() => { throw new Error('diagnostics unavailable'); });
+    const observed = vi.spyOn(sendDiagnostics, 'recordSendDiagnostic').mockImplementation((event, category, fields) => {
+      record(event, `persisted-test:${fail}:${category}`, fail ? fault : fields);
+    });
     const h = createHarness();
     const sid = 'session-with-private-reference';
     const item = makeItem('client-with-private-reference', 'private prompt');
@@ -9188,11 +9192,13 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(mocks.createMessage).toHaveBeenCalledTimes(1);
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
     expect(h.coordinator.getProjection(sid).recovery).toEqual({ kind: 'active-turn', item });
-    expect(observed).toHaveBeenCalledWith('send not dispatched after persistence', 'link-ensure', {
+    const entries = observed.mock.calls.map(([event, category, fields]) => [event, category, fields()]);
+    expect(entries).toContainEqual(['send not dispatched after persistence', 'link-ensure', {
       hop: 'local-to-host', stage: 'link-ensure', queueStage: 'sending', generation,
       persisted: true, outcome: 'provider-rejected-before-dispatch', clientRef: sendDiagnostics.sendDiagnosticRef(item.clientId),
-    });
-    expect(JSON.stringify(observed.mock.calls)).not.toContain('private');
+    }]);
+    expect(fault).toHaveBeenCalledTimes(fail ? 1 : 0);
+    expect(JSON.stringify(entries)).not.toContain('private');
   });
 
   it.each(['cancelled', 'history-frame-too-large', 'acp-image-prompt-too-large'])('keeps a persisted ordinary send recoverable after %s', async failure => {
@@ -18177,8 +18183,18 @@ describe('Orca report durable recovery', () => {
 
   it.each(['replaced', 'withdrawn'] as const)(
     'logs a failed Orca delivery once when %s and preserves baseline dispatch counts', async action => {
-      const observed = vi.spyOn(sendDiagnostics, 'recordSendDiagnostic').mockImplementation(() => {});
-      const removals = () => observed.mock.calls.filter(([event]) => event === 'failed queue head removed');
+      const record = sendDiagnostics.recordSendDiagnostic;
+      const faults = new Set<string>();
+      const observed = vi.spyOn(sendDiagnostics, 'recordSendDiagnostic').mockImplementation((event, category, fields) => {
+        record(event, `failed-head:${action}:${category}`, () => {
+          if (action !== 'withdrawn') return fields();
+          faults.add(event);
+          throw new Error('diagnostics unavailable');
+        });
+      });
+      const removals = () => observed.mock.calls
+        .filter(([event]) => event === 'failed queue head removed')
+        .map(([event, category, fields]) => [event, category, fields()]);
       const h = createHarness();
       const sid = 'lead';
       const history: ChatMessage[] = [{ clientId: 'timeout', role: 'error', content: 'The request timed out.' }];
@@ -18202,6 +18218,7 @@ describe('Orca report durable recovery', () => {
       }]]);
       expect(findErrorTailMessage(history)?.clientId).toBe('timeout');
       expect(h.persistTerminalSendError).not.toHaveBeenCalled();
+      expect([...faults]).toEqual(action === 'withdrawn' ? ['pre-accept send failed', 'failed queue head removed'] : []);
       expect(h.sendToAgent.mock.calls.map(([, , , options]) => options.persistUserMessage?.clientId))
         .toEqual(['report-1', 'owner-message']);
       expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);

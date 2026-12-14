@@ -684,7 +684,7 @@ import {
   installWindowResponsivenessDiagnostics,
 } from './powerWakeDiagnostics';
 import { onPowerMonitorEvent } from './powerMonitorHub.js';
-import { sendDiagnosticPowerContext } from './remote-agent/sendDiagnostics.js';
+import { observeSendDiagnostic, sendDiagnosticPowerContext } from './remote-agent/sendDiagnostics.js';
 import { installSleepAware, resolveSleepAwareMode, subscribeSleepState } from './sleepAware.js';
 import {
   broadcastVoiceInputPowerState,
@@ -11081,7 +11081,7 @@ async function initializeReadyDesktop(): Promise<void> {
     })
     .catch(() => undefined);
 
-  sendDiagnosticPowerContext.start();
+  observeSendDiagnostic(() => sendDiagnosticPowerContext.start());
   const stopPowerEventDiagnostics = installPowerEventDiagnostics({
     powerMonitor, onPowerEvent: sendDiagnosticPowerContext.notePower,
   });
@@ -11114,13 +11114,13 @@ async function initializeReadyDesktop(): Promise<void> {
   });
   const stopConnectivitySignals = onDeviceLinkConnectivitySignal((signal) => {
     if (signal.kind === 'network-changed') {
-      sendDiagnosticPowerContext.noteConnectivity(signal.kind);
       notifyNetworkRecoveryConnectivityChange('network-change');
       notifyGoalConnectivityRecovered();
+      observeSendDiagnostic(() => sendDiagnosticPowerContext.noteConnectivity(signal.kind));
     } else if (signal.kind === 'relay-online') {
-      sendDiagnosticPowerContext.noteConnectivity(signal.kind);
       notifyNetworkRecoveryConnectivityChange('device-link-connected');
       notifyGoalConnectivityRecovered();
+      observeSendDiagnostic(() => sendDiagnosticPowerContext.noteConnectivity(signal.kind));
     } else if (signal.kind === 'peer-online') {
       notifyNetworkRecoveryRemoteDeviceOnline(signal.deviceId);
       notifyGoalConnectivityRecovered();

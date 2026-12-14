@@ -585,11 +585,19 @@ describe('NetworkRecoveryAutoResume', () => {
     expect(h.deps.probeConnectivity).not.toHaveBeenCalled();
   });
 
-  it('observes the directory and peer checks without adding probes or continuation attempts', async () => {
+  it.each([false, true])('observes the recovery checks without changing attempts when diagnostics fail=%s', async fail => {
     let peer: string | null = null;
     const resolveRemoteDevicePeer = vi.fn(() => peer);
     const isRemoteDeviceReachable = vi.fn((target: string) => target === 'current-peer');
-    const observed = vi.spyOn(sendDiagnostics, 'recordSendDiagnostic').mockImplementation(() => {});
+    const recorded = sendDiagnostics.recordSendDiagnostic;
+    const failedEvents = new Set<string>();
+    const observed = vi.spyOn(sendDiagnostics, 'recordSendDiagnostic').mockImplementation((event, category, fields) => {
+      recorded(event, `recovery-test:${fail}:${category}`, () => {
+        if (!fail) return fields();
+        failedEvents.add(event);
+        throw new Error('diagnostic fields unavailable');
+      });
+    });
     try {
       const h = createHarness({
         getAgentDeviceId: async () => 'share:provider-a',
@@ -608,8 +616,9 @@ describe('NetworkRecoveryAutoResume', () => {
       expect(isRemoteDeviceReachable.mock.calls).toEqual([['offline-peer'], ['current-peer'], ['current-peer']]);
       expect(h.deps.continueSession).toHaveBeenCalledOnce();
       expect(h.deps.probeConnectivity).not.toHaveBeenCalled();
-      expect(observed.mock.calls.filter(([event]) => event === 'network recovery check').map(([, , fields]) => fields.outcome))
+      expect(observed.mock.calls.filter(([event]) => event === 'network recovery check').map(([, , fields]) => fields().outcome))
         .toEqual(['directory-unavailable', 'target-unreachable', 'ready', 'ready']);
+      expect([...failedEvents]).toEqual(fail ? ['network recovery armed', 'network recovery check'] : []);
     } finally {
       observed.mockRestore();
     }

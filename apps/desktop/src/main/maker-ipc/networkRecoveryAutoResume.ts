@@ -423,10 +423,6 @@ export class NetworkRecoveryAutoResume {
       wakingTimer: null,
       firing: false,
     });
-    recordSendDiagnostic('network recovery armed', input.reason, {
-      source: 'armed', reason: input.reason, attempt: input.onlineAttempts + 1,
-      waitRef: sendDiagnosticRef(`${sessionId}:${input.token}`),
-    });
     this.deps.log('network-recovery wait armed', {
       sessionId,
       reason: input.reason,
@@ -437,6 +433,10 @@ export class NetworkRecoveryAutoResume {
     });
     if (input.sleepHeld) this.scheduleProbeIn(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
     else this.ensureProbeScheduled();
+    recordSendDiagnostic('network recovery armed', input.reason, () => ({
+      source: 'armed', reason: input.reason, attempt: input.onlineAttempts + 1,
+      waitRef: sendDiagnosticRef(`${sessionId}:${input.token}`),
+    }));
     return true;
   }
 
@@ -476,10 +476,6 @@ export class NetworkRecoveryAutoResume {
       wakingTimer: null,
       firing: false,
     });
-    recordSendDiagnostic('network recovery armed', entry.reason, {
-      source: 'restored', reason: entry.reason, attempt: entry.onlineAttempts + 1,
-      waitRef: sendDiagnosticRef(`${sessionId}:${token}`),
-    });
     this.deps.log('network-recovery wait restored', {
       sessionId,
       reason: entry.reason,
@@ -487,6 +483,10 @@ export class NetworkRecoveryAutoResume {
       onlineAttempts: entry.onlineAttempts,
     });
     this.scheduleProbeIn(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    recordSendDiagnostic('network recovery armed', entry.reason, () => ({
+      source: 'restored', reason: entry.reason, attempt: entry.onlineAttempts + 1,
+      waitRef: sendDiagnosticRef(`${sessionId}:${token}`),
+    }));
     return true;
   }
 
@@ -550,10 +550,10 @@ export class NetworkRecoveryAutoResume {
 
   private isRemoteDeviceReachable(sessionId: string, wait: PendingNetworkWait, allowProbe = false): boolean {
     const observe = (outcome: 'directory-unavailable' | 'target-unreachable' | 'ready'): boolean => {
-      recordSendDiagnostic('network recovery check', outcome, {
+      recordSendDiagnostic('network recovery check', outcome, () => ({
         outcome, source: allowProbe ? 'scheduled-check' : 'before-continue',
         attempt: wait.onlineAttempts + 1, waitRef: sendDiagnosticRef(`${sessionId}:${wait.token}`),
-      });
+      }));
       return outcome === 'ready';
     };
     const peer = wait.agentDeviceId ? this.resolveRemoteDevicePeer(wait.agentDeviceId) : null;
@@ -725,9 +725,9 @@ export class NetworkRecoveryAutoResume {
       if (needsNetworkProbe) {
         const online = await this.probeWaitingConnectivity();
         if (this.disposed) return;
-        recordSendDiagnostic('network recovery check', online ? 'network-online' : 'network-offline', {
+        recordSendDiagnostic('network recovery check', online ? 'network-online' : 'network-offline', () => ({
           source: 'general-connectivity', outcome: online ? 'network-online' : 'network-offline',
-        });
+        }));
         if (online) {
           for (const [sessionId, wait] of this.waits) {
             if (wait.wakingTimer !== null || wait.firing || wait.sleepHeld || this.isWaitHeld(sessionId, wait)) continue;

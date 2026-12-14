@@ -80,7 +80,7 @@ import {
 import type { NetworkRecoverySnapshot } from './networkRecoveryStore.js';
 import { createLogger } from '../logger.js';
 import {
-  recordSendDiagnostic, remoteSendDiagnosticScope, remoteSendFailureOf, sendDiagnosticRef, type RemoteSendFailure,
+  observeSendDiagnostic, recordSendDiagnostic, remoteSendFailureOf, sendDiagnosticRef, withRemoteSendDiagnosticScope, type RemoteSendFailure,
 } from '../remote-agent/sendDiagnostics.js';
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
 import { mergeManualQueueContent } from './manualQueueMergeCore.js';
@@ -4295,10 +4295,12 @@ export class AgentInputCoordinator {
   private noteFailedQueueHeadRemoval(
     item: AgentInputQueuedMessage, action: 'retired' | 'discarded',
   ): void {
-    if (this.notedFailedQueueHeads.has(item)) return;
-    this.notedFailedQueueHeads.add(item);
-    recordSendDiagnostic('failed queue head removed', action, {
-      action, clientRef: sendDiagnosticRef(item.clientId), origin: item.orcaReportDelivery ? 'orca-report' : 'other-input',
+    observeSendDiagnostic(() => {
+      if (this.notedFailedQueueHeads.has(item)) return;
+      this.notedFailedQueueHeads.add(item);
+      recordSendDiagnostic('failed queue head removed', action, () => ({
+        action, clientRef: sendDiagnosticRef(item.clientId), origin: item.orcaReportDelivery ? 'orca-report' : 'other-input',
+      }));
     });
   }
 
@@ -4307,18 +4309,20 @@ export class AgentInputCoordinator {
   ): void {
     const [sessionId, item, options] = args;
     const recovery = this.states.get(sessionId)?.recovery;
-    const failed = this.failedQueueHeads.has(item) || (recovery?.kind === 'queue-head' && recovery.clientId === item.clientId);
     this.deps.onDiscardedQueuedMessage?.(...args);
-    if (failed && !options?.mergedInto) this.noteFailedQueueHeadRemoval(item, 'discarded');
+    observeSendDiagnostic(() => {
+      const failed = this.failedQueueHeads.has(item) || (recovery?.kind === 'queue-head' && recovery.clientId === item.clientId);
+      if (failed && !options?.mergedInto) this.noteFailedQueueHeadRemoval(item, 'discarded');
+    });
   }
 
   private recordPreAcceptFailure(item: AgentInputQueuedMessage, active: ActiveTurn, error: unknown): void {
     const remote = remoteSendFailureOf(error);
     const category = remote ? `${remote.hop}:${remote.stage}` : active.dispatchLifecycle;
-    recordSendDiagnostic('pre-accept send failed', category, {
+    recordSendDiagnostic('pre-accept send failed', category, () => ({
       hop: 'unobserved', ...remote, queueStage: active.dispatchLifecycle,
       clientRef: sendDiagnosticRef(item.clientId), generation: active.generation,
-    });
+    }));
   }
 
   private retireFailedQueueHead(sessionId: string, state: SessionInputState, clientId: string): void {
@@ -4334,9 +4338,9 @@ export class AgentInputCoordinator {
         this.discardQueuedMessage(sessionId, failed);
         this.discardReplayFollowers(sessionId, failed);
       }
-      this.noteFailedQueueHeadRemoval(failed, 'retired');
     }
     this.clearErrorUnlessQueueHeadBlocked(state, clientId);
+    if (failed) this.noteFailedQueueHeadRemoval(failed, 'retired');
   }
 
   private keepUnsentInput(sessionId: string, state: SessionInputState, entry: RetainedUnsentInput): void {
@@ -6824,7 +6828,7 @@ export class AgentInputCoordinator {
       const opts = head.createOpts;
       const localCodexProviderId = opts?.agentKind === 'codex' && !opts.agentDeviceId && !opts.remoteHostId
         ? opts.providerId : null;
-      const result = await remoteSendDiagnosticScope.run(sendDiagnostic, () => this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
+      const result = await withRemoteSendDiagnosticScope(sendDiagnostic, () => this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
         ...(acpRetryGeneration !== undefined ? { [LOCAL_ACP_STARTUP_RETRY_GENERATION]: acpRetryGeneration } : {}),
         ...(items.length === 1 && head.agentReferences?.some(reference => reference.kind === 'bot') ? {
           [QUEUED_MESSAGE_PROJECTION]: (hints) => {
@@ -7117,7 +7121,7 @@ export class AgentInputCoordinator {
           this.emit(sessionId);
           return;
         }
-        this.failedQueueHeads.add(head);
+        observeSendDiagnostic(() => { this.failedQueueHeads.add(head); });
         this.recordPreAcceptFailure(head, active, err);
         log.warn('pre-accept send failed; restored queue head', {
           sessionId,
@@ -7476,7 +7480,7 @@ export class AgentInputCoordinator {
           parseAgentErrorCode(result.message)?.code === REMOTE_COMPAT_QUEUE_REFUSAL) {
         this.queuedRemoteCompatRefusals.add(item);
       }
-      this.failedQueueHeads.add(item);
+      observeSendDiagnostic(() => { this.failedQueueHeads.add(item); });
       this.recordPreAcceptFailure(item, active, result);
       log.warn('send not dispatched; restored queue head', {
         sessionId,
@@ -7577,14 +7581,6 @@ export class AgentInputCoordinator {
     }
 
     const cancelledBeforeDispatch = result.kind === 'session-dispatch' && result.reason === 'cancelled-before-dispatch';
-    const diagnostic = result.kind === 'session-dispatch' && result.reason === 'provider-rejected-before-dispatch'
-      ? remoteRejection
-      : undefined;
-    recordSendDiagnostic('send not dispatched after persistence', diagnostic?.stage ?? 'unobserved', {
-      hop: 'unobserved', stage: 'unobserved', ...diagnostic, queueStage: active.dispatchLifecycle,
-      persisted: active.persisted, generation: active.generation, clientRef: sendDiagnosticRef(item.clientId),
-      outcome: result.kind === 'session-dispatch' ? result.reason : 'host-send-failure',
-    });
     const cancelledScheduledRun = schedulerRunCancelled && cancelledBeforeDispatch;
     latest.activeTurn = null;
     latest.error = rewoundScheduler || cancelledScheduledRun ? null : message;
@@ -7655,6 +7651,14 @@ export class AgentInputCoordinator {
     }
     if (schedulerOrigin && !recovering) this.scheduleDrain(sessionId, 'scheduler-prompt-cancelled');
     this.deps.onQueueEmptied?.(sessionId);
+    const diagnostic = result.kind === 'session-dispatch' && result.reason === 'provider-rejected-before-dispatch'
+      ? remoteRejection
+      : undefined;
+    recordSendDiagnostic('send not dispatched after persistence', diagnostic?.stage ?? 'unobserved', () => ({
+      hop: 'unobserved', stage: 'unobserved', ...diagnostic, queueStage: active.dispatchLifecycle,
+      persisted: active.persisted, generation: active.generation, clientRef: sendDiagnosticRef(item.clientId),
+      outcome: result.kind === 'session-dispatch' ? result.reason : 'host-send-failure',
+    }));
   }
 
   private deferCompactAfterSessionRunning(

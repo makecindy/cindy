@@ -92,6 +92,19 @@ describe('installPowerEventDiagnostics', () => {
     });
   });
 
+  it('keeps native power event reporting when the send diagnostic observer throws', () => {
+    const pm = createEmitter<'suspend' | 'resume' | 'lock-screen' | 'unlock-screen'>();
+    const logger = { info: vi.fn(), warn: vi.fn() };
+    const observer = vi.fn(() => { throw new Error('diagnostics unavailable'); });
+    let now = 100;
+    installPowerEventDiagnostics({ powerMonitor: pm, now: () => now, logger, onPowerEvent: observer });
+    pm.emit('suspend');
+    now = 250;
+    pm.emit('resume');
+    expect(logger.info.mock.calls).toEqual([['system suspend'], ['system resume', { sleptMs: 150 }]]);
+    expect(observer.mock.calls).toEqual([['suspend', 100], ['resume', 250]]);
+  });
+
   it('lock/unlock 事件各记一条', () => {
     const pm = createEmitter<'suspend' | 'resume' | 'lock-screen' | 'unlock-screen'>();
     const logger = { info: vi.fn(), warn: vi.fn() };

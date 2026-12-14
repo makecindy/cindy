@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 
 import {
-  noteRemoteSendFailure, recordSendDiagnostic, remoteSendFailureOf, type SendInvokeTimeoutStage, type RemoteSendHop,
+  noteRemoteSendFailure, observeSendDiagnostic, recordSendDiagnostic, remoteSendFailureOf, sendDiagnosticTime, type SendInvokeTimeoutStage, type RemoteSendHop,
 } from '../sendDiagnostics';
 
 import {
@@ -251,7 +251,7 @@ export class RemoteAgentRunClient implements PolledRun {
             : Math.min(UPLOAD_SLOTS_PER_PEER, window + 1);
           return;
         } catch (error) {
-          this.recordInvokeTimeout(error, 'upload-invoke-timeout', { uploadRef: uploadId.slice(0, 8), chunkIndex: index, attempt: attempt + 1 });
+          this.recordInvokeTimeout(error, 'upload-invoke-timeout', () => ({ uploadRef: uploadId.slice(0, 8), chunkIndex: index, attempt: attempt + 1 }));
           if (attempt >= UPLOAD_CHUNK_RETRIES || failure || this.closed || !isRetryableLinkError(error)) throw error;
           window = 1;
           await sleep(UPLOAD_RETRY_BASE_MS * 2 ** attempt);
@@ -368,15 +368,15 @@ export class RemoteAgentRunClient implements PolledRun {
     };
     const sendMethod = method === 'send' || method === 'steer' ? method : undefined;
     const hop = sendMethod ? this.sendDiagnosticHop : undefined;
-    const startedAt = performance.now();
+    const startedAt = hop ? sendDiagnosticTime() : undefined;
     let receiptMissing = false;
     let receivedResult: boolean | undefined;
     const recordResult = (ok: boolean) => {
       if (!hop) return;
-      recordSendDiagnostic('result received without invoke receipt', hop, {
-        hop, runRef: this.runId.slice(0, 8), callRef: callId.slice(0, 8),
-        outcome: ok ? 'ok' : 'error', elapsedMs: Math.round(performance.now() - startedAt),
-      });
+      recordSendDiagnostic('result received without invoke receipt', hop, () => ({
+        hop, runRef: this.runId.slice(0, 8), callRef: callId.slice(0, 8), outcome: ok ? 'ok' : 'error',
+        elapsedMs: startedAt === undefined ? undefined : Math.round(performance.now() - startedAt),
+      }));
     };
     const result = new Promise<unknown>((resolve, reject) => {
       this.pendingCalls.set(callId, { resolve, reject, ...(hop && {
@@ -426,14 +426,15 @@ export class RemoteAgentRunClient implements PolledRun {
         await delivered;
       } catch (error) {
         if (!isInvokeResultTimeout(error)) throw error;
+        const outcome = waitForStreamResult(result, error, signal);
         if (hop) {
           receiptMissing = true;
-          this.recordInvokeTimeout(error, sendMethod === 'steer' ? 'steer-invoke-timeout' : 'send-invoke-timeout', {
+          this.recordInvokeTimeout(error, sendMethod === 'steer' ? 'steer-invoke-timeout' : 'send-invoke-timeout', () => ({
             callRef: callId.slice(0, 8),
-          });
+          }));
           if (receivedResult !== undefined) recordResult(receivedResult);
         }
-        return await waitForStreamResult(result, error, signal);
+        return await outcome;
       }
       return await result;
     } finally {
@@ -442,16 +443,18 @@ export class RemoteAgentRunClient implements PolledRun {
   }
 
   private recordInvokeTimeout(error: unknown, stage: SendInvokeTimeoutStage,
-    info?: { callRef?: string; uploadRef?: string; requestRef?: string; chunkIndex?: number; attempt?: number; pushSeq?: number },
+    info?: () => { callRef?: string; uploadRef?: string; requestRef?: string; chunkIndex?: number; attempt?: number; pushSeq?: number },
   ): void {
-    const hop = this.sendDiagnosticHop;
-    if (!hop || !isInvokeResultTimeout(error)) return;
-    const fields = {
-      ...info, hop, stage, runRef: this.runId.slice(0, 8),
-      firstWrite: error.message.includes('after first socket write') ? 'observed' : 'unknown',
-    } as const;
-    noteRemoteSendFailure(error, fields);
-    recordSendDiagnostic('invoke timeout', `${hop}:${stage}`, fields);
+    observeSendDiagnostic(() => {
+      const hop = this.sendDiagnosticHop;
+      if (!hop || !isInvokeResultTimeout(error)) return;
+      const fields = {
+        ...info?.(), hop, stage, runRef: this.runId.slice(0, 8),
+        firstWrite: error.message.includes('after first socket write') ? 'observed' : 'unknown',
+      } as const;
+      noteRemoteSendFailure(error, fields);
+      recordSendDiagnostic('invoke timeout', `${hop}:${stage}`, () => fields);
+    });
   }
 
   async push(frames: RemoteAgentPushFrame[]): Promise<void> {
@@ -468,7 +471,7 @@ export class RemoteAgentRunClient implements PolledRun {
             ...(this.holdsRemote() ? { hold: true } : {}) }]), this.deliveryAbort.signal);
           return;
         } catch (error) {
-          this.recordInvokeTimeout(error, 'push-invoke-timeout', { pushSeq: seq, attempt });
+          this.recordInvokeTimeout(error, 'push-invoke-timeout', () => ({ pushSeq: seq, attempt }));
           if (this.closed) return;
           const retryable = isRetryableLinkError(error) && attempt < MAX_PUSH_DELIVER_ATTEMPTS;
           this.log?.warn(retryable ? 'remote agent: push failed; retrying' : 'remote agent: push failed', {
@@ -586,18 +589,20 @@ export class RemoteAgentRunClient implements PolledRun {
         const pending = this.pendingCalls.get(item.callId);
         if (!pending) return;
         this.pendingCalls.delete(item.callId);
-        pending.observeResult?.(item.ok);
         if (item.ok) pending.resolve(item.value);
         else {
           const error = new RemoteAgentRemoteError(item.error);
-          if (pending.observeResult && this.sendDiagnosticHop) {
-            noteRemoteSendFailure(error, {
-              hop: this.sendDiagnosticHop, stage: 'peer-result',
-              runRef: this.runId.slice(0, 8), callRef: item.callId.slice(0, 8),
-            });
-          }
           pending.reject(error);
+          observeSendDiagnostic(() => {
+            if (pending.observeResult && this.sendDiagnosticHop) {
+              noteRemoteSendFailure(error, {
+                hop: this.sendDiagnosticHop, stage: 'peer-result',
+                runRef: this.runId.slice(0, 8), callRef: item.callId.slice(0, 8),
+              });
+            }
+          });
         }
+        observeSendDiagnostic(() => pending.observeResult?.(item.ok));
         return;
       }
       case 'request':
@@ -654,7 +659,7 @@ export class RemoteAgentRunClient implements PolledRun {
         await invoke([{ op: 'reply', runId: this.runId, requestId, payload }]);
         return;
       } catch (error) {
-        if (payload) this.recordInvokeTimeout(error, 'reply-invoke-timeout', { requestRef: requestId.slice(0, 8), attempt });
+        if (payload) this.recordInvokeTimeout(error, 'reply-invoke-timeout', () => ({ requestRef: requestId.slice(0, 8), attempt }));
         if (this.closed || signal.aborted) return;
         const retryable = isRetryableLinkError(error) && attempt < MAX_REPLY_DELIVER_ATTEMPTS;
         this.log?.warn(retryable ? 'remote agent: reply failed; retrying' : 'remote agent: reply failed', {

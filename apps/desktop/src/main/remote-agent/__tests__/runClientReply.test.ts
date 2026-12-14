@@ -64,6 +64,44 @@ it('records both missing-receipt hops and matching results without another dispa
 });
 
 
+it.each(['early success', 'late success', 'late rejection'] as const)(
+  'keeps the existing send outcome when the diagnostics sink throws (%s)', async arrival => {
+    vi.useFakeTimers();
+    await vi.advanceTimersByTimeAsync(10_000 + ['early success', 'late success', 'late rejection'].indexOf(arrival) * 2_000);
+    const callId = randomUUID();
+    const reply = {
+      t: 'result', callId,
+      ...(arrival === 'late rejection'
+        ? { ok: false, error: { code: 'TURN_DISPATCH_REJECTED', message: 'refused before dispatch' } }
+        : { ok: true, value: 'accepted' }),
+    };
+    const deliver = () => client.onData(Buffer.from(JSON.stringify(reply) + '\n'), false);
+    const invoke = vi.fn(async () => {
+      if (arrival === 'early success') deliver();
+      throw Object.assign(new Error('no invoke-result after first socket write'), { code: 'INVOKE_TIMEOUT' });
+    });
+    const client = new RemoteAgentRunClient(randomUUID(), { invoke, unregister() {} } as unknown as RemoteAgentPoller, {
+      onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+      onRequest: async () => ({ type: 'callback' }),
+    }, randomUUID, undefined, 'local-to-executor');
+    diagnosticInfo.mockClear();
+    diagnosticInfo.mockImplementation(() => { throw new Error('diagnostics sink unavailable'); });
+    try {
+      const sending = client.callWithId(callId, 'send', ['prompt']).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      if (arrival !== 'early success') expect(deliver).not.toThrow();
+      if (arrival === 'late rejection') await expect(sending).resolves.toMatchObject({ message: 'refused before dispatch' });
+      else await expect(sending).resolves.toBe('accepted');
+      expect(invoke).toHaveBeenCalledOnce();
+      expect(client.hasPendingWork).toBe(false);
+      expect(diagnosticInfo.mock.calls.map(([event]) => event)).toEqual(['invoke timeout', 'result received without invoke receipt']);
+    } finally {
+      diagnosticInfo.mockReset();
+      client.abandon('fixture-complete');
+    }
+  },
+);
+
 it('records an upload timeout after wake and leaves upload retry and input dispatch counts intact', async () => {
   vi.useFakeTimers({ now: 2_000, toFake: ['Date', 'setTimeout', 'clearTimeout', 'performance'] });
   sendDiagnosticPowerContext.start();

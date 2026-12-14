@@ -17,19 +17,52 @@ export type RemoteSendFailure = {
 
 export const remoteSendDiagnosticScope = new AsyncLocalStorage<{ rejection?: RemoteSendFailure }>();
 
+export function observeSendDiagnostic(observe: () => void): void {
+  try {
+    observe();
+  } catch {}
+}
+
+export function withRemoteSendDiagnosticScope<T>(
+  scope: { rejection?: RemoteSendFailure }, send: () => T,
+): T {
+  let outcome: { value: T } | { error: unknown } | undefined;
+  observeSendDiagnostic(() => {
+    remoteSendDiagnosticScope.run(scope, () => {
+      try {
+        outcome = { value: send() };
+      } catch (error) {
+        outcome = { error };
+      }
+    });
+  });
+  if (!outcome) return send();
+  if ('error' in outcome) throw outcome.error;
+  return outcome.value;
+}
+
+export function clearRemoteSendRejection(): void {
+  observeSendDiagnostic(() => {
+    const scope = remoteSendDiagnosticScope.getStore();
+    if (scope) scope.rejection = undefined;
+  });
+}
+
 export function rememberRemoteSendRejection(
   hop: RemoteSendHop | undefined, stage: 'link-ensure' | 'peer-rejected', error: unknown,
 ): void {
-  const scope = remoteSendDiagnosticScope.getStore();
-  if (!scope) return;
-  const cause = remoteSendFailureOf(error);
-  const destination = cause?.hop ?? hop;
-  if (!destination) return;
-  scope.rejection = {
-    ...cause, hop: destination,
-    stage: cause?.stage === 'share-directory' ? cause.stage : stage,
-    ...(cause && cause.stage !== 'share-directory' ? { causeStage: cause.stage } : {}),
-  };
+  observeSendDiagnostic(() => {
+    const scope = remoteSendDiagnosticScope.getStore();
+    if (!scope) return;
+    const cause = remoteSendFailureOf(error);
+    const destination = cause?.hop ?? hop;
+    if (!destination) return;
+    scope.rejection = {
+      ...cause, hop: destination,
+      stage: cause?.stage === 'share-directory' ? cause.stage : stage,
+      ...(cause && cause.stage !== 'share-directory' ? { causeStage: cause.stage } : {}),
+    };
+  });
 }
 
 export function createSendDiagnosticPowerContext() {
@@ -71,7 +104,7 @@ export function createSendDiagnosticPowerContext() {
 
 export const sendDiagnosticPowerContext = createSendDiagnosticPowerContext();
 
-const log = createLogger('provider-share-send-diagnostics');
+let log: ReturnType<typeof createLogger> | undefined;
 const lastLogAt = new Map<string, number>();
 const failures = new WeakMap<Error, RemoteSendFailure>();
 
@@ -79,23 +112,42 @@ export function recordSendDiagnostic(
   event: 'invoke timeout' | 'result received without invoke receipt' | 'pre-accept send failed' |
     'send not dispatched after persistence' | 'failed queue head removed' | 'network recovery armed' | 'network recovery check',
   category: string,
-  fields: Record<string, string | number | boolean | undefined>,
+  fields: () => Record<string, string | number | boolean | undefined>,
 ): void {
-  const key = `${event}:${category}`;
-  const now = performance.now();
-  if (now - (lastLogAt.get(key) ?? -Infinity) < 1_000) return;
-  lastLogAt.set(key, now);
-  log.info(event, { ...fields, ...sendDiagnosticPowerContext.snapshot() });
+  observeSendDiagnostic(() => {
+    const key = `${event}:${category}`;
+    const now = performance.now();
+    if (now - (lastLogAt.get(key) ?? -Infinity) < 1_000) return;
+    lastLogAt.set(key, now);
+    log ??= createLogger('provider-share-send-diagnostics');
+    log.info(event, { ...fields(), ...sendDiagnosticPowerContext.snapshot() });
+  });
 }
 
 export function noteRemoteSendFailure(error: Error, failure: RemoteSendFailure): void {
-  failures.set(error, failure);
+  observeSendDiagnostic(() => { failures.set(error, failure); });
 }
 
 export function remoteSendFailureOf(error: unknown): RemoteSendFailure | undefined {
-  return error instanceof Error ? failures.get(error) : undefined;
+  try {
+    return error instanceof Error ? failures.get(error) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
-export function sendDiagnosticRef(id: string): string {
-  return createHash('sha256').update(id).digest('hex').slice(0, 8);
+export function sendDiagnosticRef(id: string): string | undefined {
+  try {
+    return createHash('sha256').update(id).digest('hex').slice(0, 8);
+  } catch {
+    return undefined;
+  }
+}
+
+export function sendDiagnosticTime(): number | undefined {
+  try {
+    return performance.now();
+  } catch {
+    return undefined;
+  }
 }
