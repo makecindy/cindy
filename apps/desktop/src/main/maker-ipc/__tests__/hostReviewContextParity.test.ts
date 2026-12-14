@@ -19,6 +19,7 @@ import { restoreDelegatedAutoReviewIntent } from '../autoReviewUserIntent.js';
 import { createOrcaCatalogAuthority } from '../../device-link/orcaCatalogAuthority.js';
 import type { CurrentDbClientSnapshot } from '../../localDb/client/current.js';
 import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle.js';
+import { readWorkerAutoReviewHistoryPage } from '../../localDb/agentHandoffHistory.js';
 
 type Provenance = { clientId: string; autoResume?: boolean; retrySourceClientId?: string; authoredText?: string; delegatedRequest?: unknown };
 type Resolve = (request: AutoReviewRequest) => Promise<AutoReviewRequest>;
@@ -48,7 +49,7 @@ function leadReviewFixture(launcher: 'desktop' | 'host' = 'desktop') {
   const drain = vi.fn(async (_leadId: string) => {});
   const reviewOrcaLead = createOrcaLeadReviewContext({
     getOwner: () => runtime.owner,
-    getSession: id => id === 'worker' ? session : undefined,
+    getSession: id => id === 'worker' || id === 'lead' ? session : undefined,
     drainLeadHistory: drain,
   });
   const prepare = launcher === 'desktop'
@@ -123,16 +124,47 @@ describe('local Orca Lead authorization', () => {
 
   it('does not carry a previous grant into a continuation that crossed a guest boundary', async () => {
     const fixture = leadReviewFixture();
-    const restored = restoreDelegatedAutoReviewIntent([{
-      clientId: 'guest', role: 'user', content: 'Read the summary.',
-      agentMeta: { sharedTaskAuthor: { memberId: 'fixture-guest' }, delivery: 'turn', autoReviewUserText: 'Read the summary.' },
-    }]);
+    fixture.addGuest();
+    const restored = restoreDelegatedAutoReviewIntent(await readWorkerAutoReviewHistoryPage('worker', fixture.runtime.owner));
+    fixture.db.prepare("UPDATE messages SET rewind_at=4 WHERE id='guest'").run();
     const userIntent = appendAutoReviewUserIntent(fixture.request.userIntent, 'Continue the task.', {
       [AUTO_REVIEW_DELEGATED_CONTINUATION]: true, [AUTO_REVIEW_USER_INTENT]: restored,
     });
     expect(userIntent).toBe(restored);
-    expect((await fixture.review({ ...fixture.request, userIntent })).verdict).toBe('ask');
+    const request = { ...fixture.request, userIntent };
+    expect((await fixture.review(request)).verdict).toBe('ask');
     expect(fixture.reviewer).not.toHaveBeenCalled();
+    fixture.runtime.owner = { ...fixture.runtime.owner, clientEpoch: 2 };
+    expect((await fixture.review(request)).verdict).toBe('block');
+  });
+
+  it.each(['live', 'cold'] as const)('keeps a Lead\'s later owner authorization in a %s delegated continuation', async runtime => {
+    const fixture = leadReviewFixture();
+    fixture.addGuest();
+    const ownerInput = 'Review the updated draft.';
+    fixture.addLeadInput('owner-follow-up', 4, ownerInput);
+    const history = await readWorkerAutoReviewHistoryPage('lead', fixture.runtime.owner);
+    const restored = restoreDelegatedAutoReviewIntent(history);
+    const userIntent = appendAutoReviewUserIntent(runtime === 'live' ? ownerInput : undefined, 'Continue the task.', {
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: true, [AUTO_REVIEW_USER_INTENT]: restored,
+    });
+    expect((await fixture.review({ ...fixture.request, sessionId: 'lead', userIntent })).verdict).toBe('allow');
+    expect(fixture.reviewer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userIntent: ownerInput }));
+    expect(fixture.drain).not.toHaveBeenCalled();
+  });
+
+  it.each(['remote member', 'Worker guest input'] as const)('does not mark local Lead revocation for %s', async source => {
+    const fixture = leadReviewFixture();
+    fixture.addGuest();
+    if (source === 'remote member') {
+      fixture.db.prepare("UPDATE orca_workers SET execution_device_id='remote', remote_session_id='remote-worker'").run();
+    } else {
+      fixture.db.prepare("UPDATE messages SET session_id='worker' WHERE id='guest'").run();
+    }
+    const history = await readWorkerAutoReviewHistoryPage('worker', fixture.runtime.owner);
+    expect(history.messages.some(row => row.clientId === 'guest')).toBe(true);
+    expect(history.orcaLeadRevocation).toBeUndefined();
+    expect(restoreDelegatedAutoReviewIntent(history)).toBe('');
   });
 
   it.each(['owner', 'team', 'turn', 'permission', 'plan'] as const)('discards a pending approval when %s changes', async change => {

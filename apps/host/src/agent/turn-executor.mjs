@@ -9,7 +9,7 @@ import { AUTO_REVIEW_DELEGATED_CONTINUATION } from '../../../desktop/src/main/ma
 import { readBotDmThreadContextNote } from '../../../desktop/src/main/maker-ipc/botDmThreadContext.ts';
 import { readReplyQuoteNote } from '../../../desktop/src/main/maker-ipc/chatReplyQuoteNote.ts';
 import { publishUiSessionIntervention } from '../../../desktop/src/main/maker-ipc/uiContinuationSignal.ts';
-import { listMessagesForAgentHandoff } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
+import { listMessagesForAgentHandoff, readWorkerAutoReviewHistoryPage } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
 import { createSessionOptionsReconciler } from '../../../desktop/src/main/maker-ipc/sessionOptionsReconciler.ts';
 import { createMakerSendTransaction, prepareDirectoryGrantsForBootstrap } from '../../../desktop/src/main/maker-ipc/makerSendTransaction.ts';
 import { createSessionStderrOptions, isSessionRunningError } from '../../../desktop/src/main/maker-ipc/sessionRequest.ts';
@@ -967,9 +967,13 @@ export function createTurnExecutor(deps) {
     deps.assertCurrent();
     await historyFor(id).drain();
     deps.assertCurrent();
+    const owner = deps.getOwner?.();
+    const session = deps.getMaker()?.getSession(id);
     const rows = await (deps.readAuthorizationHistory
       ? deps.readAuthorizationHistory(id)
-      : listMessagesForAgentHandoff(id, null, undefined, 'authorization'));
+      : owner && session?.stablePermissionModeState?.mode === 'auto' && !session.remoteHostId && !session.agentDeviceId
+        ? readWorkerAutoReviewHistoryPage(id, owner, null)
+        : listMessagesForAgentHandoff(id, null, undefined, 'authorization'));
     deps.assertCurrent();
     return rows;
   }

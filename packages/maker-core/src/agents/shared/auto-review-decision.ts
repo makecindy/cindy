@@ -1,4 +1,4 @@
-import { AUTO_REVIEW_LEAD_REVOKED, createAutoReviewIntentProjection, type AutoReviewUserIntent } from '@cindy/maker-shared/auto-review-intent';
+import { AUTO_REVIEW_LEAD_REVOKED, createAutoReviewIntentProjection, type AutoReviewUserIntent, type OrcaLeadRevocation } from '@cindy/maker-shared/auto-review-intent';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import type { EngineKind, UserMessage } from '../../types/common.js';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT, type SendOptions } from '../base-agent.js';
@@ -285,17 +285,14 @@ export async function withAutoReviewContext(
   finalize: (decision: AutoReviewDecision) => AutoReviewDecision = decision => decision,
 ): Promise<AutoReviewDecision> {
   try {
-    const scopedRequest = leadAuthorizationRevoked(request.userIntent)
-      ? { ...request, userIntent: '', orcaLeadAuthorization: { revision: 'delegated-continuation', revoked: true } }
-      : request;
-    const prepared = delegate?.prepareRequest ? await delegate.prepareRequest(scopedRequest) : scopedRequest;
+    const prepared = delegate?.prepareRequest ? await delegate.prepareRequest(request) : request;
     if (prepared.authorizationError) {
       return { verdict: 'block', reason: prepared.authorizationError, policyReason: true };
     }
     const fingerprint = JSON.stringify(prepared);
     const decision = await evaluate(prepared);
     if (delegate?.prepareRequest) {
-      const current = await delegate.prepareRequest(scopedRequest);
+      const current = await delegate.prepareRequest(request);
       if (current.authorizationError || JSON.stringify(current) !== fingerprint) {
         return {
           verdict: 'block',
@@ -545,8 +542,8 @@ export function extractAutoReviewUserIntent(content: UserMessage['content']): st
 
 export const normalizeAutoReviewUserIntent = intentProjection.normalize;
 
-function leadAuthorizationRevoked(intent: AutoReviewUserIntent | undefined): intent is Exclude<AutoReviewUserIntent, string> & { [AUTO_REVIEW_LEAD_REVOKED]: true } {
-  return typeof intent === 'object' && intent[AUTO_REVIEW_LEAD_REVOKED] === true;
+function leadAuthorizationRevoked(intent: AutoReviewUserIntent | undefined): intent is Exclude<AutoReviewUserIntent, string> & { [AUTO_REVIEW_LEAD_REVOKED]: OrcaLeadRevocation } {
+  return typeof intent === 'object' && intent[AUTO_REVIEW_LEAD_REVOKED] !== undefined;
 }
 
 export function appendAutoReviewUserIntent(previous: AutoReviewUserIntent | undefined, content: UserMessage['content'], sendOpts?: SendOptions): AutoReviewUserIntent {

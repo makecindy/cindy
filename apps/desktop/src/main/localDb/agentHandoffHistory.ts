@@ -1,10 +1,12 @@
 import { and, eq, gt, lt, gte, desc, isNull, or, inArray, sql } from 'drizzle-orm';
+import { createAutoReviewIntentProjection, type OrcaLeadRevocation } from '@cindy/maker-shared/auto-review-intent';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
-import { getDbClient } from './client/current.js';
+import { getDbClient, type CurrentDbClientSnapshot } from './client/current.js';
 import { messages, orcaTeams, orcaWorkers, sessions } from './schema.js';
 
 const messageRowid = sql<number>`rowid`;
 type HistoryDb = ReturnType<typeof getDbClient>['drizzle'];
+const { isSharedGuest } = createAutoReviewIntentProjection();
 
 function isStructuredPersistedUserContent(value: unknown): boolean {
   if (Array.isArray(value)) {
@@ -76,6 +78,12 @@ export function readAutoReviewHistoryPage(sessionId: string, options?: {
   }, options?.db);
 }
 
+export function readWorkerAutoReviewHistoryPage(sessionId: string, owner: CurrentDbClientSnapshot, limit: number | null = 400) {
+  return readHistoryPage(sessionId, {
+    limit, role: 'authorization', detectTruncation: true, ownerEpoch: owner.clientEpoch,
+  }, owner.client.drizzle);
+}
+
 function authorizationAuthorityTime(row: AgentHandoffHistoryRow): number {
   if (row.role === 'ask_user' || row.role === 'plan_review') {
     const receipt = row.agentMeta?.autoReviewUserText;
@@ -110,6 +118,14 @@ export async function readActiveOrcaWorkerAuthorizationLink(db: HistoryDb, sessi
   return row ?? null;
 }
 
+export function orcaWorkerAuthorizationScope(
+  ownerEpoch: number,
+  sessionId: string,
+  link: NonNullable<Awaited<ReturnType<typeof readActiveOrcaWorkerAuthorizationLink>>>,
+): string {
+  return JSON.stringify([ownerEpoch, sessionId, link.teamId, link.leadSessionId, link.workerId, link.executionDeviceId, link.remoteSessionId]);
+}
+
 async function readActiveOrcaLeadSessionId(db: HistoryDb, sessionId: string): Promise<string | null> {
   try {
     const [row] = await db
@@ -128,12 +144,13 @@ async function readActiveOrcaLeadSessionId(db: HistoryDb, sessionId: string): Pr
 
 async function readHistoryPage(
   sessionId: string,
-  { limit, role, after, before, detectTruncation, allowOrcaLeadInheritance, requireSession }: {
+  { limit, role, after, before, detectTruncation, allowOrcaLeadInheritance, requireSession, ownerEpoch }: {
     limit: number | null; role?: HistoryRole; after?: HistoryCursor; before?: HistoryCursor; detectTruncation?: boolean; allowOrcaLeadInheritance?: boolean;
     requireSession?: boolean;
+    ownerEpoch?: number;
   },
   db = getDbClient().drizzle,
-): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean; overflowCursor?: HistoryCursor }> {
+): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean; overflowCursor?: HistoryCursor; orcaLeadRevocation?: OrcaLeadRevocation }> {
   const [sessRow] = await db
     .select({ clearedAt: sessions.clearedAt, source: sessions.source, createdAt: sessions.createdAt })
     .from(sessions)
@@ -335,7 +352,8 @@ async function readHistoryPage(
     })
     .filter((row): row is NonNullable<typeof row> => row !== null);
   if (role === 'authorization' && !after && !before && allowOrcaLeadInheritance !== false) {
-    const leadSessionId = await readActiveOrcaLeadSessionId(db, sessionId);
+    const worker = ownerEpoch === undefined ? null : await readActiveOrcaWorkerAuthorizationLink(db, sessionId);
+    const leadSessionId = ownerEpoch === undefined ? await readActiveOrcaLeadSessionId(db, sessionId) : worker?.leadSessionId;
     if (leadSessionId) {
       const leadPage = await readHistoryPage(leadSessionId, {
         limit,
@@ -352,9 +370,14 @@ async function readHistoryPage(
           .map((entry) => entry.row);
         const truncatedMerged = limit !== null && merged.length > limit;
         const finalMessages = truncatedMerged ? merged.slice(-limit) : merged;
+        const orcaLeadRevocation = ownerEpoch !== undefined && worker && !worker.executionDeviceId && !worker.remoteSessionId &&
+          leadPage.messages.some(isSharedGuest)
+          ? { workerSessionId: sessionId, scope: orcaWorkerAuthorizationScope(ownerEpoch, sessionId, worker) }
+          : undefined;
         return {
           messages: finalMessages,
           complete: leadPage.complete && complete && !truncatedMerged,
+          ...(orcaLeadRevocation ? { orcaLeadRevocation } : {}),
         };
       }
     }

@@ -1,5 +1,10 @@
 export const AUTO_REVIEW_LEAD_REVOKED = Symbol("autoReviewLeadRevoked");
 
+export interface OrcaLeadRevocation {
+  readonly workerSessionId: string;
+  readonly scope: string;
+}
+
 export type AutoReviewUserIntent =
   | string
   | {
@@ -7,7 +12,7 @@ export type AutoReviewUserIntent =
       readonly currentUserMessage: string;
       readonly historyOmitted?: true;
       readonly currentUserReferences?: AutoReviewUserReferences;
-      readonly [AUTO_REVIEW_LEAD_REVOKED]?: true;
+      readonly [AUTO_REVIEW_LEAD_REVOKED]?: OrcaLeadRevocation;
     };
 
 export interface AutoReviewUserReferences {

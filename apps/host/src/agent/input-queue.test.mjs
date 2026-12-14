@@ -3771,6 +3771,62 @@ test('the Auto-review context treats a running plugin-target input as unavailabl
   assert.equal((await resolve(request('idle-task'))).delegatedTask, undefined);
 });
 
+test('Host input queue drains the Lead before reviewing a local Worker action', { timeout: 10_000 }, async t => {
+  const { createHostReviewContextResolver } = await import('./review-context.ts');
+  const { createOrcaLeadReviewContext } = await import('../../../desktop/src/main/maker-ipc/orcaLeadReviewContext.ts');
+  const { withAutoReviewContext, resolveAutoReviewDecision } = await import('../../../../packages/maker-core/src/agents/shared/auto-review-decision.ts');
+  const db = new Database(':memory:');
+  db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, source TEXT, created_at INTEGER NOT NULL);
+    CREATE TABLE messages (client_id TEXT, session_id TEXT, role TEXT, content TEXT, tool_use_id TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER);
+    CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT, status TEXT);
+    CREATE TABLE orca_workers (id TEXT PRIMARY KEY, team_id TEXT, session_id TEXT, execution_device_id TEXT, remote_session_id TEXT);
+    INSERT INTO sessions VALUES ('lead', NULL, 'desktop', 1), ('worker', NULL, 'desktop', 1);
+    INSERT INTO orca_teams VALUES ('team', 'lead', 'active');
+    INSERT INTO orca_workers VALUES ('member', 'team', 'worker', NULL, NULL);`);
+  const owner = { client: createDbClientForHandle({ db, drizzle: drizzle(db) }), clientEpoch: 1, userId: 'input-queue-unit' };
+  const h = createHarness({ getOwner: () => owner });
+  t.after(async () => { await h.queue.dispose(); db.close(); });
+  const session = await h.maker.createSession({ id: 'worker', agentKind: 'pi', model: 'test', workingDir: '/tmp', permissionMode: 'auto' });
+  session.running = true;
+  const prepareRequest = createHostReviewContextResolver({
+    acceptedInput: id => h.queue.acceptedInputProvenance(id),
+    reviewOrcaLead: createOrcaLeadReviewContext({
+      getOwner: () => owner,
+      getSession: id => h.maker.getSession(id),
+      drainLeadHistory: id => h.queue.drainHistory(id),
+    }),
+  });
+  const delegate = Object.assign(async () => ({ verdict: 'allow' }), { prepareRequest });
+  const review = action => withAutoReviewContext({
+    sessionId: 'worker', agentKind: 'pi', model: 'test', userIntent: 'Review the draft.',
+    workspaceRoots: ['/tmp'], platform: process.platform, action,
+  }, delegate, prepared => resolveAutoReviewDecision(prepared, delegate));
+  const read = { kind: 'read', path: '/tmp/report.txt' };
+  const write = { kind: 'file-write', path: '/tmp/report.txt' };
+  assert.equal((await review(read)).verdict, 'allow');
+  assert.equal((await review(write)).verdict, 'allow');
+
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const pendingWrite = h.queue.imBehindDurableWrites('lead', 'fixture-guest-input', async () => {
+    started.resolve();
+    await release.promise;
+    db.prepare("INSERT INTO messages VALUES ('guest', 'lead', 'user', 'Read the summary.', NULL, ?, 2, NULL)")
+      .run(JSON.stringify({ sharedTaskAuthor: { memberId: 'guest' }, delivery: 'turn', autoReviewUserText: 'Read the summary.' }));
+  });
+  try {
+    await started.promise;
+    const pendingReview = review(write);
+    await new Promise(resolve => setImmediate(resolve));
+    release.resolve();
+    assert.equal((await pendingReview).verdict, 'ask');
+    assert.equal((await review(read)).verdict, 'allow');
+  } finally {
+    release.resolve();
+    await pendingWrite;
+  }
+});
+
 function holdSendLock(sessionId) {
   let release, acquired;
   const ready = new Promise(resolve => { acquired = resolve; });

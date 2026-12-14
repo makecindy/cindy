@@ -1,4 +1,4 @@
-import { AUTO_REVIEW_LEAD_REVOKED, createAutoReviewIntentProjection, type AutoReviewHistoryMessage } from '@cindy/maker-shared/auto-review-intent';
+import { AUTO_REVIEW_LEAD_REVOKED, createAutoReviewIntentProjection, type AutoReviewHistoryMessage, type OrcaLeadRevocation } from '@cindy/maker-shared/auto-review-intent';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT } from '@cindy/maker-core';
 import type { AutoReviewUserIntent, SendOptions, UserMessage } from '@cindy/maker-core';
 import { joinChatQuoteTextSegments, parseChatQuoteSegments } from '@cindy/maker-shared/chat-quotes';
@@ -9,7 +9,7 @@ export { AUTO_REVIEW_DELEGATED_CONTINUATION };
 export type { AutoReviewHistoryMessage } from '@cindy/maker-shared/auto-review-intent';
 export type AutoReviewHistory =
   | readonly AutoReviewHistoryMessage[]
-  | { messages: readonly AutoReviewHistoryMessage[]; complete: boolean };
+  | { messages: readonly AutoReviewHistoryMessage[]; complete: boolean; orcaLeadRevocation?: OrcaLeadRevocation };
 const intentProjection = createAutoReviewIntentProjection();
 export async function restoreAutoReviewSteerIntent(
   content: string | ReadonlyArray<{ type: string; [key: string]: unknown }>,
@@ -86,9 +86,8 @@ export function restoreAutoReviewUserIntent(
 }
 
 export function restoreDelegatedAutoReviewIntent(history: AutoReviewHistory): AutoReviewUserIntent {
-  const messages = 'messages' in history ? history.messages : history;
-  if (messages.some(intentProjection.isSharedGuest)) {
-    return { earlierUserMessages: [], currentUserMessage: '', [AUTO_REVIEW_LEAD_REVOKED]: true };
+  if ('messages' in history && history.orcaLeadRevocation) {
+    return { earlierUserMessages: [], currentUserMessage: '', [AUTO_REVIEW_LEAD_REVOKED]: history.orcaLeadRevocation };
   }
   return restoreAutoReviewUserIntent(history);
 }
