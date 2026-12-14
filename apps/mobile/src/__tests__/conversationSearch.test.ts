@@ -122,6 +122,34 @@ const studio: ConversationSearchDeviceOrigin = {
 };
 
 describe('searchConversationsAcrossDevices', () => {
+  it.each([false, true])('keeps the selected plugin when searching cached tasks (reachable: %s)', async reachable => {
+    const pluginSession = { instanceId: 'board', name: 'Project Board' };
+    const invoke = vi.fn().mockRejectedValue(new Error('[TIMEOUT] slow host'));
+    const result = await searchConversationsAcrossDevices([{ ...studio, reachable }], {
+      query: 'needle', filters: { pluginSource: ['board'] },
+    }, {
+      invoke,
+      getCachedSessions: () => [
+        session({ id: 'ordinary', title: 'Needle' }),
+        session({ id: 'other', title: 'Needle', source: 'plugin-page', pluginSession: { ...pluginSession, instanceId: 'other' } }),
+        session({ id: 'selected', title: 'Needle', source: 'plugin-page', pluginSession }),
+      ],
+    });
+    expect(invoke).toHaveBeenCalledTimes(reachable ? 1 : 0);
+    expect(result.results.map(item => item.session.id)).toEqual(['selected']);
+    expect(result.results[0]?.session.pluginSession).toEqual(pluginSession);
+  });
+
+  it('matches cached plugin names without combining terms across the title and the source', () => {
+    const pluginSession = { instanceId: 'board', name: 'Project Board' };
+    const task = session({ id: 'page', title: 'Sprint', source: 'plugin-page', pluginSession });
+    const search = (query: string) => searchCachedDeviceSessions(studio, { query }, [task]).results;
+    for (const query of ['BoArD', '"project board"', 'board + project']) {
+      expect(search(query)).toMatchObject([{ session: { id: 'page' }, matchKind: 'title' }]);
+    }
+    expect(search('sprint + board')).toEqual([]);
+  });
+
   it.each(['dev-a', 'dev-b'])('publishes %s first and merges late results with stable deduplication', async (firstDevice) => {
     const replies = new Map<string, (page: ConversationSearchResponse) => void>();
     const progress: ConversationSearchResponse[] = [];
@@ -558,6 +586,16 @@ describe('helpers', () => {
     expect(item.title).toBe('Remote planning');
     expect(item.searchLocallyCached).toBe(false);
     expect(conversationSearchAllowsLocalWrites(item)).toBe(false);
+  });
+
+  it('uses the indexed plugin identity and falls back to the cached one for older hosts', () => {
+    const pluginSession = { instanceId: 'board', name: 'Project Board' };
+    const cached = session({ id: 'page', title: 'Sprint', source: 'plugin-page', pluginSession });
+    const hit = indexedPage(['page']).results[0]!;
+    hit.session.source = 'plugin-page';
+    expect(toSearchListItem(hit, Date.now(), undefined, cached).session.pluginSession).toEqual(pluginSession);
+    hit.session.pluginSession = { ...pluginSession, name: 'Renamed Board' };
+    expect(toSearchListItem(hit, Date.now(), undefined, cached).subtitle).toContain('Renamed Board');
   });
 
   it('only attaches a cached session from the same device', () => {

@@ -132,6 +132,8 @@ it('propagates a changed source before the executing device ranks and limits mat
   })));
   await act(() => vi.advanceTimersByTimeAsync(250));
   expect(search.results.map(result => result.session.id)).toEqual(['page']);
+  expect(search.results[0]?.session.pluginSession).toEqual({ instanceId: 'editor', name: 'Editor' });
+  expect(search.results[0]?.subtitle).toContain('Editor');
   expect(invoke.mock.calls.at(-1)?.[2][0].filters.pluginSource).toEqual(['editor']);
 });
 

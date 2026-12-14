@@ -17,6 +17,7 @@ import {
   type ConversationSearchSessionSummary,
   type ConversationSearchStatusFilter,
 } from '@cindy/maker-shared/conversation-search';
+import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { stripTrailingPathSeparators } from '@cindy/maker-shared/path-text';
 import { resolveProjectAliasForSessions, type ProjectAliasDisplayIndex } from '@cindy/maker-shared/project-alias-sync';
 import {
@@ -214,17 +215,25 @@ export function searchCachedDeviceSessions(
   const query = request.query.trim().toLowerCase();
   if (!query) return emptyConversationSearchResponse('');
 
+  const parsed = parseConversationSearchQuery(query);
+  const matches = parsed.explicit
+    ? (text: string) => !!matchExplicitConversationSearchText(text, parsed)
+    : (text: string) => text.toLowerCase().includes(query);
   const hits: ConversationSearchResultItem[] = [];
   sessions.forEach((session, index) => {
     if (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) return;
     if (!sessionBelongsToDevice(session, origin.deviceId)) return;
-    const alias = session.companion?.taskProjectDir || session.workspaceKind === 'project'
-      ? resolveProjectAliasForSessions([session], projectAliases, origin.deviceId ?? undefined) : undefined;
-    const match = cachedConversationSearchMatch(session, query, request.unnamedLabel, alias ?? undefined);
-    if (!match) return;
+    if (!matchesPluginSessionSource(session, request.filters?.pluginSource)) return;
+    const alias = !parsed.explicit && projectAliases && (session.companion?.taskProjectDir || session.workspaceKind === 'project')
+      ? resolveProjectAliasForSessions([session], projectAliases, origin.deviceId) : undefined;
+    const titleHit = matches(remoteSessionDisplayTitle(session, request.unnamedLabel))
+      || (session.source === 'plugin-page' && session.pluginSession && matches(session.pluginSession.name))
+      || (alias && matches(alias));
+    const contentHit = matches(sessionRowMessagePreview(session) ?? '');
+    if (!titleHit && !contentHit) return;
     hits.push({
       session: sessionToSearchSummary(session, origin),
-      matchKind: match.matchKind,
+      matchKind: titleHit && contentHit ? 'both' : titleHit ? 'title' : 'content',
       titleMatchIndices: [],
       titleScore: null,
       contentHit: null,
@@ -239,31 +248,10 @@ export function searchCachedDeviceSessions(
       results: hits,
       vectorUsed: false,
       vectorSkipReason: null,
-      poolCapped: parseConversationSearchQuery(request.query).explicit,
+      poolCapped: parsed.explicit,
     },
     request,
   );
-}
-
-function cachedConversationSearchMatch(
-  session: RemoteSession,
-  query: string,
-  unnamedLabel?: string,
-  projectAlias?: string,
-): { matchKind: 'title' | 'content' | 'both' } | null {
-  const parsed = parseConversationSearchQuery(query);
-  if (parsed.explicit) {
-    const titleHit = !!matchExplicitConversationSearchText(remoteSessionDisplayTitle(session, unnamedLabel), parsed);
-    const contentHit = !!matchExplicitConversationSearchText(sessionRowMessagePreview(session) ?? '', parsed);
-    if (!titleHit && !contentHit) return null;
-    return { matchKind: titleHit && contentHit ? 'both' : titleHit ? 'title' : 'content' };
-  }
-  const titleHit = remoteSessionDisplayTitle(session, unnamedLabel).toLowerCase().includes(query)
-    || projectAlias?.toLowerCase().includes(query) === true;
-  const contentHit = (sessionRowMessagePreview(session) ?? '').toLowerCase().includes(query);
-  if (!titleHit && !contentHit) return null;
-  if (titleHit && contentHit) return { matchKind: 'both' };
-  return { matchKind: titleHit ? 'title' : 'content' };
 }
 
 function sessionToSearchSummary(
@@ -272,6 +260,7 @@ function sessionToSearchSummary(
 ): ConversationSearchSessionSummary {
   return {
     id: session.id,
+    ...(session.pluginSession ? { pluginSession: session.pluginSession } : {}),
     title: session.title,
     tags: session.tags,
     workingDir: session.workingDir,
@@ -331,6 +320,7 @@ export function toSearchListItem(
     ? {
         ...cached,
         tags: item.session.tags ?? cached.tags,
+        pluginSession: item.session.pluginSession ?? cached.pluginSession,
         canonicalDeviceId: deviceId ?? cached.canonicalDeviceId,
         deviceLinkDeviceId: deviceId,
         deviceLinkDeviceName: item.session.deviceLinkDeviceName ?? cached.deviceLinkDeviceName,
@@ -339,6 +329,7 @@ export function toSearchListItem(
         id: item.session.id,
         title: item.session.title,
         tags: item.session.tags,
+        pluginSession: item.session.pluginSession,
         workingDir: item.session.workingDir,
         projectDir: item.session.projectDir,
         workspaceKind: item.session.workspaceKind,
