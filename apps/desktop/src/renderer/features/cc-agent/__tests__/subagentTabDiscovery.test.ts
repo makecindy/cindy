@@ -3,6 +3,9 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { sharedTaskHostPeer } from '@cindy/device-link';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import type { SubagentRunsListResponse } from '@cindy/maker-shared/subagent-workspace';
 
 import {
@@ -74,6 +77,204 @@ describe('startSubagentTabDiscovery', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  describe('remote polling', () => {
+    const listeners = new Map<string, (event: unknown) => void>();
+    const emit = (name: string, event: object = {}, deviceId = 'desktop') =>
+      listeners.get(name)?.({ deviceId, ...event });
+    const start = (h: Harness, deviceId = 'desktop') => startSubagentTabDiscovery({
+      ...h, sessionId: 's1', deviceId, isRequestOwnerCurrent: () => true,
+    });
+
+    beforeEach(() => {
+      const subscribe = (name: string) => (listener: (event: unknown) => void) => {
+        listeners.set(name, listener);
+        return () => listeners.delete(name);
+      };
+      vi.stubGlobal('window', {
+        electronAPI: {
+          deviceLink: Object.fromEntries([
+            'onPresenceChanged', 'onStatusChanged', 'onPeerLinkReopened', 'onPeerLinkReset',
+            'onResponsivenessChanged', 'onAccessRevoked', 'onControlTargetChanged', 'onOwnershipChanged',
+          ].map(name => [name, subscribe(name)])),
+          onWindowHiddenChange: subscribe('hidden'),
+        },
+      });
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      listeners.clear();
+      unresponsiveDevicesStore.clearAll();
+      remoteProjectsStore.clear();
+    });
+
+    it.each([
+      ['DEVICE_LINK_STANDBY', 'onOwnershipChanged', { standby: false }],
+      ['DEVICE_LINK_NOT_CONNECTED', 'onStatusChanged', { status: 'online' }],
+      ['DEVICE_LINK_DEVICE_OFFLINE', 'onPresenceChanged', { online: true }],
+      ['DEVICE_LINK_DEVICE_UNRESPONSIVE', 'onResponsivenessChanged', { unresponsive: false, recovered: true }],
+      ['DEVICE_LINK_REMOTE_DISABLED', 'onPresenceChanged', { online: true, remoteControlEnabled: true }],
+      ['DEVICE_LINK_CONTROL_DISABLED', 'onControlTargetChanged', { enabled: true }],
+      ['DEVICE_LINK_ACCESS_REVOKED', 'onPeerLinkReopened', {}],
+      ['DEVICE_LINK_CHANNEL_NOT_ALLOWED', 'onPeerLinkReset', {}],
+    ] as const)('stops after %s until its recovery', async (code, event, payload) => {
+      const h = harness();
+      h.listRemote.mockRejectedValueOnce(new Error(`[${code}] unavailable`));
+      const stop = start(h);
+      try {
+        await vi.advanceTimersByTimeAsync(300_000);
+        expect(h.listRemote).toHaveBeenCalledOnce();
+        emit(event, payload);
+        await settle();
+        expect(h.listRemote).toHaveBeenCalledTimes(2);
+      } finally {
+        stop();
+      }
+      expect(listeners.size).toBe(0);
+    });
+
+    it.each(['hidden', 'disconnected', 'offline', 'unresponsive'])('stops for five minutes while %s', async reason => {
+      const h = harness();
+      remoteProjectsStore.setDeviceSessions('desktop', 'Desktop', []);
+      const stop = start(h);
+      try {
+        await settle();
+        const block = (value: boolean) => {
+          if (reason === 'hidden') listeners.get('hidden')?.(value);
+          if (reason === 'offline') emit('onPresenceChanged', { online: !value });
+          if (reason === 'unresponsive') unresponsiveDevicesStore.apply('desktop', value);
+          if (reason === 'disconnected') {
+            if (value) remoteProjectsStore.markDeviceDisconnected('desktop');
+            else remoteProjectsStore.setDeviceSessions('desktop', 'Desktop', []);
+          }
+        };
+        block(true);
+        await vi.advanceTimersByTimeAsync(300_000);
+        expect(h.listRemote).toHaveBeenCalledOnce();
+        block(false);
+        await settle();
+        expect(h.listRemote).toHaveBeenCalledTimes(2);
+      } finally {
+        stop();
+      }
+    });
+
+    it('keeps shared history readable without the main relay and fences permission denial', async () => {
+      const peer = sharedTaskHostPeer('task', 'desktop');
+      const h = harness();
+      h.listRemote.mockResolvedValueOnce(EMPTY).mockRejectedValueOnce(new Error('[PERMISSION_DENIED] denied'));
+      const stop = start(h, peer);
+      try {
+        await settle();
+        emit('onStatusChanged', { status: 'stopped' });
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(h.listRemote).toHaveBeenCalledTimes(2);
+        emit('onPeerLinkReopened');
+        emit('onPresenceChanged', { online: true }, peer);
+        emit('onPeerLinkReset', { offline: true }, peer);
+        emit('onPresenceChanged', { online: true }, peer);
+        await vi.advanceTimersByTimeAsync(300_000);
+        expect(h.listRemote).toHaveBeenCalledTimes(2);
+        emit('onPeerLinkReopened', {}, peer);
+        await settle();
+        expect(h.listRemote).toHaveBeenCalledTimes(3);
+        expect(h.listLocal).not.toHaveBeenCalled();
+      } finally {
+        stop();
+      }
+    });
+
+    it('ignores unrelated path changes and steady online ticks until a real reconnect', async () => {
+      const h = harness();
+      h.listRemote.mockRejectedValueOnce(new Error('[DEVICE_LINK_NOT_CONNECTED] closed'));
+      const stop = start(h);
+      try {
+        emit('onStatusChanged', { status: 'online' });
+        emit('onPresenceChanged', { online: true });
+        await settle();
+        emit('onStatusChanged', { status: 'online', dataPathChangedDeviceId: 'other' });
+        emit('onPresenceChanged', { online: true, busy: true });
+        await vi.advanceTimersByTimeAsync(300_000);
+        expect(h.listRemote).toHaveBeenCalledOnce();
+        emit('onStatusChanged', { status: 'connecting' });
+        emit('onStatusChanged', { status: 'connecting', directDataDeviceIds: ['desktop'] });
+        await settle();
+        expect(h.listRemote).toHaveBeenCalledTimes(2);
+        expect(h.listRemote).toHaveBeenLastCalledWith('desktop', { background: true });
+      } finally {
+        stop();
+      }
+    });
+
+    it('rechecks an unsupported channel on version change without clearing revoked access', async () => {
+      const h = harness();
+      h.listRemote.mockRejectedValueOnce(new Error('[CHANNEL_NOT_ALLOWED] old peer'));
+      const stop = start(h);
+      try {
+        emit('onPresenceChanged', { online: true, appVersion: '1' });
+        await settle();
+        emit('onPresenceChanged', { online: true, appVersion: '1' });
+        await vi.advanceTimersByTimeAsync(300_000);
+        expect(h.listRemote).toHaveBeenCalledOnce();
+        emit('onPresenceChanged', { online: true, appVersion: '2' });
+        await settle();
+        expect(h.listRemote).toHaveBeenCalledTimes(2);
+        emit('onAccessRevoked');
+        emit('onPresenceChanged', { online: true, appVersion: '3' });
+        await vi.advanceTimersByTimeAsync(300_000);
+        expect(h.listRemote).toHaveBeenCalledTimes(2);
+      } finally {
+        stop();
+      }
+    });
+
+    it('keeps blockers independent and replays once after a recovery during a slow read', async () => {
+      const h = harness();
+      const pending = Promise.withResolvers<SubagentRunsListResponse>();
+      h.listRemote.mockReturnValueOnce(pending.promise);
+      const stop = start(h);
+      try {
+        emit('onControlTargetChanged', { enabled: false });
+        emit('onAccessRevoked');
+        emit('onOwnershipChanged', { standby: true });
+        emit('onPeerLinkReopened');
+        pending.reject(new Error('[DEVICE_LINK_ACCESS_REVOKED] stale'));
+        await settle();
+        emit('onOwnershipChanged', { standby: false });
+        await vi.advanceTimersByTimeAsync(300_000);
+        expect(h.listRemote).toHaveBeenCalledOnce();
+        emit('onControlTargetChanged', { enabled: true });
+        await settle();
+        expect(h.listRemote).toHaveBeenCalledTimes(2);
+      } finally {
+        stop();
+      }
+    });
+
+    it('backs off to five minutes and resets after success without a visibility bypass', async () => {
+      const h = harness();
+      h.listRemote.mockRejectedValue(new Error('timeout'));
+      const stop = start(h);
+      try {
+        await settle();
+        let calls = 1;
+        for (const delay of [5, 10, 20, 40, 80, 160, 300, 300, 5]) {
+          if (calls <= 8) {
+            listeners.get('hidden')?.(true);
+            listeners.get('hidden')?.(false);
+          }
+          await vi.advanceTimersByTimeAsync(delay * 1000 - 1);
+          expect(h.listRemote).toHaveBeenCalledTimes(calls);
+          if (calls === 8) h.listRemote.mockResolvedValue(EMPTY);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(h.listRemote).toHaveBeenCalledTimes(++calls);
+        }
+      } finally {
+        stop();
+      }
+    });
   });
 
   it('discovers a remote task through device-link, never the local DB', async () => {

@@ -1,10 +1,13 @@
 {
   "profileHandover": {
-    "WRITER_RESTART_REQUIRED": "Tutup sepenuhnya Cindy versi lama. Jika serah terima masih belum selesai, mulai ulang komputer lalu coba lagi.",
+    "WRITER_RESTART_REQUIRED": "Serah terima telah dicatat. Mulai ulang komputer sekali, lalu jalankan layanan latar belakang Cindy. Jika sudah memulai ulang, kirim kode di bawah ke tim dukungan.",
     "WRITER_UPGRADE_REQUIRED": "Perbarui Cindy, lalu buka kembali untuk menggunakan profil ini.",
     "HOST_PROFILE_ADOPTED": "Profil ini sekarang menggunakan layanan latar belakang Cindy. Tutup aplikasi lama dan buka klien Cindy yang sudah diperbarui.",
-    "WRITER_STILL_RUNNING": "Proses Cindy lain sedang menggunakan profil ini. Tutup sepenuhnya, lalu coba lagi.",
-    "HANDOVER_UNVERIFIED": "Cindy tidak dapat memverifikasi serah terima. Tutup aplikasi lama dan periksa lokasi profil sebelum mencoba lagi."
+    "WRITER_STILL_RUNNING": "Versi lama atau proses Cindy lain masih menggunakan profil ini. Tutup sepenuhnya, termasuk dari baki sistem, lalu coba lagi.",
+    "HANDOVER_UNVERIFIED": "Cindy tidak dapat memverifikasi folder profil atau layanan latar belakang. Simpan berkas, periksa lokasi profil, lalu kirim kode di bawah ke tim dukungan.",
+    "HOST_OFFLINE": "Layanan latar belakang Cindy tidak terhubung. Jalankan layanan di komputer ini, lalu buka Cindy.",
+    "HOST_BUSY": "Layanan latar belakang Cindy sedang dimulai atau sibuk. Coba lagi sebentar lagi. Jika tetap tidak merespons, kirim kode di bawah ke tim dukungan.",
+    "HANDOVER_PENDING": "Serah terima profil belum selesai. Jalankan layanan latar belakang Cindy dengan versi yang sama atau lebih baru untuk melanjutkan. Jangan kembali ke versi lama atau menghapus berkas secara manual."
   },
   "antigravityVerification": {
     "title": "Verifikasi akun Google-mu",
@@ -283,6 +286,7 @@
     "moved": "Tugas sudah dipindahkan",
     "failed": "Tugas tidak bisa dipindahkan. Hentikan tugasnya, periksa direktori tujuan, lalu coba lagi.",
     "otherComputers": "Lanjutkan di komputer lain",
+    "remoteAgentUnavailable": "Agent berjalan di komputer lain, jadi tugas lengkap belum bisa dipindahkan.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Pindahkan setelah giliran ini selesai",
@@ -372,6 +376,7 @@
       "MIGRATION_TASK_RUNNING": "Tugas mulai berjalan lagi. Pindahkan setelah giliran ini selesai.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "Tugas lain sedang memakai direktori ini. Hentikan dulu lalu coba lagi.",
       "MIGRATION_TASK_UNSUPPORTED": "Jenis atau status tugas ini saat ini tidak mendukung pemindahan ke komputer lain.",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "Agent berjalan di komputer lain, jadi tugas lengkap belum bisa dipindahkan.",
       "MIGRATION_NO_MEMORY": "Riwayat tugas terlalu besar untuk dipindahkan.",
       "MIGRATION_INCOMPLETE_CONTEXT": "Riwayat tugas lengkap tidak tersedia. Pemindahan dihentikan agar konteks tidak hilang.",
       "MIGRATION_EXTERNAL_LINK": "Proyek berisi tautan ke luar direktori atau rantai tautan yang belum didukung; berkas sumber tidak diubah.",
