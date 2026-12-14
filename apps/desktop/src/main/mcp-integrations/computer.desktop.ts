@@ -5,6 +5,7 @@ import { createComputerIdleReader, isKdeWaylandSession } from '../host-platform/
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { resolveDesktopOutboundProxy } from '../maker-host/outbound-proxy-resolver.js';
 import { createSharedPowerMonitorAdapter } from '../powerMonitorHub.js';
+import { acquireOverlayEscape } from '../overlayEscape.js';
 import { createComputerRuntime } from './computer.js';
 export type { ComputerDriverInstallResult, ComputerDriverUpdateCheck, ComputerDriverAutoUpdateOutcome, ComputerDriverAutoUpdateRecord, ComputerDriverPermissionGrantResult, ComputerMcpDepsOptions, ActivityTimeoutOptions, CuaDriverReleaseAsset, ComputerDriverUpdateProgress } from './computer.js';
 const sharedPowerMonitor = createSharedPowerMonitorAdapter<'lock-screen' | 'unlock-screen'>();
@@ -35,6 +36,7 @@ const computerRuntime = createComputerRuntime({
   },
   outboundFetch,
   resolveOutboundProxy: resolveDesktopOutboundProxy,
+  acquireOverlayEscape,
 });
 
 export function resetDesktopInputGuardStateForTests(): void {
@@ -74,6 +76,8 @@ export const {
   cancelComputerDriverPermissionGrant,
   grantComputerDriverPermissions,
   hasActiveComputerDriverOperations,
+  isComputerUsePausedByEscape,
+  resumeComputerUseForSession,
   USER_INPUT_ACTIVE_WINDOW_MS,
   seedDesktopScreenLocked,
   isDesktopScreenLocked,

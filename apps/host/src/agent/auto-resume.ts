@@ -52,6 +52,7 @@ export interface HostAutoResumePorts {
   readModelGroupInputMode?: (createOpts: object) => 'enabled' | 'disabled' | undefined;
   onTakeoverReleased?(sessionId: string, reason?: 'error-surfaced' | 'abandoned'): void;
   onSuppressedErrorSurfaced?(sessionId: string, detail?: unknown): void;
+  onUserTurnStart?(sessionId: string): void;
   isProfileHeld(): boolean;
   log: AutoResumeLog;
 }
@@ -150,6 +151,7 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
     return createUserMessageDurableWrite(explicitPorts<UserMessageDurableWritePorts>({
       autoResumeBookkeeping, silentStopAutoResumeGuard, interruptedTurnAutoResumeGuard,
       usageLimitAutoResume: { noteUserAction: () => {} },
+      onUserTurnStart: ports.onUserTurnStart,
       startFallbackTurn: startSessionRuntimeFallbackTurn,
       getProviderGroupService: () => null,
       enqueueDurableWrite: (label, write) => history.enqueueDurableWrite(label, scope => Promise.resolve()

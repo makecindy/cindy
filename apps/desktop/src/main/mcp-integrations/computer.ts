@@ -220,6 +220,8 @@ function withStandardDriverProgress(
     onProgress({ ...progress, download: reporter.snapshot() });
   };
 }
+export const COMPUTER_USE_ESCAPE_PRIORITY = -1;
+
 export interface ComputerRuntimePorts {
   downloadEdition: 'cn' | 'global' | 'dev';
   assertAvailable?(): void;
@@ -236,6 +238,8 @@ export interface ComputerRuntimePorts {
   outboundFetch: typeof fetch;
   resolveOutboundProxy(url: string): string | null | undefined | Promise<string | null | undefined>;
   isSecureTarget: NonNullable<ComputerMcpDeps['isSecureTarget']>;
+  acquireOverlayEscape?: (cancel: () => void, priority?: number) => (() => void) | null;
+  onEscapeStopped?: (sessionIds: readonly string[]) => void;
 }
 export function createComputerRuntime(ports: ComputerRuntimePorts) {
 const app = { getPath: ports.getPath };
@@ -3864,6 +3868,132 @@ let agentInputsInFlight = 0;
 let screenLockedByEvent: boolean | undefined;
 let powerMonitorHooked = false;
 
+type ActiveEscapeAction = {
+  sessionId: string;
+  controller: AbortController;
+  abortedByEscape: boolean;
+};
+
+const activeEscapeActions = new Set<ActiveEscapeAction>();
+const escapePausedSessions = new Set<string>();
+let releaseComputerUseEscape: (() => void) | null = null;
+
+function isBareEscapeKeyAction(name: ComputerMcpToolName, args: Record<string, unknown>): boolean {
+  if (name !== 'press_key') return false;
+  if (typeof args.key !== 'string' || !/^esc(?:ape)?$/i.test(args.key.trim())) return false;
+  return !Array.isArray(args.modifiers) || args.modifiers.length === 0;
+}
+
+function releaseEscapeShortcutIfIdle(): void {
+  if (activeEscapeActions.size > 0) return;
+  const release = releaseComputerUseEscape;
+  releaseComputerUseEscape = null;
+  if (!release) return;
+  try {
+    release();
+  } catch (err) {
+    logger.warn('failed to release Computer Use Escape shortcut', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+function createEscapePausedError(dispatched: boolean, alreadyPaused = false): ComputerDriverError {
+  const message = alreadyPaused
+    ? 'Computer Use input is paused because Escape was pressed; no input was sent. Tell the person what was already attempted or cannot be confirmed, and wait for them to explicitly resume Computer Use in a new message.'
+    : dispatched
+      ? 'Escape was pressed: further Computer Use input is blocked and paused for this task. An action already dispatched to the driver may have taken effect or partially completed; do not replay it. Tell the person what was attempted or cannot be confirmed, and wait for them to explicitly resume Computer Use in a new message.'
+      : 'Escape was pressed: Computer Use is paused before dispatch; no input was sent. Tell the person what was already done or skipped, and wait for them to explicitly resume Computer Use in a new message.';
+  return new ComputerDriverError(message, 'REQUEST_CANCELLED', dispatched);
+}
+
+function assertNotPausedByEscape(sessionId: string | null | undefined): void {
+  if (sessionId && escapePausedSessions.has(sessionId)) {
+    throw createEscapePausedError(false, true);
+  }
+}
+
+function onComputerUseEscape(): void {
+  if (activeEscapeActions.size === 0) {
+    releaseEscapeShortcutIfIdle();
+    return;
+  }
+  const snapshot = [...activeEscapeActions];
+  const affectedSessions = new Set<string>();
+  for (const action of snapshot) {
+    activeEscapeActions.delete(action);
+    action.abortedByEscape = true;
+    escapePausedSessions.add(action.sessionId);
+    affectedSessions.add(action.sessionId);
+  }
+  releaseEscapeShortcutIfIdle();
+  for (const action of snapshot) {
+    action.controller.abort(createEscapePausedError(false));
+  }
+  if (affectedSessions.size > 0) {
+    logger.info('computer use paused by Escape', {
+      sessionIds: [...affectedSessions],
+      abortedActions: snapshot.length,
+    });
+    ports.onEscapeStopped?.([...affectedSessions]);
+  }
+}
+
+function acquireEscapeActionScope(
+  sessionId: string,
+  callerSignal?: AbortSignal,
+): {
+  action: ActiveEscapeAction;
+  signal: AbortSignal;
+  release: () => void;
+} | null {
+  if (!ports.acquireOverlayEscape) return null;
+  if (!releaseComputerUseEscape) {
+    releaseComputerUseEscape = ports.acquireOverlayEscape(
+      onComputerUseEscape,
+      COMPUTER_USE_ESCAPE_PRIORITY,
+    );
+    if (!releaseComputerUseEscape) return null;
+  }
+  const controller = new AbortController();
+  const action: ActiveEscapeAction = {
+    sessionId,
+    controller,
+    abortedByEscape: false,
+  };
+  const onCallerAbort = () => {
+    controller.abort(callerSignal?.reason);
+  };
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort(callerSignal.reason);
+    } else {
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+  }
+  activeEscapeActions.add(action);
+  let released = false;
+  return {
+    action,
+    signal: controller.signal,
+    release: () => {
+      if (released) return;
+      released = true;
+      if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort);
+      activeEscapeActions.delete(action);
+      releaseEscapeShortcutIfIdle();
+    },
+  };
+}
+
+function isComputerUsePausedByEscape(sessionId: string): boolean {
+  return escapePausedSessions.has(sessionId);
+}
+
+function resumeComputerUseForSession(sessionId: string): void {
+  escapePausedSessions.delete(sessionId);
+}
+
 const HID_SYNTHESIZING_TOOLS: ReadonlySet<string> = new Set([
   'click', 'double_click', 'right_click', 'drag', 'type_text', 'press_key', 'hotkey', 'scroll',
 ]);
@@ -3895,6 +4025,9 @@ function resetDesktopInputGuardStateForTests(): void {
   lastAgentInputEndedAt = 0;
   agentInputsInFlight = 0;
   screenLockedByEvent = undefined;
+  escapePausedSessions.clear();
+  activeEscapeActions.clear();
+  releaseEscapeShortcutIfIdle();
 }
 
 const onScreenLocked = () => { screenLockedByEvent = true; };
@@ -3985,8 +4118,10 @@ async function callComputerDriverTool(
 ): Promise<unknown> {
   const targetError = computerPointerTargetError(name, args);
   if (targetError) throw new ComputerDriverError(targetError, 'INVALID_ARGS');
-  if (getComputerTool(name)?.readOnly !== true) ports.assertInputAvailable?.();
+  const isMutatingTool = getComputerTool(name)?.readOnly !== true;
+  if (isMutatingTool) ports.assertInputAvailable?.();
   const sessionId = readSessionIdFromContext(context);
+  if (isMutatingTool) assertNotPausedByEscape(sessionId);
   const revision = desktopInputRevision();
   let observations = sessionId ? inputObservations.get(sessionId) : undefined;
   if (sessionId && !observations) {
@@ -4071,18 +4206,27 @@ async function callComputerDriverToolImpl(
   assertInputCurrent: () => void = () => {},
   prepareIdleIfExpired?: () => Promise<void> | void,
 ): Promise<unknown> {
-  const signal = context?.signal;
-  signal?.throwIfAborted();
+  const callerSignal = context?.signal;
+  callerSignal?.throwIfAborted();
   assertComputerDriverToolDispatchAvailable();
   const sessionId = readSessionIdFromContext(context);
   if (!sessionId) {
     throw new ComputerDriverError(`Computer Use tool calls require an active ${BRAND_NAME} session.`);
   }
+  const isMutatingTool = getComputerTool(name)?.readOnly !== true;
+  if (isMutatingTool) assertNotPausedByEscape(sessionId);
+  const escapeScope = isMutatingTool && !isBareEscapeKeyAction(name, args)
+    ? acquireEscapeActionScope(sessionId, callerSignal)
+    : null;
+  const signal = escapeScope?.signal ?? callerSignal;
   const sessionCloseVersion = getCuaMcpSessionCloseVersion(sessionId);
   const assertActiveSync = () => {
     signal?.throwIfAborted();
     context?.assertCurrent?.();
-    if (getComputerTool(name)?.readOnly !== true) ports.assertInputAvailable?.();
+    if (isMutatingTool) {
+      assertNotPausedByEscape(sessionId);
+      ports.assertInputAvailable?.();
+    }
     assertInputCurrent();
     assertComputerDriverToolDispatchAvailable();
     if (getCuaMcpSessionCloseVersion(sessionId) !== sessionCloseVersion) {
@@ -4099,6 +4243,7 @@ async function callComputerDriverToolImpl(
     }
     assertActiveSync();
   };
+  try {
   const rawArgs = args ?? {};
   const { session_goal: sessionGoal, ...operationArgs } = rawArgs;
   if (!cuaDriverSessionNames.has(sessionId)) {
@@ -4123,6 +4268,7 @@ async function callComputerDriverToolImpl(
     entry = await getCuaMcpSession(sessionId, signal);
   } catch (err) {
     cleanupManagedWindowScreenshot();
+    if (escapeScope?.action.abortedByEscape) throw createEscapePausedError(false);
     throw err;
   }
   let driverArgs: Record<string, unknown>;
@@ -4142,7 +4288,7 @@ async function callComputerDriverToolImpl(
     if (activeBeforeDispatch) await activeBeforeDispatch;
     const invoke = () => callCuaMcpToolWithTypeTextChunks(entry, name, driverArgs, timeoutMs, signal, assertActive,
       () => cleanupCuaMcpSessionAfterError(sessionId, entry), () => { inputDispatched = true; });
-    const result = getComputerTool(name)?.readOnly === true ? await invoke()
+    const result = !isMutatingTool ? await invoke()
       : await withAgentDesktopInput(async () => {
         for (const [otherSessionId, observation] of inputObservations) {
           if (otherSessionId === sessionId) continue;
@@ -4156,6 +4302,9 @@ async function callComputerDriverToolImpl(
           if (observation) observation.desktopCapture = undefined;
         }
       }, { signal, assertCurrent: assertActive });
+    if (escapeScope?.action.abortedByEscape) {
+      throw createEscapePausedError(inputDispatched);
+    }
     if (
       managedWindowScreenshotPath
       && (
@@ -4177,15 +4326,20 @@ async function callComputerDriverToolImpl(
     if (signal?.aborted) {
       cleanupManagedWindowScreenshot();
       if (inputDispatched) await cleanupCuaMcpSessionAfterError(sessionId, entry).catch(() => undefined);
-      throw Object.assign(new ComputerDriverError(
-        inputDispatched ? 'Computer Use cancelled. An action already dispatched may have taken effect; observe before acting again.'
-          : 'Computer Use cancelled before dispatch; no input was sent.',
-        'REQUEST_CANCELLED', inputDispatched && getComputerTool(name)?.readOnly !== true),
-      { inputProgress: (err as { inputProgress?: unknown })?.inputProgress });
+      const error = escapeScope?.action.abortedByEscape
+        ? createEscapePausedError(inputDispatched)
+        : new ComputerDriverError(
+            inputDispatched ? 'Computer Use cancelled. An action already dispatched may have taken effect; observe before acting again.'
+              : 'Computer Use cancelled before dispatch; no input was sent.',
+            'REQUEST_CANCELLED', inputDispatched && isMutatingTool,
+          );
+      throw Object.assign(error, {
+        inputProgress: (err as { inputProgress?: unknown })?.inputProgress,
+      });
     }
     if (shouldCleanupCuaMcpSessionAfterError(err)) {
       const cleanup = cleanupCuaMcpSessionAfterError(sessionId, entry);
-      if (getComputerTool(name)?.readOnly !== true) {
+      if (isMutatingTool) {
         cleanupManagedWindowScreenshot();
         await cleanup.catch(() => undefined);
         if (isDriverDisconnectedBeforeSend(err)) {
@@ -4261,6 +4415,9 @@ async function callComputerDriverToolImpl(
     cleanupManagedWindowScreenshot();
     return tryWindowsWin32Fallback(name, rawArgs, err);
   }
+  } finally {
+    escapeScope?.release();
+  }
 }
 
 async function cleanupComputerDriverSessionEntry(sessionId: string, entry: CuaMcpSessionEntry): Promise<void> {
@@ -4297,6 +4454,11 @@ function cleanupComputerDriverSession(sessionId: string): Promise<void> {
   retireDesktopScreenshots(sessionId);
   retireWindowScreenshots(sessionId);
   inputObservations.delete(sessionId);
+  escapePausedSessions.delete(sessionId);
+  for (const action of activeEscapeActions) {
+    if (action.sessionId === sessionId) activeEscapeActions.delete(action);
+  }
+  releaseEscapeShortcutIfIdle();
   cuaMcpSessionCursorCapabilities.delete(sessionId);
   markCuaMcpSessionClosed(sessionId);
   const entry = cuaMcpSessions.get(sessionId);
@@ -4338,6 +4500,9 @@ async function cleanupActiveComputerDriverSessions(): Promise<void> {
 
 async function cleanupAllComputerDriverSessions(): Promise<void> {
   inputObservations.clear();
+  escapePausedSessions.clear();
+  activeEscapeActions.clear();
+  releaseEscapeShortcutIfIdle();
   staleWindowScreenshotsSwept = false;
   stopPermissionGrantFlow('cleanup');
   clearProcessSnapshotCache();
@@ -4399,5 +4564,5 @@ async function dispose(): Promise<void> {
   powerMonitorHooked = false;
   await cleanupAllComputerDriverSessions();
 }
-return { dispose, getComputerDriverAppBundlePath, resetComputerDriverPermissionProbeCacheForTests, isComputerDriverPermissionProbePaused, pauseComputerDriverPermissionProbe, resumeComputerDriverPermissionProbe, isInstallLockHolderAlive, clearStaleCuaInstallLock, sampleInstallProcessTree, runProcessWithActivityTimeout, installIdleTimeoutForPlatform, buildCuaInstallerProxyEnv, listComputerWindowsForAtMention, resetAtMentionWindowCacheForTests, getComputerDriverStatus, installComputerDriver, extractDriverSemver, compareSemver, resolveCuaDriverHostArch, getCuaDriverReleaseAssetName, resetComputerDriverUpdateStateForTests, checkComputerDriverUpdate, extractCurlOutputPath, matchAssetSizeByFilename, updateComputerDriver, autoUpdateComputerDriver, isComputerDriverBackgroundUpdateInstalling, getComputerDriverAppIcon, resetComputerDriverAppIconCacheForTests, cancelComputerDriverPermissionGrant, grantComputerDriverPermissions, hasActiveComputerDriverOperations, USER_INPUT_ACTIVE_WINDOW_MS, resetDesktopInputGuardStateForTests, seedDesktopScreenLocked, isDesktopScreenLocked, msSinceForeignDesktopInput, setPhysicalInputShielded, assertNoRecentUserInput, callComputerDriverTool, cleanupComputerDriverSession, cleanupAllComputerDriverSessions, getComputerMcpDeps };
+return { dispose, getComputerDriverAppBundlePath, resetComputerDriverPermissionProbeCacheForTests, isComputerDriverPermissionProbePaused, pauseComputerDriverPermissionProbe, resumeComputerDriverPermissionProbe, isInstallLockHolderAlive, clearStaleCuaInstallLock, sampleInstallProcessTree, runProcessWithActivityTimeout, installIdleTimeoutForPlatform, buildCuaInstallerProxyEnv, listComputerWindowsForAtMention, resetAtMentionWindowCacheForTests, getComputerDriverStatus, installComputerDriver, extractDriverSemver, compareSemver, resolveCuaDriverHostArch, getCuaDriverReleaseAssetName, resetComputerDriverUpdateStateForTests, checkComputerDriverUpdate, extractCurlOutputPath, matchAssetSizeByFilename, updateComputerDriver, autoUpdateComputerDriver, isComputerDriverBackgroundUpdateInstalling, getComputerDriverAppIcon, resetComputerDriverAppIconCacheForTests, cancelComputerDriverPermissionGrant, grantComputerDriverPermissions, hasActiveComputerDriverOperations, isComputerUsePausedByEscape, resumeComputerUseForSession, USER_INPUT_ACTIVE_WINDOW_MS, resetDesktopInputGuardStateForTests, seedDesktopScreenLocked, isDesktopScreenLocked, msSinceForeignDesktopInput, setPhysicalInputShielded, assertNoRecentUserInput, callComputerDriverTool, cleanupComputerDriverSession, cleanupAllComputerDriverSessions, getComputerMcpDeps };
 }

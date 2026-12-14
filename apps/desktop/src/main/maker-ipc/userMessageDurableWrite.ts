@@ -19,6 +19,7 @@ export interface UserMessageDurableWritePorts {
   silentStopAutoResumeGuard: Pick<SilentStopAutoResumeGuard, 'noteUserSend'>;
   interruptedTurnAutoResumeGuard: Pick<InterruptedTurnAutoResumeGuard, 'noteUserSend' | 'noteAutomaticTurn'>;
   usageLimitAutoResume: { noteUserAction(sessionId: string): void };
+  onUserTurnStart?(sessionId: string): void;
   startFallbackTurn(sessionId: string): void;
   getProviderGroupService(): { noteUserAction(sessionId: string, ownReconnectRecoverySignal?: AbortSignal): void } | null | undefined;
   enqueueDurableWrite<T>(label: string, write: (ownerScope: DurableWriteOwnerScope) => Promise<T>): Promise<T>;
@@ -36,7 +37,7 @@ export function autoResumeAttemptTokenFromAgentMeta(agentMeta: unknown): number 
 }
 
 export function createUserMessageDurableWrite({
-  autoResumeBookkeeping, silentStopAutoResumeGuard, interruptedTurnAutoResumeGuard, usageLimitAutoResume, startFallbackTurn,
+  autoResumeBookkeeping, silentStopAutoResumeGuard, interruptedTurnAutoResumeGuard, usageLimitAutoResume, onUserTurnStart, startFallbackTurn,
   getProviderGroupService, enqueueDurableWrite, getLastAssistantTranscriptUuid, getSessionDbAgentKind, createDbMessage,
 }: UserMessageDurableWritePorts): UserMessageDurableWrite {
   return async (sessionId, message, { ownReconnectRecoverySignal, ...opts } = {}) => {
@@ -60,6 +61,7 @@ export function createUserMessageDurableWrite({
       } else {
         interruptedTurnAutoResumeGuard.noteUserSend(sessionId);
         usageLimitAutoResume.noteUserAction(sessionId);
+        onUserTurnStart?.(sessionId);
         getProviderGroupService()?.noteUserAction(sessionId, ownReconnectRecoverySignal);
       }
     }

@@ -97,6 +97,7 @@ export function createHostPlatformTools(options: {
     isSecureTarget: async () => { throw new Error('HOST_SECURE_INPUT_PROBE_UNAVAILABLE'); },
   });
   const registry = createPluginRegistry();
+  const computerUserTurnEpochs = new Map<string, number>();
   const rawBrowserDeps = browser.getBrowserMcpDeps();
   const runtime = rawBrowserDeps.getRuntime();
   const browserDeps = guardMethods({ ...rawBrowserDeps,
@@ -114,7 +115,17 @@ export function createHostPlatformTools(options: {
       callTool: async (name: string, args: Record<string, unknown>, context?: any) => {
         if (context?.agentKind !== 'codex' && !registry.isEnabled('computer')) throw Error('COMPUTER_USE_DISABLED');
         const { signal, ...metadata } = context ?? {};
-        return options.client!.call({ method: 'computer.call', name, args, context: metadata }, { signal, sessionId: metadata.sessionId });
+        const sessionId = typeof metadata.sessionId === 'string' && metadata.sessionId.trim() ? metadata.sessionId.trim() : undefined;
+        return options.client!.call(
+          {
+            method: 'computer.call',
+            name,
+            args,
+            context: metadata,
+            ...(sessionId ? { userTurnEpoch: computerUserTurnEpochs.get(sessionId) ?? 0 } : {}),
+          },
+          { signal, sessionId: metadata.sessionId },
+        );
       },
       isSecureTarget: async (target: any) => options.client!.call({ method: 'computer.secureTarget', target }) as Promise<boolean>,
       describeDesktop: async () => options.client!.call({ method: 'computer.describe' }) as Promise<any>,
@@ -137,8 +148,15 @@ export function createHostPlatformTools(options: {
     },
     computer,
     browserSettings: guardMethods(browser.createBrowserSettingsHandlers(check)),
+    resumeComputerSession(id: string) {
+      const sessionId = id.trim();
+      if (!sessionId) return;
+      computer.resumeComputerUseForSession(sessionId);
+      computerUserTurnEpochs.set(sessionId, (computerUserTurnEpochs.get(sessionId) ?? 0) + 1);
+    },
     async closeSession(id: string) {
       browser.clearUserBrowserMarksForSession(id);
+      computerUserTurnEpochs.delete(id.trim());
       if (options.client) {
         check();
         await options.client.cleanupSession(id, { method: 'computer.closeSession', sessionId: id });
@@ -148,6 +166,7 @@ export function createHostPlatformTools(options: {
     close() {
       return closing ??= (async () => {
         closed = true;
+        computerUserTurnEpochs.clear();
         await preparing?.catch(() => {});
         const results = await Promise.allSettled([browser.disposeBrowserRuntime(), computer.dispose()]);
         try { await monitor?.close(); } finally { events.removeAllListeners(); }

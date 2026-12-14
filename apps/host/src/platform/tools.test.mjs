@@ -246,3 +246,30 @@ for (const frozen of [false, true]) for (const probe of [false, true]) {
     assert.equal(dispatched, 0);
   });
 }
+
+test('delegated computer calls carry a monotonic userTurnEpoch bumped by resumeComputerSession (#14102)', async t => {
+  const gate = createPlatformClientHandoff({ assertCurrent() {} });
+  t.after(() => gate.close());
+  const calls = [];
+  gate.attach({ id: 'client-esc', pid: 42, call: async op => { calls.push(op); return { ok: true }; }, canDetach: async () => true, resume: async () => true });
+  const f = await fixture(t, 'user-browser', gate);
+  const provider = f.tools.providers.find(p => p.name === 'cindy_computer');
+  const { instance } = provider.toClaudeSdkConfig({ sessionId: 'task-esc', agentKind: 'codex' });
+  const client = new Client({ name: 'computer-esc-test', version: '1' });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await Promise.all([client.connect(a), instance.connect(b)]);
+  t.after(async () => { await client.close(); await instance.close(); });
+
+  const listWindows = () => client.callTool({ name: 'call_tool', arguments: { name: 'list_windows', args: {} } });
+
+  await listWindows();
+  assert.equal(calls.at(-1).userTurnEpoch, 0);
+
+  f.tools.resumeComputerSession('task-esc');
+  await listWindows();
+  assert.equal(calls.at(-1).userTurnEpoch, 1);
+
+  await f.tools.closeSession('task-esc');
+  await listWindows();
+  assert.equal(calls.at(-1).userTurnEpoch, 0);
+});

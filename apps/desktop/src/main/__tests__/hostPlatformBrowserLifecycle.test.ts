@@ -10,6 +10,8 @@ const f = vi.hoisted(() => ({
   inputPauseResult: null as { release: ReturnType<typeof vi.fn> } | null,
   inputPauseError: null as Error | null,
   inputPauseCalls: 0,
+  computerCallTool: vi.fn(async () => ({ ok: true })),
+  resumeComputerUseForSession: vi.fn(),
 }));
 vi.mock('electron', () => ({ app: { on() {}, once() {}, removeListener() {} }, webContents: { getAllWebContents: () => [] } }));
 vi.mock('ws', () => ({ WebSocket: class extends EventEmitter {
@@ -26,9 +28,10 @@ vi.mock('../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'scope', is
 vi.mock('../plugin-contributions/host.js', () => ({ contributionTransferStatus: vi.fn() }));
 vi.mock('../plugin-publisher/host.js', () => ({ readOwnedPublisherTransfer: vi.fn() }));
 vi.mock('../mcp-integrations/computer.desktop.js', () => ({
-  getComputerMcpDeps: () => ({}),
+  getComputerMcpDeps: () => ({ callTool: f.computerCallTool }),
   cleanupComputerDriverSession: vi.fn(),
   hasActiveComputerDriverOperations: () => f.driverOpsActive,
+  resumeComputerUseForSession: (sessionId: string) => f.resumeComputerUseForSession(sessionId),
 }));
 vi.mock('../computer-permission-guide/window.js', () => ({
   isComputerPermissionGuideActive: () => f.permissionGuideActive,
@@ -138,6 +141,27 @@ describe('client embedded browser lifecycle', () => {
       f.inputPauseError = null;
       await client.close();
       resetComputerDriverMaintenanceLeaseForTests();
+    }
+  });
+
+  it('resumes an Escape-paused computer session only when userTurnEpoch advances (#14102)', async () => {
+    f.computerCallTool.mockClear();
+    f.resumeComputerUseForSession.mockClear();
+    const client = connectHostPlatformClient({ baseUrl: 'http://127.0.0.1:1', token: 'fixture', instanceId: 'host' });
+    const signal = new AbortController().signal;
+    try {
+      await f.execute({ method: 'identity', ownerId: 'owner' }, signal);
+      await f.execute({ method: 'computer.call', name: 'click', args: { pid: 1, x: 1, y: 1 }, context: { sessionId: 'task-1' }, userTurnEpoch: 0 }, signal);
+      await f.execute({ method: 'computer.call', name: 'click', args: { pid: 1, x: 2, y: 2 }, context: { sessionId: 'task-1' }, userTurnEpoch: 0 }, signal);
+      expect(f.resumeComputerUseForSession).not.toHaveBeenCalled();
+
+      await f.execute({ method: 'computer.call', name: 'click', args: { pid: 1, x: 3, y: 3 }, context: { sessionId: 'task-1' }, userTurnEpoch: 1 }, signal);
+      expect(f.resumeComputerUseForSession).toHaveBeenCalledExactlyOnceWith('task-1');
+
+      await f.execute({ method: 'computer.call', name: 'click', args: { pid: 1, x: 4, y: 4 }, context: { sessionId: 'task-1' }, userTurnEpoch: 1 }, signal);
+      expect(f.resumeComputerUseForSession).toHaveBeenCalledTimes(1);
+    } finally {
+      await client.close();
     }
   });
 });

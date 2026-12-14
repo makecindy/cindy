@@ -56,6 +56,7 @@ export interface HostCoordinatorQueueDeps {
   }>;
   persistMessage?: Deps['createUserMessage'];
   touchUserSend?: Deps['touchUserSend'];
+  onUserTurnStart?(sessionId: string): void;
   interactions?: { pending(sessionId: string): unknown[] | undefined } | null;
   hasAssistantProgressAfter?: Deps['hasAssistantProgressAfter'];
   getRecoveryContextSnapshot?: Deps['getRecoveryContextSnapshot'];
@@ -360,6 +361,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
         ctx.rollover()?.cancelRecovery(id);
         ctx.autoResume.silentStopAutoResumeGuard.noteUserSend(id);
         ctx.autoResume.interruptedTurnAutoResumeGuard.noteUserSend(id);
+        deps.onUserTurnStart?.(id);
       }
     },
     onUserEnqueue: id => {

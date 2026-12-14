@@ -2576,6 +2576,7 @@ const inputQueue = createInputQueue({
   ensureAttachedWorktreeReady: ensureHostAttachedWorktreeReady,
   memoryReceipts,
   onTurnDone: hostTaskSummary.turnDone,
+  onUserTurnStart: (id: string) => platformTools?.resumeComputerSession(id),
   beforeProfileReopen: () => {
     const ownerId = getActiveAppSession().dataOwnerId;
     if (makerMemory && ownerId) refreshHostMakerMemorySettings(makerMemory, profileDir, ownerId);

@@ -53,6 +53,31 @@ describe('user message durable write', () => {
     await expect(f.write('s1', { clientId: 'c3', role: 'user', content: '继续', agentMeta: meta } as never)).rejects.toThrow('disk full');
     expect(f.calls).toEqual(['register:3:c3', 'release:3:c3']);
   });
+
+  it('notifies onUserTurnStart only for explicit manual user messages (#14102)', async () => {
+    const onUserTurnStart = vi.fn();
+    const write = createUserMessageDurableWrite({
+      autoResumeBookkeeping: { registerPendingOutcome: vi.fn(), releasePendingOutcome: vi.fn() },
+      silentStopAutoResumeGuard: { noteUserSend: vi.fn() },
+      interruptedTurnAutoResumeGuard: { noteUserSend: vi.fn(), noteAutomaticTurn: vi.fn() },
+      usageLimitAutoResume: { noteUserAction: vi.fn() },
+      onUserTurnStart,
+      startFallbackTurn: vi.fn(),
+      getProviderGroupService: () => null,
+      enqueueDurableWrite: vi.fn(async (_label, run) => run('owner' as never)),
+      getLastAssistantTranscriptUuid: () => 'anchor',
+      getSessionDbAgentKind: () => 'codex' as const,
+      createDbMessage: vi.fn(async () => ({ id: 'row' })) as never,
+    } as never);
+
+    await write('s1', { clientId: 'c-auto', role: 'user', content: '继续', agentMeta: { autoResume: true, autoResumeInfo: { sessionTotal: 1 } } } as never);
+    await write('s1', { clientId: 'c-sched', role: 'user', content: 'scheduled', agentMeta: { origin: { kind: 'scheduler' } } } as never);
+    await write('s1', { clientId: 'c-orca', role: 'user', content: 'orca', agentMeta: { origin: { kind: 'orca' } } } as never);
+    expect(onUserTurnStart).not.toHaveBeenCalled();
+
+    await write('s1', { clientId: 'c-manual', role: 'user', content: 'continue computer use' } as never);
+    expect(onUserTurnStart).toHaveBeenCalledExactlyOnceWith('s1');
+  });
 });
 
 describe('shared reconnect at the durable user write boundary', () => {

@@ -641,6 +641,7 @@ import {
   installComputerDriver,
   isComputerDriverBackgroundUpdateInstalling,
   pauseComputerDriverPermissionProbe,
+  resumeComputerUseForSession,
   updateComputerDriver,
 } from '../mcp-integrations/computer.desktop.js';
 import {
@@ -23251,6 +23252,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         networkRecoveryAutoResume.noteUserAction(sessionId);
       },
     },
+    onUserTurnStart: resumeComputerUseForSession,
     startFallbackTurn: startSessionRuntimeFallbackTurn,
     getProviderGroupService: () => providerGroupService,
     enqueueDurableWrite, getLastAssistantTranscriptUuid, getSessionDbAgentKind, createDbMessage,
@@ -25284,6 +25286,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         failPendingSchedulerAutoResume(sessionId);
         silentStopAutoResumeGuard.noteUserSend(sessionId);
         interruptedTurnAutoResumeGuard.noteUserSend(sessionId);
+        resumeComputerUseForSession(sessionId);
         providerGroupService?.noteUserAction(sessionId);
       }
       publishUiContinuation(sessionId, clientId);

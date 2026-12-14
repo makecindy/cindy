@@ -18,6 +18,7 @@ import * as inputOwnership from '../../remote-desktop/inputOwnership';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { runPluginHostToolCall } from '../hostToolCaller.js';
 import { readComputerStatusForSettings } from '../../maker-ipc/computerStatusHandler.js';
+import { acquireOverlayEscape } from '../../overlayEscape.js';
 import '../../input-handoff/macDriver.js';
 
 const {
@@ -124,6 +125,18 @@ const powerMonitorState = vi.hoisted(() => ({
   listeners: new Map<string, () => void>(),
 }));
 
+const globalShortcutState = vi.hoisted(() => {
+  const callbacks = new Map<string, () => void>();
+  const register = vi.fn((accelerator: string, callback: () => void) => {
+    callbacks.set(accelerator, callback);
+    return true;
+  });
+  const unregister = vi.fn((accelerator: string) => {
+    callbacks.delete(accelerator);
+  });
+  return { callbacks, register, unregister };
+});
+
 vi.mock('electron', () => ({
   app: {
     getAppPath: () => fileURLToPath(new URL('../../../../', import.meta.url)),
@@ -134,6 +147,10 @@ vi.mock('electron', () => ({
     getSystemIdleState: () => powerMonitorState.idleState,
     on: (event: string, listener: () => void) => { powerMonitorState.listeners.set(event, listener); },
   },
+  globalShortcut: {
+    register: globalShortcutState.register,
+    unregister: globalShortcutState.unregister,
+  },
 }));
 
 import {
@@ -142,6 +159,8 @@ import {
   checkComputerDriverUpdate,
   cleanupAllComputerDriverSessions,
   cleanupComputerDriverSession,
+  isComputerUsePausedByEscape,
+  resumeComputerUseForSession,
   compareSemver,
   buildCuaInstallerProxyEnv,
   extractDriverSemver,
@@ -605,6 +624,8 @@ describe('computer mcp integration', () => {
     await cleanupAllComputerDriverSessions();
     resetComputerDriverPermissionProbeCacheForTests();
     resetAtMentionWindowCacheForTests();
+    globalShortcutState.register.mockClear();
+    globalShortcutState.unregister.mockClear();
     existsSyncMock.mockReset().mockReturnValue(false);
     spawnMock.mockReset();
     driverStdinWrites.length = 0;
@@ -2182,8 +2203,9 @@ describe('computer mcp integration', () => {
     const controller = new AbortController();
     mcpCallToolMock.mockImplementation(({ name }, _schema, options) => {
       if (name === 'type_text') {
-        expect(options.signal).toBe(controller.signal);
+        expect(options.signal.aborted).toBe(false);
         controller.abort();
+        expect(options.signal.aborted).toBe(true);
       }
       return { structuredContent: { ok: true, effect: 'confirmed' } };
     });
@@ -2330,6 +2352,184 @@ describe('computer mcp integration', () => {
     expect(mcpCallToolMock.mock.calls.some(([call]) => call.name === 'launch_app' || call.name === 'end_session')).toBe(false);
     pending.resolve({ structuredContent: { ok: true } });
     await active;
+  });
+
+  describe('Computer Use Escape stop (#14102)', () => {
+    function pressGlobalEscape(): void {
+      const handler = globalShortcutState.callbacks.get('Escape');
+      if (!handler) throw new Error('expected Escape shortcut to be registered');
+      handler();
+    }
+
+    it('stops chunked typing mid-flight on Escape, blocks subsequent input until user resumes, allows observation, and unregisters Escape when idle', async () => {
+      const target = { pid: 123, window_id: 7 };
+      const context = { sessionId: 'esc-typing-session' };
+      const firstChunk = createDeferred<unknown>();
+      let firstChunkSignal: AbortSignal | undefined;
+      mcpCallToolMock.mockImplementation(({ name }, _schema, options) => {
+        if (name === 'type_text') {
+          firstChunkSignal = options?.signal;
+          return firstChunk.promise;
+        }
+        return { structuredContent: { ok: true, effect: 'confirmed' } };
+      });
+
+      const typing = callComputerDriverTool('type_text', { ...target, text: 'a'.repeat(850) }, context);
+      const typingRejection = typing.catch((err) => err);
+      await waitForCondition(() => mcpCallToolMock.mock.calls.some(([call]) => call.name === 'type_text'));
+
+      expect(globalShortcutState.callbacks.has('Escape')).toBe(true);
+      expect(firstChunkSignal?.aborted).toBe(false);
+
+      pressGlobalEscape();
+
+      expect(firstChunkSignal?.aborted).toBe(true);
+      expect(globalShortcutState.callbacks.has('Escape')).toBe(false);
+      expect(isComputerUsePausedByEscape(context.sessionId)).toBe(true);
+
+      firstChunk.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      const err = (await typingRejection) as Error & { code?: string; outcomeUnknown?: boolean; inputProgress?: unknown };
+      expect(err).toMatchObject({
+        code: 'REQUEST_CANCELLED',
+        outcomeUnknown: true,
+        inputProgress: { completed_chars: 0, attempted_chars: 400, remaining_chars: 450 },
+      });
+      expect(String(err.message)).toMatch(/Escape/i);
+      expect(String(err.message)).toMatch(/may have taken effect|partially completed/i);
+      expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'type_text')).toHaveLength(1);
+
+      globalShortcutState.register.mockClear();
+      const blockedClick = (await callComputerDriverTool('click', { ...target, x: 10, y: 20 }, context)
+        .catch((clickErr) => clickErr)) as Error & { code?: string; outcomeUnknown?: boolean };
+      expect(blockedClick).toMatchObject({ code: 'REQUEST_CANCELLED', outcomeUnknown: false });
+      expect(String(blockedClick.message)).toMatch(/no input was sent/i);
+      expect(mcpCallToolMock.mock.calls.some(([call]) => call.name === 'click')).toBe(false);
+      expect(globalShortcutState.register).not.toHaveBeenCalled();
+
+      const observed = await callComputerDriverTool('get_window_state', target, context);
+      expect(observed).toMatchObject({ ok: true });
+      expect(globalShortcutState.register).not.toHaveBeenCalled();
+
+      resumeComputerUseForSession(context.sessionId);
+      expect(isComputerUsePausedByEscape(context.sessionId)).toBe(false);
+
+      await callComputerDriverTool('get_window_state', target, context);
+      const resumedClick = await callComputerDriverTool('click', { ...target, x: 10, y: 20 }, context);
+      expect(resumedClick).toMatchObject({ ok: true });
+      expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'click')).toHaveLength(1);
+      expect(globalShortcutState.callbacks.has('Escape')).toBe(false);
+    });
+
+    it('aborts an in-flight drag and a queued click with distinct honesty while leaving unrelated sessions unpaused', async () => {
+      const target = { pid: 123, window_id: 7 };
+      const activeSession = { sessionId: 'esc-drag-session' };
+      const otherSession = { sessionId: 'esc-other-session' };
+      const dragDeferred = createDeferred<unknown>();
+      mcpCallToolMock.mockImplementation(({ name }) => {
+        if (name === 'drag') return dragDeferred.promise;
+        return { structuredContent: { ok: true, effect: 'confirmed' } };
+      });
+
+      const dragCall = callComputerDriverTool(
+        'drag',
+        { ...target, from_x: 10, from_y: 10, to_x: 80, to_y: 80 },
+        activeSession,
+      );
+      const dragErrPromise = dragCall.catch((err) => err);
+      await waitForCondition(() => mcpCallToolMock.mock.calls.some(([call]) => call.name === 'drag'));
+
+      const queuedClick = callComputerDriverTool('click', { ...target, x: 30, y: 40 }, activeSession);
+      const queuedErrPromise = queuedClick.catch((err) => err);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      pressGlobalEscape();
+      dragDeferred.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+
+      const [dragErr, queuedErr] = (await Promise.all([dragErrPromise, queuedErrPromise])) as Array<
+        Error & { code?: string; outcomeUnknown?: boolean }
+      >;
+      expect(dragErr).toMatchObject({ code: 'REQUEST_CANCELLED', outcomeUnknown: true });
+      expect(String(dragErr.message)).toMatch(/may have taken effect|partially completed/i);
+      expect(queuedErr).toMatchObject({ code: 'REQUEST_CANCELLED', outcomeUnknown: false });
+      expect(String(queuedErr.message)).toMatch(/before dispatch; no input was sent/i);
+      expect(mcpCallToolMock.mock.calls.some(([call]) => call.name === 'end_session')).toBe(true);
+      expect(mcpCallToolMock.mock.calls.some(([call]) => call.name === 'click')).toBe(false);
+      expect(isComputerUsePausedByEscape(activeSession.sessionId)).toBe(true);
+      expect(isComputerUsePausedByEscape(otherSession.sessionId)).toBe(false);
+
+      await callComputerDriverTool('get_window_state', target, otherSession);
+      await expect(
+        callComputerDriverTool('click', { ...target, x: 5, y: 5 }, otherSession),
+      ).resolves.toMatchObject({ ok: true });
+      expect(globalShortcutState.callbacks.has('Escape')).toBe(false);
+    });
+
+    it('preserves higher-priority screenshot (10) and voice (0) Escape precedence over Computer Use (-1)', async () => {
+      const target = { pid: 123, window_id: 7 };
+      const context = { sessionId: 'esc-priority-session' };
+      const typingDeferred = createDeferred<unknown>();
+      mcpCallToolMock.mockImplementation(({ name }) => {
+        if (name === 'type_text') return typingDeferred.promise;
+        return { structuredContent: { ok: true, effect: 'confirmed' } };
+      });
+
+      const voice = vi.fn(() => releaseVoice());
+      const releaseVoice = acquireOverlayEscape(voice, 0)!;
+      const screenshot = vi.fn(() => releaseScreenshot());
+      const releaseScreenshot = acquireOverlayEscape(screenshot, 10)!;
+
+      const typing = callComputerDriverTool('type_text', { ...target, text: 'hello' }, context);
+      const typingErrPromise = typing.catch((err) => err);
+      await waitForCondition(() => mcpCallToolMock.mock.calls.some(([call]) => call.name === 'type_text'));
+
+      pressGlobalEscape();
+      expect(screenshot).toHaveBeenCalledTimes(1);
+      expect(voice).not.toHaveBeenCalled();
+      expect(isComputerUsePausedByEscape(context.sessionId)).toBe(false);
+
+      pressGlobalEscape();
+      expect(voice).toHaveBeenCalledTimes(1);
+      expect(isComputerUsePausedByEscape(context.sessionId)).toBe(false);
+
+      pressGlobalEscape();
+      expect(isComputerUsePausedByEscape(context.sessionId)).toBe(true);
+      expect(globalShortcutState.callbacks.has('Escape')).toBe(false);
+
+      typingDeferred.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      await expect(typingErrPromise).resolves.toMatchObject({ code: 'REQUEST_CANCELLED', outcomeUnknown: true });
+    });
+
+    it('does not hold global Escape for read-only observations or bare press_key Escape, and clears pause on session cleanup', async () => {
+      const target = { pid: 123, window_id: 7 };
+      const context = { sessionId: 'esc-idle-session' };
+      mcpCallToolMock.mockResolvedValue({ structuredContent: { ok: true, effect: 'confirmed' } });
+
+      await callComputerDriverTool('list_windows', {}, context);
+      await callComputerDriverTool('get_window_state', target, context);
+      expect(globalShortcutState.register).not.toHaveBeenCalled();
+
+      await callComputerDriverTool('press_key', { ...target, key: 'escape' }, context);
+      expect(globalShortcutState.register).not.toHaveBeenCalled();
+
+      const clickDeferred = createDeferred<unknown>();
+      mcpCallToolMock.mockImplementationOnce(({ name }) => {
+        if (name === 'click') return clickDeferred.promise;
+        return { structuredContent: { ok: true, effect: 'confirmed' } };
+      });
+      const activeClick = callComputerDriverTool('click', { ...target, x: 1, y: 1 }, context);
+      const activeClickErr = activeClick.catch((err) => err);
+      await waitForCondition(() => mcpCallToolMock.mock.calls.some(([call]) => call.name === 'click'));
+      pressGlobalEscape();
+      clickDeferred.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      await expect(activeClickErr).resolves.toMatchObject({ code: 'REQUEST_CANCELLED' });
+
+      await expect(
+        callComputerDriverTool('press_key', { ...target, key: 'escape' }, context),
+      ).rejects.toMatchObject({ code: 'REQUEST_CANCELLED', outcomeUnknown: false });
+
+      await cleanupComputerDriverSession(context.sessionId);
+      expect(isComputerUsePausedByEscape(context.sessionId)).toBe(false);
+    });
   });
 
   it('yields to remote input between text chunks and requires a fresh target before resuming', async () => {

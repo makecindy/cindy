@@ -15,7 +15,12 @@ import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import type { HostDelegationConfig } from '../host-delegation.js';
 import { getAuthState } from '../authManager.js';
 import { getActiveAppSession, activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
-import { getComputerMcpDeps, cleanupComputerDriverSession, hasActiveComputerDriverOperations } from '../mcp-integrations/computer.desktop.js';
+import {
+  getComputerMcpDeps,
+  cleanupComputerDriverSession,
+  hasActiveComputerDriverOperations,
+  resumeComputerUseForSession,
+} from '../mcp-integrations/computer.desktop.js';
 import { isComputerPermissionGuideActive } from '../computer-permission-guide/window.js';
 import { createDesktopEmbeddedBackend } from '../mcp-integrations/browser.desktop.js';
 import { pauseDesktopInputForClientUpgrade } from '../remote-desktop/inputOwnership.js';
@@ -34,6 +39,7 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
   let maintenancePause: ReturnType<typeof pauseComputerDriverMaintenanceForClientUpgrade> = null;
   const computer = getComputerMcpDeps();
   const computerSessions = new Set<string>();
+  const computerUserTurnEpochs = new Map<string, number>();
   const createBrowser = () => createDesktopEmbeddedBackend(async sessionId => {
     check();
     const roots = await rpc.call({ method: 'browser.uploadRoots', sessionId });
@@ -160,16 +166,28 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
         case 'computer.closeSession': {
           if (typeof op.sessionId !== 'string' || !op.sessionId.trim()) throw Error('PLATFORM_OPERATION_INVALID');
           const sessionId = op.sessionId.trim();
+          computerUserTurnEpochs.delete(sessionId);
           if (computerSessions.has(sessionId)) {
             await cleanupComputerDriverSession(sessionId);
             computerSessions.delete(sessionId);
           }
           return true;
         }
-        case 'computer.call':
+        case 'computer.call': {
           if (typeof op.name !== 'string' || !COMPUTER_TOOL_NAMES.some(name => name === op.name) || !op.args || typeof op.args !== 'object' || Array.isArray(op.args)) throw Error('PLATFORM_OPERATION_INVALID');
-          if (typeof op.context?.sessionId === 'string' && op.context.sessionId.trim()) computerSessions.add(op.context.sessionId.trim());
+          const sessionId = typeof op.context?.sessionId === 'string' && op.context.sessionId.trim() ? op.context.sessionId.trim() : null;
+          if (sessionId) {
+            computerSessions.add(sessionId);
+            if (typeof op.userTurnEpoch === 'number' && Number.isFinite(op.userTurnEpoch)) {
+              const previousEpoch = computerUserTurnEpochs.get(sessionId);
+              if (previousEpoch === undefined || op.userTurnEpoch > previousEpoch) {
+                computerUserTurnEpochs.set(sessionId, op.userTurnEpoch);
+                if (previousEpoch !== undefined) resumeComputerUseForSession(sessionId);
+              }
+            }
+          }
           return computer.callTool(op.name as Parameters<typeof computer.callTool>[0], op.args, { ...op.context, signal });
+        }
         case 'browser.call':
           return browser.call(op.request);
         case 'browser.dispose':
@@ -207,6 +225,7 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
     const cleanup = await Promise.allSettled([browser.dispose(),
       ...[...computerSessions].map(sessionId => cleanupComputerDriverSession(sessionId))]);
     computerSessions.clear();
+    computerUserTurnEpochs.clear();
     resume();
     app.removeListener('web-contents-created', created);
     for (const contents of guarded) if (!contents.isDestroyed()) contents.removeListener('will-attach-webview', beforeAttach);
