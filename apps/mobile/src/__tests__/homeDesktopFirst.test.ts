@@ -9,6 +9,7 @@ import { applyRemoteScheduleTimingsToIndex, type RemoteScheduleTimingPatch } fro
 import { replaceSessionScheduleIndexEntries, scheduleIndexSessionIdsForDevice } from '@/session/scheduleIndex';
 import { reconcileMobileScheduleUnreadRuns } from '@/session/remoteReadReplay';
 import type { RemoteSessionScheduleInfo } from '@/session/sessionList';
+import { HomeViewSession } from '@/session/homeViewSession';
 import { startBoundedStartupRead } from '@/session/mobileHomeStartup';
 import { resolveConnectionBannerSyncActionVisibility, resolveConnectionBannerVisibility, resolveHomeConnectionFeedback } from '@/components/connectionBannerVisibility';
 import { connectionHealthCopy, describeRemoteError } from '@/device-link/remoteStatus';
@@ -79,6 +80,104 @@ function homeFeedback(overrides: Record<string, unknown>) {
   }
   return bindings;
 }
+
+const deviceScopeScript = (() => {
+  const names = new Set(['viewPrefsTouchedRef', 'restoredSelectionUnvalidatedRef', 'selectHomeScope',
+    'applyPreferences', 'restoreListPosition', 'onListScroll']);
+  const declarations: string[] = [];
+  function collect(node: ts.Node) {
+    if (ts.isVariableDeclaration(node) && names.has(node.name.getText(homeSource))) {
+      declarations.push('const ' + node.getText(homeSource) + ';');
+    }
+    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(homeSource) === 'DeviceMenuModal') {
+      for (const prop of node.attributes.properties) {
+        if (ts.isJsxAttribute(prop) && prop.name.getText(homeSource) === 'onSelect' && prop.initializer
+          && ts.isJsxExpression(prop.initializer)) declarations.push('const menu = ' + prop.initializer.expression!.getText(homeSource) + ';');
+      }
+    }
+    ts.forEachChild(node, collect);
+  }
+  collect(homeSource);
+  return ts.transpileModule(declarations.join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+})();
+
+function deviceScopeCallbacks(viewSession: HomeViewSession) {
+  const scrollTo = vi.fn(), setHeaderFrosted = vi.fn(), saveHomeViewPreferences = vi.fn();
+  const offset = viewSession.read('scrollOffset', 0);
+  const homeScrollY = { value: offset };
+  const noop = () => undefined;
+  const bindings = {
+    viewSession, useRef: (current: boolean) => ({ current }), useCallback: (fn: unknown) => fn,
+    selectedDeviceId: viewSession.read('selectedDeviceId', null),
+    setSelectedDeviceId: (id: string | null) => viewSession.write('selectedDeviceId', id),
+    homeAuthOwner: { accountId: 'one' }, homeCacheUserId: 'one', isMobileAuthOwnerCurrent: () => true,
+    expectedAccountGeneration: 1, homeAccountGenerationRef: { current: 1 }, cancelled: false, restoredView: false,
+    setRestoredDeviceName: noop, setTaskFilters: noop, setInboxFilters: noop, setGroupByProject: noop, setGroupDevice: noop,
+    setPinnedView: noop, setPinnedSort: noop, setPinnedOrder: noop, setGroupDialogue: noop, setGroupAutomation: noop,
+    setGroupIm: noop, setSortBy: noop, setStatusFilter: noop, setProjectOrder: noop, setManualProjectOrder: noop,
+    setTaskListMode: noop, setDeviceMenuOpen: noop, setRevokedTipDeviceId: noop, pendingMenuActionRef: { current: null },
+    homeScrollY, setHeaderFrosted, saveHomeViewPreferences, scrollRestored: { current: false },
+    homeListRef: { current: { getScrollResponder: () => ({ scrollTo }) } }, initialScrollOffset: { current: offset },
+    homeListCacheHydrated: true, initialHomeSettled: true, listViewportHeight: { current: 500 }, listContentHeight: { current: 3000 },
+  };
+  const handlers = new Function(...Object.keys(bindings), deviceScopeScript +
+    'return { selectHomeScope, menu, applyPreferences, restoreListPosition, onListScroll };')(...Object.values(bindings));
+  return { handlers, scrollTo, setHeaderFrosted, homeScrollY, saveHomeViewPreferences };
+}
+
+describe('Home computer scope in the persistent task list', () => {
+  it.each(['menu', 'selectHomeScope'])('keeps a sidebar choice via %s despite a covered Home finishing its startup read', (entry) => {
+    const session = new HomeViewSession();
+    const page = deviceScopeCallbacks(session);
+    const sidebar = deviceScopeCallbacks(session);
+    sidebar.handlers[entry]({ deviceId: 'b', label: 'B' });
+    page.handlers.applyPreferences({ selectedDevice: { deviceId: 'a', name: 'A' } });
+    expect(session.read('selectedDeviceId', null)).toBe('b');
+    expect(sidebar.saveHomeViewPreferences).toHaveBeenCalledWith({ selectedDevice: { deviceId: 'b', name: 'B' } });
+  });
+
+  it.each(['b', null])('drops the prior scroll and pending restore when changing the device to %s', (deviceId) => {
+    const session = new HomeViewSession();
+    session.write('selectedDeviceId', 'a');
+    session.write('scrollOffset', 900);
+    const sidebar = deviceScopeCallbacks(session);
+    sidebar.handlers.menu({ deviceId, label: 'Next' });
+    sidebar.handlers.restoreListPosition();
+    sidebar.handlers.onListScroll({ nativeEvent: { contentOffset: { y: 910 } } });
+    expect(sidebar.scrollTo.mock.calls).toEqual([[{ y: 0, animated: false }]]);
+    expect(sidebar.homeScrollY.value).toBe(0);
+    expect(session.read('scrollOffset', 0)).toBe(0);
+    expect(sidebar.setHeaderFrosted).toHaveBeenLastCalledWith(false);
+  });
+
+  it('ignores queued scroll events from a replaced scope after a fresh scroll in the new one', () => {
+    const session = new HomeViewSession();
+    session.write('selectedDeviceId', 'a');
+    const first = deviceScopeCallbacks(session);
+    first.handlers.restoreListPosition();
+    first.handlers.onListScroll({ nativeEvent: { contentOffset: { y: 800 } } });
+    first.handlers.selectHomeScope({ deviceId: 'b', label: 'B' });
+    const second = deviceScopeCallbacks(session);
+    second.handlers.restoreListPosition();
+    second.handlers.onListScroll({ nativeEvent: { contentOffset: { y: 120 } } });
+    first.handlers.onListScroll({ nativeEvent: { contentOffset: { y: 810 } } });
+    expect(session.read('scrollOffset', 0)).toBe(120);
+  });
+
+  it('still restores untouched preferences and keeps the viewport for a repeat or rejected choice', () => {
+    const session = new HomeViewSession();
+    deviceScopeCallbacks(session).handlers.applyPreferences({ selectedDevice: { deviceId: 'a', name: 'A' } });
+    session.write('scrollOffset', 540);
+    const sidebar = deviceScopeCallbacks(session);
+    sidebar.handlers.menu({ deviceId: 'a', label: 'A' });
+    sidebar.handlers.menu({ deviceId: 'b', state: 'access_revoked' });
+    sidebar.handlers.restoreListPosition();
+    expect(sidebar.scrollTo.mock.calls).toEqual([[{ y: 540, animated: false }]]);
+    expect(session.read('selectedDeviceId', null)).toBe('a');
+    sidebar.handlers.onListScroll({ nativeEvent: { contentOffset: { y: 720 } } });
+    expect(session.read('scrollOffset', 0)).toBe(720);
+  });
+});
 
 describe('mobile Home connection feedback', () => {
   it('backs off silent directory retries and cancels a pending retry on leaving Home', () => {
