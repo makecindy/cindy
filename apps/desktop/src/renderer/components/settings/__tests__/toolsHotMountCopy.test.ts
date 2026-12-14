@@ -23,6 +23,13 @@ const STALE_PATTERNS: readonly RegExp[] = [
   /^New sessions will no longer load this MCP\.$/i,
 ];
 
+const UNCONDITIONAL_NO_RESTART_PATTERNS: readonly RegExp[] = [
+  /no restart needed|ohne Neustart|sin necesidad de reiniciar|sin reiniciar|sans redémarrage|tanpa perlu dimulai ulang|再起動は不要|다시 시작할 필요가 없|다시 시작 없이|sem precisar reiniciar|sem necessidade de reiniciar|sem reiniciar|无需重启|無需重新啟動|毋须重启|毋須重啟/i,
+];
+
+const SUPPORTED_ENGINE_QUALIFIER =
+  /supported|unterstützte|compatibles|yang didukung|対応|지원|compatíveis|支持|支援/i;
+
 function readKey(tree: Record<string, unknown>, dottedKey: string): string {
   const value = dottedKey.split('.').reduce<unknown>(
     (acc, part) => (acc && typeof acc === 'object' ? (acc as Record<string, unknown>)[part] : undefined),
@@ -63,6 +70,14 @@ describe('Settings Tools and MCP hot-mount copy (#19096)', () => {
             pattern,
           );
         }
+        for (const pattern of UNCONDITIONAL_NO_RESTART_PATTERNS) {
+          expect(text, `${locale}:${key} must not promise unconditional no-restart sync`).not.toMatch(
+            pattern,
+          );
+        }
+        expect(text, `${locale}:${key} must qualify live sync for supported sessions/engines`).toMatch(
+          SUPPORTED_ENGINE_QUALIFIER,
+        );
       }
 
       expect(readKey(bundle, 'settings.builtinTools.toast.enabled')).toContain('{{name}}');
@@ -95,12 +110,12 @@ describe('Settings Tools and MCP hot-mount copy (#19096)', () => {
     expect(readKey(zh, 'settings.mcp.dialog.desc')).toContain('运行中');
     expect(readKey(zh, 'settings.mcp.deleteConfirm.message')).toContain('运行中');
 
-    expect(readKey(en, 'settings.builtinTools.toggleHint')).toMatch(/running agent sessions/i);
-    expect(readKey(en, 'settings.builtinTools.toast.enabled')).toMatch(/running and new agent sessions/i);
-    expect(readKey(en, 'settings.builtinTools.toast.disabled')).toMatch(/running and new agent sessions/i);
-    expect(readKey(en, 'settings.computerUse.browser.toggleHint')).toMatch(/running and new agent sessions/i);
-    expect(readKey(en, 'settings.computerUse.browser.userDefaultToggleHint')).toMatch(/automatically sync/i);
-    expect(readKey(en, 'settings.mcp.dialog.desc')).toMatch(/running agent sessions/i);
-    expect(readKey(en, 'settings.mcp.deleteConfirm.message')).toMatch(/running agent sessions/i);
+    expect(readKey(en, 'settings.builtinTools.toggleHint')).toMatch(/supported running sessions/i);
+    expect(readKey(en, 'settings.builtinTools.toast.enabled')).toMatch(/new and supported running agent sessions/i);
+    expect(readKey(en, 'settings.builtinTools.toast.disabled')).toMatch(/new and supported running agent sessions/i);
+    expect(readKey(en, 'settings.computerUse.browser.toggleHint')).toMatch(/supported running sessions/i);
+    expect(readKey(en, 'settings.computerUse.browser.userDefaultToggleHint')).toMatch(/supported agents.*automatically sync/i);
+    expect(readKey(en, 'settings.mcp.dialog.desc')).toMatch(/supported running sessions/i);
+    expect(readKey(en, 'settings.mcp.deleteConfirm.message')).toMatch(/supported running sessions/i);
   });
 });

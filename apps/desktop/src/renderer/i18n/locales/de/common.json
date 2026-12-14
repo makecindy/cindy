@@ -6777,9 +6777,9 @@
         "title": "Browserautomatisierung",
         "description": "Ein eigener Browser für Agents – getrennt von deinem alltäglichen Chrome",
         "toggleAria": "Browserautomatisierung umschalten",
-        "toggleHint": "Die Browser-Einstellung dieses Projekts wird automatisch mit laufenden und neuen Agent-Sitzungen dieses Projekts synchronisiert (beschäftigte Sitzungen übernehmen sie im Leerlauf oder in der nächsten Runde).",
+        "toggleHint": "Die Browser-Einstellung dieses Projekts gilt für neue Agent-Sitzungen und wird automatisch mit unterstützten laufenden Sitzungen synchronisiert (beschäftigte Sitzungen übernehmen sie im Leerlauf oder in der nächsten Runde).",
         "userDefaultScopeHint": "Hier änderst du den Standard auf diesem Computer. Um die Einstellung eines Remote-Projekts zu ändern, öffne die Einstellungen auf dem Computer, auf dem das Projekt ausgeführt wird.",
-        "userDefaultToggleHint": "Wenn du den Browser-Standard änderst, wird der lokale Codex automatisch aktualisiert, sobald er nichts mehr ausführt. Deine Aufgaben und der Chatverlauf bleiben erhalten. Codex lädt alle Einstellungen für integrierte Werkzeuge neu. Projekteinstellungen haben Vorrang. Pi und andere Agents synchronisieren den Browser-Standard im Leerlauf oder in der nächsten Runde ebenfalls automatisch.",
+        "userDefaultToggleHint": "Wenn du den Browser-Standard änderst, wird der lokale Codex automatisch aktualisiert, sobald er nichts mehr ausführt. Deine Aufgaben und der Chatverlauf bleiben erhalten. Codex lädt alle Einstellungen für integrierte Werkzeuge neu. Projekteinstellungen haben Vorrang. Pi und andere unterstützte Agents synchronisieren den Browser-Standard im Leerlauf oder in der nächsten Runde ebenfalls automatisch.",
         "noProjectHint": "Öffne die Einstellungen in einer Projektaufgabe, um die Browserautomatisierung für dieses Projekt umzuschalten.",
         "detected": "{{browser}} erkannt",
         "snapDetected": "Snap-Version von {{browser}} erkannt. Die Snap-Sandbox verhindert, dass der eigenständige Browser auf Cindys Profilverzeichnis zugreift; wechsle zum Seitenleisten-Browser oder installiere ein natives Paket (z. B. Google Chrome .deb).",
@@ -7070,7 +7070,7 @@
       "description": "Lege Standardwerte für Werkzeuge fest oder passe sie für ein Projekt an. Projekteinstellungen haben Vorrang.",
       "empty": "Keine Tools verfügbar.",
       "toggleAria": "Tool {{name}} umschalten",
-      "toggleHint": "Neue und laufende Agent-Sitzungen synchronisieren diese Werkzeugeinstellungen automatisch, ohne Neustart.",
+      "toggleHint": "Neue Agent-Sitzungen und unterstützte laufende Sitzungen synchronisieren diese Werkzeugeinstellungen automatisch.",
       "loadFailed": "Tool-Liste konnte nicht geladen werden",
       "scopePicker": {
         "ariaLabel": "Geltungsbereich der Einstellungen für integrierte Tools wechseln",
@@ -7086,8 +7086,8 @@
         "productTooltip": "Von den Cindy-Produktstandards übernommen"
       },
       "toast": {
-        "enabled": "{{name}} aktiviert — gilt automatisch für laufende und neue Agent-Sitzungen",
-        "disabled": "{{name}} deaktiviert — gilt automatisch für laufende und neue Agent-Sitzungen",
+        "enabled": "{{name}} aktiviert — gilt automatisch für neue und unterstützte laufende Agent-Sitzungen",
+        "disabled": "{{name}} deaktiviert — gilt automatisch für neue und unterstützte laufende Agent-Sitzungen",
         "toggleFailed": "Tool konnte nicht umgeschaltet werden",
         "cannotModifyEssential": "{{name}} ist ein unverzichtbares Tool und kann nicht deaktiviert werden."
       },
@@ -11445,7 +11445,7 @@
       "dialog": {
         "createTitle": "MCP-Server hinzufügen",
         "editTitle": "MCP-Server bearbeiten",
-        "desc": "Nur Remote-MCP über http / sse. Nach dem Speichern synchronisieren neue und laufende Agent-Sitzungen ihn automatisch; beschäftigte Sitzungen übernehmen ihn im Leerlauf oder in der nächsten Runde, ohne Neustart.",
+        "desc": "Nur Remote-MCP über http / sse. Nach dem Speichern nutzen neue Agent-Sitzungen ihn, und unterstützte laufende Sitzungen synchronisieren ihn automatisch im Leerlauf oder in der nächsten Runde.",
         "embeddedGuide": "Dein Assistent hat dieses Formular geöffnet, um MCP für die aktuelle Aufgabe einzurichten. Prüfe die vorausgefüllten Angaben anhand der Anleitung des Anbieters, ergänze fehlende Angaben und speichere die Konfiguration.",
         "teammateDesc": "Nur Remote-MCP über http / sse. Nach dem Speichern fügt dein Freund ihn seinen Werkzeugen hinzu und kann ihn ab der nächsten Nachricht in diesem Chat nutzen; eine neue Aufgabe ist nicht nötig."
       },
@@ -11479,7 +11479,7 @@
       },
       "deleteConfirm": {
         "title": "„{{name}}“ löschen?",
-        "message": "Nach dem Löschen laden neue und laufende Agent-Sitzungen diesen MCP nicht mehr; beschäftigte Sitzungen synchronisieren die Entfernung im Leerlauf oder in der nächsten Runde.",
+        "message": "Nach dem Löschen laden neue Agent-Sitzungen diesen MCP nicht mehr, und unterstützte laufende Sitzungen synchronisieren die Entfernung im Leerlauf oder in der nächsten Runde.",
         "confirm": "Löschen"
       },
       "duplicates": {

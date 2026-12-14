@@ -6715,9 +6715,9 @@
         "title": "自动操作浏览器",
         "description": "一个 Agent 专用的独立浏览器，与你日常的 Chrome 互不影响",
         "toggleAria": "切换浏览器自动化",
-        "toggleHint": "此项目的浏览器设置会自动同步到该项目的运行中与新建 Agent 会话（正在回复的会话会在空闲或下一轮时生效）。",
+        "toggleHint": "此项目的浏览器设置适用于新建 Agent 会话，并会自动同步到该项目支持热同步的运行中会话（正在回复的会话会在空闲或下一轮时生效）。",
         "userDefaultScopeHint": "这里修改的是本机默认值。要修改远程项目的设置，请到项目所在的电脑打开设置。",
-        "userDefaultToggleHint": "更改浏览器默认值后，Cindy 会在本地 Codex 空闲时自动刷新。原任务和对话记录会保留。Codex 会重新读取所有内置工具设置，并优先采用项目覆盖。Pi 等其他 Agent 也会在空闲或下一轮时自动同步浏览器默认值。",
+        "userDefaultToggleHint": "更改浏览器默认值后，Cindy 会在本地 Codex 空闲时自动刷新。原任务和对话记录会保留。Codex 会重新读取所有内置工具设置，并优先采用项目覆盖。Pi 等其他支持的 Agent 也会在空闲或下一轮时自动同步浏览器默认值。",
         "noProjectHint": "从项目任务中打开「设置」可针对该项目开关浏览器自动化。",
         "detected": "已检测到 {{browser}}",
         "snapDetected": "检测到 Snap 版 {{browser}}。Snap 沙箱会限制独立浏览器读写 Cindy 专用配置目录；建议改用「侧边栏浏览器」，或安装原生版本（如 Google Chrome .deb 包）。",
@@ -7008,7 +7008,7 @@
       "description": "设置 Agent 会话默认值，或为指定项目添加覆盖。项目设置优先于用户默认值。",
       "empty": "暂无可用的工具。",
       "toggleAria": "切换 {{name}} 工具",
-      "toggleHint": "新建与运行中的 Agent 会话会自动同步这里的工具设置，无需重启。",
+      "toggleHint": "新建 Agent 会话与支持热同步的运行中会话会自动同步这里的工具设置。",
       "loadFailed": "加载工具列表失败",
       "scopePicker": {
         "ariaLabel": "切换内置工具设置的作用域",
@@ -7024,8 +7024,8 @@
         "productTooltip": "沿用 Cindy 产品默认值"
       },
       "toast": {
-        "enabled": "{{name}} 已启用，运行中与新建的 Agent 会话均会自动生效",
-        "disabled": "{{name}} 已禁用，运行中与新建的 Agent 会话均会自动生效",
+        "enabled": "{{name}} 已启用，新建及支持热同步的运行中 Agent 会话均会自动生效",
+        "disabled": "{{name}} 已禁用，新建及支持热同步的运行中 Agent 会话均会自动生效",
         "toggleFailed": "切换工具失败",
         "cannotModifyEssential": "{{name}} 是必需工具，不可关闭。"
       },
@@ -11382,7 +11382,7 @@
       "dialog": {
         "createTitle": "添加 MCP 服务器",
         "editTitle": "编辑 MCP 服务器",
-        "desc": "仅支持远程 http / sse 型 MCP。保存后新建和运行中的 Agent 会话都会自动同步；正在回复的会话会在空闲或下一轮时生效，无需重启。",
+        "desc": "仅支持远程 http / sse 型 MCP。保存后新建 Agent 会话即可使用，支持热同步的运行中会话会在空闲或下一轮时自动同步。",
         "embeddedGuide": "助手为当前任务打开了 MCP 配置表单。请按服务供应商的说明核对已填信息，补全缺项，再保存配置。",
         "teammateDesc": "仅支持远程 http / sse 型 MCP。保存后伙伴会把它加入自己的工具，在本对话的下一条消息起即可使用，无需新建任务。"
       },
@@ -11416,7 +11416,7 @@
       },
       "deleteConfirm": {
         "title": "删除「{{name}}」？",
-        "message": "删除后，新建与运行中的 Agent 会话将不再加载该 MCP；正在回复的会话会在空闲或下一轮时自动同步移除。",
+        "message": "删除后，新建 Agent 会话将不再加载该 MCP，支持热同步的运行中会话会在空闲或下一轮时自动同步移除。",
         "confirm": "删除"
       },
       "duplicates": {

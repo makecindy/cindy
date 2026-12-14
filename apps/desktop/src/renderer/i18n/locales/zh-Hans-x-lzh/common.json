@@ -6715,9 +6715,9 @@
         "title": "代操浏览器",
         "description": "Agent 专用之独立浏览器，与君日常之 Chrome 两不相扰",
         "toggleAria": "切换代操浏览器",
-        "toggleHint": "本案之浏览器设定自动同步于本案方行与新开之 Agent 会话（方答之会话俟闲或下一轮生效）。",
+        "toggleHint": "本案之浏览器设定施于新开 Agent 会话，亦自动同步于本案支持热同步之方行会话（方答之会话俟闲或下一轮生效）。",
         "userDefaultScopeHint": "此处所改，乃本机常例。欲改遥端项目之设置，须往该项目所在之机开启设置。",
-        "userDefaultToggleHint": "更易浏览器常例，Cindy 待本机 Codex 闲时自动更新。原差事与对话纪录悉存。Codex 重读诸内置工具之设定，先从各案覆写。Pi 等其余 Agent 亦于闲时或下一轮自动同步浏览器常例。",
+        "userDefaultToggleHint": "更易浏览器常例，Cindy 待本机 Codex 闲时自动更新。原差事与对话纪录悉存。Codex 重读诸内置工具之设定，先从各案覆写。Pi 等其余支持热同步之 Agent 亦于闲时或下一轮自动同步浏览器常例。",
         "noProjectHint": "自案中差事开「规制」，可为该案开关代操浏览器。",
         "detected": "已侦得 {{browser}}",
         "snapDetected": "已侦得 Snap 版 {{browser}}。Snap 沙箱所限，独立浏览器不得读写 Cindy 专用配置目录；宜改用「侧栏浏览器」，或装原生之版（如 Google Chrome .deb 包）。",
@@ -7008,7 +7008,7 @@
       "description": "设 Agent 会话之常例，或为指定之案另立覆写。案之设置先于用户常例。",
       "empty": "工具匣中空空，暂无可用者。",
       "toggleAria": "启闭 {{name}} 之器",
-      "toggleHint": "新开与方行之 Agent 会话皆自动同步此处之工具设定，毋须重启。",
+      "toggleHint": "新开 Agent 会话及支持热同步之方行会话，皆自动同步此处之工具设定。",
       "loadFailed": "工具列表加载未成",
       "scopePicker": {
         "ariaLabel": "切换内置工具设置之范围",
@@ -7024,8 +7024,8 @@
         "productTooltip": "沿用 Cindy 产品常例"
       },
       "toast": {
-        "enabled": "{{name}} 已启 — 方行与新开之 Agent 会话皆自动生效",
-        "disabled": "{{name}} 已停 — 方行与新开之 Agent 会话皆自动生效",
+        "enabled": "{{name}} 已启 — 新开及支持热同步之方行 Agent 会话皆自动生效",
+        "disabled": "{{name}} 已停 — 新开及支持热同步之方行 Agent 会话皆自动生效",
         "toggleFailed": "切换工具未成",
         "cannotModifyEssential": "{{name}} 乃根基之工具，不可关闭。"
       },
@@ -11382,7 +11382,7 @@
       "dialog": {
         "createTitle": "增 MCP 服务器",
         "editTitle": "修 MCP 服务器",
-        "desc": "仅支持远程 http / sse 型 MCP。存后新开与方行之 Agent 会话皆自动同步；方答之会话俟闲或下一轮生效，毋须重启。",
+        "desc": "仅支持远程 http / sse 型 MCP。存后新开 Agent 会话即用之，支持热同步之方行会话俟闲或下一轮自动同步。",
         "embeddedGuide": "助手为此差事启 MCP 设定表。依供方所示，核已填之项，补其阙，乃存之。",
         "teammateDesc": "仅支持远程 http / sse 型 MCP。存后同伴自纳为己用，于此言谈下一则讯息起即可用之，毋须新开差事。"
       },
@@ -11416,7 +11416,7 @@
       },
       "deleteConfirm": {
         "title": "删 “{{name}}” 乎？",
-        "message": "删之，则新开与方行之 Agent 会话不再载此 MCP；方答之会话俟闲或下一轮自动同步移除。",
+        "message": "删之，则新开 Agent 会话不再载此 MCP，支持热同步之方行会话俟闲或下一轮自动同步移除。",
         "confirm": "删"
       },
       "duplicates": {

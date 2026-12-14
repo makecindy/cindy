@@ -6762,9 +6762,9 @@
         "title": "Otomasi browser",
         "description": "Browser khusus untuk Agent, terpisah dari Chrome yang kamu pakai sehari-hari",
         "toggleAria": "Alihkan otomasi browser",
-        "toggleHint": "Pengaturan Browser proyek ini otomatis disinkronkan ke sesi Agent yang sedang berjalan dan baru untuk proyek ini (sesi yang sibuk menerapkannya saat menganggur atau pada giliran berikutnya).",
+        "toggleHint": "Pengaturan Browser proyek ini berlaku untuk sesi Agent baru dan otomatis disinkronkan ke sesi berjalan yang didukung untuk proyek ini (sesi yang sibuk menerapkannya saat menganggur atau pada giliran berikutnya).",
         "userDefaultScopeHint": "Ini mengubah setelan default di komputer ini. Untuk mengubah setelan proyek jarak jauh, buka Pengaturan di komputer tempat proyek berjalan.",
-        "userDefaultToggleHint": "Mengubah default Browser akan menyegarkan Codex lokal secara otomatis saat sedang menganggur. Tugas dan riwayat obrolanmu tetap. Codex memuat ulang semua pengaturan alat bawaan, dengan penggantian tingkat proyek sebagai prioritas. Pi dan Agent lain juga otomatis menyinkronkan default Browser saat menganggur atau pada giliran berikutnya.",
+        "userDefaultToggleHint": "Mengubah default Browser akan menyegarkan Codex lokal secara otomatis saat sedang menganggur. Tugas dan riwayat obrolanmu tetap. Codex memuat ulang semua pengaturan alat bawaan, dengan penggantian tingkat proyek sebagai prioritas. Pi dan Agent lain yang didukung juga otomatis menyinkronkan default Browser saat menganggur atau pada giliran berikutnya.",
         "noProjectHint": "Buka Pengaturan dari tugas proyek untuk mengaktifkan atau menonaktifkan otomasi browser bagi proyek itu.",
         "detected": "Terdeteksi {{browser}}",
         "snapDetected": "Terdeteksi {{browser}} versi Snap. Sandbox Snap membatasi browser mandiri untuk mengakses direktori profil khusus Cindy; beralihlah ke browser Sidebar atau pasang versi native (misalnya paket Google Chrome .deb).",
@@ -7055,7 +7055,7 @@
       "description": "Atur default untuk sesi Agent baru, atau timpa untuk proyek tertentu. Setelan proyek diprioritaskan.",
       "empty": "Belum ada alat yang tersedia.",
       "toggleAria": "Alihkan alat {{name}}",
-      "toggleHint": "Sesi Agent baru dan yang sedang berjalan otomatis menyinkronkan pengaturan alat ini tanpa perlu dimulai ulang.",
+      "toggleHint": "Sesi Agent baru dan sesi berjalan yang didukung otomatis menyinkronkan pengaturan alat ini.",
       "loadFailed": "Gagal memuat daftar alat",
       "scopePicker": {
         "ariaLabel": "Ganti cakupan setelan alat bawaan",
@@ -7071,8 +7071,8 @@
         "productTooltip": "Mengikuti default produk Cindy"
       },
       "toast": {
-        "enabled": "{{name}} diaktifkan — berlaku otomatis untuk sesi Agent yang sedang berjalan dan baru",
-        "disabled": "{{name}} dinonaktifkan — berlaku otomatis untuk sesi Agent yang sedang berjalan dan baru",
+        "enabled": "{{name}} diaktifkan — berlaku otomatis untuk sesi Agent baru dan sesi berjalan yang didukung",
+        "disabled": "{{name}} dinonaktifkan — berlaku otomatis untuk sesi Agent baru dan sesi berjalan yang didukung",
         "toggleFailed": "Gagal mengalihkan alat",
         "cannotModifyEssential": "{{name}} adalah alat wajib dan tidak bisa dimatikan."
       },
@@ -11429,7 +11429,7 @@
       "dialog": {
         "createTitle": "Tambah server MCP",
         "editTitle": "Ubah server MCP",
-        "desc": "Hanya MCP http / sse jarak jauh. Setelah disimpan, Sesi Agent baru dan yang sedang berjalan otomatis menyinkronkannya; sesi yang sibuk menerapkannya saat menganggur atau pada giliran berikutnya, tanpa perlu dimulai ulang.",
+        "desc": "Hanya MCP http / sse jarak jauh. Setelah disimpan, sesi Agent baru menggunakannya, dan sesi berjalan yang didukung otomatis menyinkronkannya saat menganggur atau pada giliran berikutnya.",
         "embeddedGuide": "Asistenmu membuka formulir ini untuk menyiapkan MCP bagi tugas saat ini. Ikuti petunjuk penyedia layanan untuk memeriksa detail yang sudah terisi, lengkapi yang kosong, lalu simpan konfigurasinya.",
         "teammateDesc": "Hanya MCP http / sse jarak jauh. Setelah disimpan, rekanmu menambahkannya ke alat miliknya dan bisa memakainya mulai pesan berikutnya di obrolan ini, tanpa perlu membuat tugas baru."
       },
@@ -11463,7 +11463,7 @@
       },
       "deleteConfirm": {
         "title": "Hapus “{{name}}”?",
-        "message": "Setelah dihapus, Sesi Agent baru dan yang sedang berjalan tidak akan memuat MCP ini lagi; sesi yang sibuk menyinkronkan penghapusan saat menganggur atau pada giliran berikutnya.",
+        "message": "Setelah dihapus, sesi Agent baru tidak akan memuat MCP ini lagi, dan sesi berjalan yang didukung menyinkronkan penghapusan saat menganggur atau pada giliran berikutnya.",
         "confirm": "Hapus"
       },
       "duplicates": {
