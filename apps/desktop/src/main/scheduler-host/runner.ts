@@ -3637,8 +3637,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
             err instanceof QueuedCodexThreadIdentityMismatchError ||
             err instanceof QueuedModelSwitchRebuildRequiredError
           ) {
-            failAfterAccept(err);
-            failDispatch(err);
+            const failure = err instanceof Error ? err : new Error(String(err));
+            failAfterAccept(failure);
+            failDispatch(failure);
             blockAcceptedDispatch(
               live,
               routeDeferred
