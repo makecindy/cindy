@@ -79,6 +79,7 @@ import {
   type PluginEngineSelection,
 } from '@/lib/pluginEngineSelection';
 import { checkDraftBranchBeforeStart } from '../newMakerDraftBranchCheck';
+import { resolveDraftWorktreeBeforeSend, type WorktreeDetectView } from '../draftWorktreeReadiness';
 import { alternateDraftModelFor, applyAlternateDraftModel, setAlternateDraftModel, type AlternateDraftModel } from '../alternateDraftModel';
 import { isExcludedDraftFallback, modelGroupOwnerDevice } from '../../model-groups/draftModelGroupRouting';
 import { attachedSourceRouteForPluginEngine, implicitSourceRouteSelection, resolveDraftPluginSourceRoute } from '../../model-groups/sourceRouteProviders';
@@ -390,6 +391,8 @@ async function submit(options: {
   branchSaving?: boolean;
   currentBranch?: string | null;
   displayedBranch?: string | null;
+  detectView?: WorktreeDetectView | null;
+  resolveDetectedProjectWorktreeMode?: (baseRepo: string, supportsOnDemand: boolean) => { enabled: boolean; onDemand: boolean };
   detectFailure?: boolean;
   gitInstalled?: boolean;
   modelNaming?: boolean;
@@ -476,6 +479,10 @@ async function submit(options: {
   const createNote = vi.fn(async () => ({}));
   const invokeRemote = vi.fn(async (_deviceId, channel, args) => {
     if (channel === 'worktree:detect-cwd') return detectCwd();
+    if (channel === 'maker:get-new-maker-worktree-branch-pref') return null;
+    if (channel === 'worktree:list-branches') return { current: options.currentBranch ?? 'main', branches: [options.currentBranch ?? 'main'], remoteDefaultBranch: 'refs/remotes/origin/main' };
+    if (channel === 'worktree:list-sparse-profiles') return { profiles: [] };
+    if (channel === 'worktree:suggest-name') return { name: 'creator' };
     if (channel === 'maker:list-agent-skills') return listAgentSkills(args[0], args[1]);
     if (channel === 'maker:list-agent-commands') return { success: true, commands: [] };
     if (channel === 'worktree:create' && options.remoteWorktreeCreate) return options.remoteWorktreeCreate(args[0]);
@@ -510,6 +517,10 @@ async function submit(options: {
     remoteOutbox: { list: async () => [], upsert: async () => { if (options.outboxWriteFailure) throw new Error('ENOSPC'); }, remove: async () => {}, removeSession: async () => {} },
     hostClientMode: options.hostClientMode,
     worktreeDetectCwd: detectCwd,
+    worktreeListBranches: async () => ({ current: options.currentBranch ?? 'main', branches: [options.currentBranch ?? 'main'], remoteDefaultBranch: 'refs/remotes/origin/main' }),
+    worktreeListSparseProfiles: async () => ({ profiles: [] }),
+    worktreeSuggestName: async () => ({ name: 'creator' }),
+    getNewMakerWorktreeBranchPreference: async () => null,
     deviceLink: { invoke: invokeRemote },
     worktreeCreate: createWorktree,
     ghosts: { routeNewTask: options.pluginRoute },
@@ -578,7 +589,8 @@ async function submit(options: {
       captureLeadInputAcceptance: (id: string) => () => noteLeadInputSent(id),
       captureLeadInputRejection: () => undefined,
     },
-    checkDraftBranchBeforeStart, activeDraftPage, extractIpcError,
+    checkDraftBranchBeforeStart, resolveDraftWorktreeBeforeSend, activeDraftPage, extractIpcError,
+    resolveDetectedProjectWorktreeMode: options.resolveDetectedProjectWorktreeMode,
     setWtExistingWorktree,
     resolveTaskWorktreeName, getWorktreeModelNamingEnabled: () => options.modelNaming ?? false,
     prepareLocalGoalWorktree, RemotePrecreatedWorktreeOwnerChangedError,
@@ -692,6 +704,7 @@ async function submit(options: {
       : { enabled: false, confirmedIneligible: true } },
     wtCheckoutBranchViewRef: { current: { cwd: baseRepo, deviceId: options.deviceId ?? null,
       displayedBranch: options.displayedBranch !== undefined ? options.displayedBranch : 'main', refresh: refreshDisplayedBranch } },
+    wtDetectViewRef: { current: options.detectView ?? null },
     wtCheckoutBusyRef: { current: options.checkoutBusy ?? false },
     wtPreferenceSavingRef: { current: false }, wtPreferenceAuthorityUnknownRef: { current: false },
     wtBranchPreferenceSavingRef: { current: options.branchSaving ?? false },
@@ -863,7 +876,7 @@ async function submit(options: {
         options.submittedPermissionMode ?? 'default', options.files ?? [], [], { providerId: selectedProviderId, slashCommandRanges: options.slashCommandRanges, selectedSlashCommand: options.selectedSlashCommand });
     }
     if (started) await finished;
-    if (hasWorktree && currentOwner && (!options.activePluginEngine || options.collab?.enabled) && createSession.mock.calls.length) await worktreeFinished;
+    if (hasWorktree && currentOwner && (!options.activePluginEngine || options.collab?.enabled) && createSession.mock.calls.length && environment.worktreeCreationStore.set.mock.calls.length) await worktreeFinished;
     return { accepted, createSession, ipcCreate, createWorktree, sendMessage, setGoal, errors, environment, setPending, setPendingGoal, toastError, toastWarning, clearDraft, refreshDisplayedBranch, detectCwd, listAgentSkills, invokeRemote, enableOrca, createNote, checkAndConfirm, remoteProjectsStore };
   } finally { vi.unstubAllGlobals(); }
 }
@@ -1742,6 +1755,148 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.invokeRemote.mock.calls.some(([, channel]) => channel === 'maker:create-session')).toBe(false);
     expect(result.sendMessage).not.toHaveBeenCalled();
     expect(result.clearDraft).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['send', undefined, undefined],
+    ['send', 'task-computer', undefined],
+    ['send', 'task-computer', syntheticPluginEngine],
+    ['goal', undefined, undefined],
+  ] as const)('awaits unresolved directory detection on %s (%s) and sends normally for a non-git directory', async (entry, deviceId, activePluginEngine) => {
+    const workingDir = '/workspace/non-git';
+    const detectView: WorktreeDetectView = {
+      cwd: workingDir,
+      deviceId: deviceId ?? null,
+      status: 'loading',
+      resolve: vi.fn(async () => ({
+        gitInstalled: true,
+        isGitRepo: false,
+        isInsideWorktree: false,
+        supportsRecoveryKeyDiscard: true,
+      })),
+      retry: vi.fn(),
+    };
+    const result = await submit({
+      entry,
+      deviceId,
+      activePluginEngine,
+      workingDir,
+      displayedBranch: null,
+      detectView,
+      providers: [provider(providerId, ['medium'])],
+      worktree: {
+        enabled: true,
+        sourceBranch: '',
+        baseRepo: null,
+        confirmedIneligible: null,
+        branchPreferenceReady: false,
+        sparseProfile: undefined,
+      },
+    });
+    expect(detectView.resolve).toHaveBeenCalledOnce();
+    expect(result.toastError).not.toHaveBeenCalled();
+    expect(result.errors).toEqual([]);
+    if (deviceId) {
+      expect(result.invokeRemote).toHaveBeenCalledWith(
+        deviceId,
+        'maker:create-session',
+        [expect.objectContaining({ workingDir })],
+      );
+      expect(result.invokeRemote.mock.calls.some(([, channel]) => channel === 'worktree:create')).toBe(false);
+    } else {
+      expect(result.ipcCreate).toHaveBeenCalledOnce();
+      expect(result.createWorktree).not.toHaveBeenCalled();
+    }
+  });
+  it.each([
+    ['send', undefined, undefined],
+    ['send', 'task-computer', syntheticPluginEngine],
+    ['goal', undefined, undefined],
+  ] as const)('reports detectFailed instead of worktreeMissingRepo when unresolved detection fails on %s (%s)', async (entry, deviceId, activePluginEngine) => {
+    const workingDir = '/workspace/unresponsive';
+    const detectView: WorktreeDetectView = {
+      cwd: workingDir,
+      deviceId: deviceId ?? null,
+      status: 'failed',
+      resolve: vi.fn(async () => null),
+      retry: vi.fn(),
+    };
+    const result = await submit({
+      entry,
+      deviceId,
+      activePluginEngine,
+      workingDir,
+      detectView,
+      worktree: {
+        enabled: true,
+        sourceBranch: '',
+        baseRepo: null,
+        confirmedIneligible: null,
+        branchPreferenceReady: false,
+        sparseProfile: undefined,
+      },
+    });
+    expect(detectView.resolve).toHaveBeenCalledOnce();
+    if (entry === 'send') {
+      expect(result.toastError).toHaveBeenCalledWith('newChat.worktree.detectFailed');
+      expect(result.toastError).not.toHaveBeenCalledWith('ccAgent.draft.worktreeMissingRepo');
+    } else {
+      expect(String(result.errors[0])).toContain('newChat.worktree.detectFailed');
+      expect(String(result.errors[0])).not.toContain('ccAgent.draft.worktreeMissingRepo');
+    }
+    expect(result.ipcCreate).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['send', 'task-computer', syntheticPluginEngine],
+    ['send', undefined, undefined],
+  ] as const)('resolves an in-flight git repo probe on %s (%s) and creates the worktree task on first submit', async (entry, deviceId, activePluginEngine) => {
+    const workingDir = '/fixture/repo';
+    const detectView: WorktreeDetectView = {
+      cwd: workingDir,
+      deviceId: deviceId ?? null,
+      status: 'loading',
+      resolve: vi.fn(async () => ({
+        gitInstalled: true,
+        isGitRepo: true,
+        isInsideWorktree: false,
+        repoRoot: workingDir,
+        currentBranch: 'main',
+        supportsRecoveryKeyDiscard: true,
+        supportsOnDemand: false,
+      })),
+      retry: vi.fn(),
+    };
+    const result = await submit({
+      entry,
+      deviceId,
+      activePluginEngine,
+      workingDir,
+      detectView,
+      worktreeSkills: [],
+      worktree: {
+        enabled: true,
+        sourceBranch: '',
+        baseRepo: null,
+        confirmedIneligible: null,
+        branchPreferenceReady: false,
+        sparseProfile: undefined,
+      },
+    });
+    expect(detectView.resolve).toHaveBeenCalledOnce();
+    expect(result.toastError).not.toHaveBeenCalled();
+    expect(result.errors).toEqual([]);
+    if (deviceId) {
+      expect(result.invokeRemote).toHaveBeenCalledWith(
+        deviceId,
+        'worktree:create',
+        [expect.objectContaining({ baseRepo: workingDir, sourceBranch: 'refs/remotes/origin/main' })],
+      );
+    } else {
+      expect(result.createWorktree).toHaveBeenCalledWith(
+        expect.objectContaining({ baseRepo: workingDir, sourceBranch: 'refs/remotes/origin/main' }),
+      );
+    }
   });
   it.each([
     ['send', undefined], ['goal', undefined], ['send', 'task-computer'], ['goal', 'task-computer'],
