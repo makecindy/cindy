@@ -11,6 +11,7 @@ import {
   assertScheduledCompanionModelSupported,
   createScheduledModelScope,
   createScheduledModelSelectionResolver,
+  reconcileResolvedSelectionRoute,
   reconcileScheduledModelRouteBeforeBaseline,
   resolveScheduledModelSelection,
   resolveScheduledModelSelectionWithRefresh,
@@ -1801,5 +1802,63 @@ describe('a send while the saved baseline points at an unreachable computer', ()
     moved.deps.apply.mockImplementationOnce(async () => { moved.switchOwner(); throw new Error('offline'); });
     await expect(moved.scope.restoreBeforeSend('task')).rejects.toThrow('Account changed');
     expect(moved.onRestoreDeferred).not.toHaveBeenCalled();
+  });
+});
+
+describe('reconcileResolvedSelectionRoute', () => {
+  const toEngine = (kind: string | null | undefined) => (kind === 'cc' ? 'claude-code' : (kind ?? 'codex')) as ScheduledModelSelection['agentKind'];
+
+  it('updates provider and device when recovery moved the matching model route', () => {
+    const resolved: ScheduledModelSelection = {
+      agentKind: 'codex',
+      agentDeviceId: null,
+      model: 'gpt-6.3-astra',
+      providerId: 'openai-a',
+      effort: 'max',
+      fastMode: false,
+    };
+    expect(reconcileResolvedSelectionRoute(resolved, {
+      agentKind: 'codex',
+      model: 'gpt-6.3-astra',
+      providerId: 'openai-b',
+      agentDeviceId: null,
+    }, toEngine)).toEqual({
+      ...resolved,
+      providerId: 'openai-b',
+      agentDeviceId: null,
+    });
+    expect(reconcileResolvedSelectionRoute(resolved, {
+      agentKind: 'codex',
+      model: 'gpt-6.3-astra',
+      providerId: null,
+      agentDeviceId: 'dev-remote',
+    }, toEngine)).toEqual({
+      ...resolved,
+      providerId: null,
+      agentDeviceId: 'dev-remote',
+    });
+  });
+
+  it('keeps the resolved selection unchanged when engine or model differs', () => {
+    const resolved: ScheduledModelSelection = {
+      agentKind: 'codex',
+      agentDeviceId: null,
+      model: 'gpt-6.3-astra',
+      providerId: 'openai-a',
+      effort: 'max',
+      fastMode: false,
+    };
+    expect(reconcileResolvedSelectionRoute(resolved, {
+      agentKind: 'cc',
+      model: 'gpt-6.3-astra',
+      providerId: 'anthropic',
+      agentDeviceId: null,
+    }, toEngine)).toBe(resolved);
+    expect(reconcileResolvedSelectionRoute(resolved, {
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai-b',
+      agentDeviceId: null,
+    }, toEngine)).toBe(resolved);
   });
 });
