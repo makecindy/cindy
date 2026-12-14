@@ -1774,12 +1774,27 @@ export class Workspace {
     this.draftTimer = setTimeout(() => this.flushDraft().catch(e => this.report(e)), 150);
   }
   async flushDraft() {
-    const draft = this.dirtyDraft;
-    this.cancelDraftTimer();
-    if (draft) {
-      await this.cache.write(draft.key, draft.text || null);
-      this.markComposerDraft(draft.key);
-    }
+    let draft = this.dirtyDraft;
+    if (!draft) return;
+    const { key } = draft;
+    const epoch = this.authEpoch;
+    do {
+      clearTimeout(this.draftTimer);
+      this.draftTimer = null;
+      let flight = this.draftWrite;
+      if (flight?.draft !== draft) {
+        const snapshot = draft;
+        const write = this.cache.write(snapshot.key, snapshot.text || null).then(() => {
+          if (this.dirtyDraft !== snapshot) return;
+          this.dirtyDraft = null;
+          this.markComposerDraft(snapshot.key);
+        });
+        this.draftWrite = flight = { draft: snapshot, write };
+      }
+      try { await flight.write; }
+      finally { if (this.draftWrite === flight) this.draftWrite = null; }
+      draft = this.dirtyDraft;
+    } while (this.authEpoch === epoch && draft && draft.key.every((part, index) => part === key[index]));
   }
   markComposerDraft([owner, host, id]) {
     if (!this.home || this.session?.id !== owner || this.state.device !== host || this.state.task !== id) return;
