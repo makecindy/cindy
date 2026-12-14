@@ -98,6 +98,14 @@ async function setup(t, physicalHold) {
   return { root, db, client, make, call, bindings, runtime, secrets, live, events, reg, bump: () => holdGeneration++, occupancy };
 }
 
+function discordTransport() {
+  return { kind: 'discord', im: {
+    getStatus: () => ({ kind: 'connected', appId: 'discord-fixture' }),
+    getOwnerUserId: () => 'fixture-user',
+    listGuilds: () => [{ id: 'guild', name: 'Original', channels: [] }],
+  } };
+}
+
 test('Host sources share one add winner across instances and use real group, access and delivery stores', async t => {
   const f = await setup(t);
   assert.deepEqual(Object.keys(f.bindings).sort(), [...IM_PERSONAL_CHANNELS.filter(k => !IM_PERSONAL_RUNTIME_CHANNELS.includes(k)),
@@ -117,6 +125,7 @@ test('Host sources share one add winner across instances and use real group, acc
   assert.equal((await f.call('botImConnection:list-adoptable')).bots[0].identity, 'fixture');
   const discord = await addBotImConnectionRecord({ botId: 'bot', channel: 'discord' });
   const access = { channels: [{ guildId: '123456789012345678', channelId: '223456789012345678' }] };
+  f.live.set(discord.id, discordTransport());
   await f.call('botImConnection:set-discord-channel-access', { id: discord.id, access });
   assert.deepEqual(f.call('botImConnection:list-discord-channels', discord).access, access);
   const im = await addBotImConnectionRecord({ botId: 'bot', channel: 'imessage' });
@@ -401,4 +410,160 @@ test('teammate connection list and mutation payloads preserve personal Feishu re
   assert.deepEqual(added.personalFeishuReply, { progressCard: false });
   const removed = await f.call('botImConnection:remove', { id: added.connection.id });
   assert.deepEqual(removed.personalFeishuReply, { progressCard: false });
+});
+
+const accessCommand = 'botImConnection:set-discord-channel-access';
+const discordAccess = { channels: [{ guildId: '123456789012345678', channelId: '223456789012345678' }] };
+
+async function discordFixture(t) {
+  const hold = { held: false };
+  const f = await setup(t, hold);
+  const row = await addBotImConnectionRecord({ botId: 'bot', channel: 'discord' });
+  const transport = discordTransport();
+  f.live.set(row.id, transport);
+  const ledger = ownerScopedUserDataPath('bot-im-connections.json');
+  const bytes = () => fs.readFileSync(ledger);
+  const before = bytes();
+  const published = () => JSON.parse(bytes()).connections[row.id].discordChannelAccess;
+  let writes = 0, broadcasts = 0;
+  const hooks = {};
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    rename(from, to);
+    if (to === ledger) {
+      writes++;
+      hooks.committed?.();
+    }
+  });
+  f.runtime.broadcast = () => {
+    broadcasts++;
+    return hooks.notify?.(published());
+  };
+  return { ...f, hold, row, transport, hooks, ledger, before, bytes, published,
+    counts: () => [writes, broadcasts], invoke: async () => f.call(accessCommand, { id: row.id, access: discordAccess }),
+    reopen() {
+      const db = new Database(path.join(f.root, 'fixture.sqlite'), { readonly: true });
+      try { assert.equal(db.prepare('SELECT status FROM bot_profiles WHERE id=?').pluck().get('bot'), 'active'); }
+      finally { db.close(); }
+      return bytes();
+    },
+  };
+}
+
+for (const cut of ['missing live', 'missing broadcast', 'hold', 'replaced live', 'replaced broadcast', 'hold before rename', 'changed revision']) {
+  test('Discord channel access rejects before publication: ' + cut, async t => {
+    const f = await discordFixture(t);
+    let expected = f.before;
+    if (cut === 'missing live') f.live.delete(f.row.id);
+    if (cut === 'missing broadcast') f.runtime.broadcast = undefined;
+    if (cut === 'hold') f.hold.held = true;
+    if (cut.startsWith('replaced') || cut === 'hold before rename') {
+      const sync = fs.fsyncSync;
+      let staged = false;
+      t.mock.method(fs, 'fsyncSync', fd => {
+        sync(fd);
+        if (!fs.readdirSync(path.dirname(f.ledger)).some(name => name.startsWith('bot-im-connections.json.') && name.endsWith('.tmp'))) return;
+        staged = true;
+        if (cut === 'replaced live') f.live.set(f.row.id, discordTransport());
+        else if (cut === 'replaced broadcast') f.runtime.broadcast = () => assert.fail('successor broadcast');
+        else f.hold.held = true;
+      });
+      await assert.rejects(f.invoke());
+      assert.ok(staged);
+    } else if (cut === 'changed revision') {
+      const waiting = Promise.withResolvers();
+      const original = f.runtime.assertCurrent;
+      f.runtime.assertCurrent = () => { original(); waiting.resolve(); };
+      let result;
+      await withCrossProcessLock(f.ledger + '.lock', { label: 'competing-writer', waitMs: 3000 }, async lock => {
+        assert.ok(lock.held);
+        result = f.invoke().then(() => null, error => error);
+        await waiting.promise;
+        await new Promise(resolve => setImmediate(resolve));
+        const doc = JSON.parse(f.before);
+        doc.connections[f.row.id].botContextId = 'replacement';
+        expected = Buffer.from(JSON.stringify(doc));
+        const tmp = f.ledger + '.other';
+        fs.writeFileSync(tmp, expected);
+        fs.renameSync(tmp, f.ledger);
+      });
+      assert.ok(await result);
+    } else {
+      await assert.rejects(f.invoke());
+    }
+    assert.deepEqual(f.reopen(), expected);
+    assert.deepEqual(f.counts(), [cut === 'changed revision' ? 1 : 0, 0]);
+  });
+}
+
+for (const cut of ['hold', 'notify fails', 'owner', 'generation', 'lease', 'abort']) {
+  test('Discord channel access settles one publication: ' + cut, async t => {
+    const trace = globalThis[Symbol.for('cindy.testSlowFs')];
+    if (trace) trace.first.length = 0;
+    const f = await discordFixture(t);
+    const controller = new AbortController();
+    const deliver = f.runtime.assertDeliveryCurrent;
+    f.runtime.assertDeliveryCurrent = () => { controller.signal.throwIfAborted(); deliver(); };
+    f.hooks.committed = () => {
+      if (cut === 'hold') {
+        f.hold.held = true;
+        f.bump();
+        f.transport.im.listGuilds = () => assert.fail('guilds read after commit');
+      }
+      if (cut === 'owner' || cut === 'generation') commitVolatileAppSession('cloud', 'fixture-B', true);
+      if (cut === 'generation') commitVolatileAppSession('cloud', 'fixture-A', true);
+      if (cut === 'lease') f.occupancy.admission.release();
+      if (cut === 'abort') controller.abort();
+    };
+    let atNotification;
+    f.hooks.notify = access => {
+      atNotification = access;
+      if (cut === 'notify fails') throw new Error('notification unavailable');
+    };
+    const canDeliver = cut === 'hold' || cut === 'notify fails';
+    if (canDeliver) {
+      const reply = await f.invoke();
+      assert.deepEqual(reply.access, discordAccess);
+      assert.equal(reply.guilds[0].name, 'Original');
+      assert.equal(reply.online, true);
+    } else {
+      await assert.rejects(f.invoke());
+    }
+    assert.deepEqual(f.counts(), [1, canDeliver ? 1 : 0]);
+    assert.deepEqual(atNotification, canDeliver ? discordAccess : undefined);
+    assert.deepEqual(JSON.parse(f.reopen()).connections[f.row.id].discordChannelAccess, discordAccess);
+    if (cut === 'hold' && process.env.CINDY_TEST_SLOW_FS === '1') {
+      assert.ok(trace.first.some(ms => ms > 0));
+      t.diagnostic('positive fs delay ms=' + Math.max(...trace.first));
+    }
+  });
+}
+
+test('Discord channel access holds the account queue until the original notification settles', async t => {
+  const f = await discordFixture(t);
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const controller = new AbortController();
+  const deliver = f.runtime.assertDeliveryCurrent;
+  f.runtime.assertDeliveryCurrent = () => { controller.signal.throwIfAborted(); deliver(); };
+  f.hooks.notify = () => {
+    entered.resolve();
+    return release.promise;
+  };
+  const first = f.invoke();
+  await entered.promise;
+  const second = f.call(accessCommand, { id: f.row.id, access: { channels: [] } });
+  const outcomes = Promise.allSettled([first, second]);
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.counts(), [1, 1]);
+    assert.deepEqual(f.published(), discordAccess);
+    controller.abort();
+  } finally {
+    release.resolve();
+  }
+  const replies = await outcomes;
+  assert.deepEqual(replies.map(result => result.status), ['rejected', 'rejected']);
+  assert.deepEqual(f.counts(), [1, 1]);
+  assert.deepEqual(JSON.parse(f.reopen()).connections[f.row.id].discordChannelAccess, discordAccess);
 });

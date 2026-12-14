@@ -22,6 +22,7 @@ import { looksLikeSlashCommand } from './slashCommands';
 import { tokenizeBotCommand } from './botCommands';
 import type { ImRunAgentTurnArgs, ImTurnRunner } from './turnRunner';
 import type { ImChannelAdapter } from './types';
+import type { ImRuntimePorts } from './runtimePorts.js';
 import type { PersonalGuestGate } from './guestGate';
 import { IM_CHAT_MEMBER_QUEUE_LIMIT } from '../../../shared/imChatSettings.js';
 import { describeInteractionSource } from './interactionSource';
@@ -56,9 +57,11 @@ export function createMessageHandler(
   options: {
     guestGate?: PersonalGuestGate;
     instanceKey?: string;
+    runInbound?: ImRuntimePorts['runInbound'];
   } = {},
 ): (im: TextChannelIM) => () => void {
   const { ui, channel, threadScoped } = adapter;
+  const runInbound: NonNullable<ImRuntimePorts['runInbound']> = options.runInbound ?? ((_, operation) => operation());
   const richIm = adapter.output?.kind === 'rich-card' ? adapter.output.im : null;
 
   async function consumeOpenerWithText(userId: string, text: string): Promise<boolean> {
@@ -524,14 +527,20 @@ export function createMessageHandler(
         ...(deliveredReply ? { replyContext: deliveredReply } : {}),
         scopeKey: event.replyThread || threadScoped ? event.scopeKey : undefined,
         trackBackgroundTask: (operation) => {
-          void runInImAccountGeneration(accountGeneration, operation).catch((err) => {
+          void runInbound(channel, check => runInImAccountGeneration(accountGeneration, () => {
+            if (check) {
+              check();
+              event.assertCurrent?.();
+            }
+            return operation();
+          }).catch((err) => {
             if (isImAccountScopeClosedError(err)) {
               log.info(`drop background task from stale account generation channel=${channel}`);
               return;
             }
             const msg = err instanceof Error ? err.message : String(err);
             log.warn(`account-scoped background task failed (non-fatal): ${msg}`);
-          });
+          }));
         },
       };
       if (event.delivery) {
@@ -603,7 +612,9 @@ export function createMessageHandler(
   }
 
   return function attachMessageHandler(im: TextChannelIM): () => void {
-    function enqueue(event: IMMessageEvent, prepare?: PrepareDurableImReceipt): Promise<void> | undefined {
+    function enqueue(source: IMMessageEvent, prepare?: PrepareDurableImReceipt): Promise<void> | undefined {
+      return runInbound(channel, check => {
+        const event = check ? { ...source, assertCurrent() { check(); source.assertCurrent?.(); } } : source;
       const accountGeneration = captureImAccountGeneration();
       if (accountGeneration === null) {
         log.info(`drop inbound message after account boundary closed channel=${channel}`);
@@ -639,6 +650,7 @@ export function createMessageHandler(
       const cleanup = () => { if (userLocks.get(key) === work) userLocks.delete(key); };
       void work.then(cleanup, cleanup);
       return work;
+      });
     }
     const offMessage = im.onMessage((event) => enqueue(event));
     const instanceKey = options.instanceKey;

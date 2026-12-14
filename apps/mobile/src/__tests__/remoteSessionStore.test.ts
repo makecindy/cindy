@@ -4860,6 +4860,89 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getPendingInteractions('s1')).toHaveLength(0);
   });
 
+  it('reconciles untouched requests while preserving a push and a dismissal not yet in the store', async () => {
+    const question = pending('ask_user_question', 'new');
+    const missed = pending('permission', 'missed');
+    remoteSessionStore.setPendingInteractions('s1', [pending('plan_review', 'stale')]);
+    const sync = remoteSessionStore.syncPendingInteractions('s1', 'd1',
+      async () => [missed, pending('permission', 'gone')], () => true);
+    remoteSessionStore.applyRemotePush('d1', 'maker:interaction-request', { sessionId: 's1', ...question });
+    remoteSessionStore.applyRemotePush('d1', 'maker:interaction-dismissed', { sessionId: 's1', requestId: 'gone' });
+    await expect(sync).resolves.toBe(true);
+    expect(remoteSessionStore.getPendingInteractions('s1')).toEqual([missed, question]);
+    expect(remoteSessionStore.hasAuthoritativePendingInteractions('s1')).toBe(true);
+  });
+
+  it('invalidates a shared read even if a dismissal leaves the empty list unchanged', async () => {
+    const versions: object[] = [];
+    const read = Promise.withResolvers<PendingInteraction[]>();
+    const old = remoteSessionStore.syncPendingInteractions('s1', 'd1', version => {
+      versions.push(version);
+      return read.promise;
+    }, () => true);
+    remoteSessionStore.applyRemotePush('d1', 'maker:interaction-dismissed', { sessionId: 's1', requestId: 'gone' });
+    await remoteSessionStore.syncPendingInteractions('s1', 'd1', async version => {
+      versions.push(version);
+      return [];
+    }, () => true);
+    expect(versions[1]).not.toBe(versions[0]);
+    read.resolve([pending('permission', 'gone'), pending('permission', 'old')]);
+    await expect(old).resolves.toBe(false);
+    expect(remoteSessionStore.getPendingInteractions('s1')).toEqual([]);
+  });
+
+  it('respects higher revisions and does not expire an optimistic dismissal on an earlier read', async () => {
+    const setup = (revision: number) => ({ request: { kind: 'plugin_setup', requestId: 'setup', revision } });
+    const old = pending('permission', 'old');
+    remoteSessionStore.setPendingInteractions('s1', [old]);
+    const sync = remoteSessionStore.syncPendingInteractions('s1', 'd1', async () => [setup(3)], () => true);
+    remoteSessionStore.applyInteractionRequest('s1', setup(2));
+    remoteSessionStore.beginOptimisticInteractionDismiss('s1', 'old');
+    remoteSessionStore.settleOptimisticInteractionDismiss('s1', 'old', { kind: 'confirmed' });
+    await sync;
+    remoteSessionStore.applyInteractionRequest('s1', old);
+    expect(remoteSessionStore.getPendingInteractions('s1')).toEqual([setup(3)]);
+    await remoteSessionStore.syncPendingInteractions('s1', 'd1', async () => [], () => true);
+    remoteSessionStore.applyInteractionRequest('s1', old);
+    expect(remoteSessionStore.getPendingInteractions('s1')).toEqual([old]);
+  });
+
+  it('isolates other sessions and rejects a late snapshot from a displaced device', async () => {
+    const question = pending('ask_user_question', 'q');
+    const wrong = remoteSessionStore.syncPendingInteractions('s1', 'd1', async () => [], () => true);
+    const other = remoteSessionStore.syncPendingInteractions('s2', 'd1', async () => [question], () => true);
+    remoteSessionStore.applyRemotePush('d2', 'maker:interaction-request', { sessionId: 's1', ...question });
+    await expect(wrong).resolves.toBe(false);
+    await expect(other).resolves.toBe(true);
+    expect(remoteSessionStore.getPendingInteractions('s1', 'd2')).toEqual([question]);
+    expect(remoteSessionStore.getPendingInteractions('s1', 'd1')).toEqual([]);
+    expect(remoteSessionStore.getPendingInteractions('s2', 'd1')).toEqual([question]);
+  });
+
+  it('discards results after reset or loss of the calling scope', async () => {
+    const read = async () => [pending('permission', 'old')];
+    const old = remoteSessionStore.syncPendingInteractions('s1', 'd1', read, () => true);
+    remoteSessionStore.clear();
+    const stale = remoteSessionStore.syncPendingInteractions('s1', 'd1', read, () => false);
+    await expect(Promise.all([old, stale])).resolves.toEqual([false, false]);
+    expect(remoteSessionStore.hasAuthoritativePendingInteractions('s1')).toBe(false);
+  });
+
+  it('keeps a protected draft out of the raw list when its question was withdrawn during a read', async () => {
+    const question = { request: { kind: 'ask_user_question', requestId: 'q', delivery: 'async' } };
+    remoteSessionStore.setPendingInteractions('s1', [question]);
+    remoteSessionStore.protectAsyncQuestion('s1', question);
+    const sync = remoteSessionStore.syncPendingInteractions('s1', 'd1', async () => [question], () => true);
+    remoteSessionStore.applyRemotePush('d1', 'maker:interaction-dismissed', {
+      sessionId: 's1', requestId: 'q', reason: 'question_withdrawn', withdrawalReason: 'done',
+    });
+    await sync;
+    expect(remoteSessionStore.getPendingInteractions('s1')).toEqual([]);
+    expect(remoteSessionStore.getVisiblePendingInteractions('s1')).toMatchObject([
+      { retainedDraft: true, request: { requestId: 'q', withdrawalReason: 'done' } },
+    ]);
+  });
+
   it('keeps pending interactions sorted by desktop priority and preserves invalid requests', () => {
     remoteSessionStore.setPendingInteractions('s1', [
       pending('issue_confirm', 'issue-1'),
