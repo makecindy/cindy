@@ -897,7 +897,7 @@ export function WorkspaceCleanupEntryRow({
   showRedDot,
   onOpen,
 }: WorkspaceCleanupEntryRowProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   if (!summary || tier === 'healthy') return null;
 
   const branchOnly = hasOnlyBranchClutter(summary);
@@ -925,6 +925,9 @@ export function WorkspaceCleanupEntryRow({
           cindyBranches: summary.cindyBranchCount,
           idleWorktrees: summary.idleWorktreeCount,
         });
+  const displayedSubText = !sizeText && summary.idleWorktreeCount > 0
+    ? `${subText} · ${t('ccAgent.worktreeStorage.notMeasured')}`
+    : subText;
   const countBadgeText = sizeText
     ? t('newChat.workspaceCleanup.entryCountBadgeWithSize', {
         worktrees: summary.idleWorktreeCount,
@@ -940,6 +943,9 @@ export function WorkspaceCleanupEntryRow({
       <button
         type="button"
         data-testid="workspace-cleanup-entry"
+        title={summary.sizeMeasuredAt === undefined ? undefined : t('ccAgent.worktreeStorage.lastMeasured', {
+          time: new Date(summary.sizeMeasuredAt).toLocaleString(i18n?.resolvedLanguage),
+        })}
         onClick={onOpen}
         className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
       >
@@ -960,8 +966,8 @@ export function WorkspaceCleanupEntryRow({
               {titleText}
             </div>
             {!branchOnly && (
-              <div title={subText} className="truncate text-10 text-[var(--text-tertiary)]">
-                {subText}
+              <div title={displayedSubText} className="truncate text-10 text-[var(--text-tertiary)]">
+                {displayedSubText}
               </div>
             )}
           </div>
@@ -1151,7 +1157,7 @@ export function WorkspaceCleanupPane({
   const [autoPolicy, setAutoPolicy] = useState<WorktreeAutoCleanupPolicy | null>(null);
   const [cleaning, setCleaning] = useState(false);
   const [confirmingUnpushed, setConfirmingUnpushed] = useState(false);
-  const [doneBanner, setDoneBanner] = useState<{ count: number; bytes: number } | null>(null);
+  const [doneBanner, setDoneBanner] = useState<{ count: number; bytes: number | null } | null>(null);
   const loadSeqRef = useRef(0);
   const mountedRef = useRef(true);
 
@@ -1256,7 +1262,7 @@ export function WorkspaceCleanupPane({
         toast.success(
           t('newChat.workspaceCleanup.directDoneToast', {
             count: result.removedCount,
-            size: formatBytes(result.reclaimedBytes),
+            size: result.reclaimedBytes === null ? t('ccAgent.worktreeStorage.notMeasured') : formatBytes(result.reclaimedBytes),
           }),
         );
         if (failureToastKey) {
@@ -1320,7 +1326,7 @@ export function WorkspaceCleanupPane({
                 <span>
                   {t('newChat.workspaceCleanup.directDoneToast', {
                     count: doneBanner.count,
-                    size: formatBytes(doneBanner.bytes),
+                    size: doneBanner.bytes === null ? t('ccAgent.worktreeStorage.notMeasured') : formatBytes(doneBanner.bytes),
                   })}
                 </span>
               </div>
