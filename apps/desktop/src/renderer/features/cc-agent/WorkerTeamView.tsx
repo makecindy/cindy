@@ -114,6 +114,7 @@ export interface WorkerTeamViewProps {
   memberNotice?: (id: string) => string | undefined;
   modelLabel: (draft: WorkerDraftValues, id: string) => string | undefined;
   projectName?: (id: string) => string | undefined;
+  worktreeBranch?: (id: string) => string | undefined;
   engineName?: (id: string) => string | undefined;
   memberPermission?: (id: string) => WorkerTeamMemberPermission | undefined;
   Editor: ComponentType<WorkerTeamEditorProps>;
@@ -135,6 +136,7 @@ interface TeamMemberCard {
   name: string;
   model?: string;
   projectName?: string;
+  worktreeBranch?: string;
   companion: SelectableCompanion | null;
   avatar?: BotAvatarProps['bot'];
   engineName?: string;
@@ -148,7 +150,7 @@ interface TeamMemberCard {
 
 export function WorkerTeamView({
   open, onClose, lead, draft, existingMembers, occupiedLabels = [], existingMemberHostId, draftMemoryScope = null, onDraftChange, devices, devicesReady = true, roles, removeRole, companions, limits, onOpenLimitSettings,
-  restoreMember, changeRole, validateMember, memberError, memberNotice, modelLabel, projectName, engineName, memberPermission, Editor, favoritesContext, onSubmit, title, headerControls,
+  restoreMember, changeRole, validateMember, memberError, memberNotice, modelLabel, projectName, worktreeBranch, engineName, memberPermission, Editor, favoritesContext, onSubmit, title, headerControls,
   onArchiveExistingMember, archivingExistingMember = false, prepareAllMembers = false, submitLabel, submitHint, autoOpenAddMember = false, activeCreationDeviceIds, memberStatus, progress,
 }: WorkerTeamViewProps) {
   const { t } = useTranslation();
@@ -205,14 +207,15 @@ export function WorkerTeamView({
     if (values.selectedBotKey) return selected?.name ?? t('orca.teamView.companionUnavailable');
     return values.selectedRole ? roleLabel(values.selectedRole) : values.customRole;
   };
-  const { names, existingNames } = planWorkerTeamNames(draft.members.map(({ id, values }) => {
+  const memberIdentities = draft.members.map(({ id, values }) => {
     const companion = values.selectedBotKey ? companionByKey.get(values.selectedBotKey) : undefined;
     return {
       workerId: id,
       role: resolveWorkerDraftRole(values, companion ?? null, builtinRoleName),
       ...(values.selectedBotKey ? { bot: { name: companion?.name ?? t('orca.teamView.companionUnavailable') } } : {}),
     };
-  }), existingWorkerTeamIdentities(existingMembers), occupiedLabels, t);
+  });
+  const { names, existingNames } = planWorkerTeamNames(memberIdentities, existingWorkerTeamIdentities(existingMembers), occupiedLabels, t);
   const localFavoritesHost = favoritesContext?.leadIsOnCurrentComputer ?? (lead.computer?.isCurrent === true);
   const needsLocalCapabilities = localFavoritesHost && favoritesContext?.capabilities?.supportsOrcaWorkerProject === undefined;
   const cachedHostCapabilities = useCachedLocalWorkerHostCapabilities(open && needsLocalCapabilities);
@@ -252,11 +255,12 @@ export function WorkerTeamView({
       companion?.supported === true && companion.deviceId === values.executionDeviceId
       && (companion.kind === 'local' || device?.supportsCompanionWorker === true)
     );
-    const validDraft = validateMember(values, member.id);
+    const missingRole = !values.selectedBotKey && !memberIdentities[index].role.trim();
+    const validDraft = !missingRole && validateMember(values, member.id);
     const favoriteIssues = favorites.getIssues(member);
     if (favorites.available) favoriteIssues.push(...unavailableFavoriteMemberFields(values, devices, companions));
     if (favorites.changed || favorites.matched) {
-      if (!validDraft && !favoriteIssues.length) favoriteIssues.push('model');
+      if (!missingRole && !validDraft && !favoriteIssues.length) favoriteIssues.push('model');
     }
     return {
       member,
@@ -264,10 +268,11 @@ export function WorkerTeamView({
       model: progress?.memberDisplay?.get(member.id)?.model ?? modelLabel(values, member.id),
       permission: memberPermission?.(member.id),
       projectName: projectName?.(member.id),
+      worktreeBranch: worktreeBranch?.(member.id),
       companion,
       favoriteIssues,
       valid: validDraft && available && companionAvailable && !favoriteIssues.length,
-      error: memberError?.(member.id),
+      error: missingRole ? t('orca.teamView.chooseRole') : memberError?.(member.id),
       notice: memberNotice?.(member.id),
     };
   });
@@ -626,6 +631,7 @@ export function WorkerTeamView({
 
   const renderMember = (card: TeamMemberCard) => {
     const { values, id } = card.member;
+    const displayName = card.name || t('orca.teamView.chooseRole');
     const task = values.initialTask.trim();
     const kind = values.pluginEngine || values.modelGroup ? 'acp' : values.agent;
     const name = values.pluginEngine || !values.modelGroup ? card.engineName ?? engineName?.(id) : card.model;
@@ -642,7 +648,9 @@ export function WorkerTeamView({
       ? values.remoteDirMode === 'path' && values.remoteDir
       : values.project.target && 'directory' in values.project.target && values.project.target.directory;
     const usesWorktree = !values.executionDeviceId && values.project.worktreeChecked;
-    const branch = usesWorktree ? values.project.sourceBranch.replace(/^refs\/(?:heads|remotes)\//, '') : '';
+    const branch = usesWorktree
+      ? card.worktreeBranch ?? (progress ? values.project.sourceBranch.replace(/^refs\/(?:heads|remotes)\//, '') : undefined)
+      : undefined;
     const usesTaskDirectory = values.executionDeviceId ? values.remoteDirMode === 'dialogue'
       : values.project.target && 'dialogue' in values.project.target;
     const project = (usesWorktree && card.projectName) || (directory && pathBasename(directory))
@@ -659,7 +667,7 @@ export function WorkerTeamView({
           type="button"
           data-team-action
           aria-pressed={progress ? undefined : isSelected}
-          aria-label={card.name || t('orca.teamView.invalidMember')}
+          aria-label={displayName}
           aria-description={permission ? undefined : engineDescription}
           aria-describedby={[
             status && `${id}-status`,
@@ -679,7 +687,7 @@ export function WorkerTeamView({
         >
           <span className={cn('flex min-w-0 items-center gap-1.5 text-13 font-medium', showRemove && 'pr-4')}>
             <TeamMemberAvatar bot={card.avatar ?? card.companion?.bot} />
-            <span title={card.name} className="min-w-0 flex-1 truncate">{card.name}</span>
+            <span title={displayName} className="min-w-0 flex-1 truncate">{displayName}</span>
             {permission && <MemberPermissionIcon {...permission} descriptionId={`${id}-permission`} engineDescription={engineDescription} />}
             {status && <span id={`${id}-status`} className="max-w-[45%] shrink-0 truncate text-11">{status}</span>}
             {!progress && (!card.valid || card.error) && <TriangleAlert size={13} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />}
@@ -1283,12 +1291,13 @@ function TeamRoleOptions({ roles, roleLabel, onChoose, currentRole, removeRole }
 function TeamChangeRole({ name, currentRole, roles, roleLabel, onChoose, removeRole }: TeamRoleOptionsProps & { name: string }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const label = name || t('orca.teamView.chooseRole');
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <button type="button" className="inline-flex min-w-0 items-center gap-1 text-14 font-medium"
-          title={name} aria-label={t('orca.teamView.changeRole', { name })}>
-          <span className="truncate">{name}</span><ChevronDown size={14} className="shrink-0" aria-hidden />
+          title={label} aria-label={name ? t('orca.teamView.changeRole', { name }) : label}>
+          <span className="truncate">{label}</span><ChevronDown size={14} className="shrink-0" aria-hidden />
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" collisionPadding={8} className={TEAM_POPOVER_CLASS} aria-label={t('orca.createWorker.roleLabel')} onEscapeKeyDown={preventCompositionEscape}>

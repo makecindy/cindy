@@ -24277,6 +24277,7 @@
       "submitDeviceOffline": "{{name}}이(가) 오프라인 상태입니다",
       "submitDeviceNeedsUpdate": "{{name}}을(를) 업데이트해야 합니다",
       "lead": "Lead · {{name}}",
+      "chooseRole": "역할 선택",
       "changeRole": "{{name}}의 역할 변경",
       "start_one": "협업 시작 · {{count}}명",
       "start_other": "협업 시작 · {{count}}명",

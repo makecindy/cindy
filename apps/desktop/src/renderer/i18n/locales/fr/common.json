@@ -24700,6 +24700,7 @@
       "submitDeviceOffline": "{{name}} est hors ligne",
       "submitDeviceNeedsUpdate": "{{name}} doit être mis à jour",
       "lead": "Lead · {{name}}",
+      "chooseRole": "Choisir un rôle",
       "changeRole": "Modifier le rôle de {{name}}",
       "start_one": "Démarrer la collaboration · {{count}} membre",
       "start_many": "Démarrer la collaboration · {{count}} membres",

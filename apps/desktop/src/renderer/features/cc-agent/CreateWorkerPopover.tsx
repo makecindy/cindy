@@ -281,6 +281,7 @@ interface PreparedTeamMember {
 
 interface TeamMemberPreparation {
   projectName?: string;
+  worktreeBranch?: string;
   permission: WorkerTeamMemberPermission;
   prepared: PreparedTeamMember | null;
 }
@@ -455,6 +456,7 @@ function CreateWorkerPopoverForm({
       if (next && existing?.permission.mode === next.permission.mode
         && existing.permission.followingDefault === next.permission.followingDefault
         && existing.projectName === next.projectName
+        && existing.worktreeBranch === next.worktreeBranch
         && existing.prepared?.values === next.prepared?.values
         && existing.prepared?.fingerprint === next.prepared?.fingerprint
         && existing.prepared?.modelLabel === next.prepared?.modelLabel
@@ -1542,7 +1544,16 @@ function CreateWorkerPopoverForm({
     (choice: SelectableCompanion | null) => {
       interactedRef.current = true;
       if (!choice) {
-        patchDraft({ selectedBotKey: null });
+        setDraft((current) => {
+          const restoredRole = editingTeamMember && !resolveWorkerDraftRole(current, null, builtinRoleName).trim()
+            ? listedRoles[0] : undefined;
+          if (!current.selectedBotKey && !restoredRole) return current;
+          return {
+            ...current,
+            selectedBotKey: null,
+            ...(restoredRole ? { selectedRole: restoredRole, customRole: '' } : {}),
+          };
+        });
         return;
       }
       if (!choice.supported) return;
@@ -1607,7 +1618,7 @@ function CreateWorkerPopoverForm({
         });
       }
     },
-    [executionDeviceId, selectExecutionDevice],
+    [builtinRoleName, editingTeamMember, executionDeviceId, listedRoles, patchDraft, selectExecutionDevice, setDraft, setModelSelectionStatus],
   );
   const applyRoleMemory = useCallback(
     (memory: WorkerRoleMemory | undefined) => {
@@ -2033,6 +2044,7 @@ function CreateWorkerPopoverForm({
     reportTeamMember(preparedMemberId, {
       projectName: projectEnabled && project.context && !project.dialogueSelected
         ? workerProjectName(project.context) : undefined,
+      worktreeBranch: projectEnabled && project.fields.worktree ? project.sourceBranchLabel : undefined,
       permission: { mode: effectivePermission, followingDefault: followingPermission },
       prepared: canCreate ? {
         values: draft,
@@ -2615,6 +2627,7 @@ function CreateWorkerPopoverForm({
           validateMember={(values, id) => Boolean(preparedFor(values, id))}
           modelLabel={(values, id) => preparedFor(values, id)?.modelLabel}
           projectName={(id) => memberPreparations.get(id)?.projectName}
+          worktreeBranch={(id) => memberPreparations.get(id)?.worktreeBranch}
           memberNotice={id => teamEnable?.newTask?.recheckMembers?.has(id) ? t('orca.newTaskTeam.recheckMember') : undefined}
           memberError={id => showPermissionConflicts && permissionConflicts.has(id) ? t('orca.teamView.permissionConflict') : undefined}
           engineName={(id) => memberPreparations.get(id)?.prepared?.pluginEngineName}
@@ -2676,6 +2689,7 @@ function CreateWorkerPopoverForm({
                   engineName: entry?.pluginEngineName,
                   model: followsCompanionModel ? undefined : entry?.modelLabel,
                   projectName: memberPreparations.get(id)?.projectName,
+                  worktreeBranch: memberPreparations.get(id)?.worktreeBranch,
                   followsCompanionModel,
                   permission: memberPreparations.get(id)?.permission,
                   avatar: companion ? {

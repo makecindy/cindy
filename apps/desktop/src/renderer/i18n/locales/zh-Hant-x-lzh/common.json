@@ -24277,6 +24277,7 @@
       "submitDeviceOffline": "{{name}} 已離線",
       "submitDeviceNeedsUpdate": "{{name}} 須更新",
       "lead": "Lead · {{name}}",
+      "chooseRole": "請選角色",
       "changeRole": "更 {{name}} 之職",
       "start_one": "啟協作 · {{count}} 員",
       "start_other": "啟協作 · {{count}} 員",

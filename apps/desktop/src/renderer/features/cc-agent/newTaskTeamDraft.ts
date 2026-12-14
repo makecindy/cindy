@@ -92,6 +92,7 @@ const canvasSchema = z.object({
     model: z.string().optional(),
     engineName: z.string().optional(),
     projectName: z.string().optional(),
+    worktreeBranch: z.string().optional(),
     followsCompanionModel: z.boolean(),
     avatar: z.object({
       name: z.string(),

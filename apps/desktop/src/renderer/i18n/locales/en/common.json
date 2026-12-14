@@ -24417,6 +24417,7 @@
       "submitDeviceOffline": "{{name}} is offline",
       "submitDeviceNeedsUpdate": "{{name}} needs an update",
       "lead": "Lead · {{name}}",
+      "chooseRole": "Choose a role",
       "changeRole": "Change role for {{name}}",
       "start_one": "Start Collaboration · {{count}} member",
       "start_other": "Start Collaboration · {{count}} members",

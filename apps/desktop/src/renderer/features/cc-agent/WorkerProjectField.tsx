@@ -47,6 +47,7 @@ export function useWorkerProjectSelection(
     draftLeadProject?: DraftWorkerLeadProject;
   } = {},
 ) {
+  const { t } = useTranslation();
   const { deviceId, active = enabled, windows = false, readBaseContext, draftLeadProject } = options;
   const owner = getDataOwnerGeneration();
   const baseScope = JSON.stringify([open, leadSessionId, deviceId, owner]);
@@ -168,6 +169,13 @@ export function useWorkerProjectSelection(
     sourceBranch || (snapshot?.key === key ? snapshot.preferredBranch : undefined);
   const currentBranch = context?.selected.branch ?? '';
   const branch = explicitBranch || currentBranch;
+  const detached = context?.selected.headState === 'detached';
+  const currentBranchLabel = detached
+    ? t('orca.workerProject.detachedHead', { sha: context.selected.branch?.slice(0, 8) })
+    : (context?.selected.branch ?? '—');
+  const sourceBranchLabel = detached && branch === context?.selected.branch
+    ? currentBranchLabel
+    : branch.replace(/^refs\/(?:heads|remotes)\//, '');
   const checkoutSource =
     explicitBranch || context?.selected.headState === 'branch'
       ? qualifyLocalWorkerBranch(branch)
@@ -182,6 +190,8 @@ export function useWorkerProjectSelection(
     checked,
     setChecked: (worktreeChecked: boolean) => setDraft((current) => ({ ...current, worktreeChecked })),
     branch,
+    currentBranchLabel,
+    sourceBranchLabel,
     setSourceBranch: (sourceBranch: string) => setDraft((current) => ({ ...current, sourceBranch })),
     failed,
     explicitSelection,
@@ -251,7 +261,7 @@ export function WorkerProjectField({
     failed?: boolean;
   }>();
   const [branchLoading, setBranchLoading] = useState(false);
-  const { context, dialogueSelected, sameProject, canWorktree, checked, branch } = selection;
+  const { context, dialogueSelected, sameProject, canWorktree, checked, branch, currentBranchLabel, sourceBranchLabel } = selection;
   const base = context?.selected.baseRepo ?? '';
   const branchScope = JSON.stringify([selection.scope, remoteDevice?.deviceId, base, context?.selected.directory]);
   const branchScopeRef = useRef(branchScope);
@@ -291,6 +301,7 @@ export function WorkerProjectField({
         if (isCurrent()) setBranchLoading(false);
       });
   };
+  const detached = context?.selected.headState === 'detached';
   const selectedName = context ? workerProjectName(context) : '';
   const projectOptions = remoteDevice
     ? context?.projects.map(project => ({ ...project, remoteDevice }))
@@ -298,14 +309,6 @@ export function WorkerProjectField({
   const sharedName = context
     ? `${selectedName}${context.selected.isWorktree ? ` (${context.selected.worktreeName ?? basename(context.selected.directory)})` : ''}`
     : '';
-  const detached = context?.selected.headState === 'detached';
-  const currentBranchLabel = detached
-    ? t('orca.workerProject.detachedHead', { sha: context.selected.branch?.slice(0, 8) })
-    : (context?.selected.branch ?? '—');
-  const sourceBranchLabel =
-    detached && branch === context?.selected.branch
-      ? currentBranchLabel
-      : branch.replace(/^refs\/(?:heads|remotes)\//, '');
   const pickerState = branchSnapshot?.scope === branchScope ? branchSnapshot : undefined;
   const worktreePicker = (
     <BranchWorktreeChip

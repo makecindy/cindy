@@ -692,6 +692,62 @@ describe('CreateWorkerPopover', () => {
   });
 
   it.each([
+    { previousRole: 'developer', expectedRole: 'developer' },
+    { previousRole: null, expectedRole: 'tester' },
+    { previousRole: null, expectedRole: null },
+  ])('restores a Worker role after leaving a companion draft ($previousRole to $expectedRole)', async ({ previousRole, expectedRole }) => {
+    const owner = 'team-companion-role';
+    setUpNewTaskFavorites(owner);
+    const prefs = readWorkerCreationPrefs();
+    writeWorkerCreationPrefs(expectedRole
+      ? applyWorkerRolesMutation(prefs, owner, { kind: 'remember', role: 'tester' })
+      : ['reviewer', 'developer', 'tester'].reduce((current, role) =>
+        applyWorkerRolesMutation(current, owner, { kind: 'forget', role }), prefs));
+    const api = window.electronAPI;
+    const companion = { id: 'schedule-bot', name: 'Schedule buddy', status: 'active' };
+    window.electronAPI = { ...api, localDb: { ...api.localDb, bots: { list: async () => [companion] } } } as typeof api;
+    await ensureBotProfilesLoaded(true);
+    onTestFinished(async () => {
+      window.electronAPI = { ...api, localDb: { ...api.localDb, bots: { list: async () => [] } } } as unknown as typeof api;
+      await ensureBotProfilesLoaded(true);
+      window.electronAPI = api;
+    });
+    const editDraft: WorkerTeamDraft = {
+      members: [{ id: 'companion', values: {
+        ...createWorkerDraft(false), selectedRole: previousRole, selectedBotKey: 'local:schedule-bot',
+        initialTask: 'Keep this task',
+      } }],
+      pinnedDevices: [], customRoles: [],
+    };
+    const onSubmit = vi.fn(() => true);
+    const user = userEvent.setup();
+    render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()} projectSelectionEnabled={false}
+      teamEnable={{ leadName: 'Lead', newTask: {}, editDraft, onSubmit }} />);
+    const canvas = within(screen.getByTestId('worker-team-canvas'));
+    await user.click(await canvas.findByRole('button', { name: companion.name }));
+    const settings = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+    await user.click(settings.getByRole('radio', { name: 'orca.createWorker.plainWorker' }));
+    expect(settings.getByRole<HTMLTextAreaElement>('textbox', { name: 'orca.createWorker.initialTaskLabel' }).value).toBe('Keep this task');
+
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' });
+    if (!expectedRole) {
+      expect(settings.getByRole('button', { name: 'orca.teamView.chooseRole' })).toBeTruthy();
+      expect(canvas.getByRole('button', { name: 'orca.teamView.chooseRole' })).toBeTruthy();
+      expect(submit.disabled).toBe(true);
+      return;
+    }
+
+    const name = `orca.createWorker.templates.${expectedRole}.name`;
+    expect(settings.getByRole('button', { name: 'orca.teamView.changeRole' }).textContent).toBe(name);
+    expect(canvas.getByRole('button', { name })).toBeTruthy();
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    await user.click(submit);
+    expect(onSubmit).toHaveBeenCalledWith([
+      expect.objectContaining({ form: expect.objectContaining({ role: expectedRole, initialTask: 'Keep this task' }) }),
+    ], expect.anything(), expect.anything());
+  });
+
+  it.each([
     ['', 'Review the release checklist'],
     ['Review the migration', 'Review the migration'],
   ])('remembers the reviewer task after submitting a new team with task %j', async (initialTask, rememberedTask) => {
@@ -6872,6 +6928,43 @@ describe('controlled Lead Worker project selection', () => {
       expect(projectContext).not.toHaveBeenCalled();
     }
     expect(screen.getByRole('checkbox', { name: 'orca.workerProject.newWorktree' })).toBeTruthy();
+  });
+
+  it('shows the resolved worktree branch on the member card before any manual selection', async () => {
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    localProjectContext.mockResolvedValue(context);
+    window.electronAPI.worktreeListBranches = vi.fn().mockResolvedValue({ branches: ['main', 'release'] });
+    const onSubmit = vi.fn(() => true);
+    const user = userEvent.setup();
+    render(<CreateWorkerPopover {...props} deviceId={undefined} forceInitialTeamMode
+      onCreate={vi.fn()} appendTeam={{ id: 'append-project', existingMembers: [] }}
+      appendTeamLimits={{ activeCount: 0, hardLimit: 5 }}
+      teamEnable={{ leadName: 'Lead', editDraft: projectTeamDraft, onSubmit }} />);
+
+    const card = within(screen.getByTestId('worker-team-canvas'))
+      .getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
+    await user.click(card);
+    const createWorktree = await screen.findByRole('checkbox', { name: 'orca.workerProject.newWorktree' });
+    await user.click(createWorktree);
+    const branchButton = screen.getByRole('button', { name: 'newChat.branchChip.label' });
+    expect(branchButton.textContent).toContain('main');
+    expect(within(card).getByText('repo')).toBeTruthy();
+    expect(within(card).getByTitle('main').textContent).toBe('· main');
+    expect(window.electronAPI.worktreeListBranches).not.toHaveBeenCalled();
+
+    await user.click(branchButton);
+    await user.click(await screen.findByRole('option', { name: /release/ }));
+    expect(within(card).getByTitle('release').textContent).toBe('· release');
+    expect(within(card).queryByTitle('main')).toBeNull();
+    const append = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers' });
+    await waitFor(() => expect(append.disabled).toBe(false));
+    await user.click(append);
+    expect(onSubmit).toHaveBeenCalledWith([
+      expect.objectContaining({ form: expect.objectContaining({ worktree: { sourceBranch: 'release' } }) }),
+    ], expect.anything(), expect.objectContaining({
+      members: { reviewer: expect.objectContaining({ projectName: 'repo', worktreeBranch: 'release' }) },
+    }));
   });
 
   it.each([true, false])('allows a third execution computer in an append only when the controller can read it (%s)', async (canRead) => {
