@@ -446,6 +446,99 @@ describe('AwayGuardController', () => {
     await locking;
     expect(guard.masked).toBe(false);
   });
+
+  it('skips showMasks when screenLockedNow cancels a queued show() and allows an immediate replacement cover', async () => {
+    const first = setup();
+    const cancelled = first.guard.coverRemoteExit();
+    expect(first.guard.masked).toBe(true);
+    first.guard.screenLockedNow();
+    expect(first.guard.masked).toBe(false);
+    await expect(cancelled).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    expect(first.state.events).toEqual(['hide']);
+
+    const resolvers: Array<() => void> = [];
+    const second = setup({
+      showMasks: () =>
+        new Promise<void>((resolve) => {
+          resolvers.push(() => {
+            second.state.events.push('show');
+            resolve();
+          });
+        }),
+    });
+    second.state.enabled = false;
+    const dropped = second.guard.activate();
+    second.guard.screenLockedNow();
+    const replacement = second.guard.coverRemoteExit();
+    await expect(dropped).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    expect(resolvers).toHaveLength(1);
+    resolvers[0]();
+    await expect(replacement).resolves.toBeUndefined();
+    expect(second.guard.inputShielded).toBe(true);
+    expect(second.state.events).toEqual(['hide', 'show']);
+    expect(second.state.awake).toBe(true);
+    await second.away(AWAY_GUARD_PREVIEW_MS + AWAY_MS);
+    expect(second.guard.inputShielded).toBe(true);
+    expect(second.state.awake).toBe(true);
+
+    const third = setup();
+    third.state.enabled = false;
+    const droppedSync = third.guard.coverRemoteExit();
+    third.guard.screenLockedNow();
+    const replacementSync = third.guard.coverRemoteExit();
+    await expect(droppedSync).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    await expect(replacementSync).resolves.toBeUndefined();
+    expect(third.guard.inputShielded).toBe(true);
+    expect(third.state.events).toEqual(['hide', 'show']);
+    expect(third.state.awake).toBe(true);
+  });
+
+  it('ignores a stale showMasks() rejection after screenLockedNow cancels evaluate() and a replacement cover starts', async () => {
+    let rejectStale!: (error: Error) => void;
+    let resolveReplacement!: () => void;
+    let calls = 0;
+    const notifyFailure = vi.fn();
+    const { state, guard, away } = setup({
+      notifyFailure,
+      showMasks: () => {
+        calls++;
+        if (calls === 1) {
+          return new Promise<void>((_resolve, reject) => {
+            rejectStale = reject;
+          });
+        }
+        return new Promise<void>((resolve) => {
+          resolveReplacement = () => {
+            state.events.push('show');
+            resolve();
+          };
+        });
+      },
+    });
+
+    const staleTick = away(AWAY_MS);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(rejectStale).toBeDefined();
+
+    guard.screenLockedNow();
+    const replacement = guard.coverRemoteExit();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(resolveReplacement).toBeDefined();
+
+    rejectStale(new Error('DESKTOP_ACCESSIBILITY_REQUIRED'));
+    await staleTick;
+    expect(guard.masked).toBe(true);
+    expect(notifyFailure).not.toHaveBeenCalled();
+
+    resolveReplacement();
+    await expect(replacement).resolves.toBeUndefined();
+    expect(guard.inputShielded).toBe(true);
+    expect(state.awake).toBe(true);
+    expect(state.events).toEqual(['hide', 'show']);
+    expect(notifyFailure).not.toHaveBeenCalled();
+  });
 });
 
 describe('DisplayDemand', () => {

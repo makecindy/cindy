@@ -168,12 +168,15 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
   let disposed = false;
   let osLockDetected = false;
   let loweredForLockAttempt = false;
-  let showGeneration = 0;
+  let lockProbeGeneration = 0;
   let watchGeneration = 0;
   let unlockEpoch = 0;
   let lockProbeInFlight = false;
   let lockScreenUp = false;
   let settleTimer: ReturnType<typeof setTimeout> | null = null;
+  const invalidateLockProbes = () => {
+    lockProbeGeneration++;
+  };
   const readMacConsoleSessionLocked = async (): Promise<boolean | null> => {
     const uid = process.getuid?.();
     if (uid === undefined) return null;
@@ -188,6 +191,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     }
   };
   const stopMasksUnderLockScreen = () => {
+    invalidateLockProbes();
     if (!masks.active) return;
     loweredForLockAttempt = false;
     masks.lowerForSystemPrompt(true);
@@ -201,6 +205,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
   };
   const stopUnlockScreen = onPowerMonitorEvent('unlock-screen', () => {
     unlockEpoch++;
+    invalidateLockProbes();
     lockScreenUp = false;
     osLockDetected = false;
     loweredForLockAttempt = false;
@@ -268,6 +273,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
         heldUntilLocked = false;
         releaseHeldShortcut?.();
         releaseHeldShortcut = null;
+        invalidateLockProbes();
         masks.stop();
         controller?.masksEnded();
         restoreFront();
@@ -297,6 +303,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     releaseHeldShortcut = null;
     if (!heldUntilLocked) return;
     heldUntilLocked = false;
+    invalidateLockProbes();
     if (stopImmediately) {
       if (settleTimer) {
         clearTimeout(settleTimer);
@@ -309,6 +316,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     }
   };
   const handleScreenLocked = (source: 'power-monitor' | 'ioreg') => {
+    invalidateLockProbes();
     lockScreenUp = true;
     if (source === 'ioreg') {
       osLockDetected = true;
@@ -338,7 +346,10 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
       }
       const locked = helperLocked || transition !== lockTransition || (await lockNow());
       controller?.masksEnded();
-      if (transition !== lockTransition && !lockScreenUp) return;
+      if (transition !== lockTransition && !lockScreenUp) {
+        invalidateLockProbes();
+        return;
+      }
       if (locked) {
         stopMasksUnderLockScreen();
         return false;
@@ -423,13 +434,14 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
       }
     },
     showMasks: async () => {
+      if (!controller?.masked) return;
       const current = ++generation;
       if (osLockDetected && process.platform === 'darwin') {
         const probeLockTransition = lockTransition;
         const probeUnlockEpoch = unlockEpoch;
         const stillLocked = await readMacConsoleSessionLocked();
         if (disposed) throw new Error('DESKTOP_LEASE_EXPIRED');
-        if (current !== generation) return;
+        if (current !== generation || !controller?.masked) return;
         if (probeLockTransition !== lockTransition || probeUnlockEpoch !== unlockEpoch) {
           if (lockScreenUp || osLockDetected || deps.screenLocked()) {
             controller?.screenLockedNow();
@@ -453,14 +465,17 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
         settleTimer = null;
         masks.stop();
       }
-      showGeneration++;
+      invalidateLockProbes();
       loweredForLockAttempt = false;
       coverLockTransition = lockTransition;
       restoreWindow = BrowserWindow.getFocusedWindow();
       try {
-        await masks.set(true, () => current === generation);
+        await masks.set(true, () => current === generation && controller?.masked === true);
       } catch (error) {
-        restoreFront();
+        if (current === generation) {
+          invalidateLockProbes();
+          restoreFront();
+        }
         if (osLockDetected || lockScreenUp) return;
         throw error;
       }
@@ -482,11 +497,15 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
         holdUntilLocked();
         throw new Error('DESKTOP_LOCK_FAILED');
       }
-      if (transition !== lockTransition && !lockScreenUp) return masks.stop();
+      if (transition !== lockTransition && !lockScreenUp) {
+        invalidateLockProbes();
+        return masks.stop();
+      }
       stopMasksUnderLockScreen();
     },
     hideMasks: () => {
       generation++;
+      invalidateLockProbes();
       if (lockScreenUp || deps.screenLocked()) return stopMasksUnderLockScreen();
       masks.stop();
       restoreFront();
@@ -549,14 +568,14 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
       return;
     }
     lockProbeInFlight = true;
-    const probeShowGeneration = showGeneration;
+    const probeGeneration = lockProbeGeneration;
     const probeUnlockEpoch = unlockEpoch;
     void readMacConsoleSessionLocked()
       .then((locked) => {
         if (
           disposed ||
           locked !== true ||
-          probeShowGeneration !== showGeneration ||
+          probeGeneration !== lockProbeGeneration ||
           probeUnlockEpoch !== unlockEpoch ||
           (!controller?.masked && !heldUntilLocked && !masks.active)
         ) {

@@ -196,13 +196,15 @@ vi.mock('electron', () => ({
   },
 }));
 
-import { powerMonitor, screen } from 'electron';
+import { ipcMain, powerMonitor, screen } from 'electron';
 import {
   coverRemoteDesktopExit,
   isAwayCoverUp,
+  registerAwayGuardIpc,
   startAwayGuard,
   type AwayGuardServiceDeps,
 } from '../awayGuardService';
+import { AWAY_GUARD_PREVIEW_CHANNEL } from '../../../shared/awayGuard';
 import { resetLocalPrivacyScreenPresenceForTests } from '../privacyScreenPresence';
 
 const UID = 501;
@@ -275,6 +277,7 @@ describe('awayGuardService macOS lock fallback and lowering', () => {
     resetLocalPrivacyScreenPresenceForTests();
     screen.removeAllListeners();
     powerMonitor.removeAllListeners();
+    vi.mocked(ipcMain.handle).mockClear();
     state.windows.length = 0;
     state.displays = [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 } }];
     state.createFails = false;
@@ -708,6 +711,132 @@ describe('awayGuardService macOS lock fallback and lowering', () => {
     expect(state.windows).toHaveLength(2);
     expect(state.windows[1].destroyed).toBe(false);
     expect(isAwayCoverUp()).toBe(true);
+  });
+
+  it('invalidates pending ioreg probes when a preview cover ends before a replacement cover enters show()', async () => {
+    const svc = startService();
+    svc.setMsSinceOwnerInput(0);
+    let enabled = true;
+    registerAwayGuardIpc({
+      read: () => ({ enabled, delaySeconds: 30 }),
+      writeEnabled: (next) => {
+        enabled = next;
+      },
+      writeDelay: vi.fn(),
+    });
+    const preview = vi
+      .mocked(ipcMain.handle)
+      .mock.calls.find(([channel]) => channel === AWAY_GUARD_PREVIEW_CHANNEL)![1];
+    await settle();
+
+    let resolveStaleProbe!: (res: { stdout: string; stderr: string }) => void;
+    state.execHandlers.push(
+      () => new Promise((resolve) => {
+        resolveStaleProbe = resolve;
+      }),
+    );
+
+    expect(await preview({} as Electron.IpcMainInvokeEvent)).toEqual({ ok: true });
+    await settle();
+    expect(isAwayCoverUp()).toBe(true);
+    const previewMask = state.windows[0];
+    expect(previewMask.destroyed).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    await settle();
+    expect(resolveStaleProbe).toBeDefined();
+
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    await settle();
+    expect(previewMask.destroyed).toBe(true);
+    expect(isAwayCoverUp()).toBe(false);
+
+    state.defaultIoregStdout = IOREG_UNLOCKED;
+    state.configureMacMask.mockClear();
+    resolveStaleProbe({ stdout: IOREG_LOCKED, stderr: '' });
+    await Promise.resolve();
+    await Promise.resolve();
+    const replacement = coverRemoteDesktopExit();
+    await settle();
+    await expect(replacement).resolves.toBeUndefined();
+
+    expect(isAwayCoverUp()).toBe(true);
+    expect(state.windows).toHaveLength(2);
+    const replacementMask = state.windows[1];
+    expect(replacementMask.destroyed).toBe(false);
+    expect(state.configureMacMask).toHaveBeenLastCalledWith(replacementMask, false);
+
+    state.configureMacMask.mockClear();
+    state.defaultIoregStdout = IOREG_LOCKED;
+    await vi.advanceTimersByTimeAsync(2_000);
+    await settle();
+    expect(isAwayCoverUp()).toBe(false);
+    expect(state.configureMacMask).toHaveBeenCalledWith(replacementMask, true);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(replacementMask.destroyed).toBe(true);
+  });
+
+  it('invalidates pending ioreg probes when owner verification ends a held lock-failed cover', async () => {
+    state.lockDesktopScreen.mockRejectedValue(new Error('DESKTOP_LOCK_FAILED'));
+    let resolveVerify!: (result: 'verified' | 'cancelled' | 'failed') => void;
+    state.verifyDesktopOwner.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolveVerify = resolve;
+      }),
+    );
+
+    const svc = startService();
+    svc.setMsSinceOwnerInput(0);
+    await settle();
+
+    await coverRemoteDesktopExit();
+    await settle();
+    const heldMask = state.windows[0];
+
+    state.ended(false, 'timeout');
+    await settle();
+    expect(heldMask.page).toContain('awayGuard.lockFailed.status');
+
+    let resolveStaleProbe!: (res: { stdout: string; stderr: string }) => void;
+    state.execHandlers.push(
+      () => new Promise((resolve) => {
+        resolveStaleProbe = resolve;
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(2_000);
+    await settle();
+    expect(resolveStaleProbe).toBeDefined();
+
+    resolveVerify('verified');
+    await settle();
+    expect(heldMask.destroyed).toBe(true);
+    expect(isAwayCoverUp()).toBe(false);
+
+    state.defaultIoregStdout = IOREG_UNLOCKED;
+    resolveStaleProbe({ stdout: IOREG_LOCKED, stderr: '' });
+    await Promise.resolve();
+    await Promise.resolve();
+    const replacement = coverRemoteDesktopExit();
+    await settle();
+    await expect(replacement).resolves.toBeUndefined();
+
+    expect(isAwayCoverUp()).toBe(true);
+    expect(state.windows).toHaveLength(2);
+    expect(state.windows[1].destroyed).toBe(false);
+  });
+
+  it('does not create an orphaned mask when lock-screen cancels a queued cover before showMasks starts', async () => {
+    const svc = startService();
+    svc.setMsSinceOwnerInput(0);
+    await settle();
+
+    const cover = coverRemoteDesktopExit().catch((error: unknown) => error);
+    powerMonitor.emit('lock-screen');
+    await settle();
+    await cover;
+
+    expect(state.windows).toHaveLength(0);
+    expect(isAwayCoverUp()).toBe(false);
   });
 
   it('never spawns ioreg on non-macOS platforms', async () => {
