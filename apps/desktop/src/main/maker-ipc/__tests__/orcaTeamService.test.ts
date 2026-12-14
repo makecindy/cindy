@@ -146,16 +146,19 @@ describe('model Orca cleanup authority', () => {
     releaseEnded: async () => undefined,
   };
 
-  it.each(['DELIVERY_UNKNOWN', 'PERMISSION_DENIED'])('keeps %s from a remote Worker archive in the MCP result', async errorCode => {
+  it.each(['DELIVERY_UNKNOWN', 'PERMISSION_DENIED'])('returns INTERNAL when an ordinary remote archive fails with %s', async errorCode => {
+    const archiveWorkerSession = vi.fn(async () => { throw new Error(`[${errorCode}] remote archive detail`); });
+    const { service } = createDeps({ isRemoteWorkerSession: async () => true, archiveWorkerSession });
+    const retryOwnedArchive = vi.fn(ordinaryRemotePorts.retryOwnedArchive);
     const api = compile({
       captureOrcaTaskAuthority: async () => ({ assertCurrent: async () => {} }),
-      orcaRemoteWorkers: {
-        ...ordinaryRemotePorts,
-        retryOwnedArchive: async () => { throw new Error(`[${errorCode}] remote archive detail`); },
-      },
+      orcaRemoteWorkers: { ...ordinaryRemotePorts, retryOwnedArchive },
+      orcaTeamService: service,
     });
-    await expect(api.archiveWorker({ callerLeadSessionId: 'lead', workerId: 'original' }))
-      .resolves.toMatchObject({ ok: false, errorCode, message: expect.stringContaining('remote archive detail') });
+    await expect(api.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'worker-1' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'INTERNAL', message: `[${errorCode}] remote archive detail` });
+    expect(retryOwnedArchive).toHaveBeenCalledOnce();
+    expect(archiveWorkerSession).toHaveBeenCalledExactlyOnceWith('worker-session-1', expect.any(Function));
   });
 
   it('leaves the team retryable when strict close fails after draining a Worker delivery', async () => {

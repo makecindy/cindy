@@ -106,10 +106,10 @@ import type {
   WorktreeMeta,
 } from './types';
 
-function classifyAny(err: unknown): ClassifyInput {
+function classifyAny(err: unknown, classifyCheckoutHook = false): ClassifyInput {
   if (err instanceof GitExecError) {
     return {
-      gitArgs: err.args,
+      ...(classifyCheckoutHook ? { gitArgs: err.args } : {}),
       stderr: err.stderr,
       exitCode: err.exitCode,
       cause: err.cause ?? err,
@@ -991,9 +991,9 @@ async function settleFailedCreate(
   const isPending = () => store.getForRead(receipt.sessionId)?.generation === receipt.generation;
   if (!isPending()) return failure;
   try {
-    const cleared = rolledBack && !snap.checkoutCleanupUnconfirmed && await withWorktreeResourceLock(receipt.path, async () => {
+    const cleared = rolledBack && (!onRollbackConfirmed || !snap.checkoutCleanupUnconfirmed) && await withWorktreeResourceLock(receipt.path, async () => {
       if (!(await isWorktreeDirectoryAbsentOnDisk(receipt.path))
-        || await isRegisteredWorktreePath(receipt.branch.baseRepo, receipt.path)
+        || (onRollbackConfirmed && await isRegisteredWorktreePath(receipt.branch.baseRepo, receipt.path))
         || !(await withdrawCreatedBranch(receipt.branch))) {
         return false;
       }
@@ -1455,6 +1455,7 @@ async function createWorktreeInner(
   const assertWriteAllowed = options?.assertWriteAllowed;
   const reservation = options?.activateReservation;
   const scopedReceipt = !reservation && scopesCreateReceipt(options, owner);
+  const onRollbackConfirmed = scopedReceipt ? options?.onRollbackConfirmed : undefined;
   const deferCheckout = req.onDemand === true && !req.ephemeral && !reservation &&
     ['cc', 'codex', 'claude-code', 'pi'].includes(req.agentKind ?? '');
   const assertPublish = () => {
@@ -1893,7 +1894,7 @@ async function createWorktreeInner(
                 snap.checkoutIncomplete = false;
                 await gitExec(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, '0'], worktreePath, gitOptions);
               } else {
-                await checkoutRemainingPaths(worktreePath, gitOptions, undefined, scopedReceipt);
+                await checkoutRemainingPaths(worktreePath, gitOptions, undefined, Boolean(onRollbackConfirmed));
                 snap.checkoutIncomplete = false;
               }
             }, signal));
@@ -2050,7 +2051,7 @@ async function createWorktreeInner(
       releaseRepoQueue();
       const rolledBack = await rollbackPartialCreate(snap, assertWriteAllowed);
       if (snap.pendingReceipt) {
-        return await settleFailedCreate(snap, resp, rolledBack, assertWriteAllowed, options?.onRollbackConfirmed);
+        return await settleFailedCreate(snap, resp, rolledBack, assertWriteAllowed, onRollbackConfirmed);
       }
       await restoreReleasedReservation(snap, rolledBack, assertWriteAllowed);
       return resp;
@@ -2070,8 +2071,8 @@ async function createWorktreeInner(
     }
     const rolledBack = await rollbackPartialCreate(snap, assertWriteAllowed);
     const failure = await settleFailedCreate(
-      snap, { ok: false, error: classifyError(classifyAny(err)) },
-      rolledBack, assertWriteAllowed, options?.onRollbackConfirmed,
+      snap, { ok: false, error: classifyError(classifyAny(err, Boolean(onRollbackConfirmed))) },
+      rolledBack, assertWriteAllowed, onRollbackConfirmed,
     );
     await restoreReleasedReservation(snap, rolledBack, assertWriteAllowed);
     if (!(assertWriteAllowed ? store.getForRead(req.sessionId) : store.get(req.sessionId))) {

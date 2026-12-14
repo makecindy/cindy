@@ -29,7 +29,7 @@ import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
 import { checkReservation } from '../checkoutReservationCore';
 import { createPrecreatedCancellation } from '../precreatedCancellationCore';
 import { prepareProjectCheckout } from '../projectCheckoutCore';
-import { createWorktree, removeWorktreeForSession, restoreReservation } from '../WorktreeManager';
+import { createWorktree, ensureBackgroundCheckoutReady, removeWorktreeForSession, restoreReservation } from '../WorktreeManager';
 import { configureWorktreeManagerPorts } from '../WorktreeManagerPorts';
 import { getForRead, set as registerWorktree } from '../worktreeStore';
 import { readRecycleRecord } from '../recycleJournal';
@@ -41,6 +41,7 @@ vi.mock('../liveSessionRefs', async (load) => ({
 vi.mock('../legacyRuntimeGuard', () => ({
   withLegacyWorktreeRuntimeGuard: <T>(task: (isHeld: () => boolean) => Promise<T>) => task(() => true),
 }));
+vi.mock('../WorktreeManagerPorts.desktop.js', () => ({}));
 vi.mock('../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
@@ -541,10 +542,12 @@ async function withOwnedWorkerReceiver<T>(
   beforeStart?: () => void,
 ): Promise<T> {
   const sqlite = new Database(':memory:');
-  const columns = Object.values(getTableColumns(schema.sessions)).map(({ name }) =>
-    name === 'id' ? 'id TEXT PRIMARY KEY' : '"' + name + '"',
-  );
-  sqlite.exec('CREATE TABLE sessions (' + columns.join(', ') + ')');
+  for (const table of [schema.sessions, schema.orcaTeams, schema.orcaWorkers]) {
+    const columns = Object.values(getTableColumns(table)).map(({ name }) =>
+      name === 'id' ? 'id TEXT PRIMARY KEY' : '"' + name + '"',
+    );
+    sqlite.exec('CREATE TABLE ' + getTableName(table) + ' (' + columns.join(', ') + ')');
+  }
   const client = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite, { schema }) });
   setCurrentDbClient(client, owner);
 
@@ -583,6 +586,34 @@ async function withOwnedWorkerReceiver<T>(
     sqlite.close();
   }
 }
+
+it('Desktop worktree:create runs post-checkout through Git checkout', async () => {
+  const source = await reserve();
+  const hook = path.join(source.repo, '.git', 'hooks', 'post-checkout');
+  const trace = path.join(source.repo, '.git', 'ordinary-create.trace');
+  await fs.writeFile(hook, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const { registerWorktreeIpc } = await import('../index');
+  const ipc = { handle: vi.fn(), removeHandler: vi.fn() };
+  registerWorktreeIpc(ipc as unknown as Electron.IpcMain);
+  const create = ipc.handle.mock.calls.find(([channel]) => channel === 'worktree:create')?.[1];
+  if (!create) throw new Error('Missing Desktop worktree:create handler');
+  const previousTrace = process.env.GIT_TRACE;
+  process.env.GIT_TRACE = trace;
+  try {
+    const result = await create({ sender: { isDestroyed: () => true } }, {
+      sessionId: 'desktop-ordinary-hook', baseRepo: source.repo, sourceBranch: source.head, name: 'desktop-hook',
+    });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    await ensureBackgroundCheckoutReady('desktop-ordinary-hook');
+    const commands = await fs.readFile(trace, 'utf8');
+    expect(commands).toMatch(/built-in: git checkout /);
+    expect(commands).toMatch(/run_command: .*post-checkout/);
+    expect(commands).not.toMatch(/--list-cmds=builtins|built-in: git hook run/);
+  } finally {
+    if (previousTrace === undefined) delete process.env.GIT_TRACE;
+    else process.env.GIT_TRACE = previousTrace;
+  }
+}, 30_000);
 
 it('reports a cleaned-up remote checkout hook failure without READY and accepts a new attempt with the same label', async () => {
   const source = await reserve();
@@ -741,10 +772,6 @@ it('reattaches the original Lead member with no database writes or first task af
     setRuntime(identity.sessionId, false);
     await expect(receiver({ ...identity, action: 'status' })).resolves.toMatchObject({ state: 'pending' });
 
-    for (const table of [schema.orcaTeams, schema.orcaWorkers]) {
-      const columns = Object.values(getTableColumns(table)).map(({ name }) => name === 'id' ? 'id TEXT PRIMARY KEY' : '"' + name + '"');
-      sqlite.exec('CREATE TABLE ' + getTableName(table) + ' (' + columns.join(', ') + ')');
-    }
     const proxySessionId = 'attached-proxy';
     const deviceId = 'worker-desktop';
     sqlite.prepare("INSERT INTO sessions (id,status) VALUES (?,'active')").run(proxySessionId);
@@ -834,7 +861,7 @@ it.each(['archive', 'abandon'] as const)('preserves a directory substituted at t
   }, failStart);
 }, 30_000);
 
-it.each(['matching', 'mismatched', 'kept'] as const)('settles a %s precreated Worker checkout after losing its runtime', async registration => {
+it.each(['matching', 'mismatched', 'kept', 'without-identity', 'replaced'] as const)('settles a %s precreated Worker checkout after losing its runtime', async registration => {
   const source = await reserve();
   const beforeStart = vi.fn(() => { throw new Error('Interrupted before session creation'); });
   await withOwnedWorkerReceiver(async (receive, db, isRunning) => {
@@ -848,7 +875,7 @@ it.each(['matching', 'mismatched', 'kept'] as const)('settles a %s precreated Wo
     const ledger = createOwnedWorkerLedger(account.file, account.check);
     ledger.update(draft => {
       const entry = draft.target[identity.sessionId]!;
-      delete entry.checkout;
+      if (registration === 'without-identity' || registration === 'replaced') delete entry.checkout;
       entry.phase = 'archiving';
       const [commonDir, ...stamps] = JSON.parse(entry.project!.gitStamp);
       entry.project!.gitStamp = JSON.stringify([commonDir + path.sep, ...stamps]);
@@ -858,9 +885,41 @@ it.each(['matching', 'mismatched', 'kept'] as const)('settles a %s precreated Wo
       ...prepared, backgroundCheckoutPending: true,
       ...(registration === 'mismatched' ? { recoveryKey: 'unrelated-precreated-checkout' } : {}),
     }, undefined, { syncDb: false });
+    if (registration === 'replaced') {
+      const moved = prepared.path + '-original';
+      git(source.repo, 'worktree', 'move', prepared.path, moved);
+      git(moved, 'checkout', '--detach');
+      git(source.repo, 'worktree', 'add', prepared.path, prepared.branch);
+      expect(git(prepared.path, 'symbolic-ref', 'HEAD')).toBe('refs/heads/' + prepared.branch);
+    }
     await fs.writeFile(path.join(prepared.path, 'project.txt'), 'unsaved edit');
     await fs.writeFile(path.join(prepared.path, 'untracked.txt'), 'untracked edit');
     if (registration === 'kept') await fs.writeFile(path.join(prepared.path, '.worktree-keep'), '');
+    if (registration === 'replaced') {
+      ledger.update(draft => {
+        draft.lead[identity.sessionId] = {
+          ...identity, deviceId: 'worker-desktop', proxySessionId: 'unattached-proxy', label: 'dev',
+          phase: 'archiving', signature: 'original-request',
+        };
+      }, guard);
+      const workers = createOrcaRemoteWorkers({
+        ownedWorktrees: { ledger: () => ledger, captureWrite: () => guard, withLeadLock: withSendToSessionLock,
+          invoke: async (_device, request, check) => {
+            check();
+            return { ok: true, result: await receive(request) };
+          },
+        },
+        remoteInvoke: vi.fn(async () => { throw new Error('Unexpected ordinary remote request'); }),
+        listDevices: async () => ({ devices: [] }),
+        getTeamService: () => null, notifyBlockedInput: vi.fn(), broadcastOrcaWorkerChanged: vi.fn(),
+        readLeadTitle: async () => 'Lead', log: { info: vi.fn(), warn: vi.fn() },
+      });
+      const name = { teamId: identity.teamId, label: 'dev' };
+      await expect(workers.findPendingOwnedWorker(name)).rejects.toThrow(identity.workerId);
+      await expect(workers.retryOwnedArchive(identity.leadSessionId, identity.workerId, async () => {}))
+        .resolves.toEqual({ ok: true, workerId: identity.workerId, retainedWorktreePath: prepared.path });
+      await expect(workers.findPendingOwnedWorker(name)).resolves.toBeUndefined();
+    }
     const receipt = await receive({ ...identity, action: 'archive' });
     const journal = await readRecycleRecord(prepared.path, identity.sessionId);
     if (registration === 'matching') {

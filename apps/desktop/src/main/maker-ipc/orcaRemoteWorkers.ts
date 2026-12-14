@@ -130,8 +130,14 @@ function codeOf(err: unknown): string | null {
   return /^\[([A-Z_]+)\]/.exec(message)?.[1] ?? null;
 }
 
+class OwnedWorkerArchiveError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
 export function workerArchiveFailure(err: unknown) {
-  const code = codeOf(err);
+  const code = err instanceof OwnedWorkerArchiveError ? codeOf(err) : null;
   const errorCode = code === 'ACCESS_REVOKED' || code === 'REMOTE_DISABLED' || code === 'DEVICE_LINK_CONTROL_DISABLED' ? 'PERMISSION_DENIED'
     : code === 'PERMISSION_DENIED' || code === 'DELIVERY_UNKNOWN' || code === 'UNSUPPORTED_CAPABILITY' ? code : 'INTERNAL';
   return {
@@ -389,7 +395,11 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
   }
 
   async function settleOwnedWorker(entry: LeadOwnedWorker, beforeMutation?: () => Promise<void>) {
-    return withOpenLock(entry.sessionId, () => settleOwnedWorkerLocked(entry, beforeMutation));
+    try {
+      return await withOpenLock(entry.sessionId, () => settleOwnedWorkerLocked(entry, beforeMutation));
+    } catch (error) {
+      throw new OwnedWorkerArchiveError(error);
+    }
   }
 
   async function settleOwnedWorkerLocked(entry: LeadOwnedWorker, beforeMutation?: () => Promise<void>) {
@@ -1116,7 +1126,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     if (!row) throw new Error('Remote Worker route unavailable');
     if (row.worktreeBranch) {
       const owned = readOwnedByProxy(proxySessionId);
-      if (!owned) throw new Error('[DELIVERY_UNKNOWN] Worker worktree ledger is unavailable');
+      if (!owned) throw new OwnedWorkerArchiveError('[DELIVERY_UNKNOWN] Worker worktree ledger is unavailable');
       await settleOwnedWorker(owned, beforeMutation);
       return;
     }

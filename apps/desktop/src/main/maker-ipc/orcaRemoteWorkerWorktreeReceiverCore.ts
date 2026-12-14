@@ -255,8 +255,9 @@ export function createOwnedWorkerReceiverHandler(ports: {
         return retained();
       }
       if (!meta) return entry.checkout ? retained() : 'settled' as const;
+      const originalIdentity = entry.checkout?.diskIdentity;
       const project = entry.project;
-      if (!project || !meta.generation || meta.baseRepo !== project.baseRepo || meta.quarantinePath ||
+      if (!originalIdentity || !project || !meta.generation || meta.baseRepo !== project.baseRepo || meta.quarantinePath ||
           !isManagedWorktreeBranchForName(meta.branch, meta.name)) return retained();
       const generation = meta.generation;
       const result = await cancelPrecreatedWorktree(entry.sessionId, {
@@ -266,8 +267,7 @@ export function createOwnedWorkerReceiverHandler(ports: {
         async recycle(current) {
           if (current.generation !== generation || current.path !== meta.path || current.branch !== meta.branch) return false;
           const materialized = await readCheckoutIdentity(current, project, write);
-          if (!materialized || (entry.checkout?.diskIdentity &&
-              !sameCheckoutIdentity(materialized.identity, entry.checkout.diskIdentity))) return false;
+          if (!sameCheckoutIdentity(materialized?.identity, originalIdentity)) return false;
           const branch = await readOnlyGitExec(['symbolic-ref', '--quiet', 'HEAD'], current.path).catch(() => null);
           write();
           if (branch?.stdout.trim() !== `refs/heads/${current.branch}`) return false;
@@ -278,7 +278,7 @@ export function createOwnedWorkerReceiverHandler(ports: {
             const directory = lstatSync(current.path, { bigint: true, throwIfNoEntry: false });
             if ((registration && (registration.generation !== generation || registration.path !== current.path ||
                 registration.branch !== current.branch)) ||
-              (directory ? !registration || !matchesCheckoutIdentity(current.path, materialized.identity) : !removalAdmitted))
+              (directory ? !registration || !matchesCheckoutIdentity(current.path, originalIdentity) : !removalAdmitted))
               throw new CheckoutIdentityUnconfirmed();
           };
           check();
