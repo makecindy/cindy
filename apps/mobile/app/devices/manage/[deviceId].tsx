@@ -48,6 +48,7 @@ import { MountOnFirstOpen } from '@/session/MountOnFirstOpen';
 import { SessionImportSheet } from '@/session/SessionImportSheet';
 import { ActionInfoRow, SettingsGroup, useSettingsRowStyles } from '@/session/SettingsGroupRows';
 import { useRemoteCompanionQuery } from '@/session/useRemoteCompanionQuery';
+import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import {
   SimpleStackHeader,
   simpleScreenSafeAreaEdges,
@@ -106,6 +107,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const rowStyles = useSettingsRowStyles();
+  const { regularHeight } = useAdaptiveWindow();
   const router = useRouter();
   const push = useGuardedPush();
   const back = useCallback(() => goBackGuarded(router), [router]);
@@ -377,6 +379,25 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
     ) : undefined
   ), [canOpen, openRemoteDesktop, remoteDesktopLabel]);
 
+  const scrollError = Platform.OS === 'android' && !regularHeight;
+  const errorNotice = manager.error ? (
+    <ErrorNotice
+      accessibilityRole="alert"
+      style={scrollError ? undefined : styles.errorBlock}
+      message={manager.error}
+    >
+      <MainWindowActionButton
+        action={{
+          busy: manager.loading,
+          label: t('devices.management.retry'),
+          onPress: manager.refresh,
+          testID: 'deviceInformation.retry',
+        }}
+        style={styles.retryButton}
+      />
+    </ErrorNotice>
+  ) : null;
+
   return (
     <SafeAreaView
       edges={simpleScreenSafeAreaEdges()}
@@ -393,18 +414,11 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
       {manager.loading && !device ? (
         <ActivityIndicator color={colors.textSecondary} style={styles.loading} />
       ) : null}
-      {manager.error ? (
-        <ErrorNotice accessibilityRole="alert" style={styles.errorBlock} message={manager.error}>
-          <MainWindowActionButton
-            action={{
-              busy: manager.loading,
-              label: t('devices.management.retry'),
-              onPress: manager.refresh,
-              testID: 'deviceInformation.retry',
-            }}
-            style={styles.retryButton}
-          />
-        </ErrorNotice>
+      {scrollError ? null : errorNotice}
+      {scrollError && !device && errorNotice ? (
+        <ScrollView contentContainerStyle={styles.content} style={styles.scroll}>
+          {errorNotice}
+        </ScrollView>
       ) : null}
       {!device && !manager.loading && !manager.error ? (
         <Text style={styles.notFound}>
@@ -485,6 +499,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
           )}
           style={styles.scroll}
         >
+          {scrollError ? errorNotice : null}
           <View style={styles.heroTopRow} testID="deviceInformation.hero">
             {heroGlyph}
             <View style={styles.heroCopy}>
