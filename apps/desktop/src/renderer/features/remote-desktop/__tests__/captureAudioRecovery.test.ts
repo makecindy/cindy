@@ -1282,3 +1282,52 @@ it('routes unordered input-move-v1 moves monotonically and boosts 30fps capture 
   };
   expect(decayedCall.encodings[0].maxFramerate).toBe(30);
 });
+
+it.each([
+  ['Windows', 'auto', 30, 8_000_000, 20_000_000],
+  ['Windows', 'auto', 60, 8_000_000, 20_000_000],
+  ['Windows', 'hd', 60, 20_000_000, 20_000_000],
+  ['Windows', 'saver', 30, 2_000_000, 2_000_000],
+  ['Macintosh', 'auto', 30, 20_000_000, 20_000_000],
+] as const)('uses a temporary drag ceiling on %s %s %i fps', async (platform, quality, fps, drag, idle) => {
+  const h = setup();
+  Object.defineProperty(navigator, 'userAgent', { value: platform });
+  h.capture.mockResolvedValueOnce(h.video);
+  h.offer(false, false, false, quality, fps);
+  await flush();
+  const peer = h.peers[0] as any;
+  const channel = (label: string) => {
+    const ch = { label, readyState: 'open', send: vi.fn(), close: vi.fn(), onmessage: null as any };
+    peer.ondatachannel({ channel: ch });
+    let sequence = 0;
+    return async (event: object) => {
+      ch.onmessage({ data: JSON.stringify({ sequence: ++sequence, events: [event] }) });
+      await flush();
+    };
+  };
+  const reliable = channel('input-v1');
+  const move = channel('input-move-v1');
+  const settings = () => peer.video.setParameters.mock.calls.at(-1)[0].encodings[0];
+  const left = { kind: 'button', button: 0, x: 0.4, y: 0.5 };
+  const motion = { kind: 'move', x: 0.5, y: 0.5 };
+  await move(motion);
+  expect(settings().maxBitrate).toBe(idle);
+  await reliable({ ...left, down: true });
+  expect(settings().maxBitrate).toBe(idle);
+  await move(motion);
+  expect(settings()).toMatchObject({ maxBitrate: drag, maxFramerate: 60 });
+  const calls = peer.video.setParameters.mock.calls.length;
+  await move(motion);
+  expect(peer.video.setParameters.mock.calls).toHaveLength(calls);
+  await reliable({ ...left, down: false });
+  expect(settings().maxBitrate).toBe(idle);
+  await reliable({ ...left, down: true });
+  await reliable(motion);
+  expect(settings().maxBitrate).toBe(drag);
+  await reliable({ kind: 'release' });
+  expect(settings().maxBitrate).toBe(idle);
+  await reliable({ ...left, down: true });
+  await move(motion);
+  await vi.advanceTimersByTimeAsync(2100);
+  expect(settings()).toMatchObject({ maxBitrate: idle, maxFramerate: fps });
+});

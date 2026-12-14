@@ -224,12 +224,14 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
   let viewerHidden = false;
   let background = false;
   let interactiveBoost = false;
+  let dragBitrateActive = false;
   let interactiveBoostTimer: ReturnType<typeof setTimeout> | undefined;
   let applyEncoder: (() => Promise<boolean>) | null = null;
   const clearInteractiveBoost = () => {
     clearTimeout(interactiveBoostTimer);
     interactiveBoostTimer = undefined;
     interactiveBoost = false;
+    dragBitrateActive = false;
   };
   let senderUpdates = Promise.resolve();
   const updateVideoSenders = (
@@ -449,6 +451,12 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         let captureSettled: Promise<void> = Promise.resolve();
         const profile = desktopVideoProfile(command.settings);
         const fps = desktopVideoFramerate(command.settings);
+        const dragBitrate =
+          (command.gpuCapture || navigator.userAgent?.includes('Windows')) &&
+          (command.settings?.quality ?? 'auto') === 'auto' && !command.liveScreen
+            ? profile.windowsBitrate
+            : 0;
+        let primaryDown = false;
         let moving = true;
         const tune = () =>
           updateVideoSenders((parameters, track) => {
@@ -467,15 +475,19 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
               trackSettings?.height ?? 0,
               activeProfile.captureMaxEdge,
             );
+            const targetBitrate =
+              dragBitrateActive && dragBitrate && !native && !background && !viewerHidden
+                ? Math.min(limits.maxBitrate, dragBitrate)
+                : limits.maxBitrate;
             const targetFramerate =
               interactiveBoost && !native && !background && !viewerHidden
                 ? Math.max(limits.maxFramerate, 60)
                 : limits.maxFramerate;
             for (const encoding of parameters.encodings) {
               changed ||=
-                encoding.maxBitrate !== limits.maxBitrate ||
+                encoding.maxBitrate !== targetBitrate ||
                 encoding.maxFramerate !== targetFramerate;
-              encoding.maxBitrate = limits.maxBitrate;
+              encoding.maxBitrate = targetBitrate;
               encoding.maxFramerate = targetFramerate;
               if (targetScale !== undefined) {
                 if (encoding.scaleResolutionDownBy !== targetScale) {
@@ -1079,27 +1091,34 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             readingFeedback = false;
           }
         };
-        const noteInteractiveInput = () => {
-          if (
-            current !== generation ||
-            !command.settings ||
-            native ||
-            background ||
-            viewerHidden ||
-            desktopVideoFramerate(command.settings) >= 60
-          )
-            return;
+        const noteInteractiveInput = (events: DesktopInput[]) => {
+          if (current !== generation || !command.settings) return;
+          const wasDragging = dragBitrateActive;
+          if (dragBitrate) {
+            for (const event of events) {
+              if (event.kind === 'release' || (event.kind === 'button' && event.button === 0)) {
+                primaryDown = event.kind === 'button' && event.down;
+                if (!primaryDown) dragBitrateActive = false;
+              } else if (event.kind === 'move' && primaryDown && !native && !background && !viewerHidden) {
+                dragBitrateActive = true;
+              }
+            }
+          }
+          const boost =
+            !native && !background && !viewerHidden &&
+            desktopVideoFramerate(command.settings) < 60 &&
+            events.some((event) => event.kind !== 'release');
+          const changed = wasDragging !== dragBitrateActive || (boost && !interactiveBoost);
+          if (boost) interactiveBoost = true;
+          if (changed) void tune();
+          if (!boost && !dragBitrateActive) return;
           clearTimeout(interactiveBoostTimer);
           interactiveBoostTimer = setTimeout(() => {
-            interactiveBoostTimer = undefined;
-            if (current !== generation || !interactiveBoost) return;
-            interactiveBoost = false;
-            void tune();
+            if (current !== generation) return;
+            const active = interactiveBoost || dragBitrateActive;
+            clearInteractiveBoost();
+            if (active) void tune();
           }, DESKTOP_INTERACTIVE_BOOST_MS);
-          if (!interactiveBoost) {
-            interactiveBoost = true;
-            void tune();
-          }
         };
         let lastReliableSequence = -1;
         let lastMoveSequence = -1;
@@ -1135,7 +1154,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
                 if (message.after !== undefined && message.after < lastReliableSequence) return;
                 if (message.sequence <= lastMoveSequence) return;
                 lastMoveSequence = message.sequence;
-                noteInteractiveInput();
+                noteInteractiveInput(message.events);
                 if (pendingMove >= 8) return;
                 pendingMove++;
                 void api
@@ -1273,7 +1292,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
                 return;
               }
               if (message.sequence > lastReliableSequence) lastReliableSequence = message.sequence;
-              if (message.events.some((event) => event.kind !== 'release')) noteInteractiveInput();
+              noteInteractiveInput(message.events);
               pending++;
               void api
                 .input(lease, message.sequence, message.events)
