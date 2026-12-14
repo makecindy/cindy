@@ -1,3 +1,4 @@
+import type { TaskAccountBindingOptions } from './taskAccountRestore.js';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import type { StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
 import {
@@ -34,6 +35,7 @@ import {
   projectModelGroupSessionBinding,
   readModelGroupSessionBinding,
   sanitizeModelGroupDeferredChoice,
+  targetMatchesPickedKey,
   unbindModelGroupSession,
   type ModelGroupSessionTarget,
   type PendingModelGroupTarget,
@@ -47,6 +49,11 @@ import {
   writeModelGroupsConfig,
 } from './store.js';
 
+export interface ModelGroupAccountRecovery {
+  hasLiveSession(sessionId: string): boolean;
+  rebuildForAccountChange(sessionId: string, assertCurrent: () => void): Promise<void>;
+}
+
 export interface ModelGroupHandlersPorts {
   runtime(): ModelGroupRuntime;
   isDeviceLink(): boolean;
@@ -59,8 +66,11 @@ export interface ModelGroupHandlersPorts {
   withSelectionLock?<T>(sessionId: string, work: (assertCurrent: () => void) => Promise<T>): Promise<T>;
   readSessionModelChoice?(sessionId: string): Promise<StoredSessionModelChoice | null>;
   saveDeferredRouteChoice?(sessionId: string, selection: ModelGroupSelection, options: NonNullable<ReturnType<typeof sanitizeModelGroupDeferredChoice>>): Promise<void>;
-  cancelDeferredRouteChoice?(sessionId: string, beforeMutation?: () => Promise<void>): Promise<boolean>;
-  pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
+  cancelDeferredRouteChoice?(sessionId: string, beforeMutation?: () => Promise<void>,
+    replacement?: { expected: string; publish: () => boolean }): Promise<boolean>;
+  pinLocalSource?(sessionId: string, route: TaskAccountBindingOptions & {
+    providerId: string; accountId?: string;
+  }): Promise<boolean> | boolean;
   routeNotePorts: ModelGroupRouteNotePorts;
 }
 
@@ -92,7 +102,7 @@ function parseModelGroupsUpdate(raw: unknown) {
   };
 }
 
-export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
+export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (ModelGroupAccountRecovery | { pinLocalSource?: never })) {
   const assertCaller = (assertLocal?: () => void) =>
     assertModelGroupsCallerCore({
       isDeviceLink: () => ports.isDeviceLink(),
@@ -124,7 +134,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       ? await ports.cancelDeferredRouteChoice(sessionId, guard)
       : await guard();
     assertCurrent();
-    const unbound = unbindModelGroupSession(sessionId, undefined, { pendingChoiceChanged: canceled === true });
+    const unbound = unbindModelGroupSession(sessionId, undefined, { pendingChoiceChanged: canceled === true, throwOnFailure: true });
     return { ok: true, unbound: unbound || canceled === true };
   });
 
@@ -305,19 +315,84 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
                 : {}),
             }
           : undefined;
-        const current = agentKind === 'acp' && ports.cancelDeferredRouteChoice
+        const confirm = value.confirmBinding === true;
+        const current = confirm || (agentKind === 'acp' && ports.cancelDeferredRouteChoice)
           ? await ports.readSessionTarget(sessionId) : null;
         assertCurrent();
-        persistAppliedModelGroupBinding(sessionId, { selection, pickedKey, options: bindOptions });
-        if (current?.status === 'active' && current.model === model &&
-            isSameAcpModelRoute(current, { agentKind, providerId, agentDeviceId })) {
-          await ports.cancelDeferredRouteChoice?.(sessionId);
+        if (confirm && (!current || current.status === 'deleted')) return;
+        const cancelDeferred = current?.status === 'active' && current.model === model &&
+          isSameAcpModelRoute(current, { agentKind, providerId, agentDeviceId }) && ports.cancelDeferredRouteChoice;
+        const record = confirm || cancelDeferred ? await ports.readSessionModelChoice?.(sessionId) : null;
+        assertCurrent();
+        const pending = confirm ? ports.readPendingSessionTarget?.(sessionId) : undefined;
+        if (confirm) {
+          if (pending && !ports.markPendingModelGroupPick) return;
+          if (pending?.manualChoiceRevision && record?.choice.kind !== 'manual') return;
+          const target = pending ? {
+            ...pending, agentDeviceId: pending.agentDeviceId === undefined ? current?.agentDeviceId : pending.agentDeviceId,
+          } : current;
+          if (!targetMatchesPickedKey(pickedKey, target)) return;
+          if (record?.choice.kind === 'manual') {
+            const intent = record.choice.intent;
+            if (!pending || pending.manualChoiceRevision !== record.revision || !targetMatchesPickedKey(pickedKey, {
+              agentKind: intent.targetAgentKind, providerId: intent.providerId,
+              model: intent.model, agentDeviceId: intent.targetAgentDeviceId,
+            })) return;
+          } else if (record && !cancelDeferred) return;
+        }
+        const verifyAccount = confirm && !!accountId;
+        let restoreAccount: (() => Promise<void>) | undefined;
+        const publish = () => {
           assertCurrent();
+          if (verifyAccount && ports.readTaskAccount(sessionId, providerId) !== accountId) return false;
+          persistAppliedModelGroupBinding(sessionId, { selection, pickedKey, options: bindOptions }, pending?.manualChoiceRevision);
+          restoreAccount = undefined;
+          return true;
+        };
+        try {
+          if (verifyAccount) {
+            if (!current || !ports.pinLocalSource) return;
+            const returningToLocal = !!current.agentDeviceId && pending?.agentDeviceId === null && !current.remoteHostId;
+            const sdkSessionId = returningToLocal ? null : current.sdkSessionId;
+            const prepareChange = !returningToLocal && (sdkSessionId || ports.hasLiveSession(sessionId)) ? async () => {
+              if (current.agentDeviceId || current.remoteHostId) return false;
+              assertCurrent();
+              await ports.rebuildForAccountChange(sessionId, assertCurrent);
+              assertCurrent();
+              const saved = await ports.readSessionTarget(sessionId);
+              assertCurrent();
+              return !!saved && saved.status !== 'deleted' && !saved.sdkSessionId && !ports.hasLiveSession(sessionId)
+                && saved.providerId === current.providerId && saved.model === current.model && saved.agentKind === current.agentKind
+                && !saved.agentDeviceId && !saved.remoteHostId;
+            } : undefined;
+            const pinned = await ports.pinLocalSource(sessionId, {
+              providerId, accountId, replace: true, assertCurrent, sdkSessionId, prepareChange,
+              onReplaced: restore => { restoreAccount = restore; },
+            });
+            assertCurrent();
+            if (pinned !== true) return;
+          }
+          if (cancelDeferred && record && record.choice.kind !== 'manual') {
+            if (!await cancelDeferred(sessionId, undefined, { expected: record.raw, publish })) return;
+            assertCurrent();
+          } else if (!publish()) return;
+        } finally {
+          if (restoreAccount) await restoreAccount();
         }
         ports.markPendingModelGroupPick?.(sessionId, pickedKey);
-        if (!agentDeviceId && ports.pinLocalSource) {
+        if (!agentDeviceId && !verifyAccount && ports.pinLocalSource) {
           await ports.pinLocalSource(sessionId, { providerId, ...(accountId ? { accountId } : {}) });
         }
+        if (!confirm) return;
+        assertCurrent();
+        if (pending && ports.readPendingSessionTarget?.(sessionId)?.pickedKey !== pickedKey) return;
+        const entry = readModelGroupSessionBinding(sessionId, { repair: false });
+        if (!entry || entry.pickedKey !== pickedKey || entry.manualChoiceRevision !== pending?.manualChoiceRevision) return;
+        return {
+          deferred: false as const, sessionId, selection: entry.selection, pickedKey: entry.pickedKey,
+          ...(entry.taskEffort ? { taskEffort: entry.taskEffort } : {}),
+          ...(entry.taskEffortLevel ? { taskEffortLevel: entry.taskEffortLevel } : {}),
+        };
       });
     },
 

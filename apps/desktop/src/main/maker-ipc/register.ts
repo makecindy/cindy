@@ -231,7 +231,11 @@ import { MANAGED_LLAMACPP_PROVIDER_ID, llamaCppModelPreset, llamaCppMaxContextSi
 import { getManagedLlamaCppService } from '../local-model-runtime/llamaCppService.js';
 import { ensureManagedLlamaCppProvider } from '../local-model-runtime/managedLlamaCppProvider.js';
 import { phoneDiagnosticRequests, type PhoneDiagnosticSnapshot } from '../phone-diagnostics/service.js';
-import { CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1, CREATE_SESSION_AND_ENQUEUE_CHANNEL, isScopedPeer, parseProviderSharePeer } from '@cindy/device-link';
+import { getPluginPublisherConfirmBridge } from '../plugin-publisher/host.js';
+import {
+  CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1, CREATE_SESSION_AND_ENQUEUE_CHANNEL, PLUGIN_PUBLISH_CONFIRM_CAPABILITY,
+  type MobilePluginPublishRequest, isScopedPeer, parseProviderSharePeer,
+} from '@cindy/device-link';
 import { controllerHasTopic, controllerSupports } from '../device-link/subscriptions.js';
 import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
 import { watchNetworkChanges } from '../device-link/networkChanges.js';
@@ -4265,6 +4269,7 @@ async function withPreSendAutoResumeRebuild<T>(
 }
 
 function resetAutomaticRecoveryForExplicitStop(sessionId: string): void {
+  getPluginPublisherConfirmBridge().cancelSession(sessionId);
   mcpSetupBridge.cleanupForSession(sessionId);
   silentStopAutoResumeGuard.noteSessionReset(sessionId);
   interruptedTurnAutoResumeGuard.noteSessionReset(sessionId);
@@ -5529,6 +5534,7 @@ type RecoverableInteractionSnapshot =
   | RenameSessionsConfirmInteractionSnapshot
   | GhostGrantConfirmInteractionSnapshot
   | InputHandoffSnapshot
+  | MobilePluginPublishRequest
   | PhoneDiagnosticSnapshot
   | McpSetupRequest;
 
@@ -5807,6 +5813,7 @@ function inputHandoffNoteDelivered(sessionId: string): void {
 }
 
 function cleanupPendingInteractionsForSession(sessionId: string, reason: string): void {
+  getPluginPublisherConfirmBridge().cancelSession(sessionId);
   mcpSetupBridge.cleanupForSession(sessionId);
   cleanupPendingAgentInteractionsForSession(sessionId, reason);
   issueConfirmBridge.cleanupForSession(
@@ -6998,11 +7005,12 @@ const subscriptionAccountRecoveryDeps = {
     const live = getMaker().getSession(id);
     return isSessionInTurn(id) || !!live?.isTurnRunning() || (live?.listBackgroundTasks().length ?? 0) > 0;
   },
-  rebuild: async (id: string, assertCurrent: () => void) => {
+  rebuild: async (id: string, assertCurrent: () => void,
+    retry?: Parameters<NonNullable<typeof contextOverflowRolloverHolder>['prepareNativeSessionRecovery']>[4]) => {
     const recovery = contextOverflowRolloverHolder;
     if (!recovery) throw new Error('Subscription account recovery is not ready');
     await recovery.prepareNativeSessionRecovery(id, 'retain-route', assertCurrent,
-      agentInputCoordinatorHolder?.getInputAbortSignal(id));
+      agentInputCoordinatorHolder?.getInputAbortSignal(id), retry);
   },
   moveRoute: async (id: string, providerId: string, assertCurrent: () => void, fromProviderId: string) => {
     const owner = captureSessionRuntimeControlOwnerEpoch();
@@ -7050,12 +7058,7 @@ async function prepareSessionAccountsAndHistory(
 ): Promise<boolean> {
   const accountRecovery = retry ? {
     ...subscriptionAccountRecoveryDeps,
-    rebuild: async (id: string, assertCurrent: () => void) => {
-      const recovery = contextOverflowRolloverHolder;
-      if (!recovery) throw new Error('Subscription account recovery is not ready');
-      await recovery.prepareNativeSessionRecovery(id, 'retain-route', assertCurrent,
-        agentInputCoordinatorHolder?.getInputAbortSignal(id), retry);
-    },
+    rebuild: (id: string, assertCurrent: () => void) => subscriptionAccountRecoveryDeps.rebuild(id, assertCurrent, retry),
   } : subscriptionAccountRecoveryDeps;
   const pluginSwitched = await preparePluginEngineAccountForSend(sessionId, {
     readSession: readSubscriptionRuntimeSession,
@@ -13495,6 +13498,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
   readPendingModelGroupTarget = (sessionId) => projectPendingModelGroupTarget(agentSwitchPending.get(sessionId));
   registerModelGroupPendingSelection({
+    hasLiveSession: id => !!maker.getSession(id),
+    rebuildForAccountChange: async (id, assertCurrent) => {
+      if (subscriptionAccountRecoveryDeps.isRunning(id)) throwIpcError('PRECONDITION_FAILED', 'Task is busy');
+      await subscriptionAccountRecoveryDeps.rebuild(id, assertCurrent,
+        { accountSelection: true, replay: agentInputCoordinatorHolder?.accountSelectionReplay(id) });
+    },
     readPendingSessionTarget: readPendingModelGroupTarget,
     markPendingModelGroupPick: (sessionId, pickedKey) => agentSwitchPending.markModelGroupPick(sessionId, pickedKey),
     withSelectionLock: (sessionId, work) => {
@@ -13527,7 +13536,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (sessionRuntimeControlOwnerEpochMatches(owner)) wakeSessionInputAfterCredentialSwitch(sessionId);
       }
     },
-    cancelDeferredRouteChoice: async (sessionId, beforeMutation) => {
+    cancelDeferredRouteChoice: async (sessionId, beforeMutation, replacement) => {
+      if (replacement) return modelChoiceStore.clear(sessionId, replacement.expected, replacement.publish);
       const owner = captureSessionRuntimeControlOwnerEpoch();
       const saved = await modelChoiceStore.read(sessionId);
       await beforeMutation?.();
@@ -17820,6 +17830,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertTrustedAppRendererEvent(event);
     currentCompanionHomes();
     return (await activeCompanionCloud()?.cindyCopies()) ?? [];
+  });
+  ipcMain.handle(MAKER_INVOKE.COMPANION_CLOUD_PROFILE_SNAPSHOT, async (event, botId: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const id = companionBotId(botId);
+    currentCompanionHomes();
+    return (await activeCompanionCloud()?.profileConfigSnapshot(id)) ?? { ok: false, code: 'NOT_ENABLED' as const };
   });
   const cloudCommands = createCompanionCloudCommandCore(currentCompanionHomes, activeCompanionCloud);
   ipcMain.handle(MAKER_INVOKE.COMPANION_CLOUD_ATTACHMENT, async (event, botId: unknown, mediaId: unknown) => {
@@ -22727,6 +22743,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       try {
         return await getOrcaWorkspaceInfoReadOnly(
           createOrcaDiagnosticsDeps(), leadSessionId, orcaRemoteWorkersForHost?.listExecutionDirectory,
+          readCollaborationSettings().remoteWorkerModel,
         );
       } catch (err) {
         return {
@@ -23663,6 +23680,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await applyPendingAgentSwitchIfIdle(agentSwitchDeps, sessionId, {
         signal: options?.signal, expectedRevision: expectedSwitch, nextInputChars: options?.nextInputChars,
         inputClientId: options?.clientId, scheduled,
+        accountReplay: agentInputCoordinatorHolder?.accountSelectionReplay(sessionId, options?.clientId),
         ...(options?.cleanSafetyRebuild ? { cleanSafetyRebuild: options.cleanSafetyRebuild } : {}),
       });
       const pending = scheduled ? readScheduledPendingSwitch(sessionId) : agentSwitchPending.get(sessionId);
@@ -23989,14 +24007,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       clearUnusedNativeSessionInDb: (...args) => clearUnusedNativeSessionInDb(...args),
       broadcastSessionPatched: (...args) => broadcastSessionPatched(...args),
     }, sessionId, expectedClearedAt, expectedSdkSessionId, signal),
-    setPendingHandoff: (sessionId, handoff, expectedGeneration) =>
-      agentHandoffPending.set(sessionId, handoff, expectedGeneration),
+    setPendingHandoff: (...args) => agentHandoffPending.set(...args),
     readPendingHandoffGeneration: (sessionId) => agentHandoffPending.readGeneration(sessionId),
     hasPendingUnconsumedHandoff: async (sessionId) => Boolean(await agentHandoffPending.peek(sessionId)),
-    onRebuilt: sessionId => contextRecoveryRebuilt({
+    onRebuilt: (sessionId, source) => contextRecoveryRebuilt({
       getCoordinator: () => agentInputCoordinatorHolder,
       resetWireNotes: id => wireNoteMemory.reset(id),
-    }, sessionId),
+    }, sessionId, source),
     getRecoveryAbortSignal: (sessionId, claim) => desktopContextRecoveryAbortSignal({
       getCoordinator: () => agentInputCoordinatorHolder,
       resetWireNotes: id => wireNoteMemory.reset(id),
@@ -27352,6 +27369,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     MAKER_INVOKE.RESOLVE_INTERACTION,
     async (event, requestId: unknown, decision: unknown) => {
       if (typeof requestId !== 'string') throwIpcError('INVALID_PARAMS', 'requestId required');
+      if (decision && typeof decision === 'object' && (decision as Record<string, unknown>).kind === 'plugin_publish_confirm') {
+        const peer = getDeviceLinkInvokeContext();
+        return { accepted: !!peer && !peer.sharedTask && !isScopedPeer(peer.controllerDeviceId) &&
+          controllerSupports(peer.controllerDeviceId, PLUGIN_PUBLISH_CONFIRM_CAPABILITY) &&
+          !isAppSessionBoundaryPending() && getPluginPublisherConfirmBridge().resolveMobile(requestId, decision as Record<string, unknown>, getActiveDataOwnerPushStamp()) };
+      }
       if (decision && typeof decision === 'object' && (decision as Record<string, unknown>).kind === 'phone_diagnostics') {
         const context = getDeviceLinkInvokeContext();
         const action = (decision as Record<string, unknown>).action;
@@ -27499,6 +27522,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (typeof sessionId !== 'string' || !sessionId) return [];
     let pending = getPendingInteractionsForSession(sessionId);
     const deviceLinkContext = getDeviceLinkInvokeContext();
+    if (deviceLinkContext && !deviceLinkContext.sharedTask && !isScopedPeer(deviceLinkContext.controllerDeviceId)
+        && !isAppSessionBoundaryPending() && controllerSupports(deviceLinkContext.controllerDeviceId, PLUGIN_PUBLISH_CONFIRM_CAPABILITY)) {
+      pending.push(...getPluginPublisherConfirmBridge().mobileSnapshots(sessionId, getActiveDataOwnerPushStamp()).map(request => ({ request })));
+    }
     if (deviceLinkContext && !deviceLinkContext.sharedTask && !isScopedPeer(deviceLinkContext.controllerDeviceId)
         && controllerSupports(deviceLinkContext.controllerDeviceId, CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1)) {
       const request = phoneDiagnosticRequests.snapshot(sessionId, deviceLinkContext.controllerDeviceId);

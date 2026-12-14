@@ -2811,9 +2811,10 @@ describe('CodexAgent permissions', () => {
     const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-im-query-'));
     tempRoots.push(workspace);
     const agent = new CodexAgent(createDeps({}, {
-      mcpProviders: [{ name: 'cindy_group_history',
-        toClaudeSdkConfig: () => ({ type: 'sdk', name: 'cindy_group_history', instance: {} }) }],
-      getMcpToolApprovalPolicy: () => 'auto-approve',
+      mcpProviders: ['cindy_group_history', 'cindy'].map(name => ({
+        name, toClaudeSdkConfig: () => ({ type: 'sdk', name, instance: {} }),
+      })),
+      getMcpToolApprovalPolicy: call => call.serverName === 'cindy' ? 'prompt' : 'auto-approve',
     }));
     const host = installFakeHost(agent, (method) => {
       if (method === Method.ConfigRead) return { config: {} };
@@ -2822,13 +2823,17 @@ describe('CodexAgent permissions', () => {
       if (method === Method.TurnStart) return { turn: { id: 'im-turn' } };
       return undefined;
     }, { userAgent: 'mock-codex/0.156.0' });
-    const snapshot = { commit: 'c'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn() };
+    const captureFullAccess = vi.fn(() => () => true);
+    const snapshot = { commit: 'c'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn(), captureFullAccess };
     const imProjectQuery = { requested: false, invoke: vi.fn(async () => 'scoped history'),
       ...(mode === 'ordinary' ? { snapshot } : {}) };
     const handle = await agent.startSession({
-      sessionId: 'im-query', model: 'gpt-5.5', workingDir: workspace, readOnlyTools: true, imProjectQuery,
+      sessionId: 'im-query', sessionInstanceId: 'query-instance', model: 'gpt-5.5', workingDir: workspace,
+      permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery,
     });
     try {
+      const resolve = vi.fn(async () => ({ kind: 'permission' as const, behavior: 'deny' as const }));
+      handle.setInteractionResolver(resolve);
       const thread = host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1];
       expect(thread).toMatchObject({
         permissions: 'cindy-review-readonly', approvalPolicy: 'never',
@@ -2850,6 +2855,13 @@ describe('CodexAgent permissions', () => {
       expect(committed).toMatchObject({ success: mode === 'ordinary' });
       expect(snapshot.read).toHaveBeenCalledTimes(mode === 'ordinary' ? 1 : 0);
       expect(imProjectQuery.invoke).toHaveBeenCalledTimes(1);
+      const search = await call({ tool: 'cindy_project_query', arguments: {
+        operation: 'search_issues_and_prs', arguments_json: '{"owner":"owner","repo":"repo","q":"macOS in:title"}',
+      } });
+      expect(search.success).toBe(mode === 'ordinary');
+      if (mode === 'ordinary') expect(captureFullAccess).toHaveBeenCalledWith('im-query', 'query-instance');
+      expect(resolve).toHaveBeenCalledTimes(mode === 'ordinary' ? 0 : 1);
+      expect(imProjectQuery.invoke).toHaveBeenCalledTimes(mode === 'ordinary' ? 2 : 1);
       expect(imProjectQuery.requested).toBe(false);
       await expect(call()).resolves.toMatchObject({ success: true });
       expect(imProjectQuery.requested).toBe(true);
