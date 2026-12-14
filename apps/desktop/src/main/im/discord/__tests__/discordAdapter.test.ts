@@ -144,6 +144,60 @@ describe('discord terminal media lease', () => {
       expect(post).toHaveBeenCalledTimes(1);
     } finally { release.resolve(); await im.dispose(); fs.rmSync(root, { recursive: true, force: true }); }
   });
+
+  it('commits final text for an allowlisted bot without allowMembers and aborts when the bot ID is removed mid-turn', async () => {
+    type Factory = NonNullable<DiscordIMOptions['gatewayFactory']>;
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-discord-bot-allowlist-'));
+    const secrets = new Map([['discord-bot-token', 'fake-not-a-token'], ['discord-owner-user-id', '1'], ['discord-bot-lifecycle-announcement', 'false']]);
+    let contents: string | null = null;
+    let allowedBotUserIds: string[] = ['100000000000000888'];
+    let events!: Parameters<Factory>[0];
+    const post = vi.fn(async () => ({ id: '90' }));
+    const channel = { id: '30', guildId: '10', parentId: '20', parent: { id: '20', guildId: '10', type: 0 }, type: 11,
+      isTextBased: () => true, isSendable: () => true, messages: {},
+      permissionsFor: () => ({ has: () => true }), send: vi.fn(async () => ({ id: '91' })) };
+    const sdk = { user: { id: '2' }, rest: { post }, channels: { fetch: async () => channel } };
+    const host: IMHost = {
+      secrets: { read: key => secrets.get(key) ?? null, write: () => true, remove() {}, isAvailable: () => true },
+      ipc: { handle() {}, broadcast() {}, throwIpcError() { throw new Error('invalid'); } },
+      paths: { feishuMediaDir: root }, httpPostForm: async () => ({ status: 200, body: {} }),
+    };
+    const im = new DiscordIM(host, {
+      finalTextStorage: () => ({ key: 'test-bot', read: () => contents, write: value => { contents = value; }, assertCurrent() {}, authorizationStamp: () => 'grant-1' }),
+      channelAccess: { read: () => ({ channels: [{ guildId: '10', channelId: '20' }], ...(allowedBotUserIds.length ? { allowedBotUserIds } : {}) }) },
+      gatewayFactory: ev => {
+        events = ev;
+        return { appId: '2', botTag: 'fake', client: sdk, connect: async () => ev.onStatus({ kind: 'connected', appId: 'fake' }), destroy: async () => {} } as unknown as ReturnType<Factory>;
+      },
+    });
+    try {
+      await im.init();
+      const emitAndWait = (id: string, content: string) => new Promise<IMMessageEvent>(resolve => {
+        const off = im.onMessage(e => { off(); resolve(e); });
+        events.onGuildMessage({
+          id, guildId: '10', channelId: '30', channel,
+          author: { id: '100000000000000888', username: 'LeadBot', bot: true },
+          content, mentions: { has: () => true },
+        } as never);
+      });
+      const botEvent = await emitAndWait('8', '<@2> summarize');
+      const adapter = buildDiscordAdapterCore(im, CONFIG, desktopDiscordAdapterPorts);
+      expect(adapter.channelToolScopeFor?.(botEvent)).toMatchObject({ requesterIsOwner: false });
+      const policy = adapter.turnPermissionPolicyFor!(botEvent)!;
+      expect(policy.autoReviewContext).toMatchObject({ requesterAuthority: 'guest' });
+      expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', policy)).toBe(false);
+      if (adapter.output.kind !== 'rich-card' || !adapter.output.commitFinal) throw new Error('missing terminal sink');
+      await adapter.output.commitFinal({ inputMessageId: '30|8', userId: 'g/10/20/30', text: 'done', terminal: 'done' });
+      expect(post).toHaveBeenCalledTimes(1);
+
+      await emitAndWait('9', '<@2> second');
+      allowedBotUserIds = [];
+      await expect(
+        adapter.output.commitFinal({ inputMessageId: '30|9', userId: 'g/10/20/30', text: 'late', terminal: 'done' }),
+      ).rejects.toMatchObject({ code: 'DISCORD_REPLY_ANCHOR_CHANGED' });
+      expect(post).toHaveBeenCalledTimes(1);
+    } finally { await im.dispose(); fs.rmSync(root, { recursive: true, force: true }); }
+  });
 });
 
 describe('discord ImChannelAdapter characterization', () => {

@@ -5826,6 +5826,20 @@
             "selected": "Nur ausgewählte Kanäle"
           },
           "allHint": "Schließt später hinzugefügte Textkanäle ein. Der Bot antwortet nur in Kanälen, in denen er Nachrichten sehen und senden kann."
+        },
+        "allowedBots": {
+          "title": "Zugelassene Bots",
+          "hint": "Standardmäßig leer. Bots auf dieser Liste können diesen Bot in aktivierten Kanälen direkt mit @ erwähnen und ansprechen. Sie erhalten Mitgliederrechte und können weder Befehle ausführen noch Bestätigungen freigeben.",
+          "placeholder": "17- bis 20-stellige Bot-Benutzer-ID",
+          "inputAria": "Bot-Benutzer-ID",
+          "add": "Hinzufügen",
+          "remove": "Entfernen",
+          "removeAria": "Bot {{id}} entfernen",
+          "error": {
+            "invalid": "Die Bot-Benutzer-ID muss eine numerische Snowflake-ID mit 17–20 Ziffern sein.",
+            "duplicate": "Diese Bot-ID steht bereits auf der Liste.",
+            "limit": "Es können höchstens {{max}} Bot-IDs hinzugefügt werden."
+          }
         }
       },
       "ownerNotice": {

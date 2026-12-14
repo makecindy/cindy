@@ -143,7 +143,11 @@ function normalizeGroupActivation(raw: unknown): Record<string, 'always'> | unde
 
 export function normalizeDiscordAccess(raw: unknown): BotImDiscordChannelAccess | undefined {
   const access = normalizeDiscordChannelAccess(raw);
-  return access.channels.length > 0 || (access.guilds?.length ?? 0) > 0 ? access : undefined;
+  return access.channels.length > 0 ||
+    (access.guilds?.length ?? 0) > 0 ||
+    (access.allowedBotUserIds?.length ?? 0) > 0
+    ? access
+    : undefined;
 }
 
 function normalizeDocument(raw: unknown): BotImConnectionDocument {

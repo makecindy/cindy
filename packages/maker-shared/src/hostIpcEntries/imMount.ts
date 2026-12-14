@@ -10,6 +10,7 @@ const access = object({
   channels: array(object({ guildId: id, ...savedChannel }), 200),
   guilds: { ...array(object({ guildId: id, enabled: flag, mode: { ...text, enum: ['all', 'selected'] },
     allowMembers: { ...flag, optional: true }, savedChannels: { ...array(object(savedChannel), 200), optional: true } }), 100), optional: true },
+  allowedBotUserIds: { ...array(id, 100), optional: true },
 });
 const listing = object({
   status: object({ kind: text, appId: { ...text, optional: true }, reason: { ...text, optional: true } }),

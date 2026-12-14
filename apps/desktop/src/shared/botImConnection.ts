@@ -101,6 +101,7 @@ export interface BotImDiscordGuildAccess {
 export interface BotImDiscordChannelAccess {
   channels: BotImDiscordChannelEntry[];
   guilds?: BotImDiscordGuildAccess[];
+  allowedBotUserIds?: string[];
 }
 
 export const BOT_IM_DISCORD_ACCESS_VERSION = 2;

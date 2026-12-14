@@ -64,7 +64,8 @@ export function createPersonalGuestGate(channel: ImChatSettingsChannel, pausedNo
       const chatId = imChatIdOfLane(channel, event.senderId);
       if (!chatId || !botId) return false;
       void ensureImChatMembersSeeded(channel, botId);
-      if (!imChatMembersAllowed(channel, botId, chatId)) return false;
+      const transportAllowedBot = channel === 'discord' && event.speaker?.isBot === true;
+      if (!transportAllowedBot && !imChatMembersAllowed(channel, botId, chatId)) return false;
       if (readImChatSettings(channel, botId, chatId)?.membersPaused) return false;
       const key = streakKey(channel, botId, chatId);
       const prior = streaks.get(key) ?? 0;
@@ -73,8 +74,8 @@ export function createPersonalGuestGate(channel: ImChatSettingsChannel, pausedNo
       streaks.set(key, count);
       if (count >= IM_CHAT_MEMBER_BREAKER_LIMIT) {
         try {
-          writeImChatSettings(channel, botId, chatId, { membersPaused: true }, null);
-          streaks.delete(key);
+          const saved = writeImChatSettings(channel, botId, chatId, { membersPaused: true }, null);
+          if (saved?.membersPaused) streaks.delete(key);
         } catch (err) {
           log.warn(`${channel} member pause not saved: ${err instanceof Error ? err.message : String(err)}`);
         }

@@ -5,6 +5,10 @@ import type {
 
 export type DiscordGuildMode = 'all' | 'selected';
 
+export const DISCORD_BOT_USER_ID_PATTERN = /^\d{17,20}$/;
+export const DISCORD_ALLOWED_BOT_MAX_ENTRIES = 100;
+const SNOWFLAKE = /^\d{1,25}$/;
+
 export interface DiscordGuildState {
   enabled: boolean;
   mode: DiscordGuildMode;
@@ -51,7 +55,12 @@ function withGuild(
   const otherChannels = access.channels.filter((channel) => channel.guildId !== guildId);
   const otherGuilds = (access.guilds ?? []).filter((guild) => guild.guildId !== guildId);
   const guilds = entry ? [...otherGuilds, entry] : otherGuilds;
-  return { channels: [...otherChannels, ...channels], ...(guilds.length > 0 ? { guilds } : {}) };
+  const allowedBotUserIds = access.allowedBotUserIds?.length ? access.allowedBotUserIds : undefined;
+  return {
+    channels: [...otherChannels, ...channels],
+    ...(guilds.length > 0 ? { guilds } : {}),
+    ...(allowedBotUserIds ? { allowedBotUserIds } : {}),
+  };
 }
 
 const toEntries = (guildId: string, saved: GuildEntry['savedChannels']): Access['channels'] =>
@@ -208,4 +217,24 @@ export function removeChannel(access: Access, guildId: string, channelId: string
     : current.length > 0 ? { guildId, enabled: true, mode: 'selected' } : null;
   if (next && next.savedChannels === undefined) delete next.savedChannels;
   return withGuild(access, guildId, next, channels);
+}
+
+export function addAllowedBotUserId(access: Access, rawBotUserId: string): Access {
+  const id = rawBotUserId.trim();
+  if (!SNOWFLAKE.test(id)) return access;
+  const current = access.allowedBotUserIds ?? [];
+  if (current.includes(id) || current.length >= DISCORD_ALLOWED_BOT_MAX_ENTRIES) return access;
+  return {
+    ...access,
+    allowedBotUserIds: [...current, id],
+  };
+}
+
+export function removeAllowedBotUserId(access: Access, botUserId: string): Access {
+  const current = access.allowedBotUserIds;
+  if (!current?.includes(botUserId)) return access;
+  const next = current.filter((id) => id !== botUserId);
+  const { allowedBotUserIds: _drop, ...rest } = access;
+  void _drop;
+  return next.length > 0 ? { ...rest, allowedBotUserIds: next } : rest;
 }

@@ -17,7 +17,13 @@ export function createDiscordContext(im: DiscordIM, connectionKey = 'personal', 
   const cursors = new Map<string, number>();
   let cacheOwner = '';
   return async (event: IMMessageEvent) => {
-    const tools = im.captureTools(event.senderId, event.assertCurrent, event.speaker?.isOwner !== false);
+    const requesterBotUserId = event.speaker?.isBot === true ? event.speaker.id : undefined;
+    const tools = im.captureTools(
+      event.senderId,
+      event.assertCurrent,
+      !requesterBotUserId && event.speaker?.isOwner !== false,
+      requesterBotUserId,
+    );
     const nativeId = event.messageId.split('|').at(-1)!;
     const provider = `discord:${JSON.stringify([getActiveAppSession().dataOwnerId, connectionKey, event.contextId, im.getOwnerUserId()])}`;
     const owner = activeOwnerScopeKey();
@@ -44,7 +50,7 @@ export function createDiscordContext(im: DiscordIM, connectionKey = 'personal', 
       }
       tools.assertCurrent();
       await recordGroupWindowEntry({ provider, chatId: event.senderId, threadId: '', messageId: nativeId,
-        author: { name: displayName(event.speaker?.name ?? 'Owner') }, text: event.text,
+        author: { name: displayName(event.speaker?.name ?? 'Owner'), ...(event.speaker?.isBot ? { isBot: true } : {}) }, text: event.text,
         fileNames: event.attachments.map(a => displayName(a.originalName)), sentAt: Date.now() }, DEFAULT_GROUP_WINDOW_RETENTION);
       tools.assertCurrent();
       window = await assembleGroupWindowContext({ provider, chatId: event.senderId, threadId: '', cursors,

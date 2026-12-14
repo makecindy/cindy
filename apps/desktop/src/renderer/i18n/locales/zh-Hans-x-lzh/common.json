@@ -5764,6 +5764,20 @@
             "selected": "唯所择"
           },
           "allHint": "后增之文字频道亦在其中；机器人唯于可见可言之频道应之。"
+        },
+        "allowedBots": {
+          "title": "许之机器人",
+          "hint": "默认为空。籍中机器人于已启频道直 @ 本机器人即可召之；皆依频道成员之权处之，不得行令或代允。",
+          "placeholder": "17-20 位机器人用户 ID",
+          "inputAria": "机器人用户 ID",
+          "add": "增之",
+          "remove": "移之",
+          "removeAria": "移去机器人 {{id}}",
+          "error": {
+            "invalid": "机器人用户 ID 须为 17-20 位纯数字 snowflake。",
+            "duplicate": "此机器人 ID 已在籍中。",
+            "limit": "至多可增 {{max}} 机器人 ID。"
+          }
         }
       },
       "ownerNotice": {

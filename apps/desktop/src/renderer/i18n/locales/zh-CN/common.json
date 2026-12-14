@@ -5764,6 +5764,20 @@
             "selected": "仅指定频道"
           },
           "allHint": "包含之后新增的文字频道；机器人只会在有查看和发言权限的频道里响应。"
+        },
+        "allowedBots": {
+          "title": "允许的机器人",
+          "hint": "默认为空。名单内的机器人在已开启的频道里直接 @ 本机器人即可召唤；它们按频道成员权限处理，不能执行命令或代为确认。",
+          "placeholder": "17-20 位机器人用户 ID",
+          "inputAria": "机器人用户 ID",
+          "add": "添加",
+          "remove": "移除",
+          "removeAria": "移除机器人 {{id}}",
+          "error": {
+            "invalid": "机器人用户 ID 必须是 17-20 位纯数字 snowflake。",
+            "duplicate": "这个机器人 ID 已在白名单中。",
+            "limit": "最多可添加 {{max}} 个机器人 ID。"
+          }
         }
       },
       "ownerNotice": {

@@ -8,8 +8,10 @@ import type { IMHost, IMMessageEvent } from '../../types.js';
 import type { DiscordGateway, DiscordGatewayEvents } from '../gateway.js';
 import { DiscordIM } from '../index.js';
 import {
+  DISCORD_ALLOWED_BOT_MAX_ENTRIES,
   decodeDiscordLaneUserId,
   encodeDiscordLaneUserId,
+  isDiscordBotUserAllowed,
   isDiscordLaneAdmitted,
   isDiscordLaneEnabled,
   normalizeDiscordChannelAccess,
@@ -18,6 +20,7 @@ import type { DiscordChannelAccessConfig } from '../lane.js';
 
 const OWNER = '100000000000000001';
 const MEMBER = '100000000000000002';
+const OTHER_BOT = '100000000000000888';
 const BOT = '100000000000000999';
 const GUILD = '200000000000000001';
 const CHANNEL = '300000000000000001';
@@ -123,8 +126,8 @@ async function harness(
 }
 
 function guildMessage(over: {
-  id?: string; authorId?: string; content?: string; channelId?: string; threadParent?: string;
-  mentionsBot?: boolean; attachments?: unknown[];
+  id?: string; authorId?: string; authorBot?: boolean; webhookId?: string | null; content?: string; channelId?: string; threadParent?: string;
+  mentionsBot?: boolean; mentionsHas?: (user: string, options?: Record<string, boolean>) => boolean; attachments?: unknown[];
 } = {}) {
   const inThread = over.threadParent !== undefined;
   const channelId = over.channelId ?? (inThread ? THREAD : CHANNEL);
@@ -132,6 +135,7 @@ function guildMessage(over: {
     id: over.id ?? 'msg-1',
     guildId: GUILD,
     guild: { name: 'Guild' },
+    webhookId: over.webhookId ?? null,
     channelId,
     channel: {
       id: channelId,
@@ -140,11 +144,11 @@ function guildMessage(over: {
       parentId: inThread ? over.threadParent : null,
       parent: inThread ? { name: 'general' } : null,
     },
-    author: { id: over.authorId ?? OWNER, username: 'owner', globalName: 'Owner' },
+    author: { id: over.authorId ?? OWNER, username: 'owner', globalName: 'Owner', ...(over.authorBot !== undefined ? { bot: over.authorBot } : {}) },
     member: { displayName: 'Owner D' },
     content: over.content ?? `<@${BOT}> hello`,
     attachments: over.attachments ?? [],
-    mentions: { has: vi.fn(() => over.mentionsBot ?? true) },
+    mentions: { has: vi.fn(over.mentionsHas ?? (() => over.mentionsBot ?? true)) },
   };
 }
 
@@ -178,6 +182,22 @@ describe('discord lane codec & access', () => {
     expect(isDiscordLaneAdmitted(config, lane, false)).toBe(true);
     expect(isDiscordLaneAdmitted(config, { ...lane, channelId: OTHER_CHANNEL }, false)).toBe(false);
     expect(isDiscordLaneAdmitted({ channels: [] }, lane, true)).toBe(false);
+  });
+
+  it('normalizes allowedBotUserIds: trims, drops invalid snowflakes, dedupes, caps and omits when empty', () => {
+    const empty = normalizeDiscordChannelAccess({ channels: [], allowedBotUserIds: ['bad', '', '<@123>', null] });
+    expect(empty).toEqual({ channels: [] });
+    expect(empty).not.toHaveProperty('allowedBotUserIds');
+
+    const overflow = Array.from({ length: DISCORD_ALLOWED_BOT_MAX_ENTRIES + 5 }, (_, i) => `10000000000000${String(i).padStart(4, '0')}`);
+    const normalized = normalizeDiscordChannelAccess({
+      channels: [],
+      allowedBotUserIds: [` ${OTHER_BOT} `, OTHER_BOT, 'not-a-snowflake', ...overflow],
+    });
+    expect(normalized.allowedBotUserIds).toHaveLength(DISCORD_ALLOWED_BOT_MAX_ENTRIES);
+    expect(normalized.allowedBotUserIds?.[0]).toBe(OTHER_BOT);
+    expect(isDiscordBotUserAllowed(normalized, OTHER_BOT, BOT)).toBe(true);
+    expect(isDiscordBotUserAllowed({ channels: [], allowedBotUserIds: [BOT] }, BOT, BOT)).toBe(false);
   });
 });
 
@@ -399,6 +419,111 @@ describe('DiscordIM guild channel inbound', () => {
       download.release();
       await new Promise((r) => setTimeout(r, 10));
       expect(h.events).toEqual([]);
+    } finally {
+      download.restore();
+    }
+  });
+
+  it('allows only allowlisted bots on direct @mention in enabled channels, always non-owner, and blocks self, webhooks and reply-only mentions', async () => {
+    let allowMembersByHost = true;
+    const h = await harness(
+      { channels: [{ guildId: GUILD, channelId: CHANNEL, allowMembers: true }] },
+      makeHost(),
+      () => allowMembersByHost,
+    );
+
+    await h.emitGuild(guildMessage({ id: 'b-denied-empty', authorId: OTHER_BOT, authorBot: true }));
+    expect(h.events).toEqual([]);
+
+    allowMembersByHost = false;
+    h.access.config = {
+      channels: [{ guildId: GUILD, channelId: CHANNEL }],
+      allowedBotUserIds: [OTHER_BOT, BOT, MEMBER],
+    };
+
+    const replyOnlyMessage = guildMessage({
+      id: 'b-reply-only',
+      authorId: OTHER_BOT,
+      authorBot: true,
+      mentionsHas: (_user, options) => !options?.ignoreRepliedUser,
+    });
+    await h.emitGuild(replyOnlyMessage);
+    expect(replyOnlyMessage.mentions.has).toHaveBeenCalledWith(BOT, {
+      ignoreRoles: true,
+      ignoreEveryone: true,
+      ignoreRepliedUser: true,
+    });
+    expect(h.events).toEqual([]);
+
+    const humanReplyMessage = guildMessage({
+      id: 'h-reply',
+      authorId: OWNER,
+      authorBot: false,
+      mentionsHas: (_user, options) => !options?.ignoreRepliedUser,
+    });
+    await h.emitGuild(humanReplyMessage);
+    expect(humanReplyMessage.mentions.has).toHaveBeenCalledWith(BOT, {
+      ignoreRoles: true,
+      ignoreEveryone: true,
+    });
+    expect(h.events).toHaveLength(1);
+    expect(h.events[0].speaker).toEqual({ id: OWNER, name: 'Owner D', username: 'owner', isOwner: true });
+
+    await h.emitGuild(guildMessage({ id: 'b-self', authorId: BOT, authorBot: true }));
+    await h.emitGuild(guildMessage({ id: 'b-hook', authorId: OTHER_BOT, authorBot: true, webhookId: 'w1' }));
+    await h.emitGuild(guildMessage({ id: 'b-unauth-ch', authorId: OTHER_BOT, authorBot: true, channelId: OTHER_CHANNEL }));
+    await h.emitGuild(guildMessage({ id: 'h-member-via-botlist', authorId: MEMBER, authorBot: false }));
+    expect(h.events).toHaveLength(1);
+
+    await h.emitGuild(guildMessage({
+      id: 'b-ok',
+      authorId: OTHER_BOT,
+      authorBot: true,
+      content: `<@${BOT}> run task`,
+      mentionsHas: (_user, options) => options?.ignoreRepliedUser === true,
+    }));
+    expect(h.events).toHaveLength(2);
+    expect(h.events[1]).toMatchObject({
+      senderId: LANE,
+      messageId: `${CHANNEL}|b-ok`,
+      text: 'run task',
+      invoked: true,
+      speaker: { id: OTHER_BOT, isOwner: false, isBot: true },
+    });
+
+    h.access.config = { channels: [{ guildId: GUILD, channelId: CHANNEL }], allowedBotUserIds: [OWNER] };
+    await h.emitGuild(guildMessage({ id: 'b-owner-id', authorId: OWNER, authorBot: true }));
+    expect(h.events).toHaveLength(3);
+    expect(h.events[2].speaker).toMatchObject({ id: OWNER, isOwner: false, isBot: true });
+
+    h.access.config = { channels: [{ guildId: GUILD, channelId: CHANNEL }] };
+    await h.emitGuild(guildMessage({ id: 'b-after-remove', authorId: OTHER_BOT, authorBot: true }));
+    expect(h.events).toHaveLength(3);
+  });
+
+  it('drops an allowlisted bot message if its bot ID is revoked while attachments download', async () => {
+    const download = deferredFetch();
+    const discarded = Promise.withResolvers<void>();
+    const discard = vi.fn(async () => { discarded.resolve(); });
+    const media = {
+      cacheImage: vi.fn(async () => ({ absPath: '/b/x.png', url: 'cindy-media://x', discard })),
+      getCachedImage: vi.fn(async () => null),
+      resolveMediaUrl: vi.fn(() => null),
+    };
+    const h = await harness(
+      { channels: [{ guildId: GUILD, channelId: CHANNEL }], allowedBotUserIds: [OTHER_BOT] },
+      makeHost(media as never),
+    );
+    try {
+      await h.emitGuild(guildMessage({
+        id: 'b-att', authorId: OTHER_BOT, authorBot: true,
+        attachments: [{ id: 'a1', name: 'p.png', url: 'https://cdn/x.png', size: 10, contentType: 'image/png' }],
+      }));
+      h.access.config = { channels: [{ guildId: GUILD, channelId: CHANNEL }] };
+      download.release();
+      await discarded.promise;
+      expect(h.events).toEqual([]);
+      expect(discard).toHaveBeenCalled();
     } finally {
       download.restore();
     }

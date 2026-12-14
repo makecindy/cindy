@@ -5903,6 +5903,20 @@
             "selected": "Salons choisis uniquement"
           },
           "allHint": "Inclut les salons textuels ajoutés plus tard. Le bot ne répond que dans les salons où il peut voir et envoyer des messages."
+        },
+        "allowedBots": {
+          "title": "Bots autorisés",
+          "hint": "Vide par défaut. Les bots de cette liste peuvent appeler ce bot en le mentionnant directement avec @ dans les salons activés. Ils disposent des droits de membre et ne peuvent ni exécuter de commandes ni valider les confirmations.",
+          "placeholder": "Identifiant bot de 17 à 20 chiffres",
+          "inputAria": "Identifiant utilisateur du bot",
+          "add": "Ajouter",
+          "remove": "Retirer",
+          "removeAria": "Retirer le bot {{id}}",
+          "error": {
+            "invalid": "L’identifiant utilisateur du bot doit être un snowflake numérique de 17 à 20 chiffres.",
+            "duplicate": "Cet identifiant de bot figure déjà dans la liste.",
+            "limit": "Vous pouvez ajouter jusqu’à {{max}} identifiants de bot."
+          }
         }
       },
       "ownerNotice": {

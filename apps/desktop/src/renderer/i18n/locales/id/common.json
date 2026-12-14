@@ -5811,6 +5811,20 @@
             "selected": "Hanya kanal tertentu"
           },
           "allHint": "Termasuk kanal teks yang ditambahkan setelahnya; bot hanya merespons di kanal tempat ia bisa melihat dan mengirim pesan."
+        },
+        "allowedBots": {
+          "title": "Bot yang diizinkan",
+          "hint": "Kosong secara default. Bot dalam daftar ini dapat memanggil bot ini dengan menyebut @ secara langsung di saluran yang diaktifkan. Mereka memakai izin anggota dan tidak dapat menjalankan perintah atau menyetujui konfirmasi.",
+          "placeholder": "ID pengguna bot 17-20 digit",
+          "inputAria": "ID pengguna bot",
+          "add": "Tambah",
+          "remove": "Hapus",
+          "removeAria": "Hapus bot {{id}}",
+          "error": {
+            "invalid": "ID pengguna bot harus berupa snowflake angka murni 17-20 digit.",
+            "duplicate": "ID bot ini sudah ada dalam daftar.",
+            "limit": "Maksimal {{max}} ID bot dapat ditambahkan."
+          }
         }
       },
       "ownerNotice": {

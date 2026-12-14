@@ -15,7 +15,7 @@ declare module './family-ports.js' {
 }
 
 const getChannelAccessFields = {
-  'result': { channels: 'required', guilds: 'optional' },
+  'result': { channels: 'required', guilds: 'optional', allowedBotUserIds: 'optional' },
   'result.channels[]': { guildId: 'required', channelId: 'required', allowMembers: 'optional' },
   'result.guilds[]': { guildId: 'required', enabled: 'required', mode: 'required', allowMembers: 'optional', savedChannels: 'optional' },
   'result.guilds[].savedChannels[]': { channelId: 'required', allowMembers: 'optional' },

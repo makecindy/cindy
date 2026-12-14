@@ -177,6 +177,20 @@ describe('bot im connection store', () => {
     });
     expect(await setBotImConnectionDiscordChannelAccess('444444444444', { channels: [{ guildId, channelId }] })).toBeNull();
     expect(await setBotImConnectionDiscordChannelAccess('nope', { channels: [] })).toBeNull();
+
+    const botId = '100000000000000888';
+    expect(
+      (await setBotImConnectionDiscordChannelAccess('555555555555', {
+        channels: [],
+        allowedBotUserIds: [` ${botId} `, botId, 'bad'],
+      }))?.discordChannelAccess,
+    ).toEqual({
+      channels: [],
+      allowedBotUserIds: [botId],
+    });
+    expect(
+      (await setBotImConnectionDiscordChannelAccess('555555555555', { channels: [] }))?.discordChannelAccess,
+    ).toBeUndefined();
   });
 
   it('isolates Feishu preferences by account and connection and merges simultaneous writes', async () => {

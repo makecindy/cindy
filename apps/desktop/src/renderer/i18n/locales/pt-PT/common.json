@@ -5903,6 +5903,20 @@
             "selected": "Apenas canais escolhidos"
           },
           "allHint": "Inclui canais de texto adicionados mais tarde. O bot só responde nos canais em que consegue ver e enviar mensagens."
+        },
+        "allowedBots": {
+          "title": "Bots permitidos",
+          "hint": "Vazia por predefinição. Os bots nesta lista podem chamar este bot mencionando-o diretamente com @ nos canais ativados. Utilizam permissões de membro e não podem executar comandos nem aprovar confirmações.",
+          "placeholder": "ID do bot de 17 a 20 dígitos",
+          "inputAria": "ID de utilizador do bot",
+          "add": "Adicionar",
+          "remove": "Remover",
+          "removeAria": "Remover bot {{id}}",
+          "error": {
+            "invalid": "O ID de utilizador do bot tem de ser um snowflake numérico de 17 a 20 dígitos.",
+            "duplicate": "Este ID de bot já está na lista.",
+            "limit": "Pode adicionar até {{max}} IDs de bot."
+          }
         }
       },
       "ownerNotice": {

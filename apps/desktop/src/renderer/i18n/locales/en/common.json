@@ -5825,6 +5825,20 @@
             "selected": "Selected channels"
           },
           "allHint": "Includes text channels added later. The bot only responds in channels where it can view and send messages."
+        },
+        "allowedBots": {
+          "title": "Allowed bots",
+          "hint": "Empty by default. Bots on this list can call this bot by @mentioning it directly in enabled channels. They use member permissions and cannot run commands or approve confirmations.",
+          "placeholder": "17-20 digit bot user ID",
+          "inputAria": "Bot user ID",
+          "add": "Add",
+          "remove": "Remove",
+          "removeAria": "Remove bot {{id}}",
+          "error": {
+            "invalid": "Bot user ID must be a 17-20 digit numeric snowflake.",
+            "duplicate": "This bot ID is already on the list.",
+            "limit": "Up to {{max}} bot IDs can be added."
+          }
         }
       },
       "ownerNotice": {

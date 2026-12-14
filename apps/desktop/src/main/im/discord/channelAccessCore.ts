@@ -25,6 +25,7 @@ function ownerOnly(raw: unknown): DiscordChannelAccessConfig {
           })),
         }
       : {}),
+    ...(access.allowedBotUserIds ? { allowedBotUserIds: access.allowedBotUserIds } : {}),
   };
 }
 
@@ -45,8 +46,12 @@ export function createPersonalDiscordChannelAccess(
     },
     mergeOverrides: ({ next, overrides }) => {
       const result = { ...overrides };
-      for (const key of ['channels', 'guilds', 'finalTextGrants'] as const) {
-        if (next[key] === undefined || (key === 'channels' && !next.channels.length)) delete result[key];
+      for (const key of ['channels', 'guilds', 'allowedBotUserIds', 'finalTextGrants'] as const) {
+        if (
+          next[key] === undefined ||
+          (key === 'channels' && !next.channels.length) ||
+          (key === 'allowedBotUserIds' && !next.allowedBotUserIds?.length)
+        ) delete result[key];
         else if (key !== 'finalTextGrants' || Object.keys(next.finalTextGrants!.targets).length) result[key] = next[key];
       }
       return result;
@@ -66,7 +71,11 @@ export function createPersonalDiscordChannelAccess(
     write(config) {
       file.invalidateIfChanged();
       const access = ownerOnly(config);
-      file.writePatch({ ...access, guilds: access.guilds ?? [] });
+      file.writePatch({
+        ...access,
+        guilds: access.guilds ?? [],
+        allowedBotUserIds: access.allowedBotUserIds ?? [],
+      });
       return ownerOnly(file.read());
     },
   };

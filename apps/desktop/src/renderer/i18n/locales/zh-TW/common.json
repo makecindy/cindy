@@ -5764,6 +5764,20 @@
             "selected": "僅指定頻道"
           },
           "allHint": "包含之後新增的文字頻道；機器人只會在有檢視和發言權限的頻道裡回應。"
+        },
+        "allowedBots": {
+          "title": "允許的機器人",
+          "hint": "預設為空。名單內的機器人在已開啟的頻道裡直接 @ 本機器人即可召喚；它們依頻道成員權限處理，不能執行指令或代為確認。",
+          "placeholder": "17-20 位機器人使用者 ID",
+          "inputAria": "機器人使用者 ID",
+          "add": "新增",
+          "remove": "移除",
+          "removeAria": "移除機器人 {{id}}",
+          "error": {
+            "invalid": "機器人使用者 ID 必須是 17-20 位純數字 snowflake。",
+            "duplicate": "這個機器人 ID 已在白名單中。",
+            "limit": "最多可新增 {{max}} 個機器人 ID。"
+          }
         }
       },
       "ownerNotice": {

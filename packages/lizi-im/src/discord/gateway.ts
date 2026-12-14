@@ -236,9 +236,10 @@ class DiscordJsGateway implements DiscordGateway {
 
     client.on(Events.MessageCreate, (message) => {
       if (this.client !== client) return;
-      if (message.author.id === client.user?.id || message.author.bot) return;
+      if (message.author.id === client.user?.id) return;
       const channelType = message.channel.type;
       if (channelType === ChannelType.DM) {
+        if (message.author.bot) return;
         if (this.#dedup.seen(message.id)) return;
         this.ev.onDmMessage(message);
         return;

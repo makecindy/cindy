@@ -74,4 +74,46 @@ describe('personal guest gate', () => {
     for (let i = 0; i < 9; i += 1) expect(await gate.admit(event(false), notify)).toBe(true);
     expect(notify).not.toHaveBeenCalled();
   });
+
+  it('Discord 白名单机器人不受人类群成员开关限制，但仍遵守连续 10 次暂停并在绑定用户发言后恢复', async () => {
+    const discordEvent = (opts: { isOwner?: boolean; isBot?: boolean }): IMMessageEvent => ({
+      channelName: 'discord',
+      senderId: 'g/200000000000000001/300000000000000001',
+      chatId: '300000000000000001',
+      contextId: '100000000000000999',
+      messageId: `300000000000000001|${Math.random()}`,
+      text: 'dispatch task',
+      speaker: {
+        id: opts.isOwner ? '100000000000000001' : opts.isBot ? '100000000000000888' : '100000000000000002',
+        name: opts.isBot ? 'Orchestrator' : 'User',
+        isOwner: opts.isOwner === true,
+        ...(opts.isBot ? { isBot: true } : {}),
+      },
+      attachments: [],
+      unsupported: [],
+    });
+
+    const gate = createPersonalGuestGate('discord', () => 'paused-notice');
+    const notify = vi.fn(async () => {});
+
+    expect(await gate.admit(discordEvent({ isOwner: false, isBot: false }), notify)).toBe(false);
+
+    for (let i = 1; i <= 10; i += 1) {
+      expect(await gate.admit(discordEvent({ isOwner: false, isBot: true }), notify)).toBe(true);
+    }
+    expect(notify).toHaveBeenCalledExactlyOnceWith('paused-notice');
+    expect(await gate.admit(discordEvent({ isOwner: false, isBot: true }), notify)).toBe(false);
+
+    gate.ownerSpoke(discordEvent({ isOwner: true }));
+    expect(await gate.admit(discordEvent({ isOwner: false, isBot: true }), notify)).toBe(true);
+
+    writeImChatSettings('discord', '100000000000000999', '200000000000000001/300000000000000001', { members: false }, null);
+    __testing.reset();
+    for (let i = 1; i <= 10; i += 1) {
+      expect(await gate.admit(discordEvent({ isOwner: false, isBot: true }), notify)).toBe(true);
+    }
+    expect(await gate.admit(discordEvent({ isOwner: false, isBot: true }), notify)).toBe(false);
+    gate.ownerSpoke(discordEvent({ isOwner: true }));
+    expect(await gate.admit(discordEvent({ isOwner: false, isBot: true }), notify)).toBe(true);
+  });
 });

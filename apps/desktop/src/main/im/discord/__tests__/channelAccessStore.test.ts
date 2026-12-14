@@ -13,7 +13,7 @@ vi.mock('../../ownerScopedStorage', () => ({
 
 dir.root = fs.mkdtempSync(path.join(os.tmpdir(), 'discord-access-store-'));
 
-import { discordChannelAccessStore } from '../channelAccessStore';
+import { discordChannelAccessStore, personalDiscordFinalTextAuthorization } from '../channelAccessStore';
 
 afterAll(() => fs.rmSync(dir.root, { recursive: true, force: true }));
 
@@ -78,6 +78,39 @@ describe('discord channel access store (phase 1: owner only)', () => {
     expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).not.toHaveProperty('guilds');
     expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).not.toHaveProperty('channels');
     expect(discordChannelAccessStore.read()).toEqual({ channels: [] });
+  });
+
+  it('persists allowedBotUserIds while still stripping allowMembers, clears when empty, and rotates guild grant stamps only', () => {
+    const guildId = '200000000000000001';
+    const channelId = '300000000000000001';
+    const botId = '100000000000000888';
+    const lane = `g/${guildId}/${channelId}`;
+
+    discordChannelAccessStore.write({
+      channels: [{ guildId, channelId, allowMembers: true }],
+    });
+    const dmBefore = personalDiscordFinalTextAuthorization('100000000000000001');
+    const laneBefore = personalDiscordFinalTextAuthorization(lane);
+
+    const saved = discordChannelAccessStore.write({
+      channels: [{ guildId, channelId, allowMembers: true }],
+      allowedBotUserIds: [` ${botId} `, botId, 'invalid'],
+    });
+    expect(saved).toEqual({
+      channels: [{ guildId, channelId }],
+      allowedBotUserIds: [botId],
+    });
+    expect(discordChannelAccessStore.read()).toEqual(saved);
+    expect(personalDiscordFinalTextAuthorization('100000000000000001')).toBe(dmBefore);
+    const laneWithBot = personalDiscordFinalTextAuthorization(lane);
+    expect(laneWithBot).not.toBe(laneBefore);
+
+    const cleared = discordChannelAccessStore.write({
+      channels: [{ guildId, channelId }],
+    });
+    expect(cleared).toEqual({ channels: [{ guildId, channelId }] });
+    expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).not.toHaveProperty('allowedBotUserIds');
+    expect(personalDiscordFinalTextAuthorization(lane)).not.toBe(laneWithBot);
   });
 
   it.each(['closed', 'deleted'] as const)('observes an externally %s allowlist instead of cached authorization', (change) => {

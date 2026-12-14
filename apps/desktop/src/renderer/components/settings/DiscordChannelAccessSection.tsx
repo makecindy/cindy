@@ -1,9 +1,10 @@
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, ChevronRight, ChevronUp, RefreshCw } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
+import { Input } from '@/components/ui/input';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import {
   SettingsBlock,
@@ -20,8 +21,12 @@ import {
   type DiscordGuilds,
 } from '@/hooks/useDiscordChannelAccess';
 import {
+  DISCORD_ALLOWED_BOT_MAX_ENTRIES,
+  DISCORD_BOT_USER_ID_PATTERN,
+  addAllowedBotUserId,
   enabledGuildCount,
   guildState,
+  removeAllowedBotUserId,
   removeChannel,
   removeGuild,
   setChannelMembersAllowed,
@@ -58,11 +63,18 @@ export function DiscordChannelAccessSection({
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const [botIdInput, setBotIdInput] = useState('');
+  const [botIdError, setBotIdError] = useState<'invalid' | 'duplicate' | 'limit' | null>(null);
   const { guilds, access, online, loading, error, update, reload } = useDiscordChannelAccess(
     connected,
     source,
     sourceKey,
   );
+
+  useEffect(() => {
+    setBotIdInput('');
+    setBotIdError(null);
+  }, [sourceKey]);
 
   const enabledCount = access ? enabledGuildCount(access) : null;
   const knownGuilds = useMemo(
@@ -113,6 +125,28 @@ export function DiscordChannelAccessSection({
     value: mode,
     label: t(`settings.discordBot.channels.guild.mode.${mode}`),
   }));
+
+  const allowedBotUserIds = access?.allowedBotUserIds ?? [];
+
+  const handleAddAllowedBot = () => {
+    if (!access) return;
+    const trimmed = botIdInput.trim();
+    if (!DISCORD_BOT_USER_ID_PATTERN.test(trimmed)) {
+      setBotIdError('invalid');
+      return;
+    }
+    if (allowedBotUserIds.includes(trimmed)) {
+      setBotIdError('duplicate');
+      return;
+    }
+    if (allowedBotUserIds.length >= DISCORD_ALLOWED_BOT_MAX_ENTRIES) {
+      setBotIdError('limit');
+      return;
+    }
+    update((current) => addAllowedBotUserId(current, trimmed));
+    setBotIdInput('');
+    setBotIdError(null);
+  };
 
   return (
     <div className="flex flex-col gap-3 border-t border-[var(--settings-theme-card-border)] pt-3">
@@ -247,6 +281,80 @@ export function DiscordChannelAccessSection({
                       update((current) =>
                         setChannelMembersAllowed(current, guild.id, channelId, allowed),
                       )
+                    }
+                  />
+                ))}
+              </SettingsCard>
+            </SettingsSection>
+          )}
+
+          {access && error !== 'unsupported' && (
+            <SettingsSection
+              title={t('settings.discordBot.channels.allowedBots.title')}
+              description={t('settings.discordBot.channels.allowedBots.hint')}
+            >
+              <SettingsCard>
+                <SettingsBlock className="flex flex-col gap-2">
+                  <div className="flex items-center gap-2">
+                    <Input
+                      data-settings-search-action="Enter a Discord bot user ID to allow its @mentions"
+                      value={botIdInput}
+                      onChange={(value) => {
+                        setBotIdInput(value);
+                        if (botIdError) setBotIdError(null);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault();
+                          handleAddAllowedBot();
+                        }
+                      }}
+                      placeholder={t('settings.discordBot.channels.allowedBots.placeholder')}
+                      ariaLabel={t('settings.discordBot.channels.allowedBots.inputAria')}
+                      size="sm"
+                      surface="ivory"
+                      mono
+                      error={Boolean(botIdError)}
+                      className="min-w-0 flex-1"
+                    />
+                    <Button
+                      data-settings-search-action="Add a Discord bot user ID to the mention allowlist"
+                      variant="secondary"
+                      size="sm"
+                      type="button"
+                      disabled={!botIdInput.trim()}
+                      onClick={handleAddAllowedBot}
+                    >
+                      {t('settings.discordBot.channels.allowedBots.add')}
+                    </Button>
+                  </div>
+                  {botIdError && (
+                    <p className="text-12 text-[var(--error-fg)]" role="alert">
+                      {botIdError === 'limit'
+                        ? t('settings.discordBot.channels.allowedBots.error.limit', {
+                            max: DISCORD_ALLOWED_BOT_MAX_ENTRIES,
+                          })
+                        : t(`settings.discordBot.channels.allowedBots.error.${botIdError}`)}
+                    </p>
+                  )}
+                </SettingsBlock>
+                {allowedBotUserIds.map((botId) => (
+                  <SettingsRow
+                    key={botId}
+                    title={<span className="font-mono">{botId}</span>}
+                    trailing={
+                      <Button
+                        data-settings-search-action="Remove a Discord bot user ID from the mention allowlist"
+                        variant="secondary"
+                        size="sm"
+                        type="button"
+                        aria-label={t('settings.discordBot.channels.allowedBots.removeAria', {
+                          id: botId,
+                        })}
+                        onClick={() => update((current) => removeAllowedBotUserId(current, botId))}
+                      >
+                        {t('settings.discordBot.channels.allowedBots.remove')}
+                      </Button>
                     }
                   />
                 ))}

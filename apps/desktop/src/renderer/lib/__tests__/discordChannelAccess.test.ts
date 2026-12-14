@@ -3,8 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { normalizeDiscordChannelAccess } from '../../../../../../packages/lizi-im/src/discord/lane';
 import type { BotImDiscordChannelAccess as Access } from '../../../shared/botImConnection';
 import {
+  addAllowedBotUserId,
   enabledGuildCount,
   guildState,
+  removeAllowedBotUserId,
   removeChannel,
   removeGuild,
   setChannelMembersAllowed,
@@ -127,5 +129,28 @@ describe('discord server-level access transforms', () => {
     access = canonical(setGuildEnabled(access, G, true));
     expect(guildState(access, G)).toMatchObject({ enabled: true, mode: 'selected' });
     expect(access.channels).toEqual([{ guildId: G2, channelId: B }]);
+  });
+
+  it('adds and removes allowedBotUserIds canonically and preserves them across guild and channel updates', () => {
+    const botA = '100000000000000888';
+    const botB = '100000000000000889';
+    let access = canonical(addAllowedBotUserId({ channels: [] }, ` ${botA} `));
+    expect(access).toEqual({ channels: [], allowedBotUserIds: [botA] });
+    expect(addAllowedBotUserId(access, botA)).toBe(access);
+    access = canonical(addAllowedBotUserId(access, botB));
+    expect(access.allowedBotUserIds).toEqual([botA, botB]);
+
+    access = canonical(setGuildEnabled(access, G, true));
+    expect(access.allowedBotUserIds).toEqual([botA, botB]);
+    access = canonical(setGuildMode(access, G, 'selected'));
+    access = canonical(setChannelSelected(access, G, A, true));
+    expect(access.allowedBotUserIds).toEqual([botA, botB]);
+    access = canonical(removeChannel(access, G, A));
+    expect(access.allowedBotUserIds).toEqual([botA, botB]);
+
+    access = canonical(removeAllowedBotUserId(access, botA));
+    expect(access.allowedBotUserIds).toEqual([botB]);
+    access = canonical(removeAllowedBotUserId(access, botB));
+    expect(access).not.toHaveProperty('allowedBotUserIds');
   });
 });

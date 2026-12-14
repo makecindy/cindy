@@ -61,10 +61,12 @@ export interface DiscordGuildAccessEntry {
 export interface DiscordChannelAccessConfig {
   channels: DiscordChannelAccessEntry[];
   guilds?: DiscordGuildAccessEntry[];
+  allowedBotUserIds?: string[];
 }
 
 export const DISCORD_CHANNEL_ACCESS_MAX_ENTRIES = 200;
 export const DISCORD_GUILD_ACCESS_MAX_ENTRIES = 100;
+export const DISCORD_ALLOWED_BOT_MAX_ENTRIES = 100;
 
 export const EMPTY_DISCORD_CHANNEL_ACCESS: DiscordChannelAccessConfig = { channels: [] };
 
@@ -142,7 +144,33 @@ export function normalizeDiscordChannelAccess(raw: unknown): DiscordChannelAcces
       ...(saved.length > 0 ? { savedChannels: saved } : {}),
     });
   }
-  return { channels, ...(guilds.length > 0 ? { guilds } : {}) };
+
+  const botSeen = new Set<string>();
+  const allowedBotUserIds: string[] = [];
+  for (const item of Array.isArray(source.allowedBotUserIds) ? source.allowedBotUserIds : []) {
+    if (typeof item !== 'string') continue;
+    const id = item.trim();
+    if (!SNOWFLAKE.test(id) || botSeen.has(id)) continue;
+    botSeen.add(id);
+    allowedBotUserIds.push(id);
+    if (allowedBotUserIds.length >= DISCORD_ALLOWED_BOT_MAX_ENTRIES) break;
+  }
+
+  return {
+    channels,
+    ...(guilds.length > 0 ? { guilds } : {}),
+    ...(allowedBotUserIds.length > 0 ? { allowedBotUserIds } : {}),
+  };
+}
+
+export function isDiscordBotUserAllowed(
+  config: DiscordChannelAccessConfig,
+  botUserId: string,
+  selfBotUserId?: string,
+): boolean {
+  if (!botUserId || !SNOWFLAKE.test(botUserId)) return false;
+  if (selfBotUserId && botUserId === selfBotUserId) return false;
+  return config.allowedBotUserIds?.includes(botUserId) === true;
 }
 
 function guildEntryOf(config: DiscordChannelAccessConfig, guildId: string): DiscordGuildAccessEntry | undefined {

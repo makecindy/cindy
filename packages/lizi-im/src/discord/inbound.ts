@@ -14,7 +14,7 @@ const MAX_INBOUND_FILE_BYTES = 50 * 1024 * 1024;
 export interface MessageLike {
   id: string;
   content?: string | null;
-  author: { id: string; username?: string; globalName?: string | null };
+  author: { id: string; username?: string; globalName?: string | null; bot?: boolean };
   channelId?: string;
   channel?: { id?: string; name?: string };
   attachments?: Iterable<AttachmentLike> | { values(): IterableIterator<AttachmentLike> };
@@ -25,6 +25,7 @@ export interface MessageLike {
 export type GuildMessageLike = MessageLike & {
   guildId?: string | null;
   guild?: { name?: string } | null;
+  webhookId?: string | null;
   channel?: {
     id?: string;
     name?: string;
@@ -190,9 +191,14 @@ function isVoiceMessage(m: MessageLike): boolean {
 export function isBotMentioned(
   m: { mentions?: { has(user: string, options?: Record<string, boolean>): boolean } },
   botUserId: string,
+  options?: { ignoreRepliedUser?: boolean },
 ): boolean {
   if (!botUserId || !m.mentions) return false;
-  return m.mentions.has(botUserId, { ignoreRoles: true, ignoreEveryone: true });
+  return m.mentions.has(botUserId, {
+    ignoreRoles: true,
+    ignoreEveryone: true,
+    ...(options?.ignoreRepliedUser ? { ignoreRepliedUser: true } : {}),
+  });
 }
 
 export function stripBotMention(content: string, botUserId: string): string {

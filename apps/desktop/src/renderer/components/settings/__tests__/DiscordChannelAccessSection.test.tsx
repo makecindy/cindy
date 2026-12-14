@@ -237,6 +237,58 @@ describe('DiscordChannelAccessSection (personal bot)', () => {
     fireEvent.click(screen.getByText(`${T}.refresh`));
     expect(await screen.findByText('Guild One')).toBeTruthy();
   });
+
+  it('adds, validates, deduplicates and removes allowed bot user IDs without losing server settings', async () => {
+    api.getChannelAccess.mockResolvedValue({
+      channels: [],
+      guilds: [{ guildId: '11', enabled: true, mode: 'all' }],
+    });
+    await open();
+    const input = await screen.findByLabelText(`${T}.allowedBots.inputAria`);
+    const addButton = screen.getByRole('button', { name: `${T}.allowedBots.add` });
+    expect(addButton.hasAttribute('disabled')).toBe(true);
+
+    fireEvent.change(input, { target: { value: 'not-valid' } });
+    fireEvent.click(addButton);
+    expect(await screen.findByText(`${T}.allowedBots.error.invalid`)).toBeTruthy();
+    expect(api.setChannelAccess).not.toHaveBeenCalled();
+
+    const botId = '123456789012345678';
+    fireEvent.change(input, { target: { value: `  ${botId}  ` } });
+    fireEvent.click(addButton);
+    await waitFor(() =>
+      expect(api.setChannelAccess).toHaveBeenLastCalledWith({
+        channels: [],
+        guilds: [{ guildId: '11', enabled: true, mode: 'all' }],
+        allowedBotUserIds: [botId],
+      }),
+    );
+    expect(await screen.findByText(botId)).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: botId } });
+    fireEvent.click(addButton);
+    expect(await screen.findByText(`${T}.allowedBots.error.duplicate`)).toBeTruthy();
+    expect(api.setChannelAccess).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: `${T}.allowedBots.removeAria:${botId}` }));
+    await waitFor(() =>
+      expect(api.setChannelAccess).toHaveBeenLastCalledWith({
+        channels: [],
+        guilds: [{ guildId: '11', enabled: true, mode: 'all' }],
+      }),
+    );
+    expect(screen.queryByText(botId)).toBeNull();
+
+    fireEvent.change(input, { target: { value: botId } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() =>
+      expect(api.setChannelAccess).toHaveBeenLastCalledWith({
+        channels: [],
+        guilds: [{ guildId: '11', enabled: true, mode: 'all' }],
+        allowedBotUserIds: [botId],
+      }),
+    );
+  });
 });
 
 describe('DiscordChannelAccessSection (teammate connection)', () => {

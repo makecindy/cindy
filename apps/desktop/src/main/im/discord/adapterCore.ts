@@ -91,7 +91,8 @@ export function buildDiscordAdapterCore(
       if (!chatId) return undefined;
       const lane = decodeDiscordLaneUserId(event.senderId);
       const ownerUserId = discordIm.getOwnerUserId();
-      const requesterIsOwner = Boolean(ownerUserId) && (
+      const requesterBotUserId = event.speaker?.isBot === true ? event.speaker.id : undefined;
+      const requesterIsOwner = !requesterBotUserId && Boolean(ownerUserId) && (
         lane
           ? event.speaker?.isOwner === true && event.speaker.id === ownerUserId
           : event.speaker
@@ -99,7 +100,7 @@ export function buildDiscordAdapterCore(
             : event.senderId === ownerUserId
       );
       const companion = isCompanion();
-      const origin = discordIm.captureTools(event.senderId, event.assertCurrent, requesterIsOwner);
+      const origin = discordIm.captureTools(event.senderId, event.assertCurrent, requesterIsOwner, requesterBotUserId);
       const assertCurrent = () => {
         origin.assertCurrent();
         if (isCompanion() !== companion) throw new Error('DISCORD_SCOPE_COMPANION_CHANGED');

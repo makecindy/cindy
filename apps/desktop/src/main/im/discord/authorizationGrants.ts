@@ -28,7 +28,8 @@ export function discordGrantValue(access: DiscordChannelAccessConfig, target: st
   const wildcard = target.endsWith('/*');
   return discordGrantHash(JSON.stringify([binding, via,
     wildcard ? via === 'all' : lane ? isDiscordLaneAdmitted(access, lane, true) : true,
-    wildcard ? via === 'all' && guild?.allowMembers === true : lane ? isDiscordLaneAdmitted(access, lane, false) : false]));
+    wildcard ? via === 'all' && guild?.allowMembers === true : lane ? isDiscordLaneAdmitted(access, lane, false) : false,
+    ...(target !== 'dm' && access.allowedBotUserIds?.length ? [[...access.allowedBotUserIds].sort()] : [])]));
 }
 
 export function reconcileDiscordFinalTextGrants(raw: DiscordFinalTextGrants | undefined, keys: string[], valueFor: (key: string) => string): DiscordFinalTextGrants {

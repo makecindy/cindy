@@ -5764,6 +5764,20 @@
             "selected": "唯所擇"
           },
           "allHint": "後增之文字頻道亦在其中；機器人唯於可見可言之頻道應之。"
+        },
+        "allowedBots": {
+          "title": "許之機器人",
+          "hint": "預設為空。籍中機器人於已啟頻道直 @ 本機器人即可召之；皆依頻道成員之權處之，不得行令或代允。",
+          "placeholder": "17-20 位機器人使用者 ID",
+          "inputAria": "機器人使用者 ID",
+          "add": "增之",
+          "remove": "移之",
+          "removeAria": "移去機器人 {{id}}",
+          "error": {
+            "invalid": "機器人使用者 ID 須為 17-20 位純數字 snowflake。",
+            "duplicate": "此機器人 ID 已在籍中。",
+            "limit": "至多可增 {{max}} 機器人 ID。"
+          }
         }
       },
       "ownerNotice": {

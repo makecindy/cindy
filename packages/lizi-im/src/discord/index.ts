@@ -29,6 +29,7 @@ import {
   discordLaneTargetChannelId,
   encodeDiscordLaneUserId,
   EMPTY_DISCORD_CHANNEL_ACCESS,
+  isDiscordBotUserAllowed,
   isDiscordLaneEnabled,
   isDiscordLaneAdmitted,
   normalizeDiscordChannelAccess,
@@ -267,7 +268,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     return { state, assertCurrent: anchor.assertCurrent, imageAbsPaths: this.resolveImageFiles(imageUrls).map(file => file.attachment) };
   }
 
-  captureTools(boundLane?: string, assertAccess: () => void = () => undefined, requesterIsOwner = true) {
+  captureTools(boundLane?: string, assertAccess: () => void = () => undefined, requesterIsOwner = true, requesterBotUserId?: string) {
     const appId = this.botContextId || this.deliveryBotId;
     const generation = this.deliveryBindingGeneration;
     const account = this.host.accountScope?.capture();
@@ -277,7 +278,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       ownerId,
       boundLane,
       ...(this.opts.finalTextStorage ? { authorizationStamp: (lane: string) => this.opts.finalTextStorage!().authorizationStamp(lane) } : {}),
-      laneEnabled: lane => this.laneAdmits(lane, requesterIsOwner),
+      laneEnabled: lane => this.laneAdmits(lane, requesterIsOwner, requesterBotUserId),
       assertCurrent: () => {
         assertAccess();
         if (this.disposing || this.ownerUserId !== ownerId || (this.botContextId || this.deliveryBotId) !== appId || generation !== this.deliveryBindingGeneration ||
@@ -541,8 +542,12 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     return write.call(this.opts.channelAccess, normalizeDiscordChannelAccess(payload));
   }
 
-  private laneAdmits(lane: DiscordLane, isOwner: boolean): boolean {
+  private laneAdmits(lane: DiscordLane, isOwner: boolean, requesterBotUserId?: string): boolean {
     const access = this.readChannelAccess();
+    if (requesterBotUserId !== undefined) {
+      return isDiscordLaneEnabled(access, lane) &&
+        isDiscordBotUserAllowed(access, requesterBotUserId, this.gateway.client?.user?.id || this.botContextId || undefined);
+    }
     if (isDiscordLaneAdmitted(access, lane, isOwner)) return true;
     if (isOwner || !isDiscordLaneEnabled(access, lane)) return false;
     try {
@@ -1165,16 +1170,19 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     const ownerUserId = this.ownerUserId;
     const botUserId = this.gateway.client?.user?.id ?? '';
     if (!ownerUserId || !botUserId) return;
+    if (m.author.id === botUserId || m.webhookId) return;
     const lane = discordLaneOfChannel(m.guildId, m.channelId ?? m.channel?.id ?? '', m.channel);
     if (!lane) return;
-    const isOwner = m.author.id === ownerUserId;
-    if (!this.laneAdmits(lane, isOwner)) return;
-    if (!isBotMentioned(m, botUserId)) return;
+    const isBot = m.author.bot === true;
+    const isOwner = !isBot && m.author.id === ownerUserId;
+    const requesterBotUserId = isBot ? m.author.id : undefined;
+    if (!this.laneAdmits(lane, isOwner, requesterBotUserId)) return;
+    if (!isBotMentioned(m, botUserId, isBot ? { ignoreRepliedUser: true } : undefined)) return;
 
     const acceptedContext = this.acceptedContext(ownerUserId);
     const laneUserId = encodeDiscordLaneUserId(lane);
     if (this.isCompletedInput(m, laneUserId)) return;
-    const ingress = this.captureTools(laneUserId, undefined, isOwner);
+    const ingress = this.captureTools(laneUserId, undefined, isOwner, requesterBotUserId);
     return this.enqueueInbound(
       acceptedContext,
       laneUserId,
@@ -1225,11 +1233,12 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       const identity = `${this.deliveryBotId}:${this.ownerUserId}`;
       const generation = this.deliveryBindingGeneration;
       const lane = decodeDiscordLaneUserId(event.senderId);
-      const requesterIsOwner = event.speaker?.isOwner === true;
+      const requesterBotUserId = event.speaker?.isBot === true ? event.speaker.id : undefined;
+      const requesterIsOwner = requesterBotUserId === undefined && event.speaker?.isOwner === true;
       this.finalTextAnchors.set(`${event.senderId}:${event.messageId}`, { assertCurrent: () => {
         store.assertCurrent();
         if (this.disposing || generation !== this.deliveryBindingGeneration || identity !== `${this.deliveryBotId}:${this.ownerUserId}` ||
-            authorization !== store.authorizationStamp(event.senderId) || (lane && !this.laneAdmits(lane, requesterIsOwner))) {
+            authorization !== store.authorizationStamp(event.senderId) || (lane && !this.laneAdmits(lane, requesterIsOwner, requesterBotUserId))) {
           throw new DiscordOperationError('DISCORD_REPLY_ANCHOR_CHANGED');
         }
       }, restoreCredentialStamp: (previous, current) => {
@@ -1283,7 +1292,9 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     const stagedDiscards: Array<() => Promise<void>> = [];
     try {
       assertIngressCurrent();
-      const isOwner = m.author.id === acceptedContext.ownerUserId;
+      const isBot = m.author.bot === true;
+      const isOwner = !isBot && m.author.id === acceptedContext.ownerUserId;
+      const requesterBotUserId = isBot ? m.author.id : undefined;
       const channelName = lane.threadId ? m.channel?.parent?.name ?? m.channel?.name : m.channel?.name;
       const speakerName = m.member?.displayName ?? m.author.globalName ?? m.author.username ?? m.author.id;
       const event = await normalizeInboundMessage(
@@ -1309,6 +1320,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
             name: speakerName,
             ...(m.author.username ? { username: m.author.username } : {}),
             isOwner,
+            ...(isBot ? { isBot: true } : {}),
           },
         },
       );
@@ -1317,7 +1329,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       event.assertCurrent = assertIngressCurrent;
       if (
         !this.isAcceptedContextCurrent(acceptedContext) ||
-        !this.laneAdmits(lane, isOwner)
+        !this.laneAdmits(lane, isOwner, requesterBotUserId)
       ) {
         for (const discard of stagedDiscards) await discard().catch(() => undefined);
         return;

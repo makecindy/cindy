@@ -101,9 +101,11 @@ export { DiscordOperationError, discordOperationFailure } from './discord/operat
 export type { DiscordOperations, DiscordHistoryMessage } from './discord/operations.js';
 export type { DiscordFinalTextStorage } from './discord/finalTextOutbox.js';
 export {
+  DISCORD_ALLOWED_BOT_MAX_ENTRIES,
   decodeDiscordLaneUserId,
   encodeDiscordLaneUserId,
   EMPTY_DISCORD_CHANNEL_ACCESS,
+  isDiscordBotUserAllowed,
   isDiscordLaneAdmitted,
   isDiscordLaneEnabled,
   normalizeDiscordChannelAccess,

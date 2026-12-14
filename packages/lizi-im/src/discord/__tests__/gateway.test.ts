@@ -637,7 +637,7 @@ describe('discord gateway guild messages', () => {
     await gateway.destroy();
   });
 
-  it('forwards text channels and their threads, ignoring other parents, bots, webhooks and system messages', async () => {
+  it('forwards text channels and their threads including other bots, while ignoring other parents, self, webhooks, DM bots and system messages', async () => {
     const { gateway, onDmMessage, onGuildMessage } = harness();
     await gateway.connect('token');
     const client = discordMock.MockDiscordClient.instances[0];
@@ -651,12 +651,17 @@ describe('discord gateway guild messages', () => {
     client.emit('messageCreate', guildMessage({ id: 'voice', channel: { type: 2 } }));
     client.emit('messageCreate', guildMessage({ id: 'forum', channel: { type: 15 } }));
     client.emit('messageCreate', guildMessage({ id: 'bot', author: { id: 'u2', bot: true } }));
+    client.emit('messageCreate', guildMessage({ id: 'bot', author: { id: 'u2', bot: true } }));
     client.emit('messageCreate', guildMessage({ id: 'self', author: { id: 'bot-id', bot: false } }));
+    client.emit('messageCreate', guildMessage({ id: 'self-bot', author: { id: 'bot-id', bot: true } }));
     client.emit('messageCreate', guildMessage({ id: 'hook', webhookId: 'w1' }));
+    client.emit('messageCreate', guildMessage({ id: 'bot-hook', webhookId: 'w2', author: { id: 'u2', bot: true } }));
     client.emit('messageCreate', guildMessage({ id: 'sys', system: true, type: 18 }));
     client.emit('messageCreate', guildMessage({ id: 'noguild', guildId: null }));
+    client.emit('messageCreate', { id: 'dm-bot', author: { id: 'u2', bot: true }, channel: { type: 1 } });
+    client.emit('messageCreate', { id: 'dm-self', author: { id: 'bot-id', bot: true }, channel: { type: 1 } });
 
-    expect(onGuildMessage.mock.calls.map(([m]) => (m as { id: string }).id)).toEqual(['text', 'thread', 'private-thread']);
+    expect(onGuildMessage.mock.calls.map(([m]) => (m as { id: string }).id)).toEqual(['text', 'thread', 'private-thread', 'bot']);
     expect(onDmMessage).not.toHaveBeenCalled();
     await gateway.destroy();
   });
