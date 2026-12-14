@@ -6551,6 +6551,9 @@
     "collaboration": {
       "loading": "方載協同之設…",
       "title": "協同",
+      "remoteWorkerModel": "遠端 Worker 常用模型",
+      "remoteWorkerModelHint": "由此機遣 Worker 至他機，皆先用此模型與推理強度，AI 所遣亦然。供方由彼機擇之。",
+      "remoteWorkerModelUnavailable": "彼機不支援此模型或推理強度，請另擇。",
       "workerSoftLimit": "Worker 軟限",
       "workerSoftLimitHint": "Worker 之數達此閾時，予以軟提醒。",
       "workerHardLimit": "Worker 硬限",
