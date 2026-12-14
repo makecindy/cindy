@@ -21617,6 +21617,8 @@
       "infoGit": "仅清已合或已推且无改动之闲置副本，不动未归档或有本地改动之差事。",
       "infoMacOsNote": "macOS APFS 共享块下所占为上限之估。",
       "loadingTip": "方稽 worktree 所占…",
+      "notMeasured": "未计",
+      "lastMeasured": "前次计于 {{time}}",
       "diskLowSummary": "磁盘余 {{free}}（{{percent}}%）",
       "shortDirty": "有 {{count}} 处未录改易",
       "shortUnpushed": "有 {{count}} 录未传远端",

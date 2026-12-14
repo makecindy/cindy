@@ -21753,6 +21753,8 @@
       "infoGit": "Entfernt nur saubere gemergte oder gepushte ungenutzte Worktrees. Aktive Aufgaben und lokale Änderungen bleiben geschützt.",
       "infoMacOsNote": "Unter macOS APFS sind Größen aufgrund geteilter Blöcke Obergrenzen.",
       "loadingTip": "Worktree-Speicher wird geprüft…",
+      "notMeasured": "Nicht geschätzt",
+      "lastMeasured": "Zuletzt geschätzt {{time}}",
       "diskLowSummary": "Freier Speicher: {{free}} ({{percent}} %)",
       "shortDirty": "{{count}} ungespeicherte Änderungen",
       "shortUnpushed": "{{count}} lokale Commits nicht hochgeladen",

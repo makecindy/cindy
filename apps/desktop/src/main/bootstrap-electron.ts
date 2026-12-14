@@ -11738,7 +11738,7 @@ function startReadyWorktreeMaintenance(): void {
         dbClientLog.warn('savepoint reconcile postponed', error),
       );
       if (isReady() && tryGetDbClient() === db) {
-        await runIdleWorktreeAutoCleanupIfEnabled().catch((error) =>
+        void runIdleWorktreeAutoCleanupIfEnabled().catch((error) =>
           dbClientLog.warn('idle worktree auto-cleanup postponed', error),
         );
       }

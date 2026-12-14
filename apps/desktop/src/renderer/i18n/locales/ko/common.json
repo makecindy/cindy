@@ -21617,6 +21617,8 @@
       "infoGit": "병합 또는 푸시되었고 로컬 변경이 없는 유휴 worktree만 정리하며 진행 중인 작업은 보호합니다.",
       "infoMacOsNote": "macOS APFS에서는 공유 블록 때문에 상한 추정치로 표시됩니다.",
       "loadingTip": "worktree 용량 확인 중…",
+      "notMeasured": "측정 안 됨",
+      "lastMeasured": "마지막 측정 {{time}}",
       "diskLowSummary": "디스크 여유 {{free}}({{percent}}%)",
       "shortDirty": "저장되지 않은 변경 {{count}}건",
       "shortUnpushed": "업로드되지 않은 커밋 {{count}}건",

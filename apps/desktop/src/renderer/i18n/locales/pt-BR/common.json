@@ -22010,6 +22010,8 @@
       "infoGit": "Remove apenas worktrees ociosos mesclados ou enviados sem alterações locais. Tarefas ativas permanecem protegidas.",
       "infoMacOsNote": "No macOS APFS, os tamanhos são estimativas máximas por blocos compartilhados.",
       "loadingTip": "Verificando espaço dos worktrees…",
+      "notMeasured": "Não estimado",
+      "lastMeasured": "Última estimativa: {{time}}",
       "diskLowSummary": "Disco livre: {{free}} ({{percent}}%)",
       "shortDirty": "{{count}} alteração(ões) não salvas",
       "shortUnpushed": "{{count}} commit(s) locais não enviados",

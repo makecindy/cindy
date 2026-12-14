@@ -21716,6 +21716,8 @@
       "infoGit": "Hanya menghapus worktree menganggur yang bersih dan sudah digabung atau di-push. Tugas aktif dan perubahan lokal tetap dilindungi.",
       "infoMacOsNote": "Di macOS APFS, ukuran merupakan estimasi batas atas karena blok bersama.",
       "loadingTip": "Memeriksa ruang worktree…",
+      "notMeasured": "Belum diestimasi",
+      "lastMeasured": "Estimasi terakhir {{time}}",
       "diskLowSummary": "Sisa disk: {{free}} ({{percent}}%)",
       "shortDirty": "{{count}} perubahan belum disimpan",
       "shortUnpushed": "{{count}} commit lokal belum diunggah",
