@@ -38,11 +38,11 @@ function leadReviewFixture(launcher: 'desktop' | 'host' = 'desktop') {
   const owner: CurrentDbClientSnapshot = {
     client: createDbClientForHandle({ db, drizzle: drizzle(db) }), userId: 'fixture-owner', clientEpoch: 1,
   };
-  const runtime = { owner, turn: 1, permission: 1, plan: 1 };
+  const runtime = { owner, turn: 1, permission: 1, plan: 1, mode: 'auto' as 'auto' | 'default' };
   const session = {
     instanceId: 'fixture-worker', remoteHostId: null, agentDeviceId: null,
     isTurnRunning: () => true, getTurnGeneration: () => runtime.turn,
-    get stablePermissionModeState() { return { mode: 'auto' as const, generation: runtime.permission }; },
+    get stablePermissionModeState() { return { mode: runtime.mode, generation: runtime.permission }; },
     get stablePlanModeState() { return { enabled: false, generation: runtime.plan }; },
   };
   const drain = vi.fn(async (_leadId: string) => {});
@@ -153,6 +153,13 @@ describe('local Orca Lead authorization', () => {
     for (let at = 3; at < 404; at++) fixture.addLeadInput(`input-${at}`, at, 'Read another summary.');
     expect((await fixture.review(fixture.request)).verdict).toBe('block');
     expect(fixture.reviewer).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps approvals outside automatic permission mode on their existing path', async () => {
+    const fixture = leadReviewFixture();
+    fixture.runtime.mode = 'default';
+    await expect(fixture.prepare(fixture.request)).resolves.toBe(fixture.request);
+    expect(fixture.drain).not.toHaveBeenCalled();
   });
 });
 

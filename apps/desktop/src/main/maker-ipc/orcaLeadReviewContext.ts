@@ -37,6 +37,8 @@ export function createOrcaLeadReviewContext(ports: {
     const owner = ports.getOwner();
     const session = id ? ports.getSession(id) : undefined;
     if (!id || !session || session.remoteHostId || session.agentDeviceId) return resolve(request);
+    const permissionMode = session.stablePermissionModeState?.mode;
+    if (permissionMode && permissionMode !== 'auto') return resolve(request);
     const turn = turnStamp(session);
     const prepared = await resolve(request);
     if (prepared.authorizationError || prepared.delegatedTask) return prepared;
