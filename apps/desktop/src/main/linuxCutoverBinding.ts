@@ -179,7 +179,7 @@ function presentKey(path: string) {
 function recordedKey(value: unknown) {
   if (typeof value !== 'string') return refuse();
   const [dev, ino] = value.split('/');
-  if (!/^\d+$/.test(dev ?? '') || !/^\d+$/.test(ino ?? '')) return refuse();
+  if (!/^-?\d+$/.test(dev ?? '') || !/^-?\d+$/.test(ino ?? '')) return refuse();
   return dev + '/' + ino;
 }
 

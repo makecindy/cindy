@@ -1,6 +1,6 @@
 {
   "schemaVersion": 6,
-  "updatedAt": "2026-12-12T01:19:59.000Z",
+  "updatedAt": "2026-12-14T08:50:51.310Z",
   "models": [
     {
       "id": "openai/gpt-6.2-sol",
@@ -26430,7 +26430,8 @@
       ],
       "modelIds": [
         "tinsel-alpha-free",
-        "subq-savant-1.4-free"
+        "subq-savant-1.4-free",
+        "gpt-6.3-astra"
       ]
     },
     {
