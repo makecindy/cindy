@@ -335,6 +335,10 @@ export function SessionTaskLayout({ children }: {
   const paneLayout = useSessionPaneLayout();
   const adaptiveWindow = useAdaptiveWindow();
   const dimensions = useAdaptiveWindowDimensions();
+  const pluginPageMargins = Platform.OS === 'android' && paneLayout.persistent ? {
+    marginLeft: paneLayout.detail.x,
+    marginRight: Math.max(0, dimensions.width - paneLayout.detail.x - paneLayout.detail.width),
+  } : undefined;
   const nativeHeaderHeight = useSessionHeaderHeight(JSON.stringify([
     dimensions.width, dimensions.height, dimensions.fontScale,
     adaptiveWindow.insets.top, adaptiveWindow.insets.bottom, adaptiveWindow.insets.left, adaptiveWindow.insets.right, adaptiveWindow.barEdge,
@@ -525,7 +529,7 @@ export function SessionTaskLayout({ children }: {
             preserveMountedCompanion={preserveMountedCompanion}
             renderPage={readRouteParam(params.focusClientId) ? undefined : (page, sourceDevice) =>
               <PluginSessionPage key={JSON.stringify([sourceDevice, page.id])} session={page} deviceId={sourceDevice}
-                prepareSessionRemovalAdvance={prepareSessionRemovalAdvance} />}>
+                paneMargins={pluginPageMargins} prepareSessionRemovalAdvance={prepareSessionRemovalAdvance} />}>
             {children({
               resumeHomeMove: heldTarget || preserveLocalDraftOnRebind ? resumeHomeMove : undefined,
               preserveLocalDraftOnRebind,
