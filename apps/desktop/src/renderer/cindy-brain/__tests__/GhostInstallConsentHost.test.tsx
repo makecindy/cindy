@@ -329,6 +329,7 @@ describe('GhostInstallConsentHost', () => {
   });
 
   it.each([
+    ['composerPet', '{"view":"buddy"}', 'It receives relative pointer movements in the chat area, typing activity, caret position and session status, without message text.'],
     ['capability:context', 'context', 'Read the current session and selected text'],
     ['contribution:header', '{"position":"composer.header","kind":"button","tool":"refresh"}', 'Show a button in the area above the input box'],
     ['capability:appearance', 'appearance', 'Change the declared appearance settings'],

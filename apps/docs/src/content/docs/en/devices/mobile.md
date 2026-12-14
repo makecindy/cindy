@@ -10,7 +10,11 @@ sources:
   - "apps/desktop/src/renderer/components/settings/UserProfileCard.tsx"
   - "apps/mobile/app/(auth)/login.tsx"
   - "apps/mobile/app/qr-scan.tsx"
+  - "apps/mobile/app/settings/appearance.tsx"
+  - "apps/mobile/src/session/ChatSnow.tsx"
+  - "apps/mobile/app/sessions/new.tsx"
   - "apps/mobile/app/sessions/[sessionId].tsx"
+  - "apps/mobile/src/session/BotGroupChatScreen.tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
@@ -37,3 +41,9 @@ If you see ↘ above the message field after a reply, tap the text beside it to 
 The suggestion stays hidden while you have a draft. Clear the draft and dismiss the keyboard to see it again. Swipe left or right on the suggestion to dismiss it for this reply, even if you reopen the keyboard.
 
 If the task has linked pull requests (PRs), tap the rings above the message field to see the list. Tap a PR for details. A red cross inside a ring means a check failed.
+
+## December snow on iPhone and iPad
+
+Snow appears by default each December, based on the local date on your device. It falls across new sessions, direct chats, and group chats. Snow rests on the message field and the separate + button. With iOS Reduce Motion enabled, only the drifts appear. Both effects stop outside December.
+
+Turn off **Snow in chats** in **Settings** → **Appearance** to keep snow off on this device, even after a restart or next December. Turning the switch back on enables snow only during December.

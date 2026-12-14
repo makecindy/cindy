@@ -1,6 +1,6 @@
 import { and, desc, eq, gt, gte, isNull, or, sql } from 'drizzle-orm';
 import type { DataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
-import { estimateHandoffTokens, handoffPreviewText } from '../maker-ipc/agentHandoff.js';
+import { estimateHandoffTokens, handoffPreviewText, type UserReplayHandoff } from '../maker-ipc/agentHandoff.js';
 import { getDbClient } from './client/current.js';
 import { safeStringify } from './mapper.js';
 import { messages, sessions } from './schema.js';
@@ -58,6 +58,13 @@ export async function hasPendingMessageRewind(sessionId: string, clearedAt: numb
 }
 
 export async function findPendingAgentHandoff(sessionId: string): Promise<string | null> {
+  return (await findPendingAgentHandoffEntry(sessionId))?.text ?? null;
+}
+
+export async function findPendingAgentHandoffEntry(sessionId: string): Promise<{
+  text: string;
+  replay?: UserReplayHandoff;
+} | null> {
   const db = getDbClient().drizzle;
   const [sessRow] = await db
     .select({ clearedAt: sessions.clearedAt })
@@ -66,17 +73,21 @@ export async function findPendingAgentHandoff(sessionId: string): Promise<string
     .limit(1);
   const boundary = await findLatestAgentHandoffBoundary(sessionId, sessRow?.clearedAt ?? null, db);
   if (!boundary) return null;
-  let parsed: { handoff?: unknown; consumed?: unknown };
+  let parsed: { handoff?: unknown; consumed?: unknown; accountReplay?: Partial<UserReplayHandoff> };
   try {
     parsed = JSON.parse(boundary.content) as typeof parsed;
   } catch {
     return null;
   }
-  const handoff =
-    typeof parsed.handoff === 'string' && parsed.handoff.length > 0 ? parsed.handoff : null;
-  if (!handoff || parsed.consumed === true) return null;
-  if (parsed.consumed === false) return handoff;
-  if (boundary.role === 'context_rebuild') return handoff;
+  if (!parsed || typeof parsed.handoff !== 'string' || !parsed.handoff || parsed.consumed === true) return null;
+  const text = parsed.handoff;
+  if (parsed.consumed === false) {
+    const replay = parsed.accountReplay;
+    return typeof replay?.userClientId === 'string' && replay.userClientId && typeof replay.text === 'string'
+      ? { text, replay: { userClientId: replay.userClientId, text: replay.text } }
+      : { text };
+  }
+  if (boundary.role === 'context_rebuild') return { text };
   const [userAfter] = await db
     .select({ id: messages.id })
     .from(messages)
@@ -93,7 +104,7 @@ export async function findPendingAgentHandoff(sessionId: string): Promise<string
     )
     .limit(1);
   if (userAfter) return null;
-  return handoff;
+  return { text };
 }
 
 export async function findPendingForkOrigin(sessionId: string): Promise<string | null> {
@@ -196,6 +207,7 @@ export async function markLatestAgentHandoffConsumedWithPorts(
     return;
   }
   if (parsed.consumed === true) return;
+  delete parsed.accountReplay;
   const trimmedFields: Record<string, unknown> = {};
   if (typeof parsed.handoff === 'string' && parsed.handoff.length > 0) {
     const preview = handoffPreviewText(parsed.handoff);

@@ -120,6 +120,30 @@ describe('ModelGroupsPickerSection', () => {
     filtered.unmount();
   });
 
+  it('keeps the picker open until detach succeeds and suppresses competing choices', async () => {
+    let finish!: (saved: boolean) => void;
+    const onDetach = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; }));
+    const onPicked = vi.fn();
+    const onSelect = vi.fn();
+    render(<ModelGroupsPickerSection picker={{
+      config, active: { type: 'route', id: 'dev' },
+      managedMeta: { selection: { type: 'route', id: 'dev' }, routeName: 'Dev', autoSwitch: true },
+      onDetach, onSelect,
+    }} query="" variant="all" onPicked={onPicked} />);
+    const button = screen.getByRole('button', { name: 'modelGroups.picker.detach' });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    fireEvent.click(screen.getByText('Cheap'));
+    expect(onDetach).toHaveBeenCalledOnce();
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onPicked).not.toHaveBeenCalled();
+    await act(async () => finish(false));
+    expect(onPicked).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await act(async () => finish(true));
+    expect(onPicked).toHaveBeenCalledOnce();
+  });
+
   it('keeps the existing binding during selection and allows detach after a failed selection', async () => {
     let settle!: (applied: boolean) => void;
     const onDetach = vi.fn();

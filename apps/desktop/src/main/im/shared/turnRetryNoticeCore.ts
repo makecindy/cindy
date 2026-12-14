@@ -4,6 +4,9 @@ import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy
 import {
   hasExplicitPaymentRequiredText,
   isAccountUsageLimitReachedText,
+  isAcpAccountLicenseRequiredError,
+  isAcpAccountVerificationRequiredError,
+  isAcpSignInRequiredStartupError,
   localizeUnavailableModelGroup,
   localizeSubscriptionAccountError,
   parseAgentErrorCode,
@@ -24,7 +27,10 @@ import {
 
 import { isQuotaExhaustedErrorMessage } from '../../../shared/providerErrors.js';
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits.js';
+import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import type { createImText } from './imTextCore.js';
+
+type SignInEngine = Pick<PluginEngineView, 'name' | 'accounts'>;
 
 export interface QuotaFailureNoticeOptions {
   providerLabel?: string | null;
@@ -293,10 +299,19 @@ export function createTurnRetryNotices(
     return imText('imBot.text.shared.openAiReconnect');
   }
 
-  function subscriptionAccountErrorNotice(data: unknown): string | null {
+  function subscriptionAccountErrorNotice(data: unknown, engine?: SignInEngine): string | null {
     if (data === null || data === undefined) return null;
-    const message = data instanceof Error ? data.message : terminalErrorRecord(data).message;
+    const { message, reason } = terminalErrorRecord(data);
     if (!message) return null;
+    if (engine && !engine.accounts?.methods.length && (
+      isAcpSignInRequiredStartupError(message)
+      || parseAgentErrorCode(message)?.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'
+      || (reason === 'acp-auth-required'
+        && !isAcpAccountVerificationRequiredError(message, reason)
+        && !isAcpAccountLicenseRequiredError(message, reason))
+    )) {
+      return imText('chat.errorBanner.pluginLoginRequired', { pluginName: engine.name });
+    }
     return localizeSubscriptionAccountError(
       message,
       (key, vars) => imText(key, vars),
@@ -396,7 +411,7 @@ export function createTurnRetryNotices(
     ].join('\n');
   }
 
-  function terminalErrorNotice(data: unknown, options?: QuotaFailureNoticeOptions): string | null {
+  function terminalErrorNotice(data: unknown, options?: QuotaFailureNoticeOptions, engine?: SignInEngine): string | null {
     if (data && typeof data === 'object' && 'reason' in data && data.reason === 'output-limit') {
       const details = parseOutputLimitDetails((data as { outputLimit?: unknown }).outputLimit);
       const usage = details
@@ -427,7 +442,7 @@ export function createTurnRetryNotices(
     return (
       toolLoopFailureNotice(data) ??
       overloadFailureNotice(message, errorStatus, codexErrorInfo) ??
-      (options ? subscriptionAccountErrorNotice(data) : null) ??
+      (options ? subscriptionAccountErrorNotice(data, engine) : null) ??
       (options ? quotaFailureNotice(data, options) : null) ??
       remoteAgentFailureNotice(data, options) ??
       (data && typeof data === 'object' && 'reason' in data
