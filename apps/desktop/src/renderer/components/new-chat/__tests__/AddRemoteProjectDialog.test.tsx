@@ -5,7 +5,7 @@ import type { BrowseListResult } from '../remoteBrowseAdapters';
 
 const mocks = vi.hoisted(() => ({
   devices: [] as Array<{ deviceId: string; name: string }>,
-  sessions: [],
+  sessions: [] as Array<{ remoteHostId: string; workspaceKind: 'project'; workingDir: string }>,
   t: (key: string) => key,
   listDir: vi.fn(async (): Promise<BrowseListResult> => ({ resolvedPath: '~', parent: null, entries: [] })),
   statPath: vi.fn(),
@@ -27,8 +27,128 @@ import { AddRemoteProjectDialog } from '../AddRemoteProjectDialog';
 afterEach(() => {
   cleanup();
   mocks.devices = [];
+  mocks.sessions = [];
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+});
+
+describe('existing remote project search', () => {
+  const rows = [
+    { name: 'Demo', path: 'C:\\old\\Demo' },
+    { name: 'Demo', path: 'D:\\work\\Demo' },
+    { name: '财务报表', path: 'D:\\reports' },
+    { name: 'Tools', path: 'D:\\dev\\tools' },
+    { name: 'Test', path: 'D:\\dev\\test' },
+  ];
+  const hidden = { name: 'Hidden', path: '/owners/1/bots/a/workspace' };
+  const search = 'newChat.folderPicker.searchProjects';
+  const add = () => screen.getByRole('button', { name: 'newChat.addRemoteProject.add' }) as HTMLButtonElement;
+
+  function setup() {
+    mocks.devices = [{ deviceId: 'B', name: 'Worker PC' }];
+    const invoke = vi.fn(async () => []);
+    vi.stubGlobal('electronAPI', {
+      remoteSsh: { list: async () => ({ hosts: [{ status: 'ready', config: { id: 'build', user: 'dev', hostname: 'example.test' } }] }) },
+      deviceLink: { invoke },
+    });
+    const props = {
+      open: true, initialDeviceId: 'B', onProjectAdded: vi.fn(), onOpenChange: vi.fn(),
+      existingDeviceProjects: { deviceId: 'B', rows: [...rows, hidden], loading: false },
+    };
+    return { ...render(<AddRemoteProjectDialog {...props} />), props, invoke };
+  }
+
+  it('filters by display name or path without fetching and cannot submit a hidden selection', async () => {
+    const { props, invoke } = setup();
+    const input = await screen.findByRole('textbox', { name: search });
+    fireEvent.click(screen.getByTitle(rows[0].path));
+    expect(add().disabled).toBe(false);
+    fireEvent.change(input, { target: { value: '  D:\\WORK  ' } });
+    expect(screen.queryByTitle(rows[0].path)).toBeNull();
+    expect(screen.getByTitle(rows[1].path)).toBeTruthy();
+    expect(add().disabled).toBe(true);
+    fireEvent.click(add());
+    fireEvent.change(input, { target: { value: '报表' } });
+    expect(screen.getByTitle(rows[2].path)).toBeTruthy();
+    expect(screen.queryByTitle(rows[1].path)).toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(mocks.listDir).not.toHaveBeenCalled();
+    expect(mocks.statPath).not.toHaveBeenCalled();
+    let finish!: () => void;
+    mocks.statPath.mockReturnValueOnce(new Promise((resolve) => {
+      finish = () => resolve({ kind: 'dir', resolvedPath: rows[2].path });
+    }));
+    fireEvent.click(screen.getByTitle(rows[2].path));
+    fireEvent.click(add());
+    expect(input.hasAttribute('disabled')).toBe(true);
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(props.onOpenChange).not.toHaveBeenCalled();
+    await act(async () => finish());
+    await waitFor(() => expect(props.onProjectAdded).toHaveBeenCalledWith({
+      kind: 'device-link', deviceId: 'B', deviceName: 'Worker PC', path: rows[2].path,
+    }));
+    expect(mocks.statPath).toHaveBeenCalledExactlyOnceWith(rows[2].path);
+  });
+
+  it('keeps empty matches distinct from an empty device and clears Escape before dismissing', async () => {
+    const { props } = setup();
+    const input = await screen.findByRole('textbox', { name: search }) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'Hidden' } });
+    expect(screen.getByText('newChat.folderPicker.noMatchingProjects')).toBeTruthy();
+    expect(screen.queryByText('newChat.addRemoteProject.existingEmpty')).toBeNull();
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true });
+    expect(input.value).toBe('Hidden');
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(input.value).toBe('');
+    expect(screen.getAllByText('Demo')).toHaveLength(2);
+    expect(props.onOpenChange).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(props.onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('clears the search on browse and on reopening the same device', async () => {
+    const { props, rerender } = setup();
+    const input = await screen.findByRole('textbox', { name: search });
+    fireEvent.change(input, { target: { value: 'Tools' } });
+    fireEvent.click(screen.getByRole('button', { name: 'commonUi.clearSearch' }));
+    expect(document.activeElement).toBe(input);
+    expect(screen.getAllByText('Demo')).toHaveLength(2);
+    fireEvent.change(input, { target: { value: 'Tools' } });
+    fireEvent.click(screen.getByRole('radio', { name: 'newChat.addRemoteProject.tabBrowse' }));
+    expect(screen.queryByRole('textbox', { name: search })).toBeNull();
+    await waitFor(() => expect(mocks.listDir).toHaveBeenCalledExactlyOnceWith('~'));
+    fireEvent.click(screen.getByRole('radio', { name: 'newChat.addRemoteProject.tabExisting' }));
+    const restored = screen.getByRole('textbox', { name: search }) as HTMLInputElement;
+    expect(restored.value).toBe('');
+    fireEvent.change(restored, { target: { value: 'Test' } });
+    rerender(<AddRemoteProjectDialog {...props} open={false} />);
+    rerender(<AddRemoteProjectDialog {...props} />);
+    expect((await screen.findByRole('textbox', { name: search }) as HTMLInputElement).value).toBe('');
+    expect(add().disabled).toBe(true);
+    expect(mocks.statPath).not.toHaveBeenCalled();
+  });
+
+  it('resets the filter on a host change and keeps short lists compact after excluding teammate folders', async () => {
+    mocks.sessions = rows.map(({ name }, index) => ({
+      remoteHostId: 'build', workspaceKind: 'project', workingDir: '/srv/' + index + '/' + name,
+    }));
+    const { props, rerender } = setup();
+    const input = await screen.findByRole('textbox', { name: search });
+    fireEvent.change(input, { target: { value: 'reports' } });
+    await screen.findByRole('option', { name: /dev@example.test/ });
+    const host = screen.getByRole('combobox');
+    fireEvent.change(host, { target: { value: 'ssh:build' } });
+    expect((screen.getByRole('textbox', { name: search }) as HTMLInputElement).value).toBe('');
+    expect(screen.getByTitle('/srv/0/Demo')).toBeTruthy();
+    fireEvent.change(host, { target: { value: 'device:B' } });
+    fireEvent.click(screen.getByTitle(rows[0].path));
+    expect(add().disabled).toBe(false);
+    rerender(<AddRemoteProjectDialog {...props} existingDeviceProjects={{
+      ...props.existingDeviceProjects, rows: [...rows.slice(1), hidden],
+    }} />);
+    expect(screen.queryByRole('textbox', { name: search })).toBeNull();
+    expect(add().disabled).toBe(true);
+  });
 });
 
 describe('remote project mode selection', () => {
