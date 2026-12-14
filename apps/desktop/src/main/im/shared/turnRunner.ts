@@ -311,6 +311,7 @@ interface QueuedSend {
   checkNew?: () => void;
   contextSnapshot?: ImContextSnapshot;
   wecomDirectReply?: ImMessageSource['wecomDirectReply'];
+  telegramDirectReply?: ImMessageSource['telegramDirectReply'];
   messageOrigin?: ImMessageOrigin;
   autoReviewReferences?: AutoReviewUserReferences;
   turn: TurnState;
@@ -1606,8 +1607,7 @@ export function createTurnRunner(
     const item: QueuedSend = {
       checkNew: preWire.checkNew,
       contextSnapshot: args.contextSnapshot,
-      ...(channel === 'wecom' && target.botOwned?.lane === 'canonical' && args.requesterIsOwner === true
-        ? { wecomDirectReply: { botContextId, companionId: target.botOwned.botId, userId } } : {}),
+      ...directReplySourceFor(target, botContextId, userId, args.requesterIsOwner),
       ...(args.messageOrigin ? { messageOrigin: args.messageOrigin } : {}),
       ...(autoReviewReferences ? { autoReviewReferences } : {}),
       turn,
@@ -1743,6 +1743,22 @@ export function createTurnRunner(
     }
   }
 
+  function directReplySourceFor(
+    target: RouteTarget,
+    botContextId: string,
+    userId: string,
+    requesterIsOwner: boolean | undefined,
+  ): Pick<ImMessageSource, 'wecomDirectReply' | 'telegramDirectReply'> {
+    if (target.botOwned?.lane !== 'canonical' || requesterIsOwner !== true) return {};
+    if (channel === 'wecom') {
+      return { wecomDirectReply: { botContextId, companionId: target.botOwned.botId, userId } };
+    }
+    if (channel === 'telegram') {
+      return { telegramDirectReply: { botContextId, companionId: target.botOwned.botId, userId } };
+    }
+    return {};
+  }
+
   async function persistAcceptedInput(item: QueuedSend) {
     const rowId = item.rowId;
     const prePersisted =
@@ -1759,6 +1775,7 @@ export function createTurnRunner(
             item.contextSnapshot,
             item.messageOrigin,
           ), ...(item.wecomDirectReply ? { wecomDirectReply: item.wecomDirectReply } : {}),
+          ...(item.telegramDirectReply ? { telegramDirectReply: item.telegramDirectReply } : {}),
           ...(item.channelToolScope?.channel === 'feishu' && item.channelToolScope.requesterIsOwner
             && item.turn.scopeKey?.startsWith('feishu-topic:') && item.channelToolScope.im.getOwnerOpenId()
             ? { feishuReply: { botContextId: item.channelToolScope.botId,
@@ -6118,12 +6135,15 @@ export function createTurnRunner(
     const persisted = await persistUserMessage({
       sessionId,
       text: args.text,
-      source: createLocalImSource(
-        adapter.messageSourceIm?.() ?? channel,
-        args.text,
-        {},
-        args.messageOrigin,
-      ),
+      source: {
+        ...createLocalImSource(
+          adapter.messageSourceIm?.() ?? channel,
+          args.text,
+          {},
+          args.messageOrigin,
+        ),
+        ...directReplySourceFor(target, args.botContextId, args.userId, args.requesterIsOwner),
+      },
       ...(args.requesterIsOwner === true ? { autoReviewOwnerTurn: true } : {}),
       ...(args.attachments ? { attachments: args.attachments } : {}),
     });

@@ -5595,11 +5595,23 @@
         "cardActionHintAction": "Buka Konsol Pengembang {{service}}"
       },
       "cardSetup": {
-        "permission": "Aktifkan izin kartu",
+        "permission": "Kelola izin",
+        "guide": "Panduan pengaturan izin",
+        "importHint": "Di menu Izin, pilih impor massal lalu Impor. Tempel JSON dan ajukan izin yang dibutuhkan.",
+        "copyJson": "Salin JSON izin",
+        "copied": "JSON izin disalin",
+        "copyFailed": "JSON izin tidak dapat disalin",
+        "scope0": "Baca pesan langsung",
+        "scope1": "Terima sebutan di grup",
+        "scope2": "Kirim pesan sebagai bot",
+        "scope3": "Buat dan perbarui kartu",
+        "scope4": "Periksa keanggotaan grup sebelum mengirim kartu",
+        "historyHint": "Ajukan riwayat grup secara terpisah. Biasanya diperlukan persetujuan admin.",
+        "historyLink": "Ajukan akses riwayat grup",
+        "callbackHint": "Simpan kredensial bot, pilih koneksi persisten di pengaturan callback, lalu tambahkan callback interaksi kartu.",
         "callback": "Atur callback kartu",
         "version": "Kelola versi",
-        "releaseHint": "Ikuti petunjuk konsol untuk menerbitkan versi baru dan tunggu persetujuan jika diperlukan.",
-        "permissionStep": "Untuk mengirim kartu, aktifkan izin membuat dan memperbarui kartu (cardkit:card:write)."
+        "releaseHint": "Ikuti petunjuk konsol untuk menerbitkan versi baru dan tunggu persetujuan jika diperlukan."
       }
     },
     "wechatBot": {
@@ -17310,6 +17322,11 @@
       "retryRemoteModels": "Muat ulang model",
       "remoteEmpty": "Perangkat ini tidak punya model yang tersedia",
       "effortLabel": "Tingkat penalaran",
+      "effortStatus": {
+        "unknown": "Koneksi ini tidak menyediakan informasi tingkat penalaran.",
+        "fixed": "Tetap",
+        "none": "Tidak ada tingkat yang dapat diubah"
+      },
       "thinking": "Berpikir",
       "edit": "Ubah",
       "options": "Opsi",
