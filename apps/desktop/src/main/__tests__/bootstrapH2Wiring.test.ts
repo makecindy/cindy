@@ -52,7 +52,8 @@ function fixture(hostClientMode = false, extra: Record<string, unknown> = {}) {
   const authManager = { getActiveAuthRealm: () => 'cn', getAuthState: () => owner,
     waitForSessionInvalidation: vi.fn(), enterLocalMode: vi.fn(), exitLocalMode: vi.fn() };
   const startIdleWorktreeMaintenance = vi.fn();
-  const startBotCanonicalRotationMaintenance = vi.fn(() => vi.fn());
+  const startBotCanonicalRotationMaintenance =
+    vi.fn<typeof import('../localDb/ipc/botCanonicalRotationCore.js').startBotCanonicalRotationMaintenance>(() => vi.fn());
   const startWorktreeRecycleMaintenance = vi.fn();
   const mainWindowRef = { isDestroyed: () => false };
   const api = bind({
@@ -256,6 +257,19 @@ it('prevents client worktree and bot session maintenance even when ready', async
   expect(embedded.startIdleWorktreeMaintenance).toHaveBeenCalledOnce();
   expect(embedded.startBotCanonicalRotationMaintenance).toHaveBeenCalledOnce();
   expect(embedded.startWorktreeRecycleMaintenance).toHaveBeenCalledOnce();
+});
+
+it('checks the current desktop composer draft before rotating a companion session', async () => {
+  const getDesktopComposerDraft = vi.fn(async (id: string) => ({
+    draft: id === 'with-draft' ? { text: 'unsent' } : null,
+  }));
+  const embedded = fixture(false, { getDesktopComposerDraft });
+  embedded.api.startReadyWorktreeMaintenance();
+  const [readPorts] = embedded.startBotCanonicalRotationMaintenance.mock.calls[0];
+  const hasDraft = readPorts()!.hasDraft!;
+  await expect(hasDraft('with-draft')).resolves.toBe(true);
+  await expect(hasDraft('without-draft')).resolves.toBe(false);
+  expect(getDesktopComposerDraft.mock.calls).toEqual([['with-draft'], ['without-draft']]);
 });
 
 it.each(['navigation', 'account', 'occupied', 'replaced'])('recovers the interrupted task move using only original entries: %s', async scenario => {
