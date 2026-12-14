@@ -1075,9 +1075,11 @@ it('shows inline access hints for active personal companions with owner vs membe
   expect(rowOf('OwnNone').textContent).toContain(`${key('teammateTag')} · ${key('accessNone')}`);
   expect(rowOf('OwnNone').textContent).toContain(`${key('accessNoneHint')}:OwnNone`);
   expect(rowOf('OwnChat').textContent).toContain(`${key('teammateTag')} · ${key('accessChat')}`);
-  expect(rowOf('OwnChat').textContent).toContain(`${key('accessChatHint')}:OwnChat`);
+  expect(rowOf('OwnChat').textContent).toContain(`${key('ownedMemberAccessChatHint')}:OwnChat`);
+  expect(rowOf('OwnChat').textContent).not.toContain(key('accessChatHint'));
   expect(rowOf('OwnTools').textContent).toContain(`${key('teammateTag')} · ${key('accessTools')}`);
-  expect(rowOf('OwnTools').textContent).toContain(`${key('accessToolsHint')}:OwnTools`);
+  expect(rowOf('OwnTools').textContent).toContain(`${key('ownedMemberAccessToolsHint')}:OwnTools`);
+  expect(rowOf('OwnTools').textContent).not.toContain(key('accessToolsHint'));
 
   expect(rowOf('OtherNone').textContent).toContain(`${key('teammateTag')} · ${key('accessNone')}`);
   expect(rowOf('OtherNone').textContent).toContain(key('memberAccessNoneHint'));

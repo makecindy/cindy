@@ -41,6 +41,11 @@ const ACCESS: readonly Access[] = ['none', 'chat', 'tools'];
 const ACCESS_LABEL = { none: 'accessNone', chat: 'accessChat', tools: 'accessTools' } as const;
 const ACCESS_TITLE = { none: 'accessNoneTitle', chat: 'accessChatTitle', tools: 'accessToolsTitle' } as const;
 const ACCESS_HINT = { none: 'accessNoneHint', chat: 'accessChatHint', tools: 'accessToolsHint' } as const;
+const OWNED_MEMBER_ACCESS_HINT = {
+  none: 'accessNoneHint',
+  chat: 'ownedMemberAccessChatHint',
+  tools: 'ownedMemberAccessToolsHint',
+} as const;
 const MEMBER_ACCESS_HINT = {
   none: 'memberAccessNoneHint',
   chat: 'memberAccessChatHint',
@@ -461,9 +466,11 @@ function MembersTab({ k, group, owner, manager, direct, busy, ownRemoval, identi
           ? `${k('teammateTag')} · ${k(paused ? 'paused' : ACCESS_LABEL[guestAccess])}`
           : [t(`groupChat.settings.roles.${member.role ?? 'member'}`), orgInfo].filter(Boolean).join(' · ');
         const accessHint = bot && member.assistant !== true && !paused
-          ? (owned ? k(ACCESS_HINT[guestAccess], { name: member.name }) : k(MEMBER_ACCESS_HINT[guestAccess]))
+          ? (owned ? k(OWNED_MEMBER_ACCESS_HINT[guestAccess], { name: member.name }) : k(MEMBER_ACCESS_HINT[guestAccess]))
           : null;
-        const row = (menu: boolean, open?: () => void) => <Pressable accessibilityRole={menu ? 'button' : undefined} accessibilityLabel={[displayName, member.external ? t('groupChat.externalBadge') : '', meta].filter(Boolean).join(', ')}
+        const rowLabel = [displayName, member.external ? t('groupChat.externalBadge') : '', meta].filter(Boolean).join(', ');
+        const row = (menu: boolean, open?: () => void) => <Pressable accessibilityRole={menu ? 'button' : undefined} accessibilityLabel={rowLabel}
+          accessibilityHint={accessHint ?? undefined}
           disabled={!menu || busy} onPress={open} style={({ pressed }) => [styles.memberRow, pressed && menu && mobileInteractionStyles.pressed]}
           testID={`botGroup.settings.member.${member.botId}`}>
           <View style={paused ? styles.inactive : undefined}>{avatar(identityOf(member))}</View>
@@ -480,7 +487,7 @@ function MembersTab({ k, group, owner, manager, direct, busy, ownRemoval, identi
           {index < shown.length - 1 ? <View style={styles.memberDivider} /> : null}
         </Pressable>;
         if (!options.length || group.dissolvedAt) return <View key={member.botId}>{row(false)}</View>;
-        return <BotGroupMenu key={member.botId} title={displayName} disabled={busy} accessibilityLabel={displayName}
+        return <BotGroupMenu key={member.botId} title={displayName} disabled={busy} accessibilityLabel={rowLabel}
           testID={`botGroup.settings.memberMenu.${member.botId}`} sections={[{ id: 'member', options }]}
           onSelect={id => { if (id === 'access') access(member.actorId!); else if (id === 'role') role(member); else if (id === 'transfer') transfer(member); else remove(member); }}>
           {open => row(true, open)}

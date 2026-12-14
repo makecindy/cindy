@@ -18,8 +18,8 @@ const shared = (name: string) => `bots.groupChat.settings.${name}`;
 export const ACCESS_LABELS = { none: key('accessNone'), chat: key('accessChat'), tools: key('accessTools') } as const;
 const OWNED_ACCESS_HINTS = {
   none: key('accessNoneHint'),
-  chat: key('accessChatHint'),
-  tools: key('accessToolsHint'),
+  chat: key('ownedMemberAccessChatHint'),
+  tools: key('ownedMemberAccessToolsHint'),
 } as const;
 const MEMBER_ACCESS_HINTS = {
   none: key('memberAccessNoneHint'),

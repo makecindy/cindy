@@ -3283,7 +3283,7 @@ describe('group settings', () => {
       .toBe('Cindy (Quinn Example), groupChat.groupSettings.teammateTag · groupChat.groupSettings.accessNone');
   });
 
-  it.each([true, false])('renders inline access hints for active personal companions without changing accessibilityLabel or non-personal rows (direct=%s)', async direct => {
+  it.each([true, false])('renders and exposes guest-qualified inline access hints via accessibilityHint without changing accessibilityLabel or non-personal rows (direct=%s)', async direct => {
     const data = group({ serverBacked: true, supportsSettingsManagement: true, revision: 5 });
     data.members = [
       { botId: 'human', actorId: 'human', actorKind: 'human', name: 'Me', isSelf: true, isOwned: true, role: 'owner', status: 'active', avatar: '', avatarColor: '' },
@@ -3305,46 +3305,57 @@ describe('group settings', () => {
     expect(ownNone.textContent).toContain('groupChat.groupSettings.teammateTag · groupChat.groupSettings.accessNone');
     expect(ownNone.textContent).toContain('groupChat.groupSettings.accessNoneHint(name=OwnNone)');
     expect(ownNone.getAttribute('aria-label')).toBe('OwnNone, groupChat.groupSettings.teammateTag · groupChat.groupSettings.accessNone');
+    expect(ownNone.getAttribute('aria-description')).toBe('groupChat.groupSettings.accessNoneHint(name=OwnNone)');
 
     const ownChat = byId('botGroup.settings.member.own-chat')!;
     expect(ownChat.textContent).toContain('groupChat.groupSettings.teammateTag · groupChat.groupSettings.accessChat');
-    expect(ownChat.textContent).toContain('groupChat.groupSettings.accessChatHint(name=OwnChat)');
+    expect(ownChat.textContent).toContain('groupChat.groupSettings.ownedMemberAccessChatHint(name=OwnChat)');
+    expect(ownChat.textContent).not.toContain('groupChat.groupSettings.accessChatHint');
     expect(ownChat.getAttribute('aria-label')).toBe('OwnChat, groupChat.groupSettings.teammateTag · groupChat.groupSettings.accessChat');
+    expect(ownChat.getAttribute('aria-description')).toBe('groupChat.groupSettings.ownedMemberAccessChatHint(name=OwnChat)');
 
     const ownTools = byId('botGroup.settings.member.own-tools')!;
     expect(ownTools.textContent).toContain('groupChat.groupSettings.teammateTag · groupChat.groupSettings.accessTools');
-    expect(ownTools.textContent).toContain('groupChat.groupSettings.accessToolsHint(name=OwnTools)');
+    expect(ownTools.textContent).toContain('groupChat.groupSettings.ownedMemberAccessToolsHint(name=OwnTools)');
+    expect(ownTools.textContent).not.toContain('groupChat.groupSettings.accessToolsHint');
     expect(ownTools.getAttribute('aria-label')).toBe('OwnTools, groupChat.groupSettings.teammateTag · groupChat.groupSettings.accessTools');
+    expect(ownTools.getAttribute('aria-description')).toBe('groupChat.groupSettings.ownedMemberAccessToolsHint(name=OwnTools)');
 
     const otherNone = byId('botGroup.settings.member.other-none')!;
     expect(otherNone.textContent).toContain('groupChat.groupSettings.teammateTag · groupChat.groupSettings.accessNone');
     expect(otherNone.textContent).toContain('groupChat.groupSettings.memberAccessNoneHint');
     expect(otherNone.textContent).not.toContain('groupChat.groupSettings.accessNoneHint');
     expect(otherNone.getAttribute('aria-label')).toBe('OtherNone, groupChat.groupSettings.teammateTag · groupChat.groupSettings.accessNone');
+    expect(otherNone.getAttribute('aria-description')).toBe('groupChat.groupSettings.memberAccessNoneHint');
 
     const otherChat = byId('botGroup.settings.member.other-chat')!;
     expect(otherChat.textContent).toContain('groupChat.groupSettings.teammateTag · groupChat.groupSettings.accessChat');
     expect(otherChat.textContent).toContain('groupChat.groupSettings.memberAccessChatHint');
     expect(otherChat.textContent).not.toContain('groupChat.groupSettings.accessChatHint');
+    expect(otherChat.getAttribute('aria-description')).toBe('groupChat.groupSettings.memberAccessChatHint');
 
     const otherTools = byId('botGroup.settings.member.other-tools')!;
     expect(otherTools.textContent).toContain('groupChat.groupSettings.teammateTag · groupChat.groupSettings.accessTools');
     expect(otherTools.textContent).toContain('groupChat.groupSettings.memberAccessToolsHint');
     expect(otherTools.textContent).not.toContain('groupChat.groupSettings.accessToolsHint');
+    expect(otherTools.getAttribute('aria-description')).toBe('groupChat.groupSettings.memberAccessToolsHint');
 
     const cindy = byId('botGroup.settings.member.cindy')!;
     expect(cindy.textContent).toContain('groupChat.groupSettings.assistantHint');
     expect(cindy.textContent).not.toContain('accessNoneHint');
     expect(cindy.textContent).not.toContain('memberAccessNoneHint');
+    expect(cindy.getAttribute('aria-description')).toBeNull();
 
     const paused = byId('botGroup.settings.member.paused-bot')!;
     expect(paused.textContent).toContain('groupChat.groupSettings.teammateTag · groupChat.groupSettings.paused');
     expect(paused.textContent).not.toContain('accessNoneHint');
     expect(paused.textContent).not.toContain('memberAccessNoneHint');
+    expect(paused.getAttribute('aria-description')).toBeNull();
 
     const human = byId('botGroup.settings.member.human')!;
     expect(human.textContent).toContain('groupChat.settings.roles.owner');
     expect(human.textContent).not.toContain('Access');
+    expect(human.getAttribute('aria-description')).toBeNull();
   });
 
   it('orders server group members by role and AI identity in the Mobile Members tab', async () => {
