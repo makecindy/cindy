@@ -364,7 +364,9 @@ function runCodexAccountRpcOnce(
 ): Promise<unknown[]> {
   return new Promise((resolve, reject) => {
     const args = ['app-server'];
-    if (requests.some(request => request.method === 'account/rateLimits/read'))
+    const identityOnly = requests.length === 1 && requests[0].method === 'account/read'
+      && (requests[0].params as { refreshToken?: unknown } | null)?.refreshToken === false;
+    if (identityOnly || requests.some(request => request.method === 'account/rateLimits/read'))
       args.push('--disable', 'plugins', '--disable', 'remote_plugin');
     const child = spawn(binary, args, {
       cwd: homedir(),

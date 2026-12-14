@@ -65,4 +65,16 @@ describe('createUiThreadProbe', () => {
     expect(() => { probe.sample(); probe.sample(); }).not.toThrow();
     expect(ping).toHaveBeenCalledTimes(2);
   });
+
+  it('reuses a single callback function across repeated samples without per-tick closure allocations', () => {
+    const h = harness();
+    h.probe.sample();
+    h.replies[0](h.sent[0], h.sent[0] + 10);
+    h.advance(2_000);
+    h.probe.sample();
+    h.replies[1](h.sent[1], h.sent[1] + 20);
+    expect(h.replies[0]).toBe(h.replies[1]);
+    expect(h.onLag).toHaveBeenNthCalledWith(1, 10);
+    expect(h.onLag).toHaveBeenNthCalledWith(2, 20);
+  });
 });

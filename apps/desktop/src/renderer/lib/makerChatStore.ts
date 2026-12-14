@@ -3629,7 +3629,7 @@ function compactToolInputForMemory(input: unknown, toolName: string, acp?: AcpTo
   if (!acp && typeof obj.command === 'string') {
     slim.command =
       obj.command.length > LONG_TURN_COMPACT_COMMAND_PREVIEW_CHARS
-        ? obj.command.slice(0, LONG_TURN_COMPACT_COMMAND_PREVIEW_CHARS)
+        ? structuredClone(obj.command.slice(0, LONG_TURN_COMPACT_COMMAND_PREVIEW_CHARS))
         : obj.command;
   }
   if (Array.isArray(obj.changes)) {
@@ -3716,7 +3716,7 @@ function _compactLongTurnToolPayloads(sessionId: string, maxCompactEnd?: number)
       if (typeof row.content !== 'string' || !canCompactToolResultContent(row.content)) continue;
       const compacted: ChatMessage = {
         ...row,
-        content: row.content.slice(0, LONG_TURN_COMPACT_RESULT_PREFIX_CHARS),
+        content: structuredClone(row.content.slice(0, LONG_TURN_COMPACT_RESULT_PREFIX_CHARS)),
         payloadCompacted: true,
       };
       nextMessages[i] = compacted;
@@ -18992,10 +18992,12 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           : undefined;
       const skippedKeys = normalizeAskSkippedKeys(c.skippedKeys);
       const answeredBy = normalizeAskQuestionResponder(c.answeredBy);
+      const askUserImages = status === 'answered' ? parseAskUserImages(c.images) : undefined;
       const hasLegacyReply = typeof c.reply === 'string' && c.reply.trim().length > 0;
       const hasAnswerOrSkip = Boolean(
         (answers && Object.keys(answers).length > 0) ||
         (skippedKeys && skippedKeys.length > 0) ||
+        askUserImages?.length ||
         hasLegacyReply,
       );
       const resolvedStatus = status === 'answered' && hasAnswerOrSkip ? 'answered' : 'expired';
@@ -19011,8 +19013,6 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         : typeof c.reply === 'string'
           ? c.reply
           : null;
-
-      const askUserImages = resolvedStatus === 'answered' ? parseAskUserImages(c.images) : undefined;
 
       return {
         clientId: m.clientId,
@@ -19128,7 +19128,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
     if (m.role === 'assistant' && m.agentMeta?.modelChange) {
       return {
         clientId: m.clientId, role: 'assistant' as const, content: '', isStreaming: false,
-        systemCardType: 'agent-switch' as const, systemCardData: { ...m.agentMeta.modelChange },
+        systemCardType: 'agent-switch' as const, systemCardData: { ...m.agentMeta.modelChange, dispatchModelBoundary: true },
       };
     }
     const taskMove = m.role === 'assistant' ? m.agentMeta?.taskMove : undefined;

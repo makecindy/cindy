@@ -52,14 +52,22 @@ overrides:
   compression@^1.0.0: ^1.8.2
   prosemirror-model@^1.0.0: ^1.25.13
   prosemirror-view@^1.0.0: ~1.42.3
+  prosemirror-transform@^1.0.0: ^1.13.0
   source-map-js@^1.0.0: ^1.2.2
   unzipper@^0.10.0: ^0.12.4
   hono@^4.0.0: ^4.13.16
   baseline-browser-mapping@^2.0.0: ^2.11.0
   postcss-selector-parser@^6.0.0: ^6.1.5
-  glob@^13.0.0: ^13.0.7
   css-what@<8.1.0: ^8.1.0
   katex@^0.16.0: ^0.18.2
+  glob@^10.0.0: ^14.0.9
+  glob@^13.0.0: ^14.0.9
+  minimatch@^9.0.0: ^11.0.13
+  minimatch@^10.0.0: ^11.0.13
+  ws@^7.0.0: ^7.5.14
+  ws@^8.0.0: ^8.23.0
+  browserslist: ^4.28.7
+  image-size: ^2.0.3
 patchedDependencies:
   "@earendil-works/pi-ai@0.85.1": dependency-patches/@earendil-works__pi-ai@0.85.1.patch
   "@discordjs/ws@1.2.3": dependency-patches/@discordjs__ws@1.2.3.patch
@@ -93,3 +101,5 @@ allowBuilds:
   koffi: false
   protobufjs: false
   ssh2: false
+minimumReleaseAgeExclude:
+  - minimatch@11.0.13
