@@ -124,6 +124,7 @@ async function fixture(t: TestContext, legacy = false) {
     retired: Promise.withResolvers<void>(), closed: Promise.withResolvers<void>(),
     afterLocalCall: undefined as undefined | (() => Promise<void>),
     prematureClose: false, returnedId: snapshotId, uploaded: '', closes: 0, callers: [] as number[],
+    unavailableRoute: '',
   };
   const upstream = http.createServer(async (req, res) => {
     const route = req.url!;
@@ -132,6 +133,10 @@ async function fixture(t: TestContext, legacy = false) {
     const bytes = Buffer.concat(chunks);
     paths.push(route);
     await state.beforeReply?.(route);
+    if (route === state.unavailableRoute) {
+      res.writeHead(503, { 'content-type': 'application/json' });
+      return res.end('{}');
+    }
     const json = (value: unknown) => {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(value));
@@ -218,15 +223,16 @@ async function fixture(t: TestContext, legacy = false) {
   cleanup.after(() => sessions.close());
   const route = createHostIpcRoute({
     instanceId: 'host', entries: [entry], readOwnerStamp: owner, assertWritable: () => lease.assertCurrent(),
-    bindings: { [entry.channel]: async ([action], ctx) => {
+    bindings: { [entry.channel]: async ([input], ctx) => {
+      const [action, id = operation, binding] = String(input).split(':');
       switch (action) {
         case 'public': return sessions['plugin-market:prepare-share'](ctx, pluginId, { includeAttribution: false });
         case 'detail': return sessions['plugin-market:local-share-detail'](ctx, snapshotId);
         case 'prepare':
         case 'confirm': return sessions['plugin-market:prepare-local-share'](
-          ctx, instance, operation, { includeAttribution: false }, expected, action === 'confirm');
+          ctx, instance, id, { includeAttribution: false }, binding ? { ...expected, approvalToken: binding } : expected, action === 'confirm');
         case 'release':
-          await sessions['plugin-market:release-local-share'](ctx, operation);
+          await sessions['plugin-market:release-local-share'](ctx, id);
           return true;
         default: assert.fail('Unexpected operation');
       }
@@ -277,6 +283,8 @@ async function fixture(t: TestContext, legacy = false) {
     return {
       connection: headers['x-cindy-model-connection'],
       invoke: (action: string, connection?: string) => post(entry.channel, { args: [action], documentTicket: ticket }, connection),
+      share: (action: string, id: string, approvalToken = '') =>
+        post(entry.channel, { args: [[action, id, approvalToken].join(':')], documentTicket: ticket }),
       navigate: () => post(DOCUMENT_LIFETIME_CONTROL, { operation: 'retire', ticket }),
       disconnect: () => stream.abort(),
     };
@@ -443,4 +451,45 @@ test('an older admission without a delivery check conservatively rechecks hold o
   f.state.beforeReply = route => { if (route === publish) f.hold(); };
   await assert.rejects(a.invoke('public'));
   assert.deepEqual(f.paths, [publish]);
+});
+
+test('new local share ids rejected before an operation exists return their slots', async t => {
+  const f = await fixture(t);
+  const a = await f.open();
+  for (let n = 0; n < 9; n++) await assert.rejects(a.share('prepare', 'rejected-share-' + n, 'not-an-approval-token'), /INVALID_PARAMS/);
+  assert.deepEqual(f.paths, []);
+  const id = 'accepted-share-after-rejections';
+  assert.deepEqual(await a.share('prepare', id), { confirmationRequired: true });
+  assert.equal((await a.share('confirm', id) as { url: string }).url, f.url);
+  assert.equal(await a.share('release', id), true);
+});
+
+test('new local share ids that fail after the operation exists are released on both sides', async t => {
+  const f = await fixture(t);
+  const a = await f.open();
+  f.state.unavailableRoute = '/api/local-plugin-shares/check';
+  for (let n = 0; n < 9; n++) await assert.rejects(a.share('prepare', 'unchecked-share-' + n), /SHARE_READ_FAILED/);
+  await assert.rejects(a.share('confirm', 'unchecked-share-0'));
+  f.state.unavailableRoute = '';
+  const id = 'accepted-share-after-failures';
+  assert.deepEqual(await a.share('prepare', id), { confirmationRequired: true });
+  assert.equal((await a.share('confirm', id) as { url: string }).url, f.url);
+  assert.equal(await a.share('release', id), true);
+  assert.deepEqual(f.staging(), []);
+});
+
+test('a failed retry keeps the slot and operation of an established local share id', async t => {
+  const f = await fixture(t);
+  const a = await f.open();
+  const id = 'established-share-retry';
+  assert.deepEqual(await a.share('prepare', id), { confirmationRequired: true });
+  f.state.unavailableRoute = upload;
+  await assert.rejects(a.share('confirm', id), /SHARE_READ_FAILED/);
+  f.state.unavailableRoute = '';
+  assert.equal((await a.share('confirm', id) as { url: string }).url, f.url);
+  assert.equal(f.paths.filter(p => p === '/api/local-plugin-shares/check').length, 1);
+  assert.equal(await a.share('release', id), true);
+  await assert.rejects(a.share('confirm', id), /Original market sharing document unavailable/);
+  await assert.rejects(a.share('prepare', id, 'not-an-approval-token'), /INVALID_PARAMS/);
+  await assert.rejects(a.share('confirm', id), /Original market sharing document unavailable/);
 });

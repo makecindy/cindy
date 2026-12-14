@@ -32,6 +32,7 @@ export function createMarketShareSessions(ports: MarketShareSessionPorts) {
     assertCurrent(): void;
     pending: Set<Promise<unknown>>;
     local: Map<string, number>;
+    unsettled: Map<string, number>;
     releasing: Set<string>;
     retire(): void;
   };
@@ -66,7 +67,7 @@ export function createMarketShareSessions(ports: MarketShareSessionPorts) {
         draining.delete(done);
       });
     }
-    const session = { operations, assertCurrent, pending, local, releasing: new Set<string>(), retire };
+    const session = { operations, assertCurrent, pending, local, unsettled: new Map<string, number>(), releasing: new Set<string>(), retire };
     sessions.set(registration, session);
     signal.addEventListener('abort', retire, { once: true });
     if (signal.aborted || stopped) retire();
@@ -118,7 +119,7 @@ export function createMarketShareSessions(ports: MarketShareSessionPorts) {
     'plugin-market:local-share-detail': (req: Request, ...args: Arguments<'plugin-market:local-share-detail'>) =>
       run(req, ({ operations }, call) => operations['plugin-market:local-share-detail'](call, ...args)),
     'plugin-market:prepare-local-share': (req: Request, ...args: Arguments<'plugin-market:prepare-local-share'>) =>
-      run(req, async ({ operations, local, releasing }, call) => {
+      run(req, async ({ operations, local, unsettled, releasing }, call) => {
         const id = args[1];
         const now = Date.now();
         for (const [key, expires] of local) if (expires <= now) local.delete(key);
@@ -127,8 +128,28 @@ export function createMarketShareSessions(ports: MarketShareSessionPorts) {
         if (!local.has(id)) {
           if (args[4] || local.size >= 8) unavailable();
           local.set(id, now + 30 * 60_000);
+          unsettled.set(id, unsettled.get(id) ?? 0);
         }
-        return operations['plugin-market:prepare-local-share'](call, ...args);
+        const attempts = unsettled.get(id);
+        if (attempts !== undefined) unsettled.set(id, attempts + 1);
+        try {
+          const result = await operations['plugin-market:prepare-local-share'](call, ...args);
+          unsettled.delete(id);
+          return result;
+        } catch (error) {
+          const left = unsettled.get(id);
+          if (left === undefined) throw error;
+          if (left > 1) {
+            unsettled.set(id, left - 1);
+            throw error;
+          }
+          unsettled.delete(id);
+          releasing.add(id);
+          try {
+            await operations['plugin-market:release-local-share'](call, id).then(() => { local.delete(id); }, () => undefined);
+          } finally { releasing.delete(id); }
+          throw error;
+        }
       }),
     'plugin-market:release-local-share': (req: Request, id: string) =>
       run(req, async ({ operations, local, releasing }, call) => {
