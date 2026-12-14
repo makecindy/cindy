@@ -101,6 +101,8 @@ import {
   type ViewedPriorityHoldState,
 } from '../../lib/mainListModel';
 import { useMainListEntries } from '../../hooks/useMainListEntries';
+import { useProjectOrderHold } from '../../hooks/useProjectOrderHold';
+import { applyProjectOrderHold } from '../../lib/projectOrderHold';
 import { sidebarPriorityContext } from '../../lib/sidebarPriorityContext';
 import { useViewedPriorityHold } from '../../hooks/useViewedPriorityHold';
 import { projectKeyComparisonKey } from '../../lib/projectGrouping';
@@ -605,7 +607,7 @@ export function ProjectsSection({
           : unclassified.filter((session) => isCindyMakeFamilySource(session.source)),
     [unclassified, unclassifiedHidden, deviceGroupingActive],
   );
-  const mixedEntries = useMainListEntries({
+  const sortedEntries = useMainListEntries({
     projectKeyScope: localPlatform,
     projects,
     dialogues,
@@ -622,6 +624,15 @@ export function ProjectsSection({
     notifications,
     scheduleSessionIndex,
   });
+
+  const heldKeys = useProjectOrderHold(sortedEntries, JSON.stringify([
+    selectedMachineId, filter.status, filter.projects, filter.vendor, filter.creators,
+    filter.lastActivity, filter.hideAutomations, filter.hideIm, filter.hideTaskCreated,
+    filter.pluginSources, filter.groupBy, filter.groupDialogue, filter.groupAutomation,
+    filter.groupIm, filter.groupPlugin, filter.groupDevice, filter.sortBy,
+    displayedProjectOrder.projectOrder, displayedProjectOrder.manualProjectOrder,
+  ]), viewedIdForSort);
+  const mixedEntries = useMemo(() => applyProjectOrderHold(sortedEntries, heldKeys), [sortedEntries, heldKeys]);
 
   const entrySessions = getMainListEntrySessions;
   const previousLampFoldExemptIds = useRef<ReadonlySet<string>>(new Set());
@@ -726,9 +737,10 @@ export function ProjectsSection({
       projectOrder: displayedProjectOrder.projectOrder,
       manualProjectOrder: displayedProjectOrder.manualProjectOrder,
       priorityContext,
-    });
+    }).map(section => ({ ...section, entries: applyProjectOrderHold(section.entries, heldKeys) }));
   }, [
     deviceGroupingActive,
+    heldKeys,
     visibleMixedEntries,
     mixedEntries,
     remoteDeviceIndex,

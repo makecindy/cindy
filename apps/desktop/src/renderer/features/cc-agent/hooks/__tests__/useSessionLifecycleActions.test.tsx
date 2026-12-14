@@ -98,6 +98,7 @@ vi.mock('@/lib/sessionsStore', () => ({
   sessionsStore: {
     beginStatusTransition: mocks.beginStatusTransition,
     getByFilter: mocks.getByFilter,
+    findById: (id: string) => mocks.getByFilter('all').find((row: { id: string }) => row.id === id),
     beginStatusTransitionWhenReady: mocks.beginStatusTransitionWhenReady,
     completeStatusTransition: mocks.completeStatusTransition,
     rollbackStatusTransition: mocks.rollbackStatusTransition,
@@ -120,6 +121,8 @@ vi.mock('@/lib/logger', () => ({
 }));
 
 import { useSessionLifecycleActions } from '../useSessionLifecycleActions';
+import { useProjectOrderHold } from '../useProjectOrderHold';
+import type { MainListEntry } from '../../lib/mainListModel';
 import { beginOfflineArchiveReplayWrite } from '@/features/device-link/offlineInboxIntentsStore';
 import { undoQueuedOfflineArchive } from '../../lib/offlineSessionArchive';
 import { isSessionRemovalRouteCurrent } from '../../lib/sessionRemovalNavigation';
@@ -664,6 +667,68 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
       });
     },
   );
+
+  it.each([true, false])('captures the sidebar before the local archive and only retains it on success: %s', async success => {
+    const entries = [
+      { kind: 'project', project: { projectKey: 'a', sessions: [{ id: 'session-1' }] } },
+      { kind: 'project', project: { projectKey: 'b', sessions: [{ id: 'other' }] } },
+    ] as MainListEntry[];
+    const { result } = renderHook(() => ({
+      keys: useProjectOrderHold(entries, 'activity'),
+      ...useSessionLifecycleActions(),
+    }));
+    let keysAtWrite: string[] | undefined;
+    mocks.setStatus.mockImplementationOnce(async () => {
+      keysAtWrite = result.current.keys;
+      if (!success) throw new Error('archive failed');
+      return { id: 'session-1', status: 'archived' };
+    });
+    await act(async () => {
+      await result.current.runSessionAction('session-1', 'archive', { activeSessionId: null });
+    });
+    expect(keysAtWrite).toEqual(['a', 'b']);
+    expect(result.current.keys).toEqual(success ? ['a', 'b'] : undefined);
+  });
+
+  it('keeps the active project root and SSH host instead of restoring the last created workspace', async () => {
+    mocks.getByFilter.mockReturnValue([{
+      id: 'session-1', workspaceKind: 'project', workingDir: '/work/tree', projectDir: '/work/root', remoteHostId: 'ssh',
+    }]);
+    const { result } = renderHook(() => useSessionLifecycleActions());
+    await act(async () => {
+      await result.current.runSessionAction('session-1', 'archive', { activeSessionId: 'session-1' });
+    });
+    expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/new', {
+      flushSync: true,
+      state: { workspacePrompt: 'project', workspaceTargetRequest: {
+        requestId: expect.any(String), workingDir: '/work/root', remoteHostId: 'ssh',
+        deviceId: null, deviceName: null, explicitNoProject: false,
+      } },
+    });
+  });
+
+  it('captures the exact device workspace before the pending archive removes the row', async () => {
+    mocks.getStickySessionDeviceId.mockReturnValue('dev');
+    mocks.getVisibleMergedRemoteSessions.mockReturnValue([
+      { id: 'session-1', deviceLinkDeviceId: 'other', workingDir: '/wrong' },
+      { id: 'session-1', deviceLinkDeviceId: 'dev', deviceLinkDeviceName: 'Laptop', workingDir: '/right' },
+    ]);
+    const { result } = renderHook(() => useSessionLifecycleActions());
+    await act(async () => {
+      await result.current.runSessionAction('session-1', 'archive', {
+        activeSessionId: 'session-1', statusWriteTarget: { kind: 'device-link', deviceId: 'dev' },
+        prepareArchive: async () => {
+          mocks.getVisibleMergedRemoteSessions.mockReturnValue([]);
+          return true;
+        },
+      });
+    });
+    expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/new', expect.objectContaining({
+      state: { workspacePrompt: 'project', workspaceTargetRequest: expect.objectContaining({
+        workingDir: '/right', deviceId: 'dev', deviceName: 'Laptop',
+      }) },
+    }));
+  });
 
   it('does not navigate when archiving a session that is not the active one', async () => {
     const { result } = renderHook(() =>
