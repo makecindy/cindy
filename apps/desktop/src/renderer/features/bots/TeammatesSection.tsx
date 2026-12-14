@@ -367,6 +367,8 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     setPinnedGroupsState({ ownerId: dataOwnerId, map: readPinnedBotGroups(dataOwnerId) });
     setShowHidden(false);
     setShowAllChats(false);
+    setIconTasksState({ ownerId: dataOwnerId, expanded: false });
+    setNestedExpandState({ ownerId: dataOwnerId, map: {} });
   }, [dataOwnerId, setShowAllChats]);
   useEffect(() => {
     if (!dataOwnerId || typeof window === 'undefined') return undefined;
@@ -387,7 +389,8 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     if (next) {
       setShowAllChats(false);
       setKeepSelectedChat(Boolean(selectedChat && needsAttention(selectedChat)));
-      setCollapsedTasksExpanded(false);
+      setIconTasksExpanded(false);
+      setNestedExpandState({ ownerId: dataOwnerId, map: {} });
     }
     writeTeammatesSectionCollapsed(dataOwnerId, next);
   };
@@ -778,19 +781,6 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   const iconTasksExpanded = iconTasksState.ownerId === dataOwnerId ? iconTasksState.expanded : false;
   const setIconTasksExpanded = (updater: boolean | ((prev: boolean) => boolean)) => {
     setIconTasksState((prev) => {
-      const current = prev.ownerId === dataOwnerId ? prev.expanded : false;
-      const next = typeof updater === 'function' ? updater(current) : updater;
-      return { ownerId: dataOwnerId, expanded: next };
-    });
-  };
-  const [collapsedTasksState, setCollapsedTasksState] = useState<{ ownerId: string | null; expanded: boolean }>({
-    ownerId: dataOwnerId,
-    expanded: false,
-  });
-  const collapsedTasksExpanded =
-    collapsedTasksState.ownerId === dataOwnerId ? collapsedTasksState.expanded : false;
-  const setCollapsedTasksExpanded = (updater: boolean | ((prev: boolean) => boolean)) => {
-    setCollapsedTasksState((prev) => {
       const current = prev.ownerId === dataOwnerId ? prev.expanded : false;
       const next = typeof updater === 'function' ? updater(current) : updater;
       return { ownerId: dataOwnerId, expanded: next };
@@ -1698,18 +1688,14 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
           })()}
         </div>
       ) : null}
-      {showIconStrip ? (
+      {showIconStrip && !collapsed ? (
         <BotIconStripActiveTasks
           onCompleteTask={onCompleteTask}
           entries={collectIconTaskEntries(visibleChats)}
-          expanded={collapsed ? collapsedTasksExpanded : iconTasksExpanded}
+          expanded={iconTasksExpanded}
           activeTaskId={activeGlanceTaskId ?? activeMainTaskId}
           onTaskAction={onTaskAction}
-          onToggleExpand={() =>
-            collapsed
-              ? setCollapsedTasksExpanded((value) => !value)
-              : setIconTasksExpanded((value) => !value)
-          }
+          onToggleExpand={() => setIconTasksExpanded((value) => !value)}
         />
       ) : null}
 
@@ -2187,20 +2173,6 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
       </div>
       </div>
       </SectionCollapse>
-      {!showIconStrip && collapsed ? (() => {
-        const shownChatSet = new Set(displayedChats);
-        const hiddenActiveChats = visibleChats.filter((entry) => !shownChatSet.has(entry));
-        return (
-          <BotIconStripActiveTasks
-            onCompleteTask={onCompleteTask}
-            entries={collectIconTaskEntries(hiddenActiveChats)}
-            expanded={collapsedTasksExpanded}
-            activeTaskId={activeGlanceTaskId ?? activeMainTaskId}
-            onTaskAction={onTaskAction}
-            onToggleExpand={() => setCollapsedTasksExpanded((value) => !value)}
-          />
-        );
-      })() : null}
       <BotConfigSyncDialog
         source={configSyncSource}
         open={configSyncSource !== null}
