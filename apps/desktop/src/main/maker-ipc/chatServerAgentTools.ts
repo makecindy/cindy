@@ -79,7 +79,13 @@ export interface ChatServerAgentToolsPorts {
   };
   api: ChatRequest;
   postMessage<T>(roomId: string, body: Record<string, unknown>, actorId?: string, guard?: GroupMessageWriteGuard): Promise<T>;
-  postReaction<T>(roomId: string, messageId: string, body: Record<string, unknown>, guard?: GroupMessageWriteGuard): Promise<T>;
+  postReaction(
+    roomId: string,
+    messageId: string,
+    body: Record<string, unknown>,
+    actorId?: string,
+    guard?: GroupMessageWriteGuard,
+  ): Promise<unknown>;
   changed(roomId: string): void;
   isHiddenRoom?(roomId: string): boolean;
   resolveGroup?(groupId: string): Promise<string>;
@@ -420,8 +426,9 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     s: Snapshot,
     input: { asBotId?: string; beforeWrite?: () => Promise<void> | void; beforeWriteSync?: () => void },
     actorId: string | undefined,
+    denied?: (reason: 'NOT_GROUP_MEMBER' | 'BOT_UNAVAILABLE') => Error,
   ): GroupMessageWriteGuard {
-    const companionCheck = companionWriteGuard(s, input.asBotId, actorId);
+    const companionCheck = companionWriteGuard(s, input.asBotId, actorId, denied);
     const check = input.beforeWriteSync
       ? () => {
           try {
@@ -1481,21 +1488,46 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         const roomId = await resolveRoomId(input.groupId, input.defaultGroupId, input.allowGroupNameLookup);
         const s = await ports.recentSnapshot(roomId);
         if (!isGroupRoom(s.room)) throw new Error('NOT_A_GROUP');
+        let reactActorId: string | undefined;
+        if (input.asBotId) {
+          const bot = resolveBotActorInSnapshot(s, input.asBotId);
+          if ('reason' in bot) {
+            throw new AgentGroupToolError(
+              bot.reason,
+              bot.reason === 'NOT_GROUP_MEMBER'
+                ? '当前伙伴尚未加入目标群聊，无法以伙伴身份操作表情。'
+                : '当前电脑无法代表该伙伴在群内操作表情（伙伴未启用或宿主在另一台电脑）。',
+            );
+          }
+          reactActorId = bot.actorId;
+        }
+        const actorId = reactActorId ?? ports.selfId();
         const messageId = chatId.parse(input.messageId);
         const emoji = z.string().trim().min(1).max(128).parse(input.emoji);
-        const guard = interactiveWriteGuard(s, input, undefined);
-        await ports.postReaction(roomId, messageId, {
-          operationId: randomUUID(),
-          emoji,
-          present: input.present,
-        }, guard);
+        const guard = interactiveWriteGuard(
+          s,
+          input,
+          reactActorId,
+          reason => new AgentGroupToolError(reason, '当前电脑已无法代表该伙伴操作表情。'),
+        );
+        await ports.postReaction(
+          roomId,
+          messageId,
+          {
+            operationId: randomUUID(),
+            emoji,
+            present: input.present,
+          },
+          reactActorId,
+          guard,
+        );
         ports.changed(roomId);
         return {
           group_id: roomId,
           message_id: messageId,
           emoji,
           present: input.present,
-          actor_id: ports.selfId(),
+          actor_id: actorId,
         };
       }),
   };

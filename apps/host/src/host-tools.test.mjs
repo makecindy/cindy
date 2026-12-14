@@ -679,6 +679,7 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
     ghost.approvedGroupHostTools = ['groups-write'];
     assert.equal(body(await call('list_groups')).errorCode, 'PERMISSION_DENIED');
     assert.equal(body(await call('send_group_message', { group_id: ROOM_ID, text: 'spoof', as_teammate: true })).errorCode, 'TEAMMATE_IDENTITY_UNAVAILABLE');
+    assert.equal(body(await call('set_group_reaction', { group_id: ROOM_ID, message_id: '30000000-0000-4000-8000-000000000010', emoji: '👍', present: true, as_teammate: true })).errorCode, 'TEAMMATE_IDENTITY_UNAVAILABLE');
     assert.equal(writes.length, 0);
     assert.equal(body(await call('send_group_message', { group_id: ROOM_ID, text: 'hello' })).ok, true);
     assert.equal(writes.length, 1);

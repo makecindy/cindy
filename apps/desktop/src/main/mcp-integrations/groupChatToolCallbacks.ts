@@ -267,15 +267,23 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
         });
       }, asTeammate === true),
 
-    setReaction: ({ callerSessionId, ...rest }) =>
-      execute(callerSessionId, true, (service, defaultGroupId, beforeWrite, _callerBotId, beforeWriteSync) =>
-        service.setReaction({
+    setReaction: ({ callerSessionId, asTeammate, ...rest }) =>
+      execute(callerSessionId, true, (service, defaultGroupId, beforeWrite, callerBotId, beforeWriteSync) => {
+        if (asTeammate && (!callerSessionId || !callerBotId)) {
+          return Promise.resolve({
+            ok: false,
+            errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE',
+            message: '当前会话不属于已启用的伙伴，无法使用 as_teammate=true 以伙伴身份操作表情。',
+          });
+        }
+        return service.setReaction({
           ...rest,
           ...(defaultGroupId ? { defaultGroupId } : {}),
+          ...(asTeammate && callerBotId ? { asBotId: callerBotId } : {}),
           ...(deps.canResolveGroupByName ? { allowGroupNameLookup: deps.canResolveGroupByName(callerSessionId) } : {}),
           beforeWrite,
           beforeWriteSync,
-        }),
-      ),
+        });
+      }, asTeammate === true),
   };
 }

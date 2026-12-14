@@ -320,7 +320,7 @@ it('admits groups through installation approval, enforces explicit targets, bloc
       posted.push({ roomId, body, actorId });
       return { id: '30000000-0000-4000-8000-000000000099', seq: '12' } as never;
     },
-    postReaction: async (roomId, _messageId, body, guard) => {
+    postReaction: async (roomId, _messageId, body, _actorId, guard) => {
       await guard?.prepare?.();
       guard?.check?.();
       if (disableBeforeReactionRetry) {
@@ -423,6 +423,9 @@ it('admits groups through installation approval, enforces explicit targets, bloc
     ok: false, errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE',
   });
   expect(payload(await invoke('reply_group_thread', { group_id: ROOM_ID, target_message_id: MSG_ID, text: 'spoof', as_teammate: true }))).toMatchObject({
+    ok: false, errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE',
+  });
+  expect(payload(await invoke('set_group_reaction', { group_id: ROOM_ID, message_id: MSG_ID, emoji: '👍', present: true, as_teammate: true }))).toMatchObject({
     ok: false, errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE',
   });
   expect(posted).toHaveLength(0);
