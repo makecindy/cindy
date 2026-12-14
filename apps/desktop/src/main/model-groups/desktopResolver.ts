@@ -645,10 +645,18 @@ export function isDesktopRemoteModelSourceAllowed(providerId: string, model?: st
     && (model === undefined || remoteModelAccess.allows(providerId, model));
 }
 
-export function readDesktopModelGroupTaskAccount(sessionId: string, providerId: string): string | undefined {
+export function readDesktopModelGroupTaskAccount(
+  sessionId: string,
+  providerId: string,
+  nativeSessionId?: string | null,
+): string | undefined {
   return pluginEngineKeyFromProviderId(providerId)
-    ? readSessionBoundPluginEngineAccount(sessionId, providerId)
-    : readSessionBoundSubscriptionAccount(sessionId, providerId);
+    ? (nativeSessionId
+        ? readSessionBoundPluginEngineAccount(sessionId, providerId, nativeSessionId)
+        : readSessionBoundPluginEngineAccount(sessionId, providerId))
+    : (nativeSessionId
+        ? readSessionBoundSubscriptionAccount(sessionId, providerId, nativeSessionId)
+        : readSessionBoundSubscriptionAccount(sessionId, providerId));
 }
 
 export const desktopModelGroupRuntime = createModelGroupRuntime({

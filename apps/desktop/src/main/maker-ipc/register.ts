@@ -65,7 +65,7 @@ import {
   readBuiltInSkillDescriptorsInRequestScope,
   runWithManagedSkillsRequestScope,
 } from '../maker-host/managed-skills.js';
-import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch, type AccountFailoverDeps } from '../subscription-accounts/failover.js';
+import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, maySwitchOrphanedCodexAccount, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch, type AccountFailoverDeps } from '../subscription-accounts/failover.js';
 import { isLocalAccountPoolTurn, readPoolExecutionRoute, readSessionSubscriptionAccountBinding } from '../subscription-accounts/session.js';
 import { readTaskPoolAccount } from '../subscription-accounts/taskAccount.js';
 import { accountIdValid, readAccountBinding } from '../subscription-accounts/store.js';
@@ -7057,6 +7057,8 @@ async function readSubscriptionRuntimeSession(id: string) {
     ? { ...row, model: effective.model, providerId: effective.providerId } : row;
 }
 
+const resolveCodexHistoryHome = async (threadId: string) => (await readCodexThreadStorageReadOnly(threadId))?.historyHome;
+
 const subscriptionAccountRecoveryDeps = {
   readSession: readSubscriptionRuntimeSession,
   invokeRemote: remoteBackgroundInvoke,
@@ -7099,7 +7101,7 @@ const subscriptionAccountRecoveryDeps = {
 
 export async function canSwitchTaskAccount(sessionId: string): Promise<boolean> {
   return (await canSwitchPluginEngineTaskAccount(sessionId, readSubscriptionRuntimeSession, remoteBackgroundInvoke).catch(() => false))
-    || canSwitchSubscriptionAccount(sessionId, readSubscriptionRuntimeSession, remoteBackgroundInvoke);
+    || canSwitchSubscriptionAccount(sessionId, readSubscriptionRuntimeSession, remoteBackgroundInvoke, resolveCodexHistoryHome);
 }
 
 export async function prepareUnhealthySessionForSend(
@@ -7131,7 +7133,7 @@ async function prepareSessionAccountsAndHistory(
   });
   const switched = pluginSwitched || await prepareSubscriptionAccountForSend(sessionId, {
     ...accountRecovery,
-    resolveCodexHistoryHome: async threadId => (await readCodexThreadStorageReadOnly(threadId))?.historyHome,
+    resolveCodexHistoryHome,
     rebuild: async (id, assertCurrent) => {
       await accountRecovery.rebuild(id, assertCurrent);
       agentInputCoordinatorHolder?.cancelUsageLimitWait(id);
@@ -13863,6 +13865,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     isLocalAccountPoolTurn,
     isLocalSubscriptionMultiAccountTurn,
+    maySwitchOrphanedCodexAccount: id => maySwitchOrphanedCodexAccount(id, sessionBindings.getSession(id)),
     prepareLocalAccountPool: prepareLegacyOpenAiPool,
     isMigratedLocalAccountGroup: migratedLocalAccountGroup,
     router: getProviderGroupRouter(),
@@ -13983,8 +13986,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           })
         : 'superseded';
     },
-    readAccountSwitch: (sessionId) =>
-      readSubscriptionAccountSwitch(sessionId, readSubscriptionRuntimeSession, remoteBackgroundInvoke),
+    readAccountSwitch: (sessionId, orphanOnly) =>
+      readSubscriptionAccountSwitch(sessionId, readSubscriptionRuntimeSession, remoteBackgroundInvoke, resolveCodexHistoryHome, orphanOnly),
     fallback: async (sessionId, signals, token, recovery) => {
       if (await usageLimitAutoResume.onTurnError(sessionId, signals, token, recovery)) return true;
       if (isHardOfflineFailure(signals)) noteHostHardOfflineFailure();
@@ -21831,7 +21834,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           return desktopModelGroupRuntime.resolver.resolve(request, limits);
         },
         commitDeferredSelection: (decisionId) => { desktopModelGroupRuntime.resolver.commit(decisionId); },
-        readTaskAccount: readSessionBoundSubscriptionAccount,
+        readTaskAccount: readDesktopModelGroupTaskAccount,
         applySameEngineRoute: async ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, applyingUnattendedSelection, routeChangeAttribution, modelChoiceCommit }) =>
           applySessionRuntimeSelection(
             sid,
@@ -23691,9 +23694,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ...opts, awaitFullCheckout: true, deferDbSync: true, assertWriteAllowed,
         }),
       }),
-      discard: (directory, check) => worktreeManager.discardPrecreatedWorktree(id, directory, {
-        canRemove: async () => { check(); return true; },
-      }),
+      discard: (directory, guards) => worktreeManager.discardPrecreatedWorktree(id, directory, guards),
       activated: patch => {
         updateImQueuedWorkingDir(id, patch.workingDir);
         broadcastSessionPatched(id, patch);
