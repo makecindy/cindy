@@ -20,7 +20,7 @@ import { chatErrorKey } from '@/features/bots/chatError';
 import { useRemoteDevices } from '@/features/device-link/remoteProjectsStore';
 import {
   emitBotGroupTimelineReveal,
-  formatTopicTabTitle,
+  formatGroupThreadTabTitle,
   groupIdFromBotGroupSidebarSessionId,
   type GroupThreadListTabState,
   type GroupThreadTabState,
@@ -34,7 +34,7 @@ import { useBotGroupWorkTargets } from '@/features/bots/useBotGroupWorkTargets';
 import { GroupMaskProvider } from '@/features/bots/GroupMaskProvider';
 import { ChatThreadPanel, type BotGroupSharedReplies } from '@/features/bots/ChatThreadPanel';
 import { ChatThreadListPanel } from '@/features/bots/ChatThreadListPanel';
-import type { BotGroupDetail, BotGroupMessageView } from '../../../../../shared/botGroupChat';
+import type { BotGroupDetail, BotGroupMessageView, BotGroupThreadSummary } from '../../../../../shared/botGroupChat';
 import { closeTab } from '../../store';
 import { openGroupThreadTab } from '../../lib/openTopicTab';
 import type { TabKindBodyProps } from '../../types';
@@ -277,15 +277,24 @@ export function GroupThreadTabBody({
     [confirm, groupId, reload, t],
   );
 
-  const handleRootResolved = useCallback(
-    (root: BotGroupMessageView) => {
-      const nextTitle = formatTopicTabTitle(root.title || root.content);
-      if (nextTitle && nextTitle !== state.title) {
-        ctx.patchState({ title: nextTitle });
-      }
-    },
-    [ctx, state.title],
-  );
+  const [resolvedRoot, setResolvedRoot] = useState<BotGroupMessageView | null>(null);
+  const handleRootResolved = useCallback((root: BotGroupMessageView) => {
+    setResolvedRoot(root);
+  }, []);
+
+  useEffect(() => {
+    if (!resolvedRoot || resolvedRoot.id !== state.rootId) return;
+    const summary = group?.threads?.find((item) => item.rootId === state.rootId);
+    const nextTitle = formatGroupThreadTabTitle({
+      root: resolvedRoot,
+      summary,
+      members: group?.members,
+      t,
+    });
+    if (nextTitle && nextTitle !== state.title) {
+      ctx.patchState({ title: nextTitle });
+    }
+  }, [ctx, group?.members, group?.threads, resolvedRoot, state.rootId, state.title, t]);
 
   const focus = useMemo(
     () =>
@@ -377,12 +386,16 @@ export function GroupThreadListTabBody({
   );
 
   const handleOpenThread = useCallback(
-    (rootId: string, focusMessageId?: string) => {
-      const summary = group?.threads?.find((item) => item.rootId === rootId);
-      const title = formatTopicTabTitle(summary?.rootText);
+    (rootId: string, focusMessageId?: string, openedSummary?: BotGroupThreadSummary) => {
+      const summary = openedSummary ?? group?.threads?.find((item) => item.rootId === rootId);
+      const title = formatGroupThreadTabTitle({
+        summary,
+        members: group?.members,
+        t,
+      });
       void openGroupThreadTab({ groupId, rootId, focusMessageId, title });
     },
-    [group?.threads, groupId],
+    [group?.members, group?.threads, groupId, t],
   );
 
   const handleLocateRoot = useTopicTimelineReveal(groupId, ctx.tabId);

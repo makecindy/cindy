@@ -101,7 +101,7 @@ import { ChatThreadListPanel, type ServerThreadListPageCache } from './ChatThrea
 import { animateThreadPanel, ChatThreadPanel } from './ChatThreadPanel';
 import {
   botGroupSidebarSessionId,
-  formatTopicTabTitle,
+  formatGroupThreadTabTitle,
   groupIdFromBotGroupSidebarSessionId,
   hydrateGroupThreadTabState,
   subscribeBotGroupTimelineReveal,
@@ -1391,7 +1391,12 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         currentGroup.messages.find((message) => message.id === messageId) ??
         stateRef.current.older.find((message) => message.id === messageId);
       const summary = currentGroup.threads?.find((thread) => thread.rootId === messageId);
-      const title = formatTopicTabTitle(rootMsg?.content ?? summary?.rootText);
+      const title = formatGroupThreadTabTitle({
+        root: rootMsg,
+        summary,
+        members: currentGroup.members,
+        t,
+      });
       void openGroupThreadTab({
         groupId: currentGroup.id,
         rootId: messageId,
@@ -1415,7 +1420,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     setThreadOpenedFromList(false);
     setThreadRootId(messageId);
     setThreadFocus(focusMessageId ? { messageId: focusMessageId, nonce: ++threadFocusNonce.current, personalMention, readingIntent: captureGroupMentionReadingIntent() } : null);
-  }, [useNativeSidebar]);
+  }, [t, useNativeSidebar]);
   const locateMention = useCallback((entry: GroupMaskMention) => {
     pauseMentionReading();
     const generation = ++quoteLocateGeneration.current;

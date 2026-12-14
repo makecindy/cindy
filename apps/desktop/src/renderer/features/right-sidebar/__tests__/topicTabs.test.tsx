@@ -109,11 +109,15 @@ import { useTabCreationMenu } from '../lib/useTabCreationMenu';
 import {
   botGroupSidebarSessionId,
   dmThreadTopicKey,
+  formatGroupThreadTabTitle,
+  formatTopicTabTitle,
   groupThreadListTopicKey,
   groupThreadTopicKey,
   hydrateDmThreadTabState,
   hydrateGroupThreadTabState,
 } from '@/features/bots/botGroupSidebarSession';
+import type { BotGroupMemberView, BotGroupMessageView, BotGroupThreadSummary } from '../../../../shared/botGroupChat';
+import type { TFunction } from 'i18next';
 import { ThreadPanel } from '@/features/bots/ThreadPanel';
 import { preloadBotGroupDetail } from '@/features/bots/botGroupDetailCache';
 import { __resetTabHostingForTest } from '../lib/tabHosting';
@@ -631,5 +635,197 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
         topicKey: groupThreadTopicKey(groupId, 'root-main'),
       }),
     );
+  });
+
+  it('formats group thread tab titles as author + mention-stripped content with clean fallbacks', () => {
+    const zhT = ((key: string, params?: Record<string, unknown>) => {
+      if (key === 'bots.groupChat.sidebar.preview') return `${params?.name}：${params?.text}`;
+      if (key === 'bots.groupChat.server.thread.rootKind.image') return '图片';
+      if (key === 'bots.groupChat.server.thread.rootKind.file') return '文件';
+      if (key === 'bots.groupChat.server.thread.rootKind.task') return '任务';
+      if (key === 'bots.dmThread.you') return '你';
+      return key;
+    }) as unknown as TFunction;
+
+    const members: BotGroupMemberView[] = [
+      {
+        botId: 'ask-cindy',
+        actorId: 'ask-cindy',
+        actorKind: 'bot',
+        isOwned: false,
+        ownerName: 'Kai',
+        name: 'Ask Cindy (Kai)',
+        displayName: 'Ask Cindy',
+        avatar: '',
+        avatarColor: '',
+        status: 'active',
+      },
+      {
+        botId: 'u-self',
+        actorId: 'u-self',
+        actorKind: 'human',
+        isSelf: true,
+        name: '林溪',
+        orgName: '示例团队',
+        showOrgName: true,
+        avatar: '',
+        avatarColor: '',
+        status: 'active',
+      },
+    ];
+
+    const root = (overrides: Partial<BotGroupMessageView>): BotGroupMessageView => ({
+      id: 'm1',
+      sequence: 1,
+      kind: 'message',
+      authorKind: 'user',
+      isSelf: true,
+      authorBotId: 'u-self',
+      authorName: '林溪',
+      content: '',
+      mentions: { all: false, botIds: ['ask-cindy'] },
+      noticeCode: null,
+      planId: null,
+      files: [],
+      attachments: [],
+      createdAt: 1000,
+      ...overrides,
+    });
+
+    // Strips leading bot mention with owner suffix and uses compact human name (no org suffix).
+    expect(
+      formatGroupThreadTabTitle({
+        root: root({ content: '@Ask Cindy (Kai) 伙伴列表状态不对' }),
+        members,
+        t: zhT,
+      }),
+    ).toBe('林溪：伙伴列表状态不对');
+
+    // Strips chained leading mentions including broadcast mentions and markdown formatting.
+    expect(
+      formatGroupThreadTabTitle({
+        root: root({ content: '@Ask Cindy (Kai) @所有人 **# [需求文档](https://example.com) 评审**' }),
+        members,
+        t: zhT,
+      }),
+    ).toBe('林溪：需求文档 评审');
+
+    // Prefers explicit topic title over body content.
+    expect(
+      formatGroupThreadTabTitle({
+        root: root({ title: '话题模式一期评审', content: '@Ask Cindy (Kai) 详细说明' }),
+        members,
+        t: zhT,
+      }),
+    ).toBe('林溪：话题模式一期评审');
+
+    // Preserves mid-sentence mentions and scoped package names.
+    expect(
+      formatGroupThreadTabTitle({
+        root: root({ content: '@cindy/maker-shared 排查 @Ask Cindy' }),
+        members,
+        t: zhT,
+      }),
+    ).toBe('林溪：@cindy/maker-shared 排查 @Ask Cindy');
+
+    // Uses compact base name for bot authors and caps overly long names.
+    expect(
+      formatGroupThreadTabTitle({
+        root: root({ authorKind: 'bot', isSelf: false, authorBotId: 'ask-cindy', authorName: 'Ask Cindy (Kai)', content: '已完成排查' }),
+        members,
+        t: zhT,
+      }),
+    ).toBe('Ask Cindy：已完成排查');
+    expect(
+      formatGroupThreadTabTitle({
+        root: root({ authorBotId: null, isSelf: false, authorName: 'Christopher Alexander', content: '检查发布脚本' }),
+        members,
+        t: zhT,
+      }),
+    ).toBe('Christoph…：检查发布脚本');
+
+    // Falls back to attachment / task label when body only contains a leading mention.
+    expect(
+      formatGroupThreadTabTitle({
+        root: root({
+          content: '@Ask Cindy (Kai)',
+          attachments: [{ id: 'a1', name: 'screen.png', category: 'image', mimeType: 'image/png', size: 10, url: null, path: null }],
+        }),
+        members,
+        t: zhT,
+      }),
+    ).toBe('林溪：[图片]');
+    expect(
+      formatGroupThreadTabTitle({
+        root: root({ content: '@Ask Cindy (Kai)' }),
+        members,
+        t: zhT,
+      }),
+    ).toBe('林溪：@Ask Cindy (Kai)');
+
+    // Deleted root returns undefined so the tab falls back to the generic topic label.
+    expect(formatGroupThreadTabTitle({ root: root({ deleted: true, content: '已删除' }), members, t: zhT })).toBeUndefined();
+
+    // DM thread title helper strips markdown links and heading prefix without adding an author prefix.
+    expect(formatTopicTabTitle('# [发布清单](https://example.com) **最终版**')).toBe('发布清单 最终版');
+  });
+
+  it('opens a server-indexed group thread from the list tab with author + mention-stripped tab title', async () => {
+    const groupId = 'g-thread-title';
+    const members: BotGroupMemberView[] = [
+      {
+        botId: 'ask-cindy',
+        actorId: 'ask-cindy',
+        actorKind: 'bot',
+        isOwned: false,
+        ownerName: 'Kai',
+        name: 'Ask Cindy (Kai)',
+        displayName: 'Ask Cindy',
+        avatar: '',
+        avatarColor: '',
+        status: 'active',
+      },
+    ];
+    const indexedSummary: BotGroupThreadSummary = {
+      rootId: 'root-indexed',
+      rootText: '@Ask Cindy (Kai) Cindy 侧边栏优化',
+      rootAuthorName: 'Kai',
+      rootAuthorBotId: null,
+      rootCreatedAt: Date.now(),
+      replyCount: 2,
+      lastReply: null,
+      unread: { count: 0, mentioned: false },
+    };
+    const getBotGroup = vi.fn(async () => ({
+      ok: true,
+      group: { id: groupId, serverBacked: true, supportsGroupThreadIndex: true, members, threads: [] },
+    }));
+    const listThreads = vi.fn(async () => ({
+      ok: true,
+      threads: [indexedSummary],
+      hasMore: false,
+      nextBefore: null,
+    }));
+    Object.assign(window.electronAPI, { maker: { getBotGroup, listBotGroups: vi.fn(), chatServer: { listThreads } } });
+    setDataOwnerGeneration('thread-title-owner', 1);
+
+    const ctx = {
+      sessionId: botGroupSidebarSessionId(groupId),
+      tabId: 'topic-list-title',
+      workdir: '',
+      remoteHostId: null,
+      patchState: vi.fn(),
+      onVisibilityChange: () => () => {},
+      setCloseInterceptor: () => () => {},
+    };
+    render(<GroupThreadListTabBody state={{ groupId, filter: 'all' }} ctx={ctx} />);
+    const rowButton = await screen.findByText('@Ask Cindy (Kai) Cindy 侧边栏优化');
+    await act(async () => {
+      fireEvent.click(rowButton);
+    });
+
+    const opened = getBucket(botGroupSidebarSessionId(groupId)).tabs.find((tab) => tab.kind === 'group-thread');
+    expect(opened).toBeTruthy();
+    expect(hydrateGroupThreadTabState(opened!.state).title).toBe('Kai: Cindy 侧边栏优化');
   });
 });
