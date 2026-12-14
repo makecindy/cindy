@@ -410,28 +410,42 @@ describe('mobileVoiceController', () => {
     expect(states).not.toContain('done');
   });
 
-  it('plays optional start feedback after native capture starts', async () => {
-    const order: string[] = [];
+  it.each([true, false])('plays only on the first frame when feedback is enabled (%s), even before ASR', async enabled => {
+    const synced = credential();
+    synced.settings!.playInteractionSound = enabled;
+    const asr = new GatedStartAsrProvider();
+    const playStartCue = vi.fn(async () => true);
+    type StartAudio = NonNullable<Parameters<typeof createMobileVoiceControllerSession>[0]['startAudio']>;
+    let deliver!: Parameters<StartAudio>[0]['onChunk'];
+    let captureOpened!: () => void;
+    const opened = new Promise<void>(resolve => { captureOpened = resolve; });
     const session = createMobileVoiceControllerSession({
-      credential: credential(),
-      initialDraft: '',
-      asr: new OrderedStartAsrProvider(() => order.push('asr-start')),
-      refiner: null,
-      startAudio: async () => {
-        order.push('audio-start');
-        return async () => {
-          order.push('audio-stopped');
-        };
+      credential: synced, initialDraft: '', asr, refiner: null,
+      startAudio: async ({ onChunk }) => {
+        deliver = onChunk;
+        captureOpened();
+        return async () => undefined;
       },
       onDraftChanged: vi.fn(),
-      onReadyForStartCue: () => order.push('start-cue'),
     });
-
-    await session.start();
-    expect(order).toEqual(['asr-start', 'audio-start', 'start-cue']);
-
+    const starting = session.start();
+    await opened;
+    expect(playStartCue).not.toHaveBeenCalled();
+    const pcm = new Int16Array(160).fill(1000).buffer;
+    for (const chunkIndex of [0, 1]) {
+      deliver({
+        pcm16: pcm, playStartCue,
+        trace: { capturedAt: Date.now(), convertedAt: Date.now(), chunkIndex, sampleRate: 16_000, durationMs: 10 },
+      });
+    }
+    expect(playStartCue).toHaveBeenCalledTimes(enabled ? 1 : 0);
+    expect(asr.appended).toHaveLength(0);
+    asr.resolveStart();
+    await starting;
+    expect(asr.appended).toHaveLength(2);
+    expect(asr.appended[0]).toBe(pcm);
+    expect(asr.appended[1].byteLength).toBe(pcm.byteLength);
     await session.cancel();
-    expect(order).toEqual(['asr-start', 'audio-start', 'start-cue', 'audio-stopped']);
   });
 
   it('uses the synced desktop ASR sample rate and exposes realtime ASR draft while recording', async () => {

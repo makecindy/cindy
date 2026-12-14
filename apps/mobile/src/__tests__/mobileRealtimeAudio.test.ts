@@ -268,6 +268,40 @@ describe('mobileRealtimeAudio', () => {
     expect(removeRouteListener).toHaveBeenCalledOnce();
   });
 
+  it.each([true, false])('plays only for a live owned capture, with native cue support=%s', async supported => {
+    const playDictationStartCue = vi.fn(async () => true);
+    let sendChunk!: (event: unknown) => void;
+    let captureId = '';
+    const native = {
+      ...(supported ? { playDictationStartCue } : {}),
+      addListener: vi.fn((event: string, listener: (event: unknown) => void) => {
+        if (event === 'onAudioChunk') sendChunk = listener;
+        return { remove: vi.fn() };
+      }),
+      start: vi.fn(async (options: { captureId: string }) => { captureId = options.captureId; }),
+      stop: vi.fn(async () => undefined),
+    };
+    vi.mocked(requireNativeModule).mockReturnValue(native);
+    const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
+    const onChunk = vi.fn<(chunk: import('@/session/mobileRealtimeAudio').MobileRealtimeAudioChunk) => void>();
+    const stop = await startMobileRealtimeAudio({ enableStartCue: true, onChunk });
+    expect(native.start.mock.calls[0][0]).toEqual(expect.objectContaining({
+      captureId, ...(supported ? { enableStartCue: true } : {}),
+    }));
+    sendChunk({ captureId, chunkIndex: 0, base64Pcm16: '6APoAw==', capturedAt: 10, durationMs: .125, sampleRate: 16000 });
+    const cue = onChunk.mock.calls[0][0].playStartCue;
+    if (supported) {
+      expect(await cue?.()).toBe(true);
+      expect(await cue?.()).toBe(false);
+      expect(playDictationStartCue).toHaveBeenCalledExactlyOnceWith(captureId);
+    } else {
+      expect(cue).toBeUndefined();
+      expect(playDictationStartCue).not.toHaveBeenCalled();
+    }
+    await stop();
+    if (supported) expect(await cue?.()).toBe(false);
+  });
+
   it('waits for the previous singleton recorder to finish starting and stopping before reuse', async () => {
     let finishStart!: () => void;
     let finishStop!: () => void;

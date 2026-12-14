@@ -12,6 +12,7 @@ export type MobileRealtimeAudioChunk = {
   trace: AudioTrace;
   timestampSource?: 'hardware' | 'delivery';
   drained?: boolean;
+  playStartCue?: () => Promise<boolean>;
 };
 
 type NativeAudioChunkEvent = {
@@ -56,10 +57,12 @@ type NativeCaptureRouteChange = {
 
 type NativeRealtimeAudioModule = {
   supportsRouteDiagnostics?(): boolean;
+  playDictationStartCue?(captureId: string): Promise<boolean>;
   start(options?: {
     sampleRate?: number;
     bufferSize?: number;
     captureId?: string;
+    enableStartCue?: boolean;
     voiceProcessing?: boolean;
     allowBackground?: boolean;
     playbackSampleRate?: number;
@@ -196,6 +199,7 @@ export async function startMobileRealtimeAudio(
     onError?: (error: Error) => void;
     sampleRate?: number;
     bufferSize?: number;
+    enableStartCue?: boolean;
   },
 ): Promise<(stoppedAt?: number) => Promise<void>> {
   if (isE2eMockRealtimeAudioEnabled()) {
@@ -219,6 +223,7 @@ async function startCustomNativeRealtimeAudio(
     onError?: (error: Error) => void;
     sampleRate?: number;
     bufferSize?: number;
+    enableStartCue?: boolean;
   },
 ): Promise<(stoppedAt?: number) => Promise<void>> {
   const previousCapture = customNativeCaptureReleased;
@@ -227,6 +232,8 @@ async function startCustomNativeRealtimeAudio(
   await previousCapture;
   const subscriptions: EventSubscription[] = [];
   let activeCaptureId = String(++nextCaptureId);
+  const enableStartCue = options.enableStartCue === true && typeof binding.module.playDictationStartCue === 'function';
+  let startCueRequested = false;
   const sessionCaptureIds = new Set([activeCaptureId]);
   let lastChunkIndex = -1;
   let currentCaptureDeliveredChunk = false;
@@ -247,6 +254,12 @@ async function startCustomNativeRealtimeAudio(
     if (event.chunkIndex <= lastChunkIndex) return;
     currentCaptureDeliveredChunk = true;
     clearFirstChunkTimer();
+    const captureId = activeCaptureId;
+    const playStartCue = enableStartCue && !drained && !startCueRequested ? async () => {
+      if (stoppingRequested || activeCaptureId !== captureId || startCueRequested) return false;
+      startCueRequested = true;
+      return await binding.module.playDictationStartCue?.(captureId) ?? false;
+    } : undefined;
     const accepted = options.onChunk({
       pcm16: decodeBase64ToArrayBuffer(event.base64Pcm16),
       trace: {
@@ -258,6 +271,7 @@ async function startCustomNativeRealtimeAudio(
       },
       timestampSource: binding.module.stopAndDrain ? 'hardware' : 'delivery',
       ...(drained ? { drained: true } : {}),
+      ...(playStartCue ? { playStartCue } : {}),
     });
     if (accepted !== false) lastChunkIndex = event.chunkIndex;
   };
@@ -359,6 +373,7 @@ async function startCustomNativeRealtimeAudio(
             sampleRate: options.sampleRate ?? 16_000,
             bufferSize: options.bufferSize ?? DEFAULT_NATIVE_AUDIO_BUFFER_SIZE,
             captureId: activeCaptureId,
+            ...(enableStartCue ? { enableStartCue } : {}),
           });
           if (stoppingRequested) return;
           logCaptureInput(restarted);
@@ -403,6 +418,7 @@ async function startCustomNativeRealtimeAudio(
       sampleRate: options.sampleRate ?? 16_000,
       bufferSize: options.bufferSize ?? DEFAULT_NATIVE_AUDIO_BUFFER_SIZE,
       captureId: activeCaptureId,
+      ...(enableStartCue ? { enableStartCue } : {}),
     });
     if (stoppingRequested) {
       return (stopRequestedAt) => stopCapture(stopRequestedAt);

@@ -25,6 +25,7 @@ import {
 } from '@cindy/voice-input-core';
 import { i18n } from '@/i18n';
 import { mobileDebugEnabled } from '@/debug/mobileDebugLog';
+import { createMobileStartCueEchoFilter } from '@/session/mobileStartCueEcho';
 import type { StoredMobileVoiceCredential } from '@/session/mobileVoiceCredentialStore';
 import { redactMobileVoiceCredentialText } from '@/session/mobileVoiceCredentialRedaction';
 import { createMobileAsrProvider } from '@/session/mobileRealtimeAsrProvider';
@@ -130,7 +131,11 @@ const MAX_DIAGNOSTIC_SAMPLE_RATE = 192_000;
 export function createMobileVoiceControllerSession(
   options: MobileVoiceControllerOptions,
 ): MobileVoiceControllerSession {
-  const startAudio = options.startAudio ?? ((input) => startMobileRealtimeAudio(input));
+  const enableStartCue = options.credential.settings?.playInteractionSound === true;
+  const startAudio = options.startAudio ?? ((input) => startMobileRealtimeAudio({
+    ...input,
+    ...(enableStartCue ? { enableStartCue } : {}),
+  }));
   const recognitionHints = buildMobileAsrRecognitionHints(
     options.credential.hostDeviceId,
     options.localVoiceInputHistory,
@@ -294,11 +299,9 @@ export function createMobileVoiceControllerSession(
   };
 
   const notifyReadyForStartCue = (): void => {
-    if (process.env.EXPO_OS === 'ios' && options.onReadyForStartCue) {
-      tryMobileVoiceDiagnostics(() => logMobileVoice('debug', 'capture start cue ready', {
-        runId: runTag(), elapsedMs: Date.now() - runStartedAt, captureLive,
-      }));
-    }
+    tryMobileVoiceDiagnostics(() => logMobileVoice('debug', 'capture start cue ready', {
+      runId: runTag(), elapsedMs: Date.now() - runStartedAt, captureLive,
+    }));
     try {
       options.onReadyForStartCue?.();
     } catch {
@@ -316,14 +319,14 @@ export function createMobileVoiceControllerSession(
     if (captureLive) return;
     captureLive = true;
     captureLiveSampleAt = trace.capturedAt;
-    logMobileVoice('debug', 'capture live', {
+    tryMobileVoiceDiagnostics(() => logMobileVoice('debug', 'capture live', {
       runId: runTag(), elapsedMs: Date.now() - runStartedAt,
       timestampSource: timestampSource ?? 'delivery',
       ...(timestampSource === 'hardware' ? {
         firstSampleAfterRequestMs: trace.capturedAt - runStartedAt,
         deliveryDelayMs: Date.now() - trace.capturedAt,
       } : {}),
-    });
+    }));
     if (listeningPendingCaptureLive && state === 'listening') {
       listeningPendingCaptureLive = false;
       options.onStateChanged?.('listening');
@@ -562,16 +565,29 @@ export function createMobileVoiceControllerSession(
         sampleRate: options.credential.asr.pcmSampleRate ?? 16_000,
         refinement: Boolean(refiner),
       });
+      let cueEchoFilter: ReturnType<typeof createMobileStartCueEchoFilter> | undefined;
       try {
         audioOpening = startAudio({
           sampleRate: options.credential.asr.pcmSampleRate ?? 16_000,
           onChunk: (chunk) => {
             if (captureTornDown() && !(runPhase === 'stopping' && chunk.drained)) return false;
-            audioLevels.append(chunk.pcm16, chunk.trace.sampleRate ?? options.credential.asr.pcmSampleRate ?? 16_000);
-            if (!recordingGate) failedAudioAccumulator.append(chunk.pcm16);
-            const firstSound = !soundDetected && soundDetector.append(chunk.pcm16);
+            const firstLiveChunk = !captureLive && runPhase === 'running' && chunk.pcm16.byteLength > 0;
+            let conditioned = { pcm16: chunk.pcm16, trace: chunk.trace };
+            if (cueEchoFilter) {
+              tryMobileVoiceDiagnostics(() => {
+                const filtered = cueEchoFilter?.(chunk.pcm16, chunk.trace);
+                if (filtered) conditioned = filtered;
+              });
+            }
+            audioLevels.append(conditioned.pcm16, conditioned.trace.sampleRate ?? options.credential.asr.pcmSampleRate ?? 16_000);
+            if (!recordingGate) failedAudioAccumulator.append(conditioned.pcm16);
+            const firstSound = !soundDetected && soundDetector.append(conditioned.pcm16, conditioned.trace.startCueEchoWindow ? {
+              durationMs: conditioned.trace.durationMs,
+              sampleRate: conditioned.trace.sampleRate,
+              startCueEchoWindow: true,
+            } : undefined);
             if (firstSound) soundDetected = true;
-            if (runPhase === 'running') markCaptureLive(chunk.trace, chunk.timestampSource);
+            if (firstLiveChunk) markCaptureLive(chunk.trace, chunk.timestampSource);
             if (firstSound && captureLive && process.env.EXPO_OS === 'ios') {
               tryMobileVoiceDiagnostics(() => logMobileVoice('debug', 'capture first sound', {
                 runId: runTag(),
@@ -582,7 +598,19 @@ export function createMobileVoiceControllerSession(
             if (leadingZeroPending && captureLive && !tryMobileVoiceDiagnostics(() => observeLeadingZeroPcm(chunk))) {
               leadingZeroPending = false;
             }
-            controller.appendAudio(chunk.pcm16, chunk.trace);
+            controller.appendAudio(conditioned.pcm16, conditioned.trace);
+            if (firstLiveChunk && currentRunPhase() === 'running' && !asrStartError) {
+              const playStartCue = enableStartCue ? chunk.playStartCue : undefined;
+              if (playStartCue || options.onReadyForStartCue) notifyReadyForStartCue();
+              if (playStartCue && currentRunPhase() === 'running') {
+                if (!tryMobileVoiceDiagnostics(() => {
+                  cueEchoFilter = createMobileStartCueEchoFilter(Date.now());
+                  void playStartCue().then(played => {
+                    if (!played) cueEchoFilter = undefined;
+                  }, () => { cueEchoFilter = undefined; });
+                })) cueEchoFilter = undefined;
+              }
+            }
           },
           onError: (error) => {
             void handleAudioFailure(error);
@@ -621,7 +649,6 @@ export function createMobileVoiceControllerSession(
         );
       }
       warmManagedRefinerPromptCache();
-      notifyReadyForStartCue();
     },
     async stop() {
       if (runPhase === 'running') runPhase = 'stopping';
