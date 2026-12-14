@@ -257,6 +257,16 @@ describe('decideProviderGroupFailure — not that computer’s problem (stay)', 
     expect(decideProviderGroupFailure(undefined, 'run')).toEqual(stay('no-signal'));
     expect(decideProviderGroupFailure({}, 'run')).toEqual(stay('no-signal'));
   });
+
+  it('stays for ACP poisoned-media 400 errors so context recovery resets the native session', () => {
+    const signals: InterruptedTurnErrorSignals = {
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.',
+    };
+    for (const phase of PHASES) {
+      expect(decideProviderGroupFailure(signals, phase)).toEqual(stay('context'));
+    }
+  });
 });
 
 describe('providerGroupFailureSignals', () => {

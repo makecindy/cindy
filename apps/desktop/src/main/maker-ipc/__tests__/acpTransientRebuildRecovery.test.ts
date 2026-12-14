@@ -5,6 +5,8 @@ import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
 import {
   ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON,
   ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS,
+  isAcpTransientInvalidArgumentError,
+  isInterruptedTurnError,
 } from '../interruptedTurnAutoResume.js';
 
 const AGY_PROVIDER_ID = 'acp-plugin:_root__cindy-antigravity-acp:agy';
@@ -318,5 +320,47 @@ describe('ACP transient runtime rebuild recovery', () => {
     expect(String((resumed.dispatched[1]?.message as { content?: string })?.content)).toMatch(
       /continue from where it left off/i,
     );
+  });
+
+  it('does not auto-retry poisoned-media 400 and lets manual retry or follow-up resume cleanly after session reset', async () => {
+    const poisonedMessage =
+      'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.';
+    const poisonedSignals = {
+      reason: 'acp-request-failed',
+      message: poisonedMessage,
+      providerId: AGY_PROVIDER_ID,
+      hasRecoverableSessionContext: true,
+    };
+    expect(isAcpTransientInvalidArgumentError(poisonedSignals)).toBe(false);
+    expect(isInterruptedTurnError(poisonedSignals)).toBe(false);
+
+    const h = createRebuildHarness();
+    const sid = 'poisoned-media-reset';
+    await h.coordinator.ensureQueueRestored(sid);
+
+    h.coordinator.enqueue(sid, makeAgyItem('u1', 'inspect screenshot'));
+    await h.waitForDispatched(sid, 1);
+    expect(h.getRuntime()?.id).toBe(1);
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', poisonedMessage, poisonedSignals);
+    expect(h.coordinator.isAutoResumePending(sid)).toBe(false);
+    expect(h.coordinator.isAutoResumeDeferred(sid)).toBe(false);
+
+    await h.closeSessionForRebuild(sid);
+    expect(h.getRuntime()).toBeNull();
+
+    const retryOutcome = await h.coordinator.retryLastErrorWithOutcome(sid);
+    expect(retryOutcome.outcome).toBe('resumed');
+    await h.waitForDispatched(sid, 2);
+    expect(h.dispatched[1]?.runtimeId).toBe(2);
+    expect(h.dispatched[1]?.message).toEqual({ type: 'user', content: 'inspect screenshot' });
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    h.coordinator.enqueue(sid, makeAgyItem('u2', 'continue without image'));
+    await h.waitForDispatched(sid, 3);
+    expect(h.dispatched[2]?.runtimeId).toBe(2);
+    expect(h.dispatched[2]?.message).toEqual({ type: 'user', content: 'continue without image' });
   });
 });

@@ -16,6 +16,7 @@ import {
   holdsContextRecoveryBroadcast,
   hasModelWindowContextToProtect,
   lookupVerifiedContextWindow,
+  isAcpPoisonedMediaErrorData,
   isContextOverflowErrorData,
   isOversizedHistoryErrorData,
   isPiPromptRpcTimeoutError,
@@ -97,6 +98,112 @@ describe('holdsContextRecoveryBroadcast', () => {
     expect(holdsContextRecoveryBroadcast({ remoteHostId: 'ssh-host' }, error(overflow))).toBe(false);
     expect(holdsContextRecoveryBroadcast(local, error({ ...overflow, willRetry: true }))).toBe(false);
     expect(holdsContextRecoveryBroadcast(local, error({ message: 'boom', reason: 'sdk_crash' }))).toBe(false);
+  });
+  it('holds ACP poisoned-media 400 errors only for local ACP sessions', () => {
+    const poisonedMedia = {
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.',
+    };
+    const generic400 = {
+      reason: 'acp-request-failed',
+      errorStatus: 400,
+      message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.',
+    };
+    expect(holdsContextRecoveryBroadcast({ remoteHostId: null, agentKind: 'acp' }, error(poisonedMedia))).toBe(true);
+    expect(holdsContextRecoveryBroadcast({ remoteHostId: null, agentKind: 'claude-code' }, error(poisonedMedia))).toBe(false);
+    expect(holdsContextRecoveryBroadcast({ remoteHostId: null, agentKind: 'codex' }, error(poisonedMedia))).toBe(false);
+    expect(holdsContextRecoveryBroadcast({ remoteHostId: null, agentKind: 'pi' }, error(poisonedMedia))).toBe(false);
+    expect(holdsContextRecoveryBroadcast({ remoteHostId: null }, error(poisonedMedia))).toBe(false);
+    expect(holdsContextRecoveryBroadcast({ remoteHostId: 'ssh-host', agentKind: 'acp' }, error(poisonedMedia))).toBe(false);
+    expect(holdsContextRecoveryBroadcast({ remoteHostId: null, agentKind: 'acp' }, error(generic400))).toBe(false);
+  });
+});
+
+describe('isAcpPoisonedMediaErrorData', () => {
+  it.each([
+    [
+      'gRPC INVALID_ARGUMENT (code 400)',
+      {
+        reason: 'acp-request-failed',
+        message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.',
+      },
+    ],
+    [
+      'leading 400 INVALID_ARGUMENT',
+      {
+        reason: 'acp-request-failed',
+        message: '400 INVALID_ARGUMENT: Unable to process input: the file or media data is empty, corrupted, or malformed.',
+      },
+    ],
+    [
+      'Error 400 with Could not process image',
+      {
+        reason: 'acp-request-failed',
+        message: 'Error 400: Could not process image',
+      },
+    ],
+    [
+      'HTTP 400 with failed to decode image',
+      {
+        reason: 'acp-request-failed',
+        message: 'HTTP 400: failed to decode image',
+      },
+    ],
+  ])('recognizes ACP poisoned-media 400 shape: %s', (_label, data) => {
+    expect(isAcpPoisonedMediaErrorData(data, 'acp')).toBe(true);
+    expect(isAcpPoisonedMediaErrorData(data, 'codex')).toBe(false);
+    expect(isAcpPoisonedMediaErrorData(data, 'pi')).toBe(false);
+    expect(isAcpPoisonedMediaErrorData(data)).toBe(false);
+  });
+
+  it.each([
+    [
+      'HTTP 500 server error',
+      {
+        reason: 'acp-request-failed',
+        message: 'HTTP 500: Unable to process input: the file or media data is empty, corrupted, or malformed.',
+      },
+    ],
+    [
+      'HTTP 429 rate limit',
+      {
+        reason: 'acp-request-failed',
+        message: 'status=429: Could not process image',
+      },
+    ],
+    [
+      'explicit non-400 errorStatus overrides 400 text',
+      {
+        reason: 'acp-request-failed',
+        errorStatus: 500,
+        message: '400 INVALID_ARGUMENT: Unable to process input: the file or media data is empty, corrupted, or malformed.',
+      },
+    ],
+    [
+      'explicit 429 errorStatus overrides 400 text',
+      {
+        reason: 'acp-request-failed',
+        errorStatus: 429,
+        message: 'Error 400: Could not process image',
+      },
+    ],
+    [
+      'non-400 numeric code prefix 4001',
+      {
+        reason: 'acp-request-failed',
+        message: 'code=4001: Could not process image',
+      },
+    ],
+    [
+      'generic transient 400 invalid argument',
+      {
+        reason: 'acp-request-failed',
+        errorStatus: 400,
+        message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.',
+      },
+    ],
+  ])('rejects non-400 or non-media ACP errors: %s', (_label, data) => {
+    expect(isAcpPoisonedMediaErrorData(data, 'acp')).toBe(false);
   });
 });
 
@@ -1595,6 +1702,183 @@ describe('createContextOverflowRollover', () => {
     expect(deps.commitRebuild).not.toHaveBeenCalled();
     expect(deps.setPendingHandoff).not.toHaveBeenCalled();
     expect(engine).not.toHaveBeenCalled();
+  });
+
+  it('resets a poisoned ACP media-400 session with a clean text-only handoff without auto-replaying', async () => {
+    const poisonedError = {
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.',
+    };
+    const brokenImage = 'data:image/png;base64,dmVyc2lvbiBodHRwczovL2dpdC1sZnMuZ2l0aHViLmNvbS9zcGVjL3Yx';
+    const deps = makeDeps([
+      msg('user', 'inspect the failing screenshot', 'u1'),
+      msg('assistant', [{ type: 'tool_use', id: 'tu1', name: 'Read', input: { file_path: 'broken.png' } }], 'a1'),
+      msg('tool_result', [{ type: 'image', mimeType: 'image/png', data: brokenImage }, { type: 'text', text: brokenImage }], 'tr1'),
+    ], 'acp');
+    deps.getSessionRow.mockResolvedValue({
+      ...deps.getSessionRow.getMockImplementation()!(),
+      agentKind: 'acp',
+      sdkSessionId: 'acp-poisoned-1',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      model: 'gemini-4-neon',
+      contextWindow: 0,
+    } as never);
+    const getRecoveryAbortSignal = vi.fn(() => AbortSignal.abort());
+    const onRebuilt = vi.fn();
+    const runtime = { isTurnRunning: () => false, listBackgroundTasks: () => [] };
+    const rollover = createContextOverflowRollover({
+      ...deps,
+      getRuntimeSession: () => runtime,
+      getRecoveryAbortSignal,
+      onRebuilt,
+    });
+    expect(rollover.claim('s1')).toBe('claimed');
+
+    await expect(rollover.tryRecover('s1', poisonedError)).resolves.toBe(false);
+
+    expect(getRecoveryAbortSignal).not.toHaveBeenCalled();
+    expect(deps.closeSession).toHaveBeenCalledExactlyOnceWith('s1');
+    expect(deps.closeSession.mock.invocationCallOrder[0]!).toBeLessThan(deps.commitRebuild.mock.invocationCallOrder[0]!);
+    expect(deps.commitRebuild).toHaveBeenCalledWith(
+      's1',
+      expect.any(String),
+      expect.objectContaining({
+        reason: 'native-session-recovery',
+        sourceAgentKind: 'acp',
+        sourceUserClientId: 'u1',
+        sourceProviderId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      }),
+      expect.any(AbortSignal),
+    );
+    const committedHandoff = String((deps.commitRebuild.mock.calls[0] as unknown[] | undefined)?.[1] ?? '');
+    expect(committedHandoff).toContain('inspect the failing screenshot');
+    expect(committedHandoff).toContain('[image omitted]');
+    expect(committedHandoff).not.toContain(brokenImage);
+    expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', committedHandoff, 3);
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+    expect(onRebuilt).not.toHaveBeenCalled();
+  });
+
+  it.each(['cc', 'codex', 'pi'] as const)('never runs ACP poisoned-media reset on non-ACP agentKind %s', async (agentKind) => {
+    const poisonedError = {
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.',
+    };
+    const deps = makeDeps([msg('user', 'hello', 'u1')], agentKind);
+    const rollover = createContextOverflowRollover(deps);
+    rollover.claim('s1');
+    await expect(rollover.tryRecover('s1', poisonedError)).resolves.toBe(false);
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
+  it('heals an already-poisoned persisted ACP session on prepareUnhealthySession and skips once sdkSessionId is cleared', async () => {
+    const poisonedError = {
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.',
+    };
+    const deps = makeDeps([
+      msg('user', 'read broken image', 'u1'),
+      msg('assistant', [{ type: 'tool_use', id: 'tu1', name: 'Read', input: { file_path: 'broken.png' } }], 'a1'),
+      msg('error', JSON.stringify(poisonedError), 'e1'),
+    ], 'acp');
+    const baseRow = await deps.getSessionRow();
+    deps.getSessionRow.mockResolvedValue({
+      ...baseRow,
+      agentKind: 'acp',
+      sdkSessionId: 'acp-poisoned-persisted',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      model: 'gemini-4-neon',
+      contextWindow: 0,
+    });
+    const runtime = { isTurnRunning: () => false, listBackgroundTasks: () => [] };
+    const rollover = createContextOverflowRollover({ ...deps, getRuntimeSession: () => runtime });
+
+    await expect(rollover.prepareUnhealthySession('s1')).resolves.toBe(true);
+    expect(deps.closeSession).toHaveBeenCalledExactlyOnceWith('s1');
+    expect(deps.commitRebuild).toHaveBeenCalledWith(
+      's1',
+      expect.any(String),
+      expect.objectContaining({ reason: 'native-session-recovery', sourceAgentKind: 'acp' }),
+      expect.any(AbortSignal),
+    );
+    expect(deps.setPendingHandoff).toHaveBeenCalledOnce();
+
+    deps.closeSession.mockClear();
+    deps.commitRebuild.mockClear();
+    deps.getSessionRow.mockResolvedValue({
+      ...baseRow,
+      agentKind: 'acp',
+      sdkSessionId: null,
+    });
+    await expect(rollover.prepareUnhealthySession('s1')).resolves.toBe(false);
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+  });
+
+  it('does not spuriously rebuild a fresh ACP session after runRecover or runPrepare already healed the poisoned error, while still healing a later unhealed error', async () => {
+    const poisonedError = {
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.',
+    };
+    const rebuildCard = (id: string): OverflowSourceMessage => ({
+      ...msg('assistant', '', id),
+      agentMeta: { contextRebuild: { reason: 'native-session-recovery', handoff: 'clean', handoffCoverage: 'complete' } },
+    });
+    const withFreshAcpRow = async (deps: ReturnType<typeof makeDeps>) => {
+      const baseRow = await deps.getSessionRow();
+      deps.getSessionRow.mockResolvedValue({
+        ...baseRow,
+        agentKind: 'acp',
+        sdkSessionId: 'acp-fresh-2',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        model: 'gemini-4-neon',
+        contextWindow: 0,
+      });
+    };
+    const runtime = { isTurnRunning: () => false, listBackgroundTasks: () => [] };
+
+    const afterRunRecover = makeDeps([
+      msg('user', 'read broken image', 'u1'),
+      msg('assistant', [{ type: 'tool_use', id: 'tu1', name: 'Read', input: { file_path: 'broken.png' } }], 'a1'),
+      rebuildCard('context-rebuild-card:r1'),
+      msg('error', JSON.stringify(poisonedError), 'e1'),
+      msg('user', 'continue without image', 'u2'),
+      msg('assistant', [{ type: 'tool_use', id: 'tu2', name: 'Read', input: { file_path: 'README.md' } }], 'a2'),
+    ], 'acp');
+    await withFreshAcpRow(afterRunRecover);
+    const rolloverAfterRecover = createContextOverflowRollover({ ...afterRunRecover, getRuntimeSession: () => runtime });
+    await expect(rolloverAfterRecover.prepareUnhealthySession('s1')).resolves.toBe(false);
+    expect(afterRunRecover.closeSession).not.toHaveBeenCalled();
+    expect(afterRunRecover.commitRebuild).not.toHaveBeenCalled();
+
+    const afterRunPrepare = makeDeps([
+      msg('user', 'read broken image', 'u1'),
+      msg('error', JSON.stringify(poisonedError), 'e1'),
+      msg('user', 'second prompt', 'u2'),
+      rebuildCard('context-rebuild-card:r2'),
+      msg('user', 'third prompt', 'u3'),
+    ], 'acp');
+    await withFreshAcpRow(afterRunPrepare);
+    const rolloverAfterPrepare = createContextOverflowRollover({ ...afterRunPrepare, getRuntimeSession: () => runtime });
+    await expect(rolloverAfterPrepare.prepareUnhealthySession('s1')).resolves.toBe(false);
+    expect(afterRunPrepare.closeSession).not.toHaveBeenCalled();
+    expect(afterRunPrepare.commitRebuild).not.toHaveBeenCalled();
+
+    const newUnhealedError = makeDeps([
+      msg('user', 'read broken image', 'u1'),
+      rebuildCard('context-rebuild-card:r1'),
+      msg('error', JSON.stringify(poisonedError), 'e1'),
+      msg('user', 'read another broken image', 'u2'),
+      msg('assistant', [{ type: 'tool_use', id: 'tu2', name: 'Read', input: { file_path: 'broken2.png' } }], 'a2'),
+      msg('error', JSON.stringify(poisonedError), 'e2'),
+    ], 'acp');
+    await withFreshAcpRow(newUnhealedError);
+    const rolloverNewError = createContextOverflowRollover({ ...newUnhealedError, getRuntimeSession: () => runtime });
+    await expect(rolloverNewError.prepareUnhealthySession('s1')).resolves.toBe(true);
+    expect(newUnhealedError.closeSession).toHaveBeenCalledExactlyOnceWith('s1');
+    expect(newUnhealedError.commitRebuild).toHaveBeenCalledOnce();
   });
 
   it('keeps coordinator recovery when replay is rejected', async () => {

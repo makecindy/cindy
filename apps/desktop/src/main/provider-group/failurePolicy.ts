@@ -12,7 +12,7 @@ import type { ProviderGroupUsageLimit } from '../../shared/providerGroup.js';
 import { SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE } from '../../shared/providerShare.js';
 import { isProviderSpendLimitError } from '../../shared/usageLimitRecovery.js';
 import { classifyTurnOverload, classifyTurnUsageLimit } from '../goal-host/usageLimit.js';
-import { isContextOverflowErrorData, isOversizedHistoryErrorData } from '../maker-ipc/contextOverflowRollover.js';
+import { isAcpPoisonedMediaErrorData, isContextOverflowErrorData, isOversizedHistoryErrorData } from '../maker-ipc/contextOverflowRollover.js';
 import type { InterruptedTurnErrorSignals } from '../maker-ipc/interruptedTurnAutoResume.js';
 
 export type ProviderGroupFailureCause = AutoResumeAgentSwitchCause;
@@ -247,7 +247,11 @@ export function decideProviderGroupFailure(
   if (USER_DECISION_TEXT.test(message)) return { action: 'stay', why: 'user' };
   if (message.includes(SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE)) return { action: 'stay', why: 'policy' };
   if (TOOL_FAILURE_TEXT.test(message)) return { action: 'stay', why: 'local' };
-  if (isContextOverflowErrorData(signals) || isOversizedHistoryErrorData(signals)) return { action: 'stay', why: 'context' };
+  if (
+    isContextOverflowErrorData(signals)
+    || isOversizedHistoryErrorData(signals)
+    || (signals.reason === 'acp-request-failed' && isAcpPoisonedMediaErrorData(signals, 'acp'))
+  ) return { action: 'stay', why: 'context' };
   const codexStay = signals.codexErrorInfo ? STAY_CODEX_ERRORS.get(signals.codexErrorInfo) : undefined;
   if (codexStay) return { action: 'stay', why: codexStay };
   if (signals.sdkError === 'content_filter' || isProviderSafetyRefusalError(message, reason)) {

@@ -7,6 +7,7 @@ import {
   type ContextRecoveryTerminalPorts,
 } from '../../../desktop/src/main/maker-ipc/contextRecoveryTerminal.ts';
 import {
+  isAcpPoisonedMediaErrorData,
   isContextOverflowErrorData,
   isOversizedHistoryErrorData,
   isUnsupportedRequestOptionErrorData,
@@ -54,24 +55,33 @@ export interface RecoveryTerminal {
 
 export type HostContextRecovery = ReturnType<typeof createHostContextRecovery>;
 
-export type ContextRecoveryKind = 'context-overflow' | 'oversized-history' | 'unsupported-request-option';
+export type ContextRecoveryKind =
+  | 'context-overflow'
+  | 'oversized-history'
+  | 'unsupported-request-option'
+  | 'acp-poisoned-media';
 
-export function contextRecoveryKind(data: unknown): ContextRecoveryKind | null {
+export function contextRecoveryKind(data: unknown, agentKind?: string): ContextRecoveryKind | null {
   if (isContextOverflowErrorData(data)) return 'context-overflow';
   if (isOversizedHistoryErrorData(data)) return 'oversized-history';
   if (isUnsupportedRequestOptionErrorData(data)) return 'unsupported-request-option';
+  if (isAcpPoisonedMediaErrorData(data, agentKind)) return 'acp-poisoned-media';
   return null;
 }
 
-export function holdsOverflowBroadcast(session: Pick<Session, 'remoteHostId'>, event: AgentEvent): boolean {
+export function holdsOverflowBroadcast(
+  session: Pick<Session, 'remoteHostId'> & Partial<Pick<Session, 'agentKind'>>,
+  event: AgentEvent,
+): boolean {
   return !session.remoteHostId && event.type === 'error' && isTerminalTurnErrorEvent(event)
     && (isContextOverflowErrorData(event.data) || isOversizedHistoryErrorData(event.data)
-      || isUnsupportedRequestOptionErrorData(event.data));
+      || isUnsupportedRequestOptionErrorData(event.data)
+      || isAcpPoisonedMediaErrorData(event.data, session.agentKind));
 }
 
 export function createHostContextRecovery(deps: {
   getRollover(): Rollover | null;
-  isRecoverable?(data: unknown): boolean;
+  isRecoverable?(data: unknown, agentKind?: string): boolean;
   publish(sessionId: string, event: AgentEvent, fields: Record<string, unknown>): void;
   isErrorSuppressed?(sessionId: string, event: AgentEvent): boolean;
   log: { warn(message: string, fields?: Record<string, unknown>): void };
@@ -90,6 +100,7 @@ export function createHostContextRecovery(deps: {
       isContextOverflowErrorData: data => isContextOverflowErrorData(data),
       isOversizedHistoryErrorData: data => isOversizedHistoryErrorData(data),
       isUnsupportedRequestOptionErrorData: data => isUnsupportedRequestOptionErrorData(data),
+      isAcpPoisonedMediaErrorData: (data, agentKind) => isAcpPoisonedMediaErrorData(data, agentKind),
       reserveTurnErrorPersistId: (...args) => history.reserveTurnErrorPersistId(...args),
       releaseReservedTurnErrorPersistId: (...args) => history.releaseReservedTurnErrorPersistId(...args),
       onTurnErrorEvent: (...args) => history.onTurnErrorEvent(...args),
@@ -126,7 +137,7 @@ export function createHostContextRecovery(deps: {
     claim(terminal: RecoveryTerminal): OverflowClaimResult {
       const { session, event } = terminal;
       const holds = holdsOverflowBroadcast(session, event);
-      if (holds && deps.isRecoverable && !deps.isRecoverable(event.data)) return 'idle';
+      if (holds && deps.isRecoverable && !deps.isRecoverable(event.data, session.agentKind)) return 'idle';
       if (holds) held.set(session.id, { sessionId: session.id, event, fields: terminal.fields });
       const result = claimContextRecoveryTerminal(ports(terminal.history, deps.getRollover), input(terminal));
       deferContextRecoveryTerminal(ports(terminal.history, deps.getRollover), input(terminal), result, () => {

@@ -1820,19 +1820,25 @@ describe('production Session event pipeline', () => {
   it('holds the same terminal errors as the Host context recovery', async () => {
     const hostModule = 'context-recovery.ts';
     const { holdsOverflowBroadcast } = await import(`../../../../../host/src/agent/${hostModule}`) as {
-      holdsOverflowBroadcast(session: { remoteHostId?: string | null }, event: AgentEvent): boolean;
+      holdsOverflowBroadcast(session: { remoteHostId?: string | null; agentKind?: Session['agentKind'] }, event: AgentEvent): boolean;
     };
     const { CODEX_HISTORY_OVERSIZED_REASON, CONTEXT_OVERFLOW_REASON, UNSUPPORTED_REQUEST_OPTION_REASON } = await import('@cindy/maker-core');
-    const cases: Array<[string, unknown]> = [
+    const acpPoisonedMedia = {
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.',
+    };
+    const cases: Array<[string, unknown, Session['agentKind']?]> = [
       ['context overflow', { reason: CONTEXT_OVERFLOW_REASON, message: 'prompt is too long' }],
       ['context overflow by message', { message: 'prompt is too long: 210000 tokens > 200000 maximum' }],
       ['oversized history', { reason: CODEX_HISTORY_OVERSIZED_REASON, message: 'history too large' }],
       ['unsupported request option', { reason: UNSUPPORTED_REQUEST_OPTION_REASON, message: 'rejected option' }],
+      ['acp poisoned media on acp', acpPoisonedMedia, 'acp'],
+      ['acp poisoned media on non-acp', acpPoisonedMedia, 'codex'],
       ['retryable overflow', { reason: CONTEXT_OVERFLOW_REASON, message: 'prompt is too long', isTerminal: false }],
       ['ordinary failure', { message: 'boom', reason: 'sdk_crash' }],
     ];
-    for (const [name, data] of cases) {
-      const h = harness();
+    for (const [name, data, kind] of cases) {
+      const h = harness(undefined, kind ?? 'codex');
       h.activity.setSessionInTurn('task', true);
       (h.deps.agentInputCoordinatorHolder as { isAutoResumeDeferred: ReturnType<typeof vi.fn> })
         .isAutoResumeDeferred.mockReturnValue(true);
@@ -1841,6 +1847,38 @@ describe('production Session event pipeline', () => {
       expect(holdsOverflowBroadcast(h.session, terminal), name).toBe(h.deps.overflowSuppressedBroadcasts.size === 1);
       await h.dispose();
     }
+  });
+
+  it('holds ACP poisoned-media 400 until rollover resets the session, then surfaces the error once', async () => {
+    const h = harness(undefined, 'acp');
+    h.activity.setSessionInTurn('task', true);
+    let resolveReset!: (recovered: boolean) => void;
+    const tryRecover = vi.fn(() => new Promise<boolean>((resolve) => { resolveReset = resolve; }));
+    const claim = vi.fn(() => 'claimed' as const);
+    (h.deps as { contextOverflowRolloverHolder: unknown }).contextOverflowRolloverHolder = {
+      claim,
+      tryRecover,
+    };
+    const poisonedData = {
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.',
+    };
+
+    h.emit(event('error', poisonedData));
+    expect(claim).toHaveBeenCalledWith('task', { instanceId: undefined, generation: undefined }, true);
+    expect(tryRecover).toHaveBeenCalledWith('task', expect.objectContaining(poisonedData), { instanceId: undefined, generation: undefined });
+    expect(effects.fn('broadcast')).not.toHaveBeenCalled();
+    expect(effects.fn('onTurnErrorEvent')).not.toHaveBeenCalled();
+    expect(h.deps.overflowSuppressedBroadcasts.size).toBe(1);
+
+    resolveReset(false);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(effects.fn('broadcast')).toHaveBeenCalledTimes(1);
+    expect(effects.fn('onTurnErrorEvent')).toHaveBeenCalledTimes(1);
+    expect(h.deps.overflowSuppressedBroadcasts.size).toBe(0);
+    await h.dispose();
   });
 
   it('does not flush a stale suppressed error onto a later unrelated error', async () => {

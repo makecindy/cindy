@@ -36,6 +36,7 @@ import { MAKER_PUSH } from './channels.js';
 import { type OrcaTeamService } from './orcaTeamService.js';
 import {
   createContextOverflowRollover,
+  isAcpPoisonedMediaErrorData,
   isContextOverflowErrorData,
   isOversizedHistoryErrorData,
   isUnsupportedRequestOptionErrorData,
@@ -293,6 +294,7 @@ export function finishSessionTerminalEvent(
       isContextOverflowErrorData: data => isContextOverflowErrorData(data),
       isOversizedHistoryErrorData: data => isOversizedHistoryErrorData(data),
       isUnsupportedRequestOptionErrorData: data => isUnsupportedRequestOptionErrorData(data),
+      isAcpPoisonedMediaErrorData: (data, agentKind) => isAcpPoisonedMediaErrorData(data, agentKind),
       reserveTurnErrorPersistId: (...args) => reserveTurnErrorPersistId(...args),
       releaseReservedTurnErrorPersistId: (...args) => releaseReservedTurnErrorPersistId(...args),
       onTurnErrorEvent: (...args) => onTurnErrorEvent(...args),

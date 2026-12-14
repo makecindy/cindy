@@ -13,6 +13,7 @@ export interface ContextRecoveryTerminalPorts {
   isContextOverflowErrorData: typeof rollover.isContextOverflowErrorData;
   isOversizedHistoryErrorData: typeof rollover.isOversizedHistoryErrorData;
   isUnsupportedRequestOptionErrorData: typeof rollover.isUnsupportedRequestOptionErrorData;
+  isAcpPoisonedMediaErrorData: typeof rollover.isAcpPoisonedMediaErrorData;
   reserveTurnErrorPersistId: typeof persist.reserveTurnErrorPersistId;
   releaseReservedTurnErrorPersistId: typeof persist.releaseReservedTurnErrorPersistId;
   onTurnErrorEvent: typeof persist.onTurnErrorEvent;
@@ -47,7 +48,8 @@ export function claimContextRecoveryTerminal(ports: ContextRecoveryTerminalPorts
             ...(input.inputClientId ? { inputClientId: input.inputClientId } : {}),
           }, ports.isContextOverflowErrorData(attributedEvent.data)
             || ports.isOversizedHistoryErrorData(attributedEvent.data)
-            || ports.isUnsupportedRequestOptionErrorData(attributedEvent.data)) ?? 'idle')
+            || ports.isUnsupportedRequestOptionErrorData(attributedEvent.data)
+            || ports.isAcpPoisonedMediaErrorData(attributedEvent.data, session.agentKind)) ?? 'idle')
         : 'idle';
   return overflowClaim;
 }

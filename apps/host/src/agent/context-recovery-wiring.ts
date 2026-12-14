@@ -27,8 +27,8 @@ export function createHostContextRecoveryWiring(deps: {
     return history;
   };
   return {
-    isContextRecoveryOpen: (data: unknown) => {
-      const kind = contextRecoveryKind(data);
+    isContextRecoveryOpen: (data: unknown, agentKind?: string) => {
+      const kind = contextRecoveryKind(data, agentKind);
       return kind !== null && openKinds.has(kind);
     },
     createContextRecoveryRollover: (runtime: Parameters<typeof createHostContextRecoveryRollover>[1]) => createHostContextRecoveryRollover({
