@@ -359,6 +359,20 @@ export function pinnedSessionIdsInDisplayOrder(sessions: readonly Session[]): st
     .map((s) => s.id);
 }
 
+export function isUnclassifiedProjectDraft(session: Session): boolean {
+  if (session.userSendAt != null || (session._count?.messages ?? 0) !== 0) return false;
+  const createdInProject =
+    session.source === 'desktop' &&
+    session.workspaceKind === 'project' &&
+    !!session.projectDir &&
+    !!session.createdBySession;
+  return !createdInProject &&
+    !session.companion?.taskProjectDir &&
+    session.source !== 'scheduler' &&
+    session.source !== 'plugin' &&
+    !isOrcaLeadSession(session);
+}
+
 export function groupSessions(
   sessions: readonly Session[],
   options: GroupSessionsOptions = {},
@@ -472,17 +486,11 @@ export function groupSessions(
       continue;
     }
     const dir = normalizeWorkingDir(sessionTaskProjectDirectory(s));
-    const noPhysicalMessages = (s._count?.messages ?? 0) === 0;
-    const isOrcaLead = isOrcaLeadSession(s);
-    const isAutoPlacedSession =
-      !!s.companion?.taskProjectDir || s.source === 'scheduler' || s.source === 'plugin' || s.id === options.provisionalDraftTaskId;
     if (
       dir == null ||
       (!options.includeDraftsInProjects &&
-        !isAutoPlacedSession &&
-        !isOrcaLead &&
-        s.userSendAt == null &&
-        noPhysicalMessages)
+        s.id !== options.provisionalDraftTaskId &&
+        isUnclassifiedProjectDraft(s))
     ) {
       unclassified.push(s);
     } else {

@@ -18,7 +18,6 @@ import { sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths'
 import { matchesTaskCreators } from '@/features/bots/botFollowScopes';
 import type { TaskListMode } from '@/hooks/useTaskListMode';
 import type { Session } from '@/lib/ccAgent.types';
-import { isOrcaLeadSession } from '@/lib/orcaSessionIdentity';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
 import type { ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import {
@@ -38,7 +37,7 @@ import {
   type SidebarRightStatusInput,
 } from '../sidebar/sidebarRightStatus';
 import { sessionActivityMs } from './dateSessionGrouping';
-import { normalizeWorkingDir, projectIdentityKeyForSession } from './projectGrouping';
+import { isUnclassifiedProjectDraft, normalizeWorkingDir, projectIdentityKeyForSession } from './projectGrouping';
 import {
   buildProjectKeyComparisonSet,
   projectKeyComparisonSetHas,
@@ -271,20 +270,7 @@ function isSessionHiddenWithPrepared(
     if (isDialogue) {
       if (!projectsSet.has(DIALOGUE_FILTER_KEY)) return true;
     } else {
-      const isAutoPlaced = Boolean(
-        normalized.companion?.taskProjectDir
-        || normalized.source === 'scheduler'
-        || normalized.source === 'plugin',
-      );
-      const isUnclassified =
-        dir == null
-        || (
-          !isAutoPlaced
-          && !isOrcaLeadSession(normalized)
-          && normalized.userSendAt == null
-          && (normalized._count?.messages ?? 0) === 0
-        );
-      if (isUnclassified) return true;
+      if (dir == null || isUnclassifiedProjectDraft(normalized)) return true;
       if (!isTeammateProjectPath(dir)) {
         const normalizedProjectKey = projectIdentityKeyForSession(normalized);
         if (

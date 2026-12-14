@@ -281,6 +281,20 @@ describe('isSessionHiddenBySidebarRules', () => {
     expect([...hidden].sort()).toEqual(['auto', 'child', 'teammate-routine']);
   });
 
+  it('keeps a pre-created task visible only for its selected project before the first run', () => {
+    const task = makeSession({
+      id: 'scheduled',
+      workingDir: '/tmp/worktree',
+      createdBySession: { kind: 'session', sessionId: 'parent' },
+      userSendAt: null,
+      _count: { messages: 0 },
+    });
+    const context = baseContext({ rules: { ...baseContext().rules, projects: ['local:/repo'] } });
+    expect(isSessionHiddenBySidebarRules(task, context)).toBe(false);
+    expect(isSessionHiddenBySidebarRules({ ...task, projectDir: '/other' }, context)).toBe(true);
+    expect(isSessionHiddenBySidebarRules({ ...task, createdBySession: null }, context)).toBe(true);
+  });
+
   it('applies project, dialogue, hidden-project, vendor, lastActivity, and inbox snooze rules', () => {
     const sessions: Session[] = [
       makeSession({ id: 'repo-a-cc', workingDir: '/repo-a', projectDir: '/repo-a', agentKind: 'cc', updatedAt: '2026-11-30T11:00:00.000Z', userSendAt: '2026-11-30T11:00:00.000Z' }),

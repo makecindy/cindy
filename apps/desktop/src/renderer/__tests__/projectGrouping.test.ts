@@ -55,6 +55,7 @@ function s(partial: Partial<Session>): Session {
     agentKind: partial.agentKind ?? 'cc',
     orcaRole: partial.orcaRole,
     source: partial.source,
+    createdBySession: partial.createdBySession,
     remoteHostId: partial.remoteHostId ?? null,
     deviceLinkDeviceId: partial.deviceLinkDeviceId,
     deviceLinkDeviceName: partial.deviceLinkDeviceName,
@@ -984,6 +985,35 @@ describe('groupSessions', () => {
     expect(r.unclassified).toHaveLength(0);
     expect(r.projects).toHaveLength(1);
     expect(r.projects[0].sessions).toHaveLength(2);
+  });
+
+  it.each([undefined, 'dev-B'])('groups a dedicated schedule session before its first run (%s)', deviceLinkDeviceId => {
+    const scheduled = s({
+      source: 'desktop',
+      workspaceKind: 'project',
+      workingDir: '/p/auto',
+      projectDir: '/p/auto',
+      createdBySession: { kind: 'session', sessionId: 'buddy-chat', botId: 'buddy' },
+      deviceLinkDeviceId,
+      userSendAt: null,
+      _count: { messages: 0 },
+    });
+    const result = groupSessions([scheduled]);
+    expect(result.unclassified).toEqual([]);
+    expect(result.projects).toHaveLength(1);
+    expect(result.projects[0].projectKey).toBe(deviceLinkDeviceId ? 'device:dev-B:/p/auto' : 'local:/p/auto');
+    expect(result.projects[0].sessions).toEqual([scheduled]);
+  });
+
+  it('preserves manual drafts, implicit working directories and dialogues before the first message', () => {
+    const draft = s({ source: 'desktop', workingDir: '/p/auto', projectDir: '/p/auto', userSendAt: null });
+    const origin = { kind: 'session' as const, sessionId: 'parent' };
+    const implicit = s({ ...draft, id: 'implicit', projectDir: null, createdBySession: origin });
+    const dialogue = s({ ...draft, id: 'dialogue', workspaceKind: 'dialogue', createdBySession: origin });
+    const result = groupSessions([draft, implicit, dialogue]);
+    expect(result.unclassified).toEqual([draft, implicit]);
+    expect(result.dialogues).toEqual([dialogue]);
+    expect(result.projects).toEqual([]);
   });
 
   it('allows manually imported external sessions to create standalone projects', () => {
