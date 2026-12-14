@@ -1017,6 +1017,72 @@ describe('CreateWorkerPopover', () => {
     },
   );
 
+  it.each(['new team', 'append'] as const)('remembers each role permission for single creation after a %s submission', async scenario => {
+    const owner = 'shared-role-permissions';
+    const previousTask = 'Review the release checklist';
+    setUpNewTaskFavorites(owner);
+    writeWorkerCreationPrefs(rememberWorkerRoleSubmission(readWorkerCreationPrefs(), owner, {
+      role: 'reviewer', task: previousTask,
+    }));
+    const originalPreferences = readWorkerCreationPrefs();
+    const append = scenario === 'append';
+    const submit = vi.fn(() => true);
+    const team = render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()}
+      leadSessionId={append ? 'lead' : undefined} projectSelectionEnabled={false}
+      appendTeam={append ? { id: 'permission-team', existingMembers: [] } : undefined}
+      appendTeamLimits={append ? { activeCount: 1, hardLimit: 5 } : undefined}
+      teamEnable={{ leadName: 'Lead', newTask: append ? undefined : {}, onSubmit: submit }} />);
+    const permission = () => screen.getByTestId('permission-selector');
+    const task = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'orca.createWorker.initialTaskLabel' });
+    const addMember = () => fireEvent.click(screen.getAllByRole('button', { name: 'orca.teamView.addMember' })[0]);
+    const selectRole = async (role: string) => {
+      const picker = within(await screen.findByRole('dialog', { name: 'orca.teamView.addMember' }));
+      fireEvent.click(picker.getByRole('radio', { name: `orca.createWorker.templates.${role}.name` }));
+    };
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    if (append) addMember();
+    await selectRole('reviewer');
+    expect(task().value).toBe(append ? previousTask : '');
+    if (append) fireEvent.change(task(), { target: { value: '' } });
+    expect(permission().dataset.mode).toBe('bypassPermissions');
+    fireEvent.click(permission());
+    expect(permission().dataset.mode).toBe('auto');
+
+    addMember();
+    await selectRole('developer');
+    expect(permission().dataset.mode).toBe('bypassPermissions');
+    fireEvent.click(permission());
+    fireEvent.click(permission());
+    expect(permission().dataset.mode).toBe('bypassPermissions');
+    expect(readWorkerCreationPrefs()).toEqual(originalPreferences);
+
+    const send = screen.getByRole<HTMLButtonElement>('button', {
+      name: append ? 'orca.teamView.appendMembers' : 'orca.newTaskTeam.writeToLead',
+    });
+    await waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(send);
+    expect(submit).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ form: expect.objectContaining({
+        role: 'reviewer', initialTask: '', workerPermissionMode: 'auto',
+      }) }),
+      expect.objectContaining({ form: expect.objectContaining({
+        role: 'developer', workerPermissionMode: 'bypassPermissions',
+      }) }),
+    ], expect.anything(), expect.anything());
+    const saved = readWorkerCreationPrefs();
+    expect(readWorkerRolePrefs(saved, owner).memory).toMatchObject({
+      reviewer: { permission: 'auto', task: previousTask },
+      developer: { permission: 'bypassPermissions' },
+    });
+    expect(workerPermissionOverride(saved, owner)).toBe(workerPermissionOverride(originalPreferences, owner));
+    team.unmount();
+
+    render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.reviewer.name' }));
+    expect(permission().dataset.mode).toBe('auto');
+    expect(task().value).toBe(previousTask);
+  });
+
   it.each(['new team', 'append'] as const)('shares developer model choices between single creation and %s', async scenario => {
     setUpNewTaskFavorites('shared-role-memory');
     const codex = { id: 'gpt-5.5', efforts: ['low', 'high'], defaultEffort: 'high' };
@@ -3556,6 +3622,46 @@ describe('CreateWorkerPopover', () => {
       } as never;
     };
 
+    it.each(['', 'Review the migration'] as const)('saves a remote append permission only with a writable task %j', async initialTask => {
+      const owner = 'remote-append-permission';
+      const previousTask = 'Review the release checklist';
+      setUpNewTaskFavorites(owner);
+      let hostPrefs = rememberWorkerRoleSubmission(DEFAULT_WORKER_CREATION_PREFS, owner, {
+        role: 'reviewer', task: previousTask,
+      });
+      const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+        if (channel === 'maker:worker-roles:get') return toRemoteWorkerRoles(hostPrefs, owner);
+        if (channel === 'maker:worker-roles:apply') {
+          hostPrefs = applyWorkerRolesMutation(hostPrefs, owner, args[0] as Parameters<typeof applyWorkerRolesMutation>[2]);
+        }
+        return { ok: true };
+      });
+      useRemote(invoke);
+      const onSubmit = vi.fn(() => true);
+      const editDraft: WorkerTeamDraft = {
+        members: [{ id: 'reviewer', values: {
+          ...createWorkerDraft(false), selectedRole: 'reviewer', initialTask,
+          permissionChosen: true, selectedWorkerPermissionMode: 'auto',
+        } }],
+        customRoles: [], pinnedDevices: [],
+      };
+      render(<CreateWorkerPopover open deviceId="device-a" leadSessionId="lead" projectSelectionEnabled={false}
+        onClose={vi.fn()} onCreate={vi.fn()} appendTeam={{ id: 'remote-permission-team', existingMembers: [] }}
+        appendTeamLimits={{ activeCount: 1, hardLimit: 5 }} teamEnable={{ leadName: 'Lead', editDraft, onSubmit }} />);
+      const append = await screen.findByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers' });
+      await waitFor(() => expect(append.disabled).toBe(false));
+      await act(async () => fireEvent.click(append));
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith([
+        expect.objectContaining({ form: expect.objectContaining({ role: 'reviewer', initialTask, workerPermissionMode: 'auto' }) }),
+      ], expect.anything(), expect.anything());
+      const writes = invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker-roles:apply');
+      expect(writes).toHaveLength(initialTask ? 1 : 0);
+      expect(readWorkerRolePrefs(hostPrefs, owner).memory.reviewer).toEqual(initialTask
+        ? { task: initialTask, permission: 'auto' }
+        : { task: previousTask });
+      expect(workerPermissionOverride(hostPrefs, owner)).toBeNull();
+    });
+
     it('third review: does not overwrite a newer Host task when appending a member without instructions', async () => {
       const owner = 'third-review-remote-role-memory';
       setUpNewTaskFavorites(owner);
@@ -4323,7 +4429,7 @@ describe('CreateWorkerPopover', () => {
       reviewer: { task: 'Review the release notes' },
     });
     expect(readWorkerRolePrefs(saved, owner).memory.developer?.permission).toBeUndefined();
-    expect(readWorkerRolePrefs(saved, owner).memory.reviewer?.permission).toBeUndefined();
+    expect(readWorkerRolePrefs(saved, owner).memory.reviewer?.permission).toBe(inherited ? undefined : 'bypassPermissions');
   });
 
   it('keeps the default permission snapshot when appending across computers', async () => {
@@ -4514,7 +4620,7 @@ describe('CreateWorkerPopover', () => {
     if (!submit) expect(saved).toEqual(originalPreferences);
     expect(workerPermissionOverride(saved, owner)).toBe('auto');
     const permissions = readWorkerRolePrefs(saved, owner).memory;
-    expect(permissions.developer?.permission).toBeUndefined();
+    expect(permissions.developer?.permission).toBe(submit && explicitFullAccess ? 'bypassPermissions' : undefined);
     expect(permissions.reviewer?.permission).toBeUndefined();
     expect(writes()).toEqual([]);
     expect(onCreate).not.toHaveBeenCalled();

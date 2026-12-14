@@ -1904,8 +1904,6 @@ function CreateWorkerPopoverForm({
       starterTaskKey && submittedTask === t(starterTaskKey) ? undefined : submittedTask;
     const keepRememberedTask = (editingTeamMember || !!appendTeamId)
       && (!rememberedTask?.trim() || rememberedTask.length > MAX_REMEMBERED_WORKER_TASK_LENGTH);
-    const permissionToRemember = editingAppendMember || (editingTeamMember && keepRememberedTask)
-      ? undefined : rememberedPermission;
     const persistSubmittedMemory = (
       rememberedRoute: WorkerSavedModelRoute | undefined,
       builtInLegacy?: { submitProviderId: string | null },
@@ -1933,8 +1931,8 @@ function CreateWorkerPopoverForm({
       });
       const latestWithSubmission = (latest: WorkerCreationPrefs, rememberPermission: boolean) => {
         const updated = editingTeamMember || executionDeviceId ? latest : withSubmission(latest);
-        return rememberPermission && permissionToRemember
-          ? withWorkerPermissionOverride(updated, dataOwnerId, permissionToRemember)
+        return !editingTeamMember && rememberPermission && rememberedPermission
+          ? withWorkerPermissionOverride(updated, dataOwnerId, rememberedPermission)
           : updated;
       };
       if (!leadDeviceId || executionDeviceId) {
@@ -1943,7 +1941,7 @@ function CreateWorkerPopoverForm({
           role: activeRole,
           task: rememberedTask,
           preserveTask: keepRememberedTask || !!leadDeviceId,
-          ...(!leadDeviceId && permissionToRemember ? { permission: permissionToRemember } : {}),
+          ...(!leadDeviceId && rememberedPermission ? { permission: rememberedPermission } : {}),
           ...(rememberedRoute
             ? { model: { scope: executionModelScope, selection: rememberedRoute } }
             : {}),
@@ -1990,18 +1988,18 @@ function CreateWorkerPopoverForm({
               ? { agent: prefs.lastAgent, route: null, pluginEngine: wirePluginEngine, modelGroup: null }
               : wireModelGroup
                 ? { agent: prefs.lastAgent, route: null, pluginEngine: null, modelGroup: wireModelGroup }
-                : permissionToRemember
+                : rememberedPermission
                   ? { agent: prefs.lastAgent }
                   : undefined;
           const mutation: OrcaWorkerRolesMutation = {
             kind: 'remember',
             role: activeRole,
             ...(rememberedTask?.trim() ? { task: rememberedTask } : {}),
-            ...(permissionToRemember ? { permission: permissionToRemember } : {}),
+            ...(rememberedPermission ? { permission: rememberedPermission } : {}),
             ...(wirePluginEngine ? { pluginEngine: wirePluginEngine } : {}),
             ...(wireBuiltInModel ? { model: wireBuiltInModel } : {}),
             ...(wireModelGroup ? { modelGroup: wireModelGroup } : {}),
-            ...(!editingTeamMember && choice ? { choice } : permissionToRemember ? { choice: { agent: prefs.lastAgent } } : {}),
+            ...(!editingTeamMember && choice ? { choice } : {}),
           };
           void Promise.resolve()
             .then(() => {
