@@ -154,37 +154,36 @@ export function removeDeletedHomeDevice(userId: string, deviceId: string): Promi
   deletions.set(deviceId, Symbol());
   publishHomeDeviceDeletions(userId, deletions);
   if (prefetchedHomeList?.userId === userId) prefetchedHomeList = null;
-  return updateStoredHomeList(userId, (saved) => {
+  const discardDevice = () => updateStoredHomeList(userId, (saved) => {
     const devices = saved.devices.filter(item => item?.deviceId !== deviceId);
     if (devices.length === saved.devices.length) return false;
     saved.devices = devices;
     return true;
   });
+  return enqueueHomeCacheWrite(() => discardDevice().catch(discardDevice)).catch(() => undefined);
 }
 
 export function removeMissingHomeSession(userId: string, deviceId: string, sessionId: string, isCurrent: () => boolean): Promise<void> {
   if (!userId) return Promise.resolve();
-  return updateStoredHomeList(userId, (saved) => {
+  return enqueueHomeCacheWrite(() => updateStoredHomeList(userId, (saved) => {
     if (!isCurrent()) return false;
     const device = saved.devices.find(item => item?.deviceId === deviceId);
     if (!device || !Array.isArray(device.sessions) || !device.sessions.some(row => row?.id === sessionId)) return false;
     device.sessions = device.sessions.filter(row => row?.id !== sessionId);
     if (!device.sessions.length) saved.devices = saved.devices.filter(item => item !== device);
     return true;
-  });
+  })).catch(() => undefined);
 }
 
-function updateStoredHomeList(userId: string, update: (saved: StoredHomeListCache) => boolean): Promise<void> {
-  return enqueueHomeCacheWrite(async () => {
-    const key = storageKeyForUser(userId);
-    const raw = await AsyncStorage.getItem(key);
-    if (!raw) return;
-    const saved: StoredHomeListCache = JSON.parse(raw);
-    if (saved?.version !== 1 || !Array.isArray(saved.devices) || !update(saved)) return;
-    lastPersistedContentByUser.delete(userId);
-    if (saved.devices.length) await AsyncStorage.setItem(key, JSON.stringify(saved));
-    else await AsyncStorage.removeItem(key);
-  }).catch(() => undefined);
+async function updateStoredHomeList(userId: string, update: (saved: StoredHomeListCache) => boolean): Promise<void> {
+  const key = storageKeyForUser(userId);
+  const raw = await AsyncStorage.getItem(key);
+  if (!raw) return;
+  const saved: StoredHomeListCache = JSON.parse(raw);
+  if (saved?.version !== 1 || !Array.isArray(saved.devices) || !update(saved)) return;
+  lastPersistedContentByUser.delete(userId);
+  if (saved.devices.length) await AsyncStorage.setItem(key, JSON.stringify(saved));
+  else await AsyncStorage.removeItem(key);
 }
 
 async function writeHomeListSnapshot(

@@ -94,6 +94,26 @@ function deferred<T>() {
   });
   return { promise, resolve, reject };
 }
+function cachedDeviceTask(accountId: string, deviceId: string, title: string): RemoteSession {
+  return {
+    id: `task-${deviceId}`,
+    userId: accountId,
+    deviceLinkDeviceId: deviceId,
+    deviceLinkDeviceName: deviceId,
+    title,
+    workingDir: null,
+    workspaceKind: 'dialogue',
+    model: '',
+    effort: '',
+    permissionMode: '',
+    fastMode: false,
+    status: 'active',
+    agentKind: 'cc',
+    userSendAt: null,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+  };
+}
 beforeEach(() => {
   (
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -297,26 +317,8 @@ it('keeps an authorized offline device in the home cache when a pre-delete write
   const accountId = 'home-delete-account';
   const otherAccountId = 'other-home-account';
   const offlineDeviceId = 'offline-mac';
-  const session = (deviceId: string, title: string): RemoteSession => ({
-    id: `task-${deviceId}`,
-    userId: accountId,
-    deviceLinkDeviceId: deviceId,
-    deviceLinkDeviceName: deviceId,
-    title,
-    workingDir: null,
-    workspaceKind: 'dialogue',
-    model: '',
-    effort: '',
-    permissionMode: '',
-    fastMode: false,
-    status: 'active',
-    agentKind: 'cc',
-    userSendAt: null,
-    createdAt: '2026-01-01T00:00:00Z',
-    updatedAt: '2026-01-01T00:00:00Z',
-  });
-  const deletedTask = session(device.deviceId, 'Deleted device task');
-  const offlineTask = session(offlineDeviceId, 'Authorized offline device task');
+  const deletedTask = cachedDeviceTask(accountId, device.deviceId, 'Deleted device task');
+  const offlineTask = cachedDeviceTask(accountId, offlineDeviceId, 'Authorized offline device task');
   setMobileAuthOwner(accountId);
   await cacheHomeListSnapshot(accountId, [deletedTask, offlineTask]);
   await cacheHomeListSnapshot(otherAccountId, [{ ...deletedTask, userId: otherAccountId }]);
@@ -346,6 +348,29 @@ it('keeps an authorized offline device in the home cache when a pre-delete write
   expect((await getCachedHomeListSnapshot(otherAccountId)).map(({ deviceId }) => deviceId)).toEqual([device.deviceId]);
 });
 
+it('cleans the current account after a confirmed deletion outlives the management page', async () => {
+  const accountId = 'delete-from-left-page';
+  const offlineDeviceId = 'still-authorized';
+  setMobileAuthOwner(accountId);
+  await cacheHomeListSnapshot(accountId, [
+    cachedDeviceTask(accountId, device.deviceId, 'Deleted device task'),
+    cachedDeviceTask(accountId, offlineDeviceId, 'Authorized offline task'),
+  ]);
+  await render();
+  act(() => state.openDelete(device));
+  const removal = deferred<{ deviceId: string; deleted: boolean }>();
+  apiFetch.mockReturnValueOnce(removal.promise);
+  let request!: Promise<boolean>;
+  act(() => { request = state.confirmDelete(); });
+  await act(async () => root.render(null));
+  await act(async () => {
+    removal.resolve({ deviceId: device.deviceId, deleted: true });
+    expect(await request).toBe(false);
+  });
+  expect(mocks.removeDeviceFromDirectory).toHaveBeenCalledWith(device.deviceId);
+  expect((await getCachedHomeListSnapshot(accountId)).map(({ deviceId }) => deviceId)).toEqual([offlineDeviceId]);
+});
+
 it('keeps device records and access state when deletion fails, including an online race', async () => {
   await render();
   act(() => state.openDelete(device));
@@ -363,6 +388,7 @@ it('keeps device records and access state when deletion fails, including an onli
 });
 
 it('does not clear shared device state after an old-account deletion completes', async () => {
+  setMobileAuthOwner('account-a');
   await render();
   act(() => state.openDelete(device));
   const removal = deferred<{ deviceId: string; deleted: boolean }>();
@@ -372,6 +398,7 @@ it('does not clear shared device state after an old-account deletion completes',
     request = state.confirmDelete();
   });
   apiFetch.mockResolvedValue({ devices: [] });
+  setMobileAuthOwner('account-b');
   await render('account-b');
   await act(async () => {
     removal.resolve({ deviceId: device.deviceId, deleted: true });

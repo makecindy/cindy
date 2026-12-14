@@ -114,6 +114,19 @@ describe('mobileHomeListCache', () => {
     expect(snapshot.find(({ deviceId }) => deviceId === 'removed-device')?.sessions.map(({ id }) => id)).toEqual(['fresh-task']);
   });
 
+  it('persists a confirmed device removal after one transient snapshot write error', async () => {
+    const { default: storage } = await import('@react-native-async-storage/async-storage');
+    const accountId = 'retry-deleted-home-device';
+    const removed = makeSession('removed-task', 'removed-device');
+    const offline = makeSession('offline-task', 'offline-device');
+    await cacheHomeListSnapshot(accountId, [removed, offline]);
+    vi.mocked(storage.setItem).mockRejectedValueOnce(new Error('temporary write error'));
+    await removeDeletedHomeDevice(accountId, 'removed-device');
+
+    const saved = JSON.parse(store.get(`xdt.mobileHomeListCache.v2.${accountId}`)!);
+    expect(saved.devices.map(({ deviceId }: { deviceId: string }) => deviceId)).toEqual(['offline-device']);
+  });
+
   it('retains lane ownership, creator avatars and snooze deadlines across cold starts', async () => {
     const { getCachedHomeListSnapshot, cacheHomeListSnapshot } = await import('@/session/mobileHomeListCache');
     const companion = { id: 'cindy-default', role: 'routine' };

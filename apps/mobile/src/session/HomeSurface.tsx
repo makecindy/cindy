@@ -871,7 +871,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     return budget.token;
   }, [accountGeneration, clearDirectoryBudget, retireDirectoryBudget]);
   useEffect(() => () => clearDirectoryBudget(), [clearDirectoryBudget]);
-  const [selectedDeviceId, setSelectedDeviceId] = useRetainedHomeState<string | null>(viewSession, 'selectedDeviceId', null);
+  const [storedSelectedDeviceId, setSelectedDeviceId] = useRetainedHomeState<string | null>(viewSession, 'selectedDeviceId', null);
+  const selectedDeviceDeleted = storedSelectedDeviceId !== null && homeDeviceDeletions.has(storedSelectedDeviceId);
+  const selectedDeviceId = selectedDeviceDeleted ? null : storedSelectedDeviceId;
   const [remoteHomeCollections, setRemoteHomeCollections] = useState<RemoteHomeCollection[]>([]);
   const [resourceCacheAccount, setResourceCacheAccount] = useState<number | null>(null);
   const remoteHomeCollectionsRef = useRef<RemoteHomeCollection[]>([]);
@@ -3349,8 +3351,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const initialHomeLoading = (!initialHomeSettled || homeListScopePending || indexedSearch.status === 'searching') && !connectionError;
   const initialHomeError = !!connectionError;
   useEffect(() => {
-    if (!initialHomeSettled || !selectedDeviceId) return;
-    const missing = home.selectedDeviceId === null;
+    if (!selectedDeviceDeleted && (!initialHomeSettled || !selectedDeviceId)) return;
+    const missing = selectedDeviceDeleted || home.selectedDeviceId === null;
     let restoredUnavailable = false;
     if (!missing && restoredSelectionUnvalidatedRef.current) {
       const filter = home.deviceFilters.find((item) => item.deviceId === selectedDeviceId);
@@ -3361,7 +3363,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     setSelectedDeviceId(null);
     setRestoredDeviceName(null);
     void saveHomeViewPreferences({ selectedDevice: null });
-  }, [home.deviceFilters, home.selectedDeviceId, initialHomeSettled, selectedDeviceId]);
+  }, [home.deviceFilters, home.selectedDeviceId, initialHomeSettled, selectedDeviceDeleted, selectedDeviceId]);
   const activeConnectionIssue = status !== 'online' && isBlockingConnectionIssue(connectionIssue)
     ? connectionIssue
     : null;

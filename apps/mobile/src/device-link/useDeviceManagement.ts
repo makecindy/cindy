@@ -270,16 +270,18 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
           timeoutMs: DEVICE_TIMEOUT_MS,
         },
       );
-      if (!isCurrent()) return false;
+      if (!isMobileAuthOwnerCurrent(owner)) return false;
+      const removeFromAccountDirectory = accountDirectory && getSelfHostedRelayRouteGeneration() === route
+        && getMobileAgentNetPreferences().generation === agentNetGeneration;
+      if (!lifetime.active && (!removeFromAccountDirectory || !owner.accountId)) return false;
       if (result.deleted !== true || result.deviceId !== target.deviceId)
         throw new Error(i18n.t('devices.management.deleteFailed'));
-      setDevices((current) =>
-        current.filter((device) => device.deviceId !== target.deviceId),
-      );
+      if (lifetime.active) {
+        setDevices((current) => current.filter((device) => device.deviceId !== target.deviceId));
+      }
       remoteSessionStore.removeDevice(target.deviceId);
       let clearHomeCache: Promise<void> | undefined;
-      if (accountDirectory && getSelfHostedRelayRouteGeneration() === route
-        && getMobileAgentNetPreferences().generation === agentNetGeneration) {
+      if (removeFromAccountDirectory) {
         remoteSessionStore.removeDeviceFromDirectory(target.deviceId);
         clearHomeCache = removeDeletedHomeDevice(owner.accountId, target.deviceId);
       }
@@ -290,7 +292,7 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
       );
       revokedDevicesStore.clearRevoked(target.deviceId);
       void forgetMobileDeviceCustomIcon(target.deviceId);
-      setDeleteTarget(null);
+      if (lifetime.active) setDeleteTarget(null);
       if (clearHomeCache) await clearHomeCache;
       return isCurrent();
     } catch (cause) {
