@@ -4208,7 +4208,8 @@ export function createTurnRunner(
       };
       if (!await routeStillCurrent()) return;
       if (output.kind === 'chunked-text') {
-        if (body) {
+        const trimmedBody = body.trim();
+        if (trimmedBody && !(channel === 'imessage' && trimmedBody === 'NO_REPLY')) {
           const sent = await im.sendMarkdownText(state.userId, body, { threadTs: state.scopeKey });
           if (sent && typeof sent === 'object' && 'ok' in sent && sent.ok === false) return;
         }

@@ -1152,6 +1152,50 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     expect(finalRouteCurrent).toHaveBeenCalledTimes(mode === 'route-changed' ? 3 : 2);
   });
 
+  it.each([false, true])('suppresses literal NO_REPLY sentinel in restored iMessage owner-dm callbacks (withAttachment=%s)', async withAttachment => {
+    const h = makeSessionHarness(`imessage-owner-dm-no-reply-${withAttachment}`);
+    runner = createTurnRunner(
+      {
+        ...fakeAdapter,
+        channel: 'imessage',
+        output: { kind: 'chunked-text', im: mocks.slackIm as unknown as ChannelIM, commitFinal: vi.fn(async () => undefined) },
+      },
+      fakeRepo,
+      fakeCards,
+    );
+    const finalRouteCurrent = vi.fn(async () => true);
+    const imagePath = path.resolve('no-reply-attachment.png');
+    if (withAttachment) {
+      mocks.resolveXdtImageUrl.mockReturnValue({ absPath: imagePath });
+    }
+    runner.attachSessionOutput(
+      h.session,
+      'iMessage;-;+15551234567',
+      { attached: false, replyInputBound: true, replyRequest: { sessionId: h.session.id, clientId: 'imessage-input-no-reply' }, finalRouteCurrent },
+      'other-task',
+    );
+    if (withAttachment) {
+      h.emit({ type: 'tool_result_full', data: { fullText: JSON.stringify({ xdt_image_url: 'xdt-image://only-file' }) } });
+    }
+    h.emit({ type: 'text', data: { text: '  NO_REPLY  ', isFinal: true } });
+    h.emit({ type: 'done', data: {} });
+    if (withAttachment) {
+      await vi.waitFor(() => expect(mocks.slackIm.sendFile).toHaveBeenCalledTimes(1));
+      expect(mocks.slackIm.sendFile).toHaveBeenCalledExactlyOnceWith(
+        'iMessage;-;+15551234567',
+        imagePath,
+        undefined,
+        { threadTs: undefined },
+      );
+      expect(finalRouteCurrent).toHaveBeenCalledTimes(2);
+    } else {
+      await vi.waitFor(() => expect(finalRouteCurrent).toHaveBeenCalledTimes(1));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(mocks.slackIm.sendFile).not.toHaveBeenCalled();
+    }
+    expect(mocks.slackIm.sendMarkdownText).not.toHaveBeenCalled();
+  });
+
   it('keeps subsequent desktop turns and desktop-initiated callbacks silent on an iMessage owner-dm session', async () => {
     const h = makeSessionHarness('imessage-owner-dm-silent-followup');
     runner = createTurnRunner(
