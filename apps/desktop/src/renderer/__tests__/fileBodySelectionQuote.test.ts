@@ -435,3 +435,68 @@ it.each(['success', 'error'])('ignores a late save %s after switching files', as
     relPath, content: 'A\r\nB2', expectedResolvedPath: relPath,
   }));
 });
+
+async function reportExternalChangeOnDisk(relPath: string, content: string, mtimeMs = 5) {
+  preloadMocks.readFile.mockResolvedValueOnce({
+    ok: true, data: { relPath, content, size: content.length, mtimeMs, truncated: false, resolvedPath: relPath },
+  });
+  await act(async () => {
+    for (const listener of preloadMocks.fileEvents) listener({ workdir, relPath });
+  });
+}
+
+it('keeps an external change reported during a pending autosave and blocks the follow-up save', async () => {
+  const relPath = 'external-during-autosave.md';
+  const { ref, gate, editor } = await mountEditedFile(relPath);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(preloadMocks.writeFile).toHaveBeenCalledTimes(1);
+  act(() => editor().dispatch({ changes: { from: 4, insert: '2' } }));
+  await reportExternalChangeOnDisk(relPath, 'EXTERNAL');
+
+  await act(async () => { gate.resolve({ ok: true, size: 5, mtimeMs: 2 }); });
+  expect(editor().state.doc.toString()).toBe('A\nB12');
+  expect(ref.current!.isDirty()).toBe(true);
+  expect(screen.getByRole('alert').textContent).toContain('externalChangeBlocked');
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(preloadMocks.writeFile).toHaveBeenCalledTimes(1);
+
+  await act(async () => { expect(await ref.current!.save()).toBe(true); });
+  expect(preloadMocks.writeFile).toHaveBeenLastCalledWith(expect.objectContaining({ relPath, content: 'A\r\nB12' }));
+  expect(ref.current!.isDirty()).toBe(false);
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('keeps the draft unsaved when an external change lands during a manual save', async () => {
+  const relPath = 'external-during-manual.txt';
+  const { ref, gate } = await mountEditedFile(relPath);
+  let save!: Promise<boolean>;
+  act(() => { save = ref.current!.save(); });
+  await reportExternalChangeOnDisk(relPath, 'EXTERNAL');
+
+  await act(async () => {
+    gate.resolve({ ok: true, size: 5, mtimeMs: 2 });
+    expect(await save).toBe(false);
+  });
+  expect(ref.current!.isDirty()).toBe(true);
+  expect(screen.getByRole('alert').textContent).toContain('externalChangeBlocked');
+
+  await act(async () => { expect(await ref.current!.save()).toBe(true); });
+  expect(preloadMocks.writeFile).toHaveBeenLastCalledWith(expect.objectContaining({ relPath, content: 'A\r\nB1' }));
+  expect(ref.current!.isDirty()).toBe(false);
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('treats the watcher echo of its own write as no external change', async () => {
+  const relPath = 'own-echo.txt';
+  const { ref, gate } = await mountEditedFile(relPath);
+  let save!: Promise<boolean>;
+  act(() => { save = ref.current!.save(); });
+  await reportExternalChangeOnDisk(relPath, 'A\r\nB1', 2);
+
+  await act(async () => {
+    gate.resolve({ ok: true, size: 5, mtimeMs: 2 });
+    expect(await save).toBe(true);
+  });
+  expect(ref.current!.isDirty()).toBe(false);
+  expect(screen.queryByRole('alert')).toBeNull();
+});

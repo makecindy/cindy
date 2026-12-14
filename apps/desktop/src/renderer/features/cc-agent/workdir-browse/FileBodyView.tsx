@@ -424,6 +424,17 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     [workdir, relPath],
   );
 
+  const reportExternalChange = useCallback(() => {
+    const targetChanged = initialResolvedPathRef.current !== undefined &&
+      latestResolvedPathRef.current !== undefined &&
+      initialResolvedPathRef.current !== latestResolvedPathRef.current;
+    const msg = targetChanged
+      ? t('ccAgent.workdirBrowse.fileBody.targetChanged')
+      : t('ccAgent.workdirBrowse.fileBody.externalChangeBlocked');
+    setSaveError(msg);
+    toast.error(t('ccAgent.workdirBrowse.fileBody.saveFailed', { message: msg }));
+  }, [t]);
+
   const writeToDisk = useCallback(async (opts?: {
     silent?: boolean;
     guardExternalChange?: boolean;
@@ -443,20 +454,14 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       opts?.guardExternalChange &&
       normalize(latestDiskContentRef.current) !== normalize(original)
     ) {
-      const targetChanged = initialResolvedPathRef.current !== undefined &&
-        latestResolvedPathRef.current !== undefined &&
-        initialResolvedPathRef.current !== latestResolvedPathRef.current;
-      const msg = targetChanged
-        ? t('ccAgent.workdirBrowse.fileBody.targetChanged')
-        : t('ccAgent.workdirBrowse.fileBody.externalChangeBlocked');
-      setSaveError(msg);
-      toast.error(t('ccAgent.workdirBrowse.fileBody.saveFailed', { message: msg }));
+      reportExternalChange();
       return false;
     }
     const originalUsesCRLF = original.includes('\r\n');
     const next = originalUsesCRLF
       ? editorValue.replace(/\r?\n/g, '\r\n')
       : editorValue;
+    const diskContentAtWrite = latestDiskContentRef.current;
     const pending = Promise.withResolvers<boolean>();
     savingRef.current = pending.promise;
     let saved = false;
@@ -476,6 +481,13 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           ? t('ccAgent.workdirBrowse.fileBody.targetChanged') : res.message;
         setSaveError(message);
         toast.error(t('ccAgent.workdirBrowse.fileBody.saveFailed', { message }));
+        return false;
+      }
+      const diskNow = normalize(latestDiskContentRef.current);
+      if (diskNow !== normalize(diskContentAtWrite) && diskNow !== normalize(next)) {
+        reportExternalChange();
+        autosave.cancel();
+        setDirty(true);
         return false;
       }
       setBaseline(next, res.resolvedPath ?? initialResolvedPathRef.current);
@@ -509,7 +521,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
         savingRef.current = null;
       }
     }
-  }, [allowEdit, relPath, workdir, remoteHostId, deviceId, onSaved, t, setBaseline, autosave, isMarkdown]);
+  }, [allowEdit, relPath, workdir, remoteHostId, deviceId, onSaved, t, setBaseline, autosave, isMarkdown, reportExternalChange]);
 
   useEffect(() => {
     writeToDiskRef.current = writeToDisk;
