@@ -246,7 +246,8 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
   const declaredSource = isPageSession ? undefined : source;
   const composerActionId = declaredSource?.composerAction?.id;
   const localPlugin = deviceId === undefined && Boolean(plugin || source);
-  const retentionV2 = window.electronAPI?.mcpAppRetentionV2 === true && deviceId === undefined && !composerActionId;
+  const retentionV2 = typeof window !== 'undefined' && window.electronAPI?.mcpAppRetentionV2 === true &&
+    deviceId === undefined && !composerActionId;
   const retentionDisplay = useRef<ReturnType<typeof bindMcpAppCardRetention> | undefined>(undefined);
   const pageReady = useRef(onPageReady); pageReady.current = onPageReady;
   const card = useRef<HTMLDialogElement>(null);
