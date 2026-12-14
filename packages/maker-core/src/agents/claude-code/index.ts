@@ -26,7 +26,7 @@ import type {
   Settings,
 } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { permitsProjectQuery, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
+import { resolveProjectQueryToolInput, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { discoverSubagentDefinitions } from './subagent-definitions.js';
 import { spawnObservedClaudeProcess } from './local-process-spawn.js';
 import { ClaudeProcessExitDiagnostics } from './process-exit-diagnostics.js';
@@ -186,7 +186,7 @@ import {
 } from './claude-projects-fs.js';
 import { normalizeClaudeSessionJsonlToolIds } from './jsonl-tool-id-normalize.js';
 import { isClaudeResumeSessionNotFound } from './invalid-resume.js';
-import { translateSdkMessage, newRuntimeState, type TurnState, type RuntimeState } from './translator.js';
+import { translateSdkMessage, newRuntimeState, tagClaudeUsageSegment, type TurnState, type RuntimeState } from './translator.js';
 import { resetClaudeGenerationTiming } from './generation-timing.js';
 import { classifyBackgroundCommand, type BackgroundCommandKind } from './background-command-kind.js';
 import type { Effort, PermissionMode } from '../../types/common.js';
@@ -1961,8 +1961,19 @@ export class ClaudeCodeAgent extends BaseAgent {
           (imQuery.snapshot && toolName === 'mcp__cindy_project__cindy_project_query'))) {
         return { continue: true, hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } };
       }
-      if (imQuery && permitsProjectQuery(toolName, pre.tool_input, hostMcpServerNames)) {
-        return { continue: true };
+      const projectQueryMatch = imQuery
+        ? resolveProjectQueryToolInput(toolName, pre.tool_input, hostMcpServerNames)
+        : null;
+      if (projectQueryMatch) {
+        return projectQueryMatch.updatedInput
+          ? {
+              continue: true,
+              hookSpecificOutput: {
+                hookEventName: 'PreToolUse',
+                updatedInput: projectQueryMatch.updatedInput,
+              },
+            }
+          : { continue: true };
       }
       const updatedInput = isReadOnlyClaudeTool(toolName)
         ? await resolveReviewReadToolInput({
@@ -4180,7 +4191,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           cache_creation_input_tokens: turnTotals.cacheCreate,
         },
         requestUsage: usageTracker.getRequestMetering(),
-        usageSegments: turnUsageSegments,
+        usageSegments: turnUsageSegments.map(segment => tagClaudeUsageSegment(segment, turnState, undefined, true)),
         usageSegmentsComplete: turnUsageSegments.every((seg) => seg.complete === true),
       };
     }

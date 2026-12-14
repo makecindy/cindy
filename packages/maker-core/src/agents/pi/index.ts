@@ -249,6 +249,7 @@ import {
   snapshotPiProjectResourceLaunch,
 } from './project-resource-cli.js';
 import {
+  beginPiModelRequest,
   createPiTranslateContext,
   disposePiTranslateContext,
   isCurrentTurnHostAbortRequested,
@@ -263,6 +264,7 @@ import {
   setPiTranslateModel,
   translatePiEvent,
   usageSnapshotOf,
+  piSubagentUsage,
   piTurnUsageOf,
   type PiTranslateContext,
 } from './translator.js';
@@ -4061,6 +4063,7 @@ export class PiAgent extends BaseAgent {
           });
           newReceipts.push({
             id: `pi-child:${taskId}:${seg.id}`,
+            ...piSubagentUsage(taskId, seg.id, false),
             ...(seg.model ? { model: seg.model } : {}),
             inputTokens: seg.input,
             outputTokens: seg.output,
@@ -4119,6 +4122,7 @@ export class PiAgent extends BaseAgent {
       queue.push({
         type: 'account_usage',
         source: 'pi',
+        turnScope: 'background',
         data: {
           type: 'pi/request_usage',
           usage: {
@@ -5433,9 +5437,11 @@ export class PiAgent extends BaseAgent {
               controlModelRequest: async input => {
                 const control = activeModelRequestControl;
                 if (!control || closed || accountBoundaryTeardown) throw new Error('Model request control is unavailable');
+                const requestIdentity = input.phase === 'payload' ? beginPiModelRequest(ctx) : undefined;
                 const native = typeof input.provider === 'string' ? nativeProviderById.get(input.provider) : undefined;
                 const sourceModel = native?.models.find(candidate => candidate.id === input.model || candidate.wireId === input.model);
                 const result = await control({ phase: input.phase,
+                  ...(requestIdentity ? { requestIdentity } : {}),
                   providerId: input.provider === PI_PROVIDER_ID ? 'xd' : resolveSourceProvider(input.provider),
                   model: sourceModel?.id ?? input.model,
                   ...(input.request ? { request: input.request } : {}),
@@ -5443,7 +5449,10 @@ export class PiAgent extends BaseAgent {
                   ...(input.failure ? { failure: input.failure } : {}),
                 });
                 if (control !== activeModelRequestControl || closed || accountBoundaryTeardown) throw new Error('Model request control expired');
-                if (result.skip) markPiHostAbortRequested(ctx);
+                if (result.skip) {
+                  if (ctx.pendingModelRequest === requestIdentity) ctx.pendingModelRequest = undefined;
+                  markPiHostAbortRequested(ctx);
+                }
                 if (!result.route) return result;
                 const route = result.route;
                 const target = nativeProviderForSource(route.providerId);
