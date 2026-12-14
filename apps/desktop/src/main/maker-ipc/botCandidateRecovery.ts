@@ -222,8 +222,9 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
   const tag = input.sdkError ?? '';
   if (input.toolLoop || input.outputLimit ||
     ['sessionBudgetExceeded', 'contextWindowExceeded'].includes(input.codexErrorInfo ?? '') ||
-    ['invalid_request', 'invalid_request_error', 'context_length_exceeded'].includes(tag)) return null;
+    tag === 'context_length_exceeded') return null;
   if (isSafetyRefusalErrorSignals(input)) return 'safety-refusal';
+  if (['invalid_request', 'invalid_request_error'].includes(tag)) return null;
   if (reason === 'acp-usage-limit' || reason === TLS_CERTIFICATE_ERROR_REASON) return 'connection';
   if (isRemoteAgentRouteLostReason(reason) || reason === 'remote_agent_restarted') return 'model';
   if (reason === UPSTREAM_STREAM_INTERRUPTED_REASON || isAcceptedTurnContinuationOnlyReason(reason)) return 'transient';

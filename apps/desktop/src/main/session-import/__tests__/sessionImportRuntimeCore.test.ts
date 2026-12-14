@@ -1,0 +1,90 @@
+import { beforeEach, expect, it, vi } from 'vitest';
+import { activeOwnerScopeKey, commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../appSessionState.js';
+import { setNewMakerDraftCache, type NewMakerDraftSnapshot } from '../../maker-host/newMakerDefaultsCache.js';
+import { createSessionImportRuntimeCore } from '../sessionImportRuntimeCore.js';
+import type { ImportJobView } from '../types.js';
+
+function draft(selectedRoute?: NewMakerDraftSnapshot['selectedRoute']) {
+  setNewMakerDraftCache({
+    selectedRoute, lastByVendor: { cc: { model: 'local', permissionMode: 'ask' } },
+    fastModeByModel: {}, effortByModel: {},
+  }, activeOwnerScopeKey());
+}
+
+beforeEach(() => {
+  commitVolatileAppSession('cloud', 'importer', true);
+  draft();
+});
+
+function fixture() {
+  const preferred = vi.fn(async () => ({ model: 'preferred', providerId: 'selected' }));
+  const fallback = vi.fn(async () => ({ model: 'fallback', providerId: null }));
+  const listPluginEngineViews = vi.fn(() => []);
+  const codex = { source: 'local' };
+  const media = { source: 'media' };
+  const sendProgress = vi.fn();
+  const sessionCreated = vi.fn();
+  const runtime = createSessionImportRuntimeCore({
+    preferred, fallback, listPluginEngineViews, sendProgress, sessionCreated,
+    codex: () => codex, media: () => media, modelProvider: (provider, model) => provider + '/' + model,
+    appPath: name => name === 'userData' ? '/profile' : null,
+    dialogues: () => ['/workspace'],
+  });
+  return { runtime, preferred, fallback, listPluginEngineViews, codex, media, sendProgress, sessionCreated };
+}
+
+const route = { harness: 'codex', model: 'chosen', providerId: 'source', effort: 'medium', fastMode: false } as const;
+
+it('resolves plugin routes first only for non-native imports', async () => {
+  const f = fixture();
+  const acp = { agentKind: 'acp', model: 'm', providerId: 'plugin', effort: 'low', permissionMode: 'ask', harnessLabel: 'Test' } as const;
+  const pick = vi.fn(() => acp);
+  expect(await f.runtime.resolveRoute(undefined, 'deepseek', pick)).toBe(acp);
+  expect(pick).toHaveBeenCalledWith('deepseek', undefined, []);
+  expect(f.fallback).not.toHaveBeenCalled();
+  expect(await f.runtime.resolveRoute('pi', undefined, pick)).toMatchObject({ agentKind: 'pi', model: 'fallback' });
+  expect(pick).toHaveBeenCalledTimes(1);
+});
+
+it('uses the selected local route and preserves effort when providers fall back', async () => {
+  draft(route);
+  const f = fixture();
+  expect(await f.runtime.resolveRoute(undefined, undefined, () => null)).toMatchObject({
+    agentKind: 'codex', model: 'preferred', effort: 'medium', providerId: 'selected',
+  });
+  expect(f.preferred).toHaveBeenCalledWith('codex', 'source', 'chosen');
+  f.preferred.mockRejectedValueOnce(new Error('offline'));
+  expect(await f.runtime.resolveRoute('codex', undefined, () => null)).toMatchObject({
+    agentKind: 'codex', model: 'fallback', providerId: null, effort: 'medium',
+  });
+});
+
+it('ignores remote device selections and retains draft defaults without engines or a provider', async () => {
+  draft({ ...route, agentDeviceId: 'peer' });
+  const f = fixture();
+  f.listPluginEngineViews.mockImplementation(() => { throw new Error('engine unavailable'); });
+  f.fallback.mockRejectedValueOnce(new Error('offline'));
+  const pick = vi.fn(() => null);
+  expect(await f.runtime.resolveRoute(undefined, undefined, pick)).toMatchObject({
+    agentKind: 'cc', model: 'local', permissionMode: 'ask', effort: 'high',
+  });
+  expect(pick).toHaveBeenCalledWith(undefined, undefined, []);
+  expect(f.preferred).not.toHaveBeenCalled();
+});
+
+it('keeps progress, creation, scan roots, media and Codex bound to the original instance', async () => {
+  const f = fixture();
+  const other = fixture();
+  const stamp = getActiveDataOwnerPushStamp();
+  const view: ImportJobView = { requestId: 'job', status: 'running', startedAt: 1, finishedAt: null, items: [] };
+  f.runtime.sendProgress(view, stamp);
+  f.runtime.sessionCreated('one', { includeArchived: true });
+  expect(f.sendProgress).toHaveBeenCalledWith(view, stamp);
+  expect(f.sessionCreated).toHaveBeenCalledWith('one', { includeArchived: true });
+  expect(other.sendProgress).not.toHaveBeenCalled();
+  expect(other.sessionCreated).not.toHaveBeenCalled();
+  expect(await f.runtime.codex()).toBe(f.codex);
+  expect(await f.runtime.media()).toBe(f.media);
+  expect(await f.runtime.modelProvider('provider', 'model')).toBe('provider/model');
+  expect(f.runtime.scanPaths()).toEqual({ userData: '/profile', appData: null, dialogues: ['/workspace'] });
+});

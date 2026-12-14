@@ -35,7 +35,7 @@ import {
   formatPluginEngineAccountLabel,
   formatProviderAccountLabel,
 } from '../../shared/subscriptionProviderName.js';
-import { isPayAsYouGoRoute, routingPlanReaders, type RoutingQuotaPlan } from '../../shared/providerQuotaSource.js';
+import { isPayAsYouGoRoute, isSameAccountRemoteOpenAiSubscription, routingPlanReaders, type RoutingQuotaPlan } from '../../shared/providerQuotaSource.js';
 import { GHOST_REMOTE_AGENT_MODELS } from '../cindy-brain/ghostAgentModels.js';
 import { isGhostCardModelRouteAvailable, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission.js';
@@ -627,6 +627,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         sourceName,
         windows: effectiveWindows,
         ...(effectiveInner ? { inner: effectiveInner } : {}),
+        ...(isSameAccountRemoteOpenAiSubscription(agentDeviceId, view) ? { excludeLimitedFallback: true as const } : {}),
         ...(payAsYouGo ? { payAsYouGo: true } : {}),
         ...(!payAsYouGo && !agentDeviceId && !sshHostId
           && (subscriptionQuota?.credits === true || accountFact?.credits === true)

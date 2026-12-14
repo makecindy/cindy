@@ -12,6 +12,7 @@ import { createPendingAgentSwitchRegistry } from '../sessionAgentSwitchHandler.j
 import { createSharedTaskSettingGuard } from '../sharedTaskSetting.js';
 import { clearSessionRuntimeControlState } from '../sessionRuntimeControl.js';
 import { createHandleSetModel, type SessionRuntimeSelectionPorts } from '../sessionRuntimeSelectionApply.js';
+import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
 
 const limits = vi.hoisted(() => ({ target: 272_000 as number | null }));
 vi.mock('../../maker-host/model-context-limit-store.js', () => ({
@@ -87,9 +88,11 @@ async function selectPoolModel(
   });
   const resolveWindow = vi.fn(budget.resolveConfiguredContextWindow);
   const closeSession = vi.fn();
+  const choices = testModelChoiceStore(() => 'fixture-owner');
+  const pendingSwitches = createPendingAgentSwitchRegistry(choices);
   const select = createHandleSetModel(() => ({
     maker: { getSession: () => active, getSessionMeta: async () => row, closeSession },
-    agentSwitchPending: createPendingAgentSwitchRegistry(), agentSwitchDeps: {}, log,
+    agentSwitchPending: pendingSwitches, agentSwitchDeps: {}, log,
     assertReviewSettingsUnlocked: vi.fn(), assertModelRouteUsable: vi.fn(),
     captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
     getSessionDbAgentKind: () => 'pi', isSessionInTurn: () => false,
@@ -109,11 +112,51 @@ async function selectPoolModel(
   } as unknown as SessionRuntimeSelectionPorts));
   setCurrentDbClient({ drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } } as never, 'fixture-owner');
   setSessionProvider(id, 'openai');
-  return { catalog, row, live, log, resolveWindow, closeSession, rehydrate, prepareModelWindowSwitch,
+  return { catalog, row, live, log, resolveWindow, closeSession, rehydrate, prepareModelWindowSwitch, choices,
+    stage: (configStaged: boolean) => select(id, target, 'openai', undefined, undefined,
+      { source: 'user', configStaged }),
+    applyStored: () => select(id, target, 'openai', undefined, undefined,
+      { source: 'user', applyingUserSelectionOnSend: true, requireStoredLocalModel: true }),
     apply: () => select(id, target, 'openai', undefined, undefined,
       { source: 'user', applyingUserSelectionOnSend: true,
         ...(origin === 'owner' ? { deviceLinkModelSelectionOrigin: origin } : {}) }) };
 }
+
+describe('remembering a local model', () => {
+  it.each([false, true])('persists only an explicit choice (configStaged: %s)', async configStaged => {
+    const fixture = await selectPoolModel('hot');
+    await expect(fixture.stage(configStaged)).resolves.toMatchObject({ deferred: true });
+    const saved = await fixture.choices.read(fixture.row.id);
+    if (configStaged) {
+      expect(saved).toBeNull();
+    } else {
+      expect(saved).toMatchObject({ choice: { kind: 'manual', intent: {
+        sameAgentSelection: true, targetAgentKind: 'pi', targetAgentDeviceId: null, providerId: 'openai', model: target,
+        credentialSelectionAxes: { effort: false, fastMode: false },
+      } } });
+    }
+    expect(fixture.live.setModel).not.toHaveBeenCalled();
+  });
+
+  it.each(['provider-removed', 'provider-suspended', 'account-disconnected', 'model-removed', 'model-disabled'] as const)(
+    'refuses a saved choice without borrowing the model from another source (%s)', async reason => {
+      const fixture = await selectPoolModel('hot');
+      const provider = fixture.catalog.providers.find(item => item.id === 'openai')!;
+      fixture.catalog.providers.push({ ...provider, id: 'other-account', models: structuredClone(provider.models) });
+      const model = provider.models.pi!.find(item => item.id === target)!;
+      switch (reason) {
+        case 'provider-removed': fixture.catalog.providers.splice(fixture.catalog.providers.indexOf(provider), 1); break;
+        case 'provider-suspended': Object.assign(provider, { suspended: true }); break;
+        case 'account-disconnected': Object.assign(provider, { connected: false }); break;
+        case 'model-removed': provider.models.pi = provider.models.pi!.filter(item => item !== model); break;
+        case 'model-disabled': model.disabled = true; break;
+      }
+      await expect(fixture.applyStored()).rejects.toMatchObject({ code: 'MODEL_SELECTION_UNAVAILABLE' });
+      expect(fixture.live.setModel).not.toHaveBeenCalled();
+      expect(fixture.row.model).toBe(current);
+    },
+  );
+});
 
 describe('Pi account-pool model window selection', () => {
   it('uses the account-pool row and its override before reporting a rebuild refusal', async () => {
