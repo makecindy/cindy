@@ -270,7 +270,7 @@ import {
   ContextSheetRow,
 } from '@/session/ContextSheet';
 import { ComposerPluginPalette, ContextSheetPlugins } from '@/session/ContextSheetPlugins';
-import { detectComposerPluginTrigger, placeComposerPlugin } from '@/session/composerPlugins';
+import { placeComposerPlugin } from '@/session/composerPlugins';
 import type { ComposerPlugin } from '@/session/remoteComposerPlugins';
 import { textComposerDocument, composerDocumentProjectedText } from '@/session/composerDocument';
 import { OrcaWorkerFormView } from '@/session/ContextSheetCollabView';
@@ -7215,7 +7215,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 workspaceKind={draft.workspaceKind}
                 workingDir={draft.workingDir}
                 activePluginEngine={activePluginEngine}
-                contextSheetOpen={contextSheetOpen}
                 creating={creating}
                 maker={maker}
                 openLink={openLink}
@@ -7936,7 +7935,6 @@ interface NewSessionComposerPaletteProps {
   workspaceKind: NewSessionDraft['workspaceKind'];
   workingDir: string;
   activePluginEngine: { engine: { deviceId?: string } } | null;
-  contextSheetOpen: boolean;
   creating: boolean;
   maker: ReturnType<typeof useMobileMakerTransport>;
   openLink: ReturnType<typeof useDeviceLinkActions>['openLink'];
@@ -7954,7 +7952,6 @@ function NewSessionComposerPalette({
   workspaceKind,
   workingDir,
   activePluginEngine,
-  contextSheetOpen,
   creating,
   maker,
   openLink,
@@ -7982,7 +7979,6 @@ function NewSessionComposerPalette({
   }, [onSlashCommandsChange]);
 
   const composerTrigger = useMemo(() => detectComposerTrigger(firstMessage), [firstMessage]);
-  const pluginPaletteVisible = useMemo(() => detectComposerPluginTrigger(firstMessage) !== null, [firstMessage]);
   const composerAtQuery = composerTrigger.kind === 'at' ? composerTrigger.query : '';
   const visibleSlashCommands = useMemo(
     () => composerTrigger.kind === 'slash'
@@ -8176,8 +8172,6 @@ function NewSessionComposerPalette({
         deviceId={selectedDeviceId || undefined}
         workingDir={workspaceKind === 'project' ? workingDir.trim() : undefined}
         draft={firstMessage}
-        enabled={contextSheetOpen || pluginPaletteVisible}
-        visible={pluginPaletteVisible}
         disabled={creating}
         onSelect={selectComposerPlugin}
         testID="newSession.pluginPalette"
