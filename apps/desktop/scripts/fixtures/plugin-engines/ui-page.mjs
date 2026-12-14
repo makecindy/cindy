@@ -6,6 +6,7 @@ export default {
   notCovered:
     'Engine processes, ACP sessions, task creation and sending, and the full composer and sidebar',
   cases: {
+    'byok-droid-effort': { about: 'Plugin-only enterprise BYOK model uses its catalog reasoning levels' },
     'byok-droid-ready': { about: 'Plugin-only BYOK model: direct engine selection, favorites and the engine options' },
     'byok-droid-not-installed': { about: 'Plugin-only BYOK model: missing Droid CLI and plugin settings action' },
     'byok-droid-not-signed-in': { about: 'BYOK model with a built-in engine: Droid sign-in guidance in the configuration flyout' },
@@ -53,6 +54,22 @@ export default {
         return;
       }
       await ui.capture('provider-group');
+      if (ui.case === 'byok-droid-effort') {
+        await first.hover();
+        await first.locator('[data-row-customize]').click();
+        const slider = page.getByRole('slider');
+        await slider.waitFor();
+        if (await slider.getAttribute('aria-valuetext') !== await ui.t('effortLevels.high')) {
+          throw new Error('The BYOK model must use its catalog default');
+        }
+        await ui.capture('byok-default-effort');
+        await slider.press('End');
+        if (await slider.getAttribute('aria-valuetext') !== await ui.t('effortLevels.max')) {
+          throw new Error('The BYOK model must accept another catalog level');
+        }
+        await ui.capture('byok-max-effort');
+        return;
+      }
       if (ui.case === 'byok-droid-not-signed-in') {
         const row = modelRows.filter({ has: page.getByText('Sonnet 5.5', { exact: true }) });
         await row.hover();
