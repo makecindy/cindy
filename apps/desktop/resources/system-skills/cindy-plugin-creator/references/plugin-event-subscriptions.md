@@ -47,6 +47,20 @@
 新建空白页和远程任务不提供此快照。切任务、停用或切账户后丢弃旧待投递快照。
 快照不会写入历史或参与发送裁决。处理异步结果时按 `sessionId` 和 `draftRevision` 核对是否仍适用。
 
+### 查询当前工具调用的上下文用量（Desktop）
+
+已批准并启用、声明了 `subscribe.topics: ["turn"]` 的插件，可以在处理 `tool-call` 时调用
+`await cindy.contextUsage({ callId: msg.callId })`。旧版请先检查 `typeof cindy.contextUsage === "function"`。
+宿主只查本实例当前调用绑定的会话，不接受会话 ID。无需 `control`、`history` 或请求正文权限。
+
+- `status: "available"` 时，`source: "codex-last-input"` 表示当前回合最近一次由 Codex 上报的输入 token 数（含缓存），
+  `usedTokens` 不含之后产生的输出。`sampledAt` 是宿主收到样本时的 Unix 毫秒时间。
+  只在 `windowTrusted: true` 时展示同次上报的 `contextWindow` 和 `percentage`（0–100）。不要用模型目录或累计用量补算。
+- `status: "waiting"` 表示当前线路还没有有效样本。两种成功结果都带不透明的 `routeGeneration`，只用于相等比较。
+  切换线路、代次变化、等待或失败时清除旧读数。调用结束后不能复用该调用号。
+- `ok: false` 时，`PERMISSION_DENIED` 表示绑定或授权无效，`UNAVAILABLE` 表示会话不可用，
+  `UNSUPPORTED` 表示当前引擎或远端没有提供可核实的样本。用量不代表支持压缩。
+
 ### 查询会话状态（Desktop）
 
 重启、错过归档事件或收到 `dropped` 后，电子脑可用 `cindy.sessionStates({ sessionIds })`
