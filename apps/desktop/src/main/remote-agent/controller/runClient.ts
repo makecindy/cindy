@@ -104,6 +104,13 @@ function isUnwrittenBackpressure(error: unknown): boolean {
   return transport instanceof DeviceLinkError && transport.code === 'BACKPRESSURE' && transport.inFlight === false;
 }
 
+function isWrittenLinkDisconnect(error: unknown): boolean {
+  if (!(error instanceof Error) || error.name === 'AbortError'
+    || (error as { code?: unknown }).code !== 'NOT_CONNECTED') return false;
+  const transport = error instanceof DeviceLinkError ? error : error.cause;
+  return transport instanceof DeviceLinkError && transport.code === 'NOT_CONNECTED' && transport.inFlight === true;
+}
+
 function isInvokeResultTimeout(error: unknown): error is Error {
   if (!(error instanceof Error) || error.name === 'AbortError') return false;
   const transport = error instanceof DeviceLinkError ? error : error.cause;
@@ -138,7 +145,7 @@ export class RemoteAgentRunClient implements PolledRun {
   private modelGeneration = 0;
   private pushing = 0;
   private answering = 0;
-  private readonly pendingCalls = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
+  private readonly pendingCalls = new Map<string, { resolve(value: unknown): void; reject(error: Error): void; resultReceived: boolean }>();
   private started: {
     resolve(handle: Record<string, unknown>): void;
     reject(error: Error): void;
@@ -355,9 +362,10 @@ export class RemoteAgentRunClient implements PolledRun {
         assertScheduledModelCurrent();
       }
     };
-    const result = new Promise<unknown>((resolve, reject) => {
-      this.pendingCalls.set(callId, { resolve, reject });
-    });
+    const receipt = Promise.withResolvers<unknown>();
+    const pending = { ...receipt, resultReceived: false };
+    this.pendingCalls.set(callId, pending);
+    const result = receipt.promise;
     void result.catch(() => undefined);
     try {
       const payload = await this.payload(args, this.newId(), requireActive);
@@ -397,6 +405,7 @@ export class RemoteAgentRunClient implements PolledRun {
       try {
         await delivered;
       } catch (error) {
+        if (pending.resultReceived && isWrittenLinkDisconnect(error)) return await result;
         if (!isInvokeResultTimeout(error)) throw error;
         return await waitForStreamResult(result, error, signal);
       }
@@ -537,6 +546,7 @@ export class RemoteAgentRunClient implements PolledRun {
         const pending = this.pendingCalls.get(item.callId);
         if (!pending) return;
         this.pendingCalls.delete(item.callId);
+        pending.resultReceived = true;
         if (item.ok) pending.resolve(item.value);
         else pending.reject(new RemoteAgentRemoteError(item.error));
         return;
@@ -637,7 +647,9 @@ export function remoteAgentLinkError(error: { code?: string; message?: string } 
   const context = target ? `\nrequestedTarget=${shortDeviceRef(target)}; channel=${REMOTE_AGENT_CHANNEL}` : '';
   const wrapped = new Error(
     keepRemoteError ? message : `[${displayCode ?? 'REMOTE_AGENT_UNAVAILABLE'}] ${diagnostic}${context}`,
-    error instanceof DeviceLinkError && error.inFlight === false ? { cause: error } : undefined,
+    error instanceof DeviceLinkError && (error.inFlight === false || isWrittenLinkDisconnect(error))
+      ? { cause: error }
+      : undefined,
   );
   return typeof code === 'string' ? Object.assign(wrapped, { code }) : wrapped;
 }

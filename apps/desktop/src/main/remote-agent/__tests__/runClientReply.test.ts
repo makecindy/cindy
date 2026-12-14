@@ -396,6 +396,48 @@ describe('RemoteAgentRunClient slow payload delivery', () => {
     },
   );
 
+  it.each(['accepted', 'rejected', 'missing', 'different-call', 'unwritten', 'access-denied'] as const)(
+    'retains only the received business result after a written link disconnect (%s)', async scenario => {
+      vi.useFakeTimers();
+      const callId = randomUUID();
+      const transport = vi.fn(async (_device: string, _channel: string, args: unknown[]) => {
+        const request = parseRemoteAgentRequest(args[0]);
+        expect(request).toMatchObject({ op: 'call', method: 'send', callId });
+        if (scenario !== 'missing') {
+          const receivedId = scenario === 'different-call' ? randomUUID() : callId;
+          const item = scenario === 'rejected'
+            ? { t: 'result', callId, ok: false, error: { code: 'TURN_DISPATCH_REJECTED', message: 'task not ready' } }
+            : { t: 'result', callId: receivedId, ok: true, value: 'accepted' };
+          client.onData(Buffer.from(JSON.stringify(item) + '\n'), false);
+        }
+        throw Object.assign(
+          new DeviceLinkError(scenario === 'access-denied' ? 'ACCESS_REVOKED' : 'NOT_CONNECTED', 'relay connection lost'),
+          { inFlight: scenario !== 'unwritten' },
+        );
+      });
+      const client = new RemoteAgentRunClient(randomUUID(), {
+        invoke: remoteAgentInvoker('host', transport), unregister() {},
+      } as unknown as RemoteAgentPoller, {
+        onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+        onRequest: async () => ({ type: 'callback', value: null }),
+      }, randomUUID);
+      try {
+        const result = client.callWithId(callId, 'send', ['hello']);
+        if (scenario === 'accepted') await expect(result).resolves.toBe('accepted');
+        else if (scenario === 'rejected') {
+          await expect(result).rejects.toMatchObject({ info: { code: 'TURN_DISPATCH_REJECTED' }, message: 'task not ready' });
+        } else {
+          await expect(result).rejects.toMatchObject({ code: scenario === 'access-denied' ? 'ACCESS_REVOKED' : 'NOT_CONNECTED' });
+        }
+        expect(transport).toHaveBeenCalledOnce();
+        expect(client.hasPendingWork).toBe(false);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        client.abandon('fixture-complete');
+      }
+    },
+  );
+
   it('rejects a preparing call on close without an unhandled internal result', async () => {
     const invoke = vi.fn(async () => ({}));
     const client = new RemoteAgentRunClient(randomUUID(), {
