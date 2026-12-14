@@ -232,7 +232,9 @@ export function createRemoteSessionOpener(deps: {
             asyncBaseRepo = preflight.baseRepo;
           } else {
             const prepared = await runCancellableHandoffWorktree(
-              () => deps.prepareWorktree(id, workingDir!, baseRef, signal),
+              () => signal
+                ? deps.prepareWorktree(id, workingDir!, baseRef, signal)
+                : deps.prepareWorktree(id, workingDir!, baseRef),
               signal,
               (late) => deps.discardWorktree(id, late.path, assertOwner),
             );

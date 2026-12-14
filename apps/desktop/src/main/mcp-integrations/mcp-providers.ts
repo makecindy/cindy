@@ -258,9 +258,15 @@ import { createDesktopCompleteSessionsHandler, createDesktopOpenSessionHandler }
 import { createRemoteSessionsPatcher, createRemoteSessionsSnoozeSetter, createRemoteSessionsStatusSetter, remoteSessionMutationFailure } from './sessionStatusRemote.js';
 import { DeviceLinkError, DL_SESSION_HANDOFF_CHANNEL } from '@cindy/device-link';
 
-const desktopSendToSessionCreateDeduplicator = createSendToSessionCreateDeduplicator({
-  getScopeKey: () => activeOwnerScopeKey(),
-});
+let desktopSendToSessionCreateDeduplicator: ReturnType<typeof createSendToSessionCreateDeduplicator> | null = null;
+function getDesktopSendToSessionCreateDeduplicator() {
+  if (!desktopSendToSessionCreateDeduplicator) {
+    desktopSendToSessionCreateDeduplicator = createSendToSessionCreateDeduplicator({
+      getScopeKey: () => activeOwnerScopeKey(),
+    });
+  }
+  return desktopSendToSessionCreateDeduplicator;
+}
 import { asWechatIlinkError } from '@cindy/wechat-ilink';
 import { MAKER_INVOKE } from '../maker-ipc/channels.js';
 import { isCindyLearnSkillEnabled } from '../skillhub/activationPreferences.js';
@@ -2064,7 +2070,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       sendToSharedTask: runAgentDispatchAsOwner(params => params.context.sessionId,
         createSharedTaskDelivery({ ...sharedTaskCallerAccess, invoke: deps.invokeRemote, assertActionCurrent: assertTaskActionCurrent })),
       supportsFileHandoff: true,
-      sendToSessionCreateDeduplicator: desktopSendToSessionCreateDeduplicator,
+      sendToSessionCreateDeduplicator: getDesktopSendToSessionCreateDeduplicator(),
       sendToSession: guardSharedTaskDispatch(params => params.dispatcherSessionId, async ({
         filePaths,
         expiresAtMs,
