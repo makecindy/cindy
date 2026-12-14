@@ -24,10 +24,12 @@ import {
   readContributionInstallation,
   releasePreparedContribution,
 } from '../plugin-contributions/prepared.js';
+import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
+import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { putLocalFile } from './putObject.js';
 import type { PluginPublisherConfirmBridge } from './confirmBridge.js';
 import type { PluginPublisherSourceBinding } from './orchestrator.js';
-import { createPluginPublisherRuntime, type PublisherRequester } from './publisherRuntimeCore.js';
+import { PLUGIN_PUBLISHER_CONFIRM_CHANNEL, createPluginPublisherRuntime, type PublisherRequester } from './publisherRuntimeCore.js';
 
 export {
   PLUGIN_PUBLISHER_CONFIRM_CHANNEL,
@@ -111,8 +113,21 @@ export function startPluginPublish(
   requester: WebContents | null = null,
   sourceBinding?: PluginPublisherSourceBinding,
   audienceHint?: PublisherAudienceHint,
+  task?: { sessionId: string; isCurrent(): boolean },
 ) {
-  return runtime.startPluginPublish(filePath, requester ? requesterFor(requester) : null, sourceBinding, audienceHint);
+  return runtime.startPluginPublish(filePath, requester ? requesterFor(requester) : null, sourceBinding, audienceHint, task && {
+    ...task,
+    mobile: ownerStamp => ({
+      sessionId: task.sessionId,
+      show: request => tapWindowBroadcast(MAKER_PUSH.INTERACTION_REQUEST,
+        { sessionId: task.sessionId, request, publisherConfirmation: true }, ownerStamp),
+      dismiss: requestId => {
+        sendToTrustedAppWindows(PLUGIN_PUBLISHER_CONFIRM_CHANNEL, { dismissed: requestId });
+        tapWindowBroadcast(MAKER_PUSH.INTERACTION_DISMISSED,
+          { sessionId: task.sessionId, requestId, reason: 'resolved', publisherConfirmation: true }, ownerStamp);
+      },
+    }),
+  });
 }
 
 export async function startInstalledPluginPublish(

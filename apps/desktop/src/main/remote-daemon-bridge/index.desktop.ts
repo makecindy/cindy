@@ -502,13 +502,18 @@ export function syncEdgeConfigToRemoteDaemon(config: RemoteDaemonEdgeConfig | nu
 }
 
 export async function revokeRemoteDaemonEdge(reason: RemoteDaemonEdgeRevokeReason): Promise<void> {
-  if (!activeClient) return;
+  const client = activeClient;
+  if (!client) return;
   try {
-    await activeClient.revokeEdgeAndWait(reason);
+    const receipt = await client.revokeEdgeAndWait(reason, { receipt: true });
+    if (receipt.status !== 'confirmed') {
+      log.warn('remote daemon edge revocation not confirmed', { trigger: reason, ...receipt });
+      return;
+    }
+    if (activeClient === client) activeEdgeState = null;
   } catch {
-    activeClient.revokeEdge(reason);
+    log.warn('remote daemon edge revocation failed', { reason });
   }
-  activeEdgeState = null;
 }
 
 export function sendPushViaRemoteDaemon(

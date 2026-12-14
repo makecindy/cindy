@@ -1263,9 +1263,15 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       metaModel: 'plugin-model', prepareModelPreferences, admitPluginEngine,
     });
     const ctx = createFireContext();
+    if (busy) ctx.sleepCatchUpPlannedAt = ctx.firedAt - 90_000;
     const outcome = runner.fire(heartbeatSchedule(), ctx).then(result => ({ result }), error => ({ error }));
     await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
     expect(queue.enqueueCalls[0]).toMatchObject({ sessionId: SESSION_ID, persistedContent: 'PR #971 heartbeat prompt' });
+    if (busy) {
+      expect(queue.enqueueCalls[0].text).toContain('started 90 seconds late.');
+    } else {
+      expect(queue.enqueueCalls[0].text).not.toContain('Catch-up after computer sleep');
+    }
     await queue.accept();
     await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
     h.emit({ type: 'done', data: {} });

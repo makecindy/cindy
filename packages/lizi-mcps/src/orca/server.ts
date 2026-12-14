@@ -214,6 +214,7 @@ export interface OrcaMcpDeps extends WorkerBatchContext, OrcaRosterReceipt {
 }
 
 export interface OrcaWorkspaceInfo {
+  remote_worker_default?: import('@cindy/maker-shared/orca-team').OrcaRemoteWorkerDefault;
   workflow: {
     workflow_id: string;
     lead_session_id: string;
@@ -348,7 +349,7 @@ function registerOrcaDiagnosticTools(
     name: 'get_workspace_info',
     category: 'control',
     description:
-      'List the current Orca workflow and worker sessions, including whether each worker queue is paused. owns_worktree is true only for a Worker-owned checkout recycled on archive; worktree then includes its path and branch. Inheriting the Lead directory does not grant ownership. execution_devices lists other same-account computers a worker can run on (pass device_id as create_worker.execution_device_id only when supported=true); workers running on another computer carry execution_device.',
+      'List the current Orca workflow and worker sessions, including whether each worker queue is paused. owns_worktree is true only for a Worker-owned checkout recycled on archive; worktree then includes its path and branch. Inheriting the Lead directory does not grant ownership. execution_devices lists other same-account computers a worker can run on (pass device_id as create_worker.execution_device_id only when supported=true); workers running on another computer carry execution_device. When present, remote_worker_default is the user’s preferred model and effort for new workers on those computers.',
     inputShape: {},
     handler: async () => {
       const ctx = resolveLeadSessionContext(getSessionContext);
@@ -366,6 +367,12 @@ function registerOrcaDiagnosticTools(
         worker_count: result.worker_count,
         workers: result.workers,
         ...(result.execution_devices ? { execution_devices: result.execution_devices } : {}),
+        ...(result.remote_worker_default ? { remote_worker_default: {
+          agent: result.remote_worker_default.agent,
+          model: result.remote_worker_default.model,
+          effort: result.remote_worker_default.effort ?? null,
+          ...(result.remote_worker_default.providerId ? { provider_id: result.remote_worker_default.providerId } : {}),
+        } } : {}),
       });
     },
   });

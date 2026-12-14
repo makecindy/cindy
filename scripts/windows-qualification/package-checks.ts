@@ -51,7 +51,7 @@ export function verifySignatures(rows: Signature[], permitted: Publisher[]) {
       p.subject === s.subject && p.fingerprint.toLowerCase() === s.fingerprint.toLowerCase()), 'unapproved-publisher');
   }
 }
-function inventoryOnlyAllowed(entry: Entry) {
+export function inventoryOnlyAllowed(entry: Entry) {
   const runtimeDll = /^(?:ffmpeg|d3dcompiler_47|dxil|dxcompiler|libEGL|libGLESv2|vk_swiftshader|vulkan-1|chrome_elf)\.dll$/i;
   const desktop = entry.area === 'installed' || entry.area === 'update';
   const hostRuntime = /^resources\/(?:credential-runtime|chromium)\/([^/]+)$/.exec(entry.path);

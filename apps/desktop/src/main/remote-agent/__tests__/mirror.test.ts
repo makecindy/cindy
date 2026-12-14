@@ -973,4 +973,122 @@ describe('shadow on the other computer', () => {
       host.dispose();
     }
   });
+
+  it('re-arms manifest batching during hosted send turns and records link progress for synthetic replies', async () => {
+    const project = path.join(root, 'turn-batch-project');
+    fs.mkdirSync(path.join(project, '.agents', 'skills', 's1'), { recursive: true });
+    let hostInput!: HostedStartInput;
+    let stop!: () => void;
+    const stopped = new Promise<void>((resolve) => { stop = resolve; });
+    let sendEntered!: () => void;
+    const sendStarted = new Promise<void>((resolve) => { sendEntered = resolve; });
+    let releaseSend!: () => void;
+    const sendGate = new Promise<void>((resolve) => { releaseSend = resolve; });
+    let clock = 10_000;
+    const host = createRemoteAgentHost({
+      now: () => clock,
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        hostInput = input;
+        return {
+          ...idleHandle(input),
+          async send() {
+            sendEntered();
+            await sendGate;
+          },
+          async close() { stop(); },
+          events: () => ({
+            [Symbol.asyncIterator]: (): AsyncIterator<AgentEvent> => ({
+              next: async () => {
+                await stopped;
+                return { done: true, value: undefined };
+              },
+            }),
+          }),
+        };
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: path.join(root, 'host-turn-batch'),
+    });
+    const forwarded: Array<{ runId: string; connId: string; rpc: { id: string | number; method: string; params?: { path?: string } } }> = [];
+    const handle = await startRemoteAgentSession('claude-code', {
+      sessionId: 'turn-batch-session',
+      workingDir: project,
+      model: 'claude-opus',
+      permissionMode: 'default',
+    }, {
+      invoke: async (args) => {
+        const request = JSON.parse(JSON.stringify(args[0])) as { op: string };
+        if (request.op === 'push') return {};
+        const result = JSON.parse(JSON.stringify(await host.handle('controller-1', request) ?? null)) as { runs?: Array<{ runId: string; data?: string }> } | null;
+        for (const run of request.op === 'poll' ? result?.runs ?? [] : []) {
+          for (const line of Buffer.from(run.data ?? '', 'base64').toString('utf8').split('\n').filter(Boolean)) {
+            const item = JSON.parse(line) as { t?: string; kind?: string; connId?: string; data?: string };
+            if (item.t === 'ws' && item.kind === 'message' && item.connId && item.data) {
+              forwarded.push({ runId: run.runId, connId: item.connId, rpc: JSON.parse(item.data) });
+            }
+          }
+        }
+        return result;
+      },
+      rgPath: RG,
+      prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+      collectProjectFiles: async () => [],
+      collectAncestorMarkers,
+      isGitRepo: async () => false,
+      newId: randomUUID,
+    });
+    const ws = new WebSocket(`${hostInput.tunnel.url.replace(/^http/, 'ws')}/ws/exec-server`, {
+      headers: { authorization: `Bearer ${hostInput.tunnel.token}` },
+    });
+    const replies = new Map<number, { error?: { code?: number } }>();
+    ws.on('message', (data) => {
+      const message = JSON.parse(String(data)) as { id: number; error?: { code?: number } };
+      replies.set(message.id, message);
+    });
+    await once(ws, 'open');
+    let pushSeq = 1;
+    const pushReply = async (runId: string, connId: string, id: string | number) => {
+      await host.handle('controller-1', {
+        op: 'push',
+        runId,
+        seq: pushSeq++,
+        frames: [{ connId, kind: 'message', data: JSON.stringify({ id, error: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'missing' } }) }],
+      });
+    };
+    try {
+      const skillDir = path.join(hostInput.shadowDir, '.agents', 'skills', 's1');
+      const primaryUri = pathToFileURL(path.join(skillDir, '.codex-plugin', 'plugin.json')).href;
+      const siblingUri = pathToFileURL(path.join(skillDir, '.claude-plugin', 'plugin.json')).href;
+      const sendPromise = handle.send({ type: 'user', content: 'start turn' });
+      await sendStarted;
+      ws.send(JSON.stringify({ id: 1, method: 'fs/getMetadata', params: { path: primaryUri, sandbox: null } }));
+      await vi.waitFor(() => {
+        expect(forwarded.some((item) => typeof item.rpc.id === 'string' && item.rpc.id.startsWith('cindy-startup-') && item.rpc.params?.path === siblingUri)).toBe(true);
+      });
+      const siblingForward = forwarded.find((item) => typeof item.rpc.id === 'string' && item.rpc.params?.path === siblingUri)!;
+      const primaryForward = forwarded.find((item) => typeof item.rpc.id === 'string' && item.rpc.params?.path === primaryUri)!;
+      const activityBefore = hostInput.tunnel.linkActivity?.().lastActivityAt ?? 0;
+      clock += 5_000;
+      await pushReply(siblingForward.runId, siblingForward.connId, siblingForward.rpc.id);
+      expect(hostInput.tunnel.linkActivity?.().lastActivityAt).toBe(clock);
+      expect(hostInput.tunnel.linkActivity?.().lastActivityAt).toBeGreaterThan(activityBefore);
+      expect(replies.has(1)).toBe(false);
+      await pushReply(primaryForward.runId, primaryForward.connId, primaryForward.rpc.id);
+      await vi.waitFor(() => expect(replies.get(1)?.error?.code).toBe(EXEC_SERVER_NOT_FOUND_CODE));
+      ws.send(JSON.stringify({ id: 2, method: 'fs/getMetadata', params: { path: siblingUri, sandbox: null } }));
+      await vi.waitFor(() => expect(replies.get(2)?.error?.code).toBe(EXEC_SERVER_NOT_FOUND_CODE));
+      releaseSend();
+      await sendPromise;
+      ws.send(JSON.stringify({ id: 3, method: 'fs/getMetadata', params: { path: siblingUri, sandbox: null } }));
+      await vi.waitFor(() => expect(forwarded.some((item) => item.rpc.id === 3)).toBe(true));
+    } finally {
+      releaseSend();
+      ws.close();
+      await handle.close({ reason: 'navigation' });
+      host.dispose();
+    }
+  });
 });
