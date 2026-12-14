@@ -161,6 +161,24 @@ describe('classifyNetworkRecoveryReason', () => {
         isOffline: true,
       }),
     ).toBe('network');
+    expect(
+      classifyNetworkRecoveryReason({
+        code: 'LAZY_CREATE_FAILED',
+        message: '[REMOTE_AGENT_TIMEOUT] [INVOKE_TIMEOUT] no link-accept within 30000ms after first socket write',
+      }),
+    ).toBe('remote-device');
+    expect(
+      classifyNetworkRecoveryReason({
+        reason: 'REHYDRATE_FAILED',
+        message: 'no link-accept within 30000ms after first socket write',
+      }),
+    ).toBe('remote-device');
+    expect(
+      classifyNetworkRecoveryReason({
+        code: 'LAZY_CREATE_FAILED',
+        message: '[REMOTE_AGENT_TIMEOUT] [INVOKE_TIMEOUT] no invoke-result within 30000ms after first socket write',
+      }),
+    ).toBeNull();
   });
 
   it('rejects auth, billing, 4xx, usage-limit, safety, oauth-pool, and online model-selection errors', () => {

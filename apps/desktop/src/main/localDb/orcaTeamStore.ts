@@ -77,6 +77,7 @@ export interface OrcaWorkerRecord {
   idleSince: string | null;
   createdAt: string;
   updatedAt: string;
+  archived?: boolean;
   bot?: OrcaWorkerBotIdentity;
   session: {
     id: string;
@@ -623,6 +624,46 @@ export async function listWorkersByLeads(
   return grouped;
 }
 
+export async function listWorkersByTeamIncludingArchived(
+  teamId: string,
+): Promise<OrcaWorkerRecord[]> {
+  const db = getDbClient().drizzle;
+  const rows = await db
+    .select({
+      worker: orcaWorkers,
+      team: orcaTeams,
+      session: sessions,
+      botLinkRole: botSessionLinks.role,
+      botId: botProfiles.id,
+      botName: botProfiles.displayName,
+      botAvatar: botProfiles.avatar,
+      botAvatarColor: botProfiles.avatarColor,
+      botStatus: botProfiles.status,
+    })
+    .from(orcaWorkers)
+    .innerJoin(orcaTeams, eq(orcaTeams.id, orcaWorkers.teamId))
+    .innerJoin(sessions, eq(sessions.id, orcaWorkers.sessionId))
+    .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, orcaWorkers.sessionId))
+    .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+    .where(and(
+      eq(orcaWorkers.teamId, teamId),
+      inArray(sessions.status, ['active', 'archived']),
+    ))
+    .orderBy(desc(orcaWorkers.createdAt));
+  return rows.map((row) => {
+    const bot: OrcaWorkerBotIdentity | undefined =
+      row.botLinkRole === 'collab' && row.botId && row.botName && row.botStatus !== 'deleting'
+        ? {
+            id: row.botId,
+            name: row.botName,
+            avatar: row.botAvatar ?? '🤖',
+            avatarColor: row.botAvatarColor ?? 'violet',
+          }
+        : undefined;
+    return workerToRecord(row.worker, row.team, row.session, bot);
+  });
+}
+
 export async function linkBotToCollabSession(
   botId: string,
   sessionId: string,
@@ -1082,6 +1123,7 @@ function workerToRecord(
     idleSince: msToIso(worker.idleSince),
     createdAt: new Date(worker.createdAt).toISOString(),
     updatedAt: new Date(worker.updatedAt).toISOString(),
+    ...(session.status === 'archived' ? { archived: true } : {}),
     ...(resolvedBot ? { bot: resolvedBot } : {}),
     session: {
       id: session.id,
