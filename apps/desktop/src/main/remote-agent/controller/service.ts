@@ -848,6 +848,9 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         onReadRestored: (runId: string) => deps.onRemoteReadRestored?.(sessionId, runId),
       }),
       recoverSharedReconnect: shared && target === input.deviceId,
+      sendDiagnosticHop: shared
+        ? (selectedDirectRoute ? 'local-to-executor' : 'local-to-host')
+        : undefined,
       canRecoverAuthorization: () => canRecoverAuthorization?.() ?? false,
       reconnectAuthorization: (isCurrent, options) => reconnectAuthorization?.(isCurrent, options) ?? Promise.resolve(),
       onTaskGrantRenewable: (renewable) => { grantRenewable = renewable; },

@@ -1,10 +1,13 @@
 {
   "profileHandover": {
-    "WRITER_RESTART_REQUIRED": "请完全退出旧版 Cindy。如果仍无法切换，请重启电脑后重试。",
+    "WRITER_RESTART_REQUIRED": "系统已记录交接状态。请重启电脑一次，再启动 Cindy 后台服务。若已重启，请将下方代码发给支持团队，无需再次重启。",
     "WRITER_UPGRADE_REQUIRED": "请更新 Cindy，再重新打开这份资料。",
     "HOST_PROFILE_ADOPTED": "这份资料已切换到本机 Cindy 后台服务。请关闭旧版桌面，打开新版 Cindy 客户端。",
-    "WRITER_STILL_RUNNING": "其他 Cindy 进程正在使用这份资料。请完全退出后重试。",
-    "HANDOVER_UNVERIFIED": "无法核实资料交接。请关闭旧版 Cindy，核对资料目录后重试。"
+    "WRITER_STILL_RUNNING": "旧版或另一个 Cindy 进程仍在使用这份资料。请完全退出旧版和其他实例，包括托盘中的程序，再试一次。",
+    "HANDOVER_UNVERIFIED": "无法确认资料目录或后台服务的身份。请保留原文件，核对资料位置，并将下方代码发给支持团队。",
+    "HOST_OFFLINE": "未连接到 Cindy 后台服务。请启动本机的 Cindy 后台服务，再打开 Cindy。",
+    "HOST_BUSY": "Cindy 后台服务正在启动或忙碌。请稍候再试，若仍无响应，请将下方代码发给支持团队。",
+    "HANDOVER_PENDING": "资料切换尚未完成。请启动相同或更高版本的 Cindy 后台服务继续切换。请勿退回旧版或手动删除文件。"
   },
   "antigravityVerification": {
     "title": "Google 账号需要验证",
