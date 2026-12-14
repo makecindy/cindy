@@ -1084,27 +1084,6 @@ function smartSubagentRouteFromHeaders(
   return route;
 }
 
-function subagentRouteForWebSocketUpgrade(
-  headers: Readonly<Record<string, string>>,
-): CodexSubagentRouteSnapshot | undefined {
-  const registeredRoute = subagentRouteFromHeaders(headers);
-  if (registeredRoute) return registeredRoute;
-  if (!isCollabSpawnRequest(headers)) return undefined;
-
-  const parentThreadId = headerValue(headers, 'x-codex-parent-thread-id');
-  if (!parentThreadId) return undefined;
-  const inheritedRoute = subagentRouteByThread.get(parentThreadId)
-    ?? subagentRouteByParentThread.get(parentThreadId);
-  if (!inheritedRoute) return undefined;
-
-  const childThreadId = headerValue(headers, 'thread-id');
-  if (childThreadId) {
-    registerChildThread(parentThreadId, childThreadId);
-    return subagentRouteByThread.get(childThreadId) ?? inheritedRoute;
-  }
-  return inheritedRoute;
-}
-
 function providerContextForRequest(
   headers: Readonly<Record<string, string>>,
   requestModel: string,
@@ -4203,6 +4182,28 @@ async function createCodexProxyHandle(
     }
     forgetProvenWsThread(headers);
   };
+  const nativeCollabSession = (headers: Readonly<Record<string, string>>): string | undefined => {
+    const child = headerValue(headers, 'thread-id');
+    const sessionId = threadToSession.get(child);
+    if (!sessionId || guestProviderId || httpRecoveryReasonByThread.has(child)) return;
+    const root = sessionToThread.get(sessionId);
+    const parent = headerValue(headers, 'x-codex-parent-thread-id') || root;
+    if (!root || !parent || child === parent || child === root || threadToSession.get(parent) !== sessionId) return;
+    if ((frozenAuthInjection ?? getCodexProxyAuthInjection()) !== 'oauth-bearer'
+      || !isOpenAiSubscriptionProviderId(getSessionProvider(sessionId)) || readPoolSessionExecution(sessionId)
+      || guestProviderRouteForSession(sessionId) || hasHostedSessionModelAccess(sessionId)
+      || hostedWebSocketSessionIds.has(sessionId) || wasHostedSessionModelAccessRevoked(sessionId)
+      || wsAccessFallbackBySession.has(sessionId)) return;
+    if (subagentRouteByThread.has(child) || smartSubagentRoutesByThread.has(child)
+      || subagentRouteByThread.has(parent) || smartSubagentRoutesByThread.has(parent)
+      || subagentRouteByParentThread.has(root) || smartSubagentRoutesByParentThread.has(root)) return;
+    try {
+      if (getSessionSubscriptionAccount(sessionId)?.sharedProviderId) return;
+    } catch {
+      return;
+    }
+    return sessionId;
+  };
   const canUseGuestWebSocket = (headers: Readonly<Record<string, string>>): boolean => {
     if ((frozenAuthInjection ?? getCodexProxyAuthInjection()) !== 'oauth-bearer') return false;
     if (!guestProviderId || !guestSessionId) return false;
@@ -4246,6 +4247,7 @@ async function createCodexProxyHandle(
     return isOpenAiSubscriptionProviderId(explicitProviderId);
   };
   type BoundWebSocketAccess =
+    | { kind: 'collab'; attached: () => boolean; current: (model: string) => boolean }
     | { kind: 'guest'; binding: NonNullable<ReturnType<typeof captureGuestProviderRoute>> }
     | {
         kind: 'hosted';
@@ -4268,7 +4270,15 @@ async function createCodexProxyHandle(
         let authorizedGuestModel: string | null = null;
         let fallbackSessionId: string | null = guestSessionId ?? null;
         let revalidateAfterFit: (() => boolean | Promise<boolean>) | undefined;
-        if (guestProviderId) {
+        if (bound?.kind === 'collab') {
+          const model = isPlainObject(body) && typeof body.model === 'string' ? body.model.trim() : '';
+          if ((!model && !(isPlainObject(body) && isWebSocketCancelFrame(body)))
+            || gatewayProviderIdForRewrittenModel(model) || !bound.current(model)) {
+            forgetProvenWsThread(ctx.headers);
+            throw new Error('CODEX_WEBSOCKET_COLLAB_ROUTE_CHANGED');
+          }
+          revalidateAfterFit = () => bound.current(model);
+        } else if (guestProviderId) {
           const activeGuest = bound?.kind === 'guest'
             ? bound.binding
             : (guestSessionId ? captureGuestProviderRoute(guestSessionId) : null);
@@ -4392,6 +4402,9 @@ async function createCodexProxyHandle(
           const lateRestricted = restrictSubscriptionRequest(fittedParsed, fastSessionId, fastProviderId);
           if (lateRestricted !== null) fitted = Buffer.from(JSON.stringify(lateRestricted));
         }
+        if (bound?.kind === 'collab' && isPlainObject(body) && typeof body.model === 'string') {
+          recordObservedSubagentIdentity(ctx.headers, body.model, observedReasoningEffort(body));
+        }
         if (authorizedGuestModel && guestSessionId) {
           const recorder = captureGuestRequestUsage(guestSessionId, authorizedGuestModel);
           if (recorder) {
@@ -4402,6 +4415,7 @@ async function createCodexProxyHandle(
         return fitted;
       },
       (message) => {
+        if (bound?.kind === 'collab' && !bound.attached()) return;
         observeInboundWebSocketCapacity(wsThreadId, message);
         observeInboundWebSocketUsage(ctx.headers, wsThreadId, message);
         if (guestSessionId && pendingGuestUsageRecorders.length > 0
@@ -4529,6 +4543,23 @@ async function createCodexProxyHandle(
           signal,
           authorize: () => alive && captured.isCurrent() && canUseGuestWebSocket(ctx.headers),
           transforms: () => buildWebSocketTransforms(ctx, { kind: 'guest', binding: captured }),
+        };
+      }
+      if (isCollabSpawnRequest(ctx.headers)) {
+        const sessionId = nativeCollabSession(ctx.headers);
+        if (!sessionId) return rejectPrepared();
+        const accountSignal = getSessionSubscriptionAccountSignal(sessionId);
+        const signals = [proxyAliveAbort.signal, getSessionProviderSignal(sessionId)];
+        if (accountSignal) signals.push(accountSignal);
+        const signal = AbortSignal.any(signals);
+        const child = headerValue(ctx.headers, 'thread-id');
+        const attached = () => alive && !signal.aborted && threadToSession.get(child) === sessionId
+          && getSessionSubscriptionAccountSignal(sessionId) === accountSignal;
+        const current = (model: string) => attached() && nativeCollabSession(ctx.headers) === sessionId
+          && !resolvePendingSessionRouteDecision(sessionId, model);
+        return {
+          headers: baseHeaders, signal, authorize: attached,
+          transforms: () => buildWebSocketTransforms(ctx, { kind: 'collab', attached, current }),
         };
       }
       const sessionId = sessionIdFromHeaders(ctx.headers);
@@ -4703,17 +4734,10 @@ async function createCodexProxyHandle(
         return null;
       }
       if (isCollabSpawnRequest(headers)) {
-        const subagentRoute = subagentRouteForWebSocketUpgrade(headers);
-        log.info('codex websocket declined for subagent HTTP routing', {
-          threadId,
-          ...(subagentRoute
-            ? {
-                providerId: subagentRoute.providerId,
-                catalogModel: subagentRoute.catalogModel,
-              }
-            : {}),
-        });
-        return null;
+        if (guestProviderId) return null;
+        const parent = headerValue(headers, 'x-codex-parent-thread-id');
+        if (parent && !registerChildThread(parent, headerValue(headers, 'thread-id'))) return null;
+        return nativeCollabSession(headers) ? CODEX_OAUTH_UPSTREAM : null;
       }
       if (guestProviderId) {
         return canUseGuestWebSocket(headers) ? CODEX_OAUTH_UPSTREAM : null;

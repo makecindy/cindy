@@ -367,7 +367,7 @@ describe('Codex proxy guard for shared-provider guests', () => {
   });
 });
 
-describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OAuth sessions', () => {
+describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', () => {
   const cleanups: Array<() => Promise<void> | void> = [];
 
   afterEach(async () => {
@@ -691,6 +691,138 @@ describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OA
     await Promise.all([clientClosed, upstreamClosed]);
 
     await expectUpgradeStatus(wsUrl(endpoint), { 'thread-id': threadId }, 426);
+  });
+
+  const collabHeaders = {
+    'thread-id': 'native-child',
+    'x-openai-subagent': 'collab_spawn',
+    'x-codex-parent-thread-id': 'native-root',
+  };
+
+  it('keeps full and incremental native collab frames on one socket and observes the child model', async () => {
+    const upstream = await startLoopbackWsUpstream();
+    const host = createLiveCodexHost({ upstreamUrl: upstream.url, fastAllowed: () => false });
+    host.setCodexProxyAuthInjection('oauth-bearer');
+    setSessionProvider('native-session', 'openai');
+    host.registerComposed('native-session', 'native-root', 'prompt');
+    await host.ensureCodexProxyReady();
+    const client = await openClientWs(wsUrl(host.getCodexProxyEndpoint()), collabHeaders);
+    const request = { type: 'response.create', model: 'gpt-5.5', service_tier: 'priority', reasoning: { effort: 'high' } };
+    const first = await sendAndReceiveJson(client, { ...request, input: [{ role: 'user', content: 'hello' }] });
+    expect(first.type).toBe('response.completed');
+    expect(host.getObservedCodexSubagentIdentity('native-child')).toEqual({ model: 'gpt-5.5', reasoningEffort: 'high' });
+    expect(host.getObservedCodexSubagentIdentity('native-root')).toBeUndefined();
+    const input = [{ type: 'function_call_output', call_id: 'call_1', output: 'result' }];
+    const second = await sendAndReceiveJson(client, { ...request, input, previous_response_id: 'resp_1' });
+    expect(second.type).toBe('response.completed');
+    expect(upstream.upstreamSockets.size).toBe(1);
+    expect(upstream.received).toMatchObject([
+      { model: 'gpt-5.5', service_tier: 'default' },
+      { previous_response_id: 'resp_1', input, service_tier: 'default' },
+    ]);
+    const closed = once(client, 'close');
+    setSessionProvider('native-session', 'other');
+    await closed;
+    await expectUpgradeStatus(wsUrl(host.getCodexProxyEndpoint()), collabHeaders, 426);
+  });
+
+  it('keeps unverified and separately routed children on HTTP', async () => {
+    const upstream = await startLoopbackWsUpstream();
+    const host = createLiveCodexHost({ upstreamUrl: upstream.url });
+    host.setCodexProxyAuthInjection('oauth-bearer');
+    await host.ensureCodexProxyReady();
+    const url = wsUrl(host.getCodexProxyEndpoint());
+    await expectUpgradeStatus(url, collabHeaders, 426);
+    setSessionProvider('native-session', 'openai');
+    host.registerComposed('native-session', 'native-root', 'prompt');
+    host.registerComposed('other-session', 'other-root', 'prompt');
+    await expectUpgradeStatus(url, { ...collabHeaders, 'thread-id': 'other-root' }, 426);
+    await expectUpgradeStatus(url, { ...collabHeaders, 'thread-id': 'native-root' }, 426);
+    const releasePool = bindPoolExecutionRoute('native-session', {
+      providerId: 'openai', connectionId: 'api-key', captureTurnRejection: () => undefined, assertCurrent: () => {},
+    });
+    cleanups.push(releasePool);
+    await expectUpgradeStatus(url, { ...collabHeaders, 'thread-id': 'pool-child' }, 426);
+    releasePool();
+    const route = { providerId: 'xd', catalogModel: 'routed', reasoningEffort: null };
+    host.registerComposed('native-session', 'native-root', 'prompt', { smartSubagentRoutes: [route] });
+    await expectUpgradeStatus(url, collabHeaders, 426);
+    host.registerComposed('native-session', 'native-root', 'prompt', { subagentRoute: route });
+    await expectUpgradeStatus(url, { ...collabHeaders, 'thread-id': 'forced-child' }, 426);
+    const hosted = bindHostedSessionProvider('hosted-session', 'openai', () => true);
+    cleanups.push(() => hosted.release());
+    host.registerComposed('hosted-session', 'hosted-root', 'prompt');
+    await expectUpgradeStatus(url, { ...collabHeaders, 'x-codex-parent-thread-id': 'hosted-root', 'thread-id': 'hosted-child' }, 426);
+    expect(upstream.upstreamSockets.size).toBe(0);
+  });
+
+  it('rejects gateway frames and checks the account on send without polling on deltas', async () => {
+    let checks = 0;
+    let checksAtDispatch = -1;
+    const upstream = await startLoopbackWsUpstream(ws => {
+      checksAtDispatch = checks;
+      ws.send(JSON.stringify({ type: 'response.output_text.delta', delta: 'hello' }));
+    });
+    const host = createLiveCodexHost({ upstreamUrl: upstream.url });
+    host.setCodexProxyAuthInjection('oauth-bearer');
+    setSessionProvider('native-session', 'openai');
+    host.registerComposed('native-session', 'native-root', 'prompt');
+    let valid = true;
+    const release = registerSessionSubscriptionAccount('native-session', {
+      id: 'native-account',
+      configDir: '/tmp/native-account',
+      assertCurrent: () => {
+        checks++;
+        if (!valid) throw new Error('expired');
+      },
+      readState: async () => ({ authenticated: true }),
+    });
+    cleanups.push(release);
+    await host.ensureCodexProxyReady();
+    const url = wsUrl(host.getCodexProxyEndpoint());
+    const gateway = await openClientWs(url, collabHeaders);
+    const rejected = once(gateway, 'close');
+    gateway.send(JSON.stringify({ type: 'response.create', model: 'codex/gpt-5.5', input: [] }));
+    await rejected;
+    expect(upstream.received).toEqual([]);
+    const client = await openClientWs(url, collabHeaders);
+    const checksAfterUpgrade = checks;
+    const delta = await sendAndReceiveJson(client, { type: 'response.create', model: 'gpt-5.5', input: [] });
+    expect(delta.delta).toBe('hello');
+    expect(checksAtDispatch).toBeGreaterThan(checksAfterUpgrade);
+    expect(checks).toBe(checksAtDispatch);
+    const closed = once(client, 'close');
+    valid = false;
+    await expectUpgradeStatus(url, { ...collabHeaders, 'thread-id': 'new-child' }, 426);
+    release();
+    await closed;
+    expect(upstream.received).toHaveLength(1);
+  });
+
+  it('rechecks the native route after an asynchronous frame transform', async () => {
+    let fitting = false;
+    const upstream = await startLoopbackWsUpstream();
+    const host = createLiveCodexHost({
+      upstreamUrl: upstream.url,
+      onFitRequest: async () => {
+        fitting = true;
+        host.registerComposed('native-session', 'native-root', 'prompt', {
+          subagentRoute: { providerId: 'xd', catalogModel: 'routed', reasoningEffort: null },
+        });
+      },
+    });
+    host.setCodexProxyAuthInjection('oauth-bearer');
+    setSessionProvider('native-session', 'openai');
+    host.registerComposed('native-session', 'native-root', 'prompt');
+    expect(host.registerChildThread('native-root', 'native-child')).toBe(true);
+    await host.ensureCodexProxyReady();
+    const client = await openClientWs(wsUrl(host.getCodexProxyEndpoint()), collabHeaders);
+    const closed = once(client, 'close');
+    client.send(JSON.stringify({ type: 'response.create', model: 'gpt-5.5', input: [] }));
+    await closed;
+    expect(fitting).toBe(true);
+    expect(upstream.received).toEqual([]);
+    await expectUpgradeStatus(wsUrl(host.getCodexProxyEndpoint()), collabHeaders, 426);
   });
 
   it('enforces live per-frame model access on hosted owner WS and aborts prewarmed sockets that later bind to hosted sessions', async () => {
