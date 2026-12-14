@@ -194,6 +194,17 @@ interface ImageGenerationReloadConfirmation {
 }
 
 type ModelRow = ProviderRuntimeModelConfig;
+
+function copyReasoningSettings(model?: ModelRow) {
+  if (model?.reasoning === undefined) return {};
+  const { reasoning, reasoningEfforts, reasoningDefaultEffort } = model;
+  return {
+    reasoning,
+    ...(reasoningEfforts !== undefined ? { reasoningEfforts: [...reasoningEfforts] } : {}),
+    ...(reasoningDefaultEffort ? { reasoningDefaultEffort } : {}),
+  };
+}
+
 interface ModelPickerState {
   agent: DialogAgentKind;
   models: ModelRow[];
@@ -1674,15 +1685,7 @@ export function ProviderConnectionDialog({
             ...(m.supportsImageInput !== undefined
               ? { supportsImageInput: m.supportsImageInput }
               : {}),
-            ...(m.reasoning !== undefined
-              ? {
-                  reasoning: m.reasoning,
-                  reasoningEfforts: [...(m.reasoningEfforts ?? [])],
-                  ...(m.reasoningDefaultEffort
-                    ? { reasoningDefaultEffort: m.reasoningDefaultEffort }
-                    : {}),
-                }
-              : {}),
+            ...copyReasoningSettings(m),
           }))
           .filter((m) => m.id.length > 0);
         const glmFlashUnavailable = 'glmFlashProbe' in result && result.glmFlashProbe === 'unavailable';
@@ -1721,15 +1724,7 @@ export function ProviderConnectionDialog({
               ...(cur?.supportsImageInput !== undefined
                 ? { supportsImageInput: cur.supportsImageInput }
                 : {}),
-              ...(cur?.reasoning !== undefined
-                ? {
-                    reasoning: cur.reasoning,
-                    reasoningEfforts: [...(cur.reasoningEfforts ?? [])],
-                    ...(cur.reasoningDefaultEffort
-                      ? { reasoningDefaultEffort: cur.reasoningDefaultEffort }
-                      : {}),
-                  }
-                : {}),
+              ...copyReasoningSettings(cur),
             };
           }),
         ];
@@ -1780,14 +1775,9 @@ export function ProviderConnectionDialog({
       const contextWindow = latest?.contextWindow ?? m.contextWindow;
       const defaultEnabled = latest?.defaultEnabled ?? m.defaultEnabled;
       const supportsImageInput = latest ? latest.supportsImageInput : m.supportsImageInput;
-      const reasoning = latest ? latest.reasoning : m.reasoning;
-      const reasoningEfforts = latest ? latest.reasoningEfforts : m.reasoningEfforts;
       const interfaceId = latest ? latest.interfaceId : m.interfaceId;
       const api = latest ? latest.api : m.api;
       const piApi = latest ? latest.piApi : m.piApi;
-      const reasoningDefaultEffort = latest
-        ? latest.reasoningDefaultEffort
-        : m.reasoningDefaultEffort;
       return {
         id: m.id,
         name: latest?.name.trim() ? latest.name.trim() : m.name,
@@ -1809,13 +1799,7 @@ export function ProviderConnectionDialog({
         ...(contextWindow !== undefined ? { contextWindow } : {}),
         ...(typeof defaultEnabled === 'boolean' ? { defaultEnabled } : {}),
         ...(supportsImageInput !== undefined ? { supportsImageInput } : {}),
-        ...(reasoning !== undefined
-          ? {
-              reasoning,
-              reasoningEfforts: [...(reasoningEfforts ?? [])],
-              ...(reasoningDefaultEffort ? { reasoningDefaultEffort } : {}),
-            }
-          : {}),
+        ...copyReasoningSettings(latest ?? m),
       };
     });
     for (const m of previousModels) {
@@ -1844,15 +1828,7 @@ export function ProviderConnectionDialog({
           ...(m.supportsImageInput !== undefined
             ? { supportsImageInput: m.supportsImageInput }
             : {}),
-          ...(m.reasoning !== undefined
-            ? {
-                reasoning: m.reasoning,
-                reasoningEfforts: [...(m.reasoningEfforts ?? [])],
-                ...(m.reasoningDefaultEffort
-                  ? { reasoningDefaultEffort: m.reasoningDefaultEffort }
-                  : {}),
-              }
-            : {}),
+          ...copyReasoningSettings(m),
         });
       }
     }
@@ -1966,15 +1942,7 @@ export function ProviderConnectionDialog({
           ...(m.supportsImageInput !== undefined
             ? { supportsImageInput: m.supportsImageInput }
             : {}),
-          ...(m.reasoning !== undefined
-            ? {
-                reasoning: m.reasoning,
-                reasoningEfforts: [...(m.reasoningEfforts ?? [])],
-                ...(m.reasoningDefaultEffort
-                  ? { reasoningDefaultEffort: m.reasoningDefaultEffort }
-                  : {}),
-              }
-            : {}),
+          ...copyReasoningSettings(m),
         }))
         .filter((m) => m.id && m.name);
       const requestPath = a === 'pi' ? '' : rf.requestPath.trim();
