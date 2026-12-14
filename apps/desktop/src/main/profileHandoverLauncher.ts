@@ -7,7 +7,7 @@ import { lstatSync, readFileSync, realpathSync, renameSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-lock';
 import { stageExclusiveFileSync } from './utils/atomicWriteFile.js';
-import { recoveryFailure } from './profileHandoverRecovery.js';
+import { recoveryFailure, recoveryStage } from './profileHandoverRecovery.js';
 import { AdmissionError, isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
 import {
   authenticateCutoverClient, cutoverScope, retirementFileIdentity, type CutoverEndpoint,
@@ -92,16 +92,50 @@ function receipt(ports: Pick<ProfileHandoverPorts, 'readMacReceipt'>, plan: Targ
   return transport;
 }
 
-function endpointMatches(profile: string, expected: CutoverEndpoint) {
+function readEndpoint(profile: string): CutoverEndpoint {
   const file = join(profile, 'host-endpoint.json');
   const stat = lstatSync(file, { bigint: true });
-  requireMatch(stat.isFile() && stat.nlink === 1n && stat.size <= 16_384);
-  const url = new URL(expected.baseUrl);
-  requireMatch(url.origin === expected.baseUrl && url.port && Number(url.port) > 0);
+  requireMatch(stat.isFile() && stat.nlink === 1n && stat.size <= 16_384n);
   const current: unknown = JSON.parse(readFileSync(file, 'utf8'));
-  requireMatch(current && typeof current === 'object' && 'pid' in current && current.pid === expected.pid &&
-    'instanceId' in current && current.instanceId === expected.instanceId &&
-    'baseUrl' in current && current.baseUrl === expected.baseUrl);
+  requireMatch(current && typeof current === 'object' &&
+    'pid' in current && typeof current.pid === 'number' && Number.isSafeInteger(current.pid) && current.pid > 0 &&
+    'instanceId' in current && typeof current.instanceId === 'string' && /^[a-f0-9-]{36}$/.test(current.instanceId) &&
+    'baseUrl' in current && typeof current.baseUrl === 'string' && /^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/.test(current.baseUrl));
+  const endpoint = current as CutoverEndpoint;
+  const url = new URL(endpoint.baseUrl);
+  requireMatch(url.origin === endpoint.baseUrl && url.port && Number(url.port) > 0);
+  return endpoint;
+}
+
+function sameEndpoint(a: CutoverEndpoint, b: CutoverEndpoint) {
+  return a.pid === b.pid && a.instanceId === b.instanceId && a.baseUrl === b.baseUrl;
+}
+
+function endpointMatches(profile: string, expected: CutoverEndpoint) {
+  requireMatch(sameEndpoint(readEndpoint(profile), expected));
+}
+
+type HostEndpointProbe =
+  | { status: 'absent' }
+  | { status: 'stale'; endpoint: CutoverEndpoint }
+  | { status: 'live'; endpoint: CutoverEndpoint };
+
+async function probeHostEndpoint(profile: string): Promise<HostEndpointProbe> {
+  if (!present(join(profile, 'host-endpoint.json'))) return { status: 'absent' };
+  let endpoint: CutoverEndpoint;
+  try { endpoint = readEndpoint(profile); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { status: 'absent' };
+    throw recoveryFailure('ENDPOINT');
+  }
+  try {
+    await authenticateCutoverClient(profile, endpoint);
+    endpointMatches(profile, endpoint);
+    return { status: 'live', endpoint };
+  } catch (error) {
+    if (recoveryStage(error) === 'OFFLINE') return { status: 'stale', endpoint };
+    throw error;
+  }
 }
 
 export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | ResumePorts) {
@@ -312,7 +346,7 @@ export function managedBinding(input: Installation) {
   return digest([input.platform, input.version, input.region, physical(input.source), physical(target), row.id, row.boot, row.owner, row.generation]);
 }
 
-export function managedRoute(input: Installation, result?: string) {
+export async function managedRoute(input: Installation, result?: string) {
   const { paths, target, file } = locations(input);
   if (result && result !== 'CLIENT') {
     if (result === 'REBOOT') {
@@ -335,7 +369,8 @@ export function managedRoute(input: Installation, result?: string) {
   }
   if (isHostProfileAdopted(target)) {
     if (input.platform === 'linux') requireMatch(linuxDesktopTarget(paths, input.source) === target);
-    if (present(join(target, 'host-endpoint.json'))) return 'attach';
+    const probe = await probeHostEndpoint(target);
+    if (probe.status === 'live') return 'attach';
     if (result) throw recoveryFailure('OFFLINE');
     return 'coordinate';
   }
@@ -394,7 +429,7 @@ export function pendingManagedRetirement(profile: string, owner: Owner) {
 
 export async function enterManagedDesktop(input: Installation, resources: string, result?: string) {
   try {
-    const route = managedRoute(input, result);
+    const route = await managedRoute(input, result);
     if (route === 'attach') return route;
     requireMatch(bundle(resources, input).desktop === process.execPath);
     if (route === 'retire') {
@@ -491,6 +526,9 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
     const checkpoint = checkpointPath(input);
     const endpointFile = join(target, 'host-endpoint.json');
     const windows = input.platform === 'win32';
+    const probe = await probeHostEndpoint(target);
+    const stale = probe.status === 'stale' ? probe.endpoint : undefined;
+    const initialLive = probe.status === 'live';
     let launched: Awaited<ReturnType<ChildPorts['start']>> | undefined;
     const ports: ResumePorts = {
       exited: true, current: () => input, now: () => performance.now(),
@@ -513,36 +551,64 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
         check();
         renameSync(staged, checkpoint);
       },
-      hostState: () => present(endpointFile) ? 'running' : 'absent',
+      hostState: () => {
+        if (!present(endpointFile)) return 'absent';
+        if (launched) {
+          try {
+            const current = readEndpoint(target);
+            return current.pid === launched.pid && (!stale || current.instanceId !== stale.instanceId)
+              ? 'running' : 'absent';
+          } catch { return 'absent'; }
+        }
+        if (stale) {
+          try {
+            return sameEndpoint(readEndpoint(target), stale) ? 'absent' : 'running';
+          } catch { return 'stopped'; }
+        }
+        return initialLive ? 'running' : 'stopped';
+      },
       async start(_, signal) {
         check();
         signal.throwIfAborted();
-        requireMatch(!launched && !present(endpointFile));
+        requireMatch(!launched);
+        if (present(endpointFile)) requireMatch(stale && sameEndpoint(readEndpoint(target), stale));
         launched = await processes.start();
         requireMatch(launched.pid);
       },
       async waitForAdmission(_, signal) {
-        while (!present(endpointFile)) {
+        for (;;) {
+          check();
+          if (present(endpointFile)) {
+            let candidate: CutoverEndpoint | undefined;
+            try { candidate = readEndpoint(target); }
+            catch (error) {
+              if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+            }
+            if (candidate && (!launched || (candidate.pid === launched.pid && (!stale || candidate.instanceId !== stale.instanceId)))) {
+              endpointMatches(target, candidate);
+              return candidate;
+            }
+          }
           requireMatch(launched && launched.exitCode === null && !launched.signalCode);
           await delay(100, undefined, { signal });
         }
-        check();
-        const endpoint: CutoverEndpoint = JSON.parse(readFileSync(endpointFile, 'utf8'));
-        requireMatch(!launched || launched.pid === endpoint.pid);
-        endpointMatches(target, endpoint);
-        return endpoint;
       },
     };
     if (isHostProfileAdopted(target)) {
       const plan = { ...input, target, sourceScope: physical(input.source), argument: '--handover-to-host' } as const;
       if (input.platform === 'linux') requireMatch(linuxDesktopTarget(paths, input.source) === target);
-      const signal = AbortSignal.timeout(30_000);
-      if (!present(endpointFile)) await ports.start(plan, signal);
-      const endpoint = await ports.waitForAdmission(plan, signal);
-      await authenticateCutoverClient(target, endpoint);
-      endpointMatches(target, endpoint);
-      check();
-      result = 'CLIENT';
+      if (probe.status === 'live') {
+        check();
+        result = 'CLIENT';
+      } else {
+        const signal = AbortSignal.timeout(30_000);
+        await ports.start(plan, signal);
+        const endpoint = await ports.waitForAdmission(plan, signal);
+        await authenticateCutoverClient(target, endpoint);
+        endpointMatches(target, endpoint);
+        check();
+        result = 'CLIENT';
+      }
     } else {
       const outcome = await createProfileHandoverLauncher(ports)();
       check();
@@ -550,7 +616,10 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
         : outcome.stage === 'authenticated' ? 'CLIENT'
           : outcome.stage === 'endpoint' ? 'OFFLINE' : outcome.stage === 'timeout' ? 'BUSY' : 'VERIFY';
     }
-  } catch { result = 'VERIFY'; }
+  } catch (error) {
+    const stage = recoveryStage(error);
+    result = stage === 'BUSY' ? 'BUSY' : stage === 'OFFLINE' ? 'OFFLINE' : 'VERIFY';
+  }
   finally { lock.release(); }
   return result;
 }
