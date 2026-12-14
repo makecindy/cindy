@@ -20,6 +20,7 @@ import {
   recordGitProcessObserved,
 } from './gitAvailabilityState';
 import { listWin32ProcessesNative } from '../utils/win32NativeProbe';
+import { backgroundWorktreeCommand, isWorktreeProbe } from './worktreeProbeQueue.js';
 
 export { getGitAvailableEpoch };
 
@@ -354,11 +355,16 @@ function execFileOnce(
         || !Number.isInteger(posixUmask) || posixUmask < 0 || posixUmask > 0o777)) {
         throw new Error('Invalid POSIX Git file creation mask');
       }
+      const program = posixUmask === undefined ? 'git' : '/bin/sh';
+      const gitArgs = posixUmask === undefined
+        ? [...args]
+        : ['-c', 'umask "$1" && shift && exec git "$@"', 'cindy-git', posixUmask.toString(8), ...args];
+      const { command, prefix } = isWorktreeProbe()
+        ? backgroundWorktreeCommand(program)
+        : { command: program, prefix: [] };
       child = (process.platform === 'win32' ? execFile : execDetachedGit)(
-        posixUmask === undefined ? 'git' : '/bin/sh',
-        posixUmask === undefined
-          ? [...args]
-          : ['-c', 'umask "$1" && shift && exec git "$@"', 'cindy-git', posixUmask.toString(8), ...args],
+        command,
+        [...prefix, ...gitArgs],
         spawnOptions,
         (err, stdout, stderr) => {
           if (timedOut) {

@@ -1,6 +1,5 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
 import nodeFs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -52,6 +51,7 @@ import {
 } from './runtimeLeases';
 import { hasKeepSentinel } from './safety';
 import * as store from './worktreeStore';
+import { backgroundWorktreeCommand, WorktreeProbeCache, worktreeProbeQueue, type WorktreeProbeQueue } from './worktreeProbeQueue.js';
 import { measureWorktreeSize, WorktreeSizeQueue, type WorktreeSizeEstimate, type WorktreeSizeMode } from './worktreeSizeQueue.js';
 
 let fs: typeof nodeFs = nodeFs;
@@ -345,21 +345,9 @@ function countPorcelainEntries(porcelain: string): number {
   return count;
 }
 
-let backgroundDu: Promise<{ command: string; prefix: string[] }> | undefined;
-
-function resolveBackgroundDu() {
-  backgroundDu ??= nodeFs.access('/usr/bin/taskpolicy', constants.X_OK).then(
-    () => ({ command: '/usr/bin/taskpolicy', prefix: ['-b', '/usr/bin/du'] }),
-    () => ({ command: '/usr/bin/nice', prefix: ['-n', '10', '/usr/bin/du'] }),
-  );
-  return backgroundDu;
-}
-
 async function estimateViaDuPosix(dirPath: string, mode: WorktreeSizeMode) {
-  const background = mode === 'background';
-  const { command, prefix } = background && process.platform === 'darwin'
-    ? await resolveBackgroundDu()
-    : { command: 'du', prefix: [] };
+  const background = mode === 'background' || mode === 'manual';
+  const { command, prefix } = backgroundWorktreeCommand('du');
   return new Promise<{ bytes: number; approximate: boolean } | null>((resolve) => {
     execFile(
       command,
@@ -452,10 +440,46 @@ export function estimateDirectoryDiskBytes(
 
 export function invalidateWorktreeSizeCache(dirPath?: string): void {
   worktreeSizeQueue.invalidate(dirPath === undefined ? undefined : normalizePathKey(dirPath));
+  if (dirPath !== undefined) {
+    for (const cache of gitProbeCaches.values()) cache.invalidate(normalizePathKey(dirPath));
+  } else {
+    for (const cache of gitProbeCaches.values()) cache.invalidate();
+    gitProbeCaches.clear();
+  }
+}
+
+interface WorktreeGitFacts {
+  dirtyFiles: number | null;
+  merged: boolean;
+  unpushedCommits: number;
+  idleDays: number;
+}
+
+const GIT_PROBE_TTL_MS = 20 * 60_000;
+const GIT_PROBE_RETRY_MS = 60_000;
+const gitProbeCaches = new Map<string, WorktreeProbeCache<WorktreeGitFacts>>();
+
+function getGitProbeCache(scope: string, queue = worktreeProbeQueue): WorktreeProbeCache<WorktreeGitFacts> {
+  let cache = gitProbeCaches.get(scope);
+  if (!cache) {
+    cache = new WorktreeProbeCache(queue, facts => facts.dirtyFiles === null ? GIT_PROBE_RETRY_MS : GIT_PROBE_TTL_MS, GIT_PROBE_RETRY_MS);
+    gitProbeCaches.set(scope, cache);
+    if (gitProbeCaches.size > 4) {
+      const oldest = gitProbeCaches.keys().next().value;
+      if (oldest !== undefined) {
+        gitProbeCaches.get(oldest)?.invalidate();
+        gitProbeCaches.delete(oldest);
+      }
+    }
+  }
+  return cache;
 }
 
 export interface IdleCleanupDeps {
+  probeScope?: string;
+  probeQueue?: WorktreeProbeQueue;
   gitExec?: typeof gitExec;
+  backgroundGitExec?: typeof gitExec;
   realpath?: (p: string) => Promise<string>;
   resolveCheckout?: (p: string) => Promise<string | null>;
   resolveMissingCheckout?: (p: string) => Promise<string | null>;
@@ -763,8 +787,9 @@ async function inspectCleanupCandidates(
   const targetKey = options?.targetKey;
   const exec = options?.gitExecOverride ?? deps?.gitExec ?? gitExec;
   const probeCircuit = targetKey === undefined ? createGitProbeCircuit() : undefined;
-  const probeExec = probeCircuit ? probeCircuit.guard(exec) : exec;
-  const historyExec = probeCircuit ? probeCircuit.track(exec) : exec;
+  const probeBaseExec = targetKey === undefined ? deps?.backgroundGitExec ?? exec : exec;
+  const probeExec = probeCircuit ? probeCircuit.guard(probeBaseExec) : probeBaseExec;
+  const historyExec = probeCircuit ? probeCircuit.track(probeBaseExec) : probeBaseExec;
   const realpathFn = deps?.realpath ?? ((p: string) => fs.realpath(p));
   const checkKeep = deps?.hasKeepSentinel ?? hasKeepSentinel;
   const checkActiveGitOp =
@@ -777,10 +802,11 @@ async function inspectCleanupCandidates(
             { timeoutMs: GIT_READ_OPTS.timeoutMs, repairSafeDirectory: false },
             probeExec,
           ));
-  const estimateDisk = deps?.estimateDiskBytes ?? ((directory: string) => {
-    if (options?.sizesStale) worktreeSizeQueue.markStale(normalizePathKey(directory));
-    return estimateDirectoryDiskBytes(directory, options?.sizeMode);
-  });
+  const estimateDisk = deps?.estimateDiskBytes
+    ?? ((directory: string) => estimateDirectoryDiskBytes(directory, options?.sizeMode));
+  const gitCache = targetKey === undefined && (deps?.probeScope !== undefined || !deps?.gitExec)
+    ? getGitProbeCache(deps?.probeScope ?? currentOverviewOwnerScopeKey(), deps?.probeQueue)
+    : undefined;
   const nowMs = deps?.now?.() ?? Date.now();
   const probeConcurrency = options?.probeConcurrency ?? PROBE_CONCURRENCY;
   const autoCleanupMinIdleDays = options?.autoCleanupMinIdleDays;
@@ -913,11 +939,13 @@ async function inspectCleanupCandidates(
     let dirExists = false;
     let dirMissing = entry.missing;
     let isSymlink = false;
+    let identity: string | undefined;
     if (!dirMissing) {
       try {
         const st = await fs.lstat(entry.physical, { bigint: true });
         isSymlink = st.isSymbolicLink();
         dirExists = st.isDirectory() && !isSymlink;
+        if (dirExists) identity = `${st.dev}:${st.ino}:${st.birthtimeNs}`;
       } catch (error) {
         dirMissing = (error as NodeJS.ErrnoException).code === 'ENOENT';
       }
@@ -1006,6 +1034,39 @@ async function inspectCleanupCandidates(
     );
     if (missingGitLink) {
       options?.outMissingGitLinkKeys?.add(entry.key);
+    }
+
+    if (gitCache && identity && !missingGitLink) {
+      if (autoCleanupMinIdleDays !== undefined) {
+        const statMtimeMs = await readWorktreeStatMtimeMs(entry.physical);
+        if (statMtimeMs > 0 && Math.floor((nowMs - statMtimeMs) / MS_PER_DAY) < autoCleanupMinIdleDays) {
+          return buildCandidate({ category: 'caution', sizeEst: null });
+        }
+      }
+      const facts = await gitCache.read(entry.key, identity, async () => {
+        const sameDirectory = async () => {
+          const stat = await fs.lstat(entry.physical, { bigint: true });
+          return stat.isDirectory() && `${stat.dev}:${stat.ino}:${stat.birthtimeNs}` === identity;
+        };
+        if (!(await sameDirectory()) || probeCircuit?.trySkip()) return null;
+        const dirtyFiles = await readCleanupDirtyFiles(entry.physical, probeExec, checkActiveGitOp, managed, true, probeCircuit);
+        if (dirtyFiles === null) return { dirtyFiles, merged: false, unpushedCommits: 0, idleDays: 0 };
+        const { merged, unpushedCommits } = dirtyFiles > 0
+          ? { merged: false, unpushedCommits: 0 }
+          : await inspectMergeAndUnpushed(entry.physical, historyExec, await getDefaultRef());
+        const idleDays = await computeIdleDays(entry.physical, historyExec, deps?.now?.() ?? Date.now());
+        return await sameDirectory() ? { dirtyFiles, merged, unpushedCommits, idleDays } : null;
+      }, { refresh: options?.sizeMode === 'manual', wait: autoCleanupMinIdleDays !== undefined });
+      const sizeEst = skipAllDiskSize ? null : await estimateDisk(entry.physical);
+      const safe = facts && managed && facts.dirtyFiles === 0 && (facts.merged || facts.unpushedCommits === 0)
+        && (autoCleanupMinIdleDays === undefined || facts.idleDays >= autoCleanupMinIdleDays);
+      if (facts?.dirtyFiles === null && deps?.protectUninspectable) {
+        return buildCandidate({ category: 'protected', sizeEst, protectedReason: 'check-unavailable' });
+      }
+      return buildCandidate({
+        ...facts, dirtyFiles: facts?.dirtyFiles ?? (facts ? 1 : 0),
+        category: safe ? 'safe' : 'caution', sizeEst,
+      });
     }
 
     if (autoCleanupMinIdleDays !== undefined) {

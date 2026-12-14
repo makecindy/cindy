@@ -425,7 +425,16 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       ctx.signal.throwIfAborted();
       return physical;
     };
-    return { scope, budget, owner: admission.owner, readRepository, resolveCheckout, resolveMissingCheckout };
+    const backgroundGitBudget = () => createReadOnlyGitBudget({
+      signal: budget.signal,
+      assertBeforeSpawn: () => {
+        assertCurrent(ctx);
+        if (getCurrentDbClientSnapshot() !== admission.client) {
+          throwIpcError('OWNER_CHANGED', 'Git request belongs to an inactive account');
+        }
+      },
+    });
+    return { scope, budget, backgroundGitBudget, owner: admission.owner, readRepository, resolveCheckout, resolveMissingCheckout };
   }
 
   async function withRepository<T>(

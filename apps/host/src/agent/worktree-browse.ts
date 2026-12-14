@@ -33,6 +33,7 @@ interface BrowseScope {
 
 interface BrowseRepositoryScope extends BrowseScope {
   budget: ReadOnlyGitBudget;
+  backgroundGitBudget?: () => ReadOnlyGitBudget;
   resolveCheckout(path: string): Promise<WorktreeBrowseRepository | null>;
   resolveMissingCheckout(path: string): Promise<string | null>;
 }
@@ -86,6 +87,10 @@ export function createWorktreeBrowseReads(profileDir: string) {
     const checkouts = new Map<string, WorktreeBrowseRepository>();
     return {
       gitExec: boundedStatusGit(budget, cwd => checkouts.get(cwd)),
+      backgroundGitExec: input.backgroundGitBudget
+        ? (args, cwd, opts) => boundedStatusGit(input.backgroundGitBudget!(), dir => checkouts.get(dir))(args, cwd, opts)
+        : undefined,
+      probeScope: JSON.stringify([profileDir, input.owner.dataOwnerId, input.owner.ownerGeneration]),
       primaryRepoResolved: true,
       protectUninspectable: true,
       resolveCheckout: async (candidate) => {

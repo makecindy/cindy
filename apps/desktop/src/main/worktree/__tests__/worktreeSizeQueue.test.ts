@@ -28,45 +28,37 @@ describe('worktree size measurements', () => {
     await vi.advanceTimersByTimeAsync(250);
   });
 
-  it('puts manual requests ahead of the background queue and does not interrupt ongoing I/O', async () => {
-    let release!: (value: typeof estimate) => void;
-    const measure = vi.fn()
-      .mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }))
-      .mockResolvedValue(estimate);
+  it('keeps manual requests in FIFO order and returns a snapshot immediately', async () => {
+    const measure = vi.fn(async () => estimate);
     const queue = new WorktreeSizeQueue({ identify: async (name) => name, measure, isBusy: () => false });
     await queue.read('/a', '/a', 'background');
     await queue.read('/b', '/b', 'background');
-    const manual = queue.read('/c', '/c', 'manual');
-    await vi.advanceTimersByTimeAsync(0);
+    expect(await queue.read('/c', '/c', 'manual')).toBeNull();
     expect(measure).toHaveBeenCalledTimes(1);
-    release(estimate);
-    expect(await manual).toMatchObject(estimate);
-    expect(measure.mock.calls).toEqual([['/a', 'background'], ['/c', 'manual']]);
-    await vi.advanceTimersByTimeAsync(250);
-    expect(measure).toHaveBeenNthCalledWith(3, '/b', 'background');
+    await vi.advanceTimersByTimeAsync(500);
+    expect(measure.mock.calls).toEqual([['/a', 'background'], ['/b', 'background'], ['/c', 'manual']]);
   });
 
-  it('waits for load to fall before starting background scans, but runs explicit refreshes', async () => {
+  it('pauses background and explicit refreshes while the system is busy', async () => {
     let busy = true;
     const measure = vi.fn(async () => estimate);
     const queue = new WorktreeSizeQueue({ identify: async (name) => name, measure, isBusy: () => busy });
     await queue.read('/a', '/a', 'background');
-    expect(measure).not.toHaveBeenCalled();
     await queue.read('/b', '/b', 'manual');
-    expect(measure).toHaveBeenCalledExactlyOnceWith('/b', 'manual');
+    expect(measure).not.toHaveBeenCalled();
     busy = false;
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(measure).toHaveBeenNthCalledWith(2, '/a', 'background');
+    await vi.advanceTimersByTimeAsync(10_250);
+    expect(measure.mock.calls).toEqual([['/a', 'background'], ['/b', 'manual']]);
   });
 
-  it('serves a stale estimate until it is updated and never reuses it after a directory is replaced', async () => {
+  it('serves a stale estimate during manual refresh and drops it if the directory is replaced', async () => {
     let identity = 'a';
     const measure = vi.fn(async () => estimate);
     const queue = new WorktreeSizeQueue({ identify: async () => identity, measure, isBusy: () => false });
-    await queue.read('/a', '/a', 'manual');
-    queue.markStale('/a');
+    await queue.read('/a', '/a', 'background');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await queue.read('/a', '/a', 'manual')).toMatchObject(estimate);
     expect(measure).toHaveBeenCalledTimes(1);
-    expect(await queue.read('/a', '/a', 'background')).toMatchObject(estimate);
     await vi.advanceTimersByTimeAsync(250);
     expect(measure).toHaveBeenCalledTimes(2);
     identity = 'b';

@@ -274,9 +274,8 @@ async function fetchSnapshot(
 
   const capturedGlobalEpoch = globalEpoch;
   const capturedEpoch = joinsExisting ? bumpCacheKeyEpoch(cacheKey) : currentEpoch;
-  const sizesStale = snapshotCache.get(cacheKey)?.invalidated === true;
 
-  const promise = readWorktreeCandidates(baseRepo, refreshSizes, sizesStale)
+  const promise = readWorktreeCandidates(baseRepo, refreshSizes)
     .then((res) => {
       if (
         !isDataOwnerGenerationCurrent(owner) ||
