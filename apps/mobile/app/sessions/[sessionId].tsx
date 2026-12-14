@@ -15852,6 +15852,7 @@ function SessionComposerInput({
                       testID="session.detachedAttachment"
                     >
                       {controls.detachedAttachment}
+                      <ChatSnowcap button />
                     </ComposerFrame>
                   ) : null}
                   <ComposerFrame

@@ -16,8 +16,6 @@ const h = vi.hoisted(() => ({
   getItem: vi.fn(),
   setItem: vi.fn(),
   removeItem: vi.fn(),
-  timingDurations: [] as number[],
-  layoutCallbacks: [] as Array<(layout: { width: number; height: number }) => void>,
 }));
 
 vi.mock('@react-native-async-storage/async-storage', () => ({
@@ -54,34 +52,15 @@ vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
 
+vi.mock('expo', () => ({
+  requireOptionalNativeModule: (name: string) => name === 'CindyChatSnow' ? {} : null,
+  requireNativeView: () => ({ scene, dark, pointerEvents }: { scene: string; dark: boolean; pointerEvents: string }) =>
+    createElement('span', { 'data-scene': scene, 'data-dark': String(dark), 'data-pointer-events': pointerEvents }),
+}));
+
 vi.mock('react-native', () => {
-  class AnimatedValue {
-    value: number;
-    constructor(value: number) {
-      this.value = value;
-    }
-    setValue(next: number) {
-      this.value = next;
-    }
-    interpolate() {
-      return this;
-    }
-  }
-  const animatedNode = () => ({ interpolate: () => animatedNode() });
   return {
     Alert: { alert: h.alert },
-    Animated: {
-      Value: AnimatedValue,
-      View: ({ style }: { style?: unknown }) => createElement('span', { 'data-flake': 'true', 'data-style': JSON.stringify(style) }),
-      add: () => animatedNode(),
-      modulo: () => animatedNode(),
-      timing: (_value: unknown, config: { duration: number }) => {
-        h.timingDurations.push(config.duration);
-        return { start: vi.fn(), stop: vi.fn() };
-      },
-      loop: () => ({ start: vi.fn(), stop: vi.fn() }),
-    },
-    Easing: { linear: (v: number) => v },
     Platform: {
       get OS() {
         return h.platform;
@@ -90,7 +69,6 @@ vi.mock('react-native', () => {
     StyleSheet: { create: <T,>(styles: T) => styles },
     View: ({
       children,
-      onLayout,
       pointerEvents,
       accessibilityElementsHidden,
       importantForAccessibility,
@@ -98,14 +76,12 @@ vi.mock('react-native', () => {
       testID,
     }: {
       children?: ReactNode;
-      onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
       pointerEvents?: string;
       accessibilityElementsHidden?: boolean;
       importantForAccessibility?: string;
       style?: unknown;
       testID?: string;
     }) => {
-      if (onLayout) h.layoutCallbacks.push(layout => onLayout({ nativeEvent: { layout } }));
       return createElement('div', {
         'data-testid': testID,
         'data-pointer-events': pointerEvents,
@@ -184,8 +160,6 @@ vi.mock('@/utils/useGuardedPush', () => ({ useGuardedPush: () => vi.fn() }));
 import {
   ChatSnowcap,
   ChatSnowfall,
-  computeSnowfallFlakeCount,
-  computeSnowflakeDuration,
 } from '@/session/ChatSnow';
 import { __testing as chatSnowTesting, setChatSnowEnabled, useChatSnowEnabled } from '@/theme/chatSnowPreference';
 import AppearanceSettingsScreen from '../../app/settings/appearance';
@@ -204,8 +178,6 @@ describe('chatSnowPreference, ChatSnowfall, and ChatSnowcap', () => {
     h.mode = 'light';
     h.alert.mockReset();
     h.storage.clear();
-    h.timingDurations = [];
-    h.layoutCallbacks = [];
     h.getItem.mockReset().mockImplementation(async (key: string) => h.storage.get(key) ?? null);
     h.setItem.mockReset().mockImplementation(async (key: string, value: string) => {
       h.storage.set(key, value);
@@ -381,7 +353,7 @@ describe('chatSnowPreference, ChatSnowfall, and ChatSnowcap', () => {
     expect(container.querySelector('[data-testid="settings.appearance.chatSnow"]')?.getAttribute('data-value')).toBe('false');
   });
 
-  it('scales ChatSnowfall across full chat height and gates on iOS, focus, and looping animation', async () => {
+  it('fills the chat with a single native field and gates on iOS, focus, and looping animation', async () => {
     h.storage.set('cindy.mobile.chat-snow.v1', 'true');
 
     h.platform = 'android';
@@ -403,27 +375,15 @@ describe('chatSnowPreference, ChatSnowfall, and ChatSnowcap', () => {
     expect(field?.getAttribute('data-style')).toContain('"top":0');
     expect(field?.getAttribute('data-style')).toContain('"bottom":0');
 
-    act(() => {
-      h.layoutCallbacks[h.layoutCallbacks.length - 1]?.({ width: 400, height: 800 });
-    });
-    const expectedPhoneCount = computeSnowfallFlakeCount(400, 800);
-    expect(container.querySelectorAll('[data-flake="true"]').length).toBe(expectedPhoneCount);
-    const shortDuration = computeSnowflakeDuration(0, 400, 2.5);
-    const tallDuration = computeSnowflakeDuration(0, 1000, 2.5);
-    expect(tallDuration).toBeGreaterThan(shortDuration);
-    expect(h.timingDurations.length).toBe(expectedPhoneCount);
-
-    h.timingDurations = [];
-    act(() => {
-      h.layoutCallbacks[h.layoutCallbacks.length - 1]?.({ width: 880, height: 1100 });
-    });
-    expect(container.querySelectorAll('[data-flake="true"]').length).toBe(computeSnowfallFlakeCount(880, 1100));
-    expect(Math.max(...h.timingDurations)).toBeGreaterThan(computeSnowflakeDuration(0, 800, 2.5));
-
+    const scene = field?.querySelector('[data-scene="field"]');
+    expect(scene?.getAttribute('data-dark')).toBe('true');
+    expect(scene?.getAttribute('data-pointer-events')).toBe('none');
+    act(() => root.render(createElement(ChatSnowfall)));
+    expect(field?.querySelector('[data-scene="field"]')).toBe(scene);
     h.animating = false;
     act(() => root.render(createElement(ChatSnowfall)));
-    expect(container.querySelectorAll('[data-flake="true"]').length).toBe(0);
-
+    expect(container.querySelector('[data-scene]')).toBeNull();
+    h.animating = true;
     h.focused = false;
     act(() => root.render(createElement(ChatSnowfall)));
     expect(container.querySelector('[data-testid="chatSnowfall"]')).toBeNull();
@@ -457,6 +417,31 @@ describe('chatSnowPreference, ChatSnowfall, and ChatSnowcap', () => {
     h.focused = false;
     act(() => root.render(createElement(ChatSnowcap, { inset: 48 })));
     expect(container.querySelector('[data-testid="chatSnowcap"]')).toBeNull();
+  });
+
+  it('keeps separate button and rim landings until the attachment joins the input', async () => {
+    h.storage.set('cindy.mobile.chat-snow.v1', 'true');
+    const render = (split: boolean) => act(() => root.render(createElement('div', null,
+      split && createElement(ChatSnowcap, { button: true }),
+      createElement(ChatSnowcap, { inset: split ? 63 : 0 }),
+    )));
+    render(true);
+    await flush();
+    const button = '[data-testid="chatSnowButton"]';
+    const rim = '[data-testid="chatSnowcap"]';
+    expect(container.querySelector(button)?.getAttribute('data-pointer-events')).toBe('none');
+    expect(container.querySelector(button + ' [data-scene="button"]')).not.toBeNull();
+    expect(container.querySelector(rim + ' [data-scene="rim"]')).not.toBeNull();
+    expect(container.querySelector(rim)?.getAttribute('data-style')).toContain('"left":75');
+    h.animating = false;
+    render(true);
+    expect(container.querySelectorAll('svg')).toHaveLength(2);
+    expect(container.querySelector('[data-scene]')).toBeNull();
+    render(false);
+    expect(container.querySelector(button)).toBeNull();
+    expect(container.querySelector(rim)?.getAttribute('data-style')).toContain('"left":12');
+    await act(async () => { await setChatSnowEnabled(false); });
+    expect(container.querySelector('svg')).toBeNull();
   });
 
   it('mounts ChatSnowfall in all three chat panes and ChatSnowcap on all three composers', () => {
