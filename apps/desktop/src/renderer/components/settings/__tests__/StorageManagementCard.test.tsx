@@ -15,6 +15,7 @@ const { toast, translateMock } = vi.hoisted(() => ({
   toast: {
     success: vi.fn(),
     error: vi.fn(),
+    dismiss: vi.fn(),
     info: vi.fn(),
   },
   translateMock: vi.fn((key: string, _options?: Record<string, unknown>) => key),
@@ -130,6 +131,7 @@ function databaseSizeWarningApi() {
 beforeEach(() => {
   toast.success.mockReset();
   toast.error.mockReset();
+  toast.dismiss.mockReset();
   toast.info.mockReset();
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
@@ -687,6 +689,24 @@ describe('StorageManagementCard fixed cache directories', () => {
 });
 
 describe('StorageManagementCard database cleanup', () => {
+  it.each(['DB_SCAN_TIMEOUT', 'DB_SCAN_BUSY', 'DB_SCAN_READ_FAILED', 'DB_SCAN_CORRUPT', 'DB_SCAN_WORKER_FAILED'])(
+    'explains %s without exposing raw errors and allows retry',
+    async (code) => {
+      const scan = vi.mocked(window.electronAPI.localDb.maintenance.scan);
+      toast.error.mockReturnValueOnce('scan-failure');
+      scan.mockRejectedValueOnce(new Error(`Error invoking remote method: Error: [${code}] private details`));
+      render(<StorageManagementCard />);
+      const button = screen.getByRole('button', { name: 'settings.about.storage.dbSlimmingScanButton' });
+      fireEvent.click(button);
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith(`ipcError.${code}`));
+      expect(toast.error).not.toHaveBeenCalledWith(expect.stringContaining('private details'));
+      fireEvent.click(button);
+      await waitFor(() => expect(scan).toHaveBeenCalledTimes(2));
+      expect(toast.dismiss).toHaveBeenCalledWith('scan-failure');
+      expect(await screen.findByText('settings.about.storage.dbSlimmingReportTasks')).toBeTruthy();
+    },
+  );
+
   it('maps serialized IPC scan failures to localized messages', async () => {
     vi.mocked(window.electronAPI.localDb.maintenance.scan).mockRejectedValueOnce(
       new Error(

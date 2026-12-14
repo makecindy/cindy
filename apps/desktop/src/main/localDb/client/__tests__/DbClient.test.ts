@@ -9,6 +9,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import * as schema from '../../schema.js';
 import { createDbClientForHandle } from '../createDbClientForHandle.js';
 import { WorkerThreadTransport } from '../WorkerThreadTransport.js';
+import { withReplanRpcLimit } from '../rpcAdmission.js';
 import type { DbClient } from '../DbClient.js';
 import { buildDbWorkerBundle } from '../../__tests__/dbWorkerTestUtils.js';
 
@@ -143,6 +144,63 @@ it.each(['file', 'inline', 'handle'])('rolls back side-chat promotion on lease l
 });
 
 describe('runtime SQLite corruption containment', () => {
+  it.each(['inline', 'file'])('stops posted and queued writes after a separate reader reports damage (%s)', async mode => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-scan-corrupt-'));
+    const dbPath = path.join(dir, 'synthetic.db');
+    const drizzleDir = path.join(dir, 'migrations');
+    fs.mkdirSync(drizzleDir);
+    const observer = new Database(dbPath);
+    const post = vi.spyOn(Worker.prototype, 'postMessage');
+    let client: DbClient | undefined;
+    try {
+      const notify = vi.fn();
+      client = await createDbClient({
+        useInlineWorker: mode === 'inline', dbPath, drizzleDir, onCorruption: notify,
+        workerScriptPath: mode === 'file' ? await buildDbWorkerBundle(path.join(dir, 'bundle')) : undefined,
+        betterSqliteModulePath: require.resolve('better-sqlite3'),
+      });
+      await client.exec('CREATE TABLE committed_log(id INTEGER)');
+      const reader = client.maintenanceReader!();
+      expect(reader.dbPath).toBe(dbPath);
+      observer.exec('BEGIN IMMEDIATE');
+      const current = withReplanRpcLimit('first', 1, () => client!.exec('INSERT INTO committed_log VALUES (1)'));
+      const start = post.mock.calls.at(-1)?.[0].startState as Int32Array;
+      await vi.waitFor(() => expect(Atomics.load(start, 0)).toBe(1));
+      const later = Promise.allSettled(Array.from({ length: 128 }, () => client!.exec('INSERT INTO committed_log VALUES (2)')));
+      reader.reportCorruption({ code: 'SQLITE_CORRUPT_INDEX', message: 'damaged index' });
+      observer.exec('COMMIT');
+      await expect(current).resolves.toMatchObject({ changes: 1 });
+      for (const result of await later) {
+        expect(result).toMatchObject({ status: 'rejected', reason: { code: 'DB_TRANSPORT_NOT_SENT' } });
+      }
+      expect(observer.prepare('SELECT * FROM committed_log').all()).toEqual([{ id: 1 }]);
+      expect(notify).toHaveBeenCalledOnce();
+      expect(client.corruptionError).toMatchObject({ code: 'SQLITE_CORRUPT_INDEX' });
+      await expect(client.exec('INSERT INTO committed_log VALUES (3)')).rejects.toMatchObject({ code: 'DB_TRANSPORT_NOT_SENT' });
+      await client.dispose();
+      expect(reader.signal.aborted).toBe(true);
+    } finally {
+      post.mockRestore();
+      observer.close();
+      await client?.dispose();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it('stops the in-process fallback client on damage from the scan process', async () => {
+    const db = new Database(':memory:');
+    const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+    try {
+      const reader = client.maintenanceReader!();
+      reader.reportCorruption({ code: 'SQLITE_CORRUPT', message: 'damaged table' });
+      await expect(client.exec('CREATE TABLE invalid(id INTEGER)')).rejects.toMatchObject({ code: 'DB_TRANSPORT_NOT_SENT' });
+      await client.dispose();
+      expect(reader.signal.aborted).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
   it.each(['inline', 'file', 'handle'])('isolates a damaged instance and preserves other databases (%s)', async (mode) => {
     const useInlineWorker = mode === 'inline';
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-db-corrupt-'));

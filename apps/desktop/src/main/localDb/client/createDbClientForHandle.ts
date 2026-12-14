@@ -22,6 +22,7 @@ export interface DbHandleClientDeps {
 
 export function createDbClientForHandle(deps: DbHandleClientDeps): DbClient {
   let disposed = false;
+  const lifetime = new AbortController();
   const boundary = new DbErrorBoundary({ onCorruption: deps.onCorruption });
   const guarded = new WeakMap<object, object>();
   const run = <T>(fn: () => T): T => {
@@ -73,6 +74,11 @@ export function createDbClientForHandle(deps: DbHandleClientDeps): DbClient {
   }
   let guardedDrizzle: BetterSQLite3Database<typeof schema> | undefined;
   return {
+    maintenanceReader: () => run(() => ({
+      dbPath: deps.db.name,
+      signal: lifetime.signal,
+      reportCorruption: error => boundary.observeError(error),
+    })),
     withMemberDatabase: operation => run(() => operation(deps.db)),
     readLocalWorktreeReferences: async (): Promise<LocalWorktreeReference[]> =>
       run(() => readLocalWorktreeReferences(guard(deps.db), Database, deps.nativeBinding)),
@@ -116,6 +122,7 @@ export function createDbClientForHandle(deps: DbHandleClientDeps): DbClient {
     dispose: async () => {
       if (disposed) return;
       disposed = true;
+      lifetime.abort();
       invalidateSessionGetFlight();
       await deps.dispose?.();
     },

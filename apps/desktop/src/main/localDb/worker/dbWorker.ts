@@ -20,6 +20,7 @@ import {
 
 interface DbWorkerStartupOptions extends DbWorkerRuntimeOptions {
   betterSqliteModulePath?: string;
+  corruptionFlag?: Int32Array;
 }
 
 const workerPort = parentPort;
@@ -33,6 +34,8 @@ const DatabaseCtor = loadDatabaseConstructor(startupOptions.betterSqliteModulePa
 let db: Database.Database | null = null;
 let optimizeController: WorkerOptimizeController | null = null;
 let corruptionError: unknown = null;
+const isCorrupt = () => corruptionError !== null ||
+  (startupOptions.corruptionFlag !== undefined && Atomics.load(startupOptions.corruptionFlag, 0) !== 0);
 let initError: { code: string; message: string; stack?: string } | null = null;
 
 setDatabase(startupOptions);
@@ -43,10 +46,10 @@ activeWorkerPort.on('message', async (req: RpcRequest) => {
   const startedAt = performance.timeOrigin + performance.now();
   const timing = () => ({ startedAt, finishedAt: performance.timeOrigin + performance.now() });
   try {
+    if (req.op !== 'closeDb' && isCorrupt()) throw createCorruptDbUnavailableError(corruptionError);
     startDbRequest(req.startState);
     const state = req.memberAdmission;
     const result = state ? requireReadyDb().transaction(() => {
-      if (corruptionError) throw createCorruptDbUnavailableError(corruptionError);
       admitWorkerTransaction(state, () => activeWorkerPort.postMessage({ memberAdmission: req.id }));
       if (req.memberFence) assertMemberFence(requireReadyDb(), req.memberFence);
       const result = tx(requireReadyDb(), req.args, admittedWorkerTransaction);
@@ -92,7 +95,7 @@ function setDatabase(opts: DbWorkerStartupOptions): void {
         { postLog: (payload) => postEvent('log', payload) },
         {
           initialDelayMs: opts.optimizeInitialDelayMs,
-          isCorrupt: () => corruptionError !== null,
+          isCorrupt,
           onCorruption: (err) => {
             if (corruptionError) return;
             corruptionError = err;
@@ -120,7 +123,6 @@ function setDatabase(opts: DbWorkerStartupOptions): void {
 }
 
 async function dispatchRequest(req: RpcRequest): Promise<unknown> {
-  if (corruptionError && req.op !== 'closeDb') throw createCorruptDbUnavailableError(corruptionError);
   const readyDb = requireReadyDb();
   if (req.op === 'worktreeReferences') {
     return readLocalWorktreeReferences(readyDb, DatabaseCtor, startupOptions.nativeBinding);
@@ -138,7 +140,7 @@ async function dispatchRequest(req: RpcRequest): Promise<unknown> {
   if (req.op === 'closeDb') {
     const controller = optimizeController;
     optimizeController = null;
-    const hadCorruptionBeforeClose = corruptionError !== null;
+    const hadCorruptionBeforeClose = isCorrupt();
     if (hadCorruptionBeforeClose) {
       controller?.stop();
     } else {
