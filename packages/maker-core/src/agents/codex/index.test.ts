@@ -1,4 +1,5 @@
 import { AppServerResponseError } from './app-server/client.js';
+import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../shared/tool-lifecycle.js';
 import { createHash } from 'node:crypto';
 import { execFileSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -2666,11 +2667,50 @@ describe('CodexAgent permissions', () => {
     const receipt = events.find(e => e.type === 'account_usage' &&
       (e.data as { type?: string }).type === 'codex/usage_receipt');
     expect(receipt?.data).toMatchObject({ isSubagent: true, rootTurnId: 'turn-1' });
+    expect(receipt?.turnScope).toBe('background');
+    const { usage: { segments: [child] } } = receipt!.data as { usage: { segments: Record<symbol, unknown>[] } };
+    expect(child![MODEL_SUBAGENT_USAGE]).toEqual({ childId: 'child-usage', includedInTurnTotal: false });
+    expect(child![MODEL_REQUEST_SOURCE]).toEqual({ agent: 'codex', threadId: 'child-usage', turnId: 'child-turn' });
+    expect(JSON.stringify(child)).not.toContain('child-turn');
     expect((receipt?.data as { usage: { segments: unknown[] } }).usage.segments)
       .toEqual([expect.objectContaining({ model: expectedModel, requestModel: childModel, priceVariant: 'priority', modelConfirmed: true })]);
     handlers.turnCompleted!({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'completed' } });
     await sending;
     await handle.close();
+  });
+
+  it('keeps new child receipts distinct when the same Codex session resumes twice', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent);
+    const readReceipt = async (turnId: string) => {
+      const handle = await agent.startSession({
+        sessionId: 'child-usage-resume', resumeSessionId: '123e4567-e89b-12d3-a456-426614174000',
+        providerId: 'openai', model: 'gpt-5.4', workingDir: '/repo',
+      });
+      try {
+        const handlers = host.getThreadHandlers()!;
+        const threadId = 'same-child';
+        handlers.descendantThreadStarted!({ thread: { id: threadId, parentThreadId: 'resume-thread-id' } });
+        handlers.descendantNotification!(threadId, 'turn/started', { threadId, turn: { id: turnId } });
+        const usage = { totalTokens: 35, inputTokens: 30, outputTokens: 5, cachedInputTokens: 10 };
+        handlers.descendantNotification!(threadId, 'thread/tokenUsage/updated', {
+          threadId, turnId, tokenUsage: { total: usage, last: usage },
+        });
+        for await (const event of handle.events()) {
+          if (event.type !== 'account_usage') continue;
+          const data = event.data as { type: string; isSubagent?: boolean; usage: { segments: { id: string }[] } };
+          if (data.type === 'codex/usage_receipt' && data.isSubagent) return data.usage.segments[0]!.id;
+        }
+        throw new Error('Missing child usage receipt');
+      } finally {
+        await handle.close();
+      }
+    };
+    const first = await readReceipt('first');
+    const second = await readReceipt('second');
+    expect(first).toMatch(/^codex-child:/);
+    expect(second).toMatch(/^codex-child:/);
+    expect(second).not.toBe(first);
   });
 
   it.skipIf(process.platform !== 'win32')('rejects Windows Review runtimes without a disableable native image reader', async () => {
@@ -7816,6 +7856,9 @@ describe('CodexAgent fast mode service tier', () => {
       model: 'xai/grok-4.7', providerId: null, credentialMode: 'provider-oauth',
     });
     expect(resolveUsagePriceVariant).toHaveBeenCalledWith({ threadId: 'start-thread-id', inputTokens: 30, outputTokens: 5, cacheReadTokens: 10 });
+    const { segments } = (events.find(e => e.type === 'done')?.data as { usage: { segments: { [MODEL_REQUEST_SOURCE]?: unknown }[] } }).usage;
+    expect(segments[0]?.[MODEL_REQUEST_SOURCE]).toEqual({ agent: 'codex', threadId: 'start-thread-id', turnId: 'turn-1' });
+    expect(JSON.stringify(segments)).not.toContain('start-thread-id');
     expect((events.find(e => e.type === 'done')?.data as { usage: { segments: unknown[] } }).usage.segments)
       .toEqual([expect.objectContaining({ inputTokens: 20, outputTokens: 5, cacheReadTokens: 10, priceVariant,
         model: reportedModel ?? 'xai/grok-4.7', modelConfirmed: Boolean(reportedModel) })]);

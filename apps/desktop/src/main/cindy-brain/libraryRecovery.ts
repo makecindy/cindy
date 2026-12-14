@@ -56,7 +56,7 @@ function legacyIdentity(value: unknown): boolean {
 function validExact(value: unknown): value is Exact {
   const v = value as Exact | null;
   return !!v && typeof v.dev === 'string' && /^(0|[1-9]\d*)$/.test(v.dev) &&
-    typeof v.ino === 'string' && /^[1-9]\d*$/.test(v.ino);
+    typeof v.ino === 'string' && /^-?[1-9]\d*$/.test(v.ino);
 }
 
 export function libraryReattachRequest(journal: LegacyLibraryReattachJournal, source: Omit<SourceEvidence,'operationId'>): LibraryOperationRequest {
@@ -106,7 +106,7 @@ export async function readLibraryDirectoryIdentity(dir: string): Promise<Identit
     try {
       const stat = await handle.stat({ bigint: true });
       const named = await fs.promises.lstat(dir, { bigint: true });
-      requireEvidence(stat.isDirectory() && named.isDirectory() && stat.ino > 0n && stat.dev >= 0n &&
+      requireEvidence(stat.isDirectory() && named.isDirectory() && stat.ino !== 0n && stat.dev >= 0n &&
         sameLibraryFilesystemEntry(stat,named));
       return { dev: stat.dev, ino: stat.ino };
     } finally { await handle.close(); }
@@ -244,7 +244,7 @@ async function pathFootprint(file: string) {
         return resolve([...target.slice(base.length).split(path.sep).filter(Boolean),...parts.slice(i+1)],
           base || path.dirname(current));
       }
-      requireEvidence(stat.isDirectory() && stat.ino > 0n);
+      requireEvidence(stat.isDirectory() && stat.ino !== 0n);
       leaf = stat.dev + '/' + stat.ino;
       ancestors.add(leaf);
     }
