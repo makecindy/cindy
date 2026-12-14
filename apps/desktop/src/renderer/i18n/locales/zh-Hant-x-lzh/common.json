@@ -18725,6 +18725,8 @@
       "gatewayQuotaExhausted": "Cindy AI 餘資不足，請儲值後續之",
       "viewBalance": "覽餘資",
       "pluginEngineSignIn": "前往登入",
+      "pluginLoginRequired": "{{pluginName}} 須登入。請於法器設定登入後再試。",
+      "openPluginSettings": "啟法器設定",
       "viewBalanceTitle": "開「耗用與計費」，覽餘資並儲值",
       "credentialSwitchBusy": "Codex 方行於他差事，暫不能依此差事所擇之模型來源而易（須重啟共用之 Codex 後臺程序）。俟其畢，點「再試」即可。",
       "accountBoundaryPending": "Cindy 方易名籍之態，暫不能始此差事。稍候片刻，點「再試」；若屢見之，請重啟 Cindy。",
@@ -21959,6 +21961,7 @@
       "boundPluginEngineSelectionLocationRecovery": "所選法器引擎之所在不可行此自運。宜於自運模型設定中擇可用電腦之引擎。",
       "boundPluginEngineTaskLocationRecovery": "所繫差事之法器引擎所在不可行此自運。宜移其引擎至可用之電腦，或另繫相容差事。",
       "boundPluginEngineModelRecovery": "自運所設模型與所繫差事之法器引擎不合。宜設自運循差事之模型。",
+      "sleepCatchUp": "休眠後補行（原定 {{time}}）",
       "queueWaitTimeoutRecovery": "排候逾時，提示詞未發。待所繫任務閒，按「{{action}}」補行。",
       "prHookStatusOnlyRecovery": "此輪僅核 PR 之態，未行前置檢查腳本。遇所選之變方行；欲每輪行之，請改觸發之條件為「有變」。",
       "automationHost": {

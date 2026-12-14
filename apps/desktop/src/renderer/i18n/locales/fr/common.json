@@ -18986,6 +18986,8 @@
       "gatewayQuotaExhausted": "Votre solde Cindy AI est épuisé. Ajoutez des fonds pour continuer.",
       "viewBalance": "Voir le solde",
       "pluginEngineSignIn": "Se connecter",
+      "pluginLoginRequired": "Vous devez vous connecter à {{pluginName}}. Connectez-vous dans les paramètres du plugin, puis réessayez.",
+      "openPluginSettings": "Ouvrir les paramètres du plugin",
       "viewBalanceTitle": "Ouvrir Facturation pour consulter votre solde et ajouter des fonds",
       "credentialSwitchBusy": "Une autre tâche Codex est toujours en cours d'exécution : le fournisseur de cette tâche ne peut donc pas encore être appliqué (le processus Codex partagé doit redémarrer). Réessayez une fois ces tâches terminées.",
       "accountBoundaryPending": "Cindy est encore en train de changer l'état du compte : cette tâche ne peut donc pas encore démarrer. Patientez un instant, puis cliquez sur Réessayer. Si le problème persiste, redémarrez Cindy.",
@@ -22352,6 +22354,7 @@
       "boundPluginEngineSelectionLocationRecovery": "L’automatisation ne peut pas s’exécuter à l’emplacement du moteur de plugin sélectionné. Dans les réglages du modèle de l’automatisation, choisissez un moteur sur un ordinateur pris en charge.",
       "boundPluginEngineTaskLocationRecovery": "L’automatisation ne peut pas s’exécuter à l’emplacement du moteur de plugin de la tâche liée. Déplacez le moteur de la tâche vers un ordinateur pris en charge ou liez une tâche compatible.",
       "boundPluginEngineModelRecovery": "Les réglages du modèle de l’automatisation sont incompatibles avec le moteur de plugin de la tâche liée. Configurez l’automatisation pour qu’elle utilise le modèle de la tâche.",
+      "sleepCatchUp": "Exécution après la veille (initialement prévue à {{time}})",
       "queueWaitTimeoutRecovery": "L’attente a expiré avant l’envoi du message. Une fois la tâche cible libre, choisissez {{action}} pour l’exécuter.",
       "prHookStatusOnlyRecovery": "Seul l’état de la PR a été vérifié durant ce cycle, sans exécuter le script préalable. Il s’exécute lors du changement sélectionné. Pour l’exécuter à chaque cycle, choisissez Activité comme déclencheur.",
       "automationHost": {
