@@ -880,10 +880,10 @@ export function WorkspaceCleanupEntryRow({
     summary.estimatedIdleBytes && summary.estimatedIdleBytes > 0
       ? formatBytes(summary.estimatedIdleBytes)
       : null;
-  const subText = summary.idleWorktreeCount > 0
+  const subText = sizeText
     ? t('newChat.workspaceCleanup.entrySubWithSize', {
         idleWorktrees: summary.idleWorktreeCount,
-        size: sizeText ?? t('ccAgent.worktreeStorage.notMeasured'),
+        size: sizeText,
       })
     : summary.failedCleanupCount > 0
       ? t('newChat.workspaceCleanup.entrySubWithFailed', {
@@ -895,6 +895,9 @@ export function WorkspaceCleanupEntryRow({
           cindyBranches: summary.cindyBranchCount,
           idleWorktrees: summary.idleWorktreeCount,
         });
+  const displayedSubText = !sizeText && summary.idleWorktreeCount > 0
+    ? `${subText} · ${t('ccAgent.worktreeStorage.notMeasured')}`
+    : subText;
   const countBadgeText = sizeText
     ? t('newChat.workspaceCleanup.entryCountBadgeWithSize', {
         worktrees: summary.idleWorktreeCount,
@@ -933,8 +936,8 @@ export function WorkspaceCleanupEntryRow({
               {titleText}
             </div>
             {!branchOnly && (
-              <div title={subText} className="truncate text-10 text-[var(--text-tertiary)]">
-                {subText}
+              <div title={displayedSubText} className="truncate text-10 text-[var(--text-tertiary)]">
+                {displayedSubText}
               </div>
             )}
           </div>
