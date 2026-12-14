@@ -305,7 +305,7 @@ export interface SchedulerQueueDeps {
 }
 
 export interface MakerScheduleRunnerDeps {
-  replyRequest?: (schedule: Schedule) => Promise<ChannelReplyRequest | undefined>;
+  replyRequest?: (schedule: Schedule, isActiveStandaloneRun?: () => boolean) => Promise<ChannelReplyRequest | undefined>;
   projectForNewTask?: ScheduleProjectLookup;
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'canRoute' | 'exists'>;
   resolveBoundModelGroup?: (
@@ -597,6 +597,14 @@ export class MakerScheduleRunner implements ScheduleRunner {
 
   attachScheduler(scheduler: Scheduler): void {
     this.scheduler = scheduler;
+  }
+
+  private readReplyRequest(schedule: Schedule, ctx: FireContext, sessionId: string) {
+    if (ctx.resumeSessionId !== sessionId || schedule.targetSessionId !== sessionId) {
+      return this.deps.replyRequest?.(schedule);
+    }
+    return this.deps.replyRequest?.(schedule, () =>
+      this.scheduler?.isActiveStandaloneRun(schedule.id, ctx.runId, sessionId) === true);
   }
 
   private async startsNewTask(schedule: Schedule): Promise<boolean> {
@@ -2862,7 +2870,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         return this.settleInvalidatedDispatch(schedule, ctx, session.id);
       }
       assertScheduledBillingAvailable(session, this.runtime.billingWaitMessage);
-      const replyRequest = await this.deps.replyRequest?.(schedule);
+      const replyRequest = await this.readReplyRequest(schedule, ctx, session.id);
       sendStarted = true;
       const dispatchMoveBlock = this.readTaskMoveBlock(schedule);
       if (dispatchMoveBlock) throw new TaskMoveDispatchBlocked(dispatchMoveBlock);
@@ -3415,7 +3423,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     };
 
     const enqueuePrompt = options?.enqueuePrompt ?? sq.enqueuePrompt.bind(sq);
-    const replyRequest = await this.deps.replyRequest?.(schedule);
+    const replyRequest = await this.readReplyRequest(schedule, ctx, sessionId);
     const enqueueMoveBlock = this.readTaskMoveBlock(schedule);
     if (enqueueMoveBlock) throw new TaskMoveDispatchBlocked(enqueueMoveBlock);
     const enqueueResult = await enqueuePrompt({
