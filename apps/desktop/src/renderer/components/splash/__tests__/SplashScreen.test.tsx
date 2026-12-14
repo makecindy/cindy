@@ -642,6 +642,28 @@ describe('SplashScreen wave4 统一面板', () => {
     await waitFor(() => expect(api.cancelStartup).toHaveBeenCalledTimes(1));
   });
 
+  it('explains why startup database recovery cannot be cancelled', async () => {
+    const api = installDatabaseCleanupApi({
+      requestId: 'request-1',
+      phase: 'preparing',
+      progress: 1,
+      cancellable: false,
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+      estimatedTotalMs: 12_000,
+    });
+    mocks.coverHeld = true;
+    renderSplash('splash_done');
+
+    const cancel = await screen.findByTestId('database-cleanup-cancel');
+    expect((cancel as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(cancel);
+    expect(api.cancelStartup).not.toHaveBeenCalled();
+    expect(screen.getByTestId('database-cleanup-safety-hint').textContent).toBe(
+      'splash.databaseCleanup.recoveryHint',
+    );
+  });
+
   it('disables cancellation while the compacted database is being installed', async () => {
     installDatabaseCleanupApi({
       requestId: 'request-1',
