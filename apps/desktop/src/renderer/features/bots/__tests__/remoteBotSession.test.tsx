@@ -14,6 +14,8 @@ const h = vi.hoisted(() => ({
   noteFocus: vi.fn(),
   retryRoster: vi.fn(),
   credentialsUnreadable: false,
+  sharingVaultUnreadable: false,
+  rosterRecovery: undefined as 'failed' | 'retrying' | undefined,
   removed: false,
   retryDirectory: vi.fn(),
   pin: vi.fn(),
@@ -61,7 +63,11 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceListAuthoritative: () => h.deviceListAuthoritative,
 }));
 vi.mock('../../remote-connection-v2/useRemoteConnectionV2', () => ({
-  useRemoteConnectionV2: () => ({ enabled: false, localCredentialsUnreadable: h.credentialsUnreadable, removed: h.removed }),
+  useRemoteConnectionV2: () => ({
+    enabled: false, removed: h.removed,
+    localCredentialsUnreadable: h.credentialsUnreadable || h.sharingVaultUnreadable
+      ? { identity: h.credentialsUnreadable, sharingVault: h.sharingVaultUnreadable } : null,
+  }),
 }));
 vi.mock('../../remote-connection-v2/NetworkProtocolCard', () => ({
   NetworkProtocolCard: () => <div>network-recovery</div>,
@@ -83,6 +89,7 @@ vi.mock('../useRemoteBots', () => ({
   markRemoteBotRead: h.markRead,
   readRemoteBots: () => h.extraBots,
   retryRemoteBotRoster: h.retryRoster,
+  useRemoteBotRosterRecovery: () => h.rosterRecovery,
   useRemoteBots: () => [
     ...(!h.listed ? [] : [
       {
@@ -130,7 +137,10 @@ beforeEach(() => {
   h.markRead.mockClear();
   h.noteFocus.mockClear();
   h.retryRoster.mockClear();
-  h.credentialsUnreadable = false; h.removed = false;
+  h.credentialsUnreadable = false;
+  h.removed = false;
+  h.sharingVaultUnreadable = false;
+  h.rosterRecovery = undefined;
   h.retryDirectory.mockClear();
   h.navigate.mockReset();
   h.search = '?keep=1';
@@ -692,6 +702,73 @@ it.each(['credentialsUnreadable', 'removed'] as const)('shows recovery immediate
   render(<RemoteBotSessionView />);
   expect(screen.getByText('network-recovery')).toBeTruthy();
   expect(screen.queryByText('bots.remote.preparing')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'bots.retry' })).toBeNull();
+});
+
+it('keeps the roster timeout and retry available when only the sharing vault is unreadable', () => {
+  h.sharingVaultUnreadable = true;
+  h.online = false;
+  h.connectionKnown = false;
+  vi.useFakeTimers();
+  try {
+    render(<RemoteBotSessionView />);
+    expect(screen.queryByText('network-recovery')).toBeNull();
+    expect(screen.getByText('bots.remote.preparing')).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(30_000); });
+    act(() => screen.getByRole('button', { name: 'bots.retry' }).click());
+    expect(h.retryDirectory).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(['partner-list', 'session-link'])('restores an open %s chat only after roster and session revalidation', async entry => {
+  h.rosterSessionId = 'new-canonical';
+  if (entry === 'session-link') h.requestedSessionId = 'new-canonical';
+  h.devices = [{ deviceId: 'home', online: true, remoteControlEnabled: true, controlEnabled: true }];
+  const { rerender } = render(<RemoteBotSessionView />);
+  const chat = await screen.findByText('remote-conversation');
+  expect(h.view.mock.lastCall?.[0].readOnly).toBe(false);
+  h.online = false;
+  h.connectionKnown = false;
+  h.rosterRecovery = 'failed';
+  rerender(<RemoteBotSessionView />);
+  expect(screen.getByText('remote-conversation')).toBe(chat);
+  expect(h.view.mock.lastCall?.[0].readOnly).toBe(true);
+  expect(h.noteFocus).toHaveBeenLastCalledWith(null);
+  act(() => h.view.mock.lastCall?.[0].onBotReadThrough(100));
+  expect(h.markRead).not.toHaveBeenCalled();
+  act(() => screen.getByRole('button', { name: 'bots.retry' }).click());
+  expect(h.retryRoster).toHaveBeenCalledExactlyOnceWith('home');
+  expect(h.retryDirectory).not.toHaveBeenCalled();
+  h.rosterRecovery = 'retrying';
+  rerender(<RemoteBotSessionView />);
+  expect(screen.queryByRole('button', { name: 'bots.retry' })).toBeNull();
+  expect(screen.getByText('bots.remote.preparing')).toBeTruthy();
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  h.rosterRecovery = 'failed';
+  rerender(<RemoteBotSessionView />);
+  act(() => screen.getByRole('button', { name: 'bots.retry' }).click());
+  expect(h.retryRoster).toHaveBeenCalledTimes(2);
+  h.rosterRecovery = undefined;
+  h.online = h.connectionKnown = true;
+  const priorRenders = h.view.mock.calls.length;
+  rerender(<RemoteBotSessionView />);
+  expect(h.view.mock.calls.slice(priorRenders).every(([props]) => props.readOnly)).toBe(true);
+  await waitFor(() => expect(h.view.mock.lastCall?.[0].readOnly).toBe(false));
+  expect(h.invoke).toHaveBeenCalledTimes(4);
+  expect(h.noteFocus).toHaveBeenLastCalledWith('new-canonical');
+  expect(screen.getByText('remote-conversation')).toBe(chat);
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(h.navigate).not.toHaveBeenCalled();
+});
+
+it('offers an immediate retry after a failed first roster without a cached companion', () => {
+  h.listed = h.online = false;
+  h.rosterRecovery = 'failed';
+  h.devices = [{ deviceId: 'home', online: true, remoteControlEnabled: true, controlEnabled: true }];
+  render(<RemoteBotSessionView />);
+  expect(screen.getByText('bots.sessionLoadFailedDescription')).toBeTruthy();
   act(() => screen.getByRole('button', { name: 'bots.retry' }).click());
   expect(h.retryRoster).toHaveBeenCalledExactlyOnceWith('home');
 });
@@ -711,7 +788,7 @@ it.each(['online-listed', 'online-missing', 'unknown-listed'] as const)('recover
       expect(screen.getByText('ccAgent.sidebar.machineSwitcher.connecting')).toBeTruthy();
       act(() => { vi.advanceTimersByTime(FIRST_CONNECTION_WINDOW_MS); });
     }
-    expect(screen.getByRole('button', { name: 'bots.retry' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'bots.retry' })).toBeNull();
     act(() => { vi.advanceTimersByTime(29_999); });
     expect(screen.getByText('bots.remote.preparing')).toBeTruthy();
     act(() => { vi.advanceTimersByTime(1); });

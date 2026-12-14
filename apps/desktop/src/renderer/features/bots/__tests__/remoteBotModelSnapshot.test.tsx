@@ -17,6 +17,7 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../useRemoteBots', () => ({
   markRemoteBotRead: vi.fn(),
+  useRemoteBotRosterRecovery: () => undefined,
   readRemoteBots: () => [
     { id: 'writer', deviceId: 'snapshot-host', sessionId: 'canonical', online: true },
     { id: 'writer', deviceId: 'old-mac', sessionId: 'canonical', online: false, connectionKnown: true },

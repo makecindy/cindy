@@ -19,6 +19,7 @@ import { useCompanionCloud, companionCloudApi } from './companionCloudStore';
 import { parseRemoteBots, remoteBotCreatedTaskIds, type RemoteBot } from './remoteBotRoster';
 import { setRemoteBotsSnapshot } from './remoteBotsSnapshot';
 
+const ROSTER_READ_TIMEOUT_MS = 30_000;
 const CACHE_PREFIX = 'cindy.remoteBots.v1.';
 const CACHE_MAX_LENGTH = 256 * 1024;
 const CACHE_WRITE_DELAY_MS = 400;
@@ -111,6 +112,14 @@ export function useRemoteCindyIds(): ReadonlySet<string> {
 }
 const EMPTY_CINDY_IDS: ReadonlySet<string> = new Set();
 
+const rosterRecovery = new Map<string, 'failed' | 'retrying'>();
+
+export function useRemoteBotRosterRecovery(deviceId: string | undefined) {
+  const { dataOwnerId, isAuthenticated } = useAuth();
+  return useSyncExternalStore(subscribe, () =>
+    isAuthenticated && owner === dataOwnerId && deviceId ? rosterRecovery.get(deviceId) : undefined);
+}
+
 let retryRoster: ((deviceId: string) => void) | undefined;
 
 export function retryRemoteBotRoster(deviceId: string): void {
@@ -156,6 +165,7 @@ export function useRemoteBotSync(): void {
     revokedDevicesStore.getSnapshot,
   );
   useEffect(() => {
+    rosterRecovery.clear();
     const nextOwner = isAuthenticated ? (dataOwnerId ?? null) : null;
     const updateRoster = (next: RemoteBot[], immediate = false) => publishRoster(next, dataOwner, immediate);
     if (owner !== nextOwner) {
@@ -222,6 +232,7 @@ export function useRemoteBotSync(): void {
     const generations = new Map<string, number>();
     const rosterRefreshes = new Map<string, ReturnType<typeof createCoalescedRefresh<void>>>();
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    const rosterDeadlines = new Set<ReturnType<typeof setTimeout>>();
     const restoredCheckTimers = new Map<string, ReturnType<typeof setTimeout>>();
     const taskRefreshes = new Set<string>();
     const delegationPushes = new Map<string, number>();
@@ -238,6 +249,10 @@ export function useRemoteBotSync(): void {
     function refresh(deviceId: string, refreshTasks = false) {
       const host = byId.get(deviceId);
       if (!host?.online || !relayAvailable || !current() || revokedDevicesStore.has(deviceId)) return;
+      if (rosterRecovery.get(deviceId) === 'failed') {
+        rosterRecovery.set(deviceId, 'retrying');
+        listeners.forEach(fn => fn());
+      }
       if (refreshTasks) taskRefreshes.add(deviceId);
       const existingSchedule = rosterRefreshes.get(deviceId);
       const schedule = typeof existingSchedule === 'function' ? existingSchedule : createCoalescedRefresh<void>();
@@ -248,6 +263,7 @@ export function useRemoteBotSync(): void {
         if (!relayAvailable || !current() || rosterRefreshes.get(deviceId) !== schedule) return;
         const onReadFailure = () => {
           if (!current() || generations.get(deviceId) !== epoch) return;
+          rosterRecovery.set(deviceId, 'failed');
           updateRoster(snapshot.map(bot => bot.deviceId === deviceId ? { ...bot, online: false, connectionKnown: false, generation: undefined } : bot));
         };
         try {
@@ -256,7 +272,16 @@ export function useRemoteBotSync(): void {
             collectionId: 'teammates',
             limit: 200,
           };
-          const result = await window.electronAPI.deviceLink.invoke(deviceId, REMOTE_RESOURCE_LIST_CHANNEL, [request]);
+          const read = window.electronAPI.deviceLink.invoke(deviceId, REMOTE_RESOURCE_LIST_CHANNEL, [request]);
+          let deadline: ReturnType<typeof setTimeout>;
+          const timeout = new Promise<never>((_, reject) => {
+            deadline = setTimeout(() => reject(new Error('Remote roster read timed out')), ROSTER_READ_TIMEOUT_MS);
+            rosterDeadlines.add(deadline);
+          });
+          const result = await Promise.race([read, timeout]).finally(() => {
+            clearTimeout(deadline);
+            rosterDeadlines.delete(deadline);
+          });
           void applyRoster(deviceId, host.name, epoch, result).catch(onReadFailure);
         } catch {
           onReadFailure();
@@ -280,6 +305,7 @@ export function useRemoteBotSync(): void {
         seedRemoteBotReadState(deviceId, bot.id, bot.lastReplyAt ?? 0);
         if (bot.hostReadAt !== undefined) acknowledgeRemoteBotRead(deviceId, bot.id, bot.hostReadAt);
       }
+      rosterRecovery.delete(deviceId);
       updateRoster([...snapshot.filter((bot) => bot.deviceId !== deviceId), ...bots], bots.length === 0);
       flushUnreportedReads(deviceId, bots);
       const retryKeyOf = (bot: RemoteBot) => `${deviceId}\n${bot.id}\n${bot.sessionId}`;
@@ -343,7 +369,7 @@ export function useRemoteBotSync(): void {
       }
     }
     const retryHost = async (deviceId: string) => {
-      if (!current() || !byId.get(deviceId)?.online) return;
+      if (!current() || !byId.get(deviceId)?.online || rosterRecovery.get(deviceId) === 'retrying') return;
       if (relayAvailable === undefined) {
         const revision = statusRevision;
         const state = await window.electronAPI.deviceLink.getState().catch(() => null);
@@ -388,7 +414,10 @@ export function useRemoteBotSync(): void {
       } else {
         timers.forEach(clearTimeout);
         timers.clear();
+        rosterDeadlines.forEach(clearTimeout);
+        rosterDeadlines.clear();
         rosterRefreshes.clear();
+        rosterRecovery.clear();
         for (const id of byId.keys()) generations.set(id, (generations.get(id) ?? 0) + 1);
         updateRoster(
           snapshot.map((bot) => ({ ...bot, online: false, connectionKnown: state.status === 'stopped' || !byId.get(bot.deviceId)?.online, generation: undefined })),
@@ -411,6 +440,7 @@ export function useRemoteBotSync(): void {
       offPush();
       offStatus();
       timers.forEach(clearTimeout);
+      rosterDeadlines.forEach(clearTimeout);
       restoredCheckTimers.forEach(clearTimeout);
     };
   }, [dataOwnerId, isAuthenticated, devices, revoked, dataOwner]);
