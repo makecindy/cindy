@@ -81,6 +81,7 @@ const FEISHU_SECRET_KEYS = [
   'feishu_bot_service',
   'feishu_bot_owner_open_id',
   'feishu_bot_lifecycle_announcement',
+  'feishu_bot_topic_roots',
 ] as const;
 const WECOM_SECRET_KEYS = ['wecom-bot-id', 'wecom-bot-secret', 'wecom-owner-user-id'] as const;
 const DINGTALK_SECRET_KEYS = [

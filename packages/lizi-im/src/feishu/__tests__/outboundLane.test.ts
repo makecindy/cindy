@@ -1139,10 +1139,21 @@ describe('feishu card lane registry', () => {
 describe('verified group topic anchors', () => {
   const lane = 'g/oc_group/omt_topic';
   const anchor = { message_id: 'om_anchor', chat_id: 'oc_group', thread_id: 'omt_topic' };
+  const stored = new Map<string, string>();
+  const host = { secrets: {
+    read: (key: string) => stored.get(key) ?? null,
+    readResult: (key: string) => stored.has(key) ? { kind: 'value', value: stored.get(key)! } : { kind: 'missing' },
+    write: (key: string, value: string) => { stored.set(key, value); return true; },
+  } } as IMHost;
+  let previousHost: IMHost | null;
   beforeEach(() => {
     vi.clearAllMocks();
+    stored.clear();
+    previousHost = getScope().host;
+    getScope().host = host;
     rebindFresh();
   });
+  afterEach(() => { getScope().host = previousHost; });
 
   it.each([
     { ...anchor, message_id: 'om_other' },
@@ -1163,22 +1174,28 @@ describe('verified group topic anchors', () => {
     expect(larkMocks.create).not.toHaveBeenCalled();
   });
 
-  it('verifies the known root once and keeps it separate from the latest reply', async () => {
+  it('verifies the saved root once after restart without using the latest reply', async () => {
     outbound.pushReplyAnchor(lane, 'om_trigger', anchor.message_id);
     outbound.advanceRoundAnchor(lane);
     outbound.pushReplyAnchor(lane, 'om_new_reply');
-    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ ...anchor, root_id: anchor.message_id }] } });
-    await expect(outbound.resolveGroupTopicReplyAnchor(lane)).resolves.toBe(anchor.message_id);
+    await runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient(creds);
+      larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ ...anchor, root_id: anchor.message_id }] } });
+      await expect(outbound.resolveGroupTopicReplyAnchor(lane)).resolves.toBe(anchor.message_id);
+    });
     expect(larkMocks.request).toHaveBeenCalledExactlyOnceWith({
       method: 'GET', url: 'open-apis/im/v1/messages/om_anchor', signal: expect.any(AbortSignal),
     });
     expect(larkMocks.list).not.toHaveBeenCalled();
   });
 
-  it('makes no requests if the topic root is unknown after rebinding', async () => {
+  it('makes no requests for a different connection or binding generation', async () => {
     outbound.pushReplyAnchor(lane, 'om_trigger', anchor.message_id);
-    rebindFresh(otherCreds);
-    outbound.pushReplyAnchor(lane, 'om_other_reply');
+    await runInScope(createFeishuScope({ host, secretKeyPrefix: 'other:' }), async () => {
+      outbound.bindClient(creds);
+      await expect(outbound.resolveGroupTopicReplyAnchor(lane)).resolves.toBeUndefined();
+    });
+    stored.set('feishu_bot_card_binding', 'replacement');
     await expect(outbound.resolveGroupTopicReplyAnchor(lane)).resolves.toBeUndefined();
     expect(larkMocks.request).not.toHaveBeenCalled();
     expect(larkMocks.list).not.toHaveBeenCalled();
@@ -1199,11 +1216,6 @@ describe('verified group topic anchors', () => {
   });
 
   it('keeps scheduled text in the verified topic and never opens a group write for a missing anchor', async () => {
-    const stored = new Map<string, string>();
-    const host = { secrets: {
-      readResult: (key: string) => stored.has(key) ? { kind: 'value', value: stored.get(key)! } : { kind: 'missing' },
-      write: (key: string, value: string) => { stored.set(key, value); return true; },
-    } } as IMHost;
     await runInScope(createFeishuScope({ host }), async () => {
       outbound.bindClient(creds);
       outbound.pushReplyAnchor(lane, 'om_trigger', anchor.message_id);

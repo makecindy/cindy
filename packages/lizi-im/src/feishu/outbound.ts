@@ -18,6 +18,7 @@ import * as ownerGuard from './ownerGuard.js';
 import { parseIncoming } from './incomingContent.js';
 import type { AttachmentRef } from './incomingContent.js';
 import { messages as transportMessages } from './messages.js';
+import { readTopicRoot, rememberTopicRoot } from './storage.js';
 import type {
   IMMessageEvent,
   InteractiveCardSpec,
@@ -389,7 +390,6 @@ export function unbindClient(): void {
 interface LaneAnchorState {
   queue: string[];
   held: string | null;
-  topicRootId?: string;
   heldOpenerTrigger?: string;
   quotedHeld: boolean;
   inThreadReply: boolean;
@@ -397,15 +397,15 @@ interface LaneAnchorState {
 
 
 export function pushReplyAnchor(laneUserId: string, messageId: string, topicRootId?: string): void {
-  const state: LaneAnchorState = S().laneAnchors.get(laneUserId) ?? {
+  const state = S().laneAnchors.get(laneUserId) ?? {
     queue: [],
     held: null,
     quotedHeld: false,
     inThreadReply: false,
   };
   state.queue.push(messageId);
-  if (topicRootId) state.topicRootId = topicRootId;
   S().laneAnchors.set(laneUserId, state);
+  if (topicRootId) rememberTopicRoot(laneUserId, topicRootId);
 }
 
 export function pushPatchableOpener(
@@ -795,8 +795,9 @@ export async function resolveGroupTopicReplyAnchor(
   userId: string, assertCurrent?: () => void | Promise<void>,
 ): Promise<string | undefined> {
   const lane = decodeLaneUserId(userId);
-  const rootId = S().laneAnchors.get(userId)?.topicRootId;
-  if (!lane || !isFeishuTopicId(lane.threadId) || !isFeishuMessageId(rootId)) return;
+  if (!lane || !isFeishuTopicId(lane.threadId)) return;
+  const rootId = readTopicRoot(userId);
+  if (!rootId) return;
   const client = ensureClient();
   const epoch = S().accountEpoch;
   const current = async () => {
