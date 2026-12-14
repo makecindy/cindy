@@ -7145,7 +7145,7 @@ describe('AgentInputCoordinator send transaction', () => {
     h.coordinator.onTurnEvent(sid, 'error', 'failure after two accepted retries');
     await flush();
     expect(h.coordinator.accountSelectionReplay(sid)).toEqual({
-      retryClientId: second?.retryUserClientId, sourceClientIds: [second?.retryUserClientId],
+      retryClientId: second?.retryUserClientId, sourceClientIds: ['q-first', firstClone, second?.retryUserClientId],
     });
   });
 
@@ -7185,7 +7185,7 @@ describe('AgentInputCoordinator send transaction', () => {
     h.coordinator.onTurnEvent(sid, 'error', 'new failure after dispatch');
     await flush();
     expect(h.coordinator.accountSelectionReplay(sid)).toEqual({
-      retryClientId: previous, sourceClientIds: [...visible.slice(0, -1), previous],
+      retryClientId: previous, sourceClientIds: [...visible, previous],
     });
   });
 
@@ -9930,7 +9930,7 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
   });
 
-  it('keeps the latest visible batch across manual, automatic and restored account retries', async () => {
+  it('keeps all visible sources per batch member across manual, automatic and restored account retries', async () => {
     const sid = 'retry-visible-batch';
     let h = createHarness();
     h.setHasAssistantProgressAfter(async () => false);
@@ -9958,7 +9958,7 @@ describe('AgentInputCoordinator send transaction', () => {
       h = createHarness();
       h.setHasAssistantProgressAfter(async () => false);
       const lease = h.coordinator.restoreUsageLimitRecovery(sid, JSON.parse(JSON.stringify(saved)), 0)!;
-      const expected = { retryClientId: failed, sourceClientIds: visible };
+      const expected = { retryClientId: failed, sourceClientIds: ['a', visible[0], 'b', visible[1]] };
       expect(h.coordinator.accountSelectionReplay(sid)).toEqual(expected);
       if (automatic) {
         expect(h.coordinator.armUsageLimitWait(sid, lease, 9_000_000)).toBe(true);

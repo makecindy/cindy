@@ -16,8 +16,7 @@ function recoveryReplaySource(item: AgentInputQueuedMessage): NonNullable<AgentI
   const prior = item.replayOf;
   const visibleClientId = visibleReplayClientId(item);
   let earlierVisibleClientIds = prior?.earlierVisibleClientIds;
-  if (prior && prior.visibleClientId !== visibleClientId
-    && (prior.pendingDispatch || item.supersedesUserClientId !== prior.visibleClientId)) {
+  if (prior && prior.visibleClientId !== visibleClientId) {
     earlierVisibleClientIds = [...(earlierVisibleClientIds ?? []), prior.visibleClientId];
   }
   return {

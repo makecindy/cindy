@@ -2146,7 +2146,9 @@ describe('local-application visible task host', () => {
 });
 
 describe('Desktop recovery assembly ordering and fences', () => {
-  it.each(['history', 'unused', 'dismissed', 'automatic', 'automatic-omitted', 'manual', 'continue'])('keeps the failed input available for one manual retry across account selection (%s)', async mode => {
+  it.each([
+    'history', 'unused', 'dismissed', 'automatic', 'automatic-omitted', 'manual', 'manual-noop', 'manual-error', 'continue',
+  ])('keeps the failed input available for one manual retry across account selection (%s)', async mode => {
     const h = recoveryFixture();
     const id = 'account-retry';
     const text = 'failed user input';
@@ -2171,6 +2173,10 @@ describe('Desktop recovery assembly ordering and fences', () => {
       ...runtime,
       sendToAgent: send, steerToAgent: vi.fn(), abortSession: vi.fn(),
       hasPendingInteraction: () => false, hasAssistantProgressAfter: async () => mode === 'continue',
+      supersedeRetriedUserTurn: async (_id, { supersededUserClientId }) => {
+        if (mode === 'manual-error') throw new Error('rewind failed');
+        return mode === 'manual' ? [supersededUserClientId] : [];
+      },
       isResumableTurnErrorCandidate: () => automatic && send.mock.calls.length === 1,
       onResumableTurnError: () => automatic && send.mock.calls.length === 1
         ? { error: 'turn failed', attempt: 1, maxAttempts: 2, sessionTotal: 1 } : null,
@@ -2196,7 +2202,7 @@ describe('Desktop recovery assembly ordering and fences', () => {
     running = false;
     coordinator.onTurnEvent(id, 'error', 'turn failed');
     let failedId = 'failed';
-    if (automatic || mode === 'manual') {
+    if (automatic || mode.startsWith('manual')) {
       if (automatic) expect(await coordinator.autoRetryLastError(id, 1)).toBe('resumed');
       else await coordinator.retryLastError(id);
       await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
@@ -2208,7 +2214,8 @@ describe('Desktop recovery assembly ordering and fences', () => {
         if (mode !== 'automatic-omitted') history.push({
           ...history[1]!, clientId: failedId, createdAt: 3, agentMeta: { autoResume: true },
         });
-      } else history[1]!.clientId = failedId;
+      } else if (mode === 'manual') history[1]!.clientId = failedId;
+      else history.push({ ...history[1]!, clientId: failedId, createdAt: 3 });
       running = false;
       coordinator.onTurnEvent(id, 'error', 'retry failed');
     }
