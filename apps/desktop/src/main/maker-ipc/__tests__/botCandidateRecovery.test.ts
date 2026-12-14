@@ -21,6 +21,7 @@ import {
   type InterruptedTurnAutoResumeHookPorts,
 } from '../interruptedTurnAutoResumeHooks';
 import { isLocalSleepExecution } from '../../sleepAware.js';
+import { noteAutoResumeProgress, settleAutoResumeAttemptOnTerminalError } from '../sessionEventAutoResumeSteps';
 
 const malformedToolMarkup = {
   reason: 'malformed-tool-markup',
@@ -675,7 +676,17 @@ describe('model group failure handling', () => {
         fallbackReason: call[6],
       };
     };
-    return { fail, fallback, delays, resume, finalize, log, observeSleepDecision, noteProgress: () => guard.noteProgress('s', lastDispatchedToken) };
+    const failAfterText = async (signals: Record<string, unknown>) => {
+      const steps = { interruptedTurnAutoResumeGuard: guard, autoResumeBookkeeping: { settleOutcome: vi.fn() } } as never;
+      const turn = { source: 'claude-code', turnAttemptToken: lastDispatchedToken } as const;
+      const session = { id: 's' };
+      for (const text of ['<｜｜DSML｜｜ calls>', '<｜｜DSML｜｜ invoke name="Read">']) {
+        noteAutoResumeProgress(steps, session, { ...turn, type: 'text', data: { text } });
+      }
+      settleAutoResumeAttemptOnTerminalError(steps, session, { ...turn, type: 'error', data: { ...signals, isTerminal: true } });
+      return fail(signals, lastDispatchedToken !== undefined);
+    };
+    return { fail, failAfterText, fallback, delays, resume, finalize, log, observeSleepDecision, noteProgress: () => guard.noteProgress('s', lastDispatchedToken) };
   }
 
   it.each([
@@ -713,6 +724,28 @@ describe('model group failure handling', () => {
     expect(sameSource).toEqual([true, true, false, true, true, false]);
     expect(h.resume).toHaveBeenCalledTimes(6);
     expect(h.delays).toEqual([3000, 6000, 0, 3000, 6000, 0]);
+  });
+
+  it('keeps the retry count through malformed text and starts fresh after switching sources', async () => {
+    const h = groupHarness();
+    for (const attempt of [1, 2, 3, 1, 2, 3]) {
+      const switching = attempt === 3;
+      h.fallback.mockResolvedValueOnce({ session: null, outcome: switching ? 'switched' : 'unchanged' });
+      expect(await h.failAfterText(malformedToolMarkup)).toMatchObject({
+        progress: { attempt, recoveryAction: switching ? 'switch-source' : 'retry-source' },
+        requireRouteChange: switching,
+      });
+    }
+    expect(h.delays).toEqual([3000, 6000, 0, 3000, 6000, 0]);
+  });
+
+  it('keeps the ordinary retry bound when every attempt emits malformed text', async () => {
+    const h = groupHarness('disabled');
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      expect(await h.failAfterText(malformedToolMarkup)).toMatchObject({ progress: { attempt } });
+    }
+    expect(await h.failAfterText(malformedToolMarkup)).toBeNull();
+    expect(h.resume).toHaveBeenCalledTimes(5);
   });
 
   it('gives the same source a fresh retry after substantive output', async () => {
