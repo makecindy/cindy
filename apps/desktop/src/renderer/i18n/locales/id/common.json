@@ -1300,11 +1300,11 @@
     "windowsError": "Otorisasi belum selesai. Coba lagi di komputer ini.",
     "windowsErrorDetail": "Kode error {{code}}",
     "permissionsTitle": "Izin desktop jarak jauh",
-    "permissionsIntro": "Rekam Layar diperlukan untuk melihat desktop; Aksesibilitas juga diperlukan untuk mengendalikannya. Selesaikan otorisasi di komputer; status akan diperbarui otomatis.",
+    "permissionsIntro": "Rekam Layar diperlukan untuk melihat desktop; Aksesibilitas untuk {{app}} juga diperlukan untuk mengendalikannya. Selesaikan otorisasi di komputer; status akan diperbarui otomatis.",
     "permissionsReady": "Izin sistem sudah siap. Kamu bisa menyambung lagi.",
     "screenRecording": "Rekam Layar",
     "accessibility": "Aksesibilitas",
-    "screenRecordingHelp": "Buka Pengaturan Sistem dan aktifkan Rekam Layar untuk Cindy ini. Jika macOS meminta mulai ulang, buka lagi Cindy sebelum menyambungkan.",
+    "screenRecordingHelp": "Buka Pengaturan Sistem dan aktifkan Rekam Layar untuk {{app}} ini. Jika macOS meminta mulai ulang, buka lagi {{app}} sebelum menyambungkan.",
     "accessibilityHelp": "Setelah membuka pengaturan, aktifkan Aksesibilitas untuk aplikasi yang ditunjuk prompt sistem. Izin input yang sebenarnya diperiksa otomatis saat kamu kembali.",
     "permissionChecking": "Memeriksa…",
     "permissionGranted": "Diizinkan",
@@ -1324,6 +1324,7 @@
     "permissionHint": "Di komputer, izinkan Rekam Layar dan Aksesibilitas di pengaturan sistem, lalu sambungkan lagi.",
     "inputUnsupported": "Cindy belum mendukung kontrol keyboard dan mouse jarak jauh untuk lingkungan desktop komputer ini saat ini.",
     "controlUnavailable": "Kontrol keyboard dan mouse jarak jauh sementara tidak tersedia. Sambungkan lagi untuk mencoba.",
+    "backgroundService": "Desktop jarak jauh tetap berjalan di latar belakang setelah Anda keluar dari Cindy. Matikan opsi ini untuk menghentikan layanan.",
     "beingControlled": "Desktop-mu sedang dikendalikan dari jarak jauh",
     "beingViewed": "Desktop-mu sedang dilihat dari jarak jauh",
     "controlledByDevice": "{{name}} sedang mengendalikan desktop-mu dari jarak jauh",
@@ -6767,9 +6768,9 @@
         "title": "Otomasi browser",
         "description": "Browser khusus untuk Agent, terpisah dari Chrome yang kamu pakai sehari-hari",
         "toggleAria": "Alihkan otomasi browser",
-        "toggleHint": "Hanya berlaku untuk sesi Agent baru",
+        "toggleHint": "Pengaturan Browser proyek ini berlaku untuk sesi Agent baru dan otomatis disinkronkan ke sesi berjalan yang didukung untuk proyek ini (sesi yang sibuk menerapkannya saat menganggur atau pada giliran berikutnya).",
         "userDefaultScopeHint": "Ini mengubah setelan default di komputer ini. Untuk mengubah setelan proyek jarak jauh, buka Pengaturan di komputer tempat proyek berjalan.",
-        "userDefaultToggleHint": "Mengubah default Browser akan menyegarkan Codex lokal secara otomatis saat sedang menganggur. Tugas dan riwayat obrolanmu tetap. Codex memuat ulang semua pengaturan alat bawaan, dengan penggantian tingkat proyek sebagai prioritas. Pi dan Agent lain memakai default Browser saat mulai atau dimulai ulang berikutnya.",
+        "userDefaultToggleHint": "Mengubah default Browser akan menyegarkan Codex lokal secara otomatis saat sedang menganggur. Tugas dan riwayat obrolanmu tetap. Codex memuat ulang semua pengaturan alat bawaan, dengan penggantian tingkat proyek sebagai prioritas. Pi dan Agent lain yang didukung juga otomatis menyinkronkan default Browser saat menganggur atau pada giliran berikutnya.",
         "noProjectHint": "Buka Pengaturan dari tugas proyek untuk mengaktifkan atau menonaktifkan otomasi browser bagi proyek itu.",
         "detected": "Terdeteksi {{browser}}",
         "snapDetected": "Terdeteksi {{browser}} versi Snap. Sandbox Snap membatasi browser mandiri untuk mengakses direktori profil khusus Cindy; beralihlah ke browser Sidebar atau pasang versi native (misalnya paket Google Chrome .deb).",
@@ -7060,7 +7061,7 @@
       "description": "Atur default untuk sesi Agent baru, atau timpa untuk proyek tertentu. Setelan proyek diprioritaskan.",
       "empty": "Belum ada alat yang tersedia.",
       "toggleAria": "Alihkan alat {{name}}",
-      "toggleHint": "Perubahan hanya berlaku untuk sesi Agent baru atau yang dimulai ulang; sesi Agent yang sedang berjalan tidak terpengaruh.",
+      "toggleHint": "Sesi Agent baru dan sesi berjalan yang didukung otomatis menyinkronkan pengaturan alat ini.",
       "loadFailed": "Gagal memuat daftar alat",
       "scopePicker": {
         "ariaLabel": "Ganti cakupan setelan alat bawaan",
@@ -7076,8 +7077,8 @@
         "productTooltip": "Mengikuti default produk Cindy"
       },
       "toast": {
-        "enabled": "{{name}} diaktifkan, berlaku pada sesi Agent berikutnya",
-        "disabled": "{{name}} dinonaktifkan, berlaku pada sesi Agent berikutnya",
+        "enabled": "{{name}} diaktifkan — berlaku otomatis untuk sesi Agent baru dan sesi berjalan yang didukung",
+        "disabled": "{{name}} dinonaktifkan — berlaku otomatis untuk sesi Agent baru dan sesi berjalan yang didukung",
         "toggleFailed": "Gagal mengalihkan alat",
         "cannotModifyEssential": "{{name}} adalah alat wajib dan tidak bisa dimatikan."
       },
@@ -11434,7 +11435,7 @@
       "dialog": {
         "createTitle": "Tambah server MCP",
         "editTitle": "Ubah server MCP",
-        "desc": "Hanya MCP http / sse jarak jauh. Setelah disimpan, Sesi Agent yang baru dibuat atau dimulai ulang bisa memakainya; Sesi Agent yang sedang berjalan tidak terpengaruh.",
+        "desc": "Hanya MCP http / sse jarak jauh. Setelah disimpan, sesi Agent baru menggunakannya, dan sesi berjalan yang didukung otomatis menyinkronkannya saat menganggur atau pada giliran berikutnya.",
         "embeddedGuide": "Asistenmu membuka formulir ini untuk menyiapkan MCP bagi tugas saat ini. Ikuti petunjuk penyedia layanan untuk memeriksa detail yang sudah terisi, lengkapi yang kosong, lalu simpan konfigurasinya.",
         "teammateDesc": "Hanya MCP http / sse jarak jauh. Setelah disimpan, rekanmu menambahkannya ke alat miliknya dan bisa memakainya mulai pesan berikutnya di obrolan ini, tanpa perlu membuat tugas baru."
       },
@@ -11468,7 +11469,7 @@
       },
       "deleteConfirm": {
         "title": "Hapus “{{name}}”?",
-        "message": "Sesi Agent yang baru dibuat atau dimulai ulang tidak akan memuat MCP ini lagi.",
+        "message": "Setelah dihapus, sesi Agent baru tidak akan memuat MCP ini lagi, dan sesi berjalan yang didukung menyinkronkan penghapusan saat menganggur atau pada giliran berikutnya.",
         "confirm": "Hapus"
       },
       "duplicates": {
@@ -24674,7 +24675,6 @@
       "set": "Tujuan ditetapkan, mulai berjalan otomatis",
       "cleared": "Tujuan dihapus"
     },
-    "wakeByMessage": "Klien ini belum bisa membangunkan tujuan secara langsung. Kirim pesan untuk melanjutkan.",
     "wake": "Wake goal",
     "networkResumeNotice": "Jaringan pulih — melanjutkan target"
   },

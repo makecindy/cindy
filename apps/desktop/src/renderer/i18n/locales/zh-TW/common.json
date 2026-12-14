@@ -1288,11 +1288,11 @@
     "windowsError": "尚未完成授權，請在這台電腦上重試。",
     "windowsErrorDetail": "錯誤碼 {{code}}",
     "permissionsTitle": "遠端桌面權限",
-    "permissionsIntro": "請在被控 Mac 上完成授權。檢視桌面需要螢幕錄製，使用鍵盤和滑鼠還需要允許 Cindy 控制 App。授權後會自動檢查。",
+    "permissionsIntro": "請在被控 Mac 上完成授權。檢視桌面需要螢幕錄製，使用鍵盤和滑鼠還需要允許 {{app}} 控制 App。授權後會自動檢查。",
     "permissionsReady": "系統權限已就緒，可以重新連線。",
     "screenRecording": "螢幕錄製",
     "accessibility": "鍵盤與滑鼠控制",
-    "screenRecordingHelp": "在「螢幕錄製」或「螢幕與系統音訊錄製」中，允許目前執行的 Cindy 錄製螢幕。若 macOS 提示，請重新開啟 Cindy。",
+    "screenRecordingHelp": "在「螢幕錄製」或「螢幕與系統音訊錄製」中，允許目前執行的 {{app}} 錄製螢幕。若 macOS 提示，請重新開啟 {{app}}。",
     "accessibilityHelp": "在「隱私權與安全性」選取系統提示的應用程式。若看到「System & App Protection Override」，請選取允許它控制的 App；較早版本請在「輔助使用」中開啟。",
     "permissionChecking": "檢測中…",
     "permissionGranted": "已授權",
@@ -1312,6 +1312,7 @@
     "permissionHint": "請在電腦的系統設定中允許螢幕錄製和輔助使用，然後重新連線。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。",
     "inputUnsupported": "Cindy 暫不支援這台電腦目前桌面環境的遠端鍵鼠控制。",
     "controlUnavailable": "遠端鍵鼠控制暫時無法使用，請重新連線。",
+    "backgroundService": "結束 Cindy 後，遠端桌面服務仍會在背景執行。關閉此開關即可停止服務。",
     "beingControlled": "桌面正在被遠端控制",
     "beingViewed": "桌面正在被遠端檢視",
     "controlledByDevice": "{{name}} 正在遠端控制桌面",
@@ -6720,9 +6721,9 @@
         "title": "自動操作瀏覽器",
         "description": "一個 Agent 專用的獨立瀏覽器，與你日常的 Chrome 互不影響",
         "toggleAria": "切換瀏覽器自動化",
-        "toggleHint": "此專案的瀏覽器設定在該專案的 Agent 會話啟動或重新啟動時生效。",
+        "toggleHint": "此專案的瀏覽器設定適用於新建 Agent 會話，並會自動同步至該專案支援熱同步的執行中會話（正在回覆的會話會在閒置或下一輪時生效）。",
         "userDefaultScopeHint": "這裡修改的是本機預設值。若要修改遠端專案的設定，請在專案所在的電腦開啟設定。",
-        "userDefaultToggleHint": "變更瀏覽器預設值後，Cindy 會在本機 Codex 閒置時自動重新載入。原任務和對話記錄會保留。Codex 會重新讀取所有內建工具設定，並優先採用專案覆蓋。Pi 等其他 Agent 在下次啟動或重新啟動時採用瀏覽器預設值。",
+        "userDefaultToggleHint": "變更瀏覽器預設值後，Cindy 會在本機 Codex 閒置時自動重新載入。原任務和對話記錄會保留。Codex 會重新讀取所有內建工具設定，並優先採用專案覆蓋。Pi 等其他支援的 Agent 也會在閒置或下一輪時自動同步瀏覽器預設值。",
         "noProjectHint": "從專案任務中開啟「設定」可針對該專案開關瀏覽器自動化。",
         "detected": "已偵測到 {{browser}}",
         "snapDetected": "偵測到 Snap 版 {{browser}}。Snap 沙箱會限制獨立瀏覽器讀寫 Cindy 專用設定目錄；建議改用「側邊欄瀏覽器」，或安裝原生版本（如 Google Chrome .deb 套件）。",
@@ -7013,7 +7014,7 @@
       "description": "設定 Agent 會話預設值，或為指定專案新增覆蓋。專案設定優先於使用者預設值。",
       "empty": "暫無可用的工具。",
       "toggleAria": "切換 {{name}} 工具",
-      "toggleHint": "新建或重新啟動的 Agent 會話會採用這裡的工具設定。",
+      "toggleHint": "新建 Agent 會話與支援熱同步的執行中會話會自動同步這裡的工具設定。",
       "loadFailed": "載入工具列表失敗",
       "scopePicker": {
         "ariaLabel": "切換內建工具設定的作用域",
@@ -7029,8 +7030,8 @@
         "productTooltip": "沿用 Cindy 產品預設值"
       },
       "toast": {
-        "enabled": "{{name}} 已啟用 — 下次 Agent 會話生效",
-        "disabled": "{{name}} 已停用 — 下次 Agent 會話生效",
+        "enabled": "{{name}} 已啟用 — 新建及支援熱同步的執行中 Agent 會話皆會自動生效",
+        "disabled": "{{name}} 已停用 — 新建及支援熱同步的執行中 Agent 會話皆會自動生效",
         "toggleFailed": "切換工具失敗",
         "cannotModifyEssential": "{{name}} 是基礎設施工具，不可關閉。"
       },
@@ -11387,7 +11388,7 @@
       "dialog": {
         "createTitle": "新增 MCP 伺服器",
         "editTitle": "編輯 MCP 伺服器",
-        "desc": "僅支援遠端 http / sse 型 MCP。儲存後新建或重啟的 Agent 會話即可呼叫，正在執行的 Agent 會話不受影響。",
+        "desc": "僅支援遠端 http / sse 型 MCP。儲存後新建 Agent 會話即可使用，支援熱同步的執行中會話會在閒置或下一輪時自動同步。",
         "embeddedGuide": "助手為目前的任務開啟了 MCP 設定表單。請依照服務供應商的說明核對已填資訊，補齊缺少的欄位，再儲存設定。",
         "teammateDesc": "僅支援遠端 http / sse 型 MCP。儲存後夥伴會把它加入自己的工具，在本對話的下一則訊息起即可使用，無需新建任務。"
       },
@@ -11421,7 +11422,7 @@
       },
       "deleteConfirm": {
         "title": "刪除「{{name}}」？",
-        "message": "刪除後新建或重啟的 Agent 會話將不再載入該 MCP。",
+        "message": "刪除後，新建 Agent 會話將不再載入該 MCP，支援熱同步的執行中會話會在閒置或下一輪時自動同步移除。",
         "confirm": "刪除"
       },
       "duplicates": {
@@ -24573,7 +24574,6 @@
       "set": "目標已設定，開始自動推進",
       "cleared": "目標已清除"
     },
-    "wakeByMessage": "目前的用戶端暫不支援直接喚醒。傳送一則訊息即可繼續。",
     "wake": "喚醒目標",
     "networkResumeNotice": "網路已恢復，繼續推進目標"
   },

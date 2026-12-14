@@ -1416,7 +1416,7 @@ function CCAgentSessionContent({
   const remoteModelMemoryScopeKey = remoteDeviceId && sessionId ? `session:${sessionId}` : null;
 
   useEffect(() => {
-    if (!remoteDeviceId || !remoteModelMemoryScopeKey) return;
+    if (!remoteDeviceId || !remoteModelMemoryScopeKey || isSharedTaskPeer(remoteDeviceId)) return;
     const deviceId = remoteDeviceId;
     const scopeKey = remoteModelMemoryScopeKey;
     const agent = dbToMakerAgentKind(session?.agentKind);
