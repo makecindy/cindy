@@ -3902,6 +3902,31 @@ describe('BotGroupChatView', () => {
       expect(screen.queryByTestId('bot-group-quote-preview')).toBeNull();
     });
 
+    it('keeps indented paste text and the picked namesake after quoting a list and editing again', async () => {
+      const user = userEvent.setup();
+      const group = detail({ serverBacked: true });
+      const namesakes = ['picked', 'other'].map(botId => ({ ...group.members[0]!, botId, name: 'Ann' }));
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: { ...group, members: [...group.members, ...namesakes] } });
+      renderView();
+      await user.type(await screen.findByRole('textbox'), '1. ');
+      const input = screen.getByRole('textbox') as HTMLElement & { editor: Editor };
+      const paste = (text: string) => fireEvent.paste(input, { clipboardData: { items: [], getData: () => text } });
+      const lines = 'line\n'.repeat(23) + 'last';
+      paste(lines);
+      expect(input.querySelector('li [data-pasted-text-chip]')).not.toBeNull();
+      paste(' @');
+      fireEvent.click((await screen.findAllByRole('option', { name: /Ann/ }))[0]!);
+      await user.click(await quoteButton());
+      act(() => { input.editor.commands.setTextSelection(input.editor.state.doc.content.size - 1); });
+      paste('!');
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => expect(mocks.sendBotGroupMessage.mock.calls[0]?.[0]).toMatchObject({
+        text: `@小满 1. ${lines.replace(/\n/g, '\n   ')} @Ann !`,
+        quote: { messageId: 'b1' },
+        mentions: { all: false, botIds: ['xiaoman', 'picked'] },
+      }));
+    });
+
     it('retargets a reply between namesakes after remounting without replacing the written reply', async () => {
       const user = userEvent.setup();
       const base = detail({ serverBacked: true });

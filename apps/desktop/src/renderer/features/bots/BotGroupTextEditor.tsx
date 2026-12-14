@@ -333,12 +333,20 @@ export function BotGroupTextEditor({
       }
       const inline: JSONContent[] = [];
       let offset = 0;
-      for (const chip of botGroupUnchangedChips(doc, start, end, value.length - current.length)) {
+      const chips = botGroupUnchangedChips(doc, start, end, value.length - current.length);
+      for (const chip of chips) {
         inline.push(...botGroupInlineText(value.slice(offset, chip.start)), chip.node.toJSON());
         offset = chip.start + chip.length;
       }
       inline.push(...botGroupInlineText(value.slice(offset)));
-      editor.commands.setContent(normalizeBotGroupEditorDoc(inline), { emitUpdate: false });
+      let rebuilt = normalizeBotGroupEditorDoc(inline);
+      // List indentation belongs to the projected text, not to the folded paste.
+      // A quote prefix can move the same atom into a plain paragraph.
+      if (chips.some(chip => chip.node.attrs.text.includes('\n')) &&
+        botGroupEditorText(editor.schema.nodeFromJSON(rebuilt)) !== value) {
+        rebuilt = botGroupListDoc(value) ?? botGroupDraftDoc(value);
+      }
+      editor.commands.setContent(rebuilt, { emitUpdate: false });
     }
   });
   return (
