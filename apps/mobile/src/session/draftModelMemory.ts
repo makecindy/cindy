@@ -10,9 +10,9 @@ export interface MobileModelMemoryAccessors {
   clearEffort?(agent: AgentKind, providerId: string, modelId: string): void;
   clearFast?(agent: AgentKind, providerId: string, modelId: string): void;
   getEffort(agent: AgentKind, providerId: string, modelId: string): string | undefined;
-  setEffort(agent: AgentKind, providerId: string, modelId: string, effort: string): void;
+  setEffort(agent: AgentKind, providerId: string, modelId: string, effort: string): void | Promise<void>;
   getFast(agent: AgentKind, providerId: string, modelId: string): boolean | 'ultrafast' | undefined;
-  setFast(agent: AgentKind, providerId: string, modelId: string, enabled: boolean | 'ultrafast'): void;
+  setFast(agent: AgentKind, providerId: string, modelId: string, enabled: boolean | 'ultrafast'): void | Promise<void>;
 }
 
 interface Slot {
