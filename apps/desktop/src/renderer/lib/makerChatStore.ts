@@ -13737,9 +13737,10 @@ async function backfillHistoryUntil(
   sessionId: string,
   targetClientId: string,
   epochAtStart: number,
+  isCurrent = () => true,
 ): Promise<{ outcome: JumpBackfillOutcome; ownsPagingLock: boolean }> {
   const epochChanged = () => (_messagesEpoch.get(sessionId) ?? 0) !== epochAtStart;
-  if (epochChanged()) return { outcome: 'cancelled', ownsPagingLock: false };
+  if (!isCurrent() || epochChanged()) return { outcome: 'cancelled', ownsPagingLock: false };
 
   if (getOrCreateState(sessionId).isLoadingMore) return { outcome: 'busy', ownsPagingLock: false };
   const stateBeforeFetch = getOrCreateState(sessionId);
@@ -13809,7 +13810,7 @@ async function backfillHistoryUntil(
       if (cursorId) opts.before = cursorId;
 
       const rows = await listMessagesFor(sessionId, opts);
-      if (epochChanged()) return { outcome: 'cancelled', ownsPagingLock: true };
+      if (!isCurrent() || epochChanged()) return { outcome: 'cancelled', ownsPagingLock: true };
       if (rows.length === 0) {
         hasMoreAtEnd = false;
         publishCollected();
@@ -13842,7 +13843,7 @@ async function backfillHistoryUntil(
     return { outcome: 'unavailable', ownsPagingLock: true };
   } catch (err) {
     log.warn('backfillHistoryUntil failed', { sessionId, err: String(err) });
-    if (epochChanged()) return { outcome: 'cancelled', ownsPagingLock: true };
+    if (!isCurrent() || epochChanged()) return { outcome: 'cancelled', ownsPagingLock: true };
     publishCollected();
     return { outcome: 'unavailable', ownsPagingLock: true };
   }
@@ -13986,19 +13987,21 @@ async function loadAroundMessageClientId(
   sessionId: string,
   clientId: string,
   opts?: { radius?: number },
+  isCurrent?: () => boolean,
 ): Promise<ChatMessage | null> {
   const epochAtStart = _messagesEpoch.get(sessionId) ?? 0;
   const view = getRemoteHistoryView(sessionId);
   const rows = await aroundMessagesByClientIdFor(sessionId, clientId, view?.getSnapshot().ready ? { radius: 0 } : opts);
+  if (isCurrent && !isCurrent()) return null;
   if (view?.getSnapshot().ready) {
     const target = rows.find((row) => row.clientId === clientId);
     try {
-      return target ? await view.locate(clientId, target.createdAt) : null;
+      return target ? await view.locate(clientId, target.createdAt, isCurrent) : null;
     } catch (error) {
       if (!isHistoryViewUnavailable(error)) throw error;
       if (getRemoteHistoryView(sessionId) !== view || (_messagesEpoch.get(sessionId) ?? 0) !== epochAtStart) return null;
       releaseRemoteHistoryView(sessionId, view);
-      return loadAroundMessageClientId(sessionId, clientId, opts);
+      return loadAroundMessageClientId(sessionId, clientId, opts, isCurrent);
     }
   }
   if (rows.length === 0) return null;
@@ -14009,8 +14012,14 @@ async function loadAroundMessageClientId(
     (message) => message.clientId === clientId,
   );
 
-  const { outcome, ownsPagingLock } = await backfillHistoryUntil(sessionId, clientId, epochAtStart);
+  const { outcome, ownsPagingLock } = await backfillHistoryUntil(sessionId, clientId, epochAtStart, isCurrent);
 
+  if (isCurrent && !isCurrent()) {
+    if (ownsPagingLock && (_messagesEpoch.get(sessionId) ?? 0) === epochAtStart) {
+      setState(sessionId, state => ({ ...state, isLoadingMore: false }));
+    }
+    return null;
+  }
   if (outcome === 'cancelled' || (_messagesEpoch.get(sessionId) ?? 0) !== epochAtStart) return null;
 
   commitAroundWindow(

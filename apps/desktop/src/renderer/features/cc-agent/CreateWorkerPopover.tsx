@@ -18,6 +18,7 @@ import {
   type OrcaWorkerRolesMutation,
 } from '@cindy/device-link';
 import { orcaWorkflowsForDevice } from '@/lib/makerTransport';
+import { parseOrcaCollaborationSettings, type OrcaRemoteWorkerDefault } from '@cindy/maker-shared/orca-team';
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { usePeerLinks } from '@/features/remote-connection-v2/usePeerLinks';
@@ -169,6 +170,7 @@ import {
   isAbsoluteRemoteDir,
   resolveWorkerDraftRole,
   restoreWorkerDraft,
+  remoteWorkerModelDraft,
   workerDraftFromLeadModel,
   workerDraftFromSavedModel,
   workerUsesCompanionDefaults,
@@ -285,6 +287,7 @@ interface TeamMemberPreparation {
 }
 
 interface TeamEditorContext {
+  remoteWorkerModel?: OrcaRemoteWorkerDefault;
   props: Omit<CreateWorkerPopoverProps, 'open' | 'onClose' | 'onCreate' | 'teamEnable' | 'teamProgress'>;
   devices: ExecutionDeviceOption[];
   controllerDevices?: readonly SelectableDevice[];
@@ -591,8 +594,11 @@ function CreateWorkerPopoverForm({
   const submittingRef = useRef(false);
   const roleInputRef = useRef<HTMLInputElement>(null);
   const taskInputRef = useRef<HTMLTextAreaElement>(null);
-  const [singleExecutionDevices, setExecutionDevices] = useState<ExecutionDeviceOption[] | null>(null);
-  const executionDevices = teamMember?.context.devices ?? singleExecutionDevices ?? EMPTY_EXECUTION_DEVICES;
+  const [executionOptions, setExecutionOptions] = useState<{
+    devices: ExecutionDeviceOption[]; remoteWorkerModel?: OrcaRemoteWorkerDefault;
+  } | null>(null);
+  const executionDevices = teamMember?.context.devices ?? executionOptions?.devices ?? EMPTY_EXECUTION_DEVICES;
+  const remoteWorkerModel = teamMember?.context.remoteWorkerModel ?? executionOptions?.remoteWorkerModel;
   const [executionAgentDevices, setExecutionAgentDevices] = useState<{
     deviceId: string; devices: Array<{ deviceId: string; name: string }>;
   } | null>(null);
@@ -983,7 +989,7 @@ function CreateWorkerPopoverForm({
       providerFastSupported(narrowProviderSource(providerSource, model), model),
   );
   const routeEffortMetaFor = useCallback(
-    (modelId: string): { efforts: readonly string[]; defaultEffort: string | null } | undefined => {
+    (modelId: string): { efforts: readonly string[]; defaultEffort: string | null; effortsUnknown?: boolean } | undefined => {
       const flat = activeModels.find((m) => m.id === modelId);
       const sourceId = narrowProviderSource(providerSource, modelId)
         ?? effectiveSourceIdForModel(routableProviders, null, modelId, agent);
@@ -1169,18 +1175,22 @@ function CreateWorkerPopoverForm({
 
   useEffect(() => {
     if (editingTeamMember) return;
-    if (!open || !executionDevicesEnabled) {
-      setExecutionDevices(null);
-      return;
-    }
+    setExecutionOptions(null);
+    if (!open || !executionDevicesEnabled) return;
     let disposed = false;
     const workflows = leadDeviceId ? orcaWorkflowsForDevice(leadDeviceId) : window.electronAPI?.localDb?.orcaWorkflows;
-    void Promise.resolve(workflows?.listExecutionDevices?.())
-      .then((value) => {
-        if (!disposed) setExecutionDevices(parseExecutionDevices(value));
+    void Promise.all([
+      workflows?.listExecutionDevices?.(),
+      Promise.resolve().then(() => workflows?.getCollaborationSettings?.()).catch(() => null),
+    ])
+      .then(([value, settings]) => {
+        if (!disposed) setExecutionOptions({
+          devices: parseExecutionDevices(value),
+          remoteWorkerModel: parseOrcaCollaborationSettings(settings).remoteWorkerModel,
+        });
       })
       .catch(() => {
-        if (!disposed) setExecutionDevices(EMPTY_EXECUTION_DEVICES);
+        if (!disposed) setExecutionOptions({ devices: EMPTY_EXECUTION_DEVICES });
       });
     return () => {
       disposed = true;
@@ -1203,10 +1213,21 @@ function CreateWorkerPopoverForm({
 
   const hostPrefs =
     !leadDeviceId || (remoteRoles?.deviceId === leadDeviceId && remoteRoles.memory === 'host');
+  const beforeRemoteModel = useRef<Partial<WorkerDraftValues> | null>(null);
   const selectExecutionDevice = useCallback(
-    (next: string | null) => {
+    (next: string | null, companion = false) => {
       if (next === executionDeviceId) return;
-      setModelSelectionStatus(false, false);
+      if (remoteWorkerModel) interactedRef.current = true;
+      const applyDefault = next && !companion && remoteWorkerModel;
+      if (!executionDeviceId && remoteWorkerModel) {
+        beforeRemoteModel.current = {
+          agent, model, effort, fast, providerSource, agentDeviceId: draft.agentDeviceId,
+          modelGroup, modelGroupOrigin, pluginEngine, pluginEngineOrigin,
+          modelSelectionChosen: draft.modelSelectionChosen, restoredModelSelection: draft.restoredModelSelection,
+        };
+      }
+      const restore = !next && remoteWorkerModel ? beforeRemoteModel.current : null;
+      setModelSelectionStatus(restore?.modelSelectionChosen ?? false, !!applyDefault || !!restore?.restoredModelSelection);
       setExecutionProjectSnapshot(undefined);
       const expectedPrefix = next ? `${next}:` : 'local:';
       const agentDeviceId = next ? null : leadAgentDeviceIdRef.current;
@@ -1222,9 +1243,11 @@ function CreateWorkerPopoverForm({
         remoteDirMode: 'dialogue',
         remoteDir: '',
         providerSource: next || (leadDeviceId && !hostPrefs) ? null : prefs[agent].providerId,
+        ...(applyDefault ? remoteWorkerModelDraft(applyDefault) : restore),
       }));
     },
-    [agent, executionDeviceId, hostPrefs, leadDeviceId, prefs, setModelSelectionStatus],
+    [agent, draft, effort, executionDeviceId, fast, hostPrefs, leadDeviceId, model, modelGroup, modelGroupOrigin,
+      pluginEngine, pluginEngineOrigin, prefs, providerSource, remoteWorkerModel, setModelSelectionStatus],
   );
 
   useEffect(() => {
@@ -1311,12 +1334,20 @@ function CreateWorkerPopoverForm({
     }
   }, [activePluginEngine, modelGroupOrigin, open, pluginEngine, pluginEngineLoading, pluginEngineOrigin, prefsRestored]);
 
+  const followsRemoteDefault = !!executionDeviceId && draft.restoredModelSelection && !draft.modelSelectionChosen;
+  const checkRemoteEffort = followsRemoteDefault && !modelCatalogLoading;
+  const remoteEffortMeta = checkRemoteEffort && !pluginEngine && currentModel && effort
+    ? routeEffortMetaFor(model) ?? currentModel : undefined;
+  const remoteEffortUnknown = remoteEffortMeta?.effortsUnknown === true;
+  const remoteEffortUnavailable = pluginEngine
+    ? checkRemoteEffort && !!pluginEngine.effort && !!activePluginEngine && activePluginEngine.effort !== pluginEngine.effort
+    : !!remoteEffortMeta && !remoteEffortUnknown && !remoteEffortMeta.efforts.includes(effort);
   const rememberedSourceUnavailable = restoredModelSelectionRef.current
     && !pluginEngine && !customModelGroup
     && providerSource !== null && narrowProviderSource(providerSource, model) !== providerSource;
 
   useEffect(() => {
-    if (!open || !prefsRestored || modelCatalogLoading || rememberedSourceUnavailable || pluginEngine || customModelGroup) return;
+    if (!open || !prefsRestored || modelCatalogLoading || rememberedSourceUnavailable || remoteEffortUnavailable || pluginEngine || customModelGroup) return;
     const models = activeModels;
     if (models.length === 0) return;
     let selected = models.find((m) => m.id === model);
@@ -1327,7 +1358,7 @@ function CreateWorkerPopoverForm({
     }
     const effortMeta = routeEffortMetaFor(selected.id) ?? selected;
     const metaEfforts: readonly string[] = effortMeta.efforts;
-    if (metaEfforts.length > 0 && !metaEfforts.includes(effort)) {
+    if (!remoteEffortUnknown && metaEfforts.length > 0 && !metaEfforts.includes(effort)) {
       patchDraft({ effort: effortMeta.defaultEffort ?? metaEfforts[metaEfforts.length - 1] });
     }
     if (providerSource !== null) {
@@ -1346,6 +1377,8 @@ function CreateWorkerPopoverForm({
     pluginEngine,
     prefsRestored,
     rememberedSourceUnavailable,
+    remoteEffortUnavailable,
+    remoteEffortUnknown,
     providerSource,
     routeEffortMetaFor,
   ]);
@@ -1488,12 +1521,13 @@ function CreateWorkerPopoverForm({
       ?? effectiveSourceIdForModel(routableProviders, null, model, agent);
   const updateEffort = useCallback(
     (next: Effort) => {
+      if (followsRemoteDefault) setModelSelectionStatus(true, false);
       patchDraft({ effort: next });
       if (modelMemory && activeMemorySourceId && model) {
         modelMemory.setEffort(agent, activeMemorySourceId, model, next);
       }
     },
-    [activeMemorySourceId, agent, model, modelMemory],
+    [activeMemorySourceId, agent, followsRemoteDefault, model, modelMemory, setModelSelectionStatus],
   );
   const updateFast = useCallback(
     (enabled: boolean | 'ultrafast') => {
@@ -1540,13 +1574,18 @@ function CreateWorkerPopoverForm({
     (choice: SelectableCompanion | null) => {
       interactedRef.current = true;
       if (!choice) {
-        patchDraft({ selectedBotKey: null });
+        if (draft.selectedBotKey && executionDeviceId && remoteWorkerModel) {
+          setModelSelectionStatus(false, true);
+          patchDraft({ selectedBotKey: null, providerSource: null, ...remoteWorkerModelDraft(remoteWorkerModel) });
+        } else {
+          patchDraft({ selectedBotKey: null });
+        }
         return;
       }
       if (!choice.supported) return;
       if (choice.kind === 'remote') {
         if (executionDeviceId !== choice.deviceId) {
-          selectExecutionDevice(choice.deviceId);
+          selectExecutionDevice(choice.deviceId, true);
         } else {
           setModelSelectionStatus(false, false);
           patchDraft({ pluginEngine: null, pluginEngineOrigin: null, modelGroup: null, modelGroupOrigin: null });
@@ -1605,7 +1644,7 @@ function CreateWorkerPopoverForm({
         });
       }
     },
-    [executionDeviceId, selectExecutionDevice],
+    [draft.selectedBotKey, executionDeviceId, patchDraft, remoteWorkerModel, selectExecutionDevice, setModelSelectionStatus],
   );
   const applyRoleMemory = useCallback(
     (memory: WorkerRoleMemory | undefined) => {
@@ -1726,7 +1765,8 @@ function CreateWorkerPopoverForm({
   const restoredPluginLocationBlocked =
     pluginEngineOrigin === 'restored' && !!activePluginEngine && agentLocationUnsendable;
   const savedModelUnavailable = prefsRestored && (
-    restoredPluginEngineUnavailable
+    remoteEffortUnavailable
+    || restoredPluginEngineUnavailable
     || restoredPluginLocationBlocked
     || restoredModelGroupUnavailable
     || (
@@ -1744,7 +1784,7 @@ function CreateWorkerPopoverForm({
   const newTaskHostDialogueSelected = newTaskHostDialogueSupported !== undefined && !executionDeviceId
     && draft.project.target && 'dialogue' in draft.project.target;
   const newTaskHostDialogueBlocked = newTaskHostDialogueSelected && !newTaskHostDialogueSupported;
-  const canCreate = !resettingPermission && !isSubmitting && canCreateWorker(draft, {
+  const canCreate = !resettingPermission && !isSubmitting && !remoteEffortUnavailable && canCreateWorker(draft, {
     role: activeRole,
     companion: selectedCompanion,
     companionLaunch: !!companionLaunchContext,
@@ -1946,6 +1986,10 @@ function CreateWorkerPopoverForm({
         writeWorkerCreationPrefs(nextPrefsWithRole);
       }
     };
+    if (followsRemoteDefault) {
+      persistSubmittedMemory(undefined);
+      return;
+    }
     const rememberModel = !sshRemote && !executionDevice && modelSelectionChosenRef.current;
     if (activePluginEngine) {
       const rememberedPluginRoute: WorkerPluginEngineSelection | undefined = rememberModel
@@ -1990,11 +2034,9 @@ function CreateWorkerPopoverForm({
         : submittedTask;
     const submitEffortMeta = activePluginEngine ? undefined : routeEffortMetaFor(model) ?? currentModel;
     const submitEfforts: readonly string[] = submitEffortMeta?.efforts ?? [];
-    const submitEffort = submitEfforts.length === 0
-      ? undefined
-      : submitEfforts.includes(effort)
-        ? effort
-        : (submitEffortMeta?.defaultEffort ?? undefined);
+    const submitEffort = remoteEffortUnknown || submitEfforts.includes(effort)
+      ? effort
+      : submitEfforts.length ? submitEffortMeta?.defaultEffort ?? undefined : undefined;
     return buildWorkerRequest(draft, {
       role: activeRole,
       botId: selectedCompanion?.id,
@@ -2277,7 +2319,7 @@ function CreateWorkerPopoverForm({
         <ErrorNotice
           className="-mt-2 mb-4"
           role="status"
-          message={t('orca.createWorker.savedModelUnavailable')}
+          message={followsRemoteDefault ? t('settings.collaboration.remoteWorkerModelUnavailable') : t('orca.createWorker.savedModelUnavailable')}
           actions={(
             <Button type="button" size="sm" onClick={() => setModelPickerOpenRequest(++modelPickerRequestSequence.current)}>
               {t('orca.createWorker.reselectModel')}
@@ -2354,6 +2396,7 @@ function CreateWorkerPopoverForm({
       modelGroupOrigin: null,
       modelSelectionChosen: false,
       restoredModelSelection: false,
+      ...(remoteWorkerModel ? remoteWorkerModelDraft(remoteWorkerModel) : {}),
     } : values;
   };
   const changeTeamMemberRole = (values: WorkerDraftValues, role: string): WorkerDraftValues => {
@@ -2431,6 +2474,7 @@ function CreateWorkerPopoverForm({
       requireWorkerPermissionModeSupport, companionLaunchContext, appendTeam,
     },
     devices: teamDevices.filter(device => device.online),
+    remoteWorkerModel,
     controllerDevices,
     companions: eligibleCompanions,
     prefs,
@@ -2584,7 +2628,7 @@ function CreateWorkerPopoverForm({
           draftMemoryScope={teamDraftScope}
           onDraftChange={setTeamDraft}
           devices={teamProgress?.canvas?.devices ?? teamDevices}
-          devicesReady={teamProgress?.canvas !== undefined || !executionDevicesEnabled || singleExecutionDevices !== null}
+          devicesReady={teamProgress?.canvas !== undefined || !executionDevicesEnabled || executionOptions !== null}
           roles={listedRoles}
           companions={eligibleCompanions}
           progress={teamProgress}
