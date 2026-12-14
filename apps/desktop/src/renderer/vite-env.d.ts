@@ -7035,6 +7035,11 @@ interface ElectronAPI {
     getModelImageInputOverride: (
       target: import('../shared/modelImageInputOverride').ModelImageInputTarget,
     ) => Promise<import('../shared/modelImageInputOverride').ModelImageInputView>;
+    setModelReasoningOverride: (
+      target: import('../shared/modelContextLimit').ModelContextLimitTarget,
+      value: import('../shared/modelReasoningOverride').ReasoningOverride | null,
+      owner: import('../shared/modelImageInputOverride').ModelImageInputOwner,
+    ) => Promise<{ ok: true }>;
     setModelImageInputOverride: (
       target: import('../shared/modelImageInputOverride').ModelImageInputTarget,
       value: boolean | null,

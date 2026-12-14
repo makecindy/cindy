@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 
 import { pluginPoolUnavailableMessage, type PluginPoolRejection } from '@cindy/maker-shared/error-redaction';
+import { hasResolvedPluginWindowModels, pluginWindowScopeAppliesToModel } from '@cindy/maker-shared/mixed-balance';
 import { claudeModelFamily } from '@cindy/maker-shared/subscription-usage';
 import type { GoogleCapacityPlan } from '@cindy/maker-shared/subscription-capacity';
 import type { GhostHarnessAccountStatus, GhostHarnessUsage } from '@cindy/plugin-protocol';
@@ -771,7 +772,10 @@ async function readUsage(
 }
 
 export function pluginUsageState(usage: GhostHarnessUsage | null | undefined, model: string | undefined, now: number) {
-  const windows = (usage?.windows ?? []).filter(window => !window.models || (!!model && window.models.includes(model)));
+  const allWindows = usage?.windows ?? [];
+  const hasResolvedModelScopes = hasResolvedPluginWindowModels(allWindows);
+  const windows = allWindows.filter(window => !window.models
+    || (!!model && pluginWindowScopeAppliesToModel(window, { id: model }, hasResolvedModelScopes)));
   const live = windows.filter(window => window.resetsAt === undefined || window.resetsAt > now);
   const full = live.filter(window => window.remainingPercent <= 0);
   const timed = live.filter(window => window.windowMinutes !== undefined).map(window => ({
@@ -847,7 +851,9 @@ function reconcileCoolingWithUsage(
   const scopes = currentCooling(state.cooling.get(key), now);
   const entries = Object.entries(scopes);
   if (!entries.length) return;
-  const liveWindows = (usage.windows ?? []).filter(window => window.resetsAt === undefined || window.resetsAt > now);
+  const allWindows = usage.windows ?? [];
+  const hasResolvedModelScopes = hasResolvedPluginWindowModels(allWindows);
+  const liveWindows = allWindows.filter(window => window.resetsAt === undefined || window.resetsAt > now);
   if (!liveWindows.length) return;
   const recorded = state.coolingRecordedAt.get(key);
   const cleared: string[] = [];
@@ -858,10 +864,13 @@ function reconcileCoolingWithUsage(
     let matching: typeof liveWindows;
     if (scope.startsWith('model:')) {
       const modelId = scope.slice('model:'.length);
-      matching = liveWindows.filter(window => !window.models || window.models.includes(modelId));
+      matching = liveWindows.filter(window => pluginWindowScopeAppliesToModel(window, { id: modelId }, hasResolvedModelScopes));
     } else if (scope.startsWith('claude:')) {
       const family = scope.slice('claude:'.length);
-      matching = liveWindows.filter(window => !window.models || window.models.some(m => claudeModelFamily(m) === family));
+      matching = liveWindows.filter(window => !window.models
+        || (hasResolvedModelScopes || window.models.length > 0
+          ? window.models.some(m => claudeModelFamily(m) === family)
+          : pluginWindowScopeAppliesToModel(window, { id: `claude-${family}` }, false)));
     } else {
       continue;
     }
