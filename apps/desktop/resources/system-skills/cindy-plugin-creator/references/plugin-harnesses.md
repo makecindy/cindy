@@ -193,7 +193,7 @@ Agent(或入口)能做到时,在 `initialize` 结果的**顶层** `_meta` 里声
 [§4.12.4 childSpawn](plugin-node-worker.md#4124-宿主代启子进程childspawn) 同一通道,但由 Cindy 发起,
 不需要声明 `childSpawn`)。一个任务一个进程:
 
-- 工作目录是系统临时目录,环境与插件 Node 进程相同：默认保留原有基础环境；声明
+- 本机普通任务的工作目录是该任务的 `workingDir`（目录缺失、不可访问或落入插件目录内时回退到隔离临时目录）；只读审查、远程工作区（`--cindy-remote-workspace`）、访客分享（`--cindy-guest-workspace`）、应用工具限制模式（`--cindy-host-tools-only`）以及普通插件 worker / `childSpawn` 子进程的工作目录固定为隔离临时目录。环境与插件 Node 进程相同：默认保留原有基础环境；声明
   `node.inheritEnv: true` 时全量继承执行宿主已有环境，可能包含密钥，见
   [§4.12 继承宿主环境](plugin-node-worker.md#继承宿主环境);
 - `process.stdin` / `process.stdout` 只承载 ACP JSON-RPC,每条消息一行;日志写 `process.stderr`,

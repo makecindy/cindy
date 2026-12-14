@@ -7,6 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { closeCliProxyBridge } from '../../maker-host/cli-proxy-bridge.js';
 import { resetOutboundProxyResolverStateForTest } from '../../maker-host/outbound-proxy-resolver.js';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -3057,7 +3058,7 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
         queueMicrotask(() => worker.send({ jsonrpc: '2.0', id: message.id, result: null }));
       }
     });
-    const spawned: Array<{ entryPath: string; args: string[]; child: FakeRawChild; inheritEnv?: boolean; harnessProxy?: string }> = [];
+    const spawned: Array<{ entryPath: string; cwd: string; args: string[]; child: FakeRawChild; inheritEnv?: boolean; harnessProxy?: string }> = [];
     const broker = new GhostNodeRuntimeBroker({
       getGhost: () => ghost,
       hostToolRequest,
@@ -3065,9 +3066,9 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
       onActivity,
       prepareLocalHarnessProxy,
       spawnProcess: () => worker as unknown as NodeWorkerProcess,
-      spawnChildProcess: (entryPath, _cwd, _ghostId, args, inheritEnv, harnessProxy) => {
+      spawnChildProcess: (entryPath, cwd, _ghostId, args, inheritEnv, harnessProxy) => {
         const child = spawnChild?.() ?? new FakeRawChild();
-        spawned.push({ entryPath, args, child, inheritEnv, harnessProxy });
+        spawned.push({ entryPath, cwd, args, child, inheritEnv, harnessProxy });
         if (autoSpawnChild) queueMicrotask(() => child.emit('spawn'));
         return child as unknown as NodeWorkerProcess;
       },
@@ -3084,7 +3085,8 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
       worker.emitControl({ type: 'spawn-child', reqId: 'env-child', entry: 'node/maker.cjs' });
       await vi.waitFor(() => expect(worker.lastOf('spawn-child-result')).toMatchObject({ reqId: 'env-child', ok: true }));
       expect(spawned[0].inheritEnv).toBe(inheritEnv);
-    } finally { broker.destroyAll(); }
+      expect(spawned[0].cwd).toBe(resolvePluginProcessCwd());
+    } finally { broker.destroyAll(); cleanupPluginProcessCwd(); }
   });
 
   it.each([
@@ -4303,7 +4305,7 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       const proc = await broker.spawnHarness('node-ghost', 'dsh');
       expect(spawned).toHaveLength(1);
       expect(spawned[0]).toMatchObject({
-        entryPath: path.resolve(ghost.dir, 'node', 'engine.cjs'), cwd: path.resolve(ghost.dir), args: [],
+        entryPath: path.resolve(ghost.dir, 'node', 'engine.cjs'), cwd: resolvePluginProcessCwd(), args: [],
       });
       expect(proc).toBe(spawned[0].proc);
       expect(broker.harnessProcessCount('node-ghost')).toBe(1);
@@ -4316,7 +4318,7 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       expect(warn).toHaveBeenCalledWith('ghost harness stderr truncated', { ghostId: 'node-ghost', harnessId: 'dsh' });
       spawned[0].proc.kill();
       await vi.waitFor(() => expect(broker.harnessProcessCount('node-ghost')).toBe(0));
-    } finally { broker.destroyAll(); }
+    } finally { broker.destroyAll(); cleanupPluginProcessCwd(); }
   });
 
   it('passes only the host-authored remote/guest workspace arguments to an engine started for another computer', async () => {
@@ -4331,6 +4333,74 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       await broker.spawnHarness('node-ghost', 'dsh', { remoteWorkspace: true, hostToolsOnly: true });
       expect(spawned[3].args).toEqual(['--cindy-remote-workspace', '--cindy-host-tools-only']);
     } finally { broker.destroyAll(); }
+  });
+
+  it('uses a validated local workingDir for local harnesses and falls back to isolated plugin cwd for invalid, plugin-root, isolated, childSpawn, and ordinary workers', async () => {
+    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-acp-local-cwd-'));
+    const pluginRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-acp-plugin-root-'));
+    const pluginNodeDir = path.join(pluginRoot, 'node');
+    fs.mkdirSync(pluginNodeDir, { recursive: true });
+    const regularFile = path.join(projectDir, 'not-a-dir.txt');
+    fs.writeFileSync(regularFile, 'hello');
+    const missingDir = path.join(projectDir, 'missing-dir');
+    const ghost = harnessGhost((g) => { g.dir = pluginRoot; });
+    const { broker, spawned } = setupHarness(ghost);
+    try {
+      await broker.spawnHarness('node-ghost', 'dsh', { workingDir: projectDir });
+      await broker.spawnHarness('node-ghost', 'dsh', { workingDir: pluginRoot });
+      await broker.spawnHarness('node-ghost', 'dsh', { workingDir: pluginNodeDir });
+      await broker.spawnHarness('node-ghost', 'dsh', { workingDir: missingDir });
+      await broker.spawnHarness('node-ghost', 'dsh', { workingDir: regularFile });
+      await broker.spawnHarness('node-ghost', 'dsh', { workingDir: 'relative/path' });
+      await broker.spawnHarness('node-ghost', 'dsh');
+      await broker.spawnHarness('node-ghost', 'dsh', { remoteWorkspace: true, workingDir: projectDir });
+      await broker.spawnHarness('node-ghost', 'dsh', { remoteWorkspace: true, guestWorkspace: true, workingDir: projectDir });
+      await broker.spawnHarness('node-ghost', 'dsh', { remoteWorkspace: true, hostToolsOnly: true, workingDir: projectDir });
+
+      const isolatedCwd = resolvePluginProcessCwd();
+      expect(isolatedCwd).not.toBe(os.tmpdir());
+      expect(isolatedCwd).not.toBe(pluginRoot);
+      expect(spawned[0]?.cwd).toBe(projectDir);
+      expect(spawned[1]?.cwd).toBe(isolatedCwd);
+      expect(spawned[2]?.cwd).toBe(isolatedCwd);
+      expect(spawned[3]?.cwd).toBe(isolatedCwd);
+      expect(spawned[4]?.cwd).toBe(isolatedCwd);
+      expect(spawned[5]?.cwd).toBe(isolatedCwd);
+      expect(spawned[6]?.cwd).toBe(isolatedCwd);
+      expect(spawned[7]?.cwd).toBe(isolatedCwd);
+      expect(spawned[8]?.cwd).toBe(isolatedCwd);
+      expect(spawned[9]?.cwd).toBe(isolatedCwd);
+
+      const childCases = [
+        { childArgs: [] as string[], cwd: projectDir, expected: projectDir },
+        { childArgs: [] as string[], cwd: pluginNodeDir, expected: isolatedCwd },
+        { childArgs: [] as string[], cwd: missingDir, expected: isolatedCwd },
+        { childArgs: [] as string[], cwd: regularFile, expected: isolatedCwd },
+        { childArgs: undefined, cwd: projectDir, expected: isolatedCwd },
+      ];
+      for (const item of childCases) {
+        const fakeChild = new FakeUtilityProcess();
+        const fork = vi.fn(() => fakeChild);
+        const worker = createUtilityNodeWorkerProcess(
+          path.resolve(ghost.dir, 'node', 'engine.cjs'),
+          item.cwd,
+          'node-ghost',
+          fork as never,
+          item.childArgs,
+        );
+        try {
+          expect((fork.mock.calls[0]?.[2] as { cwd: string }).cwd).toBe(item.expected);
+        } finally {
+          fakeChild.pid = undefined;
+          worker.kill();
+        }
+      }
+    } finally {
+      broker.destroyAll();
+      cleanupPluginProcessCwd();
+      fs.rmSync(projectDir, { recursive: true, force: true });
+      fs.rmSync(pluginRoot, { recursive: true, force: true });
+    }
   });
 
   it.each([

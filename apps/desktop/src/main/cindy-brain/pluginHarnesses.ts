@@ -50,6 +50,7 @@ export interface PluginHarnessHostModelProxyConfig {
 
 export interface PluginHarnessSpawnOptions {
   accountDir?: string;
+  workingDir?: string;
   remoteWorkspace?: boolean;
   guestWorkspace?: boolean;
   hostToolsOnly?: boolean;
@@ -649,6 +650,8 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         ...(options?.guestWorkspace ? { guestWorkspace: true } : {}),
         ...(options?.hostToolsOnly ? { hostToolsOnly: true } : {}),
         ...(options?.accountDir !== undefined ? { accountDir: options.accountDir } : {}),
+        ...(!options?.remoteWorkspace && !options?.guestWorkspace && !options?.hostToolsOnly && options?.workingDir
+          ? { workingDir: options.workingDir } : {}),
         ...(options?.hostModelProxy ? { hostModelProxy: options.hostModelProxy } : {}),
       };
       return Object.keys(spawnOptions).length

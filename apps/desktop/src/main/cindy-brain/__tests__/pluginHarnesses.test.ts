@@ -745,4 +745,27 @@ describe('plugin harness registry', () => {
     });
     expect(r.deps.spawn).toHaveBeenCalledOnce();
   });
+
+  it('forwards workingDir only for local harness spawns and strips it on isolated workspaces', async () => {
+    const r = setup([ghost()], {
+      harnesses: [{ id: 'dsh', available: true, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true }],
+    });
+    const key = 'dsh-plugin:dsh';
+
+    await expect(r.registry.spawn(key, { workingDir: '/local/project' })).resolves.toBe(r.process);
+    expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { workingDir: '/local/project' });
+
+    await expect(r.registry.spawn(key, { remoteWorkspace: true, workingDir: '/local/project' })).resolves.toBe(r.process);
+    expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { remoteWorkspace: true });
+
+    await expect(
+      r.registry.spawn(key, { remoteWorkspace: true, guestWorkspace: true, workingDir: '/local/project' }),
+    ).resolves.toBe(r.process);
+    expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { remoteWorkspace: true, guestWorkspace: true });
+
+    await expect(
+      r.registry.spawn(key, { remoteWorkspace: true, hostToolsOnly: true, workingDir: '/local/project' }),
+    ).resolves.toBe(r.process);
+    expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { remoteWorkspace: true, hostToolsOnly: true });
+  });
 });
