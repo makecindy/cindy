@@ -49,7 +49,6 @@ const MALFORMED_CONTROL_FRAME_PREFIX_RE = /^\s*\{\s*"type"\s*:\s*"(extension_ui_
 const MALFORMED_REORDERED_CONTROL_FRAME_RE = /^\s*\{[^{}]*[{,\s]"type"\s*:\s*"(extension_ui_[A-Za-z0-9_]*)/;
 const TOP_LEVEL_TYPE_PREFIX_RE = /^\s*\{\s*"type"\s*:\s*"/;
 const CONTROL_FRAME_OVERFLOW_PREFIX_RE = /^\s*\{?\s*"type"\s*:\s*"(extension_ui_[A-Za-z0-9_]*)/;
-const SAFE_METHOD_LOG_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const DETACHED_NON_BLOCKING_UI_METHODS = new Set([
   'notify',
   'setStatus',
@@ -57,26 +56,51 @@ const DETACHED_NON_BLOCKING_UI_METHODS = new Set([
   'setTitle',
   'set_editor_text',
 ]);
+const DETACHED_KNOWN_BLOCKING_UI_METHODS = new Set([
+  'input',
+  'confirm',
+  'select',
+  'editor',
+]);
+
+type ControlFrameLogType =
+  | 'extension_ui_request'
+  | 'extension_ui_response'
+  | 'extension_ui_close'
+  | 'extension_ui_unknown';
 
 type DetachedLineClassification =
   | { kind: 'ordinary' }
   | { kind: 'non-blocking-ui'; frameType: 'extension_ui_request'; method: string }
-  | { kind: 'blocking-control'; frameType: string; method?: string };
+  | { kind: 'blocking-control'; frameType: ControlFrameLogType; method?: string };
 
-function matchMalformedControlFrameType(text: string): string | null {
-  const head = text.slice(0, 1024);
-  const direct = MALFORMED_CONTROL_FRAME_PREFIX_RE.exec(head);
-  if (direct) return direct[1];
-  if (TOP_LEVEL_TYPE_PREFIX_RE.test(head)) return null;
-  return MALFORMED_REORDERED_CONTROL_FRAME_RE.exec(head)?.[1] ?? null;
+function normalizeControlFrameLogType(rawType: string): ControlFrameLogType {
+  if (
+    rawType === 'extension_ui_request' ||
+    rawType === 'extension_ui_response' ||
+    rawType === 'extension_ui_close'
+  ) {
+    return rawType;
+  }
+  return 'extension_ui_unknown';
 }
 
-function matchOverflowControlFrameType(text: string): string | null {
+function matchMalformedControlFrameType(text: string): ControlFrameLogType | null {
+  const head = text.slice(0, 1024);
+  const direct = MALFORMED_CONTROL_FRAME_PREFIX_RE.exec(head);
+  if (direct) return normalizeControlFrameLogType(direct[1]);
+  if (TOP_LEVEL_TYPE_PREFIX_RE.test(head)) return null;
+  const reordered = MALFORMED_REORDERED_CONTROL_FRAME_RE.exec(head)?.[1];
+  return reordered ? normalizeControlFrameLogType(reordered) : null;
+}
+
+function matchOverflowControlFrameType(text: string): ControlFrameLogType | null {
   const head = text.slice(0, 1024);
   const direct = CONTROL_FRAME_OVERFLOW_PREFIX_RE.exec(head);
-  if (direct) return direct[1];
+  if (direct) return normalizeControlFrameLogType(direct[1]);
   if (TOP_LEVEL_TYPE_PREFIX_RE.test(head)) return null;
-  return MALFORMED_REORDERED_CONTROL_FRAME_RE.exec(head)?.[1] ?? null;
+  const reordered = MALFORMED_REORDERED_CONTROL_FRAME_RE.exec(head)?.[1];
+  return reordered ? normalizeControlFrameLogType(reordered) : null;
 }
 
 function classifyDetachedStdoutLine(line: string): DetachedLineClassification {
@@ -89,7 +113,9 @@ function classifyDetachedStdoutLine(line: string): DetachedLineClassification {
     line.length > DETACHED_CONTROL_FRAME_MAX_BYTES ||
     Buffer.byteLength(line, 'utf8') > DETACHED_CONTROL_FRAME_MAX_BYTES
   ) {
-    const frameType = prefixMatch?.[1] ?? matchMalformedControlFrameType(line);
+    const frameType = prefixMatch
+      ? normalizeControlFrameLogType(prefixMatch[1])
+      : matchMalformedControlFrameType(line);
     return frameType ? { kind: 'blocking-control', frameType } : { kind: 'ordinary' };
   }
 
@@ -109,7 +135,7 @@ function classifyDetachedStdoutLine(line: string): DetachedLineClassification {
         return {
           kind: 'blocking-control',
           frameType: 'extension_ui_request',
-          ...(method && SAFE_METHOD_LOG_RE.test(method) ? { method } : {}),
+          method: method && DETACHED_KNOWN_BLOCKING_UI_METHODS.has(method) ? method : 'unknown',
         };
       }
       return { kind: 'ordinary' };
@@ -117,7 +143,9 @@ function classifyDetachedStdoutLine(line: string): DetachedLineClassification {
   } catch {
   }
 
-  const malformedType = prefixMatch?.[1] ?? matchMalformedControlFrameType(line);
+  const malformedType = prefixMatch
+    ? normalizeControlFrameLogType(prefixMatch[1])
+    : matchMalformedControlFrameType(line);
   return malformedType ? { kind: 'blocking-control', frameType: malformedType } : { kind: 'ordinary' };
 }
 

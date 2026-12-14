@@ -1099,6 +1099,105 @@ describe('child stdout / stderr forwarding', () => {
     expect(registry.get('blocking-ui-test')).toBeUndefined();
   });
 
+  it.each([
+    ['GitHub token method', 'ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD'],
+    ['Hugging Face token method', 'hf_1234567890abcdefghijklmnopqrstuvwxyzABCD'],
+    ['custom method name', 'custom_secret_token_999'],
+  ])('8c-3b. rejected detached extension_ui_request with unrecognized %s never logs raw method', async (_label, rawMethod) => {
+    const logger = {
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+    };
+    const { registry } = await createRegistry({ logger });
+
+    const child = makeChild();
+    child.kill = vi.fn((_signal?: string) => { child.exitCode = 0; return true; });
+    mockSpawn.mockReturnValueOnce(child);
+    mockCreateServer.mockReturnValueOnce(makeServer());
+    await registry.ensure('redact-method-test', 'cmd', { K: 'v' }, 'h1', false);
+
+    child.stdout.emit('data', Buffer.from(`${JSON.stringify({ type: 'extension_ui_request', id: 'u1', method: rawMethod })}\n`));
+    await flushMicrotasks();
+
+    expect(child.kill).toHaveBeenCalled();
+    expect(registry.get('redact-method-test')).toBeUndefined();
+    expect(logger.warn).toHaveBeenCalledWith(
+      'pi dropped a control frame while detached — killing session (fail-closed)',
+      expect.objectContaining({
+        sessionId: 'redact-method-test',
+        frameType: 'extension_ui_request',
+        method: 'unknown',
+      }),
+    );
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(rawMethod);
+    expect(JSON.stringify(logger.debug.mock.calls)).not.toContain(rawMethod);
+  });
+
+  it('8c-3c. rejected detached known interactive methods log fixed allowlisted method name', async () => {
+    const logger = {
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+    };
+    const { registry } = await createRegistry({ logger });
+
+    const child = makeChild();
+    child.kill = vi.fn((_signal?: string) => { child.exitCode = 0; return true; });
+    mockSpawn.mockReturnValueOnce(child);
+    mockCreateServer.mockReturnValueOnce(makeServer());
+    await registry.ensure('known-method-test', 'cmd', { K: 'v' }, 'h1', false);
+
+    child.stdout.emit('data', Buffer.from('{"type":"extension_ui_request","id":"u1","method":"input","title":"secret-title"}\n'));
+    await flushMicrotasks();
+
+    expect(child.kill).toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(
+      'pi dropped a control frame while detached — killing session (fail-closed)',
+      expect.objectContaining({
+        sessionId: 'known-method-test',
+        frameType: 'extension_ui_request',
+        method: 'input',
+      }),
+    );
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('secret-title');
+  });
+
+  it.each([
+    ['malformed prefix', '{"type":"extension_ui_ghp_1234567890abcdef", broken\n', 'ghp_1234567890abcdef'],
+    ['overflow prefix', `{"type":"extension_ui_hf_1234567890abcdef","x":"${'a'.repeat(65 * 1024)}"`, 'hf_1234567890abcdef'],
+  ])('8c-3d. malformed/overflow control frame %s collapses frameType without leaking untrusted suffix', async (_label, payload, secret) => {
+    const logger = {
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+    };
+    const { registry } = await createRegistry({ logger });
+
+    const child = makeChild();
+    child.kill = vi.fn((_signal?: string) => { child.exitCode = 0; return true; });
+    mockSpawn.mockReturnValueOnce(child);
+    mockCreateServer.mockReturnValueOnce(makeServer());
+    await registry.ensure('redact-type-test', 'cmd', { K: 'v' }, 'h1', false);
+
+    child.stdout.emit('data', Buffer.from(payload));
+    await flushMicrotasks();
+
+    expect(child.kill).toHaveBeenCalled();
+    expect(registry.get('redact-type-test')).toBeUndefined();
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        sessionId: 'redact-type-test',
+        frameType: 'extension_ui_unknown',
+      }),
+    );
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(secret);
+  });
+
   it('8c-4. detached ordinary events mentioning extension_ui_request in payload do not trigger kill', async () => {
     const { registry } = await createRegistry();
 

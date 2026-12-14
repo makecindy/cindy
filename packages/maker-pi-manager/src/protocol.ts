@@ -1,6 +1,6 @@
 export const PROTOCOL_VERSION = 1 as const;
 
-export const PI_MANAGER_BUNDLE_VERSION = '0.1.5' as const;
+export const PI_MANAGER_BUNDLE_VERSION = '0.1.6' as const;
 
 export type RpcId = number;
 
