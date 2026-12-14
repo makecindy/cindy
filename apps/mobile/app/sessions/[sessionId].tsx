@@ -10286,6 +10286,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         agentKind: currentSession.agentKind,
         providerId: currentSession.providerId,
         agentDeviceId: currentPluginEngineIsRemote ? currentSession.agentDeviceId : null,
+        accountId: currentSession.modelGroupBinding?.currentAccountId,
       };
       if (result.supportsDeferredSessionSelection && !isSameAcpModelRoute(currentRoute, result.route)) {
         const stage = await stageHostSessionModelGroup(maker, sessionId, id, {

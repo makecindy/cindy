@@ -495,6 +495,8 @@ export interface ModelGroupSessionTarget {
   model?: string | null;
   agentDeviceId?: string | null;
   accountId?: string | null;
+  sdkSessionId?: string | null;
+  remoteHostId?: string | null;
 }
 
 export interface PendingModelGroupTarget extends ModelGroupSessionTarget {

@@ -53,14 +53,14 @@ export interface ModelGroupHandlersPorts {
   isProfileHeld?(): boolean;
   deviceLinkOrigin(): 'owner' | 'scoped' | undefined;
   readSessionTarget(sessionId: string): Promise<ModelGroupSessionTarget | null>;
-  readTaskAccount(sessionId: string, providerId: string): string | undefined;
+  readTaskAccount(sessionId: string, providerId: string, nativeSessionId?: string | null): string | undefined;
   readPendingSessionTarget?(sessionId: string): PendingModelGroupTarget | null;
   markPendingModelGroupPick?(sessionId: string, pickedKey: string): void;
   withSelectionLock?<T>(sessionId: string, work: (assertCurrent: () => void) => Promise<T>): Promise<T>;
   readSessionModelChoice?(sessionId: string): Promise<StoredSessionModelChoice | null>;
   saveDeferredRouteChoice?(sessionId: string, selection: ModelGroupSelection, options: NonNullable<ReturnType<typeof sanitizeModelGroupDeferredChoice>>): Promise<void>;
   cancelDeferredRouteChoice?(sessionId: string, beforeMutation?: () => Promise<void>): Promise<boolean>;
-  pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
+  pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string; replace?: boolean }): Promise<void> | void;
   routeNotePorts: ModelGroupRouteNotePorts;
 }
 
@@ -72,6 +72,42 @@ function sessionIdOf(value: Record<string, unknown>): string {
     throwIpcError('INVALID_PARAMS', 'sessionId is required');
   }
   return sessionId;
+}
+
+function normalizeTargetAgentKind(kind: string | null | undefined): 'cc' | 'codex' | 'pi' | 'acp' | null {
+  if (kind === 'cc' || kind === 'claude-code') return 'cc';
+  if (kind === 'codex' || kind === 'pi' || kind === 'acp') return kind;
+  return null;
+}
+
+function resolveBoundLocalAccountId(
+  sessionId: string,
+  route: { agentKind: 'cc' | 'codex' | 'pi' | 'acp'; providerId: string; agentDeviceId?: string; accountId?: string },
+  current: ModelGroupSessionTarget | null,
+  readTaskAccount: ModelGroupHandlersPorts['readTaskAccount'],
+): string | undefined {
+  if (route.agentDeviceId || !route.accountId) return route.accountId;
+  if (!current || current.status === 'deleted' || current.remoteHostId || current.agentDeviceId) {
+    return route.accountId;
+  }
+  if (normalizeTargetAgentKind(current.agentKind) !== route.agentKind || current.providerId !== route.providerId) {
+    return route.accountId;
+  }
+  const nativeSessionId = current.sdkSessionId || null;
+  if (!nativeSessionId) {
+    return route.accountId;
+  }
+  const liveAccountId = readTaskAccount(sessionId, route.providerId, nativeSessionId);
+  if (liveAccountId && liveAccountId !== route.accountId) {
+    log.warn('reconciled model group session binding to active native account', {
+      sessionId,
+      providerId: route.providerId,
+      requestedAccountId: route.accountId,
+      liveAccountId,
+    });
+    return liveAccountId;
+  }
+  return route.accountId;
 }
 
 function parseModelGroupsUpdate(raw: unknown) {
@@ -294,7 +330,6 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         || agentDeviceId === null || accountId === null) {
         throwIpcError('INVALID_PARAMS', 'model group selection and route are required');
       }
-      const pickedKey = modelGroupCandidateKey({ agentKind, providerId, model, agentDeviceId, accountId });
       return withSelectionLock(sessionId, async (assertCurrent) => {
         assertCurrent();
         const bindOptions = typeof value.taskEffort === 'boolean'
@@ -305,18 +340,41 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
                 : {}),
             }
           : undefined;
-        const current = agentKind === 'acp' && ports.cancelDeferredRouteChoice
-          ? await ports.readSessionTarget(sessionId) : null;
+        const needsCurrent = (!agentDeviceId && !!accountId)
+          || (agentKind === 'acp' && !!ports.cancelDeferredRouteChoice);
+        const current = needsCurrent && ports.readSessionTarget
+          ? await ports.readSessionTarget(sessionId)
+          : null;
         assertCurrent();
+        const effectiveAccountId = resolveBoundLocalAccountId(
+          sessionId,
+          { agentKind, providerId, agentDeviceId, accountId },
+          current,
+          ports.readTaskAccount,
+        );
+        const pickedKey = modelGroupCandidateKey({
+          agentKind,
+          providerId,
+          model,
+          agentDeviceId,
+          accountId: effectiveAccountId,
+        });
         persistAppliedModelGroupBinding(sessionId, { selection, pickedKey, options: bindOptions });
         if (current?.status === 'active' && current.model === model &&
-            isSameAcpModelRoute(current, { agentKind, providerId, agentDeviceId })) {
+            isSameAcpModelRoute(
+              { ...current, accountId: effectiveAccountId },
+              { agentKind, providerId, agentDeviceId, accountId },
+            )) {
           await ports.cancelDeferredRouteChoice?.(sessionId);
           assertCurrent();
         }
         ports.markPendingModelGroupPick?.(sessionId, pickedKey);
         if (!agentDeviceId && ports.pinLocalSource) {
-          await ports.pinLocalSource(sessionId, { providerId, ...(accountId ? { accountId } : {}) });
+          await ports.pinLocalSource(sessionId, {
+            providerId,
+            ...(effectiveAccountId ? { accountId: effectiveAccountId } : {}),
+            ...(effectiveAccountId && !current ? { replace: true } : {}),
+          });
         }
       });
     },
@@ -346,7 +404,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         deferredFastMode: saved?.choice.kind === 'route' ? saved.choice.options.fastMode : undefined,
         config: readModelGroupsConfigForSelected(),
         current,
-        readTaskAccount: (providerId) => ports.readTaskAccount(sessionId, providerId),
+        readTaskAccount: (providerId) => ports.readTaskAccount(sessionId, providerId, current?.sdkSessionId),
         pending,
         includeAlignment: !ports.isDeviceLink(),
       });

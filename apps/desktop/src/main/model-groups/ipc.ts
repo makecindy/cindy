@@ -59,7 +59,8 @@ export const desktopModelGroupHandlers = createModelGroupHandlers({
   isDeviceLink: () => isDeviceLinkInvoke(),
   deviceLinkOrigin: () => readDeviceLinkModelSelectionOrigin(),
   readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
-  readTaskAccount: (sessionId, providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId),
+  readTaskAccount: (sessionId, providerId, nativeSessionId) =>
+    readDesktopModelGroupTaskAccount(sessionId, providerId, nativeSessionId),
   readPendingSessionTarget: (sessionId) => pendingSelectionPorts.readPendingSessionTarget?.(sessionId) ?? null,
   markPendingModelGroupPick: (sessionId, pickedKey) => pendingSelectionPorts.markPendingModelGroupPick?.(sessionId, pickedKey),
   withSelectionLock: (sessionId, work) => pendingSelectionPorts.withSelectionLock?.(sessionId, work) ?? work(() => {}),
@@ -73,12 +74,12 @@ export const desktopModelGroupHandlers = createModelGroupHandlers({
     await beforeMutation?.();
     return false;
   },
-  pinLocalSource: async (sessionId, { providerId, accountId }) => {
+  pinLocalSource: async (sessionId, { providerId, accountId, replace }) => {
     if (accountId) {
       if (pluginEngineKeyFromProviderId(providerId)) {
-        await bindSessionPluginEngineAccount(sessionId, providerId, accountId).catch(() => undefined);
+        await bindSessionPluginEngineAccount(sessionId, providerId, accountId, replace ? { replace: true } : undefined).catch(() => undefined);
       } else {
-        await bindSessionSubscriptionAccount(sessionId, providerId, accountId).catch(() => undefined);
+        await bindSessionSubscriptionAccount(sessionId, providerId, accountId, replace ? { replace: true } : undefined).catch(() => undefined);
       }
     }
     if (readProviderGroup(providerId)) {

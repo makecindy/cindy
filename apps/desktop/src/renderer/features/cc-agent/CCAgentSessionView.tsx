@@ -3169,7 +3169,10 @@ function CCAgentSessionContent({
         return false;
       }
       if (result.supportsDeferredSessionSelection && !isSameAcpModelRoute({
-        agentKind: session?.agentKind, providerId: session?.providerId, agentDeviceId: session?.agentDeviceId,
+        agentKind: session?.agentKind,
+        providerId: session?.providerId,
+        agentDeviceId: session?.agentDeviceId,
+        accountId: session?.modelGroupBinding?.currentAccountId,
       }, result.route)) {
         const stage = modelGroupsTaskDeviceId
           ? await stageDeviceSessionModelGroup(modelGroupsTaskDeviceId, sessionId, selection, context ?? {})
@@ -3226,7 +3229,7 @@ function CCAgentSessionContent({
     } finally {
       finishSwitch();
     }
-  }, [sessionId, session?.remoteHostId, session?.agentKind, session?.providerId, session?.agentDeviceId, modelGroupsConfig, t, uiLocale,
+  }, [sessionId, session?.remoteHostId, session?.agentKind, session?.providerId, session?.agentDeviceId, session?.modelGroupBinding?.currentAccountId, modelGroupsConfig, t, uiLocale,
     modelGroupSwitchLocationName, modelGroupsTaskDeviceId, noteSafetyRefusalModelSwitched]);
   const resetDeferredModelGroupEffort = useCallback(async (): Promise<boolean> => {
     if (!sessionId || !effectiveManagedBinding?.pendingSwitch || effectiveManagedBinding.isSourceRoute) return false;

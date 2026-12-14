@@ -286,7 +286,8 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     isDeviceLink: () => isDeviceLinkInvoke(),
     deviceLinkOrigin: () => readDeviceLinkModelSelectionOrigin(),
     readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
-    readTaskAccount: (sessionId, providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
+    readTaskAccount: (sessionId, providerId, nativeSessionId) =>
+      readSessionBoundSubscriptionAccount(sessionId, providerId, nativeSessionId),
     readPendingSessionTarget: (sessionId) => ports.readPendingSessionTarget?.(sessionId) ?? null,
     markPendingModelGroupPick: (sessionId, pickedKey) => ports.markPendingModelGroupPick?.(sessionId, pickedKey),
     routeNotePorts,
