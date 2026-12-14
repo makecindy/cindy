@@ -243,3 +243,38 @@ describe('turn silence probes and wire note', () => {
     expect(piNote).toContain('notify_current_turn');
   });
 });
+
+describe('queued silent script delivery', () => {
+  const silent = { mode: 'silent', presetSilent: true } as const;
+  const origin = { kind: 'scheduler', scheduleId: 'weekly', scheduleName: 'Weekly' } as const;
+  const next = { clientId: 'second', silent: true, origin } as const;
+  const policy = { startedAtMs: 100, createdForSilentDispatch: false, priorArchivedAt: 50 };
+
+  it.each([policy, { startedAtMs: 100, createdForSilentDispatch: true }])('archives once after the last successful dispatch with %o', quietArchive => {
+    const queue = [next, { ...next, clientId: 'third' }];
+    const registry = createTurnNotificationRegistry({ pendingQueue: () => queue });
+    registry.beginTurn('task', { ...silent, quietArchive });
+    while (queue.length) {
+      expect(registry.settleTurn('task', 'done').quietArchive).toBeUndefined();
+      registry.beginTurn('task', { ...silent, clientId: queue.shift()!.clientId });
+      expect(registry.hasQuietArchivePending('task')).toBe(true);
+    }
+    expect(registry.settleTurn('task', 'done').quietArchive).toEqual(quietArchive);
+  });
+
+  it.each(['error', 'aborted', 'interaction', 'user', 'notify', 'mixed', 'replaced', 'clear', 'between'])('keeps the task open on %s', reason => {
+    const queue: { clientId: string; silent?: true; origin: typeof origin }[] = [next];
+    if (reason === 'mixed') queue.push({ ...next, silent: undefined, clientId: 'visible' });
+    const registry = createTurnNotificationRegistry({ pendingQueue: () => queue });
+    registry.beginTurn('task', { ...silent, quietArchive: policy });
+    if (reason === 'interaction') registry.noteUserInteraction('task');
+    if (reason === 'user') registry.onUserAction('task');
+    if (reason === 'notify') registry.setMode('task', 'notify');
+    expect(registry.settleTurn('task', reason === 'error' || reason === 'aborted' ? reason : 'done').quietArchive).toBeUndefined();
+    if (reason === 'clear') registry.clearAll();
+    if (reason === 'between') registry.onUserAction('task');
+    queue.length = 0;
+    registry.beginTurn('task', { ...silent, clientId: reason === 'replaced' ? 'replacement' : next.clientId });
+    expect(registry.settleTurn('task', 'done').quietArchive).toBeUndefined();
+  });
+});
