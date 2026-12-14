@@ -7,7 +7,9 @@ import { providerLogo } from './logos.js';
 import type { MenubarSubscriptionInput, MenubarWindowInput, QuotaRoutingPoolSummary } from './snapshot.js';
 
 function sharedAccountWindows(account: ProviderShareQuotaAccount, nowMs: number, isAntigravity: boolean): MenubarWindowInput[] {
-  return account.windows.filter(window => window.resetsAt === null || window.resetsAt > nowMs).map(window => ({
+  const hasResolvedModelScopes = hasResolvedPluginWindowModels(account.windows);
+  return account.windows.filter(window => (!hasResolvedModelScopes || window.models?.length !== 0)
+    && (window.resetsAt === null || window.resetsAt > nowMs)).map(window => ({
     kind: window.kind, label: window.label,
     ...(isAntigravity && window.label ? { displayLabel: window.label } : {}),
     ...(window.models !== undefined ? { models: window.models } : {}),
@@ -25,8 +27,10 @@ function sharedQuotaProjection(share: ProviderShareReceived, view: ProviderShare
   const isAntigravity = isAntigravityProviderId(share.providerId, share.providerLabel);
   const candidates = view.quota.accounts.flatMap(account => {
     if (account.state !== 'ready' || account.balance) return [];
+    const hasResolvedModelScopes = hasResolvedPluginWindowModels(account.windows);
     const liveWeeks = account.windows.filter(
-      window => window.kind === 'week' && (window.resetsAt === null || window.resetsAt > nowMs),
+      window => (!hasResolvedModelScopes || window.models?.length !== 0)
+        && window.kind === 'week' && (window.resetsAt === null || window.resetsAt > nowMs),
     );
     const geminiWeek = isAntigravity
       ? liveWeeks.find(window =>
