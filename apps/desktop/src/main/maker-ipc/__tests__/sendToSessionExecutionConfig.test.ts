@@ -1367,6 +1367,100 @@ describe('resolveSendToSessionCreateRoute', () => {
           },
         });
       });
+
+      it('normalizes supported xAI model aliases for catalog entries stored only with xai/ prefix', async () => {
+        const baseXai = buildRegistry(BUNDLED_CATALOG, { xai: true }).find((item) => item.id === 'xai')!;
+        const secondaryXai: ProviderView = {
+          ...baseXai,
+          id: 'xai-work',
+          name: 'xAI Work',
+          source: 'user',
+          auth: { method: 'oauth', native: 'xai' },
+        };
+        const deps = {
+          ...pluginDeps({ local: [grokEngine()] }),
+          readLocalHostModelCatalog: vi.fn(async () => hostCatalog({ xai: true }, {}, [secondaryXai])),
+        };
+
+        const inheritedBare = await resolveSendToSessionCreateRoute({
+          source: {
+            agentKind: 'acp',
+            providerId: GROK_XAI_PROVIDER,
+            model: 'grok-4.20-multi-agent-0309',
+            fastMode: false,
+          },
+          sourceAgentDeviceId: null,
+          sourceIsSsh: false,
+        }, deps);
+        expect(inheritedBare).toEqual({
+          ok: true,
+          agentDeviceId: null,
+          config: {
+            agentKind: 'acp',
+            providerId: GROK_XAI_PROVIDER,
+            model: 'grok-4.20-multi-agent-0309',
+            effort: undefined,
+            fastMode: false,
+          },
+        });
+
+        for (const [providerId, model] of [
+          [GROK_XAI_PROVIDER, 'grok-4.20-multi-agent-0309'],
+          [GROK_XAI_PROVIDER, 'x-ai/grok-4.20-multi-agent-0309'],
+          [`acp-plugin:${GROK_KEY}@xai-work`, 'grok-4.20-multi-agent-0309'],
+          [`acp-plugin:${GROK_KEY}@xai-work`, 'xai-work/grok-4.20-multi-agent-0309'],
+        ] as const) {
+          expect(await resolveSendToSessionCreateRoute({
+            source: fableSource(),
+            sourceAgentDeviceId: null,
+            sourceIsSsh: false,
+            overrides: { agentKind: 'acp', providerId, model },
+          }, deps), `${providerId}:${model}`).toMatchObject({
+            ok: true,
+            config: { agentKind: 'acp', providerId, model, fastMode: false },
+          });
+        }
+
+        expect(await resolveSendToSessionCreateRoute({
+          source: fableSource(),
+          sourceAgentDeviceId: null,
+          sourceIsSsh: false,
+          overrides: { agentKind: 'acp', providerId: GROK_XAI_PROVIDER, model: 'grok-4.20', effort: 'high' },
+        }, deps)).toMatchObject({
+          ok: true,
+          config: { agentKind: 'acp', providerId: GROK_XAI_PROVIDER, model: 'grok-4.20', effort: 'high', fastMode: false },
+        });
+        expect(await resolveSendToSessionCreateRoute({
+          source: fableSource(),
+          sourceAgentDeviceId: null,
+          sourceIsSsh: false,
+          overrides: { agentKind: 'acp', providerId: GROK_XAI_PROVIDER, model: 'grok-4.20', effort: 'xhigh' },
+        }, deps)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+
+        for (const invalidModel of ['other/grok-4.20-multi-agent-0309', 'grok-4.20-does-not-exist']) {
+          expect(await resolveSendToSessionCreateRoute({
+            source: fableSource(),
+            sourceAgentDeviceId: null,
+            sourceIsSsh: false,
+            overrides: { agentKind: 'acp', providerId: GROK_XAI_PROVIDER, model: invalidModel },
+          }, deps)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+        }
+
+        const disabledDeps = {
+          ...pluginDeps({ local: [grokEngine()] }),
+          readLocalHostModelCatalog: vi.fn(async () =>
+            hostCatalog({ xai: true }, { disabledModels: { 'xai:xai/grok-4.20-multi-agent-0309': true } }),
+          ),
+        };
+        for (const blockedModel of ['grok-4.20-multi-agent-0309', 'x-ai/grok-4.20-multi-agent-0309']) {
+          expect(await resolveSendToSessionCreateRoute({
+            source: fableSource(),
+            sourceAgentDeviceId: null,
+            sourceIsSsh: false,
+            overrides: { agentKind: 'acp', providerId: GROK_XAI_PROVIDER, model: blockedModel },
+          }, disabledDeps)).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
+        }
+      });
     });
   });
 });

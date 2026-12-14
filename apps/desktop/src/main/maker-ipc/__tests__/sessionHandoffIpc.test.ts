@@ -651,6 +651,15 @@ describe('maker:session:handoff (receiving computer)', () => {
     });
     expect(hybridSuccess.readLocalHostModelCatalog).toHaveBeenCalledTimes(1);
 
+    const bareXaiAliasSuccess = await runCase({
+      providerId: `acp-plugin:${pureKey}@xai`,
+      model: 'grok-4.20-multi-agent-0309',
+    });
+    expect(bareXaiAliasSuccess.result).toMatchObject({
+      ok: true, wakeKind: 'created', agentKind: 'acp',
+      providerId: `acp-plugin:${pureKey}@xai`, model: 'grok-4.20-multi-agent-0309', agentDeviceId: null,
+    });
+
     const standalone = await runCase({
       providerId: `acp-plugin:${hybridKey}`,
       model: 'hybrid-own',

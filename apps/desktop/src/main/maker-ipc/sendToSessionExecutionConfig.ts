@@ -323,6 +323,14 @@ function normalizeHostProviderForMatch(provider: ProviderView): ProviderView {
     : provider;
 }
 
+function stripXaiSubscriptionModelPrefix(modelId: string, hostProviderId: string): string {
+  const trimmed = modelId.trim();
+  if (trimmed.startsWith('xai/')) return trimmed.slice('xai/'.length);
+  if (trimmed.startsWith('x-ai/')) return trimmed.slice('x-ai/'.length);
+  if (trimmed.startsWith(`${hostProviderId}/`)) return trimmed.slice(hostProviderId.length + 1);
+  return trimmed;
+}
+
 function isHostRoutedModelDisabled(
   hostProviderId: string,
   modelId: string,
@@ -331,20 +339,13 @@ function isHostRoutedModelDisabled(
 ): boolean {
   if (!hostModelAccess) return false;
   if (isProviderDisabled(hostModelAccess, hostProviderId)) return true;
-  const modelIds = [modelId];
-  if (modelId.startsWith('xai/') && modelId.length > 'xai/'.length) {
-    modelIds.push(modelId.slice('xai/'.length));
-  } else if (
-    !modelId.includes('/')
-    && (
-      hostProviderId === 'xai'
-      || hostProviderId.startsWith('xai-')
-      || hostProviderId.startsWith('xai~')
-      || provider?.auth?.native === 'xai'
-    )
-  ) {
-    modelIds.push(`xai/${modelId}`);
+  if (!isHostModelXaiSubscription(hostProviderId, provider)) {
+    return isModelDisabled(hostModelAccess, hostProviderId, modelId);
   }
+  const bare = stripXaiSubscriptionModelPrefix(modelId, hostProviderId);
+  const modelIds = bare
+    ? [...new Set([modelId, bare, `xai/${bare}`, `x-ai/${bare}`, `${hostProviderId}/${bare}`])]
+    : [modelId];
   return modelIds.some((mid) => isModelDisabled(hostModelAccess, hostProviderId, mid));
 }
 
@@ -497,7 +498,12 @@ function resolveHostRoutedPluginEngineConfig(params: {
     string,
     { efforts: PluginEngineEffort[]; defaultEffort: PluginEngineEffort | '' }
   >();
+  const compatibleXaiModels = new Map<
+    string,
+    { efforts: PluginEngineEffort[]; defaultEffort: PluginEngineEffort | '' }
+  >();
   const canonicalValidModels: string[] = [];
+  const isXaiProvider = isHostModelXaiSubscription(hostProviderId, provider);
 
   const entries = unifiedModelEntries({
     providers: activeProviders,
@@ -527,11 +533,16 @@ function resolveHostRoutedPluginEngineConfig(params: {
       if (!candidateModelId || candidateModelId === PLUGIN_ENGINE_DEFAULT_MODEL) continue;
       if (isHostRoutedModelDisabled(hostProviderId, candidateModelId, hostModelAccess, provider)) continue;
       if (!supportsPluginEngineHostModel(engine, hostProviderId, candidateModelId, isXaiSub)) continue;
-      if (compatibleModels.has(candidateModelId)) continue;
-      compatibleModels.set(
-        candidateModelId,
-        resolveHostRoutedPluginHarnessEfforts(engine, entry, candidateAgent ?? entry.recommended, provider),
-      );
+      const effortMeta = resolveHostRoutedPluginHarnessEfforts(engine, entry, candidateAgent ?? entry.recommended, provider);
+      if (!compatibleModels.has(candidateModelId)) {
+        compatibleModels.set(candidateModelId, effortMeta);
+      }
+      if (isXaiProvider) {
+        const bareId = stripXaiSubscriptionModelPrefix(candidateModelId, hostProviderId);
+        if (bareId && !compatibleXaiModels.has(bareId)) {
+          compatibleXaiModels.set(bareId, effortMeta);
+        }
+      }
     }
   }
 
@@ -553,16 +564,14 @@ function resolveHostRoutedPluginEngineConfig(params: {
     }
   }
 
-  const matchedModel = compatibleModels.get(model);
+  const matchedModel = compatibleModels.get(model)
+    ?? (isXaiProvider ? compatibleXaiModels.get(stripXaiSubscriptionModelPrefix(model, hostProviderId)) : undefined);
   if (!matchedModel) {
-    const isXaiProvider = isHostModelXaiSubscription(hostProviderId, provider);
+    const bareModel = isXaiProvider ? stripXaiSubscriptionModelPrefix(model, hostProviderId) : model;
     const disabledInProvider = Object.values(provider.models).some((list) =>
       list?.some((item) => item.disabled === true && (
         item.id === model
-        || (isXaiProvider && (
-          item.id === `xai/${model}`
-          || (model.startsWith('xai/') && item.id === model.slice('xai/'.length))
-        ))
+        || (isXaiProvider && stripXaiSubscriptionModelPrefix(item.id, hostProviderId) === bareModel)
       )),
     ) || provider.byokPluginModels?.some((item) => item.disabled === true && item.id === model) === true;
     if (disabledInProvider) {

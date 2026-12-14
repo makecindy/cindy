@@ -349,6 +349,14 @@ function normalizeHostProviderForMatch(provider: ProviderView): ProviderView {
     : provider;
 }
 
+function stripXaiSubscriptionModelPrefix(modelId: string, hostProviderId: string): string {
+  const trimmed = modelId.trim();
+  if (trimmed.startsWith('xai/')) return trimmed.slice('xai/'.length);
+  if (trimmed.startsWith('x-ai/')) return trimmed.slice('x-ai/'.length);
+  if (trimmed.startsWith(`${hostProviderId}/`)) return trimmed.slice(hostProviderId.length + 1);
+  return trimmed;
+}
+
 function isHostRoutedModelDisabled(
   hostProviderId: string,
   modelId: string,
@@ -357,20 +365,13 @@ function isHostRoutedModelDisabled(
 ): boolean {
   if (!hostModelAccess) return false;
   if (isProviderDisabled(hostModelAccess, hostProviderId)) return true;
-  const modelIds = [modelId];
-  if (modelId.startsWith('xai/') && modelId.length > 'xai/'.length) {
-    modelIds.push(modelId.slice('xai/'.length));
-  } else if (
-    !modelId.includes('/')
-    && (
-      hostProviderId === 'xai'
-      || hostProviderId.startsWith('xai-')
-      || hostProviderId.startsWith('xai~')
-      || provider?.auth?.native === 'xai'
-    )
-  ) {
-    modelIds.push(`xai/${modelId}`);
+  if (!isHostModelXaiSubscription(hostProviderId, provider)) {
+    return isModelDisabled(hostModelAccess, hostProviderId, modelId);
   }
+  const bare = stripXaiSubscriptionModelPrefix(modelId, hostProviderId);
+  const modelIds = bare
+    ? [...new Set([modelId, bare, `xai/${bare}`, `x-ai/${bare}`, `${hostProviderId}/${bare}`])]
+    : [modelId];
   return modelIds.some((mid) => isModelDisabled(hostModelAccess, hostProviderId, mid));
 }
 
