@@ -134,9 +134,7 @@ async function supervise() {
           const state = await readPdfParserState(pid);
           if (state === 'gone' || state?.stopped || state?.exiting) return;
         }
-        const rssKb = Number(rss?.[1]);
-        if (!Number.isSafeInteger(rssKb) || rssKb <= 0) return;
-        bytes = rssKb * 1024;
+        bytes = Number(rss?.[1]) * 1024;
       } else if (process.platform === 'win32') {
         const sampled = sampleWindowsPdfParser(pid);
         if (sampled === 'unavailable') {
