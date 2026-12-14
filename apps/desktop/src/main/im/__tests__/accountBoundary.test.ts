@@ -9,6 +9,7 @@ import {
   runInImAccountGeneration,
   waitForImAccountGenerationIdle,
 } from '../accountBoundary';
+import { bindImRuntimePorts, readImRuntimePorts, type ImRuntimePorts } from '../shared/runtimePorts';
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
@@ -22,6 +23,39 @@ describe('IM account boundary', () => {
   afterEach(() => {
     deactivateImAccountBoundary();
     activateImAccountBoundary();
+  });
+
+  it('retires deferred ports on account switch without waiting for stale holders', () => {
+    const first = acquireImAccountBoundary('A');
+    const onUnbind = vi.fn();
+    const unbind = bindImRuntimePorts({} as ImRuntimePorts, { key: 'A', onUnbind });
+    unbind();
+    expect(onUnbind).not.toHaveBeenCalled();
+    const next = acquireImAccountBoundary('B');
+    expect(onUnbind).toHaveBeenCalledTimes(1);
+    expect(readImRuntimePorts).toThrow('IM runtime is not ready');
+    first.release();
+    next.release();
+    expect(onUnbind).toHaveBeenCalledTimes(1);
+  });
+
+  it('never clears replacement ports or their indexes when a deferred cleanup runs', () => {
+    const first = acquireImAccountBoundary('A');
+    const stale = vi.fn();
+    const unbind = bindImRuntimePorts({} as ImRuntimePorts, { key: 'A', onUnbind: stale });
+    unbind();
+    const replacement = {} as ImRuntimePorts;
+    const reset = vi.fn();
+    const close = bindImRuntimePorts(replacement, { key: 'B', onUnbind: reset });
+    const next = acquireImAccountBoundary('B');
+    first.release();
+    unbind();
+    expect(readImRuntimePorts()).toBe(replacement);
+    expect(stale).not.toHaveBeenCalled();
+    close();
+    expect(reset).not.toHaveBeenCalled();
+    next.release();
+    expect(reset).toHaveBeenCalledTimes(1);
   });
 
   it('retains queued work until the final distinct holder releases', async () => {

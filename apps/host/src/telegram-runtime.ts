@@ -16,7 +16,7 @@ import { createTaskImageDelivery } from '../../desktop/src/main/cindy-media/task
 import { pinBlob } from '../../desktop/src/main/cindy-media/ledger.js';
 import { createImageCacheStore } from '../../desktop/src/main/imageCacheStore.js';
 import { waitForImAccountGenerationIdle } from '../../desktop/src/main/im/accountBoundary.js';
-import { holdImAccountBoundary } from './agent/wave4/imAccountBoundaryOwners.js';
+import { holdImAccountBoundary, imAccountBoundaryKey } from './agent/wave4/imAccountBoundaryOwners.js';
 import { bindingStore } from '../../desktop/src/main/im/binding.js';
 import { createHostOwnerImDefaultSettingsStore } from '../../desktop/src/main/im/defaultSettingsStoreCore.js';
 import { createImUserMessagePersistence } from '../../desktop/src/main/im/messagePersistenceCore.js';
@@ -256,6 +256,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     ...ports.feishuCompanions, owner, root: ports.ownerRoot, maker, check: assertCurrent, created: ports.sessionCreated,
     patch: (id, fields) => ports.publish({ type: 'session_changed', sessionId: id, patch: fields }),
   });
+  const accountKey = imAccountBoundaryKey(ports.profileDir, stamp);
   const unbindCardInput = bindFeishuCardInput(async (id, clientId, text, check, botId, guestScope, reply) => {
     const home = botId ? await ports.feishuCompanions?.cardHome(botId) : null;
     if (home === 'elsewhere') throw new Error('CARD_HOME_MOVED');
@@ -348,7 +349,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     translate: key => t(key),
     sessionCreated: id => ports.sessionCreated(id),
     sessionPatched: (sessionId, patch) => ports.publish({ type: 'session_changed', sessionId, patch }),
-  });
+  }, { key: accountKey, onUnbind: () => bindingStore.resetRuntime() });
   const log = createLogger('host:telegram-runtime');
   let official: ReturnType<typeof createHostOfficialTelegramRuntime> | null = null;
   if (ports.official) {
@@ -423,7 +424,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
             if (closingGeneration !== null) await waitForImAccountGenerationIdle(closingGeneration);
             await orchestrator.disposeAllSessions();
           },
-          unregister() { orchestrator.unregister(); bindingStore.resetRuntime(); unbind(); unbindCardInput(); },
+          unregister() { orchestrator.unregister(); unbind(); unbindCardInput(); },
         };
       },
     });
@@ -583,7 +584,6 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
   } catch (error) {
     try { official?.close(); } catch { log.warn('Official Telegram could not close'); }
     unbind(); unbindCardInput();
-    bindingStore.resetRuntime();
     throw error;
   }
 }

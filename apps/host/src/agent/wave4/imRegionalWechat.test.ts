@@ -20,7 +20,7 @@ import { activateImAccountBoundary, captureImAccountGeneration, deactivateImAcco
   isImAccountGenerationCurrent, runInImAccountGeneration } from '../../../../desktop/src/main/im/accountBoundary.js';
 import { createRegionalOwnership } from '../../../../desktop/src/main/im/regionalOwnershipCore.js';
 import { createOwnerScopedImSecretStore } from '../../../../desktop/src/main/im/ownerScopedSecretStore.js';
-import { bindImRuntimePorts, type ImRuntimePorts } from '../../../../desktop/src/main/im/shared/runtimePorts.js';
+import { bindImRuntimePorts, readImRuntimePorts, type ImRuntimePorts } from '../../../../desktop/src/main/im/shared/runtimePorts.js';
 import { getImOrchestrator } from '../../../../desktop/src/main/im/shared/orchestrator.js';
 import { WechatTaskStore } from '../../../../desktop/src/main/im/wechat/taskStore.js';
 import { readWechatChannelSettings, writeWechatWorkingDir } from '../../../../desktop/src/main/im/wechat/channelSettings.js';
@@ -42,7 +42,7 @@ async function setup(t: TestContext, mode: 'cold' | 'idle' | 'bound' = 'idle', t
   fs.mkdirSync(source);
   const state = { held: false, hold: 0, starts: 0, stops: 0, sends: 0, polls: 0, changes: 0,
     failStop: false, waitPoll: false, disabled: false, ownerPending: false, partitionBlocked: false,
-    connectionBlocked: false, after() {}, before() {} };
+    connectionBlocked: false, dispatches: [] as string[], after() {}, before() {} };
   const occupancy = await admitHostProfile(profile, root, {
     target: profile, importSource: source, assertCurrent() {},
     verifyRetirement: async dir => ({ profile: dir, inventory: 'complete', writerPids: [],
@@ -169,10 +169,16 @@ async function setup(t: TestContext, mode: 'cold' | 'idle' | 'bound' = 'idle', t
     assert.ok(grant);
     const registered = new Set<unknown>();
     cleanup.push(bindImRuntimePorts({ translate: (k: string) => k,
-      sessionControl: { registerSwitchedSessionVendorOptionsResolver(handler: unknown) {
-        registered.add(handler);
-        return () => registered.delete(handler);
-      } },
+      sessionControl: {
+        async acquirePendingAgentSwitchForImSend(id: string) {
+          state.dispatches.push(id);
+          return () => {};
+        },
+        registerSwitchedSessionVendorOptionsResolver(handler: unknown) {
+          registered.add(handler);
+          return () => registered.delete(handler);
+        },
+      },
     } as unknown as ImRuntimePorts));
     if (together) {
       sql.exec(`CREATE TABLE im_bindings(channel TEXT, bot_context_id TEXT, user_id TEXT, scope_key TEXT,
@@ -438,7 +444,20 @@ test('closing Telegram directly leaves the active WeChat turn and polling lease 
   const status = await runInImAccountGeneration(token, () => invoke('wechatBot:get-state'));
   assert.equal((status as { bound: boolean }).bound, true);
   assert.deepEqual([state.starts, state.stops], [1, 0]);
+  const wechat = getImOrchestrator('wechat');
+  assert.ok(wechat);
+  const row = { id: 'wechat-task', agentKind: 'codex', workingDir: tmpdir(), model: 'fixture',
+    effort: '', permissionMode: 'ask', fastMode: false, sdkSessionId: null, providerId: null } as const;
+  wechat.repo.findActiveSession = async () => row;
+  wechat.repo.peekSessionById = async () => row;
+  const dispatched = await wechat.turnRunner.dispatchAgentTurn({
+    botContextId: 'bot', userId: 'user', userMessageId: 'next', text: 'hello', attachments: [],
+    queueMode: 'external', beforeProviderStart: unused, isInputCurrent: () => state.dispatches.length === 0,
+  });
+  assert.deepEqual(state.dispatches, [row.id]);
+  assert.deepEqual(dispatched, { kind: 'rejected', reason: 'aborted' });
   await runtime.retire();
+  assert.throws(readImRuntimePorts, /IM runtime is not ready/);
   assert.equal(captureImAccountGeneration(), null);
   await telegram.start();
   assert.equal(captureImAccountGeneration(), null);
