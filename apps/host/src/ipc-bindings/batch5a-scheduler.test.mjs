@@ -253,7 +253,12 @@ test('run-now v2 validates options before scheduler admission while legacy keeps
   await operations['maker:schedule:run-now:v2']('s', { note: 'hello' });
   await operations['maker:schedule:run-now']('s', ['ignored']);
   await operations['maker:schedule:run-now']('s', { note: 'ignored' });
-  assert.deepEqual(calls, [['s', undefined], ['s', { note: 'hello' }], ['s', undefined], ['s', undefined]]);
+  assert.deepEqual(calls, [
+    ['s', { returnOnAccept: true }],
+    ['s', { note: 'hello', returnOnAccept: true }],
+    ['s', { returnOnAccept: true }],
+    ['s', { returnOnAccept: true }],
+  ]);
 });
 
 async function createProductionSchedulerHarness(t, groupPorts = {}) {
