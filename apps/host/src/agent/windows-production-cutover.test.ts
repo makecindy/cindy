@@ -223,7 +223,7 @@ test('a lost startup mutex or occupied message window never opens the receipt fo
   f.unchanged();
 });
 
-test('a registration race cannot reuse an older reboot fingerprint', inPlace, async t => {
+test('a registration race during the second probe blocks publication', inPlace, async t => {
   const f = fixture(t);
   await f.prepare();
   const directory = join(f.profile, '.dev-instances');
