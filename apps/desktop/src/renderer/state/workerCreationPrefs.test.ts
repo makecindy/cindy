@@ -137,6 +137,30 @@ it('rechecks the stored permission at the point of reset', () => {
   expect(workerPermissionOverride(readWorkerCreationPrefs(), owner)).toBeNull();
 });
 
+it('clears the selected role and computer permissions after confirmation while preserving other preferences', () => {
+  const owner = 'reset-role-owner';
+  const local = workerModelSelectionScope(owner, 'local');
+  const remote = workerModelSelectionScope(owner, 'studio');
+  const initial = rememberWorkerRoleSubmission(DEFAULT_WORKER_CREATION_PREFS, owner, {
+    role: 'reviewer', task: 'Review this change', permission: 'auto', model: { scope: local, selection: route },
+  });
+  const scoped = rememberWorkerRoleSubmission(initial, owner, {
+    role: 'reviewer', preserveTask: true, permission: 'auto', permissionScope: remote,
+  });
+  writeWorkerCreationPrefs(rememberWorkerRoleSubmission(scoped, owner, { role: 'tester', permission: 'auto' }));
+  setWorkerPermissionModePreference('auto', owner);
+  const before = readWorkerCreationPrefs();
+  restoreWorkerPermissionModePreference(owner, false, 'reviewer');
+  expect(readWorkerCreationPrefs()).toEqual(before);
+  restoreWorkerPermissionModePreference(owner, true, 'reviewer');
+  const after = readWorkerCreationPrefs();
+  expect(workerPermissionOverride(after, owner)).toBeNull();
+  expect(readWorkerRolePrefs(after, owner).memory).toEqual({
+    reviewer: { task: 'Review this change', modelSelectionByHost: { [local]: route } },
+    tester: { permission: 'auto' },
+  });
+});
+
 it.each(['missing', 'throwing'] as const)('leaves legacy preferences untouched when scope derivation is %s', mode => {
   const owner = 'owner-before-bridge';
   const legacy = JSON.stringify({

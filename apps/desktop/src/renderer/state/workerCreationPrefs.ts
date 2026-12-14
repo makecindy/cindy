@@ -268,6 +268,20 @@ export function workerRoleMemory(
   return Object.prototype.hasOwnProperty.call(roles.memory, role) ? roles.memory[role] : undefined;
 }
 
+export function clearWorkerRolePermission(prefs: WorkerCreationPrefs, ownerId: string | null, role: string): WorkerCreationPrefs {
+  const roles = readWorkerRolePrefs(prefs, ownerId);
+  const memory = workerRoleMemory(roles, role);
+  if (!memory || (!memory.permission && !memory.permissionByHost)) return prefs;
+  const { permission: _permission, permissionByHost: _permissionByHost, ...remaining } = memory;
+  return {
+    ...prefs,
+    rolesByOwner: {
+      ...prefs.rolesByOwner,
+      [workerRoleOwnerKey(ownerId)]: { ...roles, memory: { ...roles.memory, [role]: remaining } },
+    },
+  };
+}
+
 export interface WorkerRoleSubmission {
   role: string;
   task?: string;
@@ -748,13 +762,13 @@ export function setWorkerPermissionModePreference(mode: OrcaWorkerPermissionMode
   writeWorkerCreationPrefs(withWorkerPermissionOverride(prefs, ownerId, mode));
 }
 
-export function restoreWorkerPermissionModePreference(ownerId: string | null, confirmedFullAccess: boolean): void {
+export function restoreWorkerPermissionModePreference(ownerId: string | null, confirmedFullAccess: boolean, role?: string): void {
   const prefs = readWorkerCreationPrefs();
   const override = workerPermissionOverride(prefs, ownerId);
-  if (override === null) return;
   if (DEFAULT_ORCA_WORKER_PERMISSION_MODE === 'bypassPermissions' &&
-    !confirmedFullAccess && override !== 'bypassPermissions') return;
-  writeWorkerCreationPrefs(withWorkerPermissionOverride(prefs, ownerId, null));
+    !confirmedFullAccess && (role || override !== 'bypassPermissions')) return;
+  const next = role ? clearWorkerRolePermission(prefs, ownerId, role) : prefs;
+  if (override !== null || next !== prefs) writeWorkerCreationPrefs(withWorkerPermissionOverride(next, ownerId, null));
 }
 
 export function subscribeWorkerCreationPrefs(listener: () => void): () => void {

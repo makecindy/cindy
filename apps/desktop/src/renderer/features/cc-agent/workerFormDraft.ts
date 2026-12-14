@@ -255,14 +255,14 @@ export function restoreWorkerDraft(
 ): {
   values: Partial<WorkerDraftValues> & Pick<WorkerDraftValues, 'modelSelectionChosen' | 'restoredModelSelection'>;
   modelValues: Partial<WorkerDraftValues>;
+  hasRoleModel: boolean;
+  hasRolePermission: boolean;
   appliedLeadModel: boolean;
 } {
   const role = selectedRole === undefined ? listedWorkerRoles(roles)[0] ?? null : selectedRole;
   const roleMemory = role === null ? undefined : workerRoleMemory(roles, role);
-  const savedModel = context.sshRemote
-    ? undefined
-    : roleMemory?.modelSelectionByHost?.[context.modelSelectionScope]
-      ?? stored.modelSelectionByHost?.[context.modelSelectionScope];
+  const roleModel = context.sshRemote ? undefined : roleMemory?.modelSelectionByHost?.[context.modelSelectionScope];
+  const savedModel = context.sshRemote ? undefined : roleModel ?? stored.modelSelectionByHost?.[context.modelSelectionScope];
   const leadModel = context.leadModel;
   const prefs = stored[stored.lastAgent];
   const fallbackModel: Partial<WorkerDraftValues> = {
@@ -298,6 +298,8 @@ export function restoreWorkerDraft(
         : rememberedRolePermission ?? resolveOrcaWorkerPermissionMode(rememberedMode),
     },
     modelValues,
+    hasRoleModel: !!roleModel,
+    hasRolePermission: !!rememberedRolePermission,
     appliedLeadModel: !savedModel && !!leadModel,
   };
 }

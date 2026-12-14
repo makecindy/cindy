@@ -3067,7 +3067,7 @@ interface ElectronAPI {
   }) => void;
 
   /** Read or restore the active owner's default Worker permission. */
-  workerPermissionPreference: (request?: { kind: 'reset'; confirmedFullAccess: boolean }) => Promise<unknown>;
+  workerPermissionPreference: (request?: { kind: 'reset'; confirmedFullAccess: boolean; role?: string }) => Promise<unknown>;
   /** Renderer localStorage workerCreationPrefs → main 内存镜像。 */
   syncWorkerCreationPrefs: (snapshot: {
     workerPermissionMode: 'auto' | 'bypassPermissions' | null;
@@ -3141,7 +3141,7 @@ interface ElectronAPI {
     cb: (payload: {
       workerPermissionMode: 'auto' | 'bypassPermissions' | null;
       ownerStamp: import('../shared/dataOwnerPush').DataOwnerPushStamp;
-      resetRequest?: { id: string; confirmedFullAccess: boolean; expiresAt: number };
+      resetRequest?: { id: string; confirmedFullAccess: boolean; expiresAt: number; role?: string };
     }) => void,
   ) => () => void;
 

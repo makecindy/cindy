@@ -3298,7 +3298,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     worktreeMode?: import('@cindy/maker-shared/worktree-paths').WorktreeMode;
   }): void => ipcRenderer.send('maker:sync-new-maker-draft', snapshot),
 
-  workerPermissionPreference: (request?: { kind: 'reset'; confirmedFullAccess: boolean }) =>
+  workerPermissionPreference: (request?: { kind: 'reset'; confirmedFullAccess: boolean; role?: string }) =>
     ipcRenderer.invoke('maker:worker-permission-preference', request),
   syncWorkerCreationPrefs: (snapshot: {
     workerPermissionMode: 'auto' | 'bypassPermissions' | null;
