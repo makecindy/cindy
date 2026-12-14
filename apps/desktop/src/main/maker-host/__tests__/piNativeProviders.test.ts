@@ -1217,6 +1217,25 @@ describe('buildPiNativeProvidersFromConfigs', () => {
     expect(providers[0]?.models?.[4]).not.toHaveProperty('baseUrl');
   });
 
+  const retiredNimModel = 'deepseek-ai/deepseek-v4.1-flash';
+
+  it('keeps native metadata for saved NVIDIA connections to the retired model', () => {
+    const baseUrl = 'https://integrate.api.nvidia.com/v1';
+    const { providers } = buildPiNativeProvidersFromConfigs([{
+      id: 'saved-nim', name: 'NVIDIA', runtimes: {
+        pi: piRuntime({ baseUrl, models: [{ id: retiredNimModel, name: 'DeepSeek V4.1 Flash' }] }),
+      },
+    }], () => 'fixture-credential');
+    expect(providers[0]?.models).toHaveLength(1);
+    const model = providers[0].models[0];
+    expect(model.api ?? providers[0].api).toBe('openai-completions');
+    expect(model.baseUrl ?? providers[0].baseUrl).toBe(baseUrl);
+    expect(model).toMatchObject({
+      id: retiredNimModel, input: ['text', 'image'], headers: { 'NVCF-POLL-SECONDS': '3600' },
+      contextWindow: 1_000_000, maxTokens: 384_000, reasoning: true,
+    });
+  });
+
   it('carries catalog-generated suppliers through the real Pi launch mapping', () => {
     const generatedIds = ['ant-ling', 'baseten', 'cerebras', 'fireworks', 'groq',
       'huggingface', 'nvidia', 'together', 'mistral', 'opencode', 'qwen-token-plan',
@@ -1232,7 +1251,9 @@ describe('buildPiNativeProvidersFromConfigs', () => {
       expect(skips, id).toEqual([]);
       expect(result.providers, id).toHaveLength(1);
       const provider = result.providers[0];
-      const rows = PROVIDER_MODEL_CATALOG.providers[id];
+      const rows = PROVIDER_MODEL_CATALOG.providers[id].filter(
+        row => id !== 'nvidia' || row.id !== retiredNimModel,
+      );
       const openCodeAdditions = id === 'opencode' ? [
         ['amazon-ergo-1.0', 'openai-completions'],
         ['gpt-6.3-astra', 'openai-responses'],
