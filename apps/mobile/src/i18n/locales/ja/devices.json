@@ -1062,7 +1062,11 @@
     "mrCount_one": "MR {{count}} 件",
     "prMrCount_one": "PR {{count}} 件",
     "mrCount_other": "MR {{count}} 件",
-    "prMrCount_other": "PR {{count}} 件"
+    "prMrCount_other": "PR {{count}} 件",
+    "pin": "上部に固定",
+    "unpin": "固定を解除",
+    "pinned": "固定済み",
+    "pinFailed": "仲間の固定を変更できませんでした。"
   },
   "companionProfile": {
     "avatar": "アバター",
