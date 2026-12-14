@@ -2337,6 +2337,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       body?: ChatSendBody;
       signal?: AbortSignal;
       members?: readonly ChatMember[];
+      explicitMentionIds?: readonly string[];
       beforePost?(): void;
       save(body: ChatSendBody): Promise<void>;
     }) {
@@ -2382,9 +2383,11 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       try {
         if (input.mentions.all && !mentions.size && !supportsMentionAudiences && self) mentions.add(self);
         const normalizedTitle = !input.threadRootId && input.conversationKind !== 'direct' ? normalizeBotGroupTopicTitle(input.title) : null;
+        // Durable delivery expands botIds for broadcasts; only explicit names belong in personal history.
+        const explicitMentionIds = durable?.explicitMentionIds ?? input.mentions.botIds;
         const body: ChatSendBody = { operationId: input.clientId,
           ...(normalizedTitle ? { title: normalizedTitle } : {}),
-          ...(supportsPersonalMentionHistory && input.mentions.all && input.mentions.botIds.length ? { namedMentions: input.mentions.botIds.map(chatId) } : {}),
+          ...(supportsPersonalMentionHistory && input.mentions.all && explicitMentionIds.length ? { namedMentions: [...new Set(explicitMentionIds.map(chatId))] } : {}),
           ...(independentReplies && input.conversationKind !== 'direct' ? { independentReplies: true } : {}),
           ...(supportsMentionAudiences && input.conversationKind !== 'direct' && botGroupMentionAudience(input.mentions) ? { mentionAudience: botGroupMentionAudience(input.mentions) } : {}),
           ...(input.threadRootId && input.quote ? { replyToId: chatId(input.quote.messageId) } : {}),
