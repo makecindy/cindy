@@ -6776,9 +6776,9 @@
         "title": "Browser automation",
         "description": "A dedicated browser for agents — separate from your everyday Chrome",
         "toggleAria": "Toggle browser automation",
-        "toggleHint": "This project’s Browser setting takes effect when its agent sessions start or restart.",
+        "toggleHint": "This project’s Browser setting automatically syncs to running and new agent sessions for this project (busy sessions apply it when idle or on the next turn).",
         "userDefaultScopeHint": "This changes the default on this computer. To change a remote project’s setting, open Settings on the computer where the project runs.",
-        "userDefaultToggleHint": "Changing the Browser default automatically refreshes local Codex when it is idle. Your sessions and chat history are kept. Codex reloads all built-in tool settings, with project overrides taking priority. Pi and other agents apply the Browser default the next time they start or restart.",
+        "userDefaultToggleHint": "Changing the Browser default automatically refreshes local Codex when it is idle. Your sessions and chat history are kept. Codex reloads all built-in tool settings, with project overrides taking priority. Pi and other agents also automatically sync the Browser default when idle or on the next turn.",
         "noProjectHint": "Open Settings from a project session to toggle browser automation for that project.",
         "detected": "Detected {{browser}}",
         "snapDetected": "Detected Snap-packaged {{browser}}. Snap’s sandbox prevents the standalone browser from accessing Cindy’s profile directory; switch to the sidebar browser or install a native package (such as Google Chrome .deb).",
@@ -7069,7 +7069,7 @@
       "description": "Set tool defaults or override them for a project. Project settings take priority.",
       "empty": "No tools available.",
       "toggleAria": "Toggle {{name}} tool",
-      "toggleHint": "New or restarted agent sessions pick up these tool settings.",
+      "toggleHint": "New and running agent sessions automatically sync these tool settings, with no restart needed.",
       "loadFailed": "Failed to load tool list",
       "scopePicker": {
         "ariaLabel": "Switch the scope of built-in tool settings",
@@ -7085,8 +7085,8 @@
         "productTooltip": "Inherited from Cindy product defaults"
       },
       "toast": {
-        "enabled": "{{name}} enabled — takes effect on next session",
-        "disabled": "{{name}} disabled — takes effect on next session",
+        "enabled": "{{name}} enabled — applies automatically to running and new agent sessions",
+        "disabled": "{{name}} disabled — applies automatically to running and new agent sessions",
         "toggleFailed": "Failed to toggle tool",
         "cannotModifyEssential": "{{name}} is an essential tool and cannot be disabled."
       },
@@ -11444,7 +11444,7 @@
       "dialog": {
         "createTitle": "Add MCP server",
         "editTitle": "Edit MCP server",
-        "desc": "Remote http / sse MCP only. New sessions can call it after saving; in-flight sessions are unaffected.",
+        "desc": "Remote http / sse MCP only. After saving, new and running agent sessions automatically sync it; busy sessions apply it when idle or on the next turn, with no restart needed.",
         "embeddedGuide": "Your assistant opened this form to set up MCP for the current session. Follow the service provider’s instructions to check any prefilled details, fill in what’s missing, and save the configuration.",
         "teammateDesc": "Remote http / sse MCP only. After saving, your buddy adds it to their tools and can use it from the next message in this chat, with no new session needed."
       },
@@ -11478,7 +11478,7 @@
       },
       "deleteConfirm": {
         "title": "Delete “{{name}}”?",
-        "message": "New sessions will no longer load this MCP.",
+        "message": "After deleting, new and running agent sessions will no longer load this MCP; busy sessions sync the removal when idle or on the next turn.",
         "confirm": "Delete"
       },
       "duplicates": {
