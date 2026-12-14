@@ -145,8 +145,9 @@ export interface SessionControlDeps {
   controlSession?(params: {
     callerSessionId?: string;
     targetSessionId: string;
-    action: 'pause' | 'resume' | 'retry' | 'compact';
+    action: 'pause' | 'resume' | 'retry' | 'compact' | 'rebuild';
     instructions?: string;
+    handoffPath?: string;
   }): Promise<ControlResult<{ result: unknown }, string>>;
   updateQueuedMessage(params: {
     callerSessionId?: string;
@@ -290,20 +291,26 @@ export function registerControlSessionTool(registry: XdtHelperToolRegistry, deps
     description: '控制本机或同账号已授权电脑上的指定任务（本机传 session_id 或 local::sessionId，跨电脑传 deviceId::sessionId）：' +
       'pause 暂停后续输入和待答交互的执行，不中止已在运行的模型或工具；' +
       '暂停不冻结 IM 渠道已发出提问的原有超时，到期按原逻辑取消。' +
-      'resume 解除执行暂停并恢复原队列；retry 复用原错误重试；compact 复用引擎原生手动压缩。' +
+      'resume 解除执行暂停并恢复原队列；retry 复用原错误重试；compact 复用引擎原生手动压缩；' +
+      'rebuild 丢弃本机任务当前的原生会话，以 handoff_path 指向的交接文件（目标任务工作目录内的绝对路径，≤100KB）作为新原生会话开头，任务 ID 与各类绑定不变；目标正在运行或有后台任务时返回 SESSION_RUNNING，需在其空闲后调用，不支持跨电脑。' +
       '送达未知的消息不会自动重放；显式 resume/retry 沿用用户继续／重试入口，调用前须核实投递状态。' +
       '原生能力或目标电脑版本不支持时明确报错。Agent 与声明 control 的插件共用原生产事务。',
     inputShape: {
       session_id: z.string().min(1).describe('目标 session id；跨电脑传 deviceId::sessionId。'),
-      action: z.enum(['pause', 'resume', 'retry', 'compact']),
+      action: z.enum(['pause', 'resume', 'retry', 'compact', 'rebuild']),
       instructions: z.string().max(32768).optional().describe('仅 compact 支持的压缩说明。'),
+      handoff_path: z.string().min(1).max(4096).optional().describe('仅 rebuild 必填：交接文件的绝对路径，须位于目标任务工作目录内。'),
     },
-    handler: async ({ session_id, action, instructions }) => {
+    handler: async ({ session_id, action, instructions, handoff_path }) => {
       if (instructions !== undefined && action !== 'compact')
         return errorPayload('INVALID_ARGS', 'instructions is only supported for compact');
+      if ((handoff_path !== undefined) !== (action === 'rebuild'))
+        return errorPayload('INVALID_ARGS', action === 'rebuild' ? 'handoff_path is required for rebuild' : 'handoff_path is only supported for rebuild');
       const normalized = normalizeControlSessionId(session_id);
       if (!normalized.ok) return errorPayload('INVALID_ARGS', normalized.message);
       const callerSessionId = requireCallerSession(deps);
+      if (action === 'rebuild' && !callerSessionId)
+        return errorPayload('NO_SESSION_CONTEXT', 'rebuild 需要由任务内的 Agent 调用。');
       if (normalized.remote && !hasCallerContext(deps)) {
         return errorPayload('NO_SESSION_CONTEXT', '当前 MCP 调用没有绑定 session，无法跨电脑控制任务。');
       }
@@ -312,6 +319,7 @@ export function registerControlSessionTool(registry: XdtHelperToolRegistry, deps
         targetSessionId: normalized.sessionId,
         action,
         ...(instructions !== undefined ? { instructions } : {}),
+        ...(handoff_path !== undefined ? { handoffPath: handoff_path } : {}),
       });
       return result.ok ? okPayload({ session_id: normalized.sessionId, action, result: result.result }) : mapControlFailure(result);
     },

@@ -672,6 +672,7 @@ import {
   type SessionControlRemotePluginCaller,
 } from './sessionControlService.js';
 import { applySessionExecutionPause, runSessionExecutionAction } from './sessionExecutionActions.js';
+import { readSessionHandoffNote } from './sessionHandoffNote.js';
 import {
   createQueueReorderAdapter,
   type SessionQueueControlResult,
@@ -21902,6 +21903,27 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         if (instructions !== undefined) throwIpcError('UNSUPPORTED_CAPABILITY', 'Claude compact control does not accept custom instructions');
         return inputCoordinator.compact(id, createOpts, { beforeMutation: beforeDelivery, ownerConfirmed: false });
+      },
+      rebuild: async (id, handoffPath, beforeMutation, beforeDelivery) => {
+        const recovery = contextOverflowRolloverHolder;
+        if (!recovery) throwIpcError('PRECONDITION_FAILED', 'Native session rebuild is not ready');
+        const owner = captureSessionRuntimeControlOwnerEpoch();
+        const row = await getSessionRowSnapshotStrict(id);
+        if (!row || row.status === 'deleted') throwIpcError('NOT_FOUND', 'Task no longer exists');
+        if (row.remoteHostId || row.agentDeviceId) {
+          throwIpcError('UNSUPPORTED_CAPABILITY', 'Native session rebuild is only supported for tasks that run on this computer');
+        }
+        const note = await readSessionHandoffNote(handoffPath, row.workingDir);
+        await beforeMutation();
+        await withSendToSessionLock(id, async () => {
+          if (subscriptionAccountRecoveryDeps.isRunning(id) || inputCoordinator.hasClaimedWorkForMaintenance(id)) {
+            throwIpcError('SESSION_RUNNING', 'Cannot rebuild while the task is running a turn or background work; retry after it becomes idle');
+          }
+          await beforeDelivery();
+          await recovery.rebuildNativeSessionFromNote(id, note, () => {
+            if (!sessionRuntimeControlOwnerEpochMatches(owner)) throw new Error('Task owner changed during rebuild');
+          }, agentInputCoordinatorHolder?.getInputAbortSignal(id));
+        });
       },
     }),
     getPluginCaller: () => {

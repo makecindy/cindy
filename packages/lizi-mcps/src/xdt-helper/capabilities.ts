@@ -140,10 +140,10 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     key: 'session-control',
     title: '任务控制面(队列 / 插话 / 停止 / 运行探针)',
     oneLiner:
-      'agent 可观察本机或同账号已授权电脑任务的队列与运行状态，并控制队列消息、same-turn 插话、暂停/恢复/重试/压缩或请求优雅停止。',
+      'agent 可观察本机或同账号已授权电脑任务的队列与运行状态，并控制队列消息、same-turn 插话、暂停/恢复/重试/压缩/按交接文件重建或请求优雅停止。',
     detail: [
       '【授权】用户私聊输入及宿主实时核验的群内用户请求沿用普通任务权限流程，不另加行动确认卡。访客、转入消息及群授权核验暂不可用不算用户输入。自动唤醒、跟进责任与可用工具不增加操作授权。观察可以自动进行；发消息、插话、队列修改、停止、代答、恢复及模型/账号变更必须符合用户已委托的任务与动作范围，否则先展示目标、动作和内容并等待确认。',
-      '【入口】cindy_helper 的 history 类 list_sessions / list_session_queue 提供 queuedCount、目标实时运行态（phase、active、current_action_summary）、队列位置、来源、入队时间、正文摘要与 consuming 状态；control 类提供 update_session_queued_message、cancel_session_queued_message、steer_session_queued_message、move_session_queued_message、steer_session、stop_session_turn、get_session_runtime、set_session_runtime、control_session（暂停、恢复、重试、压缩）。以上均支持本机及同账号已授权电脑（deviceId::sessionId）。',
+      '【入口】cindy_helper 的 history 类 list_sessions / list_session_queue 提供 queuedCount、目标实时运行态（phase、active、current_action_summary）、队列位置、来源、入队时间、正文摘要与 consuming 状态；control 类提供 update_session_queued_message、cancel_session_queued_message、steer_session_queued_message、move_session_queued_message、steer_session、stop_session_turn、get_session_runtime、set_session_runtime、control_session（暂停、恢复、重试、压缩；rebuild 按指定交接文件重建本机任务的原生会话）。除 rebuild 外均支持本机及同账号已授权电脑（deviceId::sessionId）。',
       '【伙伴入口】伙伴可发现通用 control 类；用户请求沿用普通权限流程，自动轮次的实际写入须通过 Host 行动授权。',
       '【队列所有权】只能修改或撤回当前调用 session 自己通过 send_to_session 投递、且尚未进入 consuming 的消息；Orca、scheduler、用户或其它 session 的消息都会 fail-closed 拒绝。Orca worker 队列控制与这里复用同一底层生命周期实现。steer_session_queued_message / move_session_queued_message 把排队消息转为插话或调整顺序,可操作范围另含自己任务队列里由其它任务 / 协同成员发来的机器消息;没插成时消息留在队列并返回 reason。',
       '【插话】给已有任务发消息或纠偏时，优先统一用 handoff 类 send_to_session(..., delivery="steer")：目标运行中同轮插话（steered=true），目标已空闲则照常启动，不支持或边界忙时安全回退排队并返回 steer_fallback_reason；普通独立后续保持默认 delivery="queue"。control 类 steer_session 仅用于明确要求「只在当前轮仍在跑时注入、跑完就失败放弃」的严格插话；已排队的消息可用 steer_session_queued_message 转插话；需要彻底放弃当前轮重做时先用 stop_session_turn 停止再发。',

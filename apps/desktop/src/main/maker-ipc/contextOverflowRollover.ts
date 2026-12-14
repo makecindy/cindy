@@ -33,6 +33,7 @@ import { decideCindyCompression } from './cindyContextCompression.js';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 import {
   buildHandoff,
+  buildHandoffFromNote,
   type HandoffCoverage,
   type BuildHandoffOptions,
   extractPlainText,
@@ -627,6 +628,12 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     assertCanCommit: () => void,
     signal?: AbortSignal,
     retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void },
+  ): Promise<void>;
+  rebuildNativeSessionFromNote(
+    sessionId: string,
+    note: string,
+    assertCanCommit: () => void,
+    signal?: AbortSignal,
   ): Promise<void>;
   prepareModelWindowSwitch(
     sessionId: string,
@@ -1335,6 +1342,46 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
           await deps.commitRebuild(...commitArgs);
           deps.setPendingHandoff(sessionId, handoff, generation);
           if (retryHandoff !== undefined) retry?.onHandoff(handoff, retryHandoff);
+          deps.onRebuilt?.(sessionId);
+        });
+      } finally {
+        inFlight.delete(sessionId);
+      }
+    },
+
+    async rebuildNativeSessionFromNote(sessionId, note, assertCanCommit, signal) {
+      if (inFlight.has(sessionId)) throw new Error('Native session recovery is already in progress');
+      const controller = new AbortController();
+      const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+      inFlight.set(sessionId, controller);
+      const assertReady = () => { combined.throwIfAborted(); assertCanCommit(); };
+      try {
+        await deps.withCloseSuppressed(sessionId, async () => {
+          await deps.drainPersistQueue();
+          const row = await deps.getSessionRow(sessionId);
+          if (!row || row.status === 'deleted' || row.remoteHostId) {
+            throw new Error('Native session recovery source is unavailable');
+          }
+          const generation = deps.readPendingHandoffGeneration?.(sessionId);
+          const source = await (deps.listReplayMessages ?? deps.listMessages)(sessionId);
+          assertReady();
+          const runtime = deps.getRuntimeSession?.(sessionId) ?? deps.getLiveSession(sessionId);
+          if (runtime?.isTurnRunning() || (runtime?.listBackgroundTasks?.().length ?? 0) > 0) {
+            throw new Error('Native session recovery cannot interrupt a running turn or background task');
+          }
+          if (runtime) await deps.closeSession(sessionId);
+          assertReady();
+          const { handoff, handoffCoverage } = buildHandoffFromNote(note, { sessionId });
+          await deps.commitRebuild(sessionId, handoff, {
+            reason: 'native-session-recovery',
+            handoffCoverage,
+            sourceUserClientId: [...source].reverse().find((message) => message.role === 'user')?.clientId ?? null,
+            sourceAgentKind: normalizeOverflowDbAgentKind(row.agentKind),
+            sourceModel: row.model ?? null,
+            sourceProviderId: row.providerId ?? null,
+            expectedClearedAt: row.clearedAt,
+          }, combined);
+          deps.setPendingHandoff(sessionId, handoff, generation);
           deps.onRebuilt?.(sessionId);
         });
       } finally {

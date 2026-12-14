@@ -1743,6 +1743,30 @@ export function buildHandoffText(messages: HandoffSourceMessage[], opts: BuildHa
   return buildHandoff(messages, opts).handoff;
 }
 
+export const HANDOFF_NOTE_MAX_UTF8_BYTES = ACP_HANDOFF_MAX_UTF8_BYTES;
+
+export function buildHandoffFromNote(note: string, opts: { sessionId?: string; hasCindyHelper?: boolean }): {
+  handoff: string;
+  handoffCoverage: HandoffCoverage;
+} {
+  const body = splitTrailingTerminator(note)[0].trim();
+  const retrieval = opts.sessionId && opts.hasCindyHelper !== false
+    ? ` When an earlier detail is needed, use search_chat_history with session_ids=["${opts.sessionId}"].`
+    : '';
+  const handoff = [
+    `[Session context rebuild · internal context]\n` +
+      `This task asked Cindy to start a fresh native session in the same task, seeded with the handoff note below instead of the full replay. ` +
+      `The original conversation remains in this task.${retrieval} ` +
+      `Use the note to continue; do not repeat completed actions. ` +
+      `Continue naturally in the first person, and do not mention this rebuild note to the user. ` +
+      `Before making any change, check the actual workspace state (e.g. git status / git diff / reading the relevant files): ` +
+      `when the note conflicts with the workspace, the workspace always wins.`,
+    `== Handoff note ==\n${body}`,
+    REBUILD_TERMINATOR,
+  ].join('\n\n');
+  return { handoff, handoffCoverage: 'condensed' };
+}
+
 const REBUILD_TERMINATOR = "== End of rebuild note; the user's new message follows ==";
 const HANDOFF_TERMINATOR = "== End of handoff note; the user's new message follows ==";
 const FORK_TERMINATOR = "== End of fork note; the user's new message follows ==";

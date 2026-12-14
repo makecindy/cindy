@@ -177,8 +177,9 @@ export interface SessionControlServiceDeps {
   getPluginCaller?(): { source: NonNullable<AgentInputQueuedMessage['sourcePlugin']>; assertCurrent(): void } | undefined;
   runSessionAction?(params: {
     targetSessionId: string;
-    action: 'pause' | 'resume' | 'retry' | 'compact';
+    action: 'pause' | 'resume' | 'retry' | 'compact' | 'rebuild';
     instructions?: string;
+    handoffPath?: string;
     beforeMutation: () => Promise<void>;
     beforeDelivery?: TaskActionDeliveryGuard;
     assertCompactAuthority?(): void;
@@ -312,8 +313,9 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
   return {
     async controlSession(params: {
       targetSessionId: string;
-      action: 'pause' | 'resume' | 'retry' | 'compact';
+      action: 'pause' | 'resume' | 'retry' | 'compact' | 'rebuild';
       instructions?: string;
+      handoffPath?: string;
       beforeMutation?: () => Promise<void>;
       preserveLocalTaskActionBaseline?: boolean;
       remotePluginCaller?: SessionControlRemotePluginCaller;
@@ -350,6 +352,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
           targetSessionId: params.targetSessionId,
           action: params.action,
           ...(params.instructions !== undefined ? { instructions: params.instructions } : {}),
+          ...(params.handoffPath !== undefined ? { handoffPath: params.handoffPath } : {}),
           beforeMutation,
           beforeDelivery,
           ...(params.action === 'compact' ? { assertCompactAuthority: () => { syncGuard?.(); plugin?.assertCurrent(); } } : {}),
@@ -357,6 +360,8 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       } catch (error) {
         const code = error instanceof Error && error.name === 'NotSupportedError' && params.action === 'compact'
           ? 'UNSUPPORTED_CAPABILITY' : (error as { code?: unknown } | null)?.code;
+        if (code === 'INVALID_PARAMS' && params.action === 'rebuild')
+          return { ok: false, errorCode: 'INVALID_ARGS', message: error instanceof Error ? error.message : 'Invalid handoff file' };
         if (typeof code === 'string' && ['UNSUPPORTED_CAPABILITY', 'PRECONDITION_FAILED', 'NOT_FOUND', 'SESSION_RUNNING', 'COMPACT_FAILED'].includes(code))
           return { ok: false, errorCode: code, message: error instanceof Error ? error.message : 'Session action is unavailable' };
         throw error;
