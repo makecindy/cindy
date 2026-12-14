@@ -206,7 +206,7 @@ function RemoteFilePreviewContent() {
   const targetLine = Number.isInteger(targetLineRaw) && targetLineRaw > 0 ? targetLineRaw : null;
   const router = useRouter();
   const previewWindow = useAdaptiveWindow();
-  const chromeFrame = usePreviewChromeFrame();
+  const chromeFrame = usePreviewChromeFrame(richTextKindOf(singleAbsPath ?? initialRelPath) === 'html');
   const [measuredPageWidth, setMeasuredPageWidth] = useState<number | null>(null);
   const pageWidth = measuredPageWidth ?? Math.max(1, previewWindow.width - previewWindow.insets.left - previewWindow.insets.right);
   const { openLink } = useDeviceLinkActions();
@@ -640,7 +640,7 @@ function RemoteFilePreviewContent() {
       const retry = () => { setError(null); setRecoveryEpoch((epoch) => epoch + 1); };
       const noop = () => {};
       return (
-        <SafeAreaView edges={[]} style={styles.safeArea} testID="filePreview.screen">
+        <SafeAreaView edges={[]} style={[styles.safeArea, chromeFrame.fileHtmlPane]} testID="filePreview.screen">
           <Stack.Screen options={previewScreenOptions} />
           <View style={styles.centerFill}>
             {error ? (
@@ -1338,7 +1338,10 @@ function TextPreviewPage({
   const { t } = useTranslation();
   const richKind = richTextKindOf(item.relPath);
   const insets = useSafeAreaInsets();
-  const chromeFrame = usePreviewChromeFrame();
+  const chromeFrame = usePreviewChromeFrame(richKind === 'html');
+  const htmlPane = chromeFrame.fileHtmlPane;
+  const textPageStyle = [styles.textPage, htmlPane];
+  const htmlHorizontalInsets = htmlPane ? { left: 0, right: 0 } : { left: insets.left, right: insets.right };
   const browserTop = chromeFrame.top;
   const browserBottom = chromeFrame.bottom;
   const browserContentInset = { top: richKind === "html" ? chromeFrame.contentTop : chromeFrame.documentContentTop, bottom: browserBottom + (richKind === 'html' ? HTML_BROWSER_CONTROL_SIZE : 0) + spacing.xs };
@@ -1463,16 +1466,18 @@ function TextPreviewPage({
     ssh: sshMediaContext,
   });
 
-  if (website) return visible ? (
-      <HtmlWebsiteBrowser
-    visit={website}
-    insets={{ ...browserContentInset, left: insets.left, right: insets.right }}
-    chrome={{ top: browserTop, bottom: browserBottom, left: chromeFrame.left, right: chromeFrame.right, bottomRight: chromeFrame.bottomRight, onClose: htmlBrowserActions.onClose }}
-    onReturn={() => { setBrowserNavigation(null); setWebsite(null); }}
-  />
-    ) : (
-      <View style={styles.textPage} />
-    );
+  if (website) return (
+    <View style={textPageStyle}>
+      {visible ? (
+        <HtmlWebsiteBrowser
+          visit={website}
+          insets={{ ...browserContentInset, ...htmlHorizontalInsets }}
+          chrome={{ top: browserTop, bottom: browserBottom, left: chromeFrame.left, right: chromeFrame.right, bottomRight: chromeFrame.bottomRight, onClose: htmlBrowserActions.onClose }}
+          onReturn={() => { setBrowserNavigation(null); setWebsite(null); }}
+        />
+      ) : null}
+    </View>
+  );
 
   const retryText = () => {
     loadedRef.current = false;
@@ -1487,7 +1492,7 @@ function TextPreviewPage({
   const showRendered = canRenderRich && richView === 'rendered';
   const navigation = htmlPanWanted && browserNavigation && browserNavigation.preview === htmlSnapshot.preview ? browserNavigation.state : null;
   return (
-    <View style={styles.textPage}>
+    <View style={textPageStyle}>
       <View style={styles.textPage}>
       {clipped ? (
         <View style={[styles.truncBar, { marginTop: browserContentInset.top }]} testID="filePreview.truncBanner">
@@ -1510,7 +1515,7 @@ function TextPreviewPage({
             <HtmlSnapshotReader preview={htmlSnapshot.preview} onError={() => setHtmlLoadError(true)}
               loading={<HtmlPreviewLoading progress={htmlSnapshot.progress} />}
               webViewRef={browserRef}
-              viewportInsets={{ ...browserContentInset, left: insets.left, right: insets.right }}
+              viewportInsets={{ ...browserContentInset, ...htmlHorizontalInsets }}
               onNavigationStateChange={(preview, state) => {
                 htmlSnapshot.onNavigationStateChange(preview, state);
                 setBrowserNavigation({ preview, state });
