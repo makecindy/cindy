@@ -1360,6 +1360,74 @@ describe('forkSessionAtMessage', () => {
     expect(txCalls).toHaveLength(1);
   });
 
+  it.each([false, true])('uses a completed Codex reply instead of a route card after a handoff (prior reply: %s)', async hasReply => {
+    const sqlite = new Database(':memory:');
+    try {
+      for (const table of [sessions, messages]) {
+        const config = getTableConfig(table);
+        sqlite.exec(`CREATE TABLE "${config.name}" (${config.columns.map(column =>
+          `"${column.name}" ${column.getSQLType()}${column.primary ? ' PRIMARY KEY' : ''}`,
+        ).join(', ')})`);
+      }
+      const db = drizzle(sqlite, { schema });
+      db.insert(sessions).values({
+        id: 'src-session', title: 'Codex task', agentKind: 'codex', sdkSessionId: 'source-sdk',
+        activeTurnStartedAt: 3000, lastTurnEndedAt: 2500, createdAt: 1, updatedAt: 1,
+      }).run();
+      const insertMessage = (id: string, role: 'user' | 'assistant', createdAt: number, agentMeta?: object) => {
+        db.insert(messages).values({
+          id, clientId: id, sessionId: 'src-session', role, content: JSON.stringify(id), createdAt,
+          agentMeta: agentMeta ? JSON.stringify(agentMeta) : null,
+        }).run();
+      };
+      if (hasReply) {
+        insertMessage('first-question', 'user', 1000);
+        insertMessage('completed-answer', 'assistant', 1500, {
+          assistantPhase: 'final_answer', turnCompleted: true,
+          nativeForkAnchor: { agentKind: 'codex', sdkSessionId: 'source-sdk', kind: 'turn', id: 'completed-turn' },
+        });
+      }
+      insertMessage('interrupted-question', 'user', 2000);
+      for (let i = 0; i < 17; i += 1) {
+        insertMessage(`interrupted-progress-${i}`, 'assistant', 2150, {
+          assistantPhase: 'commentary', samplingAttemptPending: { runtimeId: 'former-runtime' },
+        });
+      }
+      insertMessage('steer', 'user', 2200);
+      insertMessage('unconfirmed-answer', 'assistant', 2350, {
+        assistantPhase: 'final_answer', samplingAttemptPending: { runtimeId: 'former-runtime' },
+      });
+      insertMessage('route-card', 'assistant', 2450, { pluginModelRoute: { name: 'Switched route' } });
+      insertMessage('running-question', 'user', 3000);
+      insertMessage('running-progress', 'assistant', 3100, { assistantPhase: 'commentary' });
+      snapshotClient = createDbClientForHandle({ db: sqlite, drizzle: db });
+      forkSdkSessionMock.mockImplementationOnce(async (_kind, options) => {
+        if (!options.lastTurnId && !options.forkAtTimestampMs) {
+          throw new CodexResumePreparationBlockedError('Codex fork requires an unambiguous native anchor or event timestamp');
+        }
+        return { newSdkSessionId: 'child-sdk', uuidMap: new Map(), usedNativeForkAnchor: true };
+      });
+
+      if (!hasReply) {
+        await expect(createSideChat('src-session')).rejects.toMatchObject({ code: 'NO_PRIOR_ASSISTANT' });
+        expect(forkSdkSessionMock).not.toHaveBeenCalled();
+        return;
+      }
+      const child = await createSideChat('src-session');
+      expect(forkSdkSessionMock).toHaveBeenCalledExactlyOnceWith('codex', expect.objectContaining({
+        lastTurnId: 'completed-turn', sourceSdkSessionId: 'source-sdk',
+      }));
+      expect(sqlite.prepare('SELECT role, content FROM messages WHERE session_id = ? ORDER BY created_at, rowid')
+        .all(child.id)).toEqual([
+        { role: 'user', content: '"first-question"' }, { role: 'assistant', content: '"completed-answer"' },
+      ]);
+    } finally {
+      await snapshotClient?.dispose();
+      snapshotClient = null;
+      sqlite.close();
+    }
+  });
+
   it('keeps a side chat creation boundary at wall-clock time with future history', async () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(10_000);
     try {
