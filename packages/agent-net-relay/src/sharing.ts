@@ -15,6 +15,7 @@ export interface SharingAuthenticationContext {
   remember(account: string, device: string, nonce: string): void | Promise<void>;
 }
 export interface AgentNetSharingOptions {
+  sharedTaskOfflineRetention?: boolean;
   authenticate(req: IncomingMessage, body: Buffer, context: SharingAuthenticationContext): Promise<SharingActor>;
   authenticateAccount?(req: IncomingMessage, body: Buffer, context: Pick<SharingAuthenticationContext, 'remember'>): Promise<SharingAccountActor>;
   providers: Omit<ProviderShareServiceOptions, 'hostStatus' | 'now'>;
@@ -74,7 +75,7 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
       if (!status) { status = Promise.resolve(host.hostStatus(deviceId, scope)); statuses.set(key, status); }
       return (await status).capabilities;
     };
-    return { tasks: createSharedTaskService(repo.tasks, host.now, { deviceCapabilities }),
+    return { tasks: createSharedTaskService(repo.tasks, host.now, { deviceCapabilities, offlineRetention: options.sharedTaskOfflineRetention === true }),
       providers: createProviderShareService(repo.providers, { ...options.providers, now: host.now,
         async hostStatus(_account, deviceId) {
           const share = state.shares.find(s => s.hostDeviceId === deviceId && s.ownerAccountId === _account && bindings.has(s.shareId));
@@ -350,7 +351,11 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
       const parts = path.split('/').slice(2).map(decodeURIComponent), [id, action] = parts;
       scoped('shared-task', id);
       if (parts.length === 1 && method === 'GET') result = await ordinary.tasks.get(actor, id);
-      else if (action === 'leave' && parts.length === 2 && method === 'POST') {
+      else if (action === 'offline-retention' && parts.length === 2 && method === 'POST' && options.sharedTaskOfflineRetention === true) {
+        body(['minutes', 'permanent']);
+        if (typeof input.minutes !== 'number' || typeof input.permanent !== 'boolean') throw invalidParams('Invalid offline retention');
+        result = await (await certified()).tasks.setOfflineRetention(actor, id, input.minutes, input.permanent);
+      } else if (action === 'leave' && parts.length === 2 && method === 'POST') {
         body([]); result = await ordinary.tasks.depart(actor, id);
       } else if (method === 'POST') {
         body([]); const { tasks } = await certified();

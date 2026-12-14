@@ -10,11 +10,12 @@ summary: Share a session with other Cindy accounts through an invitation link (S
 - Open the session's menu (the **⋯** next to the session title, or right-click it in the sidebar) and choose **Share Session**, then **Start Sharing**. You must be signed in, and the session must be active (not archived). Sessions running on your other computers can be shared too.
 - **Copy invitation** copies a message with the invitation link. Send it to your teammate. Anyone holding the link can join after signing in, with the same Agent access as you, and without needing your approval.
 - There's a limit on how many guests can join a session, and on how many sessions you can host or join at once.
-- Sharing ends automatically if the host computer stays offline. To resume, start sharing again and send a new invitation link.
+- By default, sharing ends automatically if the host computer stays offline. After sharing ends, start sharing again and send a new invitation link.
 
 **Managing a shared session (host):**
 
 - In the session menu, **Manage Sharing** has **Copy invitation**, **Manage Members…** (see members and **Remove** a guest), and **Stop Sharing**.
+- On supported services, set **Offline retention (minutes)** for this session or check **Keep indefinitely**, then select **Save**. Unchecking it restores the previous duration. Zero minutes uses the default policy. While sharing is suspended, guests cannot access the session. When the original computer reconnects, existing members can resume after authorization. New members need a fresh invitation. Removing members and stopping sharing still take effect.
 - Removing a guest or stopping sharing cuts off access right away and makes old invitation links invalid. The session history and the Agent's work are kept.
 - Stop sharing before you archive or delete a shared session.
 

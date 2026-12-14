@@ -108,9 +108,10 @@ it('keeps the membership path behind ordinary network identity when account look
   expect(authenticate).toHaveBeenCalledOnce();
 });
 
-it('round-trips optional sessionSource through self-hosted shared-tasks endpoints', async () => {
+it('round-trips optional sessionSource and host-only retention through self-hosted shared-tasks endpoints', async () => {
   let state: SharingState = emptySharingState();
   const sharing = createAgentNetSharing({
+    sharedTaskOfflineRetention: true,
     authenticate: async () => ({ accountId: 'owner-account', deviceId: 'host-dev', networkId: 'net-1' }),
     providers: {
       hostCapability: 'provider-share-v1',
@@ -162,6 +163,14 @@ it('round-trips optional sessionSource through self-hosted shared-tasks endpoint
     Buffer.alloc(0),
   ) as { sessionSource?: string | null };
   expect(detail.sessionSource).toBe('desktop');
+  expect(detail).toMatchObject({ offlineRetention: { minutes: 0, permanent: false } });
+  const save = (permanent: unknown) => sharing.handle(
+    { method: 'POST', url: `/api/agent-net/sharing/shared-tasks/${createNew.sharedTaskId}/offline-retention`, headers: {} } as IncomingMessage,
+    Buffer.from(JSON.stringify({ minutes: 30, permanent })),
+  );
+  await expect(save('true')).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  expect(await save(true)).toMatchObject({ offlineRetention: { minutes: 30, permanent: true } });
+  expect(await save(false)).toMatchObject({ offlineRetention: { minutes: 30, permanent: false } });
 });
 
 it('admits up to 10 guests per shared task, rejects the 11th, and frees slots after leave or removal', async () => {
@@ -245,6 +254,7 @@ it('gates shared-task guest limit by host capability and projects snapshots for 
   );
 
   const created = await call('POST', '', { sessionId: 'sess-compat', title: 'Compat task' }) as { sharedTaskId: string };
+  expect(await call('GET', `/${created.sharedTaskId}`)).not.toHaveProperty('offlineRetention');
   const { invitation } = await call('POST', `/${created.sharedTaskId}/invites`, {}) as { invitation: string };
 
   for (let i = 1; i <= 2; i++) {

@@ -10,6 +10,7 @@ export const MAX_OFFLINE_RETENTION_MINUTES = 24 * 60;
 export const SHARED_TASK_EXTENDED_GUESTS_CAPABILITY = 'shared-task-extended-guests-v1';
 
 export interface SharedTaskServiceOptions {
+  offlineRetention?: boolean;
   deviceCapabilities?: (
     accountId: string,
     deviceId: string,
@@ -37,6 +38,7 @@ export interface StoredSharedTask {
   sessionSource?: string | null;
   status: 'active' | 'suspended' | 'closed';
   offlineRetentionMinutes?: number;
+  retainIndefinitely?: true;
   suspendedUntil?: number;
   expiredInviteSequence?: number;
   revision: number;
@@ -82,6 +84,7 @@ const digest = (token: string) => createHash('sha256').update(token).digest('hex
 
 function canResume(task: StoredSharedTask, current: number): boolean {
   const until = task.suspendedUntil;
+  if (task.retainIndefinitely === true) return until === undefined;
   return until !== undefined && Number.isSafeInteger(until) && current < until
     && until - current <= MAX_OFFLINE_RETENTION_MINUTES * 60_000;
 }
@@ -97,13 +100,13 @@ function reconcilePresence(task: StoredSharedTask, presence: SharedTaskHostPrese
   if (presence.online || task.status !== 'active') return false;
   const minutes = task.offlineRetentionMinutes ?? 0;
   const deadline = presence.offlineSince + minutes * 60_000;
-  if (!Number.isInteger(minutes) || minutes <= 0 || minutes > MAX_OFFLINE_RETENTION_MINUTES
-      || deadline <= current || !task.guests.some(guest => guest.status === 'joined')) {
+  const timed = Number.isInteger(minutes) && minutes > 0 && minutes <= MAX_OFFLINE_RETENTION_MINUTES && deadline > current;
+  if (task.retainIndefinitely !== true && (!timed || !task.guests.some(guest => guest.status === 'joined'))) {
     task.status = 'closed';
     return true;
   }
   task.status = 'suspended';
-  task.suspendedUntil = deadline;
+  if (task.retainIndefinitely !== true) task.suspendedUntil = deadline;
   task.expiredInviteSequence = task.inviteSequence;
   for (const guest of task.guests) if (guest.status === 'joined') guest.version++;
   return true;
@@ -170,19 +173,22 @@ export function createSharedTaskService(
         return sharedTask;
       });
     },
-    async setOfflineRetention(actor: SharedTaskActor, sharedTaskId: string, minutes: number) {
-      if (!Number.isInteger(minutes) || minutes < 0 || minutes > MAX_OFFLINE_RETENTION_MINUTES) {
+    async setOfflineRetention(actor: SharedTaskActor, sharedTaskId: string, minutes: number, permanent: boolean) {
+      if (!options.offlineRetention) throw notFound();
+      if (typeof permanent !== 'boolean' || !Number.isInteger(minutes) || minutes < 0 || minutes > MAX_OFFLINE_RETENTION_MINUTES) {
         throw invalidParams('Invalid offline retention period');
       }
       return modify(actor, sharedTaskId, async (task, tx) => {
         owner(actor, task);
         if (actor.deviceId !== task.hostDeviceId) throw permissionDenied('Only the host can change offline retention');
-        if ((task.offlineRetentionMinutes ?? 0) !== minutes) {
+        if ((task.offlineRetentionMinutes ?? 0) !== minutes || (task.retainIndefinitely === true) !== permanent) {
+          if (permanent) task.retainIndefinitely = true;
+          else delete task.retainIndefinitely;
           if (minutes === 0) delete task.offlineRetentionMinutes;
           else task.offlineRetentionMinutes = minutes;
           await save(tx, task);
         }
-        return { sharedTaskId, revision: task.revision, offlineRetentionMinutes: minutes };
+        return { sharedTaskId, revision: task.revision, offlineRetention: { minutes, permanent } };
       });
     },
     async reconcileHostedTasks(actor: SharedTaskActor, sharedTaskIds: readonly string[], readPresence: () => Promise<SharedTaskHostPresence>) {
@@ -329,7 +335,8 @@ export function createSharedTaskService(
       return {
         sharedTaskId: sharedTask.sharedTaskId, sessionId: sharedTask.sessionId, ownerAccountId: sharedTask.ownerAccountId,
         hostDeviceId: sharedTask.hostDeviceId, revision: sharedTask.revision, status: sharedTask.status, title: sharedTask.title,
-        ...(isOwner && sharedTask.offlineRetentionMinutes !== undefined ? { offlineRetentionMinutes: sharedTask.offlineRetentionMinutes } : {}),
+        ...(options.offlineRetention && isOwner && actor.deviceId === sharedTask.hostDeviceId
+          ? { offlineRetention: { minutes: sharedTask.offlineRetentionMinutes ?? 0, permanent: sharedTask.retainIndefinitely === true } } : {}),
         ...(sharedTask.sessionSource !== undefined ? { sessionSource: sharedTask.sessionSource } : {}),
         guests: visibleGuests.map((item) => ({
           memberId: item.memberId, accountId: item.accountId, version: item.version, deviceIds: [...item.deviceIds],
