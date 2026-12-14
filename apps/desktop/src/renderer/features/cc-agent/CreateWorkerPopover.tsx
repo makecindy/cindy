@@ -1888,6 +1888,7 @@ function CreateWorkerPopoverForm({
       if (leadDeviceId) {
         const currentRoles = remoteRolesRef.current;
         const memoryHome = currentRoles?.deviceId === leadDeviceId ? currentRoles.memory : 'none';
+        if (keepRememberedTask && memoryHome === 'none') return;
         const rememberHere = () => {
           if (!isDataOwnerGenerationCurrent(owner)) return;
           const merged = latestWithSubmission(readWorkerCreationPrefs());
@@ -2384,6 +2385,7 @@ function CreateWorkerPopoverForm({
     };
   };
   const preparedFor = (values: WorkerDraftValues, id: string) => {
+    if (leadDeviceId && remoteRoles?.deviceId !== leadDeviceId) return null;
     if (teamEnable?.newTask?.recheckPermissionDefaults && !permissionState && !values.permissionChosen) return null;
     const prepared = memberPreparations.get(id)?.prepared;
     return prepared && Object.keys(prepared.values).every((key) => key === 'initialTask'

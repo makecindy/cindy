@@ -3291,6 +3291,43 @@ describe('CreateWorkerPopover', () => {
       } as never;
     };
 
+    it.each([true, false])('protects the previous remote role task when adding a member without instructions (readable: %s)', async readable => {
+      setUpNewTaskFavorites('remote-team-role-memory');
+      const remoteRoles = Promise.withResolvers<{ roles: { role: string; task: string }[] }>();
+      const invoke = vi.fn(async (_device: string, channel: string, _args: unknown[]) => {
+        if (channel === 'maker:worker-roles:get') return remoteRoles.promise;
+        return { ok: true };
+      });
+      useRemote(invoke);
+      const onSubmit = vi.fn(() => true);
+      const editDraft: WorkerTeamDraft = {
+        members: [{ id: 'reviewer', values: { ...createWorkerDraft(false), selectedRole: 'reviewer' } }],
+        customRoles: [],
+        pinnedDevices: [],
+      };
+      render(<CreateWorkerPopover open deviceId="device-a" leadSessionId="lead" projectSelectionEnabled={false}
+        onClose={vi.fn()} onCreate={vi.fn()} appendTeam={{ id: 'remote-role-team', existingMembers: [] }}
+        appendTeamLimits={{ activeCount: 1, hardLimit: 5 }} teamEnable={{ leadName: 'Lead', editDraft, onSubmit }} />);
+      const append = await screen.findByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers' });
+      expect(append.disabled).toBe(true);
+      fireEvent.click(append);
+      expect(onSubmit).not.toHaveBeenCalled();
+      const instruction = 'Review the release notes';
+      await act(async () => {
+        if (readable) remoteRoles.resolve({ roles: [{ role: 'reviewer', task: instruction }] });
+        else remoteRoles.reject(new Error('[DEVICE_LINK_TIMEOUT] no reply'));
+      });
+      await waitFor(() => expect(append.disabled).toBe(false));
+      await act(async () => fireEvent.click(append));
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith([
+        expect.objectContaining({ form: expect.objectContaining({ role: 'reviewer', initialTask: '' }) }),
+      ], expect.anything(), expect.anything());
+      expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker-roles:get')).toHaveLength(1);
+      expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker-roles:apply')).toEqual(readable ? [
+        ['device-a', 'maker:worker-roles:apply', [expect.objectContaining({ role: 'reviewer', task: instruction })]],
+      ] : []);
+    });
+
     it('lists, restores, remembers and removes roles on the controlled computer only', async () => {
       const user = userEvent.setup();
       const invoke = vi.fn(async (_device: string, channel: string) =>
