@@ -8,7 +8,7 @@ import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
 import { getWorkerCreationErrorMessage } from './collaborationErrors';
 import type { OrcaQueuedMemberProgress } from './orcaMemberCreationQueue';
-import { getTeamEnableMemberDisplay, orcaTeamEnableRuns, type TeamEnableRun } from './orcaTeamEnableRun';
+import { getTeamEnableDisplay, orcaTeamEnableRuns, type TeamEnableRun } from './orcaTeamEnableRun';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import { usesCompanionModel, type WorkerTeamCanvas, type WorkerTeamDraft } from './workerTeamDraft';
 
@@ -20,7 +20,8 @@ export interface WorkerTeamCreationProgress {
   running: boolean;
   activeCreationDeviceIds: ReadonlySet<string | null>;
   memberStatus: ReadonlyMap<string, ReactNode>;
-  memberDisplay?: ReadonlyMap<string, ReturnType<typeof getTeamEnableMemberDisplay>>;
+  memberDisplay?: ReadonlyMap<string, ReturnType<typeof getTeamEnableDisplay>['members'][number]>;
+  existingNames?: ReadonlyMap<string, string>;
   details: ReactNode;
   actions: ReactNode;
   onClose: () => void;
@@ -95,7 +96,7 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
   const activeCreationDeviceIds = new Set(snapshot.members.flatMap(({ progress }, index) =>
     progress.status === 'creating' ? [members[index].form.executionDeviceId ?? null] : []));
   const memberStatus = new Map(snapshot.members.map(({ id, progress }) => [id, <MemberCreationStatus status={progress.status} />]));
-  const display = snapshot.members.map(({ label }, index) => getTeamEnableMemberDisplay(members[index], label, t));
+  const { members: display, existingNames } = getTeamEnableDisplay(run, snapshot, t);
   const memberDisplay = new Map(snapshot.members.map(({ id }, index) => [id, display[index]]));
   const counts = { created: createdCount, total: members.length };
   const title = leadTitle || run.leadTitle || canvas?.lead.name || t('ccAgent.common.unnamedSession');
@@ -211,5 +212,5 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
       {t(running ? 'orca.teamProgress.background' : 'orca.teamProgress.done')}
     </Button>
   </>;
-  return { draft, canvas, leadTitle: title, headingStatus, running, activeCreationDeviceIds, memberStatus, memberDisplay, details, actions, onClose, onEscape, onSwitchToSingle };
+  return { draft, canvas, leadTitle: title, headingStatus, running, activeCreationDeviceIds, memberStatus, memberDisplay, existingNames, details, actions, onClose, onEscape, onSwitchToSingle };
 }

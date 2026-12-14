@@ -49,6 +49,7 @@ export function snapshotWorkerTeamAppend(
       return {
         id: worker.workerId,
         name: formatWorkerTeamName(worker, t),
+        identity: { workerId: worker.workerId, role: worker.role, label: worker.label, bot: worker.bot },
         agent: worker.agent,
         agentDeviceId: worker.agentDeviceId,
         providerId: worker.providerId,

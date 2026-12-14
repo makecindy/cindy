@@ -6,6 +6,8 @@ import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 export { createWorkerLabel, shouldShowWorkerLabel } from '@cindy/maker-shared/orca-team';
 
 type WorkerName = Pick<WorkerInfo, 'role' | 'label'> & { bot?: { name: string } };
+export type WorkerIdentity = WorkerName & Pick<WorkerInfo, 'workerId'>;
+type PlannedWorker = Omit<WorkerIdentity, 'label'> & { label?: string | null };
 
 function workerLabelSerial(baseLabel: string, label: string | null): string | null {
   const prefix = `${baseLabel}-`;
@@ -22,37 +24,56 @@ export function getCustomBuiltinWorkerLabel({ role, label }: WorkerName): string
 export function formatWorkerTeamName(worker: WorkerName, t: TFunction): string {
   if (worker.bot?.name) return worker.bot.name;
   const role = workerRoleName(worker.role, t);
-  const serial = BUILTIN_WORKER_ROLES.includes(worker.role)
-    ? workerLabelSerial(createWorkerLabel(worker.role, []), worker.label)
-    : null;
+  const serial = workerLabelSerial(createWorkerLabel(worker.role, []), worker.label);
   return serial ? `${role} ${serial}` : role;
 }
 
 export function planWorkerTeamNames(
-  workers: readonly Omit<WorkerName, 'label'>[],
+  workers: readonly PlannedWorker[],
+  existing: readonly WorkerIdentity[],
   occupiedLabels: readonly string[],
   t: TFunction,
-): string[] {
-  const occupied = [...occupiedLabels];
-  return workers.map(worker => {
+) {
+  const occupied = [...occupiedLabels, ...existing.flatMap(({ label }) => label ? [label] : []),
+    ...workers.flatMap(({ label }) => label ? [label] : [])];
+  const planned = workers.map(worker => {
+    if (worker.label) return { ...worker, label: worker.label };
     const label = createWorkerLabel(worker.role, occupied);
     occupied.push(label);
-    return formatWorkerTeamName({ ...worker, label }, t);
+    return { ...worker, label };
   });
+  const roster = [...existing, ...planned];
+  return {
+    names: planned.map(worker => getWorkerDisplayIdentity(worker, roster, t).name),
+    existingNames: new Map(existing.map(worker => {
+      const identity = getWorkerDisplayIdentity(worker, roster, t);
+      return [worker.workerId, identity.qualifier ? identity.name : formatWorkerTeamName(worker, t)];
+    })),
+  };
+}
+
+export function existingWorkerTeamIdentities(members: readonly { identity?: WorkerIdentity }[] = []): WorkerIdentity[] {
+  return members.flatMap(({ identity }) => identity ? [identity] : []);
 }
 
 function workerRoleName(role: string, t: TFunction): string {
   return BUILTIN_WORKER_ROLES.includes(role) ? t(`orca.createWorker.templates.${role}.name`) : role;
 }
 
+function getWorkerDisplayName(worker: WorkerName, t: TFunction): string {
+  return BUILTIN_WORKER_ROLES.includes(worker.role)
+    ? formatWorkerTeamName(worker, t)
+    : worker.bot?.name ?? worker.role;
+}
+
 function getWorkerDisplayNameWithCustomLabel(worker: WorkerName, t: TFunction): string {
-  const displayName = formatWorkerTeamName(worker, t);
+  const displayName = getWorkerDisplayName(worker, t);
   const customLabel = getCustomBuiltinWorkerLabel(worker);
   return customLabel ? `${displayName} #${customLabel}` : displayName;
 }
 
-export function getWorkerDisplayIdentity(worker: WorkerInfo, workers: readonly WorkerInfo[], t: TFunction) {
-  const displayName = formatWorkerTeamName(worker, t);
+export function getWorkerDisplayIdentity(worker: WorkerIdentity, workers: readonly WorkerIdentity[], t: TFunction) {
+  const displayName = getWorkerDisplayName(worker, t);
   const customLabel = getCustomBuiltinWorkerLabel(worker);
   const nameWithCustomLabel = customLabel ? `${displayName} #${customLabel}` : displayName;
   const namesakes = workers.filter(other =>

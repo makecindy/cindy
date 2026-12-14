@@ -58,15 +58,17 @@ export async function startNewTaskTeam(
     if (!isDataOwnerGenerationCurrent(owner)) return;
     void dispatchDeferredUiAssignment(leadSessionId, assignment, { appended: true, waitForLeadHistory }).catch(onAssignmentFailure);
   };
-  const names = planWorkerTeamNames(team.members.map(({ id, form }) => ({
-    role: form.role, bot: team.canvas?.members[id]?.avatar,
-  })), [], i18n.t);
+  const planned = team.members.map(({ id, form }) => ({
+    workerId: id, role: form.role, bot: team.canvas?.members[id]?.avatar,
+  }));
+  const { names } = planWorkerTeamNames(planned, [], [], i18n.t);
   const run = orcaTeamEnableRuns.start({
     leadSessionId,
     leadDeviceId: deviceId,
     members: team.members.map((member, index) => ({
       ...member,
       displayName: names[index],
+      botName: planned[index].bot?.name,
       modelLabel: team.canvas?.members[member.id]?.model,
       pluginEngineName: team.canvas?.members[member.id]?.engineName,
     })),

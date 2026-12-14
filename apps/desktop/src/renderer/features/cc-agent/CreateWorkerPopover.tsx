@@ -146,7 +146,7 @@ import { WorkerTeamMemberFields, type WorkerTeamEditorProps } from './WorkerTeam
 import { OrcaTeamModeSwitch } from './OrcaTeamModeSwitch';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import type { TeamEnableMember } from './orcaTeamEnableRun';
-import { planWorkerTeamNames } from './workerLabel';
+import { existingWorkerTeamIdentities, planWorkerTeamNames } from './workerLabel';
 import { formatWorkerModelName } from './workerModelName';
 import { getActiveWorkerCount, refreshWorkerCreationState } from './hooks/workerProjectionStore';
 import type { WorkerProjectContext } from '../../../shared/orca-worker-project';
@@ -2085,10 +2085,14 @@ function CreateWorkerPopoverForm({
       const form = makeWorkerRequest(submittedTask);
       if (onSingleSubmit) {
         const id = crypto.randomUUID();
+        const bot = selectedCompanion?.bot;
+        const { names } = planWorkerTeamNames([{ workerId: id, role: form.role, bot }],
+          existingWorkerTeamIdentities(appendTeam?.existingMembers), appendTeam?.occupiedLabels ?? [], t);
         const started = onSingleSubmit({
           id,
           form,
-          displayName: planWorkerTeamNames([{ role: form.role, bot: selectedCompanion?.bot }], appendTeam?.occupiedLabels ?? [], t)[0],
+          displayName: names[0],
+          botName: bot?.name,
           modelLabel: memberModelName,
           pluginEngineName: activePluginEngine?.engine.name,
         }, {
@@ -2624,12 +2628,16 @@ function CreateWorkerPopoverForm({
               setShowPermissionConflicts(true);
               return;
             }
-            const prepared = members.map(({ id, values }) => ({ id, values, entry: preparedFor(values, id) }));
+            const prepared = members.map(({ id, values }) => ({
+              id, values, entry: preparedFor(values, id),
+              companion: eligibleCompanions.find(item => item.key === values.selectedBotKey),
+            }));
             if (prepared.some(({ entry }) => !entry)) return;
-            const requests = prepared.flatMap(({ id, values, entry }, index) => entry ? [{
+            const requests = prepared.flatMap(({ id, values, entry, companion }, index) => entry ? [{
               id, form: entry.makeRequest(values.initialTask), explicitLocalWorkingDir: entry.explicitLocalWorkingDir,
               sharedDefaultPermission: entry.sharedDefaultPermission,
-              displayName: displayNames[index], modelLabel: entry.modelLabel, pluginEngineName: entry.pluginEngineName,
+              displayName: displayNames[index], botName: companion?.bot.name,
+              modelLabel: entry.modelLabel, pluginEngineName: entry.pluginEngineName,
             }] : []);
             const queued: TeamEnableMember[] = requests.map(({ form, explicitLocalWorkingDir, sharedDefaultPermission, ...display }, index) => {
               const request = index > 0 && companionLaunchContext && !form.workerDialogue && !form.executionDeviceId
@@ -2646,8 +2654,7 @@ function CreateWorkerPopoverForm({
                 deviceId, name, platform, protocol, online, supported,
               })),
               members: Object.fromEntries(queued.map(({ id, form }, index) => {
-                const { values, entry } = prepared[index];
-                const companion = eligibleCompanions.find(item => item.key === values.selectedBotKey);
+                const { entry, companion } = prepared[index];
                 const followsCompanionModel = usesCompanionModel(form);
                 return [id, {
                   name: displayNames[index],

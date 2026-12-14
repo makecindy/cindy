@@ -18,7 +18,7 @@ import { protocolKindLabel, type ProtocolKind } from '@/features/remote-connecti
 import { useCachedLocalWorkerHostCapabilities } from '@/hooks/useAgentCapabilities';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
-import { planWorkerTeamNames } from './workerLabel';
+import { existingWorkerTeamIdentities, planWorkerTeamNames } from './workerLabel';
 import { formatWorkerModelName, useWorkerModelName } from './workerModelName';
 import { pathBasename } from './sidebar/sessionWorktreeInfo';
 import './worker-team-view.css';
@@ -202,13 +202,14 @@ export function WorkerTeamView({
     if (values.selectedBotKey) return selected?.name ?? t('orca.teamView.companionUnavailable');
     return values.selectedRole ? roleLabel(values.selectedRole) : values.customRole;
   };
-  const names = planWorkerTeamNames(draft.members.map(({ values }) => {
+  const { names, existingNames } = planWorkerTeamNames(draft.members.map(({ id, values }) => {
     const companion = values.selectedBotKey ? companionByKey.get(values.selectedBotKey) : undefined;
     return {
+      workerId: id,
       role: resolveWorkerDraftRole(values, companion ?? null, builtinRoleName),
       ...(values.selectedBotKey ? { bot: { name: companion?.name ?? t('orca.teamView.companionUnavailable') } } : {}),
     };
-  }), occupiedLabels, t);
+  }), existingWorkerTeamIdentities(existingMembers), occupiedLabels, t);
   const localFavoritesHost = favoritesContext?.leadIsOnCurrentComputer ?? (lead.computer?.isCurrent === true);
   const needsLocalCapabilities = localFavoritesHost && favoritesContext?.capabilities?.supportsOrcaWorkerProject === undefined;
   const cachedHostCapabilities = useCachedLocalWorkerHostCapabilities(open && needsLocalCapabilities);
@@ -711,15 +712,16 @@ export function WorkerTeamView({
   };
 
   const renderExistingMember = (member: WorkerTeamExistingMember) => {
+    const name = (progress?.existingNames ?? existingNames).get(member.id) ?? member.name;
     const archiveLabel = onArchiveExistingMember && !showingProgress
-      ? t('orca.rolePill.archiveWorkerAria', { name: member.name }) : undefined;
+      ? t('orca.rolePill.archiveWorkerAria', { name }) : undefined;
     return (
       <div key={member.id} data-team-action data-existing-team-member
         className="worker-team-existing-member min-w-0 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated-soft)] px-3 py-2.5 text-[var(--text-secondary)]">
         <div className="worker-team-existing-member-layout">
           <span className="worker-team-existing-member-identity flex min-w-0 items-start gap-1.5 text-13 font-medium">
             <span className="inline-flex h-6 shrink-0 items-center"><TeamMemberAvatar bot={member.avatar} /></span>
-            <span title={member.name} className="min-w-0 flex-1 py-0.5 leading-5 [overflow-wrap:anywhere]">{member.name}</span>
+            <span title={name} className="min-w-0 flex-1 py-0.5 leading-5 [overflow-wrap:anywhere]">{name}</span>
             {member.permissionMode && <span className="inline-flex h-6 shrink-0 items-center">
               <MemberPermissionIcon mode={member.permissionMode} />
             </span>}

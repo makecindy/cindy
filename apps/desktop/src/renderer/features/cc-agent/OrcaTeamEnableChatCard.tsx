@@ -9,7 +9,7 @@ import { cn } from '@/lib/utils';
 import { getWorkerCreationErrorMessage, remoteWorkerProjectFailure } from './collaborationErrors';
 import { OrcaTeamEngineMark } from './OrcaTeamEngineMark';
 import type { OrcaQueuedMemberProgress } from './orcaMemberCreationQueue';
-import { getTeamEnableMemberDisplay, orcaTeamEnableRuns, type TeamEnableMember, type TeamEnableRun } from './orcaTeamEnableRun';
+import { getTeamEnableDisplay, orcaTeamEnableRuns, type TeamEnableMember, type TeamEnableRun } from './orcaTeamEnableRun';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 
 export const OrcaTeamProgressViewContext = createContext<string | null>(null);
@@ -78,6 +78,7 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
   const running = snapshot.status !== 'finished';
   const ready = snapshot.members.filter(({ progress }) => progress.status === 'created').length;
   const total = snapshot.members.length;
+  const display = getTeamEnableDisplay(run, snapshot, t);
   const allReady = ready === total;
   const status = running ? 'creating' : allReady ? 'finished' : ready > 0 ? 'partial' : 'incomplete';
   const title = t(run.appendTeam || run.single ? `orca.teamChatCard.append.${status}` : `orca.teamChatCard.${status}`);
@@ -101,10 +102,10 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
         </span>
       </header>
       <ul className="divide-y divide-[var(--border-default)] border-b border-[var(--border-default)]">
-        {snapshot.members.map(({ id, label, progress }, index) => {
+        {snapshot.members.map(({ id, progress }, index) => {
           const member = run.members[index];
           const { form, pluginEngineName } = member;
-          const { name, model } = getTeamEnableMemberDisplay(member, label, t);
+          const { name, model } = display.members[index];
           const assignmentReceipt = index === 0 ? firstAssignmentReceipt
             : progress.status === 'created' ? assignmentReceipts.get(progress.workerSessionId) : undefined;
           const device = form.executionDeviceName ?? defaultDevice;

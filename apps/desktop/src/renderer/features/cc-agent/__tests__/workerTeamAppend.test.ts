@@ -1,5 +1,7 @@
 import type { TFunction } from 'i18next';
 import { expect, it, vi } from 'vitest';
+import { getWorkerArchiveDisplayName } from '../workerArchive';
+import { existingWorkerTeamIdentities, getWorkerDisplayIdentity, planWorkerTeamNames } from '../workerLabel';
 import { snapshotWorkerTeamAppend } from '../workerTeamAppend';
 import { revalidateWorkersProjection, type WorkerInfo } from '../hooks/workerProjectionStore';
 
@@ -141,4 +143,19 @@ it('compares Windows dialogue paths without casing or long path prefix differenc
   expect(snapshotWorkerTeamAppend('team', [worker], null, t).existingMembers).toEqual([
     expect.objectContaining({ projectLabel: 'worker-project', projectPath: workerPath }),
   ]);
+});
+
+it('preserves the existing custom role number, sidebar identity and archive confirmation from #18851', () => {
+  findById.mockReturnValue(null);
+  const worker: WorkerInfo = {
+    workerId: 'writing-worker', sessionId: 'writing-session', role: 'Writing', label: 'writing-2',
+    agent: 'codex', model: 'model', effort: null, status: 'idle', focused: false, idleSince: null,
+  };
+  const { existingMembers, occupiedLabels } = snapshotWorkerTeamAppend('team', [worker], null, t);
+  const { existingNames } = planWorkerTeamNames([], existingWorkerTeamIdentities(existingMembers), occupiedLabels ?? [], t);
+
+  expect(existingMembers[0].name).toBe('Writing 2');
+  expect(existingNames.get(worker.workerId)).toBe('Writing 2');
+  expect(getWorkerDisplayIdentity(worker, [worker], t).name).toBe('Writing');
+  expect(getWorkerArchiveDisplayName(worker, [worker], t)).toBe('Writing #writing-2');
 });
