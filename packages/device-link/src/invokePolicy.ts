@@ -11,6 +11,7 @@ import { REMOTE_AGENT_CHANNEL, isRemoteAgentReadInvoke, remoteAgentInvokeHoldMs 
 import { FILE_PEER_CHANNEL, FILE_PEER_STREAM_RPC_MAX_TIMEOUT_MS } from './filePeer.js';
 import { PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
 import { PROVIDER_SHARE_GROUP_STATUS_REQUEST } from './providerShareCatalog.js';
+import { REMOTE_RESOURCE_LIST_CHANNEL } from './remoteResources.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
 import { isSshTunnelCloseInvoke, isSshTunnelReadInvoke, isSshTunnelUnscheduledInvoke, sshTunnelInvokeHoldMs } from './sshTunnel.js';
 import {
@@ -349,6 +350,7 @@ export const CONTROLLER_COALESCIBLE_LISTING_CHANNELS: ReadonlySet<string> = new 
   'maker:list-available-agents',
   'maker:list-plugin-engines',
   'maker:remote-resources:manifest',
+  REMOTE_RESOURCE_LIST_CHANNEL,
 ]);
 
 export function isControllerCoalescibleListingChannel(channel: string | undefined): boolean {

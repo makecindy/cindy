@@ -1,5 +1,13 @@
 import { useEffect, useState } from 'react';
-import { invokeModelCatalog, isModelCatalogTargetDisconnected, MODEL_CATALOG_TARGET_OFFLINE } from '@/lib/invokeModelCatalog';
+import {
+  canProbeModelCatalogTransport,
+  invokeModelCatalog,
+  isModelCatalogTargetDisconnected,
+  MODEL_CATALOG_TARGET_OFFLINE,
+  modelCatalogTransportErrorMessage,
+  probeModelCatalogTransportReady,
+  type ModelCatalogLinkShape,
+} from '@/lib/invokeModelCatalog';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 
 import { CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2, MetadataSnapshotExpiry, readProviderMetadataContinuity, isProviderAccessDeniedError,
@@ -19,9 +27,7 @@ import { extractIpcError } from '@/utils/ipcError';
 
 const log = createLogger('useDeviceProviders');
 
-interface DeviceLinkShape {
-  invoke: (deviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
-}
+type DeviceLinkShape = ModelCatalogLinkShape;
 
 function getDeviceLink(): DeviceLinkShape | null {
   const dl = (
@@ -209,11 +215,31 @@ async function fetchDeviceProviders(deviceId: string): Promise<DeviceProvidersPa
   const ip = inflight.get(deviceId);
   if (ip) return ip;
 
+  const startOwner = getDataOwnerGeneration();
   const startGen = deviceGen.get(deviceId) ?? 0;
-  const isCurrent = (): boolean => (deviceGen.get(deviceId) ?? 0) === startGen;
+  const isCurrent = (): boolean =>
+    isDataOwnerGenerationCurrent(startOwner) && (deviceGen.get(deviceId) ?? 0) === startGen;
 
   const dl = getDeviceLink();
   if (!dl) throw new Error('device-link IPC not available');
+  if (canProbeModelCatalogTransport(dl, deviceId)) {
+    const status = await probeModelCatalogTransportReady(dl, deviceId);
+    if (!isDataOwnerGenerationCurrent(startOwner)) {
+      throw new Error(modelCatalogTransportErrorMessage(status === 'ready' ? 'not-connected' : status));
+    }
+    const refreshedCache = getCachedDeviceProviders(deviceId);
+    if (refreshedCache) return refreshedCache;
+    const activeInflight = inflight.get(deviceId);
+    if (activeInflight) return activeInflight;
+    if (!isCurrent()) {
+      throw new Error(modelCatalogTransportErrorMessage(status === 'ready' ? 'not-connected' : status));
+    }
+    if (status !== 'ready') {
+      const message = modelCatalogTransportErrorMessage(status);
+      notifyDeviceProviders(deviceId, { status: 'error', error: message, unsupported: false });
+      throw new Error(message);
+    }
+  }
   const request = async (): Promise<DeviceProvidersPayload> => {
     for (let attempt = 0; ; attempt++) {
       try {
@@ -555,11 +581,13 @@ export function evictDeviceProviders(
     && displayCache.has(deviceId)
     && expiry.valid(deviceId);
   cache.delete(deviceId);
+  if (!options?.retainDisplaySnapshot || options?.keepIdle) {
+    clearRemoteDeviceProviderModelsAutoRefreshUnsupported(deviceId);
+  }
   if (!options?.retainDisplaySnapshot) {
     displayCache.delete(deviceId);
     expiry.forget(deviceId);
     subscriptionFetchedAt.delete(deviceId);
-    clearRemoteDeviceProviderModelsAutoRefreshUnsupported(deviceId);
   }
   inflight.delete(deviceId);
   deviceGen.set(deviceId, (deviceGen.get(deviceId) ?? 0) + 1);

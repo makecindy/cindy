@@ -4199,6 +4199,8 @@
         "close": "阖",
         "title": "方用 {{provider}} 之差事",
         "routeTitle": "此路由中方用 {{provider}} 之差事",
+        "routeTotalTitle": "「{{provider}}」之路由诸务",
+        "otherRouteSources": "其余来源",
         "total_other": "凡 {{count}} 件",
         "menu": "在用之差事",
         "activeGroup_other": "方动 <qty>{{count}}</qty>",
@@ -5542,8 +5544,15 @@
         "begin": "开始授权",
         "retry": "重新授权",
         "connecting": "正连接机器人…",
-        "cardActionHint": "扫码所建之机器人默认只订阅消息事件，卡片按钮须另于开放平台添事件订阅",
-        "cardActionHintAction": "启开放平台 ↗"
+        "cardActionHint": "发卡须有卡片权限，用钮还须设卡片回调。",
+        "cardActionHintAction": "启{{service}}开发者后台"
+      },
+      "cardSetup": {
+        "permission": "开卡片权限",
+        "callback": "设卡片回调",
+        "version": "理版本",
+        "releaseHint": "依后台之示发布新版，须审则俟其通过。",
+        "permissionStep": "发卡还须开「创建与更新卡片」（cardkit:card:write）权限。"
       }
     },
     "wechatBot": {
@@ -24159,7 +24168,7 @@
       "appendMembers_other": "增 {{count}} 人",
       "localComputerDescription": "本机 · 此机",
       "leadAssignsWork": "皆由 Lead 分事",
-      "anotherComputerHint": "择一机以增员",
+      "anotherComputerHint": "择机增员",
       "onlyThisComputer": "今惟一机可用，诸员皆运行于其上",
       "emptyTeam": "尚无成员",
       "taskDirectory": "任务目录",
@@ -24231,6 +24240,7 @@
       "memberPermissionLabel": "权限：{{mode}}",
       "removeSelectedMember": "移除此成员",
       "selectMember": "择一员以设之",
+      "addMemberToEdit": "添新员，乃可设之",
       "selectMemberHint": "于此改其任事、模型、权限、项目及所用之机。点空处，可释所选。",
       "startsImmediately": "即行",
       "companionUnavailable": "同伴暂不可用",
@@ -24239,6 +24249,11 @@
       "limitsUnavailable": "暂不可知人数之限。",
       "applyHardLimit": "用之将逾 {{count}} 人之限。有余额则逐一增之，或先归档旧员以腾其位。",
       "hardLimit": "已至 {{count}} 员之限。",
+      "hardLimitWithResolution": "今有 {{active}} 员，以 {{limit}} 员为限。可归档一员，或于设置中调高其限。",
+      "reachesHardLimit": "既添，则至 {{count}} 员之限。",
+      "overHardLimit": "尚可添 {{available}} 员，请减 {{excess}} 员。可归档一员，或于设置中调高其限。",
+      "submitDeviceOffline": "{{name}} 已离线",
+      "submitDeviceNeedsUpdate": "{{name}} 须更新",
       "lead": "Lead · {{name}}",
       "changeRole": "更 {{name}} 之职",
       "start_one": "启协作 · {{count}} 员",
@@ -27376,6 +27391,7 @@
       "selectedRouteUnavailable": "所择路由暂无可用之源，消息未发。",
       "chooseUnavailable": "「{{name}}」今无可用之源，未取之。",
       "mergedLabel_other": "{{name}} · 路（{{count}} 源）",
+      "sourceCount_other": "{{name}} · {{count}} 源",
       "routeDecides": "此番用何源，由路「{{name}}」定之",
       "quotaOf": "额度：{{name}}",
       "managedBy": "今由「{{name}}」常管",

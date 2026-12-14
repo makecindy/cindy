@@ -26,7 +26,7 @@ import {
 import { useCloudComputerEntry } from '@/features/device-link/cloudComputerEntry';
 import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
 import { useRemoteConnectionV2 } from '@/features/remote-connection-v2/useRemoteConnectionV2';
-import { NetworkProtocolCard } from '@/features/remote-connection-v2/NetworkProtocolCard';
+import { NetworkProtocolCard, networkProtocolErrorMessage } from '@/features/remote-connection-v2/NetworkProtocolCard';
 import { RemoteConnectionV2Section } from '@/features/remote-connection-v2/RemoteConnectionV2Section';
 import { usePeerLinks } from '@/features/remote-connection-v2/usePeerLinks';
 import { forgetSeenDevice } from '@/features/remote-device/deviceSeenRegistry';
@@ -92,9 +92,7 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
   const v2 = useRemoteConnectionV2();
   useEffect(() => {
     const report = (event: Event) => {
-      const code = (event as CustomEvent<{ code: string }>).detail?.code;
-      const known = ['NOT_SIGNED_IN', 'SECURE_STORAGE_UNAVAILABLE', 'PORT_IN_USE', 'START_FAILED', 'FAILED'].includes(code) ? code : 'FAILED';
-      toast.error(t(`settings.remoteControl.relay.errors.${known}`));
+      toast.error(networkProtocolErrorMessage(event, t));
     };
     const rejoined = (event: Event) => {
       const result = (event as CustomEvent<{ result: AgentNetSwitchRejoin }>).detail?.result;

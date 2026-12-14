@@ -10,7 +10,7 @@ import type { ImChannelAdapter, ImOrchestratorConfig } from '../shared/types';
 import { DINGTALK_PERSONAL_GROUP_WINDOW } from '../shared/channelGroupWindow';
 import { createLogger } from '../../logger';
 import { imChannelNoteSourceFromEvent } from '../shared/channelNote';
-import { ownerScopedImUserDataPath } from '../ownerScopedStorage';
+import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../../appSessionState.js';
 import { handleDingTalkTextInteraction } from './interaction';
 import { createDingTalkTurnPermissionPolicy } from './permissionPolicy';
 import { ui } from './uiText';

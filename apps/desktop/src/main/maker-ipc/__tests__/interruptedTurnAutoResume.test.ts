@@ -1532,12 +1532,24 @@ describe('InterruptedTurnAutoResumeGuard', () => {
       true,
     ],
     [
-      '全新会话首拍可能是模型本身不可用，不自动重试',
+      '全新会话首拍遇到 agy 模型目录失效也放行重建',
       {
         reason: 'acp-request-failed',
         providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
         hasRecoverableSessionContext: false,
-        message: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M535: model not found',
+        message: 'ACP session/prompt failed (-32603): failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found',
+      },
+      true,
+      true,
+    ],
+    [
+      '显式 model_not_found SDK 错误标签不放行',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        sdkError: 'model_not_found',
+        hasRecoverableSessionContext: false,
+        message: 'ACP session/prompt failed (-32603): failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found',
       },
       true,
       false,
@@ -1592,7 +1604,7 @@ describe('InterruptedTurnAutoResumeGuard', () => {
     expect(isInterruptedTurnError(signals)).toBe(expectedAutoResume);
   });
 
-  it('routes a stale agy model catalog through one continuation-only runtime rebuild', () => {
+  it('routes a stale agy model catalog through bounded continuation-only runtime rebuilds', () => {
     const reason = autoResumeReasonForSignals({
       reason: 'acp-request-failed',
       providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
@@ -1601,7 +1613,7 @@ describe('InterruptedTurnAutoResumeGuard', () => {
     expect(reason).toBe(ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON);
     expect(isContinuationOnlyAutoResumeReason(reason)).toBe(true);
     expect(acpTransientRebuildMaxAttemptsForReason(reason)).toBe(ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS);
-    expect(ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS).toBe(1);
+    expect(ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS).toBe(2);
     expect(acpTransientRebuildMaxAttemptsForReason('acp-request-failed')).toBeUndefined();
   });
 

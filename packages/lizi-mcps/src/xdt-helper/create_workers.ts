@@ -59,7 +59,7 @@ const DESCRIPTION = [
 const SAVED_TEAM_DESCRIPTION = DESCRIPTION
   .replace('在当前 workflow 内批量创建 2-32 个 Orca worker session。', '在当前协同中按顺序创建 Orca Worker：显式传入 workers 时为 2–32 人，使用常用团队模板时为 1–20 人。')
   .replace('本工具按 workers 顺序创建并返回真实逐项终态', '按传入列表或模板中的顺序创建并返回真实逐项终态')
-  + '\n注: workers 和 saved_team_id 必须且只能传一个。用常用团队时可同时传 expected_revision；找不到模板或版本冲突时不会创建成员。模型或目录失效、设备无权限等问题会逐项说明；已创建的成员会保留。模板只创建成员，不派发任务；成员建好后，有具体任务再派。本机创建仍会有 Worker 就绪的占位回合。模板里的 Full access 不代表用户已授权，仍须通过现有审批。';
+  + '\n注: workers 和 saved_team_id 必须且只能传一个。传 saved_team_id 会把模板里的成员全部当作新成员追加，不与现有成员比对。用户要补齐时，先用 list_saved_teams 和 list_workers 对比，对比结果不明确时先问用户。显式参数能完整保留模板设置时，用 workers 只创建缺少的成员，只缺一位时用 create_worker。遇到无法保留的设置（如独立对话，或成员指定了固定权限模式），先向用户说明差别，得到确认后再创建。用常用团队时可同时传 expected_revision；找不到模板或版本冲突时不会创建成员。模型或目录失效、设备无权限等问题会逐项说明；已创建的成员会保留。模板只创建成员，不派发任务；成员建好后，有具体任务再派。本机创建仍会有 Worker 就绪的占位回合。模板里的 Full access 不代表用户已授权，仍须通过现有审批。';
 
 interface CreatedWorkerResult {
   label: string;

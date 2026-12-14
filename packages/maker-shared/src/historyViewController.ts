@@ -29,6 +29,7 @@ export interface HistoryViewSnapshot<T extends HistoryMessageSource> {
 export interface HistoryViewTransport<T extends HistoryMessageSource> {
   refreshOnResume?: boolean;
   maxGapPages?: number;
+  maxCollapsedDetailChars?: number;
   publishLatestBeforeGap?: boolean;
   fallbackOnGapError?: boolean;
   page(before?: string): Promise<HistoryViewPage<T>>;
@@ -741,12 +742,13 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     const summaries = historyWorkSummaries(items);
     const present = new Set(summaries.map(row => row.key));
     const running = new Set(summaries.filter(row => row.isStreaming).map(row => row.key));
+    const maxCollapsedChars = this.transport.maxCollapsedDetailChars ?? 32 * 1024 * 1024;
     let retained = 0;
     for (const [key, detail] of [...details].reverse()) {
       if (!present.has(key)) { details.delete(key); continue; }
       if (expanded.has(key) || running.has(key) || (detail.loading && this.detailRuns.has(key))) continue;
       const size = detailCharacters(detail.messages);
-      if (size >= 1024 * 1024 || retained + size > 32 * 1024 * 1024) details.delete(key);
+      if (size >= 1024 * 1024 || retained + size > maxCollapsedChars) details.delete(key);
       else retained += size;
     }
     return details.size === baseDetails.size ? baseDetails : details;

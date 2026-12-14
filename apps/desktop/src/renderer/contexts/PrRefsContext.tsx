@@ -53,6 +53,7 @@ import { extractRemoteOptionalReadMiss } from '@/utils/ipcError';
 
 const log = createLogger('PrRefsContext');
 const REMOTE_PR_REFS_CHANNEL = 'git-context:pr-refs:list';
+const MAX_LOCAL_REF_READS = 8;
 const PR_REMOTE_FAILURE_BACKOFF_MAX_MS = 15 * 60_000;
 const MAX_REMOTE_BACKOFF_ENTRIES = 256;
 type RemotePeriodicOp = 'refs' | 'statuses';
@@ -432,7 +433,8 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
   const waitingForAssignmentRef = useRef(waitingForAssignment);
   waitingForAssignmentRef.current = waitingForAssignment;
   const nativeWindowHiddenRef = useRef<boolean | undefined>(getNativeWindowHidden());
-  const localRefsInFlight = useRef(new Map<string, number>());
+  const localRefsInFlight = useRef(new Set<string>());
+  const pendingLocalRefs = useRef(new Map<string, boolean>());
   const localRefsFetchedAt = useRef(new Map<string, number>());
   const hoverStatusInFlight = useRef(new Map<string, number>());
   const hoverStatusFetchedAt = useRef(new Map<string, number>());
@@ -569,6 +571,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       remoteDevicePeriodicBackoff.current.clear();
       remoteSessionPeriodicBackoff.current.clear();
       remotePeriodicProbeCursor.current.clear();
+      pendingLocalRefs.current.clear();
       localRefsFetchedAt.current.clear();
       hoverStatusFetchedAt.current.clear();
       remoteStatusesFetched.current.clear();
@@ -1120,11 +1123,13 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     fetchRefsForRemoteSession(sessionId, deviceId);
   }).current;
 
-  const fetchRefsForLocalSession = useRef((sessionId: string, periodic = false) => {
+  const fetchRefsForLocalSession = useRef(function fetchLocalRefs(sessionId: string, periodic = false) {
     const refsFailed = store.hasRefreshError(sessionId, 'refs');
     if (store.getRefs(sessionId).length > 0 && !refsFailed) return;
     const gen = ownerGenRef.current;
-    if (localRefsInFlight.current.get(sessionId) === gen) return;
+    const key = `${gen}\0${sessionId}`;
+    const active = localRefsInFlight.current;
+    if (active.has(key)) return;
     const fetchedAt = localRefsFetchedAt.current.get(sessionId);
     if (
       !refsFailed &&
@@ -1133,7 +1138,12 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     ) {
       return;
     }
-    localRefsInFlight.current.set(sessionId, gen);
+    const pending = pendingLocalRefs.current;
+    if (active.size >= MAX_LOCAL_REF_READS) {
+      pending.set(sessionId, periodic && pending.get(sessionId) !== false);
+      return;
+    }
+    active.add(key);
     void (async () => {
       try {
         const refs = await window.electronAPI.gitContext.listPrRefs(sessionId);
@@ -1147,12 +1157,22 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       } catch (err) {
         if (gen === ownerGenRef.current) store.setRefreshError(sessionId, 'refs', true);
         log.warn('local pr refs fetch failed', String(err));
-      } finally {
-        if (localRefsInFlight.current.get(sessionId) === gen) {
-          localRefsInFlight.current.delete(sessionId);
-        }
       }
-    })();
+    })().finally(() => {
+      active.delete(key);
+      if (!isProviderMountedRef.current || waitingForAssignmentRef.current) {
+        pending.clear();
+        return;
+      }
+      for (const [nextId, nextPeriodic] of pending) {
+        if (active.size >= MAX_LOCAL_REF_READS) break;
+        pending.delete(nextId);
+        const consumer = prConsumers.current.get(nextId);
+        if (!consumer || consumer.deviceId) continue;
+        if (nextPeriodic && (isWindowCurrentlyHidden() || !document.hasFocus())) continue;
+        fetchLocalRefs(nextId, nextPeriodic);
+      }
+    });
   }).current;
 
   const refreshConsumer = useRef((sessionId: string, deviceId?: string, periodic = false) => {
@@ -1286,6 +1306,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       if (cur.count <= 1) {
         const releasedDeviceId = cur.deviceId;
         map.delete(sessionId);
+        pendingLocalRefs.current.delete(sessionId);
         clearRemotePeriodicBackoffForSession(sessionId);
         if (releasedDeviceId) {
           let deviceStillUsed = false;
@@ -1317,6 +1338,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       !(nativeWindowHiddenRef.current ?? isWindowHidden());
     const unsubscribe = window.electronAPI.gitContext.onGithubConnected?.(() => {
       ownerGenRef.current += 1;
+      pendingLocalRefs.current.clear();
       hoverStatusFetchedAt.current.clear();
       remoteStatusesFetched.current.clear();
       remoteDeviceStatusCache.current.clear();
