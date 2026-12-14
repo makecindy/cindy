@@ -4018,6 +4018,15 @@ export class Scheduler extends EventEmitter {
     return this.sessionIdToRunId.get(sessionId);
   }
 
+  isActiveStandaloneRun(scheduleId: string, runId: string, sessionId: string): boolean {
+    const attempt = this.inflightAttempts.get(runId);
+    return attempt?.scheduleId === scheduleId && attempt.scheduleAttributed === true &&
+      attempt.phase === 'running' && attempt.targetSessionId === undefined &&
+      this.inflightControllers.get(runId)?.signal.aborted === false &&
+      this.runIdToBoundSessionId.get(runId) === sessionId &&
+      this.sessionIdToRunId.get(sessionId) === runId && this.runIdToSessionId.get(runId) === sessionId;
+  }
+
   private async abortInflightAndWait(scheduleId: string, exempt?: ReadonlySet<string>): Promise<void> {
     const set = this.inflightByschedule.get(scheduleId);
 
