@@ -133,6 +133,7 @@ import { resetPartnerTaskDoneAckForTests } from '../partnerTaskDoneAckStore';
 import { readCollapsedTeammateAvatars, readHiddenRemoteBotKeys, writeCollapsedTeammateAvatars, writeHiddenRemoteBotKeys, readTeammatesViewMode, readTeammatesSectionCollapsed, writeTeammatesSectionCollapsed, writeTeammatesViewMode } from '../teammatesSectionPrefs';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { sessionsStore } from '@/lib/sessionsStore';
+import { miniHeaderCat } from '@/features/cc-agent/sidebar/miniRowStatus';
 
 interface BotFixture {
   id: string;
@@ -346,6 +347,26 @@ describe('one Cindy entry across devices', () => {
     expect(view.container.querySelector('[data-mini-cat-key]')?.getAttribute('data-mini-cat-key')).toBe(JSON.stringify(key));
     fireEvent.contextMenu(screen.getByText('Mate'));
     expect(await screen.findByTestId('bot-menu-desktop-cat')).toBeTruthy();
+  });
+
+  it.each(['local', 'remote', 'multi-device'] as const)('hands the desktop cat an idle %s partner while only a task it created is running', async owner => {
+    const id = owner === 'multi-device' ? 'cindy-default' : 'mate';
+    const rowKey = owner === 'multi-device' ? 'cindy-devices' : owner === 'local' ? 'local:mate' : 'desk:mate';
+    if (owner !== 'remote') mocks.profiles = [{ ...bot({ id, name: 'Mate' }), avatar: LIVE_BLACK_CAT_AVATAR }];
+    if (owner !== 'local') mocks.remoteBots = [remote('desk', 'Desk', { id, name: 'Mate', avatar: LIVE_BLACK_CAT_AVATAR })];
+    const child = { id: 'child', title: 'Child', status: 'active', createdAt: new Date().toISOString() } as Session;
+    const summary = workspaceData.classifyBotWorkspaceTasks([child], new Set([child.id]), new Map(), new Map());
+    const tasks = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockReturnValue(new Map([[rowKey, summary]]));
+    const visible = vi.spyOn(sidebarVisibility, 'useReportSidebarCompanionVisibility').mockReturnValue(true);
+    try {
+      const { container } = await renderSidebar();
+      const keys = [...container.querySelectorAll('[data-mini-cat-key]')].map(node => node.getAttribute('data-mini-cat-key')!);
+      expect(keys.length).toBeGreaterThan(0);
+      expect(keys.map(key => miniHeaderCat(key))).toEqual(keys.map(() => 'idle'));
+    } finally {
+      tasks.mockRestore();
+      visible.mockRestore();
+    }
   });
 
   it.each(['local', 'remote', 'multi-device'] as const)('holds the %s sidebar cat on an unanswered canonical choice', async owner => {
