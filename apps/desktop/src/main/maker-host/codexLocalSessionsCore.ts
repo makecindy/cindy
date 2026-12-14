@@ -1461,6 +1461,12 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     };
     if (verifyExternalSource) await source();
     const duplicateSnapshots: Array<{ home: string; file: string; snapshot: NonEmptyRolloutSnapshot }> = [];
+    const readAncestorIdentity = (file: string): string | undefined => {
+      try {
+        const stat = fs.lstatSync(file, { bigint: true });
+        if (stat.isFile() && stat.ino !== 0n) return `${stat.dev}:${stat.ino}`;
+      } catch { return undefined; }
+    };
     const find = async (home: string, id: string, byteCount: number) => {
       const matches = (await files(home)).filter(file => nativeRolloutIdentity(file)?.rolloutId === id).sort();
       const plain = matches.filter(file => !isZstdRollout(file));
@@ -1471,12 +1477,12 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       if (!snapshot) {
         throw resumePreparationBlocked(threadId, 'paginated history ancestor is unsafe or shorter than its referenced range');
       }
+      const identity = matches.length > 1 ? readAncestorIdentity(file) : undefined;
       for (const duplicate of matches) {
         if (duplicate === file) continue;
         const candidate = readPrivateNonEmptyRolloutSnapshot(home, duplicate);
         if (!candidate) throw resumePreparationBlocked(threadId, 'ambiguous paginated history ancestor');
-        if (snapshot.dev === candidate.dev && snapshot.ino === candidate.ino
-          && isZstdRollout(file) === isZstdRollout(duplicate)) continue;
+        if (identity && isZstdRollout(file) === isZstdRollout(duplicate) && readAncestorIdentity(duplicate) === identity) continue;
         if (!await filesHaveSamePlaintextPrefix(file, duplicate, byteCount)
           || !nonEmptyRolloutStillMatches(file, snapshot) || !isPathInside(home, file)
           || !nonEmptyRolloutStillMatches(duplicate, candidate) || !isPathInside(home, duplicate)) {

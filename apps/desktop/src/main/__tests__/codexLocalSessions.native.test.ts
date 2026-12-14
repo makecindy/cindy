@@ -124,7 +124,7 @@ it.skipIf(!binary).each(['import', 'indexed', 'indexed-reverted', 'lineage', 'in
           const imported = path.join(targetHome, path.relative(sourceHome, ancestor.file));
           const copy = path.join(path.dirname(imported), path.basename(imported).replace('T10-13-41-', 'T10-13-42-'));
           fs.copyFileSync(imported, copy);
-          expect(fs.statSync(copy).ino).not.toBe(fs.statSync(imported).ino);
+          expect(fs.statSync(copy, { bigint: true }).ino).not.toBe(fs.statSync(imported, { bigint: true }).ino);
           privateCopies.push({ file: copy, contents: ancestor.contents });
         }
         const oldest = privateCopies[0]!;

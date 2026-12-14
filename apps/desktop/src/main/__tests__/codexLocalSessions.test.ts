@@ -580,7 +580,7 @@ describe('paginated Codex rollout adoption (#7436)', () => {
     const f = ancestorHistory();
     const duplicate = f.parent.replace('T10-13-41-', 'T10-13-42-');
     fs.copyFileSync(f.parent, duplicate);
-    expect(fs.statSync(duplicate).ino).not.toBe(fs.statSync(f.parent).ino);
+    expect(fs.statSync(duplicate, { bigint: true }).ino).not.toBe(fs.statSync(f.parent, { bigint: true }).ino);
 
     await expect(prepareCodexRolloutForResume(threadId, f.broken, f.sqliteHome, true)).resolves.toBe(f.canonical);
 
