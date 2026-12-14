@@ -536,9 +536,18 @@ export async function bindSessionPluginEngineAccount(
   return true;
 }
 
-export function readSessionBoundPluginEngineAccount(sessionId: string, providerId: string): string | undefined {
+export function readSessionBoundPluginEngineAccount(
+  sessionId: string,
+  providerId: string,
+  nativeSessionId?: string | null,
+): string | undefined {
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref) return undefined;
+  if (nativeSessionId) {
+    const nativeBound = readPluginEngineBinding(ref.engineKey, `native:${nativeSessionId}`)?.accountId;
+    if (nativeBound) return nativeBound;
+    if (pluginEngineHasAccountPool(ref.engineKey)) return 'default';
+  }
   return readPluginEngineBinding(ref.engineKey, `task:${sessionId}`)?.accountId;
 }
 

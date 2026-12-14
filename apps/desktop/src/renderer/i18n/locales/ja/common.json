@@ -3122,8 +3122,8 @@
       },
       "linuxUpdates": {
         "title": "Linux のインストールと更新",
-        "description": "Ubuntu はシステムの .deb パッケージを使用します。Arch Linux と Omarchy は、同じ検証済み .deb の内容をユーザーディレクトリにインストールします。Debian のパッケージマネージャーは不要です。",
-        "item1": "Ubuntu：sudo apt install ./cindy-<version>-<arch>.deb を実行します。Arch/Omarchy：docs/linux.md のユーザーインストール手順に従ってください。",
+        "description": "Ubuntu はシステムの .deb パッケージを使用します。Arch Linux、Omarchy、Fedora は、同じ検証済み .deb の内容をユーザーディレクトリにインストールします。Debian のパッケージマネージャーは不要です。",
+        "item1": "Ubuntu：sudo apt install ./cindy-<version>-<arch>.deb を実行します。Arch/Omarchy/Fedora：docs/linux.md のユーザーインストール手順に従ってください。",
         "item2": "更新時、システムの .deb インストールは認証を要求します。ユーザーインストールはシステムパスワードなしでバージョンを切り替えます。それ以外は対応するパッケージマネージャーで更新してください。",
         "item3": "Linux x64 と arm64 は Beta チャネルに対応しています。ユーザーインストールはアイドル時に更新を自動でインストールできます。パスワードなしの認証を設定したシステム .deb インストールもアイドル時に更新を自動でインストールできます。それ以外のシステム .deb インストールでは、再起動を選択したときのみ更新が適用されます。"
       },
@@ -3669,6 +3669,7 @@
         },
         "waylandPortalUnavailable": "この Wayland デスクトップは GlobalShortcuts ポータルを提供していないため、グローバル音声ショートカットを利用できません。ログイン時に X11 (Xorg) デスクトップを選択するか、アプリ内の音声入力ボタンを使用してください。",
         "waylandPortalAvailable": "システムの GlobalShortcuts ポータル経由で長押しして話します。Wayland では認識されたテキストがクリップボードにコピーされます。Ctrl+V で貼り付けてください。",
+        "waylandPortalHyprlandAvailable": "システムの GlobalShortcuts ポータル経由で長押しして話します。Hyprland では認識されたテキストがアクティブなアプリに自動で貼り付けられ、自動貼り付けが利用できない場合はクリップボードにコピーされます。",
         "waylandPortalAppIdRequired": "システムが Cindy を識別できなかったため、GlobalShortcuts でグローバル音声ショートカットを登録できません。アプリケーションメニューからインストール版の Cindy を起動するか、アプリ内の音声入力ボタンを使用してください。",
         "waylandPortalHelperDependencyMissing": "Wayland でのグローバル音声ショートカットには PyGObject が必要ですが、このシステムにはインストールされていません。インストール後に Cindy を再起動するか（Ubuntu/Debian: sudo apt install python3-gi / Arch: sudo pacman -S python-gobject / Fedora: sudo dnf install python3-gobject）、アプリ内の音声入力ボタンを使用してください。",
         "waylandPortalBound": "バインド済み",
@@ -10460,6 +10461,7 @@
         "uiHost": "Cindy に画面とホスト操作を追加",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "composerPet": "入力欄の上にペットを表示します。チャット内のポインターの相対移動、入力状況、カーソル位置、タスクの状態を受け取ります。メッセージ本文は含まれません。",
           "viewScope": "プラグインページを表示（{{scope}}）",
           "view": "リソース「{{name}}」で{{scope}}ページを表示する",
           "resource": "{{kind}}リソース「{{name}}」を使用する",

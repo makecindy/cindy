@@ -421,6 +421,7 @@ interface SessionGuardState {
   lastTurnStartAt: number;
   lastUserSendAt: number;
   currentAttemptToken: number | null;
+  attemptsAtDispatch: number;
   pendingAttemptToken: number | null;
   sourceSwitched: boolean;
   exhaustedWarned: boolean;
@@ -539,6 +540,7 @@ export class InterruptedTurnAutoResumeGuard {
         lastTurnStartAt: 0,
         lastUserSendAt: 0,
         currentAttemptToken: null,
+        attemptsAtDispatch: 0,
         pendingAttemptToken: null,
         sourceSwitched: false,
         exhaustedWarned: false,
@@ -572,7 +574,10 @@ export class InterruptedTurnAutoResumeGuard {
   noteSourceSwitched(sessionId: string, attemptToken: number): void {
     if (this.noteProgress(sessionId, attemptToken)) {
       const s = this.sessions.get(sessionId);
-      if (s) s.sourceSwitched = true;
+      if (s) {
+        s.sourceSwitched = true;
+        s.attemptsAtDispatch = 0;
+      }
     }
   }
 
@@ -615,9 +620,12 @@ export class InterruptedTurnAutoResumeGuard {
     return true;
   }
 
-  noteAttemptSettled(sessionId: string, attemptToken: number): boolean {
+  noteAttemptSettled(sessionId: string, attemptToken: number, terminalReason?: string): boolean {
     const s = this.sessions.get(sessionId);
     if (!s || s.currentAttemptToken !== attemptToken) return false;
+    if (terminalReason === 'malformed-tool-markup') {
+      s.consecutiveAttempts = Math.max(s.consecutiveAttempts, s.attemptsAtDispatch);
+    }
     s.currentAttemptToken = null;
     s.pendingAttemptToken = null;
     return true;
@@ -712,6 +720,7 @@ export class InterruptedTurnAutoResumeGuard {
     s.sessionTotalResumes += 1;
     const attemptToken = s.sessionTotalResumes;
     s.currentAttemptToken = attemptToken;
+    s.attemptsAtDispatch = s.consecutiveAttempts;
     s.pendingAttemptToken = attemptToken;
     const attempt = s.consecutiveAttempts;
     const delayMs = interruptedTurnResumeDelayMs(attempt, this.deps.random);
