@@ -7517,6 +7517,20 @@ describe('repeatable environment notes are sent only when they change', () => {
     expect(sentAt(session, 1)).toBe('again');
   });
 
+  it('matches the failed attempt on an automatic retry while rebuilding from its visible input', async () => {
+    const peekPendingHandoff = vi.fn(async () => 'earlier history');
+    const prepareUnhealthySession = vi.fn(async () => false);
+    const { transaction } = setup({ peekPendingHandoff, prepareUnhealthySession });
+    await transaction.sendToAgentAccepted('session-1', 'retry', undefined, {
+      persistUserMessage: {
+        clientId: 'next', content: 'retry', autoResume: true,
+        automaticReplaySourceClientId: 'visible', automaticReplayAttemptClientId: 'failed',
+      },
+    });
+    expect(prepareUnhealthySession).toHaveBeenCalledWith('session-1', expect.objectContaining({ userClientId: 'visible' }));
+    expect(peekPendingHandoff).toHaveBeenCalledWith('session-1', 'failed');
+  });
+
   it('resends just the device note when the controller changes, and the full set after a handoff', async () => {
     const { session, transaction } = setup({
       peekPendingHandoff: vi.fn(async () => null),

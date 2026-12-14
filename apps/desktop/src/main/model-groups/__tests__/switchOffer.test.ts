@@ -42,7 +42,7 @@ import {
   isModelGroupSessionDetached,
   isModelGroupSessionDetachedForDispatch,
   MODEL_GROUP_SESSION_BINDINGS_MAX,
-  modelGroupBindingMatchesTarget,
+  matchingModelGroupBinding,
   projectModelGroupSessionBinding,
   projectModelGroupSessionListBinding,
   readModelGroupSessionBinding,
@@ -845,14 +845,16 @@ describe('model group session bindings', () => {
     },
   );
 
-  it.each(['account', 'retry', 'ordinary', 'detached'])('applies a pending return to the task computer with the matching history (%s)', async mode => {
+  it.each(['account', 'retry', 'ordinary', 'detached', 'reselected'])('applies a pending return to the task computer with the matching history (%s)', async mode => {
     const sessionId = 'return-to-local';
     const target = { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt' };
     const row = { ...target, id: sessionId, status: 'active' as const, agentDeviceId: 'worker',
       remoteHostId: null, orcaRole: null, sdkSessionId: 'remote-id', workingDir: '/project' };
-    const pendingSwitches = createPendingAgentSwitchRegistry();
+    const store = testModelChoiceStore(() => 'owner-1');
+    const pendingSwitches = createPendingAgentSwitchRegistry(store);
     const deps: MakerSessionAgentSwitchHandlerDeps = {
       pendingSwitches, getSessionRow: async () => row, getLiveSession: () => null, closeSession: vi.fn(),
+      assertStoredLocalModelAvailable: vi.fn(),
       listMessagesForHandoff: async () => [
         { role: 'user', content: 'saved history', createdAt: 1 },
         { role: 'user', clientId: 'original', content: 'failed request', createdAt: 2 },
@@ -866,18 +868,36 @@ describe('model group session bindings', () => {
       sessionId, targetAgentKind: target.agentKind, providerId: target.providerId, model: target.model, agentDeviceId: null,
     });
     expect(pendingSwitches.get(sessionId)?.targetAgentDeviceId).toBeNull();
-    const key = modelGroupCandidateKey({ ...target, accountId: mode === 'ordinary' ? undefined : 'next' });
-    expect(bindModelGroupSession(sessionId, { type: 'route', id: 'r' }, key)).toBe(true);
-    pendingSwitches.markModelGroupPick(sessionId, key);
+    const route = { ...target, accountId: mode === 'ordinary' ? undefined : 'next' };
+    const key = modelGroupCandidateKey(route);
+    const selection = { type: 'route' as const, id: 'r' };
+    const handlers = createModelGroupHandlers({
+      isDeviceLink: () => true, deviceLinkOrigin: () => 'owner',
+      runtime: () => { throw new Error('unexpected runtime lookup'); }, routeNotePorts: {} as never,
+      readTaskAccount: () => route.accountId, pinLocalSource: async () => true,
+      hasLiveSession: () => false, rebuildForAccountChange: vi.fn(),
+      readSessionTarget: async () => row, readSessionModelChoice: store.read,
+      readPendingSessionTarget: id => projectPendingModelGroupTarget(pendingSwitches.get(id)),
+      markPendingModelGroupPick: pendingSwitches.markModelGroupPick,
+    });
+    expect(await handlers.bindSession({ sessionId, selection, route, confirmBinding: true })).toMatchObject({ pickedKey: key });
     if (mode === 'detached') unbindModelGroupSession(sessionId);
+    if (mode === 'reselected') await store.write(sessionId, { kind: 'manual', intent: {
+      targetAgentKind: target.agentKind, model: target.model, providerId: target.providerId, targetAgentDeviceId: null,
+    } });
+    const restarted = createPendingAgentSwitchRegistry(store);
+    await restarted.restore!(sessionId);
+    deps.pendingSwitches = restarted;
+    const matched = mode !== 'detached' && mode !== 'reselected';
+    expect(restarted.get(sessionId)?.modelGroupPickedKey).toBe(matched ? key : undefined);
     await applyPendingAgentSwitchIfIdle(deps, sessionId, mode === 'retry' ? {
       accountReplay: { sourceClientIds: ['original'], retryClientId: 'failed-replay' },
     } : undefined);
     const rebuild = mode === 'account' || mode === 'retry';
     expect(deps.relocateNativeHistory).toHaveBeenCalledTimes(Number(!rebuild));
-    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith(sessionId, expect.objectContaining({
+    expect(vi.mocked(deps.applyAgentSwitchToDb).mock.calls[0]?.[1]).toMatchObject({
       agentDeviceId: null, sdkSessionId: rebuild ? null : 'copied-id',
-    }));
+    });
     if (mode === 'retry') {
       const [, full, , replay] = vi.mocked(deps.setPendingHandoff).mock.calls[0]!;
       expect(full).toContain('failed request');
@@ -887,7 +907,8 @@ describe('model group session bindings', () => {
       expect(vi.mocked(deps.insertBoundaryMessage).mock.calls[0]?.[1]).toMatchObject({ handoff: full, accountReplay: replay });
     }
     if (mode === 'account') expect(deps.setPendingHandoff).toHaveBeenCalledWith(sessionId, expect.stringContaining('saved history'), undefined);
-    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(mode === 'detached' ? undefined : key);
+    expect(vi.mocked(deps.applyAgentSwitchToDb).mock.calls[0]?.[2]?.binding).toEqual(matched ? { selection, pickedKey: key } : null);
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(matched ? key : undefined);
   });
 
   it('rejects a failed detach even when a pending route was canceled', async () => {
@@ -1308,8 +1329,8 @@ describe('model group session bindings', () => {
       pending: acpTarget,
     })).toBeNull();
 
-    expect(modelGroupBindingMatchesTarget('s-pending', codexMember)).toBe(true);
-    expect(modelGroupBindingMatchesTarget('s-pending', acpTarget)).toBe(false);
+    expect(matchingModelGroupBinding('s-pending', codexMember)).not.toBeNull();
+    expect(matchingModelGroupBinding('s-pending', acpTarget)).toBeNull();
   });
 
   it('unbinds on manual pending switch to ACP and preserves binding when landing a routed switch from ACP', async () => {

@@ -108,9 +108,11 @@ import {
   canRecoverDirectSessionOrigin,
   isAutomaticInputReplay,
   isIndependentSchedulerOrigin,
+  replayIdentity,
   restoreTrustedDesktopQueuedOrigin,
   revokeTrustedDesktopQueuedOrigin,
   TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT,
+  visibleReplayClientId,
 } from './queuedInputOrigin.js';
 import type {
   DesktopSessionDispatchFailure,
@@ -354,6 +356,7 @@ export interface AgentInputSendOpts {
     expectedInputGeneration?: number;
     autoResume?: boolean;
     automaticReplaySourceClientId?: string;
+    automaticReplayAttemptClientId?: string;
     autoResumeInfo?: AutoResumeInfo;
     recoveryCheckpoint?: RecoveryCheckpoint;
     origin?: AgentInputQueuedMessage['origin'];
@@ -1590,18 +1593,17 @@ export class AgentInputCoordinator {
       const followers = this.persistedBatchFollowers.get(head)?.followers ?? [];
       return {
         retryClientId: head.clientId,
-        sourceClientIds: [head, ...followers].map(item => isAutomaticInputReplay(item) ? item.retrySourceClientId! : item.clientId),
+        sourceClientIds: [head, ...followers].map(visibleReplayClientId),
       };
     }
     const active = state?.activeTurn;
     const head = active?.item;
     if (!head || head.clientId !== sendingClientId) return;
-    const retryClientId = isAutomaticInputReplay(head) ? head.retrySourceClientId : head.supersedesUserClientId;
+    const retryClientId = isAutomaticInputReplay(head)
+      ? head.replayOf?.clientId ?? head.retrySourceClientId : head.supersedesUserClientId;
     if (!retryClientId) return;
-    const sourceClientIds = (active?.batchItems ?? [head]).flatMap(item => [
-      item.supersedesUserClientId,
-      item.originalSyntheticTrigger !== 'continue' ? item.retrySourceClientId : undefined,
-    ]).filter((id): id is string => !!id);
+    const sourceClientIds = (active?.batchItems ?? [head]).map(item =>
+      item.replayOf?.visibleClientId ?? item.supersedesUserClientId ?? visibleReplayClientId(item));
     return { retryClientId, sourceClientIds: [...new Set(sourceClientIds)] };
   }
 
@@ -3991,6 +3993,7 @@ export class AgentInputCoordinator {
           clientId,
           text: continueText,
           originalSyntheticTrigger: 'continue',
+          replayOf: undefined,
           persistedContent: continueText,
           autoResume: automatic ? true : undefined,
           recoveryCheckpoint,
@@ -4160,8 +4163,7 @@ export class AgentInputCoordinator {
           clientId,
           autoResume: automatic ? true : undefined,
           autoResumeInfo: automatic ? (automaticResumeInfo ?? undefined) : undefined,
-          retrySourceClientId: recovery.item.retrySourceClientId ?? recovery.item.supersedesUserClientId ?? recovery.item.clientId,
-          supersedesUserClientId: automatic ? undefined : recovery.item.clientId,
+          ...replayIdentity(recovery.item, automatic),
           chatMessage: {
             ...(retryItem ?? recovery.item).chatMessage,
             clientId,
@@ -4178,8 +4180,7 @@ export class AgentInputCoordinator {
             clientId: followerClientId,
             autoResume: automatic ? true : undefined,
             autoResumeInfo: automatic ? (automaticResumeInfo ?? undefined) : undefined,
-            retrySourceClientId: member.retrySourceClientId ?? member.supersedesUserClientId ?? member.clientId,
-            supersedesUserClientId: automatic ? undefined : member.clientId,
+            ...replayIdentity(member, automatic),
             chatMessage: { ...source.chatMessage, clientId: followerClientId, createdAt: new Date().toISOString() },
           })];
         });
@@ -4584,6 +4585,7 @@ export class AgentInputCoordinator {
         this.ownerManualCompanionFailoverItems.add(replacement);
       }
       replacement.retrySourceClientId = current.retrySourceClientId;
+      replacement.replayOf = current.replayOf;
     }
     return replacement;
   }
@@ -6271,8 +6273,7 @@ export class AgentInputCoordinator {
     const draft: AgentInputQueuedMessage = {
       ...member,
       clientId,
-      retrySourceClientId: member.retrySourceClientId ?? member.supersedesUserClientId ?? member.clientId,
-      supersedesUserClientId: member.clientId,
+      ...replayIdentity(member, false),
       chatMessage: { ...member.chatMessage, clientId, createdAt: new Date().toISOString() },
     };
     const copy = confirmedPersisted ? acceptTaskActionRecoveryCopy(member, draft) : draft;
@@ -6724,7 +6725,10 @@ export class AgentInputCoordinator {
           expectedClearBoundaryMs: active.clearBoundaryMs,
           expectedInputGeneration: active.generation,
           ...(item.autoResume ? { autoResume: true } : {}),
-          ...(isAutomaticInputReplay(item) ? { automaticReplaySourceClientId: item.retrySourceClientId } : {}),
+          ...(isAutomaticInputReplay(item) ? {
+            automaticReplaySourceClientId: visibleReplayClientId(item),
+            automaticReplayAttemptClientId: item.replayOf?.clientId,
+          } : {}),
           ...(item.autoResumeInfo ? { autoResumeInfo: item.autoResumeInfo } : {}),
           ...(item.recoveryCheckpoint ? { recoveryCheckpoint: item.recoveryCheckpoint } : {}),
           ...(item.origin ? { origin: item.origin } : {}),

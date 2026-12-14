@@ -35,7 +35,10 @@ import {
   type DbAgentKind,
   type HandoffSourceMessage,
 } from './agentHandoff.js';
-import { cancelPendingModelGroupAlignment, modelGroupBindingMatchesTarget, unbindModelGroupSession, type PendingModelGroupTarget } from '../model-groups/sessionBindings.js';
+import {
+  cancelPendingModelGroupAlignment, matchingModelGroupBinding, readModelGroupSessionBinding,
+  targetMatchesPickedKey, unbindModelGroupSession, type PendingModelGroupTarget,
+} from '../model-groups/sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { redactLocalPathText } from './coldPiRehydrationFailure.js';
 import { shouldApplyExclusiveProviderRerouteLive } from '../maker-host/model-route-guard-catalog.js';
@@ -535,6 +538,7 @@ export function projectPendingModelGroupTarget(intent?: PendingAgentSwitchIntent
     model: intent.model,
     agentDeviceId: intent.targetAgentDeviceId,
     pickedKey: intent.modelGroupPickedKey ?? (intent.configStaged ? undefined : null),
+    ...(intent.persistedModelChoice ? { manualChoiceRevision: parseSessionModelChoice(intent.persistedModelChoice)?.revision } : {}),
   };
 }
 
@@ -574,7 +578,10 @@ export function createPendingAgentSwitchRegistry(
     if (stored?.choice.kind === 'manual') {
       if (current?.persistedModelChoice !== stored.raw) {
         const intent = stored.choice.intent;
+        const binding = readModelGroupSessionBinding(sessionId, { repair: false });
         snapshot.pending.set(sessionId, { ...intent, persistedModelChoice: stored.raw,
+          ...(binding?.manualChoiceRevision === stored.revision && targetMatchesPickedKey(binding.pickedKey, projectPendingModelGroupTarget(intent))
+            ? { modelGroupPickedKey: binding.pickedKey } : {}),
           ...(intent.targetAgentDeviceId === null ? { rememberLocalSelection: true } : { rememberRemoteSelection: true }) });
         snapshot.revisions.set(sessionId, (revision ?? 0) + 1);
       }
@@ -2265,15 +2272,18 @@ export function applyPendingAgentSwitchIfIdle(
     try {
       publishPreparation('preparing');
       let preserveModelGroupBinding = intent.preserveModelGroupBinding === true;
+      let binding: SessionModelChoiceCommit['binding'] = null;
       if (intent.modelGroupPickedKey) {
         const current = intent.targetAgentDeviceId === undefined ? await deps.getSessionRow(sessionId) : undefined;
         assertSelectionCurrent();
         throwIfAgentSwitchAborted(signal);
-        preserveModelGroupBinding = current !== null && modelGroupBindingMatchesTarget(sessionId, {
+        if (current !== null) binding = matchingModelGroupBinding(sessionId, {
           ...projectPendingModelGroupTarget(intent),
           agentDeviceId: intent.targetAgentDeviceId === undefined ? current?.agentDeviceId : intent.targetAgentDeviceId,
         }, intent.modelGroupPickedKey);
+        preserveModelGroupBinding = !!binding;
       }
+      const modelChoiceCommit = intent.persistedModelChoice ? { expected: intent.persistedModelChoice, binding } : undefined;
       if (intent.sameAgentSelection) {
         if (intent.rememberRemoteSelection || intent.rememberLocalSelection) {
           const row = await deps.getSessionRow(sessionId);
@@ -2300,7 +2310,7 @@ export function applyPendingAgentSwitchIfIdle(
             ? 'The target context window cannot be verified; choose the model again'
             : 'Select an available model before sending');
         }
-        const applyIntent = { ...intent, preserveModelGroupBinding };
+        const applyIntent = { ...intent, preserveModelGroupBinding, modelChoiceCommit: intent.modelChoiceCommit ?? modelChoiceCommit };
         const applySelection = () => deps.selectSameAgentModel!(
           sessionId, applyIntent, true, assertSelectionCurrent, undefined, access, opts?.nextInputChars,
         );
@@ -2363,7 +2373,7 @@ export function applyPendingAgentSwitchIfIdle(
         localWindowRequest: intent.localAutomationSwitch,
         ...(intent.rememberRemoteSelection ? { requireLiveRemoteAdmission: true as const } : {}),
         ...(intent.rememberLocalSelection ? { requireStoredLocalModel: true as const } : {}),
-        ...(intent.persistedModelChoice ? { modelChoiceCommit: { expected: intent.persistedModelChoice, binding: null } } : {}),
+        ...(modelChoiceCommit ? { modelChoiceCommit } : {}),
         model: intent.model,
         providerId: intent.providerId,
         effort: intent.effort,

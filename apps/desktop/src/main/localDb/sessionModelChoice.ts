@@ -147,7 +147,10 @@ export function createSessionModelChoiceStore(db: () => Pick<DbClient, 'drizzle'
     async write(sessionId: string, choice: SessionModelChoice, expected?: string | null) {
       const intent = choice.kind === 'manual' ? sanitizePendingManualModelChoice(choice.intent) : undefined;
       if (choice.kind === 'manual' && !intent) throwIpcError('INVALID_PARAMS', 'Invalid pending model choice');
-      const raw = encode(intent ? { kind: 'manual', intent } : choice);
+      const blocked = intent?.blockedLocalInputClientId && choice.kind === 'manual'
+        && expected && choice.intent.persistedModelChoice === expected ? parseSessionModelChoice(expected) : null;
+      const raw = encode(intent ? { kind: 'manual', intent } : choice,
+        blocked?.choice.kind === 'manual' ? blocked.revision : undefined);
       await assertUpdated(sessionId, await replaceChoice(db(), sessionId, expected, raw), false);
       return raw;
     },

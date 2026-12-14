@@ -8,6 +8,18 @@ export function isAutomaticInputReplay(item: AgentInputQueuedMessage): boolean {
   return item.autoResume === true && !!item.retrySourceClientId && item.originalSyntheticTrigger !== 'continue';
 }
 
+export function visibleReplayClientId(item: AgentInputQueuedMessage): string {
+  return isAutomaticInputReplay(item) ? item.replayOf?.visibleClientId ?? item.retrySourceClientId! : item.clientId;
+}
+
+export function replayIdentity(item: AgentInputQueuedMessage, automatic: boolean) {
+  return {
+    retrySourceClientId: item.retrySourceClientId ?? item.supersedesUserClientId ?? item.clientId,
+    supersedesUserClientId: automatic ? undefined : item.clientId,
+    replayOf: { clientId: item.clientId, visibleClientId: visibleReplayClientId(item) },
+  };
+}
+
 export function isIndependentSchedulerOrigin(origin: AgentInputQueuedMessage['origin']): boolean {
   return origin?.kind === 'scheduler' && !origin.runId && !isHookSchedulerOrigin(origin);
 }

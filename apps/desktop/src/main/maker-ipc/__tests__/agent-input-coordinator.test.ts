@@ -9847,6 +9847,53 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
   });
 
+  it('keeps the latest visible batch across manual, automatic and restored account retries', async () => {
+    const sid = 'retry-visible-batch';
+    let h = createHarness();
+    h.setHasAssistantProgressAfter(async () => false);
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, makeOrcaBatchItem('a', 'one'));
+    h.coordinator.enqueue(sid, makeOrcaBatchItem('b', 'two'));
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'turn failed');
+    await flush();
+    await h.coordinator.retryLastError(sid);
+    await flush();
+    const visible = queuedSendClientIds(h.sendToAgent.mock.lastCall![3]);
+    expect(visible).toHaveLength(2);
+    expect(visible).not.toContain('a');
+    for (const automatic of [true, true, false]) {
+      const failed = queuedSendClientIds(h.sendToAgent.mock.lastCall![3])[0]!;
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', 'five-hour limit', { sdkError: 'rate_limit', usageResetAt: 5_000_000 });
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.lastCall![3];
+      const saved = h.coordinator.snapshotUsageLimitRecovery(sid, token)!;
+      h = createHarness();
+      h.setHasAssistantProgressAfter(async () => false);
+      const lease = h.coordinator.restoreUsageLimitRecovery(sid, JSON.parse(JSON.stringify(saved)), 0)!;
+      const expected = { retryClientId: failed, sourceClientIds: visible };
+      expect(h.coordinator.accountSelectionReplay(sid)).toEqual(expected);
+      if (automatic) {
+        expect(h.coordinator.armUsageLimitWait(sid, lease, 9_000_000)).toBe(true);
+        expect(await h.coordinator.continueAfterUsageLimitReset(sid, lease, {
+          reason: USAGE_LIMIT_RESET_AUTO_RESUME_REASON, attempt: 1, maxAttempts: 3, sessionTotal: 0,
+        })).toBe('resumed');
+      } else await h.coordinator.retryLastError(sid);
+      await flush();
+      const opts = h.sendToAgent.mock.lastCall![3];
+      expect(h.coordinator.accountSelectionReplay(sid, opts.persistUserMessage!.clientId)).toEqual(expected);
+      if (automatic) expect(opts.persistUserMessage).toMatchObject({
+        automaticReplayAttemptClientId: failed, automaticReplaySourceClientId: visible[0],
+      });
+      else expect(opts.retryUserClientId).toBe(failed);
+      expect(h.onDispatchedUserTurn.mock.calls.map(([, item]) => item.retrySourceClientId)).toEqual(['a', 'b']);
+    }
+  });
+
   it('restores a usage-limit wait for a failed batch and replays the whole batch', async () => {
     const h = createHarness();
     const sid = 'batch-usage-limit';

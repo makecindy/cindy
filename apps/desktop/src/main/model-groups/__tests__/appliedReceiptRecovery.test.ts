@@ -11,6 +11,7 @@ import {
   finalizeAppliedSessionModelChoice,
 } from '../../localDb/sessionModelChoice';
 import { createModelGroupHandlers } from '../handlersCore';
+import { createPendingAgentSwitchRegistry } from '../../maker-ipc/sessionAgentSwitchHandler';
 import { runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts } from '../applyTurnRouting';
 import { evaluateModelGroupBeforeSend } from '../turnRouting';
 import {
@@ -100,6 +101,26 @@ afterEach(() => {
   vi.restoreAllMocks();
   if (db.open) db.close();
   fs.rmSync(dir, { recursive: true, force: true });
+});
+it('keeps the confirmed pick when only the blocked input changes and drops it on a fresh choice', async () => {
+  const { store } = open();
+  const intent = { targetAgentKind: target.agentKind, targetAgentDeviceId: null, providerId: target.providerId, model: target.model };
+  const signature = { kind: 'manual' as const, intent };
+  const raw = await store.write(sid, signature);
+  const revision = (await store.read(sid))!.revision;
+  persistAppliedModelGroupBinding(sid, { selection, pickedKey: key }, revision);
+  const registry = createPendingAgentSwitchRegistry({ ...store, scopeKey: () => 'fixture' });
+  await registry.restore!(sid);
+  await registry.rememberBlockedLocalInput!(sid, registry.get(sid)!, 'blocked');
+  expect(await store.clear(sid, raw)).toBe(false);
+  db.close();
+  const reopened = open().store;
+  const restored = createPendingAgentSwitchRegistry({ ...reopened, scopeKey: () => 'fixture' });
+  await restored.restore!(sid);
+  expect(restored.get(sid)).toMatchObject({ modelGroupPickedKey: key, blockedLocalInputClientId: 'blocked' });
+  await reopened.write(sid, signature);
+  await restored.restore!(sid);
+  expect(restored.get(sid)?.modelGroupPickedKey).toBeUndefined();
 });
 it.each(['clear-error', 'clear-refused', 'no-account', 'account-mismatch', 'route-error', 'saved'])(
   'replaces a deferred ACP choice together with the task account and dispatch route (%s)', async mode => {

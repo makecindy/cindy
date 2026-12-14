@@ -315,13 +315,15 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
         assertCurrent();
         const pending = confirm ? ports.readPendingSessionTarget?.(sessionId) : undefined;
         if (confirm) {
+          if (pending && !ports.markPendingModelGroupPick) return;
+          if (pending?.manualChoiceRevision && record?.choice.kind !== 'manual') return;
           const target = pending ? {
             ...pending, agentDeviceId: pending.agentDeviceId === undefined ? current?.agentDeviceId : pending.agentDeviceId,
           } : current;
           if (!targetMatchesPickedKey(pickedKey, target)) return;
           if (record?.choice.kind === 'manual') {
             const intent = record.choice.intent;
-            if (!pending || !targetMatchesPickedKey(pickedKey, {
+            if (!pending || pending.manualChoiceRevision !== record.revision || !targetMatchesPickedKey(pickedKey, {
               agentKind: intent.targetAgentKind, providerId: intent.providerId,
               model: intent.model, agentDeviceId: intent.targetAgentDeviceId,
             })) return;
@@ -332,7 +334,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
         const publish = () => {
           assertCurrent();
           if (verifyAccount && ports.readTaskAccount(sessionId, providerId) !== accountId) return false;
-          persistAppliedModelGroupBinding(sessionId, { selection, pickedKey, options: bindOptions });
+          persistAppliedModelGroupBinding(sessionId, { selection, pickedKey, options: bindOptions }, pending?.manualChoiceRevision);
           restoreAccount = undefined;
           return true;
         };
@@ -374,7 +376,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
         assertCurrent();
         if (pending && ports.readPendingSessionTarget?.(sessionId)?.pickedKey !== pickedKey) return;
         const entry = readModelGroupSessionBinding(sessionId, { repair: false });
-        if (!entry || entry.pickedKey !== pickedKey) return;
+        if (!entry || entry.pickedKey !== pickedKey || entry.manualChoiceRevision !== pending?.manualChoiceRevision) return;
         return {
           deferred: false as const, sessionId, selection: entry.selection, pickedKey: entry.pickedKey,
           ...(entry.taskEffort ? { taskEffort: entry.taskEffort } : {}),
