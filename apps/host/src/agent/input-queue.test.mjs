@@ -3772,7 +3772,7 @@ test('the Auto-review context treats a running plugin-target input as unavailabl
   assert.equal((await resolve(request('idle-task'))).delegatedTask, undefined);
 });
 
-test('Host input queue drains the Lead before reviewing a local Worker action', { timeout: 10_000 }, async t => {
+async function createLocalWorkerReviewFixture(t) {
   const { createHostReviewContextResolver } = await import('./review-context.ts');
   const { createOrcaLeadReviewContext } = await import('../../../desktop/src/main/maker-ipc/orcaLeadReviewContext.ts');
   const { withAutoReviewContext, resolveAutoReviewDecision } = await import('../../../../packages/maker-core/src/agents/shared/auto-review-decision.ts');
@@ -3804,16 +3804,28 @@ test('Host input queue drains the Lead before reviewing a local Worker action', 
   }, delegate, prepared => resolveAutoReviewDecision(prepared, delegate));
   const read = { kind: 'read', path: '/tmp/report.txt' };
   const write = { kind: 'file-write', path: '/tmp/report.txt' };
+  const insertLeadInput = db.prepare("INSERT INTO messages VALUES (?, 'lead', 'user', 'Read the summary.', NULL, ?, ?, NULL)");
+  const addGuest = () => insertLeadInput.run('guest', JSON.stringify({
+    sharedTaskAuthor: { memberId: 'guest' }, delivery: 'turn', autoReviewUserText: 'Read the summary.',
+  }), 2);
+  const appendOwnerHistory = () => {
+    const meta = JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Review the draft.' });
+    for (let at = 3; at < 404; at++) insertLeadInput.run(`owner-${at}`, meta, at);
+  };
+  return { db, queue: h.queue, review, read, write, addGuest, appendOwnerHistory };
+}
+
+test('Host input queue drains the Lead before reviewing a local Worker action', { timeout: 10_000 }, async t => {
+  const { queue, review, read, write, addGuest } = await createLocalWorkerReviewFixture(t);
   assert.equal((await review(read)).verdict, 'allow');
   assert.equal((await review(write)).verdict, 'allow');
 
   const started = Promise.withResolvers();
   const release = Promise.withResolvers();
-  const pendingWrite = h.queue.imBehindDurableWrites('lead', 'fixture-guest-input', async () => {
+  const pendingWrite = queue.imBehindDurableWrites('lead', 'fixture-guest-input', async () => {
     started.resolve();
     await release.promise;
-    db.prepare("INSERT INTO messages VALUES ('guest', 'lead', 'user', 'Read the summary.', NULL, ?, 2, NULL)")
-      .run(JSON.stringify({ sharedTaskAuthor: { memberId: 'guest' }, delivery: 'turn', autoReviewUserText: 'Read the summary.' }));
+    addGuest();
   });
   try {
     await started.promise;
@@ -3822,6 +3834,44 @@ test('Host input queue drains the Lead before reviewing a local Worker action', 
     release.resolve();
     assert.equal((await pendingReview).verdict, 'ask');
     assert.equal((await review(read)).verdict, 'allow');
+  } finally {
+    release.resolve();
+    await pendingWrite;
+  }
+});
+
+for (const kind of ['owner inputs only', 'an older guest']) {
+  test(`Host input queue reviews long Lead history with ${kind}`, { timeout: 10_000 }, async t => {
+    const { review, read, write, addGuest, appendOwnerHistory } = await createLocalWorkerReviewFixture(t);
+    if (kind === 'an older guest') addGuest();
+    appendOwnerHistory();
+    const verdicts = [(await review(read)).verdict, (await review(write)).verdict];
+    assert.deepEqual(verdicts, ['allow', kind === 'an older guest' ? 'ask' : 'allow']);
+  });
+}
+
+test('Host input queue rejects a failed Lead history query', { timeout: 10_000 }, async t => {
+  const { db, review, read } = await createLocalWorkerReviewFixture(t);
+  assert.equal((await review(read)).verdict, 'allow');
+  db.exec('DROP TABLE messages');
+  assert.equal((await review(read)).verdict, 'block');
+});
+
+test('Host input queue rejects a Worker when membership changes during Lead history drain', { timeout: 10_000 }, async t => {
+  const { db, queue, review, read } = await createLocalWorkerReviewFixture(t);
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const pendingWrite = queue.imBehindDurableWrites('lead', 'fixture-team-change', async () => {
+    started.resolve();
+    await release.promise;
+    db.exec("UPDATE orca_teams SET status='completed' WHERE id='team'");
+  });
+  try {
+    await started.promise;
+    const pendingReview = review(read);
+    await new Promise(resolve => setImmediate(resolve));
+    release.resolve();
+    assert.equal((await pendingReview).verdict, 'block');
   } finally {
     release.resolve();
     await pendingWrite;

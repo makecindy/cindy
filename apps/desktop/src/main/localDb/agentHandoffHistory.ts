@@ -7,6 +7,15 @@ import { messages, orcaTeams, orcaWorkers, sessions } from './schema.js';
 const messageRowid = sql<number>`rowid`;
 type HistoryDb = ReturnType<typeof getDbClient>['drizzle'];
 const { isSharedGuest } = createAutoReviewIntentProjection();
+const hasSharedTaskAuthor = sql`json_type(${messages.agentMeta}, '$.sharedTaskAuthor') IS NOT NULL`;
+// Match the history page's metadata exclusions before taking the latest guest.
+const isVisibleGuestMetadata = sql`CASE WHEN json_valid(${messages.agentMeta}) THEN
+  ${hasSharedTaskAuthor}
+  AND coalesce(json_extract(${messages.agentMeta}, '$.voiceCall'), 0) IN (0, '')
+  AND coalesce(json_type(${messages.agentMeta}, '$.contextRebuild'), 'null') NOT IN ('object', 'array')
+  AND coalesce(json_type(${messages.agentMeta}, '$.sessionImport'), 'null') NOT IN ('object', 'array')
+  AND coalesce(json_type(${messages.agentMeta}, '$.taskMove'), 'null') NOT IN ('object', 'array')
+  ELSE 0 END`;
 
 function isStructuredPersistedUserContent(value: unknown): boolean {
   if (Array.isArray(value)) {
@@ -67,15 +76,8 @@ export function readAgentHandoffHistoryPage(
   return readHistoryPage(sessionId, options);
 }
 
-export function readAutoReviewHistoryPage(sessionId: string, options?: {
-  db: HistoryDb;
-  allowOrcaLeadInheritance: false;
-}): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean }> {
-  return readHistoryPage(sessionId, {
-    limit: 400, role: 'authorization', detectTruncation: true,
-    allowOrcaLeadInheritance: options?.allowOrcaLeadInheritance,
-    requireSession: options !== undefined,
-  }, options?.db);
+export function readAutoReviewHistoryPage(sessionId: string): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean }> {
+  return readHistoryPage(sessionId, { limit: 400, role: 'authorization', detectTruncation: true });
 }
 
 export function readWorkerAutoReviewHistoryPage(sessionId: string, owner: CurrentDbClientSnapshot, limit: number | null = 400) {
@@ -142,23 +144,45 @@ async function readActiveOrcaLeadSessionId(db: HistoryDb, sessionId: string): Pr
   }
 }
 
+function readHistorySession(db: HistoryDb, sessionId: string) {
+  return db.select({ clearedAt: sessions.clearedAt, source: sessions.source, createdAt: sessions.createdAt })
+    .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+}
+
+function visibleHistoryScope(
+  sessionId: string,
+  session: Pick<typeof sessions.$inferSelect, 'clearedAt' | 'source' | 'createdAt'> | undefined,
+  role?: HistoryRole,
+) {
+  return and(
+    eq(messages.sessionId, sessionId),
+    isNull(messages.rewindAt),
+    session?.clearedAt == null ? undefined : gt(messages.createdAt, session.clearedAt),
+    role === 'authorization' && session?.source === 'side-chat' ? gte(messages.createdAt, session.createdAt) : undefined,
+  );
+}
+
+export async function readLatestVisibleLeadGuest(db: HistoryDb, sessionId: string) {
+  const [session] = await readHistorySession(db, sessionId);
+  if (!session) throw new Error('Orca Lead session is missing');
+  const [guest] = await db
+    .select({ rowid: messageRowid, clientId: messages.clientId, createdAt: messages.createdAt })
+    .from(messages)
+    .where(and(visibleHistoryScope(sessionId, session, 'authorization'), eq(messages.role, 'user'), isVisibleGuestMetadata))
+    .orderBy(desc(messages.createdAt), desc(messageRowid))
+    .limit(1);
+  return guest ?? null;
+}
+
 async function readHistoryPage(
   sessionId: string,
-  { limit, role, after, before, detectTruncation, allowOrcaLeadInheritance, requireSession, ownerEpoch }: {
+  { limit, role, after, before, detectTruncation, allowOrcaLeadInheritance, ownerEpoch }: {
     limit: number | null; role?: HistoryRole; after?: HistoryCursor; before?: HistoryCursor; detectTruncation?: boolean; allowOrcaLeadInheritance?: boolean;
-    requireSession?: boolean;
     ownerEpoch?: number;
   },
   db = getDbClient().drizzle,
 ): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean; overflowCursor?: HistoryCursor; orcaLeadRevocation?: OrcaLeadRevocation }> {
-  const [sessRow] = await db
-    .select({ clearedAt: sessions.clearedAt, source: sessions.source, createdAt: sessions.createdAt })
-    .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .limit(1);
-  if (requireSession && !sessRow) return { messages: [], complete: false };
-  const clearedAt = sessRow?.clearedAt ?? null;
-  const afterClear = clearedAt === null ? undefined : gt(messages.createdAt, clearedAt);
+  const [sessRow] = await readHistorySession(db, sessionId);
   const afterWatermark =
     after === undefined
       ? undefined
@@ -174,10 +198,10 @@ async function readHistoryPage(
       ELSE ${messages.createdAt} END ELSE ${messages.createdAt} END`;
   const notScheduledExecution = sql`CASE WHEN ${messages.role} = 'user'
     AND json_valid(${messages.agentMeta}) THEN CASE
-      WHEN json_type(${messages.agentMeta}, '$.sharedTaskAuthor') IS NOT NULL THEN 1
+      WHEN ${hasSharedTaskAuthor} THEN 1
       WHEN json_extract(${messages.agentMeta}, '$.autoReviewUserText.kind') IN ('scheduled-continuation', 'delegated-continuation')
       THEN 0 ELSE 1 END ELSE 1 END`;
-  const scope = and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), afterClear, afterWatermark,
+  const scope = and(visibleHistoryScope(sessionId, sessRow, role), afterWatermark,
     before && or(lt(messages.createdAt, before.createdAt),
       and(eq(messages.createdAt, before.createdAt), lt(messageRowid, before.rowid))));
   const replayRoleFilter = inArray(messages.role, ['user', 'assistant', 'tool_use', 'tool_result', 'error', 'ask_user', 'plan_review', 'agent_switch']);
@@ -198,7 +222,6 @@ async function readHistoryPage(
     .where(
       and(
         scope,
-        role === 'authorization' && sessRow?.source === 'side-chat' ? gte(messages.createdAt, sessRow.createdAt) : undefined,
         role === 'authorization'
           ? and(inArray(messages.role, ['user', 'ask_user', 'plan_review']), notScheduledExecution)
           : role === 'replay'
@@ -371,7 +394,7 @@ async function readHistoryPage(
         const truncatedMerged = limit !== null && merged.length > limit;
         const finalMessages = truncatedMerged ? merged.slice(-limit) : merged;
         const orcaLeadRevocation = ownerEpoch !== undefined && worker && !worker.executionDeviceId && !worker.remoteSessionId &&
-          leadPage.messages.some(isSharedGuest)
+          (leadPage.messages.some(isSharedGuest) || (!leadPage.complete && await readLatestVisibleLeadGuest(db, leadSessionId)))
           ? { workerSessionId: sessionId, scope: orcaWorkerAuthorizationScope(ownerEpoch, sessionId, worker) }
           : undefined;
         return {

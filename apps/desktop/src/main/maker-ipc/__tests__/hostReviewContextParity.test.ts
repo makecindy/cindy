@@ -75,11 +75,14 @@ function leadReviewFixture(launcher: 'desktop' | 'host' = 'desktop') {
   const intent = { earlierUserMessages: ['Review the draft.'], currentUserMessage: 'Keep the assigned scope.' };
   addLeadInput('initial', 2, 'Review the draft.');
   const addGuest = () => addLeadInput('guest', 3, 'Read the summary.', true);
+  const appendOwnerHistory = () => {
+    for (let at = 4; at < 405; at++) addLeadInput(`input-${at}`, at, 'Read another summary.');
+  };
   const request: AutoReviewRequest = {
     sessionId: 'worker', agentKind: 'pi', model: 'fixture', userIntent: intent,
     action: { kind: 'exec', command: 'npm test' }, workspaceRoots: ['/work'], platform: 'linux',
   };
-  return { db, runtime, drain, prepare, reviewer, review, addLeadInput, addGuest, request, intent };
+  return { db, runtime, drain, prepare, reviewer, review, addLeadInput, addGuest, appendOwnerHistory, request, intent };
 }
 
 describe('local Orca Lead authorization', () => {
@@ -122,9 +125,10 @@ describe('local Orca Lead authorization', () => {
     expect(fixture.reviewer).not.toHaveBeenCalled();
   });
 
-  it('does not carry a previous grant into a continuation that crossed a guest boundary', async () => {
+  it('does not carry a previous grant into a long-history continuation that crossed a guest boundary', async () => {
     const fixture = leadReviewFixture();
     fixture.addGuest();
+    fixture.appendOwnerHistory();
     const restored = restoreDelegatedAutoReviewIntent(await readWorkerAutoReviewHistoryPage('worker', fixture.runtime.owner));
     fixture.db.prepare("UPDATE messages SET rewind_at=4 WHERE id='guest'").run();
     const userIntent = appendAutoReviewUserIntent(fixture.request.userIntent, 'Continue the task.', {
@@ -179,10 +183,37 @@ describe('local Orca Lead authorization', () => {
     expect(fixture.reviewer).toHaveBeenCalledTimes(1);
   });
 
-  it('requires current Lead history even when a decision was previously cached', async () => {
+  it.each(['owner inputs only', 'an older guest'] as const)('reviews long Lead history with %s', async kind => {
+    const fixture = leadReviewFixture();
+    if (kind === 'an older guest') fixture.addGuest();
+    fixture.appendOwnerHistory();
+    const read = await fixture.review({ ...fixture.request, action: { kind: 'read', path: '/work/report.txt' } });
+    const write = await fixture.review({ ...fixture.request, action: { kind: 'file-write', path: '/work/report.txt' } });
+    expect([read.verdict, write.verdict]).toEqual(['allow', kind === 'an older guest' ? 'ask' : 'allow']);
+  });
+
+  it('uses the Lead history visibility boundaries when searching for a guest', async () => {
+    const fixture = leadReviewFixture();
+    fixture.db.exec("UPDATE sessions SET cleared_at=3, source='side-chat', created_at=5 WHERE id='lead'");
+    fixture.addLeadInput('cleared', 3, 'Read the summary.', true);
+    fixture.addLeadInput('before-side-chat', 4, 'Read the summary.', true);
+    fixture.addLeadInput('rewound', 5, 'Read the summary.', true);
+    fixture.db.exec("UPDATE messages SET rewind_at=6 WHERE id='rewound'");
+    for (const key of ['voiceCall', 'contextRebuild', 'sessionImport', 'taskMove']) {
+      fixture.addLeadInput(key, 7, 'Read the summary.', true);
+      fixture.db.prepare("UPDATE messages SET agent_meta=json_set(agent_meta, ?, json('{}')) WHERE id=?")
+        .run(`$.${key}`, key);
+    }
+    expect((await fixture.review(fixture.request)).verdict).toBe('allow');
+    fixture.addLeadInput('visible', 8, 'Read the summary.', true);
+    fixture.db.exec("UPDATE messages SET agent_meta=json_set(agent_meta, '$.sharedTaskAuthor', NULL) WHERE id='visible'");
+    expect((await fixture.review(fixture.request)).verdict).toBe('ask');
+  });
+
+  it('rejects a genuine Lead history query failure even when a decision was previously cached', async () => {
     const fixture = leadReviewFixture();
     expect((await fixture.review(fixture.request)).verdict).toBe('allow');
-    for (let at = 3; at < 404; at++) fixture.addLeadInput(`input-${at}`, at, 'Read another summary.');
+    fixture.db.exec('DROP TABLE messages');
     expect((await fixture.review(fixture.request)).verdict).toBe('block');
     expect(fixture.reviewer).toHaveBeenCalledTimes(1);
   });
