@@ -6558,6 +6558,9 @@
     "collaboration": {
       "loading": "正在載入協同設定…",
       "title": "協同",
+      "remoteWorkerModel": "遠端 Worker 預設模型",
+      "remoteWorkerModelHint": "從這台電腦派到其他電腦的 Worker 預設使用此模型和推理強度，AI 指派時也適用。由執行電腦選擇供應商。",
+      "remoteWorkerModelUnavailable": "這台電腦不支援預設模型或推理強度，請重新選擇。",
       "workerSoftLimit": "Worker 軟上限",
       "workerSoftLimitHint": "Worker 數量達到此門檻時給出軟提醒。",
       "workerHardLimit": "Worker 硬上限",
@@ -15071,7 +15074,8 @@
       "useAvatar": "使用這張",
       "liveAvatars": "動態形象",
       "liveBlackCat": "極簡黑貓",
-      "liveBlackCatHint": "隨對話狀態即時互動"
+      "liveBlackCatHint": "隨對話狀態即時互動",
+      "remoteCreateUnsupported": "「{{device}}」的 Cindy 版本暫不支援遠端新增夥伴，請更新該電腦上的 Cindy 後重試。"
     },
     "import": {
       "title": "匯入夥伴",
@@ -15297,7 +15301,16 @@
         "offline": "連不上雲端，請稍後再試",
         "stillClearing": "雲端內容還在刪除，刪完後再開啟同步",
         "failed": "沒能更改 {{name}} 的雲端同步，請稍後再試"
-      }
+      },
+      "requestRemoteControl": "請求開啟遠端控制",
+      "requestRemoteControlPurpose": "從其他電腦直連夥伴「{{name}}」",
+      "requestRemoteControlPending": "已向「{{device}}」傳送請求，請在對方電腦上確認…",
+      "requestRemoteControlEnabled": "「{{device}}」已開啟遠端控制，正在重新連線…",
+      "requestRemoteControlDeclined": "「{{device}}」拒絕了遠端控制請求。",
+      "requestRemoteControlExpired": "「{{device}}」上的確認已逾時，未開啟遠端控制。",
+      "requestRemoteControlBusy": "「{{device}}」正在處理其他確認或剛收到請求，請稍後再試。",
+      "requestRemoteControlNoResponse": "「{{device}}」未回應請求，可能暫時無法連線或 Cindy 版本較舊。",
+      "requestRemoteControlUnavailable": "無法向「{{device}}」發起請求，請確認對方電腦在線。"
     },
     "market": {
       "heading": "發現夥伴",
@@ -15800,6 +15813,42 @@
       "metaSource": "來源",
       "metaWorkspace": "工作區",
       "metaGoal": "目標"
+    },
+    "configSync": {
+      "title": "複製「{{name}}」的設定",
+      "description": "只複製夥伴的人設、資料、自有技能與能力偏好，不遷移主力電腦。",
+      "syncToComputer": "複製設定到其他電腦…",
+      "copyToThisComputer": "複製設定到此電腦…",
+      "copyHereShort": "複製設定到此電腦",
+      "settingsLocalRow": "複製設定到其他電腦",
+      "settingsRemoteRow": "複製設定到此電腦",
+      "targetComputer": "目標電腦",
+      "noTargetComputer": "目前沒有其他在線且允許遠端控制的電腦。",
+      "modeLabel": "目標方式",
+      "modeCreate": "新增獨立夥伴",
+      "modeUpdate": "更新既有夥伴設定",
+      "newBuddyName": "新夥伴名稱",
+      "targetBuddy": "目標夥伴",
+      "confirmOverwrite": "確認覆寫「{{name}}」的簡介、人設、頭像、自有技能與能力偏好（保留其對話紀錄、記憶、工作目錄、模型、權限與訊息平台連線）。",
+      "scopeIncluded": "會複製：人設、簡介、使用者背景、頭像、自有技能與能力偏好。",
+      "scopeExcluded": "不複製：對話紀錄、長期記憶、工作目錄、訊息平台連線、憑證與金鑰；模型與權限遵循目標電腦預設值。",
+      "submitCreate": "複製為新夥伴",
+      "submitUpdate": "確認覆寫設定",
+      "created": "已在「{{device}}」建立獨立夥伴「{{name}}」。",
+      "updated": "已更新「{{device}}」上「{{name}}」的設定。",
+      "openBuddy": "開啟夥伴",
+      "missingCapabilitiesNotice": "目標電腦尚未安裝 {{count}} 項關聯能力（{{items}}），其餘設定已保留。",
+      "partialSkillsNotice": "有 {{count}} 項自有技能未能寫入。",
+      "errors": {
+        "snapshotMissing": "雲端尚無「{{name}}」的完整設定快照，請先讓主力電腦在線完成同步，或開啟遠端控制後再複製。",
+        "remoteUnsupported": "「{{device}}」的 Cindy 版本暫不支援跨裝置複製設定，請更新後重試。",
+        "remoteOffline": "「{{device}}」已離線，請上線後重試。",
+        "remoteControlOff": "「{{device}}」未開放遠端控制。",
+        "remoteModelUnavailable": "請先在「{{device}}」設定可用的夥伴預設模型，再重試。",
+        "cindyBlocked": "不能跨裝置複製預設 Cindy 身分。",
+        "failed": "未能將「{{name}}」的設定複製到「{{device}}」，請重試。",
+        "partialRemoteCreate": "已在「{{device}}」建立「{{createdName}}」，但寫入設定失敗。確認下方選項後可繼續更新該夥伴。"
+      }
     }
   },
   "common": {
@@ -18415,6 +18464,7 @@
       "retryFailed": "暫時無法交付，請確認產生圖片的電腦在線。"
     },
     "failedSamplingAttempt": "此回覆未完成，內容僅供參考。",
+    "loadFollowingMessages": "載入後續訊息",
     "jumpToBottom": "跳到底部",
     "prevMessageJump": "跳到上一則提問：{{preview}}",
     "askUserQuestion": {
@@ -27480,6 +27530,7 @@
       "quotaOf": "配額：{{name}}",
       "managedBy": "目前由「{{name}}」持續託管",
       "detach": "解除託管",
+      "bindingUnconfirmed": "無法確認智慧路由設定，請在任務中檢查目前的模型。",
       "detached": "已解除智慧路由託管，保留目前模型",
       "autoTab": "智慧模型",
       "routeDefault": "路由預設",

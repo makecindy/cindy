@@ -6558,6 +6558,9 @@
     "collaboration": {
       "loading": "方載協同之設…",
       "title": "協同",
+      "remoteWorkerModel": "遠端 Worker 常用模型",
+      "remoteWorkerModelHint": "由此機遣 Worker 至他機，皆先用此模型與推理強度，AI 所遣亦然。供方由彼機擇之。",
+      "remoteWorkerModelUnavailable": "彼機不支援此模型或推理強度，請另擇。",
       "workerSoftLimit": "Worker 軟限",
       "workerSoftLimitHint": "Worker 之數達此閾時，予以軟提醒。",
       "workerHardLimit": "Worker 硬限",
@@ -15071,7 +15074,8 @@
       "useAvatar": "用此",
       "liveAvatars": "靈動之象",
       "liveBlackCat": "玄貓極簡",
-      "liveBlackCatHint": "隨語境即時應答"
+      "liveBlackCatHint": "隨語境即時應答",
+      "remoteCreateUnsupported": "「{{device}}」所行 Cindy 版本尚舊，未能遙立同伴，請更版本後再試。"
     },
     "import": {
       "title": "納同伴",
@@ -15297,7 +15301,16 @@
         "offline": "雲端不通，請少頃再試",
         "stillClearing": "雲端所存方刪，刪畢乃啟同步",
         "failed": "未能改 {{name}} 之雲端同步，請少頃再試"
-      }
+      },
+      "requestRemoteControl": "請開遙馭",
+      "requestRemoteControlPurpose": "自他機直連同伴「{{name}}」",
+      "requestRemoteControlPending": "已致請於「{{device}}」，候彼機允諾…",
+      "requestRemoteControlEnabled": "「{{device}}」已開遙馭，方復連接…",
+      "requestRemoteControlDeclined": "「{{device}}」辭遙馭之請。",
+      "requestRemoteControlExpired": "「{{device}}」久未應允，遙馭未開。",
+      "requestRemoteControlBusy": "「{{device}}」方理他請或方才受請，請少頃再試。",
+      "requestRemoteControlNoResponse": "「{{device}}」未應，或暫不可達，或版本尚舊。",
+      "requestRemoteControlUnavailable": "未能致請於「{{device}}」，請察彼機是否在網。"
     },
     "market": {
       "heading": "訪同伴",
@@ -15800,6 +15813,42 @@
       "metaSource": "所出",
       "metaWorkspace": "治所",
       "metaGoal": "所期"
+    },
+    "configSync": {
+      "title": "錄「{{name}}」之置",
+      "description": "唯錄同伴性情、簡介、自修之技與所好之能，不遷主司之機。",
+      "syncToComputer": "錄置至他機…",
+      "copyToThisComputer": "錄置至此機…",
+      "copyHereShort": "錄置至此機",
+      "settingsLocalRow": "錄配置至他機",
+      "settingsRemoteRow": "錄配置至此機",
+      "targetComputer": "受錄之機",
+      "noTargetComputer": "今無他機在網且開遙馭者。",
+      "modeLabel": "受錄之法",
+      "modeCreate": "別立新同伴",
+      "modeUpdate": "覆新舊同伴之置",
+      "newBuddyName": "新同伴名",
+      "targetBuddy": "受覆同伴",
+      "confirmOverwrite": "確覆「{{name}}」之簡介、性情、肖像、自修之技與所好之能（其談錄、記憶、案牘、模型、權制與訊道皆存如故）。",
+      "scopeIncluded": "所錄：性情、簡介、用者之情、肖像、自修之技與所好之能。",
+      "scopeExcluded": "不錄：談錄、久憶、案牘、訊道所繫、憑信與密鑰；模型及權制皆循受錄之機常例。",
+      "submitCreate": "錄為新同伴",
+      "submitUpdate": "確覆其置",
+      "created": "已於「{{device}}」別立同伴「{{name}}」。",
+      "updated": "已更「{{device}}」上「{{name}}」之置。",
+      "openBuddy": "啟同伴",
+      "missingCapabilitiesNotice": "受錄之機未具所引之能 {{count}} 項（{{items}}），餘置已存。",
+      "partialSkillsNotice": "有自修之技 {{count}} 項未能寫入。",
+      "errors": {
+        "snapshotMissing": "雲間尚無「{{name}}」之全置錄影，請令主司之機在網同步或先開遙馭。",
+        "remoteUnsupported": "「{{device}}」所行 Cindy 版本尚舊，未能跨機錄置，請更版本後再試。",
+        "remoteOffline": "「{{device}}」已離網，請俟在網後再試。",
+        "remoteControlOff": "「{{device}}」未開遙馭。",
+        "remoteModelUnavailable": "請先於「{{device}}」定可用之常模，再試。",
+        "cindyBlocked": "常設 Cindy 本身不可跨機複錄。",
+        "failed": "未能錄「{{name}}」之置至「{{device}}」，請再試。",
+        "partialRemoteCreate": "已於「{{device}}」立「{{createdName}}」，然寫設未竟。確下項可續更之。"
+      }
     }
   },
   "common": {
@@ -18407,6 +18456,7 @@
       "retryFailed": "暫不能交付，請確認生圖之機在線。"
     },
     "failedSamplingAttempt": "此答未竟，所言僅供參酌。",
+    "loadFollowingMessages": "續載後文",
     "jumpToBottom": "至底",
     "prevMessageJump": "至上一問：{{preview}}",
     "askUserQuestion": {
@@ -27481,6 +27531,7 @@
       "quotaOf": "額度：{{name}}",
       "managedBy": "今由「{{name}}」常管",
       "detach": "解管",
+      "bindingUnconfirmed": "智能路由之設未明，請於差事中察所用模型。",
       "detached": "已解智慧路由常管，仍用今之模型",
       "autoTab": "智慧模型",
       "routeDefault": "路定",

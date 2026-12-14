@@ -6558,6 +6558,9 @@
     "collaboration": {
       "loading": "協同設定を読み込み中…",
       "title": "協同",
+      "remoteWorkerModel": "リモート Worker の既定のモデル",
+      "remoteWorkerModelHint": "このコンピューターから他のコンピューターに割り当てる Worker は、AI による割り当ても含め、このモデルと推論強度を既定で使用します。プロバイダーは実行先が選びます。",
+      "remoteWorkerModelUnavailable": "実行先が既定のモデルまたは推論強度に対応していません。選び直してください。",
       "workerSoftLimit": "Worker ソフト上限",
       "workerSoftLimitHint": "Worker 数がこのしきい値に達したらソフト警告を表示します。",
       "workerHardLimit": "Worker ハード上限",
@@ -15071,7 +15074,8 @@
       "useAvatar": "この画像を使う",
       "liveAvatars": "ライブアバター",
       "liveBlackCat": "ミニマル黒猫",
-      "liveBlackCatHint": "会話の状態に合わせてリアルタイムに反応"
+      "liveBlackCatHint": "会話の状態に合わせてリアルタイムに反応",
+      "remoteCreateUnsupported": "{{device}} の Cindy が古いためリモートで仲間を作成できません。アップデートしてから再試行してください。"
     },
     "import": {
       "title": "仲間をインポート",
@@ -15297,7 +15301,16 @@
         "offline": "クラウドに接続できません。しばらくしてからもう一度お試しください",
         "stillClearing": "クラウドの内容を削除中です。完了してから同期をオンにしてください",
         "failed": "{{name}} のクラウド同期を変更できませんでした。しばらくしてからもう一度お試しください"
-      }
+      },
+      "requestRemoteControl": "リモート操作の許可を求める",
+      "requestRemoteControlPurpose": "別のパソコンから仲間「{{name}}」に接続するため",
+      "requestRemoteControlPending": "「{{device}}」にリクエストを送信しました。相手のパソコンで承認を待っています…",
+      "requestRemoteControlEnabled": "「{{device}}」でリモート操作が有効になりました。再接続しています…",
+      "requestRemoteControlDeclined": "「{{device}}」でリモート操作のリクエストが拒否されました。",
+      "requestRemoteControlExpired": "「{{device}}」の確認がタイムアウトしました。",
+      "requestRemoteControlBusy": "「{{device}}」は別の確認を処理中か、直前にリクエストを受け取っています。しばらくしてから再試行してください。",
+      "requestRemoteControlNoResponse": "「{{device}}」から応答がありません。到達できないか、古い Cindy の可能性があります。",
+      "requestRemoteControlUnavailable": "「{{device}}」にリクエストを送信できません。オンラインか確認してください。"
     },
     "market": {
       "heading": "仲間を探す",
@@ -15800,6 +15813,42 @@
       "metaSource": "元",
       "metaWorkspace": "ワークスペース",
       "metaGoal": "目標"
+    },
+    "configSync": {
+      "title": "「{{name}}」の設定をコピー",
+      "description": "メインのパソコンを移動せず、人柄・プロフィール・固有スキル・機能設定だけを別のパソコンにコピーします。",
+      "syncToComputer": "別のパソコンに設定をコピー…",
+      "copyToThisComputer": "このパソコンに設定をコピー…",
+      "copyHereShort": "設定をここにコピー",
+      "settingsLocalRow": "別のパソコンに設定をコピー",
+      "settingsRemoteRow": "このパソコンに設定をコピー",
+      "targetComputer": "コピー先のパソコン",
+      "noTargetComputer": "リモート操作が有効な他のオンラインパソコンがありません。",
+      "modeLabel": "コピー方法",
+      "modeCreate": "新しい独立した仲間として作成",
+      "modeUpdate": "既存の仲間の設定を更新",
+      "newBuddyName": "新しい仲間の名前",
+      "targetBuddy": "更新対象の仲間",
+      "confirmOverwrite": "「{{name}}」の説明・人柄・アバター・固有スキル・機能設定を上書きします（会話履歴・記憶・作業フォルダ・モデル・権限・連携チャネルは保持されます）。",
+      "scopeIncluded": "コピー対象：人柄、説明、ユーザー背景、アバター、固有スキル、機能設定。",
+      "scopeExcluded": "コピー対象外：会話履歴、記憶、作業フォルダ、IM連携、認証情報、シークレット。モデルと権限はコピー先の既定値を使用します。",
+      "submitCreate": "新しい仲間としてコピー",
+      "submitUpdate": "設定を上書き",
+      "created": "{{device}} に新しい仲間「{{name}}」を作成しました。",
+      "updated": "{{device}} の「{{name}}」の設定を更新しました。",
+      "openBuddy": "仲間を開く",
+      "missingCapabilitiesNotice": "コピー先に未導入の関連機能が {{count}} 件あります（{{items}}）。",
+      "partialSkillsNotice": "{{count}} 件の固有スキルをコピーできませんでした。",
+      "errors": {
+        "snapshotMissing": "クラウドに「{{name}}」の設定スナップショットがありません。メインのパソコンをオンラインにして同期するか、リモート操作を有効にしてください。",
+        "remoteUnsupported": "{{device}} の Cindy が古いため設定をコピーできません。アップデートしてください。",
+        "remoteOffline": "{{device}} はオフラインです。オンラインにしてから再試行してください。",
+        "remoteControlOff": "{{device}} ではリモート操作が許可されていません。",
+        "remoteModelUnavailable": "{{device}} で利用可能な既定モデルを設定してから再試行してください。",
+        "cindyBlocked": "既定の Cindy アイデンティティは別のパソコンへコピーできません。",
+        "failed": "「{{name}}」の設定を {{device}} にコピーできませんでした。再試行してください。",
+        "partialRemoteCreate": "「{{device}}」に「{{createdName}}」を作成しましたが、設定の適用に失敗しました。下で確定して更新を再試行してください。"
+      }
     }
   },
   "common": {
@@ -18415,6 +18464,7 @@
       "retryFailed": "転送できません。画像を生成したパソコンがオンラインか確認してください。"
     },
     "failedSamplingAttempt": "この返信は完了しませんでした。内容は参考情報としてご覧ください。",
+    "loadFollowingMessages": "続きのメッセージを読み込む",
     "jumpToBottom": "一番下へ移動",
     "prevMessageJump": "前の質問へ移動：{{preview}}",
     "sessionLoading": "タスクを読み込み中",
@@ -27481,6 +27531,7 @@
       "quotaOf": "クォータ：{{name}}",
       "managedBy": "「{{name}}」で継続管理中",
       "detach": "管理を解除",
+      "bindingUnconfirmed": "スマートルーティングの設定を確認できませんでした。このタスクのモデルを確認してください。",
       "detached": "スマートルーティングの管理を解除しました。現在のモデルを維持します。",
       "autoTab": "スマートモデル",
       "routeDefault": "ルート既定",
