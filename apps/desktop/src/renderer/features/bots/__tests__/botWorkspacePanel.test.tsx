@@ -13,6 +13,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import type { RunSessionActionOptions } from '@/features/cc-agent/hooks/useSessionLifecycleActions';
 import * as sessionService from '@/lib/sessionService';
 import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions } from '../useBotWorkspaceData';
+import { botTaskStatusLabelKey } from '../BotTaskStatusIcon';
 import { useTaskSnoozeClock } from '@/features/cc-agent/sidebar/useInboxUnread';
 import { usePartnerInboxTaskAction } from '@/features/cc-agent/hooks/usePartnerInboxTaskAction';
 import { projectIdentityKeyForSession } from '@/features/cc-agent/lib/projectGrouping';
@@ -1485,6 +1486,29 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     expect(rootIsWallpaperSurface()).toBe(true);
     expect(screen.getByTestId('bot-glance-task-detail').classList.contains('app-wallpaper-surface')).toBe(true);
   });
+
+  it('shows a keyboard-accessible view-does-not-complete hint only beside the active recent tasks section', async () => {
+    h.sessions = [
+      makeSession({ id: 'active-1', title: 'Open follow-up', userSendAt: '2026-12-06T09:50:00Z' }),
+      makeSession({ id: 'snoozed-1', title: 'Snoozed task', snoozedUntil: '2099-12-07T00:00:00Z', userSendAt: '2026-12-06T09:40:00Z' }),
+      makeSession({ id: 'archived-1', title: 'Archived task', status: 'archived', userSendAt: '2026-12-06T09:30:00Z' }),
+    ];
+    render(
+      <UnavailableWorktreeProvider>
+        <BotGlanceTabBody state={{ botId: 'bot-1', botName: 'Cindy', selectedTaskId: null }} ctx={ctx} active shellVisible />
+      </UnavailableWorktreeProvider>,
+    );
+
+    const activeSection = screen.getByTestId('bot-glance-section-active');
+    const hintButton = within(activeSection).getByTestId('bot-glance-active-hint');
+    expect(hintButton.getAttribute('aria-label')).toBe('bots.glance.activeTasksHint');
+    expect(within(screen.getByTestId('bot-glance-section-snoozed')).queryByTestId('bot-glance-active-hint')).toBeNull();
+    expect(within(screen.getByTestId('bot-glance-section-archived')).queryByTestId('bot-glance-active-hint')).toBeNull();
+
+    fireEvent.keyDown(document, { key: 'Tab' });
+    fireEvent.focus(hintButton);
+    expect(await screen.findByRole('tooltip')).toHaveProperty('textContent', 'bots.glance.activeTasksHint');
+  });
 });
 
 describe('BotSidebarNestedTasks', () => {
@@ -2142,6 +2166,168 @@ describe('BotSidebarNestedTasks', () => {
     });
     expect(h.releaseManualUnreadHold.mock.invocationCallOrder[0]).toBeLessThan(
       h.clearSessionAttention.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('exposes accessible status labels and keyboard-focusable tooltips on nested task rows and updates unread to canContinue after reading', async () => {
+    const tError = makeSession({ id: 't-err', title: 'Failed task', userSendAt: '2026-12-06T09:50:00Z' });
+    const tAwaiting = makeSession({ id: 't-wait', title: 'Needs answer', userSendAt: '2026-12-06T09:40:00Z' });
+    const tRunning = makeSession({ id: 't-run', title: 'Running task', userSendAt: '2026-12-06T09:30:00Z' });
+    const tUnread = makeSession({ id: 't-unread', title: 'Delivered report', userSendAt: '2026-12-06T09:20:00Z' });
+    const tIdle = makeSession({ id: 't-idle', title: 'Idle follow-up', userSendAt: '2026-12-06T09:10:00Z' });
+
+    const buildSummary = (unreadReport: boolean) => classifyBotWorkspaceTasks(
+      [tError, tAwaiting, tRunning, tUnread, tIdle],
+      new Set(['t-run']),
+      new Map([
+        ['t-err', 'error'],
+        ['t-wait', 'awaiting'],
+        ...(unreadReport ? [['t-unread', 'done'] as const] : []),
+      ]),
+      new Map(),
+      () => null,
+    );
+
+    const { rerender } = render(
+      <BotSidebarNestedTasks
+        partnerRoute={null}
+        partnerSelected={false}
+        cloudHome={false}
+        summary={buildSummary(true)}
+        expanded
+        activeTaskId={null}
+        now={Date.now()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('bot-nested-view-all'));
+
+    const rowIcon = (title: string) => {
+      const row = screen.getByText(title).closest('[data-testid="bot-nested-task-row"]') as HTMLElement;
+      return within(row).getByRole('img');
+    };
+
+    expect(rowIcon('Failed task').getAttribute('aria-label')).toBe('bots.collab.status.failed');
+    expect(rowIcon('Needs answer').getAttribute('aria-label')).toBe('bots.avatarStatus.awaiting');
+    expect(rowIcon('Running task').getAttribute('aria-label')).toBe('bots.workspace.inProgress');
+    expect(rowIcon('Delivered report').getAttribute('aria-label')).toBe('bots.glance.unread');
+    expect(rowIcon('Idle follow-up').getAttribute('aria-label')).toBe('bots.workspace.canContinue');
+    expect(rowIcon('Idle follow-up').getAttribute('aria-label')).not.toBe('bots.workspace.done');
+    expect(botTaskStatusLabelKey('snoozed')).toBe('ccAgent.sidebar.inbox.snoozed');
+    expect(botTaskStatusLabelKey('done')).toBe('bots.workspace.done');
+    expect(botTaskStatusLabelKey(null)).toBeNull();
+
+    const deliveredButton = screen.getByText('Delivered report').closest('button')!;
+    fireEvent.keyDown(document, { key: 'Tab' });
+    fireEvent.focus(deliveredButton);
+    expect(await screen.findByRole('tooltip')).toHaveProperty('textContent', 'bots.glance.unread');
+    fireEvent.blur(deliveredButton);
+
+    rerender(
+      <BotSidebarNestedTasks
+        partnerRoute={null}
+        partnerSelected={false}
+        cloudHome={false}
+        summary={buildSummary(false)}
+        expanded
+        activeTaskId={null}
+        now={Date.now()}
+      />,
+    );
+
+    expect(rowIcon('Delivered report').getAttribute('aria-label')).toBe('bots.workspace.canContinue');
+    expect(rowIcon('Delivered report').getAttribute('title')).toBe('bots.workspace.canContinue');
+    const updatedDeliveredButton = screen.getByText('Delivered report').closest('button')!;
+    fireEvent.keyDown(document, { key: 'Tab' });
+    fireEvent.focus(updatedDeliveredButton);
+    expect(await screen.findByRole('tooltip')).toHaveProperty('textContent', 'bots.workspace.canContinue');
+    fireEvent.click(updatedDeliveredButton);
+    await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/cc-agent/t-unread'));
+  });
+
+  it('exposes accessible status labels and tooltip on collapsed BotIconStripActiveTasks summary indicators', async () => {
+    const tError = makeSession({ id: 'strip-err', title: 'Err', userSendAt: '2026-12-06T09:50:00Z' });
+    const tAwaiting = makeSession({ id: 'strip-wait', title: 'Wait', userSendAt: '2026-12-06T09:40:00Z' });
+    const tRunning = makeSession({ id: 'strip-run', title: 'Run', userSendAt: '2026-12-06T09:30:00Z' });
+    const tUnread = makeSession({ id: 'strip-unread', title: 'Unread', userSendAt: '2026-12-06T09:20:00Z' });
+    const summary = classifyBotWorkspaceTasks(
+      [tError, tAwaiting, tRunning, tUnread],
+      new Set(['strip-run']),
+      new Map([['strip-err', 'error'], ['strip-wait', 'awaiting'], ['strip-unread', 'done']]),
+      new Map(),
+      () => null,
+    );
+
+    const entries = summary.sidebarTasks.map((item) => ({
+      partnerKey: 'local:bot-1',
+      bot: { id: 'bot-1', name: 'Cindy', sessionId: 'root-s1' },
+      partnerRoute: '/bots/bot-1/session/root-s1',
+      partnerSelected: true,
+      cloudHome: false,
+      item,
+    }));
+
+    const { rerender } = render(
+      <BotIconStripActiveTasks
+        entries={entries}
+        expanded={false}
+        activeTaskId={null}
+        now={Date.now()}
+        onToggleExpand={vi.fn()}
+      />,
+    );
+
+    const toggle = screen.getByTestId('bot-icons-active-toggle');
+    const labels = within(toggle).getAllByRole('img').map((el) => el.getAttribute('aria-label'));
+    expect(labels).toEqual([
+      'bots.collab.status.failed',
+      'bots.avatarStatus.awaiting',
+      'bots.workspace.inProgress',
+      'bots.glance.unread',
+    ]);
+
+    fireEvent.keyDown(document, { key: 'Tab' });
+    fireEvent.focus(toggle);
+    expect(await screen.findByRole('tooltip')).toHaveProperty(
+      'textContent',
+      'bots.collab.status.failed · bots.avatarStatus.awaiting · bots.workspace.inProgress · bots.glance.unread',
+    );
+    fireEvent.blur(toggle);
+
+    rerender(
+      <BotIconStripActiveTasks
+        entries={entries}
+        expanded
+        activeTaskId={null}
+        now={Date.now()}
+        onToggleExpand={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('bot-icons-active-toggle')).toBe(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(within(toggle).queryAllByRole('img')).toHaveLength(0);
+    fireEvent.keyDown(document, { key: 'Tab' });
+    fireEvent.focus(toggle);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    fireEvent.blur(toggle);
+
+    rerender(
+      <BotIconStripActiveTasks
+        entries={entries}
+        expanded={false}
+        activeTaskId={null}
+        now={Date.now()}
+        onToggleExpand={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('bot-icons-active-toggle')).toBe(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.keyDown(document, { key: 'Tab' });
+    fireEvent.focus(toggle);
+    expect(await screen.findByRole('tooltip')).toHaveProperty(
+      'textContent',
+      'bots.collab.status.failed · bots.avatarStatus.awaiting · bots.workspace.inProgress · bots.glance.unread',
     );
   });
 });

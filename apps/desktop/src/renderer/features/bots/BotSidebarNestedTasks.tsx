@@ -4,7 +4,6 @@ import { isSharedTaskPeer } from '@cindy/device-link';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
-import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import {
   DropdownMenu,
   DropdownMenuFixedAnchor,
@@ -35,7 +34,7 @@ import { cn } from '@/lib/utils';
 import { BotAvatar } from './BotAvatar';
 import { BotRelativeTimestamp } from './BotRelativeTimestamp';
 import type { BotChatIdentity } from './BotSessionContentHeader';
-import { BotTaskStatusIcon } from './BotTaskStatusIcon';
+import { BotTaskStatusIcon, botTaskStatusLabelKey } from './BotTaskStatusIcon';
 import { TeammateSessionMenu } from './TeammateSessionMenu';
 import type { BotWorkspaceTaskItem, BotWorkspaceTasksSummary } from './useBotWorkspaceData';
 import { useTeammateMenuPointerGuard } from './useTeammateMenuPointerGuard';
@@ -116,6 +115,8 @@ function NestedTaskRow({
   const task = item.session;
   const isDone = item.bucket === 'archived';
   const title = task.title?.trim() || t('bots.collab.backgroundTask');
+  const statusLabelKey = botTaskStatusLabelKey(item.status, item.unreadDone);
+  const statusLabel = statusLabelKey ? t(statusLabelKey) : undefined;
 
   return (
     <div
@@ -142,51 +143,58 @@ function NestedTaskRow({
           : 'text-[var(--sidebar-nav-text)] hover:bg-sidebar-item-hover',
       )}
     >
-      <button
-        type="button"
-        onMouseDown={preventMiddleClickAutoscroll}
-        onClick={(event) => {
-          if (isSidebarNewWindowActivation(event)) {
+      <Tip text={statusLabel} side="right">
+        <button
+          type="button"
+          onMouseDown={preventMiddleClickAutoscroll}
+          onClick={(event) => {
+            if (isSidebarNewWindowActivation(event)) {
+              event.preventDefault();
+              onOpenMain(true);
+              return;
+            }
+            onOpenPanel();
+          }}
+          onAuxClick={(event) => {
+            if (event.button !== 1) return;
             event.preventDefault();
+            event.stopPropagation();
             onOpenMain(true);
-            return;
-          }
-          onOpenPanel();
-        }}
-        onAuxClick={(event) => {
-          if (event.button !== 1) return;
-          event.preventDefault();
-          event.stopPropagation();
-          onOpenMain(true);
-        }}
-        className={cn(
-          'flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
-          buttonPaddingClass,
-        )}
-      >
-        <BotTaskStatusIcon status={item.status} unread={item.unreadDone} size={12} />
-        {leading}
-        <span
-          title={title}
+          }}
           className={cn(
-            'min-w-0 flex-1 truncate text-13 leading-[1.38]',
-            isActive
-              ? 'font-medium text-[var(--text-primary)]'
-              : isDone
-                ? 'text-[var(--sidebar-list-muted)]'
-                : 'text-[var(--sidebar-nav-text)]',
+            'flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+            buttonPaddingClass,
           )}
         >
-          {title}
-        </span>
-        <span className="flex shrink-0 items-center gap-1">
-          <BotRelativeTimestamp
-            timestampAt={item.activityAt}
-            now={now}
-            className="text-11 tabular-nums text-[var(--sidebar-list-muted)] group-hover/nested:hidden group-focus-within/nested:hidden"
+          <BotTaskStatusIcon
+            status={item.status}
+            unread={item.unreadDone}
+            size={12}
+            label={statusLabel}
           />
-        </span>
-      </button>
+          {leading}
+          <span
+            title={title}
+            className={cn(
+              'min-w-0 flex-1 truncate text-13 leading-[1.38]',
+              isActive
+                ? 'font-medium text-[var(--text-primary)]'
+                : isDone
+                  ? 'text-[var(--sidebar-list-muted)]'
+                  : 'text-[var(--sidebar-nav-text)]',
+            )}
+          >
+            {title}
+          </span>
+          <span className="flex shrink-0 items-center gap-1">
+            <BotRelativeTimestamp
+              timestampAt={item.activityAt}
+              now={now}
+              className="text-11 tabular-nums text-[var(--sidebar-list-muted)] group-hover/nested:hidden group-focus-within/nested:hidden"
+            />
+          </span>
+        </button>
+      </Tip>
 
       <NestedTaskRowActions
         item={item}
@@ -575,30 +583,51 @@ export function BotIconStripActiveTasks({
     });
   };
 
+  const errorLabel = t(botTaskStatusLabelKey('error'));
+  const awaitingLabel = t(botTaskStatusLabelKey('awaiting'));
+  const runningLabel = t(botTaskStatusLabelKey('running'));
+  const unreadLabel = t(botTaskStatusLabelKey('pending', true));
+  const summaryStatusLabels = [
+    ...(hasError ? [errorLabel] : []),
+    ...(hasAwaiting ? [awaitingLabel] : []),
+    ...(workingCount > 0 ? [runningLabel] : []),
+    ...(hasUnreadDone ? [unreadLabel] : []),
+  ];
+  const collapsedStatusTip = summaryStatusLabels.length > 0
+    ? summaryStatusLabels.join(' · ')
+    : summaryLabel;
+
   return (
     <div data-testid="bot-icons-active-tasks" className="pr-0 pl-3 pb-1">
-      <button
-        type="button"
-        data-testid="bot-icons-active-toggle"
-        aria-expanded={expanded}
-        onClick={onToggleExpand}
-        className="flex h-7 w-full items-center gap-1.5 rounded-lg px-2.5 text-left text-11 leading-[1.333] text-[var(--sidebar-list-muted)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--sidebar-nav-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      <Tip
+        text={collapsedStatusTip}
+        side="right"
+        controlledOpen={expanded || summaryStatusLabels.length === 0 ? false : undefined}
+        resetHoverOnControlChange
       >
-        {expanded ? (
-          <ChevronDown size={11} className="shrink-0" aria-hidden />
-        ) : (
-          <ChevronRight size={11} className="shrink-0" aria-hidden />
-        )}
-        <span className="min-w-0 flex-1 truncate tabular-nums">{summaryLabel}</span>
-        {!expanded ? (
-          <span className="flex shrink-0 items-center gap-1.5">
-            {hasError ? <BotTaskStatusIcon status="error" size={11} /> : null}
-            {hasAwaiting ? <BotTaskStatusIcon status="awaiting" size={11} /> : null}
-            {workingCount > 0 ? <BotTaskStatusIcon status="running" size={11} /> : null}
-            {hasUnreadDone ? <AttentionDot tone="done" size={5} /> : null}
-          </span>
-        ) : null}
-      </button>
+        <button
+          type="button"
+          data-testid="bot-icons-active-toggle"
+          aria-expanded={expanded}
+          onClick={onToggleExpand}
+          className="flex h-7 w-full items-center gap-1.5 rounded-lg px-2.5 text-left text-11 leading-[1.333] text-[var(--sidebar-list-muted)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--sidebar-nav-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          {expanded ? (
+            <ChevronDown size={11} className="shrink-0" aria-hidden />
+          ) : (
+            <ChevronRight size={11} className="shrink-0" aria-hidden />
+          )}
+          <span className="min-w-0 flex-1 truncate tabular-nums">{summaryLabel}</span>
+          {!expanded ? (
+            <span className="flex shrink-0 items-center gap-1.5">
+              {hasError ? <BotTaskStatusIcon status="error" size={11} label={errorLabel} /> : null}
+              {hasAwaiting ? <BotTaskStatusIcon status="awaiting" size={11} label={awaitingLabel} /> : null}
+              {workingCount > 0 ? <BotTaskStatusIcon status="running" size={11} label={runningLabel} /> : null}
+              {hasUnreadDone ? <BotTaskStatusIcon status="pending" unread size={11} label={unreadLabel} /> : null}
+            </span>
+          ) : null}
+        </button>
+      </Tip>
 
       <SectionCollapse collapsed={!expanded} innerClassName="flex flex-col gap-0.5 pt-0.5">
         {visibleEntries.map((entry) => {
