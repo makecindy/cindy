@@ -2,9 +2,10 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { AgentNetSessionLinks, type SessionHandle } from "@cindy/agent-net/portable";
 import { PeerFileTransport } from "@/device-link/peerFileTransport";
 import { DirectLinkTransport } from "@/device-link/DirectLinkTransport";
-import { createDirectRuntimeBridge } from "@cindy/device-link";
+import { createDirectRuntimeBridge, parseFilePeerRequest } from "@cindy/device-link";
 import { setMobileAuthOwner } from "@/auth/authOwnerGeneration";
 import { installMobileAgentNetMedia } from "@/device-link/agentNetMediaRegistry";
 import { installPeerStreamTransport, resetMobilePeer } from "@/device-link/peerFileRegistry";
@@ -610,6 +611,109 @@ it.each([
   } finally {
     gateOpen = true;
     for (const release of pendingReads.splice(0)) release();
+    off();
+  }
+});
+
+it.each([
+  ["direct", 3, 4, "abort"],
+  ["relay", 5, 4, "abort"],
+  ["relay", 5, 1, "abort at EOF"],
+  ["direct", 3, 4, "stall"],
+  ["relay", 5, 4, "reset"],
+  ["direct", 3, 4, "complete"],
+  ["relay", 5, 4, "complete"],
+] as const)("checks queued %s stream reads at dispatch (%i busy slots, %i blocks, %s)", async (path, busy, blocks, outcome) => {
+  const block = 256 * 1024;
+  const size = blocks * block;
+  const version = "a".repeat(64);
+  const range = path === "relay" ? { start: 0, end: size - 1, version } : undefined;
+  const file = { ticket: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", size, mimeType: "video/mp4", version };
+  const slots = Array.from({ length: busy }, () => Promise.withResolvers<void>());
+  const replies = Promise.withResolvers<void>();
+  const sent: number[] = [];
+  const closed = vi.fn();
+  const session: SessionHandle = {
+    bufferedAmount: 0, closedReason: null, open: async () => ({}),
+    accept: vi.fn(), reject: vi.fn(), close: vi.fn(), presence: vi.fn(), respond: vi.fn(),
+    push: vi.fn(), dispose: vi.fn(), cancelRequest: vi.fn(),
+    async request(channel, [arg]) {
+      const ok = (result: unknown) => ({ ok: true as const, result: { ok: true, result } });
+      if (channel === "file-browser:remote-op") {
+        await slots[arg as number]!.promise;
+        return ok(null);
+      }
+      const request = parseFilePeerRequest(arg);
+      if (request.action === "caps") return ok({ version: 1, streaming: true, idleMs: 300_000, sessionBound: true, streamTransport: true, rangeReads: true });
+      if (request.action === "stream-open") return ok({ connection: "cccccccc-cccc-cccc-cccc-cccccccccccc" });
+      if (request.action === "open") return ok(file);
+      if (request.action === "stream-rpc") {
+        expect(JSON.parse(request.payload).args[0].range).toEqual(range);
+        return ok(JSON.stringify({ ok: true, result: file }));
+      }
+      if (request.action === "close") return ok(closed());
+      if (request.action !== "stream-read") throw new Error(request.action);
+      sent.push(request.offset);
+      await replies.promise;
+      return ok(Buffer.alloc(Math.min(request.maxBytes, size - request.offset)).toString("base64"));
+    },
+  };
+  const links = new AgentNetSessionLinks({
+    session: () => session, connectionEpoch: () => 1, selfDeviceId: () => "mobile", path: () => path,
+    log: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  const off = installPeerStreamTransport(() => true, () => path);
+  state.rpc.mockImplementation(async (device, channel, args, options) => {
+    const reply = await links.invoke(device, { channel, args }, 60_000, options);
+    if (!reply.ok) throw new Error(reply.error.message);
+    return reply.result;
+  });
+  const occupied = slots.map((_, i) => links.invoke("device", { channel: "file-browser:remote-op", args: [i] }, 60_000));
+  try {
+    const controller = new AbortController();
+    const progress = vi.fn();
+    const download = (signal?: AbortSignal) => state.download("device", "cindy-file://unit/queued.mp4", signal, 1, undefined, progress, range);
+    const pending = download(controller.signal);
+    await vi.advanceTimersByTimeAsync(0);
+    const initial = Array.from({ length: 6 - busy }, (_, i) => i * block);
+    expect(sent).toEqual(initial);
+    const reads = state.rpc.mock.calls.filter(([, , [r]]) => r.action === "stream-read");
+    expect(reads.map(([, , [r]]) => r.offset)).toEqual([...initial, initial.length * block]);
+    if (outcome === "complete") {
+      slots[0]!.resolve();
+      replies.resolve();
+      await expect(pending).resolves.toMatchObject({ size });
+      expect(sent).toEqual([0, block, 2 * block, 3 * block, size]);
+      expect(state.written).toEqual([block, block, block, block]);
+      expect(progress.mock.calls.map(([written]) => written)).toEqual([0, block, 2 * block, 3 * block, size]);
+      return;
+    }
+    if (outcome === "stall") {
+      await vi.advanceTimersByTimeAsync(15_000);
+      await expect(pending).resolves.toBeNull();
+    } else if (outcome === "reset") {
+      resetMobilePeer("device");
+    } else {
+      if (outcome === "abort at EOF") slots[0]!.resolve();
+      controller.abort();
+      await expect(pending).rejects.toThrow("FILE_PEER_CANCELLED");
+    }
+    if (outcome !== "abort at EOF") slots[0]!.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    const beforeReplies = [...sent];
+    if (outcome !== "reset") expect(closed).toHaveBeenCalled();
+    replies.resolve();
+    if (outcome === "reset") await expect(pending).rejects.toThrow("FILE_PEER_CANCELLED");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(beforeReplies).toEqual(initial);
+    expect(sent).toEqual(initial);
+    expect(state.written).toEqual([]);
+    if (outcome === "abort") await expect(download()).resolves.toMatchObject({ size });
+  } finally {
+    slots.forEach(slot => slot.resolve());
+    replies.resolve();
+    await Promise.all(occupied);
+    links.stop();
     off();
   }
 });

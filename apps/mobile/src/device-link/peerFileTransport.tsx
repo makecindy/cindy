@@ -295,8 +295,12 @@ export function PeerFileTransport() {
         },
       };
       pending.current.set(key, entry);
+      const assertReceiving = () => {
+        if (done || streams.current.get(id) !== stream) throw new Error("FILE_PEER_CANCELLED");
+      };
       const read = (offset: number, maxBytes: number) => link.invoke<unknown>(stream.device, FILE_PEER_CHANNEL,
-        [{ action: "stream-read", connection: stream.remote, ticket, offset, maxBytes }]).then((result) => {
+        [{ action: "stream-read", connection: stream.remote, ticket, offset, maxBytes }],
+        { preSend: assertReceiving }).then((result) => {
         if (typeof result !== "string") throw new Error("FILE_PEER_BLOCK");
         return result;
       });
@@ -320,7 +324,7 @@ export function PeerFileTransport() {
         while (queue.length) {
           const block = queue.shift()!;
           const base64 = await block.data;
-          if (done) return;
+          assertReceiving();
           if (block.bytes === 0) { if (base64 !== "") throw new Error("FILE_PEER_BLOCK"); break; }
           if (!writeSink(sink, block.offset, base64) || sinks.current.get(sink)?.offset !== block.offset + block.bytes)
             throw new Error("FILE_PEER_BLOCK");
