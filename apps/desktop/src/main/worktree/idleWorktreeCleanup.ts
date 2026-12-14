@@ -17,6 +17,8 @@ import type {
   WorktreeStoragePageRequest,
 } from '../../shared/worktreeWorkspaceClutter';
 import { isHostClientMode } from '../host-client-mode.js';
+import { parseHeadContent } from '../git-context/headReader.js';
+import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current';
 import type { LocalWorktreeReference } from '../localDb/worker/worktreeReferences';
 import { createLogger } from '../logger';
@@ -541,10 +543,40 @@ export interface IdleCleanupDeps {
   ) => Promise<ResidualRecoveryCheck>;
 }
 
+async function readMainWorktreeBranches(baseRepo: string): Promise<Pick<WorktreeCleanupCandidatesResponse, 'mainBranch' | 'defaultBranch'>> {
+  const gitDir = path.join(baseRepo, '.git');
+  if (!(await fs.lstat(gitDir).catch(() => null))?.isDirectory()) return {};
+  const readRef = (file: string, limit = 4096) => readBoundedFileNoFollow(path.join(gitDir, file), limit, {
+    containWithin: gitDir, nonBlocking: true,
+  }).then(bytes => bytes?.toString('utf8').trim()).catch(() => undefined);
+  const [head, origin] = await Promise.all([readRef('HEAD'), readRef('refs/remotes/origin/HEAD')]);
+  const mainBranch = head && parseHeadContent(head)?.branch;
+  if (!mainBranch) return {};
+  const remoteDefault = /^ref: refs\/remotes\/origin\/([\w./-]+)$/.exec(origin ?? '')?.[1];
+  const defaults = [remoteDefault, 'main', 'master'].filter((branch): branch is string =>
+    Boolean(branch && branch.split('/').every(segment => segment && !segment.startsWith('.') && !segment.endsWith('.lock'))));
+  let packed: Promise<string | undefined> | undefined;
+  for (const branch of defaults) {
+    const ref = 'refs/heads/' + branch;
+    if (branch === mainBranch || /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(await readRef(ref) ?? '')) {
+      return { mainBranch, defaultBranch: branch };
+    }
+    packed ??= readRef('packed-refs', 64 * 1024);
+    if ((await packed)?.split(/\r?\n/).some(line => line.split(' ')[1] === ref)) {
+      return { mainBranch, defaultBranch: branch };
+    }
+  }
+  return { mainBranch };
+}
+
 export async function readWorktreeDiskSnapshot(baseRepo: string, includeSpace = true): Promise<WorktreeCleanupCandidatesResponse> {
-  const space = includeSpace ? await readVolumeDiskSpace(baseRepo) : null;
+  const [space, branches] = await Promise.all([
+    includeSpace ? readVolumeDiskSpace(baseRepo) : null,
+    includeSpace ? readMainWorktreeBranches(baseRepo) : {},
+  ]);
   return {
     baseRepo, items: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: process.platform === 'darwin',
+    ...branches,
     ...(space ? { diskFreeBytes: space.freeBytes, diskTotalBytes: space.totalBytes } : {}),
   };
 }

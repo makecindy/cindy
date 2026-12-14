@@ -1507,7 +1507,7 @@ export function WorktreeStorageChip({
     Boolean(baseRepo) &&
     typeof window.electronAPI?.worktreeCleanupCandidates === 'function';
 
-  const { data, hasSnapshot, isInitialLoading, isRefreshing, isStale, activeCleanAction, refresh } =
+  const { data, hasLiveBranchState, hasSnapshot, isInitialLoading, isRefreshing, isStale, activeCleanAction, refresh } =
     useWorktreeStorageSnapshot({
       baseRepo,
       sessionId: currentSessionId,
@@ -1832,7 +1832,7 @@ export function WorktreeStorageChip({
   const canArchiveMainFeatureBranch = Boolean(
     !isWorktreeSession &&
     !isCurrentSessionBusy &&
-    !footerArchivePending && !isStale &&
+    !footerArchivePending && (!isStale || hasLiveBranchState) &&
     !currentSession?.worktreePath &&
     model.isMainOnFeatureBranch &&
     model.defaultBranch &&

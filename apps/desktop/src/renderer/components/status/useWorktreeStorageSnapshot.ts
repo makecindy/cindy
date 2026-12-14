@@ -483,14 +483,17 @@ export function useWorktreeStorageSnapshot(params: {
       setViewPage(null);
     }
   }, [activeCleanAction]);
-  const [diskSpace, setDiskSpace] = useState<WorktreeCleanupCandidatesResponse | null>(null);
+  const [diskSpace, setDiskSpace] = useState<{ key: string; snapshot: WorktreeCleanupCandidatesResponse } | null>(null);
 
   useEffect(() => {
-    if (!activeRepo) return;
+    if (!activeRepo || !cacheKey) return;
     let current = true;
+    let request = 0;
     const load = () => {
+      const revision = ++request;
       void readWorktreeCandidates(activeRepo, false, false, true).then(snapshot => {
-        if (current && isDataOwnerGenerationCurrent(owner)) setDiskSpace(snapshot);
+        if (!current || revision !== request || !isDataOwnerGenerationCurrent(owner)) return;
+        setDiskSpace(snapshot ? { key: cacheKey, snapshot } : null);
       }).catch(() => {});
     };
     load();
@@ -622,11 +625,14 @@ export function useWorktreeStorageSnapshot(params: {
     cachedData !== null &&
     (snapshotCache.get(cacheKey)?.invalidated === true || !isFresh);
 
-  const volume = diskSpace?.baseRepo === activeRepo ? diskSpace : null;
+  const volume = diskSpace && diskSpace.key === cacheKey ? diskSpace.snapshot : null;
   const displayed = popoverOpen && viewPage && viewPage.id === demandRef.current ? viewPage.data : cachedData;
   const data = useMemo(() => activeRepo ? {
     ...(displayed ?? { baseRepo: activeRepo, items: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: volume?.isMacOs ?? false }),
-    ...(volume ? { diskFreeBytes: volume.diskFreeBytes, diskTotalBytes: volume.diskTotalBytes } : {}),
+    ...(volume?.diskTotalBytes !== undefined && volume.diskFreeBytes !== undefined
+      ? { diskFreeBytes: volume.diskFreeBytes, diskTotalBytes: volume.diskTotalBytes } : {}),
+    ...(volume?.mainBranch && volume.defaultBranch
+      ? { mainBranch: volume.mainBranch, defaultBranch: volume.defaultBranch } : {}),
   } : null, [activeRepo, displayed, volume]);
-  return { data, hasSnapshot: cachedData !== null, isInitialLoading, isRefreshing, isStale, activeCleanAction, refresh };
+  return { data, hasLiveBranchState: Boolean(volume?.mainBranch && volume.defaultBranch), hasSnapshot: cachedData !== null, isInitialLoading, isRefreshing, isStale, activeCleanAction, refresh };
 }

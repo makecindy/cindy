@@ -1580,6 +1580,25 @@ describe('WorktreeStorageChip', () => {
     expect(candidatesMock).not.toHaveBeenCalled();
   });
 
+  it('keeps the main checkout archive action available from a cold local branch read', async () => {
+    const baseRepo = makeCandidatesResponse().baseRepo;
+    const session = { ...mockSessions.current[0], worktreePath: null, workingDir: baseRepo };
+    mockSessions.current = [session];
+    const volume = { baseRepo, items: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: false,
+      mainBranch: 'feature', defaultBranch: 'main' };
+    const read = vi.fn().mockResolvedValue(volume);
+    Object.assign(window.electronAPI, { worktreeCleanupCandidatesV3: read, worktreeCheckout: vi.fn() });
+    render(<WorktreeStorageChip baseRepo={baseRepo} isWorktreeSession={false} currentWorktreePath={null}
+      currentSessionId={session.id} isRunning={false} onArchiveSession={vi.fn()} />);
+    await act(async () => {});
+    expect(screen.getByTestId('worktree-storage-footer-archive-btn')).toBeTruthy();
+    expect(read).toHaveBeenCalledExactlyOnceWith({ baseRepo, cacheOnly: true });
+    expect(candidatesMock).not.toHaveBeenCalled();
+    read.mockResolvedValue(null);
+    await act(async () => setDataOwnerGeneration('other-owner-same-repo'));
+    expect(screen.queryByTestId('worktree-storage-footer-archive-btn')).toBeNull();
+  });
+
   it('ignores a closed panel reply after reopening and switching repositories', async () => {
     const firstRepo = makeCandidatesResponse().baseRepo;
     const secondRepo = '/projects/second';

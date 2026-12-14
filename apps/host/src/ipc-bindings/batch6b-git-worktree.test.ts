@@ -180,11 +180,14 @@ test('Host browses a registered local project before its first task, but not an 
 });
 
 test('Host volume, obsolete follow-up and cancellation never spawn a probe process', { timeout: 15_000 }, async t => {
-  const { repo, outside, foreign, invoke } = await fixture(t);
+  const { repo, outside, foreign, invoke, git } = await fixture(t);
+  git('switch', '-c', 'local-feature');
   worktreeProbeMetrics.reset();
   const volume = await invoke('worktree:cleanup-candidates:v2', [{ baseRepo: repo, cacheOnly: true }]);
   assert.equal(volume.status, 200);
   assert.ok(volume.body.result.diskTotalBytes > 0);
+  assert.equal(volume.body.result.mainBranch, 'local-feature');
+  assert.equal(volume.body.result.defaultBranch, 'main');
   assert.equal((await invoke('worktree:cleanup-candidates:v2', [{ baseRepo: outside, cacheOnly: true }])).status, 403);
   assert.equal((await invoke('worktree:cleanup-candidates:v2', [{ baseRepo: foreign, cacheOnly: true }])).status, 403);
   const stopped = await invoke('worktree:storage-overview:v3', [false, true, 'closed-view']);
