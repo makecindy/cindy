@@ -22301,6 +22301,7 @@
       "boundPluginEngineSelectionLocationRecovery": "A automatização não pode ser executada na localização do motor de plugin selecionado. Nas definições de modelo da automatização, escolha um motor num computador compatível.",
       "boundPluginEngineTaskLocationRecovery": "A automatização não pode ser executada na localização do motor de plugin da tarefa associada. Mova o motor da tarefa para um computador compatível ou associe uma tarefa compatível.",
       "boundPluginEngineModelRecovery": "As definições de modelo da automatização não são compatíveis com o motor de plugin da tarefa associada. Configure a automatização para usar o modelo da tarefa.",
+      "sleepCatchUp": "Execução após a suspensão (prevista para {{time}})",
       "queueWaitTimeoutRecovery": "O tempo de espera expirou antes de a mensagem ser enviada. Quando a tarefa de destino estiver livre, escolhe {{action}} para a executar.",
       "prHookStatusOnlyRecovery": "Neste ciclo, apenas o estado do PR foi consultado; o script de pré-verificação não foi executado. É executado quando ocorre a alteração selecionada. Para o executar em todos os ciclos, altere a condição para Atividade.",
       "automationHost": {

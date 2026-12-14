@@ -22042,6 +22042,7 @@
       "boundPluginEngineSelectionLocationRecovery": "The selected plugin engine location cannot run this automation. In the automation’s model settings, choose an engine on a supported computer.",
       "boundPluginEngineTaskLocationRecovery": "The linked session’s plugin engine location cannot run this automation. Move the session’s engine to a supported computer or link a compatible session.",
       "boundPluginEngineModelRecovery": "The automation’s model settings do not match the linked session’s plugin engine. Set the automation to follow the session’s model.",
+      "sleepCatchUp": "Catch-up after sleep (originally scheduled for {{time}})",
       "queueWaitTimeoutRecovery": "Queue wait expired before the prompt was sent. When the target session is idle, choose {{action}} to run it.",
       "prHookStatusOnlyRecovery": "This round only checked PR status; the pre-run script was not executed. It runs when the selected change occurs. To run it every round, change the trigger to Activity.",
       "automationHost": {
