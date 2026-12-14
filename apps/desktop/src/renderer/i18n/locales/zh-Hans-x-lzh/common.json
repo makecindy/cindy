@@ -6551,6 +6551,9 @@
     "collaboration": {
       "loading": "方载协同之设…",
       "title": "协同",
+      "remoteWorkerModel": "远端 Worker 常用模型",
+      "remoteWorkerModelHint": "由此机遣 Worker 至他机，皆先用此模型与推理强度，AI 所遣亦然。供方由彼机择之。",
+      "remoteWorkerModelUnavailable": "彼机不支持此模型或推理强度，请另择。",
       "workerSoftLimit": "Worker 软限",
       "workerSoftLimitHint": "Worker 之数达此阈时，予以软提醒。",
       "workerHardLimit": "Worker 硬限",
@@ -15061,7 +15064,8 @@
       "useAvatar": "用此",
       "liveAvatars": "灵动之象",
       "liveBlackCat": "玄猫极简",
-      "liveBlackCatHint": "随语境实时应答"
+      "liveBlackCatHint": "随语境实时应答",
+      "remoteCreateUnsupported": "「{{device}}」所行 Cindy 版本尚旧，未能遥立同伴，请更版本后再试。"
     },
     "import": {
       "title": "纳同伴",
@@ -15287,7 +15291,16 @@
         "offline": "云端不通，请少顷再试",
         "stillClearing": "云端所存方删，删毕乃启同步",
         "failed": "未能改 {{name}} 之云端同步，请少顷再试"
-      }
+      },
+      "requestRemoteControl": "请开遥驭",
+      "requestRemoteControlPurpose": "自他机直连同伴「{{name}}」",
+      "requestRemoteControlPending": "已致请于「{{device}}」，候彼机允诺…",
+      "requestRemoteControlEnabled": "「{{device}}」已开遥驭，方复连接…",
+      "requestRemoteControlDeclined": "「{{device}}」辞遥驭之请。",
+      "requestRemoteControlExpired": "「{{device}}」久未应允，遥驭未开。",
+      "requestRemoteControlBusy": "「{{device}}」方理他请或方才受请，请少顷再试。",
+      "requestRemoteControlNoResponse": "「{{device}}」未应，或暂不可达，或版本尚旧。",
+      "requestRemoteControlUnavailable": "未能致请于「{{device}}」，请察彼机是否在网。"
     },
     "market": {
       "heading": "访同伴",
@@ -15790,6 +15803,42 @@
       "metaSource": "所出",
       "metaWorkspace": "治所",
       "metaGoal": "所期"
+    },
+    "configSync": {
+      "title": "录「{{name}}」之置",
+      "description": "唯录同伴性情、简介、自修之技与所好之能，不迁主司之机。",
+      "syncToComputer": "录置至他机…",
+      "copyToThisComputer": "录置至此机…",
+      "copyHereShort": "录置至此机",
+      "settingsLocalRow": "录配置至他机",
+      "settingsRemoteRow": "录配置至此机",
+      "targetComputer": "受录之机",
+      "noTargetComputer": "今无他机在网且开遥驭者。",
+      "modeLabel": "受录之法",
+      "modeCreate": "别立新同伴",
+      "modeUpdate": "覆新旧同伴之置",
+      "newBuddyName": "新同伴名",
+      "targetBuddy": "受覆同伴",
+      "confirmOverwrite": "确覆「{{name}}」之简介、性情、肖像、自修之技与所好之能（其谈录、记忆、案牍、模型、权制与讯道皆存如故）。",
+      "scopeIncluded": "所录：性情、简介、用者之情、肖像、自修之技与所好之能。",
+      "scopeExcluded": "不录：谈录、久忆、案牍、讯道所系、凭信与密钥；模型及权制皆循受录之机常例。",
+      "submitCreate": "录为新同伴",
+      "submitUpdate": "确覆其置",
+      "created": "已于「{{device}}」别立同伴「{{name}}」。",
+      "updated": "已更「{{device}}」上「{{name}}」之置。",
+      "openBuddy": "启同伴",
+      "missingCapabilitiesNotice": "受录之机未具所引之能 {{count}} 项（{{items}}），余置已存。",
+      "partialSkillsNotice": "有自修之技 {{count}} 项未能写入。",
+      "errors": {
+        "snapshotMissing": "云间尚无「{{name}}」之全置录影，请令主司之机在网同步或先开遥驭。",
+        "remoteUnsupported": "「{{device}}」所行 Cindy 版本尚旧，未能跨机录置，请更版本后再试。",
+        "remoteOffline": "「{{device}}」已离网，请俟在网后再试。",
+        "remoteControlOff": "「{{device}}」未开遥驭。",
+        "remoteModelUnavailable": "请先于「{{device}}」定可用之常模，再试。",
+        "cindyBlocked": "常设 Cindy 本身不可跨机复录。",
+        "failed": "未能录「{{name}}」之置至「{{device}}」，请再试。",
+        "partialRemoteCreate": "已于「{{device}}」立「{{createdName}}」，然写设未竟。确下项可续更之。"
+      }
     }
   },
   "common": {
@@ -18393,6 +18442,7 @@
       "retryFailed": "暂不能交付，请确认生图之机在线。"
     },
     "failedSamplingAttempt": "此答未竟，所言仅供参酌。",
+    "loadFollowingMessages": "续载后文",
     "jumpToBottom": "至底",
     "prevMessageJump": "至上一问：{{preview}}",
     "askUserQuestion": {
@@ -18675,6 +18725,8 @@
       "gatewayQuotaExhausted": "Cindy AI 余资不足，请储值后续之",
       "viewBalance": "览余资",
       "pluginEngineSignIn": "去登录",
+      "pluginLoginRequired": "{{pluginName}} 须登录。请于法器设置登录后再试。",
+      "openPluginSettings": "启法器设置",
       "viewBalanceTitle": "开「耗用与计费」，览余资并储值",
       "credentialSwitchBusy": "Codex 方行于他差事，暂不能依此差事所择之模型来源而易（须重启共用之 Codex 后台进程）。俟其毕，点「再试」即可。",
       "accountBoundaryPending": "Cindy 方易名籍之态，暂不能始此差事。稍候片刻，点「再试」；若屡见之，请重启 Cindy。",
@@ -21909,6 +21961,7 @@
       "boundPluginEngineSelectionLocationRecovery": "所选法器引擎之所在不可行此自运。宜于自运模型设定中择可用电脑之引擎。",
       "boundPluginEngineTaskLocationRecovery": "所系差事之法器引擎所在不可行此自运。宜移其引擎至可用之电脑，或另系相容差事。",
       "boundPluginEngineModelRecovery": "自运所设模型与所系差事之法器引擎不合。宜设自运循差事之模型。",
+      "sleepCatchUp": "休眠后补行（原定 {{time}}）",
       "queueWaitTimeoutRecovery": "排候逾时，提示词未发。待所系任务闲，按「{{action}}」补行。",
       "prHookStatusOnlyRecovery": "此轮仅核 PR 之态，未行前置检查脚本。遇所选之变方行；欲每轮行之，请改触发之条件为「有变」。",
       "automationHost": {
@@ -24572,7 +24625,6 @@
       "set": "目标已设，自此推进",
       "cleared": "目标已清"
     },
-    "wakeByMessage": "此端尚不可径唤目标。发一言即可续行。",
     "wake": "唤醒目标",
     "networkResumeNotice": "网络已复，续推目标"
   },
@@ -27468,6 +27520,7 @@
       "quotaOf": "额度：{{name}}",
       "managedBy": "今由「{{name}}」常管",
       "detach": "解管",
+      "bindingUnconfirmed": "智能路由之设未明，请于差事中察所用模型。",
       "detached": "已解智能路由常管，仍用今之模型",
       "autoTab": "智能模型",
       "routeDefault": "路定",

@@ -92,7 +92,7 @@ function FailureDiagnosticBlock({ diagnostic }: { diagnostic: BotGroupLocalFailu
     }
   };
   return (
-    <div className="mt-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)] px-2.5 py-2 text-left">
+    <div data-testid="bot-group-failure-diagnostic" className="mt-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-2 text-left">
       <pre className="max-h-32 overflow-y-auto whitespace-pre-wrap break-words font-mono text-11 leading-[1.455] text-[var(--text-primary)]">
         {detailText}
       </pre>
@@ -168,7 +168,7 @@ export function BotGroupInlineFailureNote({
           {valid.map((entry) => {
             const { full } = describe(entry);
             return (
-              <div key={`${entry.executionId}:${entry.epoch}`} className="border-b border-[var(--border-subtle)] pb-2.5 last:border-b-0 last:pb-0">
+              <div key={`${entry.executionId}:${entry.epoch}`} className="border-b border-[var(--border-default)] pb-2.5 last:border-b-0 last:pb-0">
                 <div className="flex items-center gap-1.5 text-12 font-medium text-[var(--text-primary)]">
                   <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-[var(--card-status-error)]" />
                   <span className="min-w-0 truncate">{entry.botName || t('bots.groupChat.failureHint.title')}</span>
