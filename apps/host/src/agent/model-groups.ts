@@ -307,7 +307,8 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       });
     },
     readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
-    readTaskAccount: (sessionId, providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
+    readTaskAccount: (sessionId, providerId, nativeSessionId) =>
+      readSessionBoundSubscriptionAccount(sessionId, providerId, nativeSessionId),
     hasLiveSession: id => ports.hasLiveSession(id),
     rebuildForAccountChange: (id, check) => ports.rebuildForAccountChange(id, check),
     pinLocalSource: (sessionId, { providerId, accountId, ...options }) =>
