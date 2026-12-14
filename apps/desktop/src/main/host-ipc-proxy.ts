@@ -1,3 +1,4 @@
+import { stripWindowMetadata, type HostWindowRoles } from './hostWindowRoleCore.js';
 import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, takeClientDirectorySelections } from './maker-ipc/writableDirectoryPickerGrant.js';
 import { request as requestHttp } from 'undici';
 import { createModelPageConnection } from './plugin-market/modelPageConnection.js';
@@ -52,6 +53,7 @@ export interface HostIpcOwnerView {
 }
 
 export interface HostIpcProxyDeps {
+  readonly windows?: HostWindowRoles;
   readonly documentPolicy?: HostIpcDocumentPolicy;
   readonly reconnectModelStream?: () => void;
   readonly readClientVersion?: () => string;
@@ -92,6 +94,7 @@ interface RegionalLink {
 }
 
 export interface HostIpcProxy {
+  captureWindow?: HostWindowRoles['capture'];
   openRegional?(document: CallerDocument, target: RegionalPushDocumentTarget): Promise<RegionalLink>;
   receiveRegional?(channel: string, envelope: unknown, stamp: unknown): boolean;
   retireDocument?(document: string): void;
@@ -230,6 +233,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     kickRenewal?: () => void;
     regional?: { retire(): void; check(): void; link: RegionalLink };
     validUntil?: number;
+    binding?: ReturnType<HostWindowRoles['open']>;
   };
   const documentLeases = new Map<string, DocumentLease>();
   const connectedLeases = new Map<string, DocumentLease>();
@@ -245,6 +249,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     lease.timer = undefined;
     lease.kickRenewal = undefined;
     leases.delete(id);
+    lease.binding?.stop();
     lease.regional?.retire();
     if (lease.stream && (!lease.ticket || lease.stream.signal.aborted)) return;
     void control(id, lease.instance, lease.owner, { operation, ticket: lease.ticket }, undefined, lease.stream).catch(() => undefined);
@@ -254,6 +259,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     const leases = stream ? connectedLeases : documentLeases;
     const old = leases.get(id);
     if (old?.instance === instance && old.stream === stream && matchesHostIpcOwnerStamp(old.owner, owner)) {
+      old.binding?.check();
       old.kickRenewal?.();
       return old.ready;
     }
@@ -268,9 +274,13 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       }
     };
     const born = Date.now();
-    const opened = control(id, instance, owner, { operation: 'open', born }, signal, stream);
-    const lease: DocumentLease = { instance, owner, stream, ready: opened.then(reply => {
+    const generation = connectionGeneration;
+    const binding = stream && deps.windows?.open(id, signal, stream, owner, born, () =>
+      generation === connectionGeneration && isSameScope() && !deps.isOwnerBoundaryPending?.() && deps.readOwner().canEnterApp);
+    const opened = control(id, instance, owner, { operation: 'open', born, windowBinding: binding?.metadata }, signal, stream);
+    const lease: DocumentLease = { instance, owner, stream, binding, ready: opened.then(reply => {
       assertCurrent();
+      binding?.check();
       const ticket = (reply.body as { result?: unknown } | null)?.result;
       if (reply.status !== 200 || typeof ticket !== 'string') throw createIpcError('PERMISSION_DENIED', 'Host cannot verify the window lifetime');
       lease.ticket = ticket;
@@ -309,6 +319,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
             scheduleRetry(true);
             return;
           }
+          binding?.check();
           const sent = Date.now();
           if (!forced && sent >= validUntil) {
             stopRenewal(false);
@@ -595,7 +606,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         trimmed = [{ ...input, avatar: { ...input.avatar, data: Buffer.from(data).toString('base64') } }, ...trimmed.slice(1)];
       }
     }
-    const wireArgs = trimmed.map((value, index) => {
+    const wireArgs = stripWindowMetadata(trimmed).map((value, index) => {
       const schema = entry.params[index];
       return schema ? encodeNullableUndefined(schema, value) : value;
     });
@@ -623,7 +634,9 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           }, caller.signal, wireArgs[1]);
         }
       }
+      const download = stream && caller?.id ? connectedLeases.get(caller.id)?.binding?.subscribe(entry.channel, wireArgs) : undefined;
       const reply = await post(hostIpcPath(entry.channel), {
+        downloadId: download?.downloadId,
         ...lifetime,
         ...(entry.channel === 'maker:worker:project-context' && caller?.pickedProject ? { pickedProject: caller.pickedProject } : {}),
         args: wireArgs, owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration },
@@ -636,7 +649,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         document: caller,
         focusHeader,
         uiLocale: caller?.paging?.locale ?? (usesGhostDisplayLocale(entry.channel) ? readGhostDisplayLocale(deps.readUiLocale?.()) : undefined),
-      });
+      }).finally(download?.unsubscribe);
       if (stream && (stream.signal.aborted || deps.modelConnection?.() !== stream ||
           deps.isOwnerBoundaryPending?.() || !matchesHostIpcOwnerStamp(owner, deps.readOwner())))
         throw createIpcError(connectedWrite ? 'RESULT_UNKNOWN' : 'OWNER_CHANGED', 'Window connection changed');
@@ -691,6 +704,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     owner: () => { const owner = deps.readOwner(); return owner.canEnterApp ? owner : null; },
   });
   return {
+    captureWindow: deps.windows?.capture,
     receiveRegional(channel, envelope, ownerStamp) {
       const stream = deps.modelConnection?.();
       const value = envelope as { document?: unknown; streamId?: unknown; value?: unknown } | null;
@@ -928,7 +942,7 @@ export function registerHostIpcProxies(input: {
     on?: RawOn;
     removeAllListeners?: (channel: string) => void;
   };
-  readonly proxy: Pick<HostIpcProxy, 'invoke' | 'captureEvent' | 'invalidate' | 'retireDocument'>;
+  readonly proxy: Pick<HostIpcProxy, 'invoke' | 'captureEvent' | 'invalidate' | 'retireDocument' | 'captureWindow'>;
   readonly admit: Readonly<Record<HostIpcSenderKind, (event: IpcMainInvokeEvent | IpcMainEvent) => void>>;
   readonly entries?: readonly HostIpcEntry[];
   readonly observeEvent?: (channel: string, event: IpcMainEvent, args: readonly unknown[]) => void;
@@ -947,8 +961,24 @@ export function registerHostIpcProxies(input: {
     const time = Date.now().toString(16).padStart(12, '0');
     const random = randomUUID();
     const id = time.slice(0, 8) + '-' + time.slice(8) + '-7' + random.slice(15);
-    return { id, abort: new AbortController(), focusGeneration: 0 };
+    const abort = new AbortController();
+    const document: Document = { id, abort, focusGeneration: 0 };
+    abort.signal.addEventListener('abort', () => retire(document), { once: true });
+    return document;
   };
+  function retire(closing: Document) {
+    input.proxy.retireDocument?.(closing.id);
+    if (focusEntry && closing.focusGeneration > 0) {
+      const release = input.proxy.captureEvent(focusEntry, [null], {
+        id: closing.id, signal: new AbortController().signal, focusRelease: closing.focusGeneration + 1,
+      });
+      void release().catch(() => undefined);
+    }
+    if (outboxCommand && closing.outboxOwner) {
+      void input.proxy.invoke(outboxCommand, [{ action: 'release', owner: closing.outboxOwner }],
+        { id: closing.id, signal: new AbortController().signal }).catch(() => undefined);
+    }
+  }
   function currentDocument(sender: IpcMainInvokeEvent['sender']) {
     let document = documents.get(sender);
     if (document) return document;
@@ -957,18 +987,7 @@ export function registerHostIpcProxies(input: {
     const revoke = () => {
       const closing = documents.get(sender);
       if (!closing || closing.abort.signal.aborted) return;
-      input.proxy.retireDocument?.(closing.id);
       closing.abort.abort(createIpcError('CONNECTION_CANCELLED', 'The window document changed'));
-      if (focusEntry && closing.focusGeneration > 0) {
-        const release = input.proxy.captureEvent(focusEntry, [null], {
-          id: closing.id, signal: new AbortController().signal, focusRelease: closing.focusGeneration + 1,
-        });
-        void release().catch(() => undefined);
-      }
-      if (outboxCommand && closing.outboxOwner) {
-        void input.proxy.invoke(outboxCommand, [{ action: 'release', owner: closing.outboxOwner }],
-          { id: closing.id, signal: new AbortController().signal }).catch(() => undefined);
-      }
     };
     sender.once('destroyed', () => { revoke(); documents.delete(sender); });
     sender.on('render-process-gone', revoke);
@@ -1008,6 +1027,7 @@ export function registerHostIpcProxies(input: {
         }
         input.observeEvent?.(entry.channel, event, args);
         const document = currentDocument(event.sender);
+        try { input.proxy.captureWindow?.(event, document); } catch { return; }
         const { id, abort } = document;
         if (abort.signal.aborted) return;
         if (entry.channel === HOST_IPC_FOCUS_CHANNEL) {
@@ -1046,6 +1066,7 @@ export function registerHostIpcProxies(input: {
         throw createIpcError('INVALID_PARAMS', 'Delivery confirmation is unavailable in Host client mode');
       }
       const current = currentDocument(event.sender);
+      input.proxy.captureWindow?.(event, current);
       if (entry === outboxCommand) {
         const command = args[0] as { action?: unknown; owner?: unknown } | undefined;
         if (command?.action === 'claim') current.outboxOwner = command.owner;
