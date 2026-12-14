@@ -66,7 +66,26 @@ export function hookInboxTicket(inbox: TaskInboxIngress, row: InboxIngressRecord
     async claim() {
       const nextReservation = owner ? { owner, token: randomUUID(), sealed: false } : undefined;
       const payload = nextReservation && input ? JSON.stringify({ ...input, target, reservation: nextReservation }) : row.payload;
-      const claimed = await inbox.claim(row, assertAuthorized, payload, target?.inputClientId ? { sessionId: target.sessionId, clientId: target.inputClientId } : undefined);
+      let claimed: boolean;
+      try {
+        claimed = await inbox.claim(row, assertAuthorized, payload, target?.inputClientId ? { sessionId: target.sessionId, clientId: target.inputClientId } : undefined);
+      } catch (error) {
+        if (error instanceof TaskInboxTransitionError && error.committed) {
+          row = { ...row, phase: 'claimed', payload };
+          const { reservation: _reservation, ...pending } = input ?? {};
+          const pendingPayload = input
+            ? JSON.stringify({ ...pending, ...(target ? { target } : {}) })
+            : row.payload;
+          if (await inbox.requeueClaim(row, pendingPayload).catch(() => false)) {
+            row = { ...row, phase: 'pending', payload: pendingPayload };
+            reservation = undefined;
+            sealedByTicket = false;
+          } else if (nextReservation) {
+            reservation = nextReservation;
+          }
+        }
+        throw error;
+      }
       if (claimed) { row = { ...row, phase: 'claimed', payload }; reservation = nextReservation; sealedByTicket = false; }
       return claimed;
     },

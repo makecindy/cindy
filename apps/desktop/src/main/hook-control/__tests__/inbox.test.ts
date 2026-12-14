@@ -31,6 +31,27 @@ describe('hook inbox ticket', () => {
     expect(requeued.target).toEqual({ sessionId: 'task', isNew: false, inputClientId: 'input-unstarted' });
   });
 
+  it('requeues a committed initial claim before surfacing a lost authority', async () => {
+    const { row, payload } = claimedRow(false);
+    const stored = JSON.parse(payload);
+    delete stored.reservation;
+    const pendingPayload = JSON.stringify(stored);
+    row.payload = pendingPayload;
+    row.phase = 'pending';
+    const claim = vi.fn().mockRejectedValueOnce(new TaskInboxTransitionError(true, new Error('connection closed')));
+    const requeueClaim = vi.fn(async (_row: InboxIngressRecord, _payload: string) => true);
+    const ticket = hookInboxTicket(
+      { claim, requeueClaim } as unknown as TaskInboxIngress,
+      row, readHookInput(pendingPayload), () => {}, 'owner-1',
+    );
+
+    await expect(ticket.claim()).rejects.toBeInstanceOf(TaskInboxTransitionError);
+    expect(requeueClaim).toHaveBeenCalledOnce();
+    const requeued = JSON.parse(requeueClaim.mock.calls[0]![1] as string);
+    expect(requeued).not.toHaveProperty('reservation');
+    expect(requeued.target).toEqual({ sessionId: 'task', isNew: false, inputClientId: 'input-unstarted' });
+  });
+
   it('retains a freshly bound target when requeueing an unstarted claim', async () => {
     const input = JSON.parse(serializeHookInput(makeTaskDispatch({
       requestId: 'fresh', externalKey: 'telegram:dm:bot:user:g0', workspace: 'chat', prompt: 'retry me', source: { im: 'telegram' },
