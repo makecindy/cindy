@@ -119,12 +119,25 @@ function forkDbSlimmingUtilityProcess(): DbSlimmingUtilityProcessLike {
 
 export const DB_SLIMMING_SCAN_TIMEOUT_MS = 5 * 60_000;
 
+let activeScan: DbSlimmingUtilityProcessLike | undefined;
+
 export function runDbSlimmingScanInWorker(
   input: DbSlimmingScanRequest,
   fork = forkDbSlimmingUtilityProcess,
 ): Promise<ScanAggregateRow> {
   return new Promise((resolve, reject) => {
+    if (activeScan) {
+      reject(createIpcError('PRECONDITION_FAILED', 'previous database scan has not exited'));
+      return;
+    }
     const child = fork();
+    activeScan = child;
+    const terminate = () => {
+      try {
+        child.kill();
+      } catch {
+      }
+    };
     let sent = false;
     let outcome: ScanAggregateRow | Error | undefined;
     let terminationTimer: ReturnType<typeof setTimeout> | undefined;
@@ -134,22 +147,17 @@ export function runDbSlimmingScanInWorker(
       clearTimeout(timer);
       terminationTimer = setTimeout(() => {
         reject(result instanceof Error ? result : new Error('database scan process did not exit'));
-        try {
-          child.kill();
-        } catch {
-        }
+        terminate();
       }, DB_SLIMMING_WORKER_TERMINATION_TIMEOUT_MS);
       terminationTimer.unref?.();
-      try {
-        child.kill();
-      } catch {
-      }
+      terminate();
     };
     const timer = setTimeout(() => {
       finish(createIpcError('DB_SCAN_TIMEOUT', 'database scan timed out'));
     }, DB_SLIMMING_SCAN_TIMEOUT_MS);
     timer.unref?.();
     child.on('exit', code => {
+      if (activeScan === child) activeScan = undefined;
       clearTimeout(timer);
       if (terminationTimer) clearTimeout(terminationTimer);
       outcome ??= new Error(`database scan process exited with code ${code}`);
@@ -158,7 +166,11 @@ export function runDbSlimmingScanInWorker(
     });
     child.on('error', (...args) => finish(new Error(`database scan process error: ${args.map(String).join(' ')}`)));
     child.on('message', (value: unknown) => {
-      if (outcome || !value || typeof value !== 'object') return;
+      if (outcome) {
+        if (activeScan === child) terminate();
+        return;
+      }
+      if (!value || typeof value !== 'object') return;
       const message = value as DbSlimmingProcessMessage;
       if (message.type === 'ready' && !sent) {
         sent = true;

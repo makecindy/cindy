@@ -72,7 +72,7 @@ describe('runDbSlimmingScanInWorker', () => {
     child.emit('message', { type: 'scan-result', row });
     child.emit('exit', 1);
     await expect(result).rejects.toMatchObject({ code: 'DB_SCAN_TIMEOUT' });
-    expect(child.kill).toHaveBeenCalledOnce();
+    expect(child.kill).toHaveBeenCalledTimes(2);
     const retry = new FakeUtilityProcess();
     const next = runDbSlimmingScanInWorker(input, () => retry);
     retry.emit('message', { type: 'ready' });
@@ -91,6 +91,18 @@ describe('runDbSlimmingScanInWorker', () => {
     vi.advanceTimersByTime(DB_SLIMMING_SCAN_TIMEOUT_MS + DB_SLIMMING_WORKER_TERMINATION_TIMEOUT_MS);
     await expect(pending).rejects.toMatchObject({ code: 'DB_SCAN_TIMEOUT' });
     expect(child.kill).toHaveBeenCalledTimes(2);
+    const retry = new FakeUtilityProcess();
+    const fork = vi.fn(() => retry);
+    await expect(runDbSlimmingScanInWorker(input, fork)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(fork).not.toHaveBeenCalled();
+    child.emit('message', { type: 'scan-result', row });
+    expect(child.kill).toHaveBeenCalledTimes(3);
+    child.emit('exit', 1);
+    const next = runDbSlimmingScanInWorker(input, fork);
+    retry.emit('message', { type: 'ready' });
+    retry.emit('message', { type: 'scan-result', row });
+    retry.emit('exit', 0);
+    await expect(next).resolves.toEqual(row);
     expect(vi.getTimerCount()).toBe(0);
   });
 
