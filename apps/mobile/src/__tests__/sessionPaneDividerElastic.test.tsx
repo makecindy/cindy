@@ -54,7 +54,7 @@ it('clamps the stored width, reports the overshoot and rolls back only an interr
   expect(onResize).toHaveBeenLastCalledWith(300);
   expect(onStretch).toHaveBeenLastCalledWith(-60);
   expect(onSettle).not.toHaveBeenCalled();
-  act(() => state.native.onEnd({ translationX: 200 }));
+  act(() => state.native.onEnd({ translationX: 200 }, true));
   act(() => state.native.onFinalize({}, true));
   expect(onResize).toHaveBeenLastCalledWith(529);
   expect(onStretch).toHaveBeenLastCalledWith(71);
@@ -86,4 +86,17 @@ it('gates new drags against the current animated edge', () => {
   act(() => handlers.onStart());
   act(() => handlers.onUpdate({ translationX: 40 }));
   expect(onResize).toHaveBeenLastCalledWith(440);
+});
+
+it('rolls back a cancelled native pan before settling the elastic edge exactly once', () => {
+  const { onResize, onStretch, onSettle } = setup();
+  const handlers = state.native;
+  act(() => handlers.onStart());
+  act(() => handlers.onUpdate({ translationX: 260 }));
+  expect(onStretch).toHaveBeenLastCalledWith(131);
+  act(() => handlers.onEnd({ translationX: 270 }, false));
+  act(() => handlers.onFinalize({}, false));
+  expect(onResize.mock.calls).toEqual([[529], [400]]);
+  expect(onStretch).toHaveBeenLastCalledWith(0);
+  expect(onSettle).toHaveBeenCalledOnce();
 });
