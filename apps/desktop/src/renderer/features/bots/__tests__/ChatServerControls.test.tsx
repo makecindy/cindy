@@ -21,7 +21,7 @@ import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { botGroupThreadDraftKey } from '../botGroupAttachments';
 import { discardDraft, getAllDraftAttachmentUrls, getDraft, saveDraft } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
-import { flashThreadTarget } from '../BotGroupThreadViews';
+import { BotGroupTopicCardFooter, flashThreadTarget } from '../BotGroupThreadViews';
 import { chatErrorKey } from '../chatError';
 import type { BotGroupDetail, BotGroupMessageView, BotGroupThreadSummary, ChatMaskState } from '../../../../shared/botGroupChat';
 import { shareSelectionStore } from '@/components/chat/shareSelectionStore';
@@ -718,6 +718,45 @@ describe('chat interaction controls', () => {
     expect(screen.getByTestId('bot-group-mentions-unread-dot')).toBeTruthy();
     reopened.rerender(<Tooltip.Provider><Inbox entries={[]} /></Tooltip.Provider>);
     expect(screen.queryByTestId('bot-group-mentions-unread-dot')).toBeNull();
+  });
+
+  it('keeps the mention hint persistent in topic mode until explicitly dismissed and renders mention/unread badges on topic cards', () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const locate = vi.fn();
+    const mentions = [{ messageId: 'topic-m1', threadRootId: 'topic-root', authorName: 'Peer', text: '@我 请确认' }];
+    const view = render(
+      <BotGroupThreadHint groupId="topic-persist-room" threads={[]} openRootId={null} onOpen={vi.fn()}
+        mentions={mentions} onLocateMention={locate} active persistMentionHint />,
+    );
+    expect(screen.getByTestId('group-mention-hint').getAttribute('data-count')).toBe('1');
+    act(() => { vi.advanceTimersByTime(10_000); });
+    expect(screen.getByTestId('group-mention-hint')).toBeTruthy();
+    view.rerender(
+      <Tooltip.Provider>
+        <BotGroupThreadHint groupId="topic-persist-room" threads={[]} openRootId={null} onOpen={vi.fn()}
+          mentions={mentions} onLocateMention={locate} active={false} persistMentionHint />
+      </Tooltip.Provider>,
+    );
+    view.rerender(
+      <Tooltip.Provider>
+        <BotGroupThreadHint groupId="topic-persist-room" threads={[]} openRootId={null} onOpen={vi.fn()}
+          mentions={mentions} onLocateMention={locate} active persistMentionHint />
+      </Tooltip.Provider>,
+    );
+    expect(screen.getByTestId('group-mention-hint')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('group-mention-dismiss'));
+    expect(screen.queryByTestId('group-mention-hint')).toBeNull();
+
+    render(
+      <BotGroupTopicCardFooter
+        message={{ ...message, id: 'topic-root', replyCount: 3, threadUnread: { count: 2, mentioned: true, latest: 9 } }}
+        members={[]}
+        onOpen={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('bot-group-topic-unread-mention').textContent).toContain('bots.groupChat.server.thread.mentionedYou');
+    expect(screen.getByTestId('bot-group-topic-unread-count').textContent).toContain('bots.groupChat.server.thread.newReplies');
   });
 
   it('preserves thread unread in the background and acknowledges on returning to the window', async () => {

@@ -2023,6 +2023,11 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const existing = map.get(m.id);
       if (!existing || (m.revision ?? 0) >= (existing.revision ?? 0)) map.set(m.id, m);
     };
+    const isTopicMode = s.room.chat_mode === 'topic';
+    const isStandaloneTopicRoot = (m: Message) =>
+      !m.threadRootId && !m.deleted && m.origin !== 'system'
+      && !readBotGroupThreadShareCard(m)
+      && !m.content.some(block => block.type === 'card' && block.namespace === 'cindy.plan');
     for (const m of known) {
       if (m.threadRootId) {
         if (m.deleted) {
@@ -2033,7 +2038,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             set.add(ts);
           }
         } else { rootIds.add(m.threadRootId); addReply(m); }
-      } else if (!m.deleted && (m.replyCount ?? 0) > 0) rootIds.add(m.id);
+      } else if (!m.deleted && ((m.replyCount ?? 0) > 0 || (isTopicMode && isStandaloneTopicRoot(m)))) rootIds.add(m.id);
     }
     for (const m of mentionThreadMessages.get(roomId)?.values() ?? []) {
       if (m.threadRootId) { priorityRootIds.add(m.threadRootId); mentionRootIds.add(m.threadRootId); }
@@ -2104,7 +2109,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const liveReplies = repliesByRoot.get(rootId);
       const liveCount = liveReplies?.size ?? 0;
       const cached = cachedEntries[rootId];
-      if (root && (root.replyCount ?? 0) === 0 && liveCount === 0 && !priorityRootIds.has(rootId) && !cached) return false;
+      const hasReplyHint = mentionRootIds.has(rootId)
+        || (root ? (readSeqByRoot.get(rootId) ?? 0n) > BigInt(root.seq) : priorityRootIds.has(rootId));
+      if (root && (root.replyCount ?? 0) === 0 && liveCount === 0 && !hasReplyHint && (!cached || (!cached.dirty && cached.summary.replyCount === 0))) return false;
       if (cached?.dirty) return true;
       if (cached && cached.summary.replyCount > 0 && !cached.summary.lastReply) return true;
       const target = Math.min(Math.max(root?.replyCount ?? 0, cached?.summary.replyCount ?? 0), THREAD_BACKFILL_PAGE_SIZE);
@@ -2154,11 +2161,12 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const root = resolvedRoot ?? undefined;
       const cached = cachedEntries[rootId];
       const replies = [...(repliesByRoot.get(rootId)?.values() ?? [])].sort(compareSeqDesc);
-      if (root && (root.replyCount ?? 0) === 0 && replies.length === 0) continue;
+      if (root && (root.replyCount ?? 0) === 0 && replies.length === 0 && !(isTopicMode && isStandaloneTopicRoot(root))) continue;
+      if (!root && cached && cached.summary.replyCount === 0 && replies.length === 0 && !isTopicMode) continue;
       const unread = threadUnread(rootId, s.messages, reads, s.mentionReadIds);
       const canMerge = !!cached && !cached.dirty && !freshlyHydratedRoots.has(rootId);
       const rootView = root ? messageView(root, s.members) : null;
-      const rootPlainText = root ? threadPreviewText(root) : '';
+      const rootPlainText = root ? (root.title?.trim() || threadPreviewText(root)) : '';
       const rootFallback = root && !rootPlainText ? describeBotGroupThreadRootFallback(root) : null;
       const rootResolved = !!root || (!!cached?.rootResolved && !cached.dirty);
       const rootAuthorBotId = rootView ? rootView.authorBotId : (cached?.summary.rootAuthorBotId ?? null);
@@ -3535,6 +3543,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     api: (...args) => api(...args),
     postMessage: (roomId, body, actorId, guard) =>
       request(`/conversations/${roomId}/messages`, 'POST', body, actorId, false, undefined, undefined, false, guard),
+    postReaction: (roomId, messageId, body, actorId, guard) =>
+      request(`/conversations/${roomId}/messages/${messageId}/reactions`, 'POST', body, actorId, false, undefined, undefined, false, guard),
     changed,
     isHiddenRoom: roomId => personalList.hidden(roomId),
     resolveGroup,
