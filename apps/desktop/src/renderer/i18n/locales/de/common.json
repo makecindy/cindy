@@ -24714,7 +24714,6 @@
       "set": "Ziel festgelegt — wird verfolgt",
       "cleared": "Ziel entfernt"
     },
-    "wakeByMessage": "Dieser Client kann das Ziel nicht direkt wecken. Sende eine Nachricht, um fortzufahren.",
     "wake": "Ziel wecken",
     "networkResumeNotice": "Netzwerk wiederhergestellt — Ziel wird fortgesetzt"
   },
