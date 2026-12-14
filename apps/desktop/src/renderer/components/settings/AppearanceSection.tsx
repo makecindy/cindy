@@ -21,8 +21,6 @@ import { openNewTaskLocalDialogue } from '@/features/cc-agent/lib/newTaskEntry';
 import { prefillThemeCreatorDraft } from '@/lib/themeCreatorDraft';
 import { resolveIsDark, useTheme } from '@/hooks/useTheme';
 import {
-  clampFontSize,
-  clampUiFontSize,
   DEFAULT_CODE_FONT_SIZE,
   DEFAULT_TERMINAL_FONT_SIZE,
   DEFAULT_UI_FONT_SIZE,
@@ -39,6 +37,7 @@ import { isLocalThemeId } from '../../../shared/local-themes';
 import { Button } from '@/components/ui/button';
 import { Tip } from '@/components/ui/tooltip';
 import { Slider } from '@/components/ui/slider';
+import { TrackbarRow } from '@/components/ui/trackbar-row';
 import { extractIpcError } from '@/utils/ipcError';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 import { ChatLayoutSettings } from './ChatLayoutSettings';
@@ -46,11 +45,10 @@ import { DockIconPicker } from './DockIconPicker';
 import { SettingsTextInput } from './SettingsTextInput';
 import { FontFamilyPicker } from './FontFamilyPicker';
 import { LayoutResetControl } from './LayoutResetControl';
-import { SETTINGS_PAGE_TITLE_CLASS, SettingsCard, SettingsField, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
+import { SETTINGS_PAGE_TITLE_CLASS, SettingsBlock, SettingsCard, SettingsField, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { WallpaperSection } from './WallpaperSection';
 import {
   APPEARANCE_LIMITS,
-  clampAppearanceTerminalSize,
   DEFAULT_TERMINAL_FONT_FAMILY,
 } from '../../../shared/appearanceSettings';
 
@@ -311,6 +309,83 @@ function FamilyDropdown({
   );
 }
 
+const FONT_SIZE_SETTINGS = {
+  uiSize: 'fontUiSizeLabel',
+  codeSize: 'fontCodeSizeLabel',
+  terminalSize: 'fontTerminalSizeLabel',
+} as const;
+
+function FontSizeRow({
+  sizeKey,
+  value,
+  onChange,
+  isCustomized,
+  onReset,
+}: {
+  sizeKey: keyof typeof FONT_SIZE_SETTINGS;
+  value: number;
+  onChange: (size: number) => void;
+  isCustomized: boolean;
+  onReset: () => void;
+}) {
+  const { t } = useTranslation();
+  const [draft, setDraft] = useState<string | null>(null);
+  const setting = appearanceSettings[FONT_SIZE_SETTINGS[sizeKey]];
+  const title = t(setting.titleKey);
+  const hintId = setting.targetId + '-hint';
+  const limits = APPEARANCE_LIMITS[sizeKey];
+  const commit = () => {
+    setDraft(null);
+    const next = Number(draft);
+    if (draft?.trim() && Number.isFinite(next)) onChange(next);
+  };
+
+  return (
+    <SettingsBlock id={setting.targetId}>
+      <TrackbarRow
+        label={title}
+        description={t(setting.descriptionKey)}
+        descriptionId={hintId}
+        value={
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <SettingsTextInput
+              data-setting-id={setting.id}
+              type="number"
+              aria-label={title}
+              aria-describedby={hintId}
+              {...limits}
+              step={1}
+              value={draft ?? String(value)}
+              onChange={setDraft}
+              onBlur={commit}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter') return;
+                if (event.currentTarget === document.activeElement) event.currentTarget.blur();
+                else commit();
+              }}
+              size="md"
+              mono
+              className="w-[72px] shrink-0"
+              inputClassName="px-3 text-right"
+            />
+            <DefaultOverrideControls isCustomized={isCustomized} onReset={onReset} />
+          </div>
+        }
+      >
+        <Slider
+          data-setting-id={setting.id}
+          {...limits}
+          step={1}
+          value={[value]}
+          onValueChange={([next]) => onChange(next)}
+          aria-label={t(`settings.appearance.font.${sizeKey}.aria`)}
+          aria-describedby={hintId}
+        />
+      </TrackbarRow>
+    </SettingsBlock>
+  );
+}
+
 export function AppearanceSection() {
   const navigate = useNavigate();
   const { theme, setTheme, familyId, setFamily } = useTheme();
@@ -347,27 +422,12 @@ export function AppearanceSection() {
   const { t } = useTranslation();
   const [creatingTheme, setCreatingTheme] = useState(false);
   const [localThemesVersion, setLocalThemesVersion] = useState(0);
-  const [uiSizeInput, setUiSizeInput] = useState(String(uiSize));
-  const [codeSizeInput, setCodeSizeInput] = useState(String(codeSize));
-  const [terminalSizeInput, setTerminalSizeInput] = useState(String(terminalSize));
   const families = useMemo(() => getThemeFamilies(), [localThemesVersion]);
   const selectedFamily = families.find((f) => f.id === familyId) ?? families[0];
 
   useEffect(() => {
     void refreshLocalThemes();
   }, []);
-
-  useEffect(() => {
-    setUiSizeInput(String(uiSize));
-  }, [uiSize]);
-
-  useEffect(() => {
-    setCodeSizeInput(String(codeSize));
-  }, [codeSize]);
-
-  useEffect(() => {
-    setTerminalSizeInput(String(terminalSize));
-  }, [terminalSize]);
 
   useEffect(
     () =>
@@ -499,42 +559,6 @@ export function AppearanceSection() {
     if (isLocalThemeId(familyId)) setFamily(familyId);
     toast.success(t('settings.appearance.localThemes.refreshed'));
   }, [familyId, setFamily, t]);
-
-  const commitCodeSizeInput = useCallback(() => {
-    const trimmed = codeSizeInput.trim();
-    const next = Number(codeSizeInput);
-    if (trimmed !== '' && Number.isFinite(next)) {
-      const normalized = clampFontSize(next);
-      setCodeSize(normalized);
-      setCodeSizeInput(String(normalized));
-      return;
-    }
-    setCodeSizeInput(String(codeSize));
-  }, [codeSize, codeSizeInput, setCodeSize]);
-
-  const commitTerminalSizeInput = useCallback(() => {
-    const trimmed = terminalSizeInput.trim();
-    const next = Number(terminalSizeInput);
-    if (trimmed !== '' && Number.isFinite(next)) {
-      const normalized = clampAppearanceTerminalSize(next);
-      setTerminalSize(normalized);
-      setTerminalSizeInput(String(normalized));
-      return;
-    }
-    setTerminalSizeInput(String(terminalSize));
-  }, [terminalSize, terminalSizeInput, setTerminalSize]);
-
-  const commitUiSizeInput = useCallback(() => {
-    const trimmed = uiSizeInput.trim();
-    const next = Number(uiSizeInput);
-    if (trimmed !== '' && Number.isFinite(next)) {
-      const normalized = clampUiFontSize(next);
-      setUiSize(normalized);
-      setUiSizeInput(String(normalized));
-      return;
-    }
-    setUiSizeInput(String(uiSize));
-  }, [uiSize, uiSizeInput, setUiSize]);
 
   const lightPalette = modePalette(resolveFamilyVariant(selectedFamily.id, 'light').theme);
   const darkPalette = modePalette(resolveFamilyVariant(selectedFamily.id, 'dark').theme);
@@ -739,44 +763,13 @@ export function AppearanceSection() {
               />
             </SettingsField>
 
-            <SettingsField
-              title={<span id={appearanceSettings.fontUiSizeLabel.targetId}>{t(appearanceSettings.fontUiSizeLabel.titleKey)}</span>}
-              hint={t(appearanceSettings.fontUiSizeLabel.descriptionKey)}
-              action={<DefaultOverrideControls isCustomized={customized('uiSize', uiSize !== DEFAULT_UI_FONT_SIZE)} onReset={resetUiSize} />}
-            >
-              <div className="flex items-center gap-3">
-                <Slider data-setting-id={appearanceSettings.fontUiSizeLabel.id}
-                  min={12}
-                  max={24}
-                  step={1}
-                  value={[uiSize]}
-                  onValueChange={([next]) => {
-                    if (typeof next === 'number') setUiSize(next);
-                  }}
-                  aria-label={t('settings.appearance.font.uiSize.aria')}
-                />
-                <SettingsTextInput data-setting-id={appearanceSettings.fontUiSizeLabel.id}
-                  type="number"
-                  aria-label={t(appearanceSettings.fontUiSizeLabel.titleKey)}
-                  min={12}
-                  max={24}
-                  step={1}
-                  value={uiSizeInput}
-                  onChange={setUiSizeInput}
-                  onBlur={commitUiSizeInput}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      commitUiSizeInput();
-                      e.currentTarget.blur();
-                    }
-                  }}
-                  size="md"
-                  mono
-                  className="w-[72px] shrink-0"
-                  inputClassName="px-3 text-right"
-                />
-              </div>
-            </SettingsField>
+            <FontSizeRow
+              sizeKey="uiSize"
+              value={uiSize}
+              onChange={setUiSize}
+              isCustomized={customized('uiSize', uiSize !== DEFAULT_UI_FONT_SIZE)}
+              onReset={resetUiSize}
+            />
 
             <SettingsField
               id={appearanceSettings.fontCodeFamilyLabel.targetId}
@@ -795,44 +788,13 @@ export function AppearanceSection() {
               />
             </SettingsField>
 
-            <SettingsField
-              title={<span id={appearanceSettings.fontCodeSizeLabel.targetId}>{t(appearanceSettings.fontCodeSizeLabel.titleKey)}</span>}
-              hint={t(appearanceSettings.fontCodeSizeLabel.descriptionKey)}
-              action={<DefaultOverrideControls isCustomized={customized('codeSize', codeSize !== DEFAULT_CODE_FONT_SIZE)} onReset={resetCodeSize} />}
-            >
-              <div className="flex items-center gap-3">
-                <Slider data-setting-id={appearanceSettings.fontCodeSizeLabel.id}
-                  min={10}
-                  max={24}
-                  step={1}
-                  value={[codeSize]}
-                  onValueChange={([next]) => {
-                    if (typeof next === 'number') setCodeSize(next);
-                  }}
-                  aria-label={t('settings.appearance.font.codeSize.aria')}
-                />
-                <SettingsTextInput data-setting-id={appearanceSettings.fontCodeSizeLabel.id}
-                  type="number"
-                  aria-label={t(appearanceSettings.fontCodeSizeLabel.titleKey)}
-                  min={10}
-                  max={24}
-                  step={1}
-                  value={codeSizeInput}
-                  onChange={setCodeSizeInput}
-                  onBlur={commitCodeSizeInput}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      commitCodeSizeInput();
-                      e.currentTarget.blur();
-                    }
-                  }}
-                  size="md"
-                  mono
-                  className="w-[72px] shrink-0"
-                  inputClassName="px-3 text-right"
-                />
-              </div>
-            </SettingsField>
+            <FontSizeRow
+              sizeKey="codeSize"
+              value={codeSize}
+              onChange={setCodeSize}
+              isCustomized={customized('codeSize', codeSize !== DEFAULT_CODE_FONT_SIZE)}
+              onReset={resetCodeSize}
+            />
 
             <SettingsField
               id={appearanceSettings.fontTerminalFamilyLabel.targetId}
@@ -850,44 +812,13 @@ export function AppearanceSection() {
               />
             </SettingsField>
 
-            <SettingsField
-              title={<span id={appearanceSettings.fontTerminalSizeLabel.targetId}>{t(appearanceSettings.fontTerminalSizeLabel.titleKey)}</span>}
-              hint={t(appearanceSettings.fontTerminalSizeLabel.descriptionKey)}
-              action={<DefaultOverrideControls isCustomized={customized('terminalSize', terminalSize !== DEFAULT_TERMINAL_FONT_SIZE)} onReset={resetTerminalSize} />}
-            >
-              <div className="flex items-center gap-3">
-                <Slider data-setting-id={appearanceSettings.fontTerminalSizeLabel.id}
-                  min={APPEARANCE_LIMITS.terminalSize.min}
-                  max={APPEARANCE_LIMITS.terminalSize.max}
-                  step={1}
-                  value={[terminalSize]}
-                  onValueChange={([next]) => {
-                    if (typeof next === 'number') setTerminalSize(next);
-                  }}
-                  aria-label={t('settings.appearance.font.terminalSize.aria')}
-                />
-                <SettingsTextInput data-setting-id={appearanceSettings.fontTerminalSizeLabel.id}
-                  type="number"
-                  aria-label={t(appearanceSettings.fontTerminalSizeLabel.titleKey)}
-                  min={APPEARANCE_LIMITS.terminalSize.min}
-                  max={APPEARANCE_LIMITS.terminalSize.max}
-                  step={1}
-                  value={terminalSizeInput}
-                  onChange={setTerminalSizeInput}
-                  onBlur={commitTerminalSizeInput}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      commitTerminalSizeInput();
-                      e.currentTarget.blur();
-                    }
-                  }}
-                  size="md"
-                  mono
-                  className="w-[72px] shrink-0"
-                  inputClassName="px-3 text-right"
-                />
-              </div>
-            </SettingsField>
+            <FontSizeRow
+              sizeKey="terminalSize"
+              value={terminalSize}
+              onChange={setTerminalSize}
+              isCustomized={customized('terminalSize', terminalSize !== DEFAULT_TERMINAL_FONT_SIZE)}
+              onReset={resetTerminalSize}
+            />
           </SettingsCard>
         </SettingsSection>
 
