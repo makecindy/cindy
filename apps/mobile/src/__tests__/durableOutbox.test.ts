@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { editedMaintenanceDraft, isMaintenanceDraft, maintenanceDraftText } from '../session/maintenanceOutboxDraft';
 import { DeviceLinkError } from '@cindy/device-link';
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   classifyOutboxCreationFailure,
   describeOutboxEnqueueRefusal,
@@ -37,10 +37,12 @@ import {
   type OutboxStorage,
 } from "../session/durableOutbox";
 import { localNetworkStore } from '@/device-link/localNetworkStatus';
+import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
+import { resetComposerPluginConnection } from '../session/remoteComposerPlugins';
 import {
   canConnectOutboxPeer, captureOutboxProjectionGuard, createOutboxSessionAccess,
-  outboxNeedsReconciliation, subscribeOutboxNetwork,
+  outboxNeedsReconciliation, subscribeOutboxNetwork, type OutboxSessionAccessDeps,
 } from '../session/mobileOutboxSessionAdapter';
 import { createMobileOutboxCreationHandlers } from '../session/mobileOutboxCreation';
 import {
@@ -232,7 +234,9 @@ describe('ordinary foreground sends on Android Wi-Fi without verified internet',
   const wifi = { type: 'WIFI', isConnected: true, isInternetReachable: false };
   afterEach(() => localNetworkStore.update());
 
-  async function foregroundOutbox() {
+  async function foregroundOutbox(
+    invoke: OutboxSessionAccessDeps['invoke'] = async () => { throw new Error('unexpected invoke'); },
+  ) {
     const { store, deps } = await setup();
     const record = { ...message(), clearBoundaryMs: null };
     await store.add(record);
@@ -251,7 +255,7 @@ describe('ordinary foreground sends on Android Wi-Fi without verified internet',
     const access = createOutboxSessionAccess({
       getSessions: () => [{ id: record.item.sessionId, deviceLinkDeviceId: record.deviceId, source: 'cc' }],
       getRecords: store.getSnapshot, isCurrent: deps.isCurrent, guard: () => {},
-      invoke: async () => { throw new Error('unexpected invoke'); },
+      invoke,
       readSession: async () => { throw new Error('unexpected session read'); },
       isForeground: () => route.active, canContinueInBackground: () => true,
       isCreationHeld: () => false, hasCreationTask: () => false,
@@ -351,6 +355,47 @@ describe('ordinary foreground sends on Android Wi-Fi without verified internet',
     expect(store.getSnapshot()[0]).toMatchObject({ state: 'confirming', enqueueStarted: true });
     expect(deps.history).not.toHaveBeenCalled();
   });
+
+  it.each(['ghosts:composer-list', 'maker:input:enqueue'])(
+    'tracks only the legacy message write when the link changes during %s',
+    async (interrupted) => {
+      localNetworkStore.update(wifi);
+      const invoke = vi.fn<OutboxSessionAccessDeps['invoke']>();
+      const { delivery, store, deps, route, access, live, record } = await foregroundOutbox(invoke);
+      resetComposerPluginConnection(record.deviceId);
+      onTestFinished(() => resetComposerPluginConnection(record.deviceId));
+      await store.update(record, { item: { ...record.item, text: '$art cat' } });
+      const legacy = { ...live, inputDeliveryVersion: undefined };
+      deps.projection.mockResolvedValue(legacy);
+      const writes: string[] = [];
+      invoke.mockImplementation(async (_device, channel, args, options) => {
+        options.preSend();
+        options.onRequestWritten?.();
+        if (channel === interrupted && route.generation === 1) route.generation++;
+        if (channel === 'ghosts:composer-list') return [];
+        if (channel !== 'maker:input:enqueue') throw new Error('unexpected invoke');
+        writes.push((args?.[1] as QueuedRemoteMessage).clientId);
+        return legacy;
+      });
+      const runner = createDurableOutboxDelivery({
+        ...delivery,
+        enqueue: (row, preSend, onRequestWritten) => createMobileMakerTransport({
+          deviceId: row.deviceId, invoke: access.invokeOwned(row, { preSend, onRequestWritten }),
+        }).input.enqueue(row.item.sessionId, row.prepared!),
+      });
+      await runner.run();
+      expect(invoke.mock.calls[0][1]).toBe('ghosts:composer-list');
+      const sent = interrupted === 'maker:input:enqueue';
+      expect(writes).toEqual(sent ? [record.item.clientId] : []);
+      expect(store.getSnapshot()[0]).toMatchObject({ state: sent ? 'confirming' : 'queued', enqueueStarted: sent });
+      runner.wake();
+      await runner.run();
+      runner.wake();
+      await runner.run();
+      expect(writes).toEqual([record.item.clientId]);
+      expect(store.getSnapshot()[0].historyConfirmation).toBe('unconfirmed');
+    },
+  );
 
   it.each([1, undefined] as const)('waits for an expired send queue link to recover with delivery version %s', async (version) => {
     localNetworkStore.update(wifi);

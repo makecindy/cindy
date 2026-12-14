@@ -202,6 +202,7 @@ export function createOutboxSessionAccess(deps: OutboxSessionAccessDeps) {
       const result = await deps.invoke(deviceId, channel, args, {
         ...options,
         preSend: guardRecord,
+        onRequestWritten: channel === 'maker:input:enqueue' ? options?.onRequestWritten : undefined,
       });
       guardRecord();
       return result as never;
