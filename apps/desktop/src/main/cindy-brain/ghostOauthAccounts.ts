@@ -696,9 +696,11 @@ export class GhostOauthAccountManager {
   ): Promise<void> {
     const read = this.deps.vault.readStrict ?? this.deps.vault.read;
     const readForUninstall = to === null ? this.deps.vault.readForUninstall : undefined;
+    const accountsSuffix = accountsKey('');
     for (const target of targets) {
       for (const key of target.keys) {
-        if (!key.endsWith(accountsKey(''))) continue;
+        if (!key.endsWith(accountsSuffix)) continue;
+        const secretKey = key.slice(0, -accountsSuffix.length);
         try {
           if (!parseManifest(read(target.instanceKey, key)).accounts.some(row => row.reused?.instanceKey === from)) continue;
         } catch (error) {
@@ -712,7 +714,7 @@ export class GhostOauthAccountManager {
           const next = { ...manifest, accounts,
             defaultAccountId: accounts.some(row => row.id === manifest.defaultAccountId)
               ? manifest.defaultAccountId
-              : (accounts.find(row => !row.reused && row.status === 'connected')?.id ?? accounts[0]?.id ?? null) };
+              : (accounts.find(row => this.isRowConnected(target.instanceKey, secretKey, row))?.id ?? accounts[0]?.id ?? null) };
           if (!this.deps.vault.store(target.instanceKey, key, JSON.stringify(next))) throw new Error('VAULT_WRITE_FAILED');
         });
       }
@@ -1141,6 +1143,9 @@ export class GhostOauthAccountManager {
         throw new Error('OAUTH_ACCOUNT_CHANGED');
       }
     };
+    if (row.status !== 'connected') {
+      this.tokenCache.delete(key);
+    }
     const cached = this.tokenCache.get(key);
     if (cached && (cached.expiresAt === null || cached.expiresAt > Date.now())) {
       return { ok: true, accessToken: cached.accessToken, accountId: resolvedId, assertCurrent };

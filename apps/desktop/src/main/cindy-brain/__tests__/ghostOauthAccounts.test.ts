@@ -3339,4 +3339,96 @@ describe('expired default account promotion and fail-closed diagnostics (#14555)
       otherConnectedCount: 1,
     });
   });
+
+  it('relocateSourceReferences selects a remaining connected reused account over expired owned or expired reused rows', async () => {
+    const consumer = 'consumer-ghost';
+    const deletedSource = 'deleted-source';
+    const expiredSource = 'expired-source';
+    const healthySource = 'healthy-source';
+    const decl: GhostOauthDecl = { ...DECL };
+    const makeManifest = (id: string, name: string): GhostManifest => ({
+      schemaVersion: 2,
+      id,
+      name,
+      version: '1.0.0',
+      kind: 'chip',
+      entry: 'main.js',
+      tools: [],
+      network: {
+        hosts: ['api.example.com'],
+        secrets: [{ key: KEY, label: 'Account', source: 'oauth', inject: { header: 'Authorization', format: 'Bearer {value}' }, oauth: decl }],
+      },
+    });
+    const vault = memoryVault();
+    for (const id of [consumer, deletedSource, expiredSource, healthySource]) {
+      vault.store(id, `${KEY}-client-id`, 'cid');
+    }
+    vault.store(expiredSource, `${KEY}-accounts`, JSON.stringify({
+      defaultAccountId: 'src-expired-acc',
+      accounts: [{ id: 'src-expired-acc', label: 'expired-src@example.com', status: 'expired', createdAt: 1 }],
+    }));
+    vault.store(healthySource, `${KEY}-accounts`, JSON.stringify({
+      defaultAccountId: 'src-live-acc',
+      accounts: [{ id: 'src-live-acc', label: 'live-src@example.com', status: 'connected', createdAt: 1 }],
+    }));
+    vault.store(healthySource, `${KEY}-rt-src-live-acc`, 'rt-live-src');
+    vault.store(consumer, `${KEY}-accounts`, JSON.stringify({
+      defaultAccountId: 'reused-deleted-default',
+      accounts: [
+        { id: 'own-expired', label: 'own-expired@example.com', status: 'expired', createdAt: 1 },
+        {
+          id: 'reused-expired',
+          label: 'expired-src@example.com',
+          status: 'connected',
+          createdAt: 2,
+          reused: { instanceKey: expiredSource, secretKey: KEY, accountId: 'src-expired-acc' },
+        },
+        {
+          id: 'reused-live',
+          label: 'live-src@example.com',
+          status: 'connected',
+          createdAt: 3,
+          reused: { instanceKey: healthySource, secretKey: KEY, accountId: 'src-live-acc' },
+        },
+        {
+          id: 'reused-deleted-default',
+          label: 'deleted-src@example.com',
+          status: 'connected',
+          createdAt: 4,
+          reused: { instanceKey: deletedSource, secretKey: KEY, accountId: 'src-deleted-acc' },
+        },
+      ],
+    }));
+
+    const sources = new Map([
+      [consumer, { instanceKey: consumer, name: 'Consumer', manifest: makeManifest(consumer, 'Consumer') }],
+      [expiredSource, { instanceKey: expiredSource, name: 'Expired Source', manifest: makeManifest(expiredSource, 'Expired Source') }],
+      [healthySource, { instanceKey: healthySource, name: 'Healthy Source', manifest: makeManifest(healthySource, 'Healthy Source') }],
+    ]);
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse({ access_token: 'at-reused-live', expires_in: 3600 }),
+    );
+    const mgr = new GhostOauthAccountManager({
+      vault,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      openExternal: vi.fn(),
+      connectionSource: (id) => sources.get(id) ?? null,
+    });
+
+    await mgr.relocateSourceReferences(deletedSource, null, [
+      { instanceKey: consumer, keys: [`${KEY}-accounts`] },
+    ]);
+
+    const accounts = mgr.listAccounts(consumer, KEY, decl);
+    expect(accounts.map((a) => a.id)).toEqual(['own-expired', 'reused-expired', 'reused-live']);
+    expect(accounts.find((a) => a.id === 'reused-live')?.isDefault).toBe(true);
+    expect(accounts.find((a) => a.id === 'own-expired')?.isDefault).toBe(false);
+    expect(accounts.find((a) => a.id === 'reused-expired')?.isDefault).toBe(false);
+
+    await expect(mgr.getFreshAccessToken(consumer, KEY, decl)).resolves.toMatchObject({
+      ok: true,
+      accessToken: 'at-reused-live',
+      accountId: 'reused-live',
+    });
+  });
 });
