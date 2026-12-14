@@ -10422,7 +10422,7 @@ async function initializeReadyDesktop(): Promise<void> {
     requestWorktreeRecycle,
     lookupSessionWorktreeBinding: (sessionId) => worktreeStore.get(sessionId)?.path ?? null,
     localPluginWorktrees: {
-      create: (request, assertCurrent) => {
+      create: (request, assertCurrent, onProgress) => {
         if (worktreeStore.get(request.sessionId)) {
           throwIpcError('PRECONDITION_FAILED', 'The task already has a worktree');
         }
@@ -10432,6 +10432,7 @@ async function initializeReadyDesktop(): Promise<void> {
           refreshDefaultSource: true,
           deferDbSync: true,
           assertCurrent,
+          ...(onProgress ? { onProgress } : {}),
         });
       },
       discard: (sessionId, managedPath, canRemove) =>
