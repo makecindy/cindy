@@ -420,7 +420,7 @@ function credentialFingerprint(key: string): string {
     credentialFingerprints.set(key, cached);
     return cached;
   }
-  const fingerprint = scryptSync(key, CREDENTIAL_FINGERPRINT_SALT, 16).toString('hex');
+  const fingerprint = scryptSync(key, CREDENTIAL_FINGERPRINT_SALT, 16, { N: 1024, r: 8, p: 1 }).toString('hex');
   credentialFingerprints.set(key, fingerprint);
   if (credentialFingerprints.size > MAX_CACHE_ENTRIES) {
     const oldest = credentialFingerprints.keys().next().value;
