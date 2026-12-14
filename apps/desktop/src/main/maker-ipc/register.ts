@@ -14354,6 +14354,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (override) await scheduledModelScope.begin(sessionId);
     else await scheduledModelScope.restoreBeforeSend(sessionId);
   };
+  const applyScheduledProfileUnderLock = (id: string, sel: ScheduledModelSelection, sig?: AbortSignal, assertCurrent?: () => void) =>
+    applyScheduledProfile(id, sel, sig, assertCurrent);
   applyScheduledModelSelectionUnderLockHolder = (sessionId, selection, signal, assertModelCurrent) =>
     runScheduledModelSelectionUnderLock(sessionId, selection, {
       takeOverVisibleSession: (id) => takeOverLocalAgentVisibleSession(id, true),
@@ -14364,7 +14366,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       applyPendingAgentSwitchIfIdle: (id, sig) => applyPendingAgentSwitchIfIdle(agentSwitchDeps, id, { bootstrapAfterSwitch: true, signal: sig, scheduled: true }),
       replayPendingContextWindowBudget: (id) => replayPendingSessionContextWindowBudgetUnderLock(id),
       beginScheduledModelScope: (id) => scheduledModelScope.begin(id),
-      applyScheduledProfile: (id, sel, sig, assertCurrent) => applyScheduledProfile(id, sel, sig, assertCurrent),
+      applyScheduledProfile: applyScheduledProfileUnderLock,
       runProviderGroupBeforeSend: (id, sig) => runProviderGroupBeforeSend({ providerGroupService, sessionId: id, signal: sig, scheduled: true, log }),
       prepareUnhealthySessionForSend,
       readSessionRouteSnapshot: async (id) => {
