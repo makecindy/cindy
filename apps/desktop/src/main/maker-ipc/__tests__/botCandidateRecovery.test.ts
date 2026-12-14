@@ -748,6 +748,18 @@ describe('model group failure handling', () => {
     expect(h.resume).toHaveBeenCalledTimes(5);
   });
 
+  it('keeps malformed tool markup on the existing non-model-group retry budget', async () => {
+    const h = harness(false);
+    const signals = malformedToolMarkup;
+    expect(isBotCandidateUnavailable(signals)).toBe(false);
+    expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(true);
+    expect(h.onResumableTurnError('s', signals, h.item)).toMatchObject({
+      recoveryAction: 'retry', attempt: 1, maxAttempts: 5,
+    });
+    await h.run();
+    expect(h.resume).toHaveBeenCalledWith('s', 1);
+  });
+
   it('gives the same source a fresh retry after substantive output', async () => {
     const h = groupHarness();
     const signals = { errorStatus: 503 };
@@ -903,18 +915,6 @@ describe('model group failure handling', () => {
     expect(isInterruptedTurnError(signals)).toBe(true);
     expect(await h.fail(signals)).toBeNull();
     expect(h.resume).not.toHaveBeenCalled();
-  });
-
-  it('keeps malformed tool markup on the existing non-model-group retry budget', async () => {
-    const h = harness(false);
-    const signals = malformedToolMarkup;
-    expect(isBotCandidateUnavailable(signals)).toBe(false);
-    expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(true);
-    expect(h.onResumableTurnError('s', signals, h.item)).toMatchObject({
-      recoveryAction: 'retry', attempt: 1, maxAttempts: 5,
-    });
-    await h.run();
-    expect(h.resume).toHaveBeenCalledWith('s', 1);
   });
 
   it.each(['switched', 'unchanged', 'exhausted'] as const)('requires a new source for a confirmed Codex request budget error when fallback is %s', async outcome => {
