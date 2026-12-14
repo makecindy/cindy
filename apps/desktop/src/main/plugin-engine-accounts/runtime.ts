@@ -1045,6 +1045,8 @@ export async function acquirePluginEngineAccount(
     binding = undefined;
   } else if (bindings.some(entry => entry?.accountId !== binding?.accountId)) {
     throw new Error('The task subscription account changed');
+  } else if (!binding && options.resuming && keys.some(key => key.startsWith('native:'))) {
+    binding = { accountId: 'default', via: providerId };
   }
   const pool = effectivePluginEnginePool(engineKey);
   if (binding && (binding.via ?? pluginEngineProviderId(engineKey)) !== providerId
