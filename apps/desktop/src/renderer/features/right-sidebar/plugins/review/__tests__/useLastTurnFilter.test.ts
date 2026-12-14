@@ -267,13 +267,13 @@ describe('useLastTurnFilter subscriptions', () => {
     const firstUser = msg({ clientId: 'u1', role: 'user', content: 'old turn' });
     const realUser = msg({ clientId: 'u2', role: 'user', content: 'run script' });
     const steerUser = msg({ clientId: 'u3', role: 'user', content: 'steer', delivery: 'steer' });
-    const syntheticUser = msg({ clientId: 'u4', role: 'user', content: 'synthetic', isSyntheticTrigger: true });
+    const continuation = msg({ clientId: 'u4', role: 'user', isSyntheticTrigger: true, isContinuationTrigger: true });
     const edit = msg({
       role: 'tool_use',
       toolName: 'Write',
       toolInput: { file_path: '/repo/tool-only.ts' },
     });
-    chat.snapshot = { messages: [firstUser, realUser, edit, steerUser, syntheticUser] };
+    chat.snapshot = { messages: [firstUser, realUser, edit, steerUser, continuation] };
     chat.changeSets = [
       mkChangeSet('cs-old', 'u1', '/repo', [
         { id: 'f0', path: 'ignored-old.ts', oldPath: null, status: 'modified', additions: 1, deletions: 0 },
@@ -297,20 +297,40 @@ describe('useLastTurnFilter subscriptions', () => {
     ]);
   });
 
+  const edit = (path: string) => msg({ role: 'tool_use', toolName: 'Write', toolInput: { file_path: path } });
+  const captured = (id: string) => mkChangeSet(id, id, '/repo', [
+    { id, path: id + '.ts', oldPath: null, status: 'modified', additions: 1, deletions: 0 },
+  ]);
+
+  it('starts each routine with its own edits and captures while keeping its continuations', () => {
+    const routine = (clientId: string) => msg({
+      role: 'user', clientId, isSyntheticTrigger: true, isContinuationTrigger: false,
+    });
+    const messages = [
+      msg({ role: 'user', clientId: 'manual' }), edit('manual-tool.ts'),
+      routine('first'), edit('first-tool.ts'),
+      routine('second'), edit('second-tool.ts'),
+      msg({ role: 'user', clientId: 'resume', systemCardType: 'auto-resume', isSyntheticTrigger: true }),
+    ];
+    chat.changeSets = ['manual', 'first', 'second', 'resume'].map(captured);
+    chat.snapshot = { messages };
+    const view = renderHook(() => useLastTurnFilter('session-1', '/repo'));
+    expect([...view.result.current.paths].sort()).toEqual(['resume.ts', 'second-tool.ts', 'second.ts']);
+    expect(wasFileChangedInLastTurn(messages, '/repo', '/repo/first-tool.ts')).toBe(false);
+    publish([...messages, routine('third')]);
+    expect(view.result.current.paths.size).toBe(0);
+  });
+
   it.each([true, false])('keeps queued batch paths with the head loaded: %s', (headLoaded) => {
     const row = (clientId: string) => msg({
       role: 'user', delivery: 'turn', clientId, queuedBatchHeadClientId: 'head',
     });
-    const edit = (path: string) => msg({ role: 'tool_use', toolName: 'Write', toolInput: { file_path: path } });
-    const captured = (id: string) => mkChangeSet(id, id, '/repo', [
-      { id, path: id + '.ts', oldPath: null, status: 'modified', additions: 1, deletions: 0 },
-    ]);
     chat.changeSets = [captured('old'), captured('head'), captured('resume')];
     const messages = [
       msg({ role: 'user', clientId: 'old' }), edit('old-tool.ts'),
       ...(headLoaded ? [row('head')] : []),
       row('second'), edit('batch-tool.ts'), row('third'),
-      msg({ role: 'user', isSyntheticTrigger: true, clientId: 'resume' }),
+      msg({ role: 'user', isSyntheticTrigger: true, isContinuationTrigger: true, clientId: 'resume' }),
     ];
     chat.snapshot = { messages };
     const view = renderHook(() => useLastTurnFilter('session-1', '/repo'));

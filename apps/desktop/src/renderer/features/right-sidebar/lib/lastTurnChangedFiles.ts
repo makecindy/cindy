@@ -1,3 +1,5 @@
+import { isSteerUserRow } from '@cindy/maker-shared/message-render';
+import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
 import type { ChatMessage } from '@/lib/makerChatStore';
 
@@ -103,7 +105,7 @@ function lastTurnStart(messages: readonly ChatMessage[]): number {
   let anchor: string | undefined;
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
-    if (message.role !== 'user' || message.delivery === 'steer' || message.isSyntheticTrigger) continue;
+    if (message.role !== 'user' || isSteerUserRow(message) || isContinuationMessage(message)) continue;
     const id = turnAnchor(message);
     if (anchor !== undefined && id !== anchor) break;
     start = i;
