@@ -85,7 +85,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const resource = { ref: { collectionId: 'teammates', kind: 'bot', id: 'bot' }, display: { title: 'Cindy' }, links: [], revision: 'v1' };
 const panel = { id: 'profile', values: { name: 'Cindy' }, action: { id: 'grant', label: 'Save', fields: [{ id: 'name', label: 'Name', kind: 'text' }] } };
 let root: Root | undefined;
-async function render() { root ??= createRoot(document.createElement('div')); await act(async () => root!.render(createElement(CompanionProfileSheet, { visible: true, resource, collectionId: 'teammates', deviceId: 'host', deviceName: 'Mac', online: true, onClose: h.close, onClosed: h.closed, onDeleted: h.deleted, onOpenSearch() {} }))); }
+async function render(online = true) { root ??= createRoot(document.createElement('div')); await act(async () => root!.render(createElement(CompanionProfileSheet, { visible: true, resource, collectionId: 'teammates', deviceId: 'host', deviceName: 'Mac', online, onClose: h.close, onClosed: h.closed, onDeleted: h.deleted, onOpenSearch() {} }))); }
 beforeEach(() => { vi.clearAllMocks(); h.account = 1; h.read.mockResolvedValue({ resource, panels: [panel, { ...panel, id: 'models', values: { modelChain: '[]', followsDefault: false }, action: { id: 'model-grant', fields: [{ id: 'modelChain', kind: 'multiline' }, { id: 'followsDefault', kind: 'toggle' }] } }] }); h.invoke.mockResolvedValue({ effects: [] }); });
 afterEach(() => { act(() => root?.unmount()); root = undefined; });
 it('keeps the draft and page when saving during dismissal fails', async () => {
@@ -444,6 +444,73 @@ it('offers the conflict choice when an editor save is stale, instead of failing 
   expect(h.read.mock.calls.length).toBe(reads + 1);
   expect(h.view.conflict).toBe(true); expect(h.view.error).toBe(false);
   expect(h.view.values.body).toBe('My edit');
+});
+
+it('does not show a closed nested settings retry error on the parent screen', async () => {
+  const editorResource = { ...resource, ref: { ...resource.ref, id: 'settings:bot/project' } };
+  await render();
+  h.read.mockResolvedValueOnce({ resource: editorResource, panels: [{ ...panel, id: 'project' }] });
+  await act(async () => h.view.onEditor(editorResource.ref.id));
+
+  await render(false);
+  h.read.mockRejectedValueOnce(new Error('Temporarily unavailable'));
+  await render(true);
+  expect(h.view.error).toBe(true);
+
+  let reject!: (error: Error) => void;
+  h.read.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  await act(async () => h.view.onRetry());
+  await act(async () => h.view.onBack());
+  expect(h.view.page).toBe('home');
+  expect(h.view.error).toBe(false);
+  await act(async () => reject(new Error('Late retry outcome')));
+  expect(h.view.page).toBe('home');
+  expect(h.view.error).toBe(false);
+});
+
+it.each([[false, false], [false, true], [true, false], [true, true]])('checks the latest unsaved edits when a nested settings refresh returns (new revision=%s, same batch=%s)', async (changed, sameBatch) => {
+  const editorResource = { ...resource, ref: { ...resource.ref, id: 'settings:bot/projects/example' } };
+  const editorPanel = { id: 'project', values: { description: 'Original description' },
+    action: { id: 'project-save', label: 'Save', fields: [{ id: 'description', label: 'Description', kind: 'multiline' }] } };
+  await render();
+  h.read.mockResolvedValueOnce({ resource: editorResource, panels: [editorPanel] });
+  await act(async () => h.view.onEditor(editorResource.ref.id));
+  expect(h.view.dirty).toBe(false);
+
+  await render(false);
+  h.read.mockRejectedValueOnce(new Error('Temporarily unavailable'));
+  await render(true);
+  expect(h.view.error).toBe(true);
+  expect(h.view.page).toBe('editor');
+
+  let finish!: (result: { resource: typeof editorResource; panels: typeof editorPanel[] }) => void;
+  h.read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await act(async () => h.view.onRetry());
+  const typeDescription = () => h.view.onChange({ description: 'Unsaved phone description' });
+  const complete = () => finish({
+    resource: { ...editorResource, revision: changed ? 'v2' : 'v1' },
+    panels: [{ ...editorPanel, values: { description: changed ? 'Description from another device' : 'Original description' } }],
+  });
+  if (sameBatch) {
+    await act(async () => { typeDescription(); complete(); });
+  } else {
+    await act(async () => typeDescription());
+    await act(async () => complete());
+  }
+
+  expect(h.view.values.description).toBe('Unsaved phone description');
+  expect(h.view.dirty).toBe(true);
+  expect(h.view.error).toBe(false);
+  expect(h.view.conflict).toBe(changed);
+  if (changed) {
+    await act(async () => h.view.onSubmit(h.view.panel));
+    expect(h.invoke).not.toHaveBeenCalled();
+    await act(async () => h.view.onDiscard(true));
+    const discard = h.alert.mock.calls.at(-1)![2].find((button: { style: string }) => button.style === 'destructive');
+    await act(async () => discard.onPress());
+    expect(h.view.values.description).toBe('Description from another device');
+    expect(h.view.dirty).toBe(false);
+  }
 });
 
 it('resends the exact unconfirmed teammate and only unlocks edits after a host rejection', async () => {
