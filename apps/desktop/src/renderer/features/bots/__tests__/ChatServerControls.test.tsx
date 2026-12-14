@@ -21,7 +21,7 @@ import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { botGroupThreadDraftKey } from '../botGroupAttachments';
 import { discardDraft, getAllDraftAttachmentUrls, getDraft, saveDraft } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
-import { flashThreadTarget } from '../BotGroupThreadViews';
+import { locateGroupMessage } from '../groupMessageLocate';
 import { chatErrorKey } from '../chatError';
 import type { BotGroupDetail, BotGroupMessageView, BotGroupThreadSummary, ChatMaskState } from '../../../../shared/botGroupChat';
 import { shareSelectionStore } from '@/components/chat/shareSelectionStore';
@@ -1137,10 +1137,19 @@ describe('chat interaction controls', () => {
 
   it.each([[true, 'auto'], [false, 'smooth']] as const)('jumps to a shared reply without smooth scrolling when reduced motion is %s', (reduced, behavior) => {
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: reduced && query === '(prefers-reduced-motion: reduce)' }));
+    const scroller = document.createElement('div');
+    const row = document.createElement('div');
+    row.dataset.botGroupMessageId = 'reply';
+    const overlay = document.createElement('div');
+    overlay.dataset.groupLocateHighlight = '';
+    overlay.hidden = true;
     const target = document.createElement('article');
     target.scrollIntoView = vi.fn();
-    flashThreadTarget(target);
+    row.append(overlay, target);
+    scroller.append(row);
+    locateGroupMessage(scroller, target, { align: 'center' });
     expect(target.scrollIntoView).toHaveBeenCalledWith({ block: 'center', behavior });
+    expect(overlay.hidden).toBe(false);
   });
 
   it('keeps looking for a shared reply when group pushes overtake its older-page reads', async () => {
@@ -1166,7 +1175,7 @@ describe('chat interaction controls', () => {
     }
     olderReads.at(-1)!({ ok: true, root: message, replies: [target], hasMore: false });
     expect(await screen.findByText('Target reply')).toBeTruthy();
-    await waitFor(() => expect(screen.getByText('Target reply').closest('article')?.className).toContain('ring-2'));
+    await waitFor(() => expect(screen.getByText('Target reply').closest('[data-bot-group-message-id]')?.querySelector('[data-group-locate-highlight]:not([hidden])')).not.toBeNull());
   });
 
   it('keeps only the last reaction picker when activating three message triggers', () => {

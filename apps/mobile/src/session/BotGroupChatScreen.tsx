@@ -30,6 +30,7 @@ import { BotGroupUnreadWindow, mergeBotGroupReadingFailures, mergeReadingMessage
 import { useSyncExternalStore, createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode, type RefObject } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Keyboard,
   KeyboardAvoidingView,
   BackHandler,
@@ -41,6 +42,7 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
+import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { showConfirm } from '@/platform/chrome';
 import { AtSign, ChevronDown, ChevronRight, ChevronUp, MessageSquare, MessagesSquare, X } from 'lucide-react-native';
 import { NativeChromeBackButton } from '@/platform/chrome/NativeChromeBackButton';
@@ -1710,7 +1712,6 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       unreadBoundary,
       olderError,
       highlightId,
-      highlightIsMention,
       retainMentionId: personalLocate.current === jumpTarget ? jumpTarget : highlightIsMention ? highlightId : undefined,
       onLocateMessage: locateMessage,
       onPendingAction: pendingAction,
@@ -2141,19 +2142,56 @@ function BotGroupTimelineCell({ id, itemKey, bottomSpacing = spacing.xl, childre
   }}>{children}</View></GroupCellOriginal.Provider>;
 }
 
+function GroupMessageLocateHighlight({ messageId, continued }: { messageId: string; continued: boolean }) {
+  const styles = useThemedStyles(makeStyles);
+  const { colors, mode } = useTheme();
+  const reduceMotion = useReduceMotionEnabled();
+  const opacity = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current;
+  useEffect(() => {
+    if (reduceMotion) {
+      opacity.setValue(1);
+      return;
+    }
+    opacity.setValue(0);
+    const fadeIn = Animated.timing(opacity, { toValue: 1, duration: 200, useNativeDriver: true });
+    let fadeOut: Animated.CompositeAnimation | null = null;
+    fadeIn.start();
+    const holdTimer = setTimeout(() => {
+      fadeOut = Animated.timing(opacity, { toValue: 0, duration: 640, useNativeDriver: true });
+      fadeOut.start();
+    }, 1360);
+    return () => {
+      clearTimeout(holdTimer);
+      fadeIn.stop();
+      fadeOut?.stop();
+    };
+  }, [opacity, reduceMotion]);
+  return (
+    <Animated.View
+      pointerEvents="none"
+      testID={`botGroup.highlight.${messageId}`}
+      style={[
+        styles.locatedMessageHighlight,
+        {
+          backgroundColor: `${colors.botUnread}${mode === 'dark' ? '29' : '1C'}`,
+          opacity,
+        },
+        continued && { left: BOT_GROUP_MESSAGE_AVATAR_SIZE + REPLY_AVATAR_GAP - spacing.sm },
+      ]}
+    />
+  );
+}
+
 function GroupMessageOriginal({ children, highlighted, continued = false, style, testID, messageId }: {
   children: ReactNode; highlighted?: boolean; continued?: boolean; style?: import('react-native').StyleProp<import('react-native').ViewStyle>;
   testID?: string; messageId: string;
 }) {
-  const styles = useThemedStyles(makeStyles);
   const register = useContext(GroupCellOriginal);
   const ref = useRef<NativeMessageView>(null);
   const measure = useCallback(() => { if (ref.current) register?.(ref.current); }, [register]);
   useLayoutEffect(measure, [measure]);
   return <View ref={ref} collapsable={false} style={style} testID={testID ?? `botGroup.original.${messageId}`} onLayout={measure}>
-    {highlighted && <View pointerEvents="none" testID={`botGroup.highlight.${messageId}`} style={[
-      styles.locatedMention, continued && { left: BOT_GROUP_MESSAGE_AVATAR_SIZE + REPLY_AVATAR_GAP },
-    ]} />}
+    {highlighted && <GroupMessageLocateHighlight messageId={messageId} continued={continued} />}
     {children}
   </View>;
 }
@@ -2222,7 +2260,7 @@ function BotGroupVirtualList({ data, extraData, renderItem, keyExtractor, bottom
 
 export const BotGroupTimeline = memo(function BotGroupTimeline({
   group, workRows = [], deviceId, online, identityFor, resolveMedia, resolveServerMedia, loadOlder, loadingOlder, continuing, planPending, onContinue, onPlanAction, onEditStep,
-  onMessageLayout, onOriginalLayout, onLocateMessage, highlightId, highlightIsMention = false, retainMentionId, onReply, onOpenThread, threadRootId, pending = EMPTY_PENDING, onPendingAction, onOpenDiagram, onChooseComputer, active = true,
+  onMessageLayout, onOriginalLayout, onLocateMessage, highlightId, retainMentionId, onReply, onOpenThread, threadRootId, pending = EMPTY_PENDING, onPendingAction, onOpenDiagram, onChooseComputer, active = true,
   onOpenTopic, onRevealShare, onShare, onDeleteMessage, onReact, onLoadReactors, sharedReplies, readBefore, unreadBoundary, earlierRead = false, olderError, onRetrySource, onShareImage, selectedImages, imageShareBusy, onMentionMember, onInspectFailures,
 }: {
   group: BotGroupRemoteChatData;
@@ -2245,7 +2283,6 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
   onOriginalLayout?: GroupOriginalLayout;
   onLocateMessage?: (id: string) => void;
   highlightId?: string;
-  highlightIsMention?: boolean;
   retainMentionId?: string;
   onReply?: (message: BotGroupMessageView) => void;
   onMentionMember?: (botId: string) => void;
@@ -2406,7 +2443,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       now: timelineDay,
     },
   ), [displayMessages, firstNewId, threadRootId, timelineDay]);
-  const listExtraData = useMemo(() => ({ firstNewId, highlightId, highlightIsMention, expandedJoinedIds, timelineDay }), [firstNewId, highlightId, highlightIsMention, expandedJoinedIds, timelineDay]);
+  const listExtraData = useMemo(() => ({ firstNewId, highlightId, expandedJoinedIds, timelineDay }), [firstNewId, highlightId, expandedJoinedIds, timelineDay]);
   const threadBoundary = <View style={styles.threadBoundary} testID="botGroup.thread.separator">
     <View style={styles.threadMeta}>
       <Text style={styles.threadCaption}>{root?.replyCount !== undefined ? t('groupChat.thread.replyCount', { count: root.replyCount }) : t('groupChat.thread.replies')}</Text>
@@ -2543,7 +2580,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       ) : undefined;
       const itemNode = (
         <BotGroupTimelineItem onChooseComputer={group.assistantComputers && !group.assistantDeviceId ? onChooseComputer : undefined} groupId={group.id} historyRevision={group.historyRevision}
-          highlighted={highlightIsMention && message.id === highlightId}
+          highlighted={message.id === highlightId}
           topicCardMode={topicCardMode}
           onOpenTopicCard={topicCardMode && !selectedImages && !queued && onOpenThread ? () => onOpenThread(message) : undefined}
           footer={messageFooter}
@@ -2614,7 +2651,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
   const renderEntry = ({ item, index }: { item: GroupTimelineEntry; index: number }) => {
     const message = item.kind === 'message';
     return <View testID={message ? undefined : 'botGroup.work'}
-      style={[message && styles.item, message && !highlightIsMention && item.value.id === highlightId && styles.locatedMessage]}>
+      style={message ? styles.item : undefined}>
       {message ? renderMessage(item, index) : item.value.node}
     </View>;
   };
@@ -2925,13 +2962,13 @@ function BotGroupTimelineItem({
           }))}
           actionable={planActionable} reassignable={planReassignable} pending={planPending}
           onStart={() => onPlanAction('start')} onDismiss={() => onPlanAction('dismiss')} onEditStep={onEditStep} onAutoContinueChange={onPlanAutoContinue} /> : null;
-  if (message.kind === 'plan' && plan?.kind === 'talk') return <View style={styles.botRow} testID="botGroup.message.plan">
+  if (message.kind === 'plan' && plan?.kind === 'talk') return <GroupMessageOriginal highlighted={highlighted} style={styles.botRow} testID="botGroup.message.plan" messageId={message.id}>
     <View style={styles.avatarSpacer} />
     <View style={styles.botColumn}>
       {inlineDate && headerTime ? <Text numberOfLines={1} style={styles.messageTime}>{headerTime}</Text> : null}
       {planCard}
     </View>
-  </View>;
+  </GroupMessageOriginal>;
   const isPlanCard = message.kind === 'plan';
   const isOtherHuman = !isPlanCard && message.authorKind === 'user' && message.isSelf === false;
   const organizer = isPlanCard ? members.find(candidate => candidate.botId === plan?.organizerBotId) : undefined;
@@ -2948,7 +2985,7 @@ function BotGroupTimelineItem({
   </BotGroupAuthorAvatar>;
   if (isPlanCard || message.maskAttribution) continued = false;
   if (isPlanCard) {
-    return <View style={[styles.botRow, continued && styles.botRowContinued]} testID="botGroup.message.plan">
+    return <GroupMessageOriginal highlighted={highlighted} style={[styles.botRow, continued && styles.botRowContinued]} testID="botGroup.message.plan" messageId={message.id}>
       {authorAvatar}
       <View style={styles.botColumn}>
         <View style={[styles.authorRow, topic && styles.topicAuthorRow]}>
@@ -2961,7 +2998,7 @@ function BotGroupTimelineItem({
           deviceId={member?.homeDeviceId || deviceId || ''} /> : null}
         {planCard}
       </View>
-    </View>;
+    </GroupMessageOriginal>;
   }
   if (topicCard) {
     const replyCount = message.replyCount ?? 0;
@@ -3149,8 +3186,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   mentionHintText: { color: colors.textPrimary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, flexShrink: 1 },
   mentionHintDot: { width: 6, height: 6, backgroundColor: colors.botUnread, borderRadius: radius.pill },
   mentionHintClose: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
-  locatedMessage: { backgroundColor: colors.surfaceElevated, borderRadius: radius.container },
-  locatedMention: { position: 'absolute', top: -4, bottom: -4, left: 0, right: 0, backgroundColor: colors.surfaceElevated, borderRadius: radius.container, boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: spacing.md, color: colors.homeDrawerShadow }] },
+  locatedMessageHighlight: { position: 'absolute', top: -4, bottom: -4, left: -spacing.sm, right: -spacing.sm, borderRadius: radius.container },
   replyDraft: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm,
     backgroundColor: colors.surfaceElevated, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth,
     borderRadius: radius.container, marginHorizontal: spacing.md, marginBottom: spacing.xs,
