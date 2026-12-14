@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
+import { useApprovedMascot } from '@/cindy-brain/PluginMascotPopover';
 import { Select } from '@/components/ui/select';
 
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -343,6 +344,7 @@ export function AppearanceSection() {
     setPreference: setLimitedAppearancePreference,
   } = useLimitedAppearancePreference();
   const seasonalEffect = useSeasonalLimitedAppearance();
+  const pluginMascot = useApprovedMascot(limitedAppearancePreference !== seasonalEffect);
   const { shown: mascotShown, setShown: setMascotShown } = useLimitedAppearanceMascot();
   const { t } = useTranslation();
   const [creatingTheme, setCreatingTheme] = useState(false);
@@ -621,6 +623,15 @@ export function AppearanceSection() {
               }
             />
 
+            {pluginMascot && <SettingsRow
+              title={<span id={seasonalEffect ? undefined : appearanceSettings.limitedAppearance.targetId}>{t('settings.appearance.limitedAppearance.catChat.title')}</span>}
+              trailing={<Checkbox
+                data-settings-search-action="Toggle the built-in cat for approved mascot plugins"
+                aria-label={t('settings.appearance.limitedAppearance.catChat.title')}
+                checked={mascotShown}
+                onChange={event => setMascotShown(event.target.checked)}
+              />}
+            />}
             {seasonalEffect ? (
               <SettingsRow
                 title={<span id={appearanceSettings.limitedAppearance.targetId}>{t(appearanceSettings.limitedAppearance.titleKey)}</span>}

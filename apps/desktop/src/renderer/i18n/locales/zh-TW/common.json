@@ -2498,6 +2498,12 @@
       "title": "外觀",
       "modeLabel": "顯示模式",
       "limitedAppearance": {
+        "catChat": {
+          "title": "小貓聊天",
+          "close": "關閉聊天",
+          "disabled": "小貓聊天外掛已停用。請在外掛詳情中啟用。",
+          "unauthorized": "小貓聊天外掛尚未獲准。請在外掛詳情中檢查權限。"
+        },
         "label": "介面特效",
         "mascot": "節日貓咪",
         "options": {
@@ -10489,6 +10495,7 @@
             "contentStyle": "修改訊息間距與氣泡樣式"
           },
           "positions": {
+            "window_mascot": "內建小貓旁",
             "composer_header": "輸入框上方",
             "composer_toolbar": "輸入框工具列",
             "session_header": "任務標題列",

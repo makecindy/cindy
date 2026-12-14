@@ -2498,6 +2498,12 @@
       "title": "仪容",
       "modeLabel": "显示之式",
       "limitedAppearance": {
+        "catChat": {
+          "title": "与猫言",
+          "close": "闭对话",
+          "disabled": "插件已停用，请于插件详情启用。",
+          "unauthorized": "插件未获准，请于插件详情查验权限。"
+        },
         "label": "界面之效",
         "mascot": "节庆之猫",
         "options": {
@@ -10455,6 +10461,7 @@
             "contentStyle": "修改消息间距和气泡样式"
           },
           "positions": {
+            "window_mascot": "内置猫侧",
             "composer_header": "输入框上方",
             "composer_toolbar": "输入框工具栏",
             "session_header": "任务标题栏",

@@ -195,6 +195,7 @@ interface McpAppCardProps {
   onManagePlugin?(): void;
   contextSource?: { read(): Record<string, unknown>; subscribe(changed: () => void): () => void };
   onUnavailable?(): void;
+  onEscape?(): void;
 }
 
 function McpAppIdentity({ title, plugin, customMcp }: Pick<McpAppCardProps, 'title' | 'plugin' | 'customMcp'>) {
@@ -232,7 +233,7 @@ export function McpAppCard(props: McpAppCardProps) {
   return <InteractiveMcpAppCard {...props} deviceId={deviceId} />;
 }
 
-function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, plugin, source, composerPlacement, contextSource, onUnavailable, onPageReady, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content' }: McpAppCardProps & { deviceId?: string }) {
+function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, plugin, source, composerPlacement, contextSource, onUnavailable, onEscape, onPageReady, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content' }: McpAppCardProps & { deviceId?: string }) {
   const { t, i18n } = useTranslation();
   const [canFullscreen, setCanFullscreen] = useState(false);
   const appTitle = title || t('mcpApps.appName');
@@ -257,6 +258,8 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     : undefined;
   const [height, setHeight] = useState<number>();
   const [mode, setMode] = useState('inline');
+  const modeRef = useRef(mode); modeRef.current = mode;
+  const escapeRef = useRef(onEscape); escapeRef.current = onEscape;
   const fixed = sizing === 'fill' || mode === 'fullscreen';
   const fixedRef = useRef(fixed); fixedRef.current = fixed;
   const [border, setBorder] = useState(true);
@@ -478,7 +481,10 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         if (initialized && resultDelivered && sizeDelivered && !revealedFrame) reveal();
         if (initialized && resultDelivered && !revealedFrame && revealTimer === undefined)
           revealTimer = setTimeout(reveal, 150);
-        if (message.method === 'ui/notifications/sandbox-escape') setMode('inline');
+        if (message.method === 'ui/notifications/sandbox-escape') {
+          if (modeRef.current === 'inline') escapeRef.current?.();
+          setMode('inline');
+        }
         if (message.method === 'ui/notifications/host-context-changed') {
           const controls = message.params?.['cindy/host-controls'];
           if (controls && typeof controls === 'object') setCanFullscreen((controls as { fullscreenButton?: unknown }).fullscreenButton === true);

@@ -2536,6 +2536,12 @@
       "title": "Darstellung",
       "modeLabel": "Darstellungsmodus",
       "limitedAppearance": {
+        "catChat": {
+          "title": "Katzenchat",
+          "close": "Chat schließen",
+          "disabled": "Das Plugin ist deaktiviert. Aktiviere es in den Plugin-Details.",
+          "unauthorized": "Das Plugin ist nicht genehmigt. Prüfe seine Berechtigungen."
+        },
         "label": "Oberflächeneffekte",
         "mascot": "Festtagskatze",
         "options": {
@@ -10551,6 +10557,7 @@
             "contentStyle": "Nachrichtenabstand und Sprechblasen ändern"
           },
           "positions": {
+            "window_mascot": "der integrierten Katze",
             "composer_header": "der Leiste über dem Eingabefeld",
             "composer_toolbar": "Eingabe-Werkzeugleiste",
             "session_header": "Aufgabenkopf",

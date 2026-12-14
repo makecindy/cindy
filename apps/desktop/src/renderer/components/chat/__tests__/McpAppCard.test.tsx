@@ -1403,6 +1403,7 @@ it.each(['light', 'dark'])('keeps saved text readable after App failures and ret
 });
 
 it.each(['light', 'dark'])('keeps the live App mounted while entering and leaving the native fullscreen modal in %s mode', async (mode) => {
+  const onEscape = vi.fn();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   document.documentElement.classList.toggle('dark', mode === 'dark');
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -1418,8 +1419,11 @@ it.each(['light', 'dark'])('keeps the live App mounted while entering and leavin
   const root = createRoot(container);
   try {
     await act(async () => root.render(<><button>Opener</button>
-      <McpAppCard sessionId="task" clientId="card" title="Live form" /></>));
+      <McpAppCard sessionId="task" clientId="card" title="Live form" onEscape={onEscape} /></>));
     await act(async () => [...state.intersections.values()][0]([{ isIntersecting: true }]));
+    await act(async () => state.controllers[0].message({ method: 'ui/notifications/sandbox-escape' }));
+    expect(onEscape).toHaveBeenCalledOnce();
+    onEscape.mockClear();
     const opener = container.querySelector('button')!;
     opener.focus();
     const dialog = container.querySelector('dialog')!;
@@ -1458,6 +1462,7 @@ it.each(['light', 'dark'])('keeps the live App mounted while entering and leavin
     }));
     await act(async () => state.controllers[0].message({ method: 'ui/notifications/sandbox-escape' }));
     expect(dialog.getAttribute('role')).toBe('region');
+    expect(onEscape).not.toHaveBeenCalled();
     await act(async () => state.controllers[0].message({
       method: 'ui/notifications/host-context-changed', params: { displayMode: 'fullscreen' },
     }));

@@ -2584,6 +2584,12 @@
       "title": "Apariencia",
       "modeLabel": "Modo de apariencia",
       "limitedAppearance": {
+        "catChat": {
+          "title": "Chat del gato",
+          "close": "Cerrar chat",
+          "disabled": "El complemento está desactivado. Actívalo en sus detalles.",
+          "unauthorized": "El complemento no está aprobado. Revisa sus permisos."
+        },
         "label": "Efectos de la interfaz",
         "mascot": "Gato festivo",
         "options": {
@@ -10651,6 +10657,7 @@
             "contentStyle": "Cambiar el espaciado de los mensajes y las burbujas"
           },
           "positions": {
+            "window_mascot": "el gato integrado",
             "composer_header": "el área sobre el cuadro de entrada",
             "composer_toolbar": "barra de herramientas de entrada",
             "session_header": "cabecera de la tarea",

@@ -2584,6 +2584,12 @@
       "title": "Apparence",
       "modeLabel": "Mode d'apparence",
       "limitedAppearance": {
+        "catChat": {
+          "title": "Discussion du chat",
+          "close": "Fermer la discussion",
+          "disabled": "Le plugin est désactivé. Activez-le dans ses détails.",
+          "unauthorized": "Le plugin n’est pas approuvé. Vérifiez ses autorisations."
+        },
         "label": "Effets d’interface",
         "mascot": "Chat festif",
         "options": {
@@ -10651,6 +10657,7 @@
             "contentStyle": "Modifier l’espacement des messages et les bulles"
           },
           "positions": {
+            "window_mascot": "le chat intégré",
             "composer_header": "au-dessus de la zone de saisie",
             "composer_toolbar": "barre d’outils de saisie",
             "session_header": "en-tête de la tâche",

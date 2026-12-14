@@ -2498,6 +2498,12 @@
       "title": "외관",
       "modeLabel": "표시 모드",
       "limitedAppearance": {
+        "catChat": {
+          "title": "고양이 채팅",
+          "close": "채팅 닫기",
+          "disabled": "플러그인이 비활성화되었습니다. 상세에서 활성화하세요.",
+          "unauthorized": "플러그인이 승인되지 않았습니다. 상세에서 권한을 확인하세요."
+        },
         "label": "화면 효과",
         "mascot": "홀리데이 고양이",
         "options": {
@@ -10489,6 +10495,7 @@
             "contentStyle": "메시지 간격 및 말풍선 모양 변경"
           },
           "positions": {
+            "window_mascot": "기본 고양이 옆",
             "composer_header": "입력창 위",
             "composer_toolbar": "입력창 도구 모음",
             "session_header": "작업 머리글",

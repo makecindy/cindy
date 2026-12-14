@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WinterMascot } from '../WinterMascot';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('@/cindy-brain/PluginMascotPopover', () => ({ PluginMascotPopover: () => null, useMascotContributions: () => [{}] }));
 
 let frames: FrameRequestCallback[] = [];
 
@@ -26,6 +27,7 @@ beforeEach(() => {
   vi.stubGlobal('cancelAnimationFrame', () => {});
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 400, 40, 40));
   Object.defineProperty(SVGElement.prototype, 'getScreenCTM', { configurable: true, value: () => null });
+  Object.defineProperty(Element.prototype, 'animate', { configurable: true, value: vi.fn(() => ({ cancel() {}, finished: Promise.resolve() })) });
 });
 
 afterEach(() => {
@@ -33,10 +35,56 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   delete (SVGElement.prototype as { getScreenCTM?: unknown }).getScreenCTM;
+  delete (Element.prototype as { animate?: unknown }).animate;
   frames = [];
 });
 
 describe('WinterMascot', () => {
+  it('opens and closes on an accessibility click without pointer events', () => {
+    const { container } = render(<div><WinterMascot busy={false} /></div>);
+    const cat = container.querySelector<HTMLElement>('.winter-mascot')!;
+    act(() => cat.click());
+    expect(cat.getAttribute('aria-expanded')).toBe('true');
+    act(() => cat.click());
+    expect(cat.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('opens on a small click after the double-click interval and closes on the next click', () => {
+    const { container } = render(<div><WinterMascot busy={false} /></div>);
+    const cat = container.querySelector<HTMLElement>('.winter-mascot')!;
+    const click = () => act(() => {
+      cat.dispatchEvent(pointer('pointerdown', 120, 420));
+      cat.dispatchEvent(pointer('pointerup', 122, 421));
+      vi.advanceTimersByTime(321);
+    });
+    click();
+    expect(cat.getAttribute('aria-expanded')).toBe('true');
+    click();
+    expect(cat.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('keeps dragging and double-click petting from opening chat', () => {
+    const { container } = render(<div><WinterMascot busy={false} /></div>);
+    const cat = container.querySelector<HTMLElement>('.winter-mascot')!;
+    act(() => {
+      cat.dispatchEvent(pointer('pointerdown', 120, 420));
+      document.dispatchEvent(pointer('pointermove', 150, 380));
+      flushFrames();
+      document.dispatchEvent(pointer('pointerup', 150, 380));
+      vi.advanceTimersByTime(400);
+    });
+    expect(cat.getAttribute('aria-expanded')).toBe('false');
+    act(() => {
+      for (let i = 0; i < 2; i++) {
+        cat.dispatchEvent(pointer('pointerdown', 120, 420));
+        cat.dispatchEvent(pointer('pointerup', 120, 420));
+        vi.advanceTimersByTime(100);
+      }
+      vi.advanceTimersByTime(400);
+    });
+    expect(cat.getAttribute('aria-expanded')).toBe('false');
+  });
+
   it('interrupts the bored glance on input and waits a full idle cycle before napping', () => {
     const { container } = render(<div><WinterMascot busy={false} /><input /></div>);
     const cat = container.querySelector<HTMLElement>('.winter-mascot')!;

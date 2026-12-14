@@ -2498,6 +2498,12 @@
       "title": "儀容",
       "modeLabel": "顯示之式",
       "limitedAppearance": {
+        "catChat": {
+          "title": "與貓言",
+          "close": "閉對話",
+          "disabled": "外掛已停用，請於外掛詳情啟用。",
+          "unauthorized": "外掛未獲准，請於外掛詳情查驗權限。"
+        },
         "label": "界面之效",
         "mascot": "節慶之貓",
         "options": {
@@ -10455,6 +10461,7 @@
             "contentStyle": "修改訊息間距與氣泡樣式"
           },
           "positions": {
+            "window_mascot": "內置貓側",
             "composer_header": "輸入框上方",
             "composer_toolbar": "輸入框工具列",
             "session_header": "任務標題列",

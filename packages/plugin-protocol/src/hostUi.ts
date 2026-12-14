@@ -3,7 +3,7 @@ import { PLUGIN_APPEARANCE_FIELDS, type PluginAppearanceField } from './appearan
 const EXTENDED_HOST_UI_POSITIONS = [
   'composer.header', 'sidebar.navigation', 'session.menu', 'settings.section', 'composer.completion',
   'composer.attachment', 'sidebar.section',
-  'window.titlebar', 'workdir.menu', 'statusbar.trailing',
+  'window.titlebar', 'workdir.menu', 'statusbar.trailing', 'window.mascot',
 ] as const;
 export const HOST_UI_POSITIONS = [
   'composer.toolbar', 'session.header', 'statusbar', 'message.actions', 'message.menu',
@@ -159,6 +159,9 @@ export function parseGhostHostUi(
           (raw.views as GhostHostUiView[]).find(view => view.id === item.view)?.scope === 'task')) return null;
       if (item.position === 'composer.completion' && (item.tool === undefined || !['/', '@'].includes(String(item.trigger)))) return null;
       if (item.position === 'sidebar.section' && item.view === undefined) return null;
+      if (item.position === 'window.mascot' && (item.view === undefined || item.tool !== undefined ||
+          item.kind !== undefined && item.kind !== 'button' || item.presentation === 'sidebar' ||
+          (raw.views as GhostHostUiView[]).find(view => view.id === item.view)?.scope === 'task')) return null;
       if (item.position === 'composer.attachment') {
         if (item.tool === undefined || !object(item.accept) || !item.accept.extensions && !item.accept.mimeTypes) return null;
         if (item.accept.extensions !== undefined && (!strings(item.accept.extensions) ||

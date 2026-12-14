@@ -2533,6 +2533,12 @@
       "title": "Tampilan",
       "modeLabel": "Mode tampilan",
       "limitedAppearance": {
+        "catChat": {
+          "title": "Obrolan kucing",
+          "close": "Tutup obrolan",
+          "disabled": "Plugin dinonaktifkan. Aktifkan di detail plugin.",
+          "unauthorized": "Plugin belum disetujui. Periksa izinnya di detail plugin."
+        },
         "label": "Efek antarmuka",
         "mascot": "Kucing liburan",
         "options": {
@@ -10536,6 +10542,7 @@
             "contentStyle": "Mengubah jarak pesan dan gaya gelembung"
           },
           "positions": {
+            "window_mascot": "kucing bawaan",
             "composer_header": "Di atas kotak masukan",
             "composer_toolbar": "toolbar input",
             "session_header": "header tugas",

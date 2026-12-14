@@ -1,6 +1,7 @@
 import type { Editor } from '@tiptap/react';
 import { useEffect, useMemo, useRef } from 'react';
 import { useActiveLimitedAppearance, useLimitedAppearanceMascot } from '@/hooks/useLimitedAppearancePreference';
+import { useApprovedMascot } from '@/cindy-brain/PluginMascotPopover';
 import { WinterMascot } from './WinterMascot';
 import { WinterSnowcapArt } from './WinterSnowcapArt';
 import { winterReducedMotion } from './winterReducedMotion';
@@ -116,10 +117,11 @@ export function WinterSnow() {
 function WinterCapLayer({ typing, mascot, busy }: { typing: WinterTyping | null; mascot: boolean; busy: boolean }) {
   const active = useActiveLimitedAppearance() === 'christmas';
   const { shown } = useLimitedAppearanceMascot();
-  if (!active) return null;
+  const pluginMascot = useApprovedMascot(mascot && shown && !active);
+  if (!active && !pluginMascot) return null;
   return (
     <>
-      <WinterSnowcapArt typing={typing} />
+      {active && <WinterSnowcapArt typing={typing} />}
       {mascot && shown && <WinterMascot busy={busy} typing={typing} />}
     </>
   );

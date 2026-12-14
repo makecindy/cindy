@@ -10,6 +10,7 @@ import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { useLimitedAppearanceMascot, useLimitedAppearancePreference } from '@/hooks/useLimitedAppearancePreference';
 import { WinterCatArt } from './WinterCatArt';
+import { PluginMascotPopover, useMascotContributions } from '@/cindy-brain/PluginMascotPopover';
 import { watchWinterPerch } from './watchWinterPerch';
 import { winterCatCarry } from './winterCatCarry';
 import { winterLure } from './winterLure';
@@ -31,6 +32,12 @@ function captureWinterPointer(target: Element | null, pointerId: number): void {
 export function WinterMascot({ busy, typing = null }: { busy: boolean; typing?: WinterTyping | null }) {
   const ref = useRef<HTMLSpanElement>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [chatOpen, setChatOpen] = useState(false);
+  const candidates = useMascotContributions();
+  const hasChat = candidates.length > 0;
+  const chatAvailable = useRef(hasChat);
+  chatAvailable.current = hasChat;
+  useEffect(() => { if (!hasChat) setChatOpen(false); }, [hasChat]);
   const { setPreference } = useLimitedAppearancePreference();
   const { setShown } = useLimitedAppearanceMascot();
   const { t } = useTranslation();
@@ -258,7 +265,8 @@ export function WinterMascot({ busy, typing = null }: { busy: boolean; typing?: 
     }
     const guarded = (e:PointerEvent) => {
       const target = e.target instanceof Element ? e.target : null;
-      if (target?.closest('input,textarea,select,[contenteditable="true"],button,a,[role="button"],[role="dialog"]')) return true;
+      const interactive = target?.closest('input,textarea,select,[contenteditable="true"],button,a,[role="button"],[role="dialog"]');
+      if (interactive && interactive !== el) return true;
       const text = target?.closest('[data-running-status-label]')?.querySelector('span.truncate');
       if (!text) return false;
       const range = document.createRange(); range.selectNodeContents(text);
@@ -289,6 +297,7 @@ export function WinterMascot({ busy, typing = null }: { busy: boolean; typing?: 
       }
       const pending = lastTap; clearTap(); pending?.single();
       const single = () => {
+        if (chatAvailable.current) setChatOpen(open => !open);
         if (reduced.matches || hidden() || el.hasAttribute('data-no-room')) return;
         if (hit.ear) {
           if (!el.dataset.feather) stopPlay();
@@ -330,14 +339,13 @@ export function WinterMascot({ busy, typing = null }: { busy: boolean; typing?: 
       }
       if (carry.busy()) return;
       if (inside) wake();
-      const target = e.target instanceof Element ? e.target : null;
       const canPlay = !thought && !reduced.matches && e.type === 'pointermove' && e.pointerType === 'mouse' && !e.buttons && !hidden() &&
-        !target?.closest('input,textarea,[contenteditable="true"],button,[role="button"],[data-running-status-label]');
+        !guarded(e);
       if (canPlay) {
         if (lure.move(e.clientX - b.left - b.width / 2, e.clientY - b.top, performance.now())) wake();
       } else lure.reset();
       window.clearTimeout(listenTimer);
-      if (nearby && !thought && !reduced.matches && e.pointerType === 'mouse' && !e.buttons && !target?.closest('input,textarea,[contenteditable="true"],button,[role="button"],[data-running-status-label]')) {
+      if (nearby && !thought && !reduced.matches && e.pointerType === 'mouse' && !e.buttons && !guarded(e)) {
         el.dataset.listen = e.clientX < b.left + b.width / 2 ? 'left' : 'right';
         listenTimer = window.setTimeout(() => {
           if (!hidden() && !el.hasAttribute('data-napping')) pulse('listening', 760);
@@ -355,7 +363,7 @@ export function WinterMascot({ busy, typing = null }: { busy: boolean; typing?: 
     const queueFollow = (e: PointerEvent) => {
       if (el.hasAttribute('data-no-room') || hidden()) return;
       if (carry.held()) { carry.point(e.clientX, e.clientY); return; }
-      if (reduced.matches) return;
+      if (reduced.matches && !press) return;
       lastMove = e;
       moveFrame ||= requestAnimationFrame(() => { moveFrame = 0; if (lastMove) follow(lastMove); });
     };
@@ -411,12 +419,24 @@ export function WinterMascot({ busy, typing = null }: { busy: boolean; typing?: 
         ref={ref}
         className="winter-mascot"
         data-context-menu={menu ? '' : undefined}
-        aria-hidden="true"
+        aria-hidden={hasChat ? undefined : true}
+        role={hasChat ? 'button' : undefined}
+        tabIndex={hasChat ? 0 : undefined}
+        aria-label={hasChat ? t('settings.appearance.limitedAppearance.catChat.title') : undefined}
+        aria-expanded={hasChat ? chatOpen : undefined}
+        aria-haspopup={hasChat ? 'dialog' : undefined}
+        onClick={event => { if (hasChat && event.detail === 0) setChatOpen(open => !open); }}
+        onKeyDown={event => {
+          if (!hasChat || event.repeat || event.nativeEvent.isComposing) return;
+          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setChatOpen(open => !open); }
+          if (event.key === 'Escape') setChatOpen(false);
+        }}
         onContextMenu={onContextMenu}
       >
         <WinterCatArt />
         <span className="winter-powder-air" />
       </span>
+      {hasChat && <PluginMascotPopover anchor={ref} candidates={candidates} open={chatOpen} onOpenChange={setChatOpen} />}
       <DropdownMenu open={menu !== null} onOpenChange={(open) => { if (!open) closeMenu(); }}>
         <DropdownMenuFixedAnchor x={menu?.x ?? 0} y={menu?.y ?? 0} />
         <DropdownMenuContent
@@ -428,7 +448,7 @@ export function WinterMascot({ busy, typing = null }: { busy: boolean; typing?: 
           <DropdownMenuItem onSelect={() => { closeMenu(); setShown(false); }}>
             {t('settings.appearance.limitedAppearance.menu.hideMascot')}
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => { closeMenu(); setPreference('off'); }}>
+          <DropdownMenuItem onSelect={() => { closeMenu(); if (hasChat) setShown(false); setPreference('off'); }}>
             {t('settings.appearance.limitedAppearance.menu.closeAll')}
           </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => {

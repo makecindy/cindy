@@ -2536,6 +2536,12 @@
       "title": "Appearance",
       "modeLabel": "Appearance Mode",
       "limitedAppearance": {
+        "catChat": {
+          "title": "Cat chat",
+          "close": "Close chat",
+          "disabled": "The cat chat plugin is disabled. Enable it in Plugins to continue.",
+          "unauthorized": "The cat chat plugin needs approval. Open its details in Plugins to review permissions."
+        },
         "label": "Interface effects",
         "mascot": "Holiday cat",
         "options": {
@@ -10550,6 +10556,7 @@
             "contentStyle": "Change message spacing and bubble styling"
           },
           "positions": {
+            "window_mascot": "the built-in cat",
             "composer_header": "area above the input box",
             "composer_toolbar": "input toolbar",
             "session_header": "session header",

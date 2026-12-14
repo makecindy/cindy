@@ -2625,6 +2625,16 @@ describe('interactive page declarations', () => {
     } };
     expect(validateGhostManifest({ ...base, mcpApps })).toMatchObject({ ok: true, manifest: { mcpApps } });
   });
+  it('limits the mascot entry to global named popover views', () => {
+    const view = { id: 'chat', title: 'Chat', resourceUri: 'ui://planner', scope: 'global' };
+    const contribution = { id: 'cat', title: 'Chat', position: 'window.mascot', view: 'chat', presentation: 'popover' };
+    const manifestWith = (entry: unknown, page = view) => ({ ...base, mcpApps: { ...base.mcpApps, host: { views: [page], contributions: [entry] } } });
+    expect(validateGhostManifest(manifestWith(contribution)).ok).toBe(true);
+    expect(validateGhostManifest(manifestWith(contribution, { ...view, scope: 'task' })).ok).toBe(false);
+    expect(validateGhostManifest(manifestWith({ ...contribution, view: undefined, tool: 'help' })).ok).toBe(false);
+    expect(validateGhostManifest(manifestWith({ ...contribution, kind: 'status' })).ok).toBe(false);
+    expect(validateGhostManifest(manifestWith({ ...contribution, presentation: 'sidebar' })).ok).toBe(false);
+  });
   it('validates task-only document readiness without changing approval subjects', () => {
     const page = { id: 'page', title: 'Page', resourceUri: 'ui://planner', scope: 'task' as const };
     const view = { ...page, readyWhen: 'document-load' as const };

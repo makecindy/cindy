@@ -2584,6 +2584,12 @@
       "title": "Aparência",
       "modeLabel": "Modo de aparência",
       "limitedAppearance": {
+        "catChat": {
+          "title": "Conversa do gato",
+          "close": "Fechar conversa",
+          "disabled": "O plugin está desativado. Ative-o nos detalhes do plugin.",
+          "unauthorized": "O plugin não foi aprovado. Confira as permissões."
+        },
         "label": "Efeitos da interface",
         "mascot": "Gato festivo",
         "options": {
@@ -10651,6 +10657,7 @@
             "contentStyle": "Alterar o espaçamento das mensagens e os balões"
           },
           "positions": {
+            "window_mascot": "o gato integrado",
             "composer_header": "uma área acima da caixa de entrada",
             "composer_toolbar": "barra de ferramentas de entrada",
             "session_header": "cabeçalho da tarefa",

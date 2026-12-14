@@ -2498,6 +2498,12 @@
       "title": "外観",
       "modeLabel": "表示モード",
       "limitedAppearance": {
+        "catChat": {
+          "title": "猫チャット",
+          "close": "チャットを閉じる",
+          "disabled": "プラグインは無効です。詳細で有効にしてください。",
+          "unauthorized": "プラグインは未承認です。詳細で権限を確認してください。"
+        },
         "label": "画面エフェクト",
         "mascot": "ホリデーの猫",
         "options": {
@@ -10489,6 +10495,7 @@
             "contentStyle": "メッセージの間隔と吹き出しを変更する"
           },
           "positions": {
+            "window_mascot": "内蔵の猫の横",
             "composer_header": "入力欄の上部",
             "composer_toolbar": "入力欄のツールバー",
             "session_header": "タスクのヘッダー",
