@@ -2305,6 +2305,8 @@ export class Scheduler extends EventEmitter {
     move?: Parameters<Scheduler['restoreMovedSchedule']>[1],
   ): Promise<Schedule> {
     if ((input as Partial<Schedule>).source === 'bot') throw new Error('invalid schedule source');
+    const now = this.clock.now();
+    validateIntervalMs(input.intervalMs, now);
     if (input.primaryHostKey !== undefined && (typeof input.primaryHostKey !== 'string' ||
         !/^(?:public|local|org\.[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?)\/[a-z0-9][a-z0-9-]{0,31}$/.test(input.primaryHostKey))) {
       throw new Error('Invalid plugin primary host key');
@@ -2321,7 +2323,6 @@ export class Scheduler extends EventEmitter {
       }
     }
     input = this.normalizeManagedWorkingDir(input);
-    const now = this.clock.now();
     const id = move?.id ?? this.generateId();
     const manual = input.manual ?? false;
     nextCronOrMonthlyFire(input.cronExpr, now, input.timezone);
@@ -2401,6 +2402,8 @@ export class Scheduler extends EventEmitter {
 
   private async updateUnlocked(id: string, patch: UpdateScheduleInput, expected?: ScheduleMutationGuard): Promise<Schedule> {
     if ((patch as Partial<Schedule>).source === 'bot') throw new Error('invalid schedule source');
+    const now = this.clock.now();
+    validateIntervalMs(patch.intervalMs, now);
     patch = this.normalizeManagedWorkingDir(patch);
     if (
       patch.workspaceKind === undefined &&
@@ -2409,7 +2412,6 @@ export class Scheduler extends EventEmitter {
     ) {
       patch = { ...patch, workspaceKind: 'project' };
     }
-    const now = this.clock.now();
     const updates = { ...patch, updatedAt: now } as Partial<Schedule>;
     if (patch.prTrigger) updates.prTrigger = normalizePrTrigger(patch.prTrigger);
     const expiryChanged = Object.prototype.hasOwnProperty.call(patch, 'expireAt');
@@ -4562,6 +4564,13 @@ function computeNextFireAt(
     return persistedNextAt;
   }
   return beforeDeadline(schedule, nextCronAt);
+}
+
+function validateIntervalMs(value: number | undefined, now: number): void {
+  if (value !== undefined &&
+    (!Number.isSafeInteger(value) || value <= 0 || !Number.isFinite(new Date(now + value).getTime()))) {
+    throw new Error('invalid intervalMs: expected a positive integer duration with a valid fire timestamp');
+  }
 }
 
 function normalizeExpireAt(value: number | null | undefined): number | undefined {
