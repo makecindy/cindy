@@ -99,6 +99,9 @@ Desktop BYOK 任务复用 `hostModelRouting` 会话契约：只有安装回执�
 
 BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改写为当次授权模型；真凭证只在 Main 向受信任 HTTPS 上游注入，不跟随重定向。保留 BYOK 专有 `byok_relay_*` 错误码和错误脱敏规则。不新增 ACP、Device Link 通道或发送失败码；启动时撤权的消息沿用「未发送」，只有手动重试才重新校验。同账号远程操作及共享访客输入仍以执行电脑当前账号复核授权和归属用量；第一版不支持 Node Host 上的 BYOK、跨电脑执行或通过供应商分享借用。`models.byokPluginRelay` 只说明宿主支持企业 BYOK，不表示某条路由可用。
 
+
+仅当前企业目录明确绑定的 Anthropic Messages 模型使用目录思考档位。ACP `session/new`、`session/load`、`session/resume`、`session/prompt` 可附带 `_meta.cindy.byokModelEffort: { efforts, effort }`，其中 `efforts` 是目录声明的有效档位，`effort` 是当前任务档位，未指定时为 `null`。未声明有效档位时省略此扩展。插件可以忽略它，宿主不要求回执，也不为这条路径调用 `session/set_config_option`。本机转发向缺少 `output_config.effort` 的请求补入当前档位，保留插件提交的字段；其他 ACP 任务和非绑定转发沿用原来的请求和配置协商。
+
 ## 插件下载确认
 
 - 新桌面宿主提供 `cindy.downloads.confirm({ id, url, sha256, bytes, body, confirmText? })`。插件先检查 `typeof cindy.downloads.confirm === 'function'`；旧宿主没有这个方法，保留插件原有确认和 `downloads.start({ id, url, sha256, bytes? })` 流程。旧插件无需修改调用。

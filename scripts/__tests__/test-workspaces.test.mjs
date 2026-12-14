@@ -2233,6 +2233,62 @@ test("classifyFailure distinguishes no tests and collect failures conservatively
 	);
 });
 
+test("classifyFailure distinguishes a Vitest timeout from a failed assertion mentioning a timeout", () => {
+	const classify = (output) => classifyFailure({ stage: "test", exitCode: 1, output });
+	const failed = " FAIL  src/timeout.test.ts > waits for the expected response";
+	const timeout = "Error: Test timed out in 50ms.";
+	assert.equal(classify([failed, timeout].join("\n")), "TEST_TIMEOUT");
+	assert.equal(
+		classify([failed, "\x1b[31m\x1b[1mError\x1b[22m: Test timed out in 50ms."].join("\r\n")),
+		"TEST_TIMEOUT",
+	);
+	assert.equal(
+		classify(" FAIL  src/message.test.ts > displays Test timed out in 50ms.\nError: missing message"),
+		"TEST_ASSERTION_FAILED",
+	);
+	assert.equal(classify("AssertionError: Test timed out in 50ms."), "TEST_ASSERTION_FAILED");
+	assert.equal(classify([timeout, "AssertionError: mismatch"].join("\n")), "TEST_ASSERTION_FAILED");
+	assert.equal(classify([timeout, "Error: expected a result"].join("\n")), "TEST_ASSERTION_FAILED");
+	assert.equal(classify([timeout, "Failed Suites 1"].join("\n")), "TEST_COLLECT_FAILED");
+});
+
+test("classifyFailure gives precedence to Vitest timeouts only when all reported errors are timeouts", () => {
+	const classify = (...lines) => classifyFailure({
+		stage: "test",
+		exitCode: 1,
+		output: [" FAIL  src/wait.test.ts > waits", "Error: Test timed out in 50ms.", ...lines].join("\n"),
+	});
+	const failed = " FAIL  src/result.test.ts > checks the result";
+	assert.equal(classify(failed, "Error: Test timed out in 100ms."), "TEST_TIMEOUT");
+	assert.equal(classify(failed, "Error: Snapshot `result 1` mismatched"), "TEST_ASSERTION_FAILED");
+	assert.equal(
+		classify(failed, "Error: Matcher did not succeed in time.", "Caused by: AssertionError: expected 1 to be 2"),
+		"TEST_ASSERTION_FAILED",
+	);
+	assert.equal(classify(failed, "TypeError: invalid argument"), "TEST_ASSERTION_FAILED");
+	assert.equal(classify(failed, "HistoryViewDeltaMiss: missing summary"), "TEST_ASSERTION_FAILED");
+	assert.equal(classify(failed, "Unknown Error: broken"), "TEST_ASSERTION_FAILED");
+	assert.equal(classify(failed), "TEST_ASSERTION_FAILED");
+	assert.equal(classify("⎯⎯⎯⎯ Unhandled Rejection ⎯⎯⎯⎯", "Unknown Error: broken"), "TEST_ASSERTION_FAILED");
+	assert.equal(
+		classify(failed, " FAIL  src/result.test.ts > checks another result", "Error: Test timed out in 50ms."),
+		"TEST_TIMEOUT",
+	);
+	assert.equal(classify("Caused by: AssertionError: mismatch"), "TEST_ASSERTION_FAILED");
+});
+
+test("classifyFailure keeps the original failure when truncation may hide a non-timeout error", () => {
+	const output = createBoundedOutputBuffer(128);
+	output.append(".".repeat(32));
+	output.append("\n FAIL  src/result.test.ts > compares values\nAssertionError: mismatch\n");
+	output.append(".".repeat(96));
+	output.append("\n FAIL  src/wait.test.ts > waits\nError: Test timed out in 50ms.");
+	const captured = output.toString();
+	assert.doesNotMatch(captured, /AssertionError/);
+	assert.match(captured, /FAIL .*waits\nError: Test timed out/);
+	assert.equal(classifyFailure({ stage: "test", exitCode: 1, output: captured }), "TEST_ASSERTION_FAILED");
+});
+
 test("runCommand resolves spawn errors as failed command results", async () => {
 	const result = await runCommand("__xdmaker_missing_command__", [], {
 		shell: false,

@@ -1,10 +1,13 @@
 {
   "profileHandover": {
-    "WRITER_RESTART_REQUIRED": "请彻底退出旧版 Cindy。若仍不能交接，请重启电脑后再试。",
+    "WRITER_RESTART_REQUIRED": "交接已记。请重启电脑一次，再启 Cindy 后台服务。若已重启，勿再重启，请以下码告客服。",
     "WRITER_UPGRADE_REQUIRED": "请更新 Cindy，再重开此配置。",
     "HOST_PROFILE_ADOPTED": "此配置已转由 Cindy 后台服务承载。请关闭旧版桌面，开启新版 Cindy 客户端。",
-    "WRITER_STILL_RUNNING": "另有 Cindy 进程正占用此配置。请彻底退出后再试。",
-    "HANDOVER_UNVERIFIED": "无法核实交接。请关闭旧版 Cindy，核对配置所在目录后再试。"
+    "WRITER_STILL_RUNNING": "旧版或他处 Cindy 尚用此配置。请尽退之，再试。",
+    "HANDOVER_UNVERIFIED": "配置所在或后台服务身份未明。请留原件，核其所在，以下码告客服。",
+    "HOST_OFFLINE": "未接 Cindy 后台服务。请先启本机后台服务，再开 Cindy。",
+    "HOST_BUSY": "Cindy 后台服务初启或正忙。请稍候再试，若仍未应，以下码告客服。",
+    "HANDOVER_PENDING": "配置交接未竟。请启同版或新版 Cindy 后台服务以续之。勿退旧版，勿自行删档。"
   },
   "antigravityVerification": {
     "title": "验 Google 账户",
@@ -283,6 +286,7 @@
     "moved": "差事已移",
     "failed": "不能移差事。请止差事，察目标目录而后再试。",
     "otherComputers": "于他机续之",
+    "remoteAgentUnavailable": "Agent 行于他机，暂不可移全差事。",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "待此轮毕而后移",
@@ -372,6 +376,7 @@
       "MIGRATION_TASK_RUNNING": "差事复行矣，请待此轮毕而后移。",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "他差事方用此目录，请止之而后再试。",
       "MIGRATION_TASK_UNSUPPORTED": "此差事之类或今之状，暂不可移至他机。",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "Agent 行于他机，暂不可移全差事。",
       "MIGRATION_NO_MEMORY": "差事之史过巨，不可移。",
       "MIGRATION_INCOMPLETE_CONTEXT": "不得完整差事之史，已止移以免失上下文。",
       "MIGRATION_EXTERNAL_LINK": "案中有链接指向目录之外，或有尚不支持之链接链；来源文件未改。",
@@ -4199,6 +4204,8 @@
         "close": "阖",
         "title": "方用 {{provider}} 之差事",
         "routeTitle": "此路由中方用 {{provider}} 之差事",
+        "routeTotalTitle": "「{{provider}}」之路由诸务",
+        "otherRouteSources": "其余来源",
         "total_other": "凡 {{count}} 件",
         "menu": "在用之差事",
         "activeGroup_other": "方动 <qty>{{count}}</qty>",
@@ -5546,11 +5553,23 @@
         "cardActionHintAction": "启{{service}}开发者后台"
       },
       "cardSetup": {
-        "permission": "开卡片权限",
+        "permission": "权限管理",
+        "guide": "设权限之法",
+        "importHint": "于「权限管理」择「批量导入/导出权限」→「导入」，贴入 JSON，再点「申请开通」。",
+        "copyJson": "复制权限 JSON",
+        "copied": "权限 JSON 已复制",
+        "copyFailed": "未能复制权限 JSON",
+        "scope0": "读取私聊消息",
+        "scope1": "接收群聊 @ 消息",
+        "scope2": "以机器人身份发消息",
+        "scope3": "创建与更新卡片",
+        "scope4": "群中发卡前核验成员",
+        "historyHint": "读群聊旧讯须另行申请，通常待管理员审允。",
+        "historyLink": "申请读群聊旧讯",
+        "callbackHint": "存机器人凭证后，于回调配置择长连接，添加卡片回传交互。",
         "callback": "设卡片回调",
         "version": "理版本",
-        "releaseHint": "依后台之示发布新版，须审则俟其通过。",
-        "permissionStep": "发卡还须开「创建与更新卡片」（cardkit:card:write）权限。"
+        "releaseHint": "依后台之示发布新版，须审则俟其通过。"
       }
     },
     "wechatBot": {
@@ -17233,6 +17252,11 @@
       "retryRemoteModels": "重读模型",
       "remoteEmpty": "此设备无可用模型",
       "effortLabel": "思之深浅",
+      "effortStatus": {
+        "unknown": "此连未载档位之讯",
+        "fixed": "定",
+        "none": "无档可易"
+      },
       "thinking": "思",
       "edit": "修",
       "options": "诸选",
@@ -24166,7 +24190,7 @@
       "appendMembers_other": "增 {{count}} 人",
       "localComputerDescription": "本机 · 此机",
       "leadAssignsWork": "皆由 Lead 分事",
-      "anotherComputerHint": "择一机以增员",
+      "anotherComputerHint": "择机增员",
       "onlyThisComputer": "今惟一机可用，诸员皆运行于其上",
       "emptyTeam": "尚无成员",
       "taskDirectory": "任务目录",
@@ -24238,6 +24262,7 @@
       "memberPermissionLabel": "权限：{{mode}}",
       "removeSelectedMember": "移除此成员",
       "selectMember": "择一员以设之",
+      "addMemberToEdit": "添新员，乃可设之",
       "selectMemberHint": "于此改其任事、模型、权限、项目及所用之机。点空处，可释所选。",
       "startsImmediately": "即行",
       "companionUnavailable": "同伴暂不可用",
@@ -24246,6 +24271,11 @@
       "limitsUnavailable": "暂不可知人数之限。",
       "applyHardLimit": "用之将逾 {{count}} 人之限。有余额则逐一增之，或先归档旧员以腾其位。",
       "hardLimit": "已至 {{count}} 员之限。",
+      "hardLimitWithResolution": "今有 {{active}} 员，以 {{limit}} 员为限。可归档一员，或于设置中调高其限。",
+      "reachesHardLimit": "既添，则至 {{count}} 员之限。",
+      "overHardLimit": "尚可添 {{available}} 员，请减 {{excess}} 员。可归档一员，或于设置中调高其限。",
+      "submitDeviceOffline": "{{name}} 已离线",
+      "submitDeviceNeedsUpdate": "{{name}} 须更新",
       "lead": "Lead · {{name}}",
       "changeRole": "更 {{name}} 之职",
       "start_one": "启协作 · {{count}} 员",
@@ -27383,6 +27413,7 @@
       "selectedRouteUnavailable": "所择路由暂无可用之源，消息未发。",
       "chooseUnavailable": "「{{name}}」今无可用之源，未取之。",
       "mergedLabel_other": "{{name}} · 路（{{count}} 源）",
+      "sourceCount_other": "{{name}} · {{count}} 源",
       "routeDecides": "此番用何源，由路「{{name}}」定之",
       "quotaOf": "额度：{{name}}",
       "managedBy": "今由「{{name}}」常管",

@@ -72,7 +72,9 @@ async function residualFilesAllowed(
   saved: ReadonlySet<string> | null,
   discardable: readonly string[] | null,
   fsOps: typeof nodeFs,
+  ignoredPaths?: readonly string[],
 ): Promise<boolean> {
+  const ignored = new Set(ignoredPaths);
   const discarded = (relative: string): boolean =>
     discardable!.some((entry) =>
       entry.endsWith('/') ? `${relative}/` === entry || relative.startsWith(entry) : relative === entry,
@@ -80,7 +82,7 @@ async function residualFilesAllowed(
   const savedDirs = collectParentDirs(saved);
   const rootReal = await fsOps.realpath(root).catch(() => null);
   const activeDirs = new Set<string>(rootReal ? [rootReal] : []);
-  const walk = async (directory: string, prefix: string): Promise<boolean> => {
+  const walk = async (directory: string, prefix: string, ignoredParent = false): Promise<boolean> => {
     let entries;
     try {
       entries = await fsOps.readdir(directory, { withFileTypes: true });
@@ -94,7 +96,7 @@ async function residualFilesAllowed(
       if (relative === '.git') continue;
       if (entry.isDirectory()) {
         if (saved && discarded(relative)) continue;
-        if (!(await walk(entryPath, `${relative}/`))) return false;
+        if (!(await walk(entryPath, `${relative}/`, ignoredParent || ignored.has(`${relative}/`)))) return false;
         continue;
       }
       let stat;
@@ -105,6 +107,10 @@ async function residualFilesAllowed(
         throw error;
       }
       if (Math.max(stat.mtimeMs, stat.birthtimeMs) > sinceMs) return false;
+      if (ignoredParent || ignored.has(relative)) {
+        if (stat.ctimeMs > sinceMs) return false;
+        continue;
+      }
       if (!saved || saved.has(relative) || discarded(relative)) continue;
       if (!stat.isSymbolicLink() || !savedDirs?.has(relative) || !rootReal) return false;
       let targetStat;
@@ -147,7 +153,7 @@ export async function residualFilesCovered(
     if (typeof since !== 'number' || !Number.isFinite(since)) return false;
     const discardable = Array.isArray(record.removalDiscardable) ? record.removalDiscardable : null;
     const saved = discardable ? await snapshotTreePaths(meta.baseRepo, snapshot.tree) : null;
-    if (!(await residualFilesAllowed(meta.path, since, saved, discardable, fsOps))) return false;
+    if (!(await residualFilesAllowed(meta.path, since, saved, discardable, fsOps, record.removalIgnored))) return false;
   }
   if (!(await gitMetadataUsable(meta.path))) return true;
   await assertWorktreeGitIdentity(meta);
@@ -164,7 +170,7 @@ export async function residualFilesCoveredForUnmergedDiscard(
   if (typeof since !== 'number' || !Number.isFinite(since)) return false;
   const discardable = Array.isArray(record.removalDiscardable) ? record.removalDiscardable : null;
   const saved = discardable ? await snapshotTreePaths(meta.baseRepo, baseline.tree) : null;
-  if (!(await residualFilesAllowed(meta.path, since, saved, discardable, fsOps))) return false;
+  if (!(await residualFilesAllowed(meta.path, since, saved, discardable, fsOps, record.removalIgnored))) return false;
   if (!(await gitMetadataUsable(meta.path))) return true;
   await assertWorktreeGitIdentity(meta);
   return unmergedDiscardHeadAndIndexMatches(meta.path, baseline);

@@ -305,10 +305,10 @@ export function createHostMemorySampler(
 ) {
   let disposed = false;
   let asyncMode = false;
-  let inFlight = false;
+  let inFlight: Promise<void> | null = null;
   let generation = 0;
   let lastAttemptAt = -Infinity;
-  let cached: { sample: HostMemorySnapshot; at: number } | null = null;
+  let cached: { sample: HostMemorySnapshot; at: number; startedAt: number } | null = null;
 
   const readCached = (at: number): HostMemorySnapshot | null => {
     if (!cached) return null;
@@ -321,17 +321,16 @@ export function createHostMemorySampler(
 
   const trackAsync = (pending: Promise<HostMemorySnapshot | null>, at: number): void => {
     const sampleGeneration = generation;
-    inFlight = true;
     lastAttemptAt = at;
-    void pending
+    inFlight = pending
       .then((raw) => {
         if (disposed || sampleGeneration !== generation) return;
         const normalized = normalizeMemorySnapshot(raw);
-        if (normalized) cached = { sample: normalized, at: options.now() };
+        if (normalized) cached = { sample: normalized, at: options.now(), startedAt: at };
       })
       .catch(() => undefined)
       .finally(() => {
-        if (sampleGeneration === generation) inFlight = false;
+        if (sampleGeneration === generation) inFlight = null;
       });
   };
 
@@ -343,7 +342,7 @@ export function createHostMemorySampler(
           try {
             trackAsync(Promise.resolve(reader()), at);
           } catch {
-            inFlight = false;
+            lastAttemptAt = at;
           }
         }
         return readCached(at);
@@ -361,16 +360,42 @@ export function createHostMemorySampler(
       }
       return normalizeMemorySnapshot(result);
     },
+    async sampleFresh(at: number, timeoutMs: number): Promise<HostMemorySnapshot | null> {
+      const sample = this.sample(at);
+      if (!asyncMode) return sample;
+      const sampleGeneration = generation;
+      const startedAt = lastAttemptAt;
+      if (inFlight) {
+        const remaining = timeoutMs - (at - startedAt);
+        if (remaining <= 0) return null;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([inFlight, new Promise<void>(resolve => {
+            timer = setTimeout(resolve, remaining);
+            timer.unref?.();
+          })]);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      if (sampleGeneration !== generation || inFlight || !cached || cached.startedAt !== startedAt
+        || cached.at < startedAt || cached.at - startedAt > timeoutMs) return null;
+      return readCached(options.now());
+    },
+    isCurrent(sample: HostMemorySnapshot, at: number): boolean {
+      if (disposed || inFlight) return false;
+      return !asyncMode || (cached?.startedAt === lastAttemptAt && readCached(at) === sample);
+    },
     invalidate(): void {
       generation += 1;
-      inFlight = false;
+      inFlight = null;
       cached = null;
       lastAttemptAt = -Infinity;
     },
     dispose(): void {
       disposed = true;
       generation += 1;
-      inFlight = false;
+      inFlight = null;
       cached = null;
     },
   };

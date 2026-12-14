@@ -1,10 +1,13 @@
 {
   "profileHandover": {
-    "WRITER_RESTART_REQUIRED": "Quit the older version of Cindy. If the handover still cannot finish, restart the computer and try again.",
+    "WRITER_RESTART_REQUIRED": "The handover was recorded. Restart your computer once, then start the Cindy background service. If you already restarted, send the code below to support instead of restarting again.",
     "WRITER_UPGRADE_REQUIRED": "Update Cindy, then open it again to use this profile.",
     "HOST_PROFILE_ADOPTED": "This profile now uses the Cindy background service. Close the older app and open the updated Cindy client.",
-    "WRITER_STILL_RUNNING": "Another Cindy process is using this profile. Quit it completely and try again.",
-    "HANDOVER_UNVERIFIED": "Cindy could not verify the handover. Close the older app and check the profile location before trying again."
+    "WRITER_STILL_RUNNING": "An older version or another instance of Cindy is still using this profile. Quit it completely, including any tray icon, then try again.",
+    "HANDOVER_UNVERIFIED": "Cindy could not verify the profile folder or background service. Keep the files, check the profile location and send the code below to support.",
+    "HOST_OFFLINE": "Cindy could not connect to its background service. Start the service on this computer, then open Cindy.",
+    "HOST_BUSY": "The Cindy background service is starting or busy. Try again shortly. If it still does not respond, send the code below to support.",
+    "HANDOVER_PENDING": "Profile handover is incomplete. Start the same or a newer version of the Cindy background service to resume. Do not downgrade or manually delete files."
   },
   "antigravityVerification": {
     "title": "Verify your Google account",
@@ -283,6 +286,7 @@
     "moved": "Session moved",
     "failed": "Could not move the session. Stop it, check the destination directory and retry.",
     "otherComputers": "Continue on another computer",
+    "remoteAgentUnavailable": "Its Agent runs on another computer, so the full session can’t move yet.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Move when this turn ends",
@@ -372,6 +376,7 @@
       "MIGRATION_TASK_RUNNING": "The session started running again. Try moving it once this turn ends.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "Another session is using this directory. Stop it before retrying.",
       "MIGRATION_TASK_UNSUPPORTED": "This session’s type or current state doesn’t support moving to another computer.",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "Its Agent runs on another computer, so the full session can’t move yet.",
       "MIGRATION_NO_MEMORY": "The session history is too large to move.",
       "MIGRATION_INCOMPLETE_CONTEXT": "The complete session history is unavailable. The move stopped to avoid losing context.",
       "MIGRATION_EXTERNAL_LINK": "The project contains links outside this directory or unsupported link chains. Source files are unchanged.",
@@ -4252,6 +4257,8 @@
         "close": "Close",
         "title": "Sessions using {{provider}}",
         "routeTitle": "Sessions in this route using {{provider}}",
+        "routeTotalTitle": "Sessions in the {{provider}} route",
+        "otherRouteSources": "Other sources",
         "total_one": "{{count}} total",
         "total_other": "{{count}} total",
         "menu": "Sessions in use",
@@ -5607,11 +5614,23 @@
         "cardActionHintAction": "Open the {{service}} Developer Console"
       },
       "cardSetup": {
-        "permission": "Enable card permissions",
+        "permission": "Manage permissions",
+        "guide": "Permission setup guide",
+        "importHint": "In Permissions & Scopes, select Batch import/export scopes → Import. Paste the JSON, then apply for the scopes you need.",
+        "copyJson": "Copy permission JSON",
+        "copied": "Permission JSON copied",
+        "copyFailed": "Couldn’t copy permission JSON",
+        "scope0": "Read direct messages",
+        "scope1": "Receive group @mentions",
+        "scope2": "Send messages as the bot",
+        "scope3": "Create and update cards",
+        "scope4": "Check group membership before sending cards",
+        "historyHint": "Request group message history separately. It usually requires admin approval.",
+        "historyLink": "Request group message history",
+        "callbackHint": "Save the bot credentials, then select a persistent connection in callback settings and add the card interaction callback.",
         "callback": "Configure card callbacks",
         "version": "Manage versions",
-        "releaseHint": "Follow the console instructions to publish a new version and wait for approval if required.",
-        "permissionStep": "To send cards, enable the Create and Update Cards permission (cardkit:card:write)."
+        "releaseHint": "Follow the console instructions to publish a new version and wait for approval if required."
       }
     },
     "wechatBot": {
@@ -17318,6 +17337,11 @@
       "retryRemoteModels": "Reload models",
       "remoteEmpty": "This device has no available models",
       "effortLabel": "Reasoning Effort",
+      "effortStatus": {
+        "unknown": "This connection didn’t provide effort levels.",
+        "fixed": "Fixed",
+        "none": "No adjustable levels"
+      },
       "thinking": "Thinking",
       "edit": "Edit",
       "options": "Options",
@@ -24306,7 +24330,7 @@
       "appendMembers_other": "Add {{count}} members",
       "localComputerDescription": "Local · This computer",
       "leadAssignsWork": "Lead assigns all work",
-      "anotherComputerHint": "Choose a computer for another member",
+      "anotherComputerHint": "Choose a computer to add a member",
       "onlyThisComputer": "Only one computer is available. All members run on it.",
       "emptyTeam": "No members yet",
       "taskDirectory": "Session folder",
@@ -24378,6 +24402,7 @@
       "memberPermissionLabel": "Permission: {{mode}}",
       "removeSelectedMember": "Remove this member",
       "selectMember": "Select a member to edit",
+      "addMemberToEdit": "Add a new member to edit their settings",
       "selectMemberHint": "Edit the initial instructions, model, permissions, project, and computer here. Click an empty area on the canvas to clear the selection.",
       "startsImmediately": "Starts immediately",
       "companionUnavailable": "Buddy unavailable",
@@ -24386,6 +24411,11 @@
       "limitsUnavailable": "Team limits are unavailable.",
       "applyHardLimit": "Applying this would exceed the {{count}}-member limit. Add members individually if there is room, or archive existing members to free up space.",
       "hardLimit": "Team limit reached ({{count}}).",
+      "hardLimitWithResolution": "The team has {{active}} members; the limit is {{limit}}. Archive a member or raise the limit in Settings.",
+      "reachesHardLimit": "Adding these members will reach the {{count}}-member limit.",
+      "overHardLimit": "You can add {{available}} more. Remove {{excess}} from this draft. Archive an existing member or raise the limit in Settings.",
+      "submitDeviceOffline": "{{name}} is offline",
+      "submitDeviceNeedsUpdate": "{{name}} needs an update",
       "lead": "Lead · {{name}}",
       "changeRole": "Change role for {{name}}",
       "start_one": "Start Collaboration · {{count}} member",
@@ -27541,6 +27571,8 @@
       "chooseUnavailable": "“{{name}}” has no source that can be used right now, so it was not selected.",
       "mergedLabel_one": "{{name}} · route ({{count}} source)",
       "mergedLabel_other": "{{name}} · route ({{count}} sources)",
+      "sourceCount_one": "{{name}} · {{count}} source",
+      "sourceCount_other": "{{name}} · {{count}} sources",
       "routeDecides": "The route “{{name}}” decides which source this session uses",
       "quotaOf": "Quota: {{name}}",
       "managedBy": "Managed by “{{name}}”",
