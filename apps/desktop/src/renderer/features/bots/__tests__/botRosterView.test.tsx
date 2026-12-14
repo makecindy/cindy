@@ -3,6 +3,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { LIVE_BLACK_CAT_AVATAR } from '../botAvatarIdentity';
+
 const translate = (key: string, opts?: Record<string, unknown>) =>
   opts ? `${key}:${JSON.stringify(opts)}` : key;
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'fixture-owner' }), useOptionalAuthDeviceId: () => null }));
@@ -23,6 +25,8 @@ const mocks = vi.hoisted(() => ({
   generateDraft: vi.fn(),
   galleryPortrait: vi.fn(async (_index: number) => 'data:image/png;base64,cG9ydHJhaXQ='),
   defaultModel: 'cindy-selected-model',
+  defaultHarness: 'codex',
+  defaultModelGroup: undefined as string | undefined,
   withDefaultBackup: false,
   navigate: vi.fn(),
   search: '',
@@ -50,7 +54,7 @@ vi.mock('../botStore', () => ({
   addBotProfileAndWait: mocks.addBotProfileAndWait,
   useBotProfiles: () => mocks.profiles,
   subscribeBotGlobalModel: () => () => {},
-  getEffectiveBotModelChain: () => mocks.defaultModel ? [{ harness: 'codex', model: mocks.defaultModel, providerId: 'openai', effort: 'high', fastMode: false }, ...(mocks.withDefaultBackup ? [{ harness: 'pi', model: 'hidden-backup', providerId: 'backup-provider', effort: 'high', fastMode: false }] : [])] : [],
+  getEffectiveBotModelChain: () => mocks.defaultModel ? [{ harness: mocks.defaultHarness, model: mocks.defaultModel, providerId: 'openai', effort: 'high', fastMode: false, ...(mocks.defaultModelGroup ? { modelGroup: mocks.defaultModelGroup } : {}) }, ...(mocks.withDefaultBackup ? [{ harness: 'pi', model: 'hidden-backup', providerId: 'backup-provider', effort: 'high', fastMode: false }] : [])] : [],
   refreshBotProfiles: vi.fn(),
   retryBotInvitation: vi.fn(),
   getEffectiveBotModelSettings: () => ({
@@ -122,7 +126,10 @@ vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate, useSearc
 
 vi.mock('../BotPortraitPicker', () => ({
   BOT_PORTRAIT_COUNT: 26,
-  BotPortraitPicker: ({ value, onChange }: { value?: string; onChange: (value: string) => void }) => <button type="button" data-testid="portrait" onClick={() => onChange('data:image/png;base64,bWFudWFs')}>{value}</button>,
+  BotPortraitPicker: ({ value, onChange, allowLiveAvatar }: { value?: string; onChange: (value: string) => void; allowLiveAvatar: boolean }) => <>
+    <button type="button" data-testid="portrait" onClick={() => onChange('data:image/png;base64,bWFudWFs')}>{value}</button>
+    {allowLiveAvatar && <button type="button" onClick={() => onChange(LIVE_BLACK_CAT_AVATAR)}>Black cat</button>}
+  </>,
   galleryPortrait: mocks.galleryPortrait,
 }));
 
@@ -134,6 +141,8 @@ beforeEach(() => {
   mocks.devices = [];
   mocks.galleryPortrait.mockClear();
   mocks.defaultModel = 'cindy-selected-model';
+  mocks.defaultHarness = 'codex';
+  mocks.defaultModelGroup = undefined;
   mocks.withDefaultBackup = false;
   mocks.generateDraft.mockReset();
   mocks.generateDraft.mockResolvedValue({
@@ -306,6 +315,38 @@ describe('name-only creation', () => {
     })));
   });
 
+  it('requires an explicit supported model when the Host client inherits an ACP model', async () => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    mocks.defaultHarness = 'acp';
+    render(<BotRosterView inline />);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Host buddy' } });
+    const submit = screen.getByRole('button', { name: 'bots.guided.generate' });
+    await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(submit);
+    expect(screen.getByRole('alert').textContent).toBe('bots.guided.modelRequired');
+    expect(mocks.addBotProfileAndWait).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'choose-custom-codex-model' }));
+    fireEvent.click(submit);
+    await waitFor(() => expect(mocks.addBotProfileAndWait).toHaveBeenCalledWith(expect.objectContaining({
+      capabilities: expect.objectContaining({ harness: 'codex', model: 'custom-model' }),
+    })));
+  });
+
+  it('passes a grouped ACP default to Host resolution in client mode', async () => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    mocks.defaultHarness = 'acp';
+    mocks.defaultModelGroup = 'local-fallback';
+    render(<BotRosterView inline />);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Grouped buddy' } });
+    const submit = screen.getByRole('button', { name: 'bots.guided.generate' });
+    await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(submit);
+    await waitFor(() => expect(mocks.addBotProfileAndWait).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'Grouped buddy', prepareInvitation: true,
+    })));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('renders creation directly in the empty state and prevents duplicate names', async () => {
     mocks.profiles = [{ id: 'existing', name: 'Mika', invitation: { stage: 'ready' } }];
     render(<BotRosterView inline />);
@@ -413,6 +454,36 @@ describe('creating on another computer', () => {
     expect(invoke).not.toHaveBeenCalled();
     expect(mocks.addBotProfileAndWait).not.toHaveBeenCalled();
   });
+  it.each(['remote', 'local'])('submits the previewed portrait after switching the cat to %s', async destination => {
+    const invoke = vi.fn().mockResolvedValueOnce(getEditor('grant'))
+      .mockResolvedValueOnce({ effects: [{ kind: 'navigate', target: { kind: 'resource', ref: { ...ref, id: 'bot_writer' } } }] });
+    Object.defineProperty(window.electronAPI, 'deviceLink', { configurable: true, value: { invoke, openLink: vi.fn().mockResolvedValue({}) } });
+    mocks.devices = [{ ...peer }];
+    render(<BotRosterView inline />);
+    fireEvent.click(screen.getByRole('button', { name: 'Black cat' }));
+    const preview = screen.getByTestId('portrait');
+    expect(preview.textContent).toBe(LIVE_BLACK_CAT_AVATAR);
+    const selectHome = (name: string) => {
+      fireEvent.keyDown(screen.getByRole('combobox', { name: 'bots.cloud.homeLabel' }), { key: 'ArrowDown' });
+      fireEvent.click(screen.getByRole('option', { name }));
+    };
+    selectHome('Desk B');
+    expect(screen.queryByRole('button', { name: 'Black cat' })).toBeNull();
+    await waitFor(() => expect(preview.textContent).toBe('data:image/png;base64,cG9ydHJhaXQ='));
+    if (destination === 'local') {
+      selectHome('bots.cloud.thisComputer');
+      expect(preview.textContent).toBe(LIVE_BLACK_CAT_AVATAR);
+    }
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Writer' } });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.guided.generate' }));
+    if (destination === 'remote') {
+      await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/bots/remote/desk-b/bot_writer'));
+      expect(invoke.mock.calls[1][2][0].input.avatarImageBase64).toBe(preview.textContent!.split(',')[1]);
+    } else {
+      await waitFor(() => expect(mocks.addBotProfileAndWait).toHaveBeenCalledWith(expect.objectContaining({ avatar: preview.textContent })));
+    }
+  });
+
   it('opens the confirmed buddy on the selected host on first submission', async () => {
     const invoke = vi.fn().mockResolvedValueOnce(getEditor('grant'))
       .mockResolvedValueOnce({ effects: [{ kind: 'navigate', target: { kind: 'resource', ref: { ...ref, id: 'bot_writer' } } }] });

@@ -11,6 +11,7 @@ export type ComposerSuggestionActionId =
   | 'new-goal'
   | 'plan-mode'
   | 'collaboration'
+  | 'collaboration-team-progress'
   | 'add-extra-dir'
   | 'project-settings'
   | `plugin-completion:${string}`;

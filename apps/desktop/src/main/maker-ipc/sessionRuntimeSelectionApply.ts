@@ -14,6 +14,7 @@ import { sessionRuntimeControlOwnerEpochMatches, acceptSessionRuntimeMutation, g
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
 import { eq } from 'drizzle-orm';
 import { buildDeferredRuntimeSelectionProfile, shouldSkipColdPiWindowRehydration, planUserRuntimeModelSwitch } from '../../shared/runtimeModelSwitchGate.js';
+import { modelSwitchPreservesContextWindow } from '../../shared/modelSwitchAssessment.js';
 import { getDbClient, getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { findCatalogModel, effectiveSourceIdForModel, uniqueRenamedSessionModelId, actualSourceIdForModel, isLocalOnlyProviderForAgent } from '@cindy/model-providers';
 import { parseOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
@@ -30,7 +31,7 @@ import { getSessionLastLiveUsage } from './sessionLastLiveUsage.js';
 import { describeMissingColdPiConnection, logColdPiRehydrationFailure, reportColdPiRehydrationFailure, ColdPiRehydrationError } from './coldPiRehydrationFailure.js';
 import { classifyColdPiRehydrationOutcome } from './coldPiRehydration.js';
 import { resolveVerifiedContextWindow } from '../maker-host/catalog-to-descriptors.js';
-import { resolveModelSwitchWindows, resolveModelSwitchContextTokens, describeModelWindowGateFailure } from './modelSwitchGateInput.js';
+import { resolveModelSwitchWindows, resolveFinalPiSwitchWindow, resolveModelSwitchContextTokens, describeModelWindowGateFailure } from './modelSwitchGateInput.js';
 import { codexThreadTransferSourcePredicate, relinkCodexProviderThread, commitCodexThreadTransfer } from './codexProviderThreadRelink.js';
 import { CredentialModeSwitchBusyError } from '../maker-host/codex-credential-switch.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
@@ -56,6 +57,7 @@ import type { ReadUsableAgentDeviceProviders } from './sessionRuntimeAxisSetting
 import type { ScheduledModelPreferencePatch } from './scheduledModelSelection.js';
 
 export type InternalRuntimeSelectionOptions = {
+  switchOfferAdmission?: import('./sessionRuntimeFallback.js').SwitchOfferAdmission;
   source: 'user' | SessionRuntimeMutationSource;
   pendingSelectionAccess?: ReturnType<typeof createSharedTaskSettingGuard>;
   runtimeSource?: 'agent';
@@ -190,7 +192,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
     const {
       maker: makerPort,
       agentSwitchPending,
-      broadcastSessionRuntimeProjection,
+      broadcastSessionRuntimeProjection: publishProjection,
       assertReviewSettingsUnlocked,
       canApplyAutomaticRuntimeSelection,
       applyAgentDeviceRuntimeSelection,
@@ -214,8 +216,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       registerPendingCredentialSwitchForSession,
       agentInputCoordinatorHolder,
       getSessionDbAgentKind,
-      broadcastSessionPatched,
-      persistSessionFields,
+      broadcastSessionPatched: publishPatch,
+      persistSessionFields: persistFields,
       markRemoteSettingPersistedInsideHandler,
       getDesktopProviderService,
       resolveConfiguredContextWindow,
@@ -224,6 +226,20 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       getCodexProxyAuthInjectionState,
       recordSessionContextSnapshot,
     } = bindPorts();
+    const admission = internalOptions.switchOfferAdmission;
+    const assertDelivery = admission?.assertDeliveryCurrent ?? admission?.assertCurrent;
+    const broadcastSessionRuntimeProjection = admission?.publishProjection ?? publishProjection;
+    const broadcastSessionPatched: typeof publishPatch = admission ? (...args) => {
+      assertDelivery?.();
+      publishPatch(...args);
+    } : publishPatch;
+    const persistSessionFields: typeof persistFields = admission
+      ? (id, patch, options) => persistFields(id, patch, {
+          ...options,
+          assertCurrent: admission.assertCurrent,
+          assertDeliveryCurrent: assertDelivery,
+        })
+      : persistFields;
     if (typeof sessionId !== 'string' || typeof model !== 'string') {
       throwIpcError('INVALID_PARAMS', 'sessionId + model required');
     }
@@ -310,11 +326,25 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         );
       }
     };
-    const supersededByOwnerBoundary = (): boolean => {
+    const assertPostCommitOwnerCurrent = (): void => {
+      assertSharedTaskCurrent();
+      if (assertDelivery) assertDelivery();
+      else internalOptions.assertSelectionCurrent?.();
+      if (!sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch)) {
+        throwIpcError(
+          'PRECONDITION_FAILED',
+          'app session changed during runtime selection; request dropped',
+        );
+      }
+    };
+    const supersededByOwnerBoundary = (committed = false): boolean => {
+      if (committed) assertDelivery?.();
+      else admission?.assertCurrent();
       assertSharedTaskCurrent();
       if (sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch)) return false;
       if (internalOptions.source === 'user') {
-        assertRuntimeOwnerCurrent();
+        if (committed) assertPostCommitOwnerCurrent();
+        else assertRuntimeOwnerCurrent();
       }
       return true;
     };
@@ -342,6 +372,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           workingDir: sessions.workingDir,
           contextTokens: sessions.contextTokens,
           contextWindow: sessions.contextWindow,
+          lastTurnEndedAt: sessions.lastTurnEndedAt,
           scheduledModelBaseline: sessions.scheduledModelBaseline,
         })
         .from(sessions)
@@ -509,7 +540,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             }
           }
         }
-        assertRuntimeOwnerCurrent();
+        assertPostCommitOwnerCurrent();
         const generation = internalOptions.source === 'fallback'
           ? acceptSessionRuntimeMutation({
               sessionId, source: 'fallback', deferred: false, previousProfile: internalOptions.previousProfile,
@@ -619,6 +650,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         allowSideEffects: false,
         catalog: getActiveCatalog(),
       });
+      const runtimeCatalog = { providers: runtimeProviders };
       if (routeExplicit && model === runtimeStatus.model && currentProviderId &&
           guardProviderId === currentProviderId && !sshCodexProviders) {
         const sourceProvider = runtimeProviders.find(p => p.id === currentProviderId);
@@ -873,6 +905,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         liveSessionBeforeRouteChange !== undefined &&
         (liveSessionBeforeRouteChange.model !== model || currentProviderId !== targetProviderId);
       const restoreControlStores = () => {
+        admission?.assertCurrent();
         if (previousRuntime.hadProviderRoute) {
           setSessionProvider(sessionId, previousRuntime.providerId);
         } else {
@@ -955,7 +988,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           const coldPiTargetContextWindow = lookupVerifiedContextWindow(
             (_agentKind, modelId, pid) =>
               resolveConfiguredContextWindow(
-                getActiveCatalog(), 'pi', pid, modelId, sessionContextWindowBudget,
+                runtimeCatalog, 'pi', pid, modelId, sessionContextWindowBudget,
               ),
             model,
             targetRouteProviderId,
@@ -1036,6 +1069,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       let ownerPiFinalWindow = false;
       const modelSelectionOrigin = internalOptions.deviceLinkModelSelectionOrigin;
       const ownerWindowRebuild = modelSelectionOrigin === 'owner' && !runtimeStatus.remoteHostId;
+      const allowRuntimeTargetWindow = ownerWindowRebuild && !runtimeStatus.orcaRole &&
+        !parseOrcaRemoteLead(runtimeStatus.orcaRemoteLead);
       const localWindowRebuild = modelSelectionOrigin === undefined &&
         !runtimeStatus.orcaRole && !parseOrcaRemoteLead(runtimeStatus.orcaRemoteLead);
       const unattendedWindowRebuild = internalOptions.applyingUnattendedSelection === true && localWindowRebuild;
@@ -1049,7 +1084,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           ? runtimeProviders.find(provider => provider.id === pid && provider.subscriptionPool === 'anthropic')
           : undefined;
         return resolveConfiguredContextWindow(
-          subscription ? { providers: [subscription] } : getActiveCatalog(),
+          agentKind === 'pi' ? runtimeCatalog : subscription ? { providers: [subscription] } : getActiveCatalog(),
           agentKind, pid, routeModelId, sessionContextWindowBudget, verification,
         );
       };
@@ -1107,7 +1142,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             runtimeStatus.sdkSessionId && modelWindowContextNeedsProtection
           ? describeModelWindowGateFailure({
               contextTokensKnown, verifiedCurrentWindow, targetContextWindow, runtimeAgentKind,
-              model, targetRouteProviderId, rebuildLiveOrcaWorker, piPreview,
+              model, targetRouteProviderId, rebuildLiveOrcaWorker, piPreview, allowRuntimeTargetWindow,
             })
           : null;
         if (windowGateFailure) {
@@ -1132,6 +1167,10 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             ? 'Pi final context window could not be verified'
             : 'target context window or current usage could not be verified';
           const message = `${prefix} (${windowGateFailure.category}: ${windowGateFailure.detail}); runtime selection was not changed`;
+          if (windowGateFailure.category === 'target-window-unverified') {
+            throwIpcError('MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN',
+              `${message}. Choose a model with a known window, or configure its window on the task computer and select it again.`);
+          }
           throwIpcError('PRECONDITION_FAILED',
             `${message}. Switch back to the previous model or switch models on the computer running this task.`);
         }
@@ -1155,6 +1194,13 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         });
         if (modelSwitchPlan.outcome === 'defer') {
           return deferLockedSelection();
+        }
+        if (runtimeRouteChanged && runtimeStatus.sdkSessionId && (runtimeStatus.lastTurnEndedAt ?? 0) > 0 && contextTokens <= 0 &&
+            !modelSwitchPreservesContextWindow(budgetCompareWindow ?? runtimeStatus.contextWindow, targetContextWindow)) {
+          throwIpcError(
+            localModelWindowSwitchErrorCode('MODEL_CONTEXT_USAGE_UNKNOWN'),
+            'current context usage is unknown and the target window cannot be verified to retain it',
+          );
         }
         if (modelSwitchPlan.outcome === 'reject') {
           throwIpcError(
@@ -1491,7 +1537,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               ...(atomicSelection?.effort
                 ? {
                     effort: atomicSelection.effort as
-                      'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra',
+                      'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent',
                   }
                 : {}),
               ...(runtimeAgentKind === 'pi' && atomicSelection?.thinking !== undefined
@@ -1568,16 +1614,16 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           }
           const reportedPiWindow = piSessionAfterRouteChange.getUsageSnapshot?.().contextWindow;
           const verifiedPiWindow = resolveWindowForRoute('pi', model, targetRouteProviderId);
-          if (typeof reportedPiWindow !== 'number' || !Number.isFinite(reportedPiWindow) || reportedPiWindow <= 0 ||
-              (ownerPiFinalWindow && verifiedPiWindow === null)) {
+          const finalPiWindow = resolveFinalPiSwitchWindow(
+            reportedPiWindow, verifiedPiWindow, ownerPiFinalWindow && !allowRuntimeTargetWindow,
+          );
+          if (finalPiWindow === undefined) {
             await closeRejectedPiRuntime('final context window was not verified');
             throwIpcError(
               localModelWindowSwitchErrorCode('MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'),
               'Pi did not expose its verified final context window; runtime selection was not accepted',
             );
           }
-          const finalPiWindow = verifiedPiWindow === null
-            ? reportedPiWindow : Math.min(reportedPiWindow, verifiedPiWindow);
           targetContextWindow = finalPiWindow;
           if (
             modelWindowContextNeedsProtection &&
@@ -1599,14 +1645,14 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
                 {
                   contextWindow: finalPiWindow,
                   verifiedHandoffWindow: resolveConfiguredContextWindow(
-                    getActiveCatalog(), 'pi', targetRouteProviderId, model,
+                    runtimeCatalog, 'pi', targetRouteProviderId, model,
                     Math.min(sessionContextWindowBudget ?? finalPiWindow, finalPiWindow), 'required',
                   ),
                   nextInputChars: internalOptions.nextInputChars,
                   recheckTargetPressure: true,
                   confirmedTargetPressure:
                     (internalOptions.source === 'user' && internalOptions.applyingUserSelectionOnSend === true &&
-                      (ownerWindowRebuild || localWindowRebuild)) || unattendedWindowRebuild ||
+                      ((ownerWindowRebuild && verifiedPiWindow !== null) || localWindowRebuild)) || unattendedWindowRebuild ||
                     (modelSelectionOrigin === undefined && !isDeviceLinkInvoke() && confirmedContextWindow === finalPiWindow),
                   onConfirmationRequired: (contextTokens) => {
                     finalPressureContextTokens = contextTokens;
@@ -1722,6 +1768,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               ? { modelChoiceCommit: internalOptions.modelChoiceCommit } : undefined);
             persistedRoute = true;
           } catch (persistenceError) {
+            admission?.assertCurrent();
             if (!internalOptions.applyingPiCredentialPending) pendingCredentialSwitchHolder?.clear(sessionId);
             restoreControlStores();
             let recoveryError: unknown;
@@ -1776,7 +1823,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             agentSwitchIntentCanceled: true,
           });
         }
-        if (supersededByOwnerBoundary()) {
+        if (supersededByOwnerBoundary(persistedRoute)) {
           return { deferred: false, superseded: true };
         }
         let generation: number;

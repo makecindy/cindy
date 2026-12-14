@@ -333,12 +333,14 @@ export function createHostCodexRuntime(options: {
         });
     },
     getCodexSubagentIdentity: ({ childThreadId }) => proxy.getObservedCodexSubagentIdentity(childThreadId),
+    getCodexBudgetRequestId: proxy.getCodexBudgetRequestId,
     hasCodexUpstreamServerError: proxy.hasCodexUpstreamServerError,
     getRejectedCodexDownshiftModel: proxy.getRejectedCodexDownshiftModel,
     getObservedCodexUpstreamCapacity: proxy.getObservedCodexUpstreamCapacity,
     subscribeCodexUpstreamCapacity: proxy.subscribeCodexUpstreamCapacity,
     armCodexHttpRecovery: proxy.armCodexHttpRecovery,
     registerCodexChildThreadForParent: ({ parentThreadId, childThreadId }) => { check(); proxy.registerChildThread(parentThreadId, childThreadId); },
+    registerCodexReviewerRouteContext: ({ sessionId, threadId, model }) => { check(); proxy.registerReviewerRouteContext(sessionId, threadId, model); },
   } satisfies Partial<AgentDeps>;
   return { deps, proxy, native, readRoute, publishRuntimeRoute: () => publish(MAKER_PUSH.CODEX_RUNTIME_ROUTE_CHANGED, readRoute()), modelContext,
     codexHistory: {

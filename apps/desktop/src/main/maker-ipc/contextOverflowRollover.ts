@@ -21,6 +21,7 @@ import {
 import {
   assessModelSwitchContext,
   MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
+  modelSwitchPreservesContextWindow,
   shouldHandoffAfterContextAssessment,
 } from '../../shared/modelSwitchAssessment.js';
 import {
@@ -219,7 +220,7 @@ function isSyntheticUser(message: OverflowSourceMessage): boolean {
 }
 
 function hasTurnSideEffects(messagesAfterUser: OverflowSourceMessage[]): boolean {
-  return messagesAfterUser.some((message) => message.role !== 'error' && !isEmptyModelChangeMarker(message));
+  return messagesAfterUser.some((message) => message.role !== 'error' && message.role !== 'agent_switch' && !isEmptyModelChangeMarker(message));
 }
 
 export type OverflowReplayWireMessage =
@@ -487,6 +488,12 @@ export interface ContextOverflowRolloverDeps {
     },
     signal?: AbortSignal,
   ): Promise<void>;
+  clearNativeSession?(
+    sessionId: string,
+    expectedClearedAt: number | null,
+    expectedSdkSessionId: string,
+    signal?: AbortSignal,
+  ): Promise<void>;
   setPendingHandoff(sessionId: string, handoff: string, expectedGeneration?: number): void;
   readPendingHandoffGeneration?(sessionId: string): number;
   hasPendingUnconsumedHandoff?(sessionId: string): Promise<boolean> | boolean;
@@ -593,6 +600,7 @@ export function shouldRebuildForModelWindowSwitch(input: {
 
 interface ModelWindowSwitchTarget {
   contextWindow: number;
+  verifiedCurrentWindow?: number | null;
   verifiedHandoffWindow?: number | null;
   nextInputChars?: number;
   recheckTargetPressure?: boolean;
@@ -821,10 +829,13 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       const alreadyRolled =
         rebuildMeta?.reason === 'context-overflow' ? rebuildMeta.sourceUserClientId : null;
       let recoverySource = source;
-      if (oversized && !source.some((message) => message.role === 'user' && !isSyntheticUser(message))) {
+      if (oversized) {
         const sourceUser = await deps.findLatestUser?.(sessionId);
         signal?.throwIfAborted();
-        if (sourceUser && !isSyntheticUser(sourceUser)) recoverySource = [sourceUser, ...source];
+        if (sourceUser && !isSyntheticUser(sourceUser) && !source.some(message => message.clientId === sourceUser.clientId)) {
+          recoverySource = [...source, sourceUser]
+            .sort((a, b) => a.createdAt - b.createdAt || (a.rowid ?? 0) - (b.rowid ?? 0));
+        }
       }
       const plan = planContextOverflowRollover(recoverySource, alreadyRolled, oversized);
       if (plan.action === 'stop') {
@@ -932,6 +943,10 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     let rehydratedColdPi = false;
     if (sessionRow.agentKind === 'pi' && !live) {
       if (sessionRow.remoteHostId) {
+        if (persistedContextTokens === 0 &&
+            !modelSwitchPreservesContextWindow(sessionRow.contextWindow, target.contextWindow)) {
+          return 'unknown-context';
+        }
         const requiresRemoteRebuild = shouldHandoffAfterContextAssessment(
           assessModelSwitchContext({
             contextTokens: persistedContextTokens,
@@ -974,12 +989,17 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       liveUsage && Number.isFinite(liveUsage.contextWindow) && liveUsage.contextWindow > 0
         ? liveUsage.contextWindow
         : (sessionRow.contextWindow ?? 0);
-    const verifiedCurrentWindow = lookupVerifiedContextWindow(
-      deps.resolveVerifiedWindow,
-      sessionRow.model,
-      sessionRow.providerId,
-      sessionRow.agentKind,
-    );
+    const verifiedCurrentWindow =
+      typeof target.verifiedCurrentWindow === 'number' && target.verifiedCurrentWindow > 0
+        ? target.verifiedCurrentWindow
+        : sessionRow.agentDeviceId
+          ? null
+          : lookupVerifiedContextWindow(
+              deps.resolveVerifiedWindow,
+              sessionRow.model,
+              sessionRow.providerId,
+              sessionRow.agentKind,
+            );
     const piRuntimeWindow =
       liveUsage && Number.isFinite(liveUsage.contextWindow) && liveUsage.contextWindow > 0
         ? liveUsage.contextWindow
@@ -992,6 +1012,9 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
             reportedCurrentWindow,
             verifiedCurrentWindow,
           );
+    if (contextTokens === 0 && !modelSwitchPreservesContextWindow(currentContextWindow, target.contextWindow)) {
+      return 'unknown-context';
+    }
     const targetPressureRequiresRebuild =
       target.recheckTargetPressure === true &&
       shouldHandoffAfterContextAssessment(
@@ -1154,6 +1177,18 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       lastUserIndex = -1;
     }
     if (!lastUser && (!forcedHandoff || (!sessionRow.sdkSessionId && usedTokens === 0 && source.length === 0))) return false;
+    if (!lastUser && forcedHandoff && sessionRow.sdkSessionId && usedTokens === 0 && source.length === 0 && deps.clearNativeSession) {
+      signal.throwIfAborted();
+      if (runtime) await deps.closeSession(sessionId);
+      signal.throwIfAborted();
+      await deps.clearNativeSession(sessionId, sessionRow.clearedAt, sessionRow.sdkSessionId, signal);
+      signal.throwIfAborted();
+      deps.onRebuilt?.(sessionId);
+      deps.log.info('cleared unused native session before first turn without writing rebuild card', {
+        sessionId,
+      });
+      return true;
+    }
     const rebuildReason: ContextRebuildReason = forcedHandoff ? 'native-session-recovery' : isPiPromptRpcTimeoutError(lastError)
       ? 'pi-prompt-timeout'
       : 'context-overflow';
@@ -1244,10 +1279,21 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
             source = (await listReplay(sessionId)).filter((message) => message.role !== 'error');
             assertReady();
           }
-          if (target === 'retain-route' && !row.sdkSessionId && (row.contextTokens ?? 0) === 0) {
-            if (source.length === 0) return;
-            if (!retry && await deps.hasPendingUnconsumedHandoff?.(sessionId)) {
-              deps.log.info('native session recovery skipped: unconsumed handoff already pending on fresh session', {
+          if (target === 'retain-route' && (row.contextTokens ?? 0) === 0) {
+            if (!row.sdkSessionId) {
+              if (source.length === 0) return;
+              if (!retry && await deps.hasPendingUnconsumedHandoff?.(sessionId)) {
+                deps.log.info('native session recovery skipped: unconsumed handoff already pending on fresh session', {
+                  sessionId,
+                });
+                return;
+              }
+            } else if (source.length === 0 && deps.clearNativeSession) {
+              assertReady();
+              await deps.clearNativeSession(sessionId, row.clearedAt, row.sdkSessionId, signal);
+              assertReady();
+              deps.onRebuilt?.(sessionId);
+              deps.log.info('native session recovery cleared unused native session without writing rebuild card', {
                 sessionId,
               });
               return;

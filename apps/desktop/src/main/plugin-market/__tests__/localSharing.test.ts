@@ -345,7 +345,7 @@ describe('local plugin sharing coordinator', () => {
       .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     expect(io.put).not.toHaveBeenCalled();
     expect(io.api.mock.calls.some(([url]) => url === '/api/local-plugin-shares/uploads')).toBe(false);
-    expect(io.remove).toHaveBeenCalled();
+    expect(fs.existsSync(path.dirname(io.inspect.mock.calls[0]![0]))).toBe(false);
   });
 
   it('keeps lookup failure retryable without compressing or uploading', async () => {

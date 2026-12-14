@@ -33,6 +33,7 @@ export interface TestFlightUpdateSheetEntry {
   buildNumber: string;
   formalVersion?: string;
   currentBuildNumber?: string;
+  nativeShellChanged?: boolean;
   testflightUrl: string;
   fallbackNotes?: string;
   noticeVersion?: string;
@@ -190,6 +191,7 @@ export class MobileUpdateNoticeStore {
     buildNumber: string;
     formalVersion?: string;
     currentBuildNumber?: string;
+    nativeShellChanged?: boolean;
     testflightUrl: string;
     fallbackNotes?: string;
     noticeVersion?: string;
@@ -205,6 +207,7 @@ export class MobileUpdateNoticeStore {
       buildNumber: params.buildNumber,
       formalVersion: params.formalVersion?.trim() || undefined,
       currentBuildNumber: params.currentBuildNumber?.trim() || undefined,
+      nativeShellChanged: Boolean(params.nativeShellChanged),
       testflightUrl: params.testflightUrl,
       fallbackNotes: params.fallbackNotes?.trim() || undefined,
       noticeVersion: params.noticeVersion?.trim() || undefined,

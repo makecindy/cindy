@@ -14,6 +14,8 @@ import {
 import type { CustomProviderConfig } from "../types.js";
 import type { ModelRegistry } from "../modelAccessBean.js";
 import { BUNDLED_CATALOG } from "../catalog.js";
+import { parseModelsListResponse } from "../modelDiscovery.js";
+import { orderEffortsForDisplay, reconcileInvocationEffort } from "../effortResolution.js";
 import { providerCatalogId } from "../provider-identity.js";
 
 it('projects registered and declared capabilities on a Responses relay without changing its upstream IDs', () => {
@@ -114,6 +116,58 @@ const codexOnly: CustomProviderConfig = {
     },
   },
 };
+
+describe("provider effort display order", () => {
+  it("orders a Sub2API manifest for display while preserving its original request fallback", () => {
+    const models = parseModelsListResponse({ models: [{
+      slug: "test/sub2api",
+      supported_reasoning_levels: [{ effort: "max" }, { effort: "low" }],
+    }] })!;
+    const provider = buildUserProvider({
+      id: "sub2api-test",
+      name: "Sub2API",
+      runtimes: { codex: { baseUrl: "https://relay.example/v1", models } },
+    });
+    const [model] = provider.models.codex!;
+    expect(orderEffortsForDisplay(model.efforts)).toEqual(["low", "max"]);
+    expect(reconcileInvocationEffort({ requested: undefined, model, noEffortFallback: null })).toBe("max");
+  });
+
+  it.each(["claude-code", "codex", "pi"] as const)(
+    "projects discovered and saved %s tiers from fast to smart",
+    (agent) => {
+      const baseUrl = "https://openrouter.ai/api/v1";
+      const [discovered] = parseModelsListResponse({ data: [{
+        id: "test/discovered",
+        reasoning: { supported_efforts: ["xhigh", "medium", "low"], default_effort: "medium" },
+      }] }, `${baseUrl}/models`)!;
+      const saved = {
+        id: "test/saved",
+        name: "Saved",
+        reasoning: true,
+        reasoningEfforts: ["high", "minimal", "medium"],
+        reasoningDefaultEffort: "high",
+      } satisfies NonNullable<CustomProviderConfig["runtimes"]["pi"]>["models"][number];
+      const provider = buildUserProvider({
+        id: "openrouter-test",
+        name: "OpenRouter",
+        runtimes: { [agent]: { baseUrl, models: [discovered, saved] } },
+      });
+      const [discoveredModel, savedModel] = provider.models[agent]!;
+      expect(orderEffortsForDisplay(discoveredModel.efforts)).toEqual(["low", "medium", "xhigh"]);
+      expect(discoveredModel.defaultEffort).toBe("medium");
+      expect(orderEffortsForDisplay(savedModel.efforts)).toEqual(["minimal", "medium", "high"]);
+      expect(savedModel.defaultEffort).toBe("high");
+      expect(savedModel.userModelConfig?.reasoningEfforts).toEqual(["high", "minimal", "medium"]);
+      expect(discoveredModel.efforts).toEqual(["xhigh", "medium", "low"]);
+      expect(savedModel.efforts).toEqual(["high", "minimal", "medium"]);
+      expect(discovered.discoveredMetadata?.efforts).toEqual(["xhigh", "medium", "low"]);
+      expect(reconcileInvocationEffort({
+        requested: "xhigh", model: discoveredModel, noEffortFallback: null,
+      })).toBe("xhigh");
+    },
+  );
+});
 
 describe("buildUserProvider (per-runtime)", () => {
   it("keeps native Codex accounts distinct while preserving bearer passthrough", () => {
@@ -355,20 +409,20 @@ describe("buildUserProvider (per-runtime)", () => {
         );
         expect(buildUserProvider(config, { modelRegistry: oldRegistry }).models[agent]?.[0])
           .toMatchObject(agent === 'codex'
-            ? { efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' }
+            ? { efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'high' }
             : { efforts: [], defaultEffort: null });
         const provider = buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
         expect(provider.models[agent]?.[0]).toMatchObject({
           id,
           efforts: ["low", "medium", "high", "xhigh", "max"],
-          defaultEffort: "medium",
+          defaultEffort: "high",
         });
         expect(provider.routing[agent]?.upstream).toBe("https://custom.example/v1");
         expect(config).toEqual(before);
         const stored = config.runtimes[agent]!.models[0];
         stored.discoveredMetadata = { efforts: ["low", "high"] };
         expect(buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry }).models[agent]?.[0])
-          .toMatchObject({ efforts: ["low", "high"], defaultEffort: "low" });
+          .toMatchObject({ efforts: ["low", "high"], defaultEffort: "high" });
         stored.reasoning = false;
         expect(buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry }).models[agent]?.[0])
           .toMatchObject({ efforts: [], defaultEffort: null });
@@ -521,12 +575,12 @@ describe("buildUserProvider (per-runtime)", () => {
       expect.objectContaining({
         id: "gpt-5.6-sol",
         efforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
-        defaultEffort: "medium",
+        defaultEffort: "high",
       }),
       expect.objectContaining({
         id: "chatgpt/gpt-5.6-sol",
         efforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
-        defaultEffort: "medium",
+        defaultEffort: "high",
       }),
       expect.objectContaining({
         id: "unregistered-model",
@@ -592,7 +646,7 @@ describe("buildUserProvider (per-runtime)", () => {
     expect(p.models.codex?.[0]).toMatchObject({
       id: "xd/codex/gpt-5.6-sol",
       efforts: expect.arrayContaining(["ultra"]),
-      defaultEffort: "medium",
+      defaultEffort: "high",
     });
   });
 
@@ -613,7 +667,7 @@ describe("buildUserProvider (per-runtime)", () => {
     expect(p.models.codex?.[0]).toMatchObject({
       id: "xd/gpt-5.6-sol",
       efforts: expect.arrayContaining(["ultra"]),
-      defaultEffort: "medium",
+      defaultEffort: "high",
     });
   });
 
@@ -634,7 +688,7 @@ describe("buildUserProvider (per-runtime)", () => {
     expect(p.models.codex?.[0]).toMatchObject({
       id: "openai/gpt-5.6-sol",
       efforts: expect.arrayContaining(["ultra"]),
-      defaultEffort: "medium",
+      defaultEffort: "high",
     });
   });
 
@@ -690,7 +744,7 @@ describe("buildUserProvider (per-runtime)", () => {
 
       expect(provider.models.codex?.[0]).toMatchObject({
         efforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
-        defaultEffort: "medium",
+        defaultEffort: "high",
       });
     },
   );
@@ -729,7 +783,7 @@ describe("buildUserProvider (per-runtime)", () => {
 
       expect(provider.models.codex?.[0]).toMatchObject({
         efforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
-        defaultEffort: "medium",
+        defaultEffort: "high",
       });
     },
   );
@@ -1548,7 +1602,7 @@ describe("buildUserProvider (per-runtime)", () => {
 
 describe("custom model defaults with partial registry metadata", () => {
   it.each([
-    [undefined, "medium"],
+    [undefined, "high"],
     [null, null],
     ["max", "high"],
   ] as const)(

@@ -104,5 +104,14 @@
   "returnToTasks": "歸差事錄",
   "closeAllLabel": "盡止共享",
   "closeAllDescription": "諸訪客將不能再存取，差事記錄仍存。",
-  "joinedManageIntro": "退出後將不能再存取此共享；房主與他成員不受影響。"
+  "joinedManageIntro": "退出後將不能再存取此共享；房主與他成員不受影響。",
+  "agentNetRequired": "此共享之務行於 Agent-Net，今此機未啟之。請先詣「規制 → 連線」啟而後入。",
+  "agentNetUpdateRequired": "此共享之務行於 Agent-Net，請先更新應用而後入。",
+  "agentNetIdentityRequired": "此機尚未成 Agent-Net 身分之連，請詣「規制 → 連線」核查或重入後再試。",
+  "onlyEncryptedBlocksLegacy": "此共享之務行於舊道，而今啟「惟用加密連線」。請閉之或請房主啟 Agent-Net 後再試。",
+  "relayBlocksLegacy": "此共享之務行於舊道，而今所接中繼惟許 Agent-Net 加密連線。請詣「規制 → 連線」更易中繼，或請房主啟 Agent-Net 後再試。",
+  "legacyChannelBlocked": "此共享之務行於舊道，為今連線規制或中繼所阻。請察「規制 → 連線」，或請房主啟 Agent-Net 後再試。",
+  "hostOffline": "房主之機今離線，暫不得入，請待其復連後再試。",
+  "hostRemoteDisabled": "房主之機未啟遠控，暫不得入。",
+  "openConnectionSettings": "詣連線規制"
 }

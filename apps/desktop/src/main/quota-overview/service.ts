@@ -208,6 +208,15 @@ export class QuotaOverviewService {
     return this.currentSettings;
   }
 
+  cachedBalance(): MenubarBalanceReading | null {
+    return this.balance && !isAppSessionBoundaryPending() && this.balance.accountKey === this.balanceAccountKey()
+      ? this.balance.reading : null;
+  }
+
+  cachedSharedQuota(shareId: string) {
+    return sharedQuotaScope() ? this.sharedReader?.cachedQuota(shareId) ?? null : null;
+  }
+
   latest(): QuotaOverviewBuild | null {
     return this.currentBuild();
   }
@@ -334,6 +343,7 @@ export class QuotaOverviewService {
   }
 
   rebuildLocalQuotaView(): void {
+    this.accountsRevision += 1;
     this.scheduleRebuild(0);
   }
 

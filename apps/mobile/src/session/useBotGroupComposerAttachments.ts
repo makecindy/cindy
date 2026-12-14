@@ -161,6 +161,8 @@ export function useBotGroupComposerAttachments({ deviceId, upload, onPicked }: {
     removePendingUpload: local.removePendingUpload,
     retryPendingUpload: local.retryPendingUpload,
     waitForPendingUploads: local.waitForPendingUploads,
+    beginOutboxAttachmentHandoff: local.beginOutboxAttachmentHandoff,
+    getUploadedSource: local.getUploadedSource,
     getUploadedAttachmentId: local.getUploadedAttachmentId,
     clearSent,
     holdForSend,

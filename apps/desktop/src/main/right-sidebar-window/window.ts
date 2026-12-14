@@ -6,6 +6,8 @@ import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { createLogger } from '../logger.js';
 import { markAppContentWindow } from '../windowFocusClassifier.js';
 import { readWindowBehaviorSettings } from '../window-behavior-settings-store.js';
+import { HOST_CLIENT_MODE_ARGUMENT } from '../../shared/windowSlashCommands.js';
+import { isHostClientMode } from '../host-client-mode.js';
 import { installExternalLinkGuards } from '../secondary-windows.js';
 import { installSelectionContextMenu } from '../selection-context-menu.js';
 import { applyAppearanceToWindow } from '../appearance-settings-ipc.js';
@@ -65,6 +67,7 @@ export function createSidebarHostWindow(options: SidebarHostWindowOptions): Brow
     ...platformOptions,
     webPreferences: {
       preload: path.join(__dirname, 'sidebarWindowPreload.js'),
+      additionalArguments: isHostClientMode() ? [HOST_CLIENT_MODE_ARGUMENT] : [],
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,

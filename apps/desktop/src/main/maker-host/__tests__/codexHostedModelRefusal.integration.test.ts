@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { BUNDLED_CATALOG, buildUserProvider, type Catalog } from '@cindy/model-providers';
-import { expect, it, onTestFinished, vi } from 'vitest';
+import { beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 
 const fixture = vi.hoisted(() => ({ upstream: '', catalog: undefined as Catalog | undefined }));
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyGateway: true }) }));
@@ -30,6 +30,14 @@ vi.mock('../active-catalog.js', async importOriginal => ({
     return fixture.catalog;
   },
 }));
+
+beforeAll(async () => {
+  await Promise.all([
+    import('../session-provider-store.js'),
+    import('../codex-proxy-host.desktop.js'),
+    import('../codex-custom-provider-route.js'),
+  ]);
+}, 120_000);
 
 it('explains built-in hosted model refusal and preserves custom and local behavior', async () => {
   const forwarded: string[] = [];
@@ -128,5 +136,78 @@ it('explains built-in hosted model refusal and preserves custom and local behavi
     hosted.release();
     customHosted.release();
     sessions.clearSessionProvider('local-session');
+  }
+}, 15_000);
+
+it('authorizes hosted Guardian reviews only through the registered main model', async () => {
+  const forwarded: string[] = [];
+  const api = createServer(async (req, res) => {
+    const parts: Buffer[] = [];
+    for await (const chunk of req) parts.push(Buffer.from(chunk));
+    forwarded.push(JSON.parse(Buffer.concat(parts).toString('utf8')).model);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ syntheticUpstream: true }));
+  });
+  api.listen(0, '127.0.0.1');
+  await once(api, 'listening');
+  onTestFinished(async () => {
+    api.closeAllConnections();
+    await new Promise<void>(resolve => api.close(() => resolve()));
+  });
+  fixture.upstream = 'http://127.0.0.1:' + (api.address() as AddressInfo).port;
+  const openai = BUNDLED_CATALOG.providers.find(provider => provider.id === 'openai')!;
+  const main = { ...openai.models.codex![0]!, id: 'synthetic-main' };
+  const builtin = { ...openai, models: { codex: [main] },
+    routing: { codex: { ...openai.routing.codex!, upstream: fixture.upstream } } };
+  const custom = buildUserProvider({ id: 'synthetic-reviewer-custom', name: 'Synthetic custom', runtimes: {
+    codex: { baseUrl: fixture.upstream, wireProtocol: 'openai-responses', models: [{ id: main.id, name: main.id }] },
+  } });
+  fixture.catalog = { ...BUNDLED_CATALOG, modelRegistry: undefined, providers: [builtin, custom] };
+  const sessions = await import('../session-provider-store.js');
+  const proxy = await import('../codex-proxy-host.desktop.js');
+  proxy.setCodexProxyAuthInjection('oauth-bearer');
+  proxy.setCodexProxyGatewayKeyReader(() => null);
+  const nativeHosted = sessions.bindHostedSessionProvider('native-review-session', 'openai', () => true);
+  const customHosted = sessions.bindHostedSessionProvider('custom-review-session', custom.id, () => true);
+  proxy.registerComposed('native-review-session', 'native-review-thread', '');
+  proxy.registerComposed('custom-review-session', 'custom-review-thread', '');
+  try {
+    await proxy.ensureCodexProxyReady();
+    const endpoint = proxy.getCodexProxyEndpoint();
+    const review = (parentThreadId: string) => fetch(new URL('/responses', endpoint), {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'thread-id': `${parentThreadId}-guardian`,
+        'x-openai-subagent': 'guardian',
+        'x-codex-parent-thread-id': parentThreadId,
+        authorization: 'Bearer synthetic',
+      },
+      body: JSON.stringify({ model: 'codex-auto-review', input: 'fixture' }),
+      signal: AbortSignal.timeout(4000),
+    });
+    const refusal = async (response: Response) => ({ status: response.status, code: (await response.json()).error?.code });
+
+    expect(await refusal(await review('native-review-thread'))).toEqual({ status: 403, code: 'remote_model_not_allowed' });
+    expect(await refusal(await review('custom-review-thread'))).toEqual({ status: 403, code: 'remote_model_not_allowed' });
+
+    proxy.registerReviewerRouteContext('custom-review-session', 'custom-review-thread', 'synthetic-unlisted');
+    expect(await refusal(await review('custom-review-thread'))).toEqual({ status: 403, code: 'remote_model_not_allowed' });
+    expect(forwarded).toEqual([]);
+
+    proxy.registerReviewerRouteContext('native-review-session', 'native-review-thread', main.id);
+    proxy.registerReviewerRouteContext('custom-review-session', 'custom-review-thread', main.id);
+    for (const thread of ['native-review-thread', 'custom-review-thread']) {
+      const allowed = await review(thread);
+      expect(allowed.status).toBe(200);
+      await allowed.json();
+    }
+    expect(forwarded).toEqual(['codex-auto-review', main.id]);
+  } finally {
+    await proxy.disposeCodexProxy();
+    proxy.unregister('native-review-session');
+    proxy.unregister('custom-review-session');
+    nativeHosted.release();
+    customHosted.release();
   }
 }, 15_000);

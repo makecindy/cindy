@@ -26,7 +26,7 @@ import {
   updateAppearanceSettingsAtomic,
   readSelectedThemeFont,
 } from '../appearance-settings-store';
-import { inspectCindyFile } from '../cindy-files/reader';
+import { inspectCindyFile } from '../cindy-files/cindyFilesCore';
 import { installThemePackage } from '../local-themes/packages';
 import { getLocalThemesDir, loadLocalThemesSync } from '../local-themes/loader';
 import { appearanceDefinitionToOverrides, appearanceResetPatch } from '../appearance/definition';

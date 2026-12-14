@@ -9,6 +9,7 @@ function handlers() {
     onState: () => undefined,
     onWs: () => undefined,
     onClosed: vi.fn(),
+    onRemoteClosed: vi.fn(),
     onRequest: async () => ({ type: 'interaction' as const, result: { kind: 'permission' as const, behavior: 'allow' as const } }),
   };
 }
@@ -30,5 +31,6 @@ describe('RemoteAgentRunClient.close', () => {
     });
     expect(client.isClosed).toBe(true);
     expect(seen.onClosed).toHaveBeenCalledWith('closed', undefined, false);
+    expect(seen.onRemoteClosed).not.toHaveBeenCalled();
   });
 });

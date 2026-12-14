@@ -57,6 +57,10 @@ export function readDeviceConnections(
   return readings;
 }
 
+export function deviceConnectionIsDirect(reading: DeviceConnectionReading | undefined): boolean {
+  return reading?.path === 'direct' || (reading?.path === 'deviceLink' && reading.transport === 'webrtc');
+}
+
 export function signalBars(rttMs: number | null): 0 | 1 | 2 | 3 | 4 {
   if (rttMs === null) return 0;
   if (rttMs <= 40) return 4;

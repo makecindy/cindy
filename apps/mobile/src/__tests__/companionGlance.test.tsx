@@ -140,7 +140,7 @@ it("lists only this teammate's finished deliverables, newest first, each opening
 
 import { CompanionGlanceSheet } from '@/session/CompanionGlanceSheet';
 
-it('uses project mute, active follow-up and group ownership when rendering the Inbox sections', async () => {
+it('hides active tasks in muted projects without treating them as archived', async () => {
   const host = document.createElement('div');
   await act(async () => root.unmount());
   root = createRoot(host);
@@ -149,6 +149,7 @@ it('uses project mute, active follow-up and group ownership when rendering the I
   const handledAt = '2026-12-08T12:00:00Z';
   h.queried = [
     { id: 'muted', title: 'Quiet project task', workingDir: '/muted', status: 'active', taskTeammate: { id: 'cindy-default' } },
+    { id: 'archived', title: 'Archived project task', workingDir: '/muted', status: 'archived', taskTeammate: { id: 'cindy-default' } },
     { id: 'following', title: 'Scheduled follow-up', workingDir: '/project', status: 'active', inboxHandledAt: handledAt, lastActivityAt: handledAt, taskTeammate: { id: 'cindy-default' } },
     { id: 'group', title: 'Default group task', workingDir: '/test/owners/u/bots/cindy-default/workspace', status: 'active' },
   ];
@@ -162,8 +163,9 @@ it('uses project mute, active follow-up and group ownership when rendering the I
     onOpenCindy={() => {}} onSwitchHome={() => {}} />));
   expect(host.textContent).not.toContain('devices.list.menu.inbox.inbox');
   expect(host.textContent).not.toContain('Default group task');
-  expect(host.textContent).toMatch(/devices\.list\.menu\.inbox\.workingScheduled follow-up/);
-  expect(host.textContent).toMatch(/devices\.list\.menu\.inbox\.archivedQuiet project task/);
+  expect(host.textContent).not.toContain('Quiet project task');
+  expect(host.textContent).toMatch(/devices\.glance\.recentTasksScheduled follow-up/);
+  expect(host.textContent).toMatch(/devices\.list\.menu\.status\.archivedArchived project task/);
 });
 
 it('opens attributed tasks on their own host, with existing unread and true PR titles', async () => {
@@ -189,10 +191,10 @@ it('opens attributed tasks on their own host, with existing unread and true PR t
   await act(async () => (host.querySelector('[data-testid="companion.glance.pr"]') as HTMLButtonElement).click());
   expect(h.openURL).toHaveBeenCalledWith('https://github.com/example/app/pull/7');
   const taskButtons = [...host.querySelectorAll<HTMLButtonElement>('[data-testid="companion.glance.task"]')];
-  expect(taskButtons.map(b => b.textContent)).toEqual(['Task A', 'Task B']);
+  expect(taskButtons.map(b => b.textContent)).toEqual(['Task B', 'Task A']);
   expect(host.querySelector('[data-testid="mobile.taskGlyph.error"]')).toBeTruthy();
   expect(host.querySelector('[data-testid="mobile.taskGlyph.pendingUnread"]')).toBeTruthy();
-  await act(async () => taskButtons[1].click());
+  await act(async () => taskButtons[0].click());
   expect(onOpenTask).not.toHaveBeenCalled();
   await act(async () => h.closed?.());
   expect(onOpenTask).toHaveBeenCalledWith('remote', 'other-pc');

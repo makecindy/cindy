@@ -16,7 +16,10 @@ const state = vi.hoisted(() => ({
 vi.mock('@/hooks/useCCSessions', () => ({
   useCCSessions: () => ({ sessions: state.sessions, isLoading: state.isLoading }),
 }));
-vi.mock('react-router-dom', () => ({ useNavigate: () => state.navigate }));
+vi.mock('react-router-dom', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react-router-dom')>(),
+  useNavigate: () => state.navigate,
+}));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/lib/makerTransport', () => ({
   getSessionFor: vi.fn(),

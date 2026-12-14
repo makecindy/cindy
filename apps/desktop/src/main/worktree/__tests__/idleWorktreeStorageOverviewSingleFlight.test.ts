@@ -54,6 +54,7 @@ vi.mock('../recycleJournal', () => ({
 
 vi.mock('../runtimeLeases', () => ({
   readWorktreeRuntimePaths,
+  reapAbandonedWorktreeRuntimeLeases: async () => 0,
 }));
 
 vi.mock('../piSubagentReferences', () => ({

@@ -173,6 +173,9 @@ describe('orca team shared helpers', () => {
     })).toEqual({ workerSoftLimit: 3, workerHardLimit: 6, workerIdleReleaseMinutes: 10 });
     expect(parseOrcaCollaborationSettings({ workerSoftLimit: 2 }).workerHardLimit).toBe(8);
     expect(parseOrcaCollaborationSettings('bad')).toEqual(DEFAULT_ORCA_COLLABORATION_SETTINGS);
+    expect(DEFAULT_ORCA_COLLABORATION_SETTINGS.workerIdleReleaseMinutes).toBe(30);
+    expect(parseOrcaCollaborationSettings({ workerSoftLimit: 2 }).workerIdleReleaseMinutes).toBe(30);
+    expect(parseOrcaCollaborationSettings({ workerIdleReleaseMinutes: 0 }).workerIdleReleaseMinutes).toBe(0);
   });
 
   it('counts every non-archived Worker against the soft and hard limits', () => {

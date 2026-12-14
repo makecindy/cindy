@@ -1,10 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  Hand,
-  CodeXml,
-  ClipboardList,
-  Sparkles,
-  LockOpen,
   History,
   ChevronDown,
   Check,
@@ -30,7 +25,11 @@ import {
   type PermissionModeDescriptor,
 } from '@/hooks/useAgentCapabilities';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
+import { getPermissionModeLabel } from '@/lib/permissionModeCycle';
 import type { PermissionMode } from '@/lib/userPreferences.types';
+import { permissionModeIcon } from './permissionModeIcon';
+
+const SHORTCUT_HIGHLIGHT_MS = 900;
 
 interface PermissionSelectorProps {
   footer?: ReactNode | ((close: () => void) => ReactNode);
@@ -51,16 +50,8 @@ interface PermissionSelectorProps {
   fallbackModeLabel?: string;
   pluginEngineModes?: readonly PermissionModeDescriptor[];
   shortcut?: string;
+  highlightSignal?: number;
 }
-
-const PERMISSION_ICONS: Record<string, typeof Hand> = {
-  ask: Hand,
-  default: Hand,
-  acceptEdits: CodeXml,
-  plan: ClipboardList,
-  auto: Sparkles,
-  bypassPermissions: LockOpen,
-};
 
 function vendorKeyToAgentKind(v: 'cc' | 'codex' | 'pi'): AgentKind {
   if (v === 'codex') return 'codex';
@@ -95,6 +86,7 @@ export function PermissionSelector({
   fallbackModeLabel,
   pluginEngineModes,
   shortcut,
+  highlightSignal,
 }: PermissionSelectorProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -121,13 +113,16 @@ export function PermissionSelector({
   const current = options.find((o) => o.id === effectiveMode);
   const followLast = { id: followLastId, displayName: t('settings.newChatDefaults.followLast') };
   const menuOptions = onFollowLast ? [followLast, ...options] : options;
-  const TriggerIcon = followingLast ? History : PERMISSION_ICONS[effectiveMode] ?? Hand;
+  const TriggerIcon = followingLast ? History : permissionModeIcon(effectiveMode);
   const labelOf = (option: PermissionModeDescriptor | undefined, fallbackId: string) => {
     const id = option?.id ?? fallbackId;
     if (onFollowLast && id === followLastId) return followLast.displayName;
-    return t(`newChat.permissionSelector.modes.${labelNamespace}.${id}.label`, {
-      defaultValue: option?.displayName ?? fallbackId,
-    });
+    return getPermissionModeLabel(
+      t,
+      id as PermissionMode,
+      option ? [option] : options,
+      labelNamespace,
+    );
   };
   const descriptionOf = (option: PermissionModeDescriptor | undefined, fallbackId: string) => {
     const id = option?.id ?? fallbackId;
@@ -143,6 +138,23 @@ export function PermissionSelector({
   const anchoredPopover = isFieldTrigger || !useMorphPopover;
   const previousOptionsLengthRef = useRef(options.length);
   const isIconOnly = iconOnly && !isFieldTrigger;
+  const [shortcutHighlighted, setShortcutHighlighted] = useState(false);
+  const previousHighlightSignalRef = useRef(highlightSignal ?? 0);
+
+  useEffect(() => {
+    const nextSignal = highlightSignal ?? 0;
+    if (isFieldTrigger || nextSignal <= previousHighlightSignalRef.current) {
+      previousHighlightSignalRef.current = nextSignal;
+      setShortcutHighlighted(false);
+      return;
+    }
+    previousHighlightSignalRef.current = nextSignal;
+    setShortcutHighlighted(true);
+    const timer = setTimeout(() => {
+      setShortcutHighlighted(false);
+    }, SHORTCUT_HIGHLIGHT_MS);
+    return () => clearTimeout(timer);
+  }, [highlightSignal, isFieldTrigger]);
 
   useEffect(() => {
     if (!open) {
@@ -218,8 +230,10 @@ export function PermissionSelector({
             onClick={anchoredPopover ? undefined : () => setOpen((prev) => (disabled ? false : !prev))}
             aria-expanded={open && !disabled}
             aria-haspopup="listbox"
+            title={isFieldTrigger ? triggerLabel : undefined}
+            data-shortcut-highlighted={shortcutHighlighted && !isFieldTrigger ? 'true' : undefined}
             className={cn(
-              'flex min-w-0 items-center gap-1 overflow-hidden transition-colors',
+              'flex min-w-0 items-center gap-1 overflow-hidden transition-[color,background-color,border-color,box-shadow] motion-reduce:transition-none',
               isFieldTrigger
                 ? cn(
                     'w-full rounded-full border border-[var(--border-default)] bg-[var(--settings-input-bg)] px-3',
@@ -236,6 +250,8 @@ export function PermissionSelector({
                     isIconOnly
                       ? 'text-[var(--composer-pill-icon)]'
                       : 'text-[var(--text-primary)]',
+                    shortcutHighlighted &&
+                      'border-[var(--focus-ring)] bg-[var(--composer-pill-bg)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--focus-ring)]',
                   ),
               disabled && 'pointer-events-none opacity-50',
             )}
@@ -297,7 +313,7 @@ export function PermissionSelector({
       >
         <MenuHighlightLayer />
         {menuOptions.map((option) => {
-          const Icon = option === followLast ? History : PERMISSION_ICONS[option.id] ?? Hand;
+          const Icon = option === followLast ? History : permissionModeIcon(option.id);
           const isSelected = effectiveMode === option.id;
           const label = labelOf(option, option.id);
           const description = descriptionOf(option, option.id);

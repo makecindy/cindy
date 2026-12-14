@@ -104,5 +104,14 @@
   "returnToTasks": "Volver a Tareas",
   "closeAllLabel": "Dejar de compartir todo",
   "closeAllDescription": "Los invitados perderán el acceso. Se mantiene el historial de tareas.",
-  "joinedManageIntro": "Al salir, pierdes el acceso. El anfitrión y los demás miembros no se ven afectados."
+  "joinedManageIntro": "Al salir, pierdes el acceso. El anfitrión y los demás miembros no se ven afectados.",
+  "agentNetRequired": "Esta tarea compartida usa Agent-Net, que está desactivado en este teléfono. Activa Agent-Net en Configuración → Conexión y vuelve a intentarlo.",
+  "agentNetUpdateRequired": "Esta tarea compartida usa Agent-Net. Actualiza la app para entrar en esta tarea.",
+  "agentNetIdentityRequired": "La conexión de Agent-Net de este teléfono no está lista. Revisa o vuelve a unirte a Agent-Net en Configuración → Conexión y vuelve a intentarlo.",
+  "onlyEncryptedBlocksLegacy": "Esta tarea compartida usa el canal heredado, bloqueado mientras «Usar solo conexiones cifradas» está activado. Desactívalo o pide al anfitrión que active Agent-Net.",
+  "relayBlocksLegacy": "Esta tarea compartida usa el canal heredado, que está bloqueado porque el servidor de retransmisión actual exige conexiones cifradas de Agent-Net. Cambia de servidor en Configuración → Conexión o pide al anfitrión que active Agent-Net.",
+  "legacyChannelBlocked": "Esta tarea compartida usa el canal heredado, que está bloqueado por el servidor de retransmisión o los ajustes de conexión cifrada actuales. Revisa Configuración → Conexión o pide al anfitrión que active Agent-Net.",
+  "hostOffline": "La computadora del anfitrión está desconectada. Intenta entrar de nuevo cuando vuelva a conectarse.",
+  "hostRemoteDisabled": "El control remoto está desactivado en la computadora del anfitrión, por lo que no se puede abrir esta tarea ahora.",
+  "openConnectionSettings": "Abrir configuración de conexión"
 }

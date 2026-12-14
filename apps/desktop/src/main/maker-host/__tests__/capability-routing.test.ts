@@ -3,10 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { findUnenforcedCapabilityRoutes } from '@cindy/maker-core';
+import { findUnenforcedCapabilityRoutes, type CapabilityRoutingPolicy } from '@cindy/maker-core';
 
 import {
   buildDesktopCapabilityRoutingPolicy,
+  DESKTOP_CAPABILITY_ROUTING_POLICY,
+  desktopCapabilityRoutingPolicyFor,
   resolveHostSuppressedSkillPaths,
   withHostSuppressedSkillPaths,
 } from '../capability-routing.js';
@@ -183,6 +185,58 @@ describe('desktop capability routing stays enforceable', () => {
         'codex:plugin:visualize@openai-bundled:disabled',
       ]);
     }
+  });
+});
+
+describe('Feishu replacement in desktop capability routing', () => {
+  const feishuReplacements = (plugins: Parameters<typeof desktopCapabilityRoutingPolicyFor>[0]) =>
+    desktopCapabilityRoutingPolicyFor(plugins).overrides
+      .filter((route) => route.capabilityId === 'feishu')
+      .map((route) => route.replacement);
+  const fourPluginReplacements = (id: string) => Array.from({ length: 4 }, () => ({ kind: 'cindy-plugin', id }));
+  const withoutReplacements = (policy: CapabilityRoutingPolicy) =>
+    policy.overrides.map((route) => ({ ...route, replacement: undefined }));
+
+  it('keeps the existing policy when only xd-feishu is installed', () => {
+    const plugins = [{ id: 'cindy-github', enabled: true }, { id: 'xd-feishu', enabled: true }];
+
+    expect(desktopCapabilityRoutingPolicyFor(plugins)).toBe(DESKTOP_CAPABILITY_ROUTING_POLICY);
+    expect(feishuReplacements(plugins)).toEqual(fourPluginReplacements('xd-feishu'));
+  });
+
+  it('points the agent at feishu when only the public plugin is installed', () => {
+    expect(feishuReplacements([{ id: 'feishu', enabled: true }])).toEqual(fourPluginReplacements('feishu'));
+  });
+
+  it('prefers feishu when both plugins are installed and enabled', () => {
+    expect(feishuReplacements([
+      { id: 'xd-feishu', enabled: true },
+      { id: 'feishu', enabled: true },
+    ])).toEqual(fourPluginReplacements('feishu'));
+  });
+
+  it('follows the enabled plugin when the public one is switched off', () => {
+    expect(feishuReplacements([
+      { id: 'feishu', enabled: false },
+      { id: 'xd-feishu', enabled: true },
+    ])).toEqual(fourPluginReplacements('xd-feishu'));
+  });
+
+  it('keeps the existing policy when neither plugin is installed', () => {
+    expect(desktopCapabilityRoutingPolicyFor([])).toBe(DESKTOP_CAPABILITY_ROUTING_POLICY);
+    expect(desktopCapabilityRoutingPolicyFor([{ id: 'cindy-github', enabled: true }]))
+      .toBe(DESKTOP_CAPABILITY_ROUTING_POLICY);
+  });
+
+  it('changes nothing but the Feishu replacement and stays enforceable', () => {
+    const withPublicPlugin = desktopCapabilityRoutingPolicyFor([{ id: 'feishu', enabled: true }]);
+
+    expect(withPublicPlugin).toBe(desktopCapabilityRoutingPolicyFor([{ id: 'feishu', enabled: true }]));
+    expect(withoutReplacements(withPublicPlugin))
+      .toEqual(withoutReplacements(DESKTOP_CAPABILITY_ROUTING_POLICY));
+    expect(withPublicPlugin.overrides.filter((route) => route.capabilityId !== 'feishu'))
+      .toEqual(DESKTOP_CAPABILITY_ROUTING_POLICY.overrides.filter((route) => route.capabilityId !== 'feishu'));
+    expect(findUnenforcedCapabilityRoutes(withPublicPlugin)).toEqual([]);
   });
 });
 

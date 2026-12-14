@@ -1,3 +1,4 @@
+import { orderEffortsForDisplay } from "@cindy/model-providers/effort-resolution";
 import { Pressable, StyleSheet, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { Text } from "@/components/AppText";
@@ -267,7 +268,7 @@ export function ModelOptionsSheetView({
           <Text style={styles.sectionLabel}>
             {t("models.options.reasoningEffort")}
           </Text>
-          {model.efforts.map((effortId) => {
+          {orderEffortsForDisplay(model.efforts).map((effortId) => {
             const effortSelected = effortId === currentEffort;
             const label = effortLabelFor(model, effortId, capabilities);
             return (

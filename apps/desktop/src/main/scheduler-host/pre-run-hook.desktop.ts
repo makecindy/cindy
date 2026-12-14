@@ -7,12 +7,15 @@ import { adaptPluginNodeProcess, pluginNodeEnvironment } from '../cindy-brain/no
 import { GHOST_NODE_CHILD_MODE_FLAG } from '../../shared/ghost.js';
 import { configurePreRunNodeScriptSpawner } from './pre-run-hook.js';
 import { PRE_RUN_HOOK_UTILITY_SERVICE_NAME } from './pre-run-hook-protocol.js';
+import { PRE_RUN_REPORT_FILE_ENV } from './pre-run-hook-report.js';
 
 configurePreRunNodeScriptSpawner((script, cwd, env) => {
   const baseEnv = pluginNodeEnvironment('schedule-hook');
-  const childEnv = env?.CINDY_PR_WEBHOOK_HEALTHY === '1'
-    ? { ...baseEnv, CINDY_PR_WEBHOOK_HEALTHY: '1' }
-    : baseEnv;
+  const childEnv = { ...baseEnv };
+  delete childEnv[PRE_RUN_REPORT_FILE_ENV];
+  if (env?.CINDY_PR_WEBHOOK_HEALTHY === '1') childEnv.CINDY_PR_WEBHOOK_HEALTHY = '1';
+  const reportPath = env?.[PRE_RUN_REPORT_FILE_ENV];
+  if (reportPath) childEnv[PRE_RUN_REPORT_FILE_ENV] = reportPath;
   const child = utilityProcess.fork(path.join(__dirname, 'nodeRuntimeWorkerProcess.desktop.js'),
     [script, GHOST_NODE_CHILD_MODE_FLAG], { cwd, env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'], serviceName: PRE_RUN_HOOK_UTILITY_SERVICE_NAME });

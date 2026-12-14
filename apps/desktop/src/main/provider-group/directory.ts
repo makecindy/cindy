@@ -34,6 +34,7 @@ export interface ProviderGroupDirectoryDeps {
   readDeviceProviders(agentDeviceId: string, options?: { live: true }): Promise<ProviderView[]>;
   readDeviceProviderCatalog?(agentDeviceId: string, options?: { live: true }):
     Promise<{ views: ProviderView[]; stale: boolean; remainingMs?: number }>;
+  captureCatalogAccess?(agentDeviceId: string): (() => void) | undefined;
   readDevicePluginEngines?(agentDeviceId: string, options?: { live: true }): Promise<PluginEngineView[]>;
   listReceivedShares(options?: { retainUnavailable?: true }): readonly ProviderShareReceived[];
   isMobilePlatform(platform: string | null): boolean;
@@ -101,6 +102,13 @@ interface CatalogReadResult {
   expired?: boolean;
 }
 
+interface CatalogEntry {
+  at: number;
+  ok: boolean;
+  promise: Promise<CatalogReadResult>;
+  assertCurrent?: () => void;
+}
+
 export interface ProviderGroupDirectory {
   resolveMembers(
     providerId: string,
@@ -126,7 +134,7 @@ function isInterruptedCatalogRead(error: unknown): boolean {
 }
 
 export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): ProviderGroupDirectory & { invalidatePluginGroups(agentDeviceId?: string): void } {
-  const catalogs = new Map<string, { at: number; ok: boolean; promise: Promise<CatalogReadResult> }>();
+  const catalogs = new Map<string, CatalogEntry>();
   let devices: { at: number; promise: Promise<readonly DeviceLinkDeviceView[]> } | null = null;
   const shareOfflineSince = new Map<string, number>();
 
@@ -162,19 +170,37 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
     return deps.readDeviceProviders(agentDeviceId, options).then((views) => ({ views, stale: false }));
   }
 
-  function readCatalogState(agentDeviceId: string, live = false): Promise<ProviderGroupCatalogRead> {
+  function consumeCatalog(agentDeviceId: string, entry: CatalogEntry, freshRead: boolean): Promise<ProviderGroupCatalogRead> {
+    return entry.promise.then(result => {
+      try {
+        entry.assertCurrent?.();
+      } catch (error) {
+        if (catalogs.get(agentDeviceId) === entry) catalogs.delete(agentDeviceId);
+        throw error;
+      }
+      return toCatalogRead(result, freshRead);
+    });
+  }
+
+  async function readCatalogState(agentDeviceId: string, live = false): Promise<ProviderGroupCatalogRead> {
     if (live) return readCatalogUncached(agentDeviceId, true).then((result) => toCatalogRead(result, true));
     const now = deps.now();
     const cached = catalogs.get(agentDeviceId);
     if (cached && now - cached.at < (cached.ok ? CATALOG_TTL_MS : CATALOG_FAILURE_TTL_MS)) {
-      return cached.promise.then((result) => toCatalogRead(result, false));
+      try {
+        cached.assertCurrent?.();
+        return consumeCatalog(agentDeviceId, cached, false);
+      } catch {
+        catalogs.delete(agentDeviceId);
+      }
     }
-    const entry = { at: now, ok: true, promise: readCatalogUncached(agentDeviceId, false) };
+    const assertCurrent = deps.captureCatalogAccess?.(agentDeviceId);
+    const entry: CatalogEntry = { at: now, ok: true, assertCurrent, promise: readCatalogUncached(agentDeviceId, false) };
     entry.promise.catch(() => {
       entry.ok = false;
     });
     catalogs.set(agentDeviceId, entry);
-    return entry.promise.then((result) => toCatalogRead(result, true));
+    return consumeCatalog(agentDeviceId, entry, true);
   }
 
   function readCatalog(agentDeviceId: string, live = false): Promise<ProviderView[]> {

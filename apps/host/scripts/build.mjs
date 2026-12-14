@@ -1,3 +1,4 @@
+import { acquireLocalWorkBudget, isWorkBudgetCI } from '../../../scripts/shared/local-work-budget.mjs';
 import fs from 'node:fs/promises';
 import syncFs from 'node:fs';
 import path from 'node:path';
@@ -16,8 +17,11 @@ import { selectReleaseHarnesses } from '../src/release-harnesses.mjs';
 import { assertWebRegion, selectReleaseRegion, validateDevelopmentEndpoints } from '../src/release-region.mjs';
 import { redundantCopies } from '../src/release-dependency-copies.mjs';
 import { stageHostBuiltinGhostSeeds } from '../src/runtime-layout.mjs';
+import { runtimeDependencyPlugin } from './runtime-dependency-plugin.mjs';
 
 const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_MAIN, HOST_PACKAGE_SHIM, isElectronPackage } = await tsImport('./host-package-inputs.ts', import.meta.url);
+
+const { buildReviewPdfEntries } = await tsImport('./host-package-pdf.ts', import.meta.url);
 
 const repo = fileURLToPath(new URL('../../..', import.meta.url));
 const host = path.join(repo, 'apps/host');
@@ -124,24 +128,22 @@ async function copyPackage(source, parent, ancestors = new Map()) {
 }
 
 function createNodePlugins(dependencies) { return [
-  { name: 'runtime-dependencies', setup(builder) {
-    builder.onResolve({ filter: /^[^./]/ }, args => {
-      if (args.path.endsWith('?raw') || args.pluginData?.hostRawAsset) return;
-      if (isBuiltin(args.path)) return { path: args.path, external: true };
-      if (isElectronPackage(args.path)) {
-        throw new Error(`Node runtime imports Electron: ${path.relative(repo, args.importer)}`);
-      }
-      const name = packageName(args.path);
-      if ((args.path.startsWith('@cindy/') && !separateWorkspaces.has(name)) || args.path.startsWith('#')) return;
-      if (name === 'esbuild') return { path: args.path, external: true };
-      const source = packageRoot(name, createRequire(args.importer || path.join(host, 'package.json')), args.path);
-      if (!separateWorkspaces.has(name) && source.startsWith(path.join(repo, 'packages') + path.sep)
-          && !source.split(path.sep).includes('node_modules')) return;
-      if (dependencies.has(name) && dependencies.get(name) !== source) throw new Error(`Multiple entry versions of ${name}`);
-      dependencies.set(name, source);
-      return { path: args.path, external: true };
-    });
-  } },
+  runtimeDependencyPlugin(args => {
+    if (args.path.endsWith('?raw') || args.pluginData?.hostRawAsset) return;
+    if (isBuiltin(args.path)) return { path: args.path, external: true };
+    if (isElectronPackage(args.path)) {
+      throw new Error(`Node runtime imports Electron: ${path.relative(repo, args.importer)}`);
+    }
+    const name = packageName(args.path);
+    if ((args.path.startsWith('@cindy/') && !separateWorkspaces.has(name)) || args.path.startsWith('#')) return;
+    if (name === 'esbuild') return { path: args.path, external: true };
+    const source = packageRoot(name, createRequire(args.importer || path.join(host, 'package.json')), args.path);
+    if (!separateWorkspaces.has(name) && source.startsWith(path.join(repo, 'packages') + path.sep)
+        && !source.split(path.sep).includes('node_modules')) return;
+    if (dependencies.has(name) && dependencies.get(name) !== source) throw new Error(`Multiple entry versions of ${name}`);
+    dependencies.set(name, source);
+    return { path: args.path, external: true };
+  }),
   { name: 'raw-assets', setup(builder) {
     builder.onResolve({ filter: /\?raw$/ }, async args => {
       const bare = args.path.slice(0, -4);
@@ -156,7 +158,15 @@ function createNodePlugins(dependencies) { return [
 ]; }
 const nodePlugins = createNodePlugins(packages);
 
+let budget;
 try {
+  budget = await acquireLocalWorkBudget({
+    label: 'host-build', requested: 4,
+    onWait: () => console.error('[host-build] 正在等待本机其他测试或编译释放并发额度…'),
+  });
+  if (!process.env.GOMAXPROCS && !isWorkBudgetCI()) {
+    process.env.GOMAXPROCS = String(budget.workers);
+  }
   const web = values['web-dir'] ? path.resolve(values['web-dir']) : path.join(desktop, '.vite/renderer/main_window');
   await fs.access(path.join(web, 'index.html'));
   assertWebRegion(web, devEndpoints ? 'dev' : region);
@@ -165,11 +175,21 @@ try {
     ...(devEndpoints && { environment: 'dev' }),
     platform: process.platform, arch: process.arch, modules: process.versions.modules,
     nodeVersion: process.versions.node,
+    ...(process.platform === 'darwin' && process.env.GITHUB_ACTIONS === 'true' && {
+      commit: process.env.GITHUB_SHA, runId: process.env.GITHUB_RUN_ID,
+    }),
   };
   const resources = path.join(staging, 'resources');
   const bin = path.join(staging, 'bin');
   await fs.mkdir(bin, { recursive: true });
   await fs.mkdir(resources);
+  await fs.mkdir(path.join(resources, 'ssh-managers'));
+  for (const [name, file] of [['maker-cc-manager', 'cc-mgr.mjs'], ['maker-pi-manager', 'pi-manager.mjs']]) {
+    const cwd = path.join(repo, 'packages', name);
+    execFileSync(process.execPath, ['build.mjs'], { cwd, stdio: 'inherit' });
+    await fs.copyFile(path.join(cwd, 'dist', file), path.join(resources, 'ssh-managers', file));
+  }
+  if (process.platform === 'darwin') await fs.copyFile(path.join(host, 'app.cindy.host.plist'), path.join(resources, 'app.cindy.host.plist'));
   await fs.cp(web, path.join(resources, 'web'), { recursive: true, dereference: true });
   await fs.cp(path.join(desktop, 'drizzle'), path.join(resources, 'drizzle'), {
     recursive: true, filter: file => !/[/\\]meta[/\\]\d+_snapshot\.json$/.test(file),
@@ -202,6 +222,8 @@ try {
     const target = process.arch === 'arm64' ? 'aarch64-pc-windows-msvc' : process.arch === 'x64' ? 'x86_64-pc-windows-msvc' : null;
     if (!target) throw new Error(`Unsupported Windows atomic rename architecture: ${process.arch}`);
     const rustc = path.join(os.homedir(), '.cargo', 'bin', 'rustc.exe');
+    const { buildWindowsDirectoryPin } = createRequire(import.meta.url)(path.join(desktop, 'native/windows-directory-pin/build.cjs'));
+    buildWindowsDirectoryPin(path.join(resources, 'tools/windows-directory-pin/directory_pin.node'));
     const helperRoot = path.join(resources, 'tools', 'windows-atomic-rename');
     await fs.mkdir(helperRoot, { recursive: true });
     execFileSync(syncFs.existsSync(rustc) ? rustc : 'rustc', [
@@ -223,6 +245,8 @@ try {
     metadata.electronBinary = path.join('resources', 'credential-runtime', path.relative(electronRoot, executable));
     await fs.copyFile(path.join(host, 'src/credentials/electron-codec.cjs'), path.join(bin, 'electron-codec.cjs'));
     await fs.copyFile(path.join(host, 'src/chromium-proxy-worker.cjs'), path.join(bin, 'chromium-proxy-worker.cjs'));
+    await build({ absWorkingDir: repo, entryPoints: ['apps/host/scripts/profile-singleton.cts'],
+      outfile: path.join(bin, 'profile-singleton.cjs'), bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron'] });
     await build({ absWorkingDir: repo, entryPoints: ['apps/desktop/src/main/host-platform/power-worker.desktop.ts'],
       outfile: path.join(bin, 'power-worker.cjs'), bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron'] });
   }
@@ -244,10 +268,13 @@ try {
       await fs.copyFile(commonPath, path.join(hostLocalesOut, `${entry.name}.json`));
     }
   }
+  await buildReviewPdfEntries(bin, common);
   for (const [entry, name] of [
     ['apps/host/src/plugins/node-worker.ts', 'node-worker.cjs'],
+    ['apps/desktop/src/main/session-import/importDirectoryProcess.ts', 'session-import-probe.cjs'],
     ['apps/desktop/src/main/cindy-brain/libraryDbWorker.ts', 'library-worker.mjs'],
     ['apps/desktop/src/main/cindy-brain/ghostSnapshotWorkerProcess.ts', 'snapshot-worker.cjs'],
+    ['apps/desktop/src/main/im/wechat/silkWorker.ts', 'silk-worker.mjs'],
     ['apps/host/src/agent/pi-subagent-runner-process.cts', 'pi-subagent-runner.cjs'],
   ]) await build({ ...common, entryPoints: [entry], outfile: path.join(bin, name), format: name.endsWith('.mjs') ? 'esm' : 'cjs' });
   execFileSync(process.execPath, [path.join(repo, 'packages/agent-net-core/build.mjs')], { cwd: path.join(repo, 'packages/agent-net-core'), stdio: 'inherit' });
@@ -267,6 +294,9 @@ try {
   packages.set('playwright-core', packageRoot('playwright-core', hostRequire));
   packages.set('semver', packageRoot('semver', desktopRequire));
   packages.set('picomatch', packageRoot('picomatch', desktopRequire));
+  if (process.platform === 'win32') {
+    packages.set('koffi', packageRoot('koffi', desktopRequire));
+  }
   for (const [name, source] of packages) {
     const ancestors = new Map(packages);
     ancestors.delete(name);
@@ -302,4 +332,6 @@ try {
 } catch (error) {
   await fs.rm(staging, { recursive: true, force: true });
   throw error;
+} finally {
+  await budget?.release();
 }

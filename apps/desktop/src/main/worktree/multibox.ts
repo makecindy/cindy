@@ -1,7 +1,12 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import type { WorktreeProvisioningProgress } from '../../shared/worktreeProvisioning.js';
+import type {
+  WorktreeOpenMultiboxUiFailureReason,
+  WorktreeOpenMultiboxUiResult,
+} from '../../shared/worktreeWorkspaceClutter.js';
 
 import { gitExec } from './gitExec';
 import { createLogger } from '../logger';
@@ -564,4 +569,181 @@ export function logMultiboxAddResult(
   if (summary.warnings.length > 0) {
     log.warn(`[multibox] add warnings for ${worktreePath}:`, summary.warnings.slice(0, 10));
   }
+}
+
+const OPEN_MULTIBOX_UI_TIMEOUT_MS = 8_000;
+const OPEN_MULTIBOX_UI_MAX_STDERR_CHARS = 4096;
+
+export function buildMultiboxUiArgs(repoPath: string): string[] {
+  return ['-c', 'core.longpaths=true', 'multibox', 'ui', repoPath];
+}
+
+function classifyMultiboxUiFailure(stderr: string): WorktreeOpenMultiboxUiFailureReason {
+  if (/is not a git command/i.test(stderr)) {
+    return 'unavailable';
+  }
+  if (/multibox-ui|unknown\s+(?:sub)?command|no\s+ui|not\s+found|not\s+installed/i.test(stderr)) {
+    return 'missing-ui';
+  }
+  return 'failed';
+}
+
+export interface MultiboxUiSpawnedProcess {
+  stderr: {
+    on(event: 'data', listener: (chunk: Buffer | string) => void): unknown;
+    destroy(): unknown;
+  } | null;
+  once(event: 'error', listener: (err: Error) => void): unknown;
+  once(
+    event: 'exit',
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void,
+  ): unknown;
+  unref?: () => void;
+}
+
+export interface OpenMultiboxUiDeps {
+  gitExec?: typeof gitExec;
+  realpath?: (p: string) => Promise<string>;
+  isDirectory?: (p: string) => Promise<boolean>;
+  spawnProcess?: (
+    command: string,
+    args: readonly string[],
+    options: {
+      cwd: string;
+      env: NodeJS.ProcessEnv;
+      windowsHide: boolean;
+      detached: boolean;
+      stdio: ['ignore', 'ignore', 'pipe'];
+    },
+  ) => MultiboxUiSpawnedProcess;
+  timeoutMs?: number;
+}
+
+export async function openMultiboxUi(
+  baseRepo: string,
+  deps?: OpenMultiboxUiDeps,
+): Promise<WorktreeOpenMultiboxUiResult> {
+  if (
+    typeof baseRepo !== 'string' ||
+    !baseRepo ||
+    !path.isAbsolute(baseRepo) ||
+    baseRepo.length > 32768 ||
+    baseRepo.includes('\0')
+  ) {
+    return { ok: false, reason: 'invalid-repo' };
+  }
+
+  const checkDir = deps?.isDirectory ?? isDirectory;
+  if (!(await checkDir(baseRepo))) {
+    return { ok: false, reason: 'invalid-repo' };
+  }
+
+  const realpathFn = deps?.realpath ?? ((p: string) => fs.realpath(p));
+  let physicalDir: string;
+  try {
+    physicalDir = await realpathFn(baseRepo);
+  } catch {
+    return { ok: false, reason: 'invalid-repo' };
+  }
+  if (!physicalDir || !path.isAbsolute(physicalDir) || physicalDir.startsWith('-')) {
+    return { ok: false, reason: 'invalid-repo' };
+  }
+
+  const exec = deps?.gitExec ?? gitExec;
+  let repoRoot: string;
+  try {
+    const { stdout } = await exec(['rev-parse', '--show-toplevel'], physicalDir, {
+      timeoutMs: 5_000,
+      repairSafeDirectory: false,
+      spawnEnoentDiagnosticLevel: 'silent',
+    });
+    const trimmed = stdout.trim();
+    if (!trimmed) return { ok: false, reason: 'invalid-repo' };
+    repoRoot = await realpathFn(trimmed).catch(() => path.resolve(trimmed));
+  } catch {
+    return { ok: false, reason: 'invalid-repo' };
+  }
+
+  if (!repoRoot || !path.isAbsolute(repoRoot) || repoRoot.startsWith('-')) {
+    return { ok: false, reason: 'invalid-repo' };
+  }
+
+  const spawnFn =
+    deps?.spawnProcess ??
+    ((command, args, options) => spawn(command, [...args], options));
+  const timeoutMs = deps?.timeoutMs ?? OPEN_MULTIBOX_UI_TIMEOUT_MS;
+  const args = buildMultiboxUiArgs(repoRoot);
+
+  return new Promise<WorktreeOpenMultiboxUiResult>((resolve) => {
+    let settled = false;
+    let stderr = '';
+    let child: MultiboxUiSpawnedProcess;
+
+    const finish = (result: WorktreeOpenMultiboxUiResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        child?.stderr?.destroy();
+      } catch {
+      }
+      try {
+        child?.unref?.();
+      } catch {
+      }
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      finish({ ok: true });
+    }, timeoutMs);
+    timer.unref?.();
+
+    try {
+      child = spawnFn('git', args, {
+        cwd: repoRoot,
+        env: { ...process.env, ...buildMultiboxGitEnv() },
+        windowsHide: true,
+        detached: process.platform !== 'win32',
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
+    } catch (err) {
+      log.warn(
+        '[multibox] failed to spawn git multibox ui:',
+        err instanceof Error ? err.message : String(err),
+      );
+      finish({ ok: false, reason: 'unavailable' });
+      return;
+    }
+
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      if (stderr.length >= OPEN_MULTIBOX_UI_MAX_STDERR_CHARS) return;
+      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      stderr += text.slice(0, OPEN_MULTIBOX_UI_MAX_STDERR_CHARS - stderr.length);
+    });
+
+    child.once('error', (err) => {
+      log.warn(
+        '[multibox] git multibox ui spawn error:',
+        err instanceof Error ? err.message : String(err),
+      );
+      finish({ ok: false, reason: 'unavailable' });
+    });
+
+    child.once('exit', (code, signal) => {
+      if (code === 0 && signal === null) {
+        finish({ ok: true });
+        return;
+      }
+      const trimmedStderr = stderr.trim();
+      const reason = classifyMultiboxUiFailure(trimmedStderr);
+      log.warn('[multibox] git multibox ui exited with failure', {
+        code,
+        signal,
+        reason,
+        stderr: trimmedStderr,
+      });
+      finish({ ok: false, reason });
+    });
+  });
 }

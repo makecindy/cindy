@@ -6,6 +6,7 @@ import path from 'node:path';
 import type { WorktreeMeta } from '../worktree/types';
 
 const gitExecMock = vi.fn();
+const unmatchedRoot = "error: pathspec '.' did not match any file(s) known to git";
 const storeMap = new Map<string, WorktreeMeta>();
 const storeSetMock = vi.fn();
 const profile = vi.hoisted(() => ({ root: '' }));
@@ -31,6 +32,7 @@ vi.mock('../worktree/runtimeLeases', () => ({
     return checkoutLease.release(...args);
   },
   reclaimOrphanedWorktreeRuntimeLeases: async () => 0,
+  reapAbandonedWorktreeRuntimeLeases: async () => 0,
 }));
 const includeMock = vi.hoisted(() => vi.fn(async () => []));
 
@@ -40,6 +42,7 @@ vi.mock('../worktree/gitExec', () => ({
     readonly cleanupUnconfirmed: boolean;
     constructor(opts?: { cleanupUnconfirmed?: boolean; stderr?: string } | string) {
       super(typeof opts === 'string' ? opts : (opts?.stderr ?? 'git failed'));
+      if (typeof opts === 'object') Object.assign(this, opts);
       this.cleanupUnconfirmed = typeof opts === 'object' && opts !== null ? Boolean(opts.cleanupUnconfirmed) : false;
     }
   },
@@ -221,6 +224,40 @@ describe('createWorktree naming authority', () => {
     }
   });
 
+  it.each(['tracked', 'unverified', 'cleanup', 'mixed-error', 'missing-selection', 'other-error'] as const)(
+    'does not treat a pathspec error as proof of an empty checkout: %s',
+    async (scenario) => {
+      const { GitExecError } = await import('../worktree/gitExec');
+      const previousGit = gitExecMock.getMockImplementation()!;
+      const sessionId = `checkout-proof-${scenario}`;
+      const stderr = scenario === 'other-error' ? 'error: permission denied' : unmatchedRoot;
+      const failure = new GitExecError({
+        args: ['checkout'], exitCode: 1, stdout: '', cleanupUnconfirmed: scenario === 'cleanup',
+        stderr: scenario === 'mixed-error' ? `${stderr}\nerror: permission denied` : stderr,
+      });
+      const probeFailure = new Error('invalid HEAD');
+      gitExecMock.mockImplementation(async (args: string[], ...rest: unknown[]) => {
+        if (args[0] === 'checkout' && args.includes('.')) throw failure;
+        if (args[0] === 'ls-tree' && args.includes('-z')) {
+          if (scenario === 'unverified') throw probeFailure;
+          const stdout = scenario === 'tracked' ? 'file\0' : scenario === 'missing-selection' ? '.sivi\0' : '';
+          return { stdout, stderr: '' };
+        }
+        return previousGit(args, ...rest);
+      });
+      const created = await manager.createWorktree(
+        { sessionId, baseRepo, name: scenario, sourceBranch: 'main' }, { trackBackgroundCheckout: true },
+      );
+      expect(created.ok).toBe(true);
+      await manager.awaitBackgroundCheckout(sessionId);
+      await expect(manager.ensureBackgroundCheckoutReady(sessionId)).rejects.toBe(scenario === 'unverified' ? probeFailure : failure);
+      const probed = gitExecMock.mock.calls.some(([args]) => args[0] === 'ls-tree' && args.includes('-z'));
+      expect(probed).toBe(['tracked', 'unverified', 'missing-selection'].includes(scenario));
+      expect(storeMap.get(sessionId)?.backgroundCheckoutPending).toBe(true);
+      expect(checkoutLease.release).toHaveBeenCalledTimes(scenario === 'cleanup' ? 0 : 1);
+    },
+  );
+
   it('records the background checkout child and holds its lease until completion', async () => {
     const previousGit = gitExecMock.getMockImplementation()!;
     let finishCheckout!: () => void;
@@ -335,6 +372,91 @@ describe('createWorktree naming authority', () => {
     expect(gitExecMock).toHaveBeenCalledWith(['worktree', 'remove', path.join(baseRepo, '.cindy-worktrees', 'switched')], baseRepo);
   });
 
+  it('checks the source directly and only lists branches for name collisions', async () => {
+    const result = await manager.createWorktree(
+      { sessionId: 'direct-source', baseRepo, name: 'direct', sourceBranch: 'main' },
+      { awaitFullCheckout: true },
+    );
+    expect(result.ok).toBe(true);
+    const commands = gitExecMock.mock.calls.map(([args]) => args);
+    expect(commands.filter(args => args.includes('--verify'))).toEqual([
+      ['rev-parse', '--verify', '--quiet', '--end-of-options', 'refs/heads/main^{commit}'],
+    ]);
+    expect(commands.find(args => args.includes('add'))?.at(-1)).toBe('refs/heads/main');
+    expect(commands.filter(args => args[0] === 'branch')).toEqual([['branch', '--all', '--format=%(refname)']]);
+    expect(commands.some(args => args.includes('.sivi'))).toBe(false);
+    expect(commands).toContainEqual(['checkout', '--no-recurse-submodules', 'HEAD', '--', '.']);
+  });
+
+  it('rejects a missing source before adding any worktree', async () => {
+    const { GitExecError } = await import('../worktree/gitExec');
+    const previousGit = gitExecMock.getMockImplementation()!;
+    gitExecMock.mockImplementation((args: string[], ...rest: unknown[]) => {
+      if (args.includes('--verify')) throw new GitExecError({ args, exitCode: 1, stderr: '', stdout: '' });
+      return previousGit(args, ...rest);
+    });
+    await expect(manager.createWorktree({
+      sessionId: 'no-source', baseRepo, name: 'missing', sourceBranch: 'missing',
+    })).resolves.toMatchObject({ ok: false, error: { message: '源分支 "missing" 不存在' } });
+    expect(gitExecMock.mock.calls.some(([args]) => args.includes('add'))).toBe(false);
+  });
+
+  it.each([
+    { exitCode: 1, stderr: 'ambiguous object name', expected: { rawStderr: 'ambiguous object name' } },
+    { exitCode: 128, stderr: 'permission denied', expected: { kind: 'permission-denied' } },
+    { exitCode: null, stderr: 'timed out', timedOut: true, expected: { rawStderr: 'timed out' } },
+    { exitCode: null, stderr: 'aborted', aborted: true, expected: { rawStderr: 'aborted' } },
+  ])('preserves source probe failure: $stderr', async ({ expected, ...failure }) => {
+    const { GitExecError } = await import('../worktree/gitExec');
+    const previousGit = gitExecMock.getMockImplementation()!;
+    gitExecMock.mockImplementation((args: string[], ...rest: unknown[]) => {
+      if (args.includes('--verify')) throw new GitExecError({ args, stdout: '', ...failure });
+      return previousGit(args, ...rest);
+    });
+    await expect(create('broken')).resolves.toMatchObject({ ok: false, error: expected });
+    expect(gitExecMock.mock.calls.filter(([args]) => args.includes('--verify'))).toHaveLength(1);
+    expect(gitExecMock.mock.calls.some(([args]) => args.includes('add'))).toBe(false);
+  });
+
+  it('still accepts a tag when there is no local branch with that name', async () => {
+    const { GitExecError } = await import('../worktree/gitExec');
+    const previousGit = gitExecMock.getMockImplementation()!;
+    gitExecMock.mockImplementation((args: string[], ...rest: unknown[]) => {
+      if (args.includes('refs/heads/v1^{commit}')) throw new GitExecError({ args, exitCode: 1, stderr: '', stdout: '' });
+      return previousGit(args, ...rest);
+    });
+    await expect(manager.createWorktree({
+      sessionId: 'tag-source', baseRepo, name: 'from-tag', sourceBranch: 'v1',
+    }, { awaitFullCheckout: true })).resolves.toMatchObject({ ok: true });
+    expect(gitExecMock.mock.calls.find(([args]) => args.includes('add'))?.[0].at(-1)).toBe('v1');
+  });
+
+  it('checks a local origin alias only once and uses its qualified branch for the receipt', async () => {
+    const result = await manager.createWorktree({
+      sessionId: 'origin-alias', baseRepo, name: 'alias', sourceBranch: 'origin/main',
+    }, { refreshDefaultSource: true, awaitFullCheckout: true });
+    expect(result).toMatchObject({ ok: true, meta: { sourceBranch: 'refs/heads/origin/main' } });
+    expect(gitExecMock.mock.calls.filter(([args]) => args.includes('--verify'))).toHaveLength(1);
+    expect(gitExecMock.mock.calls.find(([args]) => args.includes('add'))?.[0].at(-1)).toBe('refs/heads/origin/main');
+  });
+
+  it('honours cancellation even if the source disappeared at the same time', async () => {
+    const controller = new AbortController();
+    const { GitExecError } = await import('../worktree/gitExec');
+    const previousGit = gitExecMock.getMockImplementation()!;
+    gitExecMock.mockImplementation((args: string[], ...rest: unknown[]) => {
+      if (args.includes('--verify')) {
+        controller.abort();
+        throw new GitExecError({ args, exitCode: 1, stderr: '', stdout: '' });
+      }
+      return previousGit(args, ...rest);
+    });
+    await expect(manager.createWorktree({
+      sessionId: 'cancelled', baseRepo, name: 'cancelled', sourceBranch: 'main',
+    }, { signal: controller.signal })).resolves.toMatchObject({ ok: false, error: { rawStderr: 'Worktree creation aborted' } });
+    expect(gitExecMock.mock.calls.some(([args]) => args.includes('add'))).toBe(false);
+  });
+
   it('awaitFullCheckout returns only after the full checkout, and fails with a rollback if it fails', async () => {
     const previousGit = gitExecMock.getMockImplementation()!;
     let enteredCheckout!: () => void;
@@ -364,6 +486,57 @@ describe('createWorktree naming authority', () => {
     await expect(creating).resolves.toMatchObject({ ok: false });
     expect(gitExecMock.mock.calls.some(([args]) => args[0] === 'worktree' && args[1] === 'remove')).toBe(true);
   });
+
+  it.each(['invalid HEAD', 'ordinary file', 'cancelled'] as const)(
+    'rolls back a failed full checkout when the empty-tree check encounters %s',
+    async (failure) => {
+      const { GitExecError } = await import('../worktree/gitExec');
+      const previousGit = gitExecMock.getMockImplementation()!;
+      const controller = new AbortController();
+      gitExecMock.mockImplementation(async (args: string[], ...rest: unknown[]) => {
+        if (args[0] === 'checkout') {
+          throw new GitExecError({ args, exitCode: 1, stdout: '', stderr: unmatchedRoot });
+        }
+        if (args[0] === 'ls-tree') {
+          if (failure === 'invalid HEAD') throw new GitExecError({ args, exitCode: 128, stdout: '', stderr: failure });
+          if (failure === 'cancelled') controller.abort();
+          return { stdout: failure === 'ordinary file' ? 'file.txt\0' : '', stderr: '' };
+        }
+        return previousGit(args, ...rest);
+      });
+      const result = await manager.createWorktree(
+        { sessionId: 'probe', baseRepo, name: 'probe', sourceBranch: 'main' },
+        { awaitFullCheckout: true, signal: controller.signal },
+      );
+      expect(result.ok).toBe(false);
+      expect(storeMap.has('probe')).toBe(false);
+      expect(gitExecMock.mock.calls.some(([args]) => args[0] === 'ls-tree' && args.includes('-z'))).toBe(true);
+      expect(gitExecMock.mock.calls.some(([args]) => args[0] === 'worktree' && args[1] === 'remove')).toBe(true);
+    },
+  );
+
+  it.each(['failed selection', 'other file'] as const)(
+    'keeps the background checkout failure for %s even when config paths are present',
+    async (failure) => {
+      const { GitExecError } = await import('../worktree/gitExec');
+      const previousGit = gitExecMock.getMockImplementation()!;
+      gitExecMock.mockImplementation(async (args: string[], ...rest: unknown[]) => {
+        if (args[0] === 'ls-tree') {
+          const tree = failure === 'failed selection' ? '.claude\0' : '.claude\0.claude-other\0';
+          return { stdout: args.includes('-z') ? tree : '.claude\n', stderr: '' };
+        }
+        if (args[0] === 'checkout' && (args.includes('.') || failure === 'failed selection')) {
+          throw new GitExecError({ args, exitCode: 1, stdout: '', stderr: args.includes('.') ? unmatchedRoot : 'checkout failed' });
+        }
+        return previousGit(args, ...rest);
+      });
+      const result = await create('background', 'background');
+      expect(result.ok).toBe(true);
+      await expect(manager.ensureBackgroundCheckoutReady('background')).rejects.toThrow(unmatchedRoot);
+      expect(gitExecMock.mock.calls.some(([args]) => args[0] === 'ls-tree' && args.includes('-z'))).toBe(failure === 'other file');
+      expect(storeMap.get('background')?.backgroundCheckoutPending).toBe(true);
+    },
+  );
 
   it('releases the repo create queue before awaitFullCheckout runs and disables terminal prompts', async () => {
     const previousGit = gitExecMock.getMockImplementation()!;
@@ -836,7 +1009,7 @@ describe('createWorktree naming authority', () => {
       const worktreePath = path.join(baseRepo, '.cindy-worktrees', 'mb');
       if (expected === 'multibox') {
         expect(calls.filter(isMultiboxAdd)).toEqual([[
-          '-c', 'core.longpaths=true', 'multibox', 'add', '--json', '--no-track', '-b', 'cindy/mb', worktreePath, 'main',
+          '-c', 'core.longpaths=true', 'multibox', 'add', '--json', '--no-track', '-b', 'cindy/mb', worktreePath, 'refs/heads/main',
         ]]);
         const addCall = gitExecMock.mock.calls.find(([args]) => isMultiboxAdd(args as string[]));
         const addEnv = (addCall?.[2] as { extraEnv?: Record<string, string> } | undefined)?.extraEnv;
@@ -925,6 +1098,160 @@ describe('createWorktree naming authority', () => {
         { phase: 'cloning', filesTotal: 100000 },
         { phase: 'cloning', percent: 42, filesDone: 42400, filesTotal: 100000, bytesText: '12.3/30.0 GiB' },
       ]);
+    });
+
+    it.each([
+      { registration: 'listed', removes: true },
+      { registration: 'unavailable', removes: false },
+    ])('rolls back an aborted multibox worktree in a Unicode path when registration is $registration (removes=$removes)', async ({ registration, removes }) => {
+      const unicodeRepo = path.join(tmpRoot, '中文仓库');
+      fs.renameSync(baseRepo, unicodeRepo);
+      baseRepo = unicodeRepo;
+      useMultiboxRepo();
+      const wtPath = path.join(baseRepo, '.cindy-worktrees', 'mb-aborted');
+      const sourceCommit = '1111111111111111111111111111111111111111';
+      let branchTip: string | null = null;
+      let registered = false;
+      const previousGit = gitExecMock.getMockImplementation()!;
+      const { GitExecError } = await import('../worktree/gitExec');
+
+      gitExecMock.mockImplementation(async (args: string[], cwd?: string, opts?: unknown) => {
+        if (args[0] === 'rev-parse' && args[1] === '--verify' && args[2] === '--quiet') {
+          return { stdout: branchTip ? `${branchTip}\n` : '', stderr: '' };
+        }
+        if (args[0] === 'rev-parse' && args[1] === '--verify' && args[2] === 'refs/heads/main^{commit}') {
+          return { stdout: `${sourceCommit}\n`, stderr: '' };
+        }
+        if (args[0] === 'worktree' && args[1] === 'list' && args[2] === '--porcelain') {
+          if (registration === 'unavailable') throw new Error('worktree registration lookup failed');
+          return {
+            stdout: registered ? `worktree ${baseRepo}\0\0worktree ${wtPath}\0\0` : `worktree ${baseRepo}\0\0`,
+            stderr: '',
+          };
+        }
+        if (isMultiboxAdd(args)) {
+          fs.mkdirSync(wtPath, { recursive: true });
+          fs.writeFileSync(path.join(wtPath, '.git'), 'gitdir: /fake/.git/worktrees/mb-aborted\n');
+          registered = true;
+          branchTip = sourceCommit;
+          throw new GitExecError({
+            args,
+            exitCode: null,
+            stdout: '',
+            stderr: 'cancelled; process tree terminated',
+            aborted: true,
+            cleanupUnconfirmed: false,
+          });
+        }
+        if (args.includes('multibox') && args.includes('remove')) {
+          registered = false;
+          fs.rmSync(wtPath, { recursive: true, force: true });
+          return { stdout: '', stderr: '' };
+        }
+        if (args[0] === 'update-ref' && args[1] === '-d' && args[2] === 'refs/heads/cindy/mb-aborted') {
+          if (args[3] === branchTip) branchTip = null;
+          return { stdout: '', stderr: '' };
+        }
+        return previousGit(args, cwd, opts);
+      });
+
+      await expect(create('mb-aborted')).resolves.toMatchObject({ ok: false });
+
+      const removeCall = gitExecMock.mock.calls.find(
+        ([args, cwd]) =>
+          Array.isArray(args) &&
+          args.join(' ') === `-c core.longpaths=true multibox remove -f ${wtPath}` &&
+          cwd === baseRepo,
+      );
+      if (!removes) {
+        expect(removeCall).toBeUndefined();
+        expect(fs.existsSync(wtPath)).toBe(true);
+        expect(registered).toBe(true);
+        expect(branchTip).toBe(sourceCommit);
+        return;
+      }
+      expect(removeCall).toBeDefined();
+      expect(gitExecMock.mock.calls.some(([args, cwd]) =>
+        Array.isArray(args) && args.join(' ') === 'worktree list --porcelain -z' && cwd === baseRepo,
+      )).toBe(true);
+      const removeEnv = (removeCall?.[2] as { extraEnv?: Record<string, string> } | undefined)?.extraEnv;
+      const removeCount = Number.parseInt(removeEnv?.GIT_CONFIG_COUNT ?? '', 10);
+      expect(removeEnv?.[`GIT_CONFIG_KEY_${removeCount - 1}`]).toBe('core.fsmonitor');
+      expect(removeEnv?.[`GIT_CONFIG_VALUE_${removeCount - 1}`]).toBe('false');
+      expect(fs.existsSync(wtPath)).toBe(false);
+      expect(registered).toBe(false);
+      expect(branchTip).toBeNull();
+    });
+
+    it('preserves partial multibox worktree and branch when child process cleanup is unconfirmed', async () => {
+      useMultiboxRepo();
+      const wtPath = path.join(baseRepo, '.cindy-worktrees', 'mb-unconfirmed');
+      const sourceCommit = '2222222222222222222222222222222222222222';
+      let branchTip: string | null = null;
+      const previousGit = gitExecMock.getMockImplementation()!;
+      const { GitExecError } = await import('../worktree/gitExec');
+
+      gitExecMock.mockImplementation(async (args: string[], cwd?: string, opts?: unknown) => {
+        if (args[0] === 'rev-parse' && args[1] === '--verify' && args[2] === '--quiet') {
+          return { stdout: branchTip ? `${branchTip}\n` : '', stderr: '' };
+        }
+        if (args[0] === 'rev-parse' && args[1] === '--verify' && args[2] === 'refs/heads/main^{commit}') {
+          return { stdout: `${sourceCommit}\n`, stderr: '' };
+        }
+        if (isMultiboxAdd(args)) {
+          fs.mkdirSync(wtPath, { recursive: true });
+          branchTip = sourceCommit;
+          throw new GitExecError({
+            args,
+            exitCode: null,
+            stdout: '',
+            stderr: 'cancelled',
+            aborted: true,
+            cleanupUnconfirmed: true,
+          });
+        }
+        return previousGit(args, cwd, opts);
+      });
+
+      await expect(create('mb-unconfirmed')).resolves.toMatchObject({ ok: false });
+
+      expect(gitExecMock.mock.calls.some(([args]) => Array.isArray(args) && args.includes('remove'))).toBe(false);
+      expect(fs.existsSync(wtPath)).toBe(true);
+      expect(branchTip).toBe(sourceCommit);
+    });
+
+    it('removes an unregistered partial directory left by failed multibox add unless .worktree-keep exists', async () => {
+      useMultiboxRepo();
+      const removablePath = path.join(baseRepo, '.cindy-worktrees', 'mb-unregistered');
+      const keptPath = path.join(baseRepo, '.cindy-worktrees', 'mb-kept');
+      const previousGit = gitExecMock.getMockImplementation()!;
+      const { GitExecError } = await import('../worktree/gitExec');
+
+      gitExecMock.mockImplementation(async (args: string[], cwd?: string, opts?: unknown) => {
+        if (isMultiboxAdd(args)) {
+          const targetPath = args[args.length - 2]!;
+          fs.mkdirSync(targetPath, { recursive: true });
+          fs.writeFileSync(path.join(targetPath, 'partial.txt'), 'half-cloned');
+          if (targetPath === keptPath) {
+            fs.writeFileSync(path.join(targetPath, '.worktree-keep'), '');
+          }
+          throw new GitExecError({
+            args,
+            exitCode: null,
+            stdout: '',
+            stderr: 'cancelled',
+            aborted: true,
+            cleanupUnconfirmed: false,
+          });
+        }
+        return previousGit(args, cwd, opts);
+      });
+
+      await expect(create('mb-unregistered')).resolves.toMatchObject({ ok: false });
+      expect(fs.existsSync(removablePath)).toBe(false);
+
+      await expect(create('mb-kept', 'session-2')).resolves.toMatchObject({ ok: false });
+      expect(fs.existsSync(keptPath)).toBe(true);
     });
 
     it('copyClaudeSiviDirs preserves relative symlinks verbatim and protects tracked directories from symlink clobber', async () => {

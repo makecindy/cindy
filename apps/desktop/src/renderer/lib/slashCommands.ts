@@ -412,11 +412,33 @@ function loadPendingSkills(
   return flight.result;
 }
 
+const REMOTE_SLASH_COMMANDS_CACHE_TTL_MS = 30_000;
+const REMOTE_SLASH_COMMANDS_CACHE_MAX = 64;
+
+interface CachedRemoteSlashCommands {
+  fetchedAt: number;
+  commands: UnifiedCommand[];
+  piRuntimeStatus?: PiPackageCommandRuntimeStatus;
+}
+
+const remoteSlashCommandCacheByApi = new WeakMap<object, Map<string, CachedRemoteSlashCommands>>();
+
+function getRemoteSlashCommandCache(): Map<string, CachedRemoteSlashCommands> {
+  const owner = window.electronAPI;
+  let cache = remoteSlashCommandCacheByApi.get(owner);
+  if (!cache) {
+    cache = new Map();
+    remoteSlashCommandCacheByApi.set(owner, cache);
+  }
+  return cache;
+}
+
 export async function loadAllCommands(
   agentKind: AgentKind,
   workingDir: string | null | undefined,
   opts?: {
     contextReady?: boolean;
+    requireReviewAvailability?: boolean;
     forceReload?: boolean;
     skipAgentSkills?: boolean;
     skipAgentCommands?: boolean;
@@ -430,8 +452,33 @@ export async function loadAllCommands(
   if (opts?.contextReady === false) return [];
   const skillAgentKind: AgentKind | 'acp' = opts?.pluginEngineSkills ? 'acp' : agentKind;
   const { maker: api, hostClientMode } = window.electronAPI;
+  const ownerGen = getDataOwnerGeneration();
+  const remoteCacheKey = deviceId
+    ? JSON.stringify([
+        ownerGen.dataOwnerId,
+        ownerGen.generation,
+        deviceId,
+        agentKind,
+        skillAgentKind,
+        workingDir || null,
+        opts?.sessionId ?? null,
+        opts?.skipAgentSkills === true,
+        opts?.skipAgentCommands === true,
+        opts?.allowManagedPiPackagePreview !== false,
+      ])
+    : null;
+  if (remoteCacheKey && !opts?.forceReload && !opts?.requireReviewAvailability) {
+    const cached = getRemoteSlashCommandCache().get(remoteCacheKey);
+    if (cached && Date.now() - cached.fetchedAt < REMOTE_SLASH_COMMANDS_CACHE_TTL_MS) {
+      if (agentKind === 'pi' && cached.piRuntimeStatus) {
+        opts?.onPiRuntimeStatus?.(cached.piRuntimeStatus);
+      }
+      return cached.commands;
+    }
+  }
   type CmdRes = {
     success: boolean;
+    reviewPending?: boolean;
     commands?: unknown[];
     runtimeStatus?: PiPackageCommandRuntimeStatus;
   };
@@ -481,6 +528,7 @@ export async function loadAllCommands(
     : Promise.resolve({ success: true, skills: [] });
 
   const [desktopRes, builtinRes, skillRes] = await Promise.all([desktopP, builtinP, skillP]);
+  if (opts?.requireReviewAvailability && (!desktopRes.success || desktopRes.reviewPending || !Array.isArray(desktopRes.commands))) throw new Error('Review capability unavailable');
   if (agentKind === 'pi' && builtinRes.runtimeStatus) {
     opts?.onPiRuntimeStatus?.(builtinRes.runtimeStatus);
   }
@@ -498,7 +546,28 @@ export async function loadAllCommands(
     ? rawDesktop.filter((command) => command.name !== 'learn')
     : rawDesktop;
   const agentBuiltin = (builtinRes.success && builtinRes.commands ? builtinRes.commands : []) as UnifiedCommand[];
-  return mergeCommands(desktop, agentBuiltin, agentSkill, hostClientMode);
+  const merged = mergeCommands(desktop, agentBuiltin, agentSkill, hostClientMode);
+  if (
+    remoteCacheKey
+    && isDataOwnerGenerationCurrent(ownerGen)
+    && desktopRes.success
+    && builtinRes.success
+    && skillRes.success
+    && !(agentKind === 'pi' && builtinRes.runtimeStatus === 'pending')
+  ) {
+    const cache = getRemoteSlashCommandCache();
+    cache.delete(remoteCacheKey);
+    cache.set(remoteCacheKey, {
+      fetchedAt: Date.now(),
+      commands: merged,
+      ...(agentKind === 'pi' && builtinRes.runtimeStatus ? { piRuntimeStatus: builtinRes.runtimeStatus } : {}),
+    });
+    if (cache.size > REMOTE_SLASH_COMMANDS_CACHE_MAX) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+  }
+  return merged;
 }
 
 export async function reconcilePiRuntimeCommandForDispatch(params: {

@@ -219,6 +219,11 @@ export function workerRoleOwnerKey(ownerId: string | null): string {
   return JSON.stringify(scopedOwner(ownerId));
 }
 
+export function persistentWorkerRoleOwnerKey(ownerId: string | null): string | null {
+  const scope = scopedOwner(ownerId);
+  return scope[0] === 'v2' ? JSON.stringify(scope) : null;
+}
+
 export function workerPermissionOverride(
   prefs: WorkerCreationPrefs, ownerId: string | null,
 ): OrcaWorkerPermissionMode | null {

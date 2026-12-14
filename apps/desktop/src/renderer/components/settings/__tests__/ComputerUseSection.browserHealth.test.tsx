@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useSyncExternalStore } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { BrowserBackendHealth } from '../../../../shared/browserBackend';
@@ -38,6 +39,7 @@ vi.mock('@/lib/toast', () => ({
 
 import { ComputerUseSection } from '../ComputerUseSection';
 import { makePluginUsableInPlace } from '@/features/plugin/lib/pluginInPlace';
+import { getLastWorkingDir, setLastWorkingDir, subscribeToLastWorkingDir, useLastLocalWorkingDir } from '@/state/lastWorkingDir';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -138,6 +140,44 @@ afterEach(() => {
 });
 
 describe('ComputerUseSection browser backend health loading', () => {
+  it('shows the local default and never writes a remote project path through local IPC', async () => {
+    function AutomationSettings({ remote }: { remote: boolean }) {
+      useLastLocalWorkingDir(true, remote
+        ? { workspaceKind: 'project', workingDir: '/Users/example/Code/remote', deviceLinkDeviceId: 'peer-mac' }
+        : { workspaceKind: 'project', workingDir: 'D:/projects/local' });
+      const workingDir = useSyncExternalStore(subscribeToLastWorkingDir, getLastWorkingDir);
+      return <ComputerUseSection workingDir={workingDir ?? undefined} />;
+    }
+
+    try {
+      const { rerender, unmount } = render(<AutomationSettings remote={false} />);
+      const toggle = screen.getByRole<HTMLButtonElement>('switch', {
+        name: 'settings.computerUse.browser.toggleAria',
+      });
+      await waitFor(() => expect(toggle.disabled).toBe(false));
+      expect(api.getPluginState).toHaveBeenLastCalledWith('browser', 'D:/projects/local');
+      fireEvent.click(toggle);
+      await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'));
+      const setProjectEnabled = vi.mocked(window.electronAPI.maker.plugins.setProjectEnabled);
+      expect(setProjectEnabled).toHaveBeenCalledExactlyOnceWith('D:/projects/local', 'browser', false);
+      expect(api.setPluginEnabled).not.toHaveBeenCalled();
+
+      rerender(<AutomationSettings remote />);
+      await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
+      expect(api.getPluginState).toHaveBeenLastCalledWith('browser', undefined);
+      expect(api.getPluginState).not.toHaveBeenCalledWith('browser', '/Users/example/Code/remote');
+      expect(screen.getByText(/settings\.computerUse\.browser\.userDefaultScopeHint/)).toBeTruthy();
+      fireEvent.click(toggle);
+      await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'));
+      expect(api.setPluginEnabled).toHaveBeenCalledExactlyOnceWith('browser', false);
+      expect(setProjectEnabled).toHaveBeenCalledTimes(1);
+      unmount();
+    } finally {
+      cleanup();
+      setLastWorkingDir(null);
+    }
+  });
+
   it('keeps Automation usable while browser availability is pending', async () => {
     const initialBrowser = deferred<BrowserAvailability>();
     api.getBrowserStatus.mockReturnValueOnce(initialBrowser.promise);

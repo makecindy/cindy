@@ -1,9 +1,11 @@
 import bundled from '../catalog/model-registry.json';
-import { compatibilityProtocol } from '@cindy/model-compat/protocol';
 import { PI_MODEL_APIS } from './types.js';
 import { applyModelMetadata, mergeModelMetadata } from './modelMetadataLayers.js';
+import { providerWireProtocolForApi } from './wireProtocol.js';
 import type { ModelRegistry, ModelInterfaceProfile, ModelInterfaceBinding } from './modelAccessBean.js';
-import type { AgentKind, ProviderRuntimeModelConfig, ProviderWireProtocol, ModelInterfaceSnapshot, CatalogModel } from './types.js';
+import type { AgentKind, ProviderRuntimeModelConfig, ModelInterfaceSnapshot, CatalogModel } from './types.js';
+
+export { providerWireProtocolForApi };
 
 const bundledRegistry = bundled as unknown as ModelRegistry;
 const clean = (value: string) => {
@@ -15,11 +17,6 @@ const keepPiEndpoint = (presetId: string, agent: AgentKind) => presetId === 'zhi
 export const MODEL_INTERFACE_CAPABILITIES = [
   ...PI_MODEL_APIS.map(api => `api:${api}`), 'kimi-tool-ids-v1', 'chat-image-v1',
 ] as const;
-export function providerWireProtocolForApi(api: string | null | undefined): ProviderWireProtocol | undefined {
-  const protocol = compatibilityProtocol(api);
-  return protocol === 'anthropic' ? 'anthropic-messages'
-    : protocol === 'google' ? 'google-generative-ai' : protocol ?? undefined;
-}
 
 export function providerBaseUrlForApi(baseUrl: string, api: string): string {
   try {

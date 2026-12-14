@@ -6,6 +6,8 @@ import {
   type BrowserExtensionStoreOpenResult,
 } from '../../../shared/browserBackend.js';
 import type { ChromiumKind, InstalledChromium } from '../browser-real-profile/types.js';
+import { resolveSourceBrowserFromOs } from '../browser-real-profile/source.js';
+import type { BrowserExtensionBridge } from '../../browser-extension/bridge.js';
 
 export interface UserBrowserProcessState {
   normalRunning: boolean;
@@ -398,4 +400,24 @@ export async function startUserBrowser(deps: OpenExtensionStoreDeps): Promise<vo
       await launch(browser.executablePath, ['--start-minimized']);
     }
   } catch { throw new Error('未能启动浏览器，请检查 Chrome / Edge 是否可以正常打开。'); }
+}
+
+export function createUserBrowserLauncher(
+  bridge: Pick<BrowserExtensionBridge, 'preferredLaunchBrowser'>,
+  options?: Parameters<typeof resolveSourceBrowserFromOs>[0],
+  processDeps?: Omit<OpenExtensionStoreDeps, 'resolveBrowser' | 'platform'>,
+) {
+  const preferredKind = bridge.preferredLaunchBrowser();
+  let target: InstalledChromium | undefined;
+  const deps = {
+    ...processDeps, platform: options?.platform,
+    resolveBrowser: () => target ??= resolveSourceBrowserFromOs({ ...options, preferredKind }),
+  };
+  return {
+    startBrowser: () => startUserBrowser(deps),
+    inspectBrowserState: async () => {
+      const state = await inspectUserBrowserProcesses(deps);
+      return { running: state.normalRunning, hasWindow: state.hasWindow };
+    },
+  };
 }

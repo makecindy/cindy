@@ -478,6 +478,7 @@ export function captureProviderMetadataContinuityScope(target: string): () => bo
 
 export interface ProviderMetadataReadOptions {
   ownFreshness?: true;
+  waitForRefresh?: true;
 }
 
 export async function invokeProviderMetadataContinuity(
@@ -627,7 +628,8 @@ async function readProviderMetadataOnce(
     if (!value || typeof value !== 'object' || Array.isArray(value)) return 0;
     return resolved.liveShareCatalog ? 0 : (readProviderMetadataContinuity(value)?.remainingMs ?? 0);
   };
-  if (freshEligible && !options?.ownFreshness) capturedScope.freshForMs = REMOTE_CATALOG_FRESH_MS;
+  if (options?.waitForRefresh) capturedScope.waitForRefresh = true;
+  else if (freshEligible && !options?.ownFreshness) capturedScope.freshForMs = REMOTE_CATALOG_FRESH_MS;
   let failure: InvokeResultPayload | undefined;
   try {
     const result = await reader.read(capturedScope, resource, async () => {

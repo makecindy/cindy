@@ -49,6 +49,7 @@ export interface AgentIslandSessionSnapshot {
   activityLines: AgentIslandActivityLine[];
   startedAt: number;
   lastActivityAt: number;
+  errorOccurredAt?: number;
 }
 
 export interface AgentIslandPermissionActionSnapshot {
@@ -61,6 +62,7 @@ export interface AgentIslandSessionActivity
   completionToken?: string;
   completionNotification?: 'silent';
   turnInboxPolicy?: 'silent' | 'notify';
+  errorOccurredAtMs?: number;
   phase: AgentIslandSessionPhase;
   interactionKind?: AgentIslandInteractionKind;
   compactDetail: string;
@@ -439,7 +441,7 @@ export const DEFAULT_AGENT_ISLAND_STRINGS: AgentIslandStrings = {
   done: 'Done',
   running: 'Running',
   networkReconnecting: 'Connection interrupted — reconnecting ({{attempt}}/{{maxAttempts}})…',
-  updatingTasks: 'Updating tasks',
+  updatingTasks: 'Updating to-do list',
   awaitingPermission: 'Awaiting permission',
   awaitingQuestion: 'Awaiting your reply',
   awaitingPlan: 'Awaiting plan review',

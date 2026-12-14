@@ -7,7 +7,7 @@ export default {
   real: 'BotModelChainEditor, ModelRouteSelector, ModelSelector, themes and all translations',
   notCovered: 'Live catalog discovery, remote devices, persistence and model execution; fixture supplies providers and local component state',
   stubs: {
-    'src/renderer/hooks/useControllableDevices': 'export const useSelectableDevices = () => ({ devices: [], loaded: true });',
+    'src/renderer/hooks/useControllableDevices': { partial: 'export const useSelectableDevices = () => ({ devices: [], loaded: true });' },
     'src/renderer/hooks/useModelRouteDevices': `export const useModelRouteDevices = ({ leadAgentDeviceId }) => ({
       devices: JSON.parse(document.getElementById('ui-page-context').textContent).case === 'loading-remote-favorite' ? [{ deviceId: 'fixture-device', name: 'Other computer' }]
         : leadAgentDeviceId ? [{ deviceId: leadAgentDeviceId, name: 'Shared models' }] : undefined,

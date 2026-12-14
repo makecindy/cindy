@@ -1,5 +1,6 @@
 import { scrubProviderShareLabel } from '@cindy/device-link';
-import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-providers';
+import type { ProviderView } from '@cindy/model-providers/registry';
+import type { AgentKind, CatalogModel } from '@cindy/model-providers/types';
 import { CONNECTION_BRANDS, CONNECTION_BRAND_OPTIONS, resolveProviderLogoKind } from '@cindy/model-providers/branding';
 import { parseCompanionModelGroups, type CompanionModelGroup } from './companionProfileData';
 import {
@@ -206,6 +207,7 @@ export function parseHostModelGroupsPayload(raw: unknown): HostModelGroupsPayloa
 export interface MobileSourceRouteHit {
   route: HostExpandedRoute;
   candidate: HostExpandedCandidate & { agentKind: 'cc' | 'codex' | 'pi' };
+  providerSource: ProviderView['source'];
 }
 
 export interface MobileSourceRouteProviders {
@@ -354,15 +356,16 @@ export function withMobileSourceRouteProviders(
         models[picked.agent]![existingModel.index] = modelEntry;
         existingModel.rank = picked.rank;
       }
+      const hit = { route: child, candidate: picked.candidate, providerSource: picked.member.provider.source };
       const agentHitKey = `${id}\u0000${picked.agent}\u0000${picked.model.id}`;
       if (picked.rank > (hitAgentRank.get(agentHitKey) ?? 0)) {
         hitAgentRank.set(agentHitKey, picked.rank);
-        hitsByAgent.set(agentHitKey, { route: child, candidate: picked.candidate });
+        hitsByAgent.set(agentHitKey, hit);
       }
       const plainHitKey = `${id}\u0000${picked.model.id}`;
       if (picked.rank > (hitPlainRank.get(plainHitKey) ?? 0)) {
         hitPlainRank.set(plainHitKey, picked.rank);
-        hits.set(plainHitKey, { route: child, candidate: picked.candidate });
+        hits.set(plainHitKey, hit);
       }
       byRoute.set(child.id, id);
       routeRepModel.set(child.id, picked.model.id);

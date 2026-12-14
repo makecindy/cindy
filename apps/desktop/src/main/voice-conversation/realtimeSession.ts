@@ -1960,6 +1960,10 @@ export class RealtimeVoiceSession {
     return { pcm: Uint8Array.from(chunk).buffer, done: output.done && !output.chunks.length };
   }
 
+  outputSequence(itemId: string): number | undefined {
+    return this.outputs.get(itemId)?.sequence;
+  }
+
   interrupt(position?: RealtimePlaybackPosition, throughResponse = this.responseSequence): void {
     if (this.stopped) return;
     if (throughResponse >= this.responseSequence) {

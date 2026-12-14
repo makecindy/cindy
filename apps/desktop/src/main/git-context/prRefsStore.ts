@@ -84,17 +84,18 @@ export async function recordPrRefsForMessage(msg: {
   role: string;
   content: unknown;
   createdAt: string | number;
-}): Promise<void> {
+}, scope?: PrRefsRecomputeScope): Promise<void> {
   const text = messageContentToText(msg.content);
   const mentions = SCANNED_ROLES.has(msg.role) && /(?:\/pull\/|\/-\/merge_requests\/)/.test(text);
   const showsCard = msg.role === 'tool_result' && CARD_ID_IN_CONTENT_RE.test(text);
   if (!mentions && !showsCard) return;
   try {
-    const dbClient = getDbClient();
+    const dbClient = scope?.dbClient ?? getDbClient();
     await reconcilePrRefsForSession(msg.sessionId,
-      { dbClient, isCurrent: () => getDbClient() === dbClient }, false,
+      scope ?? { dbClient, isCurrent: () => getDbClient() === dbClient }, false,
       { messageId: mentions ? msg.id : null, cards: showsCard });
   } catch (err) {
+    if (scope?.commit) throw err;
     log.warn('record pr refs failed', {
       sessionId: msg.sessionId, err: err instanceof Error ? err.message : String(err),
     });
@@ -118,7 +119,15 @@ export function trackCardPrRefs(card: { sessionId: string | null; html: string }
   if (card.sessionId && cardHtmlMayDeclarePr(card.html)) void recordPrRefsForCards(card.sessionId);
 }
 
-export async function recordPrRefsForImportedMessages(sessionId: string): Promise<void> {
+export async function recordPrRefsForImportedMessages(sessionId: string, request?: {
+  dbClient: DbClient;
+  preSend(): void;
+}): Promise<void> {
+  if (request) {
+    const { dbClient, preSend } = request;
+    await reconcilePrRefsForSession(sessionId, guardedPrRefsScope(dbClient, preSend), false);
+    return;
+  }
   try {
     const dbClient = getDbClient();
     await reconcilePrRefsForSession(sessionId,
@@ -133,6 +142,18 @@ export async function recordPrRefsForImportedMessages(sessionId: string): Promis
 interface PrRefsRecomputeScope {
   dbClient: DbClient;
   isCurrent: () => boolean;
+  commit?: (query: { toSQL(): { sql: string; params: unknown[] } }) => Promise<unknown>;
+}
+
+export function guardedPrRefsScope(dbClient: DbClient, guard: () => void): PrRefsRecomputeScope {
+  return {
+    dbClient, isCurrent: () => { guard(); return true; },
+    commit: query => {
+      guard();
+      const { sql, params } = query.toSQL();
+      return dbClient.exec(sql, params, guard);
+    },
+  };
 }
 
 const pendingPrWrites = new WeakMap<DbClient, Map<string, Promise<void>>>();
@@ -170,7 +191,7 @@ async function upsertPrRefsWithinWrite(
   const origin = opts?.origin ?? 'message';
   for (const ref of refs) {
     if (opts?.scope && !opts.scope.isCurrent()) return;
-    await db
+    const query = db
       .insert(sessionPrRefs)
       .values({
         id: createId(),
@@ -203,6 +224,8 @@ async function upsertPrRefsWithinWrite(
           associationOrigin: sql`coalesce(${sessionPrRefs.associationOrigin}, ${origin})`,
         },
       });
+    if (opts?.scope?.commit) await opts.scope.commit(query);
+    else await query;
   }
 }
 
@@ -243,7 +266,8 @@ export async function ensurePrRefsBackfill(): Promise<void> {
           ),
         ),
       )
-      .orderBy(asc(messages.createdAt));
+      .groupBy(messages.sessionId)
+      .orderBy(sql`min(${messages.createdAt})`);
 
     const touched = new Set(rows.map(row => row.sessionId));
     for (const sessionId of touched) {
@@ -273,6 +297,7 @@ export async function recomputePrRefsForSession(
   try {
     await reconcilePrRefsForSession(sessionId, scope, true);
   } catch (err) {
+    if (scope?.commit) throw err;
     log.warn('recompute pr refs failed', {
       sessionId, err: err instanceof Error ? err.message : String(err),
     });
@@ -404,7 +429,9 @@ async function reconcilePrRefsForSession(
         .filter((r) => !r.manuallyAdded && r.removedAt === null && !keep.has(prStatusKey(r)))
         .map((r) => r.id);
       if (staleIds.length > 0) {
-        await db.delete(sessionPrRefs).where(inArray(sessionPrRefs.id, staleIds));
+        const deletion = db.delete(sessionPrRefs).where(inArray(sessionPrRefs.id, staleIds));
+        if (scope?.commit) await scope.commit(deletion);
+        else await deletion;
       }
     }
     if (scope && !scope.isCurrent()) return;
@@ -424,6 +451,30 @@ export async function listAllPrRefs(dbClient: DbClient = getDbClient()): Promise
     .from(sessionPrRefs)
     .where(and(isNull(sessionPrRefs.removedAt), eq(sessionPrRefs.associationSource, 'explicit')))
     .orderBy(
+      desc(sessionPrRefs.pinned),
+      desc(manualPrPriority()),
+      desc(sessionPrRefs.lastSeenAt),
+    )
+    .limit(2000);
+  return rows.map(rowToSessionPrRef);
+}
+
+export async function listRemoteListablePrRefs(dbClient: DbClient = getDbClient()): Promise<SessionPrRef[]> {
+  const drafts = listProvisionalSessionIds();
+  const rows = await dbClient.drizzle
+    .select(prRefColumns())
+    .from(sessionPrRefs)
+    .innerJoin(sessions, eq(sessions.id, sessionPrRefs.sessionId))
+    .where(and(
+      isNull(sessionPrRefs.removedAt),
+      eq(sessionPrRefs.associationSource, 'explicit'),
+      ordinaryTaskListFilter(),
+      ne(sessions.status, 'deleted'),
+      sql.raw(remoteVisibleSessionSql('sessions')),
+      drafts.length ? sql`${sessions.id} not in (select value from json_each(${JSON.stringify(drafts)}))` : undefined,
+    ))
+    .orderBy(
+      desc(sql<number>`case when ${sessions.status} = 'active' then 1 else 0 end`),
       desc(sessionPrRefs.pinned),
       desc(manualPrPriority()),
       desc(sessionPrRefs.lastSeenAt),
@@ -472,8 +523,15 @@ export async function listGithubPrSessions(input: unknown, sourceDevice: string,
 }
 
 export async function listPrRefs(sessionId: string, dbClient: DbClient = getDbClient()): Promise<SessionPrRef[]> {
-  const db = dbClient.drizzle;
-  const rows = await db
+  return (await taskPrRefsQuery(sessionId, dbClient)).map(rowToSessionPrRef);
+}
+
+export function readTaskPrRefSnapshot(sessionId: string, dbClient: DbClient): SessionPrRef[] {
+  return taskPrRefsQuery(sessionId, dbClient).all().map(rowToSessionPrRef);
+}
+
+function taskPrRefsQuery(sessionId: string, dbClient: DbClient) {
+  return dbClient.drizzle
     .select(prRefColumns())
     .from(sessionPrRefs)
     .where(
@@ -488,7 +546,6 @@ export async function listPrRefs(sessionId: string, dbClient: DbClient = getDbCl
       desc(manualPrPriority()),
       desc(sessionPrRefs.lastSeenAt),
     );
-  return rows.map(rowToSessionPrRef);
 }
 
 function rowToSessionPrRef(r: typeof sessionPrRefs.$inferSelect): SessionPrRef {

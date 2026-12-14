@@ -19,7 +19,7 @@ const h = vi.hoisted(() => ({
   params: {} as { sessionId?: string; deviceId?: string; sharedTaskId?: string; expectedOwnedSharedTaskId?: string; mode?: string }, generation: 1,
   router: { replace: vi.fn(), push: vi.fn() }, alert: vi.fn(), revoked: vi.fn(),
   link: { sharedTaskAvailable: true, invoke: vi.fn(), openLink: vi.fn(), closeLink: vi.fn(), readDeviceList: vi.fn() },
-  api: { list: vi.fn(), get: vi.fn(), join: vi.fn(), leave: vi.fn(), close: vi.fn(), isPrivateOwner: vi.fn() },
+  api: { list: vi.fn(), get: vi.fn(), join: vi.fn(), leave: vi.fn(), close: vi.fn(), isPrivateOwner: vi.fn(), transportBlockReason: vi.fn(), transportPolicy: vi.fn() },
   store: { getSessions: vi.fn(), removeDevice: vi.fn(), setDeviceSessions: vi.fn(), upsertDeviceSession: vi.fn() },
   t: (key: string, options?: { title?: string; link?: string }) => key === 'sharedTask.invitationMessage' ? `Join “${options?.title}”\n${options?.link}\nOpen the link, or paste it into Join Shared Task in Cindy.` : options?.title ? key + ':' + options.title : key,
 }));
@@ -651,4 +651,123 @@ it.each([
   }
   expect(h.revoked).not.toHaveBeenCalled();
   expect(h.link.closeLink).not.toHaveBeenCalled();
+});
+
+it('explains Agent-Net transport blockers when entering a joined task and links to connection settings', async () => {
+  const joinedTask = { sharedTaskId: 'shared', sessionId: 'task', title: 'Agent-Net task', ownerAccountId: 'other', hostDeviceId: 'desktop', sessionSource: 'chat' };
+  h.params = { mode: 'manage' };
+  h.api.list.mockResolvedValue([joinedTask]);
+  h.api.get.mockResolvedValue({ ...detail, ownerAccountId: 'other' });
+  h.api.transportBlockReason.mockReturnValue('agent-net-disabled');
+  await render();
+  await click('sharedTask.joinedTab');
+  await click('sharedTask.enterTask');
+  expect(h.link.openLink).not.toHaveBeenCalled();
+  expect(element.textContent).toContain('sharedTask.agentNetRequired');
+  expect(element.textContent).toContain('sharedTask.openConnectionSettings');
+  await click('sharedTask.openConnectionSettings');
+  expect(h.router.push).toHaveBeenCalledWith('/settings/connection');
+});
+
+it.each([
+  ['only-encrypted-blocks-legacy', 'sharedTask.onlyEncryptedBlocksLegacy', true],
+  ['relay-blocks-legacy', 'sharedTask.relayBlocksLegacy', true],
+  ['agent-net-update-required', 'sharedTask.agentNetUpdateRequired', false],
+] as const)('surfaces %s when entering a joined task', async (blocker, expectedKey, showsSettingsAction) => {
+  const joinedTask = { sharedTaskId: 'shared', sessionId: 'task', title: 'Blocked task', ownerAccountId: 'other', hostDeviceId: 'desktop', sessionSource: 'chat' };
+  h.params = { mode: 'manage' };
+  h.api.list.mockResolvedValue([joinedTask]);
+  h.api.get.mockResolvedValue({ ...detail, ownerAccountId: 'other' });
+  h.api.transportBlockReason.mockReturnValue(blocker);
+  await render();
+  await click('sharedTask.joinedTab');
+  await click('sharedTask.enterTask');
+  expect(h.link.openLink).not.toHaveBeenCalled();
+  expect(element.textContent).toContain(expectedKey);
+  if (showsSettingsAction) expect(element.textContent).toContain('sharedTask.openConnectionSettings');
+  else expect(element.textContent).not.toContain('sharedTask.openConnectionSettings');
+});
+
+it.each([
+  ['DEVICE_OFFLINE', 'sharedTask.hostOffline'],
+  ['REMOTE_DISABLED', 'sharedTask.hostRemoteDisabled'],
+] as const)('reports %s instead of a generic retry message when entering a task fails', async (code, expectedKey) => {
+  const joinedTask = { sharedTaskId: 'shared', sessionId: 'task', title: 'Remote task', ownerAccountId: 'other', hostDeviceId: 'desktop', sessionSource: 'chat' };
+  h.params = { mode: 'manage' };
+  h.api.list.mockResolvedValue([joinedTask]);
+  h.api.get.mockResolvedValue({ ...detail, ownerAccountId: 'other' });
+  h.api.transportBlockReason.mockReturnValue(null);
+  h.link.openLink.mockRejectedValue({ code });
+  await render();
+  await click('sharedTask.joinedTab');
+  await click('sharedTask.enterTask');
+  expect(element.textContent).toContain(expectedKey);
+  expect(element.textContent).not.toContain('sharedTask.retry');
+});
+
+it('blocks legacy task entry before api.get fails with AGENT_NET_SHARING_ROUTE_REQUIRED and distinguishes relay vs preference policy on fallback fetch error', async () => {
+  const joinedTask = { sharedTaskId: 'legacy-shared', sessionId: 'task', title: 'Legacy task', ownerAccountId: 'other', hostDeviceId: 'desktop', sessionSource: 'chat' };
+  h.params = { mode: 'manage' };
+  h.api.list.mockResolvedValue([joinedTask]);
+  h.api.get.mockRejectedValue(new Error('AGENT_NET_SHARING_ROUTE_REQUIRED'));
+  h.api.transportBlockReason.mockReturnValue('only-encrypted-blocks-legacy');
+  await render();
+  await click('sharedTask.joinedTab');
+  await click('sharedTask.enterTask');
+  expect(h.api.get).not.toHaveBeenCalled();
+  expect(h.link.openLink).not.toHaveBeenCalled();
+  expect(element.textContent).toContain('sharedTask.onlyEncryptedBlocksLegacy');
+  expect(element.textContent).not.toContain('sharedTask.agentNetRequired');
+  expect(element.textContent).toContain('sharedTask.openConnectionSettings');
+
+  h.api.transportBlockReason.mockReturnValue(null);
+  h.api.transportPolicy.mockReturnValue({ relayEnforcesAgentNet: true, onlyEncrypted: false });
+  await click('sharedTask.enterTask');
+  expect(h.api.get).toHaveBeenCalledWith('legacy-shared');
+  expect(element.textContent).toContain('sharedTask.relayBlocksLegacy');
+  expect(element.textContent).not.toContain('sharedTask.onlyEncryptedBlocksLegacy');
+  expect(element.textContent).toContain('sharedTask.openConnectionSettings');
+
+  h.api.transportPolicy.mockReturnValue({ relayEnforcesAgentNet: false, onlyEncrypted: true });
+  await click('sharedTask.enterTask');
+  expect(element.textContent).toContain('sharedTask.onlyEncryptedBlocksLegacy');
+  expect(element.textContent).not.toContain('sharedTask.relayBlocksLegacy');
+
+  h.api.transportPolicy.mockReturnValue({ relayEnforcesAgentNet: false, onlyEncrypted: false });
+  await click('sharedTask.enterTask');
+  expect(element.textContent).toContain('sharedTask.legacyChannelBlocked');
+  expect(element.textContent).not.toContain('sharedTask.onlyEncryptedBlocksLegacy');
+});
+
+it('explains Agent-Net blocker instead of invitationUnavailable when joining a legacy-schema host without sessionSource while Agent-Net is off', async () => {
+  h.params = {};
+  h.store.getSessions.mockReturnValue([]);
+  h.api.list.mockResolvedValue([]);
+  h.api.join.mockResolvedValue({ sharedTaskId: 'shared', memberId: 'member', status: 'joined', created: true });
+  h.api.get.mockResolvedValue({ ...detail, ownerAccountId: 'other', sessionSource: undefined });
+  h.api.transportBlockReason.mockReturnValue('agent-net-disabled');
+  h.link.openLink.mockRejectedValue({ code: 'DEVICE_LINK_NOT_CONNECTED' });
+  await render();
+  await fill('sharedTask.invitation', invitationLink);
+  await click('sharedTask.join');
+  expect(h.link.openLink).not.toHaveBeenCalled();
+  expect(element.textContent).toContain('sharedTask.agentNetRequired');
+  expect(element.textContent).not.toContain('sharedTask.invitationUnavailable');
+  expect(element.textContent).toContain('sharedTask.openConnectionSettings');
+});
+
+it('still leaves and reports invitationUnavailable when joining a hidden cindy-make shared task', async () => {
+  h.params = {};
+  h.store.getSessions.mockReturnValue([]);
+  h.api.list.mockResolvedValue([]);
+  h.api.join.mockResolvedValue({ sharedTaskId: 'shared', memberId: 'member', status: 'joined', created: true });
+  h.api.get.mockResolvedValue({ ...detail, ownerAccountId: 'other', sessionSource: 'cindy-make' });
+  h.api.leave.mockResolvedValue({ memberId: 'member', status: 'left' });
+  h.api.transportBlockReason.mockReturnValue('agent-net-disabled');
+  await render();
+  await fill('sharedTask.invitation', invitationLink);
+  await click('sharedTask.join');
+  expect(h.api.leave).toHaveBeenCalledWith('shared');
+  expect(element.textContent).toContain('sharedTask.invitationUnavailable');
+  expect(element.textContent).not.toContain('sharedTask.agentNetRequired');
 });

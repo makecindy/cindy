@@ -1,0 +1,3 @@
+{
+  "replyChannels": ["maker:abort-session", "maker:close-session", "maker:session-background-tasks:stop", "maker:session:discard-provisional"]
+}
