@@ -34,7 +34,7 @@ import { openCache } from './cache';
 import { approvalKey, messageFileTarget, taskPage, messageActionRows, mergePage, presentCards, questionAnswer, decisionFor } from './taskModel';
 import util from '@ohos.util';
 import { TaskTextStream } from './taskTextStream';
-import { CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, consumeRemoteSessionSync, ambiguousBotGroupMentionLabels, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, patchSessionWithDeleteTarget, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, actualSourceIdForModel, nativeDefaultSourceId, modelKey, modelNeedsReselection, mobileQuotaSource, MODEL_FAVORITES_GET, MODEL_FAVORITES_APPLY, parseModelFavorites, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, DEVICE_LINK_MEDIA_FETCH_CHANNEL, isPayloadDesktopLocalMediaUrl, buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey, permissionModeOrAsk, isTurnContinuationBoundaryEvent } from './protocol.generated';
+import { CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, consumeRemoteSessionSync, ambiguousBotGroupMentionLabels, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, patchSessionWithDeleteTarget, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, actualSourceIdForModel, nativeDefaultSourceId, modelKey, modelNeedsReselection, mobileQuotaSource, MODEL_FAVORITES_GET, MODEL_FAVORITES_APPLY, parseModelFavorites, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, DEVICE_LINK_MEDIA_FETCH_CHANNEL, isPayloadDesktopLocalMediaUrl, buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey, permissionModeOrAsk, isTurnContinuationBoundaryEvent, dbToMakerEngineKind } from './protocol.generated';
 import { accountUrl, directoryUrl, relayUrl, request, patchSelfName, deviceIdentity, homeDisplayPreferences, readSession, saveSession, createSocket } from './platform';
 
 import { authorize, cancelAuthorization, consumeAuthorization, listenForWant, pendingAuthorization } from './sso';
@@ -49,6 +49,22 @@ const hostView = { ...taskView, device: '', tasks: [], linked: false, moreTasks:
 function displayName(uri, limit = 80) {
   try { return decodeURIComponent(uri.split(/[?#]/)[0].split('/').pop()).replace(/[\u0000-\u001f]/g, '').slice(0, limit); }
   catch { return ''; }
+}
+const normalizeAgent = kind => (kind ? dbToMakerEngineKind(kind) : '');
+function pendingIntentOrNull(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  if (typeof value.targetAgentKind !== 'string' || !value.targetAgentKind || typeof value.model !== 'string' || !value.model) return null;
+  return value;
+}
+function preferenceState(row, intent) {
+  return {
+    agent: normalizeAgent(intent?.targetAgentKind || row?.agentKind),
+    model: intent?.model || row?.model || '',
+    provider: intent ? (intent.providerId || '') : (row?.providerId || ''),
+    agentDeviceId: intent && intent.agentDeviceId !== undefined ? (intent.agentDeviceId || '') : (row?.agentDeviceId || ''),
+    effort: intent ? (intent.effort || '') : (row?.effort || ''),
+    fastMode: intent ? (intent.fastMode || false) : (row?.fastMode || false),
+  };
 }
 
 export class Workspace {
@@ -976,7 +992,7 @@ export class Workspace {
     const response = await client.invoke(host, { channel, args }, timeout, { beforeDispatch: guard });
     guard();
     if (!response.ok) {
-      const inner = /^\[(NOT_FOUND|PERMISSION_DENIED|ACCESS_REVOKED|FORBIDDEN|PRECONDITION_FAILED|CHANNEL_NOT_ALLOWED|DEVICE_LINK_CHANNEL_NOT_ALLOWED|SESSION_RUNNING|REWIND_TARGET_NOT_LATEST|EDIT_NOT_LAST_MESSAGE|NO_PRIOR_ASSISTANT|MODEL_VISIBILITY_NOT_READY)\]/.exec(response.error.message || '');
+      const inner = /^\[(NOT_FOUND|PERMISSION_DENIED|ACCESS_REVOKED|FORBIDDEN|PRECONDITION_FAILED|CHANNEL_NOT_ALLOWED|DEVICE_LINK_CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY|SESSION_RUNNING|REWIND_TARGET_NOT_LATEST|EDIT_NOT_LAST_MESSAGE|NO_PRIOR_ASSISTANT|MODEL_VISIBILITY_NOT_READY)\]/.exec(response.error.message || '');
       const code = response.error.code === 'IPC_ERROR' && inner ? inner[1] : response.error.code;
       const error = new Error('电脑请求失败（' + code + '）');
       error.code = code;
@@ -1105,6 +1121,7 @@ export class Workspace {
     this.queuedItems = []; this.queuePaused = false; this.queueEpoch = 0; this.slashCommands = []; this.paletteCache = undefined;
     this.cardMemory = undefined;
     this.taskRow = undefined;
+    this.switchIntent = null;
     this.modelQuery = undefined;
     this.modelOptions = undefined;
     this.pickerSnapshot = undefined;
@@ -1464,7 +1481,9 @@ export class Workspace {
       if (!this.timeline && canProject && !this.companion && !this.botSession) this.timeline = new TaskTimeline(this, version, id);
       const tools = !this.companion && row.orcaRole !== 'worker' && !isSharedTaskPeer(this.state.device);
       const directory = tools ? row.workingDir : undefined;
-      this.show({ sideAvailable:!!this.taskActions().sideAllowed(), canMove:tools && !row.remoteHostId && row.status === 'active' && !['bot','review'].includes(row.source), planEnabled: !!row.planModeEnabled || row.permissionMode === 'plan', sideParent: row.source === 'side-chat' ? row.parentSessionId : undefined, extraDirs: Array.isArray(row.extraDirs) ? row.extraDirs : [], taskDirectory: directory, taskTools: tools, dialogue: row.workspaceKind === 'dialogue', canEditHistory: !!row.workingDir && !row.agentDeviceId && !row.agentSwitchIntent, agent: row.agentKind || '', model: row.model || '', provider: row.providerId || '', agentDeviceId: row.agentDeviceId || '', effort: row.effort || '', fastMode: row.fastMode || false, permission: row.permissionMode || '' });
+      const initialIntent = pendingIntentOrNull(row.agentSwitchIntent);
+      this.switchIntent = initialIntent;
+      this.show({ sideAvailable:!!this.taskActions().sideAllowed(), canMove:tools && !row.remoteHostId && row.status === 'active' && !['bot','review'].includes(row.source), planEnabled: !!row.planModeEnabled || row.permissionMode === 'plan', sideParent: row.source === 'side-chat' ? row.parentSessionId : undefined, extraDirs: Array.isArray(row.extraDirs) ? row.extraDirs : [], taskDirectory: directory, taskTools: tools, dialogue: row.workspaceKind === 'dialogue', canEditHistory: !!row.workingDir && !row.agentDeviceId && !initialIntent, ...preferenceState(row, initialIntent), permission: row.permissionMode || '' });
       this.show({collabActive:row.orcaRole === 'lead'});
       if (tools && !this.botSession) this.taskActions().goal('read','').catch(() => {});
       this.turnStart = row.activeTurnStartedAt > (row.lastTurnEndedAt || 0) ? row.activeTurnStartedAt : undefined;
@@ -1482,8 +1501,21 @@ export class Workspace {
       }
       if (subscribe) await this.invoke('device-link:subscribe', [{ topics: ['session:' + id], controllerName: 'Cindy HarmonyOS', capabilities: CONTROLLER_CAPABILITIES }], version);
       const tick = this.runtimeTick;
+      const intentTick = this.intentTick || 0;
       await Promise.all([
         this.history(version, false, true), this.refreshCards(version),
+        this.readSessionAgentSwitchIntent(id, version).catch(() => undefined).then(intent => {
+          if (version === this.version && this.state.task === id && intentTick === (this.intentTick || 0) && intent !== undefined) {
+            this.switchIntent = intent;
+            if (intent || initialIntent) {
+              const currentRow = this.taskRow || row;
+              this.show({
+                canEditHistory: !!currentRow.workingDir && !currentRow.agentDeviceId && !intent,
+                ...preferenceState(currentRow, intent),
+              });
+            }
+          }
+        }),
         this.invoke('maker:list-active', [{ summary: true, snapshotVersion: 2 }], version).then(active => {
           if (version === this.version && tick === this.runtimeTick) {
             const rows = Array.isArray(active) ? active : active?.sessions || [];
@@ -1537,11 +1569,31 @@ export class Workspace {
       if (this.taskRow && payload.patch) Object.assign(this.taskRow, payload.patch);
       const prefs = {};
       if (payload.patch && ('planModeEnabled' in payload.patch || 'permissionMode' in payload.patch)) prefs.planEnabled = !!this.taskRow?.planModeEnabled || this.taskRow?.permissionMode === 'plan';
-      for (const [wire, field] of [['model','model'], ['agentKind','agent'], ['providerId','provider'], ['agentDeviceId','agentDeviceId'], ['permissionMode','permission'], ['effort','effort']]) {
-        if (payload.patch && wire in payload.patch) prefs[field] = payload.patch[wire] || '';
-      }
+      if (payload.patch && 'permissionMode' in payload.patch) prefs.permission = payload.patch.permissionMode || '';
       if (payload.patch && 'orcaRole' in payload.patch) prefs.collabActive = this.taskRow?.orcaRole === 'lead';
-      if (payload.patch && 'fastMode' in payload.patch) prefs.fastMode = payload.patch.fastMode || false;
+      const hasIntentPatch = !!(payload.patch && 'agentSwitchIntent' in payload.patch);
+      const touchedRuntimePref = !!(payload.patch && ['model', 'agentKind', 'providerId', 'agentDeviceId', 'effort', 'fastMode'].some(k => k in payload.patch));
+      const touchedPolicyPref = !!(payload.patch && ('permissionMode' in payload.patch || 'planModeEnabled' in payload.patch));
+      if (hasIntentPatch) this.intentTick = (this.intentTick || 0) + 1;
+      if (hasIntentPatch || touchedRuntimePref) this.prefTick = (this.prefTick || 0) + 1;
+      if (touchedPolicyPref) this.policyTick = (this.policyTick || 0) + 1;
+      if (hasIntentPatch) {
+        this.switchIntent = pendingIntentOrNull(payload.patch.agentSwitchIntent);
+      }
+      if (hasIntentPatch) {
+        if (this.switchIntent || this.taskRow) Object.assign(prefs, preferenceState(this.taskRow || {}, this.switchIntent));
+        prefs.canEditHistory = !!this.taskRow?.workingDir && !this.taskRow?.agentDeviceId && !this.switchIntent;
+      } else if (touchedRuntimePref) {
+        if (this.switchIntent) {
+          Object.assign(prefs, preferenceState(this.taskRow || {}, this.switchIntent));
+        } else {
+          for (const [wire, field] of [['model','model'], ['agentKind','agent'], ['providerId','provider'], ['agentDeviceId','agentDeviceId'], ['effort','effort']]) {
+            if (wire in payload.patch) prefs[field] = wire === 'agentKind' ? normalizeAgent(payload.patch[wire]) : (payload.patch[wire] || '');
+          }
+          if ('fastMode' in payload.patch) prefs.fastMode = payload.patch.fastMode || false;
+        }
+        if (this.taskRow && 'agentDeviceId' in payload.patch) prefs.canEditHistory = !!this.taskRow.workingDir && !this.taskRow.agentDeviceId && !this.switchIntent;
+      }
       if (Object.keys(prefs).length) this.show(prefs);
       const start = payload.patch?.activeTurnStartedAt;
       const end = payload.patch?.lastTurnEndedAt;
@@ -2379,7 +2431,7 @@ export class Workspace {
         if (this.newDraft) {
           Object.assign(this.newDraft, { agent: nextAgent, model: nextModel, provider: option.provider || this.state.provider, effort: nextEffort, fastMode: nextFast });
           this.show({ agent: nextAgent, model: nextModel, effort: nextEffort, fastMode: nextFast });
-        } else if (nextAgent !== this.state.agent) {
+        } else if (nextAgent !== this.state.agent || (normalizeAgent(this.taskRow?.agentKind) && nextAgent !== normalizeAgent(this.taskRow?.agentKind))) {
           await this.switchSessionAgent(this.state.task, nextAgent, nextModel, option.provider || null, nextEffort || null, nextFast, option.remoteDeviceId, list.v);
         }
       }
@@ -2468,7 +2520,7 @@ export class Workspace {
       if (this.newDraft) {
         Object.assign(this.newDraft, { agent: recAgent, model: recModel, effort: recEffort, fastMode: recFast });
         this.show({ agent: recAgent, model: recModel, effort: recEffort, fastMode: recFast });
-      } else if (recAgent && recAgent !== this.state.agent) {
+      } else if (option.kind !== 'group' && recAgent && (recAgent !== this.state.agent || (normalizeAgent(this.taskRow?.agentKind) && recAgent !== normalizeAgent(this.taskRow?.agentKind)))) {
         await this.switchSessionAgent(this.state.task, recAgent, recModel, option.provider || null, recEffort || null, recFast, option.remoteDeviceId, list.v);
       } else {
         if (recEffort && recEffort !== this.state.effort) {
@@ -2506,48 +2558,123 @@ export class Workspace {
   checkModelReply(reply) {
     const needsConfirmation = reply !== null && typeof reply === 'object' &&
       ('contextWindowConfirmationRequired' in reply || 'contextTokensForConfirmation' in reply);
-    if (reply?.deferred || reply?.superseded || needsConfirmation) throw feedbackError('action_unavailable');
+    const pendingUntilSend = reply?.deferred === true && reply?.pendingUntilSend === true && reply?.superseded !== true;
+    if ((reply?.deferred && !pendingUntilSend) || reply?.superseded || needsConfirmation) throw feedbackError('action_unavailable');
+  }
+
+  async readSessionAgentSwitchIntent(task, v) {
+    try {
+      return pendingIntentOrNull(await this.invoke('maker:get-session-agent-switch-intent', [task], v));
+    } catch (error) {
+      this.guard(v);
+      if (missingPickerChannel(error) || error?.code === 'UNSUPPORTED_CAPABILITY') return undefined;
+      throw error;
+    }
   }
 
   async switchSessionAgent(task, targetAgent, model, providerId, effort, fastMode, remoteDeviceId, v) {
-    const args = remoteDeviceId
-      ? [task, targetAgent, model, providerId || null, effort || null, fastMode ?? null, { agentDeviceId: remoteDeviceId }]
-      : [task, targetAgent, model, providerId || null, effort || null, fastMode ?? null];
+    const shared = isSharedTaskPeer(this.state.device);
+    const targetDevice = shared ? '' : (remoteDeviceId || '');
+    const wasRemote = !shared && !!(this.state.agentDeviceId || this.taskRow?.agentDeviceId);
+    const args = targetDevice
+      ? [task, targetAgent, model, providerId || null, effort || null, fastMode ?? null, { agentDeviceId: targetDevice }]
+      : (wasRemote
+        ? [task, targetAgent, model, providerId || null, effort || null, fastMode ?? null, { agentDeviceId: null }]
+        : [task, targetAgent, model, providerId || null, effort || null, fastMode ?? null]);
     const reply = await this.invoke('maker:switch-session-agent', args, v);
-    if (reply?.ok === false || reply?.error) throw new Error(reply.error || feedbackText('action_unavailable'));
-    const row = await this.invoke('local-db:sessions:get', [task], v);
+    if (reply?.ok === false || reply?.error || reply?.superseded || reply?.sameEngineSuperseded) {
+      throw new Error(reply.error || feedbackText('action_unavailable'));
+    }
+    const readTick = this.prefTick || 0;
+    const readPolicyTick = this.policyTick || 0;
+    const [row, liveIntent] = await Promise.all([
+      this.invoke('local-db:sessions:get', [task], v),
+      this.readSessionAgentSwitchIntent(task, v),
+    ]);
     this.guard(v);
     if (row?.id === task && this.state.task === task) {
-      const intent = row.agentSwitchIntent;
+      if (readTick !== (this.prefTick || 0)) return reply;
+      const policyChanged = readPolicyTick !== (this.policyTick || 0);
+      const prevRow = this.taskRow;
+      const nextRow = policyChanged && prevRow
+        ? { ...row, permissionMode: prevRow.permissionMode, planModeEnabled: prevRow.planModeEnabled }
+        : row;
+      this.taskRow = nextRow;
+      this.prefTick = readTick + 1;
+      const permission = policyChanged ? this.state.permission : (nextRow.permissionMode || this.state.permission);
+      const intent = liveIntent !== undefined ? liveIntent : pendingIntentOrNull(nextRow.agentSwitchIntent);
+      if (intent) {
+        this.switchIntent = intent;
+        this.show({
+          ...preferenceState(nextRow, intent),
+          permission,
+          canEditHistory: false,
+        });
+      } else if (liveIntent === undefined && reply?.deferred) {
+        this.switchIntent = {
+          targetAgentKind: normalizeAgent(targetAgent),
+          model,
+          providerId: providerId || '',
+          agentDeviceId: targetDevice || null,
+          effort: effort || '',
+          fastMode: fastMode || false,
+        };
+        this.show({
+          agent: normalizeAgent(targetAgent),
+          model,
+          provider: providerId || '',
+          agentDeviceId: targetDevice,
+          effort: effort || '',
+          fastMode: fastMode || false,
+          permission,
+          canEditHistory: false,
+        });
+      } else {
+        this.switchIntent = null;
+        this.show({
+          ...preferenceState(nextRow, null),
+          permission,
+          canEditHistory: !!nextRow.workingDir && !nextRow.agentDeviceId,
+        });
+      }
+    } else if (readTick === (this.prefTick || 0)) {
       this.show({
-        agent: intent?.targetAgentKind || (reply?.deferred ? targetAgent : (row.agentKind || targetAgent)),
-        model: intent?.model || (reply?.deferred ? model : (row.model || model)),
-        provider: intent ? (intent.providerId || '') : (reply?.deferred ? (providerId || '') : (row.providerId || '')),
-        agentDeviceId: intent ? (intent.agentDeviceId || '') : (reply?.deferred ? (remoteDeviceId || '') : (row.agentDeviceId || '')),
-        effort: intent ? (intent.effort || '') : (reply?.deferred ? (effort || '') : (row.effort || '')),
-        fastMode: intent ? (intent.fastMode || false) : (reply?.deferred ? (fastMode || false) : (row.fastMode || false)),
-        permission: row.permissionMode || this.state.permission,
+        agent: normalizeAgent(targetAgent),
+        model,
+        provider: providerId || '',
+        agentDeviceId: targetDevice,
+        effort: effort || '',
+        fastMode: fastMode || false,
       });
-    } else {
-      this.show({ agent: targetAgent, model, provider: providerId || '', agentDeviceId: remoteDeviceId || '', effort: effort || '', fastMode: fastMode || false });
     }
     return reply;
   }
 
   async readTaskPreferences(task, v) {
-    const row = await this.invoke('local-db:sessions:get', [task], v);
+    const readTick = this.prefTick || 0;
+    const readPolicyTick = this.policyTick || 0;
+    const [row, liveIntent] = await Promise.all([
+      this.invoke('local-db:sessions:get', [task], v),
+      this.readSessionAgentSwitchIntent(task, v),
+    ]);
     if (row?.id !== task || this.state.task !== task) throw feedbackError('action_unavailable');
-    const intent = row.agentSwitchIntent;
+    if (readTick !== (this.prefTick || 0)) return this.taskRow || row;
+    const policyChanged = readPolicyTick !== (this.policyTick || 0);
+    const prevRow = this.taskRow;
+    const nextRow = policyChanged && prevRow
+      ? { ...row, permissionMode: prevRow.permissionMode, planModeEnabled: prevRow.planModeEnabled }
+      : row;
+    this.taskRow = nextRow;
+    this.prefTick = readTick + 1;
+    const permission = policyChanged ? this.state.permission : (nextRow.permissionMode || '');
+    const intent = liveIntent !== undefined ? liveIntent : pendingIntentOrNull(nextRow.agentSwitchIntent);
+    this.switchIntent = intent;
     this.show({
-      agent: intent?.targetAgentKind || row.agentKind || '',
-      model: intent?.model || row.model || '',
-      provider: intent ? (intent.providerId || '') : (row.providerId || ''),
-      agentDeviceId: intent ? (intent.agentDeviceId || '') : (row.agentDeviceId || ''),
-      effort: intent ? (intent.effort || '') : (row.effort || ''),
-      fastMode: intent ? (intent.fastMode || false) : (row.fastMode || false),
-      permission: row.permissionMode || '',
+      ...preferenceState(nextRow, intent),
+      permission,
+      canEditHistory: !!nextRow.workingDir && !nextRow.agentDeviceId && !intent,
     });
-    return row;
+    return nextRow;
   }
 
   async applyPreference(kind, value) {
@@ -2591,14 +2718,26 @@ export class Workspace {
       if (resolved?.outcome !== 'routed' || !resolved.route?.model || !resolved.route?.providerId) {
         throw new Error(managementText(this.locale, 'models.modelGroups.picker.switchUnavailable', { name: option.title }) || feedbackText('action_unavailable'));
       }
+      const shared = isSharedTaskPeer(this.state.device);
+      const persistedAgent = normalizeAgent(this.taskRow?.agentKind);
+      const persistedProvider = this.taskRow?.providerId || '';
       const route = resolved.route;
-      const routeAgent = route.agentKind === 'cc' ? 'claude-code' : route.agentKind;
+      const routeAgent = normalizeAgent(route.agentKind);
       const routeEffort = settings.effort || route.effort || '';
       const routeFast = route.fastMode || false;
-      const needSwitch = routeAgent !== this.state.agent || (route.agentDeviceId || '') !== (this.state.agentDeviceId || '');
-      if (needSwitch) {
-        await this.switchSessionAgent(task, routeAgent, route.model, route.providerId, routeEffort || null, routeFast, route.agentDeviceId || '', v);
-      } else {
+      const routeDevice = route.agentDeviceId || '';
+      const sameRunningAcpGroup = routeAgent === 'acp' &&
+        (this.taskRow
+          ? (persistedAgent === 'acp' && persistedProvider === (route.providerId || '') && (shared || routeDevice === (this.taskRow.agentDeviceId || '')))
+          : (this.state.agent === 'acp' && this.state.provider === (route.providerId || '') && (shared || routeDevice === (this.state.agentDeviceId || ''))));
+      const needSwitch = routeAgent !== this.state.agent ||
+        (persistedAgent && routeAgent !== persistedAgent) ||
+        (routeAgent === 'acp' && ((route.providerId || '') !== this.state.provider || (this.taskRow && (route.providerId || '') !== persistedProvider))) ||
+        (!shared && (routeDevice !== (this.state.agentDeviceId || '') || routeDevice !== (this.taskRow?.agentDeviceId || '')));
+      if (needSwitch || (sameRunningAcpGroup && this.switchIntent)) {
+        await this.switchSessionAgent(task, routeAgent, route.model, route.providerId, routeEffort || null, routeFast, routeDevice, v);
+      }
+      if (!needSwitch || sameRunningAcpGroup) {
         this.checkModelReply(await this.invoke('maker:set-model', [task, route.model, route.providerId], v));
         if (routeEffort) this.checkModelReply(await this.invoke('maker:set-effort', [task, routeEffort, { taskChoice: true }], v));
       }
@@ -2622,8 +2761,17 @@ export class Workspace {
       await this.optionalRead('model-groups:unbind-session', [{ sessionId: task }], v);
       this.show({ modelGroupId: '', modelGroupName: '' });
     }
+    const shared = isSharedTaskPeer(this.state.device);
+    const persistedAgent = normalizeAgent(this.taskRow?.agentKind);
+    const persistedProvider = this.taskRow?.providerId || '';
     if (option.kind === 'plugin') {
-      if (this.state.agent === 'acp' && this.state.provider === option.provider) {
+      const sameRunningAcp = this.taskRow
+        ? (persistedAgent === 'acp' && persistedProvider === option.provider && (shared || !this.taskRow.agentDeviceId))
+        : (this.state.agent === 'acp' && this.state.provider === option.provider && (shared || !this.state.agentDeviceId));
+      if (sameRunningAcp) {
+        if (this.switchIntent || this.state.agent !== 'acp' || this.state.provider !== option.provider || (!shared && !!this.state.agentDeviceId)) {
+          await this.switchSessionAgent(task, 'acp', option.model, option.provider, settings.effort || null, null, '', v);
+        }
         this.checkModelReply(await this.invoke('maker:set-model', [task, option.model, option.provider], v));
         if (settings.effort) this.checkModelReply(await this.invoke('maker:set-effort', [task, settings.effort], v));
         await this.readTaskPreferences(task, v);
@@ -2633,9 +2781,11 @@ export class Workspace {
       return;
     }
     const targetAgent = option.agent || this.state.agent;
-    const needSwitch = (targetAgent && targetAgent !== this.state.agent) || ((option.remoteDeviceId || '') !== (this.state.agentDeviceId || ''));
+    const targetDevice = option.remoteDeviceId || '';
+    const needSwitch = (targetAgent && (targetAgent !== this.state.agent || (persistedAgent && targetAgent !== persistedAgent))) ||
+      (!shared && (targetDevice !== (this.state.agentDeviceId || '') || targetDevice !== (this.taskRow?.agentDeviceId || '')));
     if (needSwitch) {
-      await this.switchSessionAgent(task, targetAgent, option.model, option.provider || null, settings.effort || null, settings.fastMode, option.remoteDeviceId || '', v);
+      await this.switchSessionAgent(task, targetAgent, option.model, option.provider || null, settings.effort || null, settings.fastMode, targetDevice, v);
       return;
     }
     const tuned = Object.keys(settings.preset).length > 0;
@@ -2644,8 +2794,8 @@ export class Workspace {
     const args = atomic ? [task, option.model, option.provider || null, null, { effort: settings.effort || null, fastMode: settings.fastMode }] :
       option.provider ? [task, option.model, option.provider] : [task, option.model];
     this.checkModelReply(await this.invoke('maker:set-model', args, v));
-    const row = await this.readTaskPreferences(task, v);
-    if (row.model !== option.model || (option.provider && row.providerId !== option.provider)) throw feedbackError('action_unavailable');
+    await this.readTaskPreferences(task, v);
+    if (this.state.model !== option.model || (option.provider && this.state.provider !== option.provider)) throw feedbackError('action_unavailable');
     if (tuned && !atomic) {
       for (const [field, channel] of [['effort','maker:set-effort'], ['fastMode','maker:set-fast-mode']]) {
         const desired = settings.preset[field];
@@ -3004,18 +3154,37 @@ export class Workspace {
   }
   async sendSession(task, version) {
     await this.validateCompanion(version);
+    const needIntent = !!(this.modelVisibilityOverrides && !this.state.modelGroupId);
+    if (!needIntent) {
+      const row = await this.invoke('local-db:sessions:get', [task], version);
+      this.validateSendSession(task, row);
+      return row;
+    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const readTick = this.prefTick || 0;
+      const readPolicyTick = this.policyTick || 0;
+      const [row, liveIntent] = await Promise.all([
+        this.invoke('local-db:sessions:get', [task], version),
+        this.readSessionAgentSwitchIntent(task, version),
+      ]);
+      if (readTick === (this.prefTick || 0) && readPolicyTick === (this.policyTick || 0)) {
+        this.validateSendSession(task, row, liveIntent);
+        return row;
+      }
+    }
     const row = await this.invoke('local-db:sessions:get', [task], version);
-    this.validateSendSession(task, row);
+    this.validateSendSession(task, row, this.switchIntent);
     return row;
   }
-  validateSendSession(task, row) {
+  validateSendSession(task, row, liveIntent = undefined) {
     if (this.companion && (row?.source !== 'bot' || row.status !== 'active')) throw Object.assign(new Error('伙伴会话已不可用'), { code: 'COMPANION_CHANGED' });
     if (!row || row.id !== task || !row.workingDir) throw new Error('无法确认任务工作目录');
-    const effAgent = row.agentSwitchIntent?.targetAgentKind || row.agentKind || this.state.agent;
-    const effModel = row.agentSwitchIntent?.model || row.model || this.state.model;
-    const effProvider = row.agentSwitchIntent ? (row.agentSwitchIntent.providerId || null) : (row.providerId || this.state.provider || null);
-    const effRemote = row.agentSwitchIntent ? row.agentSwitchIntent.agentDeviceId : row.agentDeviceId;
-    if (this.modelVisibilityOverrides && !this.state.modelGroupId && !effRemote && effAgent && effModel &&
+    const intent = liveIntent !== undefined ? liveIntent : (pendingIntentOrNull(row.agentSwitchIntent) || pendingIntentOrNull(this.switchIntent));
+    const effAgent = normalizeAgent(intent?.targetAgentKind || row.agentKind || this.state.agent);
+    const effModel = intent?.model || row.model || this.state.model;
+    const effProvider = intent ? (intent.providerId || null) : (row.providerId || this.state.provider || null);
+    const effRemote = intent && intent.agentDeviceId !== undefined ? intent.agentDeviceId : row.agentDeviceId;
+    if (this.modelVisibilityOverrides && !this.state.modelGroupId && !effRemote && effAgent && effAgent !== 'acp' && effModel &&
         modelNeedsReselection(this.modelVisibilityOverrides, effAgent, effModel, effProvider)) {
       throw Object.assign(new Error(managementText(this.locale, 'models.modelHiddenReselect') || '当前模型已被隐藏，请先重新选择模型'), { code: 'MODEL_HIDDEN_RESELECT' });
     }
@@ -3025,7 +3194,7 @@ export class Workspace {
     const { agentReferences, replyQuote, ...textMetadata } = metadata || {};
     const createdAt = new Date().toISOString();
     const createOpts = {
-      agentKind: row.agentKind || 'claude-code', workingDir: row.workingDir,
+      agentKind: row.agentKind === 'codex' || row.agentKind === 'pi' ? row.agentKind : 'claude-code', workingDir: row.workingDir,
       model: row.model, effort: row.effort || '', permissionMode: permissionModeOrAsk(row.permissionMode),
       fastMode: row.fastMode, planMode: pending.modelText ? false : row.planMode, projectDir: row.projectDir || undefined,
       providerId: row.providerId || undefined, remoteHostId: row.remoteHostId || undefined,
@@ -3171,9 +3340,14 @@ export class Workspace {
       if (this.companions.open) this.companions.readRoom();
       else this.refreshCompanions().catch(() => {});
     }
-    if (!this.session || this.state.relay !== 'online' || !this.state.linked || !this.state.task || !this.ready || this.foregroundRead) return;
-    const v = this.version;
-    this.foregroundRead = this.attachTask(v, false).catch(e => { if (v === this.version) this.report(e); }).finally(() => { this.foregroundRead = null; });
+    const version = this.version;
+    if (!this.session || this.state.relay !== 'online' || !this.state.linked || !this.state.task ||
+        !this.ready || this.foregroundRead?.version === version) return;
+    const read = { version };
+    this.foregroundRead = read;
+    void this.attachTask(version, false)
+      .catch(error => { if (version === this.version) this.report(error); })
+      .finally(() => { if (this.foregroundRead === read) this.foregroundRead = null; });
   }
   async publishSelfName(name) {
     this.nameRevision++;

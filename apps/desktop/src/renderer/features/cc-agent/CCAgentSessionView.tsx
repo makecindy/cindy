@@ -414,6 +414,7 @@ import {
   useWorktreeCreation,
   worktreeCreationStore,
 } from '@/lib/worktreeCreationStore';
+import { resolveCreationStatusFooterMode } from './lib/creationStatusFooter';
 import {
   composerWorkingDirPath,
   formatWorktreeChipText,
@@ -1295,6 +1296,11 @@ function CCAgentSessionContent({
   );
 
   const worktreeCreation = useWorktreeCreation(sessionId);
+  const creationStatusFooterMode = resolveCreationStatusFooterMode({
+    showCreationStatusFooter,
+    localCreationPreviewKind: localCreationPreview?.kind,
+    worktreeCreation,
+  });
   const officialWorktree = useWorktreeForSession(sessionId);
   const liveWorktree = useTaskInfoWorktree(
     session ?? {
@@ -7646,15 +7652,15 @@ function CCAgentSessionContent({
                       && !hasPluginStatusbar && !showTrailingPluginStatusbar && 'invisible',
                   )}
                 >
-                  {showCreationStatusFooter ? (
+                  {creationStatusFooterMode === 'preview-status' ? (
                     <span role="status" className="inline-flex items-center gap-1.5 text-12 text-muted-foreground">
                       <Spinner size={12} />
                       {localCreationPreview?.kind === 'worktree'
                         ? t('ccAgent.layout.worktreeCreating')
                         : t('goal.newGoalDialog.starting')}
                     </span>
-                  ) : worktreeCreation?.status === 'creating' ? (
-                    <div className="flex min-w-0 items-center gap-1.5">
+                  ) : creationStatusFooterMode === 'worktree-progress' && worktreeCreation?.status === 'creating' ? (
+                    <div role="status" className="flex min-w-0 items-center gap-1.5">
                       <Spinner size={12} className="text-[var(--workingdir-icon)]" />
                       <span className="block min-w-0 truncate text-12 font-medium leading-none text-[var(--workingdir-text)]">
                         {t('ccAgent.layout.worktreeCreating', '正在创建 worktree')}
