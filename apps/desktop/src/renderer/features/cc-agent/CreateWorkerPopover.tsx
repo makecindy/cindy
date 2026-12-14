@@ -1921,8 +1921,8 @@ function CreateWorkerPopoverForm({
       leadDeviceId,
       executionDeviceId,
       memoryHome: currentRoles && currentRoles.deviceId === leadDeviceId ? currentRoles.memory : 'none',
-      lastAgent: prefs.lastAgent,
       globalModel: {
+        lastAgent: prefs.lastAgent,
         builtIn: activePluginEngine || customModelGroup ? undefined : builtIn,
         rememberBuiltInHere: !deviceId,
         sendBuiltInToHost: agentDeviceId === null && !executionDevice,

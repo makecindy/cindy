@@ -1,7 +1,5 @@
 import {
   ORCA_WORKER_ROLES_APPLY,
-  ORCA_WORKER_ROLES_GET,
-  parseOrcaWorkerRoles,
   type OrcaWorkerChoice,
   type OrcaWorkerRolesMutation,
 } from '@cindy/device-link';
@@ -9,7 +7,6 @@ import { isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contex
 import i18n from '@/i18n';
 import { getCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import {
-  DEFAULT_WORKER_CREATION_PREFS,
   isWorkerBuiltInModelSelection,
   isWorkerModelGroupSelection,
   isWorkerPluginEngineSelection,
@@ -51,8 +48,8 @@ interface WorkerSubmissionMemory {
   leadDeviceId?: string | null;
   executionDeviceId?: string | null;
   memoryHome: MemoryHome;
-  lastAgent: WorkerAgentKind;
   globalModel?: {
+    lastAgent: WorkerAgentKind;
     builtIn?: WorkerAgentPrefs & { agent: WorkerAgentKind };
     rememberBuiltInHere: boolean;
     sendBuiltInToHost: boolean;
@@ -62,7 +59,7 @@ interface WorkerSubmissionMemory {
 
 export async function rememberWorkerSubmission({
   owner, role, task, preserveTask, permission, route, leadDeviceId, executionDeviceId,
-  memoryHome, lastAgent, globalModel, onLocalWrite,
+  memoryHome, globalModel, onLocalWrite,
 }: WorkerSubmissionMemory): Promise<void> {
   if (!isDataOwnerGenerationCurrent(owner)) return;
   const { dataOwnerId } = owner;
@@ -95,7 +92,7 @@ export async function rememberWorkerSubmission({
   }
   if (!leadDeviceId || preserveTask) return;
   const rememberHere = () => {
-    if (isDataOwnerGenerationCurrent(owner)) save(globalPreferences(readWorkerCreationPrefs(), true));
+    if (globalModel && isDataOwnerGenerationCurrent(owner)) save(globalPreferences(readWorkerCreationPrefs(), true));
   };
   if (memoryHome === 'controller') {
     rememberHere();
@@ -109,9 +106,9 @@ export async function rememberWorkerSubmission({
   } : undefined;
   const model = isWorkerBuiltInModelSelection(hostRoute) ? hostRoute : undefined;
   const modelGroup = isWorkerModelGroupSelection(hostRoute) ? hostRoute.modelGroup : undefined;
-  let choice: OrcaWorkerChoice | undefined = permission ? { agent: lastAgent } : undefined;
+  let choice: OrcaWorkerChoice | undefined;
   if (globalModel) {
-    const builtIn = globalModel.builtIn;
+    const { builtIn, lastAgent } = globalModel;
     if (builtIn) {
       const { agent, model: modelId, effort, fast, providerId } = builtIn;
       choice = {
@@ -123,6 +120,8 @@ export async function rememberWorkerSubmission({
       choice = { agent: lastAgent, route: null, pluginEngine, modelGroup: null };
     } else if (modelGroup) {
       choice = { agent: lastAgent, route: null, pluginEngine: null, modelGroup };
+    } else if (permission) {
+      choice = { agent: lastAgent };
     }
   }
   const mutation: OrcaWorkerRolesMutation = {
@@ -170,29 +169,18 @@ function teamModelRoute(form: CreateWorkerForm, values: WorkerDraftValues | unde
 
 export function createTeamSubmissionRecorder(owner: DataOwnerGeneration, leadDeviceId?: string) {
   let pending = Promise.resolve();
-  let readLastAgent: Promise<WorkerAgentKind> | undefined;
-  const fallbackAgent = DEFAULT_WORKER_CREATION_PREFS.lastAgent;
   return (form: CreateWorkerForm, values?: WorkerDraftValues) => {
     if (form.botId || form.carrySourceContext !== undefined || !isDataOwnerGenerationCurrent(owner)) return;
     const task = workerSubmittedTask(form.role, values?.initialTask ?? form.initialTask, i18n.t, true);
     const permission = form.followsWorkerPermissionDefault ? undefined : form.workerPermissionMode;
-    const remember = (lastAgent: WorkerAgentKind) => rememberWorkerSubmission({
+    const remember = () => rememberWorkerSubmission({
       owner, leadDeviceId, executionDeviceId: form.executionDeviceId, role: form.role, ...task,
-      permission, route: teamModelRoute(form, values), memoryHome: 'none', lastAgent,
+      permission, route: teamModelRoute(form, values), memoryHome: 'none',
     });
     if (!leadDeviceId) {
-      void remember(fallbackAgent);
+      void remember();
       return;
     }
-    pending = pending.then(async () => {
-      if (!isDataOwnerGenerationCurrent(owner)) return;
-      if (permission && !task.preserveTask) {
-        readLastAgent ??= Promise.resolve()
-          .then(() => window.electronAPI.deviceLink.invoke(leadDeviceId, ORCA_WORKER_ROLES_GET, []))
-          .then(value => parseOrcaWorkerRoles(value).defaults?.agent ?? fallbackAgent)
-          .catch(() => fallbackAgent);
-      }
-      await remember(await readLastAgent ?? fallbackAgent);
-    });
+    pending = pending.then(remember);
   };
 }

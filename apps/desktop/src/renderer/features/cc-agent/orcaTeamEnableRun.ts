@@ -205,6 +205,7 @@ export const orcaTeamEnableRuns = {
     const deviceId = createsCompanionLead ? undefined : (input.leadDeviceId ?? getStickySessionDeviceId(input.leadSessionId));
     const rememberMember = input.single ? undefined : createTeamSubmissionRecorder(owner, deviceId);
     const valuesByMember = new Map(draft.members.map(({ id, values }) => [id, values]));
+    const rememberedMemberIds = new Set<string>();
     const queue = createOrcaMemberCreationQueue(input);
     const run = {
       id: crypto.randomUUID(), sourceSessionId: input.leadSessionId, single: input.single,
@@ -262,9 +263,13 @@ export const orcaTeamEnableRuns = {
       const previous = observed;
       const changed = current.leadSessionId !== previous.leadSessionId || current.status !== previous.status;
       observed = current;
+      const reconciled = current.reconciliation !== previous.reconciliation
+        ? new Set(current.reconciliation?.map(({ memberId }) => memberId))
+        : undefined;
       if (rememberMember) {
         for (const [index, { id, progress }] of current.members.entries()) {
-          if (progress.status === 'created' && previous.members[index].progress.status !== 'created') {
+          if (!rememberedMemberIds.has(id) && (progress.status === 'created' || reconciled?.has(id))) {
+            rememberedMemberIds.add(id);
             rememberMember(input.members[index].form, valuesByMember.get(id));
           }
         }

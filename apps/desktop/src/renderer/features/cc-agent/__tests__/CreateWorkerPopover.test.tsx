@@ -3763,7 +3763,7 @@ describe('CreateWorkerPopover', () => {
       expect(readWorkerRolePrefs(hostPrefs, owner).memory.reviewer).toEqual(initialTask
         ? { task: initialTask, permission: 'auto' }
         : { task: previousTask });
-      expect(workerPermissionOverride(hostPrefs, owner)).toBe(initialTask ? 'auto' : null);
+      expect(workerPermissionOverride(hostPrefs, owner)).toBeNull();
     });
 
     it('third review: does not overwrite a newer Host task when appending a member without instructions', async () => {
