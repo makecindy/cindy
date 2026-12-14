@@ -40,6 +40,7 @@ const mocks = {
     } | null>
   >(async () => null),
   pushReplyAnchor: vi.fn(),
+  readGroupTopicThreadId: vi.fn<() => Promise<string | undefined>>(),
   pushPatchableOpener: vi.fn(),
   evictOpenThreadOutcome: vi.fn(),
   recallOwnMessage: vi.fn(async () => true),
@@ -91,6 +92,7 @@ vi.doMock('../outbound.js', () => ({
   openThread: mocks.openThread,
   resolveReplyMessage: mocks.resolveReplyMessage,
   pushReplyAnchor: mocks.pushReplyAnchor,
+  readGroupTopicThreadId: mocks.readGroupTopicThreadId,
   pushPatchableOpener: mocks.pushPatchableOpener,
   evictOpenThreadOutcome: mocks.evictOpenThreadOutcome,
   recallOwnMessage: mocks.recallOwnMessage,
@@ -171,6 +173,7 @@ beforeEach(async () => {
   mocks.options.length = 0;
   mocks.eventHandlers = {};
   vi.clearAllMocks();
+  mocks.readGroupTopicThreadId.mockReset().mockResolvedValue(undefined);
   feishuEvents.removeAllListeners('message');
   mocks.firstAllowed.mockReturnValue(OWNER);
   mocks.checkOwner.mockImplementation((id: string) => id === OWNER);
@@ -331,6 +334,39 @@ describe('feishu group inbound gate', () => {
     });
     expect(events[0]!.senderId).toBe('g/oc_chat1');
     expect(mocks.openThread).not.toHaveBeenCalled();
+  });
+
+  it('routes two replies with a verified topic into the same lane without reading the root', async () => {
+    await connect();
+    const events = collectEvents();
+    const receive = mocks.eventHandlers['im.message.receive_v1']!;
+    const root = { parentId: 'om_root', rootId: 'om_root' };
+    mocks.readGroupTopicThreadId.mockResolvedValueOnce(undefined).mockResolvedValue('omt_topic7');
+    await receive(groupMessage({ ...root, messageId: 'om_quote' }));
+    await receive(groupMessage({ threadId: 'omt_topic7', messageId: 'om_topic_root' }));
+    await receive(groupMessage({ ...root, messageId: 'om_topic1' }));
+    await receive(groupMessage({ ...root, messageId: 'om_topic2' }));
+    expect(mocks.readGroupTopicThreadId.mock.calls).toEqual([
+      ['oc_chat1', 'om_quote', { rootId: 'om_root', parentId: 'om_root' }],
+      ['oc_chat1', 'om_topic1', { rootId: 'om_root', parentId: 'om_root' }],
+      ['oc_chat1', 'om_topic2', { rootId: 'om_root', parentId: 'om_root' }],
+    ]);
+    expect(events.map(event => event.senderId)).toEqual([
+      'g/oc_chat1', 'g/oc_chat1/omt_topic7', 'g/oc_chat1/omt_topic7', 'g/oc_chat1/omt_topic7',
+    ]);
+    expect(mocks.resolveReplyMessage).toHaveBeenCalledExactlyOnceWith('om_root', 'oc_chat1');
+    expect(mocks.pushReplyAnchor).toHaveBeenLastCalledWith('g/oc_chat1/omt_topic7', 'om_topic2');
+  });
+
+  it('keeps a reply in the group when the lookup is refused and skips the lookup for native topics', async () => {
+    await connect();
+    const events = collectEvents();
+    const receive = mocks.eventHandlers['im.message.receive_v1']!;
+    mocks.readGroupTopicThreadId.mockRejectedValueOnce(new Error('permission denied'));
+    await receive(groupMessage({ parentId: 'om_root', messageId: 'om_quote' }));
+    await receive(groupMessage({ threadId: 'omt_native', messageId: 'om_native' }));
+    expect(mocks.readGroupTopicThreadId).toHaveBeenCalledExactlyOnceWith('oc_chat1', 'om_quote', { parentId: 'om_root', rootId: undefined });
+    expect(events.map(event => event.senderId)).toEqual(['g/oc_chat1', 'g/oc_chat1/omt_native']);
   });
 
   it('delivers private reply context without changing the direct lane', async () => {

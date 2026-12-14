@@ -1219,17 +1219,18 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     const { cause } = decision;
     const existingBinding = deps.readBinding(sessionId);
     const localPoolTurn = deps.isLocalAccountPoolTurn?.(sessionId) === true;
-    const localConfig = localPoolTurn && existingBinding && !existingBinding.groupDeviceId
+    const localSubscriptionTurn = !localPoolTurn
+      && deps.isLocalSubscriptionMultiAccountTurn?.(sessionId) === true;
+    const localMultiAccountTurn = localPoolTurn || localSubscriptionTurn;
+    const localConfig = localMultiAccountTurn && existingBinding && !existingBinding.groupDeviceId
       ? deps.readGroup(existingBinding.providerId) : null;
-    const migratedAccountBinding = localPoolTurn && existingBinding && !existingBinding.groupDeviceId
+    const migratedAccountBinding = localMultiAccountTurn && existingBinding && !existingBinding.groupDeviceId
       && !localConfig && deps.isMigratedLocalAccountGroup?.(existingBinding.providerId) === true;
-    const localAccountOnlyBinding = localPoolTurn && (migratedAccountBinding || !!localConfig?.localAccountIds?.length);
+    const localAccountOnlyBinding = localMultiAccountTurn && (migratedAccountBinding || !!localConfig?.localAccountIds?.length);
     if (localAccountOnlyBinding || (!existingBinding && !(await adoptOnFailure(sessionId, token, lease, signals.reason)))) {
       const accountFailure = cause === 'usage-limit' || cause === 'auth' || cause === 'overload';
-      const localSubscriptionOverload = cause === 'overload' && !localPoolTurn
-        && deps.isLocalSubscriptionMultiAccountTurn?.(sessionId) === true;
-      const paired = accountFailure && !localPoolTurn && !localSubscriptionOverload && deps.readAccountSwitch && await deps.readSessionRow(sessionId);
-      if (accountFailure && (localPoolTurn || localSubscriptionOverload
+      const paired = accountFailure && !localMultiAccountTurn && deps.readAccountSwitch && await deps.readSessionRow(sessionId);
+      if (accountFailure && (localMultiAccountTurn
         || (paired && !paired.remoteHostId && paired.agentDeviceId && !isProviderShareAgentDeviceId(paired.agentDeviceId)))) {
         if (localConfig && !localConfig.autoSwitch) return false;
         if (!lease || !(await deps.isFailoverEligible(sessionId, { kind: 'failure', token, lease, reason: signals.reason })))
@@ -1248,7 +1249,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
               return;
             }
             checked(true);
-            handBack();
+            handBack(cause === 'usage-limit');
             return;
           }
           noteAccountSwitch(sessionId, accountSwitch);
@@ -2034,9 +2035,9 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       const decision = decideProviderGroupFailure(signals, 'run');
       if (decision.action !== 'switch') return false;
       const binding = deps.readBinding(sessionId);
-      const localAccountFailure = ((decision.cause === 'usage-limit' || decision.cause === 'auth' || decision.cause === 'overload')
-        && deps.isLocalAccountPoolTurn?.(sessionId) === true)
-        || (decision.cause === 'overload' && deps.isLocalSubscriptionMultiAccountTurn?.(sessionId) === true);
+      const localAccountFailure = (decision.cause === 'usage-limit' || decision.cause === 'auth' || decision.cause === 'overload')
+        && (deps.isLocalAccountPoolTurn?.(sessionId) === true
+          || deps.isLocalSubscriptionMultiAccountTurn?.(sessionId) === true);
       if (!binding) return localAccountFailure || deps.guestSwitch?.hasOffer(sessionId) === true
         || !!deps.directGuestSession?.(sessionId);
       if (binding.groupDeviceId) return deps.remote !== undefined;

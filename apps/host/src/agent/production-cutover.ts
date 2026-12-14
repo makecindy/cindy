@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHash, randomUUID } from 'node:crypto';
+import { captureWindowsStartup, openWindowsCutover, type WindowsCutoverPorts } from './windows-production-cutover.js';
 import { discoverLinuxCutover, openLinuxCutover } from './linux-production-cutover.js';
 import { openRebootWitness } from './reboot-witness.js';
 import { localWriterBoot, prepareRetirementCutover } from './retirement-coordinator.js';
@@ -162,7 +163,24 @@ async function userProcessTable() {
   return rows;
 }
 
-export async function captureCutoverStartup(profile: string, requested = false) {
+type WindowsGate = { enabled: true; ports?: WindowsCutoverPorts };
+type Startup = Awaited<ReturnType<typeof captureDefaultStartup>> | { windows: Awaited<ReturnType<typeof captureWindowsStartup>> };
+
+export function captureCutoverStartup(profile: string, requested?: boolean): ReturnType<typeof captureDefaultStartup>;
+export function captureCutoverStartup(profile: string, requested: boolean, windows: WindowsGate): Promise<Startup>;
+export async function captureCutoverStartup(profile: string, requested = false, windows?: WindowsGate): Promise<Startup> {
+  if (windows?.enabled === true && (process.platform === 'win32' || windows.ports)) {
+    if (!hasCutoverWitness(profile)) {
+      if (requested) throw new AdmissionError('HANDOVER_UNVERIFIED');
+      return;
+    }
+    try { return { windows: await captureWindowsStartup(profile, windows.ports) }; }
+    catch { throw new AdmissionError('HANDOVER_UNVERIFIED'); }
+  }
+  return captureDefaultStartup(profile, requested);
+}
+
+async function captureDefaultStartup(profile: string, requested: boolean) {
   if (process.platform === 'linux') {
     const linux = discoverLinuxCutover(profile, requested);
     return linux && { linux };
@@ -187,6 +205,7 @@ export async function captureCutoverStartup(profile: string, requested = false) 
 export async function openProductionCutover(profile: string, snapshot: Awaited<ReturnType<typeof captureCutoverStartup>>,
   acquire = acquireDesktopStartupBarrier, inventory = userProcessTable) {
   if (!snapshot || 'linux' in snapshot) return;
+  if ('windows' in snapshot) return openWindowsCutover(profile, snapshot.windows, monitorOriginalRegistration);
   const barrier = await acquire(profile);
   let store: DatabaseSync | undefined;
   let witness: ReturnType<typeof openRebootWitness> | undefined;

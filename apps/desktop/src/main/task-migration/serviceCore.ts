@@ -411,12 +411,12 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
       !(row.status === 'active' || (worker && row.status === 'archived')) ||
       !row.workingDir ||
       row.remoteHostId ||
-      row.agentDeviceId ||
       row.orcaRemoteLead ||
       (worker ? row.orcaRole !== 'worker' : row.orcaRole === 'worker') ||
       !['desktop', 'shared', 'feishu'].includes(row.source)
     )
       throw new Error('MIGRATION_TASK_UNSUPPORTED');
+    if (row.agentDeviceId) throw new Error('MIGRATION_REMOTE_AGENT_UNSUPPORTED');
     const queued = await scope.db.queryOne<{ payload: string }>(
       'SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?',
       [sessionId],

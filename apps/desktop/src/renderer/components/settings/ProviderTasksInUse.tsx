@@ -22,7 +22,7 @@ import { makerChatStore } from '@/lib/makerChatStore';
 import { getAgentSwitchWriteSeq, hasPendingAgentSwitchOperation } from '@/lib/agentSwitchCoordinator';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import { isAgentSwitchResponseFresh } from '@/components/new-chat/agentSwitchConfirmation';
-import { providerTaskSummary, type ProviderTaskModel, type ProviderTaskRow, type ProviderTaskStatus, type ProviderTaskUsage } from './providerTaskRows';
+import { OTHER_ROUTE_TASK_SOURCE, providerTaskSummary, type ProviderTaskModel, type ProviderTaskRow, type ProviderTaskStatus, type ProviderTaskUsage } from './providerTaskRows';
 import './provider-tasks-in-use.css';
 
 type Summary = ReturnType<typeof providerTaskSummary>;
@@ -46,15 +46,17 @@ function TaskStatusLabel({ summary }: { summary: Summary }) {
   </span>;
 }
 
-export function ProviderTaskPill({ summary, onClick }: { summary: Summary; onClick: () => void }) {
+export function ProviderTaskPill({ summary, onClick, routeTotal = false }: { summary: Summary; onClick: () => void; routeTotal?: boolean }) {
   const { t } = useTranslation();
   const tipKey = summary.counts.running ? 'tipRunning' : 'tip';
-  const label = summary.truncated
+  const total = summary.truncated ? t(`${key}.count.idleAtLeast`, { amount: summary.total })
+    : t(`${key}.count.idle`, { count: summary.total });
+  const label = routeTotal ? total : summary.truncated
     ? t(`${key}.${tipKey}AtLeast`, { amount: summary.total, running: summary.counts.running })
     : t(`${key}.${tipKey}`, { count: summary.total, running: summary.counts.running });
   return <Tip text={label} delay={350}>
-    <Button data-settings-search-action="Opens the list of tasks using this provider; changes no setting" size="sm" variant="primary" className="pl-2.5 pr-2 text-11 font-medium [--button-face-bg:var(--settings-btn-secondary-bg)] [--button-face-border:transparent] text-[var(--settings-section-desc)] before:my-[3px]" aria-haspopup="dialog" aria-label={label} onClick={onClick}>
-      <TaskStatusLabel summary={summary} />
+    <Button data-settings-search-action="Opens the list of tasks using this source or route; changes no setting" size="sm" variant="primary" className="pl-2.5 pr-2 text-11 font-medium [--button-face-bg:var(--settings-btn-secondary-bg)] [--button-face-border:transparent] text-[var(--settings-section-desc)] before:my-[3px]" aria-haspopup="dialog" aria-label={label} onClick={onClick}>
+      {routeTotal ? <span className="tabular-nums whitespace-nowrap">{total}</span> : <TaskStatusLabel summary={summary} />}
       <ChevronRight size={10} className="text-[var(--text-tertiary)]" />
     </Button>
   </Tip>;
@@ -74,7 +76,7 @@ export function ProviderTaskMenuItem({ summary, onClick, separator = true }: { s
 
 
 export function useProviderTaskHeader(usage?: ProviderTaskUsage, options?: {
-  providerName: string; routeScoped?: boolean;
+  providerName: string; routeScoped?: boolean; sourceGroups?: ReadonlyMap<string, string>;
 }) {
   const { t } = useTranslation();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -95,7 +97,7 @@ export function useProviderTaskHeader(usage?: ProviderTaskUsage, options?: {
   const onCloseAutoFocus = (event: Event) => { if (open) event.preventDefault(); };
   return {
     rootRef,
-    usageStatus: hasTasks && usage ? <span data-provider-tasks-pill><ProviderTaskPill summary={usage.summary} onClick={show}/></span> : undefined,
+    usageStatus: hasTasks && usage ? <span data-provider-tasks-pill><ProviderTaskPill summary={usage.summary} onClick={show} routeTotal={!!options?.sourceGroups}/></span> : undefined,
     menuItem, runningDot, onCloseAutoFocus,
     overflowOnly: (collapsed: boolean) => collapsed && hasTasks ? <DropdownMenu>
       <DropdownMenuTrigger asChild><Tip text={t('settings.providers.detail.moreActionsAria')}>
@@ -153,11 +155,13 @@ export function ProviderTaskListRow({ row, fallback, statusText, planned = false
     const project = (session ? sessionTaskProjectIconDirectory(session) : undefined)?.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
     const open = () => void resolveSessionRoute(id, session).then(route => { onClose(); navigate(route); });
     const engineName = pluginEngine?.name ?? modelGroupHarnessLabel(agentKind) ?? t('newChat.pluginEngines.genericName');
-    const nextSource = nextTurn?.kind === 'pendingSwitch' ? nextTurn.source : undefined;
+    const nextSource = nextTurn?.source;
     const nextSourceName = typeof nextSource === 'string' ? nextSource : nextSource ? providerDisplayName(nextSource, t) : undefined;
-    const nextTurnText = nextTurn ? t(planned ? 'modelGroups.alignment.plannedTarget' : `${key}.nextTurnTarget`, {
-      target: [localizedModelName(nextTurn.modelName, t), nextSourceName].filter(Boolean).join(' · '),
-    }) : undefined;
+    const nextEngineName = nextTurn?.agentKind
+      ? nextTurn.engineName ?? modelGroupHarnessLabel(nextTurn.agentKind) ?? t('newChat.pluginEngines.genericName') : undefined;
+    const nextModelName = nextTurn?.modelName && localizedModelName(nextTurn.modelName, t);
+    const nextTarget = [...new Set([nextModelName, nextSourceName, nextEngineName].filter(Boolean))].join(' · ');
+    const nextTurnText = nextTarget ? t(planned ? 'modelGroups.alignment.plannedTarget' : `${key}.nextTurnTarget`, { target: nextTarget }) : undefined;
     return <ProviderTaskRowFrame sessionId={id} readIntent={shown && !!session && !session.remoteHostId}>
       <div className="flex min-h-14 items-center gap-2">
         <button type="button" data-settings-search-action="Opens this task; changes no setting" onClick={open} className="flex min-w-0 flex-1 self-stretch items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] after:absolute after:inset-0 after:rounded-lg after:content-['']">
@@ -226,9 +230,9 @@ export function ProviderTaskListPanel({ title, description, children, controls, 
   </Dialog.Root>;
 }
 
-export function ProviderTasksDialog({ providerName = '', rows, summary, onClose, returnFocus, routeScoped = false }: {
+export function ProviderTasksDialog({ providerName = '', rows, summary, onClose, returnFocus, routeScoped = false, sourceGroups }: {
   providerName?: string; rows: readonly ProviderTaskRow[]; summary: Summary;
-  routeScoped?: boolean; onClose: () => void; returnFocus: RefObject<HTMLElement | null>;
+  routeScoped?: boolean; sourceGroups?: ReadonlyMap<string, string>; onClose: () => void; returnFocus: RefObject<HTMLElement | null>;
 }) {
   const { t, i18n } = useTranslation();
   const shown = useWindowShown();
@@ -268,6 +272,15 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
   }, [limit, matchingRows.length, scrollNode, sentinelNode]);
   const activeCount = matchingSummary.total - matchingSummary.counts.idle;
   const visible = matchingRows.slice(0, limit);
+  const rowsBySource = new Map<string, ProviderTaskRow[]>();
+  if (sourceGroups) {
+    for (const row of matchingRows) {
+      const source = row.routeSourceKey ?? OTHER_ROUTE_TASK_SOURCE;
+      const items = rowsBySource.get(source);
+      if (items) items.push(row);
+      else rowsBySource.set(source, [row]);
+    }
+  }
   const applyIntentPush = useEffectEvent((sessionId: string, patch: object) => {
     const cancelled = 'agentSwitchIntentCanceled' in patch && patch.agentSwitchIntentCanceled === true;
     if (!cancelled && !('agentSwitchIntent' in patch)) return;
@@ -299,18 +312,39 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
       : <span className={className}>{label}</span>;
   }
 
+  const groupHeadingClass = 'sticky top-0 z-10 bg-[var(--confirm-bg)] px-3 py-2 text-12 font-medium text-[var(--text-secondary)]';
+  const groupCountClass = 'font-normal tabular-nums text-[var(--text-tertiary)]';
+
+  const renderRow = (row: ProviderTaskRow) => <ProviderTaskListRow key={row.session.id} row={row} onClose={onClose} renderRoutingLabel={renderRoutingLabel} />;
+
   function group(title: string, count: number, items: readonly ProviderTaskRow[]) {
     if (!items.length) return null;
     return <section className="mt-2 first:mt-0">
-      <h3 className="sticky top-0 z-10 bg-[var(--confirm-bg)] px-3 py-2 text-12 font-medium text-[var(--text-secondary)]">
+      <h3 className={groupHeadingClass}>
         <Trans i18nKey={summary.truncated ? `${title}AtLeast` : title} count={summary.truncated ? undefined : count} values={{ amount: count }} components={{ qty: <span className="font-normal text-[var(--text-tertiary)]" /> }} />
       </h3>
-      {items.map(row => <ProviderTaskListRow key={row.session.id} row={row} onClose={onClose} renderRoutingLabel={renderRoutingLabel} />)}
+      {items.map(renderRow)}
     </section>;
   }
 
+  function renderSourceGroups(groups: ReadonlyMap<string, string>) {
+    let remaining = limit;
+    return Array.from(groups, ([source, name]) => {
+      const items = rowsBySource.get(source);
+      if (!items?.length || remaining <= 0) return null;
+      const shownItems = items.slice(0, remaining);
+      remaining -= shownItems.length;
+      return <section key={source} className="mt-2 first:mt-0" data-route-task-source-group>
+        <h3 className={groupHeadingClass}>
+          <span>{name}</span>{' '}<span className={groupCountClass}>{countLabel(items.length)}</span>
+        </h3>
+        {shownItems.map(renderRow)}
+      </section>;
+    });
+  }
+
   return <ProviderTaskListPanel
-    title={t(routeScoped ? `${key}.routeTitle` : `${key}.title`, { provider: providerName })}
+    title={t(sourceGroups ? `${key}.routeTotalTitle` : routeScoped ? `${key}.routeTitle` : `${key}.title`, { provider: providerName })}
     description={<span className="flex items-center gap-1 text-[var(--text-tertiary)]">
       {matchingSummary.status !== 'idle' && <><TaskStatusLabel summary={matchingSummary} /><span aria-hidden>·</span></>}
       <span className="tabular-nums">{selectedModel
@@ -359,15 +393,17 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
         </SelectParts.Root>
       </div>
     )}
-    footer={<p className="shrink-0 px-5 py-3.5 text-12 text-[var(--text-tertiary)]">{t(`${key}.hint`)}</p>}
+    footer={!sourceGroups && <p className="shrink-0 px-5 py-3.5 text-12 text-[var(--text-tertiary)]">{t(`${key}.hint`)}</p>}
     onClose={onClose}
     returnFocus={returnFocus}
     attachScrollNode={attachScrollNode}
     scrollFocusRef={scrollFocusRef}
     contentRef={setDialogNode}
   >
-    {group(`${key}.activeGroup`, activeCount, visible.filter(row => row.status !== 'idle'))}
-    {group(`${key}.idleGroup`, matchingSummary.counts.idle, visible.filter(row => row.status === 'idle'))}
+    {sourceGroups ? renderSourceGroups(sourceGroups) : <>
+      {group(`${key}.activeGroup`, activeCount, visible.filter(row => row.status !== 'idle'))}
+      {group(`${key}.idleGroup`, matchingSummary.counts.idle, visible.filter(row => row.status === 'idle'))}
+    </>}
     {limit < matchingRows.length ? <div ref={setSentinelNode} className="h-1" /> : (summary.truncated || matchingRows.length > BATCH_SIZE) ? <p className="py-3 text-center text-12 text-[var(--text-tertiary)]">{t(summary.truncated ? `${key}.recentShown` : `${key}.allShown`, { count: matchingRows.length })}</p> : null}
   </ProviderTaskListPanel>;
 }
