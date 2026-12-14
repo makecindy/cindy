@@ -1,10 +1,13 @@
 {
   "profileHandover": {
-    "WRITER_RESTART_REQUIRED": "請徹底退出舊版 Cindy。若仍不能交接，請重啟電腦後再試。",
+    "WRITER_RESTART_REQUIRED": "交接已記。請重啟電腦一次，再啟 Cindy 背景服務。若已重啟，勿再重啟，請以下碼告客服。",
     "WRITER_UPGRADE_REQUIRED": "請更新 Cindy，再重開此配置。",
     "HOST_PROFILE_ADOPTED": "此配置已轉由 Cindy 背景服務承載。請關閉舊版桌面，開啟新版 Cindy 用戶端。",
-    "WRITER_STILL_RUNNING": "另有 Cindy 行程正佔用此配置。請徹底退出後再試。",
-    "HANDOVER_UNVERIFIED": "無法核實交接。請關閉舊版 Cindy，核對配置所在目錄後再試。"
+    "WRITER_STILL_RUNNING": "舊版或他處 Cindy 尚用此配置。請盡退之，再試。",
+    "HANDOVER_UNVERIFIED": "配置所在或背景服務身分未明。請留原件，核其所在，以下碼告客服。",
+    "HOST_OFFLINE": "未接 Cindy 背景服務。請先啟本機背景服務，再開 Cindy。",
+    "HOST_BUSY": "Cindy 背景服務初啟或正忙。請稍候再試，若仍未應，以下碼告客服。",
+    "HANDOVER_PENDING": "配置交接未竟。請啟同版或新版 Cindy 背景服務以續之。勿退舊版，勿自行刪檔。"
   },
   "antigravityVerification": {
     "title": "驗 Google 帳戶",
@@ -283,6 +286,7 @@
     "moved": "差事已移",
     "failed": "不能移差事。請止差事，察目標目錄而後再試。",
     "otherComputers": "於他機續之",
+    "remoteAgentUnavailable": "Agent 行於他機，暫不可移全差事。",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "待此輪畢而後移",
@@ -372,6 +376,7 @@
       "MIGRATION_TASK_RUNNING": "差事復行矣，請待此輪畢而後移。",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "他差事方用此目錄，請止之而後再試。",
       "MIGRATION_TASK_UNSUPPORTED": "此差事之類或今之狀，暫不可移至他機。",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "Agent 行於他機，暫不可移全差事。",
       "MIGRATION_NO_MEMORY": "差事之史過巨，不可移。",
       "MIGRATION_INCOMPLETE_CONTEXT": "不得完整差事之史，已止移以免失上下文。",
       "MIGRATION_EXTERNAL_LINK": "案中有連結指向目錄之外，或有尚不支援之連結鏈；來源檔案未改。",
@@ -1283,11 +1288,11 @@
     "windowsError": "授權未竟，請於此機再試。",
     "windowsErrorDetail": "錯誤碼 {{code}}",
     "permissionsTitle": "遠端桌面權柄",
-    "permissionsIntro": "請於受控 Mac 授權。觀其桌面須錄屏，用鍵鼠須許 Cindy 控制應用。畢則自驗。",
+    "permissionsIntro": "請於受控 Mac 授權。觀其桌面須錄屏，用鍵鼠須許 {{app}} 控制應用。畢則自驗。",
     "permissionsReady": "系統權柄已備，可重連。",
     "screenRecording": "螢幕錄製",
     "accessibility": "鍵鼠操控",
-    "screenRecordingHelp": "於「螢幕錄製」或「螢幕與系統音訊錄製」許今所用之 Cindy 錄屏。若 macOS 有請，再啟 Cindy。",
+    "screenRecordingHelp": "於「螢幕錄製」或「螢幕與系統音訊錄製」許今所用之 {{app}} 錄屏。若 macOS 有請，再啟 {{app}}。",
     "accessibilityHelp": "於「隱私權與安全性」選系統所示之應用。若見「System & App Protection Override」，選可控之應用；舊版於「輔助使用」開啟。",
     "permissionChecking": "方察…",
     "permissionGranted": "已授",
@@ -1307,6 +1312,7 @@
     "permissionHint": "請於此機之系統設定中許螢幕錄製與輔助使用，而後重連。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。",
     "inputUnsupported": "Cindy 暫不支援此機目前桌面環境的遠端鍵鼠控制。",
     "controlUnavailable": "遠端鍵鼠控制暫不可用，請重連。",
+    "backgroundService": "雖退 Cindy，遠端桌面仍於背景運行。關此則止。",
     "beingControlled": "桌面方受遠端控制",
     "beingViewed": "桌面方受遠端檢視",
     "controlledByDevice": "{{name}} 方遠端控制桌面",
@@ -6715,9 +6721,9 @@
         "title": "代操瀏覽器",
         "description": "Agent 專用之獨立瀏覽器，與君日常之 Chrome 兩不相擾",
         "toggleAria": "切換代操瀏覽器",
-        "toggleHint": "本案之瀏覽器設定，於本案 Agent 會話開啟或重啟時生效。",
+        "toggleHint": "本案之瀏覽器設定施於新開 Agent 會話，亦自動同步於本案支援熱同步之方行會話（方答之會話俟閒或下一輪生效）。",
         "userDefaultScopeHint": "此處所改，乃本機常例。欲改遙端專案之設定，須往該專案所在之機開啟設定。",
-        "userDefaultToggleHint": "更易瀏覽器常例，Cindy 待本機 Codex 閒時自動更新。原差事與對話紀錄悉存。Codex 重讀諸內置工具之設定，先從各案覆寫。Pi 等其餘 Agent 俟再啟之時從瀏覽器常例。",
+        "userDefaultToggleHint": "更易瀏覽器常例，Cindy 待本機 Codex 閒時自動更新。原差事與對話紀錄悉存。Codex 重讀諸內置工具之設定，先從各案覆寫。Pi 等其餘支援熱同步之 Agent 亦於閒時或下一輪自動同步瀏覽器常例。",
         "noProjectHint": "自案中差事開「規制」，可為該案開關代操瀏覽器。",
         "detected": "已偵得 {{browser}}",
         "snapDetected": "已偵得 Snap 版 {{browser}}。Snap 沙箱所限，獨立瀏覽器不得讀寫 Cindy 專用配置目錄；宜改用「側欄瀏覽器」，或裝原生之版（如 Google Chrome .deb 套件）。",
@@ -7008,7 +7014,7 @@
       "description": "設 Agent 會話之常例，或為指定之案另立覆寫。案之設定先於使用者常例。",
       "empty": "工具匣中空空，暫無可用者。",
       "toggleAria": "啟閉 {{name}} 之器",
-      "toggleHint": "Agent 會話新開或重啟，乃從此處之工具設定。",
+      "toggleHint": "新開 Agent 會話及支援熱同步之方行會話，皆自動同步此處之工具設定。",
       "loadFailed": "工具列表載入未成",
       "scopePicker": {
         "ariaLabel": "切換內建工具設定之範圍",
@@ -7024,8 +7030,8 @@
         "productTooltip": "沿用 Cindy 產品常例"
       },
       "toast": {
-        "enabled": "{{name}} 已啟 — 下次 Agent 會話生效",
-        "disabled": "{{name}} 已停 — 下次 Agent 會話生效",
+        "enabled": "{{name}} 已啟 — 新開及支援熱同步之方行 Agent 會話皆自動生效",
+        "disabled": "{{name}} 已停 — 新開及支援熱同步之方行 Agent 會話皆自動生效",
         "toggleFailed": "切換工具未成",
         "cannotModifyEssential": "{{name}} 乃根基之工具，不可關閉。"
       },
@@ -11382,7 +11388,7 @@
       "dialog": {
         "createTitle": "增 MCP 伺服器",
         "editTitle": "修 MCP 伺服器",
-        "desc": "僅支援遠端 http / sse 型 MCP。存後新開或重啟之 Agent 會話即可呼叫，方行之 Agent 會話不受影響。",
+        "desc": "僅支援遠端 http / sse 型 MCP。存後新開 Agent 會話即用之，支援熱同步之方行會話俟閒或下一輪自動同步。",
         "embeddedGuide": "助手為此差事啟 MCP 設定表。依供方所示，核已填之項，補其闕，乃存之。",
         "teammateDesc": "僅支援遠端 http / sse 型 MCP。存後同伴自納為己用，於此言談下一則訊息起即可用之，毋須新開差事。"
       },
@@ -11416,7 +11422,7 @@
       },
       "deleteConfirm": {
         "title": "刪 “{{name}}” 乎？",
-        "message": "刪之，則新開或重啟之 Agent 會話不再載此 MCP。",
+        "message": "刪之，則新開 Agent 會話不再載此 MCP，支援熱同步之方行會話俟閒或下一輪自動同步移除。",
         "confirm": "刪"
       },
       "duplicates": {
@@ -17247,6 +17253,11 @@
       "retryRemoteModels": "重讀模型",
       "remoteEmpty": "此裝置無可用模型",
       "effortLabel": "思之深淺",
+      "effortStatus": {
+        "unknown": "此連未載檔位之訊",
+        "fixed": "定",
+        "none": "無檔可易"
+      },
       "thinking": "思",
       "edit": "修",
       "options": "諸選",
@@ -27350,6 +27361,54 @@
     "packageReadyHint": "Cindy 法器或主題卷，可徑直納之"
   },
   "modelGroups": {
+    "alignment": {
+      "entry_other": "{{count}} 事可依新設調度 · 閱",
+      "title_other": "依新設調度 {{count}} 事",
+      "applyDescription": "施行後，各事自下條消息起易源。快取已逾期、對話短者先移，進行中的不動。",
+      "plannedTarget": "施行後 → {{target}}",
+      "pendingEntry_other": "{{count}} 事待換 · 閱",
+      "otherComputers_other": "不計他機之 {{count}} 事",
+      "pendingTitle": "待換諸事",
+      "pendingDescription_other": "尚有 {{count}} 事待換 · 次訊乃換",
+      "error": "未能調齊，請核新案而再試。",
+      "apply": "施行",
+      "cancel": "取消",
+      "undo": "撤回",
+      "close": "關閉",
+      "moveList": "擬移之事",
+      "pendingList": "待換之事",
+      "waiting": "候次訊",
+      "taskCount_other": "{{count}} 事",
+      "unchanged": "不移 {{count}} 事（{{reasons}}）",
+      "older_other": "較早的 {{count}} 事此次不調。",
+      "sourceUnknown": "此源不可用",
+      "reason": {
+        "cache-expired": "快取已逾期",
+        "shorter": "對話較短",
+        "account-only": "僅換帳號",
+        "recently-aligned": "近已移"
+      },
+      "stay": {
+        "context": "目標不容",
+        "unavailable": "目標不可用",
+        "engine": "引擎不同",
+        "running": "行中",
+        "at-target": "已在目標之源",
+        "pending": "已有換源之約",
+        "unassigned": "待分",
+        "not-needed": "無需移"
+      },
+      "unchangedCount": {
+        "context": "{{count}} 事：目標不容",
+        "unavailable": "{{count}} 事：目標不可用",
+        "engine": "{{count}} 事：引擎不同",
+        "running": "{{count}} 事：行中",
+        "at-target": "{{count}} 事：已在目標之源",
+        "pending": "{{count}} 事：已有換源之約",
+        "unassigned": "{{count}} 事：待分",
+        "not-needed": "{{count}} 事：無需移"
+      }
+    },
     "hideAccounts": "隱名籍",
     "hiddenAccountsHint": "名籍已隱，復顯可改徑。",
     "privateRoute": "徑 {{index}}",
@@ -27664,6 +27723,7 @@
       "deviceLoading": "方讀彼機之設…"
     },
     "turnSwitch": {
+      "alignment": "依路由之比，自 {{from}} 易至 {{to}}",
       "preflightUnavailable": "今源暫不可用或額已滿，發前自易他源",
       "sourceDisabled": "君於智慧路由閉 {{source}}，已自易他源",
       "sourceDisabledCredits": "君於智慧路由閉 {{source}}，已自易他源，今用 credits",

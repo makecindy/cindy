@@ -137,6 +137,40 @@ describe('LibraryBindingStore', () => {
     },
   );
 
+  it('preserves and relocates a binding whose 64-bit NTFS inode overflows signed int64', async () => {
+    const { store, contents } = await createArchiveSource();
+    const signedHighBitIno = -6597773454096469751n;
+    const data = JSON.parse(contents);
+    const record = data.bindings.hello;
+    record.identity = {
+      dev: record.identity.dev,
+      ino: Number(signedHighBitIno),
+      exact: [String(record.identity.dev), signedHighBitIno.toString()],
+    };
+    await fs.promises.writeFile(bindingFile, JSON.stringify(data));
+
+    const realLstat = fs.promises.lstat.bind(fs.promises);
+    const resolvedCandidate = path.resolve(candidate).toLowerCase();
+    const lstatSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation((async (target: fs.PathLike, options?: fs.StatOptions) => {
+      const stat = await realLstat(target, options as never);
+      if (
+        options && typeof options === 'object' && 'bigint' in options && options.bigint
+        && typeof target === 'string' && path.resolve(target).toLowerCase() === resolvedCandidate
+      ) {
+        return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { ino: signedHighBitIno });
+      }
+      return stat;
+    }) as typeof fs.promises.lstat);
+    try {
+      expect(await store.getBinding('hello', { strict: true })).toEqual(record);
+      await store.assertCanRelocateBinding('hello', '_ns__acme__hello');
+      await store.relocateBinding('hello', '_ns__acme__hello');
+      expect(await store.getBinding('_ns__acme__hello', { strict: true })).toEqual(record);
+    } finally {
+      lstatSpy.mockRestore();
+    }
+  });
+
   it('accepts a missing binding file on archive paths without creating storage', async () => {
     const store = new LibraryBindingStore(deps);
     await expect(store.getBinding('_ns__acme__hello', { strict: true })).resolves.toBeNull();

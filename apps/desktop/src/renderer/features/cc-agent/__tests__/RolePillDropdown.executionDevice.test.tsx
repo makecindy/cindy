@@ -330,9 +330,12 @@ describe('RolePillDropdown worker on another computer', () => {
       .mockResolvedValueOnce({ id: 'remote-a', workspaceKind: 'project', workingDir })
       .mockResolvedValueOnce({ id: 'remote-a', workspaceKind: 'dialogue', workingDir });
     (window as unknown as { electronAPI: unknown }).electronAPI = { deviceLink: { invoke } };
-    openMenu(worker({ executionDevice: {
-      deviceId: 'mac-mini', remoteSessionId: 'remote-a', deviceName: 'Mac mini', reachable: true, workingDir,
-    } }));
+    openMenu(worker({
+      modelGroupRouteName: 'Transcription route',
+      executionDevice: {
+        deviceId: 'mac-mini', remoteSessionId: 'remote-a', deviceName: 'Mac mini', reachable: true, workingDir,
+      },
+    }));
     expect(await screen.findByText('former-project')).toBeTruthy();
     const trigger = screen.getByRole('button', { name: 'transcriber' });
     fireEvent.click(trigger);
@@ -385,9 +388,20 @@ describe('Worker project badge device boundary', () => {
       const projectLabel = vi
         .fn()
         .mockResolvedValue({ name: 'other-project', path: '/other-project' });
-      const invoke = vi.fn(async (device: string) => device === 'execution-pc'
-        ? { id: 'remote-worker', workspaceKind: 'project', projectDir: '/remote-project' }
-        : { id: 'proxy-a', workspaceKind: 'project', projectDir: '/projects/lead-project', workingDir: '/scratch/worker-checkout' });
+      const invoke = vi.fn(async (device: string, channel: string, _args: unknown[]) => {
+        switch (channel) {
+          case 'local-db:sessions:get':
+            return device === 'execution-pc'
+              ? { id: 'remote-worker', workspaceKind: 'project', projectDir: '/remote-project' }
+              : { id: 'proxy-a', workspaceKind: 'project', projectDir: '/projects/lead-project', workingDir: '/scratch/worker-checkout' };
+          case 'maker:get-capabilities':
+            return { availableModels: [], effortLevels: [], permissionModes: [], hasFastMode: false };
+          case 'maker:provider:list':
+            return { providers: [], order: [] };
+          default:
+            throw new Error(`Unexpected channel: ${channel}`);
+        }
+      });
       (window as unknown as { electronAPI: unknown }).electronAPI = {
         localDb: { orcaWorkflows: { projectLabel } },
         deviceLink: { invoke },
@@ -423,7 +437,13 @@ describe('Worker project badge device boundary', () => {
           expect(invoke).toHaveBeenCalledExactlyOnceWith('controlled-pc', 'local-db:sessions:get', [current.sessionId]);
           expect(screen.getByText('lead-project')).toBeTruthy();
         } else {
-          expect(invoke).toHaveBeenCalledExactlyOnceWith('execution-pc', 'local-db:sessions:get', ['remote-worker']);
+          const projectReads = invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:get');
+          expect(projectReads).toEqual([['execution-pc', 'local-db:sessions:get', ['remote-worker']]]);
+          expect(invoke.mock.calls.map(([device, channel]) => [device, channel]).sort()).toEqual([
+            ['execution-pc', 'local-db:sessions:get'],
+            ['execution-pc', 'maker:get-capabilities'],
+            ['execution-pc', 'maker:provider:list'],
+          ]);
           expect(screen.getByText('remote-project')).toBeTruthy();
         }
       }

@@ -1,10 +1,13 @@
 {
   "profileHandover": {
-    "WRITER_RESTART_REQUIRED": "請完全結束舊版 Cindy。若仍無法完成切換，請重新啟動電腦後再試一次。",
+    "WRITER_RESTART_REQUIRED": "系統已記錄交接狀態。請重新啟動電腦一次，再啟動 Cindy 背景服務。若已重新啟動，請將下方代碼提供給支援團隊，無需再次重啟。",
     "WRITER_UPGRADE_REQUIRED": "請更新 Cindy，再重新開啟這份設定檔。",
     "HOST_PROFILE_ADOPTED": "這份設定檔已切換到 Cindy 背景服務。請關閉舊版桌面應用程式，並開啟新版 Cindy 用戶端。",
-    "WRITER_STILL_RUNNING": "其他 Cindy 處理程序正在使用這份設定檔。請完全結束後再試一次。",
-    "HANDOVER_UNVERIFIED": "無法確認資料交接。請關閉舊版應用程式，並確認設定檔位置後再試一次。"
+    "WRITER_STILL_RUNNING": "舊版或其他 Cindy 程序仍在使用這份設定檔。請完全結束所有舊版及其他執行個體，包括系統匣中的程式，再試一次。",
+    "HANDOVER_UNVERIFIED": "無法確認設定檔目錄或背景服務的身分。請保留原始檔案、確認設定檔位置，並將下方代碼提供給支援團隊。",
+    "HOST_OFFLINE": "無法連線至 Cindy 背景服務。請先啟動本機的 Cindy 背景服務，再開啟 Cindy。",
+    "HOST_BUSY": "Cindy 背景服務正在啟動或忙碌中。請稍後再試，若仍無回應，請將下方代碼提供給支援團隊。",
+    "HANDOVER_PENDING": "設定檔切換尚未完成。請啟動相同或更新版本的 Cindy 背景服務以繼續切換。請勿降版或手動刪除檔案。"
   },
   "antigravityVerification": {
     "title": "驗證 Google 帳戶",
@@ -283,6 +286,7 @@
     "moved": "任務已移動",
     "failed": "無法移動任務。請停止任務，檢查目標目錄後重試。",
     "otherComputers": "在另一台電腦繼續",
+    "remoteAgentUnavailable": "Agent 在另一台電腦執行，暫時無法移動完整任務。",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "這一輪結束後再移",
@@ -372,6 +376,7 @@
       "MIGRATION_TASK_RUNNING": "任務又開始執行了，請等這一輪結束後再移。",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "其他任務正在使用此目錄，請停止後重試。",
       "MIGRATION_TASK_UNSUPPORTED": "此任務的類型或目前狀態暫不支援移到另一台電腦。",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "Agent 在另一台電腦執行，暫時無法移動完整任務。",
       "MIGRATION_NO_MEMORY": "任務歷史太大，無法移動。",
       "MIGRATION_INCOMPLETE_CONTEXT": "無法取得完整任務歷史，已停止移動以免遺失上下文。",
       "MIGRATION_EXTERNAL_LINK": "專案包含指向目錄外部的連結或尚不支援的連結鏈，來源檔案未變更。",
@@ -1283,11 +1288,11 @@
     "windowsError": "尚未完成授權，請在這台電腦上重試。",
     "windowsErrorDetail": "錯誤碼 {{code}}",
     "permissionsTitle": "遠端桌面權限",
-    "permissionsIntro": "請在被控 Mac 上完成授權。檢視桌面需要螢幕錄製，使用鍵盤和滑鼠還需要允許 Cindy 控制 App。授權後會自動檢查。",
+    "permissionsIntro": "請在被控 Mac 上完成授權。檢視桌面需要螢幕錄製，使用鍵盤和滑鼠還需要允許 {{app}} 控制 App。授權後會自動檢查。",
     "permissionsReady": "系統權限已就緒，可以重新連線。",
     "screenRecording": "螢幕錄製",
     "accessibility": "鍵盤與滑鼠控制",
-    "screenRecordingHelp": "在「螢幕錄製」或「螢幕與系統音訊錄製」中，允許目前執行的 Cindy 錄製螢幕。若 macOS 提示，請重新開啟 Cindy。",
+    "screenRecordingHelp": "在「螢幕錄製」或「螢幕與系統音訊錄製」中，允許目前執行的 {{app}} 錄製螢幕。若 macOS 提示，請重新開啟 {{app}}。",
     "accessibilityHelp": "在「隱私權與安全性」選取系統提示的應用程式。若看到「System & App Protection Override」，請選取允許它控制的 App；較早版本請在「輔助使用」中開啟。",
     "permissionChecking": "檢測中…",
     "permissionGranted": "已授權",
@@ -1307,6 +1312,7 @@
     "permissionHint": "請在電腦的系統設定中允許螢幕錄製和輔助使用，然後重新連線。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。",
     "inputUnsupported": "Cindy 暫不支援這台電腦目前桌面環境的遠端鍵鼠控制。",
     "controlUnavailable": "遠端鍵鼠控制暫時無法使用，請重新連線。",
+    "backgroundService": "結束 Cindy 後，遠端桌面服務仍會在背景執行。關閉此開關即可停止服務。",
     "beingControlled": "桌面正在被遠端控制",
     "beingViewed": "桌面正在被遠端檢視",
     "controlledByDevice": "{{name}} 正在遠端控制桌面",
@@ -6715,9 +6721,9 @@
         "title": "自動操作瀏覽器",
         "description": "一個 Agent 專用的獨立瀏覽器，與你日常的 Chrome 互不影響",
         "toggleAria": "切換瀏覽器自動化",
-        "toggleHint": "此專案的瀏覽器設定在該專案的 Agent 會話啟動或重新啟動時生效。",
+        "toggleHint": "此專案的瀏覽器設定適用於新建 Agent 會話，並會自動同步至該專案支援熱同步的執行中會話（正在回覆的會話會在閒置或下一輪時生效）。",
         "userDefaultScopeHint": "這裡修改的是本機預設值。若要修改遠端專案的設定，請在專案所在的電腦開啟設定。",
-        "userDefaultToggleHint": "變更瀏覽器預設值後，Cindy 會在本機 Codex 閒置時自動重新載入。原任務和對話記錄會保留。Codex 會重新讀取所有內建工具設定，並優先採用專案覆蓋。Pi 等其他 Agent 在下次啟動或重新啟動時採用瀏覽器預設值。",
+        "userDefaultToggleHint": "變更瀏覽器預設值後，Cindy 會在本機 Codex 閒置時自動重新載入。原任務和對話記錄會保留。Codex 會重新讀取所有內建工具設定，並優先採用專案覆蓋。Pi 等其他支援的 Agent 也會在閒置或下一輪時自動同步瀏覽器預設值。",
         "noProjectHint": "從專案任務中開啟「設定」可針對該專案開關瀏覽器自動化。",
         "detected": "已偵測到 {{browser}}",
         "snapDetected": "偵測到 Snap 版 {{browser}}。Snap 沙箱會限制獨立瀏覽器讀寫 Cindy 專用設定目錄；建議改用「側邊欄瀏覽器」，或安裝原生版本（如 Google Chrome .deb 套件）。",
@@ -7008,7 +7014,7 @@
       "description": "設定 Agent 會話預設值，或為指定專案新增覆蓋。專案設定優先於使用者預設值。",
       "empty": "暫無可用的工具。",
       "toggleAria": "切換 {{name}} 工具",
-      "toggleHint": "新建或重新啟動的 Agent 會話會採用這裡的工具設定。",
+      "toggleHint": "新建 Agent 會話與支援熱同步的執行中會話會自動同步這裡的工具設定。",
       "loadFailed": "載入工具列表失敗",
       "scopePicker": {
         "ariaLabel": "切換內建工具設定的作用域",
@@ -7024,8 +7030,8 @@
         "productTooltip": "沿用 Cindy 產品預設值"
       },
       "toast": {
-        "enabled": "{{name}} 已啟用 — 下次 Agent 會話生效",
-        "disabled": "{{name}} 已停用 — 下次 Agent 會話生效",
+        "enabled": "{{name}} 已啟用 — 新建及支援熱同步的執行中 Agent 會話皆會自動生效",
+        "disabled": "{{name}} 已停用 — 新建及支援熱同步的執行中 Agent 會話皆會自動生效",
         "toggleFailed": "切換工具失敗",
         "cannotModifyEssential": "{{name}} 是基礎設施工具，不可關閉。"
       },
@@ -11382,7 +11388,7 @@
       "dialog": {
         "createTitle": "新增 MCP 伺服器",
         "editTitle": "編輯 MCP 伺服器",
-        "desc": "僅支援遠端 http / sse 型 MCP。儲存後新建或重啟的 Agent 會話即可呼叫，正在執行的 Agent 會話不受影響。",
+        "desc": "僅支援遠端 http / sse 型 MCP。儲存後新建 Agent 會話即可使用，支援熱同步的執行中會話會在閒置或下一輪時自動同步。",
         "embeddedGuide": "助手為目前的任務開啟了 MCP 設定表單。請依照服務供應商的說明核對已填資訊，補齊缺少的欄位，再儲存設定。",
         "teammateDesc": "僅支援遠端 http / sse 型 MCP。儲存後夥伴會把它加入自己的工具，在本對話的下一則訊息起即可使用，無需新建任務。"
       },
@@ -11416,7 +11422,7 @@
       },
       "deleteConfirm": {
         "title": "刪除「{{name}}」？",
-        "message": "刪除後新建或重啟的 Agent 會話將不再載入該 MCP。",
+        "message": "刪除後，新建 Agent 會話將不再載入該 MCP，支援熱同步的執行中會話會在閒置或下一輪時自動同步移除。",
         "confirm": "刪除"
       },
       "duplicates": {
@@ -17247,6 +17253,11 @@
       "retryRemoteModels": "重新讀取模型",
       "remoteEmpty": "這臺裝置沒有可用模型",
       "effortLabel": "推理強度",
+      "effortStatus": {
+        "unknown": "此連線未提供檔位資訊",
+        "fixed": "固定",
+        "none": "沒有可切換的檔位"
+      },
       "thinking": "思考",
       "edit": "編輯",
       "options": "選項",
@@ -27350,6 +27361,54 @@
     "packageReadyHint": "Cindy 插件或主題套件，可直接安裝"
   },
   "modelGroups": {
+    "alignment": {
+      "entry_other": "{{count}} 個任務可依新設定調整 · 查看",
+      "title_other": "依新設定調整 {{count}} 個任務",
+      "applyDescription": "套用後，各任務從下一則訊息起更換來源。優先移動快取已過期或對話較短的任務，執行中的任務維持原樣。",
+      "plannedTarget": "套用後 → {{target}}",
+      "pendingEntry_other": "{{count}} 個任務待換 · 查看",
+      "otherComputers_other": "不含其他電腦上的 {{count}} 個任務",
+      "pendingTitle": "待換任務",
+      "pendingDescription_other": "還有 {{count}} 個任務待換 · 每個任務下一則訊息時才換",
+      "error": "無法更新對齊。請核對最新方案後再試。",
+      "apply": "套用",
+      "cancel": "取消",
+      "undo": "復原",
+      "close": "關閉",
+      "moveList": "要移動的任務",
+      "pendingList": "待換的任務",
+      "waiting": "等待下一則訊息",
+      "taskCount_other": "{{count}} 個",
+      "unchanged": "不移動的 {{count}} 個（{{reasons}}）",
+      "older_other": "較早的 {{count}} 個任務這次不調整。",
+      "sourceUnknown": "來源已無法使用",
+      "reason": {
+        "cache-expired": "快取已過期",
+        "shorter": "對話較短",
+        "account-only": "只換帳號",
+        "recently-aligned": "最近已調整"
+      },
+      "stay": {
+        "context": "目標來源放不下",
+        "unavailable": "目標來源無法使用",
+        "engine": "不能跨引擎移動",
+        "running": "執行中",
+        "at-target": "已在目標來源",
+        "pending": "已有換源安排",
+        "unassigned": "待分配",
+        "not-needed": "這次不需要移動"
+      },
+      "unchangedCount": {
+        "context": "{{count}} 個：目標來源放不下",
+        "unavailable": "{{count}} 個：目標來源無法使用",
+        "engine": "{{count}} 個：不能跨引擎移動",
+        "running": "{{count}} 個：執行中",
+        "at-target": "{{count}} 個：已在目標來源",
+        "pending": "{{count}} 個：已有換源安排",
+        "unassigned": "{{count}} 個：待分配",
+        "not-needed": "{{count}} 個：這次不需要移動"
+      }
+    },
     "hideAccounts": "隱藏帳號資訊",
     "hiddenAccountsHint": "帳號資訊已隱藏。關閉開關後即可編輯路由。",
     "privateRoute": "路由 {{index}}",
@@ -27659,6 +27718,7 @@
       "deviceLoading": "正在讀取那台電腦的設定…"
     },
     "turnSwitch": {
+      "alignment": "按路由比例調整，從 {{from}} 換到 {{to}}",
       "preflightUnavailable": "目前來源暫不可用或配額已滿，傳送前自動切換",
       "sourceDisabled": "你在智慧路由裡關掉了 {{source}}，已自動換來源",
       "sourceDisabledCredits": "你在智慧路由裡關掉了 {{source}}，已自動換來源，這次用的是 credits",
