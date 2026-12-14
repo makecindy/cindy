@@ -4,7 +4,6 @@ import { parseSettingsNavigationTarget, type SettingsNavigationTarget } from '@c
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import type { InterruptedAwaitingAnswer } from '../shared/interruptedTurn';
 import { APP_PREFERENCE_REQUEST, APP_PREFERENCE_REPLY, APP_SETTINGS_CHANGED, type AppPreferenceControlBridge } from '../shared/appPreferenceControl.js';
-import { USER_PROMPT_MUTATED, type UserPromptRuntimeBridge } from '../shared/userPromptRuntime.js';
 import { cloudWindowBridges } from './cloudBridges';
 import type { VoiceConversationApi } from '../shared/voiceConversation';
 import { PERFORMANCE_TRACE_CHANNEL, PERFORMANCE_TRACE_EVENTS_CHANNEL, PERFORMANCE_TRACE_STATE_CHANNEL, type PerformanceTraceAPI, type PerformanceTraceState } from '../shared/performanceTrace';
@@ -1219,6 +1218,16 @@ function readAuthStartupHints(): DesktopAuthStartupHints | null {
 }
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  personalization: {
+    get: owner => ipcRenderer.invoke('personalization:get', owner),
+    migrate: (owner, legacy) => ipcRenderer.invoke('personalization:migrate', owner, legacy),
+    save: (owner, value, revision) => ipcRenderer.invoke('personalization:save', owner, value, revision),
+    onChanged: listener => {
+      const receive = (_event: Electron.IpcRendererEvent, owner: import('../shared/dataOwnerPush.js').DataOwnerPushStamp) => listener(owner);
+      ipcRenderer.on('personalization:changed', receive);
+      return () => ipcRenderer.removeListener('personalization:changed', receive);
+    },
+  } satisfies import('../shared/personalizationStore.js').PersonalizationBridge,
   workerPrefsOwnerScopeKey: (ownerId: string): string => workerPrefsOwnerScopeKey(ownerId),
   orcaSavedTeams: {
     get: (owner: OrcaSavedTeamsOwner): Promise<OrcaSavedTeamsReadResult> =>
@@ -1253,10 +1262,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     reply: (reply) => ipcRenderer.send(APP_PREFERENCE_REPLY, reply),
   } satisfies AppPreferenceControlBridge,
-  userPromptRuntime: {
-    mutated: (): Promise<{ requested: number; deferred: number; failed: number }> =>
-      ipcRenderer.invoke(USER_PROMPT_MUTATED),
-  } satisfies UserPromptRuntimeBridge,
   localAgent: {
     onConfirmation: (listener: (request: import('../shared/localAgent').LocalAgentConfirmation) => void): (() => void) => {
       const receive = (_event: Electron.IpcRendererEvent, request: import('../shared/localAgent').LocalAgentConfirmation) => listener(request);

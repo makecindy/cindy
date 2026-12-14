@@ -154,7 +154,7 @@ import {
 } from './interactions.js';
 import { collectOutboundAttachments, buildHookPromptNote, hasOutboundRefs, resolveRelativeImageRefs } from './outbound.js';
 import { compressInlineImage } from '../mcp-integrations/inlineImageCompressor.js';
-import { readWindowUserPrompt } from '../maker-host/userPromptWindowRead.js';
+import { readStartupUserPrompt } from '../maker-host/userPromptStartup.js';
 import {
   whenColdCodexMarkerSweepSettled,
   whenUserPromptInvalidationSettled,
@@ -1576,15 +1576,13 @@ export function createMakerHookSessionRunner(
           await whenColdCodexMarkerSweepSettled();
           const resolved = await readImRuntimePorts()
             .maker()
-            .readLatestStartupUserPrompt(readWindowUserPrompt);
+            .readLatestStartupUserPrompt(readStartupUserPrompt);
           if (resolved.status === 'read-failed') {
             throw new Error('HOOK_STARTUP_PROMPT_READ_FAILED: preference read rejected; failing send');
           }
-          if (typeof resolved.userPrompt === 'string') {
-            (createOpts as { userPrompt?: string }).userPrompt = resolved.userPrompt;
-            (createOpts as { startupUserPromptGeneration?: number }).startupUserPromptGeneration =
-              resolved.generation;
-          }
+          (createOpts as { userPrompt?: string }).userPrompt = resolved.userPrompt;
+          (createOpts as { startupUserPromptRevision?: string }).startupUserPromptRevision =
+            resolved.revision;
         }
         session = req.isNew
           ? await openChannelSession(req.sessionId, newSessionRoute, (admitted) => {
@@ -1652,18 +1650,13 @@ export function createMakerHookSessionRunner(
         try {
           const refreshed = await readImRuntimePorts()
             .maker()
-            .readLatestStartupUserPrompt(readWindowUserPrompt);
+            .readLatestStartupUserPrompt(readStartupUserPrompt);
           if (refreshed.status === 'read-failed') {
             throw new Error('HOOK_STARTUP_PROMPT_READ_FAILED: preference read rejected; failing rebuild');
           }
-          if (typeof refreshed.userPrompt === 'string') {
-            (createOpts as { userPrompt?: string }).userPrompt = refreshed.userPrompt;
-            (createOpts as { startupUserPromptGeneration?: number }).startupUserPromptGeneration =
-              refreshed.generation;
-          } else {
-            delete (createOpts as { userPrompt?: string }).userPrompt;
-            delete (createOpts as { startupUserPromptGeneration?: number }).startupUserPromptGeneration;
-          }
+          (createOpts as { userPrompt?: string }).userPrompt = refreshed.userPrompt;
+          (createOpts as { startupUserPromptRevision?: string }).startupUserPromptRevision =
+            refreshed.revision;
         } catch (err) {
           if (err instanceof Error && err.message.startsWith('HOOK_STARTUP_PROMPT_READ_FAILED')) throw err;
         }

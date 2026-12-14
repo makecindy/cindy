@@ -74,6 +74,7 @@ export function getDataOwnerLifetime(): number { return dataOwnerLifetime; }
 
 let appSessionCommitBoundaryHook: (() => void) | null = null;
 const sessionInvalidationListeners = new Set<() => void>();
+const sessionPreInvalidationListeners = new Set<() => void>();
 const stableSessionListeners = new Set<() => void>();
 
 const sessionCommittedListeners = new Set<() => void>();
@@ -93,6 +94,15 @@ function notifySessionCommitted(): void {
 export function onAppSessionInvalidated(listener: () => void): () => void {
   sessionInvalidationListeners.add(listener);
   return () => { sessionInvalidationListeners.delete(listener); };
+}
+
+export function onAppSessionPreInvalidation(listener: () => void): () => void {
+  sessionPreInvalidationListeners.add(listener);
+  return () => { sessionPreInvalidationListeners.delete(listener); };
+}
+
+export function prepareAppSessionInvalidation(): void {
+  for (const listener of sessionPreInvalidationListeners) listener();
 }
 
 function invalidateSessionRequests(): void {
@@ -157,6 +167,7 @@ export function activeOwnerScopeKey(): string {
 }
 
 export function beginAppSessionBoundary(): () => void {
+  prepareAppSessionInvalidation();
   boundaryDepth += 1;
   invalidateSessionRequests();
   let released = false;
@@ -196,6 +207,7 @@ export function commitActiveAppSession(
     return { ...previous };
   }
 
+  prepareAppSessionInvalidation();
   store.writePatch({ activeMode: mode });
   invalidateSessionRequests();
   if (ownerChanged) appSessionCommitBoundaryHook?.();
@@ -233,6 +245,7 @@ export function commitVolatileAppSession(
   if (!ownerChanged && !forceBumpGeneration) {
     return { ...previous };
   }
+  prepareAppSessionInvalidation();
   invalidateSessionRequests();
   if (ownerChanged) appSessionCommitBoundaryHook?.();
   active = {

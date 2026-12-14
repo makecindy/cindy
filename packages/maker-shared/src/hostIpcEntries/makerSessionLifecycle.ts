@@ -24,9 +24,4 @@ export const MAKER_SESSION_LIFECYCLE_IPC: readonly HostIpcEntry[] = [
     access: 'read', params: [text], result: { type: 'string', enum: ['project', 'dialogue'] } },
   { channel: 'maker:review:start', contractVersion: 1, audience: ['local'], nativeOnly: true,
     sender: 'trusted-main-window-main-frame', access: 'write', params: [{ type: 'record', values: { type: 'json' } }], result: { type: 'json' } },
-  { channel: 'user-prompt:mutated', contractVersion: 1, audience: ['local'], sender: 'trusted-app-renderer',
-    access: 'write', params: [], result: { type: 'object', properties: {
-      requested: { type: 'number', integer: true }, deferred: { type: 'number', integer: true },
-      failed: { type: 'number', integer: true }, coldSweepFailed: { type: 'boolean' },
-    } } },
 ];

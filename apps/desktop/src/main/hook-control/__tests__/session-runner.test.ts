@@ -1429,7 +1429,7 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     const stale = makeFakeSession('sess-new');
     (stale as unknown as { hasStartedClosing: () => boolean }).hasStartedClosing = () => true;
     fakeMaker.createSession.mockImplementationOnce(async () => stale as never);
-    const readLatest = vi.fn(async () => ({ userPrompt: 'HOOK-PROMPT-V2', generation: 7 }));
+    const readLatest = vi.fn(async () => ({ userPrompt: 'HOOK-PROMPT-V2', revision: 'rev-7' }));
     (fakeMaker as unknown as { readLatestStartupUserPrompt: unknown }).readLatestStartupUserPrompt = readLatest;
 
     const outcome = await runner.run(baseReq({}));
@@ -1439,7 +1439,7 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     expect(fakeMaker.createSession).toHaveBeenCalledTimes(2);
     expect(fakeMaker.createSession.mock.calls[1]?.[0]).toMatchObject({
       userPrompt: 'HOOK-PROMPT-V2',
-      startupUserPromptGeneration: 7,
+      startupUserPromptRevision: 'rev-7',
     });
   });
 

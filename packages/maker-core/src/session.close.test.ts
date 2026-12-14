@@ -27,7 +27,7 @@ function createDeferred(): { promise: Promise<void>; resolve: () => void } {
 
 describe('Session close lifecycle', () => {
   function liveTurn(hostContinuation = true, terminalGate?: Promise<void>, agentKind: 'pi' | 'acp' = 'pi',
-    startupUserPromptGeneration?: number) {
+    startupUserPromptRevision?: string) {
     const queue = createAsyncQueue<AgentEvent>();
     let running = false;
     const handle = {
@@ -45,7 +45,7 @@ describe('Session close lifecycle', () => {
       setInteractionResolver() {},
     } as unknown as AgentSessionHandle;
     const session = new Session({ id: 'test-task', agentKind, workDir: '/repo',
-      handle, capabilities: {} as never, logger: createLogger(), turnStallMs: 0, startupUserPromptGeneration });
+      handle, capabilities: {} as never, logger: createLogger(), turnStallMs: 0, startupUserPromptRevision });
     const seen: AgentEvent[] = [];
     if (hostContinuation) session.setTurnLifecycleObserver({
       beforeProviderStart() {}, onUndispatched() {},
@@ -149,7 +149,7 @@ describe('Session close lifecycle', () => {
   });
 
   it('retires an idle prompt-owning runtime instead of reserving a turn on the stale prompt', async () => {
-    const { session, handle, queue, seen, idle } = liveTurn(false, undefined, 'pi', 7);
+    const { session, handle, queue, seen, idle } = liveTurn(false, undefined, 'pi', 'rev-7');
     let backgroundTasks: unknown[] = [{ id: 'bg-1' }];
     (handle as { listBackgroundTasks: () => unknown[] }).listBackgroundTasks = () => backgroundTasks;
     await session.send('work');

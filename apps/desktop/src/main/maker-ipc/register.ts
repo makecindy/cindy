@@ -89,7 +89,7 @@ import { readTaskRuntimePluginSettings, writeRuntimePluginSettings } from '../ma
 import { resolveGhostControlPointPlugin, getGhostRuntimePluginControl, composeGhostRuntimeContext, ghostTaskSystemPrompt, isPluginModelRouteAvailableNow, getGhostNodeRuntimeBroker, getGhostRuntimeStates } from '../cindy-brain/index.js';
 import { getToolResultRetention } from '../cindy-brain/toolResultRetention.js';
 import { registerPreferenceControlIpc } from '../app-settings/preferences.js';
-import { applyStartupUserPrompt, readWindowUserPrompt } from '../maker-host/userPromptWindowRead.js';
+import { applyStartupUserPrompt, readStartupUserPrompt } from '../maker-host/userPromptStartup.js';
 import { configureModelSettingsActions } from '../app-settings/models.js';
 import { McpSetupBridge } from './mcpSetupBridge.js';
 import type { McpSetupProposal, McpSetupRequest } from '../../shared/mcpSetup.js';
@@ -102,7 +102,6 @@ import { callPluginAttachmentProvider, callPluginAttachmentTool } from '../mcp-a
 import { captureMediaRefCompensationScope } from '../cindy-media/refCompensationJournal.desktop.js';
 import { removeRefById } from '../cindy-media/ledger.js';
 import { ghostToolDeclaresHandoff } from '../../shared/ghost.js';
-import { USER_PROMPT_MUTATED } from '../../shared/userPromptRuntime.js';
 import { getCindyGhostsMcpDeps } from '../mcp-integrations/ghost.desktop.js';
 import { pluginAppResult } from '../mcp-apps/pluginCards.js';
 import { restorePluginPageSession } from '../mcp-apps/pluginPageCall.js';
@@ -1382,7 +1381,8 @@ import { resolveOrcaImageAttachmentInput } from './orcaImageAttachments.js';
 import { buildOrcaQueueDispatchNote } from './orcaQueueNote.js';
 import { createOrcaWorkerReportQueue, type OrcaWorkerReportQueue } from './orcaWorkerReportQueue.js';
 import { OrcaWorkerPermissionConfirmBridge } from './orcaWorkerPermissionConfirmBridge.js';
-import { captureHostPersonalization, inheritDesktopOrdinaryUserPrompt } from '../host-settings/startup.js';
+import { captureHostPersonalization, createOwnerBoundStartupSignal, inheritDesktopOrdinaryUserPrompt } from '../host-settings/startup.js';
+import { setPersonalizationChangedListener } from '../host-settings/personalization-ipc.js';
 import { getInstanceConfig } from '../instance-runtime/config.js';
 import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, captureTaskActionDeliveryGuard, bindTaskActionInput, copyTaskActionDeliveryCallbacks, preserveLocalTaskActionDeliveryGuard, hasTaskActionAuthorization, taskActionInputEditGuard, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
 import { createRestoredLocalTaskActionDeliveryGuard } from './taskActionHost.js';
@@ -9115,14 +9115,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const documents = registerMakerDocuments(setProviderModelMemoryCache, broadcastNewMakerDraftChanged);
 
-  ipcMain.handle(USER_PROMPT_MUTATED, async (event) => {
-    assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
-    if (isAppSessionBoundaryPending()) return { requested: 0, deferred: 0, failed: 0 };
+  setPersonalizationChangedListener((revision) => {
+    if (isAppSessionBoundaryPending()) return;
     const scope = captureDataOwnerBroadcastScope();
-    return notifyUserPromptMutation(maker, () => {
+    void notifyUserPromptMutation(maker, () => {
       if (isAppSessionBoundaryPending() || !isDataOwnerBroadcastScopeCurrent(scope)) {
         throwIpcError('OWNER_CHANGED', 'The task owner changed');
       }
+    }, revision).catch((error) => {
+      log.warn('user prompt runtime retirement failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
     });
   });
 
@@ -11128,9 +11131,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     let claimedReconnectToken: string | undefined;
     let reconnectHandoff: { commit(): Promise<void>; from: string; to?: string | null; published?: boolean } | undefined;
     const taskCreationSignal = o.id ? currentSessionCreationSignal(o.id) : undefined;
-    const creationSignal = reconnect?.signal && taskCreationSignal
-      ? AbortSignal.any([reconnect.signal, taskCreationSignal])
-      : reconnect?.signal ?? taskCreationSignal;
+    const ownerBoundStartup = createOwnerBoundStartupSignal([reconnect?.signal, taskCreationSignal]);
+    const creationSignal = ownerBoundStartup.signal;
     const pinnedRun = remoteRunResume.getStore();
     const remoteRunContinuation = pinnedRun && pinnedRun.sessionId === o.id ? pinnedRun : undefined;
     if (remoteRunContinuation) nativeHistoryResume = true;
@@ -11202,13 +11204,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
       });
     }
-    o.hostStartupPreferences = {
-      userPrompt: o.userPrompt,
-      makerMemoryEnabled: o.makerMemoryEnabled,
-      displayReasoning: o.displayReasoning,
-    };
-    if (!o.remoteHostId && !o.agentDeviceId) {
-      o.startupUserPromptGeneration ??= maker.readLocalStartupUserPromptGeneration();
+    if (!o.hostStartupPreferences) {
+      o.hostStartupPreferences = {
+        userPrompt: o.userPrompt,
+        makerMemoryEnabled: o.makerMemoryEnabled,
+        displayReasoning: o.displayReasoning,
+      };
+      if (!o.remoteHostId && (!o.agentDeviceId || o.agentDeviceId === 'local')) await captureHostPersonalization(o);
     }
     startTimer.lap('workdir');
     assertAccess?.();
@@ -11267,11 +11269,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     startTimer.lap('admit');
     assertAccess?.();
     const hosted = !!getInstanceConfig();
-    if (hosted || (!o.remoteHostId && !o.agentDeviceId)) {
-      const snapshot = await maker.readLatestStartupUserPrompt(hosted ? async () => {
-        await captureHostPersonalization(o);
-        return o.userPrompt;
-      } : readWindowUserPrompt);
+    if (hosted || (!o.remoteHostId && (!o.agentDeviceId || o.agentDeviceId === 'local'))) {
+      const snapshot = await maker.readLatestStartupUserPrompt(readStartupUserPrompt);
       if (snapshot.status === 'read-failed') {
         throw new Error('SEND_STARTUP_PROMPT_READ_FAILED: preference read rejected; failing send');
       }
@@ -11674,6 +11673,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     } finally {
       logSessionStartTiming(startTimer.finish(startOutcome));
       creationSignal?.removeEventListener('abort', closeCancelled);
+      ownerBoundStartup.close();
       if (o.id && claimedReconnectToken && getProviderGroupGuestSwitch().takeForOpen(o.id) === claimedReconnectToken) {
         getProviderGroupGuestSwitch().release(o.id);
       }

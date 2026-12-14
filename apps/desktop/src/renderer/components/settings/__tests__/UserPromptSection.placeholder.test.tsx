@@ -7,7 +7,7 @@ const fixture = vi.hoisted(() => ({
   save: vi.fn(), reset: vi.fn(), success: vi.fn(), error: vi.fn(),
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock('@/hooks/useUserPrompt', () => ({ useUserPrompt: () => ({ value: fixture.state.value, setValue: fixture.save }) }));
+vi.mock('@/hooks/useUserPrompt', () => ({ useUserPrompt: () => ({ ...fixture.state, setValue: fixture.save }) }));
 vi.mock('@/lib/toast', () => ({ toast: { success: fixture.success, error: fixture.error } }));
 import appI18n from 'i18next';
 import { getSharedVoiceInputAudio } from '@/voice-input/audioContextPool';
@@ -60,6 +60,38 @@ describe('云设置页的个性化编辑与保存回执', () => {
     expect((editor() as HTMLTextAreaElement).value).toBe('my draft');
     expect(saveButton().disabled).toBe(true); expect(screen.getByRole('status').textContent).toBe('hostSettings.changed');
   });
+  it('冲突时显示最新值，保留草稿后仍由用户主动保存', async () => {
+    const ui = render(<HostEditor />);
+    fireEvent.change(editor(), { target: { value: 'my draft' } });
+    fixture.state = { ...fixture.state, value: 'external', revision: 'r2' }; ui.rerender(<HostEditor />);
+    expect(screen.getByText('external')).toBeTruthy();
+    expect((editor() as HTMLTextAreaElement).value).toBe('my draft');
+    expect(saveButton().disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'settings.personalization.conflictKeepMine' }));
+    expect((editor() as HTMLTextAreaElement).value).toBe('my draft');
+    expect(saveButton().disabled).toBe(false);
+    expect(fixture.save).not.toHaveBeenCalled();
+    fixture.state = { ...fixture.state, value: 'another update', revision: 'r3' }; ui.rerender(<HostEditor />);
+    expect(screen.getByText('another update')).toBeTruthy();
+    expect((editor() as HTMLTextAreaElement).value).toBe('my draft');
+    expect(saveButton().disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'settings.personalization.conflictKeepMine' }));
+    expect(fixture.save).not.toHaveBeenCalled();
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(fixture.success).toHaveBeenCalledOnce());
+    expect(fixture.save).toHaveBeenCalledExactlyOnceWith('my draft', 'r3');
+  });
+  it('选择最新内容会同步草稿，无需再次保存', () => {
+    const ui = render(<HostEditor />);
+    fireEvent.change(editor(), { target: { value: 'my draft' } });
+    fixture.state = { ...fixture.state, value: 'external', revision: 'r2' }; ui.rerender(<HostEditor />);
+    fireEvent.click(screen.getByRole('button', { name: 'settings.personalization.conflictUseLatest' }));
+    expect((editor() as HTMLTextAreaElement).value).toBe('external');
+    expect(saveButton().disabled).toBe(true);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(fixture.save).not.toHaveBeenCalled();
+    expect(fixture.reset).not.toHaveBeenCalled();
+  });
   it('切换账号立即清除旧草稿', () => {
     const ui = render(<HostEditor />);
     fireEvent.change(editor(), { target: { value: 'old owner draft' } });
@@ -80,15 +112,16 @@ describe('普通桌面沿用本机提示词', () => {
     render(<UserPromptSection />);
     expect(screen.queryByRole('button', { name: 'hostSettings.reset' })).toBeNull();
     fireEvent.change(editor(), { target: { value: 'draft' } }); fireEvent.click(saveButton());
-    expect(fixture.save).toHaveBeenCalledWith('draft', 'local');
+    expect(fixture.save).toHaveBeenCalledWith('draft', 'r1');
     await waitFor(() => expect(fixture.success).toHaveBeenCalledOnce());
   });
-  it('外部值变化时草稿跟随', () => {
+  it('其他窗口保存后保留草稿并阻止覆盖', () => {
     const view = render(<UserPromptSection />);
     fireEvent.change(editor(), { target: { value: 'draft' } });
-    fixture.state = { ...fixture.state, value: 'other window' };
+    fixture.state = { ...fixture.state, value: 'other window', revision: 'r2' };
     view.rerender(<UserPromptSection />);
-    expect((editor() as HTMLTextAreaElement).value).toBe('other window');
+    expect((editor() as HTMLTextAreaElement).value).toBe('draft');
+    expect(saveButton().disabled).toBe(true);
   });
 });
 

@@ -9,6 +9,7 @@ import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { hostSessionRowPorts, makerSessionLifecycleFamily } from '../assembly/maker-session-lifecycle.js';
+import { notifyUserPromptMutation } from '../../../desktop/src/main/maker-host/user-prompt-runtime-invalidation.js';
 import { consumeHostReviewerStart, createHostSessionUnderLock, type HostRuntimeSessionCreatePorts } from './create-runtime-session.js';
 import { reconcilePrivateReview } from './private-review-run.js';
 import type { ReviewStartReceipt } from '../../../desktop/src/main/localDb/worker/opHandlers/reviewStartReceiptTx.js';
@@ -75,10 +76,8 @@ async function fixture(t: TestContext) {
       });
     } },
   };
-  let promptGeneration = 0;
   const promptMaker = {
     ...maker,
-    advanceLocalUserPromptRuntimeGeneration: () => ++promptGeneration,
     listActiveSessions: () => [...live.values()],
     getSessionMeta: async (id: string) => live.get(id),
     isIsolatedBotSession: () => false,
@@ -92,7 +91,13 @@ async function fixture(t: TestContext) {
   const create = (extra = {}) => bindings['maker:create-session']([{ ...input, ...extra }], caller);
   const read = (instance?: string) => bindings['maker:persist-turn-error-deferred'](['task', { errorInstanceId: instance }]);
   const resolveKind = (directory: string) => bindings['maker:resolve-session-workspace-kind']([directory]);
-  const notify = () => bindings['user-prompt:mutated']([], caller);
+  const notify = () => notifyUserPromptMutation(
+    promptMaker as unknown as Parameters<typeof notifyUserPromptMutation>[0],
+    () => {
+      if (state.holds) throw new Error('Profile ownership changed');
+    },
+    null,
+  );
   return { profile, state, controller, live, receipts, owner, ports, input, db, create, read, resolveKind, notify };
 }
 

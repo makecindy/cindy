@@ -91,6 +91,7 @@ export interface SessionLifecycleHooks {
   beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
   assertUserInputSupported?: (session: Session, message: UserMessage) => void;
   prepareStartOptions?: (sessionId: string, options: CreateSessionOptions) => void | Promise<void>;
+  assertStartCurrent?: (sessionId: string, options: CreateSessionOptions) => void;
   onBeforeStart?: (context: SessionBeforeStartContext) => void | Promise<void>;
   onStartSucceeded?: (sessionId: string, options: CreateSessionOptions) => void | Promise<void>;
   onStartFailed?: (context: SessionStartFailureContext) => void | Promise<void>;
@@ -127,6 +128,7 @@ export interface MakerDeps {
   lifecycleHooks?: SessionLifecycleHooks;
   makerMemory?: MakerMemoryManager;
   toolLoopReviewer?: import('./agents/shared/tool-loop-review.js').ToolLoopReviewer;
+  startupPromptRevision?: () => string | null | undefined;
 }
 
 export class SessionCreationCleanupPendingError extends Error {
@@ -452,7 +454,6 @@ export class Maker {
   private readonly localAgentSessions = new Set<Session>();
   private shutdownStarted = false;
   private localPiPackageRuntimeGeneration = 0;
-  private localUserPromptRuntimeGeneration = 0;
   onStaleStartupPromptRetired?: (session: Session) => void | Promise<void>;
   private mcpHotMountGeneration = 0;
   private readonly failedHandleCleanups = new Map<string, FailedHandleCleanup>();
@@ -466,6 +467,7 @@ export class Maker {
   private readonly startDeviceAgentSession: MakerDeps['startDeviceAgentSession'];
   private readonly listFallbackPluginEngineSkills: MakerDeps['listFallbackPluginEngineSkills'];
   private readonly createOneShotUsageRecorder: MakerDeps['createOneShotUsageRecorder'];
+  private readonly startupPromptRevision: MakerDeps['startupPromptRevision'];
 
   constructor(deps: MakerDeps) {
     this.agents = deps.agents;
@@ -474,6 +476,7 @@ export class Maker {
     this.startDeviceAgentSession = deps.startDeviceAgentSession;
     this.listFallbackPluginEngineSkills = deps.listFallbackPluginEngineSkills;
     this.toolLoopReviewer = deps.toolLoopReviewer;
+    this.startupPromptRevision = deps.startupPromptRevision;
     this.logger = deps.logger;
     this.lifecycleHooks = deps.lifecycleHooks ?? {};
     this.makerMemory = deps.makerMemory;
@@ -649,13 +652,15 @@ export class Maker {
     const localPiPackageGeneration = (
       opts.agentKind === 'pi' && !opts.remoteHostId && !opts.agentDeviceId && !opts.reviewMode
     ) ? this.localPiPackageRuntimeGeneration : null;
-    const localUserPromptGeneration = (
+    const pinnedUserPromptRevision = typeof opts.startupUserPromptRevision === 'string'
+      ? opts.startupUserPromptRevision
+      : this.startupPromptRevision?.();
+    const localUserPromptRevision = (
       consumesStartupUserPrompt(opts.agentKind)
       && opts.consumesStartupUserPrompt !== false
       && !opts.remoteHostId && !opts.agentDeviceId && !opts.reviewMode
-    ) ? (typeof opts.startupUserPromptGeneration === 'number'
-      ? opts.startupUserPromptGeneration
-      : this.localUserPromptRuntimeGeneration)
+      && typeof pinnedUserPromptRevision === 'string'
+    ) ? pinnedUserPromptRevision
     : null;
     const staleLocalStartupCause = (): 'pi-package' | null => {
       if (
@@ -811,6 +816,7 @@ export class Maker {
         });
       }
       observer?.assertStartCurrent();
+      this.lifecycleHooks.assertStartCurrent?.(id, startOpts);
       agentStartAttempted = true;
       if (startOpts.fastModePolicy && !(startOpts.fastModePolicy.isRequestAllowed?.() ?? startOpts.fastModePolicy.isAllowed())) startOpts.fastMode = false;
       if (opts.agentKind === 'acp') {
@@ -1163,7 +1169,7 @@ export class Maker {
       projectDir: meta.projectDir,
       workspaceKind: meta.workspaceKind,
       handle,
-      hostStartupPreferences: opts.hostStartupPreferences,
+      hostStartupPreferences: startOpts.hostStartupPreferences,
       beforeTurn: this.lifecycleHooks.beforeTurn,
       onMcpRequiresRecycle: (targetSession) => {
         if (!targetSession.canResumeAfterClose()) return;
@@ -1188,7 +1194,7 @@ export class Maker {
       agentDeviceId: startOpts.agentDeviceId || null,
       toolLoopReviewer: this.toolLoopReviewer,
       isHostShuttingDown: () => this.shutdownStarted,
-      startupUserPromptGeneration: localUserPromptGeneration,
+      startupUserPromptRevision: localUserPromptRevision,
     });
     registerSessionForCheckout?.(session);
 
@@ -1266,9 +1272,13 @@ export class Maker {
     else this.isolatedBotSessionIds.delete(meta.id);
     this.emit({ type: 'session:created', session });
     observer?.onCreated?.(session);
+    const startupPromptRevisionNow = localUserPromptRevision !== null
+      ? this.startupPromptRevision?.()
+      : undefined;
     if (
-      localUserPromptGeneration !== null
-      && localUserPromptGeneration !== this.localUserPromptRuntimeGeneration
+      localUserPromptRevision !== null
+      && typeof startupPromptRevisionNow === 'string'
+      && localUserPromptRevision !== startupPromptRevisionNow
       && !isolatedBotProfile(startOpts.botRuntimeProfile)
     ) {
       if (opts.agentKind === 'codex') this.voidedCodexHistoryMarkers.add(meta.id);
@@ -1412,33 +1422,28 @@ export class Maker {
     this.localPiPackageRuntimeGeneration += 1;
   }
 
-  advanceLocalUserPromptRuntimeGeneration(): void {
-    this.localUserPromptRuntimeGeneration += 1;
-  }
-
-  readLocalStartupUserPromptGeneration(): number {
-    return this.localUserPromptRuntimeGeneration;
-  }
 
   /**
-   * @preserve 同边界读取最新启动提示词并捕获启动代数：先取代数再读值（中间的保存只会
-   * 触发发布后退役，不会漏接）。读取器失败不 reject —— 返回 undefined 值并
-   * 保留已捕获的代数。契约：调用方只在读到正文时安装该代数，读取失败则
-   * 保留早读代数（与旧正文绑定），否则旧值配新代数会漏过发布点栅栏
-   * （makerSendTransaction / hook / IM 直发共用该语义）。
+   * @preserve 从权威存储原子读取最新启动提示词与版本（值 + revision 同一次读取）。
+   * 读取器失败不 reject —— 返回 read-failed，调用方据此失败关闭或保留旧快照，
+   * 不会把「读不到」当成「用户清空了提示词」。携带该 revision 的启动在发布点
+   * 与存储当前版本比对，不一致即延迟退役（makerSendTransaction / hook / IM /
+   * Goal / 定时任务共用该语义）。
    */
   async readLatestStartupUserPrompt(
-    read: () => string | undefined | Promise<string | undefined>,
+    read: () => { userPrompt: string; revision: string } | Promise<{ userPrompt: string; revision: string }>,
   ): Promise<
-    | { status: 'ok'; userPrompt: string | undefined; generation: number }
-    | { status: 'read-failed'; generation: number }
+    | { status: 'ok'; userPrompt: string; revision: string }
+    | { status: 'read-failed' }
   > {
-    const generation = this.localUserPromptRuntimeGeneration;
     try {
-      const userPrompt = await read();
-      return { status: 'ok', userPrompt, generation };
+      const snapshot = await read();
+      if (!snapshot || typeof snapshot.userPrompt !== 'string' || typeof snapshot.revision !== 'string') {
+        return { status: 'read-failed' };
+      }
+      return { status: 'ok', ...snapshot };
     } catch {
-      return { status: 'read-failed', generation };
+      return { status: 'read-failed' };
     }
   }
 

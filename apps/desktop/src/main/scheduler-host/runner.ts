@@ -313,7 +313,7 @@ export interface MakerScheduleRunnerDeps {
   commitBoundModelGroupDecision?: (decisionId: string) => void;
   recoverBoundModelGroup?: (sessionId: string, modelGroupId: string, signal?: AbortSignal) => Promise<boolean>;
   maker: Maker;
-  readCurrentUserPrompt?: () => Promise<string | undefined>;
+  readCurrentUserPrompt?: () => Promise<{ userPrompt: string; revision: string }>;
   waitForStartupPromptSweep?: () => Promise<void>;
   bootstrapSession?: (options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void, inheritDesktopPrompt?: boolean) => ReturnType<Maker['createSession']>;
   getDb: () => SchedulerDrizzleDb;
@@ -564,34 +564,17 @@ export class MakerScheduleRunner implements ScheduleRunner {
 
   private async readStartupPromptPatch(): Promise<{
     userPrompt?: string;
-    startupUserPromptGeneration?: number;
+    startupUserPromptRevision?: string;
   }> {
     const reader = this.deps.readCurrentUserPrompt;
     if (!reader) return {};
-    let first: string | undefined;
-    try {
-      first = await reader();
-    } catch (err) {
-      throw new Error(
-        `SCHEDULE_STARTUP_PROMPT_READ_FAILED: preference read rejected (${err instanceof Error ? err.message : String(err)}); deferring fire`,
-        { cause: err },
-      );
-    }
-    if (first === undefined) {
-      return {};
-    }
     const latest = await this.deps.maker.readLatestStartupUserPrompt(reader);
     if (latest.status === 'read-failed') {
       throw new Error(
-        'SCHEDULE_STARTUP_PROMPT_READ_FAILED: wrapped preference read rejected; deferring fire',
+        'SCHEDULE_STARTUP_PROMPT_READ_FAILED: preference read rejected; deferring fire',
       );
     }
-    if (typeof latest.userPrompt !== 'string') {
-      throw new Error(
-        'SCHEDULE_STARTUP_PROMPT_READ_FAILED: wrapped read lost a prior non-empty prompt; deferring fire',
-      );
-    }
-    return { userPrompt: latest.userPrompt, startupUserPromptGeneration: latest.generation };
+    return { userPrompt: latest.userPrompt, startupUserPromptRevision: latest.revision };
   }
 
   private createSession(options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void, inheritDesktopPrompt = false): ReturnType<Maker['createSession']> {
@@ -2441,7 +2424,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       ? { workspaceKind: 'dialogue' as const, projectDir: null }
       : await projectForScheduledTask(schedule, this.deps.projectForNewTask);
     throwIfFireAborted(ctx.signal, 'session creation');
-    let promptPatch: { userPrompt?: string; startupUserPromptGeneration?: number } = {};
+    let promptPatch: { userPrompt?: string; startupUserPromptRevision?: string } = {};
     if (this.deps.readCurrentUserPrompt) {
       await this.deps.waitForStartupPromptSweep?.();
       try {
@@ -2785,7 +2768,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           ...createSessionOpts,
           ...refreshedPromptPatch,
           ...(typeof refreshedPromptPatch.userPrompt !== 'string'
-            ? { userPrompt: undefined, startupUserPromptGeneration: undefined }
+            ? { userPrompt: undefined, startupUserPromptRevision: undefined }
             : {}),
         }, ctx.signal, holder.assertOwner);
         this.runtime.wireSessionToIpc(session);

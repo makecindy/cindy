@@ -24,7 +24,6 @@ type InvalidationMaker = Pick<
   | 'listActiveSessions'
   | 'getSessionMeta'
   | 'closeSessionIfCurrent'
-  | 'advanceLocalUserPromptRuntimeGeneration'
   | 'isIsolatedBotSession'
 >;
 
@@ -52,7 +51,6 @@ function fakeMaker(
 ): InvalidationMaker & { closeCalls: Array<{ id: string; opts: unknown }> } {
   const closeCalls: Array<{ id: string; opts: unknown }> = [];
   return {
-    advanceLocalUserPromptRuntimeGeneration: () => {},
     listActiveSessions: () => sessions,
     getSessionMeta: async (id: string) =>
       id in metaById ? metaById[id] : { id },
@@ -72,14 +70,23 @@ describe('invalidateLocalUserPromptRuntimes', () => {
     listCodexMarker.mockClear();
   });
 
-  it('excludes internal runtimes marked startupUserPromptGeneration null from retirement candidates', async () => {
+  it('excludes internal runtimes marked startupUserPromptRevision null from retirement candidates', async () => {
     const maker = fakeMaker([
-      fakeSession('learn-1', 'pi', {}, { startupUserPromptGeneration: null }),
-      fakeSession('tidy-1', 'codex', {}, { startupUserPromptGeneration: null }),
+      fakeSession('learn-1', 'pi', {}, { startupUserPromptRevision: null }),
+      fakeSession('tidy-1', 'codex', {}, { startupUserPromptRevision: null }),
       fakeSession('plain-1', 'pi'),
     ]);
     const result = await invalidateLocalUserPromptRuntimes(maker);
     expect(result.requestedSessionIds).toEqual(['plain-1']);
+  });
+
+  it('skips runtimes already started from the saved revision', async () => {
+    const maker = fakeMaker([
+      fakeSession('same-1', 'pi', {}, { startupUserPromptRevision: 'rev-2' }),
+      fakeSession('stale-1', 'pi', {}, { startupUserPromptRevision: 'rev-1' }),
+    ]);
+    const result = await invalidateLocalUserPromptRuntimes(maker, undefined, 'rev-2');
+    expect(result.requestedSessionIds).toEqual(['stale-1']);
   });
 
   it('closes eligible local ordinary runtimes of every user-prompt harness with deferred-after-turn semantics', async () => {

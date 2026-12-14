@@ -210,11 +210,10 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     TaskActionAuthorizationError,
     maker: {
       getSession: () => null,
-      readLocalStartupUserPromptGeneration: () => 0,
-      readLatestStartupUserPrompt: async () => ({ status: 'ok', userPrompt: undefined, generation: 0 }),
+      readLatestStartupUserPrompt: async () => ({ status: 'ok', userPrompt: '', revision: 'rev-0' }),
     },
     whenUserPromptInvalidationSettled: async () => undefined,
-    readWindowUserPrompt: async () => undefined,
+    readStartupUserPrompt: async () => ({ userPrompt: '', revision: 'rev-0' }),
     ...ports,
   };
   const directSend = 'sendUserMessageWithAwaitedGitBaseline' in ports ? '' : compiledDirectSend;
@@ -272,6 +271,10 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     failPendingSchedulerAutoResume: noop,
     publishUiSessionIntervention: noop,
     currentSessionCreationSignal: noop,
+    createOwnerBoundStartupSignal: (signals: (AbortSignal | undefined)[]) => ({
+      signal: AbortSignal.any(signals.filter((signal): signal is AbortSignal => !!signal)), close: noop,
+    }),
+    captureHostPersonalization: async () => {},
     remoteRunResume,
     captureDataOwnerBroadcastScope: noop,
     isDataOwnerBroadcastScopeCurrent: () => true,
@@ -307,11 +310,10 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     worktreeStore: { get: noop },
     maker: {
       getSession: () => null,
-      readLocalStartupUserPromptGeneration: () => 0,
-      readLatestStartupUserPrompt: async () => ({ status: 'ok', userPrompt: undefined, generation: 0 }),
+      readLatestStartupUserPrompt: async () => ({ status: 'ok', userPrompt: '', revision: 'rev-0' }),
     },
     whenUserPromptInvalidationSettled: async () => undefined,
-    readWindowUserPrompt: async () => undefined,
+    readStartupUserPrompt: async () => ({ userPrompt: '', revision: 'rev-0' }),
     getDbClient: () => ({ drizzle: {
       select: () => readRow,
       update: () => ({ set: (patch: { sdkSessionId: string | null }) => ({

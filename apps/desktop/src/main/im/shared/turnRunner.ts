@@ -224,7 +224,7 @@ import {
   type PermissionModeChangeResult,
 } from './permissionModeControl';
 import { adoptStagedInboundFiles } from './inboundFileStaging';
-import { readWindowUserPrompt } from '../../maker-host/userPromptWindowRead.js';
+import { readStartupUserPrompt } from '../../maker-host/userPromptStartup.js';
 import {
   whenColdCodexMarkerSweepSettled,
   whenUserPromptInvalidationSettled,
@@ -2802,17 +2802,14 @@ export function createTurnRunner(
       if (agentKind !== 'acp' && !row.remoteHostId && !row.agentDeviceId) {
         await whenColdCodexMarkerSweepSettled();
       }
-      let rebuiltPromptPatch: { userPrompt?: string; startupUserPromptGeneration?: number } = {};
-      const latestPrompt = await maker.readLatestStartupUserPrompt(readWindowUserPrompt);
+      const latestPrompt = await maker.readLatestStartupUserPrompt(readStartupUserPrompt);
       if (latestPrompt.status === 'read-failed') {
         throw new Error('IM_REBUILD_PROMPT_READ_FAILED: preference read rejected; failing rebuild');
       }
-      if (typeof latestPrompt.userPrompt === 'string') {
-        rebuiltPromptPatch = {
-          userPrompt: latestPrompt.userPrompt,
-          startupUserPromptGeneration: latestPrompt.generation,
-        };
-      }
+      const rebuiltPromptPatch: { userPrompt: string; startupUserPromptRevision: string } = {
+        userPrompt: latestPrompt.userPrompt,
+        startupUserPromptRevision: latestPrompt.revision,
+      };
       current = await runtime.createSession({
         id: sessionId,
         agentKind,
@@ -3223,23 +3220,21 @@ export function createTurnRunner(
     let coldStartPatch: {
       userPrompt?: string;
       hostStartupPreferences?: { userPrompt?: string };
-      startupUserPromptGeneration?: number;
+      startupUserPromptRevision?: string;
     } = {};
     if (row.agentKind !== 'acp' && !row.remoteHostId && !row.agentDeviceId
       && !maker.isIsolatedBotSession?.(row.id)) {
       await whenColdCodexMarkerSweepSettled();
       const applyStartupPromptPatch = async (): Promise<void> => {
-        const latestPrompt = await maker.readLatestStartupUserPrompt(readWindowUserPrompt);
+        const latestPrompt = await maker.readLatestStartupUserPrompt(readStartupUserPrompt);
         if (latestPrompt.status === 'read-failed') {
           throw new Error('IM_COLD_START_PROMPT_READ_FAILED: preference read rejected');
         }
-        if (typeof latestPrompt.userPrompt === 'string') {
-          coldStartPatch = {
-            userPrompt: latestPrompt.userPrompt,
-            hostStartupPreferences: { userPrompt: latestPrompt.userPrompt },
-            startupUserPromptGeneration: latestPrompt.generation,
-          };
-        }
+        coldStartPatch = {
+          userPrompt: latestPrompt.userPrompt,
+          hostStartupPreferences: { userPrompt: latestPrompt.userPrompt },
+          startupUserPromptRevision: latestPrompt.revision,
+        };
       };
       try {
         await applyStartupPromptPatch();

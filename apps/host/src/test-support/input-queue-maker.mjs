@@ -12,9 +12,8 @@ export function createFakeMaker() {
     },
     listActiveSessions() { return [...sessions.values()]; },
     isIsolatedBotSession(id) { return false; },
-    readLocalStartupUserPromptGeneration() { return 0; },
-    async readLatestStartupUserPrompt(_readWindowUserPrompt) {
-      return { status: 'ok', userPrompt: undefined, generation: 0 };
+    async readLatestStartupUserPrompt(_readStartupPrompt) {
+      return { status: 'ok', userPrompt: '', revision: 'rev-0' };
     },
     whenUserPromptInvalidationSettled() { return Promise.resolve(); },
     whenColdCodexMarkerSweepSettled() { return Promise.resolve(); },

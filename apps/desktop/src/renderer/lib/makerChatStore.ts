@@ -218,6 +218,7 @@ import {
 import { extractIpcError, extractRemoteOptionalReadMiss, hostProfileHoldI18nKey } from '@/utils/ipcError';
 import { tryBeginAgentSendDispatch } from '@/lib/agentSwitchCoordinator';
 import { getUserPrompt } from '@/lib/userPromptStore';
+import { isUserPromptReady } from '@/lib/userPromptGate';
 import { getMakerMemoryEnabled } from '@/lib/memorySettingsStore';
 import {
   isRemoteDataOwnerPushCurrent,
@@ -14159,7 +14160,7 @@ export function buildCreateOptsForCurrentSession(
     fastMode: current.fastMode,
     planMode: opts?.planMode ?? current.planModeEnabled,
     displayReasoning: 'summarized',
-    userPrompt: getUserPrompt(),
+    ...(isUserPromptReady() ? { userPrompt: getUserPrompt() } : {}),
     ...(deviceLinkRemote ? {} : { makerMemoryEnabled: getMakerMemoryEnabled() }),
     ...(current.remoteHostId ? { remoteHostId: current.remoteHostId } : {}),
     ...(opts?.vendorOptions ? { vendorOptions: opts.vendorOptions } : {}),
@@ -14611,6 +14612,8 @@ async function updateQueueItemContent(
   update: QueueItemContentUpdate,
 ): Promise<boolean> {
   if (!sessionId || !clientId) return false;
+  const promptOwner = getDataOwnerGeneration();
+  if (!isDataOwnerGenerationCurrent(promptOwner)) return false;
   const queued = getOrCreateState(sessionId).pendingQueue.find((item) => item.clientId === clientId);
   if (!queued) return false;
   const { content, files } = update;
@@ -14641,6 +14644,7 @@ async function updateQueueItemContent(
       stripAnnotationMeta: remoteMediaSession,
       burnFailure: 'abort',
     })) ?? [];
+  if (!isDataOwnerGenerationCurrent(promptOwner)) return false;
 
   const keepsReplyModelText = isAsyncQuestionReplyClientId(queued.clientId)
     && content.text === (queued.chatMessage.content ?? queued.text);
@@ -14957,6 +14961,7 @@ function sendMessage(
   if (!sessionId) return Promise.resolve(false);
   if ((!text.trim() && (!files || files.length === 0)) || !workingDir)
     return Promise.resolve(false);
+  const promptOwnerAtStart = getDataOwnerGeneration();
   clearComposerTypingActivity();
   _locallyEngagedSessions.add(sessionId);
   if (isRemoteDeletedSessionSendBlocked(sessionId)) return Promise.resolve(false);
@@ -15030,7 +15035,8 @@ function sendMessage(
                 fellBack = true;
               },
             })
-              .then((prepared) => {
+              .then(async (prepared) => {
+                if (!isDataOwnerGenerationCurrent(promptOwnerAtStart)) return;
                 const handedOff = completeRemoteOptimisticMaterialization(
                   sessionId,
                   identity.clientId,
@@ -15066,8 +15072,9 @@ function sendMessage(
         sessionId,
         files,
         opts?.annotationBurnFailure,
-        (prepared) =>
-          sendMessageCore(
+        async (prepared) => {
+          if (!isDataOwnerGenerationCurrent(promptOwnerAtStart)) return false;
+          return isDataOwnerGenerationCurrent(promptOwnerAtStart) ? sendMessageCore(
             sessionId,
             text,
             model,
@@ -15081,7 +15088,8 @@ function sendMessage(
             remoteScopeAtStart,
             files,
             opts?.firstMessageIdentity,
-          ),
+          ) : false;
+        },
       );
     },
   ).then(
@@ -15361,6 +15369,7 @@ function steerMessage(
   if (!sessionId || (!text.trim() && (!files || files.length === 0)) || !workingDir) {
     return Promise.resolve(false);
   }
+  const promptOwnerAtStart = getDataOwnerGeneration();
   if (isRemoteDeletedSessionSendBlocked(sessionId)) return Promise.resolve(false);
   const remoteScopeAtStart = captureRemoteOptimisticSendScope(
     sessionId,
@@ -15434,7 +15443,8 @@ function steerMessage(
                 fellBack = true;
               },
             })
-              .then((prepared) => {
+              .then(async (prepared) => {
+                if (!isDataOwnerGenerationCurrent(promptOwnerAtStart)) return;
                 const handedOff = completeRemoteOptimisticMaterialization(
                   sessionId,
                   identity.clientId,
@@ -15470,8 +15480,9 @@ function steerMessage(
         sessionId,
         files,
         opts?.annotationBurnFailure,
-        (prepared) =>
-          steerMessageCore(
+        async (prepared) => {
+          if (!isDataOwnerGenerationCurrent(promptOwnerAtStart)) return false;
+          return isDataOwnerGenerationCurrent(promptOwnerAtStart) ? steerMessageCore(
             sessionId,
             text,
             model,
@@ -15484,7 +15495,8 @@ function steerMessage(
             clearGenerationAtStart,
             remoteScopeAtStart,
             files,
-          ),
+          ) : false;
+        },
       );
     },
   );
@@ -17786,6 +17798,7 @@ import { isContinuationMessage, parseInputHandoffEndRecord } from '@cindy/maker-
 export { UI_ACTION_TRIGGER_PREFIX };
 
 function sendUiTriggerCore(sessionId: string, prompt: string): Promise<void> {
+  const promptOwnerAtStart = getDataOwnerGeneration();
   _disposedLiveErrorIntents.delete(sessionId);
   const state = getOrCreateState(sessionId);
   const remoteDeviceId = getStickySessionDeviceId(sessionId);
@@ -17799,6 +17812,7 @@ function sendUiTriggerCore(sessionId: string, prompt: string): Promise<void> {
       return null;
     })
     .then((session) => {
+      if (!isDataOwnerGenerationCurrent(promptOwnerAtStart)) throw new Error('OWNER_CHANGED');
       if (!session?.workingDir) {
         const sendDirect = (ackInterruptedTurnOnDispatch = false) =>
           triggerApi

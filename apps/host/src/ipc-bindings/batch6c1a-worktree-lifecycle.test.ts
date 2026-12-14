@@ -441,7 +441,7 @@ test('A to B to A during guarded lease publication leaves an original-owner rece
     .startsWith(path.join(f.profile, 'worktree-runtime-leases') + path.sep)).length, 0);
   assert.equal(f.db.prepare('SELECT count(*) FROM sessions WHERE id = ?').pluck().get(request.sessionId), 0);
   const hooks = createHostMakerLifecycleHooks(
-    { prepareStartOptions: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0], {});
+    { preparePersonalization: async () => {}, prepareStartOptions: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0], {});
   const turn = (agentKind: string) => hooks.beforeTurn!(
     { id: request.sessionId, agentKind } as unknown as Parameters<NonNullable<typeof hooks.beforeTurn>>[0]);
   await assert.rejects(turn('acp'), /did not complete/);

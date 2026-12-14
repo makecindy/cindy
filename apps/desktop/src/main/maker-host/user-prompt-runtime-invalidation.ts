@@ -18,7 +18,6 @@ export interface UserPromptRuntimeInvalidationResult {
 
 type UserPromptInvalidationMaker = Pick<
   Maker,
-  | 'advanceLocalUserPromptRuntimeGeneration'
   | 'listActiveSessions'
   | 'getSessionMeta'
   | 'closeSessionIfCurrent'
@@ -46,9 +45,10 @@ export function whenUserPromptInvalidationSettled(): Promise<void> {
 export async function notifyUserPromptMutation(
   maker: UserPromptInvalidationMaker,
   assertCurrent: () => void,
+  revision: string | null,
 ) {
   assertCurrent();
-  const result = await invalidateLocalUserPromptRuntimes(maker, assertCurrent);
+  const result = await invalidateLocalUserPromptRuntimes(maker, assertCurrent, revision);
   assertCurrent();
   return {
     requested: result.requestedSessionIds.length,
@@ -61,8 +61,9 @@ export async function notifyUserPromptMutation(
 export function invalidateLocalUserPromptRuntimes(
   maker: UserPromptInvalidationMaker,
   assertCurrent?: () => void,
+  revision?: string | null,
 ): Promise<UserPromptRuntimeInvalidationResult> {
-  const invalidated = runUserPromptInvalidation(maker, assertCurrent);
+  const invalidated = runUserPromptInvalidation(maker, assertCurrent, revision);
   lastUserPromptInvalidation = invalidated.then(
     () => undefined,
     () => undefined,
@@ -72,13 +73,14 @@ export function invalidateLocalUserPromptRuntimes(
 
 async function runUserPromptInvalidation(
   maker: UserPromptInvalidationMaker,
-  assertCurrent?: () => void,
+  assertCurrent: (() => void) | undefined,
+  revision: string | null | undefined,
 ): Promise<UserPromptRuntimeInvalidationResult> {
-  maker.advanceLocalUserPromptRuntimeGeneration();
   const candidates = maker
     .listActiveSessions()
     .filter((session) => STARTUP_PROMPT_AGENT_KINDS.has(session.agentKind))
-    .filter((session) => session.startupUserPromptGeneration !== null);
+    .filter((session) => session.startupUserPromptRevision !== null)
+    .filter((session) => revision == null || session.startupUserPromptRevision !== revision);
   const markerFailures = new Set<string>();
   let liveIds = new Set<string>();
   let eligibilityResolve!: (ids: Set<string>) => void;
@@ -134,7 +136,7 @@ async function runUserPromptInvalidation(
           && !meta.remoteHostId
           && !meta.agentDeviceId
           && !meta.reviewMode
-          && session.startupUserPromptGeneration !== null
+          && session.startupUserPromptRevision !== null
           && maker.isIsolatedBotSession?.(session.id) !== true,
         );
       } catch (error) {

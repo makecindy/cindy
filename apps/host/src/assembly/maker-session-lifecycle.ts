@@ -1,5 +1,4 @@
 import type { Maker } from '@cindy/maker-core';
-import { notifyUserPromptMutation } from '../../../desktop/src/main/maker-host/user-prompt-runtime-invalidation.js';
 import { bindHostReview } from './review/start.js';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { eq, or } from 'drizzle-orm';
@@ -51,27 +50,13 @@ export function hostSessionRowPorts(): Required<Pick<HostRuntimeSessionCreatePor
 export const makerSessionLifecycleFamily = {
   family: 'maker-session-lifecycle',
   ports: { userPromptMaker: 'lazy', reviewStart: 'lazy', runtimeCreatePorts: 'lazy', readHostErrorBinding: 'lazy' },
-  replyChannels: ['user-prompt:mutated', 'maker:review:start', 'maker:create-session', 'maker:resolve-session-workspace-kind', 'maker:persist-turn-error-deferred'],
+  replyChannels: ['maker:review:start', 'maker:create-session', 'maker:resolve-session-workspace-kind', 'maker:persist-turn-error-deferred'],
   replyScope: () => captureReplyIdentity(getCurrentDbClientSnapshot),
-  resultFields: { 'user-prompt:mutated': { result: {
-    requested: 'required', deferred: 'required', failed: 'required', coldSweepFailed: 'required',
-  } }, 'maker:create-session': { result: {
+  resultFields: { 'maker:create-session': { result: {
     sessionId: 'required', workDir: 'required', agentKind: 'required', capabilities: 'optional',
     usedProjectContext: 'optional', session: 'optional',
   } } },
   bind: ctx => ({
-    'user-prompt:mutated': ([], caller) => {
-      const snapshot = getCurrentDbClientSnapshot();
-      const check = captureHostTaskWriteAdmission(ctx.localDbAdmission, caller);
-      const maker = ctx.userPromptMaker();
-      if (!maker) throwIpcError('PRECONDITION_FAILED', 'The session runtime is unavailable');
-      return notifyUserPromptMutation(maker, () => {
-        caller.assertCallerAuthorized?.();
-        check();
-        if (!snapshot || snapshot.userId !== caller.owner.dataOwnerId || snapshot !== getCurrentDbClientSnapshot()
-          || maker !== ctx.userPromptMaker()) throwIpcError('OWNER_CHANGED', 'The task owner changed');
-      });
-    },
     'maker:review:start': bindHostReview(ctx),
     'maker:create-session': ([input], caller) => {
       const snapshot = getCurrentDbClientSnapshot();

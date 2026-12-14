@@ -11,7 +11,7 @@ import {
   whenColdCodexMarkerSweepSettled,
   whenUserPromptInvalidationSettled,
 } from '../maker-host/user-prompt-runtime-invalidation.js';
-import { applyStartupUserPrompt, readWindowUserPrompt, type StartupUserPromptSnapshot } from '../maker-host/userPromptWindowRead.js';
+import { applyStartupUserPrompt, readStartupUserPrompt, type StartupUserPromptSnapshot } from '../maker-host/userPromptStartup.js';
 import type { SessionLike } from './types.js';
 
 type GoalRestoreLiveSession = SessionLike;
@@ -21,7 +21,7 @@ interface GoalSessionRestoreMaker {
   getSessionMeta(sessionId: string): Promise<SessionMeta | null>;
   createSession(opts: MakerSessionCreateOpts): Promise<Session>;
   readLatestStartupUserPrompt?(
-    read: () => string | undefined | Promise<string | undefined>,
+    read: () => Promise<{ userPrompt: string; revision: string }> | { userPrompt: string; revision: string },
   ): Promise<StartupUserPromptSnapshot>;
 }
 
@@ -83,7 +83,7 @@ export async function restoreSessionForGoal(
     const localTask = !pluginEngine && !baseOpts.remoteHostId && !baseOpts.agentDeviceId;
     const readPrompt = deps.readLatestStartupPrompt
       ?? (deps.maker.readLatestStartupUserPrompt
-        ? () => deps.maker.readLatestStartupUserPrompt!(readWindowUserPrompt)
+        ? () => deps.maker.readLatestStartupUserPrompt!(readStartupUserPrompt)
         : undefined);
     (deps.hydrateProvider ?? hydrateSessionProvider)(sessionId, row?.providerId ?? null);
     const maxAttempts = 3;
