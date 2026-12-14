@@ -21,6 +21,7 @@ export interface GroupChatToolCallbackDeps {
   authorizeGroupLane?(sessionId: string, botId: string): Promise<GroupLaneGrant>;
   readLiveGroupSource?(sessionId: string): MessageSourceGroup | undefined;
   isSharedGuestCaller?(callerSessionId: string | undefined): boolean;
+  canResolveGroupByName?(callerSessionId: string | undefined): boolean;
 }
 
 class SharedGuestGroupAccessDeniedError extends Error {
@@ -241,6 +242,7 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
           ...rest,
           ...(defaultGroupId ? { defaultGroupId } : {}),
           ...(asTeammate && callerBotId ? { asBotId: callerBotId } : {}),
+          ...(deps.canResolveGroupByName ? { allowGroupNameLookup: deps.canResolveGroupByName(callerSessionId) } : {}),
           beforeWrite,
           beforeWriteSync,
         });
@@ -259,6 +261,7 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
           ...rest,
           ...(defaultGroupId ? { defaultGroupId } : {}),
           ...(asTeammate && callerBotId ? { asBotId: callerBotId } : {}),
+          ...(deps.canResolveGroupByName ? { allowGroupNameLookup: deps.canResolveGroupByName(callerSessionId) } : {}),
           beforeWrite,
           beforeWriteSync,
         });
@@ -266,7 +269,13 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
 
     setReaction: ({ callerSessionId, ...rest }) =>
       execute(callerSessionId, true, (service, defaultGroupId, beforeWrite, _callerBotId, beforeWriteSync) =>
-        service.setReaction({ ...rest, ...(defaultGroupId ? { defaultGroupId } : {}), beforeWrite, beforeWriteSync }),
+        service.setReaction({
+          ...rest,
+          ...(defaultGroupId ? { defaultGroupId } : {}),
+          ...(deps.canResolveGroupByName ? { allowGroupNameLookup: deps.canResolveGroupByName(callerSessionId) } : {}),
+          beforeWrite,
+          beforeWriteSync,
+        }),
       ),
   };
 }

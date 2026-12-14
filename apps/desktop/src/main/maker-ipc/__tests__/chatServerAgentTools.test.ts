@@ -1475,4 +1475,45 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     expect(dispatched).toHaveLength(1);
     expect(h.requests).toEqual([]);
   });
+
+  it('refuses non-UUID group selectors without reading the group list when allowGroupNameLookup is false', async () => {
+    const h = createHarness();
+    const writeOnlyCallbacks = createGroupChatToolCallbacks({
+      getService: () => h.service,
+      withAccountDataAccess: async (_sessionId, op) => op(async () => undefined),
+      canResolveGroupByName: callerSessionId => Boolean(callerSessionId),
+    });
+
+    const sendRes = await writeOnlyCallbacks.sendMessage({
+      groupId: '评',
+      text: 'probe',
+    });
+    expect(sendRes).toMatchObject({ ok: false, errorCode: 'GROUP_REQUIRED' });
+    expect('data' in sendRes ? sendRes.data : undefined).toBeUndefined();
+
+    const replyRes = await writeOnlyCallbacks.replyThread({
+      groupId: '评',
+      targetMessageId: MSG_MAIN_USER,
+      text: 'probe reply',
+    });
+    expect(replyRes).toMatchObject({ ok: false, errorCode: 'GROUP_REQUIRED' });
+    expect('data' in replyRes ? replyRes.data : undefined).toBeUndefined();
+
+    const reactRes = await writeOnlyCallbacks.setReaction({
+      groupId: '评',
+      messageId: MSG_MAIN_USER,
+      emoji: '👍',
+      present: true,
+    });
+    expect(reactRes).toMatchObject({ ok: false, errorCode: 'GROUP_REQUIRED' });
+    expect('data' in reactRes ? reactRes.data : undefined).toBeUndefined();
+    expect(h.requests).toEqual([]);
+
+    const agentRes = await writeOnlyCallbacks.sendMessage({
+      callerSessionId: 'ordinary-task',
+      groupId: '设计评审',
+      text: 'agent name lookup works',
+    });
+    expect(agentRes).toMatchObject({ ok: true, group_id: ROOM_BETA });
+  });
 });

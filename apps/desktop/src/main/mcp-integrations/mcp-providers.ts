@@ -41,6 +41,7 @@ import { createStorageToolExecutor } from '../cindy-brain/storageToolAccess.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
 import { getDefaultShellPref } from '../terminal/terminalPrefsStore.js';
 import { findGhostForInstanceId, getPendingGhostCallLookup, getPendingGhostCallSessionIds, ghostEventSourceCandidates, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates, isGhostAvailableForActiveSession, loadGhostFirstPartyFactsForGhost } from '../cindy-brain/index.js';
+import { hasPluginHostToolGroupApproval } from '../cindy-brain/taskCapability.js';
 import { isPluginHostToolSharedGuestCaller } from '../cindy-brain/hostToolSlot.js';
 import { isGhostDisabledForWorkdir } from '../cindy-brain/ghostWorkdirPrefs.js';
 import { isOfficialSlackPluginActiveForWorkdir } from '../cindy-brain/ghostTrustedPublicSlackTarget.js';
@@ -1442,6 +1443,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             getPendingGhostCallLookup(),
             isSharedGuestTurnActive,
           );
+        },
+        canResolveGroupByName: callerSessionId => {
+          if (callerSessionId) return true;
+          const plugin = getPluginHostToolCaller();
+          if (!plugin) return true;
+          return hasPluginHostToolGroupApproval(findGhostForInstanceId(plugin.caller.pluginId), 'groups-read');
         },
       }),
       authorizeSkillLearning: async (request, context) => {

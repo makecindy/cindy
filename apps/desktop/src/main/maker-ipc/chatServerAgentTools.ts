@@ -110,6 +110,7 @@ type WriteInput<T> = StripCaller<T> & {
   beforeWrite?: () => Promise<void> | void;
   beforeWriteSync?: () => void;
   asBotId?: string;
+  allowGroupNameLookup?: boolean;
 };
 
 export interface ResolvedGroupActorTarget {
@@ -475,7 +476,11 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     return rooms;
   }
 
-  async function resolveRoomId(selector: string | undefined, defaultGroupId?: string): Promise<string> {
+  async function resolveRoomId(
+    selector: string | undefined,
+    defaultGroupId?: string,
+    allowGroupNameLookup = true,
+  ): Promise<string> {
     const trimmed = selector?.trim();
     if (!trimmed || trimmed === 'current') {
       if (!defaultGroupId) {
@@ -488,6 +493,12 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     }
     if (chatId.safeParse(trimmed).success) {
       return ports.resolveGroup ? ports.resolveGroup(trimmed) : trimmed;
+    }
+    if (!allowGroupNameLookup) {
+      throw new AgentGroupToolError(
+        'GROUP_REQUIRED',
+        '当前调用未获得群聊列表读取权限，请直接传入具体的群聊 UUID（group_id）。',
+      );
     }
     const rooms = await listJoinedRooms(true);
     const lower = trimmed.toLowerCase();
@@ -1242,7 +1253,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     sendMessage: input =>
       runSafe(async () => {
         await ports.ensureReady();
-        const roomId = await resolveRoomId(input.groupId, input.defaultGroupId);
+        const roomId = await resolveRoomId(input.groupId, input.defaultGroupId, input.allowGroupNameLookup);
         const s = await ports.recentSnapshot(roomId);
         if (!isGroupRoom(s.room)) throw new Error('NOT_A_GROUP');
         let postActorId: string | undefined;
@@ -1343,7 +1354,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     replyThread: input =>
       runSafe(async () => {
         await ports.ensureReady();
-        const roomId = await resolveRoomId(input.groupId, input.defaultGroupId);
+        const roomId = await resolveRoomId(input.groupId, input.defaultGroupId, input.allowGroupNameLookup);
         const s = await ports.recentSnapshot(roomId);
         if (!isGroupRoom(s.room)) throw new Error('NOT_A_GROUP');
         let postActorId: string | undefined;
@@ -1467,7 +1478,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     setReaction: input =>
       runSafe(async () => {
         await ports.ensureReady();
-        const roomId = await resolveRoomId(input.groupId, input.defaultGroupId);
+        const roomId = await resolveRoomId(input.groupId, input.defaultGroupId, input.allowGroupNameLookup);
         const s = await ports.recentSnapshot(roomId);
         if (!isGroupRoom(s.room)) throw new Error('NOT_A_GROUP');
         const messageId = chatId.parse(input.messageId);

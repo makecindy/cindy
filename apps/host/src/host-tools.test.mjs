@@ -871,6 +871,22 @@ test('Node host group writes recheck plugin approval in beforeDispatch after asy
     assert.equal(body(await call('send_group_message', { group_id: ROOM_ID, text: 'allowed after recovery' })).ok, true);
     assert.equal(beforeDispatchChecks, 4);
     assert.equal(dispatchedPosts, 1);
+
+    ghost.manifest.agent.hostTools = ['groups-write'];
+    ghost.approvedGroupHostTools = ['groups-write'];
+    const sendProbe = body(await call('send_group_message', { group_id: 'Tav', text: 'probe' }));
+    assert.equal(sendProbe.ok, false);
+    assert.equal(sendProbe.errorCode, 'GROUP_REQUIRED');
+    assert.equal(sendProbe.data?.candidates, undefined);
+    const replyProbe = body(await call('reply_group_thread', { group_id: 'Tav', target_message_id: MSG_ID, text: 'probe' }));
+    assert.equal(replyProbe.ok, false);
+    assert.equal(replyProbe.errorCode, 'GROUP_REQUIRED');
+    assert.equal(replyProbe.data?.candidates, undefined);
+    const reactProbe = body(await call('set_group_reaction', { group_id: 'Tav', message_id: MSG_ID, emoji: '👍', present: true }));
+    assert.equal(reactProbe.ok, false);
+    assert.equal(reactProbe.errorCode, 'GROUP_REQUIRED');
+    assert.equal(reactProbe.data?.candidates, undefined);
+    assert.equal(dispatchedPosts, 1);
   } finally {
     groupEntry.dispose();
     service.close();
