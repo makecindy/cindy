@@ -251,6 +251,35 @@ const mockPeerUpdatePolicies = new Map<string, {
 }>();
 const mockUpdatedVersions = new Map<string, string>();
 const mockPeerUpdateProgress = new Map<string, { targetVersion: string; startedAt: number }>();
+const peerReconnectScenario = process.env.EXPO_PUBLIC_CINDY_MOBILE_PEER_UPDATE_RECONNECT;
+const peerReconnectListeners = new Set<() => void>();
+let mockTargetOffline = false;
+let mockPhoneOffline = false;
+let mockPeerEpoch = 1;
+let mockPhoneEpoch = 1;
+
+export function subscribeVisualPeerReconnect(listener: () => void): () => void {
+  peerReconnectListeners.add(listener);
+  return () => { peerReconnectListeners.delete(listener); };
+}
+
+function scheduleVisualPeerReconnect(): void {
+  if (peerReconnectScenario !== 'target' && peerReconnectScenario !== 'phone') return;
+  const setOffline = (offline: boolean) => {
+    if (peerReconnectScenario === 'target') {
+      mockTargetOffline = offline;
+      mockPeerEpoch += 1;
+    } else {
+      mockPhoneOffline = offline;
+      mockPhoneEpoch += 1;
+    }
+    console.info('[visual-peer-update]', peerReconnectScenario, offline ? 'offline' : 'online', Date.now());
+    for (const listener of peerReconnectListeners) listener();
+  };
+  setTimeout(() => setOffline(true), 7_000);
+  setTimeout(() => setOffline(false), 17_000);
+}
+
 
 const GB = 1024 ** 3;
 
@@ -685,7 +714,7 @@ export function createVisualMockDeviceLinkContext(): DeviceLinkContextValue {
   const deviceName = realData?.device.name
     ?? (awaitingRealData ? VISUAL_MOCK_REALDATA_DEVICE_NAME : VISUAL_MOCK_DEVICE_NAME);
   return {
-    status: 'online',
+    status: mockPhoneOffline ? 'connecting' : 'online',
     sharedTaskAvailable: true,
     recoveringDeviceIds: new Set(),
     readDeviceList: async () => ({ devices: visualMockDevices() }),
@@ -700,7 +729,8 @@ export function createVisualMockDeviceLinkContext(): DeviceLinkContextValue {
     },
     connectionIssue: null,
     presenceVersion: 1,
-    connectionEpoch: 1,
+    connectionEpoch: mockPhoneEpoch,
+    getDevicePresenceEpoch: (candidate) => candidate === VISUAL_MOCK_DEVICE_ID ? mockPeerEpoch : 1,
     rosterVersion: 0,
     getSubscriptionIdentity: () => 1,
     lastPresenceSnapshot: {
@@ -714,7 +744,7 @@ export function createVisualMockDeviceLinkContext(): DeviceLinkContextValue {
       lastSeenAt: NOW,
     },
     getPresenceAvailability: (candidateDeviceId: string) =>
-      candidateDeviceId === deviceId ? true
+      candidateDeviceId === deviceId ? !mockTargetOffline
         : visualMockDevices().find(device => device.deviceId === candidateDeviceId)?.online === true ? true : null,
     openLink: async (targetDeviceId: string): Promise<LinkAcceptPayload> => {
       const sharedPeer = parseSharedTaskPeer(targetDeviceId);
@@ -780,6 +810,11 @@ async function visualMockInvoke<T = unknown>(
   if (channel === PEER_APP_UPDATE_CHANNEL) {
     const request = args[0] as import('@cindy/device-link').PeerAppUpdateRequest | undefined;
     if (_deviceId === VISUAL_MOCK_DEVICE_ID) {
+      if (peerReconnectScenario === 'target' || peerReconnectScenario === 'phone') {
+        console.info('[visual-peer-update]', Date.now(), JSON.stringify(request));
+        if (mockPhoneOffline) throw new DeviceLinkError('NOT_CONNECTED', 'Visual phone link is reconnecting');
+        if (mockTargetOffline) throw new DeviceLinkError('DEVICE_OFFLINE', 'Visual target is restarting');
+      }
       const stored = mockPeerUpdatePolicies.get(_deviceId) ?? { autoRelaunchOnIdle: false, autoUpdateWindow: null };
       if (request?.action === 'set-policy') {
         const { action, ...patch } = request;
@@ -809,6 +844,7 @@ async function visualMockInvoke<T = unknown>(
     if (request?.action === 'install') {
       const targetVersion = request.expectedVersion ?? '2.4.0';
       mockPeerUpdateProgress.set(_deviceId, { targetVersion, startedAt: Date.now() });
+      if (_deviceId === VISUAL_MOCK_DEVICE_ID && targetVersion === '2.4.0') scheduleVisualPeerReconnect();
       return {
         version: PEER_APP_UPDATE_VERSION,
         accepted: true,

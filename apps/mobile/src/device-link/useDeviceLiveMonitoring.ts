@@ -230,14 +230,34 @@ export function useSingleDeviceLiveMonitoring(
     return () => clearInterval(timer);
   }, [activeOnline, deviceId, link.connectionEpoch, link.invoke, statusEligible, statusKind]);
 
+  const verificationOnline = link.status === 'online' && updateEligible;
+  const lastVerificationConnection = useRef<{
+    deviceId: string;
+    connectionEpoch: number;
+    peerEpoch: number | undefined;
+    online: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (Platform.OS !== 'ios' || !deviceId) return;
+    const previous = lastVerificationConnection.current;
+    if (previous?.deviceId === deviceId && previous.online && (
+      !verificationOnline || previous.connectionEpoch !== link.connectionEpoch || previous.peerEpoch !== peerEpoch
+    )) {
+      suspendMobilePeerUpdateVerification(deviceId);
+    }
+    lastVerificationConnection.current = {
+      deviceId, connectionEpoch: link.connectionEpoch, peerEpoch, online: verificationOnline,
+    };
+  }, [deviceId, link.connectionEpoch, peerEpoch, verificationOnline]);
+
   useEffect(() => {
     if (!activeOnline || !updateEligible || !deviceId) return;
-    const isIOS = Platform.OS === 'ios';
     void probeMobilePeerUpdate(link.invoke, deviceId, {
-      force: isIOS,
+      force: Platform.OS === 'ios',
+      silent: true,
       observedVersion: device?.appVersion,
     });
-    return isIOS ? () => suspendMobilePeerUpdateVerification(deviceId) : undefined;
   }, [activeOnline, device?.appVersion, deviceId, link.connectionEpoch, link.invoke, peerEpoch, updateEligible]);
 
   const refreshStatus = useCallback(async () => {

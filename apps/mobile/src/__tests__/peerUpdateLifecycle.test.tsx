@@ -37,13 +37,13 @@ const device = {
 let root: ReturnType<typeof createRoot>;
 let result: ReturnType<typeof useSingleDeviceLiveMonitoring>;
 
-function Probe() {
-  result = useSingleDeviceLiveMonitoring(device, true, true);
+function Probe({ focused }: { focused: boolean }) {
+  result = useSingleDeviceLiveMonitoring(device, true, focused);
   return null;
 }
 
-async function render() {
-  await act(async () => root.render(createElement(Probe)));
+async function render(focused = true) {
+  await act(async () => root.render(createElement(Probe, { focused })));
 }
 
 beforeEach(() => {
@@ -136,4 +136,29 @@ it.each([
   if (process.env.CINDY_QA_LIFECYCLE_TRACE === '1') {
     console.info(JSON.stringify({ kind, trace, result: result.updateEntry }));
   }
+});
+
+it('keeps the result on an online return while manual checking shows feedback', async () => {
+  const available = {
+    version: 1, state: 'available', channelChecked: true, currentVersion: '2.3.1', targetVersion: '2.4.0',
+  };
+  let count = 0;
+  let finish!: (reply: unknown) => void;
+  fixture.link.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+    if (channel !== PEER_APP_UPDATE_CHANNEL) return null;
+    if (++count === 1) return available;
+    return new Promise((resolve) => { finish = resolve; });
+  });
+  await render();
+  await render(false);
+  await render();
+  expect(count).toBe(2);
+  expect(result.updateEntry).toMatchObject({ kind: 'available', targetVersion: '2.4.0' });
+  await act(async () => { finish({ ...available, targetVersion: '2.5.0' }); });
+  expect(result.updateEntry).toMatchObject({ kind: 'available', targetVersion: '2.5.0' });
+
+  await act(async () => { void result.checkUpdate(); });
+  expect(result.updateEntry).toEqual({ kind: 'checking' });
+  await act(async () => { finish(available); });
+  expect(result.updateEntry).toMatchObject({ kind: 'available', targetVersion: '2.4.0' });
 });

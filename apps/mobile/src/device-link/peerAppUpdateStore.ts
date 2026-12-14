@@ -291,7 +291,7 @@ export function syncMobilePeerUpdateVersion(deviceId: string, observedVersion: s
 export async function probeMobilePeerUpdate(
   invoke: PeerAppUpdateInvoker,
   deviceId: string,
-  options: { force?: boolean; observedVersion?: string | null; now?: () => number } = {},
+  options: { force?: boolean; silent?: boolean; observedVersion?: string | null; now?: () => number } = {},
 ): Promise<PeerUpdateEntry> {
   const now = options.now ?? Date.now;
   syncMobilePeerUpdateVersion(deviceId, options.observedVersion);
@@ -307,11 +307,16 @@ export async function probeMobilePeerUpdate(
   }
 
   const inflight = probing.get(deviceId);
-  if (inflight && (!options.force || freshProbes.has(deviceId))) return inflight;
+  if (inflight && (!options.force || freshProbes.has(deviceId))) {
+    if (options.force && !options.silent && existing?.kind !== 'updating') {
+      setEntry(deviceId, { kind: 'checking' });
+    }
+    return inflight;
+  }
 
   const owner = getMobileAuthOwner();
   if (options.force) watchAbort.get(deviceId)?.();
-  if (!existing || (options.force && existing.kind !== 'updating')) {
+  if (!existing || (options.force && !options.silent && existing.kind !== 'updating')) {
     setEntry(deviceId, { kind: 'checking' });
   }
 

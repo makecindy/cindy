@@ -473,14 +473,9 @@ function AppVersionRow({
 
   const trailing = !live ? (
     <Text modifiers={[secondary, monospacedDigit(), lineLimit(1)]}>{value}</Text>
-  ) : live.kind === 'checking' || live.kind === 'updating' ? (
-    <HStack spacing={spacing.xs} alignment="center">
-      <ProgressView modifiers={[controlSize('small')]} />
-      <Text modifiers={[secondary, monospacedDigit(), lineLimit(1)]}>
-        {live.kind === 'updating' ? t('devices.management.peerUpdate.updatingShort') : value}
-      </Text>
-    </HStack>
-  ) : live.kind === 'up-to-date' ? (
+  ) : live.kind === 'checking' ? (
+    <Text modifiers={[secondary, monospacedDigit(), lineLimit(1)]}>{value}</Text>
+  ) : live.kind === 'updating' || live.kind === 'up-to-date' ? (
     <Text modifiers={[secondary, monospacedDigit(), lineLimit(1)]}>{live.currentVersion}</Text>
   ) : live.kind === 'available' ? (
     <HStack spacing={spacing.xs} alignment="center">
