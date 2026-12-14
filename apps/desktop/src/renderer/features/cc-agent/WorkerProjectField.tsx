@@ -296,9 +296,20 @@ export function WorkerProjectField({
       });
   };
   const selectedName = context ? workerProjectName(context) : '';
-  const projectOptions = remoteDevice
-    ? context?.projects.map(project => ({ ...project, remoteDevice }))
-    : context?.projects;
+  const currentProjectLabel = t('orca.workerProject.current');
+  const projectOptions = context?.projects.map(project => {
+    const isLeadDialogue = context.dialogue
+      && [context.recordedDirectory, context.inherited.directory, context.inherited.baseRepo, context.inherited.checkoutRoot]
+        .some(directory => workingDirEquals(project.path, directory, { windows: true }));
+    return {
+      ...project,
+      ...(isLeadDialogue && { name: currentProjectLabel, description: undefined }),
+      ...(remoteDevice && { remoteDevice }),
+    };
+  });
+  const currentProject = selection.followsDraftLead || sameProject;
+  const displayedProject = dialogueSelected ? t('newChat.folderPicker.dialogue')
+    : currentProject ? currentProjectLabel : selectedName;
   const sharedName = context
     ? `${selectedName}${context.selected.isWorktree ? ` (${context.selected.worktreeName ?? basename(context.selected.directory)})` : ''}`
     : '';
@@ -389,8 +400,8 @@ export function WorkerProjectField({
                 panel ? 'w-full rounded-lg bg-[var(--settings-input-bg)]' : 'rounded-full')}
             >
               {dialogueSelected ? <MessageCircle size={14} className="shrink-0" /> : <Folder size={14} className="shrink-0" />}
-              <span className="min-w-0 truncate" title={panel && !dialogueSelected ? (selection.followsDraftLead ? context.selected.directory : selectedName) : undefined}>
-                {dialogueSelected ? t('newChat.folderPicker.dialogue') : selection.followsDraftLead ? followLeadLabel : sameProject && !panel ? t('orca.workerProject.current') : selectedName}
+              <span className="min-w-0 truncate" title={panel && !dialogueSelected && !currentProject ? selectedName : undefined}>
+                {displayedProject}
               </span>
               <ChevronDown size={12} className={cn('shrink-0', panel && 'ml-auto')} />
             </button>
@@ -480,7 +491,7 @@ export function WorkerProjectField({
                 )}
               </>
             )
-          ) : (
+          ) : panel && sameProject && context.dialogue ? null : (
             <div className="break-words">
               {t(
                 sameProject && context.dialogue

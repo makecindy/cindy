@@ -66,6 +66,13 @@ const leadProject: WorkerProjectInfo = {
   dirty: false,
   isWorktree: false,
 };
+const leadDialogue: WorkerProjectInfo = {
+  ...leadProject,
+  directory: '/dialogues/631c3bed-a97a-4cdf-81bd-a519e06a1cda',
+  baseRepo: null,
+  branch: null,
+  headState: undefined,
+};
 const projects = ['cindy', 'design-system'].map((name) => ({
   path: `/projects/${name}`, name, description: `/projects/${name}`, missing: false,
 }));
@@ -219,6 +226,7 @@ function Fixture({ scenario }: { scenario: string }) {
         <Button data-ui-page-control data-testid="open-team-planner" onClick={() => setOpen(true)}>{t('orca.createWorker.enableCollabTitle')}</Button>
       </div>
       <WorkerTeamView
+        onOpenLimitSettings={() => {}}
         open={open}
         onClose={() => setOpen(false)}
         lead={{
@@ -455,7 +463,10 @@ void mountPage({
       orcaWorkflows: {
         projectContext: async (_id: string, directory?: string): Promise<WorkerProjectContext | WorkerProjectInfo> =>
           directory ? { ...leadProject, directory, baseRepo: directory === favoriteDirectory ? favoriteRepository : directory }
-            : { recordedDirectory: leadProject.directory, inherited: leadProject, selected: leadProject, dialogue: false, projects },
+            : _ctx.case === 'lead-dialogue' ? {
+              recordedDirectory: leadDialogue.directory, inherited: leadDialogue, selected: leadDialogue, dialogue: true,
+              projects: [{ path: leadDialogue.directory, name: '631c3bed-a97a-4cdf-81bd-a519e06a1cda', description: leadDialogue.directory, missing: false }, ...projects],
+            } : { recordedDirectory: leadProject.directory, inherited: leadProject, selected: leadProject, dialogue: false, projects },
       },
     },
     getNewMakerWorktreeBranchPreference: async () => null,

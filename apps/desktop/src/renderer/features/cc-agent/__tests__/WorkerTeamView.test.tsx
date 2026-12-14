@@ -189,14 +189,14 @@ it('explains the hard limit on both disabled team actions and offers collaborati
   const reason = 'orca.teamView.hardLimit 8';
   const add = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.addMember' });
   const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers 2' });
-  for (const button of [add, submit]) {
+  for (const [button, blockedReason] of [[add, 'orca.teamView.addAtHardLimit 8'], [submit, reason]] as const) {
     expect(button.disabled).toBe(true);
     const wrapper = button.parentElement!;
     expect(wrapper.tabIndex).toBe(0);
-    expect(wrapper.getAttribute('aria-description')).toBe(reason);
-    expect(button.getAttribute('aria-description')).toBe(reason);
+    expect(wrapper.getAttribute('aria-description')).toBe(blockedReason);
+    expect(button.getAttribute('aria-description')).toBe(blockedReason);
     await user.hover(wrapper);
-    expect((await screen.findByRole('tooltip')).textContent).toBe(reason);
+    expect((await screen.findByRole('tooltip')).textContent).toBe(blockedReason);
     fireEvent.pointerLeave(wrapper);
     await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
   }
@@ -224,20 +224,46 @@ it('allows submission at the exact limit and shows the add button reason on Tab'
   const status = screen.getByRole('status');
   expect(status.textContent).toBe('orca.teamView.reachesHardLimit 8');
   expect(status.querySelector('svg')).toBeNull();
-  expect(screen.queryByRole('button', { name: 'orca.rolePill.settingsCollaboration' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'orca.rolePill.settingsCollaboration' })).toBeTruthy();
 
   const grid = within(screen.getByTestId('worker-team-local-device'));
   const add = grid.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.addMember' });
   expect(add.disabled).toBe(true);
-  grid.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }).focus();
+  const reviewer = grid.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
+  within(reviewer.parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }).focus();
   await user.tab();
   expect(document.activeElement).toBe(add.parentElement);
-  expect((await screen.findByRole('tooltip')).textContent).toBe('orca.teamView.hardLimit 8');
+  expect((await screen.findByRole('tooltip')).textContent).toBe('orca.teamView.addAtHardLimit 8');
 
   const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers 2' });
   expect(submit.disabled).toBe(false);
   await user.click(submit);
   expect(onSubmit).toHaveBeenCalledOnce();
+});
+
+it('removes an unselected draft member with the keyboard', async () => {
+  const user = userEvent.setup();
+  render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} />);
+  await user.click(screen.getByRole('button', { name: 'Open planner' }));
+  const canvas = within(screen.getByTestId('worker-team-canvas'));
+  const reviewer = canvas.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name', pressed: false });
+  const remove = within(reviewer.parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' });
+  reviewer.focus();
+  await user.tab();
+  expect(document.activeElement).toBe(remove);
+  await user.keyboard('{Enter}');
+  expect(canvas.queryByRole('button', { name: 'orca.createWorker.templates.reviewer.name' })).toBeNull();
+  expect(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' })).toBeTruthy();
+});
+
+it('uses the project picker’s Dialogue label on draft member cards', async () => {
+  const user = userEvent.setup();
+  render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom}
+    firstMemberValues={{ project: { target: { dialogue: true }, worktreeChecked: false, sourceBranch: '' } }} />);
+  await user.click(screen.getByRole('button', { name: 'Open planner' }));
+  const canvas = within(screen.getByTestId('worker-team-canvas'));
+  const developer = within(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
+  expect(developer.getByText('newChat.folderPicker.dialogue')).toBeTruthy();
 });
 
 it.each([8, 9])('offers a resolution when %i active members already fill the team and the draft is empty', async (activeCount) => {
@@ -1504,7 +1530,7 @@ describe('team favorites', () => {
     const nav = within(screen.getByRole('navigation'));
     const canvas = within(screen.getByTestId('worker-team-canvas'));
     fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
-    fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.removeMember' }));
+    fireEvent.click(within(canvas.getByRole('button', { pressed: true }).parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }));
     await act(async () => fireEvent.click(nav.getByRole('button', { name: 'Release review' })));
     fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.addMember' }));
     fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
@@ -1688,7 +1714,7 @@ describe('team favorites', () => {
     const row = () => nav.getByRole('button', { name: original.value.name });
     await act(async () => fireEvent.click(row()));
     fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.tester.name' }));
-    fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.removeMember' }));
+    fireEvent.click(within(canvas.getByRole('button', { pressed: true }).parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }));
     expect(screen.getByRole('button', { name: 'orca.teamView.start 1' })).toBeTruthy();
     if (state === 'parked') fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.developmentReview' }));
     const ipc = window.electronAPI.orcaSavedTeams;
@@ -1804,7 +1830,7 @@ describe('team favorites', () => {
     const nav = within(screen.getByRole('navigation'));
     const canvas = within(screen.getByTestId('worker-team-canvas'));
     fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
-    fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.removeMember' }));
+    fireEvent.click(within(canvas.getByRole('button', { pressed: true }).parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }));
     fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
     fireEvent.change(screen.getByRole('textbox'), { target: { value: task } });
     fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.developmentReview' }));
@@ -1830,7 +1856,7 @@ describe('team favorites', () => {
     const nav = screen.getByRole('navigation');
     const canvas = within(screen.getByTestId('worker-team-canvas'));
     fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
-    fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.removeMember' }));
+    fireEvent.click(within(canvas.getByRole('button', { pressed: true }).parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }));
     await act(async () => fireEvent.click(within(nav).getByRole('button', { name: 'Release review' })));
 
     const container = location === 'navigation' ? nav : screen.getByRole('dialog').querySelector('footer')!;
@@ -1863,7 +1889,7 @@ describe('team favorites', () => {
     const nav = within(screen.getByRole('navigation'));
     const canvas = within(screen.getByTestId('worker-team-canvas'));
     fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
-    fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.removeMember' }));
+    fireEvent.click(within(canvas.getByRole('button', { pressed: true }).parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }));
     await act(async () => fireEvent.click(nav.getByRole('button', { name: favorite.name })));
     fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.tester.name' }));
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Review the new test case.' } });
@@ -2132,7 +2158,7 @@ describe('team favorites', () => {
     const nav = within(screen.getByRole('navigation'));
     const canvas = within(screen.getByTestId('worker-team-canvas'));
     fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
-    fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.removeMember' }));
+    fireEvent.click(within(canvas.getByRole('button', { pressed: true }).parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }));
     fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Build the release.' } });
 

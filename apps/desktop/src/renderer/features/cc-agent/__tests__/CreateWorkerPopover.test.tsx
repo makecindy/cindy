@@ -1277,7 +1277,7 @@ describe('CreateWorkerPopover', () => {
     fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.developmentTest' }));
     const canvas = within(screen.getByTestId('worker-team-canvas'));
     fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
-    fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.removeMember' }));
+    fireEvent.click(within(canvas.getByRole('button', { pressed: true }).parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }));
     expect(screen.getByText('orca.teamView.modifiedTemplate')).toBeTruthy();
     const start = () => screen.getByRole('button', { name: 'orca.teamView.start' }) as HTMLButtonElement;
     await waitFor(() => expect(start().disabled).toBe(false));
@@ -6431,13 +6431,13 @@ describe('local Worker project selection', () => {
     await openMoreSettings();
     const current = await screen.findByRole('button', { name: 'orca.workerProject.current' });
     fireEvent.click(current);
-    expect(screen.getByRole('button', { name: /lead-dir/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /lead-dir/ })).toBeNull();
     if (chooseNew) {
       fireEvent.click(screen.getByRole('button', { name: 'newChat.folderPicker.dialogue' }));
       await waitFor(() => expect(screen.getByText('orca.createWorker.remoteDirChatHint')).toBeTruthy());
     } else {
-      const row = screen.getByRole('button', { name: /lead-dir/ });
-      fireEvent.click(row);
+      const rows = screen.getAllByRole('button', { name: 'orca.workerProject.current' });
+      fireEvent.click(rows.find(row => row !== current)!);
     }
     expect(screen.queryByText('orca.workerProject.newWorktree')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));

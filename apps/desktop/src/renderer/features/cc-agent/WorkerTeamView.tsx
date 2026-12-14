@@ -289,7 +289,6 @@ export function WorkerTeamView({
   const activeMembersAtLimit = limits !== null && limits.activeCount >= limits.hardLimit;
   const available = limits === null ? 0 : Math.max(0, limits.hardLimit - limits.activeCount);
   const draftExceedsLimit = limits !== null && !activeMembersAtLimit && count > available;
-  const showLimitSettings = activeMembersAtLimit || draftExceedsLimit;
   const reachesLimit = full && count > 0 && total === limits.hardLimit;
   const footerWarning = activeMembersAtLimit ? t('orca.teamView.hardLimitWithResolution', {
     active: limits.activeCount,
@@ -308,7 +307,7 @@ export function WorkerTeamView({
   })?.values.executionDeviceId;
   const blockedDevice = blockedDeviceId ? deviceById.get(blockedDeviceId) : undefined;
   const submitBlockedReason = canSubmit ? undefined
-    : showLimitSettings ? hardLimitWarning
+    : activeMembersAtLimit || draftExceedsLimit ? hardLimitWarning
       : blockedDeviceId ? t(blockedDevice?.online ? 'orca.teamView.submitDeviceNeedsUpdate' : 'orca.teamView.submitDeviceOffline', {
         name: blockedDevice?.name || t('orca.rolePill.unknownDevice'),
       }) : undefined;
@@ -317,7 +316,9 @@ export function WorkerTeamView({
   const latestView = useRef({ draft, cards, limits, canSubmit, open, onSubmit, validateMember, favorites });
   latestView.current = { draft, cards, limits, canSubmit, open, onSubmit, validateMember, favorites };
   const canAdd = fitsTeamSize(limits, count + 1);
-  const addCapacityBlockedReason = canAdd ? undefined : hardLimitWarning ?? t('orca.teamView.limitsUnavailable');
+  const addCapacityBlockedReason = canAdd ? undefined : limits
+    ? t('orca.teamView.addAtHardLimit', { count: limits.hardLimit })
+    : t('orca.teamView.limitsUnavailable');
   const showAppendEmptyState = count === 0 && (existingMembers?.length ?? 0) > 0;
   const limitsReady = limits !== null;
   const favoritesChecking = favorites.enabled && favorites.checkingAvailability;
@@ -635,15 +636,15 @@ export function WorkerTeamView({
     const usesTaskDirectory = values.executionDeviceId ? values.remoteDirMode === 'dialogue'
       : values.project.target && 'dialogue' in values.project.target;
     const project = branch || (directory && pathBasename(directory))
-      || t(usesTaskDirectory ? 'orca.teamView.taskDirectory' : 'orca.teamView.followLeadProject');
+      || t(usesTaskDirectory ? 'newChat.folderPicker.dialogue' : 'orca.teamView.followLeadProject');
     const status = (progress?.memberStatus ?? memberStatus)?.get(id);
     const isSelected = !progress && selectedId === id;
-    const showRemove = isSelected && (draftMemoryScope || count > 1 || card.favoriteIssues.length > 0);
+    const canRemove = !progress && (draftMemoryScope || count > 1 || card.favoriteIssues.length > 0);
     const { permission } = card;
     const engineDescription = followsCompanion ? undefined : orcaTeamEngineName(kind, t('newChat.pluginEngines.genericName'), name);
 
     return (
-      <div key={id} className="relative min-w-0">
+      <div key={id} className="group/member relative min-w-0">
         <button
           type="button"
           data-team-action
@@ -666,7 +667,7 @@ export function WorkerTeamView({
           title={task || undefined}
           onClick={() => selectMember(id)}
         >
-          <span className={cn('flex min-w-0 items-center gap-1.5 text-13 font-medium', showRemove && 'pr-4')}>
+          <span className={cn('flex min-w-0 items-center gap-1.5 text-13 font-medium', canRemove && 'pr-4')}>
             <TeamMemberAvatar bot={card.avatar ?? card.companion?.bot} />
             <span title={card.name} className="min-w-0 flex-1 truncate">{card.name}</span>
             {permission && <MemberPermissionIcon {...permission} descriptionId={`${id}-permission`} engineDescription={engineDescription} />}
@@ -694,13 +695,13 @@ export function WorkerTeamView({
         {!progress && card.notice && <p role="status" className="mt-1 break-words text-12 text-[var(--warning-fg)]">{card.notice}</p>}
         {!progress && (card.error ? <p id={`${id}-error`} role="status" className="mt-1 break-words text-12 text-[var(--warning-fg)]">{card.error}</p>
           : !card.valid && <span id={`${id}-error`} className="sr-only">{memberIssue(card)}</span>)}
-        {showRemove && (
+        {canRemove && (
           <Button
             type="button"
             size="sm"
             variant="secondary"
             tone="quiet"
-            className="absolute right-1 top-2 size-6 px-0"
+            className="pointer-events-none absolute right-1 top-2 size-6 px-0 opacity-0 group-hover/member:pointer-events-auto group-hover/member:opacity-100 group-focus-within/member:pointer-events-auto group-focus-within/member:opacity-100"
             aria-label={t('orca.teamView.removeMember', { name: card.name })}
             onClick={() => removeMember(card.member.id)}
           >
@@ -1116,7 +1117,7 @@ export function WorkerTeamView({
                     : !footerHint && <Clock3 size={13} className="shrink-0" aria-hidden />}
                   <span>{footerWarning ?? footerHint ?? t('orca.teamView.waitForLead')}</span>
                 </p>
-                {showLimitSettings && onOpenLimitSettings && (
+                {full && onOpenLimitSettings && (
                   <Button type="button" size="sm" variant="secondary" tone="quiet" onClick={() => {
                     void afterVoiceSettles(() => onOpenLimitSettings());
                   }}>{t('orca.rolePill.settingsCollaboration')}</Button>
