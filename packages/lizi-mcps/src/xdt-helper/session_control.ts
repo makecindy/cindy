@@ -290,13 +290,15 @@ export function registerControlSessionTool(registry: XdtHelperToolRegistry, deps
     description: '控制本机或同账号已授权电脑上的指定任务（本机传 session_id 或 local::sessionId，跨电脑传 deviceId::sessionId）：' +
       'pause 暂停后续输入和待答交互的执行，不中止已在运行的模型或工具；' +
       '暂停不冻结 IM 渠道已发出提问的原有超时，到期按原逻辑取消。' +
-      'resume 解除执行暂停并恢复原队列；retry 复用原错误重试；compact 复用引擎原生手动压缩。' +
+      'resume 解除执行暂停并恢复原队列；retry 复用原错误重试；compact 使用目标引擎的原生手动压缩。仅 Pi 任务支持附加 instructions。' +
       '送达未知的消息不会自动重放；显式 resume/retry 沿用用户继续／重试入口，调用前须核实投递状态。' +
       '原生能力或目标电脑版本不支持时明确报错。Agent 与声明 control 的插件共用原生产事务。',
     inputShape: {
       session_id: z.string().min(1).describe('目标 session id；跨电脑传 deviceId::sessionId。'),
       action: z.enum(['pause', 'resume', 'retry', 'compact']),
-      instructions: z.string().max(32768).optional().describe('仅 compact 支持的压缩说明。'),
+      instructions: z.string().max(32768).optional().describe(
+        '仅当 action 为 compact 且目标任务使用 Pi 时可传入压缩说明。Codex 原生压缩不支持自定义说明，请省略此参数。',
+      ),
     },
     handler: async ({ session_id, action, instructions }) => {
       if (instructions !== undefined && action !== 'compact')
