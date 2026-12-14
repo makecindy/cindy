@@ -806,6 +806,7 @@
     "encryptedContentInvalid": "El cambio de proveedor hizo que el cifrado no estuviera disponible, por lo que esta tarea solo funciona con el proveedor original. Resuélvelo en la computadora (usa “Iniciar nueva tarea desde aquí” para eliminar el contenido cifrado del protocolo y continuar en una nueva tarea).",
     "providerSafetyRefusal": "La política de seguridad del proveedor de modelos bloqueó esta respuesta. Ajusta tu solicitud o cambia de modelo y vuelve a intentarlo.",
     "providerSafetyRefusalWithProvider": "La política de seguridad de {{provider}} bloqueó esta respuesta. Ajusta tu solicitud o cambia de modelo y vuelve a intentarlo.",
+    "claudeSessionOwnerRefused": "Esta tarea se inició con otra cuenta de Claude, así que la cuenta actual no puede continuarla. Tu mensaje no se envió. Vuelve a la cuenta o al ordenador originales para continuar.",
     "switchModelAndRetry": "Cambiar de modelo y reintentar",
     "overloadBusy": "El proveedor de modelos está ocupado temporalmente y sin capacidad disponible. Vuelve a intentarlo más tarde o cambia de modelo.",
     "overloadBusyWithProvider": "{{provider}} está ocupado temporalmente y sin capacidad disponible. Vuelve a intentarlo más tarde o cambia de modelo.",

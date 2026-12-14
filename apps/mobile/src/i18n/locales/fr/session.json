@@ -806,6 +806,7 @@
     "encryptedContentInvalid": "Le changement de fournisseur a rendu le chiffrement indisponible : cette tâche ne fonctionne donc qu'avec le fournisseur d'origine. Réglez ce problème sur l'ordinateur (utilisez « Démarrer une nouvelle tâche à partir d'ici » pour abandonner le contenu chiffré du protocole et continuer dans une nouvelle tâche).",
     "providerSafetyRefusal": "La politique de sécurité du fournisseur de modèles a bloqué cette réponse. Modifiez votre demande ou changez de modèle pour réessayer.",
     "providerSafetyRefusalWithProvider": "La politique de sécurité de {{provider}} a bloqué cette réponse. Modifiez votre demande ou changez de modèle pour réessayer.",
+    "claudeSessionOwnerRefused": "Cette tâche a été commencée avec un autre compte Claude ; le compte actuellement connecté ne peut pas la poursuivre. Votre message n'a pas été envoyé. Revenez au compte ou à l'ordinateur d'origine pour continuer.",
     "switchModelAndRetry": "Changer de modèle et réessayer",
     "overloadBusy": "Le fournisseur de modèles est temporairement saturé et sans capacité disponible. Réessayez plus tard ou changez de modèle.",
     "overloadBusyWithProvider": "{{provider}} est temporairement saturé et sans capacité disponible. Réessayez plus tard ou changez de modèle.",

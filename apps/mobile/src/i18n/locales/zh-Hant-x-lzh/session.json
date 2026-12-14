@@ -800,6 +800,7 @@
     "encryptedContentInvalid": "因易供方致加密不可用，此差事僅能於原供方下使用；請歸電腦端處置（可用「自此另開差事」棄協議加密內容，於新差事中續之）。",
     "providerSafetyRefusal": "模型供方之安策阻此覆。可修所請，或易他模型復試",
     "providerSafetyRefusalWithProvider": "{{provider}} 之安策阻此覆。可修所請，或易他模型復試",
+    "claudeSessionOwnerRefused": "此差事始於他 Claude 帳號，今所登之帳號不可逕續，此信未發。易歸原帳號或原機，乃可續。",
     "switchModelAndRetry": "易模型復試",
     "overloadBusy": "模型供方暫繁，無餘力可承。可少頃再試，或更他型。",
     "overloadBusyWithProvider": "{{provider}} 暫繁，無餘力可承。可少頃再試，或更他型。",

@@ -7,6 +7,7 @@ import {
   isAcpTransientExecutorStepErrorMessage,
   isAcpAccountVerificationRequiredError,
   isAccountUsageLimitReachedText,
+  isClaudeSessionOwnerRefusedError,
   isProviderSafetyRefusalError,
   isTlsCertificateError,
   parseGeminiInputRateLimit,
@@ -68,6 +69,7 @@ export function requiresAgentErrorConfigurationChange(message: string): boolean 
 export function describeNonRetryableAgentError(text: string, reason?: unknown): string | null {
   const companionGuidance = companionModelRequiredGuidance(text);
   if (companionGuidance) return companionGuidance;
+  if (isClaudeSessionOwnerRefusedError(text, reason)) return i18n.t('session.tail.claudeSessionOwnerRefused');
   if (text.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED');
   if (isCodexSharedAuthLinkUnavailableError(text)) return null;
   const authGuidance = describeAgentAuthError(text);

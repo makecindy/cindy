@@ -806,6 +806,7 @@
     "encryptedContentInvalid": "A mudança de fornecedor tornou a encriptação indisponível, pelo que esta tarefa só funciona com o fornecedor original. Resolva a situação no computador (use «Iniciar nova tarefa a partir daqui» para descartar o conteúdo encriptado do protocolo e continuar numa nova tarefa).",
     "providerSafetyRefusal": "A política de segurança do fornecedor de modelos bloqueou esta resposta. Ajusta o pedido ou muda de modelo para tentar novamente.",
     "providerSafetyRefusalWithProvider": "A política de segurança de {{provider}} bloqueou esta resposta. Ajusta o pedido ou muda de modelo para tentar novamente.",
+    "claudeSessionOwnerRefused": "Esta tarefa foi iniciada com outra conta do Claude, por isso a conta atual não pode continuá-la. A mensagem não foi enviada. Volta à conta ou ao computador original para continuar.",
     "switchModelAndRetry": "Mudar de modelo e tentar novamente",
     "overloadBusy": "O fornecedor de modelos está temporariamente sobrecarregado e sem capacidade disponível. Tenta mais tarde ou muda de modelo.",
     "overloadBusyWithProvider": "{{provider}} está temporariamente sobrecarregado e sem capacidade disponível. Tenta mais tarde ou muda de modelo.",

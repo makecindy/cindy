@@ -4,6 +4,7 @@ export const UPSTREAM_SERVER_ERROR_REASON = 'upstream-server-error';
 export const REQUEST_BUDGET_EXCEEDED_REASON = 'request_budget_exceeded';
 export const REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON = 'remote-compact-encrypted-content';
 export const PROVIDER_SAFETY_REFUSAL_REASON = 'provider-safety-refusal';
+export const CLAUDE_SESSION_OWNER_REFUSED_REASON = 'claude-session-owner-refused';
 
 const SAFETY_REFUSAL_CODES = new Set([
   'content_policy_violation',
@@ -121,6 +122,14 @@ export function unwrapUpstreamErrorBody(sample: string): string {
     if (!match || match[0].length === 0) return current;
     current = current.slice(match[0].length).trimStart();
   }
+}
+
+const CLAUDE_SESSION_OWNER_REFUSED_TEXT_RE =
+  /^Nothing was sent: this session can(?:'|’)t continue on your current sign-in\b/i;
+
+export function isClaudeSessionOwnerRefusedError(message: string, reason?: unknown): boolean {
+  return reason === CLAUDE_SESSION_OWNER_REFUSED_REASON
+    || CLAUDE_SESSION_OWNER_REFUSED_TEXT_RE.test(unwrapUpstreamErrorBody(message));
 }
 
 function hasFilteredAzureContentResult(value: unknown): boolean {
@@ -698,6 +707,7 @@ export function isRemoteAgentResumeRejectedError(message: string): boolean {
 export function requiresAgentErrorConfigurationChange(message: string): boolean {
   const code = parseAgentErrorCode(message)?.code;
   return isRemoteAgentResumeRejectedError(message)
+    || isClaudeSessionOwnerRefusedError(message)
     || code === 'REMOTE_LOCAL_ATTACHMENT_UNSUPPORTED'
     || code === 'REMOTE_COMPAT_MODE_UNSUPPORTED'
     || code === 'REMOTE_LOCAL_ONLY_PROVIDER'

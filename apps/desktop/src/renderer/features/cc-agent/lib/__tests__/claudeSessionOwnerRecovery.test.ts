@@ -1,0 +1,160 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Message } from '@/lib/ccAgent.types';
+import type { ChatMessage } from '@/lib/makerChatStore';
+
+const mocks = vi.hoisted(() => ({ list: vi.fn() }));
+
+vi.mock('@/lib/makerTransport', () => ({ listMessagesFor: mocks.list }));
+vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: {} }));
+
+import {
+  buildClaudeUnsentDraft,
+  findClaudeHistoryOrigin,
+  findClaudeUnsentTurn,
+} from '../claudeSessionOwnerRecovery';
+
+const REFUSAL = "Nothing was sent: this session can't continue on your current sign-in. To continue it here, sign in again with the account or API key it began with.";
+
+let clock = 0;
+function row(role: string, content: unknown = 'text'): Message {
+  clock += 1;
+  return {
+    id: `row-${clock}`, clientId: `row-${clock}`, sessionId: 'task', role, content,
+    toolUseId: null, agentMeta: null, createdAt: new Date(clock * 1000).toISOString(),
+  } as Message;
+}
+
+function moved(from: string | null, to: string | null, patch: Record<string, unknown> = {}): Message {
+  return row('agent_switch', {
+    fromAgentKind: 'cc', toAgentKind: 'cc', fromProviderId: `provider-of-${from}`, toProviderId: 'anthropic',
+    fromAgentDeviceId: from, toAgentDeviceId: to, nativeHistory: 'restored', resumed: true, ...patch,
+  });
+}
+
+function serve(oldestFirst: Message[]): void {
+  const newestFirst = [...oldestFirst].reverse();
+  mocks.list.mockImplementation(async (_sessionId: string, opts: { limit: number; before?: string }) => {
+    const start = opts.before ? newestFirst.findIndex((item) => item.id === opts.before) + 1 : 0;
+    return newestFirst.slice(start, start + opts.limit);
+  });
+}
+
+beforeEach(() => {
+  clock = 0;
+  mocks.list.mockReset();
+});
+
+describe('findClaudeHistoryOrigin', () => {
+  it('returns the computer where the Claude history began after several moves', async () => {
+    serve([row('user'), row('assistant'), moved('mini', 'studio'), row('user'), row('assistant'), moved('studio', 'office'), row('user')]);
+    await expect(findClaudeHistoryOrigin('task', 'office')).resolves.toEqual({
+      agentDeviceId: 'mini', providerId: 'provider-of-mini',
+    });
+  });
+
+  it('returns the computer that hosts the task when the history began there', async () => {
+    serve([row('user'), row('assistant'), moved(null, 'office'), row('user')]);
+    await expect(findClaudeHistoryOrigin('task', 'office')).resolves.toMatchObject({ agentDeviceId: null });
+  });
+
+  it.each([
+    ['a move that started a new Claude session', () => moved('laptop', 'studio', { nativeHistory: 'fallback', resumed: false })],
+    ['an engine change that started a new Claude session', () => row('agent_switch', { fromAgentKind: 'codex', toAgentKind: 'cc', resumed: false, fromAgentDeviceId: 'studio' })],
+  ])('starts over at %s', async (_name, restart) => {
+    serve([row('user'), row('assistant'), moved('mini', 'studio'), restart(), row('user'), row('assistant'), moved('studio', 'office')]);
+    await expect(findClaudeHistoryOrigin('task', 'office')).resolves.toMatchObject({ agentDeviceId: 'studio' });
+  });
+
+  it('reads past model-only changes and a Claude session resumed after another engine', async () => {
+    serve([
+      row('assistant'), moved('mini', 'office'), row('assistant'),
+      row('agent_switch', { fromAgentKind: 'cc', toAgentKind: 'cc', modelOnly: true }),
+      row('agent_switch', { fromAgentKind: 'cc', toAgentKind: 'codex', fromAgentDeviceId: 'office' }),
+      row('agent_switch', { fromAgentKind: 'codex', toAgentKind: 'cc', fromAgentDeviceId: 'office', resumed: true }),
+    ]);
+    await expect(findClaudeHistoryOrigin('task', 'office')).resolves.toMatchObject({ agentDeviceId: 'mini' });
+  });
+
+  it('ignores moves copied from the task this one was forked from', async () => {
+    const copied = [row('assistant'), moved('mini', 'office'), row('user'), row('assistant')];
+    const startedAtMs = clock * 1000 + 1;
+    serve([...copied, row('user')]);
+    await expect(findClaudeHistoryOrigin('task', 'office', startedAtMs)).resolves.toBeNull();
+  });
+
+  it('finds an origin that is several pages back', async () => {
+    serve([row('assistant'), moved('mini', 'office'), ...Array.from({ length: 250 }, () => row('assistant'))]);
+    await expect(findClaudeHistoryOrigin('task', 'office')).resolves.toMatchObject({ agentDeviceId: 'mini' });
+    expect(mocks.list).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
+    ['the history never moved', [row('user'), row('assistant')]],
+    ['the history already came back', [moved('office', 'mini'), moved('mini', 'office')]],
+    ['an old record does not name the source computer', [moved('mini', 'office', { fromAgentDeviceId: undefined })]],
+  ])('offers no computer when %s', async (_name, rows) => {
+    serve(rows);
+    await expect(findClaudeHistoryOrigin('task', 'office')).resolves.toBeNull();
+  });
+
+  it('offers no computer when the beginning of the history is out of reach', async () => {
+    mocks.list.mockImplementation(async () => [moved('mini', 'office')]);
+    await expect(findClaudeHistoryOrigin('task', 'office')).resolves.toBeNull();
+  });
+});
+
+const chat = (clientId: string, role: ChatMessage['role'], content = clientId, patch: Partial<ChatMessage> = {}): ChatMessage =>
+  ({ clientId, role, content, ...patch });
+const refused = (clientId: string) => chat(clientId, 'error', REFUSAL);
+
+describe('findClaudeUnsentTurn', () => {
+  it('collects every message refused since the last reply and starts the copy before the first one', () => {
+    const turn = findClaudeUnsentTurn([
+      chat('u1', 'user'), chat('a1', 'assistant'),
+      chat('switch', 'assistant', '', { systemCardType: 'agent-switch' }),
+      chat('u2', 'user'), refused('e2'),
+      chat('auto', 'user', '', { isSyntheticTrigger: true }), refused('e3'),
+      chat('u3', 'user'),
+    ]);
+    expect(turn?.messageClientId).toBe('u2');
+    expect(turn?.unsent.map((message) => message.clientId)).toEqual(['u2', 'u3']);
+  });
+
+  it('copies from the last reply when only an automatic continuation was refused', () => {
+    const turn = findClaudeUnsentTurn([
+      chat('u1', 'user'), chat('a1', 'assistant'), chat('auto', 'user', '', { isSyntheticTrigger: true }), refused('e1'),
+    ]);
+    expect(turn).toEqual({ messageClientId: 'a1', unsent: [] });
+  });
+
+  it('does not treat a message that failed for another reason as unsent', () => {
+    const turn = findClaudeUnsentTurn([
+      chat('a1', 'assistant'), chat('u1', 'user'), chat('e1', 'error', 'API Error: 500'), chat('u2', 'user'), refused('e2'),
+    ]);
+    expect(turn?.unsent.map((message) => message.clientId)).toEqual(['u2']);
+  });
+
+  it.each([
+    ['no reply came before it', [chat('u1', 'user'), refused('e1')]],
+    ['it is still being saved', [chat('a1', 'assistant'), chat('u1', 'user', 'u1', { isPendingPersist: true })]],
+  ])('offers no copy when %s', (_name, messages) => {
+    expect(findClaudeUnsentTurn(messages)).toBeNull();
+  });
+});
+
+describe('buildClaudeUnsentDraft', () => {
+  it('keeps the text in order together with the attachments', () => {
+    const draft = buildClaudeUnsentDraft([
+      chat('u1', 'user', 'first\nline two'),
+      chat('u2', 'user', 'second', { files: [{ name: 'notes.txt', path: '/work/notes.txt' }] }),
+    ]);
+    const text = JSON.stringify(draft.document);
+    expect(text.indexOf('first')).toBeLessThan(text.indexOf('second'));
+    expect(text).toContain('line two');
+    expect(draft.attachments).toMatchObject([{ name: 'notes.txt', path: '/work/notes.txt' }]);
+  });
+
+  it('leaves the input box empty when nothing is waiting to be sent', () => {
+    expect(buildClaudeUnsentDraft([])).toEqual({ document: null, attachments: [] });
+  });
+});

@@ -8,6 +8,8 @@ import {
   extractProviderSafetyRefusalCategory,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isCindyGatewayProxyTokenInvalidError,
+  CLAUDE_SESSION_OWNER_REFUSED_REASON,
+  isClaudeSessionOwnerRefusedError,
   isProviderSafetyRefusalError,
   isSafetyRefusalStopReason,
   PROVIDER_SAFETY_REFUSAL_REASON,
@@ -71,6 +73,7 @@ export interface TurnState {
     usageLimit?: boolean;
     modelAccessDenied?: boolean;
     safetyRefusal?: boolean;
+    sessionOwnerRefused?: boolean;
     refusalCategory?: string;
     retryAttempt?: number;
     maxRetries?: number;
@@ -1367,6 +1370,12 @@ function recordRootEmittedText(ctx: TranslateContext, text: string, parentToolUs
   ctx.turn.uiEmittedText += text;
 }
 
+function isSessionOwnerRefusal(msg: { api_error?: unknown; api_error_params?: unknown }): boolean {
+  const refusal = (msg.api_error_params as { refusal?: unknown } | null | undefined)?.refusal;
+  return msg.api_error === 'stored_login_refused'
+    && typeof refusal === 'string' && refusal.startsWith('session_owner');
+}
+
 function handleAssistant(
   msg: {
     message?: {
@@ -1375,6 +1384,8 @@ function handleAssistant(
       stop_details?: { type?: string; category?: string | null; explanation?: string | null } | null;
     };
     error?: string;
+    api_error?: unknown;
+    api_error_params?: unknown;
     parent_tool_use_id?: string | null;
   },
   queue: EventQueue,
@@ -1419,6 +1430,7 @@ function handleAssistant(
     const previousApiError: Partial<NonNullable<TurnState['pendingApiError']>> = { ...ctx.turn.pendingApiError };
     delete previousApiError.safetyRefusal;
     delete previousApiError.refusalCategory;
+    delete previousApiError.sessionOwnerRefused;
     ctx.turn.pendingApiError = {
       ...previousApiError,
       message: redactSensitiveText(errorMessage),
@@ -1426,6 +1438,8 @@ function handleAssistant(
       agentMeta: assistantMeta,
       modelAccessDenied: !safetyRefusal && isModelAccessDenied(errorMessage, errorSignals.errorStatus),
       ...(safetyRefusal ? { safetyRefusal: true } : {}),
+      ...(isSessionOwnerRefusal(msg) || isClaudeSessionOwnerRefusedError(errorMessage)
+        ? { sessionOwnerRefused: true } : {}),
       ...(refusalCategory ? { refusalCategory } : {}),
       ...(errorSignals.errorStatus !== undefined
         ? { errorStatus: errorSignals.errorStatus }
@@ -2440,14 +2454,16 @@ function handleResult(
           reason: PROVIDER_SAFETY_REFUSAL_REASON,
           ...(refusalCategory ? { refusalCategory } : {}),
         }
-      : isContextOverflowTurn
-        ? { reason: CONTEXT_OVERFLOW_REASON }
-        : isCindyGatewayProxyTokenInvalidError({
-              providerId: ctx.getProviderId?.() ?? null,
-              message: [errorMessage, errDetail, pendingApiError?.message].filter(Boolean).join('\n'),
-            })
-          ? { reason: GATEWAY_PROXY_TOKEN_INVALID_REASON }
-          : {};
+      : pendingApiError?.sessionOwnerRefused === true || isClaudeSessionOwnerRefusedError(rawResult)
+        ? { reason: CLAUDE_SESSION_OWNER_REFUSED_REASON }
+        : isContextOverflowTurn
+          ? { reason: CONTEXT_OVERFLOW_REASON }
+          : isCindyGatewayProxyTokenInvalidError({
+                providerId: ctx.getProviderId?.() ?? null,
+                message: [errorMessage, errDetail, pendingApiError?.message].filter(Boolean).join('\n'),
+              })
+            ? { reason: GATEWAY_PROXY_TOKEN_INVALID_REASON }
+            : {};
     queue.push({
       type: 'error',
       data: pendingApiError
