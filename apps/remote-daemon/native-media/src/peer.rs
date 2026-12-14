@@ -24,6 +24,7 @@ use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::interceptor::registry::Registry;
 use webrtc::media::Sample;
 use webrtc::peer_connection::configuration::RTCConfiguration;
+use webrtc::peer_connection::policy::ice_transport_policy::RTCIceTransportPolicy;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::peer_connection::policy::bundle_policy::RTCBundlePolicy;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
@@ -172,6 +173,7 @@ impl MediaHost {
         attempt_id: Option<String>,
         sdp: String,
         ice_servers: Vec<IceServerConfig>,
+        relay_only: bool,
         settings: VideoSettings,
         cursor_overlay: bool,
         background: bool,
@@ -215,6 +217,11 @@ impl MediaHost {
 
         let config = RTCConfiguration {
             ice_servers: rtc_ice_servers,
+            ice_transport_policy: if relay_only {
+                RTCIceTransportPolicy::Relay
+            } else {
+                RTCIceTransportPolicy::All
+            },
             bundle_policy: RTCBundlePolicy::MaxBundle,
             ..Default::default()
         };
@@ -1277,6 +1284,7 @@ mod tests {
                 None,
                 offer_sdp,
                 vec![],
+                false,
                 VideoSettings {
                     fps: 15,
                     quality: "saver".to_string(),
