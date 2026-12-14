@@ -46,9 +46,11 @@ class CindyWindowLayoutModule : Module() {
   private val powerSaveReceiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
       val activity = appContext.currentActivity ?: return
-      AndroidFrameRateHelper.applyToActivity(activity)
-      extraWindows.keys.toList().forEach { AndroidFrameRateHelper.applyToWindow(activity, it) }
-      AndroidFrameRateHelper.boostExtraWindows(activity, retries = 0)
+      runCatching {
+        AndroidFrameRateHelper.applyToActivity(activity)
+        extraWindows.keys.toList().forEach { AndroidFrameRateHelper.applyToWindow(activity, it) }
+        AndroidFrameRateHelper.boostExtraWindows(activity, retries = 0)
+      }
     }
   }
 
@@ -75,7 +77,7 @@ class CindyWindowLayoutModule : Module() {
       }
     }
     Function("boostWindowFrameRate") {
-      val activity = appContext.currentActivity ?: return@Function
+      val activity = appContext.currentActivity ?: return@Function Unit
       activity.runOnUiThread { AndroidFrameRateHelper.boostExtraWindows(activity) }
     }
     View(CindyWindowLayoutView::class) {
