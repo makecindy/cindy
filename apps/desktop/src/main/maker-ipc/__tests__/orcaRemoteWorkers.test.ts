@@ -178,6 +178,23 @@ describe('execution devices', () => {
     } finally { workers.stop(); }
   });
 
+  it('only requests a catalog snapshot after the execution computer declares support', async () => {
+    let supported = false;
+    const result = { agentDeviceId: null, codex: [] };
+    const { workers, remoteInvoke } = setup({ handle: (_device, channel) =>
+      channel === 'maker:orca:remote-worker:caps'
+        ? ok({ version: 1, ...(supported ? { modelCatalogSnapshot: true } : {}) })
+        : ok(result) });
+    const request = { agentDeviceId: null, snapshotOnly: true, omitLocations: true } as const;
+    try {
+      await expect(workers.readModels('mac-mini', request)).rejects.toThrow(/UNSUPPORTED_CAPABILITY/);
+      expect(remoteInvoke.mock.calls.map(([, channel]) => channel)).toEqual(['maker:orca:remote-worker:caps']);
+      supported = true;
+      await expect(workers.readModels('mac-mini', request)).resolves.toEqual(result);
+      expect(remoteInvoke).toHaveBeenLastCalledWith('mac-mini', 'maker:orca:remote-worker:models', [request]);
+    } finally { workers.stop(); }
+  });
+
   it('refuses a legacy catalog that ignores a requested shared model source', async () => {
     const { workers, remoteInvoke } = setup({ handle: (_device, channel) =>
       channel === 'maker:orca:remote-worker:models' ? ok({ codex: [] }) : undefined });

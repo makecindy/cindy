@@ -98,10 +98,22 @@ function hasJustification(lines, line, marker) {
   return false;
 }
 
-function countModuleResets(code, lines) {
+function createScanInput(text) {
+  const code = stripComments(text);
+  let lines;
+  let source;
+  return {
+    code,
+    get lines() { return lines ??= text.split(/\r?\n/); },
+    get ts() { return typescript ??= requireDesktop('typescript'); },
+    get source() { return source ??= parseTestSource(this.ts, code); },
+  };
+}
+
+function countModuleResets(input) {
+  const { code } = input;
   if (!/\bresetModules\b/.test(code)) return 0;
-  const ts = typescript ??= requireDesktop('typescript');
-  const source = parseTestSource(ts, code);
+  const { ts, source } = input;
   const nodeScopes = new WeakMap();
   const calls = [];
   const writes = new Map();
@@ -252,7 +264,7 @@ function countModuleResets(code, lines) {
     } else visitFunction(resolveHelper(hook));
   }
   return [...resets.keys()].filter(index => perTest.has(index)
-    || !hasJustification(lines, lineOf(code, index), 'reset-modules')).length;
+    || !hasJustification(input.lines, lineOf(code, index), 'reset-modules')).length;
 }
 
 function maskStrings(source) {
@@ -285,10 +297,10 @@ function maskStrings(source) {
   return out;
 }
 
-function staticWaitCalls(code) {
+function staticWaitCalls(input) {
+  const { code } = input;
   if (!/\bsetTimeout\b|\b(?:sleep|delay|wait|waitMs|pause)\s*\(|(?:node:)?timers\/promises/.test(code)) return [];
-  const ts = typescript ??= requireDesktop('typescript');
-  const source = parseTestSource(ts, code);
+  const { ts, source } = input;
   const nodeScopes = new WeakMap();
   const calls = [];
   const promiseTimerNames = new Set();
@@ -529,9 +541,7 @@ function resolveObjectLiteralProperty(ts, objectLiteral, keyName, unwrapExpr) {
   return state;
 }
 
-function timerScopes(code, timerEvents) {
-  const ts = typescript ??= requireDesktop('typescript');
-  const source = parseTestSource(ts, code);
+function timerScopes({ ts, source }, timerEvents) {
   const scopes = [];
   const nodeScopes = new WeakMap();
   const callbackKinds = new WeakMap();
@@ -809,17 +819,20 @@ function timerStateAt(index, timerEvents, scopes) {
   return fake;
 }
 
-function countRealWaits(code, lines, sourceCode = code) {
+function countRealWaits(input) {
   const timerEvents = [];
-  const scopes = /\buse(?:Fake|Real)Timers\b/.test(sourceCode) ? timerScopes(sourceCode, timerEvents) : [];
+  let scopes;
+  let executableCode;
   let realWaits = 0;
   let shortRealWaits = 0;
-  const waits = staticWaitCalls(sourceCode).sort((a, b) => a.index - b.index);
+  const waits = staticWaitCalls(input).sort((a, b) => a.index - b.index);
   for (const wait of waits) {
-    if (timerStateAt(wait.clockIndex ?? wait.index, timerEvents, scopes)) continue;
     if (wait.duration < SHORT_REAL_WAIT_MIN_MS) continue;
-    const line = lineOf(code, wait.index);
-    if (hasJustification(lines, line, 'real-wait')) continue;
+    scopes ??= /\buse(?:Fake|Real)Timers\b/.test(input.code) ? timerScopes(input, timerEvents) : [];
+    if (timerStateAt(wait.clockIndex ?? wait.index, timerEvents, scopes)) continue;
+    executableCode ??= maskStrings(input.code);
+    const line = lineOf(executableCode, wait.index);
+    if (hasJustification(input.lines, line, 'real-wait')) continue;
     if (wait.duration >= REAL_WAIT_MIN_MS) realWaits += 1;
     else shortRealWaits += 1;
   }
@@ -829,10 +842,10 @@ function countRealWaits(code, lines, sourceCode = code) {
 const STAT_METHODS = /^(?:l?stat|fstat)(?:Sync)?$/;
 const PROMISE_STAT_METHODS = /^(?:l?stat|fstat)$/;
 
-function countNonBigintInodes(sourceCode) {
+function countNonBigintInodes(input) {
+  const { code: sourceCode } = input;
   if (!/\bino\b/.test(sourceCode) || !/\b(?:l?stat|fstat)(?:Sync)?\b/.test(sourceCode)) return 0;
-  const ts = typescript ??= requireDesktop('typescript');
-  const source = parseTestSource(ts, sourceCode);
+  const { ts, source } = input;
   const scopes = new WeakMap();
   const calls = [];
   const propertyAccesses = [];
@@ -1149,9 +1162,7 @@ const SOURCE_EXT = new RegExp('\\.' + SOURCE_EXTENSION + '$', 'i');
 const SOURCE_LITERAL = new RegExp('\\.' + SOURCE_EXTENSION + '[\'"]', 'i');
 const REPO_ANCHOR = /__dirname|import\.meta\.(?:url|dirname)|process\.cwd\s*\(\s*\)|\b(?:REPO_ROOT|repoRoot|desktopRoot)\b/;
 
-function findRepoAnchorNames(code) {
-  const ts = typescript ??= requireDesktop('typescript');
-  const source = parseTestSource(ts, code);
+function findRepoAnchorNames({ ts, source }) {
   const declarations = [];
   const collect = node => {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
@@ -1192,9 +1203,7 @@ function hasRepoAnchor(text, anchorNames = new Set()) {
   return (text.match(/\b[A-Za-z_$][\w$]*\b/g) ?? []).some(identifier => anchorNames.has(identifier));
 }
 
-function normalizeSourceReads(code) {
-  const ts = typescript ??= requireDesktop('typescript');
-  const source = parseTestSource(ts, code);
+function normalizeSourceReads({ ts, source, code }) {
   const scopes = new WeakMap();
   const calls = [];
   const writes = new Map();
@@ -1364,7 +1373,7 @@ function normalizeSourceReads(code) {
     ts.forEachChild(node, collectLiterals);
   }
   collectLiterals(normalizedSource);
-  return { code, literals };
+  return { ts, source: normalizedSource, code, literals };
 }
 
 function findEnclosingReadCall(code, index, pattern = /\breadFile(?:Sync)?\s*\(/g) {
@@ -1437,9 +1446,7 @@ function isSourcePathLiteral(code, match, sourceReadHelpers = new Set(), anchorN
   return callStart >= 0 && (value.startsWith('./') || value.startsWith('../'));
 }
 
-function executedSourcePaths(code) {
-  const ts = typescript ??= requireDesktop('typescript');
-  const source = parseTestSource(ts, code);
+function executedSourcePaths({ ts, source, code }) {
   const scopes = new WeakMap();
   const reads = [];
   const calls = [];
@@ -1607,18 +1614,16 @@ function executedSourcePaths(code) {
 }
 
 export function scanTestSource(source, { isGuard = false } = {}) {
-  const code = stripComments(source);
-  const lines = source.split(/\r?\n/);
-  const executableCode = maskStrings(code);
-  const resetModules = countModuleResets(code, lines);
-  const { realWaits, shortRealWaits } = countRealWaits(executableCode, lines, code);
-  const nonBigintInode = countNonBigintInodes(code);
+  const input = createScanInput(source);
+  const resetModules = countModuleResets(input);
+  const { realWaits, shortRealWaits } = countRealWaits(input);
+  const nonBigintInode = countNonBigintInodes(input);
   let sourceReads = 0;
-  if (!isGuard && /\breadFile(?:Sync)?\b|\?raw/.test(code)) {
-    const normalized = normalizeSourceReads(code);
+  if (!isGuard && /\breadFile(?:Sync)?\b|\?raw/.test(input.code)) {
+    const normalized = normalizeSourceReads(input);
     const sourceReadHelpers = findSourceReadHelpers(normalized.code);
-    const anchorNames = findRepoAnchorNames(normalized.code);
-    const executablePaths = /\bFunction\b|\brunIn(?:New)?Context\b/.test(normalized.code) ? executedSourcePaths(normalized.code) : new Set();
+    const anchorNames = findRepoAnchorNames(normalized);
+    const executablePaths = /\bFunction\b|\brunIn(?:New)?Context\b/.test(normalized.code) ? executedSourcePaths(normalized) : new Set();
     for (const match of normalized.literals) {
       if (executablePaths.has(match.index)) continue;
       if (match[2].endsWith('?raw') || isSourcePathLiteral(normalized.code, match, sourceReadHelpers, anchorNames)) sourceReads += 1;

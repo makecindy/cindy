@@ -88,6 +88,41 @@ it('reopens the saved directory even when its tree was collapsed before handoff'
   reopened.unmount();
 });
 
+it.each([
+  { form: 'NFD', filename: '资料 (cafe\u0301).TXT', query: 'CAFÉ' },
+  { form: 'NFC', filename: '资料 (café).TXT', query: 'CAFE\u0301' },
+])('filters the current directory across Unicode forms and opens the original $form path', async ({ form, filename, query }) => {
+  const plain = '资料 (cafe).TXT';
+  const entries = [plain, filename].map(name => ({ name, relPath: name, type: 'file', size: 4, mtimeMs: 1 }));
+  const readFile = vi.fn(async () => ({
+    ok: true, data: { relPath: filename, content: 'text', size: 4, mtimeMs: 1, truncated: false },
+  }));
+  vi.stubGlobal('electronAPI', {
+    fileBrowser: { listDir: async () => entries, readFile, onEvent: () => () => {}, startWatch: vi.fn(), stopWatch: vi.fn() },
+    search: { onEvent: () => () => {} },
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(600);
+  const save = vi.fn();
+  let view: ReturnType<typeof mountBrowser> | undefined;
+  try {
+    view = mountBrowser(`/unicode-${form}`, { selectedFilePath: null }, save);
+    await view.findByText(filename);
+    const input = view.getByPlaceholderText(i18n.t('ccAgent.workdirBrowse.filterDirectory'));
+    fireEvent.change(input, { target: { value: 'cafe' } });
+    expect(view.queryByText(filename)).toBeNull();
+    expect(view.getByText(plain)).toBeTruthy();
+    fireEvent.change(input, { target: { value: query } });
+    expect(view.queryByText(plain)).toBeNull();
+    fireEvent.click(view.getByText(filename));
+    await waitFor(() => expect(readFile).toHaveBeenCalledWith(expect.objectContaining({ relPath: filename })));
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ selectedFilePath: filename }));
+  } finally {
+    view?.unmount();
+    height.mockRestore();
+  }
+});
+
 it('restores the selected HTML view after the preview must be recreated', async () => {
   vi.stubGlobal('electronAPI', {
     fileBrowser: {
@@ -100,14 +135,14 @@ it('restores the selected HTML view after the preview must be recreated', async 
   const save = vi.fn();
   const view = mountBrowser('/html-mode', { selectedFilePath: 'draft.html' }, save);
   fireEvent.click(await view.findByRole('button', { name: i18n.t('ccAgent.workdirBrowse.previewFile') }));
-  await waitFor(() => expect(view.container.querySelector('webview')?.getAttribute('src')).toContain('draft.html'));
+  await waitFor(() => expect(document.querySelector('webview')?.getAttribute('src')).toContain('draft.html'));
   view.unmount();
   const hydrate = getTabKind('file-browser')!.hydrateState!;
   const saved = hydrate(JSON.parse(JSON.stringify(save.mock.lastCall![0]))) as FileBrowserState;
   const reopened = mountBrowser('/html-mode', saved, save);
-  await waitFor(() => expect(reopened.container.querySelector('webview')?.getAttribute('src')).toContain('draft.html'));
+  await waitFor(() => expect(document.querySelector('webview')?.getAttribute('src')).toContain('draft.html'));
   fireEvent.click(reopened.getByRole('button', { name: i18n.t('chat.markdownRenderer.viewSourceFile') }));
-  expect(reopened.container.querySelector('webview')).toBeNull();
+  expect(document.querySelector('webview')).toBeNull();
   expect(hydrate(save.mock.lastCall![0])).not.toHaveProperty('previewHtmlPath');
   reopened.unmount();
 });
@@ -132,7 +167,7 @@ it('pauses remote directory reads while the sidebar preview is hidden', async ()
   expect(listDir).not.toHaveBeenCalled();
   view.rerender(<FileBrowserBody ctx={ctx} state={state} active />);
   await waitFor(() => expect(listDir).toHaveBeenCalledTimes(1));
-  const guest = view.container.querySelector('webview');
+  const guest = document.querySelector('webview');
   expect(guest).not.toBeNull();
   view.rerender(<FileBrowserBody ctx={ctx} state={state} active shellVisible={false} />);
   listDir.mockClear();
@@ -144,7 +179,7 @@ it('pauses remote directory reads while the sidebar preview is hidden', async ()
   expect(listDir).not.toHaveBeenCalled();
   view.rerender(<FileBrowserBody ctx={ctx} state={state} active />);
   await waitFor(() => expect(listDir).toHaveBeenCalledTimes(1));
-  expect(view.container.querySelector('webview')).toBe(guest);
+  expect(document.querySelector('webview')).toBe(guest);
   view.unmount();
 });
 

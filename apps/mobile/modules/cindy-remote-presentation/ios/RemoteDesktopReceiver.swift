@@ -490,6 +490,11 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
         self.replyToViewChallenge()
       } else if message["type"] as? String == "cursor", UIApplication.shared.applicationState == .active {
         self.post("nativeCursor", ["cursor": message["cursor"] ?? NSNull()])
+      } else if message["type"] as? String == "windowDisplay",
+                UIApplication.shared.applicationState == .active,
+                let id = message["id"] as? String, id.utf8.count <= 64,
+                let serial = message["serial"] as? Int {
+        self.post("windowDisplay", ["id": id, "serial": serial])
       } else if message["type"] as? String == "reply",
                 let id = message["id"] as? String, !id.isEmpty, id.utf8.count <= 64 {
         var reply: [String: Any] = ["id": id, "ok": message["ok"] as? Bool == true]

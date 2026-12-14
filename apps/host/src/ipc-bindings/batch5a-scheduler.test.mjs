@@ -558,6 +558,26 @@ test('maker-schedule: real scheduler and SQLite serve CRUD, runs and unread chan
   h.assertNoResultMismatch();
 });
 
+test('maker-schedule: only the negotiated sidebar contract exposes blocked check details', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createBatch5aHarness(t);
+  const created = await h.invoke('maker:schedule:create', CREATE_INPUT);
+  const channel = 'maker:schedule:list-sidebar-index-runs';
+  const precheckContext = { script: 'check.cjs', code: 'HTTP 404', failures: 3 };
+  const hook = { status: 'failed', decision: 'block', exitCode: 1, precheckContext };
+  h.sqlite.prepare(
+    'INSERT INTO schedule_runs (id, schedule_id, fired_at, status, cost_attribution, pre_run_hook_result) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run('blocked', created.id, Date.now(), 'failed', 'unavailable', JSON.stringify(hook));
+
+  const current = await h.invoke(channel);
+  assert.equal(current.runs[0].preRunBlocked, true);
+  assert.deepEqual(current.runs[0].precheckContext, precheckContext);
+  const legacy = await h.invokeRaw(channel, []);
+  assert.equal(legacy.status, 200);
+  assert.equal(Object.hasOwn(legacy.body.result.runs[0], 'precheckContext'), false);
+  assert.deepEqual(current, { ...legacy.body.result, runs: [{ ...legacy.body.result.runs[0], precheckContext }] });
+  h.assertNoResultMismatch();
+});
+
 test('maker-schedule: runtime reads and pushes both preserve the existing wire shape during a precheck', { timeout: TEST_TIMEOUT_MS }, async t => {
   const started = Promise.withResolvers();
   const release = Promise.withResolvers();
@@ -1474,4 +1494,43 @@ test('maker-schedule: delete never clears unread history before its decision is 
   assert.deepEqual(unread(), { readAt: null }, 'a refused delete must not clear the unread badge');
   assert.equal(production.countSchedules(), 1);
   production.setHeld(false);
+});
+
+test('maker-schedule: remote run-now returns runId on durable acceptance while execution continues in background', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const production = await createProductionSchedulerHarness(t);
+  const localOps = production.runtime.localWriteOperations;
+  const remoteOps = production.runtime.operations;
+  const created = await localOps['maker:schedule:create']({
+    ...GUARDED_CREATE_INPUT, workingDir: production.profileDir, manual: true,
+  });
+
+  const scheduler = production.runtime.mcp.getScheduler();
+  const fireEntered = Promise.withResolvers();
+  const releaseFire = Promise.withResolvers();
+  const completed = Promise.withResolvers();
+  scheduler.once('completed', event => completed.resolve(event));
+  scheduler.runner = {
+    async fire() {
+      fireEntered.resolve();
+      await releaseFire.promise;
+      return { sessionId: '', resultText: 'remote-done' };
+    },
+  };
+
+  await assert.rejects(
+    () => remoteOps['maker:schedule:run-now']('missing-schedule'),
+    error => error.code === 'NOT_FOUND',
+  );
+
+  const accepted = await remoteOps['maker:schedule:run-now'](created.id);
+  assert.equal(typeof accepted.runId, 'string');
+  assert.deepEqual(runStatuses(production, created.id), ['running']);
+  assert.equal(await remoteOps['maker:schedule:get-inflight-count'](created.id), 1);
+
+  await fireEntered.promise;
+  releaseFire.resolve();
+  const finished = await completed.promise;
+  assert.equal(finished.runId, accepted.runId);
+  assert.deepEqual(runStatuses(production, created.id), ['success']);
+  assert.equal(await remoteOps['maker:schedule:get-inflight-count'](created.id), 0);
 });

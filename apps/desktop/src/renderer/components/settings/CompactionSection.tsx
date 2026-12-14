@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Switch } from '@/components/ui/switch';
@@ -40,13 +40,32 @@ function CodexCompactionCard() {
     }
   };
   return (
+    <CodexCompactionCardView
+      enabled={state?.enabled ?? true}
+      isCustomized={state?.isCustomized ?? false}
+      disabled={pending || !state}
+      onChange={value => void save(value)}
+      onReset={() => void save(null)}
+    />
+  );
+}
+
+export function CodexCompactionCardView({ enabled, isCustomized, disabled, onChange, onReset }: {
+  enabled: boolean;
+  isCustomized: boolean;
+  disabled: boolean;
+  onChange(next: boolean): void;
+  onReset(): void;
+}) {
+  const { t } = useTranslation();
+  return (
     <SettingsCard>
       <SettingsField title={t(personalizationSettings.codexCompaction.titleKey)}
         hint={t(personalizationSettings.codexCompaction.descriptionKey)}
         action={<>
-          <DefaultOverrideControls isCustomized={state?.isCustomized ?? false} disabled={pending || !state} onReset={() => void save(null)} />
-          <Switch data-setting-id={personalizationSettings.codexCompaction.id} checked={state?.enabled ?? true} disabled={pending || !state}
-            onCheckedChange={value => void save(value)} aria-label={t('settings.compaction.codex.label')} />
+          <DefaultOverrideControls isCustomized={isCustomized} disabled={disabled} onReset={onReset} />
+          <Switch data-setting-id={personalizationSettings.codexCompaction.id} checked={enabled} disabled={disabled}
+            onCheckedChange={onChange} aria-label={t('settings.compaction.codex.label')} />
         </>}
       >
         <p className={SETTINGS_HINT}>{t('settings.compaction.codex.hint')}</p>
@@ -55,11 +74,19 @@ function CodexCompactionCard() {
   );
 }
 
-export function CompactionSection() {
+export function CompactionSectionView({ headingStatus, children }: { headingStatus?: ReactNode; children: ReactNode }) {
   const { t } = useTranslation();
   return (
-    <SettingsSection title={t('settings.compaction.title')}>
-      <CodexCompactionCard />
+    <SettingsSection title={t('settings.compaction.title')} action={headingStatus}>
+      {children}
     </SettingsSection>
+  );
+}
+
+export function CompactionSection() {
+  return (
+    <CompactionSectionView>
+      <CodexCompactionCard />
+    </CompactionSectionView>
   );
 }

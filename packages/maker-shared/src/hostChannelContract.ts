@@ -114,7 +114,25 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'notification:clear-session-attention',
     webPath: 'notification.clearSessionAttention',
     hostPath: '/api/notifications/clear-session-attention',
-    body: ([sessionId, intent]) => ({ sessionId, intent }),
+    body: ([sessionId, intent, expectedCompletionToken]) => ({
+      sessionId,
+      intent,
+      ...(typeof expectedCompletionToken === 'string' && expectedCompletionToken
+        ? { expectedCompletionToken }
+        : {}),
+    }),
+  },
+  {
+    desktopChannel: 'notification:mark-session-unread',
+    webPath: 'notification.markSessionUnread',
+    hostPath: '/api/notifications/mark-session-unread',
+    body: ([sessionId]) => ({ sessionId }),
+  },
+  {
+    desktopChannel: 'notification:list-manual-unread',
+    webPath: 'notification.listManualUnread',
+    hostPath: '/api/notifications/list-manual-unread',
+    body: () => null,
   },
   {
     desktopChannel: 'maker:discard-provisional-session',
@@ -714,6 +732,39 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     webPath: 'modelGroups.decisions',
     hostPath: '/api/model-groups/decisions',
     body: () => ({}),
+  },
+
+  {
+    desktopChannel: 'model-groups:alignment-plan',
+    webPath: 'modelGroups.alignmentPlan',
+    hostPath: '/api/model-groups/alignment-plan',
+    body: ([request]) => request ?? {},
+    trustedRenderer: true,
+    ownerBound: true,
+  },
+  {
+    desktopChannel: 'model-groups:alignment-apply',
+    webPath: 'modelGroups.alignmentApply',
+    hostPath: '/api/model-groups/alignment-apply',
+    body: ([request]) => request ?? {},
+    trustedRenderer: true,
+    ownerBound: true,
+  },
+  {
+    desktopChannel: 'model-groups:alignment-undo',
+    webPath: 'modelGroups.alignmentUndo',
+    hostPath: '/api/model-groups/alignment-undo',
+    body: ([request]) => request ?? {},
+    trustedRenderer: true,
+    ownerBound: true,
+  },
+  {
+    desktopChannel: 'model-groups:alignment-pending',
+    webPath: 'modelGroups.alignmentPending',
+    hostPath: '/api/model-groups/alignment-pending',
+    body: ([request]) => request ?? {},
+    trustedRenderer: true,
+    ownerBound: true,
   },
 
   {

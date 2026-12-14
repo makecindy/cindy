@@ -1,3 +1,4 @@
+import { onDemandWorktreeRequest } from '@cindy/maker-shared/worktree-paths';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -5,7 +6,8 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { worktreeCreationStore } from '@/lib/worktreeCreationStore';
 import { shouldApplyControlledDraftMirror } from '../draftModelPending';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetDesktopRemoteOutboxForTest } from '@/lib/desktopRemoteOutbox';
 import { Schema } from '@tiptap/pm/model';
 import { EditorState } from '@tiptap/pm/state';
 import {
@@ -61,7 +63,7 @@ import { filterHealthyDraftProviders, resolveDraftProviderForModel } from '../..
 import type { GhostStartTaskRouteResult } from '../../../../shared/ghost';
 import { pluginEngineHostRoutedProviderId } from '../../../../shared/pluginEngines';
 import { sshModel, sshNativeCodexProvider } from './sshModelFixtures';
-import type { ModelGroupResolveResult, ModelGroupsConfig } from '../../../../shared/modelGroups';
+import { isBelowReserveUnavailable, type ModelGroupResolveResult, type ModelGroupsConfig } from '../../../../shared/modelGroups';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import {
   buildTaskCreationPreview,
@@ -89,6 +91,8 @@ const remoteProjectsStore = vi.hoisted(() => ({
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({ getSessionDeviceId: vi.fn(), remoteProjectsStore }));
 vi.mock('@/lib/sessionStartingStore', () => ({ markSessionStarting: vi.fn() }));
+
+beforeEach(() => resetDesktopRemoteOutboxForTest());
 
 const source = ts.createSourceFile('NewMakerDraftRoute.tsx', readFileSync(
   resolve(__dirname, '../NewMakerDraftRoute.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -305,6 +309,7 @@ async function submit(options: {
   directoryFails?: boolean;
   selectedSlashCommand?: UnifiedCommand;
   createFailure?: boolean;
+  outboxWriteFailure?: boolean;
   goalRejected?: boolean;
   sourceBranch?: string;
   defaultSourceBranch?: string;
@@ -326,6 +331,7 @@ async function submit(options: {
   rememberedPluginEngineDeviceId?: string;
   localAlternate?: boolean | AlternateDraftModel['recentScope'];
   presetEffort?: Effort;
+  untouchedDraft?: boolean;
   effort?: Effort;
   submittedEffort?: Effort;
   permissionModeOverride?: PermissionMode;
@@ -371,6 +377,7 @@ async function submit(options: {
   slashCommandRanges?: Array<{ start: number; end: number }>;
   worktree?: {
     enabled: boolean;
+    onDemand?: boolean;
     sourceBranch: string;
     sparseProfile?: string | null;
     confirmedIneligible?: boolean | null;
@@ -500,6 +507,7 @@ async function submit(options: {
   });
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
   vi.stubGlobal('window', { electronAPI: {
+    remoteOutbox: { list: async () => [], upsert: async () => { if (options.outboxWriteFailure) throw new Error('ENOSPC'); }, remove: async () => {}, removeSession: async () => {} },
     hostClientMode: options.hostClientMode,
     worktreeDetectCwd: detectCwd,
     deviceLink: { invoke: invokeRemote },
@@ -604,7 +612,7 @@ async function submit(options: {
     resolveDraftPluginSourceRoute,
     routeTaskEffortRef: { current: options.routeTaskEffort ?? null },
     setRouteTaskEffort: vi.fn(),
-    isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup: vi.fn(async () => options.resolveDraftModelGroupImpl ? options.resolveDraftModelGroupImpl() : (options.modelGroupRoute ?? null)), writeModelGroupRouteNote: noop,
+    isBelowReserveUnavailable, isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup: vi.fn(async () => options.resolveDraftModelGroupImpl ? options.resolveDraftModelGroupImpl() : (options.modelGroupRoute ?? null)), writeModelGroupRouteNote: noop,
     bindModelGroupSession: vi.fn(), commitModelGroupDecision: vi.fn(), modelGroupLocationName: () => '', keptModelNameForGroupNote: () => '', i18n: { language: 'en' },
     bindDeviceModelGroupSession: vi.fn(async () => undefined), commitDeviceModelGroupDecision: vi.fn(),
     writeDeviceModelGroupRouteNote: vi.fn(), buildModelGroupRouteNote: vi.fn(() => ({ pluginName: 'g', outcome: 'routed', modelName: 'm', source: 'model-group' })),
@@ -622,6 +630,8 @@ async function submit(options: {
     setAlternateModel: vi.fn(),
     setAlternateDraftModel,
     localAlternate,
+    draftModelChosenByUser: !!localAlternate,
+    savedDraft: { defaultTupleCustomized: !options.untouchedDraft },
     activeRestoredWorkdir: null,
     localModelIssueText: options.localModelIssueText ?? null,
     rememberedPluginEngineDeviceId: runInNewContext(pluginEngineSelectionCode, {
@@ -732,8 +742,8 @@ async function submit(options: {
       invoke: (channel: string, args: unknown[]) => Promise<{ sessionId: string }>; createArgs: unknown;
     }) => (await invoke('maker:create-session', [createArgs])).sessionId,
     getDraft: () => ({}), flushDraft: noop, patchDraft: vi.fn(), remoteCreationRetryId: () => undefined, rememberRemoteCreationRetry: noop, updateRemoteCreationAttachments: noop, updateRemoteCreationPrecreatedWorktree, createRemoteSessionForPreview,
-    previewRemoteCreation: (...args: Parameters<typeof previewRemoteCreation>) => {
-      previewRemoteCreation(...args);
+    previewRemoteCreation: async (...args: Parameters<typeof previewRemoteCreation>) => {
+      await previewRemoteCreation(...args);
       options.onPreview?.(args[0], args[1], { ...args[2], createdAt: args[0].nowIso });
     },
     commitRemoteSessionHandoff: () => {}, rememberRecoverableHandoff: vi.fn(),
@@ -742,9 +752,13 @@ async function submit(options: {
     sessionService: { touchUserSend: vi.fn(async () => {}), get: async () => ({ status: 'active' }), update: async () => {} },
     crossAgentConvertService: { detect: async () => ({ items: [] }) },
     refreshWorktreeForSession: async () => {},
-    worktreeCreationStore: { holdFirstInputHandoff: worktreeCreationStore.holdFirstInputHandoff, clear: finishWorktree, set: (_id: string, state: { status: string }) => {
-      if (state.status === 'failed') finishWorktree();
-    } },
+    worktreeCreationStore: {
+      holdFirstInputHandoff: worktreeCreationStore.holdFirstInputHandoff,
+      clear: vi.fn((_id?: string) => finishWorktree()),
+      set: vi.fn((_id: string, state: { status: string; name?: string }) => {
+        if (state.status === 'failed') finishWorktree();
+      }),
+    },
     saveComposerDraft: vi.fn(),
     setDraftPermissionMode: vi.fn(),
     setDraftPermissionOverride: vi.fn(),
@@ -768,7 +782,7 @@ async function submit(options: {
     isRemotePrecreatedWorktreeCleanupPendingError: () => false,
     classifyRemoteWorktreeDiscardFailure,
     getRemoteWorktreeCleanupPendingMessage,
-    precreateRemoteDraftWorktree, makeRemoteWorktreeProgress: () => ({ start: noop, named: noop, end: noop }),
+    onDemandWorktreeRequest, precreateRemoteDraftWorktree, makeRemoteWorktreeProgress: () => ({ start: noop, named: noop, end: noop }),
     showWorktreeError: (error: unknown) => errors.push(error),
     getRemoteWorkingDirErrorMessage: () => null, getRemoteCreateEngineErrorMessage,
     emitAutoTitlePreview: vi.fn(), emitAutoTitlePreviewCleared: noop, restoreRemoteOptimisticDraft: vi.fn(),
@@ -780,7 +794,7 @@ async function submit(options: {
   };
   if (options.defaultSourceBranch) {
     const worktreeState = {
-      wtRef: {}, wtEnabled: true, wtOneOff: null, wtExistingWorktree: null,
+      wtRef: {}, wtEnabled: true, wtOnDemand: options.worktree?.onDemand ?? false, wtOneOff: null, wtExistingWorktree: null,
       wtUseMainOnce: false, wtName: 'creator', wtBaseRepo: baseRepo,
       wtSourceBranch: options.sourceBranch ?? '', wtSparseProfile: null,
       wtBranchPreferenceReady: true,
@@ -1331,6 +1345,21 @@ describe('homepage submission to Main admission and first-message handoff', () =
     if (entry === 'send') expect(result.sendMessage).toHaveBeenCalledTimes(1);
     else expect(result.setGoal).toHaveBeenCalledTimes(1);
   });
+  it('retains the new-task draft and attachments when local outbox persistence fails', async () => {
+    const navigate = vi.fn();
+    const preview = vi.fn();
+    const file: AttachedFile = { id: 'retained-file', name: 'note.txt', path: '/fixture/note.txt', ext: '.txt', size: 1, category: 'file', mimeType: 'text/plain' };
+    const result = await submit({ deviceId: 'host', providers: [provider(providerId, ['medium'])],
+      outboxWriteFailure: true, navigate, onPreview: preview, files: [file] });
+    expect(result.clearDraft).not.toHaveBeenCalled();
+    expect(result.environment.attachmentState.clearFiles).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(preview).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.invokeRemote.mock.calls.some((call) => call[1] === 'maker:create-session')).toBe(false);
+    expect(result.toastError).toHaveBeenCalled();
+  });
+
   it('opens one task while create and attachments are pending, then sends the displayed message into it', async () => {
     let finishCreate!: (result: { sessionId: string; workDir: string }) => void;
     let finishCopy!: (files: AttachedFile[]) => void;
@@ -1523,6 +1552,16 @@ describe('homepage submission to Main admission and first-message handoff', () =
     });
     expect(result.sendMessage).toHaveBeenCalledTimes(1);
     expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('passes the on-demand mode, engine, branch and sparse profile to local worktree creation', async () => {
+    const result = await submit({
+      agentKind: 'pi',
+      worktree: { enabled: true, onDemand: true, sourceBranch: 'release', sparseProfile: 'client' },
+    });
+    expect(result.createWorktree).toHaveBeenCalledWith(expect.objectContaining({
+      onDemand: true, agentKind: 'pi', sourceBranch: 'release', sparseProfile: 'client',
+    }));
   });
 
   it('drops the local worktree create reply before updating the next account’s send time', async () => {
@@ -1987,6 +2026,21 @@ describe('homepage submission to Main admission and first-message handoff', () =
     const result = await submit({ providers: [provider(), provider('other', ['high'])], providerId: 'other', effort: 'high' });
     expect(result.errors).toEqual([]);
     expect(result.createSession.mock.calls[0][0].effort).toBe('high');
+    expect(result.sendMessage.mock.calls[0][3]).toBe('high');
+  });
+  it('uses the recommended effort for an untouched Claude API draft through the first send', async () => {
+    const id = 'custom:claude-api';
+    const model = 'claude-sonnet-5-5';
+    const source = provider(id, ['low', 'medium', 'high']);
+    source.agents = ['claude-code'];
+    source.models = {
+      'claude-code': [{ ...source.models.pi![0], id: model, defaultEffort: 'high' }],
+    };
+    const result = await submit({
+      agentKind: 'claude-code', providers: [source], providerId: id, model, untouchedDraft: true,
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.createSession.mock.calls[0][0]).toMatchObject({ model, providerId: id, effort: 'high' });
     expect(result.sendMessage.mock.calls[0][3]).toBe('high');
   });
   it.each([
@@ -3043,12 +3097,133 @@ describe('homepage submission to Main admission and first-message handoff', () =
     });
   });
 
+  it.each(['send', 'goal'] as const)('blocks the exhausted original remote subscription before %s creates a task', async entry => {
+    const agentDeviceId = 'other-computer';
+    const remote = { ...provider('openai'), auth: { method: 'oauth' as const, native: 'codex' as const } };
+    const modelGroupRoute: ModelGroupResolveResult = {
+      outcome: 'unavailable', groupName: 'Saved', trace: [{
+        agentKind: 'codex', agentDeviceId, providerId: remote.id, model: modelId,
+        modelName: modelId, sourceName: 'Remote OpenAI', state: 'skipped', why: 'limited', quota: null, limitedUntilMs: null,
+      }],
+    };
+    const result = await submit({
+      entry, providerId: remote.id, agentKind: 'codex', agentDeviceId, providers: [remote], modelGroupRoute,
+    });
+    expect(result.ipcCreate).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    if (entry === 'send') expect(result.toastError).toHaveBeenCalledWith('newChat.modelSelector.source.emptyTitle');
+    else expect(String(result.errors.at(-1))).toContain('newChat.modelSelector.source.emptyTitle');
+  });
+
+  it.each(['other-computer', 'share:demo'] as const)('does not block an unproven limit or shared fallback on %s', agentDeviceId => {
+    const remote = { ...provider('openai'), auth: { method: 'oauth' as const, native: 'codex' as const } };
+    const fallback = { agentDeviceId, providerId: remote.id, model: modelId, persistedAgentKind: 'codex' as const };
+    expect(isExcludedDraftFallback([remote], fallback, {
+      outcome: 'unavailable', groupName: 'Saved', trace: [{
+        agentKind: 'codex', agentDeviceId, providerId: remote.id, model: modelId,
+        modelName: modelId, sourceName: 'Remote OpenAI', state: 'skipped',
+        why: agentDeviceId.startsWith('share:') ? 'limited' : 'unavailable', quota: null,
+      }],
+    })).toBe(false);
+  });
+
   it('does not infer an account from the provider alone when the provider has several accounts', () => {
     const result: ModelGroupResolveResult = {
       outcome: 'unavailable', groupName: 'Saved', trace: [],
       creditsExcludedSources: [{ providerId, accountId: 'spent' }],
     };
     expect(isExcludedDraftFallback([provider()], { providerId, model: modelId, persistedAgentKind: 'pi' }, result)).toBe(false);
+  });
+
+  describe.each(['send', 'goal'] as const)('%s when route hits minimum quota reserve', entry => {
+    const providers = [provider(), provider('independent')];
+    const unavailableBelow: ModelGroupResolveResult = {
+      outcome: 'unavailable',
+      groupName: 'Saved',
+      trace: [{
+        agentKind: 'pi', providerId, accountId: 'main', model: modelId,
+        modelName: modelId, sourceName: 'Main', state: 'skipped', why: 'belowReserve', reservePercent: 10, quota: { usedPercent: 92, resetAtMs: null, windowMs: 7 * 24 * 3600_000 },
+      }],
+    };
+    const unavailableZeroOnReserved: ModelGroupResolveResult = {
+      outcome: 'unavailable',
+      groupName: 'Saved',
+      trace: [{
+        agentKind: 'pi', providerId, accountId: 'main', model: modelId,
+        modelName: modelId, sourceName: 'Main', state: 'skipped', why: 'limited', reservePercent: 10, quota: { usedPercent: 100, resetAtMs: null, windowMs: 7 * 24 * 3600_000 },
+      }],
+    };
+    it.each([
+      ['belowReserve', unavailableBelow, providerId],
+      ['belowReserve', unavailableBelow, 'independent'],
+      ['zero-quota reserved', unavailableZeroOnReserved, providerId],
+      ['zero-quota reserved', unavailableZeroOnReserved, 'independent'],
+    ] as const)('hard-stops (%s) instead of falling back to %s and retains the draft', async (_label, unavailable, fallbackId) => {
+      const result = await submit({ entry, providerId: fallbackId, providers, modelGroupRoute: unavailable });
+      expect(result.ipcCreate).not.toHaveBeenCalled();
+      expect(result.clearDraft).not.toHaveBeenCalled();
+      expect(result.sendMessage).not.toHaveBeenCalled();
+      if (entry === 'send') expect(result.toastError).toHaveBeenCalledWith('modelGroups.why.belowReserve');
+      else expect(String(result.errors.at(-1))).toContain('modelGroups.why.belowReserve');
+    });
+  });
+
+  it('hard-stops Desktop send when activePluginEngine uses a smart source route that hits belowReserve', async () => {
+    const pluginProviderId = 'acp-plugin:demo:engine';
+    const pluginModelId = 'acp-model-1';
+    const sourceRoutes: ModelGroupsConfig = {
+      routes: [{
+        id: 'src:plugin-acp',
+        name: pluginModelId,
+        strategy: 'order',
+        reservePercent: 10,
+        parent: { id: 'merged-acp', name: 'Merged ACP' },
+        candidates: [{ agentKind: 'acp', providerId: pluginProviderId, model: pluginModelId }],
+      }],
+    };
+    const activePluginEngine: ActivePluginEngine = {
+      engine: {
+        providerId: pluginProviderId,
+        pluginId: 'demo',
+        engineId: 'engine',
+        name: 'Demo Engine',
+        deviceId: null,
+        connected: true,
+        models: [{ id: pluginModelId, name: 'ACP Model 1', efforts: [] }],
+        permissionModes: [],
+        defaultPermissionMode: 'default',
+        supportsEffort: false,
+      } as unknown as ActivePluginEngine['engine'],
+      modelId: pluginModelId,
+      effort: null,
+      permissionMode: 'default',
+    };
+    const unavailable: ModelGroupResolveResult = {
+      outcome: 'unavailable',
+      groupName: 'Merged ACP',
+      trace: [{
+        agentKind: 'acp',
+        providerId: pluginProviderId,
+        model: pluginModelId,
+        modelName: 'ACP Model 1',
+        sourceName: 'Demo Engine',
+        state: 'skipped',
+        why: 'belowReserve',
+        reservePercent: 10,
+        quota: null,
+      }],
+    };
+    const result = await submit({
+      entry: 'send',
+      activePluginEngine,
+      sourceRoutes,
+      modelGroupRoute: unavailable,
+    });
+    expect(result.ipcCreate).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.toastError).toHaveBeenCalledWith('modelGroups.why.belowReserve');
   });
 
   describe.each(['send', 'goal'] as const)('%s with no eligible route accounts', entry => {
@@ -3445,7 +3620,7 @@ describe('plugin engine draft collaboration', () => {
       pendingConsumedRef: { current: false }, consumePending: () => pending,
       getDataOwnerGeneration: () => 1, isDataOwnerGenerationCurrent: () => true,
       setRemoteHandoffPreparing: (preparing: boolean) => { if (!preparing) finished.resolve(); },
-      consumePendingRemoteCollab: enable, sessionsStore: { forceRefresh: vi.fn() },
+      consumePendingRemoteCollab: enable, sessionsStore: { refreshInBackground: vi.fn() },
       revealOrcaWorkersTab: async () => undefined, log: { warn: vi.fn(), error: errors },
       deliverRecoverableHandoff: async (_id: string, deliver: () => Promise<boolean>) => deliver(),
       sendMessage: send, dispatchDeferredUiAssignment: async () => undefined,
@@ -3604,6 +3779,11 @@ describe('local plugin engine worktree submission', () => {
     expect(result.clearDraft).toHaveBeenCalledExactlyOnceWith('fixture', { reason: 'sent' });
     expect(result.environment.rememberCreatedWorkspace).toHaveBeenCalledOnce();
     expect(result.environment.navigate).toHaveBeenCalledWith(`/cc-agent/${created.id}`, expect.any(Object));
+    expect(result.environment.worktreeCreationStore.set).toHaveBeenCalledWith(
+      created.id,
+      expect.objectContaining({ status: 'creating', name: 'creator' }),
+    );
+    expect(result.environment.worktreeCreationStore.clear).toHaveBeenCalledWith(created.id);
   });
 
   it('retains the composer text, attachments and permission when checkout fails', async () => {
@@ -3634,6 +3814,11 @@ describe('local plugin engine worktree submission', () => {
       pluginEngine: expect.objectContaining({ providerId: syntheticPluginEngine.engine.providerId }),
     }));
     expect(result.environment.navigate).toHaveBeenLastCalledWith('/cc-agent/new', expect.any(Object));
+    expect(result.environment.worktreeCreationStore.set).toHaveBeenCalledWith(
+      'remote-created',
+      expect.objectContaining({ status: 'creating', name: 'creator' }),
+    );
+    expect(result.environment.worktreeCreationStore.clear).toHaveBeenCalledWith('remote-created');
   });
 
   it('blocks a checked worktree whose source branch is not ready instead of sending in the repo', async () => {

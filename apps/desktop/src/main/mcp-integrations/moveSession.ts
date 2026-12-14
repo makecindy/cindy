@@ -99,7 +99,7 @@ async function moveSessionProject(
   contextSessionId: string | undefined,
   sessionId: string,
   workingDir: string | null,
-  assertAuthority: () => void = () => {},
+  assertAuthority?: () => void,
   beforeMutation?: () => Promise<void>,
 ) {
   const directory = workingDir === null ? null : validateLocalProjectDirectory(workingDir);
@@ -108,7 +108,7 @@ async function moveSessionProject(
   return withLocalProjectContext(contextSessionId, async (context) => {
     const assertCurrent = () => {
       context.assertCurrent();
-      assertAuthority();
+      assertAuthority?.();
     };
     assertCurrent();
     const assertMoveAllowed = async () => {
@@ -128,7 +128,7 @@ async function moveSessionProject(
       assertCurrent,
       beforeUpdate: assertMoveAllowed,
       beforeWrite: assertMoveAllowed,
-      ...(context.preSend && { preSend: assertCurrent }),
+      ...((context.preSend || assertAuthority) && { preSend: assertCurrent }),
     });
     return {
       ok: true,

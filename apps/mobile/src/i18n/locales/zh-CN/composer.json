@@ -15,7 +15,6 @@
     "removeFailed": "移除失败的附件 {{name}}",
     "cancelUpload": "取消上传 {{name}}",
     "uploadFailed": "{{name}} · 上传失败",
-    "uploadInProgressHint": "上传中。离开本对话、切出应用或锁屏都会中断上传。",
     "collapsedBadge": "{{count}} 个附件，点击展开",
     "imageNotAnnotatable": "这张图片暂不支持标注或转发。",
     "downloadOriginalFailed": "原图下载失败，请稍后重试（HTTP {{status}}）。",

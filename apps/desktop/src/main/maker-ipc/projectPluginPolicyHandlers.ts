@@ -10,6 +10,7 @@ export type ProjectPluginPolicyRegistry = Pick<
 
 export interface ProjectPluginPolicyHandlerDeps {
   getPluginRegistry(): ProjectPluginPolicyRegistry;
+  syncLiveSessionsMcp?(): Promise<unknown>;
 }
 
 export function registerProjectPluginPolicyHandlers(
@@ -33,6 +34,7 @@ export function registerProjectPluginPolicyHandlers(
       if (!ok) {
         throwIpcError('PERMISSION_DENIED', `Cannot modify essential plugin: ${id}`);
       }
+      await deps.syncLiveSessionsMcp?.().catch(() => {});
     },
   );
 
@@ -44,5 +46,6 @@ export function registerProjectPluginPolicyHandlers(
     if (!ok) {
       throwIpcError('PERMISSION_DENIED', `Cannot modify essential plugin: ${id}`);
     }
+    await deps.syncLiveSessionsMcp?.().catch(() => {});
   });
 }

@@ -43,6 +43,8 @@ const API_PREFIX = '/api/device-link/provider-shares/x';
 const WS_PATH = '/api/device-link/ws';
 const CREDENTIAL_REFRESH_MARGIN_MS = 60 * 60_000;
 const SESSION_REFRESH_MS = 12 * 60 * 60_000;
+const SESSION_RETRY_MIN_MS = 60_000;
+const DIRECTORY_REFRESH_MARGIN_MS = 5 * 60_000;
 const EMPTY_DISCOVERY_MIN_MS = 30 * 60_000;
 const EMPTY_DISCOVERY_JITTER_MS = 30 * 60_000;
 const FAILURE_BACKOFF_BASE_MS = 60_000;
@@ -72,6 +74,9 @@ interface RegionState {
   apiBase: string;
   credential: string | null;
   expiresAt: number;
+  directoryReadSupported: boolean;
+  sessionRenewAt: { wall: number; mono: number };
+  readingDirectory: boolean;
   shares: ProviderShareReceived[];
   client: DeviceLinkClient | null;
   refreshing: Promise<void> | null;
@@ -502,7 +507,9 @@ function createClient(rt: Runtime, state: RegionState): DeviceLinkClient {
     authorizationScheme: 'ProviderShareGuest',
     getToken: async () => {
       if (!current(rt)) return null;
-      if (!state.credential || Date.now() > state.expiresAt - CREDENTIAL_REFRESH_MARGIN_MS) await refreshRegion(rt, state.region);
+      if (!state.credential || Date.now() > state.expiresAt - CREDENTIAL_REFRESH_MARGIN_MS) {
+        await refreshRegion(rt, state.region, { renewCredential: true });
+      }
       return state.credential;
     },
     getHello: () => ({
@@ -557,8 +564,12 @@ function scheduleRefresh(rt: Runtime, state: RegionState): void {
   if (state.timer) clearTimeout(state.timer);
   state.timer = null;
   if (!current(rt)) return;
+  const sessionDelay = Math.max(sessionRefreshDelay(state),
+    state.sessionRenewAt.mono - SESSION_REFRESH_MS + SESSION_RETRY_MIN_MS - performance.now());
   const baseDelay = state.shares.length > 0
-    ? SESSION_REFRESH_MS
+    ? state.directoryReadSupported && state.viewAnchor
+      ? Math.min(sessionDelay, Math.max(60_000, viewAnchorBudget(state.viewAnchor).remainingMs - DIRECTORY_REFRESH_MARGIN_MS))
+      : sessionDelay
     : EMPTY_DISCOVERY_MIN_MS + randomJitterMs(EMPTY_DISCOVERY_JITTER_MS);
   const cooldown = getActiveRateLimitCooldown(rt.account, state.region);
   const delay = cooldown ? Math.max(baseDelay, cooldown.remainingMs) : baseDelay;
@@ -566,15 +577,20 @@ function scheduleRefresh(rt: Runtime, state: RegionState): void {
   (state.timer as { unref?: () => void }).unref?.();
 }
 
-function initialRegionState(region: Region, loaded = false): RegionState {
-  return { region, apiBase: '', credential: null, expiresAt: 0, shares: [], client: null, refreshing: null, refreshingRevision: 0, timer: null, failures: 0, rateLimitFailures: 0, lastFailureWasNetwork: false, loaded, viewAnchor: null, requestRevision: 0,
-    listConfirmed: false };
+function sessionRefreshDelay(state: RegionState): number {
+  const renewIn = Math.min(state.sessionRenewAt.wall - Date.now(), state.sessionRenewAt.mono - performance.now());
+  return Math.max(0, state.credential ? Math.min(renewIn, state.expiresAt - CREDENTIAL_REFRESH_MARGIN_MS - Date.now()) : renewIn);
 }
 
-function refreshRegion(rt: Runtime, region: Region, options?: { force?: boolean }): Promise<void> {
+function initialRegionState(region: Region, loaded = false): RegionState {
+  return { region, apiBase: '', credential: null, expiresAt: 0, shares: [], client: null, refreshing: null, refreshingRevision: 0, timer: null, failures: 0, rateLimitFailures: 0, lastFailureWasNetwork: false, loaded, viewAnchor: null, requestRevision: 0,
+    listConfirmed: false, directoryReadSupported: false, sessionRenewAt: { wall: 0, mono: 0 }, readingDirectory: false };
+}
+
+function refreshRegion(rt: Runtime, region: Region, options?: { force?: boolean; renewCredential?: boolean }): Promise<void> {
   let state = rt.regions.get(region);
   if (state?.refreshing) {
-    return state.refreshingRevision === state.requestRevision ? state.refreshing
+    return state.refreshingRevision === state.requestRevision && !(options?.renewCredential && state.readingDirectory) ? state.refreshing
       : state.refreshing.then(() => current(rt) ? refreshRegion(rt, region, options) : undefined);
   }
   if (!state) {
@@ -595,6 +611,9 @@ function refreshRegion(rt: Runtime, region: Region, options?: { force?: boolean 
   target.timer = null;
   const revision = target.requestRevision;
   target.refreshingRevision = revision;
+  const directoryCredential = !options?.renewCredential && target.directoryReadSupported && sessionRefreshDelay(target) > 0
+    ? target.credential : null;
+  target.readingDirectory = directoryCredential !== null;
   const isCurrent = () => current(rt) && target.requestRevision === revision;
   const run = (async () => {
     const requestedWall = Date.now();
@@ -602,12 +621,12 @@ function refreshRegion(rt: Runtime, region: Region, options?: { force?: boolean 
     try {
       const deviceId = getDeviceId();
       if (!deviceId) return;
-      const base = await peerApiBase(region);
+      const base = directoryCredential ? target.apiBase : await peerApiBase(region);
       if (!isCurrent()) return;
-      const identityCard = await fetchIdentityCard('share-session', sha256Hex(deviceId));
+      const identityCard = directoryCredential ? null : await fetchIdentityCard('share-session', sha256Hex(deviceId));
       if (!isCurrent()) return;
       const requestedHostOnlineSequence = hostOnlineSequence;
-      const value = await peerRequest(base, '/session', {
+      const value = directoryCredential ? await peerRequest(base, '/directory', {}, directoryCredential) : await peerRequest(base, '/session', {
         identityCard,
         deviceId,
         deviceName: normalizeAgentNetReportedName(deviceName(), 'Cindy'),
@@ -615,8 +634,10 @@ function refreshRegion(rt: Runtime, region: Region, options?: { force?: boolean 
       });
       if (!isCurrent()) return;
       const shares = providerShareParsers.receivedList(value);
-      const credential = value.credential === null || value.credential === undefined ? null : providerShareParsers.secret(value.credential);
-      const expiresAt = credential ? Date.parse(providerShareParsers.timestamp(value.expiresAt)) : 0;
+      const credential = directoryCredential ? (shares.length > 0 ? directoryCredential : null)
+        : value.credential === null || value.credential === undefined ? null : providerShareParsers.secret(value.credential);
+      const expiresAt = directoryCredential ? (credential ? target.expiresAt : 0)
+        : credential ? Date.parse(providerShareParsers.timestamp(value.expiresAt)) : 0;
       state = target;
       state.failures = 0;
       state.rateLimitFailures = 0;
@@ -624,6 +645,10 @@ function refreshRegion(rt: Runtime, region: Region, options?: { force?: boolean 
       state.apiBase = base;
       state.credential = credential;
       state.expiresAt = expiresAt;
+      if (!directoryCredential) {
+        state.directoryReadSupported = value.directoryReadSupported === true;
+        state.sessionRenewAt = { wall: requestedWall + SESSION_REFRESH_MS, mono: requestedMono + SESSION_REFRESH_MS };
+      }
       const previousShares = state.shares;
       state.shares = preserveNewerHostOnline(previousShares, shares, requestedHostOnlineSequence);
       state.listConfirmed = true;

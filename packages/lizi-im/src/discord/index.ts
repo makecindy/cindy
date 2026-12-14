@@ -184,7 +184,11 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     this.gateway = opts.gatewayFactory?.(events) ?? createDiscordGateway(events, opts.gatewayOptions);
   }
 
-  async init(): Promise<void> {
+  init(): Promise<void> {
+    return this.initChecked();
+  }
+
+  async initChecked(check?: () => void): Promise<void> {
     this.disposing = false;
     this.finalTextOutbox.start();
     this.suppressNextOnlineNotice = false;
@@ -208,7 +212,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       this.ownerUserId && this.host.secrets.read(this.key(RUNTIME_ACTIVE_SECRET_KEY)),
     );
 
-    await this.reconnectPreviousGateway(token);
+    await this.reconnectPreviousGateway(token, check);
   }
 
   async dispose(): Promise<void> {
@@ -311,7 +315,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     }
   }
 
-  async setConfig(payload: unknown, assertCommit?: () => void): Promise<DiscordConfigState> {
+  async setConfig(payload: unknown, assertCommit?: () => void, assertSavedBindingWritable?: () => void): Promise<DiscordConfigState> {
     const scope = this.host.secrets.prepareDiscordBinding && this.host.accountScope;
     const account = scope?.capture();
     const check = scope ? () => {
@@ -323,7 +327,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     this.configUpdate = update.promise;
     try {
       await this.finalTextOutbox.drain();
-      return await this.applyConfig(payload, check);
+      return await this.applyConfig(payload, check, assertSavedBindingWritable ?? check);
     } finally {
       this.configUpdate = null;
       update.resolve();
@@ -331,7 +335,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     }
   }
 
-  private async applyConfig(payload: unknown, assertCommit?: () => void): Promise<DiscordConfigState> {
+  private async applyConfig(payload: unknown, assertCommit?: () => void, assertSavedBindingWritable?: () => void): Promise<DiscordConfigState> {
     assertCommit?.();
     const configResult = (saveErrorStatus?: IMStatus) => this.getConfigState(saveErrorStatus);
     this.applyLifecycleAnnouncement(this.readLifecycleAnnouncement());
@@ -401,24 +405,25 @@ export class DiscordIM extends BaseIM implements ChannelIM {
           await this.gateway.connect(token, () => {
             if (!persistConfig()) throw new Error(secretWriteFailedReason());
             this.ownerUserId = nextOwnerUserId;
-          });
+          }, assertCommit);
         } else {
           await this.gateway.connect(token);
           store?.assertCurrent();
         }
       } catch (err) {
         this.suppressNextOnlineNotice = false;
-        try { assertCommit?.(); }
-        catch (refusal) {
-          await this.reconnectPreviousGateway(previousToken);
-          throw refusal;
-        }
-        const msg = err instanceof Error ? err.message : String(err);
-        this.log.warn(`discord gateway connect failed from set-config: ${msg}`);
         const failedStatus = mapDiscordLoginErrorToStatus(err);
-        this.setStatus(failedStatus);
-        if (!deferred) rollback();
-        await this.reconnectPreviousGateway(previousToken);
+        try {
+          assertCommit?.();
+          const msg = err instanceof Error ? err.message : String(err);
+          this.log.warn(`discord gateway connect failed from set-config: ${msg}`);
+          this.setStatus(failedStatus);
+          if (!deferred) rollback();
+        } finally {
+          if (previousToken && this.host.secrets.isAvailable()) {
+            await this.reconnectPreviousGateway(previousToken, assertSavedBindingWritable);
+          }
+        }
         assertCommit?.();
         return configResult(failedStatus);
       }
@@ -438,26 +443,29 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       const linkedNoticeConfigVersion = this.configVersion;
       await this.sendOwnerNoticeWithTimeout(
         nextOwnerUserId, 'linked', OWNER_NOTICE_TIMEOUT_MS,
-        () => this.isOwnerNoticeCurrent(linkedNoticeConfigVersion, nextOwnerUserId),
+        () => { assertCommit?.(); return this.isOwnerNoticeCurrent(linkedNoticeConfigVersion, nextOwnerUserId); },
       );
       if (wasConnectedBeforeReconnect && this.status.kind === 'connected') this.suppressNextOnlineNotice = false;
     }
     return configResult();
   }
 
-  async reconnect(): Promise<DiscordConfigState> {
+  async reconnect(check?: () => void): Promise<DiscordConfigState> {
+    check?.();
     this.connectionRetry.reset();
     const version = ++this.configVersion;
     await this.destroyGateway();
+    check?.();
     if (this.disposing || version !== this.configVersion) return this.getConfigState();
     const binding = this.readSavedBinding();
     this.ownerUserId = binding.ownerUserId?.trim() ?? '';
-    if (binding.token) await this.reconnectPreviousGateway(binding.token);
+    if (binding.token) await this.reconnectPreviousGateway(binding.token, check);
     else this.setStatus({ kind: 'idle' });
     return this.getConfigState();
   }
 
-  async disconnect(): Promise<{ status: IMStatus }> {
+  async disconnect(check?: () => void): Promise<{ status: IMStatus }> {
+    check?.();
     try { this.finalTextOutbox.invalidate(); } catch { this.log.warn('DISCORD_OUTBOX_INVALIDATION_FAILED'); }
     this.deliveryBindingGeneration++;
     this.connectionRetry.reset();
@@ -468,12 +476,14 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     this.ownerUserId = '';
     const noticeDeadline = Date.now() + OWNER_NOTICE_TIMEOUT_MS;
     await this.waitForRuntimeOnlineNotice(noticeDeadline, OWNER_NOTICE_TIMEOUT_MS);
+    check?.();
     await this.sendOwnerNoticeWithTimeout(
       disconnectedOwnerUserId,
       'disconnected',
       Math.max(0, noticeDeadline - Date.now()),
-      () => this.configVersion === disconnectedNoticeConfigVersion && !this.ownerUserId,
+      () => { check?.(); return this.configVersion === disconnectedNoticeConfigVersion && !this.ownerUserId; },
     );
+    check?.();
     this.host.secrets.remove(this.key(TOKEN_SECRET_KEY));
     this.host.secrets.remove(this.key(OWNER_USER_ID_SECRET_KEY));
     this.clearRuntimeActiveMarker();
@@ -810,14 +820,17 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     }
   }
 
-  private async reconnectPreviousGateway(previousToken: string | null): Promise<void> {
+  private async reconnectPreviousGateway(previousToken: string | null, check?: () => void): Promise<void> {
+    check?.();
     const token = previousToken?.trim() ?? '';
     if (!token || !this.host.secrets.isAvailable()) return;
     const version = this.configVersion;
     try {
-      await this.gateway.connect(token);
+      if (check) await this.gateway.connect(token, check, check);
+      else await this.gateway.connect(token);
       if (version === this.configVersion) this.connectionRetry.reset();
     } catch (err) {
+      check?.();
       if (this.disposing || version !== this.configVersion) return;
       const msg = err instanceof Error ? err.message : String(err);
       this.log.warn(`discord gateway reconnect to previous config failed: ${msg}`);
@@ -826,7 +839,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       if (['TokenInvalid', 'DisallowedIntents', 'InvalidIntents', 4004, 4010, 4011, 4012, 4013, 4014].includes(code as string | number)) return;
       this.connectionRetry.schedule(() => {
         if (this.disposing || version !== this.configVersion) return;
-        void this.reconnectPreviousGateway(token);
+        void this.reconnectPreviousGateway(token, check).catch(() => {});
       });
     }
   }

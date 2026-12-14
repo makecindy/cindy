@@ -46,6 +46,15 @@ vi.mock('../../store', () => ({
       tab.state = updater(tab.state);
     }
   }),
+  closeTab: vi.fn(async (sessionId: string, tabId: string) => {
+    const bucket = getOrCreateBucket(sessionId);
+    const idx = bucket.tabs.findIndex((item) => item.id === tabId);
+    if (idx < 0) return;
+    bucket.tabs = bucket.tabs.filter((item) => item.id !== tabId);
+    if (bucket.activeTabId === tabId) {
+      bucket.activeTabId = bucket.tabs[idx]?.id ?? bucket.tabs[idx - 1]?.id ?? null;
+    }
+  }),
   setActiveTab: vi.fn(async (sessionId: string, tabId: string | null) => {
     const bucket = getOrCreateBucket(sessionId);
     bucket.activeTabId = tabId;
@@ -73,6 +82,13 @@ import {
 } from '../openBotGlanceTab';
 import * as rightSidebarStore from '../../store';
 import {
+  __resetTabGroupsForTest,
+  DEFAULT_TAB_GROUP,
+  getGroupActiveTabId,
+  getTabGroup,
+  setTabGroup,
+} from '../../tabGroups';
+import {
   __resetSidebarTabWindowsStateForTest,
   __setSidebarTabWindowsStateForTest,
 } from '@/lib/sidebarTabWindowState';
@@ -84,6 +100,7 @@ describe('openBotGlanceTab', () => {
     vi.clearAllMocks();
     mocks.buckets.clear();
     __resetSidebarTabWindowsStateForTest();
+    __resetTabGroupsForTest();
   });
 
   it('keeps the latest partner visible when the previous overview finishes loading', async () => {
@@ -304,6 +321,143 @@ describe('openBotGlanceTab', () => {
     expect(
       mocks.buckets.get('partner-unavailable')?.tabs.some((tab) => tab.kind === 'bot-glance'),
     ).toBe(true);
+  });
+
+  it('moves an existing bot-glance tab back to the default right group when right has no renderable tabs', async () => {
+    mocks.buckets.set('partner-left-group', {
+      hydrated: true,
+      activeTabId: 'term-popped',
+      tabs: [
+        {
+          id: 'bot-glance-left',
+          kind: 'bot-glance',
+          state: { botId: 'bot-1', activeSubTab: 'overview', selectedTaskId: null },
+        },
+        { id: 'term-popped', kind: 'terminal', state: {} },
+      ],
+    });
+    setTabGroup('bot-glance-left', 'left');
+    __setSidebarTabWindowsStateForTest({
+      'term-popped': { open: true, windowId: 'win-1', sessionId: 'partner-left-group' },
+    });
+
+    const restoredId = await ensureBotGlanceOverviewTab({
+      sessionId: 'partner-left-group',
+      bot,
+    });
+
+    expect(restoredId).toBe('bot-glance-left');
+    expect(getTabGroup('bot-glance-left')).toBe(DEFAULT_TAB_GROUP);
+    expect(getGroupActiveTabId(DEFAULT_TAB_GROUP, 'partner-left-group')).toBe('bot-glance-left');
+    expect(rightSidebarStore.setActiveTab).toHaveBeenCalledWith(
+      'partner-left-group',
+      'bot-glance-left',
+    );
+    expect(rightSidebarStore.addOrFocusSingletonTab).not.toHaveBeenCalled();
+    expect(mocks.setActiveGlobalTabId).not.toHaveBeenCalled();
+    expect(mocks.requestRightSidebarVisibility).not.toHaveBeenCalled();
+
+    mocks.buckets.set('partner-has-right-tab', {
+      hydrated: true,
+      activeTabId: 'term-right',
+      tabs: [
+        {
+          id: 'bot-glance-stay-left',
+          kind: 'bot-glance',
+          state: { botId: 'bot-1', activeSubTab: 'overview', selectedTaskId: null },
+        },
+        { id: 'term-right', kind: 'terminal', state: {} },
+      ],
+    });
+    setTabGroup('bot-glance-stay-left', 'left');
+
+    const untouched = await ensureBotGlanceOverviewTab({
+      sessionId: 'partner-has-right-tab',
+      bot,
+    });
+    expect(untouched).toBeNull();
+    expect(getTabGroup('bot-glance-stay-left')).toBe('left');
+  });
+
+  it('replaces a popped-out bot-glance tab in the right sidebar without focusing the standalone window', async () => {
+    mocks.buckets.set('partner-popped-glance', {
+      hydrated: true,
+      activeTabId: 'term-popped',
+      tabs: [
+        {
+          id: 'bot-glance-popped-old',
+          kind: 'bot-glance',
+          state: { botId: 'bot-1', activeSubTab: 'overview', selectedTaskId: 'stale-task' },
+        },
+        { id: 'term-popped', kind: 'terminal', state: {} },
+      ],
+    });
+    __setSidebarTabWindowsStateForTest({
+      'bot-glance-popped-old': {
+        open: true,
+        windowId: 'win-glance',
+        sessionId: 'partner-popped-glance',
+      },
+      'term-popped': {
+        open: true,
+        windowId: 'win-term',
+        sessionId: 'partner-popped-glance',
+      },
+    });
+
+    const createdId = await ensureBotGlanceOverviewTab({
+      sessionId: 'partner-popped-glance',
+      bot,
+    });
+
+    expect(rightSidebarStore.closeTab).toHaveBeenCalledWith(
+      'partner-popped-glance',
+      'bot-glance-popped-old',
+    );
+    expect(rightSidebarStore.setActiveTab).not.toHaveBeenCalledWith(
+      'partner-popped-glance',
+      'bot-glance-popped-old',
+    );
+    expect(createdId).toBe('bot-glance-partner-popped-glance');
+    const glanceTabs = mocks.buckets
+      .get('partner-popped-glance')
+      ?.tabs.filter((tab) => tab.kind === 'bot-glance');
+    expect(glanceTabs).toHaveLength(1);
+    expect(glanceTabs?.[0]?.id).toBe('bot-glance-partner-popped-glance');
+    expect(getTabGroup('bot-glance-partner-popped-glance')).toBe(DEFAULT_TAB_GROUP);
+    expect(mocks.setActiveGlobalTabId).not.toHaveBeenCalled();
+    expect(mocks.requestRightSidebarVisibility).not.toHaveBeenCalled();
+  });
+
+  it('does not focus a popped-out bot-glance tab if closing it is vetoed', async () => {
+    mocks.buckets.set('partner-popped-vetoed', {
+      hydrated: true,
+      activeTabId: null,
+      tabs: [
+        {
+          id: 'bot-glance-vetoed',
+          kind: 'bot-glance',
+          state: { botId: 'bot-1', activeSubTab: 'overview', selectedTaskId: null },
+        },
+      ],
+    });
+    __setSidebarTabWindowsStateForTest({
+      'bot-glance-vetoed': {
+        open: true,
+        windowId: 'win-vetoed',
+        sessionId: 'partner-popped-vetoed',
+      },
+    });
+    vi.mocked(rightSidebarStore.closeTab).mockResolvedValueOnce(undefined);
+
+    const result = await ensureBotGlanceOverviewTab({
+      sessionId: 'partner-popped-vetoed',
+      bot,
+    });
+
+    expect(result).toBeNull();
+    expect(rightSidebarStore.setActiveTab).not.toHaveBeenCalled();
+    expect(rightSidebarStore.addOrFocusSingletonTab).not.toHaveBeenCalled();
   });
 
   it('passes partnerScope on open and close visibility requests and opens overview from collapsed toggle', async () => {

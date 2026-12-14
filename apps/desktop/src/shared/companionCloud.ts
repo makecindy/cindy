@@ -86,6 +86,12 @@ export type CompanionProfileRepairRequest = { action: 'read' }
 export type CompanionProfileRepairResult = { ok: true; draft?: CompanionProfileRepairDraft }
   | Extract<CompanionCloudActionResult, { ok: false }>;
 
+export type CompanionDeletionDisposition = 'purge' | 'keep_project';
+
+export interface CompanionDeleteOptions {
+  keepLocalProject?: boolean;
+}
+
 export interface CompanionTakeOverOptions {
   allowMissingProfile?: boolean;
 }
@@ -114,10 +120,6 @@ export interface CompanionCindyCopy {
   name: string;
   homeDeviceId: string | null;
 }
-
-export type CompanionMergeResult =
-  | { ok: true; merged: number; messages: number; memories: number; skills: number; renamed: string[] }
-  | { ok: false; code: CompanionCloudFailureCode };
 
 export interface CompanionTransferTarget {
   deviceId: string;

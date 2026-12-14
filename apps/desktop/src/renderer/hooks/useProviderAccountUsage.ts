@@ -8,7 +8,7 @@ import { isOpenCodeGoProviderView } from '../../shared/opencodeGoUsage';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
-import { PROVIDER_GROUP_CHANGED_CHANNEL } from '@cindy/device-link';
+import { PROVIDER_GROUP_CHANGED_CHANNEL, isSharedTaskPeer } from '@cindy/device-link';
 
 import {
   PROVIDER_ACCOUNT_USAGE_AGENTS,
@@ -24,6 +24,7 @@ import {
   isMimoTokenPlanProviderView,
   isZhipuCodingPlanProviderView,
 } from '../lib/providerAccountUsageView';
+import { startVisibleInterval } from './useWindowVisible';
 
 export interface ProviderAccountUsageState {
   supported: boolean;
@@ -117,6 +118,7 @@ export function useProviderAccountUsage(
   const deepSeek = hasDeepSeekOfficialRouteView(provider);
   const qianfan = !deviceId && !reader && isQianfanPersonalProviderView(provider, agent);
   const bailianCoding = isBailianCodingProviderView(provider, agent);
+  const sharedTaskGuest = !reader && isSharedTaskPeer(deviceId);
   const bailian = !deviceId && !reader && (isBailianPersonalProviderView(provider, agent) || bailianCoding);
   const structuredQuota = kimi || opencodeGo;
   const stepFun = !reader && !deviceId && isStepFunPlanProvider(provider, agent);
@@ -167,6 +169,13 @@ export function useProviderAccountUsage(
   const load = useCallback(
     async (forceRefresh: boolean, scheduling?: { background?: boolean }): Promise<void> => {
       if (!supported || !provider?.id || !isDataOwnerGenerationCurrent(owner)) return;
+      if (sharedTaskGuest) {
+        setState((previous) =>
+          previous.identity === identity && previous.result?.status === 'unavailable' && !previous.busy
+            ? previous
+            : { identity, result: { status: 'unavailable', error: 'unknown' }, busy: false });
+        return;
+      }
       if (!forceRefresh && lifecycle.pending > 0 && (live || (deepSeek && scheduling?.background))) return;
       if (forceRefresh) lifecycle.liveRefreshes.clear();
       const id = ++requestId.current;
@@ -236,7 +245,7 @@ export function useProviderAccountUsage(
         }
       }
     },
-    [provider?.id, agent, identity, queryIdentity, supported, deviceId, owner, opencodeGo, deepSeek, live, lifecycle, reader, fallbackAgents],
+    [provider?.id, agent, identity, queryIdentity, supported, deviceId, owner, opencodeGo, deepSeek, live, lifecycle, reader, fallbackAgents, sharedTaskGuest],
   );
 
   useEffect(() => {
@@ -253,7 +262,7 @@ export function useProviderAccountUsage(
   }, [lifecycle, queryIdentity]);
 
   useEffect(() => {
-    if (!watchProviderChanges) return;
+    if (!watchProviderChanges || sharedTaskGuest) return;
     const changed = () => {
       lifecycle.liveRefreshes.clear();
       requestId.current += 1;
@@ -266,23 +275,38 @@ export function useProviderAccountUsage(
     }) : undefined;
     const stopQianfan = qianfan ? window.electronAPI?.maker?.onQianfanQuotaChanged?.(changed) : undefined;
     return () => { stop?.(); stopBailian?.(); stopQianfan?.(); };
-  }, [watchProviderChanges, deviceId, lifecycle, owner, bailian, qianfan, provider?.id, bailianCoding]);
+  }, [watchProviderChanges, sharedTaskGuest, deviceId, lifecycle, owner, bailian, qianfan, provider?.id, bailianCoding]);
 
   useEffect(() => {
     if (!supported || !active) return;
+    if (sharedTaskGuest) {
+      void load(false);
+      return;
+    }
     const recovery = {};
     lifecycle.recovery = recovery;
     if (live && lifecycle.observed && lifecycle.pending > 0) lifecycle.liveRefreshes.add(recovery);
     lifecycle.observed = true;
-    void load(false);
-    const timer = window.setInterval(() => void load(false, { background: true }), live ? 15_000 : REFRESH_INTERVAL_MS);
+    let initialLoaded = false;
+    const stopPolling = startVisibleInterval(
+      () => {
+        if (!initialLoaded) {
+          initialLoaded = true;
+          void load(false);
+        } else {
+          void load(false, { background: true });
+        }
+      },
+      live ? 15_000 : REFRESH_INTERVAL_MS,
+      { immediate: true },
+    );
     return () => {
-      window.clearInterval(timer);
+      stopPolling();
       lifecycle.liveRefreshes.delete(recovery);
       if (lifecycle.recovery === recovery) lifecycle.recovery = null;
       if (!live) requestId.current += 1;
     };
-  }, [supported, provider?.id, load, live, active, refreshEpoch, lifecycle]);
+  }, [supported, provider?.id, load, live, active, refreshEpoch, lifecycle, sharedTaskGuest]);
 
   return {
     supported: supported && active,

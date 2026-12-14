@@ -52,6 +52,7 @@ const maker = {
   getCompanionAttachment: vi.fn(),
   takeOverCompanion: vi.fn(),
   repairCompanionProfile: vi.fn(),
+  deleteCompanion: vi.fn(),
   getCompanionHomeChoices: vi.fn(),
   switchCompanionHome: vi.fn(),
 };
@@ -135,13 +136,34 @@ describe('presentation helpers', () => {
   });
 
   it('lists a companion once, on its main computer, dropping old computers\' cached copies', () => {
-    const row = (deviceId: string, id = 'mia') => ({ id, deviceId, deviceName: deviceId, name: id, avatar: '', avatarColor: 'violet',
-      description: '', preview: '', activityAt: 0, sessionId: null, online: false, connectionKnown: true }) as const;
+    const row = (deviceId: string, id = 'mia', extra: Partial<import('../remoteBotRoster').RemoteBot> = {}) => ({
+      id, deviceId, deviceName: deviceId, name: id, avatar: '', avatarColor: 'violet',
+      description: '', preview: '', activityAt: 0, sessionId: null, online: false, connectionKnown: true, ...extra,
+    });
     expect(cloudRemoteBots(snapshot('laptop'), [row('old-mac'), row('old-mac', 'ada')]).map((bot) => `${bot.deviceId}/${bot.id}`))
       .toEqual(['old-mac/ada', 'laptop/mia']);
     expect(cloudRemoteBots(snapshot('laptop'), [row('old-mac'), row('laptop')]).map((bot) => bot.deviceId)).toEqual(['laptop']);
     expect(cloudRemoteBots(snapshot('desk'), [row('old-mac')])).toEqual([]);
     expect(cloudRemoteBots(snapshot('laptop', false), [row('old-mac')])).toHaveLength(1);
+    const deduped = cloudRemoteBots(snapshot('laptop', false), [
+      row('old-mac', 'tap', { sessionId: 'sess-shared', online: false, activityAt: 100 }),
+      row('new-mini', 'tap', { sessionId: 'sess-shared', online: true, activityAt: 200 }),
+      row('old-mac', 'cindy-default', { sessionId: 'sess-old', online: false, activityAt: 100 }),
+      row('new-mini', 'cindy-default', { sessionId: 'sess-new', online: true, activityAt: 200 }),
+    ]);
+    expect(deduped.map((bot) => `${bot.deviceId}/${bot.id}`)).toEqual([
+      'new-mini/tap',
+      'old-mac/cindy-default',
+      'new-mini/cindy-default',
+    ]);
+    const dualOnline = cloudRemoteBots(snapshot('laptop', false), [
+      row('host-a', 'tap', { sessionId: 'sess-shared', online: true, activityAt: 100 }),
+      row('host-b', 'tap', { sessionId: 'sess-shared', online: true, activityAt: 200 }),
+    ]);
+    expect(dualOnline.map((bot) => `${bot.deviceId}/${bot.id}`)).toEqual([
+      'host-a/tap',
+      'host-b/tap',
+    ]);
   });
 
   it('does not announce an unreachable main computer in the row status, like IM', () => {
@@ -1249,5 +1271,22 @@ describe('CompanionShadowBanner', () => {
     fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.missingProfileConfirm' }));
     await waitFor(() => expect(maker.takeOverCompanion).toHaveBeenLastCalledWith('mia', { allowMissingProfile: true }));
     await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/bots/mia'));
+  });
+
+  it('deletes an offline companion directly from CloudCompanionOfflineView with keepLocalProject choice', async () => {
+    resetCompanionCloudStoreForTests(snapshot('laptop'));
+    maker.getCompanionCloudState.mockResolvedValue(snapshot('laptop'));
+    maker.deleteCompanion.mockResolvedValue({ ok: true });
+    render(<CloudCompanionOfflineView botId="mia" deviceId="laptop" name="Mia" deviceName="Laptop" />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.lifecycle.delete' }));
+    expect(await screen.findByRole('alertdialog')).toBeTruthy();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox'));
+    const confirmButtons = screen.getAllByRole('button', { name: 'bots.lifecycle.delete' });
+    fireEvent.click(confirmButtons[confirmButtons.length - 1]!);
+
+    await waitFor(() => expect(maker.deleteCompanion).toHaveBeenCalledWith('mia', { keepLocalProject: true }));
+    await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/bots', { replace: true }));
   });
 });

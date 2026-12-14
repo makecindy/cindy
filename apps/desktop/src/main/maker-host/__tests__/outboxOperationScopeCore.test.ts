@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountOperationScope } from '../../localDb/ipc/accountRecordActionsCore.js';
 import { createScopedOutbox } from '../outboxOperationScopeCore.js';
+import { bindOutboxFile } from '../remoteOutboxStoreCore.js';
 
 describe('scoped outbox', () => {
   let directory: string;
@@ -30,6 +31,26 @@ describe('scoped outbox', () => {
   it('lists an existing empty queue', async () => {
     fs.writeFileSync(path.join(directory, 'desktop-remote-outbox.json'), JSON.stringify({ version: 1, nextSeq: 1, records: [] }));
     await expect(openOutbox().list(scope)).resolves.toEqual([]);
+  });
+
+  it('uses no-follow protection for the shared asynchronous reader', async () => {
+    const file = path.join(directory, 'desktop-remote-outbox.json');
+    const raw = { version: 1, nextSeq: 1, records: [] };
+    fs.writeFileSync(file, JSON.stringify(raw));
+    const open = vi.spyOn(fs.promises, 'open');
+    try {
+      await expect(bindOutboxFile(file).readAsync()).resolves.toMatchObject({ raw });
+      const flags = open.mock.calls.filter(([candidate]) => path.basename(String(candidate)) === path.basename(file))
+        .map(([, flags]) => Number(flags));
+      if (fs.constants.O_NOFOLLOW) {
+        expect(flags).toHaveLength(1);
+        expect(flags[0] & fs.constants.O_NOFOLLOW).toBe(fs.constants.O_NOFOLLOW);
+      } else {
+        expect(flags).toEqual([]);
+      }
+    } finally {
+      open.mockRestore();
+    }
   });
 
   it('persists the first record in a new queue', async () => {

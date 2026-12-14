@@ -235,6 +235,31 @@ describe('new task /goal page callback', () => {
     expect(harness.bindings.maker.createSession).not.toHaveBeenCalled();
     expect(harness.bindings.setGoalError).not.toHaveBeenLastCalledWith(expect.stringContaining('Try again'));
   });
+  it('hard-stops mobile Goal creation instead of falling back when smart route hits belowReserve', async () => {
+    const resolveModelGroup = vi.fn().mockResolvedValueOnce({
+      outcome: 'unavailable',
+      groupName: 'Daily',
+      trace: [{
+        agentKind: 'cc',
+        providerId: 'claude',
+        model: 'claude-opus-4-6',
+        modelName: 'Claude Opus',
+        sourceName: 'Main',
+        state: 'skipped',
+        why: 'limited',
+        pickWhy: 'belowReserve',
+        reservePercent: 10,
+        quota: null,
+      }],
+    });
+    const harness = newHarness('/goal target', (bindings) => {
+      Object.assign(bindings, { remoteAgentPick: null, effectiveModelGroupId: 'daily', effectiveModelGroupName: 'Daily' });
+      Object.assign(bindings.maker as object, { resolveModelGroup });
+    });
+    await harness.run();
+    expect(harness.bindings.maker.createSession).not.toHaveBeenCalled();
+    expect(harness.bindings.setGoalError).toHaveBeenLastCalledWith('models.modelGroups.picker.switchUnavailableWhy');
+  });
   it('opens the existing panel for bare /goal without creating a task', async () => {
     const h = newHarness('/goal'); await h.run();
     expect(h.bindings.setContextSheetView).toHaveBeenCalledWith('goal');
@@ -672,13 +697,17 @@ describe('existing task /goal send boundary', () => {
   });
   it.each(['set', 'clear', 'bare', 'failure', 'attachments', 'busy'] as const)('releases the complete send boundary after Goal %s so an ordinary message can follow', async scenario => {
     const h = existingHarness(scenario === 'clear' ? 'clear' : scenario === 'bare' ? '' : 'target');
+    const releaseGoalBackgroundSend = vi.fn();
+    h.bindings.beginOutboxBackgroundSend.mockReturnValueOnce(releaseGoalBackgroundSend);
     if (scenario === 'failure') h.bindings.maker.goal.set.mockRejectedValueOnce(new Error('[NOT_CONNECTED] offline'));
     if (scenario === 'attachments') h.bindings.attachmentsRef.current = [{}];
     if (scenario === 'busy') h.bindings.goalBusy = true;
     await h.run();
     const goalDismissCount = scenario === 'attachments' || scenario === 'busy' ? 0 : 1;
     expect(h.bindings.Keyboard.dismiss).toHaveBeenCalledTimes(goalDismissCount);
-    expect(h.bindings.beginOutboxBackgroundSend).not.toHaveBeenCalled();
+    expect(h.bindings.beginOutboxBackgroundSend).toHaveBeenCalledOnce();
+    expect(releaseGoalBackgroundSend).toHaveBeenCalledOnce();
+    expect(h.bindings.mobileDurableOutbox.add).not.toHaveBeenCalled();
     expect(h.bindings.sendInFlightRef.current).toBe(false);
     expect(h.bindings.sending).toBe(false);
     expect(h.release).toHaveBeenCalledOnce();
@@ -688,7 +717,7 @@ describe('existing task /goal send boundary', () => {
     h.bindings.setError.mockClear();
     await h.run();
     expect(h.bindings.setError).toHaveBeenCalledExactlyOnceWith(null);
-    expect(h.bindings.beginOutboxBackgroundSend).toHaveBeenCalledOnce();
+    expect(h.bindings.beginOutboxBackgroundSend).toHaveBeenCalledTimes(2);
     expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       item: expect.objectContaining({ sessionId: 'existing-task', text: 'ordinary follow-up' }),
     }));

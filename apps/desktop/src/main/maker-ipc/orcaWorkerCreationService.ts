@@ -662,10 +662,13 @@ function normalizeResolvedEffort(params: {
   if (effort === 'minimal' && !explicit && validEfforts.includes('low')) {
     return { ok: true, effort: 'low' };
   }
-  if (effort === 'ultra' && !explicit && validEfforts.includes('max')) {
+  if (effort === 'persistent' && !explicit && validEfforts.includes('ultra')) {
+    return { ok: true, effort: 'ultra' };
+  }
+  if ((effort === 'ultra' || effort === 'persistent') && !explicit && validEfforts.includes('max')) {
     return { ok: true, effort: 'max' };
   }
-  if (effort === 'ultra' && !explicit && validEfforts.includes('xhigh')) {
+  if ((effort === 'ultra' || effort === 'persistent') && !explicit && validEfforts.includes('xhigh')) {
     return { ok: true, effort: 'xhigh' };
   }
   if (effort === 'max' && !explicit && validEfforts.includes('xhigh')) {
