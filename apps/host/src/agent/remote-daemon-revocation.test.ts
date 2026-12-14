@@ -5,12 +5,24 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import ts from 'typescript';
 import { WebSocketServer } from 'ws';
+import { accountVaultKey, type AuthRegion, type AuthTokenPair } from '@cindy/auth-client';
 import { PROTOCOL_VERSION } from '@cindy/device-link';
+import { beginAppSessionBoundary, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { emptyAuthAccountVault, writeAuthAccountVaultToStore } from '../../../desktop/src/main/authAccountVaultCore.js';
+import { configureProjectionBoundaryOwnerCommit, readGhostSkillProjectionBoundaryState } from '../../../desktop/src/main/authBoundaryQuarantine.js';
+import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.js';
+import { writeResourceSessionToVault } from '../../../desktop/src/main/authRefreshCommit.js';
+import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { RemoteDaemonServer } from '../../../remote-daemon/src/edge/daemonServer.js';
 import { RemoteDaemonEdgeManager, type RevocableEdgeCredentialStore } from '../../../remote-daemon/src/edge/edgeManager.js';
+import { createHostAccountSwitcher } from '../auth/account-switch.js';
+import { serializeHostSession } from '../auth/device-identity.mjs';
 import { attachHostToRemoteDaemon, type AttachedHostRemoteDaemonBridge } from '../remote-daemon-bridge.js';
+import { createOwnerBoundaryStop, runOwnerBoundary } from './owner-boundary.js';
 import { createHostEdgeRetirement } from './remote-daemon-revocation.js';
+import { reconcileHostSkillProjectionOwner } from './skill-projection-owner.js';
 
 async function fixture(t: TestContext, environment = false) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-edge-'));
@@ -25,12 +37,19 @@ async function fixture(t: TestContext, environment = false) {
   const host = () => createHostEdgeRetirement(dir, message => warnings.push(message));
   let clears = 0;
   let failClear = false;
+  let failClearOnce = false;
   const save = (data: unknown) => fs.writeFileSync(disk, JSON.stringify(data), { mode: 0o600 });
   const store: RevocableEdgeCredentialStore = {
     async read() { return JSON.parse(fs.readFileSync(disk, 'utf8')); },
     async write(value) { save(value); },
     async clear() {
-      if (failClear) throw new Error('disk unavailable');
+      if (failClear) {
+        if (failClearOnce) {
+          failClear = false;
+          failClearOnce = false;
+        }
+        throw new Error('disk unavailable');
+      }
       clears++;
       save(null);
     },
@@ -100,8 +119,9 @@ async function fixture(t: TestContext, environment = false) {
   const id = bridge!.client.revocationId;
   assert.match(id!, /^[a-f0-9]{64}$/);
   return {
-    host, intent, attach, id: id!, get bridge() { return bridge; }, get clears() { return clears; },
-    failCleanup() { failClear = true; },
+    dir, rootDir, original, host, intent, attach, id: id!, get bridge() { return bridge; }, get clears() { return clears; },
+    failCleanup(onceOnly = false) { failClear = true; failClearOnce = onceOnly; },
+    allowCleanup() { failClear = false; failClearOnce = false; },
     async retire(fault?: 'primary' | 'both') {
       const rename = fs.renameSync;
       if (fault) fs.renameSync = (from, to) => {
@@ -221,4 +241,368 @@ test('same-owner upgrade preserves the edge, account changes require a receipt',
   assert.equal(await f.host().reconcile(f.bridge, () => true), true);
   assert.equal(f.clears, 1);
   assert.equal(fs.existsSync(f.intent), false);
+});
+
+const mainSource = ts.createSourceFile('main.ts', fs.readFileSync(new URL('../main.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
+const extractedMainWiring = (() => {
+  const variableNames = new Set([
+    'remoteDaemonBridge', 'edgeRetirement', 'daemonEpoch', 'daemonOwner', 'attachingDaemon', 'retiringDaemon', 'accountSwitcher',
+  ]);
+  const functionNames = new Set(['retireRemoteDaemon', 'syncHostRemoteDaemonEdgeConfig', 'maybeAttachHostRemoteDaemon']);
+  const snippets: string[] = [];
+  function visit(node: ts.Node) {
+    if (ts.isVariableStatement(node)) {
+      const name = node.declarationList.declarations[0]?.name.getText(mainSource);
+      if (name && variableNames.has(name)) snippets.push(node.getText(mainSource));
+    } else if (ts.isFunctionDeclaration(node) && node.name?.text && functionNames.has(node.name.text)) {
+      snippets.push(node.getText(mainSource));
+    } else ts.forEachChild(node, visit);
+  }
+  visit(mainSource);
+  return ts.transpileModule(`
+${snippets.join('\n')}
+return {
+  accountSwitcher,
+  maybeAttachHostRemoteDaemon,
+  retireRemoteDaemon,
+  getBridge: () => remoteDaemonBridge,
+  getDaemonOwner: () => daemonOwner,
+  getActiveOwner: () => activeOwner,
+  getAuthenticated: () => account.authenticated,
+};
+`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+})();
+
+function makeMembership(id: string) {
+  return {
+    id,
+    passportId: 'passport-' + id,
+    kind: 'personal' as const,
+    role: 'owner' as const,
+    displayName: id,
+    email: id + '@example.invalid',
+    avatarUrl: null,
+    orgId: null,
+    orgName: null,
+    orgLogoUrl: null,
+    realm: 'global' as const,
+  };
+}
+
+async function waitUntil(predicate: () => boolean, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) throw new Error('Timed out waiting for condition');
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+}
+
+async function createAccountSwitchDaemonHarness(
+  t: TestContext,
+  options: { initialOwner: 'owner-a' | null; failEnsureOwner?: string; delayAttachMs?: number },
+) {
+  const f = await fixture(t);
+  f.bridge.dispose();
+  const appDataDir = path.join(f.dir, 'appData');
+  fs.mkdirSync(appDataDir, { recursive: true });
+  configureUserDataDir(f.dir);
+  configureAppDataDir(appDataDir);
+  configureProjectionBoundaryOwnerCommit(() => false);
+  t.after(() => {
+    configureProjectionBoundaryOwnerCommit(() => true);
+  });
+  if (options.initialOwner) {
+    await reconcileHostSkillProjectionOwner({ userDataDir: f.dir, ownerId: options.initialOwner });
+  }
+  const records = new Map<string, string>();
+  const store = {
+    read: (k: string) => records.get(k) ?? null,
+    write: (k: string, v: string) => { records.set(k, v); },
+    remove: (k: string) => { records.delete(k); },
+  };
+  const vault = emptyAuthAccountVault();
+  writeResourceSessionToVault(
+    vault,
+    { accessToken: 'acc-a', refreshToken: 'ref-a-1', membership: makeMembership('owner-a') },
+    'global',
+    'passport-owner-a',
+    { markActive: options.initialOwner === 'owner-a', lastUsedAt: 200 },
+  );
+  writeResourceSessionToVault(
+    vault,
+    { accessToken: 'acc-b', refreshToken: 'ref-b-1', membership: makeMembership('owner-b') },
+    'global',
+    'passport-owner-b',
+    { markActive: false, lastUsedAt: 100 },
+  );
+  writeAuthAccountVaultToStore(store, vault);
+  if (options.initialOwner === 'owner-a') {
+    store.write(AUTH_SESSION_KEY, serializeHostSession('global', 'ref-a-1', 'same-device'));
+  }
+
+  let activeOwner: string | null = options.initialOwner;
+  let account: { authenticated: boolean; realm: AuthRegion } = {
+    authenticated: options.initialOwner !== null,
+    realm: 'global',
+  };
+  let currentSessionToken: string | null = options.initialOwner ? 'acc-a' : null;
+  let currentDeviceId: string | null = 'same-device';
+  let remoteIdentityReady = options.initialOwner !== null;
+  let authClosed = false;
+  let shuttingDown = false;
+  let deviceLink: Record<string, unknown> | null = null;
+  const runtime: { state: string; detail: string; unavailable: string | null } = {
+    state: options.initialOwner ? 'ready' : 'uninitialized',
+    detail: '',
+    unavailable: null,
+  };
+  const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {} });
+  const delegatedStates: Array<{ owner: string | null; delegated: boolean }> = [];
+  const syncedOwners: string[] = [];
+  const attachCalls: Array<{ owner: string | null; boundaryPending: boolean }> = [];
+  const ensureSnapshots: Array<{ owner: string; intentExists: boolean; clears: number }> = [];
+  const attachGates: Array<() => void> = [];
+  let appSessionBoundaryCalls = 0;
+  const makeDeviceLink = (owner: string | null) => ({
+    sameAccountCapabilities: () => [],
+    buildRemoteDaemonEdgeConfig: async () => {
+      if (owner) syncedOwners.push(owner);
+      return { ...f.original, credential: randomUUID() };
+    },
+    setDelegatedToDaemon: (delegated: boolean) => { delegatedStates.push({ owner, delegated }); },
+    setDaemonEdgeStatus: () => {},
+    sshAccessSignedOut: async () => undefined,
+    dispatchDaemonBusinessInvoke: async () => undefined,
+    handleDaemonInboundLinkAccepted: () => {},
+    handleDaemonInboundLinkClosed: () => {},
+  });
+  const startDeviceLink = () => { deviceLink = makeDeviceLink(activeOwner); };
+  if (options.initialOwner) startDeviceLink();
+
+  const bindings: Record<string, unknown> = {
+    profileDir: f.dir,
+    createHostEdgeRetirement,
+    hostLog: { warn: () => {}, info: () => {} },
+    isHostRemoteDaemonOptIn: () => true,
+    attachHostToRemoteDaemon: async (opts: Parameters<typeof attachHostToRemoteDaemon>[0]) => {
+      attachCalls.push({ owner: activeOwner, boundaryPending: isAppSessionBoundaryPending() });
+      if (options.delayAttachMs) {
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(resolve, options.delayAttachMs);
+          attachGates.push(() => { clearTimeout(timer); resolve(); });
+        });
+      }
+      return attachHostToRemoteDaemon({ ...opts, rootDir: f.rootDir });
+    },
+    layout: { version: '1.0.0' },
+    resolveHostRegion: () => 'global',
+    readAuthEndpoints: () => ({ deviceLinkApiBaseUrl: '' }),
+    resolveDesktopVideoIceConfig: async () => ({ kind: 'stun' }),
+    serverApi: async () => ({}),
+    REMOTE_DESKTOP_ICE_CONFIG_PATH: '',
+    remoteDesktopVideoIcePath: () => '',
+    REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS: 1000,
+    REMOTE_DAEMON_UPSTREAM_SUPERSEDED: 'upstream-superseded',
+    createHostAccountSwitcher: (deps: Parameters<typeof createHostAccountSwitcher>[0]) =>
+      createHostAccountSwitcher({
+        ...deps,
+        withAppSessionBoundary: deps.withAppSessionBoundary
+          ? async (task) => {
+            appSessionBoundaryCalls++;
+            return deps.withAppSessionBoundary!(task);
+          }
+          : undefined,
+      }),
+    resolveHostDataDir: () => f.dir,
+    hostPackageRegion: () => 'global',
+    getOrCreateHostDeviceId: () => 'same-device',
+    createCredentialStore: async () => store,
+    process,
+    hostAccountVaultLock: () => async <T>(task: () => Promise<T>) => task(),
+    createHostAuthClient: () => ({
+      refresh: async (token: string): Promise<AuthTokenPair> => {
+        if (token === 'ref-b-1') return { accessToken: 'acc-b-2', refreshToken: 'ref-b-2', membership: makeMembership('owner-b') };
+        return { accessToken: 'acc-a-2', refreshToken: 'ref-a-2', membership: makeMembership('owner-a') };
+      },
+      refreshAccount: async () => ({ accountToken: 'acct', accountRefreshToken: 'acct-ref' }),
+      getAccountMemberships: async () => [],
+      exchangeAccountMembership: async () => ({ accessToken: 'acc-b-2', refreshToken: 'ref-b-2', membership: makeMembership('owner-b') }),
+    }),
+    checkHostProfileHeldForAuth: () => false,
+    logoutInFlight: false,
+    loginFlow: { isCommitSealed: () => false },
+    inputQueue: { hasRunningTurns: () => false },
+    configureUserDataDir,
+    readGhostSkillProjectionBoundaryState,
+    server: { freezeOwnerRequests: () => {}, pauseOwnerRequests: async () => {}, resumeOwnerRequests: () => {} },
+    endAuthRefreshes: () => {},
+    beginHostOwnerHandoff: async () => beginAppSessionBoundary(),
+    runOwnerBoundary,
+    ownerBoundary,
+    isAppSessionBoundaryPending,
+    runtime,
+    hostLearn: { recover: () => {} },
+    recoverNativeSkillUninstalls: async () => {},
+    getActiveDataOwnerPushStamp: () => ({ dataOwnerId: activeOwner, ownerGeneration: 1 }),
+    instanceId: 'host-instance-1',
+    recoverSkillInstalls: async () => {},
+    reportSkillRecoveryError: () => {},
+    fileConfirmation: { cleanupAll: () => {} },
+    plugins: null,
+    stopPluginAuthorization: null,
+    interactionBroker: { dispose: () => {} },
+    pluginGateway: null,
+    authRefreshFlight: null,
+    invalidation: null,
+    disposeOwnerRuntime: async () => {
+      deviceLink = null;
+      activeOwner = null;
+      runtime.state = 'uninitialized';
+    },
+    mapMembershipToAuthUser: (membership: { id: string }) => ({ id: membership.id }),
+    decodeAccessTokenOrgSlug: () => null,
+    adoptAuthenticatedAccount: (_user: unknown, _seq: unknown, realm: AuthRegion) => {
+      account = { authenticated: true, realm };
+    },
+    hostProfile: { dispatchProjection: () => 1 },
+    ensureRuntime: async (ownerId: string) => {
+      if (options.failEnsureOwner === ownerId) throw new Error('OPEN_TARGET_FAILED');
+      ensureSnapshots.push({ owner: ownerId, intentExists: fs.existsSync(f.intent), clears: f.clears });
+      activeOwner = ownerId;
+      runtime.state = 'ready';
+    },
+    startDeviceLink,
+    orca: null,
+    console,
+    scheduleAuthRefresh: () => {},
+    commitVolatileAppSession: () => {},
+    eventHub: { clear: () => {}, publish: () => {} },
+    projectAuthState: () => ({}),
+    hostBotGroupOutbox: { recoverReceipts: async () => {} },
+  };
+  const stateDecls = `
+let activeOwner = __state.getActiveOwner();
+let account = __state.getAccount();
+let currentSessionToken = __state.getCurrentSessionToken();
+let currentDeviceId = __state.getCurrentDeviceId();
+let remoteIdentityReady = __state.getRemoteIdentityReady();
+let authClosed = __state.getAuthClosed();
+let shuttingDown = __state.getShuttingDown();
+let deviceLink = __state.getDeviceLink();
+const __origEnsure = ensureRuntime;
+ensureRuntime = async (ownerId) => { await __origEnsure(ownerId); activeOwner = __state.getActiveOwner(); };
+const __origStartDeviceLink = startDeviceLink;
+startDeviceLink = () => { __state.setActiveOwner(activeOwner); __origStartDeviceLink(); deviceLink = __state.getDeviceLink(); };
+const __origDispose = disposeOwnerRuntime;
+disposeOwnerRuntime = async () => { await __origDispose(); deviceLink = __state.getDeviceLink(); activeOwner = __state.getActiveOwner(); };
+const __origAdopt = adoptAuthenticatedAccount;
+adoptAuthenticatedAccount = (...args) => { __origAdopt(...args); account = __state.getAccount(); };
+`;
+  const stateAccessors = {
+    getActiveOwner: () => activeOwner,
+    setActiveOwner: (v: string | null) => { activeOwner = v; },
+    getAccount: () => account,
+    getCurrentSessionToken: () => currentSessionToken,
+    getCurrentDeviceId: () => currentDeviceId,
+    getRemoteIdentityReady: () => remoteIdentityReady,
+    getAuthClosed: () => authClosed,
+    getShuttingDown: () => shuttingDown,
+    getDeviceLink: () => deviceLink,
+  };
+  const keys = Object.keys(bindings);
+  const wired = new Function('__state', ...keys, stateDecls + extractedMainWiring)(
+    stateAccessors,
+    ...keys.map(k => bindings[k]),
+  ) as {
+    accountSwitcher: ReturnType<typeof createHostAccountSwitcher>;
+    maybeAttachHostRemoteDaemon: () => Promise<void>;
+    retireRemoteDaemon: (reason: 'logout' | 'account-switch' | 'user') => Promise<unknown>;
+    getBridge: () => AttachedHostRemoteDaemonBridge | null;
+    getDaemonOwner: () => string | null;
+    getActiveOwner: () => string | null;
+    getAuthenticated: () => boolean;
+  };
+  t.after(() => {
+    for (const release of attachGates) release();
+    wired.getBridge()?.dispose();
+  });
+  return {
+    f,
+    wired,
+    attachCalls,
+    ensureSnapshots,
+    delegatedStates,
+    syncedOwners,
+    getAppSessionBoundaryCalls: () => appSessionBoundaryCalls,
+    releaseAttachGates: () => { for (const release of attachGates.splice(0)) release(); },
+  };
+}
+
+test('account switch via activateRuntime reattaches the daemon and reconciles pending revocation without withAppSessionBoundary', async t => {
+  const h = await createAccountSwitchDaemonHarness(t, { initialOwner: 'owner-a' });
+  await h.wired.maybeAttachHostRemoteDaemon();
+  assert(h.wired.getBridge());
+  assert.equal(h.wired.getDaemonOwner(), 'owner-a');
+  await waitUntil(() => h.syncedOwners.includes('owner-a'));
+  const beforeSwitchAttachCount = h.attachCalls.length;
+  h.f.failCleanup(true);
+  const result = await h.wired.accountSwitcher.switchAccount({ accountKey: accountVaultKey('global', 'owner-b') });
+  assert.deepEqual(result, { switched: true });
+  await waitUntil(() => h.wired.getBridge() !== null && h.wired.getDaemonOwner() === 'owner-b' && !fs.existsSync(h.f.intent));
+  assert.deepEqual(h.ensureSnapshots, [{ owner: 'owner-b', intentExists: true, clears: 0 }]);
+  assert.equal(h.getAppSessionBoundaryCalls(), 0);
+  assert.equal(h.attachCalls.length, beforeSwitchAttachCount + 1);
+  assert(h.attachCalls.every(call => call.boundaryPending === false));
+  assert.equal(h.f.clears, 1);
+  assert(h.syncedOwners.includes('owner-b'));
+  assert(h.delegatedStates.some(entry => entry.owner === 'owner-b' && entry.delegated === true));
+});
+
+test('signed-out login via adoptCompletedLogin reattaches the daemon after activateRuntime', async t => {
+  const h = await createAccountSwitchDaemonHarness(t, { initialOwner: null });
+  assert.equal(h.wired.getBridge(), null);
+  await h.wired.accountSwitcher.adoptCompletedLogin({
+    outcome: { status: 'ok', accessToken: 'acc-b', refreshToken: 'ref-b-login', membership: makeMembership('owner-b') },
+    realm: 'global',
+  });
+  await waitUntil(() => h.wired.getBridge() !== null && h.wired.getDaemonOwner() === 'owner-b');
+  assert.equal(h.getAppSessionBoundaryCalls(), 0);
+  assert(h.attachCalls.every(call => call.boundaryPending === false));
+  assert(h.syncedOwners.includes('owner-b'));
+});
+
+test('account switch rollback via reopenPreviousRuntime reattaches the daemon and reconciles pending revocation', async t => {
+  const h = await createAccountSwitchDaemonHarness(t, { initialOwner: 'owner-a', failEnsureOwner: 'owner-b' });
+  await h.wired.maybeAttachHostRemoteDaemon();
+  assert(h.wired.getBridge());
+  assert.equal(h.wired.getDaemonOwner(), 'owner-a');
+  const beforeRollbackAttachCount = h.attachCalls.length;
+  h.f.failCleanup(true);
+  await assert.rejects(h.wired.accountSwitcher.switchAccount({ accountKey: accountVaultKey('global', 'owner-b') }));
+  await waitUntil(() => h.wired.getBridge() !== null && h.wired.getDaemonOwner() === 'owner-a' && !fs.existsSync(h.f.intent));
+  assert.deepEqual(h.ensureSnapshots, [{ owner: 'owner-a', intentExists: true, clears: 0 }]);
+  assert.equal(h.getAppSessionBoundaryCalls(), 1);
+  assert.equal(h.attachCalls.length, beforeRollbackAttachCount + 1);
+  assert(h.attachCalls.every(call => call.boundaryPending === false));
+  assert.equal(h.f.clears, 1);
+  assert(h.delegatedStates.some(entry => entry.owner === 'owner-a' && entry.delegated === true));
+});
+
+test('maybeAttachHostRemoteDaemon blocks while boundary is pending and deduplicates concurrent attaches', async t => {
+  const h = await createAccountSwitchDaemonHarness(t, { initialOwner: 'owner-a', delayAttachMs: 200 });
+  const release = beginAppSessionBoundary();
+  try {
+    await h.wired.maybeAttachHostRemoteDaemon();
+    assert.equal(h.attachCalls.length, 0);
+    assert.equal(h.wired.getBridge(), null);
+  } finally {
+    release();
+  }
+  const first = h.wired.maybeAttachHostRemoteDaemon();
+  const second = h.wired.maybeAttachHostRemoteDaemon();
+  h.releaseAttachGates();
+  await Promise.all([first, second]);
+  assert.equal(h.attachCalls.length, 1);
+  assert(h.wired.getBridge());
+  assert.equal(h.wired.getDaemonOwner(), 'owner-a');
 });

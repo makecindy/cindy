@@ -889,6 +889,7 @@ let remoteDaemonBridge: AttachedHostRemoteDaemonBridge | null = null;
 const edgeRetirement = createHostEdgeRetirement(profileDir, message => hostLog.warn(message));
 let daemonEpoch = 0;
 let daemonOwner: string | null = null;
+let attachingDaemon: { epoch: number; restarting: AttachedHostRemoteDaemonBridge | null } | null = null;
 
 let retiringDaemon: ReturnType<typeof edgeRetirement.retire> | undefined;
 async function retireRemoteDaemon(reason: 'logout' | 'account-switch' | 'user') {
@@ -925,98 +926,105 @@ async function maybeAttachHostRemoteDaemon(restartingBridge: AttachedHostRemoteD
     !shuttingDown && !isAppSessionBoundaryPending() && deviceLink === activeDeviceLink;
   const isCurrent = () => live() &&
     remoteDaemonBridge === restartingBridge;
-  if (!isCurrent()) return;
-  let attached: AttachedHostRemoteDaemonBridge | null = null;
-  attached = await attachHostToRemoteDaemon({
-    hostVersion: layout.version,
-    capabilities: activeDeviceLink.sameAccountCapabilities(),
-    ...(restartingBridge ? { restart: { previousInstanceId: restartingBridge.instanceId, isCurrent } } : {}),
-    onInvoke: async (src, channel, args) => {
-      if (!attached || remoteDaemonBridge !== attached || !live()) throw new Error('DAEMON_OWNER_UNAVAILABLE');
-      return activeDeviceLink.dispatchDaemonBusinessInvoke(src, channel, args);
-    },
-    onInboundLinkAccepted: (link) => {
-      if (attached && remoteDaemonBridge === attached && live()) {
-        activeDeviceLink.handleDaemonInboundLinkAccepted(link);
-      }
-    },
-    onInboundLinkClosed: (event) => {
-      if (attached && remoteDaemonBridge === attached && live()) {
-        activeDeviceLink.handleDaemonInboundLinkClosed(event);
-      }
-    },
-    loadDesktopVideoIce: async (peerDeviceId) => {
-      const owner = activeOwner;
-      const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
-      const baseUrl = readAuthEndpoints(realm).deviceLinkApiBaseUrl;
-      const isAttached = () => attached !== null && remoteDaemonBridge === attached &&
-        live() && owner === activeOwner && account.authenticated;
-      if (!baseUrl || !isAttached()) return { kind: 'stun' };
-      const ice = await resolveDesktopVideoIceConfig(() => serverApi(
-        peerDeviceId.startsWith('web:') ? REMOTE_DESKTOP_ICE_CONFIG_PATH : remoteDesktopVideoIcePath(peerDeviceId),
-        { baseUrl, timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, cache: 'no-store', redactErrorDetails: true },
-      ));
-      return isAttached() ? ice : { kind: 'stun' };
-    },
-    onEdgeStateChanged: (edge) => {
-      if (attached && remoteDaemonBridge === attached && live()) {
-        activeDeviceLink.setDaemonEdgeStatus({ connected: edge.connected, issue: edge.issue });
-      }
-    },
-    onDisconnected: (reason) => {
-      if (!attached || remoteDaemonBridge !== attached || deviceLink !== activeDeviceLink) return;
-      activeDeviceLink.setDaemonEdgeStatus({ connected: false, issue: null });
-      if (reason === 'daemon-shutdown') {
-        void maybeAttachHostRemoteDaemon(attached);
-      } else {
+  if (!isCurrent() || (attachingDaemon?.epoch === epoch && attachingDaemon.restarting === restartingBridge)) return;
+  const attempt = { epoch, restarting: restartingBridge };
+  attachingDaemon = attempt;
+  try {
+    let attached: AttachedHostRemoteDaemonBridge | null = null;
+    attached = await attachHostToRemoteDaemon({
+      hostVersion: layout.version,
+      capabilities: activeDeviceLink.sameAccountCapabilities(),
+      ...(restartingBridge ? { restart: { previousInstanceId: restartingBridge.instanceId, isCurrent } } : {}),
+      onInvoke: async (src, channel, args) => {
+        if (!attached || remoteDaemonBridge !== attached || !live()) throw new Error('DAEMON_OWNER_UNAVAILABLE');
+        return activeDeviceLink.dispatchDaemonBusinessInvoke(src, channel, args);
+      },
+      onInboundLinkAccepted: (link) => {
+        if (attached && remoteDaemonBridge === attached && live()) {
+          activeDeviceLink.handleDaemonInboundLinkAccepted(link);
+        }
+      },
+      onInboundLinkClosed: (event) => {
+        if (attached && remoteDaemonBridge === attached && live()) {
+          activeDeviceLink.handleDaemonInboundLinkClosed(event);
+        }
+      },
+      loadDesktopVideoIce: async (peerDeviceId) => {
+        const owner = activeOwner;
+        const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
+        const baseUrl = readAuthEndpoints(realm).deviceLinkApiBaseUrl;
+        const isAttached = () => attached !== null && remoteDaemonBridge === attached &&
+          live() && owner === activeOwner && account.authenticated;
+        if (!baseUrl || !isAttached()) return { kind: 'stun' };
+        const ice = await resolveDesktopVideoIceConfig(() => serverApi(
+          peerDeviceId.startsWith('web:') ? REMOTE_DESKTOP_ICE_CONFIG_PATH : remoteDesktopVideoIcePath(peerDeviceId),
+          { baseUrl, timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, cache: 'no-store', redactErrorDetails: true },
+        ));
+        return isAttached() ? ice : { kind: 'stun' };
+      },
+      onEdgeStateChanged: (edge) => {
+        if (attached && remoteDaemonBridge === attached && live()) {
+          activeDeviceLink.setDaemonEdgeStatus({ connected: edge.connected, issue: edge.issue });
+        }
+      },
+      onDisconnected: (reason) => {
+        if (!attached || remoteDaemonBridge !== attached || deviceLink !== activeDeviceLink) return;
+        activeDeviceLink.setDaemonEdgeStatus({ connected: false, issue: null });
+        if (reason === 'daemon-shutdown') {
+          void maybeAttachHostRemoteDaemon(attached);
+        } else {
+          remoteDaemonBridge = null;
+          activeDeviceLink.setDelegatedToDaemon(reason === REMOTE_DAEMON_UPSTREAM_SUPERSEDED, null, null);
+        }
+      },
+    });
+    if (!isCurrent()) {
+      attached?.dispose();
+      return;
+    }
+    if (!attached) {
+      if (restartingBridge) {
         remoteDaemonBridge = null;
-        activeDeviceLink.setDelegatedToDaemon(reason === REMOTE_DAEMON_UPSTREAM_SUPERSEDED, null, null);
+        activeDeviceLink.setDelegatedToDaemon(false, null, null);
       }
-    },
-  });
-  if (!isCurrent()) {
-    attached?.dispose();
-    return;
-  }
-  if (!attached) {
-    if (restartingBridge) {
-      remoteDaemonBridge = null;
-      activeDeviceLink.setDelegatedToDaemon(false, null, null);
+      return;
     }
-    return;
-  }
-  if (!await edgeRetirement.reconcile(attached, isCurrent) || !isCurrent() || !attached.client.isConnected) {
-    attached.dispose();
-    if (isCurrent()) {
-      remoteDaemonBridge = null;
-      activeDeviceLink.setDelegatedToDaemon(true, null, null);
-      activeDeviceLink.setDaemonEdgeStatus({ connected: false, issue: 'revocation-unresolved' });
+    if (!await edgeRetirement.reconcile(attached, isCurrent) || !isCurrent() || !attached.client.isConnected) {
+      attached.dispose();
+      if (isCurrent()) {
+        remoteDaemonBridge = null;
+        activeDeviceLink.setDelegatedToDaemon(true, null, null);
+        activeDeviceLink.setDaemonEdgeStatus({ connected: false, issue: 'revocation-unresolved' });
+      }
+      return;
     }
-    return;
+    daemonOwner = ownerAtAttach;
+    remoteDaemonBridge = attached;
+    const currentBridge = attached;
+    const edge = attached.client.currentEdgeState;
+    if (edge) activeDeviceLink.setDaemonEdgeStatus({ connected: edge.connected, issue: edge.issue });
+    activeDeviceLink.setDelegatedToDaemon(
+      true,
+      (patch) => { if (live() && remoteDaemonBridge === currentBridge) currentBridge.syncSettings(patch); },
+      {
+        isOnline: () =>
+          live() && remoteDaemonBridge === currentBridge &&
+          currentBridge.client.isConnected &&
+          currentBridge.client.currentEdgeState?.connected === true,
+        getConnectionEpoch: () => currentBridge.client.currentConnectionEpoch,
+        getPeerLinkGeneration: (peer) => currentBridge.client.getInboundLinkGeneration(peer),
+        sendPush: (dst, channel, payload, guard, ownerStamp) =>
+          currentBridge.sendPush(dst, channel, payload, guard, ownerStamp),
+      },
+    );
+    for (const link of currentBridge.client.currentInboundLinks) {
+      activeDeviceLink.handleDaemonInboundLinkAccepted(link);
+    }
+    if (attachingDaemon === attempt) attachingDaemon = null;
+    await syncHostRemoteDaemonEdgeConfig();
+  } finally {
+    if (attachingDaemon === attempt) attachingDaemon = null;
   }
-  daemonOwner = ownerAtAttach;
-  remoteDaemonBridge = attached;
-  const currentBridge = attached;
-  const edge = attached.client.currentEdgeState;
-  if (edge) activeDeviceLink.setDaemonEdgeStatus({ connected: edge.connected, issue: edge.issue });
-  activeDeviceLink.setDelegatedToDaemon(
-    true,
-    (patch) => { if (live() && remoteDaemonBridge === currentBridge) currentBridge.syncSettings(patch); },
-    {
-      isOnline: () =>
-        live() && remoteDaemonBridge === currentBridge &&
-        currentBridge.client.isConnected &&
-        currentBridge.client.currentEdgeState?.connected === true,
-      getConnectionEpoch: () => currentBridge.client.currentConnectionEpoch,
-      getPeerLinkGeneration: (peer) => currentBridge.client.getInboundLinkGeneration(peer),
-      sendPush: (dst, channel, payload, guard, ownerStamp) =>
-        currentBridge.sendPush(dst, channel, payload, guard, ownerStamp),
-    },
-  );
-  for (const link of currentBridge.client.currentInboundLinks) {
-    activeDeviceLink.handleDaemonInboundLinkAccepted(link);
-  }
-  await syncHostRemoteDaemonEdgeConfig();
 }
 let telegram: Awaited<ReturnType<typeof createHostTelegramRuntime>> | null = null;
 registerPersistedInboxBinding(createPersistedInboxBinding(() => {
@@ -4871,6 +4879,7 @@ const accountSwitcher = createHostAccountSwitcher({
     adoptAuthenticatedAccount(user, hostProfile.dispatchProjection(), realm, 'session');
     await ensureRuntime(ownerId);
     startDeviceLink();
+    void maybeAttachHostRemoteDaemon();
     void orca?.startRemoteWorkers().catch(error =>
       console.warn('[host] Orca remote Worker restore deferred:', error instanceof Error ? error.message : String(error)));
     scheduleAuthRefresh();
@@ -4880,6 +4889,7 @@ const accountSwitcher = createHostAccountSwitcher({
     account = { authenticated: false, realm };
     await ensureRuntime(ownerId);
     startDeviceLink();
+    void maybeAttachHostRemoteDaemon();
     void orca?.startRemoteWorkers().catch(error =>
       console.warn('[host] Orca remote Worker restore deferred:', error instanceof Error ? error.message : String(error)));
     scheduleAuthRefresh();
