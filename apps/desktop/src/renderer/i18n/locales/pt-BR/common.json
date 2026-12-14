@@ -1,10 +1,13 @@
 {
   "profileHandover": {
-    "WRITER_RESTART_REQUIRED": "Encerre completamente a versão anterior do Cindy. Se a transferência ainda não for concluída, reinicie o computador e tente novamente.",
+    "WRITER_RESTART_REQUIRED": "A transferência foi registrada. Reinicie o computador uma vez e inicie o serviço em segundo plano do Cindy. Se já reiniciou, envie o código abaixo ao suporte.",
     "WRITER_UPGRADE_REQUIRED": "Atualize o Cindy e abra-o novamente para usar este perfil.",
     "HOST_PROFILE_ADOPTED": "Este perfil agora usa o serviço em segundo plano do Cindy. Feche o aplicativo anterior e abra o cliente atualizado do Cindy.",
-    "WRITER_STILL_RUNNING": "Outro processo do Cindy está usando este perfil. Encerre-o completamente e tente novamente.",
-    "HANDOVER_UNVERIFIED": "O Cindy não conseguiu verificar a transferência. Feche o aplicativo anterior e confira o local do perfil antes de tentar novamente."
+    "WRITER_STILL_RUNNING": "Uma versão antiga ou outra instância do Cindy ainda usa este perfil. Encerre-a por completo, inclusive na bandeja do sistema, e tente novamente.",
+    "HANDOVER_UNVERIFIED": "O Cindy não conseguiu verificar a pasta do perfil ou o serviço em segundo plano. Preserve os arquivos, confira o local e envie o código abaixo ao suporte.",
+    "HOST_OFFLINE": "Não foi possível conectar ao serviço em segundo plano do Cindy. Inicie o serviço neste computador e abra o Cindy.",
+    "HOST_BUSY": "O serviço em segundo plano do Cindy está iniciando ou ocupado. Tente novamente em instantes. Se continuar sem resposta, envie o código abaixo ao suporte.",
+    "HANDOVER_PENDING": "A transferência do perfil está incompleta. Inicie a mesma versão ou uma versão mais recente do serviço em segundo plano do Cindy para continuar. Não volte à versão anterior nem exclua arquivos manualmente."
   },
   "antigravityVerification": {
     "title": "Verifique sua Conta do Google",
@@ -285,6 +288,7 @@
     "moved": "Tarefa movida",
     "failed": "Não foi possível mover a tarefa. Pare-a, verifique o diretório de destino e tente novamente.",
     "otherComputers": "Continuar em outro computador",
+    "remoteAgentUnavailable": "O Agent está em execução em outro computador, então a tarefa completa ainda não pode ser movida.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Mover quando esta rodada terminar",
@@ -377,6 +381,7 @@
       "MIGRATION_TASK_RUNNING": "A tarefa voltou a rodar. Mova-a quando esta rodada terminar.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "Outra tarefa está usando este diretório. Pare-a antes de tentar novamente.",
       "MIGRATION_TASK_UNSUPPORTED": "O tipo ou o estado atual desta tarefa não permite movê-la para outro computador.",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "O Agent está em execução em outro computador, então a tarefa completa ainda não pode ser movida.",
       "MIGRATION_NO_MEMORY": "O histórico da tarefa é grande demais para ser movido.",
       "MIGRATION_INCOMPLETE_CONTEXT": "O histórico completo da tarefa não está disponível. A mudança foi interrompida para não perder contexto.",
       "MIGRATION_EXTERNAL_LINK": "O projeto contém links para fora deste diretório ou cadeias de links não compatíveis. Os arquivos de origem não foram alterados.",
@@ -1313,11 +1318,11 @@
     "windowsError": "A autorização não foi concluída. Tente novamente neste computador.",
     "windowsErrorDetail": "Código de erro {{code}}",
     "permissionsTitle": "Permissões da área de trabalho remota",
-    "permissionsIntro": "No Mac que deseja controlar, permita a gravação da tela para ver a mesa. Para usar o teclado e o mouse, permita também que a Cindy controle apps. A verificação é automática.",
+    "permissionsIntro": "No Mac que deseja controlar, permita a gravação da tela para ver a mesa. Para usar o teclado e o mouse, permita também que a {{app}} controle apps. A verificação é automática.",
     "permissionsReady": "As permissões do sistema estão prontas. Você pode reconectar.",
     "screenRecording": "Gravação de tela",
     "accessibility": "Controle do teclado e do mouse",
-    "screenRecordingHelp": "Permita que a cópia da Cindy em uso grave a tela em Gravação de Tela ou Gravação da Tela e Áudio do Sistema. Reabra a Cindy se o macOS pedir.",
+    "screenRecordingHelp": "Permita que a cópia da {{app}} em uso grave a tela em Gravação de Tela ou Gravação da Tela e Áudio do Sistema. Reabra a {{app}} se o macOS pedir.",
     "accessibilityHelp": "Em Privacidade e Segurança, selecione o app indicado pelo sistema. Se aparecer System & App Protection Override, escolha os apps que ele pode controlar. Em versões anteriores, ative Acessibilidade.",
     "permissionChecking": "Verificando…",
     "permissionGranted": "Concedida",
@@ -1337,6 +1342,7 @@
     "permissionHint": "No computador, permita a gravação de tela e a acessibilidade nas configurações do sistema e reconecte. No macOS 27.3 ou posterior, a permissão de controle fica em “System & App Protection Override”. Nas versões anteriores, abra Acessibilidade.",
     "inputUnsupported": "O ambiente de área de trabalho atual deste computador não oferece suporte ao controle remoto do teclado e do mouse no Cindy.",
     "controlUnavailable": "O controle remoto do teclado e do mouse está temporariamente indisponível. Reconecte para tentar novamente.",
+    "backgroundService": "A área de trabalho remota continua em segundo plano ao sair do Cindy. Desative esta opção para parar o serviço.",
     "beingControlled": "Sua área de trabalho está sendo controlada",
     "beingViewed": "Sua área de trabalho está sendo visualizada",
     "controlledByDevice": "{{name}} está controlando sua área de trabalho",
@@ -5687,11 +5693,23 @@
         "cardActionHintAction": "Abrir o console de desenvolvedor do {{service}}"
       },
       "cardSetup": {
-        "permission": "Ativar permissão de cartões",
+        "permission": "Gerenciar permissões",
+        "guide": "Configurar permissões",
+        "importHint": "Em Permissões, escolha a importação em lote e selecione Importar. Cole o JSON e solicite as permissões necessárias.",
+        "copyJson": "Copiar JSON de permissões",
+        "copied": "JSON de permissões copiado",
+        "copyFailed": "Não foi possível copiar o JSON de permissões",
+        "scope0": "Ler mensagens diretas",
+        "scope1": "Receber menções em grupos",
+        "scope2": "Enviar mensagens como bot",
+        "scope3": "Criar e atualizar cartões",
+        "scope4": "Verificar os membros do grupo antes de enviar cartões",
+        "historyHint": "Solicite o histórico do grupo separadamente. Geralmente é necessária a aprovação de um administrador.",
+        "historyLink": "Solicitar acesso ao histórico do grupo",
+        "callbackHint": "Salve as credenciais do bot, escolha uma conexão persistente nas configurações de callback e adicione o callback de interação com cartões.",
         "callback": "Configurar callbacks de cartões",
         "version": "Gerenciar versões",
-        "releaseHint": "Siga as instruções do console para publicar uma nova versão e aguarde a aprovação, se necessário.",
-        "permissionStep": "Para enviar cartões, ative a permissão para criar e atualizar cartões (cardkit:card:write)."
+        "releaseHint": "Siga as instruções do console para publicar uma nova versão e aguarde a aprovação, se necessário."
       }
     },
     "wechatBot": {
@@ -6844,9 +6862,9 @@
         "title": "Automação do navegador",
         "description": "Um navegador exclusivo para Agents — separado do Chrome que você usa no dia a dia",
         "toggleAria": "Alternar automação do navegador",
-        "toggleHint": "A configuração do navegador deste projeto é aplicada ao iniciar ou reiniciar suas sessões de Agent.",
+        "toggleHint": "A configuração do navegador deste projeto aplica-se a novas sessões do Agent e é sincronizada automaticamente com sessões em execução compatíveis deste projeto (sessões ocupadas a aplicam ao ficar ociosas ou no próximo turno).",
         "userDefaultScopeHint": "Esta opção muda o padrão neste computador. Para mudar a configuração de um projeto remoto, abra as Configurações no computador em que o projeto é executado.",
-        "userDefaultToggleHint": "Quando você muda o padrão do navegador, o Codex local é atualizado automaticamente assim que fica ocioso. Suas tarefas e o histórico de conversas são preservados. O Codex recarrega as configurações de todas as ferramentas integradas e dá prioridade às do projeto. O Pi e os demais Agents aplicam o padrão do navegador na próxima vez que iniciarem ou reiniciarem.",
+        "userDefaultToggleHint": "Quando você muda o padrão do navegador, o Codex local é atualizado automaticamente assim que fica ocioso. Suas tarefas e o histórico de conversas são preservados. O Codex recarrega as configurações de todas as ferramentas integradas e dá prioridade às do projeto. O Pi e outros Agents compatíveis também sincronizam automaticamente o padrão do navegador quando ficam ociosos ou no próximo turno.",
         "noProjectHint": "Abra as Configurações a partir de uma tarefa do projeto para alternar a automação do navegador nesse projeto.",
         "detected": "{{browser}} detectado",
         "snapDetected": "{{browser}} empacotado via Snap detectado. O sandbox do Snap impede que o navegador independente acesse o diretório de perfil do Cindy; mude para o navegador da barra lateral ou instale um pacote nativo (como o Google Chrome .deb).",
@@ -7137,7 +7155,7 @@
       "description": "Defina os padrões das ferramentas ou personalize-os para um projeto. As configurações do projeto têm prioridade.",
       "empty": "Nenhuma ferramenta disponível.",
       "toggleAria": "Ativar ou desativar ferramenta {{name}}",
-      "toggleHint": "Sessões de Agent novas ou reiniciadas usam estas configurações de ferramentas.",
+      "toggleHint": "Novas sessões do Agent e sessões em execução compatíveis sincronizam automaticamente estas configurações de ferramentas.",
       "loadFailed": "Falha ao carregar a lista de ferramentas",
       "scopePicker": {
         "ariaLabel": "Alterar o escopo das configurações de ferramentas integradas",
@@ -7153,8 +7171,8 @@
         "productTooltip": "Herdado dos padrões do produto Cindy"
       },
       "toast": {
-        "enabled": "{{name}} ativado — entra em vigor na próxima sessão",
-        "disabled": "{{name}} desativado — entra em vigor na próxima sessão",
+        "enabled": "{{name}} ativado — aplicado automaticamente a novas sessões do Agent e sessões em execução compatíveis",
+        "disabled": "{{name}} desativado — aplicado automaticamente a novas sessões do Agent e sessões em execução compatíveis",
         "toggleFailed": "Falha ao ativar ou desativar ferramenta",
         "cannotModifyEssential": "{{name}} é uma ferramenta essencial e não pode ser desativada."
       },
@@ -11535,7 +11553,7 @@
       "dialog": {
         "createTitle": "Adicionar servidor MCP",
         "editTitle": "Editar servidor MCP",
-        "desc": "Apenas MCP remoto http / sse. Novas sessões do Agent poderão chamá-lo após salvar; as sessões do Agent em andamento não serão afetadas.",
+        "desc": "Apenas MCP remoto http / sse. Após salvar, novas sessões do Agent passam a usá-lo, e sessões em execução compatíveis o sincronizam automaticamente ao ficar ociosas ou no próximo turno.",
         "embeddedGuide": "Seu assistente abriu este formulário para configurar o MCP para a tarefa atual. Siga as instruções do provedor do serviço para conferir os dados já preenchidos, completar o que falta e salvar a configuração.",
         "teammateDesc": "Apenas MCP remoto http / sse. Depois de salvar, seu amigo o adiciona às ferramentas dele e pode usá-lo a partir da próxima mensagem desta conversa, sem precisar de uma nova tarefa."
       },
@@ -11569,7 +11587,7 @@
       },
       "deleteConfirm": {
         "title": "Excluir “{{name}}”?",
-        "message": "Novas sessões do Agent não carregarão mais este MCP.",
+        "message": "Após excluir, novas sessões do Agent não carregarão mais este MCP, e sessões em execução compatíveis sincronizam a remoção ao ficar ociosas ou no próximo turno.",
         "confirm": "Excluir"
       },
       "duplicates": {
@@ -17483,6 +17501,11 @@
       "retryRemoteModels": "Recarregar modelos",
       "remoteEmpty": "Este dispositivo não tem modelos disponíveis",
       "effortLabel": "Esforço de raciocínio",
+      "effortStatus": {
+        "unknown": "Esta conexão não informou os níveis de esforço.",
+        "fixed": "Fixo",
+        "none": "Sem níveis ajustáveis"
+      },
       "thinking": "Raciocínio",
       "edit": "Editar",
       "options": "Opções",
@@ -27823,6 +27846,68 @@
     "packageReadyHint": "Pacote de plugin ou tema do Cindy, pronto para instalar."
   },
   "modelGroups": {
+    "alignment": {
+      "entry_many": "Tarefas ajustáveis pelas novas configurações: {{count}} · Ver",
+      "entry_one": "Tarefas ajustáveis pelas novas configurações: {{count}} · Ver",
+      "entry_other": "Tarefas ajustáveis pelas novas configurações: {{count}} · Ver",
+      "title_many": "Ajustar tarefas às novas configurações ({{count}})",
+      "title_one": "Ajustar tarefas às novas configurações ({{count}})",
+      "title_other": "Ajustar tarefas às novas configurações ({{count}})",
+      "applyDescription": "Após aplicar, cada tarefa muda de fonte na próxima mensagem. Tarefas com cache expirado e conversas mais curtas têm prioridade. Tarefas em execução ficam como estão.",
+      "plannedTarget": "Após aplicar → {{target}}",
+      "pendingEntry_many": "Trocas pendentes: {{count}} · Ver",
+      "pendingEntry_one": "Trocas pendentes: {{count}} · Ver",
+      "pendingEntry_other": "Trocas pendentes: {{count}} · Ver",
+      "otherComputers_other": "Exclui {{count}} tarefas em outros computadores",
+      "otherComputers_many": "Exclui {{count}} tarefas em outros computadores",
+      "otherComputers_one": "Exclui {{count}} tarefa em outro computador",
+      "pendingTitle": "Trocas de origem pendentes",
+      "pendingDescription_many": "Trocas pendentes: {{count}} · Na próxima mensagem de cada tarefa",
+      "pendingDescription_one": "Trocas pendentes: {{count}} · Na próxima mensagem de cada tarefa",
+      "pendingDescription_other": "Trocas pendentes: {{count}} · Na próxima mensagem de cada tarefa",
+      "error": "Não foi possível atualizar o alinhamento. Confira o plano atual e tente de novo.",
+      "apply": "Aplicar alinhamento",
+      "cancel": "Cancelar",
+      "undo": "Desfazer alinhamento",
+      "close": "Fechar",
+      "moveList": "Tarefas a mover",
+      "pendingList": "Tarefas aguardando troca",
+      "waiting": "Aguardando a próxima mensagem",
+      "taskCount_many": "{{count}} tarefas",
+      "taskCount_one": "{{count}} tarefa",
+      "taskCount_other": "{{count}} tarefas",
+      "unchanged": "Sem mudanças: {{count}} ({{reasons}})",
+      "older_many": "Tarefas mais antigas que ficam como estão: {{count}}.",
+      "older_one": "Tarefas mais antigas que ficam como estão: {{count}}.",
+      "older_other": "Tarefas mais antigas que ficam como estão: {{count}}.",
+      "sourceUnknown": "Origem indisponível",
+      "reason": {
+        "cache-expired": "Cache expirado",
+        "shorter": "Conversa mais curta",
+        "account-only": "Só troca de conta",
+        "recently-aligned": "Movida recentemente"
+      },
+      "stay": {
+        "context": "Janela de destino pequena demais",
+        "unavailable": "Destino indisponível",
+        "engine": "Mecanismo diferente",
+        "running": "Em execução",
+        "at-target": "Já na origem de destino",
+        "pending": "Troca já programada",
+        "unassigned": "Sem atribuição",
+        "not-needed": "Não precisa mover"
+      },
+      "unchangedCount": {
+        "context": "{{count}}: Janela de destino pequena demais",
+        "unavailable": "{{count}}: Destino indisponível",
+        "engine": "{{count}}: Mecanismo diferente",
+        "running": "{{count}}: Em execução",
+        "at-target": "{{count}}: Já na origem de destino",
+        "pending": "{{count}}: Troca já programada",
+        "unassigned": "{{count}}: Sem atribuição",
+        "not-needed": "{{count}}: Não precisa mover"
+      }
+    },
     "hideAccounts": "Ocultar dados da conta",
     "hiddenAccountsHint": "Os dados da conta estão ocultos. Desative a opção para editar as rotas.",
     "privateRoute": "Rota {{index}}",
@@ -28150,6 +28235,7 @@
       "deviceLoading": "Lendo as configurações desse computador…"
     },
     "turnSwitch": {
+      "alignment": "Mudou de {{from}} para {{to}} para ajustar a proporção da rota",
       "preflightUnavailable": "Fonte atual indisponível ou sem cota; trocada antes de enviar",
       "sourceDisabled": "Você desligou {{source}} no Roteamento inteligente; a fonte foi trocada automaticamente",
       "sourceDisabledCredits": "Você desligou {{source}} no Roteamento inteligente; a fonte foi trocada automaticamente. Desta vez, foram usados créditos",

@@ -73,17 +73,14 @@ export async function applyCardKit(
   const root = '/open-apis/cardkit/v1/cards';
   const api: typeof im.callApi = async args => {
     assertCurrent();
-    const app = args.path.startsWith(root) ? im.getCardSetupApp?.() : undefined;
+    const app = args.method !== 'GET' ? im.getCardSetupApp?.() : undefined;
     try {
       return await im.callApi(args);
     } catch (err) {
-      if (args.path.startsWith(root) && err instanceof FeishuApiError &&
-          err.code === 99991672 && err.missingCardWritePermission) {
+      if (args.method !== 'GET' && err instanceof FeishuApiError && err.code === 99991672) {
         const current = im.getCardSetupApp?.();
-        if (app && current?.appId === app.appId && current.service === app.service) {
-          throw new PersonalFeishuCardPermissionError(app.service, app.appId);
-        }
-        throw new PersonalFeishuCardPermissionError();
+        const verified = app && current?.appId === app.appId && current.service === app.service ? app : undefined;
+        throw new PersonalFeishuCardPermissionError(verified?.service, verified?.appId, err.missingPermissions);
       }
       throw err;
     }

@@ -11,14 +11,20 @@ const state = vi.hoisted(() => ({
   scroll: vi.fn(),
   pager: null as any,
   screenOptions: null as Record<string, unknown> | null,
+  thumbUri: null as string | null,
   sessions: [{ id: 'task', workingDir: '/repo' }] as Array<{ id: string; workingDir: string }>,
   params: { sessionId: 'task', deviceId: 'device', relPath: 'README.md' },
 }));
 vi.mock('react-native', async () => {
   const { createElement, forwardRef, useImperativeHandle } = await import('react');
-  const View = ({ children }: { children?: ReactNode }) => createElement('div', null, children);
+  const View = ({ children, testID }: { children?: ReactNode; testID?: string }) =>
+    createElement('div', { 'data-testid': testID }, children);
   return {
-    View, Text: View, Pressable: View, ActivityIndicator: () => null, Alert: {}, Platform: { OS: 'ios' },
+    View, Text: View, ActivityIndicator: () => null, Alert: {}, Platform: { OS: 'ios' },
+    Pressable: ({ children, disabled, onPress, accessibilityLabel, testID }: {
+      children?: ReactNode; disabled?: boolean; onPress?: () => void; accessibilityLabel?: string; testID?: string;
+    }) => createElement('div', { 'aria-label': accessibilityLabel, 'data-testid': testID,
+      onClick: disabled ? undefined : onPress }, children),
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     useWindowDimensions: () => ({ width: 390, height: 844 }),
     FlatList: forwardRef((props: any, ref) => {
@@ -87,12 +93,20 @@ vi.mock('@/session/HtmlBrowserChrome', () => ({ HtmlBrowserChrome: () => null })
 vi.mock('@/session/HtmlWebsiteBrowser', () => ({}));
 vi.mock('@/session/mobileHtmlPreview', () => ({}));
 vi.mock('@/session/useHtmlSnapshot', () => ({}));
-vi.mock('@/components/MobilePrimitives', () => ({}));
+vi.mock('@/components/MobilePrimitives', () => ({
+  MainWindowActionButton: ({ action }: {
+    action: { accessibilityLabel?: string; busy?: boolean; label: string; onPress(): void; testID?: string };
+  }) => (
+    <button aria-label={action.accessibilityLabel} data-testid={action.testID} disabled={action.busy} onClick={action.onPress}>
+      {action.label}
+    </button>
+  ),
+}));
 vi.mock('@/session/FileBrowserSegmentedControl', () => ({}));
 vi.mock('@/session/MarkdownFileReader', () => ({}));
 vi.mock('@/session/mediaPlayerWebView', () => ({}));
 vi.mock('@/session/NativeVideoPlayer', () => ({}));
-vi.mock('@/session/fileThumbnails', () => ({ useFileThumbnail: () => 'file:///thumb.png' }));
+vi.mock('@/session/fileThumbnails', () => ({ useFileThumbnail: () => state.thumbUri }));
 vi.mock('@/session/ImageLightbox', () => ({}));
 vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({
   retainRemoteFilePreview: async (uri: string) => ({ uri, release() {} }),
@@ -114,6 +128,7 @@ beforeEach(() => {
   state.sessions = defaultSessions;
   state.pager = null;
   state.screenOptions = null;
+  state.thumbUri = 'file:///thumb.png';
   state.scroll.mockClear();
   state.listDir.mockImplementation(() => new Promise((resolve, reject) => { resolveListing = resolve; rejectListing = reject; }));
   host = document.createElement('div');
@@ -146,6 +161,62 @@ function expectVisiblePage(relPath: string, meta: string) {
   });
 }
 describe('cached file preview presentation', () => {
+  it.each([true, false])('retries an explicitly failed original in place (thumbnail: %s)', async (hasThumbnail) => {
+    state.thumbUri = hasThumbnail ? 'file:///thumb.png' : null;
+    await open();
+    const row = state.pager.renderItem({
+      item: { name: 'sample.png', relPath: 'sample.png', thumb: 'image', sizeBytes: 303, mtimeMs: 1 }, index: 0,
+    }) as ReactElement<{ children: ReactElement<any> }>;
+    type Transfer = { resolve(uri: string): void; reject(error: Error): void };
+    const transfers: Transfer[] = [];
+    const exportToUrl = vi.fn(() => new Promise<string>((resolve, reject) => transfers.push({ resolve, reject })));
+    const onOpenLightbox = vi.fn();
+    const pageHost = document.createElement('div');
+    const pageRoot = createRoot(pageHost);
+    const retryButton = () => pageHost.querySelector<HTMLButtonElement>('[data-testid="filePreview.imageRetry"]');
+    try {
+      await act(async () => {
+        pageRoot.render(cloneElement(row.props.children, { active: true, visible: true, exportToUrl, onOpenLightbox }));
+      });
+      const page = pageHost.querySelector('[data-testid="filePreview.imagePage"]');
+      const thumb = pageHost.querySelector('img');
+      expect(page).not.toBeNull();
+      expect(thumb?.getAttribute('src') ?? null).toBe(state.thumbUri);
+      expect(retryButton()).toBeNull();
+      expect(exportToUrl).toHaveBeenCalledTimes(1);
+
+      await act(async () => { transfers[0]!.reject(new Error('Failed to get original')); });
+      const retry = retryButton();
+      expect(retry).not.toBeNull();
+      if (thumb) {
+        const openImage = thumb.parentElement!;
+        expect(openImage.contains(retry)).toBe(false);
+        act(() => openImage.click());
+        expect(onOpenLightbox).toHaveBeenCalledExactlyOnceWith(state.thumbUri);
+        onOpenLightbox.mockClear();
+      }
+      expect(exportToUrl).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        retry!.click();
+        retry!.click();
+      });
+      expect(pageHost.querySelector('[data-testid="filePreview.imagePage"]')).toBe(page);
+      expect(pageHost.querySelector('img')).toBe(thumb);
+      expect(retryButton()?.disabled ?? null).toBe(hasThumbnail ? true : null);
+      act(() => retryButton()?.click());
+      expect(onOpenLightbox).not.toHaveBeenCalled();
+      expect(exportToUrl).toHaveBeenCalledTimes(2);
+
+      await act(async () => { transfers[1]!.resolve('file:///original.png'); });
+      expect(pageHost.querySelector('img')?.getAttribute('src')).toBe('file:///original.png');
+      expect(onOpenLightbox).toHaveBeenCalledExactlyOnceWith('file:///original.png');
+      expect(retryButton()).toBeNull();
+    } finally {
+      act(() => pageRoot.unmount());
+    }
+  });
+
   it.each(['revisit', 'transport refresh'])('resumes original SVG loading after %s', async (change) => {
     await open();
     const row = state.pager.renderItem({

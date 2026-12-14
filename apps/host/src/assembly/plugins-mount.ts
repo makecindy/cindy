@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { realpathSync } from 'node:fs';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { LegacyGhostRecoveryStatus } from '../../../desktop/src/shared/legacyGhostRecovery.js';
 import type { MarketSourceSummary, MarketSource } from '../../../desktop/src/shared/pluginMarket.js';
@@ -9,11 +10,19 @@ import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
 import { createHostPluginLifecycle } from './plugin-lifecycle-stage5.js';
 
 type Environment = Omit<Parameters<typeof createHostPluginLifecycle>[0], 'admission'>;
-type MountContext = Pick<HostAssemblyContext, 'admission' | 'localDbAdmission' | 'pluginLifecycleEnvironment'>;
+type MountContext = Pick<HostAssemblyContext, 'currentAdmission' | 'profileDir' | 'localDbAdmission' | 'pluginLifecycleEnvironment'>;
 type Lifecycle = ReturnType<typeof createHostPluginLifecycle>;
 
 declare module './family-ports.js' {
   interface HostFamilySources { readonly pluginLifecycleEnvironment?: () => Environment | null; }
+}
+
+function resolveProfileDir(profileDir: string): string {
+  try {
+    return realpathSync.native(profileDir);
+  } catch {
+    throwIpcError('PRECONDITION_FAILED', 'Plugin profile unavailable');
+  }
 }
 
 function bindPlugins(ctx: MountContext) {
@@ -21,12 +30,14 @@ function bindPlugins(ctx: MountContext) {
   const services = new WeakMap<Environment['runtime'], Lifecycle>();
 
   function capture(env: Environment, caller?: HostIpcHandlerContext) {
-    const lease = ctx.admission;
+    const lease = ctx.currentAdmission();
+    const profile = lease ? lease.profile : resolveProfileDir(ctx.profileDir);
     const check = captureHostTaskWriteAdmission(ctx.localDbAdmission, caller);
-    return { profile: lease.profile, assertCurrent() {
+    return { profile, assertCurrent() {
       check();
       caller?.assertCallerAuthorized?.();
-      lease.assertCurrent();
+      if (lease) lease.assertCurrent();
+      else if (ctx.currentAdmission() !== null) throwIpcError('PRECONDITION_FAILED', 'Plugin admission changed');
       if (ctx.pluginLifecycleEnvironment?.()?.runtime !== env.runtime)
         throwIpcError('OWNER_CHANGED', 'Plugin runtime changed');
     } };

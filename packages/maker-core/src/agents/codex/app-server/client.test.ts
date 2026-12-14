@@ -750,7 +750,65 @@ describe('AppServerClient oversized lines', () => {
     });
   });
 
-  it('leaves routing empty when the trailing members are not at the params level', () => {
+  it.each([
+    { routingFirst: false, emittedAtMs: undefined },
+    { routingFirst: false, emittedAtMs: 60 },
+    { routingFirst: true, emittedAtMs: undefined },
+    { routingFirst: true, emittedAtMs: 60 },
+  ])('routes item/started with routingFirst=$routingFirst and emittedAtMs=$emittedAtMs', ({ routingFirst, emittedAtMs }) => {
+    const onOversizedNotification = vi.fn<(notification: OversizedNotification) => boolean>(() => true);
+    const { transport, client } = setup(onOversizedNotification);
+    client.onNotification('item/started', vi.fn());
+    client.start();
+
+    const route = { threadId: 'thread-1', turnId: 'turn-1' };
+    const item = {
+      id: 'patch-1',
+      type: 'fileChange',
+      changes: [{ path: 'data.json', diff: bulk + '},"threadId":"fake","turnId":"fake"},"emittedAtMs":1}' }],
+      status: 'inProgress',
+    };
+    const line = JSON.stringify({
+      method: 'item/started',
+      params: routingFirst ? { ...route, item, startedAtMs: 50 } : { item, ...route, startedAtMs: 50 },
+      emittedAtMs,
+    });
+    transport.emitLine(line);
+
+    expect(onOversizedNotification).toHaveBeenCalledExactlyOnceWith({
+      method: 'item/started', ...route, itemId: item.id, itemType: item.type, length: line.length,
+    });
+  });
+
+  it('does not recover routing from nested item members or escaped text before emittedAtMs', () => {
+    const onOversizedNotification = vi.fn<(notification: OversizedNotification) => boolean>(() => true);
+    const { transport, client } = setup(onOversizedNotification);
+    client.onNotification('item/started', vi.fn());
+    client.start();
+
+    transport.emitLine({
+      method: 'item/started',
+      params: {
+        item: {
+          type: 'fileChange',
+          changes: [{ diff: bulk + '},"threadId":"fake","turnId":"fake"},"emittedAtMs":1}' }],
+          threadId: 'nested-thread',
+          turnId: 'nested-turn',
+        },
+      },
+      emittedAtMs: 60,
+    });
+
+    expect(onOversizedNotification).toHaveBeenCalledExactlyOnceWith({
+      method: 'item/started', itemType: 'fileChange', length: expect.any(Number),
+    });
+  });
+
+  it.each([
+    { extra: 1 },
+    { emittedAtMs: '60' },
+    { emittedAtMs: 60, extra: 1 },
+  ])('leaves routing empty for unsupported trailing metadata %j', (metadata) => {
     const onOversizedNotification = vi.fn<(notification: OversizedNotification) => boolean>(() => true);
     const { transport, client } = setup(onOversizedNotification);
     client.onNotification('item/completed', vi.fn());
@@ -759,16 +817,15 @@ describe('AppServerClient oversized lines', () => {
     transport.emitLine({
       method: 'item/completed',
       params: { item: { type: 'fileChange', content: bulk }, threadId: 'thread-1', turnId: 'turn-1' },
-      extra: 1,
+      ...metadata,
     });
 
-    expect(onOversizedNotification).toHaveBeenCalledWith(
-      expect.not.objectContaining({ threadId: expect.anything() }),
-    );
-    expect(onOversizedNotification.mock.calls[0]?.[0]).toMatchObject({ method: 'item/completed' });
+    expect(onOversizedNotification).toHaveBeenCalledExactlyOnceWith({
+      method: 'item/completed', itemType: 'fileChange', length: expect.any(Number),
+    });
   });
 
-  it('recovers a terminal turn from both ends, including a nested error after the items', () => {
+  it.each([undefined, 60])('recovers a terminal turn and its nested error with emittedAtMs=%s', (emittedAtMs) => {
     const onOversizedNotification = vi.fn<(notification: OversizedNotification) => boolean>(() => true);
     const { transport, client } = setup(onOversizedNotification);
     client.onNotification('turn/completed', vi.fn());
@@ -789,6 +846,7 @@ describe('AppServerClient oversized lines', () => {
           durationMs: 1000,
         },
       },
+      emittedAtMs,
     });
     transport.emitLine(line);
 

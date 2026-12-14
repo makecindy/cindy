@@ -1,3 +1,17 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+const scopeKey = Symbol.for('@cindy/im/connection-retry/guard');
+const scopes = globalThis as typeof globalThis & { [scopeKey]?: AsyncLocalStorage<() => void> };
+const retryScope = scopes[scopeKey] ??= new AsyncLocalStorage<() => void>();
+
+export function withConnectionRetryGuard<T>(check: () => void, create: () => T): T {
+  return retryScope.run(check, create);
+}
+
+function allowed(check?: () => void) {
+  try { check?.(); return true; } catch { return false; }
+}
+
 export interface ConnectionBackoffOptions {
   baseMs?: number;
   maxMs?: number;
@@ -35,6 +49,7 @@ export class ConnectionBackoff {
 export class ConnectionRetry {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private readonly backoff: ConnectionBackoff;
+  private readonly check = retryScope.getStore();
 
   constructor(options: ConnectionBackoffOptions = {}) {
     this.backoff = new ConnectionBackoff(options);
@@ -44,12 +59,13 @@ export class ConnectionRetry {
     retry: () => void,
     options: { minimumDelayMs?: number; fixedDelayMs?: number } = {},
   ): void {
-    if (this.timer) return;
+    const check = this.check ?? retryScope.getStore();
+    if (this.timer || !allowed(check)) return;
     const backoffDelay = this.backoff.nextDelay(options.minimumDelayMs);
     const delay = options.fixedDelayMs ?? backoffDelay;
     this.timer = setTimeout(() => {
       this.timer = null;
-      retry();
+      if (allowed(check)) retry();
     }, delay);
     this.timer.unref?.();
   }
