@@ -87,6 +87,7 @@ export function useMessageViewport(options: Options) {
       const root = options.scrollRef.current;
       const items = options.itemsRef.current;
       if (root && items && root.clientHeight) geometry.refresh(root, items, heights.current);
+      geometry.markStructurePending();
       measurement.current = null;
     }
   }

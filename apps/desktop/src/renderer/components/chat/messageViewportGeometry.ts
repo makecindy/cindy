@@ -32,6 +32,8 @@ export class MessageViewportGeometry {
 
   get invalid() { return this.full || this.structure || this.dirty.size > 0; }
 
+  markStructurePending() { this.structure = true; }
+
   observe(observer: ResizeObserver | null) {
     this.observer = observer;
     if (observer) for (const row of this.rows) observer.observe(row);
