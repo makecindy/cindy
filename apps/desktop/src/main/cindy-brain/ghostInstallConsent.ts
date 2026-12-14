@@ -1,8 +1,10 @@
-import { getPluginHostUi, getPluginToolUi, isInlineComposerAction, pluginHasToolUi } from '@cindy/plugin-protocol';
+import { declaredGhostHostToolGroups, getPluginHostUi, getPluginToolUi, isInlineComposerAction, pluginHasToolUi } from '@cindy/plugin-protocol';
 import {
   declaredAutoApproveTools,
   declaredGhostCindyModelActions,
   type GhostCindyModelsAction,
+  type GhostGroupHostToolGroup,
+  isGhostGroupHostToolGroup,
   declaredGhostControlPoints,
   declaredGhostHarnesses,
   GHOST_CONTROL_POINTS,
@@ -77,6 +79,19 @@ export function confirmedCindyModelActions(decision: GhostInstallConsentDecision
   const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
   const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
   return declared.filter(action => shown?.some(item => item.key === `cindy:models.${action}`));
+}
+
+export function confirmedGroupHostTools(
+  decision: GhostInstallConsentDecision,
+  installed: InstalledGhost | null | undefined,
+  next: GhostManifest,
+): GhostGroupHostToolGroup[] {
+  const declared = declaredGhostHostToolGroups(next).filter(isGhostGroupHostToolGroup);
+  if (decision.mode === 'exempt') return declared;
+  if (decision.mode !== 'confirmed') return [];
+  const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
+  const shown = new Set((facts?.kind === 'install' ? facts.permissions : facts?.added ?? []).map(item => item.key));
+  return declared.filter(group => shown.has(`agent:host-tools:${group}`));
 }
 export function confirmedTaskCapability(
   decision: GhostInstallConsentDecision,
@@ -378,6 +393,7 @@ export function verifyGhostPackageApproval(
     approvedControlPoints: confirmedControlPoints(decision, receiver, manifest),
     approvedAutoTools: confirmedAutoTools(decision, receiver, manifest),
     approvedCindyModelActions: confirmedCindyModelActions(decision, receiver, manifest),
+    approvedGroupHostTools: confirmedGroupHostTools(decision, receiver, manifest),
     approvedHarnesses: confirmedHarnesses(decision, receiver, manifest),
     approvedByokModelRelay: confirmedByokModelRelay(decision, receiver, manifest),
     approvedRuntimeDefaultOn: confirmedRuntimeDefaultOn(decision, receiver, manifest),

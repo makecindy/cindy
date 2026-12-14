@@ -1404,7 +1404,14 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       hibernateTaskWorktree: createHibernateTaskWorktreeHost(),
       groupChat: createGroupChatToolCallbacks({
         getService: () => tryGetBotGroupChatService()?.agentTools,
-        withAccountDataAccess: (id, operation) => withAccountDataAccess(id, operation),
+        withAccountDataAccess: (id, operation) => {
+          const dbClient = tryGetDbClient();
+          const plugin = !id ? getPluginHostToolCaller() : undefined;
+          return withAccountDataAccess(id, assertCurrent => operation(assertCurrent, () => {
+            plugin?.assertCurrent();
+            if (isAppSessionBoundaryPending() || dbClient !== tryGetDbClient()) throw new Error('Account changed');
+          }));
+        },
         authorizeGroupLane: (sessionId, botId) => authorizeGroupTool(sessionId, botId, 'owner-action'),
         readLiveGroupSource: sessionId => readGroupToolSource(sessionId),
         isSharedGuestCaller: callerSessionId => {

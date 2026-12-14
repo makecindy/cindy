@@ -16,7 +16,7 @@ export interface GroupChatToolCallbackDeps {
   getService(): GroupChatAgentService | null | undefined;
   withAccountDataAccess<T>(
     sessionId: string | undefined,
-    operation: (assertCurrent: () => Promise<void>) => Promise<T>,
+    operation: (assertCurrent: () => Promise<void>, assertCurrentSync?: () => void) => Promise<T>,
   ): Promise<T>;
   authorizeGroupLane?(sessionId: string, botId: string): Promise<GroupLaneGrant>;
   readLiveGroupSource?(sessionId: string): MessageSourceGroup | undefined;
@@ -154,6 +154,7 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
       defaultGroupId: string | undefined,
       beforeWrite: () => Promise<void>,
       callerBotId: string | undefined,
+      beforeWriteSync: () => void,
     ) => Promise<GroupToolOutcome>,
     includeCallerBotId = false,
   ): Promise<GroupToolOutcome> {
@@ -164,7 +165,7 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
         }
       };
       assertNotSharedGuest();
-      return await deps.withAccountDataAccess(callerSessionId, async assertAccountCurrent => {
+      return await deps.withAccountDataAccess(callerSessionId, async (assertAccountCurrent, assertAccountCurrentSync) => {
         assertNotSharedGuest();
         if (isWrite) await assertTaskActionCurrent();
         const service = deps.getService();
@@ -176,6 +177,11 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
           };
         }
         const caller = await resolveCallerAccess(callerSessionId, service, includeCallerBotId);
+        const beforeWriteSync = () => {
+          assertNotSharedGuest();
+          caller.assertGrantsCurrent();
+          assertAccountCurrentSync?.();
+        };
         const beforeWrite = async () => {
           assertNotSharedGuest();
           await assertTaskActionCurrent();
@@ -185,7 +191,7 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
         assertNotSharedGuest();
         caller.assertGrantsCurrent();
         await assertAccountCurrent();
-        const outcome = await run(service, caller.defaultGroupId, beforeWrite, caller.callerBotId);
+        const outcome = await run(service, caller.defaultGroupId, beforeWrite, caller.callerBotId, beforeWriteSync);
         if (!isWrite) {
           assertNotSharedGuest();
           caller.assertGrantsCurrent();
@@ -223,7 +229,7 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
       ),
 
     sendMessage: ({ callerSessionId, asTeammate, ...rest }) =>
-      execute(callerSessionId, true, (service, defaultGroupId, beforeWrite, callerBotId) => {
+      execute(callerSessionId, true, (service, defaultGroupId, beforeWrite, callerBotId, beforeWriteSync) => {
         if (asTeammate && (!callerSessionId || !callerBotId)) {
           return Promise.resolve({
             ok: false,
@@ -236,11 +242,12 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
           ...(defaultGroupId ? { defaultGroupId } : {}),
           ...(asTeammate && callerBotId ? { asBotId: callerBotId } : {}),
           beforeWrite,
+          beforeWriteSync,
         });
       }, asTeammate === true),
 
     replyThread: ({ callerSessionId, asTeammate, ...rest }) =>
-      execute(callerSessionId, true, (service, defaultGroupId, beforeWrite, callerBotId) => {
+      execute(callerSessionId, true, (service, defaultGroupId, beforeWrite, callerBotId, beforeWriteSync) => {
         if (asTeammate && (!callerSessionId || !callerBotId)) {
           return Promise.resolve({
             ok: false,
@@ -253,12 +260,13 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
           ...(defaultGroupId ? { defaultGroupId } : {}),
           ...(asTeammate && callerBotId ? { asBotId: callerBotId } : {}),
           beforeWrite,
+          beforeWriteSync,
         });
       }, asTeammate === true),
 
     setReaction: ({ callerSessionId, ...rest }) =>
-      execute(callerSessionId, true, (service, defaultGroupId, beforeWrite) =>
-        service.setReaction({ ...rest, ...(defaultGroupId ? { defaultGroupId } : {}), beforeWrite }),
+      execute(callerSessionId, true, (service, defaultGroupId, beforeWrite, _callerBotId, beforeWriteSync) =>
+        service.setReaction({ ...rest, ...(defaultGroupId ? { defaultGroupId } : {}), beforeWrite, beforeWriteSync }),
       ),
   };
 }

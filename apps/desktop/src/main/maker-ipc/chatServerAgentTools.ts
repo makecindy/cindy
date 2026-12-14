@@ -108,6 +108,7 @@ export interface ChatServerAgentToolsPorts {
 type StripCaller<T> = Omit<T, 'callerSessionId'> & { defaultGroupId?: string };
 type WriteInput<T> = StripCaller<T> & {
   beforeWrite?: () => Promise<void> | void;
+  beforeWriteSync?: () => void;
   asBotId?: string;
 };
 
@@ -416,12 +417,23 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
 
   function interactiveWriteGuard(
     s: Snapshot,
-    input: { asBotId?: string; beforeWrite?: () => Promise<void> | void },
+    input: { asBotId?: string; beforeWrite?: () => Promise<void> | void; beforeWriteSync?: () => void },
     actorId: string | undefined,
   ): GroupMessageWriteGuard {
+    const companionCheck = companionWriteGuard(s, input.asBotId, actorId);
+    const check = input.beforeWriteSync
+      ? () => {
+          try {
+            input.beforeWriteSync!();
+          } catch (error) {
+            throw new WriteGuardError(error);
+          }
+          companionCheck?.();
+        }
+      : companionCheck;
     return {
       prepare: input.beforeWrite ? () => assertBeforeWrite(input.beforeWrite) : undefined,
-      check: companionWriteGuard(s, input.asBotId, actorId),
+      check,
     };
   }
 

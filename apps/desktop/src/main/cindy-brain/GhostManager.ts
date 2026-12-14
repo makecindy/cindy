@@ -70,6 +70,7 @@ import {
   type GhostManifestLocaleResource,
   type GhostTrustInfo,
   type GhostControlPointId,
+  type GhostGroupHostToolGroup,
   type InstalledGhost,
   declaredAutoApproveTools,
   declaredGhostControlPoints,
@@ -133,6 +134,7 @@ import {
   assertManagedPluginParentSync,
   type ApprovedPluginSkillSnapshot,
   approvedCindyModelActionsField,
+  approvedGroupHostToolsField,
   approvedHarnessesField,
   approvedByokModelRelayField,
   runtimeDefaultOnField,
@@ -332,6 +334,7 @@ export interface InstalledGhostTargetFacts {
   manifest: GhostManifest;
   approval: { state: 'approved'; revision: string };
   approvedControlPoints?: GhostControlPointId[];
+  approvedGroupHostTools?: GhostGroupHostToolGroup[];
   namespaceState: PluginInstanceRecord['namespaceState'];
   namespace?: string | null;
 }
@@ -3340,6 +3343,7 @@ export class GhostManager {
         manifest: receipt.manifest,
         approval: { state: 'approved', revision: receipt.revision },
         ...approvedControlPointsProjection(receipt),
+        ...approvedGroupHostToolsField(receipt.approvedGroupHostTools, receipt.manifest),
         namespaceState: record.namespaceState,
         ...(record.namespaceState === 'confirmed' || record.namespaceState === 'unconfirmed'
           ? { namespace: record.namespace } : {}),
@@ -3457,10 +3461,12 @@ export class GhostManager {
           ...(receipt.targetCapabilityApproved === true ? { targetCapabilityApproved: true as const } : {}),
           ...(receipt.delegationCapabilityApproved === true ? { delegationCapabilityApproved: true as const } : {}),
           ...approvedControlPointsProjection(receipt),
+        ...approvedGroupHostToolsField(receipt.approvedGroupHostTools, receipt.manifest),
           ...approvedAutoToolsProjection(receipt),
           ...(receipt.observeCapabilityApproved === true ? { observeCapabilityApproved: true as const } : {}),
           ...(receipt.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
           ...approvedCindyModelActionsField(receipt.approvedCindyModelActions, receipt.manifest),
+          ...approvedGroupHostToolsField(receipt.approvedGroupHostTools, receipt.manifest),
           ...approvedHarnessesField(receipt.approvedHarnesses, receipt.manifest),
           ...approvedByokModelRelayField(receipt.approvedByokModelRelay, receipt.manifest),
           ...runtimeDefaultOnField(receipt.approvedRuntimeDefaultOn, receipt.manifest),
@@ -4363,6 +4369,7 @@ export class GhostManager {
       approvedControlPoints?: readonly string[];
       approvedAutoTools?: readonly string[];
       approvedCindyModelActions?: readonly string[];
+      approvedGroupHostTools?: readonly string[];
       approvedHarnesses?: readonly string[];
       approvedByokModelRelay?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
@@ -4398,6 +4405,7 @@ export class GhostManager {
       approvedControlPoints?: readonly string[];
       approvedAutoTools?: readonly string[];
       approvedCindyModelActions?: readonly string[];
+      approvedGroupHostTools?: readonly string[];
       approvedHarnesses?: readonly string[];
       approvedByokModelRelay?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
@@ -4578,6 +4586,7 @@ export class GhostManager {
           ...(opts?.approvedControlPoints?.length ? { approvedControlPoints: opts.approvedControlPoints } : {}),
           ...(opts?.approvedAutoTools?.length ? { approvedAutoTools: opts.approvedAutoTools } : {}),
           approvedCindyModelActions: opts?.approvedCindyModelActions,
+          approvedGroupHostTools: opts?.approvedGroupHostTools,
           approvedHarnesses: opts?.approvedHarnesses,
           approvedByokModelRelay: opts?.approvedByokModelRelay,
           approvedRuntimeDefaultOn: opts?.approvedRuntimeDefaultOn,
@@ -4696,6 +4705,7 @@ export class GhostManager {
       approvedControlPoints?: readonly string[];
       approvedAutoTools?: readonly string[];
       approvedCindyModelActions?: readonly string[];
+      approvedGroupHostTools?: readonly string[];
       approvedHarnesses?: readonly string[];
       approvedByokModelRelay?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
@@ -4737,6 +4747,7 @@ export class GhostManager {
       approvedControlPoints?: readonly string[];
       approvedAutoTools?: readonly string[];
       approvedCindyModelActions?: readonly string[];
+      approvedGroupHostTools?: readonly string[];
       approvedHarnesses?: readonly string[];
       approvedByokModelRelay?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
@@ -5045,6 +5056,10 @@ export class GhostManager {
         approvedCindyModelActions: [
           ...(opts.approvedCindyModelActions ?? []),
           ...(archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt.approvedCindyModelActions ?? [] : []),
+        ],
+        approvedGroupHostTools: [
+          ...(opts.approvedGroupHostTools ?? []),
+          ...(archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt.approvedGroupHostTools ?? [] : []),
         ],
         approvedFileOpenerExtensions: [
           ...(opts.approvedFileOpenerExtensions ?? []),
@@ -5464,6 +5479,7 @@ export class GhostManager {
         approvedControlPoints: approvedManifest.subscribe?.hooks?.filter(point => !isGhostRuntimeControlPoint(point)) ?? [],
         approvedAutoTools: declaredAutoApproveTools(approvedManifest),
         approvedCindyModelActions: current.state === 'approved' ? current.receipt.approvedCindyModelActions : undefined,
+        approvedGroupHostTools: current.state === 'approved' ? current.receipt.approvedGroupHostTools : undefined,
         approvedHarnesses: declaredGhostHarnesses(approvedManifest).map((harness) => harness.id),
         approvedFileOpenerExtensions: approvedManifest.fileOpener?.extensions,
         ...(current.state === 'approved' && current.receipt.observeCapabilityApproved === true &&

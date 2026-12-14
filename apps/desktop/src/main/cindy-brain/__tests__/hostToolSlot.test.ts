@@ -395,6 +395,8 @@ it('admits groups through installation approval, enforces explicit targets, bloc
   expect(code(await invoke('list_groups', {}))).toBe('PERMISSION_DENIED');
 
   f.ghost.approval = approval;
+  expect(code(await invoke('list_groups', {}))).toBe('PERMISSION_DENIED');
+  f.ghost.approvedGroupHostTools = ['groups-read'];
   expect(payload(await invoke('list_groups', {}))).toMatchObject({ ok: true, self_actor_id: SELF_ID, total: 1 });
   expect(payload(await invoke('get_group', {}))).toMatchObject({ ok: false, errorCode: 'GROUP_REQUIRED' });
   expect(payload(await invoke('get_group', { group_id: ROOM_ID }))).toMatchObject({ ok: true, group_id: ROOM_ID, name: 'Tavern' });
@@ -407,6 +409,8 @@ it('admits groups through installation approval, enforces explicit targets, bloc
   expect(posted).toHaveLength(0);
 
   f.ghost.manifest.agent!.hostTools = ['groups-write'];
+  expect(code(await invoke('send_group_message', { group_id: ROOM_ID, text: 'legacy unapproved write' }))).toBe('PERMISSION_DENIED');
+  f.ghost.approvedGroupHostTools = ['groups-write'];
   expect(code(await invoke('list_groups', {}))).toBe('PERMISSION_DENIED');
   expect(code(await invoke('get_group', { group_id: ROOM_ID }))).toBe('PERMISSION_DENIED');
   expect(code(await invoke('search_group_messages', { query: 'Welcome' }))).toBe('PERMISSION_DENIED');
@@ -414,6 +418,7 @@ it('admits groups through installation approval, enforces explicit targets, bloc
   expect(code(await invoke('list_group_threads', { group_id: ROOM_ID }))).toBe('PERMISSION_DENIED');
 
   f.ghost.manifest.agent!.hostTools = ['groups-read', 'groups-write'];
+  f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
   expect(payload(await invoke('send_group_message', { group_id: ROOM_ID, text: 'spoof', as_teammate: true }))).toMatchObject({
     ok: false, errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE',
   });

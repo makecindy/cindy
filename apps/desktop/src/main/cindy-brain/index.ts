@@ -866,6 +866,7 @@ import { classifyGhostVisibility } from './ghostVisibility.desktop.js';
 import { workdirWriteVerdict } from './fsSlot.js';
 import {
   buildGhostHostCapabilities,
+  ghostManifestWithApprovedHostTools,
   deriveGhostSessionContext,
   toGhostSessionContextSnapshot,
 } from '../../shared/ghost.js';
@@ -10423,7 +10424,7 @@ export function registerGhostIpc(
             'card.taskArchive': true,
             'card.copyLink': true,
           },
-          manifest: ghost?.manifest ?? null,
+          manifest: ghostManifestWithApprovedHostTools(ghost),
           catalogServices: hostServiceCatalog.projectForCapabilities(),
         });
       }

@@ -1,6 +1,5 @@
 import type { HostToolRuntime, LiziMcpProvider, LiziMcpSessionContext, XdtHelperMcpDeps } from '@cindy/mcps';
 import {
-  declaredGhostHostToolGroups,
   GHOST_HOST_TOOL_GROUPS,
   type GhostHostCatalogServiceEntry,
   type GhostHostToolGroup,
@@ -142,11 +141,10 @@ export function createHostServiceToolExecutor(catalog: HostServiceCatalog, ports
     plugin.assertCurrent();
     const ghost = ports.getGhost(caller.pluginId);
     if (!hasPluginHostToolGroupApproval(ghost, 'discovery')) throw new Error('PERMISSION_DENIED');
-    const declared = declaredGhostHostToolGroups(ghost!.manifest);
     return { scope: 'local', services: catalog.list(context).map(service => ({ ...service,
       ...(ports.supportsPluginServer?.(service.server) === false
         ? { available: false, reason: 'unsupported' as const, tools: [], entryTool: undefined } : {}),
-      declared: declared.includes(service.group),
+      declared: hasPluginHostToolGroupApproval(ghost, service.group),
     })) };
   } };
 }

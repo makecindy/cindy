@@ -97,7 +97,12 @@ describe('plugin install consent', () => {
       kind: 'update',
       added: [expect.objectContaining(groupsRead)],
     });
-    expect(evaluateGhostInstallConsent(installed(readOnly), readOnly)).toBeNull();
+    expect(evaluateGhostInstallConsent(installed(readOnly), readOnly)).toMatchObject({
+      kind: 'update',
+      added: [expect.objectContaining(groupsRead)],
+    });
+    const approvedReadOnly = { ...installed(readOnly), approvedGroupHostTools: ['groups-read' as const] };
+    expect(evaluateGhostInstallConsent(approvedReadOnly, readOnly)).toBeNull();
 
     const writeInstall = evaluateGhostInstallConsent(null, readWrite);
     expect(writeInstall).toMatchObject({
@@ -107,7 +112,16 @@ describe('plugin install consent', () => {
     });
     expect(writeInstall?.risks?.[0]?.retained).toBeUndefined();
 
-    const writeAdded = evaluateGhostInstallConsent(installed(readOnly), readWrite);
+    const legacyPredeclared = evaluateGhostInstallConsent(installed(readWrite), readWrite);
+    expect(legacyPredeclared).toMatchObject({
+      kind: 'update',
+      added: [expect.objectContaining(groupsRead), expect.objectContaining(groupsWrite)],
+      unchangedCount: 4,
+      risks: [expect.objectContaining({ consequence: 'groupMessaging', permission: expect.objectContaining(groupsWrite) })],
+    });
+    expect(legacyPredeclared?.risks?.[0]?.retained).toBeUndefined();
+
+    const writeAdded = evaluateGhostInstallConsent(approvedReadOnly, readWrite);
     expect(writeAdded).toMatchObject({
       kind: 'update',
       added: [expect.objectContaining(groupsWrite)],
@@ -115,8 +129,12 @@ describe('plugin install consent', () => {
     });
     expect(writeAdded?.risks?.[0]?.retained).toBeUndefined();
 
-    expect(evaluateGhostInstallConsent(installed(readWrite), readWrite)).toBeNull();
-    expect(evaluateGhostInstallConsent(installed(readWrite), readWriteExpanded)).toMatchObject({
+    const approvedReadWrite = {
+      ...installed(readWrite),
+      approvedGroupHostTools: ['groups-read' as const, 'groups-write' as const],
+    };
+    expect(evaluateGhostInstallConsent(approvedReadWrite, readWrite)).toBeNull();
+    expect(evaluateGhostInstallConsent(approvedReadWrite, readWriteExpanded)).toMatchObject({
       kind: 'update',
       risks: [expect.objectContaining({ consequence: 'groupMessaging', retained: true, permission: expect.objectContaining(groupsWrite) })],
     });

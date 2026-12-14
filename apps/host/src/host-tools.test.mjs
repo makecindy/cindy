@@ -16,6 +16,8 @@ import test from 'node:test';
 import { createHostConfirmations } from './host-confirmations.ts';
 import { releaseFailure } from './agent/profile-hold.ts';
 import { createHostToolService } from './agent/host-tools.ts';
+import { createHostGroupEntry } from './agent/group-entry.ts';
+import { RequestNotSentError } from '../../desktop/src/main/serverApiClient.ts';
 import { markSharedGuestSteer } from '../../desktop/src/main/maker-host/sharedGuestTurnRegistry.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createHostServer } from './server.mjs';
@@ -659,6 +661,12 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
     assert.equal(groupsWriteCap?.available, true);
     assert.deepEqual(groupsWriteCap?.tools, ['send_group_message', 'reply_group_thread', 'set_group_reaction']);
 
+    ghost.manifest.agent.hostTools = ['groups-read', 'groups-write'];
+    assert.equal(body(await call('list_groups')).errorCode, 'PERMISSION_DENIED');
+    assert.equal(body(await call('send_group_message', { group_id: ROOM_ID, text: 'legacy unapproved' })).errorCode, 'PERMISSION_DENIED');
+
+    ghost.manifest.agent.hostTools = ['groups-read'];
+    ghost.approvedGroupHostTools = ['groups-read'];
     assert.equal(body(await call('list_groups')).ok, true);
     assert.equal(body(await call('get_group')).errorCode, 'GROUP_REQUIRED');
     assert.equal(body(await call('send_group_message', { group_id: ROOM_ID, text: 'read-only blocked' })).errorCode, 'PERMISSION_DENIED');
@@ -667,6 +675,7 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
     assert.equal(writes.length, 0);
 
     ghost.manifest.agent.hostTools = ['groups-write'];
+    ghost.approvedGroupHostTools = ['groups-write'];
     assert.equal(body(await call('list_groups')).errorCode, 'PERMISSION_DENIED');
     assert.equal(body(await call('send_group_message', { group_id: ROOM_ID, text: 'spoof', as_teammate: true })).errorCode, 'TEAMMATE_IDENTITY_UNAVAILABLE');
     assert.equal(writes.length, 0);
@@ -674,6 +683,7 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
     assert.equal(writes.length, 1);
 
     ghost.manifest.agent.hostTools = ['groups-read', 'groups-write'];
+    ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
 
     assert.equal(body(await call('list_groups', {}, { callId: 'not-pending' })).errorCode, 'PERMISSION_DENIED');
     assert.equal(body(await call('send_group_message', { group_id: ROOM_ID, text: 'forged callId' }, { callId: 'not-pending' })).errorCode, 'PERMISSION_DENIED');
@@ -716,6 +726,152 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
     ownerCurrent = false;
     assert.equal(body(await call('list_groups')).errorCode, 'PERMISSION_DENIED');
   } finally {
+    service.close();
+    confirmations.close();
+    clearCurrentDbClient(database);
+  }
+});
+
+test('Node host group writes recheck plugin approval in beforeDispatch after async proxy resolution', async () => {
+  const database = {
+    drizzle: {
+      select: () => ({ from: () => ({ where: () => ({ all: () => [] }), all: () => [] }) }),
+    },
+  };
+  setCurrentDbClient(database, 'owner');
+  const SELF_ID = '10000000-0000-4000-8000-000000000001';
+  const ROOM_ID = '20000000-0000-4000-8000-000000000001';
+  const MSG_ID = '30000000-0000-4000-8000-000000000010';
+  const ghost = {
+    enabled: true,
+    dir: '/fixture/tavern',
+    approval: { state: 'approved', revision: 'r1' },
+    approvedGroupHostTools: ['groups-read', 'groups-write'],
+    manifest: {
+      schemaVersion: 3,
+      id: 'tavern',
+      name: 'Tavern',
+      version: '1.0.0',
+      kind: 'chip',
+      entry: 'main.js',
+      agent: { hostTools: ['groups-read', 'groups-write'] },
+    },
+  };
+  let dispatchedPosts = 0;
+  let beforeDispatchChecks = 0;
+  let onProxyResolving = null;
+  const room = {
+    id: ROOM_ID,
+    kind: 'group',
+    name: 'Tavern',
+    state: 'joined',
+    archived: false,
+    assistant: true,
+    allow_member_mention_all: false,
+  };
+  const members = [
+    { id: SELF_ID, kind: 'human', name: 'Alex', displayName: 'Alex', role: 'owner', state: 'joined' },
+  ];
+  const rootMessage = {
+    id: MSG_ID,
+    conversationId: ROOM_ID,
+    seq: '1',
+    threadRootId: null,
+    replyCount: 0,
+    authorId: SELF_ID,
+    author: { id: SELF_ID, kind: 'human', name: 'Alex', displayName: 'Alex' },
+    deleted: false,
+    content: [{ type: 'text', text: 'Root message' }],
+    createdAt: '2026-12-14T00:00:00.000Z',
+  };
+  const groupEntry = createHostGroupEntry({
+    request: async (route, _signal, method = 'GET', _body, _actorId, beforeHop, _readOnly, prepareHop, beforeDispatch) => {
+      await prepareHop?.();
+      beforeHop?.();
+      if (method === 'POST') {
+        assert.equal(typeof beforeDispatch, 'function');
+        if (onProxyResolving) {
+          const hook = onProxyResolving;
+          onProxyResolving = null;
+          await hook();
+        }
+        beforeDispatchChecks += 1;
+        try {
+          beforeDispatch();
+        } catch (error) {
+          throw new RequestNotSentError(error);
+        }
+        dispatchedPosts += 1;
+        if (route.endsWith('/reactions')) return { ok: true };
+        return { id: '30000000-0000-4000-8000-000000000011', seq: '2' };
+      }
+      if (route === '/me') return { actor: { id: SELF_ID, kind: 'human', name: 'Alex' }, deviceId: 'dev-1', capabilities: { independentReplies: 1 } };
+      if (route === '/actors') return [];
+      if (route.endsWith('/snapshot')) return { room, members, messages: [rootMessage], cursor: '1' };
+      if (route.includes(`/messages/${MSG_ID}`)) return rootMessage;
+      throw new Error(`UNEXPECTED_ROUTE:${method}:${route}`);
+    },
+    captureAccess: () => () => undefined,
+    profileHoldGeneration: () => 0,
+    profileHeld: () => false,
+    publish: () => undefined,
+  });
+  const pendingCalls = new Map();
+  const confirmations = createHostConfirmations({ current: () => true });
+  const service = createHostToolService({
+    profileDir: '/fixture',
+    ownerId: 'owner',
+    current: () => true,
+    owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+    getGhost: id => (id === 'tavern' ? ghost : null),
+    getSession: () => undefined,
+    confirmations,
+    groupChat: groupEntry.agentTools,
+    getPluginPendingCallLookup: () => ({
+      pendingCallInfoFor: (id, cid) => (id === 'tavern' ? (pendingCalls.get(cid) ?? null) : null),
+      pendingCallSessionIdFor: (id, cid) => (id === 'tavern' ? (pendingCalls.get(cid)?.sessionId ?? null) : null),
+      pendingCallSessionIdsFor: id => (id === 'tavern'
+        ? [...pendingCalls.values()].map(entry => entry.sessionId).filter(s => s !== null)
+        : []),
+      hasPendingSharedGuestCallFor: id => id === 'tavern' && [...pendingCalls.values()].some(entry => entry.sharedGuest),
+    }),
+    t: key => key,
+  });
+  const call = (tool, args) =>
+    service.request('tavern', { type: 'host-tool-request', server: 'cindy_helper', tool, args }, () => true);
+  const body = result => JSON.parse(result.content.find(item => item.type === 'text').text);
+  try {
+    onProxyResolving = async () => { ghost.enabled = false; };
+    assert.equal(body(await call('send_group_message', { group_id: ROOM_ID, text: 'blocked on disable' })).errorCode, 'PERMISSION_DENIED');
+    assert.equal(beforeDispatchChecks, 1);
+    assert.equal(dispatchedPosts, 0);
+
+    ghost.enabled = true;
+    onProxyResolving = async () => { ghost.approvedGroupHostTools = ['groups-read']; };
+    assert.equal(body(await call('reply_group_thread', { group_id: ROOM_ID, target_message_id: MSG_ID, text: 'blocked on revoke' })).errorCode, 'PERMISSION_DENIED');
+    assert.equal(beforeDispatchChecks, 2);
+    assert.equal(dispatchedPosts, 0);
+
+    ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
+    let releaseGuest = null;
+    onProxyResolving = async () => {
+      pendingCalls.set('guest-call', { sessionId: 'guest-session', sharedGuest: false });
+      releaseGuest = markSharedGuestSteer({ id: 'guest-session', instanceId: 'inst-1' });
+    };
+    try {
+      assert.equal(body(await call('set_group_reaction', { group_id: ROOM_ID, message_id: MSG_ID, emoji: '👍', present: true })).errorCode, 'PERMISSION_DENIED');
+      assert.equal(beforeDispatchChecks, 3);
+      assert.equal(dispatchedPosts, 0);
+    } finally {
+      releaseGuest?.();
+      pendingCalls.clear();
+    }
+
+    assert.equal(body(await call('send_group_message', { group_id: ROOM_ID, text: 'allowed after recovery' })).ok, true);
+    assert.equal(beforeDispatchChecks, 4);
+    assert.equal(dispatchedPosts, 1);
+  } finally {
+    groupEntry.dispose();
     service.close();
     confirmations.close();
     clearCurrentDbClient(database);

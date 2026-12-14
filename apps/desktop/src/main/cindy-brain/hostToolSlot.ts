@@ -1,4 +1,4 @@
-import { declaredGhostHostToolGroups, type GhostHostToolGroup } from '@cindy/plugin-protocol';
+import type { GhostHostToolGroup } from '@cindy/plugin-protocol';
 import { resolveHostToolGroupForTool } from './hostServiceCatalog.js';
 import { GHOST_PROVIDER_INFO_SERVER, GHOST_PROVIDER_INFO_TOOL, parseGhostProviderInfoRequest,
   type GhostProviderInfoRequest } from '@cindy/plugin-protocol';
@@ -17,7 +17,7 @@ import { activeOwnerScopeKey } from '../appSessionState.js';
 
 export type PluginHostToolGhost = Pick<
   InstalledGhost,
-  'dir' | 'enabled' | 'approval' | 'manifest' | 'approvedControlPoints'
+  'dir' | 'enabled' | 'approval' | 'manifest' | 'approvedControlPoints' | 'approvedGroupHostTools'
 >;
 
 export interface PluginHostToolPorts {
@@ -211,7 +211,7 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
     }
   }
   const serviceGroup = SERVICE_GROUPS[server];
-  if (serviceGroup && !declaredGhostHostToolGroups(ghost.manifest).includes(serviceGroup)) return fail('PERMISSION_DENIED');
+  if (serviceGroup && !hasPluginHostToolGroupApproval(ghost, serviceGroup)) return fail('PERMISSION_DENIED');
   const caller = { kind: 'plugin' as const, pluginId: id, ...owner };
   const runtime = ports.createRuntime(server, caller, revision);
   if (!runtime) return fail(ports.unavailableRuntimeError?.errorCode ?? 'HOST_NOT_READY', ports.unavailableRuntimeError?.message);

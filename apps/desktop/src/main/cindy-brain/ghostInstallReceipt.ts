@@ -9,7 +9,7 @@ import {
   readBoundedFileNoFollowSyncWithStat,
   type BoundedFileRead,
 } from '../utils/readBoundedFile.js';
-import { isValidPluginNamespace, isValidPluginResourceId } from '@cindy/plugin-protocol';
+import { declaredGhostHostToolGroups, isValidPluginNamespace, isValidPluginResourceId } from '@cindy/plugin-protocol';
 import { validSimulatorMigration } from '../../shared/simulatorIdentityMigration.js';
 
 import {
@@ -33,6 +33,8 @@ import {
   declaredGhostCindyModelActions,
   declaredGhostHarnesses,
   type GhostCindyModelsAction,
+  type GhostGroupHostToolGroup,
+  isGhostGroupHostToolGroup,
   isGhostRuntimeControlPoint,
   ghostManifestToAuthorFormat,
   isValidGhostId,
@@ -207,6 +209,7 @@ export interface GhostInstallReceipt {
   observeCapabilityApproved?: true;
   companionsCapabilityApproved?: true;
   approvedCindyModelActions?: GhostCindyModelsAction[];
+  approvedGroupHostTools?: GhostGroupHostToolGroup[];
   approvedHarnesses?: string[];
   approvedByokModelRelay?: string[];
   approvedRuntimeDefaultOn?: boolean;
@@ -1287,6 +1290,17 @@ export function approvedCindyModelActionsField(raw: unknown, manifest: GhostMani
   return approved.length ? { approvedCindyModelActions: approved } : {};
 }
 
+export function approvedGroupHostToolsField(
+  raw: unknown,
+  manifest: GhostManifest,
+): { approvedGroupHostTools?: GhostGroupHostToolGroup[] } {
+  if (!Array.isArray(raw)) return {};
+  const approved = declaredGhostHostToolGroups(manifest).filter(
+    (group): group is GhostGroupHostToolGroup => isGhostGroupHostToolGroup(group) && raw.includes(group),
+  );
+  return approved.length ? { approvedGroupHostTools: approved } : {};
+}
+
 export function approvedHarnessesField(raw: unknown, manifest: GhostManifest): { approvedHarnesses?: string[] } {
   if (!Array.isArray(raw)) return {};
   const approved = declaredGhostHarnesses(manifest).map((harness) => harness.id).filter((id) => raw.includes(id));
@@ -1319,6 +1333,7 @@ export function createGhostInstallReceipt(input: {
   approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: readonly string[];
   approvedCindyModelActions?: readonly string[];
+  approvedGroupHostTools?: readonly string[];
   simulatorPreviousRelId?: string;
   simulatorMarketRelease?: GhostInstallReceipt['simulatorMarketRelease'];
   taskCapabilityApproved?: true;
@@ -1370,6 +1385,7 @@ export function createGhostInstallReceipt(input: {
     ...(input.observeCapabilityApproved === true ? { observeCapabilityApproved: true as const } : {}),
     ...(input.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
     ...approvedCindyModelActionsField(input.approvedCindyModelActions, input.manifest),
+    ...approvedGroupHostToolsField(input.approvedGroupHostTools, input.manifest),
     ...approvedHarnessesField(input.approvedHarnesses, input.manifest),
     ...approvedByokModelRelayField(input.approvedByokModelRelay, input.manifest),
     ...runtimeDefaultOnField(input.approvedRuntimeDefaultOn, input.manifest),
@@ -1581,6 +1597,7 @@ function validateReceipt(
       ...(value.observeCapabilityApproved === true ? { observeCapabilityApproved: true as const } : {}),
       ...(value.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
       ...approvedCindyModelActionsField(value.approvedCindyModelActions, manifestResult.manifest),
+      ...approvedGroupHostToolsField(value.approvedGroupHostTools, manifestResult.manifest),
       ...approvedHarnessesField(value.approvedHarnesses, manifestResult.manifest),
       ...approvedByokModelRelayField(value.approvedByokModelRelay, manifestResult.manifest),
       ...runtimeDefaultOnField(value.approvedRuntimeDefaultOn, manifestResult.manifest),

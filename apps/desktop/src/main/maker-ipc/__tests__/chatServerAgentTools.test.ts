@@ -1376,4 +1376,103 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     expect(attempts).toBe(1);
     expect(h.requests).toEqual([]);
   });
+
+  it('runs beforeWriteSync inside guard.check for message, thread reply and reaction writes', async () => {
+    const h = createHarness();
+    let allowed = true;
+    const beforeWriteSync = vi.fn(() => {
+      if (!allowed) throw new Error('PERMISSION_DENIED');
+    });
+    const dispatched: string[] = [];
+    const rootMessage = {
+      id: MSG_MAIN_USER,
+      conversationId: ROOM_ALPHA,
+      seq: '1',
+      threadRootId: null,
+      replyCount: 0,
+      authorId: SELF_ID,
+      author: { id: SELF_ID, kind: 'human' as const, name: 'Alex', displayName: 'Alex' },
+      deleted: false,
+      content: [{ type: 'text' as const, text: 'root' }],
+      createdAt: '2026-12-14T00:00:00.000Z',
+    };
+    const service = createChatServerAgentTools({
+      ensureReady: async () => undefined,
+      selfId: () => SELF_ID,
+      supportsMessageSearch: () => true,
+      caps: () => ({
+        independentReplies: true,
+        supportsMemberMentionAll: true,
+        supportsMentionAudiences: true,
+        supportsPersonalMentionHistory: true,
+      }),
+      api: async (route) => (route.endsWith(`/messages/${MSG_MAIN_USER}`) ? rootMessage : []) as never,
+      async postMessage(_roomId, body, _actorId, guard) {
+        await guard?.prepare?.();
+        guard?.check?.();
+        dispatched.push(String(body.operationId ?? 'msg'));
+        return { id: '30000000-0000-4000-8000-000000000099', seq: '99' } as never;
+      },
+      async postReaction(_roomId, _messageId, _body, guard) {
+        await guard?.prepare?.();
+        guard?.check?.();
+        dispatched.push('reaction');
+        return {} as never;
+      },
+      changed: vi.fn(),
+      recentSnapshot: async () => ({
+        room: makeRoom(ROOM_ALPHA, 'Cindy 研发讨论'),
+        members: MEMBERS,
+        messages: [rootMessage],
+        cursor: '12',
+      }),
+      quoteSnapshot: async () => ({} as never),
+      projection: {
+        memberName: m => m.displayName || m.name,
+        shownMessages: msgs => msgs,
+        isAssistant: m => m.kind === 'assistant',
+      },
+      ensureAssistantSessionsReady: async () => undefined,
+    });
+
+    allowed = false;
+    await expect(
+      service.sendMessage({
+        groupId: ROOM_ALPHA,
+        text: 'blocked sync',
+        idempotencyKey: 'sync-key-1',
+        beforeWriteSync,
+      }),
+    ).rejects.toThrow('PERMISSION_DENIED');
+    await expect(
+      service.replyThread({
+        groupId: ROOM_ALPHA,
+        targetMessageId: MSG_MAIN_USER,
+        text: 'blocked reply sync',
+        beforeWriteSync,
+      }),
+    ).rejects.toThrow('PERMISSION_DENIED');
+    await expect(
+      service.setReaction({
+        groupId: ROOM_ALPHA,
+        messageId: MSG_MAIN_USER,
+        emoji: '👍',
+        present: true,
+        beforeWriteSync,
+      }),
+    ).rejects.toThrow('PERMISSION_DENIED');
+    expect(dispatched).toEqual([]);
+    expect(beforeWriteSync).toHaveBeenCalledTimes(3);
+
+    allowed = true;
+    const sent = await service.sendMessage({
+      groupId: ROOM_ALPHA,
+      text: 'allowed after recovery',
+      idempotencyKey: 'sync-key-1',
+      beforeWriteSync,
+    });
+    expect(sent).toMatchObject({ ok: true, group_id: ROOM_ALPHA });
+    expect(dispatched).toHaveLength(1);
+    expect(h.requests).toEqual([]);
+  });
 });
