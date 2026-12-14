@@ -76,15 +76,15 @@ export function MentionRow({ entry, onLocate, unread = true }: { entry: GroupMas
         </span>
         {entry.reply && <button type="button" data-mention-reply={entry.messageId} aria-expanded={expanded} aria-controls={replyId}
           onClick={() => setExpanded(value => !value)}
-          className={cn('flex min-h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-12 text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]', FOCUS, 'focus-visible:ring-inset')}>
+          className={cn('flex min-h-6 shrink-0 items-center gap-1 rounded-lg px-1.5 text-12 text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]', FOCUS, 'focus-visible:ring-inset')}>
           <span>{t('bots.groupChat.mask.catchup.answered')}</span>
-          <ChevronRight size={12} aria-hidden className={cn('shrink-0 transition-transform duration-150', expanded && 'rotate-90')} />
+          <ChevronRight size={12} aria-hidden className={cn('shrink-0 transition-transform duration-[var(--motion-fast)]', expanded && 'rotate-90')} />
         </button>}
       </div>
       <button type="button" data-mention-message={entry.messageId} onClick={onLocate}
         className={cn('group mt-0.5 flex min-h-8 w-full items-start gap-2 rounded-lg px-1.5 py-1.5 text-left transition-colors hover:bg-[var(--surface-hover)]', FOCUS, 'focus-visible:ring-inset')}>
         <span className="line-clamp-2 min-w-0 flex-1 break-words text-13 leading-[1.45] text-[var(--text-primary)] [overflow-wrap:anywhere]">{preview}</span>
-        <ArrowUpRight size={13} aria-hidden className="mt-0.5 shrink-0 text-[var(--text-tertiary)] transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[var(--text-primary)]" />
+        <ArrowUpRight size={13} aria-hidden className="mt-0.5 shrink-0 text-[var(--text-tertiary)] transition-transform duration-[var(--motion-fast)] group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[var(--text-primary)]" />
       </button>
       {entry.reply && <div id={replyId} hidden={!expanded} className="mx-1.5 mb-1 mt-1.5 space-y-1.5 border-l border-[var(--border-default)] py-1 pl-3">
         <div className="flex items-center gap-1.5 text-12 font-medium text-[var(--text-secondary)]">
