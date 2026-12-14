@@ -78,9 +78,12 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
   useLayoutEffect(() => {
     mounted.current = !!entry;
   }, [entry]);
+  // Restore the preference, not a width already clamped to the current window.
+  const captureResizeRollback = useCallback(() => () => setSidebarWidth(sidebarWidth), [sidebarWidth]);
   const divider = useSessionPaneDivider({
     enabled: visible && !homeRoute, width: paneLayout.sidebarWidth, bounds: paneLayout.resizeBounds ?? null,
     left: paneLayout.detail.x, top: geometry.insets.top, bottom: geometry.insets.bottom, onResize: setSidebarWidth,
+    captureResizeRollback: Platform.OS === 'android' ? captureResizeRollback : undefined,
   });
   return <SidebarWidthContext.Provider value={widthPreference}>
     <PaneLayoutContext.Provider value={paneLayout}><Context.Provider value={context}>
