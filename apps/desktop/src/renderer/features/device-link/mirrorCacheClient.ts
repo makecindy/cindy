@@ -9,6 +9,8 @@ import {
 const log = createLogger('device-link:mirror-cache');
 
 const SESSION_LIST_PERSIST_DEBOUNCE_MS = 1200;
+const LIST_MESSAGE_PERSIST_DEBOUNCE_MS = SESSION_LIST_PERSIST_DEBOUNCE_MS;
+const MAX_PENDING_LIST_MESSAGES = 50;
 
 type MirrorCacheBridge = typeof window.electronAPI.deviceLink.mirrorCache;
 
@@ -91,14 +93,77 @@ export async function readCachedMessages(deviceId: string, sessionId: string, on
   return read;
 }
 
+interface PendingListBatch {
+  readonly deviceId: string;
+  readonly sessionId: string;
+  readonly owner: DataOwnerGeneration;
+  readonly localToken: number;
+  queued: Message[];
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+const pendingListMessages = new Map<string, PendingListBatch>();
+
+const listBatchKey = (deviceId: string, sessionId: string) => `${deviceId}\0${sessionId}`;
+
+function enqueueListMessage(list: readonly Message[], message: Message): Message[] {
+  return [...list.filter((row) => row.id !== message.id && (!message.clientId || row.clientId !== message.clientId)), message];
+}
+
+function dispatchListBatch(deviceId: string, sessionId: string, rows: readonly Message[]): void {
+  void persistCachedMessages(deviceId, sessionId, rows, invalidationAtRequestStart(deviceId, sessionId),
+    ownerTokenAtRequestStart(sessionId), accountCounterAtRequestStart(sessionId), undefined, true);
+}
+
+function flushPendingListBatch(key: string, entry: PendingListBatch): void {
+  entry.timer = null;
+  if (pendingListMessages.get(key) !== entry) return;
+  if (!isDataOwnerGenerationCurrent(entry.owner) || entry.localToken !== sessionCacheInvalidationToken(entry.sessionId) || entry.queued.length === 0) {
+    pendingListMessages.delete(key);
+    return;
+  }
+  const batch = entry.queued;
+  entry.queued = [];
+  entry.timer = setTimeout(() => flushPendingListBatch(key, entry), LIST_MESSAGE_PERSIST_DEBOUNCE_MS);
+  dispatchListBatch(entry.deviceId, entry.sessionId, batch);
+}
+
+function cancelPendingListMessages(predicate?: (entry: PendingListBatch) => boolean): void {
+  for (const [key, entry] of pendingListMessages) {
+    if (predicate && !predicate(entry)) continue;
+    if (entry.timer) clearTimeout(entry.timer);
+    pendingListMessages.delete(key);
+  }
+}
+
 export function persistListMessage(deviceId: string, sessionId: string, message: Message): void {
   const pending = pendingProtectedRead.get(sessionId);
   if (!knownOwnerToken.has(sessionId) && (!pending || !isDataOwnerGenerationCurrent(pending.owner))) {
     void readCachedMessages(deviceId, sessionId);
   }
-  void persistCachedMessages(deviceId, sessionId, [message],
-    invalidationAtRequestStart(deviceId, sessionId), ownerTokenAtRequestStart(sessionId),
-    accountCounterAtRequestStart(sessionId), undefined, true);
+  const owner = getDataOwnerGeneration();
+  const localToken = sessionCacheInvalidationToken(sessionId);
+  const key = listBatchKey(deviceId, sessionId);
+  let existing = pendingListMessages.get(key);
+  if (existing && (!isDataOwnerGenerationCurrent(existing.owner) || existing.localToken !== localToken)) {
+    if (existing.timer) clearTimeout(existing.timer);
+    pendingListMessages.delete(key);
+    existing = undefined;
+  }
+  if (!existing) {
+    const entry: PendingListBatch = { deviceId, sessionId, owner, localToken, queued: [], timer: null };
+    entry.timer = setTimeout(() => flushPendingListBatch(key, entry), LIST_MESSAGE_PERSIST_DEBOUNCE_MS);
+    pendingListMessages.set(key, entry);
+    dispatchListBatch(deviceId, sessionId, [message]);
+    return;
+  }
+  existing.queued = enqueueListMessage(existing.queued, message);
+  if (existing.queued.length >= MAX_PENDING_LIST_MESSAGES) {
+    if (existing.timer) clearTimeout(existing.timer);
+    flushPendingListBatch(key, existing);
+  } else if (!existing.timer) {
+    existing.timer = setTimeout(() => flushPendingListBatch(key, existing), LIST_MESSAGE_PERSIST_DEBOUNCE_MS);
+  }
 }
 
 const knownMainInvalidation = new Map<string, number>();
@@ -165,6 +230,9 @@ export function persistCachedMessages(
 ): Promise<number | undefined> {
   const api = bridge();
   if (!api || !deviceId || !sessionId) return Promise.resolve(undefined);
+  if (!mergeListMessage && rows.length > 0) {
+    cancelPendingListMessages((entry) => entry.deviceId === deviceId && entry.sessionId === sessionId);
+  }
   const historyArgs: [historyView?: string, mergeListMessage?: boolean] = mergeListMessage
     ? [historyView, true] : historyView !== undefined ? [historyView] : [];
   const owner = getDataOwnerGeneration();
@@ -239,6 +307,7 @@ export function knownMainInvalidationFor(sessionId: string): number | undefined 
 }
 
 export function clearCachedMessages(deviceId: string, sessionId: string): void {
+  cancelPendingListMessages((entry) => entry.sessionId === sessionId);
   invalidationTokens.set(sessionId, (invalidationTokens.get(sessionId) ?? 0) + 1);
   knownMainInvalidation.delete(sessionId);
   const clearing = tokenReadWithin(persistCachedMessages(deviceId, sessionId, []));
@@ -347,6 +416,7 @@ function writeSessionListNow(
 }
 
 export function clearCachedDevice(deviceId: string): void {
+  cancelPendingListMessages((entry) => entry.deviceId === deviceId);
   const api = bridge();
   if (!api || !deviceId) return;
   void api.clear(deviceId).catch((err: unknown) => log.debug('clear device cache failed', err));
@@ -359,6 +429,7 @@ export function cancelSessionListPersist(): void {
 }
 
 export function clearMirrorCacheAccountState(): void {
+  cancelPendingListMessages();
   knownOwnerToken.clear();
   knownMainInvalidation.clear();
   knownAccountCounter.clear();

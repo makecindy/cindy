@@ -38,6 +38,7 @@ import {
   readCachedSessionList,
   scheduleSessionListPersist,
   sessionListOwnerTokensReady,
+  persistCachedMessages,
   persistListMessage,
 } from '@/features/device-link/mirrorCacheClient';
 import {
@@ -332,6 +333,62 @@ describe('冷缓存 hydrate', () => {
     await vi.waitFor(() => expectPut(DEVICE_ID, s, [latest]));
     expect(putMessages.mock.calls[0].slice(3, 6)).toEqual([7, cachedOwnerToken, 0]);
     expect(putMessages.mock.calls[0].slice(6)).toEqual([undefined, true]);
+  });
+
+  it('throttles and batches persistListMessage streams without starvation or drops, and cancels on snapshot or clear', async () => {
+    vi.useFakeTimers();
+    const s = sid();
+    try {
+      setDataOwnerGeneration('owner-a', 1);
+      await readCachedMessages(DEVICE_ID, s);
+      putMessages.mockClear();
+      const m1 = dbMessage(s, 'm1', 'first', '2026-10-10T00:00:01.000Z');
+      const m2a = dbMessage(s, 'm2', 'draft', '2026-10-10T00:00:02.000Z');
+      const m2b = dbMessage(s, 'm2', 'final', '2026-10-10T00:00:02.000Z');
+      const m3 = dbMessage(s, 'm3', 'third', '2026-10-10T00:00:03.000Z');
+      persistListMessage(DEVICE_ID, s, m1);
+      persistListMessage(DEVICE_ID, s, m2a);
+      await vi.advanceTimersByTimeAsync(600);
+      persistListMessage(DEVICE_ID, s, m2b);
+      persistListMessage(DEVICE_ID, s, m3);
+      await flush(10);
+      expect(putMessages).toHaveBeenCalledTimes(1);
+      expect(putMessages.mock.calls[0][2]).toEqual([m1]);
+      await vi.advanceTimersByTimeAsync(600);
+      await flush(10);
+      expect(putMessages).toHaveBeenCalledTimes(2);
+      expect(putMessages.mock.calls[1][2]).toEqual([m2b, m3]);
+      expect(putMessages.mock.calls[1][7]).toBe(true);
+      putMessages.mockClear();
+      for (let i = 0; i < 52; i += 1) {
+        persistListMessage(DEVICE_ID, s, dbMessage(s, `cap-${i}`, `body-${i}`, `2026-10-10T00:01:${String(i).padStart(2, '0')}.000Z`));
+      }
+      await flush(10);
+      expect(putMessages).toHaveBeenCalledTimes(1);
+      expect(putMessages.mock.calls[0][2]).toHaveLength(50);
+      await vi.advanceTimersByTimeAsync(1200);
+      await flush(10);
+      expect(putMessages).toHaveBeenCalledTimes(2);
+      expect(putMessages.mock.calls[1][2]).toHaveLength(2);
+      putMessages.mockClear();
+      const stale = dbMessage(s, 'm-stale', 'stale', '2026-10-10T00:02:01.000Z');
+      const fresh = dbMessage(s, 'm-stale', 'fresh', '2026-10-10T00:02:01.000Z');
+      persistListMessage(DEVICE_ID, s, stale);
+      await persistCachedMessages(DEVICE_ID, s, [fresh], 7, cachedOwnerToken, 0);
+      await vi.advanceTimersByTimeAsync(2000);
+      await flush(10);
+      expectNoPut(DEVICE_ID, s, [stale]);
+      const beforeClear = dbMessage(s, 'm4', 'before-clear', '2026-10-10T00:03:00.000Z');
+      persistListMessage(DEVICE_ID, s, dbMessage(s, 'lead', 'lead', '2026-10-10T00:02:59.000Z'));
+      persistListMessage(DEVICE_ID, s, beforeClear);
+      clearCachedMessages(DEVICE_ID, s);
+      await vi.advanceTimersByTimeAsync(2000);
+      await flush(10);
+      expectNoPut(DEVICE_ID, s, [beforeClear]);
+    } finally {
+      clearMirrorCacheAccountState();
+      vi.useRealTimers();
+    }
   });
 
   it('reclaims never-opened list messages through the existing idle budget', async () => {

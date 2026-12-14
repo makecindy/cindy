@@ -846,3 +846,38 @@ it('refreshes an online home roster when cloud actors assign a moved companion t
     online: true,
   })]));
 });
+
+it('batches delegation updates after the roster loop and skips redundant localStorage writes on read state or unchanged updates', async () => {
+  h.devices = [host('a')];
+  const many = {
+    collectionId: 'teammates',
+    items: Array.from({ length: 20 }, (_, i) => ({
+      ref: { collectionId: 'teammates', kind: 'bot', id: `bot-${i}` },
+      display: { title: `Writer ${i}`, lastReplyAt: 100 },
+      links: [{ rel: 'conversation', target: { kind: 'session', sessionId: `canonical-${i}` } }],
+    })),
+  };
+  h.invoke.mockImplementation(async (_device, channel, args) =>
+    channel === REMOTE_RESOURCE_LIST_CHANNEL
+      ? many
+      : { ok: true, delegations: [{ requestingBotId: `bot-${String(args[0]).replace('canonical-', '')}`, childSessionId: `child-${args[0]}` }] },
+  );
+  const setItem = vi.spyOn(Storage.prototype, 'setItem');
+  const { result } = renderHook(useRoster);
+  await waitFor(() => expect(result.current).toHaveLength(20));
+  await waitFor(() => expect(result.current.every((bot) => bot.delegatedSessionIds?.length === 1)).toBe(true));
+
+  const writesAfterHydrate = setItem.mock.calls.filter(([key]) => key === `cindy.remoteBots.v1.${h.owner}`).length;
+  expect(writesAfterHydrate).toBeLessThanOrEqual(2);
+
+  setItem.mockClear();
+  act(() => markRemoteBotRead('a', 'bot-0', 500));
+  act(() => markRemoteBotRead('a', 'bot-1', 600));
+  expect(result.current.find((bot) => bot.id === 'bot-0')?.readAt).toBe(500);
+  expect(setItem.mock.calls.filter(([key]) => key === `cindy.remoteBots.v1.${h.owner}`)).toHaveLength(0);
+
+  act(() => h.status({ status: 'reconnecting' }));
+  act(() => h.status({ status: 'online' }));
+  await waitFor(() => expect(result.current.every((bot) => bot.online)).toBe(true));
+  expect(setItem.mock.calls.filter(([key]) => key === `cindy.remoteBots.v1.${h.owner}`)).toHaveLength(0);
+});

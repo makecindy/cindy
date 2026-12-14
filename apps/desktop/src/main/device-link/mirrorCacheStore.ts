@@ -635,7 +635,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
           if (historyView !== undefined && (!sanitizedHistory || !decodeRemoteHistory(sanitizedHistory))) {
             return { invalidation: numericCounter(await readClearCounter(rootAtStart, sessionKey)) };
           }
-          if (mergeListMessage && (normalized.length !== 1 || historyView !== undefined)) {
+          if (mergeListMessage && (normalized.length === 0 || historyView !== undefined)) {
             return { invalidation: numericCounter(await readClearCounter(rootAtStart, sessionKey)) };
           }
           if (normalized.length === 0 && sanitizedHistory === undefined) {
@@ -706,10 +706,13 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
           if (mergeListMessage) {
             if (!(await canCommitNonEmpty())) return { invalidation: -1 };
             const previous = await readJson(file);
-            const message = normalized[0];
-            const rows = isRecord(previous) && Array.isArray(previous.messages) ? normalizeMessages(previous.messages) : [];
-            normalized = normalizeMessages([...rows.filter(row => row.id !== message.id
-              && (!message.clientId || row.clientId !== message.clientId)), message]);
+            let rows = isRecord(previous) && Array.isArray(previous.messages) ? normalizeMessages(previous.messages) : [];
+            for (const message of normalized) {
+              rows = rows.filter(row => row.id !== message.id
+                && (!message.clientId || row.clientId !== message.clientId));
+              rows.push(message);
+            }
+            normalized = normalizeMessages(rows);
             if (isRecord(previous) && decodeRemoteHistory(previous.historyView)) sanitizedHistory = previous.historyView as string;
           } else if (history) {
             if (!(await canCommitNonEmpty())) return { invalidation: -1 };

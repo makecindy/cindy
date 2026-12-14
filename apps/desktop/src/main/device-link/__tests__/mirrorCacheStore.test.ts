@@ -362,6 +362,25 @@ describe('readMessages / writeMessages', () => {
     expect((await c.readMessagesWithInvalidation('dev', 'session')).messages).toEqual([]);
   });
 
+  it('merges a batch of multiple list arrivals in one write while preserving history and deduplicating', async () => {
+    const c = rawCache();
+    const token = await c.readMessagesWithInvalidation('dev', 'session');
+    const history = encodeRemoteHistory({
+      items: projectHistoryView([row('old', '2026-01-01T00:00:00Z')], false),
+      details: new Map(), expanded: new Set(), nextCursor: 'older', hasMore: true, ready: true, loading: false, error: null,
+    });
+    await c.writeMessages('dev', 'session', [], token.invalidation, token.ownerRoot, token.accountCounter, history);
+    await c.writeMessages('dev', 'session', [
+      row('m1', '2026-01-02T00:00:00Z', { content: 'first' }),
+      row('m2', '2026-01-03T00:00:00Z', { content: 'v1' }),
+      row('m2', '2026-01-03T00:00:00Z', { content: 'v2' }),
+      row('m3', '2026-01-04T00:00:00Z', { content: 'third' }),
+    ], token.invalidation, token.ownerRoot, token.accountCounter, undefined, true);
+    const cached = await c.readMessagesWithInvalidation('dev', 'session');
+    expect(cached.messages.map((m) => [m.id, m.content])).toEqual([['m1', 'first'], ['m2', 'v2'], ['m3', 'third']]);
+    expect(decodeRemoteHistory(cached.historyView)?.items).toHaveLength(1);
+  });
+
   it('round-trips structured history in the existing guarded file and strips live/media data', async () => {
     const c = rawCache();
     const rows = [row('one', '2026-01-01T00:00:00Z', { isStreaming: true, images: [{ base64: 'secret-bytes', url: 'data:image/png;base64,secret' }], retryFiles: ['private'] })];

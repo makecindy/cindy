@@ -63,23 +63,6 @@ function syncDirBestEffort(dir: string, platform: NodeJS.Platform): void {
   }
 }
 
-async function syncDirBestEffortAsync(dir: string, platform: NodeJS.Platform): Promise<void> {
-  if (platform === 'win32') return;
-  let dirHandle: fs.promises.FileHandle | null = null;
-  try {
-    dirHandle = await fs.promises.open(dir, 'r');
-    await dirHandle.sync();
-  } catch {
-  } finally {
-    if (dirHandle !== null) {
-      try {
-        await dirHandle.close();
-      } catch {
-      }
-    }
-  }
-}
-
 function isValidRunMarker(value: unknown): value is RunMarker {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const m = value as Record<string, unknown>;
@@ -215,6 +198,7 @@ export class RunMarkerStore {
   private writeFailureLogged = false;
   private persistSeq = 0;
   private asyncPersistInFlight = false;
+  private dirReady = false;
 
   constructor(deps: RunMarkerStoreDeps) {
     this.dir = deps.dir;
@@ -233,7 +217,7 @@ export class RunMarkerStore {
     return path.join(this.dir, `run-${this.pid}.json`);
   }
 
-  private persist(): void {
+  private persist(syncDir = true): void {
     if (!this.current) return;
     this.persistSeq += 1;
     const tmp = `${this.markerPath}.${this.pid}.tmp`;
@@ -241,6 +225,7 @@ export class RunMarkerStore {
     let tmpCreated = false;
     try {
       fs.mkdirSync(this.dir, { recursive: true });
+      this.dirReady = true;
       const data = JSON.stringify(this.current);
       fd = fs.openSync(tmp, 'w');
       tmpCreated = true;
@@ -256,7 +241,7 @@ export class RunMarkerStore {
       fs.renameSync(tmp, this.markerPath);
       tmpCreated = false;
       this.writeFailureLogged = false;
-      syncDirBestEffort(this.dir, this.platform);
+      if (syncDir) syncDirBestEffort(this.dir, this.platform);
     } catch (err) {
       if (fd !== null) {
         try {
@@ -287,7 +272,10 @@ export class RunMarkerStore {
     let fh: fs.promises.FileHandle | null = null;
     let tmpCreated = false;
     try {
-      await fs.promises.mkdir(this.dir, { recursive: true });
+      if (!this.dirReady) {
+        await fs.promises.mkdir(this.dir, { recursive: true });
+        this.dirReady = true;
+      }
       fh = await fs.promises.open(tmp, 'w');
       tmpCreated = true;
       await fh.writeFile(payload, 'utf8');
@@ -307,8 +295,8 @@ export class RunMarkerStore {
       fs.renameSync(tmp, this.markerPath);
       tmpCreated = false;
       this.writeFailureLogged = false;
-      await syncDirBestEffortAsync(this.dir, this.platform);
     } catch (err) {
+      if (extractErrnoCode(err) === 'ENOENT') this.dirReady = false;
       if (fh !== null) {
         try {
           await fh.close();
@@ -351,7 +339,7 @@ export class RunMarkerStore {
   heartbeat(): void {
     if (!this.current) return;
     this.current.heartbeatAt = this.now().toISOString();
-    this.persist();
+    this.persist(false);
   }
 
   heartbeatAsync(): Promise<void> {

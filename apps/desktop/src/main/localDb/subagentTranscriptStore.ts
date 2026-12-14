@@ -8,8 +8,8 @@ import { getDbClient } from './client/current.js';
 import { subagentTranscriptEntries as entries } from './schema.js';
 
 export async function persistSubagentTranscript(runId: string, raw: unknown, allowedChildren: string[]) {
-  if (!Array.isArray(raw)) return;
-  const db = getDbClient();
+  if (!Array.isArray(raw) || raw.length === 0) return;
+  const byId = new Map<string, { id: string; payload: string; comparable: string }>();
   for (const value of raw) {
     if (
       !value ||
@@ -47,15 +47,33 @@ export async function persistSubagentTranscript(runId: string, raw: unknown, all
       ...(value.isError === true ? { isError: true } : {}),
     };
     const payload = JSON.stringify(entry);
-    await db.exec(
-      `INSERT INTO subagent_transcript_entries (run_id, event_id, entry, revision)
-       SELECT id, ?, ?, (SELECT coalesce(max(revision), 0) + 1 FROM subagent_transcript_entries WHERE run_id = ?)
-       FROM subagent_runs WHERE id = ? AND deleted_at IS NULL AND rewind_at IS NULL
-       ON CONFLICT (run_id, event_id) DO UPDATE SET entry = excluded.entry, revision = excluded.revision
-       WHERE json_remove(entry, '$.occurredAt') <> json_remove(excluded.entry, '$.occurredAt')`,
-      [id, payload, runId, runId],
-    );
+    const comparable = JSON.stringify({ ...entry, occurredAt: 0 });
+    const prior = byId.get(id);
+    if (prior) {
+      if (prior.comparable === comparable) continue;
+      byId.delete(id);
+    }
+    byId.set(id, { id, payload, comparable });
   }
+  if (byId.size === 0) return;
+  const batch = JSON.stringify([...byId.values()].map(({ id, payload }) => ({ id, payload })));
+  await getDbClient().exec(
+    `WITH base AS (
+       SELECT coalesce(max(revision), 0) AS max_rev
+       FROM subagent_transcript_entries
+       WHERE run_id = ?
+     )
+     INSERT INTO subagent_transcript_entries (run_id, event_id, entry, revision)
+     SELECT r.id, json_extract(j.value, '$.id'), json_extract(j.value, '$.payload'),
+            base.max_rev + CAST(j.key AS INTEGER) + 1
+     FROM subagent_runs r
+     CROSS JOIN base
+     JOIN json_each(?) j
+     WHERE r.id = ? AND r.deleted_at IS NULL AND r.rewind_at IS NULL
+     ON CONFLICT (run_id, event_id) DO UPDATE SET entry = excluded.entry, revision = excluded.revision
+     WHERE json_remove(entry, '$.occurredAt') <> json_remove(excluded.entry, '$.occurredAt')`,
+    [runId, batch, runId],
+  );
 }
 
 export async function readStoredSubagentTranscript(

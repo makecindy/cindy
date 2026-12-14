@@ -315,6 +315,40 @@ describe('RunMarkerStore state machine', () => {
     }
   });
 
+  it('skips parent directory fsync on non-terminal heartbeats while preserving sync on begin and markExited', async () => {
+    let t = new Date('2026-07-07T12:00:00.000Z');
+    const dirSyncTargets: string[] = [];
+    const origOpenSync = fs.openSync;
+    const origPromisesOpen = fs.promises.open;
+    try {
+      const store = makeStore({ pid: 47, now: () => t, platform: 'darwin' });
+      vi.spyOn(fs, 'openSync').mockImplementation((target, flags, ...rest) => {
+        if (target === tmpDir && flags === 'r') dirSyncTargets.push('sync');
+        return origOpenSync(target, flags, ...(rest as []));
+      });
+      vi.spyOn(fs.promises, 'open').mockImplementation(async (target, flags, ...rest) => {
+        if (target === tmpDir && flags === 'r') dirSyncTargets.push('async');
+        return origPromisesOpen(target, flags, ...(rest as []));
+      });
+
+      store.begin();
+      expect(dirSyncTargets).toEqual(['sync']);
+
+      dirSyncTargets.length = 0;
+      t = new Date('2026-07-07T12:00:30.000Z');
+      await store.heartbeatAsync();
+      t = new Date('2026-07-07T12:01:00.000Z');
+      store.heartbeat();
+      expect(dirSyncTargets).toEqual([]);
+      expect(readMarker(47).heartbeatAt).toBe('2026-07-07T12:01:00.000Z');
+
+      store.markExited(0);
+      expect(dirSyncTargets).toEqual(['sync']);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it.each(['EINVAL', 'ENOTSUP', 'EROFS', 'EPERM'] as const)(
     'persist() tolerates benign fsyncSync %s and still completes atomic rename',
     (code) => {

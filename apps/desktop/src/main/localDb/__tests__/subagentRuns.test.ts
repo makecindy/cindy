@@ -1427,6 +1427,71 @@ describe('durable Subagent runs', () => {
     });
   });
 
+  describe('write amplification guards', () => {
+    it('batches transcript inserts into one statement and skips unchanged alias and large column writes', async () => {
+      const executedSql: string[] = [];
+      const origExec = client.exec;
+      client.exec = async (sqlText, params) => {
+        executedSql.push(sqlText);
+        return origExec(sqlText, params);
+      };
+      const origPrepare = rawDb.prepare.bind(rawDb);
+      const preparedSql: string[] = [];
+      rawDb.prepare = ((source: string) => {
+        preparedSql.push(source);
+        return origPrepare(source);
+      }) as typeof rawDb.prepare;
+
+      const batch = [
+        { id: 'e1', childId: 'child', role: 'subagent', content: 'step 1', occurredAt: 10 },
+        { id: 'e2', childId: 'child', role: 'tool', content: 'step 2', occurredAt: 20 },
+        { id: 'e3', childId: 'child', role: 'subagent', content: 'step 3', occurredAt: 30 },
+        { id: 'e1', childId: 'child', role: 'subagent', content: 'step 1', occurredAt: 99 },
+        { id: 'e2', childId: 'child', role: 'tool', content: 'step 2 revised', occurredAt: 40 },
+      ];
+      const codexBase = { provider: 'codex', taskId: 'batch-task', parentToolUseId: 'batch-task', status: 'running', summary: 'working' };
+      const created = await persistSubagentTaskUpdate(
+        'session-1',
+        observed({ ...codexBase, updatedAt: '1970-01-01T00:00:01.000Z', subagentTranscript: batch }, { providerRunIds: ['child'] }),
+      );
+      expect(created?.created).toBe(true);
+      expect(executedSql.filter((s) => s.includes('subagent_transcript_entries'))).toHaveLength(1);
+
+      const service = createSubagentReadService({ getUserDataDir: () => '', activeOwnerScopeKey: () => 'owner' });
+      insertMessage('batch-parent', 'tool_use', '{}', 'batch-task', 1);
+      const input = { sessionId: 'session-1', provider: 'codex' as const, runIdOrAlias: 'batch-task', limit: 2 };
+      const firstPage = await service.transcript(input);
+      expect(firstPage.entries.map((entry) => entry.content)).toEqual(['step 1', 'step 3']);
+      const secondPage = await service.transcript({ ...input, cursor: firstPage.tailCursor });
+      expect(secondPage.entries.map((entry) => entry.content)).toEqual(['step 2 revised']);
+
+      await persistSubagentTaskUpdate('session-1', observed({ ...codexBase, updatedAt: '1970-01-01T00:00:01.000Z' }, { kind: 'progress' }));
+      preparedSql.length = 0;
+      await persistSubagentTaskUpdate('session-1', observed({ ...codexBase, updatedAt: '1970-01-01T00:00:01.000Z' }, { kind: 'progress' }));
+      expect(preparedSql.filter((s) => /insert\s+into\s+["`]?subagent_run_aliases/i.test(s))).toEqual([]);
+      expect(preparedSql.filter((s) => /update\s+["`]?subagent_runs/i.test(s))).toEqual([]);
+
+      preparedSql.length = 0;
+      await persistSubagentTaskUpdate(
+        'session-1',
+        observed({ ...codexBase, usage: { totalTokens: 500 }, updatedAt: '1970-01-01T00:00:02.000Z' }, { kind: 'progress' }),
+      );
+      expect(preparedSql.filter((s) => /insert\s+into\s+["`]?subagent_run_aliases/i.test(s))).toEqual([]);
+      const updates = preparedSql.filter((s) => /update\s+["`]?subagent_runs/i.test(s));
+      expect(updates).toHaveLength(1);
+      expect(updates[0]).not.toMatch(/["`]?(activity|returned_result|aliases|provider_run_ids|capabilities)["`]?\s*=/i);
+
+      const piBase = { provider: 'pi', taskId: 'pi-large', parentToolUseId: 'pi-large', status: 'running', taskType: 'pi_subagent', summary: 'scanning' };
+      await persistSubagentTaskUpdate('session-1', observed({ ...piBase, updatedAt: '1970-01-01T00:00:01.000Z' }, { kind: 'spawn', providerRunIds: ['123e4567-e89b-42d3-a456-426614174111'] }), 'pi');
+      await persistSubagentTaskUpdate('session-1', observed({ ...piBase, updatedAt: '1970-01-01T00:00:02.000Z' }, { kind: 'progress' }), 'pi');
+      preparedSql.length = 0;
+      await persistSubagentTaskUpdate('session-1', observed({ ...piBase, usage: { totalTokens: 77 }, updatedAt: '1970-01-01T00:00:05.000Z' }, { kind: 'progress' }), 'pi');
+      const piUpdates = preparedSql.filter((s) => /update\s+["`]?subagent_runs/i.test(s));
+      expect(piUpdates).toHaveLength(1);
+      expect(piUpdates[0]).not.toMatch(/["`]?activity["`]?\s*=/i);
+    });
+  });
+
   function insertMessage(
     id: string,
     role: 'tool_use' | 'tool_result',

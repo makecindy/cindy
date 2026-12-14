@@ -2,6 +2,7 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import * as atomicWriteFile from '../../utils/atomicWriteFile.js';
 const state = vi.hoisted(() => ({ root: '', boundaryPending: false, owner: { dataOwnerId: 'a', generation: 1 }, pin: vi.fn(), add: vi.fn(), remove: vi.fn() }));
 vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (...parts: string[]) => path.join(state.root, state.owner.dataOwnerId, ...parts),
@@ -46,6 +47,54 @@ it('fences warm room history on forget and owner changes', () => {
   history.save('room', group);
   state.owner = { dataOwnerId: 'b', generation: 2 };
   expect(history.read('room')).toBeNull();
+});
+
+it('debounces rapid room history saves, skips identical payloads, and cancels on forget or dispose', () => {
+  vi.useFakeTimers();
+  const writeSpy = vi.spyOn(atomicWriteFile, 'atomicWriteFileSync');
+  const owner = state.owner;
+  const current = () => owner === state.owner;
+  const baseGroup = (name: string): BotGroupDetail => ({
+    id: 'room', name, replyMode: 'all', speakingMode: 'auto', organizerBotId: null,
+    projectDir: null, lastMessage: null, speakingBotIds: [], planningBotId: null, openPlan: null,
+    createdAt: 1, updatedAt: 1, messages: [], members: [], plans: [], hasMoreBefore: false,
+    round: { status: 'idle', speakers: [], canContinue: false },
+  });
+  try {
+    const history = chatLocalHistory('https://chat.example', current);
+    history.save('room', baseGroup('v1'));
+    history.save('room', baseGroup('v2'));
+    const latest = baseGroup('v3');
+    history.save('room', latest);
+    expect(history.read('room')).toBe(latest);
+    expect(writeSpy).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(399);
+    expect(writeSpy).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(writeSpy).toHaveBeenCalledTimes(1);
+    history.save('room', baseGroup('v3'));
+    vi.advanceTimersByTime(1000);
+    expect(writeSpy).toHaveBeenCalledTimes(1);
+    const reopened = chatLocalHistory('https://chat.example', current);
+    expect(reopened.read('room')).toEqual(latest);
+    reopened.save('room', baseGroup('v3'));
+    vi.advanceTimersByTime(1000);
+    expect(writeSpy).toHaveBeenCalledTimes(1);
+    history.save('room', baseGroup('v4'));
+    history.forget('room');
+    const writesAfterForget = writeSpy.mock.calls.length;
+    vi.advanceTimersByTime(1000);
+    expect(writeSpy).toHaveBeenCalledTimes(writesAfterForget);
+    expect(chatLocalHistory('https://chat.example', current).read('room')).toBeNull();
+    history.save('room', baseGroup('v5'));
+    history.dispose?.();
+    vi.advanceTimersByTime(1000);
+    expect(writeSpy).toHaveBeenCalledTimes(writesAfterForget);
+    reopened.dispose?.();
+  } finally {
+    writeSpy.mockRestore();
+    vi.useRealTimers();
+  }
 });
 
 it('restores display snapshots, removes them durably and rejects late writes from another login', () => {

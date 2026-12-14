@@ -1,9 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
 import type { InstanceConfig } from "./config.js";
 import type { PluginOauthPublicIdentity } from '@cindy/device-link';
 import { AUTH_RECOVERY_CAPABILITIES } from "./auth-recovery.js";
+
+const STATUS_POLL_INTERVAL_MS = 5_000;
+const STATUS_HEARTBEAT_WRITE_INTERVAL_MS = 30_000;
+const TEMP_WRITE_FLAGS =
+  fs.constants.O_WRONLY
+  | fs.constants.O_CREAT
+  | fs.constants.O_EXCL
+  | (fs.constants.O_NOFOLLOW ?? 0);
 
 export type InstanceReadiness = Record<
   "auth" | "database" | "binaries" | "maker" | "deviceLink",
@@ -50,38 +57,91 @@ export function startInstanceStatus(
 ): () => void {
   let epoch = 0;
   let inflight = false;
-  const write = async (stopping = false): Promise<void> => {
-    if (inflight && !stopping) return;
+  let dirReady = false;
+  let lastWrittenSignature: string | null = null;
+  let lastWrittenAtMs = 0;
+  const statusDir = path.dirname(config.statusFile);
+  const periodicTemp = `${config.statusFile}.${process.pid}.tmp`;
+  const stoppingTemp = `${config.statusFile}.${process.pid}.stopping.tmp`;
+
+  const writeAtomicSync = (tempPath: string, payload: string): void => {
+    let fd: number | null = null;
+    try {
+      if (!dirReady) {
+        fs.mkdirSync(statusDir, { recursive: true, mode: 0o700 });
+        dirReady = true;
+      }
+      fs.rmSync(tempPath, { force: true });
+      fd = fs.openSync(tempPath, TEMP_WRITE_FLAGS, 0o600);
+      fs.writeFileSync(fd, payload, "utf8");
+      const handle = fd;
+      fd = null;
+      fs.closeSync(handle);
+      fs.renameSync(tempPath, config.statusFile);
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          void 0;
+        }
+      }
+      fs.rmSync(tempPath, { force: true });
+    }
+  };
+
+  const writeStoppingSync = (): void => {
+    ++epoch;
+    try {
+      const payload = JSON.stringify(
+        buildInstanceStatus(config, read(), Date.now(), true, undefined, readAuthRecovery()),
+      );
+      writeAtomicSync(stoppingTemp, payload);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") dirReady = false;
+      onFailure();
+    }
+  };
+
+  const write = async (): Promise<void> => {
+    if (inflight) return;
     inflight = true;
     const generation = ++epoch;
-    const temporary = `${config.statusFile}.${randomUUID()}`;
     try {
-      const oauthIdentity = stopping ? undefined : await readOauthIdentity();
+      const oauthIdentity = await readOauthIdentity();
       if (generation !== epoch) return;
-      fs.mkdirSync(path.dirname(config.statusFile), {
-        recursive: true,
-        mode: 0o700,
-      });
-      fs.writeFileSync(
-        temporary,
-        JSON.stringify(
-          buildInstanceStatus(config, read(), Date.now(), stopping, oauthIdentity, readAuthRecovery()),
-        ),
-        { flag: "wx", mode: 0o600 },
+      const now = Date.now();
+      const readiness = read();
+      const authRecovery = readAuthRecovery();
+      const signature = JSON.stringify(
+        buildInstanceStatus(config, readiness, 0, false, oauthIdentity, authRecovery),
       );
-      fs.renameSync(temporary, config.statusFile);
-    } catch {
+      if (
+        signature === lastWrittenSignature
+        && now >= lastWrittenAtMs
+        && now - lastWrittenAtMs < STATUS_HEARTBEAT_WRITE_INTERVAL_MS
+      ) {
+        return;
+      }
+      const payload = JSON.stringify(
+        buildInstanceStatus(config, readiness, now, false, oauthIdentity, authRecovery),
+      );
+      writeAtomicSync(periodicTemp, payload);
+      lastWrittenSignature = signature;
+      lastWrittenAtMs = now;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") dirReady = false;
       onFailure();
     } finally {
-      fs.rmSync(temporary, { force: true });
       if (generation === epoch) inflight = false;
     }
   };
+
   void write();
-  const timer = setInterval(() => { void write(); }, 5_000);
+  const timer = setInterval(() => { void write(); }, STATUS_POLL_INTERVAL_MS);
   timer.unref();
   return () => {
     clearInterval(timer);
-    void write(true);
+    writeStoppingSync();
   };
 }

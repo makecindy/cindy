@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { AuthApiError, type AuthTokenPair } from "@cindy/auth-client";
 import {
@@ -6,8 +9,8 @@ import {
   validateInstancePair,
   type InstanceRecord,
 } from "../session.js";
-import { instanceRefreshDelay, resolveInstanceConfig } from "../config.js";
-import { buildInstanceStatus } from "../status.js";
+import { instanceRefreshDelay, resolveInstanceConfig, type InstanceConfig } from "../config.js";
+import { buildInstanceStatus, startInstanceStatus } from "../status.js";
 
 const instanceId = "cloud-instance-0123456789abcdef";
 const deviceId = `cloud-device-${createHash("sha256").update(instanceId).digest("hex").slice(0, 24)}`;
@@ -404,5 +407,50 @@ describe("CIS startup and health contract", () => {
     expect(buildInstanceStatus(config, readiness, now, true).phase).toBe(
       "stopping",
     );
+  });
+
+  it("skips unchanged steady heartbeats until 30s while flushing readiness transitions and stop immediately", async () => {
+    vi.useFakeTimers();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-instance-status-"));
+    const statusFile = path.join(dir, "status.json");
+    const runtimeConfig: InstanceConfig = {
+      ...config, authProtocol: "resource-v1", credentialSource: "canonical", deviceName: "Cloud Instance",
+      userDataDir: dir, bootstrapFile: null, keyringPasswordFile: path.join(dir, "keyring"),
+      endpointFile: path.join(dir, "endpoint.json"), statusFile,
+    };
+    const readiness = { auth: true, database: true, binaries: true, maker: false, deviceLink: true };
+    const readStatus = () => JSON.parse(fs.readFileSync(statusFile, "utf8")) as { phase: string; heartbeatAtMs: number };
+    const onFailure = vi.fn();
+    let stop: (() => void) | undefined;
+    try {
+      stop = startInstanceStatus(runtimeConfig, () => ({ ...readiness }), onFailure);
+      await vi.advanceTimersByTimeAsync(0);
+      const first = readStatus();
+      expect(first.phase).toBe("starting");
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(readStatus().heartbeatAtMs).toBe(first.heartbeatAtMs);
+      readiness.maker = true;
+      await vi.advanceTimersByTimeAsync(5_000);
+      const becameReady = readStatus();
+      expect(becameReady.phase).toBe("ready");
+      expect(becameReady.heartbeatAtMs).toBeGreaterThan(first.heartbeatAtMs);
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(readStatus().heartbeatAtMs).toBe(becameReady.heartbeatAtMs);
+      await vi.advanceTimersByTimeAsync(5_000);
+      const refreshed = readStatus();
+      expect(refreshed.heartbeatAtMs).toBeGreaterThan(becameReady.heartbeatAtMs);
+      vi.setSystemTime(refreshed.heartbeatAtMs - 60_000);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(readStatus().heartbeatAtMs).toBeLessThan(refreshed.heartbeatAtMs);
+      stop();
+      stop = undefined;
+      expect(readStatus().phase).toBe("stopping");
+      expect(fs.readdirSync(dir)).toEqual(["status.json"]);
+      expect(onFailure).not.toHaveBeenCalled();
+    } finally {
+      stop?.();
+      vi.useRealTimers();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

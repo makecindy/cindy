@@ -23,8 +23,10 @@ const CACHE_PREFIX = 'cindy.remoteBots.v1.';
 let owner: string | null = null;
 let snapshot: RemoteBot[] = [];
 let cindyIds = new Set<string>();
+let persistedCacheKey: string | null = null;
+let persistedCacheValue: string | null = null;
 const listeners = new Set<() => void>();
-const publish = (next: RemoteBot[]) => {
+const publish = (next: RemoteBot[], persistCache = true) => {
   next = next.map(bot => cindyIds.has(bot.id) ? { ...bot, templateId: 'cindy' } : bot);
   snapshot = next.map(bot => ({
     ...bot,
@@ -33,15 +35,24 @@ const publish = (next: RemoteBot[]) => {
   }));
   setRemoteBotsSnapshot(owner ? snapshot : empty, owner);
   const readStatus = getBotReadStateSyncStatus();
-  if (owner && !isSecondaryWindow() && readStatus.phase === 'ready'
-    && !readStatus.corruptSources.includes(CACHE_PREFIX + owner)) {
+  const cacheKey = owner ? CACHE_PREFIX + owner : null;
+  if (persistCache && cacheKey && !isSecondaryWindow() && readStatus.phase === 'ready'
+    && !readStatus.corruptSources.includes(cacheKey)) {
     try { const value = JSON.stringify(snapshot.map(bot => {
       const cached = { ...bot, online: false };
       delete cached.readAt;
       delete cached.hasPendingChoice;
+      delete cached.connectionKnown;
+      delete cached.teammateActivity;
+      delete cached.generation;
+      delete cached.hostReadAt;
       return cached;
     }));
-      if (value.length <= 256 * 1024) window.localStorage.setItem(CACHE_PREFIX + owner, value);
+      if (value.length <= 256 * 1024 && (persistedCacheKey !== cacheKey || persistedCacheValue !== value)) {
+        window.localStorage.setItem(cacheKey, value);
+        persistedCacheKey = cacheKey;
+        persistedCacheValue = value;
+      }
     } catch { }
   }
   listeners.forEach((fn) => fn());
@@ -85,7 +96,7 @@ export function useRemoteBotSync(): void {
   const actorsKey = cloud.actors.map(actor => `${actor.externalId}:${actor.homeDeviceId ?? ''}`).join(',');
   useEffect(startDeviceLinkFirstConnectionWatch, []);
   useEffect(() => subscribeBotReadState(() => {
-    if (owner === dataOwnerId && isDataOwnerGenerationCurrent(dataOwner)) publish(snapshot);
+    if (owner === dataOwnerId && isDataOwnerGenerationCurrent(dataOwner)) publish(snapshot, false);
   }), [dataOwnerId, dataOwner]);
   const revoked = useSyncExternalStore(
     revokedDevicesStore.subscribe,
@@ -96,6 +107,8 @@ export function useRemoteBotSync(): void {
     if (owner !== nextOwner) {
       owner = nextOwner;
       cindyIds = new Set();
+      persistedCacheKey = null;
+      persistedCacheValue = null;
       unreportedReads.clear();
       inFlightReads.clear();
       legacyDelegationHosts.clear();
@@ -106,7 +119,10 @@ export function useRemoteBotSync(): void {
       try {
         if (!nextOwner) {
         } else {
-          const raw = window.localStorage.getItem(CACHE_PREFIX + nextOwner);
+          const cacheKey = CACHE_PREFIX + nextOwner;
+          const raw = window.localStorage.getItem(cacheKey);
+          persistedCacheKey = cacheKey;
+          persistedCacheValue = raw ?? '[]';
           if (raw && raw.length <= 256 * 1024) {
             const rows = JSON.parse(raw);
             if (Array.isArray(rows)) cached = rows.filter((bot) => bot && ['id', 'deviceId', 'deviceName', 'name', 'avatar', 'avatarColor', 'description', 'preview'].every((key) => typeof bot[key] === 'string') && Number.isFinite(bot.activityAt)).map((bot) => ({
@@ -123,7 +139,7 @@ export function useRemoteBotSync(): void {
         }
       } catch { }
       for (const bot of cached) if (bot.delegatedSessionIds !== undefined) restoredAttribution.add(`${bot.deviceId}\n${bot.id}`);
-      publish(cached);
+      publish(cached, false);
     }
     if (!nextOwner) return;
     if (!devices) { publish(snapshot.map((bot) => ({ ...bot, online: false, connectionKnown: false, generation: undefined }))); return; }
@@ -223,6 +239,7 @@ export function useRemoteBotSync(): void {
       const readOrder = [...bots.filter(bot => !delegationRetryAt.has(retryKeyOf(bot))),
         ...bots.filter(bot => delegationRetryAt.has(retryKeyOf(bot)))
           .sort((a, b) => delegationRetryAt.get(retryKeyOf(a))! - delegationRetryAt.get(retryKeyOf(b))!)];
+      const delegationUpdates = new Map<string, { created: string[]; retryKey: string; restoredKey: string }>();
       for (const bot of readOrder) {
         if (!current() || generations.get(deviceId) !== epoch) return;
         if (!bot.sessionId) continue;
@@ -236,10 +253,7 @@ export function useRemoteBotSync(): void {
           if (!current() || generations.get(deviceId) !== epoch) return;
           const created = remoteBotCreatedTaskIds(tasks, bot.id);
           if (created === null) { delegationRetryAt.set(retryKey, Date.now() + DELEGATION_RETRY_MS); continue; }
-          delegationRetryAt.delete(retryKey);
-          restoredAttribution.delete(restoredKeyOf(bot));
-          publish(snapshot.map(row => row.deviceId === deviceId && row.id === bot.id
-            ? { ...row, delegatedSessionIds: created } : row));
+          delegationUpdates.set(bot.id, { created, retryKey, restoredKey: restoredKeyOf(bot) });
         } catch (error) {
           if (!current() || generations.get(deviceId) !== epoch) return;
           delegationRetryAt.set(retryKey, Date.now() + DELEGATION_RETRY_MS);
@@ -257,6 +271,17 @@ export function useRemoteBotSync(): void {
             break;
           }
         }
+      }
+      if (delegationUpdates.size > 0 && current() && generations.get(deviceId) === epoch) {
+        for (const update of delegationUpdates.values()) {
+          delegationRetryAt.delete(update.retryKey);
+          restoredAttribution.delete(update.restoredKey);
+        }
+        publish(snapshot.map(row => {
+          if (row.deviceId !== deviceId) return row;
+          const update = delegationUpdates.get(row.id);
+          return update ? { ...row, delegatedSessionIds: update.created } : row;
+        }));
       }
       if (current() && generations.get(deviceId) === epoch && (delegationPushes.get(deviceId) ?? 0) === pushesSeen) {
         taskRefreshes.delete(deviceId);
