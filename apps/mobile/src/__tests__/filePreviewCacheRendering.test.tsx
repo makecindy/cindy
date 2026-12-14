@@ -322,12 +322,15 @@ describe('cached file preview presentation', () => {
     expect(state.scroll).toHaveBeenCalledExactlyOnceWith({ animated: false, offset: 2 * 390 });
   });
 
-  it('reserves full-screen swipes only while the visible Markdown reader owns paging', async () => {
+  it('keeps iOS edge back and reserves interior swipes only while the visible Markdown reader owns paging', async () => {
     state.renderCurrent = true;
     await open();
     const expectPaging = (active: boolean) => {
       expect(state.pager.scrollEnabled).toBe(!active);
-      expect(state.screenOptions).toEqual({ fullScreenGestureEnabled: active ? false : undefined });
+      expect(state.screenOptions).toEqual({
+        fullScreenGestureEnabled: undefined,
+        gestureResponseDistance: active ? { end: 44 } : undefined,
+      });
     };
     expectPaging(true);
     state.scroll.mockClear();
@@ -359,7 +362,10 @@ describe('cached file preview presentation', () => {
     expect(state.screenOptions).toEqual({ fullScreenGestureEnabled: undefined });
     act(() => onMarkdownPagerChange(item.key, true));
     act(() => onMarkdownPagerChange('stale', false));
-    expect(state.screenOptions).toEqual({ fullScreenGestureEnabled: false });
+    expect(state.screenOptions).toEqual({
+      fullScreenGestureEnabled: undefined,
+      gestureResponseDistance: { end: 44 },
+    });
     state.scroll.mockClear();
     pressReaderControl('previous');
     pressReaderControl('next');
