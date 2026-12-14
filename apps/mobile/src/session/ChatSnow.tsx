@@ -1,4 +1,4 @@
-import { requireNativeView, requireOptionalNativeModule } from 'expo';
+import { requireNativeViewManager, requireOptionalNativeModule } from 'expo-modules-core';
 import { useIsFocused } from 'expo-router';
 import { Image, Platform, StyleSheet, View } from 'react-native';
 import snowRim from '../../assets/chat-snow-rim.png';
@@ -11,7 +11,7 @@ type SnowScene = 'field' | 'rim' | 'button';
 type SnowProps = { scene: SnowScene; ice: string; dark: boolean; style: object; pointerEvents: 'none' };
 
 const NativeSnow = supportsChatSnow(Platform.OS) && requireOptionalNativeModule('CindyChatSnow')
-  ? requireNativeView<SnowProps>('CindyChatSnow') : null;
+  ? requireNativeViewManager<SnowProps>('CindyChatSnow') : null;
 
 export function ChatSnowfall() {
   return supportsChatSnow(Platform.OS) && NativeSnow ? <FocusedSnow scene="field" /> : null;

@@ -54,9 +54,9 @@ vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
 
-vi.mock('expo', () => ({
+vi.mock('expo-modules-core', () => ({
   requireOptionalNativeModule: (name: string) => name === 'CindyChatSnow' ? {} : null,
-  requireNativeView: () => ({ scene, dark, pointerEvents }: { scene: string; dark: boolean; pointerEvents: string }) =>
+  requireNativeViewManager: () => ({ scene, dark, pointerEvents }: { scene: string; dark: boolean; pointerEvents: string }) =>
     createElement('span', { 'data-scene': scene, 'data-dark': String(dark), 'data-pointer-events': pointerEvents }),
 }));
 
