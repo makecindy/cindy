@@ -2460,6 +2460,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         onBack={threadOpenedFromList ? backToThreadList : undefined} onClose={closeThread} resize={threadResize} />
     ) : !useNativeSidebar && group.serverBacked && !direct && threadListOpen ? (
       <ChatThreadListPanel key={`${group.id}:list`} groupId={group.id} threads={group.threads ?? []} members={members}
+        selfActorId={group.selfActorId}
+        messages={group.messages}
+        round={group.round}
         filter={threadListFilter} onFilterChange={setThreadListFilter}
         syncing={group.threadsSyncing === true}
         serverIndexed={group.supportsGroupThreadIndex === true}
