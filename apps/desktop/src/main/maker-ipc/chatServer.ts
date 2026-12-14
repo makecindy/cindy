@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createSingleFlightMap } from './botGroupRemoteResourceCore.js';
 import type { RoomAuthority } from './chatRoomOperationsCore.js';
 import { createCloudGroupRooms } from './cloudGroupRoomsCore.js';
 import { createGroupThreadWrites } from './groupThreadWritesCore.js';
@@ -784,12 +785,16 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   let snapshotConnection = 0;
   const snapshots = new Map<string, { value: Snapshot; generation: number; at: number }>();
   const summaries = new Map<string, { key: string; value: BotGroupDetail; at: number }>();
+  const pendingSummaries = createSingleFlightMap<string, BotGroupDetail>();
+  const pendingListGroups = createSingleFlightMap<boolean, Awaited<ReturnType<BotGroupChatService['listGroups']>>>();
   let assistantOwnershipRevision = 0;
   const invalidate = (roomId: string) => {
     assistantOwnershipRevision++;
     generations.set(roomId, generation(roomId) + 1);
     snapshots.delete(roomId);
     summaries.delete(roomId);
+    pendingSummaries.clear();
+    pendingListGroups.clear();
   };
   const pendingChanges = new Map<string, ReturnType<typeof setTimeout>>();
   const notificationBaselines = new Map<string, bigint>();
@@ -1371,7 +1376,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         profiles.map(p => [p.id, p.status, p.displayName, p.avatar, p.avatarColor])]);
       if (key !== registryKey) {
         const replaced = registryKey !== '';
-        registryKey = key; summaries.clear(); inactiveSummaries.clear(); snapshots.clear(); verifiedGroups.clear();
+        registryKey = key; summaries.clear(); inactiveSummaries.clear(); snapshots.clear(); verifiedGroups.clear(); pendingSummaries.clear(); pendingListGroups.clear();
         if (replaced) { changed(''); for (const roomId of rooms.keys()) changed(roomId); }
       }
     })().catch(error => {
@@ -3516,14 +3521,17 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const known = summaries.get(room.id);
     if (key !== null && known?.key === key && Date.now() - known.at < SUMMARY_REUSE_MS
       && !(known.value.metadataRetryAt && Date.now() >= known.value.metadataRetryAt)) return known.value;
-    backgroundGate.check();
-    const value = await detail(room.id, undefined, true, 0, readAssistantSessionIds).catch(error => {
-      backgroundGate.observe(error);
-      throw error;
-    });
-    if (key !== null && current() && canWriteRoom(room.id) && JSON.stringify([head, room.revision, room.updated_at, room.external === true, room.org_name ?? null, generation(room.id), registryKey]) === key)
-      summaries.set(room.id, { key, value, at: Date.now() });
-    return value;
+    const loadSummary = async (): Promise<BotGroupDetail> => {
+      backgroundGate.check();
+      const value = await detail(room.id, undefined, true, 0, readAssistantSessionIds).catch(error => {
+        backgroundGate.observe(error);
+        throw error;
+      });
+      if (key !== null && current() && canWriteRoom(room.id) && JSON.stringify([head, room.revision, room.updated_at, room.external === true, room.org_name ?? null, generation(room.id), registryKey]) === key)
+        summaries.set(room.id, { key, value, at: Date.now() });
+      return value;
+    };
+    return key === null ? loadSummary() : pendingSummaries.run(`${room.id}:${canWriteRoom(room.id)}:${key}`, loadSummary);
   }
   const agentTools = createChatServerAgentTools({
     async ensureReady() {
@@ -3575,7 +3583,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     chatServer,
     agentTools,
     refreshPendingInteraction: local.refreshPendingInteraction,
-    listGroups: () => safe(async () => {
+    listGroups: () => pendingListGroups.run(canWriteRoom(), () => safe(async () => {
       backgroundGate.check();
       if (!selfId) await register('foreground', backgroundApi);
       else await ensureRegistered();
@@ -3631,7 +3639,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         : error instanceof SnapshotReadDeferred ? error.retryAt
         : rateLimitDeadline(error, SNAPSHOT_RATE_LIMIT_FALLBACK_MS);
       return { ...chatGroupFailure(error), ...(retryAt ? { retryAt } : {}) };
-    }),
+    })),
     getGroup: (roomId, options) => safe(async () => {
       if ((options as { cacheOnly?: boolean } | undefined)?.cacheOnly === true) {
         const target = id.parse(roomId);
@@ -3736,7 +3744,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       for (const pending of pendingChanges.values()) clearTimeout(pending);
       pendingChanges.clear();
       for (const pending of pendingReceiptRefresh.values()) clearTimeout(pending);
-      pendingReceiptRefresh.clear(); othersRead.clear(); messageReaders.clear(); optimisticReads.reset(); readAuthorities.clear();
+      pendingReceiptRefresh.clear(); othersRead.clear(); messageReaders.clear(); optimisticReads.reset(); readAuthorities.clear(); pendingSummaries.clear(); pendingListGroups.clear();
       executionCore.dispose();
       groupSend.dispose();
     },
