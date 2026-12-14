@@ -138,7 +138,7 @@ describe('伙伴消息流复用工作组件并保留独立过程分组', () => {
     expect(messageActionBar).toContain('const replyBtn = (inlineReplyAction || (simplifiedBotConversation && onAddToChat))');
     expect(messageActionBar).toContain('const forkBtn = !simplifiedBotConversation');
     expect(messageActionBar).toContain('simplifiedBotConversation ? null : costText || tokensText');
-    expect(messageActionBar).toContain('simplifiedBotConversation || visible || menuOpen');
+    expect(messageActionBar).toContain('const barVisible = simplifiedBotConversation ||');
   });
 
   it('伙伴身份同时接通专属成果采集与成果卡，普通任务不触发', () => {
