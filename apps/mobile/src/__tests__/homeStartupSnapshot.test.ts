@@ -16,6 +16,7 @@ import { buildMobileHomePresentation } from '@/session/mobileHome';
 import * as cache from '@/session/mobileHomeListCache';
 import { startBoundedStartupRead } from '@/session/mobileHomeStartup';
 import { remoteSessionStore, sessionPendingWrites } from '@/session/remoteSessionStore';
+import { firstRemoteTaskPage } from '@/session/remoteTaskPages';
 import type { RemoteSession } from '@/session/types';
 
 const disk = vi.hoisted(() => new Map<string, string>());
@@ -92,7 +93,7 @@ async function boot(preferencesReady = true) {
     runIndependentSnapshotReads, toDeviceListItems, observeDirectoryBudgetExpiry, isSharedTaskPeer,
     HOME_LIST_SUBSCRIPTION_OWNER: 'home', HOME_DEVICE_HYDRATE_CONCURRENCY: 2, LIST_LIMIT: 200,
     homeCacheUserId: user, accountGeneration: 1, homeAccountGenerationRef: owner,
-    getMobileAuthOwner, isMobileAuthOwnerCurrent,
+    getMobileAuthOwner, isMobileAuthOwnerCurrent, firstRemoteTaskPage,
     getSelfHostedRelayRouteGeneration: routing.getSelfHostedRelayRouteGeneration, rosterVersionRef, directoryBudgetRef,
     deviceIdentityCacheReady: true, homeViewPreferencesHydrated: preferencesReady, homeListCacheHydrated: false,
     screenFocusedRef: ref(true), devicesRef: ref([]), deviceRosterStateRef: ref('none'),

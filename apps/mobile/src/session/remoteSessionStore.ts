@@ -1,6 +1,7 @@
 import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { isTeammateTask } from './teammateTaskSource';
+import type { RemoteTaskPages } from './remoteTaskPages';
 import { readCachedCompanionHomeTarget, type ResolvedCompanionHomeTarget } from './companionHomeResolution';
 import { isMobileOverloadError } from './chatErrorExplain';
 import type { MobileLinkedTaskStatus } from './companionStartedTasks';
@@ -118,6 +119,7 @@ interface DeviceShard {
   deviceId: string;
   deviceName: string;
   sessions: RemoteSession[];
+  pages?: RemoteTaskPages;
 }
 
 export interface RemoteNewMakerWorktreePreference {
@@ -3837,6 +3839,13 @@ function sweepDevicesOffline(deviceIds: readonly string[]): boolean {
   let changed = false;
   const idSet = new Set(deviceIds);
   if (idSet.size === 0) return false;
+  for (const deviceId of idSet) {
+    const shard = shards.get(deviceId);
+    if (shard?.pages) {
+      delete shard.pages;
+      changed = true;
+    }
+  }
   for (const [sessionId, batch] of [...pendingTextDeltaBatches]) {
     if (batch.deviceId === undefined || !idSet.has(batch.deviceId)) continue;
     changed = flushAndFinalizeRemoteStreamingMessages(sessionId) || changed;
@@ -4113,7 +4122,35 @@ export const remoteSessionStore = {
     recomputeSessions();
   },
 
-  setDeviceSessions(deviceId: string, deviceName: string, rawSessions: readonly RemoteSession[]): void {
+  getDeviceTaskPages(deviceId: string): RemoteTaskPages | undefined {
+    return shards.get(deviceId)?.pages;
+  },
+
+  appendDeviceTaskPage(
+    deviceId: string, expected: RemoteTaskPages, pages: RemoteTaskPages, rows: readonly RemoteSession[],
+  ): boolean {
+    const shard = shards.get(deviceId);
+    if (!shard || shard.pages !== expected) return false;
+    const ids = new Set(shard.sessions.map(row => row.id));
+    const additions: RemoteSession[] = [];
+    for (const row of rows) {
+      if (ids.has(row.id) || sessionPendingWrites.pendingFields(row.id).length) continue;
+      ids.add(row.id);
+      additions.push(stamp(row, deviceId, shard.deviceName));
+    }
+    shard.pages = pages;
+    if (additions.length) {
+      shard.sessions = [...shard.sessions, ...additions];
+      recomputeSessions();
+    } else {
+      emit();
+    }
+    return true;
+  },
+
+  setDeviceSessions(
+    deviceId: string, deviceName: string, rawSessions: readonly RemoteSession[], pages?: RemoteTaskPages,
+  ): void {
     if (!sessionListRefreshSeen.has(deviceId) || sessionListRefreshArmed.has(deviceId)) {
       sessionListRefreshSeen.add(deviceId);
       sessionListRefreshArmed.delete(deviceId);
@@ -4167,9 +4204,13 @@ export const remoteSessionStore = {
       && existing.deviceName === resolvedDeviceName
       && remoteSessionListsEqual(existing.sessions, nextSessions)
     ) {
+      if (existing.pages !== pages) {
+        existing.pages = pages;
+        emit();
+      }
       return;
     }
-    shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: nextSessions });
+    shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: nextSessions, pages });
     recomputeSessions();
   },
 
@@ -7312,6 +7353,10 @@ export function useRemoteSessionStoreVisibility(): {
     isActive: () => (gate ? gate.enabled : true),
     onResume: (callback: () => void) => (gate ? gate.subscribe(NOOP_SUBSCRIBE, callback) : () => undefined),
   }), [gate]);
+}
+
+export function useDeviceTaskPages(deviceId: string) {
+  return usePausableRemoteSessionStoreSnapshot(deviceId, () => remoteSessionStore.getDeviceTaskPages(deviceId));
 }
 
 function usePausableRemoteSessionStoreSnapshot<T>(
