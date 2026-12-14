@@ -316,6 +316,7 @@ export interface UseScheduleFormResult {
   setDestination: (d: Destination) => void;
   setRunMode: (mode: RunMode) => void;
   selectBoundSession: (session: Session | null) => void;
+  clearDeviceSessionBinding: () => void;
   applyTemplateAgentFields: (template: ScheduleTemplate, providers?: readonly ProviderView[]) => void;
   reset: (s?: Schedule | null, overrides?: Partial<ScheduleFormState>) => void;
   toInput: (override?: Partial<ScheduleFormState>) => CreateScheduleInput;
@@ -431,6 +432,13 @@ export function useScheduleForm(initial: Schedule | null = null): UseScheduleFor
     });
   }, []);
 
+  const clearDeviceSessionBinding = useCallback(() => {
+    setForm((f) => {
+      lastBindingRef.current = null;
+      return withMrTiming({ ...f, targetSessionId: '', boundAgent: undefined });
+    });
+  }, []);
+
   const selectBoundSession = useCallback((session: Session | null) => {
     setForm((f) => {
       if (!session) {
@@ -528,5 +536,8 @@ export function useScheduleForm(initial: Schedule | null = null): UseScheduleFor
     [form],
   );
 
-  return { form, setField, selectModelConfiguration, selectPluginEngine, selectModelGroup, setDestination, setRunMode, selectBoundSession, applyTemplateAgentFields, reset, toInput, validate };
+  return {
+    form, setField, selectModelConfiguration, selectPluginEngine, selectModelGroup, setDestination,
+    setRunMode, selectBoundSession, clearDeviceSessionBinding, applyTemplateAgentFields, reset, toInput, validate,
+  };
 }
