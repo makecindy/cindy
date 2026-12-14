@@ -314,3 +314,64 @@ it('rejects a malformed token before reading history and recovers on the next re
     await im.dispose();
   }
 });
+
+it('enforces requestGuard assertCurrent and propagates abort signal to Feishu HTTP requests', async () => {
+  let valid = true;
+  const controller = new AbortController();
+  const secret = 'synthetic_guard_secret_canary';
+  const im = createFeishuIM({
+    secrets: { read: () => null, write: () => false, remove() {}, isAvailable: () => true },
+    ipc: { handle() {}, broadcast() {}, throwIpcError: () => { throw new Error('Unexpected IPC'); } },
+    paths: { feishuMediaDir: '' },
+    httpPostForm: async () => { throw new Error('Unexpected form request'); },
+  }, {
+    ipc: false,
+    redactRestErrors: true,
+    requestGuard: {
+      signal: controller.signal,
+      assertCurrent() {
+        controller.signal.throwIfAborted();
+        if (!valid) throw new Error('FEISHU_GUARD_EXPIRED');
+      },
+    },
+  });
+  let messages = 0;
+  let observedSignal: AbortSignal | undefined;
+  const inflightEntered = Promise.withResolvers<void>();
+  defaultHttpInstance.defaults.adapter = async config => {
+    const ok = (data: object) => ({ config, data, status: 200, statusText: 'OK', headers: {} });
+    const signal = config.signal as AbortSignal | undefined;
+    expect(signal).toBeDefined();
+    if (config.url?.endsWith('/tenant_access_token/internal')) {
+      return ok({ code: 0, tenant_access_token: 'fixture-guard-token', expire: 3600 });
+    }
+    messages += 1;
+    if (messages === 1) return ok({ code: 0, data: { message_id: 'om_first' } });
+    observedSignal = signal;
+    inflightEntered.resolve();
+    return new Promise((_resolve, reject) => {
+      signal?.addEventListener('abort', () => {
+        reject(Object.assign(new Error('canceled: ' + secret), { name: 'CanceledError', code: 'ERR_CANCELED', config }));
+      }, { once: true });
+    });
+  };
+  try {
+    runInScope(im.scope, () => bindClient({ ...credentials, appSecret: secret }));
+    await expect(im.sendText('ou_receiver', 'first')).resolves.toMatchObject({ messageId: 'om_first' });
+    valid = false;
+    await expect(im.sendText('ou_receiver', 'blocked')).rejects.toThrow('FEISHU_GUARD_EXPIRED');
+    expect(messages).toBe(1);
+    valid = true;
+    const inflight = im.sendText('ou_receiver', 'inflight');
+    await inflightEntered.promise;
+    controller.abort();
+    const abortError = await inflight.catch((err: unknown) => err);
+    expect(observedSignal?.aborted).toBe(true);
+    expect(abortError).toMatchObject({ code: 'ERR_CANCELED', message: 'Feishu platform request failed' });
+    expect(inspect(abortError, { depth: 8 })).not.toContain(secret);
+    await expect(im.sendText('ou_receiver', 'after-abort')).rejects.toThrow();
+    expect(messages).toBe(2);
+  } finally {
+    await im.dispose();
+  }
+});

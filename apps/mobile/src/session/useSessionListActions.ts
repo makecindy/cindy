@@ -11,7 +11,8 @@ import { aiRenameFailureKey, sessionMenuAllowsRename } from './sessionMenu';
 import { isHostManagedSession } from './hostManagedSession';
 import { forkLatestSessionReply, sessionAllowsListFork } from './sessionListFork';
 import { remoteActionErrorI18nKey } from './agentErrorI18n';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkConnectionReader, useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { captureMobileRemoteControlScope } from '@/device-link/accessRevoked';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
@@ -105,8 +106,9 @@ export function useSessionListActions(options?: {
   const forkNavigationRef = useRef(options?.forkNavigation);
   forkNavigationRef.current = options?.forkNavigation;
   const { t } = useTranslation();
-  const { invoke, status: linkStatus, connectionEpoch, getConnectionState, getConnectionEpoch,
-    getPresenceAvailability, getDevicePresenceEpoch } = useDeviceLink();
+  const { invoke, getConnectionEpoch, getPresenceAvailability, getDevicePresenceEpoch } = useDeviceLinkActions();
+  const { status: linkStatus, connectionEpoch } = useDeviceLinkPeerConnection();
+  const getConnectionState = useDeviceLinkConnectionReader();
   const swipeRegistry = useMemo(() => createSwipeRowRegistry(), []);
   const [actionSheetSession, setActionSheetSession] = useState<RemoteSession | null>(null);
   const [actionSheetContext, setActionSheetContext] = useState<SessionOptionsContext | undefined>(undefined);

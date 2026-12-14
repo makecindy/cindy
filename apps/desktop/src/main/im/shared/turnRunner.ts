@@ -84,7 +84,7 @@ import type {
   StreamingFinalizeOptions,
   StreamingTextHandle,
 } from '@cindy/im';
-import { decodeFeishuLaneUserId, transformXdtRefs } from '@cindy/im';
+import { decodeFeishuLaneUserId, reactToMessageAutomatically, transformXdtRefs } from '@cindy/im';
 import type { AutoReviewUserReferences } from '@cindy/maker-shared/auto-review-intent';
 
 import { readImPluginEngine } from './pluginEngineCatalog';
@@ -272,6 +272,7 @@ interface TurnState {
   done: boolean;
   hadOutput: boolean;
   forceContinuationOnRetry: boolean;
+  firstBeatCatalogRecovery: boolean;
   hadInTurnOverloadRetry: boolean;
   sameSourceOverloadRetryCount: number;
   overloadRetryCount: number;
@@ -1409,6 +1410,7 @@ export function createTurnRunner(
       done: false,
       hadOutput: false,
       forceContinuationOnRetry: false,
+      firstBeatCatalogRecovery: false,
       hadInTurnOverloadRetry: false,
       sameSourceOverloadRetryCount: 0,
       overloadRetryCount: 0,
@@ -3491,7 +3493,7 @@ export function createTurnRunner(
 
   async function ackProcessing(messageId: string): Promise<string | null> {
     try {
-      return (await im.reactToMessage?.(messageId, adapter.processingEmoji)) ?? null;
+      return await reactToMessageAutomatically(im, messageId, adapter.processingEmoji);
     } catch {
       return null;
     }
@@ -3512,7 +3514,7 @@ export function createTurnRunner(
         }
         if (turn.ackReactionIdPromise !== next) return null;
         try {
-          return (await im.reactToMessage?.(messageId, emoji)) ?? null;
+          return await reactToMessageAutomatically(im, messageId, emoji);
         } catch {
           return null;
         }
@@ -3547,7 +3549,7 @@ export function createTurnRunner(
           ? adapter.terminalReactionEmoji(turn.terminalKind)
           : null;
       if (terminalEmoji) {
-        const replaced = await im.reactToMessage?.(turn.userMessageId, terminalEmoji);
+        const replaced = await reactToMessageAutomatically(im, turn.userMessageId, terminalEmoji);
         if (replaced) return;
       }
       await im.removeMessageReaction?.(turn.userMessageId, reactionId);
@@ -3916,9 +3918,17 @@ export function createTurnRunner(
     if (t.streamingHandlePromise) return t.streamingHandlePromise;
     if (!richIm) return Promise.reject(new Error('rich output is not available'));
     t.streamingHandlePromise = (async () => {
-      const handle = await richIm.startStreamingText(state.userId, undefined, {
-        threadTs: state.scopeKey,
+      const { userId, scopeKey, makerSession } = state;
+      const handle = await richIm.startStreamingText(userId, undefined, {
+        threadTs: scopeKey,
         ...(t.finalRouteCurrent ? { activeOnly: true } : {}),
+        ...(t.origin?.kind === 'scheduler' && isFeishuGroupTopic(userId) ? {
+          verifyGroupTopic: () => {
+            if (sessionStates.get(makerSession.id) !== state || state.makerSession !== makerSession ||
+                state.userId !== userId || state.scopeKey !== scopeKey || state.disposalIntent ||
+                !(ownsChannelOutput(state) || state.attached)) throw new Error('CARD_ROUTE_CHANGED');
+          },
+        } : {}),
       });
       t.streamingHandle = handle;
       if (sessionStates.get(state.makerSession.id) !== state) handle.close();
@@ -4948,7 +4958,9 @@ export function createTurnRunner(
       totalAttempt: turn.overloadRetryCount,
       hasOutput: turn.hadOutput,
       hasRecoverableSessionContext:
-        turn.hadOutput || state.hasObservedProgress || state.makerSession.resumedFromNativeSession === true,
+        turn.hadOutput ||
+        state.hasObservedProgress ||
+        (state.makerSession.resumedFromNativeSession === true && !turn.firstBeatCatalogRecovery),
       providerId: resolvedProviderId,
       hadInTurnOverloadRetry: turn.hadInTurnOverloadRetry,
       canSwitchAccount,
@@ -4963,6 +4975,9 @@ export function createTurnRunner(
     }
     if (decision.forceContinuation) {
       turn.forceContinuationOnRetry = true;
+    }
+    if (decision.action === 'retry-same-source' && decision.firstBeatCatalog === true) {
+      turn.firstBeatCatalogRecovery = true;
     }
     releaseTurnInteractionRoute(turn, 'overload_retry');
     turn.releaseHeadlessSetupTurn?.();

@@ -9,11 +9,19 @@ import { resetPluginEnginesStoreForTests } from '@/hooks/usePluginEngines';
 import type { WorkerInfo } from '../hooks/useWorkers';
 import { RolePillDropdown, WorkerListToolbar } from '../RolePillDropdown';
 
-const confirm = vi.hoisted(() => vi.fn(async (_opts: { description: string }) => false));
+const confirm = vi.hoisted(() => vi.fn(async (_opts: { title: string; description: string }) => false));
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, values?: { name?: string; device?: string }) => {
+      if (key === 'orca.createWorker.templates.developer.name') return '开发';
+      if (key === 'orca.createWorker.templates.reviewer.name') return '审查';
+      if (key === 'newChat.collaboration.archiveWorkerConfirmTitleName') return `归档 Worker ${values?.name}？`;
+      if (key === 'orca.rolePill.archiveRemoteWorkerConfirmDesc') return `${key}: ${values?.device}`;
+      return key;
+    },
+  }),
 }));
 
 vi.mock('@/hooks/useAppShortcut', () => ({
@@ -58,6 +66,212 @@ describe('RolePillDropdown worker on another computer', () => {
   afterEach(() => {
     cleanup();
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  });
+
+  it.each(['0', '1'])('shows the same localized member name with team mode %s', async (flag) => {
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', flag);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    confirm.mockClear();
+    const developer = worker({
+      role: 'developer',
+      label: 'developer-2',
+      executionDevice: { deviceId: 'studio', remoteSessionId: 'task-studio', deviceName: 'Mac Studio', reachable: false, workingDir: null },
+    });
+    const buddy = worker({
+      workerId: 'worker-buddy',
+      sessionId: 'proxy-buddy',
+      role: 'developer',
+      label: 'developer-3',
+      bot: { id: 'review-buddy', name: '审阅伙伴', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet' },
+    });
+    const custom = worker({ workerId: 'worker-custom', sessionId: 'proxy-custom', role: '调研', label: 'researcher' });
+    render(<WorkerListToolbar
+      worker={developer}
+      workers={[developer, buddy, custom]}
+      selectedWorkerId={developer.workerId}
+      activeWorkerCount={3}
+      softLimit={4}
+      hardLimit={8}
+      onSwitchFocus={vi.fn()}
+      onOpenCreate={vi.fn()}
+      onArchiveWorker={vi.fn()}
+    />);
+    const trigger = screen.getByRole('button', { name: '开发 2' });
+    expect(screen.getByRole('button', { name: '审阅伙伴' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '调研' })).toBeTruthy();
+    vi.useFakeTimers();
+    try {
+      fireEvent(trigger, Object.assign(new MouseEvent('pointerover', { bubbles: true }), { pointerType: 'mouse' }));
+      act(() => vi.advanceTimersByTime(250));
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(within(screen.getByRole('dialog', { name: '开发 2' })).getByText('#developer-2')).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button', { name: 'orca.rolePill.archiveWorkerAria' })[0]!);
+    await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+      title: '归档 Worker 开发 2？',
+      description: 'orca.rolePill.archiveRemoteWorkerConfirmDesc: Mac Studio',
+    })));
+  });
+
+  it.each(['tabs', 'dropdown'])('keeps edited labels visible for two Workers with the same built-in role in %s', async (layout) => {
+    localStorage.setItem('orca-worker-list-layout-v1', layout);
+    onTestFinished(() => { localStorage.removeItem('orca-worker-list-layout-v1'); });
+    confirm.mockClear();
+    const frontend = worker({ role: 'developer', label: 'frontend' });
+    const backend = worker({
+      workerId: 'worker-backend', sessionId: 'proxy-backend', role: 'developer', label: 'backend', focused: false,
+    });
+    render(<WorkerListToolbar
+      worker={frontend}
+      workers={[frontend, backend]}
+      selectedWorkerId={frontend.workerId}
+      activeWorkerCount={2}
+      softLimit={4}
+      hardLimit={8}
+      onSwitchFocus={vi.fn()}
+      onOpenCreate={vi.fn()}
+      onArchiveWorker={vi.fn()}
+    />);
+    const frontendTrigger = screen.getByRole('button', { name: '开发 #frontend' });
+    if (layout === 'dropdown') fireEvent.click(frontendTrigger);
+    const frontendRow = layout === 'dropdown'
+      ? screen.getByRole('button', { name: /^开发\s*#frontend.*claude-opus/ })
+      : frontendTrigger;
+    expect(screen.getByRole('button', { name: /^开发\s*#backend/ })).toBeTruthy();
+    fireEvent.click(within(frontendRow.parentElement!).getByRole('button', { name: 'orca.rolePill.archiveWorkerAria' }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+      title: '归档 Worker 开发 #frontend？',
+    })));
+  });
+
+  it('shows distinct dropdown labels for the same Bot, model and execution computer', async () => {
+    const bot = { id: 'review-buddy', name: '审阅伙伴', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet' };
+    const executionDevice = {
+      deviceId: 'studio', remoteSessionId: 'task-a', deviceName: 'Mac Studio', reachable: true, workingDir: null,
+    };
+    const first = worker({ role: 'developer', label: 'developer', bot, executionDevice });
+    const second = worker({
+      workerId: 'worker-b', sessionId: 'proxy-b', role: 'developer', label: 'developer-2', bot,
+      executionDevice: { ...executionDevice, remoteSessionId: 'task-b' }, focused: false,
+    });
+    render(<RolePillDropdown
+      worker={first}
+      workers={[first, second]}
+      selectedWorkerId={first.workerId}
+      activeWorkerCount={2}
+      onSwitchFocus={vi.fn()}
+      onArchiveWorker={vi.fn()}
+    />);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: `${bot.name} #developer` })); });
+    const firstRow = screen.getByRole('button', { name: /^审阅伙伴\s*#developer\s*Mac Studio\s*claude-opus-5-5/ });
+    const secondRow = screen.getByRole('button', { name: /^审阅伙伴\s*#developer-2\s*Mac Studio\s*claude-opus-5-5/ });
+    expect(within(firstRow).getByText('#developer', { selector: '[aria-hidden="true"]' })).toBeTruthy();
+    expect(within(secondRow).getByText('-2', { selector: '[aria-hidden="true"]' })).toBeTruthy();
+  });
+
+  it.each([
+    { layout: 'tabs', isBot: true, labels: ['developer', 'reviewer'], names: ['#developer', '#reviewer'] },
+    { layout: 'dropdown', isBot: true, labels: ['developer', 'reviewer'], names: ['#developer', '#reviewer'] },
+    { layout: 'dropdown', isBot: true, labels: [null, null], names: ['开发', '审查'] },
+    { layout: 'tabs', isBot: false, labels: ['developer', 'worker'], names: ['#developer', '#worker'] },
+    { layout: 'dropdown', isBot: false, labels: ['developer', 'worker'], names: ['#developer', '#worker'] },
+  ])('distinguishes same-name members using $names in $layout and in archive confirmations', async ({ layout, isBot, labels, names }) => {
+    localStorage.setItem('orca-worker-list-layout-v1', layout);
+    onTestFinished(() => { localStorage.removeItem('orca-worker-list-layout-v1'); });
+    confirm.mockClear();
+    const bot = isBot ? { id: 'review-buddy', name: '审阅伙伴', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet' } : undefined;
+    const displayName = bot?.name ?? '开发';
+    const executionDevice = {
+      deviceId: 'studio', remoteSessionId: 'task-a', deviceName: 'Mac Studio', reachable: true, workingDir: null,
+    };
+    const developer = worker({ role: 'developer', label: labels[0] ?? null, bot, executionDevice });
+    const reviewer = worker({
+      workerId: 'worker-b', sessionId: 'proxy-b', role: isBot ? 'reviewer' : '开发', label: labels[1] ?? null, bot,
+      executionDevice: { ...executionDevice, remoteSessionId: 'task-b' }, focused: false,
+    });
+    render(<WorkerListToolbar
+      worker={developer}
+      workers={[developer, reviewer]}
+      selectedWorkerId={developer.workerId}
+      activeWorkerCount={2}
+      softLimit={4}
+      hardLimit={8}
+      onSwitchFocus={vi.fn()}
+      onOpenCreate={vi.fn()}
+      onArchiveWorker={vi.fn()}
+    />);
+    const expectedNames = names.map((name) => `${displayName}${name.startsWith('#') ? ' ' : ' · '}${name}`);
+    if (layout === 'tabs') {
+      for (const name of expectedNames) expect(screen.getByRole('button', { name })).toBeTruthy();
+      const tab = screen.getByRole('button', { name: expectedNames[1] });
+      vi.useFakeTimers();
+      try {
+        fireEvent(tab, Object.assign(new MouseEvent('pointerover', { bubbles: true }), { pointerType: 'mouse' }));
+        act(() => vi.advanceTimersByTime(250));
+      } finally {
+        vi.useRealTimers();
+      }
+      const details = screen.getByRole('dialog', { name: expectedNames[1] });
+      expect(within(details).getByText(`#${labels[1]}`)).toBeTruthy();
+      fireEvent.keyDown(details, { key: 'Escape' });
+    }
+    const triggerName = layout === 'tabs' ? 'orca.rolePill.layoutMenuLabel' : expectedNames[0];
+    for (const name of names) {
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: triggerName })); });
+      const row = screen.getByRole('button', { name: new RegExp(`^${displayName}\\s*${name}\\s*Mac Studio\\s*claude-opus-5-5`) });
+      fireEvent.click(within(row.parentElement!).getByRole('button', { name: 'orca.rolePill.archiveWorkerAria' }));
+    }
+    expect(confirm.mock.calls.map(([options]) => options.title)).toEqual(expectedNames.map((name) => `归档 Worker ${name}？`));
+    expect(confirm.mock.calls.map(([options]) => options.description)).toEqual([
+      'orca.rolePill.archiveRemoteWorkerConfirmDesc: Mac Studio',
+      'orca.rolePill.archiveRemoteWorkerConfirmDesc: Mac Studio',
+    ]);
+  });
+
+  it.each([
+    {
+      computer: 'the local computer',
+      executionDevice: undefined,
+      description: 'newChat.collaboration.archiveWorkerConfirmDesc',
+    },
+    {
+      computer: 'Mac Studio',
+      executionDevice: { deviceId: 'studio', remoteSessionId: 'task-studio', deviceName: 'Mac Studio', reachable: false, workingDir: null },
+      description: 'orca.rolePill.archiveRemoteWorkerConfirmDesc: Mac Studio',
+    },
+  ])('distinguishes two Bot instances with the same name on $computer when archiving', async ({ executionDevice, description }) => {
+    localStorage.setItem('orca-worker-list-layout-v1', 'tabs');
+    onTestFinished(() => { localStorage.removeItem('orca-worker-list-layout-v1'); });
+    confirm.mockClear();
+    const bot = { id: 'review-buddy', name: '审阅伙伴', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet' };
+    const first = worker({ role: bot.name, label: 'worker', bot, executionDevice });
+    const second = worker({
+      workerId: 'worker-b', sessionId: 'proxy-b', role: bot.name, label: 'worker-2', bot, executionDevice, focused: false,
+    });
+    render(<WorkerListToolbar
+      worker={first}
+      workers={[first, second]}
+      selectedWorkerId={first.workerId}
+      activeWorkerCount={2}
+      softLimit={4}
+      hardLimit={8}
+      onSwitchFocus={vi.fn()}
+      onOpenCreate={vi.fn()}
+      onArchiveWorker={vi.fn()}
+    />);
+    const tabs = screen.getAllByRole('button', { name: /^审阅伙伴 #worker(?:-2)?$/ });
+    expect(tabs).toHaveLength(2);
+    for (const tab of tabs) {
+      fireEvent.click(within(tab.parentElement!).getByRole('button', { name: 'orca.rolePill.archiveWorkerAria' }));
+    }
+    await waitFor(() => expect(confirm.mock.calls.map(([options]) => ({
+      title: options.title,
+      description: options.description,
+    }))).toEqual([
+      { title: '归档 Worker 审阅伙伴 #worker？', description },
+      { title: '归档 Worker 审阅伙伴 #worker-2？', description },
+    ]));
   });
 
   it('lists the remote project, execution device and model on separate lines', async () => {
@@ -147,7 +361,7 @@ describe('RolePillDropdown worker on another computer', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'orca.rolePill.archiveWorkerAria' })[0]!);
     await waitFor(() => expect(confirm).toHaveBeenCalled());
     expect(confirm.mock.calls.at(-1)![0].description).toBe(
-      'orca.rolePill.archiveRemoteWorkerConfirmDesc',
+      'orca.rolePill.archiveRemoteWorkerConfirmDesc: Mac mini',
     );
   });
 

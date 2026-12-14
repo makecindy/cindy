@@ -1,4 +1,4 @@
-import { PROJECT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
+import { PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { isDeepStrictEqual } from 'node:util';
 import {
   describeDeviceHostedLinkActivity,
@@ -34,6 +34,8 @@ import {
   BaseAgent,
   LOCAL_AGENT_CLIENT,
   REVIEW_LIVE_DELIVERY,
+  ASYNC_QUESTION_ANSWER,
+  MAIN_OWNED_SEND_CONTEXT,
   AUTO_REVIEW_SOURCE_CONTENT,
   INHERITED_CAPABILITY_SELECTION,
   PINNED_SKILL_INVOCATION,
@@ -56,6 +58,8 @@ import {
   type OneShotOptions,
   type PinnedSkillInvocation,
   type RefreshLocalModelsOptions,
+  assertModelRefreshCurrent,
+  assertModelRefreshDeliveryCurrent,
   type SendOptions,
   type TurnPermissionPolicy,
   botRuntimeSkillPolicy,
@@ -179,6 +183,7 @@ import {
   supportsCodexResumeExcludeTurns,
   supportsCodexForkExcludeTurns,
   supportsCodexNativeTurnFork,
+  supportsCodexLocalAudioInput,
   supportsCodexPersistentEffort,
 } from './version-gates.js';
 import {
@@ -270,6 +275,7 @@ import {
   isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
 } from '@cindy/maker-shared/error-redaction';
+import { isAudioOnlyWebm, WEBM_HEADER_PEEK_BYTES } from '@cindy/maker-shared/webm-audio';
 import { AppServerHost, CodexNativeInitializationStoppedError, type ThreadEventHandlers, type ThreadSubscription } from './app-server/host.js';
 import { AppServerRequestTimeoutError, AppServerResponseError, type RequestProgressDeadline } from './app-server/client.js';
 import { useCodexHistoryHome, type CodexExternalAuth } from './app-server/external-auth.js';
@@ -302,6 +308,7 @@ import {
   type ItemGuardianApprovalReviewCompletedNotification,
   type ItemGuardianApprovalReviewStartedNotification,
   type GuardianWarningNotification,
+  type CodexModelListItem,
   type CodexModelListResponse,
   type CommandExecutionRequestApprovalParams,
   type CommandExecutionRequestApprovalResponse,
@@ -552,6 +559,11 @@ async function awaitCodexRouteSelection<T>(pending: Promise<T>, signal?: AbortSi
 
 const CODEX_MODEL_LIST_RPC_TIMEOUT_MS = 20_000;
 const CODEX_MODEL_REFRESH_DEADLINE_MS = 20_000;
+const DEFAULT_IDLE_HOST_TTL_MS = 5 * 60_000;
+
+export interface CodexAgentOptions {
+  idleHostTtlMs?: number;
+}
 
 function localControlPlaneHostKey(credentialMode: AgentCredentialMode): string {
   return `${LOCAL_CONTROL_PLANE_HOST_PREFIX}${credentialMode}`;
@@ -1235,9 +1247,58 @@ function userMessageText(content: UserMessage['content']): string {
     .join('\n');
 }
 
+export const CODEX_LOCAL_AUDIO_MAX_BYTES = 50 * 1024 * 1024;
+
+const CODEX_NATIVE_AUDIO_EXTENSIONS = new Set(['.wav', '.mp3', '.m4a', '.webm', '.ogg']);
+
+function isCodexNativeAudioFile(rawPath: string, mimeType?: string): boolean {
+  if (rawPath.startsWith('http://') || rawPath.startsWith('https://')) return false;
+  const normalizedMime = mimeType?.trim().toLowerCase();
+  if (normalizedMime?.startsWith('video/')) return false;
+  const base = basenameForMention(rawPath);
+  const dotIndex = base.lastIndexOf('.');
+  if (dotIndex <= 0) return false;
+  return CODEX_NATIVE_AUDIO_EXTENSIONS.has(base.slice(dotIndex).toLowerCase());
+}
+
+async function resolveVerifiedLocalAudioPath(resolvedPath: string, mimeType?: string): Promise<string | null> {
+  let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
+  try {
+    const stat = await fs.stat(resolvedPath);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > CODEX_LOCAL_AUDIO_MAX_BYTES) return null;
+    const base = basenameForMention(resolvedPath);
+    const dotIndex = base.lastIndexOf('.');
+    const ext = dotIndex > 0 ? base.slice(dotIndex).toLowerCase() : '';
+    const normalizedMime = mimeType?.trim().toLowerCase();
+    if (ext === '.webm' && !normalizedMime?.startsWith('audio/')) {
+      const readLength = Math.min(stat.size, WEBM_HEADER_PEEK_BYTES);
+      const buffer = new Uint8Array(readLength);
+      handle = await fs.open(resolvedPath, 'r');
+      let totalRead = 0;
+      while (totalRead < readLength) {
+        const part = await handle.read(buffer, totalRead, readLength - totalRead, totalRead);
+        if (part.bytesRead === 0) break;
+        totalRead += part.bytesRead;
+      }
+      const bytes = totalRead === readLength ? buffer : buffer.subarray(0, totalRead);
+      if (!isAudioOnlyWebm(bytes, { allowPartialSegment: stat.size > readLength })) return null;
+    }
+    return resolvedPath;
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+export interface ToAppServerInputOptions {
+  supportsLocalAudio?: boolean;
+}
+
 export async function toAppServerInput(
   content: UserMessage['content'],
   workingDir?: string,
+  options?: ToAppServerInputOptions,
 ): Promise<UserInput[]> {
   if (typeof content === 'string') {
     return [{ type: 'text', text: content }];
@@ -1245,15 +1306,27 @@ export async function toAppServerInput(
 
   const resizer = getDefaultImageResizer();
   const localImageJobs = new Map<number, Promise<string>>();
+  const localAudioJobs = new Map<number, Promise<string | null>>();
   content.forEach((block, idx) => {
-    if (block.type !== 'image') return;
-    const raw = block.path;
-    if (raw.startsWith('http://') || raw.startsWith('https://')) return;
-    localImageJobs.set(idx, resizer.process(stripFileUrl(raw)));
+    if (block.type === 'image') {
+      const raw = block.path;
+      if (raw.startsWith('http://') || raw.startsWith('https://')) return;
+      localImageJobs.set(idx, resizer.process(stripFileUrl(raw)));
+      return;
+    }
+    if (block.type === 'file' && options?.supportsLocalAudio === true && isCodexNativeAudioFile(block.path, block.mimeType)) {
+      const resolvedPath = resolveMentionPath(block.path, workingDir);
+      localAudioJobs.set(idx, resolveVerifiedLocalAudioPath(resolvedPath, block.mimeType));
+    }
   });
   const resizedPaths = new Map<number, string>();
   for (const [idx, p] of localImageJobs) {
     resizedPaths.set(idx, await p);
+  }
+  const localAudioPaths = new Map<number, string>();
+  for (const [idx, p] of localAudioJobs) {
+    const resolved = await p;
+    if (resolved) localAudioPaths.set(idx, resolved);
   }
 
   type PlannedInput = UserInput | { type: 'referencedPathsPreamble' } | { type: 'requestText'; text: string };
@@ -1283,12 +1356,17 @@ export async function toAppServerInput(
         plannedInputs.push({ type: 'localImage', path: finalPath });
       }
     } else if (block.type === 'file') {
-      const ref = referencedPathForBlock(block.path, workingDir, 'file');
-      if (block.manualMergeAttachment) {
-        plannedInputs.push({ type: 'text', text: formatReferencedPathsForCodex([ref], '') });
+      const audioPath = localAudioPaths.get(idx);
+      if (audioPath) {
+        plannedInputs.push({ type: 'localAudio', path: audioPath });
       } else {
-        referencedPaths.push(ref);
-        insertPreambleOnce();
+        const ref = referencedPathForBlock(block.path, workingDir, 'file');
+        if (block.manualMergeAttachment) {
+          plannedInputs.push({ type: 'text', text: formatReferencedPathsForCodex([ref], '') });
+        } else {
+          referencedPaths.push(ref);
+          insertPreambleOnce();
+        }
       }
     } else if (block.type === 'mention') {
       if (!block.kind && isToolMentionPath(block.path)) {
@@ -1796,51 +1874,129 @@ export class CodexAgent extends BaseAgent {
     assertCurrent: () => void;
   }): Promise<void> {
     opts.assertCurrent();
-    const storage = opts.remoteHostId ? undefined : await this.deps.resolveCodexThreadStorage?.(opts.threadId, { readOnly: true });
-    if (!opts.remoteHostId && this.deps.resolveCodexThreadStorage && !storage) {
-      throw new Error('Codex archive storage is unavailable');
-    }
-    opts.assertCurrent();
+    const releaseThreadArchiveLock = !opts.remoteHostId
+      ? await this.acquireThreadArchiveLock(opts.threadId)
+      : undefined;
     let target: { key: string; host: AppServerHost } | undefined;
-    for (const [key, host] of this.hosts) {
-      if (this.archiveHostKeys.has(key) || !host.writerCandidate) continue;
-      if (opts.remoteHostId ? key !== hostKey(opts.remoteHostId) : !key.startsWith('local')) continue;
-      let cursor: string | null = null;
-      do {
-        const page: { data: string[]; nextCursor?: string | null } = await host.request(
-          'thread/loaded/list', { cursor }, { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS },
+    let releaseTargetLease: (() => void) | null = null;
+    try {
+      opts.assertCurrent();
+      const storage = opts.remoteHostId ? undefined : await this.deps.resolveCodexThreadStorage?.(opts.threadId, { readOnly: true });
+      if (!opts.remoteHostId && this.deps.resolveCodexThreadStorage && !storage) {
+        throw new Error('Codex archive storage is unavailable');
+      }
+      opts.assertCurrent();
+      for (const [key, host] of [...this.hosts]) {
+        if (this.archiveHostKeys.has(key) || !host.writerCandidate) continue;
+        if (opts.remoteHostId ? key !== hostKey(opts.remoteHostId) : !key.startsWith('local')) continue;
+        if (this.hosts.get(key) !== host || this.retiringHosts.has(key)) continue;
+        const releaseDiscoveryLease = key.startsWith('local')
+          ? this.acquireHostSessionBindingLease(key)
+          : null;
+        let matched = false;
+        try {
+          if (this.hosts.get(key) !== host || this.retiringHosts.has(key)) continue;
+          let cursor: string | null = null;
+          do {
+            const page: { data: string[]; nextCursor?: string | null } = await host.request(
+              'thread/loaded/list', { cursor }, { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS },
+            );
+            opts.assertCurrent();
+            if (page.data.includes(opts.threadId)) {
+              target = { key, host };
+              releaseTargetLease = releaseDiscoveryLease;
+              matched = true;
+              break;
+            }
+            cursor = page.nextCursor ?? null;
+          } while (cursor);
+        } finally {
+          if (!matched) releaseDiscoveryLease?.();
+        }
+        if (target) break;
+      }
+      const key = opts.remoteHostId ? hostKey(opts.remoteHostId)
+        : `local:archive:${JSON.stringify(storage ? [storage.historyHome, storage.sqliteHome] : [])}`;
+      await this.withHostOperation(async () => {
+        opts.assertCurrent();
+        if (target && this.hosts.get(target.key) === target.host) return target;
+        if (!opts.remoteHostId) this.archiveHostKeys.add(key);
+        const host = await this.getHost(opts.remoteHostId, undefined, {
+          keyOverride: key, hostPurpose: 'control-plane',
+          ...(!opts.remoteHostId ? { nativeStorageOnly: true } : {}),
+          ...(storage ? { historyHome: storage.historyHome, sqliteHome: storage.sqliteHome } : {}),
+        });
+        return { key, host };
+      }, async (host) => {
+        const init = await host.ensureStarted();
+        opts.assertCurrent();
+        const rollout = await syncCodexArchiveState(
+          (method, params) => host.request(method, params, { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS }),
+          opts.threadId, opts.archived, opts.assertCurrent,
         );
         opts.assertCurrent();
-        if (page.data.includes(opts.threadId)) { target = { key, host }; break; }
-        cursor = page.nextCursor ?? null;
-      } while (cursor);
-      if (target) break;
-    }
-    const key = opts.remoteHostId ? hostKey(opts.remoteHostId)
-      : `local:archive:${JSON.stringify(storage ? [storage.historyHome, storage.sqliteHome] : [])}`;
-    await this.withHostOperation(async () => {
-      opts.assertCurrent();
-      if (target && this.hosts.get(target.key) === target.host) return target;
-      if (!opts.remoteHostId) this.archiveHostKeys.add(key);
-      const host = await this.getHost(opts.remoteHostId, undefined, {
-        keyOverride: key, hostPurpose: 'control-plane',
-        ...(!opts.remoteHostId ? { nativeStorageOnly: true } : {}),
-        ...(storage ? { historyHome: storage.historyHome, sqliteHome: storage.sqliteHome } : {}),
+        if (!opts.remoteHostId) {
+          const home = storage?.sqliteHome ?? init.codexHome;
+          if (home) await this.deps.recordCodexThreadLocation?.(opts.threadId, home, rollout);
+        }
       });
-      return { key, host };
-    }, async (host) => {
-      const init = await host.ensureStarted();
-      opts.assertCurrent();
-      const rollout = await syncCodexArchiveState(
-        (method, params) => host.request(method, params, { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS }),
-        opts.threadId, opts.archived, opts.assertCurrent,
-      );
-      opts.assertCurrent();
-      if (!opts.remoteHostId) {
-        const home = storage?.sqliteHome ?? init.codexHome;
-        if (home) await this.deps.recordCodexThreadLocation?.(opts.threadId, home, rollout);
+    } finally {
+      releaseTargetLease?.();
+      releaseThreadArchiveLock?.();
+    }
+  }
+
+  private readonly threadArchiveLocks = new Map<string, Promise<void>>();
+
+  private async acquireThreadArchiveLock(
+    threadId: string,
+    signal?: AbortSignal,
+  ): Promise<() => void> {
+    signal?.throwIfAborted();
+    const previous = this.threadArchiveLocks.get(threadId) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = previous.then(() => current);
+    this.threadArchiveLocks.set(threadId, tail);
+    void tail.finally(() => {
+      if (this.threadArchiveLocks.get(threadId) === tail) {
+        this.threadArchiveLocks.delete(threadId);
       }
     });
+    let released = false;
+    const releaseOnce = () => {
+      if (released) return;
+      released = true;
+      release();
+    };
+    try {
+      if (signal) {
+        await new Promise<void>((resolve, reject) => {
+          if (signal.aborted) {
+            reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+            return;
+          }
+          const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+          signal.addEventListener('abort', onAbort, { once: true });
+          previous.then(() => {
+            signal.removeEventListener('abort', onAbort);
+            resolve();
+          }, () => {
+            signal.removeEventListener('abort', onAbort);
+            resolve();
+          });
+        });
+      } else {
+        await previous;
+      }
+      signal?.throwIfAborted();
+      return releaseOnce;
+    } catch (error) {
+      releaseOnce();
+      throw error;
+    }
   }
 
   async releaseArchiveHosts(): Promise<void> {
@@ -1869,8 +2025,7 @@ export class CodexAgent extends BaseAgent {
 
   private createHostSeqByKey = new Map<string, number>();
 
-  private readonly idleOperationTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private hostSessionBindingLeases = new Map<string, { count: number }>();
+  private hostSessionBindingLeases = new Map<string, { tokens: Set<symbol>; count: number }>();
 
   private hostCredentialModeSwitches = new Map<string, Promise<void>>();
 
@@ -1885,9 +2040,12 @@ export class CodexAgent extends BaseAgent {
 
   private memoryOverridePushedByHost = new Map<string, { enabled: boolean; process: object }>();
   private guardedMemoryDispatches = new WeakMap<AppServerHost, object>();
-  constructor(deps: AgentDeps) {
+  private readonly idleHostTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly idleHostTtlMs: number;
+  constructor(deps: AgentDeps, options?: CodexAgentOptions) {
     super(deps);
     this.capabilities = this.buildCapabilities(CAPABILITIES);
+    this.idleHostTtlMs = options?.idleHostTtlMs ?? DEFAULT_IDLE_HOST_TTL_MS;
   }
 
   override listAgentCommands(): AgentBuiltinCommand[] {
@@ -2165,44 +2323,80 @@ export class CodexAgent extends BaseAgent {
     return next;
   }
 
-  private cancelIdleOperationRetirement(key: string): void {
-    const timer = this.idleOperationTimers.get(key);
-    if (timer) clearTimeout(timer);
-    this.idleOperationTimers.delete(key);
+  private cancelIdleHostRetirement(key: string): void {
+    const timer = this.idleHostTimers.get(key);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.idleHostTimers.delete(key);
   }
 
-  private scheduleIdleOperationRetirement(key: string, host: AppServerHost): void {
-    if (key !== hostKey() && !isLocalControlPlaneHostKey(key)
-      && !/^local-account:.*:(?:control-plane|models)(?::external-auth)?$/.test(key)
-      && !this.archiveHostKeys.has(key)) return;
-    if (this.hosts.get(key) !== host || this.hostActiveUseCount(key, host)) return;
-    this.cancelIdleOperationRetirement(key);
+  private clearAllIdleHostRetirements(): void {
+    for (const timer of this.idleHostTimers.values()) clearTimeout(timer);
+    this.idleHostTimers.clear();
+  }
+
+  private scheduleIdleHostRetirement(key: string, host?: AppServerHost): void {
+    if (key.startsWith('remote:')) return;
+    const currentHost = host ?? this.hosts.get(key);
+    if (!currentHost || this.hosts.get(key) !== currentHost) return;
+    if (this.retiringHosts.has(key)) return;
+    if (this.hostActiveUseCount(key, currentHost) > 0) return;
+    const ttlMs = this.idleHostTtlMs;
+    if (ttlMs <= 0) return;
+    this.cancelIdleHostRetirement(key);
     const generation = this.hostGenerations.get(key) ?? 0;
     const timer = setTimeout(() => {
-      if (this.idleOperationTimers.get(key) !== timer) return;
-      this.idleOperationTimers.delete(key);
-      if (this.hosts.get(key) !== host || this.hostActiveUseCount(key, host)
-        || this.hostPromises.has(key) || this.retiringHosts.has(key)
-        || this.hostCredentialModeSwitches.has(key) || this.hostCredentialModeSwitches.has(LOCAL_MCP_REFRESH_KEY)) return;
-      void this.retireHostKey(key, 'idle auxiliary host', {
-        expectedHost: host, expectedGeneration: generation, failIfActive: true, rejectBeforeMutation: true,
-        logPrefix: 'codex auxiliary idle release', throwOnShutdownFailure: true,
-      }).catch(error => this.deps.logger.warn('Codex auxiliary host retirement failed', { error: String(error) }));
-    }, 5 * 60_000);
+      if (this.idleHostTimers.get(key) === timer) this.idleHostTimers.delete(key);
+      if (this.hosts.get(key) !== currentHost) return;
+      if ((this.hostGenerations.get(key) ?? 0) !== generation) return;
+      if (this.retiringHosts.has(key)) return;
+      if (
+        this.hostPromises.has(key)
+        || this.hostCredentialModeSwitches.has(key)
+        || this.hostCredentialModeSwitches.has(LOCAL_MCP_REFRESH_KEY)
+        || (currentHost.activeRequests ?? 0) > 0
+      ) {
+        this.scheduleIdleHostRetirement(key, currentHost);
+        return;
+      }
+      if (this.hostActiveUseCount(key, currentHost) > 0) return;
+      void this.retireHostKey(key, 'Codex app-server idle timeout', {
+        failIfActive: true,
+        rejectBeforeMutation: true,
+        logPrefix: 'codex idle host cleanup',
+        expectedHost: currentHost,
+        expectedGeneration: generation,
+      }).catch(() => undefined);
+    }, ttlMs);
     timer.unref?.();
-    this.idleOperationTimers.set(key, timer);
+    this.idleHostTimers.set(key, timer);
+  }
+
+  private hostSessionBindingLeaseCount(key: string): number {
+    return this.hostSessionBindingLeases.get(key)?.tokens.size ?? 0;
   }
 
   private acquireHostSessionBindingLease(key: string): () => void {
-    this.cancelIdleOperationRetirement(key);
-    const leases = this.hostSessionBindingLeases.get(key) ?? { count: 0 };
-    leases.count++;
-    this.hostSessionBindingLeases.set(key, leases);
+    this.cancelIdleHostRetirement(key);
+    let bucket = this.hostSessionBindingLeases.get(key);
+    if (!bucket) {
+      bucket = { tokens: new Set<symbol>(), count: 0 };
+      this.hostSessionBindingLeases.set(key, bucket);
+    }
+    const token = Symbol('codex-host-binding-lease');
+    bucket.tokens.add(token);
+    bucket.count = bucket.tokens.size;
     let released = false;
     return () => {
-      if (released || this.hostSessionBindingLeases.get(key) !== leases) return;
+      if (released) return;
       released = true;
-      if (--leases.count === 0) this.hostSessionBindingLeases.delete(key);
+      if (this.hostSessionBindingLeases.get(key) !== bucket) return;
+      if (!bucket.tokens.delete(token)) return;
+      bucket.count = bucket.tokens.size;
+      if (bucket.tokens.size === 0) {
+        this.hostSessionBindingLeases.delete(key);
+        this.scheduleIdleHostRetirement(key);
+      }
     };
   }
 
@@ -2213,7 +2407,7 @@ export class CodexAgent extends BaseAgent {
   ): number {
     const bindingLeases = Math.max(
       0,
-      (this.hostSessionBindingLeases.get(key)?.count ?? 0) - (opts.ignoreBindingLeases ?? 0),
+      this.hostSessionBindingLeaseCount(key) - (opts.ignoreBindingLeases ?? 0),
     );
     return host.activeSubscriptions + bindingLeases;
   }
@@ -2316,7 +2510,7 @@ export class CodexAgent extends BaseAgent {
       const host = this.hosts.get(candidate);
       return count + (host
         ? this.hostActiveUseCount(candidate, host)
-        : (this.hostSessionBindingLeases.get(candidate)?.count ?? 0))
+        : this.hostSessionBindingLeaseCount(candidate))
         + (options.allLocalHosts && this.hostPromises.has(candidate) ? 1 : 0);
     }, 0);
     const retire = async (assertWritable?: () => void): Promise<void> => {
@@ -2415,6 +2609,7 @@ export class CodexAgent extends BaseAgent {
       toMode: toMode ?? 'fallback',
       forcedBySubagentRoutingProfile: opts.forceRestart === true,
     });
+    this.cancelIdleHostRetirement(key);
     const retirement = this.beginHostRetirement(key, host, 'CodexAgent credential mode changed');
     this.hosts.delete(key);
     this.hostCredentialModes.delete(key);
@@ -2549,7 +2744,10 @@ export class CodexAgent extends BaseAgent {
 
       const existing = this.hosts.get(key);
       if (existing) {
-        if (opts.reuseExistingUtilityHost) return existing;
+        if (opts.reuseExistingUtilityHost) {
+          this.scheduleIdleHostRetirement(key, existing);
+          return existing;
+        }
         const currentMode = this.hostCredentialModes.get(key);
         const currentEffective = this.hostEffectiveCredentialModes.get(key);
         const binaryPathCompatible = hasCompatibleControlPlaneBinary(existing);
@@ -2567,6 +2765,7 @@ export class CodexAgent extends BaseAgent {
           if (this.hosts.get(key) !== existing || this.retiringHosts.has(key)
             || (!remoteHostId && this.hostCredentialModeSwitches.has(LOCAL_MCP_REFRESH_KEY))) continue;
 assertRouteCurrent();
+          this.scheduleIdleHostRetirement(key, existing);
           return existing;
         }
         await this.shutdownHostForCredentialModeChange(
@@ -2625,6 +2824,7 @@ assertRouteCurrent();
             if (this.hosts.get(key) !== inflightHost || this.retiringHosts.has(key)
               || this.hostCredentialModeSwitches.has(LOCAL_MCP_REFRESH_KEY)) continue;
 assertRouteCurrent();
+            this.scheduleIdleHostRetirement(key, inflightHost);
             return inflightHost;
           }
           continue;
@@ -2714,6 +2914,7 @@ assertRouteCurrent();
       if (this.hosts.get(key) !== host || this.retiringHosts.has(key)
         || (!remoteHostId && this.hostCredentialModeSwitches.has(LOCAL_MCP_REFRESH_KEY))) continue;
 assertRouteCurrent();
+      this.scheduleIdleHostRetirement(key, host);
       return host;
     }
   }
@@ -2734,9 +2935,7 @@ assertRouteCurrent();
       const generation = this.hostGenerations.get(key);
       const release = this.acquireHostSessionBindingLease(key);
       return { key, host, release: () => {
-        release();
-        if (this.hostGenerations.get(key) !== generation) return;
-        this.scheduleIdleOperationRetirement(key, host);
+        if (this.hostGenerations.get(key) === generation) release();
       } };
     }
   }
@@ -2764,11 +2963,15 @@ assertRouteCurrent();
         continue;
       }
       const existing = this.hosts.get(key);
-      if (existing) return { key, host: existing };
+      if (existing) {
+        this.scheduleIdleHostRetirement(key, existing);
+        return { key, host: existing };
+      }
       const inflight = this.hostPromises.get(key);
       if (!inflight) return { key, host: await this.getHost(undefined, undefined, { reuseExistingUtilityHost: true }) };
       const host = await inflight.promise;
       if (this.hosts.get(key) !== host || this.retiringHosts.has(key)) continue;
+      this.scheduleIdleHostRetirement(key, host);
       return { key, host };
     }
   }
@@ -2808,6 +3011,7 @@ assertRouteCurrent();
   }
 
   override async refreshLocalModels(options?: RefreshLocalModelsOptions): Promise<boolean> {
+    assertModelRefreshCurrent(options);
     const nativeSubscriptionAccount = options?.[NATIVE_SUBSCRIPTION_ACCOUNT];
     const credentialMode = nativeSubscriptionAccount ? 'oauth-bearer' : options?.credentialMode;
     if (!credentialMode) return this.refreshLocalModelsWithinDeadline(options);
@@ -2845,13 +3049,18 @@ assertRouteCurrent();
   ): Promise<boolean> {
     const nativeSubscriptionAccount = options?.[NATIVE_SUBSCRIPTION_ACCOUNT];
     const credentialMode = nativeSubscriptionAccount ? 'oauth-bearer' : options?.credentialMode;
-    const key = codexLocalAuthHostIdentity(
-      nativeSubscriptionAccount ? `local-account:${nativeSubscriptionAccount.id}:models` : options?.providerId ? `local-account:${options.providerId}:models` : credentialMode
-        ? localControlPlaneHostKey(credentialMode) : hostKey(),
-      credentialMode === 'gateway-key' || credentialMode === 'provider-oauth' ? 'isolated' : 'legacy-shared',
-    );
+    const key = credentialMode
+      ? codexLocalAuthHostIdentity(
+          nativeSubscriptionAccount
+            ? `local-account:${nativeSubscriptionAccount.id}:models`
+            : options?.providerId
+              ? `local-account:${options.providerId}:models`
+              : localControlPlaneHostKey(credentialMode),
+          credentialMode === 'gateway-key' || credentialMode === 'provider-oauth' ? 'isolated' : 'legacy-shared',
+        )
+      : hostKey();
     return this.withHostOperation(async () => ({
-      key: credentialMode ? key : hostKey(),
+      key,
       host: credentialMode
         ? await this.getHost(undefined, credentialMode, {
           providerId: options?.providerId,
@@ -2863,7 +3072,9 @@ assertRouteCurrent();
         })
         : (await this.getUtilityHost()).host,
     }), async (host) => {
+      assertModelRefreshCurrent(options);
       const init = await host.ensureStarted();
+      assertModelRefreshCurrent(options);
       if (init.codexHome && !options?.providerId && !nativeSubscriptionAccount && credentialMode !== 'provider-oauth') this.codexHome = init.codexHome;
 
       const models: CodexModelListResponse['data'] = [];
@@ -2871,6 +3082,7 @@ assertRouteCurrent();
       let cursor: string | null = null;
       try {
         do {
+          assertModelRefreshCurrent(options);
           const page: CodexModelListResponse = await host.request<CodexModelListResponse>(
             Method.ModelList,
             {
@@ -2900,11 +3112,13 @@ assertRouteCurrent();
         throw error;
       }
 
+      assertModelRefreshCurrent(options);
       if (this.hosts.get(key) !== host) return false;
       if (options?.onModelsListed) await options.onModelsListed(models);
       else if (!this.deps.onCodexLocalModelsListed) return false;
       else if (options?.providerId) await this.deps.onCodexLocalModelsListed(models, options.providerId);
       else await this.deps.onCodexLocalModelsListed(models);
+      assertModelRefreshDeliveryCurrent(options);
       return true;
     });
   }
@@ -3507,8 +3721,27 @@ assertRouteCurrent();
       && !isLikelyValidThreadId(opts.resumeSessionId)) {
       throw new AgentStartupStoppedError(new Error('Native history requires a valid Codex thread id'));
     }
-    const signal = this.routeResolutionAbort.signal;
+    const signal = opts.startupSignal
+      ? AbortSignal.any([this.routeResolutionAbort.signal, opts.startupSignal])
+      : this.routeResolutionAbort.signal;
+    const shouldLockThreadArchive = Boolean(
+      opts.resumeSessionId
+      && !opts.remoteHostId
+      && !opts.deviceHosted?.guestHome
+      && !opts[LOCAL_AGENT_CLIENT]?.storageDirectory
+      && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly,
+    );
+    let releaseThreadArchiveLock: (() => void) | undefined;
+    if (shouldLockThreadArchive) {
+      try {
+        releaseThreadArchiveLock = await this.acquireThreadArchiveLock(opts.resumeSessionId!, signal);
+      } catch (error) {
+        if (signal.aborted) throw new AgentStartupStoppedError(signal.reason);
+        throw error;
+      }
+    }
     let retriedResume = false;
+    try {
     for (let attempt = 0; ; attempt++) {
       const startup = {
         signal, threadDispatched: false, retriedResume,
@@ -3567,6 +3800,9 @@ assertRouteCurrent();
         if (resourcesReleased) throw new AgentStartupResourcesReleasedError(error);
         throw error;
       }
+    }
+    } finally {
+      releaseThreadArchiveLock?.();
     }
   }
 
@@ -4108,7 +4344,7 @@ assertRouteCurrent();
         yieldContinuationIdleWaiters.push(resolve);
       });
     };
-    const emitCancelledYieldProductDone = (): void => {
+    const emitCancelledProductDone = (): void => {
       eventQueue.push({
         type: 'done',
         data: {
@@ -4427,7 +4663,7 @@ assertRouteCurrent();
       attempt: number;
       automaticRecoveryAttempted: boolean;
       pendingAutomaticRecovery: { deadTurnId: string; reason: string } | null;
-      timer: ReturnType<typeof setTimeout> | null;
+      timer: { kind: TurnReplayRetryPolicy['kind']; handle: ReturnType<typeof setTimeout> } | null;
       inFlight: boolean;
       isCancelled: () => boolean;
       launchedPermissionMode: PermissionMode;
@@ -4880,7 +5116,7 @@ assertRouteCurrent();
       ? opts.imProjectQuery : undefined;
     const sessionDynamicTools = [
       ...(imQuery ? [IM_WORKTREE_TOOL] : []),
-      ...(imQuery?.invoke ? [{ type: 'function' as const, ...PROJECT_QUERY_TOOL }] : []),
+      ...(imQuery?.invoke ? [{ type: 'function' as const, ...(imQuery.snapshot ? SNAPSHOT_QUERY_TOOL : PROJECT_QUERY_TOOL) }] : []),
       ...(hardReadOnly && process.platform === 'win32' ? REVIEW_READ_TOOLS : []),
       ...(!hardReadOnly && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && shouldRegisterAskUserDynamicTool(opts) ? [ASK_USER_DYNAMIC_TOOL] : []),
     ];
@@ -5010,8 +5246,8 @@ assertRouteCurrent();
     };
     const getSessionHost = async (): Promise<AppServerHost> => {
       if (opts.remoteHostId) return await this.getHost(opts.remoteHostId, credentialMode);
-      await awaitCodexRouteSelection(this.waitForHostCredentialModeSwitch(currentHostKey), startupRouteSignal);
-      startupRouteSignal.throwIfAborted();
+      await awaitCodexRouteSelection(this.waitForHostCredentialModeSwitch(currentHostKey), startup.signal);
+      startup.signal.throwIfAborted();
       if (!routeSelection.isCurrent()) throw new CodexRouteSelectionChangedError();
       acquireHostBindingLeaseIfNeeded();
       return await this.getHost(opts.remoteHostId, credentialMode, {
@@ -5087,6 +5323,9 @@ assertRouteCurrent();
           error: error instanceof Error ? error.message : String(error),
         });
       });
+    };
+    const scheduleSessionHostIdleRetirement = (): void => {
+      this.scheduleIdleHostRetirement(currentHostKey, host);
     };
     if (usesCustomContextHost || accountSessionHost || guestCodexHome) {
       registerFailedCustomContextStartupCleanup(async () => {
@@ -5326,14 +5565,15 @@ assertRouteCurrent();
         throw new Error('Codex Skill discovery expired because its control-plane app-server was replaced');
       };
       assertCurrentSkillDiscoveryHost();
-      const releaseDiscovery = this.acquireHostSessionBindingLease(skillDiscoveryHostKey);
+      const releaseSkillDiscoveryLease = this.acquireHostSessionBindingLease(skillDiscoveryHostKey);
       try {
         const catalog = await this.listSkillsForHost(skillDiscoveryHost, opts.workingDir, false, timeoutMs);
         assertCurrentSkillDiscoveryHost();
         return catalog;
       } finally {
-        releaseDiscovery();
-        this.scheduleIdleOperationRetirement(skillDiscoveryHostKey, skillDiscoveryHost);
+        if ((this.hostGenerations.get(skillDiscoveryHostKey) ?? 0) === skillDiscoveryHostGeneration) {
+          releaseSkillDiscoveryLease();
+        }
       }
     };
     if (requiresCodexCapabilitySkillDiscovery(capabilityRoutingPolicy)) {
@@ -6605,29 +6845,38 @@ assertRouteCurrent();
       return undefined;
     }
 
+    const supportsLocalAudioInput = (): boolean => {
+      if (opts.remoteHostId || hostedGuest) return false;
+      if (!supportsCodexLocalAudioInput(initResp.userAgent)) return false;
+      const modelId = mutableCatalogModel ?? mutableModel;
+      return this.deps.resolveCodexModelSupportsAudioInput?.(mutableProviderId, modelId) === true;
+    };
+
     const toTurnInput = async (
       content: UserMessage['content'],
       pinnedSkill?: PinnedSkillInvocation,
       sourceContent?: UserMessage['content'],
     ): Promise<UserInput[]> => {
+      const inputOptions: ToAppServerInputOptions = { supportsLocalAudio: supportsLocalAudioInput() };
       if (hardReadOnly) {
         if (pinnedSkill) {
           throw new Error('A pinned Skill invocation is not allowed in review mode');
         }
         if (reviewMode) {
           await assertReviewMessageContentPaths(content, opts.workingDir, reviewReadGrants);
-          return toAppServerInput(content, opts.workingDir);
+          return toAppServerInput(content, opts.workingDir, inputOptions);
         }
         return toAppServerInput(
           await confineReadOnlyMessageContent(content, opts.workingDir, reviewReadGrants),
           opts.workingDir,
+          inputOptions,
         );
       }
       if (typeof content !== 'string') {
         if (pinnedSkill) {
           throw new Error('A pinned Skill invocation requires a text command');
         }
-        return toAppServerInput(content, opts.workingDir);
+        return toAppServerInput(content, opts.workingDir, inputOptions);
       }
 
       const slash = parseLeadingSlashToken(
@@ -7514,7 +7763,12 @@ assertRouteCurrent();
     const replaceThreadWithCurrentProfile = async (
       signal?: AbortSignal,
       retainHistory = false,
+      beforeDispatch?: () => void,
     ): Promise<void> => {
+      const withStartContext = (options: object, run: () => Promise<ThreadStartResponse>) => {
+        if (beforeDispatch) Object.assign(options, { beforeDispatch });
+        return withMcpDiscoveryContext(run);
+      };
       const previousThreadId = threadId;
       const replacementProfileFingerprint = currentWorkspacePermissionProfileFingerprint();
       const replacementServiceTierGeneration = serviceTierMutationGeneration;
@@ -7531,7 +7785,7 @@ assertRouteCurrent();
         const resp = await requestProfileLifecycle<ThreadStartResponse>({
           action: 'replacement',
           signal,
-          request: (options) => withMcpDiscoveryContext(() => host.request<ThreadStartResponse>(retainHistory ? Method.ThreadFork : Method.ThreadStart, {
+          request: (options) => withStartContext(options, () => host.request<ThreadStartResponse>(retainHistory ? Method.ThreadFork : Method.ThreadStart, {
             ...(retainHistory ? { threadId: previousThreadId, excludeTurns: true } : {}),
             cwd: opts.workingDir,
             ...currentThreadWorkspaceConfig(retainHistory ? appliedContextLimit : undefined),
@@ -7823,8 +8077,8 @@ assertRouteCurrent();
       return pending;
     };
 
-    const ensureSchedulerMcpForResumedThread = (): Promise<void> | null => {
-      if (reviewMode || !threadMayHaveRollout) return null;
+    const ensureSchedulerMcpForResumedThread = (signal: AbortSignal): Promise<void> | null => {
+      if (reviewMode || !threadMayHaveRollout || signal.aborted) return null;
       const config = currentThreadWorkspaceConfig().config;
       if ((typeof config?.['mcp_servers.cindy_scheduler.url'] !== 'string' &&
           typeof config?.['mcp_servers.cindy_scheduler.command'] !== 'string') ||
@@ -7842,11 +8096,11 @@ assertRouteCurrent();
             if (seenCursors.size >= 5) throw new Error('Codex MCP status pagination exceeded five pages');
             const remainingMs = deadline - Date.now();
             if (remainingMs <= 0) return false;
-            const status: CodexMcpServerStatusListResponse = await host.request<CodexMcpServerStatusListResponse>(
+            const status: CodexMcpServerStatusListResponse = await awaitCodexRouteSelection(host.request<CodexMcpServerStatusListResponse>(
               Method.McpServerStatusList,
               { cursor, limit: 100, detail: 'toolsAndAuthOnly', threadId, serverName: 'cindy_scheduler' },
               { timeoutMs: remainingMs },
-            );
+            ), signal);
             const scheduler = status.data.find((server) => server.name === 'cindy_scheduler');
             if (scheduler && Object.hasOwn(scheduler.tools, 'list_tools') &&
               Object.hasOwn(scheduler.tools, 'call_tool')) return true;
@@ -7859,20 +8113,22 @@ assertRouteCurrent();
         try {
           available = await hasScheduler(Date.now() + 10_000);
         } catch (error) {
+          if (signal.aborted) return;
           log.warn('scheduler MCP verification failed', {
             threadId,
             error: error instanceof Error ? error.message : String(error),
           });
           return;
         }
-        if (available) return;
+        if (available || signal.aborted) return;
         log.warn('expected scheduler MCP is missing from Codex thread; cold-resuming', { threadId });
         await ensureContextLimitForNextTurn(undefined, true, false);
         const startupDeadline = Date.now() + 10_000;
-        while (!closed && Date.now() < startupDeadline) {
+        while (!closed && !signal.aborted && Date.now() < startupDeadline) {
           try {
             available = await hasScheduler(startupDeadline);
           } catch (error) {
+            if (signal.aborted) return;
             log.warn('scheduler MCP verification after cold resume failed', {
               threadId,
               error: error instanceof Error ? error.message : String(error),
@@ -7885,7 +8141,7 @@ assertRouteCurrent();
             await new Promise<void>((resolve) => setTimeout(resolve, Math.min(100, remainingMs)));
           }
         }
-        if (!available) {
+        if (!available && !signal.aborted) {
           log.warn('scheduler MCP remains unavailable after Codex thread cold resume', { threadId });
         }
       };
@@ -11379,7 +11635,7 @@ assertRouteCurrent();
     const cancelOverloadRetry = (reason: string): void => {
       const state = overloadRetry;
       if (!state?.timer) return;
-      clearTimeout(state.timer);
+      clearTimeout(state.timer.handle);
       state.timer = null;
       log.info('codex overload retry cancelled', { reason, threadId });
     };
@@ -11537,6 +11793,18 @@ assertRouteCurrent();
       logMessage: 'codex overload retry stopped — settling logical turn',
     });
 
+    const yieldCapacityBackoffToDesktopSteer = (sendOpts?: SendOptions): void => {
+      const state = overloadRetry;
+      if (state?.timer?.kind !== 'capacity' || state.sendGen !== sendGeneration || state.isCancelled()) return;
+      if (state.inFlight || isTurnInFlight || currentTurnId || isTurnStartPending) return;
+      if (interactionContinuation || yieldContinuationInFlight || activeYieldContinuationClaim()) return;
+      const input = sendOpts?.[MAIN_OWNED_SEND_CONTEXT];
+      if (input?.origin.kind !== 'desktop' || !input.rawChannelText?.trim()) return;
+      if (sendOpts?.[ASYNC_QUESTION_ANSWER] || !isAutoReviewNewUserInput(sendOpts)) return;
+      discardOverloadRetry('desktop steer during capacity backoff');
+      emitCancelledProductDone();
+    };
+
     const scheduleTurnReplayRetry = (
       deadTurnId: string | null,
       policy: TurnReplayRetryPolicy = CAPACITY_RETRY_POLICY,
@@ -11642,7 +11910,7 @@ assertRouteCurrent();
           threadId,
         });
       }
-      state.timer = setTimeout(() => {
+      const timer = setTimeout(() => {
         state.timer = null;
         if (closed || overloadRetry !== state) return;
         const continueHistory = continueSummaryHistory
@@ -11672,6 +11940,7 @@ assertRouteCurrent();
           });
         });
       }, delayMs);
+      state.timer = { kind: policy.kind, handle: timer };
       return { attempt, maxAttempts: policy.maxAttempts };
     };
 
@@ -12848,9 +13117,13 @@ assertRouteCurrent();
       opts: { retireHostOnCleanupFailure?: boolean } = {},
     ): Promise<void> {
       if (closed) {
-        if (subscription && !await releaseCurrentThreadSubscription('retry failed task cleanup', {
-          retireHostOnFailure: false, closeHandleOnFailure: false,
-        })) throw new Error('Codex task cleanup remains unconfirmed');
+        if (subscription) {
+          const released = await releaseCurrentThreadSubscription('retry failed task cleanup', {
+            retireHostOnFailure: false, closeHandleOnFailure: false,
+          });
+          scheduleSessionHostIdleRetirement();
+          if (!released) throw new Error('Codex task cleanup remains unconfirmed');
+        }
         return;
       }
       closed = true;
@@ -12889,6 +13162,7 @@ assertRouteCurrent();
         retireHostOnFailure: opts.retireHostOnCleanupFailure ?? true,
         closeHandleOnFailure: false,
       });
+      scheduleSessionHostIdleRetirement();
       flushUnsettledTurnUsageReceipt(currentTurnId ?? undefined);
       try { eventQueue.end(); } catch (e) { log.warn('eventQueue.end threw', { error: String(e) }); }
       if (!released) throw new Error('Codex task cleanup remains unconfirmed');
@@ -13606,6 +13880,7 @@ assertRouteCurrent();
         }
         const steeredTurnId = currentTurnId;
         if (!isTurnInFlight || !steeredTurnId) {
+          yieldCapacityBackoffToDesktopSteer(sendOpts);
           throw new Error('No active Codex turn to steer');
         }
         const input = await toTurnInput(message.content);
@@ -13835,7 +14110,7 @@ assertRouteCurrent();
         const cancelledYield = cancelActiveYieldContinuation('aborted');
         if ((cancelledYield && isTurnStartPending) ||
           (cancelledInteraction && (!currentTurnId || isTurnStartPending))) {
-          emitCancelledYieldProductDone();
+          emitCancelledProductDone();
         }
         clearReconnectStall();
         const retryState = overloadRetry;
@@ -14229,7 +14504,8 @@ assertRouteCurrent();
         };
       },
 
-      async commitRewindFiles(_userUuid, _priorAssistantUuid, rewindOpts) {
+      finalDispatchGuard: !hosted && !opts.remoteHostId,
+      async commitRewindFiles(_userUuid, _priorAssistantUuid, rewindOpts, beforeDispatch) {
         const tailTurnsToDrop = normalizeTailTurnsToDrop(rewindOpts?.tailTurnsToDrop);
         if (tailTurnsToDrop <= 0) {
           log.warn('commitRewindFiles called without tailTurnsToDrop; skipping thread/rollback', {
@@ -14248,14 +14524,20 @@ assertRouteCurrent();
             tailTurnsToDrop,
           });
           assertCurrentHost('thread/rollback');
+          let admitted = !beforeDispatch;
+          const guard = () => {
+            beforeDispatch?.();
+            admitted = true;
+          };
           try {
             const rollbackResp = await host.request<ThreadRollbackResponse>(
               Method.ThreadRollback,
               { threadId, numTurns: tailTurnsToDrop } as ThreadRollbackParams,
+              ...(beforeDispatch ? [{ beforeDispatch: guard }] as const : []),
             );
             replacementThread = rollbackResp.thread;
           } catch (error) {
-            if (!isCodexRollbackUnavailableError(error)) throw error;
+            if (!admitted || !isCodexRollbackUnavailableError(error)) throw error;
             rollbackUnavailableReason = isCodexRollbackMethodRemovedError(error)
               ? `thread/rollback rejected as unknown method by Codex app-server ${initResp.userAgent ?? 'unknown'}`
               : 'paginated thread rejects thread/rollback';
@@ -14275,7 +14557,7 @@ assertRouteCurrent();
               tailTurnsToDrop,
               reason: unavailableReason,
             });
-            await replaceThreadWithCurrentProfile();
+            await replaceThreadWithCurrentProfile(undefined, false, beforeDispatch);
             currentTurnId = null;
             isTurnInFlight = false;
             log.info('commitRewindFiles ◀ fresh thread replaced rewound thread', {
@@ -14322,7 +14604,7 @@ assertRouteCurrent();
             ...(developerInstructions && !useProxyChannel ? { developerInstructions } : {}),
           };
           const forkResp = await withMcpDiscoveryContext(() => host.request<ThreadForkResponse>(
-            Method.ThreadFork, forkParams, criticalThreadRpcOptions(),
+            Method.ThreadFork, forkParams, { ...criticalThreadRpcOptions(), ...(beforeDispatch && { beforeDispatch }) },
           ));
           replacementThread = forkResp.thread;
         }
@@ -14450,10 +14732,17 @@ assertRouteCurrent();
     };
 
     if (opts.resumeSessionId && threadMayHaveRollout) {
-      const schedulerRefresh = ensureSchedulerMcpForResumedThread();
+      const schedulerRefresh = ensureSchedulerMcpForResumedThread(startup.signal);
       if (schedulerRefresh) await schedulerRefresh;
     }
-    await reportExpectedRuntimeMcpAvailability();
+    if (!startup.signal.aborted) {
+      await reportExpectedRuntimeMcpAvailability(undefined, startup.signal).catch((error: unknown) => {
+        if (!startup.signal.aborted) throw error;
+      });
+    }
+    if (startup.signal.aborted) {
+      log.info('Codex startup cancelled after thread dispatch; skipped post-start MCP checks', { threadId });
+    }
     return handle;
   }
 
@@ -14620,6 +14909,10 @@ assertRouteCurrent();
     let stage: CodexForkStage = 'source-prepare';
     let operationFailed = false;
     let forkFailure: CodexForkError | undefined;
+    let sourceLocationHome: string | undefined;
+    let sourceTemporarilyUnarchived = false;
+    let restoreSourceArchiveCheck: (() => void) | undefined;
+    let onSourceRearchived: ((archivedPath: string) => void) | undefined;
     const createdThreadIds = new Set<string>();
     const cleanupCreatedThreads = async (): Promise<void> => {
       if (!forkHost || createdThreadIds.size === 0) return;
@@ -14636,8 +14929,47 @@ assertRouteCurrent();
       }
       createdThreadIds.clear();
     };
+    const restoreArchivedSourceThread = async (): Promise<void> => {
+      if (!sourceTemporarilyUnarchived) return;
+      if (!forkHost || forkHostRetired || !opts.shouldRestoreArchivedSource) {
+        sourceTemporarilyUnarchived = false;
+        return;
+      }
+      try {
+        const assertRestoreCurrent = () => {
+          forkRouteSignal.throwIfAborted();
+          restoreSourceArchiveCheck?.();
+        };
+        assertRestoreCurrent();
+        const shouldRestore = await opts.shouldRestoreArchivedSource();
+        assertRestoreCurrent();
+        if (!shouldRestore) {
+          sourceTemporarilyUnarchived = false;
+          return;
+        }
+        const archivedPath = await syncCodexArchiveState(
+          (method, requestParams) => forkHost!.request(method, requestParams, {
+            timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS,
+            beforeDispatch: assertRestoreCurrent,
+          }),
+          opts.sourceSdkSessionId, true, assertRestoreCurrent,
+        );
+        sourceTemporarilyUnarchived = false;
+        assertRestoreCurrent();
+        if (sourceLocationHome) {
+          await this.deps.recordCodexThreadLocation?.(opts.sourceSdkSessionId, sourceLocationHome, archivedPath);
+        }
+        onSourceRearchived?.(archivedPath);
+      } catch (error) {
+        log.warn('failed to restore source thread archive state after fork', {
+          sourceSdkSessionId: opts.sourceSdkSessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    };
     const retireForkHost = async (throwOnShutdownFailure: boolean): Promise<void> => {
       if (!forkHost || forkHostRetired) return;
+      await restoreArchivedSourceThread();
       forkHostRetired = true;
       await this.retireHostKey(forkHostKey, 'Codex fork host is single-use', {
         failIfActive: false,
@@ -14655,9 +14987,13 @@ assertRouteCurrent();
       forkHostKey,
       note: 'Codex 精确 fork: 独立一次性 host 上 thread/fork 后按需 thread/rollback 新 thread 尾部 turn',
     });
+    let releaseThreadArchiveLock: (() => void) | undefined;
     try {
       const guestCodexHome = opts.hostedGuestHome ? path.join(opts.hostedGuestHome, 'codex') : undefined;
       if (guestCodexHome && !opts.providerId) throw new Error('shared-provider Codex fork requires the shared provider');
+      if (!guestCodexHome && !opts.remoteHostId) {
+        releaseThreadArchiveLock = await this.acquireThreadArchiveLock(opts.sourceSdkSessionId, forkRouteSignal);
+      }
       const subscriptionHistoryHome = nativeSubscriptionAccount?.historyDir;
       const resolvedForkStorage = guestCodexHome
         ? undefined
@@ -14746,6 +15082,16 @@ assertRouteCurrent();
               nativeSubscriptionAccount?.assertCurrent();
               writer?.assertCurrent();
             };
+            const assertArchiveMutationCurrent = () => {
+              forkRouteSignal.throwIfAborted();
+              nativeSubscriptionAccount?.assertCurrent();
+              writer?.assertCurrent();
+            };
+            sourceLocationHome = !guestCodexHome && !sourceCodexHome ? (forkSqliteHome ?? forkCodexHome) : undefined;
+            restoreSourceArchiveCheck = assertArchiveMutationCurrent;
+            onSourceRearchived = (archivedPath: string) => {
+              preparedSourcePath = archivedPath;
+            };
             const requestForkWithUnarchive = async (
               buildParams: () => ThreadForkParams,
               options: { markDispatched: boolean; timeoutMs?: number },
@@ -14782,17 +15128,30 @@ assertRouteCurrent();
               try {
                 return await send();
               } catch (error) {
-                if (!sourceCodexHome || !preparedSourcePath || !isExactArchivedThreadForkError(error, opts.sourceSdkSessionId)) {
+                if (
+                  guestCodexHome
+                  || (sourceCodexHome && !preparedSourcePath)
+                  || !isExactArchivedThreadForkError(error, opts.sourceSdkSessionId)
+                ) {
                   throw error;
                 }
+                if (options.markDispatched) forkDispatched = false;
                 assertForkCurrent();
-                preparedSourcePath = await syncCodexArchiveState(
+                if (!sourceCodexHome && opts.shouldRestoreArchivedSource) {
+                  sourceTemporarilyUnarchived = true;
+                }
+                const restoredPath = await syncCodexArchiveState(
                   (method, requestParams) => host.request(method, requestParams, {
                     timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS,
-                    beforeDispatch: assertForkCurrent,
+                    beforeDispatch: assertArchiveMutationCurrent,
                   }),
-                  opts.sourceSdkSessionId, false, assertForkCurrent,
+                  opts.sourceSdkSessionId, false, assertArchiveMutationCurrent,
                 );
+                if (sourceLocationHome) {
+                  await this.deps.recordCodexThreadLocation?.(opts.sourceSdkSessionId, sourceLocationHome, restoredPath);
+                }
+                preparedSourcePath = restoredPath;
+                assertForkCurrent();
                 return await send();
               }
             };
@@ -14963,12 +15322,15 @@ assertRouteCurrent();
           }
         } finally {
           releaseForkLease?.();
+          releaseThreadArchiveLock?.();
         }
       }
     }
   }
 
   async dispose(): Promise<void> {
+    this.clearAllIdleHostRetirements();
+    this.deliveredTeammateInstructions.clear();
     this.routeResolutionAbort.abort(new Error('Codex route selection cancelled by dispose'));
     this.routeResolutionAbort = new AbortController();
     const memoryPrepSettlement = Promise.allSettled(Array.from(this.inFlightMemoryPreps));
@@ -15012,12 +15374,12 @@ assertRouteCurrent();
     for (const key of this.hosts.keys()) {
       this.hostGenerations.set(key, (this.hostGenerations.get(key) ?? 0) + 1);
     }
-    for (const key of this.idleOperationTimers.keys()) this.cancelIdleOperationRetirement(key);
     this.hosts.clear();
     this.hostPromises.clear();
     this.hostCredentialModes.clear();
     this.hostEffectiveCredentialModes.clear();
     this.hostSessionBindingLeases.clear();
+    this.clearAllIdleHostRetirements();
     this.hostCredentialModeSwitches.clear();
     this.memoryOverridePushedByHost.clear();
     this.codexHome = null;
@@ -15098,7 +15460,7 @@ assertRouteCurrent();
   }
 
   private beginHostRetirement(key: string, host: AppServerHost, reason: string): Promise<void> {
-    this.cancelIdleOperationRetirement(key);
+    this.cancelIdleHostRetirement(key);
     const existing = this.retiringHosts.get(key);
     if (existing?.host === host && existing.promise) return existing.promise;
     const entry = existing?.host === host ? existing : {
@@ -15163,7 +15525,7 @@ assertRouteCurrent();
       const host = this.hosts.get(key);
       const activeUseCount = (host
         ? this.hostActiveUseCount(key, host)
-        : (this.hostSessionBindingLeases.get(key)?.count ?? 0))
+        : this.hostSessionBindingLeaseCount(key))
         + (this.hostPromises.has(key) ? 1 : 0);
       if (activeUseCount > 0) {
         throw new Error(
@@ -15200,7 +15562,7 @@ assertRouteCurrent();
     const host = this.hosts.get(key);
     const activeUseCount = host
       ? this.hostActiveUseCount(key, host)
-      : (this.hostSessionBindingLeases.get(key)?.count ?? 0);
+      : this.hostSessionBindingLeaseCount(key);
     if (opts.failIfActive && activeUseCount > 0) {
       throw new Error(
         `Cannot restart local Codex host while ${activeUseCount} active Codex session(s) are attached`,
@@ -15214,6 +15576,7 @@ assertRouteCurrent();
       host?.notifySubscribersOfForcedRetire(reason);
     }
 
+    this.cancelIdleHostRetirement(key);
     const retirement = host ? this.beginHostRetirement(key, host, reason) : undefined;
     this.hosts.delete(key);
     this.hostPromises.delete(key);
@@ -15324,10 +15687,7 @@ assertRouteCurrent();
           }
           return key;
         } finally {
-          release();
-          if (this.hostGenerations.get(key) === generation) {
-            this.scheduleIdleOperationRetirement(key, host);
-          }
+          if (this.hostGenerations.get(key) === generation) release();
         }
       }));
       log.info('setMemory ◀ pushed to app-server, hot-reloaded all live threads');

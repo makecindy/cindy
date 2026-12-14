@@ -412,6 +412,7 @@ export const MAKER_INVOKE = {
   BOT_LIFECYCLE_ACTION: 'maker:bot-lifecycle:action',
   COMPANION_CLOUD_STATE: 'maker:companion-cloud:state',
   COMPANION_CLOUD_TAKE_OVER: 'maker:companion-cloud:take-over',
+  COMPANION_CLOUD_DELETE: 'maker:companion-cloud:delete',
   COMPANION_CLOUD_REPAIR_PROFILE: 'maker:companion-cloud:repair-profile',
   COMPANION_CLOUD_SWITCH_HOME: 'maker:companion-cloud:switch-home',
   COMPANION_CLOUD_TRANSCRIPT: 'maker:companion-cloud:transcript',

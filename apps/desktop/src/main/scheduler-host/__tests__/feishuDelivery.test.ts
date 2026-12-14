@@ -8,9 +8,10 @@ import type { Schedule } from '@cindy/maker-scheduler';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { beginChannelToolScope } from '../../im/shared/channelToolScope';
 import { registerOfficialBoundTasks, registerScheduledOfficial, type ScheduledFeishuChannel } from '../../hook-control/taskCards';
-import type { FeishuIM } from '@cindy/im';
+import { FeishuApiError, type FeishuIM } from '@cindy/im';
 import type { FeishuToolTransport } from '../../im/shared/channelToolScope';
-import { attachPersonalCards, runFeishuCard } from '../../im/feishu/personalCards';
+import { attachPersonalCards, hasScheduledCardDelivery, runFeishuCard } from '../../im/feishu/personalCards';
+import { bindFeishuCardInput, receiveTaskCard } from '../../im/feishu/taskCards';
 import { authorizeSavedSchedule, beginScheduledFeishuDelivery, captureFeishuPlanOwner, confirmFeishuDelivery, feishuDeliveryPreview, localFeishuDeliveryStatus, scheduledFeishuTarget } from '../feishuDelivery';
 import { deliverySummary, readRunDeliveries } from '../feishuDeliveryStore';
 
@@ -64,6 +65,18 @@ const ownerTurn = (owner: boolean) => beginChannelToolScope({ ...host, scope: {
   chatKind: 'group', requesterIsOwner: owner, companion: false,
 } });
 const begin = async () => (await beginScheduledFeishuDelivery(schedule, runId, new AbortController().signal, async () => schedule, scheduledFeishuTarget(schedule, null)!))!;
+
+it('offers scheduled card guidance only for the registered run and session instance', async () => {
+  expect(hasScheduledCardDelivery(host)).toBe(false);
+  await expect(runFeishuCard(card, host)).rejects.toMatchObject({ message: 'CARD_SCOPE_UNAVAILABLE', cause: 'NO_SCHEDULED_FEISHU_TARGET' });
+  const delivery = await begin();
+  try {
+    expect(hasScheduledCardDelivery(host)).toBe(true);
+    expect(hasScheduledCardDelivery({ ...host, sessionInstanceId: 'stale' })).toBe(false);
+    runId = 'another-run';
+    expect(hasScheduledCardDelivery(host)).toBe(false);
+  } finally { delivery.release(); }
+});
 
 it('reads local Feishu status without issuing a token, updating the grant or delivering', async () => {
   expect(await localFeishuDeliveryStatus({ ...schedule, targetSessionId: undefined })).toBeNull();
@@ -302,37 +315,90 @@ it('preserves an unreadable grant file and leaves the scheduled result on the de
 });
 
 
+it.each([false, true])('distinguishes a refused personal group preflight from an earlier unresolved send (replay=%s)', async (replay) => {
+  const appId = 'cli_0123456789abcdef';
+  const refusal = new FeishuApiError({ code: 99991672, httpStatus: 400, msg: 'denied' });
+  const native = vi.fn<FeishuToolTransport['callApi']>().mockRejectedValue(refusal);
+  if (replay) {
+    native.mockResolvedValueOnce({ data: { is_in_chat: true } })
+      .mockResolvedValueOnce({ data: { card_id: 'entity' } })
+      .mockRejectedValueOnce(new Error('CARD_SEND_UNKNOWN'));
+  }
+  personal = true;
+  detach = attachPersonalCards({
+    getBotAppId: () => appId, getCardSetupApp: () => ({ service: 'feishu', appId }),
+    getOwnerOpenId: () => 'owner', getStatus: () => ({ kind: 'connected' }),
+    cardBindingGeneration: () => 'generation', onStatusChange: () => () => {}, onTaskCardAction: () => () => {},
+    callApi: native,
+  } as unknown as FeishuIM, 'personal-test', undefined, id => id === 'task' ? 'g/group' : undefined);
+
+  if (replay) {
+    const first = await begin();
+    try {
+      await expect(runFeishuCard(card, host)).rejects.toThrow('CARD_SEND_UNKNOWN');
+      expect(native).toHaveBeenLastCalledWith(expect.objectContaining({ method: 'POST', path: '/open-apis/im/v1/messages' }));
+      expect(readRunDeliveries()(runId)).toMatchObject({ card: 'UNKNOWN', pending: expect.any(Object) });
+    } finally { first.release(); }
+    native.mockClear();
+  }
+
+  const current = await begin();
+  try {
+    if (replay) {
+      await expect(runFeishuCard(card, host)).rejects.toThrow('CARD_DELIVERY_UNKNOWN');
+      expect(readRunDeliveries()(runId)).toMatchObject({ card: 'UNKNOWN', pending: expect.any(Object) });
+    } else {
+      await expect(runFeishuCard(card, host)).rejects.toMatchObject({ message: 'FEISHU_99991672', service: 'feishu', appId });
+      expect(readRunDeliveries()(runId)).toEqual({ card: 'FEISHU_99991672' });
+      await expect(current.finish('result')).resolves.toContain('99991672');
+    }
+    expect(native).toHaveBeenCalledExactlyOnceWith({ method: 'GET', path: '/open-apis/im/v1/chats/group/members/is_in_chat' });
+  } finally { current.release(); }
+});
+
 it('sends a desktop-bound plan to the personal topic and refuses to widen the target when the anchor disappears', async () => {
   const native = vi.fn<FeishuToolTransport['callApi']>(async args => {
     if (args.path.endsWith('/is_in_chat')) return { data: { is_in_chat: true } };
-    if (args.method === 'GET') return { data: { items: [{ message_id: 'anchor', chat_id: 'group', thread_id: 'topic' }] } };
     if (args.path === '/open-apis/cardkit/v1/cards') return { data: { card_id: 'entity' } };
     return { data: { message_id: 'sent' } };
   });
+  const resolveGroupTopicReplyAnchor = vi.fn<FeishuIM['resolveGroupTopicReplyAnchor']>().mockResolvedValue('om_anchor');
   personal = true;
   registerScheduledOfficial(() => undefined);
   detach = attachPersonalCards({
     getBotAppId: () => 'app', getOwnerOpenId: () => 'owner', getStatus: () => ({ kind: 'connected' }),
     cardBindingGeneration: () => 'generation', onStatusChange: () => () => {}, onTaskCardAction: () => () => {},
-    callApi: native,
-  } as unknown as FeishuIM, 'personal-test', undefined, id => id === 'task' ? 'g/group/topic' : undefined);
+    callApi: native, resolveGroupTopicReplyAnchor,
+  } as unknown as FeishuIM, 'personal-test', undefined, id => id === 'task' ? 'g/oc_group/omt_topic' : undefined);
   expect(await feishuDeliveryPreview(schedule)).toBeNull();
   const current = await begin();
+  const topicCard = { ...card, card: { ...card.card, actions: [{ name: 'ack', label: 'OK', mode: 'repeat' as const }] } };
+  const submit = vi.fn<Parameters<typeof bindFeishuCardInput>[0]>(async () => {});
+  const unbind = bindFeishuCardInput(submit);
   try {
-    await expect(runFeishuCard(card, host)).resolves.toMatchObject({ revision: 1 });
+    const { cardId, revision } = await runFeishuCard(topicCard, host);
+    expect(revision).toBe(1);
     await expect(current.finish('result')).resolves.toBeUndefined();
-  } finally { current.release(); }
+    await expect(receiveTaskCard({
+      cardId, revision, action: 'ack', actorOpenId: 'owner', submissionId: 'click', fields: {},
+    }, row => row.route.conversation === 'g/oc_group/omt_topic' && row.chatId === 'oc_group' && row.messageId === 'sent'))
+      .resolves.toMatchObject({ status: 'accepted' });
+    expect(submit.mock.calls.map(([sessionId]) => sessionId)).toEqual(['task']);
+  } finally { current.release(); unbind(); }
+  expect(resolveGroupTopicReplyAnchor).toHaveBeenCalledExactlyOnceWith('g/oc_group/omt_topic', expect.any(Function));
   const posts = native.mock.calls.map(([call]) => call).filter(call => call.path.endsWith('/reply'));
   expect(posts.map(call => call.data)).toMatchObject([
     { msg_type: 'interactive', reply_in_thread: true },
   ]);
-  expect(posts.every(call => call.path === '/open-apis/im/v1/messages/anchor/reply')).toBe(true);
+  expect(posts.every(call => call.path === '/open-apis/im/v1/messages/om_anchor/reply')).toBe(true);
   runId = 'another';
-  native.mockClear().mockResolvedValue({ data: { items: [] } });
+  native.mockClear();
+  resolveGroupTopicReplyAnchor.mockResolvedValue(undefined);
   const missing = await begin();
   try {
-    await expect(runFeishuCard(card, host)).rejects.toThrow('BOUND_SCOPE_UNAVAILABLE');
-    expect(await missing.finish('fallback')).toContain('没有发到飞书');
+    await expect(runFeishuCard(card, host)).rejects.toThrow('CARD_SCHEDULE_TOPIC_UNAVAILABLE');
+    expect(await missing.finish('fallback')).toContain('原飞书对话已不可用');
+    expect(readRunDeliveries()(runId)).toEqual({ card: 'BOUND_SCOPE_UNAVAILABLE' });
   } finally { missing.release(); }
-  expect(native.mock.calls.every(([call]) => call.method === 'GET')).toBe(true);
+  expect(native).toHaveBeenCalledExactlyOnceWith({ method: 'GET', path: '/open-apis/im/v1/chats/oc_group/members/is_in_chat' });
 });
