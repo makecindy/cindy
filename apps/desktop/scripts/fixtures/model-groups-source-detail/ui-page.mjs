@@ -24,10 +24,54 @@ export default {
     'source-task-model-filter': { about: 'The shared task dialog filters by the model used next and hides the filter for a single model', data: { mode: 'source-task-model-filter' } },
     credits: { about: 'Exhausted subscription accounts with and without credits authorization', data: { mode: 'credits' } },
     'credits-quota-ready': { about: 'Credits authorization does not displace an account with subscription quota', data: { mode: 'credits', firstAccountHasQuota: true } },
+    'alignment-preview': { about: 'Alignment entry and confirmation with move reasons', data: { mode: 'alignment' } },
+    'alignment-blocked': { about: 'Alignment cannot move enough tasks', data: { mode: 'alignment', alignmentState: 'blocked' } },
+    'alignment-pending': { about: 'Apply and undo a pending alignment', data: { mode: 'alignment', alignmentState: 'pending' } },
     'mixed-tier': { about: 'Mixed billing defaults to primary and the user can select any of the three tiers', data: { mode: 'mixed-tier' } },
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.case.startsWith('alignment-')) {
+      const entry = page.locator('[data-model-group-alignment-entry]');
+      if (ui.case === 'alignment-blocked') {
+        await page.waitForFunction(() => window.alignmentFixtureReady);
+        assert.equal(await entry.count(), 0);
+        return;
+      }
+      await entry.waitFor();
+      assert.equal(await entry.textContent(), await ui.t('modelGroups.alignment.entry', { count: 3 }));
+      if (ui.case === 'alignment-preview') await ui.capture('entry');
+      await entry.click();
+      const dialog = page.getByRole('dialog');
+      await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.title', { count: 3 }) }).waitFor();
+      await dialog.getByText(await ui.t('modelGroups.alignment.applyDescription'), { exact: true }).waitFor();
+      const planned = dialog.locator('[data-provider-task-planned-target]');
+      assert.equal(await planned.count(), 3);
+      assert.equal(await dialog.locator('[data-provider-task-next-turn]').count(), 0);
+      assert.equal(await planned.filter({ hasText: 'GPT-6.2-Sol' }).count(), 3);
+      assert.equal(await dialog.getByText(/目标 2|目标 6/).count(), 0);
+      if (ui.case === 'alignment-pending') {
+        await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.apply') }).click();
+        const pending = page.locator('[data-model-group-alignment-entry="pending"]');
+        await pending.waitFor();
+        await ui.capture('pending-entry');
+        await pending.click();
+        await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.pendingTitle') }).waitFor();
+        assert.equal(await dialog.locator('[data-provider-task-next-turn]').count(), 3);
+        assert.equal(await planned.count(), 0);
+        await ui.capture('pending');
+        await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.undo') }).click();
+        await page.locator('[data-model-group-alignment-entry="proposed"]').waitFor();
+      } else {
+        assert.equal(await dialog.getByText('检查跨端消息').count(), 0);
+        await dialog.locator('button[aria-expanded=false]').click();
+        await dialog.getByText('检查跨端消息').waitFor();
+        await dialog.locator('button[aria-expanded=true]').click();
+        await ui.capture('confirmation');
+      }
+      return;
+    }
+
     if (ui.case === 'credits-quota-ready') {
       const label = await ui.t('modelGroups.settings.allowCredits');
       const checkbox = page.locator('[data-source-route-member="1"]').getByRole('checkbox', { name: label });

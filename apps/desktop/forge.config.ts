@@ -25,7 +25,7 @@ import { prunePackagedRuntime, prunePackagedMigrationSnapshots } from './forge-p
 import { copyRuntimeDependencyTrees as copyRuntimeTrees } from './forge-runtime-deps';
 import { packagedResourcesPath, stagePackagedThirdPartyNotices } from './forge-third-party-notices';
 import { stageMacPermissionLocales } from './forge-mac-locales';
-import { stageRemoteDaemonExtraResource } from './forge-remote-daemon';
+import { refreshWindowsDaemonDigest, stageRemoteDaemonExtraResource } from './forge-remote-daemon';
 import {
   signOneWindowsPeWithExternalCommand,
   signPackagedWindowsBinaries,
@@ -786,16 +786,20 @@ function buildSwiftHelperForForgeArch(
 
 function buildLinuxVoiceInputHelper(platform: ForgePlatform): void {
   const destDir = path.join(__dirname, 'resources', 'tools', 'voice-input');
-  const dest = path.join(destDir, 'linux-x11-text-insertion.py');
+  const scripts = ['linux-x11-text-insertion.py', 'linux-x11-function-key-listener.py'];
   if (platform !== 'linux') {
-    fs.rmSync(dest, { force: true });
+    for (const script of scripts) {
+      fs.rmSync(path.join(destDir, script), { force: true });
+    }
     return;
   }
   fs.mkdirSync(destDir, { recursive: true });
-  fs.copyFileSync(
-    path.join(__dirname, 'native', 'voice-input', 'linux-x11-text-insertion.py'),
-    dest,
-  );
+  for (const script of scripts) {
+    fs.copyFileSync(
+      path.join(__dirname, 'native', 'voice-input', script),
+      path.join(destDir, script),
+    );
+  }
 }
 
 function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void {
@@ -1930,6 +1934,9 @@ const config: ForgeConfig = {
             executableName: CINDY_EXE,
             platform: opts.platform,
           });
+          if (opts.platform === 'win32' && REMOTE_DAEMON_RESOURCE) {
+            await refreshWindowsDaemonDigest(buildPath);
+          }
           applyMacPackagedDisplayName(buildPath, opts.platform);
           await applyMacUniqueExecutableUuid(buildPath, opts.platform);
           installMacAgentActivityExtension(buildPath, opts.platform, opts.arch);
