@@ -3112,4 +3112,67 @@ describe('Provider Agent-Net peer redial window', () => {
     await act(async () => render());
     expect(context.getPresenceSnapshots?.()).toEqual([]);
   });
+
+  it('fast-fails non-probe openLink with DEVICE_UNRESPONSIVE while an unresponsive probe openLink is in flight', async () => {
+    const client = transport.clients[0]!;
+    const peerId = 'stale-peer';
+    try {
+      await act(async () => {
+        client.presenceChanged({
+          deviceId: peerId,
+          deviceName: 'Stale Peer',
+          platform: 'darwin',
+          app: 'cindy',
+          appVersion: '0.1.300',
+          online: false,
+          remoteControlEnabled: true,
+          busy: false,
+          lastSeenAt: 1000,
+        });
+      });
+      await act(async () => {
+        for (let i = 0; i < 3; i += 1) {
+          const slot = acquireDeviceSendSlot(peerId);
+          settleDeviceSend(peerId, slot, 'timeout');
+        }
+      });
+      expect(unresponsiveDevicesStore.has(peerId)).toBe(true);
+
+      const probeGate = deferredAccept();
+      client.openLink.mockImplementationOnce(() => probeGate.promise);
+      client.invoke.mockResolvedValue({ ok: true, result: [] });
+
+      await act(async () => {
+        client.presenceChanged({
+          deviceId: peerId,
+          deviceName: 'Stale Peer',
+          platform: 'darwin',
+          app: 'cindy',
+          appVersion: '0.1.300',
+          online: true,
+          remoteControlEnabled: true,
+          busy: false,
+          lastSeenAt: 2000,
+        });
+      });
+      expect(client.openLink).toHaveBeenCalledTimes(1);
+
+      let callerError: unknown;
+      await act(async () => {
+        callerError = await context.openLink(peerId).catch((error) => error);
+      });
+      expect(callerError).toMatchObject({ code: 'DEVICE_UNRESPONSIVE' });
+      expect(client.openLink).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        probeGate.resolve(accepted());
+        for (let i = 0; i < 5; i += 1) await Promise.resolve();
+      });
+      expect(unresponsiveDevicesStore.has(peerId)).toBe(false);
+    } finally {
+      await act(async () => {
+        resetDeviceResponsivenessTracking();
+      });
+    }
+  });
 });
