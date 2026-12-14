@@ -63,16 +63,29 @@ vi.mock("expo-file-system/legacy", () => ({
   deleteAsync: vi.fn(async () => undefined),
   EncodingType: { Base64: "base64" },
 }));
+type Layout = (event: { nativeEvent: { layout: { y: number } } }) => void;
+const layouts = new WeakMap<Element, Layout>();
+const scrollTo = vi.fn();
+const layoutAt = (element: Element, y: number) =>
+  act(() => layouts.get(element)!({ nativeEvent: { layout: { y } } }));
+
 vi.mock("react-native", async () => {
-  const { createElement } = await import("react");
-  const box = ({ children, testID }: { children?: ReactNode; testID?: string }) =>
-    createElement("div", { "data-testid": testID }, children);
+  const { createElement, useImperativeHandle } = await import("react");
+  type BoxProps = { children?: ReactNode; testID?: string; onLayout?: Layout };
+  const box = ({ children, testID, onLayout }: BoxProps) =>
+    createElement("div", {
+      "data-testid": testID,
+      ref: (node: HTMLDivElement | null) => { if (node && onLayout) layouts.set(node, onLayout); },
+    }, children);
   return {
     View: box,
     Text: box,
     Image: () => null,
     useWindowDimensions: () => ({ width: 390, height: 844 }),
-    ScrollView: box,
+    ScrollView: forwardRef<{ scrollTo: typeof scrollTo }, BoxProps>((props, ref) => {
+      useImperativeHandle(ref, () => ({ scrollTo }));
+      return box(props);
+    }),
     KeyboardAvoidingView: box,
     Keyboard: { addListener: () => ({ remove() {} }) },
     Modal: ({ visible, children }: { visible: boolean; children?: ReactNode }) => (visible ? box({ children }) : null),
@@ -90,13 +103,15 @@ vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ t
 vi.mock("lucide-react-native", () => ({ AppWindow: () => null, Globe: () => null, Lock: () => null, QrCode: () => null, SquareTerminal: () => null }));
 vi.mock("@/components/AppText", async () => {
   const { createElement } = await import("react");
-  type Props = { accessibilityLabel: string; value: string; onChangeText(v: string): void; onSubmitEditing?(): void };
+  type Props = { accessibilityLabel: string; value: string; onChangeText(v: string): void; onSubmitEditing?(): void; onFocus?(): void; onBlur?(): void };
   return {
     Text: (await import("react-native")).Text,
     TextInput: forwardRef<HTMLInputElement, Props>((props, ref) =>
       createElement("input", {
         ref,
         "aria-label": props.accessibilityLabel,
+        onFocus: props.onFocus,
+        onBlur: props.onBlur,
         value: props.value,
         onChange: (e: { target: { value: string } }) => props.onChangeText(e.target.value),
         onKeyDown: (e: { key: string }) => e.key === "Enter" && props.onSubmitEditing?.(),
@@ -121,7 +136,7 @@ vi.mock("@/theme", () => ({
   radius: {},
   iconSize: {},
   iconStroke: {},
-  spacing: {},
+  spacing: { sm: 8 },
 }));
 vi.mock("@/inputHandoff/inputHandoffStyles", () => ({ makeInputHandoffStyles: () => ({}) }));
 vi.mock("@/inputHandoff/InputHandoffPictureStep", () => ({
@@ -148,6 +163,7 @@ afterEach(() => {
   platform = "android";
   for (const fn of [push, openURL, setStringAsync, submit, shareAsync, writeAsStringAsync, openPicture]) fn.mockClear();
   answers.length = 0;
+  scrollTo.mockClear();
 });
 
 const qrLink = "https://login.example.com/qr?token=abc";
@@ -226,6 +242,59 @@ it("shows a strip with where to fill and opens the form only when asked", async 
 
   await press(container, "interaction.inputHandoff.action.skip");
   expect(onDecision).toHaveBeenCalledWith({ kind: "input_handoff", action: "cancel", expectedRevision: 2 });
+});
+
+it("tracks the next focused Android field as the sheet and earlier rows reflow in split screen", async () => {
+  const { container } = mount(step());
+  await press(container, "interaction.inputHandoff.action.fill");
+  const [first, next] = Array.from(container.querySelectorAll("input"));
+  const stack = next.parentElement!.parentElement!;
+  layoutAt(stack, 84);
+  layoutAt(first.parentElement!, 0);
+  layoutAt(next.parentElement!, 70);
+  act(() => first.focus());
+  expect(scrollTo).toHaveBeenLastCalledWith({ y: 76, animated: false });
+  act(() => { first.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  expect(document.activeElement).toBe(next);
+  expect(scrollTo).toHaveBeenLastCalledWith({ y: 146, animated: false });
+
+  layoutAt(stack.parentElement!, 0);
+  layoutAt(stack, 128);
+  expect(scrollTo).toHaveBeenLastCalledWith({ y: 190, animated: false });
+  layoutAt(next.parentElement!, 134);
+  expect(scrollTo).toHaveBeenLastCalledWith({ y: 254, animated: false });
+  scrollTo.mockClear();
+  layoutAt(first.parentElement!, 24);
+  layoutAt(next.parentElement!, 134);
+  layoutAt(stack, 128);
+  expect(scrollTo).not.toHaveBeenCalled();
+  layoutAt(stack.parentElement!, 0);
+  expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ y: 254, animated: false });
+  scrollTo.mockClear();
+  act(() => next.blur());
+  layoutAt(stack, 84);
+  layoutAt(next.parentElement!, 70);
+  layoutAt(stack.parentElement!, 0);
+  expect(scrollTo).not.toHaveBeenCalled();
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it("waits for Android field geometry and discards the previous step's scroll target", async () => {
+  const { container, render } = mount(step());
+  await press(container, "interaction.inputHandoff.action.fill");
+  const field = container.querySelector("input")!;
+  const stack = field.parentElement!.parentElement!;
+  act(() => field.focus());
+  layoutAt(field.parentElement!, 0);
+  expect(scrollTo).not.toHaveBeenCalled();
+  layoutAt(stack, 124);
+  expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ y: 116, animated: false });
+  scrollTo.mockClear();
+  render(step({ revision: 3, stepNumber: 2, controls: [{ id: "c2", kind: "text", label: "City", contentType: "text" }] }));
+  const next = container.querySelector("input")!;
+  expect(next).not.toBe(field);
+  layoutAt(next.parentElement!.parentElement!.parentElement!, 0);
+  expect(scrollTo).not.toHaveBeenCalled();
 });
 
 it("closes the sheet without cancelling, and comes back by itself for the next screen", async () => {
