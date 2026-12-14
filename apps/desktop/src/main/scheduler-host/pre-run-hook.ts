@@ -4,8 +4,8 @@ import { constants } from 'node:fs';
 import { access, readdir, stat } from 'node:fs/promises';
 import { MAX_NEXT_CHECK_AHEAD_MS, type PreRunHookRunResult, type ScheduleWebhookEvent } from '@cindy/maker-scheduler';
 import { capAppend as capAppendBase, killProcessTree } from './proc-util';
-import { isCwdIndependentPrGateCommand } from './hookCommandCore.js';
 import { parseCindyNodeScriptPath, PRE_RUN_HOOK_SKIP_EXIT_CODE } from './pre-run-hook-protocol.js';
+import { isCwdIndependentPrGateCommand } from './hookCommandCore.js';
 import { readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 import { deviceName } from '../device-link/deviceName.js';
 import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
@@ -93,11 +93,13 @@ function parseSemverTuple(name: string): [number, number, number] {
   return m ? [Number(m[1]) || 0, Number(m[2]) || 0, Number(m[3]) || 0] : [0, 0, 0];
 }
 
-function localAccountHome(): string | undefined {
+function localAccountHome(envHome: string | undefined): string | undefined {
+  if (envHome && (!path.isAbsolute(envHome) || envHome.includes(path.delimiter))) return undefined;
   try {
     const home = os.userInfo().homedir;
     if (path.isAbsolute(home) && home === path.resolve(home) && home !== '/' && !home.includes(path.delimiter)) return home;
   } catch {
+    // Account lookup can fail. Never substitute a hook-provided HOME for the account directory.
   }
   return undefined;
 }
@@ -143,7 +145,7 @@ export async function legacyNodeExecutable(
 
 export async function resolveHookNodeEnv(
   env: NodeJS.ProcessEnv,
-  options?: { command?: string; legacy?: boolean; webhookHealthy?: boolean; fallbackDirs?: readonly string[]; skipCache?: boolean },
+  options?: { legacy?: boolean; webhookHealthy?: boolean; prGate?: boolean; fallbackDirs?: readonly string[]; skipCache?: boolean },
 ): Promise<{ env: NodeJS.ProcessEnv; executable?: string }> {
   const pathKey = Object.prototype.hasOwnProperty.call(env, 'PATH')
     ? 'PATH'
@@ -169,9 +171,9 @@ export async function resolveHookNodeEnv(
       nodePathLookupCache.set(pathVal, { executable: fromPath, checkedAt: now });
     }
   }
-  const prGate = process.platform !== 'win32' && !options?.legacy && options?.command
-    && isCwdIndependentPrGateCommand(options.command, env);
-  const prHome = prGate ? localAccountHome() : undefined;
+  const prGate = options?.prGate && process.platform !== 'win32';
+  const prHome = prGate ? localAccountHome(env.HOME) : undefined;
+  const localRoot = prHome && path.join(prHome, '.local');
   let executable = fromPath;
   let augmentedPath: string | undefined;
   if (!executable) {
@@ -180,27 +182,24 @@ export async function resolveHookNodeEnv(
     } else {
       const fallbacks = options?.fallbackDirs ?? await defaultFallbackNodeDirs(prGate ? prHome : env.HOME || os.homedir());
       executable = await findExecutableInDirs(fallbacks, NODE_BINARY_NAME);
-      if (!executable && prHome) {
-        executable = await findExecutableInDirs([
-          path.join(prHome, '.local', 'node', 'bin'),
-          path.join(prHome, '.local', 'bin'),
-        ], NODE_BINARY_NAME);
-      }
+    }
+    if (!executable && localRoot) {
+      executable = await findExecutableInDirs([path.join(localRoot, 'node', 'bin'), path.join(localRoot, 'bin')], NODE_BINARY_NAME);
     }
     if (executable) {
       const dir = path.dirname(executable);
       augmentedPath = pathVal ? `${pathVal}${path.delimiter}${dir}` : dir;
     }
   }
-  if (prHome && executable) {
-    const bin = path.join(prHome, '.local', 'bin');
-    const currentPath = augmentedPath ?? pathVal;
-    if (await isExecutableFile(path.join(bin, 'gh')) && !await findExecutableInDirs(currentPath.split(path.delimiter), 'gh')) {
-      augmentedPath = currentPath ? `${currentPath}${path.delimiter}${bin}` : bin;
-    }
-  }
   if (options?.legacy && !executable && !process.versions.electron) {
     executable = process.execPath;
+  }
+  if (localRoot && executable) {
+    const bin = path.join(localRoot, 'bin');
+    const current = augmentedPath ?? pathVal;
+    if (await isExecutableFile(path.join(bin, 'gh')) && !(await findExecutableInDirs(current.split(path.delimiter), 'gh'))) {
+      augmentedPath = current ? `${current}${path.delimiter}${bin}` : bin;
+    }
   }
   const needsCopy = Boolean(augmentedPath || (options?.legacy && executable) || options?.webhookHealthy);
   if (!needsCopy) return { env, executable };
@@ -736,7 +735,8 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     if (nodeScript) {
       start({ env });
     } else {
-      void resolveHookNodeEnv(env, { command: input.command, legacy, webhookHealthy }).then(
+      const prGate = isCwdIndependentPrGateCommand(input.command, env);
+      void resolveHookNodeEnv(env, { legacy, webhookHealthy, prGate }).then(
         start,
         error => settle({ exitCode: null, spawnError: String(error) }),
       );

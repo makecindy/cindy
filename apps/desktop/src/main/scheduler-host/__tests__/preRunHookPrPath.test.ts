@@ -120,6 +120,17 @@ describe('PR gate tool lookup', () => {
       expect((await run()).exitCode).toBe(127);
     });
 
+    it('does not use a caller-provided gh when the account is unavailable', async () => {
+      const callerBin = path.join(env.HOME!, '.local', 'bin');
+      mkdirSync(callerBin, { recursive: true });
+      installGh(callerBin);
+      installNode();
+      env.PATH = nodeBin;
+      env.QUERY = '1';
+      vi.mocked(os.userInfo).mockImplementation(() => { throw new Error('no account'); });
+      expect(await run()).toMatchObject({ decision: 'block', exitCode: 1 });
+    });
+
     it('ignores caller HOME, unsafe account paths and non-executables', async () => {
       installNode(path.join(env.HOME!, '.local', 'node', 'bin'));
       installNode(path.join(env.HOME!, '.volta', 'bin'));
