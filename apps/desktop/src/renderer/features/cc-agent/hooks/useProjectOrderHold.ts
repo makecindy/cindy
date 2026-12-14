@@ -35,7 +35,7 @@ function shouldRelease(
   if (scope !== hold.scope) return true;
   if (projectKey !== undefined && (!projectKey || comparisonKey(projectKey) !== comparisonKey(hold.targetProjectKey))) return true;
   return entries.some(entry => getMainListEntrySessions(entry).some(row =>
-    !hold.rows.has(sessionRowKey(row)) && sessionCreatedMs(row) > hold.heldAt,
+    !hold.rows.has(sessionRowKey(row)) && (row.deviceLinkDeviceId || sessionCreatedMs(row) > hold.heldAt),
   ));
 }
 
@@ -53,7 +53,7 @@ export function useProjectOrderHold(
   const [hold, setHold] = useState<ProjectOrderHold | null>(null);
   const released = useMemo(() => {
     if (!hold) return false;
-    const projectKey = viewedRowKey ? viewedProjectKey(entries, sessions, viewedRowKey) ?? undefined : undefined;
+    const projectKey = viewedRowKey ? viewedProjectKey(entries, sessions, viewedRowKey) : undefined;
     return shouldRelease(hold, projectKey, comparisonKey, scope, entries);
   }, [entries, sessions, hold, scope, viewedRowKey, comparisonKey]);
   if (released) setHold(null);

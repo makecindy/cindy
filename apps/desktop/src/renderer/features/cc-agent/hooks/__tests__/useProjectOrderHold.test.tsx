@@ -163,6 +163,30 @@ describe('useProjectOrderHold', () => {
     expect(result.current).toBe(archived.entries);
   });
 
+  it('releases when an unresolved viewed session resolves without a project', () => {
+    const { result, rerender } = mount();
+    act(() => { holdProjectOrderForArchive(':latest'); });
+    const pending = { ...archived, viewed: 'free' };
+    rerender(pending);
+    expect(result.current).toEqual([older, dialogue, b]);
+    rerender({ ...pending, sessions: [{ id: 'free', workingDir: null }] as Session[] });
+    expect(result.current).toBe(archived.entries);
+  });
+
+  it('releases for a new linked-device row even when its clock is behind', () => {
+    const heldAt = Date.UTC(2026, 0, 1);
+    vi.spyOn(Date, 'now').mockReturnValue(heldAt);
+    const remote = project('device:remote:/repo', 'existing');
+    const { result, rerender } = mount({ ...initialProps, entries: [a, remote] });
+    act(() => { holdProjectOrderForArchive(':latest'); });
+    rerender({ ...archived, entries: [remote, older] });
+    expect(result.current).toEqual([older, remote]);
+    const updated = project('device:remote:/repo', 'existing', { id: 'created', createdAt: new Date(heldAt - 60000).toISOString() });
+    const entries = [updated, older];
+    rerender({ ...archived, entries });
+    expect(result.current).toBe(entries);
+  });
+
   it('keeps vacancy backfills held until a session created after the archive appears', () => {
     const heldAt = Date.UTC(2026, 0, 1);
     vi.spyOn(Date, 'now').mockReturnValue(heldAt);
