@@ -25035,7 +25035,6 @@
       "set": "Objectif défini : travail en cours",
       "cleared": "Objectif effacé"
     },
-    "wakeByMessage": "Ce client ne peut pas réveiller l’objectif directement. Envoyez un message pour continuer.",
     "wake": "Réveiller l'objectif",
     "networkResumeNotice": "Réseau rétabli — reprise de l’objectif"
   },

@@ -25035,7 +25035,6 @@
       "set": "Meta definida — trabalhando para alcançá-la",
       "cleared": "Meta removida"
     },
-    "wakeByMessage": "Este cliente não pode acordar a meta diretamente. Envie uma mensagem para continuar.",
     "wake": "Acordar meta",
     "networkResumeNotice": "Rede restabelecida — retomando o objetivo"
   },
