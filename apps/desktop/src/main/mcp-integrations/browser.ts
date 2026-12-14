@@ -78,6 +78,7 @@ import type { createUserRecipeWriter, WriteUserRecipeResult } from '../browser-r
 
 export interface BrowserRuntimePorts {
   tempDir(): string;
+  deviceName(): string;
   managedLaunch?: Pick<ManagedBrowserConfigOptions, 'cdpPort' | 'executablePath' | 'headless' | 'useMockKeychain'>;
   settings: ReturnType<typeof createBrowserBackendSettingsStore>;
   recipes: ReturnType<typeof createUserRecipeLoader> & ReturnType<typeof createUserRecipeWriter>;
@@ -349,6 +350,7 @@ function createUserBrowserBackend(): UserBrowserBackend {
     getPageControl: () => userBrowserPageControlProvider(),
     getLauncher: control => createUserBrowserLauncher(control.bridge),
     getUnavailableReason: () => userBrowserUnavailableReason?.() ?? 'plugin-missing',
+    getDeviceName: () => ports.deviceName(),
     resolveUploadRoots: async (sessionId) => [
       artifactSessionRoot(nodePath.join(app.getPath('temp'), 'cindy-browser-artifacts'), sessionId),
       ...(await resolveSessionUploadRoots(sessionId)),

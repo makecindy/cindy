@@ -21,14 +21,23 @@ async function writeBundleFixture(root: string, includeNative = true) {
   await fs.mkdir(native, { recursive: true });
   await fs.writeFile(path.join(sourceDir, 'daemon.mjs'), '// v0.2.0\n');
   await fs.writeFile(path.join(sourceDir, 'version.json'), JSON.stringify({ version, ...target }));
+  await fs.writeFile(path.join(sourceDir, 'core.wasm'), 'wasm');
   if (includeNative) {
     const media = process.platform === 'win32' ? 'cindy-remote-media.exe' : 'cindy-remote-media';
     const capture = process.platform === 'win32' ? 'cindy-windows-desktop-input.exe'
       : process.platform === 'darwin' ? 'cindy-macos-h264-capture' : 'cindy-linux-desktop-capture';
+    await fs.writeFile(path.join(native, process.platform === 'win32' ? 'node.exe' : 'node'), 'runtime');
     await fs.writeFile(path.join(native, media), 'media');
     await fs.writeFile(path.join(native, capture), 'capture');
     if (process.platform === 'darwin') {
       await fs.writeFile(path.join(native, 'cindy-macos-desktop-input'), 'input');
+      await fs.writeFile(path.join(native, 'cindy-recovery-key'), 'key');
+      await fs.writeFile(path.join(native, 'cindy-remote-desktop-menu'), 'menu');
+      const contents = path.join(sourceDir, 'CindyRemoteDaemon.app/Contents');
+      await fs.mkdir(path.join(contents, 'MacOS'), { recursive: true });
+      await fs.writeFile(path.join(contents, 'MacOS/CindyRemoteDaemon'), 'launcher');
+      await fs.cp(native, path.join(contents, 'Resources/tools/remote-desktop'), { recursive: true });
+      await fs.writeFile(path.join(contents, 'Resources/core.wasm'), 'wasm');
     }
   }
   const sha256 = await computeDirectorySha256(sourceDir);

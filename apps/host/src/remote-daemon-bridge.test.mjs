@@ -13,6 +13,7 @@ import {
 } from '@cindy/device-link';
 import { RemoteDaemonServer } from '../../remote-daemon/src/edge/daemonServer.ts';
 import { RemoteDaemonEdgeManager } from '../../remote-daemon/src/edge/edgeManager.ts';
+import { createHostEdgeRetirement } from './agent/remote-daemon-revocation.ts';
 import { attachHostToRemoteDaemon } from './remote-daemon-bridge.ts';
 
 test('attachHostToRemoteDaemon advertises capabilities, tracks inbound links, and delivers guarded pushes', async () => {
@@ -174,7 +175,10 @@ test('legacy welcome revokes the delegated relay before the next owner and on im
   daemon.attachEdgeManager(new RemoteDaemonEdgeManager({ daemon }));
   const send = daemon.sendToUpstream.bind(daemon);
   daemon.sendToUpstream = (message) => {
-    if (message.type === 'welcome') delete message.revokeScope;
+    if (message.type === 'welcome') {
+      delete message.revokeScope;
+      delete message.durableRevocation;
+    }
     send(message);
   };
   const events = new EventEmitter();
@@ -209,11 +213,13 @@ test('legacy welcome revokes the delegated relay before the next owner and on im
     const a = await connect('owner-a');
     const closedA = once(a, 'close', { signal: AbortSignal.timeout(4000) });
     const unconfirmed = { status: 'failed', reason: 'unconfirmed' };
-    assert.deepEqual(await host.revokeEdgeAndWait('account-switch'), unconfirmed);
+    assert.deepEqual(await host.client.revokeEdgeAndWait('account-switch', { receipt: true }), unconfirmed);
     const [b] = await Promise.all([connect('owner-b'), closedA]);
     const closedB = once(b, 'close', { signal: AbortSignal.timeout(4000) });
-    assert.deepEqual(await host.revokeEdgeAndWait('logout'), unconfirmed);
-    host.dispose();
+    const warnings = [];
+    const retirement = createHostEdgeRetirement(rootDir, message => warnings.push(message));
+    assert.deepEqual(await retirement.retire(host, 'logout'), unconfirmed);
+    assert.deepEqual(warnings, ['Remote daemon revocation failed/unconfirmed']);
     await closedB;
     assert.equal(daemon.getStatus().deviceLinkConnected, false);
     assert.equal(daemon.getStatus().edgeAuthMode, null);
@@ -329,7 +335,7 @@ test('attachHostToRemoteDaemon attaches as host upstream, syncs/revokes edge con
     const biz2 = await daemon.routeInboundInvoke('viewer-1', 'maker:list-active', []);
     assert.deepEqual(biz2, { host: '2.1.0', channel: 'maker:list-active' });
 
-    assert.deepEqual(await hostV2.revokeEdgeAndWait('logout'), { status: 'confirmed' });
+    assert.deepEqual(await hostV2.client.revokeEdgeAndWait('logout', { receipt: true }), { status: 'confirmed' });
     assert.equal(daemon.getStatus().deviceLinkConnected, false);
     assert.equal(daemon.remoteDesktop.hasActiveSession(), false);
     assert.equal(disconnectCount, 0);
@@ -436,6 +442,22 @@ async function revocationFixture(t) {
 }
 
 const absent = (file) => fs.stat(file).then(() => assert.fail(`${file} should not exist`), (error) => assert.equal(error.code, 'ENOENT'));
+
+test('a durable welcome missing its scope never sends an unscoped revoke for logout or reconciliation', async t => {
+  const f = await revocationFixture(t);
+  const { daemon } = await f.boot();
+  const send = daemon.sendToUpstream.bind(daemon);
+  daemon.sendToUpstream = message => {
+    if (message.type === 'welcome') delete message.revokeScope;
+    send(message);
+  };
+  const { client } = await f.attach();
+  const revoke = t.mock.method(client, 'revokeEdge');
+  const unconfirmed = { status: 'failed', reason: 'unconfirmed' };
+  assert.deepEqual(await client.reconcileEdgeRevocation('a'.repeat(64)), unconfirmed);
+  assert.deepEqual(await client.revokeEdgeAndWait('logout', { receipt: true }), unconfirmed);
+  assert.equal(revoke.mock.callCount(), 0);
+});
 
 test('Host logout revocation is confirmed only on the current connection, survives a lost reply, and is never confused with an upgrade', async (t) => {
   const f = await revocationFixture(t);
