@@ -54,6 +54,14 @@ interface FeishuBotCache {
   lifecycleAnnouncement: boolean;
 }
 let cachedState: FeishuBotCache | null = null;
+const cacheListeners = new Set<(next: FeishuBotCache) => void>();
+
+function publishCachedState(next: FeishuBotCache): void {
+  cachedState = next;
+  for (const listener of cacheListeners) {
+    listener(next);
+  }
+}
 
 export function useFeishuBot(): UseFeishuBotReturn {
   const { t } = useTranslation();
@@ -90,7 +98,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
     ownerOpenId: string | null;
   } | null>(null);
 
-  const reloadState = useCallback(async (): Promise<FeishuBotStatus | undefined> => {
+  const reloadState = useCallback(async (broadcast = false): Promise<FeishuBotStatus | undefined> => {
     const reloadRequestVersion = ++reloadRequestVersionRef.current;
     const statusPushVersion = statusPushVersionRef.current;
     try {
@@ -118,7 +126,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
       if (state.appSecret) {
         setAppSecret(state.appSecret);
       }
-      cachedState = {
+      const nextCache: FeishuBotCache = {
         service: nextService,
         appId: nextAppId || cachedState?.appId || '',
         appSecret: nextAppSecret || cachedState?.appSecret || '',
@@ -128,6 +136,11 @@ export function useFeishuBot(): UseFeishuBotReturn {
         ownerOpenId: nextOwnerOpenId,
         lifecycleAnnouncement: state.lifecycleAnnouncement,
       };
+      if (broadcast) {
+        publishCachedState(nextCache);
+      } else {
+        cachedState = nextCache;
+      }
       return nextStatus;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -135,6 +148,21 @@ export function useFeishuBot(): UseFeishuBotReturn {
     } finally {
       setHasLoadedState(true);
     }
+  }, []);
+
+  useEffect(() => {
+    const syncFromCache = (next: FeishuBotCache) => {
+      setStatus(next.status);
+      setServiceState(next.service);
+      setHasSavedCreds(next.hasSavedCreds);
+      setOwnerOpenId(next.ownerOpenId);
+      setErrorMessage(next.errorMessage);
+      setLifecycleAnnouncementState(next.lifecycleAnnouncement);
+    };
+    cacheListeners.add(syncFromCache);
+    return () => {
+      cacheListeners.delete(syncFromCache);
+    };
   }, []);
 
   useEffect(() => {
@@ -222,14 +250,14 @@ export function useFeishuBot(): UseFeishuBotReturn {
       });
 
       if (verdict !== 'connected') {
-        await reloadState();
+        await reloadState(true);
       }
 
       if (verdict === 'connected') {
         setStatus('connected');
         setHasSavedCreds(true);
         setSaveSuccess(true);
-        cachedState = {
+        publishCachedState({
           service,
           appId: trimmedAppId,
           appSecret: trimmedSecret,
@@ -238,7 +266,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
           hasSavedCreds: true,
           ownerOpenId: cachedState?.ownerOpenId ?? null,
           lifecycleAnnouncement: cachedState?.lifecycleAnnouncement ?? true,
-        };
+        });
         toast.success(t('logic.toasts.feishuBotConnected'));
         if (saveSuccessTimerRef.current) clearTimeout(saveSuccessTimerRef.current);
         saveSuccessTimerRef.current = setTimeout(() => setSaveSuccess(false), 2500);
@@ -277,7 +305,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
       setAppSecret('');
       setStatus('idle');
       setErrorMessage(null);
-      cachedState = {
+      publishCachedState({
         service,
         appId: '',
         appSecret: '',
@@ -286,7 +314,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
         hasSavedCreds: false,
         ownerOpenId: null,
         lifecycleAnnouncement: cachedState?.lifecycleAnnouncement ?? true,
-      };
+      });
       setFeishuNotificationsEnabled(false);
       toast.success(t('logic.toasts.feishuBotCleared'));
     } catch (err) {
@@ -303,7 +331,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
     const pushVersion = statusPushVersionRef.current;
     try {
       const { verdict } = await window.electronAPI.feishuBot.reconnect();
-      const refreshedStatus = await reloadState();
+      const refreshedStatus = await reloadState(true);
       const liveStatus =
         refreshedStatus ??
         (statusPushVersionRef.current !== pushVersion
@@ -312,7 +340,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
       if (!refreshedStatus && statusPushVersionRef.current === pushVersion) {
         setStatus(liveStatus);
         setErrorMessage(null);
-        if (cachedState) cachedState = { ...cachedState, status: liveStatus, errorMessage: null };
+        if (cachedState) publishCachedState({ ...cachedState, status: liveStatus, errorMessage: null });
       }
       if (liveStatus === 'connected') {
         toast.success(t('logic.toasts.feishuBotReconnected'));
@@ -350,7 +378,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
         return;
       }
       setLifecycleAnnouncementState(enabled);
-      if (cachedState) cachedState = { ...cachedState, lifecycleAnnouncement: enabled };
+      if (cachedState) publishCachedState({ ...cachedState, lifecycleAnnouncement: enabled });
     }).catch((err) => {
       if (version !== lifecycleWriteVersionRef.current) return;
       const msg = err instanceof Error ? err.message : String(err);

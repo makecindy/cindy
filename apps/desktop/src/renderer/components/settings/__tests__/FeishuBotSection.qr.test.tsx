@@ -1,15 +1,18 @@
 // @vitest-environment jsdom
+import { useMemo, useState } from 'react';
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as QRCode from 'qrcode';
 
 import { useFeishuBotRegistration } from '@/hooks/useFeishuBotRegistration';
-import { FeishuBotSection, FeishuBotSectionView } from '../FeishuBotSection';
+import { ImBotNavProvider } from '../ImBotPageParts';
+import { FeishuBotSection, FeishuBotSectionView, FeishuBotSettings, useFeishuListStatus } from '../FeishuBotSection';
 
 const translate = (key: string) => key;
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
-  useTranslation: () => ({ t: translate }),
+  useTranslation: () => ({ t: translate, i18n: { exists: () => false, language: 'en' } }),
 }));
 vi.mock('qrcode', () => ({ toDataURL: vi.fn() }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -568,5 +571,76 @@ describe('Feishu bot authorization', () => {
     );
     expect(screen.getByLabelText('settings.feishuBot.appIdLabel')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'settings.feishuBot.qr.switchToQr' })).toBeNull();
+  });
+
+  it('updates parent useFeishuListStatus after manual binding in FeishuBotSettings when returning to the list without remounting', async () => {
+    const { api } = installApi();
+    api.save.mockResolvedValue({ verdict: 'connected' });
+
+    function ParentHarness() {
+      const listStatus = useFeishuListStatus();
+      const [page, setPage] = useState<string | null>(null);
+      const nav = useMemo(
+        () => ({
+          page,
+          open: (next: string) => setPage(next),
+          back: () => setPage(null),
+          openProjects: () => {},
+          companionConnections: [],
+        }),
+        [page],
+      );
+      return (
+        <div>
+          <div data-testid="parent-list-configured">{String(listStatus.configured)}</div>
+          <div data-testid="parent-list-label">{listStatus.labelKey}</div>
+          <div data-testid="current-page">{page ?? 'list'}</div>
+          {page === null ? (
+            <button type="button" onClick={() => setPage('setup')}>
+              open-setup
+            </button>
+          ) : (
+            <ImBotNavProvider value={nav}>
+              <button type="button" onClick={() => setPage(null)}>
+                back-to-list
+              </button>
+              <FeishuBotSettings />
+            </ImBotNavProvider>
+          )}
+        </div>
+      );
+    }
+
+    await act(async () => {
+      render(
+        <MemoryRouter>
+          <ParentHarness />
+        </MemoryRouter>,
+      );
+    });
+    expect(screen.getByTestId('parent-list-configured').textContent).toBe('false');
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'open-setup' }));
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.feishuBot.qr.switchToManual' }));
+    fireEvent.change(screen.getByLabelText('settings.feishuBot.appIdLabel'), {
+      target: { value: 'cli_0123456789abcdef' },
+    });
+    fireEvent.change(screen.getByLabelText('settings.feishuBot.appSecretLabel'), {
+      target: { value: 'sec_manual_secret' },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'settings.feishuBot.bind' }));
+    });
+
+    expect(screen.getByTestId('current-page').textContent).toBe('personal');
+    expect(screen.getByTestId('parent-list-configured').textContent).toBe('true');
+    expect(screen.getByTestId('parent-list-label').textContent).toBe('settings.feishuBot.status.connected');
+
+    fireEvent.click(screen.getByRole('button', { name: 'back-to-list' }));
+    expect(screen.getByTestId('current-page').textContent).toBe('list');
+    expect(screen.getByTestId('parent-list-configured').textContent).toBe('true');
+    expect(screen.getByTestId('parent-list-label').textContent).toBe('settings.feishuBot.status.connected');
   });
 });

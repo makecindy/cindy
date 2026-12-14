@@ -354,4 +354,50 @@ describe('useFeishuBot', () => {
     expect(hook.result.current.appId).toBe('cli_registered');
     expect(hook.result.current.ownerOpenId).toBe('ou_registered_owner');
   });
+
+  it('propagates manual save and clear configured state across sibling mounted hook instances', async () => {
+    const { api } = installFeishuApi();
+    api.getState.mockResolvedValue({
+      status: 'idle',
+      appId: null,
+      appSecret: null,
+      hasSecret: false,
+      ownerOpenId: null,
+      lifecycleAnnouncement: true,
+      service: 'feishu',
+    });
+    api.save.mockResolvedValueOnce({ verdict: 'connected' });
+    api.clear.mockResolvedValueOnce(undefined);
+
+    const listHook = renderHook(() => useFeishuBot());
+    const formHook = renderHook(() => useFeishuBot());
+
+    await waitFor(() => {
+      expect(listHook.result.current.hasLoadedState).toBe(true);
+      expect(formHook.result.current.hasLoadedState).toBe(true);
+    });
+    expect(listHook.result.current.hasSavedCreds).toBe(false);
+
+    act(() => {
+      formHook.result.current.setService('lark');
+      formHook.result.current.setAppId('cli_0123456789abcdef');
+      formHook.result.current.setAppSecret('sec_manual');
+    });
+    await act(async () => {
+      await formHook.result.current.save();
+    });
+
+    expect(formHook.result.current.hasSavedCreds).toBe(true);
+    expect(listHook.result.current.hasSavedCreds).toBe(true);
+    expect(listHook.result.current.status).toBe('connected');
+    expect(listHook.result.current.service).toBe('lark');
+
+    await act(async () => {
+      await formHook.result.current.clear();
+    });
+
+    expect(formHook.result.current.hasSavedCreds).toBe(false);
+    expect(listHook.result.current.hasSavedCreds).toBe(false);
+    expect(listHook.result.current.status).toBe('idle');
+  });
 });
