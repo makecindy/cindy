@@ -86,6 +86,12 @@ export type CompanionProfileRepairRequest = { action: 'read' }
 export type CompanionProfileRepairResult = { ok: true; draft?: CompanionProfileRepairDraft }
   | Extract<CompanionCloudActionResult, { ok: false }>;
 
+export type CompanionDeletionDisposition = 'purge' | 'keep_project';
+
+export interface CompanionDeleteOptions {
+  keepLocalProject?: boolean;
+}
+
 export interface CompanionTakeOverOptions {
   allowMissingProfile?: boolean;
 }

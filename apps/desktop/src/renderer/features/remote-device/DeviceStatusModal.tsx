@@ -50,7 +50,7 @@ import {
 } from '@/features/device-link/cloudComputerEntry';
 import { DeviceIdentityConflictRow, useDeviceIdentityConflict } from '@/features/device-link/DeviceIdentityConflict';
 import { DeviceIcon } from './DeviceIcon';
-import { NetworkProtocolCard } from '@/features/remote-connection-v2/NetworkProtocolCard';
+import { NetworkProtocolCard, networkProtocolErrorMessage } from '@/features/remote-connection-v2/NetworkProtocolCard';
 import { RemoteConnectionV2Section } from '@/features/remote-connection-v2/RemoteConnectionV2Section';
 import { usePeerLinks } from '@/features/remote-connection-v2/usePeerLinks';
 import { useRecentPresence } from '@/features/remote-connection-v2/useRecentPresence';
@@ -104,11 +104,7 @@ export function DeviceStatusModal() {
   useEffect(() => {
     if (!active || location.pathname.startsWith('/settings')) return;
     const report = (event: Event) => {
-      const code = (event as CustomEvent<{ code: string }>).detail?.code;
-      const known = ['NOT_SIGNED_IN', 'SECURE_STORAGE_UNAVAILABLE', 'PORT_IN_USE', 'START_FAILED', 'FAILED'].includes(code)
-        ? code
-        : 'FAILED';
-      toast.error(t(`settings.remoteControl.relay.errors.${known}`));
+      toast.error(networkProtocolErrorMessage(event, t));
     };
     const rejoined = (event: Event) => {
       const result = (event as CustomEvent<{ result: AgentNetSwitchRejoin }>).detail?.result;

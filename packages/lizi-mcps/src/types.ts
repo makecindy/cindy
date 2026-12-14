@@ -116,6 +116,7 @@ export interface FeishuReplyFileScope {
 export interface FeishuBotMcpHostDeps {
   readReplyFileScope?(session: FeishuBotHostSession): FeishuReplyFileScope | null;
   interactiveCard?(input: import('./feishuCardTool.js').FeishuCardToolInput, session: FeishuBotHostSession): Promise<unknown>;
+  hasScheduledCardDelivery?(session: FeishuBotHostSession): boolean;
   readLaneScope?(session: FeishuBotHostSession): FeishuBotLaneScope | null;
   sendFile(
     chatId: string,
@@ -225,6 +226,7 @@ export interface DedicatedScheduleSessionRequest {
   useWorktree?: boolean | 'auto';
   workingDir?: string;
   baseRef?: string;
+  expectedRepo?: string;
   modelGroup?: string;
   modelRoute?: {
     agentKind?: 'claude-code' | 'codex' | 'pi' | 'acp';
@@ -240,7 +242,7 @@ export interface DedicatedScheduleSessionRequest {
 export interface ProvisionedDedicatedScheduleSession {
   sessionId: string;
   title: string | null;
-  worktreeStatus?: 'ready' | 'skipped-non-git';
+  worktreeStatus?: 'ready' | 'skipped-non-git' | 'skipped-repo-mismatch';
   worktreePath?: string | null;
   commit?: () => Promise<void> | void;
   rollback: () => Promise<void>;

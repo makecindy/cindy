@@ -30,6 +30,7 @@ export interface PrFollowWatchDeps {
   autoRunAllowed(): boolean;
   hasCapacity(schedule?: Schedule): boolean;
   isSessionBusy?(sessionId: string): boolean;
+  canPrecheckBusyPrWatch?(schedule: Schedule): Promise<boolean>;
   refreshSiblingOpenPrs?(event: { owner: string; repo: string; mergedNumber: number }): Promise<void>;
   siblingConflictDebounceMs?: number;
   runNow(id: string, trigger: ScheduleRunTrigger, expected: Schedule, observation?: MrRunObservation): Promise<{ runId: string; deferred?: boolean } | null>;
@@ -534,7 +535,10 @@ export class PrFollowWatch {
       if (schedule.webhookTrigger?.source?.preset === 'github-app') continue;
       const retry = () => this.trigger(url, changes, isCurrent, schedule.id, mergedAt, mrRecovery);
       const targetSessionId = schedule.targetSessionId;
-      if (targetSessionId && this.deps.isSessionBusy?.(targetSessionId)) {
+      const busy = targetSessionId && this.deps.isSessionBusy?.(targetSessionId);
+      const canPrecheck = busy && await this.deps.canPrecheckBusyPrWatch?.(schedule);
+      if (!isCurrent() || this.generation !== generation) return;
+      if (busy && !canPrecheck && this.deps.isSessionBusy?.(targetSessionId)) {
         const deferCount = (this.consecutiveDeferrals.get(schedule.id) ?? 0) + 1;
         this.consecutiveDeferrals.set(schedule.id, deferCount);
         this.defer(schedule.id, retry, {

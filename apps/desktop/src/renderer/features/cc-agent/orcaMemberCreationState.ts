@@ -6,12 +6,14 @@ import { refreshWorkerCreationState, revalidateWorkersProjection, type WorkerInf
 
 export type OrcaCreationRosterWorker = Pick<WorkerInfo, 'workerId' | 'sessionId' | 'label' | 'status'>;
 
-export interface OrcaActiveTeamRoster {
+export interface OrcaActiveTeamRoster<Worker extends OrcaCreationRosterWorker = OrcaCreationRosterWorker> {
   teamId: string | null;
-  workers: readonly OrcaCreationRosterWorker[];
+  workers: readonly Worker[];
 }
 
-export interface OrcaActiveTeamCreationState extends OrcaActiveTeamRoster {
+type OrcaCreationStateWorker = OrcaCreationRosterWorker & Partial<Pick<WorkerInfo, 'role' | 'bot'>>;
+
+export interface OrcaActiveTeamCreationState extends OrcaActiveTeamRoster<OrcaCreationStateWorker> {
   hardLimit: number;
 }
 
@@ -25,7 +27,7 @@ function readRoute(leadSessionId: string, expectedDeviceId: string | null | unde
   };
 }
 
-function rosterTeamId(leadSessionId: string, workers: readonly WorkerInfo[]): string | null {
+export function rosterTeamId(leadSessionId: string, workers: readonly WorkerInfo[]): string | null {
   const teamId = workers[0]?.teamId;
   return teamId && workers.every(worker => worker.teamId === teamId && worker.leadSessionId === leadSessionId)
     ? teamId
@@ -69,7 +71,7 @@ export async function readOrcaCreationRoster(
   leadSessionId: string,
   expectedDeviceId?: string | null,
   { confirmEmptyTeam = false }: { confirmEmptyTeam?: boolean } = {},
-): Promise<OrcaActiveTeamRoster | null> {
+): Promise<OrcaActiveTeamRoster<WorkerInfo> | null> {
   const route = readRoute(leadSessionId, expectedDeviceId);
   if (!route) return null;
   try {

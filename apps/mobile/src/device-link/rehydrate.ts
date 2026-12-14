@@ -16,6 +16,7 @@ export interface PresenceTrackedRehydrateStep {
 
 export interface DeviceLinkRehydrateDeps {
   isCancelled?(): boolean;
+  hasTopic?(deviceId: string, topic: Topic): boolean;
   createDeviceSendCohort(deviceId: string): number;
   capturePresenceEpoch(deviceId: string): number;
   captureResponseEvidenceEpoch(deviceId: string): number;
@@ -147,6 +148,7 @@ export async function rehydrateDeviceLinkPeer(
     if (deps.isCancelled?.()) return { linkOpened, transientFailures };
     const sessionId = readSessionTopic(topic);
     if (sessionId) {
+      if (deps.hasTopic && !deps.hasTopic(plan.deviceId, topic)) continue;
       const snapshotResult = await track(
         plan.deviceId,
         deps.capturePresenceEpoch(plan.deviceId),

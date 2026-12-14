@@ -1,4 +1,14 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "A transferência foi registrada. Reinicie o computador uma vez e inicie o serviço em segundo plano do Cindy. Se já reiniciou, envie o código abaixo ao suporte.",
+    "WRITER_UPGRADE_REQUIRED": "Atualize o Cindy e abra-o novamente para usar este perfil.",
+    "HOST_PROFILE_ADOPTED": "Este perfil agora usa o serviço em segundo plano do Cindy. Feche o aplicativo anterior e abra o cliente atualizado do Cindy.",
+    "WRITER_STILL_RUNNING": "Uma versão antiga ou outra instância do Cindy ainda usa este perfil. Encerre-a por completo, inclusive na bandeja do sistema, e tente novamente.",
+    "HANDOVER_UNVERIFIED": "O Cindy não conseguiu verificar a pasta do perfil ou o serviço em segundo plano. Preserve os arquivos, confira o local e envie o código abaixo ao suporte.",
+    "HOST_OFFLINE": "Não foi possível conectar ao serviço em segundo plano do Cindy. Inicie o serviço neste computador e abra o Cindy.",
+    "HOST_BUSY": "O serviço em segundo plano do Cindy está iniciando ou ocupado. Tente novamente em instantes. Se continuar sem resposta, envie o código abaixo ao suporte.",
+    "HANDOVER_PENDING": "A transferência do perfil está incompleta. Inicie a mesma versão ou uma versão mais recente do serviço em segundo plano do Cindy para continuar. Não volte à versão anterior nem exclua arquivos manualmente."
+  },
   "antigravityVerification": {
     "title": "Verifique sua Conta do Google",
     "note": "Escaneie o código QR ou abra a página do Google. A tarefa continuará quando o Antigravity confirmar o acesso.",
@@ -278,6 +288,7 @@
     "moved": "Tarefa movida",
     "failed": "Não foi possível mover a tarefa. Pare-a, verifique o diretório de destino e tente novamente.",
     "otherComputers": "Continuar em outro computador",
+    "remoteAgentUnavailable": "O Agent está em execução em outro computador, então a tarefa completa ainda não pode ser movida.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Mover quando esta rodada terminar",
@@ -370,6 +381,7 @@
       "MIGRATION_TASK_RUNNING": "A tarefa voltou a rodar. Mova-a quando esta rodada terminar.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "Outra tarefa está usando este diretório. Pare-a antes de tentar novamente.",
       "MIGRATION_TASK_UNSUPPORTED": "O tipo ou o estado atual desta tarefa não permite movê-la para outro computador.",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "O Agent está em execução em outro computador, então a tarefa completa ainda não pode ser movida.",
       "MIGRATION_NO_MEMORY": "O histórico da tarefa é grande demais para ser movido.",
       "MIGRATION_INCOMPLETE_CONTEXT": "O histórico completo da tarefa não está disponível. A mudança foi interrompida para não perder contexto.",
       "MIGRATION_EXTERNAL_LINK": "O projeto contém links para fora deste diretório ou cadeias de links não compatíveis. Os arquivos de origem não foram alterados.",
@@ -1124,11 +1136,6 @@
       "addedAccounts_many": "{{count}} contas adicionadas ao grupo de provedores {{provider}}"
     }
   },
-  "schedulerNodeMissing": {
-    "generate": "Instale o Node.js, adicione a pasta do executável ao PATH usado para iniciar o Cindy e reinicie o Cindy. Gere a verificação prévia novamente.",
-    "title": "Estas automações precisam do Node.js",
-    "repair": "O Cindy não encontra node no PATH. Se necessário, instale o Node.js. Execute node -p process.execPath no terminal. Em cada automação, substitua apenas xdt-node pelo caminho absoluto entre aspas e mantenha os argumentos. Teste a verificação prévia e salve."
-  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Ajustar à largura",
@@ -1300,19 +1307,6 @@
   "appBadge": {
     "attentionCount": "Tarefas que precisam de atenção: {{count}}"
   },
-  "deviceTerminal": {
-    "title": "Terminal",
-    "openFailed": "Não foi possível abrir o terminal",
-    "ended": "Conexão SSH encerrada",
-    "disconnected": "Desconectado (código de saída {{code}})",
-    "reconnect": "Reconectar",
-    "retry": "Tentar novamente",
-    "errors": {
-      "SSH_NOT_READY": "O SSH deste dispositivo ainda não está pronto",
-      "SSH_NOT_FOUND": "O comando ssh não foi encontrado neste computador",
-      "SPAWN_FAILED": "Não foi possível iniciar o terminal"
-    }
-  },
   "remoteDesktop": {
     "windowsTitle": "Controle da tela de bloqueio",
     "windowsready": "Ativado para este processo do Cindy. Reiniciar Cindy exige autorização de administrador novamente.",
@@ -1380,6 +1374,10 @@
     "zoomOut": "Diminuir zoom",
     "fit": "Ajustar à janela",
     "display": "Tela",
+    "followWindow": "Seguir a janela ativa",
+    "moveWindowHere": "Mover a janela ativa para cá",
+    "windowOnDisplay": "Janela em {{display}} · Alternar",
+    "moveWindowFailed": "Não foi possível mover esta janela. Tente mudar de tela.",
     "gestureHint": "Faça o gesto de pinça para ampliar. Use dois dedos para rolar; Mover visualização desloca a tela. Mantenha pressionado e mova para arrastar.",
     "textPlaceholder": "Digitar no computador",
     "sendText": "Enviar texto",
@@ -1400,6 +1398,7 @@
     "directConnection": "Direto ao computador",
     "videoRelay": "Retransmissão de vídeo pelo servidor",
     "screenshotRelay": "Retransmissão de capturas de tela pelo servidor",
+    "networkRoundTrip": "Ida e volta {{value}} ms",
     "packetLoss": "Perda {{value}}",
     "shortcut": {
       "open": "Abrir área de trabalho remota",
@@ -1454,18 +1453,20 @@
       "confirmDisconnectHint": "A conexão de área de trabalho remota será encerrada. Os aplicativos no computador continuarão em execução.",
       "disconnectFailed": "Não foi possível desconectar. Tente novamente.",
       "clipboardShortcutHint": "Os atalhos de copiar e colar na imagem atuam apenas no computador remoto. Para transferir entre computadores, use os botões acima ou ative a sincronização da área de transferência. O conteúdo compatível depende do computador remoto; arquivos não são transferidos.",
-      "aspect": "Proporção",
-      "aspectOriginal": "Original",
-      "aspectScreen": "Esta tela",
-      "aspectWindow": "Esta janela",
-      "aspectCurrent": "Atual",
-      "recommended": "{{label}} (Recomendado)",
-      "aspectHint": "Use a proporção desta tela para reduzir o espaço vazio. A proporção da área de trabalho do computador muda temporariamente, mantendo seu conteúdo; a resolução original é restaurada ao desconectar.",
-      "resolutionSame": "Igual a esta tela",
-      "resolutionLarger": "Texto maior",
-      "resolutionMore": "Mais espaço",
-      "resolutionMax": "Máximo",
-      "resolutionTierHint": "Resoluções menores exibem texto maior e usam menos dados; resoluções maiores acomodam mais janelas.",
+      "remoteNative": "Original",
+      "followWindow": "Seguir janela",
+      "customResolution": "Resolução personalizada",
+      "fixedSize": "Personalizada · {{width}} × {{height}}",
+      "aspectRatio": "Proporção",
+      "toPortrait": "Modo retrato",
+      "toLandscape": "Modo paisagem",
+      "width": "Largura",
+      "height": "Altura",
+      "lockRatio": "Bloquear proporção",
+      "sizeRange": "Informe números inteiros de 320 a 2560 para a largura e a altura.",
+      "fixedHint": "Redimensionar a janela só altera o zoom. A resolução original será restaurada ao desconectar.",
+      "applyResolution": "Aplicar resolução",
+      "windowResolutionHint": "Redimensione a janela para ajustar a resolução e a proporção da tela remota. Ao desconectar, a resolução original é restaurada.",
       "resolutionHint": "As alterações de resolução afetam o monitor físico remoto."
     },
     "settingUnsupported": "Este computador ainda não oferece suporte a esta configuração",
@@ -2582,6 +2583,19 @@
       },
       "title": "Aparência",
       "modeLabel": "Modo de aparência",
+      "limitedAppearance": {
+        "label": "Efeitos da interface",
+        "mascot": "Gato festivo",
+        "options": {
+          "off": "Nenhum",
+          "christmas": "Natal branco"
+        },
+        "menu": {
+          "hideMascot": "Ocultar gato",
+          "closeAll": "Desativar tudo",
+          "openSettings": "Abrir configurações de aparência"
+        }
+      },
       "appIcon": {
         "label": "Ícone do Dock",
         "description": "Escolha o ícone que o app usa no Dock",
@@ -3486,12 +3500,12 @@
         "dbSlimmingToastCompleted": "Limpeza do banco de dados concluída; {{size}} liberados",
         "dbSlimmingHistoryCleared": "O histórico foi limpo",
         "dbSlimmingFailure": {
-          "backup-failed": "Não foi possível criar ou manter o backup do banco de dados. Nenhum histórico foi limpo.",
-          "cleanup-failed": "A limpeza do banco de dados não foi concluída. O banco de dados original permanece inalterado.",
+          "backup-failed": "Não foi possível criar ou manter o backup do banco de dados.",
+          "cleanup-failed": "A limpeza do banco de dados não foi concluída.",
           "database-in-use": "Outra instância está usando o banco de dados, por isso a limpeza não foi executada.",
           "insufficient-space": "Não havia espaço em disco suficiente para limpar o banco de dados.",
-          "integrity-check-failed": "A verificação de integridade do banco de dados falhou. O banco de dados original foi restaurado.",
-          "replacement-failed": "Não foi possível instalar o banco de dados compactado. O banco de dados original foi restaurado.",
+          "integrity-check-failed": "A verificação de integridade do banco de dados falhou.",
+          "replacement-failed": "Não foi possível instalar o banco de dados compactado.",
           "recovery-failed": "A recuperação do banco de dados falhou. O Cindy interrompeu a abertura do banco de dados para proteger os dados originais.",
           "unknown": "A limpeza do banco de dados não foi concluída. Tente novamente."
         },
@@ -4306,6 +4320,8 @@
         "close": "Fechar",
         "title": "Tarefas usando {{provider}}",
         "routeTitle": "Tarefas nesta rota usando {{provider}}",
+        "routeTotalTitle": "Tarefas da rota {{provider}}",
+        "otherRouteSources": "Outras fontes",
         "total_many": "Total de {{count}}",
         "total_one": "Total de {{count}}",
         "total_other": "Total de {{count}}",
@@ -4928,6 +4944,7 @@
           "menu": "Editar estimativa de preço da API",
           "title": "Estimativa de preço da API de {{model}}",
           "description": "Usada apenas para estimar o uso na sua própria rota de API ou assinatura. Isso não altera a cobrança do provedor.",
+          "subscriptionEstimateHint": "Assinatura · estimado com base nos preços oficiais da API",
           "currency": "Moeda",
           "input": "Entrada",
           "output": "Saída",
@@ -5671,8 +5688,27 @@
         "begin": "Autorizar bot",
         "retry": "Autorizar novamente",
         "connecting": "Conectando o bot…",
-        "cardActionHint": "Um bot criado por QR code assina apenas eventos de mensagem. Adicione o evento de ação de card na plataforma aberta para usar os botões.",
-        "cardActionHintAction": "Abrir a plataforma aberta ↗"
+        "cardActionHint": "O envio de cartões exige permissão. Para usar os botões, configure também o callback dos cartões.",
+        "cardActionHintAction": "Abrir o console de desenvolvedor do {{service}}"
+      },
+      "cardSetup": {
+        "permission": "Gerenciar permissões",
+        "guide": "Configurar permissões",
+        "importHint": "Em Permissões, escolha a importação em lote e selecione Importar. Cole o JSON e solicite as permissões necessárias.",
+        "copyJson": "Copiar JSON de permissões",
+        "copied": "JSON de permissões copiado",
+        "copyFailed": "Não foi possível copiar o JSON de permissões",
+        "scope0": "Ler mensagens diretas",
+        "scope1": "Receber menções em grupos",
+        "scope2": "Enviar mensagens como bot",
+        "scope3": "Criar e atualizar cartões",
+        "scope4": "Verificar os membros do grupo antes de enviar cartões",
+        "historyHint": "Solicite o histórico do grupo separadamente. Geralmente é necessária a aprovação de um administrador.",
+        "historyLink": "Solicitar acesso ao histórico do grupo",
+        "callbackHint": "Salve as credenciais do bot, escolha uma conexão persistente nas configurações de callback e adicione o callback de interação com cartões.",
+        "callback": "Configurar callbacks de cartões",
+        "version": "Gerenciar versões",
+        "releaseHint": "Siga as instruções do console para publicar uma nova versão e aguarde a aprovação, se necessário."
       }
     },
     "wechatBot": {
@@ -6825,9 +6861,9 @@
         "title": "Automação do navegador",
         "description": "Um navegador exclusivo para Agents — separado do Chrome que você usa no dia a dia",
         "toggleAria": "Alternar automação do navegador",
-        "toggleHint": "A configuração do navegador deste projeto é aplicada ao iniciar ou reiniciar suas sessões de Agent.",
+        "toggleHint": "A configuração do navegador deste projeto aplica-se a novas sessões do Agent e é sincronizada automaticamente com sessões em execução compatíveis deste projeto (sessões ocupadas a aplicam ao ficar ociosas ou no próximo turno).",
         "userDefaultScopeHint": "Esta opção muda o padrão neste computador. Para mudar a configuração de um projeto remoto, abra as Configurações no computador em que o projeto é executado.",
-        "userDefaultToggleHint": "Quando você muda o padrão do navegador, o Codex local é atualizado automaticamente assim que fica ocioso. Suas tarefas e o histórico de conversas são preservados. O Codex recarrega as configurações de todas as ferramentas integradas e dá prioridade às do projeto. O Pi e os demais Agents aplicam o padrão do navegador na próxima vez que iniciarem ou reiniciarem.",
+        "userDefaultToggleHint": "Quando você muda o padrão do navegador, o Codex local é atualizado automaticamente assim que fica ocioso. Suas tarefas e o histórico de conversas são preservados. O Codex recarrega as configurações de todas as ferramentas integradas e dá prioridade às do projeto. O Pi e outros Agents compatíveis também sincronizam automaticamente o padrão do navegador quando ficam ociosos ou no próximo turno.",
         "noProjectHint": "Abra as Configurações a partir de uma tarefa do projeto para alternar a automação do navegador nesse projeto.",
         "detected": "{{browser}} detectado",
         "snapDetected": "{{browser}} empacotado via Snap detectado. O sandbox do Snap impede que o navegador independente acesse o diretório de perfil do Cindy; mude para o navegador da barra lateral ou instale um pacote nativo (como o Google Chrome .deb).",
@@ -7118,7 +7154,7 @@
       "description": "Defina os padrões das ferramentas ou personalize-os para um projeto. As configurações do projeto têm prioridade.",
       "empty": "Nenhuma ferramenta disponível.",
       "toggleAria": "Ativar ou desativar ferramenta {{name}}",
-      "toggleHint": "Sessões de Agent novas ou reiniciadas usam estas configurações de ferramentas.",
+      "toggleHint": "Novas sessões do Agent e sessões em execução compatíveis sincronizam automaticamente estas configurações de ferramentas.",
       "loadFailed": "Falha ao carregar a lista de ferramentas",
       "scopePicker": {
         "ariaLabel": "Alterar o escopo das configurações de ferramentas integradas",
@@ -7134,8 +7170,8 @@
         "productTooltip": "Herdado dos padrões do produto Cindy"
       },
       "toast": {
-        "enabled": "{{name}} ativado — entra em vigor na próxima sessão",
-        "disabled": "{{name}} desativado — entra em vigor na próxima sessão",
+        "enabled": "{{name}} ativado — aplicado automaticamente a novas sessões do Agent e sessões em execução compatíveis",
+        "disabled": "{{name}} desativado — aplicado automaticamente a novas sessões do Agent e sessões em execução compatíveis",
         "toggleFailed": "Falha ao ativar ou desativar ferramenta",
         "cannotModifyEssential": "{{name}} é uma ferramenta essencial e não pode ser desativada."
       },
@@ -11154,10 +11190,12 @@
         "stars_other": "{{count}} estrelas",
         "stars_many": "{{count}} estrelas",
         "textOptional": "Texto da avaliação (opcional)",
+        "howWasIt": "Como foi a experiência?",
+        "experiencePrompt": "Para que você usou o plugin? O que ajudou ou atrapalhou? (opcional)",
         "submit": "Enviar avaliação",
         "update": "Atualizar avaliação",
         "cancel": "Cancelar",
-        "action": "Avaliar",
+        "action": "Escrever avaliação",
         "distribution": "Distribuição das notas",
         "open": "Avaliar plugin",
         "collapse": "Fechar avaliação",
@@ -11514,7 +11552,7 @@
       "dialog": {
         "createTitle": "Adicionar servidor MCP",
         "editTitle": "Editar servidor MCP",
-        "desc": "Apenas MCP remoto http / sse. Novas sessões do Agent poderão chamá-lo após salvar; as sessões do Agent em andamento não serão afetadas.",
+        "desc": "Apenas MCP remoto http / sse. Após salvar, novas sessões do Agent passam a usá-lo, e sessões em execução compatíveis o sincronizam automaticamente ao ficar ociosas ou no próximo turno.",
         "embeddedGuide": "Seu assistente abriu este formulário para configurar o MCP para a tarefa atual. Siga as instruções do provedor do serviço para conferir os dados já preenchidos, completar o que falta e salvar a configuração.",
         "teammateDesc": "Apenas MCP remoto http / sse. Depois de salvar, seu amigo o adiciona às ferramentas dele e pode usá-lo a partir da próxima mensagem desta conversa, sem precisar de uma nova tarefa."
       },
@@ -11548,7 +11586,7 @@
       },
       "deleteConfirm": {
         "title": "Excluir “{{name}}”?",
-        "message": "Novas sessões do Agent não carregarão mais este MCP.",
+        "message": "Após excluir, novas sessões do Agent não carregarão mais este MCP, e sessões em execução compatíveis sincronizam a remoção ao ficar ociosas ou no próximo turno.",
         "confirm": "Excluir"
       },
       "duplicates": {
@@ -12885,6 +12923,14 @@
       "styleTweaksSubmitting": "Enviando comentário…",
       "styleReset": "Redefinir",
       "styleTextLabel": "Texto",
+      "bookmarks": {
+        "title": "Meus favoritos",
+        "add": "Adicionar aos favoritos",
+        "edit": "Editar favorito",
+        "remove": "Remover dos favoritos",
+        "empty": "Abra uma página e clique em ☆ na barra de endereço para adicioná-la aos favoritos.",
+        "failed": "Não foi possível acessar os favoritos. Tente novamente."
+      },
       "moreTools": "Mais",
       "openInSystemBrowser": "Abrir no navegador do sistema",
       "copyLink": "Copiar link",
@@ -13977,14 +14023,20 @@
       "resume": "Retomar amigo",
       "delete": "Excluir permanentemente",
       "deleteTitle": "Excluir amigo permanentemente",
-      "deleteDescription": "Excluir {{name}} remove permanentemente o perfil, a memória, o diretório de trabalho, as conexões de canais e as tarefas automatizadas do amigo. O histórico de tarefas e os worktrees separados são mantidos.",
+      "deleteDescription": "Remove {{name}}, desconecta chats em grupo e canais de IM externos e limpa a pasta local, automações, histórico e worktrees. Esta ação não pode ser desfeita.",
       "working": "Atualizando…",
       "actionFailed": "A ação não foi concluída. Tente novamente em instantes.",
       "deleteFailed": "O amigo não foi excluído.",
       "restart": "Reiniciar amigo",
       "restartDescription": "Interrompa a execução atual e prepare um novo início. O histórico da conversa, as memórias e os arquivos são mantidos.",
       "restarting": "Reiniciando…",
-      "restarted": "Reiniciado. Envie uma mensagem para continuar."
+      "restarted": "Reiniciado. Envie uma mensagem para continuar.",
+      "deleteNamedTitle": "Excluir “{{name}}”?",
+      "deleteDescriptionKeepProject": "Remove {{name}} e desconecta chats em grupo e canais de IM externos, mantendo a pasta local, os arquivos e as automações como projeto comum.",
+      "deleteOfflineDescription": "Remove {{name}} imediatamente e desconecta chats em grupo e canais de IM externos. Quando o computador original ficar online novamente, ele limpará em segundo plano a pasta local, automações, histórico e worktrees.",
+      "deleteOfflineDescriptionKeepProject": "Remove {{name}} imediatamente e desconecta chats em grupo e canais de IM externos. Quando o computador original ficar online novamente, ele manterá em segundo plano a pasta local, os arquivos e as automações como projeto comum.",
+      "keepLocalProject": "Manter pasta do projeto local e automações",
+      "deleted": "Amigo excluído"
     },
     "backToChat": "Voltar à conversa",
     "memory": {
@@ -14125,6 +14177,7 @@
       "mask": {
         "toolAccess": "Acesso a ferramentas",
         "catchup": {
+          "mentionedYou": "Mencionaram você",
           "title": "Menções a mim",
           "me": "Eu",
           "markAll": "Marcar todas como lidas",
@@ -14975,6 +15028,8 @@
               "resume": "Retomar"
             }
           },
+          "botReplyInThread": "Respostas de bots em conversas",
+          "botReplyInThreadHint": "A Cindy do grupo e os amigos respondem na conversa da mensagem original. As conversas existentes não mudam.",
           "topicModeSection": "Modo de tópicos",
           "topicMode": "Modo de tópicos",
           "topicModeHint": "Cada publicação principal inicia um tópico e as respostas ficam dentro dele. O proprietário e os administradores podem alternar quando quiserem.",
@@ -15505,6 +15560,13 @@
       "remove": "Remover",
       "removeAria": "Remover {{platform}}",
       "empty": "Adicione um bot que você já tem ou conecte seu WeChat pessoal abaixo, e {{name}} responderá por lá.",
+      "feishuReply": {
+        "reactions": "Reações com emoji",
+        "reactionsHint": "Reagir automaticamente às mensagens recebidas com um emoji.",
+        "progressCard": "Cartão de progresso",
+        "progressCardHint": "Desative para ocultar o progresso e receber o resultado em uma nova mensagem quando a tarefa terminar.",
+        "saveFailed": "Não foi possível salvar. Tente novamente."
+      },
       "externalNote": "Após a vinculação, Telegram e Feishu/Lark só aceitam mensagens privadas do proprietário. Os grupos seguem as configurações de participação de cada plataforma e as permissões de ferramentas de {{name}}. Tarefas separadas compartilham arquivos e memória.",
       "sharedMemoryNote": "{{name}} usa informações daqui e de outras conversas em conjunto. Para manter as memórias separadas, use outro amigo.",
       "groups": {
@@ -15951,6 +16013,7 @@
     }
   },
   "common": {
+    "save": "Salvar",
     "dismiss": "Fechar"
   },
   "commonUi": {
@@ -16155,6 +16218,7 @@
             },
             "preparingImage": "🎨 Revelando a imagem, só um instante~",
             "preparingFile": "📦 Empacotando o arquivo, já vai chegar~",
+            "answerBelow": "Resposta abaixo 👇",
             "fileSentOne": "🎉 Arquivo entregue, confira!",
             "filesSent_other": "🎉 Os {{count}} arquivos foram todos entregues~",
             "filesSent_one": "🎉 {{count}} arquivo entregue~",
@@ -16549,6 +16613,7 @@
         },
         "dispatch": {
           "dirUnmapped": "O diretório desta tarefa não pertence mais a nenhum projeto, então esta mensagem não foi executada. Adicione o diretório como projeto na barra lateral e depois envie-a novamente.",
+          "worktreeRetry": "Não foi possível preparar um espaço de trabalho isolado. O projeto permanece intacto. Reenvie a solicitação para tentar novamente.",
           "preparingWorktree": "Preparando Worktree…",
           "preparingWorktreeProgress": "Preparando Worktree ({{percent}}%)…"
         }
@@ -16727,8 +16792,8 @@
       },
       "feishu": {
         "slash": {
-          "new": "🌱 Novo começo — apaguei a conversa anterior. Vamos recomeçar!",
-          "help": "🤖 Veja o que eu posso fazer:\n\n/new         Começar do zero (limpa o contexto da conversa atual)\n/project     Trabalhar em uma pasta de projeto (roda aqui no bot, sem assumir o desktop)\n/model       Trocar de modelo\n/permission  Ajustar o modo de permissão (auto / bypass / ask etc.)\n/ctr         Controlar remotamente um projeto do app desktop (envie de novo durante o controle para trocar de tarefa)\n/exctr       Encerrar o controle remoto e voltar para a nossa conversa privada\n/help        Ver o que eu sei fazer\n\nQuer parar algo que está rodando? É só enviar `!stop`: eu interrompo a execução atual na hora e descarto as mensagens na fila. A tarefa continua lá para você retomar.\n\nNo mais, é só mandar mensagem — estou ouvindo~",
+          "new": "🌱 Nova tarefa criada. As mensagens continuam na tarefa anterior.",
+          "help": "🤖 Veja o que eu posso fazer:\n\n/new         Criar uma tarefa e manter as mensagens da tarefa anterior\n/project     Trabalhar em uma pasta de projeto (roda aqui no bot, sem assumir o desktop)\n/model       Trocar de modelo\n/permission  Ajustar o modo de permissão (auto / bypass / ask etc.)\n/ctr         Controlar remotamente um projeto do app desktop (envie de novo durante o controle para trocar de tarefa)\n/exctr       Encerrar o controle remoto e voltar para a nossa conversa privada\n/help        Ver o que eu sei fazer\n\nQuer parar algo que está rodando? É só enviar `!stop`: eu interrompo a execução atual na hora e descarto as mensagens na fila. A tarefa continua lá para você retomar.\n\nNo mais, é só mandar mensagem — estou ouvindo~",
           "unknownCommand": "Não reconheci o comando `{{cmd}}` 🤔\nComandos que eu entendo: /new, /model, /permission, /ctr, /exctr, /help",
           "detachedBySlash": "🚪 Controle remoto encerrado — voltamos para a nossa conversa privada. Quando quiser controlar o app desktop de novo, é só mandar /ctr",
           "detachedByRevoke": "⚠️ Você encerrou o controle remoto no app desktop. As próximas mensagens voltam para a nossa conversa privada.",
@@ -17435,6 +17500,11 @@
       "retryRemoteModels": "Recarregar modelos",
       "remoteEmpty": "Este dispositivo não tem modelos disponíveis",
       "effortLabel": "Esforço de raciocínio",
+      "effortStatus": {
+        "unknown": "Esta conexão não informou os níveis de esforço.",
+        "fixed": "Fixo",
+        "none": "Sem níveis ajustáveis"
+      },
       "thinking": "Raciocínio",
       "edit": "Editar",
       "options": "Opções",
@@ -17782,6 +17852,13 @@
       "syntheticContinueLabel": "Continuar a tarefa inacabada (instrução do sistema)",
       "syntheticTriggerLabel": "Instrução do sistema",
       "showMore_many": "mais {{count}}",
+      "mergePrevious": "Mesclar com a mensagem anterior",
+      "mergedMentionEdit": "Envie as referências a arquivos ou pastas em uma mensagem separada. A edição continua aberta.",
+      "confirmAttachmentEdit": "Revisar a posição dos anexos",
+      "checkAttachmentGroups": "Salvar os anexos junto aos trechos indicados?",
+      "attachToWholeEdit": "Não foi possível identificar os grupos originais. Salvar os anexos restantes para a mensagem editada inteira? Cancele para continuar editando.",
+      "mergePreviousGroup": "Mesclar {{count}} mensagens consecutivas",
+      "mergeUnavailable": "Não é mais possível mesclar estas mensagens.",
       "holdAction": "Pausar envio",
       "releaseHoldAction": "Retomar envio",
       "heldRowLabel": "Pausado a partir desta mensagem",
@@ -18293,6 +18370,11 @@
       "oneOffBadge": "Só desta vez",
       "oneOffDefaultUnchanged": "Padrão mantido",
       "setAsDefault": "Definir padrão",
+      "isolateOnDemand": "Sob demanda",
+      "isolateNow": "Imediatamente",
+      "onDemandHint": "Comece a conversar agora. Um espaço separado será criado quando a tarefa precisar do projeto.",
+      "immediateHint": "Prepare um espaço separado antes de iniciar a tarefa.",
+      "slowProjectHint": "Este projeto demora para ficar pronto. Recomendamos a criação sob demanda.",
       "perProjectScopeHint": "Salvo por projeto",
       "compareExistingTitle": "Worktree existente",
       "compareExistingNote": "Continua na cópia existente mantendo alterações não commitadas",
@@ -18719,6 +18801,7 @@
       "label_many": "{{count}} novas mensagens"
     },
     "messageNavRail": {
+      "answeredQuestion": "Pergunta respondida",
       "onlyMine": "Mostrar apenas minhas perguntas",
       "showAll": "Mostrar todas as perguntas",
       "you": "Você",
@@ -18759,6 +18842,9 @@
       "turnCost": "Custo deste turno",
       "turnCostEstimated": "Valor dos tokens neste turno (equivalente ao preço da API)",
       "turnCostEstimatedValue": "Equivalente a {{cost}}",
+      "videoSettlementPending": "Liquidação do vídeo pendente",
+      "videoSettlementCharged": "Cobrança do vídeo {{cost}}",
+      "videoSettlementComplete": "Vídeo liquidado",
       "turnTokens": "{{tokens}} tokens",
       "userTurnCostDetailsTitle": "Detalhes da solicitação",
       "relative": {
@@ -18824,6 +18910,8 @@
       "acpPluginUpdateInterrupted": "O plugin do mecanismo foi interrompido para uma atualização, interrompendo esta resposta. Você pode continuar nesta tarefa após a reinicialização.",
       "byokModelRelayRevoked": "A autorização para usar os modelos BYOK da empresa não é mais válida. Verifique se você ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este mecanismo de plugin para o modelo. Escolha outro modelo para continuar.",
+      "acpModelNotOffered": "O mecanismo do plugin não oferecia o modelo selecionado na inicialização.",
+      "turnPolicyUnsupported": "Este mecanismo não permite confirmar as permissões de cada mensagem como o chat exige. Escolha outro, como o Codex, e reenvie a mensagem no chat original.",
       "chooseAnotherModel": "Escolher outro modelo",
       "replyFailed": "Não foi possível concluir a resposta",
       "queuedSendRecovery": "Sua mensagem não foi enviada. Selecione “Tentar novamente” para enviá-la sem alterações. Uma nova mensagem substituirá a anterior.",
@@ -20355,7 +20443,10 @@
       "waitingWorkflowProgress": "Aguardando Workflow · {{done}}/{{total}} Agents",
       "turnStart": "Processando, {{name}}…",
       "issueTip": "{{name}}, experimente /issue para nos enviar comentários ou sugestões",
-      "runningTool": "{{tool}} em execução…"
+      "runningTool": "{{tool}} em execução…",
+      "waitingBackgroundTool": "Aguardando ferramenta em segundo plano: {{tool}}",
+      "waitingBackgroundTools": "Aguardando {{count}} ferramentas em segundo plano: {{tool}}",
+      "waitingBackgroundToolGeneric": "Aguardando ferramenta em segundo plano…"
     },
     "remoteSession": {
       "reconnecting": "A conexão com o dispositivo remoto foi perdida — reconectando…",
@@ -20854,6 +20945,7 @@
         "deleteScheduleWarning_many": "As automações vinculadas {{names}} serão excluídas e não poderão ser restauradas.",
         "deleteSchedulesAndArchive": "Excluir e arquivar",
         "discardDeleteAndArchive": "Descartar, excluir e arquivar",
+        "checkSchedules": "Não foi possível concluir o arquivamento. Verifique se as automações vinculadas estão pausadas.",
         "deleteScheduleFailed_one": "Tarefa arquivada, mas não foi possível excluir a automação vinculada. Exclua-a em Automações.",
         "deleteScheduleFailed_other": "Tarefa arquivada, mas não foi possível excluir {{count}} automações vinculadas. Exclua-as em Automações.",
         "deleteScheduleFailed_many": "Tarefa arquivada, mas não foi possível excluir {{count}} automações vinculadas. Exclua-as em Automações."
@@ -20980,6 +21072,7 @@
         "delete": "Excluir",
         "pin": "Fixar",
         "unpin": "Desafixar",
+        "markAsUnread": "Marcar como não lida",
         "muteNotifications": "Silenciar notificações",
         "unmuteNotifications": "Permitir notificações",
         "archived": "Arquivadas",
@@ -21926,7 +22019,8 @@
     "high": "Alto",
     "xhigh": "Muito alto",
     "max": "Máximo",
-    "ultra": "Ultra"
+    "ultra": "Ultra",
+    "persistent": "Persistente"
   },
   "scheduler": {
     "feishuConfirm": "Confirmar o envio dos próximos resultados para {{name}}",
@@ -24418,18 +24512,20 @@
   },
   "orca": {
     "teamMode": {
-      "label": "Modo de colaboração",
+      "label": "Modo de criação de membros",
       "single": "Individual",
       "team": "Equipe",
-      "newHint": "Novo: organize vários membros em computadores diferentes"
+      "newHint": "Novo: organize vários membros em computadores diferentes",
+      "creatingHint": "Criando membros. Você pode trocar de modo quando terminar."
     },
     "newTaskTeam": {
+      "plannerTitle": "Nova tarefa · Configuração da equipe",
       "lead": "Lead",
       "writeToLead": "Escrever para o Lead",
       "createTogether": "Enviar a primeira mensagem cria a tarefa e a equipe",
       "members": "Membros da equipe: {{names}}",
       "sendAndEnable": "Enviar e iniciar colaboração",
-      "firstMessageSent": "Primeira mensagem enviada ao Lead",
+      "firstMessageSent": "A primeira mensagem foi enviada ao Lead.",
       "recheckTeam": "Revise as configurações da equipe antes de enviar pelo novo computador.",
       "recheckMember": "Confira as configurações deste membro no novo computador.",
       "teamCount_one": "Equipe · {{count}} membro",
@@ -24437,8 +24533,13 @@
       "teamCount_other": "Equipe · {{count}} membros"
     },
     "teamProgress": {
-      "title": "Progresso da criação da equipe",
-      "summary": "{{created}} de {{total}} membros criados",
+      "configurationUnavailable": "O modelo ou as configurações do membro não estão mais disponíveis. Selecione novamente.",
+      "title": "Progresso da criação",
+      "summary": "{{created}} / {{total}} prontos",
+      "headingCreating": "Criando {{created}} / {{total}}",
+      "creatingTeam": "Criando",
+      "batching": "Até dois membros por computador de cada vez. Os computadores podem trabalhar em paralelo.",
+      "backgroundHint": "A criação continua em segundo plano ao fechar. Um resumo será exibido na conversa.",
       "initialInstructionNotSent": "A tarefa inicial não foi enviada",
       "initialInstructionUnconfirmed": "Não foi possível confirmar o envio da tarefa inicial",
       "rosterCandidate": "Mesmo nome na lista: {{name}}",
@@ -24448,6 +24549,7 @@
       "edit": "Editar equipe",
       "background": "Continuar em segundo plano",
       "done": "Concluir",
+      "checkingTeam": "Verificando a equipe…",
       "softLimitExceeded": "A equipe excede o tamanho recomendado.",
       "rosterUnavailable": "Não foi possível confirmar a lista de membros.",
       "noCandidates": "Nenhum membro com nome correspondente foi encontrado.",
@@ -24476,8 +24578,8 @@
       "partial": "Parte da equipe está pronta",
       "incomplete": "Criação da equipe incompleta",
       "count": "{{ready}} / {{total}} prontos",
-      "readyWaiting": "Pronto · Em espera",
-      "readyWorking": "Pronto · Começou a trabalhar",
+      "readyWaiting": "Pronto · Aguardando uma tarefa",
+      "readyWorking": "Pronto · Primeira tarefa enviada",
       "readyQueued": "Pronto · Primeira tarefa na fila",
       "failed": "Não foi criado: {{reason}}",
       "unconfirmed": "A confirmar: {{reason}}",
@@ -24486,57 +24588,82 @@
       "companionModel": "Modelo próprio do amigo",
       "leadMemberUpdates": "O líder receberá avisos sobre mudanças na equipe e poderá consultar a lista completa de membros",
       "viewProgress": "Ver progresso",
-      "retryFailed": "Tentar criar novamente os membros que falharam"
+      "retryFailed": "Tentar criar novamente os membros que falharam",
+      "taskComputer": "Computador que executa a tarefa",
+      "append": {
+        "creating": "Adicionando membros",
+        "finished": "Membros adicionados",
+        "partial": "Alguns membros foram adicionados",
+        "incomplete": "A adição de membros não foi concluída"
+      }
     },
     "teamView": {
+      "appendTitle": "Adicionar membros à equipe",
+      "alreadyOnTeam": "Já faz parte da equipe",
+      "existingCount_one": "{{count}} na equipe",
+      "appendCount_one": "{{count}} a adicionar",
+      "appendMembers_one": "Adicionar {{count}} membro",
+      "existingCount_many": "{{count}} na equipe",
+      "appendCount_many": "{{count}} a adicionar",
+      "appendMembers_many": "Adicionar {{count}} membros",
+      "existingCount_other": "{{count}} na equipe",
+      "appendCount_other": "{{count}} a adicionar",
+      "appendMembers_other": "Adicionar {{count}} membros",
       "localComputerDescription": "Local · Este computador",
       "leadAssignsWork": "Lead atribui todo o trabalho",
-      "anotherComputerHint": "Escolha um computador para adicionar um membro",
-      "onlyThisComputer": "Somente este computador está disponível. Todos os membros são executados aqui.",
+      "anotherComputerHint": "Escolha onde adicionar um membro",
+      "onlyThisComputer": "Há apenas um computador disponível. Todos os membros são executados nele.",
       "emptyTeam": "Ainda não há membros",
       "taskDirectory": "Diretório da tarefa",
       "followLeadProject": "Seguir Lead",
       "companionModel": "Modelo do amigo",
       "acpEngine": "ACP",
       "companionBadge": "Amigo",
+      "fillInitialTask": "Inserir uma tarefa inicial frequente: {{task}}",
       "waitForLead": "Os membros sem instruções iniciais aguardam as orientações de Lead.",
       "closeAddMember": "Fechar a adição de membros",
       "addMemberHint": "Escolha uma função para adicionar um membro e ajuste as configurações à direita.",
       "favorites": {
-        "title": "Favoritos",
-        "navigation": "Favoritos e modelos",
-        "new": "Novo favorito",
-        "saveNew": "Salvar como novo favorito",
-        "empty": "Ainda não há favoritos.",
-        "unavailable": "Este computador não pode salvar favoritos de equipe.",
+        "title": "Equipes salvas",
+        "navigation": "Equipes salvas e modelos",
+        "new": "Nova equipe salva",
+        "saveNew": "Salvar como nova equipe",
+        "empty": "Ainda não há equipes salvas.",
+        "unavailable": "Não é possível salvar equipes no computador da tarefa.",
         "customized": "Personalizado",
-        "save": "Salvar equipe nos favoritos",
-        "saved": "Salvo nos favoritos",
-        "remove": "Remover equipe dos favoritos",
-        "removeNamed": "Remover {{name}} dos favoritos",
+        "save": "Salvar equipe",
+        "saved": "Equipe salva",
+        "remove": "Remover das equipes salvas",
+        "removeNamed": "Remover {{name}} das equipes salvas",
         "rename": "Renomear",
         "renameNamed": "Renomear {{name}}",
-        "name": "Nome do favorito",
-        "limit": "Você pode salvar até 50 favoritos. Remova um para salvar outro.",
+        "name": "Nome da equipe salva",
+        "limit": "Você pode salvar até 50 equipes. Remova uma para salvar outra.",
         "invalid": "Algumas configurações precisam de atenção.",
         "conflict": "Esta equipe salva foi atualizada em outro lugar.",
-        "writeFailed": "Não foi possível salvar as alterações nos favoritos.",
+        "writeFailed": "Não foi possível salvar as alterações na equipe.",
         "fix": {
           "executionDevice": "Verifique o computador em que este membro é executado.",
           "companion": "Verifique o amigo selecionado.",
           "model": "Verifique o modelo e as permissões.",
           "project": "Escolha uma pasta de projeto disponível.",
-          "directoryUnchecked": "Esta pasta ainda precisa ser verificada. Aplique o favorito novamente quando o computador estiver online.",
+          "directoryUnchecked": "Esta pasta ainda precisa ser verificada. Aplique a equipe salva novamente quando o computador estiver online.",
           "worktree": "Escolha uma branch de worktree disponível."
         },
-        "blank": "Configuração em branco",
-        "modified": "Modificado",
-        "saveChanges": "Salvar alterações",
-        "restore": "Restaurar versão salva",
-        "removeModifiedWarning": "Este favorito tem alterações não salvas. Removê-lo também descartará as alterações.",
-        "keepFavorite": "Manter"
+        "blank": "Equipe vazia",
+        "modified": "Não salvo",
+        "restore": "Restaurar equipe salva",
+        "removeConfirmTitle": "Remover a equipe salva?",
+        "removeConfirmBody": "A equipe “{{name}}” será removida das equipes salvas. As equipes e os membros já criados não serão afetados.",
+        "removeConfirm": "Remover",
+        "update": "Atualizar equipe salva",
+        "updateNamed": "Atualizar equipe salva “{{name}}”",
+        "updateMenu": "Atualizar “{{name}}”",
+        "saveOptions": "Opções de salvamento",
+        "saveAsNew": "Salvar como nova equipe"
       },
       "templates": "Modelos de equipe",
+      "modifiedTemplate": "Alterado",
       "developmentReview": "Desenvolvimento + revisão",
       "developmentTest": "Desenvolvimento + testes",
       "delivery": "Entrega completa",
@@ -24553,24 +24680,31 @@
       "removeComputer": "Remover o computador {{name}}",
       "anotherComputer": "Usar outro computador",
       "memberSettings": "Configurações do membro",
-      "planner": "Configuração da equipe",
       "engineAndModel": "Motor e modelo",
       "permission": "Permissões",
+      "memberPermissionLabel": "Permissão: {{mode}}",
       "removeSelectedMember": "Remover este membro",
       "selectMember": "Selecione um membro para editar",
+      "addMemberToEdit": "Adicione um novo membro para editar as configurações dele",
       "selectMemberHint": "Altere aqui a tarefa, o modelo, as permissões, o projeto e o computador. Clique em uma área vazia para cancelar a seleção.",
       "startsImmediately": "Começa imediatamente",
       "companionUnavailable": "Amigo indisponível",
       "invalidMember": "Verifique as configurações do membro destacado.",
       "permissionConflict": "As permissões escolhidas para outros membros deste lote podem alterar a permissão deste membro. Escolha uma permissão para ele.",
       "limitsUnavailable": "O limite de membros está indisponível.",
+      "applyHardLimit": "Aplicar esta opção excederia o limite de {{count}} membros. Adicione um de cada vez se houver espaço ou arquive membros existentes.",
       "hardLimit": "Limite da equipe atingido ({{count}}).",
+      "hardLimitWithResolution": "A equipe tem {{active}} membros e o limite é de {{limit}}. Arquive um membro ou aumente o limite nas configurações.",
+      "reachesHardLimit": "Ao adicionar esses membros, a equipe atingirá o limite de {{count}}.",
+      "overHardLimit": "Você ainda pode adicionar {{available}}. Remova {{excess}} deste rascunho. Arquive um membro ou aumente o limite nas configurações.",
+      "submitDeviceOffline": "{{name}} está offline",
+      "submitDeviceNeedsUpdate": "{{name}} precisa ser atualizado",
       "lead": "Lead · {{name}}",
       "changeRole": "Alterar a função de {{name}}",
       "start_one": "Iniciar colaboração · {{count}} membro",
       "start_many": "Iniciar colaboração · {{count}} membros",
       "start_other": "Iniciar colaboração · {{count}} membros",
-      "close": "Fechar planejamento da equipe"
+      "close": "Fechar janela da equipe"
     },
     "createWorker": {
       "title": "Criar novo Worker",
@@ -24622,7 +24756,7 @@
       "moreSettings": "Mais configurações",
       "executionDeviceLabel": "Executar em",
       "thisComputer": "Local",
-      "leadComputer": "Computador do Lead",
+      "leadComputer": "Computador da tarefa",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Precisa de atualização",
       "executionDeviceHint": "São listados apenas os computadores desta conta que estão online e com controle remoto ativado.",
@@ -24661,7 +24795,7 @@
       "copyIdentifier": "Copiar ID do Worker",
       "identifierCopied": "ID do Worker copiado",
       "identifierCopyFailed": "Não foi possível copiar o ID do Worker.",
-      "deviceLabel": "Dispositivo de execução",
+      "deviceLabel": "Executado em",
       "modelLabel": "Modelo",
       "statusAwaiting": "Requer ação",
       "status": {
@@ -24808,6 +24942,7 @@
       "budgetLimited": "Limite atingido",
       "usageLimited": "Uso limitado",
       "capacityLimited": "Serviço do modelo ocupado",
+      "waiting": "Aguardando",
       "networkWaiting": "Aguardando rede"
     },
     "turns": "{{used}} turnos",
@@ -24835,7 +24970,6 @@
     "capacityRetryAt": "Nova tentativa às {{time}}",
     "usageResumeNotice": "Limite de uso redefinido — retomando a meta",
     "capacityRetryNotice": "O serviço do modelo estava ocupado — tentando o objetivo novamente",
-    "networkResumeNotice": "Rede restabelecida — retomando o objetivo",
     "complete": {
       "record": "Meta atingida · {{turns}} turnos · {{duration}}"
     },
@@ -24862,7 +24996,10 @@
       "failed": "Falha ao definir meta",
       "set": "Meta definida — trabalhando para alcançá-la",
       "cleared": "Meta removida"
-    }
+    },
+    "wakeByMessage": "Este cliente não pode acordar a meta diretamente. Envie uma mensagem para continuar.",
+    "wake": "Acordar meta",
+    "networkResumeNotice": "Rede restabelecida — retomando o objetivo"
   },
   "review": {
     "sessionTitle": "Revisão · {{title}}",
@@ -27708,6 +27845,72 @@
     "packageReadyHint": "Pacote de plugin ou tema do Cindy, pronto para instalar."
   },
   "modelGroups": {
+    "alignment": {
+      "entry_many": "Tarefas ajustáveis pelas novas configurações: {{count}} · Ver",
+      "entry_one": "Tarefas ajustáveis pelas novas configurações: {{count}} · Ver",
+      "entry_other": "Tarefas ajustáveis pelas novas configurações: {{count}} · Ver",
+      "title_many": "Ajustar tarefas às novas configurações ({{count}})",
+      "title_one": "Ajustar tarefas às novas configurações ({{count}})",
+      "title_other": "Ajustar tarefas às novas configurações ({{count}})",
+      "applyDescription": "Após aplicar, cada tarefa muda de fonte na próxima mensagem. Tarefas com cache expirado e conversas mais curtas têm prioridade. Tarefas em execução ficam como estão.",
+      "plannedTarget": "Após aplicar → {{target}}",
+      "pendingEntry_many": "Trocas pendentes: {{count}} · Ver",
+      "pendingEntry_one": "Trocas pendentes: {{count}} · Ver",
+      "pendingEntry_other": "Trocas pendentes: {{count}} · Ver",
+      "otherComputers_other": "Exclui {{count}} tarefas em outros computadores",
+      "otherComputers_many": "Exclui {{count}} tarefas em outros computadores",
+      "otherComputers_one": "Exclui {{count}} tarefa em outro computador",
+      "pendingTitle": "Trocas de origem pendentes",
+      "pendingDescription_many": "Trocas pendentes: {{count}} · Na próxima mensagem de cada tarefa",
+      "pendingDescription_one": "Trocas pendentes: {{count}} · Na próxima mensagem de cada tarefa",
+      "pendingDescription_other": "Trocas pendentes: {{count}} · Na próxima mensagem de cada tarefa",
+      "error": "Não foi possível atualizar o alinhamento. Confira o plano atual e tente de novo.",
+      "apply": "Aplicar alinhamento",
+      "cancel": "Cancelar",
+      "undo": "Desfazer alinhamento",
+      "close": "Fechar",
+      "moveList": "Tarefas a mover",
+      "pendingList": "Tarefas aguardando troca",
+      "waiting": "Aguardando a próxima mensagem",
+      "taskCount_many": "{{count}} tarefas",
+      "taskCount_one": "{{count}} tarefa",
+      "taskCount_other": "{{count}} tarefas",
+      "unchanged": "Sem mudanças: {{count}} ({{reasons}})",
+      "older_many": "Tarefas mais antigas que ficam como estão: {{count}}.",
+      "older_one": "Tarefas mais antigas que ficam como estão: {{count}}.",
+      "older_other": "Tarefas mais antigas que ficam como estão: {{count}}.",
+      "sourceUnknown": "Origem indisponível",
+      "reason": {
+        "cache-expired": "Cache expirado",
+        "shorter": "Conversa mais curta",
+        "account-only": "Só troca de conta",
+        "recently-aligned": "Movida recentemente"
+      },
+      "stay": {
+        "context": "Janela de destino pequena demais",
+        "unavailable": "Destino indisponível",
+        "engine": "Mecanismo diferente",
+        "running": "Em execução",
+        "at-target": "Já na origem de destino",
+        "pending": "Troca já programada",
+        "unassigned": "Sem atribuição",
+        "not-needed": "Não precisa mover"
+      },
+      "unchangedCount": {
+        "context": "{{count}}: Janela de destino pequena demais",
+        "unavailable": "{{count}}: Destino indisponível",
+        "engine": "{{count}}: Mecanismo diferente",
+        "running": "{{count}}: Em execução",
+        "at-target": "{{count}}: Já na origem de destino",
+        "pending": "{{count}}: Troca já programada",
+        "unassigned": "{{count}}: Sem atribuição",
+        "not-needed": "{{count}}: Não precisa mover"
+      }
+    },
+    "hideAccounts": "Ocultar dados da conta",
+    "hiddenAccountsHint": "Os dados da conta estão ocultos. Desative a opção para editar as rotas.",
+    "privateRoute": "Rota {{index}}",
+    "privateSource": "Origem {{index}}",
     "title": "Roteamento inteligente",
     "description": "Combine fontes que você já tem em Provedores em uma única opção. Escolha-a em Roteamento inteligente no seletor de modelos e a Cindy decide qual fonte usar.",
     "routes": "Rotas",
@@ -27760,6 +27963,9 @@
       "mergedLabel_many": "{{name}} · rota ({{count}} fontes)",
       "mergedLabel_one": "{{name}} · rota ({{count}} fonte)",
       "mergedLabel_other": "{{name}} · rota ({{count}} fontes)",
+      "sourceCount_many": "{{name}} · {{count}} fontes",
+      "sourceCount_one": "{{name}} · {{count}} fonte",
+      "sourceCount_other": "{{name}} · {{count}} fontes",
       "routeDecides": "A rota “{{name}}” decide qual fonte esta tarefa usa",
       "quotaOf": "Cota: {{name}}",
       "managedBy": "Gerenciado por “{{name}}”",
@@ -27789,6 +27995,8 @@
       "unavailable": "Sem conexão, ou este modelo não pode ser escolhido agora",
       "limited": "Sem cota",
       "limitedUntil": "Sem cota até {{reset}}",
+      "belowReserve": "Atingiu a reserva mínima de cota",
+      "belowReservePercent": "Atingiu a reserva mínima de cota de {{percent}}%",
       "tight": "A cota de 5 horas está quase cheia, por isso é ignorada por agora",
       "cheapest": "Menor preço de tabela",
       "cheapestFree": "Ainda há cota de assinatura, sem custo adicional",
@@ -27802,15 +28010,15 @@
       "exceptionImageFallback": "A mensagem tem imagens, mas nenhuma fonte consegue vê-las, então escolheu como de costume",
       "exceptionHours": "Neste horário, usa “{{name}}” no lugar",
       "separator": "; ",
-      "usageHabit": "Escolhida primeiro com base no seu uso habitual",
-      "usageHabitQuota": "Escolhida primeiro com base no seu uso habitual ({{left}}% de cota restante)",
-      "autoBalance": "Assumindo a carga enquanto outras fontes estão apertadas ou ocupadas",
-      "autoBalanceQuota": "Balanceada por folga de cota e carga ({{left}}% de cota restante)",
+      "usageHabit": "Sua escolha anterior decidiu o desempate",
+      "usageHabitQuota": "Sua escolha anterior decidiu o desempate ({{left}}% de cota restante)",
+      "autoBalance": "Seleção com base na tarefa, na cota, na carga e no desempenho recente",
+      "autoBalanceQuota": "Seleção com base na tarefa, na cota, na carga e no desempenho recente ({{left}}% de cota restante)",
       "lessBusy": "Outras fontes estão executando tarefas, então esta livre vai primeiro",
       "paygFallback": "As fontes principais e de reserva estão indisponíveis. Uma fonte de contingência cobrada por uso será usada.",
       "paygReserve": "Fonte de contingência cobrada por uso, usada quando as fontes de maior prioridade estão indisponíveis",
       "standbyQuotaNeutral": "Restam {{left}}% da cota, redefinida {{reset}}; não escolhida desta vez",
-      "secondaryFallback": "Fontes principais indisponíveis ou apertadas; usando fonte reserva",
+      "secondaryFallback": "Nenhuma fonte principal disponível, usando uma fonte reserva",
       "secondaryReserve": "Nível reserva; guardado enquanto houver fontes principais disponíveis",
       "tierFallback": "Fontes principais e reservas indisponíveis; usando fonte de contingência",
       "tierReserve": "Nível de contingência; usado apenas quando os níveis superiores estiverem indisponíveis"
@@ -27819,6 +28027,14 @@
       "autoSwitch": {
         "title": "Trocar de fonte automaticamente quando uma falhar",
         "hint": "Quando a fonte que esta rota está usando falhar, trocar para a próxima utilizável e anotar isso abaixo daquela rodada. Desligado, a troca só é oferecida no erro."
+      },
+      "reservePercent": {
+        "title": "Reserva mínima de cota",
+        "hint": "Não afeta fontes pagas por uso",
+        "off": "Sem reserva (0%)",
+        "option": "Reservar {{percent}}%",
+        "optionRecommended": "Reservar {{percent}}% (Recomendado)",
+        "summary": "Reserva ≥{{percent}}%"
       },
       "newRoute": "Nova rota",
       "newRouteName": "Nova rota",
@@ -27872,7 +28088,7 @@
         "hint": "Veja qual fonte uma nova tarefa usaria agora. Nada é enviado e nenhuma cota é gasta.",
         "run": "Ver a escolha",
         "picked": "Usar esta",
-        "standby": "De reserva",
+        "standby": "Em espera",
         "skipped": "Ignorada",
         "unavailable": "Nenhuma fonte desta rota pode ser usada agora. Uma nova tarefa usará o modelo que você tinha selecionado.",
         "failed": "Não foi possível fazer o teste. Tente novamente.",
@@ -28018,6 +28234,7 @@
       "deviceLoading": "Lendo as configurações desse computador…"
     },
     "turnSwitch": {
+      "alignment": "Mudou de {{from}} para {{to}} para ajustar a proporção da rota",
       "preflightUnavailable": "Fonte atual indisponível ou sem cota; trocada antes de enviar",
       "sourceDisabled": "Você desligou {{source}} no Roteamento inteligente; a fonte foi trocada automaticamente",
       "sourceDisabledCredits": "Você desligou {{source}} no Roteamento inteligente; a fonte foi trocada automaticamente. Desta vez, foram usados créditos",
@@ -28166,7 +28383,44 @@
     "mutedToast": "Notificações silenciadas para este projeto",
     "unmutedToast": "Notificações permitidas para este projeto",
     "muteFailed": "Não foi possível atualizar a configuração de notificações do projeto. Tente novamente.",
-    "alreadyMutedByProject": "Este projeto já está silenciado. Desative nas configurações do projeto."
+    "alreadyMutedByProject": "Este projeto já está silenciado. Desative nas configurações do projeto.",
+    "startingClone": "Iniciando clonagem…",
+    "shallowClone": "Clonagem rasa",
+    "shallowCloneHint": "Baixa apenas o commit mais recente (--depth 1). Mais rápido para repositórios grandes.",
+    "importCompletedToast": "O projeto {{name}} está pronto",
+    "importStatus": {
+      "failed": "Falhou"
+    },
+    "importActions": {
+      "cancel": "Cancelar clonagem",
+      "cancelFailed": "Não foi possível cancelar a clonagem",
+      "retry": "Tentar novamente",
+      "dismiss": "Dispensar"
+    },
+    "importProgress": {
+      "connecting": "Conectando…",
+      "cancelling": "Cancelando…",
+      "phase": {
+        "enumerating": "Enumerando",
+        "counting": "Contando",
+        "compressing": "Comprimindo",
+        "receiving": "Recebendo",
+        "resolving": "Resolvendo",
+        "checkout": "Extraindo arquivos",
+        "filtering": "Baixando arquivos"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "A clonagem parou sem progresso por 5 minutos.",
+      "timeout": "Tempo limite da clonagem excedido.",
+      "authFailed": "Falha na autenticação Git. Verifique as credenciais ou chaves SSH.",
+      "notFound": "Repositório não encontrado ou acesso negado.",
+      "networkError": "Erro de rede ao clonar o repositório.",
+      "diskFull": "Espaço em disco insuficiente para clonar este repositório.",
+      "directoryNotEmpty": "A pasta de destino já existe e não está vazia.",
+      "tooManyImports": "Muitas clonagens estão em andamento. Aguarde uma terminar ou cancele.",
+      "unknown": "Não foi possível clonar o repositório. Verifique a URL e o acesso ao Git."
+    }
   },
   "taskManagement": {
     "scope": "Apenas para esta conta neste computador.",
@@ -28263,6 +28517,7 @@
       "footerOpenProject": "Ver tarefas",
       "footerBack": "Voltar",
       "footerClose": "Fechar",
+      "footerSwitchStatus": "Alternar",
       "sections": {
         "projects": "Projetos",
         "tasks": "Tarefas",
@@ -28284,6 +28539,24 @@
       "noAttentionTasks": "Nenhuma tarefa aguardando sua atenção",
       "notificationsMuted": "Notificações silenciadas para esta tarefa",
       "notificationsUnmuted": "Notificações reativadas para esta tarefa"
+    }
+  },
+  "schedulerNodeMissing": {
+    "generate": "Instale o Node.js, adicione a pasta do executável ao PATH usado para iniciar o Cindy e reinicie o Cindy. Gere a verificação prévia novamente.",
+    "title": "Estas automações precisam do Node.js",
+    "repair": "O Cindy não encontra node no PATH. Se necessário, instale o Node.js. Execute node -p process.execPath no terminal. Em cada automação, substitua apenas xdt-node pelo caminho absoluto entre aspas e mantenha os argumentos. Teste a verificação prévia e salve."
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Não foi possível abrir o terminal",
+    "ended": "Conexão SSH encerrada",
+    "disconnected": "Desconectado (código de saída {{code}})",
+    "reconnect": "Reconectar",
+    "retry": "Tentar novamente",
+    "errors": {
+      "SSH_NOT_READY": "O SSH deste dispositivo ainda não está pronto",
+      "SSH_NOT_FOUND": "O comando ssh não foi encontrado neste computador",
+      "SPAWN_FAILED": "Não foi possível iniciar o terminal"
     }
   },
   "cloudComputer": {
