@@ -318,6 +318,13 @@ function isGhostAgentEnvelope(record: Record<string, unknown> | null): boolean {
     && ghostAgent.ghostId.trim().length > 0;
 }
 
+function isUserContentEnvelope(record: Record<string, unknown> | null): boolean {
+  return record !== null
+    && typeof record.text === 'string'
+    && Array.isArray(record.images)
+    && Array.isArray(record.files);
+}
+
 export function isAutoSentQueueItem(
   item: { origin?: unknown; sourcePlugin?: unknown },
 ): boolean {
@@ -353,12 +360,13 @@ export function queueItemVisibleSource(item: QueueVisibleTextItem): {
   const persisted = item.persistedContent ?? text;
   const ranges = item.chatMessage?.pastedTextRanges;
   const hasStructuredHostFields = Boolean(item.files?.length || ranges?.length);
-  const maybeGhostAgentEnvelope = !hasStructuredHostFields && hasSourcePluginId(item) && persisted.startsWith('{');
-  if (!hasStructuredHostFields && !maybeGhostAgentEnvelope) return { text: persisted, replaceRanges: null };
+  const maybePluginEnvelope = !hasStructuredHostFields && hasSourcePluginId(item) && persisted.startsWith('{');
+  if (!hasStructuredHostFields && !maybePluginEnvelope) return { text: persisted, replaceRanges: null };
   try {
     const envelope = readRecord(JSON.parse(persisted) as unknown);
     const envelopeText = envelope?.text;
-    if (typeof envelopeText === 'string' && (hasStructuredHostFields || isGhostAgentEnvelope(envelope))) {
+    if (typeof envelopeText === 'string'
+      && (hasStructuredHostFields || isGhostAgentEnvelope(envelope) || isUserContentEnvelope(envelope))) {
       return {
         text: envelopeText,
         replaceRanges: ranges?.length && rangesFit(envelopeText, ranges) ? ranges : null,

@@ -513,6 +513,12 @@ describe('queueItemVisibleText', () => {
       sourcePlugin,
     })).toBe('Approve plan and proceed');
     expect(queueItemVisibleText({
+      text: 'edited text',
+      persistedContent: JSON.stringify({ text: 'edited text', images: [], files: [], slashCommandRanges: [] }),
+      files: [],
+      sourcePlugin,
+    })).toBe('edited text');
+    expect(queueItemVisibleText({
       text: '{"text":"literal JSON"}',
       persistedContent: '{"text":"literal JSON"}',
       sourcePlugin,
