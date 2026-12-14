@@ -1365,6 +1365,10 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     () => (canBrowseThreads ? (group?.threads ?? []).filter(thread => isBotGroupThreadActionable(thread) && !mask.mentions.some(mention => mention.threadRootId === thread.rootId)) : []),
     [canBrowseThreads, group?.threads, mask.mentions],
   );
+  const threadListMessages = useMemo(
+    () => threadsOpen && separate && latestGroup ? mergeReadingMessages(page.messages, latestGroup.messages) : group?.messages,
+    [threadsOpen, separate, latestGroup, page.messages, group?.messages],
+  );
   const hasUnreadThreads = canBrowseThreads && hasActionableGroupThreads(group?.threads);
   const openThreadsIndex = (filter?: BotGroupThreadFilter) => {
     Keyboard.dismiss();
@@ -1949,6 +1953,9 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         threadReadSignature={group?.threadReadSignature}
         threadMutationSignature={group?.threadMutationSignature}
         threads={group?.threads ?? []}
+        round={chat.state.kind === 'ready' ? chat.state.group.round : undefined}
+        selfActorId={group?.selfActorId}
+        messages={threadListMessages}
         filter={threadListFilter}
         onFilterChange={setThreadListFilter}
         syncing={chat.threadsSyncing}

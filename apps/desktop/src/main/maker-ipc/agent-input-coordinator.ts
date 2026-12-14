@@ -81,6 +81,9 @@ import {
 } from './networkRecoveryAutoResume.js';
 import type { NetworkRecoverySnapshot } from './networkRecoveryStore.js';
 import { createLogger } from '../logger.js';
+import {
+  observeSendDiagnostic, recordSendDiagnostic, remoteSendFailureOf, sendDiagnosticRef, withRemoteSendDiagnosticScope, type RemoteSendFailure,
+} from '../remote-agent/sendDiagnostics.js';
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
 import { mergeManualQueueContent } from './manualQueueMergeCore.js';
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt, QUEUE_BATCH_MAX_ITEMS, QUEUE_BATCH_MAX_CHARS, combineQueuedTurnMessages, queuedTurnBatchSource, sameQueueBatchDispatchOptions, queueBatchTextLength, queuedBatchDeliveryUncertain } from './queuedTurnBatch.js';
@@ -1377,6 +1380,8 @@ export class AgentInputCoordinator {
   private readonly accountLimitRecoveries = new WeakSet<object>();
   private readonly restorePauseBypassItems = new WeakSet<AgentInputQueuedMessage>();
   private readonly pauseBypassInputs = new WeakSet<AgentInputQueuedMessage>();
+  private readonly failedQueueHeads = new WeakSet<AgentInputQueuedMessage>();
+  private readonly notedFailedQueueHeads = new WeakSet<AgentInputQueuedMessage>();
   private readonly orcaBatchDispatch = new WeakMap<AgentInputQueuedMessage, 'preparing' | 'unconfirmed'>();
   private readonly restoredUnconfirmedBatch = new WeakSet<AgentInputQueuedMessage>();
   private readonly restoredQueueItems = new WeakSet<AgentInputQueuedMessage>();
@@ -1836,7 +1841,7 @@ export class AgentInputCoordinator {
           this.restoredQueueSessions.add(sessionId);
           this.queueRestorePromises.delete(sessionId);
           for (const item of items) {
-            this.notifyDiscardedQueuedMessage(sessionId, item,
+            this.discardQueuedMessage(sessionId, item,
               (item as SnapshotQueueItem).unsentGeneration ? { sealDelivery: true } : undefined);
           }
           this.maybePersistQueueSnapshot(sessionId);
@@ -1939,7 +1944,7 @@ export class AgentInputCoordinator {
     }
     if (staleClearItems.length > 0) {
       for (const item of staleClearItems) {
-        this.notifyDiscardedQueuedMessage(sessionId, item,
+        this.discardQueuedMessage(sessionId, item,
           (item as SnapshotQueueItem).unsentGeneration ? { sealDelivery: true } : undefined);
       }
       log.info('dropped pre-clear queue item(s) from crash snapshot', {
@@ -1953,7 +1958,9 @@ export class AgentInputCoordinator {
     } else {
       this.lastQueueSnapshotJson.delete(sessionId);
     }
-    for (const item of staleLegacyItems) { this.notifyDiscardedQueuedMessage(sessionId, item); }
+    for (const item of staleLegacyItems) {
+      this.discardQueuedMessage(sessionId, item);
+    }
     const restoredQueue: AgentInputQueuedMessage[] = [];
     let hasRestoredUnsent = false;
     for (const entry of restored as SnapshotQueueItem[]) {
@@ -1984,14 +1991,14 @@ export class AgentInputCoordinator {
       }
     }
     for (const item of staleAppItems) {
-      this.notifyDiscardedQueuedMessage(sessionId, item);
+      this.discardQueuedMessage(sessionId, item);
     }
     for (const item of staleGroupItems) {
-      if (!isSchedulerManagedInput(item)) this.notifyDiscardedQueuedMessage(sessionId, item);
+      if (!isSchedulerManagedInput(item)) this.discardQueuedMessage(sessionId, item);
     }
     if (staleSchedulerItems.length > 0) {
       for (const item of staleSchedulerItems) {
-        this.notifyDiscardedQueuedMessage(sessionId, item);
+        this.discardQueuedMessage(sessionId, item);
       }
       log.info('dropped stale scheduler heartbeat item(s) from crash snapshot', {
         sessionId,
@@ -3005,7 +3012,7 @@ export class AgentInputCoordinator {
         observation.policyBlocked = true;
         this.deps.onUserMessageBlocked?.(sessionId, item, verdict);
         this.notifyRejectedUserTurn(sessionId, item);
-        this.notifyDiscardedQueuedMessage(sessionId, item);
+        this.discardQueuedMessage(sessionId, item);
         this.emit(sessionId);
         this.scheduleDrain(sessionId, 'steer-ghost-blocked');
         return finishSteerRequest(opts?.fallbackToTurn === false ? false : true);
@@ -3221,7 +3228,7 @@ export class AgentInputCoordinator {
           sessionId, clientId: item.clientId, reason: queuedSteerRevocation, errorCode: queuedSteerRevocation,
         });
         this.notifyRejectedUserTurn(sessionId, item);
-        this.notifyDiscardedQueuedMessage(sessionId, item);
+        this.discardQueuedMessage(sessionId, item);
         this.emit(sessionId);
         this.scheduleDrain(sessionId, 'queued-steer-revoked');
         this.deps.onQueueEmptied?.(sessionId);
@@ -3585,7 +3592,7 @@ export class AgentInputCoordinator {
             senderLabel: item.origin.senderLabel,
           });
         }
-        this.notifyDiscardedQueuedMessage(sessionId, item);
+        this.discardQueuedMessage(sessionId, item);
       }
       const droppedIds = new Set(droppedQueue.map((q) => q.clientId));
       state.recentEnqueuedClientIds = state.recentEnqueuedClientIds.filter(
@@ -3603,7 +3610,7 @@ export class AgentInputCoordinator {
         const droppedIds = new Set(droppedWakeups.map((q) => q.clientId));
         state.recentEnqueuedClientIds = state.recentEnqueuedClientIds.filter((id) => !droppedIds.has(id));
         for (const item of droppedWakeups) {
-          this.notifyDiscardedQueuedMessage(sessionId, item);
+          this.discardQueuedMessage(sessionId, item);
         }
       }
       const queuedIds = new Set(state.pendingQueue.map((q) => q.clientId));
@@ -4358,6 +4365,40 @@ export class AgentInputCoordinator {
     return true;
   }
 
+  private noteFailedQueueHeadRemoval(
+    item: AgentInputQueuedMessage, action: 'retired' | 'discarded',
+  ): void {
+    observeSendDiagnostic(() => {
+      if (this.notedFailedQueueHeads.has(item)) return;
+      this.notedFailedQueueHeads.add(item);
+      recordSendDiagnostic('failed queue head removed', action, () => ({
+        action, clientRef: sendDiagnosticRef(item.clientId), origin: item.orcaReportDelivery ? 'orca-report' : 'other-input',
+      }));
+    });
+  }
+
+  private discardQueuedMessage(
+    ...args: Parameters<NonNullable<AgentInputCoordinatorDeps['onDiscardedQueuedMessage']>>
+  ): void {
+    const [sessionId, item, options] = args;
+    this.dispatchReceipts?.settle(sessionId, item.clientId, false);
+    const recovery = this.states.get(sessionId)?.recovery;
+    this.deps.onDiscardedQueuedMessage?.(...args);
+    observeSendDiagnostic(() => {
+      const failed = this.failedQueueHeads.has(item) || (recovery?.kind === 'queue-head' && recovery.clientId === item.clientId);
+      if (failed && !options?.mergedInto) this.noteFailedQueueHeadRemoval(item, 'discarded');
+    });
+  }
+
+  private recordPreAcceptFailure(item: AgentInputQueuedMessage, active: ActiveTurn, error: unknown): void {
+    const remote = remoteSendFailureOf(error);
+    const category = remote ? `${remote.hop}:${remote.stage}` : active.dispatchLifecycle;
+    recordSendDiagnostic('pre-accept send failed', category, () => ({
+      hop: 'unobserved', ...remote, queueStage: active.dispatchLifecycle,
+      clientRef: sendDiagnosticRef(item.clientId), generation: active.generation,
+    }));
+  }
+
   private retireFailedQueueHead(sessionId: string, state: SessionInputState, clientId: string): void {
     const failed = state.pendingQueue.find(item => item.clientId === clientId);
     if (failed) {
@@ -4368,11 +4409,12 @@ export class AgentInputCoordinator {
       if (canKeepUnsentInput(failed)) {
         this.keepUnsentInput(sessionId, state, { generation: crypto.randomUUID(), item: failed });
       } else {
-        this.notifyDiscardedQueuedMessage(sessionId, failed);
+        this.discardQueuedMessage(sessionId, failed);
         this.discardReplayFollowers(sessionId, failed);
       }
     }
     this.clearErrorUnlessQueueHeadBlocked(state, clientId);
+    if (failed) this.noteFailedQueueHeadRemoval(failed, 'retired');
   }
 
   private keepUnsentInput(sessionId: string, state: SessionInputState, entry: RetainedUnsentInput): void {
@@ -4385,7 +4427,7 @@ export class AgentInputCoordinator {
   private discardUnsentInput(sessionId: string, state: SessionInputState, item: AgentInputQueuedMessage): void {
     state.unsentInputs.delete(item.clientId);
     this.rememberQueueWithdrawal(state, item.clientId);
-    this.notifyDiscardedQueuedMessage(sessionId, item, { sealDelivery: true });
+    this.discardQueuedMessage(sessionId, item, { sealDelivery: true });
   }
 
   private rememberQueueWithdrawal(state: SessionInputState, clientId: string): void {
@@ -4466,9 +4508,9 @@ export class AgentInputCoordinator {
       if (next) next.held = true;
     }
     if (removed) {
-      if (admissionFailed) this.notifyDiscardedQueuedMessage(sessionId, removed, { admissionFailed: true });
-      else if (expired) this.notifyDiscardedQueuedMessage(sessionId, removed, { expired: true });
-      else this.notifyDiscardedQueuedMessage(sessionId, removed);
+      if (admissionFailed) this.discardQueuedMessage(sessionId, removed, { admissionFailed: true });
+      else if (expired) this.discardQueuedMessage(sessionId, removed, { expired: true });
+      else this.discardQueuedMessage(sessionId, removed);
     }
     if (removed) {
       state.recentEnqueuedClientIds = state.recentEnqueuedClientIds.filter((id) => id !== clientId);
@@ -4740,8 +4782,8 @@ export class AgentInputCoordinator {
       if (transferAttachments) this.deps.transferQueueAttachments?.(sessionId, item.clientId, survivor.clientId);
       this.removePendingCompactWaitClientId(state, item.clientId);
       if (replacement.mergedDeliveryClientIds?.length) {
-        this.notifyDiscardedQueuedMessage(sessionId, item, { mergedInto: replacement.clientId });
-      } else this.notifyDiscardedQueuedMessage(sessionId, item);
+        this.discardQueuedMessage(sessionId, item, { mergedInto: replacement.clientId });
+      } else this.discardQueuedMessage(sessionId, item);
     }
     this.emit(sessionId);
     this.scheduleDrain(sessionId, 'merge-queued-messages');
@@ -5006,7 +5048,7 @@ export class AgentInputCoordinator {
     this.abortInputBoundary(sessionId);
     this.abortSteerTransactions(sessionId);
     for (const item of prev.pendingQueue) {
-      this.notifyDiscardedQueuedMessage(sessionId, item);
+      this.discardQueuedMessage(sessionId, item);
     }
     for (const { item } of prev.unsentInputs.values()) this.discardUnsentInput(sessionId, prev, item);
     this.cancelPreSendActiveTurn(sessionId, prev, false);
@@ -6377,7 +6419,7 @@ export class AgentInputCoordinator {
     this.requeueBatchMembers(sessionId, state, active, items.filter(item => item !== revoked));
     this.notifyRejectedUserTurn(sessionId, revoked);
     if (this.mayHoldStoredRow(active, revoked)) this.notifyUndispatchedUserTurn(sessionId, revoked, 'cancelled');
-    this.notifyDiscardedQueuedMessage(sessionId, revoked);
+    this.discardQueuedMessage(sessionId, revoked);
     state.error = null;
     state.recovery = null;
     this.emit(sessionId);
@@ -6555,6 +6597,7 @@ export class AgentInputCoordinator {
     this.emit(sessionId);
 
     const batchAttempt: QueuedTurnBatchAttempt = { handedToVendor: false, accepted: false };
+    const sendDiagnostic: { rejection?: RemoteSendFailure } = {};
     let appMessageGuardRejected = false;
     let revokedBatchItem: AgentInputQueuedMessage | undefined;
     const logTaskActionRevocation = (item: AgentInputQueuedMessage, error: unknown, stage: 'pre-check' | 'before-persistence'): boolean => {
@@ -6593,7 +6636,7 @@ export class AgentInputCoordinator {
           this.cancelRemoteStartupLease(revokedState, { clearProjection: true });
         }
         this.notifyRejectedUserTurn(sessionId, item);
-        this.notifyDiscardedQueuedMessage(sessionId, item);
+        this.discardQueuedMessage(sessionId, item);
         this.emit(sessionId);
       }
       for (const item of [...items]) {
@@ -6614,7 +6657,7 @@ export class AgentInputCoordinator {
             }
             this.deps.onUserMessageBlocked?.(sessionId, item, verdict);
             this.notifyRejectedUserTurn(sessionId, item);
-            this.notifyDiscardedQueuedMessage(sessionId, item);
+            this.discardQueuedMessage(sessionId, item);
             if (items.length === 0) {
               this.getState(sessionId).activeTurn = null;
               this.emit(sessionId);
@@ -6859,7 +6902,7 @@ export class AgentInputCoordinator {
       const opts = head.createOpts;
       const localCodexProviderId = opts?.agentKind === 'codex' && !opts.agentDeviceId && !opts.remoteHostId
         ? opts.providerId : null;
-      const result = await this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
+      const result = await withRemoteSendDiagnosticScope(sendDiagnostic, () => this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
         ...(acpRetryGeneration !== undefined ? { [LOCAL_ACP_STARTUP_RETRY_GENERATION]: acpRetryGeneration } : {}),
         ...(items.length === 1 && head.agentReferences?.some(reference => reference.kind === 'bot') ? {
           [QUEUED_MESSAGE_PROJECTION]: (hints) => {
@@ -6962,7 +7005,7 @@ export class AgentInputCoordinator {
         ...(head.sourceDevice ? { sourceDevice: head.sourceDevice } : {}),
         persistUserMessage: persistRow(head),
         ...(items.length > 1 ? { [QUEUED_TURN_BATCH]: items.slice(1).map(persistRow), [QUEUED_TURN_BATCH_ATTEMPT]: batchAttempt } : {}),
-      });
+      }));
       active.liveQuotaSendPending = false;
       clearAttachedStartupRemainingMs();
       if (this.discardOnStaleActiveTurn(sessionId, active, isSendDispatched(result))) return;
@@ -6983,11 +7026,12 @@ export class AgentInputCoordinator {
         if (this.discardOnStaleActiveTurn(sessionId, active)) return;
         this.handleSendNotDispatched(
           sessionId, active, head, result, rewound, schedulerRunSignal?.aborted,
-          routeAtSend === state.queuedRoute, localCodexProviderId,
+          routeAtSend === state.queuedRoute, localCodexProviderId, sendDiagnostic.rejection,
         );
         return;
       }
       for (const item of items) {
+        this.failedQueueHeads.delete(item);
         this.orcaBatchDispatch.delete(item);
         this.safetyRefusalRetryMeta.delete(item);
       }
@@ -7069,7 +7113,11 @@ export class AgentInputCoordinator {
         return;
       }
       if (items.length > 1 && deliveryUncertain && !active.persisted) {
-        for (const item of items) this.notifyRejectedUserTurn(sessionId, item);
+        this.recordPreAcceptFailure(head, active, err);
+        for (const item of items) {
+          this.notifyRejectedUserTurn(sessionId, item);
+          this.noteFailedQueueHeadRemoval(item, 'discarded');
+        }
         latest.activeTurn = null;
         latest.error = errorMessage(err);
         clearErrorProjectionSignals(latest);
@@ -7084,7 +7132,7 @@ export class AgentInputCoordinator {
           this.clearCredentialSwitchWait(latest);
           this.notifyRejectedUserTurn(sessionId, head);
           if (moveBlock) this.notifyPersistedSendRejected(sessionId, moveBlock.message, head);
-          this.notifyDiscardedQueuedMessage(sessionId, head);
+          this.discardQueuedMessage(sessionId, head);
           this.emit(sessionId);
           this.scheduleDrain(sessionId, 'scheduler-preparation-failed');
           this.deps.onQueueEmptied?.(sessionId);
@@ -7148,6 +7196,8 @@ export class AgentInputCoordinator {
           this.emit(sessionId);
           return;
         }
+        observeSendDiagnostic(() => { this.failedQueueHeads.add(head); });
+        this.recordPreAcceptFailure(head, active, err);
         log.warn('pre-accept send failed; restored queue head', {
           sessionId,
           clientId: head.clientId,
@@ -7282,7 +7332,7 @@ export class AgentInputCoordinator {
     if (active.persisted) {
       this.notifyUndispatchedUserTurn(sessionId, item, 'failed');
     } else {
-      this.notifyDiscardedQueuedMessage(sessionId, item);
+      this.discardQueuedMessage(sessionId, item);
     }
     this.emit(sessionId);
     this.scheduleDrain(sessionId, 'mcp-app-grant-revoked');
@@ -7342,6 +7392,7 @@ export class AgentInputCoordinator {
     schedulerRunCancelled = false,
     routeUnchanged = false,
     localCodexProviderId?: string | null,
+    remoteRejection?: RemoteSendFailure,
   ): void {
     if (!this.isActiveTurnCurrent(sessionId, active)) return;
     this.discardDeferredResumableCandidate(sessionId, active);
@@ -7353,7 +7404,7 @@ export class AgentInputCoordinator {
       }
       this.notifyRejectedUserTurn(sessionId, item);
       if (active.persisted) this.notifyUndispatchedUserTurn(sessionId, item, 'cancelled');
-      else this.notifyDiscardedQueuedMessage(sessionId, item);
+      else this.discardQueuedMessage(sessionId, item);
       this.emit(sessionId);
       this.scheduleDrain(sessionId, 'runtime-plugin-skipped');
       this.deps.onQueueEmptied?.(sessionId);
@@ -7380,7 +7431,7 @@ export class AgentInputCoordinator {
               ? { byokBindingRemoved: true as const } : {}),
           });
         } else {
-          this.notifyDiscardedQueuedMessage(sessionId, item);
+          this.discardQueuedMessage(sessionId, item);
           this.discardReplayFollowers(sessionId, item);
         }
       }
@@ -7504,6 +7555,8 @@ export class AgentInputCoordinator {
           parseAgentErrorCode(result.message)?.code === REMOTE_COMPAT_QUEUE_REFUSAL) {
         this.queuedRemoteCompatRefusals.add(item);
       }
+      observeSendDiagnostic(() => { this.failedQueueHeads.add(item); });
+      this.recordPreAcceptFailure(item, active, result);
       log.warn('send not dispatched; restored queue head', {
         sessionId,
         clientId: item.clientId,
@@ -7673,6 +7726,14 @@ export class AgentInputCoordinator {
     }
     if (schedulerOrigin && !recovering) this.scheduleDrain(sessionId, 'scheduler-prompt-cancelled');
     this.deps.onQueueEmptied?.(sessionId);
+    const diagnostic = result.kind === 'session-dispatch' && result.reason === 'provider-rejected-before-dispatch'
+      ? remoteRejection
+      : undefined;
+    recordSendDiagnostic('send not dispatched after persistence', diagnostic?.stage ?? 'unobserved', () => ({
+      hop: 'unobserved', stage: 'unobserved', ...diagnostic, queueStage: active.dispatchLifecycle,
+      persisted: active.persisted, generation: active.generation, clientRef: sendDiagnosticRef(item.clientId),
+      outcome: result.kind === 'session-dispatch' ? result.reason : 'host-send-failure',
+    }));
   }
 
   private deferCompactAfterSessionRunning(
@@ -8482,7 +8543,7 @@ export class AgentInputCoordinator {
         for (const member of active.batchItems) {
           if (active.batchPersistedClientIds?.has(member.clientId)) {
             this.notifyUndispatchedUserTurn(sessionId, member, 'cancelled');
-          } else this.notifyDiscardedQueuedMessage(sessionId, member);
+          } else this.discardQueuedMessage(sessionId, member);
         }
         return;
       }
@@ -8501,7 +8562,7 @@ export class AgentInputCoordinator {
       return;
     }
     if (!preserveQueue) {
-      for (const member of active.batchItems ?? [item]) this.notifyDiscardedQueuedMessage(sessionId, member);
+      for (const member of active.batchItems ?? [item]) this.discardQueuedMessage(sessionId, member);
       return;
     }
     this.restoreBatchRows(state, active.batchItems ?? [item]);
@@ -8567,7 +8628,7 @@ export class AgentInputCoordinator {
   private discardAutoResumeBeforeDispatch(sessionId: string, item: AgentInputQueuedMessage): void {
     this.safetyRefusalRetryMeta.delete(item);
     this.autoResumeDispatchAttempts.delete(item.clientId);
-    this.notifyDiscardedQueuedMessage(sessionId, item);
+    this.discardQueuedMessage(sessionId, item);
     this.discardReplayFollowers(sessionId, item);
   }
 
@@ -8595,7 +8656,7 @@ export class AgentInputCoordinator {
     for (const follower of replay.followers) {
       this.removePendingCompactWaitClientId(state, follower.clientId);
       this.autoResumeDispatchAttempts.delete(follower.clientId);
-      this.notifyDiscardedQueuedMessage(sessionId, follower);
+      this.discardQueuedMessage(sessionId, follower);
     }
   }
 
@@ -10490,12 +10551,6 @@ export class AgentInputCoordinator {
         error: errorMessage(err),
       });
     }
-  }
-
-  private notifyDiscardedQueuedMessage(...args: Parameters<NonNullable<AgentInputCoordinatorDeps['onDiscardedQueuedMessage']>>): void {
-    const [sessionId, item] = args;
-    this.dispatchReceipts?.settle(sessionId, item.clientId, false);
-    this.deps.onDiscardedQueuedMessage?.(...args);
   }
 
   private notifyRejectedUserTurn(sessionId: string, item: AgentInputQueuedMessage): void {

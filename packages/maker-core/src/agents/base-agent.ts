@@ -1380,6 +1380,7 @@ export interface ModelRequestRoute {
 }
 export interface ModelRequestInput extends ModelRequestRoute {
   phase: 'select' | 'payload';
+  requestIdentity?: import('./shared/tool-lifecycle.js').ModelRequestIdentity;
   request?: Record<string, unknown>;
   retained?: Array<{ token: string; chars: number; preview: string; file?: string }>;
   failure?: 'request-too-large';

@@ -223,15 +223,18 @@ test('a lost startup mutex or occupied message window never opens the receipt fo
   f.unchanged();
 });
 
-test('a registration race or changed account contents cannot reuse an older reboot fingerprint', inPlace, async t => {
+test('a registration race during the second probe blocks publication', inPlace, async t => {
   const f = fixture(t);
   await f.prepare();
   const directory = join(f.profile, '.dev-instances');
   f.state.during = round => { if (round === 2) mkdirSync(directory); };
   await assert.rejects(f.launch(), busy);
   f.unchanged();
-  f.state.during = () => {};
-  rmSync(directory, { recursive: true });
+});
+
+test('changed account contents cannot reuse an older reboot fingerprint', inPlace, async t => {
+  const f = fixture(t);
+  await f.prepare();
   writeFileSync(join(f.profile, 'settings.json'), '{"changed":true}');
   await assert.rejects(f.launch(), reboot);
   f.unchanged();
