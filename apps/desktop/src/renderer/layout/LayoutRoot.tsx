@@ -414,8 +414,6 @@ function measuredPanePx(node: LayoutNode): number | null {
   return width !== null && width > 0 ? width : null;
 }
 
-/** 在场份额口径下，这个格子还能让出多少：地板按在场可见面积的 5% 算。
- *  停放 / 未安装的面板仍占着树里的 fraction，把它们算进地板会让在场两栏在账面贴近 0.05 时彻底拖不动。 */
 function shareRoomAboveFloor(entry: SplitChildEntry): number {
   return Math.max(0, entry.share - MIN_SPLIT_CHILD_FRACTION);
 }

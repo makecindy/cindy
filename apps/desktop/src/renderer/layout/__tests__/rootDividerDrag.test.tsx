@@ -54,7 +54,6 @@ function treeWithUninstalledResidue(): Layout {
 
 const PARKED_SCALE = 0.05153458324857592 + 0.05;
 
-/** 现场树:画布插件面板与左侧页签分组被停放,份额仍留在根分栏里。 */
 function parkedResidueLayout(): Layout {
   const layout = createDefaultLayout();
   (layout.content as SplitNode).children = [
