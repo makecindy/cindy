@@ -145,7 +145,6 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
   }
 
   async function handleStatus(forceRefresh = false): Promise<PeerAppUpdateStatus> {
-    const policy = policyFields();
     if (activeInstall) {
       return {
         version: PEER_APP_UPDATE_VERSION,
@@ -153,26 +152,26 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
         currentVersion: ports.appVersion(),
         targetVersion: activeInstall.targetVersion,
         platform: ports.platform,
-        ...policy,
+        ...policyFields(),
       };
     }
 
     const checked = await runCheck(!forceRefresh);
-    const base = {
+    const makeBase = () => ({
       version: PEER_APP_UPDATE_VERSION,
       currentVersion: checked.currentVersion || ports.appVersion(),
       ...(forceRefresh && checked.channelChecked === true ? { channelChecked: true } : {}),
       platform: ports.platform,
-      ...policy,
-    };
+      ...policyFields(),
+    });
     const lastErrorCode = recentFailureCode(checked.targetVersion);
 
     switch (checked.status) {
       case 'unsupported':
-        return { ...base, state: 'unsupported' };
+        return { ...makeBase(), state: 'unsupported' };
       case 'downloading':
         return {
-          ...base,
+          ...makeBase(),
           state: 'downloading',
           ...(checked.targetVersion ? { targetVersion: checked.targetVersion } : {}),
         };
@@ -180,7 +179,7 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
       case 'available': {
         const activity = await readActivityFailClosed();
         return {
-          ...base,
+          ...makeBase(),
           state: checked.status,
           ...(checked.targetVersion ? { targetVersion: checked.targetVersion } : {}),
           busy: activity.busy,
@@ -193,13 +192,13 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
       }
       case 'no_installable_update':
         return {
-          ...base,
+          ...makeBase(),
           state: 'up-to-date',
           ...(lastErrorCode ? { lastErrorCode } : {}),
         };
       default:
         return {
-          ...base,
+          ...makeBase(),
           state: 'failed',
           errorCode: checked.status === 'manual_download' ? 'manual_download' : 'manifest_failed',
           ...(lastErrorCode ? { lastErrorCode } : {}),

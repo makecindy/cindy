@@ -118,9 +118,20 @@ const probedAt = new Map<string, number>();
 const probing = new Map<string, Promise<PeerUpdateEntry>>();
 const freshProbes = new Set<string>();
 const policies = new Map<string, MobilePeerUpdatePolicy>();
+const policyRevision = new Map<string, number>();
 const probingVersion = new Map<string, string>();
 const observedVersions = new Map<string, string>();
 const watchAbort = new Map<string, () => void>();
+
+function currentPolicyRevision(deviceId: string): number {
+  return policyRevision.get(deviceId) ?? 0;
+}
+
+function bumpPolicyRevision(deviceId: string): number {
+  const next = currentPolicyRevision(deviceId) + 1;
+  policyRevision.set(deviceId, next);
+  return next;
+}
 
 function dropInflightProbe(deviceId: string): void {
   probing.delete(deviceId);
@@ -147,6 +158,7 @@ function clearAllState(): void {
   entries.clear();
   probedAt.clear();
   policies.clear();
+  policyRevision.clear();
   freshProbes.clear();
   probing.clear();
   probingVersion.clear();
@@ -294,6 +306,7 @@ async function askPeerUpdate(
 export function suspendMobilePeerUpdateVerification(deviceId: string): void {
   watchAbort.get(deviceId)?.();
   dropInflightProbe(deviceId);
+  bumpPolicyRevision(deviceId);
   probedAt.delete(deviceId);
   policies.delete(deviceId);
   if (entries.get(deviceId)?.kind !== 'updating') setEntry(deviceId, null);
@@ -343,6 +356,7 @@ export async function probeMobilePeerUpdate(
   }
 
   const owner = getMobileAuthOwner();
+  const probePolicyRev = currentPolicyRevision(deviceId);
   if (options.force) watchAbort.get(deviceId)?.();
   if (!existing || (options.force && !options.silent && existing.kind !== 'updating')) {
     setEntry(deviceId, { kind: 'checking' });
@@ -361,15 +375,15 @@ export async function probeMobilePeerUpdate(
       return entries.get(deviceId) ?? ({ kind: 'unavailable' } as PeerUpdateEntry);
     }
     let next: PeerUpdateEntry;
+    let nextPolicyStatus: PeerAppUpdateStatus | null = null;
     if (!reply.ok) {
-      readPolicy(deviceId, null);
       next = reply.unsupported ? { kind: 'unsupported' } : {
         kind: 'unavailable',
         ...(reply.code ? { reason: reply.code } : {}),
       };
     } else {
       const parsed = parsePeerAppUpdateStatus(reply.result);
-      readPolicy(deviceId, parsed);
+      nextPolicyStatus = parsed;
       const stillOnPreviousVersion = existing?.kind === 'updating'
         && parsed?.state === 'up-to-date' && parsed.currentVersion === existing.currentVersion;
       if (stillOnPreviousVersion) {
@@ -387,6 +401,9 @@ export async function probeMobilePeerUpdate(
     }
     if (entries.get(deviceId)?.kind === 'updating' && watchAbort.has(deviceId) && next.kind !== 'updating') {
       return entries.get(deviceId)!;
+    }
+    if (currentPolicyRevision(deviceId) === probePolicyRev) {
+      readPolicy(deviceId, nextPolicyStatus);
     }
     probedAt.set(deviceId, now());
     setEntry(deviceId, next);
@@ -472,6 +489,7 @@ function watchUpdatingPeer(
         return;
       }
       ticks += 1;
+      const watchPolicyRev = currentPolicyRevision(deviceId);
       const reply = await askPeerUpdate(invoke, deviceId, { action: 'status' });
       if (stopped || !isMobileAuthOwnerCurrent(owner)) {
         stop();
@@ -510,7 +528,9 @@ function watchUpdatingPeer(
         ? status.errorCode ?? status.lastErrorCode ?? 'PEER_APP_UPDATE_FAILED'
         : status.lastErrorCode;
       if (failureCode && status.currentVersion !== expectedVersion) {
-        readPolicy(deviceId, status);
+        if (currentPolicyRevision(deviceId) === watchPolicyRev) {
+          readPolicy(deviceId, status);
+        }
         setEntry(deviceId, { kind: 'unavailable', reason: failureCode, currentVersion: status.currentVersion });
         onBackgroundError?.(failureCode);
         return;
@@ -567,10 +587,13 @@ export async function saveMobilePeerUpdatePolicy(
 ): Promise<boolean> {
   const owner = getMobileAuthOwner();
   if (!policies.has(deviceId)) return false;
+  const startRev = bumpPolicyRevision(deviceId);
   const reply = await askPeerUpdate(invoke, deviceId, { action: 'set-policy', ...patch });
   if (!isMobileAuthOwnerCurrent(owner)) return false;
   const readback = await askPeerUpdate(invoke, deviceId, { action: 'status' });
   if (!isMobileAuthOwnerCurrent(owner)) return false;
+  if (currentPolicyRevision(deviceId) !== startRev) return false;
+  bumpPolicyRevision(deviceId);
   const policy = readPolicy(deviceId, readback.ok ? parsePeerAppUpdateStatus(readback.result) : null);
   publish();
   if (!reply.ok || !policy) return false;

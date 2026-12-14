@@ -489,3 +489,196 @@ it('expands idle auto-install window pickers on demand and places timezone and s
     scheduled.unmount();
   }
 });
+
+it('keeps saved auto-update policy when a detail re-entry silent refresh returns late with an older policy snapshot', async () => {
+  const basePolicy = {
+    canManageAutoUpdate: true,
+    unattendedInstallSupported: true,
+    timeZone: 'Asia/Shanghai',
+  };
+  let forceCount = 0;
+  let resolveReentryRefresh!: (reply: unknown) => void;
+  let storedPolicy = { autoRelaunchOnIdle: false, autoUpdateWindow: null as { startHour: number; durationHours: number } | null };
+
+  fixture.link.invoke.mockImplementation(async (_deviceId: string, channel: string, [request]: [PeerAppUpdateRequest]) => {
+    if (channel !== PEER_APP_UPDATE_CHANNEL) return null;
+    if (request.action === 'set-policy') {
+      storedPolicy = {
+        autoRelaunchOnIdle: request.autoRelaunchOnIdle ?? storedPolicy.autoRelaunchOnIdle,
+        autoUpdateWindow: request.autoUpdateWindow !== undefined ? request.autoUpdateWindow : storedPolicy.autoUpdateWindow,
+      };
+      return {
+        version: 1,
+        state: 'available',
+        currentVersion: '2.3.1',
+        targetVersion: '2.4.0',
+        ...basePolicy,
+        ...storedPolicy,
+      };
+    }
+    if (request.action === 'status' && request.forceRefresh) {
+      forceCount += 1;
+      if (forceCount === 1) {
+        return {
+          version: 1,
+          state: 'available',
+          channelChecked: true,
+          currentVersion: '2.3.1',
+          targetVersion: '2.4.0',
+          ...basePolicy,
+          ...storedPolicy,
+        };
+      }
+      const stalePolicy = { ...storedPolicy };
+      return new Promise((resolve) => {
+        resolveReentryRefresh = (targetVersion) => resolve({
+          version: 1,
+          state: 'available',
+          channelChecked: true,
+          currentVersion: '2.3.1',
+          targetVersion,
+          ...basePolicy,
+          ...stalePolicy,
+        });
+      });
+    }
+    return {
+      version: 1,
+      state: 'available',
+      currentVersion: '2.3.1',
+      targetVersion: '2.4.0',
+      ...basePolicy,
+      ...storedPolicy,
+    };
+  });
+
+  await render(true);
+  expect(result.updatePolicy).toEqual({
+    autoRelaunchOnIdle: false,
+    autoUpdateWindow: null,
+    timeZone: 'Asia/Shanghai',
+  });
+
+  await render(false);
+  await render(true);
+  expect(resolveReentryRefresh).toBeTypeOf('function');
+
+  await act(async () => {
+    expect(await result.saveUpdatePolicy({
+      autoRelaunchOnIdle: true,
+      autoUpdateWindow: { startHour: 2, durationHours: 3 },
+    })).toBe(true);
+  });
+  expect(result.updatePolicy).toEqual({
+    autoRelaunchOnIdle: true,
+    autoUpdateWindow: { startHour: 2, durationHours: 3 },
+    timeZone: 'Asia/Shanghai',
+  });
+
+  await act(async () => {
+    resolveReentryRefresh('2.5.0');
+  });
+  expect(result.updateEntry).toMatchObject({
+    kind: 'available',
+    currentVersion: '2.3.1',
+    targetVersion: '2.5.0',
+  });
+  expect(result.updatePolicy).toEqual({
+    autoRelaunchOnIdle: true,
+    autoUpdateWindow: { startHour: 2, durationHours: 3 },
+    timeZone: 'Asia/Shanghai',
+  });
+});
+
+it('keeps saved auto-update policy when a background update watcher receives a delayed failure with an older policy', async () => {
+  const basePolicy = {
+    canManageAutoUpdate: true,
+    unattendedInstallSupported: true,
+    timeZone: 'Asia/Shanghai',
+  };
+  let resolveWatchStatus!: (reply: unknown) => void;
+  let storedPolicy = { autoRelaunchOnIdle: false, autoUpdateWindow: null as { startHour: number; durationHours: number } | null };
+  let watchPolls = 0;
+
+  fixture.link.invoke.mockImplementation(async (_deviceId: string, channel: string, [request]: [PeerAppUpdateRequest]) => {
+    if (channel !== PEER_APP_UPDATE_CHANNEL) return null;
+    if (request.action === 'install') {
+      return { version: 1, accepted: true, state: 'downloading', targetVersion: '2.4.0' };
+    }
+    if (request.action === 'set-policy') {
+      storedPolicy = {
+        autoRelaunchOnIdle: request.autoRelaunchOnIdle ?? storedPolicy.autoRelaunchOnIdle,
+        autoUpdateWindow: request.autoUpdateWindow !== undefined ? request.autoUpdateWindow : storedPolicy.autoUpdateWindow,
+      };
+      return { version: 1, state: 'downloading', currentVersion: '2.3.1', targetVersion: '2.4.0', ...basePolicy, ...storedPolicy };
+    }
+    if (request.action === 'status' && request.forceRefresh) {
+      return {
+        version: 1,
+        state: 'available',
+        channelChecked: true,
+        currentVersion: '2.3.1',
+        targetVersion: '2.4.0',
+        ...basePolicy,
+        ...storedPolicy,
+      };
+    }
+    watchPolls += 1;
+    if (watchPolls === 1) {
+      const stalePolicy = { ...storedPolicy };
+      return new Promise((resolve) => {
+        resolveWatchStatus = () => resolve({
+          version: 1,
+          state: 'failed',
+          errorCode: 'download_failed',
+          currentVersion: '2.3.1',
+          ...basePolicy,
+          ...stalePolicy,
+        });
+      });
+    }
+    return {
+      version: 1,
+      state: 'downloading',
+      currentVersion: '2.3.1',
+      targetVersion: '2.4.0',
+      ...basePolicy,
+      ...storedPolicy,
+    };
+  });
+
+  await render(true);
+  await act(async () => {
+    expect(await result.startUpdate('2.4.0', '2.3.1')).toMatchObject({ ok: true, state: 'downloading' });
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(3_000);
+  });
+  expect(resolveWatchStatus).toBeTypeOf('function');
+
+  await act(async () => {
+    expect(await result.saveUpdatePolicy({
+      autoRelaunchOnIdle: true,
+      autoUpdateWindow: { startHour: 3, durationHours: 2 },
+    })).toBe(true);
+  });
+  expect(result.updatePolicy).toEqual({
+    autoRelaunchOnIdle: true,
+    autoUpdateWindow: { startHour: 3, durationHours: 2 },
+    timeZone: 'Asia/Shanghai',
+  });
+
+  await act(async () => {
+    resolveWatchStatus(undefined);
+  });
+  expect(result.updateEntry).toEqual({
+    kind: 'unavailable',
+    reason: 'download_failed',
+    currentVersion: '2.3.1',
+  });
+  expect(result.updatePolicy).toEqual({
+    autoRelaunchOnIdle: true,
+    autoUpdateWindow: { startHour: 3, durationHours: 2 },
+    timeZone: 'Asia/Shanghai',
+  });
+});

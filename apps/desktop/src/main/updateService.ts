@@ -2016,18 +2016,25 @@ export async function checkAppUpdateForAgent(options: { refreshChannel?: boolean
   }
   const manifest = await fetchAppUpdateManifest();
   if (!manifest) return { status: 'manifest_failed', currentVersion, reason: '无法读取当前渠道的更新信息。' };
+  const targetArch = getAppUpdateTargetArch(manifest);
   const relation = compareAppUpdateVersions(manifest.app?.version, currentVersion);
   if (relation === 'invalid') return {
     status: 'manifest_failed', currentVersion, reason: '当前渠道的更新版本信息无效。',
   };
   if (relation === 'newer') {
-    if (stagedVersion === manifest.app.version) {
-      return { status: 'ready', currentVersion, targetVersion: stagedVersion, channelChecked: true };
-    }
     if (resolveUpdateAsset(manifest)) {
+      if (stagedVersion === manifest.app.version && targetArch === readyTargetArch) {
+        return { status: 'ready', currentVersion, targetVersion: stagedVersion, channelChecked: true };
+      }
       return { status: 'available', currentVersion, targetVersion: manifest.app.version, channelChecked: true };
     }
-    if (options.refreshChannel) return { status: 'manual_download', currentVersion, targetVersion: manifest.app.version };
+    if (options.refreshChannel) {
+      if (stagedVersion) discardStagedPatchFiles();
+      return { status: 'manual_download', currentVersion, targetVersion: manifest.app.version };
+    }
+  }
+  if (options.refreshChannel && stagedVersion) {
+    discardStagedPatchFiles();
   }
   return {
     status: 'no_installable_update', currentVersion, channelChecked: relation !== 'newer',
@@ -2090,7 +2097,11 @@ export async function applyConfirmedAppUpdateForAgent(options: {
   const unsupported = agentUpdateUnsupportedReason();
   if (unsupported) return { status: 'failed', reason: unsupported, errorCode: 'unsupported' };
   if (isRelaunching || autoRelaunchInProgress) return relaunchInProgress;
-  if (currentStatus !== 'ready' || (options.expectedVersion && readyVersion !== options.expectedVersion)) {
+  const stagedMatches = currentStatus === 'ready'
+    && readyChannelEpoch === updateChannelEpoch
+    && readObservedEnableBetaFromDisk() === observedEnableBeta
+    && (!options.expectedVersion || readyVersion === options.expectedVersion);
+  if (!stagedMatches) {
     const result = await checkForUpdate();
     if (result !== 'ready') {
       return { status: 'failed', reason: AGENT_UPDATE_FAILURE_REASONS[result], errorCode: result };

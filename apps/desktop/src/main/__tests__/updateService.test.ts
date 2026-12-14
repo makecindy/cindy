@@ -510,6 +510,50 @@ describe('agent-facing managed app update check', () => {
     expect(download).toHaveBeenCalledOnce();
   });
 
+  it('returns manual_download and rejects remote install when a same-version staged hotfix is withdrawn from the manifest', async () => {
+    const { createPeerAppUpdateHandler } = await import('../device-link/peerAppUpdate');
+    download.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, 'update');
+      return { path: targetPath, size: 123 };
+    });
+    const service = await freshUpdateService('darwin');
+    const withdrawnManifest = { ...updateManifest('0.0.65'), app: { version: '0.0.65' } };
+    const handler = createPeerAppUpdateHandler({
+      platform: 'darwin',
+      appVersion: () => '0.0.64',
+      check: (options) => service.checkAppUpdateForAgent(options),
+      apply: (options) => service.applyConfirmedAppUpdateForAgent(options),
+      isBusy: async () => false,
+      captureScope: () => () => true,
+      now: () => Date.now(),
+      log: { info: vi.fn(), warn: vi.fn() },
+    });
+    try {
+      expect(await service.checkForUpdate(updateManifest('0.0.65'))).toBe('ready');
+      fetchManifest.mockResolvedValue(withdrawnManifest);
+
+      const refreshed = await service.checkAppUpdateForAgent({ refreshChannel: true });
+      expect(refreshed).toEqual({
+        status: 'manual_download',
+        currentVersion: '0.0.64',
+        targetVersion: '0.0.65',
+      });
+      await expect(handler.handle({ action: 'status', forceRefresh: true }, 'ctrl-1', 'iPhone'))
+        .resolves.toMatchObject({ state: 'failed', errorCode: 'manual_download', currentVersion: '0.0.64' });
+      await expect(handler.handle({ action: 'install', expectedVersion: '0.0.65' }, 'ctrl-1', 'iPhone'))
+        .rejects.toThrow('[PEER_APP_UPDATE_UNAVAILABLE]');
+      expect(await service.checkAppUpdateForAgent()).toMatchObject({
+        status: 'no_installable_update',
+        currentVersion: '0.0.64',
+      });
+      expect(spawnProcess).not.toHaveBeenCalled();
+    } finally {
+      handler.dispose();
+      service.stopUpdateService();
+    }
+  });
+
   describe('confirmed Agent install', () => {
     beforeEach(() => {
       readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
