@@ -24999,7 +24999,6 @@
       "set": "Objetivo definido — a trabalhar para o alcançar",
       "cleared": "Objetivo removido"
     },
-    "wakeByMessage": "Este cliente não pode acordar o objetivo diretamente. Envia uma mensagem para continuar.",
     "wake": "Acordar objetivo",
     "networkResumeNotice": "Rede restabelecida — a retomar o objetivo"
   },
