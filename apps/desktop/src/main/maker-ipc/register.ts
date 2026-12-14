@@ -25001,7 +25001,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     onUserMessagePersistenceFailed: (sessionId, item, opts) => {
       settleQueuedAttachmentPersistenceFailure(sessionId, item.clientId, opts.retainForRetry);
     },
-    onDispatchedUserTurn: async (sessionId, item, preVendorDispatchAt): Promise<void> => {
+    onDispatchedUserTurn: async (sessionId, item, preVendorDispatchAt, queueHeadAttemptToken): Promise<void> => {
       if (!item.autoResume && !item.silent && item.origin?.kind !== 'scheduler') {
         void touchSessionActivityInDb(sessionId, preVendorDispatchAt);
       }
@@ -25011,12 +25011,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       welcomeDispatchReceipts.settle(sessionId, item.clientId, true);
       const attemptToken = autoResumeAttemptToken(item);
-      const quotaClaim = pendingSchedulerAutoResumeRunBySession.get(sessionId);
-      if (
-        (quotaClaim?.usageLimitToken !== undefined || quotaClaim?.networkRecoveryToken !== undefined) &&
-        quotaClaim.retryClientId === item.clientId
-      ) {
-        clearSchedulerAutoResumePending(sessionId, quotaClaim.runId, quotaClaim.attemptToken);
+      const claim = pendingSchedulerAutoResumeRunBySession.get(sessionId);
+      if (claim && claim.retryClientId === item.clientId) {
+        if (queueHeadAttemptToken === undefined && (claim.usageLimitToken !== undefined || claim.networkRecoveryToken !== undefined)) {
+          clearSchedulerAutoResumePending(sessionId, claim.runId, claim.attemptToken);
+        } else if (queueHeadAttemptToken !== undefined && claim.usageLimitToken === undefined && claim.networkRecoveryToken === undefined && item.origin?.kind === 'scheduler' && item.origin.runId) {
+          clearSchedulerAutoResumePending(sessionId, item.origin.runId, queueHeadAttemptToken);
+        }
       }
       if (
         attemptToken !== null &&
@@ -25043,11 +25044,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       networkRecoveryAutoResume.noteUserAction(sessionId);
       turnNotificationRegistry.onUserAction(sessionId);
     },
-    onSchedulerQueueHeadRetryClaim: (sessionId, clientId, runId) => {
+    onSchedulerQueueHeadRetryClaim: (sessionId, clientId, runId, attemptToken) => {
       const quotaClaim = pendingSchedulerAutoResumeRunBySession.get(sessionId);
       if (
         quotaClaim?.runId === runId &&
-        (quotaClaim.usageLimitToken !== undefined || quotaClaim.networkRecoveryToken !== undefined)
+        (attemptToken === undefined
+          ? quotaClaim.usageLimitToken !== undefined || quotaClaim.networkRecoveryToken !== undefined
+          : quotaClaim.attemptToken === attemptToken && quotaClaim.usageLimitToken === undefined && quotaClaim.networkRecoveryToken === undefined)
       ) {
         quotaClaim.retryClientId = clientId;
       }

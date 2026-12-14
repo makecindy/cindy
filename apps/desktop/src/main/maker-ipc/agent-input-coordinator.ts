@@ -562,6 +562,7 @@ export interface AgentInputCoordinatorDeps {
     sessionId: string,
     item: AgentInputQueuedMessage,
     preVendorDispatchAt: number,
+    queueHeadAttemptToken?: number,
   ) => void | Promise<void>;
   noteSessionClearBoundary?: (sessionId: string, clearedAt: string | number) => void;
   transferQueueAttachments?: (sessionId: string, from: string, to: string) => void;
@@ -581,6 +582,7 @@ export interface AgentInputCoordinatorDeps {
     sessionId: string,
     clientId: string,
     runId: string,
+    attemptToken?: number,
   ) => void;
   onUserAction?: (sessionId: string) => void;
   onUserEnqueue?: (sessionId: string) => void;
@@ -4014,7 +4016,7 @@ export class AgentInputCoordinator {
       : continuation ?? state.pendingQueue.find(item => item.clientId === recovery.clientId);
     if (admittedRetry) this.deps.assertQueuedInputAdmissible?.(admittedRetry);
     if (continuation) state.pendingQueue[0] = continuation;
-    if (automatic && (usageWait || networkWait) && recovery.kind === 'queue-head') {
+    if (automatic && (usageWait || networkWait || startupAdmission) && recovery.kind === 'queue-head') {
       const schedulerHead = state.pendingQueue[0];
       const schedulerOrigin = schedulerHead?.origin ?? this.quotaScheduleOrigins.get(schedulerHead);
       if (
@@ -4026,6 +4028,7 @@ export class AgentInputCoordinator {
           sessionId,
           schedulerHead.clientId,
           schedulerOrigin.runId,
+          ...(startupAdmission && attemptToken !== null ? [attemptToken] : []),
         );
       }
     }
@@ -6727,6 +6730,9 @@ export class AgentInputCoordinator {
       const opts = head.createOpts;
       const localCodexProviderId = opts?.agentKind === 'codex' && !opts.agentDeviceId && !opts.remoteHostId
         ? opts.providerId : null;
+      const queueHeadAttemptToken = !head.autoResume && head.origin?.kind === 'scheduler'
+        && isStartupTakeoverReason(head.autoResumeInfo?.reason)
+        ? head.autoResumeInfo?.sessionTotal : undefined;
       const result = await this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
         ...(acpRetryGeneration !== undefined ? { [LOCAL_ACP_STARTUP_RETRY_GENERATION]: acpRetryGeneration } : {}),
         ...(items.length === 1 && head.agentReferences?.some(reference => reference.kind === 'bot') ? {
@@ -6866,7 +6872,8 @@ export class AgentInputCoordinator {
       this.cancelRemoteStartupLease(dispatchedState);
       for (const item of items) {
         try {
-          await this.deps.onDispatchedUserTurn?.(sessionId, item, preVendorDispatchAt);
+          await this.deps.onDispatchedUserTurn?.(sessionId, item, preVendorDispatchAt,
+            ...(item === head && queueHeadAttemptToken !== undefined ? [queueHeadAttemptToken] : []));
         } catch (err) {
           log.warn('onDispatchedUserTurn failed', {
             sessionId,

@@ -22,7 +22,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
 import { saveAgentInputQueueSnapshot, awaitAgentInputQueueSnapshotPersistence, readInputDeliveryReceipts, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotCounts, saveCancelledInputDelivery } from '../../localDb/agentInputQueueSnapshots.js';
-import { createInputEnqueueHarness, createInputResumeHarness, createInputRetryHarness, createInputStopHarness, createRemoteCompactHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
+import { createSchedulerDispatchRecoveryHarness, createInputEnqueueHarness, createInputResumeHarness, createInputRetryHarness, createInputStopHarness, createRemoteCompactHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
 import { applySessionExecutionPause, runSessionExecutionAction } from '../sessionExecutionActions.js';
 import { createSharedPermission } from '../sharedPermission.js';
 import type { AgentSessionHandle, InteractionDecision, SessionSendOptions } from '@cindy/maker-core';
@@ -3084,6 +3084,7 @@ function createHarness(opts?: {
   now?: () => number;
   onNetworkRecoverableError?: AgentInputCoordinatorDeps['onNetworkRecoverableError'];
   workerInputs?: WeakSet<object>;
+  onSchedulerQueueHeadRetryClaim?: AgentInputCoordinatorDeps['onSchedulerQueueHeadRetryClaim'];
   onScheduledStartupRejected?: AgentInputCoordinatorDeps['onScheduledStartupRejected'];
   scheduledModelFallbackAllowed?: AgentInputCoordinatorDeps['scheduledModelFallbackAllowed'];
   isScheduledQuotaInput?: (item: AgentInputQueuedMessage) => boolean;
@@ -3313,6 +3314,7 @@ function createHarness(opts?: {
     isResumableTurnErrorCandidate,
     onResumableTurnErrorDiscarded,
     onUsageLimitedTurnError,
+    onSchedulerQueueHeadRetryClaim: opts?.onSchedulerQueueHeadRetryClaim,
     onScheduledStartupRejected: opts?.onScheduledStartupRejected,
     scheduledModelFallbackAllowed: opts?.scheduledModelFallbackAllowed,
     isScheduledQuotaInput: opts?.isScheduledQuotaInput,
@@ -17531,10 +17533,12 @@ describe('Bot subscription startup admission', () => {
 
   function startupHarness(bot = true, opaque = false, rehydrate = false, quota = false,
     routed?: { fallbackEngine?: 'codex' | 'pi'; failure?: string | Error; failingSources?: number; byokRelay?: boolean; modelGroup?: boolean; restoreBeforeSend?: () => Promise<void>; beforeProviderStart?: () => Promise<void>; applyPendingAgentSwitch?: () => Promise<void> }) {
+    const recoveryWiring = createSchedulerDispatchRecoveryHarness();
     const scheduledQuotaInputs = new WeakSet<object>();
     const modelGroupOpts = new WeakSet<object>();
     const networkRecovery = vi.fn();
     const h = createHarness({
+      onSchedulerQueueHeadRetryClaim: recoveryWiring.onSchedulerQueueHeadRetryClaim,
       onScheduledStartupRejected: (id, item, message) => schedulerBridge.rejectStartup(id, item, message),
       scheduledModelFallbackAllowed: (id, item) => schedulerBridge.modelFallbackAllowed(id, item),
       isScheduledQuotaInput: item => scheduledQuotaInputs.has(item.createOpts), onNetworkRecoverableError: networkRecovery,
@@ -17609,7 +17613,7 @@ describe('Bot subscription startup admission', () => {
         isAutoResumeAttemptCurrent: (id, token) => h.coordinator.isAutoResumeAttemptCurrent(id, token),
         autoRetryLastError: (id, token) => h.coordinator.autoRetryLastError(id, token),
       }, interruptedTurnAutoResumeGuard: guard, autoResumeBookkeeping: book,
-      botFallbackInputs, scheduledQuotaInputs, saveTurnStartedAtForDeferred: vi.fn(), beginSchedulerAutoResume: vi.fn(),
+      botFallbackInputs, scheduledQuotaInputs, saveTurnStartedAtForDeferred: vi.fn(), beginSchedulerAutoResume: recoveryWiring.beginSchedulerAutoResume,
       modelGroupInputs: {
         get: opts => modelGroupOpts.has(opts) ? 'enabled' : undefined, isInterruptedTurnAutoResumeEnabled: () => true,
       },
@@ -17618,7 +17622,7 @@ describe('Bot subscription startup admission', () => {
       rearmScheduledModelPreparation: (id, item) => schedulerBridge.rearmModelPreparation(id, item),
       maybeApplySessionRuntimeFallback: fallback, pendingSessionRuntimeFallbackRebuilds: new Set<Session>(),
       providerGroupHeldErrors: { stash: vi.fn() }, providerGroupHeldTerminals: { stash: vi.fn() },
-      pendingSchedulerAutoResumeRunBySession: new Map(), notifySchedulerAutoResumeFailed: vi.fn(),
+      pendingSchedulerAutoResumeRunBySession: recoveryWiring.pending, notifySchedulerAutoResumeFailed: vi.fn(),
       autoResumeAttemptToken: () => null, log: mocks.logger,
     });
     h.isResumableTurnErrorCandidate.mockImplementation(hooks.canRecoverTurn);
@@ -17632,11 +17636,11 @@ describe('Bot subscription startup admission', () => {
       item.origin = { kind: 'scheduler', scheduleId: 'daily', scheduleName: 'Daily', runId: 'daily-run' };
       scheduledQuotaInputs.add(item.createOpts);
     }
-    return { ...h, sid, item, bootstrap, session, fallback, book, failure, attemptCurrent, networkRecovery, transaction, schedulerBridge, preparations,
+    return { ...h, recoveryWiring, sid, item, bootstrap, session, fallback, book, failure, attemptCurrent, networkRecovery, transaction, schedulerBridge, preparations,
       setAvailable: () => { backup = true; } };
   }
 
-  it.each(['same-engine', 'cross-engine', 'structured', 'text', 'json-404', 'plain-404', 'plain-json-404', 'explicit', 'pending'] as const)(
+  it.each(['same-engine', 'cross-engine', 'backup-refused', 'structured', 'text', 'json-404', 'plain-404', 'plain-json-404', 'explicit', 'pending'] as const)(
     'queued Codex startup model rejection: %s', async mode => {
       vi.useFakeTimers();
       try {
@@ -17657,6 +17661,7 @@ describe('Bot subscription startup admission', () => {
         const h = startupHarness(false, false, mode === 'structured', false, { failure, fallbackEngine: engine });
         h.item.origin = { kind: 'scheduler', scheduleId: 'daily', scheduleName: 'Daily', runId: 'run' };
         h.item.createOpts.agentKind = 'codex';
+        h.onDispatchedUserTurn.mockImplementation(h.recoveryWiring.onDispatchedUserTurn);
         const prepared: string[] = [];
         const accepted = vi.fn();
         const failed = vi.fn();
@@ -17671,6 +17676,10 @@ describe('Bot subscription startup admission', () => {
         h.onAcceptedQueuedMessage.mockImplementation(async () => { await accept(); });
         h.sendToAgent.mockImplementation(async (...args) => {
           await runSchedulerQueuedPreparation(args[3].persistUserMessage?.clientId, h.preparations, () => {});
+          if (mode === 'backup-refused' && h.session.agentKind === 'pi') {
+            return { kind: 'host-send', accepted: false, code: 'LAZY_CREATE_FAILED',
+              startupAdmission: 'no-automatic-replay', message: 'Backup refused startup' };
+          }
           return (await h.transaction.sendToAgentAccepted(...args)).outcome;
         });
         h.coordinator.enqueue(h.sid, h.item);
@@ -17680,17 +17689,21 @@ describe('Bot subscription startup admission', () => {
         await flush();
         await Promise.all(h.sendToAgent.mock.results.map(result => result.value));
         const switches = !['plain-404', 'plain-json-404', 'explicit', 'pending'].includes(mode);
+        const delivered = switches && mode !== 'backup-refused';
         expect(h.fallback).toHaveBeenCalledTimes(switches ? 1 : 0);
         expect(prepared).toEqual(switches ? ['codex', engine] : ['codex']);
         expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId))
           .toEqual(switches ? ['original', 'original'] : ['original']);
-        expect(h.session.send).toHaveBeenCalledTimes(switches ? 1 : 0);
-        expect(accepted).toHaveBeenCalledTimes(switches ? 1 : 0);
-        expect(h.onRejectedUserTurn).toHaveBeenCalledTimes(switches ? 0 : 1);
+        expect(h.session.send).toHaveBeenCalledTimes(delivered ? 1 : 0);
+        expect(accepted).toHaveBeenCalledTimes(delivered ? 1 : 0);
+        if (delivered) {
+          expect(h.recoveryWiring.isSchedulerAutoResumePending(h.sid, 'run')).toBe(false);
+        }
+        expect(h.onRejectedUserTurn).toHaveBeenCalledTimes(delivered ? 0 : 1);
         h.schedulerBridge.rejectStartup(h.sid, h.item, 'duplicate or late refusal');
-        expect(failed).toHaveBeenCalledTimes(switches ? 0 : 1);
-        if (!switches) {
-          expect(failed.mock.calls[0][0]).toContain(rpc.detail);
+        expect(failed).toHaveBeenCalledTimes(delivered ? 0 : 1);
+        if (!delivered) {
+          expect(failed.mock.calls[0][0]).toContain(mode === 'backup-refused' ? 'Backup refused startup' : rpc.detail);
           expect(h.schedulerBridge.isPromptTracked(h.sid, h.item.clientId)).toBe(false);
         }
         expect(h.networkRecovery).not.toHaveBeenCalled();
@@ -17859,6 +17872,61 @@ describe('Bot subscription startup admission', () => {
     expect(h.coordinator.getProjection(h.sid).errorReason).toBeUndefined();
     expect(h.coordinator.getProjection(h.sid).errorRetryText).toBe(h.item.text);
     expect(h.networkRecovery).toHaveBeenCalledOnce();
+  });
+
+  it('settles the same scheduled head after startup fallback enters a quota wait', async () => {
+    vi.useFakeTimers();
+    const rpc = new AppServerResponseError('thread/resume', {
+      code: -32000, message: 'model unavailable', data: { codexErrorInfo: 'modelNotFound' },
+    });
+    const h = startupHarness(false, false, false, true, {
+      fallbackEngine: 'pi', failure: new AgentStartupStoppedError(new Error(rpc.message, { cause: rpc })),
+    });
+    h.item.createOpts.agentKind = 'codex';
+    const origin = { kind: 'scheduler' as const, scheduleId: 'daily', scheduleName: 'Daily', runId: 'daily-run' };
+    h.item.origin = origin;
+    const accepted = vi.fn();
+    const accept = h.schedulerBridge.trackPrompt(h.item.clientId, {
+      sessionId: h.sid, origin, text: h.item.text, persistedContent: h.item.text,
+      explicitModelRoute: false, onAccepted: accepted,
+    });
+    h.onAcceptedQueuedMessage.mockImplementation(async () => { await accept(); });
+    h.onDispatchedUserTurn.mockImplementation(h.recoveryWiring.onDispatchedUserTurn);
+    let attempts = 0;
+    h.sendToAgent.mockImplementation(async (...args) => {
+      if (++attempts === 2) return { kind: 'host-send', accepted: false, code: 'LAZY_CREATE_FAILED',
+        startupAdmission: 'subscription-account-limited', message: 'Subscription quota exceeded' };
+      return (await h.transaction.sendToAgentAccepted(...args)).outcome;
+    });
+    const timers: Array<() => void> = [];
+    const quota = new UsageLimitAutoResume({
+      now: () => 1_000_000, random: () => 0,
+      setTimer: fn => { timers.push(fn); return fn; }, clearTimer: () => {},
+      isEligible: async () => true, resolveResetAt: async () => 9_000_000,
+      arm: (id, token, at) => h.coordinator.armUsageLimitWait(id, token, at),
+      isCurrent: (id, token) => h.coordinator.isUsageLimitWaitCurrent(id, token),
+      cancel: (id, token) => { h.coordinator.cancelUsageLimitWait(id, token); },
+      continueSession: (id, token, info) => h.coordinator.continueAfterUsageLimitReset(id, token, info),
+      log: () => {},
+    });
+    h.onUsageLimitedTurnError.mockImplementation((id, signals, _item, token) => {
+      expect(h.recoveryWiring.pending.get(id)).toMatchObject({ runId: origin.runId, retryClientId: h.item.clientId });
+      h.recoveryWiring.pending.set(id, { runId: origin.runId, attemptToken: 0, usageLimitToken: token });
+      return quota.onTurnError(id, signals, token);
+    });
+    try {
+      h.coordinator.enqueue(h.sid, h.item);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(h.fallback).toHaveBeenCalledOnce();
+      expect(timers).toHaveLength(1);
+      expect(accepted).not.toHaveBeenCalled();
+      timers[0]();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId))
+        .toEqual([h.item.clientId, h.item.clientId, h.item.clientId]);
+      expect(accepted).toHaveBeenCalledOnce();
+      expect(h.recoveryWiring.isSchedulerAutoResumePending(h.sid, origin.runId)).toBe(false);
+    } finally { quota.dispose(); vi.useRealTimers(); }
   });
 
   it.each(['resume', 'cancel', 'missing-reset', 'opaque'] as const)(

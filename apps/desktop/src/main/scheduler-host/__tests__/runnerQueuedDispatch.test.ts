@@ -122,7 +122,7 @@ import { AgentInputCoordinator } from '../../maker-ipc/agent-input-coordinator.d
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator.js';
 import { SnapshotOperationDeadlineError } from '../../utils/operationBudget.js';
 import { createSchedulerQueueBridge, prepareQueuedPromptSnapshot, type SchedulerQueuedPromptObserver } from '../../maker-ipc/schedulerQueueBridge.js';
-import { createInputEnqueueHarness, createUsageLimitedTurnErrorHarness } from '../../maker-ipc/__tests__/inputEnqueueHarness.js';
+import { createSchedulerDispatchRecoveryHarness, createInputEnqueueHarness, createUsageLimitedTurnErrorHarness } from '../../maker-ipc/__tests__/inputEnqueueHarness.js';
 import { createQueuedAcceptedCallbacks } from '../../maker-ipc/queuedAcceptedCallbacks.js';
 import { runSchedulerQueuedPreparation, type SchedulerQueuedPreparation } from '../../maker-ipc/schedulerQueuedPreparation.js';
 import { createInterruptedTurnAutoResumeHooks } from '../../maker-ipc/interruptedTurnAutoResumeHooks.js';
@@ -3126,6 +3126,41 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(checkModelRoute).toHaveBeenCalledWith('pi', 'second', 'backup-provider');
     pi.emit({ type: 'done', data: {}, source: 'pi' });
     await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+  });
+
+  it.each(['accepted', 'rejected'] as const)('settles the recovered scheduler queue head when Pi is %s', async outcome => {
+    const wiring = createSchedulerDispatchRecoveryHarness();
+    const pi = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(pi.session, { agentKind: 'pi', model: 'backup' });
+    const queue = createQueueHarness({ busy: true, autoResumePending: () => wiring.isSchedulerAutoResumePending(SESSION_ID, 'run-q1') });
+    const { runner, notifier } = createRunnerHarness(pi.session, queue.deps, { metaModel: 'backup' });
+    const fire = runner.fire(heartbeatSchedule({ agentKind: 'pi', model: 'backup' }), createFireContext());
+    void fire.catch(() => {});
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    const req = queue.enqueueCalls[0]!;
+    const item: AgentInputQueuedMessage = {
+      clientId: 'client-1', text: 'work', persistedContent: 'work', model: 'backup', effort: '',
+      permissionMode: 'ask', workingDir: '/repo', origin: SCHEDULER_TURN_ORIGIN,
+      chatMessage: { clientId: 'client-1', role: 'user', content: 'work', createdAt: new Date().toISOString() },
+      createOpts: { agentKind: 'pi', model: 'backup', workingDir: '/repo' },
+    };
+    wiring.beginSchedulerAutoResume(SESSION_ID, 'run-q1', 2);
+    wiring.onSchedulerQueueHeadRetryClaim(SESSION_ID, item.clientId, 'run-q1', 2);
+    if (outcome === 'rejected') {
+      req.onPersistedFailure?.('Backup model refused startup', false);
+      await expect(fire).rejects.toThrow('Backup model refused startup');
+      expect(pi.listenerCount()).toBe(0);
+      return;
+    }
+    await queue.accept();
+    await wiring.onDispatchedUserTurn(SESSION_ID, item, Date.now(), 1);
+    await wiring.onDispatchedUserTurn(SESSION_ID, { ...item, clientId: 'other' }, Date.now(), 2);
+    expect(wiring.isSchedulerAutoResumePending(SESSION_ID, 'run-q1')).toBe(true);
+    await wiring.onDispatchedUserTurn(SESSION_ID, item, Date.now(), 2);
+    expect(wiring.isSchedulerAutoResumePending(SESSION_ID, 'run-q1')).toBe(false);
+    pi.emit({ type: 'done', source: 'pi', data: { status: 'success' } });
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+    expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'success' });
   });
 
   it('prepares a queued Pi that went cold using its persisted route before acceptance', async () => {
