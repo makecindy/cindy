@@ -231,13 +231,20 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
       isOwnerCurrent: () => true,
       runsRoot: hostRoot,
     });
-    steps = (['pr', 'learn'] as const).map((name) => ({
+    const expectedSkills = [
+      ['pr', 'CONTROLLER-PR'],
+      ['learn', 'CONTROLLER-LEARN'],
+      ['release-notes', 'PROJECT-SKILL'],
+    ] as const;
+    const skillList = (body: string) => body.slice(body.indexOf('### Available skills'), body.indexOf('### How to use skills'));
+    steps = expectedSkills.map(([name, description]) => ({
       kind: 'exec',
       cmd: () => {
         const first = bodies[0];
-        const listed = new RegExp(`- ${name}: CONTROLLER-${name.toUpperCase()} \\(file: (r\\d+)\\/([^)]+)\\)`).exec(first);
+        const listed = new RegExp(`- ${name}: (?:${description} )?\\(file: (r\\d+)/([\\w-]+/SKILL\\.md)\\)`).exec(skillList(first));
         const dir = [...first.matchAll(/- `(r\d+)` = `([^`]+)`/g)].find((match) => match[1] === listed?.[1])?.[2];
-        return dir && listed ? `cat '${dir}/${listed[2]}'` : 'true';
+        if (!listed || !dir?.startsWith(hostRoot + '/') || !dir.endsWith('/.agents/skills')) return 'false';
+        return `cat '${dir.replaceAll("'", "'\\''")}/${listed[2]}'`;
       },
     }));
     bodies.length = 0;
@@ -276,17 +283,18 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
     host.dispose();
 
     const first = bodies[0];
-    const listed = first.slice(first.indexOf('### Available skills'), first.indexOf('### How to use skills'));
-    expect(listed).toContain('- release-notes: PROJECT-SKILL');
-    expect((listed.match(/- pr: /g) ?? []).length).toBe(1);
-    expect((listed.match(/- learn: /g) ?? []).length).toBe(1);
-    expect(listed).toContain('- pr: CONTROLLER-PR');
-    expect(listed).toContain('- learn: CONTROLLER-LEARN');
+    const listed = skillList(first);
+    const last = JSON.parse(bodies.at(-1)!) as { input: Array<{ type: string; output?: string }> };
+    const reads = last.input.filter(item => item.type === 'function_call_output');
+    expect(reads).toHaveLength(expectedSkills.length);
+    for (const [index, [name, description]] of expectedSkills.entries()) {
+      expect(listed.match(new RegExp(`- ${name}: `, 'g'))).toHaveLength(1);
+      expect(reads[index].output).toContain(`name: ${name}\ndescription: ${description}\n---\n\n${description}-BODY`);
+    }
     expect(first).not.toContain('RUNNER-PR');
+    expect(bodies.at(-1)).not.toContain('RUNNER-PR');
     const managedRoot = /- `r\d+` = `([^`]+\/\.agents\/skills)`/.exec(first)?.[1] ?? '';
     expect(managedRoot.startsWith(hostRoot) || managedRoot.startsWith(fs.realpathSync(hostRoot))).toBe(true);
-    expect(bodies.at(-1)).toContain('CONTROLLER-PR-BODY');
-    expect(bodies.at(-1)).toContain('CONTROLLER-LEARN-BODY');
     expect(asked).toEqual([]);
   });
 
