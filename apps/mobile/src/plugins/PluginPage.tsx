@@ -282,7 +282,7 @@ export function PluginPage({
         void request.current?.("suspend").catch(() => {});
     }
   }, [focused]);
-  useEffect(() => () => registerBack?.(null), [registerBack]);
+  useEffect(() => () => registerBack?.(null), [registerBack, deviceId, pluginId, surface, attempt, invoke]);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(""), 4_000);
