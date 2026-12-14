@@ -93,4 +93,34 @@ describe('personal mention nearest-edge location', () => {
     expect(write).not.toHaveBeenCalled();
     expect(overlay.hidden).toBe(true);
   });
+
+  it('centers non-mention targets with the same unified overlay and falls back to scrollIntoView when unmeasured', () => {
+    vi.useFakeTimers();
+    const { scroller, row, overlay, write } = timeline(1200, 80);
+    expect(locateGroupMessage(scroller, row, { align: 'center' })).toBe(true);
+    expect(scroller.scrollTop).toBe(1040);
+    expect(write.mock.calls).toEqual([[1040]]);
+    expect(overlay.hidden).toBe(false);
+    expect(overlay.style.top).toBe('-1px');
+    expect(overlay.style.height).toBe('88px');
+    vi.advanceTimersByTime(2001);
+    expect(overlay.hidden).toBe(true);
+
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)' }));
+    const unmeasuredScroller = document.createElement('div');
+    const unmeasuredRow = document.createElement('div');
+    unmeasuredRow.dataset.botGroupMessageId = 'reply';
+    const unmeasuredOverlay = document.createElement('div');
+    unmeasuredOverlay.dataset.groupLocateHighlight = '';
+    unmeasuredOverlay.hidden = true;
+    const article = document.createElement('article');
+    article.scrollIntoView = vi.fn();
+    unmeasuredRow.append(unmeasuredOverlay, article);
+    unmeasuredScroller.append(unmeasuredRow);
+    document.body.append(unmeasuredScroller);
+    expect(locateGroupMessage(unmeasuredScroller, article, { align: 'center' })).toBe(true);
+    expect(unmeasuredOverlay.hidden).toBe(false);
+    expect(article.scrollIntoView).toHaveBeenCalledWith({ block: 'center', behavior: 'auto' });
+    vi.unstubAllGlobals();
+  });
 });

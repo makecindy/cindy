@@ -59,7 +59,6 @@ import type {
 } from '../../../shared/botGroupChat';
 import { isBotGroupCapabilityNoticeCode, isBotGroupRuntimeFailureCode } from '../../../shared/botGroupChat';
 import { GroupMaskMessageAvatar } from './GroupMaskControls';
-import { CHAT_MESSAGE_LOCATE_TRANSITION_CLASS, CHAT_MESSAGE_LOCATE_HIGHLIGHT_CLASS } from '@/components/chat/chatChrome';
 import { useGroupMask, maskIdentity, useReadVisibleMention } from './groupMaskPresentation';
 import { BotAvatar } from './BotAvatar';
 import { BotGroupExternalBadge } from './BotGroupExternalBadge';
@@ -268,9 +267,9 @@ function BotGroupMessageText({ content, mentionLabels, members, mentions, server
   );
 }
 
-export function BotGroupNameTag({ children, title }: { children: ReactNode; title?: string }) {
+export function BotGroupNameTag({ children, title, 'data-testid': testId }: { children: ReactNode; title?: string; 'data-testid'?: string }) {
   return (
-    <Badge title={title} className="max-w-[12rem] truncate">
+    <Badge title={title} data-testid={testId} className="max-w-[12rem] truncate">
       {children}
     </Badge>
   );
@@ -347,7 +346,6 @@ export interface BotGroupTimelineItemProps {
   footer?: ReactNode;
   runtimeFailures?: readonly BotGroupExecutionFailureView[];
   onChanged: (messageId: string) => void;
-  highlighted?: boolean;
   focusable?: boolean;
   entering?: boolean;
   canContinue?: boolean;
@@ -429,11 +427,11 @@ function TopicCardBody({ children }: { children: ReactNode }) {
   );
 }
 
-function Row({ message, highlighted, focusable, entering, block, children, firstRow = true, thread = false, topicCard = false }: {
+function Row({ message, focusable, entering, block, children, firstRow = true, thread = false, topicCard = false }: {
   firstRow?: boolean;
   thread?: boolean;
   topicCard?: boolean;
-  message: BotGroupTimelineMessage; highlighted?: boolean; focusable?: boolean; entering?: boolean;
+  message: BotGroupTimelineMessage; focusable?: boolean; entering?: boolean;
   block: 'author' | 'continued' | 'system';
   children: ReactNode;
 }) {
@@ -442,13 +440,12 @@ function Row({ message, highlighted, focusable, entering, block, children, first
       data-bot-group-message-id={message.id}
       tabIndex={focusable ? -1 : undefined}
       className={cn(
-        'relative isolate rounded-lg outline-none', firstRow && 'first:mt-0',
-        CHAT_MESSAGE_LOCATE_TRANSITION_CLASS, highlighted && CHAT_MESSAGE_LOCATE_HIGHLIGHT_CLASS,
+        'relative isolate rounded-xl outline-none', firstRow && 'first:mt-0',
         topicCard ? 'mt-5' : block === 'continued' ? (thread ? 'mt-1' : 'mt-0.5') : block === 'author' ? (thread ? 'mt-4' : 'mt-3.5') : 'mt-3',
         entering && 'animate-fade-in motion-reduce:animate-none',
       )}
     >
-      <div data-group-locate-highlight hidden aria-hidden className="pointer-events-none absolute inset-x-0 -z-10 rounded-lg bg-[var(--surface-elevated)] shadow-[shadow:var(--shadow-menu)]" />
+      <div data-group-locate-highlight {...{ [SHARE_EXCLUDE_ATTR]: '' }} hidden aria-hidden className="chat-message-locate-overlay pointer-events-none absolute -inset-x-2 -z-10 rounded-xl" />
       {children}
     </div>
   );
@@ -528,7 +525,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   const thread = props.presentation === 'thread';
   const topicCard = props.topicMode === true && !thread && message.kind === 'message' && !message.threadShare;
   const continued = topicCard ? false : props.continued && !attribution;
-  const rowProps = { message, firstRow: props.firstRow, thread, topicCard, highlighted: props.highlighted, focusable: props.focusable, entering: props.entering };
+  const rowProps = { message, firstRow: props.firstRow, thread, topicCard, focusable: props.focusable, entering: props.entering };
 
   if (message.kind === 'round-end') {
     return (
@@ -709,6 +706,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
       liveTasks={message.liveTasks?.length ? message.liveTasks : message.liveTask ? [message.liveTask] : undefined}
       process={message.process}
       groupId={props.reactionGroupId}
+      inset={!thread}
     />
   ) : null;
 
@@ -748,7 +746,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
           )}>
             {exportHeader}
             <div data-reaction-anchor="" className={cn("relative flex min-w-0 max-w-full flex-col items-end gap-1.5", (threadPreview || inlineEdit) && "self-stretch")}>
-              {share ? <div className="relative flex w-full min-w-0 max-w-full flex-col items-end gap-1.5">{quote}{shareBody}{actions}</div> : null}
+              {share ? <div data-group-locate-part="" className="relative flex w-full min-w-0 max-w-full flex-col items-end gap-1.5">{quote}{shareBody}{actions}</div> : null}
               {inlineEdit ? (
                 <div className="flex w-full min-w-0 max-w-full flex-col">
                   <BotGroupMessageEditBox
@@ -914,6 +912,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
           {resolvedAuthorName}
         </span>
       )}
+      {topicCard && self ? <BotGroupNameTag data-testid="bot-group-topic-self-tag">{t('bots.groupChat.mask.catchup.me')}</BotGroupNameTag> : null}
       {props.external ? <BotGroupExternalBadge /> : null}
       {props.department ? <BotGroupNameTag title={props.departmentPath ?? props.department}>{props.department}</BotGroupNameTag> : null}
       {isPlanCard ? <BotGroupOrganizerTag /> : null}
@@ -1081,6 +1080,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                       members={members}
                       actionable={props.planActionable ?? false}
                       reassignable={props.planReassignable ?? false}
+                      inset={!thread}
                       pending={props.planPending ?? null}
                       runningSince={props.planRunningSince ?? null}
                       doneAt={props.planDoneAt}
@@ -1105,7 +1105,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                     ) : null}
                     {!share && message.task ? (
                       <BotGroupTaskCard task={message.task} owned={botGroupTaskOwned(message.authorBotId, members)}
-                        botId={message.authorBotId} />
+                        botId={message.authorBotId} inset={!thread} />
                     ) : null}
                     {!share && <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} />}
                     <BotGroupHandoffFiles files={message.files ?? []} workDir={props.plan?.workDir ?? null} />
