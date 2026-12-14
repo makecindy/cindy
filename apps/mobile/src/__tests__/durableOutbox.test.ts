@@ -330,21 +330,93 @@ describe('ordinary foreground sends on Android Wi-Fi without verified internet',
     expect(write).toHaveBeenCalledExactlyOnceWith(record.item.clientId);
   });
 
-  it('does not write through a link that expires in the send queue', async () => {
+  it('retries an unsent legacy message when internet verification changes while saving the sending state', async () => {
     localNetworkStore.update(wifi);
-    const { delivery, route } = await foregroundOutbox();
+    const { runner, store, deps, live, record } = await foregroundOutbox();
+    const legacy = { ...live, inputDeliveryVersion: undefined };
+    deps.projection.mockResolvedValue(legacy);
+    deps.enqueue.mockResolvedValue(legacy);
+    const off = store.subscribe(() => {
+      if (store.getSnapshot()[0]?.state === 'sending') localNetworkStore.update({ ...wifi, isInternetReachable: true });
+    });
+    await runner.run();
+    off();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'queued', enqueueStarted: false, retrySafe: false });
+    runner.wake();
+    await runner.run();
+    expect(deps.prepare).toHaveBeenCalledOnce();
+    expect(deps.enqueue).toHaveBeenCalledOnce();
+    expect(deps.enqueue.mock.calls[0][0].prepared?.clientId).toBe(record.item.clientId);
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'confirming', enqueueStarted: true });
+    expect(deps.history).not.toHaveBeenCalled();
+  });
+
+  it.each([1, undefined] as const)('waits for an expired send queue link to recover with delivery version %s', async (version) => {
+    localNetworkStore.update(wifi);
+    const { delivery, route, store, deps, live, record } = await foregroundOutbox();
+    const host = { ...live, inputDeliveryVersion: version };
+    deps.projection.mockResolvedValue(host);
     const write = vi.fn();
+    const runner = createDurableOutboxDelivery({
+      ...delivery,
+      enqueue: async (row, preSend, onRequestWritten) => {
+        if (route.generation === 1) route.reachable = false;
+        preSend?.();
+        write(row.item.clientId);
+        onRequestWritten?.();
+        return host;
+      },
+    });
+    await runner.run();
+    expect(route.reachable).toBe(false);
+    expect(write).not.toHaveBeenCalled();
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'queued', enqueueStarted: false });
+    runner.wake();
+    await runner.run();
+    expect(deps.projection).toHaveBeenCalledOnce();
+    route.generation++;
+    route.reachable = true;
+    runner.wake();
+    await runner.run();
+    expect(deps.projection).toHaveBeenCalledTimes(2);
+    expect(store.getSnapshot()[0]).toMatchObject({ state: version === 1 ? 'host-owned' : 'confirming', enqueueStarted: true });
+    runner.wake();
+    await runner.run();
+    expect(write).toHaveBeenCalledExactlyOnceWith(record.item.clientId);
+    expect(store.getSnapshot()[0].historyConfirmation).toBe(version === 1 ? undefined : 'unconfirmed');
+  });
+
+  it('preserves an earlier uncertain write when the guard stops a subsequent attempt', async () => {
+    localNetworkStore.update(wifi);
+    const { delivery, store, record, route } = await foregroundOutbox();
+    await store.update(record, {
+      state: 'confirming', enqueueStarted: true, retrySafe: true,
+      prepared: { clientId: record.item.clientId, durableDelivery: true } as QueuedRemoteMessage,
+    });
     await createDurableOutboxDelivery({
       ...delivery,
       enqueue: async (row, preSend) => {
-        route.reachable = false;
+        route.generation++;
         preSend?.();
-        write();
         return projection(row.item.clientId);
       },
     }).run();
-    expect(route.reachable).toBe(false);
-    expect(write).not.toHaveBeenCalled();
+    expect(route.generation).toBe(2);
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'confirming', enqueueStarted: true });
+  });
+
+  it('does not treat a transport error with the same message as a local pre-write rejection', async () => {
+    localNetworkStore.update(wifi);
+    const { runner, deps, store, live } = await foregroundOutbox();
+    deps.projection.mockResolvedValue({ ...live, inputDeliveryVersion: undefined });
+    deps.enqueue.mockRejectedValueOnce(new Error('OUTBOX_LINK_CHANGED'));
+    await runner.run();
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'confirming', enqueueStarted: true });
+    runner.wake();
+    await runner.run();
+    expect(deps.enqueue).toHaveBeenCalledOnce();
+    expect(store.getSnapshot()[0].historyConfirmation).toBe('unconfirmed');
   });
 
   it('does not trust an online snapshot for an expired route, a different peer or background work', async () => {

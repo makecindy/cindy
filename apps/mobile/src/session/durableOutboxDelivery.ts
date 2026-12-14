@@ -602,7 +602,8 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           clearBoundaryMs: clearBoundaryAtSend,
         };
       } else try {
-        projection = await (projectionCurrent ? deps.projection(record, true) : deps.projection(record));
+        if (projectionCurrent) projection = await deps.projection(record, true);
+        else projection = await deps.projection(record);
       } catch (error) {
         if (!current(record) || (projectionCurrent && !projectionCurrent())) return;
         if (isExplicitRemoteNotFoundError(error)) {
@@ -864,10 +865,12 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       preparation = undefined;
       const applyEnqueueProjection = deps.bindProjection(record);
       let result: InputProjection;
+      let blockedByProjection = false;
       let blockedByStatus = false;
       let requestWritten = false;
       const preSend = () => {
         if (projectionCurrent && (!projectionCurrent() || !deps.canRun(record))) {
+          blockedByProjection = true;
           throw Object.assign(new Error('OUTBOX_LINK_CHANGED'), { retryable: true });
         }
         if (creationStatusCurrent && !creationStatusCurrent()) {
@@ -884,6 +887,10 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           result = await (resending ? deps.enqueue(record, preSend) : deps.enqueue(record));
         }
       } catch (error) {
+        if (blockedByProjection && hadNeverEnqueued && !resending && !requestWritten && current(record)) {
+          await update({ state: 'queued', enqueueStarted: false, error: undefined });
+          return;
+        }
         if (blockedByStatus && current(record)) {
           if (requestWritten || !hadNeverEnqueued) return await holdForHistoryConfirmation();
           await update({ state: 'failed', enqueueStarted: false, error: undefined });
