@@ -541,6 +541,8 @@ import { createNativeInstallProgress } from './skillhub/nativeInstallProgress.js
 import { configureProjectionBoundaryOwnerCommit } from './authBoundaryQuarantine';
 import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
 import { runOwnerLocationPicker } from './owner-location-picker.js';
+import { REGIONAL_PUSH_CHANNELS } from './im/regionalPushDelivery.js';
+import { regionalClientGate } from './im/regionalClientHandoff.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
 import { createHostGitWatchClient } from './host-git-watch';
 import { createPinnedCardModeRelay, SET_PINNED_CARD_SUMMARIES_CHANNEL } from './hostPinnedCardModeRelay.js';
@@ -1757,6 +1759,26 @@ configurePluginRosterBriefModel(async (prompt, signal) => {
 });
 
 let hostManagementIpcProxy: HostIpcProxy | undefined;
+
+export function openRegionalClientWindow(sender: Electron.WebContents) {
+  const document = capturePickerDocument?.(sender);
+  const trusted = () => !sender.isDestroyed() && isTrustedAppRendererWindow(BrowserWindow.fromWebContents(sender));
+  if (!document || !trusted() || !hostManagementIpcProxy?.openRegional) throwIpcError('PERMISSION_DENIED', 'Window unavailable');
+  const frame = sender.mainFrame;
+  return hostManagementIpcProxy.openRegional(document, {
+    contents: sender, frame,
+    pageGeneration() {
+      if (!trusted() || sender.mainFrame !== frame || capturePickerDocument?.(sender).signal !== document.signal)
+        throwIpcError('PERMISSION_DENIED', 'Window changed');
+      return frame.routingId;
+    },
+    watchGone(retire) {
+      document.signal.addEventListener('abort', retire, { once: true });
+      return () => document.signal.removeEventListener('abort', retire);
+    },
+  });
+}
+
 let setHostPluginEnabledForImport: RegisterSetupMigrationOptions['setHostPluginEnabled'];
 
 const ownerLocationPickerTitles = {
@@ -1957,6 +1979,12 @@ function installHostClientMode(): boolean {
         return deliverPluginRead(document.signal, () =>
           isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
         () => ipcProxy.invoke(entry, args, document));
+      }
+      if (/^(?:(?:wecomBot|wechatBot|dingtalkBot):|botImConnection:wecom-registration-)/.test(entry.channel)
+        && regionalClientGate.phase() === 'remote') {
+        const origin = await openRegionalClientWindow(event.sender);
+        document.signal.throwIfAborted();
+        origin.control.assertCurrent();
       }
       if (isCloudDirectoryRead(entry.channel)) {
         return deliverCloudDirectoryRead(document.signal, readMemberOwner, () => authManager.getActiveAuthRealm(),
@@ -2392,6 +2420,10 @@ function installHostClientMode(): boolean {
       }
     },
     onPluginPush: (channel, payload, ownerStamp) => {
+      if (REGIONAL_PUSH_CHANNELS.has(channel)) {
+        if (regionalClientGate.enabled()) ipcProxy.receiveRegional?.(channel, payload, ownerStamp);
+        return;
+      }
       const currentOwner = () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
         ? null : projectWindowOwnerStamp();
       if (isHostPreferencePush(channel)) {
