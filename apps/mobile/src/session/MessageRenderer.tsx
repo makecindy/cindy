@@ -135,6 +135,7 @@ import {
   ActivityIndicator,
   Alert,
   Animated,
+  Dimensions,
   Easing,
   Linking,
   Platform,
@@ -3125,10 +3126,27 @@ export function MessageRenderer({
         contentHeight: previous.contentHeight,
         offsetY: previous.offsetY,
       });
-      if (userScrollForOlderRef.current) {
+      const screen = mayReachEnd && disclosureFollowSuspendedRef.current && Platform.OS === 'android'
+        ? Dimensions.get('screen') : null;
+      const tabletDisclosureMetrics = screen && Math.min(screen.width, screen.height) >= 600
+        ? normalizeMessageScrollMetrics(scrollMetricsRef.current) : null;
+      // A tablet split resize can report the wrapping change before the new viewport.
+      // If all content now fits at the same offset, Android need not emit a scroll event.
+      const resumeFittingDisclosure = tabletDisclosureMetrics !== null
+        && historyPositioningRef.current && historyActiveRef.current
+        && tabletDisclosureMetrics.contentHeight > 0
+        && tabletDisclosureMetrics.contentHeight <= viewportHeight
+        && Math.abs(tabletDisclosureMetrics.offsetY) <= MOBILE_ANCHOR_VERIFY_TOLERANCE;
+      if (userScrollForOlderRef.current && !resumeFittingDisclosure) {
         if (mayReachEnd) pendingViewportExpandPreviousHeightRef.current = previous.viewportHeight;
         else if (viewportHeight < previous.viewportHeight) pendingViewportExpandPreviousHeightRef.current = 0;
       } else if (mayReachEnd) {
+        if (resumeFittingDisclosure) {
+          disclosureFollowSuspendedRef.current = false;
+          disclosureViewportRef.current = null;
+          pendingViewportExpandPreviousHeightRef.current = 0;
+          userScrollForOlderRef.current = false;
+        }
         nearBottomRef.current = true;
         if (typeof anchoredTurnTopKeyRef !== 'undefined') {
           anchoredTurnTopKeyRef.current = null;
@@ -3160,6 +3178,7 @@ export function MessageRenderer({
     refreshReadingPositionAfterResize,
     runStickToLatestVerify,
     reconcileDisclosureViewportShrink,
+    normalizeMessageScrollMetrics,
     setHasNewMessages,
     setIsAwayFromBottom,
   ]);
