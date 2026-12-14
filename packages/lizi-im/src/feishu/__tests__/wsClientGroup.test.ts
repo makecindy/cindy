@@ -336,37 +336,36 @@ describe('feishu group inbound gate', () => {
     expect(mocks.openThread).not.toHaveBeenCalled();
   });
 
-  it('routes two replies with a verified topic into the same lane without reading the root', async () => {
+  it('logs only group replies missing thread_id and routes ordinary quotes to the main stream without a topic lookup', async () => {
     await connect();
     const events = collectEvents();
     const receive = mocks.eventHandlers['im.message.receive_v1']!;
-    const root = { parentId: 'om_root', rootId: 'om_root' };
-    mocks.readGroupTopicThreadId.mockResolvedValueOnce(undefined).mockResolvedValue('omt_topic7');
-    await receive(groupMessage({ ...root, messageId: 'om_quote' }));
-    await receive(groupMessage({ threadId: 'omt_topic7', messageId: 'om_topic_root' }));
-    await receive(groupMessage({ ...root, messageId: 'om_topic1' }));
-    await receive(groupMessage({ ...root, messageId: 'om_topic2' }));
-    expect(mocks.readGroupTopicThreadId.mock.calls).toEqual([
-      ['oc_chat1', 'om_quote', { rootId: 'om_root', parentId: 'om_root' }],
-      ['oc_chat1', 'om_topic1', { rootId: 'om_root', parentId: 'om_root' }],
-      ['oc_chat1', 'om_topic2', { rootId: 'om_root', parentId: 'om_root' }],
-    ]);
-    expect(events.map(event => event.senderId)).toEqual([
-      'g/oc_chat1', 'g/oc_chat1/omt_topic7', 'g/oc_chat1/omt_topic7', 'g/oc_chat1/omt_topic7',
-    ]);
-    expect(mocks.resolveReplyMessage).toHaveBeenCalledExactlyOnceWith('om_root', 'oc_chat1');
-    expect(mocks.pushReplyAnchor).toHaveBeenLastCalledWith('g/oc_chat1/omt_topic7', 'om_topic2');
-  });
+    const quote = groupMessage({ parentId: 'om_root', rootId: 'om_root', messageId: 'om_quote' });
+    const unmentioned = groupMessage({ rootId: 'om_root', mentions: [], messageId: 'om_unmentioned' });
+    unmentioned.message.message_type = 'ou_private_value';
+    const direct = groupMessage({ parentId: 'om_dm_parent', messageId: 'om_direct' });
+    direct.message.chat_type = 'p2p';
+    await receive(quote);
+    await receive(quote);
+    await receive(unmentioned);
+    await receive(groupMessage({ messageId: 'om_flat' }));
+    await receive(groupMessage({ threadId: 'omt_native', messageId: 'om_native', rootId: 'om_native_root' }));
+    await receive(direct);
 
-  it('keeps a reply in the group when the lookup is refused and skips the lookup for native topics', async () => {
-    await connect();
-    const events = collectEvents();
-    const receive = mocks.eventHandlers['im.message.receive_v1']!;
-    mocks.readGroupTopicThreadId.mockRejectedValueOnce(new Error('permission denied'));
-    await receive(groupMessage({ parentId: 'om_root', messageId: 'om_quote' }));
-    await receive(groupMessage({ threadId: 'omt_native', messageId: 'om_native' }));
-    expect(mocks.readGroupTopicThreadId).toHaveBeenCalledExactlyOnceWith('oc_chat1', 'om_quote', { parentId: 'om_root', rootId: undefined });
-    expect(events.map(event => event.senderId)).toEqual(['g/oc_chat1', 'g/oc_chat1/omt_native']);
+    expect(mocks.readGroupTopicThreadId).not.toHaveBeenCalled();
+    expect(mocks.resolveReplyMessage.mock.calls).toEqual([
+      ['om_root', 'oc_chat1'], ['om_dm_parent', 'oc_chat1'],
+    ]);
+    expect(events.map(event => event.senderId)).toEqual(['g/oc_chat1', 'g/oc_chat1', 'g/oc_chat1/omt_native', OWNER]);
+    expect(mocks.pushReplyAnchor).toHaveBeenLastCalledWith('g/oc_chat1/omt_native', 'om_native', 'om_native_root');
+    expect(mocks.log.info.mock.calls.filter(([name]) => name === 'feishu_topic_evidence_missing_thread_id')).toEqual([
+      ['feishu_topic_evidence_missing_thread_id', {
+        has_root: true, has_parent: true, root_eq_parent: true, message_type: 'text', mentioned_bot: true, dispatched: true,
+      }],
+      ['feishu_topic_evidence_missing_thread_id', {
+        has_root: true, has_parent: false, root_eq_parent: false, message_type: 'other', mentioned_bot: false, dispatched: false,
+      }],
+    ]);
   });
 
   it('delivers private reply context without changing the direct lane', async () => {
@@ -464,7 +463,7 @@ describe('feishu group inbound gate', () => {
     expect(events[0]!.senderId).toBe('g/oc_chat1/omt_topic7');
     expect(events[0]!.groupContextLane).toBeUndefined();
     expect(events[0]!.replyContext).toBeUndefined();
-    expect(mocks.pushReplyAnchor).toHaveBeenCalledWith('g/oc_chat1/omt_topic7', 'om_msg1');
+    expect(mocks.pushReplyAnchor).toHaveBeenCalledWith('g/oc_chat1/omt_topic7', 'om_msg1', undefined);
     expect(mocks.openThread).not.toHaveBeenCalled();
     expect(mocks.resolveReplyMessage).not.toHaveBeenCalled();
   });
