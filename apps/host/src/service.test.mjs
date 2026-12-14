@@ -139,6 +139,25 @@ test('while held, every other path is refused, typed, before its handler runs; o
   assert.ok(calls.length > 0, 'the same path runs once the profile is released');
 });
 
+test('a local smart routing save announces the change once after writing for its account', async () => {
+  const owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+  const config = { routes: [] };
+  const calls = [];
+  const invoke = createHostService({
+    readOwnerStamp: () => owner,
+    modelGroups: {
+      set: async (update) => {
+        calls.push(['write', update]);
+        return config;
+      },
+    },
+    modelGroupsChanged: (stamp) => { calls.push(['changed', stamp]); },
+  });
+
+  assert.deepEqual(await invoke('/api/model-groups/set', { config }), { status: 200, body: config });
+  assert.deepEqual(calls, [['write', config], ['changed', owner]]);
+});
+
 test('a remote smart routing save without the revision it was read at is refused before it writes', async () => {
   const calls = [];
   const invoke = createHostService({
