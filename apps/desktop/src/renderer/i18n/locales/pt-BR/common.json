@@ -1,10 +1,13 @@
 {
   "profileHandover": {
-    "WRITER_RESTART_REQUIRED": "Encerre completamente a versão anterior do Cindy. Se a transferência ainda não for concluída, reinicie o computador e tente novamente.",
+    "WRITER_RESTART_REQUIRED": "A transferência foi registrada. Reinicie o computador uma vez e inicie o serviço em segundo plano do Cindy. Se já reiniciou, envie o código abaixo ao suporte.",
     "WRITER_UPGRADE_REQUIRED": "Atualize o Cindy e abra-o novamente para usar este perfil.",
     "HOST_PROFILE_ADOPTED": "Este perfil agora usa o serviço em segundo plano do Cindy. Feche o aplicativo anterior e abra o cliente atualizado do Cindy.",
-    "WRITER_STILL_RUNNING": "Outro processo do Cindy está usando este perfil. Encerre-o completamente e tente novamente.",
-    "HANDOVER_UNVERIFIED": "O Cindy não conseguiu verificar a transferência. Feche o aplicativo anterior e confira o local do perfil antes de tentar novamente."
+    "WRITER_STILL_RUNNING": "Uma versão antiga ou outra instância do Cindy ainda usa este perfil. Encerre-a por completo, inclusive na bandeja do sistema, e tente novamente.",
+    "HANDOVER_UNVERIFIED": "O Cindy não conseguiu verificar a pasta do perfil ou o serviço em segundo plano. Preserve os arquivos, confira o local e envie o código abaixo ao suporte.",
+    "HOST_OFFLINE": "Não foi possível conectar ao serviço em segundo plano do Cindy. Inicie o serviço neste computador e abra o Cindy.",
+    "HOST_BUSY": "O serviço em segundo plano do Cindy está iniciando ou ocupado. Tente novamente em instantes. Se continuar sem resposta, envie o código abaixo ao suporte.",
+    "HANDOVER_PENDING": "A transferência do perfil está incompleta. Inicie a mesma versão ou uma versão mais recente do serviço em segundo plano do Cindy para continuar. Não volte à versão anterior nem exclua arquivos manualmente."
   },
   "antigravityVerification": {
     "title": "Verifique sua Conta do Google",
