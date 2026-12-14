@@ -1459,7 +1459,6 @@ import {
   isAppSessionBoundaryPending,
   onAppSessionInvalidated,
   onAppSessionStable,
-  onAppSessionInvalidated,
   getPersistedAppSessionMode,
   ownerScopedUserDataPath,
   setAppSessionCommitBoundaryHook,

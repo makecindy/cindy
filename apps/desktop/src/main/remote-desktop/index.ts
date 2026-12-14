@@ -1364,8 +1364,19 @@ export async function requestRemoteDesktop(
     throw new Error('DESKTOP_UNAVAILABLE');
   }
   const service = getActiveRemoteDaemonBridge();
-  if (source === 'relay' && service?.isDesktopStandby && !remoteDesktop.state &&
-      !(value && typeof value === 'object' && 'op' in value && value.op === 'credential')) {
+  const isObjectRequest = value !== null && typeof value === 'object' && !Array.isArray(value);
+  const requestOp = isObjectRequest ? (value as { op?: unknown }).op : undefined;
+  const isHandoffStart =
+    requestOp === 'start' &&
+    typeof (value as { handoffRequestId?: unknown }).handoffRequestId === 'string' &&
+    (value as { handoffRequestId: string }).handoffRequestId.length > 0;
+  if (
+    source === 'relay' &&
+    service?.isDesktopStandby &&
+    !remoteDesktop.state &&
+    requestOp !== 'credential' &&
+    !isHandoffStart
+  ) {
     const access = !service.currentRemoteDesktop
       ? await service.desktopPermissions().catch(() => null)
       : { capture: true, control: true };
@@ -2256,7 +2267,14 @@ export function registerRemoteDesktopIpc(
       remoteDesktop.stop(undefined, undefined, 'disabled');
       permissions.dismiss();
     } else {
-      await permissions.showIfNeeded(() => readDeviceLinkSettings().remoteDesktopEnabled);
+      const service = getActiveRemoteDaemonBridge();
+      const daemonReady =
+        process.platform === 'darwin' && service?.isDesktopStandby
+          ? await service.desktopPermissions().then((access) => access.capture && access.control, () => false)
+          : false;
+      if (!daemonReady) {
+        await permissions.showIfNeeded(() => readDeviceLinkSettings().remoteDesktopEnabled);
+      }
     }
   });
   ipcMain.handle(DESKTOP_LOCAL.PERMISSIONS, async (event) => {
@@ -2264,13 +2282,13 @@ export function registerRemoteDesktopIpc(
     const service = getActiveRemoteDaemonBridge();
     if (process.platform === 'darwin' && service?.isDesktopStandby) {
       const access = await service.desktopPermissions().catch(() => null);
-      if (access && (!access.capture || !access.control)) {
+      if (access) {
         return {
           screenRecording: access.capture ? 'granted' : 'missing',
           accessibility: access.control ? 'granted' : 'missing',
           appBundlePath: path.join(app.getPath('userData'), 'remote-desktop-service', 'current', 'CindyRemoteDaemon.app'),
           permissionAppName: 'Cindy Remote Daemon',
-          separateWindowRetries: permissions.separateWindowRetries,
+          separateWindowRetries: access.capture && access.control ? [] : permissions.separateWindowRetries,
         };
       }
     }
