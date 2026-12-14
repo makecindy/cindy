@@ -285,6 +285,7 @@
     "moved": "Tâche déplacée",
     "failed": "Impossible de déplacer la tâche. Arrêtez-la, vérifiez le répertoire de destination et réessayez.",
     "otherComputers": "Continuer sur un autre ordinateur",
+    "remoteAgentUnavailable": "L’Agent s’exécute sur un autre ordinateur ; la tâche complète ne peut pas encore être déplacée.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Déplacer à la fin de ce tour",
@@ -377,6 +378,7 @@
       "MIGRATION_TASK_RUNNING": "La tâche est de nouveau en cours d'exécution. Réessayez de la déplacer à la fin de ce tour.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "Une autre tâche utilise ce répertoire. Arrêtez-la avant de réessayer.",
       "MIGRATION_TASK_UNSUPPORTED": "Le type ou l’état actuel de cette tâche ne permet pas de la déplacer vers un autre ordinateur.",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "L’Agent s’exécute sur un autre ordinateur ; la tâche complète ne peut pas encore être déplacée.",
       "MIGRATION_NO_MEMORY": "L’historique de la tâche est trop volumineux pour être déplacé.",
       "MIGRATION_INCOMPLETE_CONTEXT": "L’historique complet de la tâche est indisponible. Le déplacement a été arrêté pour ne pas perdre de contexte.",
       "MIGRATION_EXTERNAL_LINK": "Le projet contient des liens hors de ce répertoire ou des chaînes de liens non prises en charge. Les fichiers source n'ont pas été modifiés.",

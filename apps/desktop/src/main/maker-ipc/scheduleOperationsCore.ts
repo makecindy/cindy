@@ -198,9 +198,13 @@ export function createScheduleOperations(options: ScheduleOperationEvents & Sche
     const scheduleId = requireString(id, 'id');
     const options = optionsRaw && typeof optionsRaw === 'object' && !Array.isArray(optionsRaw)
       ? optionsRaw as { expectedSchedule?: Schedule } : undefined;
+    const runOptions = {
+      ...(options?.expectedSchedule ? { expectedSchedule: options.expectedSchedule } : {}),
+      ...(isRemoteInvoke() ? { returnOnAccept: true } : {}),
+    };
     try {
       return await withScheduler(({ scheduler }) => scheduler.runNow(scheduleId,
-        options?.expectedSchedule ? { expectedSchedule: options.expectedSchedule } : undefined));
+        Object.keys(runOptions).length > 0 ? runOptions : undefined));
     } catch (error) {
       if (error instanceof ScheduleMutationConflictError) {
         throwIpcError('PRECONDITION_FAILED', 'SCHEDULE_CHANGED: refresh before executing the approved action');
@@ -235,11 +239,14 @@ export function createScheduleOperations(options: ScheduleOperationEvents & Sche
       }
       expected = snapshot as unknown as Schedule;
     }
+    const runOptions = {
+      ...(expected !== undefined ? { expectedSchedule: expected } : {}),
+      ...(typeof note === 'string' ? { note } : {}),
+      ...(isRemoteInvoke() ? { returnOnAccept: true } : {}),
+    };
     try {
-      return await withScheduler(({ scheduler }) => scheduler.runNow(scheduleId, options ? {
-        ...(expected !== undefined ? { expectedSchedule: expected } : {}),
-        ...(typeof note === 'string' ? { note } : {}),
-      } : undefined));
+      return await withScheduler(({ scheduler }) => scheduler.runNow(scheduleId,
+        Object.keys(runOptions).length > 0 ? runOptions : undefined));
     } catch (error) {
       if (error instanceof ScheduleMutationConflictError) {
         throwIpcError('PRECONDITION_FAILED', 'SCHEDULE_CHANGED: refresh before executing the approved action');

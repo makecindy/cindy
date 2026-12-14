@@ -1,5 +1,6 @@
 import type { ImInboxAvailability } from './durableImInbox.js';
 import { TaskEventInbox, notifyTaskInboxAvailability, type TaskEvent } from '../../maker-ipc/task-event-inbox.js';
+import { readTopicBindingCreatedAt } from '../feishu/topicBinding.js';
 import { taskFileHandoffRoot } from '../../maker-ipc/taskFileHandoff';
 
 import { getImMaker as getMaker, listImProviders, readImRuntimePorts, type ImRuntimePorts } from './runtimePorts.js';
@@ -4024,6 +4025,10 @@ export function createTurnRunner(
         threadTs: scopeKey,
         ...(t.finalRouteCurrent ? { activeOnly: true } : {}),
         ...(t.origin?.kind === 'scheduler' && isFeishuGroupTopic(userId) ? {
+          readTopicBindingCreatedAt: async () => {
+            const appId = adapter.replyFileTransport?.().getBotAppId();
+            if (appId) return readTopicBindingCreatedAt(makerSession.id, appId, userId);
+          },
           verifyGroupTopic: () => {
             if (sessionStates.get(makerSession.id) !== state || state.makerSession !== makerSession ||
                 state.userId !== userId || state.scopeKey !== scopeKey || state.disposalIntent ||

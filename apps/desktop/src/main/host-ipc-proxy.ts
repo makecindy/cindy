@@ -83,6 +83,7 @@ interface CallerDocument extends CallerScope { readonly id: string }
 
 export interface HostIpcProxy {
   retireDocument?(document: string): void;
+  openLocalModeWindow?(document: { id: string; signal: AbortSignal }): Promise<{ instance: string; stream: string } | null>;
   supports(entry: HostIpcEntry): Promise<boolean | null>;
   invoke(entry: HostIpcEntry, args: readonly unknown[], document?: CallerScope): Promise<unknown>;
   captureEvent(entry: HostIpcEntry, args: readonly unknown[], document?: CallerDocument): () => Promise<void>;
@@ -674,6 +675,19 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     retireDocument(id) {
       finishDocument(id, 'retire');
       finishDocument(id, 'retire', connectedLeases);
+    },
+    async openLocalModeWindow(document) {
+      const owner = deps.readOwner();
+      if (!owner.dataOwnerId) return null;
+      const instance = instanceId ?? await attach();
+      const stream = deps.modelConnection?.();
+      if (!instance) throw createIpcError('CONNECTION_FAILED', 'Host is not reachable');
+      if (!stream || stream.signal.aborted || stream.instance !== instance || !matchesHostIpcOwnerStamp(stream.owner, owner))
+        throw createIpcError('CONNECTION_CANCELLED', 'Window connection ended');
+      await openDocument(document.id, document.signal, instance, owner, stream);
+      if (stream.signal.aborted || deps.modelConnection?.() !== stream || !matchesHostIpcOwnerStamp(owner, deps.readOwner()))
+        throw createIpcError('OWNER_CHANGED', 'Window connection changed');
+      return { instance, stream: stream.id };
     },
     async supports(entry) {
       try {

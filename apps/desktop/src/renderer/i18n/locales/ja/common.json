@@ -283,6 +283,7 @@
     "moved": "タスクを移動しました",
     "failed": "タスクを移動できませんでした。タスクを停止し、移動先フォルダーを確認して再試行してください。",
     "otherComputers": "別のコンピューターで続ける",
+    "remoteAgentUnavailable": "Agent が別のコンピューターで動いているため、タスク全体はまだ移動できません。",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "このターンが終わったら移動",
@@ -372,6 +373,7 @@
       "MIGRATION_TASK_RUNNING": "タスクが再び実行を始めました。このターンが終わってから移動してください。",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "別のタスクがこのフォルダーを使用しています。停止してから再試行してください。",
       "MIGRATION_TASK_UNSUPPORTED": "このタスクの種類または現在の状態では、別のコンピューターに移動できません。",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "Agent が別のコンピューターで動いているため、タスク全体はまだ移動できません。",
       "MIGRATION_NO_MEMORY": "タスク履歴が大きすぎるため移動できません。",
       "MIGRATION_INCOMPLETE_CONTEXT": "完全なタスク履歴を取得できません。コンテキストを失わないよう移動を中止しました。",
       "MIGRATION_EXTERNAL_LINK": "フォルダー外へのリンク、または未対応のリンクチェーンがあります。元のファイルは変更されていません。",
