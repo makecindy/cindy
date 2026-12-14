@@ -428,12 +428,38 @@ function harness() {
   return { reader, read, publications, get sources() { return sources; },
     changeShares(value: ProviderShareReceived[]) { shares = value; changed(); },
     changeOwner() { owner = 'owner:2'; shares = []; changed(); },
+    changeScopeBeforeNotification() { owner = 'owner:2'; },
     refuseAccess(id = share.shareId, notify = true) {
       accessEpochs.set(id, (accessEpochs.get(id) ?? 0) + 1);
       if (notify) changed();
     },
   };
 }
+
+it('retains authorized shared balance and windows independently of weekly card eligibility', async () => {
+  const h = harness();
+  const value = quota();
+  value.quota!.accounts[0]!.balance = { remaining: 8, total: 10, currency: 'USD', resetsAt: null, pools: [] };
+  value.quota!.accounts.push({ state: 'ready', updatedAt: Date.now(), windows: [],
+    balance: { remaining: 13, total: null, currency: 'CNY', resetsAt: null, pools: [] } });
+  h.read.mockResolvedValue(value);
+  try {
+    h.reader.setOpen(true);
+    await h.reader.settled();
+    expect(h.sources).toEqual([]);
+    expect(h.reader.cachedQuota(share.shareId)).toEqual(value);
+    expect(h.read).toHaveBeenCalledTimes(1);
+    h.refuseAccess(share.shareId, false);
+    expect(h.reader.cachedQuota(share.shareId)).toBeNull();
+    h.reader.refresh();
+    await h.reader.settled();
+    expect(h.reader.cachedQuota(share.shareId)).toEqual(value);
+    h.changeScopeBeforeNotification();
+    expect(h.reader.cachedQuota(share.shareId)).toBeNull();
+  } finally {
+    h.reader.setOpen(false);
+  }
+});
 
 it('joins repeated same-identity refreshes to the pending batch and publishes its result', async () => {
   const h = harness();

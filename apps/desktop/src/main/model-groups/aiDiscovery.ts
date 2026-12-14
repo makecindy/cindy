@@ -61,7 +61,7 @@ function toCatalogAgent(kind: Exclude<ModelGroupAgentKind, 'acp'>): AgentKind {
   return kind === 'cc' ? 'claude-code' : kind;
 }
 
-function resolveModelLabel(
+export function resolveModelLabel(
   candidate: ModelGroupCandidate,
   config: ModelGroupsConfig,
   options?: AiModelGroupDiscoveryOptions,
@@ -96,7 +96,7 @@ function resolveModelLabel(
   return compactModelDisplayName(candidate.model) ?? (candidate.model.trim() || null);
 }
 
-function isLocalCandidateUsable(
+export function isLocalCandidateUsable(
   candidate: ModelGroupCandidate,
   options?: AiModelGroupDiscoveryOptions,
 ): boolean | undefined {
@@ -190,7 +190,7 @@ export function buildAiModelGroupDiscovery(
       continue;
     }
     const sources = route.candidates.filter((candidate) => !candidate.off).length;
-    if (sources <= 0) continue;
+    if (sources <= 0 || route.candidates.every(candidate => candidate.off || isLocalCandidateUsable(candidate, options) === false)) continue;
     mergedProviderRoutes.push({
       id: route.id,
       name: route.name,

@@ -103,6 +103,7 @@ function createLocalDb(): Database.Database {
       extra_dirs TEXT NOT NULL DEFAULT '[]',
       writable_dirs TEXT NOT NULL DEFAULT '[]',
       remote_host_id TEXT,
+      agent_device_id TEXT,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     );
@@ -780,7 +781,13 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
   function insertLocalCodexSession(
     sessionId: string,
     sdkSessionId: string,
-    opts: { createdAt?: number; updatedAt?: number } = {},
+    opts: {
+      createdAt?: number;
+      updatedAt?: number;
+      workingDir?: string;
+      remoteHostId?: string | null;
+      agentDeviceId?: string | null;
+    } = {},
   ): void {
     currentTestDb()
       .prepare(
@@ -791,16 +798,24 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
         context_window, fast_mode, cleared_at, pinned_at, user_send_at,
         agent_kind, parent_session_id, forked_at_message_id, worktree_path,
         source, feishu_open_id, feishu_bot_app_id, used_project_context,
-        extra_dirs, created_at, updated_at
+        extra_dirs, remote_host_id, agent_device_id, created_at, updated_at
       )
       VALUES (
-        ?, 'Orphan', '/tmp/project', 'gpt-5.5', 'high', 'ask', 'active',
+        ?, 'Orphan', ?, 'gpt-5.5', 'high', 'ask', 'active',
         ?, 0, 0, 0, 0, 0, NULL, NULL, 1,
-        'codex', NULL, NULL, NULL, 'desktop', NULL, NULL, 0, '[]', ?, ?
+        'codex', NULL, NULL, NULL, 'desktop', NULL, NULL, 0, '[]', ?, ?, ?, ?
       )
     `,
       )
-      .run(sessionId, sdkSessionId, opts.createdAt ?? 1_000, opts.updatedAt ?? 2_000);
+      .run(
+        sessionId,
+        opts.workingDir ?? '/tmp/project',
+        sdkSessionId,
+        opts.remoteHostId ?? null,
+        opts.agentDeviceId ?? null,
+        opts.createdAt ?? 1_000,
+        opts.updatedAt ?? 2_000,
+      );
   }
 
   function insertLocalMessage(
@@ -5682,5 +5697,46 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
     await prepareExternalCodexSessionForResume(threadId);
 
     expect(fs.existsSync(missingRollout)).toBe(false);
+  });
+
+  it('ignores remote-device, shared-provider, and SSH sessions when synthesizing local recovery rollouts', async () => {
+    createStateDb(desktopHome());
+    insertLocalCodexSession(`remote-device-${threadId}`, threadId, {
+      workingDir: '/remote/device/project',
+      agentDeviceId: 'device-macbook',
+      updatedAt: 9_000,
+    });
+    insertLocalMessage(`remote-device-${threadId}`, 'r1', 'user', JSON.stringify({ text: 'remote-device-only' }), 1_000);
+    insertLocalMessage(`remote-device-${threadId}`, 'r2', 'assistant', JSON.stringify({ text: 'remote-device-reply' }), 2_000);
+    insertLocalCodexSession(`remote-share-${threadId}`, threadId, {
+      workingDir: '/remote/share/project',
+      agentDeviceId: 'share:team-alpha',
+      updatedAt: 9_500,
+    });
+    insertLocalMessage(`remote-share-${threadId}`, 's1', 'user', JSON.stringify({ text: 'remote-share-only' }), 1_000);
+    insertLocalCodexSession(`ssh-${threadId}`, threadId, {
+      workingDir: '/ssh/project',
+      remoteHostId: 'ssh-box',
+      updatedAt: 10_000,
+    });
+    insertLocalMessage(`ssh-${threadId}`, 'h1', 'user', JSON.stringify({ text: 'ssh-only' }), 1_000);
+
+    expect(await prepareExternalCodexSessionForResume(threadId)).toBeUndefined();
+
+    insertLocalCodexSession(`local-${threadId}`, threadId, {
+      workingDir: '/local/project',
+      agentDeviceId: '   ',
+      updatedAt: 3_000,
+    });
+    insertLocalMessage(`local-${threadId}`, 'l1', 'user', JSON.stringify({ text: 'local-only-message' }), 1_000);
+
+    const recovered = await prepareExternalCodexSessionForResume(threadId);
+    expect(recovered).toBeTruthy();
+    const content = fs.readFileSync(recovered!, 'utf-8');
+    expect(content).toContain('/local/project');
+    expect(content).toContain('local-only-message');
+    expect(content).not.toContain('remote-device-only');
+    expect(content).not.toContain('remote-share-only');
+    expect(content).not.toContain('ssh-only');
   });
 });

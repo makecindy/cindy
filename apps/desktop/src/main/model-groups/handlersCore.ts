@@ -28,7 +28,7 @@ import { assertModelGroupsCallerCore } from './remoteAccessCore.js';
 import { acceptModelGroupRouteNote, type ModelGroupRouteNotePorts } from './routeNote.js';
 import type { ModelGroupRuntime } from './runtimeCore.js';
 import {
-  bindModelGroupSession,
+  persistAppliedModelGroupBinding,
   projectModelGroupSessionBinding,
   readModelGroupSessionBinding,
   sanitizeModelGroupDeferredChoice,
@@ -293,18 +293,17 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
                 ? { taskEffortLevel: value.taskEffortLevel }
                 : {}),
             }
-          : {};
+          : undefined;
         const current = agentKind === 'acp' && ports.cancelDeferredRouteChoice
           ? await ports.readSessionTarget(sessionId) : null;
         assertCurrent();
-        if (bindModelGroupSession(sessionId, selection, pickedKey, undefined, bindOptions)) {
-          if (current?.status === 'active' && current.model === model &&
-              isSameAcpModelRoute(current, { agentKind, providerId, agentDeviceId })) {
-            await ports.cancelDeferredRouteChoice?.(sessionId);
-            assertCurrent();
-          }
-          ports.markPendingModelGroupPick?.(sessionId, pickedKey);
+        persistAppliedModelGroupBinding(sessionId, { selection, pickedKey, options: bindOptions });
+        if (current?.status === 'active' && current.model === model &&
+            isSameAcpModelRoute(current, { agentKind, providerId, agentDeviceId })) {
+          await ports.cancelDeferredRouteChoice?.(sessionId);
+          assertCurrent();
         }
+        ports.markPendingModelGroupPick?.(sessionId, pickedKey);
         if (!agentDeviceId && ports.pinLocalSource) {
           await ports.pinLocalSource(sessionId, { providerId, ...(accountId ? { accountId } : {}) });
         }

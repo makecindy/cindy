@@ -1,12 +1,13 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   installPlatformService,
   uninstallPlatformService,
 } from '../service/serviceManager.js';
 import { NativeInputBridge } from '../platform/nativeInputBridge.js';
+import { RemoteDesktopService } from '../remoteDesktopService.js';
 
 describe('OS service manager & NativeInputBridge', () => {
   let tmpRoot = '';
@@ -168,6 +169,154 @@ rl.on('close', () => fs.appendFileSync(${JSON.stringify(logFile)}, 'eof\\n'));
       await expect(bridge.start('invalid')).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
       await expect(bridge.inject([{ kind: 'move', x: 0.5, y: 0.5 }])).resolves.toBe(false);
     } finally {
+      await bridge.release();
+    }
+  });
+
+  it('checks darwin post-events permission, awaits ready handshake, and reports inject errors and timeouts', async () => {
+    if (process.platform === 'win32') return;
+    const argsLog = path.join(tmpRoot, 'check-args.jsonl');
+    const modeFile = path.join(tmpRoot, 'helper-mode.txt');
+    const helperBin = path.join(tmpRoot, 'mock-handshake-input');
+    await fs.writeFile(
+      helperBin,
+      `#!${process.execPath}
+const fs = require('node:fs');
+const readline = require('node:readline');
+const args = process.argv.slice(2);
+if (args[0] === '--check') {
+  fs.appendFileSync(${JSON.stringify(argsLog)}, JSON.stringify(args) + '\\n');
+  process.stdout.write(args.includes('--post-events') ? 'ready\\n' : 'permission\\n');
+  process.exit(0);
+}
+const mode = fs.readFileSync(${JSON.stringify(modeFile)}, 'utf8').trim();
+if (mode === 'permission') {
+  process.stdout.write('permission\\n');
+  process.exit(0);
+}
+if (mode === 'early-exit') {
+  process.exit(1);
+}
+process.stdout.write('ready\\n');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', () => {
+  if (mode === 'ack-error') process.stdout.write('error\\n');
+  else if (mode === 'ack-hang') return;
+  else process.stdout.write('ok\\n');
+});
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+
+    const resolveDisplay = async (id: string) => ({
+      id,
+      name: 'Main',
+      x: 0,
+      y: 0,
+      width: 1920,
+      height: 1080,
+    });
+    const bridge = new NativeInputBridge({
+      binaryPath: helperBin,
+      platform: 'darwin',
+      startTimeoutMs: 500,
+      ackTimeoutMs: 120,
+      resolveDisplay,
+    });
+
+    expect(await bridge.canControl()).toBe(true);
+    const recordedCheckArgs = JSON.parse((await fs.readFile(argsLog, 'utf8')).trim()) as string[];
+    expect(recordedCheckArgs).toEqual(['--check', '--post-events']);
+
+    const onPermissionFailure = vi.fn();
+    await fs.writeFile(modeFile, 'permission', 'utf8');
+    await expect(bridge.start('1', onPermissionFailure)).rejects.toThrow(
+      'DESKTOP_ACCESSIBILITY_REQUIRED',
+    );
+    expect(onPermissionFailure).not.toHaveBeenCalled();
+
+    const onExitFailure = vi.fn();
+    await fs.writeFile(modeFile, 'early-exit', 'utf8');
+    await expect(bridge.start('1', onExitFailure)).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+    expect(onExitFailure).not.toHaveBeenCalled();
+
+    const onAckError = vi.fn();
+    await fs.writeFile(modeFile, 'ack-error', 'utf8');
+    await bridge.start('1', onAckError);
+    await expect(bridge.inject([{ kind: 'key', code: 'KeyA', down: true }])).resolves.toBe(false);
+    expect(onAckError).toHaveBeenCalledOnce();
+    await bridge.release();
+
+    const onAckTimeout = vi.fn();
+    await fs.writeFile(modeFile, 'ack-hang', 'utf8');
+    await bridge.start('1', onAckTimeout);
+    await expect(bridge.inject([{ kind: 'key', code: 'KeyB', down: true }])).resolves.toBe(false);
+    expect(onAckTimeout).toHaveBeenCalledOnce();
+    await bridge.release();
+  });
+
+  it('releases remote-daemon control on inject ack error so the viewer can cleanly reacquire', async () => {
+    if (process.platform === 'win32') return;
+    const modeFile = path.join(tmpRoot, 'service-helper-mode.txt');
+    const helperBin = path.join(tmpRoot, 'mock-service-input');
+    await fs.writeFile(
+      helperBin,
+      `#!${process.execPath}
+const fs = require('node:fs');
+const readline = require('node:readline');
+if (process.argv[2] === '--check') {
+  process.stdout.write('ready\\n');
+  process.exit(0);
+}
+process.stdout.write('ready\\n');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', () => {
+  const mode = fs.readFileSync(${JSON.stringify(modeFile)}, 'utf8').trim();
+  process.stdout.write(mode === 'fail' ? 'error\\n' : 'ok\\n');
+});
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+    await fs.writeFile(modeFile, 'fail', 'utf8');
+    const bridge = new NativeInputBridge({
+      binaryPath: helperBin,
+      platform: 'darwin',
+      resolveDisplay: async (id) => ({ id, name: 'Main', x: 0, y: 0, width: 1920, height: 1080 }),
+    });
+    const service = new RemoteDesktopService({
+      adapter: {
+        platform: 'darwin',
+        listDisplays: async () => [{ id: '1', name: 'Main', width: 1920, height: 1080 }],
+        canControl: () => bridge.canControl(),
+        startInput: (displayId, onFailure) => bridge.start(displayId, onFailure),
+        stopInput: () => bridge.stop(),
+        releaseInput: () => bridge.release(),
+        injectInput: (events) => bridge.inject(events),
+      },
+      getSettings: () => ({
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: true,
+        revokedControllers: [],
+      }),
+    });
+    try {
+      const started = (await service.handleRequest('viewer', {
+        op: 'start',
+        displayId: '1',
+        control: true,
+      })) as { lease: string; controlling: boolean };
+      expect(started.controlling).toBe(true);
+      await expect(bridge.inject([{ kind: 'key', code: 'KeyA', down: true }])).resolves.toBe(false);
+      await expect(
+        service.handleRequest('viewer', { op: 'heartbeat', lease: started.lease }),
+      ).resolves.toEqual({ controlling: false });
+      await fs.writeFile(modeFile, 'ok', 'utf8');
+      await expect(
+        service.handleRequest('viewer', { op: 'control', lease: started.lease, enabled: true }),
+      ).resolves.toEqual({ controlling: true });
+      await expect(bridge.inject([{ kind: 'key', code: 'KeyA', down: false }])).resolves.toBe(true);
+    } finally {
+      service.dispose();
       await bridge.release();
     }
   });

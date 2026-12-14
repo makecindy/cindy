@@ -193,7 +193,7 @@ export const ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS = 2;
 const ACP_TRANSIENT_MODEL_CATALOG_RE =
   /\bunknown model key MODEL_PLACEHOLDER_M\d+:\s*model not found\b/;
 
-export const ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS = 1;
+export const ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS = 2;
 
 export const UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS = 2;
 
@@ -320,7 +320,7 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
   const status = signals.errorStatus;
   if (DETERMINISTIC_NON_RETRYABLE_SDK_ERRORS.has(signals.sdkError ?? '')) return false;
   if (DETERMINISTIC_NON_RETRYABLE_CODEX_ERRORS.has(signals.codexErrorInfo ?? '')) return false;
-  if (isAcpTransientModelCatalogError(signals)) return signals.hasRecoverableSessionContext === true;
+  if (isAcpTransientModelCatalogError(signals)) return true;
   if (isAcpTransientRuntimeError(signals)) {
     return signals.hasRecoverableSessionContext !== false;
   }

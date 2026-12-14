@@ -385,6 +385,8 @@
       "saving": "A guardar…",
       "saveFailed": "Não foi possível guardar as notificações. Tente novamente."
     },
+    "botReplyInThread": "Respostas dos bots em tópicos",
+    "botReplyInThreadHint": "A Cindy do grupo e os amigos respondem no tópico da mensagem original. Os tópicos existentes não mudam.",
     "topicModeSection": "Modo tópicos",
     "topicMode": "Modo tópicos",
     "topicModeHint": "Organiza o feed principal em tópicos. As respostas permanecem em cada tópico e não podem ser partilhadas no feed principal.",
@@ -567,6 +569,7 @@
   "mask": {
     "toolAccess": "Acesso a ferramentas",
     "catchup": {
+      "mentionedYou": "Mencionaram-te",
       "title": "Menções a mim",
       "me": "Eu",
       "markAll": "Marcar tudo como lido",

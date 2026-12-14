@@ -10,6 +10,14 @@ const nativeLayout = vi.hoisted(() => new WeakMap<Element, (height: number) => v
 
 const scrollViewProps = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 const platform = vi.hoisted(() => ({ OS: 'ios' as 'ios' | 'android' }));
+const keyboardScope = vi.hoisted(() => ({ available: false, submit: null as (() => void) | null }));
+vi.mock('@/session/ComposerKeyboardScope', () => {
+  function Scope({ children, onHardwareSubmit }: { children: ReactNode; onHardwareSubmit(): void }) {
+    keyboardScope.submit = onHardwareSubmit;
+    return children;
+  }
+  return { get ComposerKeyboardScope() { return keyboardScope.available ? Scope : null; } };
+});
 const glass = vi.hoisted(() => ({ available: false }));
 const keyboardListeners = vi.hoisted(() => new Map<string, Set<(event?: unknown) => void>>());
 const attachTextInputHandle = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
@@ -281,6 +289,38 @@ it.each([
   }
 });
 
+it('opens a single-line preview without remounting the rich editor or changing its selection', () => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const open = vi.fn();
+  const draft = 'First line\nSecond line\nLast line';
+  const render = (cardActive: boolean) => act(() => root.render(<MobileComposerInputRow
+    accessibilityLabel="Message" inputTestID="input" placeholder="Message" placeholderTextColor="inherit"
+    value={draft} onChangeText={() => {}} inputElement={<textarea defaultValue={draft} />}
+    cardActive={cardActive} collapsedOverflowText={draft.replace(/\n/g, ' ')} onCollapsedPress={open} testID="composer"
+  />));
+  try {
+    render(true);
+    const editor = container.querySelector('textarea')!;
+    editor.setSelectionRange(2, 5);
+    render(false);
+    const preview = container.querySelector('[data-testid="input.collapsedPreview"]');
+    expect(preview?.textContent).toBe('First line Second line Last line');
+    expect(preview?.getAttribute('data-lines')).toBe('1');
+    const opener = container.querySelector<HTMLElement>('[data-testid="composer.collapsedOpen"]')!;
+    expect(opener.getAttribute('data-accessible')).toBe('true');
+    act(() => opener.click());
+    expect(open).toHaveBeenCalledTimes(1);
+    render(true);
+    expect(container.querySelector('[data-testid="input.collapsedPreview"]')).toBeNull();
+    expect(container.querySelector('textarea')).toBe(editor);
+    expect(editor.value).toBe(draft);
+    expect([editor.selectionStart, editor.selectionEnd]).toEqual([2, 5]);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
 it.each(['ios', 'android'] as const)('opens and focuses on the first tap over a preview, keeping the selection (%s)', (os) => {
   platform.OS = os;
   const container = document.createElement('div');
@@ -383,5 +423,34 @@ it('routes programmatic inputRef.current.focus() through iOS keyboard focus reco
     keyboardListeners.clear();
     platform.OS = 'ios';
     vi.useRealTimers();
+  }
+});
+
+it.each([false, true])('routes hardware Return using the latest send state without remounting the editor (rich=%s)', rich => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const submit = vi.fn();
+  keyboardScope.available = true;
+  const render = (editable: boolean, enabled: boolean) => act(() => root.render(<MobileComposerInputRow
+    accessibilityLabel="Message" inputTestID="input" placeholder="Message" placeholderTextColor="inherit"
+    editable={editable} value="Hello" onChangeText={() => {}} onHardwareSubmit={enabled ? submit : undefined}
+    inputElement={rich ? <textarea /> : undefined}
+  />));
+  try {
+    render(true, false);
+    const input = container.querySelector(rich ? 'textarea' : '[data-native-input]');
+    expect(input).not.toBeNull();
+    keyboardScope.submit!();
+    render(false, true);
+    keyboardScope.submit!();
+    expect(submit).not.toHaveBeenCalled();
+    render(true, true);
+    keyboardScope.submit!();
+    expect(submit).toHaveBeenCalledOnce();
+    expect(container.contains(input)).toBe(true);
+  } finally {
+    act(() => root.unmount());
+    keyboardScope.available = false;
+    keyboardScope.submit = null;
   }
 });

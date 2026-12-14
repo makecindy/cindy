@@ -1,3 +1,4 @@
+import { remoteSendFailureOf } from '../../remote-agent/sendDiagnostics';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -191,7 +192,9 @@ describe('received share credential consent at remote startup', () => {
     await guest.refreshReceivedShares('offline-list');
 
     expect(gate.needsCredentialConsent(credentialRead)).toBe(true);
-    await expect(guest.resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('shared provider service is unavailable');
+    const resolution = guest.resolveRemoteAgentTargetWhenReady(target);
+    await expect(resolution).rejects.toThrow('shared provider service is unavailable');
+    await expect(resolution.catch(remoteSendFailureOf)).resolves.toEqual({ hop: 'local-to-host', stage: 'share-directory' });
     expect(state.consentInfo.mock.calls).toEqual([[diagnostic, { shareRef: 'share-fi', reason: 'share-not-found' }]]);
   });
 

@@ -1,6 +1,7 @@
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
 import { canMentionBotGroupMember, chatGroupOwnedCompanionLabels, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import { useSplitPaneFocus } from '../cc-agent/splitPaneFocus';
+import { canResumeGroupMentionReading, claimGroupMentionPaneReading, invalidateGroupMentionReadingIntent, useGroupMentionPaneFocus, useGroupMentionReadingPreviewGuard } from './useGroupMentionPaneFocus';
 import { acknowledgeVisibleGroupTaskResults } from './botGroupTaskResultRead';
 import { BotGroupProgressStrip, BotGroupSpeakerInteraction, botGroupAutoOpenSpeaker, type BotGroupLiveSpeaker } from './BotGroupLiveStatus';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
@@ -12,7 +13,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { flashThreadTarget } from './BotGroupThreadViews';
-import { useGroupMask, useReadLocatedMention } from './groupMaskPresentation';
+import { useGroupMask, useGroupMentionHistory } from './groupMaskPresentation';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Tip } from '@/components/ui/tooltip';
@@ -21,7 +22,8 @@ import { ShareSelectionBar } from '@/components/chat/ShareSelectionBar';
 import { shareSelectionStore, useShareSelectionActive } from '@/components/chat/shareSelectionStore';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import type { BotGroupAttachment, BotGroupDetail, BotGroupExecutionFailureView, BotGroupMemberView, BotGroupMessageView, ChatServerApi } from '../../../shared/botGroupChat';
-import { isBotGroupMessageEditable, patchBotGroupMessageAttachments, resolveBotGroupQuote } from '../../../shared/botGroupChat';
+import { useBotGroupQuoteDraft } from './useBotGroupQuoteDraft';
+import { botGroupQuoteFromMessage, isBotGroupMessageQuotable, isBotGroupMessageEditable, patchBotGroupMessageAttachments, resolveBotGroupQuote } from '../../../shared/botGroupChat';
 import { useBotGroupMessageEdit } from './useBotGroupMessageEdit';
 import { botGroupAttachmentPreview, botGroupThreadDraftKey, refreshPendingBotGroupAttachments } from './botGroupAttachments';
 import { applyOptimisticBotGroupThreadRead, refreshBotGroups } from './botGroupStore';
@@ -48,6 +50,7 @@ import { messageReactionRevision } from './ChatServerControls';
 import { ThreadPanel, ThreadPanelRoot } from './ThreadPanel';
 import type { ThreadPanelResize } from './useThreadPanelResize';
 import { ThreadMessageWindow } from './ThreadMessageWindow';
+import { locateGroupMessage } from './groupMessageLocate';
 import { Checkbox } from '@/components/ui/checkbox';
 const key = (name: string) => `bots.groupChat.server.${name}`;
 const api = () => window.electronAPI.maker.chatServer;
@@ -158,13 +161,13 @@ export function animateThreadPanel(panel: HTMLElement, direction: 'open' | 'clos
   });
 }
 
-export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus, sharedReplies, onPostPending, onRevealShare, onDeleteMessage, onViewSession, onOpenBotChat, canOpenBotChat, onBack, onClose, resize, embedded = false, visible = true, onRootResolved }: {
+export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus: externalFocus, sharedReplies, onPostPending, onRevealShare, onDeleteMessage, onViewSession, onOpenBotChat, canOpenBotChat, onBack, onClose, resize, embedded = false, visible = true, onRootResolved }: {
   speakers?: BotGroupLiveSpeaker[];
   onStop?: (scope?: 'all') => void;
   stopping?: boolean;
   group: BotGroupDetail; rootId: string; quoteSources?: readonly BotGroupMessageView[];
   timelineDay?: number;
-  focus?: { messageId: string; nonce: number } | null;
+  focus?: { messageId: string; nonce: number; personalMention?: boolean; readingIntent?: number } | null;
   sharedReplies?: BotGroupSharedReplies;
   onPostPending?: (source: BotGroupMessageView) => (messageId: string | null) => void;
   onRevealShare?: (messageId: string) => boolean;
@@ -184,7 +187,11 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const locale = i18n.language;
   const shareScope = `bot-group:${group.id}:thread:${rootId}`;
   const mask = useGroupMask(group.id);
-  const readLocatedMention = useReadLocatedMention(group.id);
+  const mentionHistory = useGroupMentionHistory(group.id);
+  const [quoteFocus, setQuoteFocus] = useState<{ messageId: string; nonce: number; externalNonce?: number }>();
+  const focus: typeof externalFocus = quoteFocus && quoteFocus.externalNonce === externalFocus?.nonce ? quoteFocus : externalFocus;
+  const locatedFocus = useMemo(() => focus && (focus.personalMention || mentionHistory?.unreadMentions.some(entry => entry.messageId === focus.messageId && entry.threadRootId === rootId))
+    ? { ...focus, personalMention: true } : focus, [focus, mentionHistory?.unreadMentions, rootId]);
   const paneFocused = useSplitPaneFocus();
   const sharing = useShareSelectionActive(shareScope);
   const topicMode = group.chatMode === 'topic';
@@ -192,10 +199,23 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const contentRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
+  const mentionPositionLocked = useRef(false);
+  useEffect(() => { mentionPositionLocked.current = false; }, [rootId]);
   const processScroll = useProcessDisclosureScroll(scrollRef, contentRef, stickToBottomRef, STICK_TO_BOTTOM_PX);
-  const { resumeFollow } = processScroll;
+  const resumeFollow = useCallback(() => {
+    mentionPositionLocked.current = false;
+    processScroll.resumeFollow();
+  }, [processScroll.resumeFollow]);
   const panelRef = useRef<HTMLElement>(null);
+  const threadMentionPaneFocused = useGroupMentionPaneFocus(panelRef, 'aside', visible ? rootId : null);
   const composerRef = useRef<BotGroupComposerHandle>(null);
+  const [mentionReading, setMentionReading] = useState(false);
+  const pauseMentionReading = useCallback(() => {
+    invalidateGroupMentionReadingIntent();
+    setMentionReading(false);
+  }, []);
+  useGroupMentionReadingPreviewGuard();
+
   const [memberContextMenu, setMemberContextMenu] = useState<BotGroupMemberContextMenuState | null>(null);
   const closeMemberContextMenu = useCallback(() => setMemberContextMenu(null), []);
   const onMentionMember = useCallback((memberId: string) => {
@@ -204,7 +224,10 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const onMemberContextMenu = useCallback((member: BotGroupMemberView, x: number, y: number, origin: HTMLElement) => {
     setMemberContextMenu({ member, x, y, origin });
   }, []);
-  useEffect(() => focusBotGroupComposer(panelRef.current), []);
+  const [focusComposerOnMount] = useState(() => !locatedFocus?.personalMention);
+  useEffect(() => {
+    if (focusComposerOnMount) focusBotGroupComposer(panelRef.current);
+  }, [focusComposerOnMount]);
   useEffect(() => {
     shareSelectionStore.exitIfNotSession(shareScope);
     return () => { if (shareSelectionStore.isActive(shareScope)) shareSelectionStore.exit(); };
@@ -593,26 +616,38 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
       ? previous.map((send) => (send.clientId === clientId ? { ...send, messageId: outcome.messageId } : send))
       : previous.filter((send) => send.clientId !== clientId));
   }, []);
-  const focusSearch = useRef<{ nonce: number; pages: number } | null>(null);
+  const focusSearch = useRef<{ nonce: number; epoch: number; pages: number } | null>(null);
   useEffect(() => {
     if (!visible || !focus || !root) return;
-    if (focusSearch.current?.nonce !== focus.nonce) focusSearch.current = { nonce: focus.nonce, pages: 0 };
+    const epoch = historyEpochRef.current;
+    if (focusSearch.current?.nonce !== focus.nonce || focusSearch.current.epoch !== epoch) {
+      focusSearch.current = { nonce: focus.nonce, epoch, pages: 0 };
+    }
     const search = focusSearch.current;
     if (search.pages < 0) return;
     if (root.id === focus.messageId || replies.some(reply => reply.id === focus.messageId)) return;
     if (error || !hasRead) return;
-    if (!hasMore || search.pages >= FOCUS_PAGE_LIMIT) {
+    const before = pageBefore ?? replies[0]?.sequence;
+    if (!hasMore || (!focus.personalMention && search.pages >= FOCUS_PAGE_LIMIT)
+      || before === undefined || !Number.isFinite(before) || before <= 0) {
       search.pages = -1;
       toast.info(t(key('thread.replyNotFound')));
       return;
     }
-    void readRef.current(pageBefore ?? replies[0]?.sequence, false, () => { search.pages += 1; });
+    void readRef.current(before, false, () => { search.pages += 1; });
   }, [visible, focus, replies, hasMore, pageBefore, root, error, hasRead, t]);
   const onLocated = useCallback((messageId: string, target: HTMLElement) => {
     stickToBottomRef.current = false;
-    flashThreadTarget(target);
-    if (!repliesRef.current.find(reply => reply.id === messageId)?.deleted) readLocatedMention(messageId, target);
-  }, [readLocatedMention]);
+    const personalMention = focus?.personalMention || mentionHistory?.unreadMentions.some(entry => entry.messageId === messageId && entry.threadRootId === rootId);
+    mentionPositionLocked.current = Boolean(personalMention);
+    if (personalMention) {
+      if (!scrollRef.current || !locateGroupMessage(scrollRef.current, target)) { mentionPositionLocked.current = false; return false; }
+      if (!canResumeGroupMentionReading(focus?.readingIntent)) return true;
+      claimGroupMentionPaneReading(target);
+    } else flashThreadTarget(target);
+    setMentionReading(true);
+    return true;
+  }, [focus?.personalMention, focus?.readingIntent, mentionHistory, rootId]);
 
   async function postToMain(messageId: string, fromComposer: boolean, acceptedSource?: BotGroupMessageView) {
     if (readOnly || postingRef.current.has(messageId)) return false;
@@ -660,6 +695,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   };
   const attachmentScope = botGroupThreadDraftKey(group.id, rootId);
   const attachmentState = useAttachments(attachmentScope);
+  const { quoteDraft, setQuoteDraft, acceptQuote } = useBotGroupQuoteDraft(attachmentScope);
   const sendReply = async (input: Omit<Parameters<ChatServerApi['reply']>[0], 'groupId' | 'rootId'>) => {
     const owner = getDataOwnerGeneration();
     const toMain = !topicMode && alsoSend;
@@ -761,6 +797,8 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     const rowMenuActions = [postAction, deleteAction].filter((item): item is NonNullable<typeof item> => Boolean(item));
     return (
       <BotGroupTimelineItem
+        mentionReadGroupId={mentionReading && !editingMessageId && paneFocused && visible && threadMentionPaneFocused && hasRead && !sharing && isDataOwnerGenerationCurrent(windowOwner.current) ? group.id : undefined}
+        mentionReadThreadRootId={isRoot ? undefined : rootId}
         firstRow={isRoot}
         presentation="thread"
         pluginUi={pluginUi}
@@ -789,7 +827,15 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         readReceiptRead={readReceipt?.read}
         reactionReads={reactionReads}
         reactionRevision={messageReactionRevision(group, message.id)}
-        quoteDisplay={message.quote ? resolveBotGroupQuote(message.quote, quoteSources) : undefined}
+        onQuote={!sharing && !readOnly && !root?.deleted && !message.pending && isBotGroupMessageQuotable(message, rootId) ? () => {
+          setQuoteDraft(botGroupQuoteFromMessage(message));
+          composerRef.current?.mentionReplyAuthor(message.authorBotId);
+        } : undefined}
+        quoteDisplay={message.quote ? isRoot ? resolveBotGroupQuote(message.quote, quoteSources)
+          : resolveBotGroupQuote(message.quote, threadMessages, rootId) : undefined}
+        onLocateQuote={!isRoot ? quote => setQuoteFocus(previous => ({
+          messageId: quote.messageId, nonce: (previous?.nonce ?? 0) - 1, externalNonce: externalFocus?.nonce,
+        })) : undefined}
         onChanged={onChanged}
         assistantEnabled={group.assistantEnabled}
         onMentionMember={!sharing ? onMentionMember : undefined}
@@ -844,7 +890,9 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const canStopMine = executionSpeakers.some(speaker => canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId })) && group.round.canStop !== false;
   const autoOpenSpeaker = botGroupAutoOpenSpeaker(executionSpeakers);
   const stopSpeaker = [...executionSpeakers].reverse().find(speaker => group && canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId }));
-  return <ThreadPanel inlineActions={false} embedded={embedded} panelRef={panelRef} resize={resize} onClose={onClose}
+  return <ThreadPanel inlineActions={false} embedded={embedded} onFocusCapture={event => {
+    if ((event.target as HTMLElement | null)?.closest('input,textarea,[contenteditable="true"]')) pauseMentionReading();
+  }} panelRef={panelRef} resize={resize} onClose={onClose}
     leading={onBack ? (
       <Tip text={t(key('thread.backToList'))}>
         <Button variant="secondary" tone="quiet" size="md"
@@ -864,15 +912,19 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         </Button>
       </Tip>
     ) : undefined}>
-        <div ref={scrollRef} onCopy={copyChatSelection} className="min-h-0 flex-1 overflow-y-auto px-5 pb-4 pt-3"
+        <div ref={scrollRef} data-group-mention-viewport="" onCopy={copyChatSelection}
+          onPointerDownCapture={event => {
+            if (!(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) setMentionReading(true);
+          }} className="min-h-0 flex-1 overflow-y-auto px-5 pb-4 pt-3"
           onClickCapture={processScroll.onClickCapture}
-          onWheel={event => navigateTimeline(() => processScroll.onWheel(event))}
-          onKeyDown={event => navigateTimeline(() => processScroll.onKeyDown(event))}
-          onPointerDown={processScroll.onPointerDown}
+          onWheel={event => { mentionPositionLocked.current = false; if (!(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) setMentionReading(true); navigateTimeline(() => processScroll.onWheel(event)); }}
+          onKeyDown={event => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key) && !(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) { mentionPositionLocked.current = false; setMentionReading(true); } navigateTimeline(() => processScroll.onKeyDown(event)); }}
+          onPointerDown={event => { mentionPositionLocked.current = false; processScroll.onPointerDown(event); }}
           onPointerUp={processScroll.onPointerUp}
           onPointerCancel={processScroll.onPointerUp}
           onScroll={event => navigateTimeline(() => {
-            stickToBottomRef.current = processScroll.onScroll(event);
+            const following = processScroll.onScroll(event);
+            stickToBottomRef.current = !mentionPositionLocked.current && following;
           })}>
           <div ref={contentRef} className="flex min-w-0 flex-col">
             <ThreadMessageWindow items={[
@@ -885,7 +937,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
                     messageId: entry.value.id,
                     keepMounted: editingMessageId === entry.value.id,
                   }),
-            ]} scrollRef={scrollRef} following={stickToBottomRef} sharing={sharing} focus={focus} onLocated={onLocated}
+            ]} scrollRef={scrollRef} following={stickToBottomRef} sharing={sharing} viewportVisible={visible} focus={locatedFocus} onLocated={onLocated}
               renderItem={itemIndex => {
                 if (itemIndex === 0) return <ThreadPanelRoot replyCount={replyCount} testId="bot-group-thread-replies">
                   {rootRows.map(message => <Fragment key={message.id}>{renderRow(message, false, true, true)}</Fragment>)}
@@ -981,14 +1033,21 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
               footerStart={topicMode ? undefined : sending => (
                 <label className={cn('inline-flex min-h-7 min-w-0 select-none items-center gap-2 text-13 text-[var(--text-secondary)] transition-colors duration-[var(--motion-fast)]',
                   sending || readOnly ? 'opacity-50' : 'cursor-pointer hover:text-[var(--text-primary)]')}>
-                  <Checkbox checked={alsoSend} disabled={sending || readOnly} onChange={event => setAlsoSend(event.currentTarget.checked)} />
+                  <Checkbox checked={alsoSend} disabled={sending || readOnly} onChange={event => {
+                    pauseMentionReading();
+                    setAlsoSend(event.currentTarget.checked);
+                  }} />
                   <span className="min-w-0 truncate" title={t(key('thread.alsoSend'))}>{t(key('thread.alsoSend'))}</span>
                 </label>
               )}
+              quote={quoteDraft ? { view: quoteDraft, display: resolveBotGroupQuote(quoteDraft, threadMessages, rootId) } : null}
+              onQuoteChange={setQuoteDraft}
+              onQuoteAccepted={acceptQuote}
               sendReply={sendReply}
               onSendStart={onSendStart}
               onSendSettled={onSendSettled}
               onSent={onSent}
+              onDraftEditing={pauseMentionReading}
             />
           )}
         </>}
