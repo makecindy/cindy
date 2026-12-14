@@ -281,7 +281,14 @@ type VoiceInputState = import('@cindy/voice-input-core').VoiceInputState;
 type VoiceAudioTrace = import('@cindy/voice-input-core').AudioTrace;
 type VoiceSpeechSegment = import('@cindy/voice-input-core').SpeechSegment;
 type VoiceInputGlobalErrorCode =
-  'empty' | 'unavailable' | 'unconfirmed' | 'permission' | 'appNotAllowed' | 'failed' | 'superseded';
+  | 'empty'
+  | 'unavailable'
+  | 'unconfirmed'
+  | 'permission'
+  | 'appNotAllowed'
+  | 'copiedToClipboard'
+  | 'failed'
+  | 'superseded';
 type VoiceInputGlobalResult =
   { ok: true } | { ok: false; error: string; errorCode?: VoiceInputGlobalErrorCode };
 type VoiceEditableRange = import('@cindy/voice-input-core').EditableRange;
@@ -1461,7 +1468,11 @@ interface ElectronAPI {
       linuxX11?: boolean;
       /** 运行态: 注册失败 (多为被其它应用占用) 的全局快捷键 id。 */
       globalFailures?: unknown;
+      waylandGlobalShortcuts?: import('../shared/waylandGlobalShortcuts').WaylandGlobalShortcutsStatus;
     };
+    configureWaylandGlobalShortcuts?: () => Promise<
+      import('../shared/waylandGlobalShortcuts').WaylandGlobalShortcutsConfigureResult
+    >;
     setOverride: (
       id: import('../shared/appShortcuts').AppShortcutId,
       combo: import('../shared/appShortcuts').AppShortcutCombo | null,
@@ -1475,6 +1486,7 @@ interface ElectronAPI {
       callback: (payload: {
         overrides: import('../shared/appShortcuts').AppShortcutOverrides;
         globalFailures?: unknown;
+        waylandGlobalShortcuts?: import('../shared/waylandGlobalShortcuts').WaylandGlobalShortcutsStatus;
       }) => void,
     ) => () => void;
   };
@@ -4998,6 +5010,10 @@ interface ElectronAPI {
     ) => () => void;
     onRemoteControlConsentDismissed?: (cb: (requestId: string) => void) => () => void;
     answerRemoteControlConsent?: (requestId: string, confirmed: boolean) => Promise<boolean>;
+    requestRemoteControlConsent?: (
+      deviceId: string,
+      purpose: string,
+    ) => Promise<import('../shared/deviceLinkIpc').RemoteControlConsentResult>;
     /** 本机远程终端显式开关变更后推送 */
     onRemoteTerminalEnabledChanged?: (cb: (payload: { remoteTerminalEnabled: boolean }) => void) => () => void;
     /** 「保持电脑唤醒」在其它共享 userData 实例被翻转后推送 */
@@ -6246,7 +6262,7 @@ interface ElectronAPI {
       getCollaborationSettings: () => Promise<unknown>;
       /** 可放 Worker 的同账号其他电脑(`{ devices: OrcaExecutionDeviceView[] }`)。 */
       listExecutionDevices: () => Promise<unknown>;
-      setCollaborationSetting: (key: string, value: number) => Promise<unknown>;
+      setCollaborationSetting: (key: string, value: number | import('@cindy/maker-shared/orca-team').OrcaRemoteWorkerDefault | null) => Promise<unknown>;
       resetCollaborationSettings: () => Promise<unknown>;
     };
     messages: {
@@ -6614,6 +6630,9 @@ interface ElectronAPI {
     switchCompanionHome: (botId: string, targetDeviceId: string, options?: import('../shared/companionCloud').CompanionSwitchOptions) => Promise<import('../shared/companionCloud').CompanionCloudActionResult>;
     getCompanionTranscript: (botId: string, before?: string) => Promise<import('../shared/companionCloud').CompanionTranscriptPage>;
     getCompanionHomeChoices: (botId: string) => Promise<import('../shared/companionCloud').CompanionHomeChoices>;
+    getCompanionProfileSnapshot?: (
+      botId: string,
+    ) => Promise<import('../shared/companionCloud').CompanionProfileConfigResult>;
     setCompanionCloudSync: (
       botId: string,
       enabled: boolean,

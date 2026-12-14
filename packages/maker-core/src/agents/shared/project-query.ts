@@ -212,13 +212,18 @@ export async function runProjectQuery(input: unknown, options: {
     const provider = deps.mcpProviders?.find(entry => entry.name === serverName);
     if (!provider?.toClaudeSdkConfig || (provider.capability && provider.capability.source !== 'builtin')
       || (!business && !permitsProjectQuery(fullName, toolParams, new Set([provider.name])))) return;
-    const current = () => !query.requested && isCurrent() && deps.mcpProviders?.includes(provider) === true
+    let fullAccessCurrent: (() => boolean) | undefined;
+    const active = () => isCurrent() && (!fullAccessCurrent || fullAccessCurrent());
+    const current = () => !query.requested && active() && deps.mcpProviders?.includes(provider) === true
       && provider.isEnabled?.(scope) !== false;
     const scope: McpProviderContext = { ...context, mcpCallerKind: 'root', mcpCallerAttested: true,
-      getSessionContext: () => isCurrent() ? scope : undefined };
+      getSessionContext: () => active() ? scope : undefined };
     if (!current()) return;
     const classification = deps.getMcpToolApprovalPolicy?.(call);
-    if (classification !== 'auto-approve' || policy?.forceConfirmToolCall(fullName, toolParams)) {
+    if (classification === 'prompt' && !policy && context.sessionInstanceId) {
+      fullAccessCurrent = query.snapshot?.captureFullAccess?.(context.sessionId, context.sessionInstanceId);
+    }
+    if ((classification !== 'auto-approve' && !fullAccessCurrent) || policy?.forceConfirmToolCall(fullName, toolParams)) {
       if (!resolve) return;
       const decision = await resolve({ kind: 'permission', requestId: 'im-query-' + randomUUID(),
         toolName: fullName, input: structuredClone(toolParams) });

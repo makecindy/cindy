@@ -24,6 +24,7 @@ import {
 } from '@cindy/maker-shared/schedule-model';
 import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import type { RunStatus, ScheduleAgentKind, ScheduleRun } from '@cindy/maker-scheduler';
+import { readScheduleSleepCatchUpNote } from '@cindy/maker-scheduler/sleep-catch-up-note';
 import type { SessionReference } from '../../../../shared/sessionReference';
 import {
   DropdownMenu,
@@ -231,11 +232,13 @@ export function RunHistoryCard({
   const host = run.status === 'skipped' && run.preRunHookResult?.automationHost?.hostOnly
     ? run.preRunHookResult.automationHost : undefined;
   const hostReasonKey = host && AUTOMATION_HOST_REFUSAL_KEYS.get(host.reason);
+  const sleepCatchUp = readScheduleSleepCatchUpNote(run.resultText, run.firedAt);
+  const resultText = sleepCatchUp?.result ?? run.resultText;
   const skippedResultText = host ? [
-    hostReasonKey ? t(hostReasonKey) : run.resultText,
+    hostReasonKey ? t(hostReasonKey) : resultText,
     host.selectedDeviceName && t('scheduler.runs.automationHost.selectedDevice', { name: host.selectedDeviceName }),
     host.attemptedDeviceId && t('scheduler.runs.automationHost.attemptedDevice', { id: host.attemptedDeviceId }),
-  ].filter(Boolean).join(' · ') : run.resultText;
+  ].filter(Boolean).join(' · ') : resultText;
   const showError =
     (run.status === 'failed' || run.status === 'aborted' || run.status === 'interrupted') &&
     !!run.errorMsg;
@@ -485,6 +488,12 @@ export function RunHistoryCard({
           </div>
         )}
       </div>
+
+      {sleepCatchUp && (
+        <p className="text-11 text-muted-foreground">
+          {t('scheduler.runs.sleepCatchUp', { time: formatRunTimestamp(sleepCatchUp.plannedAt, Date.now(), t) })}
+        </p>
+      )}
 
       {showError && (run.status === 'failed' ? (
         <ErrorNotice

@@ -583,10 +583,15 @@ export class WorktreeRecycleMaintenance {
           const ownerRows = rowsByOwner.get(record.meta.sessionId) ?? [];
           if (!ownerRows.length || ownerRows.some((row) => row.source === 'bot'
             || (row.status !== 'archived' && row.status !== 'deleted'))) continue;
+          const currentRow = ownerRows.find((row) => row.currentDatabase);
+          if (currentRow?.status === 'archived' && latest.phase === 'pending' && latest.meta.pendingCommit
+            && store.get(latest.meta.sessionId)?.pendingCommit === latest.meta.pendingCommit) {
+            this.attempts.set(this.key(latest), { count: 0, checks: 0, notBefore: Infinity });
+            continue;
+          }
           this.chargeAttempt(record);
           charged = true;
           attempted = true;
-          const currentRow = ownerRows.find((row) => row.currentDatabase);
           if (currentRow) {
             await this.options.recycleCurrentSession(record.meta.sessionId, currentRow.status!);
           } else {
