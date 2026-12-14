@@ -24571,6 +24571,7 @@
       "set": "目標已設，自此推進",
       "cleared": "目標已清"
     },
+    "wakeByMessage": "此端尚不可徑喚目標。發一言即可續行。",
     "wake": "喚醒目標",
     "networkResumeNotice": "網路已復，續推目標"
   },
@@ -27360,6 +27361,54 @@
     "packageReadyHint": "Cindy 法器或主題卷，可徑直納之"
   },
   "modelGroups": {
+    "alignment": {
+      "entry_other": "{{count}} 事可依新設調度 · 閱",
+      "title_other": "依新設調度 {{count}} 事",
+      "applyDescription": "施行後，各事自下條消息起易源。快取已逾期、對話短者先移，進行中的不動。",
+      "plannedTarget": "施行後 → {{target}}",
+      "pendingEntry_other": "{{count}} 事待換 · 閱",
+      "otherComputers_other": "不計他機之 {{count}} 事",
+      "pendingTitle": "待換諸事",
+      "pendingDescription_other": "尚有 {{count}} 事待換 · 次訊乃換",
+      "error": "未能調齊，請核新案而再試。",
+      "apply": "施行",
+      "cancel": "取消",
+      "undo": "撤回",
+      "close": "關閉",
+      "moveList": "擬移之事",
+      "pendingList": "待換之事",
+      "waiting": "候次訊",
+      "taskCount_other": "{{count}} 事",
+      "unchanged": "不移 {{count}} 事（{{reasons}}）",
+      "older_other": "較早的 {{count}} 事此次不調。",
+      "sourceUnknown": "此源不可用",
+      "reason": {
+        "cache-expired": "快取已逾期",
+        "shorter": "對話較短",
+        "account-only": "僅換帳號",
+        "recently-aligned": "近已移"
+      },
+      "stay": {
+        "context": "目標不容",
+        "unavailable": "目標不可用",
+        "engine": "引擎不同",
+        "running": "行中",
+        "at-target": "已在目標之源",
+        "pending": "已有換源之約",
+        "unassigned": "待分",
+        "not-needed": "無需移"
+      },
+      "unchangedCount": {
+        "context": "{{count}} 事：目標不容",
+        "unavailable": "{{count}} 事：目標不可用",
+        "engine": "{{count}} 事：引擎不同",
+        "running": "{{count}} 事：行中",
+        "at-target": "{{count}} 事：已在目標之源",
+        "pending": "{{count}} 事：已有換源之約",
+        "unassigned": "{{count}} 事：待分",
+        "not-needed": "{{count}} 事：無需移"
+      }
+    },
     "hideAccounts": "隱名籍",
     "hiddenAccountsHint": "名籍已隱，復顯可改徑。",
     "privateRoute": "徑 {{index}}",
@@ -27674,6 +27723,7 @@
       "deviceLoading": "方讀彼機之設…"
     },
     "turnSwitch": {
+      "alignment": "依路由之比，自 {{from}} 易至 {{to}}",
       "preflightUnavailable": "今源暫不可用或額已滿，發前自易他源",
       "sourceDisabled": "君於智慧路由閉 {{source}}，已自易他源",
       "sourceDisabledCredits": "君於智慧路由閉 {{source}}，已自易他源，今用 credits",

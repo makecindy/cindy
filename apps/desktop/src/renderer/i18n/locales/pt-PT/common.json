@@ -24997,6 +24997,7 @@
       "set": "Objetivo definido — a trabalhar para o alcançar",
       "cleared": "Objetivo removido"
     },
+    "wakeByMessage": "Este cliente não pode acordar o objetivo diretamente. Envia uma mensagem para continuar.",
     "wake": "Acordar objetivo",
     "networkResumeNotice": "Rede restabelecida — a retomar o objetivo"
   },
@@ -27843,6 +27844,68 @@
     "packageReadyHint": "Pacote de plugin ou tema do Cindy, pronto a instalar."
   },
   "modelGroups": {
+    "alignment": {
+      "entry_many": "Tarefas ajustáveis pelas novas definições: {{count}} · Ver",
+      "entry_one": "Tarefas ajustáveis pelas novas definições: {{count}} · Ver",
+      "entry_other": "Tarefas ajustáveis pelas novas definições: {{count}} · Ver",
+      "title_many": "Ajustar tarefas às novas definições ({{count}})",
+      "title_one": "Ajustar tarefas às novas definições ({{count}})",
+      "title_other": "Ajustar tarefas às novas definições ({{count}})",
+      "applyDescription": "Depois de aplicar, cada tarefa muda de origem na próxima mensagem. Tarefas com cache expirada e conversas mais curtas têm prioridade. As tarefas em execução mantêm-se na origem atual.",
+      "plannedTarget": "Depois de aplicar → {{target}}",
+      "pendingEntry_many": "Mudanças pendentes: {{count}} · Ver",
+      "pendingEntry_one": "Mudanças pendentes: {{count}} · Ver",
+      "pendingEntry_other": "Mudanças pendentes: {{count}} · Ver",
+      "otherComputers_other": "Exclui {{count}} tarefas noutros computadores",
+      "otherComputers_many": "Exclui {{count}} tarefas noutros computadores",
+      "otherComputers_one": "Exclui {{count}} tarefa noutro computador",
+      "pendingTitle": "Mudanças de origem pendentes",
+      "pendingDescription_many": "Mudanças pendentes: {{count}} · Ocorrem na próxima mensagem de cada tarefa",
+      "pendingDescription_one": "Mudanças pendentes: {{count}} · Ocorrem na próxima mensagem de cada tarefa",
+      "pendingDescription_other": "Mudanças pendentes: {{count}} · Ocorrem na próxima mensagem de cada tarefa",
+      "error": "Não foi possível atualizar o alinhamento. Reveja o plano atual e tente novamente.",
+      "apply": "Aplicar alinhamento",
+      "cancel": "Cancelar",
+      "undo": "Anular alinhamento",
+      "close": "Fechar",
+      "moveList": "Tarefas a mover",
+      "pendingList": "Tarefas a aguardar mudança",
+      "waiting": "A aguardar a próxima mensagem",
+      "taskCount_many": "{{count}} tarefas",
+      "taskCount_one": "{{count}} tarefa",
+      "taskCount_other": "{{count}} tarefas",
+      "unchanged": "Sem alterações: {{count}} ({{reasons}})",
+      "older_many": "Tarefas mais antigas que ficam como estão: {{count}}.",
+      "older_one": "Tarefas mais antigas que ficam como estão: {{count}}.",
+      "older_other": "Tarefas mais antigas que ficam como estão: {{count}}.",
+      "sourceUnknown": "Origem indisponível",
+      "reason": {
+        "cache-expired": "Cache expirada",
+        "shorter": "Conversa mais curta",
+        "account-only": "Só muda a conta",
+        "recently-aligned": "Mudança recente"
+      },
+      "stay": {
+        "context": "Janela de destino demasiado pequena",
+        "unavailable": "Destino indisponível",
+        "engine": "Motor diferente",
+        "running": "Em execução",
+        "at-target": "Já na origem de destino",
+        "pending": "Mudança já prevista",
+        "unassigned": "Por atribuir",
+        "not-needed": "Não é preciso mover"
+      },
+      "unchangedCount": {
+        "context": "{{count}}: Janela de destino demasiado pequena",
+        "unavailable": "{{count}}: Destino indisponível",
+        "engine": "{{count}}: Motor diferente",
+        "running": "{{count}}: Em execução",
+        "at-target": "{{count}}: Já na origem de destino",
+        "pending": "{{count}}: Mudança já prevista",
+        "unassigned": "{{count}}: Por atribuir",
+        "not-needed": "{{count}}: Não é preciso mover"
+      }
+    },
     "hideAccounts": "Ocultar dados da conta",
     "hiddenAccountsHint": "Os dados da conta estão ocultos. Desative a opção para editar as rotas.",
     "privateRoute": "Rota {{index}}",
@@ -28170,6 +28233,7 @@
       "deviceLoading": "A ler as definições desse computador…"
     },
     "turnSwitch": {
+      "alignment": "Mudou de {{from}} para {{to}} para ajustar a proporção da rota",
       "preflightUnavailable": "Fonte atual indisponível ou sem quota; alterada antes de enviar",
       "sourceDisabled": "Desligou {{source}} no Roteamento inteligente; a fonte foi alterada automaticamente",
       "sourceDisabledCredits": "Desligou {{source}} no Roteamento inteligente; a fonte foi alterada automaticamente. Desta vez, foram usados créditos",

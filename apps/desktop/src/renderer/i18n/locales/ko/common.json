@@ -24571,6 +24571,7 @@
       "set": "목표를 설정했습니다 — 자동으로 진행합니다",
       "cleared": "목표를 지웠습니다"
     },
+    "wakeByMessage": "이 클라이언트에서는 목표를 직접 깨울 수 없습니다. 메시지를 보내면 계속 진행할 수 있습니다.",
     "wake": "목표 깨우기",
     "networkResumeNotice": "네트워크가 복구되어 목표를 계속 진행합니다"
   },
@@ -27360,6 +27361,54 @@
     "packageReadyHint": "Cindy 플러그인 또는 테마 패키지입니다. 바로 설치할 수 있습니다"
   },
   "modelGroups": {
+    "alignment": {
+      "entry_other": "새 설정에 맞춰 조정할 수 있는 작업 {{count}}개 · 보기",
+      "title_other": "새 설정에 맞춰 작업 {{count}}개 조정",
+      "applyDescription": "적용하면 각 작업이 다음 메시지부터 소스를 바꿉니다. 캐시가 만료된 작업과 대화가 짧은 작업을 우선합니다. 실행 중인 작업은 그대로 둡니다.",
+      "plannedTarget": "적용 후 → {{target}}",
+      "pendingEntry_other": "전환 대기 {{count}}개 · 보기",
+      "otherComputers_other": "다른 컴퓨터의 작업 {{count}}개 제외",
+      "pendingTitle": "소스 전환 대기",
+      "pendingDescription_other": "전환 대기 {{count}}개 · 각 작업의 다음 메시지에서 전환",
+      "error": "분배를 업데이트하지 못했습니다. 최신 계획을 확인하고 다시 시도하세요.",
+      "apply": "분배 적용",
+      "cancel": "취소",
+      "undo": "분배 취소",
+      "close": "닫기",
+      "moveList": "이동할 작업",
+      "pendingList": "전환 대기 중인 작업",
+      "waiting": "다음 메시지를 기다리는 중",
+      "taskCount_other": "{{count}}개",
+      "unchanged": "유지 {{count}}개({{reasons}})",
+      "older_other": "이전 작업 {{count}}개는 이번에 조정하지 않습니다.",
+      "sourceUnknown": "사용할 수 없는 소스",
+      "reason": {
+        "cache-expired": "캐시 만료",
+        "shorter": "짧은 대화",
+        "account-only": "계정만 변경",
+        "recently-aligned": "최근 이동함"
+      },
+      "stay": {
+        "context": "대상 컨텍스트 창이 작음",
+        "unavailable": "대상을 사용할 수 없음",
+        "engine": "엔진이 다름",
+        "running": "실행 중",
+        "at-target": "이미 목표 소스 사용 중",
+        "pending": "이미 전환 예정",
+        "unassigned": "미할당",
+        "not-needed": "이동 불필요"
+      },
+      "unchangedCount": {
+        "context": "{{count}}개: 대상 컨텍스트 창이 작음",
+        "unavailable": "{{count}}개: 대상을 사용할 수 없음",
+        "engine": "{{count}}개: 엔진이 다름",
+        "running": "{{count}}개: 실행 중",
+        "at-target": "{{count}}개: 이미 목표 소스 사용 중",
+        "pending": "{{count}}개: 이미 전환 예정",
+        "unassigned": "{{count}}개: 미할당",
+        "not-needed": "{{count}}개: 이동 불필요"
+      }
+    },
     "hideAccounts": "계정 정보 숨기기",
     "hiddenAccountsHint": "계정 정보가 숨겨져 있습니다. 경로를 수정하려면 스위치를 끄세요.",
     "privateRoute": "경로 {{index}}",
@@ -27674,6 +27723,7 @@
       "deviceLoading": "그 컴퓨터의 설정을 읽는 중…"
     },
     "turnSwitch": {
+      "alignment": "라우팅 비율에 맞춰 {{from}}에서 {{to}}(으)로 전환했습니다",
       "preflightUnavailable": "현재 소스를 사용할 수 없거나 할당량이 소진되어 전송 전 자동 전환됨",
       "sourceDisabled": "스마트 라우팅에서 {{source}}을(를) 꺼서 소스를 자동으로 바꿨습니다",
       "sourceDisabledCredits": "스마트 라우팅에서 {{source}}을(를) 꺼서 소스를 자동으로 바꿨습니다. 이번에는 credits를 사용합니다",
