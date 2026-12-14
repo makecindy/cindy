@@ -160,7 +160,9 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   optimisticPinsRef.current = optimisticPins;
   const itemsRef = useRef(items);
   itemsRef.current = items;
-  const inFlightPins = useRef(new Set<string>());
+  const inFlightPins = useRef(new Map<string, number>());
+  const nextPinLockToken = useRef(0);
+  const attemptedFallbackCleanups = useRef(new Set<string>());
   const reconcileOptimisticPins = useCallback((currentItems: readonly HostedRemoteCollectionItem[]) => {
     setOptimisticPins((current) => {
       if (!current.size) return current;
@@ -187,6 +189,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   useEffect(() => {
     setOptimisticPins(new Map());
     inFlightPins.current.clear();
+    attemptedFallbackCleanups.current.clear();
   }, [owner]);
   useEffect(() => {
     reconcileOptimisticPins(items);
@@ -194,7 +197,8 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     for (const row of items) {
       if (!hostSupportsTeammatePin(row)) continue;
       const fallbackKey = botPinFallbackKey(row.host.deviceId, row.item.ref.id);
-      if (fallbackKey in localPins.bots) {
+      if (fallbackKey in localPins.bots && !attemptedFallbackCleanups.current.has(fallbackKey)) {
+        attemptedFallbackCleanups.current.add(fallbackKey);
         void localPins.clearBotFallback(fallbackKey);
       }
     }
@@ -235,7 +239,8 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
 
     if (entry.kind === 'group') {
       if (!capturedOwner) return;
-      inFlightPins.current.add(entryKey);
+      const lockToken = ++nextPinLockToken.current;
+      inFlightPins.current.set(entryKey, lockToken);
       prepareDisclosure();
       try {
         const ok = await localPins.setGroupPinned(entry.row.item.ref.id, nextPinned, nextPinned ? nextPinnedAt : undefined);
@@ -243,14 +248,15 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
           Alert.alert(t('devices.companions.pinFailed'));
         }
       } finally {
-        inFlightPins.current.delete(entryKey);
+        if (inFlightPins.current.get(entryKey) === lockToken) inFlightPins.current.delete(entryKey);
       }
       return;
     }
 
     if (!hostSupportsTeammatePin(entry.row)) {
       if (!capturedOwner) return;
-      inFlightPins.current.add(entryKey);
+      const lockToken = ++nextPinLockToken.current;
+      inFlightPins.current.set(entryKey, lockToken);
       prepareDisclosure();
       try {
         const fallbackKey = botPinFallbackKey(entry.row.host.deviceId, entry.row.item.ref.id);
@@ -259,7 +265,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
           Alert.alert(t('devices.companions.pinFailed'));
         }
       } finally {
-        inFlightPins.current.delete(entryKey);
+        if (inFlightPins.current.get(entryKey) === lockToken) inFlightPins.current.delete(entryKey);
       }
       return;
     }
@@ -269,7 +275,8 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       return;
     }
 
-    inFlightPins.current.add(entryKey);
+    const lockToken = ++nextPinLockToken.current;
+    inFlightPins.current.set(entryKey, lockToken);
     const rowKey = entry.row.key;
     const baseRevision = entry.row.item.revision;
     const previousOptimistic = optimisticPinsRef.current.get(rowKey);
@@ -309,7 +316,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       });
       Alert.alert(t('devices.companions.pinFailed'));
     } finally {
-      inFlightPins.current.delete(entryKey);
+      if (inFlightPins.current.get(entryKey) === lockToken) inFlightPins.current.delete(entryKey);
       if (succeeded && mountedRef.current && ownerRef.current === capturedOwner) {
         reconcileOptimisticPins(itemsRef.current);
         void roster.refresh();

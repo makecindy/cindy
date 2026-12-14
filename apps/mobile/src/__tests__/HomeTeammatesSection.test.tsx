@@ -194,7 +194,7 @@ import { wallpaperRaisedFill, wallpaperReadingFill } from '@/theme/wallpaper';
 import { palettes } from '@/theme/tokens';
 import { HomeActiveSelectionContext } from '@/session/HomeActiveSelectionContext';
 import { HomeTeammatesSection } from '../session/HomeTeammatesSection';
-import { __testing as pinStoreTesting, setMobileBotGroupPinned } from '../session/teammatePinStore';
+import { __testing as pinStoreTesting, botPinFallbackKey, setMobileBotGroupPinned } from '../session/teammatePinStore';
 import { getHomeViewSession } from '../session/homeViewSession';
 import { CONNECTION_NOTICE_DELAY_MS } from '../components/connectionNoticeDelay';
 
@@ -922,4 +922,59 @@ it('rolls back concurrent failed local pins per key and preserves oversized stor
     await Promise.resolve();
   });
   expect(byId('entry.group.grp-a')?.getAttribute('data-pinned')).toBe('true');
+});
+
+it('attempts failed fallback pin cleanup only once per owner and scopes in-flight pin locks per request', async () => {
+  const hostBot = {
+    key: 'host:bot-host',
+    host: { deviceId: 'host', deviceName: 'Mac' },
+    item: { ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-host' }, revision: '1', links: [],
+      display: { title: 'Nova', timestamp: 100, pinned: false } },
+  };
+  roster.error = null;
+  roster.items = [hostBot];
+  groups.items = [];
+
+  const storageKey = `${pinStoreTesting.storagePrefix}${encodeURIComponent('owner')}`;
+  h.disk.set(storageKey, JSON.stringify({ groups: {}, bots: { [botPinFallbackKey('host', 'bot-host')]: 1_000 } }));
+  const setItemMock = vi.mocked(AsyncStorage.setItem);
+  setItemMock.mockRejectedValue(new Error('STORAGE_READONLY'));
+  try {
+    await render(0);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(setItemMock).toHaveBeenCalledTimes(1);
+  } finally {
+    setItemMock.mockImplementation(async (key: string, value: string) => { h.disk.set(key, value); });
+  }
+
+  let resolveOwnerA: ((value: { effects: never[]; pinned: boolean; pinnedAt: number }) => void) | null = null;
+  let resolveOwnerB: ((value: { effects: never[]; pinned: boolean; pinnedAt: number }) => void) | null = null;
+  h.invoke
+    .mockImplementationOnce(() => new Promise((resolve) => { resolveOwnerA = resolve; }))
+    .mockImplementationOnce(() => new Promise((resolve) => { resolveOwnerB = resolve; }));
+
+  await act(async () => byId('swipePin.bot.bot-host')!.click());
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+
+  h.owner = 'owner-b';
+  await render(0);
+  await act(async () => byId('swipePin.bot.bot-host')!.click());
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+
+  await act(async () => {
+    resolveOwnerA?.({ effects: [], pinned: true, pinnedAt: 1_000 });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  await act(async () => byId('swipePin.bot.bot-host')!.click());
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+
+  await act(async () => {
+    resolveOwnerB?.({ effects: [], pinned: true, pinnedAt: 2_000 });
+    await Promise.resolve();
+  });
 });
