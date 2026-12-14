@@ -6,6 +6,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PluginUiEnablePrompt } from "@/plugins/PluginUiEnablePrompt";
 import { sharedTaskHostPeer, providerShareHostPeer } from "@cindy/device-link";
 import PluginsScreen from "@/plugins/PluginsScreen";
+import { GeometryContext } from "@/platform/geometryContext";
+import type { ReservedRegion, WindowGeometry } from "@/platform/windowGeometry";
 import { pluginConsentPresentation } from "@/plugins/pluginConsentPresentation";
 import { usePluginManagement, __retainedForTests } from "@/plugins/usePluginManagement";
 import { __testing as slotTesting, pluginManagementSlotFor } from "@/plugins/pluginManagementSlot";
@@ -361,6 +363,56 @@ it("keeps the same confirmed switch behavior on Android", async () => {
     busy: false,
   });
 });
+async function renderAndroidPlugins(width: number, regions: ReservedRegion[] = []) {
+  fixture.platform = "android";
+  fixture.width = width;
+  const geometry: WindowGeometry = {
+    width, height: 800, insets: { left: 20, right: 12, top: 24, bottom: 16 },
+    regularWidth: width >= 600, regularHeight: true, barEdge: "none", regions, reservedRegionsSupported: true,
+  };
+  await act(async () => root.render(createElement(GeometryContext.Provider, { value: geometry }, createElement(PluginsScreen))));
+}
+const pluginFold = (x: number, width: number): ReservedRegion => ({ kind: "division", x, y: 0, width, height: 800 });
+const directoryButton = () => [...element.querySelectorAll("button")].find(b => b.textContent === "plugins.allComputers");
+const directoryBounds = () => directoryButton()?.closest<HTMLElement>("[data-width]")?.dataset;
+
+it("keeps Android plugin controls and details on opposite sides of a separating hinge", async () => {
+  await renderAndroidPlugins(824, [pluginFold(282, 46)]);
+  expect(directoryBounds()).toMatchObject({ width: "262", gap: "46" });
+  await act(async () => fixture.props.get("pressable.plugins.detailsFor").onPress());
+  expect(fixture.props.get("detail")).toBeDefined();
+  await renderAndroidPlugins(1024, [pluginFold(504, 16)]);
+  expect(directoryBounds()).toMatchObject({ width: "484", gap: "16" });
+  await renderAndroidPlugins(734, [pluginFold(348, 0)]);
+  expect(directoryBounds()).toMatchObject({ width: "328", gap: "0" });
+  await renderAndroidPlugins(390);
+  expect(directoryButton()).toBeUndefined();
+  expect(fixture.props.get("header").title).toBe("Demo");
+  await renderAndroidPlugins(1024);
+  expect(directoryBounds()).toMatchObject({ width: "320" });
+  expect(directoryBounds()?.gap).toBeUndefined();
+  expect(fixture.read).toHaveBeenCalledTimes(1);
+});
+
+it("uses only the larger fold region when the other cannot fit a plugin pane", async () => {
+  await renderAndroidPlugins(824, [pluginFold(184, 24)]);
+  expect(directoryBounds()).toMatchObject({ width: "604", align: "flex-end" });
+  await renderAndroidPlugins(824, [pluginFold(629, 22)]);
+  expect(directoryBounds()).toMatchObject({ width: "609", align: "flex-start" });
+});
+
+it("leaves Android plugin navigation alone without a vertical divider", async () => {
+  await renderAndroidPlugins(824, [{ kind: "division", x: 0, y: 390, width: 824, height: 20 }]);
+  expect(directoryBounds()).toMatchObject({ width: "320" });
+  await renderAndroidPlugins(390);
+  expect(directoryButton()).toBeDefined();
+  expect(directoryBounds()).toBeUndefined();
+  await act(async () => fixture.props.get("pressable.plugins.detailsFor").onPress());
+  expect(directoryButton()).toBeUndefined();
+  act(() => fixture.props.get("header").onBack());
+  expect(directoryButton()).toBeDefined();
+});
+
 it("lists every computer in an Android sheet that Back and the backdrop close without choosing", async () => {
   fixture.platform = "android";
   fixture.extraDevices = ["Mac Studio", "Windows PC"].map((name, i) => ({
