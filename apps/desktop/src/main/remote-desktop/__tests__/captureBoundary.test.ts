@@ -46,6 +46,7 @@ const h = vi.hoisted(() => ({
   windows: [] as any[],
   deps: null as any,
   permissionDeps: null as any,
+  daemonBridge: vi.fn(),
   screenPermission: 'granted',
   lease: 'lease',
   background: false,
@@ -181,7 +182,7 @@ vi.mock('../viewerDisplay', () => ({
   waitForDisplayRestore: h.waitForGeometry,
 }));
 vi.mock('electron', () => ({
-  app: { on: vi.fn(), commandLine: { getSwitchValue: () => '' } },
+  app: { on: vi.fn(), getPath: () => '/tmp/cindy-test', commandLine: { getSwitchValue: () => '' } },
   powerMonitor: {
     on: (name: string, fn: () => void) => h.powerHandlers.set(name, fn),
     removeListener: (name: string, fn: () => void) => {
@@ -360,6 +361,9 @@ vi.mock('../awayGuardService', async (original) => {
       h.coverDesktopLockFailure(...args),
   };
 });
+vi.mock('../../remote-daemon-bridge/index.desktop.js', () => ({
+  getActiveRemoteDaemonBridge: h.daemonBridge,
+}));
 vi.mock('../permissions', () => ({
   RemoteDesktopPermissionsService: class {
     constructor(deps: any) {
@@ -642,6 +646,64 @@ it('joins resolution restoration through the shared asynchronous quit phase', as
   expect(cleanup.fn()).toBe(restoration);
   finish();
   await restoration;
+});
+
+it.each(['screenRecording', 'accessibility'])('opens system settings for missing service access even with main app access (%s)', async permission => {
+  const desktopPermissions = vi.fn().mockResolvedValue({ capture: false, control: false });
+  h.daemonBridge.mockReturnValueOnce({ isDesktopStandby: true, desktopPermissions });
+  h.screenPermission = 'granted';
+  h.source = Promise.resolve([]);
+  await expect(h.permissionDeps.request(permission, () => true, new AbortController().signal)).resolves.toBe(false);
+  expect(desktopPermissions).toHaveBeenCalledOnce();
+});
+
+it('reports standby daemon permissions as granted on macOS without falling back to main app missing status', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'darwin' });
+  const desktopPermissions = vi.fn().mockResolvedValue({ capture: true, control: true });
+  h.daemonBridge.mockReturnValueOnce({ isDesktopStandby: true, desktopPermissions });
+  h.screenPermission = 'denied';
+  const result = await h.handlers.get(DESKTOP_LOCAL.PERMISSIONS)(event({ mainFrame: {} }));
+  expect(result).toMatchObject({
+    screenRecording: 'granted',
+    accessibility: 'granted',
+    permissionAppName: 'Cindy Remote Daemon',
+    separateWindowRetries: [],
+  });
+});
+
+it('keeps Input Handoff window starts on embedded desktop even when standby daemon is ready', async () => {
+  const settings = await import('../../device-link/settings-store.desktop');
+  vi.spyOn(settings, 'readDeviceLinkSettings').mockReturnValue({
+    remoteDesktopEnabled: true,
+    remoteControlEnabled: true,
+    revokedControllers: [],
+    keepAwake: false,
+    disabledControlDeviceIds: [],
+    lastKnownDeviceNames: {},
+  });
+  const desktopPermissions = vi.fn().mockResolvedValue({ capture: true, control: true });
+  const requestDesktop = vi.fn().mockResolvedValue({ lease: 'daemon-lease' });
+  h.daemonBridge.mockReturnValue({
+    isDesktopStandby: true,
+    currentRemoteDesktop: null,
+    desktopPermissions,
+    requestDesktop,
+  });
+  h.controllerState = null;
+  h.controllerRequest.mockResolvedValueOnce({ lease: 'embedded-handoff' });
+  try {
+    await expect(
+      requestRemoteDesktop('phone', { op: 'start', handoffRequestId: 'handoff-1' }),
+    ).resolves.toEqual({ lease: 'embedded-handoff' });
+    expect(requestDesktop).not.toHaveBeenCalled();
+    expect(h.controllerRequest).toHaveBeenLastCalledWith(
+      'phone',
+      { op: 'start', handoffRequestId: 'handoff-1' },
+      'relay',
+    );
+  } finally {
+    h.daemonBridge.mockReset();
+  }
 });
 
 it.each(['granted', 'denied'])(

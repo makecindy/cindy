@@ -60,12 +60,23 @@ export interface ModelGroupSessionBindingView {
   isSourceRoute?: boolean;
   autoSwitch: boolean;
   pendingSwitch?: boolean;
+  currentSelection?: ModelGroupSelection;
+  pendingAccountId?: string;
   alignmentTarget?: Pick<ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'accountId'>;
   currentAccountId?: string;
   taskEffort?: true;
   taskEffortLevel?: string;
   deferredEffort?: string;
   deferredFastMode?: boolean | 'ultrafast';
+}
+
+export interface ModelGroupSessionListBindingView {
+  modelGroupBinding: ModelGroupSessionBindingView | null;
+  modelGroupCurrentBinding: {
+    currentSelection: ModelGroupSelection;
+    parentId?: string;
+    currentAccountId?: string;
+  } | null;
 }
 
 export interface ModelGroupAlignmentPlanView {
@@ -75,7 +86,36 @@ export interface ModelGroupAlignmentPlanView {
   sources: { key: string; actual: number; target: number | null; projected: number }[];
   aligned: boolean | null;
   moves: { sessionId: string; title: string; from: string; to: string; targetKey: string }[];
-  blocked: ('context' | 'unavailable' | 'engine' | 'running' | 'recently-aligned' | 'pending')[];
+  blocked: ('context' | 'unavailable' | 'engine' | 'running' | 'pending')[];
+  details?: ModelGroupAlignmentDetails;
+}
+
+export type ModelGroupAlignmentStayReason = 'running' | 'at-target' | 'pending' | 'unassigned' | 'context' | 'unavailable' | 'engine' | 'not-needed';
+export type ModelGroupAlignmentMoveReason = 'cache-expired' | 'shorter' | 'account-only' | 'recently-aligned';
+
+export interface ModelGroupAlignmentTaskView {
+  sessionId: string;
+  title: string;
+  model: string;
+  agentKind: ModelGroupAgentKind;
+  activeAt: number;
+  running: boolean;
+  providerId?: string;
+  destination?: { source: string; model: string; providerId?: string };
+  reasons?: ModelGroupAlignmentMoveReason[];
+  stayReason?: ModelGroupAlignmentStayReason;
+}
+
+export interface ModelGroupAlignmentDetails {
+  older: number;
+  otherComputers?: number;
+  actualRatio: number[];
+  targetRatio: number[];
+  pending: (ModelGroupAlignmentTaskView & { planId: string })[];
+  proposed: ModelGroupAlignmentTaskView[];
+  unchanged: ModelGroupAlignmentTaskView[];
+  unchangedCounts: { reason: ModelGroupAlignmentStayReason; count: number }[];
+  sources: { key: string; actual: number; projected: number; target: number | null }[];
 }
 
 export interface ModelGroupAlignmentPendingView {

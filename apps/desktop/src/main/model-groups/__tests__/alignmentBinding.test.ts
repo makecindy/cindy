@@ -4,16 +4,24 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { modelGroupCandidateKey, type ModelGroupCandidate, type ModelGroupsConfig } from '../../../shared/modelGroups.js';
 import { createPendingAgentSwitchRegistry } from '../../maker-ipc/sessionAgentSwitchHandler.js';
-import { runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts } from '../applyTurnRouting.js';
+import { describeModelGroupTurnSwitchCause, runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts } from '../applyTurnRouting.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
 import {
   bindModelGroupSession, claimModelGroupAlignment, clearModelGroupAlignments, projectModelGroupSessionBinding,
   readModelGroupBindingForDispatch, readModelGroupSessionBinding, setModelGroupAlignment,
 } from '../sessionBindings.js';
 
-const owner = vi.hoisted(() => ({ file: '' }));
+const owner = vi.hoisted(() => ({ file: '', rows: [] as unknown[] }));
+vi.mock('../../localDb/client/current.js', () => ({
+  getDbClient: () => ({ drizzle: { select: () => ({ from: () => ({ where: async () => owner.rows }) }) } }),
+}));
+vi.mock('../store.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../store.js')>(),
+  readModelGroupsConfigForSelected: () => config,
+}));
 vi.mock('../../ownerContext.js', () => ({
   activeDataOwnerId: () => 'fixture-owner',
+  isOwnerBoundaryPending: () => false,
   ownerScopedPath: () => owner.file,
 }));
 
@@ -24,7 +32,9 @@ const to: ModelGroupCandidate = { agentKind: 'codex', providerId: 'source-b', mo
 const fromKey = modelGroupCandidateKey(from);
 const targetKey = modelGroupCandidateKey(to);
 const alignment = { id: 'a'.repeat(64), routeId: selection.id, targetKey };
-const config: ModelGroupsConfig = { routes: [{ id: selection.id, name: 'Group', strategy: 'weighted', candidates: [from, to] }] };
+const config: ModelGroupsConfig = { routes: [{
+  id: selection.id, name: 'Group', strategy: 'weighted', candidates: [{ ...from, weight: 2 }, { ...to, weight: 6 }],
+}] };
 const row = { ...from, source: 'desktop', agentDeviceId: null };
 
 function prepare(sessionId = 'session', boundSelection: Parameters<typeof bindModelGroupSession>[1] = selection) {
@@ -33,13 +43,14 @@ function prepare(sessionId = 'session', boundSelection: Parameters<typeof bindMo
   expect(setModelGroupAlignment([{ sessionId, from: binding, alignment }])).toBe(true);
 }
 
-function beforeSend(quotaAvailable: boolean, failedSwitch = false, remoteHostId?: string, targetWindow = 128_000, targetAcceptsImage = true) {
+function beforeSend(quotaAvailable: boolean, failedSwitch = false, remoteHostId?: string, targetWindow = 128_000, targetAcceptsImage = true, source = row.source) {
   const applySameEngineRoute = vi.fn<RunModelGroupBeforeSendPorts['applySameEngineRoute']>(async () => {
     if (failedSwitch) throw new Error('target unavailable during apply');
     return { effectiveProviderId: to.providerId };
   });
+  const writeSwitchNote = vi.fn(async () => {});
   const ports: RunModelGroupBeforeSendPorts = {
-    readSession: async () => ({ ...row, remoteHostId, contextTokens: 0, contextWindow: 128_000 }),
+    readSession: async () => ({ ...row, source, remoteHostId, contextTokens: 0, contextWindow: 128_000 }),
     evaluateTurnRouting: (id, current, turn) => evaluateModelGroupBeforeSend({
       readBinding: readModelGroupBindingForDispatch,
       clearAlignment: (sessionId, expected) => { clearModelGroupAlignments(expected.routeId, expected.id, sessionId); },
@@ -56,8 +67,12 @@ function beforeSend(quotaAvailable: boolean, failedSwitch = false, remoteHostId?
     applySameEngineRoute,
     performCrossSwitch: vi.fn(async () => ({ switched: false })),
     commitRoutePick: vi.fn(),
+    writeSwitchNote,
+    describeCause: (cause, detail) => describeModelGroupTurnSwitchCause(
+      () => '按路由比例调整，从 {{from}} 换到 {{to}}', cause, detail,
+    ),
   };
-  return { applySameEngineRoute, run: (options?: Parameters<typeof runModelGroupBeforeSend>[2]) => runModelGroupBeforeSend(ports, 'session', options) };
+  return { applySameEngineRoute, writeSwitchNote, run: (options?: Parameters<typeof runModelGroupBeforeSend>[2]) => runModelGroupBeforeSend(ports, 'session', options) };
 }
 
 describe('persisted alignment', () => {
@@ -65,6 +80,7 @@ describe('persisted alignment', () => {
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'alignment-test-'));
     owner.file = path.join(dir, 'bindings.json');
+    owner.rows = [];
   });
   afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 
@@ -79,9 +95,9 @@ describe('persisted alignment', () => {
       .toMatchObject({ alignmentTarget: to, autoSwitch: true });
   });
 
-  it('uses the existing unattended same-engine selection and records completion only on success', async () => {
+  it.each(['desktop', 'bot'])('applies the unattended selection and writes the switch reason for %s tasks', async source => {
     prepare();
-    const { run, applySameEngineRoute } = beforeSend(true);
+    const { run, applySameEngineRoute, writeSwitchNote } = beforeSend(true, false, undefined, 128_000, true, source);
     expect(await run()).toMatchObject({ switched: true, decision: { cause: 'alignment', target: to } });
     expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({
       model: to.model, providerId: to.providerId, applyingUnattendedSelection: true,
@@ -90,6 +106,42 @@ describe('persisted alignment', () => {
     expect(next).toMatchObject({ pickedKey: targetKey, alignedAt: expect.any(Number) });
     expect(next?.alignment).toBeUndefined();
     expect(clearModelGroupAlignments(selection.id, alignment.id)).toBe(0);
+    expect(writeSwitchNote).toHaveBeenCalledExactlyOnceWith('session', expect.objectContaining({
+      outcome: 'routed', reason: '按路由比例调整，从 source-a 换到 source-b', source: 'model-group',
+    }), expect.any(String));
+  });
+
+  it('expires old pending moves, preserves recent moves and counts recent tasks on other computers separately', async () => {
+    const { createModelGroupAlignmentRuntime } = await import('../alignmentSessionCore.js');
+    const { MODEL_GROUP_ALIGNMENT_WINDOW_MS } = await import('../alignmentCore.js');
+    const cutoff = now - MODEL_GROUP_ALIGNMENT_WINDOW_MS;
+    prepare('expired');
+    prepare('recent');
+    for (const id of ['other', 'old-other']) {
+      bindModelGroupSession(id, selection, modelGroupCandidateKey({ ...from, agentDeviceId: 'another-mac' }), now - 10);
+    }
+    const entry = (id: string, lastActivityAt: number, agentDeviceId: string | null = null) => ({
+      ...row, id, title: id, lastActivityAt, lastTurnEndedAt: null, activeTurnStartedAt: null, contextTokens: 12,
+      contextWindow: 128_000, remoteHostId: null, pendingChoice: null, scheduledBaseline: null, agentDeviceId,
+    });
+    owner.rows = [
+      entry('expired', cutoff), entry('recent', cutoff + 1),
+      entry('other', cutoff + 1, 'another-mac'), entry('old-other', cutoff, 'another-mac'),
+    ];
+    const runtime = createModelGroupAlignmentRuntime({
+      scope: () => 'fixture-owner', profileHeld: () => false, now: () => now, refresh: async () => {},
+      running: () => new Set(),
+      candidateFacts: async route => route.candidates.map(candidate => ({
+        available: true, modelName: candidate.model, sourceName: candidate.providerId, contextWindow: 128_000, windows: null,
+      })),
+    });
+    const plan = await runtime.plan(selection.id);
+    expect(plan).toMatchObject({ total: 1, details: { older: 1, otherComputers: 1, targetRatio: [1, 3] } });
+    expect(plan.details.pending.map(task => task.sessionId)).toEqual(['recent']);
+    expect(await runtime.pending(selection.id)).toEqual([{ sessionId: 'recent', planId: alignment.id, targetKey }]);
+    const current = await import('../sessionBindings.js');
+    expect(await current.readModelGroupBindingForDispatch('expired')).toMatchObject({ undoneAlignmentId: alignment.id });
+    expect(await current.readModelGroupBindingForDispatch('recent')).toMatchObject({ alignment });
   });
 
   it.each(['limited', 'apply-failed'] as const)('clears the pending target and sends normally if it cannot switch (%s)', async reason => {

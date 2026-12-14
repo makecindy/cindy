@@ -585,6 +585,7 @@ function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, dev
   const [values, setValues] = useState<ProfileValues>({ name: '', avatarImageBase64: '' });
   const [loading, setLoading] = useState(false);
   const [portraitChanged, setPortraitChanged] = useState(false);
+  const [devicePickerRevision, setDevicePickerRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [nameTaken, setNameTaken] = useState(false);
@@ -636,7 +637,10 @@ function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, dev
     };
     if (!dirty) { apply(); return; }
     Alert.alert(t('devices.companions.automation.unsavedTitle'), t('devices.companions.automation.unsavedBody'), [
-      { text: t('devices.common.cancel'), style: 'cancel' },
+      {
+        text: t('devices.common.cancel'), style: 'cancel',
+        onPress: Platform.OS === 'ios' ? () => setDevicePickerRevision(previous => previous + 1) : undefined,
+      },
       { text: t('devices.companions.automation.discard'), style: 'destructive', onPress: apply },
     ]);
   };
@@ -698,7 +702,7 @@ function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, dev
     : !panel?.action || panel.action.disabled ? t('devices.companionProfile.createHostUnsupported')
     : typeof values.name !== 'string' || !values.name.trim() || !values.avatarImageBase64 ? t('devices.companionProfile.createNeedsDetails')
     : null;
-  if (Platform.OS === 'ios') return <>{modelPicker}<CompanionCreateNativeView models={models} modelMissing={modelMissing} hint={createHint ?? undefined} onImport={data?.resource.actions?.some(action => action.id === 'open-agent-import') ? openImport : undefined} deviceId={deviceId} deviceName={deviceName} deviceOptions={deviceOptions} onDeviceChange={changeDevice} nameTaken={nameTaken} duplicate={duplicate} locked={unconfirmed} visible={visible && !openingImport && modelStage === 'form'} onClose={close} onClosed={creationClosed} panel={panel} values={values} onChange={change} onSubmit={() => void submit()} onRetry={() => void reload()} online={online} busy={busy} loading={loading} error={error} dirty={dirty} /></>;
+  if (Platform.OS === 'ios') return <>{modelPicker}<CompanionCreateNativeView models={models} modelMissing={modelMissing} hint={createHint ?? undefined} onImport={data?.resource.actions?.some(action => action.id === 'open-agent-import') ? openImport : undefined} deviceId={deviceId} deviceName={deviceName} deviceOptions={deviceOptions} onDeviceChange={changeDevice} devicePickerRevision={devicePickerRevision} nameTaken={nameTaken} duplicate={duplicate} locked={unconfirmed} visible={visible && !openingImport && modelStage === 'form'} onClose={close} onClosed={creationClosed} panel={panel} values={values} onChange={change} onSubmit={() => void submit()} onRetry={() => void reload()} online={online} busy={busy} loading={loading} error={error} dirty={dirty} /></>;
   const blocked = busy || !online || !panel?.action || !!panel.action.disabled || typeof values.name !== 'string' || !values.name.trim() || !values.avatarImageBase64 || duplicate || modelMissing;
   return <>{modelPicker}<CompanionSheet visible={visible && !openingImport && modelStage === 'form'} onClose={close} onClosed={creationClosed} preventDismiss={dirty || busy} title={t('devices.companionProfile.create')}>
     <View style={styles.content}>
