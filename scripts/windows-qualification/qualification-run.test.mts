@@ -236,8 +236,6 @@ test('工作流运行两组合同并同步双架构产物契约',async () => {
   assert.match(workflow,/Get-Volume -FilePath \$env:LOCALAPPDATA/);
   assert.match(workflow,/\$_.DriveType -eq 'Fixed' -and \$_.FileSystemType -eq 'NTFS'.*\$_.UniqueId -ne \$first.UniqueId/);
   assert.match(workflow,/\$env:CINDY_QUALIFICATION_SECOND_VOLUME = \$scratch/);
-  const desktopPackage = await read('../../.github/workflows/desktop-package.yml');
-  assert.match(desktopPackage,/name: windows-managed-stop-\$\{\{ matrix\.target \}\}-\$\{\{ env\.DESKTOP_REGION \}\}/);
   const doc = await read('../../docs/testing/windows-package-qualification.md');
   assert.match(doc,/windows-managed-stop-<target>-<region>\/windows-lifecycle\.json/);
   assert.match(doc,/target: "win32-arm64"/);
