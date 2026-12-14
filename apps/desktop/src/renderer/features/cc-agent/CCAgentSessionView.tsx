@@ -351,6 +351,7 @@ import { WorkingDirectoryTip } from './WorkingDirectoryTip';
 import { useRemoteSessionExit } from './hooks/useRemoteSessionExit';
 import { useClearSessionRouteIntent, useDeletedSessionExit } from './lib/sessionRemovalNavigation';
 import { RemoteSessionLoading } from './RemoteSessionLoading';
+import { TaskActionBar } from './TaskActionBar';
 import {
   commandsForHelpCard,
   findSelectedWindowCollision,
@@ -1207,6 +1208,7 @@ function CCAgentSessionContent({
         navigationMode !== 'sidebar-embedded' &&
         navigationMode !== 'split-pane'));
   const isMac = window.electronAPI?.platform === 'darwin';
+  const showTaskActionBar = !isMac && ownsRoute && !botChatIdentity && !compactToolbar && !inCompanionSplitPane;
   const {
     containerRef,
     messageWidth,
@@ -7049,6 +7051,7 @@ function CCAgentSessionContent({
             />
           )
         ) : null}
+        {showTaskActionBar && <TaskActionBar syncing={remoteLoading === 'inline-syncing'} />}
         {ownsRoute && session?.sideChatPromoted && (
           <LinkedSideChatOrigin
             key={JSON.stringify([session.id, session.parentSessionId, originDeviceId, originAccessAvailable])}
@@ -7120,7 +7123,7 @@ function CCAgentSessionContent({
         {sessionId && !remoteDeviceId && !botChatIdentity && !firstMessagePreview && !historyLoaded && !messages.length && !pendingQueue.length && (
           <LocalHistoryLoading key={sessionId} sessionId={sessionId} />
         )}
-        {remoteLoading === 'inline-syncing' && (
+        {!showTaskActionBar && remoteLoading === 'inline-syncing' && (
           <RemoteSessionLoading
             compact
             reserveCornerActions={ownsRoute && !compactToolbar && !inCompanionSplitPane}
