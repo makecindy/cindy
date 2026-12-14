@@ -19,6 +19,8 @@ export const SETTINGS_CONTENT_MAX_WIDTH = 720;
 
 const SettingsPaneContext = createContext(false);
 export const SettingsPaneProvider = SettingsPaneContext.Provider;
+const SettingsPaneBackContext = createContext<(() => void) | undefined>(undefined);
+export const SettingsPaneBackProvider = SettingsPaneBackContext.Provider;
 
 export function SettingsPaneHeader({
   backTestID,
@@ -63,6 +65,7 @@ export function SettingsSubpage({
   title: string;
 }) {
   const embedded = useContext(SettingsPaneContext);
+  const paneBack = useContext(SettingsPaneBackContext);
   const styles = useThemedStyles(makeStyles);
   const floatingTopInset = useMobileVoiceFloatingTopInset();
   const scroll = (
@@ -81,7 +84,7 @@ export function SettingsSubpage({
   if (embedded) {
     return (
       <View style={styles.pane} testID={`${testID}.screen`}>
-        <SettingsPaneHeader right={headerRight} title={title} titleTestID={`${testID}.title`} />
+        <SettingsPaneHeader backTestID={`${testID}.backButton`} onBack={paneBack} right={headerRight} title={title} titleTestID={`${testID}.title`} />
         {scroll}
         {overlays}
       </View>
