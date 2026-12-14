@@ -75,13 +75,12 @@ export function normalizeCompanionModelRoute(value: unknown): CompanionModelRout
 }
 
 export function isSameAcpModelRoute(
-  current: { agentKind?: string | null; providerId?: string | null; agentDeviceId?: string | null; accountId?: string | null } | null | undefined,
-  target: { agentKind?: string | null; providerId?: string | null; agentDeviceId?: string | null; accountId?: string | null },
+  current: { agentKind?: string | null; providerId?: string | null; agentDeviceId?: string | null } | null | undefined,
+  target: { agentKind?: string | null; providerId?: string | null; agentDeviceId?: string | null },
 ): boolean {
   return current?.agentKind === 'acp' && target.agentKind === 'acp'
     && !!current.providerId && current.providerId === target.providerId
-    && (current.agentDeviceId ?? null) === (target.agentDeviceId ?? null)
-    && (!target.accountId || current.accountId === target.accountId);
+    && (current.agentDeviceId ?? null) === (target.agentDeviceId ?? null);
 }
 
 export function modelRouteLocationKey(agentDeviceId: string | null | undefined): string {

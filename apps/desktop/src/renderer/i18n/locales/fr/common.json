@@ -6692,6 +6692,9 @@
     "collaboration": {
       "loading": "Chargement des paramètres de collaboration…",
       "title": "Collaboration",
+      "remoteWorkerModel": "Modèle par défaut des Workers distants",
+      "remoteWorkerModelHint": "Les Workers envoyés depuis cet ordinateur vers un autre utilisent par défaut ce modèle et cet effort de raisonnement, y compris pour les tâches confiées par l’IA. L’ordinateur d’exécution choisit le fournisseur.",
+      "remoteWorkerModelUnavailable": "L’ordinateur choisi ne prend pas en charge le modèle ou l’effort de raisonnement par défaut. Choisissez une autre option.",
       "workerSoftLimit": "Limite souple de Workers",
       "workerSoftLimitHint": "Avertissement non bloquant lorsque le nombre de Workers atteint ce seuil.",
       "workerHardLimit": "Limite stricte de Workers",
@@ -18635,6 +18638,7 @@
       "retryFailed": "La transmission est toujours impossible. Vérifiez que l'ordinateur source est en ligne."
     },
     "failedSamplingAttempt": "Cette réponse n'a pas abouti. Son contenu est fourni à titre indicatif uniquement.",
+    "loadFollowingMessages": "Charger les messages suivants",
     "jumpToBottom": "Aller en bas",
     "prevMessageJump": "Aller au prompt précédent : {{preview}}",
     "sessionLoading": "Chargement de la tâche",
@@ -27969,6 +27973,7 @@
       "quotaOf": "Quota : {{name}}",
       "managedBy": "Géré par « {{name}} »",
       "detach": "Détacher",
+      "bindingUnconfirmed": "Impossible de confirmer le routage intelligent. Vérifiez le modèle dans cette tâche.",
       "detached": "Détaché du routage intelligent. Le modèle actuel est conservé.",
       "autoTab": "Modèles intelligents",
       "routeDefault": "Défaut de route",

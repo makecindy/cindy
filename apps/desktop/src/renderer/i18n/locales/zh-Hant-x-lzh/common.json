@@ -6551,6 +6551,9 @@
     "collaboration": {
       "loading": "方載協同之設…",
       "title": "協同",
+      "remoteWorkerModel": "遠端 Worker 常用模型",
+      "remoteWorkerModelHint": "由此機遣 Worker 至他機，皆先用此模型與推理強度，AI 所遣亦然。供方由彼機擇之。",
+      "remoteWorkerModelUnavailable": "彼機不支援此模型或推理強度，請另擇。",
       "workerSoftLimit": "Worker 軟限",
       "workerSoftLimitHint": "Worker 之數達此閾時，予以軟提醒。",
       "workerHardLimit": "Worker 硬限",
@@ -18393,6 +18396,7 @@
       "retryFailed": "暫不能交付，請確認生圖之機在線。"
     },
     "failedSamplingAttempt": "此答未竟，所言僅供參酌。",
+    "loadFollowingMessages": "續載後文",
     "jumpToBottom": "至底",
     "prevMessageJump": "至上一問：{{preview}}",
     "askUserQuestion": {
@@ -27467,6 +27471,7 @@
       "quotaOf": "額度：{{name}}",
       "managedBy": "今由「{{name}}」常管",
       "detach": "解管",
+      "bindingUnconfirmed": "智能路由之設未明，請於差事中察所用模型。",
       "detached": "已解智慧路由常管，仍用今之模型",
       "autoTab": "智慧模型",
       "routeDefault": "路定",

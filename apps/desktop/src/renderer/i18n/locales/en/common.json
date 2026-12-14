@@ -6612,6 +6612,9 @@
     "collaboration": {
       "loading": "Loading collaboration settings…",
       "title": "Collaboration",
+      "remoteWorkerModel": "Default model for remote Workers",
+      "remoteWorkerModelHint": "Workers sent from this computer to others use this model and reasoning effort by default, including when AI assigns work. The computer running the Worker chooses the provider.",
+      "remoteWorkerModelUnavailable": "The selected computer doesn’t support the default model or reasoning effort. Choose another option.",
       "workerSoftLimit": "Worker Soft Limit",
       "workerSoftLimitHint": "Shows a soft warning when the number of Workers reaches this threshold.",
       "workerHardLimit": "Worker Hard Limit",
@@ -18497,6 +18500,7 @@
       "retryFailed": "Delivery is still unavailable. Check that the source computer is online."
     },
     "failedSamplingAttempt": "This reply did not complete. Its content is for reference only.",
+    "loadFollowingMessages": "Load following messages",
     "jumpToBottom": "Jump to bottom",
     "prevMessageJump": "Jump to previous prompt: {{preview}}",
     "sessionLoading": "Loading session",
@@ -27633,6 +27637,7 @@
       "quotaOf": "Quota: {{name}}",
       "managedBy": "Managed by “{{name}}”",
       "detach": "Detach",
+      "bindingUnconfirmed": "Couldn’t confirm smart routing. Check the model in this session.",
       "detached": "Detached from smart routing. Keeping the current model.",
       "autoTab": "Smart models",
       "routeDefault": "Route default",

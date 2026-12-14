@@ -218,7 +218,6 @@ describe('new task /goal page callback', () => {
     expect(h.bindings.maker.createSession).toHaveBeenCalledWith(expect.objectContaining({ agentKind: 'codex', model: 'gpt-6', providerId: 'openai-work' }));
     const bind = (h.bindings.maker as unknown as { bindModelGroupSession: ReturnType<typeof vi.fn> }).bindModelGroupSession;
     expect(bind).toHaveBeenCalledOnce();
-    // The routed account must be bound before the host can start the engine for this task.
     expect(bind.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(h.bindings.maker.createSession).mock.invocationCallOrder[0]);
   });
   it('keeps a cold-start Goal draft retryable after a route lookup loses the link', async () => {

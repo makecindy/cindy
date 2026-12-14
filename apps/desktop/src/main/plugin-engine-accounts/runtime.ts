@@ -1,3 +1,4 @@
+import { needsAccountRecovery, type TaskAccountBindingOptions } from '../model-groups/taskAccountRestore.js';
 import { PluginEngineAccountModelUnavailableError } from './accountSelectionFailure.js';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -517,16 +518,20 @@ export async function bindSessionPluginEngineAccount(
   sessionId: string,
   providerId: string,
   accountId: string,
-  options?: { replace?: boolean },
+  options: TaskAccountBindingOptions = {},
 ): Promise<boolean> {
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return false;
-  const pool = effectivePluginEnginePool(ref.engineKey);
-  if (!providerAccounts(pool, ref.suffix).some((account) => account.id === accountId)) return false;
+  const hasAccount = () => providerAccounts(effectivePluginEnginePool(ref.engineKey), ref.suffix)
+    .some(account => account.id === accountId);
+  if (!hasAccount()) return false;
   const key = `task:${sessionId}`;
   const existing = readPluginEngineBinding(ref.engineKey, key);
-  if (existing && !options?.replace) return existing.accountId === accountId;
-  await writePluginEngineBindings(ref.engineKey, [key], accountId, providerId);
+  if (existing && !options.replace) return existing.accountId === accountId;
+  const native = options.sdkSessionId ? readPluginEngineBinding(ref.engineKey, `native:${options.sdkSessionId}`) : undefined;
+  const prepare = needsAccountRecovery(accountId, existing?.accountId, native?.accountId) && options.prepareChange;
+  if (prepare && (!await prepare() || !hasAccount())) return false;
+  await writePluginEngineBindings(ref.engineKey, [key], accountId, providerId, options);
   return true;
 }
 

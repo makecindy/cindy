@@ -6692,6 +6692,9 @@
     "collaboration": {
       "loading": "A carregar definições de colaboração…",
       "title": "Colaboração",
+      "remoteWorkerModel": "Modelo predefinido para Workers remotos",
+      "remoteWorkerModelHint": "Os Workers enviados deste computador para outros usam este modelo e esforço de raciocínio por predefinição, incluindo quando a IA atribui tarefas. O computador que executa o Worker escolhe o fornecedor.",
+      "remoteWorkerModelUnavailable": "O computador selecionado não suporta o modelo ou esforço de raciocínio predefinido. Escolha outra opção.",
       "workerSoftLimit": "Limite indicativo de Workers",
       "workerSoftLimitHint": "Aviso indicativo quando o número de Workers atinge este limiar.",
       "workerHardLimit": "Limite máximo de Workers",
@@ -18635,6 +18638,7 @@
       "retryFailed": "A entrega continua indisponível. Verifique se o computador de origem está online."
     },
     "failedSamplingAttempt": "Esta resposta não foi concluída. O seu conteúdo serve apenas de referência.",
+    "loadFollowingMessages": "Carregar mensagens seguintes",
     "jumpToBottom": "Ir para o fim",
     "prevMessageJump": "Ir para o pedido anterior: {{preview}}",
     "sessionLoading": "A carregar tarefa",
@@ -27969,6 +27973,7 @@
       "quotaOf": "Quota: {{name}}",
       "managedBy": "Gerido por «{{name}}»",
       "detach": "Desassociar",
+      "bindingUnconfirmed": "Não foi possível confirmar o encaminhamento inteligente. Verifique o modelo nesta tarefa.",
       "detached": "Desassociado do roteamento inteligente. O modelo atual mantém-se.",
       "autoTab": "Modelos inteligentes",
       "routeDefault": "Padrão da rota",

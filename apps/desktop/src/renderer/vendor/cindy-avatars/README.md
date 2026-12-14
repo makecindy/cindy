@@ -10,6 +10,7 @@ Cindy 设计团队交付的伙伴动态头像引擎：26 位伙伴的纯内联 S
 ## 本地补丁
 
 - **`cindy-avatars.js`：`uidSeq` 提升为模块级计数器**（2026-12-09）。原因：原实现在 `createCindyAvatarHub` 内为每个 hub 从 1 起计数，同一伙伴在两个不同 hub 同时挂载时会生成相同的 `l-<partner>-<n>` / `c-<partner>-<n>` fragment id，`url(#…)` 与 `href="#…"` 在文档内互相串台（SC-ADV-001）。模块级计数器保证同一文档内每个内联 SVG 实例的 fragment id 全局唯一。更新引擎时若交付包已自行修复，删除本补丁并同步本节。
+- **`cindy-avatars.js` / `cindy-avatars.d.ts`：共享 rAF 调度、帧率节流、隐藏/失焦待机停帧、属性写缓存与按需 `pointermove` 绑定**（2026-12-14）。原因：原实现每个 hub 独立跑 60/120Hz `requestAnimationFrame`、`document.hidden` 时仍持续 reschedule rAF、每帧重复写入未变化的 SVG 属性与 `r.fx.innerHTML = ''`，且在 `parallax: false` 时仍绑定全局 `pointermove`，导致高刷屏与多伙伴场景下 Renderer/GPU/WindowServer 持续高占用。本地补丁改为单一模块级共享 rAF 调度器、支持 `fps` / `idleFps` / `pauseIdleWhenUnfocused`、隐藏或无活动槽位时彻底取消 rAF 并通过 `visibilitychange`/`focus`/`blur` 恢复、对 rig 元素做属性与 `innerHTML` 去重写缓存，并仅在启用 `parallax` 时绑定 `pointermove`。更新引擎时若交付包已自行修复，删除本补丁并同步本节。
 
 ## 更新方式
 

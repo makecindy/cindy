@@ -6551,6 +6551,9 @@
     "collaboration": {
       "loading": "正在載入協同設定…",
       "title": "協同",
+      "remoteWorkerModel": "遠端 Worker 預設模型",
+      "remoteWorkerModelHint": "從這台電腦派到其他電腦的 Worker 預設使用此模型和推理強度，AI 指派時也適用。由執行電腦選擇供應商。",
+      "remoteWorkerModelUnavailable": "這台電腦不支援預設模型或推理強度，請重新選擇。",
       "workerSoftLimit": "Worker 軟上限",
       "workerSoftLimitHint": "Worker 數量達到此門檻時給出軟提醒。",
       "workerHardLimit": "Worker 硬上限",
@@ -18401,6 +18404,7 @@
       "retryFailed": "暫時無法交付，請確認產生圖片的電腦在線。"
     },
     "failedSamplingAttempt": "此回覆未完成，內容僅供參考。",
+    "loadFollowingMessages": "載入後續訊息",
     "jumpToBottom": "跳到底部",
     "prevMessageJump": "跳到上一則提問：{{preview}}",
     "askUserQuestion": {
@@ -27466,6 +27470,7 @@
       "quotaOf": "配額：{{name}}",
       "managedBy": "目前由「{{name}}」持續託管",
       "detach": "解除託管",
+      "bindingUnconfirmed": "無法確認智慧路由設定，請在任務中檢查目前的模型。",
       "detached": "已解除智慧路由託管，保留目前模型",
       "autoTab": "智慧模型",
       "routeDefault": "路由預設",

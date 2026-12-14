@@ -6613,6 +6613,9 @@
     "collaboration": {
       "loading": "Zusammenarbeitseinstellungen werden geladen…",
       "title": "Zusammenarbeit",
+      "remoteWorkerModel": "Standardmodell für Remote-Worker",
+      "remoteWorkerModelHint": "Worker, die von diesem Computer an andere gesendet werden, verwenden standardmäßig dieses Modell und diese Denkintensität. Das gilt auch für KI-Aufträge. Der ausführende Computer wählt den Anbieter.",
+      "remoteWorkerModelUnavailable": "Der ausgewählte Computer unterstützt das Standardmodell oder die Denkintensität nicht. Wähle eine andere Option.",
       "workerSoftLimit": "Weiches Worker-Limit",
       "workerSoftLimitHint": "Warnt, wenn die Anzahl der Worker diesen Schwellenwert erreicht.",
       "workerHardLimit": "Hartes Worker-Limit",
@@ -18462,6 +18465,7 @@
       "retryFailed": "Übertragung weiterhin nicht möglich. Prüfe, ob der Quellcomputer online ist."
     },
     "failedSamplingAttempt": "Diese Antwort wurde nicht abgeschlossen. Ihr Inhalt dient nur als Referenz.",
+    "loadFollowingMessages": "Nachfolgende Nachrichten laden",
     "jumpToBottom": "Nach unten springen",
     "prevMessageJump": "Zum vorherigen Prompt springen: {{preview}}",
     "sessionLoading": "Aufgabe wird geladen",
@@ -27635,6 +27639,7 @@
       "quotaOf": "Kontingent: {{name}}",
       "managedBy": "Verwaltet von „{{name}}“",
       "detach": "Lösen",
+      "bindingUnconfirmed": "Das intelligente Routing konnte nicht bestätigt werden. Prüfe das Modell in dieser Aufgabe.",
       "detached": "Vom smarten Routing gelöst. Das aktuelle Modell bleibt aktiv.",
       "autoTab": "Smarte Modelle",
       "routeDefault": "Routenstandard",

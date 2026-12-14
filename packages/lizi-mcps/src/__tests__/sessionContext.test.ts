@@ -210,6 +210,30 @@ function createOrcaDeps(overrides: Partial<OrcaMcpDeps> = {}): OrcaMcpDeps {
 }
 
 describe('dynamic lizi MCP session context', () => {
+  it('shows the remote default and lets the Lead defer single and batch assignments to it', async () => {
+    const deps = createOrcaDeps({
+      getWorkspaceInfo: async () => ({
+        ok: true, workflow: null, ui_capacity: 2, worker_count: 0, workers: [],
+        remote_worker_default: { agent: 'codex', model: 'remote', effort: 'low' },
+      }),
+    });
+    const api = tools(createOrcaMcpServer(deps, {
+      agentKind: 'codex', workingDir: '/repo', sessionId: 'lead-1', vendorOptions: { orcaRole: 'lead' },
+    }));
+    const workspace = parse(await api.get_workspace_info.handler({}) as never);
+    expect(workspace.remote_worker_default).toEqual({ agent: 'codex', model: 'remote', effort: 'low' });
+    const worker = { role: 'developer', label: 'build', execution_device_id: 'other' };
+    await api.create_worker.handler(worker);
+    await api.create_workers.handler({ workers: [
+      { ...worker, label: 'test' }, { ...worker, label: 'review', agent: 'pi', model: 'other', effort: 'high' },
+    ] });
+    expect(vi.mocked(deps.createWorker).mock.calls.map(([request]) => request)).toMatchObject([
+      { executionDeviceId: 'other', label: 'build', agent: undefined, model: undefined, effort: undefined },
+      { executionDeviceId: 'other', label: 'test', agent: undefined, model: undefined, effort: undefined },
+      { executionDeviceId: 'other', label: 'review', agent: 'pi', model: 'other', effort: 'high' },
+    ]);
+  });
+
   it('keeps the 22-tool Orca manifest order stable across server construction', () => {
     const context = {
       agentKind: 'codex' as const,
