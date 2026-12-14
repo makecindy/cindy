@@ -3625,4 +3625,86 @@ describe('PI durable subagent run store', () => {
       expect(asyncProbeSpy).not.toHaveBeenCalled();
     });
   });
+
+  it('hydrates updatedAt from heartbeat and falls back cleanly for legacy run directories', async () => {
+    const agentHome = await makeRoot();
+    const root = piSubagentRunRoot(agentHome, 'session-hb');
+    const now = Date.now();
+    const runId = '123e4567-e89b-42d3-a456-426614174091';
+    const staleTimestamp = now - 30_000;
+    const base = status(runId, {
+      runnerPid: 999_999,
+      runnerInstanceId: 'runner-hb-1',
+      updatedAt: staleTimestamp,
+      startedAt: staleTimestamp,
+    });
+    await writeStatus(root, base);
+
+    expect(await hasActivePiSubagentRuns(agentHome)).toBe(false);
+    expect(hasActivePiSubagentRunsSync(agentHome)).toBe(false);
+
+    const runDir = path.join(root, runId);
+    await writeFile(
+      path.join(runDir, 'heartbeat'),
+      `${JSON.stringify({ version: 1, runnerInstanceId: 'wrong-instance', at: now })}\n`,
+    );
+    expect(await hasActivePiSubagentRuns(agentHome)).toBe(false);
+
+    await writeFile(
+      path.join(runDir, 'heartbeat'),
+      `${JSON.stringify({ version: 1, runnerInstanceId: 'runner-hb-1', at: now })}\n`,
+    );
+    expect(await hasActivePiSubagentRuns(agentHome)).toBe(true);
+    expect(hasActivePiSubagentRunsSync(agentHome)).toBe(true);
+
+    const listed = await listPiSubagentRuns(root);
+    expect(listed).toHaveLength(1);
+    expect(listed[0]?.updatedAt).toBe(now);
+  });
+
+  it('hydrates slim interim status from output and usage-segments sidecars and ignores unsafe refs', async () => {
+    const root = await makeRoot();
+    const runId = '123e4567-e89b-42d3-a456-426614174092';
+    const runDir = path.join(root, runId);
+    const slimStatus = {
+      ...status(runId, { updatedAt: Date.now() }),
+      tasks: [
+        {
+          childId: 'child-1',
+          sessionId: 'sess-1',
+          agent: 'scout',
+          status: 'running',
+          outputRef: 'child-1.txt',
+        },
+        {
+          childId: 'child-2',
+          sessionId: 'sess-2',
+          agent: 'worker',
+          status: 'running',
+          outputRef: '../escape.txt',
+        },
+      ],
+    };
+    await writeStatus(root, slimStatus as unknown as PiSubagentRunStatus);
+    await mkdir(path.join(runDir, 'outputs'), { recursive: true });
+    await writeFile(path.join(runDir, 'outputs', 'child-1.txt'), 'sidecar task output');
+    await writeFile(
+      path.join(runDir, 'usage-segments.jsonl'),
+      `${JSON.stringify({
+        childId: 'child-1',
+        segment: { id: 'child-1:1', model: 'claude-haiku-4-5', input: 12, output: 8, cacheRead: 0, cacheWrite: 0, cost: 0.002 },
+      })}\n{"partial":`,
+    );
+
+    const [hydrated] = await listPiSubagentRuns(root);
+    expect(hydrated?.tasks[0]?.output).toBe('sidecar task output');
+    expect(hydrated?.tasks[0]?.outputRef).toBeUndefined();
+    expect(hydrated?.tasks[1]?.output).toBeUndefined();
+    expect(hydrated?.usageSegments).toEqual([
+      { id: 'child-1:1', model: 'claude-haiku-4-5', input: 12, output: 8, cacheRead: 0, cacheWrite: 0, cost: 0.002 },
+    ]);
+    expect(hydrated?.tasks[0]?.usageSegments).toEqual([
+      { id: 'child-1:1', model: 'claude-haiku-4-5', input: 12, output: 8, cacheRead: 0, cacheWrite: 0, cost: 0.002 },
+    ]);
+  });
 });
