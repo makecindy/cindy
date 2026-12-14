@@ -12,7 +12,15 @@ export function readDbSlimmingScan({
     nativeBinding: resolveBetterSqliteNativeBinding(),
   });
   try {
-    return db.prepare(`WITH target_sessions AS (
+    return db.prepare(DB_SLIMMING_SCAN_SQL).get(
+      archivedBeforeMs, archivedBeforeMs, includeActiveTasks ? 1 : 0, archivedBeforeMs,
+    ) as ScanAggregateRow;
+  } finally {
+    db.close();
+  }
+}
+
+export const DB_SLIMMING_SCAN_SQL = `WITH target_sessions AS (
            SELECT id, status
              FROM sessions
             WHERE ((status = 'deleted' AND updated_at <= ?)
@@ -37,10 +45,4 @@ export function readDbSlimmingScan({
                      COALESCE(length(CAST(message.agent_kind AS BLOB)), 0)
                    ), 0)
               FROM messages message
-              JOIN target_sessions target ON target.id = message.session_id) AS estimatedMessageBytes`).get(
-      archivedBeforeMs, archivedBeforeMs, includeActiveTasks ? 1 : 0, archivedBeforeMs,
-    ) as ScanAggregateRow;
-  } finally {
-    db.close();
-  }
-}
+              JOIN target_sessions target ON target.id = message.session_id) AS estimatedMessageBytes`;

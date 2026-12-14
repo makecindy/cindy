@@ -45,7 +45,7 @@ function createHarness() {
   const revealFile = vi.fn(async () => true);
   const relaunch = vi.fn();
   const client = {
-    withMaintenanceRead: (operation: () => Promise<unknown>) => operation(),
+    withMaintenanceRead: (operation: (report: () => void) => Promise<unknown>) => operation(vi.fn()),
     corruptionError: null as Error | null,
   };
   const handlers = createDbMaintenanceCommands({
@@ -109,7 +109,7 @@ describe('local database maintenance IPC', () => {
     expect(scan).toMatchObject({ includeActiveTasks: false, activeTaskCount: 0 });
     expect(scanDatabase).toHaveBeenLastCalledWith({
       dbFilePath, archivedBeforeMs: scan.archivedBeforeMs, includeActiveTasks: false,
-    });
+    }, expect.any(Function));
 
     for (const includeActiveTasks of [null, 0, 'true', {}]) {
       await expect(
@@ -137,7 +137,7 @@ describe('local database maintenance IPC', () => {
     expect(scan).toMatchObject({ includeActiveTasks: true, activeTaskCount: 4 });
     expect(harness.scanDatabase).toHaveBeenLastCalledWith({
       dbFilePath, archivedBeforeMs: scan.archivedBeforeMs, includeActiveTasks: true,
-    });
+    }, expect.any(Function));
 
     await expect(
       harness.handlers.schedule({ scanId: scan.scanId, backupEnabled: true }),

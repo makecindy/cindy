@@ -49,7 +49,7 @@ async function sendGuardedGoalEdit(
 }
 
 export interface DbClient {
-  withMaintenanceRead?<T>(operation: () => Promise<T>): Promise<T>;
+  withMaintenanceRead?<T>(operation: (reportCorruption: () => void) => Promise<T>): Promise<T>;
   withMemberDatabase?<T>(operation: (db: Database.Database) => T): T;
   readLocalWorktreeReferences?(): Promise<LocalWorktreeReference[]>;
   query<T = unknown>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -131,12 +131,16 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
 
   const client: DbClient = {
     withMaintenanceRead: operation => withTransport('maintenanceScan', async () => {
+      const reportCorruption = () => {
+        if (disposed || boundary.failure) return;
+        const error = Object.assign(new Error('database scan detected corruption'), { code: 'SQLITE_CORRUPT' });
+        if (transport instanceof WorkerThreadTransport) transport.recordCorruption(error);
+        else boundary.observeError(error);
+      };
       try {
-        return await operation();
+        return await operation(reportCorruption);
       } catch (error) {
-        if (transport instanceof WorkerThreadTransport && isSqliteCorruption(error)) {
-          transport.recordCorruption({ code: 'SQLITE_CORRUPT', message: 'database scan detected corruption' });
-        }
+        if (isSqliteCorruption(error)) reportCorruption();
         throw error;
       }
     }),

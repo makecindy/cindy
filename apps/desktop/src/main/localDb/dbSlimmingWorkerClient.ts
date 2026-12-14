@@ -123,6 +123,7 @@ let activeScan: DbSlimmingUtilityProcessLike | undefined;
 
 export function runDbSlimmingScanInWorker(
   input: DbSlimmingScanRequest,
+  reportCorruption: () => void,
   fork = forkDbSlimmingUtilityProcess,
 ): Promise<ScanAggregateRow> {
   return new Promise((resolve, reject) => {
@@ -167,12 +168,15 @@ export function runDbSlimmingScanInWorker(
     });
     child.on('error', (...args) => finish(new Error(`database scan process error: ${args.map(String).join(' ')}`)));
     child.on('message', (value: unknown) => {
+      if (activeScan !== child || !value || typeof value !== 'object') return;
+      const message = value as DbSlimmingProcessMessage;
+      if (sent && message.type === 'error' && message.error?.code === 'SQLITE_CORRUPT') {
+        reportCorruption();
+      }
       if (outcome) {
-        if (activeScan === child) terminate();
+        terminate();
         return;
       }
-      if (!value || typeof value !== 'object') return;
-      const message = value as DbSlimmingProcessMessage;
       if (message.type === 'ready' && !sent) {
         sent = true;
         try {

@@ -9937,7 +9937,7 @@ const registerIpcHandlers = () => {
         getActiveAppSession().dataOwnerId === ownerId &&
         activeOwnerScopeKey() === scopeKey,
       getDbClient,
-      scanDatabase: input => runDbSlimmingScanInWorker(input),
+      scanDatabase: (input, reportCorruption) => runDbSlimmingScanInWorker(input, reportCorruption),
       getDbClientOwnerId: getCurrentDbClientUserId,
       getCurrentDbPath: () => {
         const ownerId = getActiveAppSession().dataOwnerId;

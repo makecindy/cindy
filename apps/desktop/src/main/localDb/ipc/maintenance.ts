@@ -70,7 +70,7 @@ export interface LocalDbMaintenanceIpcDeps {
   captureOwner(): OwnerSnapshot | null;
   isOwnerCurrent(snapshot: OwnerSnapshot): boolean;
   getDbClient(): DbClient;
-  scanDatabase(input: DbSlimmingScanRequest): Promise<ScanAggregateRow>;
+  scanDatabase(input: DbSlimmingScanRequest, reportCorruption: () => void): Promise<ScanAggregateRow>;
   getDbClientOwnerId(): string | null;
   getCurrentDbPath(): string | null;
   getUserDataDir(): string;
@@ -160,8 +160,8 @@ export function createDbMaintenanceCommands(deps: LocalDbMaintenanceIpcDeps) {
       let row: ScanAggregateRow;
       scanning = true;
       try {
-        row = await client.withMaintenanceRead(() =>
-          deps.scanDatabase({ dbFilePath, archivedBeforeMs, includeActiveTasks }),
+        row = await client.withMaintenanceRead(reportCorruption =>
+          deps.scanDatabase({ dbFilePath, archivedBeforeMs, includeActiveTasks }, reportCorruption),
         );
       } finally {
         scanning = false;

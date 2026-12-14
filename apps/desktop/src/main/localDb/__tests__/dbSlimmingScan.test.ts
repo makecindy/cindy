@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Worker } from 'node:worker_threads';
 import Database from 'better-sqlite3';
 import { describe, expect, it, onTestFinished } from 'vitest';
 
@@ -8,7 +9,8 @@ import { createMigratedSmokeDb } from './dbWorkerTestUtils.js';
 import { createDbClient } from '../client/DbClient.js';
 import { createDbMaintenanceCommands } from '../ipc/maintenance.js';
 
-import { readDbSlimmingScan } from '../dbSlimmingScan.js';
+import type { ScanAggregateRow } from '../dbSlimmingProcessProtocol.js';
+import { DB_SLIMMING_SCAN_SQL, readDbSlimmingScan } from '../dbSlimmingScan.js';
 
 describe('read-only database preview', () => {
   function fixture() {
@@ -31,8 +33,33 @@ describe('read-only database preview', () => {
       await client.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, title_source TEXT, working_dir TEXT, updated_at INTEGER, status TEXT)');
       await client.exec("INSERT INTO sessions VALUES ('s','old','user','dir',1,'deleted')");
       await client.exec('CREATE TABLE messages (id TEXT, client_id TEXT, role TEXT, content TEXT, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, session_id TEXT)');
-      const gate = Promise.withResolvers<void>();
-      let entered = false;
+      await client.exec("INSERT INTO messages VALUES ('i','c','user','abc',NULL,NULL,NULL,'s')");
+      const gate = new Int32Array(new SharedArrayBuffer(4));
+      const entered = Promise.withResolvers<void>();
+      const reader = new Worker(`
+        const { workerData, parentPort } = require('node:worker_threads');
+        const { gate, sqlite, sql, dbFilePath } = workerData;
+        const db = new (require(sqlite))(dbFilePath, { readonly: true, fileMustExist: true });
+        db.function('hold_snapshot', content => {
+          parentPort.postMessage('reading');
+          if (Atomics.wait(gate, 0, 0, 5000) === 'timed-out') throw new Error('writer stalled');
+          return content;
+        });
+        db.exec('CREATE TEMP VIEW messages AS SELECT id,client_id,role,hold_snapshot(content) AS content,tool_use_id,agent_meta,agent_kind,session_id FROM main.messages');
+        parentPort.once('message', ({ archivedBeforeMs: cutoff }) => {
+          try {
+            parentPort.postMessage(db.prepare(sql).get(cutoff, cutoff, 0, cutoff));
+          } finally {
+            db.close();
+          }
+        });
+      `, { eval: true, workerData: { gate, dbFilePath, sql: DB_SLIMMING_SCAN_SQL, sqlite: require.resolve('better-sqlite3') } });
+      const result = Promise.withResolvers<ScanAggregateRow>();
+      reader.on('message', message => {
+        if (message === 'reading') entered.resolve();
+        else result.resolve(message);
+      });
+      reader.on('error', error => result.reject(error));
       const commands = createDbMaintenanceCommands({
         captureOwner: () => ({ ownerId: 'owner', scopeKey: 'scope' }),
         isOwnerCurrent: () => true,
@@ -41,9 +68,8 @@ describe('read-only database preview', () => {
         getCurrentDbPath: () => dbFilePath,
         getUserDataDir: () => dir,
         scanDatabase: async input => {
-          entered = true;
-          await gate.promise;
-          return readDbSlimmingScan(input);
+          reader.postMessage(input);
+          return result.promise;
         },
         canSchedule: () => false,
         selectBackupDirectory: async () => null,
@@ -53,15 +79,21 @@ describe('read-only database preview', () => {
         relaunch: () => {},
       });
       const pending = commands.scan({ archiveAgeMonths: 1 });
-      expect(entered).toBe(true);
       try {
+        await Promise.race([entered.promise, pending.then(() => { throw new Error('scan finished before reading'); })]);
         await expect(client.query('SELECT title FROM sessions')).resolves.toEqual([{ title: 'old' }]);
         await client.tx('sessions.renameTitles', { changes: [{ sessionId: 's', title: 'new' }] });
         await expect(client.query('SELECT title FROM sessions')).resolves.toEqual([{ title: 'new' }]);
       } finally {
-        gate.resolve();
+        Atomics.store(gate, 0, 1);
+        Atomics.notify(gate, 0);
+        try {
+          await expect(pending).resolves.toMatchObject({ messageCount: 1, estimatedMessageBytes: 9 });
+        } finally {
+          await reader.terminate();
+        }
       }
-      await expect(pending).resolves.toMatchObject({ messageCount: 0 });
+      expect(readDbSlimmingScan({ dbFilePath, archivedBeforeMs: 100, includeActiveTasks: false }).messageCount).toBe(0);
       const corrupt = Object.assign(new Error('corrupt'), { code: 'SQLITE_CORRUPT' });
       await expect(client.withMaintenanceRead!(async () => { throw corrupt; })).rejects.toBe(corrupt);
       await expect(commands.scan({ archiveAgeMonths: 1 })).rejects.toMatchObject({ code: 'DB_TRANSPORT_NOT_SENT' });
