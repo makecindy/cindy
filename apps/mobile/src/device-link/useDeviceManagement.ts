@@ -6,6 +6,7 @@ import { formatRemoteError } from '@/device-link/remoteStatus';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { removeDeletedHomeDevice } from '@/session/mobileHomeListCache';
+import { clearDeletedHomeDeviceSelection } from '@/session/homeViewPreferenceStore';
 import { i18n } from '@/i18n';
 import {
   getMobileAuthOwner,
@@ -271,19 +272,20 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
         },
       );
       if (!isMobileAuthOwnerCurrent(owner)) return false;
-      const removeFromAccountDirectory = accountDirectory && getSelfHostedRelayRouteGeneration() === route
-        && getMobileAgentNetPreferences().generation === agentNetGeneration;
+      const isAccountDirectoryCurrent = () => accountDirectory && isMobileAuthOwnerCurrent(owner)
+        && getSelfHostedRelayRouteGeneration() === route && getMobileAgentNetPreferences().generation === agentNetGeneration;
+      const removeFromAccountDirectory = isAccountDirectoryCurrent();
       if (!lifetime.active && (!removeFromAccountDirectory || !owner.accountId)) return false;
       if (result.deleted !== true || result.deviceId !== target.deviceId)
         throw new Error(i18n.t('devices.management.deleteFailed'));
-      if (lifetime.active) {
-        setDevices((current) => current.filter((device) => device.deviceId !== target.deviceId));
-      }
       remoteSessionStore.removeDevice(target.deviceId);
-      let clearHomeCache: Promise<void> | undefined;
+      let clearHome: Promise<unknown> | undefined;
       if (removeFromAccountDirectory) {
         remoteSessionStore.removeDeviceFromDirectory(target.deviceId);
-        clearHomeCache = removeDeletedHomeDevice(owner.accountId, target.deviceId);
+        clearHome = Promise.all([
+          removeDeletedHomeDevice(owner.accountId, target.deviceId),
+          clearDeletedHomeDeviceSelection(owner.accountKey, target.deviceId, isAccountDirectoryCurrent),
+        ]);
       }
       remoteSessionStore.setDeviceIdentity(
         remoteSessionStore
@@ -292,9 +294,11 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
       );
       revokedDevicesStore.clearRevoked(target.deviceId);
       void forgetMobileDeviceCustomIcon(target.deviceId);
-      if (lifetime.active) setDeleteTarget(null);
-      if (clearHomeCache) await clearHomeCache;
-      return isCurrent();
+      if (clearHome) await clearHome;
+      if (!isCurrent()) return false;
+      setDevices((current) => current.filter((device) => device.deviceId !== target.deviceId));
+      setDeleteTarget(null);
+      return true;
     } catch (cause) {
       if (!isCurrent()) return false;
       if ((cause as { code?: string })?.code !== 'ALREADY_EXISTS') {

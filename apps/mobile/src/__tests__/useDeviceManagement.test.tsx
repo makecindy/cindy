@@ -9,18 +9,25 @@ import { apiFetchRaw, registerAccountUnavailableHandler } from '@/api/client';
 import { useDeviceConnectionReadings } from '@/device-link/useDeviceConnectionReadings';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
 import {
+  readHomeViewPreferences,
+  saveHomeViewPreferences,
+  __testing as homeViewPreferencesTesting,
+} from '@/session/homeViewPreferenceStore';
+import {
   cacheHomeListSnapshot,
   flushHomeListSnapshotPersist,
   getCachedHomeListSnapshot,
 } from '@/session/mobileHomeListCache';
 import type { RemoteSession } from '@/session/types';
 import {
+  getMobileAuthOwner,
   setMobileAuthOwner,
   __testing as authOwnerTesting,
 } from '@/auth/authOwnerGeneration';
 
 const mocks = vi.hoisted(() => ({
   encryptedOnly: false,
+  agentNetGeneration: 0,
   renameDevice: vi.fn(),
   removeDevice: vi.fn(),
   removeDeviceFromDirectory: vi.fn(),
@@ -60,7 +67,7 @@ vi.mock('@/device-link/remoteStatus', () => ({
 }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: mocks }));
 vi.mock('@/device-link/agentNetPreferences', () => ({
-  getMobileAgentNetPreferences: () => ({ generation: 0 }),
+  getMobileAgentNetPreferences: () => ({ generation: mocks.agentNetGeneration }),
   mobileAgentNetRequiresEncryption: () => mocks.encryptedOnly,
 }));
 
@@ -120,6 +127,7 @@ beforeEach(() => {
   ).IS_REACT_ACT_ENVIRONMENT = true;
   vi.clearAllMocks();
   mocks.encryptedOnly = false;
+  mocks.agentNetGeneration = 0;
   authOwnerTesting.reset();
   mocks.getDeviceIdentity.mockReturnValue([]);
   mocks.setDeviceIdentity.mockImplementation((items) =>
@@ -278,6 +286,10 @@ it('ignores a list response after leaving the page and refreshes on return', asy
 
 it.each([false, true])('clears only the confirmed deletion scope (encryptedOnly=%s)', async encryptedOnly => {
   mocks.encryptedOnly = encryptedOnly;
+  const accountId = `device-management-encrypted-${encryptedOnly}`;
+  const selectedDevice = { deviceId: device.deviceId, name: device.name };
+  setMobileAuthOwner(accountId);
+  await saveHomeViewPreferences({ selectedDevice, selectedDeviceOwner: getMobileAuthOwner().accountKey });
   await render();
   act(() => state.openDelete(device));
   const removal = deferred<{ deviceId: string; deleted: boolean }>();
@@ -311,6 +323,7 @@ it.each([false, true])('clears only the confirmed deletion scope (encryptedOnly=
   expect(mocks.removeDevice).toHaveBeenCalledWith(device.deviceId);
   expect(mocks.removeDeviceFromDirectory.mock.calls).toEqual(encryptedOnly ? [] : [[device.deviceId]]);
   expect(mocks.clearRevoked).toHaveBeenCalledWith(device.deviceId);
+  expect((await readHomeViewPreferences(accountId)).selectedDevice).toEqual(encryptedOnly ? selectedDevice : null);
 });
 
 it('keeps an authorized offline device in the home cache when a pre-delete write finishes late', async () => {
@@ -352,6 +365,7 @@ it('cleans the current account after a confirmed deletion outlives the managemen
   const accountId = 'delete-from-left-page';
   const offlineDeviceId = 'still-authorized';
   setMobileAuthOwner(accountId);
+  await saveHomeViewPreferences({ selectedDevice: { deviceId: device.deviceId, name: device.name } });
   await cacheHomeListSnapshot(accountId, [
     cachedDeviceTask(accountId, device.deviceId, 'Deleted device task'),
     cachedDeviceTask(accountId, offlineDeviceId, 'Authorized offline task'),
@@ -369,6 +383,94 @@ it('cleans the current account after a confirmed deletion outlives the managemen
   });
   expect(mocks.removeDeviceFromDirectory).toHaveBeenCalledWith(device.deviceId);
   expect((await getCachedHomeListSnapshot(accountId)).map(({ deviceId }) => deviceId)).toEqual([offlineDeviceId]);
+  expect((await readHomeViewPreferences(accountId)).selectedDevice).toBeNull();
+});
+
+it.each([false, true])(
+  'clears the chosen device before a cold Home read (first preference write fails: %s)',
+  async (failFirstWrite) => {
+    const accountId = `cold-home-after-confirmed-delete-${failFirstWrite}`;
+    const selectedDevice = { deviceId: device.deviceId, name: device.name };
+    setMobileAuthOwner(accountId);
+    await saveHomeViewPreferences({ selectedDevice, sortBy: 'priority' });
+    await render();
+    act(() => state.openDelete(device));
+    apiFetch.mockResolvedValueOnce({ deviceId: device.deviceId, deleted: true });
+
+    const storageWrite = vi.mocked(AsyncStorage.setItem);
+    const persist = storageWrite.getMockImplementation()!;
+    let preferenceWrites = 0;
+    storageWrite.mockImplementation(async (key, value) => {
+      if (key === homeViewPreferencesTesting.storageKey) {
+        preferenceWrites += 1;
+        expect(state.deleteTarget).toEqual(device);
+        if (failFirstWrite && preferenceWrites === 1) throw new Error('temporary preference write failure');
+      }
+      await persist(key, value);
+    });
+    try {
+      await act(async () => expect(await state.confirmDelete()).toBe(true));
+
+      expect(await readHomeViewPreferences(accountId)).toMatchObject({ selectedDevice: null, sortBy: 'priority' });
+      expect(preferenceWrites).toBe(failFirstWrite ? 2 : 1);
+    } finally {
+      storageWrite.mockImplementation(persist);
+    }
+  },
+);
+
+it('keeps a newer Home choice when the earlier deletion receipt arrives', async () => {
+  const accountId = 'newer-home-choice';
+  setMobileAuthOwner(accountId);
+  const selectedDeviceOwner = getMobileAuthOwner().accountKey;
+  await saveHomeViewPreferences({ selectedDevice: { deviceId: device.deviceId, name: device.name }, selectedDeviceOwner });
+  await render();
+  act(() => state.openDelete(device));
+  const removal = deferred<{ deviceId: string; deleted: boolean }>();
+  apiFetch.mockReturnValueOnce(removal.promise);
+  let request!: Promise<boolean>;
+  act(() => { request = state.confirmDelete(); });
+  const selectedDevice = { deviceId: 'another-mac', name: 'Another Mac' };
+  await saveHomeViewPreferences({ selectedDevice, selectedDeviceOwner });
+  await act(async () => {
+    removal.resolve({ deviceId: device.deviceId, deleted: true });
+    expect(await request).toBe(true);
+  });
+  expect((await readHomeViewPreferences(accountId)).selectedDevice).toEqual(selectedDevice);
+});
+
+it('keeps another account’s stored choice even if its device ID matches the deletion', async () => {
+  setMobileAuthOwner('previous-home-account');
+  const selectedDevice = { deviceId: device.deviceId, name: device.name };
+  await saveHomeViewPreferences({ selectedDevice, selectedDeviceOwner: getMobileAuthOwner().accountKey });
+  setMobileAuthOwner('current-home-account');
+  await render();
+  act(() => state.openDelete(device));
+  apiFetch.mockResolvedValueOnce({ deviceId: device.deviceId, deleted: true });
+  await act(async () => expect(await state.confirmDelete()).toBe(true));
+  expect((await readHomeViewPreferences('previous-home-account')).selectedDevice).toEqual(selectedDevice);
+});
+
+it('keeps the Home choice if the device route changes while reading preferences', async () => {
+  const accountId = 'change-route-during-home-preference-read';
+  const selectedDevice = { deviceId: device.deviceId, name: device.name };
+  setMobileAuthOwner(accountId);
+  await saveHomeViewPreferences({ selectedDevice, selectedDeviceOwner: getMobileAuthOwner().accountKey });
+  await render();
+  const storageRead = vi.mocked(AsyncStorage.getItem);
+  const read = storageRead.getMockImplementation()!;
+  storageRead.mockImplementation(async (key) => {
+    if (key === homeViewPreferencesTesting.storageKey) mocks.agentNetGeneration += 1;
+    return read(key);
+  });
+  try {
+    act(() => state.openDelete(device));
+    apiFetch.mockResolvedValueOnce({ deviceId: device.deviceId, deleted: true });
+    await act(async () => expect(await state.confirmDelete()).toBe(true));
+  } finally {
+    storageRead.mockImplementation(read);
+  }
+  expect((await readHomeViewPreferences(accountId)).selectedDevice).toEqual(selectedDevice);
 });
 
 it('keeps device records and access state when deletion fails, including an online race', async () => {

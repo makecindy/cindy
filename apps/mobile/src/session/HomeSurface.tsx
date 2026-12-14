@@ -674,7 +674,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const preferenceOwnerRef = useRef(preferenceOwner);
   preferenceOwnerRef.current = preferenceOwner;
   const saveHomeViewPreferences = useCallback((
-    patch: Omit<HomeViewPreferencePatch, 'projectFilter' | 'teammateFilter' | 'pluginFilter'> & {
+    patch: Omit<HomeViewPreferencePatch, 'projectFilter' | 'teammateFilter' | 'pluginFilter' | 'selectedDeviceOwner'> & {
       projectFilter?: HomeProjectFilter; teammateFilter?: HomeTeammateFilter; pluginFilter?: PluginSessionFilter;
     },
     filterMode: 'tasks' | 'inbox' = 'tasks',
@@ -682,6 +682,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     const owner = getMobileAuthOwner();
     const { projectFilter, teammateFilter, pluginFilter, ...rest } = patch;
     const stored: HomeViewPreferencePatch = { ...rest,
+      ...(rest.selectedDevice === undefined ? {} : { selectedDeviceOwner: owner.accountKey }),
       ...(projectFilter === undefined ? {} : { projectFilter: { owner: preferenceOwnerRef.current, value: projectFilter } }),
       ...(teammateFilter === undefined ? {} : { teammateFilter: { owner: preferenceOwnerRef.current, value: teammateFilter } }),
       ...(pluginFilter === undefined ? {} : { pluginFilter: { owner: preferenceOwnerRef.current, value: pluginFilter } }),
@@ -3352,6 +3353,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const initialHomeError = !!connectionError;
   useEffect(() => {
     if (!selectedDeviceDeleted && (!initialHomeSettled || !selectedDeviceId)) return;
+    if (selectedDeviceDeleted && viewSession.read<string | null>('selectedDeviceId', null) !== storedSelectedDeviceId) return;
     const missing = selectedDeviceDeleted || home.selectedDeviceId === null;
     let restoredUnavailable = false;
     if (!missing && restoredSelectionUnvalidatedRef.current) {
@@ -3362,8 +3364,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     if (!missing && !restoredUnavailable) return;
     setSelectedDeviceId(null);
     setRestoredDeviceName(null);
-    void saveHomeViewPreferences({ selectedDevice: null });
-  }, [home.deviceFilters, home.selectedDeviceId, initialHomeSettled, selectedDeviceDeleted, selectedDeviceId]);
+    if (!selectedDeviceDeleted) void saveHomeViewPreferences({ selectedDevice: null });
+  }, [home.deviceFilters, home.selectedDeviceId, initialHomeSettled, saveHomeViewPreferences,
+    selectedDeviceDeleted, selectedDeviceId, storedSelectedDeviceId, viewSession]);
   const activeConnectionIssue = status !== 'online' && isBlockingConnectionIssue(connectionIssue)
     ? connectionIssue
     : null;

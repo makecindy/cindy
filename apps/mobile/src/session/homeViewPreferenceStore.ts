@@ -82,6 +82,7 @@ export interface HomeViewPreferencePatch {
   viewMode?: HomeListViewMode;
   taskInfoFields?: HomeTaskInfoField[];
   selectedDevice?: { deviceId: string; name: string } | null;
+  selectedDeviceOwner?: string;
 }
 
 export async function readHomeViewPreferences(owner: string): Promise<HomeViewPreferences> {
@@ -112,10 +113,37 @@ export function subscribeHomeViewPreferences(
   };
 }
 
-export function saveHomeViewPreferences(patch: HomeViewPreferencePatch, filterMode: 'tasks' | 'inbox' = 'tasks'): Promise<void> {
-  const next = writeChain.then(() => writeHomeViewPreferences(patch, filterMode));
+function enqueuePreferenceWrite(write: () => Promise<void>): Promise<void> {
+  const next = writeChain.then(write);
   writeChain = next.catch(() => undefined);
   return next;
+}
+
+export function saveHomeViewPreferences(patch: HomeViewPreferencePatch, filterMode: 'tasks' | 'inbox' = 'tasks'): Promise<void> {
+  return enqueuePreferenceWrite(() => writeHomeViewPreferences(patch, filterMode));
+}
+
+export function clearDeletedHomeDeviceSelection(
+  ownerKey: string,
+  deviceId: string,
+  isCurrent: () => boolean,
+): Promise<void> {
+  if (!ownerKey || !deviceId) return Promise.resolve();
+  const clear = async () => {
+    if (!isCurrent()) return;
+    const raw = await AsyncStorage.getItem(STORAGE_KEY);
+    if (!raw || !isCurrent()) return;
+    const record = parseStoredRecord(raw);
+    const savedOwner = readRecord(record.deviceSelectionOwner);
+    const selectedOwner = savedOwner?.deviceId === deviceId ? readString(savedOwner.accountKey) : null;
+    if (readString(record.deviceId) !== deviceId || (selectedOwner && selectedOwner !== ownerKey)) return;
+    delete record.deviceId;
+    delete record.deviceName;
+    delete record.deviceSelectionOwner;
+    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(record));
+    if (isCurrent()) notifyHomeViewPreferencesChanged(record);
+  };
+  return enqueuePreferenceWrite(() => clear().catch(clear)).catch(() => undefined);
 }
 
 async function writeHomeViewPreferences(patch: HomeViewPreferencePatch, filterMode: 'tasks' | 'inbox'): Promise<void> {
@@ -193,9 +221,12 @@ async function writeHomeViewPreferences(patch: HomeViewPreferencePatch, filterMo
   }
   if (patch.selectedDevice !== undefined) {
     const device = normalizeDevice(patch.selectedDevice);
+    delete record.deviceSelectionOwner;
     if (device) {
       record.deviceId = device.deviceId;
       record.deviceName = device.name;
+      const owner = readString(patch.selectedDeviceOwner);
+      if (owner) record.deviceSelectionOwner = { accountKey: owner, deviceId: device.deviceId };
     } else {
       delete record.deviceId;
       delete record.deviceName;
