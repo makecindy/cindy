@@ -116,7 +116,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       safeReclaimableBytes: 'required', isMacOs: 'required', usesMultibox: 'optional',
       diskFreeBytes: 'optional', diskTotalBytes: 'optional', mainBranch: 'optional',
       defaultBranch: 'optional',
-    } satisfies ResultFields<Omit<WorktreeCleanupCandidatesResponse, 'sizeMeasuredAt'>>,
+    } satisfies ResultFields<Omit<WorktreeCleanupCandidatesResponse, 'sizeMeasuredAt' | 'probesPending'>>,
     'result.items[]': {
       path: 'required', name: 'required', branch: 'optional', managed: 'required', category: 'required',
       sizeBytes: 'optional', sizeApproximate: 'optional', dirtyFiles: 'required', unpushedCommits: 'required',
@@ -126,7 +126,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
   },
   'worktree:cleanup-candidates:v2': {
     result: {
-      sizeMeasuredAt: 'optional',
+      probesPending: 'optional', sizeMeasuredAt: 'optional',
       baseRepo: 'required', items: 'required', totalIdleBytes: 'required',
       safeReclaimableBytes: 'required', isMacOs: 'required', usesMultibox: 'optional',
       diskFreeBytes: 'optional', diskTotalBytes: 'optional', mainBranch: 'optional',
@@ -184,7 +184,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
   'worktree:storage-overview': {
     result: {
       repos: 'required', totalIdleBytes: 'required', safeReclaimableBytes: 'required', unavailableCount: 'optional', isMacOs: 'required',
-    } satisfies ResultFields<Omit<WorktreeStorageOverviewResponse, 'sizeMeasuredAt'>>,
+    } satisfies ResultFields<Omit<WorktreeStorageOverviewResponse, 'sizeMeasuredAt' | 'probesPending'>>,
     'result.repos[]': {
       baseRepo: 'required', name: 'required', idleCount: 'required', safeCount: 'required',
       activeCount: 'required', totalIdleBytes: 'required', safeReclaimableBytes: 'required', safePaths: 'required',
@@ -192,7 +192,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
   },
   'worktree:storage-overview:v2': {
     result: {
-      sizeMeasuredAt: 'optional',
+      probesPending: 'optional', sizeMeasuredAt: 'optional',
       repos: 'required', totalIdleBytes: 'required', safeReclaimableBytes: 'required', unavailableCount: 'optional', isMacOs: 'required',
     } satisfies ResultFields<WorktreeStorageOverviewResponse>,
     'result.repos[]': {
