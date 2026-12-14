@@ -27788,14 +27788,14 @@
       "deviceDefaultReadOnly": "Perbarui komputer itu untuk mengubah model default-nya di sini.",
       "deviceUnavailable": "Pengaturan rekan komputer itu tidak dapat dibaca saat ini. Pastikan online, lalu buka lagi.",
       "deviceLoading": "Membaca pengaturan komputer itu…",
-      "acpScheduleOverrideWarning_other": "{{count}} otomasi tertaut memakai penggantian model yang tidak bisa berjalan dengan engine plugin. Hapus penggantian agar memakai model rekan saat ini.",
+      "acpScheduleOverrideWarning_other": "{{count}} Otomasi tertaut memakai penggantian model yang tidak bisa berjalan dengan engine plugin. Hapus penggantian agar memakai model rekan saat ini.",
       "acpScheduleOverrideClear": "Hapus penggantian",
       "acpScheduleOverrideClearAll": "Hapus semua",
       "acpScheduleOverrideOpen": "Buka",
       "acpScheduleOverrideCleared": "Penggantian model dihapus untuk {{name}}",
-      "acpScheduleOverrideClearedAll_other": "Penggantian model dihapus untuk {{count}} otomasi",
+      "acpScheduleOverrideClearedAll_other": "Penggantian model dihapus untuk {{count}} Otomasi",
       "acpScheduleOverrideClearFailed": "Gagal menghapus penggantian model. Coba lagi.",
-      "acpScheduleOverrideClearPartialFailed": "{{cleared}} dari {{total}} otomasi dihapus. Coba lagi untuk sisanya."
+      "acpScheduleOverrideClearPartialFailed": "{{cleared}} dari {{total}} Otomasi dihapus. Coba lagi untuk sisanya."
     },
     "turnSwitch": {
       "preflightUnavailable": "Sumber saat ini tidak tersedia atau kuota habis; berganti sebelum mengirim",

@@ -27,10 +27,12 @@ import { useRemoteBots } from '@/features/bots/useRemoteBots';
 import { useModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { useSchedules } from '@/features/scheduler/hooks/useSchedules';
 import { toast } from '@/lib/toast';
+import type { GroupBotSettingsEntry } from '../../../shared/groupBotSettings';
 import { BuddyModelPanel } from './BuddyModelPanel';
 import {
   CLEAR_COMPANION_SCHEDULE_MODEL_OVERRIDE_PATCH,
   collectAcpBuddyScheduleWarnings,
+  collectReferencedAcpGroupIds,
   type BuddyScheduleModelOverrideWarning,
 } from './buddyScheduleModelWarnings';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
@@ -73,11 +75,48 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
   const clearingIdsRef = useRef<Set<string>>(new Set());
   const [clearingScheduleIds, setClearingScheduleIds] = useState<ReadonlySet<string>>(() => new Set());
   const [activeClearingScheduleId, setActiveClearingScheduleId] = useState<string | null>(null);
+  const [groupBotSettingsByGroup, setGroupBotSettingsByGroup] = useState<
+    Record<string, Record<string, GroupBotSettingsEntry>>
+  >({});
   useEffect(() => {
     clearingIdsRef.current.clear();
     setClearingScheduleIds(new Set());
     setActiveClearingScheduleId(null);
+    setGroupBotSettingsByGroup({});
   }, [dataOwner]);
+
+  const referencedGroupIds = useMemo(
+    () => collectReferencedAcpGroupIds(roster, defaultChain, schedules),
+    [roster, defaultChain, schedules],
+  );
+  const referencedGroupIdsKey = referencedGroupIds.join('\0');
+  const readGroupBotSettings = window.electronAPI?.maker?.groupBotSettingsList;
+  useEffect(() => {
+    if (!referencedGroupIdsKey || typeof readGroupBotSettings !== 'function') return;
+    let active = true;
+    const owner = getDataOwnerGeneration();
+    const ids = referencedGroupIdsKey.split('\0');
+    void Promise.all(
+      ids.map(async (groupId) => {
+        try {
+          const entries = await readGroupBotSettings(groupId);
+          return [groupId, entries ?? {}] as const;
+        } catch {
+          return null;
+        }
+      }),
+    ).then((loaded) => {
+      if (!active || !mountedRef.current || !isDataOwnerGenerationCurrent(owner)) return;
+      const next: Record<string, Record<string, GroupBotSettingsEntry>> = {};
+      for (const item of loaded) {
+        if (item) next[item[0]] = item[1];
+      }
+      setGroupBotSettingsByGroup(next);
+    });
+    return () => {
+      active = false;
+    };
+  }, [dataOwner, readGroupBotSettings, referencedGroupIdsKey]);
 
   const { defaultWarnings, buddyWarnings } = useMemo(
     () => collectAcpBuddyScheduleWarnings({
@@ -86,8 +125,9 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
       schedules,
       modelGroupsConfig,
       modelGroupsLoaded,
+      groupBotSettingsByGroup: typeof readGroupBotSettings === 'function' ? groupBotSettingsByGroup : undefined,
     }),
-    [roster, defaultChain, schedules, modelGroupsConfig, modelGroupsLoaded],
+    [roster, defaultChain, schedules, modelGroupsConfig, modelGroupsLoaded, readGroupBotSettings, groupBotSettingsByGroup],
   );
 
   const handleOpenSchedule = useCallback((scheduleId: string) => {

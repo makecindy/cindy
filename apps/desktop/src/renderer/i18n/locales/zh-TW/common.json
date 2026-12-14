@@ -27662,7 +27662,7 @@
       "deviceDefaultReadOnly": "那台電腦更新到新版本後，才能在這裡改它的預設模型。",
       "deviceUnavailable": "現在讀不到那台電腦的夥伴設定。確認它在線上後再開啟。",
       "deviceLoading": "正在讀取那台電腦的設定…",
-      "acpScheduleOverrideWarning_other": "有 {{count}} 個已綁定的自動化設定了模型覆蓋，使用插件引擎時無法執行。清除覆蓋後將沿用夥伴目前模型。",
+      "acpScheduleOverrideWarning_other": "有 {{count}} 個已連結的自動化設定了模型覆蓋，使用插件引擎時無法執行。清除覆蓋後將沿用夥伴目前模型。",
       "acpScheduleOverrideClear": "清除覆蓋",
       "acpScheduleOverrideClearAll": "全部清除",
       "acpScheduleOverrideOpen": "查看",

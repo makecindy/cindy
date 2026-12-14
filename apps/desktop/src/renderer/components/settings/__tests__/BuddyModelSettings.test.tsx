@@ -613,4 +613,112 @@ describe('BuddyModelSettings ACP bound automation override warnings', () => {
     expect(within(warning).queryByText('Grouped Pending Load')).toBeNull();
     expect(within(warning).getByText('Missing Group Backend Warned')).toBeTruthy();
   });
+
+  it('excludes Orca collaboration links from companion ACP warnings', () => {
+    mocks.profiles = [
+      makeBot({
+        id: 'alice',
+        name: 'Alice',
+        capabilities: makeCapabilities(acpRoute, false),
+        sessions: [
+          { id: 'alice-main', title: 'Main', kind: 'chat', role: 'canonical', status: 'active', updatedAt: 2 },
+          { id: 'alice-collab', title: 'Collab', kind: 'history', role: 'collab' as never, status: 'active', updatedAt: 3 },
+        ],
+      }),
+    ];
+    mocks.schedules = [
+      makeSchedule({
+        id: 'sch-main',
+        name: 'Main Brief',
+        targetSessionId: 'alice-main',
+        model: 'gpt-5',
+      }),
+      makeSchedule({
+        id: 'sch-collab',
+        name: 'Collab Automation',
+        targetSessionId: 'alice-collab',
+        model: 'gpt-5',
+      }),
+    ];
+
+    render(<BuddyModelSettings />);
+    const warning = screen.getByTestId('buddy-acp-schedule-warning-alice');
+    expect(within(warning).getByText('Main Brief')).toBeTruthy();
+    expect(within(warning).queryByText('Collab Automation')).toBeNull();
+  });
+
+  it('respects per-group modelRoute overrides and suppresses warnings on lanes pinned to a built-in model', async () => {
+    let resolvePinned!: (value: Record<string, unknown>) => void;
+    const pinnedPromise = new Promise<Record<string, unknown>>((resolve) => {
+      resolvePinned = resolve;
+    });
+    const groupBotSettingsList = vi.fn((groupId: string) => {
+      if (groupId === 'room-pinned') return pinnedPromise;
+      return Promise.resolve({});
+    });
+    vi.stubGlobal('electronAPI', {
+      maker: {
+        schedule: { update: mocks.scheduleUpdate },
+        groupBotSettingsList,
+      },
+    });
+    mocks.defaultChain = [acpRoute];
+    mocks.profiles = [
+      makeBot({
+        id: 'alice',
+        name: 'Alice',
+        capabilities: makeCapabilities(acpRoute, true),
+        sessions: [
+          { id: 'alice-pinned-group', title: 'Pinned Room', kind: 'group', role: 'group', groupId: 'room-pinned', status: 'active', updatedAt: 2 },
+          { id: 'alice-inherit-group', title: 'Inherit Room', kind: 'group', role: 'group', groupId: 'room-inherit', status: 'active', updatedAt: 3 },
+        ],
+      }),
+    ];
+    mocks.schedules = [
+      makeSchedule({
+        id: 'sch-pinned',
+        name: 'Pinned Codex Room Task',
+        targetSessionId: 'alice-pinned-group',
+        model: 'gpt-5',
+      }),
+      makeSchedule({
+        id: 'sch-inherit',
+        name: 'Inheriting ACP Room Task',
+        targetSessionId: 'alice-inherit-group',
+        model: 'gpt-5',
+      }),
+    ];
+
+    render(<BuddyModelSettings />);
+    expect(screen.queryByText('Pinned Codex Room Task')).toBeNull();
+    expect(screen.queryByText('Inheriting ACP Room Task')).toBeNull();
+
+    await act(async () => {
+      resolvePinned({
+        alice: {
+          settings: {
+            projectMode: 'follow',
+            projectDir: null,
+            modelRoute: { agentKind: 'codex', model: 'gpt-5', providerId: 'openai', effort: 'high', fastMode: false },
+            systemPrompt: '',
+            allowGuestMemory: false,
+            whoCanAsk: 'all',
+            trustedMemberIds: [],
+            guestPermission: 'chat',
+            idleGuestLimitEnabled: false,
+            idleGuestLimitMax: 5,
+          },
+          runtime: { consecutiveGuestReplies: 0, guestPaused: false, lastOwnerSeq: null },
+        },
+      });
+    });
+
+    await waitFor(() => {
+      const warning = screen.getByTestId('buddy-default-acp-schedule-warning');
+      expect(within(warning).getByText('Inheriting ACP Room Task')).toBeTruthy();
+      expect(within(warning).queryByText('Pinned Codex Room Task')).toBeNull();
+    });
+    expect(groupBotSettingsList).toHaveBeenCalledWith('room-pinned');
+    expect(groupBotSettingsList).toHaveBeenCalledWith('room-inherit');
+  });
 });
