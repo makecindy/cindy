@@ -1,4 +1,7 @@
-import { setCustomProviderKeyReader, setCustomProviderHeaderReader, setOAuthTokenReader, setProviderOAuthTokenReader, setProviderViewsReader } from '../../../desktop/src/main/maker-host/provider-route.js';
+import type { GhostModelProbeRequest } from '@cindy/plugin-protocol';
+import { assertModelProbeEnabled, runDesktopModelProbe } from '../../../desktop/src/main/cindy-brain/modelProbeSlot.js';
+import { createProviderDiagnostics } from '../../../desktop/src/main/maker-host/providerDiagnosticsCore.js';
+import { getProviderRouteCredentialRevision, isProviderRouteMutationInProgress, setCustomProviderKeyReader, setCustomProviderHeaderReader, setOAuthTokenReader, setProviderOAuthTokenReader, setProviderViewsReader } from '../../../desktop/src/main/maker-host/provider-route.js';
 import { createXaiProviderTokenReader } from '../../../desktop/src/main/maker-host/xaiProviderToken.js';
 import { isXaiSubscriptionProviderId } from '../../../desktop/src/main/maker-host/subscription-account-kind.js';
 import fs from 'node:fs';
@@ -237,6 +240,35 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     return value === null ? null : parseCustomProviderHeaders(value);
   };
   const api = {
+    modelProbe(query: GhostModelProbeRequest, signal: AbortSignal, assertAuthorized: () => void) {
+      const revision = getProviderRouteCredentialRevision(query.providerId);
+      const holdGeneration = options.profileHoldGeneration?.();
+      const isProviderMutating = (id: string) => isProviderRouteMutationInProgress(id)
+        || getProviderRouteCredentialRevision(id) !== revision;
+      const assertCurrent = () => {
+        assertAuthorized();
+        check();
+        assertModelProbeEnabled(query);
+        if (options.isProfileHeld?.() || holdGeneration !== options.profileHoldGeneration?.() || isProviderMutating(query.providerId))
+          throw new Error('PERMISSION_DENIED');
+      };
+      const outbound: typeof fetch = (input, init) =>
+        hostOutbound.outboundFetch(input, { ...init, redirect: 'error' }, assertCurrent);
+      const diagnostics = createProviderDiagnostics({
+        outboundFetch: outbound,
+        keyReader: (id, agent) => { assertCurrent(); return readKey(id, agent); },
+        oauthProbeTokenReader: id => { assertCurrent(); return readOAuthToken(id); },
+        assertProbeApi: api => {
+          if (api === 'google-vertex' || api === 'bedrock-converse-stream') throw new Error('UNSUPPORTED_CAPABILITY');
+        },
+      });
+      return runDesktopModelProbe(query, {
+        assertSessionActive: assertCurrent,
+        isProviderMutating,
+        isCustomProvider: id => getActiveCatalog().providers.some(p => p.id === id && p.source === 'user'),
+        testConnection: (input, signal) => diagnostics.testProviderConnection(input, outbound, signal),
+      }, signal);
+    },
     list, readKey, readHeaders, oauth, grok, builtinStore, mutationSecrets, customProviderHeaders: headers,
     hasBuiltinApiKey(id: ProviderSecretId) {
       try {
@@ -354,11 +386,12 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   };
   setCustomProviderKeyReader(readKey);
   setCustomProviderHeaderReader(readHeaders);
-  setOAuthTokenReader(id => {
+  function readOAuthToken(id: string) {
     check();
     const provider = getActiveCatalog().providers.find(p => p.id === id);
     return oauth.readGenericOAuthAccessToken(provider?.source === 'user' ? storedCustomProviderId(id) : id, provider?.auth.oauth);
-  });
+  }
+  setOAuthTokenReader(readOAuthToken);
   const readXaiToken = createXaiProviderTokenReader(grok);
   setProviderOAuthTokenReader(async (id, _agent, request) => {
     check();

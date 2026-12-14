@@ -16,6 +16,7 @@ export interface PluginPageCall {
   tool: string;
   audience?: 'app' | 'model';
   attachmentBytes?: Uint8Array;
+  modelRowAction?: true;
   assertCurrent(): Promise<void>;
 }
 

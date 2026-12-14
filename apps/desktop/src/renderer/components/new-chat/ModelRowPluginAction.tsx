@@ -15,15 +15,16 @@ import {
   type ModelPickerRowActionTarget,
 } from '@/cindy-brain/pluginUiModelRowAction';
 
-const RowActions = createContext<{ entries: readonly PluginUiEntry[]; overlayClassName?: string | undefined }>({ entries: [] });
+const RowActions = createContext<{ entries: readonly PluginUiEntry[]; excludeCodex?: boolean; overlayClassName?: string | undefined }>({ entries: [] });
 
-export function SessionModelRowActions({ enabled, overlayClassName, children }: {
+export function SessionModelRowActions({ enabled, excludeCodex = false, overlayClassName, children }: {
   enabled: boolean;
+  excludeCodex?: boolean;
   overlayClassName?: string | undefined;
   children: ReactNode;
 }) {
   const entries = usePluginUiModelPickerRowActions();
-  return <RowActions.Provider value={{ entries: enabled ? entries : [], overlayClassName }}>{children}</RowActions.Provider>;
+  return <RowActions.Provider value={{ entries: enabled ? entries : [], excludeCodex, overlayClassName }}>{children}</RowActions.Provider>;
 }
 
 export function useSessionModelRowActions() {

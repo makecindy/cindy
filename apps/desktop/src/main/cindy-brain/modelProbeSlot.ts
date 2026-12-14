@@ -1,5 +1,16 @@
+import { isModelDisabledWithUniqueLegacyBasename, isProviderDisabled } from '@cindy/model-providers';
+import { getActiveCatalog } from '../maker-host/active-catalog.js';
+import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import type { GhostModelProbeRequest, GhostModelProbeResult } from '@cindy/plugin-protocol';
 import type { ProviderConnectionTestInput, ProviderConnectionTestResult } from '../../shared/providerConnectionTest.js';
+
+export function assertModelProbeEnabled(query: GhostModelProbeRequest): void {
+  const access = readModelDisableOverrides();
+  const provider = getActiveCatalog().providers.find(item => item.id === query.providerId);
+  const models = provider?.models[query.agent]?.map(model => model.id) ?? [];
+  if (isProviderDisabled(access, query.providerId) || isModelDisabledWithUniqueLegacyBasename(access, query.providerId, query.modelId, models))
+    throw new Error('PERMISSION_DENIED');
+}
 
 export interface ModelProbeSlotDeps {
   assertSessionActive?: () => void;

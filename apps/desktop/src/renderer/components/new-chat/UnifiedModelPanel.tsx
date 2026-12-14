@@ -1853,7 +1853,9 @@ function UnifiedModelPanelContent({
     [priceOf, providers, t],
   );
 
-  const { entries: rowActionEntries } = useSessionModelRowActions();
+  const { entries: rowActionEntries, excludeCodex } = useSessionModelRowActions();
+  const rowPluginActionCount = (providerId: string, agent: string) =>
+    isSourceRouteProviderId(providerId) || (excludeCodex && agent === 'codex') ? 0 : rowActionEntries.length;
   const renderRowPluginActions = (
     target: {
       providerId: string;
@@ -1868,7 +1870,7 @@ function UnifiedModelPanelContent({
     disabled: boolean,
     tabIndex: number | undefined,
   ): ReactNode => {
-    if (!rowActionEntries.length || isSourceRouteProviderId(target.providerId)) return undefined;
+    if (!rowPluginActionCount(target.providerId, target.agent)) return undefined;
     return rowActionEntries.map((entry) => (
       <ModelRowPluginAction
         key={`${entry.instanceId}:${entry.contribution.id}`}
@@ -1905,7 +1907,7 @@ function UnifiedModelPanelContent({
         {...(compactEffortLabelOf ? { compactEffortLabelOf } : {})}
         {...navigation}
         measurementOnly={sizer}
-        rowActionCount={isSourceRouteProviderId(row.entry.providerId) ? 0 : rowActionEntries.length}
+        rowActionCount={rowPluginActionCount(row.entry.providerId, config.agent)}
         rowActions={
           sizer
             ? undefined
@@ -2286,7 +2288,7 @@ function UnifiedModelPanelContent({
         narrow={narrowRows}
         {...(compactEffortLabelOf ? { compactEffortLabelOf } : {})}
         {...navigation}
-        rowActionCount={isSourceRouteProviderId(row.entry.providerId) ? 0 : rowActionEntries.length}
+        rowActionCount={rowPluginActionCount(row.entry.providerId, config.agent)}
         rowActions={renderRowPluginActions(
           {
             providerId: row.entry.providerId,
@@ -2801,7 +2803,7 @@ function UnifiedModelPanelContent({
                     <UnifiedModelRow
                       key={anchorKey(row.anchor)}
                       measurementOnly
-                      rowActionCount={isSourceRouteProviderId(row.entry.providerId) ? 0 : rowActionEntries.length}
+                      rowActionCount={rowPluginActionCount(row.entry.providerId, config.agent)}
                       entry={row.entry}
                       anchor={row.anchor}
                       config={config}

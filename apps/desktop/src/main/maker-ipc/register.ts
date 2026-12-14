@@ -18452,6 +18452,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         assertPlugin(pluginId);
         const cfg = getPluginTaskDefaults(pluginId);
         const configuredPermission = clampPluginTaskPermissionMode(cfg?.permissionMode);
+        const rowTarget = hidden && isolatedWorkspace && callId
+          ? getGhostPipeDispatcher().modelRowTarget(pluginId, callId) : null;
+        const probeTask = rowTarget && rowTarget.providerId === route.providerId && rowTarget.modelId === route.model
+          && rowTarget.agentDeviceId === route.agentDeviceId && (rowTarget.agent === 'claude-code' ? 'cc' : rowTarget.agent) === route.agentKind;
         if (cfg && permissionMode !== undefined && !isPluginTaskPermissionAllowed(permissionMode, configuredPermission))
           throw new PluginTaskError('PERMISSION_DENIED', 'Requested permission exceeds plugin dispatch policy');
         const configurationIsCurrent = () => {
@@ -18503,7 +18507,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             if (pendingGroup && activeGroupId === pendingGroup.groupId) {
               modelGroupSessionStart.attach(sessionId, pendingGroup.token);
             }
-            notifyGhostSessionEvent('created', { sessionId, workdir });
+            if (!probeTask) notifyGhostSessionEvent('created', { sessionId, workdir });
             if (!hidden) broadcastSessionCreated(sessionId);
           },
         });

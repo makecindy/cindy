@@ -28,6 +28,44 @@ import { handlePluginHostToolRequest } from '../../desktop/src/main/cindy-brain/
 import { createHostToolRuntime, setHostToolProviders } from '../../desktop/src/main/mcp-integrations/hostToolCaller.ts';
 import { HELP_KNOWLEDGE } from '../../desktop/src/main/maker-ipc/helpKnowledge.generated.ts';
 
+test('Node plugin model probe uses the live parent call signal and rejects expired calls', async () => {
+  const controller = new AbortController();
+  const ghost = { enabled: true, dir: '/fixture/demo', taskCapabilityApproved: true,
+    approval: { state: 'approved', revision: 'r1' }, manifest: { agent: { tasks: true } } };
+  const confirmations = createHostConfirmations({ current: () => true });
+  let active = true;
+  let started;
+  const entered = new Promise(resolve => { started = resolve; });
+  const service = createHostToolService({
+    profileDir: '/fixture', ownerId: 'owner', current: () => true,
+    owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }), getGhost: () => ghost,
+    getSession: () => undefined, confirmations, t: key => key,
+    getPluginPendingCallLookup: () => ({
+      takeModelProbeSignal: (id, callId) => active && id === 'demo' && callId === 'active' ? controller.signal : null,
+      pendingCallSessionIdFor: () => null, pendingCallSessionIdsFor: () => [],
+    }),
+    modelProbe: async (query, signal) => {
+      assert.deepEqual(query, { providerId: 'fixture', modelId: 'sample', agent: 'codex' });
+      assert.equal(signal, controller.signal);
+      started();
+      await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+      return { ok: true, supported: true, latencyMs: 10 };
+    },
+  });
+  const probe = callId => service.request('demo', { type: 'host-tool-request', server: 'model-probe', tool: 'probe',
+    args: { providerId: 'fixture', modelId: 'sample', agent: 'codex' }, callId }, () => true);
+  const body = result => JSON.parse(result.content[0].text);
+  try {
+    assert.equal(body(await probe('missing')).errorCode, 'PERMISSION_DENIED');
+    const result = probe('active');
+    assert.equal(await Promise.race([entered.then(() => true), result.then(() => false)]), true);
+    controller.abort();
+    assert.equal(body(await result).errorCode, 'PERMISSION_DENIED');
+    active = false;
+    assert.equal(body(await probe('active')).errorCode, 'PERMISSION_DENIED');
+  } finally { service.close(); confirmations.close(); }
+});
+
 test('plugin confirmations bind the reply to the selected authenticated controller', async () => {
   const confirmations = createHostConfirmations({ current: () => true });
   const first = [], second = [];

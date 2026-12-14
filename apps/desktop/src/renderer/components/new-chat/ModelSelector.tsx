@@ -3346,7 +3346,7 @@ function ModelSelectorContentView({
             config={rawHomeSourceRouteConfig}
             enabled={pickerOpen && !homeDeviceId && !deviceIdProp && !remoteAgent?.catalogHostDeviceId && !providersOverride && !sshCatalogProviders}
           >
-          <SessionModelRowActions enabled={purpose === 'chat'} overlayClassName={overlayContentClassName}>
+          <SessionModelRowActions enabled={purpose === 'chat'} excludeCodex={sshCodexActive} overlayClassName={overlayContentClassName}>
           <UnifiedModelPanel
             onQueryChange={setQuery}
             {...(browsedShareOffline && !query.trim() ? { emptyCatalogNotice: <></> } : {})}

@@ -357,7 +357,7 @@ async function requestCurrentPluginHostToolCall(id: string, payload: unknown, cu
     getGhost: findGhostHostToolTargetForInstanceId, owner: getActiveDataOwnerPushStamp,
     modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
     ...desktopPluginHostToolReaders,
-    getCallSignal: (pluginId, callId) => getGhostPipeDispatcher().getPendingCallSignal(pluginId, callId),
+    getModelProbeSignal: (pluginId, callId, query) => getGhostPipeDispatcher().takeModelProbeSignal(pluginId, callId, query),
     createRuntime: (server, caller, revision) => {
       const root = server === 'cindy_docs' || server === 'cindy_computer' ? ownerScopedUserDataPath('ghost-fs', caller.pluginId) : '';
       const runtime = createHostToolRuntime(

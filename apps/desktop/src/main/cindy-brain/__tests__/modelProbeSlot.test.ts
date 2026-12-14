@@ -30,7 +30,7 @@ function makePorts(overrides: Partial<PluginHostToolPorts> = {}): PluginHostTool
     getGhost: () => makeGhost(),
     owner: () => ({ dataOwnerId: 'owner-1', ownerGeneration: 1 }),
     createRuntime: () => null,
-    getCallSignal: () => new AbortController().signal,
+    getModelProbeSignal: () => new AbortController().signal,
     modelProbe: vi.fn(async () => ({ ok: true, supported: true, latencyMs: 245 })),
     ...overrides,
   };
@@ -129,7 +129,7 @@ describe('handlePluginHostToolRequest model-probe server', () => {
   });
 
   it('rejects a missing or expired parent call before starting diagnostics', async () => {
-    const ports = makePorts({ getCallSignal: () => null });
+    const ports = makePorts({ getModelProbeSignal: () => null });
     for (const callId of [undefined, 'expired']) {
       const result = await handlePluginHostToolRequest('model-connection-test', { ...payload, callId }, () => true, ports);
       expect(result).toHaveProperty('isError', true);

@@ -43,7 +43,7 @@ function setup(dir?: string, approved = true, stall = false) {
       if (type === 'host-request') return { uiLocale: 'en' };
       if (type === 'host-tool-request') return handlePluginHostToolRequest(id, payload, () => true, {
         getGhost, owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }), createRuntime: () => null,
-        getCallSignal: (pluginId, callId) => dispatcher.getPendingCallSignal(pluginId, callId),
+        getModelProbeSignal: (pluginId, callId, query) => dispatcher.takeModelProbeSignal(pluginId, callId, query),
         modelProbe: (query, signal) => runDesktopModelProbe(query, {
           isCustomProvider: provider => provider === 'custom', testConnection: connection,
         }, signal),
@@ -53,7 +53,8 @@ function setup(dir?: string, approved = true, stall = false) {
         handler: async (_, request) => {
           operations.push(request.kind);
           if (request.kind === 'create') {
-            if (!request.hidden || !request.isolatedWorkspace) throw new Error('Expected isolated background task');
+            if (!request.hidden || !request.isolatedWorkspace || !request.callId ||
+              !dispatcher.modelRowTarget(id, request.callId)) throw new Error('Expected an isolated task bound to the probe row');
             route = request.route;
             return { taskId: 'task', hidden: true, revision: 3, resolvedConfig: route };
           }
@@ -74,10 +75,41 @@ function setup(dir?: string, approved = true, stall = false) {
     cindy: bridge.api, fetch, AbortController, AbortSignal, crypto: webcrypto, setTimeout, clearTimeout,
   });
   const controller = new AbortController();
-  const invoke = (model: Record<string, unknown>, name = tool) =>
-    dispatcher.callGhostTool({ ghostId: id, tool: name, args: { model }, signal: controller.signal });
+  const invoke = (model: Record<string, unknown>, name = tool, rowAction = name === tool) =>
+    dispatcher.callGhostTool({ ghostId: id, tool: name, args: { model }, ...(rowAction ? { modelRowAction: true } : {}), signal: controller.signal });
   return { invoke, controller, connection, operations, fetch, route: () => route, bridge };
 }
+
+it('does not bind a normal tool call to model diagnostics or change its cancellation behavior', async () => {
+  const h = setup();
+  let reply: unknown;
+  h.bridge.api.onHostMessage(async msg => {
+    if (!msg || typeof msg !== 'object' || !('type' in msg) || msg.type !== 'tool-call' || !('callId' in msg) || typeof msg.callId !== 'string') return;
+    h.controller.abort();
+    reply = await h.bridge.api.host.call('model-probe', 'probe', direct, { callId: msg.callId });
+    await h.bridge.api.send({ type: 'tool-result', callId: msg.callId, ok: true, result: null });
+  });
+  await expect(h.invoke(direct, tool, false)).resolves.toMatchObject({ ok: true });
+  expect(reply).toHaveProperty('isError', true);
+  expect(h.connection).not.toHaveBeenCalled();
+});
+
+it('refuses a different model and a repeated diagnostic within the approved row call', async () => {
+  const h = setup();
+  const replies: unknown[] = [];
+  h.bridge.api.onHostMessage(async msg => {
+    if (!msg || typeof msg !== 'object' || !('type' in msg) || msg.type !== 'tool-call' || !('callId' in msg) || typeof msg.callId !== 'string') return;
+    for (const query of [{ ...direct, modelId: 'other' }, direct, direct]) {
+      replies.push(await h.bridge.api.host.call('model-probe', 'probe', query, { callId: msg.callId }));
+    }
+    await h.bridge.api.send({ type: 'tool-result', callId: msg.callId, ok: true, result: null });
+  });
+  await expect(h.invoke(direct)).resolves.toMatchObject({ ok: true });
+  expect(replies[0]).toHaveProperty('isError', true);
+  expect(replies[1]).not.toHaveProperty('isError', true);
+  expect(replies[2]).toHaveProperty('isError', true);
+  expect(h.connection).toHaveBeenCalledOnce();
+});
 
 it('cancels the bound row action even before it issues a nested host request', async () => {
   const h = setup();

@@ -2948,6 +2948,7 @@ function getCindyGhostsMcpDeps(
           ...(startupTarget || settingsCall ? { isCurrent: grantTarget.isCurrent } : {}),
           ...(settingsCall?.timeoutMs !== undefined ? { timeoutMs: settingsCall.timeoutMs } : {}),
           onProgress: pageCall?.onProgress,
+          ...(pageCall?.modelRowAction ? { modelRowAction: true } : {}),
         });
         if (!result.ok) await discardHandoff();
         if (settingsCall) {

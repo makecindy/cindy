@@ -216,7 +216,7 @@ const showFavorites = () => {
   fireEvent.click(document.querySelector<HTMLElement>('[data-picker-sub-tab=":favorites"]')!);
 };
 
-function renderDraftPicker(pluginEngines?: React.ComponentProps<typeof ModelSelectorContent>['pluginEngines'], purpose: 'chat' | 'task-config' = 'chat') {
+function renderDraftPicker(pluginEngines?: React.ComponentProps<typeof ModelSelectorContent>['pluginEngines'], purpose: 'chat' | 'task-config' = 'chat', sshCodex?: React.ComponentProps<typeof ModelSelectorContent>['sshCodex']) {
   return render(
     React.createElement(ModelSelectorContent, { purpose,
       modelId: 'claude-opus-5',
@@ -228,6 +228,7 @@ function renderDraftPicker(pluginEngines?: React.ComponentProps<typeof ModelSele
       onUnifiedSelect: vi.fn(),
       vendorKey: 'cc',
       remoteAgent: undefined,
+      ...(sshCodex ? { sshCodex } : {}),
       ...(pluginEngines ? { pluginEngines } : {}),
     }),
   );
@@ -273,6 +274,32 @@ it('only probes chat rows and their favorites without selecting the engine', asy
   } finally {
     rowActions.mockReturnValue([]);
     vi.unstubAllGlobals();
+  }
+});
+
+it('omits SSH Codex row tools while retaining local plugin engine row tools', () => {
+  rowActions.mockReturnValue([{
+    instanceId: 'probe',
+    ghost: { dir: '/probe', approval: { state: 'approved', revision: '1' } },
+    contribution: { id: 'test', position: 'model-picker.row-action', title: 'Probe model', tool: 'probe' },
+  }]);
+  try {
+    const provider: ProviderView = {
+      ...catalog[0]!, id: 'ssh-test', name: 'SSH test', agents: ['codex'],
+      routing: { codex: { upstream: 'https://api.example.test', authStrategy: 'api-key-header' } },
+      models: { codex: [{ id: 'ssh-sample', name: 'SSH Sample', contextWindow: 200000, efforts: ['high'], defaultEffort: 'high' }] },
+    };
+    renderDraftPicker({ engines: [leveled], active: null, onSelect: vi.fn() }, 'chat', {
+      providers: [provider], status: 'ready', refresh: vi.fn(),
+    });
+    showAllModels();
+    const rows = screen.getAllByRole('option');
+    const codex = rows.filter(row => row.getAttribute('data-unified-anchor')?.includes('ssh-sample'));
+    expect(codex.length).toBeGreaterThan(0);
+    for (const row of codex) expect(row.querySelector('[data-row-plugin-action]')).toBeNull();
+    expect(screen.getByRole('group', { name: 'DeepSeek Harness' }).querySelector('[data-row-plugin-action]')).toBeTruthy();
+  } finally {
+    rowActions.mockReturnValue([]);
   }
 });
 

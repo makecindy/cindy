@@ -393,12 +393,13 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
   async function runProviderProbe(
     spec: ProviderProbeSpec,
     fetchImpl: typeof fetch = outboundFetch,
+    signal?: AbortSignal,
   ): Promise<ProviderTestResult> {
     const start = Date.now();
     try {
       return await withAuxiliaryUsage({ source: 'provider-probe', providerId: spec.providerId,
         model: spec.modelId, transport: spec.wireProtocol }, async record =>
-        logProbeFailure(spec, await runProviderProbeUnlogged(spec, fetchImpl, record)));
+        logProbeFailure(spec, await runProviderProbeUnlogged(spec, fetchImpl, record, signal)));
     } catch (err) {
       const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
       logProbeFailure(spec, { ok: false, code: 'UNKNOWN', latencyMs: Date.now() - start,
@@ -411,7 +412,9 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
     spec: ProviderProbeSpec,
     fetchImpl: typeof fetch,
     record: AuxiliaryUsageRecorder,
+    signal?: AbortSignal,
   ): Promise<ProviderTestResult> {
+    signal?.throwIfAborted();
     if (spec.authMethod === 'none' && !isLoopbackProviderUrl(spec.baseUrl)) {
       throw new TypeError('no-auth provider probes require a loopback URL');
     }
@@ -429,6 +432,8 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
         detail: 'native SDK probe requires a user credential or a matching saved preset endpoint' };
     }
     const api = requestedApi;
+    const timeout = AbortSignal.timeout(PROBE_TIMEOUT_MS);
+    const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
     if (api && (['google-generative-ai', 'google-vertex', 'azure-openai-responses',
       'bedrock-converse-stream', 'mistral-conversations'].includes(api) || requiresNativeProviderAuth(row))) {
       const model = row ?? invocationModelRecord({ id: spec.modelId, name: spec.modelId,
@@ -448,7 +453,7 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
             ?? new Headers(spec.headers).get('x-goog-api-key')
             ?? new Headers(spec.headers).get('x-api-key') ?? '',
           headers: spec.apiKey || spec.authMethod === 'none' ? withoutCredentialHeaders(spec.headers) : spec.headers, fetchImpl: diagnosticFetch,
-        }, AbortSignal.timeout(PROBE_TIMEOUT_MS));
+        }, requestSignal);
         const result = await (['google-generative-ai', 'google-vertex', 'bedrock-converse-stream'].includes(api)
           ? withNativeProbeNetworkErrors(spec.baseUrl, api, run, code => { networkCode = code; }) : run());
         if (result.usage && [result.usage.input, result.usage.output, result.usage.cacheRead, result.usage.cacheWrite].some(n => n > 0)) {
@@ -476,7 +481,7 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
     const { url, init } = buildProbeRequest(spec);
     let res: Response;
     try {
-      res = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+      res = await fetchImpl(url, { ...init, signal: requestSignal,
         ...(spec.requireResponsesGeneration ? { redirect: 'error' } : {}) });
     } catch (err) {
       const cls = classifyProviderError({ networkErrorCode: providerNetworkErrorCode(err) });
@@ -702,11 +707,7 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
     if (input.kind === 'adhoc' && input.requestId && spec.agent === 'pi' && portable && !spec.catalogPresetId) {
       return logProbeFailure(spec, await probeProviderProtocols(spec, input.strategy === 'auto' && !spec.catalogPresetId && !spec.api && !spec.requestPath, fetchImpl, signal));
     }
-    if (!signal) return runProviderProbe(spec, fetchImpl);
-    return runProviderProbe(spec, (url, init) => {
-      signal.throwIfAborted();
-      return fetchImpl(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal });
-    });
+    return runProviderProbe(spec, fetchImpl, signal);
   }
 
   return { resolveSavedProbeSpec, runProviderProbe, testProviderConnection };

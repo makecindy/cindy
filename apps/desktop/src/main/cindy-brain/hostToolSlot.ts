@@ -43,8 +43,8 @@ export interface PluginHostToolPorts {
   modelRegistry?(): ModelRegistry | null;
   modelPriceOverrides?: PluginModelPriceOverrideSource;
   providerInfo?(query: GhostProviderInfoRequest): Promise<ProviderInfoReading | null>;
-  getCallSignal?(id: string, callId: string): AbortSignal | null;
-  modelProbe?(query: GhostModelProbeRequest, signal: AbortSignal): Promise<GhostModelProbeResult>;
+  getModelProbeSignal?(id: string, callId: string, query: GhostModelProbeRequest): AbortSignal | null;
+  modelProbe?(query: GhostModelProbeRequest, signal: AbortSignal, assertAuthorized: () => void): Promise<GhostModelProbeResult>;
 }
 
 const fail = (errorCode: string, message?: string) => ({ isError: true, content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, errorCode, ...(message ? { message } : {}) }) }] });
@@ -198,10 +198,13 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
     const query = parseGhostModelProbeRequest(args);
     if (!query) return fail('INVALID_PARAMS');
     if (!ports.modelProbe) return fail('HOST_NOT_READY');
-    const signal = callId && ports.getCallSignal?.(id, callId);
+    const signal = callId && ports.getModelProbeSignal?.(id, callId, query);
     if (!signal || signal.aborted) return fail('PERMISSION_DENIED');
     try {
-      const result = await ports.modelProbe(query, signal);
+      const result = await ports.modelProbe(query, signal, () => {
+        signal.throwIfAborted();
+        if (!authorized()) throw new Error('PERMISSION_DENIED');
+      });
       if (signal.aborted || !authorized()) return fail('PERMISSION_DENIED');
       return { content: [{ type: 'text' as const, text: JSON.stringify(result) }] };
     } catch (error) {

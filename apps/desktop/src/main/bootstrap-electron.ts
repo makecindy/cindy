@@ -1511,7 +1511,7 @@ import {
   resolveWindowGhostInstallConsent,
 } from './cindy-brain/index.js';
 import { readDesktopProviderInfo } from './cindy-brain/providerInfoDesktop.js';
-import { runDesktopModelProbe } from './cindy-brain/modelProbeSlot.js';
+import { assertModelProbeEnabled, runDesktopModelProbe } from './cindy-brain/modelProbeSlot.js';
 import { isProviderRouteMutationInProgress } from './maker-host/provider-route.js';
 import { testProviderConnection } from './maker-host/provider-diagnostics.js';
 import { readModelPriceOverridesSnapshot } from './usage/modelPriceOverrideStore.js';
@@ -3900,10 +3900,12 @@ registerGhostIpc(() => hostGhostComposerRead, {
   hostToolReaders: {
     modelPriceOverrides: { read: () => readModelPriceOverridesSnapshot(), displayProvider: id => displayPricingProvider(id) },
     providerInfo: query => readDesktopProviderInfo(query),
-    modelProbe: (query, signal) => {
+    modelProbe: (query, signal, assertAuthorized) => {
       const ownerId = getActiveAppSession().dataOwnerId;
       return runDesktopModelProbe(query, {
         assertSessionActive: () => {
+          assertAuthorized();
+          assertModelProbeEnabled(query);
           if (isAppSessionBoundaryPending() || !ownerId || getActiveAppSession().dataOwnerId !== ownerId) {
             throw new Error('PERMISSION_DENIED');
           }

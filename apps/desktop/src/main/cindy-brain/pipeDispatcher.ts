@@ -8,7 +8,7 @@ import type {
   GhostManifest,
   InstalledGhost,
 } from '../../shared/ghost.js';
-import { getApprovedGhostHostUi, GHOST_PIPE_CALL_MAX_TOTAL_MS, isGhostPluginErrorCode } from '../../shared/ghost.js';
+import { GHOST_PIPE_CALL_MAX_TOTAL_MS, isGhostPluginErrorCode } from '../../shared/ghost.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import type { GhostRuntimeState } from './runtime/GhostRuntime.js';
 import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope.js';
@@ -68,6 +68,8 @@ interface PendingCall {
   holds: number;
   lifetime: AbortController;
   cancelRowAction?: () => void;
+  modelRowTarget?: Record<string, unknown>;
+  modelProbeStarted?: true;
   sourceSignal?: AbortSignal;
   cancellationBound?: boolean;
   detachAbort?: () => void;
@@ -191,6 +193,7 @@ export class GhostPipeDispatcher {
     recordUsage?: false;
     onProgress?: (progress: GhostToolProgress) => void;
     mailReaderOpened?: true;
+    modelRowAction?: true;
   }): Promise<GhostToolCallResult> {
     const { ghostId, namespace, tool, args } = request;
 
@@ -292,9 +295,8 @@ export class GhostPipeDispatcher {
         }
       };
       try {
-        if (ghost.manifest.mcpApps && ghost.approval?.state === 'approved' && getApprovedGhostHostUi(ghost)?.contributions?.some(
-          item => item.position === 'model-picker.row-action' && item.tool === tool,
-        )) {
+        if (request.modelRowAction && args.model && typeof args.model === 'object' && !Array.isArray(args.model)) {
+          entry.modelRowTarget = { ...args.model };
           if (!this.getPendingCallSignal(storagePart, callId)) return;
           entry.cancelRowAction = () => this.deps.cancelRowAction?.(storagePart, callId);
         }
@@ -327,6 +329,23 @@ export class GhostPipeDispatcher {
       return null;
     }
     return entry.lifetime.signal;
+  }
+
+  modelRowTarget(ghostId: string, callId: string): Readonly<Record<string, unknown>> | null {
+    const entry = this.pending.get(callId);
+    if (!entry?.modelRowTarget || entry.ghostId !== ghostId || entry.lifetime.signal.aborted ||
+      entry.sourceSignal?.aborted || !this.ownerScopeUsable(ghostId, entry.ownerScopeSnapshot)) return null;
+    return entry.modelRowTarget;
+  }
+
+  takeModelProbeSignal(ghostId: string, callId: string, query: { providerId: string; modelId: string; agent: string }): AbortSignal | null {
+    const target = this.modelRowTarget(ghostId, callId);
+    const entry = this.pending.get(callId);
+    if (!target || !entry || entry.modelProbeStarted || target.agentDeviceId !== undefined ||
+      target.providerId !== query.providerId || target.modelId !== query.modelId || target.agent !== query.agent) return null;
+    const signal = this.getPendingCallSignal(ghostId, callId);
+    if (signal) entry.modelProbeStarted = true;
+    return signal;
   }
 
   getPendingCallSessionId(ghostId: string, callId: string): string | null {
