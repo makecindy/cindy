@@ -90,6 +90,7 @@ export class CustomMcpProvider implements McpProvider {
   }
 
   getConfigFingerprint(_context: McpProviderContext): string {
+    const generation = this.liveGeneration?.() ?? this.generation;
     return canonicalMcpFingerprint({
       id: this.config.id,
       name: this.displayName,
@@ -97,10 +98,9 @@ export class CustomMcpProvider implements McpProvider {
       transport: this.config.transport,
       headers: this.buildHeaders() ?? null,
       supportsApps: this.supportsApps,
+      ...(generation === undefined ? {} : { generation }),
     });
   }
-
-  private buildHeaders(config: CustomMcpConfig = this.currentConfig()): Record<string, string> | undefined {
 
   private buildHeaders(config: CustomMcpConfig = this.currentConfig() ?? this.config): Record<string, string> | undefined {
     const headers: Record<string, string> = { ...config.headers };
