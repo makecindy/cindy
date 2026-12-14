@@ -54,9 +54,14 @@ test('qualification binds every packaged probe before admitting a Host', async t
   await fs.writeFile(path.join(original,'bin/host.mjs'), (await accountEntry()) + '\n' + ports.join('\n'));
   await fs.writeFile(path.join(original,'cindy-host'),'#!/bin/sh\nexec "$HOST_ROOT/bin/node" "$HOST_ROOT/bin/host.mjs" "$@"\n');
   await fs.writeFile(path.join(original,'release.json'),'{"region":"global"}');
+  const framework = path.join('resources', 'credential-runtime', 'Example.framework');
+  const link = path.join(framework, 'Current');
+  await fs.mkdir(path.join(original, framework, 'A'), { recursive: true });
+  await fs.symlink('A', path.join(original, link), 'dir');
   const before = (await inventory(original)).digest;
   assert.equal(await prepareCopy(original,copy,state,before), (await inventory(copy)).digest);
   assert.equal((await inventory(original)).digest,before);
+  assert.equal(await fs.readlink(path.join(copy, link)), 'A');
   const launcher = await fs.readFile(path.join(copy,'cindy-host'),'utf8');
   assert(launcher.includes('/usr/bin/sandbox-exec') && launcher.includes('--permission'));
   const runtime = path.join(state,'runtime');

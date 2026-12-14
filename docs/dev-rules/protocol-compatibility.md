@@ -151,6 +151,11 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - 支持的宿主复用 `management:begin` 的 `agent-write`。请求的 `agentRequest` 带 `kind: 'uninstall'` 和逻辑目标。宿主解析安装实例并暂存确认时的实例快照，确认阶段随原 `writeConfirmationId` 提供 `uninstallTarget`。调用端用原 `management:answer` 应答。确认前和提交时都需有当前账号、目标电脑与调用任务的权限。
 - 提交沿用宿主的卸载锁和清理链路。失去可信回包时，用同一目标电脑和操作号经 `management:operation` 查询回执。手动卸载继续使用原 `uninstall` 操作。
 
+## 手机取回同账号本地绝对路径文件
+
+- 桌面在 `device-link:media:fetch` 准备大文件时可返回 `supportsFileExport: true`（`videoCompat` 兼容转码请求不申报该能力并拒绝 `fileExport`）。手机仅在下载或分享完整文件、直传未命中且拿到该标识和版本时发起异步导出。旧宿主沿用单次完整请求，旧手机忽略新增字段。播放、共享任务、SSH、相对路径导出不变。
+- 同一通道的 `fileExport` 字段以 `action: start` 和准备阶段的 `version` 启动一次上传，后续 `status`、`accept`、`cancel` 仅凭原控制端的 `transferId` 操作该任务。每次状态查询最多等上传 5 秒，完成时重新核验授权路径、大小和版本。手机确认接管后负责对象清理。撤权、无人查询满 60 秒、无进展满 90 秒或总计 30 分钟时宿主取消未交付任务。沿用原有 30 秒请求超时，不新增中转帧或持久化状态。
+
 ## filePeer 图片预览缩略图
 
 - `device-link:file-peer` 的 `open` 请求追加可选字段 `preview?: { maxWidth?: number; format?: 'webp' }`（`maxWidth` 限幅 `128..1600`，默认 `1024`；`format` 仅接受 `'webp'`）。未知或非法 `preview` 字段忽略并平滑降级为返回原文件，绝不拒绝请求；携带 `range` 时忽略 `preview`。

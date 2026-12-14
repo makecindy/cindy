@@ -32,7 +32,6 @@ import { projectMcpAppHistory } from '../../mcp-apps/history.js';
 
 import { getDbClient } from '../client/current';
 import type { DbClient } from '../client/DbClient';
-import type { ContextRebuildArgs } from '../client/tx/types';
 import { latestVisiblePreviewRow } from '../latestMessageText';
 import { finishMessageEdit, publishMessagePreview } from './messageEditExecutionCore.js';
 import { dailySessionUsage, messages, sessions } from '../schema';
@@ -861,22 +860,7 @@ export async function commitMessageDeletion(
 export function commitContextRebuild(
   sessionId: string,
   handoff: string,
-  meta: {
-    reason:
-      | 'context-overflow'
-      | 'model-window-switch'
-      | 'pi-prompt-timeout'
-      | 'native-session-recovery'
-      | 'idle-gap';
-    sourceUserClientId: string | null;
-    handoffCoverage?: HandoffCoverage;
-    sourceAgentKind?: 'cc' | 'codex' | 'pi' | 'acp';
-    sourceModel?: string | null;
-    sourceProviderId?: string | null;
-    expectedClearedAt?: number | null;
-    expectedSdkSessionId?: string;
-    replacementRoute?: ContextRebuildArgs['replacementRoute'];
-  },
+  meta: Parameters<typeof commitContextRebuildWithPorts>[3],
 ): Promise<{ updatedAt: number }> {
   return commitContextRebuildWithPorts({
     now: () => Date.now(),

@@ -6613,6 +6613,9 @@
     "collaboration": {
       "loading": "Zusammenarbeitseinstellungen werden geladen…",
       "title": "Zusammenarbeit",
+      "remoteWorkerModel": "Standardmodell für Remote-Worker",
+      "remoteWorkerModelHint": "Worker, die von diesem Computer an andere gesendet werden, verwenden standardmäßig dieses Modell und diese Denkintensität. Das gilt auch für KI-Aufträge. Der ausführende Computer wählt den Anbieter.",
+      "remoteWorkerModelUnavailable": "Der ausgewählte Computer unterstützt das Standardmodell oder die Denkintensität nicht. Wähle eine andere Option.",
       "workerSoftLimit": "Weiches Worker-Limit",
       "workerSoftLimitHint": "Warnt, wenn die Anzahl der Worker diesen Schwellenwert erreicht.",
       "workerHardLimit": "Hartes Worker-Limit",
@@ -15130,7 +15133,8 @@
       "useAvatar": "Dieses Porträt verwenden",
       "liveAvatars": "Live-Avatare",
       "liveBlackCat": "Minimalistische schwarze Katze",
-      "liveBlackCatHint": "Reagiert live auf Gesprächszustände"
+      "liveBlackCatHint": "Reagiert live auf Gesprächszustände",
+      "remoteCreateUnsupported": "{{device}} benötigt eine neuere Cindy-Version, um Freunde aus der Ferne zu erstellen."
     },
     "import": {
       "title": "Freund importieren",
@@ -15357,7 +15361,16 @@
         "offline": "Die Cloud ist nicht erreichbar. Versuche es später erneut",
         "stillClearing": "Die Inhalte in der Cloud werden noch gelöscht. Schalte die Synchronisierung danach wieder ein",
         "failed": "Die Cloud-Synchronisierung für {{name}} konnte nicht geändert werden. Versuche es später erneut"
-      }
+      },
+      "requestRemoteControl": "Fernsteuerung anfragen",
+      "requestRemoteControlPurpose": "Von einem anderen Computer mit Freund {{name}} verbinden",
+      "requestRemoteControlPending": "Anfrage an „{{device}}“ gesendet. Warte auf Freigabe auf diesem Computer…",
+      "requestRemoteControlEnabled": "Fernsteuerung wurde auf „{{device}}“ aktiviert. Verbindung wird wiederhergestellt…",
+      "requestRemoteControlDeclined": "Die Anfrage zur Fernsteuerung wurde auf „{{device}}“ abgelehnt.",
+      "requestRemoteControlExpired": "Die Bestätigung auf „{{device}}“ ist abgelaufen.",
+      "requestRemoteControlBusy": "„{{device}}“ bearbeitet eine andere Anfrage oder hat kürzlich eine erhalten. Kurz später erneut versuchen.",
+      "requestRemoteControlNoResponse": "„{{device}}“ hat nicht geantwortet. Möglicherweise nicht erreichbar oder veraltete Cindy-Version.",
+      "requestRemoteControlUnavailable": "„{{device}}“ konnte nicht erreicht werden. Prüfe, ob der Computer online ist."
     },
     "market": {
       "heading": "Freunde entdecken",
@@ -15868,6 +15881,42 @@
       "metaSource": "Quelle",
       "metaWorkspace": "Arbeitsbereich",
       "metaGoal": "Ziel"
+    },
+    "configSync": {
+      "title": "Konfiguration von „{{name}}“ kopieren",
+      "description": "Kopiert Persönlichkeit, Profil, eigene Skills und Funktionsvorlieben auf einen anderen Computer, ohne den Hauptcomputer zu wechseln.",
+      "syncToComputer": "Konfiguration auf anderen Computer kopieren…",
+      "copyToThisComputer": "Konfiguration auf diesen Computer kopieren…",
+      "copyHereShort": "Konfiguration hierher kopieren",
+      "settingsLocalRow": "Konfiguration auf anderen Computer kopieren",
+      "settingsRemoteRow": "Konfiguration auf diesen Computer kopieren",
+      "targetComputer": "Zielcomputer",
+      "noTargetComputer": "Kein anderer Online-Computer mit aktivierter Fernsteuerung verfügbar.",
+      "modeLabel": "Ziel",
+      "modeCreate": "Neuer eigenständiger Freund",
+      "modeUpdate": "Vorhandenen Freund aktualisieren",
+      "newBuddyName": "Name des neuen Freundes",
+      "targetBuddy": "Vorhandener Freund",
+      "confirmOverwrite": "Beschreibung, Persönlichkeit, Avatar, eigene Skills und Funktionsvorlieben von „{{name}}“ überschreiben. Chatverlauf, Speicher, Arbeitsordner, Modell, Berechtigungen und Kanalbindungen bleiben erhalten.",
+      "scopeIncluded": "Wird kopiert: Persönlichkeit, Beschreibung, Nutzerkontext, Avatar, eigene Skills und Funktionsvorlieben.",
+      "scopeExcluded": "Wird nicht kopiert: Chatverlauf, Speicher, Arbeitsordner, IM-Bindungen, Zugangsdaten und Geheimnisse. Modell und Berechtigungen folgen den Standardwerten des Zielcomputers.",
+      "submitCreate": "Als neuen Freund kopieren",
+      "submitUpdate": "Konfiguration überschreiben",
+      "created": "Konfiguration als neuen Freund „{{name}}“ auf {{device}} kopiert.",
+      "updated": "Konfiguration von „{{name}}“ auf {{device}} aktualisiert.",
+      "openBuddy": "Freund öffnen",
+      "missingCapabilitiesNotice": "{{count}} referenzierte Funktionen sind auf dem Zielcomputer nicht installiert ({{items}}).",
+      "partialSkillsNotice": "{{count}} eigene Skills konnten nicht kopiert werden.",
+      "errors": {
+        "snapshotMissing": "Für „{{name}}“ liegt kein synchronisierter Cloud-Schnappschuss vor. Bringe den Hauptcomputer online oder aktiviere Fernsteuerung.",
+        "remoteUnsupported": "{{device}} benötigt eine neuere Cindy-Version zum Kopieren von Konfigurationen.",
+        "remoteOffline": "{{device}} ist offline. Bringe den Computer online und versuche es erneut.",
+        "remoteControlOff": "{{device}} erlaubt keine Fernsteuerung.",
+        "remoteModelUnavailable": "Wähle auf {{device}} zuerst ein verfügbares Standardmodell und versuche es erneut.",
+        "cindyBlocked": "Die Standard-Cindy-Identität kann nicht auf andere Computer kopiert werden.",
+        "failed": "Konfiguration von „{{name}}“ konnte nicht auf {{device}} kopiert werden.",
+        "partialRemoteCreate": "„{{createdName}}“ wurde auf „{{device}}“ erstellt, aber die Einstellungen konnten nicht angewendet werden. Bestätige unten, um die Aktualisierung erneut zu versuchen."
+      }
     }
   },
   "common": {
@@ -18462,6 +18511,7 @@
       "retryFailed": "Übertragung weiterhin nicht möglich. Prüfe, ob der Quellcomputer online ist."
     },
     "failedSamplingAttempt": "Diese Antwort wurde nicht abgeschlossen. Ihr Inhalt dient nur als Referenz.",
+    "loadFollowingMessages": "Nachfolgende Nachrichten laden",
     "jumpToBottom": "Nach unten springen",
     "prevMessageJump": "Zum vorherigen Prompt springen: {{preview}}",
     "sessionLoading": "Aufgabe wird geladen",
@@ -18749,6 +18799,8 @@
       "gatewayQuotaExhausted": "Dein Cindy AI-Guthaben ist aufgebraucht. Lade Guthaben auf, um fortzufahren.",
       "viewBalance": "Guthaben anzeigen",
       "pluginEngineSignIn": "Anmelden",
+      "pluginLoginRequired": "Für {{pluginName}} ist eine Anmeldung erforderlich. Melde dich in den Plugin-Einstellungen an und versuche es erneut.",
+      "openPluginSettings": "Plugin-Einstellungen öffnen",
       "viewBalanceTitle": "Öffne „Nutzung und Abrechnung“, um dein Guthaben zu prüfen und aufzuladen",
       "credentialSwitchBusy": "Eine andere Codex-Aufgabe läuft noch. Daher kann der Anbieter für diese Aufgabe noch nicht angewendet werden (der gemeinsam genutzte Codex-Prozess muss neu gestartet werden). Versuch es erneut, sobald diese Aufgaben abgeschlossen sind.",
       "accountBoundaryPending": "Cindy stellt den Kontostatus noch um. Daher kann diese Aufgabe noch nicht starten. Warte kurz und klicke dann auf „Erneut versuchen“. Falls das weiterhin passiert, starte Cindy neu.",
@@ -22083,6 +22135,7 @@
       "boundPluginEngineSelectionLocationRecovery": "Die Automatisierung kann am gewählten Standort der Plug-in-Engine nicht ausgeführt werden. Wähle in den Modelleinstellungen der Automatisierung eine Engine auf einem unterstützten Computer.",
       "boundPluginEngineTaskLocationRecovery": "Die Automatisierung kann am Standort der Plug-in-Engine der verknüpften Aufgabe nicht ausgeführt werden. Verschiebe die Engine der Aufgabe auf einen unterstützten Computer oder verknüpfe eine kompatible Aufgabe.",
       "boundPluginEngineModelRecovery": "Die Modelleinstellungen der Automatisierung passen nicht zur Plug-in-Engine der verknüpften Aufgabe. Stelle die Automatisierung so ein, dass sie das Modell der Aufgabe verwendet.",
+      "sleepCatchUp": "Nach dem Ruhezustand nachgeholt (ursprünglich für {{time}} geplant)",
       "queueWaitTimeoutRecovery": "Die Wartezeit ist abgelaufen, bevor die Eingabe gesendet wurde. Sobald die Zielaufgabe frei ist, wähle {{action}}, um sie auszuführen.",
       "prHookStatusOnlyRecovery": "In diesem Durchlauf wurde nur der PR-Status geprüft; das Prüfskript wurde nicht ausgeführt. Es läuft bei der gewählten Änderung. Wähle Aktivität als Auslöser, um es in jedem Durchlauf auszuführen.",
       "automationHost": {
@@ -27690,6 +27743,7 @@
       "quotaOf": "Kontingent: {{name}}",
       "managedBy": "Verwaltet von „{{name}}“",
       "detach": "Lösen",
+      "bindingUnconfirmed": "Das intelligente Routing konnte nicht bestätigt werden. Prüfe das Modell in dieser Aufgabe.",
       "detached": "Vom smarten Routing gelöst. Das aktuelle Modell bleibt aktiv.",
       "autoTab": "Smarte Modelle",
       "routeDefault": "Routenstandard",

@@ -6692,6 +6692,9 @@
     "collaboration": {
       "loading": "Chargement des paramètres de collaboration…",
       "title": "Collaboration",
+      "remoteWorkerModel": "Modèle par défaut des Workers distants",
+      "remoteWorkerModelHint": "Les Workers envoyés depuis cet ordinateur vers un autre utilisent par défaut ce modèle et cet effort de raisonnement, y compris pour les tâches confiées par l’IA. L’ordinateur d’exécution choisit le fournisseur.",
+      "remoteWorkerModelUnavailable": "L’ordinateur choisi ne prend pas en charge le modèle ou l’effort de raisonnement par défaut. Choisissez une autre option.",
       "workerSoftLimit": "Limite souple de Workers",
       "workerSoftLimitHint": "Avertissement non bloquant lorsque le nombre de Workers atteint ce seuil.",
       "workerHardLimit": "Limite stricte de Workers",
@@ -15264,7 +15267,8 @@
       "useAvatar": "Utiliser ce portrait",
       "liveAvatars": "Avatars animés",
       "liveBlackCat": "Chat noir minimaliste",
-      "liveBlackCatHint": "Réagit en direct aux états de conversation"
+      "liveBlackCatHint": "Réagit en direct aux états de conversation",
+      "remoteCreateUnsupported": "{{device}} nécessite une version plus récente de Cindy pour créer des amis à distance."
     },
     "import": {
       "title": "Importer un ami",
@@ -15492,7 +15496,16 @@
         "offline": "Impossible de joindre le cloud. Réessayez plus tard",
         "stillClearing": "Le contenu du cloud est encore en cours de suppression. Réactivez la synchronisation une fois terminé",
         "failed": "Impossible de modifier la synchronisation cloud de {{name}}. Réessayez plus tard"
-      }
+      },
+      "requestRemoteControl": "Demander le contrôle à distance",
+      "requestRemoteControlPurpose": "Se connecter à l’ami {{name}} depuis un autre ordinateur",
+      "requestRemoteControlPending": "Demande envoyée à « {{device}} ». En attente de validation sur cet ordinateur…",
+      "requestRemoteControlEnabled": "Le contrôle à distance est activé sur « {{device}} ». Reconnexion…",
+      "requestRemoteControlDeclined": "La demande de contrôle à distance a été refusée sur « {{device}} ».",
+      "requestRemoteControlExpired": "La demande de confirmation sur « {{device}} » a expiré.",
+      "requestRemoteControlBusy": "« {{device}} » traite une autre demande ou en a reçu une récemment. Réessayez bientôt.",
+      "requestRemoteControlNoResponse": "« {{device}} » n’a pas répondu. Il est peut-être injoignable ou utilise une ancienne version de Cindy.",
+      "requestRemoteControlUnavailable": "Impossible de joindre « {{device}} ». Vérifiez qu’il est en ligne."
     },
     "market": {
       "heading": "Découvrir des amis",
@@ -16011,6 +16024,42 @@
       "metaSource": "Source",
       "metaWorkspace": "Espace",
       "metaGoal": "Objectif"
+    },
+    "configSync": {
+      "title": "Copier la configuration de « {{name}} »",
+      "description": "Copie la personnalité, le profil, les Skills propres et les préférences de capacités vers un autre ordinateur sans déplacer l’ordinateur principal.",
+      "syncToComputer": "Copier la configuration vers un autre ordinateur…",
+      "copyToThisComputer": "Copier la configuration sur cet ordinateur…",
+      "copyHereShort": "Copier la configuration ici",
+      "settingsLocalRow": "Copier la configuration vers un autre ordinateur",
+      "settingsRemoteRow": "Copier la configuration sur cet ordinateur",
+      "targetComputer": "Ordinateur cible",
+      "noTargetComputer": "Aucun autre ordinateur en ligne avec le contrôle à distance activé.",
+      "modeLabel": "Destination",
+      "modeCreate": "Nouvel ami indépendant",
+      "modeUpdate": "Mettre à jour un ami existant",
+      "newBuddyName": "Nom du nouvel ami",
+      "targetBuddy": "Ami existant",
+      "confirmOverwrite": "Remplacer la description, la personnalité, l’avatar, les Skills propres et les préférences de capacités de « {{name}} ». L’historique, la mémoire, l’espace de travail, le modèle, les autorisations et les canaux restent intacts.",
+      "scopeIncluded": "Copié : personnalité, description, contexte utilisateur, avatar, Skills propres et préférences de capacités.",
+      "scopeExcluded": "Non copié : historique, mémoire, fichiers de travail, canaux IM, identifiants et secrets. Le modèle et les autorisations suivent les réglages par défaut de la cible.",
+      "submitCreate": "Copier en nouvel ami",
+      "submitUpdate": "Remplacer la configuration",
+      "created": "Configuration copiée vers le nouvel ami « {{name}} » sur {{device}}.",
+      "updated": "Configuration de « {{name}} » mise à jour sur {{device}}.",
+      "openBuddy": "Ouvrir l’ami",
+      "missingCapabilitiesNotice": "{{count}} capacités référencées ne sont pas installées sur l’ordinateur cible ({{items}}).",
+      "partialSkillsNotice": "{{count}} Skills propres n’ont pas pu être copiés.",
+      "errors": {
+        "snapshotMissing": "Aucun instantané synchronisé dans le cloud pour « {{name}} ». Mettez son ordinateur principal en ligne ou activez le contrôle à distance.",
+        "remoteUnsupported": "{{device}} nécessite une version plus récente de Cindy pour copier une configuration.",
+        "remoteOffline": "{{device}} est hors ligne. Remettez-le en ligne puis réessayez.",
+        "remoteControlOff": "{{device}} n’autorise pas le contrôle à distance.",
+        "remoteModelUnavailable": "Définissez un modèle par défaut disponible sur {{device}}, puis réessayez.",
+        "cindyBlocked": "L’identité Cindy par défaut ne peut pas être copiée vers un autre ordinateur.",
+        "failed": "Impossible de copier la configuration de « {{name}} » vers {{device}}.",
+        "partialRemoteCreate": "« {{createdName}} » a été créé sur « {{device}} », mais l’application des paramètres a échoué. Confirmez ci-dessous pour réessayer la mise à jour."
+      }
     }
   },
   "common": {
@@ -18635,6 +18684,7 @@
       "retryFailed": "La transmission est toujours impossible. Vérifiez que l'ordinateur source est en ligne."
     },
     "failedSamplingAttempt": "Cette réponse n'a pas abouti. Son contenu est fourni à titre indicatif uniquement.",
+    "loadFollowingMessages": "Charger les messages suivants",
     "jumpToBottom": "Aller en bas",
     "prevMessageJump": "Aller au prompt précédent : {{preview}}",
     "sessionLoading": "Chargement de la tâche",
@@ -18936,6 +18986,8 @@
       "gatewayQuotaExhausted": "Votre solde Cindy AI est épuisé. Ajoutez des fonds pour continuer.",
       "viewBalance": "Voir le solde",
       "pluginEngineSignIn": "Se connecter",
+      "pluginLoginRequired": "Vous devez vous connecter à {{pluginName}}. Connectez-vous dans les paramètres du plugin, puis réessayez.",
+      "openPluginSettings": "Ouvrir les paramètres du plugin",
       "viewBalanceTitle": "Ouvrir Facturation pour consulter votre solde et ajouter des fonds",
       "credentialSwitchBusy": "Une autre tâche Codex est toujours en cours d'exécution : le fournisseur de cette tâche ne peut donc pas encore être appliqué (le processus Codex partagé doit redémarrer). Réessayez une fois ces tâches terminées.",
       "accountBoundaryPending": "Cindy est encore en train de changer l'état du compte : cette tâche ne peut donc pas encore démarrer. Patientez un instant, puis cliquez sur Réessayer. Si le problème persiste, redémarrez Cindy.",
@@ -22340,6 +22392,7 @@
       "boundPluginEngineSelectionLocationRecovery": "L’automatisation ne peut pas s’exécuter à l’emplacement du moteur de plugin sélectionné. Dans les réglages du modèle de l’automatisation, choisissez un moteur sur un ordinateur pris en charge.",
       "boundPluginEngineTaskLocationRecovery": "L’automatisation ne peut pas s’exécuter à l’emplacement du moteur de plugin de la tâche liée. Déplacez le moteur de la tâche vers un ordinateur pris en charge ou liez une tâche compatible.",
       "boundPluginEngineModelRecovery": "Les réglages du modèle de l’automatisation sont incompatibles avec le moteur de plugin de la tâche liée. Configurez l’automatisation pour qu’elle utilise le modèle de la tâche.",
+      "sleepCatchUp": "Exécution après la veille (initialement prévue à {{time}})",
       "queueWaitTimeoutRecovery": "L’attente a expiré avant l’envoi du message. Une fois la tâche cible libre, choisissez {{action}} pour l’exécuter.",
       "prHookStatusOnlyRecovery": "Seul l’état de la PR a été vérifié durant ce cycle, sans exécuter le script préalable. Il s’exécute lors du changement sélectionné. Pour l’exécuter à chaque cycle, choisissez Activité comme déclencheur.",
       "automationHost": {
@@ -28024,6 +28077,7 @@
       "quotaOf": "Quota : {{name}}",
       "managedBy": "Géré par « {{name}} »",
       "detach": "Détacher",
+      "bindingUnconfirmed": "Impossible de confirmer le routage intelligent. Vérifiez le modèle dans cette tâche.",
       "detached": "Détaché du routage intelligent. Le modèle actuel est conservé.",
       "autoTab": "Modèles intelligents",
       "routeDefault": "Défaut de route",

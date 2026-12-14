@@ -272,6 +272,10 @@ export const OWNERSHIP_RULES = [
     owner: 'C', sub: 'two-phase-connected', channel: /^auth:initialize$/,
     reason: 'Desktop 完成窗口启动并调用 Host 的 /api/auth/refresh，账号权威在 Host；两半已接通，不再执行一次 initialize',
   },
+  {
+    owner: 'C', sub: 'two-phase-connected', channel: /^auth:(enter|exit)-local$/,
+    reason: 'Desktop 原窗换一次性票据后调用 Host 专用回环 /api/auth/{enter,exit}-local，本地模式切换由 Host 执行；两半已接通',
+  },
   { owner: 'A', reason: '账号与凭据', channel: /^(auth:|safe-storage|builtin-api-key|plugin-oauth|maker:(api-key|claude-oauth|xai-oauth|auth:|subscription))/ },
   { owner: 'A', reason: '供应商与模型', channel: /^(maker:(provider|model|usage|local-model|llamacpp|sync-provider|auxiliary-model|subagent-model|claude-session-route)|provider-group|provider-share|model-favorites|model-access)/ },
   { owner: 'A', reason: '插件、技能与 MCP', channel: /^(ghosts:|ghost-pipe|forge-oidc|maker:(plugins|plugin-setup|mcp|runtime-plugins|pi-packages)|plugin-market|plugin-publisher|plugin-contributions|skillhub)/ },

@@ -120,6 +120,21 @@ test('completed auth initialization is two-phase and adds no pending Host work',
   assert.equal(summary.hostWork.total, 1);
 });
 
+test('native local mode transitions are two-phase while neighbouring account channels stay pending', () => {
+  const file = main('bootstrap-electron.ts');
+  const registrations = ['auth:enter-local', 'auth:exit-local', 'auth:enter-local-preview', 'auth:account-deletion:confirm']
+    .map(channel => ({ channel, kind: 'invoke', file, line: 1 }));
+  const summary = summarize({ registrations, unresolved: [], contract: new Set() });
+  const category = channel => summary.rows.find(row => row.channel === channel);
+  for (const channel of ['auth:enter-local', 'auth:exit-local']) {
+    assert.equal(`${category(channel).category}:${category(channel).sub}`, 'C:two-phase-connected');
+    assert.equal(isHostWork(category(channel)), false);
+  }
+  assert.equal(category('auth:enter-local-preview').category, 'A');
+  assert.equal(category('auth:account-deletion:confirm').category, 'A');
+  assert.equal(summary.hostWork.total, 2);
+});
+
 test('distinguishes same-name invoke, one-way event, and synchronous mirror registrations', () => {
   const workdir = { channel: 'ghosts:workdir-prefs', file: main('cindy-brain/index.ts') };
   const focused = { channel: 'ghosts:session-focused', file: main('cindy-brain/sessionFocusIpc.ts') };
