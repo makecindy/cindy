@@ -21,6 +21,9 @@ const mocks = vi.hoisted(() => ({
   eventListeners: new Set<(deviceId: string, payload: RemoteTerminalPushPayload) => void>(),
   disconnectListeners: new Set<(deviceId: string) => void>(),
   back: vi.fn(),
+  platform: 'ios',
+  screen: { width: 1200, height: 800 },
+  viewportLayout: undefined as ((event: { nativeEvent: { layout: { width: number; height: number } } }) => void) | undefined,
 }));
 
 vi.mock('react-native', async () => {
@@ -55,6 +58,9 @@ vi.mock('react-native', async () => {
         });
       }
       if (tag === 'button') {
+        if (testID === 'remoteTerminal.viewport') {
+          mocks.viewportLayout = props.onLayout as typeof mocks.viewportLayout;
+        }
         return React.createElement(
           'button',
           {
@@ -77,7 +83,8 @@ vi.mock('react-native', async () => {
       );
     });
   return {
-    Platform: { OS: 'ios', select: (obj: Record<string, unknown>) => obj.ios ?? obj.default },
+    Platform: { get OS() { return mocks.platform; }, select: (obj: Record<string, unknown>) => obj[mocks.platform] ?? obj.default },
+    Dimensions: { get: () => mocks.screen },
     StyleSheet: {
       create: <T,>(s: T): T => s,
       hairlineWidth: 1,
@@ -237,14 +244,19 @@ vi.mock('@/platform/chrome', async () => {
     SimpleStackHeader: ({
       title,
       action,
+      onBack,
+      backTestID,
     }: {
       title: string;
       action?: { label: string; onPress: () => void; testID?: string };
+      onBack?: () => void;
+      backTestID?: string;
     }) =>
       React.createElement(
         'div',
         { 'data-testid': 'header' },
         title,
+        onBack ? React.createElement('button', { 'data-testid': backTestID, onClick: onBack }) : null,
         action
           ? React.createElement(
               'button',
@@ -367,9 +379,13 @@ describe('RemoteTerminalScreen', () => {
     document.body.appendChild(container);
     root = createRoot(container);
     mocks.invoke.mockReset();
+    mocks.back.mockClear();
     mocks.eventListeners.clear();
     mocks.disconnectListeners.clear();
     mocks.params = { deviceId: 'pc-1', deviceName: 'Work Mac' };
+    mocks.platform = 'ios';
+    mocks.screen = { width: 1200, height: 800 };
+    mocks.viewportLayout = undefined;
   });
 
   afterEach(async () => {
@@ -1503,5 +1519,118 @@ describe('RemoteTerminalScreen', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe('Android split viewport at terminal open', () => {
+    type ResizeRequest = { op: string; sessionId?: string; cols?: number; rows?: number };
+    const recorded = (op: string) => mocks.invoke.mock.calls
+      .map(([, , args]) => args[0] as ResizeRequest).filter(req => req.op === op);
+    const mount = async () => act(async () => root.render(createElement(RemoteTerminalScreen)));
+    const layout = async (width: number, height: number) => act(async () => mocks.viewportLayout!({
+      nativeEvent: { layout: { width, height } },
+    }));
+    const advance = async (ms: number) => act(async () => void await vi.advanceTimersByTimeAsync(ms));
+    const open = (req: ResizeRequest) => ({
+      version: 1, sessionId: 'term_split_001', generation: 'gen-split', shellId: 'sh',
+      shellDisplayName: 'Mock', pid: 1, cwd: '/synthetic', cursor: 0, status: 'running',
+      exit: null, reattached: Boolean(req.sessionId), cols: req.cols, rows: req.rows,
+    });
+    const installMock = (deferOpenNumber = 1, deferStatus = false) => {
+      let opens = 0;
+      let finishOpen: () => void;
+      let finishStatus: () => void;
+      mocks.invoke.mockImplementation((_device: string, _channel: string, [req]: [ResizeRequest]) => {
+        if (req.op === 'status') {
+          const status = { version: 1, enabled: true };
+          if (deferStatus) return new Promise(resolve => { finishStatus = () => resolve(status); });
+          return Promise.resolve(status);
+        }
+        if (req.op === 'open') {
+          opens++;
+          if (opens === deferOpenNumber) return new Promise(resolve => { finishOpen = () => resolve(open(req)); });
+          return Promise.resolve(open(req));
+        }
+        return Promise.resolve({ ok: true });
+      });
+      return {
+        finish: async () => act(async () => finishOpen()),
+        finishStatus: async () => act(async () => finishStatus()),
+      };
+    };
+    const tablet = () => { mocks.platform = 'android'; };
+    beforeEach(() => { vi.useFakeTimers(); tablet(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it.each([20, 240])('uses only the latest tablet viewport after a delayed open (%sms)', async elapsed => {
+      const transport = installMock();
+      const setCols = vi.spyOn(AnsiTerminalBuffer.prototype, 'setCols');
+      try {
+        await mount();
+        expect(recorded('open')).toEqual([{ op: 'open', cols: 80, rows: 24 }]);
+        await layout(501, 455);
+        await layout(357, 287);
+        await advance(elapsed);
+        expect(recorded('resize')).toEqual([]);
+        await transport.finish();
+        await advance(250);
+        expect(recorded('resize')).toEqual([{ op: 'resize', sessionId: 'term_split_001', cols: 37, rows: 13 }]);
+        expect(setCols).toHaveBeenLastCalledWith(37);
+        expect(recorded('write')).toEqual([]);
+      } finally {
+        setCols.mockRestore();
+      }
+    });
+
+    it('does not resend tablet viewport geometry already requested by open', async () => {
+      const transport = installMock(1, true);
+      await mount();
+      await layout(357, 287);
+      await transport.finishStatus();
+      expect(recorded('open')).toEqual([{ op: 'open', cols: 37, rows: 13 }]);
+      await transport.finish();
+      await advance(250);
+      expect(recorded('resize')).toEqual([]);
+    });
+
+    it('does not replay old tablet geometry onto the next connection after an interleaved window change', async () => {
+      const transport = installMock(2);
+      await mount();
+      await layout(501, 455);
+      await act(async () => {
+        for (const listener of mocks.disconnectListeners) listener('pc-1');
+      });
+      expect(recorded('open')).toEqual([
+        { op: 'open', cols: 80, rows: 24 },
+        { op: 'open', sessionId: 'term_split_001', cols: 53, rows: 21 },
+      ]);
+      await layout(357, 287);
+      await advance(240);
+      expect(recorded('resize')).toEqual([]);
+      await transport.finish();
+      await advance(240);
+      expect(recorded('resize')).toEqual([{ op: 'resize', sessionId: 'term_split_001', cols: 37, rows: 13 }]);
+    });
+
+    it('does not write tablet geometry after the user leaves while open is in flight', async () => {
+      const transport = installMock();
+      await mount();
+      await layout(357, 287);
+      await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="remoteTerminal.back"]')!.click());
+      expect(mocks.back).toHaveBeenCalled();
+      await transport.finish();
+      await advance(240);
+      expect(recorded('resize')).toEqual([]);
+    });
+
+    it('does not change delayed-open sizing on an Android phone', async () => {
+      mocks.screen = { width: 951, height: 412 };
+      const transport = installMock();
+      await mount();
+      await layout(357, 287);
+      await advance(240);
+      await transport.finish();
+      await advance(240);
+      expect(recorded('resize')).toEqual([]);
+    });
   });
 });
