@@ -100,6 +100,7 @@ async function readRetainedOriginal(
 const MAX_HOST_TOOL_CALL_ID_LEN = 128;
 
 export interface PendingGhostCallLookup {
+  hasPendingCallFor(ghostId: string, callId: string): boolean;
   pendingCallSessionIdFor(ghostId: string, callId: string): string | null;
   pendingCallSessionIdsFor(ghostId: string): readonly string[];
 }
@@ -107,7 +108,7 @@ export interface PendingGhostCallLookup {
 export function resolvePendingGhostCallSessionIds(
   pluginId: string,
   callId: string | undefined,
-  ports: PendingGhostCallLookup & {
+  ports: Pick<PendingGhostCallLookup, 'pendingCallSessionIdFor' | 'pendingCallSessionIdsFor'> & {
     hasActiveUserGesture?(ghostId: string): boolean;
     isSessionCardActionBusy?(sessionId: string): boolean;
   },
@@ -129,9 +130,9 @@ export function isPluginHostToolSharedGuestCaller(
   isGuestSession: (sessionId: string) => boolean,
 ): boolean {
   if (callId !== undefined) {
-    const sessionId = lookup?.pendingCallSessionIdFor(pluginId, callId) ?? null;
-    if (!sessionId) return true;
-    return isGuestSession(sessionId);
+    if (!lookup || !lookup.hasPendingCallFor(pluginId, callId)) return true;
+    const sessionId = lookup.pendingCallSessionIdFor(pluginId, callId);
+    return sessionId ? isGuestSession(sessionId) : false;
   }
   if (!lookup) return false;
   return lookup.pendingCallSessionIdsFor(pluginId).some(sessionId => isGuestSession(sessionId));

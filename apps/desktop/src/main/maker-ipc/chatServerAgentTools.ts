@@ -79,6 +79,7 @@ export interface ChatServerAgentToolsPorts {
   };
   api: ChatRequest;
   postMessage<T>(roomId: string, body: Record<string, unknown>, actorId?: string, guard?: GroupMessageWriteGuard): Promise<T>;
+  postReaction<T>(roomId: string, messageId: string, body: Record<string, unknown>, guard?: GroupMessageWriteGuard): Promise<T>;
   changed(roomId: string): void;
   isHiddenRoom?(roomId: string): boolean;
   resolveGroup?(groupId: string): Promise<string>;
@@ -1459,12 +1460,12 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         if (!isGroupRoom(s.room)) throw new Error('NOT_A_GROUP');
         const messageId = chatId.parse(input.messageId);
         const emoji = z.string().trim().min(1).max(128).parse(input.emoji);
-        await assertBeforeWrite(input.beforeWrite);
-        await ports.api(`/conversations/${roomId}/messages/${messageId}/reactions`, 'POST', {
+        const guard = interactiveWriteGuard(s, input, undefined);
+        await ports.postReaction(roomId, messageId, {
           operationId: randomUUID(),
           emoji,
           present: input.present,
-        });
+        }, guard);
         ports.changed(roomId);
         return {
           group_id: roomId,

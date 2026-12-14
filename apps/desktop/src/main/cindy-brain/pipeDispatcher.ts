@@ -121,19 +121,26 @@ export class GhostPipeDispatcher {
     return false;
   }
 
-  pendingCallSessionIdFor(ghostId: string, callId: string): string | null {
+  private livePendingCall(ghostId: string, callId: string): PendingCall | null {
     const entry = this.pending.get(callId);
     if (
       !entry ||
       entry.ghostId !== ghostId ||
-      !entry.sessionId ||
       entry.lifetime.signal.aborted ||
       entry.sourceSignal?.aborted ||
       !this.ownerScopeUsable(ghostId, entry.ownerScopeSnapshot)
     ) {
       return null;
     }
-    return entry.sessionId;
+    return entry;
+  }
+
+  hasPendingCallFor(ghostId: string, callId: string): boolean {
+    return this.livePendingCall(ghostId, callId) !== null;
+  }
+
+  pendingCallSessionIdFor(ghostId: string, callId: string): string | null {
+    return this.livePendingCall(ghostId, callId)?.sessionId ?? null;
   }
 
   pendingCallSessionIdsFor(ghostId: string): string[] {

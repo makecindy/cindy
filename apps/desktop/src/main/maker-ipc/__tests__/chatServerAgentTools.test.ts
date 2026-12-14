@@ -429,6 +429,11 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
         guard?.check?.();
         return api(`/conversations/${roomId}/messages`, 'POST', body, actorId);
       },
+      async postReaction(roomId, messageId, body, guard) {
+        if (guard?.prepare) await guard.prepare();
+        guard?.check?.();
+        return api(`/conversations/${roomId}/messages/${messageId}/reactions`, 'POST', body);
+      },
       changed,
       recentSnapshot: snapshotOf,
       quoteSnapshot: createChatGroupQuote(api, projection),
@@ -1311,5 +1316,64 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       independentReplies: true,
       content: [{ type: 'text', text: '内容'.repeat(8_000) }],
     });
+  });
+
+  it('propagates beforeWrite into postReaction so reaction retries recheck authorization before each POST attempt', async () => {
+    const h = createHarness();
+    let allowed = true;
+    let attempts = 0;
+    const beforeWrite = vi.fn(async () => {
+      if (!allowed) throw new Error('PERMISSION_DENIED');
+    });
+    const service = createChatServerAgentTools({
+      ensureReady: async () => undefined,
+      selfId: () => SELF_ID,
+      supportsMessageSearch: () => true,
+      caps: () => ({
+        independentReplies: true,
+        supportsMemberMentionAll: true,
+        supportsMentionAudiences: true,
+        supportsPersonalMentionHistory: true,
+      }),
+      api: async () => [] as never,
+      postMessage: async () => ({} as never),
+      async postReaction(_roomId, _messageId, _body, guard) {
+        await guard?.prepare?.();
+        guard?.check?.();
+        attempts += 1;
+        allowed = false;
+        await guard?.prepare?.();
+        guard?.check?.();
+        attempts += 1;
+        return {} as never;
+      },
+      changed: vi.fn(),
+      recentSnapshot: async () => ({
+        room: makeRoom(ROOM_ALPHA, 'Cindy 研发讨论'),
+        members: MEMBERS,
+        messages: [],
+        cursor: '12',
+      }),
+      quoteSnapshot: async () => ({} as never),
+      projection: {
+        memberName: m => m.displayName || m.name,
+        shownMessages: msgs => msgs,
+        isAssistant: m => m.kind === 'assistant',
+      },
+      ensureAssistantSessionsReady: async () => undefined,
+    });
+
+    await expect(
+      service.setReaction({
+        groupId: ROOM_ALPHA,
+        messageId: MSG_MAIN_USER,
+        emoji: '👍',
+        present: true,
+        beforeWrite,
+      }),
+    ).rejects.toThrow('PERMISSION_DENIED');
+    expect(beforeWrite).toHaveBeenCalledTimes(2);
+    expect(attempts).toBe(1);
+    expect(h.requests).toEqual([]);
   });
 });

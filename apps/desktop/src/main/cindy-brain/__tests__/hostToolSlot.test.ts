@@ -265,10 +265,11 @@ it('admits groups through installation approval, enforces explicit targets, bloc
   const ROOM_ID = '20000000-0000-4000-8000-000000000001';
   const MSG_ID = '30000000-0000-4000-8000-000000000001';
   const posted: Array<{ roomId: string; body: Record<string, unknown>; actorId?: string }> = [];
-  const pendingCalls = new Map<string, string>();
+  const pendingCalls = new Map<string, string | null>();
   const guestSessions = new Set<string>();
   let disableDuringRead = false;
   let disableBeforeWrite = false;
+  let disableBeforeReactionRetry = false;
   const room = {
     id: ROOM_ID,
     name: 'Tavern',
@@ -310,10 +311,6 @@ it('admits groups through installation approval, enforces explicit targets, bloc
       if (route.includes('/threads?')) return { threads: [{ replyCount: 1, lastReplySeq: '11', lastReplyAt: '2026-12-11T00:01:00Z', root: sampleMessage, latestReply: sampleMessage }], nextBefore: null };
       if (route.includes('/messages?')) return [sampleMessage];
       if (route.endsWith(`/messages/${MSG_ID}`)) return sampleMessage;
-      if (route.endsWith('/reactions')) {
-        posted.push({ roomId: ROOM_ID, body: { reaction: true } });
-        return { ok: true };
-      }
       return [];
     }) as never,
     postMessage: async (roomId, body, actorId, guard) => {
@@ -322,6 +319,17 @@ it('admits groups through installation approval, enforces explicit targets, bloc
       guard?.check?.();
       posted.push({ roomId, body, actorId });
       return { id: '30000000-0000-4000-8000-000000000099', seq: '12' } as never;
+    },
+    postReaction: async (roomId, _messageId, body, guard) => {
+      await guard?.prepare?.();
+      guard?.check?.();
+      if (disableBeforeReactionRetry) {
+        f.ghost.enabled = false;
+        await guard?.prepare?.();
+        guard?.check?.();
+      }
+      posted.push({ roomId, body: { ...body, reaction: true } });
+      return { ok: true } as never;
     },
     changed: () => undefined,
     recentSnapshot: async () => ({ room, members: [member], cursor: '10', messages: [sampleMessage] } as never),
@@ -358,8 +366,9 @@ it('admits groups through installation approval, enforces explicit targets, bloc
         plugin.caller.pluginId,
         plugin.callId,
         {
+          hasPendingCallFor: (id, cid) => id === 'dashboard' && pendingCalls.has(cid),
           pendingCallSessionIdFor: (id, cid) => (id === 'dashboard' ? (pendingCalls.get(cid) ?? null) : null),
-          pendingCallSessionIdsFor: (id) => (id === 'dashboard' ? [...pendingCalls.values()] : []),
+          pendingCallSessionIdsFor: (id) => (id === 'dashboard' ? [...pendingCalls.values()].filter((s): s is string => s !== null) : []),
         },
         sessionId => guestSessions.has(sessionId),
       );
@@ -435,10 +444,17 @@ it('admits groups through installation approval, enforces explicit targets, bloc
 
   pendingCalls.set('owner-call-1', 'owner-session');
   expect(payload(await invoke('list_groups', {}, { callId: 'owner-call-1' }))).toMatchObject({ ok: true, total: 1 });
+  pendingCalls.set('global-view-call-1', null);
+  expect(payload(await invoke('list_groups', {}, { callId: 'global-view-call-1' }))).toMatchObject({ ok: true, total: 1 });
+  expect(payload(await invoke('send_group_message', { group_id: ROOM_ID, text: 'from global view' }, { callId: 'global-view-call-1' }))).toMatchObject({
+    ok: true, group_id: ROOM_ID, author_actor_id: SELF_ID,
+  });
   expect(code(await invoke('list_groups', {}))).toBe('PERMISSION_DENIED');
+  pendingCalls.delete('global-view-call-1');
+  expect(code(await invoke('list_groups', {}, { callId: 'global-view-call-1' }))).toBe('PERMISSION_DENIED');
   pendingCalls.clear();
   guestSessions.clear();
-  expect(posted).toHaveLength(3);
+  expect(posted).toHaveLength(4);
 
   expect(isPluginHostToolSharedGuestCaller('dashboard', 'not-pending', null, () => false)).toBe(true);
   expect(isPluginHostToolSharedGuestCaller('dashboard', undefined, null, () => true)).toBe(false);
@@ -452,8 +468,14 @@ it('admits groups through installation approval, enforces explicit targets, bloc
 
   disableBeforeWrite = true;
   expect(code(await invoke('send_group_message', { group_id: ROOM_ID, text: 'revoked write' }))).toBe('PERMISSION_DENIED');
-  expect(posted).toHaveLength(3);
+  expect(posted).toHaveLength(4);
   disableBeforeWrite = false;
+  f.ghost.enabled = true;
+
+  disableBeforeReactionRetry = true;
+  expect(code(await invoke('set_group_reaction', { group_id: ROOM_ID, message_id: MSG_ID, emoji: '🔥', present: true }))).toBe('PERMISSION_DENIED');
+  expect(posted).toHaveLength(4);
+  disableBeforeReactionRetry = false;
   expect(code(await invoke('list_groups', {}))).toBe('PERMISSION_DENIED');
 
   f.ghost.enabled = true;

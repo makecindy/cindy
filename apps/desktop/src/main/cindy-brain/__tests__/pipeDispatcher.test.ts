@@ -1111,28 +1111,41 @@ describe('asynchronous sandbox delivery', () => {
     const p1 = h.dispatcher.callGhostTool({ ...CALL, sessionId: 'sess-1', signal: activeAbort.signal });
     const p2 = h.dispatcher.callGhostTool({ ...CALL, sessionId: 'sess-2', signal: cancelledAbort.signal });
     const p3 = h.dispatcher.callGhostTool({ ...CALL, sessionId: 'sess-1' });
+    const p4 = h.dispatcher.callGhostTool({ ...CALL });
     await Promise.resolve();
 
     expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual(['sess-1', 'sess-2']);
     expect(h.dispatcher.pendingCallSessionIdsFor('other')).toEqual([]);
+    expect(h.dispatcher.hasPendingCallFor('art', sent[0]!)).toBe(true);
+    expect(h.dispatcher.hasPendingCallFor('art', sent[1]!)).toBe(true);
+    expect(h.dispatcher.hasPendingCallFor('art', sent[3]!)).toBe(true);
+    expect(h.dispatcher.hasPendingCallFor('other', sent[0]!)).toBe(false);
+    expect(h.dispatcher.hasPendingCallFor('other', sent[3]!)).toBe(false);
+    expect(h.dispatcher.hasPendingCallFor('art', 'forged-call-id')).toBe(false);
     expect(h.dispatcher.pendingCallSessionIdFor('art', sent[0]!)).toBe('sess-1');
     expect(h.dispatcher.pendingCallSessionIdFor('art', sent[1]!)).toBe('sess-2');
+    expect(h.dispatcher.pendingCallSessionIdFor('art', sent[3]!)).toBeNull();
     expect(h.dispatcher.pendingCallSessionIdFor('other', sent[0]!)).toBeNull();
 
     cancelledAbort.abort();
     expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual(['sess-1']);
+    expect(h.dispatcher.hasPendingCallFor('art', sent[1]!)).toBe(false);
     expect(h.dispatcher.pendingCallSessionIdFor('art', sent[1]!)).toBeNull();
 
     ownerCurrent = false;
     expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual([]);
+    expect(h.dispatcher.hasPendingCallFor('art', sent[0]!)).toBe(false);
+    expect(h.dispatcher.hasPendingCallFor('art', sent[3]!)).toBe(false);
     expect(h.dispatcher.pendingCallSessionIdFor('art', sent[0]!)).toBeNull();
 
     ownerCurrent = true;
     for (const callId of sent) {
       h.dispatcher.handleToolResult('art', { callId, ok: true, result: 'ok' });
     }
-    await Promise.all([p1, p2, p3]);
+    await Promise.all([p1, p2, p3, p4]);
     expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual([]);
+    expect(h.dispatcher.hasPendingCallFor('art', sent[0]!)).toBe(false);
+    expect(h.dispatcher.hasPendingCallFor('art', sent[3]!)).toBe(false);
     expect(h.dispatcher.pendingCallSessionIdFor('art', sent[0]!)).toBeNull();
   });
 });

@@ -907,6 +907,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     api: agentRequest,
     postMessage: (roomId, body, actorId, guard) =>
       agentRequest(`/conversations/${roomId}/messages`, 'POST', body, actorId, guard),
+    postReaction: (roomId, messageId, body, guard) =>
+      agentRequest(`/conversations/${roomId}/messages/${messageId}/reactions`, 'POST', body, undefined, guard),
     changed: emitChanged,
     isHiddenRoom: roomId => personalList.hidden(roomId),
     recentSnapshot: id => validatedSnapshot(agentRequest, id),

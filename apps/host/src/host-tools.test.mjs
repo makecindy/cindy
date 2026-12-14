@@ -636,8 +636,9 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
     confirmations,
     groupChat: groupService,
     getPluginPendingCallLookup: () => ({
+      hasPendingCallFor: (id, cid) => id === 'tavern' && pendingCalls.has(cid),
       pendingCallSessionIdFor: (id, cid) => (id === 'tavern' ? (pendingCalls.get(cid) ?? null) : null),
-      pendingCallSessionIdsFor: id => (id === 'tavern' ? [...pendingCalls.values()] : []),
+      pendingCallSessionIdsFor: id => (id === 'tavern' ? [...pendingCalls.values()].filter(s => s !== null) : []),
     }),
     t: key => key,
   });
@@ -685,12 +686,17 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
 
       pendingCalls.set('owner-call-1', 'owner-session');
       assert.equal(body(await call('list_groups', {}, { callId: 'owner-call-1' })).ok, true);
+      pendingCalls.set('global-view-call-1', null);
+      assert.equal(body(await call('list_groups', {}, { callId: 'global-view-call-1' })).ok, true);
+      assert.equal(body(await call('send_group_message', { group_id: ROOM_ID, text: 'from global view' }, { callId: 'global-view-call-1' })).ok, true);
       assert.equal(body(await call('list_groups')).errorCode, 'PERMISSION_DENIED');
+      pendingCalls.delete('global-view-call-1');
+      assert.equal(body(await call('list_groups', {}, { callId: 'global-view-call-1' })).errorCode, 'PERMISSION_DENIED');
     } finally {
       releaseGuestTurn();
     }
     pendingCalls.clear();
-    assert.equal(writes.length, 1);
+    assert.equal(writes.length, 2);
 
     ghost.enabled = false;
     assert.equal(body(await call('list_groups')).errorCode, 'PERMISSION_DENIED');
