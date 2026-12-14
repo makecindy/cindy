@@ -242,3 +242,28 @@ it('skips listDevices and avoids showing Retry when Device Link is stopped', asy
   expect(h.list).not.toHaveBeenCalled();
   expect(screen.queryByRole('menuitem', { name: 'taskMove.retry' })).toBeNull();
 });
+
+it('keeps the other-computers section with a remote-agent explanation while same-machine project move stays usable', async () => {
+  await mount({ ...session, agentDeviceId: 'B' });
+  expect(screen.getByText('taskMove.otherComputers')).toBeTruthy();
+  expect(screen.getByText('taskMove.remoteAgentUnavailable')).toBeTruthy();
+  expect(h.list).not.toHaveBeenCalled();
+  expect(screen.queryByRole('menuitem', { name: /to:B/ })).toBeNull();
+  expect(screen.queryByRole('menuitem', { name: /to:local/ })).toBeNull();
+
+  fireEvent.click(screen.getByRole('menuitem', { name: /another/ }));
+  await waitFor(() =>
+    expect(h.request).toHaveBeenCalledWith('A', {
+      action: 'move-project',
+      sessionId: 'task',
+      workingDir: '/source/another',
+    }),
+  );
+});
+
+it('does not show the remote-agent hint when the task is otherwise ineligible for moving to another computer', async () => {
+  await mount({ ...session, agentDeviceId: 'B', orcaRole: 'worker' });
+  expect(screen.queryByText('taskMove.otherComputers')).toBeNull();
+  expect(screen.queryByText('taskMove.remoteAgentUnavailable')).toBeNull();
+  expect(h.list).not.toHaveBeenCalled();
+});

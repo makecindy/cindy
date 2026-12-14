@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { feishuPermissionGuidance, PersonalFeishuCardPermissionError, ScheduledFeishuGroupPermissionError } from '@cindy/maker-shared/feishu-card-setup';
+import {
+  feishuPermissionGuidance,
+  PersonalFeishuCardPermissionError,
+  RepeatedScheduledFeishuPermissionError,
+  ScheduledFeishuGroupPermissionError,
+} from '@cindy/maker-shared/feishu-card-setup';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 const label = z.union([z.string().max(16000), z.object({ text: z.string().max(16000), i18n: z.record(z.string(), z.string()) })]);
@@ -23,6 +28,9 @@ const input = z.strictObject({
 });
 export type FeishuCardToolInput = z.infer<typeof input>;
 function cardErrorMessage(code: string, op: FeishuCardToolInput['op'], error: unknown) {
+  if (error instanceof RepeatedScheduledFeishuPermissionError) {
+    return op === 'create' ? '卡片没有发出。请用文字完成这次回复。' : '本次卡片操作未执行。请用文字补充最新结果。';
+  }
   if (error instanceof ScheduledFeishuGroupPermissionError) {
     const outcome = op === 'create' ? '卡片没有发出。' : '本次卡片操作未执行。';
     const guidance = feishuPermissionGuidance(error.service, error.appId, error.permissions, 'group-membership');

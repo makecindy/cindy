@@ -269,7 +269,11 @@ export const MentionChipNode = Node.create<Record<string, never>, Record<string,
   },
 
   addNodeView() {
-    return ReactNodeViewRenderer(MentionChipNodeView);
+    const renderReactNodeView = ReactNodeViewRenderer(MentionChipNodeView);
+    return (props) =>
+      'contentComponent' in props.editor && props.editor.contentComponent
+        ? renderReactNodeView(props)
+        : ({} as ReturnType<typeof renderReactNodeView>);
   },
 });
 

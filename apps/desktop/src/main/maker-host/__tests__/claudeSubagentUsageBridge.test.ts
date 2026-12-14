@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Buffer } from 'node:buffer';
+import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '@cindy/maker-core/tool-lifecycle';
 import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue.js';
 import { UsageTracker } from '../../../../../../packages/maker-core/src/agents/shared/usage-tracker.js';
 import { translateSdkMessage, newRuntimeState, type TurnState } from '../../../../../../packages/maker-core/src/agents/claude-code/translator.js';
@@ -512,6 +513,15 @@ it.each([
     for await (const event of queue) {
       if (event.type !== 'done') continue;
       const done = event.data as { usageSegments?: unknown; usageSegmentsComplete?: boolean };
+      if (!cache && ['proxy', 'sdk-and-proxy', 'sdk-only-total', 'sdk-only-total-mismatch'].includes(mode)) {
+        const raw = done.usageSegments as Array<{ model: string; [MODEL_REQUEST_SOURCE]?: unknown; [MODEL_SUBAGENT_USAGE]?: unknown }>;
+        const children = raw.filter(row => row.model === model);
+        expect(children).toHaveLength(1);
+        expect(children[0]![MODEL_REQUEST_SOURCE]).toEqual({ agent: 'claude-code', messageId: 'msg-child' });
+        expect(children[0]![MODEL_SUBAGENT_USAGE]).toEqual({
+          childId: 'tool-a', includedInTurnTotal: mode === 'sdk-only-total-mismatch' ? undefined : mode !== 'sdk-only-total',
+        });
+      }
       segments = normalizeTurnUsageSegments(done.usageSegments);
       complete = done.usageSegmentsComplete === true;
     }

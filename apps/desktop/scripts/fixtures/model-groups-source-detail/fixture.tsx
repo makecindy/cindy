@@ -239,7 +239,7 @@ async function inspectTurnRouting(cause: 'disabled' | 'unavailable' | 'ready') {
   }, 'fixture-credits-task', { ...current, source: 'user' }, { forceCurrentUnavailable: cause !== 'disabled' });
 }
 
-function buildInitialConfig(weighted: boolean, mixedTier: boolean, creditsDemo: boolean, coverage: boolean): ModelGroupsConfig {
+function buildInitialConfig(weighted: boolean, mixedTier: boolean, creditsDemo: boolean, coverage: boolean, disabledShare: boolean): ModelGroupsConfig {
   const strategy = weighted ? 'weighted' : 'expiring';
   const route: ModelGroupSourceRoute = {
     id: 'auto:openai',
@@ -251,7 +251,7 @@ function buildInitialConfig(weighted: boolean, mixedTier: boolean, creditsDemo: 
       { providerId: 'openai', accountId: 'second', ...(weighted ? { off: true } : {}), ...(creditsDemo ? { allowCredits: true } : {}) },
       ...(coverage ? coverageSources : []),
       { providerId: 'byok-1', ...(weighted ? { weight: 2 } : {}), ...(creditsDemo ? { off: true } : {}) },
-      { providerId: 'openai', agentDeviceId: 'share:alex', ...(creditsDemo ? { off: true } : {}) },
+      { providerId: 'openai', agentDeviceId: 'share:alex', ...(creditsDemo || disabledShare ? { off: true } : {}) },
       ...(mixedTier ? [{ providerId: 'mixed-kimi' }] : []),
     ],
   };
@@ -276,12 +276,12 @@ function buildInitialConfig(weighted: boolean, mixedTier: boolean, creditsDemo: 
   };
 }
 
-function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo, coverage }: {
-  weighted: boolean; mixedTier: boolean; showTasks: boolean; creditsDemo: boolean; coverage: boolean;
+function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo, coverage, disabledShare }: {
+  weighted: boolean; mixedTier: boolean; showTasks: boolean; creditsDemo: boolean; coverage: boolean; disabledShare: boolean;
 }) {
-  const [config, setConfig] = useState<ModelGroupsConfig>(() => buildInitialConfig(weighted, mixedTier, creditsDemo, coverage));
+  const [config, setConfig] = useState<ModelGroupsConfig>(() => buildInitialConfig(weighted, mixedTier, creditsDemo, coverage, disabledShare));
   const { options, localProvidersLoaded } = useSourceOptions();
-  const route = config.sourceRoutes?.[0] ?? buildInitialConfig(weighted, mixedTier, creditsDemo, coverage).sourceRoutes![0];
+  const route = config.sourceRoutes?.[0] ?? buildInitialConfig(weighted, mixedTier, creditsDemo, coverage, disabledShare).sourceRoutes![0];
   const [persisted, setPersisted] = useState<ModelGroupsConfig | null>(null);
   useEffect(() => {
     if (creditsDemo && creditsPersistence) void creditsPersistence.read().then(setPersisted);
@@ -344,6 +344,25 @@ void mountPage({
         localGroups: { [groupProvider.id]: groupConfig },
       });
     }
+    const disabledShare = ctx.data.mode === 'next-turn-source-changes';
+    const shareTask = fixtureSessions[1]!;
+    const localTask = fixtureSessions[0]!;
+    const effective = (providerId: string, agentDeviceId: string | null) => ({
+      agentKind: 'codex' as const, model: shareTask.model, providerId, agentDeviceId, effort: null, fastMode: false,
+    });
+    const settledRows = () => sessionStorage.getItem('next-turn-source-changes') === 'settled' ? [
+      { ...shareTask, runtimeEffective: effective('byok-1', null) },
+      { ...localTask, runtimeEffective: effective('openai', 'share:alex') },
+    ] : [shareTask, localTask];
+    if (disabledShare) Object.assign(window, {
+      markSourceTransfer: () => sessionsStore.patchLocal(shareTask.id, { runtimePending: {
+        generation: 1, source: 'agent', profile: effective('byok-1', null),
+      } }),
+      settleSourceTransfers: () => {
+        sessionStorage.setItem('next-turn-source-changes', 'settled');
+        for (const row of settledRows()) sessionsStore.patchLocal(row.id, { runtimeEffective: row.runtimeEffective, runtimePending: null });
+      },
+    });
     firstAccountHasQuota = ctx.data.firstAccountHasQuota === true;
     if (creditsDemo) Object.assign(window, { inspectCreditsRouting, inspectTurnRouting });
     const usage = (balance: string, usedPercent = 100) => ({
@@ -399,15 +418,16 @@ void mountPage({
       ],
     });
     return {
-      ...(coverage || ctx.data.mode === 'source-tasks' || ctx.data.mode === 'source-task-model-filter'
+      ...(coverage || ctx.data.mode === 'source-tasks' || ctx.data.mode === 'source-task-model-filter' || disabledShare
         ? { localDb: { sessions: { list: async () => coverage ? coverageSessions
-          : ctx.data.mode === 'source-task-model-filter' ? modelFilterSessions : fixtureSessions } } }
+          : ctx.data.mode === 'source-task-model-filter' ? modelFilterSessions : disabledShare ? settledRows() : fixtureSessions } } }
         : {}),
       subscriptionAccounts: {
         command: async () => pool,
         onChanged: () => () => undefined,
       },
       modelGroups: {
+        ...(disabledShare ? { get: async () => buildInitialConfig(false, false, false, false, true) } : {}),
         resolve: async () => {
           if (!creditsDemo || !creditsRoute) return resolveResult();
           const facts = creditsRoute.candidates.map(demoCandidateFacts);
@@ -423,5 +443,6 @@ void mountPage({
     };
   },
   render: (ctx) => <SourceDetailDemo weighted={ctx.data.mode === 'weighted'} mixedTier={ctx.data.mode === 'mixed-tier'}
-    showTasks={ctx.data.mode === 'source-tasks' || ctx.data.mode === 'source-task-model-filter'} creditsDemo={ctx.data.mode === 'credits'} coverage={ctx.data.mode === 'source-coverage'} />,
+    showTasks={ctx.data.mode === 'source-tasks' || ctx.data.mode === 'source-task-model-filter' || ctx.data.mode === 'next-turn-source-changes'}
+    creditsDemo={ctx.data.mode === 'credits'} coverage={ctx.data.mode === 'source-coverage'} disabledShare={ctx.data.mode === 'next-turn-source-changes'} />,
 });
