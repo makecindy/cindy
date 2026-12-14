@@ -1258,7 +1258,7 @@ function ExpandedView({
           );
           if (!done && isDataOwnerGenerationCurrent(owner)) {
             pendingRunNowIdsRef.current.delete(scheduleId);
-            binding.accept(runId);
+            if (binding.accept(runId) === 'finished') cleanup();
           }
         } catch (e) {
           cleanup();

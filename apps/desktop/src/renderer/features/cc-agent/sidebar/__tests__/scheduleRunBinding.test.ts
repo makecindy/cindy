@@ -10,7 +10,7 @@ describe('sidebar schedule run binding', () => {
     binding.onEvent({ type: 'session-bound', scheduleId: 'schedule-1', runId: 'timed-run', sessionId: 'timed-session' });
     expect(openSession).not.toHaveBeenCalled();
 
-    binding.accept('manual-run');
+    expect(binding.accept('manual-run')).toBe('waiting-for-session');
     binding.onEvent({ type: 'session-bound', scheduleId: 'schedule-1', runId: 'manual-run', sessionId: 'manual-session' });
     expect(openSession).toHaveBeenCalledExactlyOnceWith('manual-session');
   });
@@ -35,6 +35,15 @@ describe('sidebar schedule run binding', () => {
     binding.onEvent({ type: 'session-bound', scheduleId: 'schedule-1', runId: 'legacy-run', sessionId: 'legacy-session' });
     expect(onLegacyFired).toHaveBeenCalledTimes(1);
     expect(openSession).toHaveBeenCalledExactlyOnceWith('legacy-session');
+  });
+
+  it('ends legacy navigation on completion even when no session was bound', () => {
+    const openSession = vi.fn();
+    const binding = createScheduleRunBinding('schedule-1', openSession, vi.fn());
+    binding.enableLegacyEvents();
+    binding.onEvent({ type: 'fired', scheduleId: 'schedule-1', runId: 'legacy-run' });
+    expect(binding.accept('legacy-run')).toBe('finished');
+    expect(openSession).not.toHaveBeenCalled();
   });
 
   it('uses the legacy write only when the Host reports the new entry is unsupported', async () => {

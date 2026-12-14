@@ -30,11 +30,14 @@ export function createScheduleRunBinding(
       legacyEvents = true;
       sessionsBeforeReceipt.clear();
     },
-    accept(runId: string) {
+    accept(runId: string): 'finished' | 'waiting-for-session' {
+      if (legacyEvents) return 'finished';
       acceptedRunId = runId;
       const sessionId = sessionsBeforeReceipt.get(runId);
       sessionsBeforeReceipt.clear();
-      if (sessionId) openSession(sessionId);
+      if (!sessionId) return 'waiting-for-session';
+      openSession(sessionId);
+      return 'finished';
     },
     onEvent(event: SchedulerEvent) {
       if (!('scheduleId' in event) || event.scheduleId !== scheduleId) return;
