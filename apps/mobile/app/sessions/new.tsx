@@ -15,6 +15,7 @@ import { ProjectPickerIcon } from '@/session/ProjectPickerIcon';
 import { playHaptic } from '@/platform/haptics';
 import { TaskArchiveUndoSlot } from '@/session/TaskArchiveUndoNotice';
 import { useComposerDragOpen } from '@/session/useComposerDragOpen';
+import { ChatSnowcap, ChatSnowfall } from '@/session/ChatSnow';
 import { ResizableComposerInputRow } from '@/session/ResizableComposerInputRow';
 import { Alert, type ViewInstance, type TextInputInstance, type ScrollViewInstance } from 'react-native';
 import { useBotGroupRemoteMedia } from "@/session/useBotGroupRemoteMedia";
@@ -205,7 +206,8 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ScreenBackButton } from '@/components/MobilePrimitives';
 import { PaperPlaneIcon } from '@/components/PaperPlaneIcon';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkNewSessionState } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import type {
   MobileAtResourceItem,
   MobileSlashCommand,
@@ -389,7 +391,7 @@ import {
 import {
   remoteSessionStore,
   useRemoteNewMakerWorktreeBranchPreference,
-  useRemoteSessions,
+  useRemoteDeviceWorkspaceSessions,
 } from '@/session/remoteSessionStore';
 import { buildSessionComposerLayout } from '@/session/sessionComposerLayout';
 import { keyboardAvoidingBehaviorForPlatform } from '@/session/mobileNativeShellLayout';
@@ -696,24 +698,27 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     getSelfHostedRelayRouteGeneration,
     getSelfHostedRelayRouteGeneration,
   );
+  const [selectedDeviceId, setSelectedDeviceId] = useState(routeDeviceId);
+  const [selectedDeviceName, setSelectedDeviceName] = useState(routeDeviceName);
   const {
     getConnectionEpoch,
-    getDevicePresenceEpoch,
     getPresenceAvailability,
-    getPresenceSnapshots,
     invoke,
     openLink,
     holdBackgroundConnection,
     subscribe,
     unsubscribe,
     onAgentsChanged,
+  } = useDeviceLinkActions();
+  const {
     status: deviceLinkStatus,
     connectionEpoch,
-    presenceVersion,
-    availabilityVersion,
+    deviceConnectionEpoch,
+    deviceAvailable,
+    devicePresenceEpoch: worktreePresenceEpoch,
     rosterVersion,
-    lastPresenceBatch,
-  } = useDeviceLink();
+    presenceSnapshots: livePresenceSnapshots,
+  } = useDeviceLinkNewSessionState(selectedDeviceId);
   const revokedDevices = useRevokedDevices();
   const deviceLinkStatusRef = useRef(deviceLinkStatus);
   deviceLinkStatusRef.current = deviceLinkStatus;
@@ -727,17 +732,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
   const routeDeviceExplicit = !!routeDeviceId
     && (readRouteString(params.deviceExplicit) === '1' || !!initialWorkingDir || routeDeviceOptions.length <= 1);
-  const [selectedDeviceId, setSelectedDeviceId] = useState(routeDeviceId);
-  const [selectedDeviceName, setSelectedDeviceName] = useState(routeDeviceName);
   const deviceOptions = useMemo(
     () => {
-      void presenceVersion;
-      void availabilityVersion;
       void rosterVersion;
-      void lastPresenceBatch;
       return mergeLiveNewSessionDeviceOptions({
         routeOptions: routeDeviceOptions,
-        presenceSnapshots: getPresenceSnapshots?.() ?? [],
+        presenceSnapshots: livePresenceSnapshots,
         revokedDeviceIds: revokedDevices,
         selfDeviceId: auth.deviceId,
         pinnedDeviceIds: selectedDeviceId ? [selectedDeviceId] : (routeDeviceId ? [routeDeviceId] : []),
@@ -745,10 +745,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     },
     [
       auth.deviceId,
-      availabilityVersion,
-      getPresenceSnapshots,
-      lastPresenceBatch,
-      presenceVersion,
+      livePresenceSnapshots,
       revokedDevices,
       rosterVersion,
       routeDeviceId,
@@ -799,16 +796,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
   const selectedDeviceLabel = selectedDeviceId ? deviceDisplayName(selectedDeviceId, selectedDeviceOption?.name || selectedDeviceName, deviceOptions) : t('session.new.selectDevice');
   const maker = useMobileMakerTransport(selectedDeviceId);
-  const sessions = useRemoteSessions();
+  const workspaceSessions = useRemoteDeviceWorkspaceSessions(selectedDeviceId);
   const projectAliases = useRemoteProjectAliases([selectedDeviceId]);
   const projectInfoSnapshots = useProjectInfoSnapshots();
   const projectInfo = projectInfoSnapshots.get(selectedDeviceId);
   useSyncExternalStore(subscribeColdStart, getColdStartRevision, getColdStartRevision);
   const cachedWorkspaces = getColdStartValue('directories', selectedDeviceId);
-  const deviceAvailable = getPresenceAvailability(selectedDeviceId);
-  const deviceConnectionEpoch = selectedDeviceId
-    ? (getConnectionEpoch?.(selectedDeviceId) ?? connectionEpoch)
-    : connectionEpoch;
   const registeredProjects = useRegisteredProjects(
     selectedDeviceId,
     invoke,
@@ -817,13 +810,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
   const projectOptions = useMemo(
     () => buildNewSessionProjectOptions({
-      sessions: sessions.filter((session) => session.deviceLinkDeviceId === selectedDeviceId && !session.cacheSeeded),
+      sessions: workspaceSessions,
       deviceId: selectedDeviceId,
       projectAliases,
       registered: registeredProjects.rows,
       cached: cachedWorkspaces ?? undefined,
     }),
-    [selectedDeviceId, sessions, projectAliases, registeredProjects.rows, cachedWorkspaces],
+    [selectedDeviceId, workspaceSessions, projectAliases, registeredProjects.rows, cachedWorkspaces],
   );
   const recentWorkspaces = useMemo(
     () => mergeRecentWorkspaceOptions({
@@ -1994,9 +1987,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const WorkspaceIcon = draft.workspaceKind === 'dialogue' ? MessageCircle : Folder;
   const agentLabel = mobileAgentLabel(draft.agentKind);
   const worktreeConnectionEpoch = deviceConnectionEpoch;
-  const worktreePresenceEpoch = selectedDeviceId
-    ? (getDevicePresenceEpoch?.(selectedDeviceId) ?? presenceVersion)
-    : presenceVersion;
   const worktreeTarget = {
     deviceId: selectedDeviceId ?? '',
     workingDir: draft.workspaceKind === 'project' ? draft.workingDir.trim() : '',
@@ -2298,6 +2288,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
 
   const patchDraft = useCallback((patch: Partial<NewSessionDraft>) => {
+    const previousFirstMessage = firstMessageRef.current;
     patchNewSessionDraft(
       {
         firstMessageRef,
@@ -2309,7 +2300,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       },
       patch,
     );
-    if (patch.firstMessage !== undefined) {
+    if (patch.firstMessage !== undefined && firstMessageRef.current !== previousFirstMessage) {
       syncedComposerDraftRef.current?.syncText(firstMessageRef.current);
     }
   }, [editRecoveredDraft, firstMessageStore]);
@@ -2353,6 +2344,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   }, [patchDraft, setFirstMessageSelection]);
 
   const setFirstMessageDraft = useCallback((next: SetStateAction<string>) => {
+    const previousFirstMessage = firstMessageRef.current;
     setNewSessionFirstMessage(
       {
         firstMessageRef,
@@ -2364,7 +2356,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       },
       next,
     );
-    syncedComposerDraftRef.current?.syncText(firstMessageRef.current);
+    if (firstMessageRef.current !== previousFirstMessage) {
+      syncedComposerDraftRef.current?.syncText(firstMessageRef.current);
+    }
   }, [editRecoveredDraft, firstMessageStore]);
 
   const cancelVoiceForDeviceSwitch = useCallback(() => {
@@ -6695,6 +6689,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     <SafeAreaView edges={paneLayout.persistent
       ? composerDock.enabled ? ['top'] : ['top', 'bottom']
           : composerDock.enabled ? ['left', 'right'] : simpleScreenSafeAreaEdges()} style={styles.safeArea} testID="newSession.screen">
+      <ChatSnowfall />
       {Platform.OS === 'ios' && paneLayout.persistent ? (
         <SystemNavigationBack label={t('shared.back')} onPress={handleBack} />
       ) : Platform.OS === 'ios' ? (
@@ -7944,7 +7939,7 @@ interface NewSessionComposerPaletteProps {
   contextSheetOpen: boolean;
   creating: boolean;
   maker: ReturnType<typeof useMobileMakerTransport>;
-  openLink: ReturnType<typeof useDeviceLink>['openLink'];
+  openLink: ReturnType<typeof useDeviceLinkActions>['openLink'];
   pendingGoalSkillRef: RefObject<string | null>;
   onSlashCommandsChange: (commands: MobileSlashCommand[]) => void;
   selectComposerPlugin: (plugin: ComposerPlugin, roster: ComposerPlugin[]) => void;
@@ -8744,6 +8739,7 @@ function NewSessionComposerInput({
           voicePlacement={composerVoicePlacement}
           floatingVoiceButton={voiceUiAvailable ? renderComposerVoiceButton : undefined}
         />
+        <ChatSnowcap />
       </View>
     </>
   );

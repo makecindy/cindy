@@ -1,6 +1,10 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createFeishuIM } from '@cindy/im';
+import { createHostFeishuRegistrationSource } from './agent/im-personal-sources.js';
+import { hostOutbound } from './outbound.mjs';
 import path from 'node:path';
 import type { ImControlScope } from './im-control.js';
-import { createPersonalFeishuTransport } from '../../desktop/src/main/im/feishu/personalTransport.js';
+import type { createPersonalFeishuTransport } from '../../desktop/src/main/im/feishu/personalTransport.js';
 import { dataOwnerStorageKey } from '../../desktop/src/main/appSessionState.js';
 import { createOwnerScopedImSecretStore } from '../../desktop/src/main/im/ownerScopedSecretStore.js';
 import { createSerializedConnectionLifecycle } from '../../desktop/src/main/im/connectionLifecycle.js';
@@ -60,16 +64,35 @@ export function createHostFeishu(ports: HostFeishuPorts) {
       fatal: () => scoped.error('Feishu transport failure'),
     };
   };
+  type Run = { check(): void; status(payload: unknown): void };
+  const runs = new AsyncLocalStorage<Run>();
+  const registration = createHostFeishuRegistrationSource();
   const host: ImHost = {
     secrets,
-    ipc: { throwIpcError, handle() {}, broadcast() {} },
+    ipc: { throwIpcError, handle: registration.handle, broadcast(channel, payload) {
+      const run = runs.getStore();
+      if (!run || channel !== 'feishuBot:registration-status') return;
+      try { run.check(); } catch { return; }
+      run.status(payload);
+    } },
     paths: { feishuMediaDir: path.join(ports.profileDir, 'cc-agent', 'feishu-media') },
     media: ports.media,
     files: ports.files,
-    async httpPostForm() { throw new Error('Feishu app registration is unavailable in Host'); },
+    async httpPostForm(url, form) {
+      const run = runs.getStore();
+      if (!run) throwIpcError('PRECONDITION_FAILED', 'No active Feishu registration');
+      run.check();
+      const { response, release } = await hostOutbound.guardedOutboundFetch(url,
+        { method: 'POST', body: form, redirect: 'error' }, run.check, undefined, run.check);
+      try {
+        const body: unknown = await response.json();
+        run.check();
+        return { status: response.status, body };
+      } finally { await release(); }
+    },
     createLogger: safeLog,
   };
-  const im = (ports.createIm ?? createPersonalFeishuTransport)(host, {
+  const im = (ports.createIm ?? ((h, opts) => createFeishuIM(h, { ...opts, ipc: true, registerAsDefault: false, redactRestErrors: true })))(host, {
     shouldAnnounceLifecycle: () => ports.isCurrent(),
     resultOnlyReplies: () => ports.isCurrent() && personalFeishuReply()?.progressCard === false,
     reactionsEnabled: () => ports.isCurrent() && personalFeishuReply()?.reactions !== false,
@@ -87,14 +110,19 @@ export function createHostFeishu(ports: HostFeishuPorts) {
     stopConnection: () => im.pause(),
     onStartError: () => log.warn('Feishu connection could not start'),
   });
-  const assertCurrent = () => {
+  const assertOwner = () => {
     if (!ports.isCurrent()) throwIpcError('NOT_FOUND', 'Account changed');
+  };
+  const assertCurrent = () => {
+    assertOwner();
     ports.assertWritable();
   };
-  const mutate = <T>(action: () => Promise<T>) => lifecycle.runWhileStarted(async () => {
+  const mutate = <T>(action: () => Promise<T>, assertDelivery?: () => void) => lifecycle.runWhileStarted(async () => {
     assertCurrent();
     const result = await action();
-    assertCurrent();
+    assertOwner();
+    if (assertDelivery) assertDelivery();
+    else ports.assertWritable();
     return result;
   });
   const project = (nativeClient = false) => {
@@ -113,6 +141,45 @@ export function createHostFeishu(ports: HostFeishuPorts) {
   };
   return {
     isConnected: () => available() && im.getStatus().kind === 'connected',
+    regionalRegistration(check: () => void, status: Run['status']) {
+      check();
+      im.registerIpc();
+      const invoke = registration.registration();
+      if (!invoke) throwIpcError('PRECONDITION_FAILED', 'Feishu registration is unavailable');
+      return (channel: Parameters<typeof invoke>[0], payload: unknown) => lifecycle.runWhileStarted(async () => {
+        check();
+        const input = payload as { service?: unknown; runId?: unknown; assertWritable?: () => void } | null;
+        const validate = () => { check(); input?.assertWritable?.(); };
+        validate();
+        const result = await runs.run({ check: validate, status }, () =>
+          invoke(channel, { service: input?.service, runId: input?.runId, assertWritable: validate }));
+        check();
+        return result;
+      });
+    },
+    personalFeishuIm(check: () => void) {
+      check();
+      return {
+        getStatus() { check(); return im.getStatus(); },
+        getOwnerOpenId() { check(); return im.getOwnerOpenId(); },
+        getBotAppId() { check(); return im.getBotAppId(); },
+      };
+    },
+    regionalPersonal(check: () => void, busy: () => boolean) {
+      check();
+      const run = (action: () => Promise<unknown>) => lifecycle.runWhileStarted(async () => {
+        check();
+        await action();
+        check();
+      });
+      return {
+        identity() { check(); return im.getBotAppId() ?? readStatusSecret('feishu_bot_app_id'); },
+        isBusy() { check(); return busy(); },
+        stop: () => run(() => im.pause()),
+        start: () => run(() => im.reconnect(check)),
+        clear: () => run(() => im.clearCredentials(check)),
+      };
+    },
     start: () => lifecycle.start(),
     pause: () => lifecycle.stop(),
     async close() {
@@ -158,7 +225,7 @@ export function createHostFeishu(ports: HostFeishuPorts) {
             throwIpcError('INVALID_PARAMS', 'Unknown Feishu operation');
         }
         return project();
-      });
+      }, input.action === 'connect' || input.action === 'reconnect' ? scope?.assertDelivery : undefined);
     },
   };
 }

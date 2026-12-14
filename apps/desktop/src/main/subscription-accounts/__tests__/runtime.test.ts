@@ -393,6 +393,7 @@ import {
   readSubscriptionAccountBlocked,
   disconnectSubscriptionPool,
   readSubscriptionPoolUsage,
+  readSubscriptionPoolResetAt,
   readSubscriptionPoolModelAvailability,
   readSubscriptionPoolScheduling,
   readSubscriptionAccountCreditsAvailable,
@@ -906,6 +907,7 @@ it.each(['subscription-to-key', 'subscription-to-key-overload', 'subscription-to
     switchAgentLocation: async () => { throw new Error('Pool recovery must not change computers'); },
   });
   const coordinator = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent: async (...args) => (await tx.sendToAgentAccepted(...args)).outcome, steerToAgent: async () => {}, abortSession: async () => {},
     touchUserSend: async () => {}, createUserMessage: vi.fn(), isTurnRunning: () => live?.isTurnRunning() ?? false, hasPendingInteraction: () => false,
     getAgentKind: () => 'codex', getSdkSessionId: async () => row.sdkSessionId ?? undefined, getTurnGeneration: () => live?.getTurnGeneration() ?? null,
@@ -1417,6 +1419,7 @@ it.skipIf(process.env.CINDY_VERIFY_POOL_LOOPBACK !== '1').each([
     readScheduledPermissions: async () => ({ permissionMode: 'bypassPermissions', planModeEnabled: false }),
   });
   const coordinator = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent: async (...args) => (await tx.sendToAgentAccepted(...args)).outcome,
     steerToAgent: async () => {}, abortSession: async () => {}, touchUserSend: async () => {}, createUserMessage: vi.fn(),
     isTurnRunning: () => live?.isTurnRunning() ?? false, hasPendingInteraction: () => false,
@@ -1686,7 +1689,7 @@ describe('accepted subscription route handoff before queued dispatch', () => {
         },
       });
       const send = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome);
-      const coordinator = new AgentInputCoordinator({ sendToAgent: send, steerToAgent: async () => {},
+      const coordinator = new AgentInputCoordinator({ sendToAgent: send, steerToAgent: async () => {}, closeSessionForRebuild: async () => {},
         abortSession: async () => {}, touchUserSend: async () => {},
         createUserMessage: async () => { throw new Error('The send transaction owns user persistence'); },
         isTurnRunning: () => live?.isTurnRunning() ?? false, hasPendingInteraction: () => false,
@@ -7150,6 +7153,97 @@ describe('native account assignment on the executing computer', () => {
     const quota = await readSubscriptionPoolUsage('anthropic');
     expect(quota?.claudeUsage?.scoped?.[0]?.utilization).toBe(20);
   });
+  it('publishes and resolves the earliest reset across an exhausted Claude pool', async () => {
+    h.pools.anthropic!.strategy = 'order';
+    const now = Date.now();
+    const soonSec = Math.round(now / 1000) + 2220;
+    const laterSec = Math.round(now / 1000) + 302400;
+    h.usage.mockImplementation(async (_provider: string, dir: string) => ({
+      claudeUsage: dir.endsWith('default')
+        ? {
+            updatedAt: now,
+            fiveHour: { utilization: 20, resetsAt: now / 1000 + 3600 },
+            sevenDay: { utilization: 30, resetsAt: laterSec },
+            scoped: [
+              { modelId: 'claude-fable', modelDisplayName: 'Fable', utilization: 100, resetsAt: laterSec },
+            ],
+          }
+        : {
+            updatedAt: now,
+            fiveHour: { utilization: 100, resetsAt: soonSec },
+            sevenDay: { utilization: 25, resetsAt: laterSec },
+            scoped: [
+              { modelId: 'claude-fable', modelDisplayName: 'Fable', utilization: 40, resetsAt: laterSec },
+            ],
+          },
+    }));
+    const quota = await readSubscriptionPoolUsage('anthropic');
+    expect(quota?.claudeUsage?.scoped?.[0]).toMatchObject({
+      modelId: 'claude-fable',
+      utilization: 100,
+      resetsAt: soonSec,
+    });
+    const resetAt = await readSubscriptionPoolResetAt('anthropic', {
+      providerId: 'anthropic',
+      agentKind: 'cc',
+      modelId: 'claude-fable-5-2',
+    });
+    expect(resetAt).toBe(soonSec * 1000);
+  });
+  it('returns null from readSubscriptionPoolResetAt when another account in the pool is still available', async () => {
+    h.pools.anthropic!.strategy = 'order';
+    const now = Date.now();
+    const laterSec = Math.round(now / 1000) + 302400;
+    h.usage.mockImplementation(async (_provider: string, dir: string) => ({
+      claudeUsage: {
+        updatedAt: now,
+        fiveHour: { utilization: 20, resetsAt: now / 1000 + 3600 },
+        sevenDay: null,
+        scoped: [
+          {
+            modelId: 'claude-fable',
+            modelDisplayName: 'Fable',
+            utilization: dir.endsWith('default') ? 100 : 15,
+            resetsAt: laterSec,
+          },
+        ],
+      },
+    }));
+    const resetAt = await readSubscriptionPoolResetAt('anthropic', {
+      providerId: 'anthropic',
+      agentKind: 'cc',
+      modelId: 'claude-fable-5-2',
+    });
+    expect(resetAt).toBeNull();
+  });
+  it('resolves the earliest OpenAI pool reset from native Codex buckets for Pi sessions too', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    const nowSec = Math.round(Date.now() / 1000);
+    const soonSec = nowSec + 2220;
+    const laterSec = nowSec + 259200;
+    h.usage.mockImplementation(async (_provider: string, dir: string) => ({
+      codexUsage: {
+        appServerBuckets: {
+          codex: {
+            limitId: 'codex',
+            limitName: 'codex',
+            updatedAt: Date.now(),
+            primary: { usedPercent: 100, windowMinutes: 300, resetsAt: dir.endsWith('default') ? laterSec : soonSec },
+            secondary: null,
+          },
+        },
+        webSnapshot: null,
+      },
+    }));
+    for (const agentKind of ['codex', 'pi']) {
+      const resetAt = await readSubscriptionPoolResetAt('openai', {
+        providerId: 'openai',
+        agentKind,
+        modelId: 'chatgpt/gpt-6-astra',
+      });
+      expect(resetAt).toBe(soonSec * 1000);
+    }
+  });
   it('uses native Codex quota for ChatGPT bridge models and aggregates each model bucket separately', async () => {
     h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
     h.usage.mockImplementation(async (_provider: string, dir: string) => {
@@ -7178,6 +7272,29 @@ describe('native account assignment on the executing computer', () => {
       expect(quota?.codex.primary?.usedPercent).toBe(15);
       expect(quota?.special.primary?.usedPercent).toBe(5);
     } finally { chosen?.release(); }
+  });
+  it.each([false, true])('skips initially paused Codex quota reads (all paused: %s)', async allPaused => {
+    h.pools.openai = { strategy: 'order', accounts: [
+      { ...account('first'), paused: allPaused },
+      { ...account('second'), paused: true },
+    ] };
+    const bucket = {
+      limitId: 'codex',
+      limitName: 'codex',
+      updatedAt: Date.now(),
+      primary: { usedPercent: 20, windowMinutes: 300, resetsAt: Math.round(Date.now() / 1000) + 7200 },
+      secondary: null,
+    };
+    h.usage.mockResolvedValue({ codexUsage: { appServerBuckets: { codex: bucket }, webSnapshot: null } });
+
+    const quota = await readSubscriptionPoolUsage('openai');
+
+    const expectedReads = allPaused ? [] : [['openai', 'openai/first']];
+    expect(h.read.mock.calls).toEqual(expectedReads);
+    expect(h.usage.mock.calls).toEqual(expectedReads);
+    expect(quota).toEqual(allPaused ? null : {
+      codexUsage: { appServerBuckets: { codex: bucket }, webSnapshot: bucket, nativeAccountPool: true },
+    });
   });
   it.each(['aggregate', 'shared'] as const)('rechecks paused accounts after pending %s quota reads', async kind => {
     let finish!: (value: object) => void;
@@ -9057,6 +9174,7 @@ describe('shared subscription recovery through controller and account allocation
           return boundary === 'host-quit-offline' ? withSendToSessionLock(args[0], dispatch) : dispatch();
         });
         coordinator = new AgentInputCoordinator({
+          closeSessionForRebuild: async () => {},
           sendToAgent: send, steerToAgent: async () => {}, abortSession: async () => {},
           touchUserSend: async () => {}, createUserMessage: vi.fn(),
           isTurnRunning: () => holdEditedInput || (live?.isTurnRunning() ?? false), hasPendingInteraction: () => false,
@@ -9937,6 +10055,7 @@ describe('unreachable account service', () => {
       createDbMessage: persisted,
     });
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome,
       steerToAgent: async () => {}, abortSession: async () => {}, touchUserSend: async () => {},
       createUserMessage: vi.fn(), isTurnRunning: () => false, hasPendingInteraction: () => false,

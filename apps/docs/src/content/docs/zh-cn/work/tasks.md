@@ -35,8 +35,8 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
-verified: 2026-12-13
-verifiedRevision: f78d5b0cdfd5ef91ccfadf73c75f0abcf94e5abb
+verified: 2026-12-14
+verifiedRevision: 1d3fd0eba6429e1594d103532194b629110fa36d
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -59,6 +59,8 @@ verifiedRevision: f78d5b0cdfd5ef91ccfadf73c75f0abcf94e5abb
 在已打开的桌面任务里，把鼠标移到输入框下方的存储提示上，可以查看占用和可清理空间。点击灰色占用数字打开 **使用中**，点击可清理提示或磁盘空间告警打开 **可清理**。
 
 需要几项工作并行时，可以要求 Cindy 创建 Worker，分别给出工作范围。在各个 Worker 的任务中查看进度或补充要求。涉及代码评审的项目，可以在安装并连接 GitHub 或 GitLab 插件后，要求 Cindy 跟进指定 PR 或 MR。
+
+在派活的电脑上打开 **设置 → 通用 → 协同 → 远程 Worker 默认模型**，可以在同一个选择器里选模型和推理强度。以后从这台电脑派到其他电脑的新 Worker 默认使用这个组合，Cindy 帮你派活时也一样。运行 Worker 的电脑会选择供应商。已有任务保持原样，单次派活时也可以另选模型。选回 **自动选择** 即可取消这个默认值。
 
 在手机上打开已有团队的 Lead 任务，进入「协同」→「新建 Worker」。点「普通 Worker」可选择 Lead 所在电脑上的可用伙伴。新 Worker 会使用伙伴的记忆、技能和默认模型。想为这次任务换模型，点「伙伴默认模型」。如果没有可选伙伴，请检查电脑端版本，以及伙伴是否已加入团队。
 

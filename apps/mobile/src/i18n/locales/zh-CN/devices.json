@@ -294,9 +294,12 @@
         "never": "从未上线",
         "unknown": "上次在线时间未知",
         "justNow": "刚刚在线",
-        "minutesAgo": "{{count}} 分钟前在线",
-        "hoursAgo": "{{count}} 小时前在线",
-        "daysAgo": "{{count}} 天前在线",
+        "minutesAgo_one": "{{count}} 分钟前在线",
+        "minutesAgo_other": "{{count}} 分钟前在线",
+        "hoursAgo_one": "{{count}} 小时前在线",
+        "hoursAgo_other": "{{count}} 小时前在线",
+        "daysAgo_one": "{{count}} 天前在线",
+        "daysAgo_other": "{{count}} 天前在线",
         "onDate": "上次在线 {{date}}"
       }
     },
@@ -1059,7 +1062,11 @@
     "mrCount_one": "{{count}} 个 MR",
     "prMrCount_one": "{{count}} 个 PR",
     "mrCount_other": "{{count}} 个 MR",
-    "prMrCount_other": "{{count}} 个 PR"
+    "prMrCount_other": "{{count}} 个 PR",
+    "pin": "置顶",
+    "unpin": "取消置顶",
+    "pinned": "已置顶",
+    "pinFailed": "未能更改伙伴的置顶状态"
   },
   "companionProfile": {
     "avatar": "头像",

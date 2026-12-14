@@ -166,6 +166,22 @@ function codexThreadOwnerKey(opts: { remoteHostId?: string; agentDeviceId?: stri
   return opts.remoteHostId ?? (opts.agentDeviceId ? `device:${opts.agentDeviceId}` : undefined);
 }
 
+function captureProjectQueryFullAccess(session: Session, isCurrentOwner: () => boolean): (() => boolean) | undefined {
+  const origin = session.getCurrentTurnOrigin();
+  if (origin && (origin.kind !== 'user' || origin.surface === 'im')) return;
+  const permission = session.stablePermissionModeState;
+  const plan = session.stablePlanModeState;
+  const turn = session.getTurnGeneration();
+  if (permission?.mode !== 'bypassPermissions' || !plan || plan.enabled || turn === 0) return;
+  const current = () => {
+    const currentPlan = session.stablePlanModeState;
+    return session.getTurnGeneration() === turn && session.getObservedCurrentTurnTerminal().kind === 'none'
+      && session.stablePermissionModeState?.generation === permission.generation
+      && currentPlan?.generation === plan.generation && !currentPlan.enabled && isCurrentOwner();
+  };
+  return current() ? current : undefined;
+}
+
 function capabilitiesForSession(
   agentKind: EngineKind,
   base: Capabilities,
@@ -815,6 +831,13 @@ export class Maker {
         const query = startOpts.imProjectQuery;
         let sessionForCheckout: Session | undefined;
         if (query?.snapshot) {
+          const snapshot = query.snapshot;
+          snapshot.captureFullAccess = (callerId, instanceId) => {
+            const session = sessionForCheckout;
+            if (!session || session.id !== callerId || session.instanceId !== instanceId) return;
+            return captureProjectQueryFullAccess(session, () => this.activeSessions.get(id) === session
+              && !query.requested && !snapshot.activated && snapshot.isOwnerTurn?.() === true);
+          };
           registerSessionForCheckout = (session) => { sessionForCheckout = session; };
           const startReadOnly = (previous?: AgentSessionHandle, changes?: Partial<StartSessionOptions>) => engine.startSession({
             ...launch,

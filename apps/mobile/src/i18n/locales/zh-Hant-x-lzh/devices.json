@@ -294,9 +294,12 @@
         "never": "未嘗上線",
         "unknown": "前次上線之時未明",
         "justNow": "方纔上線",
-        "minutesAgo": "{{count}} 分前上線",
-        "hoursAgo": "{{count}} 時前上線",
-        "daysAgo": "{{count}} 日前上線",
+        "minutesAgo_one": "{{count}} 分前上線",
+        "minutesAgo_other": "{{count}} 分前上線",
+        "hoursAgo_one": "{{count}} 時前上線",
+        "hoursAgo_other": "{{count}} 時前上線",
+        "daysAgo_one": "{{count}} 日前上線",
+        "daysAgo_other": "{{count}} 日前上線",
         "onDate": "前次上線 {{date}}"
       }
     },
@@ -1059,7 +1062,11 @@
     "mrCount_one": "MR {{count}} 個",
     "prMrCount_one": "PR {{count}} 個",
     "mrCount_other": "MR {{count}} 個",
-    "prMrCount_other": "PR {{count}} 個"
+    "prMrCount_other": "PR {{count}} 個",
+    "pin": "置首",
+    "unpin": "罷置首",
+    "pinned": "已置首",
+    "pinFailed": "同伴置首未能更易"
   },
   "companionProfile": {
     "avatar": "肖像",

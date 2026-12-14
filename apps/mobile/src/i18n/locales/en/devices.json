@@ -294,9 +294,12 @@
         "never": "Never online",
         "unknown": "Last online time unknown",
         "justNow": "Online just now",
-        "minutesAgo": "Online {{count}} minutes ago",
-        "hoursAgo": "Online {{count}} hours ago",
-        "daysAgo": "Online {{count}} days ago",
+        "minutesAgo_one": "Online {{count}} minute ago",
+        "minutesAgo_other": "Online {{count}} minutes ago",
+        "hoursAgo_one": "Online {{count}} hour ago",
+        "hoursAgo_other": "Online {{count}} hours ago",
+        "daysAgo_one": "Online {{count}} day ago",
+        "daysAgo_other": "Online {{count}} days ago",
         "onDate": "Last online {{date}}"
       }
     },
@@ -1059,7 +1062,11 @@
     "mrCount_one": "{{count}} MR",
     "prMrCount_one": "{{count}} PR",
     "mrCount_other": "{{count}} MRs",
-    "prMrCount_other": "{{count}} PRs"
+    "prMrCount_other": "{{count}} PRs",
+    "pin": "Pin to top",
+    "unpin": "Unpin",
+    "pinned": "Pinned",
+    "pinFailed": "Couldn’t change the buddy’s pin."
   },
   "companionProfile": {
     "avatar": "Avatar",

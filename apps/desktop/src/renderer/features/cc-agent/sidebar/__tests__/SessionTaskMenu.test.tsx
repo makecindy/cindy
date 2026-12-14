@@ -280,6 +280,35 @@ it('offers moving a task whose agent runs on another computer to another project
   expect(labels()).toContain('openInNewWindow');
 });
 
+it('shows selectable computers for a local-agent task and explains why moving is unavailable once its agent runs on another computer', async () => {
+  const listDevices = vi.fn().mockResolvedValue({
+    devices: [
+      { deviceId: 'device-a', name: 'Mac A', online: true, isSelf: true, platform: 'darwin' },
+      { deviceId: 'device-b', name: 'Mac B', online: true, isSelf: false, platform: 'darwin' },
+    ],
+  });
+  Object.assign(window.electronAPI.deviceLink, { listDevices });
+
+  const localView = render(<Harness target={{ ...session, workspaceKind: 'project', workingDir: '/repo' } as Session} />);
+  openMenu();
+  fireEvent.keyDown(screen.getByRole('menuitem', { name: 'moveToProject' }), { key: 'ArrowRight' });
+  expect(await screen.findByRole('menuitem', { name: /toComputer/ })).toBeTruthy();
+  expect(screen.getByText('otherComputers')).toBeTruthy();
+  expect(screen.queryByText('remoteAgentUnavailable')).toBeNull();
+  expect(listDevices).toHaveBeenCalledTimes(1);
+  localView.unmount();
+
+  listDevices.mockClear();
+  render(<Harness target={{ ...session, workspaceKind: 'project', workingDir: '/repo', agentDeviceId: 'device-b' } as Session} />);
+  openMenu();
+  fireEvent.keyDown(screen.getByRole('menuitem', { name: 'moveToProject' }), { key: 'ArrowRight' });
+  expect(await screen.findByText('otherComputers')).toBeTruthy();
+  expect(screen.getByText('remoteAgentUnavailable')).toBeTruthy();
+  expect(screen.getByRole('menuitem', { name: 'move' })).toBeTruthy();
+  expect(screen.queryByRole('menuitem', { name: /toComputer/ })).toBeNull();
+  expect(listDevices).not.toHaveBeenCalled();
+});
+
 it('mutes and unmutes one task from the menu', async () => {
   render(<Harness />);
   openMenu();

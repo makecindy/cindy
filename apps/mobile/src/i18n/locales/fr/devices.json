@@ -294,9 +294,15 @@
         "never": "Jamais connecté",
         "unknown": "Dernière connexion inconnue",
         "justNow": "En ligne à l'instant",
-        "minutesAgo": "En ligne il y a {{count}} minutes",
-        "hoursAgo": "En ligne il y a {{count}} heures",
-        "daysAgo": "En ligne il y a {{count}} jours",
+        "minutesAgo_one": "En ligne il y a {{count}} minute",
+        "minutesAgo_other": "En ligne il y a {{count}} minutes",
+        "minutesAgo_many": "En ligne il y a {{count}} minutes",
+        "hoursAgo_one": "En ligne il y a {{count}} heure",
+        "hoursAgo_other": "En ligne il y a {{count}} heures",
+        "hoursAgo_many": "En ligne il y a {{count}} heures",
+        "daysAgo_one": "En ligne il y a {{count}} jour",
+        "daysAgo_other": "En ligne il y a {{count}} jours",
+        "daysAgo_many": "En ligne il y a {{count}} jours",
         "onDate": "Dernière connexion le {{date}}"
       }
     },
@@ -1067,7 +1073,11 @@
     "mrCount_other": "{{count}} MR",
     "prMrCount_other": "{{count}} PR",
     "mrCount_many": "{{count}} MR",
-    "prMrCount_many": "{{count}} PR"
+    "prMrCount_many": "{{count}} PR",
+    "pin": "Épingler en haut",
+    "unpin": "Désépingler",
+    "pinned": "Épinglés",
+    "pinFailed": "Impossible de modifier l’épinglage de l’ami."
   },
   "companionProfile": {
     "avatar": "Avatar",

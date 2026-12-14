@@ -35,8 +35,8 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
-verified: 2026-12-13
-verifiedRevision: f78d5b0cdfd5ef91ccfadf73c75f0abcf94e5abb
+verified: 2026-12-14
+verifiedRevision: 1d3fd0eba6429e1594d103532194b629110fa36d
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -59,6 +59,8 @@ On desktop, the red dot on the branch control can also appear when a project has
 In an open desktop task, hover over the storage indicator below the message box to see used and reclaimable space. Click the gray usage number to open **In use**, or click the reclaimable-space indicator or low-disk warning to open **Reclaimable**.
 
 For independent pieces of work, ask Cindy to create Workers and give each a scope. Open a Worker's task to see progress or add a request. With the GitHub or GitLab plugin connected, you can also ask Cindy to follow a particular PR or MR.
+
+On the computer you assign work from, open **Settings → General → Collaboration → Default model for remote Workers**. Choose a model and reasoning effort in the same picker. New Workers sent to other computers use these defaults, including when Cindy assigns the work. The computer running each Worker chooses the provider. Existing tasks stay as they are, and you can override the model for a single assignment. Select **Automatic** to clear the default.
 
 On your phone, open the Lead task of an existing team and go to **Collaboration → New Worker**. Tap **Regular Worker** to choose an available buddy on the Lead’s computer. The new Worker uses the buddy’s memory, skills and default model. Tap **Buddy’s default model** to change the model for this task. If no buddies appear, check the desktop app version and whether the buddy is already on the team.
 

@@ -212,7 +212,8 @@ import {
   resolveVisibleConnectionError,
 } from '@/components/connectionBannerVisibility';
 import { PaperPlaneIcon } from '@/components/PaperPlaneIcon';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkPeerDetail } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { AgentNetUpgradeBanner } from '@/device-link/AgentNetUpgradeBanner';
 import { useAgentNetUpgradePrompt } from '@/device-link/useAgentNetUpgradePrompt';
 import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
@@ -727,6 +728,7 @@ import {
   VoiceMicWaveCaret,
   resolveMobileComposerVoiceButtonPlacement,
 } from '@/session/MobileComposerInputRow';
+import { ChatSnowcap, ChatSnowfall } from '@/session/ChatSnow';
 import { ComposerFrame, nativeComposerFrameAvailable } from '@/session/ComposerFrame';
 import { VoiceRecordingPillContent, useMobileVoiceRecordingTimer } from '@/session/VoiceRecordingPill';
 import { VoicePillWidthFrame } from '@/session/voicePillWidthMotion';
@@ -1376,29 +1378,30 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const insets = adaptiveWindow.insets;
   const keyboardState = useMobileKeyboardState();
   const {
-    connectionEpoch,
-    connectionIssue,
     getDevicePresenceEpoch,
     getPresenceAvailability,
-    getPresenceSnapshots,
     getSubscriptionIdentity,
     onAgentsChanged,
-    presenceVersion,
     readDeviceList,
     holdBackgroundConnection,
     recoverWaitingPeer,
     invoke,
     openLink,
     reopenLink,
-    status,
     subscribe,
     unsubscribe,
-  } = useDeviceLink(deviceId);
+  } = useDeviceLinkActions();
+  const {
+    connectionEpoch,
+    connectionIssue,
+    status,
+    presenceAvailable,
+    devicePresenceEpoch: sessionDevicePresenceEpoch,
+    peerSnapshot: sessionPeerSnapshot,
+  } = useDeviceLinkPeerDetail(deviceId);
+  void presenceAvailable;
+  void sessionDevicePresenceEpoch;
   const { missing: returnFromMissingSession, returning: leavingMissingSession } = useViewedSession(deviceId, sessionId, status, readDeviceList);
-  const sessionPeerSnapshot = useMemo(
-    () => getPresenceSnapshots?.().find((snap) => snap.deviceId === deviceId) ?? null,
-    [deviceId, getPresenceSnapshots, presenceVersion],
-  );
   const agentNetUpgrade = useAgentNetUpgradePrompt(sessionPeerSnapshot);
   const agentNetRefusalReason = useMobileAgentNetVisibleRefusalReason();
   const revokedDevices = useRevokedDevices();
@@ -4185,11 +4188,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       );
       return { projection, authorityEpochAtStart };
     };
-    const fetchPendingInteractions = () => runSessionPendingInteractionsSnapshotSingleFlight(
-      snapshotScope,
-      remoteSessionStore.getPendingInteractions(sessionId),
-      () => maker.getPendingInteractions(sessionId),
-    );
     if (syncRun.isStale()) return;
     const operationErrorAtSyncStart = operationErrorRef.current;
     setLoading(true);
@@ -4279,12 +4277,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           }
         },
       });
-      const commitRead = <T,>(phase: string, read: () => Promise<T>, commit: (value: T) => void) => {
+      const commitRead = <T,>(phase: string, read: () => Promise<T>, commit: (value: T) => void | boolean) => {
         const startedAt = Date.now();
         return runConnectionScopedSessionMetadataRead(() => retryRead(read), isCurrent, (value) => {
           const commitAt = Date.now();
-          commit(value);
-          reportSyncPhase(phase, { readMs: Math.max(0, commitAt - startedAt), commitMs: Math.max(0, Date.now() - commitAt), outcome: 'applied' });
+          const applied = commit(value);
+          reportSyncPhase(phase, { readMs: Math.max(0, commitAt - startedAt), commitMs: Math.max(0, Date.now() - commitAt), outcome: applied === false ? 'superseded' : 'applied' });
         }).catch((error) => {
           reportSyncPhase(phase, { readMs: Math.max(0, Date.now() - startedAt), outcome: 'failed' });
           throw error;
@@ -4295,9 +4293,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           reportSyncPhase('history', { outcome: 'failed' });
           throw error;
         }),
-        commitRead('pending', fetchPendingInteractions, (pendingInteractions) => {
-          remoteSessionStore.setPendingInteractions(sessionId, Array.isArray(pendingInteractions) ? pendingInteractions : [], { deviceId });
-        }),
+        commitRead('pending', () => remoteSessionStore.syncPendingInteractions(
+          sessionId,
+          deviceId,
+          (version) => runSessionPendingInteractionsSnapshotSingleFlight(
+            snapshotScope, version, () => maker.getPendingInteractions(sessionId),
+          ),
+          isCurrent,
+        ), (applied) => applied),
         commitRead('projection', fetchProjection, (projectionResult) => {
           remoteSessionStore.setInputProjectionIfCurrent(
             sessionId, projectionResult.projection, projectionResult.authorityEpochAtStart,
@@ -7353,11 +7356,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             observedMessages: latestMessagesRef.current,
             historySnapshot: historyView.view.getSnapshot(),
           });
+          const threadRootSessionId = readRouteParam(params.resourceThreadRootSessionId);
+          const threadRootClientId = readRouteParam(params.resourceThreadRootClientId);
           record = {
             version: 1, accountId: ownerAtSend.accountKey, deviceId, item,
             createdAt: clickedAt,
             ...(timelineAnchor ? { timelineAnchor } : {}),
             ...(resourceRefAtSend ? { resourceRef: resourceRefAtSend } : {}),
+            ...(readRouteParam(params.resourceKind) === 'bot' && readRouteParam(params.resourceCollectionId) && readRouteParam(params.resourceId) && threadRootSessionId && threadRootClientId
+              ? { thread: { rootSessionId: threadRootSessionId, rootClientId: threadRootClientId } }
+              : {}),
             ...(!independent ? { draftHandoff: { before: documentBeforeSend, after: documentAfterOptimisticClear } } : {}),
             state: 'queued', uploads: [], clearBoundaryMs: clearedAt !== null && Number.isFinite(clearedAt) ? clearedAt : null,
           };
@@ -13594,6 +13602,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           />
           {composerAnnotations.host}
         <View style={styles.sessionMainLayer} testID="session.mainLayer">
+          <ChatSnowfall />
           {isSharedTaskAccessRevoked ? (
             <ScrollView contentContainerStyle={{ paddingTop: messageListTopOverlayHeight + spacing.lg, paddingHorizontal: spacing.lg }}>
               <SharedTaskEndedState onReturnToTasks={() => router.replace('/devices')} />
@@ -13637,7 +13646,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 <SessionQuickSendProvider value={canUseComposer ? quickSendText : null}>
                 <ReplyReadAloudContext.Provider value={replyReadAloud}>
                 <ChatFilePathContext.Provider value={chatFilePathContextValue}>
-                  <SessionMessageHistory sessionId={sessionId} parentIsPi={currentSession?.agentKind === 'pi'}
+                  <SessionMessageHistory sessionId={sessionId} modelProviders={currentAgentCatalog.providers}
+                    modelCatalogDeviceId={currentAgentDeviceId ?? deviceId} parentIsPi={currentSession?.agentKind === 'pi'}
                     companion={companionChat} companionQuote={companionQuoteOptions}
                     companionThreadOptions={companionThreadOptions} conversationHeader={companionThreadRoot}
                     onOpenCompanionSettings={openCompanionSettings}
@@ -13651,7 +13661,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     bottomOverlayHeight={bottomOverlayHeight}
                     renderScrollComponent={renderMessageScroll}
                     contentBottomInset={companionInlineInteraction && !inlineFeedbackInteraction && !shareSelectionActive
-                      ? spacing.md
+                      ? Platform.OS === 'ios' && activePendingKind === 'ask_user_question' && activePendingCollapsed
+                        && sessionOperationLayout.composerSlot === 'editable'
+                        ? (bottomOverlayHeight || MOBILE_MESSAGE_LIST_BOTTOM_PADDING) + spacing.md
+                        : spacing.md
                       : nativeComposerFrameAvailable && sessionOperationLayout.composerSlot === 'editable' && !shareSelectionActive
                       ? bottomOverlayHeight > 0 ? bottomOverlayHeight : MOBILE_MESSAGE_LIST_BOTTOM_PADDING
                                 : undefined}
@@ -15034,7 +15047,7 @@ interface SessionComposerPaletteProps {
   currentSession: RemoteSession | null | undefined;
   deviceId: string;
   maker: ReturnType<typeof useMobileMakerTransport>;
-  openLink: ReturnType<typeof useDeviceLink>['openLink'];
+  openLink: ReturnType<typeof useDeviceLinkActions>['openLink'];
   shareSelectionActive: boolean;
   nativeShellLayout: ReturnType<typeof buildSessionNativeShellLayout>;
   contextSheetOpen: boolean;
@@ -15840,6 +15853,7 @@ function SessionComposerInput({
                       testID="session.detachedAttachment"
                     >
                       {controls.detachedAttachment}
+                      <ChatSnowcap button />
                     </ComposerFrame>
                   ) : null}
                   <ComposerFrame
@@ -15948,6 +15962,7 @@ function SessionComposerInput({
                       />
                     </View>
                   </ComposerFrame>
+                  <ChatSnowcap inset={split && !composerCardActive && controls.detachedAttachment ? composerDock.pillHeight + spacing.sm : 0} />
                 </View>
               </Reanimated.View>
     </>
