@@ -55,6 +55,17 @@ describe('useProjectOrderHold', () => {
     act(() => selectDraftProject('a'));
     expect(result.current).toBe(archived.entries);
   });
+
+  it('releases when archiving a viewed task returns to an existing draft in another project', () => {
+    selectDraftProject('b');
+    const { result, rerender } = mount();
+    act(() => { holdProjectOrderForArchive(':latest'); });
+    rerender({ ...archived, viewed: 'latest' });
+    expect(result.current).toEqual([older, dialogue, b]);
+    rerender(archived);
+    expect(result.current).toBe(archived.entries);
+  });
+
   it('keeps the visual order across the archive redirect and same-project navigation only', () => {
     const { result, rerender } = mount();
     act(() => { holdProjectOrderForArchive(':latest'); });

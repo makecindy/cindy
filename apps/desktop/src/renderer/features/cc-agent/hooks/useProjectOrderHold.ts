@@ -40,11 +40,9 @@ export function useProjectOrderHold(
   const released = useMemo(() => {
     if (!hold) return false;
     if (scope !== hold.scope) return true;
-    if (viewedRowKey) {
-      const viewedKey = viewedProjectKey(entries, sessions, viewedRowKey);
-      if (viewedKey && comparisonKey(viewedKey) !== comparisonKey(hold.projectKey)) return true;
-      if (!viewedKey && viewedRowKey !== hold.viewedRowKey) return true;
-    }
+    const viewedKey = viewedRowKey ? viewedProjectKey(entries, sessions, viewedRowKey) : getSelectedDraftProjectKey();
+    if (viewedKey && comparisonKey(viewedKey) !== comparisonKey(hold.projectKey)) return true;
+    if (viewedRowKey && !viewedKey && viewedRowKey !== hold.viewedRowKey) return true;
     return entries.some(entry => getMainListEntrySessions(entry).some(row =>
       !hold.rows.has(sessionRowKey(row)) && sessionCreatedMs(row) > hold.heldAt,
     ));
