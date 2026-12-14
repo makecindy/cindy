@@ -53,6 +53,8 @@ export interface WorktreeModeCardProps {
   disabled?: boolean;
   returnToMainDisabled?: boolean;
   cantUseReason?: string;
+  detectFailed?: boolean;
+  onRetryDetect?: () => void;
   sparseProfiles?: readonly WorktreeSparseProfileOption[];
   selectedSparseProfile?: string | null | undefined;
   onSparseProfileChange?: (profileId: string | null) => void;
@@ -79,6 +81,8 @@ export function WorktreeModeCard({
   disabled,
   returnToMainDisabled,
   cantUseReason,
+  detectFailed = false,
+  onRetryDetect,
   sparseProfiles,
   selectedSparseProfile,
   onSparseProfileChange,
@@ -232,6 +236,32 @@ export function WorktreeModeCard({
               })),
             ]}
           />
+        </div>
+      )}
+
+      {detectFailed && onRetryDetect && (
+        <div
+          data-testid="worktree-detect-error"
+          className="mt-2 border-t border-[var(--border-default)] pt-2"
+        >
+          <div className="flex items-start gap-1.5">
+            <AlertTriangle size={12} className="mt-[2px] shrink-0 text-[var(--warning-accent)]" aria-hidden />
+            <p className="text-11 leading-[1.4] text-[var(--text-secondary)]">
+              {t('newChat.worktree.detectFailed')}
+            </p>
+          </div>
+          <div className="mt-1.5 flex items-center gap-1.5">
+            <Button
+              compact
+              size="sm"
+              variant="secondary"
+              tone="quiet"
+              data-testid="worktree-detect-retry-btn"
+              onClick={onRetryDetect}
+            >
+              {t('commonUi.retry')}
+            </Button>
+          </div>
         </div>
       )}
 

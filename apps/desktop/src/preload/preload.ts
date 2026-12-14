@@ -467,7 +467,15 @@ type VoiceInputGlobalResult =
   | {
       ok: false;
       error: string;
-      errorCode?: 'empty' | 'unavailable' | 'unconfirmed' | 'permission' | 'appNotAllowed' | 'failed' | 'superseded';
+      errorCode?:
+        | 'empty'
+        | 'unavailable'
+        | 'unconfirmed'
+        | 'permission'
+        | 'appNotAllowed'
+        | 'copiedToClipboard'
+        | 'failed'
+        | 'superseded';
     };
 type VoiceInputSettingsUpdateResult =
   | {
@@ -1524,7 +1532,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
       platform: string;
       linuxX11?: boolean;
       globalFailures?: unknown;
+      waylandGlobalShortcuts?: unknown;
     } => ipcRenderer.sendSync('app-shortcuts:get'),
+    configureWaylandGlobalShortcuts: (): Promise<{
+      ok: boolean;
+      cancelled?: boolean;
+      status: unknown;
+    }> => ipcRenderer.invoke('app-shortcuts:configure-wayland-global'),
     setOverride: (id: string, combo: unknown): Promise<{ overrides: Record<string, unknown> }> =>
       ipcRenderer.invoke('app-shortcuts:set-override', id, combo),
     clearOverride: (id: string): Promise<{ overrides: Record<string, unknown> }> =>
@@ -5580,6 +5594,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onRemoteControlConsentDismissed: remoteControlConsentSubscriptions.onDismissed,
     answerRemoteControlConsent: (requestId: string, confirmed: boolean): Promise<boolean> =>
       ipcRenderer.invoke(DEVICE_LINK_INVOKE.REMOTE_CONTROL_CONSENT_ANSWER, requestId, confirmed),
+    requestRemoteControlConsent: (
+      deviceId: string,
+      purpose: string,
+    ): Promise<import('../shared/deviceLinkIpc').RemoteControlConsentResult> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.REQUEST_REMOTE_CONTROL_CONSENT, deviceId, purpose),
     onRemoteTerminalEnabledChanged: fanOutDeviceLinkRemoteTerminalEnabledChanged,
     onOwnershipChanged: fanOutDeviceLinkOwnershipChanged,
     onIdentityConflict: fanOutDeviceLinkIdentityConflict,
@@ -6884,7 +6903,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:collaboration-settings:get'),
       listExecutionDevices: (): Promise<unknown> =>
         ipcRenderer.invoke('maker:orca:execution-devices'),
-      setCollaborationSetting: (key: string, value: number): Promise<unknown> =>
+      setCollaborationSetting: (key: string, value: number | import('@cindy/maker-shared/orca-team').OrcaRemoteWorkerDefault | null): Promise<unknown> =>
         ipcRenderer.invoke('maker:collaboration-settings:set', { key, value }),
       resetCollaborationSettings: (): Promise<unknown> =>
         ipcRenderer.invoke('maker:collaboration-settings:reset'),
@@ -7204,6 +7223,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:companion-cloud:transcript', botId, before),
     getCompanionHomeChoices: (botId: string): Promise<import('../shared/companionCloud').CompanionHomeChoices> =>
       ipcRenderer.invoke('maker:companion-cloud:home-choices', botId),
+    getCompanionProfileSnapshot: (
+      botId: string,
+    ): Promise<import('../shared/companionCloud').CompanionProfileConfigResult> =>
+      ipcRenderer.invoke('maker:companion-cloud:profile-snapshot', botId),
     setCompanionCloudSync: (
       botId: string,
       enabled: boolean,
