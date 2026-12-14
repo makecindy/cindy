@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { buildSessionCreatedBy, parseSessionCreatedBy } from '../../../shared/sessionOrigin';
+import { buildSessionCreatedBy, parseSessionCreatedBy, resolveDispatchGroupOrigin } from '../../../shared/sessionOrigin';
 import { sessionCreateToRow, sessionToCamel } from '../../localDb/mapper';
 import { coerceCachedSession } from '../mirrorCacheStore';
 import { projectRemoteSessionResult, setRemoteBotSessionLookup } from '../remoteBotSessionBoundary';
@@ -104,6 +104,18 @@ describe('session-level origin persistence and privacy boundaries', () => {
     expect(redactMessageRowForSharedGuest(projectOnly)).toBe(projectOnly);
   });
 
+  it('only attributes buddy tasks to the active group and never turns a display name into an owner', () => {
+    const prior = buildSessionCreatedBy({ sessionId: 'parent', groupId: 'old', groupName: 'Previous' });
+    const active = { groupId: 'current', name: '  Design\nTeam ' };
+    expect(resolveDispatchGroupOrigin('buddy', active, prior)).toEqual({ groupName: 'Design Team' });
+    expect(resolveDispatchGroupOrigin('buddy', undefined, prior)).toEqual({});
+    expect(resolveDispatchGroupOrigin(undefined, undefined, prior)).toEqual({ groupId: 'old', groupName: 'Previous' });
+    expect(resolveDispatchGroupOrigin(undefined, { groupId: 'new' }, prior)).toEqual({ groupId: 'new' });
+    const buddy = buildSessionCreatedBy({ sessionId: 'child', botId: 'buddy', groupName: active.name });
+    expect(resolveDispatchGroupOrigin(undefined, undefined, buddy)).toEqual({});
+    expect(buildSessionCreatedBy({ sessionId: 'plain', groupName: 'Unowned' })).toEqual({ kind: 'session', sessionId: 'plain' });
+  });
+
   it('round-trips createdBySession through mapper without touching parentSessionId and tolerates corrupted JSON', () => {
     const origin = buildSessionCreatedBy({
       sessionId: 'origin-task-1',
@@ -182,7 +194,7 @@ describe('session-level origin persistence and privacy boundaries', () => {
     const row = {
       id: 'shared-1',
       title: 'Shared task',
-      createdBySession: { kind: 'session', sessionId: 'private-task', title: 'Private plan' },
+      createdBySession: { kind: 'session', sessionId: 'private-task', title: 'Private plan', botId: 'buddy', groupName: 'Private group' },
       orcaRemoteLead: {
         leadDeviceId: 'dev-a',
         leadDeviceName: 'Office Mac',
@@ -246,6 +258,8 @@ describe('session-level origin persistence and privacy boundaries', () => {
         title: 'Triage',
         deviceId: 'dev-a',
         deviceName: 'Studio',
+        botId: 'buddy',
+        groupName: 'Design Team',
       },
     });
     expect(valid?.orcaRemoteLead).toMatchObject({ leadDeviceId: 'dev-a', workerLabel: 'w1' });
@@ -254,6 +268,8 @@ describe('session-level origin persistence and privacy boundaries', () => {
       sessionId: 'dev-a::parent-1',
       messageClientId: 'parent-turn-3',
       deviceName: 'Studio',
+      botId: 'buddy',
+      groupName: 'Design Team',
     });
 
     const invalid = coerceCachedSession({
