@@ -503,6 +503,9 @@ export function useBrowserComment(
           return;
         }
         case BROWSER_COMMENT_MODE_EXITED_CHANNEL: {
+          if (modeRef.current !== 'off' && document.activeElement === webview) {
+            webview.blur();
+          }
           const committedEpoch = committedSubmissionEpochRef.current;
           submitEpochRef.current += 1;
           bufferedStartupSelectionRef.current = null;
