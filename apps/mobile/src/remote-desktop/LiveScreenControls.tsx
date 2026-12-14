@@ -20,6 +20,7 @@ import {
 import {
   Animated,
   PanResponder,
+  Platform,
   Pressable,
   StyleSheet,
   View,
@@ -349,10 +350,16 @@ function LiveScreenPanel({
     insets.left + spacing.lg,
     window.width - insets.right - spacing.lg - width,
   );
+  const scrollPanel = Platform.OS === "android";
+  const maxHeight = Math.max(
+    1,
+    window.height - insets.top - insets.bottom - spacing.sm * 2,
+  );
+  const panelHeight = scrollPanel ? Math.min(height, maxHeight) : height;
   const top = clamp(
-    button.y + BUTTON / 2 - height / 2,
+    button.y + BUTTON / 2 - panelHeight / 2,
     insets.top + spacing.sm,
-    window.height - insets.bottom - spacing.sm - height,
+    window.height - insets.bottom - spacing.sm - panelHeight,
   );
   const run = (action: () => void) => () => {
     onClose();
@@ -384,6 +391,7 @@ function LiveScreenPanel({
     </View>
   );
   const Slab = glass ? GlassContainer : Glass;
+  const PanelFrame = scrollPanel ? Animated.ScrollView : Animated.View;
 
   return (
     <Pressable
@@ -393,7 +401,8 @@ function LiveScreenPanel({
       testID="liveScreen.panelBackdrop"
     >
       {glass && <BlurBackdrop />}
-      <Animated.View
+      <PanelFrame
+        testID={scrollPanel ? "liveScreen.panelScroll" : undefined}
         onLayout={({ nativeEvent }) => setHeight(nativeEvent.layout.height)}
         style={[
           styles.panel,
@@ -401,6 +410,7 @@ function LiveScreenPanel({
             width,
             left,
             top: height ? top : -window.height,
+            ...(scrollPanel ? { maxHeight } : {}),
             transform: [{ scale }],
           },
         ]}
@@ -532,7 +542,7 @@ function LiveScreenPanel({
             </View>
           </Slab>
         </Pressable>
-      </Animated.View>
+      </PanelFrame>
     </Pressable>
   );
 }
