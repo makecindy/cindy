@@ -63,7 +63,7 @@ export function replyImages(content: string, messageKey: string): ReplyImageRef[
   if (!content.includes('![') && !/<img/i.test(content) && !content.includes('cindy-ui')) return [];
   const images: ReplyImageRef[] = [];
   for (const part of splitRichAnswer(content)) {
-    if (part.kind === 'markdown') {
+    if (part.kind !== 'rich') {
       images.push(...sectionImages(part.source, replySectionId(messageKey, part.key)));
       continue;
     }

@@ -256,7 +256,7 @@ function buildMessageHtml(
     message.kind === "assistant"
       ? splitRichAnswer(source)
           .map((part) => {
-            if (part.kind === "markdown")
+            if (part.kind !== "rich")
               return buildSelectableMarkdownFragmentHtml(
                 redactSensitiveText(part.source).trim(),
                 markdownOptions,
