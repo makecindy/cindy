@@ -22356,7 +22356,9 @@
       "remoteWorkingDirPlaceholder": "対象コンピューターのフォルダーパスを入力",
       "timezone": {
         "common": "よく使うタイムゾーン",
-        "all": "すべてのタイムゾーン"
+        "all": "すべてのタイムゾーン",
+        "searchPlaceholder": "タイムゾーンを検索…",
+        "noResults": "一致するタイムゾーンがありません"
       }
     },
     "chips": {

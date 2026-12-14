@@ -22492,7 +22492,9 @@
       "remoteWorkingDirPlaceholder": "Ordnerpfad auf dem Zielcomputer eingeben",
       "timezone": {
         "common": "Häufige Zeitzonen",
-        "all": "Alle Zeitzonen"
+        "all": "Alle Zeitzonen",
+        "searchPlaceholder": "Zeitzone suchen…",
+        "noResults": "Keine passenden Zeitzonen"
       }
     },
     "chips": {

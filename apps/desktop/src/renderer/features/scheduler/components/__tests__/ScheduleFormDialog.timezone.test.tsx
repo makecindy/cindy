@@ -1,9 +1,27 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Schedule, ScheduleTemplate } from '@cindy/maker-scheduler';
 import { __resetForTest as resetDraft } from '@/state/newMakerDraft';
+
+const CITY_NAMES: Record<string, string> = {
+  utc: 'UTC',
+  shanghai: '上海',
+  hongKong: '香港',
+  taipei: '台北',
+  tokyo: '东京',
+  seoul: '首尔',
+  singapore: '新加坡',
+  kolkata: '加尔各答',
+  dubai: '迪拜',
+  london: '伦敦',
+  paris: '巴黎',
+  berlin: '柏林',
+  newYork: '纽约',
+  losAngeles: '洛杉矶',
+  sydney: '悉尼',
+};
 
 vi.mock('@/features/provider-share/useProviderShareAgentDevices', () => ({
   useProviderShareAgentDevices: () => ({
@@ -28,9 +46,13 @@ vi.mock('react-i18next', () => ({
       if (key === 'cloudSettings.instance.zoneWithOffset' && values) {
         return `${values.city}, ${values.offset}`;
       }
+      if (key.startsWith('cloudSettings.instance.timezoneCities.')) {
+        const cityKey = key.slice('cloudSettings.instance.timezoneCities.'.length);
+        return CITY_NAMES[cityKey] ?? key;
+      }
       return key;
     },
-    i18n: { exists: () => true, language: 'en' },
+    i18n: { exists: () => true, language: 'zh-CN' },
   }),
 }));
 vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn(), success: vi.fn(), error: vi.fn() } }));
@@ -105,49 +127,17 @@ vi.mock('../ScheduleChips', () => ({
   ThreadPickerInline: () => null,
   ModelEffortChip: () => null,
 }));
-vi.mock('@/components/ui/select', () => ({
-  Select: ({
-    label,
-    value,
-    options,
-    groups,
-    onValueChange,
-    onOpenChange,
-  }: {
-    label: string;
-    value: string;
-    options?: ReadonlyArray<{ value: string; label: string }>;
-    groups?: ReadonlyArray<{ label?: string; options: ReadonlyArray<{ value: string; label: string }> }>;
-    onValueChange: (value: string) => void;
-    onOpenChange?: (open: boolean) => void;
-  }) => {
-    const items = groups ? groups.flatMap((group) => group.options) : (options ?? []);
-    return (
-      <select
-        aria-label={label}
-        value={value}
-        onFocus={() => onOpenChange?.(true)}
-        onChange={(event) => onValueChange(event.target.value)}
-      >
-        {items.map((item) => (
-          <option key={item.value} value={item.value}>
-            {item.label}
-          </option>
-        ))}
-      </select>
-    );
-  },
-}));
 
 import { makeFormFromSchedule } from '../../hooks/useScheduleForm';
 import { ScheduleFormDialog } from '../ScheduleFormDialog';
 
 function mockSystemTimezone(timeZone: string) {
-  vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({
-    locale: 'en-US',
-    calendar: 'gregory',
-    numberingSystem: 'latn',
-    timeZone,
+  const originalResolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions;
+  vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(function (this: Intl.DateTimeFormat) {
+    return {
+      ...originalResolvedOptions.call(this),
+      timeZone,
+    };
   });
 }
 
@@ -176,7 +166,11 @@ function makeSchedule(patch: Partial<Schedule> = {}): Schedule {
   };
 }
 
-describe('ScheduleFormDialog timezone defaults and selector', () => {
+function getTimezoneTrigger(): HTMLElement {
+  return screen.getByRole('button', { name: 'scheduler.editor.fields.timezone' });
+}
+
+describe('ScheduleFormDialog timezone defaults and searchable selector', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetDraft();
@@ -230,8 +224,9 @@ describe('ScheduleFormDialog timezone defaults and selector', () => {
       />,
     );
 
-    const select = screen.getByLabelText('scheduler.editor.fields.timezone') as HTMLSelectElement;
-    expect(select.value).toBe('Asia/Seoul');
+    const trigger = getTimezoneTrigger();
+    expect(trigger.textContent).toContain('首尔');
+    expect(trigger.getAttribute('title')).toContain('Asia/Seoul');
 
     fireEvent.change(screen.getByPlaceholderText('scheduler.editor.promptDialog.namePlaceholder'), {
       target: { value: 'Seoul morning check' },
@@ -275,8 +270,9 @@ describe('ScheduleFormDialog timezone defaults and selector', () => {
       />,
     );
 
-    const select = screen.getByLabelText('scheduler.editor.fields.timezone') as HTMLSelectElement;
-    expect(select.value).toBe('America/New_York');
+    const trigger = getTimezoneTrigger();
+    expect(trigger.textContent).toContain('纽约');
+    expect(trigger.getAttribute('title')).toContain('America/New_York');
 
     fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.createAria' }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
@@ -286,7 +282,7 @@ describe('ScheduleFormDialog timezone defaults and selector', () => {
     );
   });
 
-  it('preserves non-common IANA timezone when editing, submits updated timezone, and hides picker when manual', async () => {
+  it('filters timezones by localized city name, IANA zone ID, and UTC offset, and supports empty state', async () => {
     mockSystemTimezone('Asia/Seoul');
     const onSubmit = vi.fn(async () => {});
     render(
@@ -298,15 +294,94 @@ describe('ScheduleFormDialog timezone defaults and selector', () => {
       />,
     );
 
-    const select = screen.getByLabelText('scheduler.editor.fields.timezone') as HTMLSelectElement;
-    expect(select.value).toBe('America/Chicago');
+    const trigger = getTimezoneTrigger();
+    expect(trigger.textContent).toContain('America/Chicago');
 
-    fireEvent.focus(select);
-    fireEvent.change(select, { target: { value: 'Pacific/Auckland' } });
-    expect(select.value).toBe('Pacific/Auckland');
+    fireEvent.click(trigger);
+    const search = screen.getByPlaceholderText('scheduler.editor.timezone.searchPlaceholder') as HTMLInputElement;
+    const listbox = screen.getByRole('listbox', { name: 'scheduler.editor.fields.timezone' });
 
-    fireEvent.change(select, { target: { value: 'America/New_York' } });
-    expect(select.value).toBe('America/New_York');
+    fireEvent.change(search, { target: { value: '东京' } });
+    const tokyoOptions = within(listbox).getAllByRole('option');
+    expect(tokyoOptions).toHaveLength(1);
+    expect(tokyoOptions[0]!.textContent).toContain('东京');
+    expect(tokyoOptions[0]!.textContent).toContain('Asia/Tokyo');
+
+    fireEvent.change(search, { target: { value: 'Asia/Tokyo' } });
+    expect(within(listbox).getAllByRole('option').map((el) => el.getAttribute('data-value'))).toEqual(['Asia/Tokyo']);
+
+    fireEvent.change(search, { target: { value: 'new york' } });
+    expect(within(listbox).getAllByRole('option').map((el) => el.getAttribute('data-value'))).toContain('America/New_York');
+
+    fireEvent.change(search, { target: { value: 'Pacific/Auckland' } });
+    const aucklandOptions = within(listbox).getAllByRole('option');
+    expect(aucklandOptions.map((el) => el.getAttribute('data-value'))).toEqual(['Pacific/Auckland']);
+
+    fireEvent.change(search, { target: { value: 'UTC+9' } });
+    const utcPlus9Values = within(listbox).getAllByRole('option').map((el) => el.getAttribute('data-value'));
+    expect(utcPlus9Values).toContain('Asia/Tokyo');
+    expect(utcPlus9Values).toContain('Asia/Seoul');
+    expect(utcPlus9Values).not.toContain('America/New_York');
+
+    fireEvent.change(search, { target: { value: 'UTC-5' } });
+    const utcMinus5Values = within(listbox).getAllByRole('option').map((el) => el.getAttribute('data-value'));
+    expect(utcMinus5Values.length).toBeGreaterThan(0);
+    expect(utcMinus5Values).not.toContain('Asia/Tokyo');
+
+    fireEvent.change(search, { target: { value: 'Mars/Olympus_Mons' } });
+    expect(within(listbox).queryAllByRole('option')).toHaveLength(0);
+    expect(screen.getByText('scheduler.editor.timezone.noResults')).toBeTruthy();
+
+    fireEvent.change(search, { target: { value: 'Pacific/Auckland' } });
+    fireEvent.click(within(listbox).getByRole('option'));
+    expect(trigger.textContent).toContain('Pacific/Auckland');
+
+    fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ timezone: 'Pacific/Auckland' }),
+      true,
+    );
+  });
+
+  it('supports keyboard navigation, Enter selection, query reset on close, and hides picker when manual', async () => {
+    mockSystemTimezone('Asia/Seoul');
+    const onSubmit = vi.fn(async () => {});
+    render(
+      <ScheduleFormDialog
+        open
+        initial={makeSchedule({ timezone: 'America/Chicago' })}
+        onOpenChange={() => {}}
+        onSubmit={onSubmit}
+      />,
+    );
+
+    const trigger = getTimezoneTrigger();
+    fireEvent.click(trigger);
+
+    const search = screen.getByPlaceholderText('scheduler.editor.timezone.searchPlaceholder') as HTMLInputElement;
+    fireEvent.change(search, { target: { value: 'America/New_York' } });
+    expect(search.getAttribute('aria-activedescendant')).toBeTruthy();
+    fireEvent.keyDown(search, { key: 'Enter' });
+
+    expect(screen.queryByPlaceholderText('scheduler.editor.timezone.searchPlaceholder')).toBeNull();
+    expect(trigger.textContent).toContain('纽约');
+    expect(trigger.getAttribute('title')).toContain('America/New_York');
+
+    fireEvent.click(trigger);
+    const reopenedSearch = screen.getByPlaceholderText('scheduler.editor.timezone.searchPlaceholder') as HTMLInputElement;
+    expect(reopenedSearch.value).toBe('');
+    fireEvent.change(reopenedSearch, { target: { value: 'UTC+9' } });
+    const listbox = screen.getByRole('listbox', { name: 'scheduler.editor.fields.timezone' });
+    const firstId = within(listbox).getAllByRole('option')[0]!.id;
+    const secondId = within(listbox).getAllByRole('option')[1]!.id;
+    expect(reopenedSearch.getAttribute('aria-activedescendant')).toBe(firstId);
+    fireEvent.keyDown(reopenedSearch, { key: 'ArrowDown' });
+    expect(reopenedSearch.getAttribute('aria-activedescendant')).toBe(secondId);
+    fireEvent.keyDown(reopenedSearch, { key: 'ArrowUp' });
+    expect(reopenedSearch.getAttribute('aria-activedescendant')).toBe(firstId);
+    fireEvent.keyDown(reopenedSearch, { key: 'Escape' });
+    expect(screen.queryByPlaceholderText('scheduler.editor.timezone.searchPlaceholder')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
@@ -316,6 +391,6 @@ describe('ScheduleFormDialog timezone defaults and selector', () => {
     );
 
     fireEvent.click(screen.getByText('scheduler.editor.fields.manually'));
-    expect(screen.queryByLabelText('scheduler.editor.fields.timezone')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'scheduler.editor.fields.timezone' })).toBeNull();
   });
 });

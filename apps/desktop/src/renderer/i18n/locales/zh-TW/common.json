@@ -22356,7 +22356,9 @@
       "remoteWorkingDirPlaceholder": "輸入或貼上目標裝置上的目錄路徑",
       "timezone": {
         "common": "常用時區",
-        "all": "全部時區"
+        "all": "全部時區",
+        "searchPlaceholder": "搜尋城市或時區…",
+        "noResults": "沒有符合的時區"
       }
     },
     "chips": {

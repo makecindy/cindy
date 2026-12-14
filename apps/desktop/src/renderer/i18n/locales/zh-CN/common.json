@@ -22356,7 +22356,9 @@
       "remoteWorkingDirPlaceholder": "输入或粘贴目标设备上的目录路径",
       "timezone": {
         "common": "常用时区",
-        "all": "全部时区"
+        "all": "全部时区",
+        "searchPlaceholder": "搜索城市或时区…",
+        "noResults": "没有匹配的时区"
       }
     },
     "chips": {

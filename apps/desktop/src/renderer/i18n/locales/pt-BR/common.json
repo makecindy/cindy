@@ -22749,7 +22749,9 @@
       "remoteWorkingDirPlaceholder": "Digite o caminho da pasta no computador de destino",
       "timezone": {
         "common": "Fusos horários comuns",
-        "all": "Todos os fusos horários"
+        "all": "Todos os fusos horários",
+        "searchPlaceholder": "Buscar fusos horários…",
+        "noResults": "Nenhum fuso horário correspondente"
       }
     },
     "chips": {

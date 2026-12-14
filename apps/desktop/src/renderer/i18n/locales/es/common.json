@@ -22749,7 +22749,9 @@
       "remoteWorkingDirPlaceholder": "Introduce una ruta de carpeta en el equipo de destino",
       "timezone": {
         "common": "Zonas horarias comunes",
-        "all": "Todas las zonas horarias"
+        "all": "Todas las zonas horarias",
+        "searchPlaceholder": "Buscar zonas horarias…",
+        "noResults": "No hay zonas horarias coincidentes"
       }
     },
     "chips": {

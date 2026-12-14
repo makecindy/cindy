@@ -22749,7 +22749,9 @@
       "remoteWorkingDirPlaceholder": "Saisir un chemin de dossier sur l’ordinateur cible",
       "timezone": {
         "common": "Fuseaux horaires courants",
-        "all": "Tous les fuseaux horaires"
+        "all": "Tous les fuseaux horaires",
+        "searchPlaceholder": "Rechercher un fuseau horaire…",
+        "noResults": "Aucun fuseau horaire correspondant"
       }
     },
     "chips": {

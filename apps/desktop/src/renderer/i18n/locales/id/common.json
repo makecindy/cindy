@@ -22459,7 +22459,9 @@
       "remoteWorkingDirPlaceholder": "Masukkan jalur folder di komputer target",
       "timezone": {
         "common": "Zona waktu umum",
-        "all": "Semua zona waktu"
+        "all": "Semua zona waktu",
+        "searchPlaceholder": "Cari zona waktu…",
+        "noResults": "Tidak ada zona waktu yang cocok"
       }
     },
     "chips": {

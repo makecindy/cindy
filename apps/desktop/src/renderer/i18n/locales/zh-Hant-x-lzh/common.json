@@ -22356,7 +22356,9 @@
       "remoteWorkingDirPlaceholder": "書或貼彼機目錄之徑",
       "timezone": {
         "common": "常用時區",
-        "all": "諸方時區"
+        "all": "諸方時區",
+        "searchPlaceholder": "尋城邑或時區…",
+        "noResults": "未得相合時區"
       }
     },
     "chips": {

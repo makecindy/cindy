@@ -9,6 +9,7 @@ export function resolveSystemTimezone(): string {
       return timeZone.trim();
     }
   } catch {
+    return 'UTC';
   }
   return 'UTC';
 }

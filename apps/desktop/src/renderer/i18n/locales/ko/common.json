@@ -22356,7 +22356,9 @@
       "remoteWorkingDirPlaceholder": "대상 컴퓨터의 폴더 경로 입력",
       "timezone": {
         "common": "자주 쓰는 시간대",
-        "all": "모든 시간대"
+        "all": "모든 시간대",
+        "searchPlaceholder": "시간대 검색…",
+        "noResults": "일치하는 시간대가 없습니다"
       }
     },
     "chips": {
