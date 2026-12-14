@@ -1,10 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { withMaintenanceAnchor, openMaintenanceDirectory, type MaintenanceDirectory } from '../utils/maintenanceDirectory.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, readlinkSync, promises as fs } from 'node:fs';
+import { fstatSync, fsyncSync, linkSync, lstatSync, readlinkSync, unlinkSync, writeFileSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
 
+import { publishPinnedSibling } from '../utils/pinnedDirectory.js';
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import {
@@ -399,53 +400,80 @@ async function requestMove(
   const planned = await preflight(ownerRoot, botId, target, existing, signal);
   const identity = await readDesktopProcessIdentity(process.pid);
   assertCurrent();
+  const persistRequest = async () => {
+    const receipt: Receipt = {
+      version: 1,
+      id: randomUUID(),
+      botId,
+      target: planned.target,
+      sourceIdentity: planned.sourceIdentity,
+      previousTarget: planned.previousTarget,
+      parentIdentity: planned.parentIdentity,
+      processToken: bindMaintenance ? managedTokenPrefix + processToken : processToken,
+      ...(identity ? { processIdentity: identity } : {}),
+      pid: process.pid,
+      phase: 'pending',
+    };
+    if (bindMaintenance) {
+      if (!identity) throw new Error('MIGRATION_REGISTRAR_UNKNOWN');
+      await bindMaintenance(maintenanceIdentity(receipt));
+    }
+    await save(ownerRoot, receipt, assertCurrent);
+  };
   if (existing) {
     await withJournal(ownerRoot, true, async directory => {
+      assertCurrent();
       const pinned = openMaintenanceDirectory(path.sep + path.join('history', createHash('sha256').update(botId).digest('hex')), { createTail: 2, parent: directory });
       const history = pinned.path;
       try {
         const historyFile = path.join(history, `${existing.id}.json`);
         const contents = JSON.stringify(existing);
-        const file = await fs
-          .open(historyFile, 'wx', 0o600)
-          .catch(async (error: NodeJS.ErrnoException) => {
-            if (
-              error.code !== 'EEXIST' ||
-              (await readBoundedFileNoFollow(historyFile, 16 * 1024))?.toString('utf8') !== contents
-            )
-              throw error;
-            return null;
-          });
-        if (file) {
+        const temporary = path.join(history, `.${existing.id}.${randomUUID()}.tmp`);
+        assertCurrent();
+        const handle = await fs.open(temporary, 'wx', 0o600);
+        let createdIdentity: string | undefined;
+        let fileNumber: bigint;
+        const owns = (name: string) => {
+          const stat = lstatSync(name, { bigint: true, throwIfNoEntry: false });
+          return stat?.isFile() && workspaceEntryIdentity(stat) === createdIdentity;
+        };
+        let published = false;
+        try {
           try {
-            await file.writeFile(contents);
-            await file.sync();
-          } finally {
-            await file.close();
+            const opened = fstatSync(handle.fd, { bigint: true });
+            const { ino } = opened;
+            if (!ino || !opened.isFile() || opened.nlink !== 1n) throw new Error('MIGRATION_HISTORY_CHANGED');
+            fileNumber = ino;
+            createdIdentity = workspaceEntryIdentity(opened);
+            assertCurrent();
+            writeFileSync(handle.fd, contents);
+            fsyncSync(handle.fd);
+          } finally { await handle.close(); }
+          assertCurrent();
+          if (!owns(temporary)) throw new Error('MIGRATION_HISTORY_CHANGED');
+          try {
+            if (process.platform === 'win32') await publishPinnedSibling(temporary, historyFile, fileNumber);
+            else linkSync(temporary, historyFile);
+            published = true;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST' ||
+                (await readBoundedFileNoFollow(historyFile, 16 * 1024))?.toString('utf8') !== contents) throw error;
           }
+          if (owns(temporary)) unlinkSync(temporary);
+          await syncDirectory(history);
+          assertCurrent();
+          await persistRequest();
+        } catch (error) {
+          if (published && (await read(ownerRoot, botId))?.id === existing.id && owns(historyFile)) unlinkSync(historyFile);
+          throw error;
+        } finally {
+          if (owns(temporary)) unlinkSync(temporary);
         }
-        await syncDirectory(history);
       } finally { pinned.close(); }
     });
+  } else {
+    await persistRequest();
   }
-  const receipt: Receipt = {
-    version: 1,
-    id: randomUUID(),
-    botId,
-    target: planned.target,
-    sourceIdentity: planned.sourceIdentity,
-    previousTarget: planned.previousTarget,
-    parentIdentity: planned.parentIdentity,
-    processToken: bindMaintenance ? managedTokenPrefix + processToken : processToken,
-    ...(identity ? { processIdentity: identity } : {}),
-    pid: process.pid,
-    phase: 'pending',
-  };
-  if (bindMaintenance) {
-    if (!identity) throw new Error('MIGRATION_REGISTRAR_UNKNOWN');
-    await bindMaintenance(maintenanceIdentity(receipt));
-  }
-  await save(ownerRoot, receipt, assertCurrent);
   return workspaceMoveStatus(ownerRoot, botId);
 }
 

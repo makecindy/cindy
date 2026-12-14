@@ -77,7 +77,7 @@ export interface RichChannelIM extends TextChannelIM {
   startStreamingText(
     userId: string,
     initial?: string,
-    opts?: { threadTs?: string; turn?: OutboundTurnToken; activeOnly?: boolean },
+    opts?: { threadTs?: string; turn?: OutboundTurnToken; activeOnly?: boolean; verifyGroupTopic?: () => void },
   ): Promise<StreamingTextHandle>;
 
   beginOutboundTurn?(userId: string): OutboundTurnToken;

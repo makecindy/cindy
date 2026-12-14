@@ -4199,6 +4199,8 @@
         "close": "关闭",
         "title": "正在使用 {{provider}} 的任务",
         "routeTitle": "这条路由里正在用 {{provider}} 的任务",
+        "routeTotalTitle": "「{{provider}}」路由的任务",
+        "otherRouteSources": "其他来源",
         "total_other": "共 {{count}} 个",
         "menu": "正在使用的任务",
         "activeGroup_other": "活跃中 <qty>{{count}}</qty>",
@@ -5542,8 +5544,15 @@
         "begin": "开始授权",
         "retry": "重新授权",
         "connecting": "正在连接机器人…",
-        "cardActionHint": "扫码创建的机器人默认只订阅消息事件，卡片按钮需要另外在开放平台添加事件订阅",
-        "cardActionHintAction": "打开开放平台 ↗"
+        "cardActionHint": "发卡片需要卡片权限，用按钮还需配置卡片回调。",
+        "cardActionHintAction": "打开{{service}}开发者后台"
+      },
+      "cardSetup": {
+        "permission": "开通卡片权限",
+        "callback": "配置卡片回调",
+        "version": "管理版本",
+        "releaseHint": "按后台提示发布新版本，如需审核请等待通过。",
+        "permissionStep": "发送卡片还需开通「创建与更新卡片」（cardkit:card:write）权限。"
       }
     },
     "wechatBot": {
@@ -24162,7 +24171,7 @@
       "appendMembers_other": "添加 {{count}} 人",
       "localComputerDescription": "本机 · 这台电脑",
       "leadAssignsWork": "都由 Lead 派活",
-      "anotherComputerHint": "点一台电脑，在上面添加成员",
+      "anotherComputerHint": "选择电脑添加成员",
       "onlyThisComputer": "只有一台电脑可用，成员都在同一台电脑上运行",
       "emptyTeam": "还没有成员",
       "taskDirectory": "任务目录",
@@ -24234,6 +24243,7 @@
       "memberPermissionLabel": "权限：{{mode}}",
       "removeSelectedMember": "移除这个成员",
       "selectMember": "选择成员后可编辑设置",
+      "addMemberToEdit": "添加新成员后可编辑设置",
       "selectMemberHint": "点击空白处可取消选择。",
       "startsImmediately": "立即开始",
       "companionUnavailable": "伙伴暂不可用",
@@ -24242,6 +24252,11 @@
       "limitsUnavailable": "暂时无法读取团队人数上限。",
       "applyHardLimit": "套用后会超过 {{count}} 人上限。有名额时可逐个添加，也可以先归档现有成员腾出名额。",
       "hardLimit": "已达到 {{count}} 人上限。",
+      "hardLimitWithResolution": "当前已有 {{active}} 人，上限是 {{limit}} 人。可归档成员，或在设置中调高上限。",
+      "reachesHardLimit": "添加后将达到 {{count}} 人上限。",
+      "overHardLimit": "还可添加 {{available}} 人，请减少 {{excess}} 人。可归档成员，或在设置中调高上限。",
+      "submitDeviceOffline": "{{name}} 已离线",
+      "submitDeviceNeedsUpdate": "{{name}} 需要更新",
       "lead": "Lead · {{name}}",
       "changeRole": "更改 {{name}} 的角色",
       "start_one": "开启协同 · {{count}} 人",
@@ -27378,6 +27393,7 @@
       "selectedRouteUnavailable": "所选路由暂时没有可用来源，消息未发送。",
       "chooseUnavailable": "「{{name}}」里现在没有能用的来源，没有选它。",
       "mergedLabel_other": "{{name}} · 路由（{{count}} 个来源）",
+      "sourceCount_other": "{{name}} · {{count}} 个来源",
       "routeDecides": "这次用哪个来源由路由「{{name}}」决定",
       "quotaOf": "配额：{{name}}",
       "managedBy": "当前由「{{name}}」持续托管",

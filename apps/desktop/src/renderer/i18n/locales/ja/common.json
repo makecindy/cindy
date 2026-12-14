@@ -4199,6 +4199,8 @@
         "close": "閉じる",
         "title": "{{provider}} を使用中のタスク",
         "routeTitle": "このルートで {{provider}} を使用中のタスク",
+        "routeTotalTitle": "{{provider}} ルートのタスク",
+        "otherRouteSources": "その他のソース",
         "total_other": "計 {{count}} 件",
         "menu": "使用中のタスク",
         "activeGroup_other": "アクティブ <qty>{{count}}</qty> 件",
@@ -5542,8 +5544,15 @@
         "begin": "認証を開始",
         "retry": "再度認証する",
         "connecting": "ボットに接続中…",
-        "cardActionHint": "QRコードで作成したボットはメッセージイベントのみ購読します。カードボタンを使うには、オープンプラットフォームでカードアクションのイベントを追加してください。",
-        "cardActionHintAction": "オープンプラットフォームを開く ↗"
+        "cardActionHint": "カードの送信にはカード権限が必要です。ボタンを使うにはカードのコールバックも設定してください。",
+        "cardActionHintAction": "{{service}} の開発者コンソールを開く"
+      },
+      "cardSetup": {
+        "permission": "カード権限を有効にする",
+        "callback": "カードのコールバックを設定",
+        "version": "バージョンを管理",
+        "releaseHint": "コンソールの案内に従って新しいバージョンを公開し、審査が必要な場合は承認を待ちます。",
+        "permissionStep": "カードの送信には、カードの作成と更新の権限（cardkit:card:write）も有効にしてください。"
       }
     },
     "wechatBot": {
@@ -24159,7 +24168,7 @@
       "appendMembers_other": "{{count}} 人を追加",
       "localComputerDescription": "ローカル · このコンピューター",
       "leadAssignsWork": "すべての作業を Lead が割り当てます",
-      "anotherComputerHint": "コンピューターを選んでメンバーを追加",
+      "anotherComputerHint": "コンピューターを選びメンバーを追加",
       "onlyThisComputer": "使えるコンピューターは1台です。すべてのメンバーが同じコンピューターで動作します。",
       "emptyTeam": "メンバーはまだいません",
       "taskDirectory": "タスクのディレクトリ",
@@ -24231,6 +24240,7 @@
       "memberPermissionLabel": "権限：{{mode}}",
       "removeSelectedMember": "このメンバーを削除",
       "selectMember": "メンバーを選択して設定",
+      "addMemberToEdit": "新しいメンバーを追加して設定を編集",
       "selectMemberHint": "タスク、モデル、権限、プロジェクト、実行コンピューターを変更できます。キャンバスの空白をクリックすると選択を解除できます。",
       "startsImmediately": "すぐに開始",
       "companionUnavailable": "仲間は利用できません",
@@ -24239,6 +24249,11 @@
       "limitsUnavailable": "チームの上限を取得できません。",
       "applyHardLimit": "適用すると上限の {{count}} 人を超えます。空きがあれば一人ずつ追加するか、既存のメンバーをアーカイブしてください。",
       "hardLimit": "チームの上限（{{count}} 人）に達しました。",
+      "hardLimitWithResolution": "現在のチームは {{active}} 人で、上限は {{limit}} 人です。メンバーをアーカイブするか、設定で上限を引き上げてください。",
+      "reachesHardLimit": "追加するとチームの上限（{{count}} 人）に達します。",
+      "overHardLimit": "あと {{available}} 人追加できます。この下書きから {{excess}} 人減らしてください。メンバーをアーカイブするか、設定で上限を引き上げてください。",
+      "submitDeviceOffline": "{{name}} はオフラインです",
+      "submitDeviceNeedsUpdate": "{{name}} は更新が必要です",
       "lead": "Lead · {{name}}",
       "changeRole": "{{name}} の役割を変更",
       "start_one": "コラボレーションを開始 · {{count}} 人",
@@ -27376,6 +27391,7 @@
       "selectedRouteUnavailable": "選択したルートには現在利用できるソースがないため、メッセージは送信されていません。",
       "chooseUnavailable": "「{{name}}」には今使えるソースがないため、選択しませんでした。",
       "mergedLabel_other": "{{name}} · ルート（ソース {{count}} 件）",
+      "sourceCount_other": "{{name}} · ソース {{count}} 件",
       "routeDecides": "このタスクで使うソースはルート「{{name}}」が決めます",
       "quotaOf": "クォータ：{{name}}",
       "managedBy": "「{{name}}」で継続管理中",

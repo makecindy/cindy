@@ -709,8 +709,12 @@ export async function relocateForFreshStart(
   const historyPage = normalizeHandoffHistoryResult(await deps.listMessagesForHandoff(sessionId));
   const source = historyPage.messages;
   const targetEngineKind = dbToMakerEngineKind(dbKind);
+  const fromAgentDeviceId = params.from ? params.from.agentDeviceId : row.agentDeviceId ?? null;
+  const fromProviderId = params.from ? params.from.providerId : row.providerId;
   const handoffOptions: BuildHandoffOptions = {
-    fromLabel: `${engineLabel} (on a different computer)`,
+    fromLabel: fromAgentDeviceId === agentDeviceId && !params.sharedRelocation
+      ? engineLabel
+      : `${engineLabel} (on a different computer)`,
     toLabel: engineLabel,
     fromAgentKind: targetEngineKind,
     toAgentKind: targetEngineKind,
@@ -732,8 +736,6 @@ export async function relocateForFreshStart(
     ...(await switchCompanionRecall(deps, sessionId)),
   };
   const full = buildHandoff(source, handoffOptions);
-  const fromAgentDeviceId = params.from ? params.from.agentDeviceId : row.agentDeviceId ?? null;
-  const fromProviderId = params.from ? params.from.providerId : row.providerId;
   const assertCurrent = () => {
     params.assertCurrent?.();
     if (deps.readOwnerGeneration?.() !== ownerGeneration) throw new Error('REMOTE_AGENT_ACCOUNT_CHANGED');

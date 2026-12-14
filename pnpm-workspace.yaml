@@ -61,6 +61,8 @@ overrides:
   katex@^0.16.0: ^0.18.2
   glob@^10.0.0: ^14.0.9
   glob@^13.0.0: ^14.0.9
+  minimatch@^9.0.0: ^11.0.13
+  minimatch@^10.0.0: ^11.0.13
 patchedDependencies:
   "@earendil-works/pi-ai@0.85.1": dependency-patches/@earendil-works__pi-ai@0.85.1.patch
   "@discordjs/ws@1.2.3": dependency-patches/@discordjs__ws@1.2.3.patch
@@ -94,3 +96,5 @@ allowBuilds:
   koffi: false
   protobufjs: false
   ssh2: false
+minimumReleaseAgeExclude:
+  - minimatch@11.0.13
