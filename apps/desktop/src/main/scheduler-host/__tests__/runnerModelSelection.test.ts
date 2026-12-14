@@ -1587,6 +1587,9 @@ describe('MakerScheduleRunner model selection', () => {
       let schedule = baseSchedule({ ...route, modelAgentKind: 'claude-code', targetSessionId: h.session.id, nextFireAt: now });
       const runs = new Map<string, ScheduleRun>();
       const storage = {
+        list: async () => [schedule],
+        insert: async (inserted: Schedule) => inserted,
+        delete: async () => undefined,
         listActive: async () => [schedule],
         get: async () => schedule,
         claimDueFire: async () => { schedule = { ...schedule, nextFireAt: undefined }; return schedule; },
@@ -1599,11 +1602,15 @@ describe('MakerScheduleRunner model selection', () => {
           runs.set(id, updated);
           return updated;
         },
+        deleteRun: async () => null,
+        touchRunHeartbeats: async () => undefined,
+        hasRunningRuns: async () => false,
+        hasUnfinishedRuns: async () => false,
         listRuns: async () => [...runs.values()],
         markRunningAsInterrupted: async () => [],
         hasFreshRunningRuns: async () => false,
-      } satisfies Partial<ScheduleStorage>;
-      const scheduler = new Scheduler({ runner: harness.runner, storage: storage as ScheduleStorage, clock: { now: () => now } });
+      } satisfies ScheduleStorage;
+      const scheduler = new Scheduler({ runner: harness.runner, storage, clock: { now: () => now } });
       harness.runner.attachScheduler(scheduler);
 
       await scheduler.tick();
