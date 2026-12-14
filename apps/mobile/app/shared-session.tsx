@@ -324,6 +324,19 @@ export default function SharedSessionScreen() {
     && (task.deviceLinkDeviceId === deviceId || (task.source !== 'plugin-page' && task.canonicalDeviceId === deviceId)));
   const title = detail?.title ?? task?.title ?? t('sharedTask.title');
   const deviceName = (id: string) => deviceNames[id] ?? remoteSessionStore.getSessions().find((task) => task.deviceLinkDeviceId === id)?.deviceLinkDeviceName ?? t('sharedTask.hostDevice');
+  const isAgentNetSharingHostRequired = (error: unknown) => {
+    const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+    return code === 'AGENT_NET_SHARING_HOST_REQUIRED' || (error instanceof Error && error.message === 'AGENT_NET_SHARING_HOST_REQUIRED');
+  };
+  const closeOnHost = async (item: SharedTaskListItem, current: () => boolean) => {
+    await link.openLink(item.hostDeviceId);
+    if (!current()) return false;
+    const result = await link.invoke<{ ok: boolean }>(item.hostDeviceId, SHARED_TASK_HOST_CHANNEL,
+      [{ action: 'close', sharedTaskId: item.sharedTaskId }]);
+    if (!current()) return false;
+    if (result?.ok !== true) throw new Error('Shared task close was not confirmed');
+    return true;
+  };
   const closeTasks = (items: SharedTaskListItem[]) => {
     const privateTasks = new Set(items.filter(item => api.isPrivateOwner(item.sharedTaskId)).map(item => item.sharedTaskId));
     confirm(
@@ -336,12 +349,17 @@ export default function SharedSessionScreen() {
           if (!current()) return;
           try {
             if (privateTasks.has(item.sharedTaskId)) {
-              await link.openLink(item.hostDeviceId);
-              if (!current()) return;
-              const result = await link.invoke<{ ok: boolean }>(item.hostDeviceId, SHARED_TASK_HOST_CHANNEL,
-                [{ action: 'close', sharedTaskId: item.sharedTaskId }]);
-              if (result?.ok !== true) throw new Error('Shared task close was not confirmed');
-            } else await api.close(item.sharedTaskId);
+              if (!await closeOnHost(item, current)) return;
+            } else {
+              try {
+                await api.close(item.sharedTaskId);
+              } catch (error) {
+                if (!current()) return;
+                if (!isAgentNetSharingHostRequired(error)) throw error;
+                if (!await closeOnHost(item, current)) return;
+                api.noteHostClosed?.({ sharedTaskId: item.sharedTaskId, hostDeviceId: item.hostDeviceId, sessionId: item.sessionId });
+              }
+            }
             if (!current()) return;
             closed.add(item.sharedTaskId);
           } catch {
@@ -491,6 +509,7 @@ export default function SharedSessionScreen() {
         <View style={styles.noticeBox}><Clock size={iconSize.sm} color={colors.textTertiary} /><Text style={[styles.smallMuted, styles.grow]}>{t('sharedTask.remoteHostOfflineNote')}</Text></View>
         <View style={styles.footer}><SharedTaskAction grow action={{ label: t('sharedTask.closeCurrent'), tone: 'danger', disabled: busy, onPress: () => confirm(t('sharedTask.closeOneTitle'), t('sharedTask.closeOneBody'), t('sharedTask.closeAllKeep'), t('sharedTask.close'), async current => {
           await host({ action: 'close', sharedTaskId: detail.sharedTaskId });
+          if (current()) api.noteHostClosed?.({ sharedTaskId: detail.sharedTaskId, hostDeviceId: detail.hostDeviceId, sessionId: detail.sessionId });
           notifySharedTaskMembershipChanged();
           if (current() && mode === 'detail') goBackGuarded(router, { pathname: '/shared-session', params: { mode: 'manage' } });
         }) }} /></View>

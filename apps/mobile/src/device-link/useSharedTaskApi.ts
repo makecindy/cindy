@@ -7,6 +7,7 @@ import { visualMockSharedTaskTransportBlocker } from '@/debug/visualMock';
 import {
   isMobileAgentNetPrivateOwnedTask,
   joinMobileAgentNetSharedTask,
+  markMobileAgentNetOrdinaryOwnedTaskClosed,
   mobileAgentNetSharedTaskTransportBlocker,
   mobileAgentNetSharedTaskTransportPolicy,
   requestMobileAgentNetSharedTask,
@@ -36,6 +37,7 @@ export function useSharedTaskApi() {
     return {
       ...api,
       isPrivateOwner: isMobileAgentNetPrivateOwnedTask,
+      noteHostClosed: markMobileAgentNetOrdinaryOwnedTaskClosed,
       transportBlockReason: MOBILE_VISUAL_MOCK_ENABLED
         ? visualMockSharedTaskTransportBlocker
         : mobileAgentNetSharedTaskTransportBlocker,

@@ -19,7 +19,7 @@ const h = vi.hoisted(() => ({
   params: {} as { sessionId?: string; deviceId?: string; sharedTaskId?: string; expectedOwnedSharedTaskId?: string; mode?: string }, generation: 1,
   router: { replace: vi.fn(), push: vi.fn() }, alert: vi.fn(), revoked: vi.fn(),
   link: { sharedTaskAvailable: true, invoke: vi.fn(), openLink: vi.fn(), closeLink: vi.fn(), readDeviceList: vi.fn() },
-  api: { list: vi.fn(), get: vi.fn(), join: vi.fn(), leave: vi.fn(), close: vi.fn(), isPrivateOwner: vi.fn(), transportBlockReason: vi.fn(), transportPolicy: vi.fn() },
+  api: { list: vi.fn(), get: vi.fn(), join: vi.fn(), leave: vi.fn(), close: vi.fn(), isPrivateOwner: vi.fn(), noteHostClosed: vi.fn(), transportBlockReason: vi.fn(), transportPolicy: vi.fn() },
   store: { getSessions: vi.fn(), removeDevice: vi.fn(), setDeviceSessions: vi.fn(), upsertDeviceSession: vi.fn() },
   t: (key: string, options?: { title?: string; link?: string }) => key === 'sharedTask.invitationMessage' ? `Join “${options?.title}”\n${options?.link}\nOpen the link, or paste it into Join Shared Task in Cindy.` : options?.title ? key + ':' + options.title : key,
 }));
@@ -538,6 +538,34 @@ it.each([false, true])('closes only confirmed owned tasks and retains failures f
   }
   expect(element.textContent).toContain('sharedTask.closeFailedToast');
   expect(element.textContent).toContain('two'); expect(element.textContent).not.toContain('one');
+});
+it('falls back to host-device close when ordinary close requires host membership and keeps failures when host is offline', async () => {
+  h.params = { sessionId: 'task', deviceId: 'host' };
+  const onlineOtherOrigin = { ...owned('other-origin-online'), hostDeviceId: 'desktop-online', sessionSource: 'desktop' };
+  const offlineOtherOrigin = { ...owned('other-origin-offline'), hostDeviceId: 'desktop-offline', sessionSource: 'desktop' };
+  h.api.isPrivateOwner.mockReturnValue(false);
+  h.api.list.mockResolvedValue([onlineOtherOrigin, offlineOtherOrigin]);
+  await render(); await click('sharedTask.tabOwned'); await click('sharedTask.closeAll');
+  h.api.close.mockRejectedValue(new Error('AGENT_NET_SHARING_HOST_REQUIRED'));
+  h.link.openLink.mockImplementation(async (device: string) => {
+    if (device === 'desktop-offline') throw new Error('DEVICE_OFFLINE');
+  });
+  h.link.invoke.mockImplementation(async (device: string, _channel: string, [command]: [{ action: string }]) =>
+    device === 'desktop-online' && command.action === 'close' ? { ok: true } : { available: true, detail: null });
+  h.api.list.mockResolvedValue([offlineOtherOrigin]);
+  await act(async () => confirmation()[1].onPress!());
+  expect(h.api.close.mock.calls.map(([id]) => id)).toEqual([onlineOtherOrigin.sharedTaskId, offlineOtherOrigin.sharedTaskId]);
+  expect(h.link.openLink).toHaveBeenCalledWith('desktop-online');
+  expect(h.link.invoke).toHaveBeenCalledWith('desktop-online', 'maker:shared-task', [{ action: 'close', sharedTaskId: onlineOtherOrigin.sharedTaskId }]);
+  expect(h.api.noteHostClosed).toHaveBeenCalledWith({
+    sharedTaskId: onlineOtherOrigin.sharedTaskId,
+    hostDeviceId: onlineOtherOrigin.hostDeviceId,
+    sessionId: onlineOtherOrigin.sessionId,
+  });
+  expect(h.link.openLink).toHaveBeenCalledWith('desktop-offline');
+  expect(element.textContent).toContain('sharedTask.closeFailedToast');
+  expect(element.textContent).toContain('other-origin-offline');
+  expect(element.textContent).not.toContain('other-origin-online');
 });
 it('does not start the next batch close after the page account generation changes', async () => {
   h.params = { sessionId: 'task', deviceId: 'host' };
