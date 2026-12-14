@@ -3557,6 +3557,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     api: (...args) => api(...args),
     postMessage: (roomId, body, actorId, guard) =>
       request(`/conversations/${roomId}/messages`, 'POST', body, actorId, false, undefined, undefined, false, guard),
+    postReaction: (roomId, messageId, body, actorId, guard) =>
+      request(`/conversations/${roomId}/messages/${messageId}/reactions`, 'POST', body, actorId, false, undefined, undefined, false, guard),
     changed,
     isHiddenRoom: roomId => personalList.hidden(roomId),
     resolveGroup,
