@@ -21558,6 +21558,7 @@
       "nextBatch": "다음 묶음",
       "cleanBatch": "이 묶음 정리",
       "measurementProgress": "이 묶음에서 측정됨 {{measured}}/{{total}}",
+      "notCounted": "미측정",
       "notMeasured": "측정 안 됨",
       "lastMeasured": "마지막 측정 {{time}}",
       "diskLowSummary": "디스크 여유 {{free}}({{percent}}%)",

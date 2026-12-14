@@ -1,3 +1,4 @@
+import { sessionStillOwnsCheckout } from '../../../desktop/src/main/worktree/sessionWorktreeSizeCore.js';
 import type { WorktreeStoragePageRequest } from '../../../desktop/src/shared/worktreeWorkspaceClutter.js';
 import { CURRENT_WORKTREE_SIZE_BUDGET_MS, boundedWorktreeProbeSignal, beginWorktreeProbeDemand, cancelWorktreeProbeDemand, withWorktreeProbeEntry } from '../../../desktop/src/main/worktree/worktreeProbeDemand.js';
 import { legacyWorktreeCandidates, legacyWorktreeOverview, readWorktreeDiskSnapshot } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
@@ -125,7 +126,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       sizeBytes: 'optional', sizeApproximate: 'optional', dirtyFiles: 'required', unpushedCommits: 'required',
       merged: 'required', hasKeepSentinel: 'required', failedRecycle: 'required', idleDays: 'required',
       protectedReason: 'optional',
-    } satisfies ResultFields<Omit<WorktreeCleanupCandidate, 'unchecked'>>,
+    } satisfies ResultFields<Omit<WorktreeCleanupCandidate, 'unchecked' | 'sizeMeasuredAt'>>,
   },
   'worktree:cleanup-candidates:v2': {
     result: {
@@ -140,7 +141,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       sizeBytes: 'optional', sizeApproximate: 'optional', dirtyFiles: 'required', unpushedCommits: 'required',
       merged: 'required', hasKeepSentinel: 'required', failedRecycle: 'required', idleDays: 'required',
       protectedReason: 'optional',
-    } satisfies ResultFields<Omit<WorktreeCleanupCandidate, 'unchecked'>>,
+    } satisfies ResultFields<Omit<WorktreeCleanupCandidate, 'unchecked' | 'sizeMeasuredAt'>>,
   },
   'worktree:cleanup-candidates:v3': {
     result: {
@@ -154,7 +155,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       path: 'required', name: 'required', branch: 'optional', managed: 'required', category: 'required',
       sizeBytes: 'optional', sizeApproximate: 'optional', dirtyFiles: 'required', unpushedCommits: 'required',
       merged: 'required', hasKeepSentinel: 'required', failedRecycle: 'required', idleDays: 'required',
-      protectedReason: 'optional', unchecked: 'optional',
+      protectedReason: 'optional', unchecked: 'optional', sizeMeasuredAt: 'optional',
     } satisfies ResultFields<WorktreeCleanupCandidate>,
   },
   'worktree:detect-cwd': {
@@ -756,11 +757,13 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
         cancelWorktreeProbeDemand(storageOwner(ctx), viewId);
         return null;
       }
-      const signal = beginWorktreeProbeDemand(storageOwner(ctx), viewId, CURRENT_WORKTREE_SIZE_BUDGET_MS);
+      const signal = AbortSignal.any([ctx.signal, beginWorktreeProbeDemand(storageOwner(ctx), viewId, CURRENT_WORKTREE_SIZE_BUDGET_MS)]);
       if (signal.aborted) return null;
       const scope = await readOwnerWorktreeScope(admission.client, signal);
       return withWorktreeProbeEntry('current-size', () =>
-        deps.getWorktree().browse.currentSize(sessionId, { scope, owner: admission.owner }, signal));
+        deps.getWorktree().browse.currentSize(sessionId, { scope, owner: admission.owner }, signal,
+          async meta => await sessionStillOwnsCheckout(admission.client, meta)
+            && isOwnerCurrent(ctx.owner) && !isOwnerBoundaryPending()));
     }),
     'worktree:storage-overview': async (args, ctx) => legacyWorktreeOverview(await storageOverview(args, ctx, false)),
     'worktree:storage-overview:v2': async (args, ctx) => legacyWorktreeOverview(await storageOverview(args, ctx, true)),

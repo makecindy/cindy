@@ -147,7 +147,7 @@ export function computeWorktreeStorageViewModel(params: {
   activeSessions: readonly Session[];
   runningSessionIds: ReadonlySet<string>;
   suppressCurrentArchive?: boolean;
-  currentSizeBytes?: number;
+  currentSize?: { bytes: number; measuredAt: number } | null;
   nowMs?: number;
 }): WorktreeStorageViewModel {
   const {
@@ -177,8 +177,9 @@ export function computeWorktreeStorageViewModel(params: {
     const protectedItem = isCurrentCheckout && item.category === 'safe'
       ? { ...item, category: 'protected' as const, protectedReason: 'active-session' as const }
       : item;
-    const candidate = isCurrentCheckout && params.currentSizeBytes !== undefined
-      ? { ...protectedItem, sizeBytes: params.currentSizeBytes, sizeApproximate: false }
+    const currentSize = isCurrentCheckout ? params.currentSize : null;
+    const candidate = currentSize && (protectedItem.sizeMeasuredAt ?? -Infinity) < currentSize.measuredAt
+      ? { ...protectedItem, sizeBytes: currentSize.bytes, sizeMeasuredAt: currentSize.measuredAt, sizeApproximate: false }
       : protectedItem;
     const sizeBytes = candidate.sizeBytes ?? 0;
     const approximate = candidate.sizeApproximate === true;
@@ -244,7 +245,7 @@ export function computeWorktreeStorageViewModel(params: {
     const canArchive = Boolean(
       matchedSession &&
       !isRunning &&
-      !(isCurrent && suppressCurrentArchive) &&
+      (!isCurrent || (matchedSession.id === currentSessionId && !suppressCurrentArchive)) &&
       ((candidate.category === 'protected' && candidate.protectedReason === 'active-session' && lockReason === null)
         || (isCurrent && isWorktreeSession)),
     );

@@ -20,10 +20,10 @@ describe('worktree size measurements', () => {
       queue.read('/a', '/a', 'background'),
       queue.read('/b', '/b', 'background'),
     ])).toEqual([null, null, null]);
-    expect(measure).toHaveBeenCalledExactlyOnceWith('/a', 'background', expect.any(AbortSignal));
+    expect(measure).toHaveBeenCalledExactlyOnceWith('/a', 'background', expect.any(AbortSignal), expect.any(Function));
     completions[0]();
     await vi.advanceTimersByTimeAsync(250);
-    expect(measure.mock.calls).toEqual([['/a', 'background', expect.any(AbortSignal)], ['/b', 'background', expect.any(AbortSignal)]]);
+    expect(measure.mock.calls).toEqual([['/a', 'background', expect.any(AbortSignal), expect.any(Function)], ['/b', 'background', expect.any(AbortSignal), expect.any(Function)]]);
     expect(await queue.read('/a', '/a', 'background')).toMatchObject(estimate);
     expect(measure).toHaveBeenCalledTimes(2);
     completions[1]();
@@ -38,7 +38,7 @@ describe('worktree size measurements', () => {
     expect(await queue.read('/c', '/c', 'manual')).toBeNull();
     expect(measure).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(500);
-    expect(measure.mock.calls).toEqual([['/a', 'background', expect.any(AbortSignal)], ['/b', 'background', expect.any(AbortSignal)], ['/c', 'manual', expect.any(AbortSignal)]]);
+    expect(measure.mock.calls).toEqual([['/a', 'background', expect.any(AbortSignal), expect.any(Function)], ['/b', 'background', expect.any(AbortSignal), expect.any(Function)], ['/c', 'manual', expect.any(AbortSignal), expect.any(Function)]]);
   });
 
   it('pauses background and explicit refreshes while the system is busy', async () => {
@@ -50,7 +50,7 @@ describe('worktree size measurements', () => {
     expect(measure).not.toHaveBeenCalled();
     busy = false;
     await vi.advanceTimersByTimeAsync(10_250);
-    expect(measure.mock.calls).toEqual([['/a', 'background', expect.any(AbortSignal)], ['/b', 'manual', expect.any(AbortSignal)]]);
+    expect(measure.mock.calls).toEqual([['/a', 'background', expect.any(AbortSignal), expect.any(Function)], ['/b', 'manual', expect.any(AbortSignal), expect.any(Function)]]);
   });
 
   it('serves a stale estimate during manual refresh and drops it if the directory is replaced', async () => {
@@ -108,7 +108,7 @@ describe('worktree size measurements', () => {
     expect(await queue.read('/cold', '/cold', 'cache-only', onPending)).toBeNull();
     expect(onPending).toHaveBeenCalledOnce();
     expect(await queue.read('/cold', '/cold', 'before-removal')).toMatchObject(estimate);
-    expect(measure).toHaveBeenCalledExactlyOnceWith('/cold', 'before-removal', undefined);
+    expect(measure).toHaveBeenCalledExactlyOnceWith('/cold', 'before-removal', undefined, undefined);
     expect(du).toHaveBeenCalledOnce();
     expect(walk).toHaveBeenCalledOnce();
   });
@@ -197,6 +197,76 @@ describe('worktree size measurements', () => {
     }));
     view.abort(new DOMException('View budget expired', 'TimeoutError'));
     await expect(scan).resolves.toEqual(['finished']);
+  });
+
+  it('does not launch after the last subscriber cancels during the second stat', async () => {
+    const scheduler = new WorktreeProbeQueue(() => false);
+    const statStarted = Promise.withResolvers<void>();
+    const stat = Promise.withResolvers<string>();
+    const identify = vi.fn(async () => 'same').mockImplementationOnce(async () => 'same')
+      .mockImplementationOnce(() => { statStarted.resolve(); return stat.promise; });
+    const measure = vi.fn(async () => estimate);
+    const queue = new WorktreeSizeQueue({ identify, measure, queue: scheduler });
+    const view = new AbortController();
+    const read = queue.read('/a', '/a', 'background', undefined, view.signal);
+    await statStarted.promise;
+    view.abort();
+    stat.resolve('same');
+    await expect(read).resolves.toBeNull();
+    await scheduler.whenIdle();
+    expect(measure).not.toHaveBeenCalled();
+    expect(queue.wouldSchedule('/a', 'same')).toBe(true);
+  });
+
+  it('keeps a started and interrupted measurement deduplicated until the short cooldown ends', async () => {
+    const scheduler = new WorktreeProbeQueue(() => false);
+    const launched = Promise.withResolvers<void>();
+    const closed = Promise.withResolvers<null>();
+    const measure = vi.fn<(directory: string, mode: string, signal?: AbortSignal, onStart?: () => void) => Promise<typeof estimate | null>>()
+      .mockResolvedValue(estimate).mockImplementationOnce(
+      async (_directory?: string, _mode?: string, _signal?: AbortSignal, onStart?: () => void) => {
+        onStart?.();
+        launched.resolve();
+        return closed.promise;
+      },
+    );
+    const queue = new WorktreeSizeQueue({ identify: async () => 'same', measure, queue: scheduler });
+    const first = new AbortController();
+    const interrupted = queue.read('/a', '/a', 'background', undefined, first.signal);
+    await launched.promise;
+    first.abort();
+    const second = queue.read('/a', '/a', 'background', undefined, new AbortController().signal);
+    closed.resolve(null);
+    await expect(interrupted).resolves.toBeNull();
+    await expect(second).resolves.toBeNull();
+    await vi.advanceTimersByTimeAsync(9999);
+    await expect(queue.read('/a', '/a', 'background')).resolves.toBeNull();
+    expect(measure).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(queue.read('/a', '/a', 'background', undefined, new AbortController().signal)).resolves.toMatchObject(estimate);
+    expect(measure).toHaveBeenCalledTimes(2);
+  });
+
+  it('rechecks admission after dequeue and accepts another live subscriber of the same path', async () => {
+    let busy = true;
+    const scheduler = new WorktreeProbeQueue(() => busy);
+    const measure = vi.fn(async () => estimate);
+    const queue = new WorktreeSizeQueue({ identify: async () => 'same', measure, queue: scheduler });
+    const unauthorized = vi.fn(async () => false);
+    const authorized = vi.fn(async () => true);
+    const read = (path: string, admit: () => Promise<boolean>) =>
+      queue.read(path, path, 'background', undefined, new AbortController().signal, false, 'same', admit);
+    const rejected = read('/rejected', unauthorized);
+    const first = read('/shared', unauthorized);
+    const second = read('/shared', authorized);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(authorized).not.toHaveBeenCalled();
+    busy = false;
+    await vi.advanceTimersByTimeAsync(10_250);
+    await expect(rejected).resolves.toBeNull();
+    await expect(first).resolves.toMatchObject(estimate);
+    await expect(second).resolves.toMatchObject(estimate);
+    expect(measure).toHaveBeenCalledExactlyOnceWith('/shared', 'background', expect.any(AbortSignal), expect.any(Function));
   });
 
   it('retains a visible session size for six hours across different views', async () => {

@@ -21558,6 +21558,7 @@
       "nextBatch": "次批",
       "cleanBatch": "清此批",
       "measurementProgress": "此批已計 {{measured}}/{{total}}",
+      "notCounted": "未計",
       "notMeasured": "未計",
       "lastMeasured": "前次計於 {{time}}",
       "diskLowSummary": "磁碟餘 {{free}}（{{percent}}%）",

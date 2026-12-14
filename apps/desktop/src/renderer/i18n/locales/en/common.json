@@ -21692,6 +21692,7 @@
       "nextBatch": "Next batch",
       "cleanBatch": "Clean this batch",
       "measurementProgress": "Measured in this batch {{measured}}/{{total}}",
+      "notCounted": "Not measured",
       "notMeasured": "Not estimated",
       "lastMeasured": "Last estimated {{time}}",
       "diskLowSummary": "Disk free: {{free}} ({{percent}}%)",

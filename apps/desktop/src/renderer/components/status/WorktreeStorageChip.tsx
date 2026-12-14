@@ -1576,7 +1576,7 @@ export function WorktreeStorageChip({
   }, [currentSessionId]);
 
   const measuredCurrent = useVisibleCurrentWorktreeSize(
-    currentSessionId, enabled && Boolean(data && currentWorktreePath && isWorktreeSession),
+    currentSessionId, enabled && data && isWorktreeSession ? currentWorktreePath : null,
   );
   const model = useMemo(() => {
     if (!data) return null;
@@ -1588,7 +1588,7 @@ export function WorktreeStorageChip({
       activeSessions: sessions,
       runningSessionIds,
       suppressCurrentArchive: footerArchivePending,
-      currentSizeBytes: measuredCurrent?.bytes,
+      currentSize: measuredCurrent,
     });
   }, [
     data,
@@ -1609,7 +1609,10 @@ export function WorktreeStorageChip({
   const handleArchiveItem = useCallback(
     async (item: WorktreeStorageInUseItem): Promise<boolean> => {
       if (
-        !item.session ||
+        !item.canArchive || !item.session ||
+        ((item.isCurrent || (currentWorktreePath &&
+          normalizeWorktreePathKey(item.candidate.path) === normalizeWorktreePathKey(currentWorktreePath))) &&
+          (item.session.id !== currentSessionId || currentSession?.id !== currentSessionId)) ||
         archiveBusyActionRef.current !== null ||
         activeCleanActionRef.current !== null
       ) {
@@ -1637,7 +1640,7 @@ export function WorktreeStorageChip({
         if (mountedChipRef.current) setArchiveBusyAction(null);
       }
     },
-    [onArchiveSession, refresh],
+    [currentSession, currentSessionId, currentWorktreePath, onArchiveSession, refresh],
   );
 
   const handleStartArchiveMainBranch = useCallback(async () => {
@@ -1807,7 +1810,7 @@ export function WorktreeStorageChip({
   const showUnmeasured = !hasMeasurement && (!hasSnapshot || isStale || isWorktreeSession || data.items.length > 0 || (data.candidateCount ?? 0) > 0);
   const showStorageTrigger =
     open || isWorktreeSession || data.candidateCount !== undefined || showUnmeasured || showDiskLow || (model.shouldRenderTrigger && (showPrimary || showReclaimable));
-  const footerSegment: 'cleaning' | 'disk' | 'reclaimable' | 'current' | 'unmeasured' | null = isCleaning
+  const footerSegment: 'cleaning' | 'disk' | 'reclaimable' | 'current' | 'unmeasured' = isCleaning
     ? 'cleaning'
     : showDiskLow
       ? 'disk'
@@ -1815,12 +1818,11 @@ export function WorktreeStorageChip({
         ? 'reclaimable'
         : showPrimary
           ? 'current'
-          : showUnmeasured ? 'unmeasured' : null;
-  const footerSegmentTab: 'inUse' | 'reclaimable' | null =
-    footerSegment === null ? null
-      : footerSegment === 'current' || (footerSegment === 'unmeasured' && model.inUseItems.length > 0)
-        ? 'inUse'
-        : 'reclaimable';
+          : 'unmeasured';
+  const footerSegmentTab: 'inUse' | 'reclaimable' =
+    footerSegment === 'current' || (footerSegment === 'unmeasured' && model.inUseItems.length > 0)
+      ? 'inUse'
+      : 'reclaimable';
 
   const currentArchivableItem =
     isWorktreeSession &&
@@ -1877,9 +1879,11 @@ export function WorktreeStorageChip({
     );
   }
 
-  if (data.sizeMeasuredAt !== undefined) {
+  const lastMeasured = footerSegment === 'current' && isWorktreeSession
+    ? model.currentItem?.candidate.sizeMeasuredAt : data.sizeMeasuredAt;
+  if (lastMeasured !== undefined) {
     tooltipLines.push(t('ccAgent.worktreeStorage.lastMeasured', {
-      time: new Date(data.sizeMeasuredAt).toLocaleString(i18n?.resolvedLanguage),
+      time: new Date(lastMeasured).toLocaleString(i18n?.resolvedLanguage),
     }));
   }
 
@@ -2030,7 +2034,7 @@ export function WorktreeStorageChip({
         {showStorageTrigger && (
           <Popover open={open} onOpenChange={handlePopoverOpenChange}>
             <Tip
-              text={tooltipLines.length === 0 ? t('ccAgent.worktreeStorage.notMeasured') : tooltipLines.join(' · ')}
+              text={tooltipLines.length === 0 ? t('ccAgent.worktreeStorage.notCounted') : tooltipLines.join(' · ')}
               side="top"
               controlledOpen={open ? false : undefined}
               resetHoverOnControlChange
@@ -2097,7 +2101,7 @@ export function WorktreeStorageChip({
                     </span>
                   )}
                   {footerSegment === 'unmeasured' && (
-                    <span>{t('ccAgent.worktreeStorage.notMeasured')}</span>
+                    <span>{t('ccAgent.worktreeStorage.notCounted')}</span>
                   )}
                   {footerSegment === 'current' && (
                     <span data-testid="worktree-storage-seg-current" className="inline-flex items-center gap-1">

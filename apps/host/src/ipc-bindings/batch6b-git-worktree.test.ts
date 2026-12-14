@@ -154,11 +154,11 @@ async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   const baseUrl = 'http://127.0.0.1:' + address.port;
-  async function invoke(channel: string, args: unknown[]) {
+  async function invoke(channel: string, args: unknown[], signal?: AbortSignal) {
     const entry = findHostIpcEntry(channel);
     assert.ok(entry);
     const response = await fetch(baseUrl + hostIpcPath(channel), {
-      method: 'POST',
+      method: 'POST', signal,
       headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json',
         'x-cindy-host-instance': instanceId, 'x-cindy-ipc-contract': hostIpcFingerprint(entry) },
       body: JSON.stringify({ owner, args }),
@@ -252,6 +252,50 @@ test('Host measures only the registered local session worktree and shares the si
   db.prepare("UPDATE sessions SET remote_host_id = 'host-a' WHERE id = 'session-a'").run();
   assert.equal((await request('session-a', 'remote-size')).body.result, null);
   assert.equal((await invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'with-path', path: foreign }])).status, 400);
+});
+
+test('current size rechecks the session before starting an admitted scan', { timeout: 15_000 }, async t => {
+  const { db, invoke, lifecycle } = await fixture(t);
+  worktreeProbeMetrics.reset();
+  const ready = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const original = lifecycle.browse.currentSize;
+  lifecycle.browse.currentSize = (sessionId, input, signal, admit) =>
+    original(sessionId, input, signal, async meta => {
+      ready.resolve();
+      await release.promise;
+      return admit(meta);
+    });
+  t.after(() => { release.resolve(); lifecycle.browse.currentSize = original; });
+  const read = invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'before-spawn' }]);
+  await ready.promise;
+  db.prepare("UPDATE sessions SET status = 'archived' WHERE id = 'session-a'").run();
+  release.resolve();
+  const result = await read;
+  assert.equal(result.status, 200);
+  assert.equal(result.body.result, null);
+  assert.deepEqual(worktreeProbeMetrics.snapshot(), []);
+});
+
+test('closing the IPC request aborts the current size subscriber', { timeout: 15_000 }, async t => {
+  const { invoke, lifecycle } = await fixture(t);
+  const ready = Promise.withResolvers<AbortSignal>();
+  const cancelled = Promise.withResolvers<void>();
+  const original = lifecycle.browse.currentSize;
+  lifecycle.browse.currentSize = async (_sessionId, _input, signal) => {
+    signal.addEventListener('abort', () => cancelled.resolve(), { once: true });
+    ready.resolve(signal);
+    await cancelled.promise;
+    return null;
+  };
+  t.after(() => { cancelled.resolve(); lifecycle.browse.currentSize = original; });
+  const controller = new AbortController();
+  const read = invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'ipc-close' }], controller.signal);
+  const signal = await ready.promise;
+  controller.abort();
+  await assert.rejects(read, { name: 'AbortError' });
+  await cancelled.promise;
+  assert.equal(signal.aborted, true);
 });
 
 test('Host scope hides foreign registrations and the passive summary never browses checkouts', { timeout: 25_000 }, async t => {

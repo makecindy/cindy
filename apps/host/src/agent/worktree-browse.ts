@@ -132,13 +132,13 @@ export function createWorktreeBrowseReads(profileDir: string) {
   }
 
   return {
-    async currentSize(sessionId: string, input: BrowseScope, signal: AbortSignal) {
+    async currentSize(sessionId: string, input: BrowseScope, signal: AbortSignal, admit: (meta: WorktreeMeta) => Promise<boolean>) {
       const row = input.scope.sessions.get(sessionId);
       const meta = registry(input).find(entry => entry.sessionId === sessionId);
       const checkout = row?.worktreePath;
       if (!meta || meta.quarantinePath || !checkout || row.status === 'archived' || row.status === 'deleted') return null;
       if (!row.projectDir || path.relative(row.projectDir, meta.baseRepo) !== '') return null;
-      return measureSessionWorktree(meta, checkout, signal);
+      return measureSessionWorktree(meta, checkout, signal, () => admit(meta));
     },
     async registeredClutter(repo: string, input: BrowseScope, registeredProjects: readonly string[]) {
       const entries = readWorktreesForRead(profileDir);

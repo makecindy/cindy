@@ -21,7 +21,7 @@ import { readDirectoryIdentity } from '../residualRecovery';
 import * as worktreeStore from '../worktreeStore';
 import type { WorktreeMeta } from '../types';
 import { beginWorktreeProbeDemand, cancelWorktreeProbeDemand, worktreeProbeMetrics, withWorktreeProbeEntry } from '../worktreeProbeDemand';
-import { WorktreeProbeQueue } from '../worktreeProbeQueue';
+import { WorktreeProbeCache, WorktreeProbeQueue, currentWorktreeProbeSignal } from '../worktreeProbeQueue';
 
 let root: string;
 let seq = 0;
@@ -216,9 +216,107 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     expect(a.nextCursor).toEqual(expect.any(String));
     const b = await listWorktreeCleanupCandidates(repo, opts, { includeSizeTimestamp: true,
       demand: beginWorktreeProbeDemand(repo, 'second'), page: { currentPath: active, cursor: a.nextCursor } });
-    expect(b.items.map(item => item.path)).toEqual(expect.arrayContaining(allowed.slice(23)));
+    expect(b.items[0].path).toBe(active);
     expect(status.mock.calls.filter(([dir]) => dir === active)).toHaveLength(1);
-    expect(status.mock.calls.filter(([dir]) => allowed.slice(23, 29).includes(dir))).toHaveLength(6);
+    expect(status.mock.calls.slice(6).flat()).toEqual(expect.arrayContaining(allowed.slice(5, 11)));
+    expect(status.mock.calls.filter(([dir]) => allowed.slice(23, 29).includes(dir))).toHaveLength(0);
+  }, 10_000);
+
+  it.each([false, true])('resumes the first unfinished checkout after an explicit refresh (overview: %s)', async overview => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const paths = Array.from({ length: 27 }, (_, i) => path.join(managedRoot, 'remaining-' + i));
+    paths.forEach(dir => fs.mkdirSync(dir));
+    const listing = [porcelainEntry(repo, 'main'), ...paths.map(dir => porcelainEntry(dir))].join('');
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const checked: string[] = [];
+    const limit = overview ? 3 : 6;
+    const gitExec: NonNullable<IdleCleanupDeps['gitExec']> = async (args, cwd) => {
+      if (args[0] === 'status' && cwd) {
+        checked.push(cwd);
+        if (checked.length === 1) { started.resolve(); await release.promise; }
+      }
+      return { stdout: args[0] === 'worktree' ? listing : '', stderr: '' };
+    };
+    const deps: IdleCleanupDeps = {
+      gitExec, probeScope: repo, probeQueue: new WorktreeProbeQueue(() => false), primaryRepoResolved: true,
+      readActiveSessionPaths: async () => [], listFailedRecyclePaths: async () => [], listKeptRecyclePaths: async () => [],
+      readDefaultRef: async () => 'refs/heads/main', estimateDiskBytes: async () => null,
+    };
+    const read = (cursor?: string, forceRefresh = false) => listWorktreeCleanupCandidates(repo, deps, {
+      includeSizeTimestamp: true, demand: new AbortController().signal, skipCautionDetails: overview, page: { cursor, forceRefresh },
+    });
+    const initial = read();
+    await started.promise;
+    expect(checked).toHaveLength(1);
+    release.resolve();
+    const first = await initial;
+    expect(checked).toHaveLength(limit);
+    const initialChecked = new Set(checked);
+    const forced = await read(undefined, true);
+    expect(new Set(checked.slice(limit))).toEqual(initialChecked);
+    expect(first.nextCursor).toEqual(expect.any(String));
+    for (let cursor = forced.nextCursor, remaining = paths.length; cursor && remaining > 0; remaining -= 1) {
+      const page = await read(cursor);
+      cursor = page.nextCursor;
+      if (new Set(checked).size === paths.length) break;
+    }
+    expect(new Set(checked)).toEqual(new Set(paths));
+  }, 25_000);
+
+  it.each([true, false])('lets either view start a shared Git read without owning its cancellation (settings first: %s)', async settingsFirst => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const worktree = path.join(managedRoot, 'shared-probe');
+    fs.mkdirSync(worktree);
+    const listing = porcelainEntry(repo, 'main') + porcelainEntry(worktree);
+    const statusStarted = Promise.withResolvers<void>();
+    const releaseStatus = Promise.withResolvers<void>();
+    const statusSignals: Array<{ direct?: AbortSignal; shared?: AbortSignal }> = [];
+    const gitExec: NonNullable<IdleCleanupDeps['gitExec']> = async (args, _cwd, opts) => {
+      const output = args[0] === 'worktree' ? listing
+        : args.includes('--git-common-dir') ? path.join(repo, '.git')
+        : args.includes('--show-toplevel') ? repo : '';
+      if (args[0] === 'status') {
+        const shared = currentWorktreeProbeSignal();
+        statusSignals.push({ direct: opts?.signal, shared });
+        statusStarted.resolve();
+        await releaseStatus.promise;
+        opts?.signal?.throwIfAborted();
+        shared?.throwIfAborted();
+      }
+      return { stdout: output, stderr: '' };
+    };
+    const deps: IdleCleanupDeps = {
+      gitExec, probeScope: repo, probeQueue: new WorktreeProbeQueue(() => false), primaryRepoResolved: true,
+      listKnownBaseRepos: async () => [repo], readActiveSessionPaths: async () => [],
+      listFailedRecyclePaths: async () => [], listKeptRecyclePaths: async () => [],
+      readDefaultRef: async () => 'refs/heads/main', estimateDiskBytes: async () => null,
+    };
+    const first = new AbortController();
+    const second = new AbortController();
+    const cacheReads = vi.spyOn(WorktreeProbeCache.prototype, 'read');
+    const settings = async (demand: AbortSignal) =>
+      (await listWorktreeStorageOverview(deps, undefined, { includeSizeTimestamp: true, requestedRepo: repo, demand })).repos[0]?.safePaths;
+    const popup = async (demand: AbortSignal) =>
+      (await listWorktreeCleanupCandidates(repo, deps, { includeSizeTimestamp: true, demand })).items
+        .filter(item => item.category === 'safe').map(item => item.path);
+    const a = (settingsFirst ? settings : popup)(first.signal);
+    let b: Promise<string[] | undefined> | undefined;
+    try {
+      await statusStarted.promise;
+      b = (settingsFirst ? popup : settings)(second.signal);
+      await vi.waitFor(() => expect(cacheReads).toHaveBeenCalledTimes(2));
+      first.abort();
+      releaseStatus.resolve();
+      await expect(b).resolves.toEqual([worktree]);
+      expect(statusSignals).toHaveLength(1);
+      expect(statusSignals[0].direct?.aborted).not.toBe(true);
+      expect(statusSignals[0].shared?.aborted).toBe(false);
+    } finally {
+      releaseStatus.resolve();
+      await Promise.allSettled(b ? [a, b] : [a]);
+      cacheReads.mockRestore();
+    }
   }, 10_000);
 
   it('keeps residuals unchecked until an explicit budgeted recheck', async () => {

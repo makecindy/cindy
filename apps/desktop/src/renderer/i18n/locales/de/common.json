@@ -21694,6 +21694,7 @@
       "nextBatch": "Nächste Gruppe",
       "cleanBatch": "Diese Gruppe bereinigen",
       "measurementProgress": "In dieser Gruppe erfasst {{measured}}/{{total}}",
+      "notCounted": "Nicht erfasst",
       "notMeasured": "Nicht geschätzt",
       "lastMeasured": "Zuletzt geschätzt {{time}}",
       "diskLowSummary": "Freier Speicher: {{free}} ({{percent}} %)",

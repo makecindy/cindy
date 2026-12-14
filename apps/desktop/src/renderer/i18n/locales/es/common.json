@@ -21951,6 +21951,7 @@
       "nextBatch": "Siguiente lote",
       "cleanBatch": "Limpiar este lote",
       "measurementProgress": "Medidos en este lote {{measured}}/{{total}}",
+      "notCounted": "Sin medir",
       "notMeasured": "Sin estimar",
       "lastMeasured": "Última estimación: {{time}}",
       "diskLowSummary": "Disco libre: {{free}} ({{percent}} %)",

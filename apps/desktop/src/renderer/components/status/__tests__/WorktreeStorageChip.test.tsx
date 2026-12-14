@@ -1566,6 +1566,46 @@ describe('WorktreeStorageChip', () => {
     expect(getWorktreeStorageCacheStatsForTests().subscriberCount).toBe(0);
   });
 
+  it('uses the newer measurement of the current checkout instead of overriding it with an older one', () => {
+    const response = makeCandidatesResponse();
+    const current = response.items[0];
+    const model = computeWorktreeStorageViewModel({
+      response: { ...response, items: [{ ...current, sizeBytes: 3000, sizeMeasuredAt: 300 }] },
+      isWorktreeSession: true, currentWorktreePath: current.path, currentSessionId: 'current',
+      activeSessions: [], runningSessionIds: new Set(),
+      currentSize: { bytes: 1000, measuredAt: 100 },
+    });
+    expect(model.currentBytes).toBe(3000);
+  });
+
+  it('does not archive another session in the current checkout when the current session row is missing', async () => {
+    const archive = vi.fn().mockResolvedValue(true);
+    const other = mockSessions.current[0];
+    const baseRepo = makeCandidatesResponse().baseRepo;
+    const props = { baseRepo, isWorktreeSession: true, currentWorktreePath: other.worktreePath ?? null,
+      currentSessionId: 'current-session-missing', isRunning: false, onArchiveSession: archive };
+    const view = render(<WorktreeStorageChip {...props} />);
+    expect(screen.queryByTestId('worktree-storage-footer-archive-btn')).toBeNull();
+    const current = { ...other, id: props.currentSessionId };
+    mockSessions.current = [other, current];
+    view.rerender(<WorktreeStorageChip {...props} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('worktree-storage-footer-archive-btn')); });
+    expect(archive).toHaveBeenCalledExactlyOnceWith(current);
+  });
+
+  it('shows a label when another item has a size but the current checkout does not', async () => {
+    const base = makeCandidatesResponse();
+    const currentPath = base.items[0].path;
+    const snapshot = makeCandidatesResponse({ items: [
+      { ...base.items[0], sizeBytes: undefined },
+      { ...base.items[1], category: 'caution', dirtyFiles: 1, sizeBytes: 2048 },
+    ], totalIdleBytes: 2048, safeReclaimableBytes: 0, sizeMeasuredAt: 100 });
+    candidatesMock.mockResolvedValue(snapshot);
+    await renderCached(<WorktreeStorageChip baseRepo={base.baseRepo} isWorktreeSession currentWorktreePath={currentPath}
+      currentSessionId={mockSessions.current[0].id} isRunning={false} onArchiveSession={vi.fn()} />);
+    expect(screen.getByTestId('worktree-storage-trigger').textContent).toBe('未统计');
+  });
+
   it('keeps cold and protected current tasks archivable without scanning or showing a zero size', async () => {
     const archive = vi.fn().mockResolvedValue(true);
     const current = mockSessions.current[0];
@@ -1573,7 +1613,7 @@ describe('WorktreeStorageChip', () => {
     render(<WorktreeStorageChip baseRepo={baseRepo} isWorktreeSession={true}
       currentWorktreePath={current.worktreePath ?? null} currentSessionId={current.id} isRunning={false}
       onArchiveSession={archive} />);
-    expect(screen.getByTestId('worktree-storage-trigger').textContent).toBe('未估算');
+    expect(screen.getByTestId('worktree-storage-trigger').textContent).toBe('未统计');
     expect(candidatesMock).not.toHaveBeenCalled();
     await act(async () => { fireEvent.click(screen.getByTestId('worktree-storage-footer-archive-btn')); });
     expect(archive).toHaveBeenCalledWith(current);
@@ -1646,7 +1686,7 @@ describe('WorktreeStorageChip', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
     expect(readV2.mock.calls).toEqual([[{ baseRepo, cacheOnly: true }]]);
     const trigger = screen.getByTestId('worktree-storage-trigger');
-    expect(trigger.textContent).toBe('未估算');
+    expect(trigger.textContent).toBe('未统计');
     await act(async () => { fireEvent.click(trigger); });
     expect(readV2).toHaveBeenLastCalledWith(expect.objectContaining({ baseRepo, viewId: expect.any(String) }));
     expect(screen.getByText('本批已统计 6/1300')).toBeTruthy();
@@ -1736,7 +1776,7 @@ describe('WorktreeStorageChip', () => {
 
     setDataOwnerGeneration('snapshot-other-account');
     view.rerender(<WorktreeStorageChip {...props} />);
-    expect(screen.getByTestId('worktree-storage-trigger').textContent).toBe('未估算');
+    expect(screen.getByTestId('worktree-storage-trigger').textContent).toBe('未统计');
     candidatesMock.mockResolvedValue(
       makeCandidatesResponse({
         totalIdleBytes: 2 * GB,

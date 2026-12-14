@@ -29,6 +29,7 @@ export interface WorktreeCleanupCandidate {
   managed: boolean;
   category: WorktreeCleanupCategory;
   sizeBytes?: number;
+  sizeMeasuredAt?: number;
   sizeApproximate?: boolean;
   dirtyFiles: number;
   unpushedCommits: number;

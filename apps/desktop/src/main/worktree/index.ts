@@ -1,4 +1,4 @@
-import { measureSessionWorktree } from './sessionWorktreeSizeCore.js';
+import { measureSessionWorktree, readLocalSessionCheckout, sessionStillOwnsCheckout } from './sessionWorktreeSizeCore.js';
 import { checkoutAdvice } from './checkoutAdviceCore.js';
 import { createWorktreeCreateProgressEmitter } from './createProgressThrottleCore.js';
 import path from 'node:path';
@@ -226,16 +226,14 @@ export function registerWorktreeIpc(
     }
     const signal = beginWorktreeProbeDemand(storageOwner(event), viewId, CURRENT_WORKTREE_SIZE_BUDGET_MS);
     const owner = getCurrentDbClientSnapshot();
-    const ref = await owner?.client.queryOne<{ worktreePath: string | null; projectDir: string | null }>(
-      "SELECT worktree_path AS worktreePath, project_dir AS projectDir FROM sessions WHERE id = ? AND remote_host_id IS NULL AND status NOT IN ('archived', 'deleted')",
-      [sessionId],
-    ).catch(() => undefined);
+    const ref = await readLocalSessionCheckout(owner, sessionId);
     const directory = ref?.worktreePath;
     if (signal.aborted || !directory || !owner || owner !== getCurrentDbClientSnapshot()) return null;
     const meta = worktreeStore.getForRead(sessionId);
     if (!meta || meta.quarantinePath || (meta.ownerStamp && meta.ownerStamp.dataOwnerId !== owner.userId)
       || !ref?.projectDir || path.relative(ref.projectDir, meta.baseRepo) !== '') return null;
-    const result = await withWorktreeProbeEntry('current-size', () => measureSessionWorktree(meta, directory, signal));
+    const result = await withWorktreeProbeEntry('current-size', () => measureSessionWorktree(meta, directory, signal,
+      () => sessionStillOwnsCheckout(owner, meta)));
     return owner === getCurrentDbClientSnapshot() ? result : null;
   });
 

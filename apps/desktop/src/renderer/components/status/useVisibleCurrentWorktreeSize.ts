@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useWorktreeStorageVisibility } from '@/hooks/useWorktreeStorageVisibility';
 
@@ -9,25 +9,27 @@ interface Size {
   measuredAt: number;
 }
 
-export function useVisibleCurrentWorktreeSize(sessionId: string | null, enabled: boolean) {
+export function useVisibleCurrentWorktreeSize(sessionId: string | null, worktreePath: string | null) {
   const visible = useWorktreeStorageVisibility();
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
-  const key = JSON.stringify([owner.dataOwnerId, owner.generation, sessionId]);
-  const attemptedKey = useRef<string | null>(null);
+  const key = JSON.stringify([owner.dataOwnerId, owner.generation, sessionId, worktreePath]);
   const [result, setResult] = useState<{ key: string; size: Size } | null>(null);
 
   useEffect(() => {
-    if (attemptedKey.current !== key) attemptedKey.current = null;
+    setResult(previous => previous?.key === key ? previous : null);
     const read = window.electronAPI?.worktreeCurrentSize;
-    if (!enabled || !visible || !sessionId || !read || attemptedKey.current === key) return;
+    if (!worktreePath || !visible || !sessionId || !read) return;
     const request = { sessionId, viewId: crypto.randomUUID() };
     let pending = false;
     let active = true;
     const timer = window.setTimeout(() => {
-      attemptedKey.current = key;
       pending = true;
       void read(request).then(size => {
-        if (active && size && isDataOwnerGenerationCurrent(owner)) setResult({ key, size });
+        if (!active || !isDataOwnerGenerationCurrent(owner)) return;
+        setResult(previous => {
+          if (!size) return null;
+          return previous?.key === key && previous.size.measuredAt > size.measuredAt ? previous : { key, size };
+        });
       }).catch(() => {}).finally(() => {
         pending = false;
       });
@@ -37,7 +39,7 @@ export function useVisibleCurrentWorktreeSize(sessionId: string | null, enabled:
       window.clearTimeout(timer);
       if (pending) void read({ ...request, cancel: true }).catch(() => {});
     };
-  }, [enabled, key, owner, sessionId, visible]);
+  }, [key, owner, sessionId, visible, worktreePath]);
 
   return result?.key === key ? result.size : null;
 }
