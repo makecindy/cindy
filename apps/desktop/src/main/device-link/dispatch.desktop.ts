@@ -124,6 +124,7 @@ export const {
   __testing,
   remoteAgentLimitUsage
 } = createInboundDispatch({
+  supportsOwnedWorkerWorktree: true,
   captureMemberNotification() {
     const db = getCurrentDbClientSnapshot();
     const scope = broadcastTap.captureDataOwnerBroadcastScope();

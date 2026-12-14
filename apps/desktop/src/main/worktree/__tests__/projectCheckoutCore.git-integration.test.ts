@@ -1,5 +1,9 @@
+import Database from 'better-sqlite3';
+import { getTableColumns } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import type { OpenOwnedWorker } from '../../maker-ipc/orcaRemoteWorkerWorktreeCore.js';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -8,6 +12,13 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { CreateSessionOptions } from '@cindy/maker-core';
 import { commitVolatileAppSession } from '../../appSessionState';
 import { markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry';
+import { createOwnedWorkerReceiverHandler } from '../../maker-ipc/orcaRemoteWorkerWorktreeReceiverCore';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
+import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle';
+import * as schema from '../../localDb/schema';
+import { sessionCreateToRow } from '../../localDb/mapper';
+import { createScopedDesktopRecycler } from '../managedRecycle';
+import { restoreRecordedWorktreeWith } from '../restoreRecoveryCore';
 import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
 import { checkReservation } from '../checkoutReservationCore';
 import { createPrecreatedCancellation } from '../precreatedCancellationCore';
@@ -19,6 +30,9 @@ import { getForRead } from '../worktreeStore';
 vi.mock('../liveSessionRefs', async (load) => ({
   ...await load<typeof import('../liveSessionRefs')>(),
   loadLiveSessionPathKeys: async () => new Set<string>(),
+}));
+vi.mock('../legacyRuntimeGuard', () => ({
+  withLegacyWorktreeRuntimeGuard: <T>(task: (isHeld: () => boolean) => Promise<T>) => task(() => true),
 }));
 vi.mock('../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
@@ -508,4 +522,119 @@ it('preserves a registered checkout and moved branch when recovery runs after th
   expect(git(repo, 'rev-parse', meta.branch)).toBe(second);
   expect(await fs.readFile(path.join(meta.path, 'notes.txt'), 'utf8')).toBe('uncommitted-work');
   expect(getForRead(id)).toMatchObject({ generation: meta.generation, pendingCommit: head, activatingBranch: true });
+}, 30_000);
+
+async function withOwnedWorkerReceiver<T>(
+  run: (receiver: ReturnType<typeof createOwnedWorkerReceiverHandler>, db: Database.Database, isRunning: () => boolean) => Promise<T>,
+): Promise<T> {
+  const sqlite = new Database(':memory:');
+  const columns = Object.values(getTableColumns(schema.sessions)).map(({ name }) =>
+    name === 'id' ? 'id TEXT PRIMARY KEY' : '"' + name + '"',
+  );
+  sqlite.exec('CREATE TABLE sessions (' + columns.join(', ') + ')');
+  const client = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite, { schema }) });
+  setCurrentDbClient(client, owner);
+
+  try {
+    const controllerId = 'lead-desktop';
+    const running = new Set<string>();
+    const receiver = createOwnedWorkerReceiverHandler({
+      caller: () => ({ controllerDeviceId: controllerId, assertAccess: guard, assertProject: async () => {} }),
+      admitWrite: () => guard,
+      readPreference: async () => null,
+      recycle: (meta, options, check) => createScopedDesktopRecycler(check).recycleManagedWorktree(meta, options),
+      async start(request, checkout, check, insert) {
+        check();
+        const row = sessionCreateToRow(request.sessionId, {
+          title: request.title, agentKind: 'codex', model: 'test-model',
+          workingDir: checkout.path, workspaceKind: 'project',
+          orcaRemoteLead: { ownedWorktree: 1, leadDeviceId: controllerId, leadDeviceName: 'Lead',
+            leadSessionId: 'lead', leadTitle: request.title, workerLabel: 'developer' },
+        }, Date.now());
+        insert({ ...row, model: 'test-model' });
+        running.add(request.sessionId);
+        return { sessionId: request.sessionId, workingDir: checkout.path, agentKind: 'codex', model: 'test-model' };
+      },
+      async stop(id, check) { check(); running.delete(id); },
+      isRuntimeAlive: id => running.has(id),
+      publishArchive: () => {},
+    });
+    return await run(receiver, sqlite, () => running.size > 0);
+  } finally {
+    clearCurrentDbClient(client);
+    sqlite.close();
+  }
+}
+
+it('gives remote Workers the normal checkout hook, and keeps failed checkouts out of READY', async () => {
+  const source = await reserve();
+  const hook = path.join(source.repo, '.git', 'hooks', 'post-checkout');
+  const hookLog = path.join(source.repo, 'hook.log');
+  const configScript = await fs.mkdtemp(path.join(root, 'hook-'));
+  const script = path.join(configScript, 'hook.cjs');
+  const writeHook = async (exitCode: number) => {
+    await fs.writeFile(script, `require('node:fs').appendFileSync(${JSON.stringify(hookLog)}, 'checkout\\n'); process.exit(${exitCode});`);
+    const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+    const shell = ['', 'bin', 'sh'].join('/');
+    await fs.writeFile(hook, `#!${shell}\nexec ${quote(process.execPath)} ${quote(script)}\n`, { mode: 0o755 });
+  };
+  const open: OpenOwnedWorker = {
+    sessionId: 'remote-hook-first', workerId: 'worker-first', teamId: 'team', leadSessionId: 'lead',
+    action: 'open', agentKind: 'codex', permissionMode: 'auto', workingDir: source.repo, title: 'Worker',
+    lead: { leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'dev' },
+  };
+  await withOwnedWorkerReceiver(async (receive, sqlite) => {
+    await writeHook(0);
+    const ordinary = await createWorktree({
+      sessionId: 'local-hook-first', baseRepo: source.repo, sourceBranch: source.head, name: 'local-hook-first',
+    }, source.options);
+    expect(ordinary.ok).toBe(true);
+    await expect(receive(open)).resolves.toMatchObject({ state: 'ready' });
+    expect((await fs.readFile(hookLog, 'utf8')).trim().split('\n')).toEqual(['checkout', 'checkout']);
+
+    const worktrees = git(source.repo, 'worktree', 'list', '--porcelain');
+    const branches = git(source.repo, 'branch', '--list');
+    await writeHook(1);
+    const failed = { ...open, sessionId: 'remote-hook-fails', workerId: 'worker-second' };
+    await expect(receive(failed)).rejects.toThrow(/Worker checkout failed/);
+    const { sessionId, teamId, leadSessionId, workerId } = failed;
+    await expect(receive({ action: 'status', sessionId, teamId, leadSessionId, workerId }))
+      .resolves.toMatchObject({ state: 'pending', sessionId });
+    expect(sqlite.prepare('SELECT id FROM sessions WHERE id=?').get(sessionId)).toBeUndefined();
+    expect(getForRead(sessionId)).toBeFalsy();
+    expect(git(source.repo, 'worktree', 'list', '--porcelain')).toBe(worktrees);
+    expect(git(source.repo, 'branch', '--list')).toBe(branches);
+  });
+}, 30_000);
+
+it('archives the real execution task, restores dirty data, and detaches it from its Lead', async () => {
+  const source = await reserve();
+  await withOwnedWorkerReceiver(async (receiver, sqlite, isRunning) => {
+    const identity = { sessionId: 'end-to-end-owned', workerId: 'worker', teamId: 'team', leadSessionId: 'lead' };
+    const reply = await receiver({
+      ...identity, action: 'open', agentKind: 'codex', permissionMode: 'auto', workingDir: source.repo,
+      title: 'Worker', lead: { leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'developer' },
+    });
+    expect(reply.state).toBe('ready');
+    if (reply.state !== 'ready') throw new Error('Expected Worker worktree');
+    const actual = reply.worker.workingDir;
+    await fs.writeFile(path.join(actual, 'project.txt'), 'unsaved edit');
+    await fs.writeFile(path.join(actual, 'untracked.txt'), 'new file');
+
+    expect(await receiver({ ...identity, action: 'archive' })).toEqual({ ...identity, state: 'archived' });
+    expect(isRunning()).toBe(false);
+    expect(sqlite.prepare('SELECT status, orca_remote_lead AS lead FROM sessions WHERE id=?').get(identity.sessionId))
+      .toEqual({ status: 'archived', lead: null });
+    await expect(fs.stat(actual)).rejects.toMatchObject({ code: 'ENOENT' });
+    await restoreRecordedWorktreeWith(identity.sessionId, actual, {
+      extractRecoveryArchive: async () => { throw new Error('Unexpected external archive'); },
+      inventoryWorktree: async () => ({}),
+      verifyRecoveryArchive: async () => {},
+      withRuntimeGuard: run => run(() => true),
+    });
+    expect(await fs.readFile(path.join(actual, 'project.txt'), 'utf8')).toBe('unsaved edit');
+    expect(await fs.readFile(path.join(actual, 'untracked.txt'), 'utf8')).toBe('new file');
+    expect(await receiver({ ...identity, action: 'archive' })).toEqual({ ...identity, state: 'archived' });
+    expect(await fs.readFile(path.join(actual, 'untracked.txt'), 'utf8')).toBe('new file');
+  });
 }, 30_000);

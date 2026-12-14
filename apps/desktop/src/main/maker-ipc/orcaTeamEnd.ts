@@ -17,6 +17,7 @@ export interface OrcaTeamEndPorts<RecycleScope> {
   markWorkersStatusByTeam(id: string, status: 'done'): Promise<void>;
   archiveWorkersByTeam(id: string, beforeMutation?: AssertCurrent): Promise<string[]>;
   releaseEnded?(ids: string[]): Promise<unknown>;
+  archiveEndedOwnedWorkers?(teamId: string): Promise<unknown>;
   clearLeadOrcaRoleState(id: string, assertCurrent?: AssertCurrent, persistRole?: boolean): Promise<void>;
   log: { info(message: string, meta: Record<string, unknown>): void; warn(message: string, meta: Record<string, unknown>): void };
 }
@@ -118,6 +119,7 @@ export function createOrcaTeamEnd<RecycleScope>(ports: OrcaTeamEndPorts<RecycleS
       await endTeam();
     } : assertCurrent);
     void releaseEnded?.(archivedWorkerSessionIds);
+    void ports.archiveEndedOwnedWorkers?.(team.id);
     await Promise.all(
       archivedWorkerSessionIds.map(async (sessionId) => {
         await assertCurrent?.();

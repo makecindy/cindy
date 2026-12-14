@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createOwnedWorkerLedger, type LeadOwnedWorker } from '../orcaRemoteWorkerWorktreeCore.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
 
@@ -13,6 +17,10 @@ import type { TFunction } from 'i18next';
 const store = vi.hoisted(() => ({
   readInputDeliveryReceipts: vi.fn(async (_lead: string, ids: string[]) => ids.map(clientId => ({ clientId, state: 'pending' as const }))),
   archiveSingleWorkerSession: vi.fn(async () => undefined),
+  getActiveTeamByLead: vi.fn(async () => ({ id: 'team-1' })),
+  getTeamById: vi.fn(async () => ({ id: 'team-1', leadSessionId: 'lead-1' })),
+  readOwnedRemoteWorkerRegistration: vi.fn(async (_entry: LeadOwnedWorker) => 'missing' as 'missing' | 'attached' | 'archived' | 'changed'),
+  settleOwnedRemoteWorkerRegistration: vi.fn(async () => undefined),
   getRemoteWorkerByProxySession: vi.fn(async () => null),
   listActiveRemoteWorkers: vi.fn(async () => []),
   listUnreleasedEndedRemoteWorkers: vi.fn(async () => []),
@@ -63,6 +71,7 @@ function setup(opts: {
   directoryState?: { stale?: boolean; partial?: boolean };
   handle?: (deviceId: string, channel: string, args: unknown[]) => InvokeResultPayload | undefined | Promise<InvokeResultPayload | undefined>;
   getTeamService?: () => OrcaTeamService | null;
+  ownedWorktrees?: Parameters<typeof createOrcaRemoteWorkers>[0]['ownedWorktrees'];
 } = {}) {
   const devices = opts.devices ?? [device({})];
   const acceptedInputs = new Map<string, string>();
@@ -103,6 +112,7 @@ function setup(opts: {
   });
   const workers = createOrcaRemoteWorkers({
     getOwnerToken: opts.getOwnerToken,
+    ownedWorktrees: opts.ownedWorktrees,
     remoteInvoke,
     listDevices: async () => ({ devices, ...opts.directoryState }),
     getTeamService: opts.getTeamService ?? (() => null),
@@ -2004,5 +2014,99 @@ describe('remote open recovery', () => {
     });
     expect(workers.workerStatusProjection(opened.proxySessionId, 'mac-mini').bot).toBeUndefined();
     workers.stop();
+  });
+});
+
+describe('remote Worker-owned worktrees', () => {
+  it('requires the versioned capability before sending or recording an open intent', async () => {
+    const { workers, remoteInvoke } = setup();
+    await expect(workers.openRemoteWorker({ ...openInput, workingDir: '/explicit-project', worktree: {} }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(remoteInvoke.mock.calls.map(([, channel]) => channel)).toEqual(['maker:orca:remote-worker:caps']);
+    expect(store.saveRemoteWorkerOpen).not.toHaveBeenCalled();
+    expect(store.addRemoteWorker).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back when an older receiver refuses the new channel after a capability response', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-old-worktree-'));
+    try {
+      const ledger = createOwnedWorkerLedger(path.join(root, 'ledger.json'), () => {});
+      const opens = vi.fn(async () => fail('CHANNEL_NOT_ALLOWED', 'unknown channel'));
+      const { workers, remoteInvoke } = setup({
+        handle: (_id, channel) => channel === 'maker:orca:remote-worker:caps' ? ok({ version: 1, ownedWorktree: 1 }) : undefined,
+        ownedWorktrees: { ledger: () => ledger, captureWrite: () => () => {}, withLeadLock: withSendToSessionLock, invoke: opens },
+      });
+      await expect(workers.openRemoteWorker({ ...openInput, workingDir: '/explicit-project', worktree: {} }))
+        .resolves.toMatchObject({ ok: false });
+      expect(opens).toHaveBeenCalledExactlyOnceWith('mac-mini', expect.objectContaining({ action: 'open' }), expect.any(Function));
+      expect(remoteInvoke.mock.calls.map(([, channel]) => channel)).toEqual(['maker:orca:remote-worker:caps']);
+      expect(store.addRemoteWorker).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('stops the owned write when authority changes while the transport waits', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-write-'));
+    try {
+      let send: () => void = () => { throw new Error('No write pending'); };
+      let reached: () => void = () => {};
+      const waiting = new Promise<void>(resolve => { reached = resolve; });
+      let allowed = true;
+      const writePacket = vi.fn();
+      const ledger = createOwnedWorkerLedger(path.join(root, 'ledger.json'), () => {});
+      const { workers, remoteInvoke } = setup({
+        handle: (_id, channel) => channel === 'maker:orca:remote-worker:caps' ? ok({ version: 1, ownedWorktree: 1 }) : undefined,
+        ownedWorktrees: {
+          ledger: () => ledger, captureWrite: () => () => { if (!allowed) throw new Error('[PERMISSION_DENIED] revoked'); },
+          withLeadLock: withSendToSessionLock,
+          invoke: async (_device, _request, preSend) => {
+            await new Promise<void>(resolve => { send = resolve; reached(); });
+            preSend();
+            writePacket();
+            return ok({ state: 'pending' });
+          },
+        },
+      });
+      const opening = workers.openRemoteWorker({ ...openInput, workingDir: '/explicit-project', worktree: {} });
+      await waiting;
+      allowed = false;
+      send();
+      await expect(opening).resolves.toMatchObject({ ok: false });
+      expect(writePacket).not.toHaveBeenCalled();
+      expect(remoteInvoke.mock.calls.map(([, channel]) => channel)).toEqual(['maker:orca:remote-worker:caps']);
+      expect(Object.values(ledger.read().lead)).toMatchObject([{ workerId: 'w-1', phase: 'opening' }]);
+      expect(store.saveRemoteWorkerOpen).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('records archive ownership before the ended team becomes visible to the old release scan', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-release-'));
+    try {
+      const ledger = createOwnedWorkerLedger(path.join(root, 'ledger.json'), () => {});
+      const entry: LeadOwnedWorker = {
+        sessionId: 'target', workerId: 'w-1', proxySessionId: 'proxy', teamId: 'team-1',
+        deviceId: 'mac-mini', leadSessionId: 'lead-1', label: 'dev', phase: 'attached', signature: 'request',
+      };
+      ledger.update(draft => { draft.lead.target = entry; }, () => {});
+      const invoke = vi.fn(async () => ok({ state: 'pending' }));
+      const { workers, remoteInvoke } = setup({ ownedWorktrees: {
+        ledger: () => ledger, captureWrite: () => () => {}, invoke, withLeadLock: withSendToSessionLock,
+      } });
+      await workers.endTeamWithOwnedWorkers(entry.teamId, async () => {
+        expect(ledger.read().lead.target?.phase).toBe('archiving');
+        const ended = [{ ...entry, worktreeBranch: 'cindy/owned', remoteSessionId: 'target' }];
+        store.listUnreleasedEndedRemoteWorkers.mockResolvedValueOnce(ended as never[]);
+        await workers.releaseEnded([entry.proxySessionId]);
+      });
+      await workers.archiveEndedOwnedWorkers(entry.teamId);
+      expect(invoke).toHaveBeenCalledWith('mac-mini', expect.objectContaining({ action: 'abandon', sessionId: 'target' }), expect.any(Function));
+      expect(remoteInvoke).not.toHaveBeenCalled();
+      expect(store.markWorkerRemoteReleased).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });
