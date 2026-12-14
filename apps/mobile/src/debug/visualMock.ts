@@ -652,6 +652,14 @@ export function seedVisualMockStore(): void {
     { sessionId: 'visual-automation-running', isTurnRunning: true, activityPhase: 'running', activityAttention: false },
     { sessionId: 'visual-pending', isTurnRunning: true, activityPhase: 'needs-interaction', activityAttention: true },
   ]);
+  remoteSessionStore.applyMakerEvent('visual-running', {
+    type: 'status',
+    data: {
+      isRunning: true, status: 'Generating', tokenUsage: 1176,
+      outputTokens: 648, generationDurationMs: 18000, generationReliable: true, generationActive: true,
+      tokenSpeed: { tokens: 648, elapsedMs: 18000, rate: 42, average: 36, streaming: true, totalOutputTokens: 648 },
+    },
+  }, undefined, VISUAL_MOCK_DEVICE_ID);
   void loadVisualRealDataSnapshot().then((snapshot) => {
     seedRealDataStore(snapshot);
   });
@@ -1977,6 +1985,10 @@ function visualMockSharedTaskSnapshots() {
 }
 
 export async function visualMockApiFetch<T>(path: string, options?: Omit<ApiFetchOptions, 'token'>, includeManagementSamples = false): Promise<T> {
+  if (process.env.EXPO_PUBLIC_CINDY_THREAD_QUOTE_DEMO === '1' && path.startsWith('/v1/')) {
+    const { groupThreadVisualFixture } = await import('./groupThreadVisualFixture');
+    return groupThreadVisualFixture(path, options?.body) as T;
+  }
   await loadVisualRealDataSnapshot();
   if (path === '/api/device-link/shared-tasks' && (!options?.method || options.method === 'GET')) {
     return { sharedTasks: visualMockSharedTaskSnapshots() } as T;

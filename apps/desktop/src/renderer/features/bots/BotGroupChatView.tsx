@@ -49,7 +49,8 @@ import { useAttachments } from '@/hooks/useAttachments';
 import { useActiveLimitedAppearance } from '@/hooks/useLimitedAppearancePreference';
 import { WinterSnow } from '@/components/xmas/WinterDecor';
 import { STANDARD_CHAT_MESSAGE_WIDTH, useProportionalWidth } from '@/hooks/useProportionalWidth';
-import { captureDraftRecoveryScope, discardDraftTree, getDraftPresence } from '@/lib/composerDraftStore';
+import { useBotGroupQuoteDraft } from './useBotGroupQuoteDraft';
+import { discardDraftTree, getDraftPresence } from '@/lib/composerDraftStore';
 import {
   classifyUnclassifiedDroppedItems,
   getDroppedFileItems,
@@ -461,23 +462,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     }
     navigate(`/bots/${encodeURIComponent(member.botId)}`);
   }, [localBots, navigate]);
-  const quoteDraftScope = useRef(captureDraftRecoveryScope(attachmentScope)).current;
-  const [quoteDraft, setQuoteDraft] = useState<BotGroupQuoteView | null>(
-    () => quoteDraftScope.get()?.botGroupQuote ?? null,
-  );
-  useEffect(() => {
-    const existing = quoteDraftScope.get();
-    if (!existing && !quoteDraft) return;
-    quoteDraftScope.save({
-      ...existing, text: existing?.text ?? null, attachments: existing?.attachments ?? [],
-      botGroupQuote: quoteDraft ?? undefined,
-    });
-  }, [quoteDraftScope, quoteDraft]);
-  const acceptQuote = useCallback((sent: BotGroupQuoteView) => {
-    const existing = quoteDraftScope.get();
-    if (existing?.botGroupQuote === sent) quoteDraftScope.save({ ...existing, botGroupQuote: undefined });
-    setQuoteDraft(current => (current === sent ? null : current));
-  }, [quoteDraftScope]);
+  const { quoteDraft, setQuoteDraft, acceptQuote } = useBotGroupQuoteDraft(attachmentScope);
   const [mentionReading, setMentionReading] = useState(() => !getDraftPresence(attachmentScope));
   const pauseMentionReading = useCallback(() => {
     invalidateGroupMentionReadingIntent();

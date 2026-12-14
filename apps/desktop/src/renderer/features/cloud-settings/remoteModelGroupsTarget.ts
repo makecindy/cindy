@@ -43,11 +43,11 @@ function usePluginEnginesOnDevice(enabled = true): readonly PluginEngineView[] {
   return useRemotePluginEngines(useRemoteProvidersDeviceId(), 'once', enabled).engines ?? NO_ENGINES;
 }
 
-function useAccountPoolsOnDevice(providerIds: readonly string[]): ReadonlyMap<string, SubscriptionPoolView> {
+function useAccountPoolsOnDevice(providerIds: readonly string[], _refreshKey?: unknown, active = true): ReadonlyMap<string, SubscriptionPoolView> {
   const deviceId = useRemoteProvidersDeviceId();
   const key = [...new Set(providerIds)].sort().join('\n');
   const targets = useMemo(() => (key ? key.split('\n') : []).map((providerId) => ({ deviceId, providerId })), [deviceId, key]);
-  const pools = useRemoteProviderAccountPools(targets);
+  const pools = useRemoteProviderAccountPools(targets, active);
   return useMemo(() => new Map(targets.flatMap(({ providerId }): [string, SubscriptionPoolView][] => {
     const pool = pools.get(remoteAccountPoolKey({ deviceId, providerId }));
     return pool ? [[providerId, pool]] : [];

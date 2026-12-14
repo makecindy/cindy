@@ -367,12 +367,25 @@ export interface CodexLocalCredentialModeSwitchContext {
 }
 
 export interface RefreshLocalModelsOptions {
+  assertCurrent?: () => void;
+  assertDeliveryCurrent?: () => void;
+  signal?: AbortSignal;
   [NATIVE_SUBSCRIPTION_ACCOUNT]?: NativeSubscriptionAccount;
   providerId?: string;
   credentialMode?: AgentCredentialMode;
   onSupportedModels?: (models: unknown[]) => void;
   throwOnError?: boolean;
   onModelsListed?: (models: readonly CodexModelListItem[]) => void | Promise<void>;
+}
+
+export function assertModelRefreshCurrent(options?: RefreshLocalModelsOptions): void {
+  options?.signal?.throwIfAborted();
+  options?.assertCurrent?.();
+}
+
+export function assertModelRefreshDeliveryCurrent(options?: RefreshLocalModelsOptions): void {
+  options?.signal?.throwIfAborted();
+  (options?.assertDeliveryCurrent ?? options?.assertCurrent)?.();
 }
 
 export interface ClaudeSubagentTaskRegistration {
@@ -774,6 +787,11 @@ export interface AgentDeps {
   ) => CodexLocalAuthPolicyResolution | Promise<CodexLocalAuthPolicyResolution>;
 
   needsCodexFastCatalog?: (providerId: string | null | undefined, modelId: string) => boolean;
+
+  resolveCodexModelSupportsAudioInput?: (
+    providerId: string | null | undefined,
+    modelId: string,
+  ) => boolean | null;
 
   resolveCodexThreadContextWindow?: (
     providerId: string | null | undefined,
@@ -1260,6 +1278,7 @@ export interface StartSessionOptions {
   sessionId?: string;
   sessionInstanceId?: string;
   isNewMakerTask?: () => Promise<boolean>;
+  startupSignal?: AbortSignal;
   workingDir: string;
   workspaceKind?: WorkspaceKind;
   projectDir?: string | null;
@@ -1302,6 +1321,13 @@ export interface StartSessionOptions {
   readOnlyTools?: true;
   imProjectQuery?: {
     requested: boolean;
+    snapshot?: {
+      commit: string;
+      activated?: boolean;
+      read(operation: string, args: Record<string, unknown>): Promise<string>;
+      document?(args: Record<string, unknown>, current: () => boolean): Promise<string>;
+      activate(signal: AbortSignal): Promise<void>;
+    };
     invoke?: (config: unknown, tool: string, input: Record<string, unknown>, isCurrent: () => boolean) => Promise<string>;
   };
   reviewReadPaths?: string[];
@@ -1677,10 +1703,12 @@ export interface AgentSessionHandle {
 
   previewRewindFiles?(userUuid: string): Promise<RewindFilesResult>;
 
+  readonly finalDispatchGuard?: boolean;
   commitRewindFiles?(
     userUuid: string,
     priorAssistantUuid: string,
     opts?: RewindCommitOptions,
+    beforeDispatch?: () => void,
   ): Promise<undefined | RewindCommitResult>;
 
   isTurnRunning?(): boolean;

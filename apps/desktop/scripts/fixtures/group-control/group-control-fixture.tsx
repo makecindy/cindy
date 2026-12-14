@@ -13,7 +13,10 @@ import { BotGroupComposer } from '../../../src/renderer/features/bots/BotGroupCo
 import { BotGroupSettingsDrawer } from '../../../src/renderer/features/bots/BotGroupSettingsDrawer';
 import { BOT_GROUP_SETTINGS_PARAM } from '../../../src/renderer/features/bots/botGroupPresentation';
 import { refreshBotGroups } from '../../../src/renderer/features/bots/botGroupStore';
-import { ControlledBanner } from '../../../src/renderer/features/remote-device/ControlledBanner';
+import { ContentHeaderSlot } from '../../../src/renderer/components/layout/ContentHeader';
+import { DeviceConnectionIndicator } from '../../../src/renderer/features/remote-device/DeviceConnectionIndicator';
+import { acknowledgeNewDevices } from '../../../src/renderer/features/remote-device/deviceSeenRegistry';
+import { closeDeviceStatusModal, useDeviceStatusModalState } from '../../../src/renderer/features/remote-device/deviceStatusModalStore';
 import { getDefaultVoiceInputSettings } from '../../../src/shared/voiceInputData';
 import { applyRemoteSessionActivity } from '../../../src/renderer/features/device-link/remoteSessionActivityStore';
 
@@ -52,6 +55,7 @@ interface GroupData {
   entryReadSequence?: string;
   unreadBacklog?: boolean;
   sidebar: boolean;
+  controlled?: boolean;
   bubbles?: boolean;
   wrappedReactions?: boolean;
   reactionMotion?: boolean;
@@ -356,7 +360,7 @@ function groupFrom(data: GroupData) {
         requestText: '@Cindy 帮我把这周的周报整理一下，按项目分组，再列出下周的风险' })) } : {}),
     ...(data.readReceipts ? { supportsMessageReaders: true } : {}),
     ...(data.settings ? { autoContinue: false } : {}),
-    ...(data.threadUnread ? { threads: threadSummaries() } : {}),
+    ...(data.threadUnread ? { serverBacked: true, threads: threadSummaries() } : {}),
     messages: data.remoteLimits ? ['REMOTE_DEVICE_LIMIT', 'REMOTE_TOTAL_LIMIT'].map((runtimeFailureCode, i) =>
       message({ id: `limit-${i}`, sequence: i + 1, kind: 'notice', authorKind: 'system',
         authorBotId: data.members[i].botId, authorName: data.members[i].name, content: '',
@@ -449,6 +453,10 @@ void mountPage({
   host: (ctx) => {
     const data = ctx.data as unknown as GroupData;
     if (data.reactionRecents) setDataOwnerGeneration('fixture-account');
+    if (data.controlled) {
+      acknowledgeNewDevices('fixture-account', ['fixture']);
+      subscription('dismissDeviceStatus')(closeDeviceStatusModal);
+    }
     let group = { ...groupFrom(data), ...(data.planRead ? { serverBacked: true, historyRevision: 'fixture-live', organizerBotId: 'b' } : {}) };
     if (data.modelFailures) {
       Object.assign(group, {
@@ -605,6 +613,7 @@ void mountPage({
         onPresenceChanged: subscription('deviceLinkPresence'),
         onResponsivenessChanged: subscription('deviceLinkResponsiveness'),
         onControlTargetChanged: subscription('deviceLinkControlTarget'),
+        ...(data.controlled ? { onDeviceDirectoryInvalidated: subscription('deviceDirectoryInvalidated') } : {}),
         invoke: async (_device: string, _channel: string, args: Array<{ ref?: { collectionId?: string } }>) => _channel === 'local-db:messages:around-client-id' ? data.processUnavailable ? Promise.reject(new Error('Process unavailable')) : (data.processEmpty || data.processVariant ? [
           { clientId: 'fixture-source', role: 'user', content: 'Request' },
           { clientId: 'fixture-end', role: 'assistant', content: 'Result', agentMeta: { assistantPhase: 'final_answer', turnCompleted: true } },
@@ -630,29 +639,45 @@ void mountPage({
   },
   render: (ctx) => {
     const data = ctx.data as unknown as GroupData;
-    const sidebar = data.topicPreview ? <TopicPreviewSidebar data={data} /> : data.sidebar ? <div className="p-5">{data.workState ? <BotGroupSidebarRow
+    const sidebar = data.controlled && data.sidebar ? (
+      <div className="mt-auto flex justify-end p-3"><DeviceConnectionIndicator variant="sidebar" /></div>
+    ) : data.topicPreview ? <TopicPreviewSidebar data={data} /> : data.sidebar ? <div className="p-5">{data.workState ? <BotGroupSidebarRow
       group={groupFrom(data) as BotGroupSummary} bots={[]} islandActivity={new Map()}
       now={Date.now()} selected={true} onOpenGroup={() => undefined}
     /> : null}</div> : undefined;
+    const subject = (
+      <div className="min-h-0 flex-1" data-ui-page-subject>
+        {data.replyComposer ? <div className="flex h-full flex-col justify-end">
+          <BotGroupComposer groupId="fixture-group" draftKey="fixture-reply" mode="thread"
+            members={[]} running={false} sendReply={forbid('sendReply')} />
+        </div> : <Routes>
+          <Route path="/bots/groups/:groupId" element={<BotGroupChatView />} />
+        </Routes>}
+      </div>
+    );
+    const headerIndicator = data.controlled && !data.sidebar;
     return (
       <>
-        <AppFrame sidebar={sidebar}>
-          <div className="min-h-0 flex-1" data-ui-page-subject>
-            {data.replyComposer ? <div className="flex h-full flex-col justify-end">
-              <BotGroupComposer groupId="fixture-group" draftKey="fixture-reply" mode="thread"
-                members={[]} running={false} sendReply={forbid('sendReply')} />
-            </div> : <Routes>
-              <Route path="/bots/groups/:groupId" element={<BotGroupChatView />} />
-            </Routes>}
-          </div>
+        <AppFrame sidebar={sidebar} header={!headerIndicator}>
+          {headerIndicator ? (
+            <ContentHeaderSlot sidebarVisible={false} showCollapsedActions isSidebarRail={false} rightSidebarAvailable={false}
+              trailing={<DeviceConnectionIndicator variant="header" className="mr-1" />}>
+              {subject}
+            </ContentHeaderSlot>
+          ) : subject}
         </AppFrame>
-        <ControlledBanner />
+        {data.controlled ? <DeviceStatusRequest /> : null}
         {data.workState && !data.workRemote ? <SeedProcessNotes /> : null}
         {data.settings ? <OpenSettings /> : null}
       </>
     );
   },
 });
+
+function DeviceStatusRequest() {
+  const modal = useDeviceStatusModalState();
+  return modal.open ? <output hidden data-device-status-tab={modal.tab} /> : null;
+}
 
 function OpenSettings() {
   const [, setSearchParams] = useSearchParams();

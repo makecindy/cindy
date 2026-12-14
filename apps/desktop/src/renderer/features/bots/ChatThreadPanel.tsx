@@ -22,7 +22,8 @@ import { ShareSelectionBar } from '@/components/chat/ShareSelectionBar';
 import { shareSelectionStore, useShareSelectionActive } from '@/components/chat/shareSelectionStore';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import type { BotGroupAttachment, BotGroupDetail, BotGroupExecutionFailureView, BotGroupMemberView, BotGroupMessageView, ChatServerApi } from '../../../shared/botGroupChat';
-import { isBotGroupMessageEditable, patchBotGroupMessageAttachments, resolveBotGroupQuote } from '../../../shared/botGroupChat';
+import { useBotGroupQuoteDraft } from './useBotGroupQuoteDraft';
+import { botGroupQuoteFromMessage, isBotGroupMessageQuotable, isBotGroupMessageEditable, patchBotGroupMessageAttachments, resolveBotGroupQuote } from '../../../shared/botGroupChat';
 import { useBotGroupMessageEdit } from './useBotGroupMessageEdit';
 import { botGroupAttachmentPreview, botGroupThreadDraftKey, refreshPendingBotGroupAttachments } from './botGroupAttachments';
 import { applyOptimisticBotGroupThreadRead, refreshBotGroups } from './botGroupStore';
@@ -160,7 +161,7 @@ export function animateThreadPanel(panel: HTMLElement, direction: 'open' | 'clos
   });
 }
 
-export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus, sharedReplies, onPostPending, onRevealShare, onDeleteMessage, onViewSession, onOpenBotChat, canOpenBotChat, onBack, onClose, resize, embedded = false, visible = true, onRootResolved }: {
+export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus: externalFocus, sharedReplies, onPostPending, onRevealShare, onDeleteMessage, onViewSession, onOpenBotChat, canOpenBotChat, onBack, onClose, resize, embedded = false, visible = true, onRootResolved }: {
   speakers?: BotGroupLiveSpeaker[];
   onStop?: (scope?: 'all') => void;
   stopping?: boolean;
@@ -187,6 +188,8 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const shareScope = `bot-group:${group.id}:thread:${rootId}`;
   const mask = useGroupMask(group.id);
   const mentionHistory = useGroupMentionHistory(group.id);
+  const [quoteFocus, setQuoteFocus] = useState<{ messageId: string; nonce: number; externalNonce?: number }>();
+  const focus: typeof externalFocus = quoteFocus && quoteFocus.externalNonce === externalFocus?.nonce ? quoteFocus : externalFocus;
   const locatedFocus = useMemo(() => focus && (focus.personalMention || mentionHistory?.unreadMentions.some(entry => entry.messageId === focus.messageId && entry.threadRootId === rootId))
     ? { ...focus, personalMention: true } : focus, [focus, mentionHistory?.unreadMentions, rootId]);
   const paneFocused = useSplitPaneFocus();
@@ -692,6 +695,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   };
   const attachmentScope = botGroupThreadDraftKey(group.id, rootId);
   const attachmentState = useAttachments(attachmentScope);
+  const { quoteDraft, setQuoteDraft, acceptQuote } = useBotGroupQuoteDraft(attachmentScope);
   const sendReply = async (input: Omit<Parameters<ChatServerApi['reply']>[0], 'groupId' | 'rootId'>) => {
     const owner = getDataOwnerGeneration();
     const toMain = !topicMode && alsoSend;
@@ -823,7 +827,15 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         readReceiptRead={readReceipt?.read}
         reactionReads={reactionReads}
         reactionRevision={messageReactionRevision(group, message.id)}
-        quoteDisplay={message.quote ? resolveBotGroupQuote(message.quote, quoteSources) : undefined}
+        onQuote={!sharing && !readOnly && !root?.deleted && !message.pending && isBotGroupMessageQuotable(message, rootId) ? () => {
+          setQuoteDraft(botGroupQuoteFromMessage(message));
+          composerRef.current?.mentionReplyAuthor(message.authorBotId);
+        } : undefined}
+        quoteDisplay={message.quote ? isRoot ? resolveBotGroupQuote(message.quote, quoteSources)
+          : resolveBotGroupQuote(message.quote, threadMessages, rootId) : undefined}
+        onLocateQuote={!isRoot ? quote => setQuoteFocus(previous => ({
+          messageId: quote.messageId, nonce: (previous?.nonce ?? 0) - 1, externalNonce: externalFocus?.nonce,
+        })) : undefined}
         onChanged={onChanged}
         assistantEnabled={group.assistantEnabled}
         onMentionMember={!sharing ? onMentionMember : undefined}
@@ -1028,6 +1040,9 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
                   <span className="min-w-0 truncate" title={t(key('thread.alsoSend'))}>{t(key('thread.alsoSend'))}</span>
                 </label>
               )}
+              quote={quoteDraft ? { view: quoteDraft, display: resolveBotGroupQuote(quoteDraft, threadMessages, rootId) } : null}
+              onQuoteChange={setQuoteDraft}
+              onQuoteAccepted={acceptQuote}
               sendReply={sendReply}
               onSendStart={onSendStart}
               onSendSettled={onSendSettled}

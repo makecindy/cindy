@@ -1,3 +1,4 @@
+import { prepareProjectCheckout } from '../worktree/projectCheckoutCore.js';
 import { applyProjectDirectoriesForTurn } from '../projectDirectoryRuntime.js';
 import { createOneShotUsageRecorder } from '../usage/auxiliaryUsage.js';
 import { attachmentPreservation, attachmentStorageRoots } from './oversized-attachment-recovery.js';
@@ -2431,8 +2432,11 @@ export function getMaker(): Maker {
             if (lease) worktreeRuntimeLeases.set(opts, lease);
             assertPrecreatedSessionNotCancelled(sessionId);
           }
+          await prepareProjectCheckout(sessionId, createOpts, () => {
+            if (isAppSessionBoundaryPending()) throw new Error('Account is changing');
+          });
           let preparedSkillLinksDir: string | null = null;
-          if (!createOpts.remoteHostId && createOpts.workingDir) {
+          if (!createOpts.imProjectQuery?.snapshot && !createOpts.remoteHostId && createOpts.workingDir) {
             const result = await prepareSharedProjectSkillLinks({
               workingDir: createOpts.workingDir,
             });
@@ -2691,17 +2695,21 @@ export function getMaker(): Maker {
       log: desktopMakerLogger,
     });
     void _codexModelBackfill.request();
+    let codexApiModelsBinaryPath: string | undefined;
     _codexApiModelBackfill = createCodexModelBackfillCoordinator({
       hasCodexLogin: async () => hasCodexApiConnections(getActiveCatalog()),
       hasCodexModels: hasCodexApiModelCapabilities,
+      isModelListStale: async () => codexApiModelsBinaryPath !== getReadyBinaryPath('codex'),
       refreshLive: async () => {
         const owner = getActiveAppSession().generation;
+        const binaryPath = getReadyBinaryPath('codex');
         let applied = false;
         const refreshed = await makerRef.refreshAgentLocalModels('codex', {
           credentialMode: 'provider-oauth',
           onModelsListed: models => {
             if (_maker !== makerRef || isAppSessionBoundaryPending()
               || getActiveAppSession().generation !== owner) return;
+            codexApiModelsBinaryPath = binaryPath;
             setCodexApiModelCapabilities(mapCodexAppServerModelsToCatalog(models));
             applied = true;
           },
@@ -2738,6 +2746,23 @@ export async function requestCodexModelBackfill(options?: { liveModelsApplied?: 
 
 export function resetCodexModelBackfillState(): void {
   _codexModelBackfill?.reset();
+}
+
+export async function requestCodexApiModelBackfill(): Promise<void> {
+  const coordinator = _codexApiModelBackfill;
+  if (!coordinator) return;
+  try {
+    const outcome = await coordinator.request();
+    desktopMakerLogger.debug('codex api model backfill request settled', { outcome });
+  } catch (err) {
+    desktopMakerLogger.warn('codex api model backfill request threw', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+export function resetCodexApiModelBackfillState(): void {
+  _codexApiModelBackfill?.reset();
 }
 
 export function getMakerIfReady(): Maker | null {
