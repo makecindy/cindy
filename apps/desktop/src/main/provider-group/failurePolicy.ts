@@ -1,6 +1,7 @@
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { AgentNotAuthenticatedError, SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
 import {
+  isAcpSourceUnavailableError,
   isProviderSafetyRefusalError,
   PROVIDER_SAFETY_REFUSAL_REASON,
   readProviderBillingCode,
@@ -256,7 +257,7 @@ export function decideProviderGroupFailure(
 
   if (reason === 'account_access_denied' || signals.sdkError === 'account_on_hold') return switchTo('auth', null);
   if (isProviderSpendLimitError(signals)) return switchTo('usage-limit', null);
-  if (reason === 'acp-auth-required') return switchTo('auth', null);
+  if (reason === 'acp-auth-required' || isAcpSourceUnavailableError(message, reason)) return switchTo('auth', null);
   if (classifyTurnOverload(signals)) return switchTo('overload', null);
   if (classifyTurnUsageLimit(signals)) return switchTo('usage-limit', null);
   if (

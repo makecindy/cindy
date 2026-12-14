@@ -27,7 +27,6 @@ import {
   canOfferCodexHistoryRecovery,
   ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
   isAcpAccountVerificationRequiredError,
-  isAcpSourceUnavailableError,
   isAcpModelNotOfferedStartupError,
   isAcpSignInRequiredStartupError,
   isAccountUsageLimitReachedText,
@@ -538,7 +537,6 @@ export function ErrorBanner({
   const subscriptionGuidance = localizeSubscriptionAccountError(error, t, i18n.resolvedLanguage ?? i18n.language);
   const pluginEngineSignInKey =
     isLocalAuthSession && !sharedRecoveryReason
-    && !isAcpSourceUnavailableError(error, errorReason)
     && ((errorReason === 'acp-auth-required' && !isAcpAccountVerificationRequiredError(error, errorReason))
       || parseAgentErrorCode(error)?.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'
       || isAcpSignInRequiredStartupError(error))

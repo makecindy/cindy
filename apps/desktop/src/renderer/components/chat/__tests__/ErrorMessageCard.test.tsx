@@ -221,7 +221,7 @@ describe('ErrorMessageCard', () => {
     ],
     [
       'The current model source is unavailable.',
-      'acp-auth-required',
+      'provider_auth_or_access',
       'chat.subscriptionAccountError.sourceUnavailable',
     ],
   ])('localizes persisted plugin-engine error (%s, reason=%s)', (raw, reason, expectedKey) => {

@@ -2427,7 +2427,7 @@ export class AcpSession {
           return;
         }
         if (!turn.cancelTimer && stopReason === 'end_turn' && this.translator.takeServiceUnavailableNotice()) {
-          this.finishTurn(turn.token, { error: ACP_SOURCE_UNAVAILABLE_MESSAGE, reason: 'acp-auth-required' });
+          this.finishTurn(turn.token, { error: ACP_SOURCE_UNAVAILABLE_MESSAGE, reason: 'provider_auth_or_access' });
           return;
         }
         if (!turn.cancelTimer && stopReason === 'end_turn' && this.translator.licenseWarning()) {

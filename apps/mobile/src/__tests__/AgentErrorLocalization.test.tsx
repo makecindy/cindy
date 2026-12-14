@@ -283,7 +283,7 @@ describe.each(SUPPORTED_LOCALES)('mobile errors in %s', locale => {
       { ...row('Sign in again'), id: 'acp-auth', clientId: 'acp-auth', content: JSON.stringify({ message: 'Sign in again', reason: 'acp-auth-required' }) },
       { ...row(verifyRaw), id: 'acp-verify', clientId: 'acp-verify', content: JSON.stringify({ message: verifyRaw, reason: 'acp-auth-required' }) },
       { ...row(licenseRaw), id: 'acp-license', clientId: 'acp-license', content: JSON.stringify({ message: licenseRaw, reason: 'acp-auth-required' }) },
-      { ...row(sourceRaw), id: 'acp-source', clientId: 'acp-source', content: JSON.stringify({ message: sourceRaw, reason: 'acp-auth-required' }) },
+      { ...row(sourceRaw), id: 'acp-source', clientId: 'acp-source', content: JSON.stringify({ message: sourceRaw, reason: 'provider_auth_or_access' }) },
     ]);
     expect(quotaByReason.body).toBe(i18n.t('session.tail.usageLimitReached'));
     expect(quotaByText.body).toBe(i18n.t('session.tail.usageLimitReached'));

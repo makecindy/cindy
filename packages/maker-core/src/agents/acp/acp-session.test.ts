@@ -988,7 +988,7 @@ describe('AcpSession turns', () => {
       agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
       await vi.waitFor(() => expect(events.at(-1)).toMatchObject({
         type: 'error',
-        data: { isTerminal: true, reason: 'acp-auth-required', message: 'The current model source is unavailable.' },
+        data: { isTerminal: true, reason: 'provider_auth_or_access', message: 'The current model source is unavailable.' },
       }));
       expect(events.some(event => event.type === 'text' || event.type === 'done')).toBe(false);
       expect(JSON.stringify(events)).not.toContain('antigravity.google.com/appeal');

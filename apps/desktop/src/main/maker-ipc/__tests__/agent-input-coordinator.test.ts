@@ -19169,7 +19169,7 @@ describe('Orca report durable recovery', () => {
       expect(h.sendToAgent).toHaveBeenCalledOnce();
       h.setRunning(false);
       const message = 'The current model source is unavailable.';
-      h.coordinator.onTurnEvent('task', 'error', message, { reason: 'acp-auth-required' });
+      h.coordinator.onTurnEvent('task', 'error', message, { reason: 'provider_auth_or_access' });
       expect(h.coordinator.isAutoResumePending('task')).toBe(policy === 'enabled');
       await vi.advanceTimersByTimeAsync(1_000);
       await flush();

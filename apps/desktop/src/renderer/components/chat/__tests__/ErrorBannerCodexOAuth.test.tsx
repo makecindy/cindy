@@ -450,7 +450,7 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     ['runtime auth-required', 'The agent needs you to sign in again.', 'acp-auth-required', engineProvider, undefined, true],
     ['startup login-required', 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] diagnostic', undefined, engineProvider, undefined, true],
     ['session open auth-required', 'LAZY_CREATE_FAILED: The agent needs you to sign in before it can start a session', undefined, engineProvider, undefined, true],
-    ['source unavailable', 'The current model source is unavailable.', 'acp-auth-required', engineProvider, undefined, false],
+    ['source unavailable', 'The current model source is unavailable.', 'provider_auth_or_access', engineProvider, undefined, false],
     ['verification', 'Google account verification is required.', 'acp-auth-required', engineProvider, undefined, false],
     ['remote task', 'The agent needs you to sign in again.', 'acp-auth-required', engineProvider, 'other-computer', false],
     ['built-in provider', 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] diagnostic', undefined, 'anthropic', undefined, false],
