@@ -377,7 +377,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     await wsClient.stop({ announceOffline: false, reason: 'host-pause' });
   }
 
-  async dispose(): Promise<void> {
+  async dispose(strict = false): Promise<void> {
     this.log.info('dispose');
     this.disposed = true;
     this.resetConnectedFlushRetry();
@@ -393,6 +393,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     await wsClient.stop({
       offlineTimeoutMs: wsClient.QUIT_OFFLINE_ANNOUNCE_TIMEOUT_MS,
       reason: 'transport-dispose',
+      ...(strict && { requireClosed: true }),
       discardPendingTopicLeases: true,
     });
   }
