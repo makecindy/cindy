@@ -60,64 +60,6 @@ const reportRoot = { ...root, content: report + '\n\n交付物：逐日、分来
 const narrowSelfReply = { ...actionRoot, id: 'narrow-self', sequence: 2, authorBotId: null,
   authorName: 'Alexandria Morgan-Sutherland · International Technical Documentation',
   content: 'https://example.com/report?run=alpha' };
-const taskCardsRoot = {
-  ...actionRoot,
-  content: '请帮我另开独立任务完成配置同步与文档更新。',
-};
-const taskCardsReplies = [
-  {
-    ...root,
-    id: 'reply-tasks',
-    sequence: 2,
-    content: '已另开独立任务处理，完成后在这里同步结果和 PR 链接：',
-    liveTasks: [
-      {
-        taskId: 'task-sync-1',
-        deviceId: 'fixture-mac',
-        title: '同步多端伙伴配置与状态检查',
-        state: 'running' as const,
-        requesterName: '林安',
-        botName: bot.name,
-        openable: true,
-        here: true,
-      },
-      {
-        taskId: 'task-sync-2',
-        deviceId: 'fixture-mac',
-        title: '整理群聊话题验收清单与说明文档',
-        state: 'idle' as const,
-        requesterName: '林安',
-        botName: bot.name,
-        prUrl: 'https://github.com/example/repo/pull/42',
-        openable: true,
-        here: true,
-      },
-    ],
-    process: {
-      groupId: 'fixture-group',
-      executionId: 'exec-task-cards',
-      sessionId: 'lane-task-cards',
-      clientId: 'reply-tasks',
-      startedTasks: [{ taskId: 'private-task-1', deviceId: 'fixture-mac' }],
-    },
-    task: {
-      meta: {
-        v: 1 as const,
-        role: 'delegation-request' as const,
-        delegationId: 'del-snapshot-1',
-        fromBotId: 'other-bot',
-        fromBotName: 'Peer',
-        toBotId: null,
-        toBotName: bot.name,
-        parentSessionId: null,
-        childSessionId: 'child-snap',
-        objective: '远程伙伴任务快照',
-      },
-      state: 'started' as const,
-      title: '远程伙伴任务快照',
-    },
-  },
-];
 
 function AttachmentComposer() {
   const [files, setFiles] = useState([{ id: 'csv', name: reportName, path: '/fixture/report.csv', ext: '.csv', category: 'text' as const, mimeType: 'text/csv', size: 100 }]);
@@ -145,7 +87,7 @@ function Scenario({ kind }: { kind: string }) {
     </div>
     {closed ? <span data-closed="" /> : kind.startsWith('group') ? <ChatThreadPanel
       group={{ id: 'fixture-group', chatMode: kind === 'group-quote-topic' ? 'topic' : 'standard', members: kind === 'group-member-mention' || kind.startsWith('group-quote') ? mentionMembers : [], supportsMessageReaders: kind === 'group-narrow',
-        messages: [kind === 'group-narrow' ? reportRoot : kind === 'group-actions' ? actionRoot : kind === 'group-task-cards' ? taskCardsRoot : kind === 'group-member-mention' || kind.startsWith('group-quote') ? mentionRoot : root] } as unknown as BotGroupDetail}
+        messages: [kind === 'group-narrow' ? reportRoot : kind === 'group-actions' ? actionRoot : kind === 'group-member-mention' || kind.startsWith('group-quote') ? mentionRoot : root] } as unknown as BotGroupDetail}
       rootId="root" onOpenBotChat={kind === 'group-member-mention' ? () => undefined : undefined} canOpenBotChat={member => member?.botId === bot.id} onClose={() => setClosed(true)} /> : <BotDmThreadPanel
       bot={bot} rootSessionId="fixture-main" rootClientId="root"
       state={kind === 'unavailable' ? { kind: 'unavailable' } : kind === 'failed' ? { kind: 'failed', message: '暂时无法打开话题 · Could not open topic' } : { kind: 'opening' }}
@@ -178,8 +120,8 @@ void mountPage({
           readers: [{ actorId: 'fixture-reader', name: 'Fixture reader', readAt: null, formerMember: true }],
         } }),
         thread: async () => ({ ok: true,
-          root: ctx.case === 'group-actions' ? actionRoot : ctx.case === 'group-task-cards' ? taskCardsRoot : ctx.case === 'group-narrow' ? reportRoot : ctx.case === 'group-member-mention' || ctx.case.startsWith('group-quote') ? mentionRoot : ['group-attachments', 'group-cache-pending'].includes(ctx.case) ? { ...root, content: '图片附件验收 · Attachment check' } : root,
-          replies: ctx.case.startsWith('group-quote') ? quoteReplies : ctx.case === 'group-actions' ? actionReplies : ctx.case === 'group-task-cards' ? taskCardsReplies : ctx.case === 'group-member-mention' ? mentionReplies : ctx.case === 'group-narrow' ? [narrowSelfReply] : [], hasMore: false, following }),
+          root: ctx.case === 'group-actions' ? actionRoot : ctx.case === 'group-narrow' ? reportRoot : ctx.case === 'group-member-mention' || ctx.case.startsWith('group-quote') ? mentionRoot : ['group-attachments', 'group-cache-pending'].includes(ctx.case) ? { ...root, content: '图片附件验收 · Attachment check' } : root,
+          replies: ctx.case.startsWith('group-quote') ? quoteReplies : ctx.case === 'group-actions' ? actionReplies : ctx.case === 'group-member-mention' ? mentionReplies : ctx.case === 'group-narrow' ? [narrowSelfReply] : [], hasMore: false, following }),
         reply: async (input: unknown) => { sends.push(input); return { ok: true, messageId: 'fixture-image-reply' }; },
         followThread: async (input: { following: boolean }) => {
           following = input.following;
