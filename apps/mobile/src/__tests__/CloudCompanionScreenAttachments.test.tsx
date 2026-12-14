@@ -7,6 +7,9 @@ import { getEffectiveAppState, reconcileForegroundStateFromNative, resetAppForeg
 import type { NativeForegroundState } from '@/notifications/backgroundWork';
 import type { AppStateStatus, ScrollViewProps } from 'react-native';
 import type { DeviceView } from '@cindy/device-link';
+import { StackActions, StackRouter } from 'expo-router/build/react-navigation/routers/StackRouter';
+import { reduceStack, stackState } from './navigationFixture';
+import { taskListDestination } from '@/session/taskListNavigationPolicy';
 import CloudCompanionRoute from '../../app/companions/cloud/[actorId]';
 
 const h = vi.hoisted(() => ({
@@ -30,7 +33,10 @@ const h = vi.hoisted(() => ({
   setHome: vi.fn(),
   t: vi.fn((key: string, _opts?: Record<string, unknown>) => key),
   deleteCompanion: vi.fn(async () => undefined),
-  backToTaskList: vi.fn(),
+  dismiss: vi.fn(),
+  backListeners: new Set<() => boolean>(),
+  screen: { width: 1000, height: 760 },
+  windowWidth: 402,
   availabilityVersion: 0,
   revoked: new Set<string>(),
 }));
@@ -49,14 +55,21 @@ vi.mock('react-native', async () => {
       return { remove: () => { h.appStateListeners.delete(listener); } };
     },
   },
+    Keyboard: { dismiss: () => {} },
+    Dimensions: { get: () => h.screen },
+    BackHandler: { addEventListener: (_event: string, listener: () => boolean) => {
+      h.backListeners.add(listener);
+      return { remove: () => { h.backListeners.delete(listener); } };
+    } },
     Platform: { get OS() { return h.platform; }, select: (o: any) => o[h.platform] ?? o.default },
     StyleSheet: { create: (s: any) => s, hairlineWidth: 1 } };
 });
 vi.mock('expo-router', () => ({ Stack: {
   Screen: ({ options }: any) => createElement('i', { 'data-native-bar': options.headerShown, 'data-fill': options.headerStyle?.backgroundColor, 'data-material': options.headerBlurEffect }),
   Toolbar: Object.assign(({ children }: any) => children, { View: ({ children }: any) => children }),
-}, useRouter: () => ({}), useIsFocused: () => h.focused, useNavigation: () => ({ getState: () => h.navState }), useFocusEffect: () => {},
-  useLocalSearchParams: () => ({ actorId: id(1), botId: 'mia', deviceId: 'mac', deviceName: 'Mac', title: 'Mia' }),
+}, useRouter: () => ({ dismiss: h.dismiss }), useIsFocused: () => h.focused,
+  useNavigation: () => ({ getState: () => h.navState, isFocused: () => h.focused }), useFocusEffect: () => {},
+  useLocalSearchParams: () => h.navState?.routes[h.navState.index]?.params ?? { actorId: id(1), botId: 'mia', deviceId: 'mac', deviceName: 'Mac', title: 'Mia' },
 }));
 vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
 vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: (name: string) => name === 'CindyBackgroundWork'
@@ -85,7 +98,6 @@ vi.mock('@/theme/wallpaper', async importOriginal => ({
   useClearCompanionWallpaper: () => vi.fn(async () => undefined),
 }));
 vi.mock('@/theme/userBubblePreference', () => ({ useUserBubbleAppearance: () => ({ colors: null }) }));
-vi.mock('@/utils/useTaskListBack', () => ({ useTaskListBack: () => h.backToTaskList }));
 vi.mock('@/platform/chrome', () => ({
   NativeSwitch: ({ value, onValueChange, accessibilityLabel, disabled }: any) => createElement('input', {
     type: 'checkbox',
@@ -102,7 +114,7 @@ vi.mock('@/components/MobilePrimitives', () => ({
     disabled: action?.disabled,
   }, action?.label),
 }));
-vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({ width: 402, barEdge: 'none', insets: { left: 0, right: 0 } }) }));
+vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({ width: h.windowWidth, barEdge: 'none', insets: { left: 0, right: 0 } }) }));
 vi.mock('@/session/BotGroupAvatars', () => ({ BOT_GROUP_MESSAGE_AVATAR_SIZE: 28 }));
 vi.mock('@/session/BotGroupMessageText', async () => {
   const { createElement: el } = await import('react');
@@ -154,6 +166,8 @@ const message = (n: number, authorId: string, content: unknown[]) => ({ id: id(n
 let root: Root;
 let container: HTMLElement;
 beforeEach(() => {
+  h.screen = { width: 1000, height: 760 }; h.windowWidth = 402;
+  h.dismiss.mockReset(); h.backListeners.clear();
   h.platform = 'ios'; h.selected = 'none'; h.mode = 'dark';
   h.strips.length = 0; h.room.status = 'ready'; h.room.before = null;
   h.room.messages = [];
@@ -457,6 +471,77 @@ it('caps the owner\'s bubble at 86% of a full-width column so long text wraps', 
   expect(style(column).alignItems).toBe('flex-end');
 });
 
+function openCloudFromTask(sidebar: boolean) {
+  const target = taskListDestination({
+    pathname: '/companions/cloud/[actorId]',
+    params: { actorId: id(1), botId: 'mia', deviceId: 'mac', deviceName: 'Mac', title: 'Mia' },
+  }, sidebar);
+  const config = { routeNames: ['devices/index', 'sessions/[sessionId]', 'companions/cloud/[actorId]'],
+    routeParamList: {}, routeGetIdList: {}, routeKeyChanges: [] };
+  const stack = StackRouter({ initialRouteName: 'devices/index' });
+  let state = stackState(config);
+  const homeKey = state.routes[0]!.key;
+  state = reduceStack(stack, state, StackActions.push('sessions/[sessionId]', { sessionId: 'prior' }), config);
+  state = reduceStack(stack, state, StackActions.push('companions/cloud/[actorId]', typeof target === 'object' ? target.params : undefined), config);
+  h.navState = state;
+  h.dismiss.mockImplementation((count: number) => { state = reduceStack(stack, state, StackActions.pop(count), config); });
+  const back = () => {
+    const handled = [...h.backListeners].reverse().some(listener => listener());
+    if (!handled) state = reduceStack(stack, state, StackActions.pop(), config);
+    return state.routes[state.index]!;
+  };
+  return { homeKey, back };
+}
+
+const renderCloudRoute = () => act(async () => root.render(createElement(CloudCompanionRoute)));
+
+it.each([1000, 480])('returns to the retained list on Android tablet Back from a sidebar cloud chat at %i dp', async width => {
+  h.platform = 'android';
+  h.windowWidth = 1000;
+  const route = openCloudFromTask(true);
+  await renderCloudRoute();
+  h.windowWidth = width;
+  await renderCloudRoute();
+  expect(route.back().key).toBe(route.homeKey);
+  expect(h.dismiss).toHaveBeenCalledExactlyOnceWith(2);
+});
+
+it.each([
+  { platform: 'ios', sidebar: true, height: 760 },
+  { platform: 'android', sidebar: false, height: 760 },
+  { platform: 'android', sidebar: true, height: 390 },
+] as const)('preserves default Back for $platform sidebar=$sidebar screen height=$height', async ({ platform, sidebar, height }) => {
+  h.platform = platform;
+  h.screen = { width: 1000, height };
+  const route = openCloudFromTask(sidebar);
+  await renderCloudRoute();
+  expect(route.back().name).toBe('sessions/[sessionId]');
+  expect(h.dismiss).not.toHaveBeenCalled();
+});
+
+it('leaves Back to a cloud companion sheet or another focused route and restores it only on return', async () => {
+  h.platform = 'android';
+  const route = openCloudFromTask(true);
+  await renderCloudRoute();
+  await tap('cloudCompanion.switch');
+  expect(h.backListeners.size).toBe(0);
+  await tap('picker-close');
+  expect(h.backListeners.size).toBe(1);
+  await tap('cloudCompanion.delete');
+  expect(h.backListeners.size).toBe(0);
+  await tap('picker-close');
+  h.focused = false;
+  expect([...h.backListeners].some(listener => listener())).toBe(false);
+  await renderCloudRoute();
+  expect(h.backListeners.size).toBe(0);
+  h.focused = true;
+  await renderCloudRoute();
+  expect(h.backListeners.size).toBe(1);
+  expect(route.back().key).toBe(route.homeKey);
+  await act(async () => root.render(null));
+  expect(h.backListeners.size).toBe(0);
+});
+
 it('hands back to the live chat once the main computer answers, unless opened from that chat', async () => {
   h.room.messages = [];
   const row = { key: 'k', host: { deviceId: 'mac', deviceName: 'Mac' },
@@ -536,7 +621,6 @@ it.each(['', '另一台电脑'])('prefers the current directory name over saved 
 
 it('deletes an offline companion directly from the banner with a single keepLocalProject toggle', async () => {
   h.deleteCompanion.mockClear();
-  h.backToTaskList.mockClear();
   await render();
   const deleteTrigger = container.querySelector('[data-testid="cloudCompanion.delete"]') as HTMLButtonElement | null;
   expect(deleteTrigger).toBeTruthy();
