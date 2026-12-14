@@ -23,6 +23,7 @@ export type SharedGuestTurnSend = (options: Partial<SessionSendOptions>) => Prom
 interface GuestTurn {
   session: SharedGuestTurnSession;
   generation: number;
+  holders: Set<symbol>;
   release(): void;
 }
 
@@ -65,17 +66,27 @@ export function createSharedGuestTurnRegistry() {
     return true;
   }
 
+  function hold(entry: GuestTurn): () => void {
+    const token = Symbol();
+    entry.holders.add(token);
+    return () => {
+      if (entry.holders.delete(token) && entry.holders.size === 0) entry.release();
+    };
+  }
+
   function mark(session: SharedGuestTurnSession): () => void {
     const generation = currentGeneration(session);
     const existing = turns.get(session.id);
-    if (existing && existing.session === session && existing.generation === generation && !isTurnStale(existing)) return () => {};
+    if (existing && existing.session === session && existing.generation === generation && !isTurnStale(existing)) return hold(existing);
     existing?.release();
     let unsubscribe = () => {};
     let unsubscribeStatus = () => {};
     const entry: GuestTurn = {
       session,
       generation,
+      holders: new Set(),
       release: () => {
+        entry.holders.clear();
         unsubscribe();
         unsubscribe = () => {};
         unsubscribeStatus();
@@ -105,7 +116,7 @@ export function createSharedGuestTurnRegistry() {
         if (status === 'closed' || status === 'error') entry.release();
       });
     }
-    return entry.release;
+    return hold(entry);
   }
 
   async function track(session: SharedGuestTurnSession, send: SharedGuestTurnSend): Promise<SessionSendResult> {

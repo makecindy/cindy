@@ -5,7 +5,10 @@ import { isSharedGuestTurnActive } from '../../maker-host/sharedGuestTurnRegistr
 
 const guestAuthor = { deviceId: 'guest-device', name: 'Guest' };
 
-function setup(sessionId: string, steer: () => Promise<void>) {
+function setup(sessionId: string, steer: () => Promise<void>, options: {
+  generation?: () => number;
+  consume?: () => void;
+} = {}) {
   const session = {
     id: sessionId,
     instanceId: `inst-${sessionId}`,
@@ -13,7 +16,7 @@ function setup(sessionId: string, steer: () => Promise<void>) {
     capabilities: { sameTurnSteer: { supported: true } },
     getStatus: () => 'active',
     isTurnRunning: () => true,
-    getTurnGeneration: () => 1,
+    getTurnGeneration: options.generation ?? (() => 1),
     getObservedCurrentTurnTerminal: () => ({ generation: 0, kind: 'none' }),
     onEvent: () => () => {},
     onStatusChange: () => () => {},
@@ -36,7 +39,7 @@ function setup(sessionId: string, steer: () => Promise<void>) {
     wireNoteMemory: createWireNoteMemory(),
     inputHandoffSteerNote: () => null,
     inputHandoffNoteDelivered: () => undefined,
-    mcpAppModelContext: async () => ({ text: '', assertCurrent: async () => {}, consume: () => {} }),
+    mcpAppModelContext: async () => ({ text: '', assertCurrent: async () => {}, consume: options.consume ?? (() => {}) }),
     publishUiSessionIntervention: () => undefined,
     log: { info: () => undefined, warn: () => undefined, debug: () => undefined },
   };
@@ -62,6 +65,52 @@ describe('guest steer into a running shared session turn', () => {
     await steer('owner-steer', '继续', {});
 
     expect(isSharedGuestTurnActive('owner-steer')).toBe(false);
+  });
+
+  it.each([
+    'Codex turn/steer did not acknowledge within 10000ms',
+    'Codex steer cancelled before acceptance; delivery uncertain (request already dispatched)',
+    'ACP steering delivery uncertain',
+  ])('keeps the guest restriction until the turn changes after %s', async (message) => {
+    const id = 'uncertain-' + message;
+    let generation = 1;
+    const steer = setup(id, async () => { throw new Error(message); }, { generation: () => generation });
+
+    await expect(steer(id, '插一句', { sharedTaskAuthor: guestAuthor })).rejects.toThrow(message);
+    expect(isSharedGuestTurnActive(id)).toBe(true);
+    generation++;
+    expect(isSharedGuestTurnActive(id)).toBe(false);
+  });
+
+  it('keeps an accepted guest steer marked if a later hook fails', async () => {
+    const id = 'guest-after-accept';
+    let generation = 1;
+    const steer = setup(id, async () => undefined, {
+      generation: () => generation,
+      consume: () => { throw new Error('consume failed'); },
+    });
+
+    await expect(steer(id, '插一句', { sharedTaskAuthor: guestAuthor })).rejects.toThrow('consume failed');
+    expect(isSharedGuestTurnActive(id)).toBe(true);
+    generation++;
+    expect(isSharedGuestTurnActive(id)).toBe(false);
+  });
+
+  it('keeps a second guest steer marked if the first is rejected after it', async () => {
+    const id = 'guest-steer-overlap';
+    let generation = 1;
+    let first = true;
+    const steer = setup(id, async () => {
+      if (!first) return;
+      first = false;
+      await steer(id, '第二条', { sharedTaskAuthor: guestAuthor });
+      throw new Error('input queue is closed');
+    }, { generation: () => generation });
+
+    await expect(steer(id, '第一条', { sharedTaskAuthor: guestAuthor })).rejects.toThrow('input queue is closed');
+    expect(isSharedGuestTurnActive(id)).toBe(true);
+    generation++;
+    expect(isSharedGuestTurnActive(id)).toBe(false);
   });
 
   it('withdraws the guest mark when the steer could not be delivered', async () => {
