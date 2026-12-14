@@ -12580,22 +12580,126 @@ export function mapAgentEventToAvatarState(event) {
 }
 
 let uidSeq = 1;
+let sharedRafId = null;
+let sharedVisibilityBound = false;
+let sharedFocusBound = false;
+const activeDrivers = new Set();
 
-/**
- * Shared 60fps Avatar Hub: drives all mounted slots (sidebar 44px, header 20px,
- * live chat bubble 28px, historical calm bubbles 28px, system tray 20px) in ONE rAF loop
- * so every slot of the same partner stays phase-locked with zero CPU waste.
- */
+function isDocHidden() {
+  return typeof document !== 'undefined' && Boolean(document.hidden);
+}
+
+function isDocFocused() {
+  if (typeof document === 'undefined' || typeof document.hasFocus !== 'function') return true;
+  return document.hasFocus();
+}
+
+function toIntervalMs(rate) {
+  if (rate === undefined || rate === null) return 0;
+  if (!Number.isFinite(rate) || rate <= 0) return 0;
+  return 1000 / rate;
+}
+
+function wrapRigElement(el) {
+  if (!el) return el;
+  const attrCache = Object.create(null);
+  let htmlCache = el.childNodes && el.childNodes.length === 0 ? '' : null;
+  return {
+    setAttribute(name, value) {
+      const next = String(value);
+      if (attrCache[name] === next) return;
+      attrCache[name] = next;
+      el.setAttribute(name, next);
+    },
+    get innerHTML() {
+      return el.innerHTML;
+    },
+    set innerHTML(value) {
+      const next = String(value);
+      if (htmlCache === next) return;
+      htmlCache = next;
+      el.innerHTML = next;
+    },
+  };
+}
+
+function wrapRig(rig) {
+  const wrapped = {};
+  for (const key of Object.keys(rig)) {
+    wrapped[key] = wrapRigElement(rig[key]);
+  }
+  return wrapped;
+}
+
+function runSharedTick(now) {
+  sharedRafId = null;
+  const snapshot = Array.from(activeDrivers);
+  for (const driver of snapshot) {
+    if (!activeDrivers.has(driver)) continue;
+    driver.step(now);
+  }
+  syncSharedTicker();
+}
+
+function syncSharedTicker() {
+  if (typeof requestAnimationFrame === 'undefined') return;
+  let wantsFrame = false;
+  let wantsVisibility = false;
+  let wantsFocus = false;
+  for (const driver of activeDrivers) {
+    if (driver.needsVisibility()) wantsVisibility = true;
+    if (driver.needsFocus()) wantsFocus = true;
+    if (driver.wantsFrame()) wantsFrame = true;
+  }
+  if (typeof document !== 'undefined') {
+    if (wantsVisibility && !sharedVisibilityBound) {
+      document.addEventListener('visibilitychange', syncSharedTicker);
+      sharedVisibilityBound = true;
+    } else if (!wantsVisibility && sharedVisibilityBound) {
+      document.removeEventListener('visibilitychange', syncSharedTicker);
+      sharedVisibilityBound = false;
+    }
+  }
+  if (typeof window !== 'undefined') {
+    if (wantsFocus && !sharedFocusBound) {
+      window.addEventListener('focus', syncSharedTicker);
+      window.addEventListener('blur', syncSharedTicker);
+      sharedFocusBound = true;
+    } else if (!wantsFocus && sharedFocusBound) {
+      window.removeEventListener('focus', syncSharedTicker);
+      window.removeEventListener('blur', syncSharedTicker);
+      sharedFocusBound = false;
+    }
+  }
+  if (wantsFrame) {
+    if (sharedRafId === null) {
+      sharedRafId = requestAnimationFrame(runSharedTick);
+    }
+  } else if (sharedRafId !== null) {
+    if (typeof cancelAnimationFrame !== 'undefined') {
+      cancelAnimationFrame(sharedRafId);
+    }
+    sharedRafId = null;
+  }
+}
+
 export function createCindyAvatarHub(options = {}) {
   const {
     parallax = true,
     pauseWhenHidden = true,
+    pauseIdleWhenUnfocused = false,
+    fps = 24,
+    idleFps = 12,
     defaultState = 'idle',
   } = options;
-  let rafId = null;
+  const activeIntervalMs = toIntervalMs(fps);
+  const idleIntervalMs = toIntervalMs(idleFps);
   let destroyed = false;
-  let lastTs = typeof performance !== 'undefined' ? performance.now() : 0;
+  let lastTs = null;
+  let lastRenderTs = null;
+  let forceRender = false;
   let parallaxEnabled = Boolean(parallax);
+  let pointerBound = false;
   let mouseX = 0;
   let mouseY = 0;
 
@@ -12621,14 +12725,34 @@ export function createCindyAvatarHub(options = {}) {
     mouseY = (e.clientY / Math.max(1, window.innerHeight)) * 2 - 1;
   }
 
-  if (typeof window !== 'undefined') {
-    window.addEventListener('pointermove', onPointerMove, { passive: true });
+  function syncPointerListener() {
+    if (typeof window === 'undefined') return;
+    const shouldBind = !destroyed && parallaxEnabled;
+    if (shouldBind && !pointerBound) {
+      window.addEventListener('pointermove', onPointerMove, { passive: true });
+      pointerBound = true;
+    } else if (!shouldBind && pointerBound) {
+      window.removeEventListener('pointermove', onPointerMove);
+      pointerBound = false;
+    }
   }
 
-  function ensureRunning() {
-    if (destroyed || rafId !== null || typeof requestAnimationFrame === 'undefined') return;
-    lastTs = performance.now();
-    rafId = requestAnimationFrame(tick);
+  syncPointerListener();
+
+  function hasMountedSlots() {
+    if (calmSlots.length > 0) return true;
+    for (const pid of PARTNER_IDS) {
+      if (liveSlots[pid].length > 0) return true;
+    }
+    return false;
+  }
+
+  function hasActiveNonIdleSlot() {
+    for (const pid of PARTNER_IDS) {
+      if (liveSlots[pid].length === 0) continue;
+      if ((states[pid] || 'idle') !== 'idle' || pokes[pid] > 0) return true;
+    }
+    return false;
   }
 
   function pruneDisconnected() {
@@ -12643,57 +12767,114 @@ export function createCindyAvatarHub(options = {}) {
     }
   }
 
-  function tick(now) {
-    rafId = null;
-    if (destroyed) return;
-    if (pauseWhenHidden && typeof document !== 'undefined' && document.hidden) {
+  const driver = {
+    needsVisibility() {
+      return !destroyed && pauseWhenHidden && hasMountedSlots();
+    },
+    needsFocus() {
+      return !destroyed && pauseIdleWhenUnfocused && hasMountedSlots();
+    },
+    wantsFrame() {
+      if (destroyed || !hasMountedSlots()) return false;
+      if (pauseWhenHidden && isDocHidden()) {
+        lastTs = null;
+        lastRenderTs = null;
+        return false;
+      }
+      if (pauseIdleWhenUnfocused && !isDocFocused() && !hasActiveNonIdleSlot()) {
+        lastTs = null;
+        lastRenderTs = null;
+        return false;
+      }
+      return true;
+    },
+    step(now) {
+      if (destroyed) {
+        activeDrivers.delete(driver);
+        return;
+      }
+      if (pauseWhenHidden && isDocHidden()) {
+        lastTs = null;
+        lastRenderTs = null;
+        return;
+      }
+      pruneDisconnected();
+      if (!hasMountedSlots()) {
+        lastTs = null;
+        lastRenderTs = null;
+        activeDrivers.delete(driver);
+        return;
+      }
+      const active = hasActiveNonIdleSlot();
+      if (pauseIdleWhenUnfocused && !isDocFocused() && !active) {
+        lastTs = null;
+        lastRenderTs = null;
+        return;
+      }
+      const intervalMs = active ? activeIntervalMs : idleIntervalMs;
+      if (!forceRender && intervalMs > 0) {
+        if (lastRenderTs === null) {
+          lastTs = now;
+          lastRenderTs = now;
+          return;
+        }
+        if (now >= lastRenderTs && now - lastRenderTs < intervalMs - 1) {
+          return;
+        }
+      }
+      forceRender = false;
+      const dt = lastTs === null ? 0.016 : Math.min(0.1, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
-      rafId = requestAnimationFrame(tick);
+      lastRenderTs = now;
+
+      const mx = parallaxEnabled ? mouseX : 0;
+      const my = parallaxEnabled ? mouseY : 0;
+
+      for (const pid of PARTNER_IDS) {
+        const slots = liveSlots[pid];
+        if (pokes[pid] > 0) pokes[pid] = Math.max(0, pokes[pid] - dt * 1.6);
+        const st = states[pid] || 'idle';
+        clocks[pid] += dt * (TEMPO_SCALE[st]?.[pid] ?? 1.0);
+        if (slots.length > 0) {
+          PARTNER_MAP[pid].updatePuppet({
+            id: pid,
+            state: st,
+            poke: pokes[pid],
+            mouseX: mx,
+            mouseY: my,
+            rigs: slots.map(s => s.rig),
+            anim: animState[pid],
+          }, clocks[pid], dt);
+        }
+      }
+
+      for (const item of calmSlots) {
+        PARTNER_MAP[item.pid].updatePuppet({
+          id: item.pid,
+          state: 'idle',
+          poke: 0,
+          mouseX: mx * 0.5,
+          mouseY: my * 0.5,
+          rigs: [item.rig],
+          anim: item.anim,
+        }, clocks[item.pid], dt);
+      }
+    },
+  };
+
+  function ensureRunning(immediate = false) {
+    if (destroyed) return;
+    if (immediate) forceRender = true;
+    if (!hasMountedSlots()) {
+      activeDrivers.delete(driver);
+      syncSharedTicker();
       return;
     }
-
-    const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
-    lastTs = now;
-    pruneDisconnected();
-
-    const mx = parallaxEnabled ? mouseX : 0;
-    const my = parallaxEnabled ? mouseY : 0;
-
-    let activeCount = calmSlots.length;
-    for (const pid of PARTNER_IDS) {
-      const slots = liveSlots[pid];
-      if (pokes[pid] > 0) pokes[pid] = Math.max(0, pokes[pid] - dt * 1.6);
-      const st = states[pid] || 'idle';
-      clocks[pid] += dt * (TEMPO_SCALE[st]?.[pid] ?? 1.0);
-      if (slots.length > 0) {
-        activeCount += slots.length;
-        PARTNER_MAP[pid].updatePuppet({
-          id: pid,
-          state: st,
-          poke: pokes[pid],
-          mouseX: mx,
-          mouseY: my,
-          rigs: slots.map(s => s.rig),
-          anim: animState[pid],
-        }, clocks[pid], dt);
-      }
+    if (!activeDrivers.has(driver)) {
+      lastTs = null;
+      activeDrivers.add(driver);
     }
-
-    for (const item of calmSlots) {
-      PARTNER_MAP[item.pid].updatePuppet({
-        id: item.pid,
-        state: 'idle',
-        poke: 0,
-        mouseX: mx * 0.5,
-        mouseY: my * 0.5,
-        rigs: [item.rig],
-        anim: item.anim,
-      }, clocks[item.pid], dt);
-    }
-
-    if (activeCount > 0) {
-      rafId = requestAnimationFrame(tick);
-    }
+    syncSharedTicker();
   }
 
   function normalizePartnerId(pid) {
@@ -12716,10 +12897,11 @@ export function createCindyAvatarHub(options = {}) {
         delete settleTimers[pid];
         states[pid] = 'idle';
         notify(pid);
+        ensureRunning(true);
       }, opts.settleMs);
     }
     notify(pid);
-    ensureRunning();
+    ensureRunning(true);
   }
 
   function dispatchEvent(partnerId, agentEvent, overrides = {}) {
@@ -12734,12 +12916,12 @@ export function createCindyAvatarHub(options = {}) {
   function poke(partnerId, strength = 1.0) {
     const pid = normalizePartnerId(partnerId);
     pokes[pid] = Math.max(pokes[pid], Math.min(1.0, Math.max(0.1, strength)));
-    ensureRunning();
+    ensureRunning(true);
   }
 
   function pokeAll(strength = 1.0) {
     for (const pid of PARTNER_IDS) pokes[pid] = Math.max(pokes[pid], strength);
-    ensureRunning();
+    ensureRunning(true);
   }
 
   function mount(hostEl, partnerId, opts = {}) {
@@ -12765,6 +12947,10 @@ export function createCindyAvatarHub(options = {}) {
         if (idx !== -1) list.splice(idx, 1);
       }
       slotRecord = null;
+      if (!hasMountedSlots()) {
+        activeDrivers.delete(driver);
+        syncSharedTicker();
+      }
     }
 
     function attach(pid) {
@@ -12784,7 +12970,7 @@ export function createCindyAvatarHub(options = {}) {
         hostEl.style.width = px;
         hostEl.style.height = px;
       }
-      const rig = p.bindRig(hostEl);
+      const rig = wrapRig(p.bindRig(hostEl));
       if (mode === 'calm') {
         slotRecord = { pid: currentPid, host: hostEl, rig, anim: p.initPuppetState() };
         calmSlots.push(slotRecord);
@@ -12797,7 +12983,6 @@ export function createCindyAvatarHub(options = {}) {
         clickHandler = () => poke(currentPid, 1.0);
         hostEl.addEventListener('click', clickHandler);
       }
-      // Render initial frame immediately so first paint is never blank
       p.updatePuppet({
         id: currentPid,
         state: mode === 'calm' ? 'idle' : (states[currentPid] || 'idle'),
@@ -12807,6 +12992,8 @@ export function createCindyAvatarHub(options = {}) {
         rigs: [rig],
         anim: mode === 'calm' ? slotRecord.anim : animState[currentPid],
       }, clocks[currentPid], 0.016);
+      lastTs = null;
+      lastRenderTs = null;
       ensureRunning();
     }
 
@@ -12843,6 +13030,7 @@ export function createCindyAvatarHub(options = {}) {
     setParallax(enabled) {
       parallaxEnabled = Boolean(enabled);
       if (!parallaxEnabled) { mouseX = 0; mouseY = 0; }
+      syncPointerListener();
     },
     onStateChange(fn) {
       listeners.add(fn);
@@ -12850,17 +13038,13 @@ export function createCindyAvatarHub(options = {}) {
     },
     destroy() {
       destroyed = true;
-      if (rafId !== null && typeof cancelAnimationFrame !== 'undefined') {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
+      activeDrivers.delete(driver);
+      syncSharedTicker();
       for (const k of Object.keys(settleTimers)) {
         clearTimeout(settleTimers[k]);
         delete settleTimers[k];
       }
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('pointermove', onPointerMove);
-      }
+      syncPointerListener();
       for (const pid of PARTNER_IDS) liveSlots[pid].length = 0;
       calmSlots.length = 0;
       listeners.clear();

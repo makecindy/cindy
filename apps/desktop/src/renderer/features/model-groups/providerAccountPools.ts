@@ -394,7 +394,7 @@ export function useRemoteProviderAccountPools(targets: readonly RemoteAccountPoo
   return pools;
 }
 
-export interface ShareQuotaView { group: boolean; accounts: ProviderShareQuotaAccount[] }
+export interface ShareQuotaView { group: boolean; partial?: boolean; accounts: ProviderShareQuotaAccount[] }
 const SHARE_QUOTA_LIMIT = 12;
 
 function hydrateShareQuotas(ids: readonly string[]): ReadonlyMap<string, ShareQuotaView> {
@@ -445,7 +445,7 @@ export function useShareQuotaAccounts(shareIds: readonly string[], active = true
           flight: api.command({ action: 'insights', shareId, includeUsage: false })
             .then((view): ShareQuotaView | null => {
               const valid = view?.status?.quota === 'ready' && view.quota && Array.isArray(view.quota.accounts)
-                ? { group: view.quota.group === true, accounts: view.quota.accounts } : null;
+                ? { group: view.quota.group === true, partial: view.quota.partial === true, accounts: view.quota.accounts } : null;
               nextShared.hasValue = true;
               nextShared.value = valid;
               return valid;

@@ -57,7 +57,30 @@ describe('ready cue completion for system mute', () => {
     expect(oscillator.disconnect).toHaveBeenCalledOnce();
     expect(gain.disconnect).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
-    expect(gain.gain.setValueCurveAtTime).not.toHaveBeenCalled();
+  });
+
+  it('plays a lower start note that fades in and out within the original duration', async () => {
+    const { oscillator, gain } = audioContext();
+    const { playVoiceInputStartCue } = await import('../startCue');
+    const playback = playVoiceInputStartCue();
+
+    expect(gain.gain.setValueCurveAtTime).toHaveBeenCalledOnce();
+    const [[curve, start, duration]] = gain.gain.setValueCurveAtTime.mock.calls;
+    expect(duration).toBe(0.11);
+    expect(curve[0]).toBe(0);
+    expect(curve.at(-1)).toBe(0);
+    expect(Math.max(...curve)).toBeCloseTo(0.12248, 5);
+    expect(curve.indexOf(Math.max(...curve)) / (curve.length - 1)).toBe(0.25);
+    expect(gain.gain.exponentialRampToValueAtTime).not.toHaveBeenCalled();
+    const pitchRatio = 2 ** (-3 / 12);
+    expect(oscillator.frequency.setValueAtTime).toHaveBeenCalledWith(880 * pitchRatio, start);
+    expect(oscillator.frequency.exponentialRampToValueAtTime).toHaveBeenCalledWith(
+      987.77 * pitchRatio,
+      start + 0.032,
+    );
+    expect(oscillator.stop).toHaveBeenCalledWith(start + 0.11);
+    oscillator.onended?.();
+    await playback;
   });
 
   it('bounds a suspended context and cancels the sound so it cannot play late', async () => {
@@ -82,6 +105,17 @@ describe('ready cue completion for system mute', () => {
     await expect(playVoiceInputStartCue()).resolves.toBeUndefined();
     expect(vi.getTimerCount()).toBe(0);
   });
+});
+
+it('keeps the original voice call connect cue', async () => {
+  const { oscillator, gain } = audioContext();
+  const { playVoiceCallConnectCue } = await import('../startCue');
+  const playback = playVoiceCallConnectCue();
+
+  expect(gain.gain.setValueCurveAtTime).not.toHaveBeenCalled();
+  expect(gain.gain.exponentialRampToValueAtTime).toHaveBeenCalledWith(0.18, 0.005 + 0.008);
+  oscillator.onended?.();
+  await playback;
 });
 
 it('softens both end notes while preserving their timing', async () => {
