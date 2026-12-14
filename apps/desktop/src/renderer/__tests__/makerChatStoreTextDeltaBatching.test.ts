@@ -6123,6 +6123,71 @@ describe('makerChatStore text delta batching', () => {
     expect(restore).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['sendMessage', 'maker:input:enqueue'],
+    ['steerMessage', 'maker:input:steer'],
+  ] as const)('keeps a pasted companion image in the %s history after a local rebind', async (send, channel) => {
+    const deviceId = 'companion-host';
+    remoteProjectsStore.setDeviceSessions(deviceId, 'Companion host', [
+      { id: SESSION_ID, status: 'active', source: 'bot', agentKind: 'acp', clearedAt: null } as Session,
+    ]);
+    remoteProjectsStore.markCompanionSessionOrigin(deviceId, SESSION_ID);
+    makerChatStore.__applyStatusUpdateForTest(SESSION_ID, {
+      sessionId: SESSION_ID,
+      status: 'running',
+      tokenUsage: 0,
+      contextTokens: 0,
+      contextWindow: 0,
+      isRunning: true,
+    });
+    const png: AttachedFile = {
+      id: 'pasted-companion-image',
+      name: 'clipboard.png',
+      path: '',
+      ext: '.png',
+      size: 68,
+      category: 'image',
+      mimeType: 'image/png',
+      base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2X8AAAAASUVORK5CYII=',
+    };
+    let queued: AgentInputQueuedMessage | undefined;
+    deviceLinkInvoke.mockImplementation(async (_, name, args) => {
+      if (name === channel) {
+        queued = args[1] as AgentInputQueuedMessage;
+        return name === 'maker:input:steer' || projection(SESSION_ID, { pendingQueue: [queued] });
+      }
+      if (name === 'maker:input:get-projection') return projection(SESSION_ID);
+      throw new Error(`unexpected remote channel: ${name}`);
+    });
+
+    const onRemoteOptimisticFailure = vi.fn();
+    const release = makerChatStore.beginRemoteOptimisticComposerTransition(
+      SESSION_ID,
+      [png],
+      onRemoteOptimisticFailure,
+    );
+    remoteProjectsStore.claimLocalCompanionSessionOrigin(SESSION_ID);
+    expect(remoteProjectsStore.getSessionDeviceId(SESSION_ID)).toBeUndefined();
+
+    try {
+      await expect(makerChatStore[send](
+        SESSION_ID, 'Pasted PNG', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR,
+        [png], undefined, { onRemoteOptimisticFailure },
+      )).resolves.toBe(true);
+      await flushPromises();
+
+      expect(deviceLinkInvoke.mock.calls.filter(([, name]) => name === channel)).toEqual([
+        [deviceId, channel, expect.arrayContaining([SESSION_ID, expect.any(Object)])],
+      ]);
+      expect(queued?.files).toMatchObject([{ id: png.id, base64: png.base64 }]);
+      expect(JSON.parse(queued!.persistedContent).images).toEqual([
+        { url: `clipboard://${png.id}`, mimeType: png.mimeType, originalName: png.name },
+      ]);
+    } finally {
+      release();
+    }
+  });
+
   it.each(['send', 'steer'] as const)(
     'restores a pre-registration %s transition before owner-boundary refs retire and rejects its late continuation',
     async (deliveryMode) => {
