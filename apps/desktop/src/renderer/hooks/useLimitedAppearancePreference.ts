@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { CAT_SKIN_STORAGE_KEY, readCatSkin, writeCatSkin, type CatSkin } from '../components/xmas/catSkin';
 
 export type LimitedAppearanceEffect = 'christmas';
 
@@ -42,6 +43,7 @@ export function resolveSeasonalLimitedAppearance(now: Date = new Date()): Limite
 
 let preference: LimitedAppearancePreference | null = null;
 let mascot: boolean | null = null;
+let catSkin: CatSkin | null = null;
 let seasonal: LimitedAppearanceTheme = null;
 let midnightTimer: number | undefined;
 const listeners = new Set<() => void>();
@@ -82,6 +84,18 @@ export function setLimitedAppearanceMascot(next: boolean): void {
   emit();
 }
 
+export function getLimitedAppearanceCatSkin(): CatSkin | null {
+  if (catSkin === null) catSkin = readCatSkin();
+  return catSkin;
+}
+
+export function setLimitedAppearanceCatSkin(next: CatSkin | null): boolean {
+  catSkin = next;
+  const saved = writeCatSkin(next);
+  emit();
+  return saved;
+}
+
 function getSeasonal(): LimitedAppearanceTheme {
   return listeners.size ? seasonal : resolveSeasonalLimitedAppearance();
 }
@@ -108,8 +122,10 @@ function onStorage(event: StorageEvent): void {
   if (event.key === null) {
     preference = parsePreference(null);
     mascot = true;
+    catSkin = null;
   } else if (event.key === STORAGE_KEY) preference = parsePreference(event.newValue);
   else if (event.key === MASCOT_KEY) mascot = event.newValue !== 'off';
+  else if (event.key === CAT_SKIN_STORAGE_KEY) catSkin = readCatSkin();
   else return;
   emit();
 }
@@ -128,6 +144,7 @@ export function subscribeLimitedAppearance(listener: () => void): () => void {
   if (!listeners.size) {
     preference = readPreference();
     mascot = readMascot();
+    catSkin = readCatSkin();
     seasonal = resolveSeasonalLimitedAppearance();
     refreshSeason();
     window.addEventListener('storage', onStorage);
@@ -150,6 +167,11 @@ export function useLimitedAppearanceMascot() {
   return { shown, setShown: setLimitedAppearanceMascot };
 }
 
+export function useLimitedAppearanceCatSkin() {
+  const skin = useSyncExternalStore(subscribeLimitedAppearance, getLimitedAppearanceCatSkin);
+  return { skin, setSkin: setLimitedAppearanceCatSkin };
+}
+
 export function useSeasonalLimitedAppearance(): LimitedAppearanceTheme {
   return useSyncExternalStore(subscribeLimitedAppearance, getSeasonal);
 }
@@ -161,6 +183,7 @@ export function useActiveLimitedAppearance(): LimitedAppearanceTheme {
 export function _resetLimitedAppearancePreferenceForTests(): void {
   preference = null;
   mascot = null;
+  catSkin = null;
   listeners.clear();
   stopWatching();
 }

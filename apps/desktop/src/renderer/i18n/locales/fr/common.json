@@ -2594,6 +2594,18 @@
           "hideMascot": "Masquer le chat",
           "closeAll": "Tout désactiver",
           "openSettings": "Ouvrir les réglages d’apparence"
+        },
+        "catSkin": {
+          "label": "Apparence du chat",
+          "hint": "Exportez une apparence depuis « Cat Wardrobe », puis importez-la ici. En cas d’échec, l’apparence actuelle est conservée.",
+          "default": "Chat noir par défaut",
+          "custom": "Apparence personnalisée",
+          "import": "Importer l’apparence",
+          "reset": "Rétablir par défaut",
+          "imported": "Porte désormais « {{name}} »",
+          "invalid": "Pack d’apparence invalide. L’apparence actuelle a été conservée.",
+          "tooLarge": "Pack trop volumineux (256 Ko max).",
+          "saveFailed": "L’apparence est appliquée mais n’a pas pu être enregistrée ; elle sera réinitialisée au redémarrage."
         }
       },
       "appIcon": {

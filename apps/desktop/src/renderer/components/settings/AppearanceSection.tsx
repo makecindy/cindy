@@ -1,5 +1,5 @@
 import { appearanceSettings, UI_FONT_PRESETS, CODE_FONT_PRESETS, TERMINAL_FONT_PRESETS } from './AppearanceSection.settings-search';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
@@ -12,12 +12,14 @@ import {
   FolderOpen,
   Import as ImportIcon,
   RefreshCw,
+  RotateCcw,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
 import { basename, cn } from '@/lib/utils';
 import { createLogger } from '@/lib/logger';
 import { openNewTaskLocalDialogue } from '@/features/cc-agent/lib/newTaskEntry';
+import { parseCatSkinPack } from '@/components/xmas/catSkin';
 import { prefillThemeCreatorDraft } from '@/lib/themeCreatorDraft';
 import { resolveIsDark, useTheme } from '@/hooks/useTheme';
 import {
@@ -29,7 +31,7 @@ import {
   useFontSettings,
 } from '@/hooks/useFontSettings';
 import { useSidebarCardMode, useSidebarMainViewMode } from '@/hooks/useSidebarCardMode';
-import { useLimitedAppearanceMascot, useLimitedAppearancePreference, useSeasonalLimitedAppearance } from '@/hooks/useLimitedAppearancePreference';
+import { useLimitedAppearanceCatSkin, useLimitedAppearanceMascot, useLimitedAppearancePreference, useSeasonalLimitedAppearance } from '@/hooks/useLimitedAppearancePreference';
 import { getThemeFamilies, resolveFamilyVariant, type ThemeFamily } from '@/themes/families';
 import { resolveThemeValue } from '@/themes/theme-service';
 import type { Theme } from '@/themes/types';
@@ -344,6 +346,8 @@ export function AppearanceSection() {
   } = useLimitedAppearancePreference();
   const seasonalEffect = useSeasonalLimitedAppearance();
   const { shown: mascotShown, setShown: setMascotShown } = useLimitedAppearanceMascot();
+  const { skin: catSkin, setSkin: setCatSkin } = useLimitedAppearanceCatSkin();
+  const catSkinInput = useRef<HTMLInputElement>(null);
   const { t } = useTranslation();
   const [creatingTheme, setCreatingTheme] = useState(false);
   const [localThemesVersion, setLocalThemesVersion] = useState(0);
@@ -500,6 +504,31 @@ export function AppearanceSection() {
     toast.success(t('settings.appearance.localThemes.refreshed'));
   }, [familyId, setFamily, t]);
 
+  const handleCatSkinImport = useCallback(async (file: File | undefined) => {
+    if (!file) return;
+    if (file.size > 256 * 1024) {
+      toast.error(t('settings.appearance.limitedAppearance.catSkin.tooLarge'));
+      return;
+    }
+    let parsed: ReturnType<typeof parseCatSkinPack> = null;
+    try {
+      parsed = parseCatSkinPack(JSON.parse(await file.text()));
+    } catch {
+      parsed = null;
+    }
+    if (!parsed) {
+      toast.error(t('settings.appearance.limitedAppearance.catSkin.invalid'));
+      return;
+    }
+    if (!setCatSkin(parsed)) {
+      toast.error(t('settings.appearance.limitedAppearance.catSkin.saveFailed'));
+      return;
+    }
+    toast.success(t('settings.appearance.limitedAppearance.catSkin.imported', {
+      name: parsed.name || t('settings.appearance.limitedAppearance.catSkin.custom'),
+    }));
+  }, [setCatSkin, t]);
+
   const commitCodeSizeInput = useCallback(() => {
     const trimmed = codeSizeInput.trim();
     const next = Number(codeSizeInput);
@@ -648,6 +677,55 @@ export function AppearanceSection() {
                     contentClassName="w-max min-w-[var(--radix-select-trigger-width)]"
                     onValueChange={(value) => setLimitedAppearancePreference(value === seasonalEffect ? seasonalEffect : 'off')}
                   />
+                  </div>
+                }
+              />
+            ) : null}
+
+            {seasonalEffect && limitedAppearancePreference === seasonalEffect ? (
+              <SettingsRow
+                wrap
+                title={t('settings.appearance.limitedAppearance.catSkin.label')}
+                hint={t('settings.appearance.limitedAppearance.catSkin.hint')}
+                trailing={
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <span className="max-w-[12rem] truncate text-12 text-[var(--text-secondary)]">
+                      {catSkin
+                        ? catSkin.name || t('settings.appearance.limitedAppearance.catSkin.custom')
+                        : t('settings.appearance.limitedAppearance.catSkin.default')}
+                    </span>
+                    <input
+                      ref={catSkinInput}
+                      type="file"
+                      accept=".json,application/json"
+                      className="hidden"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        event.target.value = '';
+                        void handleCatSkinImport(file);
+                      }}
+                    />
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      className="gap-1.5"
+                      onClick={() => catSkinInput.current?.click()}
+                    >
+                      <ImportIcon className="size-3.5" />
+                      {t('settings.appearance.limitedAppearance.catSkin.import')}
+                    </Button>
+                    {catSkin ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        tone="quiet"
+                        className="gap-1.5"
+                        onClick={() => setCatSkin(null)}
+                      >
+                        <RotateCcw className="size-3.5" />
+                        {t('settings.appearance.limitedAppearance.catSkin.reset')}
+                      </Button>
+                    ) : null}
                   </div>
                 }
               />

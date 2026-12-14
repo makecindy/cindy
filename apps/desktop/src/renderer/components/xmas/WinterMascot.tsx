@@ -8,7 +8,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
-import { useLimitedAppearanceMascot, useLimitedAppearancePreference } from '@/hooks/useLimitedAppearancePreference';
+import { useLimitedAppearanceCatSkin, useLimitedAppearanceMascot, useLimitedAppearancePreference } from '@/hooks/useLimitedAppearancePreference';
 import { WinterCatArt } from './WinterCatArt';
 import { watchWinterPerch } from './watchWinterPerch';
 import { winterCatCarry } from './winterCatCarry';
@@ -33,6 +33,7 @@ export function WinterMascot({ busy, typing = null }: { busy: boolean; typing?: 
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const { setPreference } = useLimitedAppearancePreference();
   const { setShown } = useLimitedAppearanceMascot();
+  const { skin } = useLimitedAppearanceCatSkin();
   const { t } = useTranslation();
   const waitingLabel = t('ccAgent.agentStatus.waitingRemoteResponse');
   const workingLabel = t('ccAgent.agentStatus.working');
@@ -414,7 +415,7 @@ export function WinterMascot({ busy, typing = null }: { busy: boolean; typing?: 
         aria-hidden="true"
         onContextMenu={onContextMenu}
       >
-        <WinterCatArt />
+        <WinterCatArt skin={skin} />
         <span className="winter-powder-air" />
       </span>
       <DropdownMenu open={menu !== null} onOpenChange={(open) => { if (!open) closeMenu(); }}>

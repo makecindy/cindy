@@ -3,6 +3,7 @@
 import { act, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { _resetLimitedAppearancePreferenceForTests, setLimitedAppearanceCatSkin } from '@/hooks/useLimitedAppearancePreference';
 import { WinterMascot } from '../WinterMascot';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -21,6 +22,8 @@ function pointer(type: string, x: number, y: number) {
 }
 
 beforeEach(() => {
+  _resetLimitedAppearancePreferenceForTests();
+  localStorage.clear();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frames.push(callback); return frames.length; });
   vi.stubGlobal('cancelAnimationFrame', () => {});
@@ -29,6 +32,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  _resetLimitedAppearancePreferenceForTests();
+  localStorage.clear();
   vi.unstubAllGlobals();
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -37,6 +42,28 @@ afterEach(() => {
 });
 
 describe('WinterMascot', () => {
+  it('wears a saved cat skin and returns to the default black cat on reset', () => {
+    setLimitedAppearanceCatSkin({
+      name: '奶咖三花',
+      pattern: 'calico',
+      fur: '#4a3a32',
+      eye: '#e7b45a',
+      collar: '#b83f47',
+      accent: '#d8895f',
+      belly: '#f4e8d7',
+      tag: '#e3e6ec',
+    });
+    const { container } = render(<div><WinterMascot busy={false} /></div>);
+    expect(container.querySelector('.winter-cat-flank')?.getAttribute('fill')).toBe('#4a3a32');
+    expect(container.querySelector('.winter-iris-color')?.getAttribute('fill')).toBe('#e7b45a');
+    expect(container.querySelectorAll('.winter-skin-markings')).toHaveLength(2);
+
+    act(() => setLimitedAppearanceCatSkin(null));
+    expect(container.querySelector('.winter-cat-flank')?.getAttribute('fill')).toBe('var(--cat-fur, #1c1b21)');
+    expect(container.querySelector('.winter-iris-color')).toBeNull();
+    expect(container.querySelector('.winter-skin-markings')).toBeNull();
+  });
+
   it('interrupts the bored glance on input and waits a full idle cycle before napping', () => {
     const { container } = render(<div><WinterMascot busy={false} /><input /></div>);
     const cat = container.querySelector<HTMLElement>('.winter-mascot')!;
