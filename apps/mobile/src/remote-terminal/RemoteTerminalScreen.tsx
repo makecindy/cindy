@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -55,6 +55,8 @@ import { ErrorNotice } from '@/components/ErrorNotice';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { SimpleStackHeader, simpleScreenSafeAreaEdges } from '@/platform/chrome';
+import { GeometryContext } from '@/platform/geometryContext';
+import { windowDivision } from '@/platform/windowGeometry';
 import { goBackGuarded } from '@/utils/backGuard';
 import {
   iconSize,
@@ -149,6 +151,16 @@ export default function RemoteTerminalScreen() {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { invoke, status: linkStatus } = useDeviceLink();
+  const geometry = useContext(GeometryContext);
+  const screenStyle = useMemo(() => {
+    const split = Platform.OS === 'android' && geometry ? windowDivision(geometry) : null;
+    if (split?.axis !== 'vertical') return styles.screen;
+    const { first, second } = split;
+    const gap = second.x - first.x - first.width;
+    return [styles.screen, first.width > second.width
+      ? { paddingRight: second.width + gap }
+      : { paddingLeft: first.width + gap }];
+  }, [geometry, styles.screen]);
 
   const [phase, setPhase] = useState<SessionPhase>('connecting');
   const [errorKind, setErrorKind] = useState<RemoteTerminalErrorKind | null>(null);
@@ -929,7 +941,7 @@ export default function RemoteTerminalScreen() {
   return (
     <SafeAreaView
       edges={simpleScreenSafeAreaEdges()}
-      style={styles.screen}
+      style={screenStyle}
       testID="remoteTerminal.screen"
     >
       <SimpleStackHeader
