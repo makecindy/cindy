@@ -1,4 +1,5 @@
 import { linuxCutoverPaths } from './linuxCutoverBinding.js';
+import { pendingManagedRetirement, requestManagedRetirement } from './profileHandoverLauncher.js';
 import { authenticatedClientSingleton, retireDesktopTransports } from './host-cutover-launch.js';
 import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import {
@@ -7442,6 +7443,13 @@ const registerIpcHandlers = () => {
         .finally(() => { if (!hostClientMode) authCredentialRecovery.request(); });
       const markAuthMilestone = (s: authManager.AuthState) => {
         if (s.isAuthenticated) markStartupMilestone('auth-initialized');
+        if (!hostClientMode && s.canEnterApp && s.dataOwnerId && process.env.CINDY_MANAGED_HANDOVER === '1') {
+          setImmediate(() => {
+            const owner = getActiveAppSession();
+            if (app.hasSingleInstanceLock() && !isAppSessionBoundaryPending() && !s.ownerBoundaryPending &&
+                owner.dataOwnerId === s.dataOwnerId && requestManagedRetirement(owner)) app.quit();
+          });
+        }
         if (s.canEnterApp || !pendingCompletion) companyReporting?.refresh();
       };
       syncHostMirrorOwner?.(state);
@@ -11436,11 +11444,14 @@ onQuit('lsp-pool', shutdownLspServerPool, 'async');
 onQuit('orca-idle-watcher', () => stopOrcaIdleWatcher(), 'sync');
 onQuit('pi-idle-release-watcher', () => stopPiIdleReleaseWatcher(), 'sync');
 onQuit('im', () => {
-  if (!app.isPackaged || !['darwin', 'linux'].includes(process.platform) || !process.argv.includes('--handover-to-host') ||
+  const proceed = pendingManagedRetirement(app.getPath('userData'), getActiveAppSession());
+  if (!proceed && process.env.CINDY_MANAGED_HANDOVER === '1') return stopImConnection('quit');
+  if (!app.isPackaged || (!proceed && (!['darwin', 'linux'].includes(process.platform) || !process.argv.includes('--handover-to-host'))) ||
       process.env.CINDY_HOST_API) return stopImConnection('quit');
   return retireDesktopTransports(app.getPath('userData'), getActiveAppSession,
     () => app.hasSingleInstanceLock() && !isAppSessionBoundaryPending(), () => stopImConnection('profile-handover'),
-    process.platform === 'linux' ? linuxCutoverPaths(app.getPath('appData'), CURRENT_CINDY_REGION) : undefined);
+    process.platform === 'linux' ? linuxCutoverPaths(app.getPath('appData'), CURRENT_CINDY_REGION) : undefined,
+    !!proceed).then(proceed);
 }, 'async');
 onQuit(
   'pi-subagent-final-sweep',

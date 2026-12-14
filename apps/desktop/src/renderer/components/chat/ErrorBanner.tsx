@@ -6,7 +6,7 @@ import { isSourceRouteProviderId } from '../../../shared/modelGroups';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits';
 import { sharedTaskRecoveryFor } from '../../../shared/sharedTaskRecovery';
-import { pluginEngineKeyFromProviderId, pluginEngineSettingsPath } from '../../../shared/pluginEngines';
+import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import { useCodexRateLimits } from '@/hooks/useCodexRateLimits';
 import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
 import { Button } from '@/components/ui/button';
@@ -14,6 +14,7 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 import type { NoticeExplainContent } from '@/components/ui/notice-explain-popover';
 import { buildChatErrorExplain, resolveExternalErrorProviderName } from '@/lib/chatErrorExplain';
 import { renderProviderErrorExplanation } from './ProviderErrorExplanation';
+import { PluginEngineSignInAction, usePluginManagedSignIn } from './PluginEngineSignIn';
 import { AutoReviewRecoveryActions } from './AutoReviewRecoveryActions';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { isCodexGatewayWireModel, isOpenAiSubscriptionProvider } from '@cindy/model-providers';
@@ -139,17 +140,6 @@ function OpenAiConnectionSettingsAction({ providerId }: { providerId: string }) 
     <Button size="sm" compact type="button" data-split-pane-route-action=""
       onClick={() => navigate(`/settings?tab=providers&connect=${encodeURIComponent(providerId)}`)}>
       {t('logic.confirm.goToSettings')}
-    </Button>
-  );
-}
-
-function PluginEngineSignInAction({ engineKey }: { engineKey: string }) {
-  const navigate = useNavigate();
-  const { t } = useTranslation();
-  return (
-    <Button size="sm" compact type="button" data-split-pane-route-action="" data-testid="plugin-engine-sign-in-action"
-      onClick={() => navigate(pluginEngineSettingsPath(engineKey))}>
-      {t('chat.errorBanner.pluginEngineSignIn')}
     </Button>
   );
 }
@@ -534,14 +524,18 @@ export function ErrorBanner({
     isCodexUsageLimitError || isProviderSafetyRefusal
       ? undefined
       : sharedTaskRecoveryFor(error, agentDeviceId);
-  const subscriptionGuidance = localizeSubscriptionAccountError(error, t, i18n.resolvedLanguage ?? i18n.language);
-  const pluginEngineSignInKey =
+  const pluginSignInProviderId =
     isLocalAuthSession && !sharedRecoveryReason
     && ((errorReason === 'acp-auth-required' && !isAcpAccountVerificationRequiredError(error, errorReason))
       || parseAgentErrorCode(error)?.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'
       || isAcpSignInRequiredStartupError(error))
-      ? pluginEngineKeyFromProviderId(authProviderId)
+      ? authProviderId
       : null;
+  const pluginEngineSignInKey = pluginEngineKeyFromProviderId(pluginSignInProviderId);
+  const pluginManagedSignIn = usePluginManagedSignIn(pluginSignInProviderId, error, errorReason);
+  const accountGuidance = pluginManagedSignIn
+    ? t('chat.errorBanner.pluginLoginRequired', { pluginName: pluginManagedSignIn.name })
+    : localizeSubscriptionAccountError(error, t, i18n.resolvedLanguage ?? i18n.language);
   const externalProviderName = resolveExternalErrorProviderName({
     providerId: authProviderId,
     providers: errorProviders,
@@ -579,8 +573,8 @@ export function ErrorBanner({
     hasSpecialGuidance = false;
   } else if (geminiLimit !== null) {
     displayError = t(errorReason === 'gemini-input-retry-exhausted' ? 'chat.geminiRateLimit.exhausted' : 'chat.geminiRateLimit.title');
-  } else if (subscriptionGuidance) {
-    displayError = subscriptionGuidance;
+  } else if (accountGuidance) {
+    displayError = accountGuidance;
     hasSpecialGuidance = false;
   } else if (isResponsesLiteParallelToolCallsError(error)) {
     displayError = t('chat.errorBanner.requestFormatError');
@@ -952,12 +946,12 @@ export function ErrorBanner({
             ? t('chat.errorBanner.queuedSendRecovery')
             : (showHistoryRecovery || showInvalidEncryptedContentRecovery) && onForkStripEncrypted
               ? t('chat.errorBanner.readableHistoryRecoveryDescription')
-              : renderProviderErrorExplanation(error, displayError, t)
+              : !pluginManagedSignIn && renderProviderErrorExplanation(error, displayError, t)
       }
       explain={!isAttachmentAccessDenied ? explain : undefined}
-      details={canShowErrorDetails && preconditionMessage !== displayError ? preconditionMessage ?? error : undefined}
+      details={!pluginManagedSignIn && canShowErrorDetails && preconditionMessage !== displayError ? preconditionMessage ?? error : undefined}
       onDiagnose={
-        onDiagnose
+        onDiagnose && !pluginManagedSignIn
           ? () => onDiagnose({ message: displayError, details: error, reason: errorReason })
           : undefined
       }
@@ -981,7 +975,7 @@ export function ErrorBanner({
       actions={showingRetry ? undefined : (
         <>
           {isLocalAuthSession && remoteErrorCode === 'AUTO_REVIEW_NO_AVAILABLE_MODEL' && <AutoReviewRecoveryActions />}
-          {pluginEngineSignInKey && <PluginEngineSignInAction engineKey={pluginEngineSignInKey} />}
+          {pluginEngineSignInKey && <PluginEngineSignInAction engineKey={pluginEngineSignInKey} pluginInstanceId={pluginManagedSignIn?.ghostId} />}
           {reselectModel && (
             <Button size="sm" compact type="button" onClick={reselectModel}>
               {t(byokBindingRemoved || turnPolicyUnsupported || acpModelNotOffered ? 'chat.errorBanner.chooseAnotherModel' : 'chat.forkRecovery.selectModel')}
