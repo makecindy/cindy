@@ -1317,6 +1317,7 @@ function AskUserQuestionForm({
   const selectionRef = useRef({ start: customInput.length, end: customInput.length });
   const voice = useAskCardVoice({
     deviceId,
+    answerScopeKey: JSON.stringify([deviceId, sessionId, requestId, currentIndex]),
     getText: () => answerTextRef.current,
     setText: (value, selection) => {
       answerTextRef.current = value;

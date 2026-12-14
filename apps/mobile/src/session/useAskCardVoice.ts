@@ -14,6 +14,7 @@ type VoiceRun = {
 
 export function useAskCardVoice(input: {
   deviceId?: string;
+  answerScopeKey: string;
   getText: () => string;
   setText: (value: string, selection?: MobileVoiceSelection) => void;
   getSelection: () => MobileVoiceSelection;
@@ -35,7 +36,11 @@ export function useAskCardVoice(input: {
   const [stopping, setStopping] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const failedRetry = useMobileFailedVoiceRetry(input.deviceId);
+  const { answerScopeKey } = input;
+  const failedRetry = useMobileFailedVoiceRetry(answerScopeKey);
+  const currentAnswerScope = useRef(answerScopeKey);
+  currentAnswerScope.current = answerScopeKey;
+  const retainedAnswerScope = useRef<string | null>(null);
   const {
     visible: speakerFiltered,
     show: showSpeakerFiltered,
@@ -100,11 +105,14 @@ export function useAskCardVoice(input: {
   }, []);
 
   useEffect(() => {
+    retainedAnswerScope.current = null;
+    setError(null);
+    clearSpeakerFiltered();
     return () => {
       replayAbortRef.current?.abort();
       replayAbortRef.current = null;
     };
-  }, [input.deviceId]);
+  }, [answerScopeKey, clearSpeakerFiltered]);
 
   const toggle = useCallback(() => {
     if (stoppingRef.current || retryingRef.current) return;
@@ -168,7 +176,8 @@ export function useAskCardVoice(input: {
             if (!abort.signal.aborted) showSpeakerFiltered();
           },
           onRetainedFailedAudio: (audio) => {
-            if (!mountedRef.current || abort.signal.aborted) return;
+            if (!mountedRef.current || abort.signal.aborted || currentAnswerScope.current !== answerScopeKey) return;
+            retainedAnswerScope.current = answerScopeKey;
             failedRetry.retain(audio);
           },
           onError: (message) => {
@@ -205,9 +214,10 @@ export function useAskCardVoice(input: {
         }
       }
     })();
-  }, [clearSpeakerFiltered, failedRetry, showSpeakerFiltered, stop]);
+  }, [answerScopeKey, clearSpeakerFiltered, failedRetry, showSpeakerFiltered, stop]);
 
   const retry = useCallback(() => {
+    if (currentAnswerScope.current !== answerScopeKey || retainedAnswerScope.current !== answerScopeKey) return;
     if (stoppingRef.current || startingRef.current || runRef.current || retryingRef.current) return;
     const retained = failedRetry.peek();
     if (!retained) return;
@@ -219,6 +229,7 @@ export function useAskCardVoice(input: {
     }
     retryingRef.current = true;
     const replayAbort = new AbortController();
+    const stillInAnswer = () => mountedRef.current && !replayAbort.signal.aborted && currentAnswerScope.current === answerScopeKey;
     replayAbortRef.current = replayAbort;
     setRetrying(true);
     setError(null);
@@ -227,6 +238,7 @@ export function useAskCardVoice(input: {
     void (async () => {
       try {
         const { replayAskCardDictation } = await import('@/session/askCardVoiceStart');
+        if (!stillInAnswer()) return;
         await replayAskCardDictation({
           deviceId,
           audio: retained,
@@ -234,19 +246,21 @@ export function useAskCardVoice(input: {
           getAccessToken: () => currentAuth.getAccessToken(),
           refreshAccessToken: () => currentAuth.refreshAccessToken(),
           apiFetch: currentAuth.apiFetch,
-          getText: () => inputRef.current.getText(),
-          setText: (value, nextSelection) => { if (mountedRef.current && !replayAbort.signal.aborted) inputRef.current.setText(value, nextSelection); },
+          getText: () => stillInAnswer() ? inputRef.current.getText() : '',
+          setText: (value, nextSelection) => {
+            if (stillInAnswer()) inputRef.current.setText(value, nextSelection);
+          },
           getSelection: () => selection,
           onError: (message) => {
-            if (mountedRef.current && !replayAbort.signal.aborted) setError(message);
+            if (stillInAnswer()) setError(message);
           },
         });
-        if (mountedRef.current && !replayAbort.signal.aborted) {
+        if (stillInAnswer()) {
           failedRetry.clear();
           setError(null);
         }
       } catch (err) {
-        if (mountedRef.current && !replayAbort.signal.aborted) {
+        if (stillInAnswer()) {
           setError(err instanceof Error ? err.message : String(err));
         }
       } finally {
@@ -255,7 +269,7 @@ export function useAskCardVoice(input: {
         if (mountedRef.current) setRetrying(false);
       }
     })();
-  }, [clearSpeakerFiltered, failedRetry]);
+  }, [answerScopeKey, clearSpeakerFiltered, failedRetry]);
 
   return {
     listening,
@@ -264,7 +278,7 @@ export function useAskCardVoice(input: {
     busy: starting || listening || stopping || retrying,
     error,
     speakerFiltered,
-    canRetry: failedRetry.canRetry && !retrying,
+    canRetry: retainedAnswerScope.current === answerScopeKey && failedRetry.canRetry && !retrying,
     toggle,
     stop,
     retry,
