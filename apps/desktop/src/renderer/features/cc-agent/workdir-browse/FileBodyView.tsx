@@ -178,7 +178,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   const headingsRef = useRef<readonly MarkdownHeading[]>([]);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
-  const savingRef = useRef(false);
+  const savingRef = useRef<Promise<boolean> | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const editorRef = useRef<PlaintextEditorHandle>(null);
   const getSelectedSourceText = useCallback(
@@ -206,7 +206,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   if (autosaveRef.current === null) {
     autosaveRef.current = createMarkdownAutosave({
       delayMs: MARKDOWN_AUTOSAVE_DELAY_MS,
-      isSaving: () => savingRef.current,
+      isSaving: () => savingRef.current !== null,
       save: () => {
         void writeToDiskRef.current?.({ silent: true, guardExternalChange: true });
       },
@@ -216,6 +216,14 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   useLayoutEffect(() => {
     autosave.setPaused(!visible || !autosaveReady);
   }, [autosave, autosaveReady, visible]);
+
+  useLayoutEffect(() => {
+    setSaving(false);
+    return () => {
+      savingRef.current = null;
+      autosave.cancel();
+    };
+  }, [autosave, workdir, remoteHostId, deviceId, relPath]);
 
   const [barVisible, setBarVisible] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -264,9 +272,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     setOutlinePopoverOpen(false);
     setActiveHeadingLine(null);
     setDirty(false);
-    setSaving(false);
     setSaveError(null);
-    autosave.cancel();
     setBarVisible(false);
     setSearchQuery('');
     setSearchActive(0);
@@ -276,7 +282,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     lastJumpKeyRef.current = null;
     setMenuPos(null);
     lastInitRelPathRef.current = null;
-  }, [relPath, autosave]);
+  }, [relPath]);
 
   const isSvg = !!relPath && /\.svg$/i.test(relPath) && !isDrawioPath(relPath);
   const showSvgPreview = isSvg && !svgSource;
@@ -366,13 +372,12 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
 
   useEffect(() => {
     return () => {
-      autosave.cancel();
       if (markdownOutlineTimerRef.current !== null) {
         clearTimeout(markdownOutlineTimerRef.current);
         markdownOutlineTimerRef.current = null;
       }
     };
-  }, [autosave]);
+  }, []);
 
   useEffect(() => {
     if (content.kind === 'text') {
@@ -382,7 +387,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   }, [content]);
 
   useEffect(() => {
-    if (dirty) return;
+    if (dirty || saving) return;
     if (editMode && !alwaysEdit) return;
     if (content.kind !== 'text') return;
     const editor = editorRef.current;
@@ -395,7 +400,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     setBaseline(content.content, content.resolvedPath);
     if (isMarkdown) setMarkdownDraft(null);
     editor.setValue(content.content);
-  }, [content, editMode, dirty, alwaysEdit, isMarkdown, setBaseline]);
+  }, [content, editMode, dirty, saving, alwaysEdit, isMarkdown, setBaseline]);
 
   useEffect(() => {
     if (!alwaysEdit) return;
@@ -425,6 +430,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   }): Promise<boolean> => {
     if (!allowEdit) return true;
     if (!relPath) return true;
+    if (savingRef.current) return savingRef.current;
     const editorValue = editorRef.current?.getValue();
     if (editorValue == null) return true;
     const normalize = (s: string) => s.replace(/\r\n/g, '\n');
@@ -451,8 +457,10 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     const next = originalUsesCRLF
       ? editorValue.replace(/\r?\n/g, '\r\n')
       : editorValue;
+    const pending = Promise.withResolvers<boolean>();
+    savingRef.current = pending.promise;
+    let saved = false;
     setSaving(true);
-    savingRef.current = true;
     setSaveError(null);
     try {
       const res = await fileBrowserApiFor(deviceId).writeFile({
@@ -462,6 +470,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
         content: next,
         expectedResolvedPath: initialResolvedPathRef.current,
       });
+      if (savingRef.current !== pending.promise) return false;
       if (!res.ok) {
         const message = res.message.includes('FILE_TARGET_CHANGED')
           ? t('ccAgent.workdirBrowse.fileBody.targetChanged') : res.message;
@@ -471,7 +480,9 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       }
       setBaseline(next, res.resolvedPath ?? initialResolvedPathRef.current);
       latestDiskContentRef.current = next;
-      setDirty(false);
+      const editedDuringSave = editorRef.current?.getValue() !== editorValue;
+      setDirty(editedDuringSave);
+      if (editedDuringSave && isMarkdown) autosave.schedule();
       onSaved?.({
         content: next,
         size: res.size,
@@ -479,20 +490,26 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
         truncated: false,
         resolvedPath: initialResolvedPathRef.current,
       });
+      if (editedDuringSave) return false;
       if (!opts?.silent) {
         toast.success(t('ccAgent.workdirBrowse.fileBody.saved'));
       }
-      return true;
+      saved = true;
+      return saved;
     } catch (err) {
+      if (savingRef.current !== pending.promise) return false;
       const msg = String(err);
       setSaveError(msg);
       toast.error(t('ccAgent.workdirBrowse.fileBody.saveFailed', { message: msg }));
       return false;
     } finally {
-      setSaving(false);
-      savingRef.current = false;
+      pending.resolve(saved);
+      if (savingRef.current === pending.promise) {
+        setSaving(false);
+        savingRef.current = null;
+      }
     }
-  }, [allowEdit, relPath, workdir, remoteHostId, deviceId, onSaved, t, setBaseline]);
+  }, [allowEdit, relPath, workdir, remoteHostId, deviceId, onSaved, t, setBaseline, autosave, isMarkdown]);
 
   useEffect(() => {
     writeToDiskRef.current = writeToDisk;
@@ -501,7 +518,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   useImperativeHandle(
     ref,
     () => ({
-      isDirty: () => allowEdit && editMode && dirty,
+      isDirty: () => allowEdit && editMode && (dirty || savingRef.current !== null),
       save: () => (allowEdit ? writeToDisk() : Promise.resolve(true)),
     }),
     [allowEdit, editMode, dirty, writeToDisk],
@@ -509,7 +526,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
 
   useEffect(() => {
     setActiveFileBodyHandle({
-      isDirty: () => allowEdit && editMode && dirty,
+      isDirty: () => allowEdit && editMode && (dirty || savingRef.current !== null),
       save: () => (allowEdit ? writeToDisk() : Promise.resolve(true)),
     });
     return () => setActiveFileBodyHandle(null);

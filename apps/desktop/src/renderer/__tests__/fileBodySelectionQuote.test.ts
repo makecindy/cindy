@@ -334,3 +334,104 @@ it.each(['changed', 'unchanged', 'unreadable'])('resumes Markdown autosave only 
     if (outcome === 'changed') expect(screen.getByRole('alert').textContent).toContain('externalChangeBlocked');
   }
 });
+
+async function mountEditedFile(relPath: string) {
+  const ref = createRef<import('@/features/cc-agent/workdir-browse/FileBodyView').FileBodyHandle>();
+  const gate = Promise.withResolvers<unknown>();
+  preloadMocks.readFile.mockReset().mockImplementation(async ({ relPath: path }) => ({
+    ok: true,
+    data: { relPath: path, content: 'A\r\nB', size: 4, mtimeMs: 1, truncated: false, resolvedPath: path },
+  }));
+  preloadMocks.writeFile.mockReset().mockReturnValueOnce(gate.promise)
+    .mockResolvedValue({ ok: true, size: 6, mtimeMs: 3 });
+  function Preview({ path }: { path: string }) {
+    const file = useFileContent(workdir, path);
+    return createElement(FileBodyView, { workdir, relPath: path, ref, content: file.content, onSaved: file.setLocal });
+  }
+  const mounted = render(createElement(Preview, { path: relPath }));
+  await act(async () => {});
+  const editor = () => {
+    const node = mounted.container.querySelector<HTMLElement>('.cm-editor');
+    expect(node).not.toBeNull();
+    return EditorView.findFromDOM(node!)!;
+  };
+  act(() => editor().dispatch({ changes: { from: 3, insert: '1' } }));
+  return { ref, gate, editor, switchFile: (path: string) => mounted.rerender(createElement(Preview, { path })) };
+}
+
+it.each(['append', 'undo'])('preserves a Markdown %s during a pending autosave and persists it next', async action => {
+  const relPath = `pending-${action}.md`;
+  const { ref, gate, editor } = await mountEditedFile(relPath);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(preloadMocks.writeFile).toHaveBeenCalledWith(expect.objectContaining({ relPath, content: 'A\r\nB1' }));
+  const suffix = action === 'append' ? '12' : '';
+  act(() => editor().dispatch({ changes: { from: 3, to: 4, insert: suffix } }));
+  if (action === 'undo') {
+    preloadMocks.readFile.mockResolvedValueOnce({
+      ok: true, data: { relPath, content: 'A\r\nB1', size: 5, mtimeMs: 2, truncated: false, resolvedPath: relPath },
+    });
+    await act(async () => {
+      for (const listener of preloadMocks.fileEvents) listener({ workdir, relPath });
+    });
+    expect(editor().state.doc.toString()).toBe('A\nB');
+    expect(ref.current!.isDirty()).toBe(true);
+  }
+  await act(async () => { gate.resolve({ ok: true, size: 5, mtimeMs: 2 }); });
+  expect(editor().state.doc.toString()).toBe('A\nB' + suffix);
+  expect(ref.current!.isDirty()).toBe(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(preloadMocks.writeFile).toHaveBeenCalledTimes(2);
+  expect(preloadMocks.writeFile).toHaveBeenLastCalledWith(expect.objectContaining({ relPath, content: 'A\r\nB' + suffix }));
+  expect(ref.current!.isDirty()).toBe(false);
+});
+
+it('waits for a pending autosave instead of issuing a second write on save and switch', async () => {
+  const { ref, gate } = await mountEditedFile('shared.md');
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  let save!: Promise<boolean>;
+  act(() => { save = ref.current!.save(); });
+  expect(preloadMocks.writeFile).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    gate.resolve({ ok: true, size: 5, mtimeMs: 2 });
+    expect(await save).toBe(true);
+  });
+  expect(ref.current!.isDirty()).toBe(false);
+});
+
+it('does not grant a file switch if the user keeps editing during a manual save', async () => {
+  const { ref, gate, editor } = await mountEditedFile('manual.txt');
+  let save!: Promise<boolean>;
+  act(() => { save = ref.current!.save(); });
+  act(() => editor().dispatch({ changes: { from: 4, insert: '2' } }));
+  await act(async () => {
+    gate.resolve({ ok: true, size: 5, mtimeMs: 2 });
+    expect(await save).toBe(false);
+  });
+  expect(editor().state.doc.toString()).toBe('A\nB12');
+  expect(ref.current!.isDirty()).toBe(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(preloadMocks.writeFile).toHaveBeenCalledTimes(1);
+  await act(async () => { expect(await ref.current!.save()).toBe(true); });
+  expect(preloadMocks.writeFile).toHaveBeenLastCalledWith(expect.objectContaining({ content: 'A\r\nB12' }));
+  expect(ref.current!.isDirty()).toBe(false);
+});
+
+it.each(['success', 'error'])('ignores a late save %s after switching files', async outcome => {
+  const { ref, gate, editor, switchFile } = await mountEditedFile(`first-${outcome}.md`);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(preloadMocks.writeFile).toHaveBeenCalledTimes(1);
+  const relPath = `second-${outcome}.txt`;
+  await act(async () => { switchFile(relPath); });
+  act(() => editor().dispatch({ changes: { from: 3, insert: '2' } }));
+  await act(async () => {
+    if (outcome === 'success') gate.resolve({ ok: true, size: 5, mtimeMs: 2 });
+    else gate.reject(new Error('first file failed'));
+  });
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(editor().state.doc.toString()).toBe('A\nB2');
+  expect(ref.current!.isDirty()).toBe(true);
+  await act(async () => { expect(await ref.current!.save()).toBe(true); });
+  expect(preloadMocks.writeFile).toHaveBeenLastCalledWith(expect.objectContaining({
+    relPath, content: 'A\r\nB2', expectedResolvedPath: relPath,
+  }));
+});
