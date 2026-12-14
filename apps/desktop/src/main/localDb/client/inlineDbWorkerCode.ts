@@ -171,6 +171,7 @@ function applyPragmas(nextDb) {
   nextDb.pragma('synchronous = NORMAL');
   nextDb.pragma('temp_store = FILE');
   nextDb.pragma('journal_size_limit = 67108864');
+  nextDb.pragma('wal_autocheckpoint = 4000');
   nextDb.pragma('mmap_size = 268435456');
   nextDb.pragma('cache_size = -65536');
   nextDb.pragma('busy_timeout = 5000');
