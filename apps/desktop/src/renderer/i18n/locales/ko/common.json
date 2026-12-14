@@ -6550,6 +6550,9 @@
     "collaboration": {
       "loading": "협업 설정을 불러오는 중…",
       "title": "협업",
+      "remoteWorkerModel": "원격 Worker 기본 모델",
+      "remoteWorkerModelHint": "이 컴퓨터에서 다른 컴퓨터로 보내는 Worker는 AI가 작업을 배정할 때도 기본적으로 이 모델과 추론 강도를 사용합니다. 제공자는 실행할 컴퓨터에서 선택합니다.",
+      "remoteWorkerModelUnavailable": "선택한 컴퓨터에서 기본 모델 또는 추론 강도를 지원하지 않습니다. 다시 선택하세요.",
       "workerSoftLimit": "Worker 소프트 제한",
       "workerSoftLimitHint": "Worker 수가 이 기준에 도달하면 소프트 경고를 표시합니다.",
       "workerHardLimit": "Worker 하드 제한",

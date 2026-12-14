@@ -6691,6 +6691,9 @@
     "collaboration": {
       "loading": "Cargando configuración de colaboración…",
       "title": "Colaboración",
+      "remoteWorkerModel": "Modelo predeterminado para Workers remotos",
+      "remoteWorkerModelHint": "Los Workers que se envían desde este equipo a otros usan este modelo y intensidad de razonamiento por defecto, incluso si la IA asigna el trabajo. El equipo que lo ejecuta elige el proveedor.",
+      "remoteWorkerModelUnavailable": "El equipo elegido no admite el modelo o intensidad de razonamiento predeterminado. Elige otra opción.",
       "workerSoftLimit": "Umbral de advertencia de Workers",
       "workerSoftLimitHint": "Muestra una advertencia cuando el número de Workers alcanza este umbral.",
       "workerHardLimit": "Límite máximo de Workers",

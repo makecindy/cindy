@@ -6612,6 +6612,9 @@
     "collaboration": {
       "loading": "Zusammenarbeitseinstellungen werden geladen…",
       "title": "Zusammenarbeit",
+      "remoteWorkerModel": "Standardmodell für Remote-Worker",
+      "remoteWorkerModelHint": "Worker, die von diesem Computer an andere gesendet werden, verwenden standardmäßig dieses Modell und diese Denkintensität. Das gilt auch für KI-Aufträge. Der ausführende Computer wählt den Anbieter.",
+      "remoteWorkerModelUnavailable": "Der ausgewählte Computer unterstützt das Standardmodell oder die Denkintensität nicht. Wähle eine andere Option.",
       "workerSoftLimit": "Weiches Worker-Limit",
       "workerSoftLimitHint": "Warnt, wenn die Anzahl der Worker diesen Schwellenwert erreicht.",
       "workerHardLimit": "Hartes Worker-Limit",

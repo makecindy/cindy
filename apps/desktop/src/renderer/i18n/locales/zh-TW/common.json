@@ -6550,6 +6550,9 @@
     "collaboration": {
       "loading": "正在載入協同設定…",
       "title": "協同",
+      "remoteWorkerModel": "遠端 Worker 預設模型",
+      "remoteWorkerModelHint": "從這台電腦派到其他電腦的 Worker 預設使用此模型和推理強度，AI 指派時也適用。由執行電腦選擇供應商。",
+      "remoteWorkerModelUnavailable": "這台電腦不支援預設模型或推理強度，請重新選擇。",
       "workerSoftLimit": "Worker 軟上限",
       "workerSoftLimitHint": "Worker 數量達到此門檻時給出軟提醒。",
       "workerHardLimit": "Worker 硬上限",

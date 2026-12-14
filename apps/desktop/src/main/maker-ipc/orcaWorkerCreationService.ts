@@ -1,4 +1,5 @@
 import { resolveWorkerCreationDefaults, type OrcaWorkerCreateRequest, type WorkerDefaultsResolution } from './orcaWorkerDefaults';
+import type { OrcaCollaborationSettings } from '@cindy/maker-shared/orca-team';
 import type { OrcaRemoteWorkerCompanionSummary } from '@cindy/device-link';
 import type { WorkerCreationSelection } from '../../shared/workerCreationSelection';
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES, type WorkerWorktreeRequest, type WorkerOwnedWorktree, type WorkerWorktreeSourceSelection } from '../../shared/orca-worker-project';
@@ -357,7 +358,7 @@ export interface OrcaWorkerCreateInTeamParams extends OrcaWorkerCreateParams {
   workerPermissionMode?: OrcaWorkerPermissionMode;
 }
 
-type WorkerLimits = { workerSoftLimit: number; workerHardLimit: number };
+type WorkerLimits = Pick<OrcaCollaborationSettings, 'workerSoftLimit' | 'workerHardLimit' | 'remoteWorkerModel'>;
 
 export interface OrcaWorkerCreationDeps {
   getActiveTeamByLead(leadSessionId: string): Promise<OrcaTeamSnapshot | null>;
@@ -1183,7 +1184,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     if (!admission.ok) return admission;
     const lead = await deps.getLeadSessionRow(request.leadSessionId);
     if (!lead) return { ok: false, errorCode: 'NOT_FOUND', message: 'Lead session not found' };
-    const selection = await resolveWorkerCreationDefaults(request, lead, deps);
+    const selection = await resolveWorkerCreationDefaults(request, lead, deps, admission.settings.remoteWorkerModel);
     if (!selection.ok) return selection;
     await assertCurrent?.();
     const result = await createResolvedWorkerInTeam({ ...request, ...selection.params }, assertCurrent, onCreated,
