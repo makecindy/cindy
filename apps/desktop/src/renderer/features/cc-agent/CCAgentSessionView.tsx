@@ -1,3 +1,5 @@
+import { extendSessionHistoryLocation, locateSessionHistoryHit, type SessionHistoryLocation } from './lib/sessionHistoryLocation';
+import { SessionHistorySearch } from './SessionHistorySearch';
 import { manualQueueMergeRunLengths } from '../../../shared/manualQueueMerge';
 import { SessionRightSidebarRegistration } from './SessionRightSidebarRegistration';
 import { WinterSnow } from '@/components/xmas/WinterDecor';
@@ -1615,11 +1617,61 @@ function CCAgentSessionContent({
     workerRouteChecked,
   ]);
 
+  const sideChatCreatedAt = session?.source === 'side-chat' || session?.sideChatPromoted ? session.createdAt : undefined;
+  const searchBoundary = sideChatCreatedAt ? Date.parse(sideChatCreatedAt) : undefined;
+  const isBotSearch = Boolean(botChatIdentity);
+  const searchGeneration = useRef(0);
+  const [readingLocation, setReadingLocation] = useState<SessionHistoryLocation | null>(null);
+  const readingRef = useRef<SessionHistoryLocation | null>(null);
+  const changeReadingLocation = useCallback((next: SessionHistoryLocation | null) => {
+    if (readingRef.current !== next) readingRef.current?.section.setActive(false);
+    readingRef.current = next;
+    setReadingLocation(next);
+  }, []);
+  useLayoutEffect(() => {
+    changeReadingLocation(null);
+    return () => {
+      searchGeneration.current++;
+      readingRef.current?.section.setActive(false);
+      readingRef.current = null;
+    };
+  }, [sessionId, session?.clearedAt, searchBoundary, isBotSearch, changeReadingLocation]);
+  const resumeTimeline = useCallback(async (anchor?: ChatMessage) => {
+    const reading = readingRef.current;
+    if (!reading) return;
+    const generation = ++searchGeneration.current;
+    const current = () => generation === searchGeneration.current && reading === readingRef.current;
+    if (anchor?.createdAt) {
+      const outcome = await extendSessionHistoryLocation(reading, anchor, current);
+      if (!current() || outcome === 'extended') return;
+      if (!outcome) throw new Error('History sections no longer overlap');
+      requestFocusMessage(anchor.clientId);
+    } else {
+      const latest = makerChatStore.getSnapshot(reading.sessionId).messages.at(-1);
+      if (latest) requestFocusMessage(latest.clientId);
+      else setFocusedMessageTarget(null);
+    }
+    changeReadingLocation(null);
+  }, [changeReadingLocation, requestFocusMessage]);
   useEffect(() => {
     if (!sessionId) return;
     let cancelled = false;
-    const unsubscribe = subscribeChatTaskFocus((focusSessionId, clientId) => {
+    const unsubscribe = subscribeChatTaskFocus((focusSessionId, clientId, source) => {
       if (cancelled || focusSessionId !== sessionId) return;
+      const generation = ++searchGeneration.current;
+      const current = () => !cancelled && generation === searchGeneration.current;
+      if (source === 'history-search') {
+        void locateSessionHistoryHit(sessionId, clientId, searchBoundary, isBotSearch, readingRef.current, current)
+          .then(result => {
+            if (!current()) return;
+            if (!result) throw new Error('Search hit unavailable');
+            changeReadingLocation(result.location);
+            requestFocusMessage(clientId);
+          })
+          .catch(() => { if (current()) toast.error(t('ccAgent.search.jumpFailed')); });
+        return;
+      }
+      changeReadingLocation(null);
       if (hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
         requestFocusMessage(clientId);
         return;
@@ -1627,7 +1679,7 @@ function CCAgentSessionContent({
       void makerChatStore
         .loadAroundMessageClientId(sessionId, clientId, { radius: 60 })
         .then((message) => {
-          if (cancelled) return;
+          if (!current()) return;
           if (message || hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
             requestFocusMessage(message?.clientId ?? clientId);
             return;
@@ -1635,7 +1687,7 @@ function CCAgentSessionContent({
           toast.error(t('ccAgent.search.jumpFailed'));
         })
         .catch((err) => {
-          if (cancelled) return;
+          if (!current()) return;
           if (hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
             requestFocusMessage(clientId);
             return;
@@ -1648,7 +1700,7 @@ function CCAgentSessionContent({
       cancelled = true;
       unsubscribe();
     };
-  }, [requestFocusMessage, sessionId, t]);
+  }, [requestFocusMessage, sessionId, t, searchBoundary, isBotSearch, changeReadingLocation]);
 
   useEffect(() => {
     if (!ownsWindowRoute || !session || !sessionId || isOrcaMode || isCompactRail) return;
@@ -3007,7 +3059,7 @@ function CCAgentSessionContent({
   const modelGroupSwitch = useMemo(() => {
     if (!modelGroupSwitchOffer || !sessionId) return null;
     const offer = modelGroupSwitchOffer;
-    const switchToOffer = async (): Promise<boolean> => {
+    const switchToOffer = async (current: () => boolean): Promise<boolean> => {
       if (!modelGroupsTaskDeviceId) {
         const result = await window.electronAPI.modelGroups.applySwitchOffer({
           sessionId,
@@ -3018,6 +3070,7 @@ function CCAgentSessionContent({
           log.warn('model group switch offer apply unavailable; using the picker path', err);
           return null;
         });
+        if (!current()) return false;
         if (result !== null) return result === 'switched';
       }
       if (!await isModelGroupSwitchOfferCurrent(
@@ -3026,7 +3079,7 @@ function CCAgentSessionContent({
         modelGroupsTaskDeviceId,
         providerGroupExhausted,
         isSafetyRefusalOffer,
-      )) return false;
+      ) || !current()) return false;
       let applied: boolean;
       if (offer.agentKind === 'acp') {
         const switchPlugin = pluginEngineSwitchSelectRef.current;
@@ -3036,7 +3089,7 @@ function CCAgentSessionContent({
           modelId: offer.model,
           ...(offer.agentDeviceId ? { deviceId: offer.agentDeviceId } : {}),
           ...(isPluginEngineEffort(offer.effort) ? { effort: offer.effort } : {}),
-        });
+        }, { alreadyLocked: true });
       } else {
         const pick = sessionModelPickRef.current;
         if (!pick) return false;
@@ -3045,23 +3098,36 @@ function CCAgentSessionContent({
           providerId: offer.providerId,
           modelId: offer.model,
           ...(offer.effort ? { effort: offer.effort as Effort } : {}),
+          ...(offer.fastMode !== undefined ? { fastMode: offer.fastMode } : {}),
           ...(!session?.remoteHostId ? { agentDeviceId: offer.agentDeviceId ?? null } : {}),
         });
       }
-      if (applied) {
-        if (modelGroupsTaskDeviceId) await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, offer.selection, offer);
-        else await bindModelGroupSession(sessionId, offer.selection, offer);
-      }
-      return applied;
+      if (!applied || !current()) return false;
+      const bound = modelGroupsTaskDeviceId
+        ? await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, offer.selection, offer)
+        : await bindModelGroupSession(sessionId, offer.selection, offer);
+      return bound && current();
     };
     const targetLabel = modelGroupSwitchOfferModelLabel(offer, modelGroupSwitchLocationName, t);
     return {
       label: t('modelGroups.switchOffer.action', { model: targetLabel }),
       onSwitch: async () => {
-        updateSafetyRefusalEpisode(disarmSafetyRefusalAutoRetry);
-        const applied = await switchToOffer();
-        if (!applied) toast.warning(t('modelGroups.switchOffer.failed', { model: targetLabel }));
-        return applied;
+        if (hasPendingAgentSwitchOperation(sessionId) || hasPendingAgentSendDispatch(sessionId)) return false;
+        const version = sessionNavigationVersionRef.current;
+        const owner = getDataOwnerGeneration();
+        const current = () => version === sessionNavigationVersionRef.current && isDataOwnerGenerationCurrent(owner)
+          && (getStickySessionDeviceId(sessionId) ?? null) === modelGroupsTaskDeviceId;
+        if (!current()) return false;
+        const finish = beginAgentSwitchOperation(sessionId);
+        try {
+          updateSafetyRefusalEpisode(disarmSafetyRefusalAutoRetry);
+          const applied = await switchToOffer(current);
+          if (!current()) return false;
+          if (!applied) toast.warning(t('modelGroups.switchOffer.failed', { model: targetLabel }));
+          return applied;
+        } finally {
+          finish();
+        }
       },
     };
   }, [modelGroupSwitchOffer, modelGroupSwitchLocationName, sessionId, modelGroupsTaskDeviceId, providerGroupExhausted, isSafetyRefusalOffer, session?.remoteHostId, t, updateSafetyRefusalEpisode]);
@@ -3127,18 +3193,27 @@ function CCAgentSessionContent({
     subscribeAgentSwitchPending,
     () => !!sessionId && hasPendingAgentSwitchOperation(sessionId),
   );
-  const detachTaskModelGroup = useCallback(() => {
-    if (!sessionId || hasPendingAgentSwitchOperation(sessionId)) return false;
+  const detachTaskModelGroup = useCallback(async () => {
+    if (!sessionId || hasPendingAgentSwitchOperation(sessionId) || hasPendingAgentSendDispatch(sessionId)) return false;
     const finishSwitch = beginAgentSwitchOperation(sessionId);
-    if (sessionManagedKey) setDetachedBindingKey(sessionManagedKey);
-    clearStagedSafetyRefusalModelSwitch();
-    const req = modelGroupsTaskDeviceId
-      ? unbindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId)
-      : unbindModelGroupSession(sessionId);
-    void req.then((unbound) => {
-      if (unbound) toast.success(t('modelGroups.picker.detached'));
-    }).finally(finishSwitch);
-    return true;
+    const version = sessionNavigationVersionRef.current;
+    const owner = getDataOwnerGeneration();
+    try {
+      const unbound = modelGroupsTaskDeviceId
+        ? await unbindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId)
+        : await unbindModelGroupSession(sessionId);
+      if (sessionNavigationVersionRef.current !== version || !isDataOwnerGenerationCurrent(owner)) return false;
+      if (!unbound) {
+        toast.warning(t('modelGroups.picker.bindingUnconfirmed'));
+        return false;
+      }
+      if (sessionManagedKey) setDetachedBindingKey(sessionManagedKey);
+      clearStagedSafetyRefusalModelSwitch();
+      toast.success(t('modelGroups.picker.detached'));
+      return true;
+    } finally {
+      finishSwitch();
+    }
   }, [sessionId, sessionManagedKey, modelGroupsTaskDeviceId, clearStagedSafetyRefusalModelSwitch, t]);
   const switchTaskByModelGroup = useCallback(async (
     selection: ModelGroupSelection,
@@ -3149,6 +3224,8 @@ function CCAgentSessionContent({
     const finishSwitch = beginAgentSwitchOperation(sessionId);
     try {
       const navigationVersion = sessionNavigationVersionRef.current;
+      const owner = getDataOwnerGeneration();
+      const current = () => sessionNavigationVersionRef.current === navigationVersion && isDataOwnerGenerationCurrent(owner);
       const sshHostId = session?.remoteHostId || undefined;
       const fallbackName = (modelGroupsConfig ? findModelGroupRoute(modelGroupsConfig, selection)?.name : undefined) || '';
       const resolveOptions = { existingSession: true as const, throwOnError: true as const, ...(sshHostId ? { sshHostId } : {}) };
@@ -3158,12 +3235,12 @@ function CCAgentSessionContent({
           ? await resolveDeviceModelGroup(modelGroupsTaskDeviceId, selection, context, undefined, resolveOptions)
           : await resolveModelGroup(selection, context, undefined, resolveOptions);
       } catch (err) {
-        if (sessionNavigationVersionRef.current === navigationVersion) {
+        if (current()) {
           toast.warning(modelGroupSwitchFailedText(err, fallbackName, t, 'resolve'));
         }
         return false;
       }
-      if (sessionNavigationVersionRef.current !== navigationVersion) return false;
+      if (!current()) return false;
       if (!result || result.outcome !== 'routed') {
         toast.warning(modelGroupSwitchUnavailableText(result, fallbackName, t, uiLocale, modelGroupSwitchLocationName));
         return false;
@@ -3174,6 +3251,7 @@ function CCAgentSessionContent({
         const stage = modelGroupsTaskDeviceId
           ? await stageDeviceSessionModelGroup(modelGroupsTaskDeviceId, sessionId, selection, context ?? {})
           : await stageSessionModelGroup(sessionId, selection, context ?? {});
+        if (!current()) return false;
         if (!stage.staged) {
           toast.warning(stage.error !== undefined
             ? modelGroupSwitchFailedText(stage.error, result.groupName || fallbackName, t, 'stage')
@@ -3214,13 +3292,19 @@ function CCAgentSessionContent({
           ...(!sshHostId ? { agentDeviceId: result.route.agentDeviceId ?? null } : {}),
         });
       }
-      if (!applied) return false;
-      setDetachedBindingKey(null);
+      if (!applied || !current()) return false;
       const bindOptions = context?.taskEffort && context.effort
         ? { taskEffort: true as const, taskEffortLevel: context.effort }
         : { taskEffort: false as const };
-      if (modelGroupsTaskDeviceId) await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, selection, result, bindOptions);
-      else await bindModelGroupSession(sessionId, selection, result, bindOptions);
+      const bound = modelGroupsTaskDeviceId
+        ? await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, selection, result, bindOptions)
+        : await bindModelGroupSession(sessionId, selection, result, bindOptions);
+      if (!current()) return false;
+      if (!bound) {
+        toast.warning(t('modelGroups.picker.bindingUnconfirmed'));
+        return false;
+      }
+      setDetachedBindingKey(null);
       toast.success(t('modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
       return true;
     } finally {
@@ -6457,7 +6541,6 @@ function CCAgentSessionContent({
     shareSelectionStore.exitIfNotSession(sessionId);
   }, [sessionId]);
 
-  const sideChatCreatedAt = session?.source === 'side-chat' || session?.sideChatPromoted ? session.createdAt : undefined;
   const firstMessagePreview = creationPreview?.message ?? (worktreeCreation?.status === 'creating' ? worktreeCreation.message : undefined);
   const sideChatMessages = useMemo(
     () => computeSideChatVisibleMessages(
@@ -6816,6 +6899,8 @@ function CCAgentSessionContent({
     <BotChatQuoteProvider value={botChatQuote}>
     <MessageReadAloudContext.Provider value={messageReadAloud.value}>
     <SessionMessageStream
+      readingLocation={readingLocation?.sessionId === sessionId ? readingLocation : null}
+      onResumeTimeline={resumeTimeline}
       liveSessionId={confirmedSessionId}
       liveChatRealtime={chatRealtime}
       sideChatCreatedAt={sideChatCreatedAt}
@@ -6857,6 +6942,7 @@ function CCAgentSessionContent({
       errorProviderDirectory={providers}
       sessionSource={session?.source}
       canConfigureAutoReview={Boolean(session) && !readOnly && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId}
+      canOpenPluginSettings={Boolean(session) && !readOnly && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId}
       readOnly={readOnly || remoteWritesBlocked}
       onDiagnoseError={canDiagnoseError ? handleDiagnoseError : undefined}
       workingDir={session?.workingDir ?? ''}
@@ -7881,6 +7967,12 @@ function CCAgentSessionContent({
       ref={containerRef}
       className={cn('relative h-full w-full', isCompact && 'chat-rail-compact')}
     >
+      {viewVisible && paneFocused && sessionId && navigationMode !== 'sidebar-embedded' && (
+        <SessionHistorySearch key={sessionId} sessionId={sessionId}
+          fromMsInclusive={sideChatCreatedAt ? Date.parse(sideChatCreatedAt) : undefined}
+          historyRevision={isStreaming ? undefined : timelineMessages}
+          botConversation={Boolean(botChatIdentity)} />
+      )}
       <SessionNavigationModeProvider
         mode={navigationMode}
         onSessionNavigate={onSessionNavigate}

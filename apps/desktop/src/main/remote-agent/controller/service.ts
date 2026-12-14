@@ -60,7 +60,7 @@ import {
   type LocalManagedSkill,
 } from './projectFiles';
 import { isGitRepo, mcpTargets, prepareRemoteMemorySnapshot } from './localEnvironment.js';
-import { RemoteAgentPoller, RemoteAgentRunClient, RemoteAgentRemoteError, remoteAgentInvoker } from './runClient';
+import { RemoteAgentPoller, RemoteAgentRunClient, RemoteAgentRemoteError, remoteAgentInvoker, remoteAgentLinkError } from './runClient';
 import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy.js';
 import { readProviderGroupBinding } from '../../provider-group/bindings.desktop.js';
 import { registerPendingRemoteStart, startRemoteAgentSession, type PreparedRemoteMcp } from './startRemote';
@@ -202,6 +202,15 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     remoteAgentInvoker(owner, deps.remoteInvoke)([batch], { beforeDispatch }));
   const startupLog = createLogger('remote-agent:startup');
   const pollerFor = (deviceId: string): RemoteAgentPoller => remoteAgentPollerFor(deviceId, deps.remoteInvoke, log);
+  const renewSharedLink = async (peer: string): Promise<void> => {
+    if (!deps.renewSharedProviderLink) return;
+    try {
+      await deps.renewSharedProviderLink(peer);
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') throw error;
+      throw remoteAgentLinkError(error, peer);
+    }
+  };
   const pools = new Map<string, RemoteConnectionPool>();
   const directTasks = new Map<string, { target: string; agentKind: AgentKind; model: string; reused?: boolean;
     availability?: boolean; standby?: boolean; directStatusBatch?: boolean; linkedShareExecutor?: boolean; linkedShareExecutorRequested?: boolean; until: number; authorizedUntil: number; leaseDeadline: number; wallDeadline: number; renewAt: number; accessEpoch: number; generation?: string }>();
@@ -407,7 +416,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
             throw new Error('[LINK_NOT_OPEN] shared owner link closed during startup');
           }
         };
-        await deps.renewSharedProviderLink?.(initialOwnerPeer);
+        await renewSharedLink(initialOwnerPeer);
         requireCurrent();
       }
     } else if (shareId && (opts.resumeSessionId || (standbyPlacement && !switchToken))) {
@@ -567,7 +576,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
               throw new Error('[LINK_NOT_OPEN] shared owner link closed during startup');
             }
           };
-          try { await deps.renewSharedProviderLink?.(ownerPeer); }
+          try { await renewSharedLink(ownerPeer); }
           catch (error) {
             requireCurrent();
             if (!isTemporaryProviderMetadataFailure(error)) throw error;
@@ -662,7 +671,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
               const releaseProbe = trackActiveSharedTaskProbe(proposed);
               let caps: Awaited<ReturnType<typeof RemoteAgentRunClient.caps>>;
               try {
-                await deps.renewSharedProviderLink?.(proposed);
+                await renewSharedLink(proposed);
                 requireCurrent();
                 caps = await RemoteAgentRunClient.caps(remoteAgentInvoker(proposed, deps.remoteInvoke));
               } finally {
@@ -1230,7 +1239,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           noteLinkedProviderShareExecutor(shareId, targetDeviceId,
             allocationStartedAt + Math.max(0, nextLeaseDeadline - allocationStartedMonotonic));
         }
-        try { await deps.renewSharedProviderLink(target); }
+        try { await renewSharedLink(target); }
         catch (error) {
           if (stopped || !isCurrent() || performance.now() >= leaseDeadline) return releaseStoppedGrant();
           throw error;

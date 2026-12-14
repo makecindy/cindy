@@ -8,6 +8,7 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./audience-draft": "./src/audienceDraft.ts",
     "./manifest": "./src/manifest.ts",
     "./nav-icon": "./src/navIcon.ts",
     "./appearance": "./src/appearance.ts",
