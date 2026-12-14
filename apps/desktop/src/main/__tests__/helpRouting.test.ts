@@ -116,6 +116,15 @@ describe('HELP_KNOWLEDGE invariants', () => {
     expect(HELP_KNOWLEDGE.find((d) => d.id === 'api-keys')).toBeUndefined();
   });
 
+  it('explains automatic tool updates for supported running sessions, including MCP removal', () => {
+    const tools = HELP_KNOWLEDGE.find((d) => d.id === 'tools')!.content;
+    const [builtIn, external] = tools.split('**Settings > Tools > External tools (custom MCP):**');
+
+    expect(builtIn).toMatch(/supported running sessions.*when idle or on the next turn/i);
+    expect(external).toMatch(/supported running sessions.*(?:remov|delet).*when idle or on the next turn/i);
+    expect(tools).not.toMatch(/new or restarted|sessions already running aren't affected|then start a new session/i);
+  });
+
   it('collaboration guidance includes Pi as a lead and worker, locally or over SSH (round 42)', () => {
     const collaboration = HELP_KNOWLEDGE.find((d) => d.id === 'collaboration');
 

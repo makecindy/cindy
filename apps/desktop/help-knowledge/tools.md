@@ -3,10 +3,11 @@ id: tools
 title: Tools and automation settings
 summary: Settings > Tools turns built-in agent tools (Collab Mode, SSH commands, Document Toolkit, Slack, Feishu Bot, Personal WeChat, Browser) on or off per project and adds custom MCP servers; Settings > Automation controls browser, computer, and Android automation.
 ---
-Two Settings tabs decide which tools the agents get: **Tools** (built-in tools and your own MCP servers) and **Automation** (letting agents operate a browser, this computer, or an Android phone). Tool changes only apply to **new or restarted** sessions — a running session keeps the tools it started with.
+In **Settings > Tools**, you can switch built-in tools on or off and manage your own MCP servers. **Settings > Automation** controls access to a browser, this computer, or an Android phone.
 
 **Settings > Tools > Built-in Tools:**
 
+- New sessions use the current settings. Supported running sessions automatically sync built-in tool changes when idle or on the next turn. You can keep working in the same session without restarting it.
 - Each row is a tool the agents can call, with an on/off switch:
   - **Collab Mode** — lets a session start a team of worker agents (see the collaboration topic). Turning it off only affects new sessions and doesn't stop workers that are already running.
   - **SSH commands** — run commands on remote computers through the SSH hosts you've configured (see the remote topic).
@@ -23,7 +24,7 @@ Two Settings tabs decide which tools the agents get: **Tools** (built-in tools a
 
 - Click **Add MCP server** to connect your own **remote** MCP server. Enter a **Display name**, the **Transport** (http or sse), the **Endpoint URL**, and optionally a **Bearer token** and extra **Headers**.
 - HTTP / Streamable HTTP servers work with both Claude and Codex; **SSE works with Claude only**. Codex only supports Bearer-token authentication, so custom headers apply to Claude.
-- A saved server is available to new sessions right away; sessions already running aren't affected. Use the row's edit or delete buttons to change or remove it (deleting stops loading it in new sessions).
+- Use the edit or delete button on a server's row to change or remove it. New sessions load saved servers right away and skip deleted ones. Supported running sessions automatically sync additions, edits, and removals when idle or on the next turn. You can stay in the same session.
 - Local (command-line) MCP servers can't be added here — only remote endpoints.
 
 **Settings > Automation:**
@@ -44,4 +45,4 @@ Two Settings tabs decide which tools the agents get: **Tools** (built-in tools a
 **Notes:**
 
 - Plugins add more tools on their own pages under **Settings > Plugins** (see the plugins topic).
-- If a tool you expect is missing in a session, check its switch here (and the project scope), then start a new session.
+- If a tool is missing, check its switch and the project scope. For a custom MCP server, check that it is saved and that your agent supports its transport. If the session supports automatic updates, let the current turn finish and check again on the next turn. Start a new session if yours does not support automatic updates.
