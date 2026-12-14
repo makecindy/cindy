@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ManagedChromeOwnershipError } from '@cindy/browser-control-runtime';
 
 import type {
   BrowserControlRequest,
@@ -132,6 +133,50 @@ describe('Windows Chrome handoff routes', () => {
     expect(backend.getEffectiveProxy()).toMatchObject({ mode: 'unknown' });
     await expect(backend.call({ action: 'tabs' })).resolves.toMatchObject({ ok: false });
     await expect(backend.call({ action: 'stop' })).resolves.toMatchObject({ ok: false });
+    expect(closeAdoptedBrowser).not.toHaveBeenCalled();
+    expect(terminateManagedPortOwner).not.toHaveBeenCalled();
+  });
+
+  it('preserves a proxy-attachment ownership conflict and leaves recovery to a verified stop', async () => {
+    const { backend, auth, created } = createHarness();
+    auth.start.mockRejectedValueOnce(new ManagedChromeOwnershipError('Cindy'));
+
+    await expect(backend.call({ action: 'start', proxyServer: 'http://proxy.test:8080' })).resolves.toMatchObject({
+      ok: false, status: 409, errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+    });
+    expect(backend.getEffectiveProxy()).toMatchObject({ mode: 'unknown' });
+    expect(auth.dispose).toHaveBeenCalledOnce();
+    expect(created[0].runtime.call.mock.calls.map(([request]) => request.action)).not.toContain('stop');
+  });
+
+  it('accepts a verified stop when its managed profile name has surrounding spaces', async () => {
+    const current = fakeRuntime();
+    let ownershipLost = false;
+    const call = vi.fn(async (req: BrowserControlRequest): Promise<BrowserControlResult> => {
+      if (ownershipLost && req.action === 'status') {
+        return { ok: false, action: req.action, status: 409, errorCode: 'BROWSER_RUNTIME_UNAVAILABLE' };
+      }
+      return await current.call(req);
+    });
+    const terminateManagedPortOwner = vi.fn(async () => false);
+    const closeAdoptedBrowser = vi.fn(async () => false);
+    const backend = new ExternalChromeBackend({ call }, fakeLogger(), {
+      createRuntime: () => ({ call }),
+      managedProfileName: 'Cindy',
+      isBrowserGone: async () => true,
+      terminateManagedPortOwner,
+      closeAdoptedBrowser,
+    });
+    await expect(backend.call({ action: 'start' })).resolves.toMatchObject({ ok: true });
+    ownershipLost = true;
+    await expect(backend.call({ action: 'status' })).resolves.toMatchObject({ ok: false, status: 409 });
+
+    ownershipLost = false;
+    await expect(backend.call({ action: 'stop', profile: ' Cindy ' })).resolves.toMatchObject({
+      ok: true, data: { stopped: true },
+    });
+    await expect(backend.call({ action: 'start' })).resolves.toMatchObject({ ok: true });
+    await expect(backend.call({ action: 'stop', profile: 'Cindy' })).resolves.toMatchObject({ ok: true });
     expect(closeAdoptedBrowser).not.toHaveBeenCalled();
     expect(terminateManagedPortOwner).not.toHaveBeenCalled();
   });

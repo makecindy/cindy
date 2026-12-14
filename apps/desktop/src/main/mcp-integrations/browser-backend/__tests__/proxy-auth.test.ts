@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
 
-import { resetBrowserProxyDnsVerdictCache } from '@cindy/browser-control-runtime';
+import { ManagedChromeOwnershipError, resetBrowserProxyDnsVerdictCache } from '@cindy/browser-control-runtime';
 
 import {
   BrowserProxyAuthCoordinator,
@@ -941,6 +941,36 @@ describe('BrowserProxyAuthCoordinator', () => {
     await coordinator.dispose();
     expect(await waitForCdpPortFree(cdp.cdpUrl, { deadlineMs: 0 })).toBe(true);
   }, 20_000);
+
+  it('rechecks an existing Windows proxy connection before an attached-target event can send commands', async () => {
+    const cdp = await createFakeCdp();
+    const onFailure = vi.fn();
+    const guard = {
+      assertOwnership: vi.fn(async () => {}),
+      isRevoked: () => false,
+      close: vi.fn(async () => false),
+    };
+    const coordinator = new BrowserProxyAuthCoordinator({
+      mode: 'proxied',
+      server: 'http://proxy.test:8080',
+    }, { warn: vi.fn() }, onFailure, publicLookup, '/isolated/profile', guard);
+    try {
+      await coordinator.start(cdp.cdpUrl);
+      const before = cdp.commands.length;
+      const denied = new ManagedChromeOwnershipError('Cindy');
+      guard.assertOwnership.mockRejectedValue(denied);
+      cdp.sendEvent({
+        method: 'Target.attachedToTarget',
+        params: { sessionId: 'new-session', targetInfo: { type: 'page', targetId: 'new-target' } },
+      });
+      await vi.waitFor(() => expect(onFailure, JSON.stringify(cdp.commands.slice(before))).toHaveBeenCalledWith(denied),
+        { timeout: 1_200 });
+      expect(cdp.commands.slice(before)).toEqual([]);
+      expect(guard.close).not.toHaveBeenCalled();
+    } finally {
+      await coordinator.dispose();
+    }
+  });
 
   it('uses only the recorded Windows handoff for proxy teardown after disconnection', async () => {
     const userDataDir = '/isolated/browser/profile';
