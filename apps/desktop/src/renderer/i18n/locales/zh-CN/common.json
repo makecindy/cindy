@@ -15832,7 +15832,8 @@
         "remoteControlOff": "「{{device}}」未开放远程控制。",
         "remoteModelUnavailable": "请先在「{{device}}」设置可用的伙伴默认模型，再重试。",
         "cindyBlocked": "不能跨设备复制默认 Cindy 身份。",
-        "failed": "未能将「{{name}}」的配置复制到「{{device}}」，请重试。"
+        "failed": "未能将「{{name}}」的配置复制到「{{device}}」，请重试。",
+        "partialRemoteCreate": "已在「{{device}}」创建「{{createdName}}」，但写入配置失败。确认下方选项后可继续更新该伙伴。"
       }
     }
   },

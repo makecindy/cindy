@@ -131,6 +131,7 @@ function BotConfigSyncDialogContent({
   }, [controllablePeers, source.kind, t]);
 
   const [selectedDeviceValue, setSelectedDeviceValue] = useState<string>(() => deviceOptions[0]?.value ?? '');
+  const [resumableTarget, setResumableTarget] = useState<{ deviceId: string; id: string; name: string } | null>(null);
   const selectedDevice = deviceOptions.find((option) => option.value === selectedDeviceValue) ?? deviceOptions[0] ?? null;
 
   const existingTargets = useMemo(() => {
@@ -140,7 +141,7 @@ function BotConfigSyncDialogContent({
         .filter((profile) => profile.status === 'active' && profile.templateId !== 'cindy')
         .map((profile) => ({ id: profile.id, name: profile.name }));
     }
-    return remoteBots
+    const list = remoteBots
       .filter(
         (bot) =>
           bot.deviceId === selectedDevice.deviceId
@@ -150,7 +151,15 @@ function BotConfigSyncDialogContent({
           && bot.id !== 'cindy-default',
       )
       .map((bot) => ({ id: bot.id, name: bot.name }));
-  }, [localProfiles, remoteBots, selectedDevice]);
+    if (
+      resumableTarget
+      && resumableTarget.deviceId === selectedDevice.deviceId
+      && !list.some((entry) => entry.id === resumableTarget.id)
+    ) {
+      list.unshift({ id: resumableTarget.id, name: resumableTarget.name });
+    }
+    return list;
+  }, [localProfiles, remoteBots, resumableTarget, selectedDevice]);
 
   const existingNamesOnTarget = useMemo(() => {
     if (!selectedDevice) return [];
@@ -270,6 +279,22 @@ function BotConfigSyncDialogContent({
       if (!alive.current || !isDataOwnerGenerationCurrent(owner)) return;
       if (cause instanceof BotConfigSyncError) {
         if (cause.code === 'OWNER_CHANGED') return;
+        if (cause.createdTarget) {
+          retryRemoteBotRoster(cause.createdTarget.deviceId);
+          setResumableTarget({
+            deviceId: cause.createdTarget.deviceId,
+            id: cause.createdTarget.botId,
+            name: cause.createdTarget.name,
+          });
+          setMode('update');
+          setTargetBotId(cause.createdTarget.botId);
+          setOverwriteConfirmed(false);
+          setError(t('bots.configSync.errors.partialRemoteCreate', {
+            createdName: cause.createdTarget.name,
+            device: selectedDevice.deviceName,
+          }));
+          return;
+        }
         setError(t(errorKeyFor(cause.code), { name: source.bot.name, device: selectedDevice.deviceName }));
       } else {
         setError(t('bots.configSync.errors.failed', { name: source.bot.name, device: selectedDevice.deviceName }));
@@ -317,6 +342,7 @@ function BotConfigSyncDialogContent({
                       options={deviceOptions.map((option) => ({ value: option.value, label: option.label }))}
                       onValueChange={(value) => {
                         setSelectedDeviceValue(value);
+                        setResumableTarget(null);
                         setOverwriteConfirmed(false);
                         setError(null);
                       }}

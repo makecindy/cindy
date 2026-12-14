@@ -15910,7 +15910,8 @@
         "remoteControlOff": "{{device}} erlaubt keine Fernsteuerung.",
         "remoteModelUnavailable": "Wähle auf {{device}} zuerst ein verfügbares Standardmodell und versuche es erneut.",
         "cindyBlocked": "Die Standard-Cindy-Identität kann nicht auf andere Computer kopiert werden.",
-        "failed": "Konfiguration von „{{name}}“ konnte nicht auf {{device}} kopiert werden."
+        "failed": "Konfiguration von „{{name}}“ konnte nicht auf {{device}} kopiert werden.",
+        "partialRemoteCreate": "„{{createdName}}“ wurde auf „{{device}}“ erstellt, aber die Einstellungen konnten nicht angewendet werden. Bestätige unten, um die Aktualisierung erneut zu versuchen."
       }
     }
   },

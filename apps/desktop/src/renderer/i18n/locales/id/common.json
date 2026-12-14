@@ -15893,7 +15893,8 @@
         "remoteControlOff": "{{device}} tidak mengizinkan kontrol jarak jauh.",
         "remoteModelUnavailable": "Atur model default rekan yang tersedia di {{device}}, lalu coba lagi.",
         "cindyBlocked": "Identitas Cindy default tidak dapat disalin ke komputer lain.",
-        "failed": "Gagal menyalin konfigurasi “{{name}}” ke {{device}}."
+        "failed": "Gagal menyalin konfigurasi “{{name}}” ke {{device}}.",
+        "partialRemoteCreate": "“{{createdName}}” dibuat di “{{device}}”, tetapi penerapan pengaturannya gagal. Konfirmasi di bawah untuk mencoba pembaruan lagi."
       }
     }
   },

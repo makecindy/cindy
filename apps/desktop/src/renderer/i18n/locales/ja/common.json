@@ -15832,7 +15832,8 @@
         "remoteControlOff": "{{device}} ではリモート操作が許可されていません。",
         "remoteModelUnavailable": "{{device}} で利用可能な既定モデルを設定してから再試行してください。",
         "cindyBlocked": "既定の Cindy アイデンティティは別のパソコンへコピーできません。",
-        "failed": "「{{name}}」の設定を {{device}} にコピーできませんでした。再試行してください。"
+        "failed": "「{{name}}」の設定を {{device}} にコピーできませんでした。再試行してください。",
+        "partialRemoteCreate": "「{{device}}」に「{{createdName}}」を作成しましたが、設定の適用に失敗しました。下で確定して更新を再試行してください。"
       }
     }
   },

@@ -16053,7 +16053,8 @@
         "remoteControlOff": "{{device}} não permite controle remoto.",
         "remoteModelUnavailable": "Defina um modelo padrão disponível em {{device}} e tente novamente.",
         "cindyBlocked": "A identidade padrão do Cindy não pode ser copiada entre computadores.",
-        "failed": "Não foi possível copiar a configuração de “{{name}}” para {{device}}."
+        "failed": "Não foi possível copiar a configuração de “{{name}}” para {{device}}.",
+        "partialRemoteCreate": "“{{createdName}}” foi criado em “{{device}}”, mas a aplicação das configurações falhou. Confirme abaixo para tentar atualizar novamente."
       }
     }
   },

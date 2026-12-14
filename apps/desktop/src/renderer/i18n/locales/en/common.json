@@ -15909,7 +15909,8 @@
         "remoteControlOff": "{{device}} does not allow remote control.",
         "remoteModelUnavailable": "Set an available default buddy model on {{device}}, then try again.",
         "cindyBlocked": "Default Cindy identity cannot be copied across computers.",
-        "failed": "Could not copy “{{name}}” configuration to {{device}}. Try again."
+        "failed": "Could not copy “{{name}}” configuration to {{device}}. Try again.",
+        "partialRemoteCreate": "Created “{{createdName}}” on “{{device}}”, but applying its settings failed. Confirm below to retry updating it."
       }
     }
   },

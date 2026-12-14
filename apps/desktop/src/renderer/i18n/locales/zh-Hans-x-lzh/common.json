@@ -15832,7 +15832,8 @@
         "remoteControlOff": "「{{device}}」未开遥驭。",
         "remoteModelUnavailable": "请先于「{{device}}」定可用之常模，再试。",
         "cindyBlocked": "常设 Cindy 本身不可跨机复录。",
-        "failed": "未能录「{{name}}」之置至「{{device}}」，请再试。"
+        "failed": "未能录「{{name}}」之置至「{{device}}」，请再试。",
+        "partialRemoteCreate": "已于「{{device}}」立「{{createdName}}」，然写设未竟。确下项可续更之。"
       }
     }
   },
