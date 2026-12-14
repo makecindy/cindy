@@ -453,7 +453,7 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
       action: 'block',
       pluginId: 'policy-guard',
       failure: false,
-      reason: 'Blocked by secret policy',
+      reason: 'plugin-verdict',
     });
 
     const ghostTaskSystemPrompt = createStaticPromptProvider({
@@ -515,7 +515,7 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
       action: 'skip',
       pluginId: 'ctx-guard',
       failure: false,
-      reason: 'Skip this turn',
+      reason: 'plugin-verdict',
     });
 
     ownerCurrent = false;
@@ -625,7 +625,7 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
       sessionId,
       stage: 'turn',
       errorType: 'Error',
-      error: 'database busy',
+      reason: 'unexpected-host-error',
     });
   });
 
@@ -804,5 +804,200 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
     expect(createdSessions[1]!.agentKind).toBe('acp');
     expect(createdSessions[1]!.send).toHaveBeenCalledOnce();
     expect(log.warn).not.toHaveBeenCalledWith('runtime plugin stopped send preparation', expect.anything());
+  });
+
+  it('never writes raw plugin verdict reasons, tokens, paths, or unexpected error messages to logs or user failure text', async () => {
+    const verdictSessionId = 'secret-verdict-session';
+    const tokenFailureSessionId = 'token-failure-session';
+    const unexpectedSessionId = 'secret-unexpected-session';
+    useRuntimePluginPrefsFile({
+      [verdictSessionId]: { 'will-start-turn': [{ pluginId: 'guard-plugin', onFailure: 'block' }] },
+      [tokenFailureSessionId]: { 'will-start-turn': [{ pluginId: 'guard-plugin', onFailure: 'block' }] },
+      [unexpectedSessionId]: { 'will-start-turn': [{ pluginId: 'guard-plugin', onFailure: 'block' }] },
+    });
+    const secretVerdictReason = 'Denied prompt containing Bearer sk-ant-api03-SECRET999 at /Users/alice/.ssh/id_rsa';
+    const tokenLikeReason = 'ghp_1234567890SECRETTOKEN';
+    const secretHostError = Object.assign(
+      new Error('SQLITE_BUSY on /Users/alice/private.db with token sk-live-SECRET888'),
+      { name: 'CustomError sk-leak-name', code: 'AKIA1234567890SECRET' },
+    );
+    const screen = vi.fn(async (_point: string, data: GhostControlPointData) => {
+      const id = 'sessionId' in data ? data.sessionId : '';
+      if (id === verdictSessionId) {
+        return {
+          action: 'block' as const,
+          ghostId: 'guard-plugin',
+          ghostName: 'Guard',
+          failure: false,
+          reason: secretVerdictReason,
+        };
+      }
+      return {
+        action: 'block' as const,
+        ghostId: 'guard-plugin',
+        ghostName: 'Guard',
+        failure: true,
+        reason: tokenLikeReason,
+      };
+    });
+    const baseControl = createRuntimePluginControl({
+      readSettings: runtimePreferences.readRuntimePluginSettings,
+      captureOwner: () => () => true,
+      screen,
+    });
+    const ccProfiles = async () => ({
+      baseline: { agentKind: 'claude-code' as const, model: 'claude-sonnet', providerId: 'xd', effort: null, fastMode: false, agentDeviceId: null },
+      effective: { agentKind: 'claude-code' as const, model: 'claude-sonnet', providerId: 'xd', effort: null, fastMode: false, agentDeviceId: null },
+      control: { generation: 0, effectiveOverride: null, pending: null, fallbackHop: 0, visitedRoutes: [], coolingRoutes: [], lastRouteChange: null },
+      pendingMutation: null,
+    });
+    const log = { info: vi.fn(), warn: vi.fn() };
+    const prepareRuntimeTurn = createPrepareTaskRuntimePluginTurn({
+      maker: { getSession: vi.fn(() => undefined) } as never,
+      runtimePluginControl: baseControl,
+      readSessionRuntimeProfiles: vi.fn(ccProfiles),
+      isPluginModelRouteAvailableNow: vi.fn(async () => true),
+      applyRoute: vi.fn(async () => {}),
+      log,
+    });
+
+    const verdictResult = await prepareRuntimeTurn(verdictSessionId, 'hello');
+    expect(verdictResult).toMatchObject({
+      failure: {
+        accepted: false,
+        reason: 'PLUGIN_TURN_BLOCKED',
+        outcome: {
+          code: 'PLUGIN_TURN_BLOCKED',
+          message: 'The selected runtime plugin stopped this reply.',
+        },
+      },
+    });
+    expect(log.warn).toHaveBeenCalledWith('runtime plugin stopped send preparation', {
+      sessionId: verdictSessionId,
+      stage: 'turn',
+      action: 'block',
+      pluginId: 'guard-plugin',
+      failure: false,
+      reason: 'plugin-verdict',
+    });
+
+    const tokenFailureResult = await prepareRuntimeTurn(tokenFailureSessionId, 'hello');
+    expect(tokenFailureResult).toMatchObject({
+      failure: {
+        accepted: false,
+        reason: 'PLUGIN_TURN_BLOCKED',
+        outcome: {
+          code: 'PLUGIN_TURN_BLOCKED',
+          message: 'The selected runtime plugin stopped this reply.',
+        },
+      },
+    });
+    expect(log.warn).toHaveBeenCalledWith('runtime plugin stopped send preparation', {
+      sessionId: tokenFailureSessionId,
+      stage: 'turn',
+      action: 'block',
+      pluginId: 'guard-plugin',
+      failure: true,
+      reason: 'control-failure',
+    });
+
+    const failingTurn = createPrepareTaskRuntimePluginTurn({
+      maker: { getSession: vi.fn(() => undefined) } as never,
+      runtimePluginControl: {
+        ...baseControl,
+        run: () => Promise.reject(secretHostError),
+      },
+      readSessionRuntimeProfiles: vi.fn(ccProfiles),
+      isPluginModelRouteAvailableNow: vi.fn(async () => true),
+      applyRoute: vi.fn(async () => {}),
+      log,
+    });
+    await expect(failingTurn(unexpectedSessionId, 'hello')).rejects.toThrow(secretHostError);
+    expect(log.warn).toHaveBeenCalledWith('runtime plugin send preparation failed unexpectedly', {
+      sessionId: unexpectedSessionId,
+      stage: 'turn',
+      errorType: 'Error',
+      reason: 'unexpected-host-error',
+    });
+
+    const serializedLogs = JSON.stringify([...log.info.mock.calls, ...log.warn.mock.calls]);
+    for (const forbidden of [
+      'sk-ant-api03-SECRET999',
+      '/Users/alice/.ssh/id_rsa',
+      'ghp_1234567890SECRETTOKEN',
+      'sk-live-SECRET888',
+      'sk-leak-name',
+      'AKIA1234567890SECRET',
+      '/Users/alice/private.db',
+    ]) {
+      expect(serializedLogs).not.toContain(forbidden);
+    }
+  });
+
+  it.each([
+    { label: 'replaces router A with B while built-in route resolves', route: { agentKind: 'cc' as const, model: 'claude-sonnet', providerId: 'xd' }, mutation: 'replace' as const },
+    { label: 'removes router A while built-in route resolves', route: { agentKind: 'cc' as const, model: 'claude-sonnet', providerId: 'xd' }, mutation: 'remove' as const },
+    { label: 'changes owner while built-in route resolves', route: { agentKind: 'cc' as const, model: 'claude-sonnet', providerId: 'xd' }, mutation: 'owner' as const },
+    { label: 'replaces router A with B while ACP null route resolves', route: null, mutation: 'replace' as const },
+    { label: 'removes router A while ACP null route resolves', route: null, mutation: 'remove' as const },
+    { label: 'changes owner while ACP null route resolves', route: null, mutation: 'owner' as const },
+    { label: 'changes owner while route lookup throws', route: 'throw' as const, mutation: 'owner' as const },
+  ])('rejects will-start-turn with selection-changed when $label', async ({ route, mutation }) => {
+    let settings: RuntimePluginSettings = {
+      'will-start-turn': [{ pluginId: 'router-a', onFailure: 'allow' }],
+    };
+    let ownerGeneration = 0;
+    const screen = vi.fn(async () => ({
+      action: 'route' as const,
+      ghostId: 'router-b',
+      ghostName: 'Router B',
+      route: { agentKind: 'pi' as const, model: 'gpt-5', providerId: 'openai' },
+      reason: '',
+    }));
+    const applyRoute = vi.fn(async () => {});
+    const skippedTurn = vi.fn();
+    const control = createRuntimePluginControl({
+      readSettings: () => settings,
+      captureOwner: () => {
+        const captured = ownerGeneration;
+        return () => ownerGeneration === captured;
+      },
+      screen,
+    });
+    let resolveLookup!: () => void;
+    const lookupGate = new Promise<void>(resolve => { resolveLookup = resolve; });
+    const service = createTaskRuntimePlugins({
+      control,
+      readSettings: () => settings,
+      readRoute: async () => {
+        await lookupGate;
+        if (route === 'throw') throw new Error('Account changed');
+        return route;
+      },
+      routeAvailable: vi.fn(async () => true),
+      applyRoute,
+      changed: vi.fn(),
+      skippedTurn,
+    });
+
+    const pending = service.prepare('turn-race-session', 'sensitive turn text');
+    if (mutation === 'replace') {
+      settings = { 'will-start-turn': [{ pluginId: 'router-b', onFailure: 'allow' }] };
+    } else if (mutation === 'remove') {
+      settings = {};
+    } else {
+      ownerGeneration += 1;
+    }
+    resolveLookup();
+
+    await expect(pending).rejects.toMatchObject({
+      action: 'block',
+      pluginId: '',
+      failure: true,
+      reason: 'selection-changed',
+    });
+    expect(screen).not.toHaveBeenCalled();
+    expect(applyRoute).not.toHaveBeenCalled();
+    expect(skippedTurn).not.toHaveBeenCalled();
   });
 });
