@@ -71,7 +71,8 @@ import type { SessionLike } from '../../../goal-host/types';
 import * as previews from '../../latestMessageText';
 import { broadcastMessageRow, commitDesktopGoalEdit, createMessage, patchMessageAgentMetaWithResult, updateMessageContent } from '../messages';
 import { messageToCamel } from '../../mapper';
-import { getMessagesForHistory } from '../../chatHistoryReader';
+import { getMessagesForHistory, type HistoryCursor } from '../../chatHistoryReader';
+import { createRemoteHistoryHandler } from '../history';
 import { setTaskChangeListener } from '../../taskEvents';
 import { GhostTaskEventIndex } from '../../../cindy-brain/taskEventIndex';
 import type { GhostSubscriptionGateway } from '../../../cindy-brain/subscriptionGateway';
@@ -409,6 +410,42 @@ describe('message write paths avoid large-content readback', () => {
       agentKind: null, roles: ['assistant'], includeRewound: false, limit: 10,
       cursor: decodeCursor(event.historyCursor), order: 'asc' });
     expect(page.items.map(item => item.clientId)).toEqual(['second']);
+  });
+
+  it.each([
+    ['legacy', 'asc', { createdAt: 1_000, id: 'a' }, ['b', 'c', 'd'], []],
+    ['legacy', 'desc', { createdAt: 1_000, id: 'd' }, ['c', 'b', 'a'], []],
+    ['current', 'asc', null, ['d', 'a', 'b', 'c'], [1, 2, 3]],
+    ['current', 'desc', null, ['c', 'b', 'a', 'd'], [4, 3, 2]],
+  ] as const)('keeps the %s cursor ordering across same-time history pages (%s)', async (
+    _mode, order, initialCursor, expectedIds, expectedRowids,
+  ) => {
+    const insert = h.sqlite!.prepare(
+      "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 's1', 'user', ?, 1000)",
+    );
+    for (const id of ['d', 'a', 'b', 'c']) insert.run(id, id, JSON.stringify(id));
+
+    const readHistory = createRemoteHistoryHandler();
+    let cursor: HistoryCursor | null = initialCursor;
+    const ids: string[] = [];
+    const rowids: number[] = [];
+    for (let pageIndex = 0; pageIndex <= expectedIds.length; pageIndex++) {
+      const page = await readHistory({
+        sessionId: 's1', workdir: null, fromMs: null, toMs: null, agentKind: null, roles: ['user'],
+        includeRewound: false, limit: 1, cursor, order,
+      });
+      ids.push(...page.items.map(item => item.id));
+      cursor = page.nextCursor;
+      if (!cursor) {
+        expect(page.hasMore).toBe(false);
+        break;
+      }
+      expect(page.hasMore).toBe(true);
+      if (cursor.rowid !== undefined) rowids.push(cursor.rowid);
+    }
+    expect(cursor).toBeNull();
+    expect(ids).toEqual(expectedIds);
+    expect(rowids).toEqual(expectedRowids);
   });
 
   it('reads only the selected run’s completed progress from the persisted history', async () => {

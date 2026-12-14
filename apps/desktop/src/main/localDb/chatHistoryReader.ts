@@ -411,6 +411,7 @@ export async function getMessagesForHistory(
     }
   }
 
+  const paginateByRowid = !params.cursor || params.cursor.rowid !== undefined;
   const fetchLimit = params.limit + 1;
 
   const rows = await db
@@ -424,9 +425,7 @@ export async function getMessagesForHistory(
     .from(messages)
     .innerJoin(sessions, eq(messages.sessionId, sessions.id))
     .where(and(...conds))
-    .orderBy(orderFn(messages.createdAt), orderFn(!params.cursor || params.cursor.rowid !== undefined
-      ? messageRowid
-      : messages.id))
+    .orderBy(orderFn(messages.createdAt), orderFn(paginateByRowid ? messageRowid : messages.id))
     .limit(fetchLimit);
 
   const sliced = rows.slice(0, params.limit);
@@ -449,13 +448,12 @@ export async function getMessagesForHistory(
   }));
   const hasMore = rows.length > items.length;
   const last = items[items.length - 1];
+  const lastRowid = paginateByRowid ? sliced[items.length - 1]?.rowid : undefined;
   const nextCursor: HistoryCursor | null = hasMore && last
     ? {
       createdAt: last.createdAt,
       id: last.id,
-      ...(typeof sliced[items.length - 1]?.rowid === 'number'
-        ? { rowid: sliced[items.length - 1].rowid }
-        : {}),
+      ...(typeof lastRowid === 'number' ? { rowid: lastRowid } : {}),
     }
     : null;
   return { items, nextCursor, hasMore };
