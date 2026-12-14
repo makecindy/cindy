@@ -341,13 +341,16 @@ function isOwnerChangeShellPending(): boolean {
 const deviceIdentity = resolveDesktopDeviceIdentity();
 const deviceId = deviceIdentity.deviceId;
 
+function readDesktopMachineId(): string {
+  if (process.platform !== 'win32' || !process.versions.electron) return machineIdSync();
+  if (app.isPackaged) return readWindowsMachineId(windowsMachineIdBinary(process.resourcesPath));
+  const binary = windowsMachineIdBinary(path.join(app.getAppPath(), 'resources'));
+  return fs.existsSync(binary) ? readWindowsMachineId(binary) : machineIdSync();
+}
+
 function resolveDesktopDeviceIdentity() {
   const profileDir = profileDirForDeviceIdentity();
-  const binary = windowsMachineIdBinary(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources'));
-  const readMachineId = process.platform === 'win32' && (app.isPackaged || fs.existsSync(binary))
-    ? () => readWindowsMachineId(binary)
-    : machineIdSync;
-  return resolveRuntimeDeviceIdentity(readMachineId, undefined, profileDir, {
+  return resolveRuntimeDeviceIdentity(readDesktopMachineId, undefined, profileDir, {
     shouldProvisionReplacement: () =>
       Boolean(profileDir) && !isPassiveSharedUserDataInstance() && isFreshCloudDesktopProfile(profileDir!),
   });
