@@ -1076,7 +1076,7 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     });
     h.emit({ type: 'done', data: {} });
     h.emit({ type: 'done', data: {} });
-    await vi.waitFor(() => expect(finalRouteCurrent).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(finalRouteCurrent).toHaveBeenCalledTimes(current ? 3 : 1));
     if (current) {
       await vi.waitFor(() => expect(mocks.slackIm.sendFile).toHaveBeenCalledTimes(2));
       expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledExactlyOnceWith(
@@ -1103,6 +1103,53 @@ describe('turnRunner 渠道任务后台结果回传', () => {
       expect(mocks.slackIm.sendMarkdownText).not.toHaveBeenCalled();
       expect(mocks.slackIm.sendFile).not.toHaveBeenCalled();
     }
+  });
+
+  it.each(['route-changed', 'send-failed'] as const)('stops sending later callback attachments when %s occurs mid-batch', async mode => {
+    const h = makeSessionHarness(`imessage-owner-dm-mid-batch-${mode}`);
+    runner = createTurnRunner(
+      {
+        ...fakeAdapter,
+        channel: 'imessage',
+        output: { kind: 'chunked-text', im: mocks.slackIm as unknown as ChannelIM, commitFinal: vi.fn(async () => undefined) },
+      },
+      fakeRepo,
+      fakeCards,
+    );
+    let routeValid = true;
+    const finalRouteCurrent = vi.fn(async () => routeValid);
+    const firstImagePath = path.resolve('first-attachment.png');
+    const secondImagePath = path.resolve('second-attachment.png');
+    mocks.resolveXdtImageUrl.mockReturnValue({ absPath: firstImagePath });
+    mocks.materializeLocalMarkdownImages.mockResolvedValueOnce({
+      text: '多图回调',
+      absPaths: [secondImagePath],
+    });
+    mocks.slackIm.sendFile.mockImplementationOnce(async () => {
+      if (mode === 'route-changed') {
+        routeValid = false;
+        return { ok: true, messageId: 'file' };
+      }
+      return { ok: false, messageId: '' };
+    });
+    runner.attachSessionOutput(
+      h.session,
+      'iMessage;-;+15551234567',
+      { attached: false, replyInputBound: true, replyRequest: { sessionId: h.session.id, clientId: 'imessage-input-2' }, finalRouteCurrent },
+      'other-task',
+    );
+    h.emit({ type: 'tool_result_full', data: { fullText: JSON.stringify({ xdt_image_url: 'xdt-image://first' }) } });
+    h.emit({ type: 'text', data: { text: '多图回调\n\n![第二张](/tmp/second-attachment.png)', isFinal: true } });
+    h.emit({ type: 'done', data: {} });
+    await vi.waitFor(() => expect(mocks.slackIm.sendFile).toHaveBeenCalledTimes(1));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(mocks.slackIm.sendFile).toHaveBeenCalledExactlyOnceWith(
+      'iMessage;-;+15551234567',
+      firstImagePath,
+      undefined,
+      { threadTs: undefined },
+    );
+    expect(finalRouteCurrent).toHaveBeenCalledTimes(mode === 'route-changed' ? 3 : 2);
   });
 
   it('keeps subsequent desktop turns and desktop-initiated callbacks silent on an iMessage owner-dm session', async () => {

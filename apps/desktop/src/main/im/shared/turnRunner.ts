@@ -4201,14 +4201,21 @@ export function createTurnRunner(
         planMarkdown ? { planMarkdown } : undefined,
       );
       const body = errMsg ? [base, ui.agent.runtimeError(errMsg)].filter(Boolean).join('\n\n') : base;
-      if (t.finalRouteCurrent && (!await t.finalRouteCurrent() || sessionStates.get(state.makerSession.id) !== state)) return;
+      const routeStillCurrent = async (): Promise<boolean> => {
+        if (sessionStates.get(state.makerSession.id) !== state) return false;
+        if (!t.finalRouteCurrent) return true;
+        return await t.finalRouteCurrent() && sessionStates.get(state.makerSession.id) === state;
+      };
+      if (!await routeStillCurrent()) return;
       if (output.kind === 'chunked-text') {
         if (body) {
-          await im.sendMarkdownText(state.userId, body, { threadTs: state.scopeKey });
+          const sent = await im.sendMarkdownText(state.userId, body, { threadTs: state.scopeKey });
+          if (sent && typeof sent === 'object' && 'ok' in sent && sent.ok === false) return;
         }
         for (const absPath of t.mediaAbsPaths.slice(0, 4)) {
-          if (sessionStates.get(state.makerSession.id) !== state) return;
-          await im.sendFile(state.userId, absPath, undefined, { threadTs: state.scopeKey });
+          if (!await routeStillCurrent()) return;
+          const sent = await im.sendFile(state.userId, absPath, undefined, { threadTs: state.scopeKey });
+          if (sent && typeof sent === 'object' && 'ok' in sent && sent.ok === false) return;
         }
         return;
       }
