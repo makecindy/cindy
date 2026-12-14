@@ -17332,6 +17332,11 @@
       "retryRemoteModels": "Reload models",
       "remoteEmpty": "This device has no available models",
       "effortLabel": "Reasoning Effort",
+      "effortStatus": {
+        "unknown": "This connection didn’t provide effort levels.",
+        "fixed": "Fixed",
+        "none": "No adjustable levels"
+      },
       "thinking": "Thinking",
       "edit": "Edit",
       "options": "Options",

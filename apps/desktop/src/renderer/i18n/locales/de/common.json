@@ -17334,6 +17334,11 @@
       "retryRemoteModels": "Modelle neu laden",
       "remoteEmpty": "Auf diesem Gerät sind keine Modelle verfügbar",
       "effortLabel": "Denkintensität",
+      "effortStatus": {
+        "unknown": "Diese Verbindung stellt keine Stufeninformationen bereit.",
+        "fixed": "Fest",
+        "none": "Keine wählbaren Stufen"
+      },
       "thinking": "Nachdenken",
       "edit": "Bearbeiten",
       "options": "Optionen",

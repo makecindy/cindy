@@ -17247,6 +17247,11 @@
       "retryRemoteModels": "重讀模型",
       "remoteEmpty": "此裝置無可用模型",
       "effortLabel": "思之深淺",
+      "effortStatus": {
+        "unknown": "此連未載檔位之訊",
+        "fixed": "定",
+        "none": "無檔可易"
+      },
       "thinking": "思",
       "edit": "修",
       "options": "諸選",
