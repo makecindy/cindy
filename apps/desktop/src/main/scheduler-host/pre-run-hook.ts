@@ -4,6 +4,7 @@ import { constants } from 'node:fs';
 import { access, readdir, stat } from 'node:fs/promises';
 import { MAX_NEXT_CHECK_AHEAD_MS, type PreRunHookRunResult, type ScheduleWebhookEvent } from '@cindy/maker-scheduler';
 import { capAppend as capAppendBase, killProcessTree } from './proc-util';
+import { isCwdIndependentPrGateCommand } from './hookCommandCore.js';
 import { parseCindyNodeScriptPath, PRE_RUN_HOOK_SKIP_EXIT_CODE } from './pre-run-hook-protocol.js';
 import { readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 import { deviceName } from '../device-link/deviceName.js';
@@ -77,11 +78,11 @@ async function isExecutableFile(file: string): Promise<boolean> {
   }
 }
 
-async function findNodeInDirs(dirs: Iterable<string>): Promise<string | undefined> {
+async function findExecutableInDirs(dirs: Iterable<string>, binary: string): Promise<string | undefined> {
   for (const rawDir of dirs) {
     const directory = rawDir.replace(/^"|"$/g, '');
     if (!directory || !path.isAbsolute(directory)) continue;
-    const file = path.join(directory, NODE_BINARY_NAME);
+    const file = path.join(directory, binary);
     if (await isExecutableFile(file)) return file;
   }
   return undefined;
@@ -92,17 +93,26 @@ function parseSemverTuple(name: string): [number, number, number] {
   return m ? [Number(m[1]) || 0, Number(m[2]) || 0, Number(m[3]) || 0] : [0, 0, 0];
 }
 
-async function defaultFallbackNodeDirs(homeDir = os.homedir()): Promise<string[]> {
+function localAccountHome(): string | undefined {
+  try {
+    const home = os.userInfo().homedir;
+    if (path.isAbsolute(home) && home === path.resolve(home) && home !== '/' && !home.includes(path.delimiter)) return home;
+  } catch {
+  }
+  return undefined;
+}
+
+async function defaultFallbackNodeDirs(homeDir: string | undefined): Promise<string[]> {
   if (process.platform === 'win32') return [];
-  const dirs = [
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
+  const dirs = ['/opt/homebrew/bin', '/usr/local/bin'];
+  if (!homeDir) return dirs;
+  dirs.push(
     path.join(homeDir, '.volta', 'bin'),
     path.join(homeDir, '.fnm', 'current', 'bin'),
     path.join(homeDir, '.asdf', 'shims'),
     path.join(homeDir, '.local', 'share', 'mise', 'shims'),
     path.join(homeDir, '.mise', 'shims'),
-  ];
+  );
   const nvmRoot = path.join(homeDir, '.nvm', 'versions', 'node');
   try {
     const entries = await readdir(nvmRoot);
@@ -125,15 +135,15 @@ export async function legacyNodeExecutable(
 ): Promise<string | undefined> {
   if (!process.versions.electron) return process.execPath;
   const pathVal = env.PATH ?? env.Path ?? '';
-  const fromPath = await findNodeInDirs(pathVal.split(path.delimiter));
+  const fromPath = await findExecutableInDirs(pathVal.split(path.delimiter), NODE_BINARY_NAME);
   if (fromPath) return fromPath;
   const fallbacks = options?.fallbackDirs ?? await defaultFallbackNodeDirs(env.HOME || os.homedir());
-  return findNodeInDirs(fallbacks);
+  return findExecutableInDirs(fallbacks, NODE_BINARY_NAME);
 }
 
 export async function resolveHookNodeEnv(
   env: NodeJS.ProcessEnv,
-  options?: { legacy?: boolean; webhookHealthy?: boolean; fallbackDirs?: readonly string[]; skipCache?: boolean },
+  options?: { command?: string; legacy?: boolean; webhookHealthy?: boolean; fallbackDirs?: readonly string[]; skipCache?: boolean },
 ): Promise<{ env: NodeJS.ProcessEnv; executable?: string }> {
   const pathKey = Object.prototype.hasOwnProperty.call(env, 'PATH')
     ? 'PATH'
@@ -153,24 +163,40 @@ export async function resolveHookNodeEnv(
     }
   }
   if (!cachedHit) {
-    fromPath = await findNodeInDirs(pathVal.split(path.delimiter));
+    fromPath = await findExecutableInDirs(pathVal.split(path.delimiter), NODE_BINARY_NAME);
     if (useCache) {
       if (nodePathLookupCache.size > 32) nodePathLookupCache.clear();
       nodePathLookupCache.set(pathVal, { executable: fromPath, checkedAt: now });
     }
   }
+  const prGate = process.platform !== 'win32' && !options?.legacy && options?.command
+    && isCwdIndependentPrGateCommand(options.command, env);
+  const prHome = prGate ? localAccountHome() : undefined;
   let executable = fromPath;
   let augmentedPath: string | undefined;
   if (!executable) {
     if (!process.versions.electron && !options?.fallbackDirs) {
       executable = process.execPath;
     } else {
-      const fallbacks = options?.fallbackDirs ?? await defaultFallbackNodeDirs(env.HOME || os.homedir());
-      executable = await findNodeInDirs(fallbacks);
+      const fallbacks = options?.fallbackDirs ?? await defaultFallbackNodeDirs(prGate ? prHome : env.HOME || os.homedir());
+      executable = await findExecutableInDirs(fallbacks, NODE_BINARY_NAME);
+      if (!executable && prHome) {
+        executable = await findExecutableInDirs([
+          path.join(prHome, '.local', 'node', 'bin'),
+          path.join(prHome, '.local', 'bin'),
+        ], NODE_BINARY_NAME);
+      }
     }
     if (executable) {
       const dir = path.dirname(executable);
       augmentedPath = pathVal ? `${pathVal}${path.delimiter}${dir}` : dir;
+    }
+  }
+  if (prHome && executable) {
+    const bin = path.join(prHome, '.local', 'bin');
+    const currentPath = augmentedPath ?? pathVal;
+    if (await isExecutableFile(path.join(bin, 'gh')) && !await findExecutableInDirs(currentPath.split(path.delimiter), 'gh')) {
+      augmentedPath = currentPath ? `${currentPath}${path.delimiter}${bin}` : bin;
     }
   }
   if (options?.legacy && !executable && !process.versions.electron) {
@@ -710,7 +736,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     if (nodeScript) {
       start({ env });
     } else {
-      void resolveHookNodeEnv(env, { legacy, webhookHealthy }).then(
+      void resolveHookNodeEnv(env, { command: input.command, legacy, webhookHealthy }).then(
         start,
         error => settle({ exitCode: null, spawnError: String(error) }),
       );
