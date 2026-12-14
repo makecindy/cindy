@@ -5,6 +5,7 @@ import { captureImContext } from '../../../shared/imMessageSource';
 
 import { resolveFeishuNotificationReply, resolveFeishuReplyInput } from './notificationOrigin';
 import { FEISHU_MERGE_FORWARD_PLACEHOLDER, decodeFeishuLaneUserId, type FeishuIM, type FeishuLane, type IMAttachment } from '@cindy/im';
+import { createFeishuReplyUsage } from './replyUsage.js';
 
 import { imChannelNoteDirectSourceFromEvent } from '../shared/channelNote';
 import { receivedHistoryScope } from '../shared/receivedImageHistory';
@@ -126,6 +127,7 @@ export function buildFeishuAdapterCore(
     },
     im: feishuIm,
     output: { kind: 'rich-card', im: feishuIm },
+    replyUsage: createFeishuReplyUsage(feishuIm, feishuText),
     config,
     ui,
     sessions: {

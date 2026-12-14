@@ -175,9 +175,17 @@ export function createSlashHandlers(
     }
 
     switch (cmd) {
-      case '/help':
-        await safeSendText(ctx, ui.slash.help);
+      case '/help': {
+        const usageHelp = adapter.replyUsage?.help(ctx.botContextId, ctx.userId);
+        await safeSendText(ctx, usageHelp ? `${ui.slash.help}\n\n${usageHelp}` : ui.slash.help);
         return true;
+      }
+
+      case '/usage': {
+        const response = await adapter.replyUsage?.command(ctx.botContextId, ctx.userId, commandArgs);
+        if (response !== null) await safeSendText(ctx, response ?? ui.slash.unknownCommand(cmd));
+        return true;
+      }
 
       case '/start': {
         if (ui.slash.start) {
