@@ -29,6 +29,7 @@ interface PendingEdits {
 interface Entry {
   snapshot: Snapshot;
   persisted: TeammateLocalPins;
+  persistedHydrated: boolean;
   persistedVersion: number;
   edits: PendingEdits;
   loading?: Promise<void>;
@@ -147,6 +148,7 @@ function entryFor(owner: string): Entry {
     entry = {
       snapshot: INITIAL,
       persisted: EMPTY_PINS,
+      persistedHydrated: false,
       persistedVersion: 0,
       edits: { groups: new Map(), bots: new Map() },
     };
@@ -159,22 +161,21 @@ function hydrate(owner: string, entry: Entry): Promise<void> {
   if (!owner || entry.snapshot.hydrated) return Promise.resolve();
   if (entry.loading) return entry.loading;
   const startVersion = entry.persistedVersion;
-  const restore = (stored: TeammateLocalPins) => {
+  const restore = (stored: TeammateLocalPins, authoritative: boolean) => {
     if (entry.persistedVersion !== startVersion) return;
     entry.persisted = stored;
+    if (authoritative) entry.persistedHydrated = true;
     recomputeSnapshot(entry, true);
   };
   const read = startBoundedStartupRead<TeammateLocalPins>(
     readStoredPins(owner),
     { groups: emptyPinMap(), bots: emptyPinMap() },
   );
-  entry.loading = read.initial.then(({ value, timedOut }) => {
-    restore(value);
-    if (timedOut) {
-      void read.completion.then((result) => {
-        if (result.ok) restore(result.value);
-      });
-    }
+  entry.loading = read.initial.then(({ value }) => {
+    restore(value, false);
+    void read.completion.then((result) => {
+      if (result.ok) restore(result.value, true);
+    });
   });
   return entry.loading;
 }
@@ -194,7 +195,7 @@ async function mutatePin(
   const alreadyMatches = pinned
     ? (entry.snapshot[bucket][key] ?? 0) > 0 && (pinnedAt === undefined || entry.snapshot[bucket][key] === timestamp)
     : !(key in entry.snapshot[bucket]);
-  if (entry.snapshot.hydrated && alreadyMatches) return true;
+  if (entry.persistedHydrated && alreadyMatches) return true;
 
   const token = ++nextEditToken;
   entry.edits[bucket].set(key, { value: timestamp, token });
@@ -212,6 +213,7 @@ async function mutatePin(
     const bounded = serializeBoundedPins(nextGroups, nextBots);
     await AsyncStorage.setItem(storageKey(owner), bounded.raw);
     entry.persistedVersion += 1;
+    entry.persistedHydrated = true;
     entry.persisted = { groups: bounded.groups, bots: bounded.bots };
     if (entry.edits[bucket].get(key)?.token === token) {
       entry.edits[bucket].delete(key);

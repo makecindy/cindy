@@ -194,7 +194,7 @@ import { wallpaperRaisedFill, wallpaperReadingFill } from '@/theme/wallpaper';
 import { palettes } from '@/theme/tokens';
 import { HomeActiveSelectionContext } from '@/session/HomeActiveSelectionContext';
 import { HomeTeammatesSection } from '../session/HomeTeammatesSection';
-import { __testing as pinStoreTesting, botPinFallbackKey, setMobileBotGroupPinned } from '../session/teammatePinStore';
+import { __testing as pinStoreTesting, botPinFallbackKey, setMobileBotGroupPinned, unpinMobileBotGroup } from '../session/teammatePinStore';
 import { getHomeViewSession } from '../session/homeViewSession';
 import { CONNECTION_NOTICE_DELAY_MS } from '../components/connectionNoticeDelay';
 
@@ -922,6 +922,27 @@ it('rolls back concurrent failed local pins per key and preserves oversized stor
     await Promise.resolve();
   });
   expect(byId('entry.group.grp-a')?.getAttribute('data-pinned')).toBe('true');
+
+  pinStoreTesting.reset();
+  h.disk.clear();
+  const unpinOwnerKey = `${pinStoreTesting.storagePrefix}${encodeURIComponent('slow-unpin-owner')}`;
+  h.disk.set(unpinOwnerKey, JSON.stringify({ groups: { 'grp-a': 8_000 }, bots: {} }));
+  let resolveSlowUnpinHydrate: ((value: string | null) => void) | null = null;
+  vi.mocked(AsyncStorage.getItem).mockImplementationOnce(
+    () => new Promise<string | null>((resolve) => { resolveSlowUnpinHydrate = resolve; }),
+  );
+  h.owner = 'slow-unpin-owner';
+  await render(0);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+  await act(async () => {
+    expect(await unpinMobileBotGroup('slow-unpin-owner', 'grp-a')).toBe(true);
+  });
+  await act(async () => {
+    resolveSlowUnpinHydrate?.(JSON.stringify({ groups: { 'grp-a': 8_000 }, bots: {} }));
+    await Promise.resolve();
+  });
+  expect(byId('entry.group.grp-a')?.getAttribute('data-pinned')).toBe('false');
+  expect(JSON.parse(h.disk.get(unpinOwnerKey) ?? '{}').groups).toEqual({});
 });
 
 it('attempts failed fallback pin cleanup only once per owner and scopes in-flight pin locks per request', async () => {
