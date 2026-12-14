@@ -11,11 +11,19 @@ import { parseMobileMarkdown } from '@/session/messageMarkdown';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
 import { ReadingScaleContext } from '@/theme/ReadingScaleContext';
 import { type ReadingScale, lightColors } from '@/theme/tokens';
-import { buildTableMessageContent, parseTableMessageObservation, supportsTableMessageDocument, tableMessageCss,
+import { buildTableMessageContent, parseTableMessageObservation, supportsTableMessageDocument, tableMessageColumnStyles, tableMessageCss,
   TABLE_MESSAGE_SHELL, tableMessageUpdateScript, type TableMessageDocument } from '@/session/tableMessageHtml';
 
 const native = vi.hoisted(() => ({ props: null as any, layout: null as any, height: 0, live: 0,
   fontScale: 1, inject: vi.fn(), open: vi.fn(), pin: vi.fn(), quote: vi.fn(), side: vi.fn() }));
+const renderMarkdownBlock = vi.hoisted(() => vi.fn());
+vi.mock('@/session/selectableMarkdownHtml', async original => {
+  const module = await original<typeof import('@/session/selectableMarkdownHtml')>();
+  return { ...module, buildSelectableMarkdownBlockHtml: (...args: Parameters<typeof module.buildSelectableMarkdownBlockHtml>) => {
+    renderMarkdownBlock();
+    return module.buildSelectableMarkdownBlockHtml(...args);
+  } };
+});
 vi.mock('react-native', () => ({
   View: (props: any) => {
     if (props.testID === 'message.tableTextDocument') {
@@ -52,8 +60,10 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const markdown = '表前 中文 空格 🙂\n\n| A | B | C |\n|---|---|---|\n| 甲 | | 右端 |\n| 乙 | 两 个 | 末列 |\n\n表后 终点';
 const layout = buildMessageContentLayout({ screenWidth: 390 });
-const build = (text = markdown, width = 340) => buildTableMessageContent(parseMobileMarkdown(text),
-  { width, layout, copyEnabled: true, streaming: false });
+const build = (text = markdown, width = 340) => {
+  const { tables, ...content } = buildTableMessageContent(parseMobileMarkdown(text), { copyEnabled: true });
+  return { ...content, tableStyles: tableMessageColumnStyles(tables, width, layout.markdownTableCellMinWidth) };
+};
 
 describe('table message production content', () => {
   it('keeps spaces inside code cells when copying the complete table', () => {
@@ -280,6 +290,24 @@ describe('actual message carrier lifecycle', () => {
     css.remove();
     send({ kind: 'height', revision: old.revision, height: 900, width: 360, slots: [] });
     expect(native.height).not.toBe(900);
+  });
+
+  it('resizes an existing Android table without serializing the markdown blocks again', () => {
+    draw('[资料](https://example.test)\n\n| 项目 | 说明 |\n|---|---|\n| 茶 | 没有糖 |\n\n备注');
+    const first = load();
+    renderMarkdownBlock.mockClear();
+    for (const width of [760, 512, 920, 384]) {
+      act(() => native.layout({ nativeEvent: { layout: { width } } }));
+      const current = payload();
+      expect(current.html).toBe(first.html);
+      expect(current.links).toEqual(first.links);
+      expect(current.css).not.toBe(first.css);
+      expect(current.revision).not.toBe(first.revision);
+    }
+    expect(renderMarkdownBlock).not.toHaveBeenCalled();
+    draw('| 项目 | 说明 |\n|---|---|\n| 新内容 | 更新 |');
+    expect(load().html).toContain('新内容');
+    expect(renderMarkdownBlock).toHaveBeenCalled();
   });
 
   it('keeps the new carrier pinned when an old carrier in the same message releases its range', () => {
