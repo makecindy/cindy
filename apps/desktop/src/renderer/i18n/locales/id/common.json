@@ -1559,6 +1559,7 @@
     "REMOTE_PROVIDER_UNSUPPORTED": "Penyedia ini tidak mendukung tugas jarak jauh SSH; pilih sumber lain",
     "REMOTE_NATIVE_OAUTH_UNAVAILABLE": "Tugas jarak jauh tidak bisa memakai langganan Claude; pilih gateway atau model API key",
     "DEVICE_LINK_DEVICE_UNRESPONSIVE": "Perangkat tujuan sedang tidak merespons. Jaringan mungkin lambat atau perangkat sedang sibuk. Cindy akan terus memeriksa secara otomatis; coba lagi setelah koneksi pulih",
+    "DB_SCAN_TIMEOUT": "Pemindaian basis data melewati batas waktu. Coba lagi nanti.",
     "INTERNAL": "Terjadi kesalahan. Coba lagi nanti.",
     "SSH_CONFIG_CONCURRENT_MODIFICATION": "Konfigurasi SSH berubah di disk. Muat ulang lalu coba lagi.",
     "SSH_CONFIG_RELOAD_REQUIRED": "Konfigurasi SSH tersimpan, tetapi Cindy gagal menyegarkannya. Muat ulang konfigurasi SSH.",

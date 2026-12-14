@@ -1288,7 +1288,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   function withShadowLock<T>(hostSessionId: string, fn: () => Promise<T>): Promise<T> {
     const prev = shadowLocks.get(hostSessionId) ?? Promise.resolve();
     const next = prev.then(fn, fn);
-    shadowLocks.set(hostSessionId, next.then(() => undefined, () => undefined));
+    const tail = next.then(() => undefined, () => undefined);
+    shadowLocks.set(hostSessionId, tail);
+    void tail.finally(() => {
+      if (shadowLocks.get(hostSessionId) === tail) shadowLocks.delete(hostSessionId);
+    });
     return next;
   }
 

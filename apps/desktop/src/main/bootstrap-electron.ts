@@ -1,4 +1,5 @@
 import { linuxCutoverPaths } from './linuxCutoverBinding.js';
+import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { pendingManagedRetirement, requestManagedRetirement } from './profileHandoverLauncher.js';
 import { authenticatedClientSingleton, retireDesktopTransports } from './host-cutover-launch.js';
 import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
@@ -601,6 +602,7 @@ import { registerHostSettingsIpc } from './host-settings/ipc.js';
 import { markCloudLoginWindow } from './cloud-settings-client/login-window-registry.js';
 import { cloudInstancesEnabled, cloudWindowArguments } from './cloud-settings-client/enabled.js';
 import { cloudLoginWindowLifecycle, registerCloudSettingsClientIpc } from './cloud-settings-client/runtime.js';
+import { runDbSlimmingScanInWorker } from './localDb/dbSlimmingWorkerClient';
 import { createDbMaintenanceCommands } from './localDb/ipc/maintenance';
 import {
   createDialogueWorkspaceHandlers,
@@ -1642,13 +1644,13 @@ function embeddedDocument(sender: Electron.WebContents) {
     current = new AbortController();
     windowDocuments.set(sender, current);
     const revoke = () => windowDocuments.get(sender)?.abort();
-    sender.once('destroyed', revoke);
-    sender.on('render-process-gone', revoke);
-    sender.on('did-start-navigation', (details, _url, inPlace, main) => {
+    onceWebContentsEvent(sender, 'destroyed', revoke);
+    onWebContentsEvent(sender, 'render-process-gone', revoke);
+    onWebContentsEvent(sender, 'did-start-navigation', (details, _url, inPlace, main) => {
       if ((details.isMainFrame ?? main) && !(details.isSameDocument ?? inPlace)) revoke();
     });
-    sender.on('did-navigate', () => { revoke(); windowDocuments.set(sender, new AbortController()); });
-    sender.on('did-stop-loading', () => {
+    onWebContentsEvent(sender, 'did-navigate', () => { revoke(); windowDocuments.set(sender, new AbortController()); });
+    onWebContentsEvent(sender, 'did-stop-loading', () => {
       if (windowDocuments.get(sender)?.signal.aborted) windowDocuments.set(sender, new AbortController());
     });
   }
@@ -2609,8 +2611,8 @@ function installHostClientMode(): boolean {
           if (!confirmationWindows.has(target)) {
             confirmationWindows.add(target);
             target.once('closed', () => cancelWindowConfirmations(target));
-            target.webContents.on('did-start-navigation', () => cancelWindowConfirmations(target));
-            target.webContents.on('render-process-gone', () => cancelWindowConfirmations(target));
+            onWebContentsEvent(target.webContents, 'did-start-navigation', () => cancelWindowConfirmations(target));
+            onWebContentsEvent(target.webContents, 'render-process-gone', () => cancelWindowConfirmations(target));
           }
           const pending = { window: target, channel }; pluginConfirmations.set(requestId, pending);
           target.webContents.send(channel, payload);
@@ -9961,6 +9963,7 @@ const registerIpcHandlers = () => {
         getActiveAppSession().dataOwnerId === ownerId &&
         activeOwnerScopeKey() === scopeKey,
       getDbClient,
+      scanDatabase: (input, reportCorruption) => runDbSlimmingScanInWorker(input, reportCorruption),
       getDbClientOwnerId: getCurrentDbClientUserId,
       getCurrentDbPath: () => {
         const ownerId = getActiveAppSession().dataOwnerId;

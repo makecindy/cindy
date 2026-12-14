@@ -889,6 +889,7 @@ function DatabaseSlimmingSection({
   const [backupDirectory, setBackupDirectory] =
     useState<DbSlimmingBackupDirectorySelection>({ selected: false });
   const [phase, setPhase] = useState<DbSlimmingPhase>({ kind: 'idle' });
+  const [scanErrorKey, setScanErrorKey] = useState<string | null>(null);
   const [scanLoading, setScanLoading] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [executionLocked, setExecutionLocked] = useState(false);
@@ -1011,6 +1012,7 @@ function DatabaseSlimmingSection({
   }, []);
 
   const invalidateScan = () => {
+    setScanErrorKey(null);
     setReportOpen(false);
     releaseInteractionLock();
     setPhase((current) => (current.kind === 'scanned' ? { kind: 'idle' } : current));
@@ -1066,6 +1068,7 @@ function DatabaseSlimmingSection({
     busyRef.current = true;
     acquireInteractionLock();
     setReportOpen(false);
+    setScanErrorKey(null);
     setScanLoading(true);
     let completed = false;
     try {
@@ -1077,13 +1080,11 @@ function DatabaseSlimmingSection({
       setReportOpen(true);
       completed = true;
     } catch (error) {
-      toast.error(
-        t(
-          mapIpcErrorToI18nKey(error, {
-            fallback: 'settings.about.storage.dbSlimmingScanFailed',
-          }),
-        ),
-      );
+      const fallback = 'settings.about.storage.dbSlimmingScanFailed';
+      const key = mapIpcErrorToI18nKey(error, { fallback });
+      const errorKey = key === 'ipcError.INTERNAL' ? fallback : key;
+      setScanErrorKey(errorKey);
+      toast.error(t(errorKey));
     } finally {
       busyRef.current = false;
       if (!completed) releaseInteractionLock();
@@ -1181,6 +1182,9 @@ function DatabaseSlimmingSection({
           </Button>
         )}
       >
+        {scanErrorKey && (
+          <p role="alert" className="text-12 text-[var(--text-danger)]">{t(scanErrorKey)}</p>
+        )}
         <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2.5 pt-1">
           <label
             htmlFor="db-slimming-archive-age"
