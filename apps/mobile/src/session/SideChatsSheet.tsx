@@ -84,7 +84,13 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
         if (generation.current === epoch) setParent(main?.status === 'active' ? main : null);
         return main;
       }),
-      !remoteAvailable ? Promise.resolve([]) : maker.listSideChats(parentId).then(ids => Promise.all(ids.map(({ id }) => maker.getSession(id)))).catch(() => {
+      !remoteAvailable ? Promise.resolve([]) : maker.listSideChats(parentId).then(async ids => {
+        const children = await Promise.allSettled(ids.map(({ id }) => maker.getSession(id)));
+        if (generation.current === epoch && children.some(row => row.status === 'rejected')) {
+          setError(t('session.sideChat.loadFailed'));
+        }
+        return children.flatMap(row => row.status === 'fulfilled' ? [row.value] : []);
+      }).catch(() => {
         if (generation.current === epoch) setError(t('session.sideChat.loadFailed'));
         return [];
       }),

@@ -54,7 +54,7 @@ const bindings = {
   computeContextSheetSnapHeights: () => ({}), SheetSurface: native,
   SheetModal: (props: any) => { sheet.props = props; return <div>{props.children}</div>; },
   MainWindowActionButton: ({ action }: any) => <button data-testid={action.testID} disabled={action.disabled} onClick={action.onPress}>{action.label}</button>,
-  ErrorNotice: ({ message }: any) => <div>{message}</div>,
+  ErrorNotice: ({ message, actions }: any) => <div>{message}{actions}</div>,
 };
 const compiled = ts.transpileModule(component.getText(source).replace('export function', 'function') + '; return SideChatsSheet;', {
   compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
@@ -207,6 +207,97 @@ describe('side chat picker', () => {
       }
       expect(maker.listSideChats).toHaveBeenCalledTimes(remoteAvailable ? 1 : 0);
       expect(maker.getSession).toHaveBeenCalledTimes(remoteAvailable ? 1 : 0);
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('keeps healthy follow-ups selectable when one detail fails, then fills the missing row on retry', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const missing = { ...child, id: 'missing' };
+    const archived = { ...child, id: 'archived', status: 'archived' };
+    const rows = [child, missing, archived];
+    let failDetail = true;
+    const maker = {
+      listSideChats: vi.fn(async () => rows),
+      getSession: vi.fn(async (id: string) => {
+        if (id === missing.id && failDetail) throw new Error('Transient detail failure');
+        return rows.find(row => row.id === id);
+      }),
+    };
+    const host = document.createElement('div'), root = createRoot(host);
+    const readPending = vi.fn(async () => []);
+    const onClose = vi.fn(), onSelect = vi.fn();
+    const render = async (visible: boolean) => act(async () => root.render(<Picker visible={visible}
+      session={main} maker={maker} readPending={readPending}
+      onClose={onClose} onSelect={onSelect} onCreate={async () => null} />));
+    const entries = () => Array.from(host.querySelectorAll<HTMLButtonElement>('[data-testid^="session.sideChat.open."]'));
+    try {
+      await render(true);
+      expect(entries().map(button => button.getAttribute('data-testid'))).toEqual([
+        'session.sideChat.open.child', 'session.sideChat.open.archived',
+      ]);
+      expect(entries()[0]?.disabled).toBe(false);
+      expect(entries()[1]?.textContent).toContain('session.menu.chipArchived');
+      expect(host.textContent).toContain('session.sideChat.loadFailed');
+      expect(readPending).toHaveBeenLastCalledWith(main, new Set([child.id, archived.id]));
+      const retry = Array.from(host.querySelectorAll('button')).find(button => button.textContent === 'session.screen.retry');
+      expect(retry).toBeDefined();
+      failDetail = false;
+      await act(async () => retry!.click());
+      expect(entries().map(button => button.getAttribute('data-testid'))).toEqual([
+        'session.sideChat.open.child', 'session.sideChat.open.missing', 'session.sideChat.open.archived',
+      ]);
+      expect(host.textContent).not.toContain('session.sideChat.loadFailed');
+      expect(readPending).toHaveBeenLastCalledWith(main, new Set(rows.map(row => row.id)));
+      expect(maker.listSideChats).toHaveBeenCalledTimes(2);
+      act(() => entries()[1]!.click());
+      await render(false);
+      act(() => sheet.props.onClosed());
+      expect(onSelect).toHaveBeenCalledExactlyOnceWith(missing);
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('keeps a local follow-up visible alongside healthy remote details without treating a failed detail as confirmed', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const offline = { ...child, id: 'pending', pendingLocalCreation: true };
+    const maker = {
+      listSideChats: vi.fn(async () => [offline, child]),
+      getSession: vi.fn(async (id: string) => {
+        if (id === offline.id) throw new Error('Detail missing');
+        return child;
+      }),
+    };
+    const readPending = vi.fn(async (_parent: RemoteSession, hostIds: ReadonlySet<string>) =>
+      hostIds.has(offline.id) ? [] : [offline]);
+    const host = document.createElement('div'), root = createRoot(host);
+    try {
+      await act(async () => root.render(<Picker visible session={main} maker={maker} readPending={readPending}
+        onClose={() => {}} onSelect={() => {}} onCreate={async () => null} />));
+      expect(host.querySelector('[data-testid="session.sideChat.open.pending"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="session.sideChat.open.child"]')).not.toBeNull();
+      expect(readPending).toHaveBeenCalledExactlyOnceWith(main, new Set([child.id]));
+      expect(host.textContent).toContain('session.sideChat.loadFailed');
+      expect(host.textContent).not.toContain('session.sideChat.empty');
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('does not report a late detail failure after navigating to another task', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    let fail!: (error: Error) => void;
+    const maker = {
+      listSideChats: vi.fn(async (id: string) => id === main.id ? [child] : []),
+      getSession: vi.fn(() => new Promise((_resolve, reject) => { fail = reject; })),
+    };
+    const host = document.createElement('div'), root = createRoot(host);
+    const render = async (id: string) => act(async () => root.render(<Picker visible session={{ ...main, id }}
+      maker={maker} onClose={() => {}} onSelect={() => {}} onCreate={async () => null} />));
+    try {
+      await render(main.id);
+      expect(maker.getSession).toHaveBeenCalledExactlyOnceWith(child.id);
+      await render('other');
+      await act(async () => fail(new Error('Previous task detail failed')));
+      expect(host.textContent).not.toContain('session.sideChat.loadFailed');
+      expect(host.textContent).toContain('session.sideChat.empty');
+      expect(host.querySelector('[data-testid="session.sideChat.open.child"]')).toBeNull();
     } finally { act(() => root.unmount()); }
   });
 
