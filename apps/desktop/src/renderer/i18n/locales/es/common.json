@@ -1578,6 +1578,7 @@
     "REMOTE_PROVIDER_UNSUPPORTED": "Este proveedor no es compatible con sesiones remotas SSH; elige otra fuente",
     "REMOTE_NATIVE_OAUTH_UNAVAILABLE": "Las tareas remotas no pueden usar una suscripción de Claude: elige una puerta de enlace o un modelo con clave de API",
     "DEVICE_LINK_DEVICE_UNRESPONSIVE": "El dispositivo de destino no responde en este momento. Puede que la red sea lenta o que el dispositivo esté ocupado. Cindy lo comprueba automáticamente; inténtalo de nuevo cuando se recupere la conexión.",
+    "DB_SCAN_TIMEOUT": "Se agotó el tiempo de análisis de la base de datos. Vuelve a intentarlo más tarde.",
     "INTERNAL": "La operación falló. Inténtalo de nuevo más tarde.",
     "SSH_CONFIG_CONCURRENT_MODIFICATION": "La configuración de SSH cambió en el disco. Vuelve a cargarla e inténtalo de nuevo.",
     "SSH_CONFIG_RELOAD_REQUIRED": "La configuración de SSH se guardó, pero Cindy no pudo actualizarla. Vuelve a cargar la configuración de SSH.",
@@ -3207,8 +3208,8 @@
       },
       "linuxUpdates": {
         "title": "Instalación y actualizaciones de Linux",
-        "description": "Ubuntu utiliza paquetes .deb del sistema. Arch Linux y Omarchy utilizan el instalador de usuario administrado con la misma carga útil .deb verificada, sin un administrador de paquetes Debian.",
-        "item1": "Ubuntu: usa sudo apt install ./cindy-<version>-<arch>.deb. Arch/Omarchy: sigue en docs/linux.md la guía de instalación en el directorio de usuario.",
+        "description": "Ubuntu utiliza paquetes .deb del sistema. Arch Linux, Omarchy y Fedora utilizan el instalador de usuario administrado con la misma carga útil .deb verificada, sin un administrador de paquetes Debian.",
+        "item1": "Ubuntu: usa sudo apt install ./cindy-<version>-<arch>.deb. Arch/Omarchy/Fedora: sigue en docs/linux.md la guía de instalación en el directorio de usuario.",
         "item2": "Después de elegir Actualizar, las instalaciones .deb del sistema solicitan autorización; las instalaciones gestionadas en el directorio de usuario cambian de versión sin contraseña del sistema. Otras instalaciones gestionadas por paquetes usan su propio gestor de paquetes.",
         "item3": "Linux x64 y arm64 admiten el canal Beta. Las instalaciones gestionadas en el directorio de usuario pueden instalar actualizaciones automáticamente en reposo; las instalaciones .deb del sistema autorizadas sin contraseña también pueden hacerlo en reposo, mientras que las demás solo las aplican cuando eliges reiniciar."
       },
@@ -3751,7 +3752,13 @@
           "recordingFailed": "No se pudo iniciar la grabación del atajo: {{error}}",
           "listenerUnavailable": "No se pudo iniciar el detector de atajos: reinicia Cindy e inténtalo de nuevo",
           "pendingInputMonitoring": "Atajo guardado: se aplicará cuando concedas el permiso de escucha de atajos"
-        }
+        },
+        "waylandPortalUnavailable": "Este escritorio Wayland no proporciona el portal GlobalShortcuts, por lo que los atajos globales de voz no están disponibles. Elige un escritorio X11 (Xorg) al iniciar sesión o usa el botón de entrada de voz de la aplicación.",
+        "waylandPortalAvailable": "Mantén pulsado para hablar mediante el portal GlobalShortcuts del sistema. En Wayland, el texto reconocido se copia al portapapeles; pulsa Ctrl+V para pegar.",
+        "waylandPortalAppIdRequired": "El sistema no pudo identificar a Cindy, por lo que no se pueden registrar atajos globales de voz con GlobalShortcuts. Inicia la versión instalada de Cindy desde el menú de aplicaciones o usa el botón de entrada de voz de la aplicación.",
+        "waylandPortalHelperDependencyMissing": "Los atajos globales de voz en Wayland requieren PyGObject, que no está instalado en este sistema. Instálalo y reinicia Cindy (Ubuntu/Debian: sudo apt install python3-gi; Arch: sudo pacman -S python-gobject; Fedora: sudo dnf install python3-gobject) o usa el botón de entrada de voz de la aplicación.",
+        "waylandPortalBound": "Vinculado",
+        "waylandPortalHyprlandHint": "Registrado en Hyprland. Vincula una tecla a {{shortcutId}} en tu configuración de Hyprland, p. ej. {{legacyBind}} o en Lua de Hyprland 0.56: {{luaBind}}."
       },
       "permissions": {
         "granted": "Concedido",
@@ -5006,6 +5013,12 @@
           "noPricing": "No hay datos de precios para esta ruta",
           "perMtok": "/ millón de tokens",
           "discount": "Descuento",
+          "reasoningToggle": "Auto · Pensar sí/no",
+          "reasoningManual": "Manual · {{levels}}",
+          "reasoningOmit": "Sin especificar",
+          "reasoningUnknownHint": "No se indicaron niveles. Elígelos solo si el servicio los admite.",
+          "reasoningManualHint": "Solo para este modelo. El servicio debe admitir estos niveles.",
+          "reasoningOmitHint": "Usar el valor predeterminado del servicio sin enviar la intensidad de razonamiento.",
           "defaultEffort": "Intensidad de razonamiento predeterminada",
           "defaultEffortHint": "La intensidad de razonamiento inicial para nuevas tareas. Aún puedes ajustarla dentro de una tarea.",
           "contextLimit": "Límite de contexto",
@@ -9933,7 +9946,10 @@
       "resetAllConfirm": {
         "heading": "¿Restablecer todos los atajos predeterminados?",
         "message": "Se restaurarán {{count}} atajos personalizados a su combinación predeterminada."
-      }
+      },
+      "waylandPortalConfigure": "Configurar atajos del sistema",
+      "waylandUnsupportedBadge": "No compatible",
+      "waylandScreenshotUnavailable": "La captura de pantalla por región aún no está disponible en Wayland. Elige un escritorio X11 (Xorg) al iniciar sesión para usarla."
     },
     "ghosts": {
       "title": "Complementos",
@@ -10606,6 +10622,7 @@
         "uiHost": "Proporcionar interfaces y acciones del anfitrión en Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "composerPet": "Mostrar una mascota sobre el cuadro de texto. Recibe los movimientos relativos del puntero en el chat, la actividad de escritura, la posición del cursor y el estado de la tarea, sin el texto del mensaje.",
           "viewScope": "Mostrar una página del complemento ({{scope}})",
           "view": "Mostrar una página {{scope}} con «{{name}}»",
           "resource": "Usar el recurso de {{kind}} «{{name}}»",
@@ -11201,9 +11218,6 @@
         "cancel": "Cancelar",
         "action": "Escribir reseña",
         "distribution": "Distribución de valoraciones",
-        "open": "Valorar complemento",
-        "collapse": "Cerrar reseña",
-        "choosePlugin": "Elegir un complemento",
         "loading": "Cargando reseña…",
         "loadFailed": "No se pudo cargar o guardar la reseña.",
         "notInstalled": "Instala este complemento para valorarlo.",
@@ -18593,7 +18607,9 @@
       "inputFailed": "No se pudo insertar el texto",
       "transcriptKept": "Se conservó el texto reconocido",
       "permissionRequired": "Se requiere permiso",
-      "error": "Falló la entrada de voz"
+      "error": "Falló la entrada de voz",
+      "copiedToClipboard": "Copiado al portapapeles",
+      "clipboardUnconfirmed": "Copiar manualmente"
     },
     "hint": "Vuelve a presionar el atajo para insertar el texto",
     "placeholder": "Empieza a hablar…",
@@ -18604,7 +18620,9 @@
       "unconfirmed": "No se pudo confirmar si la inserción automática se completó. Copia la transcripción si lo necesitas.",
       "permission": "Se requiere permiso de accesibilidad para insertar la entrada de voz en la aplicación actual. Concede el permiso y vuelve a intentarlo.",
       "appNotAllowed": "{{app}} no tiene permiso para controlar esta app, así que no se insertó el texto. Añade esta app para {{app}} en «System & App Protection Override», o copia el texto y pégalo tú.",
-      "failed": "Falló la inserción automática. Copia la transcripción e introdúcela manualmente."
+      "failed": "Falló la inserción automática. Copia la transcripción e introdúcela manualmente.",
+      "copiedToClipboard": "Pulsa Ctrl+V para pegar en la aplicación actual.",
+      "clipboardUnconfirmed": "No se pudo confirmar que se actualizara el portapapeles del sistema. Haz clic en Copiar para copiar el texto manualmente."
     },
     "permissionPrompts": {
       "microphone": {
@@ -18986,6 +19004,8 @@
       "gatewayQuotaExhausted": "Se agotó tu saldo de Cindy AI. Agrega fondos para continuar.",
       "viewBalance": "Ver saldo",
       "pluginEngineSignIn": "Iniciar sesión",
+      "pluginLoginRequired": "Debes iniciar sesión en {{pluginName}}. Inicia sesión en los ajustes del complemento y vuelve a intentarlo.",
+      "openPluginSettings": "Abrir los ajustes del complemento",
       "viewBalanceTitle": "Abre Uso y facturación para consultar tu saldo y agregar fondos",
       "credentialSwitchBusy": "Otra tarea de Codex sigue en ejecución, por lo que aún no se puede aplicar el proveedor de esta tarea (el proceso compartido de Codex necesita reiniciarse). Reintenta cuando terminen esas tareas.",
       "accountBoundaryPending": "Cindy aún está cambiando el estado de la cuenta, por lo que esta tarea todavía no puede iniciarse. Espera un momento y presiona Reintentar. Si el problema persiste, reinicia Cindy.",
@@ -21998,6 +22018,8 @@
       "infoGit": "Solo elimina worktrees inactivos fusionados o enviados sin cambios locales. Las tareas activas siguen protegidas.",
       "infoMacOsNote": "En macOS APFS los tamaños son estimaciones máximas por bloques compartidos.",
       "loadingTip": "Comprobando espacio de worktrees…",
+      "notMeasured": "Sin estimar",
+      "lastMeasured": "Última estimación: {{time}}",
       "diskLowSummary": "Disco libre: {{free}} ({{percent}} %)",
       "shortDirty": "{{count}} cambios sin guardar",
       "shortUnpushed": "{{count}} commits locales sin subir",
@@ -22352,6 +22374,7 @@
       "boundPluginEngineSelectionLocationRecovery": "La automatización no puede ejecutarse en la ubicación del motor de complemento seleccionado. En los ajustes del modelo de la automatización, elige un motor en un equipo compatible.",
       "boundPluginEngineTaskLocationRecovery": "La automatización no puede ejecutarse en la ubicación del motor de complemento de la tarea vinculada. Cambia el motor de la tarea a un equipo compatible o vincula una tarea compatible.",
       "boundPluginEngineModelRecovery": "La configuración del modelo de la automatización no es compatible con el motor de complemento de la tarea vinculada. Configura la automatización para que use el modelo de la tarea.",
+      "sleepCatchUp": "Ejecución tras la suspensión (prevista para {{time}})",
       "queueWaitTimeoutRecovery": "La espera en cola venció antes de enviar el mensaje. Cuando la tarea de destino esté libre, elige {{action}} para ejecutarlo.",
       "prHookStatusOnlyRecovery": "En esta ronda solo se comprobó el estado de la PR; no se ejecutó el script previo. Se ejecuta cuando ocurre el cambio seleccionado. Para ejecutarlo en cada ronda, cambia la condición a Actividad.",
       "automationHost": {

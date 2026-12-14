@@ -149,6 +149,7 @@ import { isQuotaExhaustedErrorMessage } from '@/utils/quotaError';
 import { isOverloadErrorMessage } from '@/utils/overloadError';
 import type { CollabWorkerKind } from '@/components/new-chat/ExtraDirsButton';
 import { ChatInput, type SessionModelPick } from '@/components/new-chat/ChatInput';
+import { TaskComposerPet } from '@/cindy-brain/ComposerPetSlot';
 import { PluginUiSlot, PluginUiWorkdirButton, usePluginUiHas, usePluginComposerSnapshotSubscribers } from '@/cindy-brain/PluginUiContributions';
 import {
   SessionSubscriptionAccountProvider,
@@ -6671,6 +6672,12 @@ function CCAgentSessionContent({
       onAlreadyDetached={sessionBinding.refresh}
     />
   ) : null;
+  const petScope = localTaskComposer && viewVisible && sessionId && composerDraftKey === sessionId && !getSessionDeviceId(sessionId) &&
+    (composerBlocked || (!takeoverMask && !remoteMakeCards.blocked && !cindyMakeComposerPhase && !cindyMakePendingTest && !shareSelectionActive))
+    ? sessionId : null;
+  const petWaiting = composerBlocked || pendingAskUser || pendingIssueConfirm || pendingGhostGrantConfirm ||
+    pendingRemoteDesktopConfirmation || pendingInputHandoff || waitingRemoteStart || queuedWaiting ||
+    credentialSwitchWait || usageLimitWait || networkRecoveryWait;
   const reselectFailedModel = !composerBlocked && !hideRuntimeControls && !readOnly && !remoteWritesBlocked
     && !sessionBinding.unavailable && !sessionHandoffPreparing && !awaitingSessionCreation && !creationFailed
     && !activeQueueComposerEdit && session?.source !== 'review'
@@ -6908,6 +6915,7 @@ function CCAgentSessionContent({
       errorProviderDirectory={providers}
       sessionSource={session?.source}
       canConfigureAutoReview={Boolean(session) && !readOnly && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId}
+      canOpenPluginSettings={Boolean(session) && !readOnly && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId}
       readOnly={readOnly || remoteWritesBlocked}
       onDiagnoseError={canDiagnoseError ? handleDiagnoseError : undefined}
       workingDir={session?.workingDir ?? ''}
@@ -7021,6 +7029,7 @@ function CCAgentSessionContent({
       />
       <section
         className={cn(christmasActive && 'winter-panel', 'relative flex h-full w-full flex-col bg-content-area')}
+        data-pet-bounds=""
         data-plugin-ui-task={!session?.remoteHostId && !session?.deviceLinkDeviceId ? sessionId : undefined}
         aria-label={t('ccAgent.layout.chatDropAreaAria')}
         onDragEnter={(e) => {
@@ -7453,6 +7462,7 @@ function CCAgentSessionContent({
               {voiceSurfaceAvailable && sessionId ? (
                 <VoiceCallComposerSlot sessionId={sessionId} questionBridge={voiceQuestionVisible ? voiceQuestionBridge : undefined} blocked={voicePageBlocked} openTask={openVoiceTask} />
               ) : null}
+              <TaskComposerPet scope={petScope} activity={petWaiting ? 'waiting' : isAgentBusy ? 'running' : error ? 'failed' : 'idle'}>
               {composerBlocked ? null : takeoverMask && !takeoverPicker ? takeoverMask : remoteMakeCards.blocked ? (
                 <SessionResourceCards state={remoteMakeCards} />
               ) : cindyMakeComposerPhase ? (
@@ -7694,6 +7704,7 @@ function CCAgentSessionContent({
                 />
                 </>
               )}
+              </TaskComposerPet>
 
               {!botChatIdentity ? (
                 <div
@@ -8387,6 +8398,8 @@ export function RunningStatusBar({
         key={shimmerCycle}
         onAnimationEnd={handleShimmerEnd}
         data-running-status-text
+        data-pet-status={displayStatus === t('ccAgent.agentStatus.waitingRemoteResponse') ? 'waiting'
+          : displayStatus === t('ccAgent.agentStatus.working') ? 'working' : 'other'}
         className={cn(
           'truncate text-13 font-medium',
           statusActive && shimmerText && 'status-bar-shimmer',
