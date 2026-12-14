@@ -63,8 +63,9 @@ const noRemoteMedia = async (): Promise<never> => { throw new Error('REMOTE_MEDI
 
 type PickerStatus = 'loading' | 'ready' | 'noTargets' | 'devicesFailed';
 
-export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, title }: {
+export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, title, paneWidth }: {
   actorId: string; botId: string; deviceId: string; deviceName: string; title: string;
+  paneWidth?: number;
 }) {
   useFocusedCompanionWallpaper(companionWallpaperKey(botId, deviceId, true));
   const { t } = useTranslation();
@@ -73,7 +74,8 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   const { width, barEdge } = useAdaptiveWindow();
   const nativeHeader = Platform.OS === 'ios' && barEdge === 'none';
   const nativeHeaderHeight = useHeaderHeight();
-  const answerLayout = useMemo(() => buildMessageContentLayout({ screenWidth: width }), [width]);
+  const detailWidth = paneWidth ?? width;
+  const answerLayout = useMemo(() => buildMessageContentLayout({ screenWidth: detailWidth }), [detailWidth]);
   const styles = useThemedStyles(makeStyles);
   const focused = useIsFocused();
   const backToTaskList = useTaskListBack();
@@ -374,8 +376,9 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
 
   const visibleCandidates = candidates.filter(candidate => candidate.deviceId !== currentHome && !revoked.has(candidate.deviceId));
   return <SafeAreaView style={[styles.screen, nativeHeader && { paddingTop: nativeHeaderHeight }]}
-    edges={nativeHeader ? ['left', 'right', 'bottom'] : ['top', 'left', 'right', 'bottom']} testID="cloudCompanion.screen">
-      <WallpaperBackdrop />
+    edges={paneWidth !== undefined ? ['top', 'bottom'] : nativeHeader ? ['left', 'right', 'bottom'] : ['top', 'left', 'right', 'bottom']}
+    testID="cloudCompanion.screen">
+    {paneWidth === undefined ? <WallpaperBackdrop /> : null}
     {nativeHeader ? null : <Stack.Screen options={{ headerShown: false }} />}
     <ChatIdentityHeader testIDPrefix="cloudCompanion" nativeHeader={nativeHeader}
       mark={avatar(CHAT_HEADER_MARK_SIZE)}
