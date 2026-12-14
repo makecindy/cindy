@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { mountPage, subscription } from '../../ui-page/harness';
 import { WinterMascot } from '../../../src/renderer/components/xmas/WinterMascot';
+import { pluginUiInterestKey, type PluginUiInterest } from '../../../src/shared/pluginUi';
 import { saveWinterPerch } from '../../../src/renderer/components/xmas/watchWinterPerch';
 import '../../../src/renderer/components/xmas/winter.css';
 
@@ -33,9 +34,20 @@ mountPage({
       manifest: { id: 'cat-fixture', name: '小猫聊天', mcpApps: {
         ui: { resources: [{ uri: 'ui://chat', file: 'chat.html' }], tools: {} }, host: {
         views: [{ id: 'chat', title: '小猫聊天', scope: 'global', resourceUri: 'ui://chat' }],
-        contributions: [{ id: 'chat', title: '小猫聊天', position: 'window.mascot', view: 'chat' }],
-      } } }, enabled: ctx.case !== 'default', dir: 'cat-fixture', approval: { state: 'legacy-unapproved' },
+        contributions: [{ id: 'chat', title: '小猫聊天', position: 'window.mascot', view: 'chat', visible: ctx.case !== 'approved' }],
+      } } }, enabled: ctx.case !== 'default', dir: 'cat-fixture',
+      approval: ctx.case === 'approved' ? { state: 'approved', revision: 'fixture' } : { state: 'legacy-unapproved' },
     }] }), onChanged: subscription('ghosts.onChanged') },
+    maker: {
+      onPluginUiState: subscription('maker.onPluginUiState'),
+      mcpApps: async (_session: string | null, input: { op: string; entries: PluginUiInterest[] }) => {
+        if (input.op === 'native-interest') return { updates: input.entries.map(interest => ({
+          key: pluginUiInterestKey(interest), revision: 1, state: { visible: true },
+        })) };
+        if (input.op === 'open-resource') return { viewId: 'cat-fixture', transport: 'sandbox' };
+        return {};
+      },
+    },
     onWindowHiddenChange: subscription('onWindowHiddenChange'),
   }),
   render: () => <CatPage />,

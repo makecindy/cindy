@@ -3,8 +3,10 @@
 import { cleanup, render } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { WinterCap } from '../WinterDecor';
+import { usePluginUiControlStates } from '@/cindy-brain/pluginUiControls';
 
 const state = vi.hoisted(() => ({ season: false, shown: true, enabled: true, approved: true }));
+vi.mock('@/cindy-brain/pluginUiControls', () => ({ usePluginUiControlStates: vi.fn(() => []) }));
 vi.mock('@/hooks/useLimitedAppearancePreference', () => ({
   useActiveLimitedAppearance: () => state.season ? 'christmas' : null,
   useLimitedAppearanceMascot: () => ({ shown: state.shown }),
@@ -25,7 +27,10 @@ vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
   }] : [],
 }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.mocked(usePluginUiControlStates).mockReset();
+});
 
 it.each([
   [false, true, true, true, true],
@@ -40,5 +45,26 @@ it.each([
   expect(!!container.querySelector('[data-cat]')).toBe(showCat);
   expect(!!container.querySelector('[data-snow]')).toBe(season);
   rerender(<WinterCap editor={null} mascot={false} />);
+  expect(container.querySelector('[data-cat]')).toBeNull();
+});
+
+it('keeps observing a hidden or disabled action until approval is revoked', () => {
+  Object.assign(state, { season: false, shown: true, enabled: true, approved: true });
+  const controls = vi.mocked(usePluginUiControlStates);
+  controls.mockReturnValue([{ visible: false }]);
+  const { container, rerender } = render(<WinterCap editor={null} mascot />);
+  const interest = [{ instanceId: 'test-cat', id: 'cat', sessionId: null }];
+  expect(controls).toHaveBeenLastCalledWith(interest, true);
+  expect(container.querySelector('[data-cat]')).toBeNull();
+  controls.mockReturnValue([{ visible: true, disabled: true }]);
+  rerender(<WinterCap editor={null} mascot />);
+  expect(controls).toHaveBeenLastCalledWith(interest, true);
+  expect(container.querySelector('[data-cat]')).toBeNull();
+  controls.mockReturnValue([{ visible: true, disabled: false }]);
+  rerender(<WinterCap editor={null} mascot />);
+  expect(container.querySelector('[data-cat]')).not.toBeNull();
+  state.approved = false;
+  rerender(<WinterCap editor={null} mascot />);
+  expect(controls).toHaveBeenLastCalledWith([], true);
   expect(container.querySelector('[data-cat]')).toBeNull();
 });

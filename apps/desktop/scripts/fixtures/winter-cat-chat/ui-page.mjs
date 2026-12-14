@@ -2,12 +2,13 @@ export default {
   name: 'winter-cat-chat',
   entry: './cat-fixture.tsx',
   viewport: { width: 1040, height: 760 },
-  real: 'WinterMascot, original WinterCatArt and winter.css, PluginMascotPopover, Radix collision and focus handling',
-  notCovered: 'Synthetic plugin roster only. No plugin sandbox, native companion transport, account or real messages.',
+  real: 'WinterMascot, WinterCatArt, PluginMascotPopover, PluginUiView, McpAppCard, native dialog and Radix focus handling',
+  notCovered: 'Synthetic roster, contribution updates and iframe transport. No real plugin sandbox, account or messages.',
   cases: {
     default: { about: 'Plugin is disabled' },
     missing: { about: 'No installed plugin' },
     unauthorized: { about: 'Plugin is awaiting approval' },
+    approved: { about: 'An approved plugin reveals its action and keeps its live view across fullscreen Escape' },
   },
   async check(page, ui) {
     const label = await ui.t('settings.appearance.limitedAppearance.catChat.title');
@@ -23,10 +24,46 @@ export default {
       return;
     }
     const cat = page.getByRole('button', { name: label, exact: true });
+    if (ui.case === 'approved') {
+      await page.evaluate(() => {
+        const src = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src');
+        Object.defineProperty(HTMLIFrameElement.prototype, 'src', {
+          ...src,
+          set(value) {
+            if (value.split('?')[0] !== 'cindy-mcp-app://cat-fixture/sandbox') return src.set.call(this, value);
+            Object.defineProperty(HTMLIFrameElement.prototype, 'src', src);
+            this.addEventListener('load', () => { this.contentWindow.postMessage = () => {}; }, { capture: true, once: true });
+            this.srcdoc = `<meta name="color-scheme" content="${window.__uiPage.ctx.theme}">
+              <style>body{background:Canvas;color:CanvasText;font:14px system-ui}</style>已授权的插件视图 · 验收样本`;
+          },
+        });
+      });
+    }
     await cat.focus();
     await cat.press('Enter');
     const dialog = page.getByRole('dialog', { name: label });
     await dialog.waitFor();
+    if (ui.case === 'approved') {
+      const frame = dialog.locator('iframe');
+      await frame.waitFor();
+      await page.waitForFunction(() => getComputedStyle(document.querySelector('iframe')).opacity === '1');
+      await ui.capture('inline');
+      const original = await frame.elementHandle();
+      await frame.evaluate(element => window.dispatchEvent(new MessageEvent('message', {
+        source: element.contentWindow,
+        data: { jsonrpc: '2.0', method: 'ui/notifications/host-context-changed', params: { displayMode: 'fullscreen' } },
+      })));
+      await page.locator('dialog:modal [data-exit-fullscreen]:focus').waitFor();
+      await ui.capture('fullscreen');
+      await page.keyboard.press('Escape');
+      await page.locator('dialog:modal').waitFor({ state: 'hidden' });
+      if (!await original.evaluate(element => element.isConnected && element.closest('dialog')?.role === 'region') ||
+          await cat.getAttribute('aria-expanded') !== 'true') throw new Error('Fullscreen Escape dismissed the plugin');
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+      if (!await cat.evaluate(element => element === document.activeElement)) throw new Error('Focus did not return to cat');
+      return;
+    }
     const state = ui.case === 'unauthorized' ? 'unauthorized' : 'disabled';
     if (await dialog.getByRole('status').textContent() !== await ui.t(`settings.appearance.limitedAppearance.catChat.${state}`))
       throw new Error('Wrong plugin empty state');
