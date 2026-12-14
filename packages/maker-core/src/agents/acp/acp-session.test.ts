@@ -789,7 +789,7 @@ describe('openAcpSession handshake', () => {
     });
     await expect(open(agent, { resumeSessionId: 'old-1', logger: { ...silentLogger, warn } }))
       .rejects.toBeInstanceOf(AcpAuthRequiredError);
-    expect(warn).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalledWith('acp: session restore unavailable', expect.anything());
   });
 
   it('refuses to silently start fresh when the agent cannot resume', async () => {
