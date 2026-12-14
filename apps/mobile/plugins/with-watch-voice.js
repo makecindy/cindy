@@ -147,15 +147,20 @@ function configureWatchProject(project, config, platformRoot, projectRoot) {
   );
   fs.writeFileSync(path.join(widgetsDir, `${WIDGETS_TARGET}.entitlements`), entitlementsPlist);
 
+  const { objects } = project.hash.project;
+  objects.PBXTargetDependency ??= {};
+  objects.PBXContainerItemProxy ??= {};
+
   const allWatchSources = [...WATCH_SOURCES, ...SHARED_CORE_SOURCES];
   const watchTarget = ensureTarget(project, TARGET, 'watch2_app', watchBundleId, allWatchSources);
   const widgetsTarget = ensureTarget(
     project,
     WIDGETS_TARGET,
-    'app_extension',
+    'watch2_extension',
     widgetsBundleId,
     WIDGET_SOURCES,
   );
+  widgetsTarget.nativeTarget.productType = '"com.apple.product-type.app-extension"';
 
   const commonSettings = {
     CODE_SIGN_STYLE: 'Automatic',

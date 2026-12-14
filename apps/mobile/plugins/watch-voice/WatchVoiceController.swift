@@ -137,6 +137,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   private var negotiatedCodec: CindyWatchAudioCodec = .imaAdpcm
   private var inputGeneration: UInt32 = 0
   private var watchStartRequestId: String?
+  private var pendingCreateRequestId: String?
   private var phoneReconnectTimer: Timer?
   private var wristMutedTimer: Timer?
   private var standalonePingTimer: Timer?
@@ -590,7 +591,22 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     ]
     if let title, !title.isEmpty { payload["title"] = title }
     if let initialMessage, !initialMessage.isEmpty { payload["initialMessage"] = initialMessage }
-    sendCommand(payload)
+    pendingCreateRequestId = reqId
+    guard sendCommand(payload) else {
+      failPendingCreate(reqId)
+      return
+    }
+    Task {
+      try? await Task.sleep(for: .seconds(60))
+      self.failPendingCreate(reqId)
+    }
+  }
+
+  private func failPendingCreate(_ requestId: String) {
+    guard pendingCreateRequestId == requestId else { return }
+    pendingCreateRequestId = nil
+    isCreatingSession = false
+    WKInterfaceDevice.current().play(.failure)
   }
 
   func openSession(deviceId: String, sessionId: String, focusId: String? = nil) {
@@ -1098,9 +1114,11 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     ])
   }
 
-  private func sendCommand(_ payload: [String: Any]) {
-    guard WCSession.isSupported(), WCSession.default.isReachable else { return }
+  @discardableResult
+  private func sendCommand(_ payload: [String: Any]) -> Bool {
+    guard WCSession.isSupported(), WCSession.default.isReachable else { return false }
     WCSession.default.sendMessage(payload, replyHandler: nil, errorHandler: nil)
+    return true
   }
 
   private func syncState(_ actions: [CindyWatchSessionAction]) {
@@ -1271,10 +1289,11 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
       }
     case "session_created":
       isCreatingSession = false
+      pendingCreateRequestId = nil
       if (payload["ok"] as? Bool) == true, let row = payload["session"] as? [String: Any],
          let item = Self.parseSessionItem(row) {
         sessions = [item] + sessions.filter { $0.id != item.id }
-        openSession(deviceId: item.deviceId, sessionId: item.id)
+        showSession(item)
         WKInterfaceDevice.current().play(.success)
         publishComplicationSnapshot()
       } else {

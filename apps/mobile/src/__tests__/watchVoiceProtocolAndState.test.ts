@@ -1,5 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { WatchAudioChunker } from '@/watch-voice/audioChunker';
 import {
@@ -517,6 +519,44 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
         entitlements: { 'com.apple.security.application-groups': ['group.com.xd.cindy'] },
       },
     ]);
+  });
+
+  it('embeds the complication extension in the watch app instead of the iPhone app', () => {
+    const xcode = require('xcode');
+    const withWatch = require(resolve(process.cwd(), 'plugins/with-watch-voice.js'));
+    const project = xcode.project('unused.pbxproj');
+    project.hash = { project: { rootObject: 'ROOT', objects: {
+      PBXProject: { ROOT: { isa: 'PBXProject', targets: [{ value: 'APP', comment: 'App' }], mainGroup: 'GROUP', attributes: {} } },
+      PBXNativeTarget: { APP: { isa: 'PBXNativeTarget', name: 'App', buildPhases: [], dependencies: [], buildConfigurationList: 'CONFIG' } },
+      PBXGroup: { GROUP: { isa: 'PBXGroup', children: [], sourceTree: '"<group>"' } },
+      PBXFileReference: {}, PBXBuildFile: {},
+      XCConfigurationList: { CONFIG: { buildConfigurations: [{ value: 'DEBUG', comment: 'Debug' }] } },
+      XCBuildConfiguration: { DEBUG: { isa: 'XCBuildConfiguration', name: 'Debug', buildSettings: {} } },
+    } } };
+    const root = mkdtempSync(join(tmpdir(), 'cindy-watch-plugin-'));
+    try {
+      const config = { version: '1.0.0', ios: { bundleIdentifier: 'com.xd.cindy', buildNumber: '1' } };
+      withWatch.configureWatchProject(project, config, root, process.cwd());
+      withWatch.configureWatchProject(project, config, root, process.cwd());
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+    const { objects } = project.hash.project;
+    const targetId = (name: string) => Object.keys(objects.PBXNativeTarget)
+      .find((key) => !key.endsWith('_comment') && objects.PBXNativeTarget[key].name.replaceAll('"', '') === name)!;
+    const dependencies = (id: string) => objects.PBXNativeTarget[id].dependencies
+      .map((entry: { value: string }) => objects.PBXTargetDependency[entry.value].target);
+    const embedded = (id: string) => objects.PBXNativeTarget[id].buildPhases
+      .flatMap((entry: { value: string }) => objects.PBXCopyFilesBuildPhase?.[entry.value]?.files ?? [])
+      .map((file: { comment: string }) => file.comment);
+    const watch = targetId('CindyWatch');
+    const widgets = targetId('CindyWatchWidgets');
+
+    expect(objects.PBXNativeTarget[widgets].productType).toBe('"com.apple.product-type.app-extension"');
+    expect(dependencies('APP')).toEqual([watch]);
+    expect(dependencies(watch)).toEqual([widgets]);
+    expect(embedded(watch).join()).toContain('CindyWatchWidgets.appex');
+    expect(embedded('APP').join()).not.toContain('CindyWatchWidgets');
   });
 
   it('validates V2 commands/events, pauses with one-tap Resume on non-resumable audio interruption, clamps Digital Crown volume, and guards approvals', () => {
