@@ -30,7 +30,8 @@ const paths = vi.hoisted(() => ({ file: '', owner: 'owner-1' as string | null })
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
-vi.mock('../../ownerContext.js', () => ({
+vi.mock(import('../../ownerContext.js'), async original => ({
+  ...await original(),
   activeDataOwnerId: () => paths.owner,
   ownerScopedPath: () => paths.file,
 }));
