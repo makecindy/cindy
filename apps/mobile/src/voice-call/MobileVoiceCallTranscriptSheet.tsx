@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import {
   Modal,
   Platform,
@@ -12,6 +12,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Hand, Mic, MicOff, PhoneOff, RefreshCw, SlidersHorizontal, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
+import { GeometryContext } from '@/platform/geometryContext';
+import { windowDivision } from '@/platform/windowGeometry';
 import { formatVoiceRecordingTime } from '@/session/sessionDurationFormat';
 import {
   fontWeight,
@@ -58,6 +60,11 @@ function MobileVoiceCallTranscriptSheetContent({
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
+  const geometry = useContext(GeometryContext);
+  const split = geometry && Platform.OS === 'android' ? windowDivision(geometry) : null;
+  const pane = split?.axis === 'vertical'
+    ? (split.first.width > split.second.width ? split.first : split.second)
+    : null;
   const { target, snapshot, transcriptOpen, startedAtMs } = useMobileVoiceCallState();
   const scrollRef = useRef<ScrollViewInstance>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -138,7 +145,11 @@ function MobileVoiceCallTranscriptSheetContent({
       }
       onRequestClose={() => mobileVoiceCallStore.closeTranscript()}
     >
-      <View style={[styles.root, { paddingTop: spacing.md, paddingBottom: Math.max(insets.bottom, spacing.lg) }]}>
+      <View style={[
+        styles.root,
+        { paddingTop: spacing.md, paddingBottom: Math.max(insets.bottom, spacing.lg) },
+        geometry && pane && { paddingLeft: pane.x, paddingRight: geometry.width - pane.x - pane.width },
+      ]}>
         <View style={styles.grabber} />
         <View style={styles.header}>
           <View style={styles.headerTitleGroup}>
