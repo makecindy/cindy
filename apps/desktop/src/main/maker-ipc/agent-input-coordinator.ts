@@ -1,5 +1,6 @@
 import { cancelSessionUsageWait, editQueueText, finalizeQueueContent, hasQueuedCompactBarrier, nextSessionClearBoundary, toggleQueueLock, updateInteractionLock } from './sessionControlCore.js';
 import { bindRemoteRunResume, type RemoteRunResumePin } from '../remote-agent/controller/readRecovery';
+import { isSteerDeliveryUncertainError } from './steerDeliveryCore.js';
 import { compactDispatchReceipt, compactDispatchException, isSessionRunningError } from './compactDispatchReceiptCore.js';
 import type { SharedLiveQuotaRejection } from '../remote-agent/controller/proxyHandle.js';
 import { handOffSendToSessionLock } from './sendToSessionLock.js';
@@ -1032,11 +1033,6 @@ function isNoActiveTurnError(err: unknown): boolean {
 function isStaleTurnError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   return /\[STALE_TURN\]/i.test(msg);
-}
-
-function isSteerDeliveryUncertainError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  return /did not acknowledge within|delivery uncertain/i.test(msg);
 }
 
 function errorMessage(err: unknown): string {

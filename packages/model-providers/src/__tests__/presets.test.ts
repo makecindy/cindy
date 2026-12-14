@@ -524,6 +524,33 @@ describe('parseCatalog presets 容错', () => {
 });
 
 describe('OpenCode bundled recommendations', () => {
+  it.each(['claude-code', 'codex', 'pi'] as const)(
+    'offers GPT-6.3 Astra on Zen Responses for %s',
+    (agent) => {
+      const catalog = mergeWithBundled(minimalCatalog({ modelRegistry: BUNDLED_CATALOG.modelRegistry }));
+      const zen = catalog.presets!.find(preset => preset.id === 'opencode')!;
+      const go = catalog.presets!.find(preset => preset.id === 'opencode-go')!;
+      const runtime = zen.runtimes[agent]!;
+      const id = 'gpt-6.3-astra';
+      const route = {
+        baseUrl: 'https://opencode.ai/inference/openai/v1',
+        wireProtocol: 'openai-responses',
+      };
+      expect(runtime.models.find(model => model.id === id)).toMatchObject({
+        defaultEnabled: false, contextWindow: 1_050_000, maxOutputTokens: 128_000,
+        supportsImageInput: true, api: 'openai-responses', route,
+      });
+      expect(go.runtimes[agent]?.models.some(model => model.id === id)).toBe(false);
+      const provider = buildUserProvider({
+        id: 'fixture', name: 'Fixture',
+        runtimes: { [agent]: { ...runtime, catalogPresetId: zen.id, models: [{ id, name: id }] } },
+      }, { presets: catalog.presets, modelRegistry: catalog.modelRegistry });
+      expect(provider.models[agent]?.find(model => model.id === id)).toMatchObject({
+        api: 'openai-responses', route,
+      });
+    },
+  );
+
   it.each([
     ['opencode', 'https://opencode.ai/inference/openai/v1'],
     ['opencode-go', 'https://opencode.ai/inference/go/openai/v1'],
