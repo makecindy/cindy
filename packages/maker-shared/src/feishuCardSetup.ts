@@ -37,6 +37,12 @@ export class ScheduledFeishuGroupPermissionError extends Error {
   }
 }
 
+export class RepeatedScheduledFeishuPermissionError extends Error {
+  constructor(error: PersonalFeishuCardPermissionError | ScheduledFeishuGroupPermissionError) {
+    super(error.message);
+  }
+}
+
 export const FEISHU_PERSONAL_IMPORT_SCOPES = [
   'im:message.p2p_msg:readonly',
   'im:message.group_at_msg:readonly',
