@@ -21,7 +21,8 @@ import { publishSharingVault, readSharingVault } from '../../../desktop/src/main
 import { createDeviceLinkSettingsStore } from '../../../desktop/src/main/device-link/settings-store.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
-import { createSharedTaskJournal } from '../../../desktop/src/main/localDb/sharedTasks.js';
+import { PREPARE_SHARED_TASKS_FOR_SESSION_SQL } from '../../../desktop/src/main/localDb/sharedTaskClosureSql.js';
+import { createSharedTaskJournal, reconcileSharedTaskClosure } from '../../../desktop/src/main/localDb/sharedTasks.js';
 import { createServerApiClient } from '../../../desktop/src/main/serverApiClient.js';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { decryptOsCryptPayload, encryptOsCryptPayload } from '../credentials/oscrypt.mjs';
@@ -138,7 +139,7 @@ async function fixture(t: TestContext) {
     return createHostSharedTaskApi(profile, owner, deviceId, credentials, r.network, r.admission.assertCurrent);
   };
   assert.ok(lock.tryAcquire());
-  return { ports, selection, lock, lease, server, state, snapshot, journal, file, receipt, links, api, open: () => createSharedTaskResources(ports) };
+  return { ports, selection, lock, lease, server, state, snapshot, journal, file, receipt, links, api, sql, open: () => createSharedTaskResources(ports) };
 }
 
 test('both encrypted vaults round trip through signed requests and the original journal', async t => {
@@ -320,3 +321,59 @@ test('discards a late WebSocket after losing the lock', async t => {
   assert.equal(sockets.length, 1);
   assert.notEqual(sockets[0].readyState, WebSocket.OPEN);
 });
+
+async function crashedClose(t: TestContext) {
+  const f = await fixture(t);
+  f.sql.prepare(PREPARE_SHARED_TASKS_FOR_SESSION_SQL).run(7, 'session');
+  const pendingCloses = () => f.sql.prepare("SELECT id FROM shared_task_events WHERE kind='local-close' AND revision=0 AND terminal=0")
+    .all() as { id: number }[];
+  assert.equal(pendingCloses().length, 1);
+  const [latest] = await f.journal.latest();
+  assert.deepEqual([latest.terminal, latest.snapshot], [false, null]);
+  const recover = () => reconcileSharedTaskClosure(f.sql, { sessionId: 'session', marker: 7, rowIds: pendingCloses().map(r => r.id) }, () => {});
+  return { ...f, recover };
+}
+
+for (const status of ['deleted', 'active'] as const) {
+  test('a pending local-close left by a crash with its own authority is captured and recovers as ' + status, async t => {
+    const f = await crashedClose(t);
+    await f.open();
+    f.sql.prepare('UPDATE sessions SET status=? WHERE id=?').run(status, 'session');
+    assert.equal(f.recover(), status === 'deleted' ? 'closed' : 'active');
+    assert.equal((await f.journal.latest())[0].terminal, status === 'deleted');
+    if (status === 'deleted') f.links.length = 0;
+    await f.open();
+  });
+}
+
+test('invitations for a pending close are checked against its prior authority; other tasks are unaffected', async t => {
+  const f = await fixture(t);
+  f.selection.allowLegacy = true;
+  assert.ok(await f.journal.recordAuthority({ ...f.snapshot, sharedTaskId: 'legacy' }));
+  f.sql.prepare(PREPARE_SHARED_TASKS_FOR_SESSION_SQL).run(7, 'session');
+  assert.ok((await f.journal.latest()).every(row => !row.terminal && row.snapshot === null));
+  f.links.push(buildAgentNetSharingInvitation({ ...f.receipt, resourceId: 'joined', hostDeviceId: 'phone' }, f.selection.serverRoot));
+  await f.open();
+  f.links.push(buildAgentNetSharingInvitation({ ...f.receipt, resourceId: 'legacy', hostDeviceId: 'phone' }, f.selection.serverRoot));
+  await assert.rejects(f.open(), /invitation mismatch/);
+  assert.equal(f.state.members, 1);
+});
+
+const insert = "INSERT INTO shared_task_events (shared_task_id, session_id, revision, kind, terminal, snapshot, recorded_at) VALUES (?,?,?,?,0,?,1)";
+for (const [name, rows] of [
+  ['an orphan pending local-close', [['orphan', 'session', 0, 'local-close', null]]],
+  ['a pending close whose authority is another account', [['foreign', 'session', 1, 'authority', 'eve'], ['foreign', 'session', 0, 'local-close', null]]],
+  ['a pending close whose authority is another device', [['foreign', 'session', 1, 'authority', 'laptop'], ['foreign', 'session', 0, 'local-close', null]]],
+  ['a non-terminal authority row without a snapshot', [['share', 'session', 9, 'authority', null]]],
+] as const) {
+  test('refuses ' + name, async t => {
+    const f = await fixture(t);
+    for (const [task, session, revision, kind, who] of rows) {
+      const snapshot = who && JSON.stringify({ ...f.snapshot, sharedTaskId: task, revision,
+        ...(who === 'eve' ? { ownerAccountId: who } : { hostDeviceId: who }) });
+      f.sql.prepare(insert).run(task, session, revision, kind, snapshot);
+    }
+    await assert.rejects(f.open(), /journal mismatch/);
+    assert.equal(f.state.members, 0);
+  });
+}

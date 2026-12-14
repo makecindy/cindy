@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { parseAgentNetSharingInvitation } from '@cindy/agent-net';
 import { delegationRequestPolicyValid, type DelegationRequest } from '@cindy/agent-net-protocol';
-import { parseSharedTaskInvitation } from '@cindy/device-link';
+import { parseSharedTaskInvitation, parseSharedTaskSnapshot, type SharedTaskSnapshot } from '@cindy/device-link';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import type { AgentNetSharingRoute } from '../../../desktop/src/main/device-link/agentNetSharing.js';
 import { readSharingVault, sharingVaultFiles, validSharingRoute } from '../../../desktop/src/main/device-link/agentNetSharingVaultCore.js';
@@ -66,16 +66,30 @@ export async function createSharedTaskResources(input: SharedTaskResourcePorts) 
     check();
     const rows = await journal.latest();
     check();
-    for (const { sharedTaskId, terminal, snapshot } of rows) {
+    const closures = await db.query<{ task: string; session: string; snapshot: string | null }>(`
+      SELECT p.shared_task_id AS task, p.session_id AS session, (SELECT a.snapshot FROM shared_task_events a WHERE a.shared_task_id=p.shared_task_id
+        AND a.session_id=p.session_id AND a.snapshot IS NOT NULL ORDER BY a.id DESC LIMIT 1) AS snapshot
+      FROM shared_task_events p WHERE p.kind='local-close' AND p.revision=0 AND p.terminal=0`);
+    check();
+    const prior = new Map<string, SharedTaskSnapshot>();
+    for (const c of closures) {
+      const snapshot = c.snapshot && parseSharedTaskSnapshot(JSON.parse(c.snapshot));
+      if (!snapshot || snapshot.ownerAccountId !== owner || snapshot.hostDeviceId !== deviceId) throw Error('SharedTask journal mismatch');
+      prior.set(c.task + '\0' + c.session, snapshot);
+    }
+    const authorities = new Map<string, SharedTaskSnapshot>();
+    for (const { sharedTaskId, sessionId, terminal, snapshot: own } of rows) {
       if (terminal) continue;
+      const snapshot = own ?? prior.get(sharedTaskId + '\0' + sessionId);
       const r = routes.get(sharedTaskId);
       if (!snapshot || snapshot.status !== 'active' || snapshot.ownerAccountId !== owner || snapshot.hostDeviceId !== deviceId ||
           (r ? r.retired || r.memberId || r.guest || r.hostDeviceId !== deviceId : !allowLegacy))
         throw Error('SharedTask journal mismatch');
+      authorities.set(sharedTaskId, snapshot);
     }
-    return rows;
+    return { rows, authorities };
   }
-  function pending(rows: SharedTaskJournalEntry[]) {
+  function pending({ rows, authorities }: { rows: SharedTaskJournalEntry[]; authorities: Map<string, SharedTaskSnapshot> }) {
     check();
     const links = [...invitations()];
     for (const link of links) {
@@ -87,7 +101,7 @@ export async function createSharedTaskResources(input: SharedTaskResourcePorts) 
       const { receipt: v, server } = encrypted;
       const route = routes.get(v.resourceId);
       const row = rows.find(entry => entry.sharedTaskId === v.resourceId);
-      if (row?.terminal || (row && row.snapshot?.hostDeviceId !== v.hostDeviceId) ||
+      if (row?.terminal || (row && authorities.get(row.sharedTaskId)?.hostDeviceId !== v.hostDeviceId) ||
           (v.hostDeviceId === deviceId && (!route || !row)) ||
           (route && (route.retired || route.server !== server || route.v !== v.v || route.hostDeviceId !== v.hostDeviceId ||
             route.region !== v.region || route.networkId !== v.networkId || route.rootPublicKey !== v.rootPublicKey)))
@@ -98,8 +112,9 @@ export async function createSharedTaskResources(input: SharedTaskResourcePorts) 
   const original = await readLedger();
   const links = pending(original);
   const network = await prefetch(origins);
-  const rows = await readLedger();
-  if (JSON.stringify(rows) !== JSON.stringify(original) || JSON.stringify(pending(rows)) !== JSON.stringify(links))
+  const ledger = await readLedger();
+  if (JSON.stringify([ledger.rows, [...ledger.authorities]]) !== JSON.stringify([original.rows, [...original.authorities]]) ||
+      JSON.stringify(pending(ledger)) !== JSON.stringify(links))
     throw Error('SharedTask handover changed');
   for (const [file, bytes] of files) {
     if (sharingVaultFiles.read(profile, file) !== bytes) throw Error('SharedTask vault changed');
