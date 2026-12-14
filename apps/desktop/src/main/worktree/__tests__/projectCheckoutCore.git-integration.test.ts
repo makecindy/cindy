@@ -49,10 +49,14 @@ const failure = vi.hoisted(() => ({
   onAdd: null as ((args: readonly string[], cwd: string) => void) | null,
   onRemove: null as ((args: readonly string[], cwd: string) => void) | null,
   onWithdrawBranch: null as ((args: readonly string[], cwd: string) => void) | null,
+  hideHookCommand: false,
 }));
 vi.mock('../gitExec', async (load) => {
   const actual = await load<typeof import('../gitExec')>();
   return { ...actual, gitExec: (...args: Parameters<typeof actual.gitExec>) => {
+    if (failure.hideHookCommand && args[0][0] === '--list-cmds=builtins') {
+      return Promise.resolve({ stdout: 'checkout\n', stderr: '' });
+    }
     if (args[0].includes('worktree') && args[0].includes('add')) failure.onAdd?.(args[0], args[1] ?? '');
     if (args[0].includes('worktree') && args[0].includes('remove')) failure.onRemove?.(args[0], args[1] ?? '');
     if (args[0][0] === 'update-ref' && args[0][1] === '-d' && args[0][2]?.startsWith('refs/heads/')) {
@@ -580,14 +584,14 @@ async function withOwnedWorkerReceiver<T>(
   }
 }
 
-it('gives remote Workers the normal checkout hook, and keeps failed checkouts out of READY', async () => {
+it('reports a cleaned-up remote checkout hook failure without READY and accepts a new attempt with the same label', async () => {
   const source = await reserve();
   const hook = path.join(source.repo, '.git', 'hooks', 'post-checkout');
   const hookLog = path.join(source.repo, 'hook.log');
   const configScript = await fs.mkdtemp(path.join(root, 'hook-'));
   const script = path.join(configScript, 'hook.cjs');
   const writeHook = async (exitCode: number) => {
-    await fs.writeFile(script, `require('node:fs').appendFileSync(${JSON.stringify(hookLog)}, 'checkout\\n'); process.exit(${exitCode});`);
+    await fs.writeFile(script, `require('node:fs').appendFileSync(${JSON.stringify(hookLog)}, 'checkout\\n'); if (${exitCode}) process.stderr.write('hook-private-output'); process.exit(${exitCode});`);
     const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
     const shell = ['', 'bin', 'sh'].join('/');
     await fs.writeFile(hook, `#!${shell}\nexec ${quote(process.execPath)} ${quote(script)}\n`, { mode: 0o755 });
@@ -608,18 +612,59 @@ it('gives remote Workers the normal checkout hook, and keeps failed checkouts ou
 
     const worktrees = git(source.repo, 'worktree', 'list', '--porcelain');
     const branches = git(source.repo, 'branch', '--list');
-    await writeHook(1);
+    await writeHook(17);
     const failed = { ...open, sessionId: 'remote-hook-fails', workerId: 'worker-second' };
-    await expect(receive(failed)).rejects.toThrow(/Worker checkout failed/);
+    const failedReceipt = await receive(failed);
+    expect(failedReceipt).toMatchObject({ state: 'abandoned', creationFailure: expect.stringContaining('post-checkout 钩子执行失败（退出码 17）') });
+    expect(JSON.stringify(failedReceipt)).not.toContain('hook-private-output');
     const { sessionId, teamId, leadSessionId, workerId } = failed;
-    await expect(receive({ action: 'status', sessionId, teamId, leadSessionId, workerId }))
-      .resolves.toMatchObject({ state: 'pending', sessionId });
+    await expect(receive({ action: 'status', sessionId, teamId, leadSessionId, workerId })).resolves.toEqual(failedReceipt);
     expect(sqlite.prepare('SELECT id FROM sessions WHERE id=?').get(sessionId)).toBeUndefined();
     expect(getForRead(sessionId)).toBeFalsy();
     expect(git(source.repo, 'worktree', 'list', '--porcelain')).toBe(worktrees);
     expect(git(source.repo, 'branch', '--list')).toBe(branches);
+
+    const retained = { ...open, sessionId: 'remote-hook-kept', workerId: 'worker-kept' };
+    failure.onRemove = () => { throw new Error('fixture refused worktree removal'); };
+    try {
+      await expect(receive(retained)).rejects.toThrow(/post-checkout 钩子执行失败（退出码 17）/);
+      await expect(receive({ action: 'status', sessionId: retained.sessionId, teamId, leadSessionId, workerId: retained.workerId }))
+        .resolves.toMatchObject({ state: 'pending' });
+      expect(sqlite.prepare('SELECT id FROM sessions WHERE id=?').get(retained.sessionId)).toBeUndefined();
+      expect(getForRead(retained.sessionId)).toBeDefined();
+    } finally {
+      failure.onRemove = null;
+    }
+    await writeHook(0);
+    await expect(receive(failed)).resolves.toEqual(failedReceipt);
+    expect(sqlite.prepare('SELECT id FROM sessions WHERE id=?').get(sessionId)).toBeUndefined();
+    failure.hideHookCommand = true;
+    try {
+      await expect(receive({ ...open, sessionId: 'remote-hook-retry', workerId: 'worker-third' }))
+        .resolves.toMatchObject({ state: 'ready' });
+      expect((await fs.readFile(hookLog, 'utf8')).trim().split('\n')).toHaveLength(5);
+    } finally {
+      failure.hideHookCommand = false;
+    }
   });
 }, 30_000);
+
+it('confirms that a missing remote source branch did not open a Worker or create a checkout', async () => {
+  const source = await reserve();
+  await withOwnedWorkerReceiver(async (receive, sqlite) => {
+    const request: OpenOwnedWorker = {
+      sessionId: 'remote-missing-source', workerId: 'worker-missing-source', teamId: 'team', leadSessionId: 'lead',
+      action: 'open', agentKind: 'codex', permissionMode: 'auto', workingDir: source.repo, sourceRef: 'missing-branch',
+      title: 'Worker', lead: { leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'dev' },
+    };
+    const worktrees = git(source.repo, 'worktree', 'list', '--porcelain');
+    await expect(receive(request)).resolves.toMatchObject({
+      state: 'abandoned', creationFailure: expect.stringContaining('源分支或提交不存在'),
+    });
+    expect(sqlite.prepare('SELECT id FROM sessions WHERE id=?').get(request.sessionId)).toBeUndefined();
+    expect(git(source.repo, 'worktree', 'list', '--porcelain')).toBe(worktrees);
+  });
+});
 
 it('rechecks the project identity after waiting for the Worker lock', async () => {
   const original = await reserve();

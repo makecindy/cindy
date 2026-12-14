@@ -81,6 +81,7 @@ try {
 - 设备能力 `maker:orca:remote-worker:caps` 追加可选 `ownedWorktree: 1`。目前只由 Desktop 执行端声明。新 Lead 仅向声明能力的目标发送 `maker:orca:remote-worker:worktree:v1`，不会退回普通 open、本机创建或其他设备。旧执行端在写入前拒绝新通道，Node Host 明确返回不支持。旧 Lead 与新端继续使用原 open、archive 和 release 载荷。
 - 新通道通过同账号远程控制调用，`open` 必须指定执行电脑上已授权的项目。四个动作 `open`、`status`、`archive`、`abandon` 都按 Lead 会话、团队、Worker 与目标会话四个 ID 关联。只有 `status` 是只读并可重试的设备请求；写请求结果未知时保留原 ID，禁止换 ID 或回退旧通道。确认完整检出、任务绑定和启动后才返回 `ready`。归档结算后保留普通任务的恢复入口。
 - 本机 Host 的执行设备列表、合同指纹、移动端和中转帧保持原协议。新旧版本组合验证时，尤其覆盖「能力探测成功后连接改接到旧端」，并核实旧端零工作树、零任务写入。
+- 执行电脑确认创建失败且没有遗留检出、分支或会话时，保存终态，并在原有 `abandoned` 结果追加可选的 `creationFailure`。同一编号重放返回相同失败。新 Lead 核对四个编号后释放待创建占位。旧 Lead 忽略附加字段，仍可用原编号归档来确认已清理。缺失回执或清理未确认时继续保留原编号。
 
 ## 消息来源定位
 

@@ -109,6 +109,7 @@ import type {
 function classifyAny(err: unknown): ClassifyInput {
   if (err instanceof GitExecError) {
     return {
+      gitArgs: err.args,
       stderr: err.stderr,
       exitCode: err.exitCode,
       cause: err.cause ?? err,
@@ -619,8 +620,9 @@ async function hasInheritedSparseCheckout(
 
 const BACKGROUND_CHECKOUT_EXCLUDES = ['.claude', '.sivi'] as const;
 
-function checkoutPaths(worktreePath: string, paths: readonly string[], options: GitExecOpts) {
-  return gitExec(['checkout', '--no-recurse-submodules', 'HEAD', '--', ...paths], worktreePath, {
+function checkoutPaths(worktreePath: string, paths: readonly string[], options: GitExecOpts, skipHook = false) {
+  const checkout = ['checkout', '--no-recurse-submodules', 'HEAD', '--', ...paths];
+  return gitExec(skipHook ? ['-c', 'core.hooksPath=.git', ...checkout] : checkout, worktreePath, {
     ...options,
     enableLongPaths: true,
   });
@@ -630,11 +632,14 @@ async function checkoutRemainingPaths(
   worktreePath: string,
   options: GitExecOpts,
   stage?: { checkedOut: readonly string[] | null; selectiveCheckoutError?: unknown },
+  runHookSeparately = false,
 ): Promise<void> {
   const excludes = stage ? BACKGROUND_CHECKOUT_EXCLUDES : [];
   const paths = ['.', ...excludes.map(name => `:(exclude)${name}`)];
+  const splitHook = runHookSeparately
+    && (await gitExec(['--list-cmds=builtins'], worktreePath, options)).stdout.split(/\r?\n/).includes('hook');
   try {
-    await checkoutPaths(worktreePath, paths, options);
+    await checkoutPaths(worktreePath, paths, options, splitHook);
   } catch (error) {
     if (!(error instanceof GitExecError) || error.exitCode !== 1 || error.aborted || error.timedOut
       || error.cleanupUnconfirmed) throw error;
@@ -648,6 +653,12 @@ async function checkoutRemainingPaths(
     const checkedOut = excludes.filter(name => stage?.checkedOut?.includes(name));
     if (stdout !== checkedOut.map(name => name + '\0').join('')) throw error;
     if (stdout.length === 0) await gitExec(['update-index', '--force-write-index'], worktreePath, options);
+    return;
+  }
+  if (splitHook) {
+    const { stdout } = await gitExec(['rev-parse', '--verify', 'HEAD'], worktreePath, options);
+    const head = stdout.trim();
+    await gitExec(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, '0'], worktreePath, options);
   }
 }
 
@@ -973,20 +984,26 @@ async function settleFailedCreate(
   failure: Extract<CreateWorktreeResp, { ok: false }>,
   rolledBack: boolean,
   assertWriteAllowed?: () => void,
+  onRollbackConfirmed?: () => void,
 ): Promise<CreateWorktreeResp> {
   const receipt = snap.pendingReceipt;
   if (!receipt) return failure;
   const isPending = () => store.getForRead(receipt.sessionId)?.generation === receipt.generation;
   if (!isPending()) return failure;
   try {
-    const cleared = rolledBack && await withWorktreeResourceLock(receipt.path, async () => {
-      if (!(await isWorktreeDirectoryAbsentOnDisk(receipt.path)) || !(await withdrawCreatedBranch(receipt.branch))) {
+    const cleared = rolledBack && !snap.checkoutCleanupUnconfirmed && await withWorktreeResourceLock(receipt.path, async () => {
+      if (!(await isWorktreeDirectoryAbsentOnDisk(receipt.path))
+        || await isRegisteredWorktreePath(receipt.branch.baseRepo, receipt.path)
+        || !(await withdrawCreatedBranch(receipt.branch))) {
         return false;
       }
       await store.del(receipt.sessionId, receipt, undefined, assertWriteAllowed);
       return !isPending();
     }, undefined, assertWriteAllowed);
-    if (cleared) return failure;
+    if (cleared) {
+      onRollbackConfirmed?.();
+      return failure;
+    }
   } catch (error) {
     log.warn(
       `[worktree:create] kept the pending receipt for ${receipt.path}:`,
@@ -1356,6 +1373,7 @@ export interface CreateWorktreeOptions {
   assertCurrent?: () => void;
   signal?: AbortSignal;
   onStageChange?: (stage: 'queued' | 'creating') => void;
+  onRollbackConfirmed?: () => void;
   onProgress?: (progress: MultiboxProgressUpdate) => void;
 }
 
@@ -1875,7 +1893,7 @@ async function createWorktreeInner(
                 snap.checkoutIncomplete = false;
                 await gitExec(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, '0'], worktreePath, gitOptions);
               } else {
-                await checkoutRemainingPaths(worktreePath, gitOptions);
+                await checkoutRemainingPaths(worktreePath, gitOptions, undefined, scopedReceipt);
                 snap.checkoutIncomplete = false;
               }
             }, signal));
@@ -2032,7 +2050,7 @@ async function createWorktreeInner(
       releaseRepoQueue();
       const rolledBack = await rollbackPartialCreate(snap, assertWriteAllowed);
       if (snap.pendingReceipt) {
-        return await settleFailedCreate(snap, resp, rolledBack, assertWriteAllowed);
+        return await settleFailedCreate(snap, resp, rolledBack, assertWriteAllowed, options?.onRollbackConfirmed);
       }
       await restoreReleasedReservation(snap, rolledBack, assertWriteAllowed);
       return resp;
@@ -2053,7 +2071,7 @@ async function createWorktreeInner(
     const rolledBack = await rollbackPartialCreate(snap, assertWriteAllowed);
     const failure = await settleFailedCreate(
       snap, { ok: false, error: classifyError(classifyAny(err)) },
-      rolledBack, assertWriteAllowed,
+      rolledBack, assertWriteAllowed, options?.onRollbackConfirmed,
     );
     await restoreReleasedReservation(snap, rolledBack, assertWriteAllowed);
     if (!(assertWriteAllowed ? store.getForRead(req.sessionId) : store.get(req.sessionId))) {

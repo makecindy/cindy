@@ -35,12 +35,15 @@ export interface OwnedWorkerCheckout {
 }
 
 type Ready = Extract<OrcaRemoteWorkerWorktreeResult, { state: 'ready' }>;
+type CreationFailure = { failure: string };
+const maxCreationFailureLength = 240;
 type TargetLink = OrcaRemoteWorkerWorktreeIdentity & { controllerId: string };
 export type TargetOwnedWorker = TargetLink & {
   signature?: string;
   project?: OwnedWorkerProject;
   checkout?: OwnedWorkerCheckout;
   ready?: Ready;
+  creationFailure?: string;
   phase: 'opening' | 'ready' | 'archiving' | 'archived' | 'abandoned';
 };
 
@@ -132,6 +135,13 @@ export function isOwnedWorkerReply(raw: unknown, expected: OrcaRemoteWorkerWorkt
     && raw.workerId === expected.workerId && raw.teamId === expected.teamId;
 }
 
+export function readOwnedWorkerCreationFailure(raw: unknown, expected: OrcaRemoteWorkerWorktreeIdentity): string | undefined {
+  if (!isOwnedWorkerReply(raw, expected) || raw.state !== 'abandoned') return;
+  const reason = raw.creationFailure;
+  return typeof reason === 'string' && reason.trim() && reason.length <= maxCreationFailureLength &&
+    !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(reason) ? reason : undefined;
+}
+
 export function parseOwnedWorkerReady(raw: unknown, expected: OrcaRemoteWorkerWorktreeIdentity): Ready | null {
   if (!isOwnedWorkerReply(raw, expected) || raw.state !== 'ready' || !record(raw.worker)) return null;
   const { branch, generation, worker } = raw;
@@ -147,9 +157,9 @@ interface TargetWorktreePorts {
   assertAccess(): void;
   admitWrite(): () => void;
   withSessionLock<T>(id: string, work: () => Promise<T>): Promise<T>;
-  prepare(request: OpenOwnedWorker, existing: OwnedWorkerProject | undefined, check: () => void): Promise<OwnedWorkerProject>;
+  prepare(request: OpenOwnedWorker, existing: OwnedWorkerProject | undefined, check: () => void): Promise<OwnedWorkerProject | CreationFailure>;
   inspect(entry: TargetOwnedWorker): Promise<'none' | 'checkout' | 'bound' | 'unavailable' | 'terminal' | 'changed'>;
-  create(entry: TargetOwnedWorker, project: OwnedWorkerProject, check: () => void): Promise<OwnedWorkerCheckout>;
+  create(entry: TargetOwnedWorker, project: OwnedWorkerProject, check: () => void): Promise<OwnedWorkerCheckout | CreationFailure>;
   start(entry: TargetOwnedWorker, request: OpenOwnedWorker, check: () => void): Promise<OrcaRemoteWorkerOpenResult>;
   settle(entry: TargetOwnedWorker, action: 'archive' | 'abandon', check: () => void): Promise<'settled' | 'pending' | 'identity-unconfirmed'>;
 }
@@ -170,7 +180,9 @@ export function createOwnedWorkerReceiver(ports: TargetWorktreePorts) {
       check();
       let entry = ports.ledger.read().target[identity.sessionId];
       if (entry && (!sameOwnedWorker(entry, identity) || entry.controllerId !== controllerId)) changed();
-      if (entry?.phase === 'archived' || entry?.phase === 'abandoned') return { ...replyIdentity, state: entry.phase };
+      if (entry?.phase === 'archived') return { ...replyIdentity, state: 'archived' };
+      if (entry?.phase === 'abandoned') return { ...replyIdentity, state: 'abandoned',
+        ...(entry.creationFailure ? { creationFailure: entry.creationFailure } : {}) };
       const inspection = entry && (request.action === 'archive' || request.action === 'abandon')
         ? undefined
         : await ports.inspect(entry ?? { ...identity, phase: 'opening' });
@@ -190,13 +202,23 @@ export function createOwnedWorkerReceiver(ports: TargetWorktreePorts) {
         const finish = ports.admitWrite();
         const save = (next: TargetOwnedWorker) =>
           ports.ledger.update(draft => { draft.target[identity.sessionId] = next; }, check);
+        const abandonFailedCreation = (failure: string): OrcaRemoteWorkerWorktreeResult => {
+          const creationFailure = failure.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').slice(0, maxCreationFailureLength);
+          save({ ...(entry ?? identity), signature, phase: 'abandoned', creationFailure });
+          return { ...replyIdentity, state: 'abandoned', creationFailure };
+        };
         try {
           const project = await ports.prepare(request, entry?.project, check);
           check();
+          if ('failure' in project) {
+            if (entry || inspection !== 'none') throw new Error(project.failure);
+            return abandonFailedCreation(project.failure);
+          }
           entry ??= { ...identity, signature, project, phase: 'opening' };
           save(entry);
           const checkout = await ports.create(entry, project, check);
           check();
+          if ('failure' in checkout) return abandonFailedCreation(checkout.failure);
           entry = { ...entry, checkout };
           save(entry);
           const worker = await ports.start(entry, request, check);

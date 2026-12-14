@@ -21,7 +21,7 @@ import { readRecycleRecord } from '../worktree/recycleJournal.js';
 import type { ManagedRecycleOptions } from '../worktree/recycleMaintenanceCore.js';
 import type { WorktreeMeta } from '../worktree/types.js';
 import { withWorktreeRestoreMutation } from '../worktree/restoreLock.js';
-import { resolveWorkerWorktreeSourceSelection } from './orcaWorkerWorktreeCore.js';
+import { resolveWorkerWorktreeSourceSelection, WorkerWorktreeSourceMissing } from './orcaWorkerWorktreeCore.js';
 import { createOwnedWorkerLedger, createOwnedWorkerReceiver, isOwnedWorkerRecoveryKey, ownedWorkerRecoveryKey, type OpenOwnedWorker, type OwnedWorkerCheckoutIdentity, type TargetOwnedWorker } from './orcaRemoteWorkerWorktreeCore.js';
 import type { OpenedSessionRow } from '../localDb/sessionOpening.js';
 
@@ -247,12 +247,19 @@ export function createOwnedWorkerReceiverHandler(ports: {
           throw new Error('[PRECONDITION_FAILED] Worker project changed');
         checkProject = recheck;
         write();
-        const commit = await withWorktreeGitAdmission(write, async () => {
-          const selection = existing?.commit ?? (await resolveWorkerWorktreeSourceSelection(
-            repo, request.sourceRef, undefined, null, baseRepo => { write(); return ports.readPreference(baseRepo); },
-          )).sourceBranch;
-          return (await gitExec(['rev-parse', '--verify', '--end-of-options', `${selection}^{commit}`], repo)).stdout.trim();
-        });
+        let commit: string;
+        try {
+          commit = await withWorktreeGitAdmission(write, async () => {
+            const selection = existing?.commit ?? (await resolveWorkerWorktreeSourceSelection(
+              repo, request.sourceRef, undefined, null, baseRepo => { write(); return ports.readPreference(baseRepo); },
+            )).sourceBranch;
+            return (await gitExec(['rev-parse', '--verify', '--end-of-options', `${selection}^{commit}`], repo)).stdout.trim();
+          });
+        } catch (error) {
+          if (!(error instanceof WorkerWorktreeSourceMissing)) throw error;
+          write();
+          return { failure: '指定的源分支或提交不存在。请核对源分支，或选择其他分支重试。' };
+        }
         write();
         if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit) || (existing && existing.commit !== commit))
           throw new Error('[PRECONDITION_FAILED] Worker source commit changed');
@@ -292,12 +299,22 @@ export function createOwnedWorkerReceiverHandler(ports: {
         if (existing && (existing.sourceBranch !== project.commit || existing.baseRepo !== project.baseRepo ||
             !matchesCheckoutIdentity(existing.path, entry.checkout?.diskIdentity)))
           throw new CheckoutIdentityUnconfirmed();
+        let rollbackConfirmed = false;
         const result = await createWorktree({
           sessionId: entry.sessionId, name: '', baseRepo: project.baseRepo, sourceBranch: project.commit,
           recoveryKey: ownedWorkerRecoveryKey(entry.controllerId, entry),
-        }, { awaitFullCheckout: true, refreshDefaultSource: false, assertWriteAllowed: write, deferDbSync: true });
+        }, { awaitFullCheckout: true, refreshDefaultSource: false, assertWriteAllowed: write, deferDbSync: true,
+          onRollbackConfirmed: () => { rollbackConfirmed = true; } });
         write();
-        if (!result.ok) throw new Error(`[PRECONDITION_FAILED] Worker checkout failed: ${result.error.message}`);
+        if (!result.ok) {
+          const failure = [result.error.message, result.error.hint].filter(Boolean).join('。');
+          if (rollbackConfirmed) {
+            const row = await read(entry.sessionId);
+            write();
+            if (!row && !getForRead(entry.sessionId)) return { failure };
+          }
+          throw new Error(`[PRECONDITION_FAILED] Worker checkout failed: ${failure}`);
+        }
         const meta = result.meta;
         if (!meta.generation || meta.backgroundCheckoutPending || meta.pendingCommit || meta.pendingSessionTransfer) {
           throw new Error('[PRECONDITION_FAILED] Worker checkout did not reach READY');

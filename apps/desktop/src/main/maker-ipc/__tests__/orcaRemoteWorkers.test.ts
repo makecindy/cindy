@@ -2083,6 +2083,60 @@ describe('remote Worker-owned worktrees', () => {
     }
   });
 
+  it('releases the label after a matching checkout failure receipt and can open it again', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-failed-worktree-'));
+    try {
+      const ledger = createOwnedWorkerLedger(path.join(root, 'ledger.json'), () => {});
+      const { workers } = setup({
+        handle: (_id, channel) => channel === 'maker:orca:remote-worker:caps' ? ok({ version: 1, ownedWorktree: 1 }) : undefined,
+        ownedWorktrees: {
+          ledger: () => ledger, captureWrite: () => () => {}, withLeadLock: withSendToSessionLock,
+          invoke: async (_device, request, preSend) => {
+            preSend();
+            if (request.workerId === openInput.workerId) {
+              return ok({ ...request, state: 'abandoned', creationFailure: 'Git post-checkout 钩子执行失败（退出码 17）' });
+            }
+            return ok({ ...request, state: 'ready', branch: 'cindy/owned', generation: 'next',
+              worker: { sessionId: request.sessionId, agentKind: 'codex', model: 'test-model', workingDir: '/checkout' } });
+          },
+        },
+      });
+      const request = { ...openInput, workingDir: '/explicit-project', worktree: {} };
+      await expect(workers.openRemoteWorker(request)).resolves.toMatchObject({
+        ok: false, errorCode: 'WORKTREE_CREATION_FAILED', message: expect.stringContaining('退出码 17'),
+      });
+      expect(store.addRemoteWorker).not.toHaveBeenCalled();
+      await expect(workers.findPendingOwnedWorker(request)).resolves.toBeUndefined();
+      expect(Object.values(ledger.read().lead)).toMatchObject([{ workerId: request.workerId, phase: 'archived' }]);
+      await expect(workers.openRemoteWorker({ ...request, workerId: 'w-retry' })).resolves.toMatchObject({
+        ok: true, worktree: { branch: 'cindy/owned' },
+      });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not release an opening after a checkout failure receipt for a different Worker', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-mismatched-failure-'));
+    try {
+      const ledger = createOwnedWorkerLedger(path.join(root, 'ledger.json'), () => {});
+      const { workers } = setup({
+        handle: (_id, channel) => channel === 'maker:orca:remote-worker:caps' ? ok({ version: 1, ownedWorktree: 1 }) : undefined,
+        ownedWorktrees: {
+          ledger: () => ledger, captureWrite: () => () => {}, withLeadLock: withSendToSessionLock,
+          invoke: async (_device, request) => ok({ ...request, workerId: 'wrong-worker', state: 'abandoned',
+            creationFailure: 'Git post-checkout 钩子执行失败（退出码 17）' }),
+        },
+      });
+      const request = { ...openInput, workingDir: '/explicit-project', worktree: {} };
+      await expect(workers.openRemoteWorker(request)).resolves.toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+      expect(Object.values(ledger.read().lead)).toMatchObject([{ workerId: request.workerId, phase: 'opening' }]);
+      await expect(workers.findPendingOwnedWorker(request)).resolves.toMatchObject({ workerId: request.workerId });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('reattaches a DB-committed Worker even when the target is no longer ready', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-reattach-'));
     try {

@@ -1,4 +1,4 @@
-import { isOwnedWorkerReply, ownedWorkerRequestSignature, parseOwnedWorkerReady, type LeadOwnedWorker, type OwnedWorkerLedger } from './orcaRemoteWorkerWorktreeCore.js';
+import { isOwnedWorkerReply, ownedWorkerRequestSignature, parseOwnedWorkerReady, readOwnedWorkerCreationFailure, type LeadOwnedWorker, type OwnedWorkerLedger } from './orcaRemoteWorkerWorktreeCore.js';
 import { createId } from '@paralleldrive/cuid2';
 import { readInputDeliveryReceipts } from '../localDb/agentInputQueueSnapshots.js';
 import {
@@ -781,6 +781,22 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
                 ports.invoke(device, args[0] as OrcaRemoteWorkerWorktreeRequest, stillOpening), input.deviceId,
                 ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, [request]);
               stillOpening();
+              const creationFailure = readOwnedWorkerCreationFailure(receipt, entry);
+              if (creationFailure) {
+                await ports.withLeadLock(input.leadSessionId, async () => {
+                  stillOpening();
+                  ledger.update(draft => {
+                    const current = draft.lead[entry.sessionId];
+                    if (current?.signature !== entry.signature || current.ready) {
+                      throw new Error('[PRECONDITION_FAILED] Worker worktree registration changed');
+                    }
+                    draft.lead[entry.sessionId] = { ...current, phase: 'archived' };
+                  }, stillOpening);
+                });
+                check();
+                return { ok: false, errorCode: 'WORKTREE_CREATION_FAILED',
+                  message: `远程 Worker 的 worktree 创建失败，已清理。原因：${creationFailure}。可以在修正后用同名重试。` };
+              }
               const ready = parseOwnedWorkerReady(receipt, entry);
               if (!ready) throw new Error(`[DELIVERY_UNKNOWN] Check original Worker ${entry.workerId} before creating again`);
               ownedEntry = { ...entry, ready };

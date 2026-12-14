@@ -22,6 +22,7 @@ type CreateWorkerErrorCode =
   | 'WORKER_LIMIT_HARD_EXCEEDED'
   | 'DUPLICATE_LABEL'
   | 'WORKER_CREATION_IN_PROGRESS'
+  | 'WORKTREE_CREATION_FAILED'
   | 'BUDGET_MODEL_REQUIRES_API_MODE'
   | 'NO_PROVIDER_FOR_AGENT'
   | 'PROVIDER_ROUTE_UNAVAILABLE'
@@ -291,6 +292,7 @@ const DESCRIPTION = [
   '- worker 数量达硬上限 → 返 WORKER_LIMIT_HARD_EXCEEDED (拒绝创建)；payload.user_report 是面向用户的现成句子（含剩余槽位与可行动作），逐字转告，不要只报错误码',
   '- label 与团队里现有的 worker 重复 → 返 DUPLICATE_LABEL（已归档 worker 的名字可以直接重新使用）',
   '- 同 label 的另一个 Worker 正在创建 → 返 WORKER_CREATION_IN_PROGRESS',
+  '- 远程 worktree 创建失败且已清理 → 返 WORKTREE_CREATION_FAILED。告知用户回执原因，修正后可以用同名重试。',
   '- 当前 lead session 不存在或没有 active team → 返 NOT_FOUND',
   '- role / label / model 等参数不合法 → 返 INVALID_PARAMS',
   '- 选了 tier=budget (openai-codex/ 或 codex/ 前缀模型) 但当前 Codex 不在 API key 模式 → 返 BUDGET_MODEL_REQUIRES_API_MODE: 应如实告知用户「该模型需切换到 API key 模式才能使用」, 不要擅自改用官方版顶替 (除非用户明确同意)。',
