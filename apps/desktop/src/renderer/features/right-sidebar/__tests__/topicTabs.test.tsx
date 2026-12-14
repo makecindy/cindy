@@ -577,7 +577,7 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     const [saved] = vi.mocked(tabs.upsert).mock.calls[0]!;
     expect(saved.sessionId).toBe('current');
     const ctx = { sessionId: 'current', tabId, workdir: '', remoteHostId: null,
-      patchState: vi.fn(), onVisibilityChange: () => () => {}, setCloseInterceptor: () => {} };
+      patchState: vi.fn(), onVisibilityChange: () => () => {}, setCloseInterceptor: () => () => {} };
     const panel = (active: boolean) => <UnavailableWorktreeProvider><DmThreadTabBody active={active} ctx={ctx}
       state={hydrateDmThreadTabState(getBucket('current').tabs[0]!.state)} /></UnavailableWorktreeProvider>;
     render(panel(false)).unmount();
