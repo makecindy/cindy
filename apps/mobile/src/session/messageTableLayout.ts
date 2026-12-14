@@ -42,7 +42,7 @@ export function buildMobileMarkdownTableColumnWidths({
   return expandColumnWidthsToAvailableSpace(widths, availableWidth);
 }
 
-function expandColumnWidthsToAvailableSpace(
+export function expandColumnWidthsToAvailableSpace(
   widths: readonly number[],
   availableWidth: number | undefined,
 ): number[] {

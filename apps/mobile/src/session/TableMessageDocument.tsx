@@ -120,8 +120,10 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
     linkActions.current = { contentId, values: new Map() };
   }
   const textDigest = useMemo(() => tableDocumentTextDigest(text), [text]);
-  const content = useMemo(() => buildTableMessageContent(blocks, { width, layout, copyEnabled: codeCopyEnabled, streaming }),
-    [blocks, width, layout, codeCopyEnabled, streaming]);
+  const minWidth = layout.markdownTableCellMinWidth;
+  const content = useMemo(() => buildTableMessageContent(blocks, { minWidth, copyEnabled: codeCopyEnabled, streaming }),
+    [blocks, minWidth, codeCopyEnabled, streaming]);
+  const tableStyles = useMemo(() => content.tableStylesForWidth(width), [content, width]);
   const displayStates = useMemo(() => Object.fromEntries(content.links.map(link => [link.id,
     (linkState?.contentId === contentId ? linkState.values[link.id] : undefined)
       ?? { text: link.text, lit: false, code: link.code }])), [content.links, linkState, contentId]);
@@ -152,8 +154,8 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
   current.current = { mounted, revision, contentId, heightKey, width };
   const isCurrentMount = () => generation.current.mounted && generation.current.value === mountGeneration;
   const documentCss = useMemo(
-    () => tableMessageCss(colors, scale, layout, StyleSheet.hairlineWidth, tableSurface) + content.tableStyles,
-    [colors, scale, layout, tableSurface, content.tableStyles],
+    () => tableMessageCss(colors, scale, layout, StyleSheet.hairlineWidth, tableSurface) + tableStyles,
+    [colors, scale, layout, tableSurface, tableStyles],
   );
   const payload: Document = { revision, html: content.html,
     css: documentCss,

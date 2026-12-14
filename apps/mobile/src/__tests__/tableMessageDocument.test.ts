@@ -11,7 +11,8 @@ import { parseMobileMarkdown } from '@/session/messageMarkdown';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
 import { ReadingScaleContext } from '@/theme/ReadingScaleContext';
 import { type ReadingScale, lightColors } from '@/theme/tokens';
-import { buildTableMessageContent, parseTableMessageObservation, supportsTableMessageDocument, tableMessageCss,
+import * as tableHtml from '@/session/tableMessageHtml';
+import { parseTableMessageObservation, supportsTableMessageDocument, tableMessageCss,
   TABLE_MESSAGE_SHELL, tableMessageUpdateScript, type TableMessageDocument } from '@/session/tableMessageHtml';
 
 const native = vi.hoisted(() => ({ props: null as any, layout: null as any, height: 0, live: 0,
@@ -52,8 +53,11 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const markdown = '表前 中文 空格 🙂\n\n| A | B | C |\n|---|---|---|\n| 甲 | | 右端 |\n| 乙 | 两 个 | 末列 |\n\n表后 终点';
 const layout = buildMessageContentLayout({ screenWidth: 390 });
-const build = (text = markdown, width = 340) => buildTableMessageContent(parseMobileMarkdown(text),
-  { width, layout, copyEnabled: true, streaming: false });
+const build = (text = markdown, width = 340) => {
+  const content = tableHtml.buildTableMessageContent(parseMobileMarkdown(text),
+    { minWidth: layout.markdownTableCellMinWidth, copyEnabled: true, streaming: false });
+  return { ...content, tableStyles: content.tableStylesForWidth(width) };
+};
 
 describe('table message production content', () => {
   it('keeps spaces inside code cells when copying the complete table', () => {
@@ -265,6 +269,38 @@ describe('actual message carrier lifecycle', () => {
     send({ kind: 'height', revision: oldRevision, height: 800, width: 360, slots: [] });
     expect(native.height).not.toBe(800);
   });
+
+  it('reflows tablet and split-screen widths without rebuilding unchanged table markup', () => {
+    const buildContent = vi.spyOn(tableHtml, 'buildTableMessageContent');
+    const blocks = parseMobileMarkdown(source);
+    const resize = (screenWidth: number, width: number) => {
+      act(() => root.render(createElement(TableView, { text: source, blocks,
+        layout: buildMessageContentLayout({ screenWidth }), documentKey: 'one-message', selectable: true })));
+      act(() => native.layout({ nativeEvent: { layout: { width } } }));
+    };
+    try {
+      resize(672, 608);
+      const first = load();
+      resize(760, 695);
+      const wide = payload();
+      expect(wide.revision).not.toBe(first.revision);
+      expect(wide.html).toBe(first.html);
+      expect(wide.links).toEqual(first.links);
+      expect(wide.css).toContain('nth-child(1){width:232px;');
+      expect(wide.css).toContain('nth-child(3){width:231px;');
+      resize(390, 300);
+      const narrow = payload();
+      expect(narrow.css).toContain('nth-child(1){width:112px;');
+      expect(buildContent).toHaveBeenCalledTimes(1);
+      resize(340, 280);
+      expect(payload().css).toContain('nth-child(1){width:96px;');
+      send({ kind: 'height', revision: wide.revision, height: 650, width: 280, slots: [] });
+      expect(native.height).not.toBe(650);
+      send({ kind: 'height', revision: payload().revision, height: 430, width: 280, slots: [] });
+      expect(native.height).toBe(430);
+    } finally { buildContent.mockRestore(); }
+  });
+
   it('reflows and remeasures the same message after a reading size change', () => {
     native.fontScale = 1.6;
     draw();
