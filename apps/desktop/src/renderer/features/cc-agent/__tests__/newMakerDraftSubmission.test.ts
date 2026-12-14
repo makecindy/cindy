@@ -79,6 +79,7 @@ import {
   type PluginEngineSelection,
 } from '@/lib/pluginEngineSelection';
 import { checkDraftBranchBeforeStart } from '../newMakerDraftBranchCheck';
+import { resolveDraftWorktreeBeforeSend, type WorktreeDetectView } from '../draftWorktreeReadiness';
 import { alternateDraftModelFor, applyAlternateDraftModel, setAlternateDraftModel, type AlternateDraftModel } from '../alternateDraftModel';
 import { isExcludedDraftFallback, modelGroupOwnerDevice } from '../../model-groups/draftModelGroupRouting';
 import { attachedSourceRouteForPluginEngine, implicitSourceRouteSelection, resolveDraftPluginSourceRoute } from '../../model-groups/sourceRouteProviders';
@@ -303,6 +304,7 @@ function provider(id = providerId, efforts: PiReasoningEffort[] = []): ProviderV
 }
 
 async function submit(options: {
+  bindingConfirmed?: boolean;
   entry?: 'send' | 'goal';
   slashCatalog?: UnifiedCommand[];
   hostClientMode?: boolean;
@@ -390,6 +392,8 @@ async function submit(options: {
   branchSaving?: boolean;
   currentBranch?: string | null;
   displayedBranch?: string | null;
+  detectView?: WorktreeDetectView | null;
+  resolveDetectedProjectWorktreeMode?: (baseRepo: string, supportsOnDemand: boolean) => { enabled: boolean; onDemand: boolean };
   detectFailure?: boolean;
   gitInstalled?: boolean;
   modelNaming?: boolean;
@@ -476,6 +480,10 @@ async function submit(options: {
   const createNote = vi.fn(async () => ({}));
   const invokeRemote = vi.fn(async (_deviceId, channel, args) => {
     if (channel === 'worktree:detect-cwd') return detectCwd();
+    if (channel === 'maker:get-new-maker-worktree-branch-pref') return null;
+    if (channel === 'worktree:list-branches') return { current: options.currentBranch ?? 'main', branches: [options.currentBranch ?? 'main'], remoteDefaultBranch: 'refs/remotes/origin/main' };
+    if (channel === 'worktree:list-sparse-profiles') return { profiles: [] };
+    if (channel === 'worktree:suggest-name') return { name: 'creator' };
     if (channel === 'maker:list-agent-skills') return listAgentSkills(args[0], args[1]);
     if (channel === 'maker:list-agent-commands') return { success: true, commands: [] };
     if (channel === 'worktree:create' && options.remoteWorktreeCreate) return options.remoteWorktreeCreate(args[0]);
@@ -510,6 +518,10 @@ async function submit(options: {
     remoteOutbox: { list: async () => [], upsert: async () => { if (options.outboxWriteFailure) throw new Error('ENOSPC'); }, remove: async () => {}, removeSession: async () => {} },
     hostClientMode: options.hostClientMode,
     worktreeDetectCwd: detectCwd,
+    worktreeListBranches: async () => ({ current: options.currentBranch ?? 'main', branches: [options.currentBranch ?? 'main'], remoteDefaultBranch: 'refs/remotes/origin/main' }),
+    worktreeListSparseProfiles: async () => ({ profiles: [] }),
+    worktreeSuggestName: async () => ({ name: 'creator' }),
+    getNewMakerWorktreeBranchPreference: async () => null,
     deviceLink: { invoke: invokeRemote },
     worktreeCreate: createWorktree,
     ghosts: { routeNewTask: options.pluginRoute },
@@ -578,7 +590,8 @@ async function submit(options: {
       captureLeadInputAcceptance: (id: string) => () => noteLeadInputSent(id),
       captureLeadInputRejection: () => undefined,
     },
-    checkDraftBranchBeforeStart, activeDraftPage, extractIpcError,
+    checkDraftBranchBeforeStart, resolveDraftWorktreeBeforeSend, activeDraftPage, extractIpcError,
+    resolveDetectedProjectWorktreeMode: options.resolveDetectedProjectWorktreeMode,
     setWtExistingWorktree,
     resolveTaskWorktreeName, getWorktreeModelNamingEnabled: () => options.modelNaming ?? false,
     prepareLocalGoalWorktree, RemotePrecreatedWorktreeOwnerChangedError,
@@ -613,8 +626,8 @@ async function submit(options: {
     routeTaskEffortRef: { current: options.routeTaskEffort ?? null },
     setRouteTaskEffort: vi.fn(),
     isBelowReserveUnavailable, isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup: vi.fn(async () => options.resolveDraftModelGroupImpl ? options.resolveDraftModelGroupImpl() : (options.modelGroupRoute ?? null)), writeModelGroupRouteNote: noop,
-    bindModelGroupSession: vi.fn(), commitModelGroupDecision: vi.fn(), modelGroupLocationName: () => '', keptModelNameForGroupNote: () => '', i18n: { language: 'en' },
-    bindDeviceModelGroupSession: vi.fn(async () => undefined), commitDeviceModelGroupDecision: vi.fn(),
+    bindModelGroupSession: vi.fn(async () => options.bindingConfirmed ?? true), commitModelGroupDecision: vi.fn(), modelGroupLocationName: () => '', keptModelNameForGroupNote: () => '', i18n: { language: 'en' },
+    bindDeviceModelGroupSession: vi.fn(async () => options.bindingConfirmed ?? true), commitDeviceModelGroupDecision: vi.fn(),
     writeDeviceModelGroupRouteNote: vi.fn(), buildModelGroupRouteNote: vi.fn(() => ({ pluginName: 'g', outcome: 'routed', modelName: 'm', source: 'model-group' })),
     activePluginModel: options.pluginRoute ? { pluginId: 'router', pluginName: 'Router', id: 'auto', name: 'Auto' } : null,
     activePluginEngine: options.activePluginEngine ?? null,
@@ -692,6 +705,7 @@ async function submit(options: {
       : { enabled: false, confirmedIneligible: true } },
     wtCheckoutBranchViewRef: { current: { cwd: baseRepo, deviceId: options.deviceId ?? null,
       displayedBranch: options.displayedBranch !== undefined ? options.displayedBranch : 'main', refresh: refreshDisplayedBranch } },
+    wtDetectViewRef: { current: options.detectView ?? null },
     wtCheckoutBusyRef: { current: options.checkoutBusy ?? false },
     wtPreferenceSavingRef: { current: false }, wtPreferenceAuthorityUnknownRef: { current: false },
     wtBranchPreferenceSavingRef: { current: options.branchSaving ?? false },
@@ -863,7 +877,7 @@ async function submit(options: {
         options.submittedPermissionMode ?? 'default', options.files ?? [], [], { providerId: selectedProviderId, slashCommandRanges: options.slashCommandRanges, selectedSlashCommand: options.selectedSlashCommand });
     }
     if (started) await finished;
-    if (hasWorktree && currentOwner && (!options.activePluginEngine || options.collab?.enabled) && createSession.mock.calls.length) await worktreeFinished;
+    if (hasWorktree && currentOwner && (!options.activePluginEngine || options.collab?.enabled) && createSession.mock.calls.length && environment.worktreeCreationStore.set.mock.calls.length) await worktreeFinished;
     return { accepted, createSession, ipcCreate, createWorktree, sendMessage, setGoal, errors, environment, setPending, setPendingGoal, toastError, toastWarning, clearDraft, refreshDisplayedBranch, detectCwd, listAgentSkills, invokeRemote, enableOrca, createNote, checkAndConfirm, remoteProjectsStore };
   } finally { vi.unstubAllGlobals(); }
 }
@@ -1744,6 +1758,148 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.clearDraft).not.toHaveBeenCalled();
   });
   it.each([
+    ['send', undefined, undefined],
+    ['send', 'task-computer', undefined],
+    ['send', 'task-computer', syntheticPluginEngine],
+    ['goal', undefined, undefined],
+  ] as const)('awaits unresolved directory detection on %s (%s) and sends normally for a non-git directory', async (entry, deviceId, activePluginEngine) => {
+    const workingDir = '/workspace/non-git';
+    const detectView: WorktreeDetectView = {
+      cwd: workingDir,
+      deviceId: deviceId ?? null,
+      status: 'loading',
+      resolve: vi.fn(async () => ({
+        gitInstalled: true,
+        isGitRepo: false,
+        isInsideWorktree: false,
+        supportsRecoveryKeyDiscard: true,
+      })),
+      retry: vi.fn(),
+    };
+    const result = await submit({
+      entry,
+      deviceId,
+      activePluginEngine,
+      workingDir,
+      displayedBranch: null,
+      detectView,
+      providers: [provider(providerId, ['medium'])],
+      worktree: {
+        enabled: true,
+        sourceBranch: '',
+        baseRepo: null,
+        confirmedIneligible: null,
+        branchPreferenceReady: false,
+        sparseProfile: undefined,
+      },
+    });
+    expect(detectView.resolve).toHaveBeenCalledOnce();
+    expect(result.toastError).not.toHaveBeenCalled();
+    expect(result.errors).toEqual([]);
+    if (deviceId) {
+      expect(result.invokeRemote).toHaveBeenCalledWith(
+        deviceId,
+        'maker:create-session',
+        [expect.objectContaining({ workingDir })],
+      );
+      expect(result.invokeRemote.mock.calls.some(([, channel]) => channel === 'worktree:create')).toBe(false);
+    } else {
+      expect(result.ipcCreate).toHaveBeenCalledOnce();
+      expect(result.createWorktree).not.toHaveBeenCalled();
+    }
+  });
+  it.each([
+    ['send', undefined, undefined],
+    ['send', 'task-computer', syntheticPluginEngine],
+    ['goal', undefined, undefined],
+  ] as const)('reports detectFailed instead of worktreeMissingRepo when unresolved detection fails on %s (%s)', async (entry, deviceId, activePluginEngine) => {
+    const workingDir = '/workspace/unresponsive';
+    const detectView: WorktreeDetectView = {
+      cwd: workingDir,
+      deviceId: deviceId ?? null,
+      status: 'failed',
+      resolve: vi.fn(async () => null),
+      retry: vi.fn(),
+    };
+    const result = await submit({
+      entry,
+      deviceId,
+      activePluginEngine,
+      workingDir,
+      detectView,
+      worktree: {
+        enabled: true,
+        sourceBranch: '',
+        baseRepo: null,
+        confirmedIneligible: null,
+        branchPreferenceReady: false,
+        sparseProfile: undefined,
+      },
+    });
+    expect(detectView.resolve).toHaveBeenCalledOnce();
+    if (entry === 'send') {
+      expect(result.toastError).toHaveBeenCalledWith('newChat.worktree.detectFailed');
+      expect(result.toastError).not.toHaveBeenCalledWith('ccAgent.draft.worktreeMissingRepo');
+    } else {
+      expect(String(result.errors[0])).toContain('newChat.worktree.detectFailed');
+      expect(String(result.errors[0])).not.toContain('ccAgent.draft.worktreeMissingRepo');
+    }
+    expect(result.ipcCreate).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['send', 'task-computer', syntheticPluginEngine],
+    ['send', undefined, undefined],
+  ] as const)('resolves an in-flight git repo probe on %s (%s) and creates the worktree task on first submit', async (entry, deviceId, activePluginEngine) => {
+    const workingDir = '/fixture/repo';
+    const detectView: WorktreeDetectView = {
+      cwd: workingDir,
+      deviceId: deviceId ?? null,
+      status: 'loading',
+      resolve: vi.fn(async () => ({
+        gitInstalled: true,
+        isGitRepo: true,
+        isInsideWorktree: false,
+        repoRoot: workingDir,
+        currentBranch: 'main',
+        supportsRecoveryKeyDiscard: true,
+        supportsOnDemand: false,
+      })),
+      retry: vi.fn(),
+    };
+    const result = await submit({
+      entry,
+      deviceId,
+      activePluginEngine,
+      workingDir,
+      detectView,
+      worktreeSkills: [],
+      worktree: {
+        enabled: true,
+        sourceBranch: '',
+        baseRepo: null,
+        confirmedIneligible: null,
+        branchPreferenceReady: false,
+        sparseProfile: undefined,
+      },
+    });
+    expect(detectView.resolve).toHaveBeenCalledOnce();
+    expect(result.toastError).not.toHaveBeenCalled();
+    expect(result.errors).toEqual([]);
+    if (deviceId) {
+      expect(result.invokeRemote).toHaveBeenCalledWith(
+        deviceId,
+        'worktree:create',
+        [expect.objectContaining({ baseRepo: workingDir, sourceBranch: 'refs/remotes/origin/main' })],
+      );
+    } else {
+      expect(result.createWorktree).toHaveBeenCalledWith(
+        expect.objectContaining({ baseRepo: workingDir, sourceBranch: 'refs/remotes/origin/main' }),
+      );
+    }
+  });
+  it.each([
     ['send', undefined], ['goal', undefined], ['send', 'task-computer'], ['goal', 'task-computer'],
   ] as const)('allows %s on %s on the displayed branch with different remembered source and worktree OFF', async (entry, deviceId) => {
     const result = await submit({ entry, deviceId, providers: [provider(providerId, ['medium'])],
@@ -2107,6 +2263,25 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.errors).toEqual([]);
     expect(result.ipcCreate.mock.calls[0][0]).toMatchObject({ agentDeviceId: 'share:fixture', providerId });
   });
+  it.each(['send', 'goal'] as const)('reports an unconfirmed route without repeating or recording the %s', async entry => {
+    for (const deviceId of [undefined, 'host']) {
+      const result = await submit({
+        entry, deviceId, bindingConfirmed: false, providers: [provider(providerId, ['medium'])],
+        modelGroupRoute: {
+          outcome: 'routed', groupName: 'Fixture', modelName: modelId, sourceName: 'Local',
+          route: { agentKind: 'pi', model: modelId, providerId }, why: 'order', quota: null, trace: [], decisionId: 'decision',
+        },
+      });
+      expect(result.errors).toEqual([]);
+      expect(result.toastWarning).toHaveBeenCalledWith('modelGroups.picker.bindingUnconfirmed');
+      expect(result.environment.commitModelGroupDecision).not.toHaveBeenCalled();
+      expect(result.environment.commitDeviceModelGroupDecision).not.toHaveBeenCalled();
+      expect(result.environment.writeDeviceModelGroupRouteNote).not.toHaveBeenCalled();
+      if (!deviceId) expect(entry === 'send' ? result.sendMessage : result.setGoal).toHaveBeenCalledOnce();
+      else expect(result.invokeRemote.mock.calls.filter(([, channel]) => channel === 'maker:create-session')).toHaveLength(1);
+    }
+  });
+
   it('binds a local model group before dispatch and commits its decision after acceptance', async () => {
     const route = { agentKind: 'pi' as const, model: modelId, providerId };
     const result = await submit({ entry: 'send', modelGroupRoute: {
@@ -3022,7 +3197,8 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.errors).toEqual([]);
     const env = result.environment;
     expect(env.resolveDraftModelGroup).toHaveBeenCalledWith({ type: 'route', id: 'r1' }, expect.objectContaining({ draftDeviceId: 'host' }));
-    expect(env.bindDeviceModelGroupSession).toHaveBeenCalledWith('host', expect.any(String), { type: 'route', id: 'r1' }, modelGroupRoute);
+    expect(env.bindDeviceModelGroupSession).toHaveBeenCalledWith('host', expect.any(String), { type: 'route', id: 'r1' }, modelGroupRoute.route);
+    expect(env.commitDeviceModelGroupDecision).toHaveBeenCalledExactlyOnceWith('host', modelGroupRoute);
     expect(env.writeDeviceModelGroupRouteNote).toHaveBeenCalledWith('host', expect.any(String), expect.objectContaining({ source: 'model-group' }));
     expect(env.bindModelGroupSession).not.toHaveBeenCalled();
     expect(env.commitModelGroupDecision).not.toHaveBeenCalled();

@@ -1,4 +1,6 @@
+import { DeviceLinkError } from '@cindy/device-link';
 import type { SharedLiveQuotaRejection } from '../remote-agent/controller/proxyHandle.js';
+import { remoteAgentLinkError, remoteAgentLinkGuidanceCode } from '../remote-agent/controller/runClient.js';
 import type { PlanOrcaRosterNote } from './orcaTeamRosterNote.js';
 import { readKnownOrcaSessionRole } from './orcaMcpHydrationCache.js';
 import { byokModelRelayErrorReason } from '@cindy/maker-shared/error-redaction';
@@ -260,6 +262,7 @@ type MakerSendOptions = {
     expectedInputGeneration?: unknown;
     autoResume?: unknown;
     automaticReplaySourceClientId?: string;
+    handoffRetryClientId?: string;
     autoResumeInfo?: unknown;
     recoveryCheckpoint?: unknown;
     origin?: unknown;
@@ -743,6 +746,12 @@ function byokRelayRevokedStartup(error: unknown, code: 'LAZY_CREATE_FAILED' | 'R
 function startupFailureMessage(error: unknown, fallback: string): string {
   if (error instanceof PluginEngineAccountModelUnavailableError) {
     return `[MODEL_SELECTION_UNAVAILABLE] ${error.message}`;
+  }
+  if (error instanceof DeviceLinkError) {
+    if (error.code === 'CHANNEL_NOT_ALLOWED' || remoteAgentLinkGuidanceCode(error.code)) {
+      return remoteAgentLinkError(error).message;
+    }
+    return error.message.startsWith(`[${error.code}]`) ? error.message : `[${error.code}] ${error.message}`;
   }
   return error instanceof Error ? error.message : fallback;
 }
@@ -1759,7 +1768,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const fullPendingHandoff = !isPureControlSlashCommand(normalized as HandoffWireMessage)
         ? (await deps.peekPendingHandoff?.(
             sessionId,
-            requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId ?? requestedSendOpts.retryUserClientId,
+            requestedSendOpts.persistUserMessage?.handoffRetryClientId
+              ?? requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId ?? requestedSendOpts.retryUserClientId,
           )) ?? null
         : null;
       const pendingHandoff = retryHandoff?.full && fullPendingHandoff?.endsWith(retryHandoff.full)
@@ -2542,11 +2552,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               err: err instanceof Error ? err.message : String(err),
             });
           }
+          if (pendingHandoff !== null) deps.consumePendingHandoff?.(sessionId);
+          wireNotePlan?.commit();
         }
-        if (attachedHandoff.attached && sendResult.accepted) {
-          deps.consumePendingHandoff?.(sessionId);
-        }
-        if (sendResult.accepted) wireNotePlan?.commit();
         if (workdirRecoveryNote && sendResult.accepted) {
           deps.consumeWorkingDirectoryRecoveryNote?.(sessionId, workdirRecoveryNote);
         }

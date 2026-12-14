@@ -44,9 +44,17 @@ export interface ModelGroupBindSessionRequest {
   taskEffort?: boolean;
   taskEffortLevel?: string;
   deferSelection?: ModelGroupDeferredChoice;
+  confirmBinding?: true;
 }
 
-export type ModelGroupBindSessionResult = { deferred: true } | void;
+export type ModelGroupBindSessionResult = { deferred: true } | void | {
+  deferred: false;
+  sessionId: string;
+  selection: ModelGroupSelection;
+  pickedKey: string;
+  taskEffort?: true;
+  taskEffortLevel?: string;
+};
 
 export interface ModelGroupGetOptions {
   includeSourceRoutes?: boolean;
