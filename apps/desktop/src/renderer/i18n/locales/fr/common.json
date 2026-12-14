@@ -24862,7 +24862,7 @@
       "from": "À partir de",
       "fromSuffix": "(modifiable)",
       "splitWarning": "Une nouvelle branche partira du dernier commit de {{branch}}. Les modifications non commitées du Lead ne seront pas reprises. Les modifications ultérieures restent séparées jusqu'à la fusion.",
-      "dialogue": "La tâche actuelle n'a pas de projet, il est donc impossible de créer un worktree. Le Worker travaillera dans {{directory}}.",
+      "dialogue": "La tâche actuelle n'a pas de projet, il est donc impossible de créer un worktree.",
       "notGit": "Ce répertoire n'est pas un dépôt Git, il est donc impossible de créer un worktree. Le Worker travaillera dans {{directory}}.",
       "emptyRepo": "Ce dépôt n'a encore aucun commit, il est donc impossible de créer un worktree. Le Worker travaillera dans {{directory}}.",
       "detachedHead": "HEAD détachée · {{sha}}",

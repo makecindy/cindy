@@ -24537,7 +24537,7 @@
       "from": "Branch dari",
       "fromSuffix": "(bisa diganti)",
       "splitWarning": "Branch baru akan dimulai dari commit terbaru di {{branch}}. Perubahan Lead yang belum di-commit tidak ikut terbawa. Setelah itu perubahan kedua pihak tidak saling terlihat sampai digabungkan.",
-      "dialogue": "Tugas saat ini tidak terhubung ke proyek, jadi worktree tidak bisa dibuat. Worker akan bekerja di {{directory}}.",
+      "dialogue": "Tugas saat ini tidak terhubung ke proyek, jadi worktree tidak bisa dibuat.",
       "notGit": "Direktori ini bukan repositori Git, jadi worktree tidak bisa dibuat. Worker akan bekerja di {{directory}}.",
       "emptyRepo": "Repositori ini belum punya commit, jadi worktree tidak bisa dibuat. Worker akan bekerja di {{directory}}.",
       "detachedHead": "Detached HEAD · {{sha}}",

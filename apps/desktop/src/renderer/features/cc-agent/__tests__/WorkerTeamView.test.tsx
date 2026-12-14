@@ -853,8 +853,7 @@ describe('team planner device layout', () => {
     const member = () => screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' });
     fireEvent.click(member());
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Keep this draft.' } });
-    expect(within(screen.getByTestId('worker-execution-device')).getByText('orca.createWorker.thisComputer')).toBeTruthy();
-    expect(within(screen.getByTestId('worker-execution-device')).queryByRole('combobox')).toBeNull();
+    expect(screen.queryByTestId('worker-execution-device')).toBeNull();
     view.rerender(planner(true));
     expect(screen.getByTestId('worker-team-local-device')).toBe(screen.getByRole('region', { name: 'orca.createWorker.thisComputer' }));
     expect(screen.getByRole('region', { name: 'orca.teamView.anotherComputer' })).toBeTruthy();

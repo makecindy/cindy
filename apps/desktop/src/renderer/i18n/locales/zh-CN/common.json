@@ -24439,7 +24439,7 @@
       "from": "从",
       "fromSuffix": "拉出（可更换）",
       "splitWarning": "会从 {{branch}} 的最新提交拉出新分支。Lead 未提交的改动不会带过去，之后双方改动互不可见，需要再合并。",
-      "dialogue": "当前任务没有绑定项目，不能新建 worktree。Worker 将在 {{directory}} 工作。",
+      "dialogue": "当前任务没有绑定项目，不能新建 worktree。",
       "notGit": "这个目录不是 Git 仓库，不能新建 worktree。Worker 将在 {{directory}} 工作。",
       "emptyRepo": "仓库还没有任何提交，不能新建 worktree。Worker 将在 {{directory}} 工作。",
       "detachedHead": "分离 HEAD · {{sha}}",

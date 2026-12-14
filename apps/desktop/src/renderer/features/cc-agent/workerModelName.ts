@@ -4,11 +4,13 @@ import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { useProviders } from '@/hooks/useProviders';
 import { usePluginEngineIdentity } from '@/hooks/usePluginEngines';
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import { workerCatalogDisplayName } from '@/lib/modelDisplayNames';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import type { WorkerInfo } from './hooks/workerProjectionStore';
 
 export function formatWorkerModelName(modelId?: string, officialName?: string, pluginModel?: string): string | undefined {
-  return officialName || pluginModel || (modelId ? displayNameOfStoredModelId(modelId) : undefined);
+  if (pluginModel) return officialName || pluginModel;
+  return modelId ? workerCatalogDisplayName(modelId, officialName) ?? displayNameOfStoredModelId(modelId) : officialName;
 }
 
 export function useWorkerModelName({ agent, providerId, modelId, modelLabel, agentDeviceId, executionDeviceId }: {

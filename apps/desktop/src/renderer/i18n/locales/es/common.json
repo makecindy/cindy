@@ -24862,7 +24862,7 @@
       "from": "Crear rama a partir de",
       "fromSuffix": "(se puede cambiar)",
       "splitWarning": "Se creará una rama nueva a partir del último commit de {{branch}}. No se incluirán los cambios sin commit de Lead. Los cambios posteriores se mantendrán separados hasta que se fusionen.",
-      "dialogue": "La tarea actual no tiene un proyecto, por lo que no se puede crear un worktree. El Worker trabajará en {{directory}}.",
+      "dialogue": "La tarea actual no tiene un proyecto, por lo que no se puede crear un worktree.",
       "notGit": "Este directorio no es un repositorio de Git, por lo que no se puede crear un worktree. El Worker trabajará en {{directory}}.",
       "emptyRepo": "Este repositorio aún no tiene commits, por lo que no se puede crear un worktree. El Worker trabajará en {{directory}}.",
       "detachedHead": "HEAD separado · {{sha}}",

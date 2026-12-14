@@ -24436,7 +24436,7 @@
       "from": "從",
       "fromSuffix": "建立（可更換）",
       "splitWarning": "會從 {{branch}} 的最新提交建立新分支。Lead 尚未提交的變更不會帶過去，之後雙方的變更互不可見，需要再合併。",
-      "dialogue": "目前任務未指定專案，無法新建 worktree。Worker 將在 {{directory}} 工作。",
+      "dialogue": "目前任務未指定專案，無法新建 worktree。",
       "notGit": "這個目錄不是 Git 儲存庫，無法新建 worktree。Worker 將在 {{directory}} 工作。",
       "emptyRepo": "儲存庫還沒有任何提交，無法新建 worktree。Worker 將在 {{directory}} 工作。",
       "detachedHead": "分離 HEAD · {{sha}}",

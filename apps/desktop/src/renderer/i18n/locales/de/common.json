@@ -24579,7 +24579,7 @@
       "from": "Branch erstellen von",
       "fromSuffix": "(änderbar)",
       "splitWarning": "Ein neuer Branch beginnt beim neuesten Commit auf {{branch}}. Nicht committete Änderungen des Leads werden nicht übernommen. Spätere Änderungen bleiben bis zum Merge getrennt.",
-      "dialogue": "Die aktuelle Aufgabe hat kein Projekt, daher kann kein Worktree erstellt werden. Der Worker arbeitet in {{directory}}.",
+      "dialogue": "Die aktuelle Aufgabe hat kein Projekt, daher kann kein Worktree erstellt werden.",
       "notGit": "Dieses Verzeichnis ist kein Git-Repository, daher kann kein Worktree erstellt werden. Der Worker arbeitet in {{directory}}.",
       "emptyRepo": "Dieses Repository hat noch keine Commits, daher kann kein Worktree erstellt werden. Der Worker arbeitet in {{directory}}.",
       "detachedHead": "Detached HEAD · {{sha}}",

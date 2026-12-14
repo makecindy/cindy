@@ -24436,7 +24436,7 @@
       "from": "분기 시작점",
       "fromSuffix": "(변경 가능)",
       "splitWarning": "{{branch}}의 최신 커밋에서 새 브랜치를 만듭니다. Lead가 커밋하지 않은 변경 사항은 가져오지 않습니다. 이후 양쪽 변경 사항은 서로 반영되지 않으므로 병합해야 합니다.",
-      "dialogue": "현재 작업에 프로젝트가 없어 worktree를 만들 수 없습니다. Worker는 {{directory}}에서 작업합니다.",
+      "dialogue": "현재 작업에 프로젝트가 없어 worktree를 만들 수 없습니다.",
       "notGit": "이 디렉터리는 Git 저장소가 아니므로 worktree를 만들 수 없습니다. Worker는 {{directory}}에서 작업합니다.",
       "emptyRepo": "이 저장소에는 아직 커밋이 없어 worktree를 만들 수 없습니다. Worker는 {{directory}}에서 작업합니다.",
       "detachedHead": "Detached HEAD · {{sha}}",

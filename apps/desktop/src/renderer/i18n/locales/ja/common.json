@@ -24436,7 +24436,7 @@
       "from": "分岐元",
       "fromSuffix": "（変更可能）",
       "splitWarning": "{{branch}} の最新コミットから新しいブランチを作成します。Lead の未コミットの変更は引き継がれません。その後の変更は互いに反映されず、マージが必要です。",
-      "dialogue": "現在のタスクにプロジェクトがないため、worktree は作成できません。Worker は {{directory}} で作業します。",
+      "dialogue": "現在のタスクにプロジェクトがないため、worktree は作成できません。",
       "notGit": "このディレクトリは Git リポジトリではないため、worktree は作成できません。Worker は {{directory}} で作業します。",
       "emptyRepo": "このリポジトリにはまだコミットがないため、worktree を作成できません。Worker は {{directory}} で作業します。",
       "detachedHead": "Detached HEAD · {{sha}}",

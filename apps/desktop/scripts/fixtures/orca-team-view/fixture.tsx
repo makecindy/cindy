@@ -102,7 +102,7 @@ const extraCompanions = Array.from({ length: 14 }, (_, index) => {
 const roleChoices = ['developer', 'reviewer', 'tester', 'researcher'];
 
 function fixtureDevices(scenario: string): readonly WorkerTeamDevice[] {
-  if (scenario === 'local-only' || scenario === 'many-companions' || scenario === 'favorites-local' || scenario === 'favorites-actions') return [];
+  if (scenario === 'lead-dialogue-local' || scenario === 'local-only' || scenario === 'many-companions' || scenario === 'favorites-local' || scenario === 'favorites-actions') return [];
   return scenario === 'many' || scenario === 'limit' || scenario === 'tall-canvas' ? [...remoteDevices, ...moreDevices] : remoteDevices;
 }
 
@@ -312,7 +312,7 @@ function FixtureEditor({ member, onChange, voiceRef, settlingVoice, singleDevice
   const { t } = useTranslation();
   const values = member.values;
   const local = values.executionDeviceId === null;
-  const devices = ctx.case.startsWith('single-') ? remoteDevices.slice(0, 1) : fixtureDevices(ctx.case);
+  const devices = ctx.case.startsWith('single-') ? singleDevice ? [] : remoteDevices.slice(0, 1) : fixtureDevices(ctx.case);
   const currentOnChange = useRef(onChange);
   currentOnChange.current = onChange;
   const setProject = useCallback((next: SetStateAction<WorkerProjectDraft>) => {
@@ -334,7 +334,6 @@ function FixtureEditor({ member, onChange, voiceRef, settlingVoice, singleDevice
     onChange={onChange}
     voiceRef={voiceRef}
     settlingVoice={settlingVoice}
-    singleDevice={singleDevice}
     permission={{
       effectivePermission: values.selectedWorkerPermissionMode,
       resettingPermission: false,
@@ -373,7 +372,7 @@ function FixtureEditor({ member, onChange, voiceRef, settlingVoice, singleDevice
     }}
     moreSettings={{
       project: local ? { selection: project, disabled: false, dialogueAllowed: true } : null,
-      execution: devices.length > 0 && !values.selectedBotKey ? {
+      execution: devices.some(device => device.online && device.supported) && !values.selectedBotKey ? {
         devices: devices.filter((device) => device.online),
         leadComputerLabel: t('orca.createWorker.thisComputer'),
         deviceLabel: (item) => item.name,
@@ -463,7 +462,7 @@ void mountPage({
       orcaWorkflows: {
         projectContext: async (_id: string, directory?: string): Promise<WorkerProjectContext | WorkerProjectInfo> =>
           directory ? { ...leadProject, directory, baseRepo: directory === favoriteDirectory ? favoriteRepository : directory }
-            : _ctx.case === 'lead-dialogue' ? {
+            : _ctx.case.startsWith('lead-dialogue') ? {
               recordedDirectory: leadDialogue.directory, inherited: leadDialogue, selected: leadDialogue, dialogue: true,
               projects: [{ path: leadDialogue.directory, name: '631c3bed-a97a-4cdf-81bd-a519e06a1cda', description: leadDialogue.directory, missing: false }, ...projects],
             } : { recordedDirectory: leadProject.directory, inherited: leadProject, selected: leadProject, dialogue: false, projects },

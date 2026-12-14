@@ -297,16 +297,11 @@ export function WorkerProjectField({
   };
   const selectedName = context ? workerProjectName(context) : '';
   const currentProjectLabel = t('orca.workerProject.current');
-  const projectOptions = context?.projects.map(project => {
-    const isLeadDialogue = context.dialogue
-      && [context.recordedDirectory, context.inherited.directory, context.inherited.baseRepo, context.inherited.checkoutRoot]
-        .some(directory => workingDirEquals(project.path, directory, { windows: true }));
-    return {
-      ...project,
-      ...(isLeadDialogue && { name: currentProjectLabel, description: undefined }),
-      ...(remoteDevice && { remoteDevice }),
-    };
-  });
+  const currentDialogue = sameProject && context?.dialogue;
+  const projects = context?.dialogue ? context.projects.filter(project =>
+    ![context.recordedDirectory, context.inherited.directory]
+      .some(directory => workingDirEquals(project.path, directory, { windows: true }))) : context?.projects;
+  const projectOptions = remoteDevice ? projects?.map(project => ({ ...project, remoteDevice })) : projects;
   const currentProject = selection.followsDraftLead || sameProject;
   const displayedProject = dialogueSelected ? t('newChat.folderPicker.dialogue')
     : currentProject ? currentProjectLabel : selectedName;
@@ -406,7 +401,7 @@ export function WorkerProjectField({
               <ChevronDown size={12} className={cn('shrink-0', panel && 'ml-auto')} />
             </button>
           </FolderPickerPopover>
-          {selection.draftLeadProject && selection.explicitSelection && (
+          {(selection.draftLeadProject || context?.dialogue) && selection.explicitSelection && (
             <Button size="sm" variant="secondary" tone="quiet" onClick={selection.useDefault}>{followLeadLabel}</Button>
           )}
           {remoteDevice && browseOpen ? <AddRemoteProjectDialog
@@ -426,7 +421,7 @@ export function WorkerProjectField({
           {dialogueSelected ? (
             <div>{t('orca.createWorker.remoteDirChatHint', { device: remoteDevice?.deviceName ?? t('settings.remoteControl.v2.node.thisComputer') })}</div>
           ) : <>
-          {!panel && context.selected.exists &&
+          {!currentDialogue && context.selected.exists &&
             context.selected.baseRepo &&
             context.selected.headState !== 'unborn' &&
             !checked && (
@@ -447,7 +442,7 @@ export function WorkerProjectField({
             )}
           {context.selected.exists &&
             sameProject &&
-            context.selected.directory !== context.recordedDirectory && (
+            !currentDialogue && context.selected.directory !== context.recordedDirectory && (
               <div>{t('orca.workerProject.inferred')}</div>
             )}
           {context.selected.exists && !sameProject && !checked && context.selected.dirty && (
@@ -491,16 +486,12 @@ export function WorkerProjectField({
                 )}
               </>
             )
-          ) : panel && sameProject && context.dialogue ? null : (
+          ) : (
             <div className="break-words">
-              {t(
-                sameProject && context.dialogue
-                  ? 'orca.workerProject.dialogue'
-                  : context.selected.headState === 'unborn'
-                    ? 'orca.workerProject.emptyRepo'
-                    : 'orca.workerProject.notGit',
-                { directory: context.selected.directory },
-              )}
+              {currentDialogue ? t('orca.workerProject.dialogue')
+                : t(context.selected.headState === 'unborn' ? 'orca.workerProject.emptyRepo' : 'orca.workerProject.notGit', {
+                  directory: context.selected.directory,
+                })}
             </div>
           )}
           </>}

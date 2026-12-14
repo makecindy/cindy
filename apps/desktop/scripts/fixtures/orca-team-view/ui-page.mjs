@@ -15,13 +15,14 @@ export default {
     'local-only': { about: 'Local members stack inside one computer with its name and status' },
     'single-details': { about: 'Keep the header fixed and show one footer hint after editing a template', viewport: { width: 1440, height: 900 } },
     'single-empty': { about: 'Anchor the automatic picker to the add button in an empty computer', viewport: { width: 1440, height: 900 } },
-    'single-three': { about: 'Show three local members and a read-only execution-device field', viewport: { width: 1440, height: 900 } },
+    'single-three': { about: 'Show three local members without a redundant execution-device field', viewport: { width: 1440, height: 900 } },
     'single-seven': { about: 'Flow seven members into three, two or one column as the canvas shrinks', viewport: { width: 1440, height: 900 } },
     'single-append': { about: 'Count existing members first when flowing into a second column', viewport: { width: 1440, height: 900 } },
     'single-narrow': { about: 'Show templates and favorites on one line above the local computer', viewport: { width: 940, height: 900 } },
     many: { about: 'Device cards wrap to three per row and the recommended limit warns' },
     limit: { about: 'At the hard limit, adding is blocked and settings are offered while submission stays enabled' },
-    'lead-dialogue': { about: 'Use the shared current-project and Dialogue labels without exposing the Lead directory ID' },
+    'lead-dialogue': { about: 'Use shared project, model and computer controls in a multi-computer team' },
+    'lead-dialogue-local': { about: 'Use shared project and model controls without a redundant computer field on one computer' },
     narrow: { about: 'The template sidebar becomes a dropdown', viewport: { width: 940, height: 760 } },
     selected: { about: 'Only the selected member editor mounts and exposes its settings directly' },
     'v5-add': { about: 'Entering Team opens the local computer add popover and restores focus on close' },
@@ -74,8 +75,12 @@ export default {
     };
     const modelWithEffort = async (name, effort) => name + ' · ' + await ui.t('effortLevels.' + effort);
     const pickHighEffort = async () => {
-      await settings.getByRole('combobox', { name: await ui.t('newChat.modelSelector.effortLabel'), exact: true }).click();
-      await page.getByRole('option', { name: await ui.t('effortLevels.high'), exact: true }).click();
+      await modelTrigger.click();
+      const models = page.getByRole('listbox', { name: await ui.t('newChat.modelSelector.modelListAria') });
+      const selected = models.getByRole('option').filter({ has: page.getByText('Fixture Model', { exact: true }) });
+      await selected.getByRole('button', { name: new RegExp(await ui.t('newChat.modelSelector.options')) }).click();
+      await page.getByText(await ui.t('effortLevels.high'), { exact: true }).last().click();
+      await page.keyboard.press('Escape');
     };
     const readSubmitted = async () => {
       await page.waitForFunction(() => window.orcaTeamView.submitted() !== null);
@@ -183,10 +188,7 @@ export default {
       }
       await selectMember('developer');
       await task.waitFor();
-      const deviceField = settings.getByTestId('worker-execution-device');
-      await deviceField.getByText(localLabel, { exact: true }).waitFor();
-      assert.equal(await deviceField.getByRole('combobox').count(), 0);
-      assert.equal(await deviceField.getByText(await ui.t('orca.createWorker.executionDeviceHint')).count(), 0);
+      assert.equal(await settings.getByTestId('worker-execution-device').count(), 0);
       if (ui.case === 'single-append') {
         assert.equal(await localGrid.locator(':scope > [data-existing-team-member]').count(), 2);
         assert.equal(await localGrid.locator(':scope > :nth-child(-n+2)[data-existing-team-member]').count(), 2);
@@ -560,19 +562,33 @@ export default {
       return;
     }
 
-    if (ui.case === 'lead-dialogue') {
+    if (ui.case.startsWith('lead-dialogue')) {
       await selectMember('reviewer');
       const currentProject = await ui.t('orca.workerProject.current');
       const dialogue = await ui.t('newChat.folderPicker.dialogue');
       await project.getByText(currentProject, { exact: true }).waitFor();
+      await settings.getByText(await ui.t('orca.workerProject.dialogue'), { exact: true }).waitFor();
+      assert.equal(await executionDevice.count(), ui.case === 'lead-dialogue-local' ? 0 : 1);
+      assert.equal(await settings.getByRole('combobox', { name: await ui.t('newChat.modelSelector.effortLabel') }).count(), 0);
+      await modelTrigger.getByText('Fixture Fast', { exact: true }).waitFor();
+      const reviewer = local.getByRole('button', { name: await role('reviewer'), exact: true });
+      await reviewer.getByText(await modelWithEffort('Fixture Fast', 'low'), { exact: true }).waitFor();
+      await modelTrigger.click();
+      await page.getByRole('listbox', { name: await ui.t('newChat.modelSelector.modelListAria') }).waitFor();
+      await ui.capture('combined-model-menu');
+      await page.keyboard.press('Escape');
       await project.click();
-      await page.getByRole('button', { name: currentProject, exact: true }).waitFor();
+      await page.getByRole('button', { name: dialogue, exact: true }).waitFor();
+      assert.equal(await page.getByRole('button', { name: currentProject, exact: true }).count(), 0);
       assert.equal(await page.getByText('631c3bed-a97a-4cdf-81bd-a519e06a1cda', { exact: false }).count(), 0);
       await ui.capture('current-project');
       await page.getByRole('button', { name: dialogue, exact: true }).click();
       await project.getByText(dialogue, { exact: true }).waitFor();
       await local.getByText(dialogue, { exact: true }).waitFor();
       await ui.capture('dialogue');
+      await settings.getByRole('button', { name: await ui.t('orca.teamView.followLeadProject'), exact: true }).click();
+      await project.getByText(currentProject, { exact: true }).waitFor();
+      await local.getByText(await ui.t('orca.teamView.followLeadProject'), { exact: true }).waitFor();
       return;
     }
 

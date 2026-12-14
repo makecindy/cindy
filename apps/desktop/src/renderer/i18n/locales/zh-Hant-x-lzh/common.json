@@ -24436,7 +24436,7 @@
       "from": "自",
       "fromSuffix": "立之（可易）",
       "splitWarning": "將自 {{branch}} 最新之提交立新分支。Lead 未提交之變更不隨之往，此後雙方變更互不相見，須再合併。",
-      "dialogue": "今之差事未指定案，無從新立 worktree。Worker 將於 {{directory}} 作業。",
+      "dialogue": "今之差事未指定案，無從新立 worktree。",
       "notGit": "此目錄非 Git 儲存庫，無從新立 worktree。Worker 將於 {{directory}} 作業。",
       "emptyRepo": "儲存庫尚無任何提交，無從新立 worktree。Worker 將於 {{directory}} 作業。",
       "detachedHead": "分離 HEAD · {{sha}}",
