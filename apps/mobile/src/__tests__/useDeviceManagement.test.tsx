@@ -2,11 +2,18 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { DeviceView } from '@cindy/device-link';
 import { i18n } from '@/i18n';
 import { apiFetchRaw, registerAccountUnavailableHandler } from '@/api/client';
 import { useDeviceConnectionReadings } from '@/device-link/useDeviceConnectionReadings';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
+import {
+  cacheHomeListSnapshot,
+  flushHomeListSnapshotPersist,
+  getCachedHomeListSnapshot,
+} from '@/session/mobileHomeListCache';
+import type { RemoteSession } from '@/session/types';
 import {
   setMobileAuthOwner,
   __testing as authOwnerTesting,
@@ -22,6 +29,14 @@ const mocks = vi.hoisted(() => ({
   setDeviceIdentity: vi.fn(),
 }));
 const lifecycle = vi.hoisted(() => ({ currentState: 'active', change: (_state: string) => {} }));
+const homeStorage = vi.hoisted(() => new Map<string, string>());
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: vi.fn(async (key: string) => homeStorage.get(key) ?? null),
+    setItem: vi.fn(async (key: string, value: string) => { homeStorage.set(key, value); }),
+    removeItem: vi.fn(async (key: string) => { homeStorage.delete(key); }),
+  },
+}));
 vi.mock('react-native', () => ({ AppState: {
   get currentState() { return lifecycle.currentState; },
   addEventListener: (_event: string, change: (state: string) => void) => {
@@ -276,6 +291,57 @@ it.each([false, true])('clears only the confirmed deletion scope (encryptedOnly=
   expect(mocks.removeDevice).toHaveBeenCalledWith(device.deviceId);
   expect(mocks.removeDeviceFromDirectory.mock.calls).toEqual(encryptedOnly ? [] : [[device.deviceId]]);
   expect(mocks.clearRevoked).toHaveBeenCalledWith(device.deviceId);
+});
+
+it('keeps an authorized offline device in the home cache when a pre-delete write finishes late', async () => {
+  const accountId = 'home-delete-account';
+  const otherAccountId = 'other-home-account';
+  const offlineDeviceId = 'offline-mac';
+  const session = (deviceId: string, title: string): RemoteSession => ({
+    id: `task-${deviceId}`,
+    userId: accountId,
+    deviceLinkDeviceId: deviceId,
+    deviceLinkDeviceName: deviceId,
+    title,
+    workingDir: null,
+    workspaceKind: 'dialogue',
+    model: '',
+    effort: '',
+    permissionMode: '',
+    fastMode: false,
+    status: 'active',
+    agentKind: 'cc',
+    userSendAt: null,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+  });
+  const deletedTask = session(device.deviceId, 'Deleted device task');
+  const offlineTask = session(offlineDeviceId, 'Authorized offline device task');
+  setMobileAuthOwner(accountId);
+  await cacheHomeListSnapshot(accountId, [deletedTask, offlineTask]);
+  await cacheHomeListSnapshot(otherAccountId, [{ ...deletedTask, userId: otherAccountId }]);
+  await render();
+  const writeStarted = deferred<void>();
+  const releaseWrite = deferred<void>();
+  vi.mocked(AsyncStorage.setItem).mockImplementationOnce(async (key, value) => {
+    writeStarted.resolve();
+    await releaseWrite.promise;
+    homeStorage.set(key, value);
+  });
+  const staleWrite = cacheHomeListSnapshot(accountId, [deletedTask, { ...offlineTask, title: 'Updated offline task' }]);
+  await writeStarted.promise;
+  try {
+    act(() => state.openDelete(device));
+    apiFetch.mockResolvedValueOnce({ deviceId: device.deviceId, deleted: true });
+    await act(async () => expect(await state.confirmDelete()).toBe(true));
+  } finally {
+    releaseWrite.resolve();
+    await staleWrite;
+  }
+  await flushHomeListSnapshotPersist();
+
+  expect((await getCachedHomeListSnapshot(accountId)).map(({ deviceId }) => deviceId)).toEqual([offlineDeviceId]);
+  expect((await getCachedHomeListSnapshot(otherAccountId)).map(({ deviceId }) => deviceId)).toEqual([device.deviceId]);
 });
 
 it('keeps device records and access state when deletion fails, including an online race', async () => {
