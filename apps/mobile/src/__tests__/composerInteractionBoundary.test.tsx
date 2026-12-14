@@ -727,6 +727,64 @@ describe('sheet UI gesture lifecycle', () => {
     expect(harness.input.onSnapChange).toHaveBeenCalledExactlyOnceWith('full');
   });
 
+  it.each([
+    [{ half: 320, full: 416 }, { half: 600, full: 640 }, -24],
+    [{ half: 600, full: 640 }, { half: 320, full: 416 }, 24],
+  ] as const)('keeps a short drag at half when the viewport changes from %o to %o', (from, to, translationY) => {
+    const harness = mountSheet();
+    harness.input.heights = from;
+    harness.rerender();
+    const gesture = gestureOf(harness.result.gesture);
+    gesture.begin({ translationY: 0 });
+    gesture.update({ translationY });
+    harness.input.heights = to;
+    harness.rerender();
+    expect(styleOf(harness.result.animatedStyle).height).toBe(Math.min(from.half - translationY, to.full));
+    gesture.finalize({ translationY }, true);
+    flushJS();
+    expect(harness.input.onDismiss).not.toHaveBeenCalled();
+    expect(harness.input.onSnapChange).toHaveBeenCalledExactlyOnceWith('half');
+    expect(styleOf(harness.result.animatedStyle).height).toBe(to.half);
+  });
+
+  it.each([
+    [{ half: 320, full: 416 }, { half: 640, full: 640 }, 350, -24],
+    [{ half: 640, full: 640 }, { half: 320, full: 416 }, 500, 80],
+  ] as const)('starts from the visible panel during a resize animation from %o to %o', (from, to, height, translationY) => {
+    const harness = mountSheet();
+    harness.input.heights = from;
+    harness.rerender();
+    runtime.animationHeight = height;
+    harness.input.heights = to;
+    harness.rerender();
+    runtime.animationHeight = undefined;
+    const gesture = gestureOf(harness.result.gesture);
+    gesture.begin({ translationY: 0 });
+    gesture.update({ translationY });
+    gesture.finalize({ translationY }, true);
+    flushJS();
+    expect(harness.input.onDismiss).not.toHaveBeenCalled();
+    expect(styleOf(harness.result.animatedStyle).height).toBe(to.half);
+  });
+
+  it('recognizes a full expansion across a resize and uses the new bounds for the next drag', () => {
+    const harness = mountSheet();
+    const gesture = gestureOf(harness.result.gesture);
+    gesture.begin({ translationY: 0 });
+    harness.input.heights = { half: 600, full: 640 };
+    harness.rerender();
+    gesture.update({ translationY: -200 });
+    gesture.finalize({ translationY: -200 }, true);
+    flushJS();
+    expect(harness.input.onSnapChange).toHaveBeenCalledExactlyOnceWith('full');
+    expect(styleOf(harness.result.animatedStyle).height).toBe(640);
+    gesture.begin({ translationY: 0 });
+    gesture.update({ translationY: 300 });
+    gesture.finalize({ translationY: 300 }, true);
+    flushJS();
+    expect(harness.input.onDismiss).toHaveBeenCalledOnce();
+  });
+
   it('geometry queued on JS does not overwrite a newly started UI drag', () => {
     const harness = mountSheet();
     runtime.deferUI = true;
