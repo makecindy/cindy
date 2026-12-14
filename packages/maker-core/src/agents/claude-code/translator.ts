@@ -149,6 +149,26 @@ export function newRuntimeState(): RuntimeState {
 const CLAUDE_MAIN_USAGE_PARENT = '__main__';
 const sdkParent = (id: string) => id.slice(id.indexOf(':', 'claude:'.length) + 1);
 
+export function tagClaudeUsageSegment(
+  segment: UsageSegment,
+  turn: TurnState,
+  origin?: { parent: string; messageId: string },
+  includedInTurnTotal?: boolean,
+): UsageSegment {
+  const id = segment.id;
+  if (!id) return segment;
+  const parent = origin?.parent ?? (/^claude:\d+:/.test(id) ? sdkParent(id) : undefined);
+  if (!parent) return segment;
+  const messageId = origin?.messageId ?? turn.messageIdBySegment?.get(id);
+  return {
+    ...segment,
+    ...(parent !== CLAUDE_MAIN_USAGE_PARENT ? {
+      [MODEL_SUBAGENT_USAGE]: { childId: parent, includedInTurnTotal },
+    } : {}),
+    ...(messageId ? { [MODEL_REQUEST_SOURCE]: { agent: 'claude-code', messageId } } : {}),
+  };
+}
+
 function isMainUsageSegmentId(segmentId: string | undefined): boolean {
   return typeof segmentId === 'string' && segmentId.endsWith(`:${CLAUDE_MAIN_USAGE_PARENT}`);
 }
@@ -2503,20 +2523,9 @@ function handleResult(
     requestUsage: ctx.tracker.getRequestMetering(),
     ...settled,
     usageSegments: settled.usageSegments.map(segment => {
-      const id = segment.id;
-      if (!id) return segment;
-      const origin = origins.get(id);
-      const parent = origin?.parent ?? (/^claude:\d+:/.test(id) ? sdkParent(id) : undefined);
-      if (!parent) return segment;
-      const messageId = origin?.messageId ?? ctx.turn.messageIdBySegment?.get(id);
+      const origin = segment.id ? origins.get(segment.id) : undefined;
       const includedInTurnTotal = segmentsMatchResult ? true : sdkOnlyTotal ? !origin : undefined;
-      return {
-        ...segment,
-        ...(parent !== CLAUDE_MAIN_USAGE_PARENT ? {
-          [MODEL_SUBAGENT_USAGE]: { childId: parent, includedInTurnTotal },
-        } : {}),
-        ...(messageId ? { [MODEL_REQUEST_SOURCE]: { agent: 'claude-code', messageId } } : {}),
-      };
+      return tagClaudeUsageSegment(segment, ctx.turn, origin, includedInTurnTotal);
     }),
     modelUsageCumulativeStartsAtZero: ctx.modelUsageCumulativeStartsAtZero?.() === true,
     ...(generationTrace ? { generationTrace } : {}),
