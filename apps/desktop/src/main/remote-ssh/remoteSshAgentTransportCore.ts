@@ -1,7 +1,13 @@
-import { probeRemoteAgent, uninstallRemoteAgent, type RemoteAgentKind, type RemoteHost } from '@cindy/maker-remote-ssh';
+import {
+  probeRemoteAgent,
+  REMOTE_SERVER_SCHEMA_VERSION,
+  uninstallRemoteAgent,
+  type RemoteAgentKind,
+  type RemoteHost,
+} from '@cindy/maker-remote-ssh';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { serializeEnvBlock } from './env-block.js';
-import type { SshAgentActions } from './remoteSshActionsCore.js';
+import type { SshAgentActions, SshAgentExecuteOptions } from './remoteSshActionsCore.js';
 
 export interface SshAgentPlatform {
   getRemoteClaudeEnv(): Record<string, string> | null;
@@ -88,8 +94,8 @@ export function createSshAgentTransport(
       }
       return envBlock;
     },
-    execute(kind, binary, env, prompt) {
-      const cmd = oneShotCommand(kind, binary, env != null);
+    execute(kind, binary, env, prompt, options) {
+      const cmd = oneShotCommand(kind, binary, env != null, options);
       return transport.exec(cmd, {
         input: env == null ? prompt : `${env}\n\n${prompt}`,
         timeoutMs: 120_000,
@@ -131,6 +137,7 @@ function oneShotCommand(
   agentKind: RemoteAgentKind,
   binaryPath: string,
   expectEnvBlock: boolean,
+  options?: SshAgentExecuteOptions,
 ): string {
   let envSetup: string;
   if (agentKind === 'codex') {
@@ -143,10 +150,31 @@ function oneShotCommand(
     ].join('\n');
   } else if (agentKind === 'pi') {
     envSetup = '';
-  } else {
+  } else if (!options?.fromPath && /\/node_modules\/\.bin\/[^/]+$/.test(binaryPath)) {
     const installDir = binaryPath.replace(/\/node_modules\/\.bin\/[^/]+$/, '');
     const nodeBinDir = `${installDir}/node/bin`;
     envSetup = `export PATH=${shellQuoteSh(nodeBinDir)}:"$PATH"`;
+  } else {
+    const pathEntries: string[] = [];
+    const addDir = (dir: string | null | undefined) => {
+      if (!dir || !dir.startsWith('/')) return;
+      const quoted = shellQuoteSh(dir);
+      if (!pathEntries.includes(quoted)) pathEntries.push(quoted);
+    };
+    addDir(options?.runtimeBinDir);
+    const lastSlash = binaryPath.lastIndexOf('/');
+    if (lastSlash > 0) addDir(binaryPath.slice(0, lastSlash));
+    const npmPrefix = binaryPath.replace(/\/lib\/node_modules\/.+$/, '');
+    if (npmPrefix !== binaryPath && npmPrefix.startsWith('/')) {
+      addDir(`${npmPrefix}/bin`);
+    }
+    if (options?.installDir && options.installDir.startsWith('/')) {
+      addDir(`${options.installDir}/node/bin`);
+    } else {
+      const bundledFallback = `"$HOME/.xdt-server/${REMOTE_SERVER_SCHEMA_VERSION}/node/bin"`;
+      if (!pathEntries.includes(bundledFallback)) pathEntries.push(bundledFallback);
+    }
+    envSetup = pathEntries.length > 0 ? `export PATH=${pathEntries.join(':')}:"$PATH"` : '';
   }
 
   const agentArgs = agentKind === 'codex' ? 'exec --skip-git-repo-check -' : agentKind === 'pi' ? '--print --model cindy/dummy-quick --offline' : '--print';

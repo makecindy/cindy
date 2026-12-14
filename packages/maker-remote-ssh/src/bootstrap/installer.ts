@@ -28,6 +28,7 @@ export interface ProbeResult {
   installed: boolean;
   installedVersion: string | null;
   fromPath?: boolean;
+  runtimeBinDir?: string | null;
   installDir: string;
   binaryPath: string | null;
   error: string | null;
@@ -234,86 +235,104 @@ if [ -f "$SENTINEL" ] && { [ -x "$BIN_PATH" ] || [ -f "$BIN_PATH" ]; }; then
   fi
 fi
 if [ "$AGENT_KIND" = "claude-code" ] && [ ! -f "$SENTINEL" ]; then
-  PATH_BIN="$(type -P claude 2>/dev/null || true)"
-  case "$PATH_BIN" in
-    /*) ;;
-    *) PATH_BIN="" ;;
-  esac
-  if [ -z "$PATH_BIN" ]; then
-    case "${'$'}{SHELL:-}" in
-      */zsh)
-        if [ -x "${'$'}{SHELL}" ] && { [ -f "$HOME/.zprofile" ] || [ -f "$HOME/.zshrc" ]; }; then
-          ZSH_CAND="$("${'$'}{SHELL}" -lc 'type -p claude 2>/dev/null || command -v claude 2>/dev/null' 2>/dev/null | tail -1 || true)"
-          case "$ZSH_CAND" in
-            /*) [ -x "$ZSH_CAND" ] && PATH_BIN="$ZSH_CAND" ;;
-          esac
-        fi
-        ;;
+  find_mise_cmd() {
+    local M_CMD
+    M_CMD="$(type -P mise 2>/dev/null || true)"
+    [ -z "$M_CMD" ] && [ -x "$HOME/.local/bin/mise" ] && M_CMD="$HOME/.local/bin/mise"
+    [ -z "$M_CMD" ] && [ -x /opt/homebrew/bin/mise ] && M_CMD=/opt/homebrew/bin/mise
+    [ -z "$M_CMD" ] && [ -x /usr/local/bin/mise ] && M_CMD=/usr/local/bin/mise
+    printf '%s' "$M_CMD"
+  }
+  try_claude_candidate() {
+    local CAND="$1"
+    local EXTRA_DIR="${'$'}{2:-}"
+    [ -n "$CAND" ] || return 1
+    case "$CAND" in
+      /*) ;;
+      *) return 1 ;;
     esac
-  fi
-  if [ -z "$PATH_BIN" ]; then
-    for CAND in "$HOME/.local/share/mise/shims/claude" "$HOME/.local/bin/claude"; do
-      if [ -x "$CAND" ] || [ -L "$CAND" ]; then
-        PATH_BIN="$CAND"
-        break
-      fi
-    done
-  fi
-  if [ -n "$PATH_BIN" ]; then
-    case "$PATH_BIN" in
-      "$INSTALL_DIR"/*) PATH_BIN="" ;;
+    case "$CAND" in
+      "$INSTALL_DIR"/*) return 1 ;;
     esac
-  fi
-  RESOLVED=""
-  if [ -n "$PATH_BIN" ]; then
-    IS_MISE_SHIM=0
-    case "$PATH_BIN" in */mise/shims/*) IS_MISE_SHIM=1 ;; esac
-    LINK_TARGET="$(readlink "$PATH_BIN" 2>/dev/null || true)"
+    local RESOLVED=""
+    local IS_MISE_SHIM=0
+    case "$CAND" in */mise/shims/*) IS_MISE_SHIM=1 ;; esac
+    local LINK_TARGET
+    LINK_TARGET="$(readlink "$CAND" 2>/dev/null || true)"
     if [ -n "$LINK_TARGET" ] && [ "$(basename "$LINK_TARGET")" = "mise" ]; then IS_MISE_SHIM=1; fi
     if [ "$IS_MISE_SHIM" = "1" ]; then
-      MISE_CMD="$(type -P mise 2>/dev/null || true)"
-      [ -z "$MISE_CMD" ] && [ -x "$HOME/.local/bin/mise" ] && MISE_CMD="$HOME/.local/bin/mise"
-      [ -z "$MISE_CMD" ] && [ -x /opt/homebrew/bin/mise ] && MISE_CMD=/opt/homebrew/bin/mise
-      [ -z "$MISE_CMD" ] && [ -x /usr/local/bin/mise ] && MISE_CMD=/usr/local/bin/mise
+      local MISE_CMD
+      MISE_CMD="$(find_mise_cmd)"
       if [ -n "$MISE_CMD" ]; then
+        local M
         M="$("$MISE_CMD" which claude 2>/dev/null || true)"
         [ -n "$M" ] && RESOLVED="$M"
       fi
     else
-      RESOLVED="$PATH_BIN"
-      R="$(readlink -f "$PATH_BIN" 2>/dev/null || true)"
+      RESOLVED="$CAND"
+      local R
+      R="$(readlink -f "$CAND" 2>/dev/null || true)"
       if [ -n "$R" ] && [ "$(basename "$R")" != "mise" ]; then
         RESOLVED="$R"
       fi
     fi
-  else
-    MISE_CMD="$(type -P mise 2>/dev/null || true)"
-    [ -z "$MISE_CMD" ] && [ -x "$HOME/.local/bin/mise" ] && MISE_CMD="$HOME/.local/bin/mise"
-    if [ -n "$MISE_CMD" ]; then
-      M="$("$MISE_CMD" which claude 2>/dev/null || true)"
-      [ -n "$M" ] && RESOLVED="$M"
-    fi
-  fi
-  if [ -n "$RESOLVED" ]; then
     case "$RESOLVED" in
       /*)
         case "$RESOLVED" in
-          "$INSTALL_DIR"/*) RESOLVED="" ;;
+          "$INSTALL_DIR"/*) return 1 ;;
         esac
         ;;
-      *) RESOLVED="" ;;
+      *) return 1 ;;
     esac
-  fi
-  if [ -n "$RESOLVED" ] && [ "$(basename "$RESOLVED")" != "mise" ] && { [ -x "$RESOLVED" ] || [ -f "$RESOLVED" ]; }; then
-    RUN_PATH="$(dirname "$RESOLVED")"
-    if [ -n "$PATH_BIN" ]; then
-      RUN_PATH="$RUN_PATH:$(dirname "$PATH_BIN")"
+    if [ "$(basename "$RESOLVED")" = "mise" ]; then return 1; fi
+    if ! { [ -x "$RESOLVED" ] || [ -f "$RESOLVED" ]; }; then return 1; fi
+    local RUN_PATH
+    RUN_PATH="$(dirname "$RESOLVED"):$(dirname "$CAND")"
+    if [ -n "$EXTRA_DIR" ]; then
+      RUN_PATH="$RUN_PATH:$EXTRA_DIR"
     fi
+    local V
     V="$(PATH="$RUN_PATH:$PATH" "$RESOLVED" --version 2>/dev/null | head -1 || true)"
     if [ -n "$V" ]; then
+      local NODE_CAND NODE_CAND_DIR
+      NODE_CAND="$(PATH="$RUN_PATH:$PATH" type -P node 2>/dev/null || true)"
+      case "$NODE_CAND" in
+        /*) NODE_CAND_DIR="$(dirname "$NODE_CAND")" ;;
+        *) NODE_CAND_DIR="" ;;
+      esac
+      if [ -n "$NODE_CAND_DIR" ]; then
+        printf 'PATH_RUNTIME_DIR %s\n' "$NODE_CAND_DIR"
+      fi
       printf 'PATH_READY %s\t%s\n' "$RESOLVED" "$V"
-      exit 0
+      return 0
     fi
+    return 1
+  }
+  PATH_BIN="$(type -P claude 2>/dev/null || true)"
+  if try_claude_candidate "$PATH_BIN"; then exit 0; fi
+  case "${'$'}{SHELL:-}" in
+    */zsh)
+      if [ -x "${'$'}{SHELL}" ] && { [ -f "$HOME/.zprofile" ] || [ -f "$HOME/.zshrc" ]; }; then
+        ZSH_OUT="$("${'$'}{SHELL}" -lic 'C="$(whence -p claude 2>/dev/null || command -v claude 2>/dev/null || true)"; N="$(whence -p node 2>/dev/null || command -v node 2>/dev/null || true)"; [ -n "$C" ] && printf "__CINDY_CLAUDE__=%s\n" "$C"; [ -n "$N" ] && printf "__CINDY_NODE__=%s\n" "$N"' </dev/null 2>/dev/null || true)"
+        ZSH_CAND="$(printf '%s\n' "$ZSH_OUT" | sed -n 's/^__CINDY_CLAUDE__=//p' | tail -1 || true)"
+        ZSH_NODE="$(printf '%s\n' "$ZSH_OUT" | sed -n 's/^__CINDY_NODE__=//p' | tail -1 || true)"
+        ZSH_NODE_DIR=""
+        case "$ZSH_NODE" in
+          /*) ZSH_NODE_DIR="$(dirname "$ZSH_NODE")" ;;
+        esac
+        if try_claude_candidate "$ZSH_CAND" "$ZSH_NODE_DIR"; then exit 0; fi
+      fi
+      ;;
+  esac
+  for CAND in "$HOME/.local/share/mise/shims/claude" "$HOME/.local/bin/claude"; do
+    if [ -x "$CAND" ] || [ -L "$CAND" ]; then
+      if try_claude_candidate "$CAND"; then exit 0; fi
+    fi
+  done
+  MISE_CMD="$(find_mise_cmd)"
+  if [ -n "$MISE_CMD" ]; then
+    M="$("$MISE_CMD" which claude 2>/dev/null || true)"
+    if try_claude_candidate "$M"; then exit 0; fi
   fi
 fi
 printf 'NOT_INSTALLED\n'; exit 0
@@ -652,6 +671,12 @@ function parseProbeLine(line: string, state: ProbeResult, kind: RemoteAgentKind)
     state.installed = true;
     state.installedVersion = line.slice('READY '.length).trim();
     state.fromPath = false;
+    delete state.runtimeBinDir;
+  } else if (line.startsWith('PATH_RUNTIME_DIR ')) {
+    const dir = line.slice('PATH_RUNTIME_DIR '.length).trim();
+    if (dir.startsWith('/')) {
+      state.runtimeBinDir = dir;
+    }
   } else if (line.startsWith('PATH_READY ')) {
     const rest = line.slice('PATH_READY '.length);
     const tab = rest.indexOf('\t');

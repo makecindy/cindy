@@ -38,6 +38,7 @@ vi.mock('@cindy/maker-remote-ssh', () => ({
   shellQuote: (s: string) => realShellQuoteRef.fn!(s),
   BUNDLED_NODE_INSTALL_SH: 'NODE_INSTALL_START ${NODE_VER}\nNODE_INSTALL_DONE 22.13.0\n',
   BUNDLED_NODE_VERSION: '22.13.0',
+  REMOTE_SERVER_SCHEMA_VERSION: 'v1',
 }));
 
 import { shellQuote as realShellQuote, killRemotePiManagerSession } from '../pi-remote-transport.js';

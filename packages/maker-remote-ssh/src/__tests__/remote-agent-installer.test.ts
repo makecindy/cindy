@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import codexPackage from '../../../../tools/codex-package/latest.json';
@@ -343,14 +343,38 @@ describe('remote agent installer', () => {
     expect(killIdx).toBeLessThan(rmIdx);
   });
 
-  const makeIsolatedBashHost = (root: string, extraPathDirs: string[] = []): Pick<RemoteHost, 'exec'> => ({
+  const resolvePosixRoot = (root: string): string => {
+    const res = spawnSync(bash, ['-c', 'pwd -P'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 10_000,
+      killSignal: 'SIGKILL',
+      windowsHide: true,
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+    });
+    expect(res.error).toBeUndefined();
+    expect(res.status, res.stderr).toBe(0);
+    return res.stdout.trim();
+  };
+
+  const makeIsolatedBashHost = (
+    root: string,
+    extraRelPathDirs: string[] = [],
+    options?: { shellExpr?: string },
+  ): Pick<RemoteHost, 'exec'> => ({
     async exec(command, opts) {
       const args = [...command.matchAll(/'([^']*)'/g)].map((match) => match[1]);
-      const prefixPath = extraPathDirs.length > 0 ? `${extraPathDirs.join(':')}:` : '';
+      const pathEntries = [
+        ...extraRelPathDirs.map((rel) => `"$HOME/${rel.replace(/(["\\$`])/g, '\\$1')}"`),
+        '/usr/bin',
+        '/bin',
+      ].join(':');
+      const shellExpr = options?.shellExpr ?? '/bin/sh';
       const prelude = [
-        `export HOME=${JSON.stringify(root)}`,
-        `export PATH=${JSON.stringify(`${prefixPath}/usr/bin:/bin`)}`,
-        `export SHELL=/bin/sh`,
+        'export HOME="$(pwd -P)"',
+        `export PATH=${pathEntries}`,
+        `export SHELL=${shellExpr}`,
+        'unset ZDOTDIR',
       ].join('\n');
       const result = spawnSync(bash, ['-s', '--', ...args], {
         cwd: root,
@@ -358,7 +382,7 @@ describe('remote agent installer', () => {
         timeout: 20_000,
         killSignal: 'SIGKILL',
         windowsHide: true,
-        env: { HOME: root, PATH: `${prefixPath}/usr/bin:/bin`, SHELL: '/bin/sh', SystemRoot: process.env.SystemRoot },
+        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
         input: `${prelude}\n${opts?.input ?? ''}`,
       });
       expect(result.error).toBeUndefined();
@@ -375,11 +399,12 @@ describe('remote agent installer', () => {
       writeFileSync(claudeBin, '#!/bin/sh\nprintf "2.1.104 (Claude Code)\\n"\n');
       chmodSync(claudeBin, 0o755);
 
-      const host = makeIsolatedBashHost(root, [binDir]);
+      const posixRoot = resolvePosixRoot(root);
+      const host = makeIsolatedBashHost(root, ['custom tools/bin']);
       const probe = await probeRemoteAgent(host, 'claude-code');
       expect(probe.installed).toBe(true);
       expect(probe.fromPath).toBe(true);
-      expect(probe.binaryPath).toBe(realpathSync(claudeBin));
+      expect(probe.binaryPath).toBe(`${posixRoot}/custom tools/bin/claude`);
       expect(probe.installedVersion).toBe('2.1.104 (Claude Code)');
       expect(probe.nodeReady).toBe(false);
     } finally {
@@ -427,16 +452,124 @@ describe('remote agent installer', () => {
       const fakeMise = path.join(localBinDir, 'mise');
       writeFileSync(
         fakeMise,
-        `#!/bin/sh\nif [ "$1" = "which" ] && [ "$2" = "claude" ]; then printf '%s\\n' ${JSON.stringify(realClaude)}; exit 0; fi\nexit 1\n`,
+        '#!/bin/sh\nif [ "$1" = "which" ] && [ "$2" = "claude" ]; then printf \'%s\\n\' "$HOME/.local/share/mise/installs/node/24/bin/claude"; exit 0; fi\nexit 1\n',
       );
       chmodSync(fakeMise, 0o755);
 
+      const posixRoot = resolvePosixRoot(root);
       const host = makeIsolatedBashHost(root, []);
       const probe = await probeRemoteAgent(host, 'claude-code');
       expect(probe.installed).toBe(true);
       expect(probe.fromPath).toBe(true);
-      expect(probe.binaryPath).toBe(realClaude);
+      expect(probe.binaryPath).toBe(`${posixRoot}/.local/share/mise/installs/node/24/bin/claude`);
+      expect(probe.runtimeBinDir).toBe(`${posixRoot}/.local/share/mise/installs/node/24/bin`);
       expect(probe.installedVersion).toBe('2.1.104 (Claude Code)');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('discovers claude configured only in ~/.zshrc by invoking interactive zsh and ignoring rc stdout noise', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-claude-zshrc-probe-'));
+    try {
+      const nvmBinDir = path.join(root, '.nvm', 'versions', 'node', 'v22.14.0', 'bin');
+      const fakeShellDir = path.join(root, 'shells');
+      mkdirSync(nvmBinDir, { recursive: true });
+      mkdirSync(fakeShellDir, { recursive: true });
+
+      const fakeNode = path.join(nvmBinDir, 'node');
+      writeFileSync(fakeNode, '#!/bin/sh\nprintf "2.1.104 (Claude Code)\\n"\n');
+      chmodSync(fakeNode, 0o755);
+
+      const nvmClaude = path.join(nvmBinDir, 'claude');
+      writeFileSync(nvmClaude, '#!/usr/bin/env node\nconsole.log("unused");\n');
+      chmodSync(nvmClaude, 0o755);
+
+      writeFileSync(
+        path.join(root, '.zshrc'),
+        'echo "welcome banner from zshrc"\nexport PATH="$HOME/.nvm/versions/node/v22.14.0/bin:$PATH"\n',
+      );
+
+      const fakeZsh = path.join(fakeShellDir, 'zsh');
+      writeFileSync(
+        fakeZsh,
+        [
+          '#!/usr/bin/env bash',
+          'INTERACTIVE=0',
+          'CMD=""',
+          'while [ "$#" -gt 0 ]; do',
+          '  case "$1" in',
+          '    -*i*) INTERACTIVE=1; case "$1" in *c*) shift; CMD="$1" ;; esac ;;',
+          '    -c) shift; CMD="$1" ;;',
+          '    -*c*) shift; CMD="$1" ;;',
+          '  esac',
+          '  shift || true',
+          'done',
+          'whence() { if [ "$1" = "-p" ]; then type -P "$2"; else command -v "$1"; fi; }',
+          'if [ "$INTERACTIVE" = "1" ] && [ -f "$HOME/.zshrc" ]; then . "$HOME/.zshrc"; fi',
+          'eval "$CMD"',
+          '',
+        ].join('\n'),
+      );
+      chmodSync(fakeZsh, 0o755);
+
+      const posixRoot = resolvePosixRoot(root);
+      const fakeHost = makeIsolatedBashHost(root, [], { shellExpr: '"$HOME/shells/zsh"' });
+      const fakeProbe = await probeRemoteAgent(fakeHost, 'claude-code');
+      expect(fakeProbe.installed).toBe(true);
+      expect(fakeProbe.fromPath).toBe(true);
+      expect(fakeProbe.binaryPath).toBe(`${posixRoot}/.nvm/versions/node/v22.14.0/bin/claude`);
+      expect(fakeProbe.runtimeBinDir).toBe(`${posixRoot}/.nvm/versions/node/v22.14.0/bin`);
+      expect(fakeProbe.installedVersion).toBe('2.1.104 (Claude Code)');
+
+      if (existsSync('/bin/zsh')) {
+        const realHost = makeIsolatedBashHost(root, [], { shellExpr: '/bin/zsh' });
+        const realProbe = await probeRemoteAgent(realHost, 'claude-code');
+        expect(realProbe.installed).toBe(true);
+        expect(realProbe.fromPath).toBe(true);
+        expect(realProbe.binaryPath).toBe(`${posixRoot}/.nvm/versions/node/v22.14.0/bin/claude`);
+        expect(realProbe.runtimeBinDir).toBe(`${posixRoot}/.nvm/versions/node/v22.14.0/bin`);
+        expect(realProbe.installedVersion).toBe('2.1.104 (Claude Code)');
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to ~/.local/bin/claude when a stale mise shim exists and mise which fails', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-claude-stale-mise-fallback-'));
+    try {
+      const shimsDir = path.join(root, '.local', 'share', 'mise', 'shims');
+      const localBinDir = path.join(root, '.local', 'bin');
+      mkdirSync(shimsDir, { recursive: true });
+      mkdirSync(localBinDir, { recursive: true });
+
+      const staleShim = path.join(shimsDir, 'claude');
+      writeFileSync(staleShim, '#!/bin/sh\nexit 127\n');
+      chmodSync(staleShim, 0o755);
+
+      const failingMise = path.join(localBinDir, 'mise');
+      writeFileSync(failingMise, '#!/bin/sh\nexit 1\n');
+      chmodSync(failingMise, 0o755);
+
+      const standaloneClaude = path.join(localBinDir, 'claude');
+      writeFileSync(standaloneClaude, '#!/bin/sh\nprintf "2.1.104 (Claude Code)\\n"\n');
+      chmodSync(standaloneClaude, 0o755);
+
+      const posixRoot = resolvePosixRoot(root);
+      const hostWithoutShimsOnPath = makeIsolatedBashHost(root, []);
+      const probeFixedOrder = await probeRemoteAgent(hostWithoutShimsOnPath, 'claude-code');
+      expect(probeFixedOrder.installed).toBe(true);
+      expect(probeFixedOrder.fromPath).toBe(true);
+      expect(probeFixedOrder.binaryPath).toBe(`${posixRoot}/.local/bin/claude`);
+      expect(probeFixedOrder.installedVersion).toBe('2.1.104 (Claude Code)');
+
+      const hostWithStaleShimOnPath = makeIsolatedBashHost(root, ['.local/share/mise/shims']);
+      const probePathOrder = await probeRemoteAgent(hostWithStaleShimOnPath, 'claude-code');
+      expect(probePathOrder.installed).toBe(true);
+      expect(probePathOrder.fromPath).toBe(true);
+      expect(probePathOrder.binaryPath).toBe(`${posixRoot}/.local/bin/claude`);
+      expect(probePathOrder.installedVersion).toBe('2.1.104 (Claude Code)');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -459,12 +592,13 @@ describe('remote agent installer', () => {
       const sentinel = path.join(installDir, '.installed-claude-code');
       writeFileSync(sentinel, '');
 
-      const host = makeIsolatedBashHost(root, [userBinDir]);
+      const posixRoot = resolvePosixRoot(root);
+      const host = makeIsolatedBashHost(root, ['user-bin']);
 
       const managedProbe = await probeRemoteAgent(host, 'claude-code');
       expect(managedProbe.installed).toBe(true);
       expect(managedProbe.fromPath).toBe(false);
-      expect(managedProbe.binaryPath).toBe(managedBin);
+      expect(managedProbe.binaryPath).toBe(`${posixRoot}/.xdt-server/v1/node_modules/.bin/claude`);
       expect(managedProbe.installedVersion).toBe(`${PINNED_CLAUDE_CODE_VERSION} (Claude Code)`);
 
       writeFileSync(managedBin, '#!/bin/sh\nprintf "1.0.0 (Claude Code)\\n"\n');
@@ -477,7 +611,7 @@ describe('remote agent installer', () => {
       const fallbackProbe = await probeRemoteAgent(host, 'claude-code');
       expect(fallbackProbe.installed).toBe(true);
       expect(fallbackProbe.fromPath).toBe(true);
-      expect(fallbackProbe.binaryPath).toBe(realpathSync(userClaude));
+      expect(fallbackProbe.binaryPath).toBe(`${posixRoot}/user-bin/claude`);
       expect(fallbackProbe.installedVersion).toBe('2.1.999 (Claude Code)');
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -530,7 +664,7 @@ describe('remote agent installer', () => {
       writeFileSync(userCodex, `#!/bin/sh\nprintf "codex-cli ${PINNED_CODEX_RELEASE_VERSION}\\n"\n`);
       chmodSync(userCodex, 0o755);
 
-      const host = makeIsolatedBashHost(root, [userBinDir]);
+      const host = makeIsolatedBashHost(root, ['user-bin']);
       const probe = await probeRemoteAgent(host, 'codex');
       expect(probe.installed).toBe(false);
       expect(probe.fromPath).toBe(false);

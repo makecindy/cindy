@@ -1,11 +1,23 @@
 import type { ExecResult, ProbeResult, RemoteAgentKind } from '@cindy/maker-remote-ssh';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
+export interface SshAgentExecuteOptions {
+  installDir?: string;
+  fromPath?: boolean;
+  runtimeBinDir?: string | null;
+}
+
 export interface SshAgentActions {
   assertCurrent(): void;
   probe(kind: RemoteAgentKind): Promise<ProbeResult>;
   prepareEnvironment(kind: RemoteAgentKind): Promise<string | null>;
-  execute(kind: RemoteAgentKind, binary: string, env: string | null, prompt: string): Promise<ExecResult>;
+  execute(
+    kind: RemoteAgentKind,
+    binary: string,
+    env: string | null,
+    prompt: string,
+    options?: SshAgentExecuteOptions,
+  ): Promise<ExecResult>;
   uninstall(kind: RemoteAgentKind): Promise<void>;
   closeSessions(agent: 'cc' | 'pi', sessionId?: string): Promise<void>;
   upgrade(agent: 'cc' | 'pi'): Promise<void>;
@@ -19,9 +31,29 @@ export function createSshAgentActions(hostId: string, target: SshAgentActions, c
     async probe(kind: RemoteAgentKind) {
       check();
       try {
-        const probe = await target.probe(kind);
+        const {
+          agentKind,
+          nodeReady,
+          nodeVersion,
+          installed,
+          installedVersion,
+          installDir,
+          binaryPath,
+          error,
+        } = await target.probe(kind);
         check();
-        return { probe };
+        return {
+          probe: {
+            agentKind,
+            nodeReady,
+            nodeVersion,
+            installed,
+            installedVersion,
+            installDir,
+            binaryPath,
+            error,
+          },
+        };
       } catch (err) {
         check();
         throwIpcError('SSH_EXEC_FAILED', `probe failed: ${String((err as Error).message ?? err)}`);
@@ -38,7 +70,11 @@ export function createSshAgentActions(hostId: string, target: SshAgentActions, c
       check();
       const started = Date.now();
       try {
-        const { stdout, stderr, exitCode, signal } = await target.execute(kind, probe.binaryPath, env, prompt);
+        const { stdout, stderr, exitCode, signal } = await target.execute(kind, probe.binaryPath, env, prompt, {
+          installDir: probe.installDir,
+          fromPath: probe.fromPath,
+          runtimeBinDir: probe.runtimeBinDir,
+        });
         check();
         return { result: { stdout, stderr, exitCode, signal, durationMs: Date.now() - started } };
       } catch (err) {
