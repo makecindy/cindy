@@ -1832,6 +1832,57 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(screen.queryByText('chat.errorBanner.codexUsageLimit')).toBeNull();
   });
 
+  it('does not misattribute a scheduled ACP or Anthropic usage limit to Codex when the UI projects a Codex baseline', () => {
+    const resetAtMs = Date.UTC(2026, 11, 18, 5, 56, 0);
+    const { rerender } = render(
+      <ErrorBanner
+        error="Third-party quota reached. Please upgrade your subscription to increase your limits. Resets in 89h10m12s."
+        errorReason="acp-usage-limit"
+        errorSourceProviderId="acp-plugin:_root__cindy-antigravity-acp:agy"
+        providerId="openai-0b90b56c"
+        agentKind="codex"
+        usageLimitRecovery={{ resetAtMs, isAccountUsageLimit: true }}
+        usageLimitWait={{ resumeAt: resetAtMs + 60_000 }}
+        onRetry={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('chat.errorBanner.usageLimitReached')).toBeTruthy();
+    expect(screen.queryByText('chat.errorBanner.codexUsageLimitWithReset')).toBeNull();
+    expect(screen.queryByText('chat.errorBanner.codexUsageLimit')).toBeNull();
+    expect(mocks.getCodexRateLimits).not.toHaveBeenCalled();
+
+    rerender(
+      <ErrorBanner
+        error="Third-party quota reached. Please upgrade your subscription to increase your limits. Resets in 89h10m12s."
+        errorReason="acp-usage-limit"
+        providerId="openai-0b90b56c"
+        agentKind="codex"
+        usageLimitRecovery={{ resetAtMs, isAccountUsageLimit: true }}
+        onRetry={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('chat.errorBanner.usageLimitReachedWithReset')).toBeTruthy();
+    expect(screen.queryByText('chat.errorBanner.codexUsageLimitWithReset')).toBeNull();
+    expect(mocks.getCodexRateLimits).not.toHaveBeenCalled();
+
+    rerender(
+      <ErrorBanner
+        error="You've hit your Claude session limit"
+        errorSourceProviderId="anthropic"
+        providerId="openai-0b90b56c"
+        agentKind="codex"
+        usageLimitRecovery={{ resetAtMs, isAccountUsageLimit: true }}
+        onRetry={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('chat.errorBanner.usageLimitReachedWithResetWithProvider')).toBeTruthy();
+    expect(screen.queryByText('chat.errorBanner.codexUsageLimitWithReset')).toBeNull();
+    expect(mocks.getCodexRateLimits).not.toHaveBeenCalled();
+  });
+
   it('replaces the misleading Claude Pro error with its XD Gateway attribution', () => {
     render(
       <ErrorBanner

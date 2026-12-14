@@ -341,6 +341,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
       context?: ModelGroupResolveRequest['context'],
       options?: { sshHostId?: string; cachedQuota?: boolean; freshQuota?: boolean },
     ) => resolver.candidateFacts(route, context, { ...options, freshQuota: options?.freshQuota ?? true }),
+    ...(ports.taskAccount ? { readTaskAccount: ports.taskAccount } : {}),
     ...(ports.readProviderGroupBinding ? { readProviderGroupBinding: ports.readProviderGroupBinding } : {}),
     ...(ports.localDeviceId ? { localDeviceId: ports.localDeviceId } : {}),
     ...(ports.readExhaustedProviderGroup ? { readExhaustedProviderGroup: ports.readExhaustedProviderGroup } : {}),

@@ -184,9 +184,13 @@ describe('interrupted continuation enqueue contract', () => {
     const errorEnd = eventSource.indexOf('export function noteAutoResumeProgress(', errorStart);
     expect(errorStart).toBeGreaterThan(-1);
     expect(errorEnd).toBeGreaterThan(errorStart);
-    expect(eventSource.slice(errorStart, errorEnd)).toMatch(
-      /autoResumeBookkeeping\.settleOutcome\(session\.id, failedAttemptToken, 'failed'\);\s*interruptedTurnAutoResumeGuard\.noteAttemptSettled\(session\.id, failedAttemptToken\);/,
-    );
+    const errorSteps = eventSource.slice(errorStart, errorEnd).split('\n').map(line => line.trim());
+    const settlement = errorSteps.indexOf("autoResumeBookkeeping.settleOutcome(session.id, failedAttemptToken, 'failed');");
+    expect(settlement).toBeGreaterThan(-1);
+    expect(errorSteps.slice(settlement + 1, settlement + 3)).toEqual([
+      'const reason = (event.data as { reason?: string } | null)?.reason;',
+      'interruptedTurnAutoResumeGuard.noteAttemptSettled(session.id, failedAttemptToken, reason);',
+    ]);
   });
 
   it('advertises interval null-clear support for mobile wire compatibility', () => {

@@ -442,6 +442,7 @@ function createRunnerHarness(
     applyPiModelSelectionUnderLock?: MakerScheduleRunnerDeps['applyPiModelSelectionUnderLock'];
     admitPluginEngine?: MakerScheduleRunnerDeps['admitPluginEngine'];
     modelGroupStart?: MakerScheduleRunnerDeps['modelGroupStart'];
+    resolveBoundModelGroup?: MakerScheduleRunnerDeps['resolveBoundModelGroup'];
   } = {},
 ) {
   const logger = createLogger();
@@ -490,6 +491,7 @@ function createRunnerHarness(
     resolveModelSelection: opts.resolveModelSelection,
     admitPluginEngine: opts.admitPluginEngine,
     modelGroupStart: opts.modelGroupStart,
+    resolveBoundModelGroup: opts.resolveBoundModelGroup,
   });
   return {
     runner,
@@ -2838,6 +2840,91 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('accepts a recovered cross-engine route when a bound scheduled modelGroup switches engines before dispatch', async () => {
+    const acpSession = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(acpSession.session, {
+      agentKind: 'acp',
+      model: 'claude-sonnet-5-5',
+      agentDeviceId: 'mac-mini',
+    });
+    const claudeReplacement = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(claudeReplacement.session, {
+      agentKind: 'claude-code',
+      model: 'claude-sonnet-5-5',
+      agentDeviceId: null,
+    });
+    const queue = createQueueHarness({ busy: false });
+    const prepareModelPreferences = vi.fn(async () => {});
+    const resolvedSelection = {
+      agentKind: 'acp' as const,
+      agentDeviceId: 'mac-mini',
+      model: 'claude-sonnet-5-5',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      modelGroupId: 'src:sonnet',
+      effort: null,
+      fastMode: false as const,
+    };
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      source: 'desktop',
+      agentKind: 'acp',
+      providerId: resolvedSelection.providerId,
+      model: resolvedSelection.model,
+      agentDeviceId: 'mac-mini',
+      permissionMode: 'ask',
+      planModeEnabled: false,
+    });
+    mocks.getSessionProvider.mockReturnValue(resolvedSelection.providerId);
+    const { runner, notifier, replaceLiveSession } = createRunnerHarness(acpSession.session, queue.deps, {
+      metaModel: 'claude-sonnet-5-5',
+      admitPluginEngine: vi.fn(async () => ({ model: 'claude-sonnet-5-5', effort: '' })),
+      prepareModelPreferences,
+      resolveBoundModelGroup: vi.fn(async () => ({
+        kind: 'route' as const,
+        route: {
+          agentKind: 'acp' as const,
+          model: 'claude-sonnet-5-5',
+          providerId: resolvedSelection.providerId,
+          agentDeviceId: 'mac-mini',
+        },
+      })),
+      acquirePendingAgentSwitch: vi.fn(async (_id, _signal, selection) => ({
+        release: vi.fn(),
+        selection: selection ?? resolvedSelection,
+      })),
+    });
+
+    const firePromise = runner.fire(
+      heartbeatSchedule({ modelGroup: 'src:sonnet' }),
+      createFireContext(),
+    );
+    await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
+
+    await queue.enqueueCalls[0].onPreparing?.();
+    expect(prepareModelPreferences).toHaveBeenCalledWith(SESSION_ID, true, 'src:sonnet');
+
+    replaceLiveSession(claudeReplacement.session);
+    mocks.getSessionProvider.mockReturnValue('anthropic');
+    await queue.enqueueCalls[0].onAccepted({
+      permissionMode: 'ask',
+      planMode: false,
+      recovered: true,
+    });
+
+    claudeReplacement.emit({
+      type: 'text',
+      data: { text: 'switched to anthropic', isFinal: true },
+      source: 'claude-code',
+    });
+    claudeReplacement.emit({ type: 'done', data: {}, source: 'claude-code' });
+
+    await expect(firePromise).resolves.toMatchObject({
+      sessionId: SESSION_ID,
+      resultText: 'switched to anthropic',
+    });
+    expect(latestNotifiedRun(notifier).status).toBe('success');
   });
 
   it('still fails when the Session closes without an auto-resume claim', async () => {
