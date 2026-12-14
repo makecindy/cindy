@@ -1,3 +1,4 @@
+import { createCardDelivery } from '../agent/wave4/plugin43/cardDelivery.js';
 import { createMarketDeferredInstalls, MarketEngineBusy } from './market-deferred-install.js';
 import { maintenanceRetryMessage, type MaintenanceDrain } from '../maintenance-drain.js';
 import { PluginRetirement } from '../../../desktop/src/main/cindy-brain/pluginRetirement.js';
@@ -152,6 +153,7 @@ interface PluginRuntimeOptions {
   log?: Logger;
   chromium?: HostChromiumReadiness;
   chromiumExecutable?: string;
+  createSandbox?: typeof createHeadlessPluginSandbox;
   assets?: Awaited<ReturnType<typeof prepareHostPluginAssets>>;
   scheduleDeferredRestartCheck?(check: () => void): () => void;
 }
@@ -582,13 +584,27 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     warn: (message, details) => log.warn(message, details),
   });
   const chromiumFailure = options.chromium?.available === false ? options.chromium : undefined;
-  const sandbox = createHeadlessPluginSandbox({ ...assets, executablePath: options.chromiumExecutable ?? assets.executablePath ?? undefined, ownerKey: () => owner,
+  const cardDelivery = createCardDelivery({
+    cards, getGhostReadOnly, isCurrent, signal: () => delivery.signal,
+    current: () => current() && matchesHostIpcOwnerStamp(runtimeOwner, getActiveDataOwnerPushStamp()),
+    paused: () => !!pluginPauseFailure(), held: profileLeaseHeld,
+    admit(id) {
+      options.assertWritable?.();
+      return !options.maintenance?.closed && retirement.admit(id) === null;
+    },
+    spawn: async ghost => (await runtime.spawnForTool(ghost)).ok,
+    accept: (id, payload) => sandbox.acceptGatewayDelivery(id, payload), publish,
+  });
+  const sandbox: ReturnType<typeof createHeadlessPluginSandbox> = (options.createSandbox ?? createHeadlessPluginSandbox)({
+    ...assets, executablePath: options.chromiumExecutable ?? assets.executablePath ?? undefined, ownerKey: () => owner,
     isCurrent: ghost => isCurrent(ghost), profileHoldMessage, log,
     send(ghost, payload) {
       const refusal = pluginPauseFailure();
       if (refusal) return Promise.resolve(refusal);
       const signal = delivery.signal;
       const id = installedGhostStoragePart(ghost);
+      const card = cardDelivery.receive(ghost, payload);
+      if (card) return Promise.resolve(card);
       const result = pipe(id, payload, () => !signal.aborted && isCurrent(ghost));
       if (result) return track(result);
       const request = payload as { type?: string; kind?: string } | null;
@@ -715,13 +731,16 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       }, log,
     }),
   });
-  const runtime = new GhostRuntime({ adapter: sandbox.adapter, log,
+  const runtime: GhostRuntime = new GhostRuntime({ adapter: {
+    create: ghost => sandbox.adapter.create(cardDelivery.starting(ghost)),
+  }, log,
     isInstallCurrent: isCurrent,
     startBlockedReason: id => {
       if (options.maintenance?.closed) return maintenanceRetryMessage;
       return profileHoldMessage() ?? chromiumFailure?.message ?? retirement.admit(id);
     },
     onStateChanged: (id, state) => {
+      cardDelivery.stateChanged(id, state);
       if (state !== 'running' && state !== 'starting') disposeRuntimeHostServices(id);
       dispatcher?.onRuntimeState(id, state); publish('ghosts:runtime-changed', { states: runtime.listStates() });
     } });
@@ -879,7 +898,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     }
   }
   function isPluginBusy(id: string): boolean {
-    return dispatcher.hasPendingCallsFor(id)
+    return cardDelivery.busy(id) || dispatcher.hasPendingCallsFor(id)
       || countRunningPluginEngineTurns(id) > 0
       || node.hasPendingRequestsFor(id)
       || network.hasInFlightRequests(id)
@@ -1104,6 +1123,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   }
   async function stopInstallation(key: string, reason?: 'plugin-update') {
     suspended.add(key);
+    cardDelivery.retire(key);
     await retirement.retire(key, reason);
     taskPlugins.dropGhost(key);
     network.disposeGhost(key);
@@ -1494,7 +1514,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       simulator ? withGhostInstallLock(LEGACY_SIMULATOR_ID, update) : update()));
   }
   async function dispose() {
-    closed = true; stopSignal.abort();
+    closed = true;
+    cardDelivery.close();
+    stopSignal.abort();
     const marketCleanup = marketInstalls.clear();
     const retiring = retirement.retireAllForAccountBoundary();
     runtime.destroyAll();
@@ -1558,6 +1580,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     };
   };
   return {
+    mountCardDelivery: cardDelivery.mount,
     list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, reconcileRoster, isPluginBusy, cards, mailCards, library, fsSlot, storage, network, secret, node, authorization,
     archiveServices: { bindingStore, handoff, taskPlugins },
     captureGitlabCredentialReader,
