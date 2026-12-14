@@ -16,11 +16,12 @@ import {
   FlatList,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   View,
   useWindowDimensions,
 } from 'react-native';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets, type EdgeInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 import type { WebViewNavigation } from 'react-native-webview/lib/WebViewTypes';
 import { Text } from '@/components/AppText';
@@ -1258,8 +1259,13 @@ function PdfPreviewPage({
 
   if (failure) {
     return (
-      <UnsupportedPage item={item} onDownload={onDownload} reason={t('files.preview.readFailed')}
-      onRetry={() => { requestedRef.current = false; setRequestEpoch((epoch) => epoch + 1); }} />
+      <UnsupportedPage
+        item={item}
+        onDownload={onDownload}
+        reason={t('files.preview.readFailed')}
+        viewportInsets={item.previewKind === 'pdf' && PDF_PREVIEWS_INLINE ? { ...insets, top: chromeFrame.documentContentTop } : undefined}
+        onRetry={() => { requestedRef.current = false; setRequestEpoch((epoch) => epoch + 1); }}
+      />
     );
   }
   if (!pdfSource) {
@@ -1550,8 +1556,13 @@ function TextPreviewPage({
       ) : state.status === 'loading' ? (
         <View style={styles.centerFill}><ActivityIndicator color={colors.textTertiary} /></View>
       ) : state.status === 'unavailable' ? (
-        <UnsupportedPage item={item} onDownload={onDownload} reason={state.reason}
-          onRetry={state.retryable ? retryText : undefined} />
+        <UnsupportedPage
+          item={item}
+          onDownload={onDownload}
+          reason={state.reason}
+          viewportInsets={{ ...browserContentInset, left: insets.left, right: insets.right }}
+          onRetry={state.retryable ? retryText : undefined}
+        />
       ) : (
       <View style={{
               flex: 1,
@@ -1742,17 +1753,28 @@ function UnsupportedPage({
   onDownload,
   onRetry,
   reason,
+  viewportInsets,
 }: {
   item: FileBrowserGridItem;
   onDownload(): void;
   onRetry?: () => void;
   reason: string;
+  viewportInsets?: EdgeInsets;
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
   return (
-    <View style={styles.centerFill} testID="filePreview.unsupported">
+    <ScrollView
+      style={[styles.textPage, viewportInsets && {
+        marginTop: viewportInsets.top,
+        marginBottom: viewportInsets.bottom,
+        marginLeft: viewportInsets.left,
+        marginRight: viewportInsets.right,
+      }]}
+      contentContainerStyle={styles.fallbackContent}
+      testID="filePreview.unsupported"
+    >
       <View style={styles.bigPage}>
         <GenericGlyph name={item.name} />
       </View>
@@ -1772,7 +1794,7 @@ function UnsupportedPage({
         <Text style={styles.ctaLabel}>{t('files.preview.exportShare')}</Text>
       </Pressable>
       )}
-    </View>
+    </ScrollView>
   );
 }
 
@@ -1900,6 +1922,14 @@ const makeStyles = (colors: ThemeColors) => {
       textAlign: 'center',
     },
     pdfView: { flex: 1 },
+    fallbackContent: {
+      alignItems: 'center',
+      flexGrow: 1,
+      gap: spacing.md,
+      justifyContent: 'center',
+      paddingHorizontal: spacing.xl,
+      paddingVertical: spacing.md,
+    },
     bigPage: {
       alignItems: 'center',
       justifyContent: 'center',

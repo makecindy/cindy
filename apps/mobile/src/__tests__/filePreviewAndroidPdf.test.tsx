@@ -8,6 +8,9 @@ import { storeCachedListing } from '@/session/fileBrowserCache';
 const state = vi.hoisted(() => ({
   scope: '',
   listDir: vi.fn(),
+  readFile: vi.fn(),
+  window: { width: 390, height: 844 },
+  insets: { top: 0, bottom: 0, left: 0, right: 0 },
   exportFile: vi.fn(),
   shareTemp: vi.fn(),
   shareAsync: vi.fn(),
@@ -24,9 +27,18 @@ vi.mock('react-native', async () => {
     createElement('button', { 'data-testid': testID, onClick: onPress }, children);
   return {
     View, Text: View,
-    ScrollView: View, Pressable, ActivityIndicator: () => null, Alert: {}, Platform: { OS: 'android' },
+    ScrollView: ({ children, testID, style, contentContainerStyle, horizontal, scrollEnabled }: {
+      children?: ReactNode; testID?: string; style?: object | object[]; contentContainerStyle?: object;
+      horizontal?: boolean; scrollEnabled?: boolean;
+    }) => createElement('div', {
+      'data-testid': testID,
+      'data-scroll-y': !horizontal && scrollEnabled !== false,
+      'data-frame': JSON.stringify(Array.isArray(style) ? Object.assign({}, ...style) : style),
+      'data-content': JSON.stringify(contentContainerStyle),
+    }, children),
+    Pressable, ActivityIndicator: () => null, Alert: {}, Platform: { OS: 'android' },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
-    useWindowDimensions: () => ({ width: 390, height: 844 }),
+    useWindowDimensions: () => state.window,
     FlatList: (props: { data: unknown[]; renderItem: (row: { item: unknown; index: number }) => ReactNode;
     }) => {
       state.pager = props;
@@ -37,7 +49,7 @@ vi.mock('react-native', async () => {
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text }));
 vi.mock('react-native-safe-area-context', async () => ({
   SafeAreaView: (await import('react-native')).View,
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+  useSafeAreaInsets: () => state.insets,
 }));
 vi.mock('expo-router', () => {
   const router = {};
@@ -50,14 +62,13 @@ vi.mock('expo-router', () => {
   };
 });
 vi.mock('@/platform/chrome/SystemNavigationBack', () => ({ SystemNavigationBack: () => null, useSystemNavigationBack: () => false }));
-vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({ width: 390, insets: { left: 0, right: 0 } }) }));
-vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: () => ({ top: 0, bottom: 0, left: 12, right: 12, bottomRight: 12, contentTop: 48, documentContentTop: 64, documentHeaderHeight: 64, sharedStatusRow: false }) }));
+vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({ ...state.window, insets: state.insets }) }));
 vi.mock('@/auth/AuthContext', () => { const auth = {}; return { useAuth: () => auth }; });
 vi.mock('@/device-link/DeviceLinkContext', () => { const link = { openLink: async () => {} }; return { useDeviceLink: () => link }; });
 vi.mock('@/device-link/unresponsiveDevicesStore', () => { const devices = new Set(); return { useUnresponsiveDevices: () => devices }; });
 vi.mock('@/device-link/remoteRetry', () => ({ withTransientRemoteRetry: (read: () => unknown) => read() }));
 vi.mock('@/device-link/useMobileMakerTransport', () => {
-  const maker = { fileBrowser: { get cacheScope() { return state.scope; }, listDir: state.listDir } };
+  const maker = { fileBrowser: { get cacheScope() { return state.scope; }, listDir: state.listDir, readFile: state.readFile } };
   return { useMobileMakerTransport: () => maker };
 });
 vi.mock('@/session/remoteSessionStore', () => {
@@ -111,8 +122,9 @@ vi.mock('@/session/HtmlBrowserChrome', () => ({ HtmlBrowserChrome: ({ onShare }:
 vi.mock("@/session/PreviewChrome", () => ({ PreviewFooter: () => null }));
 vi.mock('@/session/HtmlWebsiteBrowser', () => ({}));
 vi.mock('@/session/mobileHtmlPreview', () => ({}));
-vi.mock('@/session/useHtmlSnapshot', () => ({}));
-vi.mock('@/components/MobilePrimitives', () => ({ MainWindowActionButton: () => null }));
+vi.mock('@/session/useHtmlSnapshot', () => ({ useHtmlSnapshot: () => ({}) }));
+vi.mock('@/components/MobilePrimitives', () => ({ MainWindowActionButton: ({ action }: { action: { onPress: () => void; label: string } }) =>
+  createElement('button', { 'data-testid': 'preview.retry', onClick: action.onPress }, action.label) }));
 vi.mock('@/session/FileBrowserSegmentedControl', () => ({}));
 vi.mock('@/session/MarkdownFileReader', () => ({}));
 vi.mock('@/session/mediaPlayerWebView', () => ({}));
@@ -128,6 +140,10 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.stubGlobal('requestAnimationFrame', (callback: () => void) => { callback(); return 0; });
   state.scope += 'next';
+  state.params.relPath = 'docs/report.pdf';
+  state.readFile.mockReset();
+  state.window = { width: 390, height: 844 };
+  state.insets = { top: 0, bottom: 0, left: 0, right: 0 };
   state.listDir.mockImplementation(() => new Promise(() => {}));
   state.exportFile.mockReset().mockResolvedValue('https://oss.example.invalid/report.pdf');
   state.shareTemp.mockReset().mockResolvedValue('file:///cache/share/x/report.pdf');
@@ -162,5 +178,56 @@ describe('Android PDF preview', () => {
       'https://oss.example.invalid/report.pdf', 'application/pdf', 'report.pdf', expect.anything(),
     );
     expect(state.shareAsync).toHaveBeenCalledExactlyOnceWith('file:///cache/share/x/report.pdf', { mimeType: 'application/pdf' });
+  });
+});
+
+describe('Android file preview actions in short windows', () => {
+  function fallback() {
+    const container = host.querySelector<HTMLElement>('[data-testid="filePreview.unsupported"]')!;
+    expect(container.dataset.scrollY).toBe('true');
+    expect(JSON.parse(container.dataset.content!)).toMatchObject({ flexGrow: 1, justifyContent: 'center' });
+    return { container, frame: JSON.parse(container.dataset.frame!) };
+  }
+
+  it('keeps failed PDF retry between the header and system bar after entering split screen', async () => {
+    state.exportFile.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { root.render(<Screen />); });
+    state.window = { width: 720, height: 276 };
+    state.insets = { top: 20, bottom: 24, left: 12, right: 0 };
+    await act(async () => { root.render(<Screen />); });
+
+    const { container, frame } = fallback();
+    expect(frame).toMatchObject({ marginTop: 84, marginBottom: 24, marginLeft: 12, marginRight: 0 });
+    expect(state.exportFile).toHaveBeenCalledOnce();
+    expect(state.pager.scrollEnabled).toBe(false);
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-testid="preview.retry"]')!.click(); });
+    expect(state.exportFile).toHaveBeenCalledTimes(2);
+    expect(host.querySelector('[data-testid="pdf.reader"]')?.getAttribute('data-uri')).toBe('https://oss.example.invalid/report.pdf');
+    expect(state.shareAsync).not.toHaveBeenCalled();
+  });
+
+  it.each(['archive.zip', 'binary.txt'])('keeps export reachable for %s without applying the header twice', async (name) => {
+    state.window = { width: 720, height: 276 };
+    state.insets = { top: 20, bottom: 24, left: 0, right: 8 };
+    const relPath = 'docs/' + name;
+    state.params.relPath = relPath;
+    state.readFile.mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
+    state.exportFile.mockResolvedValue('https://oss.example.invalid/' + name);
+    state.shareTemp.mockResolvedValue('file:///cache/share/x/' + name);
+    storeCachedListing(state.scope, '/repo', 'docs', [{ ...entries[0]!, name, relPath }]);
+    await act(async () => { root.render(<Screen />); });
+
+    const { container, frame } = fallback();
+    if (name === 'binary.txt') {
+      expect(frame).toMatchObject({ marginTop: 84, marginBottom: 28, marginRight: 8 });
+    } else {
+      expect(frame.marginTop).toBeUndefined();
+      expect(frame.marginBottom).toBeUndefined();
+    }
+    expect(state.pager.scrollEnabled).toBe(true);
+    expect(state.shareAsync).not.toHaveBeenCalled();
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-testid="filePreview.unsupportedDownload"]')!.click(); });
+    expect(state.exportFile.mock.calls[0]?.slice(1)).toEqual(['/repo', relPath, 7]);
+    expect(state.shareAsync).toHaveBeenCalledExactlyOnceWith('file:///cache/share/x/' + name, expect.anything());
   });
 });
