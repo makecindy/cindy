@@ -80,6 +80,7 @@ export interface WorktreeStorageChipProps {
   onNavigateSession?: (session: Session) => void | Promise<void>;
 }
 
+const MAIN_REPO_LOADING_DELAY_MS = 240;
 const CHECKBOX_SWITCH_DEFAULT_BRANCH = 'switch-default-branch';
 const CHECKBOX_DELETE_SCHEDULES = 'delete-schedules';
 
@@ -1489,11 +1490,12 @@ export function WorktreeStorageChip({
     Boolean(baseRepo) &&
     typeof window.electronAPI?.worktreeCleanupCandidates === 'function';
 
-  const { data, isInitialLoading, isRefreshing, isStale, measuredAt, activeCleanAction, refresh } =
+  const { data, isInitialLoading, isRefreshing, isStale, activeCleanAction, refresh } =
     useWorktreeStorageSnapshot({
       baseRepo,
       sessionId: currentSessionId,
       enabled: canQuery,
+      isRunning,
       popoverOpen: open,
     });
 
@@ -1530,6 +1532,7 @@ export function WorktreeStorageChip({
     isRunning || Boolean(currentSessionId && runningSessionIds.has(currentSessionId));
   const footerArchivePending = Boolean(archiveStatusPending || isStale);
 
+  const [delayedMainLoading, setDelayedMainLoading] = useState(false);
   const [archiveBusyAction, setArchiveBusyAction] = useState<string | null>(null);
   const [pendingMainArchive, setPendingMainArchive] =
     useState<PendingMainBranchArchivePrompt | null>(null);
@@ -1555,10 +1558,21 @@ export function WorktreeStorageChip({
     setPendingMainArchive(null);
   }, [currentSessionId]);
 
+  useEffect(() => {
+    if (isWorktreeSession || !isInitialLoading) {
+      setDelayedMainLoading(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDelayedMainLoading(true);
+    }, MAIN_REPO_LOADING_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [isWorktreeSession, isInitialLoading]);
+
   const model = useMemo(() => {
-    if (!canQuery || !baseRepo) return null;
+    if (!data) return null;
     return computeWorktreeStorageViewModel({
-      response: data ?? { baseRepo, isMacOs: false, items: [], totalIdleBytes: 0, safeReclaimableBytes: 0 },
+      response: data,
       isWorktreeSession,
       currentWorktreePath,
       currentSessionId,
@@ -1567,8 +1581,6 @@ export function WorktreeStorageChip({
       suppressCurrentArchive: footerArchivePending,
     });
   }, [
-    baseRepo,
-    canQuery,
     data,
     isWorktreeSession,
     currentWorktreePath,
@@ -1603,9 +1615,9 @@ export function WorktreeStorageChip({
         if (archived) {
           if (item.isCurrent) {
             setOpenPanelKey(null);
-            void refresh(true);
+            void refresh({ force: true });
           } else {
-            await refresh(true);
+            await refresh({ force: true });
           }
           return true;
         }
@@ -1758,7 +1770,7 @@ export function WorktreeStorageChip({
               }),
             );
           }
-          void refresh(true);
+          void refresh({ force: true });
         }
       } finally {
         if (mountedChipRef.current) setArchiveBusyAction(null);
@@ -1767,7 +1779,30 @@ export function WorktreeStorageChip({
     [onArchiveSession, refresh, t],
   );
 
-  if (!model) {
+  if (isInitialLoading && (isWorktreeSession || delayedMainLoading)) {
+    return (
+      <>
+        <span
+          aria-hidden
+          className="shrink-0 select-none text-12 leading-none text-[var(--border-default)]"
+        >
+          |
+        </span>
+        <Tip text={t('ccAgent.worktreeStorage.loadingTip')} side="top">
+          <span
+            role="status"
+            data-testid="worktree-storage-loading"
+            aria-label={t('ccAgent.worktreeStorage.loadingTip')}
+            className="inline-flex shrink-0 items-center text-[var(--text-tertiary)]"
+          >
+            <Spinner size={11} />
+          </span>
+        </Tip>
+      </>
+    );
+  }
+
+  if (!data || !model) {
     return null;
   }
 
@@ -1775,13 +1810,14 @@ export function WorktreeStorageChip({
   const primaryBytes = isWorktreeSession
     ? (model.currentItem ? model.currentBytes : model.inUseBytes)
     : model.inUseBytes;
-  const showPrimary = measuredAt !== undefined && primaryBytes > 0;
-  const showReclaimable = measuredAt !== undefined && model.reclaimableItems.length > 0 && model.reclaimableBytes > 0;
+  const showPrimary = primaryBytes > 0;
+  const showReclaimable = model.reclaimableItems.length > 0 && model.reclaimableBytes > 0;
   const showDiskLow =
     model.isDiskLow && model.diskFreeBytes !== null && model.diskFreePercent !== null;
-  const showUnmeasured = measuredAt === undefined && (!data || data.items.length > 0);
+  const hasMeasurement = data.items.some((item) => item.sizeBytes !== undefined);
+  const showUnmeasured = !hasMeasurement && data.items.length > 0;
   const showStorageTrigger =
-    open || showUnmeasured || isCleaning || showDiskLow || (model.shouldRenderTrigger && (showPrimary || showReclaimable));
+    open || showUnmeasured || showDiskLow || (model.shouldRenderTrigger && (showPrimary || showReclaimable));
   const footerSegment: 'cleaning' | 'disk' | 'reclaimable' | 'current' | 'unmeasured' | null = isCleaning
     ? 'cleaning'
     : showDiskLow
@@ -1852,9 +1888,9 @@ export function WorktreeStorageChip({
     );
   }
 
-  if (measuredAt !== undefined) {
+  if (data.sizeMeasuredAt !== undefined) {
     tooltipLines.push(t('ccAgent.worktreeStorage.lastMeasured', {
-      time: new Date(measuredAt).toLocaleString(i18n?.resolvedLanguage),
+      time: new Date(data.sizeMeasuredAt).toLocaleString(i18n?.resolvedLanguage),
     }));
   }
 
@@ -2116,9 +2152,9 @@ export function WorktreeStorageChip({
                   model={model}
                   aliasRepo={baseRepo}
                   isWorktreeSession={isWorktreeSession}
-                  isRefreshing={isRefreshing || isInitialLoading}
-                  hasMeasurement={measuredAt !== undefined}
-                  onRefresh={() => void refresh()}
+                  isRefreshing={isRefreshing}
+                  hasMeasurement={hasMeasurement}
+                  onRefresh={() => void refresh({ force: true, refreshSizes: true })}
                   initialTab={openTargetTabRef.current}
                   activeCleanAction={activeCleanAction}
                   archiveBusyAction={archiveBusyAction}

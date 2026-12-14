@@ -7,6 +7,7 @@ import {
 import { getDbClient } from '../localDb/client/current';
 import { resolveExistingDirectory } from './existingDirectory';
 import { gitExec } from './gitExec';
+import { estimateDirectoryDiskBytes } from './idleWorktreeCleanup';
 import { listRecycleRecords } from './recycleJournal';
 
 export interface WorkspaceClutterDeps {
@@ -15,6 +16,8 @@ export interface WorkspaceClutterDeps {
   listFailedRecyclePaths?: () => Promise<string[]>;
   realpath?: (p: string) => Promise<string>;
   resolveCheckout?: (p: string) => Promise<string | null>;
+  estimateDiskBytes?: (p: string) => Promise<{ bytes: number; approximate: boolean; measuredAt?: number } | null>;
+  includeSizeTimestamp?: boolean;
 }
 
 const CINDY_BRANCH_PATTERN = /^(?:cindy|xdt)\//;
@@ -163,6 +166,7 @@ export async function readWorkspaceClutterSummary(
   );
 
   const protectedWorktreePaths: string[] = [];
+  const idleWorktreePaths: string[] = [];
   let activeWorktreeCount = 0;
   for (const wt of linkedWorktrees) {
     if (
@@ -172,11 +176,31 @@ export async function readWorkspaceClutterSummary(
       if (protectedWorktreePaths.length < MAX_PROTECTED_PATHS_IN_SUMMARY) {
         protectedWorktreePaths.push(wt.physical);
       }
+    } else {
+      idleWorktreePaths.push(wt.physical);
     }
   }
 
   const worktreeCount = linkedWorktrees.length;
   const idleWorktreeCount = Math.max(0, worktreeCount - activeWorktreeCount);
+
+  const estimateFn = deps?.estimateDiskBytes ?? (!deps?.gitExec ? estimateDirectoryDiskBytes : undefined);
+  let estimatedIdleBytes: number | undefined;
+  let sizeMeasuredAt: number | undefined;
+  if (estimateFn && idleWorktreePaths.length > 0) {
+    const sizes = await mapBounded(idleWorktreePaths.slice(0, 20), 4, async (wtPath) => {
+      try {
+        return await estimateFn(wtPath);
+      } catch {
+        return null;
+      }
+    });
+    for (const estimate of sizes) {
+      if (!estimate) continue;
+      estimatedIdleBytes = (estimatedIdleBytes ?? 0) + estimate.bytes;
+      if (estimate.measuredAt !== undefined) sizeMeasuredAt = Math.min(sizeMeasuredAt ?? Infinity, estimate.measuredAt);
+    }
+  }
 
   const cindyManagedPrefix =
     normalizePathKey(path.join(physicalRepo, '.cindy-worktrees')) + path.sep;
@@ -214,6 +238,8 @@ export async function readWorkspaceClutterSummary(
     activeWorktreeCount,
     failedCleanupCount,
     protectedWorktreePaths,
+    ...(estimatedIdleBytes !== undefined ? { estimatedIdleBytes } : {}),
+    ...(deps?.includeSizeTimestamp && sizeMeasuredAt !== undefined ? { sizeMeasuredAt } : {}),
     tier,
   };
 }

@@ -240,26 +240,19 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
       return { stdout: '', stderr: '' };
     });
 
-    const estimateDiskBytes = vi.fn(async () => ({ bytes: 100 * 1024 * 1024, approximate: false }));
     const deps: IdleCleanupDeps = {
       gitExec: gitExecMock as unknown as IdleCleanupDeps['gitExec'],
       readActiveSessionPaths: async () => [{ path: activeWt, running: true }],
       listFailedRecyclePaths: async () => [],
       listKeptRecyclePaths: async () => [],
       hasKeepSentinel: (p) => p === keepWt,
-      estimateDiskBytes,
+      estimateDiskBytes: async () => ({ bytes: 100 * 1024 * 1024, approximate: false }),
       readDefaultRef: async () => 'refs/remotes/origin/main',
       now: () => nowMs,
       isMacOs: false,
     };
 
-    const metadata = await listWorktreeCleanupCandidates(repo, deps, { skipDiskSize: true });
-    expect(metadata.items.map((item) => item.path)).toContain(safeWt);
-    expect(metadata.items.every((item) => item.sizeBytes === undefined)).toBe(true);
-    expect(estimateDiskBytes).not.toHaveBeenCalled();
-
     const res = await listWorktreeCleanupCandidates(repo, deps);
-    expect(estimateDiskBytes).toHaveBeenCalledWith(safeWt);
     const byPath = new Map(res.items.map((item) => [item.path, item]));
 
     expect(byPath.get(safeWt)).toMatchObject({

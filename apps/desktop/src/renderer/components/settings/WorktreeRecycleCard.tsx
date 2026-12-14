@@ -19,6 +19,7 @@ import {
 } from '@/features/cc-agent/remotePrecreatedWorktree';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { readWorktreeOverview } from '@/lib/worktreeStorageReads';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, Folder, RefreshCw } from 'lucide-react';
 import type { DeviceNameSource } from '@cindy/maker-shared/device-list';
@@ -51,7 +52,7 @@ function remoteRecordKey(record: PendingRemotePrecreatedWorktree): string {
 }
 
 export function WorktreeRecycleCard() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const confirmDialog = useOptionalConfirmDialog();
   const [rows, setRows] = useState<WorktreeRecycleStatus[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -74,7 +75,7 @@ export function WorktreeRecycleCard() {
   const [overview, setOverview] = useState<WorktreeStorageOverviewResponse | null>(null);
   const [cleaningRepo, setCleaningRepo] = useState<string | null>(null);
   const overviewBusy = useRef(false);
-  const governanceQueued = useRef(false);
+  const governanceQueued = useRef<boolean | null>(null);
   const policyWriteEpoch = useRef(0);
 
   const refreshPolicy = useCallback(async () => {
@@ -83,27 +84,28 @@ export function WorktreeRecycleCard() {
     if (nextPolicy && policyWriteEpoch.current === epochAtStart) setPolicy(nextPolicy);
   }, []);
 
-  const refreshGovernance = useCallback(async (): Promise<void> => {
+  const refreshGovernance = useCallback(async (refreshSizes = false): Promise<void> => {
     const api = window.electronAPI;
     if (!api) return;
     if (overviewBusy.current) {
-      governanceQueued.current = true;
+      governanceQueued.current = refreshSizes || governanceQueued.current === true;
       return;
     }
     overviewBusy.current = true;
     try {
       const overviewPromise =
         typeof api.worktreeStorageOverview === 'function'
-          ? api.worktreeStorageOverview().then((nextOverview) => {
+          ? readWorktreeOverview(refreshSizes).then((nextOverview) => {
               if (nextOverview) setOverview(nextOverview);
             }).catch(() => undefined)
           : Promise.resolve();
       await Promise.all([refreshPolicy(), overviewPromise]);
     } finally {
       overviewBusy.current = false;
-      if (governanceQueued.current) {
-        governanceQueued.current = false;
-        void refreshGovernance();
+      const queued = governanceQueued.current;
+      governanceQueued.current = null;
+      if (queued !== null) {
+        void refreshGovernance(queued);
       }
     }
   }, [refreshPolicy]);
@@ -173,11 +175,11 @@ export function WorktreeRecycleCard() {
       } catch {
         toast.error(t('settings.worktreeStorage.cleanFailed'));
       } finally {
-        setOverview(null);
+        await refreshGovernance();
         setCleaningRepo(null);
       }
     },
-    [cleaningRepo, policy.deleteMergedBranches, t],
+    [cleaningRepo, policy.deleteMergedBranches, refreshGovernance, t],
   );
 
   const refresh = useCallback(async (): Promise<void> => {
@@ -537,14 +539,23 @@ export function WorktreeRecycleCard() {
                     : totalIdleCount > 0
                       ? t('settings.worktreeStorage.overviewSummary', {
                           count: totalIdleCount,
-                          size: formatBytes(overview.totalIdleBytes),
+                          size: overview.totalIdleBytes > 0 || overview.sizeMeasuredAt !== undefined
+                            ? formatBytes(overview.totalIdleBytes) : t('ccAgent.worktreeStorage.notMeasured'),
                           safeCount: totalSafeCount,
-                          safeSize: formatBytes(overview.safeReclaimableBytes),
+                          safeSize: overview.safeReclaimableBytes > 0 || totalSafeCount === 0
+                            ? formatBytes(overview.safeReclaimableBytes) : t('ccAgent.worktreeStorage.notMeasured'),
                         })
                       : hasUnavailableWorktrees
                         ? t('settings.worktreeStorage.overviewIncomplete')
                         : t('settings.worktreeStorage.overviewEmpty')}
                 </p>
+                {overview?.sizeMeasuredAt !== undefined && (
+                  <p className="mt-0.5 text-11 text-[var(--text-secondary)]">
+                    {t('ccAgent.worktreeStorage.lastMeasured', {
+                      time: new Date(overview.sizeMeasuredAt).toLocaleString(i18n?.resolvedLanguage),
+                    })}
+                  </p>
+                )}
                 {hasUnavailableWorktrees && totalIdleCount > 0 && (
                   <p className="mt-0.5 text-12 leading-[1.4] text-[var(--text-secondary)]">
                     {t('settings.worktreeStorage.overviewIncomplete')}
@@ -566,7 +577,7 @@ export function WorktreeRecycleCard() {
                     compact
                     className="w-7 px-0"
                     disabled={!hasGovernanceApi || cleaningRepo !== null}
-                    onClick={() => void refreshGovernance()}
+                    onClick={() => void refreshGovernance(true)}
                     aria-label={t('settings.worktreeStorage.rescan')}
                   >
                     <RefreshCw className="h-3.5 w-3.5" aria-hidden />
@@ -604,9 +615,10 @@ export function WorktreeRecycleCard() {
                       <div className="mt-0.5 text-12 tabular-nums text-[var(--text-secondary)]">
                         {t('settings.worktreeStorage.repoSummary', {
                           idle: repo.idleCount,
-                          size: formatBytes(repo.totalIdleBytes),
+                          size: repo.totalIdleBytes > 0 ? formatBytes(repo.totalIdleBytes) : t('ccAgent.worktreeStorage.notMeasured'),
                           safe: repo.safeCount,
-                          safeSize: formatBytes(repo.safeReclaimableBytes),
+                          safeSize: repo.safeReclaimableBytes > 0 || repo.safeCount === 0
+                            ? formatBytes(repo.safeReclaimableBytes) : t('ccAgent.worktreeStorage.notMeasured'),
                         })}
                       </div>
                     </div>

@@ -332,9 +332,6 @@ describe('worktree storage governance (P2)', () => {
         [{ baseRepo: '/projects/cindy', paths: safePaths.slice(200), allowUnpushed: false, deleteMergedBranches: true }],
       ]),
     );
-    await screen.findByText('settings.worktreeStorage.overviewNotScanned');
-    expect(overview).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeStorage.rescan' }));
     await waitFor(() => expect(overview).toHaveBeenCalledTimes(2));
     await screen.findByText('settings.worktreeStorage.overviewEmpty');
     expect(screen.queryByText('settings.worktreeStorage.overviewIncomplete')).toBeNull();

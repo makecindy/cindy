@@ -5,6 +5,7 @@ export interface WorkspaceClutterRequest {
 }
 
 export interface WorkspaceClutterSummary {
+  sizeMeasuredAt?: number;
   localBranchCount: number;
   cindyBranchCount: number;
   worktreeCount: number;
@@ -40,6 +41,7 @@ export interface WorktreeCleanupCandidatesRequest {
 }
 
 export interface WorktreeCleanupCandidatesResponse {
+  sizeMeasuredAt?: number;
   baseRepo: string;
   items: WorktreeCleanupCandidate[];
   totalIdleBytes: number;
@@ -128,6 +130,7 @@ export interface WorktreeRepoStorageOverview {
 }
 
 export interface WorktreeStorageOverviewResponse {
+  sizeMeasuredAt?: number;
   repos: WorktreeRepoStorageOverview[];
   totalIdleBytes: number;
   safeReclaimableBytes: number;

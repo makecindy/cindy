@@ -4,6 +4,7 @@ import { readOriginDefaultBranch } from '../../../desktop/src/main/worktree/bran
 import { inspectGitOperationStateInDir } from '../../../desktop/src/main/worktree/conflictSnapshot.js';
 import { type gitExec, type GitExecOpts } from '../../../desktop/src/main/worktree/gitExec.js';
 import {
+  estimateDirectoryDiskBytes,
   listWorktreeCleanupCandidates,
   listWorktreeStorageOverview,
   type IdleCleanupDeps,
@@ -11,6 +12,7 @@ import {
 import { assertReadOnlyGitReady, READ_ONLY_GIT_TIMEOUT_MS, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { listRecycleRecords } from '../../../desktop/src/main/worktree/recycleJournal.js';
 import { readWorktreesForRead } from '../../../desktop/src/main/worktree/worktreeStore.js';
+import type { WorktreeSizeMode } from '../../../desktop/src/main/worktree/worktreeSizeQueue.js';
 import { readWorkspaceClutterSummary } from '../../../desktop/src/main/worktree/workspaceClutter.js';
 import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
 
@@ -109,9 +111,9 @@ export function createWorktreeBrowseReads(profileDir: string) {
     };
   }
 
-  async function cleanupCandidates(repo: string, input: BrowseRepositoryScope, skipDiskSize = false) {
+  async function cleanupCandidates(repo: string, input: BrowseRepositoryScope, includeSizeTimestamp = false, sizeMode?: WorktreeSizeMode, sizesStale = false) {
     await assertReadOnlyGitReady(repo, input.budget);
-    return listWorktreeCleanupCandidates(repo, scanOptions(input), { skipDiskSize });
+    return listWorktreeCleanupCandidates(repo, scanOptions(input), { includeSizeTimestamp, sizeMode, sizesStale });
   }
 
   return {
@@ -164,19 +166,21 @@ export function createWorktreeBrowseReads(profileDir: string) {
       return preview;
     },
     cleanupCandidates,
-    storageOverview(repos: ReadonlyMap<string, BrowseRepositoryScope>) {
+    storageOverview(repos: ReadonlyMap<string, BrowseRepositoryScope>, includeSizeTimestamp = false, sizeMode?: WorktreeSizeMode) {
       return listWorktreeStorageOverview(undefined, {
         roots: [...repos.keys()],
-        listCandidates: (root) => cleanupCandidates(root, repos.get(root)!),
+        listCandidates: (root) => cleanupCandidates(root, repos.get(root)!, includeSizeTimestamp, sizeMode),
       });
     },
-    async workspaceClutterSummary(repo: string, input: BrowseRepositoryScope) {
+    async workspaceClutterSummary(repo: string, input: BrowseRepositoryScope, includeSizeTimestamp = false) {
       await assertReadOnlyGitReady(repo, input.budget);
       const deps = scanOptions(input);
       return readWorkspaceClutterSummary(repo, {
+        includeSizeTimestamp,
         gitExec: deps.gitExec,
         resolveCheckout: deps.resolveCheckout,
         listFailedRecyclePaths: deps.listFailedRecyclePaths,
+        estimateDiskBytes: estimateDirectoryDiskBytes,
         readActiveWorktreePaths: async () => (await deps.readActiveSessionPaths!()).map(entry => entry.path),
       });
     },

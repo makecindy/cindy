@@ -867,7 +867,7 @@ export function WorkspaceCleanupEntryRow({
   showRedDot,
   onOpen,
 }: WorkspaceCleanupEntryRowProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   if (!summary || tier === 'healthy') return null;
 
   const branchOnly = hasOnlyBranchClutter(summary);
@@ -876,8 +876,15 @@ export function WorkspaceCleanupEntryRow({
     : tier === 'urgent'
       ? t('newChat.workspaceCleanup.entryUrgentTitle')
       : t('newChat.workspaceCleanup.entrySuggestTitle');
+  const sizeText =
+    summary.estimatedIdleBytes && summary.estimatedIdleBytes > 0
+      ? formatBytes(summary.estimatedIdleBytes)
+      : null;
   const subText = summary.idleWorktreeCount > 0
-    ? t('newChat.workspaceCleanup.entryIdleCount', { idleWorktrees: summary.idleWorktreeCount })
+    ? t('newChat.workspaceCleanup.entrySubWithSize', {
+        idleWorktrees: summary.idleWorktreeCount,
+        size: sizeText ?? t('ccAgent.worktreeStorage.notMeasured'),
+      })
     : summary.failedCleanupCount > 0
       ? t('newChat.workspaceCleanup.entrySubWithFailed', {
           cindyBranches: summary.cindyBranchCount,
@@ -888,16 +895,24 @@ export function WorkspaceCleanupEntryRow({
           cindyBranches: summary.cindyBranchCount,
           idleWorktrees: summary.idleWorktreeCount,
         });
-  const countBadgeText = t('newChat.workspaceCleanup.entryCountBadge', {
-    branches: summary.localBranchCount,
-    worktrees: summary.idleWorktreeCount,
-  });
+  const countBadgeText = sizeText
+    ? t('newChat.workspaceCleanup.entryCountBadgeWithSize', {
+        worktrees: summary.idleWorktreeCount,
+        size: sizeText,
+      })
+    : t('newChat.workspaceCleanup.entryCountBadge', {
+        branches: summary.localBranchCount,
+        worktrees: summary.idleWorktreeCount,
+      });
 
   return (
     <div className="border-t border-[var(--border-default)] p-1.5">
       <button
         type="button"
         data-testid="workspace-cleanup-entry"
+        title={summary.sizeMeasuredAt === undefined ? undefined : t('ccAgent.worktreeStorage.lastMeasured', {
+          time: new Date(summary.sizeMeasuredAt).toLocaleString(i18n?.resolvedLanguage),
+        })}
         onClick={onOpen}
         className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
       >

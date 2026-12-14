@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
 import nodeFs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -51,6 +52,7 @@ import {
 } from './runtimeLeases';
 import { hasKeepSentinel } from './safety';
 import * as store from './worktreeStore';
+import { measureWorktreeSize, WorktreeSizeQueue, type WorktreeSizeEstimate, type WorktreeSizeMode } from './worktreeSizeQueue.js';
 
 let fs: typeof nodeFs = nodeFs;
 export function configureWorktreeCleanupFs(next: typeof nodeFs): void { fs = next; }
@@ -61,8 +63,8 @@ export function configureWorktreeCleanupRuntimeGuard(next: RuntimeGuard): void {
 const log = createLogger('idleWorktreeCleanup');
 
 const CINDY_BRANCH_PATTERN = /^(?:cindy|xdt)\//;
-const DISK_CACHE_TTL_MS = 60_000;
 const DU_TIMEOUT_MS = 2_000;
+const BACKGROUND_DU_TIMEOUT_MS = 45_000;
 const WALK_TIME_BUDGET_MS = 1_500;
 const WALK_MAX_ENTRIES = 40_000;
 const PROBE_CONCURRENCY = 4;
@@ -107,14 +109,6 @@ function classifyDirectCleanupRemovalFailure(err: unknown): 'file-locked' | 'fai
   if (LOCKED_REMOVAL_STDERR_PATTERN.test(text)) return 'file-locked';
   return 'failed';
 }
-
-interface CachedSizeEntry {
-  bytes: number;
-  approximate: boolean;
-  expiresAt: number;
-}
-
-const sizeCache = new Map<string, CachedSizeEntry>();
 
 function normalizePathKey(p: string): string {
   const resolved = path.resolve(p);
@@ -351,29 +345,30 @@ function countPorcelainEntries(porcelain: string): number {
   return count;
 }
 
-async function estimateViaDuPosix(dirPath: string): Promise<{ bytes: number; approximate: boolean } | null> {
-  if (process.platform === 'win32') return null;
-  return new Promise((resolve) => {
+let backgroundDu: Promise<{ command: string; prefix: string[] }> | undefined;
+
+function resolveBackgroundDu() {
+  backgroundDu ??= nodeFs.access('/usr/bin/taskpolicy', constants.X_OK).then(
+    () => ({ command: '/usr/bin/taskpolicy', prefix: ['-b', '/usr/bin/du'] }),
+    () => ({ command: '/usr/bin/nice', prefix: ['-n', '10', '/usr/bin/du'] }),
+  );
+  return backgroundDu;
+}
+
+async function estimateViaDuPosix(dirPath: string, mode: WorktreeSizeMode) {
+  const background = mode === 'background';
+  const { command, prefix } = background && process.platform === 'darwin'
+    ? await resolveBackgroundDu()
+    : { command: 'du', prefix: [] };
+  return new Promise<{ bytes: number; approximate: boolean } | null>((resolve) => {
     execFile(
-      'du',
-      ['-sk', dirPath],
-      { timeout: DU_TIMEOUT_MS, maxBuffer: 64 * 1024 },
+      command,
+      [...prefix, '-sk', dirPath],
+      { timeout: background ? BACKGROUND_DU_TIMEOUT_MS : DU_TIMEOUT_MS, maxBuffer: 64 * 1024 },
       (err, stdout) => {
-        if (err || !stdout) {
-          resolve(null);
-          return;
-        }
-        const match = /^\s*(\d+)/.exec(stdout);
-        if (!match) {
-          resolve(null);
-          return;
-        }
-        const kb = Number(match[1]);
-        if (!Number.isFinite(kb) || kb < 0) {
-          resolve(null);
-          return;
-        }
-        resolve({ bytes: kb * 1024, approximate: false });
+        const match = !err && /^\s*(\d+)/.exec(stdout);
+        const kb = match ? Number(match[1]) : NaN;
+        resolve(Number.isFinite(kb) ? { bytes: kb * 1024, approximate: false } : null);
       },
     );
   });
@@ -427,36 +422,36 @@ async function estimateViaBoundedWalk(
   return { bytes: safeNum, approximate };
 }
 
-export async function estimateDirectoryDiskBytes(
+const worktreeSizeQueue = new WorktreeSizeQueue({
+  async identify(dirPath) {
+    try {
+      const stat = await fs.lstat(dirPath, { bigint: true });
+      return stat.isDirectory() && !stat.isSymbolicLink()
+        ? `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`
+        : null;
+    } catch {
+      return null;
+    }
+  },
+  measure(dirPath, mode) {
+    return measureWorktreeSize(
+      mode,
+      process.platform,
+      () => estimateViaDuPosix(dirPath, mode),
+      () => estimateViaBoundedWalk(dirPath),
+    );
+  },
+});
+
+export function estimateDirectoryDiskBytes(
   dirPath: string,
-): Promise<{ bytes: number; approximate: boolean } | null> {
-  const key = normalizePathKey(dirPath);
-  const now = Date.now();
-  const cached = sizeCache.get(key);
-  if (cached && cached.expiresAt > now) {
-    return { bytes: cached.bytes, approximate: cached.approximate };
-  }
-  try {
-    const stat = await fs.lstat(dirPath, { bigint: true });
-    if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
-  } catch {
-    return null;
-  }
-  const result = (await estimateViaDuPosix(dirPath)) ?? (await estimateViaBoundedWalk(dirPath));
-  sizeCache.set(key, {
-    bytes: result.bytes,
-    approximate: result.approximate,
-    expiresAt: now + DISK_CACHE_TTL_MS,
-  });
-  return result;
+  mode: WorktreeSizeMode = 'background',
+): Promise<WorktreeSizeEstimate | null> {
+  return worktreeSizeQueue.read(normalizePathKey(dirPath), dirPath, mode);
 }
 
 export function invalidateWorktreeSizeCache(dirPath?: string): void {
-  if (!dirPath) {
-    sizeCache.clear();
-    return;
-  }
-  sizeCache.delete(normalizePathKey(dirPath));
+  worktreeSizeQueue.invalidate(dirPath === undefined ? undefined : normalizePathKey(dirPath));
 }
 
 export interface IdleCleanupDeps {
@@ -472,7 +467,7 @@ export interface IdleCleanupDeps {
   listKeptRecyclePaths?: () => Promise<string[]>;
   hasKeepSentinel?: (p: string) => boolean;
   hasActiveGitOperation?: (wtPath: string) => Promise<boolean>;
-  estimateDiskBytes?: (p: string) => Promise<{ bytes: number; approximate: boolean } | null>;
+  estimateDiskBytes?: (p: string) => Promise<{ bytes: number; approximate: boolean; measuredAt?: number } | null>;
   now?: () => number;
   readDefaultRef?: (baseRepo: string) => Promise<string | undefined>;
   captureRecoverySnapshot?: (wtPath: string, ref: string) => Promise<void>;
@@ -685,6 +680,9 @@ interface InspectCandidatesOptions {
   probeConcurrency?: number;
   skipProtectedDiskSize?: boolean;
   skipAllDiskSize?: boolean;
+  sizeMode?: WorktreeSizeMode;
+  includeSizeTimestamp?: boolean;
+  sizesStale?: boolean;
   skipCautionDetails?: boolean;
   autoCleanupMinIdleDays?: number;
 }
@@ -692,7 +690,7 @@ interface InspectCandidatesOptions {
 export async function listWorktreeCleanupCandidates(
   baseRepo: string,
   deps?: IdleCleanupDeps,
-  { skipDiskSize = false } = {},
+  sizing?: Pick<InspectCandidatesOptions, 'sizeMode' | 'includeSizeTimestamp' | 'sizesStale'>,
 ): Promise<WorktreeCleanupCandidatesResponse> {
   const exec = deps?.gitExec ?? gitExec;
   const realpathFn = deps?.realpath ?? ((p: string) => fs.realpath(p));
@@ -708,7 +706,7 @@ export async function listWorktreeCleanupCandidates(
       isMacOs: deps?.isMacOs ?? process.platform === 'darwin',
     };
   }
-  return inspectCleanupCandidates(physicalRepo, deps, { skipAllDiskSize: skipDiskSize });
+  return inspectCleanupCandidates(physicalRepo, deps, sizing);
 }
 
 async function resolveSnapshotSets(
@@ -779,7 +777,10 @@ async function inspectCleanupCandidates(
             { timeoutMs: GIT_READ_OPTS.timeoutMs, repairSafeDirectory: false },
             probeExec,
           ));
-  const estimateDisk = deps?.estimateDiskBytes ?? estimateDirectoryDiskBytes;
+  const estimateDisk = deps?.estimateDiskBytes ?? ((directory: string) => {
+    if (options?.sizesStale) worktreeSizeQueue.markStale(normalizePathKey(directory));
+    return estimateDirectoryDiskBytes(directory, options?.sizeMode);
+  });
   const nowMs = deps?.now?.() ?? Date.now();
   const probeConcurrency = options?.probeConcurrency ?? PROBE_CONCURRENCY;
   const autoCleanupMinIdleDays = options?.autoCleanupMinIdleDays;
@@ -907,6 +908,7 @@ async function inspectCleanupCandidates(
     return defaultRefPromise;
   };
 
+  let sizeMeasuredAt: number | undefined;
   const items = await mapBounded(deduped, probeConcurrency, async (entry): Promise<WorktreeCleanupCandidate> => {
     let dirExists = false;
     let dirMissing = entry.missing;
@@ -952,27 +954,32 @@ async function inspectCleanupCandidates(
 
     const buildCandidate = (fields: {
       category: WorktreeCleanupCandidate['category'];
-      sizeEst: { bytes: number; approximate: boolean } | null;
+      sizeEst: { bytes: number; approximate: boolean; measuredAt?: number } | null;
       dirtyFiles?: number;
       unpushedCommits?: number;
       merged?: boolean;
       idleDays?: number;
       protectedReason?: WorktreeCleanupCandidate['protectedReason'];
-    }): WorktreeCleanupCandidate => ({
-      path: entry.physical,
-      name: entry.branch ?? path.basename(entry.physical),
-      ...(entry.branch ? { branch: entry.branch } : {}),
-      managed,
-      category: fields.category,
-      ...(fields.sizeEst ? { sizeBytes: fields.sizeEst.bytes, sizeApproximate: fields.sizeEst.approximate } : {}),
-      dirtyFiles: fields.dirtyFiles ?? 0,
-      unpushedCommits: fields.unpushedCommits ?? 0,
-      merged: fields.merged ?? false,
-      hasKeepSentinel: keepSentinel,
-      failedRecycle,
-      idleDays: fields.idleDays ?? 0,
-      ...(fields.protectedReason ? { protectedReason: fields.protectedReason } : {}),
-    });
+    }): WorktreeCleanupCandidate => {
+      if (fields.sizeEst?.measuredAt !== undefined) {
+        sizeMeasuredAt = Math.min(sizeMeasuredAt ?? Infinity, fields.sizeEst.measuredAt);
+      }
+      return {
+        path: entry.physical,
+        name: entry.branch ?? path.basename(entry.physical),
+        ...(entry.branch ? { branch: entry.branch } : {}),
+        managed,
+        category: fields.category,
+        ...(fields.sizeEst ? { sizeBytes: fields.sizeEst.bytes, sizeApproximate: fields.sizeEst.approximate } : {}),
+        dirtyFiles: fields.dirtyFiles ?? 0,
+        unpushedCommits: fields.unpushedCommits ?? 0,
+        merged: fields.merged ?? false,
+        hasKeepSentinel: keepSentinel,
+        failedRecycle,
+        idleDays: fields.idleDays ?? 0,
+        ...(fields.protectedReason ? { protectedReason: fields.protectedReason } : {}),
+      };
+    };
 
     if (isProtected) {
       const sizeEst =
@@ -1181,6 +1188,7 @@ async function inspectCleanupCandidates(
   return {
     baseRepo: physicalRepo,
     items,
+    ...(options?.includeSizeTimestamp && sizeMeasuredAt !== undefined ? { sizeMeasuredAt } : {}),
     totalIdleBytes,
     safeReclaimableBytes,
     isMacOs: deps?.isMacOs ?? process.platform === 'darwin',
@@ -1427,7 +1435,7 @@ async function cleanupWorktrees(
             needsForceBackup = actualDirtyFiles > 0 || actualUnpushedCommits > 0;
           }
 
-          const size = automatic ? null : await (deps?.estimateDiskBytes ?? estimateDirectoryDiskBytes)(fresh.path);
+          const size = automatic ? null : await (deps?.estimateDiskBytes?.(fresh.path) ?? estimateDirectoryDiskBytes(fresh.path, 'before-removal'));
 
           if (!freshMissingGitLink && (actualUnpushedCommits > 0 || needsForceBackup)) {
             const snapshotRef = `refs/cindy/worktree-recovery/direct-cleanup/${randomUUID()}`;
@@ -1724,7 +1732,7 @@ interface AdmittedStorageRepos {
 
 async function scanStorageOverview(
   deps: IdleCleanupDeps | undefined,
-  mode: { kind: 'ui' } | { kind: 'auto'; minIdleDays: number },
+  mode: { kind: 'ui' } & Pick<InspectCandidatesOptions, 'sizeMode' | 'includeSizeTimestamp'> | { kind: 'auto'; minIdleDays: number },
   admittedRepos?: AdmittedStorageRepos,
 ): Promise<WorktreeStorageOverviewResponse> {
   const realpathFn = deps?.realpath ?? ((p: string) => fs.realpath(p));
@@ -1843,10 +1851,13 @@ async function scanStorageOverview(
           sharedSnapshot,
           gitExecOverride: limitedExec,
           probeConcurrency: OVERVIEW_MAX_CONCURRENT_GIT,
+          sizeMode: mode.sizeMode,
+          includeSizeTimestamp: mode.includeSizeTimestamp,
           skipProtectedDiskSize: true,
           skipCautionDetails: true,
         };
 
+  let sizeMeasuredAt: number | undefined;
   const perRepo = await mapBounded(
     uniqueRoots,
     repoConcurrency,
@@ -1855,6 +1866,9 @@ async function scanStorageOverview(
         const listing = admittedRepos
           ? await admittedRepos.listCandidates(repoRoot)
           : await inspectCleanupCandidates(repoRoot, deps, inspectOptions);
+        if (listing.sizeMeasuredAt !== undefined) {
+          sizeMeasuredAt = Math.min(sizeMeasuredAt ?? Infinity, listing.sizeMeasuredAt);
+        }
         const safeItems = listing.items.filter((i) => i.category === 'safe');
         const idleItems = listing.items.filter((i) => i.category !== 'protected');
         const unavailableCount = listing.items.filter((i) => i.protectedReason === 'check-unavailable').length;
@@ -1889,6 +1903,7 @@ async function scanStorageOverview(
 
   return {
     repos,
+    ...(sizeMeasuredAt !== undefined ? { sizeMeasuredAt } : {}),
     totalIdleBytes,
     safeReclaimableBytes,
     ...(unavailableCount > 0 ? { unavailableCount } : {}),
@@ -1906,15 +1921,16 @@ function currentOverviewOwnerScopeKey(): string {
 export async function listWorktreeStorageOverview(
   deps?: IdleCleanupDeps,
   admittedRepos?: AdmittedStorageRepos,
+  sizing?: Pick<InspectCandidatesOptions, 'sizeMode' | 'includeSizeTimestamp'>,
 ): Promise<WorktreeStorageOverviewResponse> {
-  if (admittedRepos) return scanStorageOverview(undefined, { kind: 'ui' }, admittedRepos);
+  if (admittedRepos) return scanStorageOverview(undefined, { kind: 'ui', ...sizing }, admittedRepos);
   if (deps !== undefined) {
-    return scanStorageOverview(deps, { kind: 'ui' });
+    return scanStorageOverview(deps, { kind: 'ui', ...sizing });
   }
-  const scopeKey = currentOverviewOwnerScopeKey();
+  const scopeKey = `${currentOverviewOwnerScopeKey()}:${sizing?.sizeMode ?? 'background'}:${sizing?.includeSizeTimestamp === true}`;
   const existing = storageOverviewInFlight.get(scopeKey);
   if (existing) return existing;
-  const promise = scanStorageOverview(undefined, { kind: 'ui' });
+  const promise = scanStorageOverview(undefined, { kind: 'ui', ...sizing });
   const tracked = promise.finally(() => {
     if (storageOverviewInFlight.get(scopeKey) === tracked) {
       storageOverviewInFlight.delete(scopeKey);
