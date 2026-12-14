@@ -18,6 +18,9 @@ import {
   DevicePeerUpdateBanner,
 } from '@/device-link/DeviceLiveStatusCard';
 import { DeviceInformationNativeList } from '@/device-link/DeviceInformationNativeList';
+import { formatDeviceConnectionSummary } from '@/device-link/DeviceConnectionCard';
+import { NO_DEVICE_CONNECTIONS } from '@/device-link/deviceManagementConnection';
+import { useDeviceConnectionReadings } from '@/device-link/useDeviceConnectionReadings';
 import { AgentNetUpgradeBanner } from '@/device-link/AgentNetUpgradeBanner';
 import { useAgentNetUpgradePrompt } from '@/device-link/useAgentNetUpgradePrompt';
 import { DeviceIconEditorSheet } from '@/device-link/DeviceIconEditorSheet';
@@ -95,7 +98,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   const { apiFetch } = useAuth();
   const focused = useIsFocused();
   const manager = useDeviceManagement(apiFetch, focused, 'management');
-  const { status: linkStatus, getPresenceAvailability } = useDeviceLink(deviceId);
+  const { status: linkStatus, getPresenceAvailability, getDeviceConnections } = useDeviceLink(deviceId);
   const revoked = useRevokedDevices();
   const unresponsiveDevices = useUnresponsiveDevices();
   const deviceUnresponsive = !!deviceId && unresponsiveDevices.has(deviceId);
@@ -116,6 +119,18 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
     ? toDeviceListItem(device, Date.now(), revoked)
     : null;
   const canOpen = presentation?.canOpen === true;
+  const connectionIds = useMemo(
+    () => (device?.online && getDeviceConnections ? [device.deviceId] : []),
+    [device?.deviceId, device?.online, getDeviceConnections],
+  );
+  const readConnections = useCallback(
+    (ids: readonly string[]) => getDeviceConnections?.(ids) ?? NO_DEVICE_CONNECTIONS,
+    [getDeviceConnections],
+  );
+  const connections = useDeviceConnectionReadings(focused, connectionIds, readConnections);
+  const connectionSummary = device && getDeviceConnections
+    ? formatDeviceConnectionSummary(t, connections.get(device.deviceId), device.online)
+    : null;
 
   const monitoring = useSingleDeviceLiveMonitoring(device, canOpen, focused);
   const liveReady = monitoring.statusEligible && monitoring.statusEntry?.kind === 'ready';
@@ -245,6 +260,9 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
 
   const specFields: Array<[string, string, string?]> = [];
   if (device) {
+    if (connectionSummary) {
+      specFields.push(['connection', connectionSummary, t('settings.connection.title')]);
+    }
     if (!liveReady) {
       if (device.deviceInfo?.cpuLabel) {
         specFields.push(['cpu', device.deviceInfo.cpuLabel]);

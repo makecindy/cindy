@@ -33,22 +33,52 @@ vi.mock('@expo/ui/swift-ui', () => {
   const container = ({ children, testID }: { children?: ReactNode; testID?: string }) =>
     createElement('div', testID ? { 'data-testid': testID } : null, children);
   return {
-    Button: ({ label, children, testID }: { label?: string; children?: ReactNode; testID?: string }) =>
-      createElement('button', testID ? { 'data-testid': testID } : null, label ?? null, children),
+    Button: ({ label, children, testID, onPress }: {
+      label?: string;
+      children?: ReactNode;
+      testID?: string;
+      onPress?: () => void;
+    }) => createElement('button', {
+      ...(testID ? { 'data-testid': testID } : null),
+      onClick: onPress,
+    }, label ?? null, children),
     HStack: container,
     Host: container,
     Image: () => null,
     LabeledContent: container,
     List: container,
-    Picker: container,
-    ProgressView: () => null,
+    Picker: ({ children, testID, label, selection, onSelectionChange }: {
+      children?: ReactNode;
+      testID?: string;
+      label?: string;
+      selection?: string;
+      onSelectionChange?: (value: string) => void;
+    }) => createElement('div', {
+      ...(testID ? { 'data-testid': testID } : null),
+      'data-label': label,
+      'data-selection': selection,
+      onClick: () => onSelectionChange?.('2'),
+    }, children),
+    ProgressView: () => createElement('span', { 'data-testid': 'swiftui.progress' }),
     RNHostView: container,
-    Section: ({ children, footer }: { children?: ReactNode; footer?: ReactNode }) =>
-      createElement('section', null, children, footer),
+    Section: ({ children, header, footer }: {
+      children?: ReactNode;
+      header?: ReactNode;
+      footer?: ReactNode;
+    }) => createElement('section', null, header, children, footer),
     Spacer: () => null,
     Text: ({ children, testID }: { children?: ReactNode; testID?: string }) =>
       createElement('span', testID ? { 'data-testid': testID } : null, children),
-    Toggle: container,
+    Toggle: ({ label, isOn, onIsOnChange, testID }: {
+      label?: string;
+      isOn?: boolean;
+      onIsOnChange?: (value: boolean) => void;
+      testID?: string;
+    }) => createElement('button', {
+      ...(testID ? { 'data-testid': testID } : null),
+      'aria-pressed': isOn ? 'true' : 'false',
+      onClick: () => onIsOnChange?.(!isOn),
+    }, label ?? null),
     VStack: container,
   };
 });
@@ -237,9 +267,23 @@ it('keeps the result on an online return while manual checking shows feedback', 
   expect(result.updateEntry).toMatchObject({ kind: 'available', targetVersion: '2.4.0' });
 });
 
-async function renderNativeUpdateSection(entry: PeerUpdateEntry | undefined, blocked: string | null = null) {
+async function renderNativeUpdateSection(
+  entry: PeerUpdateEntry | undefined,
+  options: {
+    blocked?: string | null;
+    policy?: {
+      autoRelaunchOnIdle: boolean;
+      autoUpdateWindow: { startHour: number; durationHours: number } | null;
+      timeZone: string | null;
+    };
+    onSavePolicy?: () => Promise<boolean>;
+    onCheckAgain?: () => void;
+  } = {},
+) {
   const host = document.createElement('div');
   const viewRoot = createRoot(host);
+  const onSavePolicy = options.onSavePolicy ?? vi.fn(async () => true);
+  const onCheckAgain = options.onCheckAgain ?? vi.fn();
   await act(async () => {
     viewRoot.render(createElement(DeviceInformationNativeList, {
       glyph: createElement('span'),
@@ -254,10 +298,10 @@ async function renderNativeUpdateSection(entry: PeerUpdateEntry | undefined, blo
       update: {
         entry,
         feedback: null,
-        blocked,
-        onCheckAgain: vi.fn(),
-        policy: undefined,
-        onSavePolicy: vi.fn(async () => true),
+        blocked: options.blocked ?? null,
+        onCheckAgain,
+        policy: options.policy,
+        onSavePolicy,
         submitting: false,
         onRequestUpdate: vi.fn(),
       },
@@ -267,7 +311,7 @@ async function renderNativeUpdateSection(entry: PeerUpdateEntry | undefined, blo
         value: '2.3.1',
         eligible: true,
         entry,
-        onCheckAgain: vi.fn(),
+        onCheckAgain,
         onRequestUpdate: vi.fn(),
       },
       fields: [],
@@ -278,8 +322,13 @@ async function renderNativeUpdateSection(entry: PeerUpdateEntry | undefined, blo
     }));
   });
   return {
+    host,
     resultText: host.querySelector('[data-testid="deviceInformation.peerUpdate.result"]')?.textContent ?? null,
     checkAgainText: host.querySelector('[data-testid="deviceInformation.peerUpdate.checkAgain"]')?.textContent ?? null,
+    feedbackText: host.querySelector('[data-testid="deviceInformation.peerUpdate.feedback"]')?.textContent ?? null,
+    policyFeedbackText: host.querySelector('[data-testid="deviceInformation.peerUpdate.policyFeedback"]')?.textContent ?? null,
+    onSavePolicy,
+    onCheckAgain,
     unmount: () => act(() => viewRoot.unmount()),
   };
 }
@@ -325,7 +374,7 @@ it('keeps verified up-to-date status across a >15s list return and detail re-ent
   const whileReentering = await renderNativeUpdateSection(result.updateEntry);
   try {
     expect(whileReentering.resultText).toBe('devices.management.peerUpdate.noAvailableNow');
-    expect(whileReentering.checkAgainText).toBe('devices.management.peerUpdate.checkAgain');
+    expect(whileReentering.checkAgainText).toBe('devices.management.liveStatus.refreshShort');
   } finally {
     whileReentering.unmount();
   }
@@ -359,9 +408,10 @@ it.each([
   }
 });
 
-it('shows check-again or retry button only when update section is not checking or updating', async () => {
+it('shows section-header refresh or retry only when update section is not checking or updating', async () => {
   const verified = await renderNativeUpdateSection({ kind: 'up-to-date', currentVersion: '2.3.1', verifiedAt: 1_000 });
   const failed = await renderNativeUpdateSection({ kind: 'unavailable', reason: 'INVOKE_TIMEOUT' });
+  const offline = await renderNativeUpdateSection(undefined, { blocked: 'devices.management.peerUpdate.computerOffline' });
   const updating = await renderNativeUpdateSection({
     kind: 'updating',
     phase: 'downloading',
@@ -370,12 +420,75 @@ it('shows check-again or retry button only when update section is not checking o
   });
   try {
     expect(verified.resultText).toBe('devices.management.peerUpdate.noAvailableNow');
-    expect(verified.checkAgainText).toBe('devices.management.peerUpdate.checkAgain');
+    expect(verified.checkAgainText).toBe('devices.management.liveStatus.refreshShort');
     expect(failed.checkAgainText).toBe('devices.management.retry');
+    expect(offline.resultText).toBe('devices.management.peerUpdate.computerOffline');
+    expect(offline.checkAgainText).toBe('devices.management.retry');
     expect(updating.checkAgainText).toBeNull();
   } finally {
     verified.unmount();
     failed.unmount();
+    offline.unmount();
     updating.unmount();
+  }
+});
+
+it('expands idle auto-install window pickers on demand and places timezone and save failure in section footer', async () => {
+  const available: PeerUpdateEntry = {
+    kind: 'available',
+    currentVersion: '2.3.1',
+    targetVersion: '2.4.0',
+    busy: true,
+    platform: 'darwin',
+    ready: false,
+    legacyChannel: true,
+    verifiedAt: 1_000,
+  };
+  const off = await renderNativeUpdateSection(available, {
+    policy: { autoRelaunchOnIdle: false, autoUpdateWindow: null, timeZone: 'Asia/Shanghai' },
+  });
+  try {
+    expect(off.host.querySelector('[data-testid="deviceInformation.peerUpdate.idleInstall"]')).not.toBeNull();
+    expect(off.host.querySelector('[data-testid="deviceInformation.peerUpdate.windowStart"]')).toBeNull();
+    expect(off.host.querySelector('[data-testid="deviceInformation.peerUpdate.windowDuration"]')).toBeNull();
+    expect(off.feedbackText).toContain('devices.management.peerUpdate.confirm.busyWarning');
+    expect(off.feedbackText).toContain('devices.management.peerUpdate.legacyChannel');
+    expect(off.feedbackText).not.toContain('Asia/Shanghai');
+  } finally {
+    off.unmount();
+  }
+
+  const anyTime = await renderNativeUpdateSection(available, {
+    policy: { autoRelaunchOnIdle: true, autoUpdateWindow: null, timeZone: 'Asia/Shanghai' },
+    onSavePolicy: vi.fn(async () => false),
+  });
+  try {
+    expect(anyTime.host.querySelector('[data-testid="deviceInformation.peerUpdate.windowStart"]')).not.toBeNull();
+    expect(anyTime.host.querySelector('[data-testid="deviceInformation.peerUpdate.windowDuration"]')).toBeNull();
+    expect(anyTime.feedbackText).toContain('Asia/Shanghai');
+
+    const toggle = anyTime.host.querySelector('[data-testid="deviceInformation.peerUpdate.idleInstall"]') as HTMLButtonElement;
+    await act(async () => { toggle.click(); });
+    expect(anyTime.host.querySelector('[data-testid="deviceInformation.peerUpdate.policyFeedback"]')?.textContent)
+      .toBe('devices.management.peerUpdate.policyUnverified');
+
+    const refresh = anyTime.host.querySelector('[data-testid="deviceInformation.peerUpdate.checkAgain"]') as HTMLButtonElement;
+    await act(async () => { refresh.click(); });
+    expect(anyTime.onCheckAgain).toHaveBeenCalledTimes(1);
+    expect(anyTime.host.querySelector('[data-testid="deviceInformation.peerUpdate.policyFeedback"]')).toBeNull();
+  } finally {
+    anyTime.unmount();
+  }
+
+  const scheduled = await renderNativeUpdateSection(available, {
+    policy: { autoRelaunchOnIdle: true, autoUpdateWindow: { startHour: 2, durationHours: 1 }, timeZone: 'Asia/Shanghai' },
+  });
+  try {
+    expect(scheduled.host.querySelector('[data-testid="deviceInformation.peerUpdate.windowStart"]')).not.toBeNull();
+    const duration = scheduled.host.querySelector('[data-testid="deviceInformation.peerUpdate.windowDuration"]');
+    expect(duration).not.toBeNull();
+    expect(duration?.textContent).toContain('devices.management.peerUpdate.windowHours:{"count":1}');
+  } finally {
+    scheduled.unmount();
   }
 });
