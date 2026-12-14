@@ -30,6 +30,8 @@ import {
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
+import { toWorkdirRel } from '../../../shared/workdirPath';
+import type { DocumentGitTarget } from './DocumentGitChanges';
 import {
   lazy,
   Suspense,
@@ -39,7 +41,7 @@ import { createPortal } from 'react-dom';
 import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { acquireFindInPage, isPreviewPopupKeyEvent } from '@/components/find-in-page/findInPageOwnership';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
-import { Copy, Search, WrapText, ListOrdered, ExternalLink, TriangleAlert } from 'lucide-react';
+import { ArrowLeft, Copy, GitCompareArrows, Search, WrapText, ListOrdered, ExternalLink, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { cn, basename } from '@/lib/utils';
@@ -79,6 +81,7 @@ interface TextLightboxProps {
   onRefreshed?: (fresh: boolean) => void;
 }
 
+const DocumentGitChanges = lazy(() => import('./DocumentGitChanges'));
 const OVERSIZE_LIMIT_MB = 10;
 const OVERSIZE_LIMIT = OVERSIZE_LIMIT_MB * 1024 * 1024;
 const TEXT_LIGHTBOX_OVERLAY_Z_INDEX = Z_INDEX_LAYERS.fullscreen;
@@ -137,6 +140,14 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   const [loadState, setLoadState] = useState<LoadState>({ phase: 'loading' });
   const sessionFileCtx = useChatSessionFile();
   const remoteOrigin = isRemoteFileOrigin(sessionFileCtx.origin) ? sessionFileCtx.origin : null;
+  const { sessionId, workingDir, localConfirmed } = sessionFileCtx;
+  const gitTarget = useMemo<DocumentGitTarget | null>(() => {
+    if (!localConfirmed || remoteOrigin || !sessionId || loadState.phase !== 'ready') return null;
+    const relPath = toWorkdirRel(workingDir, filePath);
+    return relPath ? { sessionId, workingDir, relPath } : null;
+  }, [localConfirmed, remoteOrigin, sessionId, workingDir, filePath, loadState, refreshToken]);
+  const [review, setReview] = useState<DocumentGitTarget | null>(null);
+  const showingChanges = review !== null && review === gitTarget;
   const previewRemoteMediaOrigin = useMemo(
     () => (remoteOrigin ? toRemoteMediaOrigin(sessionFileCtx.origin, sessionFileCtx.workingDir) : undefined),
     [remoteOrigin, sessionFileCtx.origin, sessionFileCtx.workingDir],
@@ -243,7 +254,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   const isCovered = useCallback(() => !overlayRef.current || isLightboxCovered(overlayRef.current) ||
     overlayRef.current.contains(document.fullscreenElement), []);
   useAppShortcut('find-in-page', (event) => {
-    if (event.defaultPrevented || event.keyCode === 229 || isCovered() ||
+    if (event.defaultPrevented || event.keyCode === 229 || isCovered() || showingChanges ||
         (renderable.kind === 'markdown' && !showSource)) return false;
     setShowSource(true);
     setSearch(true);
@@ -504,6 +515,12 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
     return out;
   }, [loadState, renderable.kind, showSource, initialLine, fileParentDir, previewRemoteMediaOrigin, filePath]);
 
+  const changesMenu = gitTarget ? (
+    <DropdownMenuItem onClick={() => { setSearch(false); setReview(gitTarget); }}>
+      <GitCompareArrows className="mr-2 h-4 w-4" />
+      {t('chat.agentActionRow.verb.gitDiff')}
+    </DropdownMenuItem>
+  ) : null;
   const overlay = (
     <div
       data-text-lightbox-overlay
@@ -525,7 +542,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       <PreviewScrim onClose={handleClose} zIndex={0} />
       <div
         data-text-lightbox-card
-        data-text-lightbox-search-host={renderable.kind === 'markdown' && !showSource ? '' : undefined}
+        data-text-lightbox-search-host={!showingChanges && renderable.kind === 'markdown' && !showSource ? '' : undefined}
         className={cn(
           'cursor-auto flex flex-col pt-16',
           collection && 'pb-16',
@@ -533,6 +550,26 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
         )}
         style={{ ...PREVIEW_PANEL_STYLE, zIndex: 1 }}
       >
+        {showingChanges ? (
+          <>
+            <PreviewHeader
+              name={displayName}
+              detail={t('chat.agentActionRow.verb.gitDiff')}
+              onClose={handleClose}
+              actions={
+                <>
+                  {changedBadge}
+                  <PreviewButton label={t('chat.ghostHook.viewOriginal')} onClick={() => setReview(null)}>
+                    <ArrowLeft className="h-4 w-4" />
+                  </PreviewButton>
+                </>
+              }
+            />
+            <Suspense fallback={null}>
+              <DocumentGitChanges target={review} />
+            </Suspense>
+          </>
+        ) : <>
         <PreviewHeader
           name={displayName}
           detail={[displaySize, remoteCopy?.stale ? t('chat.remoteFile.staleBadge') : null]
@@ -569,6 +606,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
           }
           menu={
             <>
+              {changesMenu}
               {attachmentPreviewKind(filePath) === 'html' ? (
                 <DropdownMenuItem
                   onClick={() => {
@@ -798,6 +836,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
             </div>
           )}
 
+        </>}
         {collection ? <PreviewFooter /> : null}
       </div>
     </div>
@@ -807,8 +846,8 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
     <FocusScope onUnmountAutoFocus={restorePreviewFocus} trapped loop asChild>
       {overlay}
     </FocusScope>, document.body);
-  if (/\.(mmd|mermaid)$/i.test(filePath) && loadState.phase === 'ready' && !showSource)
-    return <MarkdownMermaidBlock raw={loadState.content} fullscreen fullscreenFallback={documentView} onClose={handleClose} />;
+  if (/\.(mmd|mermaid)$/i.test(filePath) && loadState.phase === 'ready' && !showSource && !showingChanges)
+    return <MarkdownMermaidBlock raw={loadState.content} fullscreen fullscreenFallback={documentView} fullscreenMenu={changesMenu} onClose={handleClose} />;
   return documentView;
 }
 
