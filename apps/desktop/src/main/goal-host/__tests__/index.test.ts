@@ -171,6 +171,7 @@ describe('Goal continuation after ordinary input', () => {
     const userDispatchStarted = Promise.withResolvers<void>();
     const settleUserSend = Promise.withResolvers<void>();
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: (id, _message, _create, options) => withSendToSessionLock(id, async () => {
         await options.persistUserMessage?.onPersisted?.();
         dispatches.push('user');

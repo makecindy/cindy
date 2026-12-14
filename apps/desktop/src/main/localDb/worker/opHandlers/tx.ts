@@ -3221,6 +3221,7 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
       db.prepare("UPDATE sessions SET source = 'side-chat', extra_dirs = (SELECT extra_dirs FROM sessions WHERE id = ?), writable_dirs = (SELECT writable_dirs FROM sessions WHERE id = ?) WHERE id = ?")
         .run(sourceSessionId, sourceSessionId, expectString(newSession.id, 'newSession.id'));
     }
+    const forkClientIds = new Map(sourceMessages.map((message, i) => [message.client_id, newMessageIds[i].clientId]));
     for (let i = 0; i < sourceMessages.length; i += 1) {
       const message = sourceMessages[i];
       const ids = newMessageIds[i];
@@ -3232,6 +3233,7 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
         sanitizeForkedMessageContent(message, {
           detachAgentSwitchSessions,
           resetHandoffBoundaryClientId,
+          forkClientIds,
         }),
         message.tool_use_id,
         remapForkedAgentMeta(
@@ -3285,17 +3287,21 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
 
 function sanitizeForkedMessageContent(
   message: { client_id: string; role: string; content: string },
-  opts: { detachAgentSwitchSessions: boolean; resetHandoffBoundaryClientId: string | null },
+  opts: { detachAgentSwitchSessions: boolean; resetHandoffBoundaryClientId: string | null; forkClientIds: Map<string, string> },
 ): string {
   const resetConsumed = message.client_id === opts.resetHandoffBoundaryClientId;
-  if (message.role !== 'agent_switch' || (!opts.detachAgentSwitchSessions && !resetConsumed)) {
+  if (message.role !== 'agent_switch') {
     return message.content;
   }
   try {
     const parsed = JSON.parse(message.content);
     if (!isRecord(parsed)) return message.content;
+    const refusedTurnClientId = typeof parsed.refusedTurnClientId === 'string'
+      ? opts.forkClientIds.get(parsed.refusedTurnClientId.trim()) : undefined;
+    if (!opts.detachAgentSwitchSessions && !resetConsumed && !refusedTurnClientId) return message.content;
     return JSON.stringify({
       ...parsed,
+      ...(refusedTurnClientId ? { refusedTurnClientId } : {}),
       ...(opts.detachAgentSwitchSessions ? { fromSdkSessionId: null } : {}),
       ...(resetConsumed ? { consumed: false } : {}),
     });

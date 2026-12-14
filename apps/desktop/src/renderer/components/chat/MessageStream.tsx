@@ -440,6 +440,7 @@ interface MessageStreamProps {
   agentKind?: 'cc' | 'codex' | 'pi';
   remoteHostId?: string | null;
   ownerDeviceId?: string | null;
+  catalogDeviceId?: string | null;
   errorProviderDirectory?: readonly { id: string; name?: string | null; auth?: { native?: string } }[];
   sessionSource?: string | null;
   canConfigureAutoReview?: boolean;
@@ -2724,6 +2725,7 @@ function renderWorkGroupChild(
     sessionTitle?: string | null;
     agentKind?: 'cc' | 'codex' | 'pi';
     remoteHostId?: string | null;
+    catalogDeviceId?: string | null;
     errorProviderDirectory?: readonly { id: string; name?: string | null; auth?: { native?: string } }[];
     sessionSource?: string | null;
     canConfigureAutoReview?: boolean;
@@ -2780,6 +2782,7 @@ function renderWorkGroupChild(
         sessionTitle={props.sessionTitle}
         agentKind={props.agentKind}
         remoteHostId={props.remoteHostId}
+        catalogDeviceId={props.catalogDeviceId}
         errorProviderDirectory={props.errorProviderDirectory}
         sessionSource={props.sessionSource}
         canConfigureAutoReview={props.canConfigureAutoReview}
@@ -2984,6 +2987,7 @@ export function MessageStream({
   agentKind,
   remoteHostId,
   ownerDeviceId,
+  catalogDeviceId,
   errorProviderDirectory,
   sessionSource,
   canConfigureAutoReview,
@@ -4766,6 +4770,10 @@ export function MessageStream({
   const pinAutoFollowForUserDownIntent = useCallback(() => {
     restoringRef.current = false;
     if (!windowCoversEndRef.current) return;
+    if (contentRef.current?.style.minHeight) {
+      contentRef.current.style.minHeight = '';
+      if (scrollRef.current) prevScrollTopRef.current = scrollRef.current.scrollTop;
+    }
     if (isNearBottomRef.current) return;
     if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
       explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
@@ -4776,7 +4784,6 @@ export function MessageStream({
     if (typeof setIsTurnTopAnchored !== 'undefined') {
       setIsTurnTopAnchored(false);
     }
-    if (contentRef.current) contentRef.current.style.minHeight = '';
     isNearBottomRef.current = true;
     setIsNearBottom(true);
     setUnreadKeys(NO_UNREAD_KEYS);
@@ -6428,6 +6435,7 @@ export function MessageStream({
       sessionTitle,
       agentKind,
       remoteHostId,
+      catalogDeviceId,
       errorProviderDirectory,
       sessionSource,
       canConfigureAutoReview,
@@ -6453,6 +6461,7 @@ export function MessageStream({
       sessionTitle,
       agentKind,
       remoteHostId,
+      catalogDeviceId,
       errorProviderDirectory,
       sessionSource,
       canConfigureAutoReview,
@@ -6828,6 +6837,7 @@ export function MessageStream({
                         sessionTitle={sessionTitle}
                         agentKind={agentKind}
                         remoteHostId={remoteHostId}
+                        catalogDeviceId={catalogDeviceId}
                         errorProviderDirectory={errorProviderDirectory}
                         sessionRunning={isSessionStreaming}
                         assistantForkBlocked={shouldBlockAssistantFork(
@@ -7012,6 +7022,7 @@ const MessageItem = memo(function MessageItem({
   sessionTitle,
   agentKind,
   remoteHostId,
+  catalogDeviceId,
   errorProviderDirectory,
   sessionRunning,
   assistantForkBlocked,
@@ -7045,6 +7056,7 @@ const MessageItem = memo(function MessageItem({
   sessionId?: string;
   sessionTitle?: string | null;
   remoteHostId?: string | null;
+  catalogDeviceId?: string | null;
   errorProviderDirectory?: readonly { id: string; name?: string | null; auth?: { native?: string } }[];
   agentKind?: 'cc' | 'codex' | 'pi';
   sessionRunning?: boolean;
@@ -7080,6 +7092,8 @@ const MessageItem = memo(function MessageItem({
     return (
       <SystemCard
         cardType={message.systemCardType}
+        catalogDeviceId={catalogDeviceId}
+        providers={errorProviderDirectory}
         data={message.systemCardData}
         sessionId={sessionId}
         workingDir={workingDir}
@@ -7156,6 +7170,8 @@ const MessageItem = memo(function MessageItem({
         const card = (
           <SystemCard
             cardType={message.systemCardType}
+            catalogDeviceId={catalogDeviceId}
+            providers={errorProviderDirectory}
             data={message.systemCardData}
             sessionId={sessionId}
             workingDir={workingDir}

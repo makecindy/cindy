@@ -61,8 +61,11 @@ function requestDiscord(
 
 export function createHostDiscord(ports: HostDiscordPorts) {
   const log = createLogger('host:discord');
-  const assertCurrent = () => {
+  const assertOwner = () => {
     if (!ports.isCurrent()) throwIpcError('NOT_FOUND', 'Account changed');
+  };
+  const assertCurrent = () => {
+    assertOwner();
     ports.assertWritable();
   };
   const connection = createSerializedConnectionLifecycle({
@@ -71,9 +74,12 @@ export function createHostDiscord(ports: HostDiscordPorts) {
     stopConnection: () => im.dispose(),
     onStartError: () => log.warn('Discord connection could not start'),
   });
+  const assertStarted = () => {
+    if (!connection.isStarted()) throwIpcError('PRECONDITION_FAILED', 'Discord is paused');
+  };
   const assertRunning = () => {
     assertCurrent();
-    if (!connection.isStarted()) throwIpcError('PRECONDITION_FAILED', 'Discord is paused');
+    assertStarted();
   };
   const available = () => {
     try { assertRunning(); return true; } catch { return false; }
@@ -147,10 +153,15 @@ export function createHostDiscord(ports: HostDiscordPorts) {
   const attached = ports.attach(im);
   const unsubscribe = ports.onStatusInvalidated && im.onStatusChange(() => ports.onStatusInvalidated?.());
   let connectionId = randomUUID();
-  const mutate = <T>(action: () => Promise<T>, checkAfter = true) => connection.runWhileStarted(async () => {
+  const mutate = <T>(action: () => Promise<T>, assertDelivery?: (() => void) | null) => connection.runWhileStarted(async () => {
     assertRunning();
     const result = await action();
-    if (checkAfter) assertRunning();
+    if (assertDelivery === undefined) assertRunning();
+    else if (assertDelivery) {
+      assertOwner();
+      assertStarted();
+      assertDelivery();
+    }
     return result;
   });
   const project = (state = im.getConfigState(), nativeClient?: boolean) => {
@@ -237,7 +248,7 @@ export function createHostDiscord(ports: HostDiscordPorts) {
           default:
             throwIpcError('INVALID_PARAMS', 'Unknown Discord operation');
         }
-      }, input.action !== 'connect');
+      }, input.action === 'connect' ? null : input.action === 'set-channel-access' ? scope?.assertDelivery : undefined);
     },
   };
 }

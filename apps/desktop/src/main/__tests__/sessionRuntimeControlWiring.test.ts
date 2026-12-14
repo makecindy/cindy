@@ -2165,6 +2165,7 @@ describe('Desktop recovery assembly ordering and fences', () => {
         return { kind: 'session-dispatch', source: 'fixture', dispatched: true };
       });
       const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
         sendToAgent: send, steerToAgent: vi.fn(), abortSession: vi.fn(),
         isTurnRunning: () => running, getTurnGeneration: () => generation,
         getTurnSessionIdentity: () => binding, hasPendingInteraction: () => false,

@@ -18,7 +18,14 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
-import { invokeModelCatalog } from '@/lib/invokeModelCatalog';
+import {
+  canProbeModelCatalogTransport,
+  invokeModelCatalog,
+  isModelCatalogNotConnectedError,
+  isModelCatalogOfflineError,
+  isModelCatalogTargetDisconnected,
+  probeModelCatalogTransportReady,
+} from '@/lib/invokeModelCatalog';
 import { extractIpcError } from '@/utils/ipcError';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 import {
@@ -174,6 +181,7 @@ export function usePluginEngines(enabled = true): readonly PluginEngineView[] {
 interface DeviceCatalogue {
   read(): Promise<void>;
   ensureLoaded(): void;
+  recoverTransport(): void;
   retainPicker(): () => void;
   refreshForPicker(): void;
   prefetch(): Promise<void>;
@@ -181,6 +189,7 @@ interface DeviceCatalogue {
   markStale(): void;
   evict(): void;
   isStale(): boolean;
+  needsTransportRecovery(): boolean;
   hasPrefetchSubscribers(): boolean;
   hasLoadedConsumers(): boolean;
   hasActivePushDemand(): boolean;
@@ -328,6 +337,8 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
   let stale = false;
   let invalidatedWhilePending = false;
   let rereadAfterPending = false;
+  let pendingTransportRecovery = false;
+  let recoveryQueuedWhilePending = false;
   const clearRefreshTimer = () => {
     if (refreshRereadTimer === undefined) return;
     clearTimeout(refreshRereadTimer);
@@ -405,13 +416,40 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
       const readStartedAt = Date.now();
       const link = window.electronAPI?.deviceLink;
       const run = Promise.resolve()
-        .then(() => isDataOwnerGenerationCurrent(owner) && readGeneration === deviceGeneration && link
-          ? invokeModelCatalog(link, deviceId, PLUGIN_ENGINES_INVOKE.LIST, [])
-          : undefined)
-        .then((reply) => {
+        .then(async () => {
+          if (!isDataOwnerGenerationCurrent(owner) || readGeneration !== deviceGeneration || !link) {
+            return { kind: 'skipped' as const };
+          }
+          if (isModelCatalogTargetDisconnected(deviceId)) {
+            return { kind: 'transport-blocked' as const };
+          }
+          if (canProbeModelCatalogTransport(link, deviceId)) {
+            const status = await probeModelCatalogTransportReady(link, deviceId);
+            if (!isDataOwnerGenerationCurrent(owner) || readGeneration !== deviceGeneration) {
+              return { kind: 'skipped' as const };
+            }
+            if (status !== 'ready') {
+              return { kind: 'transport-blocked' as const };
+            }
+          }
+          const reply = await invokeModelCatalog(link, deviceId, PLUGIN_ENGINES_INVOKE.LIST, []);
+          return { kind: 'reply' as const, reply };
+        })
+        .then((outcome) => {
           if (!isDataOwnerGenerationCurrent(owner) || readGeneration !== deviceGeneration) {
             return;
           }
+          if (outcome.kind === 'skipped') return;
+          if (outcome.kind === 'transport-blocked') {
+            pendingTransportRecovery = true;
+            const wasSettled = current !== null || unsupported || lastFailedAt > 0;
+            lastFailedAt = Date.now();
+            if (!wasSettled) {
+              for (const subscriber of subscribers.keys()) subscriber();
+            }
+            return;
+          }
+          const { reply } = outcome;
           if (!Array.isArray(reply)) {
             const wasSettled = current !== null || unsupported || lastFailedAt > 0;
             lastFailedAt = Date.now();
@@ -421,6 +459,7 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
             return;
           }
           const next = sanitize(reply);
+          pendingTransportRecovery = false;
           stale = invalidatedWhilePending;
           lastReadAt = invalidatedWhilePending ? 0 : Date.now();
           lastFailedAt = 0;
@@ -436,6 +475,9 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
         })
         .catch((error: unknown) => {
           if (!isDataOwnerGenerationCurrent(owner) || readGeneration !== deviceGeneration) return;
+          if (isModelCatalogNotConnectedError(error) || isModelCatalogOfflineError(error)) {
+            pendingTransportRecovery = true;
+          }
           const wasSettled = current !== null || unsupported || lastFailedAt > 0;
           if (isUnsupportedRemoteListError(error, deviceId)) unsupported = true;
           else lastFailedAt = Date.now();
@@ -446,8 +488,22 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
         .finally(() => {
           if (pending === run) {
             pending = undefined;
+            const shouldRecoverTransport = recoveryQueuedWhilePending;
+            recoveryQueuedWhilePending = false;
             const shouldReread = rereadAfterPending;
             rereadAfterPending = false;
+            if (
+              shouldRecoverTransport
+              && isDataOwnerGenerationCurrent(owner)
+              && readGeneration === deviceGeneration
+              && subscribers.size > 0
+              && (current === null || stale || pendingTransportRecovery)
+            ) {
+              lastFailedAt = 0;
+              unsupported = false;
+              void catalogue.read();
+              return;
+            }
             if (
               shouldReread
               && isDataOwnerGenerationCurrent(owner)
@@ -466,6 +522,17 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
       if (!isDataOwnerGenerationCurrent(owner) || isSharedTaskPeer(deviceId)) return;
       if ((current !== null && !stale) || pending || unsupported) return;
       if (lastFailedAt > 0 && Date.now() - lastFailedAt < DEVICE_PLUGIN_ENGINES_REREAD_MS) return;
+      void catalogue.read();
+    },
+    recoverTransport() {
+      if (!isDataOwnerGenerationCurrent(owner) || isSharedTaskPeer(deviceId)) return;
+      if (pending) {
+        recoveryQueuedWhilePending = true;
+        return;
+      }
+      if (current !== null && !stale && !pendingTransportRecovery) return;
+      lastFailedAt = 0;
+      unsupported = false;
       void catalogue.read();
     },
     retainPicker() {
@@ -566,11 +633,22 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
       if (pending) invalidatedWhilePending = true;
     },
     evict() {
+      let hasNonObserveConsumer = false;
+      for (const meta of subscribers.values()) {
+        if (!meta.observeOnly) {
+          hasNonObserveConsumer = true;
+          break;
+        }
+      }
+      const recoverAfterEviction = hasNonObserveConsumer
+        && (pendingTransportRecovery || pending !== undefined || current !== null);
       deviceGeneration += 1;
       pending = undefined;
       stale = false;
       invalidatedWhilePending = false;
       rereadAfterPending = false;
+      pendingTransportRecovery = recoverAfterEviction;
+      recoveryQueuedWhilePending = false;
       clearRefreshTimer();
       clearPushCoalesceTimer();
       pickerReadAt.delete(catalogue);
@@ -587,6 +665,12 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
     },
     isStale() {
       return stale;
+    },
+    needsTransportRecovery() {
+      for (const meta of subscribers.values()) {
+        if (!meta.observeOnly) return pendingTransportRecovery || pending !== undefined;
+      }
+      return false;
     },
     hasPrefetchSubscribers() {
       for (const meta of subscribers.values()) {
@@ -678,8 +762,13 @@ export function refreshControlledPluginEngines(taskDeviceId: string, sourceIds: 
   const catalogues = deviceCatalogues.get(getDataOwnerGeneration());
   for (const [key, catalogue] of catalogues ?? []) {
     const route = parseModelCatalogKey(key);
-    if (route?.taskDeviceId === taskDeviceId && sourceIds.has(route.agentDeviceId)
-      && catalogue.hasPrefetchSubscribers()) catalogue.ensureLoaded();
+    if (
+      route?.taskDeviceId === taskDeviceId
+      && sourceIds.has(route.agentDeviceId)
+      && (catalogue.hasPrefetchSubscribers() || catalogue.needsTransportRecovery())
+    ) {
+      catalogue.recoverTransport();
+    }
   }
 }
 
