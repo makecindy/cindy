@@ -1895,7 +1895,9 @@ it('requires two taps to trust a shared provider on mobile and hides the trust b
 
 
 it('restores the chosen publish scope when the phone panel remounts and clears it after confirmation', async () => {
-  publishDirectory.mockResolvedValue({ departments: [{ id: 'art', name: 'Art', parentId: null }] });
+  publishDirectory.mockResolvedValue({ departments: [
+    { id: 'art', name: 'Art', parentId: null }, { id: 'design', name: 'Design', parentId: 'art' },
+  ] });
   resolveInteraction.mockResolvedValue({ accepted: true });
   remoteSessionStore.setPendingInteractions('s1', [{ request: {
     requestId, kind: 'plugin_publish_confirm',
@@ -1909,9 +1911,12 @@ it('restores the chosen publish scope when the phone panel remounts and clears i
   await act(async () => specify!.click());
   const confirm = host.querySelector<HTMLButtonElement>('[data-testid="interaction.publish.confirm"]')!;
   expect(confirm.disabled).toBe(true);
+  const child = () => Array.from(host.querySelectorAll('button')).find(button => button.textContent === 'Design · Art')!;
+  await act(async () => child().click());
   const department = Array.from(host.querySelectorAll('button')).find(button => button.textContent === 'Art');
   expect(department).toBeDefined();
   await act(async () => department!.click());
+  expect(child().disabled).toBe(true);
   await act(async () => root.render(null));
   await act(async () => root.render(<Harness />));
   await click('interaction.publish.confirm');
@@ -1922,12 +1927,14 @@ it('restores the chosen publish scope when the phone panel remounts and clears i
 });
 
 it('clears only the matching publish draft on desktop dismissal or an authoritative pending snapshot', () => {
-  const draft = { specified: true, selection: { type: 'matchAny' as const, emails: ['dev@example.test'] }, memberNames: new Map<string, string>() };
+  const draft = { mode: 'matchAny' as const, departmentIds: [], members: [], emails: ['dev@example.test'], roles: [] };
   savePluginPublishDraft('s1', 'settled', draft);
   savePluginPublishDraft('s1', 'still-pending', draft);
   savePluginPublishDraft('s2', 'other-task', draft);
   remoteSessionStore.setPendingInteractions('s1', [{ request: { kind: 'plugin_publish_confirm', requestId: 'still-pending' } }]);
   expect(readPluginPublishDraft('s1', 'settled')).toBeUndefined();
+  expect(readPluginPublishDraft('s1', 'still-pending')).toEqual(draft);
+  remoteSessionStore.setPendingInteractions('s1', [], { changedDuringRead: key => key === 'request:still-pending' });
   expect(readPluginPublishDraft('s1', 'still-pending')).toEqual(draft);
   remoteSessionStore.applyRemotePush('d1', 'maker:interaction-dismissed', { sessionId: 's1', requestId: 'still-pending', reason: 'resolved' });
   expect(readPluginPublishDraft('s1', 'still-pending')).toBeUndefined();

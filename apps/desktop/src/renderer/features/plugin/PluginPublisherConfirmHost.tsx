@@ -15,7 +15,7 @@ import {
   draftOf,
   EMPTY_SPECIFIED_DRAFT,
   type AudienceDraft,
-} from './audience/audienceDraft';
+} from '@cindy/plugin-protocol/audience-draft';
 import { AudienceEditor } from './audience/AudienceEditor';
 
 const copy = 'settings.ghosts.publish';

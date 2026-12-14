@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PluginPublisherConfirmPayload } from '../../../../shared/pluginPublisher';
-import { audienceOf, audienceOverLimit, draftOf } from '../audience/audienceDraft';
+import { audienceOf, audienceOverLimit, draftOf } from '@cindy/plugin-protocol/audience-draft';
 import { PluginPublisherConfirmHost } from '../PluginPublisherConfirmHost';
 
 vi.mock('react-i18next', () => ({

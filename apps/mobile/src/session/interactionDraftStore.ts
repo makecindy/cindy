@@ -1,4 +1,4 @@
-import type { PublisherVisibilityAudience } from '@cindy/device-link';
+import type { AudienceDraft } from '@cindy/plugin-protocol/audience-draft';
 import type { AskQuestion } from '@cindy/maker-shared/interaction';
 
 export interface AskUserDraft {
@@ -18,20 +18,14 @@ export interface PlanReviewDraft {
   planText: string;
 }
 
-export interface PluginPublishDraft {
-  specified: boolean;
-  selection: Extract<PublisherVisibilityAudience, { type: 'matchAny' }>;
-  memberNames: ReadonlyMap<string, string>;
-}
+const publishDrafts = new Map<string, { sessionId: string; draft: AudienceDraft }>();
 
-const publishDrafts = new Map<string, { sessionId: string; draft: PluginPublishDraft }>();
-
-export function readPluginPublishDraft(sessionId: string, requestId: string): PluginPublishDraft | undefined {
+export function readPluginPublishDraft(sessionId: string, requestId: string): AudienceDraft | undefined {
   const entry = publishDrafts.get(requestId);
   return entry?.sessionId === sessionId ? entry.draft : undefined;
 }
 
-export function savePluginPublishDraft(sessionId: string, requestId: string, draft: PluginPublishDraft): void {
+export function savePluginPublishDraft(sessionId: string, requestId: string, draft: AudienceDraft): void {
   publishDrafts.set(requestId, { sessionId, draft });
 }
 
