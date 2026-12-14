@@ -197,7 +197,7 @@ describe('DPI-aware Windows taskbar badge', () => {
     expect(screen.eventNames()).toEqual([]);
   });
 
-  it('clears instead of showing a stale number when the isolated renderer fails, and retries for a new count', async () => {
+  it('clears instead of showing a stale number when the isolated renderer fails, and retries once the count changes, even back through zero', async () => {
     const win = new Window();
     win.badge(2);
     await flush();
@@ -215,13 +215,29 @@ describe('DPI-aware Windows taskbar badge', () => {
     await flush();
     expect(mocks.render).toHaveBeenCalledTimes(2);
     mocks.state.failure = null;
-    win.badge(4);
+    win.badge(0);
+    win.badge(3);
     await flush();
     expect(mocks.render).toHaveBeenCalledTimes(3);
     expect(native.setOverlayIcon).toHaveBeenLastCalledWith(
       win.getNativeWindowHandle(),
-      Buffer.from('4@1.5'),
-      'Attention: 4',
+      Buffer.from('3@1.5'),
+      'Attention: 3',
+    );
+    mocks.state.failure = new Error('renderer timed out');
+    win.badge(4);
+    await flush();
+    mocks.state.failure = null;
+    win.badge(4);
+    await flush();
+    expect(mocks.render).toHaveBeenCalledTimes(4);
+    win.badge(5);
+    await flush();
+    expect(mocks.render).toHaveBeenCalledTimes(5);
+    expect(native.setOverlayIcon).toHaveBeenLastCalledWith(
+      win.getNativeWindowHandle(),
+      Buffer.from('5@1.5'),
+      'Attention: 5',
     );
   });
 

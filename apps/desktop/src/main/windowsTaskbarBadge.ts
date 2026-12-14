@@ -58,6 +58,9 @@ export function setWindowsTaskbarBadge(
       states.delete(win);
     });
   }
+  if (windowsBadgeLabel(count) !== windowsBadgeLabel(state.count)) {
+    state.renderFailedLabel = undefined;
+  }
   state.count = count;
   state.description = description;
   paint(win, state);
