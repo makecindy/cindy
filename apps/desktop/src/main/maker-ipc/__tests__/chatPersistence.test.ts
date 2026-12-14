@@ -164,6 +164,31 @@ it('restores a companion broadcast unchanged for a lost-receipt retry', async ()
     .read(restored!.input.clientId, restored!.signature as string)).toMatchObject({ receipt: 'broadcast-receipt' });
 });
 
+it.each(['forget', 'revert', 'forget-again'] as const)('keeps the latest thread index after %s', async (action) => {
+  const open = () => createChatThreadIndexCache('https://chat.example', () => 'actor-1', () => true);
+  const cache = open();
+  const index: CachedRoomThreadIndex = {
+    version: THREAD_INDEX_CACHE_VERSION, roomId: 'room', cursor: '1', backfillComplete: true, entries: {},
+  };
+  cache.save('room', index);
+  await cache.flush();
+
+  const updated = { ...index, cursor: '2' };
+  if (action === 'revert') cache.save('room', updated);
+  else cache.forget('room');
+  const previous = cache.flush();
+  const latest = action === 'revert' ? index : updated;
+  cache.save('room', latest);
+  const saving = cache.flush();
+  if (action === 'forget-again') cache.forget('room');
+  await Promise.all([previous, saving, cache.flush()]);
+  cache.dispose();
+
+  const restarted = open();
+  expect(await restarted.load('room')).toEqual(action === 'forget-again' ? null : latest);
+  restarted.dispose();
+});
+
 it('persists room thread index across restarts, fences owners and removes revoked rooms', async () => {
   const owner = state.owner;
   const current = () => state.owner === owner;

@@ -74,13 +74,18 @@ export function createChatThreadIndexCache(endpoint: string, actorId: () => stri
   };
   const commit = (roomId: string): Promise<void> => {
     const existing = inFlight.get(roomId);
-    if (existing) return existing;
+    if (existing) {
+      return existing.then(() => {
+        if (!disposed && current() && pending.get(roomId)?.timer === null) return commit(roomId);
+      });
+    }
+    const started = epochOf(roomId);
     const task = (async () => {
-      while (!disposed && current()) {
+      while (!disposed && current() && epochOf(roomId) === started) {
         const queued = pending.get(roomId);
         if (!queued || queued.timer !== null) break;
         pending.delete(roomId);
-        if (queued.epoch !== epochOf(roomId)) continue;
+        if (queued.epoch !== started || lastSaved.get(roomId) === queued.raw) continue;
         const target = targetOf(roomId);
         if (!target) break;
         const temp = `${target.file}.tmp.${process.pid}.${randomUUID()}`;
@@ -90,7 +95,7 @@ export function createChatThreadIndexCache(endpoint: string, actorId: () => stri
           await writeFile(temp, queued.raw, { encoding: 'utf8', mode: 0o600 });
           if (disposed || !current() || queued.epoch !== epochOf(roomId)) { await rm(temp, { force: true }).catch(() => undefined); break; }
           await rename(temp, target.file);
-          lastSaved.set(roomId, queued.raw);
+          if (queued.epoch === epochOf(roomId)) lastSaved.set(roomId, queued.raw);
         } catch { await rm(temp, { force: true }).catch(() => undefined); }
       }
     })();
@@ -136,7 +141,8 @@ export function createChatThreadIndexCache(endpoint: string, actorId: () => stri
       if (disposed || !current()) return;
       remember(roomId, index);
       const raw = JSON.stringify(index);
-      if (Buffer.byteLength(raw) > MAX_BYTES || (lastSaved.get(roomId) === raw && !pending.has(roomId))) return;
+      if (Buffer.byteLength(raw) > MAX_BYTES) return;
+      if (lastSaved.get(roomId) === raw && !pending.has(roomId) && !inFlight.has(roomId)) return;
       const prev = pending.get(roomId);
       if (prev?.timer) clearTimeout(prev.timer);
       const entry = { raw, epoch: epochOf(roomId), timer: null as ReturnType<typeof setTimeout> | null };
