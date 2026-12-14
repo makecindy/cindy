@@ -9,6 +9,8 @@ import { parseSessionModelChoice } from '../localDb/sessionModelChoice';
 import { throwIpcError } from '../utils/ipcValidate';
 import { isIpcError } from '../../shared/ipc-errors';
 import { scheduledCompanionModelWarning } from '../../shared/scheduledCompanionModel';
+import { parsePluginEngineProviderId } from '../../shared/pluginEngineProviderId';
+import type { PluginEngineView } from '../../shared/pluginEngines';
 
 export interface ScheduledModelSelection {
   agentKind: EngineKind;
@@ -33,13 +35,13 @@ type ScheduledModelSelectionFailureReason = keyof typeof scheduledModelSelection
 
 const plainSelectionIdentifier = /^[a-z0-9][a-z0-9._-]*$/i;
 const namespacedSelectionModel = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*(?::[a-z0-9][a-z0-9._-]*)?$/i;
-const pluginSelectionSource = /^acp-plugin:[a-z0-9_-]+(?::[a-z0-9_-]+)+(?:~[a-z0-9]{8}|@(?:custom:xai|[a-z0-9][a-z0-9._-]*))?$/i;
+const xaiAccountSelectionSource = /^xai~[a-z0-9][a-z0-9_-]*$/i;
 const catalogConfirmedSelections = new WeakSet<ScheduledModelSelection>();
 
 function safeSelectionIdentifier(value: string): boolean {
   if (value.length > 96 || /abort/i.test(value)) return false;
   const normalized = value.toLowerCase();
-  return !/(?:^|[/:@])(?:gh[pousr]_|github_pat_|xox[baprs]-)/.test(normalized) &&
+  return !/(?:^|[/:@~])(?:gh[pousr]_|github_pat_|xox[baprs]-)/.test(normalized) &&
     redactDiagnosticText(value, 96) === value &&
     redactDiagnosticText(normalized, 96) === normalized;
 }
@@ -55,8 +57,14 @@ function displayScheduledModel(model: string, catalogConfirmed: boolean): string
 function displayScheduledSource(providerId: string | null): string {
   if (providerId === null) return 'default';
   if (!safeSelectionIdentifier(providerId)) return '[redacted]';
-  return plainSelectionIdentifier.test(providerId) || providerId === LEGACY_XAI_CUSTOM_PROVIDER_RUNTIME_ID ||
-    pluginSelectionSource.test(providerId) ? providerId : '[redacted]';
+  if (plainSelectionIdentifier.test(providerId) || providerId === LEGACY_XAI_CUSTOM_PROVIDER_RUNTIME_ID) {
+    return providerId;
+  }
+  const plugin = parsePluginEngineProviderId(providerId);
+  if (!plugin) return '[redacted]';
+  const host = plugin.hostProviderId;
+  return host === undefined || host === LEGACY_XAI_CUSTOM_PROVIDER_RUNTIME_ID ||
+    plainSelectionIdentifier.test(host) || xaiAccountSelectionSource.test(host) ? providerId : '[redacted]';
 }
 
 export function formatScheduledModelSelectionFailure(
@@ -74,6 +82,19 @@ export class ScheduledModelSelectionApplyError extends Error {
       selection.model, selection.providerId, reason, catalogConfirmedSelections.has(selection),
     ));
   }
+}
+
+export function recordScheduledBoundByokModel(
+  selection: ScheduledModelSelection,
+  engines: readonly PluginEngineView[],
+): ScheduledModelSelection {
+  const provider = parsePluginEngineProviderId(selection.providerId);
+  if (selection.agentKind !== 'acp' || selection.agentDeviceId || !provider?.hostProviderId?.startsWith('byok-')) return selection;
+  const engine = engines.find(candidate => candidate.key === provider.engineKey);
+  if (engine?.boundByokModels?.[provider.hostProviderId]?.includes(selection.model)) {
+    catalogConfirmedSelections.add(selection);
+  }
+  return selection;
 }
 
 export type BuiltinScheduledModelSelection = Omit<ScheduledModelSelection, 'agentKind'> & {

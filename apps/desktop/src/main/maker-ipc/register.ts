@@ -454,6 +454,7 @@ import {
   createScheduledModelScope,
   createScheduledModelSelectionResolver,
   reconcileScheduledModelRouteBeforeBaseline,
+  recordScheduledBoundByokModel,
   type ScheduledModelSelection,
   ScheduledModelSelectionBusyError,
   type ScheduledModelSelectionLease,
@@ -14115,10 +14116,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             effort: route.effort,
             permissionMode: route.permissionMode,
           };
+          const engines = deviceId ? [] : listPluginEngineViews();
           const admitted = deviceId
             ? await agentSwitchDeps.admitRemotePluginEngineTarget!(deviceId, target)
-            : admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides());
-          return {
+            : admitPluginEngineSwitchTarget(target, engines, readModelDisableOverrides());
+          return recordScheduledBoundByokModel({
             agentKind: 'acp',
             agentDeviceId: deviceId,
             providerId: route.providerId,
@@ -14129,7 +14131,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ...(route.permissionMode !== undefined && isScheduledBaselinePermissionMode(admitted.permissionMode)
               ? { permissionMode: admitted.permissionMode }
               : {}),
-          };
+          }, engines);
         } catch (error) {
           if (isIpcError(error)) throw error;
           throwIpcError('MODEL_SELECTION_UNAVAILABLE', error instanceof Error ? error.message : String(error));

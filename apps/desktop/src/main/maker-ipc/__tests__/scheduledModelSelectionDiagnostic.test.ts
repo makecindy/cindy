@@ -10,6 +10,7 @@ describe('scheduled model selection diagnostic', () => {
     ['deepseek/deepseek-v4-pro', 'custom:xai'],
     ['claude-opus-4-6', 'acp-plugin:_root__fixture:engine'],
     ['claude-opus-4-6', 'acp-plugin:_root__grok-acp:grok@custom:xai'],
+    ['grok-4.6', 'acp-plugin:_root__grok-acp:grok@xai~acc2'],
   ])('shows the model %s and its runtime source %s', (model, source) => {
     expect(formatScheduledModelSelectionFailure(model, source, 'superseded')).toBe(
       `${prefix} (model: ${model}, source: ${source}; reason: the selection was superseded)`,
@@ -27,6 +28,9 @@ describe('scheduled model selection diagnostic', () => {
     ['eyJsyntheticheader.syntheticpayload.syntheticsignature', 'AIza' + 'synthetic'.repeat(3) + 'x'.repeat(8)],
     ['AIza' + 'synthetic'.repeat(3) + 'x'.repeat(8), 'acp-plugin:fixture:engine@eyJsyntheticheader.syntheticpayload.syntheticsignature'],
     ['meta/llama-4-405b', 'acp-plugin:fixture:engine@custom:https://example.invalid'],
+    ['unknown/sonnet', 'acp-plugin:fixture:engine@other~acc2'],
+    ['unknown/sonnet', 'acp-plugin:fixture:engine@xai~SK-synthetic123456'],
+    ['unknown/sonnet', 'acp-plugin:fixture:engine~a1b2c3d4@xai~acc2'],
   ])('redacts unsafe model and source labels (%s, %s)', (model, source) => {
     expect(formatScheduledModelSelectionFailure(model, source, 'switch-failed')).toBe(
       `${prefix} (model: [redacted], source: [redacted]; reason: model switch failed)`,
