@@ -3,6 +3,7 @@ import { createRequestDocumentRegistry, type DocumentRegistration, type RequestD
 import { WindowConfirmationBridge } from '../../desktop/src/main/windowConfirmationBridge.js';
 import type { GhostConfirmPush } from '../../desktop/src/main/cindy-brain/ghostConfirmDialogBridge.js';
 import type { GhostInstallConsentRequest } from '../../desktop/src/shared/ghostInstallConsent.js';
+import type { RegionalPushFrame, SendToDocument } from './agent/wave4/imRegionalPush.js';
 
 type Confirm = Omit<GhostConfirmPush, 'requestId'>;
 type Install = Omit<GhostInstallConsentRequest, 'requestId'>;
@@ -91,7 +92,19 @@ export function createHostConfirmations(options: { current(): boolean }) {
     };
   }
 
+  const sendToDocument: SendToDocument = (registration, frame) => {
+    const target = targets.get(registration);
+    if (!target || !current() || registration.signal.aborted || registration.document !== frame.document ||
+        registration.owner.dataOwnerId !== frame.ownerStamp?.dataOwnerId ||
+        registration.owner.ownerGeneration !== frame.ownerStamp?.ownerGeneration) return false;
+    const connection = connections.get(target.id);
+    if (connection?.document !== registration) return false;
+    const send = connection.send as { regional?(frame: RegionalPushFrame): boolean };
+    return send.regional?.(frame) === true;
+  };
+
   return {
+    sendToDocument,
     captureDocument: documents.capture,
     confirmDocument: (scope: RequestDocumentScope, payload: Confirm) => request(payload.ghostId, 'confirm', payload, scope),
     installDocument: (scope: RequestDocumentScope, payload: Install) => request(payload.facts.ghostId, 'install', payload, scope),
