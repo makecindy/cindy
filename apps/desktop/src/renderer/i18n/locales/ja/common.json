@@ -21557,6 +21557,7 @@
       "notChecked": "未確認",
       "nextBatch": "次のグループ",
       "cleanBatch": "このグループをクリーンアップ",
+      "retryScanLater": "チェックが進みませんでした。しばらくしてから再試行してください。",
       "measurementProgress": "今回の計測済み {{measured}}/{{total}}",
       "notCounted": "未計測",
       "notMeasured": "未計測",

@@ -21693,6 +21693,7 @@
       "notChecked": "Nicht geprüft",
       "nextBatch": "Nächste Gruppe",
       "cleanBatch": "Diese Gruppe bereinigen",
+      "retryScanLater": "Diese Prüfung wurde nicht fortgesetzt. Später erneut versuchen.",
       "measurementProgress": "In dieser Gruppe erfasst {{measured}}/{{total}}",
       "notCounted": "Nicht erfasst",
       "notMeasured": "Nicht geschätzt",

@@ -137,7 +137,8 @@ describe('worktree size measurements', () => {
     const first = new AbortController();
     const second = new AbortController();
     let release!: (n: number) => void;
-    const task = vi.fn((signal: AbortSignal) => new Promise<number>(resolve => {
+    const task = vi.fn((signal: AbortSignal, _admit: () => Promise<boolean>, markStarted: () => void) => new Promise<number>(resolve => {
+      markStarted();
       release = resolve;
       signal.addEventListener('abort', () => resolve(0), { once: true });
     }));
@@ -216,6 +217,49 @@ describe('worktree size measurements', () => {
     await scheduler.whenIdle();
     expect(measure).not.toHaveBeenCalled();
     expect(queue.wouldSchedule('/a', 'same')).toBe(true);
+  });
+
+  it('does not let a protected-row cache read keep a cancelled size request alive', async () => {
+    const scheduler = new WorktreeProbeQueue(() => false);
+    const statStarted = Promise.withResolvers<void>();
+    const stat = Promise.withResolvers<string>();
+    const identify = vi.fn(async () => 'same').mockImplementationOnce(async () => 'same')
+      .mockImplementationOnce(() => { statStarted.resolve(); return stat.promise; });
+    const measure = vi.fn(async () => estimate);
+    const queue = new WorktreeSizeQueue({ identify, measure, queue: scheduler });
+    const task = new AbortController();
+    const admit = vi.fn(async () => true);
+    const request = queue.read('/a', '/a', 'background', undefined, task.signal, false, 'same', admit);
+    await statStarted.promise;
+    const protectedView = new AbortController();
+    const cached = queue.read('/a', '/a', 'cache-only', undefined, protectedView.signal);
+    await vi.advanceTimersByTimeAsync(0);
+    task.abort();
+    stat.resolve('same');
+    await expect(request).resolves.toBeNull();
+    await expect(cached).resolves.toBeNull();
+    await scheduler.whenIdle();
+    expect(admit).not.toHaveBeenCalled();
+    expect(measure).not.toHaveBeenCalled();
+  });
+
+  it('lets cache-only readers wait without granting execution after the real request is revoked', async () => {
+    const queue = new WorktreeProbeQueue(() => false);
+    const cache = new WorktreeProbeCache<number>(queue, 1000, 1000);
+    const ready = Promise.withResolvers<void>();
+    const measure = vi.fn(async () => 42);
+    const task = new AbortController();
+    const probe = async (signal: AbortSignal, hasAdmission: () => Promise<boolean>) => {
+      await ready.promise;
+      return !signal.aborted && await hasAdmission() ? measure() : null;
+    };
+    const active = cache.read('/a', 'first', probe, { signal: task.signal, wait: true });
+    const passive = cache.read('/a', 'first', probe, { signal: new AbortController().signal, cacheOnly: true, wait: true });
+    task.abort();
+    ready.resolve();
+    await expect(active).resolves.toBeNull();
+    await expect(passive).resolves.toBeNull();
+    expect(measure).not.toHaveBeenCalled();
   });
 
   it('keeps a started and interrupted measurement deduplicated until the short cooldown ends', async () => {

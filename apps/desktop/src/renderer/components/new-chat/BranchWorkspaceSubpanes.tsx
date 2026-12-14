@@ -1358,10 +1358,13 @@ export function WorkspaceCleanupPane({
                       })}</span>
                       <Button size="sm" variant="secondary" disabled={cleaning || loadingCandidates}
                         onClick={() => void loadCandidates(undefined, true)}>{t('settings.worktreeStorage.rescan')}</Button>
-                      {candidatesData.nextCursor && <Button size="sm" variant="secondary" disabled={cleaning || loadingCandidates}
+                      {candidatesData.nextCursor && !candidatesData.retryLater && <Button size="sm" variant="secondary" disabled={cleaning || loadingCandidates}
                         onClick={() => void loadCandidates(candidatesData.nextCursor)}>{t('ccAgent.worktreeStorage.nextBatch')}</Button>}
                     </div>
                   )}
+                  {candidatesData?.retryLater && <p role="status" className="mt-1 text-11 text-[var(--text-secondary)]">
+                    {t('ccAgent.worktreeStorage.retryScanLater')}
+                  </p>}
                   {candidatesData?.isMacOs && (
                     <p className="mt-1 text-10 leading-[1.4] text-[var(--text-tertiary)]">
                       {t('newChat.workspaceCleanup.apfsEstimateNote')}

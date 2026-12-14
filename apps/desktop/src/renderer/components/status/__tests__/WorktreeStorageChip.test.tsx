@@ -1639,6 +1639,23 @@ describe('WorktreeStorageChip', () => {
     expect(screen.queryByTestId('worktree-storage-footer-archive-btn')).toBeNull();
   });
 
+  it('asks for a manual retry when the queue did not advance the page', async () => {
+    const baseRepo = makeCandidatesResponse().baseRepo;
+    const snapshot = makeCandidatesResponse({ baseRepo, items: [], candidateCount: 24, measuredCount: 0,
+      nextCursor: 'same-page', retryLater: true, totalIdleBytes: 0, safeReclaimableBytes: 0 });
+    const read = vi.fn(async ({ cacheOnly }: { cacheOnly?: boolean }) => cacheOnly ? null : snapshot);
+    Object.assign(window.electronAPI, { worktreeCleanupCandidatesV3: read });
+    render(<WorktreeStorageChip baseRepo={baseRepo} isWorktreeSession currentWorktreePath={null}
+      currentSessionId="session" isRunning={false} onArchiveSession={vi.fn()} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('worktree-storage-trigger')); });
+    expect(screen.getByText('本批检查暂未推进，稍后重试。')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '下一批' })).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(read.mock.calls.filter(([request]) => !request.cacheOnly)).toHaveLength(1);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重新扫描' })); });
+    expect(read).toHaveBeenLastCalledWith(expect.objectContaining({ forceRefresh: true }));
+  });
+
   it('ignores a closed panel reply after reopening and switching repositories', async () => {
     const firstRepo = makeCandidatesResponse().baseRepo;
     const secondRepo = '/projects/second';

@@ -21557,6 +21557,7 @@
       "notChecked": "미확인",
       "nextBatch": "다음 묶음",
       "cleanBatch": "이 묶음 정리",
+      "retryScanLater": "검사가 진행되지 않았습니다. 나중에 다시 시도하세요.",
       "measurementProgress": "이 묶음에서 측정됨 {{measured}}/{{total}}",
       "notCounted": "미측정",
       "notMeasured": "측정 안 됨",

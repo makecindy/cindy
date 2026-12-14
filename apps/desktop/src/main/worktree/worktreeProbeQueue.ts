@@ -135,6 +135,7 @@ export function waitForWorktreeProbe<T>(promise: Promise<T>, signal?: AbortSigna
 interface Pending<T> {
   subscribers: WorktreeProbeSubscribers;
   promise: Promise<T | null>;
+  hasStarted: () => boolean;
 }
 
 interface Entry<T> {
@@ -156,11 +157,18 @@ export class WorktreeProbeCache<T> {
     private readonly interruptedRetryMs = 0,
   ) {}
 
-  wouldSchedule(key: string, identity: string, refresh = false): boolean {
+  needsProbe(key: string, identity: string, refresh = false): boolean {
     const entry = this.entries.get(key);
     if (!entry || entry.identity !== identity) return true;
-    return !entry.pending
-      && entry.failureUntil <= this.now() && (refresh || entry.expiresAt <= this.now());
+    const pending = entry.pending;
+    const signal = pending?.subscribers.signal;
+    if (pending?.hasStarted() && signal?.aborted && (signal.reason?.name === 'TimeoutError' || this.interruptedRetryMs > 0)) return false;
+    return entry.failureUntil <= this.now() && (refresh || entry.expiresAt <= this.now());
+  }
+
+  wouldSchedule(key: string, identity: string, refresh = false): boolean {
+    const entry = this.entries.get(key);
+    return this.needsProbe(key, identity, refresh) && (entry?.identity !== identity || !entry.pending);
   }
 
   read(key: string, identity: string, probe: (signal: AbortSignal, hasAdmission: () => Promise<boolean>, markAttemptStarted: () => void) => Promise<T | null | undefined>,
@@ -180,11 +188,9 @@ export class WorktreeProbeCache<T> {
       const subscribers = new WorktreeProbeSubscribers();
       subscribers.add(signal, admit);
       const shared = subscribers.signal;
-      let started = false;
       let attemptStarted = false;
       const promise = this.queue.enqueue(async () => {
         if (this.entries.get(key) !== current) return null;
-        started = true;
         const value = await probe(shared, () => subscribers.hasAdmission(), () => { attemptStarted = true; }).catch(() => null);
         if (shared.aborted || this.entries.get(key) !== current || value === undefined) return null;
         if (value !== null) {
@@ -197,7 +203,7 @@ export class WorktreeProbeCache<T> {
       }, shared).finally(() => {
         subscribers.detach();
         if (current.pending?.promise !== promise) return;
-        if (started && shared.reason?.name === 'TimeoutError') {
+        if (attemptStarted && shared.reason?.name === 'TimeoutError') {
           current.failureUntil = this.now() + VIEW_TIMEOUT_RETRY_MS;
         } else if (attemptStarted && shared.aborted && this.interruptedRetryMs) {
           current.failureUntil = this.now() + this.interruptedRetryMs;
@@ -209,12 +215,12 @@ export class WorktreeProbeCache<T> {
           if (this.entries.size <= MAX_CACHE_ENTRIES) break;
         }
       });
-      current.pending = { subscribers, promise };
+      current.pending = { subscribers, promise, hasStarted: () => attemptStarted };
     }
     const pending = current.pending;
     if (pending) {
       const accepting = !pending.subscribers.signal.aborted;
-      if (accepting && (!cacheOnly || wait)) pending.subscribers.add(signal, admit);
+      if (accepting && !cacheOnly) pending.subscribers.add(signal, admit);
       if (wait) return waitForWorktreeProbe(pending.promise, signal);
       if (accepting) onPending?.();
     }

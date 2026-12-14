@@ -584,6 +584,9 @@ export function WorktreeRecycleCard() {
                         ? t('settings.worktreeStorage.overviewIncomplete')
                         : t(scopedOverview ? 'settings.worktreeStorage.overviewIncomplete' : 'settings.worktreeStorage.overviewEmpty')}
                 </p>
+                {overview?.repos[0]?.retryLater && <p role="status" className="mt-0.5 text-11 text-[var(--text-secondary)]">
+                  {t('ccAgent.worktreeStorage.retryScanLater')}
+                </p>}
                 {overview?.sizeMeasuredAt !== undefined && (
                   <p className="mt-0.5 text-11 text-[var(--text-secondary)]">
                     {t('ccAgent.worktreeStorage.lastMeasured', {
@@ -615,7 +618,7 @@ export function WorktreeRecycleCard() {
                     }))}
                   />
                 )}
-                {overview?.repos[0]?.nextCursor && (
+                {overview?.repos[0]?.nextCursor && !overview.repos[0].retryLater && (
                   <Button size="sm" variant="secondary" disabled={cleaningRepo !== null}
                     onClick={() => void refreshGovernance(false, overview.repos[0].nextCursor)}>
                     {t('ccAgent.worktreeStorage.nextBatch')}

@@ -21557,6 +21557,7 @@
       "notChecked": "未检查",
       "nextBatch": "下一批",
       "cleanBatch": "清理本批",
+      "retryScanLater": "本批检查暂未推进，稍后重试。",
       "measurementProgress": "本批已统计 {{measured}}/{{total}}",
       "notCounted": "未统计",
       "notMeasured": "未估算",

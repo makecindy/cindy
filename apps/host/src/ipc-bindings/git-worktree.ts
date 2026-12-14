@@ -120,7 +120,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       safeReclaimableBytes: 'required', isMacOs: 'required', usesMultibox: 'optional',
       diskFreeBytes: 'optional', diskTotalBytes: 'optional', mainBranch: 'optional',
       defaultBranch: 'optional',
-    } satisfies ResultFields<Omit<WorktreeCleanupCandidatesResponse, 'sizeMeasuredAt' | 'probesPending' | 'measuredCount' | 'candidateCount' | 'nextCursor'>>,
+    } satisfies ResultFields<Omit<WorktreeCleanupCandidatesResponse, 'sizeMeasuredAt' | 'probesPending' | 'measuredCount' | 'candidateCount' | 'nextCursor' | 'retryLater'>>,
     'result.items[]': {
       path: 'required', name: 'required', branch: 'optional', managed: 'required', category: 'required',
       sizeBytes: 'optional', sizeApproximate: 'optional', dirtyFiles: 'required', unpushedCommits: 'required',
@@ -135,7 +135,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       safeReclaimableBytes: 'required', isMacOs: 'required', usesMultibox: 'optional',
       diskFreeBytes: 'optional', diskTotalBytes: 'optional', mainBranch: 'optional',
       defaultBranch: 'optional',
-    } satisfies ResultFields<Omit<WorktreeCleanupCandidatesResponse, 'measuredCount' | 'candidateCount' | 'nextCursor'>>,
+    } satisfies ResultFields<Omit<WorktreeCleanupCandidatesResponse, 'measuredCount' | 'candidateCount' | 'nextCursor' | 'retryLater'>>,
     'result.items[]': {
       path: 'required', name: 'required', branch: 'optional', managed: 'required', category: 'required',
       sizeBytes: 'optional', sizeApproximate: 'optional', dirtyFiles: 'required', unpushedCommits: 'required',
@@ -145,7 +145,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
   },
   'worktree:cleanup-candidates:v3': {
     result: {
-      sizeMeasuredAt: 'optional', probesPending: 'optional', measuredCount: 'optional', candidateCount: 'optional', nextCursor: 'optional',
+      sizeMeasuredAt: 'optional', probesPending: 'optional', measuredCount: 'optional', candidateCount: 'optional', nextCursor: 'optional', retryLater: 'optional',
       baseRepo: 'required', items: 'required', totalIdleBytes: 'required',
       safeReclaimableBytes: 'required', isMacOs: 'required', usesMultibox: 'optional',
       diskFreeBytes: 'optional', diskTotalBytes: 'optional', mainBranch: 'optional',
@@ -210,7 +210,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
     'result.repos[]': {
       baseRepo: 'required', name: 'required', idleCount: 'required', safeCount: 'required',
       activeCount: 'required', totalIdleBytes: 'required', safeReclaimableBytes: 'required', safePaths: 'required',
-    } satisfies ResultFields<Omit<WorktreeRepoStorageOverview, 'measuredCount' | 'candidateCount' | 'nextCursor'>>,
+    } satisfies ResultFields<Omit<WorktreeRepoStorageOverview, 'measuredCount' | 'candidateCount' | 'nextCursor' | 'retryLater'>>,
   },
   'worktree:storage-overview:v2': {
     result: {
@@ -220,7 +220,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
     'result.repos[]': {
       baseRepo: 'required', name: 'required', idleCount: 'required', safeCount: 'required',
       activeCount: 'required', totalIdleBytes: 'required', safeReclaimableBytes: 'required', safePaths: 'required',
-    } satisfies ResultFields<Omit<WorktreeRepoStorageOverview, 'measuredCount' | 'candidateCount' | 'nextCursor'>>,
+    } satisfies ResultFields<Omit<WorktreeRepoStorageOverview, 'measuredCount' | 'candidateCount' | 'nextCursor' | 'retryLater'>>,
   },
   'worktree:storage-overview:v3': {
     result: {
@@ -229,7 +229,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
     } satisfies ResultFields<WorktreeStorageOverviewResponse>,
     'result.repos[]': {
       baseRepo: 'required', name: 'required', idleCount: 'required', safeCount: 'required',
-      measuredCount: 'optional', candidateCount: 'optional', nextCursor: 'optional',
+      measuredCount: 'optional', candidateCount: 'optional', nextCursor: 'optional', retryLater: 'optional',
       activeCount: 'required', totalIdleBytes: 'required', safeReclaimableBytes: 'required', safePaths: 'required',
     } satisfies ResultFields<WorktreeRepoStorageOverview>,
   },

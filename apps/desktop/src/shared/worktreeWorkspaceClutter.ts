@@ -49,6 +49,7 @@ export interface WorktreeCleanupCandidatesResponse {
   measuredCount?: number;
   candidateCount?: number;
   nextCursor?: string;
+  retryLater?: boolean;
   sizeMeasuredAt?: number;
   baseRepo: string;
   items: WorktreeCleanupCandidate[];
@@ -142,6 +143,7 @@ export interface WorktreeRepoStorageOverview {
   measuredCount?: number;
   candidateCount?: number;
   nextCursor?: string;
+  retryLater?: boolean;
 }
 
 export interface WorktreeStorageOverviewResponse {

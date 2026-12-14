@@ -1013,6 +1013,7 @@ async function inspectCleanupCandidates(
   let nextCursor: string | undefined;
   let lastAdmitted: string | undefined;
   const unvisited = new Set<string>();
+  let queueDeferred = false;
   for (const item of sample) {
     if (demand && deduped.length >= STORAGE_CHECKOUT_SAMPLE) {
       if (lastAdmitted) nextCursor = writeWorktreeStorageCursor(cursorScope, lastAdmitted);
@@ -1176,9 +1177,20 @@ async function inspectCleanupCandidates(
 
     const blocked = options?.sizeMode === 'cache-only' || demand?.aborted === true;
     const forceCheck = options?.page?.forceRefresh === true || (!demand && (options?.sizeMode === 'manual' || options?.sizesStale === true));
+    const markUnvisited = () => {
+      if (entry.registrationPath !== current?.path) unvisited.add(entry.registrationPath);
+    };
+    const deferProbe = () => {
+      if (!demand) return;
+      queueDeferred = true;
+      markUnvisited();
+    };
     const admit = (newWork: boolean, needsInspection = newWork) => {
       if (blocked || (demand && newWork && remaining <= 0)) {
-        if (demand && needsInspection && entry.registrationPath !== current?.path) unvisited.add(entry.registrationPath);
+        if (demand && needsInspection) {
+          if (demand.reason?.name === 'TimeoutError') deferProbe();
+          else markUnvisited();
+        }
         return false;
       }
       if (demand && newWork) remaining -= 1;
@@ -1187,7 +1199,8 @@ async function inspectCleanupCandidates(
     if (gitCache && identity && !missingGitLink) {
       const indexIdentity = demand ? await readIndexIdentity?.(entry.physical).catch(() => null) : null;
       const gitIdentity = demand ? JSON.stringify([identity, entry.head, entry.branch, indexIdentity]) : identity;
-      const wantsProbe = (refresh = false) => gitCache.wouldSchedule(entry.key, gitIdentity, refresh)
+      const forceGitCheck = forceCheck && gitCache.peek(entry.key, gitIdentity)?.dirtyFiles !== null;
+      const wantsProbe = (refresh = false) => gitCache.wouldSchedule(entry.key, gitIdentity, refresh && forceGitCheck)
         || (!skipAllDiskSize && !deps?.estimateDiskBytes && worktreeSizeQueue.wouldSchedule(entry.key, identity, refresh));
       const cacheOnly = !admit(wantsProbe(forceCheck), wantsProbe());
       if (autoCleanupMinIdleDays !== undefined) {
@@ -1196,13 +1209,13 @@ async function inspectCleanupCandidates(
           return buildCandidate({ category: 'caution', sizeEst: null });
         }
       }
-      const facts = await gitCache.read(entry.key, gitIdentity, async () => {
+      const facts = await gitCache.read(entry.key, gitIdentity, async (probeSignal, _hasAdmission, markStarted) => {
         const sameDirectory = async () => {
           const stat = await fs.lstat(entry.physical, { bigint: true });
           return stat.isDirectory() && `${stat.dev}:${stat.ino}:${stat.birthtimeNs}` === identity;
         };
-        if (!(await sameDirectory())) return null;
-        if (probeCircuit?.trySkip()) return UNAVAILABLE_GIT_FACTS;
+        if (!(await sameDirectory()) || probeSignal.aborted || probeCircuit?.trySkip()) return;
+        markStarted();
         const dirtyFiles = await readCleanupDirtyFiles(entry.physical, probeExec, checkActiveGitOp, managed, true, probeCircuit);
         if (dirtyFiles === null) return UNAVAILABLE_GIT_FACTS;
         const { merged, unpushedCommits } = await inspectMergeAndUnpushed(entry.physical, historyExec, await getDefaultRef());
@@ -1210,12 +1223,16 @@ async function inspectCleanupCandidates(
         if (!(await sameDirectory())) return null;
         if (probeCircuit?.tripped) return UNAVAILABLE_GIT_FACTS;
         return { dirtyFiles, merged, unpushedCommits, idleDays };
-      }, { refresh: !cacheOnly && forceCheck, wait: autoCleanupMinIdleDays !== undefined || demand !== undefined, cacheOnly, onPending, signal: demand, freshOnly: demand !== undefined });
+      }, { refresh: !cacheOnly && forceGitCheck, wait: autoCleanupMinIdleDays !== undefined || demand !== undefined, cacheOnly, onPending, signal: demand, freshOnly: demand !== undefined });
       const sizeEst = skipAllDiskSize ? null : await estimateDisk(entry.physical, cacheOnly);
+      if (!cacheOnly && (
+        (!facts && gitCache.needsProbe(entry.key, gitIdentity))
+        || (!sizeEst && !skipAllDiskSize && !deps?.estimateDiskBytes && worktreeSizeQueue.needsProbe(entry.key, identity))
+      )) deferProbe();
       const safe = facts && managed && facts.dirtyFiles === 0 && (facts.merged || facts.unpushedCommits === 0)
         && (autoCleanupMinIdleDays === undefined || facts.idleDays >= autoCleanupMinIdleDays);
       if ((!facts || facts.dirtyFiles === null) && (demand || deps?.protectUninspectable)) {
-        return facts?.dirtyFiles === null || !demand
+        return facts?.dirtyFiles === null || probeCircuit?.tripped || !demand
           ? buildCandidate({ category: 'protected', sizeEst, protectedReason: 'check-unavailable', unchecked: !!demand })
           : buildCandidate({ category: 'caution', sizeEst, unchecked: true });
       }
@@ -1231,11 +1248,15 @@ async function inspectCleanupCandidates(
         && options?.page?.forceRefresh && admit(true);
       const sizeEst = dirExists && !skipAllDiskSize ? await estimateDisk(entry.physical, true) : null;
       if (!inspectResidual) return buildCandidate({ category: 'caution', sizeEst, unchecked: true });
+      let started = false;
       const covered = await (deps?.probeQueue ?? worktreeProbeQueue).enqueue(async () => {
+        if (demand.aborted) return null;
+        started = true;
         const verify = deps?.verifyFailedRecycleResidual;
         return verify ? (await verify(entry.physical, physicalRepo, failedRecordsByKey.get(entry.key))).covered
           : (await verifyFailedRecycleResidual(entry.physical, physicalRepo, failedRecordsByKey.get(entry.key), fs, demand)).covered;
       }, demand);
+      if (covered === null && !started) deferProbe();
       return buildCandidate({ category: covered ? 'safe' : 'caution', sizeEst, unchecked: covered === null || demand.aborted });
     }
 
@@ -1374,6 +1395,7 @@ async function inspectCleanupCandidates(
     return (b.sizeBytes ?? 0) - (a.sizeBytes ?? 0);
   });
 
+  let retryLater = queueDeferred && unvisited.size === 0 && !nextCursor;
   if (unvisited.size > 0) {
     let resumeAfter = after ?? '';
     for (const entry of deduped) {
@@ -1381,6 +1403,7 @@ async function inspectCleanupCandidates(
       if (unvisited.has(entry.registrationPath)) break;
       resumeAfter = entry.registrationPath;
     }
+    retryLater = queueDeferred && resumeAfter === (after ?? '');
     nextCursor = writeWorktreeStorageCursor(cursorScope, resumeAfter);
   }
 
@@ -1431,6 +1454,7 @@ async function inspectCleanupCandidates(
     baseRepo: physicalRepo,
     items: publishedItems,
     ...(demand && options?.includeSizeTimestamp ? { measuredCount, candidateCount: deduped.length, ...(nextCursor ? { nextCursor } : {}) } : {}),
+    ...(demand && options?.includeSizeTimestamp && retryLater ? { retryLater } : {}),
     ...(options?.includeSizeTimestamp && probesPending ? { probesPending } : {}),
     ...(options?.includeSizeTimestamp && sizeMeasuredAt !== undefined ? { sizeMeasuredAt } : {}),
     totalIdleBytes,
@@ -2125,7 +2149,7 @@ async function scanStorageOverview(
         const safeItems = listing.items.filter((i) => i.category === 'safe');
         const idleItems = listing.items.filter((i) => i.category !== 'protected' && !i.unchecked);
         const unavailableCount = listing.items.filter((i) => i.unchecked || i.protectedReason === 'check-unavailable').length
-          + Number(listing.nextCursor !== undefined);
+          || Number(listing.nextCursor !== undefined);
         if (idleItems.length === 0 && !listing.candidateCount) return { unavailableCount };
         const activeCount = listing.items.filter((i) => i.category === 'protected' && !i.unchecked).length;
         return {
@@ -2136,7 +2160,7 @@ async function scanStorageOverview(
             idleCount: idleItems.length,
             safeCount: safeItems.length,
             activeCount,
-            ...(listing.candidateCount === undefined ? {} : { candidateCount: listing.candidateCount, measuredCount: listing.measuredCount, ...(listing.nextCursor ? { nextCursor: listing.nextCursor } : {}) }),
+            ...(listing.candidateCount === undefined ? {} : { candidateCount: listing.candidateCount, measuredCount: listing.measuredCount, ...(listing.nextCursor ? { nextCursor: listing.nextCursor } : {}), ...(listing.retryLater ? { retryLater: true } : {}) }),
             totalIdleBytes: listing.totalIdleBytes,
             safeReclaimableBytes: listing.safeReclaimableBytes,
             safePaths: safeItems.map((i) => i.path),
@@ -2175,7 +2199,7 @@ function currentOverviewOwnerScopeKey(): string {
 }
 
 export function legacyWorktreeCandidates(response: WorktreeCleanupCandidatesResponse) {
-  const { candidateCount: _count, measuredCount: _measured, nextCursor: _next, ...legacy } = response;
+  const { candidateCount: _count, measuredCount: _measured, nextCursor: _next, retryLater: _retry, ...legacy } = response;
   const items = response.items.filter(item => !item.unchecked).map(({ sizeMeasuredAt: _time, ...item }) => item);
   return { ...legacy, items, totalIdleBytes: items.reduce((sum, item) =>
     sum + (item.category === 'protected' ? 0 : item.sizeBytes ?? 0), 0) };
@@ -2184,7 +2208,7 @@ export function legacyWorktreeCandidates(response: WorktreeCleanupCandidatesResp
 export function legacyWorktreeOverview(response: WorktreeStorageOverviewResponse) {
   return { ...response, repos: response.repos
     .filter(repo => repo.idleCount > 0)
-    .map(({ candidateCount: _count, measuredCount: _measured, nextCursor: _next, ...repo }) => repo) };
+    .map(({ candidateCount: _count, measuredCount: _measured, nextCursor: _next, retryLater: _retry, ...repo }) => repo) };
 }
 
 export async function listWorktreeStorageOverview(

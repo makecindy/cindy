@@ -397,6 +397,7 @@ interface PopoverBodyProps {
   isRefreshing: boolean;
   hasMeasurement: boolean;
   measurementProgress?: string;
+  retryLater?: boolean;
   onRefresh: () => void;
   onNextPage?: () => void;
   initialTab?: 'inUse' | 'reclaimable' | null;
@@ -416,6 +417,7 @@ function WorktreeStoragePopoverBody({
   isRefreshing,
   hasMeasurement,
   measurementProgress,
+  retryLater,
   onRefresh,
   onNextPage,
   initialTab,
@@ -755,7 +757,7 @@ function WorktreeStoragePopoverBody({
             >
               <RefreshCw size={12} aria-hidden />
             </button>
-            {onNextPage && <button type="button" onClick={onNextPage} disabled={isRefreshing || activeCleanAction !== null}
+            {onNextPage && !retryLater && <button type="button" onClick={onNextPage} disabled={isRefreshing || activeCleanAction !== null}
               className="rounded px-1 text-11 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]">
               {t('ccAgent.worktreeStorage.nextBatch')}
             </button>}
@@ -767,6 +769,9 @@ function WorktreeStoragePopoverBody({
             </span>
           </div>
         </div>
+        {retryLater && <p role="status" className="mt-1 text-11 text-[var(--text-secondary)]">
+          {t('ccAgent.worktreeStorage.retryScanLater')}
+        </p>}
         {measurementProgress && (
           <p className="mt-1 text-11 tabular-nums text-[var(--text-secondary)]">{measurementProgress}</p>
         )}
@@ -2147,6 +2152,7 @@ export function WorktreeStorageChip({
                   isWorktreeSession={isWorktreeSession}
                   isRefreshing={isRefreshing || isInitialLoading}
                   hasMeasurement={hasMeasurement}
+                  retryLater={data.retryLater}
                   measurementProgress={data.candidateCount === undefined ? undefined : t('ccAgent.worktreeStorage.measurementProgress', {
                     measured: data.measuredCount ?? 0, total: data.candidateCount,
                   })}

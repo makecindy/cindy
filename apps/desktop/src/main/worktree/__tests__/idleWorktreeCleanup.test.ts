@@ -264,6 +264,89 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     expect(new Set(checked)).toEqual(new Set(paths));
   }, 25_000);
 
+  it.each(['busy', 'full'] as const)('keeps deferred checkouts at the cursor when the queue is %s', async reason => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const paths = Array.from({ length: 27 }, (_, i) => path.join(managedRoot, 'deferred-' + i));
+    paths.forEach(dir => fs.mkdirSync(dir));
+    const listing = [porcelainEntry(repo, 'main'), ...paths.map(dir => porcelainEntry(dir))].join('');
+    let busy = reason === 'busy';
+    const queue = new WorktreeProbeQueue(() => busy);
+    const blockers = new AbortController();
+    const running = Promise.withResolvers<null>();
+    if (busy) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    else {
+      void queue.enqueue(() => running.promise);
+      for (let i = 0; i < 16; i += 1) void queue.enqueue(async () => null, blockers.signal);
+    }
+    const attempts = vi.spyOn(queue, 'enqueue');
+    let resuming = false;
+    const firstStarted = Promise.withResolvers<void>();
+    const checked: string[] = [];
+    const gitExec: NonNullable<IdleCleanupDeps['gitExec']> = async (args, cwd) => {
+      if (args[0] === 'status' && cwd) {
+        checked.push(cwd);
+        if (cwd === paths[0]) {
+          firstStarted.resolve();
+          throw new Error('broken index');
+        }
+      }
+      return { stdout: args[0] === 'worktree' ? listing : '', stderr: '' };
+    };
+    const deps: IdleCleanupDeps = {
+      gitExec, probeScope: repo, probeQueue: queue, primaryRepoResolved: true,
+      readActiveSessionPaths: async () => [], listFailedRecyclePaths: async () => [], listKeptRecyclePaths: async () => [],
+      readDefaultRef: async () => 'refs/heads/main', estimateDiskBytes: async () => null,
+      readProbeIndexIdentity: async directory => {
+        if (resuming && directory !== paths[0]) await firstStarted.promise;
+        return 'test-index';
+      },
+    };
+    const view = new AbortController();
+    const limit = busy ? 3 : 6;
+    const read = (demand: AbortSignal, cursor?: string, forceRefresh = false) => listWorktreeCleanupCandidates(repo, deps, {
+      demand, includeSizeTimestamp: true, skipCautionDetails: reason === 'busy', page: { cursor, forceRefresh },
+    });
+    try {
+      const stalled = read(view.signal);
+      if (busy) {
+        await vi.waitFor(() => expect(attempts.mock.calls.length).toBeGreaterThan(0));
+        view.abort(new DOMException('View budget exhausted', 'TimeoutError'));
+      }
+      const first = await stalled;
+      expect(checked).toEqual([]);
+      expect(first.items).toHaveLength(24);
+      expect(first.items.every(item => item.unchecked)).toBe(true);
+      expect(first.retryLater).toBe(true);
+      expect(first.nextCursor).toEqual(expect.any(String));
+
+      blockers.abort();
+      running.resolve(null);
+      if (busy) {
+        busy = false;
+        await vi.advanceTimersByTimeAsync(10_000);
+        vi.useRealTimers();
+      }
+      resuming = true;
+      const recovered = await read(new AbortController().signal, first.nextCursor);
+      expect(checked).toHaveLength(limit);
+      expect(checked[0]).toBe(paths[0]);
+      expect(recovered.retryLater).toBeUndefined();
+      expect(recovered.items.find(item => item.path === paths[0])).toMatchObject({ unchecked: true });
+      const next = await read(new AbortController().signal, recovered.nextCursor);
+      expect(checked).toHaveLength(limit * 2);
+      expect(next.items.some(item => item.path === paths[0])).toBe(false);
+      await read(new AbortController().signal, first.nextCursor, true);
+      expect(checked.filter(directory => directory === paths[0])).toHaveLength(1);
+    } finally {
+      firstStarted.resolve();
+      view.abort();
+      blockers.abort();
+      running.resolve(null);
+      vi.useRealTimers();
+      attempts.mockRestore();
+    }
+  }, 10_000);
+
   it.each([true, false])('lets either view start a shared Git read without owning its cancellation (settings first: %s)', async settingsFirst => {
     const { repo, managedRoot } = makeFixtureRepo();
     const worktree = path.join(managedRoot, 'shared-probe');

@@ -21691,6 +21691,7 @@
       "notChecked": "Not checked",
       "nextBatch": "Next batch",
       "cleanBatch": "Clean this batch",
+      "retryScanLater": "This scan made no progress. Try again later.",
       "measurementProgress": "Measured in this batch {{measured}}/{{total}}",
       "notCounted": "Not measured",
       "notMeasured": "Not estimated",

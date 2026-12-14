@@ -21656,6 +21656,7 @@
       "notChecked": "Belum diperiksa",
       "nextBatch": "Batch berikutnya",
       "cleanBatch": "Bersihkan batch ini",
+      "retryScanLater": "Pemindaian belum berjalan. Coba lagi nanti.",
       "measurementProgress": "Diukur dalam batch ini {{measured}}/{{total}}",
       "notCounted": "Belum diukur",
       "notMeasured": "Belum diestimasi",

@@ -21950,6 +21950,7 @@
       "notChecked": "Sin revisar",
       "nextBatch": "Siguiente lote",
       "cleanBatch": "Limpiar este lote",
+      "retryScanLater": "La comprobación no avanzó. Vuelve a intentarlo más tarde.",
       "measurementProgress": "Medidos en este lote {{measured}}/{{total}}",
       "notCounted": "Sin medir",
       "notMeasured": "Sin estimar",

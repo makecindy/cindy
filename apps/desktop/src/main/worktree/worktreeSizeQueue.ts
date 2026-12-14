@@ -46,6 +46,10 @@ export class WorktreeSizeQueue {
     return this.cache.lastValue(key);
   }
 
+  needsProbe(key: string, identity: string): boolean {
+    return this.cache.needsProbe(key, identity);
+  }
+
   wouldSchedule(key: string, identity: string, refresh?: boolean): boolean {
     return this.cache.wouldSchedule(key, identity, refresh);
   }
@@ -71,7 +75,7 @@ export class WorktreeSizeQueue {
     if (mode === 'before-removal') {
       return this.cache.peek(key, identity) ?? (await measure().catch(() => null)) ?? null;
     }
-    return this.cache.read(key, identity, measure, { refresh: refresh || mode === 'manual', cacheOnly: mode === 'cache-only', onPending, signal, wait: !!signal, admit });
+    return this.cache.read(key, identity, measure, { refresh: refresh || mode === 'manual', cacheOnly: mode === 'cache-only', onPending, signal, wait: mode !== 'cache-only' && !!signal, admit });
   }
 
   invalidate(key?: string): void {
