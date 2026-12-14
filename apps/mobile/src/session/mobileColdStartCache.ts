@@ -34,6 +34,10 @@ function validId(kind: ColdStartKind, id: unknown): id is string {
     const [device, agent, extra] = id.split(' ');
     return coldStartDeviceId(device) && ['codex', 'claude-code', 'pi'].includes(agent) && extra === undefined;
   }
+  if (kind === 'controlledPluginEngines' && typeof id === 'string') {
+    const [host, agent, extra] = id.split(' ');
+    return coldStartDeviceId(host) && coldStartDeviceId(agent) && extra === undefined;
+  }
   return coldStartDeviceId(id);
 }
 function project(kind: ColdStartKind, id: string, value: unknown, expiresAt: number, accountKey: string, stored = false): Row | null {
@@ -41,7 +45,11 @@ function project(kind: ColdStartKind, id: string, value: unknown, expiresAt: num
   const ttl = kind === 'route' ? LAST_SESSION_WINDOW_MS : PROVIDER_METADATA_TRUST_MS;
   if (!Object.hasOwn(coldStartProjections, kind) || !validId(kind, id)
     || !Number.isFinite(expiresAt) || expiresAt <= now || expiresAt > now + ttl) return null;
-  const safe = kind === 'providers' ? coldStartProjections.providers(value, stored) : coldStartProjections[kind](value);
+  const safe = kind === 'providers'
+    ? coldStartProjections.providers(value, stored)
+    : kind === 'providerShares'
+      ? coldStartProjections.providerShares(value, stored)
+      : coldStartProjections[kind](value);
   if (!safe) return null;
   if ('viewedAt' in safe && (safe.accountKey !== accountKey || safe.viewedAt + ttl !== expiresAt)) return null;
   const row = { kind, id, expiresAt, value: safe };
@@ -67,6 +75,22 @@ let expiryTimer: ReturnType<typeof setTimeout> | undefined;
 let writeTimer: ReturnType<typeof setTimeout> | undefined;
 const listeners = new Set<() => void>();
 function notify() { revision++; for (const listener of listeners) listener(); }
+let activeRelayKey = 'official';
+let relayRouteGeneration = 0;
+const relayRouteListeners = new Set<() => void>();
+export function setColdStartRelayRoute(relayKey: string, nextGeneration: number): void {
+  if (activeRelayKey === relayKey && relayRouteGeneration === nextGeneration) return;
+  activeRelayKey = relayKey;
+  relayRouteGeneration = nextGeneration;
+  for (const listener of relayRouteListeners) listener();
+}
+export function getColdStartRelayKey(): string { return activeRelayKey; }
+export function getColdStartRelayGeneration(): number { return relayRouteGeneration; }
+export function subscribeColdStartRelayRoute(listener: () => void): () => void {
+  relayRouteListeners.add(listener);
+  return () => { relayRouteListeners.delete(listener); };
+}
+
 export const getColdStartRevision = () => revision;
 export function subscribeColdStart(listener: () => void) {
   listeners.add(listener);

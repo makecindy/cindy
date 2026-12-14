@@ -38,6 +38,11 @@ import type { ProviderView } from "@cindy/model-providers/registry";
 import { listedSourceFolds, sameRunLocationProvider } from "@cindy/model-providers/subscription-identity";
 import { resolveStoredModelEntry, type UnifiedModelEntry } from "@cindy/model-providers/unified-selection";
 import type { MobileAgentCapabilities } from "./agentCapabilities";
+import {
+  buildAgentCapabilitiesCacheKey,
+  getCachedAgentCapabilities,
+  subscribeAgentCapabilities,
+} from "./agentCapabilitiesCache";
 import type { ModelPickerSheetProps } from "./ModelPickerSheet";
 import {
   buildPluginEngineGroups,
@@ -126,6 +131,25 @@ function scopeDeviceId(scope: string): string {
   } catch {
     return "";
   }
+}
+
+function seedCapsFromCache(
+  deviceId: string,
+  agents: readonly AgentKind[],
+  activeAgentKind: AgentKind,
+  activeCapabilities: MobileAgentCapabilities | null,
+): Partial<Record<AgentKind, MobileAgentCapabilities>> {
+  const seeded: Partial<Record<AgentKind, MobileAgentCapabilities>> = {};
+  if (deviceId) {
+    for (const agent of agents) {
+      const cached = getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(deviceId, agent));
+      if (cached) seeded[agent] = cached;
+    }
+  }
+  if (activeCapabilities) {
+    seeded[activeAgentKind] = activeCapabilities;
+  }
+  return seeded;
 }
 
 function remoteParameterOverride(
@@ -234,6 +258,7 @@ export interface UnifiedMobilePickerBaseOptions {
     | "selectedFastMode"
   >;
   scope: string;
+  capabilitiesDeviceId?: string | null;
   agents: readonly AgentKind[];
   loadCapabilities(agent: AgentKind): Promise<MobileAgentCapabilities>;
   onSelect(
@@ -590,10 +615,11 @@ function UnifiedModelPickerSheetBody(
     original: MobileModelFavorite;
     effort: PluginEngineEffort | null;
   } | null>(null);
+  const capabilitiesDeviceId = p.unified.capabilitiesDeviceId ?? scopeDeviceId(p.unified.scope);
   const [notice, setNotice] = useState<string | null>(null);
   const [caps, setCaps] = useState<
     Partial<Record<AgentKind, MobileAgentCapabilities>>
-  >({});
+  >(() => seedCapsFromCache(capabilitiesDeviceId, p.unified.agents, p.agentKind, p.capabilities));
   const [busy, setBusy] = useState(false);
   const lock = p.lockRef;
   const opening = useRef(0);
@@ -641,11 +667,23 @@ function UnifiedModelPickerSheetBody(
     setPluginFavoriteEdit(null);
     setNotice(null);
     setError(null);
-    setCaps({ [p.agentKind]: p.capabilities });
+    setCaps(seedCapsFromCache(capabilitiesDeviceId, p.unified.agents, p.agentKind, p.capabilities));
     return () => {
       opening.current += 1;
     };
-  }, [p.visible, p.unified.scope, rememberRemote]);
+  }, [p.visible, p.unified.scope, capabilitiesDeviceId, rememberRemote]);
+  useEffect(() => {
+    if (!p.visible || !capabilitiesDeviceId) return;
+    const unsubs = p.unified.agents.map((agent) =>
+      subscribeAgentCapabilities(capabilitiesDeviceId, agent, (next) => {
+        if (!next) return;
+        setCaps((current) => (current[agent] === next ? current : { ...current, [agent]: next }));
+      }),
+    );
+    return () => {
+      for (const off of unsubs) off();
+    };
+  }, [p.visible, capabilitiesDeviceId, agentsKey]);
   useEffect(() => {
     if (!p.visible || !p.capabilities) return;
     setCaps((current) =>

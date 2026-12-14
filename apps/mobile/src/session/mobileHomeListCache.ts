@@ -9,7 +9,12 @@ import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { normalizeTaskTags } from '@cindy/maker-shared';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
-import { getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from '@/device-link/selfHostedRelayRouting';
+import { coldStartRelayKey } from '@/session/mobileColdStartCache';
 import type { RemoteSession } from '@/session/types';
 import { normalizeRemoteMoney } from '@/session/remoteMoney';
 
@@ -37,7 +42,9 @@ type StoredHomeListCache = {
 };
 
 function storageKeyForUser(userId: string): string {
-  return `${STORAGE_KEY_PREFIX}${userId}`;
+  const relay = getActiveSelfHostedRelay();
+  if (!relay) return `${STORAGE_KEY_PREFIX}${userId}`;
+  return `${STORAGE_KEY_PREFIX}${userId}.${coldStartRelayKey(relay)}`;
 }
 
 export async function getCachedHomeListSnapshot(userId: string): Promise<CachedHomeDeviceSnapshot[]> {
@@ -217,6 +224,23 @@ export function scheduleHomeListSnapshotPersist(
 }
 
 registerBackgroundCacheFlusher('home-list', flushHomeListSnapshotPersist);
+
+function resetHomeListMemoryOnRouteChange(): void {
+  writeEpoch += 1;
+  prefetchedHomeList = null;
+  displayOrderOwner = '';
+  displayOrder = null;
+  lastPersistedContentByUser.clear();
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  pendingPersist = null;
+}
+
+subscribeSelfHostedRelayRoute(() => {
+  resetHomeListMemoryOnRouteChange();
+});
 
 export async function clearCachedHomeListSnapshot(): Promise<void> {
   writeEpoch += 1;

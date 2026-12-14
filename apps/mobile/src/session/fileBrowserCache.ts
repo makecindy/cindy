@@ -2,9 +2,20 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { isSharedTaskPeer } from "@cindy/device-link";
 import { useEffect, useState } from "react";
 
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+} from "@/auth/authOwnerGeneration";
 import type { FileBrowserListAllFilesResult, MobileMakerTransport } from "@/device-link/mobileMakerTransport";
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from "@/device-link/selfHostedRelayRouting";
 import { decodeGzipBase64Text } from "@/session/fileBrowserActions";
 import type { FileBrowserRemoteOpEntry } from "@/session/fileBrowserGrid";
+import { coldStartRelayKey } from "@/session/mobileColdStartCache";
 
 const LISTING_PREFIX = "xdt.fileBrowserListing.v2";
 const LISTING_MAX_PERSISTED = 150;
@@ -15,10 +26,39 @@ export const DOC_SNIPPET_MAX_FILE_BYTES = 96 * 1024;
 const DOC_SNIPPET_MAX_CHARS = 2000;
 const DOC_SNIPPET_CONCURRENCY = 3;
 
-const persistListing = createCacheWriter(LISTING_PREFIX, LISTING_MAX_PERSISTED);
-const persistSnippet = createCacheWriter(SNIPPET_PREFIX, SNIPPET_MAX_PERSISTED);
+const listingWriter = createCacheWriter(LISTING_PREFIX, LISTING_MAX_PERSISTED);
+const snippetWriter = createCacheWriter(SNIPPET_PREFIX, SNIPPET_MAX_PERSISTED);
+const persistListing = listingWriter.write;
+const persistSnippet = snippetWriter.write;
 
 const PREVIEW_TEXT_MAX_ENTRIES = 15;
+
+let cacheClearEpoch = 0;
+
+function scopedWorkdirKey(scope: string, workdir: string): string {
+  const owner = getMobileAuthOwner();
+  const relay = getActiveSelfHostedRelay();
+  if (!owner.accountKey && !relay) {
+    return JSON.stringify([scope, workdir]);
+  }
+  return JSON.stringify([owner.accountKey, coldStartRelayKey(relay), scope, workdir]);
+}
+
+function captureCacheScope() {
+  return {
+    owner: getMobileAuthOwner(),
+    relayGeneration: getSelfHostedRelayRouteGeneration(),
+    clearEpoch: cacheClearEpoch,
+  };
+}
+
+function isCacheScopeCurrent(captured: ReturnType<typeof captureCacheScope>): boolean {
+  return (
+    captured.clearEpoch === cacheClearEpoch
+    && isMobileAuthOwnerCurrent(captured.owner)
+    && getSelfHostedRelayRouteGeneration() === captured.relayGeneration
+  );
+}
 
 const listingMemory = new Map<string, FileBrowserRemoteOpEntry[]>();
 
@@ -35,8 +75,9 @@ export function getCachedListingSync(
   workdir: string,
   relPath: string,
 ): FileBrowserRemoteOpEntry[] | null {
-  workdir = JSON.stringify([scope, workdir]);
-  return listingMemory.get(listingKey(workdir, relPath)) ?? null;
+  if (getMobileAuthOwner().switching) return null;
+  const scoped = scopedWorkdirKey(scope, workdir);
+  return listingMemory.get(listingKey(scoped, relPath)) ?? null;
 }
 
 export async function readCachedListing(
@@ -44,17 +85,19 @@ export async function readCachedListing(
   workdir: string,
   relPath: string,
 ): Promise<FileBrowserRemoteOpEntry[] | null> {
-  workdir = JSON.stringify([scope, workdir]);
-  const memory = listingMemory.get(listingKey(workdir, relPath));
+  const captured = captureCacheScope();
+  if (captured.owner.switching) return null;
+  const scoped = scopedWorkdirKey(scope, workdir);
+  const memory = listingMemory.get(listingKey(scoped, relPath));
   if (memory) return memory;
   const raw = await AsyncStorage.getItem(
-    listingStorageKey(workdir, relPath),
+    listingStorageKey(scoped, relPath),
   ).catch(() => null);
-  if (!raw) return null;
+  if (!raw || !isCacheScopeCurrent(captured)) return null;
   try {
     const parsed = JSON.parse(raw) as { entries?: FileBrowserRemoteOpEntry[] };
     if (!Array.isArray(parsed.entries)) return null;
-    listingMemory.set(listingKey(workdir, relPath), parsed.entries);
+    listingMemory.set(listingKey(scoped, relPath), parsed.entries);
     return parsed.entries;
   } catch {
     return null;
@@ -67,12 +110,13 @@ export function storeCachedListing(
   relPath: string,
   entries: FileBrowserRemoteOpEntry[],
 ): void {
-  workdir = JSON.stringify([scope, workdir]);
-  listingMemory.set(listingKey(workdir, relPath), entries);
-  allFilesMemory.delete(workdir);
-  const scan = allFilesInflight.get(workdir);
+  if (getMobileAuthOwner().switching) return;
+  const scoped = scopedWorkdirKey(scope, workdir);
+  listingMemory.set(listingKey(scoped, relPath), entries);
+  allFilesMemory.delete(scoped);
+  const scan = allFilesInflight.get(scoped);
   if (scan) scan.invalidated = true;
-  const key = listingStorageKey(workdir, relPath);
+  const key = listingStorageKey(scoped, relPath);
   persistListing(key, JSON.stringify({ v: 1, at: Date.now(), entries }));
 }
 
@@ -99,8 +143,9 @@ export function getCachedDocSnippetSync(
   relPath: string,
   mtimeMs: number,
 ): string | null | undefined {
-  workdir = JSON.stringify([scope, workdir]);
-  return snippetMemory.get(snippetKey(workdir, relPath, mtimeMs));
+  if (getMobileAuthOwner().switching) return undefined;
+  const scoped = scopedWorkdirKey(scope, workdir);
+  return snippetMemory.get(snippetKey(scoped, relPath, mtimeMs));
 }
 
 function withSnippetSlot<T>(task: () => Promise<T>): Promise<T> {
@@ -126,7 +171,9 @@ export function loadDocSnippet(
   mtimeMs: number,
   sizeBytes: number,
 ): Promise<string | null> {
-  const cacheWorkdir = JSON.stringify([maker.fileBrowser.cacheScope, workdir]);
+  const captured = captureCacheScope();
+  if (captured.owner.switching) return Promise.resolve(null);
+  const cacheWorkdir = scopedWorkdirKey(maker.fileBrowser.cacheScope, workdir);
   const key = snippetKey(cacheWorkdir, relPath, mtimeMs);
   const cached = snippetMemory.get(key);
   if (cached !== undefined) return Promise.resolve(cached);
@@ -135,16 +182,18 @@ export function loadDocSnippet(
 
   const task = (async (): Promise<string | null> => {
     if (sizeBytes > DOC_SNIPPET_MAX_FILE_BYTES) {
-      snippetMemory.set(key, null);
+      if (isCacheScopeCurrent(captured)) snippetMemory.set(key, null);
       return null;
     }
     const storageKey = snippetStorageKey(cacheWorkdir, relPath, mtimeMs);
     const persisted = await AsyncStorage.getItem(storageKey).catch(() => null);
+    if (!isCacheScopeCurrent(captured)) return null;
     if (persisted !== null) {
       snippetMemory.set(key, persisted);
       return persisted;
     }
     const snippet = await withSnippetSlot(async () => {
+      if (!isCacheScopeCurrent(captured)) return null;
       const res = await maker.fileBrowser.readFile(workdir, relPath, {
         acceptGzip: true,
       });
@@ -155,13 +204,16 @@ export function loadDocSnippet(
           : res.data.content;
       return content.slice(0, DOC_SNIPPET_MAX_CHARS);
     });
+    if (!isCacheScopeCurrent(captured)) return null;
     snippetMemory.set(key, snippet);
     if (snippet !== null) persistSnippet(storageKey, snippet);
     return snippet;
   })()
     .catch(() => null)
     .finally(() => {
-      snippetInflight.delete(key);
+      if (snippetInflight.get(key) === task) {
+        snippetInflight.delete(key);
+      }
     });
   snippetInflight.set(key, task);
   return task;
@@ -176,7 +228,7 @@ export function useDocSnippet(
   enabled: boolean,
 ): string | null {
   const key = snippetKey(
-    JSON.stringify([maker.fileBrowser.cacheScope, workdir]),
+    scopedWorkdirKey(maker.fileBrowser.cacheScope, workdir),
     relPath,
     mtimeMs,
   );
@@ -224,9 +276,9 @@ export function getCachedPreviewText(
   _mtimeMs: number,
   deviceId: string,
 ): CachedPreviewText | null {
-  if (isSharedTaskPeer(deviceId)) return null;
-  workdir = JSON.stringify([scope, workdir]);
-  const key = snippetKey(workdir, relPath, 0);
+  if (isSharedTaskPeer(deviceId) || getMobileAuthOwner().switching) return null;
+  const scoped = scopedWorkdirKey(scope, workdir);
+  const key = snippetKey(scoped, relPath, 0);
   const value = previewTextMemory.get(key);
   if (!value) return null;
   previewTextMemory.delete(key);
@@ -242,9 +294,9 @@ export function storeCachedPreviewText(
   value: CachedPreviewText | null,
   deviceId: string,
 ): void {
-  if (isSharedTaskPeer(deviceId)) return;
-  workdir = JSON.stringify([scope, workdir]);
-  const key = snippetKey(workdir, relPath, 0);
+  if (isSharedTaskPeer(deviceId) || getMobileAuthOwner().switching) return;
+  const scoped = scopedWorkdirKey(scope, workdir);
+  const key = snippetKey(scoped, relPath, 0);
   previewTextMemory.delete(key);
   if (value === null) return;
   previewTextMemory.set(key, value);
@@ -280,9 +332,13 @@ function exportUrlKey(
   mtimeMs: number,
   videoCompat = "",
 ): string {
+  const owner = getMobileAuthOwner();
+  const relayKey = coldStartRelayKey(getActiveSelfHostedRelay());
+  const relayGeneration = getSelfHostedRelayRouteGeneration();
+  const scopePrefix = `${owner.accountKey}\u0000${owner.generation}\u0000${relayKey}\u0000${relayGeneration}\u0000`;
   return videoCompat
-    ? `${deviceId} ${workdir} ${relPath} ${mtimeMs} ${videoCompat}`
-    : `${deviceId} ${workdir} ${relPath} ${mtimeMs}`;
+    ? `${scopePrefix}${deviceId} ${workdir} ${relPath} ${mtimeMs} ${videoCompat}`
+    : `${scopePrefix}${deviceId} ${workdir} ${relPath} ${mtimeMs}`;
 }
 
 export function getCachedExportEntry(
@@ -292,6 +348,7 @@ export function getCachedExportEntry(
   mtimeMs: number,
   videoCompat = "",
 ): CachedExportUrlEntry | null {
+  if (getMobileAuthOwner().switching) return null;
   const key = exportUrlKey(deviceId, workdir, relPath, mtimeMs, videoCompat);
   const cached = exportUrlMemory.get(key);
   if (!cached) return null;
@@ -326,6 +383,7 @@ export function storeCachedExportUrl(
   videoCompat = "",
   mimeType?: string,
 ): void {
+  if (getMobileAuthOwner().switching) return;
   const expiresAtMs = expiresAt ? Date.parse(expiresAt) : NaN;
   if (!Number.isFinite(expiresAtMs)) return;
   exportUrlMemory.set(exportUrlKey(deviceId, workdir, relPath, mtimeMs, videoCompat), {
@@ -343,6 +401,7 @@ export function getCachedExportUpload(
   mtimeMs: number,
   videoCompat = "",
 ): CachedExportUpload | null {
+  if (getMobileAuthOwner().switching) return null;
   const key = exportUrlKey(deviceId, workdir, relPath, mtimeMs, videoCompat);
   const cached = exportUploadMemory.get(key);
   if (!cached) return null;
@@ -361,6 +420,7 @@ export function storeCachedExportUpload(
   upload: CachedExportUpload,
   videoCompat = "",
 ): void {
+  if (getMobileAuthOwner().switching) return;
   const key = exportUrlKey(deviceId, workdir, relPath, mtimeMs, videoCompat);
   exportUploadMemory.delete(key);
   exportUploadMemory.set(key, { ...upload, cachedAtMs: Date.now() });
@@ -409,7 +469,11 @@ export function loadAllFilesIndex(
   workdir: string,
   cap: number,
 ): Promise<FileNameIndex> {
-  const key = JSON.stringify([maker.fileBrowser.cacheScope, workdir]);
+  const captured = captureCacheScope();
+  if (captured.owner.switching) {
+    return Promise.resolve({ files: [], truncated: false });
+  }
+  const key = scopedWorkdirKey(maker.fileBrowser.cacheScope, workdir);
   const cached = allFilesMemory.get(key);
   if (cached?.cap === cap && Date.now() < cached.expiresAt) return Promise.resolve(cached.result);
   const pending = allFilesInflight.get(key);
@@ -424,27 +488,106 @@ export function loadAllFilesIndex(
     result: maker.fileBrowser.listAllFiles(workdir, cap).then(({ files, truncated, error }) => {
       if (error) throw new Error(error);
       const result = { files: files ?? [], truncated: truncated === true };
-      if (!scan.invalidated) {
+      if (!scan.invalidated && isCacheScopeCurrent(captured)) {
         allFilesMemory.set(key, { cap, result, expiresAt: Date.now() + ALL_FILES_TTL_MS });
       }
       return result;
     }).finally(() => {
-      allFilesInflight.delete(key);
+      if (allFilesInflight.get(key) === scan) {
+        allFilesInflight.delete(key);
+      }
     }),
   };
   allFilesInflight.set(key, scan);
   return scan.result;
 }
 
+function clearFileBrowserMemory(): void {
+  cacheClearEpoch += 1;
+  listingWriter.cancelPending();
+  snippetWriter.cancelPending();
+  listingMemory.clear();
+  snippetMemory.clear();
+  snippetInflight.clear();
+  previewTextMemory.clear();
+  exportUrlMemory.clear();
+  exportUploadMemory.clear();
+  allFilesMemory.clear();
+  for (const scan of allFilesInflight.values()) {
+    scan.invalidated = true;
+  }
+  allFilesInflight.clear();
+}
+
+subscribeMobileAuthOwner(() => {
+  clearFileBrowserMemory();
+});
+
+subscribeSelfHostedRelayRoute(() => {
+  clearFileBrowserMemory();
+});
+
+async function collectPersistedKeys(prefix: string): Promise<string[]> {
+  const indexKey = `${prefix}.index`;
+  const collected = new Set<string>([indexKey]);
+  const raw = await AsyncStorage.getItem(indexKey).catch(() => null);
+  if (raw) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const key of parsed) {
+          if (typeof key === "string" && key.startsWith(`${prefix}.`)) {
+            collected.add(key);
+          }
+        }
+      }
+    } catch {
+    }
+  }
+  return [...collected];
+}
+
+export async function clearFileBrowserCache(): Promise<void> {
+  clearFileBrowserMemory();
+  await Promise.all([listingWriter.waitIdle(), snippetWriter.waitIdle()]);
+  const targets = new Set<string>();
+  if (typeof AsyncStorage.getAllKeys === "function") {
+    const allKeys = await AsyncStorage.getAllKeys().catch(() => [] as readonly string[]);
+    for (const key of allKeys) {
+      if (key.startsWith(LISTING_PREFIX) || key.startsWith(SNIPPET_PREFIX)) {
+        targets.add(key);
+      }
+    }
+  } else {
+    const [listingKeys, snippetKeys] = await Promise.all([
+      collectPersistedKeys(LISTING_PREFIX),
+      collectPersistedKeys(SNIPPET_PREFIX),
+    ]);
+    for (const key of listingKeys) targets.add(key);
+    for (const key of snippetKeys) targets.add(key);
+  }
+  const keysToRemove = [...targets];
+  if (keysToRemove.length === 0) return;
+  if (typeof AsyncStorage.multiRemove === "function") {
+    await AsyncStorage.multiRemove(keysToRemove).catch(() => undefined);
+  } else if (typeof AsyncStorage.removeItem === "function") {
+    await Promise.all(keysToRemove.map((key) => AsyncStorage.removeItem(key).catch(() => undefined)));
+  }
+}
+
 function createCacheWriter(prefix: string, cap: number) {
   const indexKey = `${prefix}.index`;
   let pending = new Map<string, string>();
   let draining = false;
+  let drainPromise: Promise<void> = Promise.resolve();
+  let writerEpoch = 0;
 
-  async function persist(batch: Map<string, string>) {
+  async function persist(batch: Map<string, string>, expectedEpoch: number) {
+    if (expectedEpoch !== writerEpoch) return;
     const written = await Promise.all(
       Array.from(batch, async ([key, value]) => {
         try {
+          if (expectedEpoch !== writerEpoch) return null;
           await AsyncStorage.setItem(key, value);
           return key;
         } catch {
@@ -452,10 +595,12 @@ function createCacheWriter(prefix: string, cap: number) {
         }
       }),
     );
+    if (expectedEpoch !== writerEpoch) return;
     const keys = written.filter((key): key is string => key !== null);
     if (!keys.length) return;
 
     const raw = await AsyncStorage.getItem(indexKey);
+    if (expectedEpoch !== writerEpoch) return;
     const index = new Set<string>();
     if (raw) {
       try {
@@ -476,33 +621,50 @@ function createCacheWriter(prefix: string, cap: number) {
     }
     const ordered = [...index];
     const evicted = ordered.splice(0, Math.max(0, ordered.length - cap));
+    if (expectedEpoch !== writerEpoch) return;
     await AsyncStorage.setItem(indexKey, JSON.stringify(ordered));
-    if (evicted.length) await AsyncStorage.multiRemove(evicted);
+    if (evicted.length && expectedEpoch === writerEpoch) {
+      await AsyncStorage.multiRemove(evicted);
+    }
   }
 
   async function drain() {
     await Promise.resolve();
     while (pending.size) {
       const batch = pending;
+      const expectedEpoch = writerEpoch;
       pending = new Map();
-      await persist(batch).catch(() => undefined);
+      await persist(batch, expectedEpoch).catch(() => undefined);
     }
     draining = false;
   }
 
-  return (key: string, value: string) => {
-    pending.delete(key);
-    pending.set(key, value);
-    if (draining) return;
-    draining = true;
-    void drain();
+  return {
+    write(key: string, value: string) {
+      pending.delete(key);
+      pending.set(key, value);
+      if (draining) return;
+      draining = true;
+      drainPromise = drain();
+    },
+    cancelPending() {
+      writerEpoch += 1;
+      pending.clear();
+    },
+    async waitIdle() {
+      await drainPromise.catch(() => undefined);
+    },
   };
 }
 
 export const __testing = {
   listingMemory,
   snippetMemory,
+  snippetInflight,
   previewTextMemory,
   exportUrlMemory,
   exportUploadMemory,
+  allFilesMemory,
+  allFilesInflight,
+  exportUrlKey,
 };

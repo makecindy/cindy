@@ -5,6 +5,12 @@ import {
   subscribeMobileAuthOwner,
   type MobileAuthOwnerGeneration,
 } from '@/auth/authOwnerGeneration';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from '@/device-link/selfHostedRelayRouting';
+import { coldStartRelayKey } from './mobileColdStartCache';
 
 export const COMPOSER_ICON_REF_RE = /^[0-9a-f]{32}$/;
 export const MAX_COMPOSER_KNOWN_ICONS = 512;
@@ -85,7 +91,12 @@ const legacyOptionsDevices = new Set<string>();
 let cacheOwnerKey = '';
 
 function ownerScopeKey(owner: MobileAuthOwnerGeneration): string {
-  return JSON.stringify([owner.accountKey, owner.generation]);
+  return JSON.stringify([
+    owner.accountKey,
+    owner.generation,
+    coldStartRelayKey(getActiveSelfHostedRelay()),
+    getSelfHostedRelayRouteGeneration(),
+  ]);
 }
 
 function ensureOwnerScope(owner: MobileAuthOwnerGeneration): boolean {
@@ -298,6 +309,11 @@ export function clearComposerPluginCache(): void {
 }
 
 subscribeMobileAuthOwner?.(() => {
+  clearComposerPluginCache();
+  cacheOwnerKey = ownerScopeKey(getMobileAuthOwner());
+});
+
+subscribeSelfHostedRelayRoute?.(() => {
   clearComposerPluginCache();
   cacheOwnerKey = ownerScopeKey(getMobileAuthOwner());
 });

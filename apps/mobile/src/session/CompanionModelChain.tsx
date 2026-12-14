@@ -20,6 +20,7 @@ import { fontWeight, iconStroke, lineHeight as lineHeights, typeScale as typeSca
 import { NativeSwitch } from '@/platform/chrome/NativeSwitch';
 import { ModelPickerSheet } from './ModelPickerSheet';
 import { normalizeMobileAgentCapabilities } from './agentCapabilities';
+import { loadAgentCapabilitiesSWR } from './agentCapabilitiesCache';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   findPluginEngine,
@@ -163,7 +164,7 @@ export function CompanionModelPicker({
   pushRefreshActive?: boolean;
 }) {
   const { user } = useAuth(); const { t } = useTranslation();
-  const catalog = useDeviceProviders(visible ? deviceId : undefined, visible);
+  const catalog = useDeviceProviders(deviceId, visible, undefined, undefined, visible);
   const link = useDeviceLink();
   const maker = useMobileMakerTransport(deviceId);
   const keepDeviceIds = useMemo(
@@ -240,10 +241,18 @@ export function CompanionModelPicker({
     remotePluginEngines.refresh();
   }, [pluginEngines.refresh, remotePluginEngines.refresh]);
   const loadCapabilities = useCallback(async (kind: AgentKind) => {
-    const value = normalizeMobileAgentCapabilities(await maker.getCapabilities(kind));
-    if (!value) throw new Error('Capabilities unavailable');
-    return value;
-  }, [maker]);
+    if (!deviceId) {
+      const value = normalizeMobileAgentCapabilities(await maker.getCapabilities(kind));
+      if (!value) throw new Error('Capabilities unavailable');
+      return value;
+    }
+    return loadAgentCapabilitiesSWR(
+      deviceId,
+      kind,
+      () => maker.getCapabilities(kind),
+      normalizeMobileAgentCapabilities,
+    );
+  }, [deviceId, maker]);
   const selectGroup = useCallback((id: string) => {
     const group = modelGroups?.find(item => item.id === id);
     const base = route?.model && route.harness !== 'acp'

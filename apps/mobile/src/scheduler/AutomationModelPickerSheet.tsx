@@ -14,6 +14,12 @@ import {
   type MobileAgentCapabilities,
 } from '@/session/agentCapabilities';
 import {
+  buildAgentCapabilitiesCacheKey,
+  getCachedAgentCapabilities,
+  loadAgentCapabilitiesSWR,
+  subscribeAgentCapabilities,
+} from '@/session/agentCapabilitiesCache';
+import {
   resolveHostModelGroup,
   useHostModelGroupPickerOptions,
   useHostModelGroupsPayload,
@@ -88,23 +94,35 @@ export function AutomationModelPickerSheet({
   const auth = useAuth();
   const link = useDeviceLink();
   const maker = useMobileMakerTransport(deviceId);
-  const providers = useDeviceProviders(visible ? deviceId : undefined, visible);
-  const [capabilities, setCapabilities] = useState<MobileAgentCapabilities | null>(null);
+  const providers = useDeviceProviders(deviceId, visible, undefined, undefined, visible);
+  const [capabilities, setCapabilities] = useState<MobileAgentCapabilities | null>(() =>
+    deviceId ? getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(deviceId, 'claude-code')) : null,
+  );
   const remoteSupported = capabilities?.supportsScheduleAgentDeviceSelection === true;
 
   useEffect(() => {
     if (!visible || !deviceId) return;
     let cancelled = false;
-    maker
-      .getCapabilities('claude-code')
-      .then((raw) => {
-        if (!cancelled) setCapabilities(normalizeMobileAgentCapabilities(raw));
+    const cached = getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(deviceId, 'claude-code'));
+    if (cached) setCapabilities(cached);
+    const unsubscribe = subscribeAgentCapabilities(deviceId, 'claude-code', (next) => {
+      if (!cancelled && next) setCapabilities(next);
+    });
+    void loadAgentCapabilitiesSWR(
+      deviceId,
+      'claude-code',
+      () => maker.getCapabilities('claude-code'),
+      normalizeMobileAgentCapabilities,
+    )
+      .then((caps) => {
+        if (!cancelled) setCapabilities(caps);
       })
       .catch(() => {
-        if (!cancelled) setCapabilities(null);
+        if (!cancelled && !cached) setCapabilities(null);
       });
     return () => {
       cancelled = true;
+      unsubscribe();
     };
   }, [deviceId, maker, visible]);
 
@@ -279,9 +297,17 @@ export function AutomationModelPickerSheet({
         agents: ALL_AUTOMATION_AGENTS,
         ...(modelGroups ? { modelGroups } : {}),
         loadCapabilities: async (kind) => {
-          const caps = normalizeMobileAgentCapabilities(await maker.getCapabilities(kind));
-          if (!caps) throw new Error('CAPABILITIES_UNAVAILABLE');
-          return caps;
+          if (!deviceId) {
+            const caps = normalizeMobileAgentCapabilities(await maker.getCapabilities(kind));
+            if (!caps) throw new Error('CAPABILITIES_UNAVAILABLE');
+            return caps;
+          }
+          return loadAgentCapabilitiesSWR(
+            deviceId,
+            kind,
+            () => maker.getCapabilities(kind),
+            normalizeMobileAgentCapabilities,
+          );
         },
         ...(allPluginEngines.length > 0 || activePluginEngine
           ? {

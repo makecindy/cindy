@@ -1,6 +1,6 @@
 import { ErrorNotice } from '@/components/ErrorNotice';
 import { useIsFocused, useRouter } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, AppState, Linking, Pressable, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -8,7 +8,17 @@ import { Cloud } from 'lucide-react-native';
 import { useAuth } from '@/auth/AuthContext';
 import { cloudComputerEntry } from '@cindy/maker-shared/device-list';
 import { APP_SCHEME, getActiveMobileSessionRealm, getMobileEndpointForRealm } from '@/config/env';
-import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+} from '@/auth/authOwnerGeneration';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from '@/device-link/selfHostedRelayRouting';
+import { coldStartRelayKey } from '@/session/mobileColdStartCache';
 import { Text } from '@/components/AppText';
 import { MainWindowActionButton, MainWindowEmptyState } from '@/components/MobilePrimitives';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
@@ -60,8 +70,14 @@ function peerUpdateErrorMessage(
   }
 }
 
+type CloudComputerEntry = ReturnType<typeof cloudComputerEntry>;
+const cloudComputerEntryCache = new Map<string, CloudComputerEntry>();
+subscribeMobileAuthOwner(() => cloudComputerEntryCache.clear());
+subscribeSelfHostedRelayRoute(() => cloudComputerEntryCache.clear());
+const getAuthOwnerGeneration = () => getMobileAuthOwner().generation;
+
 function CloudComputerAction() {
-  const { user, apiFetch } = useAuth();
+  const { user, apiFetch, deviceId } = useAuth();
   const focused = useIsFocused();
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -69,19 +85,50 @@ function CloudComputerAction() {
   const realm = getActiveMobileSessionRealm();
   const member = user?.membershipKind === 'org' ? user.id : undefined;
   const org = user?.orgId;
+  const ownerGeneration = useSyncExternalStore(
+    subscribeMobileAuthOwner,
+    getAuthOwnerGeneration,
+    getAuthOwnerGeneration,
+  );
+  const relayGeneration = useSyncExternalStore(
+    subscribeSelfHostedRelayRoute,
+    getSelfHostedRelayRouteGeneration,
+    getSelfHostedRelayRouteGeneration,
+  );
+  const ownerAccountKey = getMobileAuthOwner().accountKey;
+  const relayKey = coldStartRelayKey(getActiveSelfHostedRelay());
+  const cacheKey = member && org && ownerAccountKey
+    ? JSON.stringify([ownerAccountKey, ownerGeneration, relayKey, relayGeneration, realm, deviceId ?? '', member, org])
+    : null;
   const [foreground, setForeground] = useState(AppState.currentState !== 'background');
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => setForeground(state === 'active'));
     return () => subscription.remove();
   }, []);
-  const [entry, setEntry] = useState<ReturnType<typeof cloudComputerEntry>>(null);
+  const [entryState, setEntryState] = useState<{ key: string | null; value: CloudComputerEntry }>(() => ({
+    key: cacheKey,
+    value: cacheKey ? cloudComputerEntryCache.get(cacheKey) ?? null : null,
+  }));
+  const entry = cacheKey === null
+    ? null
+    : entryState.key === cacheKey
+      ? entryState.value
+      : (cloudComputerEntryCache.get(cacheKey) ?? null);
   useEffect(() => {
-    setEntry(null);
-    if (!focused || !foreground || !member || !org) return;
+    if (!focused || !foreground || !member || !org || !cacheKey) {
+      if (!member || !org || !cacheKey) setEntryState({ key: null, value: null });
+      return;
+    }
     const owner = getMobileAuthOwner();
+    const capturedRelayGeneration = getSelfHostedRelayRouteGeneration();
     const controller = new AbortController();
     const check = () => {
-      if (controller.signal.aborted || !isMobileAuthOwnerCurrent(owner) || getActiveMobileSessionRealm() !== realm) throw new Error('OWNER_CHANGED');
+      if (
+        controller.signal.aborted
+        || !isMobileAuthOwnerCurrent(owner)
+        || getSelfHostedRelayRouteGeneration() !== capturedRelayGeneration
+        || getActiveMobileSessionRealm() !== realm
+      ) throw new Error('OWNER_CHANGED');
     };
     void (async () => {
       const baseUrl = getMobileEndpointForRealm(realm, 'modelAccessApiBaseUrl');
@@ -90,10 +137,12 @@ function CloudComputerAction() {
         baseUrl, timeoutMs: 5000, signal: controller.signal, redirect: 'error', cache: 'no-store', assertCurrent: check,
       });
       check();
-      setEntry(cloudComputerEntry(value, member, org));
+      const next = cloudComputerEntry(value, member, org);
+      cloudComputerEntryCache.set(cacheKey, next);
+      setEntryState({ key: cacheKey, value: next });
     })().catch(() => {});
     return () => controller.abort();
-  }, [apiFetch, focused, foreground, member, org, realm]);
+  }, [apiFetch, cacheKey, focused, foreground, member, org, realm]);
   if (!focused || !foreground || !entry) return null;
   const actions = 'canAdd' in entry && entry.canAdd ? [entry.action, 'addCloud' as const] : [entry.action];
   return (
@@ -107,7 +156,10 @@ function CloudComputerAction() {
             const url = new URL(entry.url);
             url.searchParams.set('app', APP_SCHEME);
             if (action === 'addCloud') url.searchParams.set('add', '1');
-            void Linking.openURL(url.href).catch(() => setEntry(null));
+            void Linking.openURL(url.href).catch(() => {
+              if (cacheKey) cloudComputerEntryCache.delete(cacheKey);
+              setEntryState({ key: cacheKey, value: null });
+            });
           }}
           style={({ pressed }) => [styles.cloudButton, pressed && mobileInteractionStyles.pressed]}
           testID={action === entry.action ? 'deviceManagement.cloudComputer' : 'deviceManagement.addCloudComputer'}
