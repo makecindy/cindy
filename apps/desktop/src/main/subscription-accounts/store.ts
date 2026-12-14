@@ -1,3 +1,4 @@
+import { taskAccountRestore, type OnTaskAccountReplaced } from '../model-groups/taskAccountRestore.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -264,16 +265,50 @@ export function readBoundClaudeConfigDir(sdkSessionId: string): string | undefin
     ? accountDirectory('anthropic', binding.accountId, 'history')
     : undefined;
 }
+export async function replaceTaskAccountBinding(
+  sessionId: string,
+  target: { providerId: SubscriptionProvider; accountId: string; via?: string } | undefined,
+  assertCurrent: () => void,
+): Promise<() => Promise<void>> {
+  const task = `task:${sessionId}`;
+  const keys = [task, `openai:${task}`, `anthropic:${task}`];
+  const previous: PoolFile['bindings'] = {};
+  const nextKey = target ? `${target.providerId}:${task}` : undefined;
+  await store.updateAtomic(({ value }) => {
+    assertCurrent();
+    const bindings = { ...value.bindings };
+    for (const key of keys) {
+      if (bindings[key]) previous[key] = bindings[key];
+      delete bindings[key];
+    }
+    if (nextKey && target) bindings[nextKey] = target;
+    return nextKey || Object.keys(previous).length ? { bindings } : null;
+  });
+  return async () => {
+    if (!nextKey && !Object.keys(previous).length) return;
+    await store.updateAtomic(({ value }) => {
+      assertCurrent();
+      const bindings = { ...value.bindings };
+      for (const key of keys) delete bindings[key];
+      return { bindings: { ...bindings, ...previous } };
+    });
+  };
+}
 export async function writeAccountBindings(
   keys: string[],
   providerId: SubscriptionProvider,
   accountId: string,
   via?: string,
   assertCurrent?: () => void,
+  onReplaced?: OnTaskAccountReplaced,
 ): Promise<void> {
   const through = via && via !== providerId ? { via } : {};
+  let restore: (() => Promise<void>) | undefined;
   await store.updateAtomic(({ value }) => {
     assertCurrent?.();
+    if (onReplaced && keys.length === 1) {
+      restore = taskAccountRestore(store, value.bindings, `${providerId}:${keys[0]}`, accountId, through.via, assertCurrent);
+    }
     return {
       bindings: {
         ...value.bindings,
@@ -282,7 +317,8 @@ export async function writeAccountBindings(
         ),
       },
     };
-  });
+  }, { assertWritable: assertCurrent });
+  if (restore) onReplaced?.(restore);
 }
 
 export async function deleteAccountBindings(

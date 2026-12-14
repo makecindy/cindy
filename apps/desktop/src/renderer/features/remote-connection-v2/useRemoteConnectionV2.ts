@@ -96,13 +96,29 @@ function applyView(next: boolean, onlyEncrypted = onlyEncryptedValue): void {
   }
   notify();
 }
+
+class AgentNetPreferenceError extends Error {
+  readonly port?: number;
+
+  constructor(code: string, state: SelfHostedRelayState) {
+    super(code);
+    if (code === 'PORT_IN_USE') this.port = state.host.port;
+  }
+}
+
+function reportPreferenceError(error: unknown) {
+  const code = error instanceof Error ? error.message : 'FAILED';
+  const port = error instanceof AgentNetPreferenceError ? error.port : undefined;
+  window.dispatchEvent(new CustomEvent('agent-net-preference-error', { detail: { code, port } }));
+}
+
 export function setRemoteConnectionV2Enabled(next: boolean): Promise<void> {
   const api = window.electronAPI?.selfHostedRelay;
   if (!api) { applyView(next); return Promise.resolve(); }
   const epoch = ++hostEpoch;
   return api.command({ type: 'set-agent-net', enabled: next }).then((result) => {
     if (result.rejoin) window.dispatchEvent(new CustomEvent('agent-net-rejoin-result', { detail: { result: result.rejoin } }));
-    if (result.error) throw new Error(result.error);
+    if (result.error) throw new AgentNetPreferenceError(result.error, result.state);
     if (epoch === hostEpoch) applyState(result.state);
   });
 }
@@ -112,7 +128,7 @@ export function setRemoteConnectionOnlyEncrypted(next: boolean): Promise<void> {
   if (!api) { applyView(getRemoteConnectionV2Enabled(), next); return Promise.resolve(); }
   const epoch = ++hostEpoch;
   return api.command({ type: 'set-agent-net-encryption', enabled: next }).then((result) => {
-    if (result.error) throw new Error(result.error);
+    if (result.error) throw new AgentNetPreferenceError(result.error, result.state);
     if (epoch === hostEpoch) applyState(result.state);
   });
 }
@@ -159,14 +175,10 @@ export function useRemoteConnectionV2(): {
     setLocalCredentialsUnreadable(localCredentialsUnreadableValue);
   }), []);
   const setEnabled = useCallback((next: boolean) => {
-    void setRemoteConnectionV2Enabled(next).catch((error) => {
-      window.dispatchEvent(new CustomEvent('agent-net-preference-error', { detail: { code: error instanceof Error ? error.message : 'FAILED' } }));
-    });
+    void setRemoteConnectionV2Enabled(next).catch(reportPreferenceError);
   }, []);
   const setOnlyEncrypted = useCallback((next: boolean) => {
-    void setRemoteConnectionOnlyEncrypted(next).catch((error) => {
-      window.dispatchEvent(new CustomEvent('agent-net-preference-error', { detail: { code: error instanceof Error ? error.message : 'FAILED' } }));
-    });
+    void setRemoteConnectionOnlyEncrypted(next).catch(reportPreferenceError);
   }, []);
   const resetUnreadableCredentials = useCallback(() => resetUnreadableAgentNetCredentials(), []);
   return {

@@ -207,7 +207,10 @@ it.each(['memory', 'disk'] as const)('rechecks the original grant before publish
 });
 
 vi.mock('../../im/publicImageFetch', () => ({ fetchPublicImageBytes: vi.fn() }));
-vi.mock('../../cindy-media/blobStore.desktop', () => ({ resolveSafe: vi.fn() }));
+vi.mock('../../cindy-media/blobStore.desktop', async () => {
+  const { userDataPath } = await import('../../userDataPath.js');
+  return { resolveSafe: vi.fn(), getBlobsRoot: () => userDataPath('cindy-media', 'blobs') };
+});
 
 it('rejects publication by the real avatar host when the captured peer is invalidated', async () => {
   const entered = Promise.withResolvers<void>();

@@ -19,6 +19,7 @@ import { useTranslation } from 'react-i18next';
 import { AttachmentRejectionStrip, ThumbnailStrip } from '@/components/new-chat/ComposerAttachments';
 import { ComposerCard, COMPOSER_CONTENT_CLASS } from '@/components/new-chat/ComposerCard';
 import { SendButton } from '@/components/new-chat/SendButton';
+import { ComposerPetSlot } from '@/cindy-brain/ComposerPetSlot';
 import { WinterFieldCap } from '@/components/xmas/WinterDecor';
 import {
   DropdownMenu,
@@ -232,8 +233,9 @@ export function BotGroupComposer({
   const [winterField, setWinterField] = useState<HTMLDivElement | null>(null);
   const threadAttempt = useBotGroupThreadReplyAttempt(thread ? draftKey : null);
   const groupMask = useGroupMaskControls(groupId);
+  const savedDraft = threadAttempt?.sending ? undefined : getDraft(draftKey);
   const [{ text, richText, initialPaste, foldRestoredValue }, setInput] = useState(() => {
-    const text = threadAttempt?.sending ? '' : botGroupDraftText(getDraft(draftKey)?.text);
+    const text = botGroupDraftText(savedDraft?.text);
     const folded = isLongPasteText(text);
     return { text, richText: folded, initialPaste: null as BotGroupInitialPaste | null, foldRestoredValue: folded };
   });
@@ -253,13 +255,12 @@ export function BotGroupComposer({
   const [division, setDivision] = useState(false);
   const divisionRef = useRef(division);
   divisionRef.current = division;
-  const savedDraft = thread ? undefined : getDraft(draftKey);
-  const [topicTitle, setTopicTitle] = useState(savedDraft?.botGroupTopicTitle ?? '');
+  const [topicTitle, setTopicTitle] = useState(thread ? '' : savedDraft?.botGroupTopicTitle ?? '');
   const [topicComposerOpen, setTopicComposerOpen] = useState(false);
   const topicTitleRef = useRef(topicTitle);
   topicTitleRef.current = topicTitle;
   const topicTitleInputRef = useRef<HTMLInputElement>(null);
-  const savedEdit = savedDraft?.botGroupEdit;
+  const savedEdit = thread ? undefined : savedDraft?.botGroupEdit;
   const groupAttemptRef = useRef<{ clientId: string; signature: string; enqueueOperationId?: string;
     editSource?: { groupId: string; clientId: string; revision: number } } | null>(
       savedEdit?.source.groupId === groupId
@@ -402,7 +403,7 @@ export function BotGroupComposer({
       draftKey,
       { ...existing, attachments: existing?.attachments ?? [], text: value ? botGroupDraftDoc(value) : null,
         botGroupTopicTitle: thread ? undefined : topicTitleRef.current || undefined,
-        botGroupMentions: !thread && value && tracked.length ? tracked : undefined,
+        botGroupMentions: value && tracked.length ? tracked : undefined,
         botGroupEdit: groupAttemptRef.current?.editSource
           ? { source: groupAttemptRef.current.editSource, signature: groupAttemptRef.current.signature,
               clientId: groupAttemptRef.current.clientId, enqueueOperationId: groupAttemptRef.current.enqueueOperationId } : undefined },
@@ -434,6 +435,7 @@ export function BotGroupComposer({
     const attachmentSignature = botGroupAttachmentSignature(files);
     const previous = getBotGroupThreadReplyAttempt(draftKey);
     const retry = previous && previous.text === trimmed
+      && previous.quoteMessageId === quoteView?.messageId
       && previous.attachmentSignature === attachmentSignature
       && sameBotGroupMentions(mention.resolve(text, previous.roster), previous.mentions) ? previous : null;
     const [ambiguousName] = mention.ambiguous(text, retry?.roster);
@@ -441,7 +443,7 @@ export function BotGroupComposer({
     groupMask?.participate();
     const attempt: BotGroupThreadReplyAttempt =
       retry ?? {
-            text: trimmed, draft: text, clientId: crypto.randomUUID(), attachmentSignature, files,
+            text: trimmed, draft: text, clientId: crypto.randomUUID(), attachmentSignature, files, quoteMessageId: quoteView?.messageId,
             mentions: mention.resolve(text), roster: members, tracked: mention.tracked, sending: true,
           };
     setBotGroupThreadReplyAttempt(draftKey, { ...attempt, sending: true, errorKey: undefined });
@@ -462,6 +464,7 @@ export function BotGroupComposer({
       const saved = getDraft(draftKey);
       if (!botGroupDraftText(saved?.text)) saveDraft(draftKey, {
         ...saved, text: draft ? botGroupDraftDoc(draft) : null, attachments: saved?.attachments ?? [...files],
+        botGroupMentions: draft && tracked.length ? tracked : undefined,
       });
       updateBotGroupThreadReplyAttempt(draftKey, attempt.clientId, { errorKey });
     };
@@ -471,8 +474,9 @@ export function BotGroupComposer({
       if (!isDataOwnerGenerationCurrent(owner) || !isDraftDiscardTokenCurrent(discardTokenRef.current)) return;
       updateBotGroupThreadReplyAttempt(draftKey, attempt.clientId, { prepared });
       onSendStart?.({ clientId: attempt.clientId, text: attempt.text, mentions,
-        attachments: prepared.map(botGroupAttachmentPreview), quote: null });
+        attachments: prepared.map(botGroupAttachmentPreview), quote: quoteView });
       const result = await sendReply({ text: attempt.text, clientId: attempt.clientId, mentions,
+        ...(quoteView ? { quote: { messageId: quoteView.messageId } } : {}),
         ...(prepared.length ? { attachments: toBotGroupAttachmentInputs(prepared) } : {}),
       });
       if (!isDataOwnerGenerationCurrent(owner) || !isDraftDiscardTokenCurrent(discardTokenRef.current)) return;
@@ -487,9 +491,11 @@ export function BotGroupComposer({
       if (remaining.length) attachmentState.restoreFiles(remaining);
       const saved = getDraft(draftKey);
       if (saved && isDraftDiscardTokenCurrent(discardTokenRef.current)) {
-        saveDraft(draftKey, { ...saved, text: botGroupDraftText(saved.text) === draft ? null : saved.text,
+        saveDraft(draftKey, { ...saved,
+          ...(botGroupDraftText(saved.text) === draft ? { text: null, botGroupMentions: undefined } : {}),
           attachments: saved.attachments.filter(keepFile) });
       }
+      if (quoteView) onQuoteAccepted?.(quoteView);
       setBotGroupThreadReplyAttempt(draftKey, null);
       onSendSettled?.(attempt.clientId, { ok: true, messageId: result.messageId });
       onSent?.();
@@ -625,10 +631,7 @@ export function BotGroupComposer({
     setTopicTitle('');
     setTopicComposerOpen(false);
     topicTitleRef.current = '';
-    if (sentQuote) {
-      quoteRef.current = null;
-      onQuoteChange?.(null);
-    }
+    if (sentQuote && !onQuoteAccepted) onQuoteChange?.(null);
     if (files.length > 0) {
       attachmentState.clearFiles();
       attachmentsRef.current = [];
@@ -840,7 +843,9 @@ export function BotGroupComposer({
         {aboveCard}
         {mention.list}
         <div ref={setWinterField} className="relative w-full">
-          <WinterFieldCap field={winterField} mascot={!thread} busy={running} />
+          <ComposerPetSlot scope={thread ? null : groupId} field={winterField} activity={running ? 'running' : error ? 'failed' : 'idle'}>
+            {active => <WinterFieldCap field={winterField} mascot={!active && !thread} busy={running} />}
+          </ComposerPetSlot>
           <ComposerCard className={cn(COMPOSER_CONTENT_CLASS, 'gap-2')}>
           {dragOver ? (
             <div

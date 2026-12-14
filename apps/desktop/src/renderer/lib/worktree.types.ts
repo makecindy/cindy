@@ -34,6 +34,8 @@ export interface WorktreeError {
 }
 
 export interface CreateWorktreeReq {
+  onDemand?: boolean;
+  agentKind?: string;
   sessionId: string;
   baseRepo: string;
   name: string;
@@ -56,6 +58,8 @@ export interface DetectCwdResp {
   currentBranch?: string;
   repoRoot?: string;
   supportsRecoveryKeyDiscard?: boolean;
+  supportsOnDemand?: boolean;
+  recommendOnDemand?: boolean;
   supportsCheckout?: boolean;
 }
 

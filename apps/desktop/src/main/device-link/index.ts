@@ -37,12 +37,11 @@ import {
   DeviceLinkClient,
   RoutedDeviceLinkClient,
   type DeviceLinkClientOptions,
-  DL_REMOTE_TERMINAL_CHANNEL,
-  DL_VOICE_CALL_CHANNEL,
   DL_VOICE_CALL_EVENT_CHANNEL,
-  FILE_PEER_CHANNEL,
+  isBestEffortTeardownInvoke,
   isProviderSharePeer,
   isScopedPeer,
+  isSshTunnelOpenInvoke,
   parseSharedTaskPeer,
   parseProviderSharePeer,
   probeSharedTaskHost,
@@ -1197,7 +1196,7 @@ function decodeJwtExpiresAtMs(token: string): number | undefined {
   }
 }
 
-export async function buildDesktopRemoteDaemonEdgeConfig(renewOfficial = false): Promise<RemoteDaemonEdgeConfig | null> {
+export async function buildDesktopRemoteDaemonEdgeConfig(renewOfficial = false, desktopOnly = false): Promise<RemoteDaemonEdgeConfig | null> {
   if (!authManager.getAuthState().isAuthenticated || isAppSessionBoundaryPending()) {
     return null;
   }
@@ -1248,7 +1247,10 @@ export async function buildDesktopRemoteDaemonEdgeConfig(renewOfficial = false):
           }
         }
         if (enrolled && enrolled.certificate.expiresAt > Date.now()) {
-          const fallbackToken = allowsLegacy ? authManager.getAccessToken() : null;
+          if (enrolled.certificate.subject !== authManager.getCurrentUserId() ||
+              enrolled.certificate.deviceId !== authManager.getDeviceId() ||
+              !enrolled.certificate.networkId.startsWith('account:')) return null;
+          const fallbackToken = allowsLegacy && !desktopOnly ? authManager.getAccessToken() : null;
           return {
             mode: 'agent-net',
             deviceName: reportedName,
@@ -1287,6 +1289,7 @@ export async function buildDesktopRemoteDaemonEdgeConfig(renewOfficial = false):
     };
   }
 
+  if (desktopOnly) return null;
   const accessToken =
     authManager.getAccessToken() ??
     ((await authManager.refresh().catch(() => false)) ? authManager.getAccessToken() : null);
@@ -2250,6 +2253,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     }),
     backgroundInvoke: (deviceId, channel, args) => remoteBackgroundInvoke(deviceId, channel, args),
     streamInvoke: (deviceId, channel, args) => remoteInvoke(deviceId, channel, args, { noResultCache: true }),
+    onLinkClosed: (deviceId, listener) => onRemoteLinkClosed(deviceId, listener),
     notifyChanged: () => broadcastSshDeviceHostsChanged(),
   });
   const stopSshAccessSettingsWatch = onDeviceLinkSettingChanged(() => {
@@ -3466,15 +3470,11 @@ async function remoteInvokeLive(
     return readyClient.invoke(deviceId, { channel, args }, options.requestTimeoutMs ?? resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
       { ...options, diagnosticSource: options.diagnosticSource ?? 'main', preSend });
   }
-  if (
-    (channel === FILE_PEER_CHANNEL && (args[0] as { action?: unknown } | null)?.action === 'close')
-    || (channel === DL_REMOTE_TERMINAL_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'close')
-    || (channel === DL_VOICE_CALL_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'end')
-  ) {
+  if (isBestEffortTeardownInvoke(channel, args)) {
     preSend();
     if (isDelegatedToLiveDaemon()) {
       if (!daemonOutboundLinks.has(deviceId)) {
-        throw new DeviceLinkError('LINK_NOT_OPEN', 'file cleanup requires an existing link');
+        throw new DeviceLinkError('LINK_NOT_OPEN', 'cleanup requires an existing link');
       }
       return invokeOutboundViaRemoteDaemon(
         deviceId,
@@ -3484,7 +3484,7 @@ async function remoteInvokeLive(
           ? { ...(options?.preSend ? { preSend } : {}), ...(options?.onRequestWritten ? { onRequestWritten: options.onRequestWritten } : {}) } : undefined,
       );
     }
-    if (!client?.isLinkReady(deviceId))
+    if (!client?.isLinkReady(deviceId) || client.needsLinkRecovery(deviceId))
       throw new DeviceLinkError('LINK_NOT_OPEN', 'cleanup requires an existing link');
     return client.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'), { ...options, diagnosticSource: options?.diagnosticSource ?? 'main', preSend });
   }
@@ -3523,8 +3523,12 @@ async function remoteInvokeLive(
       if (accelerated) return accelerated;
     }
     const invokeClient = client;
+    const needsSessionActivityPush = channel === 'notification:mark-session-unread'
+      && !isScopedPeer(deviceId)
+      && snapshotSubscriptions(deviceId).some(({ topics }) => topics.includes('sessions'));
     await ensureInvokeLinkReady(
-      () => invokeClient.needsLinkRecovery(deviceId),
+      () => invokeClient.needsLinkRecovery(deviceId)
+        || ((needsSessionActivityPush || isSshTunnelOpenInvoke(channel, args)) && !invokeClient.isLinkReady(deviceId)),
       () => openRemoteLink(deviceId, { observed: false, preSend }),
       preSend,
     );

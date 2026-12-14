@@ -1817,8 +1817,11 @@ export function useSyncedComposerDraft(
       const targetSessionKey = optionsRef.current.sessionKey;
       if (!targetDeviceId || !targetSessionKey || optionsRef.current.paused) return;
 
-      const updatedAt = Date.now();
       const scope = getOrCreateLocalDraftScope(localDraftScopeKey(targetDeviceId, targetSessionKey));
+      if (pendingTextRef.current?.text === text && scope.textEdit?.text === text && textTimerRef.current !== null) {
+        return;
+      }
+      const updatedAt = Date.now();
       const observedRevision = Math.max(revisionRef.current, scope.latestRemote?.record.revision ?? 0, scope.submittedEdit?.observedRevision ?? 0);
       pendingTextRef.current = scope.textEdit = { text, updatedAt, observedRevision };
       delete scope.failedEdit;

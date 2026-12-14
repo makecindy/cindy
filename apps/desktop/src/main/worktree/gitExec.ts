@@ -20,18 +20,44 @@ import {
   recordGitProcessObserved,
 } from './gitAvailabilityState';
 import { listWin32ProcessesNative } from '../utils/win32NativeProbe';
+import { backgroundWorktreeCommand, isWorktreeProbe } from './worktreeProbeQueue.js';
 
 export { getGitAvailableEpoch };
 
 const log = createLogger('gitExec');
 
-type GitAdmission = { assertCurrent(): void; bindCwd?: (directory: string) => string };
+type GitScope = { assertCurrent(): void; bindCwd?: (directory: string) => string };
+type GitAdmission = GitScope & { committedRead?: GitScope; readingResult?: boolean };
 const worktreeAdmission = new AsyncLocalStorage<GitAdmission>();
 
 export function withWorktreeGitAdmission<T>(
-  assertCurrent: () => void, run: () => Promise<T>, bindCwd?: GitAdmission['bindCwd'],
+  assertCurrent: () => void, run: () => Promise<T>, bindCwd?: GitAdmission['bindCwd'], committedRead?: GitScope,
 ): Promise<T> {
-  return worktreeAdmission.run({ assertCurrent, bindCwd }, run);
+  return worktreeAdmission.run({ assertCurrent, bindCwd, committedRead }, run);
+}
+
+export async function readCommittedGitResult<T>(read: (readOnly: boolean) => Promise<T>): Promise<T> {
+  const admission = worktreeAdmission.getStore();
+  const scope = admission?.committedRead;
+  if (!admission || !scope) return read(false);
+  scope.assertCurrent();
+  let writable = true;
+  try { admission.assertCurrent(); } catch { writable = false; }
+  if (writable) {
+    try {
+      const result = await read(false);
+      scope.assertCurrent();
+      return result;
+    } catch (error) {
+      let stillWritable = true;
+      try { admission.assertCurrent(); } catch { stillWritable = false; }
+      if (stillWritable) throw error;
+    }
+  }
+  scope.assertCurrent();
+  const result = await worktreeAdmission.run({ ...scope, readingResult: true }, () => read(true));
+  scope.assertCurrent();
+  return result;
 }
 
 export interface GitExecResult {
@@ -314,7 +340,7 @@ function execFileOnce(
     let child: ChildProcess;
     try {
       const bind = worktreeAdmission.getStore()?.bindCwd;
-      if (bind) {
+      if (bind && (cwd || !(args.length === 1 && args[0] === '--version'))) {
         if (!cwd) throw new Error('Missing authorized Git directory');
         const bound = bind(cwd);
         const opened = statSync(bound, { bigint: true });
@@ -329,11 +355,16 @@ function execFileOnce(
         || !Number.isInteger(posixUmask) || posixUmask < 0 || posixUmask > 0o777)) {
         throw new Error('Invalid POSIX Git file creation mask');
       }
+      const program = posixUmask === undefined ? 'git' : '/bin/sh';
+      const gitArgs = posixUmask === undefined
+        ? [...args]
+        : ['-c', 'umask "$1" && shift && exec git "$@"', 'cindy-git', posixUmask.toString(8), ...args];
+      const { command, prefix } = isWorktreeProbe()
+        ? backgroundWorktreeCommand(program)
+        : { command: program, prefix: [] };
       child = (process.platform === 'win32' ? execFile : execDetachedGit)(
-        posixUmask === undefined ? 'git' : '/bin/sh',
-        posixUmask === undefined
-          ? [...args]
-          : ['-c', 'umask "$1" && shift && exec git "$@"', 'cindy-git', posixUmask.toString(8), ...args],
+        command,
+        [...prefix, ...gitArgs],
         spawnOptions,
         (err, stdout, stderr) => {
           if (timedOut) {
@@ -695,7 +726,8 @@ export async function gitExec(
   cwd?: string,
   opts?: GitExecOpts,
 ): Promise<GitExecResult> {
-  const assertCurrent = worktreeAdmission.getStore()?.assertCurrent;
+  const admission = worktreeAdmission.getStore();
+  const assertCurrent = admission?.assertCurrent;
   if (assertCurrent) {
     const assertBeforeSpawn = opts?.assertBeforeSpawn;
     opts = {
@@ -703,7 +735,8 @@ export async function gitExec(
       assertBeforeSpawn: () => { assertBeforeSpawn?.(); assertCurrent(); },
       repairSafeDirectory: false,
       disableAutoMaintenance: true,
-      extraEnv: { ...opts?.extraEnv, GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
+      ...(admission?.readingResult && { disableFsMonitor: true, reuseBuiltinFsMonitor: false }),
+      extraEnv: { ...opts?.extraEnv, ...(admission?.readingResult && { GIT_OPTIONAL_LOCKS: '0' }), GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
     };
   }
   const operation = currentOperationBudget();

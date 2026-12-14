@@ -20,18 +20,12 @@ import { BotAvatar } from './BotAvatar';
 const key = (name: string) => `bots.groupChat.server.thread.${name}`;
 const FOCUS = 'outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
 
-const FLASH_CLASSES = ['ring-2', 'ring-[var(--focus-ring)]', 'rounded-xl'];
-const FLASH_MS = 1600;
 export function findThreadMessageElement(container: HTMLElement | null, messageId: string) {
   return [...container?.querySelectorAll<HTMLElement>(`[${SHARE_MESSAGE_ATTR}]`) ?? []]
-    .find(element => element.getAttribute(SHARE_MESSAGE_ATTR) === messageId) ?? null;
-}
-
-export function flashThreadTarget(target: HTMLElement) {
-  const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
-  target.scrollIntoView?.({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
-  target.classList.add(...FLASH_CLASSES);
-  window.setTimeout(() => target.classList.remove(...FLASH_CLASSES), FLASH_MS);
+    .find(element => element.getAttribute(SHARE_MESSAGE_ATTR) === messageId)
+    ?? [...container?.querySelectorAll<HTMLElement>('[data-bot-group-message-id]') ?? []]
+      .find(element => element.dataset.botGroupMessageId === messageId)
+    ?? null;
 }
 
 function memberFor(members: readonly BotGroupMemberView[], botId: string | null) {
@@ -101,7 +95,8 @@ export function BotGroupTopicCardFooter({ message, members, onOpen }: {
   const replies = message.threadPreview?.replies ?? [];
   const latestAt = replies.at(-1)?.createdAt;
   const unreadCount = message.threadUnread?.count ?? 0;
-  const lastReplyAt = !unreadCount && latestAt !== undefined ? latestAt : undefined;
+  const unreadMentioned = message.threadUnread?.mentioned === true;
+  const lastReplyAt = !unreadCount && !unreadMentioned && latestAt !== undefined ? latestAt : undefined;
   const lastReplyIso = lastReplyAt !== undefined ? new Date(lastReplyAt).toISOString() : undefined;
   const repliers = message.threadPreview?.responders ?? replies.filter((reply, index) =>
     replies.findIndex(other => (other.authorBotId ?? other.authorName) === (reply.authorBotId ?? reply.authorName)) === index).slice(-3);
@@ -142,8 +137,20 @@ export function BotGroupTopicCardFooter({ message, members, onOpen }: {
             <span className="shrink-0 font-medium tabular-nums text-[var(--text-primary)]">
               {t('bots.groupChat.server.replyCount', { count })}
             </span>
+            {unreadMentioned ? (
+              <span
+                data-testid="bot-group-topic-unread-mention"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 font-medium text-[var(--text-primary)]"
+              >
+                <span aria-hidden className="size-1.5 rounded-full bg-[var(--bot-unread-bg)]" />
+                {t('bots.groupChat.server.thread.mentionedYou')}
+              </span>
+            ) : null}
             {unreadCount > 0 ? (
-              <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 font-medium tabular-nums text-[var(--text-primary)]">
+              <span
+                data-testid="bot-group-topic-unread-count"
+                className="inline-flex shrink-0 items-center rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 font-medium tabular-nums text-[var(--text-primary)]"
+              >
                 {t('bots.groupChat.server.thread.newReplies', { count: unreadCount })}
               </span>
             ) : null}
@@ -195,7 +202,7 @@ export function BotGroupThreadShareQuote({ share, members, attachments, onOpenTh
   const available = share.status === 'available';
   return (
     <figure className={cn('relative flex w-full min-w-0 flex-col gap-1.5 px-3 py-2.5',
-      inset ? 'rounded-lg bg-[var(--surface)]' : 'max-w-[560px] rounded-xl border border-[var(--border-default)]')}>
+      inset ? 'rounded-lg bg-[var(--surface)]' : 'max-w-[560px] rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]')}>
       {corner}
       {available ? (
         <>
