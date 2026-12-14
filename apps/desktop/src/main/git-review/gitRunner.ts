@@ -1,4 +1,4 @@
-import { WINDOWS_CLONE_CANCELLED, windowsCloneCommand } from './windowsCloneJob.js';
+import { WINDOWS_CLONE_CANCELLED, WINDOWS_CLONE_GIT_MISSING, windowsCloneCommand } from './windowsCloneJob.js';
 import { observeCloneProgress } from './cloneProgress.js';
 import type { ProjectCloneProgress } from '@cindy/maker-shared/project-alias-sync';
 import { constants as osConstants } from 'node:os';
@@ -26,6 +26,7 @@ export class GitRunError extends Error {
   readonly stderr: string;
   readonly timeoutMs?: number;
   readonly cloneCleanupUnconfirmed?: boolean;
+  readonly gitMissing?: boolean;
   readonly signal?: NodeJS.Signals;
   readonly cloneStalled?: boolean;
   readonly aborted?: boolean;
@@ -42,6 +43,7 @@ export class GitRunError extends Error {
     cloneStalled?: boolean;
     aborted?: boolean;
     cloneCleanupUnconfirmed?: boolean;
+    gitMissing?: boolean;
     cause?: Error;
     message?: string;
   }) {
@@ -61,6 +63,7 @@ export class GitRunError extends Error {
     this.cloneStalled = opts.cloneStalled;
     this.aborted = opts.aborted;
     this.cloneCleanupUnconfirmed = opts.cloneCleanupUnconfirmed;
+    this.gitMissing = opts.gitMissing;
     this.cause = opts.cause;
     this.signal = opts.signal;
   }
@@ -290,7 +293,8 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions, oper
       });
     });
     child.on('close', (code, signal) => {
-      const verified = jobReceipt === code && (code === 0 || code === 1 || code === WINDOWS_CLONE_CANCELLED);
+      const verified = jobReceipt === code &&
+        (code === 0 || code === 1 || code === WINDOWS_CLONE_CANCELLED || code === WINDOWS_CLONE_GIT_MISSING);
       const cloneCleanupUnconfirmed = Boolean(job) && !verified;
       if (stopping) {
         rejectStopped(cloneCleanupUnconfirmed);
@@ -318,8 +322,9 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions, oper
           return;
         }
         const exitCode = code;
-        if (!allowed.has(exitCode)) {
-          reject(new GitRunError({ args, cwd: opts.cwd, exitCode, stdout, stderr }));
+        const gitMissing = Boolean(job) && exitCode === WINDOWS_CLONE_GIT_MISSING;
+        if (gitMissing || !allowed.has(exitCode)) {
+          reject(new GitRunError({ args, cwd: opts.cwd, exitCode, stdout, stderr, gitMissing: gitMissing || undefined }));
           return;
         }
         resolve({ stdout, stderr, exitCode });

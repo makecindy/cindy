@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { WINDOWS_CLONE_CANCELLED } from '../windowsCloneJob';
+import { WINDOWS_CLONE_CANCELLED, WINDOWS_CLONE_GIT_MISSING } from '../windowsCloneJob';
 import { GitRunError, runGit, runGitBuffer, withGitExecutionBackend, withGitReviewDispatchCheck } from '../gitRunner';
 
 vi.mock('node:child_process', () => ({
@@ -206,9 +206,12 @@ describe('git-review gitRunner', () => {
   });
 
   it.each([
-    [137, [], true], [1, [], true], [0, [], true], [1, [0], true],
-    [1, [1, 1], true], [137, [137], true], [1, [1], false],
-  ] as const)('checks the Windows supervisor exit %s against receipt %j', async (code, receipt, unconfirmed) => {
+    [137, [], true, undefined], [1, [], true, undefined], [0, [], true, undefined], [1, [0], true, undefined],
+    [1, [1, 1], true, undefined], [137, [137], true, undefined], [1, [1], false, undefined],
+    [WINDOWS_CLONE_GIT_MISSING, [], true, undefined],
+    [1, [WINDOWS_CLONE_GIT_MISSING], true, undefined],
+    [WINDOWS_CLONE_GIT_MISSING, [WINDOWS_CLONE_GIT_MISSING], false, true],
+  ] as const)('checks the Windows supervisor exit %s against receipt %j', async (code, receipt, unconfirmed, gitMissing) => {
     vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
     try {
       const child = Object.assign(new EventEmitter(), {
@@ -223,7 +226,7 @@ describe('git-review gitRunner', () => {
       });
       const result = runGit(['clone'], { killProcessGroup: true, cloneIdleTimeoutMs: 300_000 });
       await expect(result).rejects.toMatchObject({
-        exitCode: code, cloneCleanupUnconfirmed: unconfirmed || undefined,
+        exitCode: code, cloneCleanupUnconfirmed: unconfirmed || undefined, gitMissing,
       });
     } finally {
       vi.unstubAllGlobals();

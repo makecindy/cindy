@@ -12,11 +12,17 @@ function quoteArgument(arg: string): string {
   return `"${quoted}"`;
 }
 
+export const WINDOWS_CLONE_GIT_MISSING = 221;
+
 const startGit = encodedCommand(`
 $ErrorActionPreference = 'Stop'
 if ([Console]::ReadLine() -ne 'start') { exit 1 }
 $info = New-Object System.Diagnostics.ProcessStartInfo
-$info.FileName = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Source
+try {
+  $info.FileName = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Source
+} catch [System.Management.Automation.CommandNotFoundException] {
+  exit ${WINDOWS_CLONE_GIT_MISSING}
+}
 $info.UseShellExecute = $false
 $info.CreateNoWindow = $true
 $info.RedirectStandardError = $true
@@ -26,7 +32,8 @@ $git = [Diagnostics.Process]::Start($info)
 $stderr = $git.StandardError.BaseStream.CopyToAsync([Console]::OpenStandardError())
 $git.WaitForExit()
 [void]$stderr.Wait(500)
-exit $git.ExitCode
+if ($git.ExitCode -ne 0) { exit 1 }
+exit 0
 `);
 
 export const WINDOWS_CLONE_CANCELLED = 220;
@@ -61,6 +68,7 @@ ${WINDOWS_PROCESS_JOB_SOURCE}
   if (!$cancel.IsCompleted) { [void]$stderr.Wait(500) }
   $status = 0
   if ($cancel.IsCompleted) { $status = ${WINDOWS_CLONE_CANCELLED} }
+  elseif ($child.ExitCode -eq ${WINDOWS_CLONE_GIT_MISSING}) { $status = ${WINDOWS_CLONE_GIT_MISSING} }
   elseif ($child.ExitCode -ne 0) { $status = 1 }
 } catch {
   if ($released) { exit 1 }
