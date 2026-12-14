@@ -357,7 +357,10 @@ export function classifyProjectSettingsSaveErrorKey(
   options: { create: boolean; isRepositoryImport: boolean },
 ): ProjectSettingsSaveErrorKey {
   if (options.isRepositoryImport) {
-    if (message === PROJECT_IMPORT_GIT_MISSING_MESSAGE) {
+    if (
+      message === PROJECT_IMPORT_GIT_MISSING_MESSAGE ||
+      message === `[PRECONDITION_FAILED] ${PROJECT_IMPORT_GIT_MISSING_MESSAGE}`
+    ) {
       return "importErrors.gitMissing";
     }
     if (/too many (?:project|repository) imports/i.test(message)) {
