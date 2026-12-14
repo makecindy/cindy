@@ -152,6 +152,37 @@ describe('Windows Chrome handoff ownership', () => {
     }
   });
 
+  it('shares only an in-progress ownership check across guards for the same handoff', async () => {
+    const { verify, close } = await registerHandoff();
+    const guards = [createWindowsChromeProxyGuard(profileName), createWindowsChromeProxyGuard(profileName)];
+    const check = () => guards.map(guard => {
+      if (!guard) throw new Error('isolated handoff guard is missing');
+      return guard.assertOwnership();
+    });
+
+    const firstCheck = Promise.withResolvers<boolean>();
+    verify.mockReturnValue(firstCheck.promise);
+    const firstBatch = Promise.all(check());
+    await vi.waitFor(() => expect(verify).toHaveBeenCalled());
+    firstCheck.resolve(true);
+    await firstBatch;
+    expect(verify).toHaveBeenCalledTimes(1);
+
+    const secondCheck = Promise.withResolvers<boolean>();
+    verify.mockReturnValue(secondCheck.promise);
+    const secondBatch = Promise.allSettled(check());
+    await vi.waitFor(() => expect(verify).toHaveBeenCalledTimes(2));
+    secondCheck.resolve(false);
+    for (const result of await secondBatch) {
+      expect(result).toMatchObject({
+        status: 'rejected',
+        reason: { name: 'ManagedChromeOwnershipError' },
+      });
+    }
+    expect(verify).toHaveBeenCalledTimes(2);
+    expect(close).not.toHaveBeenCalled();
+  });
+
   it('keeps the handoff revoked even after ownership observations return', async () => {
     const { runtime, verify, close } = await registerHandoff();
     await expect(runtime.call({ action: 'status' })).resolves.toMatchObject({ ok: false, status: 409 });

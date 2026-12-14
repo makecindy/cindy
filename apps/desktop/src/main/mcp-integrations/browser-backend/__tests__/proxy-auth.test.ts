@@ -942,6 +942,40 @@ describe('BrowserProxyAuthCoordinator', () => {
     expect(await waitForCdpPortFree(cdp.cdpUrl, { deadlineMs: 0 })).toBe(true);
   }, 20_000);
 
+  it('drops a paused request when the Windows binding is no longer current at send time', async () => {
+    const cdp = await createFakeCdp();
+    const guard = {
+      assertOwnership: vi.fn(async () => {}),
+      isRevoked: vi.fn(() => false),
+      close: vi.fn(async () => false),
+    };
+    const coordinator = new BrowserProxyAuthCoordinator({
+      mode: 'proxied',
+      server: 'http://proxy.test:8080',
+      allowedHostnames: ['allowed.example'],
+    }, { warn: vi.fn() }, vi.fn(), publicLookup, '/isolated/profile', guard);
+    try {
+      await coordinator.start(cdp.cdpUrl);
+      const before = cdp.commands.length;
+      const pending = Promise.withResolvers<void>();
+      guard.isRevoked.mockClear();
+      guard.assertOwnership.mockClear().mockReturnValue(pending.promise);
+      cdp.sendEvent({
+        method: 'Fetch.requestPaused',
+        sessionId: 'session-1',
+        params: { requestId: 'paused', request: { url: 'https://allowed.example/' } },
+      });
+      await vi.waitFor(() => expect(guard.assertOwnership).toHaveBeenCalledOnce());
+      guard.isRevoked.mockReturnValue(true);
+      pending.resolve();
+      await vi.waitFor(() => expect(guard.isRevoked).toHaveReturnedWith(true));
+      expect(cdp.commands.slice(before)).toEqual([]);
+      expect(guard.close).not.toHaveBeenCalled();
+    } finally {
+      await coordinator.dispose();
+    }
+  });
+
   it('rechecks an existing Windows proxy connection before an attached-target event can send commands', async () => {
     const cdp = await createFakeCdp();
     const onFailure = vi.fn();
