@@ -1,10 +1,8 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { displayNameOfStoredModelId, getModel } from '@cindy/model-providers';
 import { Archive, Bot, ChevronDown, Clock3, Folder, GitBranch, MessageSquareText, Network, Plus, SquareTerminal, TriangleAlert, Users, X } from 'lucide-react';
 import { cloneElement, useCallback, useEffect, useId, useRef, useState, type ComponentType, type CSSProperties, type Dispatch, type ReactElement, type ReactNode, type Ref, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { permissionModeIcon } from '@/components/new-chat/permissionModeIcon';
-import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import { selfDeviceName } from '@/components/settings/deviceLabels';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Button } from '@/components/ui/button';
@@ -17,11 +15,11 @@ import { BotAvatar, type BotAvatarProps } from '@/features/bots/BotAvatar';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { PlatformGlyph } from '@/features/remote-connection-v2/PlatformGlyph';
 import { protocolKindLabel, type ProtocolKind } from '@/features/remote-connection-v2/topologyPresentation';
-import { useAgentCapabilities, useCachedLocalWorkerHostCapabilities } from '@/hooks/useAgentCapabilities';
-import { useDeviceProviders } from '@/hooks/useDeviceProviders';
-import { useProviders } from '@/hooks/useProviders';
+import { useCachedLocalWorkerHostCapabilities } from '@/hooks/useAgentCapabilities';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import { existingWorkerTeamIdentities, planWorkerTeamNames } from './workerLabel';
+import { formatWorkerModelName, useWorkerModelName } from './workerModelName';
 import { pathBasename } from './sidebar/sessionWorktreeInfo';
 import './worker-team-view.css';
 import { cn } from '@/lib/utils';
@@ -39,7 +37,7 @@ import {
   type FavoriteMemberField,
   type WorkerTeamFavoritesContext,
 } from './workerTeamFavoriteDraft';
-import type { WorkerDraftValues, WorkerMemberDraft } from './workerFormDraft';
+import { resolveWorkerDraftRole, type WorkerDraftValues, type WorkerMemberDraft } from './workerFormDraft';
 import type { WorkerTeamDraftScope } from './workerTeamDraftMemory';
 import { BUILTIN_WORKER_ROLES, resolveCustomWorkerRole } from './workerTemplates';
 import {
@@ -96,6 +94,7 @@ export interface WorkerTeamViewProps {
   lead: WorkerTeamCanvas['lead'];
   draft: WorkerTeamDraft;
   existingMembers?: readonly WorkerTeamExistingMember[];
+  occupiedLabels?: readonly string[];
   onArchiveExistingMember?: (workerId: string) => void;
   archivingExistingMember?: boolean;
   existingMemberHostId?: string;
@@ -145,7 +144,7 @@ interface TeamMemberCard {
 }
 
 export function WorkerTeamView({
-  open, onClose, lead, draft, existingMembers, existingMemberHostId, draftMemoryScope = null, onDraftChange, devices, devicesReady = true, roles, companions, limits, onOpenLimitSettings,
+  open, onClose, lead, draft, existingMembers, occupiedLabels = [], existingMemberHostId, draftMemoryScope = null, onDraftChange, devices, devicesReady = true, roles, companions, limits, onOpenLimitSettings,
   restoreMember, changeRole, validateMember, memberError, memberNotice, modelLabel, engineName, memberPermission, Editor, favoritesContext, onSubmit, title, headerControls,
   onArchiveExistingMember, archivingExistingMember = false, prepareAllMembers = false, submitLabel, submitHint, autoOpenAddMember = false, activeCreationDeviceIds, memberStatus, progress,
 }: WorkerTeamViewProps) {
@@ -203,7 +202,14 @@ export function WorkerTeamView({
     if (values.selectedBotKey) return selected?.name ?? t('orca.teamView.companionUnavailable');
     return values.selectedRole ? roleLabel(values.selectedRole) : values.customRole;
   };
-  const names = draft.members.map(memberName);
+  const { names, existingNames } = planWorkerTeamNames(draft.members.map(({ id, values }) => {
+    const companion = values.selectedBotKey ? companionByKey.get(values.selectedBotKey) : undefined;
+    return {
+      workerId: id,
+      role: resolveWorkerDraftRole(values, companion ?? null, builtinRoleName),
+      ...(values.selectedBotKey ? { bot: { name: companion?.name ?? t('orca.teamView.companionUnavailable') } } : {}),
+    };
+  }), existingWorkerTeamIdentities(existingMembers), occupiedLabels, t);
   const localFavoritesHost = favoritesContext?.leadIsOnCurrentComputer ?? (lead.computer?.isCurrent === true);
   const needsLocalCapabilities = localFavoritesHost && favoritesContext?.capabilities?.supportsOrcaWorkerProject === undefined;
   const cachedHostCapabilities = useCachedLocalWorkerHostCapabilities(open && needsLocalCapabilities);
@@ -230,13 +236,12 @@ export function WorkerTeamView({
       return device?.online === true && device.supported;
     },
   });
-  const occupiedNames = new Set(existingMembers?.map(({ name }) => name));
   const cards: TeamMemberCard[] = draft.members.map((member, index) => {
     const { values } = member;
     const companion = values.selectedBotKey ? companionByKey.get(values.selectedBotKey) ?? null : null;
     const presentation = progress?.canvas?.members[member.id];
     if (presentation) {
-      return { member, companion, ...presentation, favoriteIssues: [], valid: true };
+      return { member, companion, ...presentation, ...progress?.memberDisplay?.get(member.id), favoriteIssues: [], valid: true };
     }
     const device = values.executionDeviceId ? deviceById.get(values.executionDeviceId) : undefined;
     const available = values.executionDeviceId === null || !!(device?.online && device.supported);
@@ -250,20 +255,10 @@ export function WorkerTeamView({
     if (favorites.changed || favorites.matched) {
       if (!validDraft && !favoriteIssues.length) favoriteIssues.push('model');
     }
-    const name = names[index];
-    let appendName = name;
-    if (existingMembers) {
-      for (let suffix = 2; occupiedNames.has(appendName); suffix++) appendName = `${name} ${suffix}`;
-      occupiedNames.add(appendName);
-    }
-    const repeated = !existingMembers && !values.selectedBotKey && names.filter((label, i) => label === name && !draft.members[i].values.selectedBotKey).length > 1;
-    const number = repeated
-      ? names.slice(0, index + 1).filter((label, i) => label === name && !draft.members[i].values.selectedBotKey).length
-      : null;
     return {
       member,
-      name: number === null ? appendName : `${name} ${number}`,
-      model: modelLabel(values, member.id),
+      name: progress?.memberDisplay?.get(member.id)?.name ?? names[index],
+      model: progress?.memberDisplay?.get(member.id)?.model ?? modelLabel(values, member.id),
       permission: memberPermission?.(member.id),
       companion,
       favoriteIssues,
@@ -629,7 +624,7 @@ export function WorkerTeamView({
     const model = followsCompanion
       ? t('orca.teamView.companionModel')
       : [
-        card.model ?? (values.pluginEngine?.modelId || values.model),
+        formatWorkerModelName(values.model, card.model, values.pluginEngine?.modelId),
         !values.modelGroup && effort && t(`effortLevels.${effort}`, { defaultValue: effort }),
       ].filter(Boolean).join(' · ');
     const directory = values.executionDeviceId
@@ -717,15 +712,16 @@ export function WorkerTeamView({
   };
 
   const renderExistingMember = (member: WorkerTeamExistingMember) => {
+    const name = (progress?.existingNames ?? existingNames).get(member.id) ?? member.name;
     const archiveLabel = onArchiveExistingMember && !showingProgress
-      ? t('orca.rolePill.archiveWorkerAria', { name: member.name }) : undefined;
+      ? t('orca.rolePill.archiveWorkerAria', { name }) : undefined;
     return (
       <div key={member.id} data-team-action data-existing-team-member
         className="worker-team-existing-member min-w-0 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated-soft)] px-3 py-2.5 text-[var(--text-secondary)]">
         <div className="worker-team-existing-member-layout">
           <span className="worker-team-existing-member-identity flex min-w-0 items-start gap-1.5 text-13 font-medium">
             <span className="inline-flex h-6 shrink-0 items-center"><TeamMemberAvatar bot={member.avatar} /></span>
-            <span title={member.name} className="min-w-0 flex-1 py-0.5 leading-5 [overflow-wrap:anywhere]">{member.name}</span>
+            <span title={name} className="min-w-0 flex-1 py-0.5 leading-5 [overflow-wrap:anywhere]">{name}</span>
             {member.permissionMode && <span className="inline-flex h-6 shrink-0 items-center">
               <MemberPermissionIcon mode={member.permissionMode} />
             </span>}
@@ -1190,22 +1186,8 @@ export function WorkerTeamView({
 
 function ExistingMemberModel({ member, leadDeviceId }: { member: WorkerTeamExistingMember; leadDeviceId?: string }) {
   const { t } = useTranslation();
-  const currentDeviceId = useCurrentAuthDeviceId();
-  const host = member.agentDeviceId ?? member.executionDeviceId ?? leadDeviceId;
-  const catalogId = host === currentDeviceId ? undefined : modelCatalogKey(host, member.executionDeviceId ? undefined : leadDeviceId);
-  const agent = member.agent === 'acp' ? undefined : member.agent;
-  const { capabilities } = useAgentCapabilities(member.modelLabel ? null : agent ?? null, catalogId);
-  const local = useProviders();
-  const remote = useDeviceProviders(member.modelLabel ? undefined : catalogId);
-  const providers = catalogId ? [...remote.providers, ...local.providers] : local.providers;
-  const modelId = member.modelId;
-  const preferred = providers.find(provider => provider.id === member.providerId);
-  const catalogName = agent && modelId
-    ? (preferred && getModel(preferred, modelId, agent)?.name)
-      ?? capabilities?.availableModels?.find(model => model.id === modelId)?.displayName
-      ?? providers.map(provider => getModel(provider, modelId, agent)?.name).find(Boolean)
-    : undefined;
-  const label = [member.modelLabel || catalogName || (modelId && displayNameOfStoredModelId(modelId)),
+  const modelName = useWorkerModelName(member, leadDeviceId);
+  const label = [modelName,
     member.effort && t(`effortLevels.${member.effort}`, { defaultValue: member.effort })].filter(Boolean).join(' · ');
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-12">

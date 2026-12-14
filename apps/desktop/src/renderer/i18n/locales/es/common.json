@@ -1,10 +1,13 @@
 {
   "profileHandover": {
-    "WRITER_RESTART_REQUIRED": "Cierra por completo la versión anterior de Cindy. Si el traspaso sigue sin completarse, reinicia el equipo e inténtalo de nuevo.",
+    "WRITER_RESTART_REQUIRED": "Se registró la transferencia. Reinicia el equipo una vez e inicia el servicio en segundo plano de Cindy. Si ya reiniciaste, envía el código de abajo a soporte.",
     "WRITER_UPGRADE_REQUIRED": "Actualiza Cindy y ábrelo de nuevo para usar este perfil.",
     "HOST_PROFILE_ADOPTED": "Este perfil ahora usa el servicio en segundo plano de Cindy. Cierra la aplicación anterior y abre el cliente actualizado de Cindy.",
-    "WRITER_STILL_RUNNING": "Otro proceso de Cindy está usando este perfil. Ciérralo por completo e inténtalo de nuevo.",
-    "HANDOVER_UNVERIFIED": "Cindy no pudo verificar el traspaso. Cierra la aplicación anterior y revisa la ubicación del perfil antes de volver a intentarlo."
+    "WRITER_STILL_RUNNING": "Otra instancia o una versión anterior de Cindy sigue usando este perfil. Ciérrala por completo, también en la bandeja del sistema, e inténtalo de nuevo.",
+    "HANDOVER_UNVERIFIED": "Cindy no pudo verificar la carpeta del perfil o el servicio en segundo plano. Conserva los archivos, comprueba la ubicación y envía el código de abajo a soporte.",
+    "HOST_OFFLINE": "No se pudo conectar con el servicio en segundo plano de Cindy. Inícialo en este equipo y abre Cindy.",
+    "HOST_BUSY": "El servicio en segundo plano de Cindy se está iniciando o está ocupado. Inténtalo en unos instantes. Si sigue sin responder, envía el código de abajo a soporte.",
+    "HANDOVER_PENDING": "La transferencia del perfil está pendiente. Inicia la misma versión del servicio en segundo plano de Cindy o una posterior para continuar. No vuelvas a una versión anterior ni borres archivos manualmente."
   },
   "antigravityVerification": {
     "title": "Verifica tu cuenta de Google",
@@ -285,6 +288,7 @@
     "moved": "Tarea movida",
     "failed": "No se pudo mover la tarea. Detenla, verifica el directorio de destino y vuelve a intentarlo.",
     "otherComputers": "Continuar en otra computadora",
+    "remoteAgentUnavailable": "El Agent se ejecuta en otra computadora, así que aún no se puede mover la tarea completa.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Mover cuando termine este turno",
@@ -377,6 +381,7 @@
       "MIGRATION_TASK_RUNNING": "La tarea volvió a ejecutarse. Muévela cuando termine este turno.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "Otra tarea está usando este directorio. Detenla antes de volver a intentarlo.",
       "MIGRATION_TASK_UNSUPPORTED": "El tipo o el estado actual de esta tarea no permite moverla a otra computadora.",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "El Agent se ejecuta en otra computadora, así que aún no se puede mover la tarea completa.",
       "MIGRATION_NO_MEMORY": "El historial de la tarea es demasiado grande para moverlo.",
       "MIGRATION_INCOMPLETE_CONTEXT": "El historial completo de la tarea no está disponible. Se detuvo el traslado para no perder contexto.",
       "MIGRATION_EXTERNAL_LINK": "El proyecto contiene enlaces fuera de este directorio o cadenas de enlaces no compatibles. Los archivos fuente no se modifican.",
@@ -5687,11 +5692,23 @@
         "cardActionHintAction": "Abrir la consola de desarrollo de {{service}}"
       },
       "cardSetup": {
-        "permission": "Habilitar permisos de tarjetas",
+        "permission": "Gestionar permisos",
+        "guide": "Configurar permisos",
+        "importHint": "En Permisos, elige la importación masiva y pulsa Importar. Pega el JSON y solicita los permisos que necesites.",
+        "copyJson": "Copiar JSON de permisos",
+        "copied": "JSON de permisos copiado",
+        "copyFailed": "No se pudo copiar el JSON de permisos",
+        "scope0": "Leer mensajes directos",
+        "scope1": "Recibir menciones de grupo",
+        "scope2": "Enviar mensajes como bot",
+        "scope3": "Crear y actualizar tarjetas",
+        "scope4": "Comprobar los miembros del grupo antes de enviar tarjetas",
+        "historyHint": "Solicita el historial del grupo por separado. Normalmente requiere la aprobación de un administrador.",
+        "historyLink": "Solicitar acceso al historial del grupo",
+        "callbackHint": "Guarda las credenciales del bot, selecciona una conexión persistente en los ajustes de callbacks y añade el callback de interacción con tarjetas.",
         "callback": "Configurar callbacks de tarjetas",
         "version": "Gestionar versiones",
-        "releaseHint": "Sigue las instrucciones de la consola para publicar una versión nueva y espera la aprobación si se solicita.",
-        "permissionStep": "Para enviar tarjetas, habilita el permiso para crear y actualizar tarjetas (cardkit:card:write)."
+        "releaseHint": "Sigue las instrucciones de la consola para publicar una versión nueva y espera la aprobación si se solicita."
       }
     },
     "wechatBot": {
@@ -17483,6 +17500,11 @@
       "retryRemoteModels": "Volver a cargar modelos",
       "remoteEmpty": "Este dispositivo no tiene modelos disponibles",
       "effortLabel": "Intensidad de razonamiento",
+      "effortStatus": {
+        "unknown": "Esta conexión no proporcionó niveles de intensidad.",
+        "fixed": "Fijo",
+        "none": "Sin niveles ajustables"
+      },
       "thinking": "Pensamiento",
       "edit": "Editar",
       "options": "Opciones",

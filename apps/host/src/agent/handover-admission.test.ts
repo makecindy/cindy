@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import {
   chmodSync, copyFileSync, linkSync, mkdtempSync, mkdirSync, lstatSync, readdirSync, readFileSync,
@@ -16,7 +16,9 @@ import {
   WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE, type HandoverGate,
 } from '@cindy/maker-core/handover-gate';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
-import { admitHostProfile } from './handover-admission.js';
+import { admitHostProfile, type LockedWalIndex } from './handover-admission.js';
+import { retireDesktopTransports } from '../../../desktop/src/main/host-cutover-launch.js';
+import { captureCutoverStartup, openProductionCutover } from './production-cutover.js';
 
 function fixture(t: TestContext) {
   const appData = mkdtempSync(join(tmpdir(), 'writer-admission-'));
@@ -704,3 +706,138 @@ test('in-place WAL overwrite while holding a zero-byte shared lease fails closed
     legacy.release();
   }
 });
+
+
+type FenceScenario = 'delete' | 'wal' | 'stale shm' | 'before lock' | 'after first check' | 'unlocked shm' | 'settings'
+  | 'missing shm' | 'symlink' | 'hardlink' | 'replaced database' | 'nonempty wal';
+
+function openWalInChild(file: string, kill: boolean) {
+  const script = `
+    const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
+    db.prepare('SELECT body FROM messages').get();
+    if (process.argv[2] === 'kill') process.kill(process.pid, 'SIGKILL');
+    db.close();
+  `;
+  const result = spawnSync(process.execPath, ['-e', script, file, kill ? 'kill' : 'close'], { timeout: 5000 });
+  assert.ifError(result.error);
+  if (kill) assert.equal(result.signal, 'SIGKILL');
+  else assert.equal(result.status, 0);
+}
+
+function changeDuringFence(scenario: FenceScenario, profile: string, database: string) {
+  const shm = database + '-shm';
+  if (scenario === 'missing shm' || scenario === 'symlink' || scenario === 'hardlink' || scenario === 'replaced database') {
+    const file = scenario === 'replaced database' ? database : shm;
+    const saved = join(profile, '..', 'original');
+    renameSync(file, saved);
+    if (scenario === 'missing shm') return () => renameSync(saved, file);
+    if (scenario === 'symlink') symlinkSync(saved, file);
+    if (scenario === 'hardlink') linkSync(saved, file);
+    if (scenario === 'replaced database') copyFileSync(saved, file);
+    return () => { unlinkSync(file); renameSync(saved, file); };
+  }
+  const added = scenario === 'unlocked shm' ? join(profile, 'cindy-foreign.db-shm')
+    : scenario === 'settings' ? join(profile, 'settings.json') : undefined;
+  if (added) {
+    writeFileSync(added, 'changed');
+    return () => unlinkSync(added);
+  }
+  if (scenario === 'nonempty wal') {
+    const wal = database + '-wal';
+    assert.equal(lstatSync(wal).size, 0);
+    writeFileSync(wal, 'changed');
+    return () => truncateSync(wal, 0);
+  }
+}
+
+const fenceScenarios: FenceScenario[] = ['delete', 'wal', 'stale shm', 'before lock', 'after first check', 'unlocked shm',
+  'settings', 'missing shm', 'symlink', 'hardlink', 'replaced database', 'nonempty wal'];
+for (const scenario of fenceScenarios) {
+  test('account fencing after one reboot: ' + scenario, { skip: process.platform !== 'darwin' }, async t => {
+    const { profile, dbPath, drizzle } = fixture(t);
+    const journal = scenario === 'delete' ? 'delete' : 'wal';
+    const db = new DatabaseSync(dbPath);
+    try {
+      assert.equal(db.prepare('PRAGMA journal_mode=' + journal).get()?.journal_mode, journal);
+      db.exec("CREATE TABLE messages(body TEXT); INSERT INTO messages VALUES ('saved before shutdown')");
+    } finally { db.close(); }
+    const bytes = readFileSync(dbPath);
+    const canonical = realpathSync(dbPath);
+    if (scenario === 'stale shm') {
+      openWalInChild(dbPath, true);
+      assert.ok(lstatSync(dbPath + '-shm').size > 0);
+    }
+    await retireDesktopTransports(profile, () => ({ dataOwnerId: 'local-v1', generation: 1 }), () => true, async () => {});
+    const original = await captureCutoverStartup(profile, true);
+    assert.ok(original && !('linux' in original));
+    const barrier = async () => ({ signal: new AbortController().signal, assertCurrent() {}, async release() {} });
+    let observed: LockedWalIndex | undefined;
+    let invalidDatabaseRejected = false;
+    let checks = 0;
+    const attempt = async (snapshot: typeof original, checkpoint = false) => {
+      const runtime = await openProductionCutover(profile, snapshot, barrier, async () => new Map());
+      assert.ok(runtime?.cutover);
+      try {
+        const proof = runtime.cutover;
+        const occupancy = await admitHostProfile(profile, drizzle, {
+          ...proof,
+          async verifyRetirement(root, held) {
+            assert.ok(held);
+            const second = ++checks === 2;
+            assert.equal(Boolean(held(canonical)), second && journal === 'wal');
+            observed = held;
+            const restore = second && changeDuringFence(scenario, profile, dbPath);
+            try {
+              if (scenario === 'replaced database' && second) {
+                try { held(canonical); } catch (error) {
+                  invalidDatabaseRejected = error instanceof AdmissionError && error.code === 'HANDOVER_UNVERIFIED';
+                }
+              }
+              const evidence = await proof.verifyRetirement(root, held);
+              if (scenario === 'after first check' && !second) openWalInChild(dbPath, true);
+              return evidence;
+            } finally { if (restore) restore(); }
+          },
+        });
+        try {
+          occupancy.admission!.assertCurrent();
+          if (checkpoint) {
+            await runtime.checkpoint();
+            await runtime.finishClean(occupancy.release);
+          }
+        } finally { occupancy.release(); }
+      } finally { await runtime.release(); }
+    };
+    await assert.rejects(attempt(original), { code: 'WRITER_RESTART_REQUIRED' });
+    if (scenario === 'before lock') openWalInChild(dbPath, true);
+    checks = 0;
+    const reboot = { ...original, boot: { ...original.boot, boot: 'next-boot' }, quietSinceBoot: true };
+    const succeeds = ['delete', 'wal', 'stale shm'].includes(scenario);
+    if (succeeds) await attempt(reboot, scenario === 'wal');
+    else {
+      const code = ['missing shm', 'symlink', 'hardlink', 'replaced database'].includes(scenario) ? 'HANDOVER_UNVERIFIED' : 'WRITER_RESTART_REQUIRED';
+      await assert.rejects(attempt(reboot), { code });
+    }
+    assert.equal(checks, scenario === 'before lock' ? 1 : 2);
+    assert.equal(observed?.(canonical), undefined);
+    assert.equal(invalidDatabaseRejected, scenario === 'replaced database');
+    if (scenario === 'wal') {
+      checks = 0;
+      await attempt({ ...reboot, revision: String(lstatSync(profile, { bigint: true }).ctimeNs) });
+      assert.equal(checks, 2);
+      assert.equal(observed?.(canonical), undefined);
+    }
+    assert.deepEqual(readFileSync(dbPath), bytes);
+    if (scenario !== 'before lock') {
+      const ledger = new DatabaseSync(join(profile, WRITER_ADMISSION_LEDGER_FILE), { readOnly: true });
+      try { assert.equal(ledger.prepare('SELECT state FROM handover').get()?.state, succeeds ? 'host' : 'pending'); }
+      finally { ledger.close(); }
+      assert.throws(() => enterLegacyWriter(profile), { code: 'HOST_PROFILE_ADOPTED' });
+      if (!succeeds) {
+        const receipt = new DatabaseSync(join(profile, 'handover-reboot.sqlite'), { readOnly: true });
+        try { assert.equal(receipt.prepare('SELECT boot FROM reboot').get()?.boot, original.boot.boot); }
+        finally { receipt.close(); }
+      }
+    }
+  });
+}

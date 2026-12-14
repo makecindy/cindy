@@ -1,10 +1,13 @@
 {
   "profileHandover": {
-    "WRITER_RESTART_REQUIRED": "Encerre completamente a versão anterior do Cindy. Se a transferência ainda não for concluída, reinicie o computador e tente novamente.",
+    "WRITER_RESTART_REQUIRED": "A transferência foi registrada. Reinicie o computador uma vez e inicie o serviço em segundo plano do Cindy. Se já reiniciou, envie o código abaixo ao suporte.",
     "WRITER_UPGRADE_REQUIRED": "Atualize o Cindy e abra-o novamente para usar este perfil.",
     "HOST_PROFILE_ADOPTED": "Este perfil agora usa o serviço em segundo plano do Cindy. Feche o aplicativo anterior e abra o cliente atualizado do Cindy.",
-    "WRITER_STILL_RUNNING": "Outro processo do Cindy está usando este perfil. Encerre-o completamente e tente novamente.",
-    "HANDOVER_UNVERIFIED": "O Cindy não conseguiu verificar a transferência. Feche o aplicativo anterior e confira o local do perfil antes de tentar novamente."
+    "WRITER_STILL_RUNNING": "Uma versão antiga ou outra instância do Cindy ainda usa este perfil. Encerre-a por completo, inclusive na bandeja do sistema, e tente novamente.",
+    "HANDOVER_UNVERIFIED": "O Cindy não conseguiu verificar a pasta do perfil ou o serviço em segundo plano. Preserve os arquivos, confira o local e envie o código abaixo ao suporte.",
+    "HOST_OFFLINE": "Não foi possível conectar ao serviço em segundo plano do Cindy. Inicie o serviço neste computador e abra o Cindy.",
+    "HOST_BUSY": "O serviço em segundo plano do Cindy está iniciando ou ocupado. Tente novamente em instantes. Se continuar sem resposta, envie o código abaixo ao suporte.",
+    "HANDOVER_PENDING": "A transferência do perfil está incompleta. Inicie a mesma versão ou uma versão mais recente do serviço em segundo plano do Cindy para continuar. Não volte à versão anterior nem exclua arquivos manualmente."
   },
   "antigravityVerification": {
     "title": "Verifique sua Conta do Google",
@@ -285,6 +288,7 @@
     "moved": "Tarefa movida",
     "failed": "Não foi possível mover a tarefa. Pare-a, verifique o diretório de destino e tente novamente.",
     "otherComputers": "Continuar em outro computador",
+    "remoteAgentUnavailable": "O Agent está em execução em outro computador, então a tarefa completa ainda não pode ser movida.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Mover quando esta rodada terminar",
@@ -377,6 +381,7 @@
       "MIGRATION_TASK_RUNNING": "A tarefa voltou a rodar. Mova-a quando esta rodada terminar.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "Outra tarefa está usando este diretório. Pare-a antes de tentar novamente.",
       "MIGRATION_TASK_UNSUPPORTED": "O tipo ou o estado atual desta tarefa não permite movê-la para outro computador.",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "O Agent está em execução em outro computador, então a tarefa completa ainda não pode ser movida.",
       "MIGRATION_NO_MEMORY": "O histórico da tarefa é grande demais para ser movido.",
       "MIGRATION_INCOMPLETE_CONTEXT": "O histórico completo da tarefa não está disponível. A mudança foi interrompida para não perder contexto.",
       "MIGRATION_EXTERNAL_LINK": "O projeto contém links para fora deste diretório ou cadeias de links não compatíveis. Os arquivos de origem não foram alterados.",
@@ -5687,11 +5692,23 @@
         "cardActionHintAction": "Abrir o console de desenvolvedor do {{service}}"
       },
       "cardSetup": {
-        "permission": "Ativar permissão de cartões",
+        "permission": "Gerenciar permissões",
+        "guide": "Configurar permissões",
+        "importHint": "Em Permissões, escolha a importação em lote e selecione Importar. Cole o JSON e solicite as permissões necessárias.",
+        "copyJson": "Copiar JSON de permissões",
+        "copied": "JSON de permissões copiado",
+        "copyFailed": "Não foi possível copiar o JSON de permissões",
+        "scope0": "Ler mensagens diretas",
+        "scope1": "Receber menções em grupos",
+        "scope2": "Enviar mensagens como bot",
+        "scope3": "Criar e atualizar cartões",
+        "scope4": "Verificar os membros do grupo antes de enviar cartões",
+        "historyHint": "Solicite o histórico do grupo separadamente. Geralmente é necessária a aprovação de um administrador.",
+        "historyLink": "Solicitar acesso ao histórico do grupo",
+        "callbackHint": "Salve as credenciais do bot, escolha uma conexão persistente nas configurações de callback e adicione o callback de interação com cartões.",
         "callback": "Configurar callbacks de cartões",
         "version": "Gerenciar versões",
-        "releaseHint": "Siga as instruções do console para publicar uma nova versão e aguarde a aprovação, se necessário.",
-        "permissionStep": "Para enviar cartões, ative a permissão para criar e atualizar cartões (cardkit:card:write)."
+        "releaseHint": "Siga as instruções do console para publicar uma nova versão e aguarde a aprovação, se necessário."
       }
     },
     "wechatBot": {
@@ -17483,6 +17500,11 @@
       "retryRemoteModels": "Recarregar modelos",
       "remoteEmpty": "Este dispositivo não tem modelos disponíveis",
       "effortLabel": "Esforço de raciocínio",
+      "effortStatus": {
+        "unknown": "Esta conexão não informou os níveis de esforço.",
+        "fixed": "Fixo",
+        "none": "Sem níveis ajustáveis"
+      },
       "thinking": "Raciocínio",
       "edit": "Editar",
       "options": "Opções",

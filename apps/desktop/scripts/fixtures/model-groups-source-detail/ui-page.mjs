@@ -19,6 +19,7 @@ export default {
     default: { about: 'Flat 4-source provider route (2 local accounts, BYOK, share) with flat Test preview open' },
     weighted: { about: 'Weighted strategy with one local account toggled off and skipped in Test preview', data: { mode: 'weighted' } },
     'source-coverage': { about: 'Task counts for accounts, provider groups, their listed members, plugin engines, and the whole route', data: { mode: 'source-coverage' } },
+    'next-turn-source-changes': { about: 'A disabled share shows only a recorded destination, and tasks follow the effective device on update and reload', data: { mode: 'next-turn-source-changes' } },
     'source-tasks': { about: 'Managed sessions on a local provider and a shared provider with the task list open', data: { mode: 'source-tasks' } },
     'source-task-model-filter': { about: 'The shared task dialog filters by the model used next and hides the filter for a single model', data: { mode: 'source-task-model-filter' } },
     credits: { about: 'Exhausted subscription accounts with and without credits authorization', data: { mode: 'credits' } },
@@ -95,6 +96,32 @@ export default {
       await ui.capture('credits-not-authorized');
       return;
     }
+    if (ui.case === 'next-turn-source-changes') {
+      const pill = (row) => page.locator(`[data-source-route-member="${row}"] [data-provider-tasks-pill] button`);
+      const dialog = page.getByRole('dialog');
+      await pill(3).click();
+      const pending = dialog.locator('[data-provider-task-next-turn]');
+      assert.equal(await pending.count(), 0);
+      await ui.capture('closed-share-without-target');
+      await page.evaluate(() => window.markSourceTransfer());
+      await pending.waitFor();
+      assert.match(await pending.innerText(), /GPT-6.2-Sol · .+/);
+      assert.equal(await pending.getByRole('button').count(), 0);
+      await ui.capture('recorded-source-target');
+      await page.evaluate(() => window.settleSourceTransfers());
+      await dialog.getByText('检查接口超时', { exact: true }).waitFor();
+      assert.equal(await dialog.getByText('整理发布记录', { exact: true }).count(), 0);
+      await page.keyboard.press('Escape');
+      await pill(2).click();
+      await dialog.getByText('整理发布记录', { exact: true }).waitFor();
+      assert.equal(await dialog.locator('[data-provider-task-next-turn]').count(), 0);
+      await page.reload();
+      await pill(2).click();
+      await dialog.getByText('整理发布记录', { exact: true }).waitFor();
+      assert.equal(await dialog.locator('[data-provider-task-next-turn]').count(), 0);
+      await ui.capture('settled-on-local-source');
+      return;
+    }
     if (ui.case === 'source-task-model-filter') {
       const pill = (row) => page.locator(`[data-source-route-member="${row}"] [data-provider-tasks-pill] button`);
       const dialog = page.getByRole('dialog');
@@ -126,7 +153,7 @@ export default {
       await page.keyboard.press('Escape');
       await menu.waitFor({ state: 'hidden' });
       assert.equal(await dialog.isVisible(), true);
-      assert.equal(await select.evaluate(node => node === document.activeElement), true);
+      await select.and(page.locator(':focus')).waitFor();
       await openMenu();
       await options.nth(1).click();
       await dialog.getByText(await ui.t('settings.providers.tasksInUse.modelFilterTotal', { shown: '2', total: '4' }), { exact: true }).waitFor();
@@ -148,7 +175,7 @@ export default {
       await options.nth(2).click();
       await page.keyboard.press('Escape');
       await dialog.waitFor({ state: 'hidden' });
-      assert.equal(await pill(2).evaluate(node => node === document.activeElement), true);
+      await page.locator('[data-source-route-member="2"] [data-provider-tasks-pill] button:focus').waitFor();
       await pill(2).click();
       await select.waitFor();
       assert.equal(await select.textContent(), all);

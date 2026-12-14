@@ -17,6 +17,7 @@ import { createImOrchestrator, type ImOrchestrator } from '../../../../desktop/s
 import { resetImSessionToChannelDefaults } from '../../../../desktop/src/main/im/shared/channelDefaultRouteSync.js';
 import { getHostDocumentLifetime } from '../../ipc/document-lifetime.js';
 import { createHostDomesticSources, type HostDomesticSources } from '../im-electron-decoupled-sources.js';
+import { holdImAccountBoundary } from './imAccountBoundaryOwners.js';
 import { createImRegionalReadRuntime, type ImRegionalReadPorts } from './imRegionalReadRuntime.js';
 import { createImRegionalNotification } from './imRegionalNotification.js';
 
@@ -97,18 +98,22 @@ export function createImRegionalWechat(ports: Ports) {
       lease.assertCurrent();
       if (ports.holdGeneration() !== generation) closed();
     }
+    admit();
+    const lifetime = AbortSignal.any([ending.signal, lease.signal]);
+    const boundary = holdImAccountBoundary(profile, stamp, lifetime);
     delivery = () => {
+      boundary.assertCurrent();
       retained();
       if (phase === 'closed' || phase === 'closing') closed();
     };
     writable = () => {
+      boundary.assertCurrent();
       admit();
       if (phase === 'starting') checkStartup();
       else if (phase !== 'ready') closed();
       if (unconfirmed.size) closed();
     };
     writable();
-    const lifetime = AbortSignal.any([ending.signal, lease.signal]);
     const authority: HostDomesticSources['authority'] = {
       owner: () => owner, profileHoldGeneration: () => ports.holdGeneration(),
       captureLease: (instance, holder) => ({ ...instance, holder, signal: lifetime,
