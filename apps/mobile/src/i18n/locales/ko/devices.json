@@ -1062,7 +1062,11 @@
     "mrCount_one": "MR {{count}}개",
     "prMrCount_one": "PR {{count}}개",
     "mrCount_other": "MR {{count}}개",
-    "prMrCount_other": "PR {{count}}개"
+    "prMrCount_other": "PR {{count}}개",
+    "pin": "맨 위에 고정",
+    "unpin": "고정 해제",
+    "pinned": "고정됨",
+    "pinFailed": "동반자 고정 상태를 변경하지 못했습니다."
   },
   "companionProfile": {
     "avatar": "아바타",

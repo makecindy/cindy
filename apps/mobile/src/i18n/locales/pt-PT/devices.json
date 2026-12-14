@@ -1073,7 +1073,11 @@
     "mrCount_other": "{{count}} MRs",
     "prMrCount_other": "{{count}} PRs",
     "mrCount_many": "{{count}} MRs",
-    "prMrCount_many": "{{count}} PRs"
+    "prMrCount_many": "{{count}} PRs",
+    "pin": "Fixar no topo",
+    "unpin": "Desafixar",
+    "pinned": "Fixadas",
+    "pinFailed": "Não foi possível alterar a fixação do amigo."
   },
   "companionProfile": {
     "avatar": "Avatar",

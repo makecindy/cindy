@@ -208,7 +208,7 @@ export function BotGroupThreadShareQuote({ share, members, attachments, onOpenTh
   const available = share.status === 'available';
   return (
     <figure className={cn('relative flex w-full min-w-0 flex-col gap-1.5 px-3 py-2.5',
-      inset ? 'rounded-lg bg-[var(--surface)]' : 'max-w-[560px] rounded-xl border border-[var(--border-default)]')}>
+      inset ? 'rounded-lg bg-[var(--surface)]' : 'max-w-[560px] rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]')}>
       {corner}
       {available ? (
         <>
