@@ -175,6 +175,7 @@ it('reconciles late attachment, composer and keyboard measurements through the p
     });
     const bindings = {
       scrollMetricsRef: metrics, nearBottomRef: nearBottom, readingOlderRef: readingOlder,
+      previousItemKeysRef: ref(['latest']), listDataRef: ref([{ key: 'latest' }]),
       focusedItemKeyRef: ref<string | null>(null),
       disclosureResizePendingRef: ref(new Map<string, boolean>()),
       disclosureFollowSuspendedRef: ref(false),
@@ -194,6 +195,7 @@ it('reconciles late attachment, composer and keyboard measurements through the p
       getTailFollower: () => follower, runStickToLatestVerify: () => follower.reconcile(),
     };
     Object.assign(bindings, { normalizeMessageScrollMetrics: callback('const listContentLength = listRef.current?.getState()?.contentLength', bindings) });
+    Object.assign(bindings, { releaseDisclosureForNewTail: callback('const previousTail = previousItemKeysRef.current.at(-1)', bindings) });
     const resize = callback('contentHeight: height', bindings);
     Object.assign(bindings, { reconcileDisclosureViewportShrink: callback('const endOffset = mobileMessageListEndOffset(metrics)', bindings) });
     const layout = callback('const viewportHeight = event.nativeEvent.layout.height', bindings);

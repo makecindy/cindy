@@ -21,7 +21,7 @@ const renderer = source.statements.find((node): node is ts.FunctionDeclaration =
 const callbackNames = [
   'markProgrammaticScroll', 'clearProgrammaticScroll', 'markMobileMvcpSettle',
   'isUserControllingScroll', 'revealPositionedHistory', 'getTailFollower', 'scrollToEndProgrammatically', 'runStickToLatestVerify',
-  'repinAfterViewportExpand', 'checkTurnTopAnchor', 'reconcileDisclosureViewportShrink', 'normalizeMessageScrollMetrics',
+  'repinAfterViewportExpand', 'checkTurnTopAnchor', 'reconcileDisclosureViewportShrink', 'normalizeMessageScrollMetrics', 'releaseDisclosureForNewTail',
   'scrollToOffsetProgrammatically', 'scrollToIndexProgrammatically',
   'saveCurrentReadingPosition', 'refreshReadingPositionAfterResize', 'takeOverEntryPosition',
   'scrollToBottom', 'handleScroll', 'handleHistoryTouchStart', 'maybeTriggerHistoryTouch',
@@ -58,6 +58,7 @@ const visibilityCompiled = ts.transpileModule(`return (${visibilityCallback})();
 function harness(richContent: RichContentRuntime | null = new RichContentRuntime(), inspection?: ReturnType<typeof useProcessDisclosureViewport>) {
   const ref = <T>(current: T) => ({ current });
   const listContentLength = ref<number | undefined>(undefined);
+  const listData = [{ key: 'saved', type: 'message', message: { role: 'user', content: 'Question' } }];
   const state = {
     historyActiveRef: ref(true),
     historyPositioningRef: ref(true),
@@ -124,7 +125,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
       },
     }), bottomOverlayHeight: undefined,
     useRef: ref, useCallback: (callback: unknown) => callback,
-    listData: [{ key: 'saved', type: 'message', message: { role: 'user', content: 'Question' } }],
+    listData, listDataRef: ref(listData), previousItemKeysRef: ref(listData.map(item => item.key)),
     attemptAutoLoadEarlier: vi.fn(), handoffHistoryPrependToUser: vi.fn(),
     scheduleHistoryPrependUserHandoffSettle: vi.fn(), scheduleQueuedLoadEarlierFlush: vi.fn(),
     refreshPreviousUserTarget: vi.fn(), scheduleStickyShareCheck: vi.fn(),
