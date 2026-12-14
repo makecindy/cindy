@@ -288,6 +288,14 @@ describe('requesting an additional Orca member', () => {
     expect(createWorker.mock.calls[0][0]).not.toHaveProperty('followsWorkerPermissionDefault');
   });
 
+  it('prefers the actual assigned label reported by the creation receipt', async () => {
+    const { createWorker } = stubIpc();
+    createWorker.mockResolvedValue({ ...worker, ok: true, label: ' TESTER-3 ' });
+    await expect(requestCreateOrcaMember({ ...input, label: 'tester-2' })).resolves.toMatchObject({
+      status: 'created', label: 'tester-3',
+    });
+  });
+
   it.each([
     ['DUPLICATE_LABEL', 'not-created', 'DUPLICATE_LABEL'],
     ['WORKER_CREATION_IN_PROGRESS', 'not-created', 'WORKER_CREATION_IN_PROGRESS'],

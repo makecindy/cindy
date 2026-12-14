@@ -43,6 +43,9 @@ describe('provider tasks in use', () => {
     expect(resolveProviderTaskNextTurn(session, index, config, { ...intent, providerId: 'openai' })).toEqual({
       kind: 'pendingSwitch', modelName: 'gpt-5.5', source: providers[0],
     });
+    expect(resolveProviderTaskNextTurn(session, index, config, { ...intent, providerId: 'openai', agentDeviceId: null })).toEqual({
+      kind: 'pendingSwitch', modelName: 'gpt-5.5', source: providers[0],
+    });
     const old = task('source-only', { providerId: 'xd' });
     expect(resolveProviderTaskNextTurn(old, index, config, { ...intent, providerId: 'openai' })).toEqual({
       kind: 'pendingSwitch', modelName: 'gpt-5.5', source: providers[0],

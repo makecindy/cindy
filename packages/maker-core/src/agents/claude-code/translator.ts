@@ -32,6 +32,7 @@ import {
   llamaContextSizeRejection,
 } from '../shared/context-overflow-error.js';
 import type { ClaudeSubagentTaskUsage } from '../base-agent.js';
+import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../shared/tool-lifecycle.js';
 import type { UsageSegment, UsageTracker } from '../shared/usage-tracker.js';
 import { isModelAccessDenied } from './model-access-error.js';
 import { attachLiveGeneration, sampleGenerationDuration } from '../shared/live-generation-snapshot.js';
@@ -146,6 +147,27 @@ export function newRuntimeState(): RuntimeState {
 }
 
 const CLAUDE_MAIN_USAGE_PARENT = '__main__';
+const sdkParent = (id: string) => id.slice(id.indexOf(':', 'claude:'.length) + 1);
+
+export function tagClaudeUsageSegment(
+  segment: UsageSegment,
+  turn: TurnState,
+  origin?: { parent: string; messageId: string },
+  includedInTurnTotal?: boolean,
+): UsageSegment {
+  const id = segment.id;
+  if (!id) return segment;
+  const parent = origin?.parent ?? (/^claude:\d+:/.test(id) ? sdkParent(id) : undefined);
+  if (!parent) return segment;
+  const messageId = origin?.messageId ?? turn.messageIdBySegment?.get(id);
+  return {
+    ...segment,
+    ...(parent !== CLAUDE_MAIN_USAGE_PARENT ? {
+      [MODEL_SUBAGENT_USAGE]: { childId: parent, includedInTurnTotal },
+    } : {}),
+    ...(messageId ? { [MODEL_REQUEST_SOURCE]: { agent: 'claude-code', messageId } } : {}),
+  };
+}
 
 function isMainUsageSegmentId(segmentId: string | undefined): boolean {
   return typeof segmentId === 'string' && segmentId.endsWith(`:${CLAUDE_MAIN_USAGE_PARENT}`);
@@ -277,7 +299,7 @@ function reconcileSettledProxyUsage(
   const uncertain = new Set<UsageSegment>();
   const retained = segments.filter(segment => {
     if (!segment.id || !segment.model || !ctx.turn.assistantOnlyUsage?.has(segment.id)) return true;
-    const parent = segment.id.slice(segment.id.indexOf(':', 'claude:'.length) + 1);
+    const parent = sdkParent(segment.id);
     const messageId = ctx.turn.messageIdBySegment?.get(segment.id);
     if (!messageId || ctx.turn.subagentTasks?.has(parent)) return true;
     const record = ledger.requests.get(requestFingerprint(parent, messageId, segment));
@@ -331,7 +353,7 @@ function mergeProxyUsage(
     if (!taskId) continue;
     soleParentByTask.set(taskId, soleParentByTask.has(taskId) ? undefined : parent);
   }
-  const sdkParent = (id: string) => id.slice(id.indexOf(':', 'claude:'.length) + 1);
+
   const anonymousParents = new Set(sdk.flatMap(s => s.id && !ctx.turn.messageIdBySegment?.has(s.id) ? [sdkParent(s.id)] : []));
   const anonymousOwners = new Set([...anonymousParents]
     .filter(parent => parent !== CLAUDE_MAIN_USAGE_PARENT)
@@ -2495,10 +2517,16 @@ function handleResult(
               : stripInternalWebCitations(msg.result),
         }
       : msg;
+  const settled = reconcileSettledProxyUsage(ctx, turnUsageSegments, usageSegmentsComplete, origins, msg.modelUsage);
   const resultWithUsageSegments = {
     ...safeResult,
     requestUsage: ctx.tracker.getRequestMetering(),
-    ...reconcileSettledProxyUsage(ctx, turnUsageSegments, usageSegmentsComplete, origins, msg.modelUsage),
+    ...settled,
+    usageSegments: settled.usageSegments.map(segment => {
+      const origin = segment.id ? origins.get(segment.id) : undefined;
+      const includedInTurnTotal = segmentsMatchResult ? true : sdkOnlyTotal ? !origin : undefined;
+      return tagClaudeUsageSegment(segment, ctx.turn, origin, includedInTurnTotal);
+    }),
     modelUsageCumulativeStartsAtZero: ctx.modelUsageCumulativeStartsAtZero?.() === true,
     ...(generationTrace ? { generationTrace } : {}),
   };
