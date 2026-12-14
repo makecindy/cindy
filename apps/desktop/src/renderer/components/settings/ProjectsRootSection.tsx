@@ -1,8 +1,11 @@
+import { getProjectsRootSettingsApi } from '@/lib/projectsRootSettingsApi';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import type { ProjectsRootState } from '../../../shared/projectsRoot';
 import { StorageDirectoryRow, useOwnerScopedDirectory } from './StorageDirectoryRow';
+import { storageManagementCardSettings } from './StorageManagementCard.settings-search';
+import { useSettingDefinition } from './useSettingDefinition';
 
 const SOURCE_BADGE_KEYS: Record<ProjectsRootState['source'], string> = {
   setting: 'settings.defaults.customizedBadge',
@@ -12,7 +15,8 @@ const SOURCE_BADGE_KEYS: Record<ProjectsRootState['source'], string> = {
 
 export function ProjectsRootSection() {
   const { t } = useTranslation();
-  const api = window.electronAPI.projectsRoot;
+  const setting = useSettingDefinition(storageManagementCardSettings.projectsRoot);
+  const api = getProjectsRootSettingsApi();
   const { state, busy, update } = useOwnerScopedDirectory(api, (error) => {
     toast.error(t(mapIpcErrorToI18nKey(error, { fallback: 'settings.about.storage.projectsRootFailed' })));
   });
@@ -20,8 +24,10 @@ export function ProjectsRootSection() {
   if (!api) return null;
   return (
     <StorageDirectoryRow
-      title={t('settings.about.storage.projectsRootTitle')}
-      description={t('settings.about.storage.projectsRootDescription')}
+      {...setting.anchorProps}
+      controlProps={setting.controlProps}
+      title={setting.title}
+      description={setting.description}
       badge={state ? { label: t(SOURCE_BADGE_KEYS[state.source]) } : null}
       pathDisplay={state ? { mode: 'plain', path: state.path } : null}
       busy={busy}
