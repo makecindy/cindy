@@ -1726,6 +1726,109 @@ async function pageTargetId(page: Page): Promise<string | null> {
       replace: `  openTab: (url: string, opts?: { label?: string; background?: boolean }) => Promise<BrowserTab>;`,
     },
   ],
+  'extension/src/browser/server-context.availability.ts': [
+    {
+      desc: 'register verified Windows Chrome before using the managed route',
+      transform: (source) =>
+        applyExactReplacements(source, [
+          [
+            `type AvailabilityDeps = {`,
+            `import { getWindowsChromeProcessControl } from "../../../../shim/managed-launch-guard.js";
+
+type AvailabilityDeps = {`,
+          ],
+          [
+            `    setProfileRunning(running);
+    running.proc.on("exit", () => {`,
+            `    setProfileRunning(running);
+    if (running.windowsHandoff) return;
+    running.proc.on("exit", () => {`,
+          ],
+          [
+            `    const profileState = getProfileState();
+    const httpReachable = await isHttpReachable();`,
+            `    const profileState = getProfileState();
+    const requireManagedListener = !remoteCdp && !attachOnly && Boolean(getWindowsChromeProcessControl());
+    const httpReachable = await isHttpReachable();
+    if (httpReachable && requireManagedListener && !profileState.running) {
+      throw new BrowserProfileUnavailableError(
+        \`Chrome CDP listener ownership could not be verified for profile "\${profile.name}".\`,
+      );
+    }`,
+          ],
+          [
+            `      if (!attachOnly && !remoteCdp && profile.cdpIsLoopback && !profileState.running) {`,
+            `      if (!requireManagedListener && !attachOnly && !remoteCdp && profile.cdpIsLoopback && !profileState.running) {`,
+          ],
+          [
+            `      attachRunning(launched);
+      try {
+        await waitForCdpReadyAfterLaunch();
+        resetManagedLaunchFailure(profileState);`,
+            `      if (!launched.confirmWindowsLaunch) attachRunning(launched);
+      try {
+        await waitForCdpReadyAfterLaunch();
+        if (launched.confirmWindowsLaunch) {
+          await launched.confirmWindowsLaunch();
+          attachRunning(launched);
+        }
+        resetManagedLaunchFailure(profileState);`,
+          ],
+          [
+            `    if (await isReachable()) {
+      resetManagedLaunchFailure(profileState);`,
+            `    if (await isReachable()) {
+      const handoff = profileState.running?.windowsHandoff;
+      if (handoff && !(await handoff.verify())) {
+        throw new BrowserProfileUnavailableError(
+          \`Chrome CDP listener ownership could not be verified for profile "\${profile.name}".\`,
+        );
+      }
+      resetManagedLaunchFailure(profileState);`,
+          ],
+          [
+            `    const relaunched = await launchManagedChrome(profileState, current, launchOptions);
+    attachRunning(relaunched);
+
+    if (!(await isReachable(PROFILE_POST_RESTART_WS_TIMEOUT_MS))) {`,
+            `    const relaunched = await launchManagedChrome(profileState, current, launchOptions);
+    if (!relaunched.confirmWindowsLaunch) attachRunning(relaunched);
+
+    if (!(await isReachable(PROFILE_POST_RESTART_WS_TIMEOUT_MS))) {`,
+          ],
+          [
+            `      recordManagedLaunchFailure(profileState, err);
+      throw err;
+    }
+    resetManagedLaunchFailure(profileState);
+  };`,
+            `      if (relaunched.confirmWindowsLaunch) await stopOpenClawChrome(relaunched).catch(() => {});
+      recordManagedLaunchFailure(profileState, err);
+      throw err;
+    }
+    if (relaunched.confirmWindowsLaunch) {
+      try {
+        await relaunched.confirmWindowsLaunch();
+        attachRunning(relaunched);
+      } catch (err) {
+        await stopOpenClawChrome(relaunched).catch(() => {});
+        recordManagedLaunchFailure(profileState, err);
+        throw err;
+      }
+    }
+    resetManagedLaunchFailure(profileState);
+  };`,
+          ],
+        ]),
+    },
+  ],
+  'extension/src/browser/doctor.ts': [
+    {
+      desc: 'report that discovery has not verified a browser launch',
+      find: '"Browser is launchable but not running"',
+      replace: '"Browser is not running. Launch has not been verified."',
+    },
+  ],
   'extension/src/browser/chrome.ts': [
     {
       desc: 'read the selected managed Chrome profile for silent macOS startup',
@@ -2270,6 +2373,208 @@ import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";`,
           [
             '      const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, args, { env });',
             '      // Bootstrap, the launch, and the one ENOENT rediscovery retry all\n      // pass here: refuse every new process when the host guard was revoked.\n      assertManagedLaunchAllowed();\n      const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, args, { env });',
+          ],
+        ]),
+    },
+    {
+      desc: 'verify the Windows CDP listener after a clean launcher exit',
+      transform: (source) =>
+        applyExactReplacements(source, [
+          [
+            `import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";
+import { assertManagedLaunchAllowed } from "../../../../shim/managed-launch-guard.js";`,
+            `import {
+  findChromeListenerBefore,
+  isWindowsChromeLauncherExit,
+  monitorChromeStartup,
+  type ManagedChromeListener,
+} from "../../../../shim/chrome-startup.js";
+import {
+  assertManagedLaunchAllowed,
+  getWindowsChromeProcessControl,
+} from "../../../../shim/managed-launch-guard.js";`,
+          ],
+          [
+            `  proc: ChildProcess;
+  headless?: boolean;`,
+            `  proc: ChildProcess;
+  windowsHandoff?: {
+    listener: ManagedChromeListener;
+    verify: () => Promise<boolean>;
+    close: () => Promise<boolean>;
+  };
+  confirmWindowsLaunch?: () => Promise<void>;
+  headless?: boolean;`,
+          ],
+          [
+            `      let stderrOutput = "";
+      try {
+        proc = spawn`,
+            `      let stderrOutput = "";
+      const launchedAt = Date.now();
+      try {
+        proc = spawn`,
+          ],
+          [
+            `          await startup.spawned();
+          return startup;`,
+            `          await startup.spawned();
+          return { ...startup, launchedAt, executablePath: exe.path };`,
+          ],
+          [
+            `  const startedAt = Date.now();
+
+  const localStatePath`,
+            `  const startedAt = Date.now();
+  const windowsProcessControl = getWindowsChromeProcessControl();
+  const verifyWindowsHandoff = async (
+    startup: Awaited<ReturnType<typeof spawnOnce>>,
+    deadline: number,
+    previous?: ManagedChromeListener,
+  ): Promise<NonNullable<RunningChrome["windowsHandoff"]>> => {
+    if (!windowsProcessControl) {
+      throw new Error("Windows Chrome launcher exited and listener ownership cannot be verified.");
+    }
+    assertManagedLaunchAllowed();
+    const launch = {
+      cdpUrl: profile.cdpUrl,
+      cdpPort: profile.cdpPort,
+      userDataDir,
+      executablePath: startup.executablePath,
+      launchedAt: startup.launchedAt,
+    };
+    const listener = await startup.wait(findChromeListenerBefore(windowsProcessControl, launch, deadline));
+    const sameListener = (current: ManagedChromeListener | null) =>
+      current?.pid === listener?.pid && current?.createdAt === listener?.createdAt;
+    if (!listener || (previous && !sameListener(previous))) {
+      throw new Error("Windows Chrome launcher exited and listener ownership could not be verified.");
+    }
+    assertManagedLaunchAllowed();
+    return {
+      listener,
+      verify: async () => sameListener(await findChromeListenerBefore(
+        windowsProcessControl, launch, Date.now() + 5_000,
+      )),
+      close: () => windowsProcessControl.close(launch, listener),
+    };
+  };
+
+  const localStatePath`,
+          ],
+          [
+            `          await startup.delay(CHROME_BOOTSTRAP_PREFS_POLL_MS);
+        }
+      } catch (err) {`,
+            `          await startup.delay(CHROME_BOOTSTRAP_PREFS_POLL_MS);
+        }
+        if (isWindowsChromeLauncherExit(bootstrap.exitCode, bootstrap.signalCode)) {
+          if (!exists(localStatePath) || !exists(preferencesPath)) {
+            throw new Error("Timed out waiting for the Windows Chrome profile after the launcher exited.");
+          }
+          while (Date.now() < deadline) {
+            if (await startup.wait(isChromeReachable(
+              profile.cdpUrl, Math.min(CHROME_REACHABILITY_TIMEOUT_MS, deadline - Date.now()),
+            ))) break;
+            await startup.delay(Math.max(0, Math.min(CHROME_BOOTSTRAP_PREFS_POLL_MS, deadline - Date.now())));
+          }
+          const handoff = await verifyWindowsHandoff(startup, deadline);
+          if (!(await handoff.close())) {
+            throw new Error("Windows Chrome profile bootstrap could not be torn down safely.");
+          }
+          await ensureManagedChromePortAvailable(resolved, profile, userDataDir, launchOptions);
+        }
+      } catch (err) {`,
+          ],
+          [
+            `        if (await startup.wait(isChromeReachable(profile.cdpUrl))) {
+          launchHttpReachable = true;
+          break;
+        }
+        await startup.delay(CHROME_LAUNCH_READY_POLL_MS);
+      }
+
+      if (!launchHttpReachable) {`,
+            `        const remainingMs = readyDeadline - Date.now();
+        if (await startup.wait(isChromeReachable(
+          profile.cdpUrl, Math.min(CHROME_REACHABILITY_TIMEOUT_MS, remainingMs),
+        ))) {
+          launchHttpReachable = true;
+          break;
+        }
+        await startup.delay(Math.max(0, Math.min(CHROME_LAUNCH_READY_POLL_MS, readyDeadline - Date.now())));
+      }
+
+      if (!launchHttpReachable && isWindowsChromeLauncherExit(proc.exitCode, proc.signalCode)) {
+        throw new Error("Timed out waiting for Chrome CDP after the Windows launcher exited.");
+      }
+      if (!launchHttpReachable) {`,
+          ],
+          [
+            `      const pid = proc.pid ?? -1;
+      log.info(
+        \`🦞 openclaw browser started (\${exe.kind}) profile "\${profile.name}" on 127.0.0.1:\${profile.cdpPort} (pid \${pid})\`,
+      );
+
+      return {
+        pid,`,
+            `      const windowsHandoff = isWindowsChromeLauncherExit(proc.exitCode, proc.signalCode)
+        ? await verifyWindowsHandoff(startup, readyDeadline)
+        : undefined;
+      const running: RunningChrome = {
+        pid: windowsHandoff?.listener.pid ?? proc.pid ?? -1,`,
+          ],
+          [
+            `        startedAt,
+        proc,
+        headless: headlessMode.headless,
+        headlessSource: headlessMode.source,
+      };
+    } catch (err) {`,
+            `        startedAt,
+        proc,
+        windowsHandoff,
+        headless: headlessMode.headless,
+        headlessSource: headlessMode.source,
+      };
+      if (windowsProcessControl) {
+        running.confirmWindowsLaunch = async () => {
+          if (isWindowsChromeLauncherExit(proc.exitCode, proc.signalCode)) {
+            const handoff = await verifyWindowsHandoff(startup, readyDeadline, running.windowsHandoff?.listener);
+            running.pid = handoff.listener.pid;
+            running.windowsHandoff = handoff;
+          } else if (proc.exitCode !== null || proc.signalCode !== null) {
+            throw new Error(\`Chrome exited before startup completed (code \${proc.exitCode}, signal \${proc.signalCode}).\`);
+          }
+          assertManagedLaunchAllowed();
+          running.confirmWindowsLaunch = undefined;
+        };
+      }
+      log.info(
+        \`🦞 openclaw browser discovered (\${exe.kind}) profile "\${profile.name}" on 127.0.0.1:\${profile.cdpPort} (pid \${running.pid})\`,
+      );
+      return running;
+    } catch (err) {`,
+          ],
+          [
+            `        allowSingletonRecovery &&
+        CHROME_SINGLETON_IN_USE_PATTERN.test(stderrOutput) &&`,
+            `        allowSingletonRecovery &&
+        !isWindowsChromeLauncherExit(proc.exitCode, proc.signalCode) &&
+        CHROME_SINGLETON_IN_USE_PATTERN.test(stderrOutput) &&`,
+          ],
+          [
+            `  const proc = running.proc;
+  try {
+    if (proc.exitCode != null || proc.signalCode != null) {`,
+            `  const proc = running.proc;
+  try {
+    if (running.windowsHandoff) {
+      if (!(await running.windowsHandoff.close())) {
+        throw new Error("Windows Chrome handoff could not be torn down safely.");
+      }
+      return;
+    }
+    if (proc.exitCode != null || proc.signalCode != null) {`,
           ],
         ]),
     },

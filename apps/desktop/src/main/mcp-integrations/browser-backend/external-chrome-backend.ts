@@ -216,10 +216,11 @@ export class ExternalChromeBackend implements BrowserBackend {
       );
     }
 
+    const readOnly = request.action === 'status' || request.action === 'doctor';
     const transientBlock = this.routeBlocked && this.routeBlockedByUnprovenLiveness;
     if (
       this.routeBlocked
-      && request.action !== 'status'
+      && !readOnly
       && request.action !== 'stop'
       && !(transientBlock && request.action === 'start')
     ) {
@@ -248,7 +249,7 @@ export class ExternalChromeBackend implements BrowserBackend {
     }
 
     let mayOwnImplicitLaunch = false;
-    if (this.route === undefined && request.action !== 'status') {
+    if (this.route === undefined && !readOnly) {
       if (this.runtimeOwnsNextLaunch) {
         mayOwnImplicitLaunch = true;
       } else if ((await this.resolveLiveness()) === 'gone') {
@@ -263,9 +264,12 @@ export class ExternalChromeBackend implements BrowserBackend {
       }
     }
 
-    const result = await this.runtime.call(this.withoutProxy(request));
+    const guard = options?.assertBeforeStart;
+    const result = guard && !readOnly
+      ? await this.runtime.call(this.withoutProxy(request), { assertBeforeStart: guard })
+      : await this.runtime.call(this.withoutProxy(request));
     if (typeof result.status === 'number') this.used = true;
-    if (this.routeBlocked && request.action !== 'status') {
+    if (this.routeBlocked && !readOnly) {
       return {
         ok: false,
         action: request.action,
@@ -274,14 +278,16 @@ export class ExternalChromeBackend implements BrowserBackend {
       };
     }
     if (this.route === undefined && mayOwnImplicitLaunch) {
-      const state = runningState(result) === 'running'
-        ? 'running'
-        : runningState(await this.runtime.call({ action: 'status' }));
-      if (state === 'running') {
+      const status = runningState(result) === 'running'
+        ? result
+        : await this.runtime.call({ action: 'status' });
+      const pid = (status.data as { pid?: unknown } | undefined)?.pid;
+      if (runningState(status) === 'running'
+        && (process.platform !== 'win32' || (typeof pid === 'number' && pid > 0))) {
         this.route = this.runtimeRoute;
-        this.runtimeOwnsNextLaunch = false;
         this.used = true;
       }
+      if (this.route || process.platform === 'win32') this.runtimeOwnsNextLaunch = false;
     }
     if (request.action === 'status') {
       const liveness = await this.resolveLiveness(result);
@@ -309,6 +315,7 @@ export class ExternalChromeBackend implements BrowserBackend {
     if (!result.ok && mentionsUntornDownBrowser(result.message)) {
       this.routeBlocked = true;
       this.routeBlockedByUnprovenLiveness = false;
+      if (process.platform === 'win32' && mayOwnImplicitLaunch) return result;
       try {
         const stopped = await this.stopBrowser({ action: 'stop' });
         if (!stopped.ok) {
@@ -457,7 +464,7 @@ export class ExternalChromeBackend implements BrowserBackend {
         throw refusedError;
       }
       disposePreviousRuntime();
-      await this.stopAndForget(nextRuntime);
+      await this.stopAndForget(nextRuntime, process.platform !== 'win32');
       return {
         ok: false,
         action: 'start',
@@ -471,7 +478,7 @@ export class ExternalChromeBackend implements BrowserBackend {
     }
     if (!started.ok) {
       disposePreviousRuntime();
-      await this.stopAndForget(nextRuntime);
+      await this.stopAndForget(nextRuntime, process.platform !== 'win32');
       return {
         ...started,
         action: 'start',
@@ -532,7 +539,8 @@ export class ExternalChromeBackend implements BrowserBackend {
       const targetsThisBrowser = requestedProfile === undefined
         || (this.resolveManagedProfileName() !== undefined
           && requestedProfile === this.resolveManagedProfileName());
-      if (targetsThisBrowser && await this.terminateManagedPortOwner()) {
+      if (targetsThisBrowser && !mentionsUntornDownBrowser(result.message)
+        && await this.terminateManagedPortOwner()) {
         await this.disposeAuth();
         this.resetStoppedRuntime();
         return actionWithProxy({
@@ -628,7 +636,7 @@ export class ExternalChromeBackend implements BrowserBackend {
   private async stopCurrentRuntime(): Promise<BackendResult> {
     const stopped = await this.runtime.call({ action: 'stop' });
     if (!stopped.ok) {
-      if (await this.terminateManagedPortOwner()) {
+      if (!mentionsUntornDownBrowser(stopped.message) && await this.terminateManagedPortOwner()) {
         await this.disposeAuth();
         return {
           ok: true,
@@ -662,12 +670,13 @@ export class ExternalChromeBackend implements BrowserBackend {
     return stopped;
   }
 
-  private async stopAndForget(runtime: BackendRuntimeShape): Promise<void> {
+  private async stopAndForget(runtime: BackendRuntimeShape, reclaimPort = true): Promise<void> {
     let stoppedSafely = true;
     try {
       const stopped = await runtime.call({ action: 'stop' });
       if (!stopped.ok) {
         stoppedSafely = false;
+        reclaimPort &&= !mentionsUntornDownBrowser(stopped.message);
       } else {
         stoppedSafely = (await this.resolveLiveness()) === 'gone';
       }
@@ -675,7 +684,7 @@ export class ExternalChromeBackend implements BrowserBackend {
       stoppedSafely = false;
       this.logger.warn('managed browser cleanup after failed start threw', redactBrowserProxyText(err));
     }
-    if (!stoppedSafely) {
+    if (!stoppedSafely && reclaimPort) {
       stoppedSafely = await this.terminateManagedPortOwner();
     }
     runtime.dispose?.();

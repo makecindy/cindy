@@ -11,6 +11,7 @@ import {
   closeAdoptedManagedBrowser,
   commandLineHasArgumentValue,
   commandLineHasExactArgument,
+  findManagedWindowsChromeListener,
   readWindowsProcessCommandLine,
   terminateManagedChromePortOwner,
   waitForCdpPortFree,
@@ -327,6 +328,63 @@ describe('readWindowsProcessCommandLine', () => {
   });
 });
 
+describe('findManagedWindowsChromeListener', () => {
+  const cdpPort = 18800;
+  const userDataDir = 'C:\\隔离\\Cindy 数据\\user-data';
+  const executablePath = 'C:\\Program Files\\Chrome\\chrome.exe';
+  const createdAt = '2026-12-14T00:00:30.000Z';
+  const launch = { cdpPort, userDataDir, executablePath, launchedAt: Date.parse('2026-12-14T00:00:29Z') };
+  const commandLine = `"${executablePath}" "--user-data-dir=${userDataDir}" --remote-debugging-port=${cdpPort}`;
+  const record = { commandLine, executablePath, createdAt };
+
+  it('uses one unique listener with matching image, creation time and exact arguments', async () => {
+    const findPortOwners = vi.fn(async () => [4231]);
+    const runCommand = vi.fn<ManagedChromeCommandRunner>(async () => ({ stdout: JSON.stringify(record) }));
+    await expect(findManagedWindowsChromeListener(launch, 500, { findPortOwners, runCommand }))
+      .resolves.toEqual({ pid: 4231, createdAt: Date.parse(createdAt) });
+    expect(findPortOwners).toHaveBeenCalledTimes(2);
+    expect(findPortOwners).toHaveBeenCalledWith(cdpPort, {
+      includeAllLoopbackListeners: true, timeoutMs: expect.any(Number),
+    });
+    expect(runCommand.mock.calls[0]?.[1].join(' ')).toContain('$p.SessionId');
+  });
+
+  it.each([
+    ['foreign profile', { commandLine: commandLine.replace('user-data"', 'user-data-other"') }],
+    ['wrong port', { commandLine: commandLine + '0' }],
+    ['duplicate switch', { commandLine: commandLine + ' --remote-debugging-port=1234' }],
+    ['switches inside another value', { commandLine: `"${executablePath}" "--label=--user-data-dir=${userDataDir} --remote-debugging-port=${cdpPort}"` }],
+    ['no command line', { commandLine: null }],
+    ['old process', { createdAt: '2026-12-14T00:00:28.000Z' }],
+    ['wrong image', { executablePath: 'C:\\Other\\chrome.exe' }],
+  ])('returns no owner for %s', async (_name, overrides) => {
+    const findPortOwners = vi.fn(async () => [4231]);
+    const runCommand: ManagedChromeCommandRunner = async () => ({ stdout: JSON.stringify({ ...record, ...overrides }) });
+    await expect(findManagedWindowsChromeListener(launch, 500, { findPortOwners, runCommand })).resolves.toBeNull();
+  });
+
+  it.each(['EACCES', 'ETIMEDOUT'])('returns no owner on CIM %s', async (code) => {
+    const findPortOwners = vi.fn(async () => [4231]);
+    const runCommand: ManagedChromeCommandRunner = async () => { throw Object.assign(new Error(code), { code }); };
+    await expect(findManagedWindowsChromeListener(launch, 500, { findPortOwners, runCommand })).resolves.toBeNull();
+  });
+
+  it.each([{ pids: [] }, { pids: [4231, 4232] }])('skips CIM when listener PIDs are $pids', async ({ pids }) => {
+    const findPortOwners = vi.fn(async () => pids);
+    const runCommand = vi.fn<ManagedChromeCommandRunner>();
+    await expect(findManagedWindowsChromeListener(launch, 500, { findPortOwners, runCommand })).resolves.toBeNull();
+    expect(runCommand).not.toHaveBeenCalled();
+  });
+
+  it('rejects a listener that changes during the CIM query', async () => {
+    const findPortOwners = vi.fn<() => Promise<number[]>>()
+      .mockResolvedValueOnce([4231])
+      .mockResolvedValueOnce([4232]);
+    const runCommand: ManagedChromeCommandRunner = async () => ({ stdout: JSON.stringify(record) });
+    await expect(findManagedWindowsChromeListener(launch, 500, { findPortOwners, runCommand })).resolves.toBeNull();
+  });
+});
+
 describe('waitForCdpPortFree', () => {
   it('keeps probing until the port is released instead of trusting the first answer', async () => {
     let probes = 0;
@@ -359,9 +417,12 @@ describe('waitForCdpPortFree', () => {
 
 describe('terminateManagedChromePortOwner', () => {
   it('reports the port free when nothing holds it', async () => {
+    const server = createServer();
+    const cdpPort = await listen(server);
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     await expect(terminateManagedChromePortOwner({
-      cdpHttpUrl: 'http://127.0.0.1:1',
-      cdpPort: 1,
+      cdpHttpUrl: `http://127.0.0.1:${cdpPort}`,
+      cdpPort,
       userDataDir: '/managed/browser/Cindy/user-data',
     })).resolves.toBe(true);
   });
@@ -886,6 +947,17 @@ describe('BrowserProxyAuthCoordinator', () => {
     const cdp = await createFakeCdp({ closeOnBrowserClose: true, reportedUserDataDir: userDataDir });
     await expect(closeAdoptedManagedBrowser(cdp.cdpUrl, userDataDir)).resolves.toBe(true);
     expect(cdp.commands).toContainEqual(expect.objectContaining({ method: 'Browser.close' }));
+  });
+
+  it('does not send Browser.close after a verified listener loses ownership', async () => {
+    const userDataDir = '/isolated/windows/Cindy Profile/user-data';
+    const cdp = await createFakeCdp({ closeOnBrowserClose: true, reportedUserDataDir: userDataDir });
+    const recheck = vi.fn(async () => false);
+
+    await expect(closeAdoptedManagedBrowser(cdp.cdpUrl, userDataDir, recheck)).resolves.toBe(false);
+    expect(recheck).toHaveBeenCalledOnce();
+    expect(cdp.commands).not.toContainEqual(expect.objectContaining({ method: 'Browser.close' }));
+    expect((await fetch(cdp.cdpUrl + '/json/version')).status).toBe(200);
   });
 
   it('bounds auth attempt state without depending on CDP event ordering', async () => {

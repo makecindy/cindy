@@ -68,6 +68,10 @@
     },
     {
       "file": "extension/src/browser/chrome.ts",
+      "desc": "verify the Windows CDP listener after a clean launcher exit"
+    },
+    {
+      "file": "extension/src/browser/chrome.ts",
       "desc": "pass effective headless mode into browser executable resolution so macOS headless launches prefer chrome-headless-shell"
     },
     {
@@ -77,6 +81,10 @@
     {
       "file": "extension/src/browser/config.ts",
       "desc": "skip upstream auto-injected \"openclaw\"/\"user\" profiles when the host provides its own (avoids CDP port 18800 collision with the managed profile + never drives the user's Chrome)"
+    },
+    {
+      "file": "extension/src/browser/doctor.ts",
+      "desc": "report that discovery has not verified a browser launch"
     },
     {
       "file": "extension/src/browser/navigation-guard.ts",
@@ -131,6 +139,10 @@
       "desc": "carry the background-open intent from the neutral runtime into tab creation"
     },
     {
+      "file": "extension/src/browser/server-context.availability.ts",
+      "desc": "register verified Windows Chrome before using the managed route"
+    },
+    {
       "file": "extension/src/browser/server-context.selection.ts",
       "desc": "keep the implicit first tab used by agent navigation in the background"
     },
@@ -156,7 +168,7 @@
     }
   ],
   "fileCount": 335,
-  "contentHash": "24e0d1f880a50dfa756b4e43ebcf688af28e16aa8cb1d7d58c0d888a9464b8d0",
+  "contentHash": "8ace3f11ec74b38c6fd776601817217635ae3c0756a6bf778a3c0076c315dcbd",
   "fsSafe": {
     "package": "@openclaw/fs-safe",
     "version": "0.4.0"

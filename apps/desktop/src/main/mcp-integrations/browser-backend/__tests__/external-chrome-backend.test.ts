@@ -64,6 +64,53 @@ function createHarness(initialRunning = false) {
   };
 }
 
+describe('Windows Chrome handoff routes', () => {
+  it('does not register a responsive listener after an unsuccessful implicit open', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'win32' });
+    try {
+      let attempted = false;
+      const call = vi.fn(async (req: BrowserControlRequest): Promise<BrowserControlResult> => {
+        if (req.action === 'open') {
+          attempted = true;
+          return { ok: false, action: req.action, message: 'listener ownership could not be verified' };
+        }
+        return { ok: true, action: req.action, data: { running: attempted && req.action === 'status', pid: null } };
+      });
+      const terminateManagedPortOwner = vi.fn(async () => false);
+      const closeAdoptedBrowser = vi.fn(async () => false);
+      const backend = new ExternalChromeBackend({ call }, fakeLogger(), {
+        isBrowserGone: vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false),
+        closeAdoptedBrowser,
+        terminateManagedPortOwner,
+      });
+      await expect(backend.call({ action: 'open', url: 'about:blank' })).resolves.toMatchObject({ ok: false });
+      expect(call).toHaveBeenCalledWith({ action: 'open', url: 'about:blank' });
+      await expect(backend.call({ action: 'status' })).resolves.toMatchObject({ data: { proxy: { mode: 'unknown' } } });
+      await expect(backend.call({ action: 'doctor' })).resolves.toMatchObject({ ok: true });
+      expect(closeAdoptedBrowser).not.toHaveBeenCalled();
+      expect(terminateManagedPortOwner).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not bypass a failed handoff stop with generic port reclamation', async () => {
+    const stop = vi.fn<(req: BrowserControlRequest) => Promise<BrowserControlResult>>(
+      async (req) => ({ ok: false, action: req.action, message: 'Windows Chrome handoff could not be torn down safely.' }),
+    );
+    const terminateManagedPortOwner = vi.fn(async () => true);
+    const closeAdoptedBrowser = vi.fn(async () => true);
+    const backend = new ExternalChromeBackend({ call: stop }, fakeLogger(), {
+      managedUserDataDir: '/isolated/browser/profile',
+      terminateManagedPortOwner,
+      closeAdoptedBrowser,
+    });
+    await expect(backend.call({ action: 'stop' })).resolves.toMatchObject({ ok: false });
+    expect(terminateManagedPortOwner).not.toHaveBeenCalled();
+    expect(closeAdoptedBrowser).not.toHaveBeenCalled();
+  });
+});
+
 describe('ExternalChromeBackend proxy lifecycle', () => {
   it('reports kind = external', () => {
     expect(createHarness().backend.kind).toBe('external');

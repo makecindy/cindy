@@ -1,10 +1,12 @@
 import { execFile } from 'node:child_process';
 import { createConnection } from 'node:net';
+import { win32 as windowsPath } from 'node:path';
 import { promisify } from 'node:util';
 
 import WebSocket from 'ws';
 
 import { findPortOwnerPids, killPortOwner } from '../../cindy-brain/portReclaim.js';
+import { splitWindowsCommandLine } from '../../openWithApps.js';
 
 import {
   isBrowserProxyRequestUrlAllowedAsync,
@@ -13,6 +15,7 @@ import {
   readManagedProfileOwnerPid,
   type BrowserProxyRoute,
   type LookupFn,
+  type WindowsChromeProcessControl,
 } from '@cindy/browser-control-runtime';
 
 type CdpResponse = {
@@ -163,10 +166,13 @@ export type ManagedChromeCommandRunner = (
   options: { encoding: 'utf8'; timeout: number; windowsHide: boolean; maxBuffer: number },
 ) => Promise<{ stdout: string }>;
 
-export async function readWindowsProcessCommandLine(
+async function queryWindowsProcess(
   pid: number,
-  runCommand: ManagedChromeCommandRunner = execFileAsync,
+  output: string,
+  timeout: number,
+  runCommand: ManagedChromeCommandRunner,
 ): Promise<string | null> {
+  if (!Number.isSafeInteger(pid) || pid <= 4 || pid === process.pid || timeout <= 0) return null;
   try {
     const powershell = `${process.env.SystemRoot ?? 'C:\\Windows'}`
       + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
@@ -178,9 +184,9 @@ export async function readWindowsProcessCommandLine(
         '-Command',
         '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); '
           + `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction Stop; `
-          + 'if ($p) { [string]$p.CommandLine }',
+          + output,
       ],
-      { encoding: 'utf8', timeout: 5_000, windowsHide: true, maxBuffer: 64 * 1024 },
+      { encoding: 'utf8', timeout, windowsHide: true, maxBuffer: 64 * 1024 },
     );
     const text = stdout.trim();
     return text === '' ? null : text;
@@ -188,6 +194,121 @@ export async function readWindowsProcessCommandLine(
     return null;
   }
 }
+
+export async function readWindowsProcessCommandLine(
+  pid: number,
+  runCommand: ManagedChromeCommandRunner = execFileAsync,
+): Promise<string | null> {
+  return await queryWindowsProcess(pid, 'if ($p) { [string]$p.CommandLine }', 5_000, runCommand);
+}
+
+type WindowsChromeTarget = {
+  cdpPort: number;
+  userDataDir: string;
+  executablePath?: string;
+  launchedAt?: number;
+};
+
+type WindowsListener = NonNullable<Awaited<ReturnType<WindowsChromeProcessControl['find']>>>;
+
+export async function findManagedWindowsChromeListener(
+  target: WindowsChromeTarget,
+  timeoutMs: number,
+  deps: {
+    findPortOwners?: typeof findPortOwnerPids;
+    runCommand?: ManagedChromeCommandRunner;
+  } = {},
+): Promise<WindowsListener | null> {
+  const deadline = Date.now() + timeoutMs;
+  const findPortOwners = deps.findPortOwners ?? findPortOwnerPids;
+  const getPids = async () => {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) return [];
+    return await findPortOwners(target.cdpPort, {
+      includeAllLoopbackListeners: true,
+      timeoutMs: remainingMs,
+    });
+  };
+
+  try {
+    const pids = await getPids();
+    if (pids.length !== 1) return null;
+    const [pid] = pids;
+    const result = await queryWindowsProcess(
+      pid,
+      'if ($p -and $p.CreationDate -and $p.SessionId -eq (Get-Process -Id $PID -ErrorAction Stop).SessionId) { '
+        + '@{commandLine=$p.CommandLine; executablePath=$p.ExecutablePath; '
+        + 'createdAt=$p.CreationDate.ToUniversalTime().ToString("o")} | ConvertTo-Json -Compress }',
+      Math.min(5_000, deadline - Date.now()),
+      deps.runCommand ?? execFileAsync,
+    );
+    if (!result) return null;
+    const { commandLine, executablePath, createdAt } = JSON.parse(result) as Record<string, unknown>;
+    if (typeof commandLine !== 'string' || typeof executablePath !== 'string' || typeof createdAt !== 'string') {
+      return null;
+    }
+    const creationTime = Date.parse(createdAt);
+    if (!Number.isFinite(creationTime) || creationTime <= 0 || creationTime < (target.launchedAt ?? 0)) {
+      return null;
+    }
+
+    const normalizedExecutable = windowsPath.normalize(executablePath).toLowerCase();
+    const knownExecutable = target.executablePath
+      ? normalizedExecutable === windowsPath.normalize(target.executablePath).toLowerCase()
+      : /^(?:chrome|chromium|msedge|brave)\.exe$/.test(windowsPath.basename(normalizedExecutable));
+    if (!knownExecutable) return null;
+
+    const args = splitWindowsCommandLine(commandLine).slice(1);
+    const exactArg = (name: string, value: string) => {
+      const matches = args.filter((arg) => arg === name || arg.startsWith(name + '='));
+      return matches.length === 1 && matches[0] === name + '=' + value;
+    };
+    if (!exactArg('--user-data-dir', target.userDataDir)
+      || !exactArg('--remote-debugging-port', String(target.cdpPort))
+      || args.some((arg) => arg === '--type' || arg.startsWith('--type='))) {
+      return null;
+    }
+
+    const currentPids = await getPids();
+    return Date.now() < deadline && currentPids.length === 1 && currentPids[0] === pid
+      ? { pid, createdAt: creationTime }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function verifyWindowsListener(target: WindowsChromeTarget, listener: WindowsListener): Promise<boolean> {
+  const current = await findManagedWindowsChromeListener(target, 5_000);
+  return current?.pid === listener.pid && current.createdAt === listener.createdAt;
+}
+
+export const windowsChromeProcessControl: WindowsChromeProcessControl = {
+  find: findManagedWindowsChromeListener,
+  async close(launch, listener) {
+    const closed = await closeAdoptedManagedBrowser(
+      launch.cdpUrl, launch.userDataDir, () => verifyWindowsListener(launch, listener),
+    );
+    if (!closed) return false;
+
+    const deadline = Date.now() + CDP_PORT_FREE_WAIT_MS;
+    while (Date.now() < deadline) {
+      const result = await queryWindowsProcess(
+        listener.pid,
+        'if (!$p) { "gone" } elseif ($p.CreationDate) { $p.CreationDate.ToUniversalTime().ToString("o") }',
+        deadline - Date.now(),
+        execFileAsync,
+      );
+      if (!result) return false;
+      if (result === 'gone') return true;
+      const creationTime = Date.parse(result);
+      if (!Number.isFinite(creationTime)) return false;
+      if (creationTime !== listener.createdAt) return true;
+      await new Promise((resolve) => setTimeout(resolve, CDP_GONE_PROBE_INTERVAL_MS));
+    }
+    return false;
+  },
+};
 
 async function isManagedChromeProcess(params: {
   pid: number;
@@ -281,6 +402,13 @@ export async function terminateManagedChromePortOwner(params: {
     info: (message: string, meta?: Record<string, unknown>) => params.logger?.warn(message, meta),
     warn: (message: string, meta?: Record<string, unknown>) => params.logger?.warn(message, meta),
   };
+  if (process.platform === 'win32') {
+    const owner = await findManagedWindowsChromeListener(params, 5_000);
+    if (owner && await verifyWindowsListener(params, owner)) {
+      await killPortOwner(owner.pid, reclaimLogger);
+    }
+    return await waitForCdpPortFree(params.cdpHttpUrl);
+  }
   for (const owner of await findPortOwnerPids(params.cdpPort)) {
     if (!(await isManagedChromeProcess({
       pid: owner,
@@ -333,6 +461,7 @@ export async function readCdpBrowserCommandLine(cdpHttpUrl: string): Promise<str
 export async function closeAdoptedManagedBrowser(
   cdpHttpUrl: string,
   expectedUserDataDir: string,
+  verifyOwner?: () => Promise<boolean>,
 ): Promise<boolean> {
   let wsUrl: string;
   try {
@@ -341,9 +470,15 @@ export async function closeAdoptedManagedBrowser(
     return await confirmCdpGone(cdpHttpUrl);
   }
 
+  const expectedCdpPort = new URL(cdpHttpUrl).port || '80';
+  if (process.platform === 'win32' && !verifyOwner) {
+    const target = { cdpPort: Number(expectedCdpPort), userDataDir: expectedUserDataDir };
+    const listener = await findManagedWindowsChromeListener(target, 5_000);
+    if (!listener) return await confirmCdpGone(cdpHttpUrl);
+    verifyOwner = () => verifyWindowsListener(target, listener);
+  }
   const socket = new WebSocket(wsUrl, { handshakeTimeout: COMMAND_TIMEOUT_MS });
   let commandSent = false;
-  const expectedCdpPort = new URL(cdpHttpUrl).port || '80';
   const closeRequested = new Promise<boolean>((resolve) => {
     const timer = setTimeout(() => {
       try { socket.terminate(); } catch { }
@@ -358,18 +493,19 @@ export async function closeAdoptedManagedBrowser(
         if (error) finish(false);
       });
     });
-    socket.on('message', (data) => {
+    socket.on('message', async (data) => {
       try {
         const message = JSON.parse(Buffer.isBuffer(data) ? data.toString('utf8') : String(data)) as CdpResponse;
-        if (message.id === 1) {
+        if (message.id === 1 && !commandSent) {
           const commandLine = (message.result as { commandLine?: unknown } | undefined)?.commandLine;
           const owned = typeof commandLine === 'string'
             && commandLineHasArgumentValue(commandLine, '--remote-debugging-port', expectedCdpPort)
             && commandLineHasArgumentValue(commandLine, '--user-data-dir', expectedUserDataDir);
-          if (!owned) {
+          if (!owned || (verifyOwner && !(await verifyOwner())) || socket.readyState !== WebSocket.OPEN) {
             finish(false);
             return;
           }
+          if (commandSent) return;
           commandSent = true;
           socket.send(JSON.stringify({ id: 2, method: 'Browser.close' }), (error) => {
             if (error) finish(false);

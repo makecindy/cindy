@@ -3,6 +3,7 @@ import { getRuntimeConfig, setBrowserRuntimeConfig } from './shim/runtime-config
 import { setBrowserRuntimeLogSink, type LogSink } from './shim/logging-core.js';
 import { sanitizeNaming, sanitizeNamingString } from './shim/sanitize-naming.js';
 import type { OpenClawConfig } from './shim/config-contracts.js';
+import type { WindowsChromeProcessControl } from './shim/chrome-startup.js';
 import type {
   BrowserControlAction,
   BrowserControlCallOptions,
@@ -226,6 +227,7 @@ export function planDispatch(req: BrowserControlRequest): DispatchPlan {
 export interface CreateBrowserControlRuntimeOptions {
   config?: OpenClawConfig;
   logSink?: LogSink;
+  windowsChromeProcessControl?: WindowsChromeProcessControl;
 }
 
 function parseRecipeScope(scope: string): [string, string] | null {
@@ -299,6 +301,7 @@ export function createBrowserControlRuntime(
   if (options.config) setBrowserRuntimeConfig(options.config);
   if (options.logSink) setBrowserRuntimeLogSink(options.logSink);
   const recipeSessions = new RecipeBrowserSessions();
+  const chromeProcessControl = options.windowsChromeProcessControl;
   const resolveDefaultProfile = (): string | undefined =>
     normalizeNonEmptyString(options.config?.browser?.defaultProfile)
     ?? normalizeNonEmptyString(getRuntimeConfig()?.browser?.defaultProfile);
@@ -358,7 +361,7 @@ export function createBrowserControlRuntime(
           });
           refused = consumeManagedLaunchRefusal();
           return response;
-        });
+        }, chromeProcessControl);
         if (refused !== undefined) throw new ManagedLaunchRefusedError(refused);
         const ok = res.status < 400;
         if (ok && request.action === 'stop' && recipeSessions.size > 0) {

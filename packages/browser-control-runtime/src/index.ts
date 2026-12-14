@@ -31,6 +31,7 @@ export {
   createBrowserControlRuntime,
   type CreateBrowserControlRuntimeOptions,
 } from './runtime.js';
+export type { WindowsChromeProcessControl } from './shim/chrome-startup.js';
 export { setBrowserRuntimeConfig as setBrowserControlRuntimeConfig } from './shim/runtime-config-snapshot.js';
 export { refreshBrowserRuntimeConfigDir } from './shim/_local/text-utils.js';
 export { isPublicHttpResourceUrl } from './resource-url-policy.js';
