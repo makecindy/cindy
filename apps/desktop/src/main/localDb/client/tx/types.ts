@@ -640,6 +640,12 @@ export interface BotsReplaceCanonicalSessionArgs {
   expectedCanonicalSessionId: string | null;
   compatibilityMissingCanonicalSessionId?: string | null;
   expectedProfileVersion: number;
+  allowRotateActive?: boolean;
+  handoffMarker?: {
+    id: string;
+    clientId: string;
+    content: string;
+  };
   session: {
     id: string;
     title: string;
@@ -683,6 +689,9 @@ export interface BotsReplaceCanonicalSessionResult {
   created: boolean;
   canonicalSessionId: string | null;
   archivedCanonicalSessionId: string | null;
+  retargetedScheduleIds?: string[];
+  retargetedImBindings?: number;
+  retargetedDelegations?: number;
 }
 
 export interface BotsPrepareRuntimeArgs {
