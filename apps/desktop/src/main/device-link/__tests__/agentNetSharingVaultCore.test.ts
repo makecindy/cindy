@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { configureUserDataDir } from '../../userDataPath.js';
 import { publishSharingVault, readSharingVault, sharingVaultFiles, type SharingVaultCodec } from '../agentNetSharingVaultCore.js';
 
 const codec: SharingVaultCodec = {
@@ -70,4 +71,20 @@ it('reads and publishes no-owner fallback vaults rooted under physical os.tmpdir
   } finally {
     fs.rmSync(fallbackRoot, { recursive: true, force: true });
   }
+});
+it('reads and publishes vaults when the configured userData root is a symlink while still rejecting symlinked children', () => {
+  if (process.platform === 'win32') return;
+  const physical = path.join(profile, 'external-userdata');
+  const linkedRoot = path.join(profile, 'linked-userdata');
+  const outside = path.join(profile, 'outside');
+  fs.mkdirSync(physical, { recursive: true });
+  fs.mkdirSync(outside, { recursive: true });
+  fs.symlinkSync(physical, linkedRoot);
+  configureUserDataDir(linkedRoot);
+  const file = path.join(linkedRoot, 'A', 'agent-net', 'sharing-v2.enc');
+  const doc = readSharingVault(linkedRoot, file, 2, codec);
+  publishSharingVault(linkedRoot, file, doc, codec, () => {});
+  expect(readSharingVault(linkedRoot, file, 2, codec)).toEqual(doc);
+  fs.symlinkSync(outside, path.join(physical, 'escaped'));
+  expect(() => readSharingVault(linkedRoot, path.join(linkedRoot, 'escaped', 'agent-net', 'sharing-v2.enc'), 2, codec)).toThrow();
 });

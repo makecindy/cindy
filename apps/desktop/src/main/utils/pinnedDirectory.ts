@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { isConfiguredUserDataRoot } from '../userDataPath.js';
 
 interface WindowsPins {
   profileWindow(profile: string, pid: number): bigint;
@@ -86,15 +87,28 @@ function pinWindowsDirectory(directory: string, allowChildChanges: boolean) {
   }
 }
 
+function resolvePhysicalRoot(root: string): string {
+  if (isConfiguredUserDataRoot(root)) {
+    const entry = fs.lstatSync(root, { bigint: true });
+    if (entry.isSymbolicLink()) return fs.realpathSync.native(root);
+  }
+  return path.join(fs.realpathSync.native(path.dirname(root)), path.basename(root));
+}
+
 export function pinDirectory(root: string, directory: string, options?: { allowChildChanges?: boolean }) {
   const relative = path.relative(root, directory);
   if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) changed();
-  if (process.platform === 'win32') return pinWindowsDirectory(directory, options?.allowChildChanges === true);
+  if (process.platform === 'win32') {
+    const target = isConfiguredUserDataRoot(root) && fs.lstatSync(root, { bigint: true }).isSymbolicLink()
+      ? path.join(fs.realpathSync.native(root), relative)
+      : directory;
+    return pinWindowsDirectory(target, options?.allowChildChanges === true);
+  }
   if (process.platform !== 'linux' && process.platform !== 'darwin') changed();
   const descriptors: number[] = [];
   const close = () => { while (descriptors.length) fs.closeSync(descriptors.pop()!); };
   try {
-    const physicalRoot = path.join(fs.realpathSync.native(path.dirname(root)), path.basename(root));
+    const physicalRoot = resolvePhysicalRoot(root);
     let pinned = physicalRoot;
     function openDirectory(name: string) {
       const entry = fs.lstatSync(name, { bigint: true });

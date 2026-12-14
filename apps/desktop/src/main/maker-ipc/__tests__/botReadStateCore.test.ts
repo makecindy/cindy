@@ -1,7 +1,8 @@
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { configureUserDataDir } from '../../userDataPath.js';
 import * as atomic from '../../utils/atomicWriteFile.js';
 import { createBotReadStateStorage } from '../botReadStateStorage.js';
 import { captureBotResourceRoot, runBotReadState } from '../botReadStateCore.js';
@@ -73,4 +74,36 @@ it('checks the captured owner again when a committed change triggers an account 
   expect(f.push).toHaveBeenCalledTimes(1);
   const file = path.join(f.directory,readdirSync(f.directory)[0]!);
   expect(JSON.parse(readFileSync(file,'utf8')).position.ackAt).toBe(10);
+});
+
+it('accepts a symlinked configured userData root and still detects root swap, retargeting and symlinked children', () => {
+  if (process.platform === 'win32') return;
+  const external = path.join(root, 'external-userdata');
+  const alternate = path.join(root, 'alternate-userdata');
+  const linkedRoot = path.join(root, 'linked-userdata');
+  const unconfiguredLink = path.join(root, 'unconfigured-link');
+  mkdirSync(path.join(external, 'A', 'bot-read-state'), { recursive: true });
+  mkdirSync(alternate, { recursive: true });
+  symlinkSync(external, linkedRoot);
+  symlinkSync(external, unconfiguredLink);
+  configureUserDataDir(linkedRoot);
+
+  const guard = captureBotResourceRoot(linkedRoot);
+  const validTarget = path.join(linkedRoot, 'A', 'bot-read-state', 'entry.json');
+  expect(() => guard(validTarget, true)).not.toThrow();
+
+  const unconfiguredGuard = captureBotResourceRoot(unconfiguredLink);
+  expect(() => unconfiguredGuard(path.join(unconfiguredLink, 'A'))).toThrow('Resource root changed');
+
+  const childLink = path.join(external, 'A', 'escaped');
+  symlinkSync(alternate, childLink);
+  expect(() => guard(path.join(linkedRoot, 'A', 'escaped', 'entry.json'), true)).toThrow('Unsafe resource path');
+
+  renameSync(external, path.join(root, 'external-moved'));
+  mkdirSync(external, { recursive: true });
+  expect(() => guard(validTarget, true)).toThrow('Resource root changed');
+
+  rmSync(linkedRoot);
+  symlinkSync(alternate, linkedRoot);
+  expect(() => guard(validTarget, true)).toThrow('Resource root changed');
 });

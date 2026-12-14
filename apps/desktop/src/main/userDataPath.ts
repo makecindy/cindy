@@ -14,6 +14,10 @@ export function getUserDataDir(): string {
   return configuredUserDataDir;
 }
 
+export function isConfiguredUserDataRoot(dir: string): boolean {
+  return configuredUserDataDir !== null && path.resolve(dir) === path.resolve(configuredUserDataDir);
+}
+
 export function userDataPath(...parts: string[]): string {
   return path.join(getUserDataDir(), ...parts);
 }

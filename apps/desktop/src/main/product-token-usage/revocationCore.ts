@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DbClient } from '../localDb/client/DbClient.js';
+import { isConfiguredUserDataRoot } from '../userDataPath.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { pinDirectory, replacePinnedSibling } from '../utils/pinnedDirectory.js';
@@ -21,7 +22,11 @@ export interface PinnedProfile {
 }
 
 export function captureProfileDirectory(root: string): PinnedProfile {
-  const stat = fs.lstatSync(root, { bigint: true, throwIfNoEntry: false });
+  let stat = fs.lstatSync(root, { bigint: true, throwIfNoEntry: false });
+  if (stat?.isSymbolicLink() && isConfiguredUserDataRoot(root)) {
+    try { stat = fs.lstatSync(fs.realpathSync.native(root), { bigint: true, throwIfNoEntry: false }); }
+    catch { stat = undefined; }
+  }
   if (!stat?.isDirectory() || !stat.ino) throwIpcError('PRECONDITION_FAILED', 'Profile directory is unavailable');
   return { root, identity: `${stat.dev}:${stat.ino}` };
 }
