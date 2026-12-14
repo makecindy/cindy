@@ -2651,6 +2651,7 @@ describe('cindy_helper groups progressive tools', () => {
           message_id: SAMPLE_MSG_ID,
           emoji: '🎉',
           present: false,
+          as_teammate: true,
         }),
       ).toMatchObject({
         ok: true,
@@ -2659,6 +2660,7 @@ describe('cindy_helper groups progressive tools', () => {
           messageId: SAMPLE_MSG_ID,
           emoji: '🎉',
           present: false,
+          asTeammate: true,
         },
       });
 
