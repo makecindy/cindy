@@ -30,6 +30,7 @@ function sleepEvents(now = 0) {
       return () => { events.off(event, listener); };
     },
     now: () => now,
+    monotonicNow: () => now,
     getSystemIdleTime: () => idleSeconds,
     startSampling(listener) {
       sample = listener;
@@ -59,6 +60,35 @@ function harness(platform: NodeJS.Platform = 'darwin', mode?: SleepAwareMode) {
   const tracker = createSleepAware({ ...h.deps, platform, mode });
   return { ...h, tracker };
 }
+
+describe('power-event awake clock', () => {
+  it.each(['shadow', 'enforce', 'off'] as const)('records paired power events in %s mode', mode => {
+    const h = harness('darwin', mode);
+    h.emit('suspend');
+    h.jump(180_000);
+    expect(h.tracker.powerSleepTime()).toEqual({ suspended: mode !== 'off', suspendedMs: mode === 'off' ? 0 : 180_000 });
+    h.emit('resume');
+    h.advance(5_000);
+    expect(h.tracker.powerSleepTime()).toEqual({ suspended: false, suspendedMs: mode === 'off' ? 0 : 180_000 });
+  });
+
+  it('continues ticking after unlock without a resume event', () => {
+    const h = harness();
+    h.emit('suspend');
+    h.jump(180_000);
+    h.emit('unlock-screen');
+    h.advance(5_000);
+    expect(h.tracker.powerSleepTime()).toEqual({ suspended: false, suspendedMs: 180_000 });
+  });
+
+  it('counts the stable awake interval on the missing-resume fallback', () => {
+    const h = harness();
+    h.emit('suspend');
+    h.jump(180_000);
+    h.advance(SLEEP_CLOCK_FALLBACK_MS);
+    expect(h.tracker.powerSleepTime()).toEqual({ suspended: false, suspendedMs: 180_000 });
+  });
+});
 
 describe('sleep-aware shadow state', () => {
   it('wakes on screen unlock after a system resume, never on screen lock alone', () => {
