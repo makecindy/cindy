@@ -4,6 +4,7 @@ import { getDbClient } from './client/current.js';
 import { messages, orcaTeams, orcaWorkers, sessions } from './schema.js';
 
 const messageRowid = sql<number>`rowid`;
+type HistoryDb = ReturnType<typeof getDbClient>['drizzle'];
 
 function isStructuredPersistedUserContent(value: unknown): boolean {
   if (Array.isArray(value)) {
@@ -64,8 +65,15 @@ export function readAgentHandoffHistoryPage(
   return readHistoryPage(sessionId, options);
 }
 
-export function readAutoReviewHistoryPage(sessionId: string): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean }> {
-  return readHistoryPage(sessionId, { limit: 400, role: 'authorization', detectTruncation: true });
+export function readAutoReviewHistoryPage(sessionId: string, options?: {
+  db: HistoryDb;
+  allowOrcaLeadInheritance: false;
+}): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean }> {
+  return readHistoryPage(sessionId, {
+    limit: 400, role: 'authorization', detectTruncation: true,
+    allowOrcaLeadInheritance: options?.allowOrcaLeadInheritance,
+    requireSession: options !== undefined,
+  }, options?.db);
 }
 
 function authorizationAuthorityTime(row: AgentHandoffHistoryRow): number {
@@ -85,8 +93,24 @@ function authorizationAuthorityTime(row: AgentHandoffHistoryRow): number {
   return row.createdAt;
 }
 
-async function readActiveOrcaLeadSessionId(sessionId: string): Promise<string | null> {
-  const db = getDbClient().drizzle;
+export async function readActiveOrcaWorkerAuthorizationLink(db: HistoryDb, sessionId: string) {
+  const [row, other] = await db
+    .select({
+      teamId: orcaTeams.id,
+      leadSessionId: orcaTeams.leadSessionId,
+      workerId: orcaWorkers.id,
+      executionDeviceId: orcaWorkers.executionDeviceId,
+      remoteSessionId: orcaWorkers.remoteSessionId,
+    })
+    .from(orcaWorkers)
+    .innerJoin(orcaTeams, eq(orcaTeams.id, orcaWorkers.teamId))
+    .where(and(eq(orcaWorkers.sessionId, sessionId), eq(orcaTeams.status, 'active')))
+    .limit(2);
+  if (other || row?.leadSessionId === sessionId) throw new Error('Invalid Orca authorization membership');
+  return row ?? null;
+}
+
+async function readActiveOrcaLeadSessionId(db: HistoryDb, sessionId: string): Promise<string | null> {
   try {
     const [row] = await db
       .select({ leadSessionId: orcaTeams.leadSessionId })
@@ -104,16 +128,18 @@ async function readActiveOrcaLeadSessionId(sessionId: string): Promise<string | 
 
 async function readHistoryPage(
   sessionId: string,
-  { limit, role, after, before, detectTruncation, allowOrcaLeadInheritance }: {
+  { limit, role, after, before, detectTruncation, allowOrcaLeadInheritance, requireSession }: {
     limit: number | null; role?: HistoryRole; after?: HistoryCursor; before?: HistoryCursor; detectTruncation?: boolean; allowOrcaLeadInheritance?: boolean;
+    requireSession?: boolean;
   },
+  db = getDbClient().drizzle,
 ): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean; overflowCursor?: HistoryCursor }> {
-  const db = getDbClient().drizzle;
   const [sessRow] = await db
     .select({ clearedAt: sessions.clearedAt, source: sessions.source, createdAt: sessions.createdAt })
     .from(sessions)
     .where(eq(sessions.id, sessionId))
     .limit(1);
+  if (requireSession && !sessRow) return { messages: [], complete: false };
   const clearedAt = sessRow?.clearedAt ?? null;
   const afterClear = clearedAt === null ? undefined : gt(messages.createdAt, clearedAt);
   const afterWatermark =
@@ -131,6 +157,7 @@ async function readHistoryPage(
       ELSE ${messages.createdAt} END ELSE ${messages.createdAt} END`;
   const notScheduledExecution = sql`CASE WHEN ${messages.role} = 'user'
     AND json_valid(${messages.agentMeta}) THEN CASE
+      WHEN json_type(${messages.agentMeta}, '$.sharedTaskAuthor') IS NOT NULL THEN 1
       WHEN json_extract(${messages.agentMeta}, '$.autoReviewUserText.kind') IN ('scheduled-continuation', 'delegated-continuation')
       THEN 0 ELSE 1 END ELSE 1 END`;
   const scope = and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), afterClear, afterWatermark,
@@ -308,14 +335,14 @@ async function readHistoryPage(
     })
     .filter((row): row is NonNullable<typeof row> => row !== null);
   if (role === 'authorization' && !after && !before && allowOrcaLeadInheritance !== false) {
-    const leadSessionId = await readActiveOrcaLeadSessionId(sessionId);
+    const leadSessionId = await readActiveOrcaLeadSessionId(db, sessionId);
     if (leadSessionId) {
       const leadPage = await readHistoryPage(leadSessionId, {
         limit,
         role: 'authorization',
         detectTruncation,
         allowOrcaLeadInheritance: false,
-      });
+      }, db);
       if (leadPage.messages.length > 0 || !leadPage.complete) {
         const merged = [
           ...leadPage.messages.map((row, index) => ({ row, sourceOrder: 0, index, at: authorizationAuthorityTime(row) })),

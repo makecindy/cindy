@@ -250,6 +250,7 @@ import { createHostAgentGraph } from './agent/runtime.js';
 import { createHostPiKernelManager, createHostPiKernelProvider } from './agent/pi-kernel.js';
 import { createHostReviewContextResolver } from './agent/review-context.js';
 import { createOrcaWorkerApprovalContext, readOrcaWorkerApprovalInput } from '../../desktop/src/main/maker-ipc/orcaWorkerApprovalContext.js';
+import { createOrcaLeadReviewContext } from '../../desktop/src/main/maker-ipc/orcaLeadReviewContext.js';
 import { createHostGitSnapshot, type HostGitSnapshot } from './agent/git-snapshot.js';
 import { removeTurnChangeSetsForSession } from '../../desktop/src/main/turn-change-set/store.js';
 import { removeSessionModelInterface } from '../../desktop/src/main/maker-host/session-model-interface.js';
@@ -2086,6 +2087,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     agentGraph.autoReview.setContextResolver(createHostReviewContextResolver({
       acceptedInput: (id: string) => inputQueue.acceptedInputProvenance(id),
       orcaWorkerApproval,
+      reviewOrcaLead: createOrcaLeadReviewContext({
+        getOwner: () => toolOwnerCurrent() ? getCurrentDbClientSnapshot() : null,
+        getSession: id => agentGraph?.maker.getSession(id),
+        drainLeadHistory: id => inputQueue.drainHistory(id),
+      }),
     }));
     attachAgentsToMakerMemory(makerMemory, agentGraph.instances);
     offMakerSessionClosed = runtimeSelection.attachMaker(agentGraph.maker);

@@ -103,6 +103,12 @@ const current = { clientId: 'latest', content: { text: '修吧，改完跑相关
 const MAX_INTENT = createAutoReviewIntentProjection().maxIntentChars;
 
 describe('steer authorization restoration', () => {
+  it('ignores a verified guest input while its history row is still pending', async () => {
+    const readHistory = vi.fn(async () => [user('Use the approved draft.')]);
+    const options = { sharedTaskAuthor: { memberId: 'guest' }, [AUTO_REVIEW_SOURCE_CONTENT]: 'Read the summary.' };
+    await expect(restoreAutoReviewSteerIntent('Read the summary.', options, readHistory)).resolves.toBe('');
+    expect(readHistory).not.toHaveBeenCalled();
+  });
   it.each([undefined, { clientId: 'new', content: { text: 'Continue.' } },
     { clientId: 'legacy', content: { text: '[UI_ACTION_TRIGGER] publish now' } }])
   ('marks ambiguous legacy triggers across restore, append and retry (%j)', current => {

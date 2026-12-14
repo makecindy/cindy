@@ -1,4 +1,4 @@
-import { createAutoReviewIntentProjection, type AutoReviewUserIntent } from '@cindy/maker-shared/auto-review-intent';
+import { AUTO_REVIEW_LEAD_REVOKED, createAutoReviewIntentProjection, type AutoReviewUserIntent } from '@cindy/maker-shared/auto-review-intent';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import type { EngineKind, UserMessage } from '../../types/common.js';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT, type SendOptions } from '../base-agent.js';
@@ -255,6 +255,10 @@ export interface AutoReviewRequest {
     modelSourceConfirmed: true;
     revision: string;
   };
+  orcaLeadAuthorization?: {
+    revision: string;
+    revoked: boolean;
+  };
   delegatedTask?: {
     source: 'approved-plugin';
     pluginId: string;
@@ -281,14 +285,17 @@ export async function withAutoReviewContext(
   finalize: (decision: AutoReviewDecision) => AutoReviewDecision = decision => decision,
 ): Promise<AutoReviewDecision> {
   try {
-    const prepared = delegate?.prepareRequest ? await delegate.prepareRequest(request) : request;
+    const scopedRequest = leadAuthorizationRevoked(request.userIntent)
+      ? { ...request, userIntent: '', orcaLeadAuthorization: { revision: 'delegated-continuation', revoked: true } }
+      : request;
+    const prepared = delegate?.prepareRequest ? await delegate.prepareRequest(scopedRequest) : scopedRequest;
     if (prepared.authorizationError) {
       return { verdict: 'block', reason: prepared.authorizationError, policyReason: true };
     }
     const fingerprint = JSON.stringify(prepared);
     const decision = await evaluate(prepared);
     if (delegate?.prepareRequest) {
-      const current = await delegate.prepareRequest(request);
+      const current = await delegate.prepareRequest(scopedRequest);
       if (current.authorizationError || JSON.stringify(current) !== fingerprint) {
         return {
           verdict: 'block',
@@ -390,7 +397,8 @@ export function classifyLocalAutoReviewTier(
   const verdict = reviewAction(
     request.action,
     request.workspaceRoots,
-    { platform: request.platform, writableRoots: request.writableRoots },
+    { platform: request.platform, writableRoots: request.writableRoots,
+      allowWorkspaceWrites: request.orcaLeadAuthorization?.revoked !== true },
   );
   return verdict === 'prompt' ? 'needs-review' : verdict;
 }
@@ -444,7 +452,8 @@ export async function resolveAutoReviewDecision(
   hostAutoApprove = false,
   hostShortcutOnly = false,
 ): Promise<AutoReviewDecision> {
-  if (hostAutoApprove && !request.delegatedTask) return { verdict: 'allow' };
+  const leadAuthorizationRevoked = request.orcaLeadAuthorization?.revoked === true;
+  if (hostAutoApprove && !request.delegatedTask && !leadAuthorizationRevoked) return { verdict: 'allow' };
   if (hostShortcutOnly) return { verdict: 'ask' };
   const oversizedEvidenceReason = oversizedReviewEvidence(request.action);
   if (oversizedEvidenceReason) {
@@ -460,6 +469,7 @@ export async function resolveAutoReviewDecision(
       policyReason: true,
     };
   }
+  if (leadAuthorizationRevoked) return { verdict: 'ask' };
   if (!delegate) {
     return {
       verdict: 'ask',
@@ -535,11 +545,19 @@ export function extractAutoReviewUserIntent(content: UserMessage['content']): st
 
 export const normalizeAutoReviewUserIntent = intentProjection.normalize;
 
+function leadAuthorizationRevoked(intent: AutoReviewUserIntent | undefined): intent is Exclude<AutoReviewUserIntent, string> & { [AUTO_REVIEW_LEAD_REVOKED]: true } {
+  return typeof intent === 'object' && intent[AUTO_REVIEW_LEAD_REVOKED] === true;
+}
+
 export function appendAutoReviewUserIntent(previous: AutoReviewUserIntent | undefined, content: UserMessage['content'], sendOpts?: SendOptions): AutoReviewUserIntent {
-  if (sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION] && previous !== undefined) return normalizeAutoReviewUserIntent(previous);
-  if (sendOpts?.[AUTO_REVIEW_USER_INTENT] !== undefined) {
+  const restored = sendOpts?.[AUTO_REVIEW_USER_INTENT];
+  if (sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]) {
+    if (leadAuthorizationRevoked(restored)) return restored;
+    if (previous !== undefined) return leadAuthorizationRevoked(previous) ? previous : normalizeAutoReviewUserIntent(previous);
+  }
+  if (restored !== undefined) {
     return intentProjection.withReferences(
-      normalizeAutoReviewUserIntent(sendOpts[AUTO_REVIEW_USER_INTENT]),
+      normalizeAutoReviewUserIntent(restored),
       sendOpts?.[MAIN_OWNED_SEND_CONTEXT]?.autoReviewReferences,
     );
   }

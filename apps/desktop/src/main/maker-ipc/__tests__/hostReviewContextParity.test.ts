@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { beforeAll, describe, expect, it } from 'vitest';
-import type { AutoReviewRequest } from '@cindy/maker-core';
+import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_USER_INTENT, type AutoReviewDelegate, type AutoReviewRequest } from '@cindy/maker-core';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createOrcaMcpServer, type OrcaMcpDeps } from '@cindy/mcps';
@@ -10,12 +12,149 @@ import type { PeerLinks } from '@cindy/agent-net';
 import { createPluginTaskReviewResolver } from '../pluginTaskReviewContext.js';
 import { createPluginTargetReviewLoader } from '../../cindy-brain/pluginTargetReview.js';
 import { buildAutoPermissionReviewPrompt, createAutoPermissionReviewer } from '../../maker-host/auto-permission-reviewer.js';
-import { resolveAutoReviewDecision, toolAutoReviewAction, withAutoReviewContext } from '../../../../../../packages/maker-core/src/agents/shared/auto-review-decision.js';
+import { appendAutoReviewUserIntent, resolveAutoReviewDecision, toolAutoReviewAction, withAutoReviewContext } from '../../../../../../packages/maker-core/src/agents/shared/auto-review-decision.js';
 import { createOrcaWorkerApprovalContext, readOrcaWorkerApprovalInput, type OrcaWorkerApprovalContext } from '../orcaWorkerApprovalContext.js';
+import { createOrcaLeadReviewContext } from '../orcaLeadReviewContext.js';
+import { restoreDelegatedAutoReviewIntent } from '../autoReviewUserIntent.js';
 import { createOrcaCatalogAuthority } from '../../device-link/orcaCatalogAuthority.js';
+import type { CurrentDbClientSnapshot } from '../../localDb/client/current.js';
+import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle.js';
 
 type Provenance = { clientId: string; autoResume?: boolean; retrySourceClientId?: string; authoredText?: string; delegatedRequest?: unknown };
 type Resolve = (request: AutoReviewRequest) => Promise<AutoReviewRequest>;
+
+function leadReviewFixture(launcher: 'desktop' | 'host' = 'desktop') {
+  const db = new Database(':memory:');
+  onTestFinished(() => { db.close(); });
+  db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, source TEXT, created_at INTEGER NOT NULL);
+    CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL,
+      content TEXT NOT NULL, tool_use_id TEXT, agent_meta TEXT, created_at INTEGER NOT NULL, rewind_at INTEGER);
+    CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT NOT NULL, status TEXT NOT NULL);
+    CREATE TABLE orca_workers (id TEXT PRIMARY KEY, team_id TEXT NOT NULL, session_id TEXT NOT NULL,
+      execution_device_id TEXT, remote_session_id TEXT);
+    INSERT INTO sessions VALUES ('lead', NULL, 'desktop', 1), ('worker', NULL, 'desktop', 1);
+    INSERT INTO orca_teams VALUES ('team', 'lead', 'active');
+    INSERT INTO orca_workers VALUES ('member', 'team', 'worker', NULL, NULL);`);
+  const owner: CurrentDbClientSnapshot = {
+    client: createDbClientForHandle({ db, drizzle: drizzle(db) }), userId: 'fixture-owner', clientEpoch: 1,
+  };
+  const runtime = { owner, turn: 1, permission: 1, plan: 1 };
+  const session = {
+    instanceId: 'fixture-worker', remoteHostId: null, agentDeviceId: null,
+    isTurnRunning: () => true, getTurnGeneration: () => runtime.turn,
+    get stablePermissionModeState() { return { mode: 'auto' as const, generation: runtime.permission }; },
+    get stablePlanModeState() { return { enabled: false, generation: runtime.plan }; },
+  };
+  const drain = vi.fn(async (_leadId: string) => {});
+  const reviewOrcaLead = createOrcaLeadReviewContext({
+    getOwner: () => runtime.owner,
+    getSession: id => id === 'worker' ? session : undefined,
+    drainLeadHistory: drain,
+  });
+  const prepare = launcher === 'desktop'
+    ? reviewOrcaLead(async request => request)
+    : createHostReviewContextResolver({ acceptedInput: () => null, reviewOrcaLead });
+  const reviewer = vi.fn(async (_request: AutoReviewRequest) => ({ verdict: 'allow' as const }));
+  const delegate: AutoReviewDelegate = Object.assign(reviewer, { prepareRequest: prepare });
+  const cache = new Map<string, ReturnType<typeof resolveAutoReviewDecision>>();
+  const review = (request: AutoReviewRequest) => withAutoReviewContext(request, delegate, prepared => {
+    const key = JSON.stringify(prepared);
+    const cached = cache.get(key);
+    if (cached) return cached;
+    const decision = resolveAutoReviewDecision(prepared, delegate);
+    cache.set(key, decision);
+    return decision;
+  });
+  const addLeadInput = (id: string, time: number, text: string, guest = false) => {
+    db.prepare(`INSERT INTO messages VALUES (?, ?, 'lead', 'user', ?, NULL, ?, ?, NULL)`).run(
+      id, id, text, JSON.stringify({ delivery: 'turn', autoReviewUserText: text,
+        ...(guest ? { sharedTaskAuthor: { memberId: 'fixture-guest' } } : {}) }), time,
+    );
+  };
+  const intent = { earlierUserMessages: ['Review the draft.'], currentUserMessage: 'Keep the assigned scope.' };
+  addLeadInput('initial', 2, 'Review the draft.');
+  const addGuest = () => addLeadInput('guest', 3, 'Read the summary.', true);
+  const request: AutoReviewRequest = {
+    sessionId: 'worker', agentKind: 'pi', model: 'fixture', userIntent: intent,
+    action: { kind: 'exec', command: 'npm test' }, workspaceRoots: ['/work'], platform: 'linux',
+  };
+  return { db, runtime, drain, prepare, reviewer, review, addLeadInput, addGuest, request, intent };
+}
+
+describe('local Orca Lead authorization', () => {
+  it.each(['pi', 'claude-code', 'codex'] as const)('rechecks cached %s decisions in Desktop and Host', async agentKind => {
+    for (const launcher of ['desktop', 'host'] as const) {
+      const fixture = leadReviewFixture(launcher);
+      const request = { ...fixture.request, agentKind };
+      expect((await fixture.review(request)).verdict).toBe('allow');
+      expect((await fixture.review(request)).verdict).toBe('allow');
+      expect(fixture.reviewer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userIntent: fixture.intent }));
+
+      fixture.drain.mockResolvedValueOnce(undefined).mockImplementationOnce(async () => { fixture.addGuest(); });
+      expect((await fixture.review(request)).verdict).toBe('block');
+      expect(fixture.reviewer).toHaveBeenCalledTimes(1);
+      expect((await fixture.review(request)).verdict).toBe('ask');
+      expect((await fixture.review({ ...request, action: { kind: 'file-write', path: '/work/report.txt' } })).verdict).toBe('ask');
+      expect((await fixture.review({ ...request, action: { kind: 'read', path: '/work/report.txt' } })).verdict).toBe('allow');
+      expect((await fixture.review({ ...request, action: { kind: 'file-write', path: undefined } })).verdict).toBe('block');
+
+      fixture.runtime.turn++;
+      fixture.addLeadInput('later', 4, 'Prepare another draft.');
+      const continued = appendAutoReviewUserIntent(request.userIntent, 'Continue the task.', {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_USER_INTENT]: 'Prepare another draft.',
+      });
+      const continuation = { ...request, userIntent: continued };
+      expect(await fixture.prepare(continuation)).toMatchObject({ userIntent: '', orcaLeadAuthorization: { revoked: true } });
+      expect((await fixture.review(continuation)).verdict).toBe('ask');
+      expect(fixture.reviewer).toHaveBeenCalledTimes(1);
+      expect(fixture.drain).toHaveBeenLastCalledWith('lead');
+    }
+  });
+
+  it('drains the Lead before the first verdict and does not revive a running Worker grant after rewind', async () => {
+    const fixture = leadReviewFixture();
+    fixture.drain.mockImplementationOnce(async () => { fixture.addGuest(); });
+    expect((await fixture.review(fixture.request)).verdict).toBe('ask');
+    fixture.db.prepare("UPDATE messages SET rewind_at=4 WHERE id='guest'").run();
+    expect((await fixture.review(fixture.request)).verdict).toBe('ask');
+    expect(fixture.reviewer).not.toHaveBeenCalled();
+  });
+
+  it('does not carry a previous grant into a continuation that crossed a guest boundary', async () => {
+    const fixture = leadReviewFixture();
+    const restored = restoreDelegatedAutoReviewIntent([{
+      clientId: 'guest', role: 'user', content: 'Read the summary.',
+      agentMeta: { sharedTaskAuthor: { memberId: 'fixture-guest' }, delivery: 'turn', autoReviewUserText: 'Read the summary.' },
+    }]);
+    const userIntent = appendAutoReviewUserIntent(fixture.request.userIntent, 'Continue the task.', {
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: true, [AUTO_REVIEW_USER_INTENT]: restored,
+    });
+    expect(userIntent).toBe(restored);
+    expect((await fixture.review({ ...fixture.request, userIntent })).verdict).toBe('ask');
+    expect(fixture.reviewer).not.toHaveBeenCalled();
+  });
+
+  it.each(['owner', 'team', 'turn', 'permission', 'plan'] as const)('discards a pending approval when %s changes', async change => {
+    const fixture = leadReviewFixture();
+    fixture.reviewer.mockImplementationOnce(async () => {
+      if (change === 'owner') fixture.runtime.owner = { ...fixture.runtime.owner, clientEpoch: 2 };
+      else if (change === 'team') fixture.db.prepare("UPDATE orca_teams SET status='completed'").run();
+      else fixture.runtime[change]++;
+      return { verdict: 'allow' };
+    });
+    expect((await fixture.review(fixture.request)).verdict).toBe('block');
+    expect(fixture.reviewer).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires current Lead history even when a decision was previously cached', async () => {
+    const fixture = leadReviewFixture();
+    expect((await fixture.review(fixture.request)).verdict).toBe('allow');
+    for (let at = 3; at < 404; at++) fixture.addLeadInput(`input-${at}`, at, 'Read another summary.');
+    expect((await fixture.review(fixture.request)).verdict).toBe('block');
+    expect(fixture.reviewer).toHaveBeenCalledTimes(1);
+  });
+});
 
 const state: { input: Provenance | null; ids: string[]; activeId: string | null; running: boolean } = { input: null, ids: [], activeId: null, running: true };
 type BySession<T> = (sessionId: string) => T;
@@ -38,6 +177,7 @@ let host: Resolve;
 let createHostReviewContextResolver: (options: {
   acceptedInput(sessionId: string): Provenance | null;
   orcaWorkerApproval?: OrcaWorkerApprovalContext;
+  reviewOrcaLead?: ReturnType<typeof createOrcaLeadReviewContext>;
 }) => Resolve;
 
 beforeAll(async () => {

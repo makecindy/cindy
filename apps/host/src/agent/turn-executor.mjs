@@ -1477,6 +1477,7 @@ export function createTurnExecutor(deps) {
     noteRecoveryRebuilt: id => recovery?.noteRebuilt(id),
     replay,
     async drainHistories() { await Promise.all([...histories.values()].map(history => history.drain())); },
+    drainHistory(id) { return histories.get(id)?.drain(); },
     resetWireNotes: id => wireNotes.reset(id),
     closeRuntime(id, expected) {
       if (expected === undefined) return closeRuntime(id);

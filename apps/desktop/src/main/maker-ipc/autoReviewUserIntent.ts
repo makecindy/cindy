@@ -1,4 +1,4 @@
-import { createAutoReviewIntentProjection, type AutoReviewHistoryMessage } from '@cindy/maker-shared/auto-review-intent';
+import { AUTO_REVIEW_LEAD_REVOKED, createAutoReviewIntentProjection, type AutoReviewHistoryMessage } from '@cindy/maker-shared/auto-review-intent';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT } from '@cindy/maker-core';
 import type { AutoReviewUserIntent, SendOptions, UserMessage } from '@cindy/maker-core';
 import { joinChatQuoteTextSegments, parseChatQuoteSegments } from '@cindy/maker-shared/chat-quotes';
@@ -13,17 +13,18 @@ export type AutoReviewHistory =
 const intentProjection = createAutoReviewIntentProjection();
 export async function restoreAutoReviewSteerIntent(
   content: string | ReadonlyArray<{ type: string; [key: string]: unknown }>,
-  options: SendOptions & { readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true },
+  options: SendOptions & { sharedTaskAuthor?: unknown },
   readHistory: () => Promise<AutoReviewHistory>,
 ): Promise<AutoReviewUserIntent | undefined> {
   options.signal?.throwIfAborted();
+  if (options.sharedTaskAuthor !== undefined) return '';
   if (options[AUTO_REVIEW_USER_INTENT] !== undefined) return options[AUTO_REVIEW_USER_INTENT];
   const context = options[MAIN_OWNED_SEND_CONTEXT];
   if (context && context.origin.kind !== 'desktop') return undefined;
   if (options[AUTO_REVIEW_DELEGATED_CONTINUATION]) {
     const history = await readHistory();
     options.signal?.throwIfAborted();
-    return restoreAutoReviewUserIntent(history);
+    return restoreDelegatedAutoReviewIntent(history);
   }
   const text = options[AUTO_REVIEW_SOURCE_CONTENT] ?? context?.rawChannelText;
   if (typeof text !== 'string') return undefined;
@@ -82,4 +83,12 @@ export function restoreAutoReviewUserIntent(
 ) {
   if (!('messages' in history)) return intentProjection.restore(history, current);
   return intentProjection.withOmission(intentProjection.restore(history.messages, current), !history.complete);
+}
+
+export function restoreDelegatedAutoReviewIntent(history: AutoReviewHistory): AutoReviewUserIntent {
+  const messages = 'messages' in history ? history.messages : history;
+  if (messages.some(intentProjection.isSharedGuest)) {
+    return { earlierUserMessages: [], currentUserMessage: '', [AUTO_REVIEW_LEAD_REVOKED]: true };
+  }
+  return restoreAutoReviewUserIntent(history);
 }
