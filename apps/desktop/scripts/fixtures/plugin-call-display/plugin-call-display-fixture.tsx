@@ -86,7 +86,7 @@ function HistoryHandoffSubject({ mode }: { mode: string }) {
       <span data-testid="stream-count">{tokens}</span>
     </div>
     {ready && <MessageStream key={generation} sessionId="plugin-history-fixture" workingDir=""
-      messages={messages} historyLoaded isSessionStreaming contentWidth={720} />}
+      messages={messages} historyLoaded isSessionStreaming isPlanTurnWorking={false} contentWidth={720} />}
   </div>;
 }
 function Subject({ mode }: { mode: string }) {
@@ -177,6 +177,7 @@ function Subject({ mode }: { mode: string }) {
         messages={messages}
         historyLoaded
         isSessionStreaming={!turnFinished}
+        isPlanTurnWorking={false}
         contentWidth={720}
       />
     </div>

@@ -197,7 +197,7 @@ function Subject({ done, longTitle, retry, artifactCase, refresh, disclosure, sw
         : unread ? [{ ...text('final_answer', '任务与 PR 的进展正在整理。', 'final_answer'), isStreaming: true }] : []),
     ]}
       botUnreadBoundaryAt={unread ? 1 : null}
-      assistantAvatar={<span data-testid="fixture-partner-avatar"><BotAvatar bot={{ id: "fixture", name: "Cindy", avatar: "cindy://avatar/preset/cindy" }} size="sm" /></span>} simplifiedBotConversation isSessionStreaming={!finished} contentWidth={720} />
+      assistantAvatar={<span data-testid="fixture-partner-avatar"><BotAvatar bot={{ id: "fixture", name: "Cindy", avatar: "cindy://avatar/preset/cindy" }} size="sm" /></span>} simplifiedBotConversation isSessionStreaming={!finished} isPlanTurnWorking={false} contentWidth={720} />
   </div>;
 }
 void mountPage({

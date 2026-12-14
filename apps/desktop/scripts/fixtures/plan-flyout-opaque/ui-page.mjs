@@ -32,6 +32,11 @@ export default {
     await trigger.waitFor();
     await trigger.click();
     await page.locator('[data-plan-flyout-positioner="composer"]').waitFor();
+    const dot = page.locator('[data-plan-step-active] [data-plan-step-light-dot]');
+    assert.equal(await dot.evaluate((element) => element.getAnimations().length), 0);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    assert.equal(await dot.evaluate((element) => element.getAnimations()[0]?.playState), 'running');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
 
     const colors = await page.evaluate(() => {
       const flyout = document.querySelector('[data-plan-flyout-positioner="composer"] > div');
