@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 // eslint-disable-next-line no-restricted-imports -- child-process pipe failures are isolated from Electron Main.
-import { parentPort } from 'node:worker_threads';
+import { parentPort, workerData } from 'node:worker_threads';
 
 import {
   formatWin32ProcessTableForAgentScan,
@@ -21,6 +21,15 @@ const workerPort = parentPort;
 
 let activeCancel: (() => void) | null = null;
 
+/**
+ * 调用方可用 `workerData.script` 注入别的只读 PowerShell（本机常驻清单用它扫
+ * 计划任务）。复用同一个 worker 文件是为了守住「PowerShell 管道不与 Electron
+ * main 同线程」这条既有边界，同时不必为每个扫描再登记一个构建入口；注入后
+ * scan 请求跳过进程表的原生探测，直接执行注入脚本。
+ */
+const injectedScript = (workerData as { script?: unknown } | null)?.script;
+const scanScript = typeof injectedScript === 'string' ? injectedScript : null;
+
 workerPort.on('message', (value: unknown) => {
   const messageType = (value as { type?: unknown } | null)?.type;
   if (messageType === 'cancel') {
@@ -39,6 +48,10 @@ workerPort.on('message', (value: unknown) => {
 
 function handleScanRequest(): void {
   activeCancel?.();
+  if (scanScript !== null) {
+    runPowerShellProcessTable();
+    return;
+  }
   const nativeRows = listWin32ProcessesNative({
     includeMemory: true,
     includeCommandLine: true,
@@ -59,7 +72,7 @@ function runPowerShellProcessTable(): void {
   try {
     child = spawn(
       'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_PROCESS_SCAN_SCRIPT],
+      ['-NoProfile', '-NonInteractive', '-Command', scanScript ?? WINDOWS_PROCESS_SCAN_SCRIPT],
       {
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
