@@ -1,4 +1,5 @@
 import { createOrcaTeamEnd } from '../orcaTeamEnd.js';
+import { workerArchiveFailure } from '../orcaRemoteWorkers.js';
 import { rememberOrcaSessionRole } from '../orcaMcpHydrationCache.js';
 import { admitTaskAction, captureTaskActionGuard } from '../taskActionAuthorization.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -134,8 +135,8 @@ describe('model Orca cleanup authority', () => {
   const disable = source.slice(source.indexOf('  async function clearLeadOrcaRoleState('), source.indexOf('  setSideChatArchiveCleanup('));
   function compile(bindings: Record<string, unknown>, text = `return ({${callbacks}});`) {
     const transpiled = ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-    const evaluate = new Function('createOrcaTeamEnd', 'rememberOrcaSessionRole', ...Object.keys(bindings), transpiled);
-    return evaluate(createOrcaTeamEnd, rememberOrcaSessionRole, ...Object.values(bindings));
+    const evaluate = new Function('createOrcaTeamEnd', 'rememberOrcaSessionRole', 'workerArchiveFailure', ...Object.keys(bindings), transpiled);
+    return evaluate(createOrcaTeamEnd, rememberOrcaSessionRole, workerArchiveFailure, ...Object.values(bindings));
   }
 
   const ordinaryRemotePorts = {
@@ -144,6 +145,18 @@ describe('model Orca cleanup authority', () => {
     retryOwnedArchive: async () => undefined,
     releaseEnded: async () => undefined,
   };
+
+  it.each(['DELIVERY_UNKNOWN', 'PERMISSION_DENIED'])('keeps %s from a remote Worker archive in the MCP result', async errorCode => {
+    const api = compile({
+      captureOrcaTaskAuthority: async () => ({ assertCurrent: async () => {} }),
+      orcaRemoteWorkers: {
+        ...ordinaryRemotePorts,
+        retryOwnedArchive: async () => { throw new Error(`[${errorCode}] remote archive detail`); },
+      },
+    });
+    await expect(api.archiveWorker({ callerLeadSessionId: 'lead', workerId: 'original' }))
+      .resolves.toMatchObject({ ok: false, errorCode, message: expect.stringContaining('remote archive detail') });
+  });
 
   it('leaves the team retryable when strict close fails after draining a Worker delivery', async () => {
     const events: string[] = [];

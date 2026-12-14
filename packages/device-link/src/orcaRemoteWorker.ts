@@ -243,7 +243,7 @@ export type OrcaRemoteWorkerWorktreeRequest =
 
 export type OrcaRemoteWorkerWorktreeResult = OrcaRemoteWorkerWorktreeIdentity & (
   | { state: 'missing' | 'archived' }
-  | { state: 'abandoned'; creationFailure?: string }
+  | { state: 'abandoned'; creationFailure?: string; retainedWorktreePath?: string | null }
   | { state: 'pending'; reason?: 'checkout-identity-unconfirmed' }
   | { state: 'ready'; worker: OrcaRemoteWorkerOpenResult; branch: string; generation: string }
 );

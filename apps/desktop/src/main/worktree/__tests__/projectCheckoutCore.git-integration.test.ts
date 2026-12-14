@@ -31,7 +31,7 @@ import { createPrecreatedCancellation } from '../precreatedCancellationCore';
 import { prepareProjectCheckout } from '../projectCheckoutCore';
 import { createWorktree, removeWorktreeForSession, restoreReservation } from '../WorktreeManager';
 import { configureWorktreeManagerPorts } from '../WorktreeManagerPorts';
-import { getForRead } from '../worktreeStore';
+import { getForRead, set as registerWorktree } from '../worktreeStore';
 import { readRecycleRecord } from '../recycleJournal';
 
 vi.mock('../liveSessionRefs', async (load) => ({
@@ -818,9 +818,9 @@ it.each(['archive', 'abandon'] as const)('preserves a directory substituted at t
     await fs.mkdir(meta.path);
     await fs.writeFile(path.join(meta.path, 'foreign.txt'), 'preserve replacement bytes');
     const refs = git(source.repo, 'for-each-ref', 'refs/cindy/worktree-recovery/');
-    await expect(receiver({ ...identity, action })).resolves.toEqual({
-      ...identity, state: 'pending', reason: 'checkout-identity-unconfirmed',
-    });
+    await expect(receiver({ ...identity, action })).resolves.toEqual(action === 'archive'
+      ? { ...identity, state: 'pending', reason: 'checkout-identity-unconfirmed' }
+      : { ...identity, state: 'abandoned', retainedWorktreePath: meta.path });
     expect(await fs.readdir(meta.path)).toEqual(['foreign.txt']);
     expect(await fs.readFile(path.join(meta.path, 'foreign.txt'), 'utf8')).toBe('preserve replacement bytes');
     expect(await fs.readFile(path.join(moved, 'project.txt'), 'utf8')).toBe('original');
@@ -829,12 +829,61 @@ it.each(['archive', 'abandon'] as const)('preserves a directory substituted at t
     expect(sqlite.prepare('SELECT status FROM sessions WHERE id=?').pluck().get(identity.sessionId))
       .toBe(action === 'archive' ? 'active' : undefined);
     if (action === 'abandon') {
-      await fs.rm(meta.path, { recursive: true });
-      await fs.rename(moved, meta.path);
-      await expect(receiver({ ...identity, action })).resolves.toEqual({ ...identity, state: 'abandoned' });
-      await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(receiver(request)).resolves.toEqual({ ...identity, state: 'abandoned', retainedWorktreePath: meta.path });
     }
   }, failStart);
+}, 30_000);
+
+it.each(['matching', 'mismatched', 'kept'] as const)('settles a %s precreated Worker checkout after losing its runtime', async registration => {
+  const source = await reserve();
+  const beforeStart = vi.fn(() => { throw new Error('Interrupted before session creation'); });
+  await withOwnedWorkerReceiver(async (receive, db, isRunning) => {
+    const identity = { sessionId: 'precreated-' + registration, workerId: 'worker', teamId: 'team', leadSessionId: 'lead' };
+    const open: OpenOwnedWorker = {
+      ...identity, action: 'open', agentKind: 'codex', permissionMode: 'auto', workingDir: source.repo,
+      title: 'Worker', lead: { leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'dev' },
+    };
+    await expect(receive(open)).rejects.toThrow('Interrupted before session creation');
+    const account = captureDesktopOwnedWorkerAccount();
+    const ledger = createOwnedWorkerLedger(account.file, account.check);
+    ledger.update(draft => {
+      const entry = draft.target[identity.sessionId]!;
+      delete entry.checkout;
+      entry.phase = 'archiving';
+      const [commonDir, ...stamps] = JSON.parse(entry.project!.gitStamp);
+      entry.project!.gitStamp = JSON.stringify([commonDir + path.sep, ...stamps]);
+    }, guard);
+    const prepared = getForRead(identity.sessionId)!;
+    await registerWorktree(identity.sessionId, {
+      ...prepared, backgroundCheckoutPending: true,
+      ...(registration === 'mismatched' ? { recoveryKey: 'unrelated-precreated-checkout' } : {}),
+    }, undefined, { syncDb: false });
+    await fs.writeFile(path.join(prepared.path, 'project.txt'), 'unsaved edit');
+    await fs.writeFile(path.join(prepared.path, 'untracked.txt'), 'untracked edit');
+    if (registration === 'kept') await fs.writeFile(path.join(prepared.path, '.worktree-keep'), '');
+    const receipt = await receive({ ...identity, action: 'archive' });
+    const journal = await readRecycleRecord(prepared.path, identity.sessionId);
+    if (registration === 'matching') {
+      expect(receipt).toEqual({ ...identity, state: 'archived' });
+      expect(journal).toMatchObject({ phase: 'removed', generation: prepared.generation, snapshot: { untracked: true } });
+      const snapshot = journal!.snapshot!.commit;
+      expect(git(source.repo, 'show', snapshot + ':project.txt')).toBe('unsaved edit');
+      expect(git(source.repo, 'show', snapshot + ':untracked.txt')).toBe('untracked edit');
+      await expect(fs.stat(prepared.path)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(getForRead(identity.sessionId)).toBeNull();
+    } else {
+      expect(receipt).toEqual({ ...identity, state: 'abandoned', retainedWorktreePath: prepared.path });
+      expect(await fs.readFile(path.join(prepared.path, 'project.txt'), 'utf8')).toBe('unsaved edit');
+      expect(await fs.readFile(path.join(prepared.path, 'untracked.txt'), 'utf8')).toBe('untracked edit');
+      expect(journal).toEqual(registration === 'kept' ? expect.objectContaining({ reason: 'keep-sentinel' }) : null);
+    }
+    await expect(receive(open)).resolves.toEqual(receipt);
+    await expect(receive({ ...identity, action: 'status' })).resolves.toEqual(receipt);
+    expect(beforeStart).toHaveBeenCalledOnce();
+    expect(isRunning()).toBe(false);
+    expect(db.prepare('SELECT count(*) FROM sessions').pluck().get()).toBe(0);
+    expect(await fs.readFile(path.join(source.repo, 'project.txt'), 'utf8')).toBe('original');
+  }, beforeStart);
 }, 30_000);
 
 it('protects a prepared Worker checkout when its ledger cannot be read', async () => {

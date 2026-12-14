@@ -10,11 +10,11 @@ import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntim
 import { invalidateSessionGetFlight } from '../localDb/ipc/sessionGetSingleFlight.js';
 import { parseOrcaRemoteLead, serializeOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
-import { createWorktree, discardPrecreatedWorktreeByRecoveryKey } from '../worktree/WorktreeManager.js';
+import { cancelPrecreatedWorktree, createWorktree } from '../worktree/WorktreeManager.js';
 import { getForRead } from '../worktree/worktreeStore.js';
 import { gitExec, withWorktreeGitAdmission } from '../worktree/gitExec.js';
 import { readOnlyGitExec } from '../worktree/readOnlyGit.js';
-import { validateWorktreeName } from '../worktree/nameGenerator.js';
+import { isManagedWorktreeBranchForName, validateWorktreeName } from '../worktree/nameGenerator.js';
 import { physicalWorktreeKey } from '../worktree/resourceLock.js';
 import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths.js';
 import { readRecycleRecord } from '../worktree/recycleJournal.js';
@@ -22,7 +22,7 @@ import type { ManagedRecycleOptions } from '../worktree/recycleMaintenanceCore.j
 import type { WorktreeMeta } from '../worktree/types.js';
 import { withWorktreeRestoreMutation } from '../worktree/restoreLock.js';
 import { resolveWorkerWorktreeSourceSelection, WorkerWorktreeSourceMissing } from './orcaWorkerWorktreeCore.js';
-import { createOwnedWorkerLedger, createOwnedWorkerReceiver, isOwnedWorkerRecoveryKey, ownedWorkerRecoveryKey, type OpenOwnedWorker, type OwnedWorkerCheckoutIdentity, type TargetOwnedWorker } from './orcaRemoteWorkerWorktreeCore.js';
+import { createOwnedWorkerLedger, createOwnedWorkerReceiver, isOwnedWorkerRecoveryKey, ownedWorkerRecoveryKey, ownedWorkerRetainedPath, type OpenOwnedWorker, type OwnedWorkerCheckoutIdentity, type TargetOwnedWorker } from './orcaRemoteWorkerWorktreeCore.js';
 import type { OpenedSessionRow } from '../localDb/sessionOpening.js';
 
 export function captureDesktopOwnedWorkerAccount(requireWriter = true) {
@@ -105,7 +105,7 @@ function matchesCheckoutIdentity(directory: string, identity: OwnedWorkerCheckou
   if (!identity) return false;
   try {
     return realpathSync(directory) === directory && directoryStamp(directory) === identity.directory &&
-      gitEntryStamp(directory) === identity.gitEntry && realpathSync(identity.commonDir) === identity.commonDir &&
+      gitEntryStamp(directory) === identity.gitEntry && path.resolve(realpathSync(identity.commonDir)) === path.resolve(identity.commonDir) &&
       directoryStamp(identity.commonDir) === identity.commonDirectory;
   } catch {
     return false;
@@ -114,7 +114,7 @@ function matchesCheckoutIdentity(directory: string, identity: OwnedWorkerCheckou
 
 function sameCheckoutIdentity(current: OwnedWorkerCheckoutIdentity | undefined, expected: OwnedWorkerCheckoutIdentity | undefined): boolean {
   return !!current && !!expected && current.directory === expected.directory && current.gitEntry === expected.gitEntry &&
-    current.commonDir === expected.commonDir && current.commonDirectory === expected.commonDirectory;
+    path.resolve(current.commonDir) === path.resolve(expected.commonDir) && current.commonDirectory === expected.commonDirectory;
 }
 
 class CheckoutIdentityUnconfirmed extends Error {
@@ -138,8 +138,8 @@ async function readCheckoutIdentity(meta: WorktreeMeta, expected: NonNullable<Ta
     const [root, common] = stdout.trimEnd().split(/\r?\n/);
     const [commonPath, commonStamp, gitMarker] = JSON.parse(expected.gitStamp);
     const actualCommon = realpathSync(common);
-    if (realpathSync(root) !== checkout || (!meta.multibox && actualCommon !== commonPath) ||
-        realpathSync(commonPath) !== commonPath || directoryStamp(commonPath) !== commonStamp ||
+    if (realpathSync(root) !== checkout || (!meta.multibox && path.resolve(actualCommon) !== path.resolve(commonPath)) ||
+        path.resolve(realpathSync(commonPath)) !== path.resolve(commonPath) || directoryStamp(commonPath) !== commonStamp ||
         directoryStamp(expected.baseRepo) !== expected.repoStamp || gitEntryStamp(expected.baseRepo) !== gitMarker) return null;
     const identity: OwnedWorkerCheckoutIdentity = {
       directory: directoryStamp(checkout),
@@ -227,6 +227,80 @@ export function createOwnedWorkerReceiverHandler(ports: {
         receipt.generation === entry.checkout.generation && receipt.meta.sessionId === entry.sessionId &&
         receipt.meta.ownerStamp?.dataOwnerId === account.id;
     };
+    async function settleUnclaimed(entry: TargetOwnedWorker) {
+      const unclaimed = async () => {
+        const row = await read(entry.sessionId);
+        write();
+        return !row && !ports.isRuntimeAlive(entry.sessionId);
+      };
+      const retained = async () => {
+        if (!(await unclaimed())) return 'pending' as const;
+        let registration: WorktreeMeta | null;
+        try {
+          registration = getForRead(entry.sessionId);
+        } catch {
+          registration = null;
+        }
+        write();
+        const location = entry.checkout?.path ?? (registration?.ownerStamp?.dataOwnerId === account.id
+          ? registration.quarantinePath ?? registration.path : undefined);
+        return { retainedWorktreePath: ownedWorkerRetainedPath(location) ?? null };
+      };
+      if (!(await unclaimed())) return 'pending' as const;
+      if (await removed(entry)) return await unclaimed() ? 'settled' as const : 'pending' as const;
+      let meta: WorktreeMeta | null;
+      try {
+        meta = metaFor(entry);
+      } catch {
+        return retained();
+      }
+      if (!meta) return entry.checkout ? retained() : 'settled' as const;
+      const project = entry.project;
+      if (!project || !meta.generation || meta.baseRepo !== project.baseRepo || meta.quarantinePath ||
+          !isManagedWorktreeBranchForName(meta.branch, meta.name)) return retained();
+      const generation = meta.generation;
+      const result = await cancelPrecreatedWorktree(entry.sessionId, {
+        recoveryKey: ownedWorkerRecoveryKey(entry.controllerId, entry),
+      }, {
+        ownerId: account.id, assertWriteAllowed: write, canRemove: unclaimed,
+        async recycle(current) {
+          if (current.generation !== generation || current.path !== meta.path || current.branch !== meta.branch) return false;
+          const materialized = await readCheckoutIdentity(current, project, write);
+          if (!materialized || (entry.checkout?.diskIdentity &&
+              !sameCheckoutIdentity(materialized.identity, entry.checkout.diskIdentity))) return false;
+          const branch = await readOnlyGitExec(['symbolic-ref', '--quiet', 'HEAD'], current.path).catch(() => null);
+          write();
+          if (branch?.stdout.trim() !== `refs/heads/${current.branch}`) return false;
+          let removalAdmitted = false;
+          const check = () => {
+            write();
+            const registration = metaFor(entry);
+            const directory = lstatSync(current.path, { bigint: true, throwIfNoEntry: false });
+            if ((registration && (registration.generation !== generation || registration.path !== current.path ||
+                registration.branch !== current.branch)) ||
+              (directory ? !registration || !matchesCheckoutIdentity(current.path, materialized.identity) : !removalAdmitted))
+              throw new CheckoutIdentityUnconfirmed();
+          };
+          check();
+          return withWorktreeGitAdmission(check, () => ports.recycle(current, {
+            async canRemove() {
+              const available = await unclaimed();
+              check();
+              if (available) removalAdmitted = true;
+              return available;
+            },
+            isSessionRuntimeAlive: ports.isRuntimeAlive,
+          }, check));
+        },
+      }).catch(error => {
+        if (error instanceof CheckoutIdentityUnconfirmed) return { status: 'preserved' as const };
+        throw error;
+      });
+      if (!(await unclaimed())) return 'pending' as const;
+      if (result.status === 'discarded' || result.status === 'absent') return 'settled' as const;
+      if (result.status === 'preserved' && 'reason' in result && result.reason === 'in-progress') return 'pending' as const;
+      return retained();
+    }
     const receiver = createOwnedWorkerReceiver({
       ledger: createOwnedWorkerLedger(account.file, account.check),
       assertAccess: access,
@@ -333,33 +407,28 @@ export function createOwnedWorkerReceiverHandler(ports: {
         if (!ports.runtimeIdentity(entry.sessionId)) throw new Error('[PRECONDITION_FAILED] Worker runtime did not start');
         return worker;
       },
-      async settle(entry, action) {
+      async settle(entry) {
         const row = await read(entry.sessionId);
         access();
+        if (!row) return settleUnclaimed(entry);
         const checkout = entry.checkout;
-        const completed = (!row || row.remoteLead === null || row.status !== 'active') && await removed(entry);
-        if (completed && (!row || row.remoteLead === null)) return 'settled';
+        const completed = (row.remoteLead === null || row.status !== 'active') && await removed(entry);
+        if (completed && row.remoteLead === null) return 'settled';
         let meta: WorktreeMeta | null;
         try { meta = completed ? null : metaFor(entry); }
         catch (error) {
           if (error instanceof CheckoutIdentityUnconfirmed) return 'identity-unconfirmed';
           throw error;
         }
-        if (!row && !meta && !checkout) return 'settled';
-        if (row && !linked(entry, row)) return 'pending';
+        if (!linked(entry, row)) return 'pending';
         if (!checkout || (!completed && (!meta || !checkout.diskIdentity || !entry.project))) return 'identity-unconfirmed';
 
         const checkRemoval = (allowMissing: boolean) => {
           access();
           const current = metaFor(entry);
           const original = lstatSync(checkout.path, { bigint: true, throwIfNoEntry: false });
-          const quarantine = !row && current?.quarantinePath;
-          const quarantined = quarantine && lstatSync(quarantine, { bigint: true, throwIfNoEntry: false });
-          if (original && quarantined) throw new CheckoutIdentityUnconfirmed();
-          const directory = original ? checkout.path : quarantined && quarantine;
-          if (directory) {
-            if (path.dirname(directory) !== path.dirname(checkout.path) ||
-                !matchesCheckoutIdentity(directory, checkout.diskIdentity)) throw new CheckoutIdentityUnconfirmed();
+          if (original) {
+            if (!current || !matchesCheckoutIdentity(checkout.path, checkout.diskIdentity)) throw new CheckoutIdentityUnconfirmed();
           } else if (!allowMissing) {
             throw new CheckoutIdentityUnconfirmed();
           }
@@ -367,27 +436,6 @@ export function createOwnedWorkerReceiverHandler(ports: {
         let removalAdmitted = false;
         const writable = () => checkRemoval(removalAdmitted);
         try {
-          if (!row) {
-            const materialized = await readCheckoutIdentity(meta!, entry.project!, access);
-            if (!sameCheckoutIdentity(materialized?.identity, checkout.diskIdentity)) return 'identity-unconfirmed';
-            if (action === 'archive' && entry.ready) return 'pending';
-            checkRemoval(false);
-            const result = await withWorktreeGitAdmission(writable, () => discardPrecreatedWorktreeByRecoveryKey(
-              entry.sessionId, ownedWorkerRecoveryKey(entry.controllerId, entry), {
-                ownerId: account.id, assertWriteAllowed: writable,
-                canRemove: async () => {
-                  const available = !(await read(entry.sessionId)) && !ports.isRuntimeAlive(entry.sessionId);
-                  checkRemoval(false);
-                  if (available) removalAdmitted = true;
-                  return available;
-                },
-              },
-            ));
-            access();
-            if (result.status === 'preserved') checkRemoval(false);
-            return result.status === 'absent' || result.status === 'discarded' ? 'settled' : 'pending';
-          }
-
           return await withWorktreeRestoreMutation(entry.sessionId, async () => {
             const alreadyRemoved = row.status !== 'active' && await removed(entry);
             if (!alreadyRemoved) {

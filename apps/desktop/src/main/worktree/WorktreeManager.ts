@@ -2713,7 +2713,7 @@ export type DiscardPrecreatedWorktreeResult =
 export async function cancelPrecreatedWorktree(
   sessionId: string,
   locator: { path?: string; recoveryKey?: string },
-  options: PrecreatedRemoveOptions,
+  options: PrecreatedRemoveOptions & { recycle?: (meta: WorktreeMeta) => Promise<boolean> },
 ): Promise<DiscardPrecreatedWorktreeResult> {
   const assertWrite = options.assertWriteAllowed;
   assertWrite?.();
@@ -2749,6 +2749,22 @@ export async function cancelPrecreatedWorktree(
       }
       assertWrite?.();
       worktreeManagerPorts().sealPrecreatedSessionCancellation(sessionId, options.ownerId);
+      if (meta && options.recycle) {
+        if (activeBackgroundCheckouts.has(sessionId) &&
+            !(await abortAndAwaitBackgroundCheckout(sessionId, meta.path, PRECREATED_CHECKOUT_WAIT_MS))) {
+          return { status: 'preserved', reason: 'in-progress' };
+        }
+        const current = readAfterWait(sessionId, options);
+        requirePrecreatedOwner(current, options);
+        if (!current) return { status: 'absent' };
+        if (current.generation !== meta.generation || current.recoveryKey !== meta.recoveryKey || current.path !== meta.path) {
+          return { status: 'path-mismatch' };
+        }
+        assertWrite?.();
+        return await options.recycle(current)
+          ? { status: 'discarded', branchDeleted: false }
+          : { status: 'preserved' };
+      }
       return meta
         ? discardPrecreatedWorktree(sessionId, meta.path, {
           ...options,

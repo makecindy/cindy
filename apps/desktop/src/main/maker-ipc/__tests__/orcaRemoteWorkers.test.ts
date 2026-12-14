@@ -43,6 +43,8 @@ import {
   createOrcaRemoteWorkers,
   invokeDeviceValue,
   isExecutionDeviceCandidate,
+  workerArchiveFailure,
+  type OrcaRemoteWorkersDeps,
 } from '../orcaRemoteWorkers.js';
 
 function device(overrides: Partial<DeviceLinkDeviceView>): DeviceLinkDeviceView {
@@ -2136,6 +2138,55 @@ describe('remote Worker-owned worktrees', () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it.each([undefined, '/execution/project/.cindy-worktrees/retained'])(
+    'releases an unattached name only after a matching terminal cleanup receipt (%s)',
+    async retainedWorktreePath => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-precreated-settlement-'));
+      try {
+        const ledger = createOwnedWorkerLedger(path.join(root, 'ledger.json'), () => {});
+        const cleanupReplies = [
+          fail('IPC_ERROR', '[PERMISSION_DENIED] Worker worktree access changed'),
+          fail('DEVICE_OFFLINE', 'device offline'),
+          fail('INVOKE_TIMEOUT', 'response lost'),
+          ok({ state: 'abandoned', workerId: 'unrelated-worker', retainedWorktreePath }),
+          ok({ state: 'abandoned', retainedWorktreePath }),
+        ];
+        const invoke = vi.fn<NonNullable<OrcaRemoteWorkersDeps['ownedWorktrees']>['invoke']>(
+          async (_device, request, preSend) => {
+            preSend();
+            if (request.action === 'abandon') {
+              const reply = cleanupReplies.shift()!;
+              return reply.ok ? ok({ ...request, ...reply.result as object }) : reply;
+            }
+            if (request.workerId === openInput.workerId) return ok({ ...request, state: 'pending' });
+            return ok({ ...request, state: 'ready', branch: 'cindy/owned', generation: 'new',
+              worker: { sessionId: request.sessionId, agentKind: 'codex', model: 'test-model', workingDir: '/checkout' } });
+          },
+        );
+        const { workers } = setup({
+          handle: (_device, channel) => channel === 'maker:orca:remote-worker:caps' ? ok({ version: 1, ownedWorktree: 1 }) : undefined,
+          ownedWorktrees: { ledger: () => ledger, captureWrite: () => () => {}, withLeadLock: withSendToSessionLock, invoke },
+        });
+        const request = { ...openInput, workingDir: '/explicit-project', worktree: {} };
+        await expect(workers.openRemoteWorker(request)).resolves.toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+        for (const errorCode of ['PERMISSION_DENIED', 'DELIVERY_UNKNOWN', 'DELIVERY_UNKNOWN', 'DELIVERY_UNKNOWN']) {
+          await expect(workers.retryOwnedArchive(request.leadSessionId, request.workerId, async () => {}).catch(workerArchiveFailure))
+            .resolves.toMatchObject({ ok: false, errorCode });
+          await expect(workers.findPendingOwnedWorker(request)).rejects.toThrow(request.workerId);
+        }
+        await expect(workers.retryOwnedArchive(request.leadSessionId, request.workerId, async () => {}))
+          .resolves.toEqual({ ok: true, workerId: request.workerId, retainedWorktreePath });
+        expect(invoke.mock.calls.slice(1).map(([, request]) => [request.action, request.workerId]))
+          .toEqual(Array.from({ length: 5 }, () => ['abandon', request.workerId]));
+        expect(store.addRemoteWorker).not.toHaveBeenCalled();
+        await expect(workers.findPendingOwnedWorker(request)).resolves.toBeUndefined();
+        await expect(workers.openRemoteWorker({ ...request, workerId: 'same-label-new-id' })).resolves.toMatchObject({ ok: true });
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('reattaches a DB-committed Worker even when the target is no longer ready', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-reattach-'));

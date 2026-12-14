@@ -44,6 +44,7 @@ export type TargetOwnedWorker = TargetLink & {
   checkout?: OwnedWorkerCheckout;
   ready?: Ready;
   creationFailure?: string;
+  retainedWorktreePath?: string | null;
   phase: 'opening' | 'ready' | 'archiving' | 'archived' | 'abandoned';
 };
 
@@ -53,6 +54,7 @@ export type LeadOwnedWorker = OrcaRemoteWorkerWorktreeIdentity & {
   label: string;
   signature: string;
   ready?: Ready;
+  retainedWorktreePath?: string | null;
   phase: 'opening' | 'attached' | 'archiving' | 'archived';
 };
 
@@ -142,6 +144,11 @@ export function readOwnedWorkerCreationFailure(raw: unknown, expected: OrcaRemot
     !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(reason) ? reason : undefined;
 }
 
+export function ownedWorkerRetainedPath(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() && value.length <= 32767 &&
+    !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value) ? value : undefined;
+}
+
 export function parseOwnedWorkerReady(raw: unknown, expected: OrcaRemoteWorkerWorktreeIdentity): Ready | null {
   if (!isOwnedWorkerReply(raw, expected) || raw.state !== 'ready' || !record(raw.worker)) return null;
   const { branch, generation, worker } = raw;
@@ -161,7 +168,8 @@ interface TargetWorktreePorts {
   inspect(entry: TargetOwnedWorker): Promise<'none' | 'checkout' | 'bound' | 'unavailable' | 'terminal' | 'changed'>;
   create(entry: TargetOwnedWorker, project: OwnedWorkerProject, check: () => void): Promise<OwnedWorkerCheckout | CreationFailure>;
   start(entry: TargetOwnedWorker, request: OpenOwnedWorker, check: () => void): Promise<OrcaRemoteWorkerOpenResult>;
-  settle(entry: TargetOwnedWorker, action: 'archive' | 'abandon', check: () => void): Promise<'settled' | 'pending' | 'identity-unconfirmed'>;
+  settle(entry: TargetOwnedWorker, action: 'archive' | 'abandon', check: () => void):
+    Promise<'settled' | 'pending' | 'identity-unconfirmed' | { retainedWorktreePath: string | null }>;
 }
 
 function changed(): never {
@@ -182,7 +190,8 @@ export function createOwnedWorkerReceiver(ports: TargetWorktreePorts) {
       if (entry && (!sameOwnedWorker(entry, identity) || entry.controllerId !== controllerId)) changed();
       if (entry?.phase === 'archived') return { ...replyIdentity, state: 'archived' };
       if (entry?.phase === 'abandoned') return { ...replyIdentity, state: 'abandoned',
-        ...(entry.creationFailure ? { creationFailure: entry.creationFailure } : {}) };
+        ...(entry.creationFailure ? { creationFailure: entry.creationFailure } : {}),
+        ...(entry.retainedWorktreePath === undefined ? {} : { retainedWorktreePath: entry.retainedWorktreePath }) };
       const inspection = entry && (request.action === 'archive' || request.action === 'abandon')
         ? undefined
         : await ports.inspect(entry ?? { ...identity, phase: 'opening' });
@@ -238,6 +247,11 @@ export function createOwnedWorkerReceiver(ports: TargetWorktreePorts) {
         const settling: TargetOwnedWorker = { ...(entry ?? identity), phase: 'archiving' };
         ports.ledger.update(draft => { draft.target[identity.sessionId] = settling; }, check);
         const result = await ports.settle(settling, request.action, check);
+        if (typeof result === 'object') {
+          check();
+          ports.ledger.update(draft => { draft.target[identity.sessionId] = { ...settling, ...result, phase: 'abandoned' }; }, check);
+          return { ...replyIdentity, ...result, state: 'abandoned' };
+        }
         if (result !== 'settled') return { ...replyIdentity, state: 'pending',
           ...(result === 'identity-unconfirmed' ? { reason: 'checkout-identity-unconfirmed' as const } : {}) };
         check();
