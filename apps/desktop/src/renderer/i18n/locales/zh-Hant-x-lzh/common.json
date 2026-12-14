@@ -1542,6 +1542,7 @@
     "REMOTE_PROVIDER_UNSUPPORTED": "此供方不支援 SSH 遠端會話，請易來源",
     "REMOTE_NATIVE_OAUTH_UNAVAILABLE": "遠端差事不可用 Claude 訂閱，請擇閘道器或 API Key 模型",
     "DEVICE_LINK_DEVICE_UNRESPONSIVE": "目標裝置暫無回應，或網路遲滯，或裝置繁忙。Cindy 自當續察，待連線復通而後再試",
+    "DB_SCAN_TIMEOUT": "檢庫逾時，請稍後再試。",
     "INTERNAL": "操作未成，請稍後再試。",
     "SSH_CONFIG_CONCURRENT_MODIFICATION": "SSH 設定已於磁碟上變更，請重載而後再試。",
     "SSH_CONFIG_RELOAD_REQUIRED": "SSH 設定已存，然 Cindy 重整未成。請重載 SSH 設定。",
@@ -3665,7 +3666,13 @@
           "recordingFailed": "未能始錄快捷鍵：{{error}}",
           "listenerUnavailable": "未能啟快捷鍵監聽器，請重啟 Cindy 後再試",
           "pendingInputMonitoring": "快捷鍵已存，授監聽權柄後生效"
-        }
+        },
+        "waylandPortalUnavailable": "當前 Wayland 桌面未具系統全域快捷鍵介面（GlobalShortcuts），未能註全域語音快捷鍵。可於登入時易為 X11（Xorg），或改用應用內之語音輸入鈕。",
+        "waylandPortalAvailable": "借系統全域快捷鍵介面（GlobalShortcuts）按住而言。於 Wayland 下，所識之文將錄於剪貼簿，請按 Ctrl+V 貼上。",
+        "waylandPortalAppIdRequired": "系統未能識 Cindy，未能借 GlobalShortcuts 註全域語音快捷鍵。請自桌面應用選單啟安裝版 Cindy，或改用應用內之語音輸入鈕。",
+        "waylandPortalHelperDependencyMissing": "Wayland 下全域語音快捷鍵須賴 PyGObject，今系統未備。請裝畢重啟 Cindy（Ubuntu/Debian：sudo apt install python3-gi；Arch：sudo pacman -S python-gobject；Fedora：sudo dnf install python3-gobject），或改用應用內之語音輸入鈕。",
+        "waylandPortalBound": "已繫",
+        "waylandPortalHyprlandHint": "已於 Hyprland 登全域快捷鍵，請於 Hyprland 配置中繫鍵於 {{shortcutId}}。例：{{legacyBind}}；Hyprland 0.56 Lua：{{luaBind}}。"
       },
       "permissions": {
         "granted": "已授",
@@ -4870,6 +4877,12 @@
           "noPricing": "此路由無報價資料",
           "perMtok": "/ 百萬 tokens",
           "discount": "折扣",
+          "reasoningToggle": "自識 · 啟閉思考",
+          "reasoningManual": "自定 · {{levels}}",
+          "reasoningOmit": "不指定",
+          "reasoningUnknownHint": "未明其等。知其可用，乃可自定。",
+          "reasoningManualHint": "惟施於此模型，視服務所能而定。",
+          "reasoningOmitHint": "從服務之初設，不傳思之深淺。",
           "defaultEffort": "預設思之深淺",
           "defaultEffortHint": "新差事選此模型時之初檔，差事中仍可臨時調之。",
           "contextLimit": "上下文上限",
@@ -9776,7 +9789,10 @@
       "resetAllConfirm": {
         "heading": "盡復常例捷徑乎？",
         "message": "此舉將還原已自定之 {{count}} 項捷徑，悉復初設。"
-      }
+      },
+      "waylandPortalConfigure": "設定系統快捷鍵",
+      "waylandUnsupportedBadge": "暫不支援",
+      "waylandScreenshotUnavailable": "Wayland 暫不支援框選截圖，可於登入時選 X11（Xorg）。"
     },
     "ghosts": {
       "title": "法器",
@@ -11022,9 +11038,6 @@
         "cancel": "取消",
         "action": "寫評語",
         "distribution": "評分分布",
-        "open": "評法器",
-        "collapse": "收評",
-        "choosePlugin": "擇所評法器",
         "loading": "正讀評…",
         "loadFailed": "未能讀取或存評。",
         "notInstalled": "裝此法器即可評。",
@@ -18323,7 +18336,9 @@
       "inputFailed": "輸入未成",
       "transcriptKept": "所識之文已存",
       "permissionRequired": "需授權",
-      "error": "聲入未成"
+      "error": "聲入未成",
+      "copiedToClipboard": "已錄於剪貼簿",
+      "clipboardUnconfirmed": "請手自錄之"
     },
     "hint": "再按快捷鍵以輸入",
     "placeholder": "洗耳恭聽…",
@@ -18334,7 +18349,9 @@
       "unconfirmed": "未能確知是否已自動輸入。君可錄其文，再手自輸入。",
       "permission": "須開輔助使用權柄，方能將聲文自動輸入此應用。授權後可再試。",
       "appNotAllowed": "{{app}} 未獲准控制此應用，未能自動輸入。可於「System & App Protection Override」為 {{app}} 添此應用，或複製文字後手動貼上。",
-      "failed": "未能自動輸入。君可錄其文，再手自輸入。"
+      "failed": "未能自動輸入。君可錄其文，再手自輸入。",
+      "copiedToClipboard": "請按 Ctrl+V 貼上於當前應用。",
+      "clipboardUnconfirmed": "未能確知系統剪貼簿是否已新。請點複製鈕手自錄而貼之。"
     },
     "permissionPrompts": {
       "microphone": {
@@ -21607,6 +21624,8 @@
       "infoGit": "僅清已合或已推且無改動之閒置副本，不動未歸檔或有本機改動之差事。",
       "infoMacOsNote": "macOS APFS 共享區塊下所占為上限之估。",
       "loadingTip": "方稽 worktree 所占…",
+      "notMeasured": "未計",
+      "lastMeasured": "前次計於 {{time}}",
       "diskLowSummary": "磁碟餘 {{free}}（{{percent}}%）",
       "shortDirty": "有 {{count}} 處未錄改易",
       "shortUnpushed": "有 {{count}} 錄未傳遠端",
