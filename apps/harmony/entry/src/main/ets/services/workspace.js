@@ -1575,7 +1575,8 @@ export class Workspace {
       const touchedRuntimePref = !!(payload.patch && ['model', 'agentKind', 'providerId', 'agentDeviceId', 'effort', 'fastMode'].some(k => k in payload.patch));
       const touchedPolicyPref = !!(payload.patch && ('permissionMode' in payload.patch || 'planModeEnabled' in payload.patch));
       if (hasIntentPatch) this.intentTick = (this.intentTick || 0) + 1;
-      if (hasIntentPatch || touchedRuntimePref || touchedPolicyPref) this.prefTick = (this.prefTick || 0) + 1;
+      if (hasIntentPatch || touchedRuntimePref) this.prefTick = (this.prefTick || 0) + 1;
+      if (touchedPolicyPref) this.policyTick = (this.policyTick || 0) + 1;
       if (hasIntentPatch) {
         this.switchIntent = pendingIntentOrNull(payload.patch.agentSwitchIntent);
       }
@@ -2585,6 +2586,7 @@ export class Workspace {
       throw new Error(reply.error || feedbackText('action_unavailable'));
     }
     const readTick = this.prefTick || 0;
+    const readPolicyTick = this.policyTick || 0;
     const [row, liveIntent] = await Promise.all([
       this.invoke('local-db:sessions:get', [task], v),
       this.readSessionAgentSwitchIntent(task, v),
@@ -2592,14 +2594,20 @@ export class Workspace {
     this.guard(v);
     if (row?.id === task && this.state.task === task) {
       if (readTick !== (this.prefTick || 0)) return reply;
-      this.taskRow = row;
+      const policyChanged = readPolicyTick !== (this.policyTick || 0);
+      const prevRow = this.taskRow;
+      const nextRow = policyChanged && prevRow
+        ? { ...row, permissionMode: prevRow.permissionMode, planModeEnabled: prevRow.planModeEnabled }
+        : row;
+      this.taskRow = nextRow;
       this.prefTick = readTick + 1;
-      const intent = liveIntent !== undefined ? liveIntent : pendingIntentOrNull(row.agentSwitchIntent);
+      const permission = policyChanged ? this.state.permission : (nextRow.permissionMode || this.state.permission);
+      const intent = liveIntent !== undefined ? liveIntent : pendingIntentOrNull(nextRow.agentSwitchIntent);
       if (intent) {
         this.switchIntent = intent;
         this.show({
-          ...preferenceState(row, intent),
-          permission: row.permissionMode || this.state.permission,
+          ...preferenceState(nextRow, intent),
+          permission,
           canEditHistory: false,
         });
       } else if (liveIntent === undefined && reply?.deferred) {
@@ -2618,15 +2626,15 @@ export class Workspace {
           agentDeviceId: targetDevice,
           effort: effort || '',
           fastMode: fastMode || false,
-          permission: row.permissionMode || this.state.permission,
+          permission,
           canEditHistory: false,
         });
       } else {
         this.switchIntent = null;
         this.show({
-          ...preferenceState(row, null),
-          permission: row.permissionMode || this.state.permission,
-          canEditHistory: !!row.workingDir && !row.agentDeviceId,
+          ...preferenceState(nextRow, null),
+          permission,
+          canEditHistory: !!nextRow.workingDir && !nextRow.agentDeviceId,
         });
       }
     } else if (readTick === (this.prefTick || 0)) {
@@ -2644,22 +2652,29 @@ export class Workspace {
 
   async readTaskPreferences(task, v) {
     const readTick = this.prefTick || 0;
+    const readPolicyTick = this.policyTick || 0;
     const [row, liveIntent] = await Promise.all([
       this.invoke('local-db:sessions:get', [task], v),
       this.readSessionAgentSwitchIntent(task, v),
     ]);
     if (row?.id !== task || this.state.task !== task) throw feedbackError('action_unavailable');
     if (readTick !== (this.prefTick || 0)) return this.taskRow || row;
-    this.taskRow = row;
+    const policyChanged = readPolicyTick !== (this.policyTick || 0);
+    const prevRow = this.taskRow;
+    const nextRow = policyChanged && prevRow
+      ? { ...row, permissionMode: prevRow.permissionMode, planModeEnabled: prevRow.planModeEnabled }
+      : row;
+    this.taskRow = nextRow;
     this.prefTick = readTick + 1;
-    const intent = liveIntent !== undefined ? liveIntent : pendingIntentOrNull(row.agentSwitchIntent);
+    const permission = policyChanged ? this.state.permission : (nextRow.permissionMode || '');
+    const intent = liveIntent !== undefined ? liveIntent : pendingIntentOrNull(nextRow.agentSwitchIntent);
     this.switchIntent = intent;
     this.show({
-      ...preferenceState(row, intent),
-      permission: row.permissionMode || '',
-      canEditHistory: !!row.workingDir && !row.agentDeviceId && !intent,
+      ...preferenceState(nextRow, intent),
+      permission,
+      canEditHistory: !!nextRow.workingDir && !nextRow.agentDeviceId && !intent,
     });
-    return row;
+    return nextRow;
   }
 
   async applyPreference(kind, value) {
@@ -3147,11 +3162,12 @@ export class Workspace {
     }
     for (let attempt = 0; attempt < 2; attempt++) {
       const readTick = this.prefTick || 0;
+      const readPolicyTick = this.policyTick || 0;
       const [row, liveIntent] = await Promise.all([
         this.invoke('local-db:sessions:get', [task], version),
         this.readSessionAgentSwitchIntent(task, version),
       ]);
-      if (readTick === (this.prefTick || 0)) {
+      if (readTick === (this.prefTick || 0) && readPolicyTick === (this.policyTick || 0)) {
         this.validateSendSession(task, row, liveIntent);
         return row;
       }

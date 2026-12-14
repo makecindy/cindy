@@ -6054,6 +6054,23 @@ test('deferred pendingUntilSend model updates reconcile via maker:get-session-ag
   assert.equal(app.state.permission, 'plan');
   app.invoke = origInvoke;
 
+  session = { ...session, model: 'gpt-hidden', permissionMode: 'ask', planModeEnabled: false };
+  liveIntent = null;
+  await app.openTask('sess-def');
+  const policySnap = await app.loadModelPicker();
+  const policyVisibleOpt = policySnap.options.find(o => o.provider === 'openai' && o.model === 'gpt-visible');
+  let releasePolicyRead;
+  holdSessionGet = new Promise(resolve => { releasePolicyRead = resolve; });
+  const applyWithPolicyPush = app.applyPreference('model', policyVisibleOpt.id);
+  await pause(0);
+  app.push('local-db:sessions:patched', { patch: { permissionMode: 'plan', planModeEnabled: true } });
+  releasePolicyRead();
+  await applyWithPolicyPush;
+  assert.equal(app.state.model, 'gpt-visible');
+  assert.equal(app.state.permission, 'plan');
+  assert.equal(app.state.planEnabled, true);
+  assert.equal(app.taskRow.permissionMode, 'plan');
+
   intentError = Object.assign(new Error('transient timeout'), { code: 'INTERNAL_ERROR' });
   await app.openTask('sess-def');
   assert.equal(app.ready, true);
@@ -6342,4 +6359,30 @@ test('switching back from a remote execution host sends explicit agentDeviceId n
   await app.loadModelPicker();
   await app.applyPreference('model', localClaude.id);
   assert.equal(switches.at(-1).length, 6);
+
+  session = { ...session, agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4', agentDeviceId: '', permissionMode: 'ask', planModeEnabled: false };
+  liveIntent = null;
+  app.taskRow = { ...session };
+  app.show({ device: 'host-a', agent: 'codex', provider: 'openai', model: 'gpt-5.4', agentDeviceId: '', permission: 'ask', planEnabled: false, modelGroupId: '', modelGroupName: '' });
+  await app.loadModelPicker();
+  let releaseSwitchPolicyRead;
+  const origSwitchInvoke = app.invoke;
+  app.invoke = async (channel, args) => {
+    if (channel === 'maker:get-session-agent-switch-intent') {
+      await new Promise(resolve => { releaseSwitchPolicyRead = resolve; });
+      return liveIntent ? { ...liveIntent } : null;
+    }
+    return origSwitchInvoke(channel, args);
+  };
+  const switchWithPolicyPush = app.applyPreference('model', localClaude.id);
+  await pause(0);
+  app.push('local-db:sessions:patched', { patch: { permissionMode: 'plan', planModeEnabled: true } });
+  releaseSwitchPolicyRead();
+  await switchWithPolicyPush;
+  app.invoke = origSwitchInvoke;
+  assert.equal(app.state.agent, 'claude-code');
+  assert.equal(app.state.model, 'claude-sonnet-4-6');
+  assert.equal(app.state.permission, 'plan');
+  assert.equal(app.state.planEnabled, true);
+  assert.equal(app.taskRow.permissionMode, 'plan');
 });
