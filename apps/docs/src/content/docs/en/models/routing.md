@@ -12,8 +12,8 @@ sources:
   - "apps/desktop/src/renderer/components/new-chat/UnifiedModelPanel.tsx"
   - "apps/desktop/src/main/model-groups/pick.ts"
   - "apps/desktop/src/main/model-groups/recoveryPick.ts"
-verified: 2026-12-14
-verifiedRevision: f2b177edeed2e567b2ee33b9e22c347b91dd876b
+verified: 2026-12-12
+verifiedRevision: 620b64091ea97da18c735c40570cb16ff18c7522
 ---
 
 Connect your providers in Settings and confirm at least one model is available on each connection.
