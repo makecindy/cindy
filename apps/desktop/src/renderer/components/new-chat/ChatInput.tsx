@@ -1388,6 +1388,7 @@ export function ChatInput({
   const inlineSkillFromRef = useRef<number | null>(null);
   slashBuddyNameRef.current = buddy?.name;
   const composerTriggerSnapshotOf = (ed: Editor): TriggerState => {
+    if (isRestoringRef.current) inlineSkillFromRef.current = null;
     const typed = detectTrigger(ed.state, slashBuddyNameRef.current, inlineSkillFromRef.current);
     if (typed.kind !== 'slash' || !typed.inlineSkill) inlineSkillFromRef.current = null;
     if (typed.kind !== 'none') return typed;
@@ -2780,8 +2781,11 @@ export function ChatInput({
   const installedGhosts = useInstalledGhosts(deviceLinkDeviceId === null);
   const installedGhostsRef = useRef(installedGhosts);
   installedGhostsRef.current = installedGhosts;
+  const inlineSkillFrom = editorStorageKeyRef.current === storageKey && isDataOwnerGenerationCurrent(editorDataOwnerRef.current)
+    ? inlineSkillFromRef.current
+    : null;
   const trigger: TriggerState = editor
-    ? detectTrigger(editor.state, buddy?.name, inlineSkillFromRef.current)
+    ? detectTrigger(editor.state, buddy?.name, inlineSkillFrom)
     : NONE_TRIGGER;
   const inlineSkill = trigger.kind === 'slash' && trigger.inlineSkill === true;
   const pluginCompletionKey = !inlineSkill && pluginUiCandidates.completion.length && trigger.kind !== 'none' &&
@@ -3678,6 +3682,9 @@ export function ChatInput({
     const dataOwnerAtTransition = getDataOwnerGeneration();
     latestStorageKeyRef.current = storageKey;
     const prevEditorKey = editorStorageKeyRef.current;
+    if (prevEditorKey !== storageKey || !isDataOwnerGenerationCurrent(editorDataOwnerRef.current)) {
+      inlineSkillFromRef.current = null;
+    }
     const storageKeyFocusAnchor = document.activeElement;
     if (prevEditorKey === storageKey) {
       storageKeyTransitionRecoveryRef.current = null;
@@ -4549,9 +4556,9 @@ export function ChatInput({
   }, [effectiveAt?.activation, effectiveAt?.from, runAtScan, workingDir]);
 
   const [slashFocus, setSlashFocus] = useState(0);
-  const [inlineFocus, setInlineFocus] = useState<{ command: UnifiedCommand; keyboard: boolean } | null>(null);
+  const [inlineFocus, setInlineFocus] = useState<{ name: string; keyboard: boolean } | null>(null);
   const focusedSlashIndex = inlineSkill
-    ? inlineFocus ? filteredCommands.indexOf(inlineFocus.command) : -1
+    ? inlineFocus ? filteredCommands.findIndex(command => command.name === inlineFocus.name) : -1
     : slashFocus;
   const inlineFrom = inlineSkill ? trigger.from : null;
   const inlineQuery = inlineSkill ? trigger.query : null;
@@ -4672,12 +4679,20 @@ export function ChatInput({
       }
       const start = focusedSlashIndex < 0 && delta === -1 ? 0 : focusedSlashIndex;
       const command = filteredCommands[nextAvailableSlashCommandIndex(filteredCommands, start, delta)];
-      if (command) setInlineFocus({ command, keyboard: true });
+      if (command) setInlineFocus({ name: command.name, keyboard: true });
     };
     panelBridgeRef.current = {
       captureKey: (e) => {
+        const key = resolveComposerSuggestionKey(e);
+        if (
+          key === 'Enter' && inlineSkill && inlineFocus?.keyboard &&
+          focusedSlashIndex < 0 && suppressedSlashAt !== trigger.from
+        ) {
+          setInlineFocus(null);
+          return true;
+        }
         if (!slashOpen && !atOpen) return false;
-        switch (resolveComposerSuggestionKey(e)) {
+        switch (key) {
           case 'ArrowDown':
             if (slashOpen && filteredCommands.length > 0) {
               moveSlashFocus(1);
@@ -4701,7 +4716,7 @@ export function ChatInput({
           case 'Enter':
           case 'Tab':
             if (slashOpen) {
-              if (inlineSkill && e.key === 'Enter' && (focusedSlashIndex < 0 || !inlineFocus?.keyboard)) return false;
+              if (inlineSkill && e.key === 'Enter' && !inlineFocus?.keyboard) return false;
               const focusedCommand = filteredCommands[
                 focusedSlashIndex < 0 ? firstAvailableSlashCommandIndex(filteredCommands) : focusedSlashIndex
               ];
@@ -4710,7 +4725,8 @@ export function ChatInput({
                 return true;
               }
               if (isSlashCommandUnavailable(focusedCommand)) {
-                setSlashFocus(firstAvailableSlashCommandIndex(filteredCommands));
+                if (inlineSkill) moveSlashFocus(1);
+                else setSlashFocus(firstAvailableSlashCommandIndex(filteredCommands));
                 if (!hasAvailableSlashCommand(filteredCommands) && trigger.kind === 'slash') {
                   setSuppressedSlashAt(trigger.from);
                 }
@@ -9479,7 +9495,10 @@ export function ChatInput({
               buddy={slashPaletteBuddy}
               focusedIndex={focusedSlashIndex}
               onFocusedIndexChange={inlineSkill
-                ? index => setInlineFocus({ command: filteredCommands[index], keyboard: false })
+                ? index => {
+                    const command = filteredCommands[index];
+                    if (command) setInlineFocus({ name: command.name, keyboard: false });
+                  }
                 : setSlashFocus}
               onSelect={(cmd) => insertSlashCommand(cmd)}
               allowProjectSkillDetails={!!sessionId}
