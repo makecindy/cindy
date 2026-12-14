@@ -878,7 +878,7 @@ export class McpAppsHost {
         const scopedTransport: Transport = {
           async start() {},
           send: async (message) => {
-            if (!isCurrentDocument() || owner !== this.deps.owner()) return;
+            if (!isCurrentDocument()) return;
             if (!view.initialized && 'method' in message && message.method === 'ui/notifications/host-context-changed') return;
             if ('id' in message && message.id === initializeId && 'result' in message && restored) {
               const result = message.result as Record<string, unknown>;
