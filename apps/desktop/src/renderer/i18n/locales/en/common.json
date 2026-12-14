@@ -27637,6 +27637,7 @@
       "quotaOf": "Quota: {{name}}",
       "managedBy": "Managed by “{{name}}”",
       "detach": "Detach",
+      "bindingUnconfirmed": "Couldn’t confirm smart routing. Check the model in this session.",
       "detached": "Detached from smart routing. Keeping the current model.",
       "autoTab": "Smart models",
       "routeDefault": "Route default",

@@ -27973,6 +27973,7 @@
       "quotaOf": "Quota : {{name}}",
       "managedBy": "Géré par « {{name}} »",
       "detach": "Détacher",
+      "bindingUnconfirmed": "Impossible de confirmer le routage intelligent. Vérifiez le modèle dans cette tâche.",
       "detached": "Détaché du routage intelligent. Le modèle actuel est conservé.",
       "autoTab": "Modèles intelligents",
       "routeDefault": "Défaut de route",

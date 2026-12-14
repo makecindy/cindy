@@ -248,6 +248,7 @@ type MakerSendOptions = {
     expectedInputGeneration?: unknown;
     autoResume?: unknown;
     automaticReplaySourceClientId?: string;
+    handoffRetryClientId?: string;
     autoResumeInfo?: unknown;
     recoveryCheckpoint?: unknown;
     origin?: unknown;
@@ -1747,7 +1748,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const fullPendingHandoff = !isPureControlSlashCommand(normalized as HandoffWireMessage)
         ? (await deps.peekPendingHandoff?.(
             sessionId,
-            requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId ?? requestedSendOpts.retryUserClientId,
+            requestedSendOpts.persistUserMessage?.handoffRetryClientId
+              ?? requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId ?? requestedSendOpts.retryUserClientId,
           )) ?? null
         : null;
       const pendingHandoff = retryHandoff?.full && fullPendingHandoff?.endsWith(retryHandoff.full)
@@ -2495,11 +2497,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               err: err instanceof Error ? err.message : String(err),
             });
           }
+          if (pendingHandoff !== null) deps.consumePendingHandoff?.(sessionId);
+          wireNotePlan?.commit();
         }
-        if (attachedHandoff.attached && sendResult.accepted) {
-          deps.consumePendingHandoff?.(sessionId);
-        }
-        if (sendResult.accepted) wireNotePlan?.commit();
         if (workdirRecoveryNote && sendResult.accepted) {
           deps.consumeWorkingDirectoryRecoveryNote?.(sessionId, workdirRecoveryNote);
         }

@@ -27639,6 +27639,7 @@
       "quotaOf": "Kontingent: {{name}}",
       "managedBy": "Verwaltet von „{{name}}“",
       "detach": "Lösen",
+      "bindingUnconfirmed": "Das intelligente Routing konnte nicht bestätigt werden. Prüfe das Modell in dieser Aufgabe.",
       "detached": "Vom smarten Routing gelöst. Das aktuelle Modell bleibt aktiv.",
       "autoTab": "Smarte Modelle",
       "routeDefault": "Routenstandard",

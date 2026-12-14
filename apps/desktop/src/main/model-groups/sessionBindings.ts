@@ -40,6 +40,7 @@ export interface AppliedModelGroupBinding {
 export interface ModelGroupSessionBinding {
   selection: ModelGroupSelection;
   pickedKey: string;
+  manualChoiceRevision?: string;
   at: number;
   taskEffort?: true;
   taskEffortLevel?: string;
@@ -105,6 +106,8 @@ function binding(value: unknown): ModelGroupSessionBinding | null {
         selection,
         pickedKey,
         at,
+        ...(typeof raw.manualChoiceRevision === 'string' && raw.manualChoiceRevision.length <= 128
+          ? { manualChoiceRevision: raw.manualChoiceRevision } : {}),
         ...(alignment ? { alignment } : {}),
         ...(typeof raw.undoneAlignmentId === 'string' && /^[a-f0-9]{64}$/.test(raw.undoneAlignmentId)
           ? { undoneAlignmentId: raw.undoneAlignmentId } : {}),
@@ -300,7 +303,7 @@ export function bindModelGroupSession(
   selection: ModelGroupSelection,
   pickedKey: string,
   now: number = Date.now(),
-  options: { taskEffort?: boolean; taskEffortLevel?: string; completeAlignment?: ModelGroupPendingAlignment } = {},
+  options: { taskEffort?: boolean; taskEffortLevel?: string; completeAlignment?: ModelGroupPendingAlignment; manualChoiceRevision?: string } = {},
 ): boolean {
   const file = filePath();
   if (!file || !validSessionId(sessionId)) return false;
@@ -320,6 +323,7 @@ export function bindModelGroupSession(
     selection,
     pickedKey,
     at: now,
+    manualChoiceRevision: options.manualChoiceRevision,
     alignment,
     alignedAt,
     ...(sameRoute && previous?.undoneAlignmentId ? { undoneAlignmentId: previous.undoneAlignmentId } : {}),
@@ -423,9 +427,11 @@ export function markModelGroupSessionTaskEffort(sessionId: string, effort?: stri
 export function unbindModelGroupSession(
   sessionId: string,
   now: number = Date.now(),
-  options?: { pendingChoiceChanged?: boolean },
+  options?: { pendingChoiceChanged?: boolean; throwOnFailure?: boolean },
 ): boolean {
-  return persistDetachedSession(sessionId, now, options?.pendingChoiceChanged === true) === 'removed';
+  const result = persistDetachedSession(sessionId, now, options?.pendingChoiceChanged === true);
+  if (result === 'failed' && options?.throwOnFailure) throwIpcError('PRECONDITION_FAILED', 'The route could not be detached');
+  return result === 'removed';
 }
 
 function persistDetachedSession(sessionId: string, now: number, pendingChoiceChanged = false): 'failed' | 'removed' | 'detached' {
@@ -443,10 +449,10 @@ function persistDetachedSession(sessionId: string, now: number, pendingChoiceCha
   return hadBinding ? 'removed' : 'detached';
 }
 
-export function persistAppliedModelGroupBinding(sessionId: string, binding: AppliedModelGroupBinding | null): void {
+export function persistAppliedModelGroupBinding(sessionId: string, binding: AppliedModelGroupBinding | null, manualChoiceRevision?: string): void {
   const now = Date.now();
   const saved = binding
-    ? bindModelGroupSession(sessionId, binding.selection, binding.pickedKey, now, binding.options)
+    ? bindModelGroupSession(sessionId, binding.selection, binding.pickedKey, now, { ...binding.options, manualChoiceRevision })
     : persistDetachedSession(sessionId, now) !== 'failed';
   if (!saved) throwIpcError('PRECONDITION_FAILED', 'The selected route could not be saved');
 }
@@ -490,6 +496,8 @@ export function peekModelGroupSessionBinding(sessionId: string): ModelGroupSessi
 
 export interface ModelGroupSessionTarget {
   status?: string;
+  sdkSessionId?: string | null;
+  remoteHostId?: string | null;
   agentKind?: string | null;
   providerId?: string | null;
   model?: string | null;
@@ -499,6 +507,7 @@ export interface ModelGroupSessionTarget {
 
 export interface PendingModelGroupTarget extends ModelGroupSessionTarget {
   pickedKey?: string | null;
+  manualChoiceRevision?: string;
 }
 
 export function targetMatchesPickedKey(pickedKey: string, target?: ModelGroupSessionTarget | null): boolean {
@@ -530,14 +539,18 @@ export async function readActiveModelGroupBindingForDispatch(
   return entry && targetMatchesPickedKey(entry.pickedKey, target) ? entry : null;
 }
 
-export function modelGroupBindingMatchesTarget(
+export function matchingModelGroupBinding(
   sessionId: string,
   target?: ModelGroupSessionTarget | null,
   pickedKey?: string,
-): boolean {
+): AppliedModelGroupBinding | null {
   const entry = peekModelGroupSessionBinding(sessionId);
-  return !!entry && (pickedKey === undefined || entry.pickedKey === pickedKey)
-    && targetMatchesPickedKey(entry.pickedKey, target);
+  if (!entry || (pickedKey !== undefined && entry.pickedKey !== pickedKey)
+    || !targetMatchesPickedKey(entry.pickedKey, target)) return null;
+  return {
+    selection: entry.selection, pickedKey: entry.pickedKey,
+    ...(entry.taskEffort ? { options: { taskEffort: true, taskEffortLevel: entry.taskEffortLevel } } : {}),
+  };
 }
 
 export function projectModelGroupSessionBinding(params: {

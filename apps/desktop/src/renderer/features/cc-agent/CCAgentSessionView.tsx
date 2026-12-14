@@ -3059,7 +3059,7 @@ function CCAgentSessionContent({
   const modelGroupSwitch = useMemo(() => {
     if (!modelGroupSwitchOffer || !sessionId) return null;
     const offer = modelGroupSwitchOffer;
-    const switchToOffer = async (): Promise<boolean> => {
+    const switchToOffer = async (current: () => boolean): Promise<boolean> => {
       if (!modelGroupsTaskDeviceId) {
         const result = await window.electronAPI.modelGroups.applySwitchOffer({
           sessionId,
@@ -3070,6 +3070,7 @@ function CCAgentSessionContent({
           log.warn('model group switch offer apply unavailable; using the picker path', err);
           return null;
         });
+        if (!current()) return false;
         if (result !== null) return result === 'switched';
       }
       if (!await isModelGroupSwitchOfferCurrent(
@@ -3078,7 +3079,7 @@ function CCAgentSessionContent({
         modelGroupsTaskDeviceId,
         providerGroupExhausted,
         isSafetyRefusalOffer,
-      )) return false;
+      ) || !current()) return false;
       let applied: boolean;
       if (offer.agentKind === 'acp') {
         const switchPlugin = pluginEngineSwitchSelectRef.current;
@@ -3088,7 +3089,7 @@ function CCAgentSessionContent({
           modelId: offer.model,
           ...(offer.agentDeviceId ? { deviceId: offer.agentDeviceId } : {}),
           ...(isPluginEngineEffort(offer.effort) ? { effort: offer.effort } : {}),
-        });
+        }, { alreadyLocked: true });
       } else {
         const pick = sessionModelPickRef.current;
         if (!pick) return false;
@@ -3097,23 +3098,36 @@ function CCAgentSessionContent({
           providerId: offer.providerId,
           modelId: offer.model,
           ...(offer.effort ? { effort: offer.effort as Effort } : {}),
+          ...(offer.fastMode !== undefined ? { fastMode: offer.fastMode } : {}),
           ...(!session?.remoteHostId ? { agentDeviceId: offer.agentDeviceId ?? null } : {}),
         });
       }
-      if (applied) {
-        if (modelGroupsTaskDeviceId) await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, offer.selection, offer);
-        else await bindModelGroupSession(sessionId, offer.selection, offer);
-      }
-      return applied;
+      if (!applied || !current()) return false;
+      const bound = modelGroupsTaskDeviceId
+        ? await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, offer.selection, offer)
+        : await bindModelGroupSession(sessionId, offer.selection, offer);
+      return bound && current();
     };
     const targetLabel = modelGroupSwitchOfferModelLabel(offer, modelGroupSwitchLocationName, t);
     return {
       label: t('modelGroups.switchOffer.action', { model: targetLabel }),
       onSwitch: async () => {
-        updateSafetyRefusalEpisode(disarmSafetyRefusalAutoRetry);
-        const applied = await switchToOffer();
-        if (!applied) toast.warning(t('modelGroups.switchOffer.failed', { model: targetLabel }));
-        return applied;
+        if (hasPendingAgentSwitchOperation(sessionId) || hasPendingAgentSendDispatch(sessionId)) return false;
+        const version = sessionNavigationVersionRef.current;
+        const owner = getDataOwnerGeneration();
+        const current = () => version === sessionNavigationVersionRef.current && isDataOwnerGenerationCurrent(owner)
+          && (getStickySessionDeviceId(sessionId) ?? null) === modelGroupsTaskDeviceId;
+        if (!current()) return false;
+        const finish = beginAgentSwitchOperation(sessionId);
+        try {
+          updateSafetyRefusalEpisode(disarmSafetyRefusalAutoRetry);
+          const applied = await switchToOffer(current);
+          if (!current()) return false;
+          if (!applied) toast.warning(t('modelGroups.switchOffer.failed', { model: targetLabel }));
+          return applied;
+        } finally {
+          finish();
+        }
       },
     };
   }, [modelGroupSwitchOffer, modelGroupSwitchLocationName, sessionId, modelGroupsTaskDeviceId, providerGroupExhausted, isSafetyRefusalOffer, session?.remoteHostId, t, updateSafetyRefusalEpisode]);
@@ -3179,18 +3193,27 @@ function CCAgentSessionContent({
     subscribeAgentSwitchPending,
     () => !!sessionId && hasPendingAgentSwitchOperation(sessionId),
   );
-  const detachTaskModelGroup = useCallback(() => {
-    if (!sessionId || hasPendingAgentSwitchOperation(sessionId)) return false;
+  const detachTaskModelGroup = useCallback(async () => {
+    if (!sessionId || hasPendingAgentSwitchOperation(sessionId) || hasPendingAgentSendDispatch(sessionId)) return false;
     const finishSwitch = beginAgentSwitchOperation(sessionId);
-    if (sessionManagedKey) setDetachedBindingKey(sessionManagedKey);
-    clearStagedSafetyRefusalModelSwitch();
-    const req = modelGroupsTaskDeviceId
-      ? unbindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId)
-      : unbindModelGroupSession(sessionId);
-    void req.then((unbound) => {
-      if (unbound) toast.success(t('modelGroups.picker.detached'));
-    }).finally(finishSwitch);
-    return true;
+    const version = sessionNavigationVersionRef.current;
+    const owner = getDataOwnerGeneration();
+    try {
+      const unbound = modelGroupsTaskDeviceId
+        ? await unbindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId)
+        : await unbindModelGroupSession(sessionId);
+      if (sessionNavigationVersionRef.current !== version || !isDataOwnerGenerationCurrent(owner)) return false;
+      if (!unbound) {
+        toast.warning(t('modelGroups.picker.bindingUnconfirmed'));
+        return false;
+      }
+      if (sessionManagedKey) setDetachedBindingKey(sessionManagedKey);
+      clearStagedSafetyRefusalModelSwitch();
+      toast.success(t('modelGroups.picker.detached'));
+      return true;
+    } finally {
+      finishSwitch();
+    }
   }, [sessionId, sessionManagedKey, modelGroupsTaskDeviceId, clearStagedSafetyRefusalModelSwitch, t]);
   const switchTaskByModelGroup = useCallback(async (
     selection: ModelGroupSelection,
@@ -3201,6 +3224,8 @@ function CCAgentSessionContent({
     const finishSwitch = beginAgentSwitchOperation(sessionId);
     try {
       const navigationVersion = sessionNavigationVersionRef.current;
+      const owner = getDataOwnerGeneration();
+      const current = () => sessionNavigationVersionRef.current === navigationVersion && isDataOwnerGenerationCurrent(owner);
       const sshHostId = session?.remoteHostId || undefined;
       const fallbackName = (modelGroupsConfig ? findModelGroupRoute(modelGroupsConfig, selection)?.name : undefined) || '';
       const resolveOptions = { existingSession: true as const, throwOnError: true as const, ...(sshHostId ? { sshHostId } : {}) };
@@ -3210,12 +3235,12 @@ function CCAgentSessionContent({
           ? await resolveDeviceModelGroup(modelGroupsTaskDeviceId, selection, context, undefined, resolveOptions)
           : await resolveModelGroup(selection, context, undefined, resolveOptions);
       } catch (err) {
-        if (sessionNavigationVersionRef.current === navigationVersion) {
+        if (current()) {
           toast.warning(modelGroupSwitchFailedText(err, fallbackName, t, 'resolve'));
         }
         return false;
       }
-      if (sessionNavigationVersionRef.current !== navigationVersion) return false;
+      if (!current()) return false;
       if (!result || result.outcome !== 'routed') {
         toast.warning(modelGroupSwitchUnavailableText(result, fallbackName, t, uiLocale, modelGroupSwitchLocationName));
         return false;
@@ -3226,6 +3251,7 @@ function CCAgentSessionContent({
         const stage = modelGroupsTaskDeviceId
           ? await stageDeviceSessionModelGroup(modelGroupsTaskDeviceId, sessionId, selection, context ?? {})
           : await stageSessionModelGroup(sessionId, selection, context ?? {});
+        if (!current()) return false;
         if (!stage.staged) {
           toast.warning(stage.error !== undefined
             ? modelGroupSwitchFailedText(stage.error, result.groupName || fallbackName, t, 'stage')
@@ -3266,13 +3292,19 @@ function CCAgentSessionContent({
           ...(!sshHostId ? { agentDeviceId: result.route.agentDeviceId ?? null } : {}),
         });
       }
-      if (!applied) return false;
-      setDetachedBindingKey(null);
+      if (!applied || !current()) return false;
       const bindOptions = context?.taskEffort && context.effort
         ? { taskEffort: true as const, taskEffortLevel: context.effort }
         : { taskEffort: false as const };
-      if (modelGroupsTaskDeviceId) await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, selection, result, bindOptions);
-      else await bindModelGroupSession(sessionId, selection, result, bindOptions);
+      const bound = modelGroupsTaskDeviceId
+        ? await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, selection, result, bindOptions)
+        : await bindModelGroupSession(sessionId, selection, result, bindOptions);
+      if (!current()) return false;
+      if (!bound) {
+        toast.warning(t('modelGroups.picker.bindingUnconfirmed'));
+        return false;
+      }
+      setDetachedBindingKey(null);
       toast.success(t('modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
       return true;
     } finally {
