@@ -6,6 +6,15 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MODEL_GROUPS_IPC } from '../../../shared/modelGroups.js';
 import { setBroadcastTapListener, tapWindowBroadcast } from '../../device-link/broadcast-tap.js';
 import { createModelGroupsChannel } from '../../instance-runtime/modelGroupsChannel.js';
+import {
+  readKimiCodingAccountUsage,
+  resetProviderAccountUsageForTest,
+  setAccountUsageFetch,
+  setAccountUsageKeyReader,
+  setAccountUsageNow,
+  setAccountUsageOwnerStampReader,
+  setAccountUsageProviderReader,
+} from '../../maker-host/provider-account-usage.js';
 import { desktopModelGroupHandlers, registerModelGroupsIpc } from '../ipc.js';
 import { writeModelGroupsConfig } from '../store.js';
 
@@ -24,9 +33,15 @@ vi.mock('../../appSessionState.js', () => ({
   getActiveDataOwnerPushStamp: () => harness.owner,
   isAppSessionBoundaryPending: () => false,
 }));
-vi.mock('../../app-settings/models.js', () => ({
-  broadcastModelSettingsChanged: () => tapWindowBroadcast('maker:provider:changed', {}),
-}));
+vi.mock('../../app-settings/models.js', async () => {
+  const { invalidateKimiAccountUsage } = await import('../../maker-host/provider-account-usage.js');
+  return {
+    broadcastModelSettingsChanged: () => {
+      invalidateKimiAccountUsage();
+      tapWindowBroadcast('maker:provider:changed', {});
+    },
+  };
+});
 vi.mock('../../ownerContext.js', () => ({
   ownerScopedPath: (leaf: string) => join(harness.directory, harness.owner.dataOwnerId, leaf),
 }));
@@ -79,14 +94,40 @@ beforeEach(() => {
 
 afterEach(() => {
   setBroadcastTapListener(null);
+  resetProviderAccountUsageForTest();
   rmSync(harness.directory, { recursive: true, force: true });
 });
 
 it('publishes one account-scoped notification after local smart routing is on disk', () => {
-  notify.mockImplementation(() => { expect(readStoredName()).toBe('Renamed route'); });
+  const storedNameAtNotification = vi.fn(readStoredName);
+  notify.mockImplementation(storedNameAtNotification);
   expect(saveLocally(UPDATE)).toMatchObject(UPDATE);
   expect(harness.assertTrusted).toHaveBeenCalledExactlyOnceWith(EVENT);
   expect(notify).toHaveBeenCalledExactlyOnceWith('maker:provider:changed', {}, harness.owner);
+  expect(storedNameAtNotification).toHaveReturnedWith('Renamed route');
+});
+
+it('preserves Kimi Retry-After across a local smart routing save and usage reread', async () => {
+  let now = 1_000_000;
+  const fetchUsage = vi.fn<typeof fetch>().mockImplementation(async () =>
+    new Response('{}', { status: 429, headers: { 'Retry-After': '120' } }));
+  setAccountUsageProviderReader(() => ({
+    id: 'kimi-custom', name: 'Kimi', source: 'user', agents: ['pi'], auth: { method: 'apiKey' },
+    routing: { pi: { upstream: 'https://api.kimi.com/coding/v1', authStrategy: 'oauth-passthrough' } },
+    models: {},
+  }));
+  setAccountUsageOwnerStampReader(() => ({ dataOwnerId: harness.owner.dataOwnerId, generation: harness.owner.ownerGeneration }));
+  setAccountUsageKeyReader(() => 'synthetic-key');
+  setAccountUsageNow(() => now);
+  setAccountUsageFetch(fetchUsage);
+  const readUsage = () => readKimiCodingAccountUsage({ providerId: 'kimi-custom' });
+
+  await expect(readUsage()).resolves.toMatchObject({ status: 'unavailable', error: 'rate-limited' });
+  now += 20_000;
+  expect(saveLocally(UPDATE)).toMatchObject(UPDATE);
+  expect(notify).toHaveBeenCalledExactlyOnceWith('maker:provider:changed', {}, harness.owner);
+  await expect(readUsage()).resolves.toMatchObject({ status: 'unavailable', error: 'throttled', retryAt: 1_120_000 });
+  expect(fetchUsage).toHaveBeenCalledTimes(1);
 });
 
 it('does not notify when local smart routing cannot be written', () => {

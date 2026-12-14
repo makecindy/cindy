@@ -4,13 +4,14 @@ import { ipcMain } from 'electron';
 
 import { MODEL_GROUPS_IPC, type ModelGroupApplySwitchOfferResult } from '../../shared/modelGroups.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
-import { broadcastModelSettingsChanged } from '../app-settings/models.js';
-import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../device-link/broadcast-tap.js';
+import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, tapWindowBroadcast } from '../device-link/broadcast-tap.js';
 import { isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { createMessage } from '../localDb/ipc/messages.js';
 import { messages } from '../localDb/schema.js';
 import { getSessionRowSnapshot, getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
+import { createLogger } from '../logger.js';
+import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { bindSessionPluginEngineAccount } from '../plugin-engine-accounts/runtime.js';
 import { markProviderGroupReleased } from '../provider-group/bindings.desktop.js';
 import { readProviderGroup } from '../provider-group/store.js';
@@ -19,6 +20,8 @@ import { bindSessionSubscriptionAccount } from '../subscription-accounts/runtime
 import { desktopModelGroupRuntime, readDesktopModelGroupTaskAccount, warmDesktopAutoUsageProfile } from './desktopResolver.js';
 import { createModelGroupHandlers, type ModelGroupHandlersPorts } from './handlersCore.js';
 import type { ModelGroupRouteNotePorts } from './routeNote.js';
+
+const log = createLogger('model-groups:ipc');
 
 let pendingSelectionPorts: Pick<ModelGroupHandlersPorts, 'readPendingSessionTarget' | 'markPendingModelGroupPick' | 'withSelectionLock' | 'readSessionModelChoice' | 'saveDeferredRouteChoice' | 'cancelDeferredRouteChoice'> = {};
 
@@ -99,7 +102,11 @@ export function registerModelGroupsIpc(): void {
     const ownerScope = captureDataOwnerBroadcastScope();
     const saved = desktopModelGroupHandlers.set(raw, () => assertTrustedAppRendererEvent(event));
     if (ownerScope.ownerStamp?.dataOwnerId && isDataOwnerBroadcastScopeCurrent(ownerScope)) {
-      broadcastModelSettingsChanged();
+      try {
+        tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {}, ownerScope.ownerStamp);
+      } catch {
+        log.warn('Smart routing was saved but the remote refresh could not be sent');
+      }
     }
     return saved;
   });
