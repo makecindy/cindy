@@ -377,7 +377,8 @@ it('admits groups through installation approval, enforces explicit targets, bloc
   const approval = f.ghost.approval;
 
   expect(code(await invoke('list_groups', {}))).toBe('PERMISSION_DENIED');
-  f.ghost.manifest.agent!.hostTools!.push('groups');
+  expect(code(await invoke('send_group_message', { group_id: ROOM_ID, text: 'denied' }))).toBe('PERMISSION_DENIED');
+  f.ghost.manifest.agent!.hostTools!.push('groups-read');
   f.ghost.approval = { state: 'invalid' };
   expect(code(await invoke('list_groups', {}))).toBe('PERMISSION_DENIED');
 
@@ -388,7 +389,19 @@ it('admits groups through installation approval, enforces explicit targets, bloc
   expect(payload(await invoke('search_group_messages', { query: 'Welcome' }))).toMatchObject({ ok: true, server_search: true });
   expect(payload(await invoke('read_group_messages', { group_id: ROOM_ID }))).toMatchObject({ ok: true, group_id: ROOM_ID });
   expect(payload(await invoke('list_group_threads', { group_id: ROOM_ID }))).toMatchObject({ ok: true, group_id: ROOM_ID });
+  expect(code(await invoke('send_group_message', { group_id: ROOM_ID, text: 'read-only plugin' }))).toBe('PERMISSION_DENIED');
+  expect(code(await invoke('reply_group_thread', { group_id: ROOM_ID, target_message_id: MSG_ID, text: 'read-only plugin' }))).toBe('PERMISSION_DENIED');
+  expect(code(await invoke('set_group_reaction', { group_id: ROOM_ID, message_id: MSG_ID, emoji: '👍', present: true }))).toBe('PERMISSION_DENIED');
+  expect(posted).toHaveLength(0);
 
+  f.ghost.manifest.agent!.hostTools = ['groups-write'];
+  expect(code(await invoke('list_groups', {}))).toBe('PERMISSION_DENIED');
+  expect(code(await invoke('get_group', { group_id: ROOM_ID }))).toBe('PERMISSION_DENIED');
+  expect(code(await invoke('search_group_messages', { query: 'Welcome' }))).toBe('PERMISSION_DENIED');
+  expect(code(await invoke('read_group_messages', { group_id: ROOM_ID }))).toBe('PERMISSION_DENIED');
+  expect(code(await invoke('list_group_threads', { group_id: ROOM_ID }))).toBe('PERMISSION_DENIED');
+
+  f.ghost.manifest.agent!.hostTools = ['groups-read', 'groups-write'];
   expect(payload(await invoke('send_group_message', { group_id: ROOM_ID, text: 'spoof', as_teammate: true }))).toMatchObject({
     ok: false, errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE',
   });

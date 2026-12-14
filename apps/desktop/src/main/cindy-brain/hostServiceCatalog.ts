@@ -13,8 +13,35 @@ const SERVERS: Record<GhostHostToolGroup, string> = {
   history: 'cindy_helper', control: 'cindy_helper', handoff: 'cindy_helper', settings: 'cindy_helper',
   scheduler: 'cindy_scheduler', terminal: 'cindy_helper', files: 'cindy_helper', storage: 'cindy_helper',
   browser: 'cindy_browser', computer: 'cindy_computer', ssh: 'cindy_ssh', docs: 'cindy_docs', discovery: 'cindy_helper', usage: 'cindy_helper',
-  github: 'cindy_helper', groups: 'cindy_helper',
+  github: 'cindy_helper', 'groups-read': 'cindy_helper', 'groups-write': 'cindy_helper',
 };
+
+const GROUP_CHAT_READ_TOOLS = new Set([
+  'list_groups',
+  'get_group',
+  'search_group_messages',
+  'read_group_messages',
+  'list_group_threads',
+]);
+
+const GROUP_CHAT_WRITE_TOOLS = new Set([
+  'send_group_message',
+  'reply_group_thread',
+  'set_group_reaction',
+]);
+
+export function resolveHostToolGroupForTool(
+  server: string,
+  tool: { name: string; category?: string } | undefined,
+): GhostHostToolGroup | undefined {
+  if (!tool) return undefined;
+  if (server === 'cindy_helper' && tool.category === 'groups') {
+    if (GROUP_CHAT_READ_TOOLS.has(tool.name)) return 'groups-read';
+    if (GROUP_CHAT_WRITE_TOOLS.has(tool.name)) return 'groups-write';
+    return undefined;
+  }
+  return GHOST_HOST_TOOL_GROUPS.find(item => item === tool.category);
+}
 
 export class HostServiceCatalog {
   private providers: readonly LiziMcpProvider[] = [];
@@ -46,7 +73,7 @@ export class HostServiceCatalog {
         for (const group of GHOST_HOST_TOOL_GROUPS) {
           if (SERVERS[group] !== provider.name) continue;
           const members = provider.name === 'cindy_helper' || provider.name === 'cindy_scheduler'
-            ? tools.filter(tool => tool.category === group) : tools;
+            ? tools.filter(tool => resolveHostToolGroupForTool(provider.name, tool) === group) : tools;
           if (members.length) this.supplied.set(group, members.map(tool => tool.name));
         }
       } finally { void runtime?.close().catch(() => {}); }

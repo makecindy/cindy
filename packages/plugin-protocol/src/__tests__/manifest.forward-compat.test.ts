@@ -24,9 +24,9 @@ describe('declaration forward compatibility is not Host authorization', () => {
   });
 
   it('preserves host tool groups and rejects malformed declarations', () => {
-    const agent = { hostTools: ['history', 'scheduler', 'groups', 'future-group'] };
+    const agent = { hostTools: ['history', 'scheduler', 'groups-read', 'groups-write', 'future-group'] };
     expect(validateGhostManifest({ ...base, agent })).toMatchObject({ ok: true, manifest: { agent } });
-    expect(declaredGhostHostToolGroups({ agent })).toEqual(['history', 'scheduler', 'groups']);
+    expect(declaredGhostHostToolGroups({ agent })).toEqual(['history', 'scheduler', 'groups-read', 'groups-write']);
     for (const hostTools of ['history', [3], [null], {}]) {
       expect(validateGhostManifest({ ...base, agent: { hostTools } }).ok).toBe(false);
     }

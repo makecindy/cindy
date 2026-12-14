@@ -56,10 +56,12 @@ export default {
     await dialog.getByText(await ui.t('settings.ghosts.perm.hostTools_usageDetail'), { exact: true }).waitFor();
     await dialog.getByText(await ui.t('settings.ghosts.perm.hostTools_github'), { exact: true }).waitFor();
     await dialog.getByText(await ui.t('settings.ghosts.perm.hostTools_githubDetail'), { exact: true }).waitFor();
-    await dialog.getByText(await ui.t('settings.ghosts.perm.hostTools_groups'), { exact: true }).waitFor();
-    const groupsDetail = dialog.getByText(await ui.t('settings.ghosts.perm.hostTools_groupsDetail'), { exact: true });
-    await groupsDetail.waitFor();
-    await groupsDetail.scrollIntoViewIfNeeded();
+    await dialog.getByText(await ui.t('settings.ghosts.perm.hostTools_groups-read'), { exact: true }).waitFor();
+    await dialog.getByText(await ui.t('settings.ghosts.perm.hostTools_groups-readDetail'), { exact: true }).waitFor();
+    await dialog.getByText(await ui.t('settings.ghosts.perm.hostTools_groups-write'), { exact: true }).waitFor();
+    const groupsWriteDetail = dialog.getByText(await ui.t('settings.ghosts.perm.hostTools_groups-writeDetail'), { exact: true });
+    await groupsWriteDetail.waitFor();
+    await groupsWriteDetail.scrollIntoViewIfNeeded();
     assert.doesNotMatch(await dialog.innerText(), /capability:|contribution:|"position"|\{"/);
     await ui.capture('permissions');
   },

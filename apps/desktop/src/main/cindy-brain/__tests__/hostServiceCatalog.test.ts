@@ -51,6 +51,8 @@ describe('Host service discovery', () => {
       { name: 'stop_session', category: 'control' },
       { name: 'find_pr_sessions', category: 'github' },
       { name: 'list_groups', category: 'groups' },
+      { name: 'send_group_message', category: 'groups' },
+      { name: 'unclassified_group_tool', category: 'groups' },
     ]);
     const catalog = new HostServiceCatalog();
     catalog.replace([browser.value, helper.value]);
@@ -60,7 +62,8 @@ describe('Host service discovery', () => {
       expect.objectContaining({ group: 'control', available: true, tools: ['stop_session'] }),
       expect.objectContaining({ group: 'history', available: false }),
       expect.objectContaining({ group: 'github', server: 'cindy_helper', available: true, tools: ['find_pr_sessions'] }),
-      expect.objectContaining({ group: 'groups', server: 'cindy_helper', available: true, tools: ['list_groups'] }),
+      expect.objectContaining({ group: 'groups-read', server: 'cindy_helper', available: true, tools: ['list_groups'] }),
+      expect.objectContaining({ group: 'groups-write', server: 'cindy_helper', available: true, tools: ['send_group_message'] }),
       expect.objectContaining({ group: 'scheduler', available: false }),
     ]));
     enabled = false;

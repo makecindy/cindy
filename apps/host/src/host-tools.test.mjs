@@ -600,7 +600,7 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
       version: '1.0.0',
       kind: 'chip',
       entry: 'main.js',
-      agent: { hostTools: ['groups'] },
+      agent: { hostTools: ['groups-read'] },
     },
   };
   const writes = [];
@@ -646,18 +646,30 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
   const body = result => JSON.parse(result.content.find(item => item.type === 'text').text);
   try {
     const caps = service.catalogServicesForCapabilities();
-    const groupsCap = caps.find(entry => entry.group === 'groups');
-    assert.equal(groupsCap?.server, 'cindy_helper');
-    assert.equal(groupsCap?.available, true);
-    assert.ok(groupsCap?.tools.includes('list_groups'));
-    assert.ok(groupsCap?.tools.includes('send_group_message'));
+    const groupsReadCap = caps.find(entry => entry.group === 'groups-read');
+    const groupsWriteCap = caps.find(entry => entry.group === 'groups-write');
+    assert.equal(groupsReadCap?.server, 'cindy_helper');
+    assert.equal(groupsReadCap?.available, true);
+    assert.deepEqual(groupsReadCap?.tools, ['list_groups', 'get_group', 'search_group_messages', 'read_group_messages', 'list_group_threads']);
+    assert.equal(groupsWriteCap?.server, 'cindy_helper');
+    assert.equal(groupsWriteCap?.available, true);
+    assert.deepEqual(groupsWriteCap?.tools, ['send_group_message', 'reply_group_thread', 'set_group_reaction']);
 
     assert.equal(body(await call('list_groups')).ok, true);
     assert.equal(body(await call('get_group')).errorCode, 'GROUP_REQUIRED');
+    assert.equal(body(await call('send_group_message', { group_id: ROOM_ID, text: 'read-only blocked' })).errorCode, 'PERMISSION_DENIED');
+    assert.equal(body(await call('reply_group_thread', { group_id: ROOM_ID, target_message_id: '30000000-0000-4000-8000-000000000010', text: 'read-only blocked' })).errorCode, 'PERMISSION_DENIED');
+    assert.equal(body(await call('set_group_reaction', { group_id: ROOM_ID, message_id: '30000000-0000-4000-8000-000000000010', emoji: '👍', present: true })).errorCode, 'PERMISSION_DENIED');
+    assert.equal(writes.length, 0);
+
+    ghost.manifest.agent.hostTools = ['groups-write'];
+    assert.equal(body(await call('list_groups')).errorCode, 'PERMISSION_DENIED');
     assert.equal(body(await call('send_group_message', { group_id: ROOM_ID, text: 'spoof', as_teammate: true })).errorCode, 'TEAMMATE_IDENTITY_UNAVAILABLE');
     assert.equal(writes.length, 0);
     assert.equal(body(await call('send_group_message', { group_id: ROOM_ID, text: 'hello' })).ok, true);
     assert.equal(writes.length, 1);
+
+    ghost.manifest.agent.hostTools = ['groups-read', 'groups-write'];
 
     assert.equal(body(await call('list_groups', {}, { callId: 'not-pending' })).errorCode, 'PERMISSION_DENIED');
     assert.equal(body(await call('send_group_message', { group_id: ROOM_ID, text: 'forged callId' }, { callId: 'not-pending' })).errorCode, 'PERMISSION_DENIED');
@@ -685,7 +697,7 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
     ghost.enabled = true;
     ghost.manifest.agent.hostTools = [];
     assert.equal(body(await call('list_groups')).errorCode, 'PERMISSION_DENIED');
-    ghost.manifest.agent.hostTools = ['groups'];
+    ghost.manifest.agent.hostTools = ['groups-read', 'groups-write'];
     ownerCurrent = false;
     assert.equal(body(await call('list_groups')).errorCode, 'PERMISSION_DENIED');
   } finally {

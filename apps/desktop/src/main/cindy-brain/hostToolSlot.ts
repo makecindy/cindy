@@ -1,4 +1,5 @@
-import { declaredGhostHostToolGroups, GHOST_HOST_TOOL_GROUPS, type GhostHostToolGroup } from '@cindy/plugin-protocol';
+import { declaredGhostHostToolGroups, type GhostHostToolGroup } from '@cindy/plugin-protocol';
+import { resolveHostToolGroupForTool } from './hostServiceCatalog.js';
 import { GHOST_PROVIDER_INFO_SERVER, GHOST_PROVIDER_INFO_TOOL, parseGhostProviderInfoRequest,
   type GhostProviderInfoRequest } from '@cindy/plugin-protocol';
 import { projectProviderInfo, type ProviderInfoReading } from './providerInfoSlot.js';
@@ -208,7 +209,7 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
   let closeStarted = false;
   try {
     const definition = runtime.describe(tool);
-    const group = SERVICE_GROUPS[server] ?? GHOST_HOST_TOOL_GROUPS.find(item => item === definition?.category);
+    const group = SERVICE_GROUPS[server] ?? resolveHostToolGroupForTool(server, definition);
     if (!definition || !group) return fail('PERMISSION_DENIED');
     const authorized = () => pageCurrent() && installationCurrent(group);
     if (!hasPluginHostToolGroupApproval(ghost, group) || !pageCurrent() || !isOwnerCurrent()) return fail('PERMISSION_DENIED');
