@@ -3707,4 +3707,47 @@ describe('PI durable subagent run store', () => {
       { id: 'child-1:1', model: 'claude-haiku-4-5', input: 12, output: 8, cacheRead: 0, cacheWrite: 0, cost: 0.002 },
     ]);
   });
+
+  it('slices sidecar usageSegments to published usageSegmentCount and omits incomplete snapshots', async () => {
+    const root = await makeRoot();
+    const runId = '123e4567-e89b-42d3-a456-426614174093';
+    const childId = `${runId}-1`;
+    const runDir = path.join(root, runId);
+    const seg1 = { id: 'child-1:1', model: 'claude-haiku-4-5', input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0.001 };
+    const seg2 = { id: 'child-1:2', model: 'claude-haiku-4-5', input: 20, output: 10, cacheRead: 0, cacheWrite: 0, cost: 0.002 };
+
+    await writeStatus(root, {
+      ...status(runId, { updatedAt: Date.now() }),
+      usageSegmentCount: 1,
+      tasks: [{ ...status(runId).tasks[0]!, usageSegmentCount: 1 }],
+    } as unknown as PiSubagentRunStatus);
+    await writeFile(
+      path.join(runDir, 'usage-segments.jsonl'),
+      `${JSON.stringify({ childId, segment: seg1 })}\n${JSON.stringify({ childId, segment: seg2 })}\n`,
+    );
+
+    const [sliced] = await listPiSubagentRuns(root);
+    expect(sliced?.usageSegmentCount).toBeUndefined();
+    expect(sliced?.tasks[0]?.usageSegmentCount).toBeUndefined();
+    expect(sliced?.usageSegments).toEqual([seg1]);
+    expect(sliced?.tasks[0]?.usageSegments).toEqual([seg1]);
+
+    await writeStatus(root, {
+      ...status(runId, { updatedAt: Date.now() }),
+      usageSegmentCount: 0,
+      tasks: [{ ...status(runId).tasks[0]!, usageSegmentCount: 0 }],
+    } as unknown as PiSubagentRunStatus);
+    const [zeroSnapshot] = await listPiSubagentRuns(root);
+    expect(zeroSnapshot?.usageSegments).toBeUndefined();
+    expect(zeroSnapshot?.tasks[0]?.usageSegments).toBeUndefined();
+
+    await writeStatus(root, {
+      ...status(runId, { updatedAt: Date.now() }),
+      usageSegmentCount: 3,
+      tasks: [{ ...status(runId).tasks[0]!, usageSegmentCount: 3 }],
+    } as unknown as PiSubagentRunStatus);
+    const [incomplete] = await listPiSubagentRuns(root);
+    expect(incomplete?.usageSegments).toBeUndefined();
+    expect(incomplete?.tasks[0]?.usageSegments).toBeUndefined();
+  });
 });
