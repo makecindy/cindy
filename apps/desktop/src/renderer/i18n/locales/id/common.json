@@ -283,6 +283,7 @@
     "moved": "Tugas sudah dipindahkan",
     "failed": "Tugas tidak bisa dipindahkan. Hentikan tugasnya, periksa direktori tujuan, lalu coba lagi.",
     "otherComputers": "Lanjutkan di komputer lain",
+    "remoteAgentUnavailable": "Agent berjalan di komputer lain, jadi tugas lengkap belum bisa dipindahkan.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Pindahkan setelah giliran ini selesai",
@@ -372,6 +373,7 @@
       "MIGRATION_TASK_RUNNING": "Tugas mulai berjalan lagi. Pindahkan setelah giliran ini selesai.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "Tugas lain sedang memakai direktori ini. Hentikan dulu lalu coba lagi.",
       "MIGRATION_TASK_UNSUPPORTED": "Jenis atau status tugas ini saat ini tidak mendukung pemindahan ke komputer lain.",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "Agent berjalan di komputer lain, jadi tugas lengkap belum bisa dipindahkan.",
       "MIGRATION_NO_MEMORY": "Riwayat tugas terlalu besar untuk dipindahkan.",
       "MIGRATION_INCOMPLETE_CONTEXT": "Riwayat tugas lengkap tidak tersedia. Pemindahan dihentikan agar konteks tidak hilang.",
       "MIGRATION_EXTERNAL_LINK": "Proyek berisi tautan ke luar direktori atau rantai tautan yang belum didukung; berkas sumber tidak diubah.",
