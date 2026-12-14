@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "cindy-media:engine-session-usage",
+  "row": "| `cindy-media:engine-session-usage` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

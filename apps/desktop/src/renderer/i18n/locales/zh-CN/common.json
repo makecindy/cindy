@@ -3446,7 +3446,22 @@
         "buddyWorkspaceDirectoryDescription": "新建伙伴的工作区默认存放于此目录。已有伙伴保持原位，可在各自的高级配置中单独迁移。",
         "buddyWorkspaceDirectoryDetails": "Cindy 会在此目录下为当前账号创建独立子目录存放新建伙伴的工作区，并在原路径保留目录链接。",
         "buddyWorkspaceDirectoryChoose": "更改目录",
-        "buddyWorkspaceDirectoryFailed": "未能更新伙伴工作区目录。"
+        "buddyWorkspaceDirectoryFailed": "未能更新伙伴工作区目录。",
+        "engineUsage": {
+          "sectionTitle": "引擎记录占用",
+          "sectionDescription": "只读预览当前账号关联的 Claude Code、Codex 和 Pi 本机记录。归档仅精简数据库记录，不会删除引擎文件。",
+          "readOnlyBadge": "只读预览",
+          "viewButton": "查看占用",
+          "hideButton": "收起",
+          "empty": "未找到当前账号的本机引擎记录文件。",
+          "summaryTotal": "共 {{count}} 段对话，引擎记录总计 {{size}}（同一文件仅统计一次）",
+          "summarySharedExcluded": "单对话独占 {{reclaimable}} · 共享或归属不明 {{shared}}（不计入可释放量）",
+          "backupsTitle": "数据库备份",
+          "backupsDescription": "数据库备份是恢复点，不是引擎记录的副本。",
+          "untitledSession": "未命名对话",
+          "archivedBadge": "已归档",
+          "sharedBadge": "共享文件"
+        }
       },
       "piKernel": {
         "manage": "管理 Pi 版本",

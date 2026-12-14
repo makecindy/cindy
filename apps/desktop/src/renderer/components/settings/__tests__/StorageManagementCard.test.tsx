@@ -1034,4 +1034,82 @@ describe('StorageManagementCard database cleanup', () => {
       });
     });
   });
+
+  it('loads collapsible read-only engine session usage on demand with per-conversation rows, shared exclusion, and separate backups', async () => {
+    const engineSessionUsage = vi.fn(async () => ({
+      success: true,
+      totalBytes: 6 * 1024 * 1024,
+      reclaimableBytes: 4 * 1024 * 1024,
+      sharedOrAmbiguousBytes: 2 * 1024 * 1024,
+      totalFiles: 3,
+      sessionCount: 2,
+      backups: { bytes: 12 * 1024 * 1024, fileCount: 1 },
+      sessions: [
+        {
+          sessionId: 'sess-1',
+          title: 'Refactor storage view',
+          agentKind: 'codex' as const,
+          status: 'active' as const,
+          lastActivityAt: Date.UTC(2026, 11, 10, 9, 30),
+          bytes: 4 * 1024 * 1024,
+          fileCount: 1,
+          hasSharedFiles: false,
+        },
+        {
+          sessionId: 'sess-2',
+          title: '',
+          agentKind: 'cc' as const,
+          status: 'archived' as const,
+          lastActivityAt: Date.UTC(2026, 11, 9, 8, 15),
+          bytes: 2 * 1024 * 1024,
+          fileCount: 2,
+          hasSharedFiles: true,
+        },
+      ],
+    }));
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        ...window.electronAPI,
+        cindyMediaStorage: { ...storageApi(), engineSessionUsage },
+        localDb: { maintenance: maintenanceApi(), databaseSizeWarning: databaseSizeWarningApi() },
+      },
+    });
+
+    render(<StorageManagementCard />);
+    expect(engineSessionUsage).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.about.storage.engineUsage.viewButton' }),
+    );
+    await waitFor(() => {
+      expect(engineSessionUsage).toHaveBeenCalledTimes(1);
+    });
+
+    expect(await screen.findByText('Refactor storage view')).toBeTruthy();
+    expect(screen.getByText('Codex')).toBeTruthy();
+    expect(screen.getByText('Claude Code')).toBeTruthy();
+    expect(screen.getByText('settings.about.storage.engineUsage.untitledSession')).toBeTruthy();
+    expect(screen.getByText('settings.about.storage.engineUsage.sharedBadge')).toBeTruthy();
+    expect(screen.getByText('settings.about.storage.engineUsage.backupsTitle')).toBeTruthy();
+    expect(screen.getByText('12.0 MB')).toBeTruthy();
+    expect(screen.getByText('4.0 MB')).toBeTruthy();
+    expect(screen.getByText('2.0 MB')).toBeTruthy();
+    expect(translateMock).toHaveBeenCalledWith('settings.about.storage.engineUsage.summaryTotal', {
+      size: '6.0 MB',
+      count: 2,
+    });
+    expect(translateMock).toHaveBeenCalledWith(
+      'settings.about.storage.engineUsage.summarySharedExcluded',
+      {
+        reclaimable: '4.0 MB',
+        shared: '2.0 MB',
+      },
+    );
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.about.storage.engineUsage.hideButton' }),
+    );
+    expect(screen.queryByText('Refactor storage view')).toBeNull();
+  });
 });

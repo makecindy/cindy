@@ -16,6 +16,7 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { beginAppSessionBoundary } from '../../../desktop/src/main/appSessionState.ts';
 import { chatAttachmentCacheRoot, chatAttachmentOwnerCacheRoot } from '../../../desktop/src/main/cindy-media/profileCachePaths.ts';
+import type { EngineSessionUsageResult } from '../../../desktop/src/main/cindy-media/engineSessionUsageCore.ts';
 import type { StorageReconcileResult, StorageStatsResult } from '../../../desktop/src/main/cindy-media/storageReadCore.ts';
 import { holdError } from '../agent/profile-hold.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
@@ -149,6 +150,7 @@ async function fixture(context: TestContext) {
 type Tail<T extends unknown[]> = T extends [unknown, ...infer Rest] ? Rest : never;
 
 type MediaResults = {
+  'cindy-media:engine-session-usage': EngineSessionUsageResult;
   'cindy-media:storage-stats': StorageStatsResult;
   'cindy-media:storage-reconcile': StorageReconcileResult;
 };
@@ -761,3 +763,111 @@ for (const location of ['fixed cache', 'blob root', 'blob bucket']) {
     assert.equal(f.replies.at(-1)!.status, 409);
   });
 }
+
+test('cindy-media:engine-session-usage scans local engine files read-only over Host HTTP and rejects owner switch', async t => {
+  const f = await fixture(t);
+  f.db.exec(`
+    CREATE TABLE sessions (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      working_dir TEXT,
+      status TEXT NOT NULL DEFAULT 'active',
+      sdk_session_id TEXT,
+      agent_kind TEXT NOT NULL,
+      remote_host_id TEXT,
+      agent_device_id TEXT,
+      cleared_at INTEGER,
+      user_send_at INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE messages (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      agent_meta TEXT,
+      created_at INTEGER NOT NULL
+    );
+  `);
+  const piExclusive = path.join(f.root, 'pi', 'exclusive.jsonl');
+  const piShared = path.join(f.root, 'pi', 'shared.jsonl');
+  put(piExclusive, 'x'.repeat(320));
+  put(piShared, 'y'.repeat(180));
+  put(`${f.filename}.slimming-backup`, 'b'.repeat(512));
+
+  const insert = f.db.prepare(
+    `INSERT INTO sessions (id, title, status, sdk_session_id, agent_kind, created_at, updated_at)
+     VALUES (?, ?, 'active', ?, 'pi', 1000, ?)`,
+  );
+  insert.run('s-1', 'Exclusive Pi', piExclusive, 2000);
+  insert.run('s-2', 'Shared Pi A', piShared, 3000);
+  insert.run('s-3', 'Shared Pi B', piShared, 4000);
+  const before = fingerprint(f.root, { ignoreShm: true });
+
+  const usage = await f.call('cindy-media:engine-session-usage');
+  assert.equal(usage.success, true);
+  assert.equal(usage.totalBytes, 500);
+  assert.equal(usage.reclaimableBytes, 320);
+  assert.equal(usage.sharedOrAmbiguousBytes, 180);
+  assert.equal(usage.totalFiles, 2);
+  assert.equal(usage.sessionCount, 3);
+  assert.deepEqual(usage.backups, { bytes: 512, fileCount: 1 });
+  assert.deepEqual(usage.sessions.map(row => [row.sessionId, row.bytes, row.hasSharedFiles]), [
+    ['s-1', 320, false],
+    ['s-3', 180, true],
+    ['s-2', 180, true],
+  ]);
+  assert.deepEqual(fingerprint(f.root, { ignoreShm: true }), before);
+
+  f.switchOwner();
+  await assert.rejects(f.call('cindy-media:engine-session-usage'), { code: 'OWNER_CHANGED' });
+});
+
+test('cindy-media:engine-session-usage does not fall back to unscoped Codex homes when thread-index location is damaged', async t => {
+  const f = await fixture(t);
+  f.db.exec(`
+    CREATE TABLE sessions (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      working_dir TEXT,
+      status TEXT NOT NULL DEFAULT 'active',
+      sdk_session_id TEXT,
+      agent_kind TEXT NOT NULL,
+      remote_host_id TEXT,
+      agent_device_id TEXT,
+      cleared_at INTEGER,
+      user_send_at INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE messages (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      agent_meta TEXT,
+      created_at INTEGER NOT NULL
+    );
+  `);
+  const threadId = '019a1111-2222-7333-8444-555555555555';
+  const codexHome = path.join(f.profile, 'codex-home');
+  const rollout = path.join(codexHome, 'sessions', '2026', '12', '10', `rollout-2026-12-10T00-00-00-${threadId}.jsonl`);
+  put(rollout, JSON.stringify({ type: 'session_meta', payload: { id: threadId } }) + '\n' + 'z'.repeat(400));
+  const stateDb = new Database(path.join(codexHome, 'state_5.sqlite'));
+  stateDb.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, created_at INTEGER, updated_at INTEGER, source TEXT, model_provider TEXT, cwd TEXT, title TEXT, sandbox_policy TEXT, approval_mode TEXT, tokens_used INTEGER, has_user_event INTEGER, archived INTEGER, archived_at INTEGER, git_sha TEXT, git_branch TEXT, git_origin_url TEXT, cli_version TEXT, first_user_message TEXT, agent_nickname TEXT, agent_role TEXT, memory_mode TEXT)');
+  stateDb.prepare('INSERT INTO threads (id, rollout_path, created_at, updated_at, source, model_provider, cwd, title, sandbox_policy, approval_mode, tokens_used, has_user_event, archived, cli_version, first_user_message, memory_mode) VALUES (?, ?, 1, 1, \'cli\', \'openai\', \'/repo\', \'Codex\', \'{}\', \'never\', 0, 1, 0, \'1\', \'\', \'enabled\')').run(threadId, rollout);
+  stateDb.close();
+
+  const ownerHash = createHash('sha256').update(ownerId).digest('hex');
+  const locationFile = path.join(f.profile, 'codex-accounts', ownerHash, 'thread-index', 'locations', `${threadId}.json`);
+  put(locationFile, '{damaged-location-index');
+
+  f.db.prepare(
+    `INSERT INTO sessions (id, title, status, sdk_session_id, agent_kind, created_at, updated_at)
+     VALUES ('s-codex-damaged', 'Damaged Codex', 'active', ?, 'codex', 1000, 2000)`,
+  ).run(threadId);
+  const before = fingerprint(f.root, { ignoreShm: true });
+
+  const usage = await f.call('cindy-media:engine-session-usage');
+  assert.equal(usage.success, true);
+  assert.equal(usage.totalBytes, 0);
+  assert.equal(usage.sessionCount, 0);
+  assert.deepEqual(fingerprint(f.root, { ignoreShm: true }), before);
+});

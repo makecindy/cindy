@@ -100,6 +100,20 @@ export const storageManagementCardSettings = defineSettings({
     descriptionKey: 'settings.about.storage.dbSizeWarningDisableDescription',
     sectionKey: 'settings.tabs.storage',
   },
+  aboutStorageEngineUsageSectionTitle: {
+    id: 'settings.about.storage.engineUsage.sectionTitle',
+    fallbackTargetId: 'settings-panel-storage',
+    tab: 'storage',
+    targetId: 'settings-search-settings-about-storage-engineUsage-sectionTitle',
+    titleKey: 'settings.about.storage.engineUsage.sectionTitle',
+    descriptionKey: 'settings.about.storage.engineUsage.sectionDescription',
+    sectionKey: 'settings.tabs.storage',
+    keywordKeys: [
+      'settings.about.storage.engineUsage.backupsTitle',
+      'settings.about.storage.engineUsage.backupsDescription',
+    ],
+    aliases: ['引擎会话', 'engine sessions', 'Codex', 'Claude Code', 'Pi'],
+  },
 });
 
 export default {

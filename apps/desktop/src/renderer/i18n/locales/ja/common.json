@@ -3446,7 +3446,22 @@
         "buddyWorkspaceDirectoryDescription": "新しく作成する仲間のワークスペースの保存先です。既存の仲間は現在の場所に留まり、詳細設定から個別に移動できます。",
         "buddyWorkspaceDirectoryDetails": "新しい仲間のワークスペース用にアカウント別のサブフォルダーを作成し、元のパスにはリンクを保持します。",
         "buddyWorkspaceDirectoryChoose": "フォルダーを変更",
-        "buddyWorkspaceDirectoryFailed": "仲間のワークスペースフォルダーを更新できませんでした。"
+        "buddyWorkspaceDirectoryFailed": "仲間のワークスペースフォルダーを更新できませんでした。",
+        "engineUsage": {
+          "sectionTitle": "エンジン記録の容量",
+          "sectionDescription": "このアカウントに関連付けられた Claude Code、Codex、Pi のローカル記録を読み取り専用で表示します。アーカイブはデータベース出力を整理するだけで、エンジン記録は削除しません。",
+          "readOnlyBadge": "読み取り専用プレビュー",
+          "viewButton": "詳細を表示",
+          "hideButton": "折りたたむ",
+          "empty": "このアカウントのローカルエンジン記録ファイルが見つかりません。",
+          "summaryTotal": "{{count}} 件の会話で合計 {{size}}（共有ファイルは 1 回のみ計算）",
+          "summarySharedExcluded": "単独会話のみ: {{reclaimable}} · 共有または帰属不明（除外）: {{shared}}",
+          "backupsTitle": "データベースのバックアップ",
+          "backupsDescription": "ローカルデータベースの復元ポイントであり、エンジン記録のコピーではありません。",
+          "untitledSession": "無題の会話",
+          "archivedBadge": "アーカイブ済み",
+          "sharedBadge": "共有ファイル"
+        }
       },
       "piKernel": {
         "manage": "Pi のバージョンを管理",

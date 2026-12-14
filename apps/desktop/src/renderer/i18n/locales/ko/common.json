@@ -3446,7 +3446,22 @@
         "buddyWorkspaceDirectoryDescription": "새로 만드는 동반자의 워크스페이스가 저장되는 폴더입니다. 기존 동반자는 현재 위치에 유지되며 고급 설정에서 개별 이동할 수 있습니다.",
         "buddyWorkspaceDirectoryDetails": "새 동반자 워크스페이스를 위해 계정별 하위 폴더를 생성하고 원래 경로의 링크를 유지합니다.",
         "buddyWorkspaceDirectoryChoose": "폴더 변경",
-        "buddyWorkspaceDirectoryFailed": "동반자 워크스페이스 폴더를 업데이트할 수 없습니다."
+        "buddyWorkspaceDirectoryFailed": "동반자 워크스페이스 폴더를 업데이트할 수 없습니다.",
+        "engineUsage": {
+          "sectionTitle": "엔진 기록 저장 공간",
+          "sectionDescription": "이 계정에 연결된 로컬 Claude Code, Codex, Pi 기록의 읽기 전용 미리보기입니다. 보관은 데이터베이스 출력을 줄일 뿐 엔진 기록을 삭제하지 않습니다.",
+          "readOnlyBadge": "읽기 전용 미리보기",
+          "viewButton": "자세히 보기",
+          "hideButton": "접기",
+          "empty": "이 계정의 로컬 엔진 기록 파일을 찾을 수 없습니다.",
+          "summaryTotal": "총 {{count}}개 대화, 합계 {{size}}(공유 파일은 한 번만 계산)",
+          "summarySharedExcluded": "단일 대화 전용: {{reclaimable}} · 공유 또는 출처 불명(제외): {{shared}}",
+          "backupsTitle": "데이터베이스 백업",
+          "backupsDescription": "로컬 데이터베이스 복구 지점이며 엔진 기록 파일의 복사본이 아닙니다.",
+          "untitledSession": "제목 없는 대화",
+          "archivedBadge": "보관됨",
+          "sharedBadge": "공유 파일"
+        }
       },
       "piKernel": {
         "manage": "Pi 버전 관리",

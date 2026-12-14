@@ -3446,7 +3446,22 @@
         "buddyWorkspaceDirectoryDescription": "新立同伴之工坊皆置于此。旧有同伴仍居故址，可于其高级之设中各自迁徙。",
         "buddyWorkspaceDirectoryDetails": "Cindy 将于此目录下为本号别立子目录以置新伴工坊，并留链接于旧径。",
         "buddyWorkspaceDirectoryChoose": "易目录",
-        "buddyWorkspaceDirectoryFailed": "未能更易同伴工坊目录。"
+        "buddyWorkspaceDirectoryFailed": "未能更易同伴工坊目录。",
+        "engineUsage": {
+          "sectionTitle": "引擎案卷之所占",
+          "sectionDescription": "唯览此号所系 Claude Code、Codex 与 Pi 本机案卷，不加增损。归档唯省库中繁文，不删引擎原卷。",
+          "readOnlyBadge": "唯览不改",
+          "viewButton": "览其所占",
+          "hideButton": "收起",
+          "empty": "未见此号所系之本机引擎案卷。",
+          "summaryTotal": "凡 {{count}} 对话，引擎案卷共 {{size}}（同卷唯计一次）",
+          "summarySharedExcluded": "单对话独有 {{reclaimable}} · 共用或归属未明 {{shared}}（不入可释之数）",
+          "backupsTitle": "数据库之副档",
+          "backupsDescription": "库之副档乃复原所凭，非引擎案卷之副本。",
+          "untitledSession": "无题对话",
+          "archivedBadge": "已归档",
+          "sharedBadge": "共用案卷"
+        }
       },
       "piKernel": {
         "manage": "理 Pi 版本",

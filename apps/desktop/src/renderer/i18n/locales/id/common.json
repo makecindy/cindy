@@ -3481,7 +3481,22 @@
         "buddyWorkspaceDirectoryDescription": "Tempat rekan baru membuat ruang kerjanya. Rekan yang sudah ada tetap di lokasinya dan bisa dipindahkan satu per satu di pengaturan Lanjutan.",
         "buddyWorkspaceDirectoryDetails": "Cindy membuat subfolder khusus akun di sini untuk ruang kerja rekan baru sambil menjaga tautan jalur aslinya.",
         "buddyWorkspaceDirectoryChoose": "Ubah direktori",
-        "buddyWorkspaceDirectoryFailed": "Folder ruang kerja rekan tidak dapat diperbarui."
+        "buddyWorkspaceDirectoryFailed": "Folder ruang kerja rekan tidak dapat diperbarui.",
+        "engineUsage": {
+          "sectionTitle": "Penyimpanan catatan mesin",
+          "sectionDescription": "Pratinjau baca-saja untuk berkas lokal Claude Code, Codex, dan Pi yang terhubung ke akun ini. Pengarsipan hanya meringkas basis data dan tidak menghapus catatan mesin.",
+          "readOnlyBadge": "Pratinjau baca-saja",
+          "viewButton": "Lihat detail",
+          "hideButton": "Ciutkan",
+          "empty": "Tidak ditemukan berkas catatan mesin lokal untuk akun ini.",
+          "summaryTotal": "Total {{size}} dari {{count}} percakapan (berkas bersama dihitung sekali)",
+          "summarySharedExcluded": "Eksklusif satu percakapan: {{reclaimable}} · Bersama atau tidak pasti (dikecualikan): {{shared}}",
+          "backupsTitle": "Cadangan basis data",
+          "backupsDescription": "Titik pemulihan untuk basis data lokal — terpisah dari berkas catatan mesin.",
+          "untitledSession": "Percakapan tanpa judul",
+          "archivedBadge": "Diarsipkan",
+          "sharedBadge": "Berkas bersama"
+        }
       },
       "piKernel": {
         "manage": "Kelola versi Pi",

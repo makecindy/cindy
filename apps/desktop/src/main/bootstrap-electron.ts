@@ -9672,6 +9672,7 @@ const registerIpcHandlers = () => {
         !getActiveAppSession().dataOwnerId || isAppSessionBoundaryPending()
           ? Promise.resolve({ bytes: 0, fileCount: 0 })
           : withActiveChatAttachmentRoot((rootDir) => getFixedDirectoryStats(rootDir)),
+      getCurrentDbPath: localDbGetCurrentDbPath,
     });
     registerLocalAgentConfirmationIpc(() => mainWindowRef);
     ipcMain.handle('local-agent:connections', (event) => {
@@ -9693,6 +9694,10 @@ const registerIpcHandlers = () => {
     ipcMain.handle('cindy-media:storage-stats', (event) => {
       assertTrustedAppRendererEvent(event);
       return storageHandlers.stats();
+    });
+    ipcMain.handle('cindy-media:engine-session-usage', (event) => {
+      assertTrustedAppRendererEvent(event);
+      return storageHandlers.engineSessionUsage();
     });
     registerCloudDomainCall('cindy-media:storage-stats', () => storageHandlers.stats());
     ipcMain.handle('cindy-media:storage-scan', (event, params: { draftUrls: string[]; scope?: 'remote-media' }) => {

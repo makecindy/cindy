@@ -3484,7 +3484,22 @@
         "buddyWorkspaceDirectoryDescription": "Speicherort für Arbeitsbereiche neu erstellter Freunde. Bestehende Freunde bleiben an ihrem Ort und können einzeln in der erweiterten Konfiguration verschoben werden.",
         "buddyWorkspaceDirectoryDetails": "Cindy legt hier einen kontospezifischen Unterordner für neue Freund-Arbeitsbereiche an und hält den ursprünglichen Pfad verknüpft.",
         "buddyWorkspaceDirectoryChoose": "Verzeichnis ändern",
-        "buddyWorkspaceDirectoryFailed": "Der Ordner für Freund-Arbeitsbereiche konnte nicht aktualisiert werden."
+        "buddyWorkspaceDirectoryFailed": "Der Ordner für Freund-Arbeitsbereiche konnte nicht aktualisiert werden.",
+        "engineUsage": {
+          "sectionTitle": "Speicher der Engine-Aufzeichnungen",
+          "sectionDescription": "Schreibgeschützte Vorschau lokaler Claude Code-, Codex- und Pi-Aufzeichnungen dieses Kontos. Archivieren kürzt Datenbankausgaben und löscht keine Engine-Aufzeichnungen.",
+          "readOnlyBadge": "Schreibgeschützte Vorschau",
+          "viewButton": "Details anzeigen",
+          "hideButton": "Einklappen",
+          "empty": "Keine lokalen Engine-Aufzeichnungen für dieses Konto gefunden.",
+          "summaryTotal": "Gesamt {{size}} in {{count}} Gesprächen (geteilte Dateien einmal gezählt)",
+          "summarySharedExcluded": "Nur ein Gespräch: {{reclaimable}} · Geteilt oder unklar (ausgeschlossen): {{shared}}",
+          "backupsTitle": "Datenbank-Sicherungen",
+          "backupsDescription": "Wiederherstellungspunkte der lokalen Datenbank — getrennt von Engine-Aufzeichnungen.",
+          "untitledSession": "Unbenanntes Gespräch",
+          "archivedBadge": "Archiviert",
+          "sharedBadge": "Geteilte Datei"
+        }
       },
       "piKernel": {
         "manage": "Pi-Version verwalten",

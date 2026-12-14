@@ -5265,6 +5265,27 @@ contextBridge.exposeInMainWorld('electronAPI', {
       }>;
     }> => ipcRenderer.invoke('cindy-media:storage-stats'),
 
+    engineSessionUsage: (): Promise<{
+      success: boolean;
+      error?: string;
+      totalBytes: number;
+      reclaimableBytes: number;
+      sharedOrAmbiguousBytes: number;
+      totalFiles: number;
+      sessionCount: number;
+      backups: { bytes: number; fileCount: number };
+      sessions: Array<{
+        sessionId: string;
+        title: string;
+        agentKind: 'cc' | 'codex' | 'pi';
+        status: 'active' | 'archived';
+        lastActivityAt: number;
+        bytes: number;
+        fileCount: number;
+        hasSharedFiles: boolean;
+      }>;
+    }> => ipcRenderer.invoke('cindy-media:engine-session-usage'),
+
     scan: (params: {
       draftUrls: string[];
       scope?: 'remote-media';

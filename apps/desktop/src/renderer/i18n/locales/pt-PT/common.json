@@ -3532,7 +3532,22 @@
         "buddyWorkspaceDirectoryDescription": "Pasta onde os novos amigos criam o seu espaço de trabalho. Os amigos existentes mantêm-se onde estão e podem ser movidos individualmente na configuração avançada.",
         "buddyWorkspaceDirectoryDetails": "A Cindy cria aqui uma subpasta específica da conta para os novos espaços de trabalho, mantendo a ligação no caminho original.",
         "buddyWorkspaceDirectoryChoose": "Alterar diretório",
-        "buddyWorkspaceDirectoryFailed": "Não foi possível atualizar a pasta do espaço de trabalho dos amigos."
+        "buddyWorkspaceDirectoryFailed": "Não foi possível atualizar a pasta do espaço de trabalho dos amigos.",
+        "engineUsage": {
+          "sectionTitle": "Armazenamento de registos do motor",
+          "sectionDescription": "Pré-visualização só de leitura dos registos locais do Claude Code, Codex e Pi associados a esta conta. Arquivar reduz a base de dados e não elimina registos do motor.",
+          "readOnlyBadge": "Só de leitura",
+          "viewButton": "Ver detalhes",
+          "hideButton": "Recolher",
+          "empty": "Não foram encontrados ficheiros locais de registos do motor para esta conta.",
+          "summaryTotal": "Total de {{size}} em {{count}} conversas (ficheiros partilhados contados uma vez)",
+          "summarySharedExcluded": "Exclusivo de uma conversa: {{reclaimable}} · Partilhado ou indefinido (excluído): {{shared}}",
+          "backupsTitle": "Cópias de segurança da base de dados",
+          "backupsDescription": "Pontos de restauro da base local — separados dos registos do motor.",
+          "untitledSession": "Conversa sem título",
+          "archivedBadge": "Arquivada",
+          "sharedBadge": "Ficheiro partilhado"
+        }
       },
       "piKernel": {
         "manage": "Gerir versão do Pi",

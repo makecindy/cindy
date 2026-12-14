@@ -15,6 +15,7 @@ import { acquireAppInteractionLock } from '@/lib/appInteractionLock';
 import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Spinner } from '@/components/ui/spinner';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { Switch } from '@/components/ui/switch';
@@ -39,6 +40,9 @@ import {
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
 type StatsResult = Awaited<ReturnType<typeof window.electronAPI.cindyMediaStorage.stats>>;
+type EngineSessionUsageResult = Awaited<
+  ReturnType<typeof window.electronAPI.cindyMediaStorage.engineSessionUsage>
+>;
 type ScanResult = Awaited<ReturnType<typeof window.electronAPI.cindyMediaStorage.scan>>;
 type CleanupResult = Awaited<ReturnType<typeof window.electronAPI.cindyMediaStorage.cleanup>>;
 type ReconcileResult = Awaited<ReturnType<typeof window.electronAPI.cindyMediaStorage.reconcile>>;
@@ -624,6 +628,8 @@ export function StorageManagementCard() {
       </SettingsSection>
 
       <TaskManagementSection />
+
+      <EngineSessionUsageSection />
 
       <SettingsSection
         title={t(storageManagementCardSettings.aboutStorageDatabaseSectionTitle.titleKey)}
@@ -1554,5 +1560,187 @@ export function DatabaseWarningSettingsView({
         aria-label={t(storageManagementCardSettings.aboutStorageDbSizeWarningDisableLabel.titleKey)}
       />
     </div>
+  );
+}
+
+const ENGINE_LABELS: Record<'cc' | 'codex' | 'pi', string> = { cc: 'Claude Code', codex: 'Codex', pi: 'Pi' };
+
+function formatActivityTime(timestampMs: number, language?: string): string {
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return '';
+  const date = new Date(timestampMs);
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+  try {
+    return new Intl.DateTimeFormat(language || undefined, sameYear
+      ? { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
+      : { year: 'numeric', month: 'short', day: 'numeric' }).format(date);
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
+}
+
+function EngineSessionUsageSection() {
+  const { t, i18n } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [usage, setUsage] = useState<EngineSessionUsageResult | null>(null);
+  const requestIdRef = useRef(0);
+  useEffect(() => () => { requestIdRef.current += 1; }, []);
+
+  const loadUsage = async () => {
+    const reader = window.electronAPI.cindyMediaStorage?.engineSessionUsage;
+    if (typeof reader !== 'function') { setFailed(true); return; }
+    const requestId = ++requestIdRef.current;
+    setLoading(true);
+    setFailed(false);
+    try {
+      const result = await reader();
+      if (requestIdRef.current !== requestId) return;
+      if (result.success) setUsage(result);
+      else { setUsage(null); setFailed(true); }
+    } catch {
+      if (requestIdRef.current !== requestId) return;
+      setUsage(null);
+      setFailed(true);
+    } finally {
+      if (requestIdRef.current === requestId) setLoading(false);
+    }
+  };
+
+  const handleToggle = () => {
+    if (expanded) { setExpanded(false); return; }
+    setExpanded(true);
+    if (!usage && !loading) void loadUsage();
+  };
+
+  return (
+    <SettingsSection
+      title={t(storageManagementCardSettings.aboutStorageEngineUsageSectionTitle.titleKey)}
+      titleId={storageManagementCardSettings.aboutStorageEngineUsageSectionTitle.targetId}
+      action={
+        <span className="text-11 tabular-nums text-[var(--settings-section-sublabel)]">
+          {usage ? formatBytes(usage.totalBytes) : t('settings.about.storage.engineUsage.readOnlyBadge')}
+        </span>
+      }
+    >
+      <SettingsCard>
+        <SettingsField
+          title={t(storageManagementCardSettings.aboutStorageEngineUsageSectionTitle.titleKey)}
+          hint={t(storageManagementCardSettings.aboutStorageEngineUsageSectionTitle.descriptionKey)}
+          action={
+            <div className="flex shrink-0 items-center gap-1.5">
+              {expanded && (
+                <Tip text={t('settings.about.storage.refreshStatsButton')}>
+                  <Button
+                    data-settings-search-action="Refresh read-only engine session disk usage preview"
+                    variant="secondary"
+                    tone="quiet"
+                    size="sm"
+                    compact
+                    className="w-7 px-0"
+                    disabled={loading}
+                    loading={loading}
+                    aria-label={t('settings.about.storage.refreshStatsButton')}
+                    onClick={() => void loadUsage()}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden />
+                  </Button>
+                </Tip>
+              )}
+              <Button
+                data-setting-id={storageManagementCardSettings.aboutStorageEngineUsageSectionTitle.id}
+                data-settings-search-action="Toggle read-only engine session disk usage preview"
+                variant="secondary"
+                size="sm"
+                compact
+                aria-expanded={expanded}
+                onClick={handleToggle}
+              >
+                {expanded ? t('settings.about.storage.engineUsage.hideButton') : t('settings.about.storage.engineUsage.viewButton')}
+              </Button>
+            </div>
+          }
+        >
+          {expanded && (
+            <div className="flex flex-col gap-2.5">
+              {loading && !usage && (
+                <div className="flex items-center gap-2 text-12 text-[var(--settings-section-sublabel)]">
+                  <Spinner size="sm" />
+                  <span>{t('settings.about.storage.dbSlimmingScanLoading')}</span>
+                </div>
+              )}
+              {failed && (
+                <p className="text-12 text-[var(--warning-fg)]">{t('settings.about.storage.statsFailed')}</p>
+              )}
+              {usage && (
+                <>
+                  <div className="flex flex-col gap-1 border-t border-[var(--settings-theme-card-border)] pt-2.5 text-12">
+                    <span className="font-medium tabular-nums text-[var(--settings-section-title)]">
+                      {t('settings.about.storage.engineUsage.summaryTotal', {
+                        size: formatBytes(usage.totalBytes),
+                        count: usage.sessionCount,
+                      })}
+                    </span>
+                    {usage.sharedOrAmbiguousBytes > 0 && (
+                      <span className="text-11 tabular-nums text-[var(--settings-section-sublabel)]">
+                        {t('settings.about.storage.engineUsage.summarySharedExcluded', {
+                          reclaimable: formatBytes(usage.reclaimableBytes),
+                          shared: formatBytes(usage.sharedOrAmbiguousBytes),
+                        })}
+                      </span>
+                    )}
+                  </div>
+                  {usage.sessions.length === 0 ? (
+                    <p className="text-12 text-[var(--settings-section-sublabel)]">{t('settings.about.storage.engineUsage.empty')}</p>
+                  ) : (
+                    <div className="max-h-72 overflow-y-auto divide-y divide-[var(--settings-theme-card-border)] border-t border-[var(--settings-theme-card-border)]">
+                      {usage.sessions.map((row) => (
+                        <div key={row.sessionId} className="flex items-center justify-between gap-3 py-2">
+                          <div className="flex min-w-0 flex-col gap-1">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span className="truncate text-12 font-medium text-[var(--settings-section-title)]">
+                                {row.title || t('settings.about.storage.engineUsage.untitledSession')}
+                              </span>
+                              {row.status === 'archived' && (
+                                <Badge size="xs" tone="outline">{t('settings.about.storage.engineUsage.archivedBadge')}</Badge>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-11 text-[var(--settings-section-sublabel)]">
+                              <Badge size="xs" tone="neutral">{ENGINE_LABELS[row.agentKind]}</Badge>
+                              {row.hasSharedFiles && (
+                                <Badge size="xs" tone="outline" className="text-[var(--warning-fg)]">
+                                  {t('settings.about.storage.engineUsage.sharedBadge')}
+                                </Badge>
+                              )}
+                              {row.lastActivityAt > 0 && (
+                                <span className="tabular-nums">{formatActivityTime(row.lastActivityAt, i18n?.language)}</span>
+                              )}
+                            </div>
+                          </div>
+                          <span className="shrink-0 text-12 font-medium tabular-nums text-[var(--settings-section-title)]">
+                            {formatBytes(row.bytes)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </SettingsField>
+        {expanded && usage && (
+          <SettingsRow
+            title={t('settings.about.storage.engineUsage.backupsTitle')}
+            hint={t('settings.about.storage.engineUsage.backupsDescription')}
+            trailing={
+              <span className="text-12 font-medium tabular-nums text-[var(--text-secondary)]">
+                {formatBytes(usage.backups.bytes)}
+              </span>
+            }
+          />
+        )}
+      </SettingsCard>
+    </SettingsSection>
   );
 }

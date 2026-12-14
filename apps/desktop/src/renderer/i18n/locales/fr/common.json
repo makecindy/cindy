@@ -3532,7 +3532,22 @@
         "buddyWorkspaceDirectoryDescription": "Dossier où les nouveaux amis créent leur espace de travail. Les amis existants restent à leur emplacement et peuvent être déplacés individuellement dans leur configuration avancée.",
         "buddyWorkspaceDirectoryDetails": "Cindy crée ici un sous-dossier par compte pour les espaces de travail des nouveaux amis tout en gardant le chemin d'origine lié.",
         "buddyWorkspaceDirectoryChoose": "Changer de répertoire",
-        "buddyWorkspaceDirectoryFailed": "Impossible de mettre à jour le dossier d'espace de travail des amis."
+        "buddyWorkspaceDirectoryFailed": "Impossible de mettre à jour le dossier d'espace de travail des amis.",
+        "engineUsage": {
+          "sectionTitle": "Stockage des journaux moteur",
+          "sectionDescription": "Aperçu en lecture seule des journaux locaux Claude Code, Codex et Pi liés à ce compte. L’archivage allège la base de données sans supprimer les journaux moteur.",
+          "readOnlyBadge": "Aperçu en lecture seule",
+          "viewButton": "Voir le détail",
+          "hideButton": "Réduire",
+          "empty": "Aucun fichier de journal moteur local trouvé pour ce compte.",
+          "summaryTotal": "Total {{size}} sur {{count}} conversations (fichiers partagés comptés une fois)",
+          "summarySharedExcluded": "Exclusifs à une conversation : {{reclaimable}} · Partagés ou indéterminés (exclus) : {{shared}}",
+          "backupsTitle": "Sauvegardes de la base de données",
+          "backupsDescription": "Points de restauration de la base locale, distincts des journaux moteur.",
+          "untitledSession": "Conversation sans titre",
+          "archivedBadge": "Archivée",
+          "sharedBadge": "Fichier partagé"
+        }
       },
       "piKernel": {
         "manage": "Gérer la version de Pi",

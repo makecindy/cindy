@@ -1,5 +1,6 @@
 import { createStorageMaintenance } from './storageMaintenanceCore.js';
 import { app } from 'electron';
+import { findClaudeSessionJsonl } from '@cindy/maker-core';
 import { createLogger } from '../logger';
 import { throwIpcError } from '../utils/ipcValidate';
 import * as blobStore from './blobStore.desktop';
@@ -8,10 +9,20 @@ import * as recycler from './recycler';
 import * as legacyDeadDirs from './legacyDeadDirs';
 import type { FixedDirectoryStats } from './fixedDirectory';
 import type { LiveHashSources } from './recycler';
+import {
+  emptyEngineSessionUsage,
+  readEngineSessionUsage,
+  type EngineSessionUsageResult,
+} from './engineSessionUsageCore';
+export type { EngineSessionUsageResult, EngineSessionUsageRow } from './engineSessionUsageCore';
 import { readStorageStats, summarizeReconciliation, type StorageStatsResult, type StorageReconcileResult } from './storageReadCore';
 export type { StorageStatsResult, StorageReconcileResult } from './storageReadCore';
-import { getDbClient } from '../localDb/client/current';
+import { getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState';
+import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current';
 import { beginRemoteMediaCacheCleanup, captureRemoteMediaOwner } from '../device-link/remoteMediaPersistentCache';
+import { readCodexThreadStorageReadOnly } from '../maker-host/codex-thread-storage';
+import { defaultClaudeConfigDirCandidates } from '../maker-orchestration/claudeTranscriptAnchors';
+import { readBoundClaudeConfigDir } from '../subscription-accounts/store';
 
 const log = createLogger('cindy-media-storage-ipc');
 
@@ -28,6 +39,7 @@ export interface StorageIpcDeps {
   clearChatAttachmentsDir?: () => Promise<void>;
   getLegacyImagesDirStats?: () => Promise<FixedDirectoryStats>;
   getChatAttachmentsDirStats?: () => Promise<FixedDirectoryStats>;
+  getCurrentDbPath?: () => string | null;
   clearRemoteMediaMemory?: () => void;
 }
 
@@ -151,6 +163,49 @@ export function createStorageIpcHandlers(deps: StorageIpcDeps) {
           error: err instanceof Error ? err.message : String(err),
         });
         throwIpcError('INTERNAL', 'failed to clear chat attachment directory');
+      }
+    },
+
+    async engineSessionUsage(): Promise<EngineSessionUsageResult> {
+      const snapshot = getCurrentDbClientSnapshot();
+      const ownerId = getActiveAppSession().dataOwnerId;
+      if (!snapshot || !ownerId || snapshot.userId !== ownerId || isAppSessionBoundaryPending()) {
+        return emptyEngineSessionUsage('engine session usage unavailable');
+      }
+      const assertCurrent = () => {
+        if (
+          isAppSessionBoundaryPending() ||
+          getActiveAppSession().dataOwnerId !== ownerId ||
+          getCurrentDbClientSnapshot() !== snapshot
+        ) {
+          throwIpcError('OWNER_CHANGED', 'The active storage owner changed');
+        }
+      };
+      try {
+        return await readEngineSessionUsage({
+          db: snapshot.client,
+          userDataDir: app.getPath('userData'),
+          ownerId,
+          dbFilePath: deps.getCurrentDbPath?.() ?? null,
+          findClaudeSessionJsonl,
+          defaultClaudeConfigDirCandidates,
+          readBoundClaudeConfigDir,
+          locateCodexRolloutPath: async (threadId) => {
+            try {
+              const storage = await readCodexThreadStorageReadOnly(threadId);
+              assertCurrent();
+              return storage?.rolloutPath ?? null;
+            } catch {
+              assertCurrent();
+              return null;
+            }
+          },
+          assertCurrent,
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        log.warn('engine session usage scan failed', { error: message });
+        return emptyEngineSessionUsage('engine session usage unavailable');
       }
     },
 

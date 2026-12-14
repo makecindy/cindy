@@ -3484,7 +3484,22 @@
         "buddyWorkspaceDirectoryDescription": "Where new buddies create their workspaces. Existing buddies stay where they are and can be moved individually in their Advanced configuration.",
         "buddyWorkspaceDirectoryDetails": "Cindy creates an account-specific subfolder here for new buddies' workspaces while keeping their canonical paths linked.",
         "buddyWorkspaceDirectoryChoose": "Change directory",
-        "buddyWorkspaceDirectoryFailed": "Could not update the buddy workspace folder."
+        "buddyWorkspaceDirectoryFailed": "Could not update the buddy workspace folder.",
+        "engineUsage": {
+          "sectionTitle": "Engine record storage",
+          "sectionDescription": "Read-only preview of local Claude Code, Codex, and Pi records linked to this account. Archiving trims database output and does not delete engine records.",
+          "readOnlyBadge": "Read-only preview",
+          "viewButton": "View details",
+          "hideButton": "Collapse",
+          "empty": "No local engine record files found for this account.",
+          "summaryTotal": "Total {{size}} across {{count}} conversations (shared files counted once)",
+          "summarySharedExcluded": "Single-conversation only: {{reclaimable}} · Shared or unattributed (excluded): {{shared}}",
+          "backupsTitle": "Database backups",
+          "backupsDescription": "Recovery points for the local database — separate from engine record files.",
+          "untitledSession": "Untitled conversation",
+          "archivedBadge": "Archived",
+          "sharedBadge": "Shared file"
+        }
       },
       "piKernel": {
         "manage": "Manage Pi version",
