@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   botGroupReadKey, botGroupUnreadCount, isBotGroupUnread, seedBotGroupReadState,
-  getBotLastReadAt, getBotLastReadAtMap, markBotRead, pruneBotReadState,
+  acknowledgeRemoteBotRead, getBotLastReadAt, getBotLastReadAtMap, getBotLastReadRevision, markBotRead, pruneBotReadState,
   resetBotReadStateForTests, seedMissingBotReadState, setBotReadStateOwner, subscribeBotReadState,
   startBotReadStateSync, getBotReadStateSyncStatus,
 } from '../botReadState';
@@ -32,6 +32,57 @@ afterEach(async () => {
 });
 
 describe('Bot read positions', () => {
+  it('serializes local read positions once across unchanged React reads and a remote-only update', () => {
+    markBotRead('group:stable-snapshot', 10);
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const localSnapshots = () => stringify.mock.calls.filter(([value]) =>
+      value !== null && typeof value === 'object' && Object.hasOwn(value, 'group:stable-snapshot'));
+    try {
+      expect(getBotLastReadRevision()).toBe('{"group:stable-snapshot":10}');
+      expect(getBotLastReadRevision()).toBe('{"group:stable-snapshot":10}');
+      acknowledgeRemoteBotRead('synthetic-device', 'synthetic-bot', 50);
+      expect(getBotLastReadRevision()).toBe('{"group:stable-snapshot":10}');
+      expect(localSnapshots()).toHaveLength(1);
+
+      markBotRead('group:stable-snapshot', 20);
+      expect(getBotLastReadRevision()).toBe('{"group:stable-snapshot":20}');
+      expect(getBotLastReadRevision()).toBe('{"group:stable-snapshot":20}');
+      expect(localSnapshots()).toHaveLength(2);
+    } finally {
+      stringify.mockRestore();
+    }
+  });
+
+  it('does not cache a stale revision across the legacy merge and a pending first snapshot', async () => {
+    stop(); resetBotReadStateForTests();
+    localStorage.setItem('cindy.bots.readState.v1.owner-1', '{"legacy-while-snapshot-waits":70}');
+    let observeSnapshot!: () => void;
+    let releaseSnapshot!: () => void;
+    const pending = new Promise<void>((resolve) => { observeSnapshot = resolve; });
+    const gate = new Promise<void>((resolve) => { releaseSnapshot = resolve; });
+    const bridge = {
+      ...fixture.bridge,
+      botReadState: async (request: BotReadStateRequest) => {
+        if (request.action === 'snapshot') {
+          observeSnapshot();
+          await gate;
+        }
+        return fixture.bridge.botReadState(request);
+      },
+    };
+    window.electronAPI = { maker: bridge } as unknown as Window['electronAPI'];
+    stop = startBotReadStateSync();
+    try {
+      expect(getBotLastReadRevision()).toBe('{}');
+      await pending;
+      expect(getBotLastReadRevision()).toBe('{"legacy-while-snapshot-waits":70}');
+      expect(getBotLastReadRevision()).toBe(JSON.stringify(getBotLastReadAtMap()));
+    } finally {
+      releaseSnapshot();
+    }
+    await ready();
+  });
+
   it('persists through Main and survives a fresh renderer without writing localStorage', async () => {
     const write = vi.spyOn(Storage.prototype, 'setItem');
     expect(markBotRead('bot-1', 5_000)).toBe(true);
@@ -57,12 +108,17 @@ describe('Bot read positions', () => {
     markBotRead('bot-1', 5_000);
     await vi.waitFor(async () => expect((await fixture.bridge.botReadState({ owner: { dataOwnerId: 'owner-1', generation: 1 }, action: 'snapshot' })).positions[0]?.ackAt).toBe(5_000));
     setDataOwnerGeneration('owner-2', 2); setBotReadStateOwner('owner-2'); await ready();
-    expect(getBotLastReadAt('bot-1')).toBeNull(); markBotRead('bot-1', 1_000);
+    expect(getBotLastReadAt('bot-1')).toBeNull();
+    expect(getBotLastReadRevision()).toBe('{}');
+    markBotRead('bot-1', 1_000);
+    expect(getBotLastReadRevision()).toBe('{"bot-1":1000}');
     expect(getBotLastReadAt('bot-1')).toBe(1_000);
     setDataOwnerGeneration(null, 3); setBotReadStateOwner(null);
     expect(getBotLastReadAtMap()).toEqual({});
+    expect(getBotLastReadRevision()).toBe('{}');
     setDataOwnerGeneration('owner-1', 4); setBotReadStateOwner('owner-1'); await ready();
     expect(getBotLastReadAt('bot-1')).toBe(5_000);
+    expect(getBotLastReadRevision()).toBe('{"bot-1":5000}');
   });
   it('seeds unknown Bots quietly without advancing known positions or pruning absent/hidden rows', async () => {
     markBotRead('bot-1', 5_000);

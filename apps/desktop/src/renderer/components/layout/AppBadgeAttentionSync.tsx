@@ -16,7 +16,7 @@ import { useOrcaLeadWorkerAttention } from '@/features/cc-agent/lib/orcaLeadWork
 
 import { useBotProfiles, useBotUnreadCounts } from '@/features/bots/botStore';
 import { useBotGroupList } from '@/features/bots/botGroupStore';
-import { isBotGroupUnread, subscribeBotReadState, getBotLastReadAtMap } from '@/features/bots/botReadState';
+import { isBotGroupUnread, subscribeBotReadState, getBotLastReadRevision } from '@/features/bots/botReadState';
 import { useCompanionIslandChats } from '@/features/bots/useCompanionIslandChats';
 import { useRemoteBots } from '@/features/bots/useRemoteBots';
 import { isRemoteBotUnread } from '@/features/bots/remoteBotRoster';
@@ -24,7 +24,6 @@ import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import { cloudRemoteBots, withoutShadowedBots } from '@/features/bots/companionCloudPresentation';
 import { publishNavigationAttention } from '@/lib/navigationAttentionStore';
 import type { BotGroupSummary, ChatGroupNotificationMode } from '../../../shared/botGroupChat';
-const readRevision = () => JSON.stringify(getBotLastReadAtMap());
 const log = createLogger('AppBadgeAttentionSync');
 
 function isGroupAttentionEligible(group: Pick<BotGroupSummary, 'notificationMode' | 'serverUnread'>): boolean {
@@ -53,7 +52,7 @@ export function AppBadgeAttentionSync() {
   const rosterRemoteBots = useRemoteBots();
   const remoteBots = useMemo(() => cloudRemoteBots(cloud, rosterRemoteBots), [cloud, rosterRemoteBots]);
   useCompanionIslandChats(allBots, bots, unread, remoteBots);
-  const groupReadRevision = useSyncExternalStore(subscribeBotReadState, readRevision, readRevision);
+  const groupReadRevision = useSyncExternalStore(subscribeBotReadState, getBotLastReadRevision, getBotLastReadRevision);
   const unreadLocalBots = bots.filter(bot => bot.status !== 'archived' && bot.status !== 'deleting' && !bot.hiddenAt && (unread[bot.id] ?? 0) > 0).length;
   const unreadAttentionGroups = useMemo(
     () => groups.filter(group => !group.archived && isBotGroupUnread(group) && isGroupAttentionEligible(group)),
