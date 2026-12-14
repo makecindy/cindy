@@ -89,6 +89,7 @@ import { useBulkSessionArchive } from '@/features/cc-agent/hooks/useBulkSessionA
 import { useSessionGroupArchive } from '@/features/cc-agent/hooks/useSessionGroupArchive';
 import { useStopOrcaCollabWithoutNavigation } from '@/features/cc-agent/hooks/useStopOrcaCollab';
 import { useSyncActiveSessionList } from '@/features/cc-agent/hooks/useSyncActiveSessionList';
+import { focusAnnotationPreviewBeforeSessionRemoval } from '@/features/cc-agent/lib/sessionRemovalNavigation';
 import { loadSidebarCallback } from '@/features/cc-agent/__tests__/loadSidebarCallback';
 
 function session(id: string, partial: Partial<Session> = {}): Session {
@@ -375,6 +376,7 @@ describe('sessionsStore background refresh regression', () => {
         unverifiedCount: 0,
       })),
       confirmDialog: vi.fn(async () => true),
+      focusAnnotationPreviewBeforeSessionRemoval,
       getVisibleSidebarSessionIds: () => [target.id],
       sidebarScrollRef: { current: null },
       setBulkActionPending: (next: 'archive' | 'delete' | null) => pendingStates.push(next),
@@ -399,7 +401,7 @@ describe('sessionsStore background refresh regression', () => {
       viewedSessionId: target.id,
       resolveSessionRemovalRedirect: vi.fn(async () => '/cc-agent/next-task'),
       canRedirectAfterDelete: () => true,
-      navigate,
+      guardedNavigate: navigate,
       setSelectedSessionIds: (updater: (prev: Set<string>) => Set<string>) => {
         selected = updater(selected);
       },
@@ -541,6 +543,7 @@ describe('sessionsStore background refresh regression', () => {
         unverifiedCount: 0,
       })),
       confirmDialog: vi.fn(async () => true),
+      focusAnnotationPreviewBeforeSessionRemoval,
       getVisibleSidebarSessionIds: () => [afterGroupArchive.id, keep.id],
       sidebarScrollRef: { current: null },
       setBulkActionPending: vi.fn(),
@@ -563,7 +566,7 @@ describe('sessionsStore background refresh regression', () => {
       viewedSessionId: keep.id,
       resolveSessionRemovalRedirect: vi.fn(async () => '/cc-agent'),
       canRedirectAfterDelete: () => true,
-      navigate,
+      guardedNavigate: navigate,
       setSelectedSessionIds: vi.fn(),
       setSelectionAnchorSessionId: vi.fn(),
     }) as () => Promise<void>;
