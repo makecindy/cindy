@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ownerScopedPath } from '../dataOwnerPath.js';
 import { recoverDesktopWorkspaceMoves } from './workspaceMoveRecovery.js';
-import { bindWorkspaceProfile, clearWorkspaceProfile } from '../workspace-migration/ownerRoot.js';
+import { clearWorkspaceProfile, prepareWorkspaceProfile } from '../workspace-migration/ownerRoot.js';
 
 import { createBetterSqliteDatabase } from './betterSqliteFactory';
 import { isSqliteCorruption } from './client/sqliteCorruption.js';
@@ -143,8 +143,10 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
   }
 
   let filePath: string;
+  let profile: ReturnType<typeof prepareWorkspaceProfile>;
   try {
     filePath = dbPath(userId);
+    profile = prepareWorkspaceProfile(userDataPath(), path.dirname(filePath), userId);
   } catch {
     const message = `${localDbText('localDbFatal.initFailed.description')} (WORKSPACE_MOVE_RECOVERY_REQUIRED)`;
     log.error('local database profile unavailable', { code: 'DB_INIT_FAILED' });
@@ -171,6 +173,17 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
     closeDb();
   }
 
+  let ready = false;
+  try {
+    const result = await openOwnerDatabase(userId, filePath, profile.bind);
+    ready = result.ready;
+    return result;
+  } finally {
+    if (!ready) profile.discard();
+  }
+}
+
+async function openOwnerDatabase(userId: string, filePath: string, bindProfile: () => void): Promise<EnsureReadyResult> {
   const passiveSharedUserData = (isCindyPersonalRuntime() && fs.existsSync(filePath)) || (!localDbHostUi().isPackaged() && process.env.XDT_PASSIVE_SHARED_USER_DATA === '1');
   let startupWriterLease: SchemaMigrationLease | null = null;
   let readerLeaseAcquiredThisCall = false;
@@ -196,7 +209,6 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
   if (startupLease.kind === 'writer') startupWriterLease = startupLease.lease;
 
   const releaseSchemaLeasesAfterFailure = (error?: unknown): void => {
-    clearWorkspaceProfile();
     if (startupWriterLease) {
       const heldWriterLease = startupWriterLease;
       if (!deferReleaseUntilDbSlimmingWorkerTermination(error, () => heldWriterLease.release())) {
@@ -224,7 +236,7 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
   );
 
   try {
-    bindWorkspaceProfile(userDataPath(), path.dirname(filePath), userId);
+    bindProfile();
     await recoverDesktopWorkspaceMoves(ownerScopedPath(path.dirname(filePath), userId), filePath, startupLease.kind === 'writer');
   } catch (error) {
     releaseSchemaLeasesAfterFailure();
@@ -400,7 +412,7 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
           issues: compatibility.issues,
         }),
       );
-      closeDb({ preserveSchemaMigrationLease: !readerLeaseAcquiredThisCall });
+      closeDbConnection({ preserveSchemaMigrationLease: !readerLeaseAcquiredThisCall });
       showFatalDialog(
         schemaMaintenanceReadOnly ? '安装版无法打开本地数据' : '当前开发版与本地数据版本不兼容',
         message,
@@ -424,7 +436,7 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
   } catch (err) {
     clearWorkerMigrationSnapshot();
     if (runtimeCorruptFiles.has(filePath)) {
-      closeDb({ skipOptimize: true, preserveSchemaMigrationLease: !readerLeaseAcquiredThisCall });
+      closeDbConnection({ skipOptimize: true, preserveSchemaMigrationLease: !readerLeaseAcquiredThisCall });
       throw runtimeCorruptFiles.get(filePath);
     }
     const message = err instanceof Error ? err.message : String(err);
@@ -436,7 +448,7 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
         message,
       }),
     );
-    closeDb({ skipOptimize: true, preserveSchemaMigrationLease: !readerLeaseAcquiredThisCall });
+    closeDbConnection({ skipOptimize: true, preserveSchemaMigrationLease: !readerLeaseAcquiredThisCall });
     showFatalDialog('本地数据库 schema 迁移失败', message, 'MIGRATE_FAILED');
     return { ready: false, error: { code: 'MIGRATE_FAILED', message } };
   } finally {
@@ -496,7 +508,7 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
   const corruption = runOptimize(0x10002);
   if (corruption) {
     markRuntimeDbCorrupt(userId, corruption);
-    closeDb({ skipOptimize: true, preserveSchemaMigrationLease: !readerLeaseAcquiredThisCall });
+    closeDbConnection({ skipOptimize: true, preserveSchemaMigrationLease: !readerLeaseAcquiredThisCall });
     throw corruption;
   }
   startOptimizeSchedule();
@@ -593,6 +605,12 @@ export function closeDb(options: CloseDbOptions = {}): void {
       return;
     }
   }
+  closeDbConnection(options);
+  if (!options.preserveSchemaMigrationLease) clearWorkspaceProfile();
+}
+
+function closeDbConnection(options: CloseDbOptions): void {
+  const recoveringOwner = options.recoverRuntimeCorruptionForUserId;
   stopOptimizeSchedule();
   if (!options.skipOptimize) runOptimize();
   try {
@@ -606,7 +624,6 @@ export function closeDb(options: CloseDbOptions = {}): void {
   _currentUserId = null;
   _currentDbPath = null;
   if (!options.preserveSchemaMigrationLease) {
-    clearWorkspaceProfile();
     schemaMigrationReaderLeaseLifecycle.closeConnection(false);
   }
   resetSqliteVecState();

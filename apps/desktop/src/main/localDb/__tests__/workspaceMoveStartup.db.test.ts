@@ -60,6 +60,75 @@ describe('Desktop database startup with workspace moves', () => {
     expect(path.dirname(expected)).toBe(await fs.realpath(physical));
   });
 
+  it.each(['junction', 'directory'])('keeps the original %s bound across worker handoff and repeated startup', async kind => {
+    const profile = path.join(root, 'configured');
+    const original = path.join(root, 'original');
+    const replacement = path.join(root, 'replacement');
+    await fs.mkdir(replacement);
+    if (kind === 'junction') {
+      await fs.mkdir(original);
+      await fs.symlink(original, profile, directoryLink);
+    } else {
+      await fs.mkdir(profile);
+    }
+    configureUserDataDir(profile);
+    const configuredOwner = ownerScopedPath(profile, user);
+    await expect(ensureReady(user)).resolves.toEqual({ ready: true });
+    closeDb({ preserveSchemaMigrationLease: true, skipOptimize: true });
+    const journal = path.join(configuredOwner, 'workspace-migrations');
+    await fs.mkdir(configuredOwner, { recursive: true });
+    await fs.symlink(replacement, journal, directoryLink);
+    await expect(ensureReady(user)).resolves.toMatchObject({ ready: false, error: { code: 'DB_INIT_FAILED' } });
+    await fs.unlink(journal);
+    await expect(workspaceMoveStatus(configuredOwner, bot)).resolves.toMatchObject({ phase: 'none' });
+    await expect(ensureReady(user)).resolves.toEqual({ ready: true });
+    closeDb({ preserveSchemaMigrationLease: true, skipOptimize: true });
+    if (kind === 'junction') await fs.unlink(profile);
+    else await fs.rename(profile, original);
+    await fs.symlink(replacement, profile, directoryLink);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(ensureReady(user)).resolves.toMatchObject({ ready: false, error: { code: 'DB_INIT_FAILED' } });
+      await expect(workspaceMoveStatus(configuredOwner, bot)).rejects.toThrow();
+      expect(await fs.readdir(replacement)).toEqual([]);
+    }
+    closeDb();
+    await expect(ensureReady(user)).resolves.toEqual({ ready: true });
+    expect(path.dirname(getDbPathForUser(user))).toBe(await fs.realpath(replacement));
+  });
+
+  it('keeps the worker profile when a newly acquired reader fails the schema check', async () => {
+    const profile = path.join(root, 'configured');
+    const physical = path.join(root, 'physical');
+    await fs.mkdir(physical);
+    await fs.symlink(physical, profile, directoryLink);
+    configureUserDataDir(profile);
+    await expect(ensureReady(user)).resolves.toEqual({ ready: true });
+    closeDb({ preserveSchemaMigrationLease: true, skipOptimize: true });
+    vi.stubEnv('XDT_PASSIVE_SHARED_USER_DATA', '1');
+    try {
+      configureMigrationRuntime({ drizzleDir: path.join(root, 'missing-migrations'), isPackaged: false });
+      await expect(ensureReady(user)).resolves.toMatchObject({ ready: false, error: { code: 'MIGRATE_FAILED' } });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    await expect(workspaceMoveStatus(ownerScopedPath(profile, user), bot)).resolves.toMatchObject({ phase: 'none' });
+    await fs.unlink(profile);
+    await fs.mkdir(profile);
+    await expect(ensureReady(user)).resolves.toMatchObject({ ready: false, error: { code: 'DB_INIT_FAILED' } });
+    expect(await fs.readdir(profile)).toEqual([]);
+  });
+
+  it('discards the relocated profile when the first schema startup fails', async () => {
+    const profile = path.join(root, 'configured');
+    const physical = path.join(root, 'physical');
+    await fs.mkdir(physical);
+    await fs.symlink(physical, profile, directoryLink);
+    configureUserDataDir(profile);
+    configureMigrationRuntime({ drizzleDir: path.join(root, 'missing-migrations'), isPackaged: false });
+    await expect(ensureReady(user)).resolves.toMatchObject({ ready: false, error: { code: 'MIGRATE_FAILED' } });
+    await expect(workspaceMoveStatus(ownerScopedPath(profile, user), bot)).rejects.toThrow();
+  });
+
   it('reads the same migration from settings before, during and after startup through a relocated profile', async () => {
     const profile = path.join(root, 'profile');
     const relocated = path.join(root, 'relocated');
