@@ -263,3 +263,48 @@ it('rejects and does not compensate over an edit saved right after file restore 
   expect(f.effects.onCompensationError).toHaveBeenCalledOnce();
   expect(await f.read()).toBe('user-after-restore');
 }, 60_000);
+
+it.each(['shadow', 'legacy'] as const)('rejects %s restore of a tracked symlink before mutating files', async kind => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'cindy-rewind-link-')));
+  roots.push(root);
+  const workDir = path.join(root, 'work');
+  const dir = path.join(workDir, 'src');
+  const linkFile = path.join(dir, 'link');
+  const targetFile = path.join(dir, 'value.txt');
+  const git = (...args: string[]) => gitExec(args, workDir);
+  await mkdir(dir, { recursive: true });
+  await git('init');
+  await git('config', 'user.name', 'Fixture');
+  await git('config', 'user.email', 'test@example.org');
+  await git('config', 'commit.gpgsign', 'false');
+  await git('config', 'core.symlinks', 'false');
+  await writeFile(targetFile, 'before');
+  const targetRef = path.join(root, 'target-ref.txt');
+  await writeFile(targetRef, 'value.txt');
+  const blobSha = (await git('hash-object', '-w', targetRef)).stdout.trim();
+  await git('add', 'src/value.txt');
+  await git('update-index', '--add', '--cacheinfo', `120000,${blobSha},src/link`);
+  await git('commit', '-m', 'base-with-symlink');
+  await git('checkout', '--', 'src/link');
+  const baselineCommit = kind === 'shadow' ? (await createShadowSavepoint(workDir, {
+    sessionId, label: 'start', meta: { kind: 'turn-start', anchor },
+  })).commit : undefined;
+  await git('rm', '--cached', 'src/link');
+  await writeFile(linkFile, 'regular-now');
+  await git('add', 'src/link');
+  if (kind === 'shadow') {
+    if (!baselineCommit) throw new Error('Missing baseline');
+    expect((await git('ls-tree', baselineCommit, 'src/link')).stdout).toContain('120000 blob');
+    await createShadowSavepoint(workDir, {
+      sessionId, label: 'edit', meta: { kind: 'after-edit', anchor, baselineCommit },
+    });
+  } else {
+    await createSnapshot(workDir, { label: 'edit', meta: { sessionId, kind: 'after-edit', anchor } });
+  }
+  const original = { id: sessionId, workDir, sdkSessionId: 'codex', isTurnRunning: () => false };
+  await expect(prepareSessionRewindWorkspace({
+    original, current: () => original, ownerRoot: root, targetMessageClientId: anchor,
+    userMessages: () => [{ clientId: anchor, createdAt: 12 }], assertCurrent: vi.fn<() => void>(),
+  })).rejects.toMatchObject({ code: 'REWIND_GIT_CONFLICT' });
+  expect(await readFile(linkFile, 'utf8')).toBe('regular-now');
+}, 60_000);

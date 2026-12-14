@@ -137,6 +137,23 @@ async function worktreeMatchesCommit(repoRoot: string, targetCommit: string, pat
   });
 }
 
+async function assertSupportedTargetTree(repoRoot: string, targetCommit: string, paths: readonly string[]): Promise<void> {
+  if (paths.length === 0) return;
+  const pathSet = new Set(paths);
+  const pathspecs = paths.map((file) => `:(literal)${file}`);
+  for (const chunk of chunkPathspecArgs(pathspecs)) {
+    const { stdout } = await gitExec(['ls-tree', '-z', targetCommit, '--', ...chunk], repoRoot);
+    for (const entry of stdout.split('\0')) {
+      if (!entry) continue;
+      const tab = entry.indexOf('\t');
+      if (tab <= 0) conflict();
+      const [mode, type] = entry.slice(0, tab).split(' ');
+      const file = entry.slice(tab + 1);
+      if (!pathSet.has(file) || type !== 'blob' || (mode !== '100644' && mode !== '100755')) conflict();
+    }
+  }
+}
+
 export async function executeSessionRewindPlan<T>(plan: CodexRewindPlan, commitThreadRollback: () => Promise<T>,
   onCompensationError: CompensationError, admission?: Admission): Promise<T> {
   const hooks = { commitThreadRollback, onCompensationError };
@@ -260,11 +277,24 @@ export async function prepareSessionRewindWorkspace(input: {
   const subdir = path.relative(root, workDir);
   if (subdir === '..' || subdir.startsWith('..' + path.sep) || path.isAbsolute(subdir)) conflict();
   const paths = await withWorktreeGitAdmission(check, async () => {
-    if (plan.mode === 'file-restore') return collectRestoreAffectedPaths(plan);
+    if (plan.mode === 'file-restore') {
+      const affected = await collectRestoreAffectedPaths(plan);
+      await assertSupportedTargetTree(root, plan.baselineCommit, affected);
+      return affected;
+    }
     const names = new Set<string>();
     for (const commit of plan.revertCommitsNewestFirst) {
-      const { stdout } = await gitExec(['diff-tree', '--root', '--no-commit-id', '-r', '--name-only', '--no-renames', '-z', commit], root);
-      for (const file of stdout.split('\0')) if (file) names.add(file);
+      const { stdout } = await gitExec(['diff-tree', '--root', '--no-commit-id', '-r', '--no-renames', '-z', commit], root);
+      const tokens = stdout.split('\0');
+      for (let i = 0; i + 1 < tokens.length; i += 2) {
+        const meta = tokens[i];
+        const file = tokens[i + 1];
+        if (!meta || !file) continue;
+        if (!meta.startsWith(':') || meta.startsWith('::')) conflict();
+        const oldMode = meta.slice(1, meta.indexOf(' '));
+        if (oldMode !== '000000' && oldMode !== '100644' && oldMode !== '100755') conflict();
+        names.add(file);
+      }
     }
     return [...names];
   });
