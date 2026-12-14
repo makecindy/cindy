@@ -146,8 +146,23 @@ export function MessageActionBar({
   const inFlight = forking || menuActionPending || rewindInFlight;
   const moreInFlight = menuActionPending || rewindInFlight;
   const [focusWithin, setFocusWithin] = useState(false);
+  const [rowHovered, setRowHovered] = useState(false);
+  const barRootRef = useRef<HTMLDivElement | null>(null);
   const barVisible = simplifiedBotConversation || menuOpen || forking || reactionAction?.open;
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    const row = barRootRef.current?.closest('[class*="group/message"]') ?? barRootRef.current;
+    if (!row) return;
+    const enter = () => setRowHovered(true);
+    const leave = () => setRowHovered(false);
+    row.addEventListener('pointerenter', enter);
+    row.addEventListener('pointerleave', leave);
+    return () => {
+      row.removeEventListener('pointerenter', enter);
+      row.removeEventListener('pointerleave', leave);
+    };
+  }, []);
 
   const handleCopy = useCallback(
     async (e: React.MouseEvent) => {
@@ -406,7 +421,7 @@ export function MessageActionBar({
             'text-[var(--settings-section-desc)] cursor-default',
           )}
         >
-          <MessageRelativeTimeText createdAt={createdAt} live={!!barVisible || focusWithin} />
+          <MessageRelativeTimeText createdAt={createdAt} live={!!barVisible || rowHovered || focusWithin} />
         </time>
       </Tooltip.Trigger>
       {absText && (
@@ -791,6 +806,7 @@ export function MessageActionBar({
 
   return (
     <div
+      ref={barRootRef}
       {...{ [SHARE_EXCLUDE_ATTR]: '' }}
       data-chat-copy-exclude
       onFocus={(event) => {

@@ -46,6 +46,7 @@ export function useMessageViewport(options: Options) {
   const virtualizationActiveRef = useRef(virtualizationActive);
   virtualizationActiveRef.current = virtualizationActive;
   const forceReconcileRef = useRef(false);
+  const wasVirtualizationActiveRef = useRef(virtualizationActive);
   const [mounted, setMounted] = useState(() => {
     const index = options.initialAnchor
       ? Math.max(0, options.entries.findIndex(e => e.key === options.initialAnchor))
@@ -79,6 +80,16 @@ export function useMessageViewport(options: Options) {
   } | null>(null);
   const mutations = useRef<MutationObserver | null>(null);
   const [geometry] = useState(() => new MessageViewportGeometry());
+  const renderedVirtualizationActiveRef = useRef(virtualizationActive);
+  if (renderedVirtualizationActiveRef.current !== virtualizationActive) {
+    renderedVirtualizationActiveRef.current = virtualizationActive;
+    if (virtualizationActive) {
+      const root = options.scrollRef.current;
+      const items = options.itemsRef.current;
+      if (root && items && root.clientHeight) geometry.refresh(root, items, heights.current);
+      measurement.current = null;
+    }
+  }
   const getViewportTopRow = useCallback(() => {
     const root = latest.current.scrollRef.current;
     const items = latest.current.itemsRef.current;
@@ -155,6 +166,15 @@ export function useMessageViewport(options: Options) {
     update();
     return unsubscribe;
   }, [preserveTextAccessAnchor]);
+
+  useLayoutEffect(() => {
+    if (wasVirtualizationActiveRef.current === virtualizationActive) return;
+    wasVirtualizationActiveRef.current = virtualizationActive;
+    if (!virtualizationActive) return;
+    measurement.current = null;
+    preserveTextAccessAnchor();
+    scheduleViewportReconcile();
+  }, [virtualizationActive, preserveTextAccessAnchor, scheduleViewportReconcile]);
 
   const connectViewport = () => {
     const root = options.scrollRef.current;

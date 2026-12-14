@@ -749,4 +749,17 @@ describe('message viewport content virtualization', () => {
     await flushFrames();
     expect(rowMeasurements).toBeGreaterThan(0);
   });
+
+  it('captures refreshed heights when virtualization reinstates after a full-mount period', async () => {
+    await act(async () => root.render(<Fixture disabled />));
+    await flushFrames();
+    expect(row(40).hasAttribute('data-message-placeholder')).toBe(false);
+    row(40).style.height = '360px';
+
+    await act(async () => root.render(<Fixture />));
+    await flushFrames();
+    expect(row(40).hasAttribute('data-message-placeholder')).toBe(true);
+    expect(row(40).style.height).toBe('360px');
+    expect(row(60).hasAttribute('data-message-placeholder')).toBe(true);
+  });
 });

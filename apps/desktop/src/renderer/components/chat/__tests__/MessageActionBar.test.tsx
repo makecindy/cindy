@@ -401,6 +401,29 @@ describe('MessageActionBar', () => {
     }
   });
 
+  it('refreshes the relative timestamp when pointer hover reveals the bar', () => {
+    vi.useFakeTimers();
+    const createdAt = '2026-07-22T10:00:00Z';
+    vi.setSystemTime(new Date(createdAt));
+    const view = render(
+      <div className="group/message">
+        <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="message body" align="left" createdAt={createdAt} />
+      </div>,
+    );
+    try {
+      expect(view.container.querySelector('time')?.textContent).toBe('just now');
+      vi.setSystemTime(new Date('2026-07-22T10:23:00Z'));
+      expect(view.container.querySelector('time')?.textContent).toBe('just now');
+      act(() => { fireEvent.pointerEnter(view.container.firstElementChild!); });
+      expect(view.container.querySelector('time')?.textContent).toBe('23 minutes ago');
+      act(() => { vi.advanceTimersByTime(120_000); });
+      expect(view.container.querySelector('time')?.textContent).toBe('25 minutes ago');
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps teammate actions visible, exposes Reply, and hides fork and usage', async () => {
     const onFork = vi.fn(async () => undefined);
     const onAddToChat = vi.fn();

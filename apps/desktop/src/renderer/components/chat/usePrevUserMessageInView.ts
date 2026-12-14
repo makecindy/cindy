@@ -149,18 +149,24 @@ function findPrevUserMessageId(
 ): string | null {
   let low = 0;
   let high = userMessageIds.length - 1;
-  let target: string | null = null;
+  let targetIndex = -1;
   while (low <= high) {
     const mid = (low + high) >>> 1;
-    const rect = root
-      .querySelector(`[data-user-msg-id="${CSS.escape(userMessageIds[mid])}"]`)
-      ?.getBoundingClientRect();
-    if (rect && rect.bottom < threshold) {
-      target = userMessageIds[mid];
+    const rect = getUserMessageRect(root, userMessageIds[mid]);
+    if (!rect || rect.bottom < threshold) {
+      targetIndex = mid;
       low = mid + 1;
     } else {
       high = mid - 1;
     }
   }
-  return target;
+  for (let index = targetIndex; index >= 0; index -= 1) {
+    const rect = getUserMessageRect(root, userMessageIds[index]);
+    if (rect && rect.bottom < threshold) return userMessageIds[index];
+  }
+  return null;
+}
+
+function getUserMessageRect(root: HTMLDivElement, id: string): DOMRect | null {
+  return root.querySelector(`[data-user-msg-id="${CSS.escape(id)}"]`)?.getBoundingClientRect() ?? null;
 }

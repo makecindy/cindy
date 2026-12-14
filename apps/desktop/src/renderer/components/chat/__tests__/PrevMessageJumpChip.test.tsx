@@ -30,7 +30,7 @@ function stubRects(bottoms: number[]) {
   });
 }
 
-function Fixture({ enabled, onJump }: { enabled: boolean; onJump: (clientId: string) => void }) {
+function Fixture({ enabled, onJump, missingId }: { enabled: boolean; onJump: (clientId: string) => void; missingId?: string }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const portalRef = useRef<HTMLDivElement>(null);
   const [portal, setPortal] = useState<HTMLDivElement | null>(null);
@@ -40,7 +40,7 @@ function Fixture({ enabled, onJump }: { enabled: boolean; onJump: (clientId: str
   return (
     <div>
       <div ref={scrollRef} data-scroller="">
-        {ids.map(id => <div key={id} data-user-msg-id={id} />)}
+        {ids.filter(id => id !== missingId).map(id => <div key={id} data-user-msg-id={id} />)}
       </div>
       <div ref={portalRef} data-chip-slot="" />
       <PrevMessageJumpChipHost
@@ -117,5 +117,21 @@ describe('PrevMessageJumpChipHost', () => {
     expect(onJump).toHaveBeenCalledWith('u21');
     await settle();
     expect(chipButton()).toBeNull();
+  });
+
+  it('prefers a later candidate when an intermediate user row has no node', async () => {
+    stubRects(Array.from({ length: ROW_COUNT }, (_, index) =>
+      index <= 150 ? 20 + index * 0.2 : SCROLLER_TOP + 200 + index * 4));
+    render(<Fixture enabled missingId="u100" onJump={vi.fn()} />);
+    await settle();
+    expect(chipButton()?.getAttribute('title')).toBe('preview-150');
+  });
+
+  it('skips an absent below-viewport node and lands on the nearest above-viewport candidate', async () => {
+    stubRects(Array.from({ length: ROW_COUNT }, (_, index) =>
+      index === 0 ? 20 : SCROLLER_TOP + 200 + index * 4));
+    render(<Fixture enabled missingId="u99" onJump={vi.fn()} />);
+    await settle();
+    expect(chipButton()?.getAttribute('title')).toBe('preview-0');
   });
 });
