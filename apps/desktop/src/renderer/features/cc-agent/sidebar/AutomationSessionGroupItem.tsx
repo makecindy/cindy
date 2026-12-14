@@ -70,6 +70,7 @@ import { AutomationTimerIcon } from './AutomationTimerIcon';
 import { openRemoteScheduleSettings } from './remoteScheduleNavigation';
 import { SessionCard } from './SessionCard';
 import { sessionRowKey } from './sessionRowKey';
+import { useExpandLocatedGroup } from './useSidebarSessionLocator';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
 import type { SessionMoveTarget } from './sessionMoveTarget';
 
@@ -216,6 +217,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
       }
       toggleStoredCollapsed();
     }, [collapsed, onCollapsedChange, toggleStoredCollapsed]);
+    useExpandLocatedGroup(collapsed, group.sessions, toggleCollapsed);
     const [showAll, setShowAll] = useState(false);
     useLayoutEffect(() => {
       setShowAll(false);
