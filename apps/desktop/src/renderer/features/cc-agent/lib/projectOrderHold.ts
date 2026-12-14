@@ -22,11 +22,13 @@ export function applyProjectOrderHold(
 }
 
 type Listener = {
-  archive: (rowKey: string) => (() => void) | undefined;
+  archive: (rowKey: string, targetProjectKey: string | undefined, holdId: number) => void;
+  rollback: (holdId: number) => void;
   select: (projectKey: string | null) => void;
 };
 
 const listeners = new Set<Listener>();
+let nextHoldId = 0;
 let currentSelectedDraftProjectKey: string | null = null;
 
 export function getSelectedDraftProjectKey() {
@@ -38,9 +40,12 @@ export function subscribeProjectOrderHold(listener: Listener) {
   return () => { listeners.delete(listener); };
 }
 
-export function holdProjectOrderForArchive(rowKey: string) {
-  const rollbacks = Array.from(listeners, listener => listener.archive(rowKey));
-  return () => rollbacks.forEach(rollback => rollback?.());
+export function holdProjectOrderForArchive(rowKey: string, targetProjectKey?: string) {
+  const holdId = ++nextHoldId;
+  for (const listener of listeners) listener.archive(rowKey, targetProjectKey, holdId);
+  return () => {
+    for (const listener of listeners) listener.rollback(holdId);
+  };
 }
 
 export function selectDraftProject(projectKey: string | null) {

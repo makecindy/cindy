@@ -7,11 +7,11 @@ import { applyProjectOrderHold, getSelectedDraftProjectKey, subscribeProjectOrde
 import { sessionRowKey } from '../sidebar/sessionRowKey';
 
 interface ProjectOrderHold {
+  holdId: number;
   scope: string;
   heldAt: number;
   heldKeys: string[];
-  projectKey: string;
-  viewedRowKey: string | undefined;
+  targetProjectKey: string;
   rows: Set<string>;
 }
 
@@ -23,6 +23,20 @@ function viewedProjectKey(entries: MainListEntry[], sessions: readonly Session[]
   }
   const session = sessions.find(row => sessionRowKey(row) === viewedRowKey);
   return session && projectIdentityKeyForSession(session);
+}
+
+function shouldRelease(
+  hold: ProjectOrderHold,
+  projectKey: string | null | undefined,
+  comparisonKey: (key: string) => string,
+  scope: string,
+  entries: MainListEntry[],
+) {
+  if (scope !== hold.scope) return true;
+  if (projectKey !== undefined && (!projectKey || comparisonKey(projectKey) !== comparisonKey(hold.targetProjectKey))) return true;
+  return entries.some(entry => getMainListEntrySessions(entry).some(row =>
+    !hold.rows.has(sessionRowKey(row)) && sessionCreatedMs(row) > hold.heldAt,
+  ));
 }
 
 export function useProjectOrderHold(
@@ -39,37 +53,38 @@ export function useProjectOrderHold(
   const [hold, setHold] = useState<ProjectOrderHold | null>(null);
   const released = useMemo(() => {
     if (!hold) return false;
-    if (scope !== hold.scope) return true;
-    const viewedKey = viewedRowKey ? viewedProjectKey(entries, sessions, viewedRowKey) : getSelectedDraftProjectKey();
-    if (viewedKey && comparisonKey(viewedKey) !== comparisonKey(hold.projectKey)) return true;
-    if (viewedRowKey && !viewedKey && viewedRowKey !== hold.viewedRowKey) return true;
-    return entries.some(entry => getMainListEntrySessions(entry).some(row =>
-      !hold.rows.has(sessionRowKey(row)) && sessionCreatedMs(row) > hold.heldAt,
-    ));
+    const projectKey = viewedRowKey ? viewedProjectKey(entries, sessions, viewedRowKey) ?? undefined : undefined;
+    return shouldRelease(hold, projectKey, comparisonKey, scope, entries);
   }, [entries, sessions, hold, scope, viewedRowKey, comparisonKey]);
   if (released) setHold(null);
 
   useLayoutEffect(() => subscribeProjectOrderHold({
-    archive(rowKey) {
-      const projects = applyProjectOrderHold(entries, hold?.heldKeys, comparisonKey).filter(entry => entry.kind === 'project');
-      const target = projects.find(entry => entry.project.sessions.some(row => sessionRowKey(row) === rowKey));
-      if (!target || projects.length < 2) return;
-      const activeProjectKey = viewedRowKey ? viewedProjectKey(entries, sessions, viewedRowKey) : getSelectedDraftProjectKey();
-      const next = {
-        scope,
-        heldAt: Date.now(),
-        heldKeys: projects.map(entry => entry.project.projectKey),
-        projectKey: activeProjectKey ?? hold?.projectKey ?? target.project.projectKey,
-        viewedRowKey,
-        rows: new Set(entries.flatMap(entry => getMainListEntrySessions(entry).map(sessionRowKey))),
-      };
-      setHold(next);
-      return () => setHold(current => current === next ? hold : current);
+    archive(rowKey, targetProjectKey, holdId) {
+      const target = entries.find(entry => entry.kind === 'project' && entry.project.sessions.some(row => sessionRowKey(row) === rowKey));
+      if (target?.kind !== 'project') return;
+      const viewedKey = viewedRowKey ? viewedProjectKey(entries, sessions, viewedRowKey) : undefined;
+      const draftKey = viewedRowKey ? undefined : getSelectedDraftProjectKey();
+      const heldAt = Date.now();
+      const rows = new Set(entries.flatMap(entry => getMainListEntrySessions(entry).map(sessionRowKey)));
+      setHold(current => {
+        const projects = applyProjectOrderHold(entries, current?.heldKeys, comparisonKey).filter(entry => entry.kind === 'project');
+        if (projects.length < 2) return current;
+        return {
+          holdId,
+          scope,
+          heldAt,
+          heldKeys: projects.map(entry => entry.project.projectKey),
+          targetProjectKey: viewedKey ?? targetProjectKey ?? current?.targetProjectKey ?? draftKey ?? target.project.projectKey,
+          rows,
+        };
+      });
+    },
+    rollback(holdId) {
+      setHold(current => current?.holdId === holdId ? null : current);
     },
     select(projectKey) {
-      setHold(current => current && (!projectKey || comparisonKey(current.projectKey) !== comparisonKey(projectKey))
-        ? null : current);
+      setHold(current => current && shouldRelease(current, projectKey, comparisonKey, scope, entries) ? null : current);
     },
-  }), [entries, sessions, hold, scope, viewedRowKey, comparisonKey]);
+  }), [entries, sessions, scope, viewedRowKey, comparisonKey]);
   return released ? undefined : hold?.heldKeys;
 }

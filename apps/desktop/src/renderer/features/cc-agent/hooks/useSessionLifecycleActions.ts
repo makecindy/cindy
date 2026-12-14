@@ -4,6 +4,7 @@ import { sessionRowKey } from '../sidebar/sessionRowKey';
 import { sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
 import { makeProjectNewMakerRouteState } from '../lib/newMakerRouteState';
 import { holdProjectOrderForArchive } from '../lib/projectOrderHold';
+import { projectIdentityKeyForSession } from '../lib/projectGrouping';
 import { useSidebarNavigate } from '../sidebar/sidebarNavigation';
 import { isSessionRemovalRouteCurrent, useCanRedirectAfterDelete } from '../lib/sessionRemovalNavigation';
 import { makeGenericNewMakerRouteState } from '../lib/genericNewMakerRouteState';
@@ -159,11 +160,17 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
           : sessionsStore.findById(sessionId)
         : null;
       let rollbackOrder: (() => void) | undefined;
+      const archiveProjectKey = archivedSession ? projectIdentityKeyForSession(archivedSession) : null;
+      const isActiveArchive = () => isActiveArchiveRoute(sessionId, activeSessionId, rowTarget);
+      let redirected = false;
       const holdOrder = () => {
-        rollbackOrder = holdProjectOrderForArchive(sessionRowKey({ id: sessionId, deviceLinkDeviceId: deviceId }));
+        const rowKey = sessionRowKey({ id: sessionId, deviceLinkDeviceId: deviceId });
+        const targetProjectKey = archiveProjectKey && (redirected || isActiveArchive()) ? archiveProjectKey : undefined;
+        rollbackOrder = holdProjectOrderForArchive(rowKey, targetProjectKey);
       };
       const leaveArchivedSession = () => {
-        if (isActiveArchiveRoute(sessionId, activeSessionId, rowTarget)) {
+        if (isActiveArchive()) {
+          redirected = true;
           navigate('/cc-agent/new', { state: archiveDraftState(archivedSession), flushSync: true });
         }
       };
@@ -416,7 +423,9 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       const pendingUndo = deviceId ? getPendingOfflineArchiveUndo(deviceId, session.id) : undefined;
       if (pendingUndo) await pendingUndo.catch(() => {});
       if (!isDataOwnerGenerationCurrent(owner) || archiveBlockedByRunning(session.id, deviceId)) return false;
-      const rollbackOrder = holdProjectOrderForArchive(sessionRowKey(session));
+      const targetProjectKey = deviceId && isActiveArchiveRoute(session.id, activeSessionId, { kind: 'device-link', deviceId })
+        ? projectIdentityKeyForSession(session) : undefined;
+      const rollbackOrder = holdProjectOrderForArchive(sessionRowKey(session), targetProjectKey ?? undefined);
       const result = await queueOfflineArchiveForSession(session);
       if (result === 'automation' || result === 'failed') rollbackOrder();
       if (!isDataOwnerGenerationCurrent(owner)) return false;

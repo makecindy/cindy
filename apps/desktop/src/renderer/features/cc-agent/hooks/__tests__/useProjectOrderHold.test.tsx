@@ -56,13 +56,33 @@ describe('useProjectOrderHold', () => {
     expect(result.current).toBe(archived.entries);
   });
 
-  it('releases when archiving a viewed task returns to an existing draft in another project', () => {
+  it('ignores the previous draft through redirect and overlapping archives until a new selection arrives', async () => {
     selectDraftProject('b');
     const { result, rerender } = mount();
     act(() => { holdProjectOrderForArchive(':latest'); });
     rerender({ ...archived, viewed: 'latest' });
     expect(result.current).toEqual([older, dialogue, b]);
     rerender(archived);
+    expect(result.current).toEqual([older, dialogue, b]);
+    act(() => { holdProjectOrderForArchive(':other'); });
+    await act(async () => {
+      await Promise.resolve();
+      selectDraftProject('a');
+    });
+    expect(result.current).toEqual([older, dialogue, b]);
+    act(() => selectDraftProject('b'));
+    expect(result.current).toBe(archived.entries);
+  });
+
+  it('uses the archive target if the route changes before the hold starts', () => {
+    selectDraftProject('b');
+    const { result, rerender } = mount({ ...initialProps, viewed: 'new' });
+    act(() => { holdProjectOrderForArchive(':latest', 'a'); });
+    rerender(archived);
+    expect(result.current).toEqual([older, dialogue, b]);
+    act(() => selectDraftProject('a'));
+    expect(result.current).toEqual([older, dialogue, b]);
+    act(() => selectDraftProject('b'));
     expect(result.current).toBe(archived.entries);
   });
 
@@ -132,6 +152,17 @@ describe('useProjectOrderHold', () => {
     expect(result.current).toBe(entries);
   });
 
+  it('waits for an unresolved device row before deciding whether navigation changed projects', () => {
+    const { result, rerender } = mount();
+    act(() => { holdProjectOrderForArchive(':latest'); });
+    const pending = { ...archived, viewed: 'other', deviceId: 'remote' };
+    rerender(pending);
+    expect(result.current).toEqual([older, dialogue, b]);
+    const sessions = [{ id: 'other', deviceLinkDeviceId: 'remote', workingDir: '/repo' }] as Session[];
+    rerender({ ...pending, sessions });
+    expect(result.current).toBe(archived.entries);
+  });
+
   it('keeps vacancy backfills held until a session created after the archive appears', () => {
     const heldAt = Date.UTC(2026, 0, 1);
     vi.spyOn(Date, 'now').mockReturnValue(heldAt);
@@ -177,16 +208,34 @@ describe('useProjectOrderHold', () => {
     expect(mount().result.current).toBe(initialProps.entries);
   });
 
-  it('rolls back a cancelled archive without clearing an earlier hold', () => {
+  it('honors the last owner when both archives and an earlier failure are batched', () => {
+    const { result, rerender } = mount();
+    let rollback!: () => void;
+    act(() => {
+      const stale = holdProjectOrderForArchive(':latest');
+      rollback = holdProjectOrderForArchive(':older');
+      stale();
+    });
+    rerender(archived);
+    expect(result.current).toEqual([older, dialogue, b]);
+    act(rollback);
+    expect(result.current).toBe(archived.entries);
+  });
+
+  it.each(['oldest', 'newest'])('never restores a previous hold when the %s archive fails first', first => {
     const { result, rerender } = mount();
     let undo!: () => void;
     act(() => { undo = holdProjectOrderForArchive(':latest'); });
     rerender(archived);
     let undoSecond!: () => void;
     act(() => { undoSecond = holdProjectOrderForArchive(':older'); });
-    act(() => undoSecond());
     expect(result.current[0]).toBe(older);
-    act(() => undo());
+    act(first === 'oldest' ? undo : undoSecond);
+    expect(result.current[0]).toBe(first === 'oldest' ? older : b);
+    act(first === 'oldest' ? undoSecond : undo);
     expect(result.current).toBe(archived.entries);
+    act(() => { holdProjectOrderForArchive(':older'); });
+    act(() => { undo(); undoSecond(); });
+    expect(result.current).not.toBe(archived.entries);
   });
 });
