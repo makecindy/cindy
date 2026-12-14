@@ -7,8 +7,16 @@ import { createLogger } from './logger';
 
 const log = createLogger('claude-orphan-reaper');
 
-import { buildClaudePathMarkers } from './agent-process-classification.js';
-export { buildClaudePathMarkers } from './agent-process-classification.js';
+export function buildClaudePathMarkers(dirNames: readonly string[]): string[] {
+  return dirNames.flatMap((dirName) => {
+    const dir = dirName.toLowerCase();
+    return [
+      `appdata\\roaming\\${dir}\\claude-code\\`,
+      `appdata/roaming/${dir}/claude-code/`,
+      `/library/application support/${dir}/claude-code/`,
+    ];
+  });
+}
 
 const XDT_CLAUDE_PATH_MARKERS = [
   ...buildClaudePathMarkers(allUserDataDirNames(CURRENT_CINDY_REGION)),
