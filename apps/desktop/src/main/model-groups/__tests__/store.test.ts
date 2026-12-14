@@ -10,7 +10,7 @@ const paths = vi.hoisted(() => ({ file: '' }));
 vi.mock('../../maker-host/logger-adapter.js', () => ({
   desktopMakerLogger: { child: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) },
 }));
-vi.mock('../../ownerContext.js', () => ({ ownerScopedPath: () => paths.file }));
+vi.mock(import('../../ownerContext.js'), async original => ({ ...await original(), ownerScopedPath: () => paths.file }));
 
 import {
   MODEL_GROUP_SOURCE_PREFERENCE_LIMIT,
