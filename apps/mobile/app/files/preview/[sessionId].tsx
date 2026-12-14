@@ -901,8 +901,9 @@ function FilePreviewPage({
       <PdfPreviewPage active={active} exportToUrl={exportToUrl} item={item} onDownload={onDownload} recoveryEpoch={recoveryEpoch} workdir={workdir} />
     );
   } else if (avKind) {
+    // The pager keeps a stable path key; playback also depends on the exported revision.
     content = (
-      <AvPreviewPage active={active} exportToMedia={exportToMedia} item={item} kind={avKind} onDownload={onDownload} visible={visible} workdir={workdir} />
+      <AvPreviewPage key={item.mtimeMs} active={active} exportToMedia={exportToMedia} item={item} kind={avKind} onDownload={onDownload} visible={visible} workdir={workdir} />
     );
   } else if (item.thumb === 'doc' ||
     richTextKindOf(item.relPath) === "diagram"
