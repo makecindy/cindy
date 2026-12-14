@@ -6,6 +6,8 @@ import { beforeEach, afterEach, expect, it, vi } from "vitest";
 
 const modal = vi.hoisted(() => ({ props: null as any }));
 const surface = vi.hoisted(() => ({ props: null as any, mounts: 0 }));
+const pane = vi.hoisted(() => ({ height: 800 }));
+vi.mock("@/platform/AdaptiveWindowContext", () => ({ usePaneViewport: () => pane }));
 const driveMenu = vi.hoisted(() => ({ props: null as any }));
 vi.mock("react-native", () => ({
   View: ({ children }: any) => <div>{children}</div>,
@@ -79,7 +81,7 @@ vi.mock("@/session/SheetSurface", () => ({
   SheetSurface: (p: any) => {
     surface.props = p;
     useEffect(() => { surface.mounts++; }, []);
-    return <>{p.children}{p.footer}</>;
+    return <><div data-scroll="">{p.children}</div>{p.footer}</>;
   },
 }));
 vi.mock("@/session/ContextSheet", () => ({
@@ -100,6 +102,7 @@ let container: HTMLDivElement;
 let props: NewTaskSelectionSheetProps;
 beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  pane.height = 800;
   container = document.createElement("div");
   root = createRoot(container);
   props = {
@@ -177,6 +180,34 @@ it("keeps directory Back separate from backdrop dismissal and uses remote paths"
   click("remoteBrowseSelectCurrent");
   expect(props.onChoose).toHaveBeenCalledWith("D:/project");
 });
+it("keeps the directory action next to the path in a short pane without remounting the draft", () => {
+  const action = '[data-testid="newSession.remoteBrowseSelectCurrent"]';
+  render({ page: "directory", directoryInput: <input /> });
+  const draft = container.querySelector("input")!;
+  draft.value = "D:/unfinished";
+  expect(container.querySelector(action)).not.toBeNull();
+  expect(container.querySelector("[data-scroll] " + action)).toBeNull();
+
+  pane.height = 120;
+  render();
+  const inline = container.querySelector("[data-scroll] " + action);
+  expect(inline).not.toBeNull();
+  expect(inline?.previousElementSibling?.textContent).toBe("D:/project");
+  expect(container.querySelectorAll(action)).toHaveLength(1);
+  expect(surface.props.footer).toBeUndefined();
+  click("remoteBrowseEnterEntry");
+  expect(props.onEnter).toHaveBeenCalledExactlyOnceWith("D:/project/src");
+  render({ path: "D:/project/src" });
+  click("remoteBrowseSelectCurrent");
+  expect(props.onChoose).toHaveBeenCalledExactlyOnceWith("D:/project/src");
+
+  pane.height = 640;
+  render();
+  expect(container.querySelectorAll(action)).toHaveLength(1);
+  expect(container.querySelector("[data-scroll] " + action)).toBeNull();
+  expect(container.querySelector("input")).toBe(draft);
+  expect(draft.value).toBe("D:/unfinished");
+});
 it("gives the native drive menu an explicit screen-reader label", () => {
   render({
     page: "directory",
@@ -194,6 +225,9 @@ it.each([
   { path: "" },
 ])("does not choose an unavailable directory (%j)", (state) => {
   render({ page: "directory", ...state });
+  click("remoteBrowseSelectCurrent");
+  pane.height = 120;
+  render();
   click("remoteBrowseSelectCurrent");
   expect(props.onChoose).not.toHaveBeenCalled();
 });
