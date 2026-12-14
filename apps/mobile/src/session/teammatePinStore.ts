@@ -28,11 +28,14 @@ interface PendingEdits {
 
 interface Entry {
   snapshot: Snapshot;
+  persisted: TeammateLocalPins;
+  persistedVersion: number;
   edits: PendingEdits;
   loading?: Promise<void>;
 }
 
 const EMPTY_MAP: Readonly<Record<string, number>> = Object.freeze(Object.create(null));
+const EMPTY_PINS: TeammateLocalPins = { groups: EMPTY_MAP, bots: EMPTY_MAP };
 const INITIAL: Snapshot = { hydrated: false, groups: EMPTY_MAP, bots: EMPTY_MAP };
 
 const entries = new Map<string, Entry>();
@@ -89,6 +92,15 @@ function applyEdits(base: Readonly<Record<string, number>>, edits: Map<string, P
   return normalizePinMap(next);
 }
 
+function recomputeSnapshot(entry: Entry, hydrated: boolean): void {
+  entry.snapshot = {
+    hydrated,
+    groups: applyEdits(entry.persisted.groups, entry.edits.groups),
+    bots: applyEdits(entry.persisted.bots, entry.edits.bots),
+  };
+  notify();
+}
+
 function serializeBoundedPins(groups: Record<string, number>, bots: Record<string, number>): {
   groups: Record<string, number>;
   bots: Record<string, number>;
@@ -134,6 +146,8 @@ function entryFor(owner: string): Entry {
   if (!entry) {
     entry = {
       snapshot: INITIAL,
+      persisted: EMPTY_PINS,
+      persistedVersion: 0,
       edits: { groups: new Map(), bots: new Map() },
     };
     entries.set(owner, entry);
@@ -144,13 +158,11 @@ function entryFor(owner: string): Entry {
 function hydrate(owner: string, entry: Entry): Promise<void> {
   if (!owner || entry.snapshot.hydrated) return Promise.resolve();
   if (entry.loading) return entry.loading;
+  const startVersion = entry.persistedVersion;
   const restore = (stored: TeammateLocalPins) => {
-    entry.snapshot = {
-      hydrated: true,
-      groups: applyEdits(stored.groups, entry.edits.groups),
-      bots: applyEdits(stored.bots, entry.edits.bots),
-    };
-    notify();
+    if (entry.persistedVersion !== startVersion) return;
+    entry.persisted = stored;
+    recomputeSnapshot(entry, true);
   };
   const read = startBoundedStartupRead<TeammateLocalPins>(
     readStoredPins(owner),
@@ -176,10 +188,6 @@ async function mutatePin(
 ): Promise<boolean> {
   if (!owner || !key) return false;
   const entry = entryFor(owner);
-  const hadPreviousValue = key in entry.snapshot[bucket];
-  const previousValue = entry.snapshot[bucket][key];
-  const hadPreviousEdit = entry.edits[bucket].has(key);
-  const previousEdit = entry.edits[bucket].get(key);
   const timestamp = pinned
     ? (typeof pinnedAt === 'number' && Number.isFinite(pinnedAt) && pinnedAt > 0 ? pinnedAt : Date.now())
     : null;
@@ -189,15 +197,8 @@ async function mutatePin(
   if (entry.snapshot.hydrated && alreadyMatches) return true;
 
   const token = ++nextEditToken;
-  const optimisticBucket = Object.assign(emptyPinMap(), entry.snapshot[bucket]);
-  if (timestamp === null) delete optimisticBucket[key];
-  else optimisticBucket[key] = timestamp;
   entry.edits[bucket].set(key, { value: timestamp, token });
-  entry.snapshot = {
-    ...entry.snapshot,
-    [bucket]: normalizePinMap(optimisticBucket),
-  };
-  notify();
+  recomputeSnapshot(entry, entry.snapshot.hydrated);
 
   const run = writeChain.then(async (): Promise<boolean> => {
     const stored = await readStoredPins(owner);
@@ -210,28 +211,17 @@ async function mutatePin(
       : normalizePinMap(stored.bots);
     const bounded = serializeBoundedPins(nextGroups, nextBots);
     await AsyncStorage.setItem(storageKey(owner), bounded.raw);
+    entry.persistedVersion += 1;
+    entry.persisted = { groups: bounded.groups, bots: bounded.bots };
     if (entry.edits[bucket].get(key)?.token === token) {
       entry.edits[bucket].delete(key);
     }
-    entry.snapshot = {
-      hydrated: true,
-      groups: applyEdits(bounded.groups, entry.edits.groups),
-      bots: applyEdits(bounded.bots, entry.edits.bots),
-    };
-    notify();
+    recomputeSnapshot(entry, true);
     return true;
   }).catch(() => {
     if (entry.edits[bucket].get(key)?.token === token) {
-      if (hadPreviousEdit && previousEdit) entry.edits[bucket].set(key, previousEdit);
-      else entry.edits[bucket].delete(key);
-      const rolledBackBucket = Object.assign(emptyPinMap(), entry.snapshot[bucket]);
-      if (hadPreviousValue && previousValue !== undefined) rolledBackBucket[key] = previousValue;
-      else delete rolledBackBucket[key];
-      entry.snapshot = {
-        ...entry.snapshot,
-        [bucket]: normalizePinMap(rolledBackBucket),
-      };
-      notify();
+      entry.edits[bucket].delete(key);
+      recomputeSnapshot(entry, entry.snapshot.hydrated);
     }
     return false;
   });

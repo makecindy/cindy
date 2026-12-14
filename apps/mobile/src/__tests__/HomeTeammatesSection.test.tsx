@@ -875,6 +875,16 @@ it('rolls back concurrent failed local pins per key and preserves oversized stor
   expect(byId('entry.group.grp-a')?.getAttribute('data-pinned')).toBe('false');
   expect(byId('entry.group.grp-b')?.getAttribute('data-pinned')).toBe('false');
 
+  vi.mocked(AsyncStorage.setItem)
+    .mockRejectedValueOnce(new Error('DISK_FULL_1'))
+    .mockRejectedValueOnce(new Error('DISK_FULL_2'));
+  await act(async () => {
+    const first = setMobileBotGroupPinned('owner', 'grp-a', true, 1_500);
+    const second = setMobileBotGroupPinned('owner', 'grp-a', false);
+    expect(await Promise.all([first, second])).toEqual([false, false]);
+  });
+  expect(byId('entry.group.grp-a')?.getAttribute('data-pinned')).toBe('false');
+
   const oversizedGroups: Record<string, number> = {};
   for (let i = 0; i < 200; i += 1) {
     oversizedGroups[`${'g'.repeat(400)}-${i}`] = 1_000 + i;
@@ -893,4 +903,23 @@ it('rolls back concurrent failed local pins per key and preserves oversized stor
   expect(saved.groups['grp-a']).toBe(5_000);
   expect(saved.groups[`${'g'.repeat(400)}-199`]).toBe(1_199);
   expect(Object.keys(saved.groups).length).toBeGreaterThan(100);
+
+  pinStoreTesting.reset();
+  h.disk.clear();
+  let resolveSlowHydrate: ((value: string | null) => void) | null = null;
+  vi.mocked(AsyncStorage.getItem).mockImplementationOnce(
+    () => new Promise<string | null>((resolve) => { resolveSlowHydrate = resolve; }),
+  );
+  h.owner = 'slow-owner';
+  await render(0);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+  await act(async () => {
+    expect(await setMobileBotGroupPinned('slow-owner', 'grp-a', true, 7_000)).toBe(true);
+  });
+  expect(byId('entry.group.grp-a')?.getAttribute('data-pinned')).toBe('true');
+  await act(async () => {
+    resolveSlowHydrate?.(JSON.stringify({ groups: {}, bots: {} }));
+    await Promise.resolve();
+  });
+  expect(byId('entry.group.grp-a')?.getAttribute('data-pinned')).toBe('true');
 });
