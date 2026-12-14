@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 const state = vi.hoisted(() => ({
   realController: false,
+  beforeRealControllerInvoke: undefined as ((op: unknown) => void) | undefined,
   deviceId: undefined as string | undefined,
   openError: undefined as Error | undefined,
   openDeferred: undefined as Promise<{ viewId: string; prefersBorder: boolean }> | undefined,
@@ -72,7 +73,14 @@ vi.mock('@cindy/maker-shared/mcp-app-controller', async importOriginal => {
   return {
     ...actual,
     McpAppController: function (...args: ConstructorParameters<typeof actual.McpAppController>) {
-      return state.realController ? new actual.McpAppController(...args) : Reflect.construct(StubController, args);
+      if (!state.realController) return Reflect.construct(StubController, args);
+      const [invoke, ...rest] = args;
+      const beforeInvoke = state.beforeRealControllerInvoke;
+      if (!beforeInvoke) return new actual.McpAppController(...args);
+      return new actual.McpAppController((sessionId, input) => {
+        beforeInvoke(input.op);
+        return invoke(sessionId, input);
+      }, ...rest);
     },
   };
 });
@@ -326,6 +334,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   state.realController = false;
+  state.beforeRealControllerInvoke = undefined;
   state.controllers = [];
   state.intersections.clear();
   state.deviceId = undefined;
@@ -1117,6 +1126,7 @@ function realRetentionCard(retentionV2: boolean, deliverVisibility: (input: { op
       for (const value of hidden) state.windowHiddenListeners.forEach(listener => listener(value));
     }),
     operations: () => mcpApps.mock.calls.map(([, input]) => input.op),
+    unmount: () => root.unmount(),
     async dispose() { await act(async () => root.unmount()); container.remove(); },
   };
 }
@@ -1134,6 +1144,25 @@ it.each([false, true])('does not send visibility changes for hide and restore in
     expect(card.container.querySelector('iframe')).toBe(frame);
   } finally { await card.dispose(); }
 });
+
+it.each([false, true].flatMap(retentionV2 => (['suspend', 'resume'] as const).map(op => ({ retentionV2, op }))))(
+  'sends $op before teardown when the card unmounts in the next microtask (v2=$retentionV2)',
+  async ({ retentionV2, op }) => {
+    const card = realRetentionCard(retentionV2);
+    state.beforeRealControllerInvoke = sent => {
+      if (sent === op) queueMicrotask(card.unmount);
+    };
+    try {
+      await card.open();
+      if (op === 'resume') await card.windowVisibility(true);
+      const before = card.operations().length;
+      await card.windowVisibility(op === 'suspend');
+      expect(card.operations().slice(before).filter(sent => sent === 'suspend' || sent === 'resume' || sent === 'teardown'))
+        .toEqual([op, 'teardown']);
+      expect(card.container.querySelector('iframe')).toBeNull();
+    } finally { await card.dispose(); }
+  },
+);
 
 it.each([false, true])('settles the second retention from its own suspend after a stale resume times out (second suspend fails=%s)', async fails => {
   const resume = Promise.withResolvers<void>();

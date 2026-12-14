@@ -20,7 +20,13 @@ export function createMcpAppCardVisibilityDelivery(invoke: AppInvoker) {
     invoke(id: Parameters<AppInvoker>[0], input: Parameters<AppInvoker>[1]) {
       const fail = input.op === 'suspend' || input.op === 'resume' ? recordFailure : undefined;
       if (!fail) return invoke(id, input);
-      return Promise.resolve().then(() => invoke(id, input)).catch(fail);
+      return (async () => {
+        try {
+          return await invoke(id, input);
+        } catch (error) {
+          fail(error);
+        }
+      })();
     },
     deliver(transition: () => Promise<void>): Promise<void> {
       const result = pending.then(async () => {
