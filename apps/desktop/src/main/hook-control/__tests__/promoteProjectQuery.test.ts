@@ -19,7 +19,7 @@ const from = '/scratch/2026-12-12/a';
 const to = '/project/.cindy-worktrees/isolated';
 let unregister: () => void;
 let allowed: boolean;
-function fixture(warm = true, workDir = from) {
+function fixture(warm = true, workDir = from, requestedDir = workDir) {
   let session = warm ? { workDir, imProjectQuery: { requested: false } } : undefined;
   const close = vi.fn(async () => { session = undefined; return 'closed'; });
   const pending = { readGeneration: () => 1, set: vi.fn() };
@@ -32,7 +32,7 @@ function fixture(warm = true, workDir = from) {
   const run = (assertCurrent?: () => void) => promoteProjectQuery('a', controller.signal, {
     assertCurrent,
     maker: { getSession: () => session, closeSessionIfCurrent: close } as never,
-    requestedDir: from, pending, discard, activated, worktree: () => ({} as never),
+    requestedDir, pending, discard, activated, worktree: () => ({} as never),
   });
   return { run, close, pending, activated, discard, removed, controller };
 }
@@ -65,7 +65,8 @@ describe('regular task input after an IM project query', () => {
       INSERT INTO sessions (id,working_dir,project_dir,sdk_session_id,status,source,workspace_kind)
       VALUES ('a','/scratch/2026-12-12/a','/project','old','active','feishu','project');`);
     allowed = true;
-    unregister = registerPersistedInboxBinding((id, location) => allowed && id === 'a' && location.projectDir === '/project');
+    unregister = registerPersistedInboxBinding((id, location) => allowed && id === 'a'
+      && (location.requireExactWorkspaceRoot ? location.workingDir === '/project' : location.projectDir === '/project'));
     prepare.mockReset().mockResolvedValue({ ok: true, sessionId: 'a', meta: { path: to } });
   });
   afterEach(() => { unregister(); sqlite.close(); });
@@ -90,6 +91,94 @@ describe('regular task input after an IM project query', () => {
     await expect(h.run()).rejects.toThrow('binding changed');
     expect(h.close).not.toHaveBeenCalled();
     expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it('promotes a bound legacy hot query whose working directory is the project root', async () => {
+    sqlite.exec("UPDATE sessions SET working_dir = '/project', project_dir = NULL");
+    const h = fixture(true, '/project');
+    await expect(h.run()).resolves.toBe(to);
+    expect(h.close).toHaveBeenCalledOnce();
+    expect(h.activated).toHaveBeenCalledWith({ workingDir: to, worktreePath: to, sdkSessionId: null });
+    expect(read()).toMatchObject({ working_dir: to, project_dir: null, worktree_path: to, sdk_session_id: null });
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(h.pending.set).toHaveBeenCalledOnce();
+    expect(h.activated).toHaveBeenCalledOnce();
+  });
+
+  it('does not promote a legacy project root without its persisted inbox binding', async () => {
+    sqlite.exec("UPDATE sessions SET working_dir = '/project', project_dir = NULL");
+    allowed = false;
+    const h = fixture(true, '/project');
+    await expect(h.run()).rejects.toThrow('binding changed');
+    expect(h.close).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+    expect(read()).toMatchObject({ working_dir: '/project', project_dir: null, worktree_path: null });
+  });
+
+  it('does not promote a nested repository under the authorized workspace root', async () => {
+    sqlite.exec("UPDATE sessions SET working_dir = '/project/nested', project_dir = NULL");
+    const h = fixture(true, '/project/nested');
+    await expect(h.run()).rejects.toThrow('binding changed');
+    expect(h.close).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['/stale-project', '/project'],
+    ['/project', '/stale-project'],
+  ])('checks the live and requested directories against the legacy project (%s, %s)', async (live, requested) => {
+    sqlite.exec("UPDATE sessions SET working_dir = '/project', project_dir = NULL");
+    const h = fixture(true, live, requested);
+    await expect(h.run()).rejects.toThrow('binding changed');
+    expect(h.close).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it('leaves a legacy project-root row alone after the hot query has gone cold', async () => {
+    sqlite.exec("UPDATE sessions SET working_dir = '/project', project_dir = NULL");
+    const h = fixture(false, '/project');
+    await expect(h.run()).resolves.toBeUndefined();
+    expect(prepare).not.toHaveBeenCalled();
+    expect(read()).toMatchObject({ working_dir: '/project', project_dir: null, worktree_path: null });
+  });
+
+  it('does not bind the legacy query if its project root changes during preparation', async () => {
+    sqlite.exec("UPDATE sessions SET working_dir = '/project', project_dir = NULL");
+    prepare.mockImplementationOnce(async () => {
+      sqlite.exec("UPDATE sessions SET working_dir = '/other'");
+      return { ok: true, sessionId: 'a', meta: { path: to } };
+    });
+    const h = fixture(true, '/project');
+    await expect(h.run()).rejects.toThrow('authorization changed');
+    expect(h.activated).not.toHaveBeenCalled();
+    expect(h.pending.set).not.toHaveBeenCalled();
+    expect(read()).toMatchObject({ working_dir: '/other', project_dir: null, worktree_path: null, sdk_session_id: 'old' });
+    expect(h.removed).toHaveBeenCalledWith(to);
+  });
+
+  it('does not bind a legacy project root after its inbox binding changes during preparation', async () => {
+    sqlite.exec("UPDATE sessions SET working_dir = '/project', project_dir = NULL");
+    prepare.mockImplementationOnce(async () => {
+      allowed = false;
+      return { ok: true, sessionId: 'a', meta: { path: to } };
+    });
+    const h = fixture(true, '/project');
+    await expect(h.run()).rejects.toThrow('authorization changed');
+    expect(h.activated).not.toHaveBeenCalled();
+    expect(h.pending.set).not.toHaveBeenCalled();
+    expect(read()).toMatchObject({ working_dir: '/project', project_dir: null, worktree_path: null, sdk_session_id: 'old' });
+    expect(h.removed).toHaveBeenCalledWith(to);
+  });
+
+  it('does not bind a legacy project root if project_dir changes before the conditional write', async () => {
+    sqlite.exec("UPDATE sessions SET working_dir = '/project', project_dir = NULL");
+    beforeWrite = () => sqlite.exec("UPDATE sessions SET project_dir = '/other'");
+    const h = fixture(true, '/project');
+    await expect(h.run()).rejects.toThrow('workspace changed');
+    expect(h.activated).not.toHaveBeenCalled();
+    expect(h.pending.set).not.toHaveBeenCalled();
+    expect(read()).toMatchObject({ working_dir: '/project', project_dir: '/other', worktree_path: null, sdk_session_id: 'old' });
+    expect(h.removed).toHaveBeenCalledWith(to);
   });
 
   it.each(['owner', 'cancel'])('rechecks %s after a cold lookup before returning a stale path', async reason => {
@@ -166,7 +255,7 @@ describe('regular task input after an IM project query', () => {
   });
 
   it('does not intercept queries already running in a managed project workspace', async () => {
-    const h = fixture(true, to);
+    const h = fixture(true, to, from);
     await expect(h.run()).resolves.toBeUndefined();
     expect(h.close).not.toHaveBeenCalled();
     expect(prepare).not.toHaveBeenCalled();

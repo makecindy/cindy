@@ -1,6 +1,6 @@
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { Maker } from '@cindy/maker-core';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
 import { listMessagesForAgentHandoff } from '../localDb/agentHandoffHistory.js';
@@ -58,7 +58,15 @@ export async function promoteProjectQuery(
   }).from(sessions).where(eq(sessions.id, id)).get();
   const original = await read();
   check();
-  const root = queryRoot(id, original ?? null);
+  const legacyLocation = live?.imProjectQuery && original?.workingDir
+    && original.workingDir === live.workDir && original.workingDir === requestedDir
+    && original.projectDir === null && original.worktreePath === null && !scratch(original.workingDir)
+    && original.status === 'active' && !original.remoteHostId && !original.orcaRole && !original.orcaRemoteLead
+    && original.workspaceKind !== 'dialogue' && isInboxImSource(original)
+    ? { workingDir: original.workingDir, requireExactWorkspaceRoot: true }
+    : undefined;
+  const root = queryRoot(id, original ?? null)
+    ?? (legacyLocation && hasInboxBinding(id, legacyLocation) ? legacyLocation.workingDir : undefined);
   if (!root) {
     if (live?.imProjectQuery) throw new Error('The project query binding changed');
     if (original?.worktreePath && original.workingDir === original.worktreePath
@@ -80,7 +88,9 @@ export async function promoteProjectQuery(
     check();
     if (!row || row.workingDir !== original.workingDir || row.remoteHostId || row.orcaRole || row.orcaRemoteLead
       || routeKeys.some(key => row[key] !== original[key])
-      || row.status !== 'active' || queryRoot(id, row) !== root || !isInboxImSource(row) || !hasInboxBinding(id, row)) {
+      || row.status !== 'active'
+      || (legacyLocation ? row.projectDir !== null || row.worktreePath !== null : queryRoot(id, row) !== root)
+      || !isInboxImSource(row) || !hasInboxBinding(id, legacyLocation ?? row)) {
       throw new Error('Project authorization changed');
     }
     return row;
@@ -101,7 +111,7 @@ export async function promoteProjectQuery(
     await authorized();
     const assertAuthorized = () => {
       check();
-      if (!hasInboxBinding(id, row)) throw new Error('Project authorization changed');
+      if (!hasInboxBinding(id, legacyLocation ?? row)) throw new Error('Project authorization changed');
     };
     const worktree = ports.worktree(assertAuthorized);
     const verifyRepo = async (baseRepo: string) => {
@@ -139,7 +149,10 @@ export async function promoteProjectQuery(
         assertAuthorized();
         if (ports.maker.getSession(id)) throw new Error('The project query restarted during checkout');
       };
-      const sameRoute = and(...routeKeys.map(key => sql`${routeColumns[key]} is ${original[key]}`));
+      const sameRoute = and(
+        ...routeKeys.map(key => sql`${routeColumns[key]} is ${original[key]}`),
+        legacyLocation ? isNull(sessions.projectDir) : undefined,
+      );
       await bindHookWorktree(id, row.workingDir, root, destination, assertReady, sameRoute);
     } catch (error) {
       const canRemove = async () => {
