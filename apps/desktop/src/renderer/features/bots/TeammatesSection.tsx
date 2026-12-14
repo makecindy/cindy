@@ -1532,6 +1532,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                 onClick={() => {
                   if (collapsed) toggleCollapsed();
                   if (viewMode === 'icons') changeViewMode('list');
+                  setShowAllChats(true);
                 }}
                 aria-label={ordinaryGroupUnreadLabel}
                 className="inline-flex shrink-0 items-center rounded-full outline-none transition-opacity hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring"

@@ -96,6 +96,5 @@ export function remoteTeammateStatus(bot: RemoteBot, unread: boolean, quietOffli
 
 export function groupTeammateStatus(group: BotGroupSummary, _bots: readonly BotProfile[],
   _activities: ReadonlyMap<string, AgentIslandSessionActivity>, unread: boolean) {
-  // 群聊外层只承接消息提醒（@我 / 关注群普通未读），不再冒泡任务 session 的待确认青绿点。
   return resolveTeammateStatus({ unread: !group.archived && unread });
 }

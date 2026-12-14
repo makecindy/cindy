@@ -28,7 +28,6 @@ export function TeammateStatusDot({
 }) {
   const { t } = useTranslation();
   if (status === 'idle') return null;
-  // 群聊普通未读不在头像角落贴灰点，改由段头单一轻量未读提醒承接。
   if (group && !mentioned && status === 'unread') return null;
   const label = [
     t(`bots.avatarStatus.${status}`),

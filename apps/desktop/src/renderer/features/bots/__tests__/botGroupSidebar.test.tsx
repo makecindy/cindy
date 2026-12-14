@@ -899,7 +899,6 @@ describe('icon strip mentions', () => {
     ];
     const view = await renderSidebar();
 
-    // Expanded list: all shows neutral count, none & mentions-without-at show muted icon, mentions-with-at shows blue count
     expect(view.container.querySelector('[data-bot-group-id="g-all"] [data-teammate-unread-count]')?.textContent).toBe('6');
     expect(view.container.querySelector('[data-bot-group-id="g-muted"] [data-teammate-muted="none"]')).not.toBeNull();
     expect(view.container.querySelector('[data-bot-group-id="g-muted"] [data-teammate-unread-count]')).toBeNull();
@@ -908,7 +907,6 @@ describe('icon strip mentions', () => {
     expect(view.container.querySelector('[data-bot-group-id="g-mentions-hit"] [data-teammate-unread-count]')?.textContent).toBe('2');
     expect(view.container.querySelector('[data-bot-group-id="g-mentions-hit"] [data-teammate-unread-count] > span')?.className).toContain('bg-[var(--bot-unread-bg)]');
 
-    // Icon strip: only mentions-with-at gets a blue dot; header aggregate counts only all-mode ordinary unread (6); muted groups stay silent
     switchView();
     expect(view.container.querySelector('[data-teammate-header-unread]')?.textContent).toBe('6');
     expect(view.container.querySelectorAll('[data-teammate-status]')).toHaveLength(1);
@@ -917,13 +915,40 @@ describe('icon strip mentions', () => {
     expect(screen.getByRole('button', { name: '静音大群' }).querySelector('[data-teammate-status]')).toBeNull();
     expect(screen.getByRole('button', { name: '仅提及无at' }).querySelector('[data-teammate-status]')).toBeNull();
 
-    // Default collapsed list: only g-all and g-mentions-hit surface
     switchView();
     fireEvent.click(screen.getByRole('button', { name: 'bots.title' }));
     expect(view.container.querySelector('[data-bot-group-id="g-all"]')).not.toBeNull();
     expect(view.container.querySelector('[data-bot-group-id="g-muted"]')).toBeNull();
     expect(view.container.querySelector('[data-bot-group-id="g-mentions-plain"]')).toBeNull();
     expect(view.container.querySelector('[data-bot-group-id="g-mentions-hit"]')).not.toBeNull();
+  });
+
+  it('reveals unread groups beyond the preview limit when clicking the header unread aggregate', async () => {
+    mocks.profiles = [];
+    mocks.groups = [
+      ...Array.from({ length: 5 }, (_, index) =>
+        group({
+          id: `g-read-${index}`,
+          name: `已读群${index}`,
+          updatedAt: 1000 - index,
+          serverUnread: { count: 0, mentioned: false },
+        }),
+      ),
+      group({
+        id: 'g-tail-unread',
+        name: '第六个未读群',
+        updatedAt: 10,
+        notificationMode: 'all',
+        serverUnread: { count: 7, mentioned: false },
+      }),
+    ];
+    const view = await renderSidebar();
+    expect(view.container.querySelector('[data-bot-group-id="g-tail-unread"]')).toBeNull();
+    switchView();
+    const headerBadge = view.container.querySelector<HTMLButtonElement>('[data-teammate-header-unread]');
+    expect(headerBadge?.textContent).toBe('7');
+    fireEvent.click(headerBadge!);
+    expect(view.container.querySelector('[data-bot-group-id="g-tail-unread"] [data-teammate-unread-count]')?.textContent).toBe('7');
   });
 
   it('keeps completed tasks out of group avatars and the collapsed sidebar', async () => {
