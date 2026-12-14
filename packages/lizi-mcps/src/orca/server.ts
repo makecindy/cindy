@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
 import { withToolCallAuthority, type ToolCallAuthorizer } from '../tool-call-authority.js';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -595,6 +596,7 @@ export function createOrcaMcpServer(
     name: 'cindy_orca',
     version: '1.0.0',
   });
+  const serverInstance = randomUUID();
 
   const savedTeamsEnabled = Boolean(deps.savedTeams && deps.isSavedTeamsSupported?.() !== false);
   const shared = getSharedOrcaBundle(deps, savedTeamsEnabled);
@@ -609,7 +611,7 @@ export function createOrcaMcpServer(
         runWithOrcaSessionContext(ctx, () => {
           const invoke = () => shared.savedTeamCall && args.saved_team_id !== undefined &&
             (entry.name === 'start_team' || entry.name === 'create_workers')
-            ? shared.savedTeamCall(entry.name, args, extra)
+            ? shared.savedTeamCall(entry.name, args, extra, serverInstance)
             : withToolCallAuthority(deps.authorizeCall,
               { sessionId: resolveLiziMcpSessionContext(ctx).sessionId, server: 'cindy_orca', tool: entry.name, args },
               () => entry.handler(args, extra?.signal));

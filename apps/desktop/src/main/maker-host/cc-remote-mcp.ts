@@ -153,8 +153,10 @@ export async function buildCcRemoteHttpMcpServers(
     return {
       servers,
       cleanup: () => {
-        if (args.sessionInstanceId) started.bridge.closeSessionInstance(args.sessionInstanceId);
         started.bridge.unregisterSessionCtx(args.sessionId, ctx);
+        if (args.sessionInstanceId && typeof started.bridge.closeSessionInstance === 'function') {
+          started.bridge.closeSessionInstance(args.sessionInstanceId);
+        }
       },
       fingerprint: computeRemoteMcpFingerprint({
         token: bridgeToken,
