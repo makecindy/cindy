@@ -674,7 +674,7 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
       { kind: 'project', project: { projectKey: 'b', sessions: [{ id: 'other' }] } },
     ] as MainListEntry[];
     const { result } = renderHook(() => ({
-      keys: useProjectOrderHold(entries, 'activity'),
+      keys: useProjectOrderHold(entries, 'activity', key => key, []),
       ...useSessionLifecycleActions(),
     }));
     let keysAtWrite: string[] | undefined;

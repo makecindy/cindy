@@ -207,6 +207,7 @@ export interface ProjectsSectionProps {
   onDismissInboxHealthAlert?: (fingerprint: string) => void;
   inboxHealthAlertsDefaultExpanded?: boolean;
   projects: ProjectNodeData[];
+  allProjectSessions: readonly Session[];
   dialogues: Session[];
   dialogueActionSessions?: readonly Session[];
   allKnownProjects: ProjectNodeData[];
@@ -267,6 +268,7 @@ export function ProjectsSection({
   onDismissInboxHealthAlert,
   inboxHealthAlertsDefaultExpanded,
   projects,
+  allProjectSessions,
   dialogues,
   dialogueActionSessions = dialogues,
   allKnownProjects,
@@ -633,7 +635,7 @@ export function ProjectsSection({
     filter.pluginSources, filter.groupBy, filter.groupDialogue, filter.groupAutomation,
     filter.groupIm, filter.groupPlugin, filter.groupDevice, filter.sortBy,
     displayedProjectOrder.projectOrder, displayedProjectOrder.manualProjectOrder,
-  ]), projectComparisonKey, viewedIdForSort, viewedSessionDeviceId);
+  ]), projectComparisonKey, allProjectSessions, viewedIdForSort, viewedSessionDeviceId);
   const mixedEntries = useMemo(
     () => applyProjectOrderHold(sortedEntries, heldKeys, projectComparisonKey),
     [sortedEntries, heldKeys, projectComparisonKey],

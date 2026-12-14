@@ -2,6 +2,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { projectKeyComparisonKey } from '../../../../../shared/projectKeys';
+import type { Session } from '@/lib/ccAgent.types';
 import type { MainListEntry } from '../../lib/mainListModel';
 import { applyProjectOrderHold, holdProjectOrderForArchive, selectDraftProject } from '../../lib/projectOrderHold';
 import { useProjectOrderHold } from '../useProjectOrderHold';
@@ -31,9 +32,9 @@ describe('applyProjectOrderHold', () => {
 
 const initialProps = { entries: [a, dialogue, b], scope: 'activity', viewed: 'latest' };
 const archived = { entries: [b, dialogue, older], scope: 'activity', viewed: 'new' };
-function mount(props: typeof initialProps & { deviceId?: string } = initialProps) {
-  return renderHook(({ entries, scope, viewed, deviceId }) => {
-    const keys = useProjectOrderHold(entries, scope, comparisonKey, viewed, deviceId);
+function mount(props: typeof initialProps & { deviceId?: string; sessions?: Session[] } = initialProps) {
+  return renderHook(({ entries, scope, viewed, deviceId, sessions }) => {
+    const keys = useProjectOrderHold(entries, scope, comparisonKey, sessions ?? [], viewed, deviceId);
     return applyProjectOrderHold(entries, keys, comparisonKey);
   }, { initialProps: props });
 }
@@ -78,6 +79,30 @@ describe('useProjectOrderHold', () => {
     rerender({ ...archived, entries, viewed: 'older' });
     expect(result.current).toEqual([refreshed, b]);
     act(() => selectDraftProject('local:D:/Other'));
+    expect(result.current).toBe(entries);
+  });
+
+  it('holds the project of a viewed pinned task when archiving in another project', () => {
+    const repo = project('local:/repo', 'other');
+    const sessions = [{ id: 'pinned', workingDir: '/repo', pinnedAt: '2026-04-19T00:00:00.000Z' }] as Session[];
+    const props = { ...initialProps, entries: [a, repo], viewed: 'pinned', sessions };
+    const { result, rerender } = mount(props);
+    act(() => { holdProjectOrderForArchive(':latest'); });
+    const entries = [repo, older];
+    rerender({ ...props, entries, viewed: 'other' });
+    expect(result.current).toEqual([older, repo]);
+    rerender({ ...props, entries, viewed: 'older' });
+    expect(result.current).toBe(entries);
+  });
+
+  it('releases when the same viewed task moves to another project', () => {
+    const props = { ...initialProps, viewed: 'older' };
+    const { result, rerender } = mount(props);
+    act(() => { holdProjectOrderForArchive(':latest'); });
+    rerender({ ...props, entries: archived.entries });
+    expect(result.current).toEqual([older, dialogue, b]);
+    const entries = [project('b', 'other', 'older'), dialogue, project('a')];
+    rerender({ ...props, entries });
     expect(result.current).toBe(entries);
   });
 
