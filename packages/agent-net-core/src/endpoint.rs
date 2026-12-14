@@ -11,7 +11,7 @@ use crate::connection::{Config, PacketError};
 use crate::crypto::{Crypto, PUBLIC_KEY_LEN};
 use crate::ids::MAX_IDS;
 use crate::noise::HandshakeError;
-use crate::secure::{CLOSE_PACKET_LEN, Incoming, SecureConnection, destination_id, is_cookie_reply, is_initiation};
+use crate::secure::{CLOSE_PACKET_LEN, INITIATION_OVERHEAD, Incoming, SecureConnection, destination_id, is_cookie_reply, is_initiation};
 
 const MAX_PATHS: usize = 16;
 const MAX_UNCONFIRMED: usize = 1024;
@@ -340,6 +340,10 @@ impl<C: Crypto, A: PathAddress> Endpoint<C, A> {
         if is_initiation(packet) {
             if self.listener.as_ref().is_some_and(|listener| !listener.gate.mac1_ok(packet)) {
                 self.stats.bad_mac1 += 1;
+                return;
+            }
+            if packet.len() < INITIATION_OVERHEAD {
+                self.stats.rejected_initiations += 1;
                 return;
             }
             if let Some(slot) = self.connections.values_mut().find(|slot| slot.knows(from)) {
