@@ -4,7 +4,8 @@ Linux X11 XInput2 single-key listener for Cindy bare F-key voice shortcuts (F1-F
 
 Monitors ONLY the single user-selected bare function key via XInput2 raw key
 press/release events so Cindy can distinguish tap-to-toggle from hold-to-talk
-without ever logging, storing, or emitting any other keycodes.
+without ever logging or emitting any other keycodes. Keycodes that are held down
+are kept in memory until release, only to tell a bare key from a chord.
 
 Modes:
   --key F1..F24    Watch the configured bare function key until stdin EOF,
@@ -59,7 +60,7 @@ from ctypes import (
     cast,
 )
 from enum import IntEnum
-from typing import Optional, Sequence, Set, Tuple
+from typing import Callable, Optional, Sequence, Set, Tuple
 
 GENERIC_EVENT = 35
 MAPPING_NOTIFY = 34
@@ -67,6 +68,12 @@ XI_ALL_MASTER_DEVICES = 1
 XI_RAW_KEY_PRESS = 13
 XI_RAW_KEY_RELEASE = 14
 XI_KEY_REPEAT = 1 << 16
+
+XKB_USE_CORE_KBD = 0x100
+XKB_NEW_KEYBOARD_NOTIFY = 0
+XKB_MAP_NOTIFY = 1
+XKB_ALL_NEW_KEYBOARD_DETAILS = 0x7
+XKB_KEY_TYPES_AND_SYMS = 0x3
 
 SHIFT_MASK = 1 << 0
 CONTROL_MASK = 1 << 2
@@ -155,25 +162,57 @@ def resolve_local_x11_socket(env: dict[str, str]) -> Optional[str]:
     return f"/tmp/.X11-unix/X{int(match.group(1))}"
 
 
-def keymap_has_key(keymap: bytes, keycode: int) -> bool:
-    if keycode < 0 or keycode >= 256 or len(keymap) < 32:
-        return False
-    return bool(keymap[keycode >> 3] & (1 << (keycode & 7)))
+def held_keycodes(keymap: bytes) -> Set[int]:
+    return {
+        (index << 3) | bit
+        for index, value in enumerate(keymap[:32])
+        for bit in range(8)
+        if value & (1 << bit)
+    }
 
 
-def keymap_has_other_key_down(keymap: bytes, target_keycodes: Set[int]) -> bool:
-    if len(keymap) < 32:
-        return False
-    for byte_idx in range(32):
-        byte_val = keymap[byte_idx]
-        if byte_val == 0:
-            continue
-        for bit in range(8):
-            if byte_val & (1 << bit):
-                kc = (byte_idx << 3) | bit
-                if kc not in target_keycodes:
-                    return True
-    return False
+class KeyEventTracker:
+    """Applies raw key events in delivery order, so a chord stays a chord even when
+    its keys are already up by the time the queued events are processed."""
+
+    def __init__(self, target_keycodes: Set[int], held: Set[int]) -> None:
+        self.target_keycodes = set(target_keycodes)
+        self.held = set(held)
+        self.press_keycodes = self.held & self.target_keycodes
+        self.machine = PressStateMachine(target_already_down=bool(self.press_keycodes))
+
+    def _is_target(self, keycode: int) -> bool:
+        return keycode in self.target_keycodes or keycode in self.press_keycodes
+
+    def set_target_keycodes(self, target_keycodes: Set[int]) -> None:
+        self.target_keycodes = set(target_keycodes)
+
+    def drop_released(self, held: Set[int]) -> None:
+        self.held &= held
+
+    def on_press(
+        self, keycode: int, is_repeat: bool, has_modifiers: Callable[[], bool]
+    ) -> Optional[dict[str, object]]:
+        if not is_repeat:
+            self.held.add(keycode)
+        if not self._is_target(keycode):
+            return {"type": "canceled"} if self.machine.on_foreign_keydown(is_repeat) else None
+        exact_chord = False
+        if self.machine.state == TargetPress.IDLE and not is_repeat:
+            self.press_keycodes = {keycode}
+            exact_chord = not (self.held - self.target_keycodes) and not has_modifiers()
+        emitted = self.machine.on_target_keydown(exact_chord, is_repeat)
+        return None if emitted is None else {"type": "pressed", "pressed": emitted}
+
+    def on_release(self, keycode: int, is_repeat: bool) -> Optional[dict[str, object]]:
+        if is_repeat:
+            return None
+        self.held.discard(keycode)
+        if not self._is_target(keycode):
+            return None
+        emitted = self.machine.on_target_keyup()
+        self.press_keycodes = set()
+        return None if emitted is None else {"type": "pressed", "pressed": emitted}
 
 
 def emit_json(payload: dict[str, object]) -> None:
@@ -298,6 +337,10 @@ def load_x11_libs() -> Tuple[ctypes.CDLL, ctypes.CDLL]:
     x11.XQueryPointer.restype = c_int
     x11.XkbSetDetectableAutoRepeat.argtypes = [c_void_p, c_int, POINTER(c_int)]
     x11.XkbSetDetectableAutoRepeat.restype = c_int
+    x11.XkbQueryExtension.argtypes = [c_void_p] + [POINTER(c_int)] * 5
+    x11.XkbQueryExtension.restype = c_int
+    x11.XkbSelectEventDetails.argtypes = [c_void_p, c_uint, c_uint, c_ulong, c_ulong]
+    x11.XkbSelectEventDetails.restype = c_int
 
     xi.XIQueryVersion.argtypes = [c_void_p, POINTER(c_int), POINTER(c_int)]
     xi.XIQueryVersion.restype = c_int
@@ -367,6 +410,26 @@ def query_modifier_mask(x11: ctypes.CDLL, display: c_void_p, root: c_ulong) -> i
         byref(mask),
     )
     return int(mask.value)
+
+
+def select_mapping_events(x11: ctypes.CDLL, display: c_void_p) -> Set[int]:
+    """XKB-aware clients get no core MappingNotify, so subscribe to the XKB equivalents.
+    Returns the event types that mean the keyboard mapping changed."""
+    opcode = c_int(0)
+    event_base = c_int(0)
+    error_base = c_int(0)
+    major = c_int(1)
+    minor = c_int(0)
+    if not x11.XkbQueryExtension(
+        display, byref(opcode), byref(event_base), byref(error_base), byref(major), byref(minor)
+    ):
+        return {MAPPING_NOTIFY}
+    for event_type, details in (
+        (XKB_NEW_KEYBOARD_NOTIFY, XKB_ALL_NEW_KEYBOARD_DETAILS),
+        (XKB_MAP_NOTIFY, XKB_KEY_TYPES_AND_SYMS),
+    ):
+        x11.XkbSelectEventDetails(display, XKB_USE_CORE_KBD, event_type, details, details)
+    return {MAPPING_NOTIFY, int(event_base.value)}
 
 
 def open_verified_x11_session() -> Tuple[ctypes.CDLL, ctypes.CDLL, c_void_p, int]:
@@ -457,6 +520,7 @@ def run_listener(code: str) -> int:
 
     try:
         target_keysym = function_key_keysym(key_number)
+        mapping_event_types = select_mapping_events(x11, display)
         target_keycodes = resolve_target_keycodes(x11, display, target_keysym)
         if not target_keycodes:
             emit_error("Configured function key is not mapped on this X11 keyboard.")
@@ -477,9 +541,38 @@ def run_listener(code: str) -> int:
         xi.XISelectEvents(display, root, byref(event_mask), 1)
         x11.XFlush(display)
 
-        initial_keymap = query_keymap_bytes(x11, display)
-        already_down = any(keymap_has_key(initial_keymap, kc) for kc in target_keycodes)
-        machine = PressStateMachine(target_already_down=already_down)
+        tracker = KeyEventTracker(
+            target_keycodes, held_keycodes(query_keymap_bytes(x11, display))
+        )
+
+        def has_modifiers() -> bool:
+            return (query_modifier_mask(x11, display, root) & RELEVANT_MODIFIER_MASK) != 0
+
+        def handle_next_event() -> None:
+            ev = XEvent()
+            x11.XNextEvent(display, byref(ev))
+            if ev.type in mapping_event_types:
+                tracker.set_target_keycodes(resolve_target_keycodes(x11, display, target_keysym))
+                return
+            if ev.type != GENERIC_EVENT or ev.xcookie.extension != xi_opcode:
+                return
+            if not x11.XGetEventData(display, byref(ev.xcookie)):
+                return
+            try:
+                evtype = int(ev.xcookie.evtype)
+                if evtype not in (XI_RAW_KEY_PRESS, XI_RAW_KEY_RELEASE):
+                    return
+                raw = cast(ev.xcookie.data, POINTER(XIRawEvent)).contents
+                keycode = int(raw.detail)
+                is_repeat = bool(int(raw.flags) & XI_KEY_REPEAT)
+                if evtype == XI_RAW_KEY_PRESS:
+                    payload = tracker.on_press(keycode, is_repeat, has_modifiers)
+                else:
+                    payload = tracker.on_release(keycode, is_repeat)
+                if payload is not None:
+                    emit_json(payload)
+            finally:
+                x11.XFreeEventData(display, byref(ev.xcookie))
 
         emit_json({"type": "ready"})
 
@@ -516,48 +609,15 @@ def run_listener(code: str) -> int:
             if stop_requested:
                 break
 
-            while x11.XPending(display) > 0:
-                ev = XEvent()
-                x11.XNextEvent(display, byref(ev))
-                if ev.type == MAPPING_NOTIFY:
-                    target_keycodes = resolve_target_keycodes(x11, display, target_keysym)
-                    continue
-                if ev.type != GENERIC_EVENT or ev.xcookie.extension != xi_opcode:
-                    continue
-                if not x11.XGetEventData(display, byref(ev.xcookie)):
-                    continue
-                try:
-                    evtype = int(ev.xcookie.evtype)
-                    if evtype not in (XI_RAW_KEY_PRESS, XI_RAW_KEY_RELEASE):
-                        continue
-                    raw = cast(ev.xcookie.data, POINTER(XIRawEvent)).contents
-                    keycode = int(raw.detail)
-                    is_repeat = bool(int(raw.flags) & XI_KEY_REPEAT)
-
-                    if keycode not in target_keycodes:
-                        if evtype == XI_RAW_KEY_PRESS and machine.on_foreign_keydown(is_repeat):
-                            emit_json({"type": "canceled"})
-                        continue
-
-                    if evtype == XI_RAW_KEY_PRESS:
-                        if machine.state == TargetPress.IDLE and not is_repeat:
-                            keymap = query_keymap_bytes(x11, display)
-                            mod_mask = query_modifier_mask(x11, display, root)
-                            exact_chord = (
-                                (mod_mask & RELEVANT_MODIFIER_MASK) == 0
-                                and not keymap_has_other_key_down(keymap, target_keycodes)
-                            )
-                        else:
-                            exact_chord = False
-                        emitted = machine.on_target_keydown(exact_chord, is_repeat)
-                        if emitted is not None:
-                            emit_json({"type": "pressed", "pressed": emitted})
-                    elif evtype == XI_RAW_KEY_RELEASE:
-                        emitted = machine.on_target_keyup(is_repeat)
-                        if emitted is not None:
-                            emit_json({"type": "pressed", "pressed": emitted})
-                finally:
-                    x11.XFreeEventData(display, byref(ev.xcookie))
+            while True:
+                while x11.XPending(display) > 0:
+                    handle_next_event()
+                if not tracker.held:
+                    break
+                held_now = held_keycodes(query_keymap_bytes(x11, display))
+                if x11.XPending(display) == 0:
+                    tracker.drop_released(held_now)
+                    break
     finally:
         x11.XCloseDisplay(display)
     return 0
@@ -589,12 +649,10 @@ def run_self_test() -> int:
     assert resolve_local_x11_socket({}) is None
 
     km = bytearray(32)
-    target = {71}
-    km[71 >> 3] |= 1 << (71 & 7)
-    assert keymap_has_key(bytes(km), 71) is True
-    assert keymap_has_other_key_down(bytes(km), target) is False
-    km[37 >> 3] |= 1 << (37 & 7)
-    assert keymap_has_other_key_down(bytes(km), target) is True
+    assert held_keycodes(bytes(km)) == set()
+    for kc in (37, 71, 255):
+        km[kc >> 3] |= 1 << (kc & 7)
+    assert held_keycodes(bytes(km)) == {37, 71, 255}
 
     f1, f13 = function_key_keysym(1), function_key_keysym(13)
     shifted_f13 = [f1, f13, f1, f13, 0xFFBF, 0, 0, 0]
@@ -633,6 +691,40 @@ def run_self_test() -> int:
     assert m2.on_target_keyup() is False
     assert m2.state == TargetPress.IDLE
     assert m2.on_target_keydown(exact_chord=True) is True
+
+    pressed = {"type": "pressed", "pressed": True}
+    released = {"type": "pressed", "pressed": False}
+    target, ctrl = 74, 37
+
+    def replay(tracker: KeyEventTracker, *events: Tuple[int, bool]) -> list[dict[str, object]]:
+        outputs = [
+            tracker.on_press(kc, False, lambda: False) if down else tracker.on_release(kc, False)
+            for kc, down in events
+        ]
+        return [output for output in outputs if output is not None]
+
+    tap = ((target, True), (target, False))
+    assert replay(KeyEventTracker({target}, set()), *tap) == [pressed, released]
+    chord = ((ctrl, True), *tap, (ctrl, False))
+    assert replay(KeyEventTracker({target}, set()), *chord) == [released]
+    assert replay(KeyEventTracker({target}, set()), *chord, *tap) == [released, pressed, released]
+    assert replay(KeyEventTracker({target}, {ctrl}), *tap) == [released]
+    assert KeyEventTracker({target}, set()).on_press(target, False, lambda: True) is None
+
+    t = KeyEventTracker({target}, {ctrl})
+    t.drop_released(set())
+    assert replay(t, *tap) == [pressed, released]
+    assert t.held == set()
+
+    t = KeyEventTracker({target}, set())
+    assert replay(t, (target, True)) == [pressed]
+    t.set_target_keycodes({75})
+    assert replay(t, (target, False), *tap) == [released]
+    assert replay(t, (75, True), (75, False)) == [pressed, released]
+
+    t = KeyEventTracker({target}, {target})
+    t.set_target_keycodes({75})
+    assert replay(t, (target, False), (75, True)) == [released, pressed]
 
     print("self-test passed")
     return 0
