@@ -7592,7 +7592,7 @@ describe('repeatable environment notes are sent only when they change', () => {
         automaticReplaySourceClientId: 'visible', handoffRetryClientId: 'failed',
       },
     });
-    expect(prepareUnhealthySession).toHaveBeenCalledWith('session-1', expect.objectContaining({ userClientId: 'visible' }));
+    expect(prepareUnhealthySession).toHaveBeenCalledWith('session-1', expect.objectContaining({ userClientId: 'visible' }), undefined);
     expect(peekPendingHandoff).toHaveBeenCalledWith('session-1', 'failed');
   });
 

@@ -19,6 +19,7 @@ import { GIT_LISTING_MAX_BUFFER } from '../gitOutputLimits';
 import { readDirectoryIdentity } from '../residualRecovery';
 import * as worktreeStore from '../worktreeStore';
 import type { WorktreeMeta } from '../types';
+import { WorktreeProbeQueue } from '../worktreeProbeQueue';
 
 let root: string;
 let seq = 0;
@@ -74,6 +75,86 @@ function porcelainEntry(wtPath: string, branch?: string, head = 'deadbeef'): str
 }
 
 describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
+  it('shares pending Git probes across listings and checks the target again under the removal lock', async () => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const first = path.join(managedRoot, 'first');
+    const second = path.join(managedRoot, 'second');
+    for (const dir of [first, second]) fs.mkdirSync(dir);
+    const porcelain = [porcelainEntry(repo, 'main'), porcelainEntry(first), porcelainEntry(second)].join('');
+    let dirty = false;
+    let locked = false;
+    const releases: Array<() => void> = [];
+    const status = vi.fn(async (cwd: string | undefined) => {
+      if (locked) return dirty && cwd === first ? '?? new-file\0' : '';
+      await new Promise<void>(resolve => { releases.push(resolve); });
+      return '';
+    });
+    const exec = vi.fn<NonNullable<IdleCleanupDeps['gitExec']>>(async (args, cwd) => {
+      if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelain, stderr: '' };
+      if (args[0] === 'status') return { stdout: await status(cwd), stderr: '' };
+      return { stdout: '', stderr: '' };
+    });
+    const probeQueue = new WorktreeProbeQueue(() => false);
+    const deps: IdleCleanupDeps = {
+      gitExec: exec,
+      probeScope: repo,
+      probeQueue,
+      primaryRepoResolved: true,
+      readActiveSessionPaths: async () => [],
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      readDefaultRef: async () => 'refs/heads/main',
+      estimateDiskBytes: async () => null,
+      withLock: async (_dir, run) => {
+        locked = true;
+        try { return await run(); }
+        finally { locked = false; }
+      },
+    };
+    const snapshots = await Promise.all([
+      listWorktreeCleanupCandidates(repo, deps, { includeSizeTimestamp: true }),
+      listWorktreeCleanupCandidates(repo, deps, { includeSizeTimestamp: true, sizeMode: 'cache-only' }),
+    ]);
+    expect(snapshots[0].probesPending).toBe(true);
+    expect(snapshots.flatMap(snapshot => snapshot.items).map(item => item.category))
+      .toEqual(['caution', 'caution', 'caution', 'caution']);
+    await vi.waitFor(() => expect(status).toHaveBeenCalledTimes(1));
+    releases.shift()!();
+    await vi.waitFor(() => expect(status).toHaveBeenCalledTimes(2));
+    releases.shift()!();
+    await probeQueue.enqueue(async () => {});
+    const cached = await listWorktreeCleanupCandidates(repo, deps, { includeSizeTimestamp: true, sizeMode: 'cache-only' });
+    expect(cached.probesPending).toBeUndefined();
+    expect(cached.items.map(item => item.category)).toEqual(['safe', 'safe']);
+    expect(status).toHaveBeenCalledTimes(2);
+
+    dirty = true;
+    const deletion = await cleanupIdleWorktrees({ baseRepo: repo, paths: [first] }, deps);
+    expect(deletion.results).toMatchObject([{ path: first, ok: false, skippedReason: 'dirty' }]);
+    expect(status).toHaveBeenCalledTimes(3);
+    expect(exec.mock.calls.some(([args]) => args[0] === 'worktree' && args[1] === 'remove')).toBe(false);
+  });
+
+  it.each([true, false])('reports reclaimed space from a cold explicit removal when estimation works (%s)', async (canMeasure) => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const dir = path.join(managedRoot, 'cold');
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'payload'), Buffer.alloc(8192, 1));
+    const worktrees = [porcelainEntry(repo, 'main'), porcelainEntry(dir)].join('');
+    const result = await cleanupIdleWorktrees({ baseRepo: repo, paths: [dir] }, {
+      gitExec: async (args) => ({ stdout: args[0] === 'worktree' && args[1] === 'list' ? worktrees : '', stderr: '' }),
+      readActiveSessionPaths: async () => [],
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      withLock: async (_dir, run) => run(),
+      ...(canMeasure ? {} : { estimateDiskBytes: async () => null }),
+    });
+    expect(result.removedCount).toBe(1);
+    if (canMeasure) expect(result.reclaimedBytes).toBeGreaterThan(0);
+    else expect(result.reclaimedBytes).toBeNull();
+    expect(result.results[0].reclaimedBytes).toBe(result.reclaimedBytes);
+  });
+
   it('keeps a vanished managed checkout safe without treating a file as a checkout', async () => {
     const { repo, managedRoot } = makeFixtureRepo();
     const missing = path.join(managedRoot, 'missing');
