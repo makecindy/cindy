@@ -27,6 +27,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import { findMcpAppBackdropColor } from './mcpAppBackdrop';
 import { createMcpAppIframeShell, type McpAppSandboxShell } from './mcpAppIframeShell';
+import { bindMcpAppCardRetention } from './mcpAppCardRetention';
 import {
   mcpAppSandboxCommand,
   mcpAppSandboxNotice,
@@ -245,6 +246,8 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
   const declaredSource = isPageSession ? undefined : source;
   const composerActionId = declaredSource?.composerAction?.id;
   const localPlugin = deviceId === undefined && Boolean(plugin || source);
+  const retentionV2 = window.electronAPI?.mcpAppRetentionV2 === true && deviceId === undefined && !composerActionId;
+  const retentionDisplay = useRef<ReturnType<typeof bindMcpAppCardRetention> | undefined>(undefined);
   const pageReady = useRef(onPageReady); pageReady.current = onPageReady;
   const card = useRef<HTMLDialogElement>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -306,6 +309,14 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       const wasVisible = visibleRef.current;
       visibleRef.current = next;
       if (next) retainedWindowToClose.current = undefined;
+      if (retentionV2) {
+        retentionDisplay.current?.observe({
+          windowVisible, regionVisible, intersecting, wasVisible, localPlugin,
+          revealed: revealedRef.current, eligible: true, resource: !!source,
+        }, lastInteractionAt.current);
+        setVisible(next);
+        return;
+      }
       const entry = retainedLocalViews.get(retentionKey);
       const retainHiddenWindow = localPlugin && !windowVisible && revealedRef.current && (wasVisible || entry !== undefined);
       if ((wasVisible || entry) && !composerActionId && !next && (windowVisible || retainHiddenWindow) && !(windowVisible && entry?.windowHidden) && regionVisible && deviceId === undefined && controllerRef.current?.document) {
@@ -339,10 +350,10 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       document.removeEventListener('visibilitychange', update);
       stopWindowHidden?.();
       stopRegions();
-      forgetRetainedLocalView(retentionKey);
+      if (!retentionV2) forgetRetainedLocalView(retentionKey);
       visibleRef.current = false;
     };
-  }, [deviceId, retentionKey, composerActionId, localPlugin, !!source]);
+  }, [deviceId, retentionKey, composerActionId, localPlugin, !!source, retentionV2]);
 
   useLayoutEffect(() => {
     const element = root.current;
@@ -404,6 +415,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     const heightGuard = new McpAppHeightGuard(() => createLogger('mcp-apps').warn('App height feedback loop bounded'));
     heightGuard.resize(openingWidth);
     let shell: McpAppSandboxShell | undefined;
+    let displayRetention: ReturnType<typeof bindMcpAppCardRetention> | undefined;
     let localViewId: string | undefined;
     setSandboxWindowPaused.current = paused => shell?.send({ type: mcpAppSandboxCommand.windowPaused, paused });
     const paintFrameBackdrop = () => {
@@ -510,6 +522,10 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         return;
       }
       if (message.method === mcpAppSandboxNotice.hiddenActivity) {
+        if (retentionV2) {
+          displayRetention?.hiddenActivity();
+          return;
+        }
         const entry = retainedLocalViews.get(retentionKey);
         if (entry?.windowHidden) {
           forgetRetainedLocalView(retentionKey);
@@ -653,6 +669,21 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           onProxyReady: resourceUrl => controller.sandboxReady(resourceUrl),
           onProxyRpc: message => controller.receive(message),
         });
+        if (retentionV2) {
+          displayRetention = bindMcpAppCardRetention({
+            controller, viewId: localViewId, owner: draftOwner, setRetained,
+            isVisible: () => visibleRef.current,
+            pauseWindow: paused => shell?.send({ type: mcpAppSandboxCommand.windowPaused, paused }),
+            waitForRelease: entry => window.electronAPI.maker.mcpApps(sessionId, {
+              op: 'wait-for-retention-release', viewId: entry.viewId, offscreenSince: entry.offscreenSince,
+              lastInteractionAt: entry.lastInteractionAt, ...(entry.windowHidden ? { windowHidden: true } : {}),
+            }),
+            onResumed: () => updateContextRef.current?.(),
+            onResumeFailed: () => { setRetained(false); setVisible(false); },
+            onRetainedClose: () => { retainedWindowToClose.current = controller; },
+          });
+          retentionDisplay.current = displayRetention;
+        }
         shell.mount(element);
         maxTimer = setTimeout(reveal, 1_500);
       })
@@ -674,7 +705,10 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       pageReady.current?.(false);
       waitingObserver?.disconnect();
       firstIntersection?.(false);
-      forgetRetainedLocalView(retentionKey);
+      if (retentionV2) {
+        displayRetention?.dispose();
+        retentionDisplay.current = undefined;
+      } else forgetRetainedLocalView(retentionKey);
       updateContextRef.current = undefined;
       setSandboxWindowPaused.current = undefined;
       clearTimeout(revealTimer); clearTimeout(staticTimer); clearTimeout(maxTimer); clearTimeout(heightFallbackTimer);
@@ -702,11 +736,11 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         });
     }
     return dispose;
-  }, [sessionId, clientId, attempt, appTitle, enabled, deviceId, localPlugin, isPageSession, declaredSource?.instanceId, declaredSource?.viewId, composerActionId, composerPlacement, sidebarSection, heights, heightKey, rememberLayout, sidebarHeights, sidebarHeightKey]);
+  }, [sessionId, clientId, attempt, appTitle, enabled, deviceId, localPlugin, isPageSession, declaredSource?.instanceId, declaredSource?.viewId, composerActionId, composerPlacement, sidebarSection, heights, heightKey, rememberLayout, sidebarHeights, sidebarHeightKey, retentionV2]);
 
   useLayoutEffect(() => {
     const controller = controllerRef.current;
-    if (!controller || deviceId !== undefined || !enabled) return;
+    if (retentionV2 || !controller || deviceId !== undefined || !enabled) return;
     if (retained && !visible) {
       const entry = retainedLocalViews.get(retentionKey);
       const release = (retentionEnded?: true) => {
@@ -731,7 +765,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         forgetRetainedLocalView(retentionKey); setRetained(false); setVisible(false);
       });
     }
-  }, [enabled, retained, visible, deviceId, localPlugin, sessionId, retentionKey]);
+  }, [enabled, retained, visible, deviceId, localPlugin, sessionId, retentionKey, retentionV2]);
 
   useEffect(() => {
     if (visibleRef.current) updateContextRef.current?.();
