@@ -900,6 +900,11 @@ describe('draft remote creation failures', () => {
   const accessGuidance = 'chat.remoteError.REMOTE_AGENT_ACCESS_DENIED';
   const ipcPrefix = "Error invoking remote method 'device-link:invoke': Error: ";
   const relayRejection = 'relay rejected reliable link (REMOTE_DISABLED)';
+  const historicalDiagnostics = [
+    '[REMOTE_AGENT_ACCESS_DENIED] prior access refusal',
+    '[DEVICE_LINK_REMOTE_DISABLED] prior remote control refusal',
+    `[DEVICE_LINK_NOT_CONNECTED] ${relayRejection}`,
+  ].map(message => `Log from previous request: Error: ${message}`);
 
   function createFailureToast(error: Error, handled = false) {
     const toastError = vi.fn();
@@ -915,6 +920,13 @@ describe('draft remote creation failures', () => {
     return toastError.mock.calls;
   }
 
+  function renderFailureAlert(creationPreview: { editAfterFailure: () => void; failureMessage?: string }) {
+    const alert = runInNewContext(sessionExecutable('creationFailureAlert'), {
+      React, Button, t: (key: string) => key, creationPreview,
+    });
+    return renderToStaticMarkup(alert);
+  }
+
   const deniedErrors = [
     '[DEVICE_LINK_REMOTE_DISABLED] remote control is disabled by the target',
     `[DEVICE_LINK_NOT_CONNECTED] ${relayRejection}`,
@@ -924,6 +936,7 @@ describe('draft remote creation failures', () => {
     createIpcError('DEVICE_LINK_REMOTE_DISABLED', 'remote control is disabled by the target'),
     Object.assign(new Error(relayRejection), { code: 'DEVICE_LINK_NOT_CONNECTED' }),
     Object.assign(new Error(ipcPrefix + `[DEVICE_LINK_NOT_CONNECTED] ${relayRejection}`), { code: 'DEVICE_LINK_NOT_CONNECTED' }),
+    Object.assign(new Error('Remote Agent access was denied'), { code: 'REMOTE_AGENT_ACCESS_DENIED' }),
   );
 
   it.each(deniedErrors)('uses the access guide in the creation toast for $message', (error) => {
@@ -945,12 +958,35 @@ describe('draft remote creation failures', () => {
     expect(result.toastError).toHaveBeenCalledExactlyOnceWith(accessGuidance);
   });
 
-  it.each([accessGuidance, undefined])('renders the preview failure alert with message %s', (failureMessage) => {
-    const alert = runInNewContext(sessionExecutable('creationFailureAlert'), {
-      React, Button, t: (key: string) => key,
-      creationPreview: { editAfterFailure: vi.fn(), failureMessage },
+  it.each([
+    ...deniedErrors.map(error => ({ error, toast: accessGuidance, inline: accessGuidance })),
+    ...historicalDiagnostics.flatMap(message => [message, ipcPrefix + message])
+      .map(message => ({ error: new Error(message), toast: fallback, inline: fallback })),
+    { error: createIpcError('REMOTE_WORKDIR_NOT_FOUND', 'Directory was removed'), toast: 'ipcError.REMOTE_WORKDIR_NOT_FOUND', inline: fallback },
+    { error: createIpcError('PRECONDITION_FAILED', 'binary_not_ready: Engine is missing'), toast: 'logic.errors.remoteEngineMissingOnDevice: Fixture Tower', inline: fallback },
+  ])('uses the matching ACP creation toast and preview for $error.message', async ({ error, toast, inline }) => {
+    const result = await submit({
+      deviceId: 'task-computer', deviceName: 'Fixture Tower', navigate: vi.fn(),
+      activePluginEngine: syntheticPluginEngine,
+      createRemote: async () => { throw error; },
     });
-    const markup = renderToStaticMarkup(alert);
+    expect(result.invokeRemote).toHaveBeenCalledExactlyOnceWith('task-computer', 'maker:create-session', [
+      expect.objectContaining({ agentKind: 'acp' }),
+    ]);
+    expect(result.createSession).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    const preview = result.remoteProjectsStore.setCreationPreview.mock.calls.at(-1)?.[0];
+    expect(preview?.editAfterFailure).toBeTypeOf('function');
+    const markup = renderFailureAlert(preview);
+    expect([result.toastError.mock.calls, markup]).toEqual([
+      [[toast]], expect.stringContaining(`>${inline}<button`),
+    ]);
+    expect(markup).toContain('role="alert"');
+    expect(markup).toContain('>ccAgent.draft.directoryRecovery.edit</button>');
+  });
+
+  it.each([accessGuidance, undefined])('renders the preview failure alert with message %s', (failureMessage) => {
+    const markup = renderFailureAlert({ editAfterFailure: vi.fn(), failureMessage });
     expect(markup).toContain('role="alert"');
     expect(markup).toContain(`>${failureMessage ?? fallback}<button`);
     expect(markup).toContain('>ccAgent.draft.directoryRecovery.edit</button>');
@@ -986,6 +1022,8 @@ describe('draft remote creation failures', () => {
   it.each([
     { message: 'Remote request timed out' },
     { message: 'Diagnostic mentions REMOTE_DISABLED or REMOTE_AGENT_ACCESS_DENIED' },
+    ...historicalDiagnostics.map(message => ({ message })),
+    { message: "Error invoking remote method '': Error: [DEVICE_LINK_REMOTE_DISABLED] remote control is disabled" },
     { message: `Diagnostic quotes ${relayRejection}` },
     { message: '[DEVICE_LINK_NOT_CONNECTED] Diagnostic mentions REMOTE_DISABLED' },
     { message: `[DEVICE_LINK_NOT_CONNECTED] Diagnostic quotes ${relayRejection}` },
