@@ -45,6 +45,17 @@ export async function forgetReservationRef(meta: WorktreeMeta, guard: () => void
   if (present) await reservationGit(meta, ['update-ref', '--no-deref', '-d', ref, meta.pendingCommit!], guard);
 }
 
+export async function isReservationReleased(meta: WorktreeMeta, guard: () => void): Promise<boolean> {
+  await checkPath(meta);
+  try {
+    await fs.lstat(meta.path);
+    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  return !(await reservationRef(meta, guard)).present;
+}
+
 export async function reserveCheckout(meta: WorktreeMeta, guard: () => void): Promise<void> {
   const value = marker(meta);
   await checkPath(meta);
