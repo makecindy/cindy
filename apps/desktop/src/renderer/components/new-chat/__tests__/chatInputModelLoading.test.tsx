@@ -2730,6 +2730,75 @@ describe.each([
   });
 });
 
+describe('ChatInput inline Skill selection', () => {
+  const skills = [
+    { kind: 'agent-skill', name: 'demo', source: 'skill', scope: 'repo', path: '/workspace/.agents/skills/demo/SKILL.md', runtimeStatus: 'loaded' },
+    { kind: 'agent-skill', name: 'lib', source: 'skill', scope: 'repo', path: '/workspace/.agents/skills/lib/SKILL.md', runtimeStatus: 'loaded' },
+  ] as const;
+
+  async function mount(onSend: ReturnType<typeof vi.fn>) {
+    roster.commands = skills;
+    roster.onLoad = vi.fn();
+    render(<ChatInput {...companionProps()} sessionId="inline-skill-selection" onSend={onSend} />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    await waitFor(() => expect(roster.onLoad).toHaveBeenCalled());
+    await act(async () => { await Promise.resolve(); });
+  }
+
+  async function typeSlashQuery(editor: Editor, query: string) {
+    await act(async () => {
+      const from = editor.state.selection.from;
+      const insert = () => editor.state.tr.insertText('/', from, from);
+      expect(editor.view.props.handleTextInput?.(editor.view, from, from, '/', insert)).toBe(false);
+      editor.chain().insertContent('/').run();
+      editor.chain().insertContent(query).run();
+    });
+  }
+
+  it.each(['正文', 'abc'])('inserts a selected Skill after %s and preserves text after the caret', async prefix => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    try {
+      await mount(onSend);
+      const editor = h.editor!;
+      await act(async () => {
+        editor.commands.setContent(`<p>${prefix}后文</p>`);
+        editor.commands.setTextSelection(1 + prefix.length);
+      });
+      await typeSlashQuery(editor, 'demo');
+      await act(async () => { fireEvent.keyDown(editor.view.dom, { key: 'Tab', code: 'Tab' }); });
+
+      expect(editor.getText()).toBe(`${prefix} /demo 后文`);
+      expect(editor.state.selection.from).toBe(1 + `${prefix} /demo `.length);
+      expect(onSend).not.toHaveBeenCalled();
+    } finally {
+      roster.commands = null;
+      roster.onLoad = null;
+    }
+  });
+
+  it('sends an unselected skill-like English path unchanged when Enter is pressed', async () => {
+    localStorage.clear();
+    _resetComposerSendShortcutPreferenceForTests();
+    const onSend = vi.fn().mockResolvedValue(true);
+    try {
+      await mount(onSend);
+      const editor = h.editor!;
+      await act(async () => {
+        editor.commands.setContent('<p>src</p>');
+        editor.commands.setTextSelection(1 + 'src'.length);
+      });
+      await typeSlashQuery(editor, 'lib');
+      await act(async () => { fireEvent.keyDown(editor.view.dom, { key: 'Enter', code: 'Enter' }); });
+
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(onSend.mock.calls[0][0]).toBe('src/lib');
+    } finally {
+      roster.commands = null;
+      roster.onLoad = null;
+    }
+  });
+});
+
 it.each([
   ['/help me', 'steer'],
   ['/Users/me/project has a typo in this directory name', 'steer'],

@@ -24,6 +24,15 @@ function triggerAtEnd(source: PMNode, buddyName?: string) {
   return detectTrigger(EditorState.create({ doc: source, selection: TextSelection.atEnd(source) }), buddyName);
 }
 
+function inlineTriggerAtEnd(text: string, slashOffset = text.lastIndexOf('/')) {
+  const source = doc(p(txt(text)));
+  return detectTrigger(
+    EditorState.create({ doc: source, selection: TextSelection.atEnd(source) }),
+    undefined,
+    slashOffset >= 0 ? slashOffset + 1 : null,
+  );
+}
+
 describe('detectTrigger', () => {
   it('recognizes the buddy alias at the end of a long draft without taking over a standalone slash', () => {
     const draft = '/part '.repeat(10_000);
@@ -49,6 +58,41 @@ describe('detectTrigger', () => {
       from: 4,
     });
     expect(triggerAtEnd(doc(p(txt('甲/乙'))))).toEqual({ kind: 'none' });
+  });
+
+  it.each(['中文/', 'abc/', '中文abc/skill', '任务 abc/', '中文/skill'])('识别刚输入的正文内斜杠：%s', (text) => {
+    const slashOffset = text.lastIndexOf('/');
+    expect(inlineTriggerAtEnd(text)).toEqual({
+      kind: 'slash',
+      sigil: '/',
+      query: text.slice(slashOffset + 1),
+      from: slashOffset + 1,
+      inlineSkill: true,
+    });
+  });
+
+  it('正文内斜杠只在刚输入的位置有效，且不接管路径或除法', () => {
+    expect(inlineTriggerAtEnd('中文/skill', 1)).toEqual({ kind: 'none' });
+    expect(inlineTriggerAtEnd('https://example.com/path')).toEqual({ kind: 'none' });
+    expect(inlineTriggerAtEnd('repo/src/file')).toEqual({ kind: 'none' });
+    expect(inlineTriggerAtEnd('6/2')).toEqual({ kind: 'none' });
+    expect(inlineTriggerAtEnd('中文/skill name')).toEqual({ kind: 'none' });
+  });
+
+  it('段首或空白后的斜杠仍走原规则，不标记为正文内 Skill', () => {
+    const atStart = doc(p(txt('/skill')));
+    expect(detectTrigger(
+      EditorState.create({ doc: atStart, selection: TextSelection.atEnd(atStart) }),
+      undefined,
+      1,
+    )).toEqual({ kind: 'slash', sigil: '/', query: 'skill', from: 1 });
+
+    const afterSpace = doc(p(txt('正文 /skill')));
+    expect(detectTrigger(
+      EditorState.create({ doc: afterSpace, selection: TextSelection.atEnd(afterSpace) }),
+      undefined,
+      4,
+    )).toEqual({ kind: 'slash', sigil: '/', query: 'skill', from: 4 });
   });
 
   it('文档首字符是顿号时等同 `/`,输入期间不改写字符', () => {
