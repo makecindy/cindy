@@ -349,14 +349,28 @@ async function readCloudProfileSnapshot(botId: string): Promise<PortableBotConfi
     ? (snap.capabilities.gender as BotProfile['gender'])
     : undefined;
   const skills: CompanionProfileConfigSkill[] = [];
-  const unreadablePersonalSkills: UnreadablePersonalSkill[] = [];
+  const unreadableBySlug = new Map<string, UnreadablePersonalSkill>();
+  let hasIncompleteSkills = false;
+  const recordUnreadable = (slug: string, rawLabel?: string) => {
+    const trimmedSlug = slug.trim();
+    if (!trimmedSlug) {
+      hasIncompleteSkills = true;
+      return;
+    }
+    const label = rawLabel?.trim() || trimmedSlug;
+    const existing = unreadableBySlug.get(slug);
+    if (!existing || (existing.label === trimmedSlug && label !== trimmedSlug)) {
+      unreadableBySlug.set(slug, { slug, label });
+    }
+  };
   for (const skill of snap.skills) {
-    if (!skill.body.trim()) {
-      unreadablePersonalSkills.push({ slug: skill.slug, label: skill.name || skill.slug });
+    if (!skill.body.trim() || !skill.slug.trim()) {
+      recordUnreadable(skill.slug, skill.name);
       continue;
     }
     skills.push(skill);
   }
+  const unreadablePersonalSkills = [...unreadableBySlug.values()];
   return {
     name: snap.name,
     description: snap.description,
@@ -366,7 +380,7 @@ async function readCloudProfileSnapshot(botId: string): Promise<PortableBotConfi
     ...(snap.avatar ? { avatar: snap.avatar } : {}),
     ...(snap.avatarImageBase64 ? { avatarImageBase64: snap.avatarImageBase64 } : {}),
     skills,
-    skillsComplete: true,
+    skillsComplete: !hasIncompleteSkills && unreadablePersonalSkills.length === 0,
     unreadablePersonalSkills,
     capabilities: sanitizePortableCapabilities(snap.capabilities as Record<string, unknown>),
   };
@@ -778,7 +792,18 @@ export async function syncBotConfigAcrossDevices(input: {
       throw new BotConfigSyncError(classified.code, classified.message, createdTarget);
     }
 
-    const failedPersonalSkills = (config.unreadablePersonalSkills ?? []).map((item) => item.label);
+    const failedPersonalSkills: string[] = [];
+    const failedPersonalSkillSlugs = new Set<string>();
+    const recordFailedSkill = (slug: string, rawLabel?: string) => {
+      const trimmedSlug = slug.trim();
+      const label = rawLabel?.trim() || trimmedSlug;
+      if (!label || (trimmedSlug && failedPersonalSkillSlugs.has(slug))) return;
+      if (trimmedSlug) failedPersonalSkillSlugs.add(slug);
+      failedPersonalSkills.push(label);
+    };
+    for (const item of config.unreadablePersonalSkills ?? []) {
+      recordFailedSkill(item.slug, item.label);
+    }
     const canPruneTargetSkills =
       config.skillsComplete === true && (config.unreadablePersonalSkills?.length ?? 0) === 0;
     if (config.skills.length > 0 && targetOps.has('skills.save')) {
@@ -799,16 +824,16 @@ export async function syncBotConfigAcrossDevices(input: {
               });
               assertCurrent();
             } else {
-              failedPersonalSkills.push(skill.name || skill.slug);
+              recordFailedSkill(skill.slug, skill.name);
             }
           }
         } catch (error) {
           if (error instanceof BotConfigSyncError && error.code === 'OWNER_CHANGED') throw error;
-          failedPersonalSkills.push(skill.name || skill.slug);
+          recordFailedSkill(skill.slug, skill.name);
         }
       }
     } else if (config.skills.length > 0) {
-      for (const skill of config.skills) failedPersonalSkills.push(skill.name || skill.slug);
+      for (const skill of config.skills) recordFailedSkill(skill.slug, skill.name);
     }
 
     if (input.target.mode === 'update' && canPruneTargetSkills && remoteCatalog.personal !== null) {
@@ -816,7 +841,7 @@ export async function syncBotConfigAcrossDevices(input: {
       for (const existingSkill of remoteCatalog.personal) {
         if (sourceSlugs.has(existingSkill.slug)) continue;
         if (!targetOps.has('skills.delete')) {
-          failedPersonalSkills.push(existingSkill.name || existingSkill.slug);
+          recordFailedSkill(existingSkill.slug, existingSkill.name);
           continue;
         }
         try {
@@ -826,7 +851,7 @@ export async function syncBotConfigAcrossDevices(input: {
           assertCurrent();
         } catch (error) {
           if (error instanceof BotConfigSyncError && error.code === 'OWNER_CHANGED') throw error;
-          failedPersonalSkills.push(existingSkill.name || existingSkill.slug);
+          recordFailedSkill(existingSkill.slug, existingSkill.name);
         }
       }
     }
@@ -965,7 +990,18 @@ export async function syncBotConfigAcrossDevices(input: {
     }
   }
 
-  const failedPersonalSkills = (config.unreadablePersonalSkills ?? []).map((item) => item.label);
+  const failedPersonalSkills: string[] = [];
+  const failedPersonalSkillSlugs = new Set<string>();
+  const recordFailedSkill = (slug: string, rawLabel?: string) => {
+    const trimmedSlug = slug.trim();
+    const label = rawLabel?.trim() || trimmedSlug;
+    if (!label || (trimmedSlug && failedPersonalSkillSlugs.has(slug))) return;
+    if (trimmedSlug) failedPersonalSkillSlugs.add(slug);
+    failedPersonalSkills.push(label);
+  };
+  for (const item of config.unreadablePersonalSkills ?? []) {
+    recordFailedSkill(item.slug, item.label);
+  }
   const canPruneTargetSkills =
     config.skillsComplete === true && (config.unreadablePersonalSkills?.length ?? 0) === 0;
   const localSkillsApi = window.electronAPI?.localDb?.bots?.skills;
@@ -984,16 +1020,16 @@ export async function syncBotConfigAcrossDevices(input: {
             await localSkillsApi.setEnabled(targetBot.id, skill.slug, skill.enabled);
             assertCurrent();
           } else {
-            failedPersonalSkills.push(skill.name || skill.slug);
+            recordFailedSkill(skill.slug, skill.name);
           }
         }
       } catch (error) {
         if (error instanceof BotConfigSyncError && error.code === 'OWNER_CHANGED') throw error;
-        failedPersonalSkills.push(skill.name || skill.slug);
+        recordFailedSkill(skill.slug, skill.name);
       }
     }
   } else if (config.skills.length > 0) {
-    for (const skill of config.skills) failedPersonalSkills.push(skill.name || skill.slug);
+    for (const skill of config.skills) recordFailedSkill(skill.slug, skill.name);
   }
 
   if (localTarget.mode === 'update' && canPruneTargetSkills) {
@@ -1007,7 +1043,7 @@ export async function syncBotConfigAcrossDevices(input: {
       for (const existingSkill of existingLocalSkills) {
         if (sourceSlugs.has(existingSkill.slug)) continue;
         if (typeof localSkillsApi?.delete !== 'function') {
-          failedPersonalSkills.push(existingSkill.name || existingSkill.slug);
+          recordFailedSkill(existingSkill.slug, existingSkill.name);
           continue;
         }
         try {
@@ -1015,7 +1051,7 @@ export async function syncBotConfigAcrossDevices(input: {
           assertCurrent();
         } catch (error) {
           if (error instanceof BotConfigSyncError && error.code === 'OWNER_CHANGED') throw error;
-          failedPersonalSkills.push(existingSkill.name || existingSkill.slug);
+          recordFailedSkill(existingSkill.slug, existingSkill.name);
         }
       }
     }
