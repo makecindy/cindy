@@ -19,6 +19,7 @@ import { useTranslation } from 'react-i18next';
 import { AttachmentRejectionStrip, ThumbnailStrip } from '@/components/new-chat/ComposerAttachments';
 import { ComposerCard, COMPOSER_CONTENT_CLASS } from '@/components/new-chat/ComposerCard';
 import { SendButton } from '@/components/new-chat/SendButton';
+import { ComposerPetSlot } from '@/cindy-brain/ComposerPetSlot';
 import { WinterFieldCap } from '@/components/xmas/WinterDecor';
 import {
   DropdownMenu,
@@ -842,7 +843,9 @@ export function BotGroupComposer({
         {aboveCard}
         {mention.list}
         <div ref={setWinterField} className="relative w-full">
-          <WinterFieldCap field={winterField} mascot={!thread} busy={running} />
+          <ComposerPetSlot scope={thread ? null : groupId} field={winterField} activity={running ? 'running' : error ? 'failed' : 'idle'}>
+            {active => <WinterFieldCap field={winterField} mascot={!active && !thread} busy={running} />}
+          </ComposerPetSlot>
           <ComposerCard className={cn(COMPOSER_CONTENT_CLASS, 'gap-2')}>
           {dragOver ? (
             <div
