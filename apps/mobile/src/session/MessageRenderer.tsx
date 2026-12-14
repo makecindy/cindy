@@ -3186,6 +3186,7 @@ export function MessageRenderer({
           nearBottomRef.current = true;
           userScrollForOlderRef.current = false;
           setIsAwayFromBottom(false);
+          setHasNewMessages(false);
         } else if (expanding && height > previous.viewportHeight) {
           if (nearBottomRef.current) disclosureFollowSuspendedRef.current = true;
           nearBottomRef.current = false;
@@ -3232,6 +3233,7 @@ export function MessageRenderer({
     clearProgrammaticScroll,
     processViewport.inspecting,
     setIsAwayFromBottom,
+    setHasNewMessages,
     refreshReadingPositionAfterResize,
     restoreHistoryAnchorOnce,
     scheduleHistoryAnchorRestore,

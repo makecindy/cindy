@@ -1806,6 +1806,24 @@ function productionHarness(options: {
       h.callbacks.getTailFollower().reset();
     });
 
+    it('clears the new-message indicator when disclosure collapse restores following without a native scroll', () => {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const h = productionHarness({ realTailFollower: true });
+      h.listDataRef.current = [makeWorkGroupItem('a')];
+      h.scrollMetricsRef.current = { contentHeight: 460, viewportHeight: 800, offsetY: 0 };
+      h.callbacks.releaseTurnTopAnchor(true, 'a');
+      h.callbacks.handleContentSize(400, 1800);
+      h.setHasNewMessages(true);
+      h.callbacks.releaseTurnTopAnchor(false, 'a');
+      h.callbacks.handleContentSize(400, 600);
+      expect(h.nearBottomRef.current).toBe(true);
+      expect(h.setIsAwayFromBottom).toHaveBeenLastCalledWith(false);
+      expect(h.setHasNewMessages).toHaveBeenLastCalledWith(false);
+      expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
+      h.callbacks.getTailFollower().reset();
+    });
+
     it.each([false, null])('preserves one disclosure expansion when another disclosure closes with intent=%s', (otherIntent) => {
       vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
       vi.stubGlobal('cancelAnimationFrame', vi.fn());
