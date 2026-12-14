@@ -1073,7 +1073,11 @@
     "mrCount_other": "{{count}} MR",
     "prMrCount_other": "{{count}} PR",
     "mrCount_many": "{{count}} MR",
-    "prMrCount_many": "{{count}} PR"
+    "prMrCount_many": "{{count}} PR",
+    "pin": "Épingler en haut",
+    "unpin": "Désépingler",
+    "pinned": "Épinglés",
+    "pinFailed": "Impossible de modifier l’épinglage de l’ami."
   },
   "companionProfile": {
     "avatar": "Avatar",
