@@ -94,6 +94,10 @@ export interface PartnerEngine extends PartnerMeta {
 export interface HubOptions {
   parallax?: boolean;
   pauseWhenHidden?: boolean;
+  frameScheduler?: {
+    request(callback: FrameRequestCallback, lastDrawMs?: number, idle?: boolean): number;
+    cancel(id: number): void;
+  };
   defaultState?: AvatarState;
 }
 

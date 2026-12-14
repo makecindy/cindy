@@ -1,5 +1,6 @@
 import type * as CindyAvatars from '@/vendor/cindy-avatars/cindy-avatars.js';
 import type { CindyAvatarHub, PartnerId } from '@/vendor/cindy-avatars/cindy-avatars.js';
+import { companionFrames } from './companionFrame';
 import type { CompanionAvatarActivity } from './companionAvatarState';
 
 export type CompanionPortraitSdk = typeof CindyAvatars;
@@ -45,7 +46,11 @@ export function sameCompanionActivity(
 
 export function acquireCompanionPortraitHub(sdk: CompanionPortraitSdk, ownerKey: string): CindyAvatarHub {
   const lease = hubLeases.get(ownerKey);
-  const hub = lease?.hub ?? sdk.createCindyAvatarHub({ parallax: false, pauseWhenHidden: true });
+  const hub = lease?.hub ?? sdk.createCindyAvatarHub({
+    parallax: false,
+    pauseWhenHidden: true,
+    frameScheduler: companionFrames,
+  });
   hubLeases = new Map(hubLeases).set(ownerKey, { hub, holders: (lease?.holders ?? 0) + 1 });
   return hub;
 }
