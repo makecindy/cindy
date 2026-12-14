@@ -72,7 +72,7 @@ export function TeammateRowStatus({
           aria-label={mutedLabel}
           title={mutedLabel}
           className={cn(
-            'pointer-events-none flex h-4 items-center justify-end text-[var(--sidebar-list-muted)] opacity-60',
+            'pointer-events-none flex h-4 items-center justify-end text-[var(--text-tertiary)]',
             !inline && 'absolute right-2.5',
           )}
         >
