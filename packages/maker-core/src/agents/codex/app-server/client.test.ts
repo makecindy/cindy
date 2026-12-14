@@ -768,7 +768,7 @@ describe('AppServerClient oversized lines', () => {
     expect(onOversizedNotification.mock.calls[0]?.[0]).toMatchObject({ method: 'item/completed' });
   });
 
-  it('recovers a terminal turn from both ends, including a nested error after the items', () => {
+  it.each([undefined, 123])('recovers a terminal turn and nested error with emittedAtMs=%s', (emittedAtMs) => {
     const onOversizedNotification = vi.fn<(notification: OversizedNotification) => boolean>(() => true);
     const { transport, client } = setup(onOversizedNotification);
     client.onNotification('turn/completed', vi.fn());
@@ -789,6 +789,7 @@ describe('AppServerClient oversized lines', () => {
           durationMs: 1000,
         },
       },
+      emittedAtMs,
     });
     transport.emitLine(line);
 

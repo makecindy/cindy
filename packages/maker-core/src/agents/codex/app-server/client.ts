@@ -125,7 +125,8 @@ function readEnvelopeMembers(text: string, envelope: OversizedEnvelope): void {
 }
 
 function readTrailingMembers(line: string, closers: number): Record<string, unknown> | null {
-  const tail = line.slice(-OVERSIZED_ENVELOPE_PEEK_CHARS);
+  const tail = line.slice(-OVERSIZED_ENVELOPE_PEEK_CHARS)
+    .replace(/,\s*"emittedAtMs"\s*:\s*\d+\s*\}\s*$/, '}');
   const closing = new RegExp(String.raw`(?:\s*\}){${closers}}\s*$`).exec(tail);
   if (!closing) return null;
   const body = tail.slice(0, closing.index);

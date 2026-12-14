@@ -2374,6 +2374,42 @@ describe('AppServerHost oversized notifications', () => {
     await host.shutdown();
   });
 
+  it('keeps other threads live when an oversized item/started ends with emittedAtMs', async () => {
+    const { transport, host, handlers, subscription } = await startWithSubscriber();
+    const other = { itemCompleted: vi.fn(), itemOmitted: vi.fn(), hostForcedRetire: vi.fn() };
+    const second = host.subscribeThread('other-thread', other);
+
+    transport.emit({
+      method: 'item/started',
+      params: {
+        item: { type: 'commandExecution', id: 'cmd-1', command: bulk },
+        threadId: 'root-thread',
+        turnId: 'turn-1',
+        startedAtMs: 123,
+      },
+      emittedAtMs: 124,
+    });
+    transport.emit({
+      method: 'item/completed',
+      params: { item: { type: 'agentMessage', id: 'msg-2', text: 'done' }, threadId: 'other-thread', turnId: 'turn-2' },
+    });
+
+    expect(handlers.itemOmitted).toHaveBeenCalledWith({
+      threadId: 'root-thread',
+      turnId: 'turn-1',
+      phase: 'started',
+      item: { id: 'cmd-1', type: 'commandExecution' },
+    });
+    expect(other.itemOmitted).not.toHaveBeenCalled();
+    expect(other.itemCompleted).toHaveBeenCalledTimes(1);
+    expect(handlers.hostForcedRetire).not.toHaveBeenCalled();
+    expect(other.hostForcedRetire).not.toHaveBeenCalled();
+
+    await second.release();
+    await subscription.release();
+    await host.shutdown();
+  });
+
   it('still retires the host when an oversized item cannot be routed to its turn', async () => {
     const { transport, handlers } = await startWithSubscriber();
 
