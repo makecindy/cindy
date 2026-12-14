@@ -223,6 +223,47 @@ it('does not turn unread preferences into paid requests when storage fails', asy
   expect(value.prompt).toBeNull();
 });
 
+it.each(['task', 'reply'] as const)('preserves a new recommendation after a delayed dismissal from the previous %s', async previous => {
+  await render({ completedReply: true }); await advance();
+  expect(value.prompt).toBe('Suggested next step');
+  const oldDismiss = value.dismiss;
+
+  request.mockResolvedValueOnce({ prompt: 'New recommendation' });
+  await render(previous === 'task' ? { sessionId: `${props.sessionId}-next` } : { revision: 20 });
+  await advance();
+  expect(value.prompt).toBe('New recommendation');
+  await act(async () => oldDismiss());
+
+  expect(value.prompt).toBe('New recommendation');
+  expect(request).toHaveBeenCalledTimes(2);
+  await act(async () => value.dismiss());
+  expect(value.prompt).toBeNull();
+});
+
+it('does not let a delayed dismissal restore a more recently dismissed recommendation', async () => {
+  await render({ completedReply: true }); await advance();
+  const oldDismiss = value.dismiss;
+  await render({ revision: 20 }); await advance();
+  await act(async () => value.dismiss());
+  await act(async () => oldDismiss());
+
+  await act(async () => root.render(null));
+  await render(); await advance();
+  expect(value.prompt).toBeNull();
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it('honors a committed swipe when its original recommendation is momentarily hidden', async () => {
+  await render({ completedReply: true }); await advance();
+  const committedDismiss = value.dismiss;
+  await render({ hasAttachments: true });
+  expect(value.prompt).toBeNull();
+  await act(async () => committedDismiss());
+  await render({ hasAttachments: false }); await advance();
+  expect(value.prompt).toBeNull();
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
 it('opening with no confirmed reply only requests a cached host result', async () => {
   await render(); await advance();
   expect(request).toHaveBeenCalledWith(expect.objectContaining({ cacheOnly: true, completionRevision: 10 }));
