@@ -584,7 +584,7 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
     }
     return;
   }
-  const save = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('orca.newTaskTeam.writeToLead') });
+  const save = await screen.findByRole<HTMLButtonElement>('button', { name: '去写第一条消息' });
   await waitFor(() => expect(save.disabled).toBe(false));
   await user.click(save);
   if (memberProjects) {
@@ -602,7 +602,7 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
     editor = await getLeadEditor();
   }
   await user.click(await screen.findByRole('button', { name: i18n.t('orca.newTaskTeam.teamCount', { count: total }) }));
-  const reopenSave = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('orca.newTaskTeam.writeToLead') });
+  const reopenSave = await screen.findByRole<HTMLButtonElement>('button', { name: '去写第一条消息' });
   await waitFor(() => expect(reopenSave.disabled).toBe(false));
   await user.click(reopenSave);
   expect(editor.textContent).toBe(leadText);

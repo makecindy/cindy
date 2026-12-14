@@ -290,15 +290,18 @@ export function WorkerTeamView({
   const available = limits === null ? 0 : Math.max(0, limits.hardLimit - limits.activeCount);
   const draftExceedsLimit = limits !== null && !activeMembersAtLimit && count > available;
   const reachesLimit = full && count > 0 && total === limits.hardLimit;
-  const footerWarning = activeMembersAtLimit ? t('orca.teamView.hardLimitWithResolution', {
+  const capacityMessage = activeMembersAtLimit ? t('orca.teamView.hardLimitWithResolution', {
     active: limits.activeCount,
     limit: limits.hardLimit,
-  }) : draftExceedsLimit ? t('orca.teamView.overHardLimit', { available, excess: count - available })
+  }) : draftExceedsLimit ? t('orca.teamView.overHardLimit', { limit: limits.hardLimit, available, excess: count - available })
+    : reachesLimit ? t('orca.teamView.reachesHardLimit', { count: limits.hardLimit })
+      : undefined;
+  const footerWarning = activeMembersAtLimit || draftExceedsLimit ? capacityMessage
     : favoriteWarning ?? (!limits ? t('orca.teamView.limitsUnavailable')
       : invalidMember ? t('orca.teamView.invalidMember')
         : !reachesLimit && aboveSoftLimit ? t('orca.rolePill.softLimitHint', { count: softLimit })
           : favorites.readFailure ? t('orca.teamView.favorites.unavailable') + (import.meta.env.DEV ? ` (${favorites.readFailure})` : '') : undefined);
-  const footerHint = reachesLimit ? t('orca.teamView.reachesHardLimit', { count: limits.hardLimit }) : submitHint;
+  const footerHint = reachesLimit ? capacityMessage : submitHint;
   const canSubmit = !archivingExistingMember && limits !== null && count > 0 && total <= limits.hardLimit && !invalidMember && !cards.some(card => card.error);
   const blockedDeviceId = draft.members.find(({ values: { executionDeviceId } }) => {
     if (executionDeviceId === null) return false;
@@ -316,9 +319,7 @@ export function WorkerTeamView({
   const latestView = useRef({ draft, cards, limits, canSubmit, open, onSubmit, validateMember, favorites });
   latestView.current = { draft, cards, limits, canSubmit, open, onSubmit, validateMember, favorites };
   const canAdd = fitsTeamSize(limits, count + 1);
-  const addCapacityBlockedReason = canAdd ? undefined : limits
-    ? t('orca.teamView.addAtHardLimit', { count: limits.hardLimit })
-    : t('orca.teamView.limitsUnavailable');
+  const addCapacityBlockedReason = canAdd ? undefined : capacityMessage ?? t('orca.teamView.limitsUnavailable');
   const showAppendEmptyState = count === 0 && (existingMembers?.length ?? 0) > 0;
   const limitsReady = limits !== null;
   const favoritesChecking = favorites.enabled && favorites.checkingAvailability;

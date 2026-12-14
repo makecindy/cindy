@@ -599,7 +599,7 @@ export default {
       assert.equal(await (await start(8)).isEnabled(), true);
       await dialog.getByRole('button', { name: await ui.t('orca.rolePill.settingsCollaboration') }).waitFor();
       await add.locator('..').hover();
-      await page.getByRole('tooltip', { name: await ui.t('orca.teamView.addAtHardLimit', { count: 8 }) }).waitFor();
+      await page.getByRole('tooltip', { name: await ui.t('orca.teamView.reachesHardLimit', { count: 8 }) }).waitFor();
       await ui.capture('settings-at-limit');
       await page.mouse.move(0, 0);
       const memberRows = await local.locator('button[aria-pressed="false"]').evaluateAll((members) =>
