@@ -158,7 +158,7 @@ import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../diagnostic
 import { createAgentAppUpdateCallbacks } from '../agent-app-update/index.js';
 import { getScheduler } from '../scheduler-host/index.desktop.js';
 import { getScheduleWebhookHost, scheduleWebhookReceiver } from '../scheduler-host/webhook/runtime.js';
-import { stabilizeHookCommand } from '../scheduler-host/hook-script-generator.js';
+import { installHookScript, stabilizeHookCommand } from '../scheduler-host/hook-script-generator.js';
 import { assertPreRunHookCommandSyntax } from '../scheduler-host/pre-run-hook.js';
 import { searchSessionsWithBotScope } from '../maker-host/session-search.js';
 import { readLspModeSettings } from '../maker-host/lsp-mode-store.js';
@@ -1061,8 +1061,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           );
         },
         install: async (input) => {
-          const [{ installHookScript }, { getMaker }, { app }] = await Promise.all([
-            import('../scheduler-host/hook-script-generator.js'),
+          const [{ getMaker }, { app }] = await Promise.all([
             import('../maker-host/index.js'),
             import('electron'),
           ]);
@@ -1078,6 +1077,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
               maker,
               fallbackDir: pathJoin(app.getPath('userData'), 'schedule-hooks'),
               logger: createLogger('mcp/cindy_scheduler:hook-script'),
+              requestText: async (...args) => (await import('../utility-model/oneShotCandidates.js')).requestUtilityText(...args),
             },
             input,
           );
