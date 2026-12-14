@@ -15113,7 +15113,8 @@
       "useAvatar": "Pakai ini",
       "liveAvatars": "Avatar langsung",
       "liveBlackCat": "Kucing Hitam Minimalis",
-      "liveBlackCatHint": "Bereaksi langsung terhadap status percakapan"
+      "liveBlackCatHint": "Bereaksi langsung terhadap status percakapan",
+      "remoteCreateUnsupported": "Cindy di {{device}} perlu diperbarui sebelum membuat rekan dari jarak jauh."
     },
     "import": {
       "title": "Impor Rekan",
@@ -15339,6 +15340,17 @@
         "offline": "Tidak bisa terhubung ke cloud. Coba lagi nanti",
         "stillClearing": "Isi di cloud masih dihapus. Nyalakan lagi sinkronisasi setelah selesai",
         "failed": "Tidak bisa mengubah sinkronisasi cloud untuk {{name}}. Coba lagi nanti"
+      },
+      "remoteControlConsent": {
+        "request": "Minta kontrol jarak jauh",
+        "purpose": "Lanjutkan percakapan dengan rekan “{{name}}”",
+        "waiting": "Menunggu konfirmasi di “{{device}}”…",
+        "enabled": "Kontrol jarak jauh diaktifkan di “{{device}}”. Menyambung ulang…",
+        "declined": "Permintaan kontrol jarak jauh ditolak di “{{device}}”.",
+        "expired": "Tidak ada respons dari “{{device}}”. Coba lagi atau aktifkan kontrol jarak jauh di sana.",
+        "busy": "Permintaan lain sedang terbuka di “{{device}}”.",
+        "unavailable": "Tidak dapat menghubungi “{{device}}” untuk persetujuan kontrol jarak jauh.",
+        "failed": "Tidak dapat mengirim permintaan kontrol jarak jauh ke “{{device}}”."
       }
     },
     "market": {
@@ -15850,6 +15862,39 @@
       "metaWorkspace": "Ruang kerja",
       "metaGoal": "Tujuan",
       "summaryDone_one": "{{count}} selesai"
+    },
+    "copyConfig": {
+      "toDeviceEntry": "Salin konfigurasi ke komputer lain…",
+      "toThisComputerEntry": "Salin konfigurasi ke komputer ini…",
+      "toThisComputerShort": "Salin konfigurasi ke sini",
+      "title": "Salin konfigurasi “{{name}}”",
+      "scopeHint": "Menyalin persona, bio, avatar, Skill pribadi, dan preferensi kapabilitas. Riwayat obrolan, memori, kredensial, dan komputer utama tidak berubah.",
+      "targetDeviceLabel": "Komputer tujuan",
+      "modeLabel": "Tujuan",
+      "modeCreate": "Buat rekan baru",
+      "modeUpdate": "Perbarui rekan yang ada",
+      "targetBuddyLabel": "Rekan tujuan",
+      "overwriteHint": "Menimpa persona, bio, avatar, preferensi kapabilitas, dan Skill pribadi bernama sama pada rekan tujuan. Riwayat obrolan dan memori tetap aman.",
+      "submitCreate": "Salin sebagai rekan baru",
+      "submitUpdate": "Timpa konfigurasi",
+      "confirmOverwriteTitle": "Timpa konfigurasi “{{name}}”?",
+      "confirmOverwriteDescription": "Mengganti konfigurasi “{{target}}” di {{device}} dengan milik “{{source}}”. Riwayat obrolan dan memori tetap aman.",
+      "confirmOverwriteAction": "Timpa konfigurasi",
+      "openBuddy": "Buka rekan",
+      "copied": "Konfigurasi disalin ke “{{name}}” di {{device}}.",
+      "updated": "Konfigurasi “{{name}}” di {{device}} diperbarui.",
+      "copiedWithMissing": "Disalin ke “{{name}}” di {{device}}. Belum terpasang di sana: {{items}}.",
+      "updatedWithMissing": "Diperbarui “{{name}}” di {{device}}. Belum terpasang di sana: {{items}}.",
+      "errors": {
+        "snapshotMissing": "Snapshot konfigurasi cloud untuk “{{name}}” belum tersedia. Aktifkan sinkronisasi cloud di komputer utamanya terlebih dahulu.",
+        "snapshotUnavailable": "Snapshot konfigurasi “{{name}}” sedang tidak tersedia.",
+        "cindyNotAllowed": "Identitas default Cindy tidak dapat disalin.",
+        "hostUnsupported": "Cindy di {{device}} perlu diperbarui sebelum menyalin konfigurasi antar komputer.",
+        "offline": "Tidak dapat membaca snapshot cloud saat offline.",
+        "noTargetDevice": "Tidak ada komputer online lain dengan kontrol jarak jauh aktif.",
+        "noTargetBuddy": "Pilih rekan yang ada untuk diperbarui.",
+        "failed": "Tidak dapat menyalin konfigurasi rekan. Coba lagi."
+      }
     }
   },
   "common": {

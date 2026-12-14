@@ -5578,6 +5578,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onControlEnabledChanged: fanOutDeviceLinkControlEnabledChanged,
     onRemoteControlConsentRequest: remoteControlConsentSubscriptions.onRequest,
     onRemoteControlConsentDismissed: remoteControlConsentSubscriptions.onDismissed,
+    requestRemoteControlConsent: (
+      deviceId: string,
+      purpose: string,
+    ): Promise<import('../shared/deviceLinkIpc').RemoteControlConsentResult> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.REMOTE_CONTROL_CONSENT_SEND, { deviceId, purpose }),
     answerRemoteControlConsent: (requestId: string, confirmed: boolean): Promise<boolean> =>
       ipcRenderer.invoke(DEVICE_LINK_INVOKE.REMOTE_CONTROL_CONSENT_ANSWER, requestId, confirmed),
     onRemoteTerminalEnabledChanged: fanOutDeviceLinkRemoteTerminalEnabledChanged,
@@ -7205,6 +7210,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:companion-cloud:set-sync', botId, enabled, options),
     listCindyCopies: (): Promise<import('../shared/companionCloud').CompanionCindyCopy[]> =>
       ipcRenderer.invoke('maker:companion-cloud:cindy-copies'),
+    readCompanionConfigSnapshot: (
+      botId: string,
+    ): Promise<import('../shared/companionCloud').CompanionConfigSnapshotResult> =>
+      ipcRenderer.invoke('maker:companion-cloud:config-snapshot', botId),
     getCompanionAttachment: (botId: string, mediaId: string): Promise<import('../shared/botGroupChat').BotGroupAttachment> =>
       ipcRenderer.invoke('maker:companion-cloud:attachment', botId, mediaId),
     dismissCompanionArrivalNotices: (botId: string): Promise<void> =>

@@ -4,12 +4,16 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 const mocks = vi.hoisted(() => ({
-  profiles: [] as unknown[], groups: [] as unknown[], navigate: vi.fn(), refresh: vi.fn(),
+  profiles: [] as unknown[], remoteBots: [] as unknown[],
+  cloud: { enabled: false, selfDeviceId: 'desk-a' as string | null, humanActorId: null as string | null, actors: [] as Array<{ id: string; externalId: string; name: string; avatar: string | null; homeDeviceId: string | null }>, demotedBotIds: [] as string[] },
+  groups: [] as unknown[], navigate: vi.fn(), refresh: vi.fn(),
   ownedBots: vi.fn(), manage: vi.fn(), success: vi.fn(), error: vi.fn(), createDialog: vi.fn(),
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: object) => values ? `${key}:${JSON.stringify(values)}` : key }) }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }));
 vi.mock('../botStore', () => ({ useBotProfiles: () => mocks.profiles }));
+vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => mocks.remoteBots }));
+vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => mocks.cloud }));
 vi.mock('../botGroupStore', () => ({ useBotGroupList: () => ({ groups: mocks.groups, loaded: true }), refreshBotGroups: mocks.refresh }));
 vi.mock('@/lib/toast', () => ({ toast: { success: mocks.success, error: mocks.error } }));
 vi.mock('../BotGroupCreateDialog', async importOriginal => ({
@@ -32,6 +36,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   setDataOwnerGeneration('owner-a');
   mocks.profiles = [teammate()];
+  mocks.remoteBots = [];
+  mocks.cloud = { enabled: false, selfDeviceId: 'desk-a', humanActorId: null, actors: [], demotedBotIds: [] };
   mocks.groups = [
     group('room-a', '产品组'),
     group('room-member', '已在群', { members: [{ botId: 'bot-1', name: '小可', avatar: '', avatarColor: 'violet', status: 'active' }] }),
@@ -165,4 +171,64 @@ it('drops the result of an addition that finished after the account changed', as
   await act(async () => finish({ ok: true }));
   expect(mocks.success).not.toHaveBeenCalled();
   expect(mocks.error).not.toHaveBeenCalled();
+});
+
+it('allows an active online remote cloud buddy to create a group and join eligible shared groups', async () => {
+  mocks.remoteBots = [{ id: 'bot-r', deviceId: 'desk-b', deviceName: 'Desk B', name: '云伙伴', status: 'active', online: true }];
+  mocks.cloud = {
+    enabled: true,
+    selfDeviceId: 'desk-a',
+    humanActorId: 'human-1',
+    demotedBotIds: [],
+    actors: [{ id: 'actor-r', externalId: 'bot-r', name: '云伙伴', avatar: null, homeDeviceId: 'desk-b' }],
+  };
+  mocks.groups = [
+    group('room-open', '跨端群'),
+    group('room-already', '已在群', { members: [{ botId: 'other-id', actorId: 'actor-r', name: '云伙伴', avatar: '', avatarColor: 'violet', status: 'active' }] }),
+  ];
+  mocks.ownedBots.mockResolvedValue({ ok: true, bots: [{ actorId: 'actor-r', botId: 'bot-r', name: '云伙伴', homeDeviceId: 'desk-b' }] });
+  render(<BotAddToGroupMenu botId="bot-r" deviceId="desk-b" botName="云伙伴" />);
+  const remoteTrigger = `${k('triggerFor')}:${JSON.stringify({ name: '云伙伴' })}`;
+  fireEvent.keyDown(screen.getByRole('button', { name: remoteTrigger }), { key: 'Enter' });
+  openExisting();
+  const items = (await screen.findAllByRole('menuitem')).map(item => item.textContent);
+  expect(items).toContain('跨端群');
+  expect(items).not.toContain('已在群');
+  await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: '跨端群' })); });
+  expect(mocks.manage).toHaveBeenCalledExactlyOnceWith({ groupId: 'room-open', action: { type: 'member', actorId: 'actor-r', action: 'invite' } });
+});
+
+it('allows an offline cloud buddy to start a new group without migrating its home computer', () => {
+  mocks.cloud = {
+    enabled: true,
+    selfDeviceId: 'desk-a',
+    humanActorId: 'human-1',
+    demotedBotIds: [],
+    actors: [{ id: 'actor-off', externalId: 'bot-off', name: '离线伙伴', avatar: null, homeDeviceId: 'desk-b' }],
+  };
+  render(<BotAddToGroupMenu botId="bot-off" deviceId="desk-b" botName="离线伙伴" />);
+  const offlineTrigger = `${k('triggerFor')}:${JSON.stringify({ name: '离线伙伴' })}`;
+  fireEvent.keyDown(screen.getByRole('button', { name: offlineTrigger }), { key: 'Enter' });
+  fireEvent.click(screen.getByRole('menuitem', { name: k('newGroup') }));
+  expect(mocks.createDialog).toHaveBeenCalledWith('bot-off');
+});
+
+it.each(['paused', 'archived', 'deleting'] as const)('hides add-to-group for a %s remote buddy', (status) => {
+  mocks.remoteBots = [{ id: 'bot-r', deviceId: 'desk-b', deviceName: 'Desk B', name: '云伙伴', status, online: true }];
+  mocks.cloud = {
+    enabled: true,
+    selfDeviceId: 'desk-a',
+    humanActorId: 'human-1',
+    demotedBotIds: [],
+    actors: [{ id: 'actor-r', externalId: 'bot-r', name: '云伙伴', avatar: null, homeDeviceId: 'desk-b' }],
+  };
+  render(<BotAddToGroupMenu botId="bot-r" deviceId="desk-b" botName="云伙伴" />);
+  expect(screen.queryByRole('button', { name: /triggerFor/ })).toBeNull();
+});
+
+it('hides add-to-group for a remote buddy that is not synced to cloud or is disabled', () => {
+  mocks.remoteBots = [{ id: 'bot-local-only', deviceId: 'desk-b', deviceName: 'Desk B', name: '仅本地', status: 'active', online: true }];
+  mocks.cloud = { enabled: true, selfDeviceId: 'desk-a', humanActorId: 'human-1', demotedBotIds: [], actors: [] };
+  render(<BotAddToGroupMenu botId="bot-local-only" deviceId="desk-b" botName="仅本地" />);
+  expect(screen.queryByRole('button', { name: /triggerFor/ })).toBeNull();
 });

@@ -15060,7 +15060,8 @@
       "useAvatar": "使用這張",
       "liveAvatars": "動態形象",
       "liveBlackCat": "極簡黑貓",
-      "liveBlackCatHint": "隨對話狀態即時互動"
+      "liveBlackCatHint": "隨對話狀態即時互動",
+      "remoteCreateUnsupported": "「{{device}}」上的 Cindy 版本暫不支援遠端建立夥伴，請先更新。"
     },
     "import": {
       "title": "匯入夥伴",
@@ -15286,6 +15287,17 @@
         "offline": "連不上雲端，請稍後再試",
         "stillClearing": "雲端內容還在刪除，刪完後再開啟同步",
         "failed": "沒能更改 {{name}} 的雲端同步，請稍後再試"
+      },
+      "remoteControlConsent": {
+        "request": "請求開啟遠端控制",
+        "purpose": "繼續與夥伴「{{name}}」對話",
+        "waiting": "正在等待「{{device}}」確認開啟遠端控制…",
+        "enabled": "「{{device}}」已開啟遠端控制，正在重新連線…",
+        "declined": "「{{device}}」已拒絕遠端控制請求。",
+        "expired": "「{{device}}」未回應，可重試或前往該電腦手動開啟遠端控制。",
+        "busy": "「{{device}}」已有待確認的請求，稍後再試。",
+        "unavailable": "暫時無法向「{{device}}」發起遠端控制請求。",
+        "failed": "向「{{device}}」發起遠端控制請求失敗。"
       }
     },
     "market": {
@@ -15789,6 +15801,39 @@
       "metaSource": "來源",
       "metaWorkspace": "工作區",
       "metaGoal": "目標"
+    },
+    "copyConfig": {
+      "toDeviceEntry": "複製設定到其他電腦…",
+      "toThisComputerEntry": "複製設定到這台電腦…",
+      "toThisComputerShort": "複製設定到此電腦",
+      "title": "複製「{{name}}」的設定",
+      "scopeHint": "僅複製人設、簡介、頭像、自有技能與能力偏好，不遷移主力電腦，也不帶對話紀錄、記憶與登入憑證。",
+      "targetDeviceLabel": "目標電腦",
+      "modeLabel": "複製方式",
+      "modeCreate": "建立獨立夥伴",
+      "modeUpdate": "更新既有夥伴",
+      "targetBuddyLabel": "目標夥伴",
+      "overwriteHint": "將覆寫目標夥伴的人設、簡介、頭像、能力偏好與同名自有技能，對話紀錄與記憶保留。",
+      "submitCreate": "建立並複製",
+      "submitUpdate": "覆寫目標設定",
+      "confirmOverwriteTitle": "確認覆寫「{{name}}」的設定？",
+      "confirmOverwriteDescription": "將用「{{source}}」的人設、簡介、頭像、能力偏好與同名自有技能覆寫 {{device}} 上的「{{target}}」，不會更動其對話紀錄與記憶。",
+      "confirmOverwriteAction": "確認覆寫設定",
+      "openBuddy": "開啟夥伴",
+      "copied": "已將設定複製到 {{device}} 的「{{name}}」。",
+      "updated": "已更新 {{device}} 上「{{name}}」的設定。",
+      "copiedWithMissing": "已複製到 {{device}} 的「{{name}}」，目標電腦缺少以下能力：{{items}}。",
+      "updatedWithMissing": "已更新 {{device}} 上「{{name}}」的設定，目標電腦缺少以下能力：{{items}}。",
+      "errors": {
+        "snapshotMissing": "「{{name}}」尚未有可用的雲端設定快照，請先在其主力電腦開啟雲端同步並等待同步完成。",
+        "snapshotUnavailable": "暫時無法讀取「{{name}}」的設定快照。",
+        "cindyNotAllowed": "預設 Cindy 身分不可複製。",
+        "hostUnsupported": "「{{device}}」上的 Cindy 版本暫不支援跨裝置複製設定，請先更新。",
+        "offline": "目前離線，暫時無法讀取雲端設定快照。",
+        "noTargetDevice": "目前沒有其他在線且已開啟遠端控制的電腦。",
+        "noTargetBuddy": "選擇要更新的目標夥伴。",
+        "failed": "複製夥伴設定失敗，稍後重試。"
+      }
     }
   },
   "common": {

@@ -138,3 +138,52 @@ export interface CompanionHomeChoices {
   targets: CompanionTransferTarget[];
   thisComputer?: 'REMOTE_CONTROL_OFF';
 }
+
+export interface CompanionConfigSkillSnapshot {
+  slug: string;
+  name: string;
+  description: string;
+  body: string;
+  enabled: boolean;
+}
+
+export interface CompanionConfigCapabilitiesSnapshot {
+  skills?: string[];
+  skillMode?: 'inherit' | 'allowlist';
+  skillsExcluded?: string[];
+  toolsets?: string[];
+  toolsetMode?: 'inherit' | 'allowlist';
+  mcpServers?: string[];
+  mcpMode?: 'inherit' | 'allowlist';
+  mcpServerNames?: Record<string, string>;
+  memory?: boolean;
+  inputHandoff?: boolean;
+  allowSchedulerFollow?: boolean;
+  systemSkillsOff?: string[];
+  gender?: string;
+}
+
+export interface CompanionConfigSnapshot {
+  name: string;
+  description: string;
+  identitySource: string;
+  userContextSource: string;
+  avatar?: string | null;
+  avatarImageBase64?: string;
+  avatarColor?: string | null;
+  gender?: string;
+  capabilities: CompanionConfigCapabilitiesSnapshot;
+  personalSkills: CompanionConfigSkillSnapshot[];
+}
+
+export type CompanionConfigSnapshotErrorCode =
+  | 'NOT_ENABLED'
+  | 'NOT_FOUND'
+  | 'PROFILE_SNAPSHOT_MISSING'
+  | 'CINDY_NOT_ALLOWED'
+  | 'OFFLINE'
+  | 'FAILED';
+
+export type CompanionConfigSnapshotResult =
+  | { ok: true; snapshot: CompanionConfigSnapshot }
+  | { ok: false; code: CompanionConfigSnapshotErrorCode };

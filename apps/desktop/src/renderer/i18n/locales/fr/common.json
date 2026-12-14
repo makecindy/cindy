@@ -15263,7 +15263,8 @@
       "useAvatar": "Utiliser ce portrait",
       "liveAvatars": "Avatars animés",
       "liveBlackCat": "Chat noir minimaliste",
-      "liveBlackCatHint": "Réagit en direct aux états de conversation"
+      "liveBlackCatHint": "Réagit en direct aux états de conversation",
+      "remoteCreateUnsupported": "Cindy sur {{device}} doit être mis à jour pour créer des amis à distance."
     },
     "import": {
       "title": "Importer un ami",
@@ -15491,6 +15492,17 @@
         "offline": "Impossible de joindre le cloud. Réessayez plus tard",
         "stillClearing": "Le contenu du cloud est encore en cours de suppression. Réactivez la synchronisation une fois terminé",
         "failed": "Impossible de modifier la synchronisation cloud de {{name}}. Réessayez plus tard"
+      },
+      "remoteControlConsent": {
+        "request": "Demander le contrôle à distance",
+        "purpose": "Poursuivre la discussion avec l’ami « {{name}} »",
+        "waiting": "En attente de confirmation sur « {{device}} »…",
+        "enabled": "Contrôle à distance activé sur « {{device}} ». Reconnexion…",
+        "declined": "La demande de contrôle à distance a été refusée sur « {{device}} ».",
+        "expired": "Aucune réponse de « {{device}} ». Réessayez ou activez le contrôle à distance sur cet ordinateur.",
+        "busy": "Une autre demande est déjà ouverte sur « {{device}} ».",
+        "unavailable": "Impossible de joindre « {{device}} » pour l’autorisation de contrôle à distance.",
+        "failed": "Impossible d’envoyer la demande de contrôle à distance à « {{device}} »."
       }
     },
     "market": {
@@ -16010,6 +16022,39 @@
       "metaSource": "Source",
       "metaWorkspace": "Espace",
       "metaGoal": "Objectif"
+    },
+    "copyConfig": {
+      "toDeviceEntry": "Copier la configuration vers un autre ordinateur…",
+      "toThisComputerEntry": "Copier la configuration sur cet ordinateur…",
+      "toThisComputerShort": "Copier la config ici",
+      "title": "Copier la configuration de « {{name}} »",
+      "scopeHint": "Copie la personnalité, la bio, l’avatar, les skills propres et les préférences de capacités. L’historique, la mémoire, les identifiants et l’ordinateur principal restent inchangés.",
+      "targetDeviceLabel": "Ordinateur cible",
+      "modeLabel": "Destination",
+      "modeCreate": "Créer un nouvel ami",
+      "modeUpdate": "Mettre à jour un ami existant",
+      "targetBuddyLabel": "Ami cible",
+      "overwriteHint": "Remplace la personnalité, la bio, l’avatar, les préférences de capacités et les skills propres correspondants. L’historique et la mémoire sont conservés.",
+      "submitCreate": "Copier comme nouvel ami",
+      "submitUpdate": "Remplacer la configuration",
+      "confirmOverwriteTitle": "Remplacer la configuration de « {{name}} » ?",
+      "confirmOverwriteDescription": "Remplace la configuration de « {{target}} » sur {{device}} par celle de « {{source}} ». L’historique et la mémoire sont conservés.",
+      "confirmOverwriteAction": "Remplacer la configuration",
+      "openBuddy": "Ouvrir l’ami",
+      "copied": "Configuration copiée vers « {{name}} » sur {{device}}.",
+      "updated": "Configuration de « {{name}} » mise à jour sur {{device}}.",
+      "copiedWithMissing": "Copié vers « {{name}} » sur {{device}}. Non installé sur la cible : {{items}}.",
+      "updatedWithMissing": "Mis à jour « {{name}} » sur {{device}}. Non installé sur la cible : {{items}}.",
+      "errors": {
+        "snapshotMissing": "Aucun instantané de configuration synchronisé n’est encore disponible pour « {{name}} ». Activez d’abord la synchronisation cloud sur son ordinateur principal.",
+        "snapshotUnavailable": "L’instantané de configuration de « {{name}} » est indisponible pour le moment.",
+        "cindyNotAllowed": "L’identité par défaut de Cindy ne peut pas être copiée.",
+        "hostUnsupported": "Cindy sur {{device}} doit être mis à jour pour copier des configurations entre ordinateurs.",
+        "offline": "Impossible de lire l’instantané cloud hors ligne.",
+        "noTargetDevice": "Aucun autre ordinateur en ligne avec le contrôle à distance activé.",
+        "noTargetBuddy": "Choisissez un ami existant à mettre à jour.",
+        "failed": "Impossible de copier la configuration de l’ami. Réessayez."
+      }
     }
   },
   "common": {

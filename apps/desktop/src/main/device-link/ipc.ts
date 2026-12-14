@@ -121,6 +121,7 @@ import {
   disconnectAllControllers,
   revokeController,
   restoreController,
+  requestRemoteControlConsent,
   broadcast,
   applyControllerDisplayNameListSnapshot,
   noteControllerDisplayName,
@@ -252,6 +253,7 @@ export interface DeviceLinkIpcDeps {
     scheduling: unknown,
   ): OptionalReadProbeAdmission;
   replaceDeviceIdentity?(): { restarting: true };
+  requestRemoteControlConsent?(deviceId: string, purpose: string): Promise<import('../../shared/deviceLinkIpc.js').RemoteControlConsentResult>;
   invoke(deviceId: string, channel: string, args: unknown[], options?: { background?: boolean; diagnosticSource?: 'renderer'; preSend?: () => void }): Promise<InvokeResultPayload>;
   captureRemoteControlTargetAccess?(target: string): () => void;
   invokeProviderShareHost?(target: string, channel: string, args: unknown[]): Promise<InvokeResultPayload>;
@@ -346,6 +348,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
     closeLink: closeRemoteLink,
     getCloseEpoch: getRemoteLinkCloseEpoch,
     replaceDeviceIdentity: () => replaceDeviceIdentityAndRestart(),
+    requestRemoteControlConsent: (deviceId, purpose) => requestRemoteControlConsent(deviceId, purpose),
     invoke: (...args) => {
       requireDeviceLinkCapability();
       return remoteInvoke(...args);
@@ -2479,6 +2482,25 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     requireDeviceLinkCapability();
     if (!deps.replaceDeviceIdentity) throwIpcError('PRECONDITION_FAILED', 'Device identity replacement is unavailable');
     return deps.replaceDeviceIdentity();
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.REMOTE_CONTROL_CONSENT_SEND, (e, payload: unknown) => {
+    assertTrustedAppRendererEvent(e);
+    requireDeviceLinkCapability();
+    const record = payload && typeof payload === 'object' && !Array.isArray(payload)
+      ? payload as { deviceId?: unknown; purpose?: unknown }
+      : {};
+    if (
+      typeof record.deviceId !== 'string' ||
+      !record.deviceId.trim() ||
+      record.deviceId.length > 128 ||
+      typeof record.purpose !== 'string' ||
+      !record.purpose.trim() ||
+      record.purpose.length > 500
+    ) {
+      throwIpcError('INVALID_PARAMS', 'deviceId and purpose are required');
+    }
+    if (!deps.requestRemoteControlConsent) return 'unavailable';
+    return deps.requestRemoteControlConsent(record.deviceId.trim(), record.purpose.trim());
   });
   ipcMain.handle(DEVICE_LINK_INVOKE.OPEN_LINK, (e, payload: unknown) => {
     requireDeviceLinkCapability();

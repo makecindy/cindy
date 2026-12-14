@@ -15060,7 +15060,8 @@
       "useAvatar": "使用这张",
       "liveAvatars": "动态形象",
       "liveBlackCat": "极简黑猫",
-      "liveBlackCatHint": "随对话状态实时互动"
+      "liveBlackCatHint": "随对话状态实时互动",
+      "remoteCreateUnsupported": "「{{device}}」上的 Cindy 版本暂不支持远程创建伙伴，请先更新。"
     },
     "import": {
       "title": "导入伙伴",
@@ -15286,6 +15287,17 @@
         "offline": "连不上云端，请稍后再试",
         "stillClearing": "云端内容还在删除，删完后再打开同步",
         "failed": "没能更改 {{name}} 的云端同步，请稍后再试"
+      },
+      "remoteControlConsent": {
+        "request": "请求开启远程控制",
+        "purpose": "继续与伙伴「{{name}}」对话",
+        "waiting": "正在等待「{{device}}」确认开启远程控制…",
+        "enabled": "「{{device}}」已开启远程控制，正在重新连接…",
+        "declined": "「{{device}}」拒绝了远程控制请求。",
+        "expired": "「{{device}}」未回应，可重试或前往该电脑手动开启远程控制。",
+        "busy": "「{{device}}」已有待确认的请求，稍后再试。",
+        "unavailable": "暂时无法向「{{device}}」发起远程控制请求。",
+        "failed": "向「{{device}}」发起远程控制请求失败。"
       }
     },
     "market": {
@@ -15789,6 +15801,39 @@
       "metaSource": "来源",
       "metaWorkspace": "工作区",
       "metaGoal": "目标"
+    },
+    "copyConfig": {
+      "toDeviceEntry": "复制配置到其他电脑…",
+      "toThisComputerEntry": "复制配置到这台电脑…",
+      "toThisComputerShort": "复制配置到此电脑",
+      "title": "复制「{{name}}」的配置",
+      "scopeHint": "仅复制人设、简介、头像、自有技能与能力偏好，不迁移主力电脑，也不带对话记录、记忆与登录凭证。",
+      "targetDeviceLabel": "目标电脑",
+      "modeLabel": "复制方式",
+      "modeCreate": "新建独立伙伴",
+      "modeUpdate": "更新已有伙伴",
+      "targetBuddyLabel": "目标伙伴",
+      "overwriteHint": "将覆盖目标伙伴的人设、简介、头像、能力偏好与同名自有技能，对话记录与记忆保留。",
+      "submitCreate": "新建并复制",
+      "submitUpdate": "覆盖目标配置",
+      "confirmOverwriteTitle": "确认覆盖「{{name}}」的配置？",
+      "confirmOverwriteDescription": "将用「{{source}}」的人设、简介、头像、能力偏好与同名自有技能覆盖 {{device}} 上的「{{target}}」，不会改动其对话记录与记忆。",
+      "confirmOverwriteAction": "确认覆盖配置",
+      "openBuddy": "打开伙伴",
+      "copied": "已将配置复制到 {{device}} 的「{{name}}」。",
+      "updated": "已更新 {{device}} 上「{{name}}」的配置。",
+      "copiedWithMissing": "已复制到 {{device}} 的「{{name}}」，目标电脑缺少以下能力：{{items}}。",
+      "updatedWithMissing": "已更新 {{device}} 上「{{name}}」的配置，目标电脑缺少以下能力：{{items}}。",
+      "errors": {
+        "snapshotMissing": "「{{name}}」还没有可用的云端配置快照，请先在其主力电脑开启云同步并等待同步完成。",
+        "snapshotUnavailable": "暂时无法读取「{{name}}」的配置快照。",
+        "cindyNotAllowed": "默认 Cindy 身份不可复制。",
+        "hostUnsupported": "「{{device}}」上的 Cindy 版本暂不支持跨设备复制配置，请先更新。",
+        "offline": "当前离线，暂时无法读取云端配置快照。",
+        "noTargetDevice": "当前没有其他在线且已开启远程控制的电脑。",
+        "noTargetBuddy": "选择要更新的目标伙伴。",
+        "failed": "复制伙伴配置失败，稍后重试。"
+      }
     }
   },
   "common": {

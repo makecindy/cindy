@@ -15060,7 +15060,8 @@
       "useAvatar": "この画像を使う",
       "liveAvatars": "ライブアバター",
       "liveBlackCat": "ミニマル黒猫",
-      "liveBlackCatHint": "会話の状態に合わせてリアルタイムに反応"
+      "liveBlackCatHint": "会話の状態に合わせてリアルタイムに反応",
+      "remoteCreateUnsupported": "「{{device}}」の Cindy はリモートでの仲間作成に対応していません。アップデートしてから再試行してください。"
     },
     "import": {
       "title": "仲間をインポート",
@@ -15286,6 +15287,17 @@
         "offline": "クラウドに接続できません。しばらくしてからもう一度お試しください",
         "stillClearing": "クラウドの内容を削除中です。完了してから同期をオンにしてください",
         "failed": "{{name}} のクラウド同期を変更できませんでした。しばらくしてからもう一度お試しください"
+      },
+      "remoteControlConsent": {
+        "request": "リモート操作の許可をリクエスト",
+        "purpose": "仲間「{{name}}」との会話を続ける",
+        "waiting": "「{{device}}」での確認を待っています…",
+        "enabled": "「{{device}}」でリモート操作が有効になりました。再接続しています…",
+        "declined": "「{{device}}」でリモート操作のリクエストが拒否されました。",
+        "expired": "「{{device}}」から応答がありません。再試行するか、そのパソコンでリモート操作を有効にしてください。",
+        "busy": "「{{device}}」にはすでに確認待ちのリクエストがあります。",
+        "unavailable": "「{{device}}」にリモート操作の許可リクエストを送信できません。",
+        "failed": "「{{device}}」へのリモート操作リクエストの送信に失敗しました。"
       }
     },
     "market": {
@@ -15789,6 +15801,39 @@
       "metaSource": "元",
       "metaWorkspace": "ワークスペース",
       "metaGoal": "目標"
+    },
+    "copyConfig": {
+      "toDeviceEntry": "設定を別のパソコンにコピー…",
+      "toThisComputerEntry": "設定をこのパソコンにコピー…",
+      "toThisComputerShort": "ここに設定をコピー",
+      "title": "「{{name}}」の設定をコピー",
+      "scopeHint": "人格、紹介、アバター、独自スキル、機能設定のみをコピーします。メインパソコンの移動やチャット履歴・記憶・認証情報のコピーは行いません。",
+      "targetDeviceLabel": "コピー先のパソコン",
+      "modeLabel": "コピー方法",
+      "modeCreate": "新しい仲間として作成",
+      "modeUpdate": "既存の仲間を更新",
+      "targetBuddyLabel": "更新対象の仲間",
+      "overwriteHint": "対象の仲間の人格、紹介、アバター、機能設定、同名の独自スキルを上書きします。チャット履歴と記憶は保持されます。",
+      "submitCreate": "新規作成してコピー",
+      "submitUpdate": "設定を上書き",
+      "confirmOverwriteTitle": "「{{name}}」の設定を上書きしますか？",
+      "confirmOverwriteDescription": "{{device}} 上の「{{target}}」に「{{source}}」の人格、紹介、アバター、機能設定、同名の独自スキルを反映します。チャット履歴と記憶はそのまま残ります。",
+      "confirmOverwriteAction": "設定を上書き",
+      "openBuddy": "仲間を開く",
+      "copied": "{{device}} の「{{name}}」に設定をコピーしました。",
+      "updated": "{{device}} の「{{name}}」の設定を更新しました。",
+      "copiedWithMissing": "{{device}} の「{{name}}」にコピーしました。未インストールの項目：{{items}}。",
+      "updatedWithMissing": "{{device}} の「{{name}}」を更新しました。未インストールの項目：{{items}}。",
+      "errors": {
+        "snapshotMissing": "「{{name}}」のクラウド設定スナップショットがまだありません。メインパソコンでクラウド同期を有効にしてください。",
+        "snapshotUnavailable": "「{{name}}」の設定スナップショットを現在読み取れません。",
+        "cindyNotAllowed": "デフォルトの Cindy の身元はコピーできません。",
+        "hostUnsupported": "「{{device}}」の Cindy はデバイス間の設定コピーに対応していません。アップデートしてから再試行してください。",
+        "offline": "オフラインのためクラウド設定スナップショットを読み取れません。",
+        "noTargetDevice": "リモート操作が有効な他のオンラインパソコンがありません。",
+        "noTargetBuddy": "更新する既存の仲間を選択してください。",
+        "failed": "仲間の設定をコピーできませんでした。もう一度お試しください。"
+      }
     }
   },
   "common": {

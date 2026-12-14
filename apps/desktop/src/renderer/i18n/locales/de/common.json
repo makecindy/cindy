@@ -15129,7 +15129,8 @@
       "useAvatar": "Dieses Porträt verwenden",
       "liveAvatars": "Live-Avatare",
       "liveBlackCat": "Minimalistische schwarze Katze",
-      "liveBlackCatHint": "Reagiert live auf Gesprächszustände"
+      "liveBlackCatHint": "Reagiert live auf Gesprächszustände",
+      "remoteCreateUnsupported": "Cindy auf {{device}} muss aktualisiert werden, um Freunde aus der Ferne zu erstellen."
     },
     "import": {
       "title": "Freund importieren",
@@ -15356,6 +15357,17 @@
         "offline": "Die Cloud ist nicht erreichbar. Versuche es später erneut",
         "stillClearing": "Die Inhalte in der Cloud werden noch gelöscht. Schalte die Synchronisierung danach wieder ein",
         "failed": "Die Cloud-Synchronisierung für {{name}} konnte nicht geändert werden. Versuche es später erneut"
+      },
+      "remoteControlConsent": {
+        "request": "Fernsteuerung anfordern",
+        "purpose": "Unterhaltung mit Freund „{{name}}“ fortsetzen",
+        "waiting": "Warte auf Bestätigung auf „{{device}}“…",
+        "enabled": "Fernsteuerung auf „{{device}}“ aktiviert. Verbindung wird wiederhergestellt…",
+        "declined": "Fernsteuerungsanfrage auf „{{device}}“ wurde abgelehnt.",
+        "expired": "Keine Antwort von „{{device}}“. Erneut versuchen oder Fernsteuerung dort aktivieren.",
+        "busy": "Auf „{{device}}“ ist bereits eine andere Anfrage offen.",
+        "unavailable": "„{{device}}“ konnte für die Fernsteuerungsfreigabe nicht erreicht werden.",
+        "failed": "Fernsteuerungsanfrage an „{{device}}“ konnte nicht gesendet werden."
       }
     },
     "market": {
@@ -15867,6 +15879,39 @@
       "metaSource": "Quelle",
       "metaWorkspace": "Arbeitsbereich",
       "metaGoal": "Ziel"
+    },
+    "copyConfig": {
+      "toDeviceEntry": "Konfiguration auf anderen Computer kopieren…",
+      "toThisComputerEntry": "Konfiguration auf diesen Computer kopieren…",
+      "toThisComputerShort": "Konfig hierher kopieren",
+      "title": "Konfiguration von „{{name}}“ kopieren",
+      "scopeHint": "Kopiert Persönlichkeit, Beschreibung, Avatar, eigene Skills und Fähigkeitseinstellungen. Chatverlauf, Gedächtnis, Zugangsdaten und Hauptcomputer bleiben unverändert.",
+      "targetDeviceLabel": "Zielcomputer",
+      "modeLabel": "Ziel",
+      "modeCreate": "Neuen Freund erstellen",
+      "modeUpdate": "Vorhandenen Freund aktualisieren",
+      "targetBuddyLabel": "Zielfreund",
+      "overwriteHint": "Überschreibt Persönlichkeit, Beschreibung, Avatar, Fähigkeitseinstellungen und gleichnamige eigene Skills. Chatverlauf und Gedächtnis bleiben erhalten.",
+      "submitCreate": "Als neuen Freund kopieren",
+      "submitUpdate": "Konfiguration überschreiben",
+      "confirmOverwriteTitle": "Konfiguration von „{{name}}“ überschreiben?",
+      "confirmOverwriteDescription": "Ersetzt die Konfiguration von „{{target}}“ auf {{device}} durch die von „{{source}}“. Chatverlauf und Gedächtnis bleiben erhalten.",
+      "confirmOverwriteAction": "Konfiguration überschreiben",
+      "openBuddy": "Freund öffnen",
+      "copied": "Konfiguration nach „{{name}}“ auf {{device}} kopiert.",
+      "updated": "Konfiguration von „{{name}}“ auf {{device}} aktualisiert.",
+      "copiedWithMissing": "Nach „{{name}}“ auf {{device}} kopiert. Dort nicht installiert: {{items}}.",
+      "updatedWithMissing": "„{{name}}“ auf {{device}} aktualisiert. Dort nicht installiert: {{items}}.",
+      "errors": {
+        "snapshotMissing": "Für „{{name}}“ ist noch kein synchronisierter Cloud-Schnappschuss vorhanden. Aktiviere zuerst die Cloud-Synchronisierung auf dem Hauptcomputer.",
+        "snapshotUnavailable": "Konfigurations-Schnappschuss für „{{name}}“ ist derzeit nicht verfügbar.",
+        "cindyNotAllowed": "Die Standard-Identität von Cindy kann nicht kopiert werden.",
+        "hostUnsupported": "Cindy auf {{device}} muss aktualisiert werden, um Freund-Konfigurationen geräteübergreifend zu kopieren.",
+        "offline": "Cloud-Schnappschuss kann offline nicht gelesen werden.",
+        "noTargetDevice": "Kein anderer Online-Computer mit aktivierter Fernsteuerung verfügbar.",
+        "noTargetBuddy": "Wähle einen vorhandenen Freund zum Aktualisieren aus.",
+        "failed": "Freund-Konfiguration konnte nicht kopiert werden. Erneut versuchen."
+      }
     }
   },
   "common": {

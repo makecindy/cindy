@@ -1,4 +1,6 @@
 import { readWorkingPhase, type WorkingPhase } from '../../../shared/workingStatus';
+export type RemoteBotStatus = 'active' | 'paused' | 'archived' | 'deleting' | 'error';
+
 export interface RemoteBot {
   templateId?: string;
   id: string;
@@ -13,6 +15,7 @@ export interface RemoteBot {
   sessionId: string | null;
   online: boolean;
   connectionKnown?: boolean;
+  status?: RemoteBotStatus;
   teammateActivity?: { phase: string };
   hasPendingChoice?: boolean;
   needsAttention?: boolean;
@@ -58,6 +61,17 @@ export function remoteBotCreatedTaskIds(value: unknown, botId: string): string[]
   }))];
 }
 
+function parseRemoteBotStatus(value: unknown): RemoteBotStatus | undefined {
+  const status = record(value);
+  const label = text(status.label).trim().toLowerCase();
+  if (label === 'paused') return 'paused';
+  if (label === 'archived') return 'archived';
+  if (label === 'deleting') return 'deleting';
+  if (label === 'available') return 'active';
+  if (status.tone === 'critical') return 'error';
+  return undefined;
+}
+
 export function parseRemoteBots(value: unknown, deviceId: string, deviceName: string): RemoteBot[] {
   const response = record(value);
   if (response.collectionId !== 'teammates' || !Array.isArray(response.items)) {
@@ -84,6 +98,7 @@ export function parseRemoteBots(value: unknown, deviceId: string, deviceName: st
         })
       : undefined;
     const sessionId = record(record(link).target).sessionId;
+    const parsedStatus = parseRemoteBotStatus(display.status);
     return {
       id: ref.id,
       deviceId,
@@ -102,6 +117,7 @@ export function parseRemoteBots(value: unknown, deviceId: string, deviceName: st
       teammateActivity: typeof record(display.teammateActivity).phase === 'string'
         ? { phase: record(display.teammateActivity).phase as string } : undefined,
       needsAttention: ['warning', 'critical'].includes(String(record(display.status).tone)),
+      ...(parsedStatus ? { status: parsedStatus } : {}),
       online: true,
       connectionKnown: true,
       ...(typeof record(display.generation).phase === 'string' ? { generation: {

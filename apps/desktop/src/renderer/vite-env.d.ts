@@ -4992,6 +4992,10 @@ interface ElectronAPI {
       cb: (request: import('../shared/deviceLinkIpc').RemoteControlConsentPrompt) => void,
     ) => () => void;
     onRemoteControlConsentDismissed?: (cb: (requestId: string) => void) => () => void;
+    requestRemoteControlConsent?: (
+      deviceId: string,
+      purpose: string,
+    ) => Promise<import('../shared/deviceLinkIpc').RemoteControlConsentResult>;
     answerRemoteControlConsent?: (requestId: string, confirmed: boolean) => Promise<boolean>;
     /** 本机远程终端显式开关变更后推送 */
     onRemoteTerminalEnabledChanged?: (cb: (payload: { remoteTerminalEnabled: boolean }) => void) => () => void;
@@ -6615,6 +6619,7 @@ interface ElectronAPI {
       options?: import('../shared/companionCloud').CompanionCloudSyncOptions,
     ) => Promise<import('../shared/companionCloud').CompanionCloudActionResult>;
     listCindyCopies: () => Promise<import('../shared/companionCloud').CompanionCindyCopy[]>;
+    readCompanionConfigSnapshot?: (botId: string) => Promise<import('../shared/companionCloud').CompanionConfigSnapshotResult>;
     getCompanionAttachment: (botId: string, mediaId: string) => Promise<import('../shared/botGroupChat').BotGroupAttachment>;
     dismissCompanionArrivalNotices: (botId: string) => Promise<void>;
     resolveCompanionAvatar: (request: { avatar: string; deviceId?: string | null; fetch?: boolean }) => Promise<string | null>;

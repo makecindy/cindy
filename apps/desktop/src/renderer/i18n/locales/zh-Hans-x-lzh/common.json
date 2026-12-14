@@ -15060,7 +15060,8 @@
       "useAvatar": "用此",
       "liveAvatars": "灵动之象",
       "liveBlackCat": "玄猫极简",
-      "liveBlackCatHint": "随语境实时应答"
+      "liveBlackCatHint": "随语境实时应答",
+      "remoteCreateUnsupported": "「{{device}}」上之 Cindy 版本尚不支持遥建同伴，请先更新。"
     },
     "import": {
       "title": "纳同伴",
@@ -15286,6 +15287,17 @@
         "offline": "云端不通，请少顷再试",
         "stillClearing": "云端所存方删，删毕乃启同步",
         "failed": "未能改 {{name}} 之云端同步，请少顷再试"
+      },
+      "remoteControlConsent": {
+        "request": "请启遥控",
+        "purpose": "续与同伴「{{name}}」清谈",
+        "waiting": "方候「{{device}}」允启遥控…",
+        "enabled": "「{{device}}」已启遥控，方重续连线…",
+        "declined": "「{{device}}」辞却遥控之请。",
+        "expired": "「{{device}}」久无回音，可再试，或赴彼机自启遥控。",
+        "busy": "「{{device}}」尚有未决之请，少顷再试。",
+        "unavailable": "暂难达遥控之请于「{{device}}」。",
+        "failed": "致遥控之请于「{{device}}」未成。"
       }
     },
     "market": {
@@ -15789,6 +15801,39 @@
       "metaSource": "所出",
       "metaWorkspace": "治所",
       "metaGoal": "所期"
+    },
+    "copyConfig": {
+      "toDeviceEntry": "誊配置至他机…",
+      "toThisComputerEntry": "誊配置至此机…",
+      "toThisComputerShort": "誊配置至此",
+      "title": "誊「{{name}}」之配置",
+      "scopeHint": "唯誊人设、小传、肖像、自修技艺与器能偏好；不徙主机，亦不携谈录、旧忆与凭证。",
+      "targetDeviceLabel": "目标之机",
+      "modeLabel": "誊录之法",
+      "modeCreate": "别建新同伴",
+      "modeUpdate": "覆新既有同伴",
+      "targetBuddyLabel": "目标同伴",
+      "overwriteHint": "将覆目标同伴之人设、小传、肖像、器能偏好与同名自修技艺，谈录与旧忆悉存。",
+      "submitCreate": "新建并誊录",
+      "submitUpdate": "覆新目标配置",
+      "confirmOverwriteTitle": "果覆「{{name}}」之配置乎？",
+      "confirmOverwriteDescription": "将以「{{source}}」之人设、小传、肖像、器能偏好与同名自修技艺覆 {{device}} 上之「{{target}}」，不更其谈录与旧忆。",
+      "confirmOverwriteAction": "确认覆新配置",
+      "openBuddy": "启此同伴",
+      "copied": "已誊配置至 {{device}} 之「{{name}}」。",
+      "updated": "已覆新 {{device}} 上「{{name}}」之配置。",
+      "copiedWithMissing": "已誊至 {{device}} 之「{{name}}」，彼机缺此数器：{{items}}。",
+      "updatedWithMissing": "已覆新 {{device}} 上「{{name}}」之配置，彼机缺此数器：{{items}}。",
+      "errors": {
+        "snapshotMissing": "「{{name}}」尚无云端配置存照，请先于其主机启云同步。",
+        "snapshotUnavailable": "暂难读「{{name}}」之配置存照。",
+        "cindyNotAllowed": "默认 Cindy 之名分不可誊录。",
+        "hostUnsupported": "「{{device}}」上之 Cindy 版本尚不支持跨机誊配置，请先更新。",
+        "offline": "今方离线，暂难读云端配置存照。",
+        "noTargetDevice": "今无他机在线且启遥控者。",
+        "noTargetBuddy": "择欲覆新之目标同伴。",
+        "failed": "誊同伴配置未成，少顷再试。"
+      }
     }
   },
   "common": {

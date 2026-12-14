@@ -20,6 +20,7 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', async importOriginal =
 
 const mocks = vi.hoisted(() => ({
   devices: [] as Array<{ deviceId: string; name: string; online: boolean; controlEnabled: boolean; remoteControlEnabled: boolean }>,
+  remoteBots: [] as Array<{ id: string; deviceId: string; name: string; status?: string }>,
   BotModelSelectionRequiredError: class extends Error {},
   addBotProfileAndWait: vi.fn(),
   generateDraft: vi.fn(),
@@ -48,6 +49,9 @@ vi.mock('@/hooks/useAvailableAgents', () => ({
 }));
 vi.mock('@/components/onboarding/ConnectProviderCard', () => ({
   ConnectProviderCard: () => <div>Shared provider setup</div>,
+}));
+vi.mock('../useRemoteBots', () => ({
+  useRemoteBots: () => mocks.remoteBots,
 }));
 vi.mock('../botStore', () => ({
   BotModelSelectionRequiredError: mocks.BotModelSelectionRequiredError,
@@ -139,6 +143,7 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 beforeEach(() => {
   setDataOwnerGeneration('fixture-owner');
   mocks.devices = [];
+  mocks.remoteBots = [];
   mocks.galleryPortrait.mockClear();
   mocks.defaultModel = 'cindy-selected-model';
   mocks.defaultHarness = 'codex';
@@ -560,5 +565,33 @@ describe('creating on another computer', () => {
     expect(sends[0][2][0].input).toEqual({ name: 'Writer', avatarImageBase64: 'cG9ydHJhaXQ=', requestId: expect.any(String) });
     expect(sends[1][2][0].input).toEqual(sends[0][2][0].input);
     expect(mocks.addBotProfileAndWait).not.toHaveBeenCalled();
+  });
+
+  it('hides target computer selection when only offline or remote-control-off peers exist', () => {
+    mocks.devices = [
+      { ...peer, deviceId: 'off-1', name: 'Offline Desk', online: false },
+      { ...peer, deviceId: 'no-rc', name: 'Locked Desk', remoteControlEnabled: false },
+    ];
+    render(<BotRosterView inline />);
+    expect(screen.queryByRole('combobox', { name: 'bots.cloud.homeLabel' })).toBeNull();
+  });
+
+  it.each(['UNSUPPORTED_CAPABILITY', 'NOT_FOUND'])('shows outdated host message on %s without creating locally', async (code) => {
+    const invoke = vi.fn().mockRejectedValue(new Error(`[${code}] unsupported`));
+    Object.defineProperty(window.electronAPI, 'deviceLink', { configurable: true, value: { invoke, openLink: vi.fn().mockResolvedValue({}) } });
+    open();
+    const button = screen.getByRole('button', { name: 'bots.guided.generate' }) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('remoteCreateUnsupported'));
+    expect(mocks.addBotProfileAndWait).not.toHaveBeenCalled();
+  });
+
+  it('blocks duplicate names against the selected remote computer roster', () => {
+    mocks.remoteBots = [{ id: 'bot-existing', deviceId: 'desk-b', name: 'Writer', status: 'active' }];
+    open();
+    const button = screen.getByRole('button', { name: 'bots.guided.generate' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(screen.getByRole('alert').textContent).toBe('bots.guided.duplicateName');
   });
 });

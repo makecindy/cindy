@@ -44,6 +44,7 @@ export const DEVICE_LINK_INVOKE = {
   WOL_SET_REMOTE_POWER_ENABLED: 'device-link:wol:set-remote-power-enabled',
   WOL_REMOTE_POWER_DEVICE: 'device-link:wol:remote-power-device',
   WOL_SET_TRUSTED_PROXY: 'device-link:wol:set-trusted-proxy',
+  REMOTE_CONTROL_CONSENT_SEND: 'device-link:remote-control-consent:send',
   REMOTE_CONTROL_CONSENT_ANSWER: 'device-link:remote-control-consent:answer',
 } as const;
 
@@ -233,6 +234,15 @@ export interface DeviceLinkWolPowerResult {
   errorCode?: string;
   message?: string;
 }
+
+export type RemoteControlConsentResult =
+  | 'enabled'
+  | 'declined'
+  | 'expired'
+  | 'unavailable'
+  | 'busy'
+  | 'failed'
+  | 'no_response';
 
 export interface RemoteControlConsentPrompt {
   requestId: string;

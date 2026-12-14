@@ -15128,7 +15128,8 @@
       "useAvatar": "Use this portrait",
       "liveAvatars": "Live avatars",
       "liveBlackCat": "Minimalist Black Cat",
-      "liveBlackCatHint": "Reacts live to conversation states"
+      "liveBlackCatHint": "Reacts live to conversation states",
+      "remoteCreateUnsupported": "Cindy on {{device}} needs an update before creating buddies remotely."
     },
     "import": {
       "title": "Import a buddy",
@@ -15355,6 +15356,17 @@
         "offline": "Can’t reach the cloud. Try again later",
         "stillClearing": "Still deleting what the cloud kept. Turn sync back on once it’s done",
         "failed": "Couldn’t change cloud sync for {{name}}. Try again later"
+      },
+      "remoteControlConsent": {
+        "request": "Request remote control",
+        "purpose": "Continue chatting with buddy “{{name}}”",
+        "waiting": "Waiting for confirmation on “{{device}}”…",
+        "enabled": "Remote control enabled on “{{device}}”. Reconnecting…",
+        "declined": "Remote control request was declined on “{{device}}”.",
+        "expired": "No response from “{{device}}”. Try again or turn on remote control there.",
+        "busy": "Another request is already open on “{{device}}”.",
+        "unavailable": "Could not reach “{{device}}” for remote control approval.",
+        "failed": "Could not send the remote control request to “{{device}}”."
       }
     },
     "market": {
@@ -15866,6 +15878,39 @@
       "metaSource": "Source",
       "metaWorkspace": "Workspace",
       "metaGoal": "Goal"
+    },
+    "copyConfig": {
+      "toDeviceEntry": "Copy configuration to another computer…",
+      "toThisComputerEntry": "Copy configuration to this computer…",
+      "toThisComputerShort": "Copy config here",
+      "title": "Copy “{{name}}” configuration",
+      "scopeHint": "Copies persona, bio, avatar, own skills, and capability preferences. Chat history, memory, credentials, and main computer stay unchanged.",
+      "targetDeviceLabel": "Target computer",
+      "modeLabel": "Destination",
+      "modeCreate": "Create new buddy",
+      "modeUpdate": "Update existing buddy",
+      "targetBuddyLabel": "Target buddy",
+      "overwriteHint": "Overwrites the target buddy’s persona, bio, avatar, capability preferences, and matching own skills. Chat history and memory stay intact.",
+      "submitCreate": "Copy as new buddy",
+      "submitUpdate": "Overwrite configuration",
+      "confirmOverwriteTitle": "Overwrite “{{name}}”’s configuration?",
+      "confirmOverwriteDescription": "This will replace “{{target}}” on {{device}} with “{{source}}”’s persona, bio, avatar, capability preferences, and matching own skills. Chat history and memory stay intact.",
+      "confirmOverwriteAction": "Overwrite configuration",
+      "openBuddy": "Open buddy",
+      "copied": "Copied configuration to “{{name}}” on {{device}}.",
+      "updated": "Updated “{{name}}”’s configuration on {{device}}.",
+      "copiedWithMissing": "Copied to “{{name}}” on {{device}}. Not installed there: {{items}}.",
+      "updatedWithMissing": "Updated “{{name}}” on {{device}}. Not installed there: {{items}}.",
+      "errors": {
+        "snapshotMissing": "No synced configuration snapshot is available for “{{name}}” yet. Turn on cloud sync on its main computer first.",
+        "snapshotUnavailable": "Configuration snapshot for “{{name}}” is unavailable right now.",
+        "cindyNotAllowed": "Default Cindy’s identity cannot be copied.",
+        "hostUnsupported": "Cindy on {{device}} needs an update before copying buddy configurations.",
+        "offline": "Cannot reach the cloud snapshot while offline.",
+        "noTargetDevice": "No other online computer with remote control enabled.",
+        "noTargetBuddy": "Choose an existing buddy to update.",
+        "failed": "Could not copy buddy configuration. Try again."
+      }
     }
   },
   "common": {

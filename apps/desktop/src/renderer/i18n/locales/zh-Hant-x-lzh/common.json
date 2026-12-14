@@ -15060,7 +15060,8 @@
       "useAvatar": "用此",
       "liveAvatars": "靈動之象",
       "liveBlackCat": "玄貓極簡",
-      "liveBlackCatHint": "隨語境即時應答"
+      "liveBlackCatHint": "隨語境即時應答",
+      "remoteCreateUnsupported": "「{{device}}」上之 Cindy 版本尚不支援遙建同伴，請先更新。"
     },
     "import": {
       "title": "納同伴",
@@ -15286,6 +15287,17 @@
         "offline": "雲端不通，請少頃再試",
         "stillClearing": "雲端所存方刪，刪畢乃啟同步",
         "failed": "未能改 {{name}} 之雲端同步，請少頃再試"
+      },
+      "remoteControlConsent": {
+        "request": "請啟遙控",
+        "purpose": "續與同伴「{{name}}」清談",
+        "waiting": "方候「{{device}}」允啟遙控…",
+        "enabled": "「{{device}}」已啟遙控，方重續連線…",
+        "declined": "「{{device}}」辭卻遙控之請。",
+        "expired": "「{{device}}」久無回音，可再試，或赴彼機自啟遙控。",
+        "busy": "「{{device}}」尚有未決之請，少頃再試。",
+        "unavailable": "暫難達遙控之請於「{{device}}」。",
+        "failed": "致遙控之請於「{{device}}」未成。"
       }
     },
     "market": {
@@ -15789,6 +15801,39 @@
       "metaSource": "所出",
       "metaWorkspace": "治所",
       "metaGoal": "所期"
+    },
+    "copyConfig": {
+      "toDeviceEntry": "謄配置至他機…",
+      "toThisComputerEntry": "謄配置至此機…",
+      "toThisComputerShort": "謄配置至此",
+      "title": "謄「{{name}}」之配置",
+      "scopeHint": "唯謄人設、小傳、肖像、自修技藝與器能偏好；不徙主機，亦不攜談錄、舊憶與憑證。",
+      "targetDeviceLabel": "目標之機",
+      "modeLabel": "謄錄之法",
+      "modeCreate": "別建新同伴",
+      "modeUpdate": "覆新既有同伴",
+      "targetBuddyLabel": "目標同伴",
+      "overwriteHint": "將覆目標同伴之人設、小傳、肖像、器能偏好與同名自修技藝，談錄與舊憶悉存。",
+      "submitCreate": "新建並謄錄",
+      "submitUpdate": "覆新目標配置",
+      "confirmOverwriteTitle": "果覆「{{name}}」之配置乎？",
+      "confirmOverwriteDescription": "將以「{{source}}」之人設、小傳、肖像、器能偏好與同名自修技藝覆 {{device}} 上之「{{target}}」，不更其談錄與舊憶。",
+      "confirmOverwriteAction": "確認覆新配置",
+      "openBuddy": "啟此同伴",
+      "copied": "已謄配置至 {{device}} 之「{{name}}」。",
+      "updated": "已覆新 {{device}} 上「{{name}}」之配置。",
+      "copiedWithMissing": "已謄至 {{device}} 之「{{name}}」，彼機缺此數器：{{items}}。",
+      "updatedWithMissing": "已覆新 {{device}} 上「{{name}}」之配置，彼機缺此數器：{{items}}。",
+      "errors": {
+        "snapshotMissing": "「{{name}}」尚無雲端配置存照，請先於其主機啟雲同步。",
+        "snapshotUnavailable": "暫難讀「{{name}}」之配置存照。",
+        "cindyNotAllowed": "預設 Cindy 之名分不可謄錄。",
+        "hostUnsupported": "「{{device}}」上之 Cindy 版本尚不支援跨機謄配置，請先更新。",
+        "offline": "今方離線，暫難讀雲端配置存照。",
+        "noTargetDevice": "今無他機在線且啟遙控者。",
+        "noTargetBuddy": "擇欲覆新之目標同伴。",
+        "failed": "謄同伴配置未成，少頃再試。"
+      }
     }
   },
   "common": {

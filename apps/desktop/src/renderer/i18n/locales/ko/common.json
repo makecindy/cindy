@@ -15060,7 +15060,8 @@
       "useAvatar": "이 사진 사용",
       "liveAvatars": "라이브 아바타",
       "liveBlackCat": "미니멀 검은 고양이",
-      "liveBlackCatHint": "대화 상태에 따라 실시간 반응"
+      "liveBlackCatHint": "대화 상태에 따라 실시간 반응",
+      "remoteCreateUnsupported": "“{{device}}”의 Cindy 버전에서는 원격 동반자 생성을 지원하지 않습니다. 먼저 업데이트해 주세요."
     },
     "import": {
       "title": "동반자 가져오기",
@@ -15286,6 +15287,17 @@
         "offline": "클라우드에 연결할 수 없어요. 잠시 후 다시 시도해 주세요",
         "stillClearing": "클라우드 내용을 아직 삭제하는 중이에요. 끝난 뒤 동기화를 켜 주세요",
         "failed": "{{name}}의 클라우드 동기화를 바꾸지 못했어요. 잠시 후 다시 시도해 주세요"
+      },
+      "remoteControlConsent": {
+        "request": "원격 제어 요청",
+        "purpose": "동반자 “{{name}}”와 대화 이어가기",
+        "waiting": "“{{device}}”의 확인을 기다리는 중…",
+        "enabled": "“{{device}}”에서 원격 제어가 켜졌습니다. 다시 연결하는 중…",
+        "declined": "“{{device}}”에서 원격 제어 요청이 거절되었습니다.",
+        "expired": "“{{device}}”에서 응답이 없습니다. 다시 시도하거나 해당 컴퓨터에서 원격 제어를 켜 주세요.",
+        "busy": "“{{device}}”에 이미 대기 중인 요청이 있습니다.",
+        "unavailable": "“{{device}}”에 원격 제어 승인을 요청할 수 없습니다.",
+        "failed": "“{{device}}”로 원격 제어 요청을 보내지 못했습니다."
       }
     },
     "market": {
@@ -15789,6 +15801,39 @@
       "metaSource": "출처",
       "metaWorkspace": "작업 공간",
       "metaGoal": "목표"
+    },
+    "copyConfig": {
+      "toDeviceEntry": "다른 컴퓨터로 설정 복사…",
+      "toThisComputerEntry": "이 컴퓨터로 설정 복사…",
+      "toThisComputerShort": "여기로 설정 복사",
+      "title": "“{{name}}” 설정 복사",
+      "scopeHint": "성격, 소개, 아바타, 개인 스킬과 기능 설정만 복사합니다. 주 컴퓨터 이전이나 대화 기록, 기억, 로그인 자격 증명은 복사하지 않습니다.",
+      "targetDeviceLabel": "대상 컴퓨터",
+      "modeLabel": "복사 방식",
+      "modeCreate": "새 동반자 만들기",
+      "modeUpdate": "기존 동반자 업데이트",
+      "targetBuddyLabel": "대상 동반자",
+      "overwriteHint": "대상 동반자의 성격, 소개, 아바타, 기능 설정 및 동일 이름의 개인 스킬을 덮어씁니다. 대화 기록과 기억은 유지됩니다.",
+      "submitCreate": "새 동반자로 복사",
+      "submitUpdate": "설정 덮어쓰기",
+      "confirmOverwriteTitle": "“{{name}}” 설정을 덮어쓸까요?",
+      "confirmOverwriteDescription": "{{device}}의 “{{target}}”에 “{{source}}”의 성격, 소개, 아바타, 기능 설정 및 동일 이름의 개인 스킬을 적용합니다. 대화 기록과 기억은 그대로 유지됩니다.",
+      "confirmOverwriteAction": "설정 덮어쓰기",
+      "openBuddy": "동반자 열기",
+      "copied": "{{device}}의 “{{name}}”에 설정을 복사했습니다.",
+      "updated": "{{device}}의 “{{name}}” 설정을 업데이트했습니다.",
+      "copiedWithMissing": "{{device}}의 “{{name}}”에 복사했습니다. 대상에 없는 항목: {{items}}.",
+      "updatedWithMissing": "{{device}}의 “{{name}}”을(를) 업데이트했습니다. 대상에 없는 항목: {{items}}.",
+      "errors": {
+        "snapshotMissing": "“{{name}}”의 동기화된 클라우드 설정 스냅샷이 아직 없습니다. 주 컴퓨터에서 클라우드 동기화를 먼저 켜 주세요.",
+        "snapshotUnavailable": "지금은 “{{name}}”의 설정 스냅샷을 읽을 수 없습니다.",
+        "cindyNotAllowed": "기본 Cindy 정체성은 복사할 수 없습니다.",
+        "hostUnsupported": "“{{device}}”의 Cindy 버전에서는 기기 간 설정 복사를 지원하지 않습니다. 먼저 업데이트해 주세요.",
+        "offline": "오프라인 상태에서는 클라우드 설정 스냅샷을 읽을 수 없습니다.",
+        "noTargetDevice": "원격 제어가 켜진 다른 온라인 컴퓨터가 없습니다.",
+        "noTargetBuddy": "업데이트할 기존 동반자를 선택하세요.",
+        "failed": "동반자 설정을 복사하지 못했습니다. 다시 시도하세요."
+      }
     }
   },
   "common": {

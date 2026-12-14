@@ -18,6 +18,7 @@ import { normalizeBotName } from '../../../shared/botCreation';
 import { BOT_PORTRAIT_COUNT, BotPortraitPicker, galleryPortrait } from './BotPortraitPicker';
 import { isLiveBlackCatAvatar, LIVE_BLACK_CAT_AVATAR } from './botAvatarIdentity';
 import { addBotProfileAndWait, BotModelSelectionRequiredError, getEffectiveBotModelChain, subscribeBotGlobalModel, useBotProfiles, type BotProfile } from './botStore';
+import { useRemoteBots } from './useRemoteBots';
 import { useProviders } from '@/hooks/useProviders';
 import { BotModelChainEditor } from './BotModelChainEditor';
 import type { BotModelRoute } from '../../../shared/botModelChain';
@@ -51,10 +52,12 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
   const deepLinkImport = searchParams.get('import') === '1';
   const deepLinkSourceId = searchParams.get('source') ?? undefined;
   const bots = useBotProfiles();
+  const remoteBots = useRemoteBots();
   const devices = useDeviceLinkDeviceList();
   const revoked = useSyncExternalStore(revokedDevicesStore.subscribe, revokedDevicesStore.getSnapshot);
   const [target, setTarget] = useState<{ id: string; name: string } | null>(null);
   const peers = devices?.filter(device => !device.isSelf && isCindyApp(device.app) && !isMobilePlatform(device.platform)) ?? [];
+  const availablePeers = peers.filter(device => device.online && device.remoteControlEnabled && device.controlEnabled && !revoked.has(device.deviceId));
   const peer = peers.find(device => device.deviceId === target?.id);
   const unavailable = target && (revoked.has(target.id) || (peer && (!peer.controlEnabled || (peer.online && !peer.remoteControlEnabled)))
     ? t('bots.cloud.homeControlOff', { device: target.name })
@@ -88,7 +91,9 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
     }).catch(() => { if (!cancelled) setError(t('bots.profile.avatarSelectionFailed')); });
     return () => { cancelled = true; alive.current = false; };
   }, [initialPortrait]);
-  const duplicate = !target && !creating && bots.some(bot => bot.status !== 'archived' && normalizeBotName(bot.name) === normalizeBotName(name));
+  const duplicate = !creating && (target
+    ? !pending && remoteBots.some(bot => bot.deviceId === target.id && bot.status !== 'archived' && normalizeBotName(bot.name) === normalizeBotName(name))
+    : bots.some(bot => bot.status !== 'archived' && normalizeBotName(bot.name) === normalizeBotName(name)));
   const hostClientMode = window.electronAPI?.hostClientMode === true;
   const modelChain = (modelOverride ?? getEffectiveBotModelChain()).slice(0, 1);
   const unsupportedModel = hostClientMode && modelChain[0]?.harness === 'acp' && !modelChain[0]?.modelGroup;
@@ -144,6 +149,7 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
         setError(t('bots.guided.remoteDefaultModelRequired', { device: target.name }));
       else if (nameRejected) setError(t('bots.guided.duplicateName'));
       else if (target && (code === 'DEVICE_LINK_ACCESS_REVOKED' || code === 'DEVICE_LINK_REMOTE_DISABLED' || code === 'DEVICE_LINK_CONTROL_DISABLED')) setError(t('bots.cloud.homeControlOff', { device: target.name }));
+      else if (target && !sent && (code === 'UNSUPPORTED_CAPABILITY' || code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' || code === 'NOT_FOUND')) setError(t('bots.guided.remoteCreateUnsupported', { device: target.name }));
       else if (target && !sent && (code === 'DEVICE_LINK_NOT_CONNECTED' || code === 'DEVICE_LINK_DEVICE_OFFLINE')) setError(t('bots.cloud.homeOffline', { device: target.name }));
       else if (target && (pending || (sent && code !== 'INVALID_PARAMS'))) setError(t('bots.guided.remoteCreateUnconfirmed', { device: target.name }));
       else setError(t(cause instanceof BotModelSelectionRequiredError
@@ -184,18 +190,19 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
             className="mt-2 h-11 w-full rounded-full border border-[var(--border-default)] bg-[var(--confirm-bg)] px-3 text-16 text-[var(--text-primary)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]" />
         </label>
       </div>
-        {!onCreated && (peers.length > 0 || target) && (
+        {!onCreated && (availablePeers.length > 0 || target) && (
           <div className="mt-5 flex items-center justify-between gap-4 text-13">
             <span>{t('bots.cloud.homeLabel')}</span>
             <Select label={t('bots.cloud.homeLabel')} size="compact" width="xs"
               value={target ? `device:${target.id}` : 'local'} disabled={creating || !!pending}
               options={[
                 { value: 'local', label: t('bots.cloud.thisComputer') },
-                ...(target && !peer ? [{ value: `device:${target.id}`, label: target.name }] : []),
-                ...peers.map(device => ({ value: `device:${device.deviceId}`, label: device.name })),
+                ...(target && !availablePeers.some(device => device.deviceId === target.id)
+                  ? [{ value: `device:${target.id}`, label: target.name }] : []),
+                ...availablePeers.map(device => ({ value: `device:${device.deviceId}`, label: device.name })),
               ]}
               onValueChange={value => {
-                const next = peers.find(device => `device:${device.deviceId}` === value);
+                const next = availablePeers.find(device => `device:${device.deviceId}` === value);
                 if (next) setTarget({ id: next.deviceId, name: next.name });
                 else if (value === 'local') setTarget(null);
                 setError(null);

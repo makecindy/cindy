@@ -18,13 +18,16 @@ import { BotSettingsTargetContext } from './botSettingsTarget';
 import { RemoteBotSettings } from './RemoteBotSettings';
 import { loadBotWallpaperSettings, preloadBotWallpaperSettings } from './botRoutePreload';
 import { botSettingsIcons } from './botSettingsIcons';
-import { useCompanionCloud } from './companionCloudStore';
+import { companionCloudApi, useCompanionCloud } from './companionCloudStore';
+import { BotConfigCopyDialog } from './BotConfigCopyDialog';
+import { isCopyableBotIdentity } from './botConfigCopy';
 import { companionWallpaperKey } from './companionWallpaperKey';
 import { createRemoteBotSettingsTarget, type RemoteBotSettingsHandle } from './remoteBotSettingsTarget';
 import { hostDeclaresBotSettings, readBotSettingsCaps } from './remoteBotSettingsClient';
 import type { RemoteBot } from './remoteBotRoster';
 import type { ConversationSearchJump } from '../../../shared/conversationSearchJump';
 import type { BotProfile } from './botStore';
+import { useRemoteControlConsentRequest } from './useRemoteControlConsentRequest';
 
 interface Props {
   bot: RemoteBot;
@@ -60,9 +63,53 @@ function RemoteTeammateSettingsContent(props: Props) {
   const [wallpaperOpen, setWallpaperOpen] = useState(props.initialPage === 'wallpaper');
   const showWallpaper = wallpaperOpen && wallpaperKey !== null;
   const restoreWallpaperFocus = useRef(false);
+  const deviceDisplayName = bot.deviceName.trim() || t('bots.cloud.unknownDevice');
   const offlineDescription = t(props.controlOff ? 'bots.cloud.homeControlOff' : 'bots.remote.offlineDescription', {
-    name: bot.name, device: bot.deviceName.trim() || t('bots.cloud.unknownDevice'),
+    name: bot.name, device: deviceDisplayName,
   });
+  const consent = useRemoteControlConsentRequest(bot.deviceId);
+  const [copyConfigOpen, setCopyConfigOpen] = useState(false);
+  const canOfflineCopy = !bot.online
+    && cloud.enabled
+    && isCopyableBotIdentity(bot)
+    && cloud.actors.some((actor) => actor.externalId === bot.id)
+    && typeof companionCloudApi()?.readCompanionConfigSnapshot === 'function';
+  const offlineActions = !bot.online && ((props.controlOff && consent.supported) || canOfflineCopy) ? (
+    <div className="mt-3 space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        {props.controlOff && consent.supported ? (
+          <Button
+            variant="primary"
+            size="md"
+            compact
+            type="button"
+            loading={consent.pending}
+            disabled={consent.pending}
+            onClick={() => void consent.request(t('bots.cloud.remoteControlConsent.purpose', { name: bot.name }))}
+          >
+            {t('bots.cloud.remoteControlConsent.request')}
+          </Button>
+        ) : null}
+        {canOfflineCopy ? (
+          <Button
+            variant="secondary"
+            size="md"
+            compact
+            type="button"
+            disabled={consent.pending}
+            onClick={() => setCopyConfigOpen(true)}
+          >
+            {t('bots.copyConfig.toThisComputerEntry')}
+          </Button>
+        ) : null}
+      </div>
+      {consent.messageKey ? (
+        <p role="status" className="text-12 text-[var(--text-secondary)]">
+          {t(consent.messageKey, { name: bot.name, device: deviceDisplayName })}
+        </p>
+      ) : null}
+    </div>
+  ) : null;
   const [support, setSupport] = useState<Support>({ state: 'checking' });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -174,7 +221,17 @@ function RemoteTeammateSettingsContent(props: Props) {
     <div className="min-h-0 flex-1 overflow-y-auto p-5 text-13 text-[var(--text-primary)]">
       {wallpaperEntry}
       {!bot.online ? (
-        <p role="status">{offlineDescription}</p>
+        <div>
+          <p role="status">{offlineDescription}</p>
+          {offlineActions}
+          <BotConfigCopyDialog
+            source={canOfflineCopy
+              ? { kind: 'remote', deviceId: bot.deviceId, deviceName: deviceDisplayName, botId: bot.id, name: bot.name, online: false }
+              : null}
+            open={copyConfigOpen}
+            onOpenChange={setCopyConfigOpen}
+          />
+        </div>
       ) : support.state === 'failed' ? (
         <div role="alert" className="space-y-2">
           <p>{t('bots.remoteSettings.loadFailed')}</p>

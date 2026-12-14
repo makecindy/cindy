@@ -33,6 +33,28 @@ export const COMPANION_CLOUD_IPC = [
   { ...entry, channel: 'maker:companion-cloud:cindy-copies', params: [], result: array(object({
     botId: id, name: text, homeDeviceId: nullableText,
   })) },
+  { ...entry, channel: 'maker:companion-cloud:config-snapshot', params: [id], result: object({
+    ok: bool,
+    code: optionalText,
+    snapshot: { ...object({
+      name: text,
+      description: text,
+      identitySource: text,
+      userContextSource: text,
+      avatar: { ...nullableText, optional: true },
+      avatarImageBase64: optionalText,
+      avatarColor: { ...nullableText, optional: true },
+      gender: optionalText,
+      capabilities: { type: 'json' },
+      personalSkills: array(object({
+        slug: id,
+        name: text,
+        description: text,
+        body: text,
+        enabled: bool,
+      })),
+    }), optional: true },
+  }) },
   { ...write, channel: 'maker:companion-cloud:delete', timeoutMs: actionTimeoutMs,
     params: [id, { ...object({ keepLocalProject: { ...bool, optional: true } }), optional: true }], result: actionResult },
   { ...write, channel: 'maker:companion-cloud:dismiss-notices', params: [id], result: { type: 'void' } },

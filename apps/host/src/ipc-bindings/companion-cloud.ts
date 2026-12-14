@@ -1,5 +1,5 @@
 import type { CompanionCloudActor, CompanionCloudHomeDevice, CompanionCloudSnapshot, CompanionCindyCopy,
-  CompanionCloudActionResult, CompanionDeleteOptions, CompanionProfileRepairRequest, CompanionProfileRepairResult,
+  CompanionCloudActionResult, CompanionConfigSkillSnapshot, CompanionConfigSnapshot, CompanionDeleteOptions, CompanionProfileRepairRequest, CompanionProfileRepairResult,
   CompanionSwitchOptions, CompanionTakeOverOptions, CompanionHomeChoices, CompanionTransferTarget, CompanionTranscriptMessage, CompanionTranscriptPage } from '../../../desktop/src/shared/companionCloud.js';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { BotGroupAttachment } from '../../../desktop/src/shared/botGroupChat.js';
@@ -162,6 +162,17 @@ export const COMPANION_CLOUD_RESULT_FIELDS = {
   'maker:companion-cloud:cindy-copies': {
     'result[]': { botId: 'required', name: 'required', homeDeviceId: 'required' } satisfies ResultFields<CompanionCindyCopy>,
   },
+  'maker:companion-cloud:config-snapshot': {
+    result: { ok: 'required', code: 'optional', snapshot: 'optional' },
+    'result.snapshot': {
+      name: 'required', description: 'required', identitySource: 'required', userContextSource: 'required',
+      avatar: 'optional', avatarImageBase64: 'optional', avatarColor: 'optional', gender: 'optional',
+      capabilities: 'required', personalSkills: 'required',
+    } satisfies ResultFields<CompanionConfigSnapshot>,
+    'result.snapshot.personalSkills[]': {
+      slug: 'required', name: 'required', description: 'required', body: 'required', enabled: 'required',
+    } satisfies ResultFields<CompanionConfigSkillSnapshot>,
+  },
   'maker:companion-cloud:transcript': {
     result: { messages: 'required', nextBefore: 'optional' } satisfies ResultFields<CompanionTranscriptPage>,
     'result.messages[]': { id: 'required', seq: 'required', role: 'required', text: 'required', createdAt: 'required',
@@ -192,6 +203,8 @@ export function companionCloudBindings(getReads: () => CompanionCloudReadPort | 
       (active, access) => active.readCloud(access, runtime => runtime.homeChoices(id as string)), id as string),
     'maker:companion-cloud:cindy-copies': (_args, ctx) => reads().read(ctx,
       (active, access) => active.readCloud(access, runtime => runtime.cindyCopies())),
+    'maker:companion-cloud:config-snapshot': ([id], ctx) => reads().read(ctx,
+      (active, access) => active.readCloud(access, runtime => runtime.readConfigSnapshot(id as string)), id as string),
     'maker:companion-cloud:transcript': ([id, cursor], ctx) => {
       if (cursor != null && (typeof cursor !== 'string' || !/^[1-9][0-9]{0,18}$/.test(cursor))) {
         throwIpcError('INVALID_PARAMS', 'Invalid cursor');

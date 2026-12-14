@@ -25,6 +25,9 @@ import { isCompanionOutcomeUnknown, companionCloudApi, refreshCompanionCloud, us
 import { localCompanionNeedsRecovery } from './companionCloudPresentation';
 import { CompanionShadowBanner } from './CompanionShadowBanner';
 import { CompanionProfileRepairDialog } from './CompanionProfileRepairDialog';
+import { BotConfigCopyDialog } from './BotConfigCopyDialog';
+import { isCopyableBotIdentity } from './botConfigCopy';
+import { useRemoteControlConsentRequest } from './useRemoteControlConsentRequest';
 
 export interface CloudCompanionOfflineViewProps {
   botId: string;
@@ -55,19 +58,30 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
   const { t } = useTranslation();
   const navigate = useNavigate();
   const conflict = useCompanionCindyConflictAction();
+  const consent = useRemoteControlConsentRequest(deviceId);
   const devices = useDeviceLinkDeviceList();
   const recoveryHere = localCompanionNeedsRecovery(useCompanionCloud(), botId);
   const device = deviceName.trim() || t('bots.cloud.unknownDevice');
-  const identity = useMemo<BotChatIdentity>(() => ({ id: botId, deviceId, deviceName: device, name, avatar, avatarColor, sessionId: null }),
-    [botId, deviceId, device, name, avatar, avatarColor]);
+  const [state, setState] = useState<TakeOverState>({ kind: 'idle' });
+  const sourceFailure = state.kind === 'profile' ? state.failure : profileFailure;
+  const identity = useMemo<BotChatIdentity>(() => ({
+    id: botId,
+    deviceId,
+    deviceName: device,
+    name,
+    avatar,
+    avatarColor,
+    sessionId: null,
+    canonicalChat: !recoveryHere && !sourceFailure,
+  }), [botId, deviceId, device, name, avatar, avatarColor, recoveryHere, sourceFailure]);
   const [messages, setMessages] = useState<CompanionTranscriptMessage[]>(() => transcriptPages.get(botId)?.messages ?? []);
   const [nextBefore, setNextBefore] = useState<string | undefined>(() => transcriptPages.get(botId)?.nextBefore);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
-  const [state, setState] = useState<TakeOverState>({ kind: 'idle' });
   const [repairOpen, setRepairOpen] = useState(false);
   const [missingProfileOpen, setMissingProfileOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [copyConfigOpen, setCopyConfigOpen] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const anchor = useRef<{ height: number; top: number } | null>(null);
   const stickToBottom = useRef(true);
@@ -183,8 +197,10 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
     }
   };
 
-  const sourceFailure = state.kind === 'profile' ? state.failure : profileFailure;
   const needsModelSetup = state.kind === 'error' && state.key === 'bots.cloud.modelSetupHint';
+  const showConsentRequest = controlOff && consent.supported;
+  const canCopyConfigHere = isCopyableBotIdentity({ id: botId })
+    && typeof companionCloudApi()?.readCompanionConfigSnapshot === 'function';
   return (
     <main className="flex h-full min-h-0 flex-col bg-[var(--surface)]" data-testid="cloud-companion-offline">
       <BotSessionContentHeaderRegistration bot={identity} />
@@ -226,7 +242,8 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
               {state.kind === 'running' ? t('bots.cloud.takingOver', { name })
                 : state.kind === 'conflict' ? t('bots.cloud.takeOverConflict', { name, device: state.device })
                   : state.kind === 'error' ? t(state.key, { name })
-                    : t('bots.cloud.takeOverHint', { name })}
+                    : consent.messageKey ? t(consent.messageKey, { name, device })
+                      : t('bots.cloud.takeOverHint', { name })}
             </p>
           </div>
         </div>
@@ -243,19 +260,42 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
             tone="danger"
             size="md"
             type="button"
-            disabled={state.kind === 'running'}
+            disabled={state.kind === 'running' || consent.pending}
             onClick={() => setDeleteOpen(true)}
           >
             {t('bots.lifecycle.delete')}
           </Button>
         ) : null}
+        {canCopyConfigHere ? (
+          <Button
+            variant="secondary"
+            size="md"
+            type="button"
+            disabled={state.kind === 'running' || consent.pending}
+            onClick={() => setCopyConfigOpen(true)}
+          >
+            {t('bots.copyConfig.toThisComputerShort')}
+          </Button>
+        ) : null}
+        {showConsentRequest ? (
+          <Button
+            variant={needsModelSetup ? 'secondary' : 'primary'}
+            size="md"
+            type="button"
+            loading={consent.pending}
+            disabled={state.kind === 'running' || consent.pending}
+            onClick={() => void consent.request(t('bots.cloud.remoteControlConsent.purpose', { name }))}
+          >
+            {t('bots.cloud.remoteControlConsent.request')}
+          </Button>
+        ) : null}
         <Button
-          variant={needsModelSetup ? 'secondary' : 'primary'}
+          variant={needsModelSetup || showConsentRequest ? 'secondary' : 'primary'}
           size="md"
           type="button"
           loading={state.kind === 'running'}
-          disabled={state.kind === 'running'}
-          onClick={() => void takeOver()}
+          disabled={state.kind === 'running' || consent.pending}
+          onClick={() => { consent.clear(); void takeOver(); }}
         >
           {t('bots.cloud.continueHere')}
         </Button>
@@ -307,6 +347,13 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
       <p className="border-t border-[var(--border-default)] px-6 py-3 text-center text-12 text-[var(--text-tertiary)]">
         {t('bots.cloud.readOnlyNote')}
       </p>
+      <BotConfigCopyDialog
+        source={canCopyConfigHere
+          ? { kind: 'remote', deviceId, deviceName: device, botId, name, online: false }
+          : null}
+        open={copyConfigOpen}
+        onOpenChange={setCopyConfigOpen}
+      />
       <BotDeleteDialog
         bot={deleteOpen ? { id: botId, name } : null}
         offline

@@ -6,12 +6,14 @@ import {
   isCloudDeviceId,
 } from '@cindy/device-link';
 import { parseBotSkillFile } from '../maker-ipc/botSkillStore.js';
+import { readCompanionConfigSnapshot } from './configSnapshot.js';
 import { correctedProfile, profileRepairFields, profileRepairVersion, CompanionProfileRepairError, type ProfileCorrection } from './profileRepair.js';
 import type {
   CompanionProfileRepairRequest,
   CompanionProfileRepairField,
   CompanionProfileRepairResult,
   CompanionCindyCopy,
+  CompanionConfigSnapshotResult,
   CompanionDeleteOptions,
   CompanionDeletionDisposition,
   CompanionTranscriptMessage,
@@ -110,6 +112,7 @@ export interface CompanionCloudRuntime {
   transcript: (botId: string, before?: string, assertWritable?: () => void) => Promise<CompanionTranscriptPage>;
   receivePrivateReport: (botId: string) => Promise<boolean>;
   cindyCopies: () => Promise<CompanionCindyCopy[]>;
+  readConfigSnapshot: (botId: string) => Promise<CompanionConfigSnapshotResult>;
   flushHere: (botId: string) => Promise<CompanionCloudActionResult>;
   arrivalNotices: (botId: string) => CompanionArrivalNotice[];
   profileFailure: (botId: string) => BotProfileSourceFailure | undefined;
@@ -1413,6 +1416,32 @@ export function startCompanionCloud(input: {
           ? { ...target, name: target.name || here.name, isSelf: true } : { ...target, isSelf: false }),
         ...(selfDevice?.remoteControlEnabled === false && !targets.some(target => target.deviceId === self)
           ? { thisComputer: 'REMOTE_CONTROL_OFF' as const } : {}) };
+    },
+
+    async readConfigSnapshot(botId: string) {
+      if (!live() || !input.selfDeviceId || localOnly(botId)) {
+        return { ok: false as const, code: 'NOT_ENABLED' as const };
+      }
+      let actor = actorOf(botId);
+      if (!actor) {
+        try { await refreshForeground?.(); } catch (error) {
+          return { ok: false as const, code: isUnreachable(error) ? 'OFFLINE' as const : 'FAILED' as const };
+        }
+        actor = actorOf(botId);
+      }
+      if (!actor || actor.disabled) return { ok: false as const, code: 'NOT_FOUND' as const };
+      try {
+        fence.assertCurrent();
+        return await readCompanionConfigSnapshot({
+          api: input.api,
+          store,
+          actor,
+          botId,
+          signal: fence.signal,
+        });
+      } catch (error) {
+        return { ok: false as const, code: isUnreachable(error) ? 'OFFLINE' as const : 'FAILED' as const };
+      }
     },
 
     async switchHome(botId, targetDeviceId, options) {

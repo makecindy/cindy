@@ -98,6 +98,8 @@ import {
 } from './companionVoiceActivity';
 import { BotCreateMenu } from './BotCreateMenu';
 import { BotDeleteDialog } from './BotDeleteDialog';
+import { BotConfigCopyDialog, useOnlineCopyTargetDevices } from './BotConfigCopyDialog';
+import { isCopyableBotIdentity, type BotConfigCopySource } from './botConfigCopy';
 import { BotGroupSidebarRow } from './BotGroupSidebarRow';
 import { BotGroupSidebarAvatar } from './BotGroupAvatars';
 import { refreshBotGroups, useBotGroupList } from './botGroupStore';
@@ -421,6 +423,8 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<BotProfile | null>(null);
   const [remoteDeleteTarget, setRemoteDeleteTarget] = useState<RemoteBot | null>(null);
+  const [copyConfigSource, setCopyConfigSource] = useState<BotConfigCopySource | null>(null);
+  const onlineCopyTargets = useOnlineCopyTargetDevices();
   const menuOriginRef = useRef<HTMLButtonElement | null>(null);
   const menuPointerGuard = useTeammateMenuPointerGuard(contextMenu);
   const menuRestoreFocusRef = useRef(true);
@@ -1034,6 +1038,14 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
               <Copy size={14} className="mr-2" />
               {t('bots.list.duplicate')}
             </DropdownMenuItem>
+            {isCopyableBotIdentity(bot) && onlineCopyTargets.length > 0 ? (
+              <DropdownMenuItem
+                onSelect={() => setCopyConfigSource({ kind: 'local', botId: bot.id, name: bot.name })}
+              >
+                <Copy size={14} className="mr-2" />
+                {t('bots.copyConfig.toDeviceEntry')}
+              </DropdownMenuItem>
+            ) : null}
           </>
         )}
         <DropdownMenuSeparator />
@@ -1379,6 +1391,9 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
         const selected = menuRemoteBot.id === botId && menuRemoteBot.deviceId === deviceId;
         const canCloudDelete = isCloudCompanionRemote(cloud, menuRemoteBot)
           && typeof companionCloudApi()?.deleteCompanion === 'function';
+        const canCopyConfig = isCopyableBotIdentity(menuRemoteBot)
+          && (menuRemoteBot.online || (isCloudCompanionRemote(cloud, menuRemoteBot)
+            && typeof companionCloudApi()?.readCompanionConfigSnapshot === 'function'));
         return (
           <>
             <DropdownMenuItem onSelect={() => void openTargetInNewWindow(route)}>
@@ -1390,6 +1405,24 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
               <EyeOff size={14} className="mr-2" />
               {t('bots.list.hide')}
             </DropdownMenuItem>
+            {canCopyConfig ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onSelect={() => setCopyConfigSource({
+                    kind: 'remote',
+                    deviceId: menuRemoteBot.deviceId,
+                    deviceName: menuRemoteBot.deviceName,
+                    botId: menuRemoteBot.id,
+                    name: menuRemoteBot.name,
+                    online: menuRemoteBot.online,
+                  })}
+                >
+                  <Copy size={14} className="mr-2" />
+                  {t('bots.copyConfig.toThisComputerEntry')}
+                </DropdownMenuItem>
+              </>
+            ) : null}
             {canCloudDelete ? (
               <>
                 <DropdownMenuSeparator />
@@ -2172,6 +2205,13 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
           />
         );
       })() : null}
+      <BotConfigCopyDialog
+        source={copyConfigSource}
+        open={copyConfigSource !== null}
+        onOpenChange={(open) => {
+          if (!open) setCopyConfigSource(null);
+        }}
+      />
       <BotDeleteDialog
         bot={deleteTarget}
         onOpenChange={(open) => {

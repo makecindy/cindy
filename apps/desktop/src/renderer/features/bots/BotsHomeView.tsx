@@ -16,6 +16,7 @@ import {
   Bot,
   Camera,
   ChevronRight,
+  Copy,
   FolderOpen,
 } from 'lucide-react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -75,7 +76,9 @@ import {
 import { useBotSettingsAutosave } from './useBotSettingsAutosave';
 import { BotSettingsSaveStatus } from './BotSettingsSaveStatus';
 import { BotProjectRepositorySettings } from './BotProjectRepositorySettings';
-import { SettingsBlock, SettingsCard } from '@/components/ui/settings-rows';
+import { SettingsBlock, SettingsCard, SettingsRow } from '@/components/ui/settings-rows';
+import { BotConfigCopyDialog, useOnlineCopyTargetDevices } from './BotConfigCopyDialog';
+import { isCopyableBotIdentity, type BotConfigCopySource } from './botConfigCopy';
 import { BotWorkspaceLocationSettings } from './BotWorkspaceLocationSettings';
 import { companionWallpaperKey } from './companionWallpaperKey';
 import { useCompanionWallpaperSummary } from '@/hooks/useWallpaperSettings';
@@ -183,6 +186,25 @@ export function BotSettings({
   const target = useBotSettingsTarget();
   const isRemote = target.kind === 'remote';
   const cloud = useCompanionCloud();
+  const onlineCopyTargets = useOnlineCopyTargetDevices();
+  const [copyConfigOpen, setCopyConfigOpen] = useState(false);
+  const copyConfigSource = useMemo<BotConfigCopySource | null>(() => {
+    if (!isCopyableBotIdentity(bot)) return null;
+    if (isRemote && target.deviceId) {
+      return {
+        kind: 'remote',
+        deviceId: target.deviceId,
+        deviceName: target.deviceName ?? '',
+        botId: bot.id,
+        name: bot.name,
+        online: target.online,
+      };
+    }
+    if (!isRemote && onlineCopyTargets.length > 0) {
+      return { kind: 'local', botId: bot.id, name: bot.name };
+    }
+    return null;
+  }, [bot, isRemote, target.deviceId, target.deviceName, target.online, onlineCopyTargets.length]);
   const [name, setName] = useState(bot.name);
   const [description, setDescription] = useState(bot.description);
   const profiles = target.useRoster();
@@ -609,6 +631,18 @@ export function BotSettings({
             ) : (
               <p className="mt-4 truncate text-12 text-[var(--text-tertiary)]">{target.deviceName}</p>
             )}
+            {copyConfigSource ? (
+              <div className="mt-4">
+                <SettingsCard>
+                  <SettingsRow
+                    lead={<Copy size={16} aria-hidden className="text-[var(--text-secondary)]" />}
+                    title={t(isRemote ? 'bots.copyConfig.toThisComputerEntry' : 'bots.copyConfig.toDeviceEntry')}
+                    chevron
+                    onClick={() => setCopyConfigOpen(true)}
+                  />
+                </SettingsCard>
+              </div>
+            ) : null}
             <div className="mt-6">
               <BotLifecycleSettings
                 bot={bot}
@@ -618,6 +652,11 @@ export function BotSettings({
                 onDeleted={() => navigate('/bots', { replace: true })}
               />
             </div>
+            <BotConfigCopyDialog
+              source={copyConfigSource}
+              open={copyConfigOpen}
+              onOpenChange={setCopyConfigOpen}
+            />
           </>
         ) : null}
         <div hidden={page !== 'profile'} className="pt-3">

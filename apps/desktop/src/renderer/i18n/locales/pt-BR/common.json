@@ -15263,7 +15263,8 @@
       "useAvatar": "Usar este retrato",
       "liveAvatars": "Avatares ao vivo",
       "liveBlackCat": "Gato Preto Minimalista",
-      "liveBlackCatHint": "Reage ao vivo aos estados da conversa"
+      "liveBlackCatHint": "Reage ao vivo aos estados da conversa",
+      "remoteCreateUnsupported": "O Cindy em {{device}} precisa ser atualizado para criar amigos remotamente."
     },
     "import": {
       "title": "Importar um amigo",
@@ -15491,6 +15492,17 @@
         "offline": "Não foi possível conectar à nuvem. Tente novamente mais tarde",
         "stillClearing": "Ainda apagando o que ficou na nuvem. Ative a sincronização de novo quando terminar",
         "failed": "Não foi possível alterar a sincronização na nuvem de {{name}}. Tente novamente mais tarde"
+      },
+      "remoteControlConsent": {
+        "request": "Solicitar controle remoto",
+        "purpose": "Continuar conversando com o amigo “{{name}}”",
+        "waiting": "Aguardando confirmação em “{{device}}”…",
+        "enabled": "Controle remoto ativado em “{{device}}”. Reconectando…",
+        "declined": "A solicitação de controle remoto foi recusada em “{{device}}”.",
+        "expired": "Sem resposta de “{{device}}”. Tente novamente ou ative o controle remoto lá.",
+        "busy": "Já existe outra solicitação aberta em “{{device}}”.",
+        "unavailable": "Não foi possível contatar “{{device}}” para aprovação do controle remoto.",
+        "failed": "Não foi possível enviar a solicitação de controle remoto para “{{device}}”."
       }
     },
     "market": {
@@ -16010,6 +16022,39 @@
       "metaSource": "Origem",
       "metaWorkspace": "Espaço",
       "metaGoal": "Objetivo"
+    },
+    "copyConfig": {
+      "toDeviceEntry": "Copiar configuração para outro computador…",
+      "toThisComputerEntry": "Copiar configuração para este computador…",
+      "toThisComputerShort": "Copiar config para cá",
+      "title": "Copiar configuração de “{{name}}”",
+      "scopeHint": "Copia personalidade, descrição, avatar, Skills próprias e preferências de capacidades. Histórico, memória, credenciais e computador principal permanecem inalterados.",
+      "targetDeviceLabel": "Computador de destino",
+      "modeLabel": "Destino",
+      "modeCreate": "Criar novo amigo",
+      "modeUpdate": "Atualizar amigo existente",
+      "targetBuddyLabel": "Amigo de destino",
+      "overwriteHint": "Substitui personalidade, descrição, avatar, preferências de capacidades e Skills próprias com o mesmo nome. Histórico e memória permanecem intactos.",
+      "submitCreate": "Copiar como novo amigo",
+      "submitUpdate": "Substituir configuração",
+      "confirmOverwriteTitle": "Substituir a configuração de “{{name}}”?",
+      "confirmOverwriteDescription": "Substitui a configuração de “{{target}}” em {{device}} pela de “{{source}}”. Histórico e memória permanecem intactos.",
+      "confirmOverwriteAction": "Substituir configuração",
+      "openBuddy": "Abrir amigo",
+      "copied": "Configuração copiada para “{{name}}” em {{device}}.",
+      "updated": "Configuração de “{{name}}” atualizada em {{device}}.",
+      "copiedWithMissing": "Copiado para “{{name}}” em {{device}}. Não instalado lá: {{items}}.",
+      "updatedWithMissing": "Atualizado “{{name}}” em {{device}}. Não instalado lá: {{items}}.",
+      "errors": {
+        "snapshotMissing": "Ainda não há um snapshot sincronizado da configuração de “{{name}}”. Ative a sincronização na nuvem no computador principal primeiro.",
+        "snapshotUnavailable": "O snapshot de configuração de “{{name}}” está indisponível agora.",
+        "cindyNotAllowed": "A identidade padrão da Cindy não pode ser copiada.",
+        "hostUnsupported": "O Cindy em {{device}} precisa ser atualizado para copiar configurações entre computadores.",
+        "offline": "Não é possível ler o snapshot na nuvem offline.",
+        "noTargetDevice": "Não há outro computador online com controle remoto ativado.",
+        "noTargetBuddy": "Escolha um amigo existente para atualizar.",
+        "failed": "Não foi possível copiar a configuração do amigo. Tente novamente."
+      }
     }
   },
   "common": {
