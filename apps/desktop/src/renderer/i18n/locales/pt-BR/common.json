@@ -6692,6 +6692,9 @@
     "collaboration": {
       "loading": "Carregando configurações de colaboração…",
       "title": "Colaboração",
+      "remoteWorkerModel": "Modelo padrão para Workers remotos",
+      "remoteWorkerModelHint": "Os Workers enviados deste computador para outros usam este modelo e esforço de raciocínio por padrão, inclusive quando a IA atribui tarefas. O computador que executa o Worker escolhe o provedor.",
+      "remoteWorkerModelUnavailable": "O computador escolhido não oferece suporte ao modelo ou esforço de raciocínio padrão. Escolha outra opção.",
       "workerSoftLimit": "Limite flexível de Workers",
       "workerSoftLimitHint": "Aviso quando o número de Workers atingir este limite.",
       "workerHardLimit": "Limite rígido de Workers",
@@ -15264,7 +15267,8 @@
       "useAvatar": "Usar este retrato",
       "liveAvatars": "Avatares ao vivo",
       "liveBlackCat": "Gato Preto Minimalista",
-      "liveBlackCatHint": "Reage ao vivo aos estados da conversa"
+      "liveBlackCatHint": "Reage ao vivo aos estados da conversa",
+      "remoteCreateUnsupported": "{{device}} precisa de uma versão mais recente do Cindy para criar amigos remotamente."
     },
     "import": {
       "title": "Importar um amigo",
@@ -15492,7 +15496,16 @@
         "offline": "Não foi possível conectar à nuvem. Tente novamente mais tarde",
         "stillClearing": "Ainda apagando o que ficou na nuvem. Ative a sincronização de novo quando terminar",
         "failed": "Não foi possível alterar a sincronização na nuvem de {{name}}. Tente novamente mais tarde"
-      }
+      },
+      "requestRemoteControl": "Solicitar controle remoto",
+      "requestRemoteControlPurpose": "Conectar ao amigo {{name}} de outro computador",
+      "requestRemoteControlPending": "Solicitação enviada para “{{device}}”. Aguardando aprovação nesse computador…",
+      "requestRemoteControlEnabled": "Controle remoto ativado em “{{device}}”. Reconectando…",
+      "requestRemoteControlDeclined": "A solicitação de controle remoto foi recusada em “{{device}}”.",
+      "requestRemoteControlExpired": "A confirmação em “{{device}}” expirou.",
+      "requestRemoteControlBusy": "“{{device}}” está tratando outra solicitação ou recebeu uma recentemente. Tente em breve.",
+      "requestRemoteControlNoResponse": "“{{device}}” não respondeu. Pode estar inacessível ou com uma versão antiga do Cindy.",
+      "requestRemoteControlUnavailable": "Não foi possível contatar “{{device}}”. Verifique se o computador está online."
     },
     "market": {
       "heading": "Descobrir amigos",
@@ -16046,6 +16059,42 @@
       "metaSource": "Origem",
       "metaWorkspace": "Espaço",
       "metaGoal": "Objetivo"
+    },
+    "configSync": {
+      "title": "Copiar configuração de “{{name}}”",
+      "description": "Copia personalidade, perfil, Skills próprios e preferências de capacidades para outro computador sem mover o computador principal.",
+      "syncToComputer": "Copiar configuração para outro computador…",
+      "copyToThisComputer": "Copiar configuração para este computador…",
+      "copyHereShort": "Copiar configuração para cá",
+      "settingsLocalRow": "Copiar configuração para outro computador",
+      "settingsRemoteRow": "Copiar configuração para este computador",
+      "targetComputer": "Computador de destino",
+      "noTargetComputer": "Nenhum outro computador online com controle remoto ativado.",
+      "modeLabel": "Destino",
+      "modeCreate": "Novo amigo independente",
+      "modeUpdate": "Atualizar amigo existente",
+      "newBuddyName": "Nome do novo amigo",
+      "targetBuddy": "Amigo existente",
+      "confirmOverwrite": "Sobrescrever descrição, personalidade, avatar, Skills próprios e preferências de capacidades de “{{name}}”. Histórico, memória, arquivos, modelo, permissões e canais continuam intactos.",
+      "scopeIncluded": "Copia: personalidade, descrição, contexto do usuário, avatar, Skills próprios e preferências de capacidades.",
+      "scopeExcluded": "Não copia: histórico de conversas, memória, arquivos de trabalho, vínculos de IM, credenciais ou segredos. Modelo e permissões seguem os padrões do destino.",
+      "submitCreate": "Copiar como novo amigo",
+      "submitUpdate": "Sobrescrever configuração",
+      "created": "Configuração copiada para o novo amigo “{{name}}” em {{device}}.",
+      "updated": "Configuração de “{{name}}” atualizada em {{device}}.",
+      "openBuddy": "Abrir amigo",
+      "missingCapabilitiesNotice": "{{count}} capacidades referenciadas não estão instaladas no computador de destino ({{items}}).",
+      "partialSkillsNotice": "{{count}} Skills próprios não puderam ser copiados.",
+      "errors": {
+        "snapshotMissing": "Não há snapshot de configuração sincronizado na nuvem para “{{name}}”. Coloque o computador principal online ou ative o controle remoto primeiro.",
+        "remoteUnsupported": "{{device}} precisa de uma versão mais recente do Cindy para copiar configurações.",
+        "remoteOffline": "{{device}} está offline. Coloque-o online e tente novamente.",
+        "remoteControlOff": "{{device}} não permite controle remoto.",
+        "remoteModelUnavailable": "Defina um modelo padrão disponível em {{device}} e tente novamente.",
+        "cindyBlocked": "A identidade padrão do Cindy não pode ser copiada entre computadores.",
+        "failed": "Não foi possível copiar a configuração de “{{name}}” para {{device}}.",
+        "partialRemoteCreate": "“{{createdName}}” foi criado em “{{device}}”, mas a aplicação das configurações falhou. Confirme abaixo para tentar atualizar novamente."
+      }
     }
   },
   "common": {
@@ -18670,6 +18719,7 @@
       "retryFailed": "O envio ainda está indisponível. Verifique se o computador de origem está online."
     },
     "failedSamplingAttempt": "Esta resposta não foi concluída. Seu conteúdo serve apenas como referência.",
+    "loadFollowingMessages": "Carregar mensagens seguintes",
     "jumpToBottom": "Ir para o fim",
     "prevMessageJump": "Ir para o prompt anterior: {{preview}}",
     "sessionLoading": "Carregando tarefa",
@@ -28005,6 +28055,7 @@
       "quotaOf": "Cota: {{name}}",
       "managedBy": "Gerenciado por “{{name}}”",
       "detach": "Desvincular",
+      "bindingUnconfirmed": "Não foi possível confirmar o roteamento inteligente. Verifique o modelo nesta tarefa.",
       "detached": "Desvinculado do roteamento inteligente. Mantendo o modelo atual.",
       "autoTab": "Modelos inteligentes",
       "routeDefault": "Padrão da rota",

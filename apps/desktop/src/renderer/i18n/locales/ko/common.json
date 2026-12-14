@@ -6551,6 +6551,9 @@
     "collaboration": {
       "loading": "협업 설정을 불러오는 중…",
       "title": "협업",
+      "remoteWorkerModel": "원격 Worker 기본 모델",
+      "remoteWorkerModelHint": "이 컴퓨터에서 다른 컴퓨터로 보내는 Worker는 AI가 작업을 배정할 때도 기본적으로 이 모델과 추론 강도를 사용합니다. 제공자는 실행할 컴퓨터에서 선택합니다.",
+      "remoteWorkerModelUnavailable": "선택한 컴퓨터에서 기본 모델 또는 추론 강도를 지원하지 않습니다. 다시 선택하세요.",
       "workerSoftLimit": "Worker 소프트 제한",
       "workerSoftLimitHint": "Worker 수가 이 기준에 도달하면 소프트 경고를 표시합니다.",
       "workerHardLimit": "Worker 하드 제한",
@@ -15061,7 +15064,8 @@
       "useAvatar": "이 사진 사용",
       "liveAvatars": "라이브 아바타",
       "liveBlackCat": "미니멀 검은 고양이",
-      "liveBlackCatHint": "대화 상태에 따라 실시간 반응"
+      "liveBlackCatHint": "대화 상태에 따라 실시간 반응",
+      "remoteCreateUnsupported": "{{device}}의 Cindy 버전에서는 원격으로 동반자를 만들 수 없습니다. Cindy를 업데이트한 뒤 다시 시도하세요."
     },
     "import": {
       "title": "동반자 가져오기",
@@ -15287,7 +15291,16 @@
         "offline": "클라우드에 연결할 수 없어요. 잠시 후 다시 시도해 주세요",
         "stillClearing": "클라우드 내용을 아직 삭제하는 중이에요. 끝난 뒤 동기화를 켜 주세요",
         "failed": "{{name}}의 클라우드 동기화를 바꾸지 못했어요. 잠시 후 다시 시도해 주세요"
-      }
+      },
+      "requestRemoteControl": "원격 제어 요청",
+      "requestRemoteControlPurpose": "다른 컴퓨터에서 동반자 {{name}}에 연결",
+      "requestRemoteControlPending": "“{{device}}”에 요청을 보냈습니다. 해당 컴퓨터에서 승인을 기다리는 중…",
+      "requestRemoteControlEnabled": "“{{device}}”에서 원격 제어가 켜졌습니다. 다시 연결하는 중…",
+      "requestRemoteControlDeclined": "“{{device}}”에서 원격 제어 요청을 거절했습니다.",
+      "requestRemoteControlExpired": "“{{device}}”의 승인 창 시간이 초과되었습니다.",
+      "requestRemoteControlBusy": "“{{device}}”가 다른 요청을 처리 중이거나 최근에 요청을 받았습니다. 잠시 후 다시 시도하세요.",
+      "requestRemoteControlNoResponse": "“{{device}}”에서 응답이 없습니다. 연결할 수 없거나 구버전 Cindy일 수 있습니다.",
+      "requestRemoteControlUnavailable": "“{{device}}”에 요청을 보낼 수 없습니다. 온라인 상태인지 확인하세요."
     },
     "market": {
       "heading": "동반자 찾기",
@@ -15825,6 +15838,42 @@
       "metaSource": "출처",
       "metaWorkspace": "작업 공간",
       "metaGoal": "목표"
+    },
+    "configSync": {
+      "title": "“{{name}}” 설정 복사",
+      "description": "메인 컴퓨터를 옮기지 않고 페르소나, 프로필, 개인 스킬 및 기능 설정만 다른 컴퓨터로 복사합니다.",
+      "syncToComputer": "다른 컴퓨터로 설정 복사…",
+      "copyToThisComputer": "이 컴퓨터로 설정 복사…",
+      "copyHereShort": "이 컴퓨터로 설정 복사",
+      "settingsLocalRow": "다른 컴퓨터로 설정 복사",
+      "settingsRemoteRow": "이 컴퓨터로 설정 복사",
+      "targetComputer": "대상 컴퓨터",
+      "noTargetComputer": "원격 제어가 켜진 다른 온라인 컴퓨터가 없습니다.",
+      "modeLabel": "대상 방식",
+      "modeCreate": "새 독립 동반자 만들기",
+      "modeUpdate": "기존 동반자 설정 덮어쓰기",
+      "newBuddyName": "새 동반자 이름",
+      "targetBuddy": "대상 동반자",
+      "confirmOverwrite": "“{{name}}”의 소개, 페르소나, 아바타, 개인 스킬 및 기능 설정을 덮어씁니다(대화 기록, 기억, 작업 폴더, 모델, 권한, 채널 연결은 유지됩니다).",
+      "scopeIncluded": "복사 항목: 페르소나, 소개, 사용자 배경, 아바타, 개인 스킬, 기능 설정.",
+      "scopeExcluded": "복사 제외: 대화 기록, 기억, 작업 폴더, 메신저 연결, 자격 증명 및 비밀 키. 모델과 권한은 대상 컴퓨터 기본값을 따릅니다.",
+      "submitCreate": "새 동반자로 복사",
+      "submitUpdate": "설정 덮어쓰기",
+      "created": "{{device}}에 새 동반자 “{{name}}”을(를) 만들었습니다.",
+      "updated": "{{device}}의 “{{name}}” 설정을 업데이트했습니다.",
+      "openBuddy": "동반자 열기",
+      "missingCapabilitiesNotice": "대상 컴퓨터에 설치되지 않은 참조 기능 {{count}}개가 있습니다({{items}}).",
+      "partialSkillsNotice": "개인 스킬 {{count}}개를 복사하지 못했습니다.",
+      "errors": {
+        "snapshotMissing": "클라우드에 “{{name}}”의 동기화된 설정 스냅샷이 없습니다. 메인 컴퓨터를 온라인으로 동기화하거나 원격 제어를 켠 뒤 다시 시도하세요.",
+        "remoteUnsupported": "{{device}}의 Cindy 버전이 낮아 설정을 복사할 수 없습니다. 업데이트 후 다시 시도하세요.",
+        "remoteOffline": "{{device}}이(가) 오프라인입니다. 온라인 상태에서 다시 시도하세요.",
+        "remoteControlOff": "{{device}}에서 원격 제어가 꺼져 있습니다.",
+        "remoteModelUnavailable": "{{device}}에서 사용 가능한 기본 모델을 설정한 뒤 다시 시도하세요.",
+        "cindyBlocked": "기본 Cindy 정체성은 다른 컴퓨터로 복사할 수 없습니다.",
+        "failed": "“{{name}}” 설정을 {{device}}(으)로 복사하지 못했습니다. 다시 시도하세요.",
+        "partialRemoteCreate": "「{{device}}」에 「{{createdName}}」을(를) 만들었지만 설정 적용에 실패했습니다. 아래에서 확인한 뒤 업데이트를 다시 시도하세요."
+      }
     }
   },
   "common": {
@@ -18436,6 +18485,7 @@
       "retryFailed": "전달할 수 없습니다. 이미지를 생성한 컴퓨터가 온라인인지 확인해 주세요."
     },
     "failedSamplingAttempt": "완료되지 않은 답변입니다. 내용은 참고용으로만 확인해 주세요.",
+    "loadFollowingMessages": "이후 메시지 불러오기",
     "jumpToBottom": "맨 아래로 이동",
     "prevMessageJump": "이전 질문으로 이동: {{preview}}",
     "sessionLoading": "작업 불러오는 중",
@@ -27502,6 +27552,7 @@
       "quotaOf": "한도: {{name}}",
       "managedBy": "“{{name}}”에서 계속 관리 중",
       "detach": "관리 해제",
+      "bindingUnconfirmed": "스마트 라우팅 설정을 확인하지 못했습니다. 이 작업의 모델을 확인하세요.",
       "detached": "스마트 라우팅 관리를 해제했습니다. 현재 모델을 유지합니다.",
       "autoTab": "스마트 모델",
       "routeDefault": "경로 기본",

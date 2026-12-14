@@ -45,12 +45,13 @@ describe('waiting goal controls', () => {
     };
   }
 
-  it('registers goal resume as a native local write for the trusted app renderer', () => {
+  it('restricts Host goal resume to trusted local native renderers', () => {
     expect(findHostIpcEntry('maker:goal:resume')).toMatchObject({
-      access: 'write',
       audience: ['local'],
       nativeOnly: true,
       sender: 'trusted-app-renderer',
+      access: 'write',
+      params: [{ type: 'string', nonBlank: true }],
     });
   });
 
@@ -62,6 +63,7 @@ describe('waiting goal controls', () => {
     await act(async () => {});
     expect(screen.getByText('goal.status.waiting')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'goal.clear' })).toBeTruthy();
+    expect(resumeGoal).not.toHaveBeenCalled();
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'goal.wake' })));
     expect(resumeGoal).toHaveBeenCalledWith('A');
     update({ ...waiting, waitingSince: null });
