@@ -230,7 +230,8 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
   if (isRemoteAgentRouteLostReason(reason) || reason === 'remote_agent_restarted') return 'model';
   if (reason === UPSTREAM_STREAM_INTERRUPTED_REASON || isAcceptedTurnContinuationOnlyReason(reason)) return 'transient';
   const startupFailure = MODEL_GROUP_STARTUP_FAILURE_REASONS.has(reason);
-  if (reason && !startupFailure && !PROVIDER_TURN_FAILURE_REASONS.has(reason)) return null;
+  const turnFailure = reason === 'malformed-tool-markup' || PROVIDER_TURN_FAILURE_REASONS.has(reason);
+  if (reason && !startupFailure && !turnFailure) return null;
   const message = input.message ?? tag;
   const agentCode = parseAgentErrorCode(message)?.code;
   if (agentCode && REMOTE_UNCONFIRMED_ERROR_CODES.has(agentCode)) return null;

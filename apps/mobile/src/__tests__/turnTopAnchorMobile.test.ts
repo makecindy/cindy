@@ -833,6 +833,7 @@ function productionHarness(options: {
     mvcpSettleAtRef,
     historyActiveRef,
     historyPositioningRef,
+    onUserScrollBeginRef: ref(undefined),
     readingOlderRef,
     inlineEditorCountRef,
     setInlineEditorCount: vi.fn(),

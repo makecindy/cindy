@@ -36,6 +36,7 @@ export interface PluginManagementSnapshot {
   installSource?: true;
   localShares?: true;
   uiCapabilityApproval?: true;
+  composerPetConsent?: true;
   communityPublication?: true;
 }
 export interface PluginManagementReceipt {
