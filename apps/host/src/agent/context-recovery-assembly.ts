@@ -160,14 +160,14 @@ export function createHostContextRecoveryRollover(host: HostRecoveryPorts, runti
         clearUnusedNativeSessionInDrizzle(getDbClient().drizzle, id, clearedAt, sdkId),
       broadcastSessionPatched: (id, patch) => host.publish({ type: 'session_changed', sessionId: id, patch }),
     }, sessionId, expectedClearedAt, expectedSdkSessionId, signal),
-    setPendingHandoff: (sessionId, handoff, expectedGeneration) => {
+    setPendingHandoff: (...args) => {
       runtime.assertCurrent();
-      return host.pendingHandoff.set(sessionId, handoff, expectedGeneration);
+      return host.pendingHandoff.set(...args);
     },
     readPendingHandoffGeneration: sessionId => host.pendingHandoff.readGeneration(sessionId),
     hasPendingUnconsumedHandoff: async sessionId => Boolean(await findPendingAgentHandoff(sessionId)),
-    onRebuilt: sessionId => {
-      contextRecoveryRebuilt(callbacks, sessionId);
+    onRebuilt: (sessionId, source) => {
+      contextRecoveryRebuilt(callbacks, sessionId, source);
       runtime.noteRebuilt(sessionId);
     },
     getRecoveryAbortSignal: (sessionId, claim) => contextRecoveryAbortSignal(callbacks, sessionId, claim),

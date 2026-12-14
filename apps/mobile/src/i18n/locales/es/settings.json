@@ -54,6 +54,8 @@
     "reset": "Restablecer valor predeterminado"
   },
   "appearance": {
+    "chatSnow": "Nieve en los chats",
+    "chatSnowSaveFailed": "No se pudo guardar el ajuste de nieve. Inténtalo de nuevo.",
     "title": "Apariencia",
     "modeLabel": "Modo de apariencia",
     "options": {

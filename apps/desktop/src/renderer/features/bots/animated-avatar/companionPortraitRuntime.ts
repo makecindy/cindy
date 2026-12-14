@@ -43,9 +43,18 @@ export function sameCompanionActivity(
   );
 }
 
+const ACTIVE_PORTRAIT_FPS = 20;
+const IDLE_PORTRAIT_FPS = 10;
+
 export function acquireCompanionPortraitHub(sdk: CompanionPortraitSdk, ownerKey: string): CindyAvatarHub {
   const lease = hubLeases.get(ownerKey);
-  const hub = lease?.hub ?? sdk.createCindyAvatarHub({ parallax: false, pauseWhenHidden: true });
+  const hub = lease?.hub ?? sdk.createCindyAvatarHub({
+    parallax: false,
+    pauseWhenHidden: true,
+    pauseIdleWhenUnfocused: true,
+    fps: ACTIVE_PORTRAIT_FPS,
+    idleFps: IDLE_PORTRAIT_FPS,
+  });
   hubLeases = new Map(hubLeases).set(ownerKey, { hub, holders: (lease?.holders ?? 0) + 1 });
   return hub;
 }

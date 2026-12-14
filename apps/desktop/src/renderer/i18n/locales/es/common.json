@@ -6692,6 +6692,9 @@
     "collaboration": {
       "loading": "Cargando configuración de colaboración…",
       "title": "Colaboración",
+      "remoteWorkerModel": "Modelo predeterminado para Workers remotos",
+      "remoteWorkerModelHint": "Los Workers que se envían desde este equipo a otros usan este modelo y intensidad de razonamiento por defecto, incluso si la IA asigna el trabajo. El equipo que lo ejecuta elige el proveedor.",
+      "remoteWorkerModelUnavailable": "El equipo elegido no admite el modelo o intensidad de razonamiento predeterminado. Elige otra opción.",
       "workerSoftLimit": "Umbral de advertencia de Workers",
       "workerSoftLimitHint": "Muestra una advertencia cuando el número de Workers alcanza este umbral.",
       "workerHardLimit": "Límite máximo de Workers",
@@ -15264,7 +15267,8 @@
       "useAvatar": "Usar este retrato",
       "liveAvatars": "Avatares en vivo",
       "liveBlackCat": "Gato negro minimalista",
-      "liveBlackCatHint": "Reacciona en vivo a los estados de la conversación"
+      "liveBlackCatHint": "Reacciona en vivo a los estados de la conversación",
+      "remoteCreateUnsupported": "{{device}} necesita una versión más reciente de Cindy para crear amigos de forma remota."
     },
     "import": {
       "title": "Importar un amigo",
@@ -15492,7 +15496,16 @@
         "offline": "No se puede conectar con la nube. Inténtalo más tarde",
         "stillClearing": "Todavía se está borrando lo guardado en la nube. Vuelve a activar la sincronización cuando termine",
         "failed": "No se pudo cambiar la sincronización en la nube de {{name}}. Inténtalo más tarde"
-      }
+      },
+      "requestRemoteControl": "Solicitar control remoto",
+      "requestRemoteControlPurpose": "Conectar con el amigo {{name}} desde otro equipo",
+      "requestRemoteControlPending": "Solicitud enviada a «{{device}}». Esperando aprobación en ese equipo…",
+      "requestRemoteControlEnabled": "El control remoto se activó en «{{device}}». Reconectando…",
+      "requestRemoteControlDeclined": "La solicitud de control remoto fue rechazada en «{{device}}».",
+      "requestRemoteControlExpired": "El aviso de aprobación en «{{device}}» caducó.",
+      "requestRemoteControlBusy": "«{{device}}» está atendiendo otra solicitud o recibió una hace poco. Vuelve a intentarlo en unos momentos.",
+      "requestRemoteControlNoResponse": "«{{device}}» no respondió. Puede estar inaccesible o usar una versión anterior de Cindy.",
+      "requestRemoteControlUnavailable": "No se pudo contactar con «{{device}}». Comprueba que esté en línea."
     },
     "market": {
       "heading": "Descubrir amigos",
@@ -16011,6 +16024,42 @@
       "metaSource": "Origen",
       "metaWorkspace": "Espacio",
       "metaGoal": "Objetivo"
+    },
+    "configSync": {
+      "title": "Copiar configuración de «{{name}}»",
+      "description": "Copia personalidad, perfil, Skills propios y preferencias de capacidades a otro equipo sin mover el equipo principal.",
+      "syncToComputer": "Copiar configuración a otro equipo…",
+      "copyToThisComputer": "Copiar configuración a este equipo…",
+      "copyHereShort": "Copiar configuración aquí",
+      "settingsLocalRow": "Copiar configuración a otro equipo",
+      "settingsRemoteRow": "Copiar configuración a este equipo",
+      "targetComputer": "Equipo de destino",
+      "noTargetComputer": "No hay otro equipo en línea con el control remoto activado.",
+      "modeLabel": "Destino",
+      "modeCreate": "Nuevo amigo independiente",
+      "modeUpdate": "Actualizar amigo existente",
+      "newBuddyName": "Nombre del nuevo amigo",
+      "targetBuddy": "Amigo existente",
+      "confirmOverwrite": "Sobrescribir descripción, personalidad, avatar, Skills propios y preferencias de capacidades de «{{name}}». El historial, la memoria, los archivos, el modelo, los permisos y los canales no cambian.",
+      "scopeIncluded": "Se copia: personalidad, descripción, contexto de usuario, avatar, Skills propios y preferencias de capacidades.",
+      "scopeExcluded": "No se copia: historial de chat, memoria, archivos del espacio de trabajo, canales IM, credenciales ni secretos. El modelo y los permisos siguen los valores predeterminados del destino.",
+      "submitCreate": "Copiar como nuevo amigo",
+      "submitUpdate": "Sobrescribir configuración",
+      "created": "Configuración copiada al nuevo amigo «{{name}}» en {{device}}.",
+      "updated": "Configuración de «{{name}}» actualizada en {{device}}.",
+      "openBuddy": "Abrir amigo",
+      "missingCapabilitiesNotice": "{{count}} capacidades referenciadas no están instaladas en el equipo de destino ({{items}}).",
+      "partialSkillsNotice": "No se pudieron copiar {{count}} Skills propios.",
+      "errors": {
+        "snapshotMissing": "No hay una instantánea sincronizada en la nube para «{{name}}». Conecta su equipo principal para sincronizar o activa el control remoto.",
+        "remoteUnsupported": "{{device}} necesita una versión más reciente de Cindy para copiar configuraciones.",
+        "remoteOffline": "{{device}} está sin conexión. Conéctalo e inténtalo de nuevo.",
+        "remoteControlOff": "{{device}} no permite el control remoto.",
+        "remoteModelUnavailable": "Configura un modelo predeterminado disponible en {{device}} y vuelve a intentarlo.",
+        "cindyBlocked": "La identidad predeterminada de Cindy no se puede copiar a otros equipos.",
+        "failed": "No se pudo copiar la configuración de «{{name}}» a {{device}}.",
+        "partialRemoteCreate": "Se creó «{{createdName}}» en «{{device}}», pero falló la aplicación de su configuración. Confirma abajo para reintentar la actualización."
+      }
     }
   },
   "common": {
@@ -18635,6 +18684,7 @@
       "retryFailed": "La entrega aún no está disponible. Comprueba que la computadora de origen esté en línea."
     },
     "failedSamplingAttempt": "Esta respuesta no se completó. Su contenido es solo de referencia.",
+    "loadFollowingMessages": "Cargar mensajes posteriores",
     "jumpToBottom": "Saltar al fondo",
     "prevMessageJump": "Ir al prompt anterior: {{preview}}",
     "sessionLoading": "Cargando tarea",
@@ -18936,6 +18986,8 @@
       "gatewayQuotaExhausted": "Se agotó tu saldo de Cindy AI. Agrega fondos para continuar.",
       "viewBalance": "Ver saldo",
       "pluginEngineSignIn": "Iniciar sesión",
+      "pluginLoginRequired": "Debes iniciar sesión en {{pluginName}}. Inicia sesión en los ajustes del complemento y vuelve a intentarlo.",
+      "openPluginSettings": "Abrir los ajustes del complemento",
       "viewBalanceTitle": "Abre Uso y facturación para consultar tu saldo y agregar fondos",
       "credentialSwitchBusy": "Otra tarea de Codex sigue en ejecución, por lo que aún no se puede aplicar el proveedor de esta tarea (el proceso compartido de Codex necesita reiniciarse). Reintenta cuando terminen esas tareas.",
       "accountBoundaryPending": "Cindy aún está cambiando el estado de la cuenta, por lo que esta tarea todavía no puede iniciarse. Espera un momento y presiona Reintentar. Si el problema persiste, reinicia Cindy.",
@@ -27969,6 +28021,7 @@
       "quotaOf": "Cuota: {{name}}",
       "managedBy": "Gestionado por «{{name}}»",
       "detach": "Desvincular",
+      "bindingUnconfirmed": "No se pudo confirmar el enrutamiento inteligente. Comprueba el modelo de esta tarea.",
       "detached": "Desvinculado del enrutamiento inteligente. Se mantiene el modelo actual.",
       "autoTab": "Modelos inteligentes",
       "routeDefault": "Predet. de ruta",

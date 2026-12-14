@@ -8,16 +8,18 @@ import {
   type ModelGroupSessionBindingView,
 } from '../../../desktop/src/shared/modelGroups.js';
 import type { ModelPricingCatalog } from '../../../desktop/src/shared/regionalMoney.js';
-import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import {
   isDeviceLinkInvoke,
   readDeviceLinkModelSelectionOrigin,
   runOutsideDeviceLinkInvokeContext,
 } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
-import { getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { getCurrentDbClientSnapshot, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { getSessionRowSnapshot, getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
+import { isSendToSessionLockHeldByCurrentCall, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { claudeSource, codexSource, subscriptionAccountUsageWindows } from '../../../desktop/src/main/menubar/collect.js';
 import type { MenubarWindowInput } from '../../../desktop/src/main/menubar/snapshot.js';
@@ -36,6 +38,7 @@ import {
 } from '../../../desktop/src/main/model-groups/autoUsageProfile.js';
 import {
   createModelGroupHandlers,
+  type ModelGroupAccountRecovery,
   type ModelGroupHandlersPorts,
 } from '../../../desktop/src/main/model-groups/handlersCore.js';
 import { scopedWindowApplies, type ModelGroupLocalSubscriptionQuota } from '../../../desktop/src/main/model-groups/resolver.js';
@@ -66,7 +69,7 @@ import { createAuxiliaryRouteRefs } from '../../../desktop/src/main/utility-mode
 
 import { quotaWindowsScheduleState } from '../../../desktop/src/main/provider-group/usage.js';
 import { resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
-import { readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
+import { bindSessionSubscriptionAccount, readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
 import { readClaudeSubscriptionUsageSnapshot, readCodexAccountUsageSnapshot } from '../../../desktop/src/main/usageBroadcasterCore.js';
 import { readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.js';
 
@@ -135,7 +138,7 @@ async function readLocalSubscriptionQuota(
   return wholePool ? { ...quota, credits: false } : quota;
 }
 
-export interface HostModelGroupsPorts {
+export interface HostModelGroupsPorts extends ModelGroupAccountRecovery {
   listProviderViews(): Promise<ProviderView[]>;
   listLocalAgents(): readonly string[];
   runningSessions: ModelGroupRuntimePorts['runningSessions'];
@@ -144,7 +147,8 @@ export interface HostModelGroupsPorts {
   readPendingSessionTarget?: ModelGroupHandlersPorts['readPendingSessionTarget'];
   markPendingModelGroupPick?: ModelGroupHandlersPorts['markPendingModelGroupPick'];
   onBindingChanged?(sessionId: string): void;
-  isProfileHeld?(): boolean;
+  isProfileHeld(): boolean;
+  profileHoldGeneration(): number;
 }
 
 function parseCreatedAtMs(value: unknown): number | null {
@@ -284,11 +288,30 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
 
   const handlers = createModelGroupHandlers({
     runtime: () => runtime,
-    isProfileHeld: () => ports.isProfileHeld?.() === true,
+    isProfileHeld: () => ports.isProfileHeld(),
     isDeviceLink: () => isDeviceLinkInvoke(),
     deviceLinkOrigin: () => readDeviceLinkModelSelectionOrigin(),
+    withSelectionLock: (sessionId, work) => {
+      const owner = activeOwnerScopeKey();
+      const db = getCurrentDbClientSnapshot();
+      const generation = ports.profileHoldGeneration();
+      const assertCurrent = () => {
+        if (!db || db !== getCurrentDbClientSnapshot() || owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()
+          || ports.isProfileHeld() || generation !== ports.profileHoldGeneration() || !isSendToSessionLockHeldByCurrentCall(sessionId)) {
+          throwIpcError('PRECONDITION_FAILED', 'Host session selection is no longer current');
+        }
+      };
+      return withSendToSessionLock(sessionId, () => {
+        assertCurrent();
+        return work(assertCurrent);
+      });
+    },
     readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
     readTaskAccount: (sessionId, providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
+    hasLiveSession: id => ports.hasLiveSession(id),
+    rebuildForAccountChange: (id, check) => ports.rebuildForAccountChange(id, check),
+    pinLocalSource: (sessionId, { providerId, accountId, ...options }) =>
+      accountId && options.replace ? bindSessionSubscriptionAccount(sessionId, providerId, accountId, options) : false,
     readPendingSessionTarget: (sessionId) => ports.readPendingSessionTarget?.(sessionId) ?? null,
     markPendingModelGroupPick: (sessionId, pickedKey) => ports.markPendingModelGroupPick?.(sessionId, pickedKey),
     routeNotePorts,
@@ -325,7 +348,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
 
   const auxRefs = createAuxiliaryRouteRefs({
     resolveLocalRoute: (request) => runtime.resolver.resolve(request),
-    mayResolve: () => ports.isProfileHeld?.() !== true,
+    mayResolve: () => !ports.isProfileHeld(),
   });
 
   registerModelGroupStartBridge({

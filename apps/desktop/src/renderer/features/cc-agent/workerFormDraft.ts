@@ -1,4 +1,5 @@
 import type { PluginEngineSelection, resolveActivePluginEngine } from '@/lib/pluginEngineSelection';
+import type { OrcaRemoteWorkerDefault } from '@cindy/maker-shared/orca-team';
 import type { Effort } from '@/lib/userPreferences.types';
 import {
   DEFAULT_WORKER_CREATION_PREFS,
@@ -134,6 +135,13 @@ export function createWorkerDraft(carrySourceContext: boolean): WorkerDraftValue
     modelSelectionChosen: false,
     restoredModelSelection: false,
   };
+}
+
+export function remoteWorkerModelDraft(choice: OrcaRemoteWorkerDefault): Partial<WorkerDraftValues> {
+  const route = choice.agent === 'acp'
+    ? { ...choice, agentDeviceId: null }
+    : { ...choice, agentDeviceId: null, providerId: null, effort: choice.effort ?? '', fast: false };
+  return { ...workerDraftFromSavedModel(route), modelSelectionChosen: false, restoredModelSelection: true };
 }
 
 export function workerDraftFromSavedModel(selection: WorkerSavedModelRoute): Partial<WorkerDraftValues> {
