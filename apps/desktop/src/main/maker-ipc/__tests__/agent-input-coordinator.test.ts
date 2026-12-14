@@ -26407,4 +26407,28 @@ describe('AgentInputCoordinator manual queue merge', () => {
     expect(h.coordinator.getProjection(sid).pendingQueue).toEqual(before);
     h.coordinator.clearSession(sid);
   });
+
+  it('does not retain states on read-only probes and evicts idle closed sessions past the LRU cap', () => {
+    const h = createHarness();
+    const internalStates = (h.coordinator as unknown as { states: Map<string, unknown> }).states;
+    for (let i = 0; i < 30; i += 1) {
+      h.coordinator.getProjection(`probe-${i}`);
+      expect(h.coordinator.getClearBoundaryMs(`probe-${i}`)).toBeNull();
+      expect(h.coordinator.isGenerationCurrent(`probe-${i}`, 0)).toBe(true);
+    }
+    expect(internalStates.size).toBe(0);
+
+    h.setRunning(true);
+    h.coordinator.enqueue('busy-closed', makeItem('q1', 'keep me'));
+    h.coordinator.onSessionClosed('busy-closed');
+
+    for (let i = 0; i < 270; i += 1) {
+      h.coordinator.onSessionClosed(`idle-closed-${i}`);
+    }
+    expect(internalStates.has('busy-closed')).toBe(true);
+    expect(internalStates.has('idle-closed-269')).toBe(true);
+    expect(internalStates.has('idle-closed-0')).toBe(false);
+    expect(internalStates.size).toBeLessThanOrEqual(257);
+    h.coordinator.clearSession('busy-closed');
+  });
 });
