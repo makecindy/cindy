@@ -18439,6 +18439,7 @@
       "retryFailed": "Übertragung weiterhin nicht möglich. Prüfe, ob der Quellcomputer online ist."
     },
     "failedSamplingAttempt": "Diese Antwort wurde nicht abgeschlossen. Ihr Inhalt dient nur als Referenz.",
+    "loadFollowingMessages": "Nachfolgende Nachrichten laden",
     "jumpToBottom": "Nach unten springen",
     "prevMessageJump": "Zum vorherigen Prompt springen: {{preview}}",
     "sessionLoading": "Aufgabe wird geladen",

@@ -2,7 +2,12 @@ import { findTextSearchHit, resolveUserDisplayText } from '@cindy/maker-shared/m
 import { isSubagentInternalMessage } from '@cindy/maker-shared/message-render';
 import { markdownPreviewText } from '../../../../shared/markdownPreviewText';
 import { aroundMessagesFor, listMessagesFor } from '@/lib/makerTransport';
-import { mapServerMessages } from '@/lib/makerChatStore';
+import { mapServerMessages, type ChatMessage } from '@/lib/makerChatStore';
+
+export function isSessionHistorySearchMessage(message: ChatMessage, botConversation?: boolean): message is ChatMessage & { role: 'user' | 'assistant' } {
+  return (message.role === 'user' || message.role === 'assistant') && !isSubagentInternalMessage(message)
+    && !(botConversation && message.role === 'assistant' && message.botPrivateReply && !message.systemCardType);
+}
 
 export interface SessionHistoryHit {
   messageId: string;
@@ -72,14 +77,9 @@ export async function* searchSessionHistory(
     const messages = mapServerMessages(candidates);
     for (const message of messages.reverse()) {
       if (
-        isSubagentInternalMessage(message) ||
-        (botConversation &&
-          message.role === 'assistant' &&
-          message.botPrivateReply &&
-          !message.systemCardType) ||
+        !isSessionHistorySearchMessage(message, botConversation) ||
         !message.id ||
-        !message.createdAt ||
-        (message.role !== 'user' && message.role !== 'assistant')
+        !message.createdAt
       )
         continue;
       const text = message.role === 'user'

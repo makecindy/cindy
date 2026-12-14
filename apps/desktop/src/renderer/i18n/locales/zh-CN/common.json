@@ -18378,6 +18378,7 @@
       "retryFailed": "暂时无法交付，请确认生成图片的电脑在线。"
     },
     "failedSamplingAttempt": "此回复未完成，内容仅供参考。",
+    "loadFollowingMessages": "加载后续消息",
     "jumpToBottom": "跳到底部",
     "prevMessageJump": "跳到上一条提问：{{preview}}",
     "sessionLoading": "正在加载任务",

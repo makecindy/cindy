@@ -18474,6 +18474,7 @@
       "retryFailed": "Delivery is still unavailable. Check that the source computer is online."
     },
     "failedSamplingAttempt": "This reply did not complete. Its content is for reference only.",
+    "loadFollowingMessages": "Load following messages",
     "jumpToBottom": "Jump to bottom",
     "prevMessageJump": "Jump to previous prompt: {{preview}}",
     "sessionLoading": "Loading session",

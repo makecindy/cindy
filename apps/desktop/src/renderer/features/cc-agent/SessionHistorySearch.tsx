@@ -135,7 +135,7 @@ export function SessionHistoryResults({
         <button
           type="button"
           key={hit.messageClientId}
-          onClick={() => requestChatTaskFocus(sessionId, hit.messageClientId)}
+          onClick={() => requestChatTaskFocus(sessionId, hit.messageClientId, 'history-search')}
           className="block w-full rounded px-2 py-1.5 text-left text-sm hover:bg-accent focus-visible:bg-accent"
         >
           <span className="block text-xs text-muted-foreground">

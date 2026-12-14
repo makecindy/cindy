@@ -40,8 +40,8 @@ it('opens the selected original message when two different speakers match the sa
   fireEvent.click(screen.getByRole('button', { name: /night needle/ }));
   fireEvent.click(screen.getByRole('button', { name: /morning needle/ }));
   expect(vi.mocked(requestChatTaskFocus).mock.calls).toEqual([
-    ['session', 'u21'],
-    ['session', 'a48'],
+    ['session', 'u21', 'history-search'],
+    ['session', 'a48', 'history-search'],
   ]);
 });
 
@@ -66,5 +66,5 @@ it('excludes forked parent history and can focus a reply exactly at the side-cha
   const result = await view.findByRole('button', { name: /needle at boundary/ });
   expect(view.queryByText('needle from parent')).toBeNull();
   fireEvent.click(result);
-  expect(requestChatTaskFocus).toHaveBeenLastCalledWith('side', 'client-21');
+  expect(requestChatTaskFocus).toHaveBeenLastCalledWith('side', 'client-21', 'history-search');
 });

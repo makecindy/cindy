@@ -18458,6 +18458,7 @@
       "retryFailed": "Gambar sementara belum bisa dikirim. Pastikan komputer yang membuat gambar sedang online."
     },
     "failedSamplingAttempt": "Balasan ini belum selesai. Isinya hanya untuk referensi.",
+    "loadFollowingMessages": "Muat pesan berikutnya",
     "jumpToBottom": "Lompat ke bawah",
     "prevMessageJump": "Lompat ke pertanyaan sebelumnya: {{preview}}",
     "sessionLoading": "Memuat tugas",

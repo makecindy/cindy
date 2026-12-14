@@ -18378,6 +18378,7 @@
       "retryFailed": "暫時無法交付，請確認產生圖片的電腦在線。"
     },
     "failedSamplingAttempt": "此回覆未完成，內容僅供參考。",
+    "loadFollowingMessages": "載入後續訊息",
     "jumpToBottom": "跳到底部",
     "prevMessageJump": "跳到上一則提問：{{preview}}",
     "askUserQuestion": {
