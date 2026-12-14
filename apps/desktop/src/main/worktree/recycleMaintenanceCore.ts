@@ -1280,7 +1280,15 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
           await assertManagedResourcePath(meta, store.getAllPaths());
           await assertWorktreeGitIdentity(meta);
           if (!(await verifyLiveContent())) return defer('git-baseline-changed-before-removal');
-          record.removalDiscardable = assertWritable ? [] : (await discardableWorktreePaths(meta.path)) ?? undefined;
+          if (assertWritable) {
+            const ignored = await discardableWorktreePaths(meta.path, 'ignored');
+            if (!ignored) return defer('ignored-path-limit');
+            record.removalIgnored = ignored;
+            record.removalDiscardable = [];
+          } else {
+            delete record.removalIgnored;
+            record.removalDiscardable = (await discardableWorktreePaths(meta.path)) ?? undefined;
+          }
           record.removingSince = since;
           record.phase = 'removing';
           await save(record);

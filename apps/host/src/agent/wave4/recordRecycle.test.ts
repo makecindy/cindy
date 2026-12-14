@@ -144,24 +144,53 @@ test('session record recycling keeps requests bound to the registered checkout u
     try { assert.equal(await op.reclaim(), true); } finally { state.held = false; }
   });
 
-  await context.test('a file arriving after the removal journal blocks removal and permits a reconciled retry', async () => {
-    const { op, directory, meta } = await checkout('late-file');
+  async function ignoredCheckout(sessionId: string) {
+    const checkoutState = await checkout(sessionId);
+    const { directory } = checkoutState;
+    fs.writeFileSync(path.join(directory, '.gitignore'), 'node_modules/\n*.cache\n');
+    const cache = path.join(directory, 'node_modules', 'demo');
+    fs.mkdirSync(cache, { recursive: true });
+    fs.writeFileSync(path.join(cache, 'index.js'), 'old');
+    fs.writeFileSync(path.join(directory, 'build.cache'), 'old');
+    return checkoutState;
+  }
+
+  await context.test('existing ignored files and dependency directories permit removal', async () => {
+    const { directory, op } = await ignoredCheckout('ignored');
     await op.request();
-    const receipt = (await readRecycleRecord(directory))!;
-    const target = path.join(directory, 'later.txt');
-    const off = subscribeWorktreeRecycleEvents(({ resourceId }) => {
-      if (resourceId !== receipt.id) return;
-      const row = JSON.parse(fs.readFileSync(path.join(profile, 'worktree-recycle', resourceId + '.json'), 'utf8'));
-      if (row.phase === 'removing' && !fs.existsSync(target)) fs.writeFileSync(target, 'later');
-    });
-    try { assert.equal(await op.reclaim(), false); } finally { off(); }
-    assert.equal(fs.readFileSync(target, 'utf8'), 'later');
-    assert.equal(getForRead(meta.sessionId)?.generation, meta.generation);
-    assert.equal((await readRecycleRecord(directory))?.requestedAt, receipt.requestedAt);
-    fs.renameSync(target, path.join(root, 'retained.txt'));
     assert.equal(await op.reclaim(), true);
-    assert.equal(fs.readFileSync(path.join(root, 'retained.txt'), 'utf8'), 'later');
+    assert.equal(fs.existsSync(directory), false);
   });
+
+  for (const scenario of ['late-file', 'ignored-late', 'ignored-overwrite'] as const) {
+    await context.test(`a write after the removal journal survives retries until moved out: ${scenario}`, async () => {
+      const { op, directory, meta } = scenario === 'late-file'
+        ? await checkout(scenario)
+        : await ignoredCheckout(scenario);
+      await op.request();
+      const receipt = (await readRecycleRecord(directory))!;
+      const target = path.join(directory, scenario === 'late-file' ? 'later.txt'
+        : scenario === 'ignored-late' ? 'node_modules/demo/later.txt' : 'build.cache');
+      let wrote = false;
+      const off = subscribeWorktreeRecycleEvents(({ resourceId }) => {
+        if (wrote || resourceId !== receipt.id) return;
+        const row = JSON.parse(fs.readFileSync(path.join(profile, 'worktree-recycle', resourceId + '.json'), 'utf8'));
+        if (row.phase !== 'removing') return;
+        fs.writeFileSync(target, 'later');
+        wrote = true;
+      });
+      try { assert.equal(await op.reclaim(), false); } finally { off(); }
+      assert.equal((await readRecycleRecord(directory))?.reason, 'residual-files-changed');
+      assert.equal(await op.reclaim(), false);
+      assert.equal(fs.readFileSync(target, 'utf8'), 'later');
+      assert.equal(getForRead(meta.sessionId)?.generation, meta.generation);
+      assert.equal((await readRecycleRecord(directory))?.requestedAt, receipt.requestedAt);
+      const retained = path.join(root, scenario + '-retained.txt');
+      fs.renameSync(target, retained);
+      assert.equal(await op.reclaim(), true);
+      assert.equal(fs.readFileSync(retained, 'utf8'), 'later');
+    });
+  }
 
   await context.test('a hold after removal preserves the registration for a retry before registry staging', async child => {
     child.diagnostic('The shared atomic writer still needs a beforePublish guard for holds after it opens the worktrees.json temporary file.');
