@@ -378,9 +378,15 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
     setDiscoveredCodexModels([]);
   });
 
-  async function startLoopbackWsUpstream(onMessage?: (ws: WebSocket, parsed: Record<string, unknown>, count: number) => void) {
+  async function startLoopbackWsUpstream(
+    onMessage?: (ws: WebSocket, parsed: Record<string, unknown>, count: number) => void,
+    allowUpgrade: () => boolean = () => true,
+  ) {
     const server = createServer();
-    const wss = new WebSocketServer({ server });
+    const wss = new WebSocketServer({
+      server,
+      verifyClient: (_info, done) => done(allowUpgrade(), 426),
+    });
     const received: Array<Record<string, unknown>> = [];
     const upstreamSockets = new Set<WebSocket>();
     wss.on('connection', (ws) => {
@@ -415,7 +421,7 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
       await new Promise<void>((resolve) => wss.close(() => resolve()));
       await new Promise<void>((resolve) => server.close(() => resolve()));
     });
-    return { url: `http://127.0.0.1:${port}`, received, upstreamSockets };
+    return { server, url: `http://127.0.0.1:${port}`, received, upstreamSockets };
   }
 
   function createLiveCodexHost(opts: {
@@ -424,6 +430,7 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
     authorizeInbound?: ProxyOptions['authorizeInbound'];
     extraOpenAiProviders?: ReadonlySet<string>;
     onFitRequest?: () => Promise<void>;
+    encryptedRetry?: boolean;
   }) {
     const host = createCodexProxyHost({
       bearerKeyFromHeaders: () => null,
@@ -449,7 +456,7 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
       createXaiProxyAuthInvalidationObserver: () => () => null,
       resolveDesktopOutboundProxy: async () => null,
       outboundFetch: async () => new Response(null),
-      readSilentEncryptedRetrySettings: () => ({ enabled: false }),
+      readSilentEncryptedRetrySettings: () => ({ enabled: opts.encryptedRetry ?? false }),
       recordXaiRateLimitSnapshot: () => {},
       CODEX_IMAGE_GENERATION_ACTOR_HEADER: 'x-cindy-image-generation-actor',
       codexCustomProviderRoutesSignature: () => '',
@@ -698,6 +705,104 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
     'x-openai-subagent': 'collab_spawn',
     'x-codex-parent-thread-id': 'native-root',
   };
+
+  it.each(['account', 'provider'])('evicts a proven child handshake when the %s is replaced', async binding => {
+    let allow = true;
+    const upstream = await startLoopbackWsUpstream(undefined, () => allow);
+    const host = createLiveCodexHost({ upstreamUrl: upstream.url, extraOpenAiProviders: new Set(['second']) });
+    host.setCodexProxyAuthInjection('oauth-bearer');
+    setSessionProvider('native-session', 'openai');
+    host.registerComposed('native-session', 'native-root', 'prompt');
+    const bind = (id: string) => registerSessionSubscriptionAccount('native-session', {
+      id, configDir: '/tmp/native-account', assertCurrent: () => {},
+      readState: async () => ({ authenticated: true }),
+    });
+    cleanups.push(bind('first'));
+    await host.ensureCodexProxyReady();
+    const url = wsUrl(host.getCodexProxyEndpoint());
+    const client = await openClientWs(url, collabHeaders);
+    const closed = once(client, 'close');
+    allow = false;
+    if (binding === 'account') cleanups.push(bind('second'));
+    else setSessionProvider('native-session', 'second');
+    await closed;
+    await expectUpgradeStatus(url, collabHeaders, 426);
+  });
+
+  it.each(['error', 'response.failed'])('recovers a child %s over HTTP without downgrading its parent', async type => {
+    const error = { code: 'invalid_encrypted_content', message: 'Could not verify the input' };
+    const upstream = await startLoopbackWsUpstream((ws, body) => {
+      ws.send(JSON.stringify(Array.isArray(body.input) && body.input.length
+        ? (type === 'error' ? { type, status: 400, error } : { type, response: { error } })
+        : { type: 'response.completed' }));
+    });
+    const received: string[] = [];
+    upstream.server.on('request', async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      received.push(Buffer.concat(chunks).toString('utf8'));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ id: 'resp_retry', output: [] }));
+    });
+    const host = createLiveCodexHost({
+      upstreamUrl: upstream.url, encryptedRetry: true, extraOpenAiProviders: new Set(['native-loopback']),
+    });
+    host.setCodexProxyAuthInjection('oauth-bearer');
+    setSessionProvider('native-session', 'native-loopback');
+    host.registerComposed('native-session', 'native-root', 'prompt');
+    await host.ensureCodexProxyReady();
+    const endpoint = host.getCodexProxyEndpoint();
+    const url = wsUrl(endpoint);
+    const parent = await openClientWs(url, { 'thread-id': 'native-root' });
+    const client = await openClientWs(url, collabHeaders);
+    const request = {
+      model: 'gpt-5.5',
+      input: [
+        { type: 'reasoning', id: 'rs_old', summary: [], encrypted_content: 'old-ciphertext' },
+        { type: 'message', role: 'user', content: 'keep-me' },
+      ],
+    };
+    const outcome = new Promise<string>(resolve => {
+      client.once('message', () => resolve('error delivered'));
+      client.once('close', () => resolve('disconnected'));
+    });
+    client.send(JSON.stringify({ type: 'response.create', ...request }));
+    expect(await outcome).toBe('disconnected');
+    await expectUpgradeStatus(url, collabHeaders, 426);
+    const result = await fetch(endpoint + '/v1/responses', {
+      method: 'POST', headers: { ...collabHeaders, 'content-type': 'application/json' }, body: JSON.stringify(request),
+    });
+    expect(await result.json()).toMatchObject({ id: 'resp_retry' });
+    expect(received).toHaveLength(1);
+    expect(received[0]).not.toContain('old-ciphertext');
+    expect(received[0]).toContain('keep-me');
+    const next = { type: 'response.create', model: request.model, input: [] };
+    expect((await sendAndReceiveJson(parent, next)).type).toBe('response.completed');
+    const sibling = await openClientWs(url, { ...collabHeaders, 'thread-id': 'sibling' });
+    expect((await sendAndReceiveJson(sibling, next)).type).toBe('response.completed');
+  });
+
+  it.each([
+    { encryptedRetry: false, code: 'invalid_encrypted_content' },
+    { encryptedRetry: true, code: 'invalid_api_key' },
+  ])('passes through $code with encryptedRetry=$encryptedRetry and keeps WS available', async ({ encryptedRetry, code }) => {
+    const event = { type: 'error', error: { code } };
+    const upstream = await startLoopbackWsUpstream(ws => ws.send(JSON.stringify(event)));
+    const host = createLiveCodexHost({ upstreamUrl: upstream.url, encryptedRetry });
+    host.setCodexProxyAuthInjection('oauth-bearer');
+    setSessionProvider('native-session', 'openai');
+    host.registerComposed('native-session', 'native-root', 'prompt');
+    await host.ensureCodexProxyReady();
+    const url = wsUrl(host.getCodexProxyEndpoint());
+    const client = await openClientWs(url, collabHeaders);
+    const request = { type: 'response.create', model: 'gpt-5.5', input: [] };
+    expect(await sendAndReceiveJson(client, request)).toEqual(event);
+    const closed = once(client, 'close');
+    client.close();
+    await closed;
+    const retry = await openClientWs(url, collabHeaders);
+    expect(await sendAndReceiveJson(retry, request)).toEqual(event);
+  });
 
   it('keeps full and incremental native collab frames on one socket and observes the child model', async () => {
     const upstream = await startLoopbackWsUpstream();
