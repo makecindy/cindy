@@ -3208,8 +3208,8 @@
       },
       "linuxUpdates": {
         "title": "Instalação e atualizações no Linux",
-        "description": "O Ubuntu utiliza pacotes .deb de sistema. O Arch Linux e o Omarchy utilizam o instalador gerido ao nível do utilizador com o mesmo conteúdo .deb verificado, sem um gestor de pacotes Debian.",
-        "item1": "Ubuntu: utilize sudo apt install ./cindy-<version>-<arch>.deb. Arch/Omarchy: siga o guia de instalação de utilizador em docs/linux.md.",
+        "description": "O Ubuntu utiliza pacotes .deb de sistema. O Arch Linux, o Omarchy e o Fedora utilizam o instalador gerido ao nível do utilizador com o mesmo conteúdo .deb verificado, sem um gestor de pacotes Debian.",
+        "item1": "Ubuntu: utilize sudo apt install ./cindy-<version>-<arch>.deb. Arch/Omarchy/Fedora: siga o guia de instalação de utilizador em docs/linux.md.",
         "item2": "Após escolher Atualizar, as instalações .deb de sistema pedem autorização; as instalações geridas ao nível do utilizador mudam de versão sem palavra-passe de sistema. Outras instalações geridas por pacotes utilizam o respetivo gestor de pacotes.",
         "item3": "O Linux x64 e arm64 suportam o canal Beta. As instalações geridas ao nível do utilizador podem instalar atualizações automaticamente durante a inatividade; as instalações .deb de sistema com autorização sem palavra-passe também podem instalar atualizações durante a inatividade, enquanto as restantes só as aplicam quando optar por reiniciar."
       },
@@ -10622,6 +10622,7 @@
         "uiHost": "Fornecer interfaces e ações do anfitrião no Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "composerPet": "Mostrar um animal acima da caixa de texto. Recebe os movimentos relativos do ponteiro na conversa, a atividade de escrita, a posição do cursor e o estado da tarefa, sem o texto da mensagem.",
           "viewScope": "Mostrar uma página do plugin ({{scope}})",
           "view": "Mostrar uma página {{scope}} com «{{name}}»",
           "resource": "Usar o recurso de {{kind}} «{{name}}»",
