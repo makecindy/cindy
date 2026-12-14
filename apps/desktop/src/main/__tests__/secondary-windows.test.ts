@@ -23,6 +23,7 @@ interface MockSecondaryWindowInstance {
 }
 
 const mocks = vi.hoisted(() => ({
+  retentionV2Enabled: false,
   loadURL: vi.fn(),
   loadFile: vi.fn(),
   installWindowZoomRestoration: vi.fn(),
@@ -71,6 +72,7 @@ vi.mock('electron', () => ({
     emitWebContents = (event: string, ...args: unknown[]) => {
       for (const listener of [...(this.webContentsListeners.get(event) ?? [])]) listener(...args);
     };
+    destroy = () => this.emit('closed');
     hookWindowMessage = vi.fn();
     loadURL = mocks.loadURL;
     loadFile = mocks.loadFile;
@@ -84,6 +86,9 @@ vi.mock('electron', () => ({
   nativeTheme: { shouldUseDarkColors: false },
   screen: {},
   shell: {},
+}));
+vi.mock('../mcp-apps/retentionV2Flag.js', () => ({
+  get mcpAppRetentionV2Enabled() { return mocks.retentionV2Enabled; },
 }));
 vi.mock('../logger.js', () => ({ createLogger: () => ({ info: vi.fn() }) }));
 vi.mock('../app-shortcuts/new-maker-window-shortcut.js', () => ({
@@ -116,6 +121,7 @@ import {
   findSecondaryWindowForGroupChat,
   findSecondaryWindowForSession,
   openSessionInNewWindow,
+  prewarmSecondaryWindow,
   registerSecondaryWindowIpc,
   updateSecondaryWindowVisibleSessions,
 } from '../secondary-windows';
@@ -124,6 +130,7 @@ import {
   configureGpuRenderingPolicy,
   resetActiveGpuRenderingPolicyForTest,
 } from '../gpuRenderingPolicy';
+import { MCP_APP_RETENTION_V2_ARGUMENT } from '../../shared/mcpAppRetentionFlag';
 import { createGpuFallbackArgument } from '../../shared/windowBackdrop';
 import { createVoiceGlobalShortcutSupportedArgument } from '../../shared/voiceInputData';
 import type { BrowserWindow } from 'electron';
@@ -140,6 +147,7 @@ afterEach(() => {
     if (!win.destroyed) win.emit('closed');
   }
   mocks.createdWindows.length = 0;
+  mocks.retentionV2Enabled = false;
   resetActiveGpuRenderingPolicyForTest();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -153,6 +161,26 @@ describe('session window link targets', () => {
     try {
       openSessionInNewWindow('task', null);
       expect(bindForegroundInput).toHaveBeenCalledExactlyOnceWith(mocks.createdWindows[0]);
+    } finally {
+      __resetSecondaryWindowsForTests();
+    }
+  });
+
+  it.each([false, true])('passes retention v2 to regular and prewarmed session preloads (%s)', enabled => {
+    mocks.retentionV2Enabled = enabled;
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173/');
+    try {
+      openSessionInNewWindow('retention-task', null);
+      prewarmSecondaryWindow();
+      expect(mocks.loadURL.mock.calls.map(([url]) => {
+        const query = new URL(url).searchParams;
+        return [query.get('bootSession'), query.get('spare')];
+      })).toEqual([['retention-task', null], [null, '1']]);
+      expect(mocks.browserWindowOptions.map(({ webPreferences }) => {
+        const preferences = webPreferences as { preload: string; additionalArguments: string[] };
+        expect(preferences.preload).toMatch(/(?:^|[/\\])preload\.js$/);
+        return preferences.additionalArguments.filter(arg => arg === MCP_APP_RETENTION_V2_ARGUMENT);
+      })).toEqual(enabled ? [[MCP_APP_RETENTION_V2_ARGUMENT], [MCP_APP_RETENTION_V2_ARGUMENT]] : [[], []]);
     } finally {
       __resetSecondaryWindowsForTests();
     }
