@@ -19271,7 +19271,10 @@
       "oversizeTitle": "Ficheiro demasiado grande para pré-visualizar",
       "oversizeBody": "Este ficheiro tem {{size}}, excedendo o limite de pré-visualização de {{limit}}MB. Abra-o com a aplicação predefinida do sistema.",
       "openInSystem": "Abrir no sistema",
-      "closeHint": "ou clique no fundo para fechar"
+      "closeHint": "ou clique no fundo para fechar",
+      "viewModeAria": "Modo de pré-visualização",
+      "currentFile": "Ficheiro atual",
+      "gitDiff": "Git Diff"
     },
     "remoteFile": {
       "previewFailed": "Não foi possível preparar a pré-visualização Web. Verifique o diretório e a ligação e tente novamente.",

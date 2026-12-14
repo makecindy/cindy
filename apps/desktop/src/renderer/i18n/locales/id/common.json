@@ -19093,7 +19093,10 @@
       "oversizeTitle": "Berkas terlalu besar untuk dipratinjau",
       "oversizeBody": "Berkas ini berukuran {{size}}, melebihi batas pratinjau {{limit}} MB. Buka dengan aplikasi bawaan sistem.",
       "openInSystem": "Buka di aplikasi sistem",
-      "closeHint": "atau klik latar untuk menutup"
+      "closeHint": "atau klik latar untuk menutup",
+      "viewModeAria": "Mode tampilan pratinjau",
+      "currentFile": "File saat ini",
+      "gitDiff": "Git Diff"
     },
     "remoteFile": {
       "previewFailed": "Tidak dapat menyiapkan pratinjau web. Periksa direktori dan koneksi, lalu coba lagi.",

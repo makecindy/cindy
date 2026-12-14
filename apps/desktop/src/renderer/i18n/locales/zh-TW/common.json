@@ -19008,7 +19008,10 @@
       "oversizeTitle": "檔案過大，無法預覽",
       "oversizeBody": "該檔案大小為 {{size}}，超過 {{limit}}MB 預覽上限。請使用系統預設應用程式開啟。",
       "openInSystem": "用系統應用程式開啟",
-      "closeHint": "或點選背景關閉"
+      "closeHint": "或點選背景關閉",
+      "viewModeAria": "預覽檢視模式",
+      "currentFile": "目前檔案",
+      "gitDiff": "Git Diff"
     },
     "remoteFile": {
       "previewFailed": "無法準備網頁預覽，請檢查目錄和連線後重試",

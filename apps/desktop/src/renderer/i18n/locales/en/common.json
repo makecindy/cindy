@@ -19109,7 +19109,10 @@
       "oversizeTitle": "File too large to preview",
       "oversizeBody": "This file is {{size}}, exceeding the {{limit}}MB preview limit. Open it with the system default application.",
       "openInSystem": "Open in system",
-      "closeHint": "or click the backdrop to close"
+      "closeHint": "or click the backdrop to close",
+      "viewModeAria": "Preview view mode",
+      "currentFile": "Current file",
+      "gitDiff": "Git Diff"
     },
     "remoteFile": {
       "previewFailed": "Could not prepare the web preview. Check the directory and connection, then try again.",

@@ -19271,7 +19271,10 @@
       "oversizeTitle": "Arquivo grande demais para visualizar",
       "oversizeBody": "Este arquivo tem {{size}}, excedendo o limite de prévia de {{limit}}MB. Abra-o com o aplicativo padrão do sistema.",
       "openInSystem": "Abrir no sistema",
-      "closeHint": "ou clique fora para fechar"
+      "closeHint": "ou clique fora para fechar",
+      "viewModeAria": "Modo de visualização da prévia",
+      "currentFile": "Arquivo atual",
+      "gitDiff": "Git Diff"
     },
     "remoteFile": {
       "previewFailed": "Não foi possível preparar a prévia web. Verifique o diretório e a conexão e tente novamente.",

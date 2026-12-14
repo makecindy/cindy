@@ -19009,7 +19009,10 @@
       "oversizeTitle": "ファイルが大きすぎてプレビューできません",
       "oversizeBody": "このファイルは {{size}} で、{{limit}}MB のプレビュー上限を超えています。システムの既定アプリで開いてください。",
       "openInSystem": "システムアプリで開く",
-      "closeHint": "または背景をクリックして閉じる"
+      "closeHint": "または背景をクリックして閉じる",
+      "viewModeAria": "プレビューの表示モード",
+      "currentFile": "現在のファイル",
+      "gitDiff": "Git Diff"
     },
     "remoteFile": {
       "previewFailed": "Web プレビューを準備できませんでした。ディレクトリと接続を確認して再試行してください。",

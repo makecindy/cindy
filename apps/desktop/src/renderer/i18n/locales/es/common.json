@@ -19271,7 +19271,10 @@
       "oversizeTitle": "El archivo es demasiado grande para mostrar una vista previa",
       "oversizeBody": "Este archivo ocupa {{size}} y supera el límite de {{limit}}MB para la vista previa. Ábrelo con la aplicación predeterminada del sistema.",
       "openInSystem": "Abrir con el sistema",
-      "closeHint": "o haz clic en el fondo para cerrar"
+      "closeHint": "o haz clic en el fondo para cerrar",
+      "viewModeAria": "Modo de vista previa",
+      "currentFile": "Archivo actual",
+      "gitDiff": "Git Diff"
     },
     "remoteFile": {
       "previewFailed": "No se pudo preparar la vista previa web. Revisa el directorio y la conexión y vuelve a intentarlo.",

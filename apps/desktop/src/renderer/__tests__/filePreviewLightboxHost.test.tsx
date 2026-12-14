@@ -10,6 +10,7 @@ import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContex
 import { TextLightbox } from '@/components/chat/TextLightbox';
 import { FilePreviewLightboxProvider } from '@/components/chat/FilePreviewLightboxHost';
 import { i18n } from '@/i18n';
+import type { FileDiff, ReviewScope } from '@/lib/gitReview.types';
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 import { LOCAL_FILE_ORIGIN } from '@/lib/sessionFileOrigin';
 
@@ -87,6 +88,90 @@ let notifyStore: (() => void) | null = null;
 const readTextFilePreview = vi.fn();
 const chatFetch = vi.fn();
 const readCached = vi.fn();
+const gitFileDiff = vi.fn();
+
+function makeScope(repoRoot: string | null = WORKDIR, disabledReason: ReviewScope['disabledReason'] = null): ReviewScope {
+  return {
+    sessionId: SESSION_ID,
+    workdir: WORKDIR,
+    worktreePath: null,
+    workingDir: WORKDIR,
+    repoRoot,
+    branch: 'main',
+    headOid: 'abc1234',
+    isDetached: false,
+    isUnborn: false,
+    source: 'workingDir',
+    aheadBehind: { ahead: 0, behind: 0, upstream: null, stale: false },
+    disabledReason,
+    disabledMessage: null,
+    resolutionChain: [],
+  };
+}
+
+function makeFileDiff(
+  source: 'unstaged' | 'staged',
+  oldLine: string,
+  newLine: string,
+  path = 'notes.txt',
+): FileDiff {
+  return {
+    id: `${source}:${path}`,
+    source,
+    path,
+    oldPath: null,
+    status: 'modified',
+    kind: 'text',
+    size: 32,
+    additions: 1,
+    deletions: 1,
+    isBinary: false,
+    isSubmodule: false,
+    isTooLarge: false,
+    mode: { old: '100644', new: '100644' },
+    index: { oldOid: '1111111', newOid: '2222222' },
+    rawHeader: `diff --git a/${path} b/${path}`,
+    rawPatch: `--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${oldLine}\n+${newLine}`,
+    hunks: [
+      {
+        index: 0,
+        header: '@@ -1,1 +1,1 @@',
+        oldStart: 1,
+        oldLines: 1,
+        newStart: 1,
+        newLines: 1,
+        section: '',
+        lines: [
+          {
+            index: 0,
+            type: 'delete',
+            content: oldLine,
+            raw: `-${oldLine}`,
+            oldLineNumber: 1,
+            newLineNumber: null,
+            originalLineNumber: 1,
+            selectable: true,
+            noTrailingNewLine: false,
+          },
+          {
+            index: 1,
+            type: 'add',
+            content: newLine,
+            raw: `+${newLine}`,
+            oldLineNumber: null,
+            newLineNumber: 1,
+            originalLineNumber: 1,
+            selectable: true,
+            noTrailingNewLine: false,
+          },
+        ],
+        selectableLines: [0, 1],
+        raw: `-${oldLine}\n+${newLine}`,
+      },
+    ],
+    error: null,
+  };
+}
 
 function Harness({ message, result }: { message?: ChatMessage; result?: string }) {
   return (
@@ -135,11 +220,14 @@ beforeEach(() => {
   });
   readCached.mockReset();
   readCached.mockResolvedValue({ ok: true, kind: 'text', content: 'v1' });
+  gitFileDiff.mockReset();
+  gitFileDiff.mockResolvedValue({ scope: makeScope(), diff: null });
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: {
       readTextFilePreview,
       fileBrowser: { chatFetch, readCached, onTransferProgress: () => () => {} },
+      gitReview: { fileDiff: gitFileDiff },
     },
   });
   const original = makerChatStore.getSnapshot(SESSION_ID);
@@ -375,4 +463,81 @@ it('opens a CSV citation at the requested source line', async () => {
   const tableLabel = i18n.t('ccAgent.workdirBrowse.fileBody.spreadsheet.tableView');
   fireEvent.click(screen.getByRole('radio', { name: tableLabel }));
   expect(screen.getByRole('table')).toBeTruthy();
+});
+
+it('shows Current file / Git Diff toggle for a modified local repo file, switches views, and refreshes diff on change', async () => {
+  const unstagedDiff = makeFileDiff('unstaged', 'before edit', 'after edit');
+  gitFileDiff.mockImplementation(async ({ source }: { source: string }) => ({
+    scope: makeScope(),
+    diff: source === 'unstaged' ? unstagedDiff : null,
+  }));
+
+  render(<Harness message={readMessage} />);
+  fireEvent.click(screen.getByRole('button'));
+  await waitFor(() => expect(screen.getByText('v1')).toBeTruthy());
+
+  const gitDiffTab = await screen.findByRole('radio', { name: i18n.t('chat.textLightbox.gitDiff') });
+  const currentFileTab = screen.getByRole('radio', { name: i18n.t('chat.textLightbox.currentFile') });
+  expect(currentFileTab.getAttribute('aria-checked')).toBe('true');
+  expect(gitFileDiff).toHaveBeenCalledWith({
+    sessionId: SESSION_ID,
+    source: 'unstaged',
+    path: 'notes.txt',
+  });
+  expect(gitFileDiff).toHaveBeenCalledWith({
+    sessionId: SESSION_ID,
+    source: 'staged',
+    path: 'notes.txt',
+  });
+
+  fireEvent.click(gitDiffTab);
+  const diffContainer = document.querySelector('[data-text-lightbox-git-diff="unstaged"]');
+  expect(diffContainer).toBeTruthy();
+  expect(diffContainer?.textContent).toContain('before edit');
+  expect(diffContainer?.textContent).toContain('after edit');
+  expect(screen.queryByRole('radio', { name: i18n.t('rightSidebar.review.source.staged') })).toBeNull();
+
+  fireEvent.click(currentFileTab);
+  expect(document.querySelector('[data-text-lightbox-git-diff]')).toBeNull();
+  expect(screen.getByText('v1')).toBeTruthy();
+
+  fireEvent.click(gitDiffTab);
+  sessionMessages = [editMessage, editResult];
+  act(() => notifyStore?.());
+  await waitFor(() => expect(screen.getByText(i18n.t('chat.filePreview.changed'))).toBeTruthy());
+
+  readTextFilePreview.mockResolvedValue({ success: true, data: 'v2 clean', size: 8 });
+  gitFileDiff.mockResolvedValue({ scope: makeScope(), diff: null });
+  fireEvent.click(screen.getByText(i18n.t('chat.filePreview.changed')));
+  await waitFor(() => expect(screen.getByText('v2 clean')).toBeTruthy());
+  expect(screen.queryByRole('radio', { name: i18n.t('chat.textLightbox.gitDiff') })).toBeNull();
+});
+
+it('switches between Unstaged and Staged diffs when both exist and omits Git Diff on remote previews', async () => {
+  const unstagedDiff = makeFileDiff('unstaged', 'staged line', 'unstaged line');
+  const stagedDiff = makeFileDiff('staged', 'head line', 'staged line');
+  gitFileDiff.mockImplementation(async ({ source }: { source: string }) => ({
+    scope: makeScope(),
+    diff: source === 'unstaged' ? unstagedDiff : stagedDiff,
+  }));
+
+  const localView = render(<Harness message={readMessage} />);
+  fireEvent.click(screen.getByRole('button'));
+  fireEvent.click(await screen.findByRole('radio', { name: i18n.t('chat.textLightbox.gitDiff') }));
+  expect(document.querySelector('[data-text-lightbox-git-diff="unstaged"]')?.textContent).toContain(
+    'unstaged line',
+  );
+
+  fireEvent.click(screen.getByRole('radio', { name: i18n.t('rightSidebar.review.source.staged') }));
+  expect(document.querySelector('[data-text-lightbox-git-diff="staged"]')?.textContent).toContain(
+    'head line',
+  );
+  localView.unmount();
+
+  gitFileDiff.mockClear();
+  render(<RemoteHarness message={readMessage} />);
+  fireEvent.click(screen.getByRole('button'));
+  await waitFor(() => expect(screen.getByText('v1')).toBeTruthy());
+  expect(gitFileDiff).not.toHaveBeenCalled();
+  expect(screen.queryByRole('radio', { name: i18n.t('chat.textLightbox.gitDiff') })).toBeNull();
 });

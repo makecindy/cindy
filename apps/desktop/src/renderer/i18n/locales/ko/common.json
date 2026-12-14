@@ -19009,7 +19009,10 @@
       "oversizeTitle": "파일이 너무 커서 미리 볼 수 없습니다",
       "oversizeBody": "이 파일은 {{size}}이며 {{limit}}MB 미리보기 한도를 초과합니다. 시스템 기본 앱으로 열어주세요.",
       "openInSystem": "시스템 앱으로 열기",
-      "closeHint": "또는 배경을 클릭해 닫기"
+      "closeHint": "또는 배경을 클릭해 닫기",
+      "viewModeAria": "미리 보기 모드",
+      "currentFile": "현재 파일",
+      "gitDiff": "Git Diff"
     },
     "remoteFile": {
       "previewFailed": "웹 미리보기를 준비하지 못했습니다. 디렉터리와 연결을 확인한 후 다시 시도하세요.",

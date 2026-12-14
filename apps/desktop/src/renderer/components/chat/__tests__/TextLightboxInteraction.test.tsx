@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { use, useRef, useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
+import type { FileDiff, ReviewScope } from '@/lib/gitReview.types';
+import { LOCAL_FILE_ORIGIN } from '@/lib/sessionFileOrigin';
+import { ChatSessionFileProvider } from '../ChatSessionFileContext';
 import { TextLightbox } from '../TextLightbox';
 import { AttachmentCollectionContext, AttachmentCollectionPreview } from '../AttachmentCollection';
 
@@ -199,4 +202,259 @@ it('closes its menu before the document on Escape', async () => {
   fireEvent.keyDown(document.body, { key: 'Escape' });
   await act(async () => { await vi.advanceTimersByTimeAsync(250); });
   expect(close).toHaveBeenCalledOnce();
+});
+
+function gitScope(repoRoot: string | null, disabledReason: ReviewScope['disabledReason'] = null): ReviewScope {
+  return {
+    sessionId: 'sess-1',
+    workdir: '/repo',
+    worktreePath: null,
+    workingDir: '/repo',
+    repoRoot,
+    branch: 'main',
+    headOid: 'abc1234',
+    isDetached: false,
+    isUnborn: false,
+    source: 'workingDir',
+    aheadBehind: { ahead: 0, behind: 0, upstream: null, stale: false },
+    disabledReason,
+    disabledMessage: null,
+    resolutionChain: [],
+  };
+}
+
+function sampleDiff(path: string, oldLine: string, newLine: string, source: 'unstaged' | 'staged' = 'unstaged'): FileDiff {
+  return {
+    id: `${source}:${path}`,
+    source,
+    path,
+    oldPath: null,
+    status: 'modified',
+    kind: 'text',
+    size: 24,
+    additions: 1,
+    deletions: 1,
+    isBinary: false,
+    isSubmodule: false,
+    isTooLarge: false,
+    mode: { old: '100644', new: '100644' },
+    index: { oldOid: '1111111', newOid: '2222222' },
+    rawHeader: `diff --git a/${path} b/${path}`,
+    rawPatch: `--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${oldLine}\n+${newLine}`,
+    hunks: [
+      {
+        index: 0,
+        header: '@@ -1,1 +1,1 @@',
+        oldStart: 1,
+        oldLines: 1,
+        newStart: 1,
+        newLines: 1,
+        section: '',
+        lines: [
+          {
+            index: 0,
+            type: 'delete',
+            content: oldLine,
+            raw: `-${oldLine}`,
+            oldLineNumber: 1,
+            newLineNumber: null,
+            originalLineNumber: 1,
+            selectable: true,
+            noTrailingNewLine: false,
+          },
+          {
+            index: 1,
+            type: 'add',
+            content: newLine,
+            raw: `+${newLine}`,
+            oldLineNumber: null,
+            newLineNumber: 1,
+            originalLineNumber: 1,
+            selectable: true,
+            noTrailingNewLine: false,
+          },
+        ],
+        selectableLines: [0, 1],
+        raw: `-${oldLine}\n+${newLine}`,
+      },
+    ],
+    error: null,
+  };
+}
+
+it('omits Git Diff toggle for outside-repo, clean, and non-git files', async () => {
+  const fileDiff = vi.fn(async () => ({ scope: gitScope('/repo'), diff: null }));
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: {
+      readTextFilePreview: vi.fn().mockResolvedValue({ success: true, data: 'hello', size: 5 }),
+      gitReview: { fileDiff },
+    },
+  });
+
+  const outside = render(
+    <ChatSessionFileProvider value={{ sessionId: 'sess-1', workingDir: '/repo', origin: LOCAL_FILE_ORIGIN }}>
+      <TextLightbox filePath="/outside/other.ts" onClose={vi.fn()} />
+    </ChatSessionFileProvider>,
+  );
+  await waitFor(() => expect(screen.getByText('hello')).toBeTruthy());
+  expect(fileDiff).not.toHaveBeenCalled();
+  expect(screen.queryByRole('radio', { name: i18n.t('chat.textLightbox.gitDiff') })).toBeNull();
+  outside.unmount();
+
+  const clean = render(
+    <ChatSessionFileProvider value={{ sessionId: 'sess-1', workingDir: '/repo', origin: LOCAL_FILE_ORIGIN }}>
+      <TextLightbox filePath="/repo/clean.ts" onClose={vi.fn()} />
+    </ChatSessionFileProvider>,
+  );
+  await waitFor(() => expect(fileDiff).toHaveBeenCalledTimes(2));
+  expect(screen.queryByRole('radio', { name: i18n.t('chat.textLightbox.gitDiff') })).toBeNull();
+  clean.unmount();
+
+  fileDiff.mockClear();
+  fileDiff.mockResolvedValue({ scope: gitScope(null, 'non-git'), diff: null });
+  render(
+    <ChatSessionFileProvider value={{ sessionId: 'sess-1', workingDir: '/repo', origin: LOCAL_FILE_ORIGIN }}>
+      <TextLightbox filePath="/repo/plain.ts" onClose={vi.fn()} />
+    </ChatSessionFileProvider>,
+  );
+  await waitFor(() => expect(fileDiff).toHaveBeenCalledTimes(2));
+  expect(screen.queryByRole('radio', { name: i18n.t('chat.textLightbox.gitDiff') })).toBeNull();
+});
+
+it('retries with repoRoot-relative path in a subdirectory workdir and ignores stale probes after switching files', async () => {
+  const stale = Promise.withResolvers<{ scope: ReviewScope; diff: FileDiff | null }>();
+  const subDiff = sampleDiff('apps/desktop/src/app.ts', 'oldVal', 'newVal');
+  const fileDiff = vi.fn(async ({ source, path }: { source: string; path: string }) => {
+    if (path === 'slow.ts') return stale.promise;
+    if (path === 'src/app.ts') return { scope: gitScope('/repo'), diff: null };
+    if (path === 'apps/desktop/src/app.ts' && source === 'unstaged') {
+      return { scope: gitScope('/repo'), diff: subDiff };
+    }
+    return { scope: gitScope('/repo'), diff: null };
+  });
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText },
+  });
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: {
+      readTextFilePreview: vi.fn().mockResolvedValue({ success: true, data: 'newVal', size: 6 }),
+      gitReview: { fileDiff },
+    },
+  });
+
+  const view = render(
+    <ChatSessionFileProvider
+      value={{ sessionId: 'sess-1', workingDir: '/repo/apps/desktop', origin: LOCAL_FILE_ORIGIN }}
+    >
+      <TextLightbox filePath="/repo/apps/desktop/src/app.ts" onClose={vi.fn()} />
+    </ChatSessionFileProvider>,
+  );
+  const diffTab = await screen.findByRole('radio', { name: i18n.t('chat.textLightbox.gitDiff') });
+  fireEvent.click(diffTab);
+  expect(document.querySelector('[data-text-lightbox-git-diff="unstaged"]')?.textContent).toContain('oldVal');
+  expect((screen.getByRole('button', { name: i18n.t('attachmentPreview.find') }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.lightbox.copyContent') }));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith(subDiff.rawPatch));
+  view.unmount();
+
+  fileDiff.mockClear();
+  const raceView = render(
+    <ChatSessionFileProvider value={{ sessionId: 'sess-1', workingDir: '/repo', origin: LOCAL_FILE_ORIGIN }}>
+      <TextLightbox filePath="/repo/slow.ts" onClose={vi.fn()} />
+    </ChatSessionFileProvider>,
+  );
+  await waitFor(() => expect(fileDiff).toHaveBeenCalledWith({ sessionId: 'sess-1', source: 'unstaged', path: 'slow.ts' }));
+
+  raceView.rerender(
+    <ChatSessionFileProvider value={{ sessionId: 'sess-1', workingDir: '/repo', origin: LOCAL_FILE_ORIGIN }}>
+      <TextLightbox filePath="/repo/fast-clean.ts" onClose={vi.fn()} />
+    </ChatSessionFileProvider>,
+  );
+  await waitFor(() => expect(fileDiff).toHaveBeenCalledWith({ sessionId: 'sess-1', source: 'unstaged', path: 'fast-clean.ts' }));
+
+  await act(async () => {
+    stale.resolve({ scope: gitScope('/repo'), diff: sampleDiff('slow.ts', 'staleOld', 'staleNew') });
+  });
+  expect(screen.queryByRole('radio', { name: i18n.t('chat.textLightbox.gitDiff') })).toBeNull();
+});
+
+it('never renders a colliding repo-root diff in a subdirectory workdir and fails closed when filePath is outside scope.repoRoot', async () => {
+  const rootPkgDiff = sampleDiff('package.json', 'rootOld', 'rootNew');
+  const desktopPkgDiff = sampleDiff('apps/desktop/package.json', 'desktopOld', 'desktopNew');
+  const worktreeNotesDiff = sampleDiff('notes.txt', 'worktreeOld', 'worktreeNew');
+
+  let desktopDirty = false;
+  const fileDiff = vi.fn(async ({ source, path }: { source: string; path: string }) => {
+    if (path === 'package.json' && source === 'unstaged') {
+      return { scope: gitScope('/repo'), diff: rootPkgDiff };
+    }
+    if (path === 'apps/desktop/package.json' && source === 'unstaged') {
+      return { scope: gitScope('/repo'), diff: desktopDirty ? desktopPkgDiff : null };
+    }
+    if (path === 'notes.txt' && source === 'unstaged') {
+      return { scope: gitScope('/worktrees/sess-1'), diff: worktreeNotesDiff };
+    }
+    return { scope: gitScope('/repo'), diff: null };
+  });
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: {
+      readTextFilePreview: vi.fn().mockResolvedValue({ success: true, data: '{}', size: 2 }),
+      gitReview: { fileDiff },
+    },
+  });
+
+  const cleanSubdir = render(
+    <ChatSessionFileProvider
+      value={{ sessionId: 'sess-1', workingDir: '/repo/apps/desktop', origin: LOCAL_FILE_ORIGIN }}
+    >
+      <TextLightbox filePath="/repo/apps/desktop/package.json" onClose={vi.fn()} />
+    </ChatSessionFileProvider>,
+  );
+  await waitFor(() =>
+    expect(fileDiff).toHaveBeenCalledWith({
+      sessionId: 'sess-1',
+      source: 'unstaged',
+      path: 'apps/desktop/package.json',
+    }),
+  );
+  expect(screen.queryByRole('radio', { name: i18n.t('chat.textLightbox.gitDiff') })).toBeNull();
+  cleanSubdir.unmount();
+
+  desktopDirty = true;
+  fileDiff.mockClear();
+  const dirtySubdir = render(
+    <ChatSessionFileProvider
+      value={{ sessionId: 'sess-1', workingDir: '/repo/apps/desktop', origin: LOCAL_FILE_ORIGIN }}
+    >
+      <TextLightbox filePath="/repo/apps/desktop/package.json" onClose={vi.fn()} />
+    </ChatSessionFileProvider>,
+  );
+  fireEvent.click(await screen.findByRole('radio', { name: i18n.t('chat.textLightbox.gitDiff') }));
+  const diffText = document.querySelector('[data-text-lightbox-git-diff="unstaged"]')?.textContent ?? '';
+  expect(diffText).toContain('desktopOld');
+  expect(diffText).toContain('desktopNew');
+  expect(diffText).not.toContain('rootOld');
+  dirtySubdir.unmount();
+
+  fileDiff.mockClear();
+  render(
+    <ChatSessionFileProvider
+      value={{ sessionId: 'sess-1', workingDir: '/repo', origin: LOCAL_FILE_ORIGIN }}
+    >
+      <TextLightbox filePath="/repo/notes.txt" onClose={vi.fn()} />
+    </ChatSessionFileProvider>,
+  );
+  await waitFor(() =>
+    expect(fileDiff).toHaveBeenCalledWith({
+      sessionId: 'sess-1',
+      source: 'unstaged',
+      path: 'notes.txt',
+    }),
+  );
+  expect(screen.queryByRole('radio', { name: i18n.t('chat.textLightbox.gitDiff') })).toBeNull();
 });

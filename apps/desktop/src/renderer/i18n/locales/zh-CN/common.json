@@ -19009,7 +19009,10 @@
       "oversizeTitle": "文件过大，无法预览",
       "oversizeBody": "该文件大小为 {{size}}，超过 {{limit}}MB 预览上限。请使用系统默认应用打开。",
       "openInSystem": "用系统应用打开",
-      "closeHint": "或点击背景关闭"
+      "closeHint": "或点击背景关闭",
+      "viewModeAria": "预览视图模式",
+      "currentFile": "当前文件",
+      "gitDiff": "Git Diff"
     },
     "remoteFile": {
       "previewFailed": "无法准备网页预览，请检查目录和连接后重试",

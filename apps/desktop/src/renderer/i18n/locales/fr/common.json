@@ -19271,7 +19271,10 @@
       "oversizeTitle": "Fichier trop volumineux pour l'aperçu",
       "oversizeBody": "Ce fichier fait {{size}}, ce qui dépasse la limite d'aperçu de {{limit}} Mo. Veuillez l'ouvrir avec l'application par défaut du système.",
       "openInSystem": "Ouvrir dans le système",
-      "closeHint": "ou cliquez sur l'arrière-plan pour fermer"
+      "closeHint": "ou cliquez sur l'arrière-plan pour fermer",
+      "viewModeAria": "Mode d’affichage de l’aperçu",
+      "currentFile": "Fichier actuel",
+      "gitDiff": "Git Diff"
     },
     "remoteFile": {
       "previewFailed": "Impossible de préparer l'aperçu web. Vérifiez le répertoire et la connexion, puis réessayez.",

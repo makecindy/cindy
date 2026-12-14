@@ -19074,7 +19074,10 @@
       "oversizeTitle": "Datei zu groß für die Vorschau",
       "oversizeBody": "Diese Datei ist {{size}} groß und überschreitet das Vorschaulimit von {{limit}} MB. Öffne sie mit der Standardanwendung des Systems.",
       "openInSystem": "Im System öffnen",
-      "closeHint": "oder zum Schließen auf den Hintergrund klicken"
+      "closeHint": "oder zum Schließen auf den Hintergrund klicken",
+      "viewModeAria": "Vorschau-Ansichtsmodus",
+      "currentFile": "Aktuelle Datei",
+      "gitDiff": "Git Diff"
     },
     "remoteFile": {
       "previewFailed": "Die Webvorschau konnte nicht vorbereitet werden. Prüfe das Verzeichnis und die Verbindung und versuche es erneut.",

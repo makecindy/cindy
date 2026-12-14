@@ -60,6 +60,9 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { SpreadsheetTable } from '@/features/cc-agent/workdir-browse/SpreadsheetTable';
 import { parseDelimitedPreview } from '@/features/cc-agent/workdir-browse/lib/csvParser';
 import { delimiterForSpreadsheetPath, isCsvPath } from '@/features/cc-agent/workdir-browse/lib/spreadsheetExt';
+import { absoluteToWorkdirRelative } from '@/features/right-sidebar/lib/lastTurnChangedFiles';
+import { PlainUnifiedDiff } from '@/features/right-sidebar/plugins/review/DiffViewer/PlainUnifiedDiff';
+import type { FileDiff, ReviewFileDiffData } from '@/lib/gitReview.types';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
@@ -69,6 +72,7 @@ const FileLightbox = lazy(() =>
 
 interface TextLightboxProps {
   trackPresence?: boolean;
+  sessionId?: string;
   filePath: string;
   fileName?: string;
   initialLine?: number;
@@ -101,7 +105,26 @@ type LoadState =
   | { phase: 'oversize'; size: number; limitMb: number }
   | { phase: 'error'; message: string };
 
-export function TextLightbox(props: TextLightboxProps) {
+interface PreviewGitDiffs {
+  unstaged: FileDiff | null;
+  staged: FileDiff | null;
+}
+
+const EMPTY_GIT_DIFFS: PreviewGitDiffs = { unstaged: null, staged: null };
+
+function displayableGitDiff(diff: FileDiff | null | undefined): FileDiff | null {
+  if (!diff) return null;
+  if (diff.kind === 'text') return diff.hunks.length > 0 ? diff : null;
+  return diff.kind === 'large-text' || diff.kind === 'too-large' ? diff : null;
+}
+
+function settledDiffResult(
+  result: PromiseSettledResult<ReviewFileDiffData>,
+): ReviewFileDiffData | null {
+  return result.status === 'fulfilled' ? result.value : null;
+}
+
+export function TextLightbox({ sessionId, ...props }: TextLightboxProps) {
   const items = useOpeningCollection(props.filePath);
   useLightboxLayerPresence(!items && props.trackPresence !== false);
   if (items)
@@ -119,7 +142,7 @@ export function TextLightbox(props: TextLightboxProps) {
     kind === 'markdown' ||
     kind === 'html' ||
     /\.(mmd|mermaid)$/i.test(props.filePath) ? (
-    <TextDocumentLightbox {...props} />
+    <TextDocumentLightbox sessionId={sessionId} {...props} />
   ) : (
     <Suspense
       fallback={<LoadingPreview name={props.fileName ?? basename(props.filePath)} onClose={props.onClose} />}
@@ -129,14 +152,35 @@ export function TextLightbox(props: TextLightboxProps) {
   );
 }
 
-function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onClose, changedBadge, refreshToken = 0, onRefreshed }: TextLightboxProps) {
+function TextDocumentLightbox({ sessionId, filePath, fileName, initialLine, triggerRef, onClose, changedBadge, refreshToken = 0, onRefreshed }: TextLightboxProps) {
   const { t } = useTranslation();
   const restorePreviewFocus = usePreviewFocusReturn();
   const collection = useContext(ActivePreviewCollection);
   const [isVisible, setIsVisible] = useState(false);
   const [loadState, setLoadState] = useState<LoadState>({ phase: 'loading' });
   const sessionFileCtx = useChatSessionFile();
+  const activeSessionId = sessionId ?? sessionFileCtx.sessionId;
   const remoteOrigin = isRemoteFileOrigin(sessionFileCtx.origin) ? sessionFileCtx.origin : null;
+  const relativeGitPath = useMemo(
+    () => (remoteOrigin ? null : absoluteToWorkdirRelative(filePath, sessionFileCtx.workingDir) || null),
+    [filePath, remoteOrigin, sessionFileCtx.workingDir],
+  );
+  const [gitDiffs, setGitDiffs] = useState<PreviewGitDiffs>(EMPTY_GIT_DIFFS);
+  const [previewMode, setPreviewMode] = useState<'file' | 'diff'>('file');
+  const [diffSource, setDiffSource] = useState<'unstaged' | 'staged'>('unstaged');
+  const hasUnstagedDiff = gitDiffs.unstaged !== null;
+  const hasStagedDiff = gitDiffs.staged !== null;
+  const hasGitDiff = hasUnstagedDiff || hasStagedDiff;
+  const activeDiffSource: 'unstaged' | 'staged' =
+    diffSource === 'staged'
+      ? hasStagedDiff
+        ? 'staged'
+        : 'unstaged'
+      : hasUnstagedDiff
+        ? 'unstaged'
+        : 'staged';
+  const activeDiff = activeDiffSource === 'staged' ? gitDiffs.staged : gitDiffs.unstaged;
+  const showingDiff = hasGitDiff && previewMode === 'diff' && activeDiff !== null;
   const previewRemoteMediaOrigin = useMemo(
     () => (remoteOrigin ? toRemoteMediaOrigin(sessionFileCtx.origin, sessionFileCtx.workingDir) : undefined),
     [remoteOrigin, sessionFileCtx.origin, sessionFileCtx.workingDir],
@@ -243,7 +287,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   const isCovered = useCallback(() => !overlayRef.current || isLightboxCovered(overlayRef.current) ||
     overlayRef.current.contains(document.fullscreenElement), []);
   useAppShortcut('find-in-page', (event) => {
-    if (event.defaultPrevented || event.keyCode === 229 || isCovered() ||
+    if (event.defaultPrevented || event.keyCode === 229 || isCovered() || showingDiff ||
         (renderable.kind === 'markdown' && !showSource)) return false;
     setShowSource(true);
     setSearch(true);
@@ -393,6 +437,63 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
     };
   }, [filePath, remoteOrigin, sessionFileCtx.workingDir, t, retry, refreshToken]);
 
+  useEffect(() => {
+    setPreviewMode('file');
+    setDiffSource('unstaged');
+    setGitDiffs(EMPTY_GIT_DIFFS);
+  }, [filePath]);
+
+  useEffect(() => {
+    const readFileDiff = window.electronAPI?.gitReview?.fileDiff;
+    if (!activeSessionId || remoteOrigin || !relativeGitPath || typeof readFileDiff !== 'function') {
+      setGitDiffs(EMPTY_GIT_DIFFS);
+      setPreviewMode('file');
+      return;
+    }
+    let cancelled = false;
+    const probePath = async (targetPath: string) => {
+      const [unstagedRes, stagedRes] = await Promise.allSettled([
+        readFileDiff({ sessionId: activeSessionId, source: 'unstaged', path: targetPath }),
+        readFileDiff({ sessionId: activeSessionId, source: 'staged', path: targetPath }),
+      ]);
+      const unstagedData = settledDiffResult(unstagedRes);
+      const stagedData = settledDiffResult(stagedRes);
+      return {
+        scope: unstagedData?.scope ?? stagedData?.scope ?? null,
+        unstaged: displayableGitDiff(unstagedData?.diff),
+        staged: displayableGitDiff(stagedData?.diff),
+      };
+    };
+    const resolveRepoRelative = (scope: ReviewFileDiffData['scope'] | null) =>
+      scope && !scope.disabledReason && scope.repoRoot
+        ? absoluteToWorkdirRelative(filePath, scope.repoRoot) || null
+        : null;
+    void (async () => {
+      let result = await probePath(relativeGitPath);
+      if (cancelled) return;
+      const repoRelativePath = resolveRepoRelative(result.scope);
+      if (!repoRelativePath) {
+        setGitDiffs(EMPTY_GIT_DIFFS);
+        setPreviewMode('file');
+        return;
+      }
+      if (repoRelativePath !== relativeGitPath) {
+        result = await probePath(repoRelativePath);
+        if (cancelled) return;
+        if (resolveRepoRelative(result.scope) !== repoRelativePath) {
+          setGitDiffs(EMPTY_GIT_DIFFS);
+          setPreviewMode('file');
+          return;
+        }
+      }
+      setGitDiffs({ unstaged: result.unstaged, staged: result.staged });
+      if (!result.unstaged && !result.staged) setPreviewMode('file');
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSessionId, filePath, relativeGitPath, remoteOrigin, refreshToken, retry]);
+
 
   useEffect(() => {
     if (loadState.phase !== 'ready' || targetLine === null || showingCsvTable) return;
@@ -440,9 +541,14 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   }
 
   async function copyContent() {
-    if (loadState.phase !== 'ready') return;
+    const text = showingDiff
+      ? (activeDiff?.rawPatch ?? '')
+      : loadState.phase === 'ready'
+        ? loadState.content
+        : null;
+    if (text === null || (showingDiff && !text)) return;
     try {
-      await navigator.clipboard.writeText(loadState.content);
+      await navigator.clipboard.writeText(text);
       toast.success(t('chat.lightbox.contentCopied'));
     } catch {
       toast.error(t('chat.media.copyFailed'));
@@ -525,7 +631,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       <PreviewScrim onClose={handleClose} zIndex={0} />
       <div
         data-text-lightbox-card
-        data-text-lightbox-search-host={renderable.kind === 'markdown' && !showSource ? '' : undefined}
+        data-text-lightbox-search-host={!showingDiff && renderable.kind === 'markdown' && !showSource ? '' : undefined}
         className={cn(
           'cursor-auto flex flex-col pt-16',
           collection && 'pb-16',
@@ -535,7 +641,13 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       >
         <PreviewHeader
           name={displayName}
-          detail={[displaySize, remoteCopy?.stale ? t('chat.remoteFile.staleBadge') : null]
+          detail={[
+            showingDiff ? t(`rightSidebar.review.source.${activeDiffSource}`) : displaySize,
+            showingDiff && activeDiff?.kind === 'text'
+              ? `+${activeDiff.additions} -${activeDiff.deletions}`
+              : null,
+            !showingDiff && remoteCopy?.stale ? t('chat.remoteFile.staleBadge') : null,
+          ]
             .filter(Boolean)
             .join(' · ')}
           onClose={handleClose}
@@ -551,21 +663,48 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
           actions={
             <>
               {changedBadge}
+              {hasGitDiff ? (
+                <SegmentedControl
+                  density="sm"
+                  value={previewMode}
+                  onValueChange={(next) => {
+                    setPreviewMode(next);
+                    if (next === 'diff') setSearch(false);
+                  }}
+                  aria-label={t('chat.textLightbox.viewModeAria')}
+                  options={[
+                    { value: 'file', label: t('chat.textLightbox.currentFile') },
+                    { value: 'diff', label: t('chat.textLightbox.gitDiff') },
+                  ]}
+                />
+              ) : null}
+              {showingDiff && hasUnstagedDiff && hasStagedDiff ? (
+                <SegmentedControl
+                  density="sm"
+                  value={activeDiffSource}
+                  onValueChange={setDiffSource}
+                  aria-label={t('rightSidebar.review.sourceDropdownAria')}
+                  options={[
+                    { value: 'unstaged', label: t('rightSidebar.review.source.unstaged') },
+                    { value: 'staged', label: t('rightSidebar.review.source.staged') },
+                  ]}
+                />
+              ) : null}
               <PreviewButton
                 label={t('attachmentPreview.find')}
                 onClick={openSearch}
-                disabled={loadState.phase !== 'ready'}
+                disabled={loadState.phase !== 'ready' || showingDiff}
               >
                 <Search className="h-4 w-4" />
               </PreviewButton>
               <PreviewButton
-                label={t('chat.textLightbox.copyAll')}
+                label={t(showingDiff ? 'chat.lightbox.copyContent' : 'chat.textLightbox.copyAll')}
                 onClick={copyContent}
-                disabled={loadState.phase !== 'ready'}
+                disabled={showingDiff ? !activeDiff?.rawPatch : loadState.phase !== 'ready'}
               >
                 <Copy className="h-4 w-4" />
               </PreviewButton>
-                  </>
+            </>
           }
           menu={
             <>
@@ -584,7 +723,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
                   {t('attachmentPreview.rendered')}
                 </DropdownMenuItem>
               ) : null}
-              {renderable.kind === 'markdown' || isCsv ? (
+              {!showingDiff && (renderable.kind === 'markdown' || isCsv) ? (
                 <DropdownMenuItem onClick={() => setShowSource((value) => !value)}>
                   {t(
                     isCsv
@@ -602,11 +741,13 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
                 {t('attachmentPreview.wrap')}
                 {wordWrap ? ' ✓' : ''}
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => setLineNumbers((value) => !value)}>
-                <ListOrdered className="mr-2 h-4 w-4" />
-                {t('attachmentPreview.lineNumbers')}
-                {lineNumbers ? ' ✓' : ''}
-              </DropdownMenuItem>
+              {!showingDiff ? (
+                <DropdownMenuItem onClick={() => setLineNumbers((value) => !value)}>
+                  <ListOrdered className="mr-2 h-4 w-4" />
+                  {t('attachmentPreview.lineNumbers')}
+                  {lineNumbers ? ' ✓' : ''}
+                </DropdownMenuItem>
+              ) : null}
               <DropdownMenuItem onClick={copyPath}>
               {t('chat.lightbox.clickToCopyPath')}
             </DropdownMenuItem>
@@ -618,7 +759,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
           }
         />
 
-        {search ? (
+        {search && !showingDiff ? (
           <div className="absolute right-4 top-[72px] z-page-float">
             <DocSearchBar
               ref={searchInput}
@@ -632,6 +773,19 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
             />
           </div>
         ) : null}
+        {showingDiff && activeDiff ? (
+          <div
+            data-text-lightbox-git-diff={activeDiffSource}
+            className="min-h-0 flex-1 overflow-auto p-4"
+          >
+            <PlainUnifiedDiff
+              diff={activeDiff}
+              wordWrap={wordWrap}
+              onOpenFile={openInSystem}
+            />
+          </div>
+        ) : (
+          <>
         {!contentReady &&
           (showSpinner ? (
             <div
@@ -797,6 +951,8 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
               </div>
             </div>
           )}
+          </>
+        )}
 
         {collection ? <PreviewFooter /> : null}
       </div>
@@ -807,7 +963,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
     <FocusScope onUnmountAutoFocus={restorePreviewFocus} trapped loop asChild>
       {overlay}
     </FocusScope>, document.body);
-  if (/\.(mmd|mermaid)$/i.test(filePath) && loadState.phase === 'ready' && !showSource)
+  if (/\.(mmd|mermaid)$/i.test(filePath) && loadState.phase === 'ready' && !showSource && !showingDiff)
     return <MarkdownMermaidBlock raw={loadState.content} fullscreen fullscreenFallback={documentView} onClose={handleClose} />;
   return documentView;
 }

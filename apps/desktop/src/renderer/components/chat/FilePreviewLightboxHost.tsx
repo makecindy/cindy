@@ -173,6 +173,7 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
         </ChatSessionFileProvider>
       ) : preview ? (
         <TextLightbox
+          sessionId={preview.sessionId}
           filePath={preview.filePath}
           fileName={preview.fileName}
           triggerRef={preview.triggerRef}

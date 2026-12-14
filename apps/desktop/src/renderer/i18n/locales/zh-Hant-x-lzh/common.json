@@ -19000,7 +19000,10 @@
       "oversizeTitle": "卷過大，不能先覽",
       "oversizeBody": "此卷大小為 {{size}}，逾 {{limit}}MB 先覽之限。請以系統預設應用開之。",
       "openInSystem": "以系統應用開",
-      "closeHint": "或點背景以闔"
+      "closeHint": "或點背景以闔",
+      "viewModeAria": "預覽之式",
+      "currentFile": "當前全文",
+      "gitDiff": "Git Diff"
     },
     "remoteFile": {
       "previewFailed": "網頁先覽未能備妥，請察目錄與連線後再試",
