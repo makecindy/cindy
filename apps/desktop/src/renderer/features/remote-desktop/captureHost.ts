@@ -117,6 +117,7 @@ import { nativeCaptureStream } from './nativeCaptureStream';
 import { PortalCaptureStream } from './portalCaptureStream';
 import { nativeAudioStream } from './nativeAudioStream';
 import { liveScreenStream } from './liveScreenStream';
+import { gpuCaptureStream, type GpuCaptureStream } from './gpuCaptureStream';
 
 const DESKTOP_INTERACTIVE_BOOST_MS = 2_000;
 
@@ -202,6 +203,8 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
   let inputChannel: RTCDataChannel | null = null;
   let native: Awaited<ReturnType<typeof nativeCaptureStream>> | null = null;
   let live: Awaited<ReturnType<typeof liveScreenStream>> | null = null;
+  let gpu: GpuCaptureStream | null = null;
+  let fallbackFromGpu: (() => void) | null = null;
   let audio: Awaited<ReturnType<typeof nativeAudioStream>> | null = null;
   let recoverCapture: (() => void) | null = null;
   let restoreDisplayCapture: ((sourceId?: string) => void) | null = null;
@@ -282,6 +285,9 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
     native = null;
     live?.stop();
     live = null;
+    gpu?.stop();
+    gpu = null;
+    fallbackFromGpu = null;
     audio?.stop();
     audio = null;
     recoverCapture = null;
@@ -374,6 +380,10 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
       return;
     }
     if (command.op === 'capture-reset') {
+      if (command.lease === activeLease && command.gpuFallback) {
+        fallbackFromGpu?.();
+        return;
+      }
       if (command.lease === activeLease) {
         if (command.restoreDisplayCapture) {
           restoreDisplayCapture?.(command.sourceId);
@@ -558,6 +568,31 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           if (viewerHidden) result.setPaused(true);
           return result.stream;
         };
+        const gpuStream = async () => {
+          const result = await gpuCaptureStream(
+            () => api.gpuCapture!(lease),
+            () => current === generation,
+          );
+          if (current !== generation) {
+            result.stop();
+            throw new Error('DESKTOP_VIDEO_STOPPED');
+          }
+          gpu = result;
+          return result.stream;
+        };
+        const gpuWithAudio = async () => {
+          const wantsAudio = command.settings?.audio === true && !command.nativeAudio;
+          const audioSource = wantsAudio ? await boundedCapture() : null;
+          try {
+            const video = await gpuStream();
+            for (const track of audioSource?.getAudioTracks() ?? []) video.addTrack(track);
+            audioSource?.getVideoTracks().forEach((track) => track.stop());
+            return video;
+          } catch (error) {
+            audioSource?.getTracks().forEach((track) => track.stop());
+            throw error;
+          }
+        };
         let captured: MediaStream;
         if (command.liveScreen) {
           if (!api.liveScreenFrames) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
@@ -593,7 +628,13 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           }
         } else {
           try {
-            captured = await boundedCapture();
+            captured =
+              command.gpuCapture && api.gpuCapture
+                ? await gpuWithAudio().catch((error: unknown) => {
+                    if (current !== generation) throw error;
+                    return boundedCapture();
+                  })
+                : await boundedCapture();
           } catch (error) {
             if (!command.nativeCapture || current !== generation) throw error;
             captureResetPending = false;
@@ -829,7 +870,12 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         };
         let recovering = false;
         let restoringDisplay = false;
+        let recoverAfterGpu = false;
         recoverCapture = () => {
+          if (gpu && restoringDisplay) {
+            recoverAfterGpu = true;
+            return;
+          }
           if (
             !command.nativeCapture ||
             native ||
@@ -858,6 +904,8 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
               captured.removeTrack?.(track);
               track.stop();
             });
+            gpu?.stop();
+            gpu = null;
             if (video) captured.addTrack?.(video);
           })()
             .catch(() => {
@@ -938,10 +986,52 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             }
           })();
         };
-        captured.getVideoTracks().forEach((track) => {
-          track.onended = () => recoverCapture?.();
-          track.onmute = () => recoverCapture?.();
-        });
+        fallbackFromGpu = () => {
+          if (!gpu || restoringDisplay || recovering || current !== generation) return;
+          restoringDisplay = true;
+          void (async () => {
+            try {
+              const replacement = await boundedCapture(currentSourceId);
+              replacement.getAudioTracks().forEach((track) => track.stop());
+              const video = replacement.getVideoTracks()[0];
+              const videoSender = rtc.getSenders().find((item) => item.track?.kind === 'video');
+              if (current !== generation || !gpu || !video || !videoSender) {
+                replacement.getTracks().forEach((track) => track.stop());
+                return;
+              }
+              video.contentHint = profile.contentHint;
+              await videoSender.replaceTrack(video);
+              if (current !== generation) {
+                video.stop();
+                return;
+              }
+              const previous = gpu;
+              gpu = null;
+              captured.getVideoTracks().forEach((track) => captured.removeTrack?.(track));
+              previous.stop();
+              captured.addTrack?.(video);
+              video.onended = () => recoverCapture?.();
+              video.onmute = () => recoverCapture?.();
+              moving = true;
+              if (viewerHidden) void applyViewerHidden();
+              void applyEncoder?.();
+            } catch {
+            } finally {
+              if (current === generation) {
+                restoringDisplay = false;
+                if (recoverAfterGpu) {
+                  recoverAfterGpu = false;
+                  recoverCapture?.();
+                }
+              }
+            }
+          })();
+        };
+        if (!gpu)
+          captured.getVideoTracks().forEach((track) => {
+            track.onended = () => recoverCapture?.();
+            track.onmute = () => recoverCapture?.();
+          });
         rtc.onconnectionstatechange = () => {
           if (current !== generation) return;
           if (rtc.connectionState === 'failed' || rtc.connectionState === 'closed') {

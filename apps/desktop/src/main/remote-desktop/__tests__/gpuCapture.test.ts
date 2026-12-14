@@ -1,0 +1,116 @@
+import { afterEach, expect, it, vi } from 'vitest';
+
+vi.mock('electron', () => ({ sharedTexture: {} }));
+vi.mock('../windowsHost', () => ({ openWindowsGpuCapture: vi.fn() }));
+
+import { GPU_CAPTURE_FLAG, WindowsGpuCapture, gpuCaptureEnabled } from '../gpuCapture';
+
+afterEach(() => vi.restoreAllMocks());
+const frame = (slot: number) => ({
+  slot,
+  handle: 100 + slot,
+  width: 1920,
+  height: 1080,
+  presentUs: slot,
+});
+function session(frames: Array<ReturnType<typeof frame> | Error | null>) {
+  const queue = [...frames];
+  return {
+    next: vi.fn(async () => {
+      const item = queue.shift();
+      if (item instanceof Error) throw item;
+      if (item === undefined) await new Promise((resolve) => setTimeout(resolve, 5));
+      return item ?? null;
+    }),
+    release: vi.fn(),
+    close: vi.fn(),
+  };
+}
+const target = (destroyed = false) => ({ isDestroyed: () => destroyed }) as any;
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+it('is enabled only on Windows with the explicit flag', () => {
+  const platform = vi.spyOn(process, 'platform', 'get');
+  platform.mockReturnValue('win32');
+  expect(gpuCaptureEnabled({ [GPU_CAPTURE_FLAG]: '1' })).toBe(true);
+  expect(gpuCaptureEnabled({})).toBe(false);
+  platform.mockReturnValue('darwin');
+  expect(gpuCaptureEnabled({ [GPU_CAPTURE_FLAG]: '1' })).toBe(false);
+});
+
+it('delivers frames and returns each slot once every reference is released', async () => {
+  const native = session([frame(0), frame(1)]);
+  const releases: Array<() => void> = [];
+  const deliver = vi.fn(async (_target: unknown, _frame: unknown, released: () => void) => {
+    releases.push(released);
+  });
+  const capture = new WindowsGpuCapture({ open: async () => native, deliver });
+  await capture.start(target(), { x: 10, y: 20 }, 2560, vi.fn());
+  await settle();
+  expect(deliver).toHaveBeenCalledTimes(2);
+  expect(native.release).not.toHaveBeenCalled();
+  releases[1]!();
+  releases[1]!();
+  expect(native.release).toHaveBeenCalledTimes(1);
+  expect(native.release).toHaveBeenCalledWith(1);
+  capture.stop();
+  expect(native.close).toHaveBeenCalledTimes(1);
+  expect(capture.active).toBe(false);
+});
+
+it('opens the display under the given physical point with the profile edge', async () => {
+  const open = vi.fn(async () => session([]));
+  const capture = new WindowsGpuCapture({ open, deliver: vi.fn() });
+  await capture.start(target(), { x: 1920, y: 1080 }, 1920, vi.fn());
+  expect(open).toHaveBeenCalledWith({ x: 1920, y: 1080, maxEdge: 1920 });
+  capture.stop();
+});
+
+it('stops and reports a native failure so the host can fall back', async () => {
+  const native = session([frame(0), new Error('DESKTOP_GPU_CAPTURE_UNAVAILABLE:acquire')]);
+  const failed = vi.fn();
+  const capture = new WindowsGpuCapture({
+    open: async () => native,
+    deliver: vi.fn(async () => {}),
+  });
+  await capture.start(target(), { x: 0, y: 0 }, 0, failed);
+  await settle();
+  expect(failed).toHaveBeenCalledTimes(1);
+  expect(native.close).toHaveBeenCalledTimes(1);
+  expect(capture.active).toBe(false);
+});
+
+it('releases the slot when delivery fails', async () => {
+  const native = session([frame(2)]);
+  const failed = vi.fn();
+  const capture = new WindowsGpuCapture({
+    open: async () => native,
+    deliver: vi.fn(async () => {
+      throw new Error('transfer shared texture timed out');
+    }),
+  });
+  await capture.start(target(), { x: 0, y: 0 }, 0, failed);
+  await settle();
+  expect(native.release).toHaveBeenCalledWith(2);
+  expect(failed).toHaveBeenCalledTimes(1);
+});
+
+it('does not report a failure after an intentional stop', async () => {
+  const native = session([]);
+  const failed = vi.fn();
+  const capture = new WindowsGpuCapture({ open: async () => native, deliver: vi.fn() });
+  await capture.start(target(), { x: 0, y: 0 }, 0, failed);
+  capture.stop();
+  await settle();
+  expect(failed).not.toHaveBeenCalled();
+});
+
+it('stops when the capture window is gone', async () => {
+  const native = session([]);
+  const failed = vi.fn();
+  const capture = new WindowsGpuCapture({ open: async () => native, deliver: vi.fn() });
+  await capture.start(target(true), { x: 0, y: 0 }, 0, failed);
+  await settle();
+  expect(failed).toHaveBeenCalledTimes(1);
+  expect(native.close).toHaveBeenCalledTimes(1);
+});

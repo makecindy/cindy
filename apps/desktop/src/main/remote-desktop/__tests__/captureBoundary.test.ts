@@ -379,6 +379,8 @@ vi.mock('../permissions', () => ({
 vi.mock('../windowsHost', () => ({
   readWindowsDesktopSupport: h.windowsSupport,
   configureWindowsDesktopSupport: vi.fn(),
+  openWindowsGpuCapture: vi.fn(),
+  prepareWindowsGpuCapture: vi.fn(),
 }));
 vi.mock('../clipboard', () => ({
   transferDesktopClipboard: vi.fn(),

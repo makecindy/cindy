@@ -1,10 +1,12 @@
 import { FILE_PEER_LOCAL, type FilePeerHostApi, type FilePeerCommand } from '../shared/filePeer';
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, sharedTexture } from 'electron';
 import { RECORDING_AUDIO, type RecordingAudioApi } from '../shared/recordingAudio';
 import { DIRECT_LINK_LOCAL, AGENT_NET_RTC_LOCAL, type DirectLinkHostApi } from '../shared/directLink';
 import type { DirectRuntimeCommand } from '@cindy/device-link';
 import type { AgentNetRtcBridgeCommand } from '@cindy/agent-net/portable';
 import {
+  DESKTOP_GPU_CAPTURE_CANVAS,
+  DESKTOP_GPU_CAPTURE_FRAME,
   DESKTOP_LOCAL,
   type DesktopCaptureApi,
   type DesktopHostCommand,
@@ -32,7 +34,34 @@ const api: DesktopCaptureApi = {
   nativeAudio: (lease) => ipcRenderer.invoke(DESKTOP_LOCAL.NATIVE_AUDIO, lease),
   liveScreenFrames: (lease, keyframe) =>
     ipcRenderer.invoke(DESKTOP_LOCAL.LIVE_SCREEN_FRAMES, lease, keyframe),
+  gpuCapture: (lease) => ipcRenderer.invoke(DESKTOP_LOCAL.GPU_CAPTURE, lease),
 };
+function receiveGpuCaptureFrames(): void {
+  let context: CanvasRenderingContext2D | null = null;
+  let target: HTMLCanvasElement | null = null;
+  sharedTexture.setSharedTextureReceiver(async ({ importedSharedTexture }) => {
+    let frame: VideoFrame | null = null;
+    try {
+      const canvas = document.getElementById(DESKTOP_GPU_CAPTURE_CANVAS);
+      if (!(canvas instanceof HTMLCanvasElement)) return;
+      frame = importedSharedTexture.getVideoFrame();
+      const resized = canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight;
+      if (resized) {
+        canvas.width = frame.displayWidth;
+        canvas.height = frame.displayHeight;
+      }
+      if (canvas !== target || resized || !context) {
+        target = canvas;
+        context = canvas.getContext('2d', { alpha: false, desynchronized: true });
+      }
+      context?.drawImage(frame, 0, 0);
+      canvas.dispatchEvent(new Event(DESKTOP_GPU_CAPTURE_FRAME));
+    } finally {
+      frame?.close();
+      importedSharedTexture.release();
+    }
+  });
+}
 function onFinishTraffic(
   channel: string,
   finish: () => Promise<{ sent: number; received: number; agentNet?: { sent: number; received: number } }>,
@@ -92,4 +121,7 @@ if (location.search === '?mode=recording') {
       ipcRenderer.invoke(FILE_PEER_LOCAL.INVOKE, connection, payload, body),
   };
   contextBridge.exposeInMainWorld('filePeerHost', files);
-} else contextBridge.exposeInMainWorld('desktopCapture', api);
+} else {
+  if (process.platform === 'win32') receiveGpuCaptureFrames();
+  contextBridge.exposeInMainWorld('desktopCapture', api);
+}

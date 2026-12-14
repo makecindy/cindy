@@ -34,8 +34,9 @@ DXGI Desktop Duplication（D3D11，事件驱动）
   → D3D11 VideoProcessor：BGRA 4K → NV12（编码分辨率），GPU 内完成
   → 共享纹理环（NT handle，NV12 带 keyed mutex）
   → main：electron.sharedTexture.importSharedTexture → sendSharedTexture
-  → 采集渲染进程：getVideoFrame() → MediaStreamTrackGenerator
-  → RTCRtpSender.replaceTrack → Chromium 硬件编码（GPU 帧，免 CPU 转换）
+  → 采集窗口 preload：getVideoFrame() → drawImage 到 DOM canvas
+  → 页面：canvas.captureStream() 视频轨
+  → RTCPeerConnection → Chromium 硬件编码（GPU 帧，免 CPU 转换）
 ```
 
 ### 3.1 原生采集模块（`windows-host` 新增 `gpu_capture.rs`）
@@ -43,19 +44,20 @@ DXGI Desktop Duplication（D3D11，事件驱动）
 - 设备：在 Chromium GPU 进程所用的适配器上创建 D3D11 设备。main 通过 `app.getGPUInfo` 取得活动 GPU 的 vendorId/deviceId（有 LUID 时优先用 LUID）传给原生，原生按此枚举并匹配 `IDXGIAdapter`。输出所在适配器与之不同（混合显卡笔记本）时，首版回退到现有路径。
 - 采集：`IDXGIOutput5::DuplicateOutput1`（支持 BGRA，HDR 输出请求 `R16G16B16A16_FLOAT` 再转换）。`AcquireNextFrame` 只在内容变化时返回，天然零赫兹。超时用 1 帧周期，用于检查停止信号。
 - 转换缩放：`ID3D11VideoProcessor` 一次完成 BGRA→NV12 与缩放到 `captureMaxEdge` 档位，输出写入 3～4 张 `D3D11_RESOURCE_MISC_SHARED_NTHANDLE | SHARED_KEYEDMUTEX` 的 NV12 纹理环。
-- 光标：不画进画面，沿用 `windowsCursorFrame` 的光标叠加协议，形状和位置取自 `DXGI_OUTDUPL_FRAME_INFO`。
+- 光标：画进画面。`GetFramePointerShape` 取形状，按单色（AND/XOR）、彩色（alpha）、带掩码彩色三种类型在 GPU 副本上混合，与系统光标一致；只有光标移动时也出新帧，时间戳取 `LastMouseUpdateTime`。
 - 失效处理：`DXGI_ERROR_ACCESS_LOST`（分辨率变化、切换桌面、全屏独占）时重建；连续失败或进入安全桌面时上报，由上层切回 `windows-host` GDI 采集。
-- 接口（napi）：`GpuCapture.open({ displayId, luid, maxEdge, fps }) → { next(): Promise<{ slot, handle?, width, height, timestampUs, dirtyRects }>, release(slot), close() }`。每个纹理的 NT handle 只在首次交付时复制一次，main 侧缓存导入结果。
+- 接口（napi）：`GpuCapture.open({ x, y, maxEdge })` 按物理坐标选输出；`next(timeoutMs) → { slot, handle, width, height, presentUs } | null`，`release(slot)`，`close()`。槽位用尽时只保留最新一帧，等槽位释放后再转换，不报错。
 
 ### 3.2 main 进程
 
-- `gpuCaptureHost.ts`：管理原生会话的生命周期，与现有租约和隐私屏状态绑定。每帧 `importSharedTexture` 一次（同一槽位复用导入对象），再用 `sendSharedTexture` 投递到采集渲染进程。投递完成或超时（API 上限 1000 ms）后通知原生释放槽位。
-- 采集源选择：在现有「解锁态走 Chromium 采集、锁屏/UAC 走 windows-host」的判定之前插入 GPU 路径。能力探测失败自动回退，并记录 `remote-desktop:gpu-capture` 诊断事件（只记结果码，不记画面内容）。
+- `gpuCapture.ts`：管理原生会话的生命周期。每帧 `importSharedTexture`，用 `sendSharedTexture` 投递到采集窗口，所有引用释放后通知原生回收槽位。原生出错、投递失败或窗口销毁时停止，并通知渲染进程回退。
+- 采集源选择：只在解锁态、非接力的 offer 上带 `gpuCapture` 标记；渲染进程经 `remote-desktop:gpu-capture` 请求启动。会话切换（锁屏/UAC）或显示器切换时停止 GPU 采集，发 `capture-reset { gpuFallback }` 换回 Chromium 采集。
 
 ### 3.3 采集渲染进程
 
-- `gpuCaptureStream.ts`：`sharedTexture.setSharedTextureReceiver` 收帧 → `getVideoFrame()` → `MediaStreamTrackGenerator` 的 `writable`（窗口上下文可用；标准 `VideoTrackGenerator` 只在 Worker 中可用）。写入前丢弃积压帧（只保留最新一帧），保证低延迟。
-- `captureHost.ts`：GPU 路径的轨道替代 `getDisplayMedia` 视频轨，音频仍走现有原生音频。`scaleResolutionDownBy` 固定为 1（已在 GPU 缩放），`contentHint` 保持 `motion`，交互期 60 fps 提速逻辑不变。
+- preload：`sharedTexture.setSharedTextureReceiver` 收帧 → `getVideoFrame()` → `drawImage` 到 `#cindy-gpu-capture` canvas（2D、`desynchronized`），每帧派发一次事件。实测在 Electron 42 中，把共享纹理 `VideoFrame` 从隔离世界传到页面世界，或把隔离世界创建的 `MediaStreamTrackGenerator` 赋给元素，都会让渲染进程崩溃；canvas 路线在隐藏窗口里也能稳定出帧，回环测得 present→解码 p50 约 10～15 ms。
+- `gpuCaptureStream.ts`：创建 canvas，请求 main 启动，1.5 秒内没有首帧即失败，返回 `canvas.captureStream()` 视频轨。
+- `captureHost.ts`：GPU 视频轨替代 `getDisplayMedia` 视频轨；需要声音且不走原生音频时，音频仍取自 `getDisplayMedia`。启动失败当场回退；运行中收到 `gpuFallback` 时用 `replaceTrack` 换回。`scaleResolutionDownBy` 固定为 1（已在 GPU 缩放），`contentHint` 保持 `motion`，交互期 60 fps 提速逻辑不变。
 
 ### 3.4 编码
 
@@ -72,7 +74,8 @@ DXGI Desktop Duplication（D3D11，事件驱动）
 | 受保护内容显示为黑 | 与现状一致 |
 | 多显示器、旋转、DPI 变化 | 复用现有显示器 id 与 `display-metrics-changed` 重建逻辑 |
 | 安全桌面（锁屏/UAC） | 不进入 GPU 路径，继续 `windows-host` |
-| 存量用户升级 | 默认关闭，用远程设置灰度；无数据迁移；协议不变，旧观看端无感 |
+| 存量用户升级 | 默认关闭（首版仅 `XDT_REMOTE_DESKTOP_GPU_CAPTURE=1` 开启，远程灰度开关后续加）；无数据迁移；协议不变，旧观看端无感 |
+| 锁屏后解锁 | 首版回到 Chromium 采集，不重新进入 GPU 路径；后续补 |
 
 ## 5. 验证
 

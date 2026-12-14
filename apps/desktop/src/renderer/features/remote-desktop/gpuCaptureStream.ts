@@ -1,0 +1,49 @@
+import {
+  DESKTOP_GPU_CAPTURE_CANVAS,
+  DESKTOP_GPU_CAPTURE_FRAME,
+} from '../../../shared/remoteDesktop';
+
+export const GPU_CAPTURE_FIRST_FRAME_MS = 1500;
+
+export interface GpuCaptureStream {
+  stream: MediaStream;
+  stop(): void;
+}
+
+export async function gpuCaptureStream(
+  start: () => Promise<boolean>,
+  alive: () => boolean,
+  firstFrameMs = GPU_CAPTURE_FIRST_FRAME_MS,
+): Promise<GpuCaptureStream> {
+  document.getElementById(DESKTOP_GPU_CAPTURE_CANVAS)?.remove();
+  const canvas = document.createElement('canvas');
+  canvas.id = DESKTOP_GPU_CAPTURE_CANVAS;
+  canvas.width = 2;
+  canvas.height = 2;
+  canvas.style.cssText =
+    'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none';
+  document.body.appendChild(canvas);
+  const stream = canvas.captureStream();
+  const stop = () => {
+    stream.getTracks().forEach((track) => track.stop());
+    canvas.remove();
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const drawn = new Promise<void>((resolve, reject) => {
+      canvas.addEventListener(DESKTOP_GPU_CAPTURE_FRAME, () => resolve(), { once: true });
+      timer = setTimeout(() => reject(new Error('DESKTOP_VIDEO_TIMEOUT')), firstFrameMs);
+    });
+    drawn.catch(() => {});
+    if (!(await start())) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+    if (!alive()) throw new Error('DESKTOP_VIDEO_STOPPED');
+    await drawn;
+    if (!alive()) throw new Error('DESKTOP_VIDEO_STOPPED');
+  } catch (error) {
+    stop();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+  return { stream, stop };
+}

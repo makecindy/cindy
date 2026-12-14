@@ -25,6 +25,7 @@ use windows::{
 
 const SLOTS: usize = 4;
 const SLOT_WAIT_MS: u32 = 100;
+const PENDING_POLL_MS: u32 = 2;
 const OUTPUT_COLOR_SPACE_BT709_STUDIO: u32 = (1 << 2) | (1 << 4);
 
 fn failure(stage: &str, error: impl std::fmt::Display) -> napi::Error {
@@ -78,6 +79,164 @@ fn epoch_us() -> f64 {
     (ticks.saturating_sub(116_444_736_000_000_000)) as f64 / 10.0
 }
 
+#[derive(Default)]
+struct Pointer {
+    visible: bool,
+    x: i32,
+    y: i32,
+    kind: u32,
+    width: u32,
+    height: u32,
+    pitch: u32,
+    shape: Vec<u8>,
+}
+
+#[derive(Debug, PartialEq)]
+struct PointerRegion {
+    left: u32,
+    top: u32,
+    width: u32,
+    height: u32,
+    shape_x: u32,
+    shape_y: u32,
+}
+
+const POINTER_MONOCHROME: u32 = 1;
+const POINTER_COLOR: u32 = 2;
+const POINTER_MASKED_COLOR: u32 = 4;
+
+impl Pointer {
+    fn update(
+        &mut self,
+        duplication: &IDXGIOutputDuplication,
+        info: &DXGI_OUTDUPL_FRAME_INFO,
+    ) -> bool {
+        let mut changed = false;
+        if info.LastMouseUpdateTime != 0 {
+            let visible = info.PointerPosition.Visible.as_bool();
+            let (x, y) = (
+                info.PointerPosition.Position.x,
+                info.PointerPosition.Position.y,
+            );
+            changed |= visible != self.visible || (visible && (x, y) != (self.x, self.y));
+            self.visible = visible;
+            if visible {
+                self.x = x;
+                self.y = y;
+            }
+        }
+        if info.PointerShapeBufferSize > 0 {
+            let mut buffer = vec![0u8; info.PointerShapeBufferSize as usize];
+            let mut required = 0;
+            let mut shape = DXGI_OUTDUPL_POINTER_SHAPE_INFO::default();
+            let read = unsafe {
+                duplication.GetFramePointerShape(
+                    buffer.len() as u32,
+                    buffer.as_mut_ptr().cast(),
+                    &mut required,
+                    &mut shape,
+                )
+            };
+            if read.is_ok() {
+                self.kind = shape.Type;
+                self.width = shape.Width;
+                self.height = shape.Height;
+                self.pitch = shape.Pitch;
+                self.shape = buffer;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn shape_height(&self) -> u32 {
+        if self.kind == POINTER_MONOCHROME {
+            self.height / 2
+        } else {
+            self.height
+        }
+    }
+
+    fn region(&self, screen_width: u32, screen_height: u32) -> Option<PointerRegion> {
+        if !self.visible || self.shape.is_empty() || self.width == 0 {
+            return None;
+        }
+        let height = self.shape_height() as i64;
+        let left = (self.x as i64).max(0);
+        let top = (self.y as i64).max(0);
+        let right = (self.x as i64 + self.width as i64).min(screen_width as i64);
+        let bottom = (self.y as i64 + height).min(screen_height as i64);
+        if right <= left || bottom <= top {
+            return None;
+        }
+        Some(PointerRegion {
+            left: left as u32,
+            top: top as u32,
+            width: (right - left) as u32,
+            height: (bottom - top) as u32,
+            shape_x: (left - self.x as i64) as u32,
+            shape_y: (top - self.y as i64) as u32,
+        })
+    }
+
+    fn blend(&self, pixels: &mut [u8], row_pitch: usize, region: &PointerRegion) {
+        let pitch = self.pitch as usize;
+        let mask_offset = self.shape_height() as usize * pitch;
+        for row in 0..region.height as usize {
+            let sy = region.shape_y as usize + row;
+            for column in 0..region.width as usize {
+                let sx = region.shape_x as usize + column;
+                let at = row * row_pitch + column * 4;
+                let Some(dst) = pixels.get_mut(at..at + 3) else {
+                    continue;
+                };
+                match self.kind {
+                    POINTER_MONOCHROME => {
+                        let bit = 0x80u8 >> (sx % 8);
+                        let and = self
+                            .shape
+                            .get(sy * pitch + sx / 8)
+                            .map_or(true, |b| b & bit != 0);
+                        let xor = self
+                            .shape
+                            .get(mask_offset + sy * pitch + sx / 8)
+                            .map_or(false, |b| b & bit != 0);
+                        for channel in dst.iter_mut() {
+                            let kept = if and { *channel } else { 0 };
+                            *channel = if xor { !kept } else { kept };
+                        }
+                    }
+                    POINTER_COLOR | POINTER_MASKED_COLOR => {
+                        let Some(src) =
+                            self.shape.get(sy * pitch + sx * 4..sy * pitch + sx * 4 + 4)
+                        else {
+                            continue;
+                        };
+                        if self.kind == POINTER_MASKED_COLOR {
+                            for (channel, value) in dst.iter_mut().zip(src) {
+                                *channel = if src[3] == 0 {
+                                    *value
+                                } else {
+                                    *channel ^ value
+                                };
+                            }
+                        } else {
+                            let alpha = src[3] as u32;
+                            for (channel, value) in dst.iter_mut().zip(src) {
+                                *channel = ((*value as u32 * alpha
+                                    + *channel as u32 * (255 - alpha)
+                                    + 127)
+                                    / 255) as u8;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
 struct Slot {
     mutex: IDXGIKeyedMutex,
     view: ID3D11VideoProcessorOutputView,
@@ -95,8 +254,14 @@ struct Session {
     input: ID3D11VideoProcessorInputView,
     processor: ID3D11VideoProcessor,
     slots: Vec<Slot>,
-    cursor: usize,
+    slots_source_size: (u32, u32),
+    next_slot: usize,
+    composite: ID3D11Texture2D,
+    pointer: Pointer,
+    pointer_staging: Option<(ID3D11Texture2D, u32, u32)>,
+    draw_pointer: bool,
     primed: bool,
+    pending: Option<(f64, f64)>,
     sample: Option<(ID3D11Texture2D, u32, u32)>,
     clock: Clock,
 }
@@ -149,6 +314,7 @@ pub struct GpuCaptureOptions {
     pub max_edge: u32,
     pub sample_x: Option<u32>,
     pub sample_y: Option<u32>,
+    pub draw_pointer: Option<bool>,
 }
 
 #[napi(object)]
@@ -254,6 +420,25 @@ impl Session {
                 },
             )
             .map_err(|e| failure("source", e))?;
+            let composite = texture(
+                &device,
+                &D3D11_TEXTURE2D_DESC {
+                    Width: source_width,
+                    Height: source_height,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+                    CPUAccessFlags: 0,
+                    MiscFlags: 0,
+                },
+            )
+            .map_err(|e| failure("composite", e))?;
 
             let rate = DXGI_RATIONAL {
                 Numerator: 60,
@@ -277,7 +462,7 @@ impl Session {
             let mut input = None;
             video
                 .CreateVideoProcessorInputView(
-                    &source,
+                    &composite,
                     &enumerator,
                     &D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
                         FourCC: 0,
@@ -427,8 +612,14 @@ impl Session {
                     input,
                     processor,
                     slots,
-                    cursor: 0,
+                    slots_source_size: (source_width, source_height),
+                    next_slot: 0,
+                    composite,
+                    pointer: Pointer::default(),
+                    pointer_staging: None,
+                    draw_pointer: options.draw_pointer.unwrap_or(true),
                     primed: false,
+                    pending: None,
                     sample,
                     clock: Clock::new(),
                 },
@@ -437,22 +628,13 @@ impl Session {
         }
     }
 
-    fn next(
-        &mut self,
-        timeout_ms: u32,
-        busy: &[AtomicBool],
-    ) -> napi::Result<Option<GpuCaptureFrame>> {
-        let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
-        let mut recreated = false;
+    fn acquire(&mut self, wait_ms: u32, recreated: &mut bool) -> napi::Result<bool> {
         loop {
-            let remaining = deadline
-                .saturating_duration_since(Instant::now())
-                .as_millis() as u32;
             if self.duplication.is_none() {
-                if recreated {
+                if *recreated {
                     return Err(failure("duplicate", "lost"));
                 }
-                recreated = true;
+                *recreated = true;
                 self.duplication = Some(
                     duplicate(&self.output, &self.device).map_err(|e| failure("duplicate", e))?,
                 );
@@ -464,9 +646,9 @@ impl Session {
                 .ok_or_else(|| failure("duplicate", "none"))?;
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut resource = None;
-            match unsafe { duplication.AcquireNextFrame(remaining, &mut info, &mut resource) } {
+            match unsafe { duplication.AcquireNextFrame(wait_ms, &mut info, &mut resource) } {
                 Ok(()) => {}
-                Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
+                Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(false),
                 Err(error) if error.code() == DXGI_ERROR_ACCESS_LOST => {
                     self.duplication = None;
                     continue;
@@ -474,14 +656,23 @@ impl Session {
                 Err(error) => return Err(failure("acquire", error)),
             }
             let acquired_us = epoch_us();
-            if info.LastPresentTime == 0 && self.primed {
+            let pointer_changed = self.pointer.update(&duplication, &info);
+            let image = info.LastPresentTime != 0 || !self.primed;
+            if !image && !(pointer_changed && self.draw_pointer) {
                 unsafe {
                     let _ = duplication.ReleaseFrame();
                 }
-                if Instant::now() >= deadline {
-                    return Ok(None);
+                return Ok(false);
+            }
+            if !image {
+                unsafe {
+                    let _ = duplication.ReleaseFrame();
                 }
-                continue;
+                let present_us = self.clock.epoch_of(info.LastMouseUpdateTime);
+                if self.pending.is_none() {
+                    self.pending = Some((present_us, acquired_us));
+                }
+                return Ok(true);
             }
             let copied = resource
                 .ok_or_else(|| failure("acquire", "null"))
@@ -501,76 +692,206 @@ impl Session {
             } else {
                 self.clock.epoch_of(info.LastPresentTime)
             };
-            let Some(index) = (0..SLOTS)
-                .map(|offset| (self.cursor + offset) % SLOTS)
-                .find(|&index| !busy[index].load(Ordering::SeqCst))
-            else {
-                return Err(failure("slots", "exhausted"));
-            };
-            self.cursor = (index + 1) % SLOTS;
-            let slot = &self.slots[index];
-            unsafe {
-                slot.mutex
-                    .AcquireSync(0, SLOT_WAIT_MS)
-                    .map_err(|e| failure("slot-sync", e))?;
-                let stream = D3D11_VIDEO_PROCESSOR_STREAM {
-                    Enable: BOOL(1),
-                    pInputSurface: ManuallyDrop::new(Some(self.input.clone())),
-                    ..Default::default()
-                };
-                let streams = [stream];
-                let blit =
-                    self.video_context
-                        .VideoProcessorBlt(&self.processor, &slot.view, 0, &streams);
-                let [mut stream] = streams;
-                ManuallyDrop::drop(&mut stream.pInputSurface);
-                let _ = slot.mutex.ReleaseSync(0);
-                blit.map_err(|e| failure("convert", e))?;
-            }
-            let sample = self.sample.as_ref().map(|(staging, x, y)| unsafe {
-                self.context.CopySubresourceRegion(
-                    staging,
-                    0,
-                    0,
-                    0,
-                    0,
-                    &self.source,
-                    0,
-                    Some(&D3D11_BOX {
-                        left: *x,
-                        top: *y,
-                        front: 0,
-                        right: x + 1,
-                        bottom: y + 1,
-                        back: 1,
-                    }),
-                );
-                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-                if self
-                    .context
-                    .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-                    .is_err()
-                {
-                    return Vec::new();
-                }
-                let bgra = std::slice::from_raw_parts(mapped.pData as *const u8, 4);
-                let rgb = vec![bgra[2] as u32, bgra[1] as u32, bgra[0] as u32];
-                self.context.Unmap(staging, 0);
-                rgb
-            });
-            unsafe { self.context.Flush() };
-            busy[index].store(true, Ordering::SeqCst);
-            return Ok(Some(GpuCaptureFrame {
-                slot: index as u32,
-                handle: slot.handle.0 as i64,
-                width: 0,
-                height: 0,
-                present_us,
-                acquired_us,
-                ready_us: epoch_us(),
-                sample,
-            }));
+            self.pending = Some((present_us, acquired_us));
+            return Ok(true);
         }
+    }
+
+    fn draw_pointer_shape(&mut self) {
+        let (width, height) = (self.slots_source_size.0, self.slots_source_size.1);
+        let Some(region) = self.pointer.region(width, height) else {
+            return;
+        };
+        let staging = match &self.pointer_staging {
+            Some((texture, w, h)) if *w >= region.width && *h >= region.height => texture.clone(),
+            _ => {
+                let w = region.width.max(64).next_power_of_two();
+                let h = region.height.max(64).next_power_of_two();
+                let Ok(texture) = texture(
+                    &self.device,
+                    &D3D11_TEXTURE2D_DESC {
+                        Width: w,
+                        Height: h,
+                        MipLevels: 1,
+                        ArraySize: 1,
+                        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        SampleDesc: DXGI_SAMPLE_DESC {
+                            Count: 1,
+                            Quality: 0,
+                        },
+                        Usage: D3D11_USAGE_STAGING,
+                        BindFlags: 0,
+                        CPUAccessFlags: (D3D11_CPU_ACCESS_READ.0 | D3D11_CPU_ACCESS_WRITE.0) as u32,
+                        MiscFlags: 0,
+                    },
+                ) else {
+                    return;
+                };
+                self.pointer_staging = Some((texture.clone(), w, h));
+                texture
+            }
+        };
+        unsafe {
+            self.context.CopySubresourceRegion(
+                &staging,
+                0,
+                0,
+                0,
+                0,
+                &self.composite,
+                0,
+                Some(&D3D11_BOX {
+                    left: region.left,
+                    top: region.top,
+                    front: 0,
+                    right: region.left + region.width,
+                    bottom: region.top + region.height,
+                    back: 1,
+                }),
+            );
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            if self
+                .context
+                .Map(&staging, 0, D3D11_MAP_READ_WRITE, 0, Some(&mut mapped))
+                .is_err()
+            {
+                return;
+            }
+            let pixels = std::slice::from_raw_parts_mut(
+                mapped.pData as *mut u8,
+                mapped.RowPitch as usize * region.height as usize,
+            );
+            self.pointer
+                .blend(pixels, mapped.RowPitch as usize, &region);
+            self.context.Unmap(&staging, 0);
+            self.context.CopySubresourceRegion(
+                &self.composite,
+                0,
+                region.left,
+                region.top,
+                0,
+                &staging,
+                0,
+                Some(&D3D11_BOX {
+                    left: 0,
+                    top: 0,
+                    front: 0,
+                    right: region.width,
+                    bottom: region.height,
+                    back: 1,
+                }),
+            );
+        }
+    }
+
+    fn free_slot(&self, busy: &[AtomicBool]) -> Option<usize> {
+        (0..SLOTS)
+            .map(|offset| (self.next_slot + offset) % SLOTS)
+            .find(|&index| !busy[index].load(Ordering::SeqCst))
+    }
+
+    fn next(
+        &mut self,
+        timeout_ms: u32,
+        busy: &[AtomicBool],
+    ) -> napi::Result<Option<GpuCaptureFrame>> {
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
+        let mut recreated = false;
+        loop {
+            if let Some(times) = self.pending {
+                if let Some(index) = self.free_slot(busy) {
+                    self.pending = None;
+                    return self.convert(index, times, busy).map(Some);
+                }
+            }
+            let remaining = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis() as u32;
+            let wait = if self.pending.is_some() {
+                remaining.min(PENDING_POLL_MS)
+            } else {
+                remaining
+            };
+            let acquired = self.acquire(wait, &mut recreated)?;
+            if !acquired && Instant::now() >= deadline {
+                return Ok(None);
+            }
+        }
+    }
+
+    fn convert(
+        &mut self,
+        index: usize,
+        (present_us, acquired_us): (f64, f64),
+        busy: &[AtomicBool],
+    ) -> napi::Result<GpuCaptureFrame> {
+        self.next_slot = (index + 1) % SLOTS;
+        unsafe { self.context.CopyResource(&self.composite, &self.source) };
+        if self.draw_pointer {
+            self.draw_pointer_shape();
+        }
+        let slot = &self.slots[index];
+        unsafe {
+            slot.mutex
+                .AcquireSync(0, SLOT_WAIT_MS)
+                .map_err(|e| failure("slot-sync", e))?;
+            let stream = D3D11_VIDEO_PROCESSOR_STREAM {
+                Enable: BOOL(1),
+                pInputSurface: ManuallyDrop::new(Some(self.input.clone())),
+                ..Default::default()
+            };
+            let streams = [stream];
+            let blit =
+                self.video_context
+                    .VideoProcessorBlt(&self.processor, &slot.view, 0, &streams);
+            let [mut stream] = streams;
+            ManuallyDrop::drop(&mut stream.pInputSurface);
+            let _ = slot.mutex.ReleaseSync(0);
+            blit.map_err(|e| failure("convert", e))?;
+        }
+        let sample = self.sample.as_ref().map(|(staging, x, y)| unsafe {
+            self.context.CopySubresourceRegion(
+                staging,
+                0,
+                0,
+                0,
+                0,
+                &self.source,
+                0,
+                Some(&D3D11_BOX {
+                    left: *x,
+                    top: *y,
+                    front: 0,
+                    right: x + 1,
+                    bottom: y + 1,
+                    back: 1,
+                }),
+            );
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            if self
+                .context
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .is_err()
+            {
+                return Vec::new();
+            }
+            let bgra = std::slice::from_raw_parts(mapped.pData as *const u8, 4);
+            let rgb = vec![bgra[2] as u32, bgra[1] as u32, bgra[0] as u32];
+            self.context.Unmap(staging, 0);
+            rgb
+        });
+        unsafe { self.context.Flush() };
+        busy[index].store(true, Ordering::SeqCst);
+        Ok(GpuCaptureFrame {
+            slot: index as u32,
+            handle: slot.handle.0 as i64,
+            width: 0,
+            height: 0,
+            present_us,
+            acquired_us,
+            ready_us: epoch_us(),
+            sample,
+        })
     }
 }
 
@@ -653,6 +974,79 @@ impl GpuCapture {
 mod tests {
     use super::*;
 
+    fn pointer(kind: u32, width: u32, height: u32, pitch: u32, shape: Vec<u8>) -> Pointer {
+        Pointer {
+            visible: true,
+            x: 0,
+            y: 0,
+            kind,
+            width,
+            height,
+            pitch,
+            shape,
+        }
+    }
+
+    #[test]
+    fn pointer_region_is_clipped_to_the_screen() {
+        let mut arrow = pointer(POINTER_COLOR, 32, 32, 128, vec![0; 128 * 32]);
+        arrow.x = -4;
+        arrow.y = 1900;
+        assert_eq!(
+            arrow.region(1920, 1920),
+            Some(PointerRegion {
+                left: 0,
+                top: 1900,
+                width: 28,
+                height: 20,
+                shape_x: 4,
+                shape_y: 0
+            })
+        );
+        arrow.visible = false;
+        assert_eq!(arrow.region(1920, 1920), None);
+        let mono = pointer(POINTER_MONOCHROME, 8, 16, 1, vec![0; 16]);
+        assert_eq!(mono.region(100, 100).map(|r| r.height), Some(8));
+    }
+
+    #[test]
+    fn pointer_shapes_blend_like_the_system_cursor() {
+        let region = PointerRegion {
+            left: 0,
+            top: 0,
+            width: 2,
+            height: 1,
+            shape_x: 0,
+            shape_y: 0,
+        };
+        let color = pointer(
+            POINTER_COLOR,
+            2,
+            1,
+            8,
+            vec![255, 255, 255, 255, 0, 0, 255, 0],
+        );
+        let mut pixels = vec![10, 20, 30, 255, 10, 20, 30, 255];
+        color.blend(&mut pixels, 8, &region);
+        assert_eq!(pixels, vec![255, 255, 255, 255, 10, 20, 30, 255]);
+
+        let masked = pointer(
+            POINTER_MASKED_COLOR,
+            2,
+            1,
+            8,
+            vec![1, 2, 3, 0, 255, 255, 255, 255],
+        );
+        let mut pixels = vec![10, 20, 30, 255, 10, 20, 30, 255];
+        masked.blend(&mut pixels, 8, &region);
+        assert_eq!(pixels, vec![1, 2, 3, 255, 245, 235, 225, 255]);
+
+        let mono = pointer(POINTER_MONOCHROME, 2, 2, 1, vec![0b0100_0000, 0b1100_0000]);
+        let mut pixels = vec![10, 20, 30, 255, 10, 20, 30, 255];
+        mono.blend(&mut pixels, 8, &region);
+        assert_eq!(pixels, vec![255, 255, 255, 255, 245, 235, 225, 255]);
+    }
+
     #[test]
     fn scaled_size_keeps_aspect_and_even_dimensions() {
         assert_eq!(even_scaled(3840, 2160, 1920), (1920, 1080));
@@ -674,6 +1068,7 @@ mod tests {
             max_edge: 1280,
             sample_x: Some(0),
             sample_y: Some(0),
+            draw_pointer: None,
         };
         let (mut session, info) = Session::open(&options).expect("open");
         assert!(info.width <= 1280 && info.height <= 1280);
@@ -687,5 +1082,33 @@ mod tests {
         assert_eq!(frame.sample.as_ref().map(Vec::len), Some(3));
         assert!(busy[frame.slot as usize].load(Ordering::SeqCst));
         assert!(frame.ready_us >= frame.acquired_us);
+    }
+
+    #[test]
+    fn exhausted_slots_hold_the_latest_image_until_one_is_released() {
+        unsafe {
+            windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+                windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            );
+        }
+        let options = GpuCaptureOptions {
+            x: 0,
+            y: 0,
+            max_edge: 640,
+            sample_x: None,
+            sample_y: None,
+            draw_pointer: None,
+        };
+        let (mut session, _) = Session::open(&options).expect("open");
+        let busy: Vec<AtomicBool> = (0..SLOTS).map(|_| AtomicBool::new(true)).collect();
+        assert!(session.next(200, &busy).expect("next").is_none());
+        assert!(session.pending.is_some());
+        busy[2].store(false, Ordering::SeqCst);
+        let frame = session
+            .next(0, &busy)
+            .expect("next")
+            .expect("pending frame");
+        assert_eq!(frame.slot, 2);
+        assert!(session.pending.is_none());
     }
 }

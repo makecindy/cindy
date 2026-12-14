@@ -1,0 +1,118 @@
+import { sharedTexture, type WebContents } from 'electron';
+import { createLogger } from '../logger';
+import {
+  openWindowsGpuCapture,
+  type WindowsGpuCaptureFrame,
+  type WindowsGpuCaptureSession,
+} from './windowsHost';
+
+const log = createLogger('remote-desktop:gpu-capture');
+const FRAME_WAIT_MS = 100;
+
+export const GPU_CAPTURE_FLAG = 'XDT_REMOTE_DESKTOP_GPU_CAPTURE';
+
+export function gpuCaptureEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return process.platform === 'win32' && env[GPU_CAPTURE_FLAG] === '1';
+}
+
+type GpuCaptureRun = {
+  session: WindowsGpuCaptureSession;
+  target: WebContents;
+  stopped: boolean;
+};
+
+export interface GpuCaptureDependencies {
+  open(options: { x: number; y: number; maxEdge: number }): Promise<WindowsGpuCaptureSession>;
+  deliver(target: WebContents, frame: WindowsGpuCaptureFrame, released: () => void): Promise<void>;
+}
+
+async function deliverSharedTexture(
+  target: WebContents,
+  frame: WindowsGpuCaptureFrame,
+  released: () => void,
+): Promise<void> {
+  const handle = Buffer.alloc(8);
+  handle.writeBigUInt64LE(BigInt(frame.handle));
+  const imported = sharedTexture.importSharedTexture({
+    textureInfo: {
+      pixelFormat: 'nv12',
+      codedSize: { width: frame.width, height: frame.height },
+      timestamp: Math.round(frame.presentUs),
+      handle: { ntHandle: handle },
+    },
+    allReferencesReleased: released,
+  });
+  try {
+    await sharedTexture.sendSharedTexture({
+      frame: target.mainFrame,
+      importedSharedTexture: imported,
+    });
+  } finally {
+    imported.release();
+  }
+}
+
+export class WindowsGpuCapture {
+  private run: GpuCaptureRun | null = null;
+
+  constructor(
+    private readonly dependencies: GpuCaptureDependencies = {
+      open: openWindowsGpuCapture,
+      deliver: deliverSharedTexture,
+    },
+  ) {}
+
+  get active(): boolean {
+    return this.run !== null;
+  }
+
+  async start(
+    target: WebContents,
+    point: { x: number; y: number },
+    maxEdge: number,
+    failed: () => void,
+  ): Promise<void> {
+    this.stop();
+    const session = await this.dependencies.open({ x: point.x, y: point.y, maxEdge });
+    const run: GpuCaptureRun = { session, target, stopped: false };
+    this.run = run;
+    void this.pump(run).catch((error: unknown) => {
+      if (run.stopped) return;
+      log.warn('gpu capture failed', error instanceof Error ? error.message : 'unknown');
+      if (this.run === run) this.stop();
+      failed();
+    });
+  }
+
+  stop(): void {
+    const run = this.run;
+    this.run = null;
+    if (!run) return;
+    run.stopped = true;
+    run.session.close();
+  }
+
+  private async pump(run: GpuCaptureRun): Promise<void> {
+    while (!run.stopped) {
+      if (run.target.isDestroyed()) throw new Error('DESKTOP_VIDEO_STOPPED');
+      const frame = await run.session.next(FRAME_WAIT_MS);
+      if (!frame) continue;
+      if (run.stopped) {
+        run.session.release(frame.slot);
+        continue;
+      }
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        run.session.release(frame.slot);
+      };
+      try {
+        await this.dependencies.deliver(run.target, frame, release);
+      } catch (error) {
+        release();
+        throw error;
+      }
+    }
+  }
+}
