@@ -21507,7 +21507,9 @@
         },
         "wordWrap": "自动换行",
         "openFile": "打开文件",
-        "closeTab": "关闭改动视图"
+        "closeTab": "关闭改动视图",
+        "scopeDriftTitle": "任务最近在另一个文件夹工作",
+        "scopeDriftDesc": "最近的改动不在这里，而在："
       }
     },
     "search": {

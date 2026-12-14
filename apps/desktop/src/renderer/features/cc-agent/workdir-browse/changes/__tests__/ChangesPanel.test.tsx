@@ -227,6 +227,34 @@ describe('ChangesPanel states', () => {
     expect(screen.getByText('ccAgent.workdirBrowse.changes.refreshError')).toBeTruthy();
   });
 
+  it('explains where the task last worked instead of listing another folder', () => {
+    const data = reviewData(STANDARD_DIFFS);
+    data.scope = {
+      ...data.scope,
+      workdir: '/opt/toolbox',
+      repoRoot: '/opt/toolbox',
+      source: 'telemetry',
+    };
+    if (data.status) data.status.scope = data.scope;
+    hooks.gitState.data = data;
+    const { onSelect } = renderPanel({ source: 'staged', path: 'src/staged.ts' });
+    expect(screen.getByText('ccAgent.workdirBrowse.changes.scopeDriftTitle')).toBeTruthy();
+    expect(screen.getByText('ccAgent.workdirBrowse.changes.scopeDriftDesc')).toBeTruthy();
+    expect(screen.getByText('/opt/toolbox').className).toContain('font-mono');
+    expect(screen.queryByRole('tree')).toBeNull();
+    expect(screen.queryByText('ccAgent.workdirBrowse.changes.emptyTitle')).toBeNull();
+    expect(onSelect).toHaveBeenCalledWith(null);
+  });
+
+  it('does not mistake a disabled folder for drift', () => {
+    const data = reviewData({ staged: [], unstaged: [], capped: { staged: null, unstaged: null } });
+    data.scope = { ...data.scope, source: 'telemetry', workdir: '/repo', disabledReason: 'non-git' };
+    hooks.gitState.data = data;
+    renderPanel();
+    expect(screen.queryByText('ccAgent.workdirBrowse.changes.scopeDriftTitle')).toBeNull();
+    expect(screen.getByText('rightSidebar.review.disabled.non-git.title')).toBeTruthy();
+  });
+
   it('reads the session worktree through the shared review hook', () => {
     hooks.gitState.data = reviewData(STANDARD_DIFFS);
     renderPanel(null, 'dev-1');

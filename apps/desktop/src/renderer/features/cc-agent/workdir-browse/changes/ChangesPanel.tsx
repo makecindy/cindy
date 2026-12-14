@@ -20,6 +20,7 @@ import {
   changeStatusLetter,
   changeStatusTone,
   countChangeRows,
+  driftedScopeDir,
   filterChangeRows,
   findChangeRow,
   splitChangePath,
@@ -94,8 +95,12 @@ export function ChangesPanel({ sessionId, deviceId, workdir, selection, onSelect
   const total = countChangeRows(allGroups);
   const listable = data !== null && disabledReason === null && total > 0;
 
+  const driftDir = data ? driftedScopeDir(data.scope) : null;
   const staleSelection =
-    data !== null && !state.loading && selection !== null && findChangeRow(allGroups, selection) === null;
+    data !== null &&
+    !state.loading &&
+    selection !== null &&
+    (driftDir !== null || findChangeRow(allGroups, selection) === null);
   useEffect(() => {
     if (staleSelection) onSelect(null);
   }, [staleSelection, onSelect]);
@@ -207,6 +212,17 @@ export function ChangesPanel({ sessionId, deviceId, workdir, selection, onSelect
         error
       />
     );
+  } else if (driftDir) {
+    body = (
+      <Notice
+        title={t('ccAgent.workdirBrowse.changes.scopeDriftTitle')}
+        desc={t('ccAgent.workdirBrowse.changes.scopeDriftDesc')}
+      >
+        <div className="max-w-full text-center font-mono text-12 leading-relaxed text-sidebar-muted select-text break-all">
+          {driftDir}
+        </div>
+      </Notice>
+    );
   } else if (disabledReason) {
     body = (
       <Notice
@@ -289,11 +305,13 @@ function Notice({
   desc,
   spinner = false,
   error = false,
+  children,
 }: {
   title: string;
   desc?: string;
   spinner?: boolean;
   error?: boolean;
+  children?: ReactNode;
 }) {
   return (
     <div role="status" className="flex flex-col items-center gap-1.5 px-4 py-8 text-center">
@@ -304,6 +322,7 @@ function Notice({
           {desc}
         </div>
       )}
+      {children}
     </div>
   );
 }

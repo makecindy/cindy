@@ -21644,7 +21644,9 @@
         },
         "wordWrap": "Zeilenumbruch",
         "openFile": "Datei öffnen",
-        "closeTab": "Änderungsansicht schließen"
+        "closeTab": "Änderungsansicht schließen",
+        "scopeDriftTitle": "Die Aufgabe hat zuletzt in einem anderen Ordner gearbeitet",
+        "scopeDriftDesc": "Die letzten Änderungen liegen nicht hier, sondern in:"
       }
     },
     "search": {

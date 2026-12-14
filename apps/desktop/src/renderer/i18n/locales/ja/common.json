@@ -21507,7 +21507,9 @@
         },
         "wordWrap": "自動折り返し",
         "openFile": "ファイルを開く",
-        "closeTab": "変更表示を閉じる"
+        "closeTab": "変更表示を閉じる",
+        "scopeDriftTitle": "タスクは最後に別のフォルダーで作業しました",
+        "scopeDriftDesc": "最近の変更はここではなく、次のフォルダーにあります："
       }
     },
     "search": {

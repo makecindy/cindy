@@ -21642,7 +21642,9 @@
         },
         "wordWrap": "Word wrap",
         "openFile": "Open file",
-        "closeTab": "Close changes view"
+        "closeTab": "Close changes view",
+        "scopeDriftTitle": "The session last worked in another folder",
+        "scopeDriftDesc": "Its latest changes are not here but in:"
       }
     },
     "search": {

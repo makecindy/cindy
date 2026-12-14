@@ -35,17 +35,18 @@ const mode = String(ctx.data.mode);
 
 const patches = ctx.data.patches as { unstaged: string; staged: string } | undefined;
 
+const drift = mode === 'drift';
 const scope: ReviewScope = {
   sessionId,
-  workdir,
+  workdir: drift ? '/opt/toolbox' : workdir,
   worktreePath: null,
   workingDir: workdir,
-  repoRoot: workdir,
+  repoRoot: drift ? '/opt/toolbox' : workdir,
   branch: 'main',
   headOid: '1b2c3d4',
   isDetached: false,
   isUnborn: false,
-  source: 'worktree',
+  source: drift ? 'telemetry' : 'worktree',
   aheadBehind: { ahead: 0, behind: 0, upstream: 'origin/main', stale: false },
   disabledReason: mode === 'non-git' ? 'non-git' : null,
   disabledMessage: null,
@@ -87,7 +88,7 @@ function parsePatches(raw: string, source: 'staged' | 'unstaged'): FileDiff[] {
 }
 
 function buildReviewData(): ReviewData {
-  const readable = mode === 'changes';
+  const readable = mode === 'changes' || drift;
   const unstaged = readable ? parsePatches(String(patches?.unstaged), 'unstaged') : [];
   const staged = readable ? parsePatches(String(patches?.staged), 'staged') : [];
   const files = readable ? statusFiles : [];

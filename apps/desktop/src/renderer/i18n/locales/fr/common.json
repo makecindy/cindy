@@ -21902,7 +21902,9 @@
         },
         "wordWrap": "Retour à la ligne",
         "openFile": "Ouvrir le fichier",
-        "closeTab": "Fermer la vue des modifications"
+        "closeTab": "Fermer la vue des modifications",
+        "scopeDriftTitle": "La tâche a travaillé pour la dernière fois dans un autre dossier",
+        "scopeDriftDesc": "Les dernières modifications ne sont pas ici, mais dans :"
       }
     },
     "search": {

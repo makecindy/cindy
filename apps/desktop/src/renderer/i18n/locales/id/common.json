@@ -21606,7 +21606,9 @@
         },
         "wordWrap": "Word wrap",
         "openFile": "Buka berkas",
-        "closeTab": "Tutup tampilan perubahan"
+        "closeTab": "Tutup tampilan perubahan",
+        "scopeDriftTitle": "Tugas terakhir bekerja di folder lain",
+        "scopeDriftDesc": "Perubahan terakhir tidak ada di sini, melainkan di:"
       }
     },
     "search": {

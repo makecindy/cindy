@@ -21507,7 +21507,9 @@
         },
         "wordWrap": "自動換行",
         "openFile": "開啟檔案",
-        "closeTab": "關閉改動檢視"
+        "closeTab": "關閉改動檢視",
+        "scopeDriftTitle": "任務最近在另一個資料夾工作",
+        "scopeDriftDesc": "最近的改動不在這裡，而在："
       }
     },
     "search": {

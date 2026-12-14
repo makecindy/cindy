@@ -21507,7 +21507,9 @@
         },
         "wordWrap": "自动换行",
         "openFile": "启卷",
-        "closeTab": "闭改动之视"
+        "closeTab": "闭改动之视",
+        "scopeDriftTitle": "差事近在他处作业",
+        "scopeDriftDesc": "近来改动不在此目录，而在："
       }
     },
     "search": {

@@ -162,6 +162,7 @@ export default {
   notCovered: 'Production git-review IPC, the session route, the file body and the OS watcher; review data is the Git output of a disposable repository parsed by the real diff parser',
   cases: {
     default: { about: 'Working-tree and staged changes with a side-by-side diff open', data: { mode: 'changes', patches } },
+    drift: { about: 'A task whose latest changes lie in another folder explains where they are', data: { mode: 'drift', patches } },
     clean: { about: 'A clean working tree shows the empty state without a badge', data: { mode: 'clean' } },
     'non-git': { about: 'A folder outside a repository explains why changes are unavailable', data: { mode: 'non-git' } },
   },
@@ -176,6 +177,8 @@ export default {
       await counted.waitFor();
       await ui.capture('tree-badge');
       await counted.click();
+    } else if (ui.case === 'drift') {
+      await page.getByRole('button', { name: await text('toggleWithCount', { count: 5 }) }).click();
     } else {
       assert.equal(await page.getByRole('button', { name: /changed file/ }).count(), 0);
       await toggle.click();
@@ -184,8 +187,14 @@ export default {
     if (ui.case !== 'default') {
       const notice = ui.case === 'clean'
         ? page.getByText(await text('emptyTitle'))
-        : page.getByText(await ui.t('rightSidebar.review.disabled.non-git.title'));
+        : ui.case === 'drift'
+          ? page.getByText(await text('scopeDriftTitle'))
+          : page.getByText(await ui.t('rightSidebar.review.disabled.non-git.title'));
       await notice.waitFor();
+      if (ui.case === 'drift') {
+        await page.getByText('/opt/toolbox', { exact: true }).waitFor();
+        await page.getByText(await text('selectFile')).waitFor();
+      }
       assert.equal(await page.getByRole('tree').count(), 0);
       await ui.capture('notice');
       return;

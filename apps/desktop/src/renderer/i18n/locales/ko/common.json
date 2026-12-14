@@ -21507,7 +21507,9 @@
         },
         "wordWrap": "자동 줄 바꿈",
         "openFile": "파일 열기",
-        "closeTab": "변경 사항 보기 닫기"
+        "closeTab": "변경 사항 보기 닫기",
+        "scopeDriftTitle": "작업이 마지막으로 다른 폴더에서 진행됐어요",
+        "scopeDriftDesc": "최근 변경은 여기가 아니라 아래 폴더에 있습니다:"
       }
     },
     "search": {

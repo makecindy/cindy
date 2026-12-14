@@ -8,6 +8,7 @@ import {
   changeStatusLetter,
   changeStatusTone,
   countChangeRows,
+  driftedScopeDir,
   filterChangeRows,
   findChangeRow,
   splitChangePath,
@@ -309,6 +310,28 @@ describe('lookup and keyboard stepping', () => {
     expect(stepChangeEntryKey(entries, 'staged:a.ts', 1)).toBe('staged:a.ts');
     expect(stepChangeEntryKey(entries, 'group:unstaged', -1)).toBe('group:unstaged');
     expect(stepChangeEntryKey([], 'unstaged:b.ts', 1)).toBeNull();
+  });
+});
+
+describe('driftedScopeDir', () => {
+  const scope = (patch: Record<string, unknown>) => ({ ...reviewData().scope, ...patch }) as ReviewData['scope'];
+
+  it('follows the task into subfolders and other scope sources without complaint', () => {
+    expect(driftedScopeDir(scope({ source: 'workingDir', workdir: '/repo' }))).toBeNull();
+    expect(driftedScopeDir(scope({ source: 'worktree', workdir: '/repo' }))).toBeNull();
+    expect(driftedScopeDir(scope({ source: 'telemetry', workdir: '/repo' }))).toBeNull();
+    expect(driftedScopeDir(scope({ source: 'telemetry', workdir: '/repo/packages/app/' }))).toBeNull();
+    expect(driftedScopeDir(scope({ source: 'remote', workdir: '/srv/site' }))).toBeNull();
+    expect(driftedScopeDir(scope({ source: 'telemetry', workdir: null }))).toBeNull();
+    expect(driftedScopeDir(scope({ source: 'telemetry', workingDir: null, workdir: '/elsewhere' }))).toBeNull();
+  });
+
+  it('names the folder the task last worked in when it lies outside the browsed one', () => {
+    expect(driftedScopeDir(scope({ source: 'telemetry', workdir: '/opt/toolbox' }))).toBe('/opt/toolbox');
+    expect(driftedScopeDir(scope({ source: 'telemetry', workdir: '/repo-other' }))).toBe('/repo-other');
+    const windows = scope({ source: 'telemetry', workingDir: 'C:\\Work\\site', workdir: 'c:\\work\\site\\src' });
+    expect(driftedScopeDir(windows)).toBeNull();
+    expect(driftedScopeDir({ ...windows, workdir: 'D:\\tools' })).toBe('D:\\tools');
   });
 });
 

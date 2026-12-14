@@ -21902,7 +21902,9 @@
         },
         "wordWrap": "Quebra automática de linha",
         "openFile": "Abrir ficheiro",
-        "closeTab": "Fechar vista de alterações"
+        "closeTab": "Fechar vista de alterações",
+        "scopeDriftTitle": "A tarefa trabalhou pela última vez noutra pasta",
+        "scopeDriftDesc": "As últimas alterações não estão aqui, mas em:"
       }
     },
     "search": {

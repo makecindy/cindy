@@ -1,3 +1,4 @@
+import { isWorkdirRoot, toWorkdirRel } from '@/../shared/workdirPath';
 import type {
   DiffChangeKind,
   FileDiff,
@@ -171,6 +172,14 @@ export function stepChangeEntryKey(
   const index = currentKey ? entries.findIndex((entry) => entry.key === currentKey) : -1;
   if (index === -1) return entries[step === 1 ? 0 : entries.length - 1]?.key ?? null;
   return entries[Math.min(entries.length - 1, Math.max(0, index + step))]?.key ?? null;
+}
+
+export function driftedScopeDir(scope: ReviewData['scope']): string | null {
+  if (scope.source !== 'telemetry' || !scope.workingDir || !scope.workdir) return null;
+  if (isWorkdirRoot(scope.workingDir, scope.workdir) || toWorkdirRel(scope.workingDir, scope.workdir) !== null) {
+    return null;
+  }
+  return scope.workdir;
 }
 
 export function splitChangePath(path: string): { name: string; dir: string } {
