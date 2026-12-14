@@ -32,7 +32,7 @@ export function PrevMessageJumpChipHost({
     resetKey,
     enabled,
   });
-  const preview = displayId != null ? previewById.get(displayId) ?? '' : '';
+  const preview = displayId != null ? firstNonEmptyLine(previewById.get(displayId) ?? '') : '';
   const onClick = useCallback(() => {
     if (displayId == null) return;
     onJump(displayId);

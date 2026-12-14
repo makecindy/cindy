@@ -30,13 +30,14 @@ function stubRects(bottoms: number[]) {
   });
 }
 
-function Fixture({ enabled, onJump, missingId }: { enabled: boolean; onJump: (clientId: string) => void; missingId?: string }) {
+function Fixture({ enabled, onJump, missingId, multilineId }: { enabled: boolean; onJump: (clientId: string) => void; missingId?: string; multilineId?: string }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const portalRef = useRef<HTMLDivElement>(null);
   const [portal, setPortal] = useState<HTMLDivElement | null>(null);
   useEffect(() => { setPortal(portalRef.current); }, []);
   const ids = Array.from({ length: ROW_COUNT }, (_, index) => `u${index}`);
-  const previewById = new Map(ids.map((id, index) => [id, `preview-${index}`]));
+  const previewById = new Map(ids.map((id, index) =>
+    [id, id === multilineId ? 'first line\n\n  second line with pasted code' : `preview-${index}`]));
   return (
     <div>
       <div ref={scrollRef} data-scroller="">
@@ -133,5 +134,13 @@ describe('PrevMessageJumpChipHost', () => {
     render(<Fixture enabled missingId="u99" onJump={vi.fn()} />);
     await settle();
     expect(chipButton()?.getAttribute('title')).toBe('preview-0');
+  });
+
+  it('normalizes a multiline prompt preview to its first non-empty line', async () => {
+    stubRects(ascendingBottoms(21));
+    render(<Fixture enabled multilineId="u21" onJump={vi.fn()} />);
+    await settle();
+    expect(chipButton()?.getAttribute('title')).toBe('first line');
+    expect(chipButton()?.getAttribute('aria-label')).not.toContain('second line');
   });
 });
