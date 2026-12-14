@@ -798,10 +798,18 @@ async function hydrateRunStatus(runDir: string, status: PiSubagentRunStatus): Pr
       return (sidecarSegments.byChild.get(task.childId)?.length ?? 0) >= expected;
     })
   );
+  const withholdUnattributedUsage = !isPiSubagentTerminal(withHeartbeat.state)
+    && withHeartbeat.usageSegments === undefined
+    && hasCounts
+    && !allZeroCounts
+    && !countsSatisfied;
 
   const attachedAll: PiSubagentUsageSegmentStatus[] = [];
   const tasks = hydratedTasks.map((task): PiSubagentTaskStatus => {
-    const { outputRef: _dropRef, usageSegmentCount, ...cleanTask } = task;
+    const { outputRef: _dropRef, usageSegmentCount, usage: taskUsage, ...restTask } = task;
+    const cleanTask: PiSubagentTaskStatus = withholdUnattributedUsage
+      ? restTask
+      : { ...restTask, ...(taskUsage !== undefined ? { usage: taskUsage } : {}) };
     if (cleanTask.usageSegments !== undefined) return cleanTask;
     if (!sidecarSegments || !countsSatisfied || allZeroCounts) return cleanTask;
     const childSegments = sidecarSegments.byChild.get(cleanTask.childId);
@@ -822,9 +830,16 @@ async function hydrateRunStatus(runDir: string, status: PiSubagentRunStatus): Pr
         ? (attachedAll.length > 0 ? attachedAll : undefined)
         : (sidecarSegments.all.length > 0 ? sidecarSegments.all : undefined);
 
-  const { usageSegmentCount: _dropRootCount, ...cleanStatus } = withHeartbeat;
+  const {
+    usageSegmentCount: _dropRootCount,
+    usage: rootUsage,
+    totalTokens: rootTotalTokens,
+    ...restStatus
+  } = withHeartbeat;
   return {
-    ...cleanStatus,
+    ...restStatus,
+    ...(!withholdUnattributedUsage && rootUsage !== undefined ? { usage: rootUsage } : {}),
+    ...(!withholdUnattributedUsage && rootTotalTokens !== undefined ? { totalTokens: rootTotalTokens } : {}),
     ...(resolvedUsageSegments ? { usageSegments: resolvedUsageSegments } : {}),
     tasks,
   };

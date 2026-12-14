@@ -591,6 +591,7 @@ function hydrateDurableStatus(runDir, status) {
       if (text !== null) task.output = text;
     }
   }
+  let withholdUnattributedUsage = false;
   if (!Array.isArray(status.usageSegments)) {
     const hasCounts = status.tasks.every(function (task) {
       return task && typeof task.usageSegmentCount === 'number' && Number.isFinite(task.usageSegmentCount) && task.usageSegmentCount >= 0;
@@ -635,13 +636,22 @@ function hydrateDurableStatus(runDir, status) {
           } else if (all.length > 0) {
             status.usageSegments = all;
           }
+        } else if (!isTerminalStatus(status.state)) {
+          withholdUnattributedUsage = true;
         }
+      } else if (!isTerminalStatus(status.state) && hasCounts) {
+        withholdUnattributedUsage = true;
       }
     }
+  }
+  if (withholdUnattributedUsage) {
+    delete status.usage;
+    delete status.totalTokens;
   }
   delete status.usageSegmentCount;
   for (const task of status.tasks) {
     if (!task) continue;
+    if (withholdUnattributedUsage) delete task.usage;
     delete task.outputRef;
     delete task.usageSegmentCount;
   }

@@ -3814,4 +3814,43 @@ describe('PI durable subagent run store', () => {
     const listed = await listPiSubagentRuns(root);
     expect(listed).toEqual([]);
   });
+
+  it('withholds interim cumulative usage when usage-segments.jsonl exhausts read retries so the next poll recovers attribution', async () => {
+    const root = await makeRoot();
+    const runId = '123e4567-e89b-42d3-a456-426614174096';
+    const childId = `${runId}-1`;
+    const runDir = path.join(root, runId);
+    const segmentsFile = path.join(runDir, 'usage-segments.jsonl');
+    const seg1 = { id: 'child-1:1', model: 'claude-haiku-4-5', input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0.001 };
+    const usage = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0.001 };
+
+    await writeStatus(root, {
+      ...status(runId, { updatedAt: Date.now(), usage, totalTokens: 15 }),
+      usageSegmentCount: 1,
+      tasks: [{ ...status(runId).tasks[0]!, usage, usageSegmentCount: 1 }],
+    } as unknown as PiSubagentRunStatus);
+    await writeFile(segmentsFile, `${JSON.stringify({ childId, segment: seg1 })}\n`);
+
+    let busyFailuresLeft = 5;
+    fsKnobs.onOpen = (file) => {
+      if (file === segmentsFile && busyFailuresLeft > 0) {
+        busyFailuresLeft -= 1;
+        throw Object.assign(new Error('EBUSY: simulated sharing conflict exceeding retry budget'), { code: 'EBUSY' });
+      }
+    };
+
+    const [whileBusy] = await listPiSubagentRuns(root);
+    expect(busyFailuresLeft).toBe(0);
+    expect(whileBusy?.usageSegments).toBeUndefined();
+    expect(whileBusy?.usage).toBeUndefined();
+    expect(whileBusy?.totalTokens).toBeUndefined();
+    expect(whileBusy?.tasks[0]?.usage).toBeUndefined();
+
+    const [afterRetry] = await listPiSubagentRuns(root);
+    expect(afterRetry?.usage).toEqual(usage);
+    expect(afterRetry?.totalTokens).toBe(15);
+    expect(afterRetry?.usageSegments).toEqual([seg1]);
+    expect(afterRetry?.tasks[0]?.usage).toEqual(usage);
+    expect(afterRetry?.tasks[0]?.usageSegments).toEqual([seg1]);
+  });
 });
