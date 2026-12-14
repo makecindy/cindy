@@ -529,8 +529,22 @@ it.each([
 });
 
 describe('model group failure handling', () => {
+  const retiredNimErrors = [
+    ['structured provider status', { errorStatus: 410 }],
+    ['Pi bodyless NIM response', { message: '410 status code (no body)' }],
+    ['HTTP status line', { message: 'HTTP 410 Gone' }],
+    ['API error prefix', { message: 'API Error: 410: Gone' }],
+    ['NIM retirement response', {
+      message: '410 {"title":"Gone","status":410,"detail":"The model has reached its end of life"}',
+    }],
+  ] as const;
+
   it.each([
     ['a gateway 503', { errorStatus: 503 }, 'transient'],
+    ['an embedded 410 number in an upstream message', { reason: 'turn-failed', message: 'The provider reports 410 generated tokens.' }, 'transient'],
+    ['a leading token count', { message: '410 tokens remaining' }, 'transient'],
+    ['a structured status taking priority over text', { errorStatus: 503, message: '410 status code (no body)' }, 'transient'],
+    ['a local business error mentioning 410', { reason: 'WORKDIR_MISSING', message: 'The working directory report-410 is missing.' }, null],
     ['an overload', { reason: 'upstream-overload' }, 'overload'],
     ['an ACP overload', { reason: 'acp-overloaded', errorStatus: 529 }, 'overload'],
     ['a Codex serverOverloaded tag', { codexErrorInfo: 'serverOverloaded' }, 'overload'],
@@ -579,9 +593,15 @@ describe('model group failure handling', () => {
     ['an engine that would not start', { reason: 'agent-start-failed' }, 'model'],
     ['a prompt too long for any source', { errorStatus: 400, message: 'prompt too long' }, null],
     ['a structured context error', { reason: 'turn-failed', codexErrorInfo: 'contextWindowExceeded' }, null],
-    ['a statusless content block', { reason: 'turn-failed', message: 'content_policy_violation' }, null],
-    ['a misalignment policy block', { codexErrorInfo: 'misalignmentPolicyViolation', errorStatus: 403 }, null],
-    ['a provider safety refusal reason', { reason: 'provider-safety-refusal', errorStatus: 403, message: 'Output blocked by content filtering policy' }, null],
+    ['a statusless content block', { reason: 'turn-failed', message: 'content_policy_violation' }, 'safety-refusal'],
+    ['a misalignment policy block', { codexErrorInfo: 'misalignmentPolicyViolation', errorStatus: 403 }, 'safety-refusal'],
+    ['a provider safety refusal reason', { reason: 'provider-safety-refusal', errorStatus: 403, message: 'Output blocked by content filtering policy' }, 'safety-refusal'],
+    ['a Claude safety refusal with an invalid request tag', { reason: 'provider-safety-refusal', sdkError: 'invalid_request', message: 'This request was flagged for possible cybersecurity risk.' }, 'safety-refusal'],
+    ['an ordinary invalid request', { reason: 'turn-failed', sdkError: 'invalid_request', message: 'Invalid request parameters' }, null],
+    ['an ordinary invalid request error', { reason: 'turn-failed', sdkError: 'invalid_request_error' }, null],
+    ['a context length error alongside a refusal', { reason: 'provider-safety-refusal', sdkError: 'context_length_exceeded' }, null],
+    ['a tool loop alongside a refusal', { reason: 'provider-safety-refusal', sdkError: 'invalid_request', toolLoop: true }, null],
+    ['an output limit alongside a refusal', { reason: 'provider-safety-refusal', sdkError: 'invalid_request', outputLimit: true }, null],
     ['a rejected approval', { reason: 'acp-request-failed', message: 'User denied permission' }, null],
     ['a transient ACP upstream entity-not-found 404 without status', { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' }, 'transient'],
     ['a transient ACP upstream entity-not-found 404 with status', { reason: 'acp-request-failed', errorStatus: 404, message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' }, 'transient'],
@@ -656,7 +676,12 @@ describe('model group failure handling', () => {
       if (!progress) return null;
       await scheduled.shift()!();
       const call = fallback.mock.calls.at(-1)!;
-      return { progress, requireRouteChange: call[3], recovery: call[5] as { retrySameSource?: boolean; accountUnavailable: boolean } };
+      return {
+        progress,
+        requireRouteChange: call[3],
+        recovery: call[5] as { retrySameSource?: boolean; accountUnavailable: boolean; excludeCurrentModel?: true },
+        fallbackReason: call[6],
+      };
     };
     return { fail, fallback, delays, resume, finalize, log, observeSleepDecision, noteProgress: () => guard.noteProgress('s', lastDispatchedToken) };
   }
@@ -776,19 +801,53 @@ describe('model group failure handling', () => {
 
   it.each([
     { codexErrorInfo: 'misalignmentPolicyViolation', errorStatus: 403, message: 'Forbidden' },
+    { reason: 'provider-safety-refusal', sdkError: 'invalid_request', message: 'This request was flagged for possible cybersecurity risk.' },
+    { reason: 'provider-safety-refusal', sdkError: 'invalid_request_error', errorStatus: 400, message: 'Output blocked by content filtering policy' },
     { reason: 'provider-safety-refusal', errorStatus: 403, message: 'Output blocked by content filtering policy' },
     { errorStatus: 403, message: '{"error":{"code":"safety_violation","message":"Blocked"}}' },
-  ])('never treats a provider safety refusal as a replaceable candidate or auto-resumable failure (%j)', async (signals) => {
-    const h = groupHarness();
+  ])('switches immediately to a different model on safety refusal for auto-switch Smart Routing while keeping bot pool and disabled routes off (%j)', async (signals) => {
     expect(isBotCandidateUnavailable(signals)).toBe(false);
-    expect(await h.fail(signals)).toBeNull();
-    expect(h.resume).not.toHaveBeenCalled();
+
+    const enabled = groupHarness('enabled', false);
+    enabled.fallback.mockResolvedValueOnce({
+      session: null,
+      outcome: 'switched',
+      sourceSwitch: { from: 'GPT-5.4 · OpenAI', to: 'Claude Opus 4.6 · Anthropic' },
+    });
+    expect(await enabled.fail(signals)).toMatchObject({
+      requireRouteChange: true,
+      progress: { recoveryAction: 'switch-source' },
+      fallbackReason: 'provider_safety_refusal',
+      recovery: {
+        retrySameSource: false,
+        accountUnavailable: false,
+        excludeCurrentModel: true,
+      },
+    });
+    expect(enabled.delays).toEqual([0]);
+    expect(enabled.resume).toHaveBeenCalledOnce();
+
+    enabled.noteProgress();
+    enabled.fallback.mockResolvedValueOnce({ session: null, outcome: 'exhausted' });
+    expect(await enabled.fail(signals, true)).toMatchObject({
+      requireRouteChange: true,
+      recovery: { retrySameSource: false, excludeCurrentModel: true },
+    });
+    expect(enabled.finalize).toHaveBeenCalledWith('s', 2, { surfaceBanner: true });
+
+    const disabled = groupHarness('disabled', true);
+    expect(await disabled.fail(signals)).toBeNull();
+    expect(disabled.resume).not.toHaveBeenCalled();
   });
 
-  it('leaves a deterministic failure visible even if it carries an ordinarily retryable status', async () => {
-    const h = groupHarness();
-    expect(await h.fail({ codexErrorInfo: 'cyberPolicy', errorStatus: 503 })).toBeNull();
-    expect(h.resume).not.toHaveBeenCalled();
+  it('never retries a safety refusal on the same model even with an ordinarily retryable status, and keeps other deterministic failures visible', async () => {
+    const disabled = groupHarness('disabled', true);
+    expect(await disabled.fail({ codexErrorInfo: 'cyberPolicy', errorStatus: 503 })).toBeNull();
+    expect(disabled.resume).not.toHaveBeenCalled();
+
+    const enabled = groupHarness('enabled', true);
+    expect(await enabled.fail({ codexErrorInfo: 'contextWindowExceeded', errorStatus: 503 })).toBeNull();
+    expect(enabled.resume).not.toHaveBeenCalled();
   });
 
   it.each(['exhausted', 'failed', 'unchanged'])('surfaces the error after two retries when choosing a new source returns %s', async outcome => {
@@ -814,6 +873,14 @@ describe('model group failure handling', () => {
     const h = groupHarness('disabled', false);
     expect(await h.fail({ errorStatus: 503 })).toBeNull();
     expect(h.resume).not.toHaveBeenCalled();
+  });
+
+  it.each(retiredNimErrors)('does not switch sources for %s when automatic switching is disabled', async (_name, signals) => {
+    const h = groupHarness('disabled');
+    expect(await h.fail(signals)).toBeNull();
+    expect(h.fallback).not.toHaveBeenCalled();
+    expect(h.resume).not.toHaveBeenCalled();
+    expect(h.delays).toEqual([]);
   });
 
   it.each(['switched', 'unchanged', 'exhausted'] as const)('requires a new source for a confirmed Codex request budget error when fallback is %s', async outcome => {
@@ -843,6 +910,27 @@ describe('model group failure handling', () => {
     expect(requireRouteChange).toBe(true);
     expect(recovery).toMatchObject({ retrySameSource: false, accountUnavailable: wholeConnection });
     expect(h.delays).toEqual([0]);
+  });
+
+  it.each(retiredNimErrors)('switches directly to another model for %s without disabling the connection', async (_name, signals) => {
+    expect(modelGroupFailureScope(signals)).toBe('model');
+    expect(modelGroupSwitchCause(signals, 'model')).toBe('unavailable');
+
+    const h = groupHarness('enabled', false);
+    h.fallback.mockResolvedValueOnce({
+      session: null,
+      outcome: 'switched',
+      sourceSwitch: { from: 'Pi · NVIDIA NIM', to: 'GPT · B' },
+    });
+    expect(await h.fail(signals)).toMatchObject({
+      requireRouteChange: true,
+      progress: { recoveryAction: 'switch-source' },
+      recovery: { retrySameSource: false, accountUnavailable: false },
+    });
+    expect(h.delays).toEqual([0]);
+    expect(h.resume.mock.calls.at(-1)).toEqual(['s', 1, {
+      agentSwitch: { from: 'Pi · NVIDIA NIM', to: 'GPT · B', cause: 'unavailable' },
+    }]);
   });
 
   it.each([

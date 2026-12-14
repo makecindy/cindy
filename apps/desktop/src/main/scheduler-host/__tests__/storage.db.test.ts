@@ -313,6 +313,40 @@ function createStorageHarness(queries?: { query: string; params: unknown[] }[], 
   };
 }
 
+it('keeps on-time SQLite run bytes unchanged and adds a plain note only for a sleep catch-up', async () => {
+  const plannedAt = Date.parse('2026-12-14T14:05:00Z');
+  const resultText = '原始结果  \n第二行';
+  const note = 'Catch-up after sleep. Originally scheduled for 2026-12-14 14:05:00 UTC.';
+  const run = async (canTick?: ConstructorParameters<typeof Scheduler>[0]['canTick'], lateMs = 0) => {
+    const h = createStorageHarness();
+    let now = plannedAt - 60_000;
+    const scheduler = new Scheduler({
+      canTick, storage: h.storage, clock: { now: () => now }, suspendGapMs: 0, generateId: () => 'run-id',
+      runner: { fire: async () => ({ sessionId: '', resultText }) },
+    });
+    try {
+      await h.storage.insert(baseSchedule({ cronExpr: '* * * * *', timezone: 'UTC',
+        createdAt: now, updatedAt: now, nextFireAt: plannedAt,
+      }));
+      await scheduler.start();
+      now = plannedAt + lateMs;
+      await scheduler.tick();
+      return h.sqlite.prepare('SELECT * FROM schedule_runs').get();
+    } finally {
+      await scheduler.stop();
+      h.close();
+    }
+  };
+  const baseline = await run();
+  expect(baseline).toMatchObject({ status: 'success', result_text: resultText, error_msg: null });
+  expect(await run(() => true)).toEqual(baseline);
+  const backgroundDelay = await run(() => true, 180_000);
+  expect(backgroundDelay).toMatchObject({ result_text: resultText, fired_at: plannedAt + 180_000 });
+  expect(await run(due => due ? 'sleep-catch-up' : true, 180_000)).toEqual({
+    ...(backgroundDelay as object), result_text: resultText + '\n\n' + note,
+  });
+});
+
 it('bounds timed-out replans and restores a claimed interval through the worker', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'scheduler-replan-'));
   const dbPath = join(dir, 'scheduler.db');
@@ -942,6 +976,19 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       expect(afterRead[1]).toMatchObject({ status: 'failed', runId: 'old-read' });
       expect(afterRead[2]).toMatchObject({ scheduleId: 'sch-latest-owner' });
       expect(await harness.storage.listSidebarIndexRuns()).toEqual(afterRead);
+      await harness.storage.insertRun({
+        id: 'quiet', sessionId: 'sess-failure-history', scheduleId: schedule.id, status: 'failed',
+        firedAt: 70, readAt: 71, preRunHookResult: {
+          status: 'failed', decision: 'block', transientQuiet: true, exitCode: 1, durationMs: 10,
+          stdout: '', stderr: 'gh: HTTP 504', stdoutTruncated: false, stderrTruncated: false,
+          timedOut: false, aborted: false,
+        },
+      });
+      for (const compact of [false, true]) {
+        const runs = await harness.storage.listSidebarIndexRuns({ compact });
+        expect(runs.map((run) => run.runId)).toEqual(['latest-failure', 'old-read', 'quiet']);
+        expect(runs[2]).toMatchObject({ status: 'failed', preRunTransientQuiet: true });
+      }
     } finally {
       harness.close();
     }
@@ -1085,6 +1132,7 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
   });
 
   it.each([
+    { precheckContext: { script: 'check.mjs', failures: 4, code: 'HTTP 404' } },
     { missingPlugin: { ghostId: 'cindy-github', pluginId: 'p1', name: 'GitHub' } },
     { prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', failures: 3, retryAt: 1_800_000, device: 'Build Mac' } },
   ])('projects the blocked check diagnosis into the sidebar index: %j', async (diagnosis) => {
@@ -1109,6 +1157,8 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
         },
       });
       const [run] = await harness.storage.listSidebarIndexRuns();
+      const [compact] = await harness.storage.listSidebarIndexRuns({ compact: true });
+      expect(compact).toMatchObject(diagnosis);
       expect(run).toMatchObject({
         runId: 'blocked-missing-plugin',
         failureKind: 'precheck',
@@ -1117,6 +1167,32 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       });
     } finally {
       harness.close();
+    }
+  });
+
+  it('counts incomplete error skips but stops at healthy checks, ordinary skips and other automations', async () => {
+    const h = createStorageHarness();
+    try {
+      await h.storage.insert(baseSchedule());
+      await h.storage.insert(baseSchedule({ id: 'other' }));
+      const skip = { status: 'skipped', decision: 'skip', exitCode: 2, durationMs: 1,
+        stdout: JSON.stringify({ incomplete: true, error: 'HTTP 404' }), stderr: '',
+        stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false } as const;
+      const add = (at: number, hook: NonNullable<ScheduleRun['preRunHookResult']>, scheduleId = 'sch-1') =>
+        h.storage.insertRun({ id: 'r' + at, scheduleId, firedAt: at, status: hook.decision === 'block' ? 'failed' : 'skipped', preRunHookResult: hook });
+      await add(1, skip);
+      await add(2, { ...skip, stdout: '' });
+      await add(3, skip);
+      await add(4, { ...skip, checkSucceeded: true }, 'other');
+      await add(5, skip);
+      await add(6, skip);
+      expect(await h.storage.previousPrecheckFailures('sch-1', 7)).toBe(3);
+      await add(7, { ...skip, status: 'failed', decision: 'block', exitCode: 1, precheckContext: { failures: 4 } });
+      expect(await h.storage.previousPrecheckFailures('sch-1', 8)).toBe(4);
+      await add(8, { ...skip, checkSucceeded: true });
+      expect(await h.storage.previousPrecheckFailures('sch-1', 9)).toBe(0);
+    } finally {
+      h.close();
     }
   });
 
@@ -3537,7 +3613,7 @@ it('deduplicates a persistent permission mismatch until the heartbeat succeeds',
   } finally { h.close(); }
 });
 
-it('tracks transient precheck outage duration in SQLite, skips session bump for quiet failures, and keeps banner visible', async () => {
+it('tracks transient precheck outage duration in SQLite, skips session bump for quiet failures and escalates after 24 hours', async () => {
   const h = createStorageHarness();
   const broadcastSessionPatched = vi.fn();
   const storage = new CoreDrizzleScheduleStorage(() => h.db, broadcastSessionPatched);

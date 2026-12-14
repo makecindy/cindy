@@ -259,6 +259,9 @@
     "handoffCoverageComplete": "Vollständiger Chatverlauf übernommen",
     "handoffCoverageCondensed": "Ältere Nachrichten wurden verdichtet. Der vollständige Chatverlauf bleibt verfügbar.",
     "handoffContentTitle": "Inhalt der Übergabe",
+    "resumedComplete": "Aufgabe mit Zwischenverlauf fortgesetzt",
+    "resumedCondensed": "Aufgabe mit gekürztem Zwischenverlauf fortgesetzt",
+    "workLogSize": "Arbeitsprotokoll · {{total}}",
     "sessionResumedPill": "Ursprüngliche Aufgabe fortgesetzt",
     "handoffContentDesc": "Übergabe — Kontextzusammenfassung, die beim Wechsel an die neue Engine gesendet wird (nicht Teil des Chatverlaufs; wird nur hier angezeigt)",
     "handoffContentDescEnglishSource": "Übergabe — Kontextzusammenfassung, die beim Wechsel an die neue Engine gesendet wird (nicht Teil des Chatverlaufs; wird nur hier angezeigt)",
@@ -756,8 +759,8 @@
       "summaryWithProvider": "Cindy hat deine Anfrage unverändert gesendet, aber die integrierte Sicherheits- oder Inhaltsrichtlinie von {{provider}} hat die Ausgabe blockiert. Dies ist weder eine Moderation durch Cindy noch eine lokale Plugin-Sperre.",
       "cause1": "Eingabe, Anhang oder vorheriger Gesprächsverlauf haben die Sicherheitsprüfung des Anbieters ausgelöst.",
       "cause2": "Ein Ausgabefilter hat die Antwort des Modells während der Erstellung gestoppt.",
-      "action1": "Ein identischer Neuversuch wird meist erneut blockiert; formuliere die Anfrage um oder entferne den auslösenden Abschnitt.",
-      "action2": "Falls früherer Kontext die Sperre auslöst, starte eine neue Aufgabe oder wechsle zu einem anderen Modell."
+      "action1": "Nutze „Modell wechseln & wiederholen“, um mit einem anderen Modell fortzufahren (dasselbe Modell blockiert meist erneut), oder formuliere deine Anfrage um.",
+      "action2": "Bei aktiviertem automatischem Wechsel in Smartes Routing wird bei Sicherheitsblockaden automatisch auf ein anderes Modell gewechselt und der bisherige Verlauf behalten."
     },
     "overload": {
       "title": "Warum der Dienst ausgelastet ist",

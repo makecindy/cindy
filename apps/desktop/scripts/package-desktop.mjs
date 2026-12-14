@@ -45,6 +45,7 @@ import {
   pageManualBuildInfo,
   assertPageManualCommitted,
   buildWindowsAuthenticodeAuditCommand,
+  createWindowsHotfixZip,
 } from './ci/package-lib.mjs';
 import { PLUGIN_PAGE_MANUAL_SKILL_PATH } from '../src/shared/pluginPageManual.mjs';
 import { applyMacSigningConfigToEnv, applyReleaseCdnBaseUrlToEnv } from './ci/release-regions.mjs';
@@ -146,9 +147,21 @@ function runForgeMake({
   execSync('node scripts/build-remote-bundles.mjs', { cwd: DESKTOP_ROOT, stdio: 'inherit' });
 
   console.log(`==> Running electron-forge make (${platform}-${arch}, region=${region})...`);
+  const daemonRoot = path.resolve(DESKTOP_ROOT, '../remote-daemon');
+  let release = process.env.CINDY_REMOTE_DAEMON_RELEASE_DIR?.trim();
+  if (!release) {
+    const daemonVersion = versionless ? '0.0.1' : version;
+    if (arch !== process.arch) throw new Error('Cross builds require a matching CINDY_REMOTE_DAEMON_RELEASE_DIR');
+    execFileSync(process.execPath, ['scripts/package-release.mjs', '--version', daemonVersion,
+      '--bundle-id', region === 'cn' ? 'com.xd.cindycn.remote-daemon' : 'com.xd.cindy.remote-daemon'], {
+      cwd: daemonRoot, stdio: 'inherit',
+    });
+    release = path.join(daemonRoot, 'dist', 'release', daemonVersion);
+  }
   const forgeEnv = {
     ...process.env,
     NODE_ENV: 'production',
+    CINDY_REMOTE_DAEMON_RELEASE_DIR: release,
     ...desktopClientBuildEnv({ allowEnvOverride: false, authRegion: region }),
     ...(ciArtifact ? { [LOG_UPLOAD_TARGET_ENV]: '' } :
       desktopLogUploadBuildEnv({ authRegion: region, allowMissing: versionless })),
@@ -208,9 +221,13 @@ function findSetupExe(makeBaseDir) {
   return walk(makeBaseDir);
 }
 
-async function finishWindows({ artifactDir, baseName, appName, versionless, allowUnsigned, noSign }) {
+async function finishWindows({ artifactDir, baseName, appName, arch, versionless, allowUnsigned, noSign }) {
   const makeBaseDir = path.join(DESKTOP_ROOT, 'out', 'make');
-  const packagedDir = path.join(DESKTOP_ROOT, 'out', `${appName}-win32-x64`);
+  const packagedDir = path.join(DESKTOP_ROOT, 'out', `${appName}-win32-${arch}`);
+  if (!fs.existsSync(packagedDir)) {
+    console.error(`ERROR: ${packagedDir} not found`);
+    process.exit(1);
+  }
   const setupExe = findSetupExe(makeBaseDir);
   if (!setupExe) {
     console.error(`ERROR: No Setup.exe found under ${makeBaseDir}`);
@@ -266,16 +283,7 @@ async function finishWindows({ artifactDir, baseName, appName, versionless, allo
   if (!versionless) {
     const hotfixZipPath = path.join(artifactDir, `${baseName}-hotfix.zip`);
     console.log('==> Creating hotfix ZIP from packaged app...');
-    if (fs.existsSync(hotfixZipPath)) fs.unlinkSync(hotfixZipPath);
-    execFileSync(
-      'powershell',
-      [
-        '-NoProfile',
-        '-Command',
-        `Compress-Archive -Path '${psq(packagedDir)}\\*' -DestinationPath '${psq(hotfixZipPath)}'`,
-      ],
-      { stdio: 'inherit' },
-    );
+    createWindowsHotfixZip({ packagedDir, hotfixZipPath });
     files.push(fileEntry('hotfix', hotfixZipPath));
   }
 

@@ -17,7 +17,7 @@ export async function ensureDeviceId(): Promise<string> {
   const existing = await getSecureItem(DEVICE_ID_KEY);
   if (existing) return existing;
   const next = createUuid();
-  await setSecureItem(DEVICE_ID_KEY, next);
+  await setSecureItem(DEVICE_ID_KEY, next, { thisDeviceOnly: true });
   return next;
 }
 

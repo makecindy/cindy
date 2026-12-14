@@ -5,7 +5,18 @@ import { release } from 'node:os';
 import { isLinuxX11Session } from '../linuxX11Session.js';
 import type { PortableOverrideSettings } from '../maker-host/override-settings-file.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { t } from '../i18n.desktop.js';
 import type { AppShortcutId, AppShortcutOverrides } from '../../shared/appShortcuts.js';
+import {
+  resolveWaylandVoicePreferredTrigger,
+  type WaylandGlobalShortcutsConfigureResult,
+} from '../../shared/waylandGlobalShortcuts.js';
+import {
+  waylandGlobalShortcutsService,
+  type WaylandPortalShortcutSpec,
+} from '../linux-wayland-shortcuts/WaylandGlobalShortcutsService.js';
+import { voiceInputDataStore } from '../voice-input/VoiceInputDataStore.js';
 import {
   AppShortcutStore,
   APP_SHORTCUTS_FILE_NAME,
@@ -72,6 +83,9 @@ export function registerAppShortcutIpc(): void {
   if (ipcRegistered) return;
   ipcRegistered = true;
   const store = getAppShortcutStore();
+  waylandGlobalShortcutsService.subscribeStatus(() => {
+    broadcastAppShortcutsChanged(store.getOverrides());
+  });
 
   ipcMain.on('app-shortcuts:get', (event) => {
     event.returnValue = {
@@ -79,8 +93,25 @@ export function registerAppShortcutIpc(): void {
       platform: process.platform,
       linuxX11,
       globalFailures: [...globalFailures],
+      waylandGlobalShortcuts: waylandGlobalShortcutsService.getStatus(),
     };
   });
+
+  ipcMain.handle(
+    'app-shortcuts:configure-wayland-global',
+    async (event): Promise<WaylandGlobalShortcutsConfigureResult> => {
+      assertTrustedAppRendererEvent(event);
+      const voiceShortcut = voiceInputDataStore.getSnapshot().settings.shortcut;
+      const specs: WaylandPortalShortcutSpec[] = [
+        {
+          id: 'voice-input',
+          description: t('settings.voiceInput.title'),
+          preferredTrigger: resolveWaylandVoicePreferredTrigger(voiceShortcut),
+        },
+      ];
+      return waylandGlobalShortcutsService.configureShortcuts(specs);
+    },
+  );
 
   ipcMain.handle('app-shortcuts:set-override', async (_event, id: unknown, combo: unknown) => {
     const rejection = await runStoreMutation(() => store.editLocked(() => store.setOverride(id, combo)));
@@ -148,11 +179,13 @@ function rejectionMessage(rejection: AppShortcutOverrideRejection, id: unknown):
 }
 
 function broadcastAppShortcutsChanged(overrides: AppShortcutOverrides): void {
+  const waylandGlobalShortcuts = waylandGlobalShortcutsService.getStatus();
   BrowserWindow.getAllWindows().forEach((window) => {
     if (window.isDestroyed()) return;
     window.webContents.send('app-shortcuts:changed', {
       overrides,
       globalFailures: [...globalFailures],
+      waylandGlobalShortcuts,
     });
   });
 }

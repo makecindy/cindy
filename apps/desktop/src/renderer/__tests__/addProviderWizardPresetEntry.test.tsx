@@ -1717,7 +1717,7 @@ it('preserves each runtime preset media type when discovery is unavailable', asy
 });
 
 describe('OpenHubs complete account inventory', () => {
-  const ids = ['deepseek-v4-flash', 'kimi-k3.1-pro', 'glm-5.3'];
+  const ids = ['kimi-k3.1-pro', 'deepseek-v4-flash', 'glm-5.3'];
   it.each(['empty', 'partial', 'full', 'failed', 'filtered', 'other-origin'] as const)
   ('reconciles %s discovery using the account inventory rather than a model whitelist', async kind => {
     const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'openhubs')!);
@@ -1734,7 +1734,7 @@ describe('OpenHubs complete account inventory', () => {
         id: `account-model-${String.fromCharCode(97 + Math.floor(i / 26), 97 + i % 26)}`,
         name: `Account Model ${i}`,
       }))
-      : kind === 'partial' ? [{ id: ids[0], name: 'DeepSeek V4 Flash' }, { id: 'new-model', name: 'New Account Model' }] : [];
+      : kind === 'partial' ? [{ id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash' }, { id: 'new-model', name: 'New Account Model' }] : [];
     window.electronAPI.maker.fetchProviderModels = vi.fn(async () => kind === 'failed'
       ? { ok: false, code: 'UPSTREAM_UNREACHABLE' as const }
       : { ok: true, models: discovered });

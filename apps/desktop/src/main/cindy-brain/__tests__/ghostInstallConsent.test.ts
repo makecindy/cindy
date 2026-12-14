@@ -64,7 +64,7 @@ function installed(
 }
 
 const userPrompt = (answer: boolean | Error) =>
-  vi.fn(async () => {
+  vi.fn(async (_request: unknown) => {
     if (answer instanceof Error) throw answer;
     return answer;
   });
@@ -411,6 +411,35 @@ describe('obtainGhostInstallConsent', () => {
     expect(prompt).toHaveBeenCalledWith(
       expect.objectContaining({ initiator: 'user', origin: 'market', facts: expect.objectContaining({ kind: 'install' }) }),
     );
+  });
+
+  it('passes the identity scope of a market or Forge install to the confirmation and nothing else', async () => {
+    for (const pluginScope of ['public', 'organization'] as const) {
+      const prompt = userPrompt(true);
+      await obtainGhostInstallConsent(
+        { mode: 'prompt', prompt, initiator: 'user', origin: 'market', pluginScope },
+        null,
+        manifest(['api.weather.test']),
+        reviewedDigest,
+      );
+      expect(prompt.mock.calls[0]?.[0]).toMatchObject({ origin: 'market', pluginScope, installationSource: { kind: 'market' } });
+    }
+    const forge = userPrompt(true);
+    await obtainGhostInstallConsent(
+      { mode: 'prompt', prompt: forge, initiator: 'agent', origin: 'forge', pluginScope: 'public' },
+      null,
+      manifest(['api.weather.test']),
+      reviewedDigest,
+    );
+    expect(forge.mock.calls[0]?.[0]).toMatchObject({ origin: 'forge', pluginScope: 'public' });
+    const local = userPrompt(true);
+    await obtainGhostInstallConsent(
+      { mode: 'prompt', prompt: local, initiator: 'user', origin: 'local-file', pluginScope: 'public' },
+      null,
+      manifest(['api.weather.test']),
+      reviewedDigest,
+    );
+    expect(local.mock.calls[0]?.[0]).not.toHaveProperty('pluginScope');
   });
 
   it('does not prompt for an update without new permissions', async () => {
@@ -847,6 +876,18 @@ it('explains that local OIDC declarations do not receive enterprise identity', a
   const prompt = vi.fn(async () => true);
   await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'agent', origin: 'forge',
     target: { namespace: 'local', sourceChanged: false, otherCopies: 1 } }, null, next, reviewedDigest);
+  expect(prompt).toHaveBeenCalledWith(expect.objectContaining({ target: expect.objectContaining({ organizationIdentityUnavailable: true }) }));
+});
+
+it('does not show the "no enterprise identity" note for a personal-identity Forge debug copy', async () => {
+  const next = manifest(['api.example.test']);
+  next.network!.secrets = [{ key: 'identity', label: 'Cindy identity', source: 'oidc-token', inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.test'] } }];
+  const prompt = vi.fn(async () => true);
+  const target = { namespace: 'local', sourceChanged: false, otherCopies: 1 } as const;
+  await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'agent', origin: 'forge', pluginScope: 'public', target }, null, next, reviewedDigest);
+  expect(prompt).toHaveBeenCalledWith(expect.objectContaining({ target: expect.not.objectContaining({ organizationIdentityUnavailable: true }) }));
+  prompt.mockClear();
+  await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'agent', origin: 'forge', pluginScope: 'organization', target }, null, next, reviewedDigest);
   expect(prompt).toHaveBeenCalledWith(expect.objectContaining({ target: expect.objectContaining({ organizationIdentityUnavailable: true }) }));
 });
 

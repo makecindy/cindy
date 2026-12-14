@@ -1,7 +1,7 @@
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { syncNewMakerDraftCache, getSelectedAppDefaultRoute, getSelectedNewMakerPermissionMode, getSelectedNewMakerModelGroup, getGroupAssistantPluginSelection, getSelectedNewMakerRoute } from '../../maker-host/newMakerDefaultsCache.js';
 import { admitPluginEngineSwitchTarget, admitRemotePluginEngineSwitchTarget } from '../pluginEngineSessionAdmission.js';
-import { resolveSessionExecutionSelection, SessionModelUnavailableError, type SessionModelSelection } from '../sessionExecutionSelection.js';
+import { createSessionExecutionResolver, resolveSessionExecutionSelection, SessionModelUnavailableError, type SessionModelSelection } from '../sessionExecutionSelection.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines.js';
 import { createIpcError, isIpcError } from '../../../shared/ipc-errors.js';
 import type { SessionOpenBody } from '../../localDb/sessionOpening.js';
@@ -42,6 +42,8 @@ import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION, TurnDispatchRejectedError, toSessionDispatchOutcome, type SendOptions, type SessionSendOptions } from '@cindy/maker-core';
 import { assertDesktopSendDispatched } from '../../maker-host/send-outcome.js';
 import { restoreAutoReviewUserIntent } from '../autoReviewUserIntent.js';
+import { captureAgentRequest } from '../forwardedRequest.js';
+import { ScheduleReplyOrigins, withScheduleReplyOrigin } from '../../scheduler-host/replyOrigin.js';
 import { verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
 import { resolveSendToSessionCreateRoute } from '../sendToSessionExecutionConfig.js';
@@ -158,6 +160,7 @@ const ensureGroupAssistantSession = ${slice('ensureGroupAssistantSession: async 
 const groupDispatch = ${groupDispatch.slice('dispatch: '.length)};
 const remoteExecWake = ${remoteExecWake};
 return { ensureGroupAssistantSession, delegationDispatch, groupDispatch, dispatchBotSessionMessage, sendToSessionInternal, sendToSession, inputHandoffContinuation, remoteExecWake,
+captureFromSession: ${slice('async function captureSessionAgentRequest(', '\nexport function getTaskActionInputState(')},
 enqueueGroupMessage: ${slice('async function enqueueSendToSessionMessage(params: {', '\n  async function buildSessionControlInputItem(')} };`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
   ).outputText;
@@ -170,6 +173,7 @@ const loadBotTaskDispatch = new Function(
 ) as (scope: object) => {
   inputHandoffContinuation: (sessionId: string, requestId: string, message: string, route?: unknown) => Promise<void>;
   remoteExecWake: (input: { sessionId: string; clientId: string; message: string; assertDispatchCurrent(): void }) => Promise<{ ok: boolean }>;
+  captureFromSession: typeof import('../register.js').captureSessionAgentRequest;
   enqueueGroupMessage: (input: Record<string, unknown>) => Promise<void>;
   sendToSessionInternal: (input: Record<string, unknown>) => Promise<OrcaInterAgentSendToSessionInternalResult>;
   sendToSession: (input: Record<string, unknown>, fromSessionTool?: true) => Promise<{ ok: boolean; wakeKind?: string }>;
@@ -661,6 +665,63 @@ it('advances an accepted send_to_session with a dispatcher without touching huma
   expect(row.userSendAt).toBe(123);
 });
 
+describe('scheduled session delegation', () => {
+  it.each(['never bound', 'unbound', 'bound', 'stale turn', 'missing run', 'wrong run', 'pending'] as const)(
+    'queues only with verified schedule provenance (%s)', async state => {
+      const records = new Map<string, string>();
+      const storage = () => ({
+        assertCurrent() {},
+        read: async (id: string) => records.get(id) ?? null,
+        write: async (id: string, value: string) => { records.set(id, value); },
+      });
+      const store = new ScheduleReplyOrigins(storage);
+      const request = { sessionId: 'original', clientId: 'input' };
+      if (state !== 'never bound') {
+        await withScheduleReplyOrigin({ targetSessionId: 'original', request }, async () => {
+          await (await store.prepare('daily', 'original'))();
+        });
+        if (state !== 'bound') {
+          const commit = await store.prepare('daily', undefined, true);
+          if (state !== 'pending') await commit();
+        }
+      }
+      const dispatcherSessionId = state === 'bound' ? 'original' : 'fresh';
+      const origin = { kind: 'scheduler', scheduleId: 'daily', runId: state === 'missing run' ? undefined : 'run' };
+      let current = true;
+      const source = { getCurrentTurnOrigin: () => current ? origin : null };
+      const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+        inputCoordinator: { ensureQueueRestored: async () => {}, shouldQueueNewTurn: () => true },
+        getMakerIfReady: () => ({ getSession: (id: string) => id === dispatcherSessionId ? source : undefined }),
+        agentInputCoordinatorHolder: null, readChannelToolScope: () => null, captureRequest: captureAgentRequest,
+        scheduleReplyOrigins: new ScheduleReplyOrigins(() => ({
+          ...storage(),
+          read: async (id: string) => {
+            if (state === 'stale turn') current = false;
+            return records.get(id) ?? null;
+          },
+        })),
+        getSchedulerIfInitialized: () => ({
+          isActiveStandaloneRun: (id: string, run: string, session: string) =>
+            id === 'daily' && run === (state === 'wrong run' ? 'other' : 'run') && session === 'fresh' && state !== 'bound',
+        }),
+        isDeviceLinkInvoke: () => false,
+      });
+      h.scope.captureSessionAgentRequest = h.captureFromSession;
+      const send = h.sendToSession({ targetSessionId: 'child', dispatcherSessionId, message: 'Summary' }, true);
+      if (state !== 'never bound' && state !== 'unbound' && state !== 'bound') {
+        await expect(send).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+        expect(h.scope.enqueueSendToSessionMessage).not.toHaveBeenCalled();
+        return;
+      }
+      expect(await send).toMatchObject({ ok: true, wakeKind: 'queued' });
+      expect(h.scope.enqueueSendToSessionMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        targetSessionId: 'child',
+        autoReviewUserText: { kind: 'agent-request', ...(state === 'bound' ? { request: { ...request, plainBody: true } } : {}) },
+      }));
+      expect(h.sentTo).toEqual([]);
+    });
+});
+
 describe('external handoff to hidden group lanes', () => {
   it('queues a verified card task return through the session tool without inheriting owner claims', async () => {
     const guard = { validate: vi.fn(async () => undefined), assertCurrent: vi.fn() };
@@ -972,7 +1033,7 @@ describe('external handoff to hidden group lanes', () => {
         ...(scenario === 'provider missing' || scenario === 'no fallback' ? { providerId: 'gone' } : {}),
         ...(scenario === 'model missing' ? { model: 'gone' } : {}),
         ...(scenario === 'engine missing' ? { harness: 'claude' } : {}),
-        ...(scenario === 'bad tuning' ? { effort: 'high' } : {}),
+        ...(scenario === 'bad tuning' ? { fastMode: true } : {}),
       };
       const persist = vi.fn((_selection: ReturnType<typeof resolveSessionExecutionSelection>) => ({ row: { id: 'created' } }));
       const openSession = async ({ body }: { body: SessionModelSelection }) => persist(resolveSessionExecutionSelection({
@@ -1005,6 +1066,258 @@ describe('external handoff to hidden group lanes', () => {
       }
     },
   );
+
+  describe('group Cindy default effort compatibility (#18686)', () => {
+    it('omits stale unsupported default effort for a Pi custom model with efforts: [] without switching model or provider', async () => {
+      const owner = { dataOwnerId: 'user-pi-no-effort', ownerGeneration: 1 };
+      const selected = { harness: 'pi' as const, model: 'custom-pi-gateway/model-a', providerId: 'custom-pi', effort: 'low', fastMode: false };
+      const persist = vi.fn((_selection: ReturnType<typeof resolveSessionExecutionSelection>) => ({ row: { id: 'created-pi' } }));
+      const openSession = vi.fn(async ({ body }: { body: SessionModelSelection }) => persist(resolveSessionExecutionSelection({
+        selection: body,
+        availableAgents: ['pi'],
+        availableModels: [{ id: selected.model, efforts: [], defaultEffort: null }],
+        hasCindyAiApiKey: false,
+        providerRouting: {
+          availability: { 'claude-code': [], codex: [], pi: [{ id: selected.providerId, name: 'Custom Pi', models: [selected.model] }] },
+          resolveDefaultProviderIdForModel: () => selected.providerId,
+        },
+      })));
+      const inspectAppDefaultModel = vi.fn(async () => ({ available: [] }));
+      const h = botTaskDispatchHarness({}, {}, {
+        captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user-pi-no-effort:1',
+        getGroupAssistantPluginSelection, getSelectedAppDefaultRoute, getSelectedNewMakerRoute, SessionModelUnavailableError,
+        inspectAppDefaultModel, listPluginEngineViews: () => [], teammatePluginEngineModelChoices: () => [],
+        getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }), permissionModeOrAsk,
+        openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), log: { warn: vi.fn() },
+      });
+      expect(syncNewMakerDraftCache({ ownerStamp: owner, selectedRoute: selected, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user-pi-no-effort:1', false)).toBe(true);
+      try {
+        const opened = await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null });
+        expect(opened).toEqual({ ok: true, sessionId: 'created-pi', created: true });
+        expect(inspectAppDefaultModel).not.toHaveBeenCalled();
+        expect(persist).toHaveBeenCalledExactlyOnceWith({
+          agentKind: 'pi',
+          model: selected.model,
+          providerId: selected.providerId,
+          effort: undefined,
+          fastMode: false,
+        });
+      } finally {
+        syncNewMakerDraftCache({ ownerStamp: owner, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user-pi-no-effort:1', false);
+      }
+    });
+
+    it.each([
+      { efforts: ['low', 'medium', 'high'], defaultEffort: 'medium', routeEffort: 'low', expectedEffort: 'low', expectedCalls: 1 },
+      { efforts: ['medium', 'high'], defaultEffort: null, routeEffort: 'low', expectedEffort: undefined, expectedCalls: 2 },
+      { efforts: ['medium', 'high'], defaultEffort: 'medium', routeEffort: 'low', expectedEffort: 'medium', expectedCalls: 2 },
+    ])('preserves valid default effort and omits unsupported stale effort ($routeEffort on $efforts, default $defaultEffort)', async ({
+      efforts, defaultEffort, routeEffort, expectedEffort, expectedCalls,
+    }) => {
+      const owner = { dataOwnerId: 'user-effort-matrix', ownerGeneration: 1 };
+      const selected = { harness: 'pi' as const, model: 'pi-model', providerId: 'custom-pi', effort: routeEffort, fastMode: false };
+      const persist = vi.fn((_selection: ReturnType<typeof resolveSessionExecutionSelection>) => ({ row: { id: 'created-matrix' } }));
+      const openSession = vi.fn(async ({ body }: { body: SessionModelSelection }) => persist(resolveSessionExecutionSelection({
+        selection: body,
+        availableAgents: ['pi'],
+        availableModels: [{ id: selected.model, efforts, defaultEffort }],
+        hasCindyAiApiKey: false,
+        providerRouting: {
+          availability: { 'claude-code': [], codex: [], pi: [{ id: selected.providerId, name: 'Custom Pi', models: [selected.model] }] },
+          resolveDefaultProviderIdForModel: () => selected.providerId,
+        },
+      })));
+      const inspectAppDefaultModel = vi.fn(async () => ({ available: [] }));
+      const h = botTaskDispatchHarness({}, {}, {
+        captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user-effort-matrix:1',
+        getGroupAssistantPluginSelection, getSelectedAppDefaultRoute, getSelectedNewMakerRoute, SessionModelUnavailableError,
+        inspectAppDefaultModel, listPluginEngineViews: () => [], teammatePluginEngineModelChoices: () => [],
+        getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }), permissionModeOrAsk,
+        openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), log: { warn: vi.fn() },
+      });
+      expect(syncNewMakerDraftCache({ ownerStamp: owner, selectedRoute: selected, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user-effort-matrix:1', false)).toBe(true);
+      try {
+        const opened = await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null });
+        expect(opened).toEqual({ ok: true, sessionId: 'created-matrix', created: true });
+        expect(openSession).toHaveBeenCalledTimes(expectedCalls);
+        expect(inspectAppDefaultModel).not.toHaveBeenCalled();
+        expect(persist).toHaveBeenCalledExactlyOnceWith({
+          agentKind: 'pi',
+          model: selected.model,
+          providerId: selected.providerId,
+          effort: expectedEffort,
+          fastMode: false,
+        });
+      } finally {
+        syncNewMakerDraftCache({ ownerStamp: owner, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user-effort-matrix:1', false);
+      }
+    });
+
+    it('omits stale unsupported effort on openAvailableModel fallback pick without failing', async () => {
+      const owner = { dataOwnerId: 'user-fallback-effort', ownerGeneration: 1 };
+      const missing = { harness: 'pi' as const, model: 'gone-model', providerId: 'gone-provider', effort: 'low', fastMode: false };
+      const fallbackPick = { harness: 'pi' as const, model: 'local-pi-no-effort', providerId: 'local-pi', effort: 'low', fastMode: false };
+      const persist = vi.fn((_selection: ReturnType<typeof resolveSessionExecutionSelection>) => ({ row: { id: 'created-fallback' } }));
+      const openSession = vi.fn(async ({ body }: { body: SessionModelSelection }) => persist(resolveSessionExecutionSelection({
+        selection: body,
+        availableAgents: ['pi'],
+        availableModels: [{ id: fallbackPick.model, efforts: [], defaultEffort: null }],
+        hasCindyAiApiKey: false,
+        providerRouting: {
+          availability: { 'claude-code': [], codex: [], pi: [{ id: fallbackPick.providerId, name: 'Local Pi', models: [fallbackPick.model] }] },
+          resolveDefaultProviderIdForModel: () => fallbackPick.providerId,
+        },
+      })));
+      const h = botTaskDispatchHarness({}, {}, {
+        captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user-fallback-effort:1',
+        getGroupAssistantPluginSelection, getSelectedAppDefaultRoute, getSelectedNewMakerRoute, SessionModelUnavailableError,
+        inspectAppDefaultModel: async () => ({ available: [{ route: fallbackPick }] }),
+        listPluginEngineViews: () => [], teammatePluginEngineModelChoices: () => [],
+        getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }), permissionModeOrAsk,
+        openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), log: { warn: vi.fn() },
+      });
+      expect(syncNewMakerDraftCache({ ownerStamp: owner, selectedRoute: missing, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user-fallback-effort:1', false)).toBe(true);
+      try {
+        const opened = await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null });
+        expect(opened).toEqual({ ok: true, sessionId: 'created-fallback', created: true, modelFallback: { name: fallbackPick.model } });
+        expect(persist).toHaveBeenCalledExactlyOnceWith({
+          agentKind: 'pi',
+          model: fallbackPick.model,
+          providerId: fallbackPick.providerId,
+          effort: undefined,
+          fastMode: false,
+        });
+      } finally {
+        syncNewMakerDraftCache({ ownerStamp: owner, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user-fallback-effort:1', false);
+      }
+    });
+
+    it('keeps #13163 boundary when unsupported fastMode remains after omitting stale effort', async () => {
+      const owner = { dataOwnerId: 'user-fast-reject', ownerGeneration: 1 };
+      const selected = { harness: 'pi' as const, model: 'custom-pi-no-fast', providerId: 'custom-pi', effort: 'low', fastMode: true };
+      const persist = vi.fn((_selection: ReturnType<typeof resolveSessionExecutionSelection>) => ({ row: { id: 'should-not-open' } }));
+      const openSession = vi.fn(async ({ body }: { body: SessionModelSelection }) => persist(resolveSessionExecutionSelection({
+        selection: body,
+        availableAgents: ['pi'],
+        availableModels: [{ id: selected.model, efforts: [], supportsFastMode: false }],
+        hasCindyAiApiKey: false,
+        providerRouting: {
+          availability: { 'claude-code': [], codex: [], pi: [{ id: selected.providerId, name: 'Custom Pi', models: [selected.model] }] },
+          resolveDefaultProviderIdForModel: () => selected.providerId,
+        },
+      })));
+      const inspectAppDefaultModel = vi.fn(async () => ({ available: [{ route: { ...selected, effort: '', fastMode: false } }] }));
+      const h = botTaskDispatchHarness({}, {}, {
+        captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user-fast-reject:1',
+        getGroupAssistantPluginSelection, getSelectedAppDefaultRoute, getSelectedNewMakerRoute, SessionModelUnavailableError,
+        inspectAppDefaultModel, listPluginEngineViews: () => [], teammatePluginEngineModelChoices: () => [],
+        getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }), permissionModeOrAsk,
+        openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), log: { warn: vi.fn() },
+      });
+      expect(syncNewMakerDraftCache({ ownerStamp: owner, selectedRoute: selected, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user-fast-reject:1', false)).toBe(true);
+      try {
+        const opened = await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null });
+        expect(opened).toMatchObject({ ok: false, errorCode: 'LANE_UNAVAILABLE' });
+        expect(inspectAppDefaultModel).not.toHaveBeenCalled();
+        expect(persist).not.toHaveBeenCalled();
+      } finally {
+        syncNewMakerDraftCache({ ownerStamp: owner, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user-fast-reject:1', false);
+      }
+    });
+
+    it('omits stale unsupported effort on a local model-group built-in route without failing', async () => {
+      const owner = { dataOwnerId: 'user-group-effort', ownerGeneration: 1 };
+      const picked = { agentKind: 'pi' as const, model: 'group-pi-no-effort', providerId: 'custom-pi', effort: 'low', fastMode: false };
+      const persist = vi.fn((_selection: ReturnType<typeof resolveSessionExecutionSelection>) => ({ row: { id: 'created-group-pi' } }));
+      const openSession = vi.fn(async ({ body }: { body: SessionModelSelection }) => persist(resolveSessionExecutionSelection({
+        selection: body,
+        availableAgents: ['pi'],
+        availableModels: [{ id: picked.model, efforts: [], defaultEffort: null }],
+        hasCindyAiApiKey: false,
+        providerRouting: {
+          availability: { 'claude-code': [], codex: [], pi: [{ id: picked.providerId, name: 'Custom Pi', models: [picked.model] }] },
+          resolveDefaultProviderIdForModel: () => picked.providerId,
+        },
+      })));
+      const attach = vi.fn();
+      const h = botTaskDispatchHarness({}, {}, {
+        captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user-group-effort:1',
+        getGroupAssistantPluginSelection, getSelectedAppDefaultRoute, getSelectedNewMakerRoute, getSelectedNewMakerModelGroup,
+        refreshAutoModelGroupRoutes: vi.fn(async () => undefined),
+        modelGroupSessionStart: {
+          prepare: vi.fn(async () => ({ token: 'group-tok', route: picked })),
+          attach,
+        },
+        SessionModelUnavailableError,
+        getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }), permissionModeOrAsk,
+        openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), log: { warn: vi.fn() },
+      });
+      expect(syncNewMakerDraftCache({
+        ownerStamp: owner,
+        selectedRoute: { harness: 'pi', model: picked.model, providerId: picked.providerId, effort: 'low', fastMode: false },
+        selectedModelGroup: { type: 'route', id: 'custom-group' },
+        lastByVendor: {}, effortByModel: {}, fastModeByModel: {},
+      }, owner, 'user-group-effort:1', false)).toBe(true);
+      try {
+        const opened = await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null });
+        expect(opened).toEqual({ ok: true, sessionId: 'created-group-pi', created: true });
+        expect(attach).toHaveBeenCalledExactlyOnceWith('created-group-pi', 'group-tok');
+        expect(persist).toHaveBeenCalledExactlyOnceWith({
+          agentKind: 'pi',
+          model: picked.model,
+          providerId: picked.providerId,
+          effort: undefined,
+          fastMode: false,
+        });
+      } finally {
+        syncNewMakerDraftCache({ ownerStamp: owner, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user-group-effort:1', false);
+      }
+    });
+
+    it('passes ignoreLocalDraftDefaults on retry so providerId: null does not re-inherit stale default effort from readDefault', async () => {
+      const owner = { dataOwnerId: 'user-null-provider', ownerGeneration: 1 };
+      const selected = { harness: 'pi' as const, model: 'custom-pi-default-provider', providerId: null, effort: 'low', fastMode: false };
+      const resolve = createSessionExecutionResolver({
+        captureOwner: () => () => {},
+        readCaller: vi.fn(),
+        readDefault: () => ({ agentKind: 'pi', model: selected.model, providerId: null, effort: 'low', fastMode: false }),
+        availableAgents: () => ['pi'],
+        availableModels: () => [{ id: selected.model, efforts: [], defaultEffort: null }],
+        readProviderRouting: async () => ({
+          availability: { 'claude-code': [], codex: [], pi: [{ id: 'default-pi', name: 'Default Pi', models: [selected.model] }] },
+          resolveDefaultProviderIdForModel: () => 'default-pi',
+        }),
+        hasCindyAiApiKey: () => false,
+      });
+      const persist = vi.fn((_selection: ReturnType<typeof resolveSessionExecutionSelection>) => ({ row: { id: 'created-null-provider' } }));
+      const openSession = vi.fn(async ({ body, ignoreLocalDraftDefaults }: { body: SessionModelSelection; ignoreLocalDraftDefaults?: boolean }) =>
+        persist(await resolve(body, ignoreLocalDraftDefaults ? null : undefined)));
+      const h = botTaskDispatchHarness({}, {}, {
+        captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user-null-provider:1',
+        getGroupAssistantPluginSelection, getSelectedAppDefaultRoute, getSelectedNewMakerRoute, SessionModelUnavailableError,
+        inspectAppDefaultModel: vi.fn(async () => ({ available: [] })),
+        listPluginEngineViews: () => [], teammatePluginEngineModelChoices: () => [],
+        getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }), permissionModeOrAsk,
+        openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), log: { warn: vi.fn() },
+      });
+      expect(syncNewMakerDraftCache({ ownerStamp: owner, selectedRoute: selected, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user-null-provider:1', false)).toBe(true);
+      try {
+        const opened = await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null });
+        expect(opened).toEqual({ ok: true, sessionId: 'created-null-provider', created: true });
+        expect(openSession).toHaveBeenCalledTimes(2);
+        expect(openSession.mock.calls[1]?.[0]).toMatchObject({ ignoreLocalDraftDefaults: true, body: { effort: undefined } });
+        expect(persist).toHaveBeenCalledExactlyOnceWith({
+          agentKind: 'pi',
+          model: selected.model,
+          providerId: 'default-pi',
+          effort: undefined,
+          fastMode: false,
+        });
+      } finally {
+        syncNewMakerDraftCache({ ownerStamp: owner, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user-null-provider:1', false);
+      }
+    });
+  });
 
   describe('direct remote app defaults for Cindy group tasks', () => {
     const providerId = 'acp-plugin:fixture:engine';
@@ -1417,6 +1730,7 @@ describe('idle forwarded request authorization', () => {
     }
     const group = vi.fn();
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: dispatch, steerToAgent: async () => {}, abortSession: async () => {},
       createUserMessage: persist, touchUserSend: async () => {}, emitProjection: () => {},
       onDispatchedUserTurn: () => sent.resolve(),
@@ -2303,85 +2617,72 @@ describe('queued cold start keeps the persisted Plan', () => {
   });
 });
 
-describe('unbound Codex pre-send history wiring', () => {
-  it('resolves history through the host and completes the original recovery before cancelling the usage wait', async () => {
-    const start = registerSource.indexOf('export async function prepareUnhealthySessionForSend(');
-    const end = registerSource.indexOf('let runtimePluginBudgetClearer:', start);
-    expect(start).toBeGreaterThanOrEqual(0);
-    expect(end).toBeGreaterThan(start);
-    const body = ts.transpileModule(registerSource.slice(start, end).replace('export ', ''), {
-      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
-    }).outputText;
-    const order: string[] = [];
-    const assertCurrent = vi.fn();
-    const history = vi.fn(async () => ({ historyHome: 'original-home' }));
-    const rebuild = vi.fn(async (_id: string, check: () => void) => { check(); order.push('durable-handoff'); });
-    const cancelUsageLimitWait = vi.fn(() => { order.push('cancel-wait'); });
-    const failover = vi.fn();
-    const prepare = vi.fn(async (id: string, deps: {
-      resolveCodexHistoryHome(thread: string): Promise<string | undefined>;
-      rebuild(id: string, check: () => void): Promise<void>;
-    }) => {
-      expect(await deps.resolveCodexHistoryHome('legacy-thread')).toBe('original-home');
-      await deps.rebuild(id, assertCurrent);
-      return true;
-    });
-    const pluginPrepare = vi.fn(async () => false);
-    const ports = { withRemoteAccountReads, subscriptionAccountRecoveryDeps: { rebuild },
-      readCodexThreadStorageReadOnly: history,
-      preparePluginEngineAccountForSend: pluginPrepare, readSubscriptionRuntimeSession: vi.fn(),
-      prepareSubscriptionAccountForSend: prepare, prepareSubscriptionAccountFailover: failover,
-      agentInputCoordinatorHolder: { cancelUsageLimitWait }, contextOverflowRolloverHolder: undefined };
-    const run = new Function(...Object.keys(ports), `${body}; return prepareUnhealthySessionForSend;`)(...Object.values(ports));
-    expect(await run('old-task')).toBe(true);
-    expect(pluginPrepare).toHaveBeenCalledOnce();
-    expect(history).toHaveBeenCalledExactlyOnceWith('legacy-thread');
-    expect(rebuild).toHaveBeenCalledExactlyOnceWith('old-task', assertCurrent);
-    expect(cancelUsageLimitWait).toHaveBeenCalledExactlyOnceWith('old-task');
-    expect(order).toEqual(['durable-handoff', 'cancel-wait']);
-    expect(failover).not.toHaveBeenCalled();
-  });
+describe('pre-send account history wiring', () => {
+  const start = registerSource.indexOf('const subscriptionAccountRecoveryDeps =');
+  const end = registerSource.indexOf('let runtimePluginBudgetClearer:', start);
+  expect(start).toBeGreaterThanOrEqual(0);
+  expect(end).toBeGreaterThan(start);
+  const body = ts.transpileModule(registerSource.slice(start, end).replaceAll('export ', ''), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  }).outputText;
 
-  it('forwards retry context and invokeRemote to plugin engine account handoffs before cancelling the usage wait', async () => {
-    const start = registerSource.indexOf('export async function prepareUnhealthySessionForSend(');
-    const end = registerSource.indexOf('let runtimePluginBudgetClearer:', start);
-    const body = ts.transpileModule(registerSource.slice(start, end).replace('export ', ''), {
-      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
-    }).outputText;
-    const assertCurrent = vi.fn();
-    const prepareNativeSessionRecovery = vi.fn(async (_id: string, _mode: string, check: () => void) => { check(); });
-    const cancelUsageLimitWait = vi.fn();
-    const invokeRemote = vi.fn();
-    const retry = { clientId: 'retry-1', text: 'continue' };
-    const pluginPrepare = vi.fn(async (id: string, deps: {
-      invokeRemote?: unknown;
-      rebuild(id: string, check: () => void): Promise<void>;
-    }) => {
-      expect(deps.invokeRemote).toBe(invokeRemote);
-      await deps.rebuild(id, assertCurrent);
-      return true;
+  for (const engine of ['codex', 'acp']) {
+    it.each(['initial', 'retry', 'failed retry'])('forwards the ' + engine + ' recovery context and cancels the usage wait only after handoff (%s)', async mode => {
+      const id = engine + '-task';
+      const retry = mode === 'initial' ? undefined : { userClientId: 'retry-1', onHandoff: vi.fn() };
+      const signal = new AbortController().signal;
+      const assertCurrent = vi.fn();
+      const invokeRemote = vi.fn();
+      const history = vi.fn(async () => ({ historyHome: 'original-home' }));
+      const order: string[] = [];
+      const prepareNativeSessionRecovery = vi.fn(async (_id: string, _mode: string, check: () => void) => {
+        check();
+        await Promise.resolve();
+        if (mode === 'failed retry') throw new Error('handoff failed');
+        order.push('durable-handoff');
+      });
+      const cancelUsageLimitWait = vi.fn(() => { order.push('cancel-wait'); });
+      type Recovery = { invokeRemote: unknown; rebuild(id: string, check: () => void): Promise<void> };
+      const pluginPrepare = vi.fn(async (sessionId: string, deps: Recovery) => {
+        expect(deps.invokeRemote).toBe(invokeRemote);
+        if (engine !== 'acp') return false;
+        await deps.rebuild(sessionId, assertCurrent);
+        return true;
+      });
+      const prepare = vi.fn(async (sessionId: string, deps: Recovery & {
+        resolveCodexHistoryHome(thread: string): Promise<string | undefined>;
+      }) => {
+        expect(deps.invokeRemote).toBe(invokeRemote);
+        expect(await deps.resolveCodexHistoryHome('legacy-thread')).toBe('original-home');
+        await deps.rebuild(sessionId, assertCurrent);
+        return true;
+      });
+      const failover = vi.fn();
+      const ports = {
+        withRemoteAccountReads, remoteBackgroundInvoke: invokeRemote, readSubscriptionRuntimeSession: vi.fn(),
+        readCodexThreadStorageReadOnly: history, preparePluginEngineAccountForSend: pluginPrepare,
+        prepareSubscriptionAccountForSend: prepare, prepareSubscriptionAccountFailover: failover,
+        agentInputCoordinatorHolder: { cancelUsageLimitWait, getInputAbortSignal: () => signal },
+        contextOverflowRolloverHolder: { prepareNativeSessionRecovery },
+      };
+      const run = new Function(...Object.keys(ports), `${body}; return prepareUnhealthySessionForSend;`)(...Object.values(ports));
+      if (mode === 'failed retry') {
+        await expect(run(id, retry)).rejects.toThrow('handoff failed');
+        expect(cancelUsageLimitWait).not.toHaveBeenCalled();
+      } else {
+        expect(await run(id, retry)).toBe(true);
+        expect(cancelUsageLimitWait).toHaveBeenCalledExactlyOnceWith(id);
+        expect(order).toEqual(['durable-handoff', 'cancel-wait']);
+      }
+      expect(pluginPrepare).toHaveBeenCalledOnce();
+      expect(prepare).toHaveBeenCalledTimes(Number(engine === 'codex'));
+      if (engine === 'codex') expect(history).toHaveBeenCalledExactlyOnceWith('legacy-thread');
+      else expect(history).not.toHaveBeenCalled();
+      expect(prepareNativeSessionRecovery).toHaveBeenCalledExactlyOnceWith(id, 'retain-route', assertCurrent, signal, retry);
+      expect(assertCurrent).toHaveBeenCalledOnce();
+      expect(failover).not.toHaveBeenCalled();
     });
-    const prepare = vi.fn();
-    const failover = vi.fn();
-    const ports = {
-      withRemoteAccountReads,
-      subscriptionAccountRecoveryDeps: { rebuild: vi.fn(), invokeRemote, isRunning: vi.fn(), log: vi.fn() },
-      readCodexThreadStorageReadOnly: vi.fn(),
-      preparePluginEngineAccountForSend: pluginPrepare,
-      readSubscriptionRuntimeSession: vi.fn(),
-      prepareSubscriptionAccountForSend: prepare,
-      prepareSubscriptionAccountFailover: failover,
-      agentInputCoordinatorHolder: { cancelUsageLimitWait, getInputAbortSignal: () => undefined },
-      contextOverflowRolloverHolder: { prepareNativeSessionRecovery },
-    };
-    const run = new Function(...Object.keys(ports), `${body}; return prepareUnhealthySessionForSend;`)(...Object.values(ports));
-    expect(await run('acp-task', retry)).toBe(true);
-    expect(pluginPrepare).toHaveBeenCalledOnce();
-    expect(prepareNativeSessionRecovery).toHaveBeenCalledExactlyOnceWith('acp-task', 'retain-route', assertCurrent, undefined, retry);
-    expect(cancelUsageLimitWait).toHaveBeenCalledExactlyOnceWith('acp-task');
-    expect(prepare).not.toHaveBeenCalled();
-    expect(failover).not.toHaveBeenCalled();
-  });
+  }
 });
 
 describe('sendToSessionInternal create non-escalating permission inheritance', () => {
@@ -2871,21 +3172,24 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
   });
 });
 
-it('queues a host refusal receipt once and absorbs a replay after it is persisted', async () => {
-  const known = new Set<string>();
-  const persisted = new Set<string>();
-  const enqueue = vi.fn(async ({ clientId }: { clientId: string }) => { known.add(clientId); });
-  const h = botTaskDispatchHarness({ creator: { permissionMode: 'auto', planModeEnabled: false } }, {}, {
-    getPersistedInputClientIds: async () => persisted,
-    awaitAgentInputQueueSnapshotPersistence: async () => {},
-    inputCoordinator: { ensureQueueRestored: async () => {}, hasKnownClientId: (_id: string, key: string) => known.has(key) },
-    enqueueSendToSessionMessage: enqueue,
-  });
-  const receipt = { targetSessionId: 'creator', clientId: 'teammate-refusal:fixture',
-    forceQueue: true, message: 'Synthetic stopped task', silent: true };
-  for (let i = 0; i < 2; i++) expect(await h.sendToSessionInternal(receipt)).toMatchObject({ok:true, wakeKind:'queued'});
-  known.clear();
-  persisted.add(receipt.clientId);
-  expect(await h.sendToSessionInternal(receipt)).toMatchObject({ok:true, wakeKind:'queued'});
-  expect(enqueue).toHaveBeenCalledTimes(1);
-});
+it.each(['teammate-refusal:fixture', 'child-task-failure:fixture'])(
+  'queues host failure receipt %s once and absorbs a replay after it is persisted',
+  async (clientId) => {
+    const known = new Set<string>();
+    const persisted = new Set<string>();
+    const enqueue = vi.fn(async ({ clientId: queuedId }: { clientId: string }) => { known.add(queuedId); });
+    const h = botTaskDispatchHarness({ creator: { permissionMode: 'auto', planModeEnabled: false } }, {}, {
+      getPersistedInputClientIds: async () => persisted,
+      awaitAgentInputQueueSnapshotPersistence: async () => {},
+      inputCoordinator: { ensureQueueRestored: async () => {}, hasKnownClientId: (_id: string, key: string) => known.has(key) },
+      enqueueSendToSessionMessage: enqueue,
+    });
+    const receipt = { targetSessionId: 'creator', clientId,
+      forceQueue: true, message: 'Synthetic stopped task', silent: true };
+    for (let i = 0; i < 2; i++) expect(await h.sendToSessionInternal(receipt)).toMatchObject({ ok: true, wakeKind: 'queued' });
+    known.clear();
+    persisted.add(receipt.clientId);
+    expect(await h.sendToSessionInternal(receipt)).toMatchObject({ ok: true, wakeKind: 'queued' });
+    expect(enqueue).toHaveBeenCalledTimes(1);
+  },
+);

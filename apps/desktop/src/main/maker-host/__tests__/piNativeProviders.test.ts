@@ -57,8 +57,46 @@ import {
 } from '../pi-host.js';
 import * as gatewayModelCatalog from '../pi-gateway-model-catalog.js';
 import { getActiveCatalog, setActiveCatalog, setCustomProviderConfigs, setCustomProviders, setDiscoveredCodexModels, setXdGatewayModels, setXaiDiscoveredModels, setLocalCatalogOverrides } from '../active-catalog.js';
+import { toPlainRuntimeModel } from '../../local-model-runtime/managedOllamaProvider.js';
 import { EMPTY_MODEL_CATALOG_OVERRIDES, sanitizeModelCatalogOverrides } from '../model-plane/localCatalogOverrides.js';
 import { deriveAvailableModels, resolvePiRuntimeModelDescriptor } from '../catalog-to-descriptors.js';
+
+it('projects manual levels, automatic levels and a binary Pi toggle from the active catalog', () => {
+  const cfg = {
+    id: 'local-test', name: 'Local', auth: { method: 'none' as const },
+    runtimes: { pi: { baseUrl: 'http://127.0.0.1:11434/v1', wireProtocol: 'openai-chat' as const, models: [
+      toPlainRuntimeModel('unknown'),
+      toPlainRuntimeModel('levels', 8192, { kind: 'levels', efforts: ['low', 'high'], defaultEffort: 'high' }),
+      toPlainRuntimeModel('binary', 8192, { kind: 'toggle' }),
+      toPlainRuntimeModel('disabled', 8192, { kind: 'unsupported' }),
+    ] } },
+  };
+  const provider = buildUserProvider(cfg, BUNDLED_CATALOG);
+  const resolve = () => buildPiNativeProvidersFromConfigs([cfg], () => null, undefined, undefined, getActiveCatalog()).providers[0].models;
+  try {
+    setCustomProviders([provider]);
+    const automatic = resolve();
+    expect(automatic[0].reasoning).toBe(false);
+    expect(automatic[1]).toMatchObject({ reasoning: true, thinkingLevelMap: { low: 'low', medium: null, high: 'high' } });
+    expect(automatic[2]).toMatchObject({ reasoning: true, thinkingLevelMap: { off: 'none', xhigh: 'medium' } });
+    expect(automatic[3].reasoning).toBe(false);
+    const patch = (id: string) => encodeURIComponent(provider.id) + ':' + id;
+    setLocalCatalogOverrides(sanitizeModelCatalogOverrides({ version: 1, patches: {
+      [patch('unknown')]: { perAgent: { pi: { reasoningOverride: 'low-medium-high' } } },
+      [patch('levels')]: { perAgent: { pi: { reasoningOverride: 'omit' } } },
+      [patch('disabled')]: { perAgent: { pi: { reasoningOverride: 'low-high' } } },
+    } }).overrides);
+    const manual = resolve();
+    expect(manual[0]).toMatchObject({ reasoning: true, thinkingLevelMap: { low: 'low', medium: 'medium', high: 'high' } });
+    expect(manual[1].reasoning).toBe(false);
+    expect(manual[3].reasoning).toBe(false);
+    setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+    expect(resolve()).toEqual(automatic);
+  } finally {
+    setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+    setCustomProviders([]);
+  }
+});
 
 type Cfg = Parameters<typeof buildPiNativeProvidersFromConfigs>[0][number];
 
@@ -1179,6 +1217,25 @@ describe('buildPiNativeProvidersFromConfigs', () => {
     expect(providers[0]?.models?.[4]).not.toHaveProperty('baseUrl');
   });
 
+  const retiredNimModel = 'deepseek-ai/deepseek-v4.1-flash';
+
+  it('keeps native metadata for saved NVIDIA connections to the retired model', () => {
+    const baseUrl = 'https://integrate.api.nvidia.com/v1';
+    const { providers } = buildPiNativeProvidersFromConfigs([{
+      id: 'saved-nim', name: 'NVIDIA', runtimes: {
+        pi: piRuntime({ baseUrl, models: [{ id: retiredNimModel, name: 'DeepSeek V4.1 Flash' }] }),
+      },
+    }], () => 'fixture-credential');
+    expect(providers[0]?.models).toHaveLength(1);
+    const model = providers[0].models[0];
+    expect(model.api ?? providers[0].api).toBe('openai-completions');
+    expect(model.baseUrl ?? providers[0].baseUrl).toBe(baseUrl);
+    expect(model).toMatchObject({
+      id: retiredNimModel, input: ['text', 'image'], headers: { 'NVCF-POLL-SECONDS': '3600' },
+      contextWindow: 1_000_000, maxTokens: 384_000, reasoning: true,
+    });
+  });
+
   it('carries catalog-generated suppliers through the real Pi launch mapping', () => {
     const generatedIds = ['ant-ling', 'baseten', 'cerebras', 'fireworks', 'groq',
       'huggingface', 'nvidia', 'together', 'mistral', 'opencode', 'qwen-token-plan',
@@ -1194,9 +1251,12 @@ describe('buildPiNativeProvidersFromConfigs', () => {
       expect(skips, id).toEqual([]);
       expect(result.providers, id).toHaveLength(1);
       const provider = result.providers[0];
-      const rows = PROVIDER_MODEL_CATALOG.providers[id];
+      const rows = PROVIDER_MODEL_CATALOG.providers[id].filter(
+        row => id !== 'nvidia' || row.id !== retiredNimModel,
+      );
       const openCodeAdditions = id === 'opencode' ? [
         ['amazon-ergo-1.0', 'openai-completions'],
+        ['gpt-6.3-astra', 'openai-responses'],
         ['deepseek-v4.1-flash-ultra-fast', 'openai-completions'],
         ['tinsel-alpha-free', 'openai-responses'],
         ['muse-ember-1.1-free', 'openai-responses'],

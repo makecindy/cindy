@@ -110,10 +110,17 @@ export function TeammateProcess({ id, title, titleContent, titleAccessory, runni
         style={[styles.header, compact && styles.headerCompact, titleAccessory != null && styles.headerWithAccessory]} onLayout={event => footer.setRowHeight(event.nativeEvent.layout.height)}>
         {(statusIcon || !secondary) && <View style={styles.statusIcon}>{statusIcon ?? <>{running ? <ActivityIndicator color={colors.textSecondary} size="small" style={styles.spinner} />
           : <Layers size={iconSize.sm} color={colors.textSecondary} />}</>}</View>}
-        <Text style={[styles.title, secondary && styles.secondary, titleAccessory != null && styles.titleWithAccessory]}
-          numberOfLines={titleAccessory != null ? 1 : undefined} ellipsizeMode="tail"
-          onLayout={event => footer.setTextHeight(event.nativeEvent.layout.height)}>{titleContent ?? title}</Text>
-        {titleAccessory != null ? <View style={styles.accessory}>{titleAccessory}</View> : null}
+        {titleAccessory != null ? (
+          <View style={styles.titleWithAccessory} onLayout={event => footer.setTextHeight(event.nativeEvent.layout.height)}>
+            <Text style={[styles.title, secondary && styles.secondary, styles.accessoryTitle]} numberOfLines={1} ellipsizeMode="tail">
+              {titleContent ?? title}
+            </Text>
+            <View style={styles.accessory}>{titleAccessory}</View>
+          </View>
+        ) : (
+          <Text style={[styles.title, secondary && styles.secondary]} ellipsizeMode="tail"
+            onLayout={event => footer.setTextHeight(event.nativeEvent.layout.height)}>{titleContent ?? title}</Text>
+        )}
         {expandable ? <Animated.View style={{ transform: [{ rotate: rotation.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '90deg'] }) }] }}>
           <ChevronRight size={iconSize.sm} color={colors.textTertiary} />
         </Animated.View> : null}
@@ -138,8 +145,9 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   header: { alignSelf: 'flex-start', maxWidth: '100%', flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44 },
   headerCompact: { minHeight: 24 },
   headerWithAccessory: { alignSelf: 'stretch' },
-  titleWithAccessory: { flex: 1, minWidth: 0 },
-  accessory: { flexShrink: 0 },
+  titleWithAccessory: { flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: spacing.sm, rowGap: spacing.xs },
+  accessoryTitle: { minWidth: 0, maxWidth: '100%' },
+  accessory: { flexShrink: 0, maxWidth: '100%' },
   statusIcon: { width: 14, height: 20, alignItems: 'center', justifyContent: 'center' },
   spinner: { transform: [{ scale: 0.7 }] },
   title: { flexShrink: 1, color: colors.textSecondary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall },

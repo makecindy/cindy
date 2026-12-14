@@ -1489,6 +1489,28 @@ it.each([false, true])('opens a task link that matches the card title in app (st
   expect(h.invoke).not.toHaveBeenCalled();
 });
 
+it('opens a cross-device card task link in app without showing a link host or invoking the plugin', async () => {
+  h.invoke.mockImplementation(async () => ({ result: { confirms: [] } }));
+  const onOpenSessionLink = vi.fn();
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const url = 'cindy://session/remote-task?device=studio';
+  await act(async () => root.render(createElement(PluginCardActions, { deviceId: 'macbook', sessionId: 's', callId: 'c', onOpenSessionLink, text: '#17970',
+    data: { pluginId: 'github', revision: '1', form: null,
+      items: [{ id: 'link:0', label: '打开跟进任务 ↗', url, disabled: false }] } })));
+  const { Alert, Linking } = await import('react-native');
+  vi.mocked(Linking.openURL).mockClear();
+  vi.mocked(Alert.alert).mockClear();
+  h.invoke.mockClear();
+  const button = [...container.querySelectorAll('button')].find(button => button.textContent === '打开跟进任务 ↗')!;
+  expect(button).toBeTruthy();
+  await act(async () => button.click());
+  expect(onOpenSessionLink).toHaveBeenCalledWith(url);
+  expect(Linking.openURL).not.toHaveBeenCalled();
+  expect(Alert.alert).not.toHaveBeenCalled();
+  expect(h.invoke).not.toHaveBeenCalled();
+});
+
 it.each(['slow', 'unconfirmed'] as const)('shows plugin notifications alongside %s status and clears them on revision change', async phase => {
   vi.useFakeTimers();
   const noticeText = '这张 PR 卡片的本地状态已过期，请让 Agent 刷新卡片，或直接在 GitHub 操作';

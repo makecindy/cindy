@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ProviderAccountUsageResult } from '../../../shared/providerAccountUsage';
 import { useProviderAccountUsage } from '../useProviderAccountUsage';
 import { setDataOwnerGeneration } from '../../contexts/dataOwnerGeneration';
+import { installHiddenAnimationGate } from '../../lib/hiddenAnimationGate';
 
 const provider = {
   id: 'deepseek',
@@ -258,6 +260,32 @@ it('reads only the selected remote Kimi account and rejects malformed remote quo
   expect(invoke).toHaveBeenCalledTimes(2);
 });
 
+it('keeps a shared-task host quota unavailable without asking the host or this computer', async () => {
+  const invoke = vi.fn().mockResolvedValue(kimiReady);
+  const onRemotePush = vi.fn(() => () => {});
+  const onProvidersChanged = vi.fn(() => () => {});
+  Object.assign(window.electronAPI, { deviceLink: { invoke, onRemotePush } });
+  Object.assign(window.electronAPI.maker, { onProvidersChanged });
+  const remoteProvider = { ...kimiProvider, routing: { pi: {} }, kimiCodingUsageAgents: ['pi'] } as unknown as ProviderView;
+  const hook = renderHook(({ device }) => useProviderAccountUsage(remoteProvider, 'pi', device), {
+    initialProps: { device: sharedTaskHostPeer('shared-task', 'host-device') },
+  });
+  await act(async () => {});
+  expect(hook.result.current.result).toEqual({ status: 'unavailable', error: 'unknown' });
+  await act(async () => { hook.result.current.refresh(); });
+  await act(async () => { vi.advanceTimersByTime(180_000); });
+  expect(hook.result.current.result).toEqual({ status: 'unavailable', error: 'unknown' });
+  expect(hook.result.current.busy).toBe(false);
+  expect(invoke).not.toHaveBeenCalled();
+  expect(fetchUsage).not.toHaveBeenCalled();
+  expect(onRemotePush).not.toHaveBeenCalled();
+  expect(onProvidersChanged).not.toHaveBeenCalled();
+  hook.rerender({ device: 'mac-a' });
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledWith('mac-a', 'maker:usage:kimi-coding', [{ providerId: 'kimi-test', agent: 'pi', forceRefresh: false }]);
+  expect(onRemotePush).toHaveBeenCalled();
+});
+
 it('reads OpenCode Go quota from the selected computer on its own allowlisted channel', async () => {
   const invoke = vi.fn().mockResolvedValueOnce(opencodeGoReady);
   Object.assign(window.electronAPI, { deviceLink: { invoke } });
@@ -348,4 +376,50 @@ it('settles live Kimi quota after StrictMode replays the observation', async () 
   await act(async () => finish(kimiReady));
   expect(fetchUsage).toHaveBeenCalledTimes(2);
   expect(hook.result.current.result).toEqual(kimiReady);
+});
+
+it.each([
+  { mode: 'default', live: false, intervalMs: 60_000, shortHideMs: 10_000 },
+  { mode: 'live', live: true, intervalMs: 15_000, shortHideMs: 5_000 },
+])('pauses $mode background polling while hidden and catches up on visibility resume', async ({ live, intervalMs, shortHideMs }) => {
+  const setVisibility = (state: DocumentVisibilityState) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: state });
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  let emitHidden: ((hidden: boolean) => void) | undefined;
+  Object.assign(window.electronAPI, {
+    onWindowHiddenChange: (cb: (hidden: boolean) => void) => {
+      emitHidden = cb;
+      return () => { emitHidden = undefined; };
+    },
+  });
+  fetchUsage.mockResolvedValue(ready);
+  const disposeGate = installHiddenAnimationGate();
+  try {
+    const hook = renderHook(() => useProviderAccountUsage(provider, 'claude-code', null, { live }));
+    await act(async () => {});
+    expect(fetchUsage).toHaveBeenCalledTimes(1);
+
+    await act(async () => { setVisibility('hidden'); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(shortHideMs); });
+    expect(fetchUsage).toHaveBeenCalledTimes(1);
+
+    await act(async () => { setVisibility('visible'); });
+    expect(fetchUsage).toHaveBeenCalledTimes(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(intervalMs - shortHideMs); });
+    expect(fetchUsage).toHaveBeenCalledTimes(2);
+
+    await act(async () => { emitHidden?.(true); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(intervalMs * 2); });
+    expect(fetchUsage).toHaveBeenCalledTimes(2);
+
+    await act(async () => { emitHidden?.(false); });
+    expect(fetchUsage).toHaveBeenCalledTimes(3);
+
+    hook.unmount();
+  } finally {
+    disposeGate();
+    setVisibility('visible');
+  }
 });

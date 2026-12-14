@@ -94,7 +94,13 @@ async function replay(
   const close = track(async () => { clearCurrentDbClient(client); await client.dispose(); });
   setCurrentDbClient(client, owner);
   const dispatched = Promise.withResolvers<void>();
+  const completed = Promise.withResolvers<void>();
+  const replayGeneration = session.getTurnGeneration() + 1;
+  const stopWatchingTurn = session.onEvent(event => {
+    if (event.type === 'done' && event.sessionTurnGeneration === replayGeneration) completed.resolve();
+  });
   const coordinator = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     emitProjection() {}, isTurnRunning: () => false, hasPendingInteraction: () => false,
     getAgentKind: () => 'codex', getSdkSessionId: async () => session.sdkSessionId,
     loadQueueSnapshot: loadAgentInputQueueSnapshot, persistQueueSnapshot: saveAgentInputQueueSnapshot,
@@ -140,18 +146,25 @@ async function replay(
       probeConnectivity: async () => true, resumeSessionNow: entry.online, parkForNetworkRecovery: entry.offline,
       setTimer: setTimeout, clearTimer: handle => clearTimeout(handle as NodeJS.Timeout), log() {},
     });
-    const cancel = () => { runner.cancel(); dispatched.resolve(); };
+    const cancel = () => {
+      runner.cancel();
+      dispatched.resolve();
+      completed.resolve();
+    };
     signal.throwIfAborted();
     signal.addEventListener('abort', cancel, { once: true });
     try {
       const summary = await runner.run();
       await runner.whenDispatchesSettled();
-      if (force || queued || summary.count) await dispatched.promise;
+      if (force || queued || summary.count) await Promise.all([dispatched.promise, completed.promise]);
     } finally { signal.removeEventListener('abort', cancel); }
     signal.throwIfAborted();
     await awaitAgentInputQueueSnapshotPersistence(source);
     await afterBoot?.(db);
-  } finally { await close(); }
+  } finally {
+    stopWatchingTurn();
+    await close();
+  }
 }
 
 test('live review snapshots before the grant and after native receipt add no old startup turns', { timeout: 60_000 }, async t => {

@@ -1,3 +1,4 @@
+import { prepareProjectCheckout } from '../worktree/projectCheckoutCore.js';
 import { applyProjectDirectoriesForTurn } from '../projectDirectoryRuntime.js';
 import { createOneShotUsageRecorder } from '../usage/auxiliaryUsage.js';
 import { attachmentPreservation, attachmentStorageRoots } from './oversized-attachment-recovery.js';
@@ -253,6 +254,7 @@ import {
 } from './claude-hooks/bash-concurrency-hook.js';
 import { createReadImageHook } from './claude-hooks/read-image-hook.js';
 import { createDesktopInputShellGuardHooks } from './claude-hooks/desktop-input-shell-guard-hook.js';
+import { createMacosHeadlessChromeShellGuardHooks } from './claude-hooks/macos-headless-chrome-shell-guard-hook.js';
 import { readAgentResourceSettings } from './agent-resource-settings-store.js';
 import { createCommandConcurrencyGate } from './command-concurrency-gate.js';
 import {
@@ -1034,6 +1036,7 @@ export function getMaker(): Maker {
       },
       historyRemote: createHistoryRemoteDeps({
         listDevices: () => handleListDevices(deviceDirectoryDeps()),
+        getLocalDeviceId: getSelfDeviceId,
         invoke: remoteInvoke,
         captureAccess: () => {
           const owner = captureDataOwnerBroadcastScope();
@@ -1433,6 +1436,7 @@ export function getMaker(): Maker {
           () => getPluginRegistry().isEnabled('computer'),
           desktopMakerLogger,
         ),
+        createMacosHeadlessChromeShellGuardHooks(desktopMakerLogger),
       ),
       registerClaudeSubagentTask: (task) => claudeSubagentUsageBridge.registerTask(task),
       getClaudeSubagentTaskUsage: (taskId, sdkId) => claudeSubagentUsageBridge.getTaskUsage(taskId, sdkId),
@@ -1556,7 +1560,10 @@ export function getMaker(): Maker {
           writeCcAppliedFingerprint(sessionId, appliedFingerprintToWrite);
         }
 
-        const disposeWithMcpCleanup = async (): Promise<void> => {
+        let mcpCleanedUp = false;
+        const cleanupMcpOnce = (): void => {
+          if (mcpCleanedUp) return;
+          mcpCleanedUp = true;
           try {
             mcpCleanup();
           } catch (err) {
@@ -1565,11 +1572,18 @@ export function getMaker(): Maker {
               message: err instanceof Error ? err.message : String(err),
             });
           }
+        };
+        const disposeWithMcpCleanup = async (): Promise<void> => {
+          cleanupMcpOnce();
           await dispose();
+        };
+        const detachWithMcpCleanup = async (): Promise<void> => {
+          cleanupMcpOnce();
+          await detach();
         };
         const remoteQueryWithDispose = Object.assign(remoteQuery, {
           close: disposeWithMcpCleanup,
-          detach,
+          detach: detachWithMcpCleanup,
         });
         return remoteQueryWithDispose as unknown as RemoteCcQuery;
       },
@@ -1686,6 +1700,8 @@ export function getMaker(): Maker {
       withCodexMcpDiscoveryContext: (ctx, run) =>
         withCodexMcpDiscoveryContext({ ...ctx, agentKind: 'codex' }, run),
       registerCodexTextOnlyPolicy,
+      resolveDisabledBuiltinPluginIds: (workingDir) =>
+        getPluginRegistry().getDisabledRuntimePluginIds(workingDir),
       registerCodexMcpThreadContext: ({
         threadId,
         sessionId,
@@ -1696,6 +1712,7 @@ export function getMaker(): Maker {
         memoryScopeKey,
         remoteHostId,
         vendorOptions,
+        refreshDisabledPolicy,
       }) => {
         const disabledPluginIds =
           readDisabledBuiltinPluginIds(vendorOptions) ??
@@ -1714,7 +1731,7 @@ export function getMaker(): Maker {
             ...vendorOptions,
             [CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY]: disabledPluginIds,
           },
-        });
+        }, refreshDisabledPolicy ? { refreshDisabledPolicy: true } : undefined);
       },
       unregisterCodexMcpThreadContext,
       closeCodexMcpSessionInstance,
@@ -1823,11 +1840,13 @@ export function getMaker(): Maker {
 
     const makerAgents: ConstructorParameters<typeof Maker>[0]['agents'] = {
       'claude-code': withSubscriptionAccounts(claudeAgent, {
+        readProviderGroupBinding: id => readProviderGroupBinding(id),
         getState: desktopClaudeAuthAdapter.getState.bind(desktopClaudeAuthAdapter),
         routedAccount: readModelGroupRoutedAccount,
         peekClaudeSubscriptionUsage: peekClaudeSubscriptionUsageSnapshot,
       }),
       codex: withSubscriptionAccounts(codexAgent, {
+        readProviderGroupBinding: id => readProviderGroupBinding(id),
         getState: desktopCodexAuthAdapter.getState.bind(desktopCodexAuthAdapter),
         resolveCodexHistoryHome: async threadId => (await readCodexThreadStorageReadOnly(threadId))?.historyHome,
         resolveDefaultProvider: model => model ? resolveConnectedDefaultProviderIdForModel(model, 'codex') : null,
@@ -2122,6 +2141,7 @@ export function getMaker(): Maker {
     });
     const piAgent = buildPiAgentForDesktop();
     if (piAgent) makerAgents.pi = withSubscriptionAccounts(piAgent, {
+      readProviderGroupBinding: id => readProviderGroupBinding(id),
       getState: desktopPiAuthAdapter.getState, preparePool: prepareLegacyOpenAiPool,
       routedAccount: readModelGroupRoutedAccount,
     });
@@ -2422,8 +2442,11 @@ export function getMaker(): Maker {
             if (lease) worktreeRuntimeLeases.set(opts, lease);
             assertPrecreatedSessionNotCancelled(sessionId);
           }
+          await prepareProjectCheckout(sessionId, createOpts, () => {
+            if (isAppSessionBoundaryPending()) throw new Error('Account is changing');
+          });
           let preparedSkillLinksDir: string | null = null;
-          if (!createOpts.remoteHostId && createOpts.workingDir) {
+          if (!createOpts.imProjectQuery?.snapshot && !createOpts.remoteHostId && createOpts.workingDir) {
             const result = await prepareSharedProjectSkillLinks({
               workingDir: createOpts.workingDir,
             });
@@ -2632,6 +2655,7 @@ export function getMaker(): Maker {
       const next = buildPiAgentForDesktop();
       if (!next) return false;
       const registered = _maker.registerAgent('pi', withSubscriptionAccounts(next, {
+        readProviderGroupBinding: id => readProviderGroupBinding(id),
         getState: desktopPiAuthAdapter.getState, preparePool: prepareLegacyOpenAiPool,
         routedAccount: readModelGroupRoutedAccount,
       }));
@@ -2681,17 +2705,21 @@ export function getMaker(): Maker {
       log: desktopMakerLogger,
     });
     void _codexModelBackfill.request();
+    let codexApiModelsBinaryPath: string | undefined;
     _codexApiModelBackfill = createCodexModelBackfillCoordinator({
       hasCodexLogin: async () => hasCodexApiConnections(getActiveCatalog()),
       hasCodexModels: hasCodexApiModelCapabilities,
+      isModelListStale: async () => codexApiModelsBinaryPath !== getReadyBinaryPath('codex'),
       refreshLive: async () => {
         const owner = getActiveAppSession().generation;
+        const binaryPath = getReadyBinaryPath('codex');
         let applied = false;
         const refreshed = await makerRef.refreshAgentLocalModels('codex', {
           credentialMode: 'provider-oauth',
           onModelsListed: models => {
             if (_maker !== makerRef || isAppSessionBoundaryPending()
               || getActiveAppSession().generation !== owner) return;
+            codexApiModelsBinaryPath = binaryPath;
             setCodexApiModelCapabilities(mapCodexAppServerModelsToCatalog(models));
             applied = true;
           },
@@ -2728,6 +2756,23 @@ export async function requestCodexModelBackfill(options?: { liveModelsApplied?: 
 
 export function resetCodexModelBackfillState(): void {
   _codexModelBackfill?.reset();
+}
+
+export async function requestCodexApiModelBackfill(): Promise<void> {
+  const coordinator = _codexApiModelBackfill;
+  if (!coordinator) return;
+  try {
+    const outcome = await coordinator.request();
+    desktopMakerLogger.debug('codex api model backfill request settled', { outcome });
+  } catch (err) {
+    desktopMakerLogger.warn('codex api model backfill request threw', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+export function resetCodexApiModelBackfillState(): void {
+  _codexApiModelBackfill?.reset();
 }
 
 export function getMakerIfReady(): Maker | null {

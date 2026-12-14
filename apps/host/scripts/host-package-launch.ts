@@ -1,15 +1,324 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { holdOriginal } from './host-package-windows-observer.ts';
 
 type HostCommand = ['serve'] | ['stop'] | ['status', '--json'];
 export type ProcessIdentity = { executable: string; parent: number; started: string };
 export type ProcessEntry = { pid: number; parent: number; name: string; pathError?: string };
+export type WindowsNativeIdentityResult =
+  | { status: 'ok'; identity: ProcessIdentity }
+  | { status: 'missing' }
+  | { status: 'fallback' };
+export type WindowsNativeListResult =
+  | { status: 'ok'; entries: ProcessEntry[] }
+  | { status: 'fallback' };
+
+type NativeHandle = number | bigint;
+type ForeignType = string | object;
+type NativeCall = (...args: unknown[]) => NativeHandle;
+interface NativeLibrary {
+  func(signature: string): NativeCall;
+}
+interface KoffiBinding {
+  load(name: string): NativeLibrary;
+  struct(fields: Record<string, ForeignType>): object;
+  array(type: ForeignType, length: number): object;
+  sizeof(type: ForeignType): number;
+  offsetof(type: ForeignType, field: string): number;
+}
+interface WindowsNativeProcessApi {
+  openProcess: NativeCall;
+  closeHandle: NativeCall;
+  getLastError: NativeCall;
+  setLastError: NativeCall;
+  getProcessTimes: NativeCall;
+  queryFullProcessImageNameW: NativeCall;
+  createToolhelp32Snapshot: NativeCall;
+  process32FirstW: NativeCall;
+  process32NextW: NativeCall;
+  ntQueryInformationProcess: NativeCall | null;
+  processEntrySize: number;
+  pidOffset: number;
+  ppidOffset: number;
+  exeFileOffset: number;
+  basicInfoSize: number;
+  basicInfoPidOffset: number;
+  basicInfoParentOffset: number;
+  pointerSize: number;
+}
+
 const windows = process.platform === 'win32';
 const darwin = process.platform === 'darwin';
+const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+const TH32CS_SNAPPROCESS = 0x00000002;
+const ERROR_NO_MORE_FILES = 18;
+const ERROR_BAD_LENGTH = 24;
+const ERROR_INVALID_PARAMETER = 87;
+const ERROR_INSUFFICIENT_BUFFER = 122;
+const WINDOWS_TO_UNIX_EPOCH_TICKS = 116444736000000000n;
+const MAX_WINDOWS_PID = 0xffffffff;
+const MAX_PATH_CHARS = 260;
+const INITIAL_IMAGE_PATH_CHARS = 4096;
+const MAX_IMAGE_PATH_CHARS = 32768;
+
+let windowsNativeApi: WindowsNativeProcessApi | null | undefined;
+
+function requireKoffi(): KoffiBinding | null {
+  const modulePath = fileURLToPath(import.meta.url);
+  const bases = [modulePath, path.resolve(path.dirname(modulePath), '../../desktop/package.json')];
+  for (const base of bases) {
+    try {
+      return createRequire(base)('koffi') as KoffiBinding;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+function loadWindowsNativeApi(): WindowsNativeProcessApi | null {
+  if (windowsNativeApi !== undefined) return windowsNativeApi;
+  if (!windows) {
+    windowsNativeApi = null;
+    return null;
+  }
+  try {
+    const ffi = requireKoffi();
+    if (!ffi) {
+      windowsNativeApi = null;
+      return null;
+    }
+    const kernel32 = ffi.load('kernel32.dll');
+    const processEntryType = ffi.struct({
+      dwSize: 'uint32_t',
+      cntUsage: 'uint32_t',
+      th32ProcessID: 'uint32_t',
+      th32DefaultHeapID: 'uintptr_t',
+      th32ModuleID: 'uint32_t',
+      cntThreads: 'uint32_t',
+      th32ParentProcessID: 'uint32_t',
+      pcPriClassBase: 'int32_t',
+      dwFlags: 'uint32_t',
+      szExeFile: ffi.array('uint16_t', MAX_PATH_CHARS),
+    });
+    const basicInfoType = ffi.struct({
+      exitStatus: 'int32_t',
+      pebBaseAddress: 'uintptr_t',
+      affinityMask: 'uintptr_t',
+      basePriority: 'int32_t',
+      uniqueProcessId: 'uintptr_t',
+      inheritedFromUniqueProcessId: 'uintptr_t',
+    });
+    let ntQueryInformationProcess: NativeCall | null = null;
+    try {
+      ntQueryInformationProcess = ffi.load('ntdll.dll').func(
+        'int32_t NtQueryInformationProcess(uintptr_t, uint32_t, void *, uint32_t, void *)',
+      );
+    } catch {
+      ntQueryInformationProcess = null;
+    }
+    windowsNativeApi = {
+      openProcess: kernel32.func('uintptr_t OpenProcess(uint32_t, int, uint32_t)'),
+      closeHandle: kernel32.func('int CloseHandle(uintptr_t)'),
+      getLastError: kernel32.func('uint32_t GetLastError()'),
+      setLastError: kernel32.func('void SetLastError(uint32_t)'),
+      getProcessTimes: kernel32.func('int GetProcessTimes(uintptr_t, void *, void *, void *, void *)'),
+      queryFullProcessImageNameW: kernel32.func('int QueryFullProcessImageNameW(uintptr_t, uint32_t, void *, void *)'),
+      createToolhelp32Snapshot: kernel32.func('intptr_t CreateToolhelp32Snapshot(uint32_t, uint32_t)'),
+      process32FirstW: kernel32.func('int Process32FirstW(intptr_t, void *)'),
+      process32NextW: kernel32.func('int Process32NextW(intptr_t, void *)'),
+      ntQueryInformationProcess,
+      processEntrySize: ffi.sizeof(processEntryType),
+      pidOffset: ffi.offsetof(processEntryType, 'th32ProcessID'),
+      ppidOffset: ffi.offsetof(processEntryType, 'th32ParentProcessID'),
+      exeFileOffset: ffi.offsetof(processEntryType, 'szExeFile'),
+      basicInfoSize: ffi.sizeof(basicInfoType),
+      basicInfoPidOffset: ffi.offsetof(basicInfoType, 'uniqueProcessId'),
+      basicInfoParentOffset: ffi.offsetof(basicInfoType, 'inheritedFromUniqueProcessId'),
+      pointerSize: ffi.sizeof('uintptr_t'),
+    };
+  } catch {
+    windowsNativeApi = null;
+  }
+  return windowsNativeApi;
+}
+
+function readUIntPtr(buffer: Buffer, offset: number, pointerSize: number): number {
+  return pointerSize === 8 ? Number(buffer.readBigUInt64LE(offset)) : buffer.readUInt32LE(offset);
+}
+
+function filetimeToUnixMs(ticks: bigint): number | null {
+  if (ticks <= WINDOWS_TO_UNIX_EPOCH_TICKS) return null;
+  const ms = Number((ticks - WINDOWS_TO_UNIX_EPOCH_TICKS) / 10_000n);
+  return Number.isSafeInteger(ms) && ms > 0 ? ms : null;
+}
+
+function queryFullImagePath(api: WindowsNativeProcessApi, handle: NativeHandle): string | null {
+  for (const capacity of [INITIAL_IMAGE_PATH_CHARS, MAX_IMAGE_PATH_CHARS]) {
+    const pathBuf = Buffer.alloc(capacity * 2);
+    const sizeBuf = Buffer.alloc(4);
+    sizeBuf.writeUInt32LE(capacity, 0);
+    api.setLastError(0);
+    if (api.queryFullProcessImageNameW(handle, 0, pathBuf, sizeBuf)) {
+      const length = sizeBuf.readUInt32LE(0);
+      return length > 0 && length <= capacity ? pathBuf.toString('utf16le', 0, length * 2) : null;
+    }
+    if (Number(api.getLastError()) !== ERROR_INSUFFICIENT_BUFFER) return null;
+  }
+  return null;
+}
+
+function listWindowsProcessesWithApi(api: WindowsNativeProcessApi): WindowsNativeListResult {
+  let snapshot: NativeHandle = -1n;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    api.setLastError(0);
+    snapshot = api.createToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (BigInt(snapshot) !== -1n) break;
+    if (Number(api.getLastError()) !== ERROR_BAD_LENGTH) return { status: 'fallback' };
+  }
+  if (BigInt(snapshot) === -1n) return { status: 'fallback' };
+  try {
+    const entryBuf = Buffer.alloc(api.processEntrySize);
+    entryBuf.writeUInt32LE(api.processEntrySize, 0);
+    api.setLastError(0);
+    if (!api.process32FirstW(snapshot, entryBuf)) {
+      return Number(api.getLastError()) === ERROR_NO_MORE_FILES
+        ? { status: 'ok', entries: [] }
+        : { status: 'fallback' };
+    }
+    const entries: ProcessEntry[] = [];
+    const nameLimit = api.exeFileOffset + MAX_PATH_CHARS * 2;
+    do {
+      const pid = entryBuf.readUInt32LE(api.pidOffset);
+      const parent = entryBuf.readUInt32LE(api.ppidOffset);
+      let end = api.exeFileOffset;
+      while (end + 1 < nameLimit && (entryBuf[end] !== 0 || entryBuf[end + 1] !== 0)) end += 2;
+      const rawName = entryBuf.toString('utf16le', api.exeFileOffset, end);
+      const name = pid === 0 && rawName === '[System Process]' ? 'System Idle Process' : rawName;
+      entries.push({ pid, parent, name });
+      entryBuf.writeUInt32LE(api.processEntrySize, 0);
+      api.setLastError(0);
+    } while (api.process32NextW(snapshot, entryBuf));
+    const err = Number(api.getLastError());
+    if (err !== ERROR_NO_MORE_FILES && err !== 0) return { status: 'fallback' };
+    return { status: 'ok', entries };
+  } finally {
+    api.closeHandle(snapshot);
+  }
+}
+
+function readParentPid(api: WindowsNativeProcessApi, handle: NativeHandle, pid: number): number | null {
+  if (api.ntQueryInformationProcess) {
+    const infoBuf = Buffer.alloc(api.basicInfoSize);
+    const returnLenBuf = Buffer.alloc(4);
+    const status = Number(api.ntQueryInformationProcess(handle, 0, infoBuf, api.basicInfoSize, returnLenBuf));
+    if (status >= 0) {
+      const uniquePid = readUIntPtr(infoBuf, api.basicInfoPidOffset, api.pointerSize);
+      const parentPid = readUIntPtr(infoBuf, api.basicInfoParentOffset, api.pointerSize);
+      if (uniquePid === pid && Number.isSafeInteger(parentPid) && parentPid >= 0) return parentPid;
+    }
+  }
+  const snapshot = listWindowsProcessesWithApi(api);
+  if (snapshot.status === 'ok') {
+    const entry = snapshot.entries.find(row => row.pid === pid);
+    if (entry) return entry.parent;
+  }
+  return null;
+}
+
+export function readWindowsProcessIdentityNative(pid: number): WindowsNativeIdentityResult {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > MAX_WINDOWS_PID) return { status: 'missing' };
+  const api = loadWindowsNativeApi();
+  if (!api) return { status: 'fallback' };
+  api.setLastError(0);
+  const handle = api.openProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+  if (!handle || BigInt(handle) === 0n) {
+    return Number(api.getLastError()) === ERROR_INVALID_PARAMETER
+      ? { status: 'missing' }
+      : { status: 'fallback' };
+  }
+  try {
+    const creationBuf = Buffer.alloc(8);
+    const exitBuf = Buffer.alloc(8);
+    const kernelBuf = Buffer.alloc(8);
+    const userBuf = Buffer.alloc(8);
+    if (!api.getProcessTimes(handle, creationBuf, exitBuf, kernelBuf, userBuf)) {
+      return { status: 'fallback' };
+    }
+    if (exitBuf.readBigUInt64LE(0) !== 0n) return { status: 'missing' };
+    const startedAtMs = filetimeToUnixMs(creationBuf.readBigUInt64LE(0));
+    if (startedAtMs === null) return { status: 'fallback' };
+    const executable = queryFullImagePath(api, handle);
+    if (!executable) return { status: 'fallback' };
+    const parent = readParentPid(api, handle, pid);
+    if (parent === null) return { status: 'fallback' };
+    return { status: 'ok', identity: { executable, parent, started: `/Date(${startedAtMs})/` } };
+  } finally {
+    api.closeHandle(handle);
+  }
+}
+
+export function listWindowsProcessesNative(): WindowsNativeListResult {
+  const api = loadWindowsNativeApi();
+  if (!api) return { status: 'fallback' };
+  return listWindowsProcessesWithApi(api);
+}
+
+export function readWindowsProcessIdentityViaPowerShell(pid: number): ProcessIdentity | null {
+  assert.ok(Number.isSafeInteger(pid) && pid > 0);
+  const script = `$p = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' -ErrorAction Stop; if ($p) { $p | Select-Object ExecutablePath, ParentProcessId, CreationDate | ConvertTo-Json -Compress }`;
+  const output = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    encoding: 'utf8', timeout: 10_000, windowsHide: true,
+  }).trim();
+  if (!output) return null;
+  const row = JSON.parse(output) as { ExecutablePath: string; ParentProcessId: number; CreationDate: string };
+  return { executable: row.ExecutablePath, parent: row.ParentProcessId, started: row.CreationDate };
+}
+
+export function listWindowsProcessesViaPowerShell(): ProcessEntry[] {
+  const json = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name | ConvertTo-Json -Compress'], { encoding: 'utf8', timeout: 15_000, windowsHide: true }).trim();
+  if (!json) return [];
+  const parsed = JSON.parse(json) as { ProcessId: number; ParentProcessId: number; Name: string } | { ProcessId: number; ParentProcessId: number; Name: string }[];
+  const rows = Array.isArray(parsed) ? parsed : [parsed];
+  return rows.map(p => ({ pid: p.ProcessId, parent: p.ParentProcessId, name: p.Name }));
+}
+
+export function resolveWindowsProcessIdentity(
+  pid: number,
+  readNative: (targetPid: number) => WindowsNativeIdentityResult = readWindowsProcessIdentityNative,
+  readFallback: (targetPid: number) => ProcessIdentity | null = readWindowsProcessIdentityViaPowerShell,
+): ProcessIdentity | null {
+  assert.ok(Number.isSafeInteger(pid) && pid > 0);
+  let native: WindowsNativeIdentityResult = { status: 'fallback' };
+  try {
+    native = readNative(pid);
+  } catch {
+    native = { status: 'fallback' };
+  }
+  if (native.status === 'ok') return native.identity;
+  if (native.status === 'missing') return null;
+  return readFallback(pid);
+}
+
+export function resolveWindowsProcessList(
+  listNative: () => WindowsNativeListResult = listWindowsProcessesNative,
+  listFallback: () => ProcessEntry[] = listWindowsProcessesViaPowerShell,
+): ProcessEntry[] {
+  let native: WindowsNativeListResult = { status: 'fallback' };
+  try {
+    native = listNative();
+  } catch {
+    native = { status: 'fallback' };
+  }
+  if (native.status === 'ok') return native.entries;
+  return listFallback();
+}
 
 const DARWIN_LIBPROC_SCRIPT = [
   'import ctypes, errno, json, sys',
@@ -192,13 +501,7 @@ export async function releaseCommand(dir: string, args: ['stop'] | ['status', '-
 export function readProcessIdentity(pid: number): ProcessIdentity | null {
   assert.ok(Number.isSafeInteger(pid) && pid > 0);
   if (windows) {
-    const script = `$p = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' -ErrorAction Stop; if ($p) { $p | Select-Object ExecutablePath, ParentProcessId, CreationDate | ConvertTo-Json -Compress }`;
-    const output = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-      encoding: 'utf8', timeout: 10_000, windowsHide: true,
-    }).trim();
-    if (!output) return null;
-    const row = JSON.parse(output) as { ExecutablePath: string; ParentProcessId: number; CreationDate: string };
-    return { executable: row.ExecutablePath, parent: row.ParentProcessId, started: row.CreationDate };
+    return resolveWindowsProcessIdentity(pid);
   }
   if (darwin) {
     return runDarwinLibproc<ProcessIdentity | null>(['identity', String(pid)], 15_000, 1024 * 1024);
@@ -238,12 +541,7 @@ export function parsePosixProcessList(output: string): ProcessEntry[] {
 export function listProcesses(rootPid?: number): ProcessEntry[] {
   if (rootPid !== undefined) assert.ok(Number.isSafeInteger(rootPid) && rootPid > 0);
   if (windows) {
-    const json = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name | ConvertTo-Json -Compress'], { encoding: 'utf8', timeout: 15_000, windowsHide: true }).trim();
-    if (!json) return [];
-    const parsed = JSON.parse(json) as { ProcessId: number; ParentProcessId: number; Name: string } | { ProcessId: number; ParentProcessId: number; Name: string }[];
-    const rows = Array.isArray(parsed) ? parsed : [parsed];
-    return rows.map(p => ({ pid: p.ProcessId, parent: p.ParentProcessId, name: p.Name }));
+    return resolveWindowsProcessList();
   }
   if (darwin) {
     return runDarwinLibproc<ProcessEntry[]>(rootPid === undefined ? ['list'] : ['list', String(rootPid)], 15_000, 8 * 1024 * 1024);
