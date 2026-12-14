@@ -469,13 +469,105 @@ function guardForwardLifecycleObserver(
   };
 }
 
+function observeLocalResponse(
+  observe: ResponseObserver,
+  args: { res: ServerResponse; ctx: RequestTransformCtx; rawBody: Buffer; logger: ProxyLogger; reqId: number },
+): void {
+  const { res, ctx, rawBody, logger, reqId } = args;
+  let sink: ResponseObserverSink | null | undefined;
+  let started = false;
+  let settled = false;
+  const warn = (message: string, err: unknown) =>
+    logger.warn?.(message, { reqId, err: err instanceof Error ? err.message : String(err) });
+  const start = (extra?: Record<string, unknown>) => {
+    if (started) return;
+    started = true;
+    try {
+      const responseHeaders: Record<string, string> = {};
+      for (const [key, value] of Object.entries({ ...res.getHeaders(), ...extra })) {
+        if (value === undefined) continue;
+        responseHeaders[key.toLowerCase()] = Array.isArray(value) ? value.join(', ') : String(value);
+      }
+      const result = observe({
+        reqId,
+        method: ctx.method,
+        url: ctx.url,
+        upstreamBase: 'local-handler',
+        status: res.statusCode,
+        requestHeaders: ctx.headers,
+        responseHeaders,
+        requestBody: rawBody,
+      }) as ResponseObserverSink | null | undefined;
+      sink = result ?? undefined;
+    } catch (err) {
+      sink = undefined;
+      warn('local responseObserver threw', err);
+    }
+  };
+  const push = (chunk: unknown, encoding: unknown) => {
+    if (!chunk || !sink?.onData) return;
+    try {
+      const buffer = Buffer.isBuffer(chunk) ? chunk
+        : chunk instanceof Uint8Array ? Buffer.from(chunk)
+        : Buffer.from(String(chunk), typeof encoding === 'string' ? encoding as BufferEncoding : undefined);
+      sink.onData(buffer);
+    } catch (err) {
+      sink = undefined;
+      warn('local responseObserver onData threw', err);
+    }
+  };
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    const current = sink;
+    sink = undefined;
+    try { current?.onEnd?.(); } catch (err) { warn('local responseObserver onEnd threw', err); }
+  };
+  const fail = (err: Error) => {
+    if (settled) return;
+    settled = true;
+    const current = sink;
+    sink = undefined;
+    try { current?.onError?.(err); } catch (thrown) { warn('local responseObserver onError threw', thrown); }
+  };
+  const writeHead = res.writeHead.bind(res) as (...callArgs: unknown[]) => ServerResponse;
+  const write = res.write.bind(res) as (...callArgs: unknown[]) => boolean;
+  const end = res.end.bind(res) as (...callArgs: unknown[]) => ServerResponse;
+  res.writeHead = ((...callArgs: unknown[]) => {
+    const result = writeHead(...callArgs);
+    const headers = typeof callArgs[1] === 'string' ? callArgs[2] : callArgs[1];
+    start(headers && typeof headers === 'object' ? headers as Record<string, unknown> : undefined);
+    return result;
+  }) as unknown as ServerResponse['writeHead'];
+  res.write = ((chunk: unknown, encoding?: unknown, callback?: unknown) => {
+    const body = typeof chunk === 'function' ? undefined : chunk;
+    const cb = typeof chunk === 'function' ? chunk : callback;
+    start();
+    push(body, encoding);
+    return write(body, encoding, cb);
+  }) as unknown as ServerResponse['write'];
+  res.end = ((chunk?: unknown, encoding?: unknown, callback?: unknown) => {
+    const body = typeof chunk === 'function' ? undefined : chunk;
+    const cb = typeof chunk === 'function' ? chunk : callback;
+    start();
+    push(body, encoding);
+    finish();
+    return end(body, encoding, cb);
+  }) as unknown as ServerResponse['end'];
+  res.once('close', () => {
+    if (!res.writableEnded) fail(new Error('local handler closed before completing the response'));
+  });
+}
+
 async function runLocalHandler(
   handler: LocalRequestHandler,
   args: { rawBody: Buffer; parsedBody: unknown; ctx: RequestTransformCtx; res: ServerResponse },
   logger: ProxyLogger,
   reqId: number,
+  observe?: ResponseObserver,
 ): Promise<void> {
-  const { res } = args;
+  const { res, ctx, rawBody } = args;
+  if (observe) observeLocalResponse(observe, { res, ctx, rawBody, logger, reqId });
   try {
     await handler(args);
     if (!res.writableEnded) {
@@ -2336,6 +2428,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         { rawBody: Buffer.alloc(0), parsedBody: undefined, ctx: requestCtx, res },
         logger,
         reqId,
+        opts.localResponseObserver,
       );
       return null;
     }
@@ -2359,6 +2452,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           { rawBody: Buffer.alloc(0), parsedBody: undefined, ctx: requestCtx, res },
           logger,
           reqId,
+          opts.localResponseObserver,
         );
         return null;
       }
@@ -2381,6 +2475,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           { rawBody: Buffer.alloc(0), parsedBody: undefined, ctx: requestCtx, res },
           logger,
           reqId,
+          opts.localResponseObserver,
         );
         return null;
       }
@@ -2612,6 +2707,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         { rawBody: localRawBody, parsedBody: localParsedBody, ctx: requestCtx, res },
         logger,
         reqId,
+        opts.localResponseObserver,
       );
       return null;
     }
@@ -2786,6 +2882,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         { rawBody, parsedBody: rawParsed, ctx: requestCtx, res },
         logger,
         reqId,
+        opts.localResponseObserver,
       );
       return null;
     }
@@ -2853,6 +2950,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           { rawBody: Buffer.alloc(0), parsedBody: undefined, ctx: requestCtx, res },
           logger,
           reqId,
+          opts.localResponseObserver,
         );
         return false;
       }

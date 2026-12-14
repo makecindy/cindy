@@ -1006,6 +1006,7 @@ import { reportPluginTaskAuxiliaryFallback } from '../utility-model/auxiliaryMod
 import { findRepositoryFolders, folderRepositories } from './groupProjectFolder.js';
 import { runGit } from '../git-review/gitRunner.js';
 import { refineGroupTopic } from './groupTaskNaming.js';
+import { groupTaskName } from './groupTaskNaming.desktop.js';
 import { markGroupCindyTask } from './groupCollaborationSkill.js';
 import { listPrRefs } from '../git-context/prRefsStore.js';
 import { gitExec } from '../worktree/gitExec.js';
@@ -8417,7 +8418,7 @@ export function wireSessionToIpc(session: ReturnType<Maker['getSession']>): void
 
   noteSessionAgentKind(session.id, makerToDbEngineKind(session.agentKind));
 
-  const ghostSessionTap = createGhostSessionTap(session.id);
+  const ghostSessionTap = createGhostSessionTap(session.id, session.agentKind);
   registration.disposers.push(() => {
     ghostSessionTap.dispose();
     installInteractionLifecycleObserver(session, null);
@@ -17111,7 +17112,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   desktopAccountPreferenceChanges.subscribe((key) => desktopProviderSync.notifyPreferenceChanged(key));
   startDesktopProviderUse();
   const botGroupChatDeps: BotGroupChatServiceDeps = {
-    refineTopicTitle: refineGroupTopic,
+    taskName: groupTaskName, refineTopicTitle: refineGroupTopic,
     chatHistoryStore: (endpoint, human, reader, current) => createSqliteChatHistoryStore(getDbClient(), endpoint, human, reader, current),
     readLaneContext: (id) => {
       const session = maker.getSession(id);

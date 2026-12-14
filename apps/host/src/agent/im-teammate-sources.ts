@@ -35,7 +35,7 @@ Pick<BotImConnectionAddPorts, 'addRecord' | 'updateRecord' | 'removeRecord'> {
 const keys: Record<BotImChannel, readonly string[]> = {
   imessage: BLUEBUBBLES_SECRET_KEYS,
   telegram: ['telegram-bot-token', 'telegram-owner-user-id', 'telegram-bot-runtime-active', 'telegram-updates-offset', 'telegram-bot-offline'],
-  feishu: ['feishu_bot_app_id', 'feishu_bot_app_secret', 'feishu_bot_service', 'feishu_bot_owner_open_id', 'feishu_bot_lifecycle_announcement'],
+  feishu: ['feishu_bot_app_id', 'feishu_bot_app_secret', 'feishu_bot_service', 'feishu_bot_owner_open_id', 'feishu_bot_lifecycle_announcement', 'feishu_bot_topic_roots'],
   discord: ['discord-bot-token', 'discord-owner-user-id', 'discord-bot-runtime-active', 'discord-bot-lifecycle-announcement'],
   wecom: ['wecom-bot-id', 'wecom-bot-secret', 'wecom-owner-user-id'],
   dingtalk: ['dingtalk-bot-app-key', 'dingtalk-bot-app-secret', 'dingtalk-bot-owner-user-id'],
