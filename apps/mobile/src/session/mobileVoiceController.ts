@@ -25,7 +25,6 @@ import {
 } from '@cindy/voice-input-core';
 import { i18n } from '@/i18n';
 import { mobileDebugEnabled } from '@/debug/mobileDebugLog';
-import { createMobileStartCueEchoFilter } from '@/session/mobileStartCueEcho';
 import type { StoredMobileVoiceCredential } from '@/session/mobileVoiceCredentialStore';
 import { redactMobileVoiceCredentialText } from '@/session/mobileVoiceCredentialRedaction';
 import { createMobileAsrProvider } from '@/session/mobileRealtimeAsrProvider';
@@ -125,6 +124,8 @@ type MobileVoiceControllerOptions = {
 type MobileVoiceInputHistorySource = readonly string[] | (() => readonly string[] | undefined);
 
 const PARTIAL_DRAFT_PUBLISH_INTERVAL_MS = 80;
+const START_CUE_DURATION_MS = 110;
+const START_CUE_ECHO_TAIL_MS = 280;
 const LEADING_ZERO_SCAN_LIMIT_MS = 2_000;
 const MAX_DIAGNOSTIC_SAMPLE_RATE = 192_000;
 
@@ -565,25 +566,22 @@ export function createMobileVoiceControllerSession(
         sampleRate: options.credential.asr.pcmSampleRate ?? 16_000,
         refinement: Boolean(refiner),
       });
-      let cueEchoFilter: ReturnType<typeof createMobileStartCueEchoFilter> | undefined;
+      let cueStartedAt: number | undefined;
       try {
         audioOpening = startAudio({
           sampleRate: options.credential.asr.pcmSampleRate ?? 16_000,
           onChunk: (chunk) => {
             if (captureTornDown() && !(runPhase === 'stopping' && chunk.drained)) return false;
             const firstLiveChunk = !captureLive && runPhase === 'running' && chunk.pcm16.byteLength > 0;
-            let conditioned = { pcm16: chunk.pcm16, trace: chunk.trace };
-            if (cueEchoFilter) {
-              tryMobileVoiceDiagnostics(() => {
-                const filtered = cueEchoFilter?.(chunk.pcm16, chunk.trace);
-                if (filtered) conditioned = filtered;
-              });
-            }
-            audioLevels.append(conditioned.pcm16, conditioned.trace.sampleRate ?? options.credential.asr.pcmSampleRate ?? 16_000);
-            if (!recordingGate) failedAudioAccumulator.append(conditioned.pcm16);
-            const firstSound = !soundDetected && soundDetector.append(conditioned.pcm16, conditioned.trace.startCueEchoWindow ? {
-              durationMs: conditioned.trace.durationMs,
-              sampleRate: conditioned.trace.sampleRate,
+            const inCueEchoWindow = cueStartedAt !== undefined
+              && chunk.trace.capturedAt + chunk.trace.durationMs > cueStartedAt
+              && chunk.trace.capturedAt < cueStartedAt + START_CUE_DURATION_MS + START_CUE_ECHO_TAIL_MS;
+            const trace = inCueEchoWindow ? { ...chunk.trace, startCueEchoWindow: true } : chunk.trace;
+            audioLevels.append(chunk.pcm16, trace.sampleRate ?? options.credential.asr.pcmSampleRate ?? 16_000);
+            if (!recordingGate) failedAudioAccumulator.append(chunk.pcm16);
+            const firstSound = !soundDetected && soundDetector.append(chunk.pcm16, trace.startCueEchoWindow ? {
+              durationMs: trace.durationMs,
+              sampleRate: trace.sampleRate,
               startCueEchoWindow: true,
             } : undefined);
             if (firstSound) soundDetected = true;
@@ -598,17 +596,17 @@ export function createMobileVoiceControllerSession(
             if (leadingZeroPending && captureLive && !tryMobileVoiceDiagnostics(() => observeLeadingZeroPcm(chunk))) {
               leadingZeroPending = false;
             }
-            controller.appendAudio(conditioned.pcm16, conditioned.trace);
+            controller.appendAudio(chunk.pcm16, trace);
             if (firstLiveChunk && currentRunPhase() === 'running' && !asrStartError) {
               const playStartCue = enableStartCue ? chunk.playStartCue : undefined;
               if (playStartCue || options.onReadyForStartCue) notifyReadyForStartCue();
               if (playStartCue && currentRunPhase() === 'running') {
                 if (!tryMobileVoiceDiagnostics(() => {
-                  cueEchoFilter = createMobileStartCueEchoFilter(Date.now());
+                  cueStartedAt = Date.now();
                   void playStartCue().then(played => {
-                    if (!played) cueEchoFilter = undefined;
-                  }, () => { cueEchoFilter = undefined; });
-                })) cueEchoFilter = undefined;
+                    if (!played) cueStartedAt = undefined;
+                  }, () => { cueStartedAt = undefined; });
+                })) cueStartedAt = undefined;
               }
             }
           },

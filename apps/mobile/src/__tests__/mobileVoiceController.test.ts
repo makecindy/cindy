@@ -444,8 +444,47 @@ describe('mobileVoiceController', () => {
     await starting;
     expect(asr.appended).toHaveLength(2);
     expect(asr.appended[0]).toBe(pcm);
-    expect(asr.appended[1].byteLength).toBe(pcm.byteLength);
+    expect(asr.appended[1]).toBe(pcm);
     await session.cancel();
+  });
+
+  it.each([true, false])('keeps raw PCM and applies sound hold only inside the cue window (%s)', async inWindow => {
+    const asr = new FakeAsrProvider();
+    const append = vi.spyOn(asr as AsrProvider, 'appendAudio').mockImplementation(() => undefined);
+    const flush = vi.spyOn(asr, 'flushAudio');
+    type StartAudio = NonNullable<Parameters<typeof createMobileVoiceControllerSession>[0]['startAudio']>;
+    let deliver!: Parameters<StartAudio>[0]['onChunk'];
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const session = createMobileVoiceControllerSession({
+        credential: credential(), initialDraft: '', asr, refiner: null,
+        startAudio: async ({ onChunk }) => {
+          deliver = onChunk;
+          return async () => undefined;
+        },
+        onDraftChanged: vi.fn(),
+      });
+      await session.start();
+      deliver({
+        pcm16: new Int16Array(160).buffer, playStartCue: async () => true,
+        trace: { capturedAt: now - 10, convertedAt: now, chunkIndex: 0, sampleRate: 16_000, durationMs: 10 },
+      });
+      const capturedAt = now + (inWindow ? 200 : 390);
+      const samples = Int16Array.from({ length: 160 }, (_, index) => index % 2 ? 1200 : -900);
+      const expected = [...samples];
+      deliver({
+        pcm16: samples.buffer,
+        trace: { capturedAt, convertedAt: capturedAt, chunkIndex: 1, sampleRate: 16_000, durationMs: 10 },
+      });
+      const [received, trace] = append.mock.calls[1];
+      expect([...new Int16Array(received)]).toEqual(expected);
+      expect(trace?.startCueEchoWindow).toBe(inWindow ? true : undefined);
+      await expect(session.stop()).resolves.toBe(inWindow ? '' : 'raw final');
+      expect(flush).toHaveBeenCalledTimes(inWindow ? 0 : 1);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('uses the synced desktop ASR sample rate and exposes realtime ASR draft while recording', async () => {
