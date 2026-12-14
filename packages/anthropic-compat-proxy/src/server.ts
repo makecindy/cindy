@@ -2,7 +2,7 @@ import { installResponseGuard } from './response-guard.js';
 import { collectRecoverableBody, reserveAttachmentTransferDisk } from './oversized-attachments.js';
 import { countInlineRequestImages, mergeRequestSizeBudgets, requestSizeBudgetAfterRejection, requestSizeModelFamily, withParsedBodyHint, type ImageRouteInfo, type RequestSizeBudget, type WireFormat } from './request-size-control.js';
 import { classifyRequestSizeError, type RequestSizeError } from './request-size-errors.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer, request as httpRequest, type ClientRequest, type IncomingMessage, type RequestOptions, type Server, type ServerResponse } from 'node:http';
 import { request as httpsRequest } from 'node:https';
@@ -2095,6 +2095,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
   const oversizedRequestCompactor: OversizedRequestCompactor | undefined = opts.oversizedRequestCompactor;
   const requestSizeController = opts.requestSizeController;
   const MAX_LEARNED_REQUEST_SIZE_ROUTES = 512;
+  const routeKeySecret = randomBytes(32);
   const learnedRequestSizeRoutes = new Map<string, RequestSizeBudget>();
   const getLearnedRequestSizeRoute = (key: string): RequestSizeBudget | undefined => {
     const existing = learnedRequestSizeRoutes.get(key);
@@ -2115,8 +2116,10 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
   const requestSizeRouteKey = (ctx: RequestTransformCtx, body: unknown, format: string, route: ImageRouteInfo): string => {
     const model = route.modelId ?? (isRecord(body) && typeof body.model === 'string' ? body.model : '');
     const rawAccount = ctx.headers.authorization ?? ctx.headers['x-api-key'] ?? '';
-    const accountHash = rawAccount ? createHash('sha256').update(rawAccount).digest('hex') : '';
-    return JSON.stringify([accountHash, route.providerId ?? '', route.endpoint ?? ctx.url, model, 'http', format]);
+    const routePayload = JSON.stringify([route.providerId ?? '', route.endpoint ?? ctx.url, model, 'http', format]);
+    return rawAccount
+      ? `1:${createHmac('sha256', rawAccount).update(routeKeySecret).update('\0').update(routePayload).digest('hex')}`
+      : `0:${createHmac('sha256', routeKeySecret).update(routePayload).digest('hex')}`;
   };
   const configuredOversizedIngressBytes = opts.oversizedRequestIngressBytes;
   const oversizedIngressOverride =
