@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { makerChatStore, mapServerMessages, type ChatMessage } from '@/lib/makerChatStore';
+import { ApiError } from '@/lib/httpClient';
 import { aroundClientId } from '@/lib/messageService';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
@@ -19,26 +20,44 @@ import { botDmThreadReadKey, markBotRead } from './botReadState';
 function useRootMessage(rootSessionId: string, rootClientId: string, visible: boolean) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const key = JSON.stringify([owner.dataOwnerId, owner.generation, rootSessionId, rootClientId]);
-  const [fetched, setFetched] = useState<{ key: string; message: ChatMessage }>();
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<{ key: string; status: 'missing' | 'failed' | 'pending' } | { key: string; status: 'ready'; message: ChatMessage }>();
   const snapshot = useSyncExternalStore(
     (listener) => makerChatStore.subscribe(rootSessionId, listener),
     () => makerChatStore.getSnapshot(rootSessionId),
     () => makerChatStore.getSnapshot(rootSessionId),
   );
   const loaded = snapshot?.messages?.find(row => row.clientId === rootClientId && (row.role === 'user' || row.role === 'assistant'));
-  const root = loaded ?? (fetched?.key === key ? fetched.message : null);
+  const current = result?.key === key ? result : undefined;
+  const root = loaded ?? (current?.status === 'ready' ? current.message : null);
   const needsFetch = !root && visible && Boolean(rootSessionId && rootClientId);
   useEffect(() => {
-    if (!needsFetch || !window.electronAPI?.localDb?.messages?.aroundClientId || !isDataOwnerGenerationCurrent(owner)) return;
+    if (!needsFetch || !isDataOwnerGenerationCurrent(owner)) return;
     let cancelled = false;
-    void aroundClientId(rootSessionId, rootClientId, { radius: 0 }).then(rows => {
-      if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
-      const message = mapServerMessages(rows).find(row => row.clientId === rootClientId && (row.role === 'user' || row.role === 'assistant'));
-      if (message) setFetched({ key, message });
-    }).catch(() => undefined);
-    return () => { cancelled = true; };
-  }, [key, needsFetch, owner, rootClientId, rootSessionId]);
-  return root;
+    let retryTimer: ReturnType<typeof setTimeout>;
+    const isCurrent = () => !cancelled && isDataOwnerGenerationCurrent(owner);
+    const read = async (retry: boolean) => {
+      try {
+        const rows = await aroundClientId(rootSessionId, rootClientId, { radius: 0 });
+        if (!isCurrent()) return;
+        const message = mapServerMessages(rows).find(row => row.clientId === rootClientId && (row.role === 'user' || row.role === 'assistant'));
+        setResult(message ? { key, status: 'ready', message } : { key, status: 'missing' });
+      } catch (error) {
+        if (!isCurrent()) return;
+        if (error instanceof ApiError && error.code === 'NOT_FOUND') {
+          setResult({ key, status: 'missing' });
+        } else if (retry) {
+          retryTimer = setTimeout(() => { if (isCurrent()) void read(false); }, 250);
+        } else {
+          setResult({ key, status: 'failed' });
+        }
+      }
+    };
+    setResult({ key, status: 'pending' });
+    void read(true);
+    return () => { cancelled = true; clearTimeout(retryTimer); };
+  }, [attempt, key, needsFetch, owner, rootClientId, rootSessionId]);
+  return { root, status: current?.status ?? 'pending', retry: () => setAttempt(count => count + 1) };
 }
 
 export type BotDmThreadPanelState =
@@ -63,7 +82,7 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
 }) {
   const { t, i18n } = useTranslation();
   const pluginUi = usePluginUiMessageCandidates();
-  const root = useRootMessage(rootSessionId, rootClientId, visible);
+  const { root, status: rootStatus, retry: retryRoot } = useRootMessage(rootSessionId, rootClientId, visible);
   const panelRef = useRef<HTMLElement>(null);
   const threadSessionId = state.kind === 'ready' ? state.sessionId : null;
 
@@ -118,6 +137,10 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
             onChanged={() => undefined}
           />
         </section>
+      ) : rootStatus === 'pending' ? (
+        <Spinner size={18} role="status" aria-label={t('ccAgent.common.loading')} />
+      ) : rootStatus === 'failed' ? (
+        <Button variant="secondary" size="sm" onClick={retryRoot}>{t('bots.retry')}</Button>
       ) : (
         <p className="py-3 text-12 text-[var(--text-tertiary)]">
           {t('bots.dmThread.rootNotLoaded')}

@@ -55,6 +55,7 @@ vi.mock('../BotGroupTimelineItem', () => ({
 }));
 
 import { RightSidebarHostProvider } from '@/features/right-sidebar/lib/rightSidebarHostContext';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createIpcError } from '../../../../shared/ipc-errors';
 import { BotDmThreadsValue, useBotDmThreads } from '../botDmThreadsContext';
 import { BotDmThreadHost } from '../BotDmThreadHost';
@@ -220,6 +221,53 @@ describe('private topic panel resize', () => {
       await waitFor(() => expect(view.container.querySelector('[data-thread-session]')).not.toBeNull());
       expect(h.ensure).toHaveBeenCalledTimes(2);
     }
+  });
+
+  function restoredTopic() {
+    return <BotDmThreadPanel embedded visible bot={{ id: 'bot', name: 'Cindy' }}
+      rootSessionId="chat" rootClientId="older" state={{ kind: 'ready', sessionId: 'thread-1' }}
+      mentions={[]} lastAssistantAt={null} onClose={vi.fn()} onRetry={vi.fn()} />;
+  }
+
+  it('waits for a cold root after remount and ignores an obsolete owner response', async () => {
+    const pending = () => Promise.withResolvers<{ clientId: string; role: string; content: string }[]>();
+    const first = pending();
+    const second = pending();
+    const third = pending();
+    h.around.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise).mockReturnValueOnce(third.promise);
+    render(restoredTopic()).unmount();
+    const view = render(restoredTopic());
+    try {
+      expect(screen.queryByText('bots.dmThread.rootNotLoaded')).toBeNull();
+      act(() => setDataOwnerGeneration('next-owner'));
+      const row = (content: string) => [{ clientId: 'older', role: 'user', content }];
+      await act(async () => third.resolve(row('current root')));
+      await act(async () => { first.resolve(row('unmounted root')); second.resolve(row('previous owner')); });
+      expect(await screen.findByText('current root')).toBeTruthy();
+      expect(screen.queryByText('previous owner')).toBeNull();
+      expect(screen.queryByText('unmounted root')).toBeNull();
+    } finally {
+      view.unmount();
+      setDataOwnerGeneration(null);
+    }
+  });
+
+  it('recovers a visible cold root after the first read fails', async () => {
+    h.around.mockRejectedValueOnce(new Error('temporarily unavailable')).mockResolvedValueOnce([
+      { clientId: 'older', role: 'user', content: 'recovered original' },
+    ]);
+    render(restoredTopic());
+    expect(await screen.findByText('recovered original', {}, { timeout: 2000 })).toBeTruthy();
+    expect(h.around).toHaveBeenCalledTimes(2);
+    expect(h.around).toHaveBeenLastCalledWith('chat', 'older', { radius: 0 });
+  });
+
+  it('offers manual recovery after bounded retries and treats a missing root as terminal', async () => {
+    h.around.mockRejectedValueOnce(new Error('busy')).mockRejectedValueOnce(new Error('still busy')).mockResolvedValueOnce([]);
+    render(restoredTopic());
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.retry' }));
+    expect(await screen.findByText('bots.dmThread.rootNotLoaded')).toBeTruthy();
+    expect(h.around).toHaveBeenCalledTimes(3);
   });
 
   it('fetches just the old root when a detached topic becomes visible', async () => {

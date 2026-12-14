@@ -6,7 +6,7 @@ import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
-  useTranslation: () => ({ t: mocks.t }),
+  useTranslation: () => ({ t: mocks.t, i18n: { language: 'en' } }),
 }));
 
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
@@ -91,7 +91,7 @@ vi.mock('@/lib/sidebarTabWindowState', () => ({
 }));
 
 import '../plugins';
-import { _resetStore, getBucket } from '../store';
+import { _resetStore, ensureHydrated, getBucket } from '../store';
 import {
   __resetGlobalTabsForTest,
   addGlobalPluginTab,
@@ -121,6 +121,7 @@ import {
   __testing as dataOwnerTesting,
   setDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { UnavailableWorktreeProvider } from '@/contexts/WorktreeContext';
 import { DmThreadTabBody } from '../plugins/dm-thread/DmThreadTabBody';
 import { GroupThreadListTabBody, GroupThreadTabBody } from '../plugins/group-thread/GroupThreadTabBody';
 
@@ -567,6 +568,35 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
       expect(screen.getByTestId('mock-chat-thread-panel').textContent).toBe('g-popout:root-popout');
     });
     expect(getBotGroup).toHaveBeenCalledTimes(2);
+  });
+
+  it('restores a saved old topic in the new main chat and reads its cold root on activation', async () => {
+    const tabs = window.electronAPI.localDb.rightSidebarTabs;
+    const tabId = await openDmThreadTab({ botId: 'companion', sidebarSessionId: 'current', rootSessionId: 'previous',
+      rootClientId: 'same-opening', threadSessionId: 'old-topic' });
+    const [saved] = vi.mocked(tabs.upsert).mock.calls[0]!;
+    expect(saved.sessionId).toBe('current');
+    const ctx = { sessionId: 'current', tabId, workdir: '', remoteHostId: null,
+      patchState: vi.fn(), onVisibilityChange: () => () => {}, setCloseInterceptor: () => {} };
+    const panel = (active: boolean) => <UnavailableWorktreeProvider><DmThreadTabBody active={active} ctx={ctx}
+      state={hydrateDmThreadTabState(getBucket('current').tabs[0]!.state)} /></UnavailableWorktreeProvider>;
+    render(panel(false)).unmount();
+    _resetStore();
+    vi.mocked(tabs.list).mockResolvedValue({ activeTabId: tabId,
+      tabs: [{ ...saved, state: saved.state, isActive: true, createdAt: 1, updatedAt: 1 }] });
+    await ensureHydrated('current');
+    expect(getBucket('current').activeTabId).toBe(tabId);
+    const pending = Promise.withResolvers<{ id: string; clientId: string; role: string; content: string; createdAt: string }[]>();
+    const around = vi.fn(() => pending.promise);
+    Object.assign(window.electronAPI.localDb, { messages: { aroundClientId: around } });
+    const restored = render(panel(false));
+    expect(around).not.toHaveBeenCalled();
+    restored.rerender(panel(true));
+    await waitFor(() => expect(around).toHaveBeenCalledWith('previous', 'same-opening', { radius: 0 }));
+    expect(screen.queryByText('bots.dmThread.rootNotLoaded')).toBeNull();
+    await act(async () => pending.resolve([{ id: 'm1', clientId: 'same-opening', role: 'user', content: 'original after restore',
+      createdAt: '2026-12-13T12:00:00Z' }]));
+    expect(await screen.findByText('original after restore')).toBeTruthy();
   });
 
   it('distinguishes identical message IDs from two main chats inside the current sidebar', async () => {
