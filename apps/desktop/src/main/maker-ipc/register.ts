@@ -1694,7 +1694,7 @@ import { registerStopAgentTaskHandler } from './stopAgentTaskHandler.js';
 import { createPiSubagentControl } from './piSubagentControlCore.js';
 import { registerStopSessionBackgroundTasksHandler } from './stopSessionBackgroundTasksHandler.js';
 import { registerProviderHandlers } from './providerHandlers.js';
-import { readModelImageInputOverride, writeModelImageInputOverride } from '../maker-host/model-catalog-override-store.js';
+import { readModelImageInputOverride, writeModelImageInputOverride, writeModelReasoningOverride } from '../maker-host/model-catalog-override-store.js';
 import { createLocalCliScanDeps, scanLocalCliAuth } from './localCliDetect.js';
 import { registerMcpHandlers } from './mcpHandlers.js';
 import { listMcpDuplicates, saveMcpDuplicateChoice } from '../maker-host/mcp-duplicate-preferences.js';
@@ -6739,7 +6739,10 @@ export async function captureSessionAgentRequest(sessionId: string, supplement: 
     ownerVerified || relayed, ownerVerified, target?.sessionId);
   const turnOrigin = session?.getCurrentTurnOrigin();
   if (!request.autoReviewUserText.request && turnOrigin?.kind === 'scheduler' && turnOrigin.scheduleId) {
-    const replyInput = await scheduleReplyOrigins.read(turnOrigin.scheduleId, sessionId);
+    const { scheduleId, runId } = turnOrigin;
+    const replyInput = await scheduleReplyOrigins.read(scheduleId, sessionId, () =>
+      !!runId && getMakerIfReady()?.getSession(sessionId) === session && session?.getCurrentTurnOrigin() === turnOrigin &&
+      getSchedulerIfInitialized()?.isActiveStandaloneRun(scheduleId, runId, sessionId) === true);
     if (replyInput) request.autoReviewUserText.request = { ...replyInput, plainBody: true };
   }
   if (!isDataOwnerBroadcastScopeCurrent(scope)) throw new Error('Data owner changed before request capture');
@@ -9790,6 +9793,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return configured && sessionId ? { ...configured, pendingApply: true } : configured;
     },
     readModelImageInputOverride,
+    writeModelReasoningOverride: (targets, value, assertWritable) => writeModelReasoningOverride(targets, value, async () => {
+      syncLocalCatalogOverridesIntoActiveCatalog();
+      const piTargets = targets.filter(target => target.agent === 'pi');
+      if (piTargets.length) await refreshContextSettings(piTargets);
+    }, { assertWritable }),
     writeModelImageInputOverride: (targets, value) => writeModelImageInputOverride(targets, value, async () => {
       syncLocalCatalogOverridesIntoActiveCatalog();
       const piTargets = targets.filter(target => target.agent === 'pi');
