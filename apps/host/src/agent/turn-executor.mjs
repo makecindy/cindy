@@ -1151,6 +1151,7 @@ export function createTurnExecutor(deps) {
           sessionReadHint: resolveAgentSessionReadHint({
             agentKind: session.agentKind,
             remoteHostId: session.remoteHostId,
+            selfDeviceId: deps.getLocalDeviceId?.(),
             supportsRemote: false,
             supportsTaskDigest: false,
             hasHelperMcp: session.agentKind === 'acp'
@@ -1688,6 +1689,7 @@ export function createTurnExecutor(deps) {
           sessionReadHint: resolveAgentSessionReadHint({
             agentKind: session.agentKind,
             remoteHostId: session.remoteHostId,
+            selfDeviceId: deps.getLocalDeviceId?.(),
             supportsRemote: false,
             supportsTaskDigest: false,
             hasHelperMcp: session.agentKind === 'acp'

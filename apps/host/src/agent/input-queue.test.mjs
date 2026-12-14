@@ -7020,6 +7020,47 @@ test('a retried turn hides the user row and error row it replaces', { timeout: 3
   assert.equal(events.filter(event => event.type === 'message_deleted').length, 1);
 });
 
+test('Host session chips use bounded history only for this device on new and restored tasks', async t => {
+  const h = createHarness({ getLocalDeviceId: () => 'host-A' });
+  t.after(() => h.queue.dispose());
+  const href = 'cindy://session/quoted?device=host-A';
+  for (const id of ['new-task', 'restored-task']) {
+    if (id === 'restored-task') await h.queue.restoreSession(id, async () => {});
+    await enqueue(h, id, {
+      clientId: id + '-ref', text: href,
+      agentReferences: [{ kind: 'session', start: 0, end: href.length, href, sessionId: 'quoted', title: 'Quoted' }],
+    });
+    const wire = h.maker.getSession(id).sent[0];
+    assert.match(wire, /\[Referenced conversation\]/);
+    assert.match(wire, /Session ID: "quoted"/);
+    if (id === 'new-task') {
+      assert.match(wire, /\[Session links note\].+get_chat_history.+session_ids=\["<id>"\], limit=20/);
+    } else {
+      assert.match(wire, /Action: .+get_chat_history.+session_ids=\["quoted"\], limit=20/);
+    }
+    assert.doesNotMatch(wire, /another computer|host-A::|get_task_digest|send_to_session/);
+  }
+});
+
+test('Host plain session links require a matching local device before suggesting history', async t => {
+  let localDeviceId = 'host-A';
+  const h = createHarness({ getLocalDeviceId: () => localDeviceId });
+  t.after(() => h.queue.dispose());
+  const link = async (id, device) => {
+    await enqueue(h, id, { clientId: id + '-ref', text: 'read cindy://session/quoted?device=' + device });
+    return h.maker.getSession(id).sent[0];
+  };
+  const local = await link('same-device', 'host-A');
+  assert.match(local, /get_chat_history/);
+  assert.doesNotMatch(local, /another computer|cross-computer reading is unavailable/);
+  const other = await link('other-device', 'host-B');
+  localDeviceId = null;
+  for (const wire of [other, await link('unknown-device', 'host-A')]) {
+    assert.doesNotMatch(wire, /get_chat_history/);
+    assert.match(wire, /cross-computer reading is unavailable/);
+  }
+});
+
 test('a send skips plain session history, carries a raw anchor message, and leaves out remote tasks', { timeout: 30_000 }, async t => {
   t = lifoCleanup(t);
   const db = await recoveryDatabase(t);
