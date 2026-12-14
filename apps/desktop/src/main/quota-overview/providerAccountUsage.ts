@@ -48,6 +48,11 @@ export function projectProviderAccountUsage(
     });
     const liveBalances = quotaBalances.filter(balance => (balance.resetsAtMs === null || balance.resetsAtMs > nowMs)
       && (balance.expiresAtMs === undefined || balance.expiresAtMs > nowMs));
+    if (source.family === 'stepfun-plan') {
+      for (const { allowance, resetsAtMs, expiresAtMs } of windows) {
+        if (allowance) liveBalances.push({ ...allowance, resetsAtMs, ...(expiresAtMs !== undefined ? { expiresAtMs } : {}) });
+      }
+    }
     const unlimitedReset = source.quotaFacts?.unlimitedResetsAtMs ?? null;
     const unlimitedExpired = source.quotaFacts?.unlimited === true && unlimitedReset !== null && unlimitedReset <= nowMs;
     const unlimited = source.quotaFacts?.unlimited === true && !unlimitedExpired;

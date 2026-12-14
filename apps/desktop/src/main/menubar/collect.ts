@@ -1633,11 +1633,6 @@ export function stepFunPlanSource(provider: ProviderView, result: ProviderAccoun
   return {
     kind: 'subscription', id: provider.id, providerId: provider.id, family: 'stepfun-plan',
     logoSvg: familyLogo('stepfun-plan'), brand: provider.name || 'Step Plan', account: null, plan: null,
-    quotaFacts: { balances: buckets.flatMap(bucket => {
-      const remaining = Number(bucket.remaining), total = Number(bucket.total);
-      return Number.isSafeInteger(remaining) && Number.isSafeInteger(total)
-        ? [{ currency: 'credits', remaining, total, resetsAt: bucket.resetsAt, expiresAt: bucket.expiresAt }] : [];
-    }) },
     windows: buckets.map((bucket): MenubarWindowInput => {
       const remaining = Number(bucket.remaining);
       const total = Number(bucket.total);

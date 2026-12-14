@@ -1,5 +1,6 @@
 import type { Provider, ProviderView } from '@cindy/model-providers';
 import { providerShareHostPeer } from '@cindy/device-link';
+import { projectProviderInfo } from '../../cindy-brain/providerInfoSlot';
 import { projectProviderAccountUsage } from '../../quota-overview/providerAccountUsage';
 import { nextResetDeadlineMs, quotaResetReads } from '../../quota-overview/resetDeadline';
 import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
@@ -84,6 +85,18 @@ describe('source mapping', () => {
       kind: 'custom', label: 'Step Plan', usedPercent: 17, resetsAtMs: resetsAt, expiresAtMs: expiresAt, windowMinutes: 0,
       bucketRef: expect.any(String), allowance: { unit: 'credits', remaining: 83, total: 100 },
     }]);
+    const infoAt = (now: number) => projectProviderInfo({ providerId: source.providerId }, {
+      connected: true, topology: 'local', accessKind: 'subscription', billingMode: 'subscription', source,
+    }, new Date(now).toISOString()).quota;
+    const poolsAt = (now: number) => [...catalogQuota([provider({ id: source.providerId })], {
+      now, accounts: () => null, subscription: () => source,
+    })({ provider: source.providerId, device: 'local', agent: 'pi', model: 'step', label: 'Step' }).pools.values()];
+    expect.soft(poolsAt(firstDeadline - 1)).toMatchObject([{ status: 'cached', remaining: 83, limit: 100, expires_at: expiresAt }]);
+    expect.soft(poolsAt(firstDeadline)).toMatchObject([{ status: 'expired', remaining: null }]);
+    expect.soft(infoAt(firstDeadline - 1)).toMatchObject({ status: 'available',
+      balances: [{ currency: 'credits', remaining: 83, total: 100, resetsAt: firstDeadline }],
+    });
+    expect.soft(infoAt(firstDeadline)).toEqual({ status: 'stale', updatedAt: NOW, windows: [] });
     const reading = projectProviderAccountUsage([source], source.providerId, firstDeadline - 1);
     expect(reading).toMatchObject({ status: 'available', accounts: [{ status: 'available',
       windows: [{ usedPercent: 17, resetsAtMs: resetsAt, expiresAtMs: expiresAt, allowance: { unit: 'credits', remaining: 83, total: 100 } }],

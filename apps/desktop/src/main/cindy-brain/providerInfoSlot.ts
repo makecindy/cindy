@@ -119,14 +119,20 @@ export function projectProviderInfo(
   const updatedAt = providerInfoTimestamp(bucket?.windows !== undefined ? bucket.updatedAtMs : reading.updatedAt ?? source?.updatedAtMs);
   const windows = source ? projectWindows(source, bucket, model, now, updatedAt) : [];
   const expired = (value: number | null | undefined) => (providerInfoTimestamp(value) ?? Infinity) <= now;
-  const factBalances = reading.balances ? [] : source?.quotaFacts?.balances ?? [];
-  const liveFactBalances = factBalances.filter(balance => !expired(balance.resetsAt) && !expired(balance.expiresAt));
-  const balances = (reading.balances ?? [
-    ...liveFactBalances.map(balance => ({ ...balance, resetsAt: balance.resetsAt ?? balance.expiresAt ?? null })),
+  const factBalances = reading.balances ? [] : [
+    ...(source?.quotaFacts?.balances ?? []),
     ...(source?.windows ?? []).flatMap(window => window.allowance ? [{
       currency: window.allowance.unit, remaining: window.allowance.remaining, total: window.allowance.total,
-      resetsAt: window.resetsAtMs ?? window.expiresAtMs ?? null,
+      resetsAt: window.resetsAtMs, expiresAt: window.expiresAtMs,
     }] : []),
+  ];
+  const liveFactBalances = factBalances.filter(balance => !expired(balance.resetsAt) && !expired(balance.expiresAt));
+  const balances = (reading.balances ?? [
+    ...liveFactBalances.map(balance => {
+      const reset = providerInfoTimestamp(balance.resetsAt);
+      const expiry = providerInfoTimestamp(balance.expiresAt);
+      return { ...balance, resetsAt: reset === null || (expiry !== null && expiry < reset) ? expiry : reset };
+    }),
     ...(source?.balances ?? []).map(item => ({ currency: item.currency, remaining: item.amount, total: null, resetsAt: null })),
     ...(source?.prepaidUsd != null ? [{ currency: 'USD', remaining: source.prepaidUsd, total: null, resetsAt: null }] : []),
     ...(source?.credits != null ? [{ currency: 'credits', remaining: source.credits, total: null, resetsAt: null }] : []),
