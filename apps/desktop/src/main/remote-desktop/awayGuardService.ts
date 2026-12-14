@@ -423,15 +423,26 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
       }
     },
     showMasks: async () => {
+      const current = ++generation;
       if (osLockDetected && process.platform === 'darwin') {
+        const probeLockTransition = lockTransition;
+        const probeUnlockEpoch = unlockEpoch;
         const stillLocked = await readMacConsoleSessionLocked();
         if (disposed) throw new Error('DESKTOP_LEASE_EXPIRED');
-        if (stillLocked !== false) {
-          controller?.screenLockedNow();
-          return;
+        if (current !== generation) return;
+        if (probeLockTransition !== lockTransition || probeUnlockEpoch !== unlockEpoch) {
+          if (lockScreenUp || osLockDetected || deps.screenLocked()) {
+            controller?.screenLockedNow();
+            return;
+          }
+        } else {
+          if (stillLocked !== false || deps.screenLocked()) {
+            controller?.screenLockedNow();
+            return;
+          }
+          osLockDetected = false;
+          lockScreenUp = false;
         }
-        osLockDetected = false;
-        lockScreenUp = false;
       }
       if (heldUntilLocked) {
         if (!deps.screenLocked()) throw new Error('DESKTOP_LOCK_PENDING');
@@ -444,7 +455,6 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
       }
       showGeneration++;
       loweredForLockAttempt = false;
-      const current = ++generation;
       coverLockTransition = lockTransition;
       restoreWindow = BrowserWindow.getFocusedWindow();
       try {
@@ -533,6 +543,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
       process.platform !== 'darwin' ||
       lockProbeInFlight ||
       settleTimer !== null ||
+      osLockDetected ||
       (!controller?.masked && !heldUntilLocked)
     ) {
       return;

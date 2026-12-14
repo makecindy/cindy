@@ -592,6 +592,124 @@ describe('awayGuardService macOS lock fallback and lowering', () => {
     expect(state.configureMacMask).not.toHaveBeenCalled();
   });
 
+  it('does not clear lock state or create masks when lock-screen arrives during ioreg recovery recheck', async () => {
+    const svc = startService();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await settle();
+    expect(state.windows).toHaveLength(1);
+
+    state.defaultIoregStdout = IOREG_LOCKED;
+    await vi.advanceTimersByTimeAsync(2_000);
+    await settle();
+    await vi.advanceTimersByTimeAsync(1_500);
+    await settle();
+    expect(state.windows[0].destroyed).toBe(true);
+
+    let resolveRecoveryProbe!: (res: { stdout: string; stderr: string }) => void;
+    state.execHandlers.push(
+      () => new Promise((resolve) => {
+        resolveRecoveryProbe = resolve;
+      }),
+    );
+
+    const coverAttempt = coverRemoteDesktopExit().catch((error: unknown) => error);
+    await settle();
+    expect(resolveRecoveryProbe).toBeDefined();
+    expect(state.windows).toHaveLength(1);
+
+    powerMonitor.emit('lock-screen');
+    resolveRecoveryProbe({ stdout: IOREG_UNLOCKED, stderr: '' });
+    await settle();
+    await coverAttempt;
+
+    expect(state.windows).toHaveLength(1);
+    expect(isAwayCoverUp()).toBe(false);
+    expect(svc.notifyFailure).not.toHaveBeenCalled();
+
+    state.defaultIoregStdout = IOREG_UNLOCKED;
+    await vi.advanceTimersByTimeAsync(10_000);
+    await settle();
+    expect(state.windows).toHaveLength(1);
+
+    powerMonitor.emit('unlock-screen');
+    await vi.advanceTimersByTimeAsync(30_000);
+    await settle();
+    expect(state.windows).toHaveLength(2);
+    expect(state.windows[1].destroyed).toBe(false);
+    expect(isAwayCoverUp()).toBe(true);
+  });
+
+  it('aborts timer-driven ioreg recovery when lock-screen arrives mid-probe without spawning duplicate probes', async () => {
+    const svc = startService();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await settle();
+    expect(state.windows).toHaveLength(1);
+
+    state.defaultIoregStdout = IOREG_LOCKED;
+    await vi.advanceTimersByTimeAsync(2_000);
+    await settle();
+    await vi.advanceTimersByTimeAsync(1_500);
+    await settle();
+    expect(state.windows[0].destroyed).toBe(true);
+
+    const callsBeforeRecovery = ioregCallCount();
+    let resolveRecoveryProbe!: (res: { stdout: string; stderr: string }) => void;
+    state.defaultIoregStdout = IOREG_UNLOCKED;
+    state.execHandlers.push(
+      () => new Promise((resolve) => {
+        resolveRecoveryProbe = resolve;
+      }),
+    );
+
+    await vi.advanceTimersByTimeAsync(28_500);
+    await settle();
+    expect(ioregCallCount()).toBe(callsBeforeRecovery + 1);
+    expect(resolveRecoveryProbe).toBeDefined();
+    expect(state.windows).toHaveLength(1);
+
+    powerMonitor.emit('lock-screen');
+    resolveRecoveryProbe({ stdout: IOREG_UNLOCKED, stderr: '' });
+    await settle();
+
+    expect(state.windows).toHaveLength(1);
+    expect(isAwayCoverUp()).toBe(false);
+    expect(svc.notifyFailure).not.toHaveBeenCalled();
+  });
+
+  it('ignores a stale locked ioreg recovery result when unlock-screen arrives mid-probe', async () => {
+    startService();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await settle();
+    expect(state.windows).toHaveLength(1);
+
+    state.defaultIoregStdout = IOREG_LOCKED;
+    await vi.advanceTimersByTimeAsync(2_000);
+    await settle();
+    await vi.advanceTimersByTimeAsync(1_500);
+    await settle();
+    expect(state.windows[0].destroyed).toBe(true);
+
+    let resolveRecoveryProbe!: (res: { stdout: string; stderr: string }) => void;
+    state.execHandlers.push(
+      () => new Promise((resolve) => {
+        resolveRecoveryProbe = resolve;
+      }),
+    );
+
+    const coverAttempt = coverRemoteDesktopExit();
+    await settle();
+    expect(resolveRecoveryProbe).toBeDefined();
+
+    powerMonitor.emit('unlock-screen');
+    resolveRecoveryProbe({ stdout: IOREG_LOCKED, stderr: '' });
+    await settle();
+    await coverAttempt;
+
+    expect(state.windows).toHaveLength(2);
+    expect(state.windows[1].destroyed).toBe(false);
+    expect(isAwayCoverUp()).toBe(true);
+  });
+
   it('never spawns ioreg on non-macOS platforms', async () => {
     vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
     startService();
