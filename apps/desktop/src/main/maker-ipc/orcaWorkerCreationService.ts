@@ -209,7 +209,6 @@ export interface OrcaWorkerProviderRoutingContext {
   remoteWorkerDefaults?: (lead: OrcaLeadSessionSnapshot, agent: AgentKind) => OrcaWorkerDefaultsSnapshot;
   availability: Record<AgentKind, OrcaWorkerProviderSnapshot[]>;
   resolveDefaultProviderIdForModel(agent: AgentKind, model: string): string | null;
-  /** Discovery's default for a new worker without a pinned or inherited source. */
   getVisibleProviderResolver?(agent: AgentKind): Promise<(model: string) => string | null>;
 }
 

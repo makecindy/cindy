@@ -789,7 +789,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
         ['explicit-hidden-worker', provider.id, provider.id],
       ]) {
         await call(desktop, ORCA_REMOTE_WORKER_OPEN_CHANNEL, { ...request, sessionId: id, providerId: source });
-        assert.equal((await getRemoteOrcaSession(id)).providerId, expected);
+        assert.equal((await runtime.maker.getSessionMeta(id)).providerId, expected);
         assert.equal(runtime.maker.getSession(id).options.providerId, expected);
         await call(desktop, ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, { sessionId: id });
       }
