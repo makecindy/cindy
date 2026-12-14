@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const larkMocks = vi.hoisted(() => {
-  const request = vi.fn<(...args: unknown[]) => Promise<{ code: number; data?: { items?: unknown[] } }>>(async () => ({ code: 0 }));
+  const request = vi.fn<
+    (...args: unknown[]) => Promise<{
+      code: number;
+      data?: { items?: unknown[]; member_total?: number; has_more?: boolean; page_token?: string };
+    }>
+  >(async () => ({ code: 0 }));
   const list = vi.fn<() => Promise<{ code: number; data: { has_more?: boolean; page_token?: string; items: Array<{
     message_id: string; thread_id: string; chat_id: string; deleted?: boolean; create_time?: string;
     msg_type?: string; body?: { content: string };
@@ -33,7 +38,10 @@ const larkMocks = vi.hoisted(() => {
     },
   );
   const patch = vi.fn(
-    async (): Promise<{ code?: number; msg?: string; data?: object }> => ({ data: {} }),
+    async (payload?: { path?: unknown; data?: { content?: string } }): Promise<{ code?: number; msg?: string; data?: object }> => {
+      void payload;
+      return { data: {} };
+    },
   );
   const getMessage = vi.fn(
     function (
@@ -102,7 +110,7 @@ vi.mock('../moduleScope.js', async (importOriginal) => ({
 }));
 
 import * as outbound from '../outbound.js';
-import { start } from '../streamingText.js';
+import { patchMarkdown, start } from '../streamingText.js';
 import { createFeishuScope, getScope, runInScope } from '../moduleScope.js';
 import type { IMHost } from '../../types.js';
 
@@ -1454,5 +1462,206 @@ describe('private notification topic output', () => {
     expect(larkMocks.reply).toHaveBeenCalledTimes(1);
     expect(larkMocks.reply.mock.calls[0]?.[0].data).toEqual(expect.objectContaining({ reply_in_thread: true }));
     expect(larkMocks.create).not.toHaveBeenCalled();
+  });
+
+  it('resolves outbound mentions across sendText, replyText, sendInteractive markdown, replyMarkdownText, and skips DMs (#14318)', async () => {
+    larkMocks.request.mockImplementation(async (args: unknown) => {
+      const req = args as { url?: string; params?: { page_token?: string } };
+      if (req.url === 'open-apis/im/v1/chats/oc_group1/members') {
+        if (!req.params?.page_token) {
+          return {
+            code: 0,
+            data: {
+              items: [{ member_id: 'ou_alex', name: 'Alex (小林)' }],
+              member_total: 2,
+              has_more: true,
+              page_token: 'page2',
+            },
+          };
+        }
+        return {
+          code: 0,
+          data: {
+            items: [{ member_id: 'ou_bob', name: 'Bob' }],
+            member_total: 2,
+            has_more: false,
+          },
+        };
+      }
+      return { code: 0 };
+    });
+
+    await outbound.sendText('g/oc_group1', '@小林 请确认，@Bob 也看一下');
+    expect(JSON.parse(larkMocks.create.mock.calls[0]?.[0].data.content)).toEqual({
+      text: '<at user_id="ou_alex">小林</at> 请确认，<at user_id="ou_bob">Bob</at> 也看一下',
+    });
+    expect(larkMocks.request).toHaveBeenCalledTimes(2);
+
+    larkMocks.request.mockClear();
+    await outbound.replyText('om_msg1', '回复 @Alex', 'g/oc_group1');
+    expect(JSON.parse((larkMocks.reply.mock.calls[0]?.[0].data as { content: string }).content)).toEqual({
+      text: '回复 <at user_id="ou_alex">Alex</at>',
+    });
+    expect(larkMocks.request).toHaveBeenCalledTimes(2);
+
+    larkMocks.request.mockClear();
+    await outbound.sendInteractive('g/oc_group1', { body: '**@Alex** `code @Bob` @小林', buttons: [] });
+    const v1Card = JSON.parse(larkMocks.create.mock.calls[1]?.[0].data.content);
+    expect(v1Card.elements[0].text.content).toBe('**<at id="ou_alex"></at>** code @Bob <at id="ou_alex"></at>');
+
+    larkMocks.request.mockClear();
+    await outbound.replyMarkdownText('om_msg2', '**@Alex 请处理**\n\n- 父项\n    - @Bob 跟进', 'g/oc_group1/omt_t1');
+    const v2Card = JSON.parse((larkMocks.reply.mock.calls[1]?.[0].data as { content: string }).content);
+    expect(v2Card.body.elements[0].content).toBe('**<at id="ou_alex"></at> 请处理**\n\n- 父项\n    - <at id="ou_bob"></at> 跟进');
+
+    larkMocks.request.mockClear();
+    await outbound.sendText('ou_dm_user', '@Alex 你好');
+    expect(JSON.parse(larkMocks.create.mock.calls[2]?.[0].data.content)).toEqual({ text: '@Alex 你好' });
+    expect(larkMocks.request).not.toHaveBeenCalled();
+
+    larkMocks.request.mockClear();
+    await outbound.sendInteractive('g/oc_group1', {
+      title: '审批',
+      body: '@Alex 请审批',
+      buttons: [{ id: 'ok', label: '同意' }],
+    });
+    expect(larkMocks.request).not.toHaveBeenCalled();
+
+    const assertCurrent = vi.fn();
+    await outbound.sendProactiveText('g/oc_group1', '@Alex 定时汇报', {
+      plain: false,
+      assertCurrent,
+    });
+    const proactiveCard = JSON.parse((larkMocks.create.mock.calls.at(-1)?.[0].data as { content: string }).content);
+    expect(proactiveCard.body.elements[0].content).toBe('<at id="ou_alex"></at> 定时汇报');
+
+    await outbound.sendProactiveText('g/oc_group1', '@Alex 定时纯文本', {
+      plain: true,
+      assertCurrent,
+    });
+    expect(JSON.parse((larkMocks.create.mock.calls.at(-1)?.[0].data as { content: string }).content)).toEqual({
+      text: '<at user_id="ou_alex">Alex</at> 定时纯文本',
+    });
+  });
+
+  it('keeps original text on cross-page duplicates, page-2 failure, or member_total exceeding pagination budget (#14318)', async () => {
+    larkMocks.request
+      .mockResolvedValueOnce({
+        code: 0,
+        data: { items: [{ member_id: 'ou_a1', name: 'Alex' }], member_total: 2, has_more: true, page_token: 'p2' },
+      })
+      .mockResolvedValueOnce({
+        code: 0,
+        data: { items: [{ member_id: 'ou_a2', name: 'Alex' }], member_total: 2, has_more: false },
+      });
+    await outbound.sendText('g/oc_group1', '@Alex 请看下');
+    expect(JSON.parse(larkMocks.create.mock.calls[0]?.[0].data.content)).toEqual({ text: '@Alex 请看下' });
+
+    larkMocks.request.mockReset();
+    larkMocks.request
+      .mockResolvedValueOnce({
+        code: 0,
+        data: { items: [{ member_id: 'ou_a1', name: 'Alex' }], member_total: 2, has_more: true, page_token: 'p2' },
+      })
+      .mockRejectedValueOnce(new Error('network error'));
+    await outbound.sendText('g/oc_group1', '@Alex 请看下');
+    expect(JSON.parse(larkMocks.create.mock.calls[1]?.[0].data.content)).toEqual({ text: '@Alex 请看下' });
+
+    larkMocks.request.mockReset();
+    larkMocks.request.mockResolvedValue({
+      code: 0,
+      data: {
+        items: Array.from({ length: 100 }, (_, i) => ({ member_id: `ou_${i}`, name: i === 0 ? 'Alex' : `U${i}` })),
+        member_total: 2500,
+        has_more: true,
+        page_token: 'p2',
+      },
+    });
+    await outbound.sendText('g/oc_group1', '@Alex 请看下');
+    expect(larkMocks.request).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(larkMocks.create.mock.calls[2]?.[0].data.content)).toEqual({ text: '@Alex 请看下' });
+  });
+
+  it('resolves mentions only on streaming finalization, keeps generated at-tags atomic across >30KB card splits, and supports opener patchMarkdown (#14318)', async () => {
+    vi.useFakeTimers();
+    larkMocks.request.mockImplementation(async () => ({
+      code: 0,
+      data: {
+        items: [{ member_id: 'ou_alex_long_open_id_1234567890', name: 'Alex' }],
+        member_total: 1,
+        has_more: false,
+      },
+    }));
+
+    const handle = await start('g/oc_group1');
+    handle.replace('草稿 @Alex');
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(larkMocks.request).not.toHaveBeenCalled();
+
+    const fullTag = '<at id="ou_alex_long_open_id_1234567890"></at>';
+    const longBody = 'x'.repeat(30_420) + ' @Alex ' + 'y'.repeat(1500);
+    await handle.finalize(longBody);
+    expect(larkMocks.request).toHaveBeenCalledTimes(1);
+    const patchedCard = JSON.parse(larkMocks.patch.mock.calls.at(-1)?.[0]?.data?.content ?? '{}');
+    const secondCard = JSON.parse((larkMocks.create.mock.calls.at(-1)?.[0] as { data: { content: string } }).data.content);
+    const part1 = patchedCard.body.elements[0].content as string;
+    const part2 = secondCard.body.elements[0].content as string;
+    expect(part1).not.toContain('<at');
+    expect(part2).toContain(fullTag);
+    expect(part1 + part2).toContain(fullTag);
+    expect(Buffer.byteLength(JSON.stringify({ content: JSON.stringify(patchedCard) }), 'utf8')).toBeLessThanOrEqual(30 * 1024);
+    expect(Buffer.byteLength(JSON.stringify({ content: JSON.stringify(secondCard) }), 'utf8')).toBeLessThanOrEqual(30 * 1024);
+
+    larkMocks.request.mockClear();
+    larkMocks.patch.mockClear();
+    await patchMarkdown('om_opener', '@Alex 终态回补', 'g/oc_group1');
+    const openerCard = JSON.parse(larkMocks.patch.mock.calls[0]?.[0]?.data?.content ?? '{}');
+    expect(openerCard.body.elements[0].content).toBe(`${fullTag} 终态回补`);
+  });
+
+  it('aborts sendText and patchMarkdown without leaking onto a replaced account during mention lookup (#14318)', async () => {
+    larkMocks.request.mockImplementationOnce(async () => {
+      rebindFresh(otherCreds);
+      return {
+        code: 0,
+        data: { items: [{ member_id: 'ou_alex', name: 'Alex' }], member_total: 1, has_more: false },
+      };
+    });
+    await expect(outbound.sendText('g/oc_group1', '@Alex 旧账号消息')).rejects.toThrow(/account was replaced/);
+    expect(larkMocks.create).not.toHaveBeenCalled();
+
+    larkMocks.request.mockImplementationOnce(async () => {
+      rebindFresh(creds);
+      return {
+        code: 0,
+        data: { items: [{ member_id: 'ou_alex', name: 'Alex' }], member_total: 1, has_more: false },
+      };
+    });
+    await expect(patchMarkdown('om_old_opener', '@Alex 旧开场白', 'g/oc_group1')).rejects.toThrow(/account replaced/);
+    expect(larkMocks.patch).not.toHaveBeenCalled();
+  });
+
+  it('falls back to original markdown or text when mention expansion exceeds one-shot request byte budgets (#14318)', async () => {
+    const longId = 'ou_12345678901234567890123456789012';
+    larkMocks.request.mockImplementation(async () => ({
+      code: 0,
+      data: {
+        items: [{ member_id: longId, name: 'Alex' }],
+        member_total: 1,
+        has_more: false,
+      },
+    }));
+
+    const nearCardLimit = 'x'.repeat(29_000) + ' @Alex'.repeat(40);
+    await outbound.replyMarkdownText('om_big_md', nearCardLimit, 'g/oc_group1');
+    const replyData = larkMocks.reply.mock.calls[0]?.[0].data as { content: string; msg_type: string };
+    expect(Buffer.byteLength(JSON.stringify(replyData), 'utf8')).toBeLessThanOrEqual(30 * 1024);
+    expect(JSON.parse(replyData.content).body.elements[0].content).toBe(nearCardLimit);
+
+    const nearTextLimit = 'x'.repeat(151_500) + ' @Alex'.repeat(60);
+    await outbound.sendText('g/oc_group1', nearTextLimit);
+    const textData = larkMocks.create.mock.calls[0]?.[0].data as { receive_id: string; msg_type: string; content: string };
+    expect(Buffer.byteLength(JSON.stringify(textData), 'utf8')).toBeLessThanOrEqual(150 * 1024);
+    expect(JSON.parse(textData.content)).toEqual({ text: nearTextLimit });
   });
 });

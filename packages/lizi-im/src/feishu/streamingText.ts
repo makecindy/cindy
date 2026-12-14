@@ -1,17 +1,5 @@
-import {
-  sendCardRaw,
-  patchCardRaw,
-  uploadImage,
-  sendFile,
-  sendText,
-  claimPatchableOpener,
-  advanceRoundAnchor,
-  recallMessage,
-  getAccountEpoch,
-  rearmAnchorToTrigger,
-  resolveGroupTopicReplyAnchor,
-  type ReplyPin,
-} from './outbound.js';
+import * as outbound from './outbound.js';
+import type { ReplyPin } from './outbound.js';
 import { decodeLaneUserId } from './codec.js';
 import { buildMarkdownCardV2, buildReplyCardV2 } from './cards.js';
 import {
@@ -221,6 +209,7 @@ export interface FeishuStreamingDeps {
   sendFinalPart(index: number, card: unknown): Promise<void>;
   recallEmpty(messageId: string): Promise<void>;
   sendNotice(text: string): Promise<void>;
+  resolveMentions?(markdown: string): Promise<string>;
   media?: {
     resolveImagePath(url: string): string;
     uploadImage(absPath: string): Promise<string | null>;
@@ -438,11 +427,23 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
 
     if (!deps.isCurrent()) return false;
 
-    const cardText = media ? stripXdtFileLinks(text) : text;
-    const cardTextTrimmed = cardText.trim();
+    const rawCardText = media ? stripXdtFileLinks(text) : text;
+    const rawCardTextTrimmed = rawCardText.trim();
 
     const hasAnyImage = imageUrls.length > 0 || extraImageKeys.length > 0;
-    const fileOnly = cardTextTrimmed.length === 0 && !hasAnyImage && fileLinks.length > 0;
+    const fileOnly = rawCardTextTrimmed.length === 0 && !hasAnyImage && fileLinks.length > 0;
+    let cardText = rawCardText;
+    if (!fileOnly && rawCardTextTrimmed.length > 0 && deps.resolveMentions) {
+      try {
+        cardText = await deps.resolveMentions(rawCardText);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        log.warn(`[feishu/streamingText] mention resolution failed (keeping original): ${msg}`);
+        cardText = rawCardText;
+      }
+      if (!deps.isCurrent()) return false;
+    }
+    const cardTextTrimmed = cardText.trim();
     let cards: unknown[];
     let answered = true;
     if (fileOnly) {
@@ -517,6 +518,15 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
   }
 }
 
+function resolveStreamingMentions(
+  openId: string,
+  markdown: string,
+  opts?: { isCurrent?: () => boolean; threadTs?: string },
+): Promise<string> {
+  if (typeof outbound.resolveGroupOutboundMentions !== 'function') return Promise.resolve(markdown);
+  return outbound.resolveGroupOutboundMentions(openId, markdown, 'markdown', opts);
+}
+
 function personalDeps(
   openId: string,
   opts: { threadTs?: string; assertCurrent?: () => void } | undefined,
@@ -524,11 +534,11 @@ function personalDeps(
   resultOnly = false,
   pin: ReplyPin | null = null,
 ): FeishuStreamingDeps {
-  const accountEpoch = getAccountEpoch();
+  const accountEpoch = outbound.getAccountEpoch();
   const scope = getScope();
   const log = getLog();
   const isCurrent = (): boolean => {
-    if (getAccountEpoch() !== accountEpoch) return false;
+    if (outbound.getAccountEpoch() !== accountEpoch) return false;
     try { opts?.assertCurrent?.(); return true; } catch { return false; }
   };
   const stay = { ...opts, advanceRound: false };
@@ -536,22 +546,22 @@ function personalDeps(
   return {
     resultOnly,
     isCurrent,
-    createCard: async (card) => (await sendCardRaw(openId, card, opts)).messageId,
-    updateCard: (messageId, card) => patchCardRaw(messageId, card),
+    createCard: async (card) => (await outbound.sendCardRaw(openId, card, opts)).messageId,
+    updateCard: (messageId, card) => outbound.patchCardRaw(messageId, card),
     async putFinalHead(messageId, card) {
       if (resultOnly) {
         let sentId: string;
         try {
-          sentId = (await sendCardRaw(openId, card, answerAt)).messageId;
+          sentId = (await outbound.sendCardRaw(openId, card, answerAt)).messageId;
         } catch (err) {
           if (messageId === null || !isCurrent()) throw err;
           const msg = err instanceof Error ? err.message : String(err);
           log.warn(`[feishu/streamingText] result-only send failed, answering on the opener: ${msg}`);
-          await patchCardRaw(messageId, card);
+          await outbound.patchCardRaw(messageId, card);
           return messageId;
         }
         if (messageId !== null && isCurrent()) {
-          await patchCardRaw(messageId, buildMarkdownCardV2(transportMessages.streaming.answerBelow)).catch((err: unknown) => {
+          await outbound.patchCardRaw(messageId, buildMarkdownCardV2(transportMessages.streaming.answerBelow)).catch((err: unknown) => {
             const msg = err instanceof Error ? err.message : String(err);
             log.warn(`[feishu/streamingText] result-only opener wrap-up failed: ${msg}`);
           });
@@ -560,7 +570,7 @@ function personalDeps(
       }
       if (messageId !== null) {
         try {
-          await patchCardRaw(messageId, card);
+          await outbound.patchCardRaw(messageId, card);
           return messageId;
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -568,25 +578,27 @@ function personalDeps(
           if (!isCurrent()) throw err;
         }
       }
-      return (await sendCardRaw(openId, card, stay)).messageId;
+      return (await outbound.sendCardRaw(openId, card, stay)).messageId;
     },
     async sendFinalPart(_index, card) {
-      await sendCardRaw(openId, card, answerAt);
+      await outbound.sendCardRaw(openId, card, answerAt);
     },
     async recallEmpty(messageId) {
-      await recallMessage(messageId);
-      if (claimedOpener && isCurrent()) rearmAnchorToTrigger(openId, messageId);
+      await outbound.recallMessage(messageId);
+      if (claimedOpener && isCurrent()) outbound.rearmAnchorToTrigger(openId, messageId);
     },
     async sendNotice(text) {
-      await sendText(openId, text, resultOnly ? answerAt : opts);
+      await outbound.sendText(openId, text, resultOnly ? answerAt : opts);
     },
+    resolveMentions: (markdown) =>
+      resolveStreamingMentions(openId, markdown, { isCurrent, threadTs: opts?.threadTs }),
     media: {
       resolveImagePath: (url) =>
         getHost().media?.resolveMediaUrl(url) ??
         resolveFeishuMediaUrl(url, getHost().paths.feishuMediaDir).absPath,
-      uploadImage: (absPath) => uploadImage(absPath),
+      uploadImage: (absPath) => outbound.uploadImage(absPath),
       async sendFile(absPath, name) {
-        await sendFile(openId, absPath, name, resultOnly ? answerAt : opts);
+        await outbound.sendFile(openId, absPath, name, resultOnly ? answerAt : opts);
       },
     },
     log,
@@ -604,24 +616,24 @@ export async function start(
   const lane = assertCurrent ? decodeLaneUserId(openId) : null;
   let target: { threadTs?: string; assertCurrent?: () => void } | undefined = opts;
   if (lane?.threadId) {
-    const accountEpoch = getAccountEpoch();
-    const anchor = await resolveGroupTopicReplyAnchor(openId, assertCurrent);
-    if (getAccountEpoch() !== accountEpoch) throw new Error('CARD_ROUTE_CHANGED');
+    const accountEpoch = outbound.getAccountEpoch();
+    const anchor = await outbound.resolveGroupTopicReplyAnchor(openId, assertCurrent);
+    if (outbound.getAccountEpoch() !== accountEpoch) throw new Error('CARD_ROUTE_CHANGED');
     if (!anchor) throw new Error('CARD_SCHEDULE_TOPIC_UNAVAILABLE');
     target = { threadTs: `feishu-topic:${anchor}:${lane.threadId}:${lane.chatId}`, assertCurrent };
   }
-  const claimed = target?.threadTs ? null : claimPatchableOpener(openId);
+  const claimed = target?.threadTs ? null : outbound.claimPatchableOpener(openId);
   const resultOnly = delivery?.resultOnly === true;
   if (claimed) {
     const openerDeps = personalDeps(openId, target, true, resultOnly, { messageId: claimed, replyInThread: false });
     return new FeishuStreamingTextHandle(openerDeps, claimed, initial);
   }
   if (resultOnly) {
-    const pin = lane?.threadId ? null : advanceRoundAnchor(openId);
+    const pin = lane?.threadId ? null : outbound.advanceRoundAnchor(openId);
     return new FeishuStreamingTextHandle(personalDeps(openId, target, false, true, pin), null, '');
   }
   const deps = personalDeps(openId, target, false);
-  const { messageId } = await sendCardRaw(openId, buildMarkdownCardV2(initial), target);
+  const { messageId } = await outbound.sendCardRaw(openId, buildMarkdownCardV2(initial), target);
   return new FeishuStreamingTextHandle(deps, messageId, initial);
 }
 
@@ -634,10 +646,30 @@ export function startFeishuTurnCarrier(deps: FeishuStreamingDeps): FeishuTurnCar
   };
 }
 
-export async function patchMarkdown(messageId: string, markdown: string): Promise<void> {
+export async function patchMarkdown(
+  messageId: string,
+  markdown: string,
+  userId?: string,
+): Promise<void> {
   if (!markdown.trim()) {
-    await recallMessage(messageId);
+    await outbound.recallMessage(messageId);
     return;
   }
-  await patchCardRaw(messageId, buildMarkdownCardV2(markdown));
+  let resolved = markdown;
+  if (userId) {
+    const epoch = outbound.getAccountEpoch();
+    const next = await resolveStreamingMentions(userId, markdown, {
+      isCurrent: () => outbound.getAccountEpoch() === epoch,
+    });
+    if (outbound.getAccountEpoch() !== epoch) {
+      throw new Error('[feishu/streamingText] Feishu account replaced during mention resolution');
+    }
+    if (
+      next !== markdown &&
+      cardRequestBytes(buildMarkdownCardV2(next)) <= FEISHU_CARD_REQUEST_MAX_BYTES
+    ) {
+      resolved = next;
+    }
+  }
+  await outbound.patchCardRaw(messageId, buildMarkdownCardV2(resolved));
 }

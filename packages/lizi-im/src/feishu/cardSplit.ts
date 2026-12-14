@@ -4,6 +4,8 @@ const BLOCK_CUT_MIN_RATIO = 0.5;
 
 const FENCE_RE = /^(\s*)(`{3,}|~{3,})([\s\S]*)$/;
 const TABLE_SEPARATOR_CELL_RE = /^:?-+:?$/;
+const AT_TAG_SPAN_RE = /^<at\s+(?:id|user_id)=[^>\r\n]{1,160}>[^<\r\n]{0,128}<\/at>/i;
+const MAX_AT_TAG_LENGTH = 320;
 
 interface OpenFence {
   marker: string;
@@ -120,6 +122,20 @@ function countPipes(text: string, from: number, to: number): number {
   return count;
 }
 
+function snapOutOfAtTag(text: string, at: number): number {
+  const windowStart = Math.max(0, at - MAX_AT_TAG_LENGTH);
+  let cursor = at - 1;
+  while (cursor >= windowStart) {
+    const open = text.lastIndexOf('<', cursor);
+    if (open < windowStart) break;
+    const slice = text.slice(open, Math.min(text.length, open + MAX_AT_TAG_LENGTH));
+    const match = AT_TAG_SPAN_RE.exec(slice);
+    if (match && open + match[0].length > at) return open;
+    cursor = open - 1;
+  }
+  return at;
+}
+
 function cutAtChar(text: string, lines: readonly LineInfo[], p: number): Cut {
   let at = p;
   const code = text.charCodeAt(at);
@@ -137,6 +153,7 @@ function cutAtChar(text: string, lines: readonly LineInfo[], p: number): Cut {
       rest: `${fence.opener}\n${text.slice(at)}`,
     };
   }
+  at = snapOutOfAtTag(text, at);
   const table = owner.tableHead;
   if (table) {
     if (at === owner.start) {

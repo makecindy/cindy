@@ -14,6 +14,12 @@ import { getHost, getLog, getScope, scopeSlot } from './moduleScope.js';
 import { createFeishuRestHttp, createFeishuTenantRest, missingCardWritePermission } from './restHttp.js';
 import { buildInteractiveCardV1, buildMarkdownCardV2 } from './cards.js';
 import { decodeLaneUserId, isFeishuMessageId, isFeishuTopicId } from './codec.js';
+import {
+  hasOutboundMentionCandidate,
+  loadCompleteChatMembers,
+  resolveOutboundMentions,
+  type OutboundMentionMode,
+} from './outboundMentions.js';
 import * as ownerGuard from './ownerGuard.js';
 import { parseIncoming } from './incomingContent.js';
 import type { AttachmentRef } from './incomingContent.js';
@@ -27,6 +33,10 @@ import type { BotCredentials } from './internal-types.js';
 
 const FEISHU_FILE_SIZE_LIMIT = 30 * 1024 * 1024;
 const FEISHU_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+const FEISHU_CARD_REQUEST_MAX_BYTES = 30 * 1024;
+const FEISHU_TEXT_REQUEST_MAX_BYTES = 150 * 1024;
+const FEISHU_TOPIC_SCOPE_RE =
+  /^feishu-topic:(om_[A-Za-z0-9_-]+):(omt_[A-Za-z0-9_-]+):(oc_[A-Za-z0-9_-]+)$/;
 const HANDLE_PATH_HELPER_TIMEOUT_MS = 15_000;
 const HANDLE_PATH_HELPER_MAX_BYTES = 256 * 1024;
 
@@ -974,8 +984,94 @@ function ensureClient(): Lark.Client {
   return client;
 }
 
+function extractGroupChatId(userId?: string, threadTs?: string): string | null {
+  if (userId) {
+    const lane = decodeLaneUserId(userId);
+    if (lane) return lane.chatId;
+    const userTopic = FEISHU_TOPIC_SCOPE_RE.exec(userId);
+    if (userTopic) return userTopic[3]!;
+  }
+  if (threadTs) {
+    const optTopic = FEISHU_TOPIC_SCOPE_RE.exec(threadTs);
+    if (optTopic) return optTopic[3]!;
+  }
+  return null;
+}
+
+function messageRequestBytes(target: SendTarget, msgType: string, content: string): number {
+  const data =
+    target.kind === 'reply'
+      ? {
+          content,
+          msg_type: msgType,
+          ...(target.replyInThread ? { reply_in_thread: true } : {}),
+        }
+      : { receive_id: target.id, msg_type: msgType, content };
+  return Buffer.byteLength(JSON.stringify(data), 'utf8');
+}
+
+export async function resolveGroupOutboundMentions(
+  userId: string | undefined,
+  text: string,
+  mode: OutboundMentionMode,
+  opts?: { isCurrent?: () => boolean; threadTs?: string },
+): Promise<string> {
+  const chatId = extractGroupChatId(userId, opts?.threadTs);
+  if (!chatId) return text;
+  if (!hasOutboundMentionCandidate(text, mode)) return text;
+  const isCurrent = (): boolean => {
+    if (!isPinnedAccountCurrent()) return false;
+    if (opts?.isCurrent && !opts.isCurrent()) return false;
+    return true;
+  };
+  if (!isCurrent()) return text;
+  const members = await loadCompleteChatMembers(
+    (pageOpts) => listChatMembers(chatId, pageOpts),
+    { isCurrent },
+  );
+  if (!members || !isCurrent()) return text;
+  return resolveOutboundMentions(text, members, mode);
+}
+
+async function buildMentionedTextContent(
+  target: SendTarget,
+  userId: string | undefined,
+  text: string,
+  opts?: { isCurrent?: () => boolean; threadTs?: string },
+): Promise<string> {
+  const resolved = await resolveGroupOutboundMentions(userId, text, 'text', opts);
+  if (resolved !== text) {
+    const candidate = JSON.stringify({ text: resolved });
+    if (messageRequestBytes(target, 'text', candidate) <= FEISHU_TEXT_REQUEST_MAX_BYTES) {
+      return candidate;
+    }
+    getLog().debug('[feishu/outbound] mention expansion exceeded text byte limit; keeping original');
+  }
+  return JSON.stringify({ text });
+}
+
+async function buildMentionedMarkdownV2Content(
+  target: SendTarget,
+  userId: string | undefined,
+  markdown: string,
+  opts?: { isCurrent?: () => boolean; threadTs?: string },
+): Promise<string> {
+  const resolved = await resolveGroupOutboundMentions(userId, markdown, 'markdown', opts);
+  if (resolved !== markdown) {
+    const candidate = JSON.stringify(buildMarkdownCardV2(resolved));
+    if (messageRequestBytes(target, 'interactive', candidate) <= FEISHU_CARD_REQUEST_MAX_BYTES) {
+      return candidate;
+    }
+    getLog().debug('[feishu/outbound] mention expansion exceeded card byte limit; keeping original');
+  }
+  return JSON.stringify(buildMarkdownCardV2(markdown));
+}
+
 export async function sendText(userId: string, text: string, opts?: { threadTs?: string }): Promise<{ messageId: string }> {
-  return withSendTarget(userId, opts, (target) => createMessage(target, 'text', JSON.stringify({ text })));
+  return withSendTarget(userId, opts, async (target) => {
+    const content = await buildMentionedTextContent(target, userId, text, { threadTs: opts?.threadTs });
+    return createMessage(target, 'text', content);
+  });
 }
 
 export interface FeishuProactiveTextOptions {
@@ -991,8 +1087,21 @@ export async function sendProactiveText(
 ): Promise<{ messageId: string }> {
   opts.assertCurrent();
   const msgType = opts.plain ? 'text' : 'interactive';
-  const content = JSON.stringify(opts.plain ? { text } : buildMarkdownCardV2(text));
-  const send = (target: SendTarget) => createMessage(target, msgType, content, undefined, opts.assertCurrent);
+  const isCurrent = (): boolean => {
+    if (!isPinnedAccountCurrent()) return false;
+    try {
+      opts.assertCurrent();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const send = async (target: SendTarget) => {
+    const content = opts.plain
+      ? await buildMentionedTextContent(target, userId, text, { isCurrent })
+      : await buildMentionedMarkdownV2Content(target, userId, text, { isCurrent });
+    return createMessage(target, msgType, content, undefined, opts.assertCurrent);
+  };
   const replyToMessageId = opts.replyToMessageId;
   if (replyToMessageId) {
     return runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, () =>
@@ -1013,12 +1122,13 @@ export function sendDirectText(userId: string, text: string): Promise<{ messageI
 export async function replyText(
   replyToMessageId: string,
   text: string,
+  laneUserId?: string,
 ): Promise<{ messageId: string }> {
-  return createMessage(
-    { kind: 'reply', messageId: replyToMessageId },
-    'text',
-    JSON.stringify({ text }),
-  );
+  const target: SendTarget = { kind: 'reply', messageId: replyToMessageId };
+  return runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, async () => {
+    const content = await buildMentionedTextContent(target, laneUserId, text);
+    return createMessage(target, 'text', content);
+  });
 }
 
 export type OpenThreadOutcome =
@@ -1303,12 +1413,28 @@ export async function sendInteractive(
     const card = buildInteractiveCardV1(dmSpec);
     return createMessage({ kind: 'open_id', id: owner }, 'interactive', JSON.stringify(card));
   }
-  const card = buildInteractiveCardV1(spec);
-  const result = await withSendTarget(userId, opts, (target) => createMessage(
-    target,
-    'interactive',
-    JSON.stringify(card),
-  ));
+  const isPlainMarkdownCard = !spec.title && spec.buttons.length === 0 && Boolean(spec.body);
+  const result = await withSendTarget(userId, opts, async (target) => {
+    let content: string | null = null;
+    if (isPlainMarkdownCard) {
+      const resolvedBody = await resolveGroupOutboundMentions(userId, spec.body, 'markdown', {
+        threadTs: opts?.threadTs,
+      });
+      if (resolvedBody !== spec.body) {
+        const candidateContent = JSON.stringify(buildInteractiveCardV1({ ...spec, body: resolvedBody }));
+        if (messageRequestBytes(target, 'interactive', candidateContent) <= FEISHU_CARD_REQUEST_MAX_BYTES) {
+          content = candidateContent;
+        } else {
+          getLog().debug('[feishu/outbound] mention expansion exceeded card byte limit; keeping original');
+        }
+      }
+    }
+    return createMessage(
+      target,
+      'interactive',
+      content ?? JSON.stringify(buildInteractiveCardV1(spec)),
+    );
+  });
   registerCardLane(userId, result.messageId);
   return result;
 }
@@ -2696,12 +2822,13 @@ export async function recallMessage(messageId: string): Promise<void> {
 export async function replyMarkdownText(
   replyToMessageId: string,
   markdown: string,
+  laneUserId?: string,
 ): Promise<{ messageId: string }> {
-  return createMessage(
-    { kind: 'reply', messageId: replyToMessageId },
-    'interactive',
-    JSON.stringify(buildMarkdownCardV2(markdown)),
-  );
+  const target: SendTarget = { kind: 'reply', messageId: replyToMessageId };
+  return runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, async () => {
+    const content = await buildMentionedMarkdownV2Content(target, laneUserId, markdown);
+    return createMessage(target, 'interactive', content);
+  });
 }
 
 async function sendImageMessage(

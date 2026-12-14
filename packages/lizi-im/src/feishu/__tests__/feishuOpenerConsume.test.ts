@@ -287,7 +287,7 @@ describe('FeishuIM opener consumption failure semantics', () => {
 
     const result = await sendOriginalFallback('g/oc_c/omt_t', '兜底');
     expect(outboundMocks.takeDeferredOpenerConsumeById).toHaveBeenCalledWith('om_reserved');
-    expect(streamingText.patchMarkdown).toHaveBeenCalledWith('om_reserved', markdown);
+    expect(streamingText.patchMarkdown).toHaveBeenCalledWith('om_reserved', markdown, 'g/oc_c/omt_t');
     if (!markdown) expect(outboundMocks.rearmAnchorToTrigger).toHaveBeenCalledWith('g/oc_c/omt_t', 'om_reserved');
     expect(result).toEqual({ messageId: 'om_reserved' });
     expect(outboundMocks.sendText).not.toHaveBeenCalled();
@@ -439,7 +439,7 @@ describe('FeishuIM opener consumption failure semantics', () => {
     expect(streamingText.patchMarkdown).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);
     expect(streamingText.patchMarkdown).toHaveBeenCalledTimes(2);
-    expect(streamingText.patchMarkdown).toHaveBeenNthCalledWith(2, 'om_opener', '终态');
+    expect(streamingText.patchMarkdown).toHaveBeenNthCalledWith(2, 'om_opener', '终态', 'g/oc_c/omt_t');
     vi.useRealTimers();
   });
 
@@ -507,7 +507,7 @@ describe('FeishuIM opener consumption failure semantics', () => {
     for (let i = 0; i < 8; i += 1) await Promise.resolve();
 
     expect(outboundMocks.claimPatchableOpener).not.toHaveBeenCalled();
-    expect(streamingText.patchMarkdown).toHaveBeenCalledWith('om_opener', '回复');
+    expect(streamingText.patchMarkdown).toHaveBeenCalledWith('om_opener', '回复', 'g/oc_c/omt_t1');
     expect(outboundMocks.updateInteractive).toHaveBeenCalledWith('om_opener', SPEC);
     expect(outboundMocks.registerCardLane).toHaveBeenCalledWith('g/oc_c/omt_t2', 'om_opener');
   });
@@ -525,7 +525,7 @@ describe('FeishuIM opener consumption failure semantics', () => {
   it('empty opener final is recalled and subsequent replies use the trigger anchor', async () => {
     outboundMocks.claimPatchableOpener.mockReturnValue('om_opener');
     await expect(im.consumePendingOpenerCard('g/oc_c/omt_t', '')).resolves.toBe(true);
-    expect(streamingText.patchMarkdown).toHaveBeenCalledWith('om_opener', '');
+    expect(streamingText.patchMarkdown).toHaveBeenCalledWith('om_opener', '', 'g/oc_c/omt_t');
     expect(outboundMocks.rearmAnchorToTrigger).toHaveBeenCalledWith('g/oc_c/omt_t', 'om_opener');
     expect(outboundMocks.sendInteractive).not.toHaveBeenCalled();
   });

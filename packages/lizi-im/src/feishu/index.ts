@@ -272,7 +272,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
       }
       try {
         if ('markdown' in entry) {
-          await streamingText.patchMarkdown(openerId, entry.markdown);
+          await streamingText.patchMarkdown(openerId, entry.markdown, entry.userId);
           if (!entry.markdown.trim()) {
             if (outbound.getAccountEpoch() === epoch) outbound.rearmAnchorToTrigger(entry.userId, entry.openerId);
             resolveFlush(null);
@@ -518,7 +518,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     const triggeringClient = outbound.getBoundClient();
     const epoch = outbound.getAccountEpoch();
     try {
-      await streamingText.patchMarkdown(openerId, markdown);
+      await streamingText.patchMarkdown(openerId, markdown, userId);
       if (!markdown.trim() && outbound.getAccountEpoch() === epoch) {
         outbound.rearmAnchorToTrigger(userId, openerId);
       }
@@ -678,7 +678,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
       }
       try {
         if ('markdown' in entry) {
-          await streamingText.patchMarkdown(entry.openerId, entry.markdown);
+          await streamingText.patchMarkdown(entry.openerId, entry.markdown, userId);
           if (!entry.markdown.trim() && outbound.getAccountEpoch() === epoch) {
             outbound.rearmAnchorToTrigger(userId, entry.openerId);
           }
@@ -890,12 +890,12 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     return outbound.recallMessage(messageId);
   }
 
-  replyText(replyToMessageId: string, text: string): Promise<{ messageId: string }> {
-    return outbound.replyText(replyToMessageId, text);
+  replyText(replyToMessageId: string, text: string, laneUserId?: string): Promise<{ messageId: string }> {
+    return outbound.replyText(replyToMessageId, text, laneUserId);
   }
 
-  replyMarkdownText(replyToMessageId: string, markdown: string): Promise<{ messageId: string }> {
-    return outbound.replyMarkdownText(replyToMessageId, markdown);
+  replyMarkdownText(replyToMessageId: string, markdown: string, laneUserId?: string): Promise<{ messageId: string }> {
+    return outbound.replyMarkdownText(replyToMessageId, markdown, laneUserId);
   }
 
   cardBindingGeneration(create = false): string | null {
