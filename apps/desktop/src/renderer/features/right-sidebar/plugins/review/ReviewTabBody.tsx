@@ -1613,7 +1613,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
       {!loading && !error && sourceState.isPartial && (
         <div className="flex shrink-0 items-start gap-2 border-b border-[var(--border-default)] bg-[var(--warning-bg-soft)] px-3 py-2 text-11 leading-relaxed text-[var(--text-secondary)]">
           <AlertTriangle size={13} className="mt-0.5 shrink-0 text-[var(--warning-fg)]" />
-          <span>{t('rightSidebar.review.turn.partialNotice')}</span>
+          <span>{t(source === 'last-turn' ? 'chat.turnChanges.partial' : 'rightSidebar.review.turn.partialNotice')}</span>
         </div>
       )}
 
