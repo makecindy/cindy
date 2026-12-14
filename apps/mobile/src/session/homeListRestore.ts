@@ -1,4 +1,4 @@
-import type { DeviceView } from '@cindy/device-link';
+import { isSharedTaskPeer, type DeviceView } from '@cindy/device-link';
 import { deviceAccessState, isCindyApp, isMobilePlatform } from '@cindy/maker-shared/device-list';
 import { deviceMirrorCleanupDisposition } from '@/device-link/presenceDevices';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
@@ -19,8 +19,13 @@ export function restoreHomeListBeforeSync(
   roster: HomeDeviceRosterState,
   onTime: boolean,
   accessEpoch: number | null | undefined,
+  retainUntilSync?: (snapshot: CachedHomeListState) => void,
 ): boolean {
-  if (accessEpoch === null || (roster === 'cleared' && (!onTime || accessEpoch === undefined))) return false;
+  if (accessEpoch === null || (roster === 'cleared' && accessEpoch === undefined)) return false;
+  if (roster === 'cleared' && !onTime) {
+    retainUntilSync?.(snapshot);
+    return false;
+  }
   for (const device of snapshot.devices) {
     if (revokedDevicesStore.has(device.deviceId)) continue;
     if (device.projectAliases) hydrateRemoteProjectAliases(userId, device.deviceId, device.projectAliases);
@@ -31,7 +36,9 @@ export function restoreHomeListBeforeSync(
 
 export function reconcileHomeListSeeds(accountDirectory: readonly DeviceView[], currentDevices: readonly DeviceView[]): void {
   const listed = new Set(eligibleDevices(accountDirectory).map(device => device.deviceId));
-  const masked = new Set(currentDevices.filter(device => !listed.has(device.deviceId)).map(device => device.deviceId));
+  const masked = new Set(currentDevices
+    .filter(device => !isSharedTaskPeer(device.deviceId) && !listed.has(device.deviceId))
+    .map(device => device.deviceId));
   if (masked.size > 0) remoteSessionStore.discardCachedDeviceSessions(id => masked.has(id));
 }
 

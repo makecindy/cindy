@@ -3,7 +3,8 @@ import { cacheHomeListSnapshot, getCachedHomeListSnapshot } from '@/session/mobi
 import { hydrateRemoteProjectAliases, refreshRemoteProjectAliases, remoteProjectAliasesSnapshot, setRemoteProjectAliasesAccount } from '@/session/remoteProjectAliases';
 import { resolveProjectAliasForSessions } from '@cindy/maker-shared/project-alias-sync';
 import type { RemoteSession } from '@/session/types';
-import type { DeviceView } from '@cindy/device-link';
+import { sharedTaskHostPeer, type DeviceView } from '@cindy/device-link';
+import { mergeDeviceViewsWithFreshPresence, patchDeviceViewsWithPresence } from '@/device-link/presenceDevices';
 import { startBoundedStartupRead } from '@/session/mobileHomeStartup';
 
 const store = vi.hoisted(() => new Map<string, string>());
@@ -480,6 +481,83 @@ describe('mobileHomeListCache', () => {
       remoteSessionStore.clear();
       await clearCachedHomeListSnapshot();
       vi.useRealTimers();
+    }
+  });
+
+  it('retains a timed-out read for the first sync without seeding a cleared roster', async () => {
+    const { remoteSessionStore } = await import('@/session/remoteSessionStore');
+    const { restoreHomeListBeforeSync, restoreHomeListAfterSync } = await import('@/session/homeListRestore');
+    const { clearCachedHomeListSnapshot, getCachedHomeListState } = await import('@/session/mobileHomeListCache');
+    const directory = [computer('a', true), computer('b', false)];
+    remoteSessionStore.clear();
+    vi.useFakeTimers();
+    try {
+      await clearCachedHomeListSnapshot();
+      await cacheHomeListSnapshot(USER_ID, [
+        makeSession('old', 'a'), makeSession('offline', 'b'), makeSession('unbound', 'removed'),
+      ]);
+      const snapshot = await getCachedHomeListState(USER_ID);
+      const read = startBoundedStartupRead(new Promise<typeof snapshot>(resolve => {
+        setTimeout(() => resolve(snapshot), 2001);
+      }), { devices: [], displayOrder: null });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect((await read.initial).timedOut).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      const late = await read.completion;
+      expect(late.ok).toBe(true);
+      const retain = vi.fn<(pending: typeof snapshot) => void>();
+      for (const access of [null, undefined]) {
+        expect(restoreHomeListBeforeSync(USER_ID, late.value, 'cleared', false, access, retain)).toBe(false);
+      }
+      expect(retain).not.toHaveBeenCalled();
+      expect(restoreHomeListBeforeSync(USER_ID, late.value, 'cleared', false, 0, retain)).toBe(false);
+      expect(retain).toHaveBeenCalledExactlyOnceWith(snapshot);
+      expect(remoteSessionStore.getSessions()).toEqual([]);
+      remoteSessionStore.setDeviceSessions('a', 'A', []);
+      restoreHomeListAfterSync(USER_ID, retain.mock.calls[0][0], directory, directory);
+      expect(remoteSessionStore.getHomeSessions().map(row => row.id)).toEqual(['offline']);
+      await vi.advanceTimersByTimeAsync(1201);
+      expect((await getCachedHomeListSnapshot(USER_ID)).map(device => device.deviceId)).toEqual(['b']);
+    } finally {
+      remoteSessionStore.clear();
+      await clearCachedHomeListSnapshot();
+    }
+  });
+
+  it('keeps a joined shared task when offline presence races the account directory', async () => {
+    const { remoteSessionStore } = await import('@/session/remoteSessionStore');
+    const { reconcileHomeListSeeds, restoreHomeListBeforeSync } = await import('@/session/homeListRestore');
+    const { clearCachedHomeListSnapshot, getCachedHomeListState, scheduleHomeListSnapshotPersist } =
+      await import('@/session/mobileHomeListCache');
+    const peer = sharedTaskHostPeer('joined', 'host');
+    const raw = [computer('a', true)];
+    const presence = patchDeviceViewsWithPresence([computer('removed', false)], {
+      deviceId: peer, deviceName: 'Host', platform: 'darwin', appVersion: 'test',
+      online: false, remoteControlEnabled: false, busy: false, lastSeenAt: 1,
+    }, 'self');
+    const projected = mergeDeviceViewsWithFreshPresence(raw, presence.devices, new Set([peer, 'removed']));
+    remoteSessionStore.clear();
+    vi.useFakeTimers();
+    try {
+      await clearCachedHomeListSnapshot();
+      await cacheHomeListSnapshot(USER_ID, [makeSession('shared', peer), makeSession('ghost', 'removed')]);
+      const snapshot = await getCachedHomeListState(USER_ID);
+      expect(restoreHomeListBeforeSync(USER_ID, snapshot, 'cleared', true, 0)).toBe(true);
+      expect(remoteSessionStore.getHomeSessions()).toHaveLength(2);
+      expect(projected.map(device => device.deviceId)).toContain(peer);
+      reconcileHomeListSeeds(raw, projected);
+      expect(remoteSessionStore.getHomeSessions().map(row => row.id)).toEqual(['shared']);
+      scheduleHomeListSnapshotPersist(USER_ID, () => remoteSessionStore.getSessions());
+      await vi.advanceTimersByTimeAsync(1201);
+      expect((await getCachedHomeListSnapshot(USER_ID)).map(device => device.deviceId)).toEqual([peer]);
+      remoteSessionStore.removeDevice(peer);
+      reconcileHomeListSeeds(raw, projected);
+      scheduleHomeListSnapshotPersist(USER_ID, () => remoteSessionStore.getSessions());
+      await vi.advanceTimersByTimeAsync(1201);
+      expect(await getCachedHomeListSnapshot(USER_ID)).toEqual([]);
+    } finally {
+      remoteSessionStore.clear();
+      await clearCachedHomeListSnapshot();
     }
   });
 
