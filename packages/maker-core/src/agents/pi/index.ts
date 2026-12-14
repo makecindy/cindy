@@ -1,4 +1,4 @@
-import { runProjectQuery } from '../shared/project-query.js';
+import { PROJECT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { commonObservedThinking } from '@cindy/maker-shared/agent-task';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
 import { estimatePiContext, type PiPromptSource } from './context-estimate.js';
@@ -2374,6 +2374,12 @@ export class PiAgent extends BaseAgent {
     const logicalWorkingDir = hosted?.workingDir ?? opts.workingDir;
     const imQuery = readOnlyTools && !reviewMode && !opts.botRuntimeProfile && !remote && !hosted && !opts[LOCAL_AGENT_CLIENT]
       ? opts.imProjectQuery : undefined;
+    const imQueryTools = imQuery?.snapshot ? 'snapshot' : imQuery?.invoke ? '1' : '';
+    const readOnlyToolNames = [
+      'read', 'grep', 'find', 'ls',
+      ...(imQuery ? ['cindy_request_worktree'] : []),
+      ...(imQueryTools ? [PROJECT_QUERY_TOOL.name] : []),
+    ];
     const hostedGuest = hosted?.guest === true;
     const nativeRecovery = !reviewMode && !remote && !opts.deviceHosted && opts.sessionId
       ? this.deps.nativeRecoveryObserver?.(opts.sessionId)
@@ -3706,7 +3712,7 @@ export class PiAgent extends BaseAgent {
         initialProvider,
         '--model',
         initialWireModel,
-        ...(hardReadOnly ? ['--tools', 'read,grep,find,ls'] : []),
+        ...(hardReadOnly ? ['--tools', readOnlyToolNames.join(',')] : []),
         ...(opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? ['--no-skills', '--no-context-files', '--no-prompt-templates'] : []),
         ...(isolatedBotProfile(opts.botRuntimeProfile) ? ['--no-context-files'] : []),
         ...(botSkillSelection.disableImplicitSkills ? ['--no-skills'] : []),
@@ -5152,7 +5158,7 @@ export class PiAgent extends BaseAgent {
         ...(fastModels.length > 0 ? { CINDY_PI_FAST_MODELS: JSON.stringify(fastModels) } : {}),
         CINDY_PI_TURN_TOOL_POLICY: remote ? '' : runtimeInstanceId,
         CINDY_PI_IM_PROJECT_QUERY: imQuery ? '1' : '',
-        CINDY_PI_IM_QUERY_TOOLS: imQuery?.snapshot ? 'snapshot' : imQuery?.invoke ? '1' : '',
+        CINDY_PI_IM_QUERY_TOOLS: imQueryTools,
         CINDY_PI_TOOL_LIFECYCLE: !remote && !hosted && !reviewMode && opts.sessionId
           ? (['call', 'result'] as const).filter(phase => this.deps.toolLifecycleControl?.enabled(opts.sessionId!, phase)).join(',') : '',
         ...(allowPiPackageManagement ? { [PI_PACKAGE_MANAGEMENT_ENV]: piPackageManagementToken } : {}),
