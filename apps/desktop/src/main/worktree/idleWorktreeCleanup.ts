@@ -86,7 +86,7 @@ const LOCKED_REMOVAL_STDERR_PATTERN =
 
 async function hasOwnGitLink(wtPath: string): Promise<boolean> {
   try {
-    await fs.lstat(path.join(wtPath, '.git'));
+    await fs.lstat(path.join(wtPath, '.git'), { bigint: true });
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;

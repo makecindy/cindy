@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { setTimeout as delay } from 'node:timers/promises';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -161,18 +160,7 @@ async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
     const refresh = channel === 'cleanup-candidates' ? [{ ...(args[0] as object), refreshSizes: true }] : [true];
     const snapshot = channel === 'cleanup-candidates' ? args : [false];
     await request(v2, refresh);
-    const deadline = new AbortController();
-    const queueDrained = worktreeProbeQueue.enqueue(async () => {});
-    try {
-      await Promise.race([
-        queueDrained,
-        delay(20_000, undefined, { signal: deadline.signal }).then(() => {
-          throw new Error('Worktree probe queue did not finish');
-        }),
-      ]);
-    } finally {
-      deadline.abort();
-    }
+    await worktreeProbeQueue.enqueue(async () => {});
     return request(v2, snapshot);
   };
   return { t, root, profile, repo, linked, idle, foreign, quarantine, outside, nested, otherRepo, db, git, lifecycle, outcomes, invoke, read,
