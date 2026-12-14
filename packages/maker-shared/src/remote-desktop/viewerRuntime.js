@@ -2461,9 +2461,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           if (typeof startFastVideo === "function") startFastVideo(e.track);
         }
         video.srcObject = e.streams[0] || new MediaStream([e.track]);
+        if (
+          e.track.kind === "video" &&
+          typeof video.requestVideoFrameCallback === "function"
+        )
+          watchFirstFrame();
         video.play().catch(() => {});
       };
-      video.onplaying = () => {
+      const watchFirstFrame = () => {
         if (
           g !== generation ||
           videoPresented ||
@@ -2483,6 +2488,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           });
         } else waitForVideoFrame(g);
       };
+      video.onplaying = watchFirstFrame;
       rtc.onconnectionstatechange = () => {
         if (g !== generation) return;
         if (["failed", "closed"].includes(rtc.connectionState)) {

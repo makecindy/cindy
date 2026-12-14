@@ -441,6 +441,23 @@ it("never starts media after exit while credentials are pending", async () => {
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it("presents a single static video frame delivered before playing", async () => {
+  const h = viewer();
+  await h.api.start();
+  const streams = [{ id: "media" }];
+  h.peers[0].ontrack({ track: { kind: "audio" }, streams });
+  expect(h.videoFrames.size).toBe(0);
+  h.peers[0].ontrack({ track: { kind: "video" }, streams });
+  expect(h.videoFrames.size).toBe(1);
+  h.frame();
+  h.video.onplaying!();
+  expect(h.videoFrames.size).toBe(0);
+  h.paint();
+  h.paint();
+  expect(h.messages.filter((m) => m.type === "streaming")).toHaveLength(1);
+  h.api.stop();
+});
+
 it("keeps the screenshot backing when promoting the first video frame", async () => {
   const h = viewer();
   await h.api.start();
@@ -472,6 +489,7 @@ it.each(["frame", "paint"])(
   async (phase) => {
     const h = viewer();
     await h.api.start();
+    h.peers[0].ontrack({ track: { kind: "video" }, streams: [{}] });
     h.video.onplaying!();
     if (phase === "paint") h.frame();
     const stale = [
