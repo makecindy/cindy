@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { AppState } from 'react-native';
 import { useEffect, useSyncExternalStore } from 'react';
 
 const key = 'cindy.mobile.chat-snow.v1';
@@ -21,9 +22,40 @@ function publish(value: boolean) {
   listeners.forEach(listener => listener());
 }
 
+let midnight: ReturnType<typeof setTimeout> | undefined;
+let subscription: ReturnType<typeof AppState.addEventListener> | undefined;
+
+function watchDate() {
+  clearTimeout(midnight);
+  if (AppState.currentState !== 'active') return;
+  const now = new Date();
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  midnight = setTimeout(() => {
+    watchDate();
+    listeners.forEach(listener => listener());
+  }, tomorrow.getTime() - now.getTime());
+}
+
+function stopWatching() {
+  clearTimeout(midnight);
+  subscription?.remove();
+  subscription = undefined;
+}
+
 function subscribe(listener: () => void) {
   listeners.add(listener);
-  return () => { listeners.delete(listener); };
+  if (!subscription) {
+    watchDate();
+    subscription = AppState.addEventListener('change', state => {
+      watchDate();
+      if (state === 'active') void load();
+      listeners.forEach(notify => notify());
+    });
+  }
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) stopWatching();
+  };
 }
 
 function load() {
@@ -31,7 +63,7 @@ function load() {
     const startRevision = committedRevision;
     const pending = AsyncStorage.getItem(key).then(raw => {
       if (committedRevision !== startRevision) return;
-      saved = raw === 'true';
+      saved = raw === null || raw === 'true';
       if (pendingWrites === 0) publish(saved);
     }).catch(() => {
       if (loaded === pending) loaded = undefined;
@@ -49,8 +81,7 @@ export function setChatSnowEnabled(value: boolean): Promise<void> {
   const write = writes.then(async () => {
     try {
       await read;
-      if (value) await AsyncStorage.setItem(key, 'true');
-      else await AsyncStorage.removeItem(key);
+      await AsyncStorage.setItem(key, String(value));
       saved = value;
       committedRevision = change;
       loaded = Promise.resolve();
@@ -65,10 +96,18 @@ export function setChatSnowEnabled(value: boolean): Promise<void> {
   return write;
 }
 
-export function useChatSnowEnabled(): boolean {
-  const value = useSyncExternalStore(subscribe, () => enabled, () => false);
+function useSnowSnapshot(snapshot: () => boolean) {
+  const value = useSyncExternalStore(subscribe, snapshot, () => false);
   useEffect(() => { void load(); }, []);
   return value;
+}
+
+export function useChatSnowEnabled(): boolean {
+  return useSnowSnapshot(() => enabled);
+}
+
+export function useChatSnowActive(): boolean {
+  return useSnowSnapshot(() => enabled && new Date().getMonth() === 11);
 }
 
 export const __testing = {
@@ -80,6 +119,7 @@ export const __testing = {
     revision = 0;
     committedRevision = 0;
     pendingWrites = 0;
+    stopWatching();
     listeners.clear();
   },
 };

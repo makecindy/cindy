@@ -9,6 +9,8 @@ import { darkColors, lightColors, type ThemeMode } from '@/theme/tokens';
 const h = vi.hoisted(() => ({
   platform: 'ios' as 'ios' | 'android',
   focused: true,
+  state: 'active',
+  appState: new Set<(state: string) => void>(),
   animating: true,
   mode: 'light' as ThemeMode,
   alert: vi.fn(),
@@ -61,6 +63,15 @@ vi.mock('expo', () => ({
 vi.mock('react-native', () => {
   return {
     Alert: { alert: h.alert },
+    AppState: {
+      get currentState() { return h.state; },
+      addEventListener: (_event: string, cb: (state: string) => void) => {
+        h.appState.add(cb);
+        return { remove: () => h.appState.delete(cb) };
+      },
+    },
+    Image: ({ style, source }: { style: unknown; source: string }) =>
+      createElement('img', { src: source, 'data-style': JSON.stringify(style) }),
     Platform: {
       get OS() {
         return h.platform;
@@ -93,16 +104,6 @@ vi.mock('react-native', () => {
     useWindowDimensions: () => ({ width: 390, height: 844 }),
   };
 });
-
-vi.mock('react-native-svg', () => ({
-  default: ({ children }: { children?: ReactNode }) => createElement('svg', { 'data-snowcap': 'true' }, children),
-  Path: (props: Record<string, unknown>) => createElement('path', {
-    'data-fill': String(props.fill ?? ''),
-    'data-fill-opacity': String(props.fillOpacity ?? ''),
-    'data-stroke': String(props.stroke ?? ''),
-    'data-stroke-opacity': String(props.strokeOpacity ?? ''),
-  }),
-}));
 
 vi.mock('@/platform/chrome', () => ({
   NativePullDownMenu: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
@@ -171,6 +172,9 @@ describe('chatSnowPreference, ChatSnowfall, and ChatSnowcap', () => {
   let root: Root;
 
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(new Date(2026, 11, 14));
+    h.state = 'active';
     chatSnowTesting.reset();
     h.platform = 'ios';
     h.focused = true;
@@ -191,6 +195,7 @@ describe('chatSnowPreference, ChatSnowfall, and ChatSnowcap', () => {
 
   afterEach(() => {
     act(() => root.unmount());
+    vi.useRealTimers();
   });
 
   async function flush() {
@@ -199,6 +204,81 @@ describe('chatSnowPreference, ChatSnowfall, and ChatSnowcap', () => {
       await Promise.resolve();
     });
   }
+
+  function showChat() {
+    act(() => root.render(createElement('div', null, createElement(ChatSnowfall),
+      createElement(ChatSnowcap), createElement(ChatSnowcap, { button: true }))));
+  }
+
+  function appState(state: string) {
+    act(() => {
+      h.state = state;
+      h.appState.forEach(notify => notify(state));
+    });
+  }
+
+  it('starts only at local December midnight and stops at local New Year with one shared clock', async () => {
+    vi.setSystemTime(new Date(2026, 10, 30, 23, 59, 59));
+    showChat();
+    await flush();
+    expect(container.querySelectorAll('img')).toHaveLength(0);
+    expect(h.appState.size).toBe(1);
+    expect(vi.getTimerCount()).toBe(1);
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(container.querySelectorAll('img')).toHaveLength(2);
+    expect(container.querySelector('[data-scene="field"]')).not.toBeNull();
+    act(() => { vi.advanceTimersByTime(31 * 86400000); });
+    expect(container.querySelector('[data-scene], img')).toBeNull();
+    expect(h.setItem).not.toHaveBeenCalled();
+    act(() => root.render(null));
+    expect(h.appState.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('recomputes the season on resume in both directions and persists opt-out through restart and next December', async () => {
+    showChat();
+    await flush();
+    expect(container.querySelectorAll('img')).toHaveLength(2);
+    appState('background');
+    expect(vi.getTimerCount()).toBe(0);
+    vi.setSystemTime(new Date(2027, 0, 1));
+    appState('active');
+    expect(container.querySelector('[data-scene], img')).toBeNull();
+    appState('background');
+    vi.setSystemTime(new Date(2027, 11, 1));
+    appState('active');
+    expect(container.querySelectorAll('img')).toHaveLength(2);
+    await act(async () => { await setChatSnowEnabled(false); });
+    expect(container.querySelector('[data-scene], img')).toBeNull();
+    act(() => root.render(null));
+    chatSnowTesting.reset();
+    vi.setSystemTime(new Date(2028, 11, 1));
+    showChat();
+    expect(container.querySelector('[data-scene], img')).toBeNull();
+    await flush();
+    expect(container.querySelector('[data-scene], img')).toBeNull();
+    await act(async () => { await setChatSnowEnabled(true); });
+    expect(container.querySelectorAll('img')).toHaveLength(2);
+  });
+
+  it('never flashes snow pending an old preference or while a read fails', async () => {
+    let resolveRead!: (value: string) => void;
+    h.getItem.mockRejectedValueOnce(new Error('busy')).mockImplementationOnce(() =>
+      new Promise<string>(resolve => { resolveRead = resolve; }));
+    showChat();
+    await flush();
+    expect(container.querySelector('[data-scene], img')).toBeNull();
+    appState('background');
+    appState('active');
+    expect(container.querySelector('[data-scene], img')).toBeNull();
+    await act(async () => { resolveRead('false'); });
+    expect(container.querySelector('[data-scene], img')).toBeNull();
+  });
+
+  it('uses the unchanged desktop snow atlas', () => {
+    const atlas = (file: string) => readFileSync(resolve(process.cwd(), file));
+    expect(atlas('assets/snow-rim-six.png').equals(atlas('../desktop/src/renderer/components/xmas/assets/snow-rim-six.png'))).toBe(true);
+  });
 
   it('retries initial storage read after a transient failure and hydrates saved state', async () => {
     h.storage.set('cindy.mobile.chat-snow.v1', 'true');
@@ -284,7 +364,7 @@ describe('chatSnowPreference, ChatSnowfall, and ChatSnowcap', () => {
       await commitWrite;
     });
     await act(async () => {
-      releaseStaleRead(null);
+      releaseStaleRead('false');
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -300,9 +380,9 @@ describe('chatSnowPreference, ChatSnowfall, and ChatSnowcap', () => {
 
     h.setItem.mockRejectedValueOnce(new Error('disk full'));
     await act(async () => {
-      await expect(setChatSnowEnabled(true)).rejects.toThrow('disk full');
+      await expect(setChatSnowEnabled(false)).rejects.toThrow('disk full');
     });
-    expect(container.querySelector('[data-testid="probe"]')?.textContent).toBe('false');
+    expect(container.querySelector('[data-testid="probe"]')?.textContent).toBe('true');
     expect(h.storage.has('cindy.mobile.chat-snow.v1')).toBe(false);
 
     let releaseFirst!: () => void;
@@ -322,7 +402,7 @@ describe('chatSnowPreference, ChatSnowfall, and ChatSnowcap', () => {
       await Promise.all([first, second]);
     });
     expect(container.querySelector('[data-testid="probe"]')?.textContent).toBe('false');
-    expect(h.storage.has('cindy.mobile.chat-snow.v1')).toBe(false);
+    expect(h.storage.get('cindy.mobile.chat-snow.v1')).toBe('false');
   });
 
   it('shows the dedicated snow save-failed copy on iOS and hides the switch on Android', async () => {
@@ -337,7 +417,7 @@ describe('chatSnowPreference, ChatSnowfall, and ChatSnowcap', () => {
     await flush();
     const button = container.querySelector('[data-testid="settings.appearance.chatSnow"]') as HTMLButtonElement | null;
     expect(button).not.toBeNull();
-    expect(button?.getAttribute('data-value')).toBe('false');
+    expect(button?.getAttribute('data-value')).toBe('true');
 
     h.setItem.mockRejectedValueOnce(new Error('write error'));
     await act(async () => {
@@ -350,7 +430,7 @@ describe('chatSnowPreference, ChatSnowfall, and ChatSnowcap', () => {
       'settings.appearance.chatSnow',
       'settings.appearance.chatSnowSaveFailed',
     );
-    expect(container.querySelector('[data-testid="settings.appearance.chatSnow"]')?.getAttribute('data-value')).toBe('false');
+    expect(container.querySelector('[data-testid="settings.appearance.chatSnow"]')?.getAttribute('data-value')).toBe('true');
   });
 
   it('fills the chat with a single native field and gates on iOS, focus, and looping animation', async () => {
@@ -410,9 +490,10 @@ describe('chatSnowPreference, ChatSnowfall, and ChatSnowcap', () => {
     expect(cap?.getAttribute('data-important-a11y')).toBe('no-hide-descendants');
     expect(cap?.getAttribute('data-style')).toContain('"left":60');
 
-    const fillPath = container.querySelector('svg[data-snowcap="true"] path');
-    expect(fillPath?.getAttribute('data-fill')).toBe(darkColors.textPrimary);
-    expect(Number(fillPath?.getAttribute('data-fill-opacity'))).toBeLessThan(0.6);
+    const image = cap?.querySelector('img');
+    expect(image?.getAttribute('src')).toContain('snow-rim-six.png');
+    expect(image?.getAttribute('data-style')).toContain('"opacity":0.79');
+    expect(container.querySelector('svg')).toBeNull();
 
     h.focused = false;
     act(() => root.render(createElement(ChatSnowcap, { inset: 48 })));
@@ -435,13 +516,13 @@ describe('chatSnowPreference, ChatSnowfall, and ChatSnowcap', () => {
     expect(container.querySelector(rim)?.getAttribute('data-style')).toContain('"left":75');
     h.animating = false;
     render(true);
-    expect(container.querySelectorAll('svg')).toHaveLength(2);
+    expect(container.querySelectorAll('img')).toHaveLength(2);
     expect(container.querySelector('[data-scene]')).toBeNull();
     render(false);
     expect(container.querySelector(button)).toBeNull();
     expect(container.querySelector(rim)?.getAttribute('data-style')).toContain('"left":12');
     await act(async () => { await setChatSnowEnabled(false); });
-    expect(container.querySelector('svg')).toBeNull();
+    expect(container.querySelector('img')).toBeNull();
   });
 
   it('mounts ChatSnowfall in all three chat panes and ChatSnowcap on all three composers', () => {
