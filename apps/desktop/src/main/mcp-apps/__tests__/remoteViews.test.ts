@@ -12,9 +12,12 @@ const state = vi.hoisted(() => ({
   mounts: new Map<string, { caller: string; document: McpAppDocument; frame: (raw: unknown) => Promise<unknown>; dispose: () => void }>(),
 }));
 vi.mock('../sandboxProtocol.js', () => ({
-  mountRemoteAppDocument(document: McpAppDocument, caller: string, frame: (raw: unknown) => Promise<unknown>, dispose: () => void) {
+  mountRemoteAppDocument(document: McpAppDocument, caller: string, invoke: (raw: unknown, assertDisplayCurrent: () => void) => Promise<unknown>, dispose: () => void) {
     const id = `local-${++state.next}`;
-    state.mounts.set(id, { caller, document, frame, dispose });
+    const assertDisplayCurrent = () => {
+      if (!state.mounts.has(id)) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+    };
+    state.mounts.set(id, { caller, document, frame: (raw) => invoke(raw, assertDisplayCurrent), dispose });
     return id;
   },
   assertMcpAppDocumentCaller(id: string, caller: string) {
