@@ -11892,3 +11892,35 @@ it('observes a compressed 200 SSE capacity error through the listening Codex pro
     mockState.realStripTransforms = false;
   }
 });
+
+it('unregister drops upstream capacity listeners even when no unsubscribe was called', async () => {
+  const host = await freshCodexProxyHost();
+  const received: unknown[] = [];
+  mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43219', dispose: vi.fn() });
+  await host.ensureCodexProxyReady();
+  const proxy = mockState.createAnthropicCompatProxy.mock.calls[0]![0];
+  try {
+    host.registerComposed('cap-unregister-session', 'cap-unregister-thread', '');
+    host.subscribeCodexUpstreamCapacity('cap-unregister-session', (event) => {
+      received.push(event);
+    });
+    host.unregister('cap-unregister-session');
+    host.registerComposed('cap-unregister-session', 'cap-unregister-thread', '');
+    const ctx = { method: 'POST', url: '/v1/responses', reqId: 777, headers: { 'thread-id': 'cap-unregister-thread' } };
+    await proxy.routingTransform({}, ctx);
+    const obs = proxy.responseObserver({
+      ...ctx,
+      status: 503,
+      requestHeaders: ctx.headers,
+      requestBody: Buffer.from('{}'),
+      responseHeaders: { 'content-type': 'application/json' },
+      upstreamBase: 'https://chatgpt.com/backend-api/codex',
+    });
+    obs?.onData?.(Buffer.from(JSON.stringify({ error: { code: 'server_overloaded', message: 'Server overloaded' } })));
+    obs?.onEnd?.();
+    expect(received).toHaveLength(0);
+  } finally {
+    host.unregister('cap-unregister-session');
+    await host.disposeCodexProxy();
+  }
+});

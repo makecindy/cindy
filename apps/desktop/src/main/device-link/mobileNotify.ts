@@ -189,11 +189,22 @@ function sessionDeepLink(sessionId: string, deviceId: string, teammateBotId?: st
 }
 
 export class MobileNotifyDeduper {
+  private static readonly MAX_TRACKED_KEYS = 2048;
   private readonly lastEvent = new Map<string, string>();
   private readonly lastSentAt = new Map<string, number>();
   private readonly lastAnonymousSentAt = new Map<string, number>();
 
   constructor(private readonly windowMs = 5_000) {}
+
+  private remember<V>(map: Map<string, V>, key: string, value: V): void {
+    map.delete(key);
+    map.set(key, value);
+    while (map.size > MobileNotifyDeduper.MAX_TRACKED_KEYS) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
 
   shouldSend(sessionId: string, kind: MobileSessionEventKind, now = Date.now(), eventId?: string): boolean {
     const key = `${sessionId}:${kind}`;
@@ -203,7 +214,7 @@ export class MobileNotifyDeduper {
       if (anonymousAt !== undefined) {
         const endedAt = /^turn:\d+:(\d+)(?::signal-\d+)?$/.exec(eventId)?.[1];
         if (endedAt ? Number(endedAt) <= anonymousAt : now - anonymousAt < this.windowMs) {
-          this.lastEvent.set(key, eventId);
+          this.remember(this.lastEvent, key, eventId);
           return false;
         }
       }
@@ -215,11 +226,11 @@ export class MobileNotifyDeduper {
 
   recordSent(sessionId: string, kind: MobileSessionEventKind, now = Date.now(), eventId?: string): void {
     const key = `${sessionId}:${kind}`;
-    this.lastSentAt.set(key, now);
+    this.remember(this.lastSentAt, key, now);
     if (eventId) {
-      this.lastEvent.set(key, eventId);
+      this.remember(this.lastEvent, key, eventId);
     } else {
-      this.lastAnonymousSentAt.set(key, now);
+      this.remember(this.lastAnonymousSentAt, key, now);
     }
     this.sweep(now);
   }
