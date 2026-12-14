@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, Linking, View } from 'react-native';
-import { Check, ChevronDown, ChevronUp, Monitor, ScanSearch, X } from 'lucide-react-native';
+import { Check, ChevronDown, ChevronRight, ChevronUp, Monitor, ScanSearch, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import type { BotDelegationListResult } from '@cindy/maker-shared/botDelegation';
 import { BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
@@ -21,6 +21,10 @@ import { NativePullDownMenu } from '@/platform/chrome/NativePullDownMenu';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { CompanionSheet } from './CompanionSheet';
 import { companionGlanceOutputs } from './companionProfileData';
+import {
+  useCompanionGlanceSectionCollapsed,
+  type CompanionGlanceSectionId,
+} from './companionGlanceSectionPrefs';
 import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
 
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
@@ -100,6 +104,43 @@ function Section({ label, children, action }: { label: string; children: ReactNo
     <View style={styles.sectionHeading}><Text style={styles.sectionLabel}>{label}</Text>{action}</View>
     <View style={styles.card}>{children}</View>
   </View>;
+}
+
+function CollapsibleSection({
+  sectionId,
+  label,
+  count,
+  children,
+}: {
+  sectionId: CompanionGlanceSectionId;
+  label: string;
+  count: number;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation();
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const { collapsed, toggle } = useCompanionGlanceSectionCollapsed(sectionId);
+  const Chevron = collapsed ? ChevronRight : ChevronDown;
+  return (
+    <View style={collapsed ? styles.sectionCollapsed : styles.section} testID={`companion.glance.section.${sectionId}`}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: !collapsed }}
+        accessibilityLabel={t(collapsed ? 'devices.list.a11y.expand' : 'devices.list.a11y.collapse', { title: label })}
+        onPress={toggle}
+        style={({ pressed }) => [styles.collapsibleHeading, pressed && styles.collapsibleHeadingPressed]}
+        testID={`companion.glance.section.${sectionId}.toggle`}
+      >
+        <View style={styles.collapsibleHeadingLeft}>
+          <Text style={styles.collapsibleSectionLabel} numberOfLines={1}>{label}</Text>
+          <Chevron size={iconSize.sm} strokeWidth={iconStroke.medium} color={colors.textTertiary} />
+        </View>
+        <Text style={styles.sectionCount} numberOfLines={1}>{count}</Text>
+      </Pressable>
+      {collapsed ? null : <View style={styles.card}>{children}</View>}
+    </View>
+  );
 }
 
 function joinRows(rows: ReactNode[], inset: boolean, styles: ReturnType<typeof makeStyles>): ReactNode[] {
@@ -195,7 +236,7 @@ function Outputs({ botId, deviceId, sessionId, online, onOpenTask, prs }: {
       onPress={() => onOpenTask(output.file.childSessionId)} testID="companion.glance.output" />);
   if (outputs.length > OUTPUT_PREVIEW) rows.push(<FoldRow key="more" inset label={showAll ? t('devices.glance.showLess') : t('devices.glance.showMore')}
     open={showAll} onPress={() => setShowAll(value => !value)} testID="companion.glance.output.more" />);
-  return <Section label={t('devices.glance.outputs')}>{joinRows(rows, true, styles)}</Section>;
+  return <CollapsibleSection sectionId="outputs" label={t('devices.glance.outputs')} count={outputs.length}>{joinRows(rows, true, styles)}</CollapsibleSection>;
 }
 
 function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }: {
@@ -340,7 +381,7 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
     {[...scheduleHosts].filter(isDeviceOnline).map(id => <TaskScheduleReader key={id} deviceId={id} receive={receiveSchedules} />)}
     {tasks.map(task => <PrReader key={taskKey(task)} task={task} receive={receive} />)}
     {activeRows.length ? (
-      <Section label={t('devices.glance.recentTasks')}>
+      <CollapsibleSection sectionId="active" label={t('devices.glance.recentTasks')} count={taskSummary.sidebarTasks.length}>
         {joinRows(activeRows, true, styles)}
         {taskSummary.sidebarTasks.length > TASK_PREVIEW ? (
           <FoldRow
@@ -351,10 +392,10 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
             testID="companion.glance.active.more"
           />
         ) : null}
-      </Section>
+      </CollapsibleSection>
     ) : null}
     {snoozedRows.length ? (
-      <Section label={t('devices.list.menu.inbox.snoozed')}>
+      <CollapsibleSection sectionId="snoozed" label={t('devices.list.menu.inbox.snoozed')} count={taskSummary.snoozed.length}>
         {joinRows(snoozedRows, true, styles)}
         {taskSummary.snoozed.length > TASK_PREVIEW ? (
           <FoldRow
@@ -365,10 +406,10 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
             testID="companion.glance.snoozed.more"
           />
         ) : null}
-      </Section>
+      </CollapsibleSection>
     ) : null}
     {archivedRows.length ? (
-      <Section label={t('devices.list.menu.status.archived')}>
+      <CollapsibleSection sectionId="archived" label={t('devices.list.menu.status.archived')} count={taskSummary.archived.length}>
         {joinRows(archivedRows, true, styles)}
         {taskSummary.archived.length > TASK_PREVIEW ? (
           <FoldRow
@@ -379,7 +420,7 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
             testID="companion.glance.tasks.more"
           />
         ) : null}
-      </Section>
+      </CollapsibleSection>
     ) : null}
     <Outputs botId={botId} deviceId={deviceId} sessionId={sessionId} online={online} onOpenTask={id => onOpenTask(id, deviceId)} prs={prs} />
   </>;
@@ -490,6 +531,31 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', gap: ROW_GAP, paddingTop: spacing.sm, paddingBottom: spacing.lg, paddingHorizontal: spacing.xs },
   headerName: { flex: 1, color: colors.textPrimary, fontSize: typeScale.title, lineHeight: lineHeight.title, fontWeight: fontWeight.semibold },
   section: { marginBottom: spacing.lg },
+  sectionCollapsed: { marginBottom: spacing.sm },
+  collapsibleHeading: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+    borderRadius: radius.pill,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
+  },
+  collapsibleHeadingPressed: { backgroundColor: colors.surfaceChip },
+  collapsibleHeadingLeft: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  collapsibleSectionLabel: {
+    color: colors.textTertiary,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+    fontWeight: fontWeight.semibold,
+  },
+  sectionCount: {
+    color: colors.textTertiary,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+    fontWeight: fontWeight.regular,
+    fontVariant: ['tabular-nums'],
+  },
   sectionLabel: {
     color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.semibold,
     paddingHorizontal: spacing.lg, paddingBottom: spacing.sm - 1,

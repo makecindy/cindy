@@ -22,6 +22,7 @@ import type { LocalPluginOauthRequest, LocalPluginSecretRequest, LocalPluginConn
 import {
   INPUT_HANDOFF_ACTION_ID,
   INPUT_HANDOFF_GHOST_ID,
+  isSharedTaskPeer,
   type InputHandoffPicture,
   type InputHandoffPresentation,
   type InputHandoffSubmission,
@@ -240,7 +241,9 @@ function remoteMakerApi(deviceId: string): RoutableMaker {
     (...args: unknown[]): Promise<unknown> =>
       invokeRemote(deviceId, channel, args);
   return {
-    predictNextPrompt: t('maker:predict-prompt') as FullMaker['predictNextPrompt'],
+    predictNextPrompt: (isSharedTaskPeer(deviceId)
+      ? async () => ({ prompt: null })
+      : t('maker:predict-prompt')) as FullMaker['predictNextPrompt'],
     listBotDelegations: t('maker:bot-delegations:list') as FullMaker['listBotDelegations'],
     getBotDirectMessageThread: t('maker:bot-direct-message-thread:get') as FullMaker['getBotDirectMessageThread'],
     applyTurnChangeSet: t('maker:turn-change-set:apply') as FullMaker['applyTurnChangeSet'],
@@ -349,6 +352,7 @@ export function makerApiFor(sessionId: string): RoutableMaker {
 
 export function prewarmSessionFor(sessionId: string, createOpts: unknown): Promise<unknown> {
   const deviceId = getSessionDeviceId(sessionId);
+  if (isSharedTaskPeer(deviceId)) return Promise.resolve(undefined);
   if (deviceId) return invokeRemote(deviceId, 'maker:session:prewarm', [sessionId, createOpts]);
   return window.electronAPI.maker.prewarmSession?.(sessionId, createOpts) ?? Promise.resolve(undefined);
 }
