@@ -66,6 +66,7 @@ import { LinkOpenSection } from './LinkOpenSection';
 import { TipsSection } from './TipsSection';
 import { ExperimentalSection } from './ExperimentalSection';
 import { GitSafetySection } from './GitSafetySection';
+import { OutboundProxyBypassSection } from './OutboundProxyBypassSection';
 import { HelpAssistantPanel } from './HelpAssistantPanel';
 import { NewChatDefaultPermissionSection } from './NewChatDefaultPermissionSection';
 import { AgentResourceSection } from './AgentResourceSection';
@@ -610,6 +611,15 @@ function SettingsViewContent() {
                 <section id={generalSettings.gitSafety.targetId} aria-label={t(generalSettings.gitSafety.titleKey)}>
                   <GitSafetySection />
                 </section>
+
+                {!managedCloudInstance && (
+                  <section
+                    id={generalSettings.outboundProxyBypass.targetId}
+                    aria-label={t(generalSettings.outboundProxyBypass.titleKey)}
+                  >
+                    <OutboundProxyBypassSection />
+                  </section>
+                )}
 
                 <section id={generalSettings.piExtensions.targetId} aria-label={t('settings.piPackages.title')}>
                   <SettingsSection title={t('settings.piPackages.title')}>

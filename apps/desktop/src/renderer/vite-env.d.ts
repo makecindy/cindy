@@ -7936,6 +7936,23 @@ interface ElectronAPI {
       defaultEnabled: boolean;
       effective: 'immediate';
     }>;
+    outboundProxyBypassGet: () => Promise<{
+      domains: string;
+      isCustomized: boolean;
+      defaultDomains: string;
+    }>;
+    outboundProxyBypassSet: (domains: string) => Promise<{
+      domains: string;
+      isCustomized: boolean;
+      defaultDomains: string;
+      effective: 'immediate';
+    }>;
+    outboundProxyBypassReset: () => Promise<{
+      domains: string;
+      isCustomized: boolean;
+      defaultDomains: string;
+      effective: 'immediate';
+    }>;
 
     /** Codex 压缩方式；null 恢复默认，下次启动/恢复生效。 */
     codexCompactionGet: () => Promise<{ enabled: boolean; isCustomized: boolean }>;

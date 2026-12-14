@@ -5625,6 +5625,16 @@
       "toggleAria": "Modo dos pontos de recuperação de ficheiros",
       "saveFailed": "Falha ao guardar a definição de segurança do Git"
     },
+    "network": {
+      "proxyBypass": {
+        "section": "Rede",
+        "title": "Domínios que ignoram o proxy",
+        "description": "Ignora o proxy do sistema para anfitriões correspondentes (separados por vírgula, ex.: chatgpt.com, .openai.com). Aplica-se a novas ligações quando não existem variáveis de ambiente de proxy definidas.",
+        "placeholder": "chatgpt.com, .openai.com",
+        "save": "Guardar",
+        "saveFailed": "Não foi possível guardar os domínios que ignoram o proxy"
+      }
+    },
     "feishuBot": {
       "title": "Bot Feishu / Lark",
       "description": "Ligue-se ao {{appName}} através de um bot Feishu ou Lark para trabalhar em qualquer lugar, a qualquer hora.",

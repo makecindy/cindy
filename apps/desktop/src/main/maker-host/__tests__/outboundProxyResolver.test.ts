@@ -1,7 +1,11 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const electronState = vi.hoisted(() => ({
   ready: true,
+  userDataDir: '',
   resolveProxy: vi.fn<(url: string) => Promise<string>>(async () => 'DIRECT'),
 }));
 
@@ -28,6 +32,9 @@ vi.mock('electron', async (importOriginal) => {
     ...actual,
     app: Object.assign(Object.create(actual.app as object), {
       isReady: () => electronState.ready,
+      getPath: (name: string) => (name === 'userData' && electronState.userDataDir
+        ? electronState.userDataDir
+        : (actual.app as { getPath(n: string): string }).getPath(name)),
     }),
     session: {
       defaultSession: {
@@ -39,10 +46,18 @@ vi.mock('electron', async (importOriginal) => {
 
 import {
   getOutboundPathSnapshotFor,
+  invalidateDesktopOutboundProxyCache,
   parseChromiumProxyResult,
   resetOutboundProxyResolverStateForTest,
   resolveDesktopOutboundProxy,
 } from '../outbound-proxy-resolver.js';
+import {
+  resetOutboundProxyBypassSettings,
+  writeOutboundProxyBypassDomains,
+} from '../outbound-proxy-bypass-store.js';
+import {
+  normalizeOutboundProxyBypassDomains,
+} from '../outboundProxyBypassSettingsCore.js';
 
 const snapshotFor = (origin: string) => getOutboundPathSnapshotFor([origin]);
 
@@ -57,6 +72,7 @@ const PROXY_ENV_KEYS = [
 const savedEnv = new Map<string, string | undefined>();
 
 beforeEach(() => {
+  electronState.userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-proxy-bypass-'));
   for (const key of PROXY_ENV_KEYS) {
     savedEnv.set(key, process.env[key]);
     delete process.env[key];
@@ -70,6 +86,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  if (electronState.userDataDir) {
+    fs.rmSync(electronState.userDataDir, { recursive: true, force: true });
+    electronState.userDataDir = '';
+  }
   for (const key of PROXY_ENV_KEYS) {
     const value = savedEnv.get(key);
     if (value === undefined) delete process.env[key];
@@ -445,5 +465,88 @@ describe('getOutboundPathSnapshotFor', () => {
       kind: 'proxy',
       proxy: 'http://127.0.0.1:7890',
     });
+  });
+});
+
+describe('outbound proxy bypass domains', () => {
+  it('normalizes delimiters, wildcards, case, and duplicates', () => {
+    expect(normalizeOutboundProxyBypassDomains('  ChatGPT.com\n*.openai.com; chatgpt.com,  .ANTHROPIC.com  ')).toBe(
+      'chatgpt.com, .openai.com, .anthropic.com',
+    );
+    expect(normalizeOutboundProxyBypassDomains(' * , chatgpt.com ')).toBe('*, chatgpt.com');
+    expect(normalizeOutboundProxyBypassDomains('   ,\n;  ')).toBe('');
+  });
+
+  it('bypasses system proxy for matching hosts without calling resolveProxy while proxying other hosts', async () => {
+    electronState.resolveProxy.mockResolvedValue('PROXY 127.0.0.1:7897');
+    writeOutboundProxyBypassDomains('chatgpt.com, *.openai.com');
+
+    await expect(resolveDesktopOutboundProxy('https://chatgpt.com/backend-api/codex')).resolves.toBe(null);
+    await expect(resolveDesktopOutboundProxy('https://api.openai.com/v1/responses')).resolves.toBe(null);
+    expect(electronState.resolveProxy).not.toHaveBeenCalled();
+    expect(snapshotFor('https://chatgpt.com/backend-api/codex')).toMatchObject({
+      source: 'system',
+      kind: 'direct',
+      upstream: 'https://chatgpt.com',
+    });
+
+    await expect(resolveDesktopOutboundProxy('https://hotfix.cindy.app/updates')).resolves.toBe('http://127.0.0.1:7897');
+    expect(electronState.resolveProxy).toHaveBeenCalledTimes(1);
+    expect(electronState.resolveProxy).toHaveBeenCalledWith('https://hotfix.cindy.app/updates');
+  });
+
+  it('preserves proxy env var precedence over user bypass domains', async () => {
+    process.env.HTTPS_PROXY = 'http://127.0.0.1:7890';
+    writeOutboundProxyBypassDomains('chatgpt.com');
+
+    await expect(resolveDesktopOutboundProxy('https://chatgpt.com/backend-api/codex')).resolves.toBe('http://127.0.0.1:7890');
+    expect(electronState.resolveProxy).not.toHaveBeenCalled();
+    expect(snapshotFor('https://chatgpt.com/backend-api/codex')).toMatchObject({
+      source: 'env',
+      kind: 'proxy',
+      proxy: 'http://127.0.0.1:7890',
+    });
+  });
+
+  it('applies added and removed bypass rules immediately after cache invalidation', async () => {
+    electronState.resolveProxy.mockResolvedValue('PROXY 127.0.0.1:7897');
+    const target = 'https://chatgpt.com/backend-api/codex';
+
+    await expect(resolveDesktopOutboundProxy(target)).resolves.toBe('http://127.0.0.1:7897');
+    expect(electronState.resolveProxy).toHaveBeenCalledTimes(1);
+
+    writeOutboundProxyBypassDomains('chatgpt.com');
+    invalidateDesktopOutboundProxyCache();
+
+    await expect(resolveDesktopOutboundProxy(target)).resolves.toBe(null);
+    expect(electronState.resolveProxy).toHaveBeenCalledTimes(1);
+    expect(snapshotFor(target)).toMatchObject({ source: 'system', kind: 'direct' });
+
+    resetOutboundProxyBypassSettings();
+    invalidateDesktopOutboundProxyCache();
+
+    await expect(resolveDesktopOutboundProxy(target)).resolves.toBe('http://127.0.0.1:7897');
+    expect(electronState.resolveProxy).toHaveBeenCalledTimes(2);
+    expect(snapshotFor(target)).toMatchObject({
+      source: 'system',
+      kind: 'proxy',
+      proxy: 'http://127.0.0.1:7897',
+    });
+  });
+
+  it('prevents an in-flight system proxy lookup from repopulating cache after invalidation', async () => {
+    let settleLookup!: (result: string) => void;
+    electronState.resolveProxy
+      .mockImplementationOnce(() => new Promise<string>((resolve) => { settleLookup = resolve; }))
+      .mockResolvedValueOnce('DIRECT');
+    const target = 'https://api.example.test/v1';
+
+    const first = resolveDesktopOutboundProxy(target);
+    invalidateDesktopOutboundProxyCache();
+    settleLookup('PROXY 127.0.0.1:7897');
+    await first;
+
+    await expect(resolveDesktopOutboundProxy(target)).resolves.toBe(null);
+    expect(electronState.resolveProxy).toHaveBeenCalledTimes(2);
   });
 });

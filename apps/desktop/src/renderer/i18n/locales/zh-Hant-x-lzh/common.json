@@ -5486,6 +5486,16 @@
       "toggleAria": "卷復原點之式",
       "saveFailed": "Git 安全之設存之未成"
     },
+    "network": {
+      "proxyBypass": {
+        "section": "網路",
+        "title": "Proxy 旁路網域",
+        "description": "凡合此域者，越系統 Proxy 而直通（以逗號隔之，如 chatgpt.com, .openai.com）。未設 Proxy 環境變數時生效，新連即行。",
+        "placeholder": "chatgpt.com, .openai.com",
+        "save": "存之",
+        "saveFailed": "Proxy 旁路網域存之未成"
+      }
+    },
     "feishuBot": {
       "title": "飛書 / Lark 機器人",
       "description": "經飛書或 Lark 機器人，隨時隨地連 {{appName}} 以理事。",

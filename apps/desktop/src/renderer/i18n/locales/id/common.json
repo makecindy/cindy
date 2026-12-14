@@ -5533,6 +5533,16 @@
       "toggleAria": "Mode titik pemulihan berkas",
       "saveFailed": "Gagal menyimpan pengaturan keamanan Git"
     },
+    "network": {
+      "proxyBypass": {
+        "section": "Jaringan",
+        "title": "Domain pengecualian Proxy",
+        "description": "Lewati Proxy sistem untuk host yang cocok (dipisahkan koma, mis. chatgpt.com, .openai.com). Berlaku untuk koneksi baru saat variabel lingkungan Proxy tidak diatur.",
+        "placeholder": "chatgpt.com, .openai.com",
+        "save": "Simpan",
+        "saveFailed": "Gagal menyimpan domain pengecualian Proxy"
+      }
+    },
     "feishuBot": {
       "title": "Bot Feishu / Lark",
       "description": "Hubungkan ke {{appName}} lewat bot Feishu atau Lark untuk bekerja kapan saja dan di mana saja.",

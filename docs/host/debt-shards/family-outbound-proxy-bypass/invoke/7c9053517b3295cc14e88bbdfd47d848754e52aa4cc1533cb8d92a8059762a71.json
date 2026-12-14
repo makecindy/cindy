@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:outbound-proxy-bypass:set",
+  "row": "| `maker:outbound-proxy-bypass:set` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

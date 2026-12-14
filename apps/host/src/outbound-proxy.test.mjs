@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
-import { describeHostOutboundProxy, getHostOutboundPathSnapshotFor, resolveHostOutboundProxy } from './outbound-proxy.ts';
+import {
+  describeHostOutboundProxy,
+  getHostOutboundPathSnapshotFor,
+  invalidateHostOutboundProxyCache,
+  resolveHostOutboundProxy,
+  useHostChromiumProxySession,
+} from './outbound-proxy.ts';
 
 const PROXY_ENV_KEYS = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy', 'CINDY_CLI_PROXY_BRIDGE_URL'];
 
@@ -64,5 +73,53 @@ test('without proxy variables the Host records an unresolved path, not a confirm
     assert.equal(await resolveHostOutboundProxy('https://bridge-leak.example.test/v1'), null);
     const { at: _at, ...snapshot } = getHostOutboundPathSnapshotFor(['https://bridge-leak.example.test']);
     assert.deepEqual(snapshot, { source: 'system', kind: 'unknown', reason: 'session_unavailable', upstream: 'https://bridge-leak.example.test' });
+  });
+});
+
+test('Host honors configured bypass domains before system proxy, keeps env precedence, and reacts immediately on cache invalidation', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-bypass-'));
+  const prevDir = process.env.CINDY_HOST_DATA_DIR;
+  let resolveCalls = 0;
+  t.after(() => {
+    useHostChromiumProxySession(null);
+    if (prevDir === undefined) delete process.env.CINDY_HOST_DATA_DIR; else process.env.CINDY_HOST_DATA_DIR = prevDir;
+    invalidateHostOutboundProxyCache();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  process.env.CINDY_HOST_DATA_DIR = dir;
+  useHostChromiumProxySession({
+    async resolveProxy() {
+      resolveCalls += 1;
+      return 'PROXY 127.0.0.1:7897';
+    },
+  });
+  invalidateHostOutboundProxyCache();
+
+  await withProxyEnv(t, {}, async () => {
+    const target = 'https://chatgpt.com/backend-api/codex';
+    assert.equal(await resolveHostOutboundProxy(target), 'http://127.0.0.1:7897');
+    assert.equal(resolveCalls, 1);
+
+    fs.writeFileSync(path.join(dir, 'outbound-proxy-bypass-settings.json'), JSON.stringify({ domains: 'chatgpt.com' }));
+    invalidateHostOutboundProxyCache();
+
+    assert.equal(await resolveHostOutboundProxy(target), null);
+    assert.equal(resolveCalls, 1);
+    const { at: _at, ...snap } = getHostOutboundPathSnapshotFor([target]);
+    assert.deepEqual(snap, { source: 'system', kind: 'direct', upstream: 'https://chatgpt.com' });
+
+    assert.equal(await resolveHostOutboundProxy('https://other.example.test/v1'), 'http://127.0.0.1:7897');
+    assert.equal(resolveCalls, 2);
+
+    fs.rmSync(path.join(dir, 'outbound-proxy-bypass-settings.json'), { force: true });
+    invalidateHostOutboundProxyCache();
+    assert.equal(await resolveHostOutboundProxy(target), 'http://127.0.0.1:7897');
+    assert.equal(resolveCalls, 3);
+  });
+
+  fs.writeFileSync(path.join(dir, 'outbound-proxy-bypass-settings.json'), JSON.stringify({ domains: 'chatgpt.com' }));
+  invalidateHostOutboundProxyCache();
+  await withProxyEnv(t, { HTTPS_PROXY: 'http://127.0.0.1:7890' }, async () => {
+    assert.equal(await resolveHostOutboundProxy('https://chatgpt.com/backend-api/codex'), 'http://127.0.0.1:7890');
   });
 });

@@ -1,12 +1,14 @@
 import {
   createEnvOutboundProxyResolver,
   hasProxyEnvConfig,
+  noProxyMatches,
   parseOutboundProxyUrl,
   redactProxyUrlForLog,
   type OutboundProxyResolver,
 } from '@cindy/anthropic-compat-proxy';
 
 import { createMakerLogger } from './logger-adapter.js';
+import { normalizeOutboundProxyBypassDomains } from './outboundProxyBypassSettingsCore.js';
 
 const log = createMakerLogger('outbound-proxy');
 
@@ -67,6 +69,21 @@ const SYSTEM_PROXY_CACHE_MAX_ENTRIES = 256;
 export interface OutboundProxyResolverPorts {
   isAppReady(): boolean;
   getProxySession(): { resolveProxy(url: string): Promise<string> } | null | undefined;
+  readBypassDomains(): string;
+}
+
+function matchesBypassDomains(rawBypassDomains: string, upstreamUrl: string): boolean {
+  const normalized = normalizeOutboundProxyBypassDomains(rawBypassDomains);
+  if (!normalized) return false;
+  let u: URL;
+  try {
+    u = new URL(upstreamUrl);
+  } catch {
+    return false;
+  }
+  const defaultPort = u.protocol === 'https:' || u.protocol === 'wss:' ? 443 : 80;
+  const port = u.port ? Number(u.port) : defaultPort;
+  return noProxyMatches(normalized, u.hostname, port);
 }
 
 export function createOutboundProxyResolver(ports: OutboundProxyResolverPorts) {
@@ -84,7 +101,7 @@ export function createOutboundProxyResolver(ports: OutboundProxyResolverPorts) {
     }
   }
 
-  function logIfChanged(upstreamUrl: string, source: 'env' | 'system', value: string | null): void {
+  function logIfChanged(upstreamUrl: string, source: 'env' | 'system' | 'bypass', value: string | null): void {
     const origin = originForLog(upstreamUrl);
     const rendered = value === null ? 'direct' : redactProxyUrlForLog(value);
     if (lastLoggedByOrigin.get(origin) === `${source}:${rendered}`) return;
@@ -269,6 +286,11 @@ export function createOutboundProxyResolver(ports: OutboundProxyResolverPorts) {
       recordOutboundPath(upstreamUrl, 'env', fromEnv);
       return fromEnv;
     }
+    if (matchesBypassDomains(ports.readBypassDomains(), upstreamUrl)) {
+      logIfChanged(upstreamUrl, 'bypass', null);
+      recordOutboundPath(upstreamUrl, 'system', null);
+      return null;
+    }
     const fromSystem = await resolveViaSystemProxy(upstreamUrl);
     logIfChanged(upstreamUrl, 'system', fromSystem.value);
     recordOutboundPath(upstreamUrl, 'system', fromSystem.value, {
@@ -278,7 +300,7 @@ export function createOutboundProxyResolver(ports: OutboundProxyResolverPorts) {
     return fromSystem.value;
   };
 
-  function resetOutboundProxyResolverStateForTest(): void {
+  function invalidateOutboundProxyCache(): void {
     resolverGeneration += 1;
     systemProxyCache.clear();
     inFlightSystemProxy.clear();
@@ -289,6 +311,7 @@ export function createOutboundProxyResolver(ports: OutboundProxyResolverPorts) {
   return {
     resolveDesktopOutboundProxy,
     getOutboundPathSnapshotFor,
-    resetOutboundProxyResolverStateForTest,
+    invalidateOutboundProxyCache,
+    resetOutboundProxyResolverStateForTest: invalidateOutboundProxyCache,
   };
 }

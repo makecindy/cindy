@@ -140,6 +140,16 @@ export const generalSettings = defineSettings({
     titleKey: 'settings.sections.gitSafety',
     sectionKey: 'settings.sections.gitSafety',
   },
+  outboundProxyBypass: {
+    id: 'general.outboundProxyBypass',
+    tab: 'general',
+    targetId: 'settings-outbound-proxy-bypass',
+    titleKey: 'settings.network.proxyBypass.title',
+    sectionKey: 'settings.network.proxyBypass.section',
+    descriptionKey: 'settings.network.proxyBypass.description',
+    aliases: ['NO_PROXY', 'no_proxy', 'proxy', 'bypass', 'proxy bypass', 'tun', '代理', '代理旁路', '域名旁路', '绕过代理', '直连'],
+    isVisible: ({ managedCloudInstance }) => !managedCloudInstance,
+  },
   experimental: {
     id: 'general.experimental',
     tab: 'general',

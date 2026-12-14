@@ -5486,6 +5486,16 @@
       "toggleAria": "ファイル復元ポイントのモード",
       "saveFailed": "Git セーフティ設定の保存に失敗しました"
     },
+    "network": {
+      "proxyBypass": {
+        "section": "ネットワーク",
+        "title": "プロキシ除外ドメイン",
+        "description": "一致するホストはシステムプロキシを経由せず直接接続します（カンマ区切り、例: chatgpt.com, .openai.com）。プロキシ環境変数が未設定の場合に新規接続へ即時適用されます。",
+        "placeholder": "chatgpt.com, .openai.com",
+        "save": "保存",
+        "saveFailed": "プロキシ除外ドメインの保存に失敗しました"
+      }
+    },
     "feishuBot": {
       "title": "Feishu / Lark ボット",
       "description": "Feishu または Lark ボット経由で {{appName}} に接続し、いつでもどこでも作業できます。",

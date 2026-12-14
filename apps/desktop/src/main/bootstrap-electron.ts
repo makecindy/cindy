@@ -1219,6 +1219,13 @@ import {
   resetSessionRuntimeFallbackSettings,
   writeSessionRuntimeFallbackEnabled,
 } from './maker-host/session-runtime-fallback-store.js';
+import {
+  MAX_OUTBOUND_PROXY_BYPASS_DOMAINS_LENGTH,
+  readOutboundProxyBypassSettingsState,
+  resetOutboundProxyBypassSettings,
+  writeOutboundProxyBypassDomains,
+} from './maker-host/outbound-proxy-bypass-store.js';
+import { invalidateDesktopOutboundProxyCache } from './maker-host/outbound-proxy-resolver.js';
 import { clearOwnerScopedSessionRuntimeSelection } from './maker-ipc/sessionRuntimeControl.js';
 import {
   resolveOwnerScopedSecretStorageKey,
@@ -6852,6 +6859,26 @@ const registerIpcHandlers = () => {
     return gitSafetyWire();
   });
 
+  ipcMain.handle(MAKER_IPC_INVOKE.OUTBOUND_PROXY_BYPASS_GET, async (event) => {
+    assertTrustedAppRendererEvent(event);
+    return outboundProxyBypassWire();
+  });
+  ipcMain.handle(MAKER_IPC_INVOKE.OUTBOUND_PROXY_BYPASS_SET, async (event, domains: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (typeof domains !== 'string' || domains.length > MAX_OUTBOUND_PROXY_BYPASS_DOMAINS_LENGTH) {
+      throwIpcError('INVALID_PARAMS', 'outbound proxy bypass domains must be a valid string');
+    }
+    writeOutboundProxyBypassDomains(domains);
+    invalidateDesktopOutboundProxyCache();
+    return { ...outboundProxyBypassWire(), effective: 'immediate' as const };
+  });
+  ipcMain.handle(MAKER_IPC_INVOKE.OUTBOUND_PROXY_BYPASS_RESET, async (event) => {
+    assertTrustedAppRendererEvent(event);
+    resetOutboundProxyBypassSettings();
+    invalidateDesktopOutboundProxyCache();
+    return { ...outboundProxyBypassWire(), effective: 'immediate' as const };
+  });
+
   ipcMain.handle(MAKER_IPC_INVOKE.CODEX_RUNTIME_ROUTE_GET, async () => {
     return readCodexRuntimeRoute();
   });
@@ -11649,6 +11676,15 @@ function sessionRuntimeFallbackWire() {
     enabled: state.value.enabled,
     isCustomized: state.isCustomized,
     defaultEnabled: state.defaults.enabled,
+  };
+}
+
+function outboundProxyBypassWire() {
+  const state = readOutboundProxyBypassSettingsState();
+  return {
+    domains: state.value.domains,
+    isCustomized: state.isCustomized,
+    defaultDomains: state.defaults.domains,
   };
 }
 

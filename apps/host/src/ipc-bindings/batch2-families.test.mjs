@@ -28,6 +28,7 @@ import {
 } from '../../../desktop/src/main/maker-host/claude-session-background-activity.js';
 import { writeSessionContextWindowBudget, readSessionContextWindowBudget } from '../../../desktop/src/main/maker-host/session-context-budget-store.js';
 import { createSessionContextBudget } from '../../../desktop/src/main/maker-host/sessionContextBudgetCore.js';
+import { createOutboundProxyBypassSettingsFile } from '../../../desktop/src/main/maker-host/outboundProxyBypassSettingsCore.js';
 import { createSessionRuntimeFallbackSettingsFile } from '../../../desktop/src/main/maker-host/sessionRuntimeFallbackSettingsCore.js';
 import { createSilentEncryptedRetryStore } from '../../../desktop/src/main/maker-host/silentEncryptedRetryCore.js';
 import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
@@ -254,9 +255,18 @@ test('maker-compaction and maker-core-settings families persist cleanly and enfo
   assert.deepEqual(await h.invoke('maker:silent-encrypted-retry:get'), { enabled: false, isCustomized: true, defaultEnabled: true });
   assert.deepEqual(await h.invoke('maker:silent-encrypted-retry:reset'), { enabled: true, isCustomized: false, defaultEnabled: true, effective: 'immediate' });
 
+  assert.deepEqual(await h.invoke('maker:outbound-proxy-bypass:get'), { domains: '', isCustomized: false, defaultDomains: '' });
+  const bypassSet = await h.invoke('maker:outbound-proxy-bypass:set', 'ChatGPT.com\n*.openai.com, chatgpt.com');
+  assert.deepEqual(bypassSet, { domains: 'chatgpt.com, .openai.com', isCustomized: true, defaultDomains: '', effective: 'immediate' });
+  assert.deepEqual(await h.invoke('maker:outbound-proxy-bypass:get'), { domains: 'chatgpt.com, .openai.com', isCustomized: true, defaultDomains: '' });
+  await assert.rejects(h.invoke('maker:outbound-proxy-bypass:set', 123), { code: 'INVALID_PARAMS' });
+  await assert.rejects(h.invoke('maker:outbound-proxy-bypass:set', 'a'.repeat(4097)), { code: 'INVALID_PARAMS' });
+  assert.deepEqual(await h.invoke('maker:outbound-proxy-bypass:reset'), { domains: '', isCustomized: false, defaultDomains: '', effective: 'immediate' });
+
   h.setHeld(true);
   await assert.rejects(h.invoke('maker:compaction:set-pct', 70, owner), { code: 'PRECONDITION_FAILED' });
   await assert.rejects(h.invoke('maker:git-safety:set', 'off'), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(h.invoke('maker:outbound-proxy-bypass:set', 'chatgpt.com'), { code: 'PRECONDITION_FAILED' });
   await assert.rejects(h.invoke('maker:session-runtime-fallback:set', true), { code: 'PRECONDITION_FAILED' });
   await assert.rejects(h.invoke('maker:silent-encrypted-retry:set', false), { code: 'PRECONDITION_FAILED' });
   assert.equal(h.events.some(e => e.outcome === 'result_mismatch'), false);
@@ -383,9 +393,19 @@ test('split core-settings consumers immediately see set/reset writes (effective:
 
   const runtimeFallbackConsumer = createSessionRuntimeFallbackSettingsFile(() => h.profileDir);
   const runtimeRetryConsumer = createSilentEncryptedRetryStore({ getUserDataDir: () => h.profileDir });
+  const runtimeBypassConsumer = createOutboundProxyBypassSettingsFile(() => h.profileDir);
 
   assert.equal(runtimeFallbackConsumer.read().enabled, false);
   assert.equal(runtimeRetryConsumer.readSilentEncryptedRetrySettings().enabled, true);
+  assert.equal(runtimeBypassConsumer.read().domains, '');
+
+  await h.invoke('maker:outbound-proxy-bypass:set', 'chatgpt.com');
+  assert.equal(runtimeBypassConsumer.read().domains, 'chatgpt.com', 'split bypass consumer must immediately observe :set');
+  assert.equal(runtimeBypassConsumer.readState().isCustomized, true);
+
+  await h.invoke('maker:outbound-proxy-bypass:reset');
+  assert.equal(runtimeBypassConsumer.read().domains, '', 'split bypass consumer must immediately observe :reset');
+  assert.equal(runtimeBypassConsumer.readState().isCustomized, false);
 
   await h.invoke('maker:session-runtime-fallback:set', true);
   assert.equal(runtimeFallbackConsumer.read().enabled, true, 'split fallback consumer must immediately observe :set');

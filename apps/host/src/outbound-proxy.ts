@@ -4,6 +4,7 @@ import {
   createOutboundProxyResolver,
   type OutboundProxyResolverPorts,
 } from '../../desktop/src/main/maker-host/outboundProxyResolverCore.ts';
+import { createOutboundProxyBypassSettingsFile } from '../../desktop/src/main/maker-host/outboundProxyBypassSettingsCore.ts';
 import { explicitPorts } from './agent/explicit-ports.ts';
 import { createChromiumProxyHelper, type ChromiumProxyHelper, type ChromiumProxyHelperState } from './chromium-proxy.ts';
 import {
@@ -17,13 +18,17 @@ import { resolveHostDataDir } from './profile-path.mjs';
 let systemProxySession: SystemProxySession | null = null;
 let chromiumHelper: ChromiumProxyHelper | null = null;
 
+const hostOutboundProxyBypass = createOutboundProxyBypassSettingsFile(() => resolveHostDataDir());
+
 const hostOutboundProxyResolver = createOutboundProxyResolver(explicitPorts<OutboundProxyResolverPorts>({
   isAppReady: () => true,
   getProxySession: () => systemProxySession,
+  readBypassDomains: () => hostOutboundProxyBypass.read().domains,
 }));
 
 export const resolveHostOutboundProxy = hostOutboundProxyResolver.resolveDesktopOutboundProxy;
 export const getHostOutboundPathSnapshotFor = hostOutboundProxyResolver.getOutboundPathSnapshotFor;
+export const invalidateHostOutboundProxyCache = hostOutboundProxyResolver.invalidateOutboundProxyCache;
 
 export function useHostSystemProxySettings(readSettings: ReadSystemProxySettings | null, chromium: SystemProxySession | null = null): void {
   systemProxySession = readSettings ? createMacSystemProxySession(readSettings, chromium) : null;

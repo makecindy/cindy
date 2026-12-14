@@ -4,9 +4,14 @@ import {
   writeGitSafetyMode,
   type GitSafetyMode,
 } from '../../../desktop/src/main/maker-host/git-safety-settings-store.js';
+import {
+  createOutboundProxyBypassSettingsFile,
+  MAX_OUTBOUND_PROXY_BYPASS_DOMAINS_LENGTH,
+} from '../../../desktop/src/main/maker-host/outboundProxyBypassSettingsCore.js';
 import { createSessionRuntimeFallbackSettingsFile } from '../../../desktop/src/main/maker-host/sessionRuntimeFallbackSettingsCore.js';
 import { createSilentEncryptedRetryStore } from '../../../desktop/src/main/maker-host/silentEncryptedRetryCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { invalidateHostOutboundProxyCache } from '../outbound-proxy.js';
 import type { HostIpcBinding, HostIpcResultFields, ResultFields } from './index.js';
 
 export interface MakerCoreSettingsDeps {
@@ -32,6 +37,16 @@ interface ToggleWriteWire extends ToggleReadWire {
   effective: 'immediate';
 }
 
+interface OutboundProxyBypassReadWire {
+  domains: string;
+  isCustomized: boolean;
+  defaultDomains: string;
+}
+
+interface OutboundProxyBypassWriteWire extends OutboundProxyBypassReadWire {
+  effective: 'immediate';
+}
+
 const GIT_SAFETY_FIELDS = {
   autoInitProjectGit: 'required',
   autoSnapshotEnabled: 'required',
@@ -54,10 +69,26 @@ const TOGGLE_WRITE_FIELDS = {
   isCustomized: 'required',
 } as const satisfies ResultFields<ToggleWriteWire>;
 
+const OUTBOUND_PROXY_BYPASS_READ_FIELDS = {
+  defaultDomains: 'required',
+  domains: 'required',
+  isCustomized: 'required',
+} as const satisfies ResultFields<OutboundProxyBypassReadWire>;
+
+const OUTBOUND_PROXY_BYPASS_WRITE_FIELDS = {
+  defaultDomains: 'required',
+  domains: 'required',
+  effective: 'required',
+  isCustomized: 'required',
+} as const satisfies ResultFields<OutboundProxyBypassWriteWire>;
+
 export const MAKER_CORE_SETTINGS_RESULT_FIELDS = {
   'maker:git-safety:get': { result: GIT_SAFETY_FIELDS },
   'maker:git-safety:reset': { result: GIT_SAFETY_FIELDS },
   'maker:git-safety:set': { result: GIT_SAFETY_FIELDS },
+  'maker:outbound-proxy-bypass:get': { result: OUTBOUND_PROXY_BYPASS_READ_FIELDS },
+  'maker:outbound-proxy-bypass:reset': { result: OUTBOUND_PROXY_BYPASS_WRITE_FIELDS },
+  'maker:outbound-proxy-bypass:set': { result: OUTBOUND_PROXY_BYPASS_WRITE_FIELDS },
   'maker:session-runtime-fallback:get': { result: TOGGLE_READ_FIELDS },
   'maker:session-runtime-fallback:reset': { result: TOGGLE_WRITE_FIELDS },
   'maker:session-runtime-fallback:set': { result: TOGGLE_WRITE_FIELDS },
@@ -79,8 +110,18 @@ function gitSafetyWire(): GitSafetyWire {
 }
 
 export function makerCoreSettingsIpcBindings(deps: MakerCoreSettingsDeps): Record<string, HostIpcBinding> {
+  const outboundProxyBypassStore = createOutboundProxyBypassSettingsFile(deps.getUserDataDir);
   const fallbackStore = createSessionRuntimeFallbackSettingsFile(deps.getUserDataDir);
   const retryStore = createSilentEncryptedRetryStore({ getUserDataDir: deps.getUserDataDir });
+
+  const outboundProxyBypassWire = (): OutboundProxyBypassReadWire => {
+    const state = outboundProxyBypassStore.readState();
+    return {
+      domains: state.value.domains,
+      isCustomized: state.isCustomized,
+      defaultDomains: state.defaults.domains,
+    };
+  };
 
   const sessionRuntimeFallbackWire = (): ToggleReadWire => {
     const state = fallbackStore.readState();
@@ -112,6 +153,20 @@ export function makerCoreSettingsIpcBindings(deps: MakerCoreSettingsDeps): Recor
       }
       writeGitSafetyMode(mode);
       return gitSafetyWire();
+    },
+    'maker:outbound-proxy-bypass:get': () => outboundProxyBypassWire(),
+    'maker:outbound-proxy-bypass:reset': () => {
+      outboundProxyBypassStore.reset();
+      invalidateHostOutboundProxyCache();
+      return { ...outboundProxyBypassWire(), effective: 'immediate' as const };
+    },
+    'maker:outbound-proxy-bypass:set': ([domains]) => {
+      if (typeof domains !== 'string' || domains.length > MAX_OUTBOUND_PROXY_BYPASS_DOMAINS_LENGTH) {
+        throwIpcError('INVALID_PARAMS', 'outbound proxy bypass domains must be a valid string');
+      }
+      outboundProxyBypassStore.writePatch({ domains });
+      invalidateHostOutboundProxyCache();
+      return { ...outboundProxyBypassWire(), effective: 'immediate' as const };
     },
     'maker:session-runtime-fallback:get': () => sessionRuntimeFallbackWire(),
     'maker:session-runtime-fallback:reset': () => {

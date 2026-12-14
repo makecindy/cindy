@@ -12,6 +12,7 @@ import {
   formatHostHeader,
   hasProxyEnvConfig,
   isLoopbackHostname,
+  noProxyMatches,
   outboundProxyAgentKey,
   parseOutboundProxyUrl,
   redactProxyUrlForLog,
@@ -407,5 +408,23 @@ describe('TunnelingHttpsAgent', () => {
     cleanups.push(() => agent.destroy());
 
     await expect(requestViaAgent(agent, '127.0.0.1', 443)).rejects.toThrow(/outbound proxy http:\/\/127\.0\.0\.1:1 unreachable/);
+  });
+});
+
+describe('noProxyMatches', () => {
+  it.each([
+    ['chatgpt.com', 'chatgpt.com', 443, true],
+    ['chatgpt.com', 'api.chatgpt.com', 443, true],
+    ['.openai.com', 'openai.com', 443, true],
+    ['.openai.com', 'api.openai.com', 443, true],
+    ['chatgpt.com', 'notchatgpt.com', 443, false],
+    ['api.example.com:8443', 'api.example.com', 8443, true],
+    ['api.example.com:8443', 'api.example.com', 443, false],
+    ['[::1]:8080', '[::1]', 8080, true],
+    ['[::1]:8080', '[::1]', 443, false],
+    ['*', 'anything.example.test', 443, true],
+    ['', 'chatgpt.com', 443, false],
+  ])('matches %j against %s:%d -> %s', (noProxy, host, port, expected) => {
+    expect(noProxyMatches(noProxy, host, port)).toBe(expected);
   });
 });

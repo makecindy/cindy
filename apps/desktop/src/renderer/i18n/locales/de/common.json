@@ -5548,6 +5548,16 @@
       "toggleAria": "Modus für Datei-Wiederherstellungspunkte",
       "saveFailed": "Git-Sicherheitseinstellung konnte nicht gespeichert werden"
     },
+    "network": {
+      "proxyBypass": {
+        "section": "Netzwerk",
+        "title": "Proxy-Ausnahmedomains",
+        "description": "Umgeht den System-Proxy für passende Hosts (kommagetrennt, z. B. chatgpt.com, .openai.com). Gilt für neue Verbindungen, wenn keine Proxy-Umgebungsvariablen gesetzt sind.",
+        "placeholder": "chatgpt.com, .openai.com",
+        "save": "Speichern",
+        "saveFailed": "Proxy-Ausnahmedomains konnten nicht gespeichert werden"
+      }
+    },
     "feishuBot": {
       "title": "Feishu / Lark Bot",
       "description": "Verbinde dich über einen Feishu- oder Lark-Bot mit {{appName}}, um jederzeit und überall zu arbeiten.",

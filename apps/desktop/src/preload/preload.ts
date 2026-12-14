@@ -8454,6 +8454,25 @@ contextBridge.exposeInMainWorld('electronAPI', {
       defaultEnabled: boolean;
       effective: 'immediate';
     }> => ipcRenderer.invoke('maker:session-runtime-fallback:reset'),
+    outboundProxyBypassGet: (): Promise<{
+      domains: string;
+      isCustomized: boolean;
+      defaultDomains: string;
+    }> => ipcRenderer.invoke('maker:outbound-proxy-bypass:get'),
+    outboundProxyBypassSet: (
+      domains: string,
+    ): Promise<{
+      domains: string;
+      isCustomized: boolean;
+      defaultDomains: string;
+      effective: 'immediate';
+    }> => ipcRenderer.invoke('maker:outbound-proxy-bypass:set', domains),
+    outboundProxyBypassReset: (): Promise<{
+      domains: string;
+      isCustomized: boolean;
+      defaultDomains: string;
+      effective: 'immediate';
+    }> => ipcRenderer.invoke('maker:outbound-proxy-bypass:reset'),
 
     codexCompactionGet: (): Promise<{ enabled: boolean; isCustomized: boolean }> =>
       ipcRenderer.invoke('maker:codex-compaction:get'),

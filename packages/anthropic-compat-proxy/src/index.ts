@@ -35,6 +35,7 @@ export {
   createEnvOutboundProxyResolver,
   hasProxyEnvConfig,
   isLoopbackHostname,
+  noProxyMatches,
   parseOutboundProxyUrl,
   redactProxyUrlForLog,
   stripInheritedCliProxyBridgeEnv,

@@ -5547,6 +5547,16 @@
       "toggleAria": "File recovery point mode",
       "saveFailed": "Failed to save Git safety setting"
     },
+    "network": {
+      "proxyBypass": {
+        "section": "Network",
+        "title": "Proxy bypass domains",
+        "description": "Bypass the system proxy for matching hosts (comma-separated, e.g. chatgpt.com, .openai.com). Applies to new connections when proxy environment variables are unset.",
+        "placeholder": "chatgpt.com, .openai.com",
+        "save": "Save",
+        "saveFailed": "Failed to save proxy bypass domains"
+      }
+    },
     "feishuBot": {
       "title": "Feishu / Lark Bot",
       "description": "Connect to {{appName}} via a Feishu or Lark bot to work anywhere, anytime.",

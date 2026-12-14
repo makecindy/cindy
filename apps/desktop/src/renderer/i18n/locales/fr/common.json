@@ -5625,6 +5625,16 @@
       "toggleAria": "Mode des points de restauration des fichiers",
       "saveFailed": "Impossible d'enregistrer le paramètre de sécurité Git"
     },
+    "network": {
+      "proxyBypass": {
+        "section": "Réseau",
+        "title": "Domaines exclus du proxy",
+        "description": "Contourne le proxy système pour les hôtes correspondants (séparés par des virgules, par ex. chatgpt.com, .openai.com). S’applique aux nouvelles connexions lorsque les variables d’environnement de proxy ne sont pas définies.",
+        "placeholder": "chatgpt.com, .openai.com",
+        "save": "Enregistrer",
+        "saveFailed": "Impossible d’enregistrer les domaines exclus du proxy"
+      }
+    },
     "feishuBot": {
       "title": "Bot Feishu / Lark",
       "description": "Connectez-vous à {{appName}} via un bot Feishu ou Lark pour travailler où que vous soyez, à tout moment.",

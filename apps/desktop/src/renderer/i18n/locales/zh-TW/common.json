@@ -5486,6 +5486,16 @@
       "toggleAria": "檔案恢復點模式",
       "saveFailed": "儲存 Git 安全設定失敗"
     },
+    "network": {
+      "proxyBypass": {
+        "section": "網路",
+        "title": "Proxy 旁路網域",
+        "description": "對符合的網域跳過系統 Proxy 直連（以逗號分隔，如 chatgpt.com, .openai.com）。未設定 Proxy 環境變數時生效，立即套用於新連線。",
+        "placeholder": "chatgpt.com, .openai.com",
+        "save": "儲存",
+        "saveFailed": "儲存 Proxy 旁路網域失敗"
+      }
+    },
     "feishuBot": {
       "title": "飛書 / Lark 機器人",
       "description": "透過飛書或 Lark 機器人隨時隨地連線 {{appName}} 進行工作。",

@@ -195,7 +195,7 @@ export function hasProxyEnvConfig(env: NodeJS.ProcessEnv = process.env): boolean
   return firstProxyEnvValue(env, [...ENV_HTTPS_KEYS, ...ENV_HTTP_KEYS, ...ENV_ALL_KEYS], bridgeUrl) !== null;
 }
 
-function noProxyMatches(noProxy: string, hostname: string, port: number): boolean {
+export function noProxyMatches(noProxy: string, hostname: string, port: number): boolean {
   const host = stripIpv6Brackets(hostname.toLowerCase());
   for (const rawEntry of noProxy.split(',')) {
     const entry = rawEntry.trim().toLowerCase();

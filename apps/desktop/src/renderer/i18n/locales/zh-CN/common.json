@@ -5486,6 +5486,16 @@
       "toggleAria": "文件恢复点模式",
       "saveFailed": "保存 Git 安全设置失败"
     },
+    "network": {
+      "proxyBypass": {
+        "section": "网络",
+        "title": "Proxy 旁路域名",
+        "description": "对匹配的域名跳过系统 Proxy 直连（逗号分隔，如 chatgpt.com, .openai.com）。未设置 Proxy 环境变量时生效，立即应用于新连接。",
+        "placeholder": "chatgpt.com, .openai.com",
+        "save": "保存",
+        "saveFailed": "保存 Proxy 旁路域名失败"
+      }
+    },
     "feishuBot": {
       "title": "飞书 / Lark 机器人",
       "description": "通过飞书或 Lark 机器人随时随地连接 {{appName}} 进行工作。",
