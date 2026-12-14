@@ -5993,10 +5993,17 @@ describe('CreateWorkerPopover execution device', () => {
     expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('projectPath');
   });
 
-  it.each(['low', 'unavailable'])('uses the remote default on the chosen computer and requires a supported effort (%s)', async effort => {
+  it.each([
+    { efforts: ['low', 'high'], effortsUnknown: false, blocked: false },
+    { efforts: [], effortsUnknown: true, blocked: false },
+    { efforts: ['high'], effortsUnknown: true, blocked: false },
+    { efforts: ['high'], effortsUnknown: false, blocked: true },
+    { efforts: [], effortsUnknown: false, blocked: true },
+  ])('keeps the remote default unless its effort is known to be unsupported (%j)', async ({ efforts, effortsUnknown, blocked }) => {
     const remoteWorkerModel = { agent: 'codex', model: 'codex/remote', effort: 'low' };
     Object.assign(window.electronAPI.localDb.orcaWorkflows, { getCollaborationSettings: async () => ({ remoteWorkerModel }) });
-    mocks.modelsByAgent.codex = [model('gpt-5.5', ['low', 'high']), model('codex/remote', effort === 'low' ? ['low', 'high'] : ['high'])];
+    const remote = { id: remoteWorkerModel.model, efforts, effortsUnknown, defaultEffort: efforts.at(-1) ?? null };
+    mocks.modelsByAgent.codex = [model('gpt-5.5', ['low', 'high']), remote];
     mocks.capabilitiesByAgent.codex = { availableModels: mocks.modelsByAgent.codex };
     const onCreate = vi.fn();
     render(<CreateWorkerPopover open leadSessionId="local-lead" executionDevicesEnabled onClose={vi.fn()} onCreate={onCreate} />);
@@ -6005,7 +6012,7 @@ describe('CreateWorkerPopover execution device', () => {
     fireEvent.keyDown(picker, { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('option', { name: /Mac mini/ }));
     const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.createWorker.submit' });
-    if (effort === 'unavailable') {
+    if (blocked) {
       await screen.findByText('settings.collaboration.remoteWorkerModelUnavailable');
       expect(submit.disabled).toBe(true);
       fireEvent.click(screen.getByTestId('pick-codex-config'));
@@ -6014,7 +6021,7 @@ describe('CreateWorkerPopover execution device', () => {
     fireEvent.click(submit);
     await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
     expect(onCreate.mock.calls[0]![0]).toMatchObject({ executionDeviceId: 'mac-mini',
-      ...(effort === 'low' ? remoteWorkerModel : { model: 'gpt-5.5', effort: 'low' }) });
+      ...(blocked ? { model: 'gpt-5.5', effort: 'low' } : remoteWorkerModel) });
     fireEvent.keyDown(picker, { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('option', { name: 'orca.createWorker.thisComputer' }));
     await waitFor(() => expect(screen.getByTestId('model-selector').textContent).toContain('gpt-5.5'));

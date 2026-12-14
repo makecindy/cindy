@@ -989,7 +989,7 @@ function CreateWorkerPopoverForm({
       providerFastSupported(narrowProviderSource(providerSource, model), model),
   );
   const routeEffortMetaFor = useCallback(
-    (modelId: string): { efforts: readonly string[]; defaultEffort: string | null } | undefined => {
+    (modelId: string): { efforts: readonly string[]; defaultEffort: string | null; effortsUnknown?: boolean } | undefined => {
       const flat = activeModels.find((m) => m.id === modelId);
       const sourceId = narrowProviderSource(providerSource, modelId)
         ?? effectiveSourceIdForModel(routableProviders, null, modelId, agent);
@@ -1335,9 +1335,13 @@ function CreateWorkerPopoverForm({
   }, [activePluginEngine, modelGroupOrigin, open, pluginEngine, pluginEngineLoading, pluginEngineOrigin, prefsRestored]);
 
   const followsRemoteDefault = !!executionDeviceId && draft.restoredModelSelection && !draft.modelSelectionChosen;
-  const remoteEffortUnavailable = followsRemoteDefault && !modelCatalogLoading && (pluginEngine
-    ? !!pluginEngine.effort && !!activePluginEngine && activePluginEngine.effort !== pluginEngine.effort
-    : !!effort && !!currentModel && !(routeEffortMetaFor(model) ?? currentModel).efforts.includes(effort));
+  const checkRemoteEffort = followsRemoteDefault && !modelCatalogLoading;
+  const remoteEffortMeta = checkRemoteEffort && !pluginEngine && currentModel && effort
+    ? routeEffortMetaFor(model) ?? currentModel : undefined;
+  const remoteEffortUnknown = remoteEffortMeta?.effortsUnknown === true;
+  const remoteEffortUnavailable = pluginEngine
+    ? checkRemoteEffort && !!pluginEngine.effort && !!activePluginEngine && activePluginEngine.effort !== pluginEngine.effort
+    : !!remoteEffortMeta && !remoteEffortUnknown && !remoteEffortMeta.efforts.includes(effort);
   const rememberedSourceUnavailable = restoredModelSelectionRef.current
     && !pluginEngine && !customModelGroup
     && providerSource !== null && narrowProviderSource(providerSource, model) !== providerSource;
@@ -1354,7 +1358,7 @@ function CreateWorkerPopoverForm({
     }
     const effortMeta = routeEffortMetaFor(selected.id) ?? selected;
     const metaEfforts: readonly string[] = effortMeta.efforts;
-    if (metaEfforts.length > 0 && !metaEfforts.includes(effort)) {
+    if (!remoteEffortUnknown && metaEfforts.length > 0 && !metaEfforts.includes(effort)) {
       patchDraft({ effort: effortMeta.defaultEffort ?? metaEfforts[metaEfforts.length - 1] });
     }
     if (providerSource !== null) {
@@ -1374,6 +1378,7 @@ function CreateWorkerPopoverForm({
     prefsRestored,
     rememberedSourceUnavailable,
     remoteEffortUnavailable,
+    remoteEffortUnknown,
     providerSource,
     routeEffortMetaFor,
   ]);
@@ -2029,11 +2034,9 @@ function CreateWorkerPopoverForm({
         : submittedTask;
     const submitEffortMeta = activePluginEngine ? undefined : routeEffortMetaFor(model) ?? currentModel;
     const submitEfforts: readonly string[] = submitEffortMeta?.efforts ?? [];
-    const submitEffort = submitEfforts.length === 0
-      ? undefined
-      : submitEfforts.includes(effort)
-        ? effort
-        : (submitEffortMeta?.defaultEffort ?? undefined);
+    const submitEffort = remoteEffortUnknown || submitEfforts.includes(effort)
+      ? effort
+      : submitEfforts.length ? submitEffortMeta?.defaultEffort ?? undefined : undefined;
     return buildWorkerRequest(draft, {
       role: activeRole,
       botId: selectedCompanion?.id,
