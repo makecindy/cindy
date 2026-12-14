@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
   usage: vi.fn(),
   read: vi.fn(),
   routedAccount: null as string | null,
+  routeAllowed: true,
   readBlockReasonSpy: vi.fn(),
   acquireSpy: vi.fn(),
 }));
@@ -86,7 +87,7 @@ vi.mock('../nativeCli.js', () => ({
 vi.mock('../legacyAccountAccess.js', () => ({
   legacyCodexAccountCanRun: () => true,
   openAiRouteAllowsModel: () => true,
-  subscriptionRouteAllowsModel: () => true,
+  subscriptionRouteAllowsModel: () => h.routeAllowed,
   setLegacyCodexAccountPaused: vi.fn(),
 }));
 
@@ -229,6 +230,7 @@ beforeEach(() => {
   h.cooling = {};
   h.storedUsage.clear();
   h.routedAccount = null;
+  h.routeAllowed = true;
   h.read.mockReset().mockImplementation(async (_provider: string, dir: string) => ({
     authenticated: true,
     identity: `${dir.split('/').pop()}@example.test`,
@@ -236,6 +238,51 @@ beforeEach(() => {
   h.usage.mockReset().mockResolvedValue({});
   h.readBlockReasonSpy.mockReset();
   h.acquireSpy.mockReset();
+});
+
+describe('orphaned local Codex failover', () => {
+  const row = { status: 'active', agentKind: 'codex', providerId: 'openai', model: 'gpt-6', sdkSessionId: 'legacy' };
+  it.each(['removed', 'paused', 'unbound'] as const)('previews a single replacement for %s history without rebinding it', async source => {
+    h.pools.anthropic = undefined;
+    h.pools.openai!.accounts = [account('second')];
+    if (source === 'paused') h.pools.openai!.accounts.push({ ...account('default'), paused: true });
+    if (source !== 'unbound') h.bindings.set('native:legacy', { providerId: 'openai', accountId: 'default' });
+    const before = new Map(h.bindings);
+    const resolve = vi.fn(async () => '/existing-cindy/codex-home');
+    expect(await readSubscriptionAccountSwitch('s', async () => row, undefined, resolve)).toBe('local#openai:default');
+    expect(resolve).toHaveBeenCalledTimes(source === 'unbound' ? 1 : 0);
+    expect(h.acquireSpy).toHaveBeenCalledWith('openai', 'gpt-6', [], false,
+      expect.objectContaining({ exclude: new Set(['default']), dryRun: true, agent: 'codex' }));
+    expect(h.bindings).toEqual(before);
+  });
+  it('declines a disabled model before probing a replacement', async () => {
+    h.routeAllowed = false;
+    h.pools.openai!.accounts = [account('second')];
+    expect(await readSubscriptionAccountSwitch('s', async () => row, undefined,
+      async () => '/existing-cindy/codex-home', true)).toBeNull();
+    expect(h.acquireSpy).not.toHaveBeenCalled();
+  });
+  it.each(['same', 'private', 'paused-target', 'owner', 'route', 'routed', 'disconnected', 'ssh', 'rebound', 'conflict', 'signed-out'] as const)(
+    'declines a legacy switch for %s', async state => {
+      h.pools.anthropic = undefined;
+      h.pools.openai!.accounts = [{ ...account('second'), paused: state === 'paused-target' }];
+      if (state === 'conflict') {
+        h.bindings.set('task:s', { providerId: 'openai', accountId: 'default' });
+        h.bindings.set('native:legacy', { providerId: 'openai', accountId: 'second' });
+      }
+      if (state === 'signed-out') h.read.mockResolvedValue({ authenticated: false });
+      if (state === 'same') h.bindings.set('task:s', { providerId: 'openai', accountId: 'second' });
+      if (state === 'routed') h.routedAccount = 'second';
+      if (state === 'disconnected') h.pools.openai!.disconnected = true;
+      const current = { ...row, remoteHostId: state === 'ssh' ? 'server' : null };
+      const resolve = async () => {
+        if (state === 'owner') h.owner += '-changed';
+        if (state === 'route') current.model = 'other';
+        if (state === 'rebound') h.bindings.set('task:s', { providerId: 'openai', accountId: 'second' });
+        return state === 'private' ? '/unknown' : '/existing-cindy/codex-home';
+      };
+      expect(await readSubscriptionAccountSwitch('s', async () => current, undefined, resolve)).toBeNull();
+    });
 });
 
 describe('subscription account failover agent kind propagation', () => {

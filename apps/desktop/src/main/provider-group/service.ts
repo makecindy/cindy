@@ -196,7 +196,7 @@ export interface ProviderGroupServiceDeps {
     info: AutoResumeInfo,
     localMixedAccountSwitch?: boolean,
   ): Promise<'resumed' | 'superseded' | 'no-progress'>;
-  readAccountSwitch?(sessionId: string): Promise<string | null>;
+  readAccountSwitch?(sessionId: string, orphanOnly?: boolean): Promise<string | null>;
   commitExternalAutomaticRecovery?(sessionId: string): void;
   releaseExternalAutomaticRecovery?(sessionId: string): void;
   isLocalAccountPoolTurn?(sessionId: string): boolean;
@@ -591,9 +591,10 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     accountSwitches.delete(sessionId);
   }
 
-  async function readAccountSwitch(sessionId: string): Promise<string | null> {
+  async function readAccountSwitch(sessionId: string, orphanOnly = false): Promise<string | null> {
     if (!deps.readAccountSwitch) return null;
-    const token = await withTimeout(deps.readAccountSwitch(sessionId).catch(() => null), PROVIDER_GROUP_ADOPT_TIMEOUT_MS);
+    const probe = orphanOnly ? deps.readAccountSwitch(sessionId, true) : deps.readAccountSwitch(sessionId);
+    const token = await withTimeout(probe.catch(() => null), PROVIDER_GROUP_ADOPT_TIMEOUT_MS);
     if (!token) return null;
     const now = deps.now();
     for (const [id, round] of accountSwitches) {
@@ -1230,18 +1231,22 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     if (localAccountOnlyBinding || (!existingBinding && !(await adoptOnFailure(sessionId, token, lease, signals.reason)))) {
       const accountFailure = cause === 'usage-limit' || cause === 'auth' || cause === 'overload';
       const paired = accountFailure && !localMultiAccountTurn && deps.readAccountSwitch && await deps.readSessionRow(sessionId);
-      if (accountFailure && (localMultiAccountTurn
+      const orphanCandidate = cause === 'usage-limit' && paired && !paired.remoteHostId && !paired.agentDeviceId
+        && paired.providerId === 'openai' && paired.agentKind === 'codex' && !!paired.sdkSessionId;
+      if (accountFailure && (localMultiAccountTurn || orphanCandidate
         || (paired && !paired.remoteHostId && paired.agentDeviceId && !isProviderShareAgentDeviceId(paired.agentDeviceId)))) {
         if (localConfig && !localConfig.autoSwitch) return false;
         if (!lease || !(await deps.isFailoverEligible(sessionId, { kind: 'failure', token, lease, reason: signals.reason })))
           return false;
+        const orphanSwitch = orphanCandidate ? await readAccountSwitch(sessionId, true) : null;
+        if (orphanCandidate && !orphanSwitch) return false;
         let declined = false;
         await withSwitchRun(sessionId, signals, token, lease, run, hooks, async (isCurrent, handBack, checked) => {
           if (migratedAccountBinding && existingBinding) {
             await releaseDeletedGroup(sessionId, groupOf(localSource, existingBinding.providerId));
             if (!isCurrent()) return;
           }
-          const accountSwitch = await readAccountSwitch(sessionId);
+          const accountSwitch = orphanSwitch ?? await readAccountSwitch(sessionId);
           if (!isCurrent()) return;
           if (!accountSwitch) {
             if (cause === 'overload') {

@@ -2450,6 +2450,17 @@ describe('supplier process restart', () => {
 });
 
 describe('local multi-account pool failover', () => {
+  it.each([true, false])('checks unbound local Codex usage limits for an orphaned account (replacement: %s)', async available => {
+    const h = harness({ row: { providerId: 'openai', agentKind: 'codex', model: 'gpt-6', sdkSessionId: 'old' } });
+    const readAccountSwitch = vi.fn(async () => available ? 'local#openai:default' : null);
+    const service = createProviderGroupService({ ...h.deps, readAccountSwitch });
+    const signals = { codexErrorInfo: 'usageLimitExceeded' };
+    await service.onTurnError('s1', signals, 7);
+    expect(readAccountSwitch).toHaveBeenCalledExactlyOnceWith('s1', true);
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(available ? 1 : 0);
+    expect(h.deps.fallback).toHaveBeenCalledTimes(available ? 0 : 1);
+  });
+
   it.each([
     ['mixed', { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' }],
     ['pure-subscription', { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' }],
