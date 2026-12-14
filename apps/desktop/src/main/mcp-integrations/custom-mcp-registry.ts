@@ -45,10 +45,6 @@ function customMcpRegistryEpoch(): number {
   return registryEpoch;
 }
 
-/**
- * 注册一个 agent 的 mcpProviders 数组,后续 refresh 会原地更新它。
- * 传入的必须是 agent 实例实际持有的那个数组引用(不能是 spread 拷贝)。
- */
 function registerCustomMcpArrays(...arrays: McpProvider[][]): void {
   for (const arr of arrays) {
     if (!registeredArrays.includes(arr)) {
