@@ -4,6 +4,10 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { fastModeToStorage } from '@cindy/maker-shared';
+import { createBotLanePermissionRules } from '@cindy/maker-shared/botGroupChat';
+import { createScheduledBaselineParser, SCHEDULED_BASELINE_PERMISSION_MODES } from '../../../../shared/scheduledModelBaseline.js';
+import { isPluginEngineProviderIdShape } from '../../../../shared/subscriptionAccounts.js';
+import { createBotPermissionTransactions } from '../../worker/opHandlers/botPermissionTx.js';
 import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
 import {
@@ -73,6 +77,10 @@ import { WorkerThreadTransport } from '../WorkerThreadTransport.js';
 const cachedAfterModuleImport = inlineDbWorkerCode.isInlineDbWorkerCodeCached();
 
 const EMBEDDED_FUNCTIONS: ReadonlyArray<[string, (...args: never[]) => unknown]> = [
+  ['createBotLanePermissionRules', createBotLanePermissionRules],
+  ['createScheduledBaselineParser', createScheduledBaselineParser],
+  ['isPluginEngineProviderIdShape', isPluginEngineProviderIdShape],
+  ['createBotPermissionTransactions', createBotPermissionTransactions],
   ['readSqliteMemoryLimits', readSqliteMemoryLimits],
   ['pendingAcpRebuild', pendingAcpRebuild],
   ['applyManualAcpRebuild', applyManualAcpRebuild],
@@ -119,6 +127,7 @@ const EMBEDDED_FUNCTIONS: ReadonlyArray<[string, (...args: never[]) => unknown]>
 ];
 
 const EMBEDDED_JSON_CONSTANTS: ReadonlyArray<[string, unknown]> = [
+  ['SCHEDULED_BASELINE_PERMISSION_MODES', SCHEDULED_BASELINE_PERMISSION_MODES],
   ['REVIEW_SOURCE_LEASE_CLIENT_ID', REVIEW_SOURCE_LEASE_CLIENT_ID],
   ['CLOSE_SHARED_TASKS_FOR_SESSION_SQL', CLOSE_SHARED_TASKS_FOR_SESSION_SQL],
   ['PROJECT_ARCHIVE_GUARD_SQL', PROJECT_ARCHIVE_GUARD_SQL],
@@ -332,8 +341,8 @@ describe('inlineDbWorkerCode lazy loading', () => {
   });
 
   it('produces identical cached worker source with all embedded handlers and valid syntax', () => {
-    expect(EMBEDDED_FUNCTIONS).toHaveLength(43);
-    expect(EMBEDDED_JSON_CONSTANTS).toHaveLength(10);
+    expect(EMBEDDED_FUNCTIONS).toHaveLength(47);
+    expect(EMBEDDED_JSON_CONSTANTS).toHaveLength(11);
 
     const code = inlineDbWorkerCode.getInlineDbWorkerCode();
     const cached = inlineDbWorkerCode.getInlineDbWorkerCode();

@@ -23,6 +23,10 @@ import { writeVideoSettlement, updateVideoSettlementTurn, videoSettlementFromRow
 import { planGatewayVideoSettlementWrite } from '../../usage/gatewayVideoSettlementRecord.js';
 import { writeModelUsage } from '../worker/opHandlers/modelUsageTx.js';
 import { recordPiUsage } from '../worker/opHandlers/piUsageTx.js';
+import { createBotLanePermissionRules } from '@cindy/maker-shared/botGroupChat';
+import { createScheduledBaselineParser, SCHEDULED_BASELINE_PERMISSION_MODES } from '../../../shared/scheduledModelBaseline.js';
+import { isPluginEngineProviderIdShape } from '../../../shared/subscriptionAccounts.js';
+import { createBotPermissionTransactions } from '../worker/opHandlers/botPermissionTx.js';
 import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
 import { batchAutoReviewProjection, readAutoReviewProjection } from '../autoReviewProjection.js';
 import { registerPluginPage, updatePluginPage } from '../worker/opHandlers/pluginPageRegistration.js';
@@ -43,6 +47,15 @@ function buildInlineDbWorkerCode(): string {
   return `
 const readSqliteMemoryLimits = ${readSqliteMemoryLimits.toString()};
 const __name = (fn, name) => Object.defineProperty(fn, "name", { configurable: true, value: name });
+const createBotLanePermissionRules = ${createBotLanePermissionRules.toString()};
+const createScheduledBaselineParser = ${createScheduledBaselineParser.toString()};
+const isPluginEngineProviderIdShape = ${isPluginEngineProviderIdShape.toString()};
+const createBotPermissionTransactions = ${createBotPermissionTransactions.toString()};
+const SCHEDULED_BASELINE_PERMISSION_MODES = ${JSON.stringify(SCHEDULED_BASELINE_PERMISSION_MODES)};
+const { parseScheduledModelBaseline } = createScheduledBaselineParser(isPluginEngineProviderIdShape, SCHEDULED_BASELINE_PERMISSION_MODES);
+const { botsReconcileLanePermission } = createBotPermissionTransactions({
+  asRecord, expectString, ...createBotLanePermissionRules(), parseScheduledModelBaseline,
+});
 const pendingAcpRebuild = ${pendingAcpRebuild.toString()};
 const applyManualAcpRebuild = ${applyManualAcpRebuild.toString()};
 const updateOrcaIdentity = ${updateOrcaIdentity.toString()};
@@ -579,6 +592,7 @@ function dispatchTransaction(readyDb, payload, admitted) {
       return recentWorkdirsRemoveWindowsIdentity(readyDb, request.args);
     case 'pluginUsage.execute': return runPluginUsageTransaction(readyDb, request.args);
     case 'sessionImport.execute': return runSessionImportTransaction(readyDb, request.args);
+    case 'bots.reconcileLanePermission': return botsReconcileLanePermission(readyDb, request.args);
     case 'taskTags.execute': return runTaskTagsTransaction(readyDb, request.args);
     case 'projectAliases.replaceIdentity':
       return projectAliasesReplaceIdentity(readyDb, request.args);
