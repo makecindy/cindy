@@ -21,7 +21,8 @@ import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { botGroupThreadDraftKey } from '../botGroupAttachments';
 import { discardDraft, getAllDraftAttachmentUrls, getDraft, saveDraft } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
-import { BotGroupTopicCardFooter, flashThreadTarget } from '../BotGroupThreadViews';
+import { locateGroupMessage } from '../groupMessageLocate';
+import { BotGroupTopicCardFooter } from '../BotGroupThreadViews';
 import { chatErrorKey } from '../chatError';
 import type { BotGroupDetail, BotGroupMessageView, BotGroupThreadSummary, ChatMaskState } from '../../../../shared/botGroupChat';
 import { shareSelectionStore } from '@/components/chat/shareSelectionStore';
@@ -695,6 +696,7 @@ describe('chat interaction controls', () => {
     expect(screen.getByTestId('group-attention-hint')).toBeTruthy();
     fireEvent.click(screen.getByTestId('bot-group-mentions-button'));
     expect(openList).toHaveBeenCalledOnce();
+    expect(document.activeElement).not.toBe(document.querySelector('[data-mention-message="main"]'));
     expect(screen.getByText('Please confirm')).toBeTruthy();
     const reply = screen.getByText('Waiting for the owner');
     const toggle = screen.getByRole('button', { name: 'bots.groupChat.mask.catchup.answered' });
@@ -718,6 +720,33 @@ describe('chat interaction controls', () => {
     expect(screen.getByTestId('bot-group-mentions-unread-dot')).toBeTruthy();
     reopened.rerender(<Tooltip.Provider><Inbox entries={[]} /></Tooltip.Provider>);
     expect(screen.queryByTestId('bot-group-mentions-unread-dot')).toBeNull();
+  });
+
+  it('renders long markdown mentions as clamped plain-text previews without auto-focusing the first row', () => {
+    const longMarkdown = [
+      '已完成「跨设备管理伙伴」补全（未修改 `cindy-server`）：',
+      '- **PR**: https://github.com/makecindy/cindy/pull/19355',
+      '---',
+      '### 4 项实现摘要',
+      '1. **支持建群** - [BotSessionContentHeader.tsx](file:///workspace/apps/desktop/src/renderer/features/bots/BotSessionContentHeader.tsx)',
+    ].join('\n');
+    render(
+      <GroupMentionHistoryButton
+        mentions={[{ messageId: 'long-md', threadRootId: 'root', authorName: 'Cindy', text: longMarkdown }]}
+        onOpen={vi.fn()}
+        onLocate={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('bot-group-mentions-button'));
+    const rowButton = document.querySelector<HTMLButtonElement>('[data-mention-message="long-md"]');
+    expect(rowButton).toBeTruthy();
+    expect(document.activeElement).not.toBe(rowButton);
+    expect(rowButton?.textContent).toContain('已完成「跨设备管理伙伴」补全（未修改 cindy-server）：');
+    expect(rowButton?.textContent).toContain('BotSessionContentHeader.tsx');
+    expect(rowButton?.textContent).not.toContain('**PR**');
+    expect(rowButton?.textContent).not.toContain('file:///');
+    const previewSpan = rowButton?.querySelector('span');
+    expect(previewSpan?.className).toContain('line-clamp-2');
   });
 
   it('keeps the mention hint persistent in topic mode until explicitly dismissed and renders mention/unread badges on topic cards', () => {
@@ -1176,10 +1205,19 @@ describe('chat interaction controls', () => {
 
   it.each([[true, 'auto'], [false, 'smooth']] as const)('jumps to a shared reply without smooth scrolling when reduced motion is %s', (reduced, behavior) => {
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: reduced && query === '(prefers-reduced-motion: reduce)' }));
+    const scroller = document.createElement('div');
+    const row = document.createElement('div');
+    row.dataset.botGroupMessageId = 'reply';
+    const overlay = document.createElement('div');
+    overlay.dataset.groupLocateHighlight = '';
+    overlay.hidden = true;
     const target = document.createElement('article');
     target.scrollIntoView = vi.fn();
-    flashThreadTarget(target);
+    row.append(overlay, target);
+    scroller.append(row);
+    locateGroupMessage(scroller, target, { align: 'center' });
     expect(target.scrollIntoView).toHaveBeenCalledWith({ block: 'center', behavior });
+    expect(overlay.hidden).toBe(false);
   });
 
   it('keeps looking for a shared reply when group pushes overtake its older-page reads', async () => {
@@ -1205,7 +1243,7 @@ describe('chat interaction controls', () => {
     }
     olderReads.at(-1)!({ ok: true, root: message, replies: [target], hasMore: false });
     expect(await screen.findByText('Target reply')).toBeTruthy();
-    await waitFor(() => expect(screen.getByText('Target reply').closest('article')?.className).toContain('ring-2'));
+    await waitFor(() => expect(screen.getByText('Target reply').closest('[data-bot-group-message-id]')?.querySelector('[data-group-locate-highlight]:not([hidden])')).not.toBeNull());
   });
 
   it('keeps only the last reaction picker when activating three message triggers', () => {
