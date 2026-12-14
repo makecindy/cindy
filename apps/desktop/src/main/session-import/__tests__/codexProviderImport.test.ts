@@ -71,6 +71,7 @@ function writeRollout(
     historyBase?: { thread_id: string; end_ordinal_exclusive: number; end_byte_offset: number };
     subdir?: string;
     filename?: string;
+    extraMessages?: string[];
   } = {},
 ): { file: string; content: string } {
   const dir = path.join(baseHome, opts.subdir ?? path.join('sessions', '2026', '12', '01'));
@@ -101,6 +102,12 @@ function writeRollout(
       type: 'response_item',
       payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello from custom codex' }] },
     },
+    ...(opts.extraMessages ?? []).map((text, index) => ({
+      timestamp: `2026-12-01T00:00:0${index + 2}.000Z`,
+      ...(opts.paginated ? { ordinal: ordinal + index + 2 } : {}),
+      type: 'response_item',
+      payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
+    })),
   ];
   const content = lines.map((l) => JSON.stringify(l)).join('\n') + '\n';
   fs.writeFileSync(file, content);
@@ -591,6 +598,56 @@ describe('codexAdapter custom provider import & verification', () => {
       expect(row.model_provider).toBe('cindy_openai');
     } finally {
       check2.close();
+    }
+  });
+
+  it('prefers the managed .jsonl.zst archive over an older external rollout so managed-only turns are preserved on retag', async () => {
+    const desktopDbPath = path.join(desktopCodexHome, 'state_5.sqlite');
+    createCodexStateSchema(desktopDbPath);
+
+    const { file: olderExternalFile, content: olderExternalOriginal } = writeRollout(externalHome, THREAD_A, {
+      modelProvider: 'custom',
+    });
+    const { file: managedPlainTmp, content: managedNewerContent } = writeRollout(desktopCodexHome, THREAD_A, {
+      modelProvider: 'custom',
+      subdir: 'sessions',
+      extraMessages: ['managed-only follow-up turn'],
+    });
+    const managedZst = `${managedPlainTmp}.zst`;
+    fs.writeFileSync(managedZst, zstdCompressSync(Buffer.from(managedNewerContent, 'utf8')));
+    fs.rmSync(managedPlainTmp);
+
+    const db = new Database(desktopDbPath);
+    db.prepare('INSERT INTO threads (id, rollout_path, model_provider, cwd, title) VALUES (?, ?, ?, ?, ?)')
+      .run(THREAD_A, managedZst, 'custom', path.join(rootDir, 'project'), 'Managed compressed with newer turns');
+    db.close();
+
+    const strictJsonlPathFor = (file: string): string => {
+      if (file.endsWith('.zst') || file.endsWith('.zstd')) throw new Error('zst path rejected by host pathFor');
+      return file;
+    };
+    const session = makeSourceSession(THREAD_A, olderExternalFile, null);
+    const verified = await runWithRuntime(async () => {
+      const m = await codexAdapter.materialize!(session, { ...readCtx(), pathFor: strictJsonlPathFor });
+      return codexAdapter.verify!(m, session);
+    });
+    expect(verified).toEqual({ ok: true });
+    expect(fs.readFileSync(olderExternalFile, 'utf8')).toBe(olderExternalOriginal);
+
+    const check = new Database(desktopDbPath, { readonly: true });
+    try {
+      const row = check.prepare('SELECT rollout_path, model_provider FROM threads WHERE id = ?')
+        .get(THREAD_A) as { rollout_path: string; model_provider: string };
+      expect(row.model_provider).toBe('cindy_openai');
+      expect(row.rollout_path.endsWith('.jsonl')).toBe(true);
+      const writtenLines = fs.readFileSync(row.rollout_path, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+      expect(writtenLines[0].payload.model_provider).toBe('cindy_openai');
+      const userTexts = writtenLines
+        .filter((line) => line.type === 'response_item' && line.payload?.role === 'user')
+        .map((line) => line.payload.content?.[0]?.text);
+      expect(userTexts).toEqual(['hello from custom codex', 'managed-only follow-up turn']);
+    } finally {
+      check.close();
     }
   });
 });

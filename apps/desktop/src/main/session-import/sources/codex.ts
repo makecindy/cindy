@@ -637,12 +637,12 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
   const existingRollout = existing ? str(existing.rollout_path) : '';
   const modelProvider = await runtime.modelProvider(ctx.route?.providerId ?? null, ctx.route?.model ?? loc.model ?? '');
   ctx.assertCurrent?.();
-  let compressedFallbackSource: string | null = null;
+  let managedCompressedSource: string | null = null;
   if (existingRollout && isOwnedManagedRollout(desktopHome, existingRollout)) {
     if (isZstdPath(existingRollout)) {
       const existingHeader = parseJsonLine((await readFirstLine(existingRollout)) ?? '');
       if (shouldRewriteCodexHeader(existingHeader, modelProvider)) {
-        compressedFallbackSource = existingRollout;
+        managedCompressedSource = existingRollout;
       } else {
         ctx.assertCurrent?.();
         retagDesktopStateDbs(desktopHome, foundDb, resolvePath, loc.threadId, modelProvider);
@@ -664,7 +664,7 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
       return { sdkSessionId: loc.threadId, model: loc.model || undefined, tokensUsed: loc.tokensUsed };
     }
   }
-  const sourceFile = fs.existsSync(loc.file) ? loc.file : compressedFallbackSource ?? loc.file;
+  const sourceFile = managedCompressedSource ?? loc.file;
   const header = parseJsonLine((await readFirstLine(sourceFile)) ?? '');
   const rewriteHeader = shouldRewriteCodexHeader(header, modelProvider);
   const stateRows = await dumpCodexThreadStateRows(loc.threadId, { sqliteHome: loc.home, rolloutPath: sourceFile });
