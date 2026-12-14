@@ -61,6 +61,7 @@ function SessionProjectMoveSheet({ session, preferredDeviceId, owner, onClosed }
   const active = useRef(true);
   const lock = useRef(false);
   const readGeneration = useRef(0);
+  const loadedFolder = useRef<string | null>(null);
   const current = useCallback(() => active.current && isMobileAuthOwnerCurrent(owner), [owner]);
   const assertCurrent = useCallback(() => {
     if (!current()) throw new Error('PROJECT_MOVE_CLOSED');
@@ -105,7 +106,12 @@ function SessionProjectMoveSheet({ session, preferredDeviceId, owner, onClosed }
   const browse = async (path: string, fallbackToHome = false) => {
     if (!devices || lock.current || !current()) return;
     const request = ++readGeneration.current;
+    loadedFolder.current = null;
     const currentRead = () => current() && request === readGeneration.current;
+    const showDirectory = (result: RemoteDirectoryListResult) => {
+      loadedFolder.current = result.resolvedPath;
+      setDirectory(result);
+    };
     const assertCurrentRead = () => {
       if (!currentRead()) throw new Error('PROJECT_MOVE_CLOSED');
     };
@@ -123,7 +129,7 @@ function SessionProjectMoveSheet({ session, preferredDeviceId, owner, onClosed }
         result = await readDirectory('~');
       }
       if (!currentRead()) return;
-      setDirectory(result);
+      showDirectory(result);
       setLoading(false);
       for (let attempt = 0; shouldRetryRemoteBrowseDrives(result.drivesPending, attempt); attempt += 1) {
         if (!currentRead()) return;
@@ -132,7 +138,7 @@ function SessionProjectMoveSheet({ session, preferredDeviceId, owner, onClosed }
             [{ path: result.resolvedPath }], { preSend: assertCurrentRead });
         } catch { return; }
         if (!currentRead()) return;
-        setDirectory(result);
+        showDirectory(result);
       }
     } catch (err) {
       if (current() && request === readGeneration.current) setError(failureText(err));
@@ -189,9 +195,13 @@ function SessionProjectMoveSheet({ session, preferredDeviceId, owner, onClosed }
     drives={normalizeRemoteDirectoryDrives(directory?.drives)} loading={loading || busy} error={error} actionError={actionError} showHidden={showHidden}
     onClose={close} onClosed={onClosed} onBack={() => {
       if (lock.current) return;
+      loadedFolder.current = null;
       readGeneration.current++; setLoading(false); setError(null); setActionError(null); setPage('workspace');
     }} onDevice={() => undefined} onDialogue={() => void choose(null)} onProject={path => void choose(path)}
     onBrowse={() => void browse(session.workspaceKind === 'project' ? session.workingDir || '~' : '~', true)} onEnter={path => void browse(path)}
-    onChoose={path => void choose(path)} onShowHidden={setShowHidden}
+    onChoose={path => {
+      // Native button presses may still belong to the previous directory render.
+      if (loadedFolder.current === path) void choose(path);
+    }} onShowHidden={setShowHidden}
   />;
 }
