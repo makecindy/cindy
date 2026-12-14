@@ -268,9 +268,9 @@ function BotGroupMessageText({ content, mentionLabels, members, mentions, server
   );
 }
 
-export function BotGroupNameTag({ children, title }: { children: ReactNode; title?: string }) {
+export function BotGroupNameTag({ children, title, 'data-testid': testId }: { children: ReactNode; title?: string; 'data-testid'?: string }) {
   return (
-    <Badge title={title} className="max-w-[12rem] truncate">
+    <Badge title={title} data-testid={testId} className="max-w-[12rem] truncate">
       {children}
     </Badge>
   );
@@ -914,6 +914,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
           {resolvedAuthorName}
         </span>
       )}
+      {topicCard && self ? <BotGroupNameTag data-testid="bot-group-topic-self-tag">{t('bots.groupChat.mask.catchup.me')}</BotGroupNameTag> : null}
       {props.external ? <BotGroupExternalBadge /> : null}
       {props.department ? <BotGroupNameTag title={props.departmentPath ?? props.department}>{props.department}</BotGroupNameTag> : null}
       {isPlanCard ? <BotGroupOrganizerTag /> : null}
