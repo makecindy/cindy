@@ -32,6 +32,47 @@ describe('userPromptStore legacy migration', () => {
     expect(localStorage.getItem('userPrompt.value')).toBeNull();
   });
 
+  it('does not import a legacy prompt that could not be claimed', async () => {
+    localStorage.setItem('userPrompt.value', 'legacy prompt');
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota full'); });
+    try {
+      setDataOwnerGeneration('owner-a');
+      setUserPromptOwner('owner-a');
+      await expect(ensureUserPromptReady()).rejects.toThrow('quota full');
+      expect(window.electronAPI.personalization.migrate).not.toHaveBeenCalled();
+      expect(localStorage.getItem('userPrompt.value')).toBe('legacy prompt');
+    } finally {
+      setItem.mockRestore();
+    }
+  });
+
+  it('lets a single account claim the legacy prompt after storage recovers', async () => {
+    localStorage.setItem('userPrompt.value', 'legacy prompt');
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota full'); });
+    try {
+      setDataOwnerGeneration('owner-a');
+      setUserPromptOwner('owner-a');
+      await expect(ensureUserPromptReady()).rejects.toThrow('quota full');
+      setDataOwnerGeneration('owner-b');
+      setUserPromptOwner('owner-b');
+      await expect(ensureUserPromptReady()).rejects.toThrow('quota full');
+    } finally {
+      setItem.mockRestore();
+    }
+    const migrate = vi.mocked(window.electronAPI.personalization.migrate);
+    expect(migrate).not.toHaveBeenCalled();
+    await ensureUserPromptReady();
+    expect(migrate).toHaveBeenCalledTimes(1);
+    expect(migrate).toHaveBeenCalledWith(expect.objectContaining({ dataOwnerId: 'owner-b' }), 'legacy prompt');
+    expect(localStorage.getItem('userPrompt.value')).toBeNull();
+    setDataOwnerGeneration('owner-a');
+    setUserPromptOwner('owner-a');
+    await ensureUserPromptReady();
+    expect(migrate).toHaveBeenCalledTimes(2);
+    expect(migrate).toHaveBeenCalledWith(expect.objectContaining({ dataOwnerId: 'owner-a' }), null);
+    expect(migrate).not.toHaveBeenCalledWith(expect.objectContaining({ dataOwnerId: 'owner-a' }), 'legacy prompt');
+  });
+
   it('does not overwrite an existing owner prompt', async () => {
     localStorage.setItem('userPrompt.value', 'legacy prompt');
     localStorage.setItem('userPrompt.value.owner-a', 'owner prompt');
