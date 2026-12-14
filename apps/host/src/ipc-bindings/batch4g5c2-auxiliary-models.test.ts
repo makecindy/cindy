@@ -1,4 +1,3 @@
-import { eq } from 'drizzle-orm';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -10,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 
 import type { ProviderView } from '@cindy/model-providers';
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
+import { eq } from 'drizzle-orm';
 
 import '../boot-settings.ts';
 import { createHostServer } from '../server.mjs';

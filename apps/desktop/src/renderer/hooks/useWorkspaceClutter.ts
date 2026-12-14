@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { readWorktreeClutter } from '@/lib/worktreeStorageReads';
 import type { WorkspaceClutterSummary } from '../../shared/worktreeWorkspaceClutter';
 
 const SNOOZE_STORAGE_PREFIX = 'cindy:worktree-clutter-snooze:v1:';
@@ -51,7 +52,7 @@ export function useWorkspaceClutter(
     if (!api) return;
     const id = ++requestId.current;
     try {
-      const summary = await api({ baseRepo: key });
+      const summary = await readWorktreeClutter(key);
       if (currentKey.current !== key || id !== requestId.current) return;
       setState({
         key,
