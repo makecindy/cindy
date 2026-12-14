@@ -30,9 +30,12 @@ vi.mock('@/platform/haptics', () => ({ playHaptic: vi.fn() }));
 
 vi.mock('@/session/MessageRenderer', () => ({ MarkdownBody: ({ text }: { text: string }) => <span>{text}</span> }));
 
-const voiceStarter = vi.hoisted(() => ({ start: vi.fn() }));
+const voiceStarter = vi.hoisted(() => ({ start: vi.fn(), replay: vi.fn() }));
 const theme = vi.hoisted(() => ({ mode: 'light' as 'light' | 'dark' }));
-vi.mock('@/session/askCardVoiceStart', () => ({ startAskCardDictation: voiceStarter.start }));
+vi.mock('@/session/askCardVoiceStart', () => ({
+  startAskCardDictation: voiceStarter.start,
+  replayAskCardDictation: voiceStarter.replay,
+}));
 
 const evidence = vi.hoisted(() => ({ openURL: vi.fn(), keyboardDismiss: vi.fn() }));
 vi.mock('@legendapp/list/react-native', async () => {
@@ -311,6 +314,47 @@ it.each(['stop', 'live'] as const)('retains text and permits manual correction a
   expect(evidence.keyboardDismiss).toHaveBeenCalledOnce();
   expect(resolveInteraction).toHaveBeenCalledOnce();
   expect(JSON.stringify(resolveInteraction.mock.calls[0])).toContain('修改后的回答');
+});
+
+it.each([false, true])('keeps failed dictation retry in its answer field (switch question: %s)', async (switchQuestion) => {
+  const now = Date.now();
+  const audio = { id: 'fixture', sampleRate: 16_000, chunks: [], totalBytes: 0, durationMs: 0,
+    capturedAt: now, expiresAt: now + 60_000 };
+  let fail!: () => void;
+  voiceStarter.start.mockImplementation(async (input) => {
+    const run = { stop: async () => undefined, cancel: async () => undefined };
+    fail = () => { input.onRetainedFailedAudio(audio); input.onError('Could not transcribe'); };
+    input.onRunCreated(run);
+    input.onListening();
+    return run;
+  });
+  voiceStarter.replay.mockImplementation(async (input) => { input.setText('First answer from retry'); });
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'ask_user_question', requestId, questions: [{ question: 'First?' }, { question: 'Second?' }],
+  } }]);
+  await act(async () => root.render(<AskCardAuthContext.Provider value={{
+    getAccessToken: async () => 'fixture', refreshAccessToken: async () => 'fixture', apiFetch: async () => null,
+  }}><Harness /></AskCardAuthContext.Provider>));
+  await click('interaction.ask.voice');
+  await act(async () => fail());
+  expect(host.querySelector('[data-testid="interaction.ask.voiceError"]')?.textContent).toBe('Could not transcribe');
+  expect(host.querySelector('[data-testid="interaction.ask.voiceRetryButton"]')).not.toBeNull();
+  if (switchQuestion) await click('interaction.ask.step.1');
+  const retry = host.querySelector<HTMLButtonElement>('[data-testid="interaction.ask.voiceRetryButton"]');
+  if (retry) await act(async () => retry.click());
+  const answer = host.querySelector<HTMLInputElement>('[data-testid="interaction.ask.textInput"]')!.value;
+  if (switchQuestion) {
+    expect(host.querySelector('[data-testid="interaction.ask.question"]')?.textContent).toBe('Second?');
+    expect(voiceStarter.replay).not.toHaveBeenCalled();
+    expect(answer).toBe('');
+    expect(host.querySelector('[data-testid="interaction.ask.voiceError"]')).toBeNull();
+    await click('interaction.ask.step.0');
+    expect(host.querySelector('[data-testid="interaction.ask.voiceRetryButton"]')).toBeNull();
+  } else {
+    expect(voiceStarter.replay).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ audio }));
+    expect(answer).toBe('First answer from retry');
+  }
+  expect(resolveInteraction).not.toHaveBeenCalled();
 });
 
 it.each(['free', 'custom', 'multi', 'failed', 'removed', 'connecting', 'connecting-failed', 'connecting-removed', 'connecting-cancelled'])(
