@@ -6790,11 +6790,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             : sendBaseRoute.effectiveFastMode;
           const bindLocalGroupBeforeSend = modelGroupAtSend && !modelGroupOwner && modelGroupRoute?.outcome === 'routed' &&
             pluginRoute?.outcome !== 'routed';
-          const prepareModelGroup = (sessionId: string) => bindLocalGroupBeforeSend
-            ? bindModelGroupSession(sessionId, modelGroupAtSend!, modelGroupRoute.route, ...routeTaskBinding) : undefined;
+          let bindingConfirmed = false;
+          const prepareModelGroup = async (sessionId: string) => {
+            if (!bindLocalGroupBeforeSend) return;
+            bindingConfirmed = await bindModelGroupSession(sessionId, modelGroupAtSend!, modelGroupRoute.route, ...routeTaskBinding);
+            if (!bindingConfirmed && isCurrentDataOwner()) toast.warning(t('modelGroups.picker.bindingUnconfirmed'));
+          };
           const writePluginRouteNote = (sessionId: string) => {
             if (routeTaskEffortAtSend) setRouteTaskEffort(null);
             writePluginModelRouteNote(sessionId, pluginRoute);
+            if (bindLocalGroupBeforeSend && !bindingConfirmed) return;
             writeModelGroupRouteNote(sessionId, modelGroupRoute, keptModelNameForGroupNote(sendBaseRoute.persistedAgentKind, sendBaseRoute.providerId, sendBaseRoute.model), t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName);
             if (bindLocalGroupBeforeSend) commitModelGroupDecision(modelGroupRoute);
             else if (modelGroupOwner && modelGroupAtSend) commitDeviceModelGroupDecision(modelGroupOwner, modelGroupRoute);
@@ -7125,18 +7130,22 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               shouldRememberRemotePermission,
               remoteStoredPermission,
             );
-            if (modelGroupAtSend && modelGroupOwner) {
+            if (modelGroupAtSend && modelGroupOwner && modelGroupRoute?.outcome === 'routed' && pluginRoute?.outcome !== 'routed') {
               let bindTimer: ReturnType<typeof setTimeout> | undefined;
-              await Promise.race([
-                bindDeviceModelGroupSession(modelGroupOwner, remoteSessionId, modelGroupAtSend, modelGroupRoute, ...routeTaskBinding),
-                new Promise<void>((resolve) => { bindTimer = setTimeout(resolve, 2_000); }),
+              bindingConfirmed = await Promise.race([
+                bindDeviceModelGroupSession(modelGroupOwner, remoteSessionId, modelGroupAtSend, modelGroupRoute.route, ...routeTaskBinding),
+                new Promise<boolean>(resolve => { bindTimer = setTimeout(() => resolve(false), 2_000); }),
               ]).finally(() => clearTimeout(bindTimer));
-              if (routeTaskEffortAtSend) setRouteTaskEffort(null);
-              writeDeviceModelGroupRouteNote(modelGroupOwner, remoteSessionId, buildModelGroupRouteNote(
-                modelGroupRoute,
-                keptModelNameForGroupNote(sendBaseRoute.persistedAgentKind, sendBaseRoute.providerId, sendBaseRoute.model),
-                t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName,
-              ));
+              if (!isCurrentDataOwner()) return;
+              if (bindingConfirmed) {
+                commitDeviceModelGroupDecision(modelGroupOwner, modelGroupRoute);
+                if (routeTaskEffortAtSend) setRouteTaskEffort(null);
+                writeDeviceModelGroupRouteNote(modelGroupOwner, remoteSessionId, buildModelGroupRouteNote(
+                  modelGroupRoute,
+                  keptModelNameForGroupNote(sendBaseRoute.persistedAgentKind, sendBaseRoute.providerId, sendBaseRoute.model),
+                  t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName,
+                ));
+              } else toast.warning(t('modelGroups.picker.bindingUnconfirmed'));
             }
             const remoteSendWorkingDir = created.workDir ?? remoteWorkingDir;
             const remoteSlashFirst =
@@ -7152,6 +7161,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               nowIso,
               logTag: 'draft send',
               markFirstSend: remoteDirectSend,
+              discardModelGroupPreview: !bindingConfirmed,
             });
             rememberRecoverableHandoff(remoteSessionId, 'message', message, currentBuiltInSkillIntent());
             markedStartingSessionId = remoteSessionId;
@@ -8401,6 +8411,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           : null;
         if (goalPluginModel && !isCurrentDataOwner()) return;
         const goalModelGroupDraftDeviceId = isDeviceLinkDraft ? effectiveDeviceLinkDeviceId ?? null : null;
+        let goalBindingConfirmed = false;
         const goalModelGroupOwner = goalModelGroup ? modelGroupOwnerDevice(goalModelGroup, goalModelGroupDraftDeviceId) : null;
         const modelGroupRoute = goalModelGroup
           ? await resolveDraftModelGroup(goalModelGroup, {
@@ -8685,17 +8696,21 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             remoteStoredPermission,
           );
           goalSessionId = remoteSessionId;
-          if (goalModelGroup && goalModelGroupOwner) {
+          if (goalModelGroup && goalModelGroupOwner && modelGroupRoute?.outcome === 'routed' && pluginRoute?.outcome !== 'routed') {
             let bindTimer: ReturnType<typeof setTimeout> | undefined;
-            await Promise.race([
-              bindDeviceModelGroupSession(goalModelGroupOwner, remoteSessionId, goalModelGroup, modelGroupRoute, ...(goalRouteTaskEffort ? [{ taskEffort: true, taskEffortLevel: goalRouteTaskEffort }] : [])),
-              new Promise<void>((resolve) => { bindTimer = setTimeout(resolve, 2_000); }),
+            goalBindingConfirmed = await Promise.race([
+              bindDeviceModelGroupSession(goalModelGroupOwner, remoteSessionId, goalModelGroup, modelGroupRoute.route, ...(goalRouteTaskEffort ? [{ taskEffort: true, taskEffortLevel: goalRouteTaskEffort }] : [])),
+              new Promise<boolean>(resolve => { bindTimer = setTimeout(() => resolve(false), 2_000); }),
             ]).finally(() => clearTimeout(bindTimer));
-            writeDeviceModelGroupRouteNote(goalModelGroupOwner, remoteSessionId, buildModelGroupRouteNote(
-              modelGroupRoute,
-              keptModelNameForGroupNote(goalBaseRoute.persistedAgentKind, goalBaseRoute.providerId, goalBaseRoute.model),
-              t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName,
-            ));
+            if (!isCurrentDataOwner()) return;
+            if (goalBindingConfirmed) {
+              commitDeviceModelGroupDecision(goalModelGroupOwner, modelGroupRoute);
+              writeDeviceModelGroupRouteNote(goalModelGroupOwner, remoteSessionId, buildModelGroupRouteNote(
+                modelGroupRoute,
+                keptModelNameForGroupNote(goalBaseRoute.persistedAgentKind, goalBaseRoute.providerId, goalBaseRoute.model),
+                t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName,
+              ));
+            } else toast.warning(t('modelGroups.picker.bindingUnconfirmed'));
           }
           if (remoteGoalTitle && remoteGoalTitlePreviewId !== remoteSessionId) {
             if (remoteGoalTitlePreviewId) {
@@ -8938,7 +8953,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           }
         }
         if (goalModelGroup && !goalModelGroupOwner && modelGroupRoute?.outcome === 'routed' && pluginRoute?.outcome !== 'routed') {
-          await bindModelGroupSession(newSession.id, goalModelGroup, modelGroupRoute.route, ...(goalRouteTaskEffort ? [{ taskEffort: true, taskEffortLevel: goalRouteTaskEffort }] : []));
+          goalBindingConfirmed = await bindModelGroupSession(newSession.id, goalModelGroup, modelGroupRoute.route, ...(goalRouteTaskEffort ? [{ taskEffort: true, taskEffortLevel: goalRouteTaskEffort }] : []));
+          if (!isCurrentDataOwner()) return;
+          if (!goalBindingConfirmed) toast.warning(t('modelGroups.picker.bindingUnconfirmed'));
         }
         const readSourceDraftSnapshot = () => JSON.stringify([getComposerDraft(NEW_MAKER_DRAFT_KEY), getDraft()]);
         let submittedDraftSnapshot: string | undefined;
@@ -8973,9 +8990,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           if (newTaskTeam && !isCurrentDataOwner()) return;
           acceptTeamLeadInput?.();
           writePluginModelRouteNote(newSession.id, pluginRoute);
-          writeModelGroupRouteNote(newSession.id, modelGroupRoute, keptModelNameForGroupNote(goalBaseRoute.persistedAgentKind, goalBaseRoute.providerId, goalBaseRoute.model), t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName);
-          if (goalModelGroup && goalModelGroupOwner) commitDeviceModelGroupDecision(goalModelGroupOwner, modelGroupRoute);
-          else if (goalModelGroup && pluginRoute?.outcome !== 'routed') commitModelGroupDecision(modelGroupRoute);
+          if (!goalModelGroup || goalModelGroupOwner || modelGroupRoute?.outcome !== 'routed' || goalBindingConfirmed) {
+            writeModelGroupRouteNote(newSession.id, modelGroupRoute, keptModelNameForGroupNote(goalBaseRoute.persistedAgentKind, goalBaseRoute.providerId, goalBaseRoute.model), t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName);
+            if (goalModelGroup && goalModelGroupOwner) commitDeviceModelGroupDecision(goalModelGroupOwner, modelGroupRoute);
+            else if (goalModelGroup && pluginRoute?.outcome !== 'routed') commitModelGroupDecision(modelGroupRoute);
+          }
           if (!shouldEnableCollab || !effectiveCollab.team) void dispatchDeferredUiAssignment(newSession.id, deferredUiAssignment).catch((err) => {
             log.error('[draft goal] deferred Worker assignment failed', err);
             toast.error(t('newChat.collaboration.assignmentFailed'));

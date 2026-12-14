@@ -6551,6 +6551,9 @@
     "collaboration": {
       "loading": "正在加载协同设置…",
       "title": "协同",
+      "remoteWorkerModel": "远程 Worker 默认模型",
+      "remoteWorkerModelHint": "从这台电脑派到其他电脑的 Worker 默认使用此模型和推理强度，AI 派活时也一样。由运行电脑选择供应商。",
+      "remoteWorkerModelUnavailable": "这台电脑不支持默认模型或推理强度，请重新选择。",
       "workerSoftLimit": "Worker 软上限",
       "workerSoftLimitHint": "Worker 数量达到该阈值时给出软提醒。",
       "workerHardLimit": "Worker 硬上限",
@@ -15089,7 +15092,8 @@
       "useAvatar": "使用这张",
       "liveAvatars": "动态形象",
       "liveBlackCat": "极简黑猫",
-      "liveBlackCatHint": "随对话状态实时互动"
+      "liveBlackCatHint": "随对话状态实时互动",
+      "remoteCreateUnsupported": "「{{device}}」的 Cindy 版本暂不支持远程新建伙伴，请更新该电脑上的 Cindy 后重试。"
     },
     "import": {
       "title": "导入伙伴",
@@ -15315,7 +15319,16 @@
         "offline": "连不上云端，请稍后再试",
         "stillClearing": "云端内容还在删除，删完后再打开同步",
         "failed": "没能更改 {{name}} 的云端同步，请稍后再试"
-      }
+      },
+      "requestRemoteControl": "请求开启远程控制",
+      "requestRemoteControlPurpose": "从其他电脑直连伙伴「{{name}}」",
+      "requestRemoteControlPending": "已向「{{device}}」发送请求，请在对方电脑上确认…",
+      "requestRemoteControlEnabled": "「{{device}}」已开启远程控制，正在重新连接…",
+      "requestRemoteControlDeclined": "「{{device}}」拒绝了远程控制请求。",
+      "requestRemoteControlExpired": "「{{device}}」上的确认已超时，未开启远程控制。",
+      "requestRemoteControlBusy": "「{{device}}」正在处理其他确认或刚刚收到过请求，请稍后再试。",
+      "requestRemoteControlNoResponse": "「{{device}}」未回应请求，可能暂不可达或 Cindy 版本较旧。",
+      "requestRemoteControlUnavailable": "无法向「{{device}}」发起请求，请确认对方电脑在线。"
     },
     "market": {
       "heading": "发现伙伴",
@@ -15818,6 +15831,42 @@
       "metaSource": "来源",
       "metaWorkspace": "工作区",
       "metaGoal": "目标"
+    },
+    "configSync": {
+      "title": "复制「{{name}}」的配置",
+      "description": "只复制伙伴的人设、资料、自有技能与能力偏好，不迁移主力电脑。",
+      "syncToComputer": "复制配置到其他电脑…",
+      "copyToThisComputer": "复制配置到此电脑…",
+      "copyHereShort": "复制配置到此电脑",
+      "settingsLocalRow": "复制配置到其他电脑",
+      "settingsRemoteRow": "复制配置到此电脑",
+      "targetComputer": "目标电脑",
+      "noTargetComputer": "当前没有其他在线且允许远程控制的电脑。",
+      "modeLabel": "目标方式",
+      "modeCreate": "新建独立伙伴",
+      "modeUpdate": "更新已有伙伴配置",
+      "newBuddyName": "新伙伴名称",
+      "targetBuddy": "目标伙伴",
+      "confirmOverwrite": "确认覆盖「{{name}}」的简介、人设、头像、自有技能与能力偏好（保留其对话记录、记忆、工作目录、模型、权限档与消息平台绑定）。",
+      "scopeIncluded": "会复制：人设、简介、用户背景、头像、自有技能与能力偏好。",
+      "scopeExcluded": "不复制：对话记录、长期记忆、工作目录、消息平台绑定、凭证与密钥；模型与权限遵循目标电脑默认设置。",
+      "submitCreate": "复制为新伙伴",
+      "submitUpdate": "确认覆盖配置",
+      "created": "已在「{{device}}」创建独立伙伴「{{name}}」。",
+      "updated": "已更新「{{device}}」上「{{name}}」的配置。",
+      "openBuddy": "打开伙伴",
+      "missingCapabilitiesNotice": "目标电脑尚未安装 {{count}} 项关联能力（{{items}}），其余配置已保留。",
+      "partialSkillsNotice": "有 {{count}} 项自有技能未能写入。",
+      "errors": {
+        "snapshotMissing": "云端暂无「{{name}}」的完整配置快照，请先让主力电脑在线完成同步，或开启远程控制后再复制。",
+        "remoteUnsupported": "「{{device}}」的 Cindy 版本暂不支持跨设备复制配置，请更新后重试。",
+        "remoteOffline": "「{{device}}」已离线，请上线后重试。",
+        "remoteControlOff": "「{{device}}」未开放远程控制。",
+        "remoteModelUnavailable": "请先在「{{device}}」设置可用的伙伴默认模型，再重试。",
+        "cindyBlocked": "不能跨设备复制默认 Cindy 身份。",
+        "failed": "未能将「{{name}}」的配置复制到「{{device}}」，请重试。",
+        "partialRemoteCreate": "已在「{{device}}」创建「{{createdName}}」，但写入配置失败。确认下方选项后可继续更新该伙伴。"
+      }
     }
   },
   "common": {
@@ -18429,6 +18478,7 @@
       "retryFailed": "暂时无法交付，请确认生成图片的电脑在线。"
     },
     "failedSamplingAttempt": "此回复未完成，内容仅供参考。",
+    "loadFollowingMessages": "加载后续消息",
     "jumpToBottom": "跳到底部",
     "prevMessageJump": "跳到上一条提问：{{preview}}",
     "sessionLoading": "正在加载任务",
@@ -24603,7 +24653,6 @@
       "set": "目标已设置，开始自动推进",
       "cleared": "目标已清除"
     },
-    "wakeByMessage": "当前客户端暂不支持直接唤醒。发送一条消息即可继续。",
     "wake": "唤醒目标",
     "networkResumeNotice": "网络已恢复，继续推进目标"
   },
@@ -27498,6 +27547,7 @@
       "quotaOf": "配额：{{name}}",
       "managedBy": "当前由「{{name}}」持续托管",
       "detach": "解除托管",
+      "bindingUnconfirmed": "未能确认智能路由设置，请在任务中检查当前模型。",
       "detached": "已解除智能路由托管，保留当前模型",
       "autoTab": "智能模型",
       "routeDefault": "路由默认",

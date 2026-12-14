@@ -1130,7 +1130,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     memberPorts: { ...memberPorts, disableOrca: endTeam }, captureMemberRequest,
     publishWorkerChanged,
     projectContext, markMemberRole, updateMember, initialize, register, team, createWorker, dispatcher, workerReportQueue, admitLead, assertWorkerOptions, switchFocus, endTeam,
-    remoteWorkers, seedWorkerPermissionMode, workerPreference,
+    remoteWorkers, seedWorkerPermissionMode, workerPreference, readSettings,
     workerRolesOwnerId: owner?.userId ?? null,
     workerRoles: {
       read: check => permissions.workerRoles.read(captureAuthority(check)),

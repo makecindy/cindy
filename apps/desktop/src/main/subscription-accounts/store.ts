@@ -1,3 +1,4 @@
+import { taskAccountRestore, type OnTaskAccountReplaced } from '../model-groups/taskAccountRestore.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -299,10 +300,15 @@ export async function writeAccountBindings(
   accountId: string,
   via?: string,
   assertCurrent?: () => void,
+  onReplaced?: OnTaskAccountReplaced,
 ): Promise<void> {
   const through = via && via !== providerId ? { via } : {};
+  let restore: (() => Promise<void>) | undefined;
   await store.updateAtomic(({ value }) => {
     assertCurrent?.();
+    if (onReplaced && keys.length === 1) {
+      restore = taskAccountRestore(store, value.bindings, `${providerId}:${keys[0]}`, accountId, through.via, assertCurrent);
+    }
     return {
       bindings: {
         ...value.bindings,
@@ -311,7 +317,8 @@ export async function writeAccountBindings(
         ),
       },
     };
-  });
+  }, { assertWritable: assertCurrent });
+  if (restore) onReplaced?.(restore);
 }
 
 export async function deleteAccountBindings(

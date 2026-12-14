@@ -45,16 +45,30 @@ describe('waiting goal controls', () => {
     };
   }
 
-  it('offers a message instead of unavailable controls only while the local client is waiting', async () => {
-    expect(findHostIpcEntry('maker:goal:resume')).toBeUndefined();
-    const { resumeGoal, update } = mount(true);
+  it('restricts Host goal resume to trusted local native renderers', () => {
+    expect(findHostIpcEntry('maker:goal:resume')).toMatchObject({
+      audience: ['local'],
+      nativeOnly: true,
+      sender: 'trusted-app-renderer',
+      access: 'write',
+      params: [{ type: 'string', nonBlank: true }],
+    });
+  });
+
+  it('offers the goal controls in the local client because the Host serves them', async () => {
+    for (const channel of ['maker:goal:resume', 'maker:goal:pause', 'maker:goal:clear', 'maker:goal:update']) {
+      expect(findHostIpcEntry(channel), channel).toBeDefined();
+    }
+    const { resumeGoal, update } = mount(true, vi.fn().mockResolvedValue({ ok: true }));
     await act(async () => {});
     expect(screen.getByText('goal.status.waiting')).toBeTruthy();
-    expect(screen.getByRole('status').textContent).toBe('goal.wakeByMessage');
-    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.getByRole('button', { name: 'goal.clear' })).toBeTruthy();
     expect(resumeGoal).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'goal.wake' })));
+    expect(resumeGoal).toHaveBeenCalledWith('A');
     update({ ...waiting, waitingSince: null });
-    expect(screen.queryByText('goal.wakeByMessage')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'goal.wake' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'goal.pause' })).toBeTruthy();
     expect(screen.getByText('goal.status.active')).toBeTruthy();
   });
 
