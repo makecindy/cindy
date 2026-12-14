@@ -65,6 +65,7 @@ function isActiveArchiveRoute(
   sessionId: string,
   activeSessionId: string | null | undefined,
   target?: sessionService.SessionStatusWriteTarget,
+  localSession?: Session | null,
 ): boolean {
   if (sessionId !== activeSessionId || !isSessionRemovalRouteCurrent(sessionId)) return false;
   if (!target) return true;
@@ -76,7 +77,7 @@ function isActiveArchiveRoute(
       sessionId,
       remoteProjectsStore.getVisibleMergedRemoteSessions(),
       explicitDevice,
-    );
+    ) ?? (explicitDevice ? null : localSession);
     return !!session && (session.deviceLinkDeviceId ?? undefined) === (target.kind === 'device-link' ? target.deviceId : undefined);
   }
   const routeDevice = explicitDevice === 'local' ? undefined : explicitDevice || getStickySessionDeviceId(sessionId);
@@ -161,11 +162,12 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       const archivedSession = action === 'archive' && sessionId === activeSessionId
         ? deviceId
           ? remoteProjectsStore.getVisibleMergedRemoteSessions().find(row => row.id === sessionId && row.deviceLinkDeviceId === deviceId)
-          : sessionsStore.findById(sessionId)
+          : sessionsStore.findById(sessionId) ?? await sessionService.get(sessionId).catch(() => null)
         : null;
+      if (!isDataOwnerGenerationCurrent(owner)) return;
       let rollbackOrder: (() => void) | undefined;
       const archiveProjectKey = archivedSession ? projectIdentityKeyForSession(archivedSession) : null;
-      const isActiveArchive = () => isActiveArchiveRoute(sessionId, activeSessionId, rowTarget);
+      const isActiveArchive = () => isActiveArchiveRoute(sessionId, activeSessionId, rowTarget, deviceId ? null : archivedSession);
       const holdOrder = () => {
         const rowKey = sessionRowKey({ id: sessionId, deviceLinkDeviceId: deviceId });
         const targetProjectKey = archiveProjectKey && isActiveArchive() ? archiveProjectKey : undefined;
