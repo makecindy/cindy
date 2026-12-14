@@ -94,6 +94,7 @@ const fsKnobs = vi.hoisted(() => ({
   rmFailures: null as null | { remaining: number; code: string },
   rmAttempts: 0,
   onOpen: null as null | ((file: string) => Promise<void> | void),
+  onRead: null as null | ((file: string) => Promise<void> | void),
   runDirectoryHandle: null as null | { path: string; sync: () => Promise<void> },
   isolateProcfs: false,
 }));
@@ -122,7 +123,14 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     if (directory && args[0] === directory.path && args[1] === 'r') {
       return { sync: directory.sync, close: async () => {} } as Awaited<ReturnType<typeof actual.open>>;
     }
-    return actual.open(...args);
+    const handle = await actual.open(...args);
+    if (!fsKnobs.onRead) return handle;
+    const origRead = handle.read.bind(handle);
+    handle.read = (async (...readArgs: Parameters<typeof handle.read>) => {
+      await fsKnobs.onRead?.(String(args[0]));
+      return origRead(...readArgs);
+    }) as typeof handle.read;
+    return handle;
   };
   const rm: typeof actual.rm = async (...args) => {
     const gate = fsKnobs.holdRmOnce;
@@ -203,6 +211,7 @@ afterEach(async () => {
   fsKnobs.rmFailures = null;
   fsKnobs.rmAttempts = 0;
   fsKnobs.onOpen = null;
+  fsKnobs.onRead = null;
   fsKnobs.runDirectoryHandle = null;
   fsKnobs.isolateProcfs = false;
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
@@ -3749,5 +3758,34 @@ describe('PI durable subagent run store', () => {
     const [incomplete] = await listPiSubagentRuns(root);
     expect(incomplete?.usageSegments).toBeUndefined();
     expect(incomplete?.tasks[0]?.usageSegments).toBeUndefined();
+  });
+
+  it('reads a stable prefix when usage-segments.jsonl grows between stat and read', async () => {
+    const root = await makeRoot();
+    const runId = '123e4567-e89b-42d3-a456-426614174094';
+    const childId = `${runId}-1`;
+    const runDir = path.join(root, runId);
+    const segmentsFile = path.join(runDir, 'usage-segments.jsonl');
+    const seg1 = { id: 'child-1:1', model: 'claude-haiku-4-5', input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0.001 };
+    const seg2 = { id: 'child-1:2', model: 'claude-haiku-4-5', input: 20, output: 10, cacheRead: 0, cacheWrite: 0, cost: 0.002 };
+
+    await writeStatus(root, {
+      ...status(runId, { updatedAt: Date.now() }),
+      usageSegmentCount: 1,
+      tasks: [{ ...status(runId).tasks[0]!, usageSegmentCount: 1 }],
+    } as unknown as PiSubagentRunStatus);
+    await writeFile(segmentsFile, `${JSON.stringify({ childId, segment: seg1 })}\n`);
+
+    let appendedDuringRead = false;
+    fsKnobs.onRead = async (file) => {
+      if (appendedDuringRead || file !== segmentsFile) return;
+      appendedDuringRead = true;
+      await appendFile(segmentsFile, `${JSON.stringify({ childId, segment: seg2 })}\n`);
+    };
+
+    const [hydrated] = await listPiSubagentRuns(root);
+    expect(appendedDuringRead).toBe(true);
+    expect(hydrated?.usageSegments).toEqual([seg1]);
+    expect(hydrated?.tasks[0]?.usageSegments).toEqual([seg1]);
   });
 });
