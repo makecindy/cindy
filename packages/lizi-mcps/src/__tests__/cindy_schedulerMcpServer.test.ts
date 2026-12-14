@@ -165,6 +165,7 @@ async function makeHarness(opts?: {
     listModels: opts?.listModels,
     captureCindyGroupDeliveryOwner: opts?.captureCindyGroupDeliveryOwner,
     resolveCallerCompanionBotId: opts?.resolveCallerCompanionBotId,
+    syncProjectAutomationModelOverride: async () => {},
     getScheduler: () => {
       if (opts?.schedulerNotReady) {
         throw new Error('scheduler not started');
@@ -1604,7 +1605,11 @@ describe('schedule_create — bindToCurrentSession', () => {
     };
     registerScheduleCreateTool(
       registry,
-      { getScheduler: () => fakeScheduler as never, withReplyOrigin },
+      {
+        getScheduler: () => fakeScheduler as never,
+        withReplyOrigin,
+        syncProjectAutomationModelOverride: async () => {},
+      },
       () => sessionCtx,
     );
     return { created, registry };
@@ -1760,6 +1765,82 @@ describe('schedule_update — partial 语义的 JSON 边界翻译', () => {
     expect(plain.updated.patch?.workspaceKind).toBe('dialogue');
   });
 
+  it('实际 schedule_update 工具回写项目模型字段，并让仅时间变更保持配置不变', async () => {
+    const existing = {
+      id: 'project-schedule',
+      source: 'project',
+      projectConfigId: 'config-1',
+      workingDir: '/project',
+      model: 'old-model',
+      providerId: 'old-provider',
+      modelAgentKind: 'codex',
+      modelAgentDeviceId: 'old-device',
+      effort: 'medium',
+    } as Schedule;
+    let projectConfig = {
+      model: 'old-model',
+      providerId: 'old-provider',
+      modelAgentKind: 'codex',
+      modelAgentDeviceId: 'old-device',
+      effort: 'medium',
+      followTeammateModel: true,
+    };
+    const sync = vi.fn(async (_saved: Schedule, modelFields: Parameters<NonNullable<SchedulerMcpDeps['syncProjectAutomationModelOverride']>>[1]) => {
+      projectConfig = { ...projectConfig, ...modelFields, followTeammateModel: false };
+    });
+    let current = existing;
+    const fakeScheduler = {
+      updateFromCurrent: async (id: string, buildPatch: (current: Schedule) => Promise<Partial<Schedule>>) => {
+        const patch = await buildPatch(current);
+        current = { ...current, id, ...patch };
+        return current;
+      },
+    };
+    const registry = new SchedulerToolRegistry();
+    registerScheduleUpdateTool(registry, {
+      getScheduler: () => fakeScheduler as never,
+      syncProjectAutomationModelOverride: sync,
+      hookScript: { stabilizeCommand: async ({ command }: { command: string }) => command },
+    });
+    const call = async (patch: Record<string, unknown>) => {
+      const result = await registry.call('schedule_update', { id: existing.id, ...patch });
+      return JSON.parse((result.content[0] as { text: string }).text) as { ok: boolean };
+    };
+
+    const updated = await call({
+      model: 'pi-test-model',
+      providerId: 'test-provider',
+      modelAgentKind: 'pi',
+      modelAgentDeviceId: '',
+      effort: 'high',
+      cronExpr: '0 10 * * *',
+    });
+    expect(updated.ok).toBe(true);
+    expect(projectConfig).toEqual({
+      model: 'pi-test-model',
+      providerId: 'test-provider',
+      modelAgentKind: 'pi',
+      modelAgentDeviceId: '',
+      effort: 'high',
+      followTeammateModel: false,
+    });
+    expect(sync).toHaveBeenCalledTimes(1);
+    expect(sync.mock.calls[0]?.[1]).toEqual({
+      model: 'pi-test-model',
+      providerId: 'test-provider',
+      modelAgentKind: 'pi',
+      modelAgentDeviceId: '',
+      effort: 'high',
+    });
+
+    await call({ cronExpr: '0 11 * * *' });
+    expect(current.cronExpr).toBe('0 11 * * *');
+    expect(current.model).toBe('pi-test-model');
+    expect(sync).toHaveBeenCalledTimes(1);
+    expect(projectConfig.model).toBe('pi-test-model');
+    expect(projectConfig.providerId).toBe('test-provider');
+  });
+
   it('省略 model / providerId → patch 不带 key(真 partial);非法 effort 仍被拒', async () => {
     const { updated, registry } = setup({ model: 'gpt-6-astra', providerId: 'openai' });
     const env = await callUpdate(registry, { prompt: 'only prompt' });
@@ -1834,7 +1915,11 @@ describe('schedule_update — bindToCurrentSession', () => {
     };
     registerScheduleUpdateTool(
       registry,
-      { getScheduler: () => fakeScheduler as never, withReplyOrigin },
+      {
+        getScheduler: () => fakeScheduler as never,
+        withReplyOrigin,
+        syncProjectAutomationModelOverride: async () => {},
+      },
       () => sessionCtx,
     );
     return { updated, registry };
@@ -1959,6 +2044,7 @@ describe('schedule_update — pre-run hook 路径稳定化', () => {
             buildPatch: (current: Schedule) => Promise<Record<string, unknown>>,
           ) => buildPatch(existing),
         }) as never,
+      syncProjectAutomationModelOverride: async () => {},
     });
 
     const result = await registry.call('schedule_update', {
@@ -1980,7 +2066,10 @@ describe('SchedulerToolRegistry — strict args (no silent drop)', () => {
     const registry = new SchedulerToolRegistry();
     registerScheduleUpdateTool(
       registry,
-      { getScheduler: () => ({ update: () => ({ id: 'x' }) }) as never },
+      {
+        getScheduler: () => ({ update: () => ({ id: 'x' }) }) as never,
+        syncProjectAutomationModelOverride: async () => {},
+      },
       () => ({ agentKind: 'claude-code', workingDir: '/x', sessionId: 's' }),
     );
     const res = await registry.call('schedule_update', {
@@ -2423,7 +2512,10 @@ describe('multi-PR single-session advisory', () => {
       },
     };
     const registry = new SchedulerToolRegistry();
-    const deps = { getScheduler: () => fake as never };
+    const deps = {
+      getScheduler: () => fake as never,
+      syncProjectAutomationModelOverride: async () => {},
+    };
     registerScheduleCreateTool(registry, deps);
     registerScheduleUpdateTool(registry, deps);
 
@@ -3110,6 +3202,7 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
     const registry = new SchedulerToolRegistry();
     const deps = {
       getScheduler: () => { throw new Error('must use the remote scheduler'); },
+      syncProjectAutomationModelOverride: async () => {},
       resolveCallerCompanionBotId: async () => 'my-bot',
       remote: { invoke, listDevices: async () => [] },
     };

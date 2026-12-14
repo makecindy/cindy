@@ -319,6 +319,20 @@ export function registerScheduleUpdateTool(
           ? deps.withReplyOrigin(caller, update) : update());
         await authorizeDelivery?.(updated);
         await authorizeGroupDelivery?.(updated);
+        if (typeof input.model === 'string' && input.model.trim()
+          && updated.source === 'project' && updated.projectConfigId && updated.workingDir?.trim()) {
+          const picked: Record<string, unknown> = {};
+          for (const key of ['agentKind', 'model', 'providerId', 'modelAgentKind', 'modelAgentDeviceId', 'effort', 'modelGroup', 'fastMode'] as const) {
+            if (Object.prototype.hasOwnProperty.call(input, key)) picked[key] = input[key];
+          }
+          const modelFields = picked as Parameters<NonNullable<SchedulerMcpDeps['syncProjectAutomationModelOverride']>>[1];
+          try {
+            if (!deps.syncProjectAutomationModelOverride) throw new Error('sync port is not wired');
+            await deps.syncProjectAutomationModelOverride(updated, modelFields);
+          } catch (syncErr) {
+            deps.logger?.warn(`[update] project automation model override sync failed (non-fatal): ${String(syncErr)}`);
+          }
+        }
         return attachPrWarnings(scheduler, updated);
       });
     },

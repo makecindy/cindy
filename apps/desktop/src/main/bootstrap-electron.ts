@@ -10986,7 +10986,7 @@ async function initializeReadyDesktop(): Promise<void> {
   }, () => tryGetBotGroupChatService()?.agentTools, async () => {
     const result = await tryGetBotGroupChatService()?.listGroups();
     return result?.ok ? result.groups : [];
-  });
+  }, { getProjectAutomationLoader });
   registerRemoteResourcesIpc();
   initDeviceLinkService({
     taskActivity: getAgentIslandService() ?? undefined,

@@ -11,6 +11,7 @@ import type { BotGroupSummary } from '../../shared/botGroupChat.js';
 import { remoteCreateWorkingDirError } from './remoteScheduleWorkingDir.js';
 import { captureScheduledOwnerGuard } from './scheduledSessionBootstrap.js';
 import { readOwnTeammateProject } from '../scheduler-host/ownTeammateProject.js';
+import type { ProjectAutomationModelFields } from '../scheduler-host/project-automation-loader.js';
 import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 
 export function rewrapSchedulerError(err: unknown): never {
@@ -42,6 +43,18 @@ function toIpcRuntimeSnapshot({ prechecksInUse: _prechecks, maxConcurrentPrechec
 export interface ScheduleOperationEvents {
   broadcast(event: SchedulerEvent): void;
   warn(message: string): void;
+}
+
+const PROJECT_AUTOMATION_MODEL_FIELD_KEYS = [
+  'agentKind', 'model', 'providerId', 'modelAgentKind', 'modelAgentDeviceId', 'effort', 'modelGroup', 'fastMode',
+] as const;
+
+function pickProjectAutomationModelFields(patch: Record<string, unknown>): ProjectAutomationModelFields {
+  const picked: Record<string, unknown> = {};
+  for (const key of PROJECT_AUTOMATION_MODEL_FIELD_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(patch, key)) picked[key] = patch[key];
+  }
+  return picked as ProjectAutomationModelFields;
 }
 
 type WithScheduler = <T>(fn: (services: ScheduleServices) => Promise<T>) => Promise<T>;
@@ -142,6 +155,7 @@ interface ScheduleCreateContext {
   isRemoteInvoke(): boolean;
   captureRequestGuard?(): () => void;
   onGroupDeliverySaved?(schedule: Schedule): Promise<void>;
+  syncProjectAutomationModelOverride(saved: Schedule, modelFields: ProjectAutomationModelFields): Promise<void>;
   hookPathDeps: Parameters<typeof stabilizePreRunHookForCreate>[1];
 }
 
@@ -227,6 +241,14 @@ export function createScheduleOperations(options: ScheduleOperationEvents & Sche
           expected,
         );
         if (normalizedPatch.groupDelivery && saved.groupDelivery) await options.onGroupDeliverySaved?.(saved);
+        if (typeof normalizedPatch.model === 'string' && normalizedPatch.model.trim()
+          && saved.source === 'project' && saved.projectConfigId && saved.workingDir?.trim()) {
+          try {
+            await options.syncProjectAutomationModelOverride(saved, pickProjectAutomationModelFields(normalizedPatch));
+          } catch (syncErr) {
+            events.warn(`[update] project automation model override sync failed (non-fatal): ${String(syncErr)}`);
+          }
+        }
         return saved;
       });
     },
