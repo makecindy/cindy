@@ -18555,6 +18555,59 @@ describe('CodexAgent MCP thread context hooks', () => {
     },
   );
 
+  it.each([
+    ['interaction_timeout', 'the user did not reject it'],
+    ['auto-block', 'Cindy Auto-review denied this tool call'],
+    ['no_interaction_route', 'Cindy could not approve this tool call'],
+    ['user-denied', 'User denied this tool call via Cindy'],
+    ['ambiguous', null],
+    ['completed', null],
+    ['resolved', null],
+  ] as const)('attributes a denied MCP call only to its live tool item: %s', async (cause, reason) => {
+    const agent = new CodexAgent(createDeps({}, {
+      reviewAutoPermissionAction: async () => ({ verdict: 'block', reason: 'private reviewer text' }),
+      getMcpToolApprovalPolicy: () => 'prompt-each-time',
+    }));
+    const host = installFakeHost(agent, method => method === Method.TurnStart ? { turn: { id: 'mcp-turn' } } : undefined);
+    const handle = await agent.startSession({ sessionId: 'mcp-feedback', model: 'gpt-5.5', providerId: 'xd',
+      workingDir: '/repo', permissionMode: cause === 'auto-block' ? 'auto' : 'ask' });
+    const events: AgentEvent[] = [];
+    const collect = (async () => { for await (const event of handle.events()) events.push(event); })();
+    await handle.send({ type: 'user', content: 'Report the result.' });
+    const handlers = host.getThreadHandlers()!;
+    const turn = { threadId: 'start-thread-id', turnId: 'mcp-turn' };
+    const item = { type: 'mcpToolCall', id: 'report', server: 'cindy_helper', tool: 'send_to_session', arguments: { silent: true } };
+    const finish = () => handlers.itemCompleted!({ ...turn, item: {
+      ...item, status: 'failed', error: { message: 'user rejected MCP tool call' },
+    } });
+    handlers.itemStarted!({ ...turn, item });
+    if (cause === 'ambiguous') handlers.itemStarted!({ ...turn, item: { ...item, id: 'other' } });
+    handle.setInteractionResolver(async () => {
+      if (cause === 'completed') finish();
+      if (cause === 'resolved') handlers.serverRequestResolved!({ threadId: turn.threadId, requestId: 17 });
+      return { kind: 'permission', behavior: 'deny', reason: reason ? cause : 'interaction_timeout' };
+    });
+    const result = await handlers.mcpServerElicitation!({ ...turn, serverName: item.server, mode: 'form',
+      message: 'Allow tool call', requestedSchema: {},
+      _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: item.tool, tool_params: item.arguments },
+    }, { requestId: 17 });
+    expect(result).toEqual({ action: 'decline', content: null, _meta: null });
+    if (cause !== 'completed') finish();
+    await handle.close();
+    await collect;
+    const feedback = host.request.mock.calls.filter(([method]) => method === Method.TurnSteer);
+    expect(feedback).toHaveLength(reason ? 1 : 0);
+    if (reason) expect(feedback[0]?.[1]).toMatchObject({
+      threadId: turn.threadId, expectedTurnId: turn.turnId, input: [{ text: expect.stringContaining(reason) }],
+    });
+    const full = events.find(event => event.type === 'tool_result_full');
+    expect(full?.data).toMatchObject({ toolUseId: item.id, isError: true,
+      fullText: reason ? expect.stringContaining(reason) : 'user rejected MCP tool call' });
+    if (reason) expect(JSON.stringify(full)).not.toContain('user rejected MCP tool call');
+    expect(JSON.stringify([full, feedback])).not.toContain('private reviewer text');
+    expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(1);
+  });
+
   it('passes MCP tool params to host policy and auto-approves safe inner calls', async () => {
     const policy = vi.fn(() => 'auto-approve' as const);
     const agent = new CodexAgent(createDeps({}, {
