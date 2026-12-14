@@ -16,7 +16,9 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { resolvePaths } from '../src/config.js';
+import { makeAdapter } from '../src/adapters/factory.js';
+import { runRefresh } from '../src/commands/refresh.js';
+import { loadConfig, resolvePaths } from '../src/config.js';
 import { makeFrontmatter, writeKnowledgeFile } from '../src/knowledge.js';
 import { rebuildManifestFromDisk, writeManifest } from '../src/manifest.js';
 
@@ -179,5 +181,42 @@ for (const command of commands) {
     assert.match(result.stdout, command === 'update' ? /updated: 1/ : /refreshed: 1/);
     assert.match(readFileSync(path.join(paths.modulesDir, 'math.md'), 'utf8'), /# Updated Math/);
     assert.equal(existsSync(paths.lockPath), false);
+  });
+}
+
+test('refresh releases its lock when initial logging throws', async (t) => {
+  const { cwd, paths } = setupKnowledgeRepo(t);
+  const error = new Error('refresh logging failed');
+  let lockHeld = false;
+  const log = t.mock.method(console, 'log', () => {
+    lockHeld = existsSync(paths.lockPath);
+    throw error;
+  });
+
+  try {
+    await assert.rejects(runRefresh({ cwd, all: true }), error);
+  } finally {
+    log.mock.restore();
+  }
+
+  assert.equal(lockHeld, true);
+  assert.equal(
+    existsSync(paths.lockPath),
+    false,
+    'refresh must remove its lock after setup throws',
+  );
+});
+
+for (const { yaml, kind } of [
+  { yaml: '{ toString: invalid }', kind: 'object' },
+  { yaml: '[{ toString: invalid }]', kind: 'array' },
+]) {
+  test(`makeAdapter reports the agent field for a malformed YAML ${kind}`, (t) => {
+    const { paths } = setupKnowledgeRepo(t);
+    writeFileSync(paths.configPath, `agent: ${yaml}\n`);
+
+    assert.throws(() => makeAdapter(loadConfig(paths.configPath)), {
+      message: `Unknown agent "[${kind}]". Use "claude-code".`,
+    });
   });
 }

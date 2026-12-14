@@ -15,6 +15,13 @@ export function makeAdapter(config: ConfigFile): AgentAdapter {
     case 'custom':
       throw new Error(`agent "${config.agent}" is not implemented in MVP. Use "claude-code".`);
     default:
-      throw new Error(`Unknown agent "${config.agent}". Use "claude-code".`);
+      throw new Error(`Unknown agent "${describeAgent(config.agent)}". Use "claude-code".`);
   }
+}
+
+function describeAgent(agent: unknown): string {
+  if (agent !== null && typeof agent === 'object') {
+    return Array.isArray(agent) ? '[array]' : '[object]';
+  }
+  return typeof agent === 'function' ? '[function]' : String(agent);
 }

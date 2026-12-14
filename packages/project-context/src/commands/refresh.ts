@@ -44,9 +44,10 @@ Avoid:
 
 export async function runRefresh(options: RefreshOptions): Promise<RefreshResult> {
   const cwd = options.cwd ?? process.cwd();
+  const { checkOnly } = options;
   const repoRoot = await findRepoRoot(cwd);
-  if (!options.checkOnly) migrateLegacyContextRoot(repoRoot);
-  const paths = options.checkOnly ? resolveReadOnlyPaths(repoRoot) : resolvePaths(repoRoot);
+  if (!checkOnly) migrateLegacyContextRoot(repoRoot);
+  const paths = checkOnly ? resolveReadOnlyPaths(repoRoot) : resolvePaths(repoRoot);
 
   if (!fs.existsSync(paths.contextDir)) {
     throw new Error(
@@ -66,29 +67,10 @@ export async function runRefresh(options: RefreshOptions): Promise<RefreshResult
     return { refreshed: [], skipped: [], failed: [] };
   }
 
-  const lockHandle = options.checkOnly ? null : tryAcquireLock(paths.lockPath);
-  if (options.checkOnly ? fs.existsSync(paths.lockPath) : lockHandle === null) {
-    console.log(chalk.dim('refresh: another instance is running (lock held). Skipping.'));
-    return { refreshed: [], skipped: [], failed: [] };
-  }
-
-  console.log(chalk.bold(`project-context refresh`));
-  console.log(`  targets: ${targets.length} (${describeScope(options)})`);
-  if (options.checkOnly) {
-    console.log(chalk.dim('  (check-only: no LLM calls, no files written)'));
-    for (const t of targets) console.log(`    ? ${t.id}${t.stale ? chalk.yellow(' [stale]') : ''}`);
-    return {
-      refreshed: [],
-      skipped: targets.map((t) => ({ id: t.id, reason: 'check-only' })),
-      failed: [],
-    };
-  }
-
   const refreshed: string[] = [];
   const skipped: { id: string; reason: string }[] = [];
   const failed: { id: string; error: string }[] = [];
 
-  const concurrency = Math.max(1, options.parallel ?? 1);
   let completed = 0;
 
   const refreshOne = async (entry: ManifestEntry, adapter: AgentAdapter): Promise<void> => {
@@ -130,7 +112,26 @@ export async function runRefresh(options: RefreshOptions): Promise<RefreshResult
     }
   };
 
+  const lockHandle = checkOnly ? null : tryAcquireLock(paths.lockPath);
   try {
+    if (checkOnly ? fs.existsSync(paths.lockPath) : lockHandle === null) {
+      console.log(chalk.dim('refresh: another instance is running (lock held). Skipping.'));
+      return { refreshed: [], skipped: [], failed: [] };
+    }
+
+    console.log(chalk.bold(`project-context refresh`));
+    console.log(`  targets: ${targets.length} (${describeScope(options)})`);
+    if (checkOnly) {
+      console.log(chalk.dim('  (check-only: no LLM calls, no files written)'));
+      for (const t of targets) console.log(`    ? ${t.id}${t.stale ? chalk.yellow(' [stale]') : ''}`);
+      return {
+        refreshed: [],
+        skipped: targets.map((t) => ({ id: t.id, reason: 'check-only' })),
+        failed: [],
+      };
+    }
+
+    const concurrency = Math.max(1, options.parallel ?? 1);
     const adapter = makeAdapter(config);
     if (concurrency > 1) {
       console.log(chalk.dim(`  (parallel=${concurrency})`));
