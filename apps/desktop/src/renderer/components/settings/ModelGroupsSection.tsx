@@ -1,5 +1,5 @@
 import { RoutingPrivacy, useRoutingAliases } from './routingPrivacy';
-import { candidateStatus, remoteSourceCreditsStatus, sourceCreditsStatus, sourceUsesPoolCredits, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
+import { candidateStatus, remoteSourceCreditsStatus, sourceCreditsStatus, sourceUsesPoolCredits, wholeSourceStatus, type SourceAvailabilityContext } from '@/features/model-groups/sourceAvailability';
 import { quotaProbes, useLiveSourceQuota, visibleProviderRoutes } from '@/features/model-groups/relationGraph';
 import { Activity, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Plus, Sparkles, X } from 'lucide-react';
@@ -254,16 +254,18 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
     return [route.id, byReference] as const;
   })), [config, userRoutes]);
   const availability = useMemo(() => ({
-    candidate: (route: ModelGroupRoute, candidate: ModelGroupCandidate) => {
-      if (!candidate.merged) return candidateStatus(route, candidate, sourceOptions, live.traces, t, localProvidersLoaded);
+    candidate: (route: ModelGroupRoute, candidate: ModelGroupCandidate, context?: SourceAvailabilityContext) => {
+      if (!candidate.merged) return candidateStatus(route, candidate, sourceOptions, live.traces, t, localProvidersLoaded, context);
       const members = enabledMergedMembers.get(route.id)?.get(modelGroupCandidateKey(candidate));
       if (!members) return t('modelGroups.settings.mergedUnavailable');
-      const states = members.map(member => wholeSourceStatus(sourceOptions, member, t, localProvidersLoaded));
+      const states = members.map(member => wholeSourceStatus(sourceOptions, member, t, localProvidersLoaded, undefined, {
+        ...context, models: [{ id: member.model }],
+      }));
       if (states.includes(null)) return null;
       if (states.includes(undefined)) return undefined;
       return states.every(reason => reason === states[0]) ? states[0] : t('modelGroups.settings.temporarilyUnavailable');
     },
-    source: (source: ModelGroupSource) => wholeSourceStatus(sourceOptions, source, t, localProvidersLoaded),
+    source: (source: ModelGroupSource, context?: SourceAvailabilityContext) => wholeSourceStatus(sourceOptions, source, t, localProvidersLoaded, undefined, context),
   }), [enabledMergedMembers, sourceOptions, localProvidersLoaded, live.traces, t]);
   const allCandidates = useMemo(() => config.routes.flatMap((item) => item.candidates), [config]);
   const namesOf = useModelGroupCandidateNames(allCandidates);
