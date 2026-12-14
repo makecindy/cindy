@@ -276,6 +276,7 @@ function getActiveWorker(): Worker {
   if (!activeWorker) {
     const requireFromHere = createRequire(import.meta.url);
     activeWorker = new Worker(XLSX_PREVIEW_WORKER_SOURCE, {
+      name: 'cindy-xlsx',
       eval: true,
       workerData: {
         jszipPath: requireFromHere.resolve('jszip'),

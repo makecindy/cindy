@@ -482,13 +482,11 @@ export class WorkerThreadTransport implements DbTransport {
 
   private createWorker(): Worker {
     const { onCorruption: _onCorruption, ...workerData } = this.opts;
-    if (this.opts.workerScriptPath) {
-      return new Worker(this.resolveWorkerScriptPath(), { workerData });
+    const options = { name: 'cindy-db', workerData };
+    if (!this.opts.workerScriptPath && this.shouldUseInlineWorker()) {
+      return new Worker(getInlineDbWorkerCode(), { ...options, eval: true });
     }
-    if (this.shouldUseInlineWorker()) {
-      return new Worker(getInlineDbWorkerCode(), { eval: true, workerData });
-    }
-    return new Worker(this.resolveWorkerScriptPath(), { workerData });
+    return new Worker(this.resolveWorkerScriptPath(), options);
   }
 
   private shouldUseInlineWorker(): boolean {
