@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import { closeSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { recoveryFailure, unavailableHost } from './profileHandoverRecovery.js';
 import { readSchemaMigrationBootIdentity } from './localDb/schemaMigrationBootIdentity.js';
 import { publishLinuxRetirement, type LinuxPaths } from './linuxCutoverBinding.js';
 import { request } from 'node:http';
@@ -19,11 +20,11 @@ export function cutoverScope(directory: string): string {
   try {
     const profile = realpathSync.native(directory);
     const stat = lstatSync(profile, { bigint: true });
-    if (!stat.isDirectory() || !stat.ino) throw new AdmissionError('HANDOVER_UNVERIFIED');
+    if (!stat.isDirectory() || !stat.ino) throw recoveryFailure('DIRECTORY');
     return createHash('sha256').update(JSON.stringify([profile, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)])).digest('hex');
   } catch (error) {
     if (error instanceof AdmissionError) throw error;
-    throw new AdmissionError('HANDOVER_UNVERIFIED');
+    throw recoveryFailure('DIRECTORY');
   }
 }
 
@@ -43,23 +44,30 @@ export function proofMatches(received: unknown, expected: string): boolean {
 
 export async function authenticateCutoverClient(profile: string, endpoint: CutoverEndpoint) {
   if (!/^[a-f0-9-]{36}$/.test(endpoint.instanceId) || !Number.isSafeInteger(endpoint.pid) || endpoint.pid < 1 ||
-      !/^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/.test(endpoint.baseUrl)) throw new AdmissionError('HANDOVER_UNVERIFIED');
+      !/^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/.test(endpoint.baseUrl)) throw recoveryFailure('ENDPOINT');
   const scope = cutoverScope(profile);
-  const token = readFileSync(join(profile, 'host-api-token'), 'utf8').trim();
-  if (!token) throw new AdmissionError('HANDOVER_UNVERIFIED');
+  let token: string;
+  try { token = readFileSync(join(profile, 'host-api-token'), 'utf8').trim(); }
+  catch { throw recoveryFailure('PROOF'); }
+  if (!token) throw recoveryFailure('PROOF');
   const nonce = randomBytes(32).toString('hex');
   const received = await new Promise<unknown>((resolve, reject) => {
     const req = request({ socketPath: cutoverSocket(scope, endpoint.instanceId), path: '/', method: 'POST',
       headers: { 'x-cindy-challenge': nonce, 'x-cindy-proof': cutoverProof(token, 'client', scope, endpoint, nonce) },
       signal: AbortSignal.timeout(3_000), agent: false }, response => {
       response.resume();
+      if (response.statusCode === 503) return reject(recoveryFailure('BUSY'));
       resolve(response.statusCode === 204 && response.headers['x-cindy-proof']);
     });
-    req.once('error', reject);
+    req.once('error', (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' || error.code === 'ECONNREFUSED') return reject(unavailableHost(profile));
+      reject(recoveryFailure(['EBUSY', 'EAGAIN', 'ETIMEDOUT', 'ABORT_ERR'].includes(error.code ?? '') ? 'BUSY' : 'PROOF'));
+    });
     req.end();
   });
-  if (scope !== cutoverScope(profile) || !proofMatches(received, cutoverProof(token, 'host', scope, endpoint, nonce)))
-    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  if (scope !== cutoverScope(profile)) throw recoveryFailure('DIRECTORY');
+  if (!proofMatches(received, cutoverProof(token, 'host', scope, endpoint, nonce)))
+    throw recoveryFailure('PROOF');
   try {
     return { scope, directory: join(realpathSync.native(profile), CLIENT_REGISTRY_DIRECTORY) };
   } catch {
@@ -78,24 +86,35 @@ export function hasCutoverWitness(profile: string): boolean {
 
 export async function attachAdoptedDesktop(profile: string, env: NodeJS.ProcessEnv): Promise<void> {
   client = undefined;
+  let stage: 'DIRECTORY' | 'ENDPOINT' = 'DIRECTORY';
   try {
-    const endpoint = JSON.parse(readFileSync(join(profile, 'host-endpoint.json'), 'utf8')) as CutoverEndpoint;
+    cutoverScope(profile);
+    const file = join(profile, 'host-endpoint.json');
+    if (!lstatSync(file, { bigint: true, throwIfNoEntry: false })) throw unavailableHost(profile);
+    stage = 'ENDPOINT';
+    const endpoint = JSON.parse(readFileSync(file, 'utf8')) as CutoverEndpoint;
     if ((env.CINDY_HOST_INSTANCE && env.CINDY_HOST_INSTANCE !== endpoint.instanceId) ||
         (env.CINDY_HOST_API && new URL(env.CINDY_HOST_API).origin !== endpoint.baseUrl))
-      throw new AdmissionError('HANDOVER_UNVERIFIED');
+      throw recoveryFailure('INSTANCE');
     const grant = await authenticateCutoverClient(profile, endpoint);
+    stage = 'DIRECTORY';
     mkdirSync(grant.directory, { recursive: true, mode: 0o700 });
-    if (realpathSync.native(grant.directory) !== grant.directory) throw new AdmissionError('HANDOVER_UNVERIFIED');
+    if (realpathSync.native(grant.directory) !== grant.directory) throw recoveryFailure('DIRECTORY');
     client = { ...grant, directoryIdentity: cutoverScope(grant.directory), instance: endpoint.instanceId, url: endpoint.baseUrl };
     env.CINDY_HOST_API = endpoint.baseUrl;
     env.CINDY_HOST_INSTANCE = endpoint.instanceId;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new AdmissionError('WRITER_RESTART_REQUIRED');
-    throw new AdmissionError('HANDOVER_UNVERIFIED');
+    if (error instanceof AdmissionError) throw error;
+    throw recoveryFailure(stage);
   }
 }
 
 export function authenticatedClientSingleton(profile: string, env: NodeJS.ProcessEnv): string | undefined {
+  try { return checkSingleton(profile, env); }
+  catch { throw recoveryFailure('DIRECTORY'); }
+}
+
+function checkSingleton(profile: string, env: NodeJS.ProcessEnv) {
   if (!client) return;
   if (client.scope !== cutoverScope(profile) || client.instance !== env.CINDY_HOST_INSTANCE || client.url !== env.CINDY_HOST_API)
     throw new AdmissionError('HANDOVER_UNVERIFIED');

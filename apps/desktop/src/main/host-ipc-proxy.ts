@@ -7,7 +7,10 @@ import { isProfileReleaseFailure } from '../shared/ipc-errors.js';
 import { readGhostDisplayLocale, usesGhostDisplayLocale } from '../shared/ghostDisplayLocale.js';
 import type { SupportedLocale } from '../shared/locale.js';
 import { createMainI18n } from './i18n.js';
-import { randomUUID } from 'node:crypto';
+import { createRegionalPushDelivery, type RegionalPushDocumentTarget } from './im/regionalPushDelivery.js';
+import type { RegionalClientGate } from './im/regionalClientHandoff.js';
+import type { RegionalControl, RegionalIdentity, RegionalReceipt } from './im/regionalOwnershipCore.js';
+import { createHash, randomUUID } from 'node:crypto';
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
 import {
   HOST_INSTANCE_HEADER,
@@ -81,7 +84,16 @@ interface CallerScope {
 }
 interface CallerDocument extends CallerScope { readonly id: string }
 
+type RegionalOperation = RegionalReceipt['phase'] | 'query';
+interface RegionalLink {
+  control: RegionalControl;
+  request(identity: RegionalIdentity, operation: RegionalOperation, id: string, epoch: number, preflight?: boolean): Promise<RegionalReceipt | null>;
+  handover(identity: RegionalIdentity, gate: RegionalClientGate, id: string, epoch: number): Promise<RegionalReceipt>;
+}
+
 export interface HostIpcProxy {
+  openRegional?(document: CallerDocument, target: RegionalPushDocumentTarget): Promise<RegionalLink>;
+  receiveRegional?(channel: string, envelope: unknown, stamp: unknown): boolean;
   retireDocument?(document: string): void;
   openLocalModeWindow?(document: { id: string; signal: AbortSignal }): Promise<{ instance: string; stream: string } | null>;
   supports(entry: HostIpcEntry): Promise<boolean | null>;
@@ -216,6 +228,8 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     ticket?: string;
     timer?: NodeJS.Timeout;
     kickRenewal?: () => void;
+    regional?: { retire(): void; check(): void; link: RegionalLink };
+    validUntil?: number;
   };
   const documentLeases = new Map<string, DocumentLease>();
   const connectedLeases = new Map<string, DocumentLease>();
@@ -231,6 +245,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     lease.timer = undefined;
     lease.kickRenewal = undefined;
     leases.delete(id);
+    lease.regional?.retire();
     if (lease.stream && (!lease.ticket || lease.stream.signal.aborted)) return;
     void control(id, lease.instance, lease.owner, { operation, ticket: lease.ticket }, undefined, lease.stream).catch(() => undefined);
   }
@@ -259,7 +274,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const ticket = (reply.body as { result?: unknown } | null)?.result;
       if (reply.status !== 200 || typeof ticket !== 'string') throw createIpcError('PERMISSION_DENIED', 'Host cannot verify the window lifetime');
       lease.ticket = ticket;
-      let validUntil = born + DOCUMENT_LIFETIME_MS;
+      let validUntil = lease.validUntil = born + DOCUMENT_LIFETIME_MS;
       let renewing = false;
       const stopRenewal = (allowResume: boolean) => {
         clearTimeout(lease.timer);
@@ -306,7 +321,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
             return;
           }
           if (result.status === 200) {
-            validUntil = Math.max(validUntil, sent + DOCUMENT_LIFETIME_MS);
+            validUntil = lease.validUntil = Math.max(validUntil, sent + DOCUMENT_LIFETIME_MS);
             if (Date.now() >= validUntil) {
               stopRenewal(false);
               return;
@@ -671,7 +686,83 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     });
     if (reply.status !== 200) throw createIpcError('CONNECTION_CANCELLED', 'The model picker connection ended');
   }, stream => { if (deps.modelConnection?.() === stream) deps.reconnectModelStream?.(); });
+  const regional = createRegionalPushDelivery({
+    boundaryPending: () => !!deps.isOwnerBoundaryPending?.(),
+    owner: () => { const owner = deps.readOwner(); return owner.canEnterApp ? owner : null; },
+  });
   return {
+    receiveRegional(channel, envelope, ownerStamp) {
+      const stream = deps.modelConnection?.();
+      const value = envelope as { document?: unknown; streamId?: unknown; value?: unknown } | null;
+      if (!stream || stream.signal.aborted || value?.streamId !== stream.id || typeof value.document !== 'string') return false;
+      const lease = connectedLeases.get(value.document);
+      if (lease?.stream !== stream || !lease.regional) return false;
+      try { lease.regional.check(); } catch { return false; }
+      return regional.receive(stream, { type: 'plugin_push', channel, document: value.document, payload: value.value, ownerStamp });
+    },
+    async openRegional(document, target) {
+      const { id, signal } = document;
+      const stream = deps.modelConnection?.();
+      const owner = { ...deps.readOwner() };
+      const generation = connectionGeneration;
+      const deny = (): never => { throw createIpcError('PERMISSION_DENIED', 'Regional IM document unavailable'); };
+      if (!stream || !owner.canEnterApp || !owner.dataOwnerId || !matchesHostIpcOwnerStamp(stream.owner, owner)) return deny();
+      const instance = stream.instance;
+      const page = target.pageGeneration();
+      const valid = () => {
+        const active = deps.readOwner();
+        if (signal.aborted || stream.signal.aborted || deps.modelConnection?.() !== stream || generation !== connectionGeneration ||
+            instance !== instanceId || deps.isOwnerBoundaryPending?.() || !active.canEnterApp ||
+            !matchesHostIpcOwnerStamp(owner, active) || target.pageGeneration() !== page ||
+            target.contents.isDestroyed() || target.frame.isDestroyed() || target.frame.detached) deny();
+      };
+      valid();
+      const documentTicket = await openDocument(id, signal, instance, owner, stream);
+      const lease = connectedLeases.get(id);
+      if (!lease || lease.stream !== stream || lease.ticket !== documentTicket) return deny();
+      const check = () => {
+        valid();
+        if (connectedLeases.get(id) !== lease || Date.now() >= (lease.validUntil ?? 0)) deny();
+      };
+      check();
+      if (lease.regional) { lease.regional.check(); return lease.regional.link; }
+      const registration = regional.register(stream, id, owner, target);
+      if (!registration) return deny();
+      const connectionId = createHash('sha256').update(JSON.stringify([stream.id, id, documentTicket])).digest('hex');
+      const link: RegionalLink = {
+        control: { peerInstance: instance, connectionId, assertCurrent: check, assertConnectionCurrent: check, assertDeliveryCurrent: check },
+        async request(identity, operation, operationId, epoch, preflight = false) {
+          check();
+          if (!matchesHostIpcOwnerStamp(owner, identity)) return deny();
+          const reply = await post('/api/im/regional-handover', {
+            owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration }, documentTicket,
+            peerInstance: identity.instance, profile: identity.profile, realm: identity.realm, operation, operationId, epoch, preflight,
+          }, { instance, streamId: stream.id, document: { id, signal: AbortSignal.any([signal, stream.signal]) },
+            timeoutMs: HOST_IPC_DEFAULT_TIMEOUT_MS, acceptedWork: operation !== 'query' && 'write' });
+          check();
+          const body = reply.body as { instance: string; document: string; operationId: string; result: RegionalReceipt | null };
+          if (reply.status !== 200 || body?.instance !== instance || body.document !== id || body.operationId !== operationId) return deny();
+          const receipt = body.result;
+          if (receipt === null && operation === 'query') return null;
+          if (!receipt || receipt.operationId !== operationId || receipt.generation !== owner.ownerGeneration ||
+              receipt.epoch !== (operation === 'prepare' ? epoch + 1 : epoch) ||
+              receipt.connection !== createHash('sha256').update(JSON.stringify([connectionId])).digest('hex') ||
+              ![receipt.source, receipt.target].includes(instance) || ![receipt.source, receipt.target].includes(identity.instance)) return deny();
+          return receipt;
+        },
+        async handover(identity, gate, op, epoch) {
+          const prior = await link.request(identity, 'query', op, epoch + 1, true);
+          check();
+          if (prior && prior.source !== identity.instance) return deny();
+          if (prior && prior.phase !== 'prepare') return prior;
+          const drained = await gate.handover(op, epoch);
+          if (drained.phase !== 'drained' || drained.epoch !== epoch + 1) return deny();
+          return await link.request(identity, 'drained', op, drained.epoch) ?? deny();
+        },
+      };
+      lease.regional = { check, link, retire: registration.retire };
+      return link;
+    },
     retireDocument(id) {
       finishDocument(id, 'retire');
       finishDocument(id, 'retire', connectedLeases);
