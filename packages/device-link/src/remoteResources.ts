@@ -61,6 +61,8 @@ export interface RemoteResourceDisplay {
   lastReplyAt?: number;
   lastReadAt?: number;
   inboxSnooze?: { snoozedUntil: string | null; snoozedAt: string | null; userSendAt: string | null };
+  pinned?: boolean;
+  pinnedAt?: number;
   avatar?: RemoteResourceAvatar;
   status?: RemoteResourceStatus;
   badges?: RemoteResourceBadge[];

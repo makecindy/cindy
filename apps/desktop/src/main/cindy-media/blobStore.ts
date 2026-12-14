@@ -134,10 +134,11 @@ export function createBlobStore(ports: BlobStorePaths) {
         const tmpPath = path.join(dir, `.tmp-${hash}-${process.pid}-${randomUUID()}`);
         params.assertStillValid?.();
         try {
-          if (source) {
+          if (source || params.assertStillValid) {
             const output = await fs.open(tmpPath, 'wx', 0o600);
             try {
-              for await (const chunk of source.createReadStream({ start: 0, autoClose: false, emitClose: false })) {
+              const chunks = source ? source.createReadStream({ start: 0, autoClose: false, emitClose: false }) : [params.buffer!];
+              for await (const chunk of chunks) {
                 params.assertStillValid?.();
                 await output.writeFile(chunk);
               }

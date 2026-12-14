@@ -318,6 +318,7 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
   });
   const unsubscribe = () => () => {};
   vi.stubGlobal('electronAPI', {
+    remoteOutbox: { list: vi.fn(async () => []), upsert: vi.fn(async () => {}), remove: vi.fn(async () => {}), removeSession: vi.fn(async () => {}) },
     platform: 'linux',
     remoteSsh: { list: async () => ({ hosts: [] }), onStatusChanged: unsubscribe },
     worktreeListAll: async () => [],
