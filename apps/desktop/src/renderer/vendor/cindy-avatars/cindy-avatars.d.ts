@@ -95,9 +95,12 @@ export interface HubOptions {
   parallax?: boolean;
   pauseWhenHidden?: boolean;
   frameScheduler?: {
-    request(callback: FrameRequestCallback, lastDrawMs?: number, idle?: boolean): number;
+    requestAt(callback: FrameRequestCallback, due: number): number;
     cancel(id: number): void;
   };
+  pauseIdleWhenUnfocused?: boolean;
+  fps?: number;
+  idleFps?: number;
   defaultState?: AvatarState;
 }
 

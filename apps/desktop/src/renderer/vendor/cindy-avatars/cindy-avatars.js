@@ -12673,6 +12673,120 @@ export function mapAgentEventToAvatarState(event) {
 }
 
 let uidSeq = 1;
+let sharedRafId = null;
+let sharedDue = Infinity;
+let sharedScheduler = null;
+let sharedVisibilityBound = false;
+let sharedFocusBound = false;
+const activeDrivers = new Set();
+
+function isDocHidden() {
+  return typeof document !== 'undefined' && Boolean(document.hidden);
+}
+
+function isDocFocused() {
+  if (typeof document === 'undefined' || typeof document.hasFocus !== 'function') return true;
+  return document.hasFocus();
+}
+
+function toIntervalMs(rate) {
+  if (rate === undefined || rate === null) return 0;
+  if (!Number.isFinite(rate) || rate <= 0) return 0;
+  return 1000 / rate;
+}
+
+function wrapRigElement(el) {
+  if (!el) return el;
+  const attrCache = Object.create(null);
+  return {
+    setAttribute(name, value) {
+      const next = String(value);
+      if (attrCache[name] === next) return;
+      attrCache[name] = next;
+      el.setAttribute(name, next);
+    },
+    get children() {
+      return el.children;
+    },
+    get firstChild() {
+      return el.firstChild;
+    },
+    set innerHTML(value) {
+      el.innerHTML = value;
+    },
+    replaceChildren() {
+      el.replaceChildren();
+    },
+  };
+}
+
+function wrapRig(rig) {
+  const wrapped = {};
+  for (const key of Object.keys(rig)) {
+    wrapped[key] = wrapRigElement(rig[key]);
+  }
+  return wrapped;
+}
+
+function runSharedTick(now) {
+  sharedRafId = null;
+  sharedDue = Infinity;
+  sharedScheduler = null;
+  const snapshot = Array.from(activeDrivers);
+  for (const driver of snapshot) {
+    if (!activeDrivers.has(driver)) continue;
+    driver.step(now);
+  }
+  syncSharedTicker();
+}
+
+function syncSharedTicker() {
+  if (typeof requestAnimationFrame === 'undefined') return;
+  let due = Infinity;
+  let scheduler = null;
+  let wantsVisibility = false;
+  let wantsFocus = false;
+  for (const driver of activeDrivers) {
+    if (driver.needsVisibility()) wantsVisibility = true;
+    if (driver.needsFocus()) wantsFocus = true;
+    const next = driver.nextFrame();
+    if (next < due) {
+      due = next;
+      scheduler = driver.frameScheduler;
+    }
+  }
+  if (typeof document !== 'undefined') {
+    if (wantsVisibility && !sharedVisibilityBound) {
+      document.addEventListener('visibilitychange', syncSharedTicker);
+      sharedVisibilityBound = true;
+    } else if (!wantsVisibility && sharedVisibilityBound) {
+      document.removeEventListener('visibilitychange', syncSharedTicker);
+      sharedVisibilityBound = false;
+    }
+  }
+  if (typeof window !== 'undefined') {
+    if (wantsFocus && !sharedFocusBound) {
+      window.addEventListener('focus', syncSharedTicker);
+      window.addEventListener('blur', syncSharedTicker);
+      sharedFocusBound = true;
+    } else if (!wantsFocus && sharedFocusBound) {
+      window.removeEventListener('focus', syncSharedTicker);
+      window.removeEventListener('blur', syncSharedTicker);
+      sharedFocusBound = false;
+    }
+  }
+  if (due === sharedDue && scheduler === sharedScheduler) return;
+  if (sharedRafId !== null) {
+    if (sharedScheduler) sharedScheduler.cancel(sharedRafId);
+    else if (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(sharedRafId);
+    sharedRafId = null;
+  }
+  sharedDue = due;
+  sharedScheduler = scheduler;
+  if (due !== Infinity) {
+    sharedRafId = scheduler ? scheduler.requestAt(runSharedTick, due) : requestAnimationFrame(runSharedTick);
+  }
+}
 
 const initialClocks = Object.fromEntries(PARTNER_IDS.map((id, i) => [id, i * 0.42]));
 
@@ -12686,13 +12800,20 @@ export function createCindyAvatarHub(options = {}) {
   const {
     parallax = true,
     pauseWhenHidden = true,
-    frameScheduler,
+    pauseIdleWhenUnfocused = false,
+    frameScheduler = null,
+    fps = 24,
+    idleFps = 12,
     defaultState = 'idle',
   } = options;
-  let rafId = null;
+  const activeIntervalMs = toIntervalMs(fps);
+  const idleIntervalMs = toIntervalMs(idleFps);
   let destroyed = false;
-  let lastTs = typeof performance !== 'undefined' ? performance.now() : 0;
-  let parallaxEnabled = false;
+  let lastTs = null;
+  let lastRenderTs = null;
+  let forceRender = false;
+  let parallaxEnabled = Boolean(parallax);
+  let pointerBound = false;
   let mouseX = 0;
   let mouseY = 0;
 
@@ -12717,94 +12838,119 @@ export function createCindyAvatarHub(options = {}) {
     mouseY = (e.clientY / Math.max(1, window.innerHeight)) * 2 - 1;
   }
 
-  function setParallax(enabled) {
-    if (destroyed || parallaxEnabled === Boolean(enabled)) return;
-    parallaxEnabled = Boolean(enabled);
+  function syncPointerListener() {
     if (typeof window === 'undefined') return;
-    if (parallaxEnabled) {
+    const shouldBind = !destroyed && parallaxEnabled;
+    if (shouldBind && !pointerBound) {
       window.addEventListener('pointermove', onPointerMove, { passive: true });
-    } else {
+      pointerBound = true;
+    } else if (!shouldBind && pointerBound) {
       window.removeEventListener('pointermove', onPointerMove);
-      mouseX = 0;
-      mouseY = 0;
+      pointerBound = false;
     }
   }
 
-  setParallax(parallax);
+  syncPointerListener();
 
-  function cancelFrame() {
-    if (rafId === null) return;
-    if (frameScheduler) frameScheduler.cancel(rafId);
-    else cancelAnimationFrame(rafId);
-    rafId = null;
-  }
-
-  function ensureRunning(continuing = false) {
-    if (destroyed || !mounted.size || typeof requestAnimationFrame === 'undefined') return;
-    if (!continuing && rafId === null) lastTs = performance.now();
-    cancelFrame();
-    if (!frameScheduler) {
-      rafId = requestAnimationFrame(tick);
-      return;
-    }
-    let idle = true;
+  function hasActiveNonIdleSlot() {
     for (const [pid, slots] of mounted) {
-      if (slots.live.length && (states[pid] !== 'idle' || pokes[pid] > 0)) {
-        idle = false;
-        break;
-      }
+      if (slots.live.length && (states[pid] !== 'idle' || pokes[pid] > 0)) return true;
     }
-    rafId = frameScheduler.request(tick, lastTs, idle);
+    return false;
   }
 
-  function tick(now) {
-    rafId = null;
-    if (destroyed) return;
-    if (pauseWhenHidden && typeof document !== 'undefined' && document.hidden) {
+  const driver = {
+    frameScheduler,
+    needsVisibility() {
+      return !destroyed && pauseWhenHidden && mounted.size > 0;
+    },
+    needsFocus() {
+      return !destroyed && pauseIdleWhenUnfocused && mounted.size > 0;
+    },
+    nextFrame() {
+      if (destroyed || !mounted.size) return Infinity;
+      const active = hasActiveNonIdleSlot();
+      if ((pauseWhenHidden && isDocHidden()) || (pauseIdleWhenUnfocused && !active && !isDocFocused())) {
+        lastTs = null;
+        lastRenderTs = null;
+        return Infinity;
+      }
+      if (forceRender || lastRenderTs === null) return 0;
+      return lastRenderTs + (active ? activeIntervalMs : idleIntervalMs);
+    },
+    step(now) {
+      if (destroyed) {
+        activeDrivers.delete(driver);
+        return;
+      }
+      for (const [pid, slots] of mounted) {
+        pruneSlots(slots.live);
+        pruneSlots(slots.calm);
+        if (!slots.live.length && !slots.calm.length) mounted.delete(pid);
+      }
+      if (!mounted.size) {
+        activeDrivers.delete(driver);
+        return;
+      }
+      const due = driver.nextFrame();
+      if (now + 0.001 < due) return;
+      const intervalMs = hasActiveNonIdleSlot() ? activeIntervalMs : idleIntervalMs;
+      if (!forceRender && intervalMs > 0 && lastRenderTs === null) {
+        lastTs = now;
+        lastRenderTs = now;
+        return;
+      }
+      forceRender = false;
+      const dt = lastTs === null ? 0.016 : Math.min(0.12, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
-      ensureRunning(true);
+      lastRenderTs = due > 0 && now - due < intervalMs ? due : now;
+
+      const mx = parallaxEnabled ? mouseX : 0;
+      const my = parallaxEnabled ? mouseY : 0;
+
+      for (const [pid, slots] of mounted) {
+        if (pokes[pid] > 0) pokes[pid] = Math.max(0, pokes[pid] - dt * 1.6);
+        const st = states[pid];
+        clocks[pid] += dt * (TEMPO_SCALE[st]?.[pid] ?? 1.0);
+        if (slots.live.length) {
+          PARTNER_MAP[pid].updatePuppet({
+            id: pid,
+            state: st,
+            poke: pokes[pid],
+            mouseX: mx,
+            mouseY: my,
+            rigs: slots.live.map(s => s.rig),
+            anim: animState[pid],
+          }, clocks[pid], dt);
+        }
+        for (const item of slots.calm) {
+          PARTNER_MAP[pid].updatePuppet({
+            id: pid,
+            state: 'idle',
+            poke: 0,
+            mouseX: mx * 0.5,
+            mouseY: my * 0.5,
+            rigs: [item.rig],
+            anim: item.anim,
+          }, clocks[pid], dt);
+        }
+      }
+    },
+  };
+
+  function ensureRunning(immediate = false) {
+    if (destroyed) return;
+    if (immediate) forceRender = true;
+    if (!mounted.size) {
+      activeDrivers.delete(driver);
+      syncSharedTicker();
       return;
     }
-
-    const dt = Math.min(frameScheduler ? 0.065 : 0.05, Math.max(0.001, (now - lastTs) / 1000));
-    lastTs = now;
-    const mx = parallaxEnabled ? mouseX : 0;
-    const my = parallaxEnabled ? mouseY : 0;
-
-    for (const [pid, slots] of mounted) {
-      pruneSlots(slots.live);
-      pruneSlots(slots.calm);
-      if (!slots.live.length && !slots.calm.length) {
-        mounted.delete(pid);
-        continue;
-      }
-      if (pokes[pid] > 0) pokes[pid] = Math.max(0, pokes[pid] - dt * 1.6);
-      const st = states[pid];
-      clocks[pid] += dt * (TEMPO_SCALE[st]?.[pid] ?? 1.0);
-      if (slots.live.length) {
-        PARTNER_MAP[pid].updatePuppet({
-          id: pid,
-          state: st,
-          poke: pokes[pid],
-          mouseX: mx,
-          mouseY: my,
-          rigs: slots.live.map(s => s.rig),
-          anim: animState[pid],
-        }, clocks[pid], dt);
-      }
-      for (const item of slots.calm) {
-        PARTNER_MAP[pid].updatePuppet({
-          id: pid,
-          state: 'idle',
-          poke: 0,
-          mouseX: mx * 0.5,
-          mouseY: my * 0.5,
-          rigs: [item.rig],
-          anim: item.anim,
-        }, clocks[pid], dt);
-      }
+    if (!activeDrivers.has(driver)) {
+      lastTs = null;
+      activeDrivers.add(driver);
     }
-    ensureRunning(true);
+    syncSharedTicker();
   }
 
   function normalizePartnerId(pid) {
@@ -12827,10 +12973,11 @@ export function createCindyAvatarHub(options = {}) {
         delete settleTimers[pid];
         states[pid] = 'idle';
         notify(pid);
+        ensureRunning(true);
       }, opts.settleMs);
     }
     notify(pid);
-    ensureRunning();
+    ensureRunning(true);
   }
 
   function dispatchEvent(partnerId, agentEvent, overrides = {}) {
@@ -12845,12 +12992,12 @@ export function createCindyAvatarHub(options = {}) {
   function poke(partnerId, strength = 1.0) {
     const pid = normalizePartnerId(partnerId);
     pokes[pid] = Math.max(pokes[pid] ?? 0, Math.min(1.0, Math.max(0.1, strength)));
-    ensureRunning();
+    ensureRunning(true);
   }
 
   function pokeAll(strength = 1.0) {
     for (const pid of PARTNER_IDS) pokes[pid] = Math.max(pokes[pid] ?? 0, strength);
-    ensureRunning();
+    ensureRunning(true);
   }
 
   function mount(hostEl, partnerId, opts = {}) {
@@ -12875,7 +13022,7 @@ export function createCindyAvatarHub(options = {}) {
         if (!slots.live.length && !slots.calm.length) mounted.delete(currentPid);
       }
       slotRecord = null;
-      if (!mounted.size) cancelFrame();
+      ensureRunning();
     }
 
     function attach(pid) {
@@ -12895,7 +13042,7 @@ export function createCindyAvatarHub(options = {}) {
         hostEl.style.width = px;
         hostEl.style.height = px;
       }
-      const rig = p.bindRig(hostEl);
+      const rig = wrapRig(p.bindRig(hostEl));
       states[currentPid] ??= defaultState;
       clocks[currentPid] ??= initialClocks[currentPid];
       pokes[currentPid] ??= 0;
@@ -12908,7 +13055,6 @@ export function createCindyAvatarHub(options = {}) {
         clickHandler = () => poke(currentPid, 1.0);
         hostEl.addEventListener('click', clickHandler);
       }
-      // Render initial frame immediately so first paint is never blank
       p.updatePuppet({
         id: currentPid,
         state: mode === 'calm' ? 'idle' : (states[currentPid] || 'idle'),
@@ -12918,6 +13064,8 @@ export function createCindyAvatarHub(options = {}) {
         rigs: [rig],
         anim,
       }, clocks[currentPid], 0.016);
+      lastTs = null;
+      lastRenderTs = null;
       ensureRunning();
     }
 
@@ -12951,19 +13099,24 @@ export function createCindyAvatarHub(options = {}) {
     dispatchEvent,
     poke,
     pokeAll,
-    setParallax,
+    setParallax(enabled) {
+      parallaxEnabled = Boolean(enabled);
+      if (!parallaxEnabled) { mouseX = 0; mouseY = 0; }
+      syncPointerListener();
+    },
     onStateChange(fn) {
       listeners.add(fn);
       return () => listeners.delete(fn);
     },
     destroy() {
-      setParallax(false);
       destroyed = true;
-      cancelFrame();
+      activeDrivers.delete(driver);
+      syncSharedTicker();
       for (const k of Object.keys(settleTimers)) {
         clearTimeout(settleTimers[k]);
         delete settleTimers[k];
       }
+      syncPointerListener();
       mounted.clear();
       listeners.clear();
     },

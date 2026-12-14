@@ -59,6 +59,9 @@ export const companionFrames = {
     const due = lastDrawMs === undefined
       ? 0
       : (Math.floor((lastDrawMs + CLOCK_TOLERANCE_MS) * fps / 1000) + 1) * 1000 / fps;
+    return companionFrames.requestAt(callback, due);
+  },
+  requestAt(callback: FrameRequestCallback, due: number): number {
     const id = ++sequence;
     pending.set(id, { callback, due });
     schedule(due);
