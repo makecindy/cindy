@@ -10,6 +10,7 @@ import { hasSendToSessionLock, withSendToSessionLock } from '../../../maker-ipc/
 import { setSessionOpeningModelAdmission, type SessionOpenBody } from '../../sessionOpening';
 import { createUserSession } from '../createUserSession';
 import type { CreateWorktreeReq, CreateWorktreeResp } from '../../../worktree/types';
+import { WORKTREE_PROVISIONING_CHANNELS, type WorktreeProvisioningProgress } from '../../../../shared/worktreeProvisioning';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -2983,6 +2984,55 @@ it.each([{ remoteHostId: 'ssh-host' }, { orcaRole: 'worker' }])(
     expect(h.sqlite!.prepare('SELECT id FROM sessions WHERE id = ?').get('wrong-placement')).toBeUndefined();
   },
 );
+
+it('forwards throttled worktree creation progress to the local renderer sender during local ACP checkout', async () => {
+  const baseRepo = path.join(h.userDataDir!, 'repo-progress');
+  const managedPath = path.join(baseRepo, '.cindy-worktrees', 'fixture');
+  await mkdir(baseRepo);
+  let destroyed = false;
+  const send = vi.fn();
+  const create = vi.fn(async (
+    input: CreateWorktreeReq,
+    _assertCurrent: () => void,
+    onProgress?: (progress: WorktreeProvisioningProgress) => void,
+  ): Promise<CreateWorktreeResp> => {
+    onProgress?.({ phase: 'cloning', filesTotal: 300_000 });
+    onProgress?.({ phase: 'cloning', percent: 20, filesDone: 60_000, filesTotal: 300_000, bytesText: '16.0/80.0 GiB' });
+    onProgress?.({ phase: 'cloning', percent: 100, filesDone: 300_000, filesTotal: 300_000, bytesText: '80.0/80.0 GiB' });
+    onProgress?.({ phase: 'checkout' });
+    destroyed = true;
+    onProgress?.({ phase: 'refreshing' });
+    return {
+      ok: true,
+      meta: { ...input, path: managedPath, branch: 'cindy/fixture', createdAt: '2026-01-01T00:00:00.000Z' },
+    };
+  });
+  registerSessionIpc(undefined, { localPluginWorktrees: { create, discard: vi.fn() } });
+  const handler = h.handlers.get('local-db:sessions:create')!;
+  await expect(handler(
+    { sender: { id: 7, isDestroyed: () => destroyed, send } },
+    {
+      id: 'acp-progress', agentKind: 'acp', providerId: 'acp-plugin:fixture:marker',
+      model: 'fixture-model', workspaceKind: 'project', workingDir: baseRepo,
+      localPluginWorktree: { name: 'fixture', sourceBranch: 'main' },
+    },
+  )).resolves.toMatchObject({ workingDir: normalizeWorkingDirForStorage(managedPath) });
+
+  expect(send.mock.calls).toEqual([
+    [WORKTREE_PROVISIONING_CHANNELS.CREATE_PROGRESS, {
+      sessionId: 'acp-progress',
+      progress: { phase: 'cloning', filesTotal: 300_000 },
+    }],
+    [WORKTREE_PROVISIONING_CHANNELS.CREATE_PROGRESS, {
+      sessionId: 'acp-progress',
+      progress: { phase: 'cloning', percent: 100, filesDone: 300_000, filesTotal: 300_000, bytesText: '80.0/80.0 GiB' },
+    }],
+    [WORKTREE_PROVISIONING_CHANNELS.CREATE_PROGRESS, {
+      sessionId: 'acp-progress',
+      progress: { phase: 'checkout' },
+    }],
+  ]);
+});
 
 describe('terminal intent during session creation', () => {
   function deferred() {

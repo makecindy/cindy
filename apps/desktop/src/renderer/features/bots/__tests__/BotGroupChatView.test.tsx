@@ -7818,6 +7818,49 @@ describe('sidebar topic reply navigation', () => {
     await waitFor(() => expect(document.querySelector('img[src="cindy-media://blobs/settled-older.png"]')).toBeTruthy());
   });
 
+  it('keeps the first running topic visible through an empty index, live reply and later index refresh', async () => {
+    const now = Date.now();
+    const row = {
+      rootId: 'u1', rootText: 'Review delivery', rootAuthorName: 'Jo', rootAuthorBotId: null,
+      rootCreatedAt: now, participated: true, replyCount: 1, unread: { count: 0, mentioned: false },
+      lastReply: { authorName: 'Kai', text: 'Ready for review', createdAt: now + 1 },
+    };
+    const listThreads = vi.fn().mockResolvedValueOnce({ ok: true, threads: [], hasMore: false, nextBefore: null })
+      .mockResolvedValue({ ok: true, threads: [row], hasMore: false, nextBefore: null });
+    Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, { listThreads });
+    const snapshot = (done: boolean) => detail({
+      serverBacked: true, supportsGroupThreadIndex: true, threads: done ? [row] : [],
+      messages: [msg({ id: 'u1', sequence: 1, authorName: 'Jo', isSelf: true, content: row.rootText, createdAt: now, replyCount: done ? 1 : 0 })],
+      round: { status: 'running', canContinue: false, speakers: [{
+        botId: 'mimi', sessionId: null, activity: 'reply', executionStatus: 'running', threadRootId: done ? null : 'u1',
+      }] },
+    });
+    let currentGroup = snapshot(false);
+    mocks.getBotGroup.mockImplementation(async () => ({ ok: true, group: currentGroup }));
+    renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-threads-button'));
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    await within(panel).findByText('Review delivery');
+    expect(listThreads).toHaveBeenCalledTimes(1);
+    expect(panel.querySelector('[data-thread-index-row="u1"] [role="status"]')).toBeTruthy();
+    vi.useFakeTimers();
+    try {
+      currentGroup = snapshot(true);
+      await act(async () => {
+        for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(within(panel).getByText('Kai · Ready for review')).toBeTruthy();
+      expect(listThreads).toHaveBeenCalledTimes(1);
+      expect(panel.querySelector('[data-thread-index-row="u1"] [role="status"]')).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(350); });
+      expect(listThreads).toHaveBeenCalledTimes(2);
+      expect(panel.querySelectorAll('[data-thread-index-row="u1"]')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('opens the in-group thread index from header, filters participated/@me threads, and navigates list <-> thread', async () => {
     const participatedRoot = '50000000-0000-4000-8000-000000000001';
     const mentionRoot = '50000000-0000-4000-8000-000000000002';
@@ -7857,7 +7900,7 @@ describe('sidebar topic reply navigation', () => {
               following: false,
               unread: { count: 1, mentioned: true, latest: 10 },
               lastMention: { messageId: mentionReplyId, authorName: 'Alice', text: '@Me please verify amount', createdAt: 2000 },
-              lastReply: { authorName: 'Alice', text: '@Me please verify amount', createdAt: 2000 },
+              lastReply: { authorName: 'Bob', text: 'invoice.pdf', createdAt: 3000 },
             },
             {
               rootId: unrelatedRoot,
@@ -7892,7 +7935,9 @@ describe('sidebar topic reply navigation', () => {
     expect(within(panel).getByText('[bots.groupChat.server.thread.rootKind.task] Deploy pipeline tweak')).toBeTruthy();
     expect(within(panel).getByText('Billing invoice question')).toBeTruthy();
     expect(within(panel).queryByText('Random coffee chat')).toBeNull();
-    expect(within(panel).queryByText(/Looks good/)).toBeNull();
+    expect(within(panel).getByText('Alice · Looks good')).toBeTruthy();
+    expect(within(panel).getByText('Alice · @Me please verify amount')).toBeTruthy();
+    expect(within(panel).queryByText('Bob · invoice.pdf')).toBeNull();
     const issueBtn = within(panel).getByRole('button', { name: 'makecindy/cindy#13022' });
     const prBtn = within(panel).getByRole('button', { name: 'makecindy/cindy#13080' });
     expect(issueBtn.textContent).toContain('#13022');
@@ -7909,6 +7954,7 @@ describe('sidebar topic reply navigation', () => {
     ]);
 
     fireEvent.click(within(panel).getByRole('tab', { name: 'bots.groupChat.server.thread.filterAll' }));
+    expect(within(panel).getByText('Bob · invoice.pdf')).toBeTruthy();
     const older = within(panel).getByRole('button', { name: /ccAgent.sidebar.dateGroup.older/ });
     expect(older.getAttribute('aria-expanded')).toBe('false');
     expect(within(panel).queryByText('Random coffee chat')).toBeNull();
@@ -9087,6 +9133,7 @@ describe('sidebar topic reply navigation', () => {
     fireEvent.click(await screen.findByTestId('bot-group-threads-button'));
     const panel = await screen.findByTestId('bot-group-thread-list-panel');
     await within(panel).findByText('Unfollowed multi-mention topic');
+    expect(panel.textContent).not.toContain('@Me latest');
 
     expect(within(panel).getByText('bots.groupChat.server.thread.mentionedYou')).toBeTruthy();
     expect(panel.querySelector('[data-thread-index-unread="1"]')).toBeTruthy();
