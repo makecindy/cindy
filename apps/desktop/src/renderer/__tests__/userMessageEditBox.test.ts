@@ -4,7 +4,8 @@ import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
@@ -173,6 +174,7 @@ describe('UserMessageEditBox — idle 发送', () => {
     fireEvent.click(first.sendBtn);
     await waitFor(() => expect(firstOverride).toHaveBeenCalledWith({
       text: encoded,
+      attachments: [],
       quotesEncoded: true,
     }));
     first.unmount();
@@ -186,7 +188,7 @@ describe('UserMessageEditBox — idle 发送', () => {
     });
     fireEvent.change(second.textarea, { target: { value: 'edited reply' } });
     fireEvent.click(second.sendBtn);
-    await waitFor(() => expect(editedOverride).toHaveBeenCalledWith({ text: 'edited reply' }));
+    await waitFor(() => expect(editedOverride).toHaveBeenCalledWith({ text: 'edited reply', attachments: [] }));
   });
 
   it('文本未修改时保留语义引用与 chip ranges，文本修改后丢弃', async () => {
@@ -307,6 +309,7 @@ describe('UserMessageEditBox — idle 发送', () => {
     await waitFor(() =>
       expect(override).toHaveBeenCalledWith({
         text: 'original text',
+        attachments: [],
         agentReferences,
         pastedTextRanges: ranges.pastedTextRanges,
         slashCommandRanges: [],
@@ -551,5 +554,78 @@ describe('UserMessageEditBox — 未落库消息(isPendingPersist)等待接力',
       expect(toast.error).toHaveBeenCalledWith('chat.userMessage.editPendingPersist'),
     );
     expect(props.onSent).not.toHaveBeenCalled();
+  });
+});
+
+describe('UserMessageEditBox — 附件与图片粘贴', () => {
+  const originalImage = {
+    url: 'xdt-image://cache/a.png',
+    mimeType: 'image/png',
+    originalName: 'a.png',
+  };
+
+  function stubElectron() {
+    const api = {
+      getFilePath: vi.fn(() => ''),
+      cacheImageFromBuffer: vi.fn(async () => ({ url: 'xdt-image://cache/pasted.png' })),
+      cleanupCachedImages: vi.fn(async () => undefined),
+      cleanupStagedChatAttachments: vi.fn(async () => undefined),
+    };
+    (window as unknown as { electronAPI: typeof api }).electronAPI = api;
+    return api;
+  }
+
+  afterEach(() => {
+    delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  });
+
+  it('原消息的图片与文件在编辑框里可见', async () => {
+    const box = renderBox({
+      images: [originalImage],
+      files: [{ name: 'notes.md', path: '/repo/notes.md' }],
+    });
+    await waitFor(() => expect(box.container.querySelectorAll('img').length).toBe(1));
+    expect(box.container.textContent).toContain('notes.md');
+  });
+
+  it('粘贴图片后成为附件并随重发提交', async () => {
+    stubElectron();
+    const box = renderBox({ initialText: 'hi' });
+    expect(box.container.querySelectorAll('img').length).toBe(0);
+
+    const image = new File(['fixture'], 'shot.png', { type: 'image/png' });
+    fireEvent.paste(box.textarea, {
+      clipboardData: {
+        items: [{ kind: 'file', type: image.type, getAsFile: () => image }],
+        getData: () => '',
+      },
+    });
+
+    await waitFor(() => expect(box.container.querySelectorAll('img').length).toBe(1));
+    fireEvent.click(box.sendBtn);
+    await waitFor(() => expect(commitMock).toHaveBeenCalledTimes(1));
+    const attachments = commitMock.mock.calls[0][0].attachments as Array<Record<string, unknown>>;
+    expect(attachments).toHaveLength(1);
+    expect(attachments[0]).toMatchObject({
+      category: 'image',
+      url: 'xdt-image://cache/pasted.png',
+      mimeType: 'image/png',
+    });
+  });
+
+  it('删除原有图片后重发不再带上它', async () => {
+    stubElectron();
+    const box = renderBox({
+      images: [originalImage],
+      files: [{ name: 'notes.md', path: '/repo/notes.md' }],
+    });
+    await waitFor(() => expect(box.container.querySelectorAll('img').length).toBe(1));
+
+    fireEvent.click(box.getByLabelText('Remove a.png'));
+    fireEvent.click(box.sendBtn);
+
+    await waitFor(() => expect(commitMock).toHaveBeenCalledTimes(1));
+    const attachments = commitMock.mock.calls[0][0].attachments as Array<Record<string, unknown>>;
+    expect(attachments.map((file) => file.name)).toEqual(['notes.md']);
   });
 });

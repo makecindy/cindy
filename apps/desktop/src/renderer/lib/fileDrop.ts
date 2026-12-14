@@ -1,3 +1,9 @@
+export interface PastedAttachmentItems {
+  files: File[];
+  images: File[];
+  folders: Array<{ file: File; path: string }>;
+}
+
 export interface DroppedFileItems {
   files: File[];
   directories: File[];
@@ -30,6 +36,35 @@ export function getDroppedFileItems(dataTransfer: DataTransfer): DroppedFileItem
   }
 
   return { files, directories, unclassified };
+}
+
+export function splitPastedAttachments(
+  dataTransfer: DataTransfer | null | undefined,
+  getFilePath: (file: File) => string,
+): PastedAttachmentItems {
+  const files: File[] = [];
+  const images: File[] = [];
+  const folders: Array<{ file: File; path: string }> = [];
+
+  for (const item of Array.from(dataTransfer?.items ?? [])) {
+    if (item.kind !== 'file') continue;
+    const file = item.getAsFile();
+    if (!file) continue;
+    let path = '';
+    try {
+      path = getFilePath(file);
+    } catch {
+      path = '';
+    }
+    if (item.webkitGetAsEntry?.()?.isDirectory) {
+      if (path) folders.push({ file, path });
+      continue;
+    }
+    if (path) files.push(file);
+    else if (item.type.startsWith('image/')) images.push(file);
+  }
+
+  return { files, images, folders };
 }
 
 export async function classifyUnclassifiedDroppedItems(
