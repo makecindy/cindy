@@ -552,7 +552,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   useAppShortcut(
     'save-file',
     () => {
-      if (mermaidModalOpen()) return false;
+      if (mermaidModalOpen() || hasOpenLightboxLayer(bodyRootRef.current)) return false;
       if (!canEdit || !editMode) return false;
       if (!saving) void writeToDisk();
       return true;
