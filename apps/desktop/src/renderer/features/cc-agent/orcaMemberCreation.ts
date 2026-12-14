@@ -198,7 +198,7 @@ export function invokeCreateOrcaMember(
     agent: form.agent,
     effort: form.effort,
     initialTask: form.initialTask || undefined,
-    ...(mode === 'team' && form.followsWorkerPermissionDefault
+    ...(mode === 'team' && (form.followsWorkerPermissionDefault || form.workerPermissionMode !== undefined)
       ? { followsWorkerPermissionDefault: true }
       : {}),
   });

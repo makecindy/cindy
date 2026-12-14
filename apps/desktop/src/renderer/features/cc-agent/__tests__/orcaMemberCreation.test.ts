@@ -288,6 +288,19 @@ describe('requesting an additional Orca member', () => {
     expect(createWorker.mock.calls[0][0]).not.toHaveProperty('followsWorkerPermissionDefault');
   });
 
+  it('passes an explicit team member permission as a snapshot without changing the global preference', async () => {
+    const { createWorker } = stubIpc();
+    createWorker.mockResolvedValue({ ...worker, ok: true });
+    const { followsWorkerPermissionDefault: _follows, ...member } = form;
+    await expect(requestCreateOrcaMember({
+      ...input, form: { ...member, workerPermissionMode: 'bypassPermissions' },
+    })).resolves.toMatchObject({ status: 'created', ...worker });
+    expect(createWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      workerPermissionMode: 'bypassPermissions',
+      followsWorkerPermissionDefault: true,
+    }));
+  });
+
   it('prefers the actual assigned label reported by the creation receipt', async () => {
     const { createWorker } = stubIpc();
     createWorker.mockResolvedValue({ ...worker, ok: true, label: ' TESTER-3 ' });

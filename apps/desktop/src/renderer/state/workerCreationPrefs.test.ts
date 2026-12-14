@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { dataOwnerStorageKey } from '../../main/dataOwnerPath';
+import { parseOrcaWorkerRoles, parseOrcaWorkerRolesMutation } from '@cindy/device-link';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { resolveActivePluginEngine, type PluginEngineChoice } from '@/lib/pluginEngineSelection';
 import {
@@ -78,6 +79,33 @@ it('keeps two accounts isolated without storing either raw account id', () => {
   const saved = window.localStorage.getItem('workerCreationPrefs') ?? '';
   expect(saved).not.toContain(ownerA);
   expect(saved).not.toContain(ownerB);
+});
+
+it('adds a computer permission without changing legacy role settings or the device-link payload', () => {
+  const owner = 'fixture-owner';
+  const local = workerModelSelectionScope(owner, 'local');
+  const remote = workerModelSelectionScope(owner, 'device-studio');
+  const previous = rememberWorkerRoleSubmission(DEFAULT_WORKER_CREATION_PREFS, owner, {
+    role: 'tester', task: 'Check this release', permission: 'auto', model: { scope: local, selection: route },
+  });
+  window.localStorage.setItem('workerCreationPrefs', JSON.stringify(previous));
+  const upgraded = readWorkerCreationPrefs();
+  const legacyRole = { task: 'Check this release', permission: 'auto', modelSelectionByHost: { [local]: route } };
+  expect(readWorkerRolePrefs(upgraded, owner).memory.tester).toEqual(legacyRole);
+  writeWorkerCreationPrefs(rememberWorkerRoleSubmission(upgraded, owner, {
+    role: 'tester', preserveTask: true, permission: 'bypassPermissions', permissionScope: remote,
+  }));
+  const saved = readWorkerCreationPrefs();
+  expect(readWorkerRolePrefs(saved, owner).memory.tester).toEqual({
+    ...legacyRole, permissionByHost: { [remote]: 'bypassPermissions' },
+  });
+  const wire = parseOrcaWorkerRoles(JSON.parse(JSON.stringify(toRemoteWorkerRoles(saved, owner))));
+  expect(wire).toEqual(toRemoteWorkerRoles(previous, owner));
+  expect(fromRemoteWorkerRoles(wire, local).memory.tester).toEqual(legacyRole);
+  const mutation = parseOrcaWorkerRolesMutation({ kind: 'remember', role: 'tester', task: 'Check this release', permission: 'auto', model: route });
+  expect(readWorkerRolePrefs(applyWorkerRolesMutation(saved, owner, mutation), owner).memory.tester).toEqual({
+    ...legacyRole, permissionByHost: { [remote]: 'bypassPermissions' },
+  });
 });
 
 it('preserves another owner’s preference, role and route when clearing the current override', () => {

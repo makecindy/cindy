@@ -26,6 +26,7 @@ import {
   setWorkerPermissionModePreference,
   toRemoteWorkerRoles,
   workerPermissionOverride,
+  workerModelSelectionScope,
   workerRoleOwnerKey,
   writeWorkerCreationPrefs,
   type WorkerCreationPrefs,
@@ -357,6 +358,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
       data-current-provider={props.currentProviderId ?? ''}
       data-reselect-emits={String(props.reselectEmitsChange === true)}
       data-fast-wired={String(props.onFastModeChange !== undefined)}
+      data-fast={String(props.fastMode ?? false)}
       data-memory-wired={String(props.modelMemory !== undefined)}
       data-navigate-wired={String(props.onNavigateToProviders !== undefined)}
       data-effort={props.effort ?? ''}
@@ -389,6 +391,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
         data-testid="edit-active-effort"
         onClick={() => props.onEffortChange('low')}
       />
+      <button type="button" data-testid="edit-active-fast" onClick={() => props.onFastModeChange?.(true)} />
       <button
         type="button"
         data-testid="pick-xd-row-bare"
@@ -664,6 +667,37 @@ describe('CreateWorkerPopover', () => {
     await act(async () => fireEvent.click(favorite));
   };
 
+  it('applies a late Lead model to an unconfigured team member', async () => {
+    setUpNewTaskFavorites('late-team-lead-model');
+    const fallback = model('codex/gpt-5.5');
+    const lead = model('gpt-5.5');
+    mocks.modelsByAgent.codex = [fallback, lead];
+    mocks.capabilitiesByAgent.codex = { availableModels: [fallback, lead] };
+    const editDraft: WorkerTeamDraft = {
+      members: [{ id: 'tester', values: { ...createWorkerDraft(false), selectedRole: 'tester' } }],
+      pinnedDevices: [], customRoles: [],
+    };
+    const props = { open: true, onClose: vi.fn(), onCreate: vi.fn(),
+      teamEnable: { leadName: 'Lead', newTask: {}, editDraft, onSubmit: vi.fn() } };
+    const view = render(<CreateWorkerPopover {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'orca.createWorker.templates.tester.name' }));
+    expect(screen.getByTestId('model-selector').firstChild?.textContent).toBe(fallback.id);
+    view.rerender(<CreateWorkerPopover {...props} leadModel={{ agent: 'codex', model: lead.id }} />);
+    await waitFor(() => expect(screen.getByTestId('model-selector').firstChild?.textContent).toBe(lead.id));
+  });
+
+  it.each([0, 2])('restores a single companion launch with %i source messages', async messageCount => {
+    const onCreate = vi.fn();
+    render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={onCreate}
+      companionLaunchContext={{ companionName: 'Companion', messageCount, initialDraft: '  Review the handoff  ' }} />);
+    const task = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'orca.createWorker.companionGoalLabel' });
+    expect(task.value).toBe('Review the handoff');
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      carrySourceContext: messageCount > 0, initialTask: 'Review the handoff',
+    })));
+  });
+
   it.each(['new task', 'existing session'] as const)('keeps added and reassigned team tasks empty for %s', async (entry) => {
     const owner = 'team-initial-tasks';
     const remembered = 'Review the release checklist';
@@ -715,6 +749,59 @@ describe('CreateWorkerPopover', () => {
     expect(instruction().value).toBe('');
     expect(within(canvas.getByRole('button', { name: role('tester') }))
       .queryByText('orca.createWorker.initialTaskLabel:', { exact: false })).toBeNull();
+  });
+
+  it('prefills append instructions, replaces untouched suggestions, and submits an explicitly cleared instruction', async () => {
+    const owner = 'append-starter-tasks';
+    setUpNewTaskFavorites(owner);
+    const onSubmit = vi.fn(() => true);
+    const onSingleSubmit = vi.fn(() => true);
+    render(<CreateWorkerPopover open leadSessionId="lead" onClose={vi.fn()} onCreate={vi.fn()}
+      onSingleSubmit={onSingleSubmit} projectSelectionEnabled={false}
+      appendTeam={{ id: 'active-team', existingMembers: [] }} appendTeamLimits={{ activeCount: 1, hardLimit: 5 }}
+      teamEnable={{ leadName: 'Lead', onSubmit }} />);
+    const task = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'orca.createWorker.initialTaskLabel' });
+    const role = (name: string) => `orca.createWorker.templates.${name}.name`;
+    const template = (name: string) => `orca.createWorker.templates.${name}.task`;
+    fireEvent.click(screen.getByRole('radio', { name: role('reviewer') }));
+    expect(task().value).toBe(template('reviewer'));
+    fireEvent.click(screen.getByRole('radio', { name: role('tester') }));
+    expect(task().value).toBe(template('tester'));
+    fireEvent.change(task(), { target: { value: 'Keep this instruction' } });
+    fireEvent.click(screen.getByRole('radio', { name: role('reviewer') }));
+    expect(task().value).toBe('Keep this instruction');
+
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    const canvas = within(screen.getByTestId('worker-team-canvas'));
+    const addRole = async (name: string) => {
+      fireEvent.click(screen.getAllByRole('button', { name: 'orca.teamView.addMember' })[0]);
+      const picker = within(await screen.findByRole('dialog', { name: 'orca.teamView.addMember' }));
+      fireEvent.click(picker.getByRole('radio', { name: role(name) }));
+    };
+    const changeRole = async (name: string) => {
+      fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.changeRole' }));
+      fireEvent.click(await screen.findByRole('radio', { name: role(name) }));
+    };
+    await addRole('reviewer');
+    expect(task().value).toBe(template('reviewer'));
+    await changeRole('tester');
+    expect(task().value).toBe(template('tester'));
+    fireEvent.change(task(), { target: { value: 'Only check the release notes' } });
+    await changeRole('reviewer');
+    expect(task().value).toBe('Only check the release notes');
+    await addRole('tester');
+    expect(task().value).toBe(template('tester'));
+    fireEvent.change(task(), { target: { value: '' } });
+    fireEvent.click(canvas.getByRole('button', { name: role('reviewer') }));
+    expect(task().value).toBe('Only check the release notes');
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers' });
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    fireEvent.click(submit);
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ form: expect.objectContaining({ role: 'reviewer', initialTask: 'Only check the release notes' }) }),
+      expect.objectContaining({ form: expect.objectContaining({ role: 'tester', initialTask: '' }) }),
+    ], expect.anything(), expect.anything());
+    expect(onSingleSubmit).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -789,6 +876,9 @@ describe('CreateWorkerPopover', () => {
     expect(onCreate).toHaveBeenLastCalledWith(expect.objectContaining({ role: 'reviewer', model: claude.id }));
     reviewer.unmount();
 
+    const { rolesByOwner, ...globalBeforeTeam } = readWorkerCreationPrefs();
+    const fallback = { ...globalBeforeTeam, lastAgent: 'pi' as const };
+    writeWorkerCreationPrefs({ ...fallback, rolesByOwner });
     const append = scenario === 'append';
     const submit = vi.fn(() => true);
     const team = render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()}
@@ -816,6 +906,9 @@ describe('CreateWorkerPopover', () => {
         role: 'developer', model: claude.id, providerId: 'anthropic', effort: 'high', initialTask: '',
       }) }),
     ], expect.anything(), expect.anything());
+    const { rolesByOwner: rolesAfterTeam, ...globalAfterTeam } = readWorkerCreationPrefs();
+    expect(globalAfterTeam).toEqual(fallback);
+    expect(rolesAfterTeam).not.toEqual(rolesByOwner);
     team.unmount();
 
     render(<CreateWorkerPopover open leadModel={leadModel} onClose={vi.fn()} onCreate={vi.fn()} />);
@@ -3328,6 +3421,46 @@ describe('CreateWorkerPopover', () => {
       ] : []);
     });
 
+    it.each(['single', 'team'] as const)('restores delayed remote role settings after selecting a reviewer in %s mode', async mode => {
+      setUpNewTaskFavorites('delayed-remote-role');
+      const gpt = model('codex/gpt-5.5', ['low', 'high'], 'high');
+      const fallback = model('codex/fallback');
+      mocks.modelsByAgent.codex = [fallback, gpt];
+      mocks.capabilitiesByAgent.codex = { availableModels: [fallback, gpt], supportsOrcaWorkerPermissionMode: true };
+      mocks.remoteProviders = [{ id: 'xd', name: 'XD', connected: true, agents: ['codex'], models: { codex: [gpt] } }];
+      const roles = Promise.withResolvers<unknown>();
+      const invoke = vi.fn(async (_device: string, channel: string, _args: unknown[]) => {
+        if (channel === 'maker:worker-roles:get') return roles.promise;
+        if (channel === 'maker:worker-permission-preference') return { defaultMode: 'auto', override: null };
+        return { ok: true };
+      });
+      useRemote(invoke);
+      const reviewer = builtin('reviewer');
+      const onSubmit = vi.fn(() => true);
+      render(<CreateWorkerPopover open deviceId="device-a" leadSessionId="lead" projectSelectionEnabled={false}
+        leadModel={{ agent: 'codex', model: fallback.id }} onClose={vi.fn()} onCreate={vi.fn()}
+        appendTeam={{ id: 'delayed-remote-team', existingMembers: [] }}
+        appendTeamLimits={{ activeCount: 1, hardLimit: 5 }} teamEnable={{ leadName: 'Lead', onSubmit }} />);
+      if (mode === 'team') {
+        fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+        fireEvent.click(screen.getAllByRole('button', { name: 'orca.teamView.addMember' })[0]);
+      }
+      fireEvent.click(await screen.findByRole('radio', { name: reviewer }));
+      expect(screen.getByTestId('model-selector').firstChild?.textContent).toBe(fallback.id);
+      const instruction = 'Review the changelog';
+      await act(async () => roles.resolve({ roles: [{
+        role: 'reviewer', task: instruction, permission: 'bypassPermissions',
+        model: { agent: 'codex', agentDeviceId: null, model: gpt.id, providerId: 'xd', effort: 'low', fast: false },
+      }] }));
+      const selector = screen.getByTestId('model-selector');
+      expect(selector.firstChild?.textContent).toBe(gpt.id);
+      expect(selector.dataset.currentProvider).toBe('xd');
+      expect(selector.dataset.effort).toBe('low');
+      expect(task().value).toBe(instruction);
+      expect(screen.getByTestId('permission-selector').dataset.mode).toBe('bypassPermissions');
+      expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker-roles:get')).toHaveLength(1);
+    });
+
     it('lists, restores, remembers and removes roles on the controlled computer only', async () => {
       const user = userEvent.setup();
       const invoke = vi.fn(async (_device: string, channel: string) =>
@@ -3977,8 +4110,7 @@ describe('CreateWorkerPopover', () => {
     expect(mocks.confirm).not.toHaveBeenCalled();
     expect(onCreate).not.toHaveBeenCalled();
     const saved = readWorkerCreationPrefs();
-    expect(workerPermissionOverride(saved, owner)).toBe(inherited
-      ? workerPermissionOverride(originalPreferences, owner) : 'bypassPermissions');
+    expect(workerPermissionOverride(saved, owner)).toBe(workerPermissionOverride(originalPreferences, owner));
     expect(readWorkerRolePrefs(saved, owner).memory).toMatchObject({
       developer: {},
       reviewer: inherited ? { task: 'Review the release notes' }
@@ -4099,6 +4231,8 @@ describe('CreateWorkerPopover', () => {
     const reviewer = () => screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
     await user.click(reviewer());
     const instruction = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'orca.createWorker.initialTaskLabel' });
+    expect(instruction().value).toBe('orca.createWorker.templates.reviewer.task');
+    await user.clear(instruction());
     await user.type(instruction(), 'Check the release notes');
     const snapshot = readWorkerTeamDraftMemory(ownScope);
     await user.keyboard('{Escape}');
@@ -4159,7 +4293,7 @@ describe('CreateWorkerPopover', () => {
     await user.click(await screen.findByRole('button', { name: 'orca.createWorker.permissionRestoreDefault' }));
     expect(screen.getByTestId('permission-selector').dataset.mode).toBe(leadMode);
     expect(writes()).toEqual([]);
-    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.confirm).toHaveBeenCalledTimes(leadMode === 'bypassPermissions' ? 1 : 0);
 
     const append = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers' });
     await waitFor(() => expect(append.disabled).toBe(false));
@@ -4169,10 +4303,10 @@ describe('CreateWorkerPopover', () => {
       await user.keyboard('{Escape}');
       expect(onClose).toHaveBeenCalledOnce();
     }
-    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.confirm).toHaveBeenCalledTimes(leadMode === 'bypassPermissions' ? 1 : 0);
     const saved = readWorkerCreationPrefs();
     if (!submit) expect(saved).toEqual(originalPreferences);
-    expect(workerPermissionOverride(saved, owner)).toBe(submit && explicitFullAccess ? 'bypassPermissions' : 'auto');
+    expect(workerPermissionOverride(saved, owner)).toBe('auto');
     const permissions = readWorkerRolePrefs(saved, owner).memory;
     expect(permissions.developer?.permission).toBe(submit && explicitFullAccess ? 'bypassPermissions' : undefined);
     expect(permissions.reviewer?.permission).toBeUndefined();
@@ -4986,6 +5120,28 @@ describe('CreateWorkerPopover', () => {
     );
   });
 
+  it.each(['effort', 'fast'] as const)('keeps a single Worker’s model after editing %s before the Lead model arrives', async preference => {
+    const selected = { ...model('codex/gpt-5.5', ['low', 'high'], 'high'), supportsFastMode: true };
+    const lead = model('gpt-5.5', ['low', 'high'], 'high');
+    mocks.modelsByAgent.codex = [selected, lead];
+    mocks.capabilitiesByAgent.codex = { availableModels: [selected, lead], hasFastMode: true } as never;
+    mocks.localProviders = [{ id: 'openai', name: 'OpenAI', connected: true, agents: ['codex'],
+      models: { codex: [selected, lead] } }];
+    const onCreate = vi.fn();
+    const props = { open: true, onClose: vi.fn(), onCreate };
+    const view = render(<CreateWorkerPopover {...props} />);
+    expect(screen.getByTestId('model-selector').firstChild?.textContent).toBe(selected.id);
+    fireEvent.click(await screen.findByTestId(`edit-active-${preference}`));
+    view.rerender(<CreateWorkerPopover {...props} leadModel={{ agent: 'codex', model: lead.id, effort: 'high', fast: false }} />);
+    const selector = screen.getByTestId('model-selector');
+    expect(selector.firstChild?.textContent).toBe(selected.id);
+    expect(selector.dataset[preference]).toBe(preference === 'effort' ? 'low' : 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      model: selected.id, ...(preference === 'effort' ? { effort: 'low' } : { fast: true }),
+    })));
+  });
+
   it('restores the target row preset when switching sources that share the same model', async () => {
     setProviderModelChoice('codex', 'xd', 'gpt-5.5', 'low');
     window.localStorage.setItem(
@@ -5608,6 +5764,49 @@ describe('CreateWorkerPopover execution device', () => {
     await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
     expect(onCreate.mock.calls[0]![0]).toMatchObject({ executionDeviceId: 'mac-mini',
       agentDeviceId: 'agent-pc', model: 'codex/gpt-5.5', providerId: 'openai' });
+  });
+
+  it('restores each role on the selected computer without crossing the local role defaults', async () => {
+    const localModel = model('codex/gpt-5.5', ['low', 'high'], 'high');
+    const remoteModel = model('gpt-5.5', ['low', 'high'], 'high');
+    mocks.modelsByAgent.codex = [localModel, remoteModel];
+    mocks.capabilitiesByAgent.codex = { availableModels: [localModel, remoteModel] };
+    mocks.remoteProviders = [{ id: 'openai', name: 'OpenAI', connected: true, remoteInvocationEnabled: true,
+      agents: ['codex'], models: { codex: [remoteModel] } }];
+    const scope = workerModelSelectionScope(null, 'mac-mini');
+    writeWorkerCreationPrefs({
+      ...DEFAULT_WORKER_CREATION_PREFS,
+      rolesByOwner: {
+        [workerRoleOwnerKey(null)]: { recentRoles: ['developer'], removedBuiltinRoles: [], memory: {
+          developer: { permission: 'auto', permissionByHost: { [scope]: 'bypassPermissions' }, modelSelectionByHost: {
+            [workerModelSelectionScope(null, 'local')]: { agent: 'codex', agentDeviceId: null, model: localModel.id,
+              providerId: null, effort: 'high', fast: false },
+            [scope]: { agent: 'codex', agentDeviceId: null, model: remoteModel.id,
+              providerId: 'openai', effort: 'low', fast: false },
+          } },
+        } },
+      },
+    });
+    const onCreate = vi.fn();
+    render(<CreateWorkerPopover open leadSessionId="lead" projectSelectionEnabled={false} executionDevicesEnabled
+      onClose={vi.fn()} onCreate={onCreate} />);
+    const selector = () => screen.getByTestId('model-selector');
+    await waitFor(() => expect(selector().firstChild?.textContent).toBe(localModel.id));
+    expect(screen.getByTestId('permission-selector').dataset.mode).toBe('auto');
+    await openMoreSettings();
+    const picker = await screen.findByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
+    fireEvent.keyDown(picker, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: /Mac mini/ }));
+    await waitFor(() => expect(selector().dataset.currentProvider).toBe('openai'));
+    expect(selector().firstChild?.textContent).toBe(remoteModel.id);
+    expect(selector().dataset.effort).toBe('low');
+    expect(screen.getByTestId('permission-selector').dataset.mode).toBe('bypassPermissions');
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      executionDeviceId: 'mac-mini', role: 'developer', model: remoteModel.id, providerId: 'openai',
+      effort: 'low', workerPermissionMode: 'bypassPermissions',
+    })));
+    expect(workerPermissionOverride(readWorkerCreationPrefs(), null)).toBeNull();
   });
 
   it('lists a selected computer’s recent projects once per opening and submits the selected native path', async () => {

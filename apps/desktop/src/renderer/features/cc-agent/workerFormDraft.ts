@@ -40,6 +40,8 @@ export interface WorkerDraftValues {
   customRole: string;
   selectedBotKey: string | null;
   initialTask: string;
+  initialTaskEdited?: true;
+  awaitingRolePreferences?: true;
   carrySourceContext: boolean;
   executionDeviceId: string | null;
   remoteDirMode: 'dialogue' | 'path';
@@ -235,7 +237,7 @@ export interface WorkerDraftSeed {
   stored: WorkerCreationPrefs;
   roles: WorkerRolePrefs;
   prefsFromHost: boolean;
-  role?: string;
+  role?: string | null;
 }
 
 export function restoreWorkerDraft(
@@ -247,14 +249,15 @@ export function restoreWorkerDraft(
     modelSelectionScope: string;
     dataOwnerId: Parameters<typeof workerPermissionOverride>[1];
     leadDefaultsFullAccess: boolean;
-    companionLaunchContext: { messageCount: number; initialDraft?: string } | null | undefined;
+    executionDeviceId: string | null;
     defaultTaskFor: (role: string | null, roles: WorkerRolePrefs) => string;
   },
 ): {
   values: Partial<WorkerDraftValues> & Pick<WorkerDraftValues, 'modelSelectionChosen' | 'restoredModelSelection'>;
+  modelValues: Partial<WorkerDraftValues>;
   appliedLeadModel: boolean;
 } {
-  const role = selectedRole ?? listedWorkerRoles(roles)[0] ?? null;
+  const role = selectedRole === undefined ? listedWorkerRoles(roles)[0] ?? null : selectedRole;
   const roleMemory = role === null ? undefined : workerRoleMemory(roles, role);
   const savedModel = context.sshRemote
     ? undefined
@@ -262,25 +265,24 @@ export function restoreWorkerDraft(
       ?? stored.modelSelectionByHost?.[context.modelSelectionScope];
   const leadModel = context.leadModel;
   const prefs = stored[stored.lastAgent];
-  const modelValues: Partial<WorkerDraftValues> = savedModel
-    ? workerDraftFromSavedModel(savedModel)
-    : leadModel
-      ? workerDraftFromLeadModel(leadModel, context)
-      : {
-          pluginEngine: null,
-          pluginEngineOrigin: null,
-          modelGroup: null,
-          modelGroupOrigin: null,
-          agent: stored.lastAgent,
-          model: prefs.model,
-          effort: prefs.effort,
-          fast: prefs.fast,
-          agentDeviceId: context.leadLocation,
-          providerSource: (context.leadDeviceId && !prefsFromHost) || context.leadLocation ? null : prefs.providerId,
-        };
+  const fallbackModel: Partial<WorkerDraftValues> = {
+    pluginEngine: null,
+    pluginEngineOrigin: null,
+    modelGroup: null,
+    modelGroupOrigin: null,
+    agent: stored.lastAgent,
+    model: prefs.model,
+    effort: prefs.effort,
+    fast: prefs.fast,
+    agentDeviceId: context.leadLocation,
+    providerSource: context.executionDeviceId || (context.leadDeviceId && !prefsFromHost) || context.leadLocation ? null : prefs.providerId,
+  };
+  const modelValues = savedModel ? { ...fallbackModel, ...workerDraftFromSavedModel(savedModel) }
+    : leadModel ? workerDraftFromLeadModel(leadModel, context) : fallbackModel;
   const rememberedMode = context.leadDeviceId && prefsFromHost
     ? stored.workerPermissionMode : workerPermissionOverride(stored, context.dataOwnerId);
-  const launch = context.companionLaunchContext;
+  const rememberedRolePermission = context.executionDeviceId
+    ? roleMemory?.permissionByHost?.[context.modelSelectionScope] : roleMemory?.permission;
   return {
     values: {
       ...modelValues,
@@ -288,12 +290,14 @@ export function restoreWorkerDraft(
       restoredModelSelection: !!savedModel,
       selectedRole: role,
       customRole: '',
-      carrySourceContext: Boolean(launch && launch.messageCount > 0),
-      initialTask: launch ? launch.initialDraft?.trim() ?? '' : context.defaultTaskFor(role, roles),
+      permissionChosen: false,
+      restorePermissionDefault: false,
+      initialTask: context.defaultTaskFor(role, roles),
       selectedWorkerPermissionMode: context.leadDefaultsFullAccess
         ? 'bypassPermissions'
-        : roleMemory?.permission ?? resolveOrcaWorkerPermissionMode(rememberedMode),
+        : rememberedRolePermission ?? resolveOrcaWorkerPermissionMode(rememberedMode),
     },
+    modelValues,
     appliedLeadModel: !savedModel && !!leadModel,
   };
 }
