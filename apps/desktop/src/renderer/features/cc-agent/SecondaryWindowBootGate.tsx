@@ -92,6 +92,7 @@ function reloadAssignedSessionOnce(
   ref: { current: ReloadedAssignmentRecord | null },
   assignmentId: number,
   sessionId: string,
+  opts?: { allowCacheHydrate?: boolean },
 ): boolean {
   if (assignmentId <= 0 || !sessionId) return false;
   let entry = ref.current;
@@ -101,7 +102,11 @@ function reloadAssignedSessionOnce(
   }
   if (entry.sessionIds.has(sessionId)) return false;
   entry.sessionIds.add(sessionId);
-  makerChatStore.reloadMessages?.(sessionId);
+  if (opts) {
+    makerChatStore.reloadMessages?.(sessionId, opts);
+  } else {
+    makerChatStore.reloadMessages?.(sessionId);
+  }
   return true;
 }
 
@@ -176,7 +181,8 @@ export function SecondaryWindowBootGate() {
         if (hotAssignment && !companionRoute) {
           const isRemoteBoot = isRemoteDeviceId(bootDeviceId);
           if (!isRemoteBoot || !isRemoteDeviceMarkedDisconnected(bootDeviceId)) {
-            reloadAssignedSessionOnce(reloadedAssignmentRef, assignmentId, bootSessionId);
+            const reloadOpts = isRemoteBoot ? { allowCacheHydrate: true } : undefined;
+            reloadAssignedSessionOnce(reloadedAssignmentRef, assignmentId, bootSessionId, reloadOpts);
             const routeSessionId = extractCcAgentRouteSessionId(target);
             if (routeSessionId && routeSessionId !== bootSessionId) {
               if (!isRemoteBoot) {
@@ -184,7 +190,7 @@ export function SecondaryWindowBootGate() {
                   makerChatStore.syncActiveTurnsFromMain();
                 }
               } else if (remoteProjectsStore.getSessionDeviceId(routeSessionId) === bootDeviceId) {
-                reloadAssignedSessionOnce(reloadedAssignmentRef, assignmentId, routeSessionId);
+                reloadAssignedSessionOnce(reloadedAssignmentRef, assignmentId, routeSessionId, reloadOpts);
               }
             }
           }
