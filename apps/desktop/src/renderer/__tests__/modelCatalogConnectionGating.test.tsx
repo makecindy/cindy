@@ -855,7 +855,6 @@ describe('sibling model-catalog callers connection gating and recovery', () => {
 
   it('rejects stale owner probe completions before reading refreshed cache in providers and capabilities', async () => {
     const owner1Probe = deferred<LinkStatePayload>();
-    let probeCalls = 0;
     const h = createDeviceLinkHarness({
       initialState: { linkStatus: 'online', directDataDeviceIds: [], disabledControlDeviceIds: [] },
       invoke: async (_deviceId, channel) => {
@@ -865,15 +864,7 @@ describe('sibling model-catalog callers connection gating and recovery', () => {
         return sampleCapabilities;
       },
     });
-    h.getState.mockImplementation(() => {
-      probeCalls += 1;
-      if (probeCalls <= 2) return owner1Probe.promise;
-      return Promise.resolve({
-        linkStatus: 'online',
-        directDataDeviceIds: [],
-        disabledControlDeviceIds: [],
-      });
-    });
+    h.getState.mockImplementationOnce(() => owner1Probe.promise);
 
     const capEvents: string[] = [];
     const unsubscribeCaps = subscribeDeviceCapabilities('host-1', 'claude-code', (event) => {
@@ -883,10 +874,14 @@ describe('sibling model-catalog callers connection gating and recovery', () => {
     const staleProviderPromise = providers.prefetchDeviceProviders('host-1');
     const staleCapPromise = prefetchDeviceCapabilities('host-1', ['claude-code']);
     await flushMicrotasks();
+    expect(h.getState).toHaveBeenCalledOnce();
+    expect(h.invoke).not.toHaveBeenCalled();
 
     setDataOwnerGeneration('owner-2', 2);
-    const freshProviders = await providers.prefetchDeviceProviders('host-1');
-    await prefetchDeviceCapabilities('host-1', ['claude-code']);
+    const freshProviderPromise = providers.prefetchDeviceProviders('host-1');
+    const freshCapPromise = prefetchDeviceCapabilities('host-1', ['claude-code']);
+    expect(h.getState).toHaveBeenCalledTimes(2);
+    const [freshProviders] = await Promise.all([freshProviderPromise, freshCapPromise]);
     expect(freshProviders?.providers[0]?.id).toBe('owner-2-provider');
     expect(capEvents).toEqual(['ready']);
     const invocationsAfterOwner2 = h.invoke.mock.calls.length;

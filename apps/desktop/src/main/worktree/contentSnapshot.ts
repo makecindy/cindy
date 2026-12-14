@@ -454,11 +454,12 @@ export async function listSnapshotRefs(
 
 const MAX_DISCARDABLE_ENTRIES = 2_000;
 
-export async function discardableWorktreePaths(worktreePath: string): Promise<string[] | null> {
+export async function discardableWorktreePaths(worktreePath: string, mode: 'all' | 'ignored' = 'all'): Promise<string[] | null> {
   const listed = async (args: string[]) => (await gitExec(['ls-files', ...args, '-z'], worktreePath, {
     extraEnv: { GIT_OPTIONAL_LOCKS: '0' }, maxBuffer: GIT_LISTING_MAX_BUFFER,
   })).stdout.split('\0').filter(Boolean);
   const ignored = await listed(['--others', '--ignored', '--exclude-standard', '--directory']);
+  if (mode === 'ignored') return ignored.length > MAX_DISCARDABLE_ENTRIES ? null : ignored;
   const nested = (await listed(['--others', '--exclude-standard'])).filter((entry) => entry.endsWith('/'));
   const entries = [...new Set([...ignored, ...nested])];
   return entries.length > MAX_DISCARDABLE_ENTRIES ? null : entries;
