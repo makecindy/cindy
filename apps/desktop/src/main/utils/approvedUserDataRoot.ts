@@ -8,18 +8,12 @@ interface LogicalSegmentSnapshot {
   ino: bigint;
 }
 
-interface PendingSegmentStat {
-  dev: bigint;
-  ino: bigint;
-}
-
 interface ApprovedUserDataRootRecord {
   anchorChain: LogicalSegmentSnapshot[];
   anchorPhysicalPath: string;
   anchorPhysicalDev: bigint;
   anchorPhysicalIno: bigint;
-  pendingSuffix: string[];
-  latchedPendingStats: Array<PendingSegmentStat | null>;
+  suffixSegments: string[];
 }
 
 interface RecordedUserDataRootDecision {
@@ -71,35 +65,48 @@ function pathChain(absolutePath: string): string[] {
 function captureApprovedUserDataRoot(configuredPath: string): ApprovedUserDataRootRecord | null {
   try {
     const chain = pathChain(configuredPath);
-    const anchorChain: LogicalSegmentSnapshot[] = [];
-    let firstMissingIndex = chain.length;
+    const existingChain: LogicalSegmentSnapshot[] = [];
     for (let i = 0; i < chain.length; i++) {
       const entryPath = chain[i]!;
       const stat = fs.lstatSync(entryPath, { bigint: true, throwIfNoEntry: false });
-      if (!stat) {
-        firstMissingIndex = i;
-        break;
-      }
+      if (!stat) break;
       const isLink = stat.isSymbolicLink();
       if ((!isLink && !stat.isDirectory()) || stat.ino === 0n) return null;
-      anchorChain.push({ path: entryPath, isLink, dev: stat.dev, ino: stat.ino });
+      existingChain.push({ path: entryPath, isLink, dev: stat.dev, ino: stat.ino });
     }
-    if (!anchorChain.length) return null;
+    if (!existingChain.length) return null;
+    let lastLinkIndex = -1;
+    for (let i = existingChain.length - 1; i >= 0; i--) {
+      if (existingChain[i]!.isLink) {
+        lastLinkIndex = i;
+        break;
+      }
+    }
+    if (lastLinkIndex === -1) {
+      const deepestExistingPath = existingChain[existingChain.length - 1]!.path;
+      const deepestRealPath = fs.realpathSync.native(deepestExistingPath);
+      if (samePath(deepestRealPath, deepestExistingPath)) return null;
+      for (let i = 0; i < existingChain.length; i++) {
+        const entryPath = existingChain[i]!.path;
+        if (!samePath(fs.realpathSync.native(entryPath), entryPath)) {
+          lastLinkIndex = i;
+          break;
+        }
+      }
+      if (lastLinkIndex === -1) return null;
+    }
+    const anchorChain = existingChain.slice(0, lastLinkIndex + 1);
     const anchorPath = anchorChain[anchorChain.length - 1]!.path;
     const anchorPhysicalPath = fs.realpathSync.native(anchorPath);
-    const hasLinkOrRedirection = anchorChain.some(entry => entry.isLink)
-      || !samePath(anchorPhysicalPath, anchorPath);
-    if (!hasLinkOrRedirection) return null;
     const anchorPhysicalStat = fs.lstatSync(anchorPhysicalPath, { bigint: true, throwIfNoEntry: false });
     if (!anchorPhysicalStat?.isDirectory() || anchorPhysicalStat.ino === 0n) return null;
-    const pendingSuffix = chain.slice(firstMissingIndex).map(p => path.basename(p));
+    const suffixSegments = chain.slice(lastLinkIndex + 1).map(p => path.basename(p));
     return {
       anchorChain,
       anchorPhysicalPath,
       anchorPhysicalDev: anchorPhysicalStat.dev,
       anchorPhysicalIno: anchorPhysicalStat.ino,
-      pendingSuffix,
-      latchedPendingStats: pendingSuffix.map(() => null),
+      suffixSegments,
     };
   } catch {
     return null;
@@ -176,30 +183,18 @@ export function resolveApprovedUserDataRoot(dir: string): ApprovedUserDataRootRe
     let configuredPhysicalStat = liveAnchorPhysicalStat;
     let configuredLogicalStat = lastAnchorStat;
 
-    if (approved.pendingSuffix.length > 0) {
+    if (approved.suffixSegments.length > 0) {
       let logicalWalk = anchorPath;
-      for (let i = 0; i < approved.pendingSuffix.length; i++) {
-        const segment = approved.pendingSuffix[i]!;
+      for (const segment of approved.suffixSegments) {
         configuredPhysicalPath = path.join(configuredPhysicalPath, segment);
         logicalWalk = path.join(logicalWalk, segment);
         const physicalSeg = fs.lstatSync(configuredPhysicalPath, { bigint: true, throwIfNoEntry: false });
         const logicalSeg = fs.lstatSync(logicalWalk, { bigint: true, throwIfNoEntry: false });
-        const latched = approved.latchedPendingStats[i] ?? null;
-        if (!physicalSeg || !logicalSeg) {
-          if (latched !== null) return { status: 'invalidated' };
-          return { status: 'missing' };
-        }
+        if (!physicalSeg || !logicalSeg) return { status: 'missing' };
         if (!physicalSeg.isDirectory() || physicalSeg.ino === 0n
           || !logicalSeg.isDirectory() || logicalSeg.ino === 0n
           || logicalSeg.dev !== physicalSeg.dev || logicalSeg.ino !== physicalSeg.ino) {
           return { status: 'invalidated' };
-        }
-        if (latched !== null) {
-          if (latched.dev !== physicalSeg.dev || latched.ino !== physicalSeg.ino) {
-            return { status: 'invalidated' };
-          }
-        } else {
-          approved.latchedPendingStats[i] = { dev: physicalSeg.dev, ino: physicalSeg.ino };
         }
         configuredPhysicalStat = physicalSeg;
         configuredLogicalStat = logicalSeg;

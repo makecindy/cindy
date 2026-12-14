@@ -167,10 +167,20 @@ it('pins a configured userData root whose ancestor directory is a startup-approv
   const deferredPin = pinDirectory(deferredUserData, deferredUserData);
   deferredPin.close();
 
+  const capturedDeferred = captureProfileDirectory(deferredUserData);
   const movedDeferred = path.join(scratch, 'deferred-moved');
   fs.renameSync(path.join(deferredPhysical, 'Cindy'), movedDeferred);
   fs.mkdirSync(path.join(deferredPhysical, 'Cindy'), { recursive: true });
+  const recreatedDeferredPin = pinDirectory(deferredUserData, deferredUserData);
+  recreatedDeferredPin.close();
+  expect(() => clearPinnedTokenGrants(capturedDeferred, () => {})).toThrow(/Profile directory changed/);
+
+  const movedPhysicalTarget = path.join(scratch, 'deferred-physical-moved');
+  fs.renameSync(deferredPhysical, movedPhysicalTarget);
+  fs.mkdirSync(path.join(deferredPhysical, 'Cindy'), { recursive: true });
   expect(() => pinDirectory(deferredUserData, deferredUserData)).toThrow(pinFailure);
+  fs.rmSync(deferredPhysical, { recursive: true, force: true });
+  fs.renameSync(movedPhysicalTarget, deferredPhysical);
 
   const linkCreationUserData = path.join(deferredLink, 'CindyLink');
   configureUserDataDir(linkCreationUserData);
@@ -317,7 +327,7 @@ it('reports structured non-PII diagnostic metadata from the Windows native pin a
   expect(missingError?.message).not.toContain('does-not-exist');
 });
 
-it('fails closed without falling back on missing descendants and latches partially observed multi-level pending userData segments', () => {
+it('fails closed without falling back on missing descendants and rejects symlink substitution beneath an ancestor link', () => {
   const physicalTarget = path.join(scratch, 'p1-physical');
   const linkedRoot = path.join(scratch, 'p1-linked-userdata');
   fs.mkdirSync(physicalTarget, { recursive: true });
@@ -348,7 +358,9 @@ it('fails closed without falling back on missing descendants and latches partial
   const physicalRoaming = path.join(scratch, 'p2-physical-roaming');
   const linkedRoaming = path.join(scratch, 'p2-linked-roaming');
   const multiPendingUserData = path.join(linkedRoaming, 'parent', 'Cindy');
+  const outsideTarget = path.join(scratch, 'p2-outside-target');
   fs.mkdirSync(physicalRoaming, { recursive: true });
+  fs.mkdirSync(path.join(outsideTarget, 'Cindy'), { recursive: true });
   fs.symlinkSync(physicalRoaming, linkedRoaming, dirLinkType);
   configureUserDataDir(multiPendingUserData);
 
@@ -356,9 +368,13 @@ it('fails closed without falling back on missing descendants and latches partial
   fs.mkdirSync(physicalParent, { recursive: true });
   expect(resolveApprovedUserDataRoot(multiPendingUserData)).toEqual({ status: 'missing' });
 
-  const movedParent = path.join(scratch, 'p2-parent-moved');
-  fs.renameSync(physicalParent, movedParent);
-  fs.mkdirSync(path.join(physicalParent, 'Cindy'), { recursive: true });
+  const physicalCindy = path.join(physicalParent, 'Cindy');
+  fs.mkdirSync(physicalCindy, { recursive: true });
+  const createdPin = pinDirectory(multiPendingUserData, multiPendingUserData);
+  createdPin.close();
+
+  fs.rmSync(physicalParent, { recursive: true, force: true });
+  fs.symlinkSync(outsideTarget, physicalParent, dirLinkType);
   expect(resolveApprovedUserDataRoot(multiPendingUserData)).toEqual({ status: 'invalidated' });
   expect(() => pinDirectory(multiPendingUserData, multiPendingUserData)).toThrow(pinFailure);
 
