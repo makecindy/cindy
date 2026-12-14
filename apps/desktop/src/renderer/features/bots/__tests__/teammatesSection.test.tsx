@@ -402,6 +402,29 @@ describe('one Cindy entry across devices', () => {
     }
   });
 
+  it.each(['local', 'remote', 'multi-device'] as const)('keeps an idle %s cat out of thinking while only a task it created is running', async owner => {
+    const id = owner === 'multi-device' ? 'cindy-default' : 'mate';
+    const rowKey = owner === 'multi-device' ? 'cindy-devices' : owner === 'local' ? 'local:mate' : 'desk:mate';
+    if (owner !== 'remote') mocks.profiles = [{ ...bot({ id, name: 'Mate' }), avatar: LIVE_BLACK_CAT_AVATAR }];
+    if (owner !== 'local') mocks.remoteBots = [remote('desk', 'Desk', { id, avatar: LIVE_BLACK_CAT_AVATAR })];
+    const child = { id: 'child', title: 'Child', status: 'active', createdAt: new Date().toISOString() } as Session;
+    const summary = workspaceData.classifyBotWorkspaceTasks([child], new Set([child.id]), new Map(), new Map());
+    expect(summary.workingCount).toBe(1);
+    const tasks = vi.spyOn(workspaceData, 'useBotNestedTasksMap').mockReturnValue(new Map([[rowKey, summary]]));
+    const visible = vi.spyOn(sidebarVisibility, 'useReportSidebarCompanionVisibility').mockReturnValue(true);
+    try {
+      const { container } = await renderSidebar();
+      expect(screen.getByTestId('bot-nested-toggle')).toBeTruthy();
+      const cats = [...container.querySelectorAll('[data-companion-live-cat]')].map(node => node.getAttribute('data-companion-live-cat'));
+      expect(cats.length).toBeGreaterThan(0);
+      expect(cats).not.toContain('thinking');
+      expect(cats.every(state => state === 'idle')).toBe(true);
+    } finally {
+      tasks.mockRestore();
+      visible.mockRestore();
+    }
+  });
+
   it('keeps the original local row and only offers switching while another Cindy exists', async () => {
     mocks.profiles = [bot({ id: 'cindy-default', name: 'Cindy', lastMessagePreview: 'Local preview' })];
     const view = await renderSidebar();
