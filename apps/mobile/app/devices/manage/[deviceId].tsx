@@ -119,16 +119,17 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
     ? toDeviceListItem(device, Date.now(), revoked)
     : null;
   const canOpen = presentation?.canOpen === true;
+  const hasDeviceConnections = typeof getDeviceConnections === 'function';
   const connectionIds = useMemo(
-    () => (device?.online && getDeviceConnections ? [device.deviceId] : []),
-    [device?.deviceId, device?.online, getDeviceConnections],
+    () => (device?.online && hasDeviceConnections ? [device.deviceId] : []),
+    [device?.deviceId, device?.online, hasDeviceConnections],
   );
   const readConnections = useCallback(
-    (ids: readonly string[]) => getDeviceConnections?.(ids) ?? NO_DEVICE_CONNECTIONS,
+    (ids: readonly string[]) => (typeof getDeviceConnections === 'function' ? getDeviceConnections(ids) : NO_DEVICE_CONNECTIONS),
     [getDeviceConnections],
   );
   const connections = useDeviceConnectionReadings(focused, connectionIds, readConnections);
-  const connectionSummary = device && getDeviceConnections
+  const connectionSummary = device && hasDeviceConnections
     ? formatDeviceConnectionSummary(t, connections.get(device.deviceId), device.online)
     : null;
 

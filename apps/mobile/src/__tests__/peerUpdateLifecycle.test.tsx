@@ -9,6 +9,7 @@ import {
   PEER_UPDATE_PROBE_COOLDOWN_MS,
   peerAppUpdateStore,
   probeMobilePeerUpdate,
+  type MobilePeerUpdatePolicy,
   type PeerUpdateEntry,
 } from '@/device-link/peerAppUpdateStore';
 
@@ -271,11 +272,7 @@ async function renderNativeUpdateSection(
   entry: PeerUpdateEntry | undefined,
   options: {
     blocked?: string | null;
-    policy?: {
-      autoRelaunchOnIdle: boolean;
-      autoUpdateWindow: { startHour: number; durationHours: number } | null;
-      timeZone: string | null;
-    };
+    policy?: MobilePeerUpdatePolicy;
     onSavePolicy?: () => Promise<boolean>;
     onCheckAgain?: () => void;
   } = {},
