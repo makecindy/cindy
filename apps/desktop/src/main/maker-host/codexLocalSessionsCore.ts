@@ -1460,7 +1460,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       return sourceHome;
     };
     if (verifyExternalSource) await source();
-    const duplicateSnapshots: Array<{ home: string; file: string; snapshot: NonEmptyRolloutSnapshot }> = [];
+    const duplicateSnapshots: Array<{ home: string; file: string; snapshot: NonEmptyRolloutSnapshot; identity: string | undefined }> = [];
     const readAncestorIdentity = (file: string): string | undefined => {
       try {
         const stat = fs.lstatSync(file, { bigint: true });
@@ -1482,13 +1482,14 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         if (duplicate === file) continue;
         const candidate = readPrivateNonEmptyRolloutSnapshot(home, duplicate);
         if (!candidate) throw resumePreparationBlocked(threadId, 'ambiguous paginated history ancestor');
-        if (identity && isZstdRollout(file) === isZstdRollout(duplicate) && readAncestorIdentity(duplicate) === identity) continue;
-        if (!await filesHaveSamePlaintextPrefix(file, duplicate, byteCount)
+        const candidateIdentity = readAncestorIdentity(duplicate);
+        const sameFile = identity !== undefined && candidateIdentity === identity && isZstdRollout(file) === isZstdRollout(duplicate);
+        if (!sameFile && (!await filesHaveSamePlaintextPrefix(file, duplicate, byteCount)
           || !nonEmptyRolloutStillMatches(file, snapshot) || !isPathInside(home, file)
-          || !nonEmptyRolloutStillMatches(duplicate, candidate) || !isPathInside(home, duplicate)) {
+          || !nonEmptyRolloutStillMatches(duplicate, candidate) || !isPathInside(home, duplicate))) {
           throw resumePreparationBlocked(threadId, 'ambiguous paginated history ancestor');
         }
-        duplicateSnapshots.push({ home, file: duplicate, snapshot: candidate });
+        duplicateSnapshots.push({ home, file: duplicate, snapshot: candidate, identity: candidateIdentity });
       }
       return { file, snapshot };
     };
@@ -1534,6 +1535,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       base = await readPaginatedBase(threadId, selected);
     }
     const publications: PrivateRolloutPublication[] = [];
+    const linkedAncestorIdentities = new Set<string>();
     for (const entry of plan.reverse()) {
       if (!entry.sourcePath) {
         if (entry.localAlias && !samePath(entry.localAlias, entry.destination)) {
@@ -1542,8 +1544,11 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
             || !isPathInside(targetHome, entry.destination)) {
             throw resumePreparationBlocked(threadId, 'paginated history ancestor changed before publication');
           }
-          try { await fsp.link(entry.localAlias, entry.destination); }
-          catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+          const identity = readAncestorIdentity(entry.localAlias);
+          try {
+            await fsp.link(entry.localAlias, entry.destination);
+            if (identity) linkedAncestorIdentities.add(identity);
+          } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
           if (!privateRolloutPublicationOwnsPath(targetHome, original, entry.destination)) {
             throw resumePreparationBlocked(threadId, 'paginated history ancestor conflicts with local history');
           }
@@ -1562,7 +1567,13 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     }
     if (!privateRolloutPublicationOwnsPath(targetHome, { path: rolloutPath, created: false, snapshot: rootSnapshot })
       || await readFirstLineAsync(rolloutPath) !== rootLine
-      || duplicateSnapshots.some(({ home, file, snapshot }) => !nonEmptyRolloutStillMatches(file, snapshot) || !isPathInside(home, file))
+      || duplicateSnapshots.some(({ home, file, snapshot, identity }) => {
+        if (identity && readAncestorIdentity(file) !== identity) return true;
+        if (identity && linkedAncestorIdentities.has(identity)) {
+          return !privateRolloutPublicationStillMatches(home, { path: file, created: false, snapshot });
+        }
+        return !nonEmptyRolloutStillMatches(file, snapshot) || !isPathInside(home, file);
+      })
       || publications.some(publication => !privateRolloutPublicationStillMatches(targetHome, publication))) {
       throw resumePreparationBlocked(threadId, 'paginated history changed before resume');
     }

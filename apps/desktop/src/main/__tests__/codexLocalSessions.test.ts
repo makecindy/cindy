@@ -656,6 +656,48 @@ describe('paginated Codex rollout adoption (#7436)', () => {
     expect(fs.readFileSync(f.parent, 'utf8')).toBe(f.parentContents);
   });
 
+  function hardlinkedAncestorAliases() {
+    const f = ancestorHistory();
+    const ancestorName = path.basename(f.localParent);
+    const directory = path.dirname(f.localParent);
+    const first = path.join(directory, `rollout-cindy-adopted-2-${ancestorName}`);
+    const second = path.join(directory, `rollout-cindy-adopted-3-${ancestorName}`);
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(first, f.parentContents);
+    fs.linkSync(first, second);
+    return { ...f, first, second };
+  }
+
+  it('keeps hardlinked ancestor aliases when publishing their canonical path', async () => {
+    const f = hardlinkedAncestorAliases();
+    const inode = fs.statSync(f.first, { bigint: true }).ino;
+
+    await expect(prepareCodexRolloutForResume(threadId, f.broken, f.sqliteHome, true)).resolves.toBe(f.canonical);
+
+    expect(fs.statSync(f.localParent, { bigint: true }).ino).toBe(inode);
+    expect(fs.statSync(f.second, { bigint: true }).ino).toBe(inode);
+    expect(fs.readFileSync(f.localParent, 'utf8')).toBe(f.parentContents);
+    expect(fs.readFileSync(f.parent, 'utf8')).toBe(f.parentContents);
+  });
+
+  it('blocks resume when a hardlinked ancestor alias is replaced during canonical publication', async () => {
+    const f = hardlinkedAncestorAliases();
+    const link = fs.promises.link;
+    const spy = vi.spyOn(fs.promises, 'link').mockImplementationOnce(async (source, destination) => {
+      await link(source, destination);
+      fs.unlinkSync(f.second);
+      fs.writeFileSync(f.second, f.parentContents.replace('parent history', 'other! history'));
+    });
+    try {
+      await expect(prepareCodexRolloutForResume(threadId, f.broken, f.sqliteHome, true)).rejects.toThrow('changed before resume');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(f.readState().rollout_path).toBe(f.broken);
+    expect(fs.existsSync(f.canonical)).toBe(false);
+    expect(fs.readFileSync(f.parent, 'utf8')).toBe(f.parentContents);
+  });
+
   it.each(['missing', 'truncated', 'cycle', 'conflict'] as const)(
     'blocks %s ancestry without replacing the selected history or index', async fault => {
       const f = ancestorHistory();
