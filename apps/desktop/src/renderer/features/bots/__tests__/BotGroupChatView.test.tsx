@@ -3831,7 +3831,7 @@ describe('BotGroupChatView', () => {
       expect(block.textContent).not.toContain('snapshot text');
       await user.click(block);
       const target = document.querySelector('[data-bot-group-message-id="b1"]') as HTMLElement;
-      await waitFor(() => expect(target.className).toContain('surface-hover'));
+      await waitFor(() => expect(target.querySelector('[data-group-locate-highlight]:not([hidden])')).not.toBeNull());
       expect(document.activeElement).toBe(target);
       expect(screen.queryByRole('complementary')).toBeNull();
     });
@@ -3931,7 +3931,7 @@ describe('BotGroupChatView', () => {
         : { ok: true, group: { ...base, messages: [msg({ id: 'q1', sequence: 50, content: '那就这班', quote: quoteOf('old1', { excerpt: '很早的原文', sequence: 1 }) })] } });
       renderView();
       await user.click(await screen.findByRole('button', { name: 'bots.groupChat.quote.jumpLabel:小满' }));
-      await waitFor(() => expect((document.querySelector('[data-bot-group-message-id="old1"]') as HTMLElement | null)?.className).toContain('surface-hover'));
+      await waitFor(() => expect(document.querySelector('[data-bot-group-message-id="old1"] [data-group-locate-highlight]:not([hidden])')).not.toBeNull());
       expect(mocks.getBotGroup).toHaveBeenCalledWith('g1', expect.objectContaining({ beforeSequence: 50 }));
     });
 
@@ -3945,7 +3945,7 @@ describe('BotGroupChatView', () => {
         : { ok: true, group: { ...base, messages: [msg({ id: 'q1', sequence: 50, content: '那就这班', quote: quoteOf('old1', { excerpt: '很早的原文', sequence: 1 }) })] } });
       renderView();
       await user.click(await screen.findByRole('button', { name: 'bots.groupChat.quote.jumpLabel:小满' }));
-      await waitFor(() => expect((document.querySelector('[data-bot-group-message-id="old1"]') as HTMLElement | null)?.className).toContain('surface-hover'));
+      await waitFor(() => expect(document.querySelector('[data-bot-group-message-id="old1"] [data-group-locate-highlight]:not([hidden])')).not.toBeNull());
       deleted = true;
       await user.click(screen.getByRole('button', { name: 'bots.groupChat.quote.jumpLabel:小满' }));
       await waitFor(() => expect(mocks.toastInfo).toHaveBeenCalledWith('bots.groupChat.quote.deleted'));
@@ -4027,7 +4027,7 @@ describe('BotGroupChatView', () => {
         scroll.scrollTo = vi.fn();
         fireEvent.click(screen.getByRole('button', { name: 'chat.jumpToBottom' }));
         await act(async () => finish([original]));
-        expect(document.querySelector('[data-bot-group-message-id][class*="bg-[var(--surface-hover)]"]')).toBeNull();
+        expect(document.querySelector('[data-bot-group-message-id] [data-group-locate-highlight]:not([hidden])')).toBeNull();
         expect(mocks.toastInfo).not.toHaveBeenCalled();
         Object.defineProperty(scroll, 'scrollHeight', { configurable: true, value: 3000 });
         mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [
@@ -4079,7 +4079,7 @@ describe('BotGroupChatView', () => {
         expect(screen.getByTestId('bot-group-quote').textContent).toContain('快照摘要');
         await user.click(screen.getByTestId('bot-group-quote'));
         await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith('bots.groupChat.timeline.loadEarlierFailed'));
-        expect(document.querySelector('[data-bot-group-message-id][class*="bg-[var(--surface-hover)]"]')).toBeNull();
+        expect(document.querySelector('[data-bot-group-message-id] [data-group-locate-highlight]:not([hidden])')).toBeNull();
       });
 
       it('re-checks every quoted original across all opened pages on a single push', async () => {
@@ -4161,7 +4161,7 @@ describe('BotGroupChatView', () => {
       renderView();
       await user.click(await screen.findByRole('button', { name: 'bots.groupChat.quote.jumpLabel:小满' }));
       await waitFor(() => expect(mocks.toastInfo).toHaveBeenCalledWith('bots.groupChat.quote.unavailable'));
-      expect(document.querySelector('[data-bot-group-message-id][class*="bg-[var(--surface-hover)]"]')).toBeNull();
+      expect(document.querySelector('[data-bot-group-message-id] [data-group-locate-highlight]:not([hidden])')).toBeNull();
     });
 
     it.each(['', '那就这班'])('restores its own unsent quote after switching groups (text: %j)', async (draft) => {
@@ -6117,10 +6117,10 @@ describe('thread previews and posting to the main chat', () => {
     expect(within(gone).queryByRole('button', { name: t('viewThread') })).toBeNull();
     await user.click(within(other).getByRole('button', { name: t('viewThread') }));
     const panel = await screen.findByRole('complementary');
-    await waitFor(() => expect(within(panel).getByText('Reply to u1').closest('article')!.className).toContain('ring-2'));
+    await waitFor(() => expect(within(panel).getByText('Reply to u1').closest('[data-bot-group-message-id]')?.querySelector('[data-group-locate-highlight]:not([hidden])')).not.toBeNull());
     expect(within(panel).getByRole('button', { name: t('postedBySelf') })).toBeTruthy();
     await user.click(within(panel).getByRole('button', { name: t('postedBySelf') }));
-    expect(own.className).toContain('ring-2');
+    expect(own.closest('[data-bot-group-message-id]')?.querySelector('[data-group-locate-highlight]:not([hidden])')).not.toBeNull();
   });
 
   it('sends to the thread only by default, and to both places when asked', async () => {
@@ -7538,11 +7538,13 @@ describe('sidebar topic reply navigation', () => {
     mocks.locationSearch = targetId ? `?messageId=${targetId}&threadRootId=${rootId}` : '';
     view.rerender(<Tooltip.Provider><FeatureSidebarSlotProvider isCollapsed={false}><HeaderSlot /><BotGroupChatView /></FeatureSidebarSlotProvider></Tooltip.Provider>);
   }
+  const locateOverlay = (element: Element) =>
+    element.closest('[data-bot-group-message-id]')?.querySelector<HTMLElement>('[data-group-locate-highlight]') ?? null;
   async function cacheTopic(hasMore = false) {
     const value = prepare(hasMore);
     const view = renderView();
     const target = (await screen.findByText('Sidebar target reply')).closest('[data-share-message-id]')!;
-    await waitFor(() => expect(target.classList.contains('ring-2')).toBe(true));
+    await waitFor(() => expect(locateOverlay(target)?.hidden).toBe(false));
     navigate(view, 'main-row');
     await waitFor(() => expect(screen.queryByText('Sidebar target reply')).toBeNull());
     mocks.thread.mockClear();
@@ -7622,18 +7624,18 @@ describe('sidebar topic reply navigation', () => {
     prepare();
     const view = renderView();
     const target = (await screen.findByText('Sidebar target reply')).closest('[data-share-message-id]')!;
-    await waitFor(() => expect(target.classList.contains('ring-2')).toBe(true));
-    target.classList.remove('ring-2');
+    await waitFor(() => expect(locateOverlay(target)?.hidden).toBe(false));
+    locateOverlay(target)!.hidden = true;
     mocks.locationKey = 'topic-again';
     view.rerender(<Tooltip.Provider><FeatureSidebarSlotProvider isCollapsed={false}><HeaderSlot /><BotGroupChatView /></FeatureSidebarSlotProvider></Tooltip.Provider>);
-    await waitFor(() => expect(target.classList.contains('ring-2')).toBe(true));
+    await waitFor(() => expect(locateOverlay(target)?.hidden).toBe(false));
     mocks.locationKey = 'main-row'; mocks.locationSearch = '';
     view.rerender(<Tooltip.Provider><FeatureSidebarSlotProvider isCollapsed={false}><HeaderSlot /><BotGroupChatView /></FeatureSidebarSlotProvider></Tooltip.Provider>);
     await waitFor(() => expect(screen.queryByText('Sidebar target reply')).toBeNull());
     mocks.locationKey = 'topic-cached'; mocks.locationSearch = `?messageId=${messageId}&threadRootId=${rootId}`;
     view.rerender(<Tooltip.Provider><FeatureSidebarSlotProvider isCollapsed={false}><HeaderSlot /><BotGroupChatView /></FeatureSidebarSlotProvider></Tooltip.Provider>);
     const cached = (await screen.findByText('Sidebar target reply')).closest('[data-share-message-id]')!;
-    await waitFor(() => expect(cached.classList.contains('ring-2')).toBe(true));
+    await waitFor(() => expect(locateOverlay(cached)?.hidden).toBe(false));
   });
   it('retries a failed topic load and then locates the reply', async () => {
     prepare();
@@ -7641,7 +7643,7 @@ describe('sidebar topic reply navigation', () => {
     renderView();
     fireEvent.click(await screen.findByRole('button', { name: 'commonUi.retry' }));
     const target = (await screen.findByText('Sidebar target reply')).closest('[data-share-message-id]')!;
-    await waitFor(() => expect(target.classList.contains('ring-2')).toBe(true));
+    await waitFor(() => expect(locateOverlay(target)?.hidden).toBe(false));
   });
   it.each(['error result', 'rejected request'] as const)('locates cached replies while refresh is pending and after an %s', async failure => {
     const { view } = await cacheTopic();
@@ -7650,12 +7652,12 @@ describe('sidebar topic reply navigation', () => {
     mocks.thread.mockImplementationOnce(() => new Promise((resolve, fail) => { finish = resolve; reject = fail; }));
     navigate(view, 'topic-cached', messageId);
     const target = (await screen.findByText('Sidebar target reply')).closest('[data-share-message-id]')!;
-    await waitFor(() => expect(target.classList.contains('ring-2')).toBe(true));
+    await waitFor(() => expect(locateOverlay(target)?.hidden).toBe(false));
     const scrollIntoView = vi.fn();
     Object.defineProperty(target, 'scrollIntoView', { configurable: true, value: scrollIntoView });
-    target.classList.remove('ring-2');
+    locateOverlay(target)!.hidden = true;
     navigate(view, 'topic-pending-again', messageId);
-    await waitFor(() => expect(target.classList.contains('ring-2')).toBe(true));
+    await waitFor(() => expect(locateOverlay(target)?.hidden).toBe(false));
     expect(scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ block: 'center' }));
     expect(mocks.thread).toHaveBeenCalledOnce();
 
@@ -7665,10 +7667,10 @@ describe('sidebar topic reply navigation', () => {
     });
     await screen.findByRole('button', { name: 'commonUi.retry' });
     expect(screen.getByText('Sidebar target reply').closest('[data-share-message-id]')).toBe(target);
-    target.classList.remove('ring-2');
+    locateOverlay(target)!.hidden = true;
     scrollIntoView.mockClear();
     navigate(view, 'topic-failed-again', messageId);
-    await waitFor(() => expect(target.classList.contains('ring-2')).toBe(true));
+    await waitFor(() => expect(locateOverlay(target)?.hidden).toBe(false));
     expect(scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ block: 'center' }));
     expect(mocks.thread).toHaveBeenCalledOnce();
     expect(mocks.toastInfo).not.toHaveBeenCalled();
@@ -7700,7 +7702,7 @@ describe('sidebar topic reply navigation', () => {
       ];
       const view = renderView();
       const first = (await screen.findByText('Sidebar target reply')).closest('[data-share-message-id]')!;
-      await waitFor(() => expect(first.classList.contains('ring-2')).toBe(true));
+      await waitFor(() => expect(locateOverlay(first)?.hidden).toBe(false));
       expect(screen.queryByText('Window reply 63')).toBeNull();
       expect(mocks.thread).toHaveBeenCalledOnce();
       navigate(view, 'window-main');
@@ -7710,7 +7712,7 @@ describe('sidebar topic reply navigation', () => {
       mocks.thread.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
       navigate(view, 'window-cached', messageId);
       const cached = (await screen.findByText('Sidebar target reply')).closest('[data-share-message-id]')!;
-      await waitFor(() => expect(cached.classList.contains('ring-2')).toBe(true));
+      await waitFor(() => expect(locateOverlay(cached)?.hidden).toBe(false));
       expect(screen.queryByText('Window reply 63')).toBeNull();
       expect(mocks.thread).toHaveBeenCalledOnce();
       expect(mocks.toastInfo).not.toHaveBeenCalled();
@@ -7729,7 +7731,7 @@ describe('sidebar topic reply navigation', () => {
     mocks.thread.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
     navigate(view, 'topic-cached', messageId);
     const target = (await screen.findByText('Sidebar target reply')).closest('[data-share-message-id]')!;
-    await waitFor(() => expect(target.classList.contains('ring-2')).toBe(true));
+    await waitFor(() => expect(locateOverlay(target)?.hidden).toBe(false));
     await act(async () => finish({ ok: false, errorCode: 'NOT_MEMBER' }));
     expect(screen.queryByText('Sidebar target reply')).toBeNull();
     navigate(view, 'main-row-again');
