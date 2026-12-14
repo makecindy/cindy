@@ -4,12 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { dataOwnerStorageKey } from '../../dataOwnerPath.js';
 const context = vi.hoisted(() => ({ root: '', owner: 'first', generation: 1, pending: false,
-  connected: true, modelsPerAgent: 1, routeStamp: '1:0', catalogRevision: 1,
+  connected: true, modelsPerAgent: 1, routeStamp: '1:0', catalogRevision: 1, managedCloud: true,
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock('electron', () => ({ app: { getPath: () => context.root } }));
 const prepareImDefaults = vi.hoisted(() => vi.fn<(channel?: string) => Promise<void>>(async () => {}));
 vi.mock('../../im/index.js', () => ({ prepareImDefaultSettingsChange: prepareImDefaults }));
-vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => ({}) }));
+vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => context.managedCloud ? {} : null }));
+vi.mock('../managementRuntime.js', () => ({}));
+vi.mock('../snapshotRuntime.js', () => ({}));
 vi.mock('../../logger.js', () => ({ createLogger: () => context.log }));
 vi.mock('../../maker-host/logger-adapter.js', () => ({ desktopMakerLogger: { child: () => context.log } }));
 vi.mock('../../appSessionState.js', () => ({
@@ -57,7 +59,8 @@ vi.mock('../../ownerNamespaceMigration.js', () => ({ isLegacyOwnerNamespaceClaim
 import { configureHostSettingsApplication, getHostSettings, getHostSettingsOperation, updateHostSettings } from '../index.js';
 import { normalizeHostSettingsChange, type HostSettingsDomain, type HostSettingsUpdate } from '../../../shared/hostSettings.js';
 import { modelSettingsChoices, readModelSettings, validateModelSettingsChange, commitModelSettings } from '../additionalModels.js';
-import { settingsWebReadResultSchema } from '../../../shared/settingsWeb.js';
+import { settingsWebReadResultSchema, settingsWebResultSchema, type SettingsWebCommand } from '../../../shared/settingsWeb.js';
+import { createDesktopDeviceRemoteSettingsHandler } from '../deviceLinkRuntime.js';
 import { readModelContextLimit } from '../../maker-host/model-context-limit-store.js';
 import { readModelDisableOverrides } from '../../maker-host/model-disable-store.js';
 import { readSubagentModelSettings, writeSubagentModelSettingsPatch } from '../../maker-host/subagent-model-settings-store.js';
@@ -76,7 +79,7 @@ async function request(domain: HostSettingsDomain, values: Pick<HostSettingsUpda
   return { domain, expectedRevision: state.revision, operationId: state.operationId, ...values };
 }
 registerRuntimeSectionsForTest();
-beforeEach(() => { configureHostSettingsApplication({ models: { read: readModelSettings, validate: validateModelSettingsChange, commit: commitModelSettings }, databaseWarning() {} }); context.root = fs.mkdtempSync(path.join(os.tmpdir(), 'settings-models-')); configureUserDataDir(context.root); context.owner = 'first'; context.generation++; context.pending = false; context.connected = true; context.modelsPerAgent = 1; vi.clearAllMocks(); });
+beforeEach(() => { configureHostSettingsApplication({ models: { read: readModelSettings, validate: validateModelSettingsChange, commit: commitModelSettings }, databaseWarning() {} }); context.root = fs.mkdtempSync(path.join(os.tmpdir(), 'settings-models-')); configureUserDataDir(context.root); context.owner = 'first'; context.generation++; context.pending = false; context.connected = true; context.modelsPerAgent = 1; context.managedCloud = true; vi.clearAllMocks(); });
 afterEach(() => fs.rmSync(context.root, { recursive: true, force: true }));
 describe('model and IM settings native persistence', () => {
   it('leaves saved cross-device IM routes untouched when the editor cannot represent them', async () => {
@@ -134,6 +137,33 @@ describe('model and IM settings native persistence', () => {
   it('passive reads do not claim legacy files or create defaults', async () => {
     for (const domain of ['subagentModel', 'auxiliaryModel', 'imGlobal', 'imFeishu', 'imWechat'] as const) {
       expect(await getHostSettings(caller, domain)).toMatchObject({ status: 'ready', customizedKeys: [] });
+    }
+    expect(fs.readdirSync(context.root)).toEqual([]);
+  });
+  it('reads the two desktop model settings over Device Link without granting a save', async () => {
+    context.managedCloud = false;
+    configureHostSettingsApplication({ databaseWarning() {} });
+    const handler = createDesktopDeviceRemoteSettingsHandler();
+    const send = async (command: SettingsWebCommand) => settingsWebResultSchema.parse(
+      await handler.handle({ op: 'command', command }, 'controller', () => {}),
+    );
+    const settings = [
+      ['subagentModel', { claudeCode: route }],
+      ['auxiliaryModel', { models: ['fixture-pin'] }],
+    ] as const;
+    const result = await send({ kind: 'readBatch', domains: ['subagentModel', 'auxiliaryModel', 'modelVisibility', 'personalization', 'terminal'] });
+    if (!result.ok || !('entries' in result)) throw new Error('Expected a settings batch');
+    expect(result.entries.map(({ domain, result }) => [domain, result.ok && result.settings.status])).toEqual([
+      ['subagentModel', 'ready'], ['auxiliaryModel', 'ready'], ['modelVisibility', 'unavailable'],
+      ['personalization', 'unavailable'], ['terminal', 'ready'],
+    ]);
+    for (const [domain, set] of settings) {
+      const read = result.entries.find(entry => entry.domain === domain)?.result;
+      if (!read?.ok || read.settings.status !== 'ready') throw new Error(`Expected readable ${domain}`);
+      const { operationId, revision } = read.settings;
+      expect(await send({ kind: 'update', change: { domain, operationId, expectedRevision: revision, set } })).toMatchObject({
+        ok: true, receipt: { saved: false, code: 'UNREADABLE' },
+      });
     }
     expect(fs.readdirSync(context.root)).toEqual([]);
   });
