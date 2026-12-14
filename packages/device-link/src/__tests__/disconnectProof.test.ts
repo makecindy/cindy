@@ -176,6 +176,85 @@ describe('strict Device Link disconnect confirmation', () => {
     await expect(client.stopAndConfirmDisconnected()).rejects.toThrow('DISCONNECT_UNVERIFIED');
   });
 
+  it('confirms a later verified stream after a transient factory rejection', async () => {
+    const endpoint = await loopback();
+    const second = endpoint();
+    const failed = gate();
+    const factories: DeviceLinkClientOptions['createWebSocket'][] = [
+      async () => { failed.resolve(); throw new Error('transient'); },
+      second.options.createWebSocket,
+    ];
+    const client = managed(new DeviceLinkClient({ ...second.options, createWebSocket: (...args) => factories.shift()!(...args) }));
+    await failed.promise;
+    await turn();
+    await expect(client.stopAndConfirmDisconnected()).rejects.toThrow('DISCONNECT_UNVERIFIED');
+    client.start();
+    await second.opened.promise;
+    second.resumeClose.resolve();
+    await client.stopAndConfirmDisconnected();
+  });
+
+  it('keeps a superseded factory rejection away from the newer stream', async () => {
+    const endpoint = await loopback();
+    const second = endpoint();
+    const started = gate(), factory = gate();
+    const factories: DeviceLinkClientOptions['createWebSocket'][] = [
+      async () => { started.resolve(); await factory.promise; throw new Error('superseded'); },
+      second.options.createWebSocket,
+    ];
+    const client = managed(new DeviceLinkClient({ ...second.options, createWebSocket: (...args) => factories.shift()!(...args) }));
+    await started.promise;
+    client.stop();
+    client.start();
+    await second.opened.promise;
+    factory.resolve();
+    await turn();
+    second.resumeClose.resolve();
+    await client.stopAndConfirmDisconnected();
+  });
+
+  it('rejects a confirmation interrupted by a restart after factory recovery', async () => {
+    const endpoint = await loopback();
+    const second = endpoint(), third = endpoint();
+    const failed = gate();
+    const factories: DeviceLinkClientOptions['createWebSocket'][] = [
+      async () => { failed.resolve(); throw new Error('transient'); },
+      second.options.createWebSocket,
+      third.options.createWebSocket,
+    ];
+    const client = managed(new DeviceLinkClient({ ...second.options, createWebSocket: (...args) => factories.shift()!(...args) }));
+    await failed.promise;
+    client.stop();
+    client.start();
+    await second.opened.promise;
+    const old = expect(client.stopAndConfirmDisconnected()).rejects.toThrow('DISCONNECT_CHANGED');
+    client.start();
+    await third.opened.promise;
+    const next = client.stopAndConfirmDisconnected();
+    second.resumeClose.resolve();
+    await second.closed.promise;
+    await pending(next);
+    third.resumeClose.resolve();
+    await Promise.all([next, old]);
+  });
+
+  it('keeps refusing after an unmarked socket even when a later stream is verified', async () => {
+    const endpoint = await loopback();
+    const first = endpoint({ bare: true }), second = endpoint();
+    const factories = [first, second];
+    const client = managed(new DeviceLinkClient({ ...second.options, createWebSocket: (...args) =>
+      factories.shift()!.options.createWebSocket(...args) }));
+    await first.opened.promise;
+    client.stop();
+    first.resumeClose.resolve();
+    await first.closed.promise;
+    client.start();
+    await second.opened.promise;
+    second.resumeClose.resolve();
+    await expect(client.stopAndConfirmDisconnected()).rejects.toThrow('DISCONNECT_UNVERIFIED');
+    await second.closed.promise;
+  });
+
   it.each(['legacy', 'cross-account', 'scoped', 'removed'] as const)('waits for the %s carrier', async kind => {
     const endpoint = await loopback(), primary = endpoint(), secondary = endpoint();
     const client = new RoutedDeviceLinkClient(primary.options,

@@ -960,6 +960,8 @@ export class DeviceLinkClient {
 
   private pendingDisconnects = 0;
   private unverifiedDisconnect = false;
+  private unverifiedConnectAttempt = false;
+  private connectAttempt = 0;
   private disconnectRevision = 0;
   private readonly disconnectListeners = new Set<() => void>();
 
@@ -969,6 +971,10 @@ export class DeviceLinkClient {
       this.pendingDisconnects--;
       for (const listener of this.disconnectListeners) listener();
     };
+  }
+
+  private hasUnverifiedDisconnect(): boolean {
+    return this.unverifiedDisconnect || this.unverifiedConnectAttempt;
   }
 
   private trackCloseReceipt(receipt?: Promise<void>) {
@@ -993,11 +999,11 @@ export class DeviceLinkClient {
   private awaitTransportDrain(signal?: AbortSignal): Promise<void> {
     return new Promise((resolve, reject) => {
       const check = () => {
-        if (!this.unverifiedDisconnect && !signal?.aborted && this.pendingDisconnects) return;
+        if (!this.hasUnverifiedDisconnect() && !signal?.aborted && this.pendingDisconnects) return;
         this.disconnectListeners.delete(check);
         signal?.removeEventListener('abort', check);
         if (signal?.aborted) reject(signal.reason);
-        else if (this.unverifiedDisconnect) reject(new Error('DISCONNECT_UNVERIFIED'));
+        else if (this.hasUnverifiedDisconnect()) reject(new Error('DISCONNECT_UNVERIFIED'));
         else resolve();
       };
       this.disconnectListeners.add(check);
@@ -1046,7 +1052,7 @@ export class DeviceLinkClient {
       const current = this.disconnectGroup();
       for (const { client, epoch, revision } of snapshots) {
         if (!current.delete(client) || !client.stopped || client.connEpoch !== epoch ||
-            client.disconnectRevision !== revision || client.pendingDisconnects || client.unverifiedDisconnect) {
+            client.disconnectRevision !== revision || client.pendingDisconnects || client.hasUnverifiedDisconnect()) {
           throw new Error('DISCONNECT_CHANGED');
         }
       }
@@ -2938,6 +2944,8 @@ export class DeviceLinkClient {
     }
 
     let ws: WsLike;
+    const attempt = ++this.connectAttempt;
+    this.unverifiedConnectAttempt = false;
     try {
       const scheme = typeof this.opts.authorizationScheme === 'function'
         ? this.opts.authorizationScheme()
@@ -2946,7 +2954,7 @@ export class DeviceLinkClient {
         authorization: `${scheme ?? 'Bearer'} ${token}`,
       });
     } catch (err) {
-      this.unverifiedDisconnect = true;
+      if (attempt === this.connectAttempt) this.unverifiedConnectAttempt = true;
       if (this.stopped || epoch !== this.connEpoch) {
         this.log.debug?.('stale createWebSocket rejection ignored', err);
         return;
