@@ -424,7 +424,6 @@ export function filterMcpServers(
 function logAcpSignInRequired(logger: Logger | undefined, error: AcpRpcError): void {
   if (!logger) return;
   const reason = asRecord(error.data).reason;
-  // The method comes from the host's pending request. Only accept short codes from the peer.
   const reasonCode = typeof reason === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(reason)
     ? reason
     : reason === undefined ? 'absent' : 'invalid';
