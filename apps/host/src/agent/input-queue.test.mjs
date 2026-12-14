@@ -3251,6 +3251,23 @@ test('a queued-row steer retried after its row was delivered reports the deliver
   await h.queue.dispose();
 });
 
+test('remote queue edit unlocks are scoped to the device and edit attempt', async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const id = 'edit-recovery';
+  await enqueue(h, id, { clientId: 'running', text: 'running' });
+  await h.queue.enqueue(id, { clientId: 'queued', text: 'queued' });
+  const lock = (device, editLockId, locked) => runDeviceLinkInvokeContext({
+    controllerDeviceId: device, controllerPlatform: 'ios', channel: 'maker:input:set-edit-lock',
+  }, () => h.queue.setEditLock(id, 'queued', locked, { editLockId }));
+  assert.equal((await lock('a', 'one', true)).editLockId, 'one');
+  assert.deepEqual((await lock('b', 'one', false)).queueEditLocks, ['queued']);
+  await lock('a', 'two', true);
+  await lock('a', 'one', false);
+  assert.deepEqual((await lock('a', 'one', false)).queueEditLocks, ['queued']);
+  assert.deepEqual((await lock('a', 'two', false)).queueEditLocks, []);
+});
+
 test('a queued row another controller is editing cannot be steered', async () => {
   const h = createHarness();
   await enqueue(h, 'steer-editing', { clientId: 'running', text: 'running' });
