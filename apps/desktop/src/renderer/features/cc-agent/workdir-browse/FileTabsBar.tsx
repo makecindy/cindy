@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronsLeft, ChevronsRight, Clipboard, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -78,7 +78,7 @@ export function FileTabsBar({
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [dragGhost, setDragGhost] = useState<DragGhost | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const dragCleanupRef = useRef<((resetDrag?: boolean) => void) | null>(null);
 
   useEffect(() => {
     if (contextMenu === null) return;
@@ -100,12 +100,11 @@ export function FileTabsBar({
     }
   }, [tabs, contextMenu]);
 
-  useEffect(() => {
-    return () => {
-      dragCleanupRef.current?.();
-      dragCleanupRef.current = null;
-    };
-  }, []);
+  useLayoutEffect(() => {
+    dragCleanupRef.current?.(true);
+  }, [tabs, workdir]);
+
+  useEffect(() => () => dragCleanupRef.current?.(), []);
   const tabRefs = useRef(new Map<string, HTMLDivElement>());
 
   useEffect(() => {
@@ -189,7 +188,7 @@ export function FileTabsBar({
     if (e.button !== 0) return;
     if ((e.target as HTMLElement | null)?.closest('button') !== null) return;
     e.preventDefault();
-    dragCleanupRef.current?.();
+    dragCleanupRef.current?.(true);
 
     const startX = e.clientX;
     const startY = e.clientY;
@@ -198,10 +197,17 @@ export function FileTabsBar({
     let active = false;
     let pendingInsertAt: number | null = null;
 
-    const cleanup = () => {
+    const cleanup = (resetDrag = false) => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
       window.removeEventListener('blur', onBlur);
+      window.removeEventListener('keydown', onKeyDown);
+      dragCleanupRef.current = null;
+      if (active && resetDrag) {
+        setDragSrcIdx(null);
+        setDropIndicator(null);
+        setDragGhost(null);
+      }
     };
 
     const onMove = (ev: MouseEvent) => {
@@ -230,8 +236,11 @@ export function FileTabsBar({
     };
 
     const onUp = () => {
+      if (storeGetTabs(workdir) !== tabs) {
+        cleanup(true);
+        return;
+      }
       cleanup();
-      dragCleanupRef.current = null;
       if (!active) {
         return;
       }
@@ -253,19 +262,15 @@ export function FileTabsBar({
       setDragGhost(null);
     };
 
-    const onBlur = () => {
-      cleanup();
-      dragCleanupRef.current = null;
-      if (active) {
-        setDragSrcIdx(null);
-        setDropIndicator(null);
-        setDragGhost(null);
-      }
+    const onBlur = () => cleanup(true);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') cleanup(true);
     };
 
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
     window.addEventListener('blur', onBlur);
+    window.addEventListener('keydown', onKeyDown);
     dragCleanupRef.current = cleanup;
   }
 
