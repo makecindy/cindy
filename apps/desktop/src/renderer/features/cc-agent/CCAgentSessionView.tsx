@@ -6942,6 +6942,7 @@ function CCAgentSessionContent({
       errorProviderDirectory={providers}
       sessionSource={session?.source}
       canConfigureAutoReview={Boolean(session) && !readOnly && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId}
+      canOpenPluginSettings={Boolean(session) && !readOnly && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId}
       readOnly={readOnly || remoteWritesBlocked}
       onDiagnoseError={canDiagnoseError ? handleDiagnoseError : undefined}
       workingDir={session?.workingDir ?? ''}

@@ -170,6 +170,7 @@ const pendingNotifications = new Set<string>();
 const expiryKeys = new Map<string, Set<string>>();
 const expiryKey = (deviceId: string, shareId: string) => JSON.stringify([deviceId, shareId]);
 const inflight = new Map<string, Promise<ProviderShareCatalogEntry[]>>();
+const refreshSeq = new Map<string, number>();
 const generations = new Map<string, number>();
 const listeners = new Map<string, Set<(entries: ProviderShareCatalogEntry[]) => void>>();
 
@@ -345,12 +346,15 @@ export function subscribeProviderShareCatalogs(
 export function refreshProviderShareCatalogs(
   deviceId: string,
   fetcher: () => Promise<unknown>,
+  options?: { force?: boolean },
 ): Promise<ProviderShareCatalogEntry[]> {
   const pending = inflight.get(deviceId);
-  if (pending) return pending;
+  if (pending && !options?.force) return pending;
   const startGeneration = generationOf(deviceId);
   const owner = getMobileAuthOwner();
   const capturedRelayGeneration = getColdStartRelayGeneration();
+  const seq = (refreshSeq.get(deviceId) ?? 0) + 1;
+  refreshSeq.set(deviceId, seq);
   const requestedAt = { wall: Date.now(), mono: performance.now() };
   const request = Promise.resolve()
     .then(fetcher)
@@ -359,6 +363,7 @@ export function refreshProviderShareCatalogs(
       if (
         isProviderAccessDeniedError(error)
         && generationOf(deviceId) === startGeneration
+        && refreshSeq.get(deviceId) === seq
         && isMobileAuthOwnerCurrent(owner)
         && getColdStartRelayGeneration() === capturedRelayGeneration
       ) {
@@ -370,6 +375,7 @@ export function refreshProviderShareCatalogs(
       const parsed = result.entries;
       if (
         generationOf(deviceId) !== startGeneration
+        || refreshSeq.get(deviceId) !== seq
         || !isMobileAuthOwnerCurrent(owner)
         || getColdStartRelayGeneration() !== capturedRelayGeneration
       ) return parsed;
@@ -468,6 +474,7 @@ export function evictProviderShareCatalogs(deviceId: string): void {
   completeness.delete(deviceId);
   cache.delete(deviceId);
   inflight.delete(deviceId);
+  refreshSeq.delete(deviceId);
   generations.set(deviceId, generationOf(deviceId) + 1);
   for (const listener of listeners.get(deviceId) ?? []) listener([]);
 }
@@ -490,6 +497,7 @@ export function clearAllProviderShareCatalogs(): void {
   payloadDeadlines.clear();
   expiry.clear(); expiryKeys.clear();
   inflight.clear();
+  refreshSeq.clear();
   for (const id of ids) generations.set(id, generationOf(id) + 1);
   for (const bucket of [...listeners.values()]) {
     for (const listener of [...bucket]) listener([]);

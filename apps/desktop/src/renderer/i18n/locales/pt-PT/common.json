@@ -18986,6 +18986,8 @@
       "gatewayQuotaExhausted": "O seu saldo do Cindy AI esgotou-se. Adicione fundos para continuar.",
       "viewBalance": "Ver saldo",
       "pluginEngineSignIn": "Iniciar sessão",
+      "pluginLoginRequired": "Tens de iniciar sessão em {{pluginName}}. Inicia sessão nas definições do plugin e tenta novamente.",
+      "openPluginSettings": "Abrir definições do plugin",
       "viewBalanceTitle": "Abrir Utilização e faturação para consultar o saldo e adicionar fundos",
       "credentialSwitchBusy": "Ainda está outra tarefa Codex em execução, pelo que ainda não é possível aplicar o fornecedor desta tarefa (o processo Codex partilhado precisa de ser reiniciado). Tente novamente quando essas tarefas terminarem.",
       "accountBoundaryPending": "O Cindy ainda está a alterar o estado da conta, pelo que esta tarefa ainda não pode começar. Aguarde um momento e prima Tentar novamente. Se isto persistir, reinicie o Cindy.",
@@ -22352,6 +22354,7 @@
       "boundPluginEngineSelectionLocationRecovery": "A automatização não pode ser executada na localização do motor de plugin selecionado. Nas definições de modelo da automatização, escolha um motor num computador compatível.",
       "boundPluginEngineTaskLocationRecovery": "A automatização não pode ser executada na localização do motor de plugin da tarefa associada. Mova o motor da tarefa para um computador compatível ou associe uma tarefa compatível.",
       "boundPluginEngineModelRecovery": "As definições de modelo da automatização não são compatíveis com o motor de plugin da tarefa associada. Configure a automatização para usar o modelo da tarefa.",
+      "sleepCatchUp": "Execução após a suspensão (prevista para {{time}})",
       "queueWaitTimeoutRecovery": "O tempo de espera expirou antes de a mensagem ser enviada. Quando a tarefa de destino estiver livre, escolhe {{action}} para a executar.",
       "prHookStatusOnlyRecovery": "Neste ciclo, apenas o estado do PR foi consultado; o script de pré-verificação não foi executado. É executado quando ocorre a alteração selecionada. Para o executar em todos os ciclos, altere a condição para Atividade.",
       "automationHost": {

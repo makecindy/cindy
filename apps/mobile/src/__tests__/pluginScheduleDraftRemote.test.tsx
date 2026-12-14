@@ -65,6 +65,7 @@ vi.mock("@/device-link/useMobileMakerTransport", () => ({
 vi.mock("@/auth/authOwnerGeneration", () => ({
   getMobileAuthOwner: () => ({ accountKey: "owner" }),
   isMobileAuthOwnerCurrent: () => h.ownerCurrent,
+  subscribeMobileAuthOwner: () => () => undefined,
 }));
 vi.mock("@/session/useRemoteAgentCatalogs", () => ({
   useRemoteAgentCatalogs: () => h.catalogs,

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -49,6 +49,7 @@ import {
   getColdStartRevision,
   subscribeColdStart,
 } from './mobileColdStartCache';
+import { unresponsiveDevicesStore, useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 
 import {
   isProviderShareAgentDeviceId,
@@ -70,8 +71,6 @@ type ShareState = {
 };
 
 const NO_CATALOGS: RemoteAgentCatalog[] = [];
-const MAX_REFRESH_TIMESTAMPS = 128;
-const lastRemoteRefreshAt = new Map<string, number>();
 let cachedDeviceRoster: { key: string; devices: readonly RosterDevice[] } | null = null;
 
 function rosterCacheKey(accountGeneration: number): string {
@@ -85,17 +84,34 @@ function clearCachedDeviceRoster(): void {
   cachedDeviceRoster = null;
 }
 
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+const CONTROLLED_MODEL_CATALOG_CHANNEL = 'maker:model-catalog:read';
+const CONTROLLED_MODEL_CATALOG_RETRY_SHARE = 'retry-share-directory';
+const SHARE_CHANGE_DISPLAY_HOLD_MS = 12_000;
+export const REMOTE_CATALOG_REFRESH_TTL_MS = 30_000;
+export const REMOTE_CATALOG_FETCH_CONCURRENCY = 4;
+export const SHARE_CATALOG_RETRY_COOLDOWN_MS = 10_000;
+
+const MAX_REFRESH_TIMESTAMPS = 128;
+const lastRemoteRefreshAt = new Map<string, number>();
+const lastShareCatalogRetryAt = new Map<string, number>();
+const shareCatalogRetryInflight = new Map<string, Promise<void>>();
+
+function clearShareCatalogRetryState(): void {
+  lastShareCatalogRetryAt.clear();
+  shareCatalogRetryInflight.clear();
+}
+
 subscribeMobileAuthOwner(() => {
   clearAllProviderShareCatalogs();
+  clearShareCatalogRetryState();
   clearCachedDeviceRoster();
 });
 subscribeSelfHostedRelayRoute(() => {
   clearAllProviderShareCatalogs();
+  clearShareCatalogRetryState();
   clearCachedDeviceRoster();
 });
-const SHARE_CHANGE_DISPLAY_HOLD_MS = 12_000;
-export const REMOTE_CATALOG_REFRESH_TTL_MS = 30_000;
-export const REMOTE_CATALOG_FETCH_CONCURRENCY = 4;
 
 function remoteRefreshKey(accountGeneration: number, connectionEpoch: number, deviceId: string): string {
   const owner = getMobileAuthOwner();
@@ -103,17 +119,31 @@ function remoteRefreshKey(accountGeneration: number, connectionEpoch: number, de
   return `${owner.accountKey}\0${owner.generation}\0${relayKey}\0${accountGeneration}\0${connectionEpoch}\0${deviceId}`;
 }
 
-function recordRemoteRefresh(key: string, now: number): void {
-  if (lastRemoteRefreshAt.size >= MAX_REFRESH_TIMESTAMPS && !lastRemoteRefreshAt.has(key)) {
-    const oldest = lastRemoteRefreshAt.keys().next().value;
-    if (oldest !== undefined) lastRemoteRefreshAt.delete(oldest);
+function shareRetryKey(
+  accountGeneration: number,
+  connectionEpoch: number,
+  controlledDeviceId: string,
+  agentDeviceId: string,
+): string {
+  return `${accountGeneration}\0${connectionEpoch}\0${controlledDeviceId}\0${agentDeviceId}`;
+}
+
+function recordBoundedTimestamp(store: Map<string, number>, key: string, now: number): void {
+  if (store.size >= MAX_REFRESH_TIMESTAMPS && !store.has(key)) {
+    const oldest = store.keys().next().value;
+    if (oldest !== undefined) store.delete(oldest);
   }
-  lastRemoteRefreshAt.set(key, now);
+  store.set(key, now);
+}
+
+function recordRemoteRefresh(key: string, now: number): void {
+  recordBoundedTimestamp(lastRemoteRefreshAt, key, now);
 }
 
 export function clearRemoteAgentCatalogRefreshCooldowns(): void {
   lastRemoteRefreshAt.clear();
   clearCachedDeviceRoster();
+  clearShareCatalogRetryState();
 }
 
 function seedFromCachedRoster(input: {
@@ -185,6 +215,7 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
     getColdStartRevision,
     getColdStartRevision,
   );
+  const unresponsive = useUnresponsiveDevices();
   const keepKey = input.keepDeviceIds.join('\n');
   const keepOnly = input.keepOnly === true;
   const initialSeed = useRef<{ devices: SelectedRemoteDevice[]; catalogs: ReadonlyMap<string, CatalogState> } | null>(null);
@@ -206,11 +237,39 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
   const [shareState, setShareState] = useState<ShareState>(() =>
     cachedShareState(accountGeneration, input.controlledDeviceId),
   );
+  const [shareRefreshing, setShareRefreshing] = useState(false);
+  const [retryingShareIds, setRetryingShareIds] = useState<ReadonlySet<string>>(EMPTY_STRING_SET);
+  const [unresponsiveRecoveryTick, setUnresponsiveRecoveryTick] = useState(0);
+  const mountedRef = useRef(true);
+  const enabledRef = useRef(input.enabled);
+  enabledRef.current = input.enabled;
   const ownerRef = useRef({ accountGeneration, controlledDeviceId: input.controlledDeviceId });
+  const connectionEpochRef = useRef(connectionEpoch);
+  connectionEpochRef.current = connectionEpoch;
+  const skippedUnresponsiveRef = useRef<Set<string>>(new Set());
   const shareCatalogVersionRef = useRef({ deviceId: input.controlledDeviceId, version: shareCatalogVersion });
   const prevKeepOnlyRef = useRef<{ scope: string; value: boolean }>({ scope: '', value: keepOnly });
   const prevShareKeepOnlyRef = useRef<{ scope: string; value: boolean }>({ scope: '', value: keepOnly });
   const readShares = !keepOnly || input.keepDeviceIds.some(isProviderShareAgentDeviceId);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (skippedUnresponsiveRef.current.size === 0) return;
+    let recovered = false;
+    for (const deviceId of [...skippedUnresponsiveRef.current]) {
+      if (!unresponsive.has(deviceId)) {
+        skippedUnresponsiveRef.current.delete(deviceId);
+        recovered = true;
+      }
+    }
+    if (recovered) setUnresponsiveRecoveryTick((tick) => tick + 1);
+  }, [unresponsive]);
 
   useEffect(() => {
     const owner = ownerRef.current;
@@ -225,15 +284,36 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
       keepOnly,
       revoked,
     });
+    skippedUnresponsiveRef.current.clear();
     setDevices(seeded.devices);
     setDevicesLoadedFor(null);
     setCatalogs(seeded.catalogs);
+    setShareRefreshing(false);
+    setRetryingShareIds(EMPTY_STRING_SET);
     setShareState(cachedShareState(accountGeneration, input.controlledDeviceId));
   }, [accountGeneration, input.controlledDeviceId, keepKey, keepOnly, revoked, shareCatalogVersion]);
 
   useEffect(() => {
+    setRetryingShareIds(EMPTY_STRING_SET);
+  }, [connectionEpoch]);
+
+  const seenRosterVersionRef = useRef(rosterVersion);
+  useEffect(() => {
+    skippedUnresponsiveRef.current.clear();
+    if (seenRosterVersionRef.current === rosterVersion) return;
+    seenRosterVersionRef.current = rosterVersion;
+    clearCachedDeviceRoster();
+    setDevices([]);
+    setDevicesLoadedFor(null);
+    setCatalogs(new Map());
+  }, [input.enabled, rosterVersion]);
+
+  useEffect(() => {
     const controlledDeviceId = input.controlledDeviceId;
-    if (!input.enabled || !controlledDeviceId || status !== 'online' || !readShares) return;
+    if (!input.enabled || !controlledDeviceId || status !== 'online' || !readShares) {
+      setShareRefreshing(false);
+      return;
+    }
     const scope = `${accountGeneration}\0${controlledDeviceId}\0${connectionEpoch}`;
     const narrowedKeepOnly =
       prevShareKeepOnlyRef.current.scope === scope
@@ -270,21 +350,98 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
       });
     });
     if (!narrowedKeepOnly || retired || !cachedSnapshot.loaded) {
+      setShareRefreshing(true);
       void refreshProviderShareCatalogs(controlledDeviceId, () => invoke(
         controlledDeviceId,
         PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
         [{ capabilities: [CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2] }],
-      )).catch(() => {
-        if (hold) showCache();
-      });
+      ))
+        .catch(() => {
+          if (hold) showCache();
+        })
+        .finally(() => {
+          if (!cancelled) setShareRefreshing(false);
+        });
+    } else {
+      setShareRefreshing(false);
     }
     return () => {
       cancelled = true;
       if (hold) clearTimeout(hold);
+      setShareRefreshing(false);
       unsubscribe();
     };
   }, [accountGeneration, connectionEpoch, input.controlledDeviceId, input.enabled, invoke, keepOnly,
     readShares, shareCatalogVersion, status]);
+
+  const retryShareCatalog = useCallback((agentDeviceId: string) => {
+    const controlledDeviceId = input.controlledDeviceId;
+    if (!input.enabled || !controlledDeviceId || status !== 'online' || !readShares) return;
+    if (!isProviderShareAgentDeviceId(agentDeviceId)) return;
+    const key = shareRetryKey(accountGeneration, connectionEpoch, controlledDeviceId, agentDeviceId);
+    const markRetrying = () => {
+      if (!mountedRef.current) return;
+      setRetryingShareIds((current) => {
+        if (current.has(agentDeviceId)) return current;
+        const next = new Set(current);
+        next.add(agentDeviceId);
+        return next;
+      });
+    };
+    const clearRetrying = () => {
+      if (!mountedRef.current) return;
+      setRetryingShareIds((current) => {
+        if (!current.has(agentDeviceId)) return current;
+        const next = new Set(current);
+        next.delete(agentDeviceId);
+        return next;
+      });
+    };
+    const existing = shareCatalogRetryInflight.get(key);
+    if (existing) {
+      markRetrying();
+      void existing.finally(clearRetrying);
+      return;
+    }
+    const lastAt = lastShareCatalogRetryAt.get(key);
+    const now = Date.now();
+    if (lastAt !== undefined && now - lastAt < SHARE_CATALOG_RETRY_COOLDOWN_MS) return;
+    recordBoundedTimestamp(lastShareCatalogRetryAt, key, now);
+    markRetrying();
+    const ownerAtStart = { accountGeneration, connectionEpoch, controlledDeviceId };
+    const run = (async () => {
+      try {
+        await invoke(controlledDeviceId, CONTROLLED_MODEL_CATALOG_CHANNEL, [{
+          op: CONTROLLED_MODEL_CATALOG_RETRY_SHARE,
+          agentDeviceId,
+        }]);
+      } catch {
+      }
+      if (!mountedRef.current
+        || !enabledRef.current
+        || ownerRef.current.accountGeneration !== ownerAtStart.accountGeneration
+        || ownerRef.current.controlledDeviceId !== ownerAtStart.controlledDeviceId
+        || connectionEpochRef.current !== ownerAtStart.connectionEpoch) {
+        return;
+      }
+      try {
+        await refreshProviderShareCatalogs(
+          controlledDeviceId,
+          () => invoke(
+            controlledDeviceId,
+            PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
+            [{ capabilities: [CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2] }],
+          ),
+          { force: true },
+        );
+      } catch {
+      }
+    })().finally(() => {
+      if (shareCatalogRetryInflight.get(key) === run) shareCatalogRetryInflight.delete(key);
+      clearRetrying();
+    });
+    shareCatalogRetryInflight.set(key, run);
+  }, [accountGeneration, connectionEpoch, input.controlledDeviceId, input.enabled, invoke, readShares, status]);
 
   useEffect(() => {
     if (!input.enabled || !input.controlledDeviceId || status !== 'online') return;
@@ -328,17 +485,22 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
         setDevices(selected);
         setDevicesLoadedFor({ accountGeneration, controlledDeviceId: input.controlledDeviceId });
 
+        skippedUnresponsiveRef.current.clear();
         const initialStates = new Map<string, CatalogState>();
         const toFetch: { device: (typeof selected)[number]; cached: DeviceProvidersPayload | undefined }[] = [];
         const now = Date.now();
         for (const device of selected) {
           const cachedLive = getCachedDeviceProviders(device.deviceId);
           const cachedDisplay = cachedLive ?? getCachedDeviceProviders(device.deviceId, { allowRetainedDisplay: true });
+          const deviceUnresponsive = unresponsiveDevicesStore.has(device.deviceId);
+          if (device.canOpen && deviceUnresponsive) {
+            skippedUnresponsiveRef.current.add(device.deviceId);
+          }
           initialStates.set(
             device.deviceId,
             cachedDisplay
               ? { status: 'ready', payload: cachedDisplay }
-              : { status: device.canOpen ? 'loading' : 'error' },
+              : { status: device.canOpen && !deviceUnresponsive ? 'loading' : 'error' },
           );
           cleanups.push(subscribeDeviceProviders(device.deviceId, (payload) => {
             patch(device.deviceId, { status: 'ready', payload });
@@ -350,7 +512,7 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
           cleanups.push(subscribeDeviceProvidersGen(device.deviceId, reason => {
             patch(device.deviceId, { status: reason === 'fresh-invalidate' ? 'loading' : 'error' });
           }));
-          if (!device.canOpen) continue;
+          if (!device.canOpen || deviceUnresponsive) continue;
           if (cachedLive) {
             if (narrowedKeepOnly) continue;
             const refreshKey = remoteRefreshKey(accountGeneration, connectionEpoch, device.deviceId);
@@ -374,13 +536,32 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
         });
         if (toFetch.length === 0) return;
 
-        toFetch.sort((a, b) => Number(keepSet.has(b.device.deviceId)) - Number(keepSet.has(a.device.deviceId)));
+        const fetchPriority = (entry: (typeof toFetch)[number]): number => {
+          if (keepSet.has(entry.device.deviceId)) return 0;
+          const presence = getPresenceAvailability(entry.device.deviceId);
+          const hasKnownCatalog = Boolean(
+            entry.cached || getCachedDeviceProviders(entry.device.deviceId, { allowRetainedDisplay: true }),
+          );
+          if (presence === true && hasKnownCatalog) return 1;
+          if (presence === true) return 2;
+          if (hasKnownCatalog) return 3;
+          if (presence === false) return 5;
+          return 4;
+        };
+        toFetch.sort((a, b) => fetchPriority(a) - fetchPriority(b));
         let cursor = 0;
         const worker = async () => {
           while (!cancelled) {
             const index = cursor++;
             if (index >= toFetch.length) return;
             const { device, cached } = toFetch[index]!;
+            if (unresponsiveDevicesStore.has(device.deviceId)) {
+              skippedUnresponsiveRef.current.add(device.deviceId);
+              if (!getCachedDeviceProviders(device.deviceId)) {
+                patch(device.deviceId, { status: 'error' });
+              }
+              continue;
+            }
             const transport = createMobileMakerTransport({
               deviceId: device.deviceId,
               invoke,
@@ -416,6 +597,7 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
   }, [
     accountGeneration,
     connectionEpoch,
+    getPresenceAvailability,
     input.controlledDeviceId,
     input.enabled,
     invoke,
@@ -424,8 +606,8 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
     openLink,
     readDeviceList,
     revoked,
-    rosterVersion,
     status,
+    unresponsiveRecoveryTick,
   ]);
 
   const shareCatalogs = useMemo(() => {
@@ -448,11 +630,15 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
       loaded: shareState.loaded,
       keepDeviceIds: keepKey ? keepKey.split('\n') : [],
       keepOnly,
+      retryingDeviceIds: retryingShareIds,
+      refreshingEmptyShares: shareRefreshing,
+      onRetryShare: retryShareCatalog,
       deviceName: (share) => names.get(share.agentDeviceId) ?? t('providerShare.picker.shareName', { owner: share.ownerName }),
       offlineName: (name) => t('providerShare.picker.offline', { name }),
       unavailableName: t('providerShare.picker.unavailable'),
     });
-  }, [accountGeneration, input.controlledDeviceId, input.enabled, keepKey, keepOnly, readShares, shareState, t]);
+  }, [accountGeneration, input.controlledDeviceId, input.enabled, keepKey, keepOnly, readShares,
+    retryShareCatalog, retryingShareIds, shareRefreshing, shareState, t]);
 
   const retained = useRemoteRetainedModel(input.retainedModel, catalogs, input.enabled, !keepOnly);
   const pending = useRemoteRetainedModel(input.pendingModel, catalogs, input.enabled, !keepOnly);

@@ -44,6 +44,7 @@ import {
   subscribeColdStart,
 } from './mobileColdStartCache';
 import { retainCachedPluginEngineUsage } from './mobileModelQuotaCache';
+import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import { isProviderShareAgentDeviceId } from './providerShareAgentDevice';
 import type { RemoteAgentCatalog } from './remoteAgentCatalogs';
 import type { MobileModelFavorite } from './unifiedMobileModels';
@@ -2055,6 +2056,8 @@ export function usePluginEngines(
   return { engines: active ? getCachedPluginEngines(deviceId) : EMPTY_ENGINES, refresh };
 }
 
+export const CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY = 2;
+
 export function useControlledRemotePluginEngines(input: {
   controlledDeviceId: string | null | undefined;
   enabled: boolean;
@@ -2142,16 +2145,29 @@ export function useControlledRemotePluginEngines(input: {
           !controlledCache.has(controlledPluginEngineCacheKey(controlledDeviceId, loc.agentDeviceId))
           || isControlledPluginEngineCacheStale(controlledDeviceId, loc.agentDeviceId))
         : [...targets.values()];
-      await Promise.all(
-        toRead.map((loc) =>
-          loadControlledPluginEngines(controlledDeviceId, loc.agentDeviceId, invoke, {
+      const keepSet = new Set(keepIds);
+      const readPriority = (loc: ControlledPluginEngineLocation): number => {
+        if (keepSet.has(loc.agentDeviceId)) return 0;
+        if (unresponsiveDevicesStore.has(loc.agentDeviceId)) return 2;
+        return 1;
+      };
+      toRead.sort((a, b) => readPriority(a) - readPriority(b));
+      let cursor = 0;
+      const worker = async () => {
+        while (!isActive || isActive()) {
+          const index = cursor++;
+          if (index >= toRead.length) return;
+          const loc = toRead[index]!;
+          await loadControlledPluginEngines(controlledDeviceId, loc.agentDeviceId, invoke, {
             force,
             deviceName: loc.name,
             favoriteSource: loc.favoriteSource,
             isActive,
-          }),
-        ),
-      );
+          });
+        }
+      };
+      const workerCount = Math.min(CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY, toRead.length);
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
       if ((!isActive || isActive()) && expectedSettledKeyRef.current === settledAtStart) {
         setSettledKey(settledAtStart);
       }

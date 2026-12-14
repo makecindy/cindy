@@ -18818,6 +18818,8 @@
       "gatewayQuotaExhausted": "Saldo Cindy AI tidak cukup, isi ulang untuk melanjutkan",
       "viewBalance": "Lihat saldo",
       "pluginEngineSignIn": "Masuk",
+      "pluginLoginRequired": "{{pluginName}} memerlukan login. Masuk melalui pengaturan plugin, lalu coba lagi.",
+      "openPluginSettings": "Buka pengaturan plugin",
       "viewBalanceTitle": "Buka “Penggunaan dan tagihan” untuk melihat saldo dan mengisi ulang",
       "credentialSwitchBusy": "Tugas Codex lain masih berjalan, jadi penyedia yang dipilih untuk tugas ini belum bisa diterapkan (proses Codex bersama perlu dimulai ulang). Klik “Coba lagi” setelah tugas tersebut selesai.",
       "accountBoundaryPending": "Cindy sedang mengganti status akun, jadi tugas ini belum bisa dimulai. Tunggu sebentar lalu klik “Coba lagi”; jika terus terjadi, mulai ulang Cindy.",
@@ -22062,6 +22064,7 @@
       "boundPluginEngineSelectionLocationRecovery": "Lokasi mesin plugin yang dipilih tidak dapat menjalankan otomasi ini. Di pengaturan model otomasi, pilih mesin di komputer yang didukung.",
       "boundPluginEngineTaskLocationRecovery": "Lokasi mesin plugin tugas tertaut tidak dapat menjalankan otomasi ini. Pindahkan mesin tugas ke komputer yang didukung atau hubungkan tugas yang kompatibel.",
       "boundPluginEngineModelRecovery": "Pengaturan model otomasi tidak cocok dengan mesin plugin tugas tertaut. Atur otomasi agar mengikuti model tugas.",
+      "sleepCatchUp": "Dijalankan setelah mode tidur (awalnya dijadwalkan pada {{time}})",
       "queueWaitTimeoutRecovery": "Waktu tunggu dalam antrean habis dan prompt tidak terkirim. Setelah tugas tujuan menganggur, klik “{{action}}” untuk menjalankannya lagi.",
       "prHookStatusOnlyRecovery": "Putaran ini hanya memeriksa status PR; skrip pemeriksaan awal tidak dijalankan. Skrip berjalan saat perubahan yang dipilih terjadi. Untuk menjalankannya setiap putaran, pilih “Ada aktivitas baru di PR”.",
       "automationHost": {
