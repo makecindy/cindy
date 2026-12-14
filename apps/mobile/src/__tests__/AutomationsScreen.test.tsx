@@ -10,6 +10,9 @@ import { clearAutomationsMemoryCache } from '@/scheduler/useAutomationsData';
 const h = vi.hoisted(() => ({
   push: vi.fn(),
   alert: vi.fn(),
+  platform: 'ios',
+  window: { width: 390, height: 844 },
+  dismissModal: undefined as (() => void) | undefined,
   invoke: vi.fn(),
   openLink: vi.fn(),
   subscribe: vi.fn(),
@@ -110,7 +113,7 @@ vi.mock('react-native', async () => {
     ActivityIndicator: () => createElement('div', { 'data-testid': 'spinner' }),
     Alert: { alert: h.alert },
     FlatList: FlatListMock,
-    Platform: { OS: 'ios', select: (v: Record<string, unknown>) => v.ios ?? v.default },
+    Platform: { get OS() { return h.platform; }, select: (v: Record<string, unknown>) => v[h.platform] ?? v.default },
     Pressable: Box,
     RefreshControl: () => null,
     ScrollView: Box,
@@ -118,7 +121,7 @@ vi.mock('react-native', async () => {
     Text: Box,
     TextInput: Input,
     View: Box,
-    useWindowDimensions: () => ({ width: 390, height: 844 }),
+    useWindowDimensions: () => h.window,
   };
 });
 
@@ -317,8 +320,10 @@ vi.mock('@/platform/chrome/SimpleStackHeader', async () => {
 vi.mock('@/session/SheetModal', async () => {
   const { createElement } = await import('react');
   return {
-    SheetModal: ({ visible, children }: { visible: boolean; children?: ReactNode }) =>
-      visible ? createElement('div', { 'data-testid': 'sheet-modal' }, children) : null,
+    SheetModal: ({ visible, children, onRequestClose }: { visible: boolean; children?: ReactNode; onRequestClose?: () => void }) => {
+      if (visible) h.dismissModal = onRequestClose;
+      return visible ? createElement('div', { 'data-testid': 'sheet-modal' }, children) : null;
+    },
   };
 });
 
@@ -461,6 +466,9 @@ describe('AutomationsScreen', () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     h.push.mockReset();
     h.alert.mockReset();
+    h.platform = 'ios';
+    h.window = { width: 390, height: 844 };
+    h.dismissModal = undefined;
     h.invoke.mockReset();
     h.openLink.mockReset().mockResolvedValue({});
     h.subscribe.mockReset().mockResolvedValue(undefined);
@@ -490,6 +498,71 @@ describe('AutomationsScreen', () => {
     vi.useRealTimers();
     await act(async () => root.unmount());
     container.remove();
+  });
+
+  function mockPreviewAutomation() {
+    h.devices = h.devices.slice(0, 1);
+    const schedules: RemoteSchedule[] = [{
+      id: 'preview', name: 'Morning review', prompt: 'Review notes', kind: 'cron',
+      cronExpr: '0 9 * * *', timezone: 'Asia/Shanghai', recurring: true, status: 'active',
+    }];
+    h.invoke.mockImplementation(async (_deviceId, channel) => {
+      if (channel === 'maker:schedule:list') return schedules;
+      if (channel === 'maker:schedule:list-runs') return [];
+      return null;
+    });
+  }
+
+  const previewById = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+  const previewModal = () => previewById('automations.detailSheet');
+  const showWithWindow = async (width: number, height = 740) => {
+    h.window = { width, height };
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+  };
+
+  it('does not turn the default Android tablet automation preview into a compact modal', async () => {
+    h.platform = 'android';
+    mockPreviewAutomation();
+    await showWithWindow(1080);
+    expect(previewById('automations.detail')?.textContent).toContain('Morning review');
+    expect(previewModal()).toBeNull();
+    await showWithWindow(620);
+    expect(previewById('automations.row.preview')).not.toBeNull();
+    expect(previewModal()).toBeNull();
+    await showWithWindow(1080);
+    expect(previewById('automations.detail')?.textContent).toContain('Morning review');
+  });
+
+  it('carries an explicitly opened Android automation through reflow and respects its dismissal', async () => {
+    h.platform = 'android';
+    mockPreviewAutomation();
+    await showWithWindow(1080);
+    await act(async () => previewById('automations.row.preview')!.click());
+    await showWithWindow(620);
+    expect(previewModal()?.textContent).toContain('Morning review');
+    await act(async () => h.dismissModal!());
+    expect(previewModal()).toBeNull();
+    await showWithWindow(1080);
+    expect(previewById('automations.detail')?.textContent).toContain('Morning review');
+    await showWithWindow(620);
+    expect(previewModal()).toBeNull();
+  });
+
+  it('still opens a tapped automation on a compact Android phone', async () => {
+    h.platform = 'android';
+    mockPreviewAutomation();
+    await showWithWindow(390, 844);
+    expect(previewModal()).toBeNull();
+    await act(async () => previewById('automations.row.preview')!.click());
+    expect(previewModal()?.textContent).toContain('Morning review');
+  });
+
+  it('does not alter the existing non-Android width-transition branch', async () => {
+    mockPreviewAutomation();
+    await showWithWindow(1080);
+    await showWithWindow(620);
+    expect(previewModal()?.textContent).toContain('Morning review');
   });
 
   it('loads healthy computer automations even when another computer fails, and supports pause confirmation, run now, and session navigation', async () => {
