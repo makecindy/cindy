@@ -20,7 +20,12 @@ interface PlanActionCardProps {
   onCancel?: (requestId: string) => void;
 }
 
-export function PlanActionCard({
+export function PlanActionCard(props: PlanActionCardProps) {
+  // An incoming review can replace the current review without unmounting its slot.
+  return <PlanActionCardRequest key={props.requestId} {...props} />;
+}
+
+function PlanActionCardRequest({
   requestId, onRespond, onCancel, keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
 }: PlanActionCardProps) {
   const { t } = useTranslation();
