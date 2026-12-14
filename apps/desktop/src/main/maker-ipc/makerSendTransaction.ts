@@ -1,4 +1,6 @@
+import { DeviceLinkError } from '@cindy/device-link';
 import type { SharedLiveQuotaRejection } from '../remote-agent/controller/proxyHandle.js';
+import { remoteAgentLinkError, remoteAgentLinkGuidanceCode } from '../remote-agent/controller/runClient.js';
 import type { PlanOrcaRosterNote } from './orcaTeamRosterNote.js';
 import { readKnownOrcaSessionRole } from './orcaMcpHydrationCache.js';
 import { byokModelRelayErrorReason } from '@cindy/maker-shared/error-redaction';
@@ -732,6 +734,12 @@ function byokRelayRevokedStartup(error: unknown, code: 'LAZY_CREATE_FAILED' | 'R
 function startupFailureMessage(error: unknown, fallback: string): string {
   if (error instanceof PluginEngineAccountModelUnavailableError) {
     return `[MODEL_SELECTION_UNAVAILABLE] ${error.message}`;
+  }
+  if (error instanceof DeviceLinkError) {
+    if (error.code === 'CHANNEL_NOT_ALLOWED' || remoteAgentLinkGuidanceCode(error.code)) {
+      return remoteAgentLinkError(error).message;
+    }
+    return error.message.startsWith(`[${error.code}]`) ? error.message : `[${error.code}] ${error.message}`;
   }
   return error instanceof Error ? error.message : fallback;
 }

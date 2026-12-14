@@ -722,7 +722,7 @@ interface SessionInputState {
   executionPausedByOwner: boolean;
   executionPauseWriteHolders: number;
   interactionLocksPreservedOnStop: string[];
-  queueEditLocks: string[];
+  queueEditLocks: Map<string, Set<string>>;
   pendingEdits: Map<string, { snapshot?: QueueEditConfirmation; restored?: boolean }>;
   queueAbortPending: boolean;
   activeTurn: ActiveTurn | null;
@@ -848,7 +848,7 @@ function createInitialInputState(
     executionPausedByOwner: false,
     executionPauseWriteHolders: 0,
     interactionLocksPreservedOnStop: [],
-    queueEditLocks: [],
+    queueEditLocks: new Map(),
     pendingEdits: new Map(),
     queueAbortPending: false,
     activeTurn: null,
@@ -1323,6 +1323,8 @@ export class AgentInputCoordinator {
   }
 
   private readonly states = new Map<string, SessionInputState>();
+  private readonly closedSessionLru = new Set<string>();
+  private static readonly MAX_CLOSED_SESSION_STATES = 256;
   private readonly queueHeadWaits = new WeakMap<NonNullable<AgentInputRecovery>, string | null>();
   private readonly tailFailureEpochs = new WeakMap<SessionInputState, number>();
   private readonly emittedTailRecoveries = new WeakMap<SessionInputState, string>();
@@ -1607,7 +1609,7 @@ export class AgentInputCoordinator {
   }
 
   getProjection(sessionId: string): AgentInputProjection {
-    return this.toProjection(sessionId, this.getState(sessionId));
+    return this.toProjection(sessionId, this.states.get(sessionId) ?? createInitialInputState());
   }
 
   refreshProjection(sessionId: string): void {
@@ -1615,7 +1617,8 @@ export class AgentInputCoordinator {
   }
 
   private emitProjection(sessionId: string, projection = this.getProjection(sessionId)): void {
-    this.emittedTailRecoveries.set(this.getState(sessionId), tailRecoveryKey(projection.tailRecovery));
+    const state = this.states.get(sessionId);
+    if (state) this.emittedTailRecoveries.set(state, tailRecoveryKey(projection.tailRecovery));
     this.deps.emitProjection(projection);
   }
 
@@ -1732,11 +1735,11 @@ export class AgentInputCoordinator {
   }
 
   isGenerationCurrent(sessionId: string, generation: number): boolean {
-    return this.getState(sessionId).generation === generation;
+    return (this.states.get(sessionId)?.generation ?? 0) === generation;
   }
 
   getClearBoundaryMs(sessionId: string): number | null {
-    return this.getState(sessionId).clearBoundaryMs;
+    return this.states.get(sessionId)?.clearBoundaryMs ?? null;
   }
 
   observeClearBoundary(sessionId: string, clearedAt: unknown): void {
@@ -2078,7 +2081,7 @@ export class AgentInputCoordinator {
       state.pendingCompacts.length > 0 ||
       state.queuePaused ||
       state.queueInteractionLocks.length > 0 ||
-      (state.queueEditLocks.length > 0 || state.pendingEdits.size > 0) ||
+      (state.queueEditLocks.size > 0 || state.pendingEdits.size > 0) ||
       state.recovery !== null ||
       this.deps.hasPendingCredentialSwitch?.(sessionId) === true
     );
@@ -2955,7 +2958,7 @@ export class AgentInputCoordinator {
         if (opts?.removeFromQueue) {
           cur.pendingQueue = cur.pendingQueue.filter((q) => q.clientId !== item.clientId);
           this.removePendingCompactWaitClientId(cur, item.clientId);
-          cur.queueEditLocks = cur.queueEditLocks.filter((id) => id !== item.clientId);
+          cur.queueEditLocks.delete(item.clientId);
           if (cur.pendingQueue.length === 0) cur.queuePaused = false;
         }
         observation.policyBlocked = true;
@@ -3170,7 +3173,7 @@ export class AgentInputCoordinator {
         }
         latest.pendingQueue = latest.pendingQueue.filter((row) => row.clientId !== item.clientId);
         this.removePendingCompactWaitClientId(latest, item.clientId);
-        latest.queueEditLocks = latest.queueEditLocks.filter((id) => id !== item.clientId);
+        latest.queueEditLocks.delete(item.clientId);
         if (latest.pendingQueue.length === 0) latest.queuePaused = false;
         observation.policyBlocked = true;
         log.info('discarding revoked queued steer before delivery', {
@@ -3331,7 +3334,7 @@ export class AgentInputCoordinator {
           (queued) => queued.clientId !== item.clientId,
         );
         this.removePendingCompactWaitClientId(accepted, item.clientId);
-        accepted.queueEditLocks = accepted.queueEditLocks.filter((id) => id !== item.clientId);
+        accepted.queueEditLocks.delete(item.clientId);
         if (accepted.pendingQueue.length === 0) accepted.queuePaused = false;
       }
       const detachedAcceptedTurn: ActiveTurn = {
@@ -3378,7 +3381,7 @@ export class AgentInputCoordinator {
     if (opts?.removeFromQueue) {
       accepted.pendingQueue = accepted.pendingQueue.filter((q) => q.clientId !== item.clientId);
       this.removePendingCompactWaitClientId(accepted, item.clientId);
-      accepted.queueEditLocks = accepted.queueEditLocks.filter((id) => id !== item.clientId);
+      accepted.queueEditLocks.delete(item.clientId);
       if (accepted.pendingQueue.length === 0) accepted.queuePaused = false;
     }
     const priorError = accepted.error;
@@ -3551,7 +3554,7 @@ export class AgentInputCoordinator {
       state.queueInteractionLocks = state.queueInteractionLocks.filter((lockId) =>
         state.interactionLocksPreservedOnStop.includes(lockId),
       );
-      state.queueEditLocks = [];
+      state.queueEditLocks.clear();
     } else {
       const droppedWakeups = state.pendingQueue.filter((q) => isRemoteExecBackgroundWakeupClientId(q.clientId));
       if (droppedWakeups.length > 0) {
@@ -3563,7 +3566,7 @@ export class AgentInputCoordinator {
         }
       }
       const queuedIds = new Set(state.pendingQueue.map((q) => q.clientId));
-      state.queueEditLocks = state.queueEditLocks.filter((id) => queuedIds.has(id));
+      for (const id of state.queueEditLocks.keys()) if (!queuedIds.has(id)) state.queueEditLocks.delete(id);
     }
     if (preserveQueue && startupAdmissionInput) this.notifyRejectedUserTurn(sessionId, startupAdmissionInput);
     state.error = null;
@@ -4352,7 +4355,7 @@ export class AgentInputCoordinator {
       this.ownerManualCompanionFailoverItems.delete(failed);
       state.pendingQueue = state.pendingQueue.filter(item => item.clientId !== clientId);
       this.removePendingCompactWaitClientId(state, clientId);
-      state.queueEditLocks = state.queueEditLocks.filter(id => id !== clientId);
+      state.queueEditLocks.delete(clientId);
       if (canKeepUnsentInput(failed)) {
         this.keepUnsentInput(sessionId, state, { generation: crypto.randomUUID(), item: failed });
       } else {
@@ -4464,7 +4467,7 @@ export class AgentInputCoordinator {
       if (!admissionFailed) this.rememberQueueWithdrawal(state, clientId);
     }
     if (removed) this.removePendingCompactWaitClientId(state, removed.clientId);
-    state.queueEditLocks = state.queueEditLocks.filter((id) => id !== clientId);
+    state.queueEditLocks.delete(clientId);
     const hadStartupTakeover = isStartupTakeoverReason(state.autoResumePending?.reason);
     if (
       state.remoteStartupLease &&
@@ -4649,7 +4652,7 @@ export class AgentInputCoordinator {
   mergeManualQueue(sessionId: string, clientIds: string[]): AgentInputProjection {
     const state = this.getState(sessionId);
     if (state.queueAbortPending || state.executionPausedByOwner || state.queueInteractionLocks.some(lock => lock !== 'execution-pause' || !state.executionPauseWriteHolders) ||
-        clientIds.some(id => state.queueEditLocks.includes(id) || state.uncertainDeliveryClientId === id ||
+        clientIds.some(id => state.queueEditLocks.has(id) || state.uncertainDeliveryClientId === id ||
           state.activeTurn?.item?.clientId === id || state.directSteeringItems.some(item => item.clientId === id))) {
       throw new Error('Queue items are busy');
     }
@@ -4725,7 +4728,7 @@ export class AgentInputCoordinator {
     state.recentEnqueuedClientIds = state.recentEnqueuedClientIds.filter(
       (id) => !removedIds.has(id),
     );
-    state.queueEditLocks = state.queueEditLocks.filter((id) => !removedIds.has(id));
+    for (const id of removedIds) state.queueEditLocks.delete(id);
     for (const item of removed) {
       if (transferAttachments) this.deps.transferQueueAttachments?.(sessionId, item.clientId, survivor.clientId);
       this.removePendingCompactWaitClientId(state, item.clientId);
@@ -4877,7 +4880,7 @@ export class AgentInputCoordinator {
   }
 
   private isQueueItemEditLocked(state: SessionInputState, id: string): boolean {
-    return state.pendingEdits.has(id) || state.queueEditLocks.includes(id);
+    return state.pendingEdits.has(id) || state.queueEditLocks.has(id);
   }
 
   async acquirePendingEdit(sessionId: string, clientId: string, holder: QueueEditHolder,
@@ -4970,16 +4973,37 @@ export class AgentInputCoordinator {
     }
   }
 
-  setEditLock(sessionId: string, clientId: string, locked: boolean): AgentInputProjection {
+  setEditLock(
+    sessionId: string, clientId: string, locked: boolean, options?: unknown,
+  ): AgentInputProjection & { editLockId?: string } {
     const state = this.getState(sessionId);
-    assertSharedTaskQueueMutation(getDeviceLinkInvokeContext()?.sharedTask, sessionId, 'input.edit', state.pendingQueue.find((item) => item.clientId === clientId));
-    state.queueEditLocks = toggleQueueLock(state.queueEditLocks, clientId, locked);
+    const caller = getDeviceLinkInvokeContext();
+    const item = state.pendingQueue.find((row) => row.clientId === clientId);
+    assertSharedTaskQueueMutation(caller?.sharedTask, sessionId, 'input.edit', item);
+    const editLockId = options && typeof options === 'object' && 'editLockId' in options
+      ? options.editLockId : undefined;
+    if (editLockId !== undefined && (typeof editLockId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(editLockId))) {
+      throwIpcError('INVALID_PARAMS', 'Invalid queue edit lock id');
+    }
+    const holder = editLockId ? JSON.stringify([caller?.controllerDeviceId, editLockId]) : '';
+    const holders = state.queueEditLocks.get(clientId) ?? new Set<string>();
+    if (locked) {
+      if (editLockId && (!item || state.steeringQueueClientIds.includes(clientId))) {
+        throwIpcError('PRECONDITION_FAILED', 'Queued message is no longer editable');
+      }
+      holders.add(holder);
+      state.queueEditLocks.set(clientId, holders);
+    } else {
+      if (!holders.delete(holder)) return this.getProjection(sessionId);
+      if (!holders.size) state.queueEditLocks.delete(clientId);
+    }
     this.emit(sessionId);
-    if (!locked) {
+    if (!locked && !holders.size) {
       this.scheduleDrain(sessionId, 'edit-unlock');
       this.scheduleExternalTurnRetryIfNeeded(sessionId, state, 'edit-unlock');
     }
-    return this.getProjection(sessionId);
+    const projection = this.getProjection(sessionId);
+    return locked && editLockId ? { ...projection, editLockId } : projection;
   }
 
   clearSession(sessionId: string, clearedAt: string | number = Date.now()): AgentInputProjection {
@@ -5013,7 +5037,7 @@ export class AgentInputCoordinator {
     sessionId: string,
     meta?: { sessionTurnGeneration?: number; sessionInstanceId?: string },
   ): boolean {
-    return isMatchingFencedStaleTerminal(this.getState(sessionId).fencedStaleTerminal, meta);
+    return isMatchingFencedStaleTerminal(this.states.get(sessionId)?.fencedStaleTerminal ?? null, meta);
   }
 
   noteSuppressedTerminalError(
@@ -5605,6 +5629,77 @@ export class AgentInputCoordinator {
       this.scheduleDrain(sessionId, 'session-closed-preserved-auto-resume');
     } else if (opts?.wakeQueuedInput && state.pendingQueue.length > 0) {
       this.scheduleDrain(sessionId, 'session-closed-unexpected');
+    } else {
+      this.noteClosedSessionForEviction(sessionId, state);
+    }
+  }
+
+  private canEvictClosedSessionState(sessionId: string, state: SessionInputState): boolean {
+    return (
+      !this.queueRestorePromises.has(sessionId) &&
+      !this.pendingAutoResumeRecoveries.has(sessionId) &&
+      !this.sharedReconnectClaims.has(sessionId) &&
+      !this.steerAbortControllers.has(sessionId) &&
+      !this.steerRequestLineages.has(sessionId) &&
+      !this.inputBoundaryAbortControllers.has(sessionId) &&
+      state.pendingQueue.length === 0 &&
+      state.unsentInputs.size === 0 &&
+      state.pendingCompacts.length === 0 &&
+      state.directSteeringItems.length === 0 &&
+      state.acceptedSteersByUuid.size === 0 &&
+      state.pendingEdits.size === 0 &&
+      state.queueEditLocks.length === 0 &&
+      state.queueInteractionLocks.length === 0 &&
+      state.interactionLocksPreservedOnStop.length === 0 &&
+      state.activeTurn === null &&
+      state.recovery === null &&
+      state.error === null &&
+      state.stickyError === null &&
+      state.detachedSteerPersistenceError === null &&
+      state.toolLoop === null &&
+      state.outputLimit === null &&
+      state.autoResumePending === null &&
+      state.autoResumeAttemptToken === null &&
+      state.usageLimitWait === null &&
+      state.networkRecoveryWait === null &&
+      state.providerGroupSwitchHold === null &&
+      state.remoteStartupLease === null &&
+      state.credentialSwitchWait === null &&
+      !state.queuePaused &&
+      !state.queuePausedByRestore &&
+      !state.executionPausedByOwner &&
+      state.executionPauseWriteHolders === 0 &&
+      state.orcaReportsStopped !== true &&
+      state.uncertainDeliveryClientId === null &&
+      !state.drainScheduled &&
+      !state.pendingExternalTerminalDone &&
+      !state.queueAbortPending &&
+      state.abortBoundaryToken === null &&
+      state.abortReconcileRetryTimer === null &&
+      state.sessionRunningRetryTimer === null &&
+      state.credentialSwitchRetryTimer === null &&
+      state.pendingExternalTerminalDoneTimer === null
+    );
+  }
+
+  private noteClosedSessionForEviction(sessionId: string, state: SessionInputState): void {
+    state.retractedSteerUuids.clear();
+    if (!this.canEvictClosedSessionState(sessionId, state)) {
+      this.closedSessionLru.delete(sessionId);
+      return;
+    }
+    this.closedSessionLru.delete(sessionId);
+    this.closedSessionLru.add(sessionId);
+    while (this.closedSessionLru.size > AgentInputCoordinator.MAX_CLOSED_SESSION_STATES) {
+      const candidateId = this.closedSessionLru.values().next().value;
+      if (candidateId === undefined) break;
+      this.closedSessionLru.delete(candidateId);
+      const candidateState = this.states.get(candidateId);
+      if (!candidateState || !this.canEvictClosedSessionState(candidateId, candidateState)) continue;
+      this.states.delete(candidateId);
+      this.restoredQueueSessions.delete(candidateId);
+      this.restoreAttempted.delete(candidateId);
+      this.lastQueueSnapshotJson.delete(candidateId);
     }
   }
 
@@ -5661,6 +5756,7 @@ export class AgentInputCoordinator {
   }
 
   private getState(sessionId: string): SessionInputState {
+    this.closedSessionLru.delete(sessionId);
     let state = this.states.get(sessionId);
     if (!state) {
       state = createInitialInputState();
@@ -5819,7 +5915,7 @@ export class AgentInputCoordinator {
       queuePaused: state.queuePaused,
       queueExpanded: state.queueExpanded,
       queueInteractionLocks: [...state.queueInteractionLocks],
-      queueEditLocks: [...new Set([...state.queueEditLocks, ...state.pendingEdits.keys()])],
+      queueEditLocks: [...new Set([...state.queueEditLocks.keys(), ...state.pendingEdits.keys()])],
       queueAbortPending: state.queueAbortPending,
       error,
       ...(turnError && state.errorInstanceId ? { errorInstanceId: state.errorInstanceId } : {}),
@@ -8716,7 +8812,7 @@ export class AgentInputCoordinator {
     this.abandonActiveTurnRecoveryForUserAction(state, this.isOwnerTakeoverInput(item));
     this.clearErrorUnlessQueueHeadBlocked(state, item.clientId);
     this.clearSteeringMarker(state, item.clientId);
-    state.queueEditLocks = state.queueEditLocks.filter((id) => id !== item.clientId);
+    state.queueEditLocks.delete(item.clientId);
     const hadOtherPausedQueueItems =
       !removeFromQueue &&
       state.queuePaused &&

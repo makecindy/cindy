@@ -337,6 +337,7 @@ export function recordSessionClaudeTurnUsage(
         }));
         const modelUsageWrites: Promise<unknown>[] = [];
         let hasSubscriptionValueRow = false;
+        let hasUnpricedNonStandardUsage = false;
         const companyUsage = !session.remoteHostId && !session.agentDeviceId && sessionProviderForBilling !== 'xd' &&
           (turnContext.subscriptionKind === 'claude' || observedClaudeRoute === 'subscription' ||
             (explicitProviderBillingRoute === 'provider-api' && turnContext.isUserProviderRoute) ||
@@ -370,6 +371,13 @@ export function recordSessionClaudeTurnUsage(
               : null;
           if (subscriptionEstimate?.amount) {
             m.money = subscriptionEstimate;
+          }
+          if (
+            !m.money &&
+            hasNonStandardObservedSegment &&
+            m.deltas.inputTokens + m.deltas.outputTokens + m.deltas.cacheReadTokens + m.deltas.cacheCreateTokens > 0
+          ) {
+            hasUnpricedNonStandardUsage = true;
           }
           if (isSubscriptionValueRow)
             hasSubscriptionValueRow = true;
@@ -432,6 +440,7 @@ export function recordSessionClaudeTurnUsage(
             claudeTurnDurationMs,
             billing,
             doneData?.generationTrace,
+            hasUnpricedNonStandardUsage,
           );
           for (const amount of actualByCurrency) {
             recordTurnSpend(amount);
@@ -458,6 +467,7 @@ export function recordSessionClaudeTurnUsage(
             claudeTurnDurationMs,
             billing,
             doneData?.generationTrace,
+            hasUnpricedNonStandardUsage,
           );
           if (turnEstimatedValue && turnEstimatedValue.amount > 0) {
             const changedScheduleId = await recordSchedulerTurnCost({

@@ -10,6 +10,7 @@ import {
   type SendToSessionCallback,
   type SendToSessionDeps,
 } from '../xdt-helper/send_to_session.js';
+import { createSendToSessionCreateDeduplicator } from '../xdt-helper/sendToSessionCreateIdempotency.js';
 import { registerTurnNotificationTools } from '../xdt-helper/turn_notification.js';
 
 type SendResult = Awaited<ReturnType<SendToSessionCallback>>;
@@ -1554,6 +1555,212 @@ describe('send_to_session · sessionUrl receipt', () => {
     expect(restricted).not.toHaveProperty('queue_position');
     expect(restricted).not.toHaveProperty('other_queued_messages');
     expect(listSessionQueue).not.toHaveBeenCalled();
+  });
+
+  it('forwards AbortSignal to sendToSession and rejects pre-aborted calls without side effects', async () => {
+    const receivedSignals: Array<AbortSignal | undefined> = [];
+    const sendToSession = vi.fn<SendToSessionCallback>(async ({ signal }) => {
+      receivedSignals.push(signal);
+      return {
+        ok: true,
+        targetSessionId: 'created-1',
+        agentKind: 'codex',
+        wakeKind: 'created',
+        targetTitle: 'Task',
+        targetLastUserSendAt: null,
+      };
+    });
+    const registry = new XdtHelperToolRegistry();
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ sessionId: 'disp-1', agentKind: 'codex', workingDir: '/repo' }),
+      sendToSession,
+    });
+
+    const aborted = new AbortController();
+    aborted.abort();
+    const cancelled = parse(await registry.call('send_to_session', { message: 'hello' }, aborted.signal));
+    expect(cancelled).toMatchObject({ ok: false, errorCode: 'REQUEST_CANCELLED' });
+    expect(sendToSession).not.toHaveBeenCalled();
+
+    const active = new AbortController();
+    const ok = parse(await registry.call('send_to_session', { message: 'hello' }, active.signal));
+    expect(ok).toMatchObject({ ok: true, target_session_id: 'created-1' });
+    expect(receivedSignals).toEqual([active.signal]);
+  });
+
+  it('deduplicates completed create retries by dispatcherSessionId and idempotency_key', async () => {
+    let nextId = 1;
+    const sendToSession = vi.fn<SendToSessionCallback>(async ({ message }) => ({
+      ok: true,
+      targetSessionId: `task-${nextId++}`,
+      agentKind: 'claude-code',
+      wakeKind: message.includes('slow') ? 'provisioning' : 'created',
+      ...(message.includes('slow') ? { worktreeStatus: 'provisioning' as const } : {}),
+      targetTitle: message,
+      targetLastUserSendAt: null,
+      worktreePath: message.includes('slow') ? null : `/repo/.wt/task-${nextId - 1}`,
+    }));
+    const sharedDedup = createSendToSessionCreateDeduplicator();
+    const regA = new XdtHelperToolRegistry();
+    registerSendToSessionTool(regA, {
+      getSessionContext: () => ({ sessionId: 'disp-a', agentKind: 'claude-code', workingDir: '/repo' }),
+      sendToSession,
+      createDeduplicator: sharedDedup,
+    });
+    const regAReconnect = new XdtHelperToolRegistry();
+    registerSendToSessionTool(regAReconnect, {
+      getSessionContext: () => ({ sessionId: 'disp-a', agentKind: 'claude-code', workingDir: '/repo' }),
+      sendToSession,
+      createDeduplicator: sharedDedup,
+    });
+
+    const first = parse(await regA.call('send_to_session', {
+      message: 'slow checkout task',
+      use_worktree: true,
+      idempotency_key: 'idem-create-1',
+    }));
+    expect(first).toMatchObject({ ok: true, target_session_id: 'task-1', wake_kind: 'provisioning' });
+
+    const retry = parse(await regAReconnect.call('send_to_session', {
+      message: 'slow checkout task',
+      use_worktree: true,
+      idempotency_key: 'idem-create-1',
+    }));
+    expect(retry).toMatchObject({ ok: true, target_session_id: 'task-1', wake_kind: 'provisioning' });
+    expect(sendToSession).toHaveBeenCalledTimes(1);
+
+    const otherKey = parse(await regA.call('send_to_session', {
+      message: 'another task',
+      idempotency_key: 'idem-create-2',
+    }));
+    expect(otherKey).toMatchObject({ ok: true, target_session_id: 'task-2', wake_kind: 'created' });
+
+    const noKey1 = parse(await regA.call('send_to_session', { message: 'independent 1' }));
+    const noKey2 = parse(await regA.call('send_to_session', { message: 'independent 2' }));
+    expect(noKey1.target_session_id).toBe('task-3');
+    expect(noKey2.target_session_id).toBe('task-4');
+    expect(sendToSession).toHaveBeenCalledTimes(4);
+  });
+
+  it('coalesces concurrent in-flight create retries and keeps work alive while another waiter remains', async () => {
+    let resolveCreate!: (result: SendResult) => void;
+    let capturedSignal: AbortSignal | undefined;
+    const sendToSession = vi.fn<SendToSessionCallback>(async ({ signal }) => {
+      capturedSignal = signal;
+      return new Promise<SendResult>((resolve) => {
+        resolveCreate = resolve;
+      });
+    });
+    const registry = new XdtHelperToolRegistry();
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ sessionId: 'disp-1', agentKind: 'codex', workingDir: '/repo' }),
+      sendToSession,
+    });
+
+    const c1 = new AbortController();
+    const c2 = new AbortController();
+    const p1 = registry.call('send_to_session', {
+      message: 'build feature',
+      use_worktree: true,
+      idempotency_key: 'idem-inflight',
+    }, c1.signal);
+    const p2 = registry.call('send_to_session', {
+      message: 'build feature',
+      use_worktree: true,
+      idempotency_key: 'idem-inflight',
+    }, c2.signal);
+
+    await Promise.resolve();
+    expect(sendToSession).toHaveBeenCalledTimes(1);
+
+    c1.abort();
+    expect(parse(await p1)).toMatchObject({ ok: false, errorCode: 'REQUEST_CANCELLED' });
+    expect(capturedSignal?.aborted).toBe(false);
+
+    resolveCreate({
+      ok: true,
+      targetSessionId: 'single-task',
+      agentKind: 'codex',
+      wakeKind: 'created',
+      targetTitle: 'build feature',
+      targetLastUserSendAt: null,
+      worktreePath: '/repo/.wt/single',
+    });
+
+    expect(parse(await p2)).toMatchObject({ ok: true, target_session_id: 'single-task', wake_kind: 'created' });
+    expect(sendToSession).toHaveBeenCalledTimes(1);
+
+    const p3 = parse(await registry.call('send_to_session', {
+      message: 'build feature',
+      use_worktree: true,
+      idempotency_key: 'idem-inflight',
+    }));
+    expect(p3).toMatchObject({ ok: true, target_session_id: 'single-task' });
+    expect(sendToSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears in-flight create slot after failure or full abort so subsequent retry succeeds, and isolates callers/scopes', async () => {
+    let scope = 'owner-1';
+    const sharedDedup = createSendToSessionCreateDeduplicator({ getScopeKey: () => scope });
+    let capturedAbortSignal: AbortSignal | undefined;
+    let resolveAbortedAttempt!: (result: SendResult) => void;
+    let attempt = 0;
+
+    const sendToSession = vi.fn<SendToSessionCallback>(async ({ signal }) => {
+      attempt += 1;
+      if (attempt === 1) {
+        return { ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: 'bad ref' };
+      }
+      if (attempt === 2) {
+        capturedAbortSignal = signal;
+        return new Promise<SendResult>((resolve) => {
+          resolveAbortedAttempt = resolve;
+        });
+      }
+      return {
+        ok: true,
+        targetSessionId: `recovered-${attempt}`,
+        agentKind: 'codex',
+        wakeKind: 'created',
+        targetTitle: 'retry ok',
+        targetLastUserSendAt: null,
+      };
+    });
+
+    const reg1 = new XdtHelperToolRegistry();
+    registerSendToSessionTool(reg1, {
+      getSessionContext: () => ({ sessionId: 'disp-1', agentKind: 'codex', workingDir: '/repo' }),
+      sendToSession,
+      createDeduplicator: sharedDedup,
+    });
+    const reg2 = new XdtHelperToolRegistry();
+    registerSendToSessionTool(reg2, {
+      getSessionContext: () => ({ sessionId: 'disp-2', agentKind: 'codex', workingDir: '/repo' }),
+      sendToSession,
+      createDeduplicator: sharedDedup,
+    });
+
+    const fail1 = parse(await reg1.call('send_to_session', { message: 'try', idempotency_key: 'idem-recover' }));
+    expect(fail1).toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
+
+    const abortCtrl = new AbortController();
+    const pendingAbort = reg1.call('send_to_session', { message: 'try', idempotency_key: 'idem-recover' }, abortCtrl.signal);
+    await Promise.resolve();
+    abortCtrl.abort();
+    expect(parse(await pendingAbort)).toMatchObject({ ok: false, errorCode: 'REQUEST_CANCELLED' });
+    expect(capturedAbortSignal?.aborted).toBe(true);
+    resolveAbortedAttempt({ ok: false, errorCode: 'REQUEST_CANCELLED', message: 'aborted' });
+
+    const ok1 = parse(await reg1.call('send_to_session', { message: 'try', idempotency_key: 'idem-recover' }));
+    expect(ok1).toMatchObject({ ok: true, target_session_id: 'recovered-3' });
+
+    const otherDispatcher = parse(await reg2.call('send_to_session', { message: 'try', idempotency_key: 'idem-recover' }));
+    expect(otherDispatcher).toMatchObject({ ok: true, target_session_id: 'recovered-4' });
+
+    scope = 'owner-2';
+    const otherOwner = parse(await reg1.call('send_to_session', { message: 'try', idempotency_key: 'idem-recover' }));
+    expect(otherOwner).toMatchObject({ ok: true, target_session_id: 'recovered-5' });
+    expect(sendToSession).toHaveBeenCalledTimes(5);
   });
 });
 
