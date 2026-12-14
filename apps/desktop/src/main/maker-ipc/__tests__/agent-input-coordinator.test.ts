@@ -26471,4 +26471,23 @@ describe('AgentInputCoordinator manual queue merge', () => {
     expect(internalStates.size).toBeLessThanOrEqual(257);
     h.coordinator.clearSession('busy-closed');
   });
+
+  it('retains closed session state while a queue edit lock is held and evicts it once unlocked', () => {
+    const h = createHarness();
+    const internalStates = (h.coordinator as unknown as { states: Map<string, unknown> }).states;
+    h.coordinator.setEditLock('locked-closed', 'lock-item-1', true);
+    h.coordinator.onSessionClosed('locked-closed');
+
+    for (let i = 0; i < 270; i += 1) {
+      h.coordinator.onSessionClosed(`evict-fill-a-${i}`);
+    }
+    expect(internalStates.has('locked-closed')).toBe(true);
+
+    h.coordinator.setEditLock('locked-closed', 'lock-item-1', false);
+    h.coordinator.onSessionClosed('locked-closed');
+    for (let i = 0; i < 270; i += 1) {
+      h.coordinator.onSessionClosed(`evict-fill-b-${i}`);
+    }
+    expect(internalStates.has('locked-closed')).toBe(false);
+  });
 });
