@@ -628,7 +628,7 @@ describe('OrcaLifecycleService', () => {
     const admission: string[] = [];
     deps.createWorkerInTeam = async params => {
       admission.push(params.label);
-      await new Promise(resolve => setTimeout(resolve, 20_000));
+      await new Promise(resolve => setTimeout(resolve, 100_000));
       return createdWorker({ workerId: params.label, workerSessionId: params.label });
     };
     const deliver = deps.dispatchWorkerTask;
@@ -690,10 +690,11 @@ describe('OrcaLifecycleService', () => {
       currentOwner = {};
       expect(await list(inspector)).toBeUndefined();
       currentOwner = owner;
-      expect((await list(inspector))[0].results.slice(9)).toMatchObject([
-        { status: 'creating' }, { status: 'pending' }, { status: 'pending' },
+      expect((await list(inspector))[0].results.slice(4)).toMatchObject([
+        { status: 'creating' }, { status: 'creating' }, { status: 'creating' }, { status: 'creating' },
+        { status: 'pending' }, { status: 'pending' }, { status: 'pending' }, { status: 'pending' },
       ]);
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(120_000);
       expect((await list(finalReader))[0]).toMatchObject({ status: 'completed', success_count: 12,
         results: labels.map((label, i) => ({ label, status: 'created', worker_id: label,
           initial_task_state: i === 1 ? 'queued' : (i === 2 || i === 3) ? 'unknown' : 'delivered' })) });

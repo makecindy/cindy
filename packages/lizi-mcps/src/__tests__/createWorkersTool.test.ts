@@ -3,7 +3,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { XdtHelperToolResult } from '../lizi_xdtHelperToolRegistry.js';
 import { registerListWorkersTool } from '../xdt-helper/list_workers.js';
-import { registerCreateWorkersTool, createWorkerBatchStore } from '../xdt-helper/create_workers.js';
+import {
+  DEFAULT_BATCH_CONCURRENCY,
+  registerCreateWorkersTool,
+  runWorkerCreationBatch,
+  createWorkerBatchStore,
+} from '../xdt-helper/create_workers.js';
 import type { CreateWorkerDeps, CreateWorkerSpec } from '../xdt-helper/create_worker.js';
 
 function parse(result: XdtHelperToolResult) {
@@ -126,12 +131,12 @@ describe('create_workers tool', () => {
       await vi.advanceTimersByTimeAsync(14_900);
       const receipt = parse(await call);
       expect(receipt).toMatchObject({ status: 'in_progress', batch_id: expect.any(String),
-        results: [{ status: 'creating' }, ...Array(11).fill({ status: 'pending' })] });
-      await vi.advanceTimersByTimeAsync(165_000);
+        results: [...Array(DEFAULT_BATCH_CONCURRENCY).fill({ status: 'creating' }), ...Array(12 - DEFAULT_BATCH_CONCURRENCY).fill({ status: 'pending' })] });
+      await vi.advanceTimersByTimeAsync(20_000);
       const list = async () => parse(await registry.call('list_workers', {})).creation_batches;
       expect((await list())?.[0]?.results.map((item: {status: string}) => item.status))
-        .toEqual([...Array(9).fill('created'), 'creating', 'pending', 'pending']);
-      await vi.advanceTimersByTimeAsync(60_000);
+        .toEqual([...Array(4).fill('created'), ...Array(4).fill('creating'), ...Array(4).fill('pending')]);
+      await vi.advanceTimersByTimeAsync(30_000);
       expect((await list())[0]).toMatchObject({ batch_id: receipt.batch_id, status: 'completed', success_count: 12,
         results: specs.map(({ label }) => ({ label, status: 'created', initial_task_state: 'delivered' })) });
       expect(createWorker.mock.calls.map(([params]) => params.label)).toEqual(specs.map(spec => spec.label));
@@ -146,7 +151,7 @@ describe('create_workers tool', () => {
     vi.useFakeTimers();
     try {
       const createWorker = vi.fn<CreateWorkerDeps['createWorker']>(async ({ label }) => {
-        await new Promise(resolve => setTimeout(resolve, 21_000));
+        await new Promise(resolve => setTimeout(resolve, label === 'worker_1' ? 21_000 : 42_000));
         if (label === 'worker_2' && outcome === 'interrupted') throw new Error('host disconnected');
         if (label === 'worker_1' && outcome === 'partial success') return { ...created(1, 8), dispatched: true };
         return { ok: false, errorCode: 'INVALID_PARAMS', message: 'model unavailable for ' + label };
@@ -524,5 +529,359 @@ it('forwards model_group per worker in create_workers and marks conflicting item
       { label: 'mg_ok', status: 'created', model_group: 'frontline', model: 'gpt-6' },
       { label: 'mg_bad', status: 'failed', error_code: 'INVALID_PARAMS' },
     ],
+  });
+});
+
+describe('create_workers bounded concurrency (#15104)', () => {
+  it('overlaps worker cold starts up to 4 concurrent calls while preserving input order and roster order', async () => {
+    vi.useFakeTimers();
+    try {
+      const delaysMs = [16_000, 1_500, 8_200, 3_000, 4_000, 2_000];
+      const startOrder: string[] = [];
+      const completionOrder: string[] = [];
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const createWorker = vi.fn<CreateWorkerDeps['createWorker']>(async ({ label }) => {
+        const index = Number(label.slice(7)) - 1;
+        startOrder.push(label);
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise(resolve => setTimeout(resolve, delaysMs[index]));
+        inFlight -= 1;
+        completionOrder.push(label);
+        return { ...created(index + 1, 16), dispatched: true };
+      });
+      const confirmMembers = vi.fn();
+      const registry = new XdtHelperToolRegistry();
+      registerCreateWorkersTool(registry, {
+        sessionId: 'lead-1',
+        createWorker,
+        captureRosterReceipt: async () => ({ confirmMembers, confirmRoster: vi.fn(), confirmRemoval: vi.fn() }),
+      });
+
+      const startedAt = Date.now();
+      const call = registry.call('create_workers', {
+        workers: Array.from({ length: 6 }, (_, index) => worker(index + 1)),
+      });
+      await vi.advanceTimersByTimeAsync(16_000);
+      const result = parse(await call);
+      const elapsedMs = Date.now() - startedAt;
+
+      expect(maxInFlight).toBe(4);
+      expect(elapsedMs).toBe(16_000);
+      expect(startOrder).toEqual(['worker_1', 'worker_2', 'worker_3', 'worker_4', 'worker_5', 'worker_6']);
+      expect(completionOrder[0]).toBe('worker_2');
+      expect(completionOrder.at(-1)).toBe('worker_1');
+      expect(result).toMatchObject({
+        ok: true,
+        request_count: 6,
+        attempted_count: 6,
+        success_count: 6,
+        failure_count: 0,
+        skipped_count: 0,
+      });
+      expect(result.results.map((entry: { label: string }) => entry.label)).toEqual([
+        'worker_1', 'worker_2', 'worker_3', 'worker_4', 'worker_5', 'worker_6',
+      ]);
+      expect(confirmMembers).toHaveBeenCalledExactlyOnceWith(
+        Array.from({ length: 6 }, (_, index) => ({
+          workerId: `worker-id-${index + 1}`,
+          label: `worker_${index + 1}`,
+          role: 'developer',
+        })),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports all in-flight creating slots and settled out-of-order members in slow batch progress snapshots', async () => {
+    vi.useFakeTimers();
+    try {
+      const delaysMs = [20_000, 5_000, 20_000, 20_000, 20_000];
+      const createWorker = vi.fn<CreateWorkerDeps['createWorker']>(async ({ label }) => {
+        const index = Number(label.slice(7)) - 1;
+        await new Promise(resolve => setTimeout(resolve, delaysMs[index]));
+        return { ...created(index + 1, 16), dispatched: true };
+      });
+      const confirmMembers = vi.fn();
+      const store = createWorkerBatchStore(() => createWorker);
+      const registry = new XdtHelperToolRegistry();
+      registerCreateWorkersTool(registry, {
+        sessionId: 'lead-1',
+        createWorker,
+        getWorkerBatchStore: store,
+        captureRosterReceipt: async () => ({ confirmMembers, confirmRoster: vi.fn(), confirmRemoval: vi.fn() }),
+      });
+
+      const call = registry.call('create_workers', {
+        workers: Array.from({ length: 5 }, (_, index) => worker(index + 1)),
+      });
+      await vi.advanceTimersByTimeAsync(15_000);
+      const snapshot = parse(await call);
+
+      expect(snapshot.status).toBe('in_progress');
+      expect(snapshot.results.map((entry: { status: string }) => entry.status)).toEqual([
+        'creating', 'created', 'creating', 'creating', 'creating',
+      ]);
+      expect(confirmMembers).toHaveBeenCalledExactlyOnceWith([
+        { workerId: 'worker-id-2', label: 'worker_2', role: 'developer' },
+      ]);
+      await vi.advanceTimersByTimeAsync(10_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['WORKER_LIMIT_HARD_EXCEEDED', 'HOST_NOT_READY'] as const)(
+    'stops launching unstarted workers on %s while settling already in-flight peers with their real outcomes',
+    async (errorCode) => {
+      vi.useFakeTimers();
+      try {
+        const createWorker = vi.fn<CreateWorkerDeps['createWorker']>(async ({ label }) => {
+          if (label === 'worker_1') {
+            await new Promise(resolve => setTimeout(resolve, 50));
+            return { ...created(1, 3), dispatched: true };
+          }
+          if (label === 'worker_2') {
+            await new Promise(resolve => setTimeout(resolve, 10));
+            return errorCode === 'WORKER_LIMIT_HARD_EXCEEDED'
+              ? hardLimitFailure(3)
+              : { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: 'host booting' };
+          }
+          if (label === 'worker_3') {
+            await new Promise(resolve => setTimeout(resolve, 30));
+            return { ...created(3, 3), dispatched: false };
+          }
+          throw new Error(`unexpected host call for ${label}`);
+        });
+        const registry = new XdtHelperToolRegistry();
+        registerCreateWorkersTool(registry, {
+          sessionId: 'lead-1',
+          createWorker,
+          batchConcurrency: 3,
+        });
+
+        const call = registry.call('create_workers', {
+          workers: Array.from({ length: 6 }, (_, index) => worker(index + 1)),
+        });
+        await vi.advanceTimersByTimeAsync(60);
+        const response = await call;
+        const parsed = parse(response);
+        const payload = errorCode === 'HOST_NOT_READY' ? parsed.data : parsed;
+
+        expect(createWorker).toHaveBeenCalledTimes(3);
+        expect(createWorker.mock.calls.map(([params]) => params.label)).toEqual(['worker_1', 'worker_2', 'worker_3']);
+        expect(payload).toMatchObject({
+          request_count: 6,
+          attempted_count: 3,
+          success_count: 2,
+          failure_count: 1,
+          skipped_count: 3,
+          not_created_count: 4,
+          stopped_early: true,
+          stop_reason: errorCode,
+        });
+        expect(payload.results.map((entry: { status: string }) => entry.status)).toEqual([
+          'created', 'failed', 'created', 'skipped', 'skipped', 'skipped',
+        ]);
+        expect(payload.results.slice(3).every((entry: { error_code: string }) => entry.error_code === errorCode)).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('picks stop_reason deterministically by earliest input index when HOST_NOT_READY and WORKER_LIMIT_HARD_EXCEEDED race', async () => {
+    vi.useFakeTimers();
+    try {
+      const createWorker = vi.fn<CreateWorkerDeps['createWorker']>(async ({ label }) => {
+        if (label === 'worker_1') {
+          await new Promise(resolve => setTimeout(resolve, 30));
+          return { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: 'host booting' };
+        }
+        if (label === 'worker_2') {
+          await new Promise(resolve => setTimeout(resolve, 5));
+          return hardLimitFailure(3);
+        }
+        if (label === 'worker_3') {
+          await new Promise(resolve => setTimeout(resolve, 15));
+          return created(3, 3);
+        }
+        throw new Error(`unexpected host call for ${label}`);
+      });
+      const registry = new XdtHelperToolRegistry();
+      registerCreateWorkersTool(registry, {
+        sessionId: 'lead-1',
+        createWorker,
+        batchConcurrency: 3,
+      });
+
+      const call = registry.call('create_workers', {
+        workers: Array.from({ length: 5 }, (_, index) => worker(index + 1)),
+      });
+      await vi.advanceTimersByTimeAsync(40);
+      const response = await call;
+      const parsed = parse(response);
+
+      expect(response.isError).toBe(true);
+      expect(parsed).toMatchObject({
+        ok: false,
+        errorCode: 'HOST_NOT_READY',
+        data: {
+          attempted_count: 3,
+          success_count: 1,
+          failure_count: 2,
+          skipped_count: 2,
+          stopped_early: true,
+          stop_reason: 'HOST_NOT_READY',
+        },
+      });
+      expect(parsed.data.results.map((entry: { status: string; error_code?: string }) => [entry.status, entry.error_code])).toEqual([
+        ['failed', 'HOST_NOT_READY'],
+        ['failed', 'WORKER_LIMIT_HARD_EXCEEDED'],
+        ['created', undefined],
+        ['skipped', 'HOST_NOT_READY'],
+        ['skipped', 'HOST_NOT_READY'],
+      ]);
+      expect(createWorker).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('isolates non-limit failures and preserves in-flight successes when a sibling rejects', async () => {
+    vi.useFakeTimers();
+    try {
+      const createWorker = vi.fn<CreateWorkerDeps['createWorker']>(async ({ label }) => {
+        if (label === 'worker_1') {
+          await new Promise(resolve => setTimeout(resolve, 40));
+          return created(1, 8);
+        }
+        if (label === 'worker_2') {
+          await new Promise(resolve => setTimeout(resolve, 10));
+          throw new Error('host disconnected');
+        }
+        if (label === 'worker_3') {
+          await new Promise(resolve => setTimeout(resolve, 20));
+          return { ok: false as const, errorCode: 'DUPLICATE_LABEL' as const, message: 'duplicate' };
+        }
+        throw new Error(`unexpected host call for ${label}`);
+      });
+      const confirmMembers = vi.fn();
+      const registry = new XdtHelperToolRegistry();
+      registerCreateWorkersTool(registry, {
+        sessionId: 'lead-1',
+        createWorker,
+        batchConcurrency: 3,
+        captureRosterReceipt: async () => ({ confirmMembers, confirmRoster: vi.fn(), confirmRemoval: vi.fn() }),
+      });
+
+      const call = registry.call('create_workers', {
+        workers: Array.from({ length: 5 }, (_, index) => worker(index + 1)),
+      });
+      await vi.advanceTimersByTimeAsync(50);
+      const response = await call;
+      const parsed = parse(response);
+
+      expect(response.isError).toBe(true);
+      expect(parsed).toMatchObject({
+        ok: false,
+        errorCode: 'INTERNAL',
+        data: { status: 'interrupted' },
+      });
+      expect(parsed.data.results.map((entry: { status: string }) => entry.status)).toEqual([
+        'created', 'unknown', 'failed', 'skipped', 'skipped',
+      ]);
+      expect(confirmMembers).toHaveBeenCalledExactlyOnceWith([
+        { workerId: 'worker-id-1', label: 'worker_1', role: 'developer' },
+      ]);
+      expect(createWorker).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops unstarted saved_team members on mid-flight TEAM_ENDED_SKIPPED and CONFLICT while settling in-flight peers', async () => {
+    vi.useFakeTimers();
+    try {
+      let teamCurrent = true;
+      const createWorker = vi.fn<CreateWorkerDeps['createWorker']>(async ({ label }) => {
+        if (label === 'worker_1') {
+          await new Promise(resolve => setTimeout(resolve, 40));
+          return created(1, 8);
+        }
+        if (label === 'worker_2') {
+          await new Promise(resolve => setTimeout(resolve, 10));
+          teamCurrent = false;
+          return { ok: false as const, errorCode: 'TEAM_ENDED_SKIPPED' as const, message: 'team ended' };
+        }
+        throw new Error(`unexpected host call for ${label}`);
+      });
+      const store = createWorkerBatchStore(() => createWorker);
+      const batchPromise = runWorkerCreationBatch(
+        { sessionId: 'lead-1', createWorker, getWorkerBatchStore: store, batchConcurrency: 2 },
+        'lead-1',
+        Array.from({ length: 4 }, (_, index) => worker(index + 1)),
+        { batchId: 'saved-batch-1', isTeamCurrent: async () => teamCurrent, teamReceipt: { team_id: 'team-1' } },
+      );
+      await vi.advanceTimersByTimeAsync(50);
+      const ended = parse(await batchPromise);
+      expect(createWorker).toHaveBeenCalledTimes(2);
+      expect(ended).toMatchObject({
+        ok: true,
+        team_id: 'team-1',
+        batch_id: 'saved-batch-1',
+        status: 'completed',
+        attempted_count: 1,
+        success_count: 1,
+        failure_count: 0,
+        skipped_count: 3,
+        stopped_early: true,
+        stop_reason: 'TEAM_ENDED_SKIPPED',
+      });
+      expect(ended.results.map((entry: { status: string; error_code?: string }) => [entry.status, entry.error_code])).toEqual([
+        ['created', undefined],
+        ['skipped', 'TEAM_ENDED_SKIPPED'],
+        ['skipped', 'TEAM_ENDED_SKIPPED'],
+        ['skipped', 'TEAM_ENDED_SKIPPED'],
+      ]);
+
+      const conflictCreate = vi.fn<CreateWorkerDeps['createWorker']>(async ({ label }) => {
+        if (label === 'worker_1') {
+          await new Promise(resolve => setTimeout(resolve, 30));
+          return created(1, 8);
+        }
+        if (label === 'worker_2') {
+          await new Promise(resolve => setTimeout(resolve, 10));
+          return { ok: false as const, errorCode: 'CONFLICT' as const, message: 'template changed' };
+        }
+        throw new Error(`unexpected host call for ${label}`);
+      });
+      const conflictCall = runWorkerCreationBatch(
+        { sessionId: 'lead-1', createWorker: conflictCreate, getWorkerBatchStore: store, batchConcurrency: 2 },
+        'lead-1',
+        Array.from({ length: 4 }, (_, index) => worker(index + 1)),
+        { batchId: 'saved-batch-2', isTeamCurrent: async () => true },
+      );
+      await vi.advanceTimersByTimeAsync(40);
+      const conflictResp = await conflictCall;
+      expect(conflictResp.isError).toBe(true);
+      expect(parse(conflictResp)).toMatchObject({
+        ok: false,
+        errorCode: 'CONFLICT',
+        data: {
+          attempted_count: 2,
+          success_count: 1,
+          failure_count: 1,
+          skipped_count: 2,
+          stopped_early: true,
+          stop_reason: 'CONFLICT',
+        },
+      });
+      expect(conflictCreate).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

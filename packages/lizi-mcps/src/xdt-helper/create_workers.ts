@@ -14,6 +14,7 @@ import {
   workerHandoffPayload,
   toHostAgentDeviceId,
   toWorkerLimitPayload,
+  type CreateWorkerControlResult,
   type CreateWorkerDeps,
   type CreateWorkerSpec,
   type InitialTaskState,
@@ -164,9 +165,60 @@ export function createWorkerBatchStore(currentOwner: () => object | null) {
   };
 }
 
+export const DEFAULT_BATCH_CONCURRENCY = 4;
+
 export interface WorkerBatchContext {
   getWorkerBatchStore?: ReturnType<typeof createWorkerBatchStore>;
   requiresActiveBatchTurn?: () => boolean;
+  batchConcurrency?: number;
+}
+
+function resolveBatchConcurrency(requested: number | undefined, count: number): number {
+  const raw = typeof requested === 'number' && Number.isFinite(requested)
+    ? Math.floor(requested)
+    : DEFAULT_BATCH_CONCURRENCY;
+  return Math.max(1, Math.min(raw, Math.max(1, count)));
+}
+
+function isBatchStopError(
+  errorCode: string,
+  hasTeamCheck: boolean,
+): errorCode is Exclude<BatchStopReason, 'TEAM_ENDED_SKIPPED'> {
+  return (
+    errorCode === 'WORKER_LIMIT_HARD_EXCEEDED'
+    || errorCode === 'HOST_NOT_READY'
+    || (hasTeamCheck && errorCode === 'CONFLICT')
+  );
+}
+
+function skipHintForStopReason(stopReason: BatchStopReason): string {
+  if (stopReason === 'TEAM_ENDED_SKIPPED') return '本批绑定的协同已结束或更换，未尝试创建。';
+  if (stopReason === 'WORKER_LIMIT_HARD_EXCEEDED') return '同批已达到 Worker hard limit，未再调用 host 创建。';
+  if (stopReason === 'CONFLICT') return '常用团队已更新，未再创建剩余成员。';
+  return `${BRAND_NAME} 主进程协同服务尚未就绪，未再调用 host 创建。`;
+}
+
+function pickLimitSnapshot(
+  limitByIndex: readonly (WorkerLimitSnapshot | undefined)[],
+  settledResults: readonly BatchWorkerResult[],
+  stopReason: BatchStopReason | undefined,
+): WorkerLimitSnapshot | undefined {
+  if (stopReason === 'WORKER_LIMIT_HARD_EXCEEDED') {
+    for (let index = 0; index < settledResults.length; index += 1) {
+      const entry = settledResults[index];
+      if (entry?.status === 'failed' && entry.error_code === 'WORKER_LIMIT_HARD_EXCEEDED' && limitByIndex[index]) {
+        return limitByIndex[index];
+      }
+    }
+  }
+  let chosen: WorkerLimitSnapshot | undefined;
+  for (const snapshot of limitByIndex) {
+    if (!snapshot) continue;
+    if (!chosen || snapshot.occupiedSlots >= chosen.occupiedSlots) {
+      chosen = snapshot;
+    }
+  }
+  return chosen;
 }
 
 export function readWorkerCreationBatches(store: BatchStore | undefined, lead: string) {
@@ -191,126 +243,184 @@ async function runBatch(
   deps: CreateWorkerDeps,
   leadSessionId: string,
   workers: SavedTeamBatchMember[],
-  results: BatchWorkerResult[],
+  results: Array<BatchWorkerResult | undefined>,
+  inFlight: Set<number>,
+  batchConcurrency: number | undefined,
   isTeamCurrent?: () => Promise<boolean>,
 ) {
-  let attemptedCount = 0;
-  let successCount = 0;
-  let unknownCount = 0;
-  let skippedCount = 0;
-  let limit: WorkerLimitSnapshot | undefined;
-  let stopReason: BatchStopReason | undefined;
+  const concurrency = resolveBatchConcurrency(batchConcurrency, workers.length);
+  const limitByIndex: Array<WorkerLimitSnapshot | undefined> = Array.from({ length: workers.length });
+  const activePromises = new Set<Promise<void>>();
+  let stopTrigger: { index: number; reason: BatchStopReason } | undefined;
+  let hasFatalError = false;
+  let fatalError: unknown;
 
-  const skipEndedTeam = (index: number) => {
-    stopReason = 'TEAM_ENDED_SKIPPED';
-    const remaining = workers.slice(index);
-    skippedCount = remaining.length;
-    for (const pending of remaining) {
-      results.push({ ...baseResult(pending), status: 'skipped', error_code: 'TEAM_ENDED_SKIPPED',
-        hint: '本批绑定的协同已结束或更换，未尝试创建。' });
+  const recordStop = (index: number, reason: BatchStopReason) => {
+    if (!stopTrigger || index < stopTrigger.index) {
+      stopTrigger = { index, reason };
     }
   };
 
-  for (let index = 0; index < workers.length; index += 1) {
-    if (isTeamCurrent && !await isTeamCurrent()) {
-      skipEndedTeam(index);
-      break;
+  const recordRejection = (error: unknown) => {
+    if (!hasFatalError) {
+      hasFatalError = true;
+      fatalError = error;
     }
-    const worker = workers[index]!;
-    attemptedCount += 1;
+  };
+
+  const startWorker = (index: number, worker: SavedTeamBatchMember) => {
     const modelGroupError = worker.templateError ?? validateCreateWorkerModelGroup(worker);
     if (modelGroupError) {
-      results.push({
+      results[index] = {
         ...baseResult(worker),
         status: 'failed',
         error_code: 'INVALID_PARAMS',
         hint: modelGroupError,
-      });
-      continue;
+      };
+      return;
     }
-    const result = await deps.createWorker({
-      leadSessionId,
-      role: worker.role,
-      ...(worker.bot_id !== undefined ? { botId: worker.bot_id } : {}),
-      agent: worker.agent,
-      model: worker.model,
-      providerId: worker.provider_id,
-      ...(worker.model_group !== undefined ? { modelGroup: worker.model_group } : {}),
-      effort: worker.effort,
-      fast: worker.fast,
-      label: worker.label,
-      ...(worker.working_dir !== undefined ? { workingDir: worker.working_dir } : {}),
-      ...(worker.images ? { initialTaskImages: worker.images } : {}),
-      ...(worker.new_worktree !== undefined ? { worktree: worker.new_worktree.source_branch === undefined ? {} : { sourceBranch: worker.new_worktree.source_branch } } : {}),
-      ...(worker.execution_device_id !== undefined ? { executionDeviceId: worker.execution_device_id } : {}),
-      ...toHostAgentDeviceId(worker.agent_device_id),
-      initialTask: worker.initial_task,
-      ...(worker.initial_task ? { retryRejectedInitialTask: true } : {}),
-      ...(worker.savedTeam ? { savedTeam: worker.savedTeam } : {}),
-    });
-    if (isTeamCurrent && !result.ok && result.errorCode === 'TEAM_ENDED_SKIPPED') {
-      attemptedCount -= 1;
-      skipEndedTeam(index);
-      break;
-    }
-    if (!result.ok && result.errorCode === 'DELIVERY_UNKNOWN') {
-      unknownCount += 1;
-      results.push({ ...baseResult(worker), status: 'unknown', initial_task_state: worker.initial_task ? 'unknown' : 'none',
-        error_code: result.errorCode, hint: result.message });
-      continue;
-    }
-    limit = result.limit ?? limit;
 
-    if (result.ok) {
-      successCount += 1;
-      results.push({
+    inFlight.add(index);
+    const handleResult = (result: CreateWorkerControlResult) => {
+      inFlight.delete(index);
+      if (isTeamCurrent && !result.ok && result.errorCode === 'TEAM_ENDED_SKIPPED') {
+        results[index] = {
+          ...baseResult(worker),
+          status: 'skipped',
+          error_code: 'TEAM_ENDED_SKIPPED',
+          hint: skipHintForStopReason('TEAM_ENDED_SKIPPED'),
+        };
+        recordStop(index, 'TEAM_ENDED_SKIPPED');
+        return;
+      }
+      if (!result.ok && result.errorCode === 'DELIVERY_UNKNOWN') {
+        results[index] = {
+          ...baseResult(worker),
+          status: 'unknown',
+          initial_task_state: worker.initial_task ? 'unknown' : 'none',
+          error_code: result.errorCode,
+          hint: result.message,
+        };
+        return;
+      }
+      if (result.limit) limitByIndex[index] = result.limit;
+
+      if (result.ok) {
+        results[index] = {
+          ...baseResult(worker),
+          ...workerCreationRoutePayload(result, worker.agent),
+          ...workerHandoffPayload(worker, result),
+          status: 'created',
+          worker_id: result.workerId,
+          worker_session_id: result.workerSessionId,
+          ...(result.workingDir !== undefined ? { working_dir: result.workingDir } : {}),
+          ...(result.worktree ? { worktree: result.worktree } : {}),
+          ...(result.dispatched !== undefined ? { dispatched: result.dispatched } : {}),
+          ...(result.dispatchOutcome ? { dispatch_outcome: result.dispatchOutcome } : {}),
+          ...(result.queuedMessageId ? { queued_message_id: result.queuedMessageId } : {}),
+          ...(result.softLimitExceeded ? { warning: 'WORKER_LIMIT_SOFT_EXCEEDED' as const } : {}),
+        };
+        return;
+      }
+
+      results[index] = {
         ...baseResult(worker),
-        ...workerCreationRoutePayload(result, worker.agent),
-        ...workerHandoffPayload(worker, result),
-        status: 'created',
-        worker_id: result.workerId,
-        worker_session_id: result.workerSessionId,
-        ...(result.workingDir !== undefined ? { working_dir: result.workingDir } : {}),
-        ...(result.worktree ? { worktree: result.worktree } : {}),
-        ...(result.dispatched !== undefined ? { dispatched: result.dispatched } : {}),
-        ...(result.dispatchOutcome ? { dispatch_outcome: result.dispatchOutcome } : {}),
-        ...(result.queuedMessageId ? { queued_message_id: result.queuedMessageId } : {}),
-        ...(result.softLimitExceeded ? { warning: 'WORKER_LIMIT_SOFT_EXCEEDED' as const } : {}),
-      });
-      continue;
-    }
-
-    results.push({
-      ...baseResult(worker),
-      status: 'failed',
-      error_code: result.errorCode,
-      hint: result.message,
-    });
-    if (
-      result.errorCode !== 'WORKER_LIMIT_HARD_EXCEEDED'
-      && result.errorCode !== 'HOST_NOT_READY'
-      && !(isTeamCurrent && result.errorCode === 'CONFLICT')
-    ) continue;
-
-    stopReason = result.errorCode;
-    const skipped = workers.slice(index + 1);
-    skippedCount = skipped.length;
-    for (const pending of skipped) {
-      results.push({
-        ...baseResult(pending),
-        status: 'skipped',
+        status: 'failed',
         error_code: result.errorCode,
-        hint: result.errorCode === 'WORKER_LIMIT_HARD_EXCEEDED'
-          ? '同批已达到 Worker hard limit，未再调用 host 创建。'
-          : result.errorCode === 'CONFLICT' ? '常用团队已更新，未再创建剩余成员。'
-          : `${BRAND_NAME} 主进程协同服务尚未就绪，未再调用 host 创建。`,
-      });
+        hint: result.message,
+      };
+      if (isBatchStopError(result.errorCode, Boolean(isTeamCurrent))) {
+        recordStop(index, result.errorCode);
+      }
+    };
+
+    let invocation: Promise<CreateWorkerControlResult>;
+    try {
+      invocation = Promise.resolve(deps.createWorker({
+        leadSessionId,
+        role: worker.role,
+        ...(worker.bot_id !== undefined ? { botId: worker.bot_id } : {}),
+        agent: worker.agent,
+        model: worker.model,
+        providerId: worker.provider_id,
+        ...(worker.model_group !== undefined ? { modelGroup: worker.model_group } : {}),
+        effort: worker.effort,
+        fast: worker.fast,
+        label: worker.label,
+        ...(worker.working_dir !== undefined ? { workingDir: worker.working_dir } : {}),
+        ...(worker.images ? { initialTaskImages: worker.images } : {}),
+        ...(worker.new_worktree !== undefined ? { worktree: worker.new_worktree.source_branch === undefined ? {} : { sourceBranch: worker.new_worktree.source_branch } } : {}),
+        ...(worker.execution_device_id !== undefined ? { executionDeviceId: worker.execution_device_id } : {}),
+        ...toHostAgentDeviceId(worker.agent_device_id),
+        initialTask: worker.initial_task,
+        ...(worker.initial_task ? { retryRejectedInitialTask: true } : {}),
+        ...(worker.savedTeam ? { savedTeam: worker.savedTeam } : {}),
+      }));
+    } catch (error) {
+      recordRejection(error);
+      return;
     }
-    break;
+
+    const tracked: Promise<void> = invocation.then(
+      (result) => {
+        activePromises.delete(tracked);
+        handleResult(result);
+      },
+      (error) => {
+        activePromises.delete(tracked);
+        recordRejection(error);
+      },
+    );
+    activePromises.add(tracked);
+  };
+
+  try {
+    for (let index = 0; index < workers.length; index += 1) {
+      while (activePromises.size >= concurrency) {
+        await Promise.race(activePromises);
+      }
+      if (hasFatalError || stopTrigger) break;
+      if (isTeamCurrent && !(await isTeamCurrent())) {
+        recordStop(index, 'TEAM_ENDED_SKIPPED');
+        break;
+      }
+      if (hasFatalError || stopTrigger) break;
+      startWorker(index, workers[index]!);
+      if (index + 1 < workers.length && activePromises.size < concurrency) {
+        await Promise.resolve();
+      }
+    }
+  } catch (error) {
+    recordRejection(error);
   }
 
-  const failureCount = attemptedCount - successCount - unknownCount;
+  if (activePromises.size > 0) {
+    await Promise.all(activePromises);
+  }
+  if (hasFatalError) throw fatalError;
+
+  const stopReason = stopTrigger?.reason;
+  if (stopReason) {
+    const skipHint = skipHintForStopReason(stopReason);
+    for (let index = 0; index < workers.length; index += 1) {
+      if (results[index]) continue;
+      results[index] = {
+        ...baseResult(workers[index]!),
+        status: 'skipped',
+        error_code: stopReason,
+        hint: skipHint,
+      };
+    }
+  }
+
+  const settledResults = results as BatchWorkerResult[];
+  const successCount = settledResults.filter((item) => item.status === 'created').length;
+  const failureCount = settledResults.filter((item) => item.status === 'failed').length;
+  const unknownCount = settledResults.filter((item) => item.status === 'unknown').length;
+  const skippedCount = settledResults.filter((item) => item.status === 'skipped').length;
+  const attemptedCount = successCount + failureCount + unknownCount;
   const notCreatedCount = failureCount + skippedCount;
+  const limit = pickLimitSnapshot(limitByIndex, settledResults, stopReason);
   const userReport = buildUserReport({
     requestCount: workers.length,
     successCount,
@@ -319,7 +429,7 @@ async function runBatch(
     skippedCount,
     stopReason,
     limit,
-    initialTaskStates: results.flatMap((item) => (item.status === 'created' ? [item.initial_task_state] : [])),
+    initialTaskStates: settledResults.flatMap((item) => (item.status === 'created' ? [item.initial_task_state] : [])),
   });
   const payload = {
     request_count: workers.length,
@@ -333,7 +443,7 @@ async function runBatch(
     ...(stopReason ? { stop_reason: stopReason } : {}),
     ...(limit ? { limit: toWorkerLimitPayload(limit) } : {}),
     user_report: userReport,
-    results,
+    results: settledResults,
     suggestions: stopReason === 'WORKER_LIMIT_HARD_EXCEEDED'
       ? hardLimitSuggestions()
       : stopReason === 'HOST_NOT_READY'
@@ -353,8 +463,9 @@ export async function runWorkerCreationBatch(
 
   const slowBatches = deps.getWorkerBatchStore?.();
   const holdCall = deps.requiresActiveBatchTurn?.();
-  const results: BatchWorkerResult[] = [];
-  const createdMembers = () => results.flatMap(result => result.status === 'created'
+  const results: Array<BatchWorkerResult | undefined> = Array.from({ length: workers.length });
+  const inFlight = new Set<number>();
+  const createdMembers = () => results.flatMap(result => result?.status === 'created'
     ? [createdWorkerRosterMember(result.worker_id, result.label, result.role)] : []);
   const batchId = template?.batchId ?? randomUUID();
   const teamReceipt = template?.teamReceipt;
@@ -363,11 +474,12 @@ export async function runWorkerCreationBatch(
     batch_id: batchId,
     status: interrupted ? 'interrupted' : 'in_progress',
     results: workers.map((worker, index) => {
-      if (results[index]) return results[index]!;
-      const current = index === results.length;
-      const status = interrupted ? (current ? 'unknown' : 'skipped') : (current ? 'creating' : 'pending');
+      const settledResult = results[index];
+      if (settledResult) return settledResult;
+      const active = inFlight.has(index);
+      const status = interrupted ? (active ? 'unknown' : 'skipped') : (active ? 'creating' : 'pending');
       let initialTask = 'none';
-      if (worker.initial_task) initialTask = interrupted ? (current ? 'unknown' : 'not_delivered') : 'pending';
+      if (worker.initial_task) initialTask = interrupted ? (active ? 'unknown' : 'not_delivered') : 'pending';
       return { ...baseResult(worker), status, initial_task_state: initialTask };
     }),
     user_report: interrupted
@@ -392,7 +504,7 @@ export async function runWorkerCreationBatch(
       if (!holdCall) resolve({ result: okPayload({ ...snapshot }), members: createdMembers() });
     }, 15_000);
   });
-  const completion = runBatch(deps, lead, workers, results, template?.isTeamCurrent).then(payload => {
+  const completion = runBatch(deps, lead, workers, results, inFlight, deps.batchConcurrency, template?.isTeamCurrent).then(payload => {
     const final = { ...teamReceipt, ...payload, batch_id: batchId, status: 'completed' };
     receipts?.set(batchId, final);
     const members = createdMembers();
