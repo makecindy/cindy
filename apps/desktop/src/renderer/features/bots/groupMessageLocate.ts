@@ -62,7 +62,6 @@ export function locateGroupMessage(
   const showOverlay = () => {
     if (!overlay) return;
     overlay.hidden = true;
-    // Restart the unified CSS fade-in/hold/fade-out pulse cleanly on repeated clicks of the same message.
     void overlay.offsetWidth;
     overlay.hidden = false;
   };

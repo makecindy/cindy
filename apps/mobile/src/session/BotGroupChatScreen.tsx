@@ -369,8 +369,10 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     setJumpTargetState(id);
     if (id) setJumpPass(pass => pass + 1);
   }, []);
-  const [highlight, setHighlight] = useState<{ id: string; mention: boolean } | null>(null);
+  const [highlight, setHighlight] = useState<{ id: string; mention: boolean; nonce: number } | null>(null);
+  const highlightNonceRef = useRef(0);
   const highlightId = highlight?.id ?? '';
+  const highlightNonce = highlight?.nonce ?? 0;
   const highlightIsMention = highlight?.mention ?? false;
   const locatingMention = useRef(false);
   const mentionPositionLocked = useRef(false);
@@ -885,7 +887,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       && readingModeRef.current === readingMode;
     const complete = () => {
       if (!active() || restoring !== null) return;
-      setHighlight({ id, mention: isMention });
+      setHighlight({ id, mention: isMention, nonce: ++highlightNonceRef.current });
       resumeMentionReading(intent);
     };
     if (isMention && node && list) {
@@ -1712,6 +1714,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       unreadBoundary,
       olderError,
       highlightId,
+      highlightNonce,
       retainMentionId: personalLocate.current === jumpTarget ? jumpTarget : highlightIsMention ? highlightId : undefined,
       onLocateMessage: locateMessage,
       onPendingAction: pendingAction,
@@ -2142,7 +2145,7 @@ function BotGroupTimelineCell({ id, itemKey, bottomSpacing = spacing.xl, childre
   }}>{children}</View></GroupCellOriginal.Provider>;
 }
 
-function GroupMessageLocateHighlight({ messageId, continued }: { messageId: string; continued: boolean }) {
+function GroupMessageLocateHighlight({ messageId, continued, nonce }: { messageId: string; continued: boolean; nonce: number }) {
   const styles = useThemedStyles(makeStyles);
   const { colors, mode } = useTheme();
   const reduceMotion = useReduceMotionEnabled();
@@ -2165,7 +2168,7 @@ function GroupMessageLocateHighlight({ messageId, continued }: { messageId: stri
       fadeIn.stop();
       fadeOut?.stop();
     };
-  }, [opacity, reduceMotion]);
+  }, [opacity, reduceMotion, nonce]);
   return (
     <Animated.View
       pointerEvents="none"
@@ -2182,8 +2185,8 @@ function GroupMessageLocateHighlight({ messageId, continued }: { messageId: stri
   );
 }
 
-function GroupMessageOriginal({ children, highlighted, continued = false, style, testID, messageId }: {
-  children: ReactNode; highlighted?: boolean; continued?: boolean; style?: import('react-native').StyleProp<import('react-native').ViewStyle>;
+function GroupMessageOriginal({ children, highlighted, highlightNonce = 0, continued = false, style, testID, messageId }: {
+  children: ReactNode; highlighted?: boolean; highlightNonce?: number; continued?: boolean; style?: import('react-native').StyleProp<import('react-native').ViewStyle>;
   testID?: string; messageId: string;
 }) {
   const register = useContext(GroupCellOriginal);
@@ -2191,7 +2194,7 @@ function GroupMessageOriginal({ children, highlighted, continued = false, style,
   const measure = useCallback(() => { if (ref.current) register?.(ref.current); }, [register]);
   useLayoutEffect(measure, [measure]);
   return <View ref={ref} collapsable={false} style={style} testID={testID ?? `botGroup.original.${messageId}`} onLayout={measure}>
-    {highlighted && <GroupMessageLocateHighlight messageId={messageId} continued={continued} />}
+    {highlighted && <GroupMessageLocateHighlight messageId={messageId} continued={continued} nonce={highlightNonce} />}
     {children}
   </View>;
 }
@@ -2260,7 +2263,7 @@ function BotGroupVirtualList({ data, extraData, renderItem, keyExtractor, bottom
 
 export const BotGroupTimeline = memo(function BotGroupTimeline({
   group, workRows = [], deviceId, online, identityFor, resolveMedia, resolveServerMedia, loadOlder, loadingOlder, continuing, planPending, onContinue, onPlanAction, onEditStep,
-  onMessageLayout, onOriginalLayout, onLocateMessage, highlightId, retainMentionId, onReply, onOpenThread, threadRootId, pending = EMPTY_PENDING, onPendingAction, onOpenDiagram, onChooseComputer, active = true,
+  onMessageLayout, onOriginalLayout, onLocateMessage, highlightId, highlightNonce = 0, retainMentionId, onReply, onOpenThread, threadRootId, pending = EMPTY_PENDING, onPendingAction, onOpenDiagram, onChooseComputer, active = true,
   onOpenTopic, onRevealShare, onShare, onDeleteMessage, onReact, onLoadReactors, sharedReplies, readBefore, unreadBoundary, earlierRead = false, olderError, onRetrySource, onShareImage, selectedImages, imageShareBusy, onMentionMember, onInspectFailures,
 }: {
   group: BotGroupRemoteChatData;
@@ -2283,6 +2286,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
   onOriginalLayout?: GroupOriginalLayout;
   onLocateMessage?: (id: string) => void;
   highlightId?: string;
+  highlightNonce?: number;
   retainMentionId?: string;
   onReply?: (message: BotGroupMessageView) => void;
   onMentionMember?: (botId: string) => void;
@@ -2443,7 +2447,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       now: timelineDay,
     },
   ), [displayMessages, firstNewId, threadRootId, timelineDay]);
-  const listExtraData = useMemo(() => ({ firstNewId, highlightId, expandedJoinedIds, timelineDay }), [firstNewId, highlightId, expandedJoinedIds, timelineDay]);
+  const listExtraData = useMemo(() => ({ firstNewId, highlightId, highlightNonce, expandedJoinedIds, timelineDay }), [firstNewId, highlightId, highlightNonce, expandedJoinedIds, timelineDay]);
   const threadBoundary = <View style={styles.threadBoundary} testID="botGroup.thread.separator">
     <View style={styles.threadMeta}>
       <Text style={styles.threadCaption}>{root?.replyCount !== undefined ? t('groupChat.thread.replyCount', { count: root.replyCount }) : t('groupChat.thread.replies')}</Text>
@@ -2581,6 +2585,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       const itemNode = (
         <BotGroupTimelineItem onChooseComputer={group.assistantComputers && !group.assistantDeviceId ? onChooseComputer : undefined} groupId={group.id} historyRevision={group.historyRevision}
           highlighted={message.id === highlightId}
+          highlightNonce={message.id === highlightId ? highlightNonce : 0}
           topicCardMode={topicCardMode}
           onOpenTopicCard={topicCardMode && !selectedImages && !queued && onOpenThread ? () => onOpenThread(message) : undefined}
           footer={messageFooter}
@@ -2753,7 +2758,7 @@ function MobileTopicCardBody({ children }: { children: ReactNode }) {
 }
 
 function BotGroupTimelineItem({
-  groupId, historyRevision, message, footer, shareThreadHeader, onLongPressMessage, highlighted = false, topic = false, isRoot = false, topicCardMode = false, onOpenTopicCard, onRetrySource, continued = false, inlineDate = false, repeatsOwnMinute, timelineDay, dateLabels, quoteDisplay, onLocateQuote, member, members, deviceId, online, identityFor, mentionLabels, mentionContext, resolveMedia, resolveServerMedia, canContinue, continuing, onContinue,
+  groupId, historyRevision, message, footer, shareThreadHeader, onLongPressMessage, highlighted = false, highlightNonce = 0, topic = false, isRoot = false, topicCardMode = false, onOpenTopicCard, onRetrySource, continued = false, inlineDate = false, repeatsOwnMinute, timelineDay, dateLabels, quoteDisplay, onLocateQuote, member, members, deviceId, online, identityFor, mentionLabels, mentionContext, resolveMedia, resolveServerMedia, canContinue, continuing, onContinue,
   plan, planMessages, runningSince, planActionable, planReassignable, planPending, onPlanAction, onEditStep, onPlanAutoContinue, onOpenDiagram, onChooseComputer, onMentionMember, assistantEnabled, interactive = true, active = true,
   joinedNames, joinedExpanded = false, onToggleJoinedExpanded,
 }: {
@@ -2762,6 +2767,7 @@ function BotGroupTimelineItem({
   groupId: string;
   historyRevision?: string;
   highlighted?: boolean;
+  highlightNonce?: number;
   onOpenDiagram?: (source: string) => void;
   onMentionMember?: (botId: string) => void;
   interactive?: boolean;
@@ -2916,7 +2922,7 @@ function BotGroupTimelineItem({
   if (!topicCard && (!message.threadShare || authoredShare) && message.kind === 'message' && message.authorKind === 'user' && message.isSelf !== false) {
     const bubble = !!messageTitle || !!quoteDisplay || !!shareThreadHeader || content.trim().length > 0 || attachments.length === 0;
     const compact = !messageTitle && !quoteDisplay && !shareThreadHeader && content.length <= COMPACT_BUBBLE_MAX_CHARS && !content.includes('\n');
-    return <GroupMessageOriginal highlighted={highlighted} style={styles.userRow} testID="botGroup.message.user" messageId={message.id}>
+    return <GroupMessageOriginal highlighted={highlighted} highlightNonce={highlightNonce} style={styles.userRow} testID="botGroup.message.user" messageId={message.id}>
       <View style={styles.userColumn}>
         {headerTime && (inlineDate || !repeatsOwnMinute) ? <Text numberOfLines={1} style={styles.messageTime} testID="botGroup.selfInlineTime">{headerTime}</Text> : null}
         <BotGroupPressableMessage
@@ -2962,7 +2968,7 @@ function BotGroupTimelineItem({
           }))}
           actionable={planActionable} reassignable={planReassignable} pending={planPending}
           onStart={() => onPlanAction('start')} onDismiss={() => onPlanAction('dismiss')} onEditStep={onEditStep} onAutoContinueChange={onPlanAutoContinue} /> : null;
-  if (message.kind === 'plan' && plan?.kind === 'talk') return <GroupMessageOriginal highlighted={highlighted} style={styles.botRow} testID="botGroup.message.plan" messageId={message.id}>
+  if (message.kind === 'plan' && plan?.kind === 'talk') return <GroupMessageOriginal highlighted={highlighted} highlightNonce={highlightNonce} style={styles.botRow} testID="botGroup.message.plan" messageId={message.id}>
     <View style={styles.avatarSpacer} />
     <View style={styles.botColumn}>
       {inlineDate && headerTime ? <Text numberOfLines={1} style={styles.messageTime}>{headerTime}</Text> : null}
@@ -2985,7 +2991,7 @@ function BotGroupTimelineItem({
   </BotGroupAuthorAvatar>;
   if (isPlanCard || message.maskAttribution) continued = false;
   if (isPlanCard) {
-    return <GroupMessageOriginal highlighted={highlighted} style={[styles.botRow, continued && styles.botRowContinued]} testID="botGroup.message.plan" messageId={message.id}>
+    return <GroupMessageOriginal highlighted={highlighted} highlightNonce={highlightNonce} style={[styles.botRow, continued && styles.botRowContinued]} testID="botGroup.message.plan" messageId={message.id}>
       {authorAvatar}
       <View style={styles.botColumn}>
         <View style={[styles.authorRow, topic && styles.topicAuthorRow]}>
@@ -3002,7 +3008,7 @@ function BotGroupTimelineItem({
   }
   if (topicCard) {
     const replyCount = message.replyCount ?? 0;
-    return <GroupMessageOriginal highlighted={highlighted} style={styles.topicCardRow} testID="botGroup.topicCard" messageId={message.id}>
+    return <GroupMessageOriginal highlighted={highlighted} highlightNonce={highlightNonce} style={styles.topicCardRow} testID="botGroup.topicCard" messageId={message.id}>
       {authorAvatar}
       <View style={styles.topicCardColumn}>
         <View style={styles.authorRow}>
@@ -3068,7 +3074,7 @@ function BotGroupTimelineItem({
     </GroupMessageOriginal>;
   }
   return <View style={[styles.botBlock, continued && styles.botRowContinued]} testID="botGroup.message.bot">
-    <GroupMessageOriginal highlighted={highlighted} continued={continued} style={styles.botRow} messageId={message.id}>
+    <GroupMessageOriginal highlighted={highlighted} highlightNonce={highlightNonce} continued={continued} style={styles.botRow} messageId={message.id}>
       {continued ? <View style={styles.avatarSpacer} /> : authorAvatar}
       <View style={styles.botColumn}>
         <BotGroupPressableMessage

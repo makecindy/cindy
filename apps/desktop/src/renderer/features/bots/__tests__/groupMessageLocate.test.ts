@@ -98,7 +98,6 @@ describe('personal mention nearest-edge location', () => {
     vi.useFakeTimers();
     const { scroller, row, overlay, write } = timeline(1200, 80);
     expect(locateGroupMessage(scroller, row, { align: 'center' })).toBe(true);
-    // Centered: target center (1240) aligns to viewport midpoint (scrollTop + 200) -> 1040.
     expect(scroller.scrollTop).toBe(1040);
     expect(write.mock.calls).toEqual([[1040]]);
     expect(overlay.hidden).toBe(false);
@@ -107,7 +106,6 @@ describe('personal mention nearest-edge location', () => {
     vi.advanceTimersByTime(2001);
     expect(overlay.hidden).toBe(true);
 
-    // Unmeasured container (jsdom default clientHeight=0) still shows unified overlay and honors reduced-motion scrollIntoView.
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)' }));
     const unmeasuredScroller = document.createElement('div');
     const unmeasuredRow = document.createElement('div');

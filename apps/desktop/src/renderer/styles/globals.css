@@ -3843,9 +3843,6 @@ html[data-gpu-fallback='true']:is([data-theme='cindy-light'], [data-theme='cindy
   background: var(--sidebar-bg, var(--surface));
 }
 
-/* Unified transient locate-highlight surface for jumped-to chat messages
-   (group @ mentions, thread replies, quotes, shares, failure alerts, search/nav).
-   Soft semantic accent wash; borderless and shadow-free. */
 :root {
   --chat-locate-highlight-bg: color-mix(in srgb, var(--bot-unread-bg) 11%, transparent);
 }
