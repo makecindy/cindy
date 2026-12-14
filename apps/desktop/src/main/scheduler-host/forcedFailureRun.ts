@@ -6,9 +6,17 @@ export function buildForcedFailureRun(input: {
   errorMsg: string;
   run: ScheduleRun | undefined;
   now: number;
+  autoPaused?: boolean;
 }): ScheduleRun {
   const { scheduleId, runId, errorMsg, run, now } = input;
-  if (run !== undefined && run.status !== 'running') return run;
+  if (run !== undefined && run.status !== 'running') {
+    if (!input.autoPaused) return run;
+    return {
+      ...run,
+      id: `${run.id}:auto-paused`,
+      resultText: [run.resultText?.trim(), errorMsg].filter(Boolean).join('\n\n'),
+    };
+  }
   return {
     ...(run ?? { id: runId, scheduleId, firedAt: now }),
     status: 'failed',
@@ -59,6 +67,7 @@ export async function deliverForcedFailureNotification(input: {
   errorMsg: string;
   run: ScheduleRun | undefined;
   now: number;
+  autoPaused?: boolean;
   notifier: Notifier;
   touchUserSendInDb?: (sessionId: string, atMs?: number) => Promise<void>;
   logger?: Logger;
@@ -69,6 +78,7 @@ export async function deliverForcedFailureNotification(input: {
     errorMsg: input.errorMsg,
     run: input.run,
     now: input.now,
+    ...(input.autoPaused ? { autoPaused: true } : {}),
   });
   return deliverScheduleRunNotification({
     schedule: input.schedule,

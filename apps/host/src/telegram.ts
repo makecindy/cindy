@@ -134,28 +134,26 @@ export function createHostTelegram(ports: HostTelegramPorts) {
       assertCurrent();
       if (input.action === 'list') return projectConfig(transport.getConfigState(), scope?.nativeClient);
       return mutate(async () => {
-        scope?.assertWritable();
+        const check = () => { assertCurrent(); scope?.assertWritable(); };
+        check();
         switch (input.action) {
           case 'connect':
             if (typeof input.token !== 'string' || !/^\d{1,20}:[A-Za-z0-9_-]{1,256}$/.test(input.token) ||
               typeof input.ownerUserId !== 'string' || !/^\d{1,20}$/.test(input.ownerUserId)) {
               throwIpcError('INVALID_PARAMS', 'Invalid Telegram credentials');
             }
-            const config = await transport.setConfig({ token: input.token, ownerUserId: input.ownerUserId }, () => {
-              assertCurrent();
-              scope?.assertWritable();
-            });
+            const config = await transport.setConfig({ token: input.token, ownerUserId: input.ownerUserId }, check);
             return projectConfig(config, scope?.nativeClient);
           case 'remove':
-            await transport.disconnect();
-            assertCurrent();
+            await transport.disconnect(check);
+            check();
             ports.onDisconnect?.();
             break;
           case 'online':
-            await transport.goOnline();
+            await transport.goOnline(check);
             break;
           case 'offline':
-            await transport.goOffline();
+            await transport.goOffline(undefined, check);
             break;
           default:
             throwIpcError('INVALID_PARAMS', 'Unknown Telegram operation');

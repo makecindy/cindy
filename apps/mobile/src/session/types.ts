@@ -102,6 +102,7 @@ export interface RemoteSession {
   snoozedAt?: string | null;
   archivedAt?: string | null;
   inboxHandledAt?: string | null;
+  imInboxBound?: boolean;
   userSendAt: string | null;
   lastActivityAt?: string | null;
   createdAt: string;
@@ -288,6 +289,8 @@ export interface InputProjection {
   queueAbortPending: boolean;
   error: string | null;
   errorReason?: string | null;
+  errorInstanceId?: string | null;
+  errorPersistId?: string | null;
   reconnectHandoff?: 'disabled' | 'exhausted';
   toolLoop?: MobileToolLoopErrorDetails | null;
   outputLimit?: OutputLimitDetails | null;
@@ -295,6 +298,8 @@ export interface InputProjection {
   errorRetryText: string | null;
   errorCanContinue?: boolean;
   tailRecovery?: AgentInputTailRecovery | null;
+  inputDeliveryVersion?: 1;
+  accepted?: boolean;
   autoResumePending?: Record<string, unknown> | null;
   continuationTurnClientId?: string | null;
   continuationInFlightProjectionCapability?: ContinuationInFlightProjectionCapability;

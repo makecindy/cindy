@@ -8,6 +8,7 @@ import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
 const HISTORY_PERSIST_DEBOUNCE_MS = 1_200;
 export const HISTORY_PERSIST_MAX_WAIT_MS = 15_000;
+const MOBILE_MAX_COLLAPSED_DETAIL_CHARS = 4 * 1024 * 1024;
 
 type Reader = Pick<MobileMakerTransport, 'readHistoryView' | 'readWorkDetails' | 'setHistoryExpanded'>;
 type Entry = { deviceId: string; sessionId: string; reader: Reader;
@@ -64,6 +65,7 @@ export function getRemoteHistoryView(deviceId: string, sessionId: string, reader
     view: new HistoryViewController<RemoteMessage>({
       refreshOnResume: false,
       maxGapPages: HISTORY_VIEW_GAP_MAX_PAGES,
+      maxCollapsedDetailChars: MOBILE_MAX_COLLAPSED_DETAIL_CHARS,
       publishLatestBeforeGap: true,
       fallbackOnGapError: true,
       page: (before) => entry.reader.readHistoryView(sessionId, before),
@@ -176,7 +178,7 @@ export function mountRemoteHistoryView(
 }
 
 export function resetRemoteHistoryViews(deviceId: string | undefined, sessionId: string): void {
-  clearMessageReadingPositions(deviceId, sessionId);
+  clearMessageReadingPositions(deviceId, sessionId, { keepObservers: true });
   for (const entry of views.values()) {
     if (entry.sessionId === sessionId && (deviceId === undefined || entry.deviceId === deviceId)) entry.view.reset();
   }

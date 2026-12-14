@@ -1,3 +1,8 @@
+import { readAtResourceRootGrants } from '../projectDirectoryStore.js';
+import { captureTemplateAuthority, captureTemplateDocument, templateSender } from './scheduleTemplateCreateCore.js';
+import { listRegisteredProjectPaths } from '../localDb/ipc/recentWorkdirsCore.js';
+import { getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { createSchedulePreRunCommands } from './schedulePreRunCommandsCore.js';
 import path from 'node:path';
 import { isIpcError } from '../../shared/ipc-errors.js';
@@ -14,11 +19,9 @@ import type {
 } from '@cindy/maker-scheduler';
 import {
   BUILTIN_TEMPLATES,
-  applyTemplateParams,
-  stabilizePreRunHookForCreate,
 } from '@cindy/maker-scheduler';
 
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { activeOwnerScopeKey, peekCommittedAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
 import type { DrizzleScheduleStorage } from '../scheduler-host/storage.desktop.js';
 import {
@@ -43,7 +46,7 @@ import {
   tapWindowBroadcast,
   type DataOwnerBroadcastScope,
 } from '../device-link/broadcast-tap.js';
-import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
+import { isDeviceLinkInvoke, getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { getScheduleWebhookHost, scheduleWebhookReceiver } from '../scheduler-host/webhook/runtime.js';
 import { createWebhookManagementCore } from './webhookManagementCore.js';
 import { isTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
@@ -51,7 +54,7 @@ import { getAgentIslandService } from '../agent-island/service.js';
 import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { MAKER_INVOKE, MAKER_PUSH } from './channels.js';
-import { createSchedule, createScheduleGroupDeliveryWindowOperations, createScheduleOperations, normalizeNullableIntervalMs, pauseSchedule, rewrapSchedulerError, subscribeSchedulerEvents } from './scheduleOperationsCore.js';
+import { createFromScheduleTemplate, createSchedule, createScheduleGroupDeliveryWindowOperations, createScheduleOperations, pauseSchedule, rewrapSchedulerError, subscribeSchedulerEvents } from './scheduleOperationsCore.js';
 import { captureScheduledOwnerGuard } from './scheduledSessionBootstrap.js';
 export {
   normalizeLegacyDeviceLinkIntervalClear,
@@ -256,43 +259,6 @@ function listAllTemplates(): ScheduleTemplate[] {
   return [...BUILTIN_TEMPLATES, ...projectTemplates];
 }
 
-function findTemplate(id: string): ScheduleTemplate | null {
-  return listAllTemplates().find((template) => template.id === id) ?? null;
-}
-
-function buildCreateScheduleInput(
-  template: ScheduleTemplate,
-  prompt: string,
-  overrides: Partial<CreateScheduleInput>,
-): CreateScheduleInput {
-  return {
-    name: requireString(overrides.name ?? template.name, 'name'),
-    prompt: overrides.prompt ?? prompt,
-    kind: overrides.kind ?? 'cron',
-    cronExpr: requireString(overrides.cronExpr ?? template.cronExpr, 'cronExpr'),
-    timezone: requireString(overrides.timezone ?? template.timezone, 'timezone'),
-    recurring: overrides.recurring ?? template.recurring ?? true,
-    manual: overrides.manual,
-    intervalMs: overrides.intervalMs,
-    agentKind: overrides.agentKind ?? template.agentKind ?? 'claude-code',
-    agentDeviceId: overrides.agentDeviceId,
-    modelAgentKind: overrides.modelAgentKind,
-    modelAgentDeviceId: overrides.modelAgentDeviceId,
-    model: overrides.model ?? template.model,
-    providerId: overrides.providerId ?? template.providerId,
-    effort: overrides.effort ?? template.effort,
-    fastMode: overrides.fastMode ?? template.fastMode,
-    workingDir: overrides.workingDir,
-    useWorktree: overrides.useWorktree ?? template.useWorktree ?? false,
-    targetSessionId: overrides.targetSessionId,
-    persistentSession: overrides.persistentSession ?? template.persistentSession,
-    silentWhenIdle: overrides.silentWhenIdle ?? template.silentWhenIdle,
-    preRunHook: overrides.preRunHook,
-    notify: overrides.notify ?? template.notify ?? { desktop: true, feishu: false },
-    expireAt: overrides.expireAt,
-  };
-}
-
 export function registerScheduleHandlers(
   getMaker?: () => Maker | null,
   getGroupService: GroupServiceGetter = () => null,
@@ -415,33 +381,17 @@ export function registerScheduleHandlers(
     return withScheduler(async () => listAllTemplates());
   });
 
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_CREATE_FROM_TEMPLATE, async (_e, payload: unknown) => {
-    const body = requireObject(payload, 'payload');
-    const templateId = requireString(body.templateId, 'templateId');
-    const paramValues =
-      body.paramValues && typeof body.paramValues === 'object'
-        ? (body.paramValues as Record<string, string>)
-        : {};
-    const overrides =
-      body.overrides && typeof body.overrides === 'object'
-        ? normalizeNullableIntervalMs(
-            body.overrides as Partial<CreateScheduleInput> & { intervalMs?: number | null },
-          )
-        : {};
-    return withScheduler(async ({ scheduler }) => {
-      const template = findTemplate(templateId);
-      if (!template) throwIpcError('NOT_FOUND', `template ${templateId} not found`);
-      const prompt = applyTemplateParams(
-        template.prompt ?? '',
-        paramValues,
-        template.parameters,
-      );
-      const normalized = await stabilizePreRunHookForCreate(
-        buildCreateScheduleInput(template, prompt, overrides),
-        hookPathDeps,
-      );
-      return scheduler.create(normalized);
-    });
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_CREATE_FROM_TEMPLATE, (event, raw: unknown) => {
+    const frame = event?.senderFrame;
+    const origin = getDeviceLinkInvokeContext();
+    const remote = isDeviceLinkInvoke();
+    const sender = templateSender(remote, origin?.sharedTask ? undefined : origin?.controllerDeviceId,
+      remote ? () => false : captureTemplateDocument(event?.sender, () => !!frame && event.senderFrame === frame && isTrustedAppRendererEvent(event)));
+    const authority = captureTemplateAuthority(sender, peekCommittedAppSession, getCurrentDbClientSnapshot, isAppSessionBoundaryPending);
+    return createFromScheduleTemplate(raw, authority, {
+      projects: listRegisteredProjectPaths, session: getSessionRowSnapshotStrict,
+      projectIdentity: dir => readAtResourceRootGrants([dir]).find(grant => !grant.attachmentScope)?.root,
+    }, withScheduler);
   });
 
   const webhooks = createWebhookManagementCore({ withScheduler, getScheduleWebhookHost, scheduleWebhookReceiver, isDeviceLinkInvoke });

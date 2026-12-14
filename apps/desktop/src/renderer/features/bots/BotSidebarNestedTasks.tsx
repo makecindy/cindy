@@ -21,7 +21,11 @@ import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore'
 import { openBotGlanceTab } from '@/features/right-sidebar/lib/openBotGlanceTab';
 import { useRightSidebarHost } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
-import { clearSessionAttention, clearSystemSessionAttention } from '@/lib/sessionAttentionStore';
+import {
+  clearSessionAttention,
+  clearSystemSessionAttention,
+  releaseManualUnreadHold,
+} from '@/lib/sessionAttentionStore';
 import {
   isSidebarNewWindowActivation,
   openTargetInNewWindow,
@@ -29,7 +33,7 @@ import {
 } from '@/lib/sidebarNewWindowActivation';
 import { cn } from '@/lib/utils';
 import { BotAvatar } from './BotAvatar';
-import { formatBotListTimestamp } from './botListDisplay';
+import { BotRelativeTimestamp } from './BotRelativeTimestamp';
 import type { BotChatIdentity } from './BotSessionContentHeader';
 import { BotTaskStatusIcon } from './BotTaskStatusIcon';
 import { TeammateSessionMenu } from './TeammateSessionMenu';
@@ -99,7 +103,7 @@ function NestedTaskRow({
 }: {
   item: BotWorkspaceTaskItem;
   isActive: boolean;
-  now: number;
+  now?: number;
   rowTestId: string;
   buttonPaddingClass: string;
   leading?: ReactNode;
@@ -112,7 +116,6 @@ function NestedTaskRow({
   const task = item.session;
   const isDone = item.bucket === 'archived';
   const title = task.title?.trim() || t('bots.collab.backgroundTask');
-  const age = formatBotListTimestamp(item.activityAt, now, t);
 
   return (
     <div
@@ -177,11 +180,11 @@ function NestedTaskRow({
           {title}
         </span>
         <span className="flex shrink-0 items-center gap-1">
-          {age ? (
-            <span className="text-11 tabular-nums text-[var(--sidebar-list-muted)] group-hover/nested:hidden group-focus-within/nested:hidden">
-              {age}
-            </span>
-          ) : null}
+          <BotRelativeTimestamp
+            timestampAt={item.activityAt}
+            now={now}
+            className="text-11 tabular-nums text-[var(--sidebar-list-muted)] group-hover/nested:hidden group-focus-within/nested:hidden"
+          />
         </span>
       </button>
 
@@ -244,8 +247,10 @@ function NestedTaskContextMenu({
   };
 
   const handleMarkRead = () => {
-    if (!clearSessionAttention(session.id, { intent: 'passive' }) && session.deviceLinkDeviceId) {
-      clearSystemSessionAttention(session.id);
+    const deviceId = session.deviceLinkDeviceId ?? undefined;
+    releaseManualUnreadHold(session.id, deviceId);
+    if (!clearSessionAttention(session.id, { intent: 'passive', deviceId }) && deviceId) {
+      clearSystemSessionAttention(session.id, 'passive', deviceId);
     }
   };
 
@@ -329,7 +334,7 @@ export interface BotSidebarNestedTasksProps {
   summary: BotWorkspaceTasksSummary;
   expanded: boolean;
   activeTaskId: string | null;
-  now: number;
+  now?: number;
   onTaskAction?: BotNestedTaskAction;
   onCompleteTask?: CompletePartnerTask;
 }
@@ -493,7 +498,7 @@ export function BotIconStripActiveTasks({
   entries: readonly IconStripPartnerTaskEntry[];
   expanded: boolean;
   activeTaskId: string | null;
-  now: number;
+  now?: number;
   onToggleExpand: () => void;
   onTaskAction?: BotNestedTaskAction;
   onCompleteTask?: CompletePartnerTask;

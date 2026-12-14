@@ -85,7 +85,7 @@ vi.mock('../GhostPagePanelHost', () => ({
   ),
 }));
 
-vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth, useOptionalDataOwnerGeneration: () => 0 }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth, useOptionalAuthUser: () => null, useOptionalDataOwnerGeneration: () => 0 }));
 vi.mock('@/cindy-brain/installFlow', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/cindy-brain/installFlow')>()),
   pickAndUpdateGhost,
@@ -2999,6 +2999,67 @@ it.each([[120, 50], [-50, 0]])('keeps the source switch viewport appropriate at 
   root.scrollTop = 50;
   fireEvent.click(option);
   expect(root.scrollTop).toBe(expected);
+});
+
+it('opens the exact installed plugin’s reviews directly without fetching reviews for the list or hijacking Manage', async () => {
+  auth.mode = 'cloud';
+  auth.isAuthenticated = true;
+  const { snapshots, snapshot } = setupInstalledHistory();
+  const summary = { average: 4, count: 1, distribution: { '1': 0, '2': 0, '3': 0, '4': 1, '5': 0 } };
+  snapshots.mockResolvedValue(snapshot({ ...installedWithHistory, ratingStatistics: summary }));
+  const reviewTarget = vi.fn().mockResolvedValue({ ownerKey: 'navigation-owner', pluginId: detail.pluginId,
+    installedVersion: detail.version, serverRoot: 'https://plugins.invalid', canReadOwnReview: true });
+  const myReview = vi.fn().mockResolvedValue({ review: null });
+  const reviews = vi.fn().mockResolvedValue({ summary, items: [], nextCursor: null });
+  Object.assign(window.electronAPI.pluginMarket, { reviewTarget, myReview, reviews });
+  render(page('/plugins'));
+  const shortcut = await screen.findByRole('button', { name: 'settings.ghosts.reviews.reviewPlugin' });
+  expect(reviewTarget).not.toHaveBeenCalled();
+  expect(reviews).not.toHaveBeenCalled();
+  expect(myReview).not.toHaveBeenCalled();
+  fireEvent.click(shortcut);
+  const reviewPanel = await screen.findByRole('tabpanel', { name: 'settings.ghosts.reviews.tab' });
+  await within(reviewPanel).findByRole('radiogroup');
+  expect(reviewTarget).toHaveBeenCalledExactlyOnceWith({ pluginId: detail.pluginId });
+  expect(myReview).toHaveBeenCalledOnce();
+  expect(reviews).toHaveBeenCalledOnce();
+  const details = screen.getByRole('tab', { name: 'settings.ghosts.market.details' });
+  fireEvent.keyDown(screen.getByRole('tab', { name: 'settings.ghosts.reviews.tab' }), { key: 'ArrowLeft' });
+  await screen.findByRole('tabpanel', { name: 'settings.ghosts.market.details' });
+  expect(document.activeElement).toBe(details);
+  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.reviews.score' }));
+  await screen.findByRole('tabpanel', { name: 'settings.ghosts.reviews.tab' });
+  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.detail.backToList' }));
+  fireEvent.click(await screen.findByRole('button', { name: detail.name }));
+  await screen.findByRole('tabpanel', { name: 'settings.ghosts.market.details' });
+});
+
+it('returns to the installed list on Back from its review shortcut', async () => {
+  auth.mode = 'cloud';
+  auth.isAuthenticated = true;
+  setupInstalledHistory();
+  window.history.replaceState({ idx: 0, key: 'origin' }, '', '/#/origin');
+  window.history.pushState({ idx: 1, key: 'plugins' }, '', '/#/plugins');
+  const router = createHashRouter([
+    { path: '/origin', element: <div>Origin page</div> },
+    { path: '/plugins', element: <GhostPluginPage /> },
+  ]);
+  render(<RouterProvider router={router} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'settings.ghosts.reviews.reviewPlugin' }));
+  await screen.findByRole('tabpanel', { name: 'settings.ghosts.reviews.tab' });
+  await act(async () => { await router.navigate(-1); });
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: detail.name })));
+  expect(router.state.location.state?.pluginReview).toBeUndefined();
+  await act(async () => { await router.navigate(-1); });
+  expect(await screen.findByText('Origin page')).toBeTruthy();
+  router.dispose();
+});
+
+it('keeps account-free installed rows free of the write shortcut', async () => {
+  setupInstalledHistory();
+  render(page('/plugins'));
+  await screen.findByRole('button', { name: detail.name });
+  expect(screen.queryByRole('button', { name: 'settings.ghosts.reviews.reviewPlugin' })).toBeNull();
 });
 
 it.each(['market', 'installed'] as const)('returns from %s detail before leaving on history back', async kind => {

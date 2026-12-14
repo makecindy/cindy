@@ -746,6 +746,58 @@ describe('createContextOverflowRollover', () => {
     expect(deps.setPendingHandoff).not.toHaveBeenCalled();
   });
 
+  it('clears an unused bootstrapped native session during retain-route recovery and prepareUnhealthySession without writing a rebuild card', async () => {
+    const deps = makeDeps([], 'codex');
+    const clearNativeSession = vi.fn(async () => undefined);
+    deps.getSessionRow.mockResolvedValue({
+      ...await deps.getSessionRow(),
+      sdkSessionId: 'bootstrapped-thread',
+      contextTokens: 0,
+      clearedAt: null,
+    });
+    const rollover = createContextOverflowRollover({
+      ...deps,
+      clearNativeSession,
+      needsNativeSessionHandoff: async () => true,
+    });
+
+    await rollover.prepareNativeSessionRecovery('s1', 'retain-route', vi.fn());
+    expect(deps.closeSession).toHaveBeenCalledWith('s1');
+    expect(clearNativeSession).toHaveBeenCalledWith('s1', null, 'bootstrapped-thread', expect.any(AbortSignal));
+    expect(deps.onRebuilt).toHaveBeenCalledWith('s1');
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+
+    deps.closeSession.mockClear();
+    clearNativeSession.mockClear();
+    deps.onRebuilt.mockClear();
+    expect(await rollover.prepareUnhealthySession('s1')).toBe(true);
+    expect(deps.closeSession).toHaveBeenCalledWith('s1');
+    expect(clearNativeSession).toHaveBeenCalledWith('s1', null, 'bootstrapped-thread', expect.any(AbortSignal));
+    expect(deps.onRebuilt).toHaveBeenCalledWith('s1');
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
+  it('skips onRebuilt when retain-route unused native session clear is aborted mid-flight', async () => {
+    const deps = makeDeps([], 'codex');
+    deps.getSessionRow.mockResolvedValue({
+      ...await deps.getSessionRow(),
+      sdkSessionId: 'bootstrapped-thread',
+      contextTokens: 0,
+      clearedAt: null,
+    });
+    let recovery!: ReturnType<typeof createContextOverflowRollover>;
+    const clearNativeSession = vi.fn(async () => {
+      recovery.cancelRecovery('s1');
+    });
+    recovery = createContextOverflowRollover({ ...deps, clearNativeSession });
+    await expect(recovery.prepareNativeSessionRecovery('s1', 'retain-route', vi.fn())).rejects.toThrow();
+    expect(clearNativeSession).toHaveBeenCalledOnce();
+    expect(deps.onRebuilt).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+  });
+
   it('does not rebuild a cold session with cleared sdkSessionId even when history exists', async () => {
     const deps = makeDeps([
       msg('user', 'Keep working on the PR', 'u1'),
@@ -1259,7 +1311,7 @@ describe('createContextOverflowRollover', () => {
     );
   });
 
-  it('keeps a persisted and live zero as authoritative empty usage', async () => {
+  it('requires a non-smaller window when neither persisted nor live usage measures retained history', async () => {
     const deps = makeDeps([msg('user', '继续', 'u1')]);
     deps.getSessionRow.mockResolvedValue({
       ...(await deps.getSessionRow()),
@@ -1274,6 +1326,9 @@ describe('createContextOverflowRollover', () => {
 
     await expect(
       rollover.prepareModelWindowSwitch('s1', { contextWindow: 272_000 }),
+    ).resolves.toBe('unknown-context');
+    await expect(
+      rollover.prepareModelWindowSwitch('s1', { contextWindow: 500_000 }),
     ).resolves.toBe('not-needed');
     expect(deps.closeSession).not.toHaveBeenCalled();
     expect(deps.commitRebuild).not.toHaveBeenCalled();
@@ -2620,6 +2675,42 @@ describe('createContextOverflowRollover', () => {
       expect.objectContaining({ sourceUserClientId: 'u1' }), expect.any(AbortSignal));
     expect(deps.replayUserMessage).toHaveBeenCalledWith('s1', CODEX_HISTORY_CONTINUE_MESSAGE, undefined,
       expect.objectContaining({ sourceUserClientId: 'u1' }));
+  });
+
+  it('recovers the current input when the replay window only contains an older refusal anchor', async () => {
+    const source = [
+      { ...msg('user', 'Earlier refused request', 'old', 1), rowid: 1 },
+      { ...msg('agent_switch', { refusedTurnClientId: 'old' }, 'switch', 1), rowid: 2 },
+      { ...msg('tool_result', 'Current request progress', 'result', 1), rowid: 4 },
+    ];
+    const deps = makeDeps(source, 'codex');
+    deps.findLatestUser.mockResolvedValue({
+      ...msg('user', 'Current request', 'current', 1), rowid: 3,
+      agentMeta: { agentFacingWireContent: 'Use $current-tool to finish' },
+    });
+    const rollover = createContextOverflowRollover(deps);
+    rollover.claim('s1');
+    await expect(rollover.tryRecover('s1', { reason: CODEX_HISTORY_OVERSIZED_REASON })).resolves.toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1', expect.stringContaining('Current request'),
+      expect.objectContaining({ sourceUserClientId: 'current' }), expect.any(AbortSignal));
+    expect(deps.replayUserMessage).toHaveBeenCalledWith('s1', CODEX_HISTORY_CONTINUE_MESSAGE, undefined,
+      expect.objectContaining({ sourceUserClientId: 'current', sourceUserContent: 'Current request',
+        sourceCapabilitySelectionText: 'Use $current-tool to finish' }));
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1', expect.stringContaining('Current request progress'),
+      expect.any(Object), expect.any(AbortSignal));
+  });
+
+  it('recovers a no-output overflow after an ordinary relocation switch', async () => {
+    const deps = makeDeps([
+      msg('user', 'Continue the original request', 'u1'),
+      msg('agent_switch', { fromAgentKind: 'cc', toAgentKind: 'pi' }, 'switch'),
+      msg('error', { reason: CONTEXT_OVERFLOW_REASON }, 'error'),
+    ]);
+    const rollover = createContextOverflowRollover(deps);
+    rollover.claim('s1');
+    await expect(rollover.tryRecover('s1', { reason: CONTEXT_OVERFLOW_REASON })).resolves.toBe(true);
+    expect(deps.replayUserMessage).toHaveBeenCalledWith('s1', 'Continue the original request',
+      undefined, { signal: expect.any(AbortSignal) });
   });
 
   it.each(['claimed', 'plan', 'close', 'commit', 'dispatch'] as const)(

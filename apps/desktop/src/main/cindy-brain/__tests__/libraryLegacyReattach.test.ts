@@ -74,7 +74,7 @@ function plantDefaultPair(): void {
 function simulateDirectoryInodes(inode: (dir: string) => bigint | undefined, dev?: bigint): void {
   const lstat = fs.promises.lstat.bind(fs.promises);
   vi.spyOn(fs.promises, 'lstat').mockImplementation(async (...args) => {
-    const stat = await lstat(...args);
+    const stat = await lstat(args[0], { bigint: true });
     const ino = inode(String(args[0]));
     if (ino === undefined) return stat;
     return new Proxy(stat, {
@@ -197,8 +197,8 @@ describe('legacy library reattach', () => {
       const { precise, ...envelope } = written;
       const legacy = {
         ...envelope,
-        newLibrary: { dev: Number(precise.newLibrary!.dev), ino: Number(precise.newLibrary!.ino) },
-        newStaging: { dev: Number(precise.newStaging!.dev), ino: Number(precise.newStaging!.ino) },
+        newLibrary: { dev: Number(precise.newLibrary!.dev), ino: Number.parseInt(precise.newLibrary!.ino, 10) },
+        newStaging: { dev: Number(precise.newStaging!.dev), ino: Number.parseInt(precise.newStaging!.ino, 10) },
       };
       const raw = JSON.stringify(legacy);
       fs.writeFileSync(file, raw);
@@ -218,13 +218,19 @@ describe('legacy library reattach', () => {
     },
   );
 
-  it.each([4, 5])('keeps the v1 rollback envelope usable after stopping at check %i', async (stopAt) => {
+  it.each(['before', 'after'] as const)('keeps the v1 rollback envelope usable %s the first library move', async phase => {
     plantDefaultPair();
-    let checks = 0;
+    const rename = fs.promises.rename.bind(fs.promises);
+    const firstMove = path.join(root, 'libraries', TO);
+    const fault = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (from !== firstMove) return rename(from, to);
+      if (phase === 'after') await rename(from, to);
+      throw new Error('stopped');
+    });
     await expect(startLegacyLibraryReattach(
-      { fromId: FROM, toId: TO, oldLocation: 'default', now: 7 },
-      deps({ assertCurrent: () => { if (++checks === stopAt) throw new Error('stopped'); } }),
+      { fromId: FROM, toId: TO, oldLocation: 'default', now: 7 }, deps(),
     )).rejects.toThrow('stopped');
+    fault.mockRestore();
     const file = path.join(root, 'library-reattach.json');
     const raw = fs.readFileSync(file, 'utf8');
     const journal = await readLegacyLibraryReattachJournal(file);
@@ -235,7 +241,7 @@ describe('legacy library reattach', () => {
       trashName: journal!.trashName, newLibrary: null, newStaging: null,
     };
     await expect(finishLegacyLibraryReattach(legacy, deps())).rejects.toThrow('destination already exists');
-    expect(fs.readFileSync(path.join(root, 'libraries', stopAt === 4 ? FROM : TO, 'marker.txt'), 'utf8')).toBe('old');
+    expect(fs.readFileSync(path.join(root, 'libraries', phase === 'before' ? FROM : TO, 'marker.txt'), 'utf8')).toBe('old');
     expect(fs.readFileSync(path.join(root, 'library-staging', FROM, 'marker.txt'), 'utf8')).toBe('old-staging');
     expect(fs.readFileSync(path.join(root, 'library-staging', TO, 'marker.txt'), 'utf8')).toBe('new-staging');
     expect(fs.existsSync(path.join(root, 'libraries-trash', `${TO}-7-replaced-staging`))).toBe(false);
@@ -364,12 +370,12 @@ describe('legacy library reattach', () => {
   it('treats an existing trash target as done, even with rounded v1 identities', async () => {
     plantDefaultPair();
     await startLegacyLibraryReattach({ fromId: FROM, toId: TO, oldLocation: 'default', now: 7 }, deps());
-    const stat = fs.lstatSync(path.join(root, 'libraries', TO));
-    const stagingStat = fs.lstatSync(path.join(root, 'library-staging', TO));
+    const stat = fs.lstatSync(path.join(root, 'libraries', TO), { bigint: true });
+    const stagingStat = fs.lstatSync(path.join(root, 'library-staging', TO), { bigint: true });
     await finishLegacyLibraryReattach({
       version: 1, fromId: FROM, toId: TO, oldLocation: 'default',
-      newLibrary: { dev: stat.dev, ino: Number(2n ** 60n) },
-      newStaging: { dev: stagingStat.dev, ino: Number(2n ** 60n) },
+      newLibrary: { dev: Number(stat.dev), ino: Number(2n ** 60n) },
+      newStaging: { dev: Number(stagingStat.dev), ino: Number(2n ** 60n) },
       trashName: `${TO}-7-replaced`,
     }, deps());
     expectReattached();

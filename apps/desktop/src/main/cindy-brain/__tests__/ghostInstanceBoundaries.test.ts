@@ -15,7 +15,8 @@ const load = createGhostProductionCallbacks<{
   resolveMobilePluginMedia: (id: string, url: string, current: () => boolean) => Promise<unknown>;
   setGhostEnabledForUser: (id: string, enabled: boolean, expectedInstalledApproval?: string) => Promise<{ ok: true }>;
 }>({ functions: ['findGhostForInstanceId', 'findGhostForPhysicalStoragePart', 'resolveGhostWebviewAttach',
-  'getGhostCardActionDispatcher', 'resolveMobilePluginMedia', 'setGhostEnabledForUser'],
+  'getGhostCardActionDispatcher', 'resolveMobilePluginMedia', 'setGhostEnabledForUser',
+  'captureGhostMutationOwner', 'isSameGhostMutationOwner', 'isSameAppSession'], variables: ['ghostOwnerScope'],
   initialize: 'let cardActionDispatcherSingleton = null;' });
 
 const loadUsageBinding = createGhostProductionCallbacks<{

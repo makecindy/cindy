@@ -27,6 +27,7 @@ import {
   canOfferCodexHistoryRecovery,
   ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
   isAcpAccountVerificationRequiredError,
+  isAcpModelNotOfferedStartupError,
   isAcpSignInRequiredStartupError,
   isAccountUsageLimitReachedText,
   isCindyGatewayProxyTokenInvalidError,
@@ -88,6 +89,8 @@ export interface ErrorRecoverySwitchOffer { label: string; onSwitch: () => Promi
 
 interface ErrorBannerProps {
   onReselectFailedModel?: () => void;
+  onSwitchModelAndRetry?: () => void;
+  modelSwitchedSinceRefusal?: boolean;
   onChooseComputer?: () => void;
   error: string;
   errorReason?: string | null;
@@ -153,6 +156,8 @@ function PluginEngineSignInAction({ engineKey }: { engineKey: string }) {
 
 export function ErrorBanner({
   onReselectFailedModel,
+  onSwitchModelAndRetry,
+  modelSwitchedSinceRefusal = false,
   onChooseComputer,
   error,
   errorReason,
@@ -378,7 +383,11 @@ export function ErrorBanner({
   const companionModelRequired = ipcRefusal?.code === 'PRECONDITION_FAILED'
     && ipcRefusal.message.replace(/^\[PRECONDITION_FAILED\]\s*/, '').trim() === '请先选择已开启的伙伴模型';
   const byokBindingRemoved = errorReason === ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON;
-  const reselectModel = windowRefused || companionModelRequired || byokBindingRemoved ? onReselectFailedModel : undefined;
+  const turnPolicyUnsupported = errorReasonI18nKey === 'chat.errorBanner.turnPolicyUnsupported';
+  const acpModelNotOffered = agentKind === 'acp' && inputNotDispatched && !isRecoverable
+    && isAcpModelNotOfferedStartupError(error);
+  const reselectRequired = windowRefused || companionModelRequired || byokBindingRemoved || turnPolicyUnsupported;
+  const reselectModel = reselectRequired || acpModelNotOffered ? onReselectFailedModel : undefined;
   const preconditionMessage = ipcRefusal?.code === 'PRECONDITION_FAILED' ? ipcRefusal.message : undefined;
   const remoteErrorCode = parseAgentErrorCode(error)?.code;
   const isRemoteResumeRejected = isRemoteAgentResumeRejectedError(error);
@@ -438,8 +447,8 @@ export function ErrorBanner({
     message: error,
     providerId: errorSourceProviderId?.trim() || providerId?.trim() || null,
   });
-  const hideRetry = byokBindingRemoved || !!reselectModel || remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' || isMemberBudgetPaused(error) ||
-    isProviderSafetyRefusal ||
+  const safetyRefusalNeedsModelSwitch = isProviderSafetyRefusal && !modelSwitchedSinceRefusal;
+  const hideRetryBase = turnPolicyUnsupported || byokBindingRemoved || (reselectRequired && !!reselectModel) || remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' || isMemberBudgetPaused(error) ||
     isRemoteResumeRejected ||
     isSilentStopExhausted ||
     isClaudeGatewayOpusPlanMismatch ||
@@ -450,32 +459,44 @@ export function ErrorBanner({
     (isCodexRemoteAuthMissing && !syncedSinceError) ||
     openAiReconnectRequired ||
     (isCodexLocalOAuthAuthMissing && !independentOpenAiAccount && !openAiConnectionRecoveredSinceError);
+  const hideRetry = hideRetryBase || safetyRefusalNeedsModelSwitch;
   const safeRetryText = !hideRetry && retryText ? retryText : null;
+  const switchRetryText = !hideRetryBase && retryText ? retryText : null;
   const canRetryQueueHead = queuedSendRecovery && Boolean(safeRetryText) && !isRecoverable;
   let showQueuedSendRecovery = canRetryQueueHead && remoteErrorCode === 'REMOTE_AGENT_UNAVAILABLE'
     && Boolean(agentDeviceId && !isProviderShareAgentDeviceId(agentDeviceId));
+  const continueFallbackAllowed =
+    !isRecoverable && errorReasonI18nKey !== 'chat.errorBanner.contextOverflow' && !requiresAgentErrorConfigurationChange(error);
   const retryAction = safeRetryText
     ? () => onRetry(safeRetryText)
-    : !hideRetry && !isRecoverable && errorReasonI18nKey !== 'chat.errorBanner.contextOverflow' && !requiresAgentErrorConfigurationChange(error)
+    : !hideRetry && continueFallbackAllowed
+      ? onContinueAfterError : undefined;
+  const switchRetryAction = switchRetryText
+    ? () => onRetry(switchRetryText)
+    : !hideRetryBase && continueFallbackAllowed
       ? onContinueAfterError : undefined;
   const retryInFlight = useRef(false);
   const [retrying, setRetrying] = useState(false);
-  const handleRetry = async (capturedRecoveryClientId?: string | null) => {
-    if (!retryAction || retryInFlight.current) return;
-    if (safeRetryText) {
+  const executeRetry = async (
+    textToRetry: string | null,
+    action: (() => void | Promise<void>) | undefined,
+    capturedRecoveryClientId?: string | null,
+  ) => {
+    if (!action || retryInFlight.current) return;
+    if (textToRetry) {
       if (capturedRecoveryClientId !== undefined) {
-        onRetry(safeRetryText, capturedRecoveryClientId);
+        onRetry(textToRetry, capturedRecoveryClientId);
       } else if (getRecoveryClientId) {
-        onRetry(safeRetryText, getRecoveryClientId());
+        onRetry(textToRetry, getRecoveryClientId());
       } else {
-        onRetry(safeRetryText);
+        onRetry(textToRetry);
       }
       return;
     }
     retryInFlight.current = true;
     setRetrying(true);
     try {
-      await retryAction();
+      await action();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -483,6 +504,8 @@ export function ErrorBanner({
       setRetrying(false);
     }
   };
+  const handleRetry = (capturedRecoveryClientId?: string | null) =>
+    executeRetry(safeRetryText, retryAction, capturedRecoveryClientId);
   const recoverySwitch = providerGroupSwitch ?? modelGroupSwitch;
   const [switchingRecoverySource, setSwitchingRecoverySource] = useState(false);
   const handleRecoverySwitch = async () => {
@@ -498,7 +521,9 @@ export function ErrorBanner({
       retryInFlight.current = false;
       setSwitchingRecoverySource(false);
     }
-    if (switched && !providerGroupSwitch) await handleRetry(capturedRecoveryClientId);
+    if (switched && !providerGroupSwitch) {
+      await executeRetry(switchRetryText, switchRetryAction, capturedRecoveryClientId);
+    }
   };
   const [switchingClaudeSubscription, setSwitchingClaudeSubscription] = useState(false);
   useEffect(() => {
@@ -533,7 +558,10 @@ export function ErrorBanner({
   const piCloudContextRecovery = agentKind === 'pi'
     ? /(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:LAZY_CREATE_FAILED:\s*)?\[PI_STARTUP_CLOUD_CONTEXT_FILE\] ([^\r\n]+)\npi rpc timeout after \d+ms: [^\r\n]+$/.exec(error)?.[1]
     : undefined;
-  if (companionModelRequired) {
+  if (acpModelNotOffered) {
+    displayError = t('chat.errorBanner.acpModelNotOffered');
+    showQueuedSendRecovery = canRetryQueueHead;
+  } else if (companionModelRequired) {
     displayError = t('chat.errorBanner.companionModelRequired');
   } else if (windowRefused) {
     displayError = t('ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
@@ -754,7 +782,9 @@ export function ErrorBanner({
         && !localizedReasonError && preconditionMessage === undefined) {
         const hasInvalidMcpTransport = /\binvalid configuration:\s*invalid transport\s+in `mcp_servers\.[^`\r\n]+`/i.test(error)
           || /\bfailed to load configuration:[^\r\n]+[/\\]\.codex[/\\]config\.toml:\d+:\d+:\s*invalid transport\b/i.test(error);
-        displayError = t(hasInvalidMcpTransport
+        const hasMissingResumeProvider = inputNotDispatched
+          && /^LAZY_CREATE_FAILED: Failed to resume Codex thread: Error: codex app-server thread\/resume error -32600: This chat uses model provider “[^”\r\n]+”, which is no longer configured\./.test(error);
+        displayError = t(hasInvalidMcpTransport || hasMissingResumeProvider
           ? 'chat.errorBanner.messageNotSent' : 'newChat.pendingQueue.queued');
         showQueuedSendRecovery = true;
       } else {
@@ -954,7 +984,7 @@ export function ErrorBanner({
           {pluginEngineSignInKey && <PluginEngineSignInAction engineKey={pluginEngineSignInKey} />}
           {reselectModel && (
             <Button size="sm" compact type="button" onClick={reselectModel}>
-              {t(byokBindingRemoved ? 'chat.errorBanner.chooseAnotherModel' : 'chat.forkRecovery.selectModel')}
+              {t(byokBindingRemoved || turnPolicyUnsupported || acpModelNotOffered ? 'chat.errorBanner.chooseAnotherModel' : 'chat.forkRecovery.selectModel')}
             </Button>
           )}
           {sharedRecoveryReason && onChooseComputer && !isRecoverable && (
@@ -1103,7 +1133,7 @@ export function ErrorBanner({
               {t('chat.errorBanner.usageLimitAutoContinueCancel')}
             </Button>
           )}
-          {recoverySwitch && (providerGroupSwitch || retryAction) && (
+          {recoverySwitch && (providerGroupSwitch || switchRetryAction) && (
             <Button
               size="sm"
               compact
@@ -1116,6 +1146,19 @@ export function ErrorBanner({
             >
               <ArrowRightLeft size={12} className="shrink-0" />
               <span className="min-w-0 truncate">{recoverySwitch.label}</span>
+            </Button>
+          )}
+          {safetyRefusalNeedsModelSwitch && onSwitchModelAndRetry && !isRecoverable && (
+            <Button
+              size="sm"
+              compact
+              type="button"
+              disabled={forkStripEncryptedRunning || retrying || switchingRecoverySource}
+              onClick={onSwitchModelAndRetry}
+              title={t('chat.errorBanner.switchModelAndRetryTitle')}
+            >
+              <ArrowRightLeft size={12} className="shrink-0" />
+              {t('chat.errorBanner.switchModelAndRetry')}
             </Button>
           )}
           {retryAction && (

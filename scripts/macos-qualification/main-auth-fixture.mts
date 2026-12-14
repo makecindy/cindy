@@ -1,3 +1,4 @@
+import { createIpcError } from '../../apps/desktop/src/shared/ipc-errors.ts';
 import { AuthRefreshBackoff } from '../../apps/desktop/src/main/authRefreshBackoff.ts';
 import { isDefinitiveRefreshError } from '../../apps/desktop/src/main/authRefreshError.ts';
 import { accessTokenRefreshDelayMs } from '../../apps/desktop/src/main/authTokenClaims.ts';
