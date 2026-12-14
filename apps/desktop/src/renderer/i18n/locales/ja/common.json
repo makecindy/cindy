@@ -20820,6 +20820,16 @@
         "copyDeepLink": "プロジェクトリンクをコピー",
         "search": "タスクを検索"
       },
+      "projectSearch": {
+        "trigger": "プロジェクトを検索",
+        "placeholder": "プロジェクトを絞り込み…",
+        "close": "プロジェクト検索を閉じる",
+        "resultsAria": "一致するプロジェクト",
+        "empty": "一致するプロジェクトがありません",
+        "hiddenBadge": "非表示",
+        "restoreAndLocate": "復元して移動",
+        "restoreFailed": "プロジェクトを復元できませんでした。"
+      },
       "deepLink": {
         "copied": "リンクをコピーしました",
         "copyFailed": "コピーに失敗しました。手動でコピーしてください",

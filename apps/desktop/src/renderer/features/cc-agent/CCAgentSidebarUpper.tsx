@@ -73,7 +73,10 @@ import { SidebarFilterPopover, type SidebarPluginHarness } from './sidebar/Sideb
 import { PluginSessionCatalog } from './sidebar/PluginSessionIcon';
 import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { useAgentIslandActivity, useUnreadPluginPageIds } from '@/state/agentIslandActivity';
-import { MainListScopeHeader } from './sidebar/MainListScopeHeader';
+import {
+  MainListScopeHeader,
+  type MainListScopeHeaderProjectSearch,
+} from './sidebar/MainListScopeHeader';
 import { aggregateDeviceLamps } from './sidebar/deviceChips';
 import { DeviceLampsContext } from './sidebar/deviceLampsContext';
 import { useSidebarDeviceView } from './sidebar/deviceViewPrefs';
@@ -145,6 +148,7 @@ import {
   useSessionAttentionKindsWithOrcaLeads,
 } from './lib/orcaLeadWorkerAttention';
 import { useSidebarProjectFocus } from './hooks/useSidebarProjectFocus';
+import { requestProjectFocus } from '@/state/pendingProjectFocus';
 import {
   requestConversationSearch,
   useConversationSearchRequest,
@@ -177,6 +181,7 @@ import {
   normalizeWorkingDir,
   projectIdentityKey,
   projectIdentityKeyForSession,
+  projectKeyComparisonKey,
   projectSearchSessionIds,
   pinnedSessionIdsInDisplayOrder,
   persistentProjectMatchesVendor,
@@ -185,6 +190,10 @@ import {
   type ProjectNode,
 } from './lib/projectGrouping';
 import { projectDisplayLabelWithMachine } from './lib/remoteProjectIdentity';
+import {
+  mergeFocusableSidebarProjects,
+  prepareSidebarFiltersForProjectLocate,
+} from './lib/sidebarProjectSearch';
 import { useSessionGroupArchive } from './hooks/useSessionGroupArchive';
 import { useBulkSessionArchive } from './hooks/useBulkSessionArchive';
 import {
@@ -1836,15 +1845,6 @@ function ExpandedView({
   );
 
   const sidebarScrollRef = useRef<HTMLDivElement>(null);
-  useSidebarProjectFocus({
-    projects: groupsWithPinnedProjects.projects,
-    projectKeyScope,
-    expand: collapse.expand,
-    sidebarScrollRef,
-    selectedMachineId,
-    isLoadingSessions: sessionsHook.isLoading,
-    isLoadingSidebarSessions,
-  });
 
   useEffect(
     () =>
@@ -1932,6 +1932,24 @@ function ExpandedView({
     pinnedProjectComparisonKeys,
     taskListMode,
   ]);
+  const focusableSidebarProjects = useMemo(
+    () =>
+      mergeFocusableSidebarProjects(
+        groupsWithPinnedProjects.projects,
+        visiblePinnedProjects.map(({ project }) => project),
+        projectKeyScope,
+      ),
+    [groupsWithPinnedProjects.projects, visiblePinnedProjects, projectKeyScope],
+  );
+  useSidebarProjectFocus({
+    projects: focusableSidebarProjects,
+    projectKeyScope,
+    expand: collapse.expand,
+    sidebarScrollRef,
+    selectedMachineId,
+    isLoadingSessions: sessionsHook.isLoading,
+    isLoadingSidebarSessions,
+  });
 
   const visiblePinnedEntries = useMemo<PinnedSidebarEntry[]>(() => {
     const entries: PinnedSidebarEntry[] = [
@@ -3622,6 +3640,71 @@ function ExpandedView({
     projectUniverse.projects.find(project => project.projectKey === headerMenu.project.projectKey)
       ?? headerMenu.project
   );
+  const [pendingRestoredProjectKey, setPendingRestoredProjectKey] = useState<string | null>(null);
+  useEffect(() => { setPendingRestoredProjectKey(null); }, [sidebarSettingsSnapshot.dataOwnerId, sidebarSettingsSnapshot.ownerGeneration]);
+  const locateProjectInSidebar = useStableCallback((projectKey: string) => {
+    const targetComparisonKey = projectKeyComparisonKey(projectKey, projectKeyScope) ?? projectKey;
+    const isPinned = visiblePinnedProjects.some(
+      (entry) => (projectKeyComparisonKey(entry.project.projectKey, projectKeyScope) ?? entry.project.projectKey) === targetComparisonKey,
+    );
+    const filteredProject = groupsWithPinnedProjects.projects.find(
+      (project) => (projectKeyComparisonKey(project.projectKey, projectKeyScope) ?? project.projectKey) === targetComparisonKey,
+    );
+    const matchingSessions = filteredProject
+      ? (vendorPredicate ? filteredProject.sessions.filter(vendorPredicate) : filteredProject.sessions)
+      : [];
+    const matchesVendor = filteredProject != null && !(
+      matchingSessions.length === 0 &&
+      ((!filteredProject.isPersistentLocal && !filteredProject.isPersistentRemote) ||
+        (vendorPredicate != null && !persistentProjectMatchesVendor(filteredProject, vendorPredicate)))
+    );
+    prepareSidebarFiltersForProjectLocate({
+      projectKey,
+      filter,
+      isPinned,
+      inFilteredGroups: filteredProject != null,
+      matchesVendor,
+    });
+    collapse.expand(projectKey);
+    requestProjectFocus(projectKey);
+  });
+  useEffect(() => {
+    if (!pendingRestoredProjectKey || isProjectHidden(pendingRestoredProjectKey, hiddenProjectKeys, projectKeyScope)) return;
+    locateProjectInSidebar(pendingRestoredProjectKey);
+    setPendingRestoredProjectKey(null);
+  }, [pendingRestoredProjectKey, hiddenProjectKeys, projectKeyScope, locateProjectInSidebar]);
+  const handleLocateProject = useStableCallback((project: ProjectNode) => {
+    locateProjectInSidebar(project.projectKey);
+  });
+  const handleRestoreAndLocateProject = useStableCallback(async (project: ProjectNode): Promise<boolean> => {
+    const owner = getDataOwnerGeneration();
+    if (!isDataOwnerGenerationCurrent(owner)) return false;
+    try {
+      await setProjectHidden(project.projectKey, false);
+    } catch (error) {
+      log.warn('restore hidden project failed', error);
+      if (isDataOwnerGenerationCurrent(owner)) toast.error(t('ccAgent.sidebar.projectSearch.restoreFailed'));
+      return false;
+    }
+    if (!isDataOwnerGenerationCurrent(owner)) return false;
+    setPendingRestoredProjectKey(project.projectKey);
+    return true;
+  });
+  const searchableSidebarProjects = useMemo(
+    () => withoutTeammateProjectsElsewhere(projectUniverse.projects, teammatesElsewhere),
+    [projectUniverse.projects, teammatesElsewhere],
+  );
+  const inlineProjectSearch = useMemo<MainListScopeHeaderProjectSearch>(
+    () => ({
+      searchableProjects: searchableSidebarProjects,
+      hiddenProjectKeys,
+      projectKeyScope,
+      onLocateProject: handleLocateProject,
+      onRestoreAndLocateProject: handleRestoreAndLocateProject,
+    }),
+    [searchableSidebarProjects, hiddenProjectKeys, projectKeyScope, handleLocateProject, handleRestoreAndLocateProject],
+  );
+
   const handleArchiveAllInProject = useStableCallback((project: ProjectNode) =>
     archiveSessionGroup({ kind: 'project', project }),
   );
@@ -4045,6 +4128,7 @@ function ExpandedView({
                   remoteDeviceIndex={remoteDeviceIndex}
                   onCreateDialogue={handleCreateDialogue}
                   isCreateDialogueDisabled={dialogueCreatePending}
+                  projectSearch={inlineProjectSearch}
                 />
               </>
             )}

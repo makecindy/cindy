@@ -120,7 +120,10 @@ import {
 } from '@/features/device-link/remoteSessionActivityStore';
 import { absorbSessionStarting, useStartingSessionIds } from '@/lib/sessionStartingStore';
 import type { DialogueDeviceTarget } from '../../lib/dialogueCreateTarget';
-import { MainListScopeHeader } from '../MainListScopeHeader';
+import {
+  MainListScopeHeader,
+  type MainListScopeHeaderProjectSearch,
+} from '../MainListScopeHeader';
 import type { SidebarPluginHarness } from '../SidebarFilterPopover';
 import { DeviceSectionHeader } from '../DeviceSectionHeader';
 import { LinkedDeviceIcon } from '@/features/remote-device/LinkedDeviceIcon';
@@ -247,6 +250,7 @@ export interface ProjectsSectionProps {
   remoteDeviceIndex?: ReadonlyMap<string, { name: string; online: boolean }> | null;
   onCreateDialogue: (deviceTarget?: DialogueDeviceTarget | null) => void;
   isCreateDialogueDisabled?: boolean;
+  projectSearch?: MainListScopeHeaderProjectSearch | null;
 }
 
 export function ProjectsSection({
@@ -305,6 +309,7 @@ export function ProjectsSection({
   remoteDeviceIndex = null,
   onCreateDialogue,
   isCreateDialogueDisabled = false,
+  projectSearch = null,
 }: ProjectsSectionProps) {
   const { t } = useTranslation();
   const remoteDevices = useRemoteDevices();
@@ -1235,6 +1240,7 @@ export function ProjectsSection({
         dialogueCount={dialogueCount}
         pluginHarnesses={pluginHarnesses}
         hasRemoteDevices={deviceGroupingAvailable}
+        projectSearch={projectSearch}
         fold={
           taskListMode === 'tasks' && hasMainListContent && foldState !== null
             ? {

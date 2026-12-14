@@ -20820,6 +20820,16 @@
         "copyDeepLink": "프로젝트 링크 복사",
         "search": "작업 검색"
       },
+      "projectSearch": {
+        "trigger": "프로젝트 찾기",
+        "placeholder": "프로젝트 필터링…",
+        "close": "프로젝트 검색 닫기",
+        "resultsAria": "일치하는 프로젝트",
+        "empty": "일치하는 프로젝트가 없습니다",
+        "hiddenBadge": "숨김",
+        "restoreAndLocate": "복원 후 이동",
+        "restoreFailed": "프로젝트를 복원할 수 없습니다."
+      },
       "deepLink": {
         "copied": "링크를 복사했습니다",
         "copyFailed": "복사에 실패했습니다. 수동으로 복사해주세요",

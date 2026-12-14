@@ -21159,6 +21159,16 @@
         "copyDeepLink": "Copiar ligação do projeto",
         "search": "Pesquisar tarefas"
       },
+      "projectSearch": {
+        "trigger": "Encontrar projeto",
+        "placeholder": "Filtrar projetos…",
+        "close": "Fechar pesquisa de projetos",
+        "resultsAria": "Projetos correspondentes",
+        "empty": "Nenhum projeto correspondente",
+        "hiddenBadge": "Oculto",
+        "restoreAndLocate": "Restaurar e localizar",
+        "restoreFailed": "Não foi possível restaurar o projeto."
+      },
       "deepLink": {
         "copied": "Ligação copiada",
         "copyFailed": "Falha ao copiar. Copie manualmente.",

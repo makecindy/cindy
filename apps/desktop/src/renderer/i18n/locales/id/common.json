@@ -20913,6 +20913,16 @@
         "copyDeepLink": "Salin tautan proyek",
         "search": "Cari tugas"
       },
+      "projectSearch": {
+        "trigger": "Cari proyek",
+        "placeholder": "Filter proyek…",
+        "close": "Tutup pencarian proyek",
+        "resultsAria": "Proyek yang cocok",
+        "empty": "Tidak ada proyek yang cocok",
+        "hiddenBadge": "Disembunyikan",
+        "restoreAndLocate": "Pulihkan & temukan",
+        "restoreFailed": "Proyek tidak dapat dipulihkan."
+      },
       "deepLink": {
         "copied": "Tautan disalin",
         "copyFailed": "Gagal menyalin. Salin secara manual.",

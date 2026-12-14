@@ -20820,6 +20820,16 @@
         "copyDeepLink": "复制项目链接",
         "search": "搜索任务"
       },
+      "projectSearch": {
+        "trigger": "快速查找项目",
+        "placeholder": "筛选项目…",
+        "close": "关闭项目搜索",
+        "resultsAria": "匹配的项目",
+        "empty": "未找到匹配的项目",
+        "hiddenBadge": "已隐藏",
+        "restoreAndLocate": "恢复并定位",
+        "restoreFailed": "未能恢复项目。"
+      },
       "deepLink": {
         "copied": "链接已复制",
         "copyFailed": "复制失败，请手动复制",

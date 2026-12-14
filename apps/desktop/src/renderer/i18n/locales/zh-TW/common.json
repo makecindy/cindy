@@ -20820,6 +20820,16 @@
         "copyDeepLink": "複製專案連結",
         "search": "搜尋任務"
       },
+      "projectSearch": {
+        "trigger": "快速尋找專案",
+        "placeholder": "篩選專案…",
+        "close": "關閉專案搜尋",
+        "resultsAria": "符合的專案",
+        "empty": "找不到符合的專案",
+        "hiddenBadge": "已隱藏",
+        "restoreAndLocate": "恢復並定位",
+        "restoreFailed": "無法恢復專案。"
+      },
       "deepLink": {
         "copied": "連結已複製",
         "copyFailed": "複製失敗，請手動複製",

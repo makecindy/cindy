@@ -20820,6 +20820,16 @@
         "copyDeepLink": "录案之链接",
         "search": "寻差事"
       },
+      "projectSearch": {
+        "trigger": "速寻案",
+        "placeholder": "筛案…",
+        "close": "闭寻案",
+        "resultsAria": "所合之案",
+        "empty": "无所合之案",
+        "hiddenBadge": "已隐",
+        "restoreAndLocate": "复显并定位",
+        "restoreFailed": "未能复显此案。"
+      },
       "deepLink": {
         "copied": "链接已录",
         "copyFailed": "录之未成，请亲手录之",

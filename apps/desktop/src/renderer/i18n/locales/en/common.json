@@ -20929,6 +20929,16 @@
         "copyDeepLink": "Copy Project Link",
         "search": "Search sessions"
       },
+      "projectSearch": {
+        "trigger": "Find project",
+        "placeholder": "Filter projects…",
+        "close": "Close project search",
+        "resultsAria": "Matching projects",
+        "empty": "No matching projects",
+        "hiddenBadge": "Hidden",
+        "restoreAndLocate": "Restore & locate",
+        "restoreFailed": "Could not restore the project."
+      },
       "deepLink": {
         "copied": "Link copied",
         "copyFailed": "Couldn’t copy the link. Copy it manually.",
