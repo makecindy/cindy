@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { invalidateMobileAuthOwnerForSwitch, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import {
+  __testing,
   clearMessageReadingPositions,
   clearPersistedMessageReadingPositions,
   flushMessageReadingPositions,
   hydrateMessageReadingPositions,
   installMessageReadingPositionStorage,
   messageReadingPosition,
+  observeMessageReadingPosition,
   shouldRestoreMobileReadingPosition,
 } from '../session/messageReadingPosition';
 
@@ -36,6 +38,41 @@ describe('recent message reading positions', () => {
     const old = messageReadingPosition('a', 'task'); old.write(position);
     clearMessageReadingPositions('a', 'task'); old.write(position);
     expect(messageReadingPosition('a', 'task').read()).toBeUndefined();
+  });
+  it('renews only the observed task on history reset and rejects late callbacks across resets and accounts', async () => {
+    const observer = observeMessageReadingPosition('a', 'task');
+    const previous = observer.getSnapshot();
+    previous.write(position);
+    const reset = (device: string, session: string) =>
+      clearMessageReadingPositions(device, session, { keepObservers: true });
+    reset('a', 'task');
+    const active = observer.getSnapshot();
+    expect(active).not.toBe(previous);
+    expect(active.read()).toBeUndefined();
+    let notifications = 0;
+    const release = observer.subscribe(() => { notifications++; });
+    try {
+      reset('b', 'task');
+      reset('a', 'other');
+      expect(observer.getSnapshot()).toBe(active);
+      const next = { anchor: { key: 'after', viewportOffset: -12 }, atEnd: false };
+      const late = Promise.resolve().then(() => previous.write(position));
+      active.write(next);
+      expect(messageReadingPosition('a', 'task').read()).toBe(next);
+      await late;
+      expect(messageReadingPosition('a', 'task').read()).toBe(next);
+      reset('a', 'task');
+      expect(notifications).toBe(1);
+      const last = observer.getSnapshot();
+      setMobileAuthOwner('next-reader');
+      reset('a', 'task');
+      last.write(position);
+      observer.getSnapshot().write(next);
+      expect(messageReadingPosition('a', 'task').read()).toBeUndefined();
+      expect(notifications).toBe(1);
+    } finally {
+      release();
+    }
   });
   it('bounds retention to eight recent tasks and preserves explicit follow-latest', () => {
     const old = messageReadingPosition('a', 'old'); old.write(position);
@@ -87,12 +124,10 @@ describe('recent message reading positions', () => {
     await flushMessageReadingPositions();
     expect(store.size).toBe(1);
 
-    // Simulate cold restart for the same account, including a pre-hydration handle lookup.
     setMobileAuthOwner(null);
     setMobileAuthOwner('account-a');
     const preHydratedHandle = messageReadingPosition('dev-1', 'task-1');
     expect(preHydratedHandle.read()).toBeUndefined();
-    // Simulate a live write to a different task before hydration settles.
     const live = { anchor: { key: 'live-1', viewportOffset: 0 }, atEnd: false };
     messageReadingPosition('dev-1', 'task-live').write(live);
     await hydrateMessageReadingPositions();
@@ -100,17 +135,14 @@ describe('recent message reading positions', () => {
     expect(messageReadingPosition('dev-1', 'task-1').read()).toEqual(saved);
     expect(messageReadingPosition('dev-1', 'task-live').read()).toEqual(live);
 
-    // Same account ID in another realm cannot read global's persisted bookmarks.
     setMobileAuthOwner('account-a', 'cn');
     await hydrateMessageReadingPositions();
     expect(messageReadingPosition('dev-1', 'task-1').read()).toBeUndefined();
 
-    // Account B cannot read account A's persisted bookmarks.
     setMobileAuthOwner('account-b');
     await hydrateMessageReadingPositions();
     expect(messageReadingPosition('dev-1', 'task-1').read()).toBeUndefined();
 
-    // Logout purges all persisted reading bookmark keys.
     await clearPersistedMessageReadingPositions();
     expect(store.size).toBe(0);
   });
@@ -192,6 +224,111 @@ describe('recent message reading positions', () => {
     installMessageReadingPositionStorage(storage);
     await hydrateMessageReadingPositions();
     verify();
+  });
+
+  it('stops tracking changed scopes after an empty read and does not reopen the same snapshot', async () => {
+    setMobileAuthOwner('empty-reader');
+    let reads = 0;
+    let saved = '';
+    installMessageReadingPositionStorage({
+      getItem: async () => { reads++; return null; },
+      setItem: async (_, value) => { saved = value; },
+      removeItem: async () => {},
+      getAllKeys: async () => [],
+    });
+    const first = hydrateMessageReadingPositions();
+    expect(hydrateMessageReadingPositions()).toBe(first);
+    await first;
+    for (let i = 0; i < 17; i++) {
+      messageReadingPosition('dev', String(i)).write(position);
+      clearMessageReadingPositions('dev', 'missing-' + i);
+    }
+    expect(__testing.pendingScopeCount()).toBe(0);
+    await flushMessageReadingPositions();
+    expect(JSON.parse(saved).entries).toHaveLength(8);
+    clearMessageReadingPositions('dev');
+    await hydrateMessageReadingPositions();
+    expect(reads).toBe(1);
+    expect(messageReadingPosition('dev', '16').read()).toBeUndefined();
+    expect(__testing.pendingScopeCount()).toBe(0);
+    await flushMessageReadingPositions();
+  });
+
+  it('protects changes across a failed read, eviction and retry until the snapshot is merged', async () => {
+    setMobileAuthOwner('retry-reader');
+    let saved: string | null = null;
+    let fail = true;
+    installMessageReadingPositionStorage({
+      getItem: async () => {
+        if (fail) throw new Error('unavailable');
+        return saved;
+      },
+      setItem: async (_, value) => { saved = value; },
+      removeItem: async () => { saved = null; },
+      getAllKeys: async () => [],
+    });
+    for (const task of ['old', 'cleared', 'untouched']) messageReadingPosition('dev', task).write(position);
+    await flushMessageReadingPositions();
+    expect(__testing.pendingScopeCount()).toBe(0);
+    setMobileAuthOwner(null);
+    setMobileAuthOwner('retry-reader');
+    const latest = { anchor: null, atEnd: true };
+    messageReadingPosition('dev', 'old').write(latest);
+    clearMessageReadingPositions('dev', 'cleared');
+    await hydrateMessageReadingPositions();
+    expect(__testing.pendingScopeCount()).toBe(2);
+    fail = false;
+    const retry = hydrateMessageReadingPositions();
+    for (let i = 0; i < 9; i++) messageReadingPosition('other', String(i)).write(position);
+    clearMessageReadingPositions('other');
+    expect(__testing.pendingScopeCount()).toBeGreaterThan(8);
+    await retry;
+    expect(messageReadingPosition('dev', 'old').read()).toBeUndefined();
+    expect(messageReadingPosition('dev', 'cleared').read()).toBeUndefined();
+    expect(messageReadingPosition('dev', 'untouched').read()).toEqual(position);
+    expect(__testing.pendingScopeCount()).toBe(0);
+    await flushMessageReadingPositions();
+  });
+
+  it.each(['read', 'write'] as const)('keeps new account changes protected after a late %s', async (stage) => {
+    setMobileAuthOwner('late-reader');
+    const started = Promise.withResolvers<void>();
+    const previousIO = Promise.withResolvers<void>();
+    const currentRead = Promise.withResolvers<string | null>();
+    let previousAccount = true;
+    installMessageReadingPositionStorage({
+      getItem: async () => {
+        if (!previousAccount) return currentRead.promise;
+        started.resolve();
+        await previousIO.promise;
+        return null;
+      },
+      setItem: async () => {
+        started.resolve();
+        await previousIO.promise;
+      },
+      removeItem: async () => {},
+      getAllKeys: async () => [],
+    });
+    for (let i = 0; i < 9; i++) messageReadingPosition('dev', String(i)).write(position);
+    const old = messageReadingPosition('dev', 'task');
+    const previous = stage === 'read' ? hydrateMessageReadingPositions() : flushMessageReadingPositions();
+    await started.promise;
+    expect(__testing.pendingScopeCount()).toBe(9);
+    previousAccount = false;
+    setMobileAuthOwner('current-reader');
+    const current = hydrateMessageReadingPositions();
+    const handle = messageReadingPosition('dev', 'task');
+    handle.write({ anchor: null, atEnd: true });
+    previousIO.resolve();
+    await previous;
+    expect(__testing.pendingScopeCount()).toBe(1);
+    currentRead.resolve(null);
+    await current;
+    old.write(position);
+    expect(handle.read()).toEqual({ anchor: null, atEnd: true });
+    expect(__testing.pendingScopeCount()).toBe(0);
+    await flushMessageReadingPositions();
   });
 
   it.each(['queued', 'writing'] as const)('does not keep an old account bookmark after a switch during flush (%s)', async (stage) => {

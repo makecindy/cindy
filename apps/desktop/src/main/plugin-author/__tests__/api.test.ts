@@ -1,10 +1,3 @@
-/**
- * Organization plugin author / colleague-picker client (#1541, server #1553 / #1593).
- * Protects: a server without author routes is detected only by the list's route-level 404 and
- * never confused with a missing plugin; responses that arrive after an account switch are dropped;
- * lookups respect the server batch limit; picker IPC rejects malformed input.
- * Entry: PluginAuthorApi with an injected fetch; createPluginAuthorPickerHandlers. Unit tier.
- */
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() } }));
@@ -37,7 +30,6 @@ describe('PluginAuthorApi', () => {
       : { plugins: [summary('p1', 'a')], nextCursor: 'c2' })) as unknown as AuthorFetch;
     await expect(api(fetch).listPages()).resolves.toMatchObject({ plugins: [{ id: 'p1' }, { id: 'p2' }], nextCursor: null });
 
-    // A long list stops after a bounded number of pages and says where to continue.
     let page = 0;
     const endless = vi.fn(async () => ({ plugins: [summary(`p${page}`, `g${page}`)], nextCursor: `c${++page}` })) as unknown as AuthorFetch;
     const first = await api(endless).listPages();
@@ -61,8 +53,6 @@ describe('PluginAuthorApi', () => {
     await expect(api(fetch, () => null).departments()).rejects.toThrow(/PERMISSION_DENIED/);
   });
 
-  // Review fix: a 401 refresh can replace the signed-in identity. The resend must not carry a
-  // write that the previous account started.
   it('does not resend a write after a refresh switched the account', async () => {
     let owner = 'owner-a';
     const sent: string[] = [];
@@ -92,9 +82,6 @@ describe('PluginAuthorApi', () => {
     await api(fetch).lookupColleagues(Array.from({ length: 150 }, (_, index) => `m${index % 120}`));
     expect(bodies.map((body) => (body as { membershipIds: string[] }).membershipIds.length)).toEqual([100, 20]);
   });
-  // Product prototype 「名字 · 部门」: the member's primary department is optional on the wire.
-  // Missing (older servers), null (no department) and malformed values all read as absent, so the
-  // client shows the email instead and an older or newer server never breaks the picker.
   it('reads a member department when present and treats missing or malformed ones as absent', async () => {
     const fetch = vi.fn(async () => ({ members: [
       { membershipId: 'm1', displayName: '赵晴', email: 'z@acme.com', active: true, department: { id: 'd1', name: '财务部' } },
@@ -120,15 +107,12 @@ describe('plugin author picker IPC', () => {
     expect(() => handlers.searchColleagues('   ')).toThrow();
     expect(() => mapPluginAuthorError(new PluginAuthorUnsupportedError())).toThrow(/UNSUPPORTED_CAPABILITY/);
     expect(() => mapPluginAuthorError(new ServerApiError('RATE_LIMITED', 429, 'x'))).toThrow(/RATE_LIMITED/);
-    // Review fix: a business 404 on any other call is not "older server".
     expect(() => mapPluginAuthorError(new ServerApiError('RELEASE_NOT_FOUND', 404, 'x'))).toThrow(/\[NOT_FOUND\]/);
     expect(() => mapPluginAuthorError(new ServerApiError('NOT_FOUND', 404, 'x'))).toThrow(/\[NOT_FOUND\]/);
     expect(() => mapPluginAuthorError(new ServerApiError('PLUGIN_NOT_FOUND', 404, 'x'))).toThrow(/PLUGIN_NOT_FOUND/);
   });
 });
 
-// Author management (#1504 permission table). The server enforces roles; the client must send
-// only shapes the server accepts and report its answers in author-facing terms.
 describe('plugin author management', () => {
   it('validates writes and maps the server answers authors need to read', async () => {
     const calls: Array<[string, string | undefined, unknown]> = [];
@@ -151,7 +135,6 @@ describe('plugin author management', () => {
     expect(() => mapPluginAuthorError(new ServerApiError('PLUGIN_DISABLED_BY_ADMIN', 409, 'x')))
       .toThrow(/PLUGIN_DISABLED_BY_ADMIN/);
 
-    // Legacy role conditions already on the plugin may stay; a new role is refused before sending.
     const roleFetch = vi.fn(async (path: string, options: { method?: string }) => {
       if (options.method === 'PATCH') return { plugin: { id: 'p1', ghostId: 'g', name: 'G', myRole: 'creator', status: 'active' } };
       return { plugin: { id: 'p1', ghostId: 'g', name: 'G', myRole: 'creator', status: 'active',
@@ -174,15 +157,9 @@ describe('plugin author management', () => {
   });
 });
 
-// #1541 unread dots: organization review results are recomputed only when the change signal
-// moves; servers without the signal (404, including older author servers that route `/changes`
-// as a plugin id) show no organization dots and the list is never polled instead.
 describe('organization review updates', () => {
   const base = { id: 'p1', ghostId: 'g', name: 'G', myRole: 'creator' as const, status: 'active' as const };
 
-  // #1593: the server reports the latest review event; its opaque id is the unread key, so the
-  // client derives nothing from release states. Minimal failing input: a delisting of the same
-  // version again (new id) must give a new key, and no event gives no dot.
   it('takes the review result and its key from the server review event', () => {
     const at = '2026-11-20T00:00:00.000Z';
     const event = (id: string, kind: 'approved' | 'rejected' | 'disabled', releaseId: string | null) =>
@@ -194,7 +171,6 @@ describe('organization review updates', () => {
     expect(organizationDecision({ ...delisted, latestReviewEvent: event('e2', 'disabled', null) }))
       .toMatchObject({ status: 'disabled', key: 'e2', releaseId: 'r1', version: '1' });
     expect(organizationDecision({ ...delisted, latestReviewEvent: event('e3', 'disabled', null) })!.key).toBe('e3');
-    // A pending submission, a cancellation or the author's own delisting is no event.
     expect(organizationDecision({ ...base, latestRelease: { id: 'r2', version: '2', reviewStatus: 'pending' }, latestReviewEvent: null })).toBeNull();
     expect(organizationDecision(base)).toBeNull();
   });
@@ -224,7 +200,6 @@ describe('organization review updates', () => {
     await updates.read();
     expect(listPages).toHaveBeenCalledTimes(2);
 
-    // A failed change signal fails the read (the window keeps its dots); the list is not polled.
     changes.mockRejectedValueOnce(new Error('offline'));
     await expect(updates.read()).rejects.toThrow('offline');
     expect(listPages).toHaveBeenCalledTimes(2);
@@ -258,10 +233,6 @@ describe('organization review updates', () => {
     );
   });
 
-  // Greptile review on #12469: every window checks the team results; without sharing, two windows
-  // read the change signal and the whole author list twice. Minimal failing input: two reads start
-  // before the first one settles — one change-signal request and one list read serve both; another
-  // account is never handed that read.
   it('shares one in-flight read per account across callers', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -293,8 +264,6 @@ describe('organization review updates', () => {
     expect(page.releases[1]?.review).toBeUndefined();
   });
 
-  // cindy-server #1708: a failed member upload carries uploadFailure { code, message } (code is an
-  // open string). Absent on older servers; a malformed value reads as null instead of failing the page.
   it('reads the upload failure of a version and tolerates its absence or a malformed value', async () => {
     const fetch = vi.fn(async () => ({ nextCursor: null, releases: [
       { id: 'r3', version: '3', reviewStatus: 'rejected', review: null,
@@ -309,9 +278,6 @@ describe('organization review updates', () => {
     ]);
   });
 
-  // MagicLizi review on #12495 (finding 11): the team detail header renders these counters with
-  // BigInt, so a counter that is not an exact decimal string threw and broke the whole detail. Same
-  // rule as the public market: an invalid counter is missing, the plugin itself still parses.
   it('keeps exact counters and treats malformed ones as missing without rejecting the plugin', async () => {
     const detail = (downloadStatistics: unknown, usageStatistics: unknown) => api(vi.fn(async () => ({
       plugin: { ...summary('p1', 'a'), downloadStatistics, usageStatistics },
@@ -326,7 +292,6 @@ describe('organization review updates', () => {
       expect(plugin.downloadStatistics).toBeUndefined();
       expect(plugin.usageStatistics).toBeUndefined();
     }
-    // An invalid optional weekly counter is dropped on its own; the total stays.
     await expect(detail({ requestCount: '5', last7DaysRequestCount: 'x' }, { usageCount: '6', usageCountLast7Days: 'x' }))
       .resolves.toMatchObject({ downloadStatistics: { requestCount: '5' }, usageStatistics: { usageCount: '6' } });
     const plain = await detail(undefined, 'garbage');

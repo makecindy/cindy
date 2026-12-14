@@ -1,4 +1,5 @@
 import { classifySyncErrorCode, type SyncErrorCode } from '../debug/syncErrorCode';
+import { SnapshotReadSupersededError } from './sessionSnapshotSingleFlight';
 
 export type RecoveryPhase = 'subscription' | 'history' | 'pending' | 'projection' | 'goal';
 export interface RecoveryDiagnostic {
@@ -23,12 +24,12 @@ export async function settleMeasuredSnapshot<T>(
     report(apply(value) ? 'applied' : 'superseded');
     return { status: 'fulfilled', value };
   } catch (reason) {
-    report('failed', classifySyncErrorCode(reason));
+    if (reason instanceof SnapshotReadSupersededError) report('superseded');
+    else report('failed', classifySyncErrorCode(reason));
     return { status: 'rejected', reason };
   }
 }
 
-/** Local numeric correlations only. Never emit topics, content or error messages. */
 export function createRecoveryDiagnostics(
   emit: (event: RecoveryDiagnostic) => void,
   currentConnection: () => number,

@@ -1,5 +1,3 @@
-/** Visual-mock mail reader (synthetic data only). Open with
- * /mail-preview?deviceId=<mock>&sessionId=<any>&url=<one of VISUAL_MAIL_URLS>. */
 const BASE = 'https://mail.example.com/visual/';
 export const VISUAL_MAIL_URLS = { newsletter: `${BASE}visual-newsletter`, thread: `${BASE}visual-thread-3` };
 
@@ -47,14 +45,13 @@ export function mailVisualFixture(channel: string, args: unknown[]): unknown {
   const ref = (args[0] as { ref?: { collectionId?: string; kind?: string; id?: string } } | undefined)?.ref;
   if (channel !== 'maker:remote-resources:get' || ref?.collectionId !== 'mail-messages' || !ref.id) return undefined;
   let url = '';
-  try { url = String((JSON.parse(ref.id) as unknown[])[1]); } catch { /* unknown id */ }
+  try { url = String((JSON.parse(ref.id) as unknown[])[1]); } catch { }
   const found = message(url);
   return { ref, revision: '1', display: { title: found?.subject || 'Mail' }, actions: [], links: [],
     blocks: [{ id: 'message', primitive: 'mail-message', fallbackMarkdown: found?.bodyText || '',
       data: found ? { supported: true, message: found, providerId: 'visual-mail' } : { supported: true, error: 'MAIL_READ_FAILED' } }] };
 }
 
-/** Compose card in a chat: open /sessions/visual-mail-draft?deviceId=<mock>. */
 export const VISUAL_MAIL_DRAFT_SESSION_ID = 'visual-mail-draft';
 export const VISUAL_MAIL_DRAFT_CALL_ID = 'visual-mail-card';
 const DRAFT_KEY = '0f6c1b9e-3a47-4d2a-9b1e-7c2f5d8a4e10';

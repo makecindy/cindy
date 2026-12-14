@@ -1,12 +1,3 @@
-/**
- * Dev-only UI mock data (`pnpm restart:desktop:remote -- --mock`).
- *
- * The launcher sets XDT_UI_MOCK=1 and main/index.ts keeps it only for an
- * unpackaged isolated sandbox. A fresh mock sandbox starts account-free and its
- * local owner database receives the shared demo tasks from
- * `@cindy/maker-shared/ui-mock`. Existing rows are never overwritten, so edits
- * made while testing survive restarts. See docs/dev-rules/ui-mock-data.md.
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import { inArray } from 'drizzle-orm';
@@ -22,7 +13,6 @@ export function isUiMockDataEnabled(env: NodeJS.ProcessEnv = process.env): boole
   return env[UI_MOCK_ENV] === '1';
 }
 
-/** Write the demo project files once; later edits made while testing are kept. */
 export function ensureUiMockProjects(projectRoot: string): void {
   for (const project of UI_MOCK_PROJECTS) {
     for (const [relativePath, content] of Object.entries(project.files)) {
@@ -34,7 +24,6 @@ export function ensureUiMockProjects(projectRoot: string): void {
   }
 }
 
-/** Insert the missing demo tasks and the messages of unfinished ones. Returns the number of new tasks. */
 export async function seedUiMockData({
   db,
   projectRoot,
@@ -43,7 +32,6 @@ export async function seedUiMockData({
 }: {
   db: BetterSQLite3Database<typeof schema>;
   projectRoot: string;
-  /** App-managed folder for a dialogue task, as created for real dialogues. */
   dialogueDir(sessionId: string, createdAt: number): string;
   now?: number;
 }): Promise<number> {
@@ -74,9 +62,6 @@ export async function seedUiMockData({
     .onConflictDoNothing()
     .returning({ id: sessions.id });
   const newTaskIds = new Set(inserted.map((row) => row.id));
-  // Tasks and messages are two writes. A start interrupted between them leaves a mock
-  // task without history, so a catalog task that has no message row at all is finished
-  // too. A message the developer deleted leaves a tombstone row, so it is not restored.
   const catalogIds = rows.sessions.map((row) => row.id);
   const withHistory = new Set(
     (await db.selectDistinct({ id: messages.sessionId }).from(messages)

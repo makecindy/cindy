@@ -1,6 +1,5 @@
 import { subagentModelSettings } from './SubagentModelSection.settings-search';
 import { useAppSettingsRevision } from '@/hooks/useAppSettingsRevision';
-/** Settings -> Personalization: Claude Code default Subagent model + Codex smart routing. */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -51,11 +50,8 @@ export function SubagentModelSection() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { providers, loading: providersLoading } = useProviders();
-  // Subagent 也能选一条智能路由(2026-11-26 用户裁决)：只列自己排的、含本机 Claude Code 来源的路由。子代理跑在主任务的
-  // 来源上，用的是路由里与主任务同一个供应商的那个模型；合并整个供应商的路由对它等于直接选模型，不另列。
   const { config: groupsConfig } = useModelGroups();
   const [settings, setSettings] = useState<SubagentModelSettingsState | null>(null);
-  // 选着的路由删掉了、或者里面不再有本机 Claude Code 来源：仍列在那里并写明，不让按钮变成空白(与辅助模型同一种写法)。
   const activeRouteId = auxiliaryRouteRefId(settings?.claudeCode ?? '');
   const missingRouteName = t('settings.auxiliaryModels.missingRoute');
   const subagentRoutes = useMemo(() => {
@@ -213,7 +209,6 @@ export function SubagentModelSection() {
   );
 }
 
-/** Subagent 卡片的展示部分;云实例设置传入目标实例的值与 deviceId(模型目录所在设备)。 */
 export function SubagentModelSectionView({
   claudeCode,
   claudeCodeProviderId,
@@ -244,13 +239,11 @@ export function SubagentModelSectionView({
   onNavigateToProviders?: () => void;
   deviceId?: string;
   setClaudeModel: (model: string | null, providerId: string | null) => Promise<boolean | undefined>;
-  /** 本机设置才传：Subagent 能选的智能路由；选中时 claudeCode 存为 route:<路由 id>。 */
   modelGroups?: ModelGroupsPickerProps;
   resolveClaudeProviderId: (modelId: string, providerId: string | null) => string | null;
   resetClaude: () => void;
   resetSmartRouting: () => void;
   setSmartRouting: (next: boolean) => void;
-  /** Cloud settings: a group that could not be read says so here, in place of the heading's action. */
   headingStatus?: React.ReactNode;
 }) {
   const { t } = useTranslation();
@@ -267,11 +260,9 @@ export function SubagentModelSectionView({
         <SettingsRow
           lead={<ClaudeMark size={16} className="text-[var(--text-secondary)]" />}
           title="Claude Code"
-          // 字段最窄 200px，放不下时整个换到名字下一行(MODEL_FIELD_MIN_WIDTH_CLASS)。
           wrap
           trailing={
             <div className={cn('flex flex-[1_1_200px] flex-wrap items-center gap-2', MODEL_FIELD_MIN_WIDTH_CLASS)}>
-              {/* Per-setting reset: left of the control, only while customized. */}
               <DefaultOverrideControls
                 isCustomized={claudeCustomized}
                 disabled={pending}

@@ -1,9 +1,3 @@
-// Protects the diagnosis path for Windows lock-screen setup. Before this, the
-// helper printed a bare "error", Main threw a generic failure and the settings
-// page said only "authorization was not completed" — so a failed setup gave
-// nobody anything to act on. These cases assert the production entry points
-// carry the helper's step code through, and that a helper which cannot work out
-// where it would install is not offered to the user as a setup they can finish.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,11 +28,11 @@ import {
   configureWindowsDesktopSupport,
   readWindowsDesktopDetail,
   readWindowsDesktopSupport,
+  resolveWindowsCargoExecutable,
   windowsCargoTarget,
   WindowsDesktopSetupError,
 } from '../windowsHost';
 
-/** `promisify(execFile)` calls the callback form, so replies go through it. */
 function helperPrints(stdout: string, exitCode = 0): void {
   execFile.mockImplementation((_binary, _args, _options, callback) => {
     if (exitCode === 0) {
@@ -55,7 +49,6 @@ afterEach(() => {
   electronApp.getPath.mockReset();
   execFile.mockReset();
 });
-// Set by Electron in a packaged app; the helper path is built from it.
 Object.defineProperty(process, 'resourcesPath', {
   value: 'C:\\Program Files\\Cindy\\resources',
   configurable: true,
@@ -68,14 +61,40 @@ describe.skipIf(process.platform !== 'win32')('windows lock-screen setup diagnos
     expect(() => windowsCargoTarget('ia32')).toThrow('Unsupported Windows desktop architecture');
   });
 
+  it('resolves cargo.exe from USERPROFILE or home before falling back to PATH', async () => {
+    const profileCargo = path.join('C:\\Users\\profile', '.cargo', 'bin', 'cargo.exe');
+    const homeCargo = path.join('C:\\Users\\home', '.cargo', 'bin', 'cargo.exe');
+    await expect(
+      resolveWindowsCargoExecutable(
+        'C:\\Users\\home',
+        { USERPROFILE: 'C:\\Users\\profile' },
+        async (candidate) => {
+          if (candidate !== profileCargo) throw new Error('ENOENT');
+        },
+      ),
+    ).resolves.toBe(profileCargo);
+    await expect(
+      resolveWindowsCargoExecutable(
+        'C:\\Users\\home',
+        { USERPROFILE: 'C:\\Users\\profile' },
+        async (candidate) => {
+          if (candidate !== homeCargo) throw new Error('ENOENT');
+        },
+      ),
+    ).resolves.toBe(homeCargo);
+    await expect(
+      resolveWindowsCargoExecutable('C:\\Users\\home', {}, async () => {
+        throw new Error('ENOENT');
+      }),
+    ).resolves.toBe('cargo');
+  });
+
   it('reads the failed step from a status line and from an error line', () => {
     expect(readWindowsDesktopDetail('installRequired protected-root 0')).toBe('protected-root 0');
     expect(readWindowsDesktopDetail('error service-create 5')).toBe('service-create 5');
     expect(readWindowsDesktopDetail('error elevate-child/stage-write 5')).toBe(
       'elevate-child/stage-write 5',
     );
-    // Nothing that is not a step code may reach the log or the settings page,
-    // since a path or account name there would leak machine content.
     expect(readWindowsDesktopDetail('error C:\\Users\\someone\\Cindy failed')).toBeUndefined();
     expect(readWindowsDesktopDetail('ready')).toBeUndefined();
     expect(readWindowsDesktopDetail(undefined)).toBeUndefined();
@@ -109,9 +128,6 @@ describe.skipIf(process.platform !== 'win32')('windows lock-screen setup diagnos
   });
 
   it('does not offer setup when the helper cannot locate an installation', async () => {
-    // `installRequired` from the helper means it could not work out where it
-    // would install at all. Reporting that as a pending setup would leave the
-    // user pressing a button that can never succeed.
     helperPrints('installRequired protected-root 0');
     expect(await readWindowsDesktopSupport()).toBe('unavailable');
   });

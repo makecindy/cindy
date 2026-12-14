@@ -6,7 +6,6 @@ import { createPeerFileCache } from '@/device-link/peerFileCache';
 import { effectiveRemoteMediaSshContext, remoteFileMediaUrl, type RemoteMediaSshContext } from './fileBrowserGallery';
 import { HTML_SNAPSHOT_MAX_ENTRIES, HTML_SNAPSHOT_MAX_BYTES, type HtmlSnapshotEntry } from './htmlDirectorySnapshot';
 
-/** Reuse the account's existing disk cache and pressure-based eviction. No network here. */
 export function createMobileHtmlPreviewCache(deviceId: string, root: string, ssh?: RemoteMediaSshContext | null) {
   const owner = getMobileAuthOwner();
   if (!owner.accountId || isSharedTaskPeer(deviceId)) return undefined;
@@ -28,7 +27,7 @@ export function createMobileHtmlPreviewCache(deviceId: string, root: string, ssh
         if (!hit || hit.size > maxBytes || !current()) return null;
         await new File(hit.uri).copy(destination);
         if (current() && destination.size === hit.size) return hit.size;
-      } catch { /* Missing/evicted files are ordinary cache misses. */ }
+      } catch { }
       try { destination.delete(); } catch {}
       return null;
     },
@@ -36,7 +35,7 @@ export function createMobileHtmlPreviewCache(deviceId: string, root: string, ssh
       try {
         const disk = await cache;
         if (current()) await disk.storePreview(key(relative), source.uri, mime, source.size);
-      } catch { /* Persistence must not fail a readable preview. */ }
+      } catch { }
     },
     async manifest(entry: string): Promise<HtmlSnapshotEntry[] | null> {
       try {
@@ -62,7 +61,7 @@ export function createMobileHtmlPreviewCache(deviceId: string, root: string, ssh
         temporary.writeSync(JSON.stringify(files));
         const disk = await cache;
         if (current()) await disk.storePreview(key(entry, true), temporary.uri, 'application/json', temporary.size);
-      } catch { /* Old clients may rebuild the directory if its manifest was evicted. */ }
+      } catch { }
       finally { try { temporary.delete(); } catch {} }
     },
   };

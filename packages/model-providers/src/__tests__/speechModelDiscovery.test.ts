@@ -17,8 +17,6 @@ function provider(models: ProviderRuntimeModelConfig[], id = 'speech-account') {
 }
 
 describe('BYOK speech discovery and projection', () => {
-  // Unit, #15359: a bare ID from the OpenAI preset used to opt both engines into Responses.
-  // Exercise fresh discovery and the same provider reopened with pre-fix ID-only records.
   it('keeps official transcription and realtime endpoints out of both agent selectors', () => {
     const ids = ['gpt-transcribe', 'gpt-live-transcribe', 'gpt-realtime-translate', 'gpt-5-search-api', 'gpt-6.2-sol'];
     const baseUrl = 'https://API.OpenAI.com:443/v1/';
@@ -141,8 +139,6 @@ describe('BYOK speech discovery and projection', () => {
     ] })!);
     expect(merged[0]).toMatchObject(original[0]);
     const p = provider(merged);
-    // PR #6768: the saved display switch must survive the media projection too;
-    // checking only models.codex missed unchecked TTS leaking into the voice picker.
     expect(p.audioModels?.[0]).toMatchObject({ id: 'gpt-private', name: 'My Voice',
       mode: 'audio_speech', nativeApi: 'openai-audio-speech', defaultEnabled: false });
     expect(projectProviderMediaModels(p, registry, {
@@ -192,8 +188,6 @@ describe('ElevenLabs speech capability discovery', () => {
       expect(p.audioModels).toBeUndefined();
       expect(isAgentSelectableModel(p.models.codex![0], { userProvider: true })).toBe(false);
     } else {
-      // Missing/invalid capability is not a denial: this exact official ID now has
-      // a public TTS declaration, while the raw discovery still has no mode.
       expect(p.audioModels?.[0]).toMatchObject({ id: modelId, mode: 'audio_speech' });
     }
   });

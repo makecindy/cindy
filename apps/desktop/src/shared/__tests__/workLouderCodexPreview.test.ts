@@ -44,8 +44,6 @@ describe('workLouderCodexStickPreviewOffset', () => {
   });
 });
 
-// #9403：设备按 512 字符收任务标题，超长标题会让整份任务列表被主进程拒收。
-// 截断必须与主进程校验同口径（UTF-16），否则截完还是会被拒。
 describe('capWorkLouderTaskTitle', () => {
   it('keeps short titles and caps long ones at the device limit', () => {
     expect(capWorkLouderTaskTitle('Fix #1234')).toBe('Fix #1234');
@@ -56,7 +54,7 @@ describe('capWorkLouderTaskTitle', () => {
   });
 
   it('drops a half surrogate pair left at the cut so the device shows no broken glyph', () => {
-    const title = `${'a'.repeat(511)}😀`; // 511 ASCII + 一个 emoji（2 个 code unit）
+    const title = `${'a'.repeat(511)}😀`;
     expect(title.length).toBe(513);
     expect(capWorkLouderTaskTitle(title)).toBe('a'.repeat(511));
   });

@@ -51,8 +51,6 @@ describe('sessionStartingStore', () => {
     expect(getStartingSessionIds()).toBe(first);
   });
 
-  // Regression: a fast remote Done can precede the view's running render (or remount).
-  // #11113 / unit: receipt ownership must survive remounts but never cross inputs.
   it('retains a received terminal across view lifetimes and forgets it for the next send', () => {
     noteStartingTerminal('remote', 'first');
     markSessionStarting('remote', 'first');

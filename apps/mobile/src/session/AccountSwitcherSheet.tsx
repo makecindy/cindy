@@ -103,7 +103,6 @@ export function AccountSwitcherSheet({
     });
   };
 
-  // 「添加账号」是普通次级操作,用共享按钮;登录专用的品牌按钮只留给登录画布。
   const footer = (
     <MainWindowActionButton
       action={{
@@ -223,7 +222,6 @@ const makeStyles = (colors: ThemeColors) =>
       marginHorizontal: spacing.lg,
     },
     loading: { paddingVertical: spacing.xl },
-    // 报错说明文字走黑白系 errorText;红色只留给状态点与破坏性按钮。
     error: {
       color: colors.errorText,
       fontSize: typeScale.footnote,

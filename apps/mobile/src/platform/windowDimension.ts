@@ -1,10 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { Dimensions, type ScaledSize } from 'react-native';
 
-/** Text and swipe rows need one dimension, not every keyboard/window event.
- * Share the native subscription across mounted rows and notify only when that
- * dimension changes. Read through Dimensions so a change before subscription
- * (or while no rows are mounted) is still observed by useSyncExternalStore. */
 function dimensionStore(key: keyof ScaledSize) {
   const listeners = new Set<() => void>();
   let subscription: ReturnType<typeof Dimensions.addEventListener> | undefined;

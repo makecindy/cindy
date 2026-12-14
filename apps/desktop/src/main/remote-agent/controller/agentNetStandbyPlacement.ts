@@ -44,7 +44,6 @@ async function readPlacement(file: string, shareId: string): Promise<AgentNetSta
   }
 }
 
-/** A task with an uncertain or successful open must keep its original native history location. */
 export function readAgentNetStandbyPlacement(shareId: string, sessionId: string): Promise<AgentNetStandbyPlacement | undefined> {
   return readPlacement(placementPath(shareId, sessionId), shareId);
 }
@@ -75,7 +74,6 @@ export async function rememberAgentNetStandbyPlacement(placement: AgentNetStandb
   assertCurrent();
 }
 
-/** Clear only the exact reservation being released or replaced by an accepted handoff. */
 export async function clearAgentNetStandbyPlacement(placement: AgentNetStandbyPlacement, sessionId: string,
   assertCurrent: () => void): Promise<void> {
   const file = placementPath(placement.shareId, sessionId);

@@ -60,8 +60,6 @@ afterEach(() => {
 });
 
 describe('dedicated Auto-review candidate policy', () => {
-  // #8706 unit: the old chain retries hard quota failures and loses the cause at Core.
-  // Existing missing-model/transient tests do not cover deterministic quota or auxiliary quota.
   it.each(['dedicated', 'auxiliary'] as const)('preserves %s quota through the reviewer and Core without retrying it', async (phase) => {
     const log = logger();
     const quota = {
@@ -92,9 +90,6 @@ describe('dedicated Auto-review candidate policy', () => {
     }));
   });
 
-  // #10385: existing router tests stopped at null and never checked the host/Core handoff.
-  // Unit: all dedicated providers unavailable + no explicit auxiliary chain must produce
-  // an actionable, credential-safe notice through the real review entry points.
   it('preserves missing-model diagnostics through the reviewer and Core notice', async () => {
     const log = logger();
     const route = createAutoReviewModelRouter({
@@ -130,7 +125,6 @@ describe('dedicated Auto-review candidate policy', () => {
     expect(AUTO_REVIEW_ROUTER_GUARD_TIMEOUT_MS).toBeLessThan(getAutoReviewDelegateHardCeilingMs());
   });
 
-  // #10385, unit: skipped providers must not overwrite an actual failure or a stale account snapshot.
   it.each(['http_error', 'timeout', 'empty_response', 'malformed', 'configuration_unavailable'] as const)(
     'does not describe %s as missing review configuration', async (failure) => {
       const log = logger();
@@ -278,7 +272,6 @@ describe('dedicated Auto-review candidate policy', () => {
       ['openai', 'codex-auto-review'],
       ['openai', 'gpt-6-luna'],
     ]);
-    // Claude 订阅只供内置 Claude Code CLI 使用,不作为 Cindy 直连审阅的候选。
     expect(JSON.stringify(DEDICATED_AUTO_REVIEW_CANDIDATES)).not.toMatch(
       /xai|deepseek|kimi|custom|anthropic|claude/i,
     );
@@ -295,7 +288,6 @@ describe('dedicated Auto-review candidate policy', () => {
         case 'chatgpt-auto-review':
           return failed(candidate, 'http_error', 400);
         case 'chatgpt-luna':
-          // 首次空响应在原位重试一次,重试成功即收口。
           return calls.filter((id) => id === 'chatgpt-luna').length === 1
             ? failed(candidate, 'empty_response')
             : succeeded(candidate, '{"verdict":"allow","reason":"Routine"}');
@@ -337,7 +329,6 @@ describe('dedicated Auto-review candidate policy', () => {
     const requestCandidate = vi.fn((_prompt, candidate) => {
       calls.push(candidate.id);
       if (candidate.id === 'cindy-gateway') {
-        // Simulates credential refresh that ignores AbortSignal and never settles.
         return new Promise<UtilityTextResult>(() => undefined);
       }
       return Promise.resolve(succeeded(candidate, '{"verdict":"allow"}'));
@@ -362,7 +353,6 @@ describe('dedicated Auto-review candidate policy', () => {
           ? new Promise<UtilityTextResult>(() => undefined)
           : Promise.resolve(succeeded(candidate, '{"verdict":"allow"}'));
       }
-      // 本机没有可用 OpenAI 凭证:立即返回,不占预算。
       return Promise.resolve<UtilityTextResult>({ ok: false, reason: 'no_candidate', attempts: [] });
     });
     const route = createAutoReviewModelRouter({ logger: log, requestCandidate });
@@ -390,7 +380,6 @@ describe('dedicated Auto-review candidate policy', () => {
       if (candidate.id === 'cindy-gateway' && calls.length > 1) {
         return Promise.resolve(succeeded(candidate, '{"verdict":"allow"}'));
       }
-      // 首次网关与 luna 都耗满超时。
       return new Promise<UtilityTextResult>(() => undefined);
     });
     const route = createAutoReviewModelRouter({ logger: logger(), requestCandidate });
@@ -399,7 +388,6 @@ describe('dedicated Auto-review candidate policy', () => {
     await vi.advanceTimersByTimeAsync(AUTO_REVIEW_CANDIDATE_TIMEOUT_MS * 2);
 
     await expect(pending).resolves.toBe('{"verdict":"allow"}');
-    // luna 不得原位重试插到已排队的网关重试前面。
     expect(calls).toEqual(['cindy-gateway', 'chatgpt-auto-review', 'chatgpt-luna', 'cindy-gateway']);
   });
 
@@ -418,7 +406,6 @@ describe('dedicated Auto-review candidate policy', () => {
 
     await expect(pending).resolves.toMatchObject({ failure: 'timeout' });
     expect(calls).toEqual(['cindy-gateway', 'chatgpt-auto-review', 'chatgpt-luna']);
-    // 已排队的延后重试因预算不足被跳过时要留下记录,不能只剩一条 deferred。
     const skipped = log.warn.mock.calls
       .filter(([message]) => message === 'auto-review model candidate retry skipped')
       .map(([, fields]) => fields.candidateId);

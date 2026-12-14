@@ -77,7 +77,6 @@ describe('外部主题导入（main 侧编排）', () => {
   let home: string;
   let sourceDir: string;
 
-  /** 让下一次文件对话框"选中"给定路径。 */
   function pickFile(filePath: string): void {
     vi.spyOn(dialog, 'showOpenDialog').mockResolvedValue({
       canceled: false,
@@ -127,7 +126,6 @@ describe('外部主题导入（main 侧编排）', () => {
     expect(result.written[0]).toMatchObject({ name: 'One Dark Pro', type: 'dark' });
     expect(result.report.source).toBe('vscode');
 
-    // 端到端:loader 能把产物解析成一个可用主题。
     const loaded = loadLocalThemesSync();
     expect(loaded.success).toBe(true);
     expect(loaded.diagnostics).toEqual([]);
@@ -138,7 +136,6 @@ describe('外部主题导入（main 侧编排）', () => {
       type: 'dark',
     });
     expect(loaded.themes[0].colors.surface).toBe('#282c34');
-    // 单产物不写 family（各自成家族，与老本地主题行为一致）。
     expect(loaded.themes[0].family).toBeUndefined();
   });
 
@@ -149,7 +146,6 @@ describe('外部主题导入（main 侧编排）', () => {
 
     if (result.canceled) throw new Error('expected written result');
     expect(result.written).toHaveLength(2);
-    // 目录名兜底成主题名（`<vault>/.obsidian/themes/<名字>/theme.css`）。
     expect(result.written.every((w) => w.name === 'Minimal')).toBe(true);
 
     const loaded = loadLocalThemesSync();
@@ -175,8 +171,6 @@ describe('外部主题导入（main 侧编排）', () => {
     );
   });
 
-  // 回归:family 判重曾只看显式 family 字段,漏了「无 family 的旧主题各自成家族」
-  // 那一类,导致新导入的家族与旧主题撞键、变体被静默隐藏。
   it('已有同名旧本地主题（无 family）时，导入的家族键让位，不与之合并', async () => {
     const dir = path.join(home, '.cindy', 'themes');
     fs.mkdirSync(dir, { recursive: true });
@@ -191,14 +185,11 @@ describe('外部主题导入（main 侧编排）', () => {
 
     if (result.canceled) throw new Error('expected written result');
     const loaded = loadLocalThemesSync();
-    // 旧主题隐式家族键是 `minimal`，所以导入的两个产物必须让位到 `minimal-2`。
     const families = new Set(
       loaded.themes.filter((t) => t.family).map((t) => t.family),
     );
     expect(families).toEqual(new Set(['minimal-2']));
-    // 旧主题原样保留。
     expect(loaded.themes.find((t) => t.id === 'minimal-local')?.name).toBe('Old Minimal');
-    // 双态产物都在，没有被吸进旧主题的家族。
     expect(loaded.themes.filter((t) => t.family === 'minimal-2')).toHaveLength(2);
   });
 
@@ -221,12 +212,9 @@ describe('外部主题导入（main 侧编排）', () => {
     const result = await importExternalTheme();
 
     if (result.canceled) throw new Error('expected written result');
-    // 已有主题占了 `one-dark-pro` 这个家族键，单产物必须让位。
     expect(result.written[0].id).toBe('one-dark-pro-2');
   });
 
-  // 回归:双态写到一半失败时若不回滚,目录里会留下一个孤立单态主题,与 UI 的
-  // 「导入失败」提示矛盾,刷新后还会冒出来。
   it('双态导入第二个文件写失败时回滚第一个，不留孤立产物', async () => {
     pickFile(writeSource('Minimal/theme.css', OBSIDIAN_THEME));
     const realWriteFile = fs.promises.writeFile;
@@ -238,7 +226,6 @@ describe('外部主题导入（main 侧编排）', () => {
     });
 
     await expect(importExternalTheme()).rejects.toThrow('THEME_WRITE_ERROR');
-    // 关键:第一个产物已被回滚，目录干净。
     expect(loadLocalThemesSync().themes).toEqual([]);
   });
 

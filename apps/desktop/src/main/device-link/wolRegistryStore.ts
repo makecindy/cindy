@@ -1,16 +1,3 @@
-/**
- * Account-scoped persistent WOL registry store.
- *
- * File: <userData>/device-link-wol-registry.json (mode 0600 on POSIX).
- *
- * Security invariants:
- * - Pure Node implementation (no Electron imports) so Desktop and Node Host share it.
- * - Records are strictly partitioned by hashed account scope so switching accounts never
- *   exposes or reuses another account's device MAC/subnet records.
- * - Every read and write re-validates MAC addresses and private IPv4 CIDR/broadcasts via
- *   `parseWolInterfaceTarget`.
- * - Never logs raw MAC addresses or IP addresses.
- */
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -27,48 +14,11 @@ export interface WolStoredDeviceRecord {
   deviceId: string;
   interfaces: WolInterfaceTarget[];
   updatedAt: number;
-  /**
-   * Member directory scopes that have observed this device (e.g. `'official'`, `'relay:<hash>'`).
-   * Omitted for legacy on-disk records or transport-subset (`encryptedOnly`) syncs whose owning
-   * member directory is unknown; directory-absence pruning only removes scopes covered by the
-   * pruning directory (preserving records from other relays and unknown-source legacy records),
-   * while explicit revocations (`removeDevice` / `clearAccount`) always delete regardless of scope.
-   */
   directoryScopes?: string[];
-  /**
-   * Stable per-registration identifier generated on record creation and preserved across in-place
-   * profile refreshes (NIC or `updatedAt` updates). Changes only when a device is deleted and
-   * later re-registered so pending scoped operations survive normal refreshes while never applying
-   * to a brand-new re-registered record.
-   */
   registrationId?: string;
-  /**
-   * Per-scope grant instance tokens keyed by `directoryScope`. Minted whenever a `directoryScope`
-   * is newly acquired by a record, preserved across in-place profile refreshes that inherit the
-   * scope, and removed when the scope is pruned or evicted. Distinguishes an inherited scope grant
-   * from a scope that was removed and later re-acquired on the same `registrationId`.
-   */
   scopeVersions?: Record<string, string>;
-  /**
-   * Directory scopes currently pending re-verification because a `read_failed` omission could not
-   * prove whether the on-disk scope grant predated or postdated the omission. Persisted on disk so
-   * proxy restarts and sibling handles share the suspension while preserving the record and any
-   * independent valid scopes; cleared for a scope once fresh profile data or scope confirmation
-   * arrives for that same scope.
-   */
   unverifiedDirectoryScopes?: string[];
-  /**
-   * Per-scope hash-chained prune tokens (newest 64 pruned scopes on this surviving record).
-   * Advancing only the stripped scope's token (`H(prev : opPruneToken)`) prevents an independent
-   * handle pruning scope X from invalidating another handle's valid deferred `attach_scope(Y)`,
-   * while preventing cross-handle collisions and stale replay restoration.
-   */
   scopePruneTokens?: Record<string, string>;
-  /**
-   * Hash-chained overflow floor folded whenever an older entry is evicted past the 64-entry cap
-   * of `scopePruneTokens`. Keeps per-record state O(1) while ensuring evicted historical scopes
-   * still fail closed on stale replays.
-   */
   scopePruneOverflowToken?: string;
 }
 
@@ -80,18 +30,7 @@ interface WolDeletedDevicePruneState {
 interface WolRegistryFileData {
   version: 1;
   accounts: Record<string, Record<string, WolStoredDeviceRecord>>;
-  /**
-   * Per-account, per-device prune tokens retained after a device record is deleted (when its last
-   * scope is pruned or explicitly removed). Carries zero NIC/MAC/IP data and is inherited back
-   * onto any subsequent re-registration so stale first-time RPCs from the pruned scope cannot
-   * resurrect deleted records or overwrite newer re-registrations.
-   */
   deletedDevices?: Record<string, Record<string, WolDeletedDevicePruneState>>;
-  /**
-   * Per-account hash-chained overflow floor folded whenever an entry is evicted past the 128-entry
-   * cap of `deletedDevices[scopeKey]`. Ensures a stale first-time RPC whose target's deletion
-   * record was evicted still fails closed (`stale`) instead of reverting to an empty prune token.
-   */
   deletedDevicesOverflowTokens?: Record<string, string>;
 }
 
@@ -122,7 +61,6 @@ export interface WolRegistryRemoveResult extends WolRegistryPersistResult {
 
 export interface WolRegistryPruneResult extends WolRegistryPersistResult {
   removedIds: string[];
-  /** Device IDs whose `directoryScope` tag was stripped (including `removedIds` and multi-scope records). */
   prunedScopeIds?: string[];
 }
 
@@ -131,25 +69,17 @@ export interface WolRegistryClearResult extends WolRegistryPersistResult {
 }
 
 export interface WolDeviceScopeVersion {
-  /** Whether disk or warm cache could be inspected cleanly at capture time. */
   readable: boolean;
-  /** `recordVersionFingerprint(record)` at capture time, or `null` if the record was absent. */
   registrationId: string | null;
-  /** Whether `directoryScope` was already present on the record at capture time (always true when unscoped). */
   scopePresent: boolean;
-  /** Directory scope for which `scopePruneToken` and `scopeUnverified` were captured (even for partial snapshots). */
   directoryScope?: string;
-  /** Effective prune token for `directoryScope` at capture time (`''` if never pruned / absent). */
   scopePruneToken: string;
-  /** Whether `directoryScope` was already marked unverified on the record at capture time. */
   scopeUnverified: boolean;
 }
 
 export interface WolRegistryUpsertResult extends WolRegistryPersistResult {
   outcome: 'created' | 'updated' | 'unchanged' | 'preserved' | 'stale' | 'read_failed' | 'write_failed' | 'invalid';
-  /** True only when `rawInterfaces` is confirmed on disk (created, updated, or already identical). */
   interfacesPersisted: boolean;
-  /** Surviving/created record's `registrationId` fingerprint when persisted or unchanged. */
   registrationId?: string;
 }
 
@@ -390,8 +320,6 @@ function normalizeRegistryData(raw: unknown): WolRegistryFileData {
       }
     }
   }
-  // Enforce the exact same newest-128 per-account live device cap on read as on write, preserving
-  // any evicted record's prune/revocation tokens in `deletedDevices` (and folding on overflow).
   for (const [scopeKey, bucket] of Object.entries(accounts)) {
     enforceAccountDeviceCap(bucket, deletedDevicesMap, rawOverflowMap, scopeKey);
   }
@@ -440,7 +368,6 @@ function recordScopePruneToken(
 ): string {
   const prev = getEffectiveScopePruneToken(pruneTokens, overflowToken, directoryScope);
   const next = advanceScopePruneToken(prev, opPruneToken);
-  // Move `directoryScope` to the newest (tail) slot before enforcing the 64-entry cap.
   delete pruneTokens[directoryScope];
   pruneTokens[directoryScope] = next;
   let nextOverflow = overflowToken;
@@ -565,14 +492,6 @@ function enforceAccountDeviceCap(
 }
 
 interface SharedPendingRevocation {
-  /**
-   * Single canonical hash-chained token advanced on every unpersisted explicit revocation of
-   * `(resolvedPath, scopeKey, deviceId)` across ALL handles in this process. Because explicit
-   * unpersisted revocations have a single owner (`pendingRevocationsByPath`, never duplicated in
-   * handle-private `pendingOps`), applying this canonical token identically on read, version
-   * capture, write validation, and flush takeover guarantees bit-identical results regardless of
-   * which handle flushes to disk.
-   */
   canonicalToken: string;
   updatedSeq: number;
   owners: Map<symbol, (scopeKey: string, deviceId: string) => void>;
@@ -586,8 +505,6 @@ interface PathPendingRevocationSnapshot {
   owners: Array<[symbol, (scopeKey: string, deviceId: string) => void]>;
 }
 
-// Process-wide single authoritative owner of unpersisted explicit revocations (`removeDevice`)
-// keyed by resolved registry file path -> `scopeKey` -> `deviceId` -> `SharedPendingRevocation`.
 let nextPathRevocationSeq = 0;
 const pendingRevocationsByPath = new Map<
   string,
@@ -803,24 +720,8 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     unlinkSync: ports.fsOps?.unlinkSync ?? fs.unlinkSync,
   };
   let cachedPath: string | null = null;
-  // Composite file signature prevents stale reads on filesystems with coarse mtime resolution
-  // (e.g. Windows NTFS ~15.6ms ticks) when another handle atomically replaces the registry file.
   let cachedFileSignature: string | null = null;
   let cachedData: WolRegistryFileData | null = null;
-  // Append-only chronological log of unpersisted mutations with per-scope origin provenance
-  // (`disk:<scopeToken>` vs. unique monotonic `opId`). Replaying strictly in arrival order (never
-  // deleting earlier ops from the middle of the log) guarantees that:
-  // - inter-op dependencies (e.g. attach temp -> prune official -> attach survivor -> prune temp)
-  //   always preserve the exact healthy-disk outcome;
-  // - pruning a scope introduced only by this handle's unpersisted op (`matchOrigin: opId`)
-  //   cancels only that pending op and NEVER strips an independent scope written to disk later
-  //   by another handle (`disk:<token>`);
-  // - pruning a disk-origin scope (`disk:<token>`) strips the exact grant instance observed at
-  //   prune time (still pruning scopes inherited across normal in-place refreshes) while NEVER
-  //   stripping a scope that another handle removed and later re-acquired on the same
-  //   `registrationId` (which mints a new `<token>`);
-  // - enforcing the 16-scope cap only after all queued ops settle prevents invalidated pending
-  //   attachments from evicting unrelated older scopes.
   type ScopeOrigin = `disk:${string}` | number;
   interface KnownRecordSnapshot {
     registrationId: string;
@@ -873,15 +774,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       directoryScope: string;
       registeredIds: ReadonlySet<string>;
       tagRegisteredMembers: boolean;
-      /**
-       * Pre-failure records observed by this handle before `read_failed`, or `null` if this handle
-       * had never read disk cleanly.
-       */
       knownRecords: ReadonlyMap<string, KnownRecordSnapshot> | null;
-      /**
-       * File `statSignature` captured when `statSync` succeeded before `readFileSync` failed, or
-       * `null` when `statSync` itself failed.
-       */
       observedFileSignature: string | null;
     };
 
@@ -1169,7 +1062,6 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         if (revokedDeviceKeys?.has(`${op.scopeKey}\0${op.deviceId}`)) continue;
         const entry = bucket[op.deviceId];
         if (!entry) continue;
-        // Require exact `registrationId` match and observed prune token presence before attaching.
         if (
           op.expectedFingerprint === undefined
           || op.expectedPruneToken === undefined
@@ -1179,7 +1071,6 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         }
         const explicitScopePruneToken = entry.pruneTokens[op.directoryScope];
         if (explicitScopePruneToken !== undefined) {
-          // Proven prune history exists for this exact `directoryScope`: reject stale mismatch.
           if (explicitScopePruneToken !== op.expectedPruneToken) {
             continue;
           }
@@ -1189,15 +1080,11 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
           continue;
         }
         if (entry.pruneOverflowToken === op.expectedPruneToken) {
-          // Neither this scope nor the overflow floor changed since our read: attach as verified.
           if (!entry.scopes.some((s) => s.scope === op.directoryScope)) {
             entry.scopes.push({ scope: op.directoryScope, origin: op.opId, token: op.scopeToken });
           }
           continue;
         }
-        // Overflow-only ambiguity (>64 historical scopes pruned & evicted while this attach waited):
-        // preserve `op.directoryScope` as `unverified: true` so it is never silently dropped if
-        // other scopes exit, while wakeability stays suspended until same-scope re-confirmation.
         if (!entry.scopes.some((s) => s.scope === op.directoryScope)) {
           entry.scopes.push({
             scope: op.directoryScope,
@@ -1270,22 +1157,6 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         }
         continue;
       }
-      // `reconcile_scope` (queued only when disk could not be read):
-      // 1. Persisted disk pruning happens ONLY when we can prove the scope grant predated the
-      //    omission:
-      //    - `observedFileSignature === diskFileSignature` (works for both warm-cache and
-      //      cold-start `readFileSync` failures when zero writes occurred since the failure), OR
-      //    - `knownRecords` matched BOTH `registrationId` AND `scopeVersions[directoryScope]`.
-      // 2. For ANY disk-origin scope whose ordering relative to the omission cannot be proven
-      //    (cold-start `statSync EIO`, file signature changed, unseen device, OR a changed
-      //    `registrationId` / `scopeVersion` that proves only "written after cache" rather than
-      //    "written after omission"): preserve the record and all scopes on disk while persisting
-      //    `unverified: true` on `op.directoryScope` (`unverifiedDirectoryScopes`). That suspends
-      //    wakeability for `op.directoryScope` across proxy restarts and sibling handles until
-      //    fresh profile data arrives for `op.directoryScope`, while keeping independent valid
-      //    scopes (e.g. `relay:other`) immediately usable.
-      // 3. Unpersisted scopes added earlier by this handle during the same outage
-      //    (`typeof origin === 'number'`) are always undone if omitted.
       const diskUnmodifiedSinceReadFailure =
         op.observedFileSignature !== null
         && options?.diskFileSignature !== undefined
@@ -1334,8 +1205,6 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
             strippedDiskScope = true;
             continue;
           }
-          // Order relative to omission cannot be proven: preserve record on disk and persist
-          // `unverified: true` on `op.directoryScope` across handles and restarts until refreshed.
           nextScopes.push({ ...s, unverified: true });
           changed = true;
         }
@@ -1496,7 +1365,6 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       try {
         fsOps.chmodSync(tmpPath, 0o600);
       } catch {
-        // Windows / restricted filesystems may not support POSIX chmod.
       }
       fsOps.renameSync(tmpPath, targetPath);
       try {
@@ -1513,7 +1381,6 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       try {
         fsOps.unlinkSync(tmpPath);
       } catch {
-        // ignore cleanup error
       }
       const errorCode = (error as NodeJS.ErrnoException | null)?.code ?? 'WRITE_ERROR';
       if (pendingOps.length > 0 || !hasAnyPathPendingRevocations(resolvedFilePath())) {
@@ -1647,16 +1514,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     updatedAt = now(),
     options?: {
       directoryScope?: string;
-      /**
-       * When true, keep an existing valid record's interfaces/updatedAt untouched (only attaching
-       * `directoryScope` if confirmed and not yet present); never resurrect a record deleted on disk.
-       */
       preserveExistingInterfaces?: boolean;
-      /**
-       * Cross-handle version snapshot captured when the caller started the profile RPC.
-       * Rejects the write/attachment if another handle deleted, re-registered, pruned, or
-       * isolated `directoryScope` on this device before the reply arrived.
-       */
       expectedScopeVersion?: WolDeviceScopeVersion;
     },
   ): WolRegistryUpsertResult {
@@ -1676,9 +1534,6 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     const scopeKey = hashWolAccountScope(scope);
     const loaded = loadDiskState();
     if (loaded.status === 'read_failed') {
-      // Never overwrite an unreadable registry file or assume the record is absent on a transient
-      // read error; when preserving a newer record with a confirmed directory scope, queue the
-      // scope attachment so disk recovery attaches it without overwriting newer interfaces.
       if (preserveExisting && directoryScope) {
         const cachedRec = cachedData
           ? materializeEffectiveData(cachedData, { enforceScopeCap: false }).accounts[scopeKey]?.[id]
@@ -1749,11 +1604,6 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     const uncappedDeletedState = uncappedData.deletedDevices?.[scopeKey]?.[deletedDeviceKey];
     const uncappedAccountOverflow = uncappedData.deletedDevicesOverflowTokens?.[scopeKey] ?? '';
 
-    // Cross-handle version guard: reject stale replies started before another handle deleted,
-    // re-registered, pruned, or isolated `checkScope` on this device — including partial-directory
-    // replies (`directoryScope === undefined` while `expectedScopeVersion.directoryScope` is set),
-    // first-time RPCs where another handle created & deleted the device under the same scope,
-    // evicted deletion history (account overflow), and absent-device explicit revocations.
     if (expectedScopeVersion) {
       const checkScope = directoryScope ?? normalizeDirectoryScope(expectedScopeVersion.directoryScope);
       if (!expectedScopeVersion.readable) {
@@ -1788,9 +1638,6 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
 
     if (preserveExisting) {
       if (!uncappedExisting) {
-        // Never resurrect a record deleted on disk unless an explicit cross-scope caller confirmed
-        // no same-scope registration existed (e.g. another directory created and later deleted its
-        // own record while this directory's independent RPC was in flight).
         if (!expectedScopeVersion || expectedScopeVersion.registrationId !== null) {
           return { outcome: 'stale', persisted: true, interfacesPersisted: false };
         }
@@ -1849,8 +1696,6 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       }
     }
 
-    // Carry forward `unverifiedDirectoryScopes` for scopes still present EXCEPT `directoryScope`,
-    // which is freshly confirmed by this same-scope profile update.
     let nextUnverifiedDirectoryScopes: string[] | undefined;
     if (existing?.unverifiedDirectoryScopes && nextDirectoryScopes && nextDirectoryScopes.length > 0) {
       const nextScopeSet = new Set(nextDirectoryScopes);
@@ -1862,9 +1707,6 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       }
     }
 
-    // Avoid redundant disk writes when interfaces, covering directory scopes, and verification
-    // status are identical and recently saved (< 5 min), unless a previous persistence failure
-    // or shared pending revocation needs to be persisted.
     if (
       !pendingPersist
       && pathRevocationSnapshot.length === 0
@@ -1882,12 +1724,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       };
     }
 
-    // Preserve `existing.registrationId` across in-place profile refreshes (NIC or `updatedAt`
-    // updates) while minting a fresh registrationId only when creating a brand-new registration.
     const nextRegistrationId = existing ? existing.registrationId : randomUUID();
-    // Preserve per-scope tokens for inherited scopes while minting a fresh token ONLY when a scope
-    // is newly acquired (including when a previously pruned scope is re-acquired on the same
-    // registrationId).
     let nextScopeVersions: Record<string, string> | undefined;
     if (nextDirectoryScopes && nextDirectoryScopes.length > 0) {
       const existingScopeSet = new Set(existingScopes ?? []);
@@ -1928,8 +1765,6 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       ...(nextRegistrationId ? { registrationId: nextRegistrationId } : {}),
     };
     const nextBucket: Record<string, WolStoredDeviceRecord> = { ...bucket };
-    // Move `id` to the newest (tail) slot before enforcing the 128-device cap so a fresh
-    // registration/re-registration is never truncated away on re-read.
     delete nextBucket[id];
     nextBucket[id] = nextRecord;
     const nextDeletedDevicesMap: Record<string, Record<string, WolDeletedDevicePruneState>> = {};
@@ -2039,8 +1874,6 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     const targetResolvedPath = resolvedFilePath();
     const loaded = loadDiskState();
     if (loaded.status === 'read_failed') {
-      // Block this device immediately across all handles in this process and queue persistence
-      // until disk can be read cleanly and merged without clobbering unrelated accounts.
       const removePruneToken = randomUUID();
       registerPathPendingRevocation(
         targetResolvedPath,
@@ -2057,8 +1890,6 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     const existed = loaded.status === 'loaded' && Boolean(
       materializeEffectiveData(loaded.data, { diskFileSignature: loaded.fileSignature }).accounts[scopeKey]?.[id],
     );
-    // Always persist a cross-handle revocation token (even when `id` has not landed on disk yet)
-    // and block the device immediately across all handles in this process BEFORE touching disk.
     const removePruneToken = randomUUID();
     registerPathPendingRevocation(
       targetResolvedPath,
@@ -2126,11 +1957,6 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       clearPendingMutations();
       return { removedIds: [], persisted: true };
     }
-    // Inspect the uncapped origin-tracked replay so (a) scopes temporarily pushed past 16 by an
-    // unpersisted attachment are still seen and pruned, and (b) each prune target binds strictly
-    // to the exact origin (`disk:<token>` vs. a specific pending `opId`) instead of deleting
-    // earlier ops out of the log or accidentally stripping a scope later re-acquired by another
-    // handle.
     const { effective: activeRevocations } = partitionPathRevocations(
       snapshotPathPendingRevocations(resolvedFilePath()),
     );
@@ -2165,8 +1991,6 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
           }
           continue;
         }
-        // Preserve records outside this directory's coverage scope as well as legacy / unknown-source
-        // records (`scopes.length === 0`); explicit revocations use `removeDevice`.
         const matched = entry.scopes.find((s) => s.scope === directoryScope);
         if (!matched) continue;
         prunedScopeIds.push(id);
@@ -2183,11 +2007,6 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       }
     }
 
-    // For devices currently absent from `bucket` (e.g. deleted by another handle) that still have
-    // an earlier unpruned `attach_scope` or `adopt_untagged_targets` op in `pendingOps` for THIS
-    // account & `directoryScope`, append an origin-pinned undo target (`deleteIfLastScope: false`)
-    // without removing the earlier op from the log. On recovery, that exact pending op is undone
-    // without affecting a later independent disk scope or a brand-new untagged record.
     for (const op of pendingOps) {
       if (
         op.kind === 'attach_scope'
@@ -2387,7 +2206,6 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     if (!pendingPersist && snapshot.length === 0) return { persisted: true };
     const loaded = loadDiskState();
     if (loaded.status === 'read_failed') {
-      // Never write an empty fallback over an unreadable registry file.
       lastPersistErrorCode = loaded.errorCode;
       return { persisted: false, errorCode: loaded.errorCode };
     }

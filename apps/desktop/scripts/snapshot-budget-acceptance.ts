@@ -1,10 +1,3 @@
-/**
- * Opt-in, real-I/O acceptance for #7259; deliberately outside default unit tests.
- * Run from the repo root:
- * pnpm --dir apps/desktop exec vite-node --config vitest.config.ts scripts/snapshot-budget-acceptance.ts --files=100000
- * Uses production coordinator, directory detection, journal, Git and planner.
- * Electron is stubbed by the existing test config; no account or provider is used.
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -72,7 +65,6 @@ const coordinator = new GitSnapshotCoordinator({
   detectRepoRoot: async (dir) => (await detectCwd(dir)).repoRoot ?? null,
   createShadowSavepoint,
   createShadowMarker,
-  oneShot: async () => 'acceptance',
   logger,
 });
 
@@ -84,7 +76,6 @@ try {
   for (let batch = 0; batch < files; batch += 500) {
     const dir = path.join(large, 'bulk', String(batch));
     await fs.mkdir(dir, { recursive: true });
-    // Bound open files/promises even at one million entries.
     for (let offset = batch; offset < Math.min(files, batch + 500); offset += 32) {
       await Promise.all(Array.from({ length: Math.min(32, files - offset, batch + 500 - offset) },
         (_, i) => fs.writeFile(path.join(dir, `${offset + i}.txt`), 'fixture\n')));
@@ -107,7 +98,6 @@ try {
   report.headIndexSeedUnchanged = true;
   await coordinator.onTurnEnd('small');
 
-  // Read persisted evidence with a new store, then add a retry with no Git result.
   const { entries } = await listShadowSavepoints(small, 'small');
   const planInput = {
     sessionId: 'small', targetMessageClientId: 'message-1',
@@ -122,7 +112,6 @@ try {
   assert.equal(retryPlan.mode, 'conversation-only');
   report.failedRetryAfterStoreReload = retryPlan.mode;
 
-  // Real blocked Git, not a rejected mock: cancel only after receiving its PID.
   const budget = new OperationBudget(8_000);
   let onSpawn!: (pid: number) => void;
   const spawned = new Promise<number>((resolve) => { onSpawn = resolve; });
@@ -141,7 +130,6 @@ try {
 } finally {
   coordinator.onSessionClosed('large');
   coordinator.onSessionClosed('small');
-  // Only remove the unique directory created above, never an input path.
   const resolved = path.resolve(root);
   assert.equal(path.dirname(resolved), path.resolve(os.tmpdir()));
   assert(path.basename(resolved).startsWith('cindy-snapshot-acceptance-'));

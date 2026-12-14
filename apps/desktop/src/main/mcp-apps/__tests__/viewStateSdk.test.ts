@@ -7,9 +7,6 @@ import { McpError } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { createViewState, flushViewState } from '@cindy/ext-apps';
 
-// Unit: public helper + real SDK/initialize/RPC; Host tests do not cover the page's
-// debounce/flush queue. Minimum input: two edits behind one unresolved save.
-// Fake time and in-memory transport keep this layer independent of browser/DB I/O.
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
@@ -129,8 +126,6 @@ it('does not hold teardown open when the final write exceeds its bounded budget'
   pending.resolve();
 });
 
-// Review regression / unit: a second caller on one App must see the confirmed
-// page-local draft, not the immutable initialization context, and share its writer.
 it('shares the current value and writer when createViewState is called again on the same App', async () => {
   const f = await fixture({ version: 1, page: 3 });
   f.state.set({ version: 1, page: 4 }); await f.state.flush();
@@ -144,8 +139,6 @@ it('shares the current value and writer when createViewState is called again on 
   expect(f.save.mock.calls).toEqual([[{ version: 1, page: 4 }], [{ version: 1, page: 5 }]]);
 });
 
-// Unit: the public shared store must notify local consumers even without host
-// capability; unsubscription must not stop another consumer or the writer.
 it.each([true, false])('publishes current local snapshots and removes only the cancelled subscription (supported %s)', async supported => {
   const f = await fixture(null, supported);
   const first: number[] = [], second: number[] = [];
@@ -153,7 +146,7 @@ it.each([true, false])('publishes current local snapshots and removes only the c
   const stopSecond = f.state.subscribe(() => second.push(f.state.get().page));
   expect(first).toEqual([]); expect(second).toEqual([]);
   f.state.set({ version: 1, page: 2 });
-  f.state.set({ version: 1, page: 2 }); // Equal values do not notify or write twice.
+  f.state.set({ version: 1, page: 2 });
   stopFirst();
   f.state.set(s => ({ ...s, page: s.page + 1 }));
   expect(first).toEqual([2]); expect(second).toEqual([2, 3]);

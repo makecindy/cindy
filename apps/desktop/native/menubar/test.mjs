@@ -5,8 +5,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// Explicit native integration tier; compile the complete production helper once.
-// No source extraction or TS reimplementation: the probe observes real AppKit writes.
 assert.equal(process.platform, 'darwin', 'Menu bar integration tests require macOS and swiftc');
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const output = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-menubar-test-'));

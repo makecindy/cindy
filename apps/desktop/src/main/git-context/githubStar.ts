@@ -1,6 +1,5 @@
 import { githubConnection } from './githubConnection.js';
 
-/** Fixed Cindy repository operations; credentials and response bodies never leave Main. */
 export function createGithubStar(deps: {
   readToken(): Promise<string | null>;
   owner(): string | null;
@@ -13,8 +12,6 @@ export function createGithubStar(deps: {
       const token = await deps.readToken();
       if (owner !== deps.owner()) return null;
       if (!token) return null;
-      // Having a saved token is not proof of a usable, signed-in GitHub account.
-      // Reuse the existing login verifier, with the same credential as the Star request.
       if (method === 'GET') {
         const connection = await githubConnection({
           readGh: async () => token,

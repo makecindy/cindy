@@ -112,7 +112,6 @@ function toMobileAskQuestionContextMessage(msg: RemoteMessage): AskQuestionConte
   return result;
 }
 
-/** Project Mobile RemoteMessages into lightweight context descriptors for source-jump links. */
 export function toMobileAskQuestionContextMessages(
   messages: readonly RemoteMessage[],
 ): AskQuestionContextMessage[] {

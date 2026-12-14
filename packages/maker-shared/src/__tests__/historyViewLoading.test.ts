@@ -14,9 +14,6 @@ function fixture() {
 }
 
 describe('history read coverage', () => {
-  // A latest page can advance beyond the cached tail while the phone is away.
-  // The old overlap-only tests never exercised this gap (2026-10-25 shrink).
-  // Equal timestamps still have distinct rowid order; time equality is not a boundary.
   it.each(['join', 'same-time', 'failure', 'blur', 'repeated-cursor'] as const)('keeps the cached reading window until a disconnected refresh settles (%s)', async (outcome) => {
     const makePage = (ids: number[], hasMore = true): HistoryViewPage<HistoryMessageSource> => ({
       version: 1, items: ids.map(id => ({ type: 'messages', key: String(id), messages: [{
@@ -46,8 +43,6 @@ describe('history read coverage', () => {
     expect(view.getSnapshot().hasMore).toBe(false);
     if (outcome === 'failure' || outcome === 'repeated-cursor') expect(view.getSnapshot().error).toBeTruthy();
   });
-  // Desktop's push-driven repair asks these two questions to avoid a second page read
-  // per notice; an older-page read must not count as covering a latest-page notice.
   it('reports when the latest page was last read and whether a latest read is in flight', async () => {
     const { view, transport } = fixture();
     expect(view.latestReadStartedAt()).toBe(0);
@@ -123,9 +118,6 @@ describe('history pagination feedback', () => {
     expect(view.isLoadingOlder()).toBe(false);
   });
 
-  // 2026-11-17: a remote task stayed on its cached copy and the logs could not tell
-  // whether the latest read was never sent or failed, because only successes were reported.
-  // Desktop and Mobile log this event as-is, so it must carry the code, never the message.
   it('reports a failed read with its error code and without the error text', async () => {
     const diagnostic = vi.fn();
     const transport = {
@@ -136,7 +128,6 @@ describe('history pagination feedback', () => {
     };
     const view = new HistoryViewController(transport);
     await view.refresh();
-    // Desktop reads go through ipcRenderer.invoke, which wraps the main-side error.
     transport.page.mockRejectedValueOnce(new Error(
       "Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_NOT_CONNECTED] secret detail"));
     await view.refresh();
@@ -154,21 +145,6 @@ describe('history pagination feedback', () => {
   });
 });
 
-/*
- * 测试价值（properties from fix history）
- * - 生产入口与可观察结果：`HistoryViewController.refresh()` / `refresh(true)`（桌面与手机共用的历史
- *   阅读窗口）；用户看到的消息窗口 `getSnapshot().items/hasMore/nextCursor`。
- * - Bug 依据：d51754316e6（后台刷新丢掉已缓存的旧页）、d86b76f47d4（最新页与缓存窗口之间断档时
- *   不补读，旧窗口被替换）、fb712ef5cca（同一时间戳的断档被当成边界，停止补读）。
- * - 现有覆盖缺口：上面的表驱动只覆盖一个固定的 3+5 条断档；这里按「Host 历史是一个只追加的
- *   列表」的参考模型，随机交错追加、读最新页、读更旧页、运行中工作组换 key，以及可变页长和
- *   大量相同时间戳。
- * - 性质：每次读完，窗口是 Host 历史的一段连续区间（不丢、不重、不乱序）；读最新页后窗口到达
- *   历史末尾；hasMore/nextCursor 与区间起点一致；已读过的旧消息不会因为读最新页而丢失。
- * - 最小失败输入（回退 fb712ef5cca）：两条同一时间戳的消息，页长 1，先读最新页、再追加 2 条后
- *   读最新页 —— 旧窗口被丢弃。
- * - tier：unit（内存 transport，无真实等待）；实测耗时：整文件约 1 s。
- */
 describe('history reading window properties from fix history', () => {
   type HostItem = { source: string; key: string; at: number; work: boolean };
   type Op = { kind: 'append'; count: number; sameTime: boolean } | { kind: 'latest' } | { kind: 'older' }
@@ -230,12 +206,10 @@ describe('history reading window properties from fix history', () => {
           expect(snapshot.error).toBeNull();
           const sources = snapshot.items.map(sourceOf);
           const start = host.findIndex((item) => item.source === sources[0]);
-          // Contiguous slice of the host history: no gap, duplicate or reordering.
           expect(sources).toEqual(host.slice(start, start + sources.length).map((item) => item.source));
           if (op.kind === 'latest') expect(start + sources.length).toBe(host.length);
           expect(snapshot.hasMore).toBe(start > 0);
           expect(snapshot.nextCursor).toBe(start > 0 ? String(start) : null);
-          // Older rows already read are never dropped by a later refresh.
           expect(start).toBeLessThanOrEqual(windowStart);
           windowStart = start;
         }

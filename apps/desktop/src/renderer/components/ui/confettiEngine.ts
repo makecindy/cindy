@@ -1,11 +1,3 @@
-/**
- * Zero-dependency, zero-allocation-per-frame confetti physics and batched 2D
- * renderer shared by the OffscreenCanvas worker and the main-thread fallback.
- *
- * Uses closed-form time integration (`k = 1 + elapsedMs * 0.06`) matching the
- * Star and Quota presets at any display refresh rate (60Hz / 120Hz / 144Hz)
- * without canvas-confetti's 15ms frame-skipping throttle.
- */
 import { CONFETTI_COLORS } from '@cindy/maker-shared/confetti-palette';
 
 export type ConfettiPreset = 'star' | 'quota';
@@ -57,9 +49,7 @@ const PRESET_MARGINS: Record<
   ConfettiPreset,
   { readonly left: number; readonly right: number; readonly top: number; readonly bottom: number }
 > = {
-  // Max travel at v=45, decay=0.9: horizontal 450px, upward peak ~300px, downward ~1137px.
   star: { left: 500, right: 500, top: 340, bottom: 1200 },
-  // Max travel at v=8.25, decay=0.92, gravity=0.35: horizontal ~76px, up ~64px, down ~84px.
   quota: { left: 120, right: 120, top: 110, bottom: 130 },
 };
 
@@ -70,11 +60,6 @@ const OVAL_SCALAR = 0.6;
 const DIRTY_PAD = 4;
 const EARLY_EXIT_MIN_TICKS = 15;
 
-/**
- * Clamp the burst canvas to the reachable flight region inside the viewport so
- * small bursts (especially quota) and ultrawide monitors avoid full-viewport
- * GPU backing stores and compositor invalidation.
- */
 export function computeConfettiCanvasBounds(
   origin: { readonly x: number; readonly y: number },
   viewport: { readonly width: number; readonly height: number },
@@ -159,15 +144,13 @@ export function runConfettiAnimation(
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-  // Structure-of-Arrays grouped by color bucket so rendering needs only
-  // `colorCount` fill() calls per frame instead of `particleCount`.
   const vx = new Float32Array(count);
   const vy = new Float32Array(count);
   const wobble0 = new Float32Array(count);
   const wobbleSpeed = new Float32Array(count);
   const tilt0 = new Float32Array(count);
   const thickness = new Float32Array(count);
-  const shape = new Uint8Array(count); // 0 = square quad, 1 = oval
+  const shape = new Uint8Array(count);
   const bucketOffsets = new Int32Array(colorCount + 1);
 
   const basePerBucket = Math.floor(count / colorCount);
@@ -235,7 +218,6 @@ export function runConfettiAnimation(
     if (stopped) return;
     if (startTime < 0) startTime = now;
 
-    // Start at tick 1 on the first frame so particles launch immediately.
     const k = 1 + Math.max(0, now - startTime) * TICKS_PER_MS;
     if (k >= totalTicks) {
       finish();
@@ -269,7 +251,6 @@ export function runConfettiAnimation(
         const x = originX + vx[i]! * decayFactor;
         const y = originY + vy[i]! * decayFactor + gravityOffset;
         if (y <= height + cullMargin && x >= -cullMargin && x <= width + cullMargin) {
-          // Keep particles arcing above the top edge in play since gravity pulls them back down.
           anyStillInPlay = true;
         }
         if (x < -cullMargin || x > width + cullMargin || y < -cullMargin || y > height + cullMargin) {
@@ -335,7 +316,6 @@ export function runConfettiAnimation(
       dirtyMaxY = Math.min(height, Math.ceil(nextMaxY + DIRTY_PAD));
       hasDirty = dirtyMaxX > dirtyMinX && dirtyMaxY > dirtyMinY;
     } else if (!anyStillInPlay && k >= EARLY_EXIT_MIN_TICKS) {
-      // Every particle has permanently exited past the bottom or sides; end early.
       finish();
       return;
     }

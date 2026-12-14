@@ -74,7 +74,6 @@ export function summarizeSessionSpend(session: Pick<
   return { title, detail: parts.join(' · '), available: true };
 }
 
-/** Optional diagnostic estimate. Never reconciled to the native context total. */
 export interface ContextTextEstimate {
   method: 'text-heuristic';
   items: Array<{ source: string; tokens: number }>;
@@ -128,7 +127,6 @@ export function summarizeContextUsage(value: unknown, localizer?: PresentationLo
   return { title, detail: messageContentToPreview(value), rows };
 }
 
-/** Shared Desktop / Mobile presentation; unknown diagnostics from future hosts are ignored. */
 export function summarizeContextTextEstimate(value: unknown, localizer?: PresentationLocalizer): Array<{ label: string; value: string }> {
   const estimate = readRecord(value);
   if (estimate?.method !== 'text-heuristic') return [];
@@ -156,24 +154,10 @@ export function summarizeContextTextEstimate(value: unknown, localizer?: Present
   }, ...rows];
 }
 
-/**
- * 账号级限额窗口摘要(Codex ChatGPT 订阅):把被控端 `maker:usage:account` 返回的
- * RateLimitSnapshot(shape 见 maker-core codex protocol / desktop usageBroadcaster)
- * 整理成「会话信息」面板可直接渲染的行。窗口构成完全以上游接口返回为准,不假设
- * 固定窗口(OpenAI 会调整策略:典型 5h + 周双窗,2026-07 曾一度取消 5h,且可能
- * 随时恢复):窗口名由 windowMinutes 动态派生,缺数据时兜底中性「限额」,与桌面
- * TodaySpendChip 的 formatWindowLabel 同规则。解析不到任何可展示内容 → null
- * (调用方不渲染整个区块,不显示 loading / 空态)。
- */
 export function summarizeAccountRateLimits(
   value: unknown,
   nowMs: number,
   localizer?: PresentationLocalizer,
-  /**
-   * Label a window by its reset (e.g. a countdown) instead of its duration; null keeps
-   * the duration label. Without it, rows name the window and append the reset time.
-   * windowMinutes lets a countdown cap at the window length.
-   */
   resetLabel?: (resetsAt: number, windowMinutes: number | null) => string | null,
 ): {
   rows: Array<{ label: string; value: string }>;
@@ -204,8 +188,6 @@ export function summarizeAccountRateLimits(
       }),
     ];
     const resetsAt = readNumber(window.resetsAt);
-    // Countdown mode never presents a window whose reset has passed: its percentage
-    // belongs to the previous period until a new snapshot arrives.
     if (resetLabel && resetsAt !== null && resetsAt > 0 && resetsAt * 1000 <= nowMs) continue;
     const countdownLabel =
       resetLabel && resetsAt !== null && resetsAt > 0
@@ -225,7 +207,6 @@ export function summarizeAccountRateLimits(
     });
   }
 
-  // credits_depleted 是「去充值」语义,不属于窗口限流,不在限额区提示。
   const reached = readString(record.rateLimitReachedType);
   if (reached && !reached.includes('credits_depleted')) {
     rows.push({
@@ -237,22 +218,15 @@ export function summarizeAccountRateLimits(
   return rows.length > 0 ? { rows } : null;
 }
 
-/** Shared reset-credit summary; `rows` preserves Mobile UI while neutral fields serve other surfaces. */
 export interface CodexRateLimitResetSummary {
   rows: Array<{ label: string; value: string }>;
-  /** Whether app-server returned reset-credit availability (including an explicit zero). */
   hasResetCreditCount: boolean;
-  /** Earliest available reset-credit expiry, as Unix epoch seconds. */
   earliestExpiryAt: number | null;
   availableCount: number;
   canReset: boolean;
   shouldPrompt: boolean;
 }
 
-/**
- * Summarize reset credits without guessing provider policy.
- * The action is offered only after a returned bucket is actually exhausted or marked limited.
- */
 export function summarizeCodexRateLimitReset(
   value: MobileCodexRateLimitsResult | null,
   nowMs: number,
@@ -296,7 +270,6 @@ export function summarizeCodexRateLimitReset(
   ];
   const shouldPrompt = snapshots.some((snapshot) => {
     const reached = readString(snapshot.rateLimitReachedType);
-    // Prepaid-credit depletion means “recharge”, not a resettable Codex usage window.
     if (reached?.includes('credits_depleted')) return false;
     if (reached) return true;
     return [snapshot.primary, snapshot.secondary].some((window) => {
@@ -312,8 +285,6 @@ export function summarizeCodexRateLimitReset(
     availableCount,
     shouldPrompt,
     canReset: availableCount > 0
-      // Offer TTL belongs to the issuing Desktop clock. Mobile only checks presence;
-      // consume returns a typed precondition error when Desktop has actually expired it.
       && Boolean(value.resetOffer),
   };
 }
@@ -329,7 +300,6 @@ function earliestCreditExpiry(
   return expiries.length > 0 ? Math.min(...expiries) : null;
 }
 
-/** 窗口名由服务端下发的时长动态派生(与桌面 formatWindowLabel 同规则);缺数据 → 中性「限额」,不猜具体窗口名。 */
 function rateLimitWindowLabel(
   minutes: number | null,
   localizer?: PresentationLocalizer,
@@ -348,13 +318,11 @@ function rateLimitWindowLabel(
   return `${Math.round(minutes)}m`;
 }
 
-/** 限额百分比:接近整数(±0.05)取整,否则保留 1 位小数 —— 与桌面 TodaySpendChip 同口径;99.5% 不得进位成 100%(会被误读为已打满)。 */
 function formatRateLimitPercent(value: number): string {
   if (Math.abs(value - Math.round(value)) < 0.05) return `${Math.round(value)}%`;
   return `${value.toFixed(1).replace(/\.0$/, '')}%`;
 }
 
-/** reset 时间点文案:当天只显时分,跨天带月日;缺失 / 非法 → null。 */
 function formatRateLimitResetAt(
   epochSeconds: number | null,
   nowMs: number,
@@ -376,7 +344,6 @@ function formatRateLimitResetAt(
       : `${date.getMonth() + 1}月${date.getDate()}日 ${hhmm}`;
 }
 
-/** planType 透传字符串('plus' / 'enterprise_cbp_usage_based' 等)→ 展示名(title-case)。 */
 function formatPlanTypeLabel(planType: string): string {
   return planType.replace(/[_-]+/g, ' ').replace(/\b\w/g, (char) => char.toUpperCase());
 }
@@ -560,10 +527,6 @@ function lastPathPart(path: string): string {
   return parts[parts.length - 1] ?? path;
 }
 
-/**
- * 从小到大:进位后仍不满 1000 才停在该档,与 usageFormat 的 token 口径同一个规则
- * —— 999_999 读作 1M,不是 1000k;同一轮两端必须给出同一个量级。
- */
 const COMPACT_UNITS: ReadonlyArray<{ divisor: number; suffix: string }> = [
   { divisor: 1000, suffix: 'k' },
   { divisor: 1_000_000, suffix: 'M' },

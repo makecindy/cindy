@@ -92,7 +92,6 @@ export function parseRemoteSkills(value: unknown): RemoteSkillsSnapshot {
         )))
   )
     throw new Error('INVALID_RESPONSE');
-  // Older Hosts can report Claude's native `user` scope for a global Skill.
   return {
     ...snapshot,
     items: snapshot.items.map((item) =>

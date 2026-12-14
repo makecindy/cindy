@@ -1,9 +1,3 @@
-// Test value: the production migration policy must reject unreviewed personal-history
-// changes while allowing only the reviewed prefix and canonical upstream additions.
-// Regression: a personal checkout with a reused migration slot could otherwise start
-// against a schema the application cannot safely apply. The default unit tier keeps
-// one real-Git rejection smoke; these ref and history combinations need isolated Git
-// repositories and therefore run only in the git-integration tier.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -142,7 +136,6 @@ test('personal startup follows upstream additions while protecting the reviewed 
   const key = 'cindy.reviewedMigrationPrefix';
   const reviewed = sourceCommit + ' ' + anchor;
   assert.throws(check, /not canonical/);
-  // Even a tracked include with the correct hashes cannot grant approval.
   fs.writeFileSync(path.join(repo, 'review.gitconfig'), '[cindy]\nreviewedMigrationPrefix = ' + reviewed + '\n');
   commit('candidate contains its own review');
   git(repo, 'config', '--local', 'include.path', path.join(repo, 'review.gitconfig'));

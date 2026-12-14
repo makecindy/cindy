@@ -1,14 +1,4 @@
 import { Button } from '@/components/ui/button';
-/**
- * CrossAgentConvertDialog — 跨 Agent 工作区互转弹窗（步骤列表样式）。
- *
- * 视觉规格 1:1 复刻 ConfirmDialog（共享 --confirm-* CSS 变量），但有 3 态状态机：
- *   - 'asking'  ：列出可添加的项目设置，用户可添加或直接开始任务
- *   - 'running' ：列表里逐项展示 pending/running/success/skipped/failed；按钮锁死、ESC 失效
- *   - 'closed'  ：父组件控制
- *
- * 由父 hook (useCrossAgentMigrationOnSend) 提供 items + stepMap + 状态机回调。
- */
 
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
 import { Check, CircleSlash, Minus, X } from 'lucide-react';
@@ -19,7 +9,6 @@ import { Spinner } from '@/components/ui/spinner';
 
 export interface CrossAgentConvertDialogProps {
   open: boolean;
-  /** 'asking' | 'running' | 'closed' */
   phase: 'asking' | 'running' | 'closed';
   items: CrossAgentMigrationItem[];
   stepMap: Record<string, { status: CrossAgentStepStatus; detail?: string }>;
@@ -82,7 +71,6 @@ export function CrossAgentConvertDialog({
             {phaseText.description}
           </AlertDialog.Description>
 
-          {/* 步骤列表 */}
           <ul className="mt-4 max-h-[40vh] space-y-1.5 overflow-y-auto">
             {items.map((item) => {
               const s = stepMap[item.id]?.status ?? 'pending';

@@ -112,9 +112,6 @@ function findMatchOffsets(
 }
 
 function unicodeCaseFold(value: string): string {
-  // Keep case-insensitive matching locale-independent without maintaining a
-  // second Unicode full-fold table. Final sigma is the one contextual form
-  // that JavaScript lower-casing does not make equivalent in both directions.
   return value.toLowerCase().replace(/\u03c2/g, '\u03c3');
 }
 
@@ -350,9 +347,6 @@ function collectTextMatches(query: string, excludedRoot: HTMLElement | null): Te
   const matches: TextMatch[] = [];
   const visibilityCache = new WeakMap<HTMLElement, boolean>();
   const styleCache = new WeakMap<HTMLElement, CSSStyleDeclaration>();
-  // Keep off-screen and scrollable content searchable. Geometry-based clipping
-  // guesses cannot distinguish a closed drawer from history outside a scroll
-  // viewport, so only explicit hidden styles are excluded here.
   const preview = getTextPreviewSearchHost();
   const searchRoot = preview
     ? preview.querySelector('[data-text-lightbox-search-root]')
@@ -383,25 +377,10 @@ function isInsideRoot(node: Node, root: HTMLElement | null): boolean {
 }
 
 
-/**
- * F-FIP-1 — Find in Page overlay (Ctrl/Cmd+F).
- *
- * Searches renderer text nodes directly, excluding this bar's subtree and
- * hidden/non-content nodes. Matches are painted with CSS Custom Highlight so
- * the query input stays a normal editable control throughout the search.
- * Enter / Shift+Enter and the arrow buttons walk the collected ranges.
- *
- * Search intentionally does not join text across element boundaries. That
- * keeps matching synchronous and avoids the native find-in-page focus and
- * font-metric races that made CJK/proportional-font input unreliable.
- */
 export function FindInPageBar() {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [previewHost, setPreviewHost] = useState<HTMLElement | null>(null);
-  // Text ranges must cover the logical page, including virtualized row bodies.
-  // Hold them mounted while highlights refer to their text nodes; release on
-  // close/unmount without changing the message store or pagination cursor.
   useLayoutEffect(
     () => open && !previewHost ? acquirePageTextAccess() : undefined,
     [open, previewHost],
@@ -515,9 +494,6 @@ export function FindInPageBar() {
       : host?.querySelector<HTMLElement>('button:not(:disabled)') ?? null;
   }, []);
 
-  // Keep the single search UI in the foreground document's stacking context.
-  // Observe only while searching, including previews opened after the bar;
-  // dismissal must discard the document query rather than search the chat.
   useLayoutEffect(() => {
     if (!open) return;
     const syncPreview = () => {
@@ -549,8 +525,6 @@ export function FindInPageBar() {
     if (open) inputRef.current?.focus();
   }, [open, previewHost]);
 
-  // Capture Escape even after the reader clicks back into the document. The
-  // lightbox's document-level Escape handler sees only the next Escape.
   useEffect(() => {
     if (!open || !previewHost) return;
     let fullscreen = previewHost.contains(document.fullscreenElement);
@@ -569,21 +543,13 @@ export function FindInPageBar() {
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || isLightboxCovered(previewHost)) return;
-      // Menus own Escape whether portaled to the body or inside fullscreen media.
-      // Tooltips keep focus on their trigger, including when only hovered.
-      // Follow the preview's active descriptions instead of treating a covered
-      // page's unrelated tooltip as the foreground owner.
       if (isPreviewPopupKeyEvent(event, previewHost)) return;
       if (event.isComposing || event.keyCode === 229) {
-        // Leave the IME's default cancellation intact, without dismissing the
-        // search or the preview through a later Escape listener.
         event.stopImmediatePropagation();
         return;
       }
       event.preventDefault();
       event.stopImmediatePropagation();
-      // Chromium can exit native fullscreen before delivering that same Esc.
-      // Consume either ordering without closing find; a fresh press still works.
       const ownsNativeFullscreen = previewHost.contains(document.fullscreenElement);
       if (fullscreen || ownsNativeFullscreen || performance.now() - exitedFullscreenAt < 250) {
         exitedFullscreenAt = -Infinity;
@@ -593,7 +559,6 @@ export function FindInPageBar() {
         }
         return;
       }
-      // One physical press may cancel IME composition before repeats arrive.
       if (!event.repeat) close();
     };
     document.addEventListener('fullscreenchange', onFullscreenChange);
@@ -613,8 +578,6 @@ export function FindInPageBar() {
 
     const refreshSearch = () => {
       if (isComposingRef.current) return;
-      // A query entered before the preview body loads must reveal its first
-      // result when it arrives. Later refreshes preserve the reader's scroll.
       const revealLoadedMatch = Boolean(getTextPreviewSearchHost()) && rangesRef.current.length === 0;
       applySearch(text, activeRef.current, revealLoadedMatch);
     };
@@ -673,8 +636,6 @@ export function FindInPageBar() {
     document.addEventListener('mouseout', handlePotentialVisibilityChange);
     document.addEventListener('focusin', handlePotentialVisibilityChange);
     document.addEventListener('focusout', handlePotentialVisibilityChange);
-    // Watch the host before its body mounts, but do not let covered chat
-    // streaming continuously postpone the document's trailing refresh.
     observer?.observe(previewHost ?? document.body, {
       childList: true,
       characterData: true,
@@ -699,11 +660,7 @@ export function FindInPageBar() {
     };
   }, [applySearch, open, previewHost, text]);
 
-  // Global find-in-page shortcut (registry 默认 Ctrl/Cmd+F, 用户可改绑) →
-  // open + focus. Capture phase means editable page controls do not swallow
-  // the chord before the global bar sees it.
   useAppShortcut('find-in-page', () => {
-    // 局部接管者(如 doc 模式的 FileBodyView)存在时让位。
     const preview = getTextPreviewSearchHost();
     if (preview && (isLightboxCovered(preview) || preview.contains(document.fullscreenElement))) return false;
     if (!preview && isFindInPageClaimed()) return false;
@@ -723,7 +680,6 @@ export function FindInPageBar() {
     <div
       ref={rootRef}
       className={cn(
-        // Stay below the window title bar or the foreground document toolbar.
         previewHost ? 'absolute right-3 top-16 z-raised' : 'fixed right-4 top-[54px] z-float',
         'flex items-center gap-1',
         'rounded-lg border border-border',
@@ -731,15 +687,8 @@ export function FindInPageBar() {
         'shadow-[shadow:var(--shadow-menu)]',
         'px-2 py-1.5',
         previewHost ? 'w-80 max-w-[calc(100%-24px)]' : 'min-w-[280px]',
-        // mount-only 入场:Cmd+F 呼出时从右上角(标题栏方向)轻长出;
-        // 关闭走 unmount 直接消失(查找栏关闭要"立即让路",不做 exit)。
         'origin-top-right animate-float-in',
       )}
-      // 页面顶行的窗口拖拽区(新建草稿页的 InvisibleWindowDragStrip、插件页
-      // 页头等)与本栏几何重叠;拖拽区不看 z-index,会把关闭 / 翻页按钮上的
-      // 点击当成拖窗吞掉(#3908)。自身标 no-drag 挖洞。
-      // ⚠️ 挖洞成立依赖布局树顺序(规则见 windowDrag.tsx 头注):本栏在 App.tsx
-      // 里必须排在承载页面路由的 LoginHandoffHost 之后,别把它挪到路由前面。
       style={WINDOW_NO_DRAG_STYLE}
       role="dialog"
       aria-label={t('findInPage.dialogAriaLabel')}

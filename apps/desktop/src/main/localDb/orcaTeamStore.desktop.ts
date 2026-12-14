@@ -14,7 +14,6 @@ function broadcastSessionPatch(sessionId: string, patch: Record<string, unknown>
     try {
       win.webContents.send('local-db:sessions:patched', { sessionId, patch });
     } catch {
-      // best effort only
     }
   }
 }

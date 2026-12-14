@@ -45,7 +45,6 @@ function statistics(value: unknown): PluginRatingStatistics {
   }
   return { average: raw.average as number | null, count: total };
 }
-/** Optional additions must never break old marketplace list/detail readers. */
 export function parsePluginRatingStatistics(value: unknown): PluginRatingStatistics | undefined {
   if (value === undefined) return undefined;
   try { return statistics(value); } catch { return undefined; }
@@ -75,7 +74,6 @@ function version(value: unknown): string {
   if (!result.trim()) throw new PluginProtocolError('Invalid review version');
   return result;
 }
-/** Return only public fields, even if an upstream server includes extra private data. */
 export function parsePluginReview(value: unknown): PluginReview {
   const raw = object(value, 'review');
   if (typeof raw.anonymous !== 'boolean') throw new PluginProtocolError('anonymous 必须是 boolean');

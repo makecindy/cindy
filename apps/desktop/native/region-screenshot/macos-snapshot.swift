@@ -1,24 +1,3 @@
-// Region screenshot snapshot helper (macOS).
-//
-// Same line protocol as the Windows helper (one JSON request per stdin line,
-// one JSON line back). Rectangles are global points [left, top, right, bottom]
-// with the origin at the top-left of the primary display, which is Electron's
-// DIP space.
-//
-// - {"id":1,"op":"windows"}  on-screen windows, front to back (with owner pid).
-// - {"id":2,"op":"elements","pid":P,"x":X,"y":Y}  accessibility elements of
-//   that app under the point, innermost first. Hit-test the application and
-//   walk its parents, with a bounded window-tree fallback. Needs Accessibility;
-//   without it the answer is empty and the overlay snaps to windows only.
-// - {"id":6,"op":"window-at","x":X,"y":Y,"exclude":[N]}  mouse hit window,
-//   excluding only this screenshot's overlay window numbers.
-// - {"id":3,"op":"frontmost"} / {"id":4,"op":"activate","pid":P}  remember and
-//   give focus back to the app the user was in before the screenshot.
-// - {"id":5,"op":"screens"}  per display the top inset taken by the camera
-//   housing (notch), also while the menu bar is hidden.
-//
-// Geometry, process ids and explicitly requested physical key labels only.
-
 import AppKit
 import ApplicationServices
 import Foundation
@@ -26,16 +5,9 @@ import Foundation
 let elementBudget: TimeInterval = 0.25
 let maxDepth = 40
 let minSide: CGFloat = 4
-/// Windows at or above the Dock level (Dock, menu bar, status items, Control
-/// Centre, cursor and shield windows) are system chrome, not snap targets.
 let maxSnapLayer = Int(CGWindowLevelForKey(.dockWindow))
 var elementDeadline: Date?
 
-// Window-targeted posting needs both the window number and its coordinate
-// stamp. Without the latter, Chromium silently drops the wheel event. Keep
-// this optional SPI dynamically resolved: unsupported systems fail closed,
-// never fall back to the HID tap (which moves the user's system pointer).
-// CGPoint's two CGFloat fields use the same ABI as two Doubles on macOS.
 typealias SetScrollWindowLocation = @convention(c) (CGEvent, Double, Double) -> Void
 let setScrollWindowLocation: SetScrollWindowLocation? = {
   guard let framework = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_LAZY | RTLD_LOCAL),
@@ -79,9 +51,6 @@ func onScreenWindows() -> [[String: Any]] {
 
 func scrollInputTarget(_ point: CGPoint) -> [String: Any]? {
   guard AXIsProcessTrusted() else { return nil }
-  // A transparent, input-ignoring window can still be first in CGWindow order.
-  // Resolve its receiving app through AX before choosing that app's front window.
-  // Only retry our own overlay while WindowServer applies ignoresMouseEvents.
   let system = AXUIElementCreateSystemWide()
   AXUIElementSetMessagingTimeout(system, 0.05)
   var hitPid: pid_t = 0
@@ -105,7 +74,6 @@ func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
   if let deadline = elementDeadline {
     let remaining = deadline.timeIntervalSinceNow
     guard remaining > 0 else { return nil }
-    // AX 的超时是逐对象设置，应用对象上的值不会保护子元素调用。
     AXUIElementSetMessagingTimeout(element, Float(min(0.05, remaining)))
   }
   var value: CFTypeRef?
@@ -133,9 +101,6 @@ func children(of element: AXUIElement) -> [AXUIElement] {
   (attribute(element, kAXChildrenAttribute) as? [AXUIElement]) ?? []
 }
 
-/// AppKit skips transparent pixels and windows that ignore mouse events.
-/// Only Cindy's screenshot overlays are excluded explicitly; an unknown front
-/// window must still block the captured windows behind it.
 func windowAt(point: CGPoint, excluding: Set<Int>) -> Int {
   let cocoaPoint = CGPoint(x: point.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - point.y)
   var below = 0
@@ -153,7 +118,6 @@ func matches(_ a: CGRect, _ b: CGRect) -> Bool {
     && abs(a.width - b.width) < 2 && abs(a.height - b.height) < 2
 }
 
-/// Smallest element among `candidates` whose frame contains the point.
 func smallest(_ candidates: [AXUIElement], containing point: CGPoint) -> (AXUIElement, CGRect)? {
   var best: (AXUIElement, CGRect)?
   for candidate in candidates {
@@ -195,8 +159,6 @@ func elementChain(pid: pid_t, point: CGPoint, bounds: CGRect?) -> [String: Any] 
         if role == kAXScrollAreaRole { scroll = rect }
       }
       if role == kAXWindowRole {
-        // The app may own both the target and our screenshot overlay. Never use
-        // a hit from another window of that app (or an overlapping sibling).
         if let rect = rect, bounds.map({ matches(rect, $0) }) ?? true {
           var result: [String: Any] = ["rects": chain.map(rectArray)]
           result["preferredRect"] = rectArray(document ?? scroll ?? rect)
@@ -257,9 +219,6 @@ func screenInsets() -> [[String: Any]] {
   }
 }
 
-// AppKit's window hit-testing needs an application connection even in this
-// stdin-driven helper; without it windowNumber(at:) returns 0 for real windows.
-// Stay a background-only process: no Dock entry, activation or app event loop.
 NSApplication.shared.setActivationPolicy(.prohibited)
 setvbuf(stdout, nil, _IOLBF, 0)
 while let line = readLine() {
@@ -287,17 +246,11 @@ while let line = readLine() {
       let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0)
     else { emit(["id": id, "ok": false]); continue }
     let point = CGPoint(x: x, y: y)
-    // Revalidate the same captured window on every step. Covering it with a
-    // different input window stops scrolling instead of redirecting the event.
     guard let target = scrollInputTarget(point),
       target["hwnd"] as? Int == windowId, target["pid"] as? Int == Int(pid)
     else { emit(["id": id, "ok": false]); continue }
     event.location = point
     event.flags = []
-    // CoreGraphics' windowNumber field (51) is not in the public Swift enum.
-    // The coordinate stamp is screen-space, despite the SPI's name; routing
-    // derives the receiving window's local point. Post exactly once to the
-    // revalidated owner, without moving the cursor or changing focus.
     event.setIntegerValueField(CGEventField(rawValue: 51)!, value: Int64(windowId))
     event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(windowId))
     event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(windowId))

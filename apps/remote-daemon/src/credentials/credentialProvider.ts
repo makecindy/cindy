@@ -14,22 +14,9 @@ export interface RemoteCredentialIdentity {
   realm: 'global' | 'cn';
   membership: string;
   authDevice: string;
-  /** Optional short-lived bearer token when the helper requires refresh. */
   token?: string;
 }
 
-/**
- * Electron-free host authentication & auto-unlock provider for the independent
- * Cindy Remote Daemon.
- *
- * Security invariants:
- * - Never receives, stores, or logs OS passwords in JS/Node.
- * - `authenticationSession(peer)` is trusted host state sourced from the native
- *   credential helper, never a controller-supplied flag.
- * - Any native error collapses to a canonical `CREDENTIAL_*` code.
- * - Polling runs ONLY while at least one peer holds an active credential session
- *   (aligned with PR #15021: zero idle 1s wakeups).
- */
 export interface RemoteCredentialProvider {
   authenticationSession(peer: string): string | null;
   readLockState(): Promise<RemoteCredentialLockState>;
@@ -42,7 +29,6 @@ export interface RemoteCredentialProvider {
   closePeer(peer: string): Promise<void>;
   closeAll(): Promise<void>;
   hasActiveAuthSessions(): boolean;
-  /** Timestamp (ms) of the most recent successful unlock/command handoff, for post-unlock capture settle. */
   getLastUnlockedAt?(): number | null;
   dispose(): void;
 }
@@ -50,19 +36,12 @@ export interface RemoteCredentialProvider {
 import { resolveNativeInputBinary } from '../platform/nativeInputBridge.js';
 
 export interface NativeRemoteCredentialProviderOptions {
-  /** Independent daemon state directory (e.g. `<daemonRoot>/state`). */
   stateDir: string;
-  /** Explicit native macOS `cindy-macos-remote-credentials` binary or Linux script path. */
   binaryPath?: string;
-  /** Required signing certificate SHA-1 fingerprint to verify on macOS before spawning (fail-closed unless `allowUnsignedForTest`). */
   signingIdentity?: string;
-  /** Explicit opt-out for unit tests running against a local mock credential helper on macOS. */
   allowUnsignedForTest?: boolean;
-  /** Active account identity (realm + membership + authDevice). Never persisted as a secret. */
   currentIdentity?: () => RemoteCredentialIdentity | null;
-  /** Optional read-only OS lock-state probe override. */
   readLockState?: () => Promise<RemoteCredentialLockState>;
-  /** Called whenever cached authentication sessions are invalidated or dropped. */
   onInvalidated?: () => void;
   now?: () => number;
 }
@@ -111,11 +90,6 @@ function resolveDefaultCredentialHelper(stateDir: string, explicitPath?: string)
   };
 }
 
-/**
- * Pure-Node native credential host bridge for the independent Remote Daemon.
- * Mirrors Desktop's `RemoteCredentialHost` (including PR #15021 active-only
- * polling & interactive Keychain prompt drain) without importing `electron`.
- */
 export class NativeRemoteCredentialProvider implements RemoteCredentialProvider {
   private readonly options: NativeRemoteCredentialProviderOptions;
   private readonly now: () => number;
@@ -176,8 +150,6 @@ export class NativeRemoteCredentialProvider implements RemoteCredentialProvider 
       }
     }
     if (process.platform === 'darwin') {
-      // Use the native Swift input helper `--lock-state` probe (never `/usr/bin/python3`,
-      // which lacks PyObjC Quartz on stock macOS and triggers Xcode CLT popups).
       const inputBin = resolveNativeInputBinary('darwin');
       if (!inputBin) return 'unavailable';
       try {
@@ -188,7 +160,6 @@ export class NativeRemoteCredentialProvider implements RemoteCredentialProvider 
         const trimmed = stdout.trim();
         if (trimmed === 'locked' || trimmed === 'unlocked') return trimmed;
       } catch {
-        /* fallback */
       }
       return 'unavailable';
     }
@@ -319,10 +290,6 @@ export class NativeRemoteCredentialProvider implements RemoteCredentialProvider 
     }
   }
 
-  /**
-   * Active-only polling (PR #15021): keep the 1s status check alive ONLY while
-   * at least one peer has an authenticated session. Zero wakeups when idle.
-   */
   private updatePolling(): void {
     const hasSessions = Object.keys(this.sessions).length > 0;
     if (!hasSessions) {

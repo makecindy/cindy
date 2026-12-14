@@ -17,8 +17,6 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-// Unit regression: a remote timeout must recover the host's existing prediction;
-// the old helper only covered preference cancellation, not transport recovery.
 describe('prediction recovery', () => {
   it.each(['timeout', 'busy', 'pending'])('recovers %s using the exact same host completion', async (kind) => {
     const api = { predictNextPrompt: vi.fn().mockResolvedValue({ prompt: 'received' }) };
@@ -32,7 +30,6 @@ describe('prediction recovery', () => {
   });
 
   it('bounds recovery while another controller of the same host completes without waiting', async () => {
-    // Two controller routes share B; A's timeout/backoff must not block C's in-flight request.
     const a = { predictNextPrompt: vi.fn().mockRejectedValue(new Error('[DEVICE_LINK_TIMEOUT] slow')) };
     let resolveC!: (value: { prompt: string }) => void;
     const c = { predictNextPrompt: vi.fn(() => new Promise<{ prompt: string }>(resolve => { resolveC = resolve; })) };

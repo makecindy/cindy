@@ -1,14 +1,3 @@
-/**
- * SlashCommandDecoration — slash 指令的可编辑确认胶囊。
- *
- * 文档里始终保存普通文本 `/command`;只有完整命中当前会话可用命令时才用
- * ProseMirror decoration 加上胶囊外观。这样光标、选择与 Backspace 都保持
- * 浏览器原生逐字行为,而不是把 slash 指令变成不可拆分的 atom chip。
- *
- * roster 由 ChatInput 在 loadAllCommands 完成后推入,plugin 不在输入热路径做 IPC。
- * 旧草稿里曾保存过的 `mentionChip(kind=slash)` 会在首个 transaction 中无损迁移
- * 回纯文本,同时保留其后的原有空格与正文。
- */
 import { Extension, type Editor } from '@tiptap/core';
 import type { Node as PMNode, Schema } from '@tiptap/pm/model';
 import { Plugin, PluginKey, type EditorState, type Transaction } from '@tiptap/pm/state';
@@ -66,14 +55,12 @@ function getRosterLookup(commands: SlashCommandRoster): Map<string, SlashCommand
     const name = command.name.trim();
     if (name) byName.set(name.toLowerCase(), command);
     const runtime = command.runtimeCommandName?.trim();
-    // Palette shows `git`; Pi wire form is `skill:git`. Both must light the pill.
     if (runtime) byName.set(runtime.toLowerCase(), command);
   }
   rosterLookupCache.set(commands, byName);
   return byName;
 }
 
-/** 找出所有边界合法且完整命中 roster 的 `/command` 纯文本区间。 */
 export function findSlashCommandMatches(
   doc: PMNode,
   commands: SlashCommandRoster,
@@ -138,7 +125,6 @@ function buildDecorations(doc: PMNode, commands: SlashCommandRoster): Decoration
   for (const match of matches) {
     const token = doc.textBetween(match.from, match.to);
     const { command } = match;
-    // Keep the full invocation in the document for drafts, editing, and sending.
     const buddyPrefixLength =
       command.buddyLabel && token.toLowerCase().endsWith(command.name.toLowerCase())
         ? token.length - command.name.length + command.name.indexOf(':')
@@ -170,7 +156,6 @@ function buildDecorations(doc: PMNode, commands: SlashCommandRoster): Decoration
   return DecorationSet.create(doc, decorations);
 }
 
-/** Palette 选择后用普通文本替换 slash run,不创建 mentionChip atom。 */
 export function replaceSlashCommandRunWithText(
   tr: Transaction,
   schema: Schema,
@@ -181,7 +166,6 @@ export function replaceSlashCommandRunWithText(
   return tr.replaceWith(from, to, schema.text(`/${commandName} `));
 }
 
-/** Names that may already be visible in the editor for a selected palette row. */
 export function commandPaletteReplacementNames(command: UnifiedCommand): string[] {
   const names = [command.name];
   if (command.kind === 'desktop' && command.label) names.push(command.label);
@@ -191,12 +175,6 @@ export function commandPaletteReplacementNames(command: UnifiedCommand): string[
   return names;
 }
 
-/**
- * Resolve the slash range owned by the active palette query.
- *
- * Text after the caret may be an existing draft, so it is consumed only when
- * it completes the selected command and ends at a real inline boundary.
- */
 export function resolveSlashCommandRunEnd(
   doc: PMNode,
   from: number,
@@ -270,25 +248,20 @@ export function setSlashCommandRoster(editor: Editor | null, commands: SlashComm
   editor.view.dispatch(editor.state.tr.setMeta(META_KEY, commands));
 }
 
-/** Return the command roster currently used by the decoration plugin. */
 export function getSlashCommandRoster(state: EditorState): SlashCommandRoster {
   return PLUGIN_KEY.getState(state)?.commands ?? [];
 }
 
-/** Return a roster update carried by this transaction, if present. */
 export function getSlashCommandRosterUpdate(
   tr: Transaction,
 ): SlashCommandRoster | undefined {
   return tr.getMeta(META_KEY) as SlashCommandRoster | undefined;
 }
 
-/** Return the exact slash runs currently decorated by this editor's roster. */
 export function getDecoratedSlashCommandMatches(editor: Editor): SlashCommandMatch[] {
   return findSlashCommandMatches(editor.state.doc, getSlashCommandRoster(editor.state));
 }
 
-// Only the leading token can choose an Agent over a window command. Editing
-// that token clears the choice, including replacing it with identical text.
 export function selectWindowSlashCommand(tr: Transaction, command: UnifiedCommand): void {
   tr.setMeta(SELECTION_META_KEY, { command, to: command.name.length + 2 });
 }
@@ -297,7 +270,6 @@ export function selectedWindowSlashCommand(state: EditorState): UnifiedCommand |
   return PLUGIN_KEY.getState(state)?.selection?.command;
 }
 
-/** 导出供 ProseMirror state 层测试 roster、退格与 legacy 草稿迁移。 */
 export function createSlashCommandPlugin(): Plugin<SlashCommandPluginState> {
   return new Plugin<SlashCommandPluginState>({
     key: PLUGIN_KEY,
@@ -316,7 +288,6 @@ export function createSlashCommandPlugin(): Plugin<SlashCommandPluginState> {
             map.forEach((from) => {
               if (from < to) selection = undefined;
               if (selection && from === to) {
-                // The token ends just before the space inserted by the palette.
                 const firstBlock = (tr.docs[index + 1] ?? tr.doc).firstChild;
                 const prefix = firstBlock && firstBlock.content.size >= to
                   ? firstBlock.textBetween(0, to, '', '\uFFFC')

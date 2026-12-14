@@ -6,9 +6,6 @@ import { PROTOCOL_VERSION, providerShareHostPeer } from '@cindy/device-link';
 import { AgentNetSocket } from '../portableSocket.js';
 import { ChannelEvents } from '../types.js';
 
-// V2 unit regression: a guest and an authorized owner or executor can have
-// the same device ID and distinct keys. Exercise real scoped dialing and
-// revocation with in-memory relay I/O and channels.
 it.each([
   { target: 'owner', matchingId: false },
   { target: 'owner', matchingId: true },

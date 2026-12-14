@@ -25,7 +25,6 @@ const props = new Proxy(
     bots: [], filter, collapsed: new Set(), isAllCollapsed: false, runningSessionIds: new Set(),
     attachedSessionIds: new Set(), notifications: new Set(), scheduleSessionIndex: new Map(),
     linkingCodexProject: null,
-    // An online cloud instance appears as a device header, as any remote device (no settings shortcut).
     remoteDeviceIndex: new Map([
       ['cloud-device-0123456789abcdef01234567', { name: '我的云端 Cindy', online: true }],
     ]),
@@ -33,7 +32,6 @@ const props = new Proxy(
   { get: (target, key: string) => (key in target ? target[key] : noop) },
 ) as unknown as ProjectsSectionProps;
 
-// Device-link reads used by the sidebar's device hooks: no devices, events never fire.
 const deviceLink = {
   listDevices: async () => ({ devices: [] }),
   getStatus: async () => null,
@@ -58,8 +56,6 @@ mountPage({
     deviceLink,
     cloudSettings: {
       instanceAccess: async () => ({ schemaVersion: 1, allowed: true }),
-      // The project area lists no CIS instances of its own, not even an asleep instance
-      // missing from the device list.
       instanceList: forbid('cloudSettings.instanceList'),
     },
   },

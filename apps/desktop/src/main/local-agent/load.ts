@@ -1,4 +1,3 @@
-/** Owner-scoped, in-memory application sessions, consumed by the ordinary group lease reporter. */
 import type { Session } from '@cindy/maker-core';
 import type { ProviderGroupBinding } from '../provider-group/bindings.desktop.js';
 import type { LocalAgentExecutionRoute } from './groupRoute.js';
@@ -17,7 +16,6 @@ export function createLocalAgentLoadRegistry() {
     const changed = () => {
       if (entries.get(id) !== entry) return;
       const running = session.isTurnRunning();
-      // Token events must not continually postpone the shared reporter's heartbeat.
       if (running === lastRunning) return;
       lastRunning = running;
       notify(id);

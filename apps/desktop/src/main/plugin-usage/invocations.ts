@@ -10,7 +10,6 @@ export interface PluginInvocationObserver {
   settled(id: string, outcome: PluginUsageOutcome): void;
 }
 
-/** Host-only correlation. An invocation is never an execution permission. */
 export interface PluginInvocation {
   readonly id: string;
   readonly pluginId: string;
@@ -29,7 +28,6 @@ export interface InvocationSource {
   operation?: string;
   sessionId?: string;
   origin?: PluginUsageSource;
-  /** Optional host-side context passed through to observe() without bypassing scope verification. */
   context?: unknown;
 }
 
@@ -42,10 +40,6 @@ const LIFETIME_MS = 600_000;
 const MAX_ENTRIES = 4096;
 const invalid = (): never => { throw new Error('INVALID_INVOCATION'); };
 
-/**
- * One registry per Host owner epoch. Only real Host entry points call begin/accept;
- * plugins can reference an already accepted parent, never mint or increment one.
- */
 export class PluginInvocations {
   private readonly entries = new Map<string, Entry>();
   private readonly issued = new WeakMap<PluginInvocation, Entry>();
@@ -55,7 +49,6 @@ export class PluginInvocations {
   constructor(private readonly deps: {
     scope(pluginId: string): string | null;
     observe(pluginId: string, source: InvocationSource): PluginInvocationObserver | null;
-    /** Optional fused live verification so begin/recordAccepted verify once and share with observe. */
     resolve?(pluginId: string): ResolvedPluginInvocationScope | null;
     now?: () => number;
     id?: () => string;
@@ -91,11 +84,6 @@ export class PluginInvocations {
       return entry;
     }
     const now = this.now();
-    // Entries are inserted with constant LIFETIME_MS, so oldest entries sit at the
-    // Map head in monotonic-clock order. Pop expired head entries in amortized O(1)
-    // instead of scanning all live entries on every begin(); any stale entry looked
-    // up later is still rejected by current(). Only when at capacity do we sweep the
-    // full map (expired + stale scopes, deduplicated per pluginId).
     for (const [key, entry] of this.entries) {
       if (entry.expiresAt > now) break;
       this.entries.delete(key);
@@ -117,8 +105,6 @@ export class PluginInvocations {
         if (currentScope !== entry.scope) this.entries.delete(key);
       }
     }
-    // Statistical bookkeeping must stay bounded. Old confirmed entries can no
-    // longer be used as parents after eviction; they never become new events.
     if (this.entries.size >= MAX_ENTRIES) throw new Error('INVOCATION_LIMIT');
     const entry: Entry = { id, pluginId, kind, scope, expiresAt: now + LIFETIME_MS,
       accepted: false, observer: resolved.observe(source) };
@@ -133,7 +119,6 @@ export class PluginInvocations {
     this.acceptEntry(entry);
   }
 
-  /** A one-shot Host acceptance needs no live parent-correlation slot of its own. */
   recordAccepted(pluginId: string, kind: PluginInvocationKind, source: InvocationSource): void {
     if (source.parentId !== undefined) {
       if (!this.current(source.parentId, pluginId).accepted) return invalid();
@@ -146,16 +131,11 @@ export class PluginInvocations {
   }
 
   settle(invocation: PluginInvocation, outcome: PluginUsageOutcome): void {
-    // Expiring parent correlation must not discard a long-running tool's result.
-    // Only the original Host-held token can settle, in its original owner scope.
     const entry = this.issued.get(invocation);
-    // Disabling the plugin blocks new calls, but its already accepted tool must
-    // still record cancellation. The frozen observer checks owner/history scope.
     if (!entry || entry.observer?.isCurrent() === false) return invalid();
     if (entry.accepted) entry.observer?.settled(entry.id, outcome);
   }
 
-  /** Only Host execution services call this after confirming their side effect. */
   acceptIdentity(pluginId: string, id: string): void {
     this.acceptEntry(this.current(id, pluginId));
   }

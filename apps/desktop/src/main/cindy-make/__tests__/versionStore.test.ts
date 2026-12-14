@@ -139,7 +139,6 @@ describe('local Cindy version snapshots', () => {
     ).toBe('application A');
     expect(listPersonalVersions(h.userData, h.original).map((item) => item.id)).toEqual([second]);
     expect(selectedVersion(h.userData)).toBe('original');
-    // Clearing Make source cannot erase the runnable versions.
     await mkdir(path.join(h.userData, 'cindy-make', 'source'), { recursive: true });
     await rm(path.join(h.userData, 'cindy-make'), { recursive: true });
     expect(await verifyPersonalVersion(h.userData, first, h.original)).toMatchObject({ id: first });
@@ -227,7 +226,6 @@ describe('local Cindy version snapshots', () => {
       title: 'Another task',
       commit: secondCommit,
     }))!;
-    // Even with identical build timestamps, staging cannot replace the last good version.
     expect(personalVersionId(h.userData)).toBe(first);
     await cleanupPersonalVersions(h.userData);
     expect(fs.existsSync(path.join(versionDirectory(h.userData, second), 'runtime'))).toBe(true);
@@ -418,8 +416,6 @@ describe('local Cindy version snapshots', () => {
       link,
       process.platform === 'win32' ? 'junction' : 'dir',
     );
-    // Absolute junctions would keep pointing at the temporary source after copying, so test
-    // portable relative links on POSIX; Windows Electron outputs have no framework links.
     if (process.platform !== 'win32') expect(await h.retain()).toEqual(expect.any(String));
     await rm(link);
     const outside = path.join(h.root, 'outside');

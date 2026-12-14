@@ -25,7 +25,6 @@ type ModelState = Pick<
 >;
 
 type LocalAsrModelStoreOptions = {
-  /** Directory owned by this store; models are shared by every account on this device. */
   dir: () => string;
   cdnBaseUrl: () => string;
   download?: (options: DownloadOptions) => Promise<DownloadResult>;
@@ -33,18 +32,8 @@ type LocalAsrModelStoreOptions = {
   logger?: { info(message: string, meta?: unknown): void; warn(message: string, meta?: unknown): void };
 };
 
-/** Written next to a model file once its SHA-256 matched; lets launches skip rehashing 240 MB. */
 const VERIFIED_SUFFIX = '.verified';
 
-/**
- * Downloads the offline recognition model on demand and reports where it is.
- *
- * Files come from the region CDN by content hash and the downloader checks
- * SHA-256 before they become visible. A small marker records the file identity
- * that passed, so status checks never hash the large model on the main thread.
- * A file replaced or touched afterwards no longer matches its marker and is
- * fetched again. One download runs at a time; asking again joins it.
- */
 export class LocalAsrModelStore {
   private readonly download: (options: DownloadOptions) => Promise<DownloadResult>;
   private inflight: Promise<void> | null = null;
@@ -57,7 +46,6 @@ export class LocalAsrModelStore {
     this.download = options.download ?? createDownloader();
   }
 
-  /** Model files ready to load, or null while any is missing. */
   getModelSpec(): LocalAsrModelSpec | null {
     if (!VOICE_LOCAL_ASR_MODEL_ASSETS.every((asset) => this.isInstalled(asset))) return null;
     return {
@@ -90,7 +78,6 @@ export class LocalAsrModelStore {
     };
   }
 
-  /** Starts (or joins) the download. Resolves when every file is in place. */
   ensureDownloaded(): Promise<void> {
     if (this.getModelSpec()) return Promise.resolve();
     if (this.inflight) return this.inflight;
@@ -98,7 +85,6 @@ export class LocalAsrModelStore {
     this.abort = controller;
     this.lastError = undefined;
     this.progress = new Map();
-    // Throttled pushes to the renderer; the final state is sent on completion.
     this.reporter = createDownloadProgressReporter({
       initialPhase: 'preparing',
       total: VOICE_LOCAL_ASR_MODEL_TOTAL_BYTES,
@@ -146,7 +132,6 @@ export class LocalAsrModelStore {
           sha256: asset.sha256,
           expectedSize: asset.bytes,
           maxBytes: asset.bytes,
-          // CDN edges may redirect; content is pinned by SHA-256 either way.
           isUrlAllowed: (url) => /^https:\/\//i.test(url),
           signal,
           onProgress: (event) => {
@@ -161,7 +146,6 @@ export class LocalAsrModelStore {
             ? { onRetry: reporter.callbacks.onRetry, onVerifying: reporter.callbacks.onVerifying }
             : {}),
         });
-        // The downloader only publishes the file after its SHA-256 matched.
         this.writeMarker(asset, target);
         finishedBytes += asset.bytes;
         this.options.logger?.info('offline voice model downloaded', { file: asset.fileName, bytes: asset.bytes });
@@ -212,7 +196,6 @@ export class LocalAsrModelStore {
     fs.renameSync(tmp, marker);
   }
 
-  /** Drops files from older model versions; keeps partial downloads of current ones. */
   private removeStaleFiles(dir: string): void {
     const keep = new Set<string>();
     for (const asset of VOICE_LOCAL_ASR_MODEL_ASSETS) {
@@ -222,12 +205,10 @@ export class LocalAsrModelStore {
     }
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       if (!entry.isFile() || keep.has(entry.name)) continue;
-      // Only files this store names: `<16 hex>-<name>` plus its marker.
       if (!/^[0-9a-f]{16}-/.test(entry.name)) continue;
       try {
         fs.rmSync(path.join(dir, entry.name), { force: true });
       } catch {
-        // A file still open elsewhere is retried after the next download.
       }
     }
   }
@@ -246,7 +227,6 @@ function markerPath(file: string): string {
 function fileStamp(file: string, bytes: number): string | null {
   const stat = fs.statSync(file, { bigint: true });
   if (!stat.isFile() || stat.size !== BigInt(bytes)) return null;
-  // ctime and file identity catch replacements even when mtime is preserved.
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 }
 
@@ -261,7 +241,6 @@ function classifyDownloadError(error: unknown): VoiceLocalAsrStatus['downloadErr
   }
   switch (error.code) {
     case 'ABORTED':
-      // User cancelled: back to "missing", no error to show.
       return undefined;
     case 'DISK':
     case 'EXISTS':

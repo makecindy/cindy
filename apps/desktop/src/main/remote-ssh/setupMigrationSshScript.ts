@@ -1,18 +1,8 @@
-/**
- * Pure parts of the SSH step of new-computer setup (docs/product-rules/new-device-setup-migration.md),
- * kept apart from the Electron-bound pool so the server-side script is tested as it runs.
- */
-
-/** A server on this computer's loopback is that computer itself, not a server to copy. */
 export function isLoopbackSshHostname(hostname: string): boolean {
   const value = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
   return value === 'localhost' || value === '::1' || value.startsWith('127.') || value.endsWith('.localhost');
 }
 
-/**
- * Appends one public key line read from stdin unless it is already there. POSIX sh only; keeps
- * a file without a final newline intact and never rewrites existing lines.
- */
 export const AUTHORIZE_SCRIPT = String.raw`set -eu
 umask 077
 mkdir -p "$HOME/.ssh"

@@ -1,6 +1,3 @@
-// Unit: the settings discovery / attach entry must bind the reviewed directory and identity.
-// Existing pool tests start with a known account id. They cannot catch a removed profile being
-// offered, a changed login between review and connect, or a selection reused by another owner.
 import path from 'node:path';
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { SubscriptionPoolConfig } from '../../../shared/subscriptionAccounts.js';

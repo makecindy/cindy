@@ -1,11 +1,3 @@
-/**
- * Cloud Computer (云主机) client-side shared types & runtime validators.
- *
- * Matches the existing `cindy-server` endpoints under
- * `/api/model-access/personal/cloud-computer/*` (requests, computers/:id/power,
- * computers/:id/reconnect) with zero new server contract requirements.
- */
-
 export type CloudComputerPowerAction = 'start' | 'stop' | 'reboot';
 
 export type CloudComputerRuntime = 'desktop' | 'host';
@@ -52,7 +44,6 @@ export interface CloudComputerLocation {
 }
 
 export interface CloudComputerReconnect {
-  /** ISO timestamp while an active reconnect window is open, or null when idle. */
   expiresAt: string | null;
 }
 
@@ -74,7 +65,6 @@ export interface CloudComputerMachine {
   power?: CloudComputerPower;
   billing?: CloudComputerBilling;
   reinstallActions?: string[];
-  /** Present only when this computer is eligible for owner-initiated reconnect. */
   reconnect?: CloudComputerReconnect;
 }
 
@@ -101,8 +91,72 @@ export interface CloudComputerReconnectResult {
   expiresAt: string;
 }
 
+export type CloudHostUpdateStatus =
+  | 'queued'
+  | 'running'
+  | 'updated'
+  | 'already_current'
+  | 'busy'
+  | 'not_changed'
+  | 'rolled_back'
+  | 'failed'
+  | 'unreachable';
+
+export type CloudHostUpdateReason =
+  | 'disabled'
+  | 'not_host'
+  | 'not_running'
+  | 'unsupported_provider'
+  | 'release_unavailable'
+  | 'not_delivered'
+  | 'expired';
+
+export interface CloudHostUpdateOperation {
+  id: string;
+  status: CloudHostUpdateStatus;
+  fromVersion: string | null;
+  toVersion: string | null;
+  message: string | null;
+  requestedAt: string | null;
+  finishedAt: string | null;
+}
+
+export interface CloudHostUpdateStatusResult {
+  supported: boolean;
+  available: boolean;
+  reason: CloudHostUpdateReason | null;
+  latest: { version: string } | null;
+  operation: CloudHostUpdateOperation | null;
+}
+
+export interface CloudHostUpdateRequest {
+  computerId: string;
+  operationId: string;
+  force: boolean;
+}
+
+export interface CloudHostUpdateResult {
+  id: string;
+  status: CloudHostUpdateStatus;
+}
+
+export const CLOUD_HOST_UPDATE_UNSUPPORTED: CloudHostUpdateStatusResult = Object.freeze({
+  supported: false,
+  available: false,
+  reason: null,
+  latest: null,
+  operation: null,
+});
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const POWER_ACTIONS: ReadonlySet<string> = new Set<CloudComputerPowerAction>(['start', 'stop', 'reboot']);
+const HOST_UPDATE_STATUSES: ReadonlySet<string> = new Set<CloudHostUpdateStatus>([
+  'queued', 'running', 'updated', 'already_current', 'busy', 'not_changed', 'rolled_back', 'failed', 'unreachable',
+]);
+const HOST_UPDATE_REASONS: ReadonlySet<string> = new Set<CloudHostUpdateReason>([
+  'disabled', 'not_host', 'not_running', 'unsupported_provider', 'release_unavailable', 'not_delivered', 'expired',
+]);
+const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const TRANSITIONING_MACHINE_STATUSES: ReadonlySet<string> = new Set([
   'awaiting_delivery',
   'queued',
@@ -329,6 +383,66 @@ export function parseCloudComputerReconnectResponse(raw: unknown): CloudComputer
   return { expiresAt };
 }
 
+export function parseCloudHostUpdateRequest(raw: unknown): CloudHostUpdateRequest | null {
+  const root = asRecord(raw);
+  if (!root) return null;
+  if (!isCloudComputerUuid(root.computerId) || !isCloudComputerUuid(root.operationId)) return null;
+  if (root.force !== undefined && typeof root.force !== 'boolean') return null;
+  return {
+    computerId: root.computerId.trim(),
+    operationId: root.operationId.trim(),
+    force: root.force === true,
+  };
+}
+
+function nullableString(value: unknown): string | null {
+  return cleanString(value) ?? null;
+}
+
+function parseHostUpdateOperation(raw: unknown): CloudHostUpdateOperation | null {
+  const root = asRecord(raw);
+  if (!root) return null;
+  const id = cleanString(root.id);
+  const status = cleanString(root.status);
+  if (!id || !status || !HOST_UPDATE_STATUSES.has(status)) return null;
+  return {
+    id,
+    status: status as CloudHostUpdateStatus,
+    fromVersion: nullableString(root.fromVersion),
+    toVersion: nullableString(root.toVersion),
+    message: nullableString(root.message),
+    requestedAt: nullableString(root.requestedAt),
+    finishedAt: nullableString(root.finishedAt),
+  };
+}
+
+export function parseCloudHostUpdateStatusResponse(raw: unknown): CloudHostUpdateStatusResult | null {
+  const root = asRecord(raw);
+  if (!root || typeof root.available !== 'boolean') return null;
+  const reason = cleanString(root.reason);
+  const latestVersion = cleanString(asRecord(root.latest)?.version);
+  return {
+    supported: true,
+    available: root.available,
+    reason: reason && HOST_UPDATE_REASONS.has(reason) ? (reason as CloudHostUpdateReason) : null,
+    latest: latestVersion && VERSION_PATTERN.test(latestVersion) ? { version: latestVersion } : null,
+    operation: parseHostUpdateOperation(root.operation),
+  };
+}
+
+export function parseCloudHostUpdateResponse(raw: unknown): CloudHostUpdateResult | null {
+  const root = asRecord(raw);
+  if (!root) return null;
+  const id = cleanString(root.id);
+  const status = cleanString(root.status);
+  if (!id || !status || !HOST_UPDATE_STATUSES.has(status)) return null;
+  return { id, status: status as CloudHostUpdateStatus };
+}
+
+export function isCloudHostUpdateInProgress(status: CloudHostUpdateStatus | null | undefined): boolean {
+  return status === 'queued' || status === 'running';
+}
+
 export function hasActiveReconnectWindow(
   machine: Pick<CloudComputerMachine, 'reconnect'>,
   nowMs = Date.now(),
@@ -347,11 +461,6 @@ export function isCloudComputerTransitioning(
   return false;
 }
 
-/**
- * Heuristic for likely lost-auth on a Tencent desktop Cloud Computer:
- * server reports `status === 'linked'` and `power.state === 'running'`,
- * Device Link reports offline, and the computer supports reconnect.
- */
 export function isLikelyLostAuth(
   machine: Pick<CloudComputerMachine, 'status' | 'power' | 'reconnect'>,
   deviceOnline: boolean,

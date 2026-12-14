@@ -1,8 +1,3 @@
-/**
- * Unit: when a route pick in a task does not take, the toast names the real cause — why each
- * source in the route was skipped, or why the request was refused — instead of always saying
- * the route has no usable source (#15910).
- */
 import { describe, expect, it } from 'vitest';
 import { createIpcError } from '../../../../shared/ipc-errors';
 import type { ModelGroupResolveResult, ModelGroupTraceEntry } from '../../../../shared/modelGroups';

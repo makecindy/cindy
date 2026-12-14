@@ -1,4 +1,3 @@
-/** Bound both offer and fallback enumeration; late results have no side effects. */
 export async function enumerateDesktopSources<T>(
   enumerate: () => Promise<T>,
   timeoutMs: number,
@@ -16,7 +15,6 @@ export async function enumerateDesktopSources<T>(
   }
 }
 
-/** A display can remain attached while its capture source is temporarily unavailable. */
 export function desktopCaptureSource<T extends { display_id: string }>(
   sources: readonly T[],
   displayId: string,
@@ -24,6 +22,5 @@ export function desktopCaptureSource<T extends { display_id: string }>(
 ): T | null {
   if (!displays.some(display => String(display.id) === displayId))
     throw new Error('DESKTOP_DISPLAY_MISSING');
-  // Never substitute another monitor or guess a mapping from source ordering.
   return sources.find(source => source.display_id === displayId) ?? null;
 }

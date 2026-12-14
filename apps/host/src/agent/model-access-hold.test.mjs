@@ -1,17 +1,3 @@
-/*
- * 测试价值
- * - 生产入口：真实 HTTP → createHostServer → createHostService 的 hold 闸 → retryModelAccess（同 main.ts）
- *   → createHostModelAccess（credentialsSync 状态机）→ createHostServerApi → loopback 假上游；
- *   回合上报 key 被拒走 reportRejectedKey，释放走 resumeAfterProfileHold（main.ts onInputReleased）。
- * - 依据／缺口：共存方案 A 要求 hold 期间 Host 不写桌面共用的凭据。路由闸只拦“请求前已 hold”的
- *   retry；hold 前已在途的同步、退避中的下一次尝试、key 被拒后的静默重同步仍会写 xd key 和
- *   owner 目录的 model-access-credentials.json（batch4g5c-retry-probe 实测）。
- * - 最小失败输入：GET 在途时进入 hold；退避期间进入 hold；hold 中上报 key 被拒；GET 在途时
- *   hold 进入又释放；释放后补同步；hold 中切号；GET 在途时 hold 进入又释放后上游回 403／503
- *   （首审 review-r1 P1：旧答复把当前账号置成 unsupported／disabled，且不再补读）。
- * - tier：进程内联调；隔离临时 profile、loopback HTTP、无 Electron；xd key 存储是 profile 内的
- *   文件替身（生产是凭据库），只用来观察写入。
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -33,7 +19,6 @@ const NEW_KEY = 'synthetic-new-key';
 const INITIAL = { status: 200, body: { endpoint: 'https://gateway.fixture.invalid', apiKey: 'synthetic-initial-key' } };
 const OK = { status: 200, body: { endpoint: 'https://gateway.fixture.invalid', apiKey: NEW_KEY } };
 
-/** Every file of the profile with its content hash and mtime (ns). */
 const fingerprint = root => fs.readdirSync(root, { recursive: true }).map(String).sort().map(file => {
   const info = fs.lstatSync(path.join(root, file), { bigint: true });
   return info.isFile()
@@ -72,7 +57,6 @@ async function fixture(t, plan, { rejectNewKey = false } = {}) {
   const upstreamServer = http.createServer(async (request, response) => {
     upstream.push({ method: request.method, url: request.url });
     const index = served++;
-    // The first request is the synchronization signing in starts by itself (credentialsSync.handleAuthChange).
     const step = index === 0 ? INITIAL : plan[Math.min(index - 1, plan.length - 1)];
     await step.before?.();
     response.writeHead(step.status, { 'content-type': 'application/json' });
@@ -82,7 +66,6 @@ async function fixture(t, plan, { rejectNewKey = false } = {}) {
   const serverApi = createHostServerApi({ token: () => 'synthetic-session', refresh: async () => false,
     invalidate: async () => {}, locale: () => 'en' });
 
-  // input-queue.mjs: the generation is raised when a hold begins.
   let held = null;
   let generation = 0;
   const priceFile = path.join(profile, 'cache', 'model-pricing.json');
@@ -200,8 +183,6 @@ test('a hold that begins during the retry backoff: the next attempt is not sent,
   const pending = f.retry();
   let reply = null;
   void pending.then(value => { reply = value; });
-  // The transport's own timers are mocked too: move time in small steps until the first answer is
-  // sent. The backoff sleep starts only after the client reads that answer, so these steps cannot run it.
   while (f.answered.length === 0) { t.mock.timers.tick(10); await turn(); }
   f.hold();
   const before = f.snapshot();
@@ -299,9 +280,6 @@ test('an account switch during the hold: nothing is synchronized on release', as
   assert.deepEqual(f.snapshot(), before);
 });
 
-// An error answer takes the state machine's error branch, which writes nothing itself: the round
-// must still be dropped there, or the previous hold generation's 403/503 becomes this account's
-// final state and no fresh read follows (review-r1 P1).
 for (const [status, terminal] of [[403, 'unsupported'], [503, 'disabled']]) {
   test(`a ${status} answer to a GET that crossed a whole hold is dropped: no ${terminal} state, one fresh read`, async t => {
     const response = gate();
@@ -322,8 +300,6 @@ for (const [status, terminal] of [[403, 'unsupported'], [503, 'disabled']]) {
   });
 }
 
-// rotate (wired with model-access:rotate after 4G-5a) never passes the round continuation above, so
-// the dispatch and write rechecks stay its only guards.
 test('a rotation while held sends nothing and writes nothing', async t => {
   const f = await fixture(t, [OK]);
   f.hold();

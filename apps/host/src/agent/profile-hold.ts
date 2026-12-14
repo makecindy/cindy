@@ -25,3 +25,18 @@ export function holdError(hold: ProfileHold) {
   const { code, message, ...details } = holdRefusal(hold);
   return Object.assign(createIpcError(code, message), details);
 }
+
+export function createProfileHoldNotifier() {
+  const listeners = new Set<() => void>();
+  return {
+    notify(): void {
+      for (const listener of [...listeners]) {
+        try { listener(); } catch { }
+      }
+    },
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+}

@@ -19,7 +19,5 @@ export async function setTaskBadgeIdentity(scope: string, accountId: string): Pr
 
 export async function applyTaskBadge(snapshot: TaskBadgeSnapshot): Promise<unknown> {
   if (native?.applyTaskBadge) return native.applyTaskBadge(JSON.stringify(snapshot));
-  // Older Android binaries can only repair in the foreground; new FCM delivery
-  // requires the native receiver and therefore a new installation package.
   if (snapshot.complete) return Notifications.setBadgeCountAsync(snapshot.badgeCount);
 }

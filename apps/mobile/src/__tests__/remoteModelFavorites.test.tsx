@@ -6,7 +6,8 @@ const h = vi.hoisted(() => ({
   invoke: vi.fn(),
   push: null as null | ((device: string) => void),
   view: null as any,
-  unresponsive: new Set<string>(),
+  lastLinkDeviceId: undefined as string | undefined,
+  statusByDevice: new Map<string, string>(),
   context: {
     connectionEpoch: 1,
     status: "online",
@@ -15,14 +16,18 @@ const h = vi.hoisted(() => ({
     unsubscribe: vi.fn(async () => {}),
   },
 }));
-vi.mock("@/device-link/unresponsiveDevicesStore", () => ({
-  useUnresponsiveDevices: () => h.unresponsive,
-}));
 vi.mock("react-native", () => ({
   AppState: { addEventListener: () => ({ remove: vi.fn() }) },
 }));
 vi.mock("@/device-link/DeviceLinkContext", () => ({
-  useDeviceLink: () => ({ ...h.context, invoke: h.invoke }),
+  useDeviceLink: (deviceId?: string) => {
+    h.lastLinkDeviceId = deviceId;
+    return {
+      ...h.context,
+      status: (deviceId && h.statusByDevice.get(deviceId)) || h.context.status,
+      invoke: h.invoke,
+    };
+  },
   subscribeRemoteFavoritesChanged: (fn: any) => {
     h.push = fn;
     return () => {
@@ -30,6 +35,7 @@ vi.mock("@/device-link/DeviceLinkContext", () => ({
     };
   },
 }));
+import { unresponsiveDevicesStore } from "@/device-link/unresponsiveDevicesStore";
 import {
   useRemoteMobileFavorites,
   mobileFavorite,
@@ -53,7 +59,9 @@ beforeEach(() => {
   h.invoke.mockReset().mockResolvedValue([item]);
   h.context.status = "online";
   h.context.recoveringDeviceIds.clear();
-  h.unresponsive.clear();
+  h.statusByDevice.clear();
+  h.lastLinkDeviceId = undefined;
+  unresponsiveDevicesStore.clearAll();
   __resetRemoteMobileFavoritesCacheForTest();
   root = createRoot(document.createElement("div"));
 });
@@ -64,19 +72,24 @@ it.each(['peer', 'unresponsive'])('retains favorites and refreshes after %s reco
   await act(async () => h.push?.('a'));
   expect(h.view.ready).toBe(true);
   expect(h.view.items).toEqual([mobileFavorite(item)]);
-  const devices = kind === 'peer' ? h.context.recoveringDeviceIds : h.unresponsive;
-  devices.add('a');
-  await act(async () => root.render(createElement(Probe, {})));
+  if (kind === 'peer') {
+    h.context.recoveringDeviceIds.add('a');
+    await act(async () => root.render(createElement(Probe, {})));
+  } else {
+    await act(async () => unresponsiveDevicesStore.markUnresponsive('a'));
+  }
   const calls = h.invoke.mock.calls.length;
-  devices.delete('a');
   h.invoke.mockResolvedValue([{ ...item, effort: 'low' }]);
-  await act(async () => root.render(createElement(Probe, {})));
+  if (kind === 'peer') {
+    h.context.recoveringDeviceIds.delete('a');
+    await act(async () => root.render(createElement(Probe, {})));
+  } else {
+    await act(async () => unresponsiveDevicesStore.clearUnresponsive('a'));
+  }
   expect(h.invoke).toHaveBeenCalledTimes(calls + 1);
   expect(h.view.items[0].effort).toBe('low');
   expect(h.view.error).toBeNull();
 });
-// 回归:任务页 / 新建页每次挂载选择器都从空列表开始，等读回来「收藏」才出现。
-// 重新挂载时先显示上次读到的收藏，后台读到新的再替换。
 it("a freshly mounted picker shows the last favorites while the fresh read is in flight", async () => {
   await act(async () => root.render(createElement(Probe, {})));
   act(() => root.unmount());
@@ -119,7 +132,6 @@ it("maps engine spelling and treats unchanged field order as no operation", () =
     expected: item,
   });
 });
-// 回归：保存或编辑 ultrafast 收藏时，写入必须带原档位。收成 true 后星标对不上，再点会再加一条。
 it("preserves ultrafast when a favorite is saved or edited", () => {
   const stored = { ...item, fast: "ultrafast" as const };
   const mobile = mobileFavorite(stored);
@@ -178,4 +190,89 @@ it("old hosts do not fall back to local favorites or claim successful saves", as
   await expect(h.view.save([mobileFavorite(item)])).rejects.toThrow(
     "not ready",
   );
+});
+
+it("passes deviceId to useDeviceLink so retained direct links work while relay is offline and tolerates malformed scope", async () => {
+  h.context.status = "offline";
+  h.statusByDevice.set("a", "online");
+  await act(async () => root.render(createElement(Probe, { device: "a" })));
+  expect(h.lastLinkDeviceId).toBe("a");
+  expect(h.view.ready).toBe(true);
+  expect(h.view.items).toEqual([mobileFavorite(item)]);
+
+  function BadScopeProbe() {
+    h.view = useRemoteMobileFavorites("{bad-json", true);
+    return null;
+  }
+  await act(async () => root.render(createElement(BadScopeProbe)));
+  expect(h.view.ready).toBe(false);
+  expect(h.view.items).toEqual([]);
+});
+
+it("commits apply result when follow-up refresh fails, rejects if apply omits snapshot, and clears stale error on binding change", async () => {
+  await act(async () => root.render(createElement(Probe, { device: "a" })));
+  const updated = { ...item, effort: "low" };
+  h.invoke.mockImplementation(async (_device, channel) => {
+    if (channel.endsWith(":apply")) return [updated];
+    throw new Error("transient refresh failure");
+  });
+  await act(async () => h.view.save([{ ...mobileFavorite(item), effort: "low" }]));
+  expect(h.view.items[0].effort).toBe("low");
+
+  h.invoke.mockImplementation(async (_device, channel) => {
+    if (channel.endsWith(":apply")) return undefined;
+    throw new Error("refresh down");
+  });
+  await act(async () => {
+    await expect(h.view.save([])).rejects.toThrow("refresh down");
+  });
+  expect(h.view.error).toBeTruthy();
+
+  h.invoke.mockImplementation(() => new Promise(() => {}));
+  await act(async () => {
+    root.render(createElement(Probe, { device: "b" }));
+  });
+  expect(h.view.error).toBeNull();
+});
+
+it("keeps hook order stable across empty, valid, and malformed scope transitions on the same mounted component", async () => {
+  function ScopeProbe({ scope }: { scope: string }) {
+    h.view = useRemoteMobileFavorites(scope, true);
+    return null;
+  }
+
+  await act(async () => {
+    root.render(createElement(ScopeProbe, { scope: JSON.stringify(["user", ""]) }));
+  });
+  expect(h.invoke).not.toHaveBeenCalled();
+  expect(h.view.ready).toBe(false);
+  expect(h.view.items).toEqual([]);
+
+  await act(async () => {
+    root.render(createElement(ScopeProbe, { scope: JSON.stringify(["user", "a"]) }));
+  });
+  expect(h.invoke).toHaveBeenCalledExactlyOnceWith("a", "maker:model-favorites:get", []);
+  expect(h.view.ready).toBe(true);
+  expect(h.view.items).toEqual([mobileFavorite(item)]);
+
+  await act(async () => {
+    root.render(createElement(ScopeProbe, { scope: JSON.stringify(["user", ""]) }));
+  });
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+  expect(h.view.ready).toBe(false);
+  expect(h.view.items).toEqual([]);
+
+  await act(async () => {
+    root.render(createElement(ScopeProbe, { scope: "{bad-json" }));
+  });
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+  expect(h.view.ready).toBe(false);
+  expect(h.view.items).toEqual([]);
+
+  await act(async () => {
+    root.render(createElement(ScopeProbe, { scope: JSON.stringify(["user", "a"]) }));
+  });
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  expect(h.view.ready).toBe(true);
+  expect(h.view.items).toEqual([mobileFavorite(item)]);
 });

@@ -53,7 +53,6 @@ internal class CredentialInstallation(context: Context) {
   }
 }
 
-/** Appear the already-complete temp as `marker` or adopt a winner. Never create an empty dest. */
 private fun publishExclusiveMarker(temporary: File, marker: File) {
   val lock = File(requireNotNull(marker.parentFile), ".installation.publish")
   if (!acquireExclusivePublishLock(lock, marker)) {

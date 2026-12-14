@@ -28,9 +28,6 @@ function raceAbort<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-/** Fixed DOM queries run in an isolated world: page-overridden getters and
- * querySelector cannot turn a read into an interaction. Never accepts JS source
- * or grants cross-origin access. Navigation policy is checked before and after. */
 export async function readBrowserDom(opts: {
   cdpUrl: string;
   targetId: string;
@@ -45,8 +42,6 @@ export async function readBrowserDom(opts: {
 > {
   const source = buildDomReadSource(opts.spec);
   opts.signal?.throwIfAborted();
-  // The time limit covers finding the page too: that lookup talks to every tab
-  // and must not leave the read without a deadline.
   const deadline = new AbortController();
   const timeoutMs = normalizeTimeoutMs(opts.timeoutMs, 20000);
   const timer = setTimeout(
@@ -73,7 +68,6 @@ export async function readBrowserDom(opts: {
     onAbort = () => reject(signal.reason);
     signal.addEventListener("abort", onAbort, { once: true });
   });
-  // Also bound protocol commands that Chrome queues behind a modal or busy page.
   const bounded = <T>(pending: Promise<T>) => Promise.race([pending, aborted]);
   const validatePage = () =>
     assertPageNavigationCompletedSafely({
@@ -87,8 +81,6 @@ export async function readBrowserDom(opts: {
   try {
     signal.throwIfAborted();
     await bounded(validatePage());
-    // A modal can also delay CDP detach. Return its actionable state promptly;
-    // the scoped helper still completes cleanup when Chrome resumes commands.
     const observed = await bounded(
       withPageScopedCdpClient({
         cdpUrl: opts.cdpUrl,

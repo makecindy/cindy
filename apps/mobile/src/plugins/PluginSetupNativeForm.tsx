@@ -188,7 +188,6 @@ export default function PluginSetupNativeForm({
           if (Date.now() >= expiresAt)
             throw new Error("OAUTH_BRIDGE_UNAVAILABLE");
           setBrowser({ url, code });
-          // In-app system browser; it is never a plugin WebView. A device code is only copied on explicit touch.
           const accepted = await new Promise<boolean>((resolve) =>
             Alert.alert(
               t("plugins.connectAccount"),

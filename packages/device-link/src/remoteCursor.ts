@@ -1,4 +1,3 @@
-/** Bounded raster cursor data, never markup or a remote URL. Sizes/hotspot in desktop points. */
 export interface RemoteDesktopCursor {
   visible: boolean;
   x: number;
@@ -8,7 +7,6 @@ export interface RemoteDesktopCursor {
   hotX: number;
   hotY: number;
   png: string;
-  /** Optional native cursor hint. Unknown hints fall back to the local arrow. */
   shape?: string;
 }
 export interface RemoteDesktopCursorFrame {

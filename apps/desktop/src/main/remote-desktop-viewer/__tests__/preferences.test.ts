@@ -19,7 +19,6 @@ afterEach(() => {
   rmSync(fixture.directory, { recursive: true, force: true });
 });
 
-// Unit: persisted per-device safety overrides must survive reread without changing legacy toggles.
 it('loads legacy toggles, persists a per-computer duration, and removes the default override', async () => {
   const file = join(fixture.directory, 'remote-desktop-viewer.json');
   const key = createHash('sha256').update('computer').digest('hex');
@@ -48,16 +47,13 @@ it('preserves never and rejects invalid durations before writing', async () => {
   );
   expect(readViewerPreferences('computer').idleTimeoutMinutes).toBe(0);
 });
-// Unit: default-on protection must not become a frozen override when another field is saved,
-// while an explicit toggle choice is kept even when it equals today's default. The old writer
-// dropped values equal to the default, so a later default flip silently overrode them.
 it.each([false, true])(
-  'defaults protection on and persists explicit toggle choices, including %s',
+  'defaults privacy screen on and lock on exit off, and persists explicit toggle choices, including %s',
   async (enabled) => {
     const file = join(fixture.directory, 'remote-desktop-viewer.json');
     expect(readViewerPreferences('computer')).toMatchObject({
       privacyScreen: true,
-      lockOnExit: true,
+      lockOnExit: false,
     });
     await writeViewerPreferences('computer', { audio: false });
     expect(Object.values(JSON.parse(readFileSync(file, 'utf8')))).toEqual([{ audio: false }]);
@@ -70,12 +66,10 @@ it.each([false, true])(
       privacyScreen: enabled,
       lockOnExit: enabled,
     });
-    expect(readViewerPreferences('other')).toMatchObject({ privacyScreen: true, lockOnExit: true });
+    expect(readViewerPreferences('other')).toMatchObject({ privacyScreen: true, lockOnExit: false });
   },
 );
 
-// Unit (§3.2): per-device connectionRoute overrides default to 'auto', clear from disk when reset,
-// and ignore unrecognized persisted values.
 it('persists per-device connectionRoute, clears default auto, and ignores invalid values', async () => {
   const file = join(fixture.directory, 'remote-desktop-viewer.json');
   expect(readViewerPreferences('computer').connectionRoute).toBe('auto');

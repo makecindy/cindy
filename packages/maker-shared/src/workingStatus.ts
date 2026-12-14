@@ -1,6 +1,5 @@
 import { describeToolUse, parseToolName } from './toolUseDescriptor.js';
 
-/** Public execution facts only. Never send targets, arguments or reasoning to a model. */
 export const WORKING_PHASES = [
   'thinking', 'replying', 'processing', 'compacting', 'reading-memory', 'saving-memory',
   'deleting-memory', 'organizing-memory',
@@ -13,7 +12,6 @@ export function readWorkingPhase(value: unknown): WorkingPhase | null {
   return typeof value === 'string' && (WORKING_PHASES as readonly string[]).includes(value) ? value as WorkingPhase : null;
 }
 
-// These are runtime-owned status values, never assistant prose.
 export function isCompactingWorkingStatus(status: unknown): boolean {
   return typeof status === 'string' && /^compacting(?: context)?(?:\.{3}|…)?$/i.test(status.trim());
 }
@@ -36,9 +34,6 @@ export function publicToolPhase(toolName: unknown, input: unknown): WorkingPhase
   if (action === 'review') return 'reviewing-memory';
   if (action === 'consolidate') return 'organizing-memory';
   if (action === 'read' || action === 'search' || action === 'list') return 'reading-memory';
-  // Reuse the existing deterministic command classifier, including its guards
-  // against redirections, executable substitutions and mixed-action commands.
-  // Strip free-form descriptions before classification; discard all targets.
   const descriptor = describeToolUse(toolName, { ...args, description: undefined });
   if (descriptor.kind === 'file') return descriptor.action === 'read' ? 'reading-file' : 'saving-file';
   if (descriptor.kind === 'fileChange') return 'saving-file';
@@ -54,12 +49,27 @@ export function publicToolPhase(toolName: unknown, input: unknown): WorkingPhase
       default: return 'processing';
     }
   }
+  if (parsed.kind === 'mcp' || parsed.kind === 'dynamic') {
+    const wrapped = ['call_tool', 'run_tool', 'ghost_call'].includes(parsed.tool);
+    const name = wrapped ? args.tool ?? args.name : parsed.tool;
+    if (typeof name !== 'string') return 'processing';
+    const server = (parsed.kind === 'mcp' ? parsed.server : parsed.namespace ?? '').toLowerCase();
+    const words = name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/);
+    const has = (operations: readonly string[]) => words.some((word) => operations.includes(word));
+    if (has(['test', 'spec', 'vitest', 'jest', 'pytest'])) return 'testing';
+    if (has(['write', 'edit', 'save', 'patch', 'create', 'update', 'append', 'replace'])) return 'saving-file';
+    if (has(['delete', 'remove', 'send', 'post', 'reply', 'run', 'exec', 'deploy', 'build', 'start', 'stop', 'set'])) return 'processing';
+    const web = /browser|web|fetch|http|crawl/.test(server);
+    if (has(['search', 'find', 'query', 'grep', 'glob', 'lookup', 'browse', 'list', 'get', 'read', 'fetch', 'inspect', 'describe', 'info', 'manual', 'history', 'status'])) {
+      if (web) return has(['search', 'find', 'query']) ? 'searching' : 'reading-web';
+      return /docs|wiki|knowledge|search/.test(server) ? 'searching' : 'searching-files';
+    }
+    if (web && has(['open', 'goto', 'navigate', 'snapshot', 'screenshot', 'extract'])) return 'reading-web';
+    if (has(['lint', 'typecheck', 'verify', 'validate', 'check'])) return 'checking';
+  }
   return 'processing';
 }
 
-/** A returned tool is no longer executing. Retain only the public subject of
- * its feedback while the agent processes it; never claim the action succeeded.
- */
 export function publicToolResultPhase(phase: WorkingPhase): WorkingPhase {
   switch (phase) {
     case 'reading-memory': case 'saving-memory': case 'deleting-memory':

@@ -18,7 +18,6 @@ export interface TraceArtifact {
 export const MAX_TRACE_FILE_BYTES = 64 * 1024 * 1024;
 export const MAX_TRACE_TOTAL_BYTES = 128 * 1024 * 1024;
 
-/** Only the recording directory selected by main, never paths supplied by a renderer. */
 export async function readTraceArtifacts(directory: string): Promise<TraceArtifact[]> {
   const root = await realpath(directory);
   const files: TraceArtifact[] = [];
@@ -63,15 +62,12 @@ export async function readTraceArtifacts(directory: string): Promise<TraceArtifa
   return files;
 }
 
-/** Parse, redact and serialize in one disposable worker. Only byte buffers cross
- * the boundary; cloning a parsed object back to main would recreate the stall. */
 export async function redactTraceArtifact(bytes: Buffer): Promise<Buffer> {
   let worker: Worker | undefined;
   try {
     if (bytes.length > MAX_TRACE_FILE_BYTES) throw new Error('oversized artifact');
     worker = new Worker(path.join(__dirname, 'traceRedactionWorker.js'));
     const current = worker;
-    // Never detach the caller's buffer or a pooled Buffer slab: retries need it.
     const input = Uint8Array.from(bytes);
     return await new Promise<Buffer>((resolve, reject) => {
       let settled = false;
@@ -97,7 +93,6 @@ export async function redactTraceArtifact(bytes: Buffer): Promise<Buffer> {
       }
     });
   } catch {
-    // Worker/JSON errors can contain raw recording content. Return only a fixed error.
     return throwIpcError('LOG_UPLOAD_FAILED', 'Recording preparation failed; local files are preserved');
   } finally {
     await worker?.terminate().catch(() => undefined);

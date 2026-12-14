@@ -1,18 +1,3 @@
-/**
- * workdirModelMemory —— 新建任务页按本机工作目录记忆「上次选用的模型配置」，
- * localStorage 按独立目录键持久化，按 dataOwnerId 分区。
- *
- * 设计口径（对照 favoriteAnchorMemory / newMakerDraft）：
- * - 只记忆本机项目目录（workingDir 先折叠托管 worktree 到主仓库路径，再复用
- *   `workingDirComparisonKey(..., { windows: true })` 统一 Windows 盘符/路径大小写与分隔符）；
- *   无目录对话（workingDir === null）、远程设备与 SSH 目标不写入本表。
- * - 每个目录单独占一条 localStorage 记录，跨窗口对不同目录交错写入互不覆盖；
- *   每次读写直读持久化最新状态，按单调递增 updatedAt 维护每账号 LRU 上限 100 条。
- * - 切回有记忆的目录时，消费方仍须对照当前本机实时可用目录校验（`evaluateWorkdirModelChoiceSelectability`），
- *   区分「仍在加载（loading）」与「已确认不可用（unavailable）」，绝不因历史记忆恢复已断开、
- *   已停用或已删除的供应商/模型/模型组/插件引擎（docs/product-rules/model-selector-unified.md §0.1）。
- */
-
 import { isSelectableVendor } from '@/lib/agentVendors';
 import type { MakerVendor } from '@/lib/ccAgent.types';
 import type { Effort } from '@/lib/userPreferences.types';
@@ -59,9 +44,7 @@ export type WorkdirModelChoice =
   | {
       kind: 'model-group';
       modelGroup: ModelGroupSelection;
-      /** 合并本机插件引擎路由时的代表成员与推理强度（保留路由自动换来源语义，同时还原所选档位）。 */
       pluginEngine?: WorkdirPluginEngineChoice;
-      /** 合并本机内置供应商路由时的代表成员（还原模型、档位与 Fast，同时保持未钉选自动路由）。 */
       builtin?: WorkdirBuiltinChoiceFields;
     }
   | {
@@ -103,7 +86,6 @@ interface StoredSlot {
 
 let activeDataOwnerId: string | null = null;
 let lastWrittenAt = 0;
-/** 仅在无 window.localStorage 环境（如无 DOM 单测）使用的内存回退。 */
 const fallbackSlots = new Map<string, StoredSlot>();
 const listeners = new Set<() => void>();
 
@@ -130,7 +112,6 @@ function emit(): void {
   for (const listener of listeners) listener();
 }
 
-/** 归一化本机项目路径：先折叠托管 worktree 到主仓库路径，再复用 Windows 比较键统一分隔符、尾斜杠与 Windows 大小写。 */
 export function normalizeWorkdirMemoryKey(raw: string | null | undefined): string | null {
   if (typeof raw !== 'string') return null;
   const collapsed = normalizeWorkingDirForProjectSettings(raw);
@@ -205,7 +186,6 @@ function sanitizeChoice(raw: unknown): WorkdirModelChoice | null {
   }
   if (r.kind === 'model-group') {
     const modelGroup = sanitizeModelGroupSelection(r.modelGroup);
-    // 仅保留本机模型组，不缓存跨设备临时模型组。
     if (!modelGroup || modelGroup.deviceId) return null;
     const pluginEngine =
       r.pluginEngine !== undefined ? sanitizePluginEngineFields(r.pluginEngine) : null;
@@ -313,7 +293,6 @@ function enforceStorageLruCap(storage: Storage, prefix: string): void {
   for (const key of keys) {
     const read = readSlotFromStorageWithStatus(storage, key);
     if (read.status === 'error' || read.status === 'missing') {
-      // 读取失败时跳过该键，不误删可能有效的持久化偏好。
       continue;
     }
     if (read.status === 'corrupt') {
@@ -327,7 +306,6 @@ function enforceStorageLruCap(storage: Storage, prefix: string): void {
     try {
       storage.removeItem(key);
     } catch {
-      // 忽略损坏条目的单条清理失败
     }
   }
 
@@ -337,7 +315,6 @@ function enforceStorageLruCap(storage: Storage, prefix: string): void {
     try {
       storage.removeItem(stale.key);
     } catch {
-      // 忽略单条清理失败
     }
   }
 }
@@ -354,7 +331,6 @@ function enforceFallbackLruCap(prefix: string): void {
   }
 }
 
-/** 读取某个本机项目目录上次记忆的模型配置；直读持久化最新记录，无记忆返回 null。 */
 export function getWorkdirModelChoice(workingDir: string | null | undefined): WorkdirModelChoice | null {
   const key = normalizeWorkdirMemoryKey(workingDir);
   if (!key) return null;
@@ -367,13 +343,6 @@ export function getWorkdirModelChoice(workingDir: string | null | undefined): Wo
   return fallbackSlots.get(fullKey)?.choice ?? null;
 }
 
-/**
- * 写入或清除（choice=null）某个本机项目目录的模型记忆。
- * - 仅由用户显式选模／调档／切路由／点「恢复推荐」同步触发；每个目录独立落盘，
- *   对标 providerModelMemory / agentDeviceModelMemory，不在渲染层自建跨窗口事务。
- * - localStorage 可用时它作为唯一事实来源：写入失败保留原持久化记录不删除、不写内存影子；
- *   写入成功后的 LRU 扫描失败独立隔离且跳过读失败键。
- */
 export function setWorkdirModelChoice(
   workingDir: string | null | undefined,
   choice: WorkdirModelChoice | null,
@@ -395,7 +364,6 @@ export function setWorkdirModelChoice(
         storage.removeItem(fullKey);
         emit();
       } catch {
-        // 忽略受限环境删除失败
       }
       return;
     }
@@ -419,13 +387,11 @@ export function setWorkdirModelChoice(
     try {
       storage.setItem(fullKey, JSON.stringify(nextSlot));
     } catch {
-      // 写入失败（如配额满或受限环境）保留原持久化记录不删除、不写窗口内存影子。
       return;
     }
     try {
       enforceStorageLruCap(storage, prefix);
     } catch {
-      // LRU 扫描/清理异常不影响刚写入成功的记录。
     }
     emit();
     return;
@@ -465,7 +431,6 @@ export function isWorkdirBuiltinChoiceSelectable(
     if (!model) return false;
     return isModelSelectableForNewRoute(model, { userProvider: provider.source === 'user' });
   }
-  // 无显式来源（跟随引擎原生默认）时，只要至少有一个支持该模型的可用供应商即可恢复。
   return usableProviders.some((provider) => {
     const model = getModel(provider, builtin.model, agentKind);
     return Boolean(model && isModelSelectableForNewRoute(model, { userProvider: provider.source === 'user' }));
@@ -490,14 +455,6 @@ export function isWorkdirPluginEngineChoiceSelectable(
   return true;
 }
 
-/**
- * 评估目录记忆在当前本机实时目录中的可恢复状态：
- * - `selectable`：当前目录已确认可用，可立即恢复；
- * - `loading`：对应目录仍在异步加载中，尚未确认不可用，应等待目录就绪后补做恢复；
- * - `unavailable`：对应目录已就绪且已确认不可用（或当前模式不允许），静默放弃恢复。
- *
- * 绝不绕过当前连接态、停用态或新路由模型准入（model-selector-unified.md §0.1）。
- */
 export function evaluateWorkdirModelChoiceSelectability(
   choice: WorkdirModelChoice,
   context: WorkdirModelSelectabilityContext,
@@ -565,10 +522,6 @@ export function evaluateWorkdirModelChoiceSelectability(
   return 'unavailable';
 }
 
-/**
- * 校验目录记忆是否仍在当前本机目录中可用。
- * 绝不绕过当前连接态、停用态或新路由模型准入（model-selector-unified.md §0.1）。
- */
 export function isWorkdirModelChoiceSelectable(
   choice: WorkdirModelChoice,
   context: WorkdirModelSelectabilityContext,
@@ -576,10 +529,6 @@ export function isWorkdirModelChoiceSelectable(
   return evaluateWorkdirModelChoiceSelectability(choice, context) === 'selectable';
 }
 
-/**
- * 为新建任务页模型胶囊生成稳定签名：用于判定「切目录自动恢复模型」后当前展示的模型配置
- * 是否真的发生变化，从而决定是否触发一次性胶囊描边轻提示。
- */
 export function formatWorkdirModelCueSignature(input: {
   pluginEngine?: { providerId: string; deviceId?: string | null; modelId: string; effort?: string | null } | null;
   pluginModel?: { pluginId: string; id: string } | null;
@@ -605,7 +554,6 @@ export function formatWorkdirModelCueSignature(input: {
   return `builtin:${input.vendor}:${input.providerId ?? ''}:${input.model}:${input.effort ?? ''}:${String(input.fastMode ?? false)}`;
 }
 
-/** 从当前草稿快照提取可持久化的本机目录模型记忆。 */
 export function buildBuiltinWorkdirModelChoice(input: WorkdirBuiltinChoiceFields): WorkdirModelChoice | null {
   return sanitizeChoice({
     kind: 'builtin',
@@ -618,11 +566,6 @@ export function buildBuiltinWorkdirModelChoice(input: WorkdirBuiltinChoiceFields
   });
 }
 
-/**
- * 切回已记忆的本机项目目录时，仅作用于当前项目草稿的内存叠加层：
- * - 不修改全局持久化 `newMakerDraft`（`vendor` / `lastByVendor` / `modelChosenByVendor` / `sourcePinned` / `modelGroup` / `pluginModel` / `pluginEngine`）
- * - 切到无目录对话（`workingDir === null`）、未有记忆的其他项目、远程目标或换账号时自动失效，全局默认与无目录对话保持原值不变。
- */
 export interface RestoredWorkdirDraftState {
   ownerGeneration: number;
   workdirKey: string;
@@ -653,10 +596,6 @@ export function setRestoredWorkdirDraftState(next: RestoredWorkdirDraftState | n
   activeRestoredWorkdirOverlay = next;
 }
 
-/**
- * 将项目目录自动恢复的模型配置叠加到草稿视图上，而不改写持久化的全局 `savedDraft`。
- * `restored` 为 null 时原样返回 `savedDraft`（保持引用相等）。
- */
 export function applyWorkdirDraftModel(
   savedDraft: NewMakerDraft,
   restored: RestoredWorkdirDraftState | null,
@@ -774,7 +713,6 @@ const removeStorageListener = (() => {
   return () => window.removeEventListener('storage', onStorage);
 })();
 
-/** 仅限单测：清内存降级缓存、重置账号与单调时间戳。 */
 export function __resetForTest(): void {
   activeDataOwnerId = null;
   lastWrittenAt = 0;

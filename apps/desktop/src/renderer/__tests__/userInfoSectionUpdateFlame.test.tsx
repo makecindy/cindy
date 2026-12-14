@@ -1,10 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 头像行火焰与 UpdateBanner 折叠火焰互斥:rail 的 UserInfoSection 不渲染火焰,
- * 展开态才在 banner 被藏起时用这颗涂黑入口。钉住 Greptile 说的「busy 时两颗火焰」。
- */
-
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UpdateBanner } from '@/components/sidebar/UpdateBanner';
@@ -81,13 +76,6 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-/**
- * 生产入口：真实火焰按钮 → dismiss store → UpdateBanner → release-notes 缓存 → IPC。
- * Bug：公告首次 404 后，关闭提示再点火焰不会重试，公告恢复后仍没有入口。
- * 现有覆盖只检查火焰是否显示，未覆盖重新展开及公告缓存；最小输入为 null → 有效公告。
- * tier: unit，公告读取只在 IPC 边界用内存替身；另覆盖成功缓存及未完成请求，避免重复联网。
- * 单文件实测：vitest run src/renderer/__tests__/userInfoSectionUpdateFlame.test.tsx，1.55 秒。
- */
 describe('UserInfoSection reopens update notes', () => {
   beforeEach(() => resetUpdateBannerDismissStoreForTests());
 

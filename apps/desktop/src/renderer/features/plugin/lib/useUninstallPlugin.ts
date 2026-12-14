@@ -18,6 +18,7 @@ export function useUninstallPlugin() {
       owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation },
       physicalId: installedGhostPhysicalRelId(ghost),
       approval: ghostInstallApprovalToken(ghost.approval),
+      ...(ghost.approval.state === 'invalid' ? { fingerprint: ghost.approval.fingerprint } : {}),
       version: ghost.manifest.version,
     };
     const ok = await confirm({

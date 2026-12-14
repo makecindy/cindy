@@ -1,21 +1,8 @@
-/**
- * agentActionVerbKeys
- * ---------------------------------------------------------------------------
- * 工具动作人话动词的 i18n key 表(纯数据,main / renderer 共享)。
- *
- * renderer 面板(AgentActionRow 经 verbAggregator)与 main 灵动岛
- * (agent-island/toolWording)各自用自己的 t() 解析同一批 key,让两端的
- * "正在做什么"措辞来自同一事实源。key 的 4 语言齐全性由
- * `renderer/__tests__/agentActionsI18n.test.ts` 显式断言兜底
- * (i18nCompleteness 静态扫描认不出 `t(变量)`)。
- */
-
 import type { CollabToolAction, CommandIntentAction } from '@cindy/maker-shared';
 import type { ToolRowVerbKey } from '@cindy/maker-shared/message-presentation';
 
 export type KnownCollabToolAction = Exclude<CollabToolAction, 'other'>;
 
-/** Codex multi-agent collaboration row labels (no explicit count). */
 export const COLLAB_ROW_VERB_KEY: Record<KnownCollabToolAction, string> = {
   wait: 'chat.agentActionRow.collab.wait',
   sendInput: 'chat.agentActionRow.collab.sendInput',
@@ -24,7 +11,6 @@ export const COLLAB_ROW_VERB_KEY: Record<KnownCollabToolAction, string> = {
   spawn: 'chat.agentActionRow.collab.spawn',
 };
 
-/** Codex multi-agent collaboration row labels with pluralized Subagent count. */
 export const COLLAB_ROW_COUNT_VERB_KEY: Record<KnownCollabToolAction, string> = {
   wait: 'chat.agentActionRow.collab.waitCount',
   sendInput: 'chat.agentActionRow.collab.sendInputCount',
@@ -33,10 +19,6 @@ export const COLLAB_ROW_COUNT_VERB_KEY: Record<KnownCollabToolAction, string> = 
   spawn: 'chat.agentActionRow.collab.spawnCount',
 };
 
-/**
- * command intent(代码解析的命令意图,issue #450 codex 人话)→ 行级动词 key。
- * read / search / fetch 复用既有动词档,其余是本表新增 key。
- */
 export const INTENT_ROW_VERB_KEY: Record<CommandIntentAction, string> = {
   read: 'chat.agentActionRow.verb.read',
   list: 'chat.agentActionRow.verb.listed',
@@ -133,14 +115,6 @@ export const INTENT_ROW_VERB_KEY: Record<CommandIntentAction, string> = {
   ghApiCall: 'chat.agentActionRow.verb.ghApiCall',
 };
 
-/**
- * 共享包 ToolRowWording 的 verb 槽 → i18n key(供 main 灵动岛构建本地化措辞)。
- * zh-CN 文案与 maker-shared 的 TOOL_ROW_VERB_ZH 默认表逐字一致。
- *
- * updateTodos 特例:绑到灵动岛既有的 `agentIsland.native.updatingTasks`
- * ("正在更新任务",进行时)——岛是实况状态面,面板没有"更新待办"的 i18n key,
- * 复用现成 4 语言 key 而不新增。
- */
 export const TOOL_ROW_VERB_I18N_KEY: Record<ToolRowVerbKey, string> = {
   read: 'chat.agentActionRow.verb.read',
   edit: 'chat.agentActionRow.verb.edited',
@@ -157,6 +131,5 @@ export const TOOL_ROW_VERB_I18N_KEY: Record<ToolRowVerbKey, string> = {
   updateTodos: 'agentIsland.native.updatingTasks',
 };
 
-/** fileChange 多文件短语的组成 key:`${t(UPDATED_VERB)} ${t(FILES).replace('{{count}}', n)}`。 */
 export const UPDATED_VERB_I18N_KEY = 'chat.agentActionRow.verb.updated';
 export const FILE_CHANGE_FILES_I18N_KEY = 'chat.agentActionRow.fileChange.files';

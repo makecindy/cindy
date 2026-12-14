@@ -1,10 +1,3 @@
-/**
- * Side-chat list read, shared by the desktop IPC handler and the Node Host.
- *
- * Kept apart from fork.ts so the Host can load it without the fork module's
- * Electron-bound imports. Body moved verbatim; no top-level side effects.
- */
-
 import { and, asc, eq, or } from 'drizzle-orm';
 
 import { getDbClient } from '../localDb/client/current';

@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// #6650: real group hook + shared dictation lifecycle, with only native capture/IPC
-// faked. Existing rich-editor tests cannot exercise two textarea owners or late
-// startup after closing a thread. Unit tier: no devices, network or real waits.
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useRef, useState } from 'react';
 import { MemoryRouter } from 'react-router-dom';
@@ -47,7 +44,6 @@ vi.mock('@/voice-input/startGuards', () => ({ resolveVoiceInputStartGuards: mock
 vi.mock('@/voice-input/captureSession', () => ({
   startVoiceInputCaptureSession: async (input: { onCaptureReady?: () => void; onSoundDetected: () => void; setEngine: (engine: unknown) => void }) => {
     if (mocks.captureEngine) { input.setEngine(mocks.captureEngine); mocks.captureEngine = null; }
-    // Model retained PCM so the real start-cue gate releases this recording's mute.
     input.onCaptureReady?.();
     input.onSoundDetected();
     return { ok: true, drainPendingChunks: () => {} };
@@ -128,11 +124,6 @@ beforeEach(() => {
 afterEach(() => { cleanup(); clearArmedDetachedVoiceDraft(); events.clear(); shortcuts.clear(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('group textarea dictation ownership (#6650)', () => {
-  // discussion_r4560895069 / unit: real Composer + voice hooks + mask Provider.
-  // Keyboard tests do not cover either shared voice start entry. Assert the
-  // participate wire action and paused projection before any ASR text arrives;
-  // always delegation must retain the Provider's existing exception. #13080:
-  // the same mic/shortcut start with legacy settings must not write while paused.
   it.each(['scheduled', 'manual', 'always', 'paused'] as const)('applies %s participation rules to microphone and shortcut starts', async mode => {
     const paused = mode === 'paused';
     const triggerMode = paused ? 'scheduled' : mode;
@@ -183,9 +174,6 @@ describe('group textarea dictation ownership (#6650)', () => {
     }
   });
 
-  // discussion_r4560047254: real hooks in two composers, with the idle
-  // composer mounted first. Existing shortcuts cover focus changes only on
-  // release; Escape must cancel the owner before document/thread dismissal.
   it.each(['thread', 'toolbar'])('cancels the active group recording with Escape focused on %s', async focus => {
     render(<><Harness id="thread" initial="reply draft" /><Harness id="group" initial="main draft" /><button>toolbar</button></>);
     await start('group');
@@ -226,9 +214,6 @@ describe('group textarea dictation ownership (#6650)', () => {
     expect(screen.getByTestId('group-state').textContent).toBe('listening');
   });
 
-  // PRRT_kwDOTgdRUs62LQUw: actual composer registration + real dictation hook.
-  // A preview in an empty draft used to accept outbox restoration. Cover both
-  // the initial gate and an edit hold obtained before recording starts (unit).
   it('rejects failed-message restoration and stale edit holds while dictation owns the draft', async () => {
     render(<Tooltip.Provider><BotGroupComposer groupId="group" draftKey="voice-outbox-restore"
       running={false} members={[]} /></Tooltip.Provider>);
@@ -240,7 +225,6 @@ describe('group textarea dictation ownership (#6650)', () => {
       attachmentScope: 'group', status: 'failed', createdAt: 0, after: 0 };
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'newChat.chatInput.voiceInput.start' }));
-      // An already pending edit may finish before React renders the busy state.
       expect(canRestore()).toBe(false);
       expect(handle.restore(entry)).toBe(false);
     });
@@ -255,8 +239,6 @@ describe('group textarea dictation ownership (#6650)', () => {
     act(() => { submit(); emit({ type: 'state', runId: 'run', state: 'done' }); });
     expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('spoken');
   });
-  // discussion_r4496889744: a queued cancel must revoke event ownership before
-  // main finishes its delayed stop. Real hooks; controlled IPC completion.
   it('rejects stop results immediately after cancel while cancel IPC is pending', async () => {
     let finishStop!: () => void;
     let finishCancel!: () => void;
@@ -272,9 +254,6 @@ describe('group textarea dictation ownership (#6650)', () => {
     expect(screen.getByTestId('group-saved').textContent).toBe('original');
     await act(async () => { finishCancel(); });
   });
-  // Reviewer follow-up: the old hook can resume after its audio drain and after
-  // the replacement has started. Whole fake IPC calls are observable here;
-  // registered-main tests separately cover actual routing and mute restoration.
   it.each(['stop', 'cancel'])('does not send a late unowned %s after a pending topic is closed', async operation => {
     let finishEngine!: () => void;
     let finishStart!: (value: { ok: true; runId: string }) => void;
@@ -311,8 +290,6 @@ describe('group textarea dictation ownership (#6650)', () => {
   });
 
   it('closes a topic during provider startup and starts the main-group run without losing either cleanup or draft ownership', async () => {
-    // Real renderer hooks + the main lifecycle queue; providers/IPC are in-memory.
-    // Delay both connects to reproduce the reviewer path without network or clocks.
     const queue = new VoiceInputOperationQueue();
     let finishThread!: () => void;
     let finishGroup!: () => void;
@@ -358,9 +335,6 @@ describe('group textarea dictation ownership (#6650)', () => {
     expect(screen.getByTestId('group-saved').textContent).toBe('main draftspoken');
   });
 
-  // PR #6656: prior tests lacked DOM/native duplicate delivery and error
-  // before disposal. Real hook, fake 450ms keys and error -> switch/unmount;
-  // unit tier with native IPC faked, no device/cloud or real waits.
   it.each([
     ['win32', false, 'native-first'], ['win32', false, 'local-first'],
     ['darwin', true, 'native-first'], ['darwin', true, 'local-first'],
@@ -434,10 +408,6 @@ describe('group textarea dictation ownership (#6650)', () => {
     expect(api.start).toHaveBeenCalledTimes(2);
   });
 
-  // PR #6656 review regressions (unit): real shared hook/composer entry points.
-  // Existing tests emit only after start resolves, use no picked mentions and
-  // short transcripts. Minimal failures: early auth; preview before a picked
-  // namesake/reserved label; submitted/refined text one character over the limit.
   it('prompts for early authentication only in the active composer and rejects stale auth after ownership', async () => {
     api.start.mockImplementationOnce(async () => {
       emit({ type: 'auth-required', runId: 'run', reason: 'expired', provider: 'codex' });
@@ -450,9 +420,6 @@ describe('group textarea dictation ownership (#6650)', () => {
     expect(mocks.expired).toHaveBeenCalledTimes(1);
   });
 
-  // Greptile review #4336362854: an already-open picker could mutate the
-  // read-only draft and cancel capture. Exercise both real composer variants;
-  // existing mention tests picked recipients only before starting dictation.
   it.each(['group', 'thread'] as const)('closes mention picking throughout %s dictation and restores it afterward', async mode => {
     render(<Tooltip.Provider><BotGroupComposer groupId="group" draftKey={`voice-picker-lock-${mode}`} mode={mode}
       members={[{ botId: 'member', name: 'Member', avatar: '', avatarColor: 'green', status: 'active' }]}
@@ -491,8 +458,6 @@ describe('group textarea dictation ownership (#6650)', () => {
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'newChat.chatInput.voiceInput.start' })));
     act(() => emit({ type: 'draft', runId: 'run', text: 'a longer preview', source: 'partial', segment }));
     expect(textbox.value).toBe(`a longer preview @${name} `);
-    // Native result events may arrive in one render batch, before the textarea
-    // changes from its preview value to the submitted and then refined text.
     await act(async () => fireEvent.keyDown(textbox, { key: 'Enter' }));
     expect(textbox.value).toBe(`Spoken. @${name} `);
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.sendReply' })));
@@ -516,8 +481,6 @@ describe('group textarea dictation ownership (#6650)', () => {
     expect(sendReply).toHaveBeenCalledWith(expect.objectContaining({ text: accepted }));
   });
 
-  // Follow-up review: main-group dictation follows typing's soft limit, while
-  // thread rejection warns once per recording, even with multiple submissions.
   it('keeps an oversized main-group transcript for editing and blocks sending, just like typing', async () => {
     const onSendStart = vi.fn();
     render(<Tooltip.Provider><BotGroupComposer groupId="group" draftKey="voice-main-soft-limit"
@@ -552,8 +515,6 @@ describe('group textarea dictation ownership (#6650)', () => {
       expect(textbox.value.length).toBe(BOT_GROUP_MESSAGE_MAX_CHARS);
     }
   });
-  // discussion_r4526952147: the real reply draft is owned by its in-flight
-  // send. Earlier recording tests never tried to start while that send waited.
   it.each(['button', 'shortcut'] as const)('blocks %s dictation while the reply send is pending, then allows retry', async entry => {
     let finishReply!: (value: { ok: false; errorCode: 'INTERNAL'; message: string }) => void;
     const sendReply = vi.fn().mockImplementation(() => new Promise(resolve => { finishReply = resolve; }));

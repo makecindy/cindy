@@ -14,7 +14,6 @@ import { useSingleInstanceViewGuard } from '@/features/right-sidebar/pluginPlace
 import { useMacFullscreen } from '@/hooks/useMacFullscreen';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 
-/** Route boundary that resolves only an approved, enabled manifest main-view entry. */
 export function GhostMainViewHost() {
   const { ghostId = '' } = useParams<{ ghostId: string }>();
   const navigate = useNavigate();
@@ -26,7 +25,6 @@ export function GhostMainViewHost() {
   );
   const isContentHeaderHidden = useIsContentHeaderHidden();
   const { isFullscreen } = useMacFullscreen();
-  // 单实例视图:整页与侧栏页签 / 独立窗口互斥(见 pluginPlacement)。
   useSingleInstanceViewGuard(item?.installedGhost ?? null);
 
   useEffect(() => {
@@ -47,9 +45,6 @@ export function GhostMainViewHost() {
       className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-content-area"
       aria-label={item.title}
     >
-      {/* Replace a hidden header's drag area only outside fullscreen. A fullscreen
-          window cannot be dragged, and the band would waste webview height.
-          The shared header owns rail no-drag holes. */}
       {isContentHeaderHidden && !isFullscreen && (
         <div
           aria-hidden="true"

@@ -1,10 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 供应商组里展开一台电脑看它账号的剩余额度(provider-groups.md §10，2026-10-10 用户要求)：
- *   - 本机读本机账号；我的其他电脑按那台目录里的供应商读那台的账号；
- *   - 别人分享来的电脑、不在线的电脑不去读，直接说明；
- *   - 不是订阅类的供应商说明没有额度；一直读不到时不永远停在「正在读取」。
- */
 import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -154,9 +148,6 @@ afterEach(() => {
 });
 
 describe('GroupMemberQuota', () => {
-  // Unit, #11329: real account-list hook. Existing account push tests used
-  // immediately resolved RPCs and missed one new read per notification while
-  // the first was pending. One slow peer must not delay another peer's view.
   it('coalesces account change bursts and polling behind the pending account RPC', async () => {
     vi.useFakeTimers();
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
@@ -183,8 +174,6 @@ describe('GroupMemberQuota', () => {
     expect(slowCalls()).toBe(2);
   });
 
-  // Unit, #11329: a queued refresh belongs to its current observer. Stopping
-  // observation must prevent late reads from launching more RPCs or publishing.
   it.each(['unmount', 'hidden', 'owner', 'target'] as const)('discards queued account refresh after %s', async boundary => {
     vi.useFakeTimers();
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
@@ -215,8 +204,6 @@ describe('GroupMemberQuota', () => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
   });
 
-  // Unit, #11329: reconnect replaces the effect, but not the original RPC.
-  // Several same-peer recovery edges must join it and request one fresh result.
   it('keeps the account RPC shared across reconnect effects and refreshes once after it settles', async () => {
     vi.useFakeTimers();
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
@@ -236,11 +223,6 @@ describe('GroupMemberQuota', () => {
     expect(mocks.remoteInvoke).toHaveBeenCalledTimes(2);
   });
 
-  // Unit r4422287440 / §10: the old group tests replaced the card hook, so
-  // they missed its pending Kimi identity being destroyed by a new offline poll.
-  // r4480725246 adds the OpenCode Go source introduced in the synced parent.
-  // Real group/card/account hooks must retain the first result and queue one
-  // reread on member recovery; explicit control revocation must still cancel it.
   it.each(['kimi', 'opencode-go'].flatMap(source =>
     (['presence', 'directory', 'catalog', 'revocation'] as const).map(recovery => ({ source, recovery }))))(
     'retains pending $source quota through group recovery via $recovery', async ({ source, recovery }) => {
@@ -314,14 +296,10 @@ describe('GroupMemberQuota', () => {
     expect(invoke.mock.calls.every(call => call[0] === 'mini' && call[1] === channel)).toBe(true);
   });
 
-  // Unit r4389934292: the row was collapsed during reconnect, so no local
-  // status history exists. An initial online seed + retained loading/error
-  // directory must wait for a new target presence or authoritative list.
   it.each([
     { status: 'error', recovery: 'presence' },
     { status: 'loading', recovery: 'directory' },
   ] as const)('fences an initial online seed with a $status directory until $recovery', async ({ status, recovery }) => {
-    // Peer recovery is separate from local control; the current host seed grants it.
     mocks.getState.mockResolvedValue({ linkStatus: 'online', disabledControlDeviceIds: [] });
     mocks.directoryStatus = status;
     const view = () => <GroupMemberQuota id="quota" target={{ kind: 'device', deviceId: 'mini', providerId: 'anthropic-1a2b' }} offline={false} />;
@@ -348,15 +326,11 @@ describe('GroupMemberQuota', () => {
     expect(screen.getByTestId('quota-card').textContent).toBe('Mini’s Claude');
   });
 
-  // Unit r4389675729 / §10: relay recovery is not target recovery. Old tests
-  // only blocked while connecting/stopped, then trusted a retained online row.
-  // The new generation needs either target presence or a successful new list.
   it.each(['presence', 'directory'] as const)('waits for fresh peer %s after relay recovery', async (recovery) => {
     const view = () => <GroupMemberQuota id="quota" target={{ kind: 'device', deviceId: 'mini', providerId: 'anthropic-1a2b' }} offline={false} />;
     const mounted = await mountQuota(view());
     expect(screen.getByTestId('quota-card').textContent).toBe('Mini’s Claude');
     act(() => mocks.status.forEach(listener => listener({ status: 'connecting' })));
-    // A directory loaded while relay was still connecting is also too old.
     mocks.devices = [...mocks.devices!];
     mounted.rerender(view());
     mocks.directoryStatus = 'error';
@@ -381,21 +355,16 @@ describe('GroupMemberQuota', () => {
       mounted.rerender(view());
     }
     expect(screen.getByTestId('quota-card').textContent).toBe('Mini’s Claude');
-    // Once validated in this generation, a later directory failure retains it.
     mocks.directoryStatus = 'error';
     mounted.rerender(view());
     expect(screen.getByTestId('quota-card').textContent).toBe('Mini’s Claude');
   });
 
-  // Unit r4389675738: directory=false can remain cached after local enable.
-  // A valid full local preference snapshot is authoritative in both directions;
-  // an older preload that supplies no list still uses the directory fallback.
   it.each(['push', 'seed'] as const)('restores quota from the current local control %s despite a stale disabled row', async (source) => {
     mocks.devices = [{ deviceId: 'mini', online: true, remoteControlEnabled: true, controlEnabled: false }];
     mocks.directoryStatus = 'error';
     if (source === 'seed') mocks.getState.mockResolvedValue({ linkStatus: 'online', disabledControlDeviceIds: ['other'] });
     await show({ kind: 'device', deviceId: 'mini', providerId: 'anthropic-1a2b' });
-    // Keep control recovery isolated from the initial-directory liveness gate.
     act(() => mocks.presence.forEach(listener => listener({ deviceId: 'mini', online: true, remoteControlEnabled: true } as DeviceLinkPresenceSnapshot)));
     if (source === 'push') {
       expect(screen.queryByTestId('quota-card')).toBeNull();
@@ -408,10 +377,6 @@ describe('GroupMemberQuota', () => {
     expect(mocks.cardReads.at(-1)).toEqual([undefined, null]);
   });
 
-  // Unit r4389410005: an already-open online row missed local opt-out because
-  // listDevices failed and no presence announced the control preference change.
-  // Retain that local event across failed/new directory snapshots; online
-  // presence cannot grant control. Another device's preference is irrelevant.
   it('stops reads on local control revocation even when the directory refresh fails', async () => {
     let finishSeed!: (state: { linkStatus: string; disabledControlDeviceIds: string[] }) => void;
     mocks.getState.mockReturnValue(new Promise(resolve => { finishSeed = resolve; }));
@@ -433,7 +398,6 @@ describe('GroupMemberQuota', () => {
       expect(mocks.cardReads.at(-1)).toEqual([undefined, null]);
     };
     unread();
-    // A seed started before the revocation must not restore its old grant.
     await act(async () => finishSeed({ linkStatus: 'online', disabledControlDeviceIds: [] }));
     unread();
     mocks.directoryStatus = 'error';
@@ -450,9 +414,6 @@ describe('GroupMemberQuota', () => {
     expect(mocks.control.size).toBe(0);
   });
 
-  // Unit r4421585007 / §10: revocation happened while collapsed. Existing
-  // control tests observed that event; a failed seed and failed directory leave
-  // no current local grant, even after relay and remote presence recover.
   it.each(['push', 'directory'] as const)('requires current control evidence after a failed seed until %s recovery', async recovery => {
     mocks.getState.mockRejectedValue(new Error('state unavailable'));
     mocks.directoryStatus = 'error';
@@ -483,9 +444,6 @@ describe('GroupMemberQuota', () => {
     expect(screen.getByTestId('quota-card').textContent).toBe('Mini’s Claude');
   });
 
-  // Unit r4390515501 / §10: a ready directory already proved this target
-  // online, but the group's stale offline flag won again on an unrelated list
-  // refresh. Existing loading/error tests only covered unconfirmed old arrays.
   it.each(['initial', 'recovered'] as const)('retains the %s ready target across unrelated directory refreshes', async phase => {
     if (phase === 'recovered') mocks.devices = mocks.devices!.map(row => ({ ...row, online: row.deviceId !== 'mini' }));
     const view = () => <GroupMemberQuota id="quota" target={{ kind: 'device', deviceId: 'mini', providerId: 'anthropic-1a2b' }} offline />;
@@ -512,7 +470,6 @@ describe('GroupMemberQuota', () => {
       mounted.rerender(view());
       readable();
     }
-    // Even a changed array caused by another device is not target evidence.
     mocks.devices = mocks.devices!.map(row => row.deviceId === 'mini' ? row : { ...row, online: false });
     mounted.rerender(view());
     readable();
@@ -524,7 +481,7 @@ describe('GroupMemberQuota', () => {
     unread();
     mocks.devices = [...mocks.devices!];
     mounted.rerender(view());
-    unread(); // A retained old online row cannot undo explicit target offline.
+    unread();
     mocks.directoryStatus = 'ready';
     mocks.devices = [...mocks.devices!];
     mounted.rerender(view());
@@ -534,18 +491,15 @@ describe('GroupMemberQuota', () => {
     act(() => mocks.control.forEach(listener => listener({ deviceId: 'mini', enabled: false, disabledControlDeviceIds: ['mini'] })));
     unread();
     act(() => mocks.control.forEach(listener => listener({ deviceId: 'mini', enabled: true, disabledControlDeviceIds: [] })));
-    readable(); // Re-enabling local control retains the confirmed peer liveness.
+    readable();
     act(() => mocks.status.forEach(listener => listener({ status: 'connecting' })));
     unread();
     act(() => mocks.status.forEach(listener => listener({ status: 'online' })));
-    unread(); // Confirmation belongs to the prior relay generation.
+    unread();
     emit(true);
     readable();
   });
 
-  // Unit r4391647927 / r4391955018 / §10: earlier cases kept offline=true throughout.
-  // A later group poll can report a new offline transition after directory
-  // confirmation (and even online presence), while listDevices retains old rows.
   it.each([
     { status: 'loading', recovery: 'directory' },
     { status: 'error', recovery: 'presence' },
@@ -570,7 +524,7 @@ describe('GroupMemberQuota', () => {
     if (recovery === 'presence') emit('mini');
     mocks.directoryStatus = status;
     mounted.rerender(view());
-    readable(); // A directory refresh alone does not invalidate confirmed state.
+    readable();
     mocks.deviceReads.length = 0;
     mocks.cardReads.length = 0;
     offline = true;
@@ -588,7 +542,6 @@ describe('GroupMemberQuota', () => {
       mounted.rerender(view());
     }
     readable();
-    // Another online→offline transition must also discard the recovered evidence.
     offline = false;
     mocks.directoryStatus = 'error';
     mounted.rerender(view());
@@ -598,12 +551,7 @@ describe('GroupMemberQuota', () => {
     unread();
   });
 
-  // Unit r4389193553 / §10: the old offline-directory test missed a stale
-  // online array retained after a missed pre-mount offline event + failed read.
-  // Error/loading cannot override the group's offline row without fresh target
-  // presence; neither a cached provider nor an unrelated peer can enable reads.
   it.each(['error', 'loading'] as const)('keeps a stale-online directory unread while its request is %s', async (status) => {
-    // This case tests stale peer liveness with a current local control snapshot.
     mocks.getState.mockResolvedValue({ linkStatus: 'online', disabledControlDeviceIds: [] });
     mocks.directoryStatus = status;
     const view = () => <GroupMemberQuota id="quota" target={{ kind: 'device', deviceId: 'mini', providerId: 'anthropic-1a2b' }} offline />;
@@ -625,17 +573,12 @@ describe('GroupMemberQuota', () => {
     expect(screen.getByTestId('quota-card').textContent).toBe('Mini’s Claude');
     emit('mini', false);
     unread();
-    // A fresh authoritative directory can recover independently of group cache.
     mocks.directoryStatus = 'ready';
     mocks.devices = [...mocks.devices!];
     mounted.rerender(view());
     expect(screen.getByTestId('quota-card').textContent).toBe('Mini’s Claude');
   });
 
-  // Unit regression r4388475435 / provider-groups.md §10: the old tests
-  // supplied permissions only after recovery. A cached online group + online
-  // relay must not show quota or read a peer without a matching directory row,
-  // including after that row disappears; an online push cannot grant control.
   it('requires directory permissions before reading and clears quota when the target row disappears', async () => {
     mocks.devices = null;
     const view = () => <GroupMemberQuota id="quota" target={{ kind: 'device', deviceId: 'mini', providerId: 'anthropic-1a2b' }} offline={false} />;
@@ -675,9 +618,6 @@ describe('GroupMemberQuota', () => {
     expect(screen.getByTestId('quota-card').textContent).toBe('Mini’s Claude');
   });
 
-  // Unit regression r4356429402: opening a stale-online row after the stopped
-  // event must wait for the real initial state. Existing coverage only sent
-  // future status events after mounting; initial failure must not permit reads.
   it.each(['stopped', 'unavailable'] as const)('waits for the initial relay state and keeps %s targets unread', async (state) => {
     vi.useFakeTimers();
     let resolve!: (state: { linkStatus: string }) => void;
@@ -704,7 +644,6 @@ describe('GroupMemberQuota', () => {
     mounted.unmount();
   });
 
-  // A state read launched before a newer status push cannot reverse that push.
   it.each([
     ['stopped', 'online', false],
     ['online', 'stopped', true],
@@ -737,12 +676,6 @@ describe('GroupMemberQuota', () => {
     expect(screen.getByTestId('quota-card').textContent).toBe('Mini’s Claude');
   });
 
-  // Unit regression r4356185973 / provider-groups.md §10: a stopped relay
-  // must disable a previously online member even before the directory clears,
-  // and keep it disabled after null replaces the directory. Existing stop
-  // coverage used an already-offline directory and offline=true group state.
-  // r4389409994 also covers connecting: a retained online directory cannot
-  // authorize invoke while relay reconnects. The local card remains usable.
   it.each(['stopped', 'connecting'] as const)('stops remote quota reads when relay is %s despite stale online group and directory snapshots', async (status) => {
     const online = [{ deviceId: 'mini', online: true, remoteControlEnabled: true, controlEnabled: true }];
     mocks.devices = online;
@@ -764,7 +697,6 @@ describe('GroupMemberQuota', () => {
     await act(async () => {});
     expect(screen.getByTestId('quota-card').textContent).toBe('This computer’s Claude');
     act(() => mocks.status.forEach(listener => listener({ status: 'online' })));
-    // Recovery needs a new directory from the now-online relay generation.
     mocks.devices = [...online];
     mounted.rerender(remote());
     expect(screen.getByTestId('quota-card').textContent).toBe('Mini’s Claude');
@@ -773,10 +705,6 @@ describe('GroupMemberQuota', () => {
     expect(mocks.presence.size).toBe(0);
   });
 
-  // Unit regression r4355497190: listDevices retains its old offline array on
-  // failure. Existing recovery only replaced that array. A target online push
-  // must show its quota immediately, while another peer, disabled controls,
-  // stopped relay and a different owner cannot enable the read.
   it('recovers from target presence while the device directory remains stale after a failed refresh', async () => {
     const device = { deviceId: 'mini', online: false, remoteControlEnabled: true, controlEnabled: true };
     mocks.devices = [device];
@@ -821,10 +749,6 @@ describe('GroupMemberQuota', () => {
     expect(mocks.status.size).toBe(0);
   });
 
-  // Unit regression: PR #6752 review r4344705878. The existing offline test only
-  // checks that quota reads stop, not recovery from a stale offline group view.
-  // Public component must read the target as soon as the shared device list says
-  // it is online, even while the group still has a cached offline status.
   it('recovers quota reads from live device presence without waiting for the cached group status', async () => {
     vi.useFakeTimers();
     mocks.devices = [];
@@ -835,8 +759,6 @@ describe('GroupMemberQuota', () => {
     mocks.devices = [{ deviceId: 'mini', online: true, remoteControlEnabled: true, controlEnabled: true }];
     mounted.rerender(<GroupMemberQuota id="quota" target={{ kind: 'device', deviceId: 'mini', providerId: 'anthropic-1a2b' }} offline />);
     expect(screen.getByTestId('quota-card').textContent).toBe('Mini’s Claude');
-    // Losing connectivity/permission must stop reads even if the group still
-    // reports online. An online presence alone cannot override either switch.
     for (const unavailable of [
       { online: false, remoteControlEnabled: true, controlEnabled: true },
       { online: true, remoteControlEnabled: false, controlEnabled: true },
@@ -852,15 +774,10 @@ describe('GroupMemberQuota', () => {
   it('reads this computer’s account for this computer', async () => {
     await show({ kind: 'local', providerId: 'anthropic' });
     expect(screen.getByTestId('quota-card').textContent).toBe('This computer’s Claude');
-    // 行本身已说明是哪台电脑：卡片不再出标题行。
     expect(screen.getByTestId('quota-card').getAttribute('data-hide-identity')).toBe('true');
     expect(mocks.deviceReads.every((deviceId) => deviceId === undefined)).toBe(true);
   });
 
-  // Unit r4391443314 / §10: a remote owner's cached offline status can
-  // describe this viewing computer. Existing local coverage only used offline=false.
-  // Resolve the actual member mapping, then render quota without any usable peer
-  // directory: local data must recover immediately and never query the group owner.
   it('reads a self member locally despite the remote owner’s stale offline state', async () => {
     const target = groupMemberQuotaTarget({ kind: 'device', agentDeviceId: 'this-computer', providerId: 'anthropic' }, 'group-owner', 'this-computer');
     expect(target).toEqual({ kind: 'local', providerId: 'anthropic' });
@@ -876,7 +793,7 @@ describe('GroupMemberQuota', () => {
     readable();
     for (const status of ['connecting', 'stopped', 'online']) {
       act(() => mocks.status.forEach(listener => listener({ status })));
-      readable(); // Relay availability does not gate this computer's own data.
+      readable();
     }
     expect(mocks.getState).not.toHaveBeenCalled();
     mocks.local = [claude('another-account')];
@@ -886,7 +803,7 @@ describe('GroupMemberQuota', () => {
     mocks.local = [claude('anthropic')];
     mounted.rerender(view());
     await act(async () => {});
-    readable(); // Local account recovery does not wait for the owner's next poll.
+    readable();
   });
 
   it('reads my other computer’s own account through its directory', async () => {
@@ -895,11 +812,6 @@ describe('GroupMemberQuota', () => {
     expect(mocks.cardReads.at(-1)).toEqual(['anthropic-1a2b', 'mini']);
   });
 
-  // Unit regression, 2026-11-11 recording: a cached default card appeared before
-  // the delayed account list, replacing one card with two and making the page jump.
-  // Existing account tests only checked the settled result. Exercise the real
-  // GroupMemberQuota/account hook with a pending reply, both before and after the
-  // loading reveal; no intermediate single-account card may reach the screen.
   it.each([
     { kind: 'local' as const, delay: 100 },
     { kind: 'device' as const, delay: 300 },
@@ -945,7 +857,6 @@ describe('GroupMemberQuota', () => {
     expect(mocks.poolCommand).toHaveBeenCalledWith({ action: 'read', providerId: 'anthropic' });
     const rows = screen.getAllByTestId('provider-group-member-account');
     expect(rows.map(row => row.querySelector('[title]')?.textContent)).toEqual(['first@example.com', 'second@example.com']);
-    // Unit regression: the CLI-origin row must use its 90% snapshot too.
     expect(rows.map(row => row.querySelector('[data-testid="quota-card"]')?.getAttribute('data-usage'))).toEqual(['[90]', '[25]']);
     expect(rows[1].querySelector('[data-testid="quota-card"]')?.textContent).not.toBe('This computer’s Claude');
   });
@@ -961,12 +872,9 @@ describe('GroupMemberQuota', () => {
     expect(mocks.remoteInvoke).toHaveBeenCalledWith('mini', 'maker:subscription-accounts', [{ action: 'read', providerId: 'anthropic' }]);
     expect(mocks.poolCommand).not.toHaveBeenCalled();
     const rows = screen.getAllByTestId('provider-group-member-account');
-    // 读不到身份时按账号池里的序号称呼。
     expect(rows[1].querySelector('[title]')?.textContent).toBe('providerGroup.member.accountFallback');
   });
 
-  // Unit: a paused remote account stayed visible until polling. Verify the
-  // production hook responds to its device event and rejects another owner's push.
   it('applies remote account pauses immediately on a current device push', async () => {
     mocks.byDevice.mini = [claude('anthropic')];
     mocks.remoteInvoke.mockResolvedValue(pool([poolAccount('work', { usage: claudeUsage(25) })]));
@@ -1001,8 +909,6 @@ describe('GroupMemberQuota', () => {
     expect(screen.getByTestId('quota-card').getAttribute('data-usage')).toBe('[44]');
   });
 
-  // r4523414503: account enumeration must survive expired logins; the old quota
-  // gate hid the whole pool, so existing mixed signed-in/signed-out coverage missed it.
   it.each(['anthropic', 'openai'])('lists %s accounts even when all logins need renewal', async (providerId) => {
     mocks.local = [{ ...claude(providerId), connected: providerId === 'openai',
       ...(providerId === 'openai' ? { openAiAccount: { reconnectRequired: true } } : {}) }];
@@ -1017,7 +923,6 @@ describe('GroupMemberQuota', () => {
     expect(rows.every(row => row.textContent?.includes('subscriptionAccounts.signedOut'))).toBe(true);
   });
 
-  // r4523511784: hiding the single account name must retain its allocation/login status.
   it.each(['ready', 'signed-out'])('shows a single added %s account without its name', async (state) => {
     mocks.poolCommand.mockResolvedValue(pool([
       poolAccount('default', { status: 'signed-out' }),
@@ -1048,13 +953,10 @@ describe('GroupMemberQuota', () => {
     expect(rows[0].querySelector('[data-testid="quota-card"]')).toBeNull();
     expect(rows).toHaveLength(2);
     expect(screen.queryByText('second@example.com')).toBeNull();
-    // r4523414514: authenticated with no first usage snapshot needs an explanation.
     expect(rows[1].textContent).toContain('quotaCard.noWindows');
     expect(rows[1].querySelector('[data-testid="quota-card"]')).toBeNull();
   });
 
-  // Unit, user report 2026-11-11: pausing the last account must not restore
-  // the cached default card. Existing multi-account tests missed the empty pool.
   it('removes quota when every account is paused and restores it on enable', async () => {
     mocks.poolCommand.mockResolvedValue(pool([poolAccount('default', { paused: true })]));
     await show({ kind: 'local', providerId: 'anthropic' });
@@ -1086,9 +988,6 @@ describe('GroupMemberQuota', () => {
     expect(mocks.poolCommand).not.toHaveBeenCalled();
   });
 
-  // provider-groups.md §5/§10「分享边界」(2026-11-19 用户裁决)：分享来的电脑只经该分享自己的授权显示分享者开放的额度，
-  // 不读那台的订阅、账号池或设备目录；开放了用量明细时给入口去分享详情，组行本身不拉用量历史。
-  // 此前这一行固定写「别人分享的电脑不显示配额」，分享者开放了额度也看不到。
   it.each([
     ['opened quota and usage', { quota: true, usage: true }, null],
     ['kept quota private', { quota: false, usage: false }, 'providerShare.insights.notShared'],
@@ -1128,11 +1027,6 @@ describe('GroupMemberQuota', () => {
     expect(screen.getByText('providerGroup.member.quota.none')).toBeTruthy();
   });
 
-  // Unit, PR #12195 review P1: providers Cindy creates for subscription accounts now classify as
-  // Claude/Codex, but the member computer's per-provider usage channels cannot resolve them (Claude
-  // returns null, Codex rejects the id). Minimal input: one created provider per family on a
-  // member computer, through the real subscription card. The row keeps saying there is no quota
-  // and never starts the per-provider polling.
   it.each([
     { family: 'anthropic', providerId: 'anthropic-sub-0000abcd' },
     { family: 'openai', providerId: 'openai-sub-0000abcd' },
@@ -1166,10 +1060,8 @@ describe('groupMemberQuotaTarget', () => {
   const member = (kind: 'local' | 'device' | 'share', agentDeviceId: string | null, providerId = 'p') => ({ kind, agentDeviceId, providerId });
 
   it('reads the group computer for its own entry and this computer for itself', () => {
-    // 本机的组。
     expect(groupMemberQuotaTarget(member('local', null), null, 'self')).toEqual({ kind: 'local', providerId: 'p' });
     expect(groupMemberQuotaTarget(member('device', 'mini'), null, 'self')).toEqual({ kind: 'device', deviceId: 'mini', providerId: 'p' });
-    // 另一台电脑(studio)上的组：组所在电脑自己读 studio，组员就是本机时读本机。
     expect(groupMemberQuotaTarget(member('local', null), 'studio', 'self')).toEqual({ kind: 'device', deviceId: 'studio', providerId: 'p' });
     expect(groupMemberQuotaTarget(member('device', 'self'), 'studio', 'self')).toEqual({ kind: 'local', providerId: 'p' });
     expect(groupMemberQuotaTarget(member('share', 'share:s1'), 'studio', 'self')).toEqual({ kind: 'share', shareId: 's1' });

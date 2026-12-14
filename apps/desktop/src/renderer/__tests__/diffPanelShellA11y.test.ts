@@ -1,11 +1,3 @@
-/**
- * DiffPanelShell 无障碍语义回归测试。
- *
- * 项目 renderer 单测运行在 node 环境，没有 jsdom / RTL。这里用源码契约
- * 锁住 drawer 旧用法和 floating 预览新用法的语义边界，避免新变体顺手改掉
- * SessionDiffPanel / HelpAssistantPanel 等旧 drawer 的 landmark 与 resize 语义。
- */
-
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';

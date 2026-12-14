@@ -5,8 +5,6 @@ import { useIsFocused } from 'expo-router/react-navigation';
 import { remoteSessionStore } from './remoteSessionStore';
 import { goBackGuarded } from '@/utils/backGuard';
 
-/** Follow-ups use the ordinary task page. Keep deletion handling independent of
- * presentation, without introducing a second message host or keyboard layout. */
 export function SideChatTaskBoundary({
   children,
   deviceId,
@@ -18,7 +16,6 @@ export function SideChatTaskBoundary({
   deviceId: string;
   sessionId: string;
   enabled: boolean;
-  /** Suppresses boundary dismissal while an initiated dual-pane removal owns the outcome. */
   isRemovalDeferred?: (ownerDeviceId: string, removedSessionId: string) => boolean;
 }) {
   const router = useRouter();
@@ -42,7 +39,6 @@ export function SideChatTaskBoundary({
     });
   }, [deviceId, enabled, identity, sessionId]);
   useEffect(() => {
-    // A hidden route waits for focus so deletion never pops a different screen.
     if (!focused || !removed || returnedIdentity.current === identity) return;
     returnedIdentity.current = identity;
     Keyboard.dismiss();

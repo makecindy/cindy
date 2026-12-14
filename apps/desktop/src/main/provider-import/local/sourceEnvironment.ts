@@ -1,7 +1,5 @@
-/** Only a source directory is retained; keys/tokens are never copied or restored. */
 let launchClaudeConfigDir: string | undefined;
 
-/** Used at Desktop boot before any provider import handlers are loaded. */
 export function stripAnthropicEnvPreservingImportDirectory(
   strip: (env: NodeJS.ProcessEnv) => string[],
   env: NodeJS.ProcessEnv = process.env,

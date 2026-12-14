@@ -1,7 +1,3 @@
-// The desktop's sessionCodexTurnUsage: its core (sessionCodexTurnUsageCore.ts, shared with the Node Host), with the desktop
-// functions it imported before bound to its ports (turnUsagePorts.ts), each resolved when called.
-// The core calls no port while its module loads (export * evaluates it before the binding below runs);
-// each port is resolved when it is called. This module's imports are the ones sessionCodexTurnUsage.ts had.
 import './turnUsageContext.js';
 import '../usage/referenceModelPricing.js';
 import '../usage/usageHistory.js';

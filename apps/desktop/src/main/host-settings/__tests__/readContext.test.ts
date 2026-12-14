@@ -35,7 +35,6 @@ vi.mock('node:fs', () => ({ readFileSync: mocks.forbidden, mkdirSync: mocks.forb
 
 import { assertSettingsReadContext, getSettingsReadContext } from '../readContext.js';
 
-// Recorded before any test resets the mocks: importing the module must not resolve or read anything.
 const callsDuringImport = [mocks.getPath, mocks.peekSession, mocks.peekAuth, mocks.boundaryPending, mocks.storageKey, mocks.forbidden]
   .map((spy) => spy.mock.calls.length);
 

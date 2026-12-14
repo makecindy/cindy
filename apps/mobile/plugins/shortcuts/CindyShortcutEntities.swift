@@ -2,9 +2,6 @@ import AppIntents
 internal import CindyShortcuts
 import Foundation
 
-// MARK: - Input Entities & Enums
-
-/// A computer registered to the user's Cindy account, or Automatic (last active / primary online).
 @available(iOS 16.0, *)
 struct CindyComputerEntity: AppEntity, Hashable {
   static let autoID = "auto"
@@ -72,7 +69,6 @@ struct CindyComputerQuery: EntityStringQuery {
   }
 }
 
-/// An active Cindy Buddy the user can call or message from Shortcuts and Action Button controls.
 @available(iOS 16.0, *)
 struct CindyCompanionEntity: AppEntity, Hashable {
   static let defaultID = "default"
@@ -161,7 +157,6 @@ struct CindyCompanionQuery: EntityStringQuery {
   }
 }
 
-/// Primary Cindy destinations reachable in one tap from Shortcuts or the Action Button.
 @available(iOS 16.0, *)
 enum CindyDestinationOption: String, AppEnum {
   case pendingTasks = "pending-tasks"
@@ -207,10 +202,6 @@ enum CindyDestinationOption: String, AppEnum {
   ]
 }
 
-// MARK: - Output Entities (Composable Shortcuts Return Values)
-
-/// Bounded in-memory cache so downstream Shortcuts steps can inspect properties of entities
-/// returned by SendTaskIntent, GetTaskStatusIntent, and GetSubscriptionQuotaIntent.
 final class CindyShortcutResultCache: @unchecked Sendable {
   static let shared = CindyShortcutResultCache()
   private let lock = NSLock()

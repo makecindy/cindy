@@ -59,10 +59,6 @@ it('offers no entry for a teammate that is not on this computer', () => {
   expect(screen.queryByRole('button', { name: /triggerFor/ })).toBeNull();
 });
 
-// PR #14061: the production selected-paint selector consumes Radix data-state.
-// Earlier click tests saw the menu but missed Tooltip overwriting this signal.
-// Minimum input: one active teammate, open then Escape. Tier: unit/jsdom;
-// actual face colours are checked separately by the real-component UI fixture.
 it('keeps the menu selection signal on its tooltip trigger until closed', async () => {
   render(<BotAddToGroupMenu botId="bot-1" />);
   const button = screen.getByRole('button', { name: trigger });
@@ -93,7 +89,6 @@ it('lists only shared groups the teammate can still join and adds it through the
   const items = (await screen.findAllByRole('menuitem')).map(item => item.textContent);
   expect(items).toContain('产品组');
   for (const hidden of ['已在群', '已归档', '旧本地群']) expect(items).not.toContain(hidden);
-  // Before anything runs, the submenu names who is being added; each row names where.
   expect(screen.getByText(`${k('addTo')}:${JSON.stringify({ name: '小可' })}`)).toBeTruthy();
   await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: '产品组' })); });
   expect(mocks.manage).toHaveBeenCalledExactlyOnceWith({ groupId: 'room-a', action: { type: 'member', actorId: 'actor-1', action: 'invite' } });

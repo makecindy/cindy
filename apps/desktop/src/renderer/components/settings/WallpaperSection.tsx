@@ -107,7 +107,6 @@ export function WallpaperPickerCard({
   const pickerUrl = controller.singleWallpaperUrlDuringPlaylist ?? customWallpaperUrl;
   const activeTileId = isFollowingApp ? FOLLOW_APP_TILE_ID : playlistActive ? null : wallpaperId;
 
-  // A retired wallpaper stays visible (and selected) only while it is in use.
   const retiredInUse = !isFollowingApp
     ? RETIRED_WALLPAPER_IDS.find((id) => id === wallpaperId)
     : undefined;
@@ -118,8 +117,6 @@ export function WallpaperPickerCard({
     ? [FOLLOW_APP_TILE_ID, ...baseIds]
     : baseIds;
 
-  // The shared slider restores its starting value during cancellation. Clear
-  // that temporary preview after its handler, returning to the latest saved value.
   const cancelBlurPreview = useCallback(() => {
     queueMicrotask(() => previewBlur(null));
   }, [previewBlur]);
@@ -142,9 +139,6 @@ export function WallpaperPickerCard({
     if (visibility === 0) previewBlur(null);
   }, [visibility, previewBlur]);
 
-  // Windows has a single system Acrylic strength, so desktop blur is on/off there.
-  // Artwork blur stays graded; both share wallpaperBlur, so re-enabling restores
-  // the last nonzero strength (kept in the provider, which outlives this section).
   const desktopBlurSwitch =
     !isFollowingApp && wallpaperId === 'none' && window.electronAPI?.platform === 'win32';
   const customVideo = isCustomWallpaperVideo(customWallpaperUrl);
@@ -273,7 +267,6 @@ export function WallpaperPickerCard({
                     const count = pickerIds.length;
                     const target = pickerIds[(next + count) % count];
                     buttons.current.get(target)?.focus();
-                    // An empty custom tile needs explicit activation to open the file picker.
                     if (target === FOLLOW_APP_TILE_ID) {
                       if (!isFollowingApp) followAppOption?.onSelect();
                     } else if (
@@ -316,8 +309,6 @@ export function WallpaperPickerCard({
                         className="pointer-events-none absolute inset-x-1.5 bottom-1.5 h-[3px] overflow-hidden rounded-full bg-[var(--surface-chip)]"
                       >
                         <span
-                          // Match the downloader's 200ms sampling window without restarting
-                          // an ease-in/out on every update. Keep byte precision in the fill.
                           className="absolute inset-0 origin-left bg-[var(--text-primary)] transition-transform duration-[var(--motion-base)] ease-linear motion-reduce:transition-none"
                           style={{ transform: `scaleX(${progressRatio})` }}
                         />
@@ -375,8 +366,6 @@ export function WallpaperPickerCard({
           })}
         </div>
 
-        {/* Radio descendants are presentational to assistive technology. Keep
-            semantic feedback outside the tile while its visible bar stays inside. */}
         {downloading && (
           <div
             id={feedbackId}
@@ -461,7 +450,6 @@ export function WallpaperPickerCard({
             />
           )}
 
-          {/* 滑块的名称和数值在同一行，不是设置行 */}
           <SettingsBlock className="flex flex-col gap-3">
             <div className="flex items-center gap-3">
               <span className="shrink-0 text-12 text-[var(--settings-section-sublabel)]">

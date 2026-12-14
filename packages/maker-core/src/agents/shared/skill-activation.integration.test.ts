@@ -1,4 +1,3 @@
-/** Native configuration contract, with disposable HOME and no model requests or user credentials. */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -96,7 +95,6 @@ describe('pinned native Skill activation', () => {
       expect(disabled).toContain('child-copy');
       expect(disabled).not.toContain('outside');
       expect(await commands([childCopy])).not.toContain('child-copy');
-      // Worktree Git markers are files; discovery still stops there.
       fs.rmdirSync(path.join(project, '.git'));
       fs.writeFileSync(path.join(project, '.git'), 'gitdir: /fixture-only');
       expect((await scanClaudeRuntimeSkills(cwd)).items.some((item) => item.name === 'outside')).toBe(false);

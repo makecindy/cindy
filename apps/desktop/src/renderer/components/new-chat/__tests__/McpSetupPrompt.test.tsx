@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-// Unit: production form + original save helper; async snapshots cannot revive a closed form.
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { McpSetupPrompt, useMcpSetupRequest } from '../McpSetupPrompt';
@@ -49,8 +48,6 @@ it('saves through the existing Settings helper and resolves with only the server
   expect(JSON.stringify(api.resolveInteraction.mock.calls)).not.toContain('test-invalid-token');
 });
 
-// Unit: a chat-opened form needs review and save guidance even when the proposal is blank
-// or partially filled. Keep the activation hint specific to the current task or buddy.
 it.each([
   [true, 'Example', 'settings.mcp.dialog.teammateDesc', 'settings.mcp.dialog.desc'],
   [false, '', 'settings.mcp.dialog.desc', 'settings.mcp.dialog.teammateDesc'],
@@ -70,7 +67,6 @@ function Probe({ sessionId = 'task', enabled = true }: { sessionId?: string; ena
   return pending ? <McpSetupPrompt key={pending.requestId} request={pending} /> : null;
 }
 
-// A lost result must not turn an already saved configuration into another create.
 it.each(['saved', 'cancelled'] as const)('retries a failed %s result without saving credentials again', async status => {
   api.resolveInteraction.mockRejectedValueOnce(new Error('test-only IPC failure'));
   render(<McpSetupPrompt request={request} />);

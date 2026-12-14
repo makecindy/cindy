@@ -1,10 +1,3 @@
-/**
- * The ChatGPT and SuperGrok subscription bridge behind the Claude/Pi loopback proxy,
- * shared by Desktop and the Node Host. Moved verbatim from anthropic-responses-bridge-host.ts,
- * which now builds the Desktop instance. Desktop-only reads arrive as ports; every other
- * import is unchanged. Each launcher creates one instance holding the former module state.
- */
-
 import {
   captureGuestRequestUsage,
   guestProviderModelDenial,
@@ -19,25 +12,6 @@ import { captureUsagePricing, createUsagePricingObserver } from './model-usage-p
 import type { ResponseObserverSink } from '@cindy/anthropic-compat-proxy';
 import { getSessionFastMode } from './session-effort-store.js';
 import { standardSpeedRequest, type NativeSubscriptionAccount } from '@cindy/maker-core';
-/**
- * Desktop 端 anthropic-responses-bridge 装配 ——
- *
- * 组装订阅直连 handler(**不是独立 server**):compat-proxy 的 routingTransform 在命中订阅
- * 前缀 model 时,把请求经 `RoutingDecision.localHandler` 直接交给本 handler(请求/响应双向
- * 协议翻译在 @cindy/anthropic-responses-bridge 内完成),消息流不多跳、无独立进程内服务。
- * 会话态(effort / Fast)由 routingTransform 在决策点闭包传入。
- *
- * 与独立 Codex CLI 授权链路的关系(硬约束:不得影响它):
- *   - 连接态以 codex auth adapter 为准(尊重登出与服务端失效标记),只**读** codex-home/auth.json
- *     的 access_token / 可选 account_id,不直接回落 ~/.codex(登出后系统 CLI 仍登录时不得继续用);
- *   - token 刷新是**兜底**:仅当 access_token 已过期且没有其它进程刚刷新时才自己刷,
- *     且写回用**原地 writeFile**(保留 inode,codex adapter 建的 ~/.codex 硬链继续同步,
- *     不会被 rename 破坏),mutex 串行 + 刷新前重读文件(app-server 刚刷过就直接用,不重复刷)。
- *   - 正常路径(用户平时也用 codex agent)由 codex app-server / CLI 保持 token 新鲜,bridge 只读。
- *
- * 失败兜底:handler 装配失败 → getResponsesBridgeHandler() 返 null,routingTransform 记 warn
- * 并 passthrough(该请求会 400/502,但不影响其它模型;摘掉路由分支即整体退回 fail-open)。
- */
 
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -67,7 +41,6 @@ import {
 } from './owner-boundary-error.js';
 import { describeErrorChain } from '../utils/errorChain.js';
 
-/** The Desktop-only reads, resolved by each launcher. */
 export interface AnthropicResponsesBridgeHostPorts {
   subscriptionRequestAllowsFast: typeof import('./subscription-fast-request-policy.js').subscriptionRequestAllowsFast;
   isXaiSubscriptionProviderId: typeof import('./subscription-account-auth.js').isXaiSubscriptionProviderId;
@@ -85,7 +58,6 @@ export interface AnthropicResponsesBridgeHostPorts {
   recordXaiRateLimitSnapshot: typeof import('../usageBroadcaster.js').recordXaiRateLimitSnapshot;
 }
 
-/** One instance per launcher; the former module state lives in it. */
 export function createAnthropicResponsesBridgeHost(ports: AnthropicResponsesBridgeHostPorts) {
 const { subscriptionRequestAllowsFast, isXaiSubscriptionProviderId, app, outboundFetch, getGrokAccessToken, peekGrokAccessToken, invalidateXaiBridgeAuth, chatgptAccountIdFromTokens, desktopCodexAuthAdapter, codexAccountHome, codexAccountState, invalidateCodexAccount, isOpenAiSubscriptionProviderId, recordXaiRateLimitSnapshot } = ports;
 
@@ -95,12 +67,9 @@ const zstdDecompressAsync = promisify(zstdDecompress);
 
 const log = createMakerLogger('cc-bridge');
 
-/** Codex CLI 的 OAuth client_id(codex 登录用的同一个;refresh 走它)。取自 codex CLI prod 配置。 */
 const CODEX_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
 const OPENAI_TOKEN_URL = 'https://auth.openai.com/oauth/token';
-/** access_token 剩余寿命低于此阈值就提前刷新(秒)。 */
 const REFRESH_MARGIN_SEC = 120;
-// token 刷新 fetch 超时 —— 刷新在 _refreshChain mutex 内串行,不设超时会拖住所有排队请求。
 const REFRESH_FETCH_TIMEOUT_MS = 15_000;
 const XAI_LIVE_SEARCH_TOOL_TYPE = 'live_search';
 
@@ -131,7 +100,6 @@ async function readAuthFile(authPath: string): Promise<CodexAuthFile | null> {
   }
 }
 
-/** 解 JWT 的 exp 声明(秒)。解不出返回 null(视为不主动刷新,交给 401 兜底)。 */
 function jwtExpSec(token: string | undefined): number | null {
   if (!token) return null;
   const part = token.split('.')[1];
@@ -147,26 +115,19 @@ function jwtExpSec(token: string | undefined): number | null {
 
 function isExpired(accessToken: string | undefined): boolean {
   const exp = jwtExpSec(accessToken);
-  if (exp == null) return false; // 解不出 exp → 不主动刷,靠上游 401 暴露
+  if (exp == null) return false;
   return Date.now() / 1000 >= exp - REFRESH_MARGIN_SEC;
 }
 
-// 刷新串行 mutex —— 防同一进程内并发请求同时打 refresh(会各自旋转 refresh_token 互相作废)。
 const refreshChains = new Map<string, Promise<void>>();
 
-/**
- * 兜底刷新:用 refresh_token + codex client_id 打 auth.openai.com/oauth/token,原地写回 auth.json。
- * mutex 串行 + 刷新前重读(app-server 刚刷过就直接用其结果,不重复消耗 refresh_token 旋转)。
- */
 async function refreshIfNeeded(authPath: string, current: CodexAuthFile): Promise<CodexAuthFile> {
   if (!isExpired(current.tokens?.access_token)) return current;
 
   let result = current;
   const run = (refreshChains.get(authPath) ?? Promise.resolve()).then(async () => {
-    // 重读:可能有别的进程(codex app-server)刚刷过。
     const fresh = await readAuthFile(authPath);
     if (fresh === null) {
-      // 刷新期间 auth 文件被删除(用户已登出)——不重建,让本次请求用旧 token 自然失败。
       result = current;
       return;
     }
@@ -181,8 +142,6 @@ async function refreshIfNeeded(authPath: string, current: CodexAuthFile): Promis
       return;
     }
     log.info('bridge 兜底刷新 codex access_token', { last_refresh: fresh.last_refresh });
-    // 必须带超时:本 fetch 在 _refreshChain mutex 内,undici 默认 headersTimeout 5 分钟,
-    // auth.openai.com 挂起会让所有排队的 chatgpt/ 请求一起卡住。超时走 catch → 本次用旧 token。
     const res = await outboundFetch(OPENAI_TOKEN_URL, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -214,9 +173,6 @@ async function refreshIfNeeded(authPath: string, current: CodexAuthFile): Promis
         id_token: tok.id_token ?? fresh.tokens?.id_token,
       },
     };
-    // 落盘前复核:刷新 fetch / res.json() 期间用户可能已登出(文件被删)或已重登 / 他方进程
-    // 已刷(文件被改写)。删了 → 不得用旧账号的刷新结果重建文件(否则等于撤销登出),本次用
-    // 旧 token 自然失败(同上方 null 重读语义);改了 → 以磁盘新状态为准,丢弃本次刷新结果。
     const beforeWrite = await readAuthFile(authPath);
     if (beforeWrite === null) {
       result = fresh;
@@ -227,15 +183,13 @@ async function refreshIfNeeded(authPath: string, current: CodexAuthFile): Promis
       return;
     }
     try {
-      // 原地写(不 rename)—— 保留 inode,codex adapter 建的 ~/.codex 硬链继续与本文件同步。
       await fsp.writeFile(authPath, JSON.stringify(next, null, 2), { encoding: 'utf-8', mode: 0o600 });
-      try { await fsp.chmod(authPath, 0o600); } catch { /* Windows 无 chmod,忽略 */ }
+      try { await fsp.chmod(authPath, 0o600); } catch { }
     } catch (err) {
       log.warn('刷新后写回 auth.json 失败(本次仍用新 token,内存生效)', { err: err instanceof Error ? err.message : String(err) });
     }
     result = next;
   });
-  // 把本次刷新接到链上(无论成败都释放锁给下一个)。
   const settled = run.catch(() => undefined);
   refreshChains.set(authPath, settled);
   void settled.then(() => { if (refreshChains.get(authPath) === settled) refreshChains.delete(authPath); });
@@ -245,19 +199,9 @@ async function refreshIfNeeded(authPath: string, current: CodexAuthFile): Promis
   return result;
 }
 
-// auth 结果短缓存 —— 一个 Claude turn 会发多个 API 请求,每请求都走「2×existsSync + readFile +
-// JSON.parse + 2×JWT 解码」是 main event loop 上重复的同步/IO 浪费(规则 10)。token 未临期时
-// 结果在几十秒内必然不变;临期(isExpired)时绕过缓存走完整刷新路径。外部进程(codex CLI)改写
-// auth.json 最多延迟 AUTH_CACHE_TTL_MS 被看见,且只在旧 token 仍有效时发生,无正确性影响。
 const AUTH_CACHE_TTL_MS = 30_000;
 let _authCache: { accessToken: string; accountId: string | null; readAt: number } | null = null;
 
-/**
- * 清除 ChatGPT bridge 凭证缓存。
- *
- * Codex(OpenAI)账号登录/登出/切换时调用 —— 旧缓存持有的 accessToken/accountId 已失效,
- * 下次请求必须重新读 auth.json 取最新凭证。
- */
 function clearChatgptBridgeCredentialCache(): void {
   _authCache = null;
 }
@@ -301,14 +245,11 @@ function throwIfOwnerBoundDispatchUnsafe(scopeAtStart: string): void {
   }
 }
 
-/** 经 adapter 判连接态 → 读 codex-home/auth.json → 必要时刷新 → 返回 token 与可选 account id。 */
 async function getChatgptBridgeAuth(providerId = 'openai', account?: NativeSubscriptionAccount): Promise<{ accessToken: string; accountId: string | null; canDispatch?: () => boolean }> {
   const scopeAtStart = activeOwnerScopeKey();
   throwIfOwnerBoundDispatchUnsafe(scopeAtStart);
   if (account) {
     account.assertCurrent();
-    // Migrated connections retain their provider id while using a selected pool
-    // account. Resolve the same native source as the request router, not its name.
     if (!isOpenAiSubscriptionProviderId(providerId) || !account.readCodexTokens)
       throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
     if (!(await account.readState()).authenticated)
@@ -335,10 +276,6 @@ async function getChatgptBridgeAuth(providerId = 'openai', account?: NativeSubsc
     throwIfOwnerBoundDispatchUnsafe(scopeAtStart);
     return _authCache;
   }
-  // 连接态门:adapter 返回 null = 已登出 / 服务端已判失效(provider UI 显示未连接)。
-  // bridge 必须与 UI 一致,不得自行回落 ~/.codex/auth.json —— 否则登出后系统 CLI 仍登录时,
-  // chatgpt/ 请求会继续用被断开(甚至被判坏)的账号。非 null 时 adapter 的 reconcile 已保证
-  // codex-home/auth.json 是权威文件(必要时从 ~/.codex 硬链),后续读写只针对它。
   const adapterToken = await desktopCodexAuthAdapter.getAccessToken();
   throwIfOwnerBoundDispatchUnsafe(scopeAtStart);
   if (adapterToken == null) {
@@ -364,7 +301,6 @@ async function getChatgptBridgeAuth(providerId = 'openai', account?: NativeSubsc
   return _authCache;
 }
 
-/** A deferred child request must revalidate both credential and authorization at dispatch/retry. */
 async function getChatgptBridgeAuthForDispatch(providerId = 'openai', account?: NativeSubscriptionAccount): Promise<{
   accessToken: string; accountId: string | null; canDispatch(): boolean;
 }> {
@@ -385,26 +321,20 @@ async function getChatgptBridgeAuthForDispatch(providerId = 'openai', account?: 
       canDispatch: () => ownerScope === activeOwnerScopeKey()
         && !isAppSessionBoundaryPending() && proof(),
     };
-    // The existing cache can straddle native account replacement. Only a fresh,
-    // proven credential may produce a new decision; the old decision stays invalid.
     clearChatgptBridgeCredentialCache();
   }
   throw new Error('OpenAI authorization changed while preparing the child request');
 }
 
-/** codex(ChatGPT 订阅)provider 配置:chatgpt/ 前缀 → codex 后端,注入订阅 OAuth + codex 专属头。 */
 function codexProviderConfig(providerId = 'openai', account?: NativeSubscriptionAccount, captureProof?: (proof: (() => boolean) | undefined) => void): BridgeProviderConfig {
   return {
     prefix: CHATGPT_MODEL_PREFIX,
     wireProtocol: 'openai-responses',
     upstreamBase: 'https://chatgpt.com/backend-api/codex',
-    // Fast 模式:codex models_cache 的 service_tiers 声明 {id:'priority', name:'Fast'},
-    // handler 在 prefs.fast 时映射成 Responses 的 service_tier:'priority'。
     fastServiceTier: 'priority',
     supportedReasoningEfforts: (model) => getActiveCatalog().providers
       .find((provider) => provider.id === providerId)?.models['claude-code']
       ?.find((entry) => entry.id === `${CHATGPT_MODEL_PREFIX}${model}`)?.efforts,
-    // codex 后端不支持 max_output_tokens(会 400),保持默认 false。
     buildHeaders: async ({ sessionId }) => {
       const { accessToken, accountId, canDispatch } = await getChatgptBridgeAuth(providerId, account);
       captureProof?.(canDispatch);
@@ -418,37 +348,23 @@ function codexProviderConfig(providerId = 'openai', account?: NativeSubscription
   };
 }
 
-/** xAI(SuperGrok 订阅)provider 配置:xai/ 前缀 → api.x.ai/v1,注入 Grok OAuth Bearer。 */
 function xaiProviderConfig(providerId = 'xai'): BridgeProviderConfig {
   return {
     fastModel: model => fastModelId(providerId, 'claude-code', `xai/${model}`)?.replace(/^xai\//, ''),
     prefix: XAI_MODEL_PREFIX,
     wireProtocol: 'openai-responses',
     upstreamBase: 'https://api.x.ai/v1',
-    // api.x.ai 是标准 Responses 实现,支持 max_output_tokens(codex 不支持)。
     maxOutputTokensSupported: true,
-    // grok-code-fast / grok-build 系列不支持 reasoningEffort(实测 400),其余 grok 模型支持。
     supportsReasoning: (model) => !(model.startsWith('grok-code') || model.startsWith('grok-build')),
-    // Grok 工具参数保真度不足(2026-08 实锤:单 session 16 次 Edit 缺 file_path 的 malformed
-    // 重试风暴)。xAI 文档(docs.x.ai structured-outputs)称 tool calling 的 strict 隐式恒为
-    // true,因此这里的显式声明预期是 no-op —— 保留它是意图声明 + 上游语义变化时的保护;
-    // 真正承重的止损是 maker-core ToolLoopGuard 的契约错误层。逐工具兼容检查与回落由
-    // bridge 层负责,不合规 schema(Edit 的可选 replace_all、复杂 MCP 关键字)保持 strict:false。
     strictFunctionTools: () => true,
-    // Grok 的 X 实时视野来自 xAI 服务端工具 x_search:不声明就搜不了 X(见 xai-server-side-tools.ts)。
     serverSideTools: xaiServerSideTools,
     buildHeaders: async () => ({
       authorization: `Bearer ${await getGrokAccessToken(providerId)}`,
     }),
-    // 周用量走 cli-chat-proxy billing,不在这条推理链上。这里只尽力抓 x-ratelimit-*
-    // 作为 RPM/TPM 瞬时值;拿不到不影响账号周用量 chip。
     onRateLimit: (info, requestHeaders) => {
       const token = bearerAccessTokenFromHeaders(requestHeaders);
       if (!isAppSessionBoundaryPending() && token && token === peekGrokAccessToken(providerId)) recordXaiRateLimitSnapshot(info, providerId);
     },
-    // 上游判定 OAuth 凭证失效时收口本地登录态。缺这一步的话:token 被服务端提前作废后
-    // 本地 expires_at 仍未到期 → 永不刷新 → 每次请求都 403,而「设置 → 模型供应商」还
-    // 一直显示已连接,用户没有任何线索该去重连。
     onUpstreamError: async ({ status, body, requestHeaders }) => {
       const failedAccessToken = bearerAccessTokenFromHeaders(requestHeaders);
       if (!failedAccessToken) return;
@@ -457,11 +373,6 @@ function xaiProviderConfig(providerId = 'xai'): BridgeProviderConfig {
   };
 }
 
-/**
- * 取订阅直连 handler(懒装配单例;纯内存组装,无 IO / 无端口绑定,无需启动阶段与优雅关闭)。
- * 装配失败(理论上仅配置错误,如未实现的 wireProtocol)→ 返 null 并记 ERROR,routingTransform
- * 据此 passthrough(fail-open),不反复重试刷日志。
- */
 function getResponsesBridgeHandler(providerId = 'openai', account?: NativeSubscriptionAccount): ResponsesBridgeHandler | null {
   if (account) {
     account.assertCurrent();
@@ -485,17 +396,11 @@ function getResponsesBridgeHandler(providerId = 'openai', account?: NativeSubscr
   if (_initialized) return _handler;
   _initialized = true;
   try {
-    // 两个 provider 都注册;未登录的那个只在其请求到来时 buildHeaders 抛错(该请求 502),互不影响。
     _handler = createResponsesHandler({
       providers: [codexProviderConfig(), xaiProviderConfig()],
       logger: log,
-      // 订阅直连的上游(chatgpt.com / api.x.ai)由 handler 自己发出,不经 compat-proxy
-      // 的转发层,拿不到那边的出站代理;必须显式注入(见 outbound-fetch.ts)。
       fetchImpl: outboundFetch,
-      // 一次性 Grok wire 归因取证开关;默认关闭,避免正常 agent 流量产生额外诊断日志。
       wireDiagnostics: process.env.XDT_WIRE_DIAGNOSTICS === '1',
-      // dev-only strict spike(证据路径):生产控制面是上面 provider 配置的
-      // strictFunctionTools,此开关只供诊断实例叠加验证,不得当生产开关用。
       wireDiagnosticsStrict: process.env.XDT_WIRE_DIAGNOSTICS_STRICT === '1',
     });
   } catch (err) {
@@ -607,7 +512,6 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Pi 用独立 `[1m]` 模型项承载上下文/压缩策略；ChatGPT 上游仍只接受官方裸 model id。 */
 function withOpenaiContextProfileModel(body: unknown): Record<string, unknown> | null {
   if (!isPlainRecord(body) || typeof body.model !== 'string' || !body.model.endsWith('[1m]')) {
     return null;
@@ -675,16 +579,6 @@ function withoutNativeXaiChatSearchTools(
   return next;
 }
 
-/**
- * PI already emits xAI-native payloads, so this path bypasses the Messages →
- * Responses bridge that normally supplies xAI's model-gated server tools.
- * Restore the same stable contract here while respecting the native endpoint.
- * Current xAI server-side search tools belong to Responses; Chat Completions'
- * legacy live_search path is deprecated. Strip either search spelling from Chat
- * requests while preserving PI function tools and tool_choice. For Responses,
- * normalize stale spellings, append one missing x_search declaration, and keep
- * forced-function narrowing from being satisfied by x_search instead.
- */
 function withNativeXaiServerSideTools(
   body: unknown,
   wireProtocol: PiNativeWireProtocol,
@@ -724,8 +618,6 @@ function withNativeXaiServerSideTools(
       return [preferredXSearchTool];
     }
     toolsChanged = true;
-    // live_search options belong to the deprecated Chat Completions shape and
-    // are not interchangeable with Responses x_search options.
     return [{ type: XAI_X_SEARCH_TOOL_TYPE }];
   });
   const declaredTypes = new Set(
@@ -797,12 +689,6 @@ async function pipeNativeResponse(response: Response, res: Parameters<LocalReque
   if (!res.destroyed) res.end();
 }
 
-/**
- * Forward an already-native PI request. Unlike getResponsesBridgeHandler this
- * performs no Messages/Responses conversion: PI constructs the provider's
- * native payload, while the host swaps placeholder loopback credentials for
- * the connected account credential and restores xAI's model-gated server tools.
- */
 function getPiNativeSubscriptionHandler(
   providerId: PiNativeSubscriptionProvider,
   sessionId: string,
@@ -824,8 +710,6 @@ function getPiNativeSubscriptionHandler(
     const fastAtStart = getSessionFastMode(sessionId);
     const guest = guestProviderRouteForSession(sessionId);
     const hostedModelAccess = authorizeHostedRequest || hasHostedSessionModelAccess(sessionId);
-    // Preserve the original catalog profile across wire rewrites (e.g. [1m])
-    // and recheck after asynchronous codecs/auth before any upstream request.
     let requestedModel = '';
     const settleModelAccess = (allowed: boolean, scopeDenied: boolean): boolean => {
       if (allowed) return true;
@@ -858,8 +742,6 @@ function getPiNativeSubscriptionHandler(
       let contentEncoding: string | undefined = ctx.headers['content-encoding'];
       let rewriteOpenaiBody: (() => Promise<void> | null) | undefined;
       if (isOpenAiSubscriptionProviderId(providerId)) {
-        // Retain the decoded object across both rewrites. Unchanged requests keep
-        // their original bytes; changed zstd requests stay compressed on the wire.
         let forceStandard = !subscriptionRequestAllowsFast(sessionId, providerId);
         const compressed = parsedBody === undefined && contentEncoding?.toLowerCase() === 'zstd';
         let current: unknown = parsedBody;
@@ -880,9 +762,6 @@ function getPiNativeSubscriptionHandler(
         current = profile ?? current;
         let changed = profile !== null;
         let standardApplied = false;
-        // Finalize only after credentials and the latest model grant are read.
-        // Return pending codec work so every async rewrite is followed by another
-        // grant/Fast check, with no async gap between the last check and dispatch.
         rewriteOpenaiBody = () => {
           forceStandard ||= !subscriptionRequestAllowsFast(sessionId, providerId);
           if (forceStandard && !standardApplied) {
@@ -895,7 +774,6 @@ function getPiNativeSubscriptionHandler(
           if (!changed) return null;
           const bytes = Buffer.from(JSON.stringify(current));
           changed = false;
-          // Keep large codecs off Electron main, as in the existing profile path.
           if (compressed) return zstdCompressAsync(bytes).then(encoded => { outboundBody = encoded; });
           outboundBody = bytes;
           contentEncoding = undefined;
@@ -917,8 +795,6 @@ function getPiNativeSubscriptionHandler(
           : null;
         if (sanitized || withFast || withServerTools) {
           outboundBody = Buffer.from(JSON.stringify(withServerTools ?? current));
-          // The proxy parsed a plain JSON request. After reserializing it the
-          // original content encoding, if any, no longer describes the bytes.
           contentEncoding = undefined;
         }
       }
@@ -944,7 +820,6 @@ function getPiNativeSubscriptionHandler(
       headers.accept = ctx.headers.accept ?? 'text/event-stream';
       for (;;) {
         throwIfOwnerBoundDispatchUnsafe(scopeAtStart);
-        // Do not yield between the final synchronous hosted check and dispatch.
         const allowed = modelAllowed();
         if (!(typeof allowed === 'boolean' ? allowed : await allowed)) return;
         throwIfOwnerBoundDispatchUnsafe(scopeAtStart);
@@ -965,7 +840,7 @@ function getPiNativeSubscriptionHandler(
       if (isXaiSubscriptionProviderId(providerId) && response.ok && !isAppSessionBoundaryPending() && scopeAtStart === activeOwnerScopeKey()) {
         try {
           if (accessToken === deps.peekGrokToken(providerId)) recordNativeXaiRateLimit(response.headers, deps.recordXaiRateLimit, providerId);
-        } catch { /* Display-only; never interrupt successful forwarding. */ }
+        } catch { }
       }
       if (!response.ok) {
         const errorBody = Buffer.from(await response.arrayBuffer());
@@ -996,10 +871,6 @@ function getPiNativeSubscriptionHandler(
         ? createUsagePricingObserver(response.headers.get('content-type') ?? '', value => { recordUsage?.(value); recordGuestUsage?.(value); }) : undefined);
     } catch (err) {
       if (controller.signal.aborted || res.destroyed) return;
-      // Once a 200/SSE response has started, an upstream body failure cannot
-      // be converted into a structured 502. Propagate it to runLocalHandler,
-      // which destroys the client response so PI observes a transport failure
-      // instead of accepting a cleanly-ended truncated stream.
       if (res.headersSent) throw err;
       if (isOwnerBoundaryPendingError(err)) {
         res.writeHead(503, {
@@ -1026,8 +897,6 @@ function getPiNativeSubscriptionHandler(
         requestPath: ctx.url,
         detail,
       });
-      // A host-side login rejection is not an upstream outage. Keep its stable
-      // code at the start so account/group recovery and existing error UI agree.
       const accountError = err instanceof Error && /^\[SUBSCRIPTION_ACCOUNT_(?:LOGIN_REQUIRED|UNAVAILABLE)\]/.test(err.message)
         ? err.message : null;
       res.writeHead(accountError?.startsWith('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED]') ? 401 : 502, {

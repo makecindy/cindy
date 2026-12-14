@@ -13,7 +13,6 @@ export interface PullLayer {
 
 const SPEED_WINDOW_MS = 3_000;
 const SPEED_HOLD_MS = 1_500;
-/** 单层一次跳这么多，当成续传入账，不计入下载速度。 */
 const SPEED_RESUME_SPIKE_BYTES = 64 * 1024 * 1024;
 
 export function createPullSpeedTracker(now: () => number = Date.now) {
@@ -152,13 +151,7 @@ export function createThrottledEmitter(
   };
 }
 
-/**
- * Attaches the standard `download` shape to each pull snapshot of one pull run. Ollama's own
- * /api/pull protocol stays in place; only what the meter shows is shared: bytes and percent
- * never go backwards while layers are discovered, time left comes from the measured speed.
- */
 export function createPullDownloadTracker(now: () => number = Date.now) {
-  // Ollama reveals each layer's size only when that layer starts: never claim 100% early.
   const reporter = createDownloadProgressReporter({
     emit: () => undefined,
     throttleMs: 0,

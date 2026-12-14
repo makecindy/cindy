@@ -1,17 +1,3 @@
-/**
- * videoProtocolRange.test.ts
- * ---------------------------------------------------------------------------
- * Locks in the Range header parser used by the xdt-video:// protocol handler.
- *
- * Why this test exists: the first impl advertised `Accept-Ranges: bytes`
- * while always serving 200 full responses (no Range parsing at all).
- * Chromium <video> issues `Range: bytes=0-` on the first fetch and treats
- * the resource as broken when the server claims to support ranges but then
- * ignores them — the symptom was every generated video showing up as
- * "视频不可用" in the chat bubble even though the file was on disk and
- * playable in any external player. Don't regress it.
- */
-
 import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('electron', () => ({

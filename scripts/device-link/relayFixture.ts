@@ -11,7 +11,6 @@ import {
   type PresenceSnapshot,
 } from "../../packages/device-link-protocol/src/index";
 
-/** Test-only wire-contract fixture, NOT the independent production relay implementation. */
 export async function createRelayFixture(share?: { id: string; host: string; guest: string; member: string }) {
   const server = new WebSocketServer({
     host: "127.0.0.1",
@@ -24,8 +23,6 @@ export async function createRelayFixture(share?: { id: string; host: string; gue
   >();
   const frames: Envelope[] = [];
   const connections = new Map<string, number>();
-  // Opt-in serial ingress fixture for the official relay's documented bounds.
-  // pause() cannot stop messages already parsed from one TCP data event.
   const inboundBounds = new Map<string, { queued: number; peak: number; rejected: number }>();
   let drop: (frame: Envelope) => boolean = () => false;
   const send = (ws: WebSocket, frame: Envelope) => {
@@ -41,14 +38,13 @@ export async function createRelayFixture(share?: { id: string; host: string; gue
     }
   };
   server.on("connection", (ws, request) => {
-    // Explicitly fake fixture identities; never a JWT or developer credential.
     const id = request.headers.authorization?.replace(/^Bearer fixture-/, "");
     if (!id || request.headers.authorization !== `Bearer fixture-${id}`) {
       ws.close(4401, "fixture identity required");
       return;
     }
     connections.set(id, (connections.get(id) ?? 0) + 1);
-    ws.on("error", () => {}); // Socket failures are deliberately injected by tests.
+    ws.on("error", () => {});
     const receive = (bytes: RawData) => {
       const frame = { ...JSON.parse(bytes.toString()), src: id } as Envelope;
       frames.push(frame);

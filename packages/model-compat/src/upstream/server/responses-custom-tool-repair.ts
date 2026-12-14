@@ -15,8 +15,6 @@ import {
   type SseBlockRewrite,
 } from "./sse-payload-rewrite";
 
-/** Exact compact prefix used by our upstream rewriter; progressive matching also
- *  tolerates insignificant JSON whitespace via FREEFORM_WRAP_PREFIX_RE. */
 const FREEFORM_WRAP_PREFIX = '{"input":"';
 const FREEFORM_WRAP_PREFIX_RE = /^\s*\{\s*"input"\s*:\s*"/;
 
@@ -24,11 +22,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-/**
- * Progressive decode of the freeform `{ "input": "…" }` wrapper.
- * Returns null when the accumulated text does not (yet) match that wrapper so
- * callers suppress deltas and rely on `response.custom_tool_call_input.done`.
- */
 function partialCustomToolInput(argumentsText: string): string | null {
   const match = FREEFORM_WRAP_PREFIX_RE.exec(argumentsText);
   if (!match) return null;
@@ -93,7 +86,6 @@ export function createRoutedCustomToolRestoreBlockRewrite(
   declaredNames?: ReadonlySet<string>,
 ): SseBlockRewrite {
   const itemNames = new Map<string, { name: string; aliased: boolean; namespace?: string }>();
-  // Native helper aliases and genuine bare code-mode exec calls share completion repair.
   const customExecItemNames = new Map<string, string>();
   const repairItemNames = new Map<string, string>();
   const ordinaryItemIds = new Set<string>();
@@ -152,8 +144,6 @@ export function createRoutedCustomToolRestoreBlockRewrite(
     if (retainedBytes > 0) {
       budget?.releaseRetained(retainedBytes, { kind: "retained_collectors" });
     }
-    // Index-matched entries carry no item id. Stamp the resolved id so replay
-    // classifies the event instead of buffering it a second time.
     return matched.map(pending => {
       if (pending.itemId !== undefined || itemId === undefined) return pending.block;
       const payload = sseDataPayload(pending.block);
@@ -273,12 +263,8 @@ export function createRoutedCustomToolRestoreBlockRewrite(
       openCalls.set(upstreamItemId, open);
       if (customExecItemNames.get(upstreamItemId) !== "exec"
         || mayBecomePatchEnvelope(open.argumentsText)
-        // JSON.parse accepts whitespace, escaped keys and arbitrary property order.
-        // Any object prefix may still wrap a patch; keep it until authoritative completion.
         || open.argumentsText.trimStart() === ""
         || open.argumentsText.trimStart().startsWith("{")) return [];
-      // If a held prefix turns out to be ordinary JavaScript, release the entire
-      // un-emitted suffix. Native custom input remains byte-exact.
       const inputDelta = open.argumentsText.slice(open.emittedInput.length);
       open.emittedInput = open.argumentsText;
       return inputDelta ? [replaceSseDataPayload(block, JSON.stringify({ ...parsed, delta: inputDelta }))] : [];
@@ -330,17 +316,10 @@ export function createRoutedCustomToolRestoreBlockRewrite(
       open.argumentsText += delta;
       open.retainedBytes += deltaBytes;
       openCalls.set(upstreamItemId, open);
-      // A helper alias will become JavaScript at completion, never raw patch/JSON.
       if (itemNames.get(upstreamItemId)?.aliased) return [];
-      // Still accumulating toward the compact wrapper, or an unrecognized shape:
-      // suppress progressive emission and let the done event carry input.
       if (FREEFORM_WRAP_PREFIX.startsWith(open.argumentsText)) return [];
       const fullInput = partialCustomToolInput(open.argumentsText);
       if (fullInput === null) return [];
-      // Hold a buffer that could still become a complete patch envelope. The done event
-      // recompiles such a body into an apply_patch helper call, so streaming the envelope
-      // bytes first and replacing them at completion is the rewind this path forbids.
-      // Mirrors the same hold in `src/bridge.ts`.
       if (
         declaresCodeModeExec(declaredNames)
         && itemNames.get(upstreamItemId)?.namespace === undefined
@@ -371,8 +350,6 @@ export function createRoutedCustomToolRestoreBlockRewrite(
         : openCalls.get(upstreamItemId)?.argumentsText ?? "";
       const { arguments: _arguments, ...rest } = parsed;
       const itemName = itemNames.get(upstreamItemId);
-      // Name-based alias first; otherwise a raw patch envelope submitted as the `exec` body
-      // resolves to the same apply_patch helper (devlog/_plan/260905_apply_patch_envelope_gap).
       const helper = itemName?.aliased
         ? itemName.name
         : resolveCodeModeHelperName(undefined, itemName?.name ?? "", source, itemName?.namespace, declaredNames);

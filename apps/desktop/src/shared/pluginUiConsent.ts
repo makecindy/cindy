@@ -2,7 +2,6 @@ import { getPluginToolUi } from '@cindy/plugin-protocol';
 import { ghostInstallApprovalToken, type InstalledGhost } from './ghost';
 import { installedGhostStoragePart } from './pluginIdentity';
 
-/** Only the facts the composer needs; the existing begin operation still verifies consent. */
 export interface PluginUiConsentSnapshot {
   version: 1;
   uiCapabilityApproval?: true;

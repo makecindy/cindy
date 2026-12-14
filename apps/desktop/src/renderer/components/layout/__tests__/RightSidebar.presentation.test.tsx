@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-/** Unit rendering regression: RightSidebar must consume the held presentation state,
- * then commit native expansion without a collapsed frame or second animation. Shell tests
- * omit this outer wrapper; prime one toggle while its requested and presented states differ.
- */
 import { createRef } from 'react';
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';

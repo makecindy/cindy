@@ -87,7 +87,6 @@
     transform var(--motion-fast);
 }
 
-/* Dense Diff keeps its visual size, with a 24px transparent pointer target. */
 .cindy-segmented-option::after {
   content: '';
   position: absolute;

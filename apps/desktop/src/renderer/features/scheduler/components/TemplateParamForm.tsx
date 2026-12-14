@@ -53,8 +53,6 @@ function TemplateParamControl({
   const placeholder = parameter.placeholder ?? parameter.default ?? '';
   if (parameter.type === 'boolean') {
     const checked = value === 'true';
-    // The parameter row is already a label (TemplateParamForm), so this row stays a span:
-    // one label owns the checkbox.
     return (
       <span
         className={cn(

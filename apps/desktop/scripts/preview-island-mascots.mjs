@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// 编译并启动灵动岛角色动画预览窗口:
-//   pnpm --filter desktop preview:island-mascots
-// 窗口里按「角色 × 动画状态」铺网格, 角色列表取自 helper 里的
-// AgentIslandMascotCatalog.skins, 新增角色后无需改本脚本。
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -28,7 +24,6 @@ const outDir = path.join(tmpdir(), 'xdt-agent-island-preview');
 mkdirSync(outDir, { recursive: true });
 const binary = path.join(outDir, 'xdt-macos-agent-island-mascot-preview');
 
-// 与 build.sh 一致: 即使 xcode-select 指向 CLT, 也优先用 Xcode 工具链。
 const env = { ...process.env };
 if (existsSync('/Applications/Xcode.app/Contents/Developer')) {
   env.DEVELOPER_DIR = '/Applications/Xcode.app/Contents/Developer';
@@ -49,8 +44,6 @@ if (build.status !== 0) {
 }
 
 console.log('[island-preview] 启动预览窗口 (关窗即退出)...');
-// 预览模式走命令行参数而不是环境变量：主进程 spawn helper 时会继承 process.env，
-// 用环境变量当开关会让「用户 shell 里恰好设了它」污染产品运行路径。
 const child = spawn(binary, ['--mascot-preview'], {
   stdio: 'inherit',
   env: {
@@ -63,7 +56,6 @@ child.on('error', (error) => {
   process.exit(1);
 });
 
-// Ctrl-C / kill 时把信号转发给预览窗口，否则子进程会留在后台。
 const FORWARDED_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 for (const signal of FORWARDED_SIGNALS) {
   process.on(signal, () => {

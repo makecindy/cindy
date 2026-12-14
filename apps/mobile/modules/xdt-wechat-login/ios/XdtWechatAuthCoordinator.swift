@@ -1,10 +1,6 @@
 import ExpoModulesCore
 
 #if targetEnvironment(simulator)
-/**
- * WechatOpenSDK 2.0.5 没有 arm64-simulator 切片。Simulator 只保留稳定的不可用语义，
- * 真机编译继续走下方真实 SDK，避免为本地调试牺牲生产微信登录。
- */
 final class XdtWechatAuthCoordinator {
   static let shared = XdtWechatAuthCoordinator()
 
@@ -32,7 +28,6 @@ final class XdtWechatAuthCoordinator {
 #else
 import WechatOpenSDK
 
-/** Process-wide WeChat delegate shared by the Expo module and app-delegate subscriber. */
 final class XdtWechatAuthCoordinator: NSObject, WXApiDelegate {
   static let shared = XdtWechatAuthCoordinator()
 
@@ -100,7 +95,6 @@ final class XdtWechatAuthCoordinator: NSObject, WXApiDelegate {
       rejectPending(code: "ERR_WECHAT_STATE_MISMATCH", message: "WeChat state verification failed.")
       return
     }
-    // SDK 的 errCode 是 Int32,WXSuccess / WXErrCodeUserCancel 桥进 Swift 是 WXErrCode 枚举,须取 rawValue 比较。
     guard auth.errCode == WXSuccess.rawValue, let code = auth.code, !code.isEmpty else {
       let errorCode = auth.errCode == WXErrCodeUserCancel.rawValue
         ? "ERR_WECHAT_CANCELLED"

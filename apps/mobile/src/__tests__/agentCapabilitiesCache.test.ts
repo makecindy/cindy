@@ -88,8 +88,6 @@ describe('agentCapabilitiesCache', () => {
     )?.availableModels[0].id).toBe('fresh');
   });
 
-  // Regression #14296: a mounted page and a newly opened page used to keep old
-  // capabilities forever after the disconnect. Exercise real cache reads with fake time.
   it.each([
     { name: 'host deadline', stamp: { stale: true, remainingMs: 1_000 }, lifetime: 1_000 },
     { name: 'legacy deadline', stamp: undefined, lifetime: PROVIDER_METADATA_TRUST_MS },
@@ -130,5 +128,22 @@ describe('agentCapabilitiesCache', () => {
     expect(mod.getCachedAgentCapabilities(
       mod.buildAgentCapabilitiesCacheKey('dev-1', 'codex'),
     )).toBeNull();
+  });
+
+  it('distinguishes live fresh capabilities from retained stale snapshots after markAgentCapabilitiesStaleForDevice', () => {
+    const key = mod.buildAgentCapabilitiesCacheKey('dev-1', 'claude-code');
+    expect(mod.isAgentCapabilitiesFresh(key)).toBe(false);
+
+    const generation = mod.getAgentCapabilitiesGeneration('dev-1');
+    mod.commitAgentCapabilities('dev-1', 'claude-code', generation, capabilities('live'));
+    expect(mod.isAgentCapabilitiesFresh(key)).toBe(true);
+
+    mod.markAgentCapabilitiesStaleForDevice('dev-1');
+    expect(mod.getCachedAgentCapabilities(key)?.availableModels[0].id).toBe('live');
+    expect(mod.isAgentCapabilitiesFresh(key)).toBe(false);
+
+    const nextGeneration = mod.getAgentCapabilitiesGeneration('dev-1');
+    mod.commitAgentCapabilities('dev-1', 'claude-code', nextGeneration, capabilities('refreshed'));
+    expect(mod.isAgentCapabilitiesFresh(key)).toBe(true);
   });
 });

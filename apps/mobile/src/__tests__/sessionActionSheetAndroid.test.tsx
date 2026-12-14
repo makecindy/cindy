@@ -77,9 +77,6 @@ beforeEach(() => {
   native.hide.mockReset().mockResolvedValue();
   native.expand.mockReset().mockResolvedValue();
   native.mode = "light";
-  // Codex review #9634: hostProps / props 是 hoisted 单例,只在 RNHostView /
-  // ModalBottomSheet 渲染时写入。上一个用例渲染过、本用例还没渲染(或渲染没挂上)
-  // 时断言会读到陈旧值 —— 用例假过。每个用例从空值开始,断言只认本次渲染的值。
   native.hostProps = null;
   native.props = null;
   container = document.createElement("div");
@@ -221,9 +218,6 @@ describe.each([SessionActionSheetFrame, NativeBottomSheet])(
   },
 );
 
-// #9612: Expo UI 58 measures both axes when `matchContents` is true, so the
-// sheet's RN content collapsed to the width of its widest child. The width must
-// stay the sheet's; only the height follows the content.
 it.each([SessionActionSheetFrame, NativeBottomSheet])(
   "keeps the bottom-sheet width and only matches the content height (%s)",
   (Frame) => {

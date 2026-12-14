@@ -1,27 +1,22 @@
 // @vitest-environment jsdom
 
-// 测试价值
-// - 生产入口与可观察结果：渲染真实 ProjectSettingsDialog，经真实 useProjectInfo 与
-//   remoteProjectAliases 快照加载项目信息，模拟用户在名称输入框改名并点击保存，断言
-//   sidebar-settings:set-project-info 请求体中的 value.name、旧 device: 覆盖清理与关闭回调。
-// - 规则依据：docs/product-rules/project-settings.md「显示名可编辑」、
-//   docs/dev-rules/engineering-conventions.md §3.2。
-// - 现有覆盖缺口：ProjectSettingsDialog 原无单测，同类测试未覆盖「把消歧路径名或已有别名
-//   改回目录 basename」被误当成清空别名的回归。
-// - 最小失败输入：同名消歧项目 displayName="ubuntu/source/smg"（workingDir="/home/ubuntu/source/smg"）
-//   或已别名项目 displayName="smg-host"，用户输入 "smg" 并保存。
-// - tier：unit（jsdom，进程内，无真实 IO/网络）。
-
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectAliases } from '@/features/device-link/remoteProjectAliases';
 import {
+  HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT,
   PROJECT_ALIASES_GET_CHANNEL,
   PROJECT_SETTINGS_SET_CHANNEL,
   type HostProjectAliasesSnapshot,
+  type ProjectImportJob,
 } from '@cindy/maker-shared/project-alias-sync';
+import {
+  applyProjectImportsSnapshot,
+  resetProjectImportStoreForTests,
+  useAllProjectImports,
+} from '../../lib/projectImportStore';
 import type { ProjectNode } from '../../lib/projectGrouping';
 import { ProjectSettingsDialog } from '../ProjectSettingsDialog';
 
@@ -99,6 +94,7 @@ describe('ProjectSettingsDialog', () => {
   afterEach(() => {
     cleanup();
     remoteProjectAliases.clear();
+    resetProjectImportStoreForTests();
   });
 
   async function seedRemoteSnapshot(aliases: HostProjectAliasesSnapshot['aliases'] = []) {
@@ -120,7 +116,6 @@ describe('ProjectSettingsDialog', () => {
     return view;
   }
 
-  // #15174, unit: a Windows host may allocate a numbered folder after the preview renders.
   it('previews the target location and opens the actual directory from the remote creation receipt', async () => {
     const snap = { ...makeSnapshot(), platform: 'win32', settingsVersion: 8, creationRoot: 'D:\\Projects\\' };
     const candidate = 'D:\\Projects\\Demo-3';
@@ -254,13 +249,11 @@ describe('ProjectSettingsDialog', () => {
   });
 
   it('shows and saves project notification mute toggle only when host supports settingsVersion >= 9', async () => {
-    // Old host (settingsVersion: 7): toggle hidden.
     await seedRemoteSnapshot([]);
     const oldView = await renderDialog(makeProject(), vi.fn());
     expect(oldView.queryByRole('switch', { name: 'projectSettings.muteNotifications' })).toBeNull();
     oldView.unmount();
 
-    // New host (settingsVersion: 9): toggle shown and saved inside profile payload.
     const snapV9: HostProjectAliasesSnapshot = {
       ...makeSnapshot([]),
       settingsVersion: 9,
@@ -297,5 +290,205 @@ describe('ProjectSettingsDialog', () => {
         }),
       ],
     );
+  });
+
+  it('starts async repository import with optional shallow clone on v12 hosts and closes immediately', async () => {
+    const snapV12: HostProjectAliasesSnapshot = {
+      ...makeSnapshot([]),
+      settingsVersion: HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT,
+      creationRoot: '/Users/dev/Projects',
+    };
+    const importJob: ProjectImportJob = {
+      id: 'imp-123',
+      name: 'cindy',
+      repositoryUrl: 'https://github.com/makecindy/cindy.git',
+      directory: '/Users/dev/Projects/cindy',
+      shallow: true,
+      icon: null,
+      status: 'cloning',
+      progress: { phase: 'connecting' },
+      startedAt: 1_000,
+      updatedAt: 1_000,
+    };
+    invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === PROJECT_ALIASES_GET_CHANNEL) return snapV12;
+      if (channel === PROJECT_SETTINGS_SET_CHANNEL) return { ...snapV12, importJob };
+      return null;
+    });
+    await remoteProjectAliases.refresh(DEVICE_ID, () => true, true);
+
+    const onClose = vi.fn();
+    const onImportStarted = vi.fn();
+    let observedImports: ReturnType<typeof useAllProjectImports> = [];
+    function Observer() {
+      observedImports = useAllProjectImports();
+      return null;
+    }
+
+    const view = render(
+      <>
+        <Observer />
+        <ProjectSettingsDialog
+          project={makeProject({ workingDir: '', displayName: '' })}
+          create
+          onClose={onClose}
+          onImportStarted={onImportStarted}
+        />
+      </>,
+    );
+
+    const repoTab = await view.findByRole('radio', { name: 'projectSettings.source_repository' });
+    fireEvent.click(repoTab);
+
+    const repoInput = view.getByLabelText('projectSettings.repository') as HTMLInputElement;
+    await waitFor(() => expect(repoInput.disabled).toBe(false));
+    fireEvent.change(repoInput, { target: { value: 'https://github.com/makecindy/cindy' } });
+
+    const shallowSwitch = view.getByRole('switch', { name: 'projectSettings.shallowClone' });
+    fireEvent.click(shallowSwitch);
+    expect(shallowSwitch.getAttribute('aria-checked')).toBe('true');
+
+    fireEvent.click(view.getByRole('button', { name: 'projectSettings.createAction' }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(onImportStarted).toHaveBeenCalledWith(importJob);
+    expect(observedImports).toEqual([{ deviceId: DEVICE_ID, job: importJob }]);
+    expect(invoke).toHaveBeenCalledWith(
+      DEVICE_ID,
+      PROJECT_SETTINGS_SET_CHANNEL,
+      [
+        expect.objectContaining({
+          create: true,
+          asyncImport: true,
+          shallow: true,
+          repositoryUrl: 'https://github.com/makecindy/cindy',
+        }),
+      ],
+    );
+  });
+
+  it('surfaces specific clone errors when repository import fails', async () => {
+    const snapV12: HostProjectAliasesSnapshot = {
+      ...makeSnapshot([]),
+      settingsVersion: HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT,
+      creationRoot: '/Users/dev/Projects',
+    };
+    invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === PROJECT_ALIASES_GET_CHANNEL) return snapV12;
+      if (channel === PROJECT_SETTINGS_SET_CHANNEL) {
+        throw new Error('[PRECONDITION_FAILED] Too many repository imports are already running');
+      }
+      return null;
+    });
+    await remoteProjectAliases.refresh(DEVICE_ID, () => true, true);
+
+    const view = render(
+      <ProjectSettingsDialog
+        project={makeProject({ workingDir: '', displayName: '' })}
+        create
+        onClose={vi.fn()}
+      />,
+    );
+    fireEvent.click(await view.findByRole('radio', { name: 'projectSettings.source_repository' }));
+    const repoInput = view.getByLabelText('projectSettings.repository') as HTMLInputElement;
+    await waitFor(() => expect(repoInput.disabled).toBe(false));
+    fireEvent.change(repoInput, { target: { value: 'https://github.com/makecindy/cindy' } });
+    fireEvent.click(view.getByRole('button', { name: 'projectSettings.createAction' }));
+
+    expect(await view.findByText('projectSettings.importErrors.tooManyImports')).toBeTruthy();
+  });
+
+  it('keeps generic edit timeouts labeled as ordinary save failures rather than clone timeouts', async () => {
+    const snap = makeSnapshot([]);
+    invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === PROJECT_ALIASES_GET_CHANNEL) return snap;
+      if (channel === PROJECT_SETTINGS_SET_CHANNEL) {
+        throw new Error('Device link request timed out');
+      }
+      return null;
+    });
+    await remoteProjectAliases.refresh(DEVICE_ID, () => true, true);
+
+    const view = await renderDialog(makeProject(), vi.fn());
+    const input = view.getByLabelText('projectSettings.name') as HTMLInputElement;
+    await waitFor(() => expect(input.disabled).toBe(false));
+    fireEvent.change(input, { target: { value: 'smg-renamed' } });
+    fireEvent.click(view.getByRole('button', { name: 'projectSettings.save' }));
+
+    expect(await view.findByText('projectSettings.failed')).toBeTruthy();
+    expect(view.queryByText('projectSettings.importErrors.timeout')).toBeNull();
+  });
+
+  it('calls onCreated directly instead of onImportStarted when fast completion push arrives before the create reply', async () => {
+    const snapV12: HostProjectAliasesSnapshot = {
+      ...makeSnapshot([]),
+      settingsVersion: HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT,
+      creationRoot: '/Users/dev/Projects',
+    };
+    const importJob: ProjectImportJob = {
+      id: 'imp-fast-complete',
+      name: 'cindy',
+      repositoryUrl: 'https://github.com/makecindy/cindy.git',
+      directory: '/Users/dev/Projects/cindy',
+      shallow: false,
+      icon: null,
+      status: 'cloning',
+      progress: { phase: 'connecting' },
+      startedAt: 1_000,
+      updatedAt: 1_000,
+    };
+    let resolveCreate!: (value: HostProjectAliasesSnapshot & { importJob: ProjectImportJob }) => void;
+    invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === PROJECT_ALIASES_GET_CHANNEL) return snapV12;
+      if (channel === PROJECT_SETTINGS_SET_CHANNEL) {
+        return new Promise((resolve) => {
+          resolveCreate = resolve;
+        });
+      }
+      return null;
+    });
+    await remoteProjectAliases.refresh(DEVICE_ID, () => true, true);
+
+    const onClose = vi.fn();
+    const onCreated = vi.fn();
+    const onImportStarted = vi.fn();
+    const view = render(
+      <ProjectSettingsDialog
+        project={makeProject({ workingDir: '', displayName: '' })}
+        create
+        onClose={onClose}
+        onCreated={onCreated}
+        onImportStarted={onImportStarted}
+      />,
+    );
+
+    fireEvent.click(await view.findByRole('radio', { name: 'projectSettings.source_repository' }));
+    const repoInput = view.getByLabelText('projectSettings.repository') as HTMLInputElement;
+    await waitFor(() => expect(repoInput.disabled).toBe(false));
+    fireEvent.change(repoInput, { target: { value: 'https://github.com/makecindy/cindy' } });
+    fireEvent.click(view.getByRole('button', { name: 'projectSettings.createAction' }));
+
+    await waitFor(() => expect(resolveCreate).toBeDefined());
+    act(() => {
+      applyProjectImportsSnapshot(DEVICE_ID, [
+        {
+          ...importJob,
+          status: 'completed',
+          createdProjectKey: 'local:/Users/dev/Projects/cindy-2',
+          updatedAt: 1_050,
+          finishedAt: 1_050,
+        },
+      ]);
+      applyProjectImportsSnapshot(DEVICE_ID, []);
+    });
+
+    await act(async () => {
+      resolveCreate({ ...snapV12, importJob });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(onCreated).toHaveBeenCalledWith('/Users/dev/Projects/cindy-2');
+    expect(onImportStarted).not.toHaveBeenCalled();
   });
 });

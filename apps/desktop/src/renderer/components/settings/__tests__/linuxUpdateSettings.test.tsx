@@ -13,6 +13,9 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/lib/toast', () => ({
   toast: { success: vi.fn(), error: vi.fn() },
 }));
+vi.mock('@/contexts/AuthContext', () => ({
+  useOptionalAuthUser: () => null,
+}));
 
 vi.mock('@/hooks/useExperimentalFeatures', () => ({
   EXPERIMENTAL_FEATURES: [],
@@ -45,10 +48,6 @@ describe('Linux update settings', () => {
     };
   });
 
-  // The row follows main's `unattendedInstallSupported` through the real
-  // settings hook: a system .deb needs a password and gets the explanation,
-  // Cindy's user-directory install gets the same switch as macOS.
-  // In-memory electronAPI fake; tier: unit.
   function withAutoUpdateSettings(platform: string, unattendedInstallSupported?: boolean) {
     (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
       platform,
@@ -81,8 +80,6 @@ describe('Linux update settings', () => {
     expect(screen.queryByText('settings.about.linuxUpdateDescription')).toBeNull();
   });
 
-  // Exercise the shared capability consumed by preload and the real settings
-  // section: ARM64 used to hide this row. In-memory renderer mocks; tier: unit.
   it.each(['x64', 'arm64'])('shows the beta channel card on Linux %s', (arch) => {
     window.electronAPI.supportsBetaUpdateChannel = supportsBetaUpdateChannel('linux', arch);
     render(<ExperimentalSection />);

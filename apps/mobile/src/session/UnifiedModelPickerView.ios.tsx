@@ -1,15 +1,3 @@
-/**
- * 手机模型面板(iOS，原生 SwiftUI)。和 Desktop 的选择器同一副骨架，按手机的手指和屏幕重排：
- *
- * - 顶上固定三层：搜索框 → 来源栏(横向一排，对应 Desktop 左边那一列：全部、智能路由、各来源，图标下是额度条，
- *   选中的一格反色) → 页签(全部 / 收藏、智能路由里的各条路由、按厂商分)。换来源一下就到，不再进一页「来源」。
- * - 每行只有一个行尾控件：能就地调的行是一枚只写档位的胶囊，点开是系统菜单，就地调推理强度和速度，最后一项是「更多设置」
- *   (引擎、收藏、恢复推荐在详情页)。不能就地调的行(收藏的副本、没有档位的模型)行尾是一枚圆，直接进详情页。
- *   引擎小标跟在模型名字后面，不进行尾。
- * - 分组标题右边是这一来源的额度，点开就地展开账号明细，不跳页。
- *
- * 规则见 docs/product-rules/model-selector-unified.md。
- */
 import { NativeErrorNotice } from "@/components/NativeErrorNotice.ios";
 import { quotaLevelFromRemaining } from "@cindy/maker-shared/quota-level";
 import { ModelSpeedIcon } from "./ModelSpeedIcon";
@@ -60,13 +48,15 @@ import {
   multilineTextAlignment,
   onScrollPhaseChange,
   opacity,
+  scrollPosition,
+  scrollTargetLayout,
   submitLabel,
   id,
 } from "@expo/ui/swift-ui/modifiers";
 import type { ReactNode } from "react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Platform, View } from "react-native";
+import { Keyboard, Platform, View } from "react-native";
 import type { TFunction } from "i18next";
 import { iconSize, iconStroke, radius, useTheme, type ThemeColors } from "@/theme";
 import {
@@ -97,17 +87,12 @@ import { PluginEngineMark } from "./PluginEngineMark";
 
 type SourceFilter = UnifiedMobilePickerViewProps["filters"][number];
 
-/** 来源栏一格的边长(点按范围 44)；里面那块底 40×40，选中时反色，图标和额度条都不挪位。 */
 const SOURCE_TILE = 44;
 const SOURCE_FILL = 40;
-/** 页签上品牌标占的方块(与供应商标的盒子同大，字形本身 13)。 */
 const SUB_TAB_MARK = 18;
-/** 行高：一行字的模型行。带说明的行自己撑高。 */
 const ROW_MIN_HEIGHT = 50;
-/** 行首图标占的宽度：各行的名字从同一条线起。 */
 const ROW_LEADING = 24;
 const QUOTA_BAR_HEIGHT = 3;
-/** 行尾那枚控件看得见的高度(点按范围仍是整行高)。 */
 const ROW_END_CHIP = 30;
 
 const RowLeading = memo(function RowLeading({ children }: { children: ReactNode }) {
@@ -123,7 +108,6 @@ const RowLeading = memo(function RowLeading({ children }: { children: ReactNode 
   );
 });
 
-/** 行内的小标(引擎、速度)：跟着旁边那行字的大小，不撑高这一行。 */
 const InlineMark = memo(function InlineMark({ children, size }: { children: ReactNode; size: number }) {
   return (
     <RNHostView matchContents>
@@ -134,11 +118,6 @@ const InlineMark = memo(function InlineMark({ children, size }: { children: Reac
   );
 });
 
-/**
- * 与 Desktop 同一份 lucide 图形(DESIGN「Cross-platform action icons must match exactly」)：「全部」的格子、
- * 智能路由的星光、收藏的星用同名 lucide glyph；行内高频纯 UI 符号(箭头、对勾、滑杆、搜索、清除)走原生
- * SwiftUI SF Symbol，避免每行额外挂载多个 RNHostView matchContents。
- */
 const Glyph = memo(function Glyph({ icon: Icon, size, color, filled = false, strokeWidth = iconStroke.regular }: {
   icon: LucideIcon;
   size: number;
@@ -174,11 +153,6 @@ const ChromeSymbol = memo(function ChromeSymbol({
   return <Image systemName={systemName} size={size} color={color} />;
 });
 
-/**
- * 额度条(原生画的)：真实的剩余比例，不设最小宽度(和 `ModelQuotaBar` 同口径)。30% 以下黄、10% 以下红，
- * 其余跟着所在位置的文字色(`fill`)。底槽用文字色压淡：面板是半透明玻璃，深色下底色随位置变，
- * 固定的描边色会在偏亮的地方看不见，只剩一个孤零零的色点。
- */
 const QUOTA_TRACK_OPACITY = 0.28;
 const QUOTA_CYCLE_OPACITY = 0.38;
 const QuotaBar = memo(function QuotaBar({
@@ -231,7 +205,6 @@ const QuotaBar = memo(function QuotaBar({
   );
 });
 
-/** 来源格的供应商 mark；另一台电脑上的供应商带远程标记(右上角一道波纹加一个点)。 */
 const ProviderSourceMark = memo(function ProviderSourceMark({ filter, color }: { filter: SourceFilter; color: string }) {
   if (filter.pluginEngineMark) {
     return (
@@ -282,12 +255,13 @@ const IosModelRow = memo(function IosModelRow({
   t: TFunction;
 }) {
   const quick = rowQuick?.optionsOf(row) ?? null;
+  const notice = [row.sourceUnavailableReason, row.windowNotice].filter(Boolean).join(" · ");
   const identity = subtitleWithoutEffort(row.subtitle, row.effortLabel);
   const origin = mixed
     ? [row.originLabel ?? row.providerMark.name, identity].filter(Boolean).join(" · ")
     : "";
   const quota = showQuota ? row.quotaLabel : null;
-  const hasDetails = !!(origin || row.sourceUnavailableReason || quota);
+  const hasDetails = !!(origin || notice || quota);
   const parts = quick
     ? row.effortLabel
       ? { text: row.effortLabel, fast: row.config.fast }
@@ -299,7 +273,7 @@ const IosModelRow = memo(function IosModelRow({
     row.entry.displayName,
     mobileAgentLabel(row.config.agent),
     row.subtitle,
-    row.sourceUnavailableReason,
+    notice,
     row.quotaLabel,
   ].filter(Boolean).join(", ");
   const trailingContent = quick ? (
@@ -410,7 +384,7 @@ const IosModelRow = memo(function IosModelRow({
                     {origin}
                   </Text>
                 ) : null}
-                {row.sourceUnavailableReason ? (
+                {notice ? (
                   <Text
                     modifiers={[
                       font({ textStyle: "caption" }),
@@ -419,7 +393,7 @@ const IosModelRow = memo(function IosModelRow({
                       multilineTextAlignment("leading"),
                     ]}
                   >
-                    {row.sourceUnavailableReason}
+                    {notice}
                   </Text>
                 ) : null}
                 {quota ? (
@@ -683,15 +657,23 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   const { t } = useTranslation();
   const { colors } = useTheme();
   const [page, setPage] = useState<"harness" | null>(null);
-  /** 哪一组的额度明细展开着(分组 key)；换来源、搜索时收起。 */
+  const [pendingFast, setPendingFast] = useState<boolean | "ultrafast" | null>(null);
+  const [pendingAgent, setPendingAgent] = useState<UnifiedMobilePickerViewProps["options"] extends { agents: readonly (infer A)[] } | undefined ? A | null : null>(null);
   const [quotaOpen, setQuotaOpen] = useState<string | null>(null);
   useEffect(() => {
     setPage(null);
+    setPendingFast(null);
+    setPendingAgent(null);
   }, [p.visible, p.options?.row.key, p.pluginEngineOptions?.row.key]);
+  useEffect(() => {
+    if (!p.busy && (pendingFast !== null || pendingAgent !== null)) {
+      setPendingFast(null);
+      setPendingAgent(null);
+    }
+  }, [p.busy, pendingFast, pendingAgent]);
   useEffect(() => {
     setQuotaOpen(null);
   }, [p.visible, p.filter, p.query]);
-  /** 打开以后用户自己换过来源、页签或搜过没有。没换过才滚到选中的那一行；换过以后每个视图都从头看。 */
   const [navigated, setNavigated] = useState(false);
   useEffect(() => {
     setNavigated(false);
@@ -704,7 +686,18 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   const pluginOptions = p.pluginEngineOptions;
   const isFavorite = options?.isFavorite ?? !!options?.row.favorite;
   const config = options?.row.config;
+  const displayedAgent = config ? (pendingAgent ?? config.agent) : undefined;
+  const displayedFast = config ? (pendingFast ?? config.fast) : false;
   const searching = !!p.query.trim();
+  const rootActive = !options && !pluginOptions && !page;
+  const wasVisibleRef = useRef(p.visible);
+  useEffect(() => {
+    const wasVisible = wasVisibleRef.current;
+    wasVisibleRef.current = p.visible;
+    if ((p.visible && !rootActive) || (wasVisible && !p.visible)) {
+      Keyboard.dismiss();
+    }
+  }, [rootActive, p.visible]);
   const favoritesGroup = useMemo(
     () => p.groups.find((group) => group.key === "favorites"),
     [p.groups],
@@ -717,7 +710,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     (value: string) => t(`models.options.effortLevels.${value}`, { defaultValue: value }),
     [t],
   );
-  /** 行里的说明字。身份、来源这类一行写完；「为什么用不了」这类要读完的话给两行。 */
   const secondary = (value: string, key?: string, lines = 1) => (
     <Text
       key={key}
@@ -744,10 +736,22 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     />
   );
 
-  // ── 顶上固定的三层：搜索框、来源栏、页签 ───────────────────────────────────────────────
-  // 搜索跨所有来源：有搜索词时来源栏停在「全部」上；这时点某一格 = 不搜了，去看那个来源。
   const activeFilter = searching ? "all" : p.filter;
   const sources = useMemo(() => groupSourceFilters(p.filters), [p.filters]);
+  const visibleSourceIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of [...sources.pinned, ...sources.routes, ...sources.local]) ids.add(item.id);
+    for (const device of sources.devices) {
+      for (const item of device.filters) ids.add(item.id);
+    }
+    return ids;
+  }, [sources]);
+  const resolvedRailFilter = visibleSourceIds.has(activeFilter) ? activeFilter : null;
+  const railPosition = useNativeState<string | null>(resolvedRailFilter);
+  useEffect(() => {
+    if (!p.visible) return;
+    if (railPosition.get() !== resolvedRailFilter) railPosition.set(resolvedRailFilter);
+  }, [p.visible, resolvedRailFilter, railPosition]);
   const sourceIcon = (item: SourceFilter, ink: string) =>
     item.id === "all" ? (
       <Glyph icon={LayoutGrid} size={iconSize.lg} color={ink} />
@@ -758,7 +762,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
         <ProviderSourceMark filter={item} color={ink} />
       </InlineMark>
     );
-  const sourceTile = (item: SourceFilter) => {
+  const sourceTile = (item: SourceFilter, sourceLabel?: string) => {
     const selected = activeFilter === item.id;
     const remaining = item.quota?.remaining;
     return (
@@ -766,18 +770,34 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
         key={item.id}
         onPress={() => {
           setNavigated(true);
-          if (searching) p.onQuery("");
+          if (searching) {
+            search.set("");
+            p.onQuery("");
+          }
           p.onFilter(item.id);
         }}
         testID={`${p.testID}.source.${item.id}`}
         modifiers={[
+          id(item.id),
           buttonStyle("plain"),
           accessibilityLabel([item.label, item.quota?.summary ?? item.quota?.label.split("\n")[0], item.sourceUnavailableReason].filter(Boolean).join(", ")),
           accessibilityAddTraits(selected ? ["isSelected"] : []),
         ]}
       >
-        {/* 图标永远在格子正中；额度条贴在格子下沿，选中只反色不出名字、不挪位置。 */}
-        <HStack modifiers={[frame({ width: SOURCE_TILE, height: SOURCE_TILE }), contentShape(shapes.rectangle())]}>
+        <HStack spacing={0} modifiers={[frame({ minWidth: SOURCE_TILE }), frame({ height: SOURCE_TILE }), contentShape(shapes.rectangle())]}>
+          {sourceLabel ? (
+            <Text
+              modifiers={[
+                font({ textStyle: "caption2" }),
+                foregroundStyle(colors.textTertiary),
+                lineLimit(1),
+                frame({ maxWidth: 88 }),
+                padding({ trailing: 4 }),
+              ]}
+            >
+              {sourceLabel}
+            </Text>
+          ) : null}
           <ZStack
             alignment="bottom"
             modifiers={[
@@ -807,31 +827,22 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     );
   };
   const sourceRail = (
-    <ScrollView axes="horizontal" showsIndicators={false}>
-      <HStack spacing={2} modifiers={[padding({ horizontal: 14 }), frame({ height: SOURCE_TILE })]}>
-        {[...sources.pinned, ...sources.routes, ...sources.local].map(sourceTile)}
-        {/* 其他电脑的来源：每台电脑一小段，段首写电脑名。 */}
+    <ScrollView
+      axes="horizontal"
+      showsIndicators={false}
+      modifiers={[scrollPosition(railPosition, { anchor: "center" })]}
+    >
+      <HStack spacing={2} modifiers={[padding({ horizontal: 14 }), frame({ height: SOURCE_TILE }), scrollTargetLayout()]}>
+        {[...sources.pinned, ...sources.routes, ...sources.local].map((item) => sourceTile(item))}
         {sources.devices.map((device) => (
-          <HStack key={device.deviceId} spacing={2}>
+          <Fragment key={device.deviceId}>
             <Divider modifiers={[frame({ height: 20 }), padding({ horizontal: 8 })]} />
-            <Text
-              modifiers={[
-                font({ textStyle: "caption2" }),
-                foregroundStyle(colors.textTertiary),
-                lineLimit(1),
-                frame({ maxWidth: 88 }),
-                padding({ trailing: 4 }),
-              ]}
-            >
-              {device.name}
-            </Text>
-            {device.filters.map(sourceTile)}
-          </HStack>
+            {device.filters.map((item, index) => sourceTile(item, index === 0 ? device.name : undefined))}
+          </Fragment>
         ))}
       </HStack>
     </ScrollView>
   );
-  /** 页签名字前的图标(与 Desktop 同一套)：格子、星、星光，或 App 里的品牌标。 */
   const subTabIcon = (tab: UnifiedMobileSubTab, ink: string, active: boolean) =>
     tab.symbol === "all" ? (
       <Glyph icon={LayoutGrid} size={iconSize.sm} color={ink} />
@@ -930,7 +941,10 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
         />
         {p.query ? (
           <Button
-            onPress={() => p.onQuery("")}
+            onPress={() => {
+              search.set("");
+              p.onQuery("");
+            }}
             testID={`${p.testID}.search.clear`}
             modifiers={[buttonStyle("plain"), accessibilityLabel(t("devices.detail.search.clearA11y"))]}
           >
@@ -947,19 +961,12 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     </VStack>
   );
 
-  // ── 行 ─────────────────────────────────────────────────────────────────────────
   const rowInsets = listRowInsets({ top: 0, bottom: 0, leading: 16, trailing: 6 });
-  /**
-   * 行尾那一枚控件。能就地调的行(`menu`)是一枚浅色胶囊，只写档位(开了快速再跟一个速度标)和一个向下的小箭头，点开是系统菜单；
-   * 只能进详情页的行(`detail`)是同一种底、同一个高度的一枚圆，档位(有的话)写在它左边，不进圆里。
-   * 引擎小标不在这里，跟在模型名字后面：一串「引擎 · 档位 · 箭头 · 对勾」挤在行尾很乱。
-   */
   const speedMark = (fast: boolean | "ultrafast", color: string) => (
     <InlineMark size={iconSize.xs}>
       <ModelSpeedIcon mode={fast} color={color} size={iconSize.xs} />
     </InlineMark>
   );
-  /** 行尾的一枚圆：和胶囊同底同高，里面一个小图标。 */
   const chipIcon = (icon: LucideIcon, color: string, filled = false) => (
     <HStack modifiers={[frame({ width: ROW_END_CHIP, height: ROW_END_CHIP }), background(colors.surfaceChip, shapes.circle())]}>
       <Glyph icon={icon} size={iconSize.md} color={color} filled={filled} />
@@ -1004,13 +1011,11 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             </Text>
           ) : null}
           {parts.fast ? speedMark(parts.fast, colors.textSecondary) : null}
-          {/* 进详情页 = Desktop 行尾的「自定义」按钮，同一个滑杆图形。 */}
           {chipSymbol("slider.horizontal.3", colors.textSecondary)}
         </>
       )}
     </HStack>
   );
-  /** 一行的主体：图标、名字(选中的加粗)、可有可无的说明；点它 = 选这一行。行尾控件另给，不跟着这一下点按。 */
   const pickerRow = (row: {
     key: string;
     scrollId?: string;
@@ -1064,7 +1069,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     </HStack>
   );
   const moreSettingsItem = (onPress: () => void, testID: string) => (
-    // 系统菜单画不了 lucide 图形，不拿 SF Symbol 顶替：只写字(Desktop 的菜单项也只有字)。
     <Button
       label={t("models.unified.moreSettings")}
       onPress={onPress}
@@ -1073,7 +1077,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   );
   const renderPluginEngineRow = (groupKey: string, row: UnifiedMobilePluginEngineRow, mixed = false) => {
     const onPluginOptions = !row.disabled ? p.pluginEngines?.onOptions : undefined;
-    // 行尾就地调：插件引擎的模型只有强度；至少两档、不是收藏那一行才给。
     const onQuickEffort = !row.disabled && !row.favorite && row.efforts.length >= 2 ? p.pluginEngines?.onQuickEffort : undefined;
     const details = pluginEngineRowDetails(row, mixed);
     const testID = `${p.testID}.pluginEngine.${row.key}`;
@@ -1151,10 +1154,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       ) : undefined,
     });
   };
-  /**
-   * 自己排的智能路由。行尾的强度胶囊写一个具体档位(不写「自定义」)：正在用的那条写这个任务的档，就地调；
-   * 没选中的写路由默认档，挑一档 = 选中它并只给这个任务定这一档。每条都能收藏(收在行尾菜单里，或单独一颗星)。
-   */
   const renderModelGroupRow = (groupKey: string, row: UnifiedMobileModelGroupRow, inFavorites = false) => {
     const quickEffort = !inFavorites && row.selected && p.modelGroups?.quickEffort && p.modelGroups.quickEffort.efforts.length >= 2
       ? p.modelGroups.quickEffort
@@ -1274,7 +1273,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     });
   };
 
-  // ── 分组 ────────────────────────────────────────────────────────────────────────
   const headerText = (value: string, emphasized = false) => (
     <Text
       modifiers={[
@@ -1288,7 +1286,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   );
   const resetTone = (tone: "normal" | "warn" | "crit" | undefined) =>
     tone === "crit" ? colors.quotaBarCrit : tone === "warn" ? colors.quotaBarWarn : colors.textTertiary;
-  /** 分组标题：左边来源名(账号跟在后面)，右边这一来源的额度；有账号明细时右边是个按钮，点开就地展开。 */
   const groupHeader = (group: { key: string; title: string }, extra: { identity?: string; trailing?: ReactNode; details?: boolean; accessibility?: string }) => {
     const open = quotaOpen === group.key;
     const trailing = extra.trailing ? (
@@ -1332,7 +1329,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       key={`${key}:quota`}
       alignment="leading"
       spacing={6}
-      // 左边和分组标题的字对齐：它是标题上那个额度的展开。
       modifiers={[listRowInsets({ top: 12, bottom: 12, leading: 20, trailing: 20 }), frame({ maxWidth: Infinity, alignment: "leading" })]}
       testID={`${p.testID}.group.${key}.quotaDetails`}
     >
@@ -1379,7 +1375,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       );
     }
     const items = group.items;
-    // 哪些话提到标题上写一次、哪些留在每一行里：两端共用一套摆法(modelPickerGroupLayout)。
     const { mixed, identity, quota, summary, showRowQuota, detailLines: memberLines, hasDetails } = modelPickerGroupLayout(group, p.filters);
     return (
       <Section
@@ -1476,7 +1471,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
         </Section>
       ) : null}
       {favoritesGroup ? renderModelGroup(favoritesGroup) : null}
-      {/* 智能路由持续托管(存在时置顶在路由区，可一键解除但保留当前模型)。 */}
       {p.modelGroups?.managedMeta ? (
         <Section>
           {pickerRow({
@@ -1496,7 +1490,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
           })}
         </Section>
       ) : null}
-      {/* 自己排的路由(被控电脑上的)：一段，列在收藏之后、插件引擎与内置模型之前；点了由被控电脑按路由的规则选来源。 */}
       {p.modelGroups && (p.modelGroups.rows.length || p.modelGroups.unsupportedNotice) ? (
         <Section
           title={p.modelGroups.title}
@@ -1510,7 +1503,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
           {p.modelGroups.rows.map((row) => renderModelGroupRow("model-group", row))}
         </Section>
       ) : null}
-      {/* 插件引擎：每个引擎一段，列在内置模型之前；标题与内置订阅供应商同构。 */}
       {(p.pluginEngines?.groups ?? []).map((group) => {
         const quota = group.quota;
         return (
@@ -1596,7 +1588,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
               font({ textStyle: "subheadline" }),
               foregroundStyle(colors.textTertiary),
               multilineTextAlignment("center"),
-              // 一句话的提示(「还没有收藏……」)要折行：两边留白，不贴着面板边。
               padding({ horizontal: 28 }),
               frame({ maxWidth: Infinity, minHeight: 88 }),
               ...plainRow,
@@ -1626,8 +1617,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     </>
   );
 
-  // ── 详情页(更多设置)：引擎、推理强度、速度、恢复推荐、收藏 ─────────────────────────────────
-  /** 详情页行首 / 选中标：对勾与收藏星，与 Desktop 同一份 lucide 图形。 */
   const symbol = (name: "check" | "star" | "star.fill", filled = false) =>
     name === "check" ? (
       <ChromeSymbol systemName="checkmark" size={iconSize.md} color={colors.textPrimary} />
@@ -1646,7 +1635,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       {value}
     </Text>
   );
-  /** 详情页分区上下的小字：上面写这是哪个来源的哪个模型，下面写这一区现在的状态或这个操作的后果。不占一张卡片。 */
   const sectionNote = (value: string, testID?: string) => (
     <Text
       testID={testID}
@@ -1660,7 +1648,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       {value}
     </Text>
   );
-  const rootActive = !options && !pluginOptions && !page;
   const initialScrollTargetId = useMemo(() => {
     let before = (p.fallbackOption ? 1 : 0) + (p.modelGroups?.managedMeta ? 1 : 0);
     const visit = (groupKey: string, rows: readonly { key: string; selected: boolean }[]) => {
@@ -1688,13 +1675,12 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     }
     for (const group of p.pluginEngines?.groups ?? []) found ??= visit(group.key, group.rows);
     for (const group of otherGroups) found ??= visit(group.key, group.rows);
-    return !navigated && found && before >= 4 ? found : undefined;
-  }, [favoritesGroup, navigated, otherGroups, p.fallbackOption, p.modelGroups, p.pluginEngines?.groups]);
-  // SwiftUI Form 不响应 scrollPosition(id:)，纯 JS/TS 零原生改动下需通过 Form 的 .id() 回顶。
-  // 为避免用户未滚动时搜索首字仍销毁重建整棵 Form 与数百个 RNHostView：
-  // 1) iOS 18+ 通过 onScrollPhaseChange 感知是否离开顶部，已在顶部时跳过重建；
-  // 2) 确实已滚离顶部（含 initialScrollTargetId 自动定位）或 iOS < 18 时，待 useDeferredValue
-  //    过滤结果提交（!queryPending）后再递增 formResetEpoch，既保证 Form 真正回顶，又不阻塞按键输入。
+    if (!found && p.otherModels?.groups.length) {
+      before += 1;
+      for (const group of p.otherModels.groups) found ??= visit(group.key, group.rows);
+    }
+    return !navigated && p.visible && !searching && !p.queryPending && found && before >= 4 ? found : undefined;
+  }, [favoritesGroup, navigated, otherGroups, p.fallbackOption, p.modelGroups, p.otherModels?.groups, p.pluginEngines?.groups, p.queryPending, p.visible, searching]);
   const canObserveScrollPhase =
     typeof onScrollPhaseChange === "function" &&
     Platform.OS === "ios" &&
@@ -1765,17 +1751,20 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       nativeContent
       visible={p.visible}
       onClosed={p.onClosed}
-      onClose={p.onClose}
+      onClose={() => {
+        Keyboard.dismiss();
+        p.onClose();
+      }}
       onBack={page ? () => setPage(null) : p.onBack}
+      backDisabled={p.busy}
       backLabel={t("models.picker.backToModels")}
-      // 列表页不占一行标题：搜索框就是这一页的头。详情页与上一级带返回的入口照旧有标题。
       title={page === "harness" ? t("models.unified.harness") : rootActive && !p.onBack ? "" : p.title}
       testID={p.testID}
       nativeRoot={{
         active: rootActive,
         header: listHeader,
         content: listContent,
-        initialScrollTargetId,
+        initialScrollTargetId: formResetEpoch === 0 ? initialScrollTargetId : undefined,
         scrollResetKey: formResetEpoch > 0 ? `form-${formResetEpoch}` : undefined,
         scrollModifiers,
       }}
@@ -1797,12 +1786,14 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                     <MobileAgentMark agentKind={agent} color={colors.textSecondary} size={iconSize.lg} />
                   </RowLeading>
                 }
-                selected={config.agent === agent && !(options.hostRoutedHarnesses?.some((h) => h.selected))}
+                selected={displayedAgent === agent && !(options.hostRoutedHarnesses?.some((h) => h.selected))}
                 selectionIcon={symbol("check", true)}
                 disabled={p.busy}
                 onPress={() => {
                   const cap = options.row.entry.capabilities[agent];
                   if (!cap) return;
+                  setPendingAgent(agent);
+                  setPendingFast(false);
                   options.onChange({
                     ...config,
                     agent,
@@ -1852,7 +1843,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
               />
             </Section>
           ) : null}
-          {/* 参数这一区：上面写来源和上下文，下面写现在是推荐设置还是改过了。 */}
           <Section
             header={sectionNote(options.context)}
             footer={sectionNote(
@@ -1868,8 +1858,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
               modifiers={[
                 buttonStyle("plain"),
                 disabled(p.busy),
-                accessibilityLabel(`${t("models.unified.harness")}, ${mobileAgentLabel(config.agent)}`),
-                // 和下面两行系统控件等高，整行都能点。
+                accessibilityLabel(`${t("models.unified.harness")}, ${mobileAgentLabel(displayedAgent ?? config.agent)}`),
                 listRowInsets({ top: 0, bottom: 0, leading: 20, trailing: 20 }),
               ]}
             >
@@ -1877,10 +1866,10 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                 <Text modifiers={[font({ textStyle: "body" })]}>{t("models.unified.harness")}</Text>
                 <Spacer />
                 <InlineMark size={iconSize.md}>
-                  <MobileAgentMark agentKind={config.agent} color={colors.textSecondary} size={iconSize.md} />
+                  <MobileAgentMark agentKind={displayedAgent ?? config.agent} color={colors.textSecondary} size={iconSize.md} />
                 </InlineMark>
                 <Text modifiers={[font({ textStyle: "body" }), foregroundStyle(colors.textPrimary), lineLimit(1)]}>
-                  {mobileAgentLabel(config.agent)}
+                  {mobileAgentLabel(displayedAgent ?? config.agent)}
                 </Text>
                 <ChromeSymbol systemName="chevron.right" size={iconSize.xs} color={colors.textTertiary} />
               </HStack>
@@ -1909,14 +1898,12 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
               ?.supportsUltrafastMode ? (
               <Picker
                 label={t("models.options.speed.label")}
-                selection={quickSpeedOf(config.fast)}
-                onSelectionChange={(value: string) =>
-                  options.onChange({
-                    ...config,
-                    fast:
-                      value === "ultrafast" ? "ultrafast" : value === "fast",
-                  })
-                }
+                selection={quickSpeedOf(displayedFast)}
+                onSelectionChange={(value: string) => {
+                  const nextFast = value === "ultrafast" ? "ultrafast" : value === "fast";
+                  setPendingFast(nextFast);
+                  options.onChange({ ...config, fast: nextFast });
+                }}
                 modifiers={[pickerStyle("menu"), disabled(p.busy), tint(colors.textSecondary)]}
                 testID={`${p.testID}.speed`}
               >
@@ -1929,8 +1916,11 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             ) : options.fastCapable ? (
               <Toggle
                 label={t("models.options.fastMode")}
-                isOn={!!config.fast}
-                onIsOnChange={(fast) => options.onChange({ ...config, fast })}
+                isOn={!!displayedFast}
+                onIsOnChange={(fast) => {
+                  setPendingFast(fast);
+                  options.onChange({ ...config, fast });
+                }}
                 modifiers={[disabled(p.busy), tint(colors.inputCaret)]}
                 testID={`${p.testID}.fast`}
               />
@@ -2015,7 +2005,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
               </Picker>
             </Section>
           ) : (
-            // 没有可调的强度：这一页只剩收藏，来源那行字照样写在最上面。
             <Section>{hint(pluginOptions.context)}</Section>
           )}
           {pluginOptions.editingFavorite ? (

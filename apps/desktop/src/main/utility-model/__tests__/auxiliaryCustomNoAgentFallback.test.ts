@@ -8,29 +8,33 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../');
 
 describe('custom auxiliary chain does not hit the session agent', () => {
   it('Help only allows the session oneShot fallback for the automatic chain', () => {
-    const source = readFileSync(path.join(root, 'maker-ipc/help.ts'), 'utf8');
-    expect(source.match(/const auxiliaryChain = getEffectiveAuxiliaryModelChain\(\);/g)?.length).toBe(2);
-    expect(source.match(/auxiliaryChain\.source === 'auto'/g)?.length).toBe(2);
+    const source = readFileSync(path.join(root, 'maker-ipc/helpOperationsCore.ts'), 'utf8');
+    expect(source.match(/await askOnce\(/g)?.length).toBe(2);
+    expect(source).toContain('const chain = ports.readAuxiliaryChain();');
+    expect(source.match(/chain\.source === 'auto'/g)?.length).toBe(1);
     expect(source).not.toContain('isAuxiliaryModelCustomized');
-    expect(source.match(/maker\.oneShot/g)?.length).toBeGreaterThan(0);
-    expect(source).toContain('const ownerScopeKey = activeOwnerScopeKey();');
-    expect(source.match(/beforeDispatch: async \(\) => isHelpOwnerScopeCurrent\(ownerScopeKey, auxiliaryChainSnapshot\)/g)?.length).toBe(2);
-    expect(source.match(/beforeDispatch: beforeSessionAgentDispatch/g)?.length).toBe(2);
-    expect(source).toContain('isHelpSessionAgentDispatchAllowed');
+    expect(source).toContain('await ports.maker.oneShot(target.agentKind, prompt');
+    expect(source).toContain('const ownerScopeKey = ports.readOwnerScopeKey();');
+    expect(source).toContain('const auxiliaryChainSnapshot = ports.readAuxiliaryChain().snapshot;');
+    expect(source).toContain('&& ports.readOwnerScopeKey() === scopeKey');
+    expect(source).toContain('&& ports.readAuxiliaryChain().snapshot === chainSnapshot;');
+    expect(source).toContain('beforeDispatch: async () => isCurrent(),');
+    expect(source).toContain('beforeDispatch: beforeSessionAgentDispatch');
+    expect(source).toContain('await ports.isAgentOneShotRouteDisabled(target.agentKind');
   });
 
   it('pinned-card summaries skip agent oneShot when the auxiliary list is customized', () => {
-    const source = readFileSync(path.join(root, 'sessionTaskSummary.ts'), 'utf8');
-    expect(source).toContain('const auxiliaryChain = getEffectiveAuxiliaryModelChain();');
-    expect(source).toContain("auxiliaryChain.source !== 'auto' ||");
+    const source = readFileSync(path.join(root, 'sessionTaskSummaryCore.ts'), 'utf8');
+    expect(source).toContain('const chain = ports.readAuxiliaryChain();');
+    expect(source).toContain("chain.source !== 'auto' ||");
     expect(source).not.toContain('isAuxiliaryModelCustomized');
-    expect(source).toContain('await getMaker().oneShot');
-    expect(source).toContain('const ownerScopeKey = activeOwnerScopeKey();');
+    expect(source).toContain('await ports.oneShot(agentKind, prompt');
+    expect(source).toContain('const isCurrent = () => isScopeCurrent(scope, chain.snapshot);');
     expect(source).toContain('const beforeSessionAgentDispatch = async (route?: { model?: string }) =>');
     expect(source).toContain('beforeDispatch: beforeSessionAgentDispatch');
-    expect(source).toContain('isAgentOneShotRouteDisabled(agentKind, route?.model)');
-    const disabledCheck = source.indexOf('isAgentOneShotRouteDisabled(agentKind, route?.model)');
-    const ownerRecheck = source.indexOf('return isAuxiliaryOwnerScopeCurrent(ownerScopeKey, auxiliaryChainSnapshot);', disabledCheck);
+    expect(source).toContain('ports.isAgentOneShotRouteDisabled(agentKind, route?.model)');
+    const disabledCheck = source.indexOf('ports.isAgentOneShotRouteDisabled(agentKind, route?.model)');
+    const ownerRecheck = source.indexOf('return isCurrent();', disabledCheck);
     expect(ownerRecheck).toBeGreaterThan(disabledCheck);
   });
 
@@ -38,9 +42,6 @@ describe('custom auxiliary chain does not hit the session agent', () => {
     const source = readFileSync(path.join(root, 'voice-input/index.ts'), 'utf8');
     expect(source).toContain('const auxiliaryChainSnapshot = getEffectiveAuxiliaryModelChainSnapshot();');
     expect(source.match(/assertVoiceInputOwnerScopeCurrent\(ownerScopeKey, auxiliaryChainSnapshot\)/g)?.length).toBe(3);
-    // Cross-file dispatch boundary (server-channel-review): cancellation must not
-    // remove the managed refiner's owner fence. The handler lifecycle tests cover
-    // the delayed-flush behavior; this guard checks the final dispatch wiring.
     expect(source).toMatch(/beforeDispatch:\s*\(\)\s*=>\s*\{\s*if\s*\(admission\.cancelled\)\s*throw new Error\('voice input cancelled'\);\s*assertVoiceInputOwnerScopeCurrent\(ownerScopeKey\);\s*\}/);
   });
 

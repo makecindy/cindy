@@ -1,13 +1,3 @@
-/**
- * 本机模型运行时契约（Ollama 托管 + 其它本机连接预设）。
- *
- * 安全边界：renderer 只传 runtime / 操作枚举和已校验的模型名；
- * URL、路径、shell 一律由 Main 写死。
- *
- * 精选目录来自活动 Registry V4；缺少该字段时使用随包快照。
- * 筛选与运行操作留在客户端，服务端仅下发经过校验的数据。
- */
-
 import {
   BUNDLED_CATALOG,
   parseLocalModelCatalog,
@@ -26,7 +16,6 @@ import {
 export const MANAGED_OLLAMA_PROVIDER_ID = 'cindy-local-ollama';
 export const MANAGED_LMSTUDIO_PROVIDER_ID = 'cindy-local-lmstudio';
 
-/** These connections are owned by runtime onboarding, never generic forms/imports. */
 export function isManagedSidecarProviderId(id: string): boolean {
   return id === MANAGED_OLLAMA_PROVIDER_ID || id === MANAGED_LLAMACPP_PROVIDER_ID;
 }
@@ -55,7 +44,6 @@ const LOCAL_RUNTIME_BETA_IDS = new Set<string>([
   'vllm',
 ]);
 
-/** 本机运行时接入仍是 beta：向导、列表、详情共用这一份 id。 */
 export function isLocalRuntimeBetaProviderId(id: string): boolean {
   if (LOCAL_RUNTIME_BETA_IDS.has(id)) return true;
   return /^(llama-cpp|vllm)-\d+$/.test(id);
@@ -64,11 +52,9 @@ export function isLocalRuntimeBetaProviderId(id: string): boolean {
 export const MAC_OLLAMA_APP_PATH = '/Applications/Ollama.app';
 export const MAC_OPEN_BIN = '/usr/bin/open';
 
-/** 策展条目：官方 `name[:tag]`，或 Ollama 可 pull 的 `hf.co/owner/repo[:quant]`。 */
 export const OLLAMA_CURATED_LIBRARY_NAME_RE =
   /^(?:hf\.co\/[a-zA-Z0-9._-]{1,128}\/[a-zA-Z0-9._-]{1,128}|[a-zA-Z0-9._-]{1,128})(?::[a-zA-Z0-9._-]{1,128})?$/;
 const OLLAMA_NAME_SEGMENT = '[a-zA-Z0-9._-]{1,128}';
-/** 官方库名，或用户粘贴后归一化的 `hf.co/owner/repo[:quant]`。 */
 export const OLLAMA_MODEL_NAME_RE = new RegExp(
   `^(?:hf\\.co\\/${OLLAMA_NAME_SEGMENT}\\/${OLLAMA_NAME_SEGMENT}|${OLLAMA_NAME_SEGMENT}(?:\\/${OLLAMA_NAME_SEGMENT})?)(?::${OLLAMA_NAME_SEGMENT})?$`,
 );
@@ -125,7 +111,6 @@ export interface LocalRuntimeInstallProgress {
   bytesPerSecond?: number;
   done: boolean;
   error?: string;
-  /** Standard display progress for the shared DownloadMeter (Main attaches it while installing). */
   download?: DownloadProgress;
 }
 
@@ -144,10 +129,6 @@ export function downloadPhaseOfInstall(phase: LocalRuntimeInstallPhase): Downloa
   return INSTALL_DOWNLOAD_PHASE[phase];
 }
 
-/**
- * What the install meter shows. Steps after the archive (starting the app, final result) and
- * the Renderer's own optimistic states carry no `download`; they keep the last bytes shown.
- */
 export function installDownloadProgress(
   progress: LocalRuntimeInstallProgress,
   last: DownloadProgress | null = null,
@@ -191,7 +172,6 @@ export interface CuratedOllamaModel extends RecommendedLocalModel {
 
 export type OllamaPackaging = 'mxfp8' | 'nvfp4' | 'mlx' | 'q4';
 
-/** 从库名读出用户能看见的封装，MXFP8 / NVFP4 / MLX / 官方 Q4。 */
 export function detectOllamaPackaging(libraryName: string): OllamaPackaging | null {
   const lowered = libraryName.trim().toLowerCase();
   const tag = lowered.includes(':') ? lowered.slice(lowered.lastIndexOf(':') + 1) : lowered;
@@ -224,7 +204,6 @@ export interface LocalModelPullProgress {
   bytesPerSecond?: number;
   done: boolean;
   error?: string;
-  /** Standard display progress for the shared DownloadMeter; absent on stored paused pulls. */
   download?: DownloadProgress;
 }
 
@@ -244,11 +223,9 @@ export function downloadPhaseOfPull(phase: LocalModelPullPhase): DownloadProgres
   return PULL_DOWNLOAD_PHASE[phase];
 }
 
-/** What the pull meter shows, including snapshots stored before `download` existed. */
 export function pullDownloadProgress(progress: LocalModelPullProgress): DownloadProgress {
   const phase = downloadPhaseOfPull(progress.phase);
   if (progress.download) {
-    // A settled pull (paused, failed, cancelled, done) outranks the last live meter frame.
     return isDownloadProgressActive(phase)
       ? progress.download
       : {
@@ -289,7 +266,6 @@ function pullErrorText(value: unknown): string {
   return '';
 }
 
-/** Hugging Face 上的 MLX 仓库 Ollama 拉不下来；官方库里的 `:mlx` 量化除外。 */
 export function isHfMlxPullName(name: string): boolean {
   if (!name.startsWith('hf.co/')) return false;
   const repo = name.slice(name.lastIndexOf('/') + 1).split(':')[0] ?? '';
@@ -301,7 +277,6 @@ export function classifyOllamaPullError(value: unknown, pullName?: string): Olla
     return value as OllamaPullErrorKind;
   }
   const text = pullErrorText(value).toLowerCase();
-  // DNS failures do not establish that a model is missing or access is denied.
   if (text.includes('no such host') || /\benotfound\b/.test(text)) return 'generic';
   if (pullName && isHfMlxPullName(pullName)) return 'not-gguf';
   if (text.includes('not gguf') || text.includes('not compatible with llama.cpp')) {
@@ -357,7 +332,6 @@ function recommendedFromTag(
 ): RecommendedLocalModel {
   return { id, name, ...spec, appleSiliconOnly: spec.appleSiliconOnly === true };
 }
-// Runtime support is client-owned and survives withdrawal from the catalog.
 export const QWEN38_CURATED_TAGS = new Set(['qwen3.8:27b', 'qwen3.8:27b-mlx', 'qwen3.8:27b-mxfp8']);
 
 export function isOllamaModelName(value: unknown): value is string {
@@ -370,10 +344,6 @@ export function isCuratedOllamaLibraryName(value: unknown): value is string {
 
 const HF_REPO_SEGMENT = /^[A-Za-z0-9._-]+$/;
 
-/**
- * 把用户粘贴的 Hugging Face 网址或 `hf.co/...` 收成 Ollama 可 pull 的库名。
- * 策展推荐仍只用官方 tag；这条路只服务手动下载。
- */
 export function normalizeOllamaPullName(value: string): string | null {
   const trimmed = value.trim();
   if (!trimmed) return null;
@@ -419,9 +389,6 @@ export function normalizeOllamaPullName(value: string): string | null {
   return isOllamaModelName(name) ? name : null;
 }
 
-/**
- * Ollama 无 tag 时默认 `:latest`。比较 `/api/tags`、进行中 pull 和暂停记录时只走这里。
- */
 export function canonicalOllamaModelRef(name: string): string {
   const trimmed = name.trim();
   if (!trimmed) return trimmed;
@@ -511,7 +478,6 @@ export function curatedOllamaDisplayName(name: string, remote?: unknown): string
   return findCuratedOllamaModel(name, remote)?.name;
 }
 
-/** Ordered variants express packaging preference; hardware fit is always checked locally. */
 export function resolveCuratedOllamaCatalog(
   input: LocalModelRecommendInput,
   remote?: unknown,
@@ -549,7 +515,6 @@ export interface HostModelRecommendation {
   memoryGb: number;
 }
 
-/** 只从有证据的推荐名单中按内存选择；候选目录不能自动补位。 */
 export function recommendForHost(
   input: LocalModelRecommendInput,
   remote?: unknown,
@@ -580,7 +545,6 @@ export function recommendForHost(
   return { primary, secondary, reason, appleSilicon, memoryGb };
 }
 
-/** 推荐区只展示有依据且内存适配的选择，允许为空。 */
 export function pickFeaturedOllamaModels(
   input: LocalModelRecommendInput,
   remote?: unknown,

@@ -3,6 +3,10 @@ import type { DeviceLinkConnectionState } from '@/device-link/DeviceLinkContext'
 
 export type AvatarConnection = 'connecting' | 'waiting' | 'connected' | 'offline';
 
+function isHardOfflineIssue(issue: DeviceLinkConnectionIssueKind | undefined): boolean {
+  return Boolean(issue && issue !== 'unstable' && issue !== 'replaced');
+}
+
 export function resolveHomeAvatarConnection(
   networkUnavailable: boolean,
   status: DeviceLinkStatus,
@@ -21,6 +25,19 @@ export function resolveHomeAvatarConnection(
   });
   if (connected) return 'connected';
   if (status === 'online') return 'waiting';
-  if (status === 'stopped' || (issue && issue !== 'unstable' && issue !== 'replaced')) return 'offline';
+  if (status === 'stopped' || isHardOfflineIssue(issue)) return 'offline';
   return 'connecting';
+}
+
+export function resolveHomeAvatarNoticeState(
+  connection: AvatarConnection,
+  networkUnavailable: boolean,
+  issue: DeviceLinkConnectionIssueKind | undefined,
+  backgrounded: boolean,
+): { active: boolean; immediate: boolean } {
+  const immediate = connection === 'offline' && (networkUnavailable || isHardOfflineIssue(issue));
+  return {
+    active: connection !== 'connected' && (!backgrounded || immediate),
+    immediate,
+  };
 }

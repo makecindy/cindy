@@ -56,7 +56,6 @@ export function BotDirectMessageView() {
       }
     };
     void load();
-    // A thread is read-only history; only a computer still on the older version can extend it.
     const unsubscribe = deviceId
       ? window.electronAPI.deviceLink.onRemotePush((push, stamp) => {
           if (push.deviceId !== deviceId || push.channel !== 'maker:bot-direct-message:changed'
@@ -79,8 +78,6 @@ export function BotDirectMessageView() {
   const thread = state.kind === 'ready' ? state.thread : null;
   const profileFor = useCallback(
     (id: string, fallbackName: string) => {
-      // Keep the callback stable when a remote thread registers its header.
-      // A fresh empty profiles array here would feed each slot update back into render.
       const profile = deviceId ? undefined : allProfiles.find((item) => item.id === id);
       return {
         name: profile?.name || fallbackName || id,
@@ -177,7 +174,6 @@ export function BotDirectMessageView() {
                         : 'border-[var(--border-default)] bg-[var(--surface-chip)]'
                     }`}
                   >
-                    {/* Teammate-authored text: rendered like chat, never with privileged links. */}
                     <MarkdownRenderer workingDir="" content={forwardedRequestDisplayText(message.content)} allowPrivilegedLinks={false} />
                   </div>
                 </div>

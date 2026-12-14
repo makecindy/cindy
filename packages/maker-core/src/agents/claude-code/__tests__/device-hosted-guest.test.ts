@@ -1,9 +1,3 @@
-/**
- * 设备托管会话属于另一个账号(供应商分享的受邀者)时，Claude Code 不执行任何 hooks、
- * 不加载会话目录之外的 CLAUDE.md，也不带本机安装的托管技能、插件清单与通讯录说明；
- * 只能用分享的供应商：请求带路由令牌、可选模型只列该供应商的、不套用本机的子代理模型设置。
- * 同账号托管会话不变。
- */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -96,7 +90,6 @@ interface CapturedOptions {
   hooks?: { PreToolUse?: Array<{ hooks: CapturedHook[] }> };
 }
 
-/** 依次跑 PreToolUse 回调，返回第一个拒绝原因；都放行时返回 null。 */
 async function preToolUseDenial(options: CapturedOptions, toolName: string, toolInput: unknown): Promise<string | null> {
   const input = {
     hook_event_name: 'PreToolUse',
@@ -240,11 +233,9 @@ describe('Claude Code device-hosted guest sessions', () => {
     const parentClaudeMd = path.join(path.dirname(sessionRoot), 'CLAUDE.md').split(path.sep).join('/');
     expect(options.settings?.claudeMdExcludes).toContain(parentClaudeMd);
     expect(options.plugins).toBeUndefined();
-    // 不带本机的插件清单(system prompt 改动已经维护者确认)。
     expect(options.systemPrompt?.append).not.toContain(GHOST_ROSTER);
   });
 
-  // 插件工具经隧道回到任务所在电脑：花名册用那台带来的快照，本机的仍不进来；那台没提供插件工具就不注入。
   it('injects the task computer roster instead of this computer roster when its plugin tools are tunnelled', async () => {
     const ownerRoster = 'TASK COMPUTER GHOST ROSTER';
     for (const guest of [true, false]) {
@@ -254,19 +245,16 @@ describe('Claude Code device-hosted guest sessions', () => {
     }
     const { options } = await startHostedSession(true, { ghostRosterSnapshot: ownerRoster, mcpServers: [] });
     expect(options.systemPrompt?.append).not.toContain(ownerRoster);
-    // 任务所在电脑没有可召回的插件(空快照)：同账号也不能退回本机的花名册。
     const empty = await startHostedSession(false, { ghostRosterSnapshot: '', mcpServers: ['cindy'] });
     expect(empty.options.systemPrompt?.append).not.toContain(GHOST_ROSTER);
   });
 
-  // 内置与插件带的 Skill 以任务所在电脑为准(工具与脚本都在那台)：挂它带来的插件目录，本机的不加载；受邀者也一样。
   it('mounts the task computer managed skills instead of this computer ones', async () => {
     for (const guest of [true, false]) {
       const shadow = await makeTempDir();
       const root = path.join(shadow, '.cindy', 'managed-skills', 'cindy');
       const { options } = await startHostedSession(guest, { controllerManagedSkills: { claudePluginRoots: [root] } });
       expect(options.plugins).toEqual([{ type: 'local', path: root }]);
-      // 插件目录属于影子目录，随任务清理；这里提前删掉，好让公共收尾只核对本机临时挂载的插件。
       await fs.rm(path.join(shadow, '.cindy'), { recursive: true, force: true });
     }
   });
@@ -275,8 +263,6 @@ describe('Claude Code device-hosted guest sessions', () => {
     const { options } = await startHostedSession(true);
     const header = `${DEVICE_HOSTED_GUEST_ROUTE_HEADER}: guest-route-token`;
     expect(options.env?.ANTHROPIC_CUSTOM_HEADERS?.split('\n')).toContain(header);
-    // 令牌只走子进程环境。设置对象会被整份序列化落盘，里面不能有明文令牌；
-    // 项目设置改不掉它，靠的是 host-managed 会话从 settings env 里剥掉这个头。
     expect(JSON.stringify(options.settings ?? {})).not.toContain('guest-route-token');
     expect(options.settings?.env).toBeUndefined();
     expect(options.settings?.availableModels).toEqual(['shared/model-a', 'shared/model-b']);
@@ -286,7 +272,6 @@ describe('Claude Code device-hosted guest sessions', () => {
 
   it('exposes only the allowlisted built-in tools and turns off account and shell features', async () => {
     const { options } = await startHostedSession(true);
-    // 白名单是显式数组：不是 preset，也不是缺省(缺省 = Claude Code 全部自带工具)。
     expect(options.tools).toEqual([...DEVICE_HOSTED_GUEST_CLAUDE_TOOLS]);
     expect(options.tools).not.toContain('WebFetch');
     expect(options.disallowedTools).toContain('Bash');
@@ -332,8 +317,6 @@ describe('Claude Code device-hosted guest sessions', () => {
     expect(options.env?.CINDY_INPUT_HANDOFF_ROUTE).toBe('route-hosted-session');
   });
 
-  // 2026-11-04: on a slow relay, Claude Code's default 30s MCP connect limit dropped all
-  // 91 tunnelled tools at the start of a turn. Local tasks keep Claude Code's default.
   it('waits for tunnelled tools on a slow link, only for tasks hosted for another computer', async () => {
     for (const guest of [true, false]) {
       expect((await startHostedSession(guest)).options.env?.MCP_TIMEOUT).toBe(String(DEVICE_HOSTED_MCP_TIMEOUT_MS));

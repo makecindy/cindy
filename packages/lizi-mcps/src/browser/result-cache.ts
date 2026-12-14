@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 
-/** Session-only originals: bounded memory, no disk, no background jobs or model calls. */
 export class BrowserResultCache {
   private readonly originals = new Map<
     string,
@@ -38,8 +37,6 @@ export class BrowserResultCache {
     previewSmallSnapshots = true,
   ): Record<string, unknown> {
     const json = JSON.stringify(value);
-    // Oversize results keep the existing explicit truncation fallback. Never
-    // advertise an original that could not be retained within the memory budget.
     if (json.length > 2_000_000) return value;
     const data = value.data as Record<string, unknown> | undefined;
     const snapshot = data?.snapshot;
@@ -85,7 +82,6 @@ export class BrowserResultCache {
         chars: text.length,
       };
     let end = Math.min(text.length, offset + maxChars);
-    // 不把 UTF-16 代理对切到两页：退回到代理对之前；页内只剩高位代理时整对带上，保证分页前进。
     if (end < text.length && isHighSurrogate(text.charCodeAt(end - 1)) && isLowSurrogate(text.charCodeAt(end)))
       end += end - 1 > offset ? -1 : 1;
     return {
@@ -115,7 +111,6 @@ function isLowSurrogate(code: number): boolean {
   return code >= 0xdc00 && code <= 0xdfff;
 }
 
-/** Deterministic structural samples; counts make omissions explicit. */
 function sample(value: unknown, depth: number, budget: { remaining: number }): unknown {
   if (budget.remaining <= 0) return '[omitted]';
   budget.remaining -= 80;
@@ -145,7 +140,6 @@ function sample(value: unknown, depth: number, budget: { remaining: number }): u
   return value;
 }
 
-/** Advisory only: legitimate duplicate titles / empty fields must not become failures. */
 export function lintBrowserOutput(value: unknown): string[] {
   const object =
     value && typeof value === 'object' ? (value as Record<string, unknown>) : undefined;

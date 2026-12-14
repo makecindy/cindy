@@ -17,7 +17,6 @@ async function main() {
         .map((line) => JSON.parse(line));
   if (!Array.isArray(parsed)) throw new Error('Expected an array of exported SLS rows or JSONL');
   const result = restorePerformanceFiles(parsed, reportId, attemptId);
-  // Verify everything before writing, and never overwrite an existing folder/file.
   const destination = path.resolve(output);
   await mkdir(destination, { mode: 0o700 });
   for (const [name, bytes] of result.files)

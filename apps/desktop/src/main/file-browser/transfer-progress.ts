@@ -4,7 +4,6 @@ export function fileTransferRequestId(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 && value.length <= 64 ? value : undefined;
 }
 
-/** All file entry points share correlation and throttling. Phase/reset/final events never wait. */
 export function createFileTransferProgressReporter(
   identity: { workdir: string; relPath: string; requestId?: unknown },
   publish: (event: {

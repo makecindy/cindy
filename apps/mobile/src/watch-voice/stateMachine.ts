@@ -85,11 +85,8 @@ export type WatchVoiceInputEvent =
   | { type: 'timer_fired'; id: WatchVoiceTimerId };
 
 export type WatchVoiceMachineConfig = {
-  /** Grace window before a mid-call iPhone Bluetooth/reachability drop pauses the call. */
   phoneReconnectGraceMs?: number;
-  /** Safety timeout to pause & release mic if muted while wrist stays lowered. */
   wristMutedIdlePauseMs?: number;
-  /** Maximum duration to wait for watchOS audio interruption resume (e.g. phone call / Siri). */
   audioInterruptionGraceMs?: number;
   preferredCodec?: WatchAudioCodec;
 };
@@ -147,16 +144,6 @@ export function createInitialWatchVoiceState(
   };
 }
 
-/**
- * Pure, deterministic state machine for Apple Watch realtime bidirectional voice calls.
- *
- * Designed around real watchOS constraints:
- * - V1 runs through paired iPhone WatchConnectivity -> MobileVoiceCallHost -> Device-Link/Agent-Net -> Desktop.
- * - Explicitly distinguishes iPhone nearby vs unreachable vs away (never fabricates standalone direct voice).
- * - Preserves live calls across wrist lowering while shedding high-frequency UI/level work.
- * - Immediately stops local Watch audio on barge-in (sub-round-trip latency) and fences stale downlink frames
- *   via monotonic `playbackGeneration`.
- */
 export class WatchVoiceSessionMachine {
   private state: WatchVoiceSessionState;
   private readonly phoneReconnectGraceMs: number;
@@ -192,10 +179,6 @@ export class WatchVoiceSessionMachine {
     return this.captureRunning;
   }
 
-  /**
-   * Returns true if an incoming downlink binary audio frame belongs to the active
-   * Watch audio playback generation and should be fed to the Watch jitter buffer.
-   */
   shouldAcceptDownlinkFrame(generation: number): boolean {
     if (this.state.audioMode !== 'watch_audio') return false;
     if (!isWatchCallLivePhase(this.state.phase)) return false;
@@ -203,7 +186,6 @@ export class WatchVoiceSessionMachine {
     return generation === this.state.playbackGeneration;
   }
 
-  /** Returns true when Watch mic frames should be uploaded to iPhone. */
   shouldStreamUplink(): boolean {
     return (
       this.captureRunning &&
@@ -360,13 +342,11 @@ export class WatchVoiceSessionMachine {
       return;
     }
 
-    // Lost iPhone reachability
     if (isWatchCallLivePhase(this.state.phase)) {
       if (proximity === 'not_paired' || proximity === 'app_not_installed') {
         this.failCall('phone_not_paired', effects);
         return;
       }
-      // Mid-call Bluetooth/reachability drop: enter bounded grace window rather than dropping instantly.
       if (this.state.phase !== 'reconnecting') {
         this.phaseBeforePhoneDrop =
           this.state.phase === 'speaking' || this.state.phase === 'preparing'
@@ -395,7 +375,6 @@ export class WatchVoiceSessionMachine {
       return;
     }
 
-    // Idle / paused / error state when iPhone moves away
     if (proximity === 'away_standalone') {
       this.patch({ unavailableReason: 'phoneAway' });
     } else if (proximity === 'not_paired' || proximity === 'app_not_installed') {
@@ -413,7 +392,6 @@ export class WatchVoiceSessionMachine {
       ...(lowPowerUi ? { level: 0 } : {}),
     });
 
-    // Notify iPhone so iPhone can suppress high-frequency level pushes while wrist is down.
     if (this.state.phoneProximity === 'nearby_reachable') {
       effects.push({
         type: 'send_command',
@@ -425,8 +403,6 @@ export class WatchVoiceSessionMachine {
       });
     }
 
-    // Active calls STAY ALIVE across wrist lowering (critical for hands-free talking while walking);
-    // only a prolonged muted + wrist-lowered window arms the safety pause timer.
     this.syncWristMutedTimer(effects);
   }
 
@@ -574,7 +550,6 @@ export class WatchVoiceSessionMachine {
         }
       : undefined;
 
-    // Immediately silence Watch playback without waiting for iPhone/Desktop RTT.
     effects.push({ type: 'stop_playback' });
     effects.push({ type: 'play_haptic', kind: 'barge_in' });
     if (this.state.phoneProximity === 'nearby_reachable') {

@@ -81,7 +81,6 @@ fun main(args: Array<String>) {
   CindyOtaJournal.rolledBackToEmbedded()
   check(selected(embedded, nextBeta) === embedded)
 
-  // Expo reuses the DB download identity when an identical ID moves channels.
   val promoted = update(8, "beta")
   val promoteToken = CindyOtaJournal.begin("release")
   CindyOtaJournal.downloaded(promoted, config("release"))
@@ -102,8 +101,6 @@ fun main(args: Array<String>) {
   check(selected(embedded, newerBinary, promoted) === newerBinary)
   check(!CindyOtaJournal.pinned(promoted.id))
   CindyOtaJournal.confirmed(newerBinary)
-  // A deliberately requested older channel after installation is not pruned on
-  // every boot; only an actual change to the binary identity triggers pruning.
   val explicitOlder = update(6, "release")
   CindyOtaJournal.finish(fetch(explicitOlder, "release"))
   reboot()

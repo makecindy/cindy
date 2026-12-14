@@ -13,9 +13,6 @@ function payload(result: unknown): Record<string, unknown> {
   return JSON.parse(first.text) as Record<string, unknown>;
 }
 
-// Unit, provider-groups.md §10 / agent-user-parity: group and provider switches
-// were read-only for Agents and plugins. One fake host callback is enough to
-// check registration, the settings-page value ranges and the request shape.
 describe('provider settings tools', () => {
   it('registers both tools in settings and forwards exact group and policy changes', async () => {
     const call = vi.fn(async () => ({ scope: 'local' }));
@@ -95,9 +92,6 @@ describe('provider settings tools', () => {
     expect(isProviderSettingsWrite({ change: { action: 'set', setting: 'allowFast', value: true } })).toBe(true);
   });
 
-  // Unit, subscription-account-pools: Settings can drag accounts within one provider,
-  // configure_model_provider could not. The host checks the full list; the schema only
-  // admits a duplicate-free order of at least two accounts.
   it('accepts a subscription account reorder with distinct account ids only', () => {
     const reorder = (accountIds: string[]) => appProviderChange.safeParse({ action: 'subscriptionAccounts', providerId: 'anthropic',
       command: { action: 'reorder', accountIds } }).success;

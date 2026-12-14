@@ -14,7 +14,6 @@ const deployment: SelfHostedRelayDeploymentView = {
   sshHostId: 'demo-server', address: '203.0.113.10', baseUrl: 'https://203.0.113.10', name: 'Test',
   relayVersion: '0.3.1', deployedAt: '2026-10-29T00:00:00Z', active: false, upgradeAvailable: false,
 };
-/** multi:第二台服务器上的中转。 */
 const backup: SelfHostedRelayDeploymentView = {
   relayId: '22222222-2222-4222-8222-222222222222',
   sshHostId: 'backup-server', address: '198.51.100.20', baseUrl: 'https://198.51.100.20', name: 'Backup',
@@ -23,37 +22,25 @@ const backup: SelfHostedRelayDeploymentView = {
 
 const serverRelay = (record: SelfHostedRelayDeploymentView) => ({ name: record.name, baseUrl: record.baseUrl, role: 'owner' as const, origin: 'server' as const });
 
-/** account:同账号另一台电脑正在用的服务器中转。 */
 const accountRelay = {
   ownerDeviceId: 'macbook-pro', ownerDeviceName: 'Lizi MacBook Pro', relayId: '44444444-4444-4444-8444-444444444444',
   name: 'Home relay', baseUrl: 'https://198.51.100.40', kind: 'server' as const,
 };
 
-/** pending:手机用分享链接申请加入,等用户处理。 */
 const pendingRequest = {
   requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', deviceName: 'Pixel 9', platform: 'android',
   verifyCode: '5461', replacesExisting: false, verified: true,
 };
 
-/** tenant:另一个账号用分享链接申请使用这个中转。 */
 const tenantRequest = {
   requestId: 'tenant:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', deviceName: 'Bob MacBook Air', platform: null,
   verifyCode: '0712', replacesExisting: false, verified: true, accountName: 'Bob',
 };
-/** shared:别人分享给这个账号、这台电脑在上面建了本账号的网络。 */
 const sharedRelay = {
   name: 'Lizi relay', baseUrl: 'https://198.51.100.50', role: 'owner' as const, origin: 'join' as const,
   relayId: '55555555-5555-4555-8555-555555555555', shared: { ownerName: 'Lizi' },
 };
 
-/**
- * default:官方在用、服务器中转已部署未使用;server:正在用服务器中转;host:这台电脑当中转在用;
- * multi:两台服务器,正在用第一台;retry-*:一次失败的部署;deploy-steady:从头部署一台;
- * share:正在用服务器中转,打开分享窗口;pending:收到一条加入申请,自动弹出审批;
- * account:官方在用,同账号另一台电脑的中转出现在列表里,切换后自动加入;
- * tenant:另一个账号申请使用,已分享给一个账号;shared:用着别人分享的中转;
- * share-own:中转还不能分享给其他账号时的分享窗口。
- */
 function initialState(name: string): SelfHostedRelayState {
   const server = ['server', 'multi', 'share', 'pending', 'tenant', 'share-own'].includes(name);
   const shared = name === 'shared';
@@ -107,7 +94,6 @@ function Page() {
   return (
     <div className="mx-auto max-w-3xl p-4">
       <RelayServicePanel controller={controller} />
-      {/* 审批弹窗在主界面上全局挂载;这里一并挂上,「处理」才能打开它。 */}
       <RelayShareGlobalHost />
     </div>
   );
@@ -122,7 +108,6 @@ void mountPage({
       state = next;
       for (const listener of listeners) listener(state);
     };
-    // 部署完成只保存记录,不切换线路(与 main 一致)。
     const finishDeploy = () => {
       const job = state.deployJob!;
       const record = { ...deployment, ...job.target!, relayId: job.relayId!, relayVersion: '0.3.1', active: false };
@@ -132,7 +117,6 @@ void mountPage({
         deployJob: { ...job, step: 'finish', status: 'done', finishedAt: Date.now() },
       });
     };
-    // deploy-steady:场景逐步推进部署任务,轮询与推送读到的是同一份状态。
     Object.assign(window, {
       __relayDeployAdvance: (step: RelayDeployStep, message?: RelayDeployProgressMessage) => {
         const job = state.deployJob!;
@@ -146,7 +130,6 @@ void mountPage({
         command: async (command: SelfHostedRelayCommand) => {
           if (command.type === 'state' || command.type === 'refresh-account-relays') return { state };
           if (ctx.case === 'account' && command.type === 'join-account-relay') {
-            // 先写申请、等那台电脑回写链接,再经中转加入;这里直接走完。
             state = { ...state, join: { status: 'connecting', accountRelayId: command.relayId } };
             setTimeout(() => publish({
               ...state, mode: 'self-hosted',
@@ -170,7 +153,6 @@ void mountPage({
             return { state };
           }
           if (ctx.case === 'deploy-steady' && command.type === 'check-server') {
-            // 检查要花一点时间:场景据此确认「检查中」和「可以部署」占同样的高度。
             await new Promise((resolve) => setTimeout(resolve, 400));
             return { state, check: { sshHostId: command.sshHostId, ok: true, system: 'Debian GNU/Linux 13 (trixie) · x86_64', plan: 'nginx', existing: 'none' } };
           }
@@ -188,7 +170,6 @@ void mountPage({
             return { state };
           }
           if (ctx.case === 'share' && command.type === 'create-join-link') {
-            // 打开时沿用、「重新生成」另要一条,都换一个可辨认的加入码。
             const code = command.fresh ? 'second' : 'first';
             state = {
               ...state,

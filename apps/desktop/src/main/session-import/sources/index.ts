@@ -1,5 +1,3 @@
-/** 来源适配器注册表：顺序即界面「全部来源」菜单与空状态里的顺序。 */
-
 import type { ImportSourceId, SourceAdapter } from '../types.js';
 import { ampAdapter } from './amp.js';
 import { antigravityAdapter } from './antigravity.js';

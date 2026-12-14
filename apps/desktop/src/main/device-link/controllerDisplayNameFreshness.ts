@@ -89,15 +89,6 @@ function classifyControllerDisplayName(
   return normalized ? { kind: 'valid', name: normalized } : { kind: 'placeholder' };
 }
 
-/**
- * presence.deviceName 可能是数据库展示名，也可能是旧 relay 直接转发的主机名：
- * - 现代 presence 携带 selfName 字段（值可为 null），说明 deviceName 是 relay
- *   已解析的当前展示名；
- *   即使两者恰好相同，也可能是用户刚把数据库名改成了自报名，必须权威更新；
- * - 旧 presence 缺少 selfName 时无法区分展示名与主机名，只在无目录/缓存时临时回退；
- * - 空名是显式清除，必须推进新鲜度以挡住在途旧目录响应；
- * - unknown/no 等占位值不改状态，也不阻断目录补齐。
- */
 export function applyControllerDisplayNamePresence(options: {
   deviceId: string;
   name: unknown;
@@ -129,10 +120,6 @@ export function applyControllerDisplayNamePresence(options: {
   }
 }
 
-/**
- * 应用设备目录快照时，跳过请求发起后收到过 presence 的设备。presence 比在途 REST
- * 快照新，旧目录值既不能覆盖当前提示，也不能重新写回 last-known 缓存。
- */
 export function applyControllerDisplayNameDirectorySnapshot(options: {
   devices: readonly ControllerDisplayNameDirectoryDevice[];
   cachedNames: Readonly<Record<string, string>>;

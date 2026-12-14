@@ -1,7 +1,3 @@
-/**
- * 原分享被删除或已退出(provider-groups.md §3)：已收到的分享名单完整可信时，组里指向已不在的分享的电脑移出组；
- * 名单说不准时什么都不动，分享只是暂停(仍在名单里)时保留。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ProviderGroupConfig, ProviderGroupMember } from '../../../shared/providerGroup';
@@ -48,7 +44,6 @@ describe('removing computers whose share is gone', () => {
     expect(env.groups().anthropic.members.map((m) => m.key)).toEqual([LOCAL.key, MINI.key, FROM_D.key]);
     expect(env.deps.pruneBindings).toHaveBeenCalledWith('anthropic', new Set([LOCAL.key, MINI.key, FROM_D.key]));
     expect(env.deps.changed).toHaveBeenCalledWith('anthropic');
-    // 没有变化的组不写。
     expect(env.writeGroup).toHaveBeenCalledTimes(1);
   });
 
@@ -97,7 +92,6 @@ describe('removing computers whose share is gone', () => {
   });
 });
 
-// 旧组里分享来的电脑补记分享者那台电脑，同一台的几个分享才能按一台电脑展示与计数(provider-groups.md §10)。
 describe('recording the computer of shared-in members', () => {
   function setupHosts(hosts: ReadonlyMap<string, string>) {
     let groups: Record<string, ProviderGroupConfig> = {
@@ -133,7 +127,6 @@ describe('recording the computer of shared-in members', () => {
     expect(env.groups().anthropic.members.map((m) => m.hostDeviceId)).toEqual([undefined, undefined, 'host-a', 'host-d']);
     expect(env.updateGroup).toHaveBeenCalledTimes(1);
     expect(env.deps.changed).toHaveBeenCalledWith('anthropic');
-    // 再跑一次没有变化，不再写。
     expect(await recordShareHosts(env.deps)).toEqual([]);
     expect(env.updateGroup).toHaveBeenCalledTimes(1);
   });

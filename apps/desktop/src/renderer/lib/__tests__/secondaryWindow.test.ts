@@ -17,9 +17,6 @@ afterEach(() => {
   window.history.replaceState(null, '', '/');
 });
 
-// Production entry: apply a real window assignment, then lose module memory as
-// a renderer reload would. BootGate's IPC mocks cannot catch a stale spare URL.
-// One assigned remote task with a message anchor exercises recovery (tier: unit).
 it('restores an assigned window from its boot URL after losing renderer memory', () => {
   const historyState = { idx: 0, key: 'boot' };
   window.history.replaceState(historyState, '', '/?secondaryWindow=1&spare=1#/cc-agent/boot');

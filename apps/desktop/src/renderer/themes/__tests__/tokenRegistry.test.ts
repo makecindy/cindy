@@ -6,23 +6,12 @@ import { describe, expect, it } from 'vitest';
 import { defaultDark } from '../builtin/default-dark';
 import { defaultLight } from '../builtin/default-light';
 import { colorRegistry } from '../color-registry';
-// import '../colors' 触发整表 registerColor 注册(含历史幽灵补注册的 panel-bg / board)。
 import '../colors';
 import { exportThemeColors } from '../theme-service';
 
-/**
- * D1 地基修复:历史"幽灵 token"补注册回归守卫。
- *
- * 幽灵 token = 被宿主组件 `var(--xxx)` 裸引用(无 fallback)但 colors.ts 从未
- * 注册,:root 读不到值 → 背景/边框等声明失效的 token。补注册后这条清单必须
- * 全部已注册;新增裸引用时要么注册对应 token、要么给消费点补 fallback,
- * 不允许再制造新的幽灵。清单随修复增补,删条目 = 该幽灵已注册。
- */
 const FORMER_GHOST_TOKENS = [
   'panel-bg',
   'board',
-  // 伙伴(Bot)界面的状态语义四件套。补注册前它们被 Bot 各面裸引用却读不到值,
-  // 错误文字继承成正文色、成功勾和状态点直接没颜色。
   'text-danger',
   'danger-bg-soft',
   'status-info',
@@ -60,7 +49,6 @@ describe('主题注册表 · 历史幽灵 token 补注册(D1 地基修复)', () 
   });
 
   it('status-success 双模式取不同值 — Light 压深到正文可读档,不照搬状态点绿', () => {
-    // 它同时被当正文色用,Light 直接用状态点 #2AAE5B 只有 2.56:1。
     expect(colorRegistry.resolveDefault('status-success', 'light')).toBe('#177C3C');
     expect(colorRegistry.resolveDefault('status-success', 'dark')).toBe('#2AAE5B');
   });
@@ -97,9 +85,6 @@ describe('主题注册表 · Plan 操作卡文字语义', () => {
   );
 });
 
-// 2026-07-23 ask 卡整改防回潮:浅灰 chip/badge 上的文字必须接主文字槽位。
-// 换肤层把 --text-primary-on-dark 定义为「深底/红底前景白」双模式恒白,
-// chip 文字一旦回接该槽位,light 下即白字压浅底隐形(当日用户实测事故)。
 describe('主题注册表 · Ask/Plan badge 文字语义', () => {
   it.each(['ask-badge-text', 'plan-bubble-badge-text'])(
     '"%s" 使用主文字而非 on-dark 前景(防 light 白字压浅底回潮)',
@@ -110,7 +95,6 @@ describe('主题注册表 · Ask/Plan badge 文字语义', () => {
   );
 });
 
-/** B 版已移除；已发布的 Token 仍是用户主题兼容合同，不能随组件删除或改值。 */
 describe('主题注册表 · 引擎徽标标识色', () => {
   const ENGINE_BADGE_TOKENS = {
     'engine-badge-cc': '#d97757',

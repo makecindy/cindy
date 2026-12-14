@@ -9,7 +9,6 @@ import {
 } from '../auxiliaryModelChain.js';
 
 describe('AUTO_AUXILIARY_MODEL_CHAIN', () => {
-  // Unit: actual settings parser; remote pins must never become a local same-name source.
   it('round-trips remote/share identity through settings while preserving old local pins', () => {
     const route = { providerId: 'subscription:one', agentKind: 'codex' as const, model: 'model:variant', agentDeviceId: 'share:account:source' };
     const remote = encodeCatalogModelPin(route);

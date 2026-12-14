@@ -60,7 +60,6 @@ export default {
         [...panel.querySelectorAll('[role="radiogroup"]')].find(el => el.getAttribute('aria-label') === label)?.scrollIntoView({ block: 'start' });
       });
       await ui.capture(ui.case);
-      // The fields below the connection: project + events, or the issue's conditions.
       await page.getByText(await ui.t(ui.case === 'gitlab-plugin-issue'
         ? 'scheduler.editor.webhook.gitlabItem.issuePluginHint' : 'scheduler.editor.webhook.gitlabPlugin.eventsHint'), { exact: true })
         .evaluate(el => el.scrollIntoView({ block: 'end' }));
@@ -98,7 +97,6 @@ export default {
       return;
     }
     if (ui.case === 'single-pr') {
-      // 2026-11-24: a single PR is chosen as an event source, not a separate trigger mode.
       await page.getByRole('radio', { name: await ui.t('scheduler.editor.trigger.event'), exact: true }).click();
       await page.getByRole('radio', { name: await ui.t('scheduler.editor.webhook.scope.item'), exact: true }).check();
       await page.getByRole('textbox', { name: await ui.t('scheduler.editor.webhook.item.label') }).fill('https://github.com/example/project/pull/42');
@@ -110,11 +108,19 @@ export default {
         group?.scrollIntoView({ block: 'start' });
       });
       await ui.capture('pull-request-trigger');
+      await page.getByRole('combobox', { name: await ui.t('scheduler.prTrigger.condition') }).click();
+      await page.getByRole('option', { name: await ui.t('scheduler.prTrigger.review'), exact: true }).click();
+      await page.getByRole('checkbox', { name: await ui.t('scheduler.editor.preRunHook.enable'), exact: true }).check();
+      await page.getByPlaceholder(await ui.t('scheduler.editor.preRunHook.commandPlaceholder')).fill('node check.mjs');
+      const reviewHint = page.getByText(await ui.t('scheduler.prTrigger.githubReviewHint'), { exact: true });
+      const hookHint = page.getByText(await ui.t('scheduler.prTrigger.githubHookTimedHint'), { exact: true });
+      await reviewHint.waitFor();
+      await hookHint.waitFor();
+      await hookHint.evaluate(element => element.scrollIntoView({ block: 'center' }));
+      await ui.capture('review-pre-run-hook-guidance');
       return;
     }
     if (ui.case === 'script-settings') {
-      // Script read scope: render the real selector; unit broker tests cannot
-      // prove translated labels, descriptions and popup geometry remain usable.
       const label = await ui.t('scheduler.editor.script.capabilitiesLabel');
       const trigger = page.getByRole('button', { name: label, exact: true });
       assert.ok((await trigger.textContent()).includes(await ui.t('scheduler.editor.script.capabilities.settings_read')));
@@ -125,25 +131,17 @@ export default {
       await ui.capture('usage-read');
       return;
     }
-    // Issue #10224: the compact field still shows the original three lines; a long
-    // prompt scrolls inside it, and the expand button above it opens a large editor.
     const promptField = page.getByRole('textbox', { name: await ui.t('scheduler.editor.fields.prompt'), exact: true });
     const prompt = await promptField.evaluate((el) => ({
       height: el.getBoundingClientRect().height, clientHeight: el.clientHeight, scrollHeight: el.scrollHeight,
     }));
     console.log(`prompt field: ${JSON.stringify(prompt)}`);
     assert.ok(prompt.height <= 60, `Compact prompt field is taller than its original three lines: ${JSON.stringify(prompt)}`);
-    // Regression: the previous centered, content-sized dialog shrank immediately
-    // when Webhook fields unmounted, then grew while run settings expanded.
-    // jsdom form tests cannot observe rendered geometry; sample actual paint frames.
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     for (const [key, capture] of [['scheduler.editor.fields.manually', 'manual'],
       ['scheduler.editor.trigger.timed', 'timed'], ['scheduler.editor.trigger.event', 'webhook']]) {
       const label = await ui.t(key);
       const choice = page.getByRole('radio', { name: label, exact: true });
-      // UI regression: removing Webhook fields used to clamp scrollTop and move
-      // this control by 144px in a short window. Start measuring after the user
-      // has scrolled the control into view, not before Playwright's auto-scroll.
       await choice.scrollIntoViewIfNeeded();
       await choice.evaluate((element, { triggerLabel, promptElement }) => {
         const frames = []; window.__triggerFrames = frames; window.__triggerFramesDone = false;
@@ -179,8 +177,6 @@ export default {
       await page.locator('[data-schedule-form-fields]').evaluate((panel) => {
         panel.parentElement.parentElement.scrollTop = 0;
       });
-      // The scroll anchor must not leave a permanently long, empty form after
-      // the user scrolls back up. Compare actual content bounds, not CSS values.
       await page.waitForFunction(() => {
         const panel = document.querySelector('[data-schedule-form-fields]');
         const content = panel.parentElement;
@@ -199,8 +195,6 @@ export default {
       await page.getByRole('button', { name: expand, exact: true }).click();
       const panel = page.getByRole('group', { name: await ui.t('scheduler.editor.fields.prompt'), exact: true });
       await panel.waitFor();
-      // Exactly one field may exist while expanded: a second, covered textarea
-      // would take Tab and be announced twice.
       assert.equal(await page.locator('textarea').count(), 1);
       const field = await panel.locator('textarea').evaluate((el) => ({
         height: el.getBoundingClientRect().height, value: el.value.length,
@@ -214,7 +208,6 @@ export default {
       await panel.waitFor({ state: 'detached' });
       const back = await promptField.evaluate((el) => ({ height: el.getBoundingClientRect().height }));
       assert.ok(back.height <= 60, `Collapsing did not restore the compact field: ${JSON.stringify(back)}`);
-      // Focus returns to the entry button instead of restarting at the top.
       assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), expand);
     }
   },

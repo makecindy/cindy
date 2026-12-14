@@ -12,10 +12,6 @@ import { groupSwitchVisualFixture } from './groupSwitchVisualFixture';
 import { UI_MOCK_ID_PREFIX } from '@cindy/maker-shared/ui-mock';
 import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND } from '@cindy/maker-shared/botGroupChat';
 
-/**
- * `--mock` teammates (docs/dev-rules/ui-mock-data.md): the roster the teammate home and the task
- * home's teammate section read. Invented names and previews only; the three presets ship with the app.
- */
 const TEAMMATES = 'teammates';
 export const VISUAL_TEAMMATE_SESSION_ID = 'visual-teammate-session';
 export const VISUAL_TEAMMATE_THREAD_ROOT_ID = 'visual-teammate-topic-root';
@@ -24,7 +20,6 @@ const MINUTE = 60_000;
 const teammates: ReadonlyArray<{ id: string; name: string; preview: string; minutesAgo: number; avatar: RemoteCollectionItem['display']['avatar']; working?: boolean; phase?: string; following?: string[] }> = [
   { id: 'cindy-default', name: 'Cindy', preview: '登录页窄窗口的错位已经修好，截图放在任务里了。', minutesAgo: 2,
     avatar: { kind: 'asset', value: 'cindy://avatar/preset/cindy', fallbackText: 'C' }, working: true,
-    // Task rows show the follow mark (`ui-mock` tasks): one shared with LiZi, so the mark picks by name.
     following: ['visual-running', `${UI_MOCK_ID_PREFIX}rich-answer`] },
   { id: 'visual-bot-dash', phase: 'needs-interaction', working: true, name: 'Dash', preview: 'Weekly numbers are in: sign-ups up 12%, churn flat.', minutesAgo: 25,
     avatar: { kind: 'asset', value: 'cindy://avatar/preset/dash', fallbackText: 'D' } },
@@ -39,7 +34,6 @@ const teammates: ReadonlyArray<{ id: string; name: string; preview: string; minu
     avatar: { kind: 'emoji', value: '🐼', fallbackText: '团' } },
 ];
 
-// Fixed per process: a moving clock would make every row look unread again on each read.
 const FIXTURE_NOW = Date.now();
 export function teammateVisualReplyAt(sessionId: string): number {
   const bot = teammates.find(item => sessionId === `${VISUAL_TEAMMATE_SESSION_ID}:${item.id}`);
@@ -47,8 +41,6 @@ export function teammateVisualReplyAt(sessionId: string): number {
 }
 export type GroupRunScene = 'single' | 'multiple' | 'stop-pending' | 'stop-failure' | 'stop-idle';
 let runSceneStopped = false;
-// Foreground refreshes deliver running -> idle -> another member's running round
-// without remounting the real group page or using its send/jump controls.
 let processRoundSnapshot = 0;
 const RUN_SCENE_IDS: Record<string, GroupRunScene> = {
   'visual-run-single': 'single', 'visual-run-multiple': 'multiple',
@@ -162,8 +154,6 @@ export function teammateVisualFixture(channel: string, args: unknown[], now = FI
   const groupSwitch = groupSwitchVisualFixture(channel, args[0]);
   if (groupSwitch !== undefined) return groupSwitch;
   const request = args[0] as { collectionId?: string; ref?: { collectionId?: string; id?: string }; resourceRef?: { id?: string }; actionId?: string; query?: string; input?: { enabled?: boolean; operation?: string; op?: string; args?: { id?: string } } } | undefined;
-  // Skill layers (cindy-bots-runtime.md §6「伙伴技能分层」): Cindy's Skills page as the host draws it.
-  // Open the teammate's settings → Skills in --mock.
   const skillsPage = /^settings:cindy-default\/skills(?:\/(.+))?$/.exec(request?.ref?.id ?? request?.resourceRef?.id ?? '');
   if (skillsPage && channel === REMOTE_RESOURCE_INVOKE_CHANNEL) {
     const section = skillsPage[1] ?? '';
@@ -171,8 +161,6 @@ export function teammateVisualFixture(channel: string, args: unknown[], now = FI
     return { effects: [{ kind: 'refresh-resource', ref: { collectionId: TEAMMATES, kind: 'bot', id: request!.resourceRef!.id } }] };
   }
   if (skillsPage && channel === REMOTE_RESOURCE_GET_CHANNEL) return visualSkillsPage(request!.ref!.id!, skillsPage[1]);
-  // PR #7899: synthetic content for native partial selection and mention screenshots.
-  // Open /companions/groups/visual-group-text-selection?deviceId=cindy-visual-mock-mac in --mock.
   if (channel === REMOTE_RESOURCE_GET_CHANNEL && request?.ref?.collectionId === BOT_GROUP_REMOTE_COLLECTION_ID
     && request.ref.id === 'visual-group-text-selection') return {
     ref: { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: request.ref.id },
@@ -193,7 +181,6 @@ export function teammateVisualFixture(channel: string, args: unknown[], now = FI
       ], plans: [], createdAt: now, updatedAt: now,
     } }],
   };
-  // Nine members from three accounts: the header shows a member count, not every name.
   if (channel === REMOTE_RESOURCE_GET_CHANNEL && request?.ref?.collectionId === BOT_GROUP_REMOTE_COLLECTION_ID
     && request.ref.id === 'visual-process-history') return {
     ref: { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: request.ref.id },
@@ -222,7 +209,6 @@ export function teammateVisualFixture(channel: string, args: unknown[], now = FI
   if (channel === REMOTE_RESOURCE_GET_CHANNEL && request?.ref?.collectionId === BOT_GROUP_REMOTE_COLLECTION_ID
     && ['visual-session-process', 'visual-session-process-rollover', 'visual-session-process-scroll'].includes(request.ref.id ?? '')) {
     const snapshot = request.ref.id === 'visual-session-process-rollover' ? ++processRoundSnapshot : 1;
-    // Both nested and outer lists must have a real native range for gesture-end checks.
     const scrollScene = request.ref.id === 'visual-session-process-scroll';
     return {
       ref: { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: request.ref.id },
@@ -240,23 +226,18 @@ export function teammateVisualFixture(channel: string, args: unknown[], now = FI
       } }],
     };
   }
-  // #7806 run-strip scenes: the four round states the screenshot matrix needs, synthetic only.
   if (channel === REMOTE_RESOURCE_GET_CHANNEL && request?.ref?.collectionId === BOT_GROUP_REMOTE_COLLECTION_ID
     && request.ref.id && RUN_SCENE_IDS[request.ref.id]) return runSceneResource(request.ref.id, RUN_SCENE_IDS[request.ref.id], now);
   if (channel === REMOTE_RESOURCE_INVOKE_CHANNEL) {
     const sceneId = request?.resourceRef?.id ?? request?.ref?.id;
     const scene = sceneId ? RUN_SCENE_IDS[sceneId] : undefined;
     if (scene && request?.actionId === 'stop') {
-      // A stop receipt never clears work by itself; only the next idle snapshot does (same as production).
       if (scene === 'stop-failure') throw new Error('stop failed: offline');
-      // stop-pending: the request stays in flight so the native UI keeps the running strip and a busy stop.
       if (scene === 'stop-pending') return new Promise<never>(() => {});
-      // stop-idle: the next snapshot is idle, so the strip only clears on that snapshot, not on the receipt.
       if (scene === 'stop-idle') runSceneStopped = true;
       return { effects: [] };
     }
   }
-  // Existing connection/session records for exercising both native settings entries.
   if (channel === REMOTE_RESOURCE_INVOKE_CHANNEL && request?.collectionId === TEAMMATES) {
     const op = request.input?.op;
     const botId = request.resourceRef?.id;

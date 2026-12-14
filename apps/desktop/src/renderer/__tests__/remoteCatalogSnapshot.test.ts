@@ -28,8 +28,6 @@ function deferred() {
 
 
 describe('explicit shared catalog retries', () => {
-  // Unit: the button's shared refresh entry must confirm membership before reading models.
-  // A duplicate click joins it, and a retired share cannot be reopened by that pending retry.
   it.each([false, true])('does not read ahead of membership or reopen a retired share (%s)', async (retired) => {
     const deviceId = 'share:retry';
     const confirmation = deferred();
@@ -50,8 +48,6 @@ describe('explicit shared catalog retries', () => {
   });
 });
 
-// Unit: older task computers still support the ordinary routed read. Only their
-// unsupported retry operation falls back, while a current host refusal stops.
 it.each([
   ['INVALID_PARAMS', 'Invalid model catalog read', true],
   ['REMOTE_AGENT_SHARE_PAUSED', 'the owner has paused this share', false],
@@ -76,8 +72,6 @@ it.each([
 });
 
 describe('shared catalog recovery notification', () => {
-  // Unit: a delayed notification for the same recovery must retain the routed
-  // catalog. A later publication independently refreshes that catalog.
   it('does not reopen a routed model read from the task host recovery push', async () => {
     const host = 'recovery-host';
     const target = modelCatalogKey('share:routed', host)!;
@@ -104,8 +98,6 @@ describe('shared catalog recovery notification', () => {
     }
   });
 
-  // Unit: hold the real store's recovery snapshot until the button has read
-  // the catalog, then check that only a later publication can refresh it again.
   it('reads once across the retry response and a delayed membership snapshot', async () => {
     const deviceId = 'share:recovering';
     const share: ProviderShareReceived = {
@@ -177,7 +169,6 @@ describe('shared catalog recovery notification', () => {
 });
 
 describe('remote catalog refresh scheduling', () => {
-  // #10711 P2 / unit: both endpoints invalidate the same routed read while it is pending.
   it.each(['task-host', 'share:burst'])(
     'coalesces source and task-host notifications after a refresh from %s',
     async (firstDevice) => {
@@ -206,7 +197,7 @@ describe('remote catalog refresh scheduling', () => {
         const secondDevice = firstDevice === host ? source : host;
         for (const device of [secondDevice, firstDevice, secondDevice]) {
           pending.push(refreshRemoteCatalogSnapshot(device));
-          await Promise.resolve(); // Let any newly scheduled reader start.
+          await Promise.resolve();
         }
         expect(routedReads()).toHaveLength(4);
         firstRead.resolve();
@@ -222,7 +213,6 @@ describe('remote catalog refresh scheduling', () => {
     },
   );
 
-  // #12157 P2 / unit: a detached route can exist only in the refresh queue.
   it.each([
     ['source retirement', 4],
     ['host disconnect', 4],
@@ -270,7 +260,6 @@ describe('remote catalog refresh scheduling', () => {
     }
   });
 
-  // A capability-only route has no provider-cache generation/history to retire.
   it('keeps a newly mounted capability-only route retired while its source refresh is queued', async () => {
     const source = deferred();
     let holdSource = true;
@@ -296,14 +285,12 @@ describe('remote catalog refresh scheduling', () => {
       holdSource = false;
       source.resolve();
       await Promise.all([first, queued]);
-      expect(invoke.mock.calls.length).toBe(reads + 4); // Only the live source's trailing read.
+      expect(invoke.mock.calls.length).toBe(reads + 4);
       expect(capabilities.getCachedCapabilities('codex', target)).toBeNull();
       expect(providers.getCachedDeviceProviders(target)).toBeNull();
     } finally { off(); }
   });
 
-  // #10711 routed-refresh repair / unit: a queued share refresh must not reopen
-  // a task-host alias independently retired by control-disable/disconnect.
   it('does not reopen an independently retired routed target from a queued source refresh', async () => {
     const source = deferred();
     let holdSource = false;
@@ -321,7 +308,7 @@ describe('remote catalog refresh scheduling', () => {
       await refreshRemoteCatalogSnapshot(target);
       holdSource = true;
       const first = refreshRemoteCatalogSnapshot('share:a');
-      await Promise.resolve(); // Start the blocked source read before queuing its trailing refresh.
+      await Promise.resolve();
       expect(invoke.mock.calls.filter(([, channel]) => channel !== CONTROLLED_MODEL_CATALOG_CHANNEL)).toHaveLength(4);
       const queued = refreshRemoteCatalogSnapshot('share:a');
       providers.evictDeviceProviders('task-host');
@@ -337,8 +324,6 @@ describe('remote catalog refresh scheduling', () => {
     } finally { off(); }
   });
 
-  // 2026-10-20 黑盒验收：成员 A/B 使用同一个 shareId，B 的选择器显示 A 的模型。
-  // 现有覆盖只驱逐单设备；最小输入为账号边界前的缓存和在途读取，tier: unit。
   it('clears all remote catalogs at an account boundary and rejects late old-owner results', async () => {
     const oldRequest = deferred();
     let owner = 'member-a';
@@ -428,9 +413,6 @@ describe('remote catalog refresh scheduling', () => {
     expect(invoke).toHaveBeenCalledTimes(12);
   });
 
-  // Unit: source-change recovery must discard the old read's rejection as well as
-  // its success. Existing coverage only resolved old reads; a delayed scope error
-  // must not replace the latest catalog or multiply the coalesced trailing read.
   it.each(['success', 'scope-change', 'disconnect'])(
     'coalesces a burst and rejects stale results (%s)',
     async (outcome) => {
@@ -441,7 +423,6 @@ describe('remote catalog refresh scheduling', () => {
         const value = revision;
         if (value === 'old') {
           await first.promise;
-          // Main invalidates a read already in flight when a source-change push arrives.
           if (outcome === 'scope-change') throw new Error('Metadata scope changed');
         }
         return channel === 'maker:provider:list'
@@ -485,7 +466,6 @@ describe('remote catalog refresh scheduling', () => {
         .filter((event) => event.status === 'ready');
       expect(ready).toHaveLength(disconnect ? 0 : 1);
       if (!disconnect) expect(ready[0].capabilities.availableModels[0].id).toBe('new');
-      // The completed coordinator does not cache results or suppress a later refresh.
       await refreshRemoteCatalogSnapshot('test');
       expect(invoke).toHaveBeenCalledTimes(disconnect ? 8 : 12);
       expect(providers.getCachedDeviceProviders('test')?.providers).toEqual([]);

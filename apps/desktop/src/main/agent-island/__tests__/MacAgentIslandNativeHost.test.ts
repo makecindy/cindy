@@ -218,8 +218,6 @@ describe('MacAgentIslandNativeHost', () => {
     expect(h.spawn).toHaveBeenCalledTimes(4);
   });
 
-  // The native protocol must accept only the two completion actions; no existing
-  // callback test covers malformed completion events (unit tier).
   it('forwards completion actions and rejects unknown actions', async () => {
     const child = createFakeChild();
     h.spawn.mockReturnValue(child);

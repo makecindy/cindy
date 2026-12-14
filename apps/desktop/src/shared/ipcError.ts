@@ -2,12 +2,6 @@ import { isIpcError, isIpcErrorCode, type IpcError, type IpcErrorCode } from './
 
 const IPC_ERROR_MESSAGE_RE = /(?:^|: Error: )\[([A-Z0-9_]+)\]\s*([\s\S]*)$/;
 
-/**
- * Host HTTP failures carry `{ ok: false, error: { code, message } }` from the generic
- * IPC route or `{ error: CODE }` from the route middleware. The desktop's dedicated
- * proxies must surface those as typed IPC errors; the raw text (a JSON blob) has no
- * `[CODE]` prefix and would otherwise reach the renderer as an INTERNAL error.
- */
 const HOST_FAILURE_CODES: Readonly<Record<string, { code: IpcErrorCode; message: string }>> = {
   owner_scope_changed: { code: 'OWNER_CHANGED', message: 'The active account changed; try again' },
   host_instance_changed: { code: 'PRECONDITION_FAILED', message: 'The Host instance changed; try again' },
@@ -22,7 +16,6 @@ const HOST_FAILURE_CODES: Readonly<Record<string, { code: IpcErrorCode; message:
   not_found: { code: 'UNSUPPORTED_CAPABILITY', message: 'Capability is not supported by this Host' },
 };
 
-/** Typed desktop error for a Host failure body, or null when the failure is unclassified. */
 export function hostFailureIpcError(body: unknown): IpcError | null {
   if (!body || typeof body !== 'object') return null;
   const raw = (body as { error?: unknown }).error;
@@ -52,15 +45,6 @@ export function extractIpcError(err: unknown): IpcError | null {
   return { code, message: match[2] };
 }
 
-/**
- * 识别对端明确缺少某可选只读接口的回执（返回规范化 `[CODE] message`；其它错误一律返回 `null`）：
- * - 对端 `REMOTE_INVOKE_ALLOWLIST` 未收录本次请求通道：`channel '<channel>' not allowed remotely`；
- * - `allowMissingHandler !== false` 时，对端未注册本次通道的本机 handler：`no local IPC handler for channel '<channel>'`。
- *
- * 本机传输策略（仅加密连接/未证明传输等 `CHANNEL_NOT_ALLOWED`）、非 owner 链路拒绝、
- * 共享任务作用域拒绝（`channel '<channel>' not allowed`）、普通权限/前置条件、Host client 模式不支持、
- * 业务对象不存在、超时与背压均返回 `null`，确保策略或权限恢复后下次读取仍会发送。
- */
 export function extractRemoteOptionalReadMiss(
   err: unknown,
   channel: string,
@@ -95,18 +79,8 @@ export function extractRemoteOptionalReadMiss(
   return null;
 }
 
-/**
- * A Cindy Host refuses with PRECONDITION_FAILED and this reason marker while a Cindy desktop app
- * running on its own uses the same data (the Host's coexistence plan A): `HOST_PROFILE_IN_USE_BY_DESKTOP`
- * while it runs, `HOST_PROFILE_IN_USE_BY_DESKTOP_AT_START` when its start was refused
- * (host-ipc-proxy.ts). Only the marker at the start of the message counts.
- */
 const HOST_PROFILE_IN_USE_RE = /^(?:\[PRECONDITION_FAILED\]\s*)?HOST_PROFILE_IN_USE_BY_DESKTOP(_AT_START)?(?::|$)/;
 
-/**
- * The i18n key for that refusal, or null for any other error. `send` words the running case for a
- * failed send ("then send again"); anything else gets "then try again".
- */
 export function hostProfileHoldI18nKey(err: unknown, use: 'send' | 'other' = 'other'): string | null {
   const ipcError = extractIpcError(typeof err === 'string' ? new Error(err) : err);
   if (ipcError?.code !== 'PRECONDITION_FAILED') return null;

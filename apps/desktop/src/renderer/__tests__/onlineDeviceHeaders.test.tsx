@@ -85,7 +85,6 @@ vi.mock('@/components/sidebar/SortableList', () => ({
 vi.mock('../features/cc-agent/sidebar/sections/ProjectNode', () => ({
   ProjectNode: ({ project }: { project: ProjectNode }) => <span>{project.displayName}</span>,
 }));
-// Remote desktop probing is outside the project creation entry's unit scope.
 vi.mock('@/features/remote-desktop/useRemoteDesktopAvailability', () => ({
   useRemoteDesktopAvailability: () => ({ available: true, checking: false, retryable: false }),
 }));
@@ -197,8 +196,6 @@ beforeEach(() => {
   remoteProjectsStore.clear();
   localStorage.clear();
   localStorage.setItem('sidebar.collapse.projectSessionLimit', '1');
-  // ProjectsSection 渲染时读 window.electronAPI.platform 做项目键比较(main 897de9031);
-  // jsdom 没有 preload 桥,这里只补 platform 字段,与 windowCloseBehavior 用例同法。
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: { platform: 'darwin' } as unknown as Window['electronAPI'],
@@ -211,9 +208,6 @@ afterEach(() => {
 });
 
 describe('Online device headers without tasks', () => {
-  // Device-row creation must target that row, independent of the global scope.
-  // Existing folding tests did not exercise creation. Minimal unit input: two
-  // empty device sections; click each add button and verify target + fold state.
   it('creates on the clicked device without collapsing its section', () => {
     const onCreateProject = vi.fn();
     render(<ProjectsSection {...props(true)} onCreateProject={onCreateProject} />);
@@ -229,8 +223,6 @@ describe('Online device headers without tasks', () => {
     }
     expect(onCreateProject).toHaveBeenCalledTimes(2);
   });
-  // #7237: unit regression through the real group headers. One unnamed host
-  // was covered, but two ID-as-name hosts previously had indistinguishable labels.
   it('distinguishes unnamed device headers and folds only the selected device', () => {
     render(<ProjectsSection {...props(true)} remoteDeviceIndex={new Map([
       ['host-b', { name: 'host-b', online: true }],
@@ -269,9 +261,6 @@ describe('Online device headers without tasks', () => {
   });
 });
 
-// #6615: entering Settings unmounts ProjectsSection. Existing device tests only
-// rerender it, so they miss lost collapse state. Unit tier: real component clicks
-// and unmount/remount with jsdom storage; the smallest input is two empty devices.
 describe('Device collapse state after remounting', () => {
   const localName = 'ccAgent.sidebar.deviceGroup.local';
   const remoteName = 'Remote device';
@@ -485,9 +474,6 @@ describe('Cindy Make sidebar entry', () => {
       name: 'settings.cindyMake.create.title',
     });
     fireEvent.click(create);
-    // 弹窗是 React.lazy 动态载入的(见 ProjectsSection 的 CindyMakeCreateDialog),
-    // 首次打开要等 import 落地;并行跑时这一步可能超过 findByRole 默认的 1s 上限,
-    // 表现为该用例偶发失败(上游既有 flaky,与业务断言无关)。给足等待窗口。
     const dialog = await screen.findByRole(
       'dialog',
       { name: 'settings.cindyMake.create.title' },
@@ -556,8 +542,6 @@ describe('Manual project order under device grouping and collapsed overflow', ()
     };
   }
 
-  // 回归：单机范围 + 按设备分组时，splitEntriesByDevice 误用 viewer 的 filter.projectOrder /
-  // filter.manualProjectOrder，覆盖了主机账本（local / remote）里的手动顺序。
   it.each([
     {
       label: 'local host',
@@ -622,8 +606,6 @@ describe('Manual project order under device grouping and collapsed overflow', ()
     },
   );
 
-  // 回归：项目超过折叠上限（20）且未点「显示全部」时，SortableList 不应静默禁用，
-  // 且拖动折叠豁免项到顶部时，不应把原末位可见项甩到隐藏项目之后。
   it.each([false, true])(
     'keeps manual project dragging enabled while collapsed (groupDevice=%s) and moves exempt rows without displacing collapsed neighbors',
     (groupDevice) => {
@@ -651,12 +633,10 @@ describe('Manual project order under device grouping and collapsed overflow', ()
       p.allProjectKeysForOrder = initialOrder;
       p.filter.projectOrder = 'custom';
       p.filter.manualProjectOrder = initialOrder;
-      // p22 has an unread notification so collapse keeps [p01..p20, p22] visible while p21 is collapsed.
       p.notifications = new Set(['s-p22']);
 
       render(<ProjectsSection {...p} />);
 
-      // Verify overflow footer is present (the section really is collapsed).
       expect(screen.getByText('ccAgent.sidebar.showAllSessions')).toBeTruthy();
       const sortable = mockOrderState.sortableProps[0];
       expect(sortable).toBeDefined();
@@ -666,7 +646,6 @@ describe('Manual project order under device grouping and collapsed overflow', ()
         'local:/p22',
       ]);
 
-      // Drag exempt p22 from index 20 to index 0.
       const nextVisible = ['local:/p22', ...scopedOrder.slice(0, 20)];
       act(() => {
         if (sortable?.onReorderMove) {
@@ -688,8 +667,6 @@ describe('Manual project order under device grouping and collapsed overflow', ()
     },
   );
 
-  // 回归：单机本机 + 按设备分组 + 折叠溢出下拖拽后，写入主机账本并在新快照回流后生效，
-  // 即使查看端 filter.projectOrder 仍为 activity 也不被弹回。
   it('persists and reflects a collapsed drag through the local host ledger under device grouping', () => {
     mockOrderState.selectedMachine = ['local'];
     const projects = Array.from({ length: 22 }, (_, index) => {

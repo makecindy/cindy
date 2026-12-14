@@ -1,4 +1,3 @@
-/** Personal iOS delivery. Builds a frozen source report; device operations stay in Cindy's plugin. */
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
@@ -13,7 +12,6 @@ const check = (ok, message) => { if (!ok) throw Error(message); };
 const reportPath = file => path.join(path.dirname(path.resolve(file)), 'mobile', 'delivery.json');
 const stamp = () => new Date().toISOString();
 
-/** Personal identity is independent of Release optimization or signing/distribution. */
 export function personalMobileBuildEnv(baseEnv, regionsFile) {
   const env = {...baseEnv,
     CINDY_USE_LOCAL_REGION_CONFIG:'1', CINDY_SELF_HOST_REGIONS_FILE:regionsFile,
@@ -25,7 +23,6 @@ export function personalMobileBuildEnv(baseEnv, regionsFile) {
   return env;
 }
 
-/** Optional local ONNX Runtime pod fallback when the upstream archive host is unreachable. */
 export function appendLocalOnnxPodFallback(mobileDir) {
   const vendorPods = path.join(mobileDir, 'vendor-pods');
   const podfile = path.join(mobileDir, 'ios', 'Podfile');
@@ -83,7 +80,6 @@ export function verifyMobileArtifact(request, app) {
   return JSON.parse(execFileSync('python3', [path.join(here, 'mobile-ios.py'), 'verify', request, app], {encoding:'utf8', maxBuffer:4 * 1024 * 1024}));
 }
 
-/** No GitHub query here: both clients consume the exact same composition, including drafts. */
 export async function buildMobile(file) {
   file = path.resolve(file);
   const r = verifyReport(file);
@@ -106,13 +102,11 @@ export async function buildMobile(file) {
       }
     }
     const counter = path.join(m.stateDir, 'build-number.json');
-    // Every attempt takes a fresh number from the shared counter: reusing a failed attempt's number could
-    // write the counter backwards after a later candidate built with a larger one.
     const build = mobileBuildNumber(fs.existsSync(counter) ? read(counter).last : 0);
     durableWrite(counter, {last:Number(build)});
     const attempt = (d?.attempt || 0) + 1;
     const work = path.join(out, `attempt-${attempt}`);
-    fs.mkdirSync(work); // never overwrite a previous artifact, including a failed signature
+    fs.mkdirSync(work);
     d = {version:1, phase:'building', commit:r.app.target, snapshot:r.upgradeSnapshot.capturedAt,
       sourceReport:file, identity:m, build, attempt, request:path.join(work, 'request.json'), log:path.join(work, 'build.log'), updatedAt:stamp()};
     durableWrite(d.request, {identity:m, build, commit:r.app.target, directory:r.directory});
@@ -137,8 +131,6 @@ export async function buildMobile(file) {
       exec('pnpm', ['install', '--frozen-lockfile'], r.directory);
       exec('pnpm', ['exec', 'expo', 'prebuild', '--platform', 'ios', '--clean', '--no-install']);
       appendLocalOnnxPodFallback(mobile);
-      // Freeze the generated target before signing; profile keys or exported contents must
-      // not decide whether a required extension may disappear. Older source reports stay valid.
       durableWrite(d.request, {...read(d.request), notificationContent:
         fs.existsSync(path.join(mobile, 'ios', 'CindyNotificationContent', 'Info.plist'))});
       exec('python3', [path.join(here, 'mobile-ios.py'), 'configure', d.request]);
@@ -153,9 +145,6 @@ export async function buildMobile(file) {
       exec('xcodebuild', ['-workspace', path.join(mobile, 'ios', workspaces[0]), '-scheme', scheme,
         '-configuration', 'Release', '-destination', `platform=iOS,id=${m.hardwareUdid}`, '-derivedDataPath', derived,
         '-allowProvisioningUpdates', `DEVELOPMENT_TEAM=${m.teamId}`, 'CODE_SIGN_STYLE=Automatic',
-        // Automatic provisioning requires a certificate class, not a certificate fingerprint.
-        // verifyMobileArtifact still requires the configured exact certificate on every bundle;
-        // an Xcode-selected identity mismatch blocks delivery rather than weakening the pin.
         'CODE_SIGN_IDENTITY=Apple Development', 'SWIFT_ENABLE_EXPLICIT_MODULES=NO',
         'CLANG_ENABLE_EXPLICIT_MODULES=NO', `CURRENT_PROJECT_VERSION=${build}`, '-quiet',
         ...(adHoc ? ['-archivePath', archive, 'archive'] : ['build'])]);
@@ -180,7 +169,6 @@ export async function buildMobile(file) {
   } finally { unlock(); }
 }
 
-/** Mobile failure must not turn a checked desktop into a failed or switched desktop. */
 export async function mobileFollowup(file, build = buildMobile) {
   if (read(file).configuration.mobile?.enabled !== true) return {phase:'disabled'};
   try { const d = await build(file); return {phase:d.phase, report:reportPath(file)}; }
@@ -195,7 +183,6 @@ function payload(receipt) {
   return result;
 }
 
-/** Pure delivery decisions. No phone launch, uninstall, downgrade, or automatic retry of an uncertain install. */
 export function mobileReceipt(d, action, receipt) {
   const result = payload(receipt), next = structuredClone(d), m = d.identity;
   if (action === 'devices') {
@@ -251,7 +238,6 @@ export async function mobileCommand(command, options) {
       if (d.phase === 'ready-to-install') {
         const proof = verifyMobileArtifact(d.request, d.app);
         check(proof.artifactHash === d.artifactHash, 'Mobile artifact changed after verification');
-        // Persist intent before the plugin call. After interruption only query metadata, never blindly reinstall.
         d.phase = 'installing'; d.requestedAt = stamp(); durableWrite(target, d);
       }
       return console.log(JSON.stringify({phase:d.phase, next}));

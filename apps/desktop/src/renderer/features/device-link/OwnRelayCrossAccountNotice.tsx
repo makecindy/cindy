@@ -8,7 +8,6 @@ const NOTE_KEY = {
   providerShare: 'providerShare.officialRelayNote',
 } as const;
 
-/** Sharing follows its invitation's V2 relay; legacy sharing keeps its original official route. */
 export function OwnRelayCrossAccountNotice({ feature, className }: {
   feature: keyof typeof NOTE_KEY;
   className?: string;

@@ -1,11 +1,3 @@
-/**
- * Production entry: mobileAgentNetDeviceRequest, the AuthContext device API adapter.
- * Agent-Net compatibility rule: enabling V2 without encrypted-only must retain
- * legacy devices and their management route. Earlier join/media tests never
- * requested a mixed-version device directory. Minimal failures: a V1-only row,
- * the same device online only on V1, an old-device mutation, or a late account switch.
- * Unit tier: in-memory signed-directory/auth/cache boundaries, no real account or I/O.
- */
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { DeviceView } from '@cindy/device-link';
 
@@ -41,7 +33,6 @@ beforeEach(() => {
   fake.cache.mockResolvedValue(undefined); fake.mutation.mockResolvedValue({ name: 'Renamed' });
 });
 
-// The displayed V2-only row cannot act as official membership after deletion in V1.
 it('merges V1-only devices with V2 presence and reads membership from the unmerged official list', async () => {
   expect(await request()).toMatchObject({ handled: true, value: { devices: [
     { deviceId: 'old', online: true }, { deviceId: 'shared', name: 'shared', online: true },
@@ -51,8 +42,6 @@ it('merges V1-only devices with V2 presence and reads membership from the unmerg
   expect(fake.noteList).toHaveBeenCalledExactlyOnceWith(['old', 'shared'], expect.any(Number));
 });
 
-// App metadata must reach the shared mobile controllable-device predicate.
-// Unit: real directory adapter; the old fixtures never contained a non-Cindy App.
 it('projects App identity from the encrypted directory, including offline rows', async () => {
   fake.directory.mockResolvedValue([{ ...encryptedDevice('friend', false), app: 'cindy-friend' },
     { ...encryptedDevice('shared', false), app: 'cindy-friend' }]);
@@ -78,7 +67,6 @@ it('does not turn certificate or membership denial into a legacy fallback', asyn
   await expect(request()).rejects.toMatchObject({ status: 403, code: 'CERTIFICATE_INVALID' });
 });
 
-// A live result from one leg can confirm presence, but cannot prove that an omitted device left.
 it('marks the live V2 directory as partial during a transient legacy outage', async () => {
   fake.legacy.mockRejectedValue(Object.assign(new Error('offline'), { status: 0, code: 'NETWORK_ERROR' }));
   expect(await request()).toMatchObject({ handled: true, value: { partial: true, devices: [{ deviceId: 'new' }, { deviceId: 'shared' }] } });
@@ -100,8 +88,6 @@ it('rejects a mixed directory that finishes after the account changes', async ()
   await expect(result).rejects.toThrow('AGENT_NET_OWNER_CHANGED');
 });
 
-// Unit: independent V1/V2 membership stores, as in the self-hosted kernels.
-// Earlier directory tests never renamed/deleted a device present in both stores.
 it.each((['PATCH', 'DELETE'] as const).flatMap(method => [false, true].map(encryptedOnly => ({ method, encryptedOnly }))))
   ('synchronizes private $method membership before success (encryptedOnly=$encryptedOnly)', async ({ method, encryptedOnly }) => {
     fake.relayMode = 'mixed'; fake.encryptedOnly = encryptedOnly;
@@ -118,7 +104,6 @@ it.each((['PATCH', 'DELETE'] as const).flatMap(method => [false, true].map(encry
       return { deviceId: 'shared', name: 'Renamed', deleted: operation === 'DELETE' };
     });
     await request('/api/device-link/devices/shared', { method, body: method === 'PATCH' ? { name: 'Renamed' } : undefined });
-    // Turning V2 off must not resurrect the old alias or a deleted pairing.
     operation = 'GET'; fake.encryptedOnly = false; fake.directory.mockResolvedValue([]);
     expect(await request()).toMatchObject({ handled: true, value: { devices: method === 'DELETE' ? [] : [{ deviceId: 'shared', name: 'Renamed' }] } });
   });
@@ -149,8 +134,6 @@ it('allows a V2-only device absent from the legacy store but preserves legacy de
   await expect(request('/api/device-link/devices/new', { method: 'DELETE' })).rejects.toThrow('AGENT_NET_OWNER_CHANGED');
 });
 
-// Preserving V1 custom names on mobile mixed-directory reads: uncustomized V2
-// hostnames must not clobber legacy aliases, and V2 is backfilled at most once.
 it('preserves V1 custom names over uncustomized V2 hostnames and backfills V2 once', async () => {
   fake.legacy.mockResolvedValue({
     devices: [
@@ -181,8 +164,6 @@ it('preserves V1 custom names over uncustomized V2 hostnames and backfills V2 on
   expect(fake.mutation).toHaveBeenCalledTimes(1);
 });
 
-// Official mobile PATCH must drain any in-flight backfill for the same device and
-// also update V1 so clearing or renaming a device cannot be undone by the next read.
 it('drains in-flight backfill and synchronizes official V1 on mobile PATCH', async () => {
   const events: string[] = [];
   let finishBackfill!: () => void;
@@ -224,9 +205,6 @@ it('drains in-flight backfill and synchronizes official V1 on mobile PATCH', asy
   ]);
 });
 
-// A directory read started *while* a PATCH { name: null } is mid-flight can observe
-// cleared V2 + stale V1; advancing mobileMutationSeq on mutation completion ensures
-// that torn snapshot never triggers a backfill after the PATCH finishes.
 it('does not backfill a torn snapshot from a read started during an in-flight PATCH', async () => {
   let finishLegacyPatch!: () => void;
   let finishReadLegacy!: (value: { devices: DeviceView[] }) => void;

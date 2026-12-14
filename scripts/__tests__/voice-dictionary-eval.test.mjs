@@ -195,7 +195,6 @@ test('offline runner uses the actual advisor, preserves evidence and never sends
       arg === path.join(dir, 'failed') ? path.join(dir, 'recovered') : arg,
     );
     recoveryArgs.push('--retry-from', path.join(dir, 'failed'));
-    // Primary score still fails even though the explicit diagnostic retry succeeds.
     assert.throws(() =>
       execFileSync(process.execPath, recoveryArgs, { stdio: 'pipe', timeout: 15_000 }),
     );

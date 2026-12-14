@@ -1,17 +1,4 @@
 #!/usr/bin/env node
-/**
- * Walk the UI fixture (`--mock`) so the IPC usage counter sees what a normal day
- * of the window calls. Pair it with CINDY_IPC_USAGE_FILE and rank the result:
- *
- *   CINDY_IPC_USAGE_FILE=/tmp/ipc-usage.json XDT_CDP_PORT=9333 \
- *     pnpm restart:desktop:remote -- --mock --isolated=host-usage
- *   node apps/desktop/scripts/host-client-usage-tour.mjs --cdp=http://127.0.0.1:9333 --profile=<sandbox userData>
- *   node scripts/host-channel-coverage.mjs --usage /tmp/ipc-usage.json
- *
- * Navigation only: never fills or submits the composer. --mock does not block
- * real model calls when the sandbox has configured providers or an account.
- * Refuses any instance that the dev registry does not list as an isolated sandbox.
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -26,7 +13,6 @@ const profile = arg('profile');
 const settle = Number(arg('settle-ms') ?? 1500);
 assert.ok(profile, '--profile=<isolated sandbox userData> is required');
 
-/** The CDP endpoint must belong to a registered isolated dev instance on that profile. */
 async function assertIsolatedInstance(browser) {
   const session = await browser.newBrowserCDPSession();
   try {
@@ -52,7 +38,6 @@ const PAGES = ['/cc-agent/new', '/cc-agent/new-dialogue', '/cc-agent/scheduled',
 const browser = await chromium.connectOverCDP(cdp);
 try {
   await assertIsolatedInstance(browser);
-  // Secondary windows (sidebar tabs, resource usage) carry a query flag; the main window does not.
   const pages = browser.contexts().flatMap((context) => context.pages());
   const page = pages.find((p) => /^https?:\/\/[^?#]+\/?#/.test(p.url()) || /^file:.*index\.html#/.test(p.url()));
   assert.ok(page, `no main renderer window on the CDP endpoint (${pages.map((p) => p.url()).join(', ')})`);

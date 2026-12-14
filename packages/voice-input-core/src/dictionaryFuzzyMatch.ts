@@ -50,15 +50,9 @@ const DEFAULT_MAX_ALIASES_SCANNED = 8;
 const DEFAULT_MAX_MATCHES = 12;
 const DEFAULT_MAX_CHARS = 1_800;
 
-// CJK fuzzy matching only considers multi-character spans (>= 2 Hanzi); single
-// Hanzi homophones are far too ambiguous and would pollute the prompt.
 const MIN_CJK_FUZZY_LENGTH = 2;
 const MAX_CJK_FUZZY_LENGTH = 12;
-// Compound space/hyphen/dot matching ("lite llm" -> "LiteLLM", "next js" -> "Next.js").
 const MIN_COMPOUND_COMPACT_LENGTH = 4;
-// Damerau-Levenshtein edit-distance matching requires >= 6 compact chars for
-// distance 1 (avoiding 5-letter English collisions like stack/Slack, codes/Codex)
-// and >= 9 compact chars for distance 2.
 const MIN_EDIT_DISTANCE_1_LENGTH = 6;
 const MIN_EDIT_DISTANCE_2_LENGTH = 9;
 
@@ -98,12 +92,6 @@ function getHanziSyllableMap(): Map<string, readonly string[]> {
   return map;
 }
 
-/**
- * Canonicalizes a Mandarin pinyin syllable for common ASR and accent confusions:
- * - flat/retroflex initials: zh↔z, ch↔c, sh↔s
- * - nasal/lateral initial: l↔n
- * - front/back nasal finals: ang↔an, eng↔en, ing↔in, iang↔ian, uang↔uan
- */
 export function normalizeFuzzyMandarinSyllable(syllable: string): string {
   if (!cachedFuzzySyllables) cachedFuzzySyllables = new Map();
   const cached = cachedFuzzySyllables.get(syllable);
@@ -125,15 +113,10 @@ export function normalizeFuzzyMandarinSyllable(syllable: string): string {
   return value;
 }
 
-/** Returns tone-less Mandarin pinyin syllables for a single Hanzi, if known. */
 export function lookupHanziPinyinSyllables(char: string): readonly string[] | undefined {
   return getHanziSyllableMap().get(char);
 }
 
-/**
- * Bounded Damerau-Levenshtein (optimal string alignment) distance with early exit.
- * Returns `maxDistance + 1` as soon as the edit distance is guaranteed to exceed `maxDistance`.
- */
 export function boundedDamerauLevenshtein(
   source: string,
   target: string,
@@ -205,7 +188,6 @@ function extractTermsFromUserDictionary(userDictionary: string | undefined): str
   for (const rawLine of userDictionary.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
-    // Skip section headings such as "手动添加:" / "自动添加:" / "Manual:".
     if (/[:：]$/.test(line) && !line.startsWith('-')) continue;
     const stripped = line.startsWith('-') ? line.slice(1).trim() : line;
     const normalized = normalizeSpace(stripped);
@@ -225,7 +207,6 @@ function extractLatinSpans(dictationText: string): LatinSpan[] {
   const seenRaw = new Set<string>();
   for (let i = 0; i < tokens.length; i += 1) {
     for (let width = 1; width <= 3 && i + width <= tokens.length; width += 1) {
-      // Only merge adjacent tokens separated by whitespace or light punctuation.
       if (width > 1) {
         const between = dictationText.slice(tokens[i + width - 2].end, tokens[i + width - 1].start);
         if (!/^[\s._/-]+$/.test(between)) break;
@@ -313,21 +294,17 @@ function findBestCjkMatch(
       }
 
       if (exactPinyinCount === len) {
-        // Exact homophone across all syllables (highest confidence CJK fuzzy tier).
         const score = 200 + exactCharCount * 10 + len;
         if (!best || best.tier > 2 || score > best.score) {
           best = { surface, tier: 2, score };
         }
       } else if (fuzzyPinyinCount === len) {
-        // Near-homophone: for 2-char words require at least 1 exact-pinyin position
-        // so two simultaneous loose substitutions cannot collide on unrelated words.
         if (len === 2 && exactPinyinCount < 1) continue;
         const score = 120 + exactPinyinCount * 15 + exactCharCount * 5 + len;
         if (!best || (best.tier === 3 && score > best.score)) {
           best = { surface, tier: 3, score };
         }
       } else if (len >= 4 && exactPinyinCount >= len - 1) {
-        // 4+ char proper noun with a single misheard syllable (e.g. "飞书多维表割").
         const score = 100 + exactCharCount * 10 + len;
         if (!best || (best.tier === 3 && score > best.score)) {
           best = { surface, tier: 3, score };
@@ -348,13 +325,10 @@ function findBestLatinOrMixedMatch(
   const targetCompact = compactText(targetText);
   if (targetCompact.length < MIN_COMPOUND_COMPACT_LENGTH) return null;
 
-  // Mixed CJK + Latin term (e.g. "飞书Bitable" vs "飞书 bitable"): match after
-  // removing internal spaces/hyphens when surface differs from exact term.
   if (HAS_CJK_PATTERN.test(targetText)) {
     const compactDictation = compactText(dictationText);
     if (!compactDictation.includes(targetCompact)) return null;
     if (normalizedDictation.includes(termKey)) return null;
-    // Build a loose whitespace/hyphen pattern to extract the original surface span.
     const escapedChars = Array.from(targetCompact).map((ch) => ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
     const surfaceMatch = new RegExp(escapedChars.join('[\\s._/-]*'), 'i').exec(dictationText);
     if (!surfaceMatch) return null;
@@ -363,7 +337,6 @@ function findBestLatinOrMixedMatch(
     return { surface, tier: 2, score: 180 + targetCompact.length };
   }
 
-  // Pure Latin/alphanumeric matching against extracted word & multi-word spans.
   if (!/^[a-z0-9]+$/.test(targetCompact)) return null;
 
   let best: { surface: string; tier: 2 | 4; score: number } | null = null;
@@ -376,7 +349,6 @@ function findBestLatinOrMixedMatch(
   for (const span of latinSpans) {
     if (normalizeMatchText(span.raw) === termKey) continue;
     if (span.compact === targetCompact) {
-      // Exact compound match ("lite llm" -> "LiteLLM", "next js" -> "Next.js").
       const score = 200 + targetCompact.length;
       if (!best || best.tier > 2 || score > best.score) {
         best = { surface: span.raw, tier: 2, score };
@@ -405,13 +377,6 @@ function dictationAlreadyContainsExactTerm(normalizedDictation: string, termKey:
   return new RegExp(`(^|[^a-z0-9])${escaped}(?=$|[^a-z0-9])`, 'i').test(normalizedDictation);
 }
 
-/**
- * Builds the bounded `userDictionaryMatches` prompt block by combining:
- * 1. Exact alias substring matches (existing highest-priority behavior),
- * 2. Compound normalization matches (spaces/hyphens/dots stripped, e.g. "lite llm" -> "LiteLLM"),
- * 3. Lightweight zero-dependency Chinese pinyin exact & near-homophone recall,
- * 4. Bounded Damerau-Levenshtein edit-distance recall for longer Latin/alphanumeric terms.
- */
 export function buildFuzzyUserDictionaryMatches(
   dictationText: string,
   hints: DictationRefinementContext['dictionaryAliasHints'],
@@ -456,8 +421,6 @@ export function buildFuzzyUserDictionaryMatches(
     }
   }
 
-  // Also include terms from formatted `userDictionary` so manually added terms
-  // without recorded aliases still benefit from compound/pinyin/fuzzy recall.
   if (candidates.length < maxHintsScanned && userDictionary) {
     for (const term of extractTermsFromUserDictionary(userDictionary)) {
       if (candidates.length >= maxHintsScanned) break;
@@ -485,7 +448,6 @@ export function buildFuzzyUserDictionaryMatches(
 
   const matches: MatchCandidate[] = [];
   for (const candidate of candidates) {
-    // Tier 1: Exact normalized substring against known aliases.
     const exactAlias = candidate.aliases.find((alias) => normalizedDictation.includes(alias.matchText));
     if (exactAlias) {
       matches.push({
@@ -500,12 +462,10 @@ export function buildFuzzyUserDictionaryMatches(
       continue;
     }
 
-    // If the dictation already contains the exact term, skip noisy fuzzy matches.
     if (dictationAlreadyContainsExactTerm(normalizedDictation, candidate.termKey)) {
       continue;
     }
 
-    // Tiers 2-4: Fuzzy recall against the canonical term and its known aliases.
     const probeTexts = [candidate.term, ...candidate.aliases.map((alias) => alias.text)];
     let bestFuzzy: { surface: string; tier: 2 | 3 | 4; score: number } | null = null;
     for (const probe of probeTexts) {

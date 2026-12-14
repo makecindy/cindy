@@ -182,9 +182,6 @@ function VoiceLevelBars({
   }, [colors, phase, muted, reconnecting]);
 
   useEffect(() => {
-    // Pause waveform animations while the phone screen is locked/backgrounded (e.g. CarPlay
-    // audio background mode) and always use transform scaleY with useNativeDriver: true so
-    // animations never trigger JS-driven Fabric setNativeProps / ShadowTree commits.
     if (!active) {
       anims.forEach((val) => val.stopAnimation());
       return undefined;

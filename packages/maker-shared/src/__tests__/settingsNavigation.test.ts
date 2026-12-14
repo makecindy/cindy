@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildSettingsNavigationUrl, parseSettingsNavigationUrl, settingsNavigationRoute, navigateRemoteSettings } from '../settingsNavigation';
-// Unit: message links must retain their computer and reject commands/ambiguous targets.
 describe('settings navigation', () => {
   it('round trips a setting query without moving it to the viewing device', () => {
     const target = { tab: 'voice-input' as const, deviceId: 'computer-a', query: '语音 & 字典', section: 'voice-dictionary' };

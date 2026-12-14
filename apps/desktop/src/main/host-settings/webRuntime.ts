@@ -11,11 +11,8 @@ import { SETTINGS_WEB_CHANNELS, type SettingsWebCommand, type SettingsWebEnvelop
 import { executeWebHostCall, isWebHostCall, type WebHostCallDeps } from './webHostCalls.js';
 import { isMaintenanceRetry, MAINTENANCE_RETRY, runRemoteChange } from '../instance-runtime/maintenance.js';
 
-// Desktop startup provides these: DeviceLink dispatch and the remote desktop import Host settings,
-// so this module does not import them.
 let webHostCallDeps: WebHostCallDeps | null = null;
 
-/** Core host-settings command executor shared by CIS web transport and Device Link remote settings. */
 export async function executeHostSettingsCoreCommand(
   caller: HostSettingsCaller,
   command: Extract<SettingsWebCommand, { kind: 'read' | 'readBatch' | 'update' | 'receipt' }>,
@@ -49,7 +46,6 @@ export async function executeHostSettingsCoreCommand(
       const customizedKeys = settings.customizedKeys.filter(key => keys.includes(key));
       settings = { ...settings, value: project(settings.value), defaults: project(settings.defaults), customizedKeys, isCustomized: customizedKeys.length > 0 } as typeof settings;
     }
-    // New-task defaults stay in the app window's draft and are never ready here.
     return { ok: true, settings: { ...settings, domain,
       ...(settings.status === 'ready' && choices ? { choices } : {}) } } as SettingsWebResult;
   } catch (error) {
@@ -57,7 +53,6 @@ export async function executeHostSettingsCoreCommand(
   }
 }
 
-/** Private Host adapter for origin-checked browser requests delivered by the configured CIS. */
 export async function executeWebSettingsRequest(request: SettingsWebEnvelope, assertCurrent: () => void): Promise<SettingsWebResult> {
   assertCurrent();
   const caller = { id: `web:${request.sessionKey}`, assertCurrent };

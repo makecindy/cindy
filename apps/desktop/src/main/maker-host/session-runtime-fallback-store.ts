@@ -29,5 +29,4 @@ export function resetSessionRuntimeFallbackSettings(): SessionRuntimeFallbackSet
   return store.reset();
 }
 
-/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
 export const sessionRuntimeFallbackPortableSettings = portableOverrideSettings(store);

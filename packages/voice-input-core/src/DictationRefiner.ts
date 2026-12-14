@@ -21,20 +21,7 @@ type DictationRefinerOptions = {
   contextProvider?: () => DictationRefinementContext;
   historyProvider?: () => string[];
   promptCacheScope?: string;
-  /**
-   * Override the system prompt sent to the refiner model. When omitted, the
-   * package-bundled Chinese ASR cleanup prompt (see {@link DEFAULT_DICTATION_REFINER_SYSTEM_PROMPT})
-   * is used. Hosts that need different cleanup policies, languages, or
-   * product-specific terminology should inject their own here so the core
-   * package stays Host-agnostic.
-   */
   systemPrompt?: string;
-  /**
-   * Override the `promptVersion` tag stamped into the user payload. This tag
-   * is part of the prompt-cache key, so changing the systemPrompt without
-   * also bumping the version would silently reuse a stale cache entry.
-   * Defaults to {@link DEFAULT_DICTATION_REFINER_PROMPT_VERSION}.
-   */
   promptVersion?: string;
 };
 
@@ -51,42 +38,11 @@ const MAX_USER_DICTIONARY_ALIASES_SCANNED = 8;
 const MAX_USER_DICTIONARY_MATCHES = 12;
 const MAX_USER_DICTIONARY_MATCHES_CHARS = 1_800;
 
-// Divergence guard thresholds. Refinement is meant to be a near-identity
-// cleanup of the dictation; the model occasionally ignores the prompt's hard
-// prohibitions and instead answers/summarizes/translates it, inventing
-// brand-new content. Code (not prompt) is the deterministic backstop (design
-// rule 9). Rejection is safe: VoiceInputController keeps the user's raw ASR
-// text on accepted:false, so a false positive only costs polish, never content.
-//
-// Length is measured on CONTENT characters only — letters/digits/CJK, ignoring
-// whitespace, punctuation and markdown symbols (- # [ ] * etc.). This is the
-// key to honoring the product rule "support formatting / compression, not
-// translation": reflowing a dictation into a bulleted/Markdown list adds lots
-// of structural characters but almost no new content, so it does NOT count as
-// growth; only genuinely new content (an answer, a translation) multiplies the
-// content length.
-//
-// 1) Output content must be absolutely long. Short outputs cannot be a harmful
-//    answer/summary, and the ratio is noisy for short inputs.
 const DIVERGENCE_MIN_OUTPUT_CONTENT_CHARS = 48;
-// 2) Output content must dwarf the input. Polishing keeps length ~1x;
-//    compression only shrinks; formatting adds structure, not content — none of
-//    them triple the content length. A >=3x content blow-up is new material
-//    (answer / summary / translation), which we treat as out-of-bounds.
 const DIVERGENCE_MIN_LENGTH_RATIO = 3;
 
-/** Stable identifier for the bundled prompt; cache key uses this. */
 export const DEFAULT_DICTATION_REFINER_PROMPT_VERSION = 'dictation-refinement.zh.v20';
 
-/**
- * Default system prompt bundled with this package. Targets Chinese ASR
- * cleanup for the Cindy desktop app. Hosts can override this entirely via
- * {@link DictationRefinerOptions.systemPrompt} (don't forget to bump
- * {@link DictationRefinerOptions.promptVersion} so the cache key changes).
- *
- * Defined before the class so the constructor's default reference doesn't
- * trip TS strict's "used before declaration" check.
- */
 export const DEFAULT_DICTATION_REFINER_SYSTEM_PROMPT: string = `
 你是 Cindy 的语音听写整理器。将本次听写的 dictationText 整理成可直接插入光标处的文字。
 
@@ -101,13 +57,6 @@ export const DEFAULT_DICTATION_REFINER_SYSTEM_PROMPT: string = `
 只返回 JSON：{"text":"整理后的文字"}。
 `.trim();
 
-/**
- * DictationRefiner is the delayed cleanup lane for submitted dictation text.
- *
- * It never acts as the source of truth. The submitted ASR text remains the
- * base, and refinement only replaces the submitted range when it returns a
- * concrete changed text.
- */
 export class DictationRefiner {
   private readonly client: TextModelClient;
   private readonly model: string;
@@ -116,12 +65,6 @@ export class DictationRefiner {
   private readonly promptCacheScope?: string;
   private readonly systemPrompt: string;
   private readonly promptVersion: string;
-  /**
-   * Whether the active system prompt is the package-bundled default. The
-   * divergence guard only holds under that prompt's near-identity cleanup
-   * contract; a host-injected custom prompt may legitimately translate or
-   * rewrite, so the guard stands down (see refine()).
-   */
   private readonly usesBundledDefaultPrompt: boolean;
 
   constructor(options: DictationRefinerOptions) {
@@ -135,14 +78,6 @@ export class DictationRefiner {
     this.usesBundledDefaultPrompt = this.systemPrompt === DEFAULT_DICTATION_REFINER_SYSTEM_PROMPT;
   }
 
-  /**
-   * Builds a request that shares the exact prompt prefix of a real refinement
-   * (system prompt + promptVersion + context) with an empty dictationText.
-   * Hosts POST it to a warmup endpoint right when recording starts, so the
-   * upstream prompt cache is hot before the user stops speaking. The object
-   * key order matches refine(): everything up to and including `context` is a
-   * byte-identical prefix; only the trailing dictation-dependent fields differ.
-   */
   buildWarmupRequest(): { system: string; user: unknown; promptVersion: string } {
     const contextWithMatches = this.getContext('');
     const { replyToMessage, userDictionaryMatches, ...context } = contextWithMatches;
@@ -198,23 +133,6 @@ export class DictationRefiner {
       return reject(input.segmentIds, basedOnText, 'no_change', startedAt, refinedText);
     }
 
-    // Deterministic backstop for refinement that diverged from the dictation
-    // instead of cleaning it up (issue #336). Falls back to raw ASR.
-    //
-    // Treats LARGE divergence as out-of-bounds: output that is long, >=3x the
-    // dictation, and mostly new characters (see isRefinementDiverged). This
-    // catches the model answering / summarizing the dictation, and translating
-    // it — by product decision translation is NOT a supported refinement, so
-    // rejecting it (the user keeps their raw ASR text) is intended, even when
-    // the user configured instructions. Legitimate refinements are untouched:
-    //   - high-quality polishing / formatting keep the dictation's characters
-    //     (high carry-over, length stays ~1x), and
-    //   - modest compression only shortens (never reaches the >=3x threshold),
-    // so none of them trip the guard regardless of user instructions.
-    //
-    // Scoped to the bundled default prompt: a host that injects its own system
-    // prompt may run a deliberately different strategy (e.g. translation), which
-    // this length/overlap heuristic would misread, so it opts out.
     if (this.usesBundledDefaultPrompt && isRefinementDiverged(basedOnText, refinedText)) {
       return reject(input.segmentIds, basedOnText, 'diverged_too_far', startedAt, refinedText);
     }
@@ -245,11 +163,6 @@ export class DictationRefiner {
     const rawSelectionBefore = precedingRefinedText?.trim()
       ? joinRefinedSegments(base.selectionBefore ?? '', precedingRefinedText.trim())
       : (base.selectionBefore ?? '');
-    // The object key order is part of the prompt-cache strategy. Put stable
-    // user settings before the single voice-history block, and keep volatile
-    // cursor / per-request fields later so repeated refinements can reuse a
-    // longer provider prefix. `activeApp` is appended only when present so
-    // in-app callers and legacy strict servers see byte-identical payloads.
     return {
       uiLanguage: normalizeOptionalText(base.uiLanguage),
       sourceLanguage: normalizeOptionalText(base.sourceLanguage),
@@ -364,16 +277,6 @@ function sameNormalized(lhs: string, rhs: string): boolean {
   return normalizeOutputText(lhs) === normalizeOutputText(rhs);
 }
 
-/**
- * True when `refinedText` invented substantial new content instead of cleaning
- * up the dictation — i.e. the model answered / summarized / translated it
- * (issue #336). Conservative by design: it only fires when the output's CONTENT
- * (letters/digits/CJK, ignoring whitespace/punctuation/markdown) is both
- * absolutely long and >=3x the dictation's content. A miss (rare out-of-bounds
- * output slipping through) is cheaper than a false positive (dropping a good
- * refinement to raw ASR). Measuring content — not raw length — is what keeps
- * formatting / reflowing (which add structure, not content) from tripping it.
- */
 function isRefinementDiverged(basedOnText: string, refinedText: string): boolean {
   const inputContentLen = contentLength(basedOnText);
   const outputContentLen = contentLength(refinedText);
@@ -383,14 +286,6 @@ function isRefinementDiverged(basedOnText: string, refinedText: string): boolean
   return outputContentLen >= inputContentLen * DIVERGENCE_MIN_LENGTH_RATIO;
 }
 
-/**
- * Count of "content" code points — letters, digits and CJK — ignoring
- * whitespace, punctuation and markdown symbols (- # [ ] * > | etc.). Iterating
- * with for..of yields whole code points, so emoji / surrogate pairs are not
- * miscounted. Used so that reflowing the dictation into a list or adding
- * Markdown structure (lots of non-content characters) does not register as the
- * dictation having grown.
- */
 function contentLength(text: string): number {
   let count = 0;
   for (const ch of text) {

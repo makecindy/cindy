@@ -17,24 +17,10 @@ import {
   snapAgentIslandCompactHardwareContentWidth,
 } from '../agentIsland';
 
-/**
- * 灵动岛计数徽标由 native helper(macos-agent-island-helper.swift)绘制,但 carrier
- * 窗口宽度由这里的 TS 计算决定,两侧必须算出**完全相同**的徽标宽度:
- *
- * - TS 估小 → native 的预留被 carrier 宽度 clamp 掉,徽标被 `.clipped()` 切掉
- * - 两侧不等 → native 的吸附/持久化归一化拿 main 交付的宽度去比自己的值时永远对不上
- *   (PR #698 review 里两次踩到)
- *
- * 所以 Swift 的 `PillBadge.intrinsicWidth` 不做 NSFont 测量,而是与这里同一套按位数算的
- * 标称公式。下表的 layoutWidth 就是两侧都应算出的值;renderedWidth 是 SwiftUI 实际绘制
- * 宽度(NSHostingView 实测),标称值必须能覆盖它。
- */
 const NATIVE_COMPACT_BADGE_WIDTH: Array<{
   label: string;
   pillSnapshot: AgentIslandCompactBadgeCounts;
-  /** Swift `PillBadge.intrinsicWidth(compact: true)` 应算出的值,必须与 TS 完全一致。 */
   layoutWidth: number;
-  /** SwiftUI 实绘宽度,标称宽度必须 >= 它,否则仍会被裁。 */
   renderedWidth: number;
 }> = [
   { label: '单会话', pillSnapshot: { attentionCount: 0, runningSessionCount: 0, sessionCount: 1 }, layoutWidth: 22, renderedWidth: 22 },
@@ -50,12 +36,10 @@ const NATIVE_COMPACT_BADGE_WIDTH: Array<{
 
 const NOTCH_WIDTHS = [180, 200, 210, 215];
 
-/** native `CompactSessionView.hardwareNotchBody` 的侧宽公式。 */
 function sideWidth(contentWidth: number, notchWidth: number): number {
   return Math.max(32, (contentWidth - notchWidth) / 2);
 }
 
-/** native `hardwareNotchSideInset(sideWidth:compactWidth:)`,compactWidth 固定 22。 */
 function trailingInset(side: number): number {
   return Math.max(7, (Math.min(side, 40) - 22) / 2);
 }
@@ -67,7 +51,6 @@ describe('getAgentIslandCompactBadgeSegments', () => {
     expect(segments(0, 10, 10)).toEqual(['10']);
     expect(segments(2, 8, 10)).toEqual(['2', '·', '8']);
     expect(segments(3, 0, 3)).toEqual(['3']);
-    // 只剩已读完成等既不运行也不需关注的任务时,退回任务总数。
     expect(segments(0, 0, 2)).toEqual(['2']);
   });
 });
@@ -91,7 +74,6 @@ describe('getAgentIslandCompactBadgeWidth', () => {
   it('单个计数在 22pt 最小宽度内不变宽,超出后同样按位数增长', () => {
     expect(getAgentIslandCompactBadgeWidth({ attentionCount: 0, runningSessionCount: 0, sessionCount: 1 })).toBe(22);
     expect(getAgentIslandCompactBadgeWidth({ attentionCount: 0, runningSessionCount: 0, sessionCount: 12 })).toBe(22);
-    // 位数够多时单个计数也会超过最小宽度 —— 公式对两种形态都是按 segment 长度算的。
     expect(getAgentIslandCompactBadgeWidth({ attentionCount: 0, runningSessionCount: 0, sessionCount: 1234 }))
       .toBeGreaterThan(22);
     const oneDigit = getAgentIslandCompactBadgeWidth({ attentionCount: 1, runningSessionCount: 2, sessionCount: 3 });
@@ -204,13 +186,6 @@ describe('getAgentIslandDefaultContentWidth: 刻痕机为计数徽标预留宽�
   });
 });
 
-/**
- * 跨语言契约:carrier 窗口宽度由 TS 算,native 只能在 `availableFrameWidth` 之内再 clamp。
- * 下面复刻 native `AgentIslandLayout.computeWidth` 的 preferred 分支(常量与
- * macos-agent-island-helper.swift 一一对应),确认 TS 交付的 carrier 不会把 native 自己的
- * 徽标预留 clamp 掉 —— 这正是 PR #698 第二轮 review 指出的失效环节。native 侧改动这段
- * 逻辑时,这里需要一起更新。
- */
 function nativeCompactContentWidth(input: {
   tsContentWidth: number;
   notchWidth: number;
@@ -268,7 +243,7 @@ describe('TS carrier 宽度 → native 宽度链路', () => {
 
   it('回归:旧的 TS 宽度(notch + 64)会让 native 预留被 clamp 掉', () => {
     const notchWidth = 200;
-    const nativeBadgeWidth = 44; // 11/12
+    const nativeBadgeWidth = 44;
     const legacyTsWidth = notchWidth + AGENT_ISLAND_COMPACT_HARDWARE_ACTIVE_EXTRA_WIDTH;
     const resolved = nativeCompactContentWidth({
       tsContentWidth: legacyTsWidth,
@@ -291,7 +266,6 @@ describe('snapAgentIslandCompactHardwareContentWidth', () => {
       screenMetrics,
       pillSnapshot,
     });
-    // 旧的默认宽度(notch + 64)现在落在吸附区间内,应被吸附到更宽的 basicWidth。
     expect(snapAgentIslandCompactHardwareContentWidth({
       desiredWidth: notchWidth + AGENT_ISLAND_COMPACT_HARDWARE_ACTIVE_EXTRA_WIDTH,
       clampedWidth: notchWidth + AGENT_ISLAND_COMPACT_HARDWARE_ACTIVE_EXTRA_WIDTH,
@@ -315,8 +289,6 @@ describe('snapAgentIslandCompactHardwareContentWidth', () => {
   });
 
   it('计数变多不会把此前停在 basic 的持久化宽度判成 hidden(灵动岛不塌缩)', () => {
-    // 回归:三位数徽标把 basicWidth 撑到 320,若 hidden 阈值也跟着抬到 272,
-    // 用户此前存下的 basic 宽度 264 会被判成 hidden,整个 compact 岛被收起。
     const notchWidth = 200;
     const persistedBasicWidth = notchWidth + AGENT_ISLAND_COMPACT_HARDWARE_ACTIVE_EXTRA_WIDTH;
     const screenMetrics = { hasNotch: true, notchWidth };
@@ -355,7 +327,6 @@ describe('snapAgentIslandCompactHardwareContentWidth', () => {
       screenMetrics,
       pillSnapshot,
     });
-    // 旧 basic 264、hidden 200、gap 64 → 阈值 264 - 32 = 232。
     expect(snapAgentIslandCompactHardwareContentWidth({
       desiredWidth: 240,
       clampedWidth: 240,
@@ -375,8 +346,6 @@ describe('snapAgentIslandCompactHardwareContentWidth', () => {
   });
 
   it('持久化的是与徽标无关的 basic 宽度时,计数升降都能正确跟随', () => {
-    // native 侧 `persistedCompactContentWidth` 保证停在 basic 吸附位时存下的是
-    // 与计数无关的 baseBasicWidth,这里验证存下该标量后两个方向都归一到当前 basic。
     const notchWidth = 200;
     const screenMetrics = { hasNotch: true, notchWidth };
     const persisted = notchWidth + AGENT_ISLAND_COMPACT_HARDWARE_ACTIVE_EXTRA_WIDTH;
@@ -393,14 +362,11 @@ describe('snapAgentIslandCompactHardwareContentWidth', () => {
     const wide = resolveFor({ attentionCount: 11, runningSessionCount: 12, sessionCount: 23 });
     const narrow = resolveFor({ attentionCount: 0, runningSessionCount: 0, sessionCount: 1 });
     expect(wide).toBeGreaterThan(persisted);
-    // 计数回落后必须收缩回旧的 basic 宽度,不能停在为宽徽标撑开的宽度上。
     expect(narrow).toBe(persisted);
     expect(narrow).toBeLessThan(wide);
   });
 
   it('介于旧 basic 与新 basic 之间的自由宽度不被吞掉', () => {
-    // 回归:用户此前把岛拖到 280(旧 basic 264 之上,属自由宽度)。若按放大后的 basicWidth
-    // 判定,280 会被"升级"成 306,再被 native 的持久化归一化写回 264,永久覆盖用户偏好。
     const notchWidth = 200;
     const screenMetrics = { hasNotch: true, notchWidth };
     const baseBasic = notchWidth + AGENT_ISLAND_COMPACT_HARDWARE_ACTIVE_EXTRA_WIDTH;
@@ -427,7 +393,6 @@ describe('snapAgentIslandCompactHardwareContentWidth', () => {
           `自由宽度 ${freeWidth} 被吸附掉了`,
         ).toBe(freeWidth);
       }
-      // 恰好停在旧 basic 吸附位的仍然跟随到新 basic。
       expect(snapAgentIslandCompactHardwareContentWidth({
         desiredWidth: baseBasic,
         clampedWidth: baseBasic,
@@ -460,11 +425,6 @@ describe('snapAgentIslandCompactHardwareContentWidth', () => {
   });
 });
 
-/**
- * 灵动岛余量芯片由 native 绘制,宽度不为余量加宽(用户自己设的),helper 用 main 下发的标称宽度
- * (`AgentIslandQuotaItem.width`)判断放得下几个。标称值若小于实绘,最后一个芯片会被裁掉一截。
- * renderedWidth 是 SwiftUI 实绘宽度(NSHostingView 实测,10pt logo + 3pt 间距 + 10pt 等宽字)。
- */
 describe('getAgentIslandQuotaChipWidth', () => {
   it('标称宽度覆盖 SwiftUI 实绘宽度,含中日文标签', () => {
     const rendered: Array<[string, number]> = [

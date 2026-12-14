@@ -14,7 +14,6 @@ function boundedText(value: string): string {
 }
 
 function dataUrlSummary(value: string): string | null {
-  // 结构性解析，不对数百万字符的载荷跑正则（#5081）。
   const parsed = parseDataUrl(value);
   if (!parsed) return null;
   const bytes = parsed.base64
@@ -39,15 +38,10 @@ function urlForLog(rawUrl: string, stripFragment: boolean): string {
   }
 }
 
-/** 保留实际请求 URL，只脱敏可能携带凭证的 query 值；fragment 不会发给上游。 */
 export function mediaRequestUrlForLog(rawUrl: string): string {
   return urlForLog(rawUrl, true);
 }
 
-/**
- * 请求参数日志保留真实结构和值；凭证、data URL、二进制与本地文件内容只留描述，
- * 避免日志泄露密钥或被图片/视频 base64 撑爆。
- */
 export function mediaRequestParamsForLog(value: unknown): unknown {
   const seen = new WeakSet<object>();
 
@@ -94,7 +88,6 @@ export function mediaRequestParamsForLog(value: unknown): unknown {
   return visit(value, null, 0);
 }
 
-/** Keep diagnostic reasons without logging error payloads, stacks, or credential-bearing URLs. */
 export function mediaErrorForLog(error: unknown): string {
   const message = error instanceof Error
     ? error.message
@@ -105,10 +98,6 @@ export function mediaErrorForLog(error: unknown): string {
 const MAX_STACK_FRAMES = 6;
 const MAX_STACK_CHARS = 1_500;
 
-/**
- * 有界的调用栈摘要：只保留错误类型与前几帧位置，脱敏 URL/凭证，不带消息载荷。
- * 供本地组装阶段这类「message 一句话定位不了」的失败（#5081 的 RangeError）留下线索。
- */
 export function mediaErrorStackForLog(error: unknown): string | null {
   if (!(error instanceof Error) || typeof error.stack !== 'string') return null;
   const frames = error.stack

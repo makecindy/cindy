@@ -1,10 +1,3 @@
-/**
- * useAutomationGroupCollapsed 的持久化 store(轴 1:自动化分组文件夹开/关)。
- *
- * 默认收起(storage 无条目)、仅持久化已展开的组、收起即删除该 key、
- * 跨"重启"记忆上次展开。项目 vitest env=node 无 window,沿用 modelVisibilityPrefs 同款
- * 最小 localStorage stub。
- */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { sidebarOwnerStorageKey } from '@/lib/sidebarOwnerStorage';
 
@@ -68,7 +61,6 @@ describe('automation group collapse store', () => {
     const first = await loadModule();
     first.setAutomationGroupCollapsed('schedule:a', false, OWNER_ID);
 
-    // 模拟重启:重置模块注册表,localStorage(memStorage)保留。
     vi.resetModules();
     const second = await loadModule();
     expect(second.isAutomationGroupCollapsed('schedule:a', OWNER_ID)).toBe(false);
@@ -83,7 +75,6 @@ describe('automation group collapse store', () => {
     );
 
     const { isAutomationGroupCollapsed } = await loadModule();
-    // 不存在年龄清理:再老的收起记录也保留,绝不"用了一阵自己弹开"。
     expect(isAutomationGroupCollapsed('schedule:ancient', OWNER_ID)).toBe(true);
   });
 });

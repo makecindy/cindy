@@ -1,8 +1,3 @@
-/**
- * 伙伴真技能存储的单测。全部跑在 os.tmpdir() 的独立目录上,不碰真 userData
- * (credentials-and-local-storage.md「测试生成物」)。
- */
-
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -55,7 +50,6 @@ describe('normalizeBotSkillSlug', () => {
   });
 
   it('refuses a name that leaves nothing usable instead of inventing one', () => {
-    // 造一个用户在设置页认不出来的随机名比拒绝更糟 —— 调用方要么换名要么给显式 slug。
     expect(normalizeBotSkillSlug('周报怎么写')).toBeNull();
     expect(normalizeBotSkillSlug('---')).toBeNull();
     expect(normalizeBotSkillSlug('')).toBeNull();
@@ -73,7 +67,6 @@ describe('SKILL.md frontmatter', () => {
     });
     const parsed = parseBotSkillFile(source);
     expect(parsed.name).toBe('a "quoted" name');
-    // 换行被压成空格:frontmatter 的 description 是单行 hook。
     expect(parsed.description).toBe('line one line two');
     expect(parsed.updatedAt).toBe('2026-08-19T00:00:00.000Z');
     expect(parsed.body).toBe('do the thing');
@@ -173,9 +166,7 @@ describe('saveBotSkill — 形成', () => {
   });
 
   it('preserves more than 142 skills and allows continued learning', async () => {
-    // Capture this test's directory so a timed-out continuation cannot use a later fixture.
     const testUserDataDir = userDataDir;
-    // Seed existing files directly: saving each one repeatedly scans the growing directory.
     for (let index = 0; index < 142 - 1; index += 1) {
       const slug = `skill-${index}`;
       const skillDir = path.join(botSkillsDir(testUserDataDir, 'bot-1'), slug);
@@ -197,11 +188,9 @@ describe('saveBotSkill — 形成', () => {
   });
 
   it('never lets a slug escape the per-bot skills dir', async () => {
-    // 写入侧:slug 先过规范化,`../` 里的分隔符压根活不下来。
     const { record } = await saveBotSkill(userDataDir, 'bot-1', { ...SAMPLE, slug: '../../evil' });
     expect(record.slug).toBe('evil');
     expect(record.dirPath).toBe(path.join(botSkillsDir(userDataDir, 'bot-1'), 'evil'));
-    // 读 / 删侧收的是已存在的 slug(不再规范化),由 resolveSkillDir 挡住穿越。
     await expect(readBotSkill(userDataDir, 'bot-1', '../../../etc')).rejects.toBeInstanceOf(
       BotSkillStoreError,
     );
@@ -378,9 +367,6 @@ it('preserves a foreground edit when background learning uses an older snapshot'
 });
 
 describe('verbatim SKILL.md (cloud companions)', () => {
-  // #12112: moving the restore limit must not bypass the settings edit limit.
-  // Unit tier: the custom-frontmatter editor previously relied on the raw writer;
-  // include a short multibyte string over 64 KiB to protect byte (not character) counting.
   it.each([
     { label: 'boundary', body: 'x'.repeat(BOT_SKILL_MAX_BODY_BYTES), accepted: true },
     { label: 'Windows newlines', body: 'x\r\n'.repeat(26_000) + 'x', accepted: true },
@@ -417,7 +403,6 @@ describe('verbatim SKILL.md (cloud companions)', () => {
     expect(await fs.readFile(path.join(botSkillsDir(userDataDir, 'bot_c'), 'brew', 'helper.sh'), 'utf8')).toBe('echo hi');
   });
 
-  // The settings switch must not rewrite a skill or bring back one deleted while it was queued.
   it('turns a skill off and on by moving it, and refuses a skill that no longer exists', async () => {
     const source = '---\nname: brew\ndescription: Brew\nlicense: MIT\n---\n\nsteps\n';
     await saveBotSkillSource(userDataDir, 'bot_d', 'brew', source);
@@ -430,8 +415,6 @@ describe('verbatim SKILL.md (cloud companions)', () => {
     expect(await listBotSkillSources(userDataDir, 'bot_d')).toEqual([]);
   });
 
-  // Editing an imported skill from settings must keep frontmatter Cindy does not write, and a
-  // rename and the version stamp must stick so a second, stale editor cannot overwrite it.
   it('patches an imported skill in place and refuses a save based on an older read', async () => {
     const own = '---\nname: brew\ndescription: Old\nallowed-tools:\n  - Bash\nmetadata:\n  author: me\n---\n\nold steps\n';
     const edit = { name: 'Brew tea', description: 'New "tea"', body: 'new steps', updatedAt: '2026-11-01T00:00:00.000Z' };
@@ -445,14 +428,12 @@ describe('verbatim SKILL.md (cloud companions)', () => {
 
     await saveBotSkillSource(userDataDir, 'bot_e', 'brew', own);
     await saveBotSkillSource(userDataDir, 'bot_e', 'brew', patched, { expectedUpdatedAt: '' });
-    // A second editor opened before the first save still holds the empty stamp.
     await expect(saveBotSkillSource(userDataDir, 'bot_e', 'brew', own, { expectedUpdatedAt: '' })).rejects.toThrow('Skill changed during review');
     expect(await readBotSkillSource(userDataDir, 'bot_e', 'brew')).toBe(patched);
   });
 });
 
 describe('strict skill reads (cloud companions)', () => {
-  // chmod cannot make a file unreadable on Windows.
   it.skipIf(process.platform === 'win32')('lists every skill source, empty without a folder, and fails instead of hiding an unreadable one', async () => {
     expect(await listBotSkillSources(userDataDir, 'bot_b')).toEqual([]);
     const source = '---\nname: brew\ndescription: Brew\n---\n\nsteps\n';
@@ -463,7 +444,6 @@ describe('strict skill reads (cloud companions)', () => {
     try {
       await expect(listBotSkillSources(userDataDir, 'bot_b')).rejects.toMatchObject({ code: 'EACCES' });
       await expect(readBotSkillSource(userDataDir, 'bot_b', 'brew')).rejects.toMatchObject({ code: 'EACCES' });
-      // The settings list keeps its lenient behaviour.
       expect(await listBotSkills(userDataDir, 'bot_b')).toEqual([]);
     } finally {
       await fs.chmod(dir, 0o700);

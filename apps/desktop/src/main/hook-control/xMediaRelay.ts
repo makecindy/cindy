@@ -1,9 +1,3 @@
-/**
- * X 视频分块转传（协议见 slack-hook-protocol 的 x.media.*）。
- *
- * 读一段发一段，等 server 确认后才发下一段，内存里最多一段。上传在回帖前完成，失败时
- * 调用方照常发正文并提示附件未发出。不做断点续传：中途断线就算这条视频失败。
- */
 import { randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
 
@@ -19,7 +13,6 @@ import {
 } from '@cindy/slack-hook-protocol';
 
 const STEP_TIMEOUT_MS = 120_000;
-/** server 等 X 处理视频：最多轮询 61 次，每次不超过 30 秒。 */
 const FINALIZE_TIMEOUT_MS = 35 * 60_000;
 
 export class XMediaRelayError extends Error {

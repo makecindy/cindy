@@ -1,19 +1,11 @@
 import { BlockList, isIP } from 'node:net';
 
-/** Only the last few X-Forwarded-For hops can have been appended by trusted proxies. */
 const MAX_FORWARDED_HOPS = 8;
 
-/** `::ffff:192.0.2.1` and `192.0.2.1` are the same client; key and log it one way. */
 export function plainAddress(address: string): string {
   return /^::ffff:\d{1,3}(?:\.\d{1,3}){3}$/i.test(address) ? address.slice(7) : address;
 }
 
-/**
- * Proxies whose X-Forwarded-For append is believed: loopback always (a local Nginx or the
- * Desktop ingress), plus the configured addresses or CIDRs of a load balancer that connects
- * to the relay itself. A load balancer re-originates every connection, so without it every
- * client appears as the balancer and shares one rate-limit bucket.
- */
 export function trustedProxies(entries: readonly string[] = []): (address: string) => boolean {
   const list = new BlockList();
   list.addSubnet('127.0.0.0', 8, 'ipv4');
@@ -33,11 +25,6 @@ export function trustedProxies(entries: readonly string[] = []): (address: strin
   };
 }
 
-/**
- * The client a request is attributed to. Each trusted proxy appends the peer it saw, so walk
- * X-Forwarded-For from the right past trusted hops; entries left of the first untrusted hop
- * were written by the client and are never believed.
- */
 export function clientAddressOf(peer: string | undefined, forwarded: string | string[] | undefined,
   trusted: (address: string) => boolean): string {
   const direct = plainAddress(peer ?? 'unknown');

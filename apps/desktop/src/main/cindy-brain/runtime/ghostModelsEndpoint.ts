@@ -1,9 +1,3 @@
-/**
- * /models: where a plugin publishes the models it adds to the model picker.
- *
- * Same shape as /kv: free of Electron, called from the cindy-ghost:// handler. Unchanged lists do not
- * notify, so a plugin can safely publish every time it starts.
- */
 import { parseGhostPublishedModels, type GhostModelsNeeds } from '@cindy/plugin-protocol';
 
 export interface GhostModelsEndpointStore {
@@ -18,7 +12,6 @@ export async function handleGhostModelsRequest(args: {
   method: string;
   readBodyText: () => Promise<string>;
   isCurrent: () => boolean;
-  /** Null when the plugin is not installed. */
   needs: () => GhostModelsNeeds | undefined | null;
   store: GhostModelsEndpointStore;
   onChanged: () => void;

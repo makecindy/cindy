@@ -11,9 +11,6 @@ import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { mobileToolRowWording } from '@/i18n/toolWording';
 import { summarizeToolRowPresentation, summarizeWorkGroupPresentation } from '@/session/messagePresentation';
 
-// Exercise the production hooks with a real languageChanged subscription and
-// stable props. Importing the whole native message tree would mask these local
-// subscriptions behind parent renders and require unrelated native view mocks.
 const source = ts.createSourceFile('MessageRenderer.tsx', readFileSync(resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 function component(name: string): ts.FunctionDeclaration | ts.FunctionExpression {
   let found: ts.FunctionDeclaration | ts.FunctionExpression | undefined;
@@ -86,7 +83,6 @@ describe('message activity wording refreshes with app language', () => {
       + statements('MarkdownBodyBase', ['renderInlines', 'renderTextRunBlock'])
       + '; return createElement(Block, { render: renderTextRunBlock }); };';
     const Markdown = compile(code, { ...bindings, Block, i18n, Text, MessageBodyText: Text,
-      // Keep native span imports bound in this DOM-only locale harness.
       MarkdownSelectableSpan: Text, UITextView: Text,
       styles: {}, layout: { markdownBodyGap: 0 }, selectable: false, hasNestedLists: false, spanFor: () => undefined,
       onOpenSessionLink: undefined, openMarkdownImage: undefined, openMarkdownMedia: undefined,

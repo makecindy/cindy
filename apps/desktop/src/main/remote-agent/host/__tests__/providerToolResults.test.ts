@@ -1,10 +1,3 @@
-// 测试价值
-// - 生产入口与可观察结果：createProviderToolResultsInterceptor（runHost 隧道中拦截 Claude Code
-//   `POST /mcp/cindy_exec` 的 Read/Bash 调用）在真实临时文件系统上的读取、分页、安全隔离与提示行为。
-// - 业务/缺陷依据：远程 Claude Code 超长 MCP 输出落盘在提供端本机 `<CLAUDE_CONFIG_DIR>/projects/<shadowKey>/<sid>/tool-results/`，
-//   转发到执行端读取会触发 ENOENT 与重复 Bash 重试空转。
-// - 现有覆盖缺口：提供端本机 tool-results 拦截器为新增模块，需要端到端覆盖正常读取、多账号配置目录、
-//   符号链接逃逸拒绝、跨任务隔离、非只读工具放行与 Bash 引导提示。
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -66,10 +59,8 @@ describe('createProviderToolResultsInterceptor', () => {
       isAuthorized: () => true,
     });
 
-    // 未登记该多账号配置目录前，不拦截。
     expect(await intercept(mcpCallRequest('Read', { file_path: spilledFile }))).toBeNull();
 
-    // 登记多账号 CLAUDE_CONFIG_DIR 后，支持 offset/limit 精确分页读取。
     dynamicConfigDirs.push(accountConfigDir);
     const res = await intercept(mcpCallRequest('Read', { file_path: spilledFile, offset: 2, limit: 2 }, 'req-42'));
     expect(res).not.toBeNull();
@@ -85,8 +76,6 @@ describe('createProviderToolResultsInterceptor', () => {
     expect(body.result.content[0].text).not.toContain('line-four');
   });
 
-  // PR #14276, unit: the production interceptor must leave an unverifiable
-  // project key on the normal remote path, for both Read and Bash guidance.
   it.each(['', '-private-hash'])('does not intercept truncated project keys with suffix %j', async (suffix) => {
     const root = await makeTempDir();
     const shadowDir = path.join(root, 'x'.repeat(201), 'task');
@@ -138,7 +127,6 @@ describe('createProviderToolResultsInterceptor', () => {
       isAuthorized: () => authorized,
     });
 
-    // 符号链接逃逸必须拒绝，绝不返回外部文件内容。
     const escapeRes = await intercept(mcpCallRequest('Read', { file_path: escapedLink }));
     expect(escapeRes).not.toBeNull();
     const escapeBody = JSON.parse(escapeRes!.body!.toString('utf8')) as {
@@ -147,7 +135,6 @@ describe('createProviderToolResultsInterceptor', () => {
     expect(escapeBody.result.isError).toBe(true);
     expect(escapeBody.result.content[0].text).not.toContain('TOP_SECRET_VALUE');
 
-    // The bucket itself must also stay anchored to the matched project.
     const redirectedBucket = path.join(ownProjectDir, 'other-sdk-session', 'tool-results');
     await fs.mkdir(path.dirname(redirectedBucket));
     await fs.symlink(siblingToolResults, redirectedBucket, 'junction');
@@ -155,13 +142,11 @@ describe('createProviderToolResultsInterceptor', () => {
     expect(redirected).not.toBeNull();
     expect(JSON.parse(redirected!.body!.toString('utf8')).result.isError).toBe(true);
 
-    // 其他任务的 tool-results、会话 jsonl、路径穿越与 Write 工具绝不在提供端拦截。
     expect(await intercept(mcpCallRequest('Read', { file_path: siblingFile }))).toBeNull();
     expect(await intercept(mcpCallRequest('Read', { file_path: transcriptFile }))).toBeNull();
     expect(await intercept(mcpCallRequest('Read', { file_path: path.join(ownToolResults, '..', '..', 'sid-1.jsonl') }))).toBeNull();
     expect(await intercept(mcpCallRequest('Write', { file_path: normalSpill, content: 'mutated' }))).toBeNull();
 
-    // Bash 引用本任务 tool-results 时返回明确 Read 引导，不执行命令。
     const bashRes = await intercept(mcpCallRequest('Bash', { command: `cat ${normalSpill}` }));
     expect(bashRes).not.toBeNull();
     const bashBody = JSON.parse(bashRes!.body!.toString('utf8')) as {
@@ -170,7 +155,6 @@ describe('createProviderToolResultsInterceptor', () => {
     expect(bashBody.result.isError).toBe(true);
     expect(bashBody.result.content[0].text).toContain('Read');
 
-    // 运行已关闭/撤销时拒绝服务。
     authorized = false;
     expect(await intercept(mcpCallRequest('Read', { file_path: normalSpill }))).toBeNull();
   });

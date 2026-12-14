@@ -74,11 +74,9 @@ describe('provisional sessions', () => {
     const dialogueDir = path.join(userData, 'dialogues', 'unsent');
     markProvisionalSession('unsent', 1_000, dialogueDir);
     markProvisionalSession('sent-later', 1_000);
-    // Opened with a caller-chosen folder: the row goes, the folder is never Cindy's to remove.
     markProvisionalSession('explicit', 1_000);
     expect(isProvisionalSession('unsent')).toBe(true);
 
-    // Next launch: the in-memory registry is gone, the file is not.
     resetProvisionalSessionsForTest();
     const db = openDb();
     fs.mkdirSync(dialogueDir, { recursive: true });
@@ -88,7 +86,6 @@ describe('provisional sessions', () => {
     fs.mkdirSync(explicitDir, { recursive: true });
     db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run('explicit', 'dialogue', explicitDir, null);
     configureProvisionalSessions(userData);
-    // Until swept, a leftover still counts as unsent (hidden from controllers).
     expect(isProvisionalSession('unsent')).toBe(true);
     await expect(sweepLeftoverProvisionalSessions(5_000)).resolves.toEqual(['unsent', 'explicit']);
     expect(fs.existsSync(explicitDir)).toBe(true);
@@ -96,7 +93,6 @@ describe('provisional sessions', () => {
 
     expect(rowExists(db, 'unsent')).toBe(false);
     expect(fs.existsSync(dialogueDir)).toBe(false);
-    // Already sent: an ordinary task now, never deleted.
     expect(rowExists(db, 'sent-later')).toBe(true);
     expect(fs.existsSync(path.join(userData, 'provisional-sessions.json'))).toBe(false);
   });
@@ -117,9 +113,8 @@ describe('provisional sessions', () => {
     openDb();
     markProvisionalSession('from-a', 1_000);
     detach?.();
-    openDb(); // account B
+    openDb();
     expect(claimOwnedProvisionalSession('from-a')).toBe('foreign');
-    // Still hidden from controllers, and kept on disk for account A's next sweep.
     expect(isProvisionalSession('from-a')).toBe(true);
     const saved = JSON.parse(fs.readFileSync(path.join(userData, 'provisional-sessions.json'), 'utf8'));
     expect(saved.entries.map((entry: { id: string }) => entry.id)).toEqual(['from-a']);
@@ -146,7 +141,6 @@ describe('provisional sessions', () => {
     fs.writeFileSync(path.join(dir, 'notes.md'), 'x');
     removeEmptyDialogueDir('task-1', dir);
     expect(fs.existsSync(dir)).toBe(true);
-    // Never touches a folder that is not this task's own.
     const shared = path.join(userData, 'shared');
     fs.mkdirSync(shared);
     removeEmptyDialogueDir('task-1', shared);

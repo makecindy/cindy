@@ -65,8 +65,6 @@ export function ContextSheet(props: ContextSheetProps) {
   const { t } = useTranslation();
   const pending = useRef<(() => void) | null>(null);
   const { colors } = useTheme();
-  // Reopening during the dismiss animation drops the previous row action, so a later
-  // ordinary close cannot replay a stale picker.
   useEffect(() => {
     if (props.visible) pending.current = null;
   }, [props.visible]);
@@ -109,7 +107,6 @@ export function ContextSheetGroup({
   footerTone,
   footerTestID,
 }: ContextSheetGroupProps) {
-  // 说明写在卡片下方(原生 Section footer)。
   return (
     <Section
       title={label || undefined}
@@ -173,7 +170,6 @@ export function ContextSheetRow(props: ContextSheetRowProps) {
         <ProgressView />
       ) : props.trailing && props.trailing !== "chevron" ? (
         <RNHostView matchContents>
-          {/* matchContents reads this RN View's bounds, not the nested icon's size. */}
           <View style={props.trailingSize != null ? {
             width: props.trailingSize,
             height: props.trailingSize,
@@ -188,8 +184,6 @@ export function ContextSheetRow(props: ContextSheetRowProps) {
   );
   const accessibility = props.accessibilityHint ? [accessibilityHint(props.accessibilityHint)] : [];
   if (props.trailingAction && !props.busy) {
-    // 带行尾独立动作按钮的行(如协同 Worker 行的「…」管理入口):
-    // 拆成两个平级原生交互区，避免父级 SwiftUI onTapGesture 吞掉右侧按钮点按，同时满足 44×44pt 触控热区。
     const action = props.trailingAction;
     const actionDisabled = inactive || !!action.disabled;
     const longPress = props.onLongPress;
@@ -249,8 +243,6 @@ export function ContextSheetRow(props: ContextSheetRowProps) {
     );
   }
   if (props.onLongPress) {
-    // 带长按的行(协同 Worker):SwiftUI Button 与长按手势会互相抢,改用同一视图上的
-    // 点按 + 长按手势,点按直接执行,长按弹出管理操作。
     const longPress = props.onLongPress;
     return content([
       listRowInsets({ top: 4, bottom: 4, leading: 16, trailing: 16 }),
@@ -287,7 +279,6 @@ export function ContextSheetFooterButton(props: ContextSheetFooterButtonProps) {
         disable(!!props.disabled || !!props.busy),
       ]}
     >
-      {/* 撑满宽度的 frame 放在标签里:放在 Button 上只会放大点击区,胶囊仍按文字收缩。 */}
       {props.busy
         ? <ProgressView modifiers={[tint(colors.ctaText), frame({ maxWidth: Infinity, minHeight: 44 })]} />
         : <Text modifiers={[foregroundStyle(colors.ctaText), frame({ maxWidth: Infinity, minHeight: 44 })]}>{props.label}</Text>}
@@ -308,12 +299,10 @@ export function ContextSheetNote({ text, tone = 'secondary', testID }: {
   );
 }
 
-/** 由现有 Section 提供独立操作失败的卡片容器。 */
 export function ContextSheetError({ text, testID }: { text: string; testID?: string }) {
   return <NativeErrorNotice message={text} testID={testID} />;
 }
 
-/** 面板顶部的轻量只读信息卡片（全对比度、非按钮），用于呈现对象状态而非禁用行。 */
 export function ContextSheetInfoCard(props: ContextSheetInfoCardProps) {
   const { colors } = useTheme();
   return (
@@ -420,13 +409,10 @@ export function ContextSheetSelectRow(props: ContextSheetSelectRowProps) {
 }
 
 const CHIP_HEIGHT = 32;
-/** 系统表单行里文字距卡片左右边的距离：自绘的标签排和工具行按它对齐上下的文字。 */
 const FORM_ROW_TEXT_INSET = 20;
 
-/** 一排可点的小标签(角色等)，末尾可带加号。排不下时横向滑动；长按用于移除这类管理操作。 */
 export function ContextSheetChipRow(props: ContextSheetChipRowProps) {
   const { colors } = useTheme();
-  // 可见的胶囊 32pt，外面再撑到 44pt 作为点按范围。
   const chip = (selected: boolean) => [
     frame({ height: CHIP_HEIGHT }),
     background(selected ? colors.cta : colors.surfaceChip, shapes.capsule()),
@@ -460,7 +446,6 @@ export function ContextSheetChipRow(props: ContextSheetChipRowProps) {
                 ...chip(selected),
                 accessibilityAddTraits(selected ? ['isButton', 'isSelected'] : ['isButton']),
                 ...(longPress && props.longPressHint ? [accessibilityHint(props.longPressHint)] : []),
-                // 点按要排在长按前面：只挂长按会拦住这一排的横向滑动。
                 ...(props.disabled ? [] : [
                   onTapGesture(() => props.onChange(item.id)),
                   ...(longPress ? [onLongPressGesture(() => longPress(item.id))] : []),
@@ -491,16 +476,11 @@ export function ContextSheetChipRow(props: ContextSheetChipRowProps) {
   );
 }
 
-/**
- * 输入框里底部的一行工具：与聊天输入框同序、同形 —— 左边是只有图标的圆钮(权限，点开菜单)，
- * 右边是带文字的胶囊(模型)。底色用面板里标签的同一档，和上面的角色标签是一家。
- */
 function ContextSheetToolbarRow({ menu, action, disabled }: ContextSheetToolbarRowProps) {
   const dismiss = useContext(DismissAction);
   const { colors } = useTheme();
   const press = () => (action.dismissBeforePress ? dismiss(action.onPress) : action.onPress());
   return (
-    // 与上面的输入框连成一块：这一侧也不画分隔线。
     <HStack
       spacing={spacing.sm}
       modifiers={[
@@ -513,7 +493,6 @@ function ContextSheetToolbarRow({ menu, action, disabled }: ContextSheetToolbarR
           testID={menu.testID}
           label={
             <RNHostView matchContents>
-              {/* 标签里只放图标圆钮：点按与弹出由 Menu 负责。可见的圆 34pt，点按范围撑到 44pt 高。 */}
               <View
                 pointerEvents="none"
                 accessibilityElementsHidden
@@ -542,7 +521,6 @@ function ContextSheetToolbarRow({ menu, action, disabled }: ContextSheetToolbarR
           ]}
         >
           {menu.options.map((option) => (
-            // 原生 Toggle 在菜单里画勾；取值仍以表单为准。
             <Toggle
               key={option.id}
               isOn={option.id === menu.value}
@@ -600,7 +578,6 @@ export function ContextSheetTextField(props: ContextSheetTextFieldProps) {
         disable(!!props.disabled),
         accessibilityLabel(props.accessibilityLabel),
         ...(props.multiline ? [lineLimit({ min: 3, max: 6 })] : []),
-        // 和下面的工具行连成一块：不画两行之间的分隔线。
         ...(toolbar ? [listRowSeparator('hidden', 'bottom')] : []),
       ]}
     />

@@ -61,7 +61,6 @@ type Props = {
   };
   connected: boolean;
   controlling: boolean;
-  /** Absent for a device screen: only frame rate and quality apply there. */
   displayControl?: ReactNode;
 };
 export function RemoteDesktopDisplaySettings({
@@ -103,7 +102,6 @@ export function RemoteDesktopDisplaySettings({
     fontSize: typeScale.body,
     lineHeight: lineHeight.body,
   };
-  // 说明档(13/18,二级字色):成句的提示与当前分辨率取值。
   const hint = {
     color: colors.textSecondary,
     fontSize: typeScale.footnote,

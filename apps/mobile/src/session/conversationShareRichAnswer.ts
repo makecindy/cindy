@@ -55,7 +55,6 @@ export type ShareMarkdownLayout = (
   width: number,
 ) => ShareRichLayout;
 
-// Match the live icon title, including legal nodes that only supply a name.
 function shareRichTitle(node: RichNode): string {
   return (
     richString(node, "label") ||
@@ -63,7 +62,6 @@ function shareRichTitle(node: RichNode): string {
   );
 }
 
-/** Read the same document and local values as the conversation. Hidden tabs/details stay hidden. */
 export function shareRichDocument(source: string, edited?: RichValues) {
   const doc = new RichAnswerStream().update(source, true);
   const values = richResolvedValues(doc, edited);
@@ -81,7 +79,6 @@ export function shareRichDocument(source: string, edited?: RichValues) {
   return { doc, values, children };
 }
 
-/** Markdown projection used for image admission and whole-message redaction, never raw operations. */
 export function conversationShareReadableBody(
   message: ConversationShareMessage,
   source: string,
@@ -138,7 +135,6 @@ export function conversationShareReadableBody(
     .join("\n\n");
 }
 
-/** Same visible tree as export, so collapsed details and inactive tabs do no IO. */
 export function conversationShareVideoSources(
   message: ConversationShareMessage,
   source: string,
@@ -191,7 +187,6 @@ function layoutShareVideo(
         vector: {
           viewBox: "0 0 56 56",
           shapes: [
-            // Media-overlay contrast matches the live video cover in either theme.
             {
               type: "circle",
               props: {
@@ -225,7 +220,6 @@ function sharePalette(colors?: ConversationShareWebViewColors): RichPalette {
   };
 }
 
-/** Static layout for native SVG export; graphic geometry is also reused by WKWebView. */
 export function layoutConversationShareRichAnswer(
   source: string,
   edited: RichValues | undefined,
@@ -261,7 +255,6 @@ export function layoutConversationShareRichAnswer(
     color = colors.textPrimary,
     bold = false,
   ) => {
-    // Reuse the existing measured/conservative native Markdown layout, including CJK wrapping.
     const layout = markdown(
       value.replace(/([\\`*_{}[\]<>#])/g, "\\$1"),
       left,
@@ -269,7 +262,6 @@ export function layoutConversationShareRichAnswer(
       available,
     );
     const ratio = Math.max(1, size) / typeScale.bodyLarge;
-    // Reflow at the requested size before scaling positions, not after wrapping.
     const scaled =
       ratio === 1
         ? layout
@@ -627,7 +619,6 @@ export function layoutConversationShareRichAnswer(
       y + result.height,
       width,
     );
-  // Redact visible output after expressions resolve; the caller separately checks cross-node secrets.
   for (const block of result.textBlocks)
     block.lines = block.lines.map(redactSensitiveText);
   for (const { vector } of result.vectors)
@@ -686,7 +677,6 @@ export function shareRichLayoutMarkup(
   );
 }
 
-/** The iOS capture keeps browser text shaping and the existing formula/diagram loaders. */
 export function conversationShareRichHtml(
   source: string,
   edited: RichValues | undefined,
@@ -783,7 +773,6 @@ export function conversationShareRichHtml(
         .map((child) => visit(child, available))
         .join("");
     } else if (node.kind === "svg" || node.kind === "chart") {
-      // Graphics share native geometry, while prose is shaped by the browser.
       const isolated = JSON.stringify({
         version: 1,
         seq: 1,
@@ -836,8 +825,6 @@ export function conversationShareRichHtml(
         0,
         available,
       );
-      // Keep the frame as an HTML image so the existing decode barrier waits for
-      // it before WKWebView capture. The SVG contains only the play overlay.
       content = `<div style="position:relative;width:100%">${layout.images.map((image) => `<img src="${escape(image.uri)}" alt="${escape(richString(node, "alt"))}" style="position:absolute;left:0;top:0;width:${(image.width / available) * 100}%;height:100%;object-fit:contain">`).join("")}<div style="position:relative">${shareRichLayoutMarkup({ ...layout, images: [] }, available)}</div></div>`;
     } else if (node.kind === "audio")
       content = escape(richString(node, "alt", node.kind));

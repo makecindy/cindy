@@ -1,4 +1,3 @@
-/** Process-wide binary startup boundary, independent of account/Maker lifetimes. */
 export function createMakerStartupGate() {
   let complete = false;
   const waiters = new Set<() => void>();
@@ -12,7 +11,6 @@ export function createMakerStartupGate() {
       for (const wake of waiters) wake();
       waiters.clear();
     },
-    /** A timed-out caller is removed and must not start work when startup finishes later. */
     wait(timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
       if (timeoutMs <= 0 || signal?.aborted) return Promise.resolve(false);
       if (complete) return Promise.resolve(true);
@@ -33,6 +31,4 @@ export function createMakerStartupGate() {
   };
 }
 
-// Released only by check-environment after required binaries and optional Pi settle.
-// Account switches may recreate Maker but do not repeat binary startup.
 export const makerStartupGate = createMakerStartupGate();

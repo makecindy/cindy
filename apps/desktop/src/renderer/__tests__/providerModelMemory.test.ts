@@ -1,17 +1,3 @@
-/**
- * providerModelMemory.test.ts
- * ---------------------------------------------------------------------------
- * 回归 state/providerModelMemory.ts 的核心约定:
- *   1. 默认无记录 → getProviderModelChoice 返回 undefined
- *   2. set/get 往返 + localStorage 持久化(模拟 app 重启后恢复)
- *   3. 同一 agent/model 跨来源共享,不同 agent 仍隔离
- *   4. 同值写入短路(不抛,值保持)
- *   5. 空 providerId / model / effort 入参被静默忽略
- *   6. schema 损坏的 localStorage → 静默回退空表,不抛
- *
- * 项目 vitest env=node,无 window。沿用 newMakerDraft.test.ts 的最小 localStorage stub。
- */
-
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 class MemLocalStorage {
@@ -49,8 +35,6 @@ async function loadModule() {
 }
 
 describe('providerModelMemory store', () => {
-  // PR #10445 / configuration-and-overrides §4, unit: reset a disabled MiMo
-  // switch through the real store. Existing clear tests covered only effort/Fast.
   it('clears thinking defaults across source copies without deleting other preferences', async () => {
     const m = await loadModule();
     m.setProviderModelThinking('pi', 'mimo-cn', 'mimo-v2.6-pro', false);
@@ -67,7 +51,6 @@ describe('providerModelMemory store', () => {
     expect(m.getProviderModelEffort('pi', 'mimo-cn', 'mimo-v2.6-pro')).toBe('high');
   });
 
-  // Standard tier: speed presets must survive persistence without collapsing Ultrafast to true.
   it('preserves Ultrafast in saved model presets and host snapshots', async () => {
     const m = await loadModule();
     m.setProviderModelFast('codex', 'openai', 'gpt-6-astra', 'ultrafast');
@@ -136,7 +119,7 @@ describe('providerModelMemory store', () => {
 
     const m = await loadModule();
     m.setProviderModelMemoryOwner('owner-a');
-    expect(m.hasAnyProviderModelOverride()).toBe(false); // 窗口 B 先以空缓存启动。
+    expect(m.hasAnyProviderModelOverride()).toBe(false);
     const seen = vi.fn();
     m.subscribeProviderModelMemory(seen);
 
@@ -159,7 +142,6 @@ describe('providerModelMemory store', () => {
     expect(m.getProviderModelEffort('codex', 'openai', 'gpt-5.6-sol')).toBe('xhigh');
     expect(m.getProviderModelFast('codex', 'openai', 'gpt-5.6-sol')).toBe(true);
 
-    // 相同持久化真相的迟到事件不应重复 bump modelPresetVersion。
     onStorage?.({ key: ownerAKey, newValue: '{ older payload }' } as StorageEvent);
     onStorage?.({
       key: ownerAKey,
@@ -182,7 +164,6 @@ describe('providerModelMemory store', () => {
     expect(seen).toHaveBeenCalledTimes(1);
     expect(m.getProviderModelEffort('claude-code', 'anthropic', 'claude-opus-4-8')).toBeUndefined();
 
-    // owner 已切换后，旧 owner 的迟到事件不能刷新新 owner 缓存。
     m.setProviderModelMemoryOwner('owner-c');
     seen.mockClear();
     onStorage?.({ key: ownerAKey } as StorageEvent);
@@ -193,7 +174,7 @@ describe('providerModelMemory store', () => {
   it('写入前重读 owner 分区，不用空缓存覆盖外部 effort/Fast', async () => {
     const m = await loadModule();
     m.setProviderModelMemoryOwner('owner-a');
-    expect(m.hasAnyProviderModelOverride()).toBe(false); // 窗口 B 的旧缓存。
+    expect(m.hasAnyProviderModelOverride()).toBe(false);
 
     const ownerAKey = `${m.__STORAGE_KEY}:owner-a`;
     memStorage.setItem(
@@ -208,7 +189,6 @@ describe('providerModelMemory store', () => {
       }),
     );
 
-    // storage 事件尚未送达时，窗口 B 又写另一条；整表写回仍须保留窗口 A 的两项 override。
     m.setProviderModelThinking('pi', 'xd', 'glm-5.3-flash', true);
     const persisted = JSON.parse(memStorage.getItem(ownerAKey) ?? '{}') as Record<
       string,
@@ -243,7 +223,6 @@ describe('providerModelMemory store', () => {
       }),
     );
 
-    // storage 事件尚未到达；同值写虽无需再落盘，但 freshMap 已看到的真相必须立即被采纳。
     m.setProviderModelEffort('codex', 'openai', 'gpt-5.6-sol', 'xhigh');
     expect(m.getProviderModelEffort('codex', 'openai', 'gpt-5.6-sol')).toBe('xhigh');
     expect(seen).toHaveBeenCalledTimes(1);
@@ -272,7 +251,6 @@ describe('providerModelMemory store', () => {
     expect(m.getProviderModelEffort('codex', 'openai', 'gpt-5.6-sol')).toBe('xhigh');
 
     memStorage.setWritesFail(false);
-    // 窗口 A 在 B 写盘失败期间成功写入另一项；B 恢复后必须在这份新盘面上重放自己的 op。
     memStorage.setItem(
       ownerAKey,
       JSON.stringify({
@@ -330,7 +308,6 @@ describe('providerModelMemory store', () => {
     m.setProviderModelFast('codex', 'openai', 'gpt-5.6-sol', true);
 
     memStorage.setWritesFail(false);
-    // 窗口 A 后来明确把同一字段设为 false；B 的旧 pending=true 恢复时必须退休。
     memStorage.setItem(
       ownerAKey,
       JSON.stringify({
@@ -360,7 +337,6 @@ describe('providerModelMemory store', () => {
     m.setProviderModelThinking('pi', 'glm-coding-plan', 'glm-5.3-flash', true);
 
     memStorage.setWritesFail(false);
-    // 窗口 A 把同一 (agent, model) 的权威槽 thinking 改成 false 并成功落盘。
     memStorage.setItem(
       ownerAKey,
       JSON.stringify({
@@ -372,7 +348,6 @@ describe('providerModelMemory store', () => {
         },
       }),
     );
-    // 触发一次读取,重放 pending;B 的旧 pending=true 必须退休,不覆盖窗口 A 的选择。
     m.setProviderModelThinking('claude-code', 'anthropic', 'claude-opus-5', true);
     const persisted = JSON.parse(memStorage.getItem(ownerAKey) ?? '{}') as Record<
       string,
@@ -447,7 +422,6 @@ describe('providerModelMemory store', () => {
       effort: 'high',
     });
 
-    // 模拟 app 重启(重置模块缓存后重新从 localStorage 加载)
     vi.resetModules();
     const m2 = await loadModule();
     expect(m2.getProviderModelChoice('claude-code', 'anthropic')).toEqual({
@@ -512,10 +486,8 @@ describe('providerModelMemory v2 —— (agent, model) 全局 effort + provider 
     const m = await loadModule();
     m.setProviderModelChoice('claude-code', 'anthropic', 'claude-opus-4-8', 'high');
     m.setProviderModelChoice('claude-code', 'anthropic', 'claude-haiku-4-5', 'low');
-    // opus 的 high 不因后写 haiku 而丢失
     expect(m.getProviderModelEffort('claude-code', 'anthropic', 'claude-opus-4-8')).toBe('high');
     expect(m.getProviderModelEffort('claude-code', 'anthropic', 'claude-haiku-4-5')).toBe('low');
-    // getProviderModelChoice 返回该来源 lastModel + 其 effort
     expect(m.getProviderModelChoice('claude-code', 'anthropic')).toEqual({
       model: 'claude-haiku-4-5',
       effort: 'low',
@@ -525,13 +497,10 @@ describe('providerModelMemory v2 —— (agent, model) 全局 effort + provider 
   it('同一 agent/model 的 effort 跨来源共享(切来源不再换回旧档位)', async () => {
     const m = await loadModule();
     m.setProviderModelChoice('claude-code', 'anthropic', 'claude-opus-4-8', 'high');
-    // 权威槽已由 anthropic 那笔写入播种,xd 读到同一份 —— 这正是「同模型换来源不变低」。
     expect(m.getProviderModelEffort('claude-code', 'xd', 'claude-opus-4-8')).toBe('high');
-    // 另一个来源再选一次 = 覆盖权威值,两个来源一起变(单一真相)。
     m.setProviderModelChoice('claude-code', 'xd', 'claude-opus-4-8', 'medium');
     expect(m.getProviderModelEffort('claude-code', 'anthropic', 'claude-opus-4-8')).toBe('medium');
     expect(m.getProviderModelEffort('claude-code', 'xd', 'claude-opus-4-8')).toBe('medium');
-    // agent 之间仍隔离:codex 的同名模型不吃 claude-code 的预设。
     expect(m.getProviderModelEffort('codex', 'openai', 'claude-opus-4-8')).toBeUndefined();
   });
 
@@ -558,7 +527,6 @@ describe('providerModelMemory v2 —— (agent, model) 全局 effort + provider 
   });
 
   it('权威槽优先于来源兼容副本(两处分歧时读权威)', async () => {
-    // 直接构造「权威槽 vs 来源副本」分歧的旧表:读路径必须取权威槽。
     memStorage.setItem(
       'xdt:providerModelMemory:v2',
       JSON.stringify({
@@ -582,8 +550,6 @@ describe('providerModelMemory v2 —— (agent, model) 全局 effort + provider 
       model: 'claude-opus-4-8',
       effort: 'max',
     });
-    // 权威槽里没有的模型仍按来源副本兜底(旧数据只写过来源槽的情形)。
-    // 换表后必须重置模块缓存,否则读到的是上一张表的进程内 snapshot。
     memStorage.setItem(
       'xdt:providerModelMemory:v2',
       JSON.stringify({
@@ -613,8 +579,6 @@ describe('providerModelMemory v2 —— (agent, model) 全局 effort + provider 
       }),
     );
     const m = await loadModule();
-    // 三个维度都必须进权威槽。写成 `merge(a) || merge(b) || merge(c)` 时,effort 一命中
-    // 就短路,fastByModel / thinkingByModel 停在空 —— 与回填要消灭的「跨来源丢档位」同类。
     expect(m.snapshotForSeed()['pi:*']).toEqual({
       effortByModel: { 'glm-5.3-flash': 'low' },
       fastByModel: { 'glm-5.3-flash': true },
@@ -623,7 +587,6 @@ describe('providerModelMemory v2 —— (agent, model) 全局 effort + provider 
   });
 
   it('v2 历史数据(只有来源槽)首次读取即回填权威槽,不丢任何既有预设', async () => {
-    // 这正是用户机器上的真实形状:`*` 槽从未被写过,偏好全在来源槽里。
     memStorage.setItem(
       'xdt:providerModelMemory:v2',
       JSON.stringify({
@@ -642,13 +605,10 @@ describe('providerModelMemory v2 —— (agent, model) 全局 effort + provider 
       }),
     );
     const m = await loadModule();
-    // 读路径立即按「全局优先」看到回填值:换来源不再掉回默认档。
     expect(m.getProviderModelEffort('pi', 'zhipu-coding-plan-cn', 'glm-5.3-flash')).toBe('low');
     expect(m.getProviderModelEffort('codex', 'xd', 'gpt-5.5')).toBe('max');
-    // 快照(镜像给 main / device-link 控制端)也带上权威槽。
     expect(m.snapshotForSeed()['pi:*']?.effortByModel).toEqual({ 'glm-5.3-flash': 'low' });
     expect(m.snapshotForSeed()['codex:*']?.effortByModel).toEqual({ 'gpt-5.5': 'max' });
-    // 一次真实写入把回填结果带出内存,落盘后重启仍生效。
     m.setProviderModelEffort('pi', 'opencode-go', 'glm-5.3-flash', 'max');
     const persisted = JSON.parse(
       memStorage.getItem('xdt:providerModelMemory:v2') as string,
@@ -657,9 +617,6 @@ describe('providerModelMemory v2 —— (agent, model) 全局 effort + provider 
   });
 
   it('来源槽已是目标值时,权威槽陈旧也要补写(双写不被半短路)', async () => {
-    // 两处分歧:旧客户端只把来源槽写成 low,权威槽停在 medium(回填只补空缺不覆盖,
-    // 这种不一致可以合法共存)。用户再次显式选 low 时必须把权威槽也带过来 ——
-    // 只看来源槽就短路的话,其它来源仍被 medium 拽走。
     memStorage.setItem(
       'xdt:providerModelMemory:v2',
       JSON.stringify({
@@ -693,7 +650,6 @@ describe('providerModelMemory v2 —— (agent, model) 全局 effort + provider 
     expect(m.snapshotForSeed()['claude-code:xd']?.fastByModel).toEqual({
       'claude-opus-4-8': true,
     });
-    // 权威槽把两个来源写进来的值汇总(供 main / 控制端按「全局优先」读)。
     expect(m.snapshotForSeed()['claude-code:*']).toEqual({
       effortByModel: { 'claude-opus-4-8': 'xhigh' },
       fastByModel: { 'claude-opus-4-8': true },
@@ -765,10 +721,10 @@ describe('providerModelMemory v2 —— (agent, model) 全局 effort + provider 
       JSON.stringify({
         'claude-code:anthropic': {
           lastModel: 'claude-opus-4-8',
-          effortByModel: { 'claude-opus-4-8': 'high', bad: 42 }, // bad 非 string → 过滤
+          effortByModel: { 'claude-opus-4-8': 'high', bad: 42 },
         },
-        'claude-code:xd': { lastModel: 'x', effortByModel: {} }, // 无 effort 仍保留 lastModel，choice 仍须有 effort
-        'codex:openai': { effortByModel: { 'gpt-5.5': 'medium' } }, // 无 lastModel:effort 可查,choice undefined
+        'claude-code:xd': { lastModel: 'x', effortByModel: {} },
+        'codex:openai': { effortByModel: { 'gpt-5.5': 'medium' } },
       }),
     );
     vi.resetModules();
@@ -781,14 +737,10 @@ describe('providerModelMemory v2 —— (agent, model) 全局 effort + provider 
   });
 });
 
-// ---------------------------------------------------------------------------
-// fast 与 effort 同维度:per-(agent, model) 全局共享。providerId 只保留 capability / 旧 v2 回退用途。
-// ---------------------------------------------------------------------------
 describe('providerModelMemory —— (agent, model) fast 全局预设', () => {
   it('同一 model id 的 fast 跨来源共享(显式 false 也是有效值)', async () => {
     const m = await loadModule();
     m.setProviderModelFast('claude-code', 'anthropic', 'claude-opus-4-8', true);
-    // fast 与 effort 同一口径:权威槽优先,来源副本同步。
     expect(m.getProviderModelFast('claude-code', 'xd', 'claude-opus-4-8')).toBe(true);
     m.setProviderModelFast('claude-code', 'xd', 'claude-opus-4-8', false);
     expect(m.getProviderModelFast('claude-code', 'anthropic', 'claude-opus-4-8')).toBe(false);
@@ -799,10 +751,8 @@ describe('providerModelMemory —— (agent, model) fast 全局预设', () => {
     const m = await loadModule();
     m.setProviderModelChoice('claude-code', 'anthropic', 'claude-opus-4-8', 'high');
     m.setProviderModelFast('claude-code', 'anthropic', 'claude-opus-4-8', true);
-    // 两者并存,互不覆盖
     expect(m.getProviderModelEffort('claude-code', 'anthropic', 'claude-opus-4-8')).toBe('high');
     expect(m.getProviderModelFast('claude-code', 'anthropic', 'claude-opus-4-8')).toBe(true);
-    // 再写 effort,fast 保持
     m.setProviderModelChoice('claude-code', 'anthropic', 'claude-opus-4-8', 'low');
     expect(m.getProviderModelFast('claude-code', 'anthropic', 'claude-opus-4-8')).toBe(true);
   });
@@ -812,7 +762,6 @@ describe('providerModelMemory —— (agent, model) fast 全局预设', () => {
     m.setProviderModelFast('claude-code', 'anthropic', 'claude-opus-4-8', false);
     expect(m.getProviderModelFast('claude-code', 'anthropic', 'claude-opus-4-8')).toBe(false);
     expect(m.getProviderModelFast('claude-code', 'anthropic', 'unknown-model')).toBeUndefined();
-    // 显式 false 不因为是 false 就被当成「没记过」:另一个来源同样读到 false。
     expect(m.getProviderModelFast('claude-code', 'xd', 'claude-opus-4-8')).toBe(false);
     expect(m.getProviderModelFast('claude-code', '', 'claude-opus-4-8')).toBeUndefined();
     expect(m.getProviderModelFast('claude-code', 'anthropic', '')).toBeUndefined();
@@ -827,11 +776,6 @@ describe('providerModelMemory —— (agent, model) fast 全局预设', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// 「恢复推荐 / 回落默认」= **删记忆键**,不是把这一版的目录默认快照写回去
-// (2026-08-17 review H3)。记忆表是 override 表:表里没有该键 ⇒ 跟随当前版本的默认。
-// 写快照会把用户钉死在旧默认上 —— 服务端之后改了推荐档,点过「恢复推荐」的人吃不到。
-// ---------------------------------------------------------------------------
 describe('providerModelMemory —— clear:恢复推荐删键(不写默认快照)', () => {
   it('clearEffort 把全局槽与来源兼容副本两处一起删掉(只删一处会被另一处顶回来)', async () => {
     const m = await loadModule();
@@ -840,7 +784,6 @@ describe('providerModelMemory —— clear:恢复推荐删键(不写默认快照
 
     m.clearProviderModelEffort('claude-code', 'anthropic', 'claude-opus-4-8');
     expect(m.getProviderModelEffort('claude-code', 'anthropic', 'claude-opus-4-8')).toBeUndefined();
-    // 落盘里两个槽都不再有这个模型键 —— 留一份「等于当前默认」的快照就是把默认固化成用户配置。
     const persisted = JSON.parse(memStorage.getItem(m.__STORAGE_KEY) ?? '{}') as Record<
       string,
       { effortByModel: Record<string, string> }
@@ -848,7 +791,6 @@ describe('providerModelMemory —— clear:恢复推荐删键(不写默认快照
     expect(persisted['claude-code:*']?.effortByModel['claude-opus-4-8']).toBeUndefined();
     expect(persisted['claude-code:anthropic']?.effortByModel['claude-opus-4-8']).toBeUndefined();
 
-    // 重启后仍是「无记录 ⇒ 跟随目录默认」。
     vi.resetModules();
     const m2 = await loadModule();
     expect(
@@ -858,13 +800,9 @@ describe('providerModelMemory —— clear:恢复推荐删键(不写默认快照
 
   it('clearEffort 之后,别的来源留下的副本不会把旧值回填回权威槽', async () => {
     const m = await loadModule();
-    // 同一模型在来源 A、B 各留一份预设(用户先后在两个来源上调过它)。
     m.setProviderModelChoice('claude-code', 'anthropic', 'claude-opus-4-8', 'low');
     m.setProviderModelChoice('claude-code', 'xd', 'claude-opus-4-8', 'high');
-    // 从 A 点「恢复默认」= 删记忆键(跟随当前版本的目录默认)。
     m.clearProviderModelEffort('claude-code', 'anthropic', 'claude-opus-4-8');
-    // B 的来源副本必须一起删:backfillGlobalPresets 只补空缺不覆盖,但只要 B 的副本还在,
-    // 下一次 readMap 就会把它填回刚清空的权威槽 —— 用户的「恢复默认」被悄悄撤销。
     const persisted = JSON.parse(memStorage.getItem(m.__STORAGE_KEY) ?? '{}') as Record<
       string,
       { effortByModel: Record<string, string> }
@@ -872,7 +810,6 @@ describe('providerModelMemory —— clear:恢复推荐删键(不写默认快照
     expect(persisted['claude-code:*']?.effortByModel['claude-opus-4-8']).toBeUndefined();
     expect(persisted['claude-code:anthropic']?.effortByModel['claude-opus-4-8']).toBeUndefined();
     expect(persisted['claude-code:xd']?.effortByModel['claude-opus-4-8']).toBeUndefined();
-    // 重启后(重新走 readMap 回填)仍然没有记录 ⇒ 跟随目录默认。
     vi.resetModules();
     const m2 = await loadModule();
     expect(
@@ -885,7 +822,6 @@ describe('providerModelMemory —— clear:恢复推荐删键(不写默认快照
     const m = await loadModule();
     m.setProviderModelMemoryOwner('owner-a');
     const ownerAKey = `${m.__STORAGE_KEY}:owner-a`;
-    // 来源 A 与权威槽是 high,来源 B 是 low —— 形状取自 Greptile 的二审 finding。
     memStorage.setItem(
       ownerAKey,
       JSON.stringify({
@@ -911,11 +847,9 @@ describe('providerModelMemory —— clear:恢复推荐删键(不写默认快照
     );
 
     memStorage.setWritesFail(true);
-    // 从 A 清除(会连带扫 B 的副本)—— 写盘失败,进 pending。
     m.clearProviderModelEffort('claude-code', 'anthropic', 'claude-opus-4-8');
 
     memStorage.setWritesFail(false);
-    // 另一窗口把 B 显式设为 max(权威槽与 A 都仍是 high,所以只有 B 变了)。
     memStorage.setItem(
       ownerAKey,
       JSON.stringify({
@@ -941,8 +875,6 @@ describe('providerModelMemory —— clear:恢复推荐删键(不写默认快照
     );
     m.setProviderModelThinking('pi', 'xd', 'glm-5.3-flash', true);
 
-    // 直接查落盘:B 的来源副本必须留着,权威槽也不该被陈旧重放改回去。
-    // 不能只断言 getProviderModelEffort —— 读路径权威槽优先,B 被删也照样读到 high。
     const persisted = JSON.parse(memStorage.getItem(ownerAKey) ?? '{}') as Record<
       string,
       { effortByModel: Record<string, string> } | undefined
@@ -957,7 +889,6 @@ describe('providerModelMemory —— clear:恢复推荐删键(不写默认快照
     m.setProviderModelFast('codex', 'xd', 'gpt-5.5', true);
     expect(m.getProviderModelFast('codex', 'xd', 'gpt-5.5')).toBe(true);
     m.clearProviderModelFast('codex', 'xd', 'gpt-5.5');
-    // undefined(而不是 false):调用层按「缺省即关」解释,但不会被钉在这一版的默认上。
     expect(m.getProviderModelFast('codex', 'xd', 'gpt-5.5')).toBeUndefined();
     const persisted = JSON.parse(memStorage.getItem(m.__STORAGE_KEY) ?? '{}') as Record<
       string,
@@ -971,9 +902,6 @@ describe('providerModelMemory —— clear:恢复推荐删键(不写默认快照
     const m = await loadModule();
     m.setProviderModelMemoryOwner('owner-a');
     const ownerAKey = `${m.__STORAGE_KEY}:owner-a`;
-    // 权威槽 high,两个来源都是 low;清除失败后另一窗口写成「权威 high / 来源仍 low」——
-    // 每个来源槽的值都没变,只有权威槽变。基线必须能发现它(clearedSlots 只扫来源副本,
-    // 权威槽的变化只能靠 presetValue 这一项)。
     memStorage.setItem(
       ownerAKey,
       JSON.stringify({
@@ -1002,7 +930,6 @@ describe('providerModelMemory —— clear:恢复推荐删键(不写默认快照
     m.clearProviderModelEffort('claude-code', 'anthropic', 'claude-opus-4-8');
 
     memStorage.setWritesFail(false);
-    // 权威槽仍是 high,但两个来源槽的值都没动 —— 只有权威槽这次真的被改过。
     memStorage.setItem(
       ownerAKey,
       JSON.stringify({
@@ -1058,7 +985,6 @@ describe('providerModelMemory —— clear:恢复推荐删键(不写默认快照
     m.clearProviderModelFast('codex', 'xd', 'gpt-5.5');
 
     memStorage.setWritesFail(false);
-    // 另一窗口把 openai 显式设为 true(权威槽与 xd 都仍是 true,只有 openai 变了)。
     memStorage.setItem(
       ownerAKey,
       JSON.stringify({
@@ -1089,11 +1015,9 @@ describe('providerModelMemory —— clear:恢复推荐删键(不写默认快照
 
     m.clearProviderModelEffort('codex', 'xd', 'gpt-5.5');
     expect(m.getProviderModelEffort('codex', 'xd', 'gpt-5.5')).toBeUndefined();
-    // 同槽另一个模型的深度、同模型的 Fast 都不受影响。
     expect(m.getProviderModelEffort('codex', 'xd', 'deepseek-v4-pro')).toBe('low');
     expect(m.getProviderModelFast('codex', 'xd', 'gpt-5.5')).toBe(true);
-    // lastModel 仍在(切来源时的落点 hint 不该被「恢复推荐」顺手抹掉)。
-    expect(m.getProviderModelChoice('codex', 'xd')).toBeUndefined(); // 该模型已无 effort
+    expect(m.getProviderModelChoice('codex', 'xd')).toBeUndefined();
     m.setProviderModelEffort('codex', 'xd', 'gpt-5.5', 'low');
     expect(m.getProviderModelChoice('codex', 'xd')).toEqual({ model: 'gpt-5.5', effort: 'low' });
   });

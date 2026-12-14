@@ -50,7 +50,6 @@ describe('mobileVoiceCredentialStore', () => {
   it('clears legacy per-host credentials, the host index, service mode and BYOK key storage', async () => {
     const { __testing, clearAllMobileVoiceCredentials } = await import('@/session/mobileVoiceCredentialStore');
 
-    // 旧版本可能留下:逐 host 凭据(带索引)、服务模式开关、BYOK LiteLLM key。
     secureItems.set(__testing.storageKeyForHostDevice('host-a'), '{"proxyApiKey":"sk-host-a"}');
     secureItems.set(__testing.storageKeyForHostDevice('host-b'), '{"proxyApiKey":"sk-host-b"}');
     secureItems.set(__testing.storageIndexKey, JSON.stringify(['host-a', 'host-b']));
@@ -112,7 +111,6 @@ describe('mobileVoiceCredentialStore', () => {
     const { assertMobileVoiceCredentialShape } = await import('@/session/mobileVoiceCredentialStore');
 
     expect(() => assertMobileVoiceCredentialShape(credential())).not.toThrow();
-    // 托管图:refiner 用 'auto' 标记也应通过(服务端覆盖 provider/model)。
     expect(() => assertMobileVoiceCredentialShape(credential({
       refiner: {
         provider: 'auto',

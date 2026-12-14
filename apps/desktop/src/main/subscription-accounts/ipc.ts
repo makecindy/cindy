@@ -43,8 +43,6 @@ import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 
 const log = desktopMakerLogger.child('subscription-accounts');
 
-// Reasons the runtime raises on purpose. Anything else is logged by error type only: some read
-// paths parse credential files, whose parse errors may quote file contents.
 const KNOWN_FAILURE_REASONS = new Set([
   ...pluginLoginErrorKeys.keys(),
   'login_cancelled', 'login_failed', 'login_in_progress', 'not_a_subscription',
@@ -54,7 +52,6 @@ const KNOWN_FAILURE_REASONS = new Set([
   'Subscription accounts changed', 'Codex CLI unavailable',
 ]);
 
-/** 远程调用来自同账号的其他电脑：不是分享受邀者，也不是共享任务访客。 */
 function isOwnComputerContext(context: DeviceLinkInvokeContext | null): boolean {
   return !!context && !context.sharedTask && !isProviderSharePeer(context.controllerDeviceId);
 }
@@ -67,7 +64,6 @@ export function registerSubscriptionAccountsIpc(): void {
     broadcast('subscription-accounts:changed', { providerId, ...(resetAccountId ? { resetAccountId } : {}),
       ...(change ? { change } : {}) }),
   );
-  // Plugin engine accounts use the same push (older views ignore provider ids they do not show).
   onPluginEngineAccountsChanged((providerId, change) =>
     broadcast('subscription-accounts:changed', { providerId, ...(change ? { change } : {}) }),
   );
@@ -76,16 +72,20 @@ export function registerSubscriptionAccountsIpc(): void {
     if (context?.sharedTask) throwIpcError('PERMISSION_DENIED', 'Account quota requires the owner');
     if (!context) assertTrustedAppRendererEvent(event);
     const scheduling = scope && typeof scope === 'object' && !Array.isArray(scope)
-      ? scope as { scheduling?: unknown; ownComputer?: unknown; capability?: unknown } : null;
+      ? scope as { scheduling?: unknown; ownComputer?: unknown; capability?: unknown; reservePercent?: unknown } : null;
     if (scheduling?.scheduling === 1) {
       if (context && !isOwnComputerContext(context)) throwIpcError('PERMISSION_DENIED', 'Account scheduling requires the owner');
+      const reservePercent = scheduling.reservePercent;
       if (!isSubscriptionPoolProviderIdShape(providerId) || typeof model !== 'string' || !model.trim() || model.length > 512
         || typeof scheduling.ownComputer !== 'boolean'
-        || (scheduling.capability !== undefined && scheduling.capability !== 'image.generate'))
+        || (scheduling.capability !== undefined && scheduling.capability !== 'image.generate')
+        || (reservePercent !== undefined && (typeof reservePercent !== 'number' || !Number.isInteger(reservePercent)
+          || reservePercent < 1 || reservePercent > 99)))
         throwIpcError('INVALID_PARAMS', 'Invalid subscription scheduling query');
       return { providerId, model, scheduling: await readSubscriptionPoolScheduling(providerId, model, {
         remote: !!context, ownComputer: isOwnComputerContext(context) && scheduling.ownComputer === true,
         ...(scheduling.capability === 'image.generate' ? { capability: scheduling.capability } : {}),
+        ...(typeof reservePercent === 'number' ? { reservePercent } : {}),
       }) };
     }
     if (!isSubscriptionPoolProviderIdShape(providerId))
@@ -134,8 +134,6 @@ export function registerSubscriptionAccountsIpc(): void {
         throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'Could not read the task account');
       }
     }
-    // Same-account cross-computer desensitized subscription usage projection.
-    // Sensitive fields (email, directory, account fingerprint, credentials) never leave this host.
     if (raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as { action?: unknown }).action === 'usage') {
       if (context && !isOwnComputerContext(context))
         throwIpcError('PERMISSION_DENIED', 'Subscription usage requires the owner');
@@ -183,8 +181,6 @@ export function registerSubscriptionAccountsIpc(): void {
       }
     }
     const command = parseSubscriptionAccountCommand(raw, !context);
-    // A secret (a plugin engine's API key) is typed into this computer's own window only: it never
-    // travels between computers (plugin-security-and-authoring.md 内联凭证只走本机).
     if (context && 'secret' in command && command.secret !== undefined)
       throwIpcError('PERMISSION_DENIED', 'Enter the key on the computer that has the plugin');
     try {
@@ -192,7 +188,6 @@ export function registerSubscriptionAccountsIpc(): void {
     } catch (error) {
       const reason = error instanceof Error ? error.message : '';
       const unreachable = isAccountServiceUnreachable(error);
-      // Without this line every failure reads as "check the CLI login" (2026-11-18 diagnosis).
       if (reason !== 'login_cancelled')
         log.warn('subscription account command failed', {
           action: command.action,

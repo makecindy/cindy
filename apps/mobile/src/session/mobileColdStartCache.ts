@@ -93,7 +93,6 @@ function armExpiry(scope: Scope) {
 }
 
 function boundedRows(scope: Scope) {
-  // Keep the navigation record independently of catalog pressure. Newest entries win.
   let size = 240;
   const result: Row[] = [];
   for (const row of [...scope.rows.values()].sort((a, b) =>
@@ -137,7 +136,6 @@ function scheduleWrite(scope: Scope, immediate = false) {
   if (!writeTimer) writeTimer = setTimeout(() => { void flushColdStartCache(); }, WRITE_DELAY);
 }
 
-/** Switching away fences reads/writes synchronously, including work already waiting on storage. */
 export function activateColdStartScope(accountKey: string, relayKey: string) {
   if (active?.accountKey === accountKey && active.relayKey === relayKey) return queue;
   clearTimeout(writeTimer); writeTimer = undefined;
@@ -207,6 +205,5 @@ export function putColdStartValue(kind: ColdStartKind, id: string, value: unknow
 
 export function metadataDiskDeadline(raw: unknown, requestedAt: { wall: number; mono: number }) {
   const ttl = readProviderMetadataContinuity(raw)?.remainingMs ?? PROVIDER_METADATA_TRUST_MS;
-  // A backwards wall-clock jump during the original request cannot extend a host lease.
   return Math.min(requestedAt.wall + ttl, Date.now() + ttl - Math.max(0, performance.now() - requestedAt.mono));
 }

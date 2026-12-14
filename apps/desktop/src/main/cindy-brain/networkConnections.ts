@@ -24,8 +24,6 @@ interface Connection {
   detach(): void;
 }
 
-/** Host-owned live connections. Both launchers use this same cursor buffer and
- * lifetime implementation; transports never receive credentials or authority. */
 export class HostNetworkConnections {
   private readonly entries = new Map<string, Connection>();
   private readonly pending = new Set<Promise<unknown>>();

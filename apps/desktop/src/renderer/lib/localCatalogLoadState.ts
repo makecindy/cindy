@@ -11,8 +11,6 @@ export interface LocalCatalogFailure {
   readonly reason: LocalCatalogFailureReason;
 }
 
-// Error state is separate from the last complete catalog: a failed refresh must
-// neither erase usable models nor show another account's failure after a switch.
 let failure: { owner: DataOwnerGeneration; value: LocalCatalogFailure } | null = null;
 const listeners = new Set<() => void>();
 

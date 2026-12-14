@@ -9,17 +9,10 @@ export interface SessionOriginMarkProps {
   session: Session;
   isActive?: boolean;
   size?: number;
-  /** Suppress the task-origin icon when a buddy follow mark already identifies the delegating buddy. */
   suppressTaskOrigin?: boolean;
   className?: string;
 }
 
-/**
- * 侧边栏任务行的来源标记（零 store 订阅，保持 SessionItem memo 隔离）：
- * - `orcaRemoteLead`：另一台电脑协同 Lead 派来的远端 Worker（Users 图标 + hover 来源说明）
- * - `createdBySession`：由其他任务经 send_to_session（create 模式）新建的任务（CornerDownRight 图标 + hover 来源说明）
- * - 普通用户新建任务返回 null，不增加任何视觉噪音。
- */
 export function SessionOriginMark({
   session,
   isActive = false,

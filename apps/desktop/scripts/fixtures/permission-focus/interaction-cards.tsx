@@ -1,4 +1,3 @@
-// Synthetic requests only. Callbacks record decisions and never invoke the host.
 import { PlanActionCard } from '../../../src/renderer/components/new-chat/PlanActionCard';
 import { AskUserQuestionPrompt } from '../../../src/renderer/components/new-chat/AskUserQuestionPrompt';
 import { PermissionPrompt } from '../../../src/renderer/components/new-chat/PermissionPrompt';
@@ -8,8 +7,6 @@ import { GhostGrantConfirmCard } from '../../../src/renderer/features/cc-agent/G
 
 export const interactionKinds = ['plan', 'ask', 'permission', 'issue', 'rename', 'ghost'] as const;
 export type InteractionKind = typeof interactionKinds[number];
-// IssueConfirmCard only answers keys whose target is inside the card, so it
-// never owns a BODY-level shortcut; it still takes part as the inactive card.
 export const windowShortcutKinds: readonly InteractionKind[] = interactionKinds.filter((kind) => kind !== 'issue');
 const noop = () => {};
 

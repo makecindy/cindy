@@ -26,9 +26,11 @@ function LocalPluginUiEnablePrompt() {
     };
     refresh();
     const off = window.electronAPI.ghosts.onChanged(refresh);
+    const offUiPrompts = window.electronAPI.ghosts.onUiPromptsChanged?.(refresh);
     return () => {
       active = false;
       off();
+      offUiPrompts?.();
     };
   }, []);
   const item = items[0];

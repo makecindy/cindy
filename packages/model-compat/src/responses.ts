@@ -18,7 +18,6 @@ import { createTranslatorBudget } from './upstream/lib/translator-budget';
 import { collectDeclaredWireToolNames } from './upstream/server/responses-undeclared-tool-guard';
 import { composeSseBlockRewrites, payloadRewriteAsBlockRewrite, nextSseBlock, type SseBlockRewrite } from './upstream/server/sse-payload-rewrite';
 
-/** Selected from the actual route; native OpenAI and non-Responses traffic do not enter this adapter. */
 export interface ResponsesCompatibilityPolicy {
   customTools?: 'native' | 'functions' | 'preserve-apply-patch';
   namespaceTools?: 'native' | 'functions';
@@ -31,14 +30,10 @@ export interface ResponsesCompatibilityPolicy {
   contentChannelReasoning?: boolean;
 }
 
-/** One request owns both forward conversion and reverse tool identities. */
 export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCompatibilityPolicy) {
-  // Allocate wire identities while original declaration/selector kinds are still intact.
-  // Custom conversion then sees unique names rather than ambiguous namespace spellings.
   const namespace = policy.namespaceTools === 'functions'
     ? rewriteRoutedNamespaceToolsForUpstream(body, undefined, true)
     : { body, aliases: new Map(), declarations: new Map() };
-  // Preserve the route's apply_patch exception by original name, even after alias allocation.
   const passthroughNames = new Set(['apply_patch']);
   for (const [wireName, identity] of namespace.declarations) {
     if (identity.kind === 'custom' && identity.name === 'apply_patch') passthroughNames.add(wireName);
@@ -46,8 +41,6 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
   const custom = policy.customTools && policy.customTools !== 'native'
     ? rewriteRoutedCustomToolsForUpstream(namespace.body, policy.customTools === 'functions' ? false : undefined, passthroughNames)
     : { body: namespace.body, names: new Set<string>(), repairNames: new Set<string>() };
-  // Custom restoration runs before namespace restoration, so it must recognize the
-  // same authorized aliases, without treating native passthrough tools as converted.
   const convertedCustomIdentities = new Map<string, string>();
   const convertedCustomAliases = new Map<string, string>();
   const selectedNamespaceCoordinates = new Set([...namespace.aliases.values()].map(identity =>
@@ -63,9 +56,6 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
       convertedCustomAliases.set(alias, identity.namespace);
     }
   }
-  // Resolve original coordinates and matching qualified aliases to the allocated
-  // custom identity before conversion. Do not broaden the bare-name authority:
-  // concatenated qualified spellings can belong to unrelated ordinary functions.
   const normalizeCustomCallIdentity = (text: string): string => {
     if (convertedCustomAliases.size === 0) return text;
     let changed = false;
@@ -100,7 +90,6 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
   const repairSchemas = policy.rawFunctionArgumentNames?.size
     ? new Map([...schemas].filter(([, schema]) => schema.namespace !== undefined || !policy.rawFunctionArgumentNames?.has(schema.name)))
     : schemas;
-  // Logical names remain conflict guards even after allocating distinct wire names.
   const declared = new Set([...collectDeclaredWireToolNames(body), ...collectDeclaredWireToolNames(namespace.body)]);
   const functionWireNames = new Set<string>();
   for (const schema of schemas.values()) {
@@ -109,8 +98,6 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
       if (identity.namespace === schema.namespace && identity.name === schema.name) functionWireNames.add(wireName);
     }
   }
-  // Only selected namespace identities can disambiguate a self-named provider echo.
-  // Reuse the namespace plan's kind-aware selector decision instead of reinterpreting it.
   const selectedNamespaceTools = new Set([...namespace.aliases.values()].map(identity =>
     JSON.stringify([identity.namespace, identity.name, identity.kind])));
   const loweredNamespaceTools = new Set([...namespace.declarations.values()].map(identity =>
@@ -152,7 +139,6 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
         payloadRewriteAsBlockRewrite(restoreNamespace),
         createResponsesFunctionToolRepairBlockRewrite(repairSchemas, budget),
       ];
-      // Transport/id reconstruction precedes tool completion; all stages share one budget.
       const before: SseBlockRewrite[] = [];
       if (policy.itemIdRepair) before.push(payloadRewriteAsBlockRewrite(createResponsesItemIdPayloadRewrite(policy.itemIdRepair, budget)));
       if (policy.snapshotRepair) before.push(createResponsesSnapshotBlockRewrite(body, budget));
@@ -170,7 +156,6 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
 type Prepared = ReturnType<typeof prepareResponsesCompatibility>;
 const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 
-/** Node transport shell only; the vendored upstream owns protocol rewrites and bounded collectors. */
 class CompatibilityResponseTransform extends Transform {
   private readonly decoder = new StringDecoder('utf8');
   private buffer = '';
@@ -214,7 +199,6 @@ class CompatibilityResponseTransform extends Transform {
   }
 }
 
-/** Retains only in-flight reverse mappings; callers release on every settled request, including errors. */
 export function createResponsesCompatibilityAdapter(policy: ResponsesCompatibilityPolicy) {
   const pending = new Map<number, { prepared: Prepared; at: number }>();
   return {

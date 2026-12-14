@@ -30,9 +30,6 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-// Unit regression: the production store-sync hook must scan Windows casing aliases
-// once. Prior coverage had only distinct POSIX roots and worktree directories.
-// Minimal failure: two sessions for one drive/UNC root with different casing.
 it.each([
   { platform: 'win32', roots: ['D:/Projects/hf-parent', 'd:/projects/HF-PARENT/'], count: 1 },
   { platform: 'win32', roots: ['//Server/Share/hf-parent', '//server/share/HF-PARENT'], count: 1 },
@@ -56,10 +53,6 @@ it.each([
   expect(picker.result.current.projects[0].projectRoot).toBe(roots[0]);
 });
 
-// Unit regression (Reviewer F1): store-sync project roots/hashes identify detail
-// URLs. The alias-count coverage above never changes session activity/order.
-// Two aliases exchanging updatedAt priority must keep their catalogue identity,
-// including both the base and the independently scanned worktree directory.
 it.each([
   ['D:/Projects/hf-parent', 'd:/projects/hf-parent'],
   ['//Server/Share/hf-parent', '//server/share/hf-parent'],
@@ -88,11 +81,6 @@ it.each([
   expect(picker.result.current.projects).toEqual(originalTargets);
 });
 
-// Unit regression (PR #8019 review r4439529931): groupSessions identifies a project
-// by sessionProjectDirectory (explicit projectDir wins over cwd), so the stable
-// representative spelling must be chosen from that same field, not from workingDir.
-// Minimal failure: two sessions share one cwd; their projectDir casing aliases swap
-// updatedAt priority. The catalogue keeps the cwd as its own independent scan root.
 it.each([
   ['D:/Projects/hf-parent', 'd:/projects/hf-parent'],
   ['//Server/Share/hf-parent', '//server/share/hf-parent'],
@@ -142,10 +130,6 @@ function scanCatalogue(): Array<{ projectRoot: string; hash: string; displayName
   return mocks.syncProjects.mock.lastCall![0];
 }
 
-// Unit regression (PR #8019 cross-group half): within-group alias stability does
-// not decide a scan root claimed by two distinct project groups. The production
-// hook must keep the root, hash, label, and Windows comparison-key order when
-// activity reverses. These are separate groups, not one projectDir.
 it.each([
   {
     name: 'different shared cwd spellings',
@@ -225,11 +209,6 @@ function taskDirectorySession(
   return taskSession;
 }
 
-// Unit regression: groupSessions now identifies a project by sessionTaskProjectDirectory
-// (taskProjectDir, then companion.taskProjectDir, then projectDir/cwd). Two sessions can
-// share one execution directory while those authoritative spellings differ only by case.
-// The larger spelling is newer and first, then activity and array order swap. The scan
-// root, hash, label, order, and picker target must stay on the smaller spelling.
 it.each([
   {
     lane: 'task' as const,

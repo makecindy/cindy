@@ -1,13 +1,8 @@
 import { isTerminalAgentErrorEvent, type AgentEvent } from '@cindy/maker-core';
+import { isSuccessfulAssistantReplyDoneData } from '../cindy-brain/assistantReplyHook.js';
 
 export const TURN_IDLE_THROTTLE_RESTORE_GRACE_MS = 1_000;
 
-/**
- * 结束活动先由逻辑轮次持有：autoResume pending/deferred、认证/网关、溢出与供应商组恢复
- * 最终失败统一经 interruptProductTurn → createProductTurnFailureFinalizer 提交；恢复新轮的
- * running/generation 边界丢弃旧记录。silentStop 不续跑经 settleSilentStopDone 提交，
- * 接受续跑经 captureContinuation 丢弃。计划升级关闭和其他 close/recycle 只清理，不提交。
- */
 export class SessionListActivityTracker {
   private readonly turns = new Map<string, {
     identity?: string;
@@ -38,8 +33,6 @@ export class SessionListActivityTracker {
     if (!options.statusOnly) {
       this.commit(sessionId);
     } else if (!turn.flush) {
-      // 同批 status(false) / done 可跨 async iterator 微任务；等当前事件批次结束，
-      // 让 silentStop 有机会接管。不是固定毫秒延时，新轮次或关闭会取消此兜底。
       turn.flush = setImmediate(() => {
         turn.flush = undefined;
         if (this.turns.get(sessionId) === turn && !turn.held) this.commit(sessionId);
@@ -70,16 +63,6 @@ export class SessionListActivityTracker {
   }
 }
 
-/**
- * 维护 desktop 对「逻辑 turn」和「前台恢复 keepalive」的本地视图。
- *
- * `anySessionInTurn()` 只回答产品语义上的 turn 是否还在跑，用于关闭窗口等
- * 需要真实 busy 判断的地方。terminal event 已经广播后会立即恢复 false。
- *
- * keepalive 单独服务 background throttling：terminal event 广播后保留一小段
- * grace，让 renderer 有时间收尾最后一批事件；可重试 `error` 只暴露错误提示，
- * 不释放 keepalive，也不结束逻辑 turn。
- */
 export class SessionTurnActivityTracker {
   private readonly sessionInTurn = new Map<string, boolean>();
   private readonly sessionTurnDispatchBoundary = new Map<string, boolean>();
@@ -97,18 +80,15 @@ export class SessionTurnActivityTracker {
     listener?.(this.lastAnySessionTurnKeepalive);
   }
 
-  /** 某个任务的逻辑 turn 开始 / 结束(含任务关闭)。只通知变化，监听方自己去读当前状态。 */
   setSessionTurnChangeListener(listener: ((sessionId: string) => void) | null): void {
     this.onSessionTurnChange = listener;
   }
 
-  /** 额外的旁观者(与上面的主监听方并存);返回取消订阅。语义相同:只通知变化。 */
   addSessionTurnObserver(observer: (sessionId: string) => void): () => void {
     this.sessionTurnObservers.add(observer);
     return () => this.sessionTurnObservers.delete(observer);
   }
 
-  /** 当某会话的 dispatch boundary 从 busy 释放为 idle 时通知(含 status→done 序列与关闭/强停)。 */
   addDispatchBoundaryIdleObserver(observer: (sessionId: string) => void): () => void {
     this.dispatchBoundaryIdleObservers.add(observer);
     return () => this.dispatchBoundaryIdleObservers.delete(observer);
@@ -119,7 +99,6 @@ export class SessionTurnActivityTracker {
       try {
         observer(sessionId);
       } catch {
-        // 监听方的问题不能影响 turn 记账。
       }
     }
   }
@@ -133,7 +112,6 @@ export class SessionTurnActivityTracker {
         try {
           listener?.(sessionId);
         } catch {
-          // 监听方的问题不能影响 turn 记账。
         }
       }
     }
@@ -266,11 +244,6 @@ export function hasAnySessionInTurn(
   return false;
 }
 
-/**
- * Coordinator dispatch boundary uses both views:
- * - maker-core live state covers Session.send reservations before desktop sees a status event.
- * - the desktop tracker latches until terminal done/error delivery is processed.
- */
 export function isSessionTurnDispatchBoundaryBusy(
   tracker: { isSessionTurnDispatchBoundaryBusy(sessionId: string): boolean },
   sessionId: string,
@@ -281,4 +254,52 @@ export function isSessionTurnDispatchBoundaryBusy(
 
 export function isTerminalTurnErrorEvent(event: AgentEvent): boolean {
   return isTerminalAgentErrorEvent(event);
+}
+
+const NON_SUCCESS_CODEX_RAW_STATUSES = new Set(['failed', 'cancelled', 'interrupted']);
+
+export function resolveWorkerTerminalOutcome(event: AgentEvent): {
+  status: 'done' | 'error';
+  finalText: string;
+  diagnostic?: string;
+} {
+  const data = event.data as {
+    result?: unknown;
+    message?: unknown;
+    sdkError?: unknown;
+    reason?: unknown;
+    status?: unknown;
+    stopReason?: unknown;
+    cancelled?: unknown;
+    raw?: { status?: unknown };
+    error?: { message?: unknown };
+  } | null | undefined;
+  const rawStatus = data?.raw && typeof data.raw === 'object' ? data.raw.status : undefined;
+  const failed =
+    isTerminalTurnErrorEvent(event) ||
+    !isSuccessfulAssistantReplyDoneData(event.data) ||
+    (event.type === 'done' &&
+      event.source === 'codex' &&
+      (data?.cancelled === true ||
+        (typeof rawStatus === 'string' && NON_SUCCESS_CODEX_RAW_STATUSES.has(rawStatus))));
+  const finalText = typeof data?.result === 'string' && data.result.length > 0 ? data.result : '';
+  if (!failed) return { status: 'done', finalText };
+  const statusLabel =
+    typeof data?.stopReason === 'string' && data.stopReason.trim()
+      ? data.stopReason.trim()
+      : typeof data?.status === 'string' && data.status.trim()
+        ? data.status.trim()
+        : typeof rawStatus === 'string' && rawStatus.trim()
+          ? rawStatus.trim()
+          : data?.cancelled === true
+            ? 'cancelled'
+            : undefined;
+  const diagnostic = [
+    data?.message,
+    data?.sdkError,
+    data?.reason,
+    data?.error?.message,
+    statusLabel ? `Turn ended with status: ${statusLabel}` : undefined,
+  ].find((value): value is string => typeof value === 'string' && value.trim().length > 0);
+  return { status: 'error', finalText, diagnostic };
 }

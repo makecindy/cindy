@@ -1,16 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：refuseSkillProjectionOwnerCommit + withHostOwnerCommit +
- *   withGhostSkillProjectionOwnerCommit + reconcileHostSkillProjectionOwner；
- *   验证 serve 默认拒绝对外提交 owner、切换期间并发/他方提交仍被拒、失败后恢复拒绝与能力失效。
- * - Bug／规则依据：docs/host/client-mode-account-switch.md §3.1 必做三条测试：
- *   1. 这几处之外 serve 照旧拒绝；
- *   2. 一次切换进行中，另一个提交尝试被拒；
- *   3. 切换失败后，恢复为拒绝。
- * - 现有覆盖缺口：新入口 withHostOwnerCommit / withScopedOwnerCommitCapability 尚无单测。
- * - 最小失败输入：用全局开关代替词法能力导致并发提交放行，或失败未撤销能力导致后续调用仍放行。
- * - tier：unit（临时目录 + 真实边界状态文件与锁）。
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -79,7 +66,6 @@ test('while one Host owner commit is in flight, both external and overlapping co
 
   await entered;
 
-  // An unrelated caller in serve calling withGhostSkillProjectionOwnerCommit must still be refused.
   await assert.rejects(
     () => withGhostSkillProjectionOwnerCommit({
       previousOwnerId: null,
@@ -90,13 +76,11 @@ test('while one Host owner commit is in flight, both external and overlapping co
     /cannot publish the Ghost projection owner/,
   );
 
-  // A second overlapping withHostOwnerCommit must also be refused.
   await assert.rejects(
     () => withHostOwnerCommit(async () => undefined),
     /Another Host owner commit is already in progress/,
   );
 
-  // A re-entrant call to the same scoped capability while in flight must be refused.
   await assert.rejects(
     () => leakedCommit({
       previousOwnerId: null,
@@ -114,7 +98,6 @@ test('while one Host owner commit is in flight, both external and overlapping co
   assert.equal(state?.phase, 'stable');
   assert.equal(state?.ownerId, 'owner-a');
 
-  // After scope exit, even a leaked capability closure is permanently revoked.
   await assert.rejects(
     () => leakedCommit({
       previousOwnerId: 'owner-a',
@@ -145,7 +128,6 @@ test('after a scoped Host owner commit fails, refusal holds and leaked capabilit
     /simulated-transition-failure/,
   );
 
-  // Normal serve callers remain refused.
   await assert.rejects(
     () => withGhostSkillProjectionOwnerCommit({
       previousOwnerId: null,
@@ -156,7 +138,6 @@ test('after a scoped Host owner commit fails, refusal holds and leaked capabilit
     /cannot publish the Ghost projection owner/,
   );
 
-  // Leaked capability from the failed scope is permanently revoked.
   await assert.rejects(
     () => leakedCommit({
       previousOwnerId: null,
@@ -167,12 +148,10 @@ test('after a scoped Host owner commit fails, refusal holds and leaked capabilit
     /capability has expired/,
   );
 
-  // A fresh authorized reconciliation (e.g. startup recovery) succeeds cleanly and restores stable state.
   const res = await reconcileHostSkillProjectionOwner({ userDataDir, ownerId: 'owner-b', previousOwnerId: 'owner-a' });
   assert.equal(res.reconciled, true);
   assert.equal(readGhostSkillProjectionBoundaryState()?.phase, 'stable');
   assert.equal(readGhostSkillProjectionBoundaryState()?.ownerId, 'owner-b');
-  // Already stable -> no-op.
   assert.deepEqual(await reconcileHostSkillProjectionOwner({ userDataDir, ownerId: 'owner-b' }), { reconciled: false });
 });
 

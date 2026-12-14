@@ -1,7 +1,7 @@
 import { File } from 'expo-file-system';
 import { getRandomBytesAsync, randomUUID } from 'expo-crypto';
 import { openNativeByteStream, toBase64Url, type NativeMediaStream } from '@cindy/agent-net/portable';
-import { FILE_PEER_MAX_BYTES, FILE_PEER_RANGE_BYTES, validFileVersion, type DeviceFileResult } from '@cindy/device-link';
+import { FILE_PEER_MAX_BYTES, FILE_PEER_RANGE_BYTES, validFileVersion, type DeviceFileResult, type FilePeerVideoCompat } from '@cindy/device-link';
 import { MobileAgentNetEngine } from './agentNetNative';
 import { tryMobilePeerFileRange, peerMediaUri, releasePeerMedia, recordPeerMediaPlayback } from './peerFileRegistry';
 
@@ -9,27 +9,25 @@ interface ReadActivity { (state: 'queued' | 'active', loaded?: number): void; si
 const streams = new Set<NativeMediaStream>();
 let opening = 0;
 
-/** Byte requests use the existing WebRTC file receiver. Loopback is local only;
- * it holds no account credentials and never permits a caller-supplied URL. */
 export async function openPeerMediaStream(device: string, url: string, metadata: DeviceFileResult,
-  current: () => boolean, signal?: AbortSignal): Promise<DeviceFileResult | null> {
+  current: () => boolean, signal?: AbortSignal, videoCompat?: FilePeerVideoCompat): Promise<DeviceFileResult | null> {
   if (!MobileAgentNetEngine.available() || !validFileVersion(metadata.version) ||
     !Number.isSafeInteger(metadata.size) || metadata.size <= 0 || metadata.size > FILE_PEER_MAX_BYTES ||
     !/^(video|audio)\//.test(metadata.mimeType)) return null;
   for (const stream of streams) if (!stream.isOpen()) streams.delete(stream);
   if (streams.size + opening >= 4) return null;
   opening++;
-  try { return await open(device, url, metadata, current, signal); }
+  try { return await open(device, url, metadata, current, signal, videoCompat); }
   finally { opening--; }
 }
 
 async function open(device: string, url: string, metadata: DeviceFileResult,
-  current: () => boolean, signal?: AbortSignal): Promise<DeviceFileResult | null> {
+  current: () => boolean, signal?: AbortSignal, videoCompat?: FilePeerVideoCompat): Promise<DeviceFileResult | null> {
   const guard = () => { if (!current() || signal?.aborted) throw new Error('FILE_PEER_CANCELLED'); };
   const fetchRange = async (start: number, end: number, readSignal?: AbortSignal, activity?: ReadActivity) => {
     guard();
     const value = await tryMobilePeerFileRange(device, url, { start, end, version: metadata.version! }, readSignal,
-      loaded => activity?.('active', loaded), () => activity?.('active'));
+      loaded => activity?.('active', loaded), () => activity?.('active'), videoCompat);
     if (!value) { guard(); return null; }
     const uri = peerMediaUri(value);
     try {
@@ -40,9 +38,6 @@ async function open(device: string, url: string, metadata: DeviceFileResult,
       return bytes;
     } finally { if (uri) releasePeerMedia(uri); }
   };
-  // Native players can retry the same HTTP block while probing or buffering.
-  // Retain only the most recent block (at most 1 MiB), including its in-flight
-  // request, so a retry does not queue another transfer over the file channel.
   let cached: { start: number; end: number; bytes: Promise<Uint8Array | null>;
     state: 'queued' | 'active'; loaded: number; listeners: Set<ReadActivity>; controller: AbortController } | undefined;
   const read = async (start: number, end: number, readSignal?: AbortSignal, activity?: ReadActivity) => {
@@ -78,8 +73,6 @@ async function open(device: string, url: string, metadata: DeviceFileResult,
       }
     }
   };
-  // Probe the negotiated path before publishing a player URL. Old hosts return
-  // null without receiving a range request; their full-file/OSS path is unchanged.
   let first = await read(0, Math.min(metadata.size, FILE_PEER_RANGE_BYTES) - 1, signal);
   if (!first) return null;
   const engine = await MobileAgentNetEngine.create({ seed: toBase64Url(await getRandomBytesAsync(32)),

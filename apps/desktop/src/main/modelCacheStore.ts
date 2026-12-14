@@ -1,22 +1,3 @@
-/**
- * modelCacheStore.ts
- * ---------------------------------------------------------------------------
- * 只读 cache store —— mirror of videoCacheStore.ts, 但服务 mivo 3D 模型文件
- * (.glb 为主, OBJ/FBX 是后续 convert_3d_model_format 才会产生的另类目)。
- *
- * 写入路径不在这里 —— 文件由 `maker-ipc/mivo.ts` 的 ensureModelFileCached
- * 通过 mivoClient.downloadFileToPath 落盘到
- *   userData/cc-agent/lizi-mivo-models/{fileId}.{ext}
- * 本 store 只做 URL → 绝对路径的安全解析, 给 modelProtocol.ts 用来响应
- * `<model-viewer src="xdt-model://...">` 的 fetch 请求。
- *
- * 与 videoCacheStore 的差异:
- *   - 单 host: `mivo-3d-cache`
- *   - 不暴露 saveXxx —— 不在本模块写文件
- *   - 没有 Range 解析需求 (model-viewer 一次性 fetch 整个 .glb), readFile
- *     就够用; videoCacheStore 留的 streamFile 这里不需要
- */
-
 import { app } from 'electron';
 import path from 'node:path';
 import fsp from 'node:fs/promises';
@@ -95,7 +76,6 @@ export function getModelsDir(): string {
   return RESERVED_HOSTS['mivo-3d-cache']();
 }
 
-/** Build a renderer-loadable xdt-model:// URL for a cached model filename. */
 export function buildModelUrl(filename: string): string {
   return `${SCHEME}://mivo-3d-cache/${encodeURIComponent(filename)}`;
 }

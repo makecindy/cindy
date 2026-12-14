@@ -62,7 +62,6 @@ export function parseOwnedInstances(raw: unknown): CloudOwnedInstance[] {
   }
   return list.filter((v) => v.status.desiredState !== 'deleted');
 }
-/** The owner's limit and use, when CIS reports them (older CIS does not). */
 export function parseCapacity(raw: unknown): CloudInstanceCapacity | null {
   const value = z.object({ quota: cloudInstanceCapacitySchema }).safeParse(raw);
   return value.success ? value.data.quota : null;
@@ -71,9 +70,6 @@ export function projectOwnedInstances(raw: unknown) {
   const owned = parseOwnedInstances(raw);
   return owned.map((v) => projectCloudInstance(v, owned));
 }
-/** The default name numbers an instance among the owner's current instances, in claim
- * order. CIS nameSequence never shrinks after deletions, so it is not shown. A sole
- * instance gets no number, matching its device name. */
 export function ownedInstanceOrdinal(
   owned: readonly CloudOwnedInstance[],
   target: CloudOwnedInstance,

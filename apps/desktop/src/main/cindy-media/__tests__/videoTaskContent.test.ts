@@ -22,8 +22,6 @@ describe('private video task download disk budget', () => {
     vi.restoreAllMocks();
   });
 
-  // A custom Guide must not turn a private content read into a credentialed
-  // request outside the connection's API path, including encoded dot segments.
   it.each(['/../../admin/{taskId}', '/%2e%2e/%2E%2E/admin/{taskId}', '/../v10/{taskId}', '/%2e%2e%2f%2e%2e%2fadmin/{taskId}'])(
     'rejects an escaping content path before fetching: %s', async contentPath => {
       fetch.mockResolvedValue(new Response(new Uint8Array(8), { headers: { 'content-type': 'video/mp4' } }));
@@ -67,7 +65,27 @@ describe('private video task download disk budget', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
-  // Guide 路径与旧默认路径都必须只匹配原任务，沿用凭证读取、磁盘预算和清理（unit）。
+  it('observes a final settlement before reporting expired or unavailable media content', async () => {
+    const observeBilling = vi.fn(async () => undefined);
+    fetch.mockResolvedValue(new Response(null, { status: 410, headers: {
+      'X-Xindong-Billing-Mode': 'final',
+      'X-Xindong-Settlement-Ref': 'ref',
+      'X-Xindong-Settlement-State': 'complete',
+      'X-Xindong-Currency': 'CNY',
+      'X-Xindong-Charged-Amount': '0',
+      'X-Xindong-Settlement-Id': 'id',
+      'X-Xindong-Settlement-Outcome': 'timeout',
+    } }));
+    await expect(fetchVideoTaskContent(connection, 'paid-task', undefined, undefined, { observeBilling }))
+      .rejects.toMatchObject({ code: 'MEDIA_DOWNLOAD_UNAVAILABLE' });
+    expect(observeBilling).toHaveBeenCalledExactlyOnceWith({
+      mode: 'final', settlement: { ref: 'ref', state: 'complete', currency: 'CNY', chargedAmount: '0',
+        settlementId: 'id', outcome: 'timeout' },
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(directories).not.toHaveBeenCalled();
+  });
+
   it.each([undefined, '/renders/{taskId}/output'])('allows a complete stream at %s within the budget and disposes the private file', async contentPath => {
     const content = new Uint8Array(8).fill(7);
     fetch.mockResolvedValue(new Response(content, { headers: { 'content-type': 'video/mp4' } }));

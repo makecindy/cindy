@@ -6,7 +6,6 @@ import { remotePresentation } from "../../modules/cindy-remote-presentation/src"
 export interface NativeRemoteDesktopHandle {
   receive(message: Record<string, unknown>): Promise<void>;
   sendInput(message: Record<string, unknown>): Promise<boolean>;
-  /** Absent on receivers built before channel requests; the relay is used then. */
   sendRequest?(message: Record<string, unknown>): Promise<boolean>;
 }
 type Props = ViewProps & {
@@ -15,7 +14,6 @@ type Props = ViewProps & {
   onMessage: (event: { nativeEvent: { data: string } }) => void;
 };
 
-// An OTA loaded by an older binary must continue using its WebView receiver.
 export const NativeRemoteDesktopView =
   Platform.OS === "ios" && remotePresentation?.nativeVideo === true
     ? requireNativeViewManager<Props>("CindyRemotePresentation")

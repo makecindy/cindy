@@ -1,5 +1,3 @@
-// Execute the production adapter with real NSItemProvider and UTType behavior.
-// UIKit image decoding and App Group destinations are outside these file tests.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';

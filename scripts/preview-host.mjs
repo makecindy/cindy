@@ -1,4 +1,3 @@
-/** Local PR preview: one isolated profile, never the installed Cindy profile. */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,13 +9,11 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const appData = process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Application Support')
   : process.platform === 'win32' ? process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming')
     : process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
-// Defaults can be overridden for a second preview: CINDY_HOST_PREVIEW_NAME / _PORT / _REGION.
 const previewPort = process.env.CINDY_HOST_PREVIEW_PORT || '3466';
 const profile = path.join(appData, 'CindyHostPreview', process.env.CINDY_HOST_PREVIEW_NAME || 'pr-9246');
 const env = { ...process.env, CINDY_HOST_DATA_DIR: profile, XDT_USER_DATA_DIR: profile,
   CINDY_HOST_PORT: previewPort, CINDY_HOST_REGION: process.env.CINDY_HOST_PREVIEW_REGION || 'global',
   XDT_OFFICIAL_SHARED_PROFILE: '0' };
-// Do not inherit an owner or endpoint from the Cindy process hosting this task.
 delete env.CINDY_HOST_OWNER;
 delete env.CINDY_HOST_OWNER_KEY;
 delete env.CINDY_HOST_API;

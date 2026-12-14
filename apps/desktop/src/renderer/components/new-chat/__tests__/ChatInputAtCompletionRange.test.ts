@@ -11,14 +11,6 @@ import {
 import { serializeEditorContent } from '../composerContentSerialization';
 import { MENTION_TOKEN_SPLIT, parseMentionToken } from '@/lib/mentionRefFormat';
 
-// 测试价值
-// - 生产入口与可观察结果：ChatInput 调用的范围和下钻辅助函数决定保留哪些草稿字符、光标停在哪里以及提及文本如何序列化。
-// - Bug／规则依据：#9588 当前 PR 的精确候选后缀、标点与目录路径回归；engineering-conventions.md §3.2 性能预算。
-// - 现有覆盖缺口：ChatInput 集成矩阵会重复加载完整输入框；现用 ProseMirror 文档直接执行同一生产函数并检查序列化输出。
-// - 最小失败输入：`@fo|obar, please` 选择 `foobar` 后逗号必须留在 mention token 外。
-// - tier：unit；内存 ProseMirror schema，无 DOM、IPC 或真实等待。
-// - 实测耗时：单文件 Vitest 0.98 秒（11 项断言用例，收集 0.77 秒）。
-
 const schema = new Schema({
   nodes: {
     doc: { content: 'paragraph+' },

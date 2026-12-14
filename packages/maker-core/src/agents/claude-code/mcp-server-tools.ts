@@ -1,6 +1,5 @@
 import type { AgentMcpServerToolsReport, AgentMcpServerToolsState } from '../base-agent.js';
 
-/** Subset of the SDK's `McpServerStatus` this report reads. */
 export interface ClaudeMcpServerStatusEntry {
   name: string;
   status: string;
@@ -9,7 +8,6 @@ export interface ClaudeMcpServerStatusEntry {
 
 const ENGINE_STATES = new Set<string>(['connected', 'failed', 'needs-auth', 'pending', 'disabled']);
 
-/** Map `query.mcpServerStatus()` to one server's report; failure text is not forwarded. */
 export function claudeMcpServerToolsReport(
   statuses: readonly ClaudeMcpServerStatusEntry[],
   serverName: string,

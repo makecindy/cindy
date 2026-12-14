@@ -6,7 +6,6 @@ import { BotAvatar } from './BotAvatar';
 import { retryBotInvitation, type BotProfile } from './botStore';
 import { useBotTranslation } from './botPronounContext';
 
-/** The same welcome appears while inviting and when returning to a pending companion. */
 export function BotInvitationWelcome({ bot, onConfigureModel, onRetry }: {
   bot: BotProfile;
   onConfigureModel?: () => void;

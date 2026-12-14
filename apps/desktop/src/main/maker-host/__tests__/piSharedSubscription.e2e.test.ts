@@ -21,8 +21,6 @@ vi.mock('../logger-adapter.js', () => {
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, child() { return logger; } };
   return { createMakerLogger: () => logger, desktopMakerLogger: logger };
 });
-// Account state and cloud transport use fixtures. Pi, the loopback proxy, the
-// routing transform, native decoder and live grant checks are production code.
 vi.mock('../anthropic-responses-bridge-host.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../anthropic-responses-bridge-host.js')>();
   return { ...actual, getPiNativeSubscriptionHandler: (...[provider, session, , account, authorizeHostedRequest]:
@@ -66,10 +64,6 @@ function reply(): string {
   ].map((event, sequence_number) => `event: ${event.type}\ndata: ${JSON.stringify({ ...event, sequence_number })}\n\n`).join('');
 }
 
-// Regression: real Pi sends zstd while the generic proxy's parsedBody is undefined.
-// The old host rejected this authorized request as model ''. Unit tests separately
-// covered plaintext routing and compressed forwarding, never their composition.
-// Tier: e2e (real child process + loopback HTTP), no user credentials or cloud calls.
 it.skipIf(!existsSync(binary)).each(['guest', 'owner', 'owner-child'])('replies through the real Pi/proxy path for %s and rejects a revoked grant', async trust => {
   const directory = await mkdtemp(path.join(tmpdir(), 'cindy-pi-shared-codec-'));
   let allowed = true;
@@ -77,7 +71,6 @@ it.skipIf(!existsSync(binary)).each(['guest', 'owner', 'owner-child'])('replies 
     ? registerGuestProviderRoute('codec-runtime', providerId, model => allowed && model === catalogModel)
     : bindHostedSessionProvider('codec-runtime', trust === 'owner-child' ? 'openai' : providerId,
       (provider, model) => allowed && provider === providerId && model === catalogModel);
-  // A real child uses the business session ID but its provider-specific token.
   const disposeToken = registerPiProxySession('codec-runtime', 'fixture-route-token', () => providerId,
     trust === 'owner-child' ? { scope: 'subagent-route' } : undefined);
   const releasePool = trust === 'owner-child' ? bindPoolExecutionRoute('codec-runtime', {
@@ -129,9 +122,6 @@ it.skipIf(!existsSync(binary)).each(['guest', 'owner', 'owner-child'])('replies 
     expect(denied.code).not.toBe(0);
     expect(denied.stderr).toContain('not available');
     expect(fixture.fetch).toHaveBeenCalledTimes(1);
-    // For a root HTTP request, replace the grant after routing but before the
-    // upstream send. Even a replacement that permits the same model is not
-    // the grant that authenticated this token.
     if (trust === 'owner') {
       allowed = true;
       let replacement: ReturnType<typeof bindHostedSessionProvider> | undefined;

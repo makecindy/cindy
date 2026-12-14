@@ -86,7 +86,6 @@ describe('ClaudeCodeAgent.refreshLocalModels(主动读取订阅模型清单)', (
     ];
     expect(options.pathToClaudeCodeExecutable).toBe(process.execPath);
     expect((options.env as Record<string, string>).DISABLE_TELEMETRY).toBeUndefined();
-    // 输入队列在探测结束时关闭且从未写入:没有任何用户消息发往模型。
     const received: unknown[] = [];
     for await (const item of prompt) received.push(item);
     expect(received).toEqual([]);
@@ -149,7 +148,6 @@ describe('ClaudeCodeAgent.refreshLocalModels(主动读取订阅模型清单)', (
     await expect(agent.refreshLocalModels()).resolves.toBe(false);
     expect(listener).not.toHaveBeenCalled();
     expect(q.close).toHaveBeenCalledTimes(1);
-    // Unit #11880: hosts need the original failure to classify it; legacy callers keep false.
     await expect(agent.refreshLocalModels({ throwOnError: true })).rejects.toBe(failure);
     expect(q.close).toHaveBeenCalledTimes(2);
   });

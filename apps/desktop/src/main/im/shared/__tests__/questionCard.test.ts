@@ -5,7 +5,6 @@ import { setMainLocale } from '../../../i18n.desktop';
 afterEach(() => setMainLocale('en'));
 import { createQuestionCard, type QuestionRequest } from '../questionCard';
 
-// Shared production choice model: prevent partial, stale or duplicate answers on either transport.
 function fixture(questions: QuestionRequest['questions']) {
   let settle!: (answer: InteractionDecision) => void;
   const controls = { answer: vi.fn(), settled: new Promise<InteractionDecision>(r => { settle = r; }) };
@@ -17,8 +16,6 @@ function fixture(questions: QuestionRequest['questions']) {
 }
 
 describe('async question choices', () => {
-  // PR #10511 review: unit regressions through createQuestionCard. Earlier fixtures
-  // lacked MCP constraints, optional fields and oversized option lists.
   it('allows optional fields to stay empty, including an entirely optional form', async () => {
     const f = fixture([{ id: 'name', question: 'Name?' },
       { id: 'note', question: 'Note?', answerConstraints: { required: false } }]);
@@ -42,7 +39,6 @@ describe('async question choices', () => {
     expect(await f.card.submit()).toBe(true);
     expect(f.controls.answer).toHaveBeenCalledWith({ kind: 'ask_user_question', answers: { mode: 'Personal', note: '' } });
   });
-  // Real locale catalogs: misplaced keys used to expose raw key names in the card.
   it.each(['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'fr', 'es', 'de', 'pt-PT', 'pt-BR', 'zh-Hant-x-lzh', 'zh-Hans-x-lzh'] as const)(
     'renders instructions and submit controls in %s', async locale => {
       setMainLocale(locale);
@@ -132,9 +128,6 @@ describe('async question choices', () => {
 });
 
 describe('submitting before every question is answered', () => {
-  // 实踩(2026-11-17, 官方飞书两题合卡): 只答了第 1 题就点「提交答案」, 渠道已回「已收到你的选择」,
-  // 卡片却毫无变化, 看起来像点击失效, 用户连点两次后放弃。入口: createQuestionCard().click(提交);
-  // 可观察结果: 卡片正文点名没答的题, 按钮保留, 不交答案。既有用例只断言返回 false, 没看卡片(unit)。
   it('names the unanswered questions on the card and keeps it answerable', async () => {
     const f = fixture([
       { id: 'platform', question: 'Platforms?', multiSelect: true, options: [{ label: 'Android' }, { label: 'iOS' }] },
@@ -165,10 +158,6 @@ describe('submitting before every question is answered', () => {
 });
 
 describe('closing a card with the final answer', () => {
-  // 实踩(2026-11-17, 官方飞书): 答完的卡片上「✅ 已选」写了两遍(题目下面一行, 末尾又汇总一行); 在 App 里
-  // 答了别的选项时, 题目下面还留着卡片上没提交的勾选, 和末尾的最终答案互相矛盾。入口: createQuestionCard
-  // + Host settled; 可观察结果: 收口帧正文里每道题的最终答案只写一次, 且以 Host 的答案为准。既有用例只
-  // 断言收口帧的 closed 与 buttons, 没看正文(unit)。
   it('writes the final answer once', async () => {
     const f = fixture([{ id: 'env', question: 'Where?', options: [{ label: 'Staging' }, { label: 'Production' }] }]);
     await f.card.ready;
@@ -190,7 +179,6 @@ describe('closing a card with the final answer', () => {
 });
 
 describe('question card layout', () => {
-  // 飞书: 选项多、文案长时同一行挤多个按钮会压缩文字; 问答卡一行一个满宽按钮。
   it('lays choices out as a list', async () => {
     const f = fixture([{ question: 'Pick a long option', options: [
       { label: 'A fairly long first option label' }, { label: 'Another fairly long option label' },
@@ -199,8 +187,6 @@ describe('question card layout', () => {
     expect(f.frames[0].card.buttonLayout).toBe('list');
   });
 
-  // Options carrying Claude SDK `preview` markdown must surface in both default and single-card IM bodies,
-  // preserving leading indentation and capping total byte size below Feishu's 30 KB interactive card limit.
   it('includes option previews with indentation preserved and caps total card bytes', async () => {
     const multi = fixture([{
       question: 'Send update?',
@@ -235,7 +221,6 @@ describe('question card layout', () => {
     expect(frames[0].body).toContain('**Send**');
     expect(frames[0].body).toContain('>     indented line\n> Draft line 2');
 
-    // Oversized CJK previews across multiple options must stay far below Feishu's 30 KB limit.
     const huge = '汉'.repeat(15_000);
     const oversized = fixture([{
       question: 'Pick one?',

@@ -8,11 +8,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { TerminalPromptRequest } from '../../service.js';
 import { AskpassHost, INPUT_HANDOFF_ROUTE_ENV, type AskpassHostDeps } from '../host.js';
 
-/**
- * Real processes, no real secrets: git asks a throwaway local server for Basic
- * auth through its HTTPS transport, exactly as it would for a private remote.
- * System and global git config are off, so no credential helper stores anything.
- */
 const runnable = process.platform === 'darwin' || process.platform === 'linux';
 
 const hosts: AskpassHost[] = [];
@@ -30,9 +25,6 @@ function run(file: string, args: string[], env: NodeJS.ProcessEnv): Promise<{ co
   });
 }
 
-// Apple Git resolves its transport helpers relative to argv[0]. A PATH symlink
-// outside the install tree otherwise fails before contacting the synthetic server.
-// Keep the same POSIX PATH selection, resolving only that executable's symlinks.
 async function nativeGitPath(): Promise<string> {
   for (const directory of (process.env.PATH ?? '').split(path.delimiter)) {
     const candidate = path.resolve(directory || '.', 'git');
@@ -40,7 +32,6 @@ async function nativeGitPath(): Promise<string> {
       await access(candidate, constants.X_OK);
       return await realpath(candidate);
     } catch {
-      // Match executable lookup: an absent or inaccessible PATH entry is skipped.
     }
   }
   throw new Error('git executable was not found on PATH');
@@ -66,8 +57,6 @@ async function setup(answers: Record<string, string>, options: Partial<AskpassHo
 }
 
 describe.runIf(runnable)('代输入 askpass with real programs', () => {
-  // Regression: a connected alternative must reach the agent's stderr before any
-  // credential card is shown. A local challenge exercises the real helper/Git boundary.
   it('returns authentication recovery to the agent without asking the owner', async () => {
     const server = http.createServer((_req, res) => {
       res.writeHead(401, { 'www-authenticate': 'Basic realm="test"' }).end();

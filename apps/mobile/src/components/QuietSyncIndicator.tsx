@@ -7,7 +7,6 @@ import { iconSize, iconStroke, useTheme } from '@/theme';
 import { motionDuration } from '@/theme/tokens';
 import { useDelayedConnectionNotice } from './ConnectionNoticeOverlay';
 
-/** Same working glyph and cadence as the task list; no idle placeholder. */
 export function QuietSyncIndicator({ active, immediate = false }: { active: boolean; immediate?: boolean }) {
   const visible = useDelayedConnectionNotice(active, immediate);
   const animate = useLoopingAnimation(visible);

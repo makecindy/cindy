@@ -8,10 +8,6 @@ import { toSdrAvatarImage } from '../../hdrAvatarToSdr.js';
 
 import { BOT_AVATAR_MAX_BYTES } from '../../../shared/botAvatarValue.js';
 export { BOT_AVATAR_MAX_BYTES };
-/**
- * Shared upload/migration ingress; the caller atomically attaches the returned blob to the profile.
- * HDR uploads (local picker, phone, import) are stored as real SDR bytes; SDR bytes are unchanged.
- */
 export async function storeTeammateAvatarImage(
   image: { buffer: Buffer; mimeType: string },
   db: LedgerDb,
@@ -28,7 +24,6 @@ export async function storeTeammateAvatarImage(
   return written;
 }
 
-/** The same bundled gallery used by the picker; no model or renderer is needed. */
 export async function readDefaultTeammatePortrait(index: number): Promise<{ buffer: Buffer; mimeType: string }> {
   const { default: sharp } = await import('sharp');
   const root = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources');

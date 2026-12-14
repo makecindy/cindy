@@ -1,11 +1,3 @@
-/**
- * cardActionHandler — ask 多题/多选打勾卡(ask:multi / ask:multi-submit)。
- *
- * 语义: 选项按键只改写 pendingInteractions 里登记的勾选态并原地 patch 整卡
- * (✓ 前缀反馈), 不产生决策; 提交按键从勾选态合成 answers(未答的题不写 key,
- * 多选 JSON 数组 / 单选裸 label)走通用收口。pendingInteractions 用真实实现 —
- * 这条链路本来就是它和多处注入的唯一粘合点。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMainLocale } from '../../../i18n.desktop';
 
@@ -18,10 +10,7 @@ const mocks = vi.hoisted(() => ({
   getMaker: vi.fn(),
   getDesktopCcPrefs: vi.fn<() => DesktopCcPrefs | null>(() => null),
   resolveLenientSessionRoute: vi.fn(),
-  // 桌面偏好缺省时 control:new 按新建任务口径解析默认模型;本 harness 不搭目录,固定返回。
   resolveNewTaskDefaultModelRoute: vi.fn(async () => ({ model: 'claude-sonnet-4-6', providerId: null })),
-  // 禁止回落 cwd:TEMP 是 Windows 独有变量,macOS 上回落 cwd 会让传递 import 的
-  // 写盘副作用落进仓库工作区(见 authAdaptersImportPurity.test.ts 记录的事故)。
   userDataDir: process.env.TMPDIR ?? process.env.TEMP ?? '/tmp',
 }));
 
@@ -118,7 +107,6 @@ const adapter = {
   config: { agentKind: 'claude-code', defaultModel: 'm', defaultPermissionMode: 'auto' },
 } as unknown as ImChannelAdapter;
 
-/** 夹具: 第一问多选(3 选项), 第二问单选(2 选项)。 */
 const QUESTIONS: AskUserQuestionItem[] = [
   {
     question: '开启哪些组件?',
@@ -129,7 +117,6 @@ const QUESTIONS: AskUserQuestionItem[] = [
   { question: '部署到哪?', options: [{ label: '测试环境' }, { label: '生产环境' }] },
 ];
 
-/** 本测试用过的 requestId — afterEach 统一收口, 不让 entry 跨用例泄漏。 */
 const liveRequestIds: string[] = [];
 
 function makeIm() {
@@ -145,10 +132,6 @@ function makeIm() {
   return im as unknown as ChannelIM & typeof im;
 }
 
-/**
- * 注册一张打勾卡 pending(与 turnRunner 的 askMultiExtras 同构)并返回
- * press() 依次模拟按键。每个用例独立 im / handler。
- */
 function setupAskMulti(requestId: string) {
   const decisionPromise = registerPending(requestId, 'ask_user_question', 'card-1', {
     askQuestions: QUESTIONS,
@@ -170,7 +153,6 @@ function setupAskMulti(requestId: string) {
       buttonId,
       payload,
     } as IMCardActionEvent);
-  /** 第 n 次(1 起)原地 patch 的卡片 spec。 */
   const patchedSpec = (n: number) => {
     const call = (im.updateInteractiveCard as ReturnType<typeof vi.fn>).mock.calls[n - 1];
     if (!call) throw new Error(`updateInteractiveCard 未被调用第 ${n} 次`);
@@ -179,7 +161,6 @@ function setupAskMulti(requestId: string) {
   return { decisionPromise, im, press, patchedSpec };
 }
 
-/** 找打勾卡里某问某选项的按钮。 */
 function optionButton(
   spec: ReturnType<typeof cards.buildAskMultiCard>,
   q: number,
@@ -202,7 +183,6 @@ afterEach(() => {
 });
 
 
-// 这些用例断言中文控制文案：显式切到 zh-CN，结束后复位为 en。
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
@@ -238,7 +218,6 @@ describe('本机凭证确认卡的 IM 按钮', () => {
       await handler({
         channelName: 'feishu', chatId: 'ou_owner', messageId: 'card-1', senderId: 'ou_owner',
         buttonId: choice === 'deny' ? 'permission:deny' : `permission:allow:${choice === 'ordinary' ? 'always' : choice}`,
-        // Payload metadata must never control the permission scope.
         payload: { requestId, ...credentialContext },
       });
       const expected = choice === 'deny'
@@ -264,18 +243,15 @@ describe('ask 多题/多选打勾卡', () => {
     expect(im.updateInteractiveCard).toHaveBeenCalledTimes(1);
     expect(optionButton(patchedSpec(1), 0, 0).label).toBe('✓ 1·网关');
 
-    // 同一选项再点 = 取消勾选
     await press('ask:multi', { requestId: 'req-toggle', q: 0, o: 0 });
     expect(optionButton(patchedSpec(2), 0, 0).label).toBe('1·网关');
 
-    // 多选可同时勾多枚
     await press('ask:multi', { requestId: 'req-toggle', q: 0, o: 1 });
     await press('ask:multi', { requestId: 'req-toggle', q: 0, o: 2 });
     const final = patchedSpec(4);
     expect(optionButton(final, 0, 0).label).toBe('1·网关');
     expect(optionButton(final, 0, 1).label).toBe('✓ 1·监控');
     expect(optionButton(final, 0, 2).label).toBe('✓ 1·日志');
-    // 未决期间不 resolve: pending 仍在
     expect(lookupPending('req-toggle')).not.toBeNull();
   });
 
@@ -303,12 +279,10 @@ describe('ask 多题/多选打勾卡', () => {
       kind: 'ask_user_question',
       answers: { '开启哪些组件?': JSON.stringify(['网关', '日志']), '部署到哪?': '生产环境' },
     });
-    // 最后一拍是收口卡: 决策摘要拼成一句, 按钮清空
     const resolved = patchedSpec(4);
     expect(resolved.body).toContain('网关, 日志；生产环境');
     expect(resolved.buttons).toEqual([]);
     expect(lookupPending('req-submit')).toBeNull();
-    // 提交后再点选项: pending 已收口, 静默忽略, 不再 patch
     const calls = (im.updateInteractiveCard as ReturnType<typeof vi.fn>).mock.calls.length;
     await press('ask:multi', { requestId: 'req-submit', q: 0, o: 0 });
     expect(im.updateInteractiveCard).toHaveBeenCalledTimes(calls);
@@ -349,7 +323,6 @@ describe('ask 多题/多选打勾卡', () => {
     await vi.waitFor(() => expect(deferred).toHaveLength(1));
 
     const submitP = press('ask:multi-submit', { requestId: 'req-race' });
-    // 终态还没发出: 还在等 toggle 的 in-flight patch
     expect(im.updateInteractiveCard).toHaveBeenCalledTimes(1);
 
     deferred[0]!();
@@ -403,7 +376,6 @@ describe('ask 多题/多选打勾卡', () => {
     await expect(decisionPromise).resolves.toEqual({ kind: 'ask_user_question', answers: {} });
   });
 
-  // IM 单问卡与多题卡必须保留选项 preview 与首行缩进，并受整卡字节预算约束。
   it('buildAskUserCard 与 buildAskMultiCard 渲染选项 preview（保留缩进并限制总字节）', () => {
     const single = cards.buildAskUserCard({
       kind: 'ask_user_question',

@@ -7,11 +7,8 @@ import { hasLiveNewSessionCreation } from './newSessionCreation';
 import { discardOutboxUploads, getCurrentMobileOutboxRecords, mobileDurableOutbox } from './mobileDurableOutbox';
 import type { RemoteSerializedAttachment } from './types';
 
-/** Consolidate unsent messages before either warm navigation or cold editor recovery. */
 export async function mergeNewSessionEditFollowUps(sessionId: string, deviceId: string, getToken: () => Promise<string | null> = async () => null): Promise<DurableOutboxRecord | undefined> {
   const owner = getMobileAuthOwner();
-  // Drain committed send handoffs before reading the group, including a send
-  // whose disk write was still queued when its chat unmounted.
   await mobileDurableOutbox.reconcileDrafts(sessionId);
   const guard = () => {
     if (!isMobileAuthOwnerCurrent(owner)) throw new Error('OUTBOX_OWNER_CHANGED');
@@ -21,9 +18,6 @@ export async function mergeNewSessionEditFollowUps(sessionId: string, deviceId: 
   let first = group.find(r => r.creation);
   if (!first?.creation) return;
   let creation = first.creation;
-  // Every editor entry, including retry after background recovery, must own a
-  // writable draft before exposing content. Normalize the existing marker here;
-  // presentation, claims and subsequent edits use the same store predicate.
   if (!isDurableCreationDraft(first)) {
     creation = { ...creation, editReady: true };
     const suspended = first.suspended || (isUnclaimedFailedCreation(first) && !hasLiveNewSessionCreation(sessionId));
@@ -48,7 +42,6 @@ export async function mergeNewSessionEditFollowUps(sessionId: string, deviceId: 
       text.push(record.item.quotesEncoded ? stripChatQuoteMarkerLines(record.item.text) : record.item.text);
       for (let slot = 0; slot < record.item.attachmentSlots.length; slot++) {
         const upload = record.uploads.find(u => u.slot === slot);
-        // Queued uploads already own durable bytes even before receiving a remote reference.
         const attachment: RemoteSerializedAttachment | null = record.item.attachmentSlots[slot] ?? (upload ? {
           id: `${record.item.clientId}-slot-${slot}`, path: durableOutboxUploadUri(record, upload),
           name: upload.name, ext: extractRemoteFileExt(upload.name), size: upload.size,
@@ -89,15 +82,10 @@ export async function mergeNewSessionEditFollowUps(sessionId: string, deviceId: 
       }, followUps);
     }
     committed = true;
-    // The single parent write owns both content and receipt IDs before any
-    // source is removed. A restart can finish removal without appending twice.
     for (const record of followUps) {
       guard();
       if (!getCurrentMobileOutboxRecords().includes(first)) throw new Error('OUTBOX_STALE_WRITE');
       await mobileDurableOutbox.remove(record);
-      // Only references retained by the committed parent changed ownership.
-      // Derive unused references from both records so interrupted cleanup can
-      // finish on cold recovery without another ledger or a dropped-ID list.
       discardOutboxUploads(record, owner, getToken, record.item.attachmentSlots.filter(
         (attachment): attachment is RemoteSerializedAttachment => attachment !== null
           && !first!.item.attachmentSlots.some(kept => kept?.path === attachment.path),

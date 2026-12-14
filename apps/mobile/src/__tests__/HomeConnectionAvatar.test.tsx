@@ -62,14 +62,7 @@ function mount() {
 const gradientStops = (node: Element, prefix: string) =>
   Array.from(node.querySelector(`[id^="${prefix}"]`)?.children ?? []).map((stop) => stop.getAttribute('stop-color'));
 
-// Covers the full-bleed A2-Full lifecycle (DESIGN.md §2, exceptions/motion.md):
-// - connecting spins the 3.4s rainbow comet;
-// - waiting -> connected keeps the comet mounted to fade out over 400ms settle while playing one rebound,
-//   then unmounts all ring SVGs so connected avatars stay completely clean with zero persistent green ring;
-// - already-connected mounts, hidden transitions and reduced-motion skip loops and settle timers;
-// - offline dims photos with a dual-stroke dashed ring and falls back to plain textTertiary dashes on initials
-//   or when the avatar photo fails to load.
-it('runs the 3.4s comet loop, fades to a clean avatar on connect, skips idle mounts and preserves quiet reduced-motion & offline states', async () => {
+it('runs the 3.4s comet over a monochrome avatar while connecting, restores full color on connect, and keeps offline frameless monochrome', async () => {
   vi.useFakeTimers();
   motion.loop.mockClear();
   motion.rebound.mockClear();
@@ -84,6 +77,7 @@ it('runs the 3.4s comet loop, fades to a clean avatar on connect, skips idle mou
         imageUrl={imageUrl}
         visible={visible}
         connection={connection}
+        retryOnline={connection === 'connected'}
       />,
     );
   });
@@ -91,20 +85,17 @@ it('runs the 3.4s comet loop, fades to a clean avatar on connect, skips idle mou
     await render('connecting');
     expect(motion.loop).toHaveBeenCalledOnce();
     expect(motion.timing).toHaveBeenCalledWith(1, expect.objectContaining({ duration: motionDuration.homeAvatarBeamCycle }));
-    expect(avatarProps.last).toMatchObject({ inset: 0, bordered: false, transparentSurface: true, dimImage: false, retryOnline: false });
+    expect(avatarProps.last).toMatchObject({ inset: 0, bordered: false, transparentSurface: true, monochrome: true, retryOnline: false });
     expect(node.querySelector('radialGradient[id^="home-avatar-bloom-"]')).not.toBeNull();
     expect(motion.rebound).not.toHaveBeenCalled();
 
-    // Waiting -> connected keeps the comet fading out over 400ms without mounting a persistent connected ring.
     await render('connected');
     expect(motion.rebound).toHaveBeenCalledOnce();
-    expect(avatarProps.last).toMatchObject({ retryOnline: true });
+    expect(avatarProps.last).toMatchObject({ monochrome: false, retryOnline: true });
     expect(node.querySelector('radialGradient[id^="home-avatar-bloom-"]')).not.toBeNull();
     await act(async () => { vi.advanceTimersByTime(motionDuration.base * 2 + 10); });
     expect(node.querySelector('svg')).toBeNull();
 
-    // Regression: returning connected -> connecting must not let the previous showComet effect
-    // cleanup cancel the newly started rotation loop.
     motion.cancel.mockClear();
     await render('connecting');
     expect(motion.loop).toHaveBeenCalledTimes(2);
@@ -113,7 +104,6 @@ it('runs the 3.4s comet loop, fades to a clean avatar on connect, skips idle mou
     await act(async () => { vi.advanceTimersByTime(motionDuration.base * 2 + 10); });
     expect(node.querySelector('svg')).toBeNull();
 
-    // Mounting already connected or transitioning while hidden never replays confirmation and renders no ring.
     await render('connected', true, 'drawer');
     expect(node.querySelector('svg')).toBeNull();
     await render('waiting', false);
@@ -122,30 +112,21 @@ it('runs the 3.4s comet loop, fades to a clean avatar on connect, skips idle mou
     expect(node.querySelector('svg')).toBeNull();
     expect(motion.rebound).toHaveBeenCalledTimes(2);
 
-    // Reduced motion renders static comet while connecting and clean avatar when connected.
     motion.allowed = false;
     motion.launchReduced = true;
     await render('waiting');
+    expect(avatarProps.last).toMatchObject({ monochrome: true });
     expect(node.querySelector('radialGradient[id^="home-avatar-bloom-"]')).not.toBeNull();
     await render('connected');
+    expect(avatarProps.last).toMatchObject({ monochrome: false });
     expect(node.querySelector('svg')).toBeNull();
 
-    // Offline monogram uses flat textTertiary dashed ring without dimming text; photo uses dual-stroke high-contrast dashes.
     await render('offline', true, 'home', null);
-    expect(node.querySelector('circle[stroke="#686864"][stroke-dasharray]')).not.toBeNull();
-    expect(node.querySelectorAll('circle[stroke-dasharray]')).toHaveLength(1);
+    expect(avatarProps.last).toMatchObject({ monochrome: true, retryOnline: false });
+    expect(node.querySelector('svg')).toBeNull();
     await render('offline', true, 'home', 'https://example.com/user.png');
-    expect(avatarProps.last).toMatchObject({ dimImage: true });
-    expect(node.querySelectorAll('circle[stroke-dasharray]')).toHaveLength(2);
-    expect(node.querySelector('circle[stroke="#FFFFFF"][stroke-dasharray]')).not.toBeNull();
-
-    // If the photo fails to load and falls back to initials, offline must switch back to textTertiary dashes
-    // instead of drawing white dashes over a light monogram disc.
-    await act(async () => {
-      (avatarProps.last?.onPhotoVisibleChange as ((visible: boolean) => void) | undefined)?.(false);
-    });
-    expect(node.querySelector('circle[stroke="#686864"][stroke-dasharray]')).not.toBeNull();
-    expect(node.querySelectorAll('circle[stroke-dasharray]')).toHaveLength(1);
+    expect(avatarProps.last).toMatchObject({ monochrome: true, retryOnline: false });
+    expect(node.querySelector('svg')).toBeNull();
 
     expect(motion.rebound).toHaveBeenCalledTimes(2);
     expect(motion.loop).toHaveBeenCalledTimes(2);
@@ -157,15 +138,13 @@ it('runs the 3.4s comet loop, fades to a clean avatar on connect, skips idle mou
   }
 });
 
-// The toolbar and drawer avatars can mount at the same time on the home screen.
-// Every SVG paint id must remain instance-unique so renderers resolving url(#id) document-wide never collide.
 it('gives simultaneously mounted toolbar and drawer avatars their own gradient ids', async () => {
   const { node, root, unmount } = mount();
   try {
     await act(async () => {
       root.render(<>
-        <HomeConnectionAvatar size="regular" surface="glass" visible connection="connecting" />
-        <HomeConnectionAvatar size="regular" visible connection="connecting" />
+        <HomeConnectionAvatar size="regular" surface="glass" visible connection="connecting" retryOnline={false} />
+        <HomeConnectionAvatar size="regular" visible connection="connecting" retryOnline={false} />
       </>);
     });
     const ids = Array.from(node.querySelectorAll('[id^="home-avatar-"]')).map((gradient) => gradient.id);
@@ -194,10 +173,10 @@ it.each([
     Object.assign(theme, { mode, colorBlindFriendly });
     const { node, root, unmount } = mount();
     try {
-      await act(async () => root.render(<HomeConnectionAvatar size="regular" visible connection="connected" />));
+      await act(async () => root.render(<HomeConnectionAvatar size="regular" visible connection="connected" retryOnline />));
       expect(node.querySelector('svg')).toBeNull();
 
-      await act(async () => root.render(<HomeConnectionAvatar size="regular" visible connection="connecting" />));
+      await act(async () => root.render(<HomeConnectionAvatar size="regular" visible connection="connecting" retryOnline={false} />));
       const ring = resolveHomeAvatarRingPalette(mode, colorBlindFriendly);
       const bloomStops = gradientStops(node, 'home-avatar-bloom-');
       expect(bloomStops).toEqual([ring.comet.headRim, ring.comet.headBloom, ring.comet.headBloom]);
@@ -207,3 +186,22 @@ it.each([
     }
   },
 );
+
+it('passes real connection recovery to photo retry without changing the grace-period appearance', async () => {
+  const { node, root, unmount } = mount();
+  const render = (retryOnline: boolean) => act(async () => root.render(
+    <HomeConnectionAvatar size="regular" visible connection="connected" retryOnline={retryOnline}
+      imageUrl="https://cdn.example.com/avatar.png" />,
+  ));
+  try {
+    await render(false);
+    expect(avatarProps.last).toMatchObject({ monochrome: false, retryOnline: false });
+    expect(node.querySelector('svg')).toBeNull();
+
+    await render(true);
+    expect(avatarProps.last).toMatchObject({ monochrome: false, retryOnline: true });
+    expect(node.querySelector('svg')).toBeNull();
+  } finally {
+    await unmount();
+  }
+});

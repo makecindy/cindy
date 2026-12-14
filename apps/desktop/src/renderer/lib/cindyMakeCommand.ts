@@ -15,7 +15,6 @@ type MakeCommandMatch =
   | { kind: 'usage'; command: 'cindy-make-doctor' | 'cindy-make' }
   | { kind: 'start'; invocation: CindyMakeInvocation };
 
-/** Explicit commands only; the merged roster retains same-name Skill precedence. */
 export function classifyCindyMakeCommand(
   text: string,
   commands: readonly UnifiedCommand[] | null,
@@ -43,13 +42,10 @@ export interface CindyMakeCommandInput {
   commands: UnifiedCommand[] | null;
   sessionId?: string;
   remoteHostId?: string | null;
-  /** null is confirmed local; undefined is unresolved ownership. */
   deviceId?: string | null;
   hasUnsupportedContent: boolean;
-  /** Includes both the source composer and the account captured at click time. */
   isCurrent: () => boolean;
   createOptions: Parameters<typeof ensureMakeTask>[0]['createOptions'];
-  /** Used only to preserve Pi's live same-name Skill ownership, never to start an Agent. */
   agentKind?: AgentKind | null;
   workingDir?: string | null;
 }
@@ -65,7 +61,6 @@ type MakeCommandResult =
     }
   | { kind: 'started'; sessionId: string };
 
-/** Native entry shared by home and existing-task composers, before model/send gates. */
 export async function tryStartCindyMakeCommand(
   input: CindyMakeCommandInput,
 ): Promise<MakeCommandResult> {
@@ -75,8 +70,6 @@ export async function tryStartCindyMakeCommand(
   const isCurrent = () => isDataOwnerGenerationCurrent(owner) && input.isCurrent();
   if (!isCurrent()) return { kind: 'stale' };
   try {
-    // A Pi project Skill can finish loading after the palette snapshot. Reuse the
-    // ordinary command ownership reconciliation without preparing an Agent runtime.
     if (input.agentKind === 'pi' && input.sessionId && input.deviceId !== undefined) {
       const { loadAllCommands, reconcilePiRuntimeCommandForDispatchWithRetry } =
         await import('./slashCommands');

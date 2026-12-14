@@ -86,7 +86,6 @@ export async function submitPerformanceReport(
       },
     });
   }
-  // Retries have separate attempts; never combine chunks from different uploads.
   const attemptId = randomUUID();
   const records: UploadRecord[] = [];
   const push = (data: unknown) =>

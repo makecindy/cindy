@@ -85,7 +85,6 @@ describe('member upload contract', () => {
         organizationId: 'forged-org',
       }),
     ).toThrow(/organizationId/);
-    // Same fixture as cindy-server plugin-protocol (#1553): shape only at the wire layer.
     const visibilityAudience = { type: 'matchAny' as const, departmentIds: ['dept-1'], membershipIds: ['member-1'] };
     expect(parsePreparePluginMemberUploadRequest({ sizeBytes: 1, sha256: SHA256, visibilityAudience }))
       .toEqual({ sizeBytes: 1, sha256: SHA256, visibilityAudience });
@@ -326,9 +325,6 @@ describe('member upload contract', () => {
   });
 });
 
-// Mirrors plugin-server managementContract.parseVisibilityAudience: the client must never send an
-// audience the server rejects, and must compare audiences after the same normalization so an
-// unchanged audience is not sent (an unchanged copy must not overwrite someone else's edit).
 describe('visibility audience rules', () => {
   it('normalizes like plugin-server and rejects what it rejects', () => {
     expect(parseVisibilityAudience({ type: 'all', membershipIds: ['ignored'] })).toEqual({ type: 'all' });
@@ -352,8 +348,6 @@ describe('visibility audience rules', () => {
     }
   });
 
-  // Same as plugin-server preservesLegacyAudience: authors keep or remove roles already on the
-  // plugin (even names outside today's five), but never add one.
   it('keeps existing legacy roles and refuses new ones when existing roles are given', () => {
     expect(parseVisibilityAudience({ type: 'matchAny', roles: ['model_admin'], emails: ['a@e.com'] },
       'visibilityAudience', { existingRoles: ['model_admin'] }))

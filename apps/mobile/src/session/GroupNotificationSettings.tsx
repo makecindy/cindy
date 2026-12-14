@@ -7,7 +7,6 @@ import { ActionInfoRow, SettingsGroup } from './SettingsGroupRows';
 const key = (name: string) => `groupChat.settings.notifications.${name}`;
 const modes = ['all', 'mentions', 'none'] as const;
 
-/** Uses the server-confirmed value; ordinary members can edit their own alerts. */
 export function GroupNotificationSettings({ mode, inherited = false, disabled, save, title }: {
   mode: ChatGroupNotificationMode; inherited?: boolean; disabled: boolean; save(mode: ChatGroupNotificationMode): Promise<unknown>; title?: string;
 }) {

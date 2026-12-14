@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { afterEach, expect, it, vi } from 'vitest';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { CloudSettingsView } from '../CloudSettingsView';
 import { createTrialCloudSettingsClient } from '../trialClient';
 import { createCloudSettingsClient } from '../client';
+import { createDeviceLinkSettingsClient } from '../deviceLinkClient';
+import { openRemoteDeviceSettings } from '@/features/cc-agent/sidebar/remoteScheduleNavigation';
 const state = vi.hoisted(() => ({
   online: true,
   access: 'allowed',
@@ -19,8 +21,6 @@ vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ mode: 'cloud', dataOwnerId: 'owner-a' }),
 }));
-// Use the real stable snapshot/subscription contract, including discovery hooks
-// imported by the cloud provider wizard. A fresh object per read breaks useSyncExternalStore.
 vi.mock('@/contexts/dataOwnerGeneration', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/contexts/dataOwnerGeneration')>()),
   isDataOwnerGenerationCurrent: () => true,
@@ -37,7 +37,6 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
     },
   ],
 }));
-// Model pickers read the target catalog over DeviceLink; covered in model-settings.test.tsx.
 vi.mock('../CloudModelSettings', () => ({
   CloudAuxiliarySettings: () => null,
   CloudBotsSettings: () => null,
@@ -47,13 +46,13 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn(async () => true) }),
 }));
 vi.mock('../client', () => ({ createCloudSettingsClient: vi.fn() }));
+vi.mock('../deviceLinkClient', () => ({ createDeviceLinkSettingsClient: vi.fn() }));
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   state.online = true;
   state.access = 'allowed';
 });
-// A cloud device deep link must not bypass the account's admission result.
 it.each(['checking', 'hidden'])(
   'does not connect or render cloud settings while access is %s',
   (access) => {
@@ -107,12 +106,10 @@ it('loads the plugin page for the selected instance only once its category is op
   expect(Plugins).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.ghosts' }));
   expect((await screen.findByTestId('plugins')).textContent).toBe(`${state.deviceId} Cloud A true`);
-  // The 「正在管理」 notice stays at the top, above the plugin page, as for every other category.
   const notice = screen.getByText('settings.ghosts.remote.managingTarget').closest('[role="status"]')!;
   expect(
     notice.compareDocumentPosition(screen.getByTestId('plugins')) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
-  // It stays mounted when another category is shown, so its page state is kept.
   fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.general' }));
   await waitFor(() =>
     expect(screen.getByTestId('plugins').textContent).toBe(`${state.deviceId} Cloud A false`),
@@ -138,7 +135,6 @@ it.each([['tab=instance'], ['section=maintenance']])(
     expect(connect).not.toHaveBeenCalled();
   },
 );
-// General is shown, so its links stay there; Plugins is shown, so its links stay there too.
 it.each([
   ['ghosts', 'settings.tabs.ghosts'],
   ['general', 'settings.tabs.general'],
@@ -187,10 +183,6 @@ const cisView = (patch: Record<string, unknown>) => ({
   ...patch,
 });
 
-// A local relay stopped with device-removed, while CIS and the cloud runtime stay
-// healthy, is not a cloud outage: a missing DeviceLink directory must not hide the
-// settings. Unit tier: exercise the production route, with only CIS I/O replaced,
-// for independent relay state rather than only the remote-control flag.
 it('loads CIS settings without a local relay and disables them when CIS becomes unavailable', async () => {
   state.online = false;
   const client = createTrialCloudSettingsClient();
@@ -239,9 +231,6 @@ it.each(['stopped', 'login-required', 'unready', 'wrong-target'])(
     expect(connect).not.toHaveBeenCalled();
   },
 );
-// During an upgrade CIS can still report running/ready while the runtime is down; connecting then
-// gets CLOUD_SETTINGS_SCOPE_CHANGED from Main and a generic read failure. The page must say the
-// instance is upgrading and not try to connect.
 it.each([
   ['an active operation', true, { upgradeOperation: { operationId: 'op', phase: 'backup-running', active: true, updatedAtMs: 2_000 } }],
   ['a finished operation newer than the last observation, with DeviceLink offline', false, { observedAtMs: 1_000, upgradeOperation: { operationId: 'op', phase: 'completed', active: false, updatedAtMs: 2_000 } }],
@@ -261,9 +250,6 @@ it.each([
   expect(screen.queryByText('cloudSettings.targetUnavailable')).toBeNull();
   expect(connect).not.toHaveBeenCalled();
 });
-// The settings scope is fixed: a scope a dev build stored earlier does not change the page, and
-// the dev options offer no scope switch (only the entry to the scenario panel). Plugins is a
-// category, since the native client manages the instance's plugins. Through the real route.
 it('shows the released categories whatever scope a dev build stored, and offers no scope switch', async () => {
   localStorage.setItem('cloud-preview:settings-scope', 'all');
   Object.assign(window, { electronAPI: { cloudSettings: {} } });
@@ -279,4 +265,52 @@ it('shows the released categories whatever scope a dev build stored, and offers 
   expect(tabs).toContain('settings.tabs.ghosts');
   expect(screen.queryByRole('button', { name: 'cloudSettings.instance.title' })).toBeNull();
   localStorage.clear();
+});
+
+it.each(['desk-1', 'cloud-device-bbbbbbbbbbbbbbbbbbbbbbbb'])('opens a share on %s and still returns to the conversation after the page consumes it', async (deviceId) => {
+  const cloudId = state.deviceId;
+  state.deviceId = deviceId;
+  window.location.hash = '#/cc-agent/session-1';
+  onTestFinished(() => { state.deviceId = cloudId; window.location.hash = ''; });
+  Object.assign(window, { electronAPI: { cloudSettings: {} } });
+  vi.mocked(createDeviceLinkSettingsClient).mockImplementation(() => createTrialCloudSettingsClient());
+  vi.mocked(createCloudSettingsClient).mockImplementation(() => createTrialCloudSettingsClient());
+  const Conversation = () => {
+    const navigate = useNavigate();
+    return (
+      <button type="button" onClick={() => openRemoteDeviceSettings(navigate, deviceId, 'providers', { shareId: 's1' })}>
+        open
+      </button>
+    );
+  };
+  const ConsumeShare = () => {
+    const [params, setParams] = useSearchParams();
+    return (
+      <button
+        type="button"
+        data-share={params.get('receivedShare') ?? ''}
+        onClick={() => { const next = new URLSearchParams(params); next.delete('receivedShare'); setParams(next, { replace: true }); }}
+      >
+        consume
+      </button>
+    );
+  };
+  render(
+    <MemoryRouter initialEntries={['/cc-agent/session-1']}>
+      <Routes>
+        <Route path="/cc-agent/session-1" element={<Conversation />} />
+        <Route path="/device-settings" element={<><CloudSettingsView /><ConsumeShare /></>} />
+        <Route path="/settings" element={<p>My devices</p>} />
+        <Route path="/cc-agent" element={<p>New task</p>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'open' }));
+  const consume = await screen.findByRole('button', { name: 'consume' });
+  expect(consume.getAttribute('data-share')).toBe('s1');
+  fireEvent.click(consume);
+  fireEvent.click(await screen.findByRole('button', { name: 'settings.back' }));
+  expect(await screen.findByRole('button', { name: 'open' })).toBeTruthy();
+  expect(screen.queryByText('My devices')).toBeNull();
+  expect(screen.queryByText('New task')).toBeNull();
 });

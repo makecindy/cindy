@@ -12,7 +12,6 @@ struct CredentialLabels {
   subscript(_ key: String) -> String { values[key] ?? key }
 }
 
-/// AppKit owns the secure field and its lifetime. No password crosses stdio.
 @MainActor
 final class CredentialPasswordForm: NSObject, NSWindowDelegate {
   private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 360, height: 220),
@@ -56,8 +55,6 @@ final class CredentialPasswordForm: NSObject, NSWindowDelegate {
     password.controlSize = .regular; password.font = .systemFont(ofSize: 13)
     stack.addArrangedSubview(password)
     password.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-    // Keep the native cell and field editor at their intrinsic height. Stretching
-    // the bezel leaves the secure glyphs and insertion caret aligned to its top.
     password.setContentHuggingPriority(.required, for: .vertical)
     stack.setCustomSpacing(8, after: password)
     let explanation = NSTextField(wrappingLabelWithString: labels["explanation"])
@@ -75,7 +72,6 @@ final class CredentialPasswordForm: NSObject, NSWindowDelegate {
       button.setContentHuggingPriority(.required, for: .horizontal)
       button.setContentCompressionResistancePriority(.required, for: .horizontal)
     }
-    // Size to localized content instead of reserving an empty lower half.
     content.layoutSubtreeIfNeeded()
     panel.setContentSize(content.fittingSize)
   }

@@ -1,7 +1,6 @@
 import { mountPage, subscription } from '../../ui-page/harness';
 import { TodaySpendChip } from '../../../src/renderer/components/status/TodaySpendChip';
 
-// 窗口还剩几天零几小时时, 胶囊与悬浮窗必须同串(4天 1小时, 不是 5天)。
 const resetOffset = (days?: number) => (days ? days * 86_400 + 3_600 + 12 * 60 : 2 * 86_400);
 
 void mountPage({

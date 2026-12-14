@@ -118,7 +118,6 @@ beforeEach(() => {
     pluginMarket: {
       detail: detailMock,
       install: installMock,
-      // The runner brackets each row for the progress ring; these tests do not push any steps.
       onInstallProgress: () => () => undefined,
     },
   };
@@ -406,11 +405,6 @@ describe('updateAllController', () => {
     expect(installMock).toHaveBeenCalledTimes(1);
   });
 
-  // GitHub Release rows (local plugins with `githubRelease`) join the same batch but go through
-  // Main's `ghosts:github-release` update, which re-checks the release before downloading. Before
-  // this change the banner and batch only knew market rows, so these plugins were never offered.
-  // Branches: Main pointing at a newer asset ends this attempt; a sign-in answer is a failed row
-  // with the release row's own words; the market row in the same batch is unaffected.
   it.each([
     {
       name: 'leaves a newer asset for the next update attempt',

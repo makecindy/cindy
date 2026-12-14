@@ -8,7 +8,6 @@ import {
 } from '../shared/regionScreenshot';
 import { exposeScreenshotPageElectronApi, onPayload } from './screenshotPageBridge';
 
-/** 贴图窗口专用 preload: 只能操作自己这张贴图 (main 按 sender 反查)。 */
 exposeScreenshotPageElectronApi();
 
 contextBridge.exposeInMainWorld('regionScreenshotPin', {

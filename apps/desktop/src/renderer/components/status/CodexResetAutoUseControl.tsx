@@ -8,7 +8,6 @@ import { Select } from '@/components/ui/select';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Checkbox } from '@/components/ui/checkbox';
 
-/** The closed state occupies one small row; rules stay in a popover. */
 export function CodexResetAutoUseControl({ state, providerId, onChanged }: {
   state: CodexResetAutoUseState; providerId: string; onChanged: () => void;
 }) {
@@ -40,7 +39,6 @@ export function CodexResetAutoUseControl({ state, providerId, onChanged }: {
     finally { saving.current = false; setBusy(false); }
   };
   const condition = (field: 'lowQuota' | 'expiring', checked: boolean) => {
-    // Clearing the final condition also turns automatic use off, without silently enabling another rule.
     void save({ [field]: checked, ...(!checked && !s[field === 'lowQuota' ? 'expiring' : 'lowQuota'] ? { enabled: false } : {}) });
   };
   return (
@@ -53,7 +51,6 @@ export function CodexResetAutoUseControl({ state, providerId, onChanged }: {
           <Button variant="secondary" tone="quiet" size="md" compact aria-label={label('rules')}><ChevronDown className="h-3.5 w-3.5" /></Button>
         </PopoverTrigger>
       </div>
-      {/* The usage dialog is at 10000; keep rules above it and below Select's 10010. */}
       <PopoverContent align="end" className="w-80 max-w-[calc(100vw-32px)] space-y-4 text-13">
         <div className="text-14 font-medium text-[var(--text-primary)]">{label('rules')}</div>
         <div className="space-y-2">

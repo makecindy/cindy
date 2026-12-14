@@ -1,26 +1,6 @@
 import { createHash } from 'node:crypto';
 import { resolveCopilotAccountUrl } from './copilot-account-url.js';
 import { withProviderAppAttribution } from './provider-app-attribution.js';
-/**
- * provider-route —— 把 catalog 的 `RoutingDescriptor` 翻译成 loopback proxy 的 `RoutingDecision`,
- * 并据 per-session 选定的供应商解析本会话的路由。
- *
- * 这是「统一路由器」的翻译层:当某会话**显式选了供应商**(per-session providerId)时,
- * proxy 的 routingTransform 用本模块据 catalog 描述符出路由。没显式选的会话通常由调用方
- * 回落到 spawn-aware 默认(cc)/ decideCodexRoute(codex);但模型 id 自带唯一供应商命名空间
- * 且该供应商要求 provider OAuth 注入时(如 xai/grok-*)，也可按 catalog 推断路由。
- *
- * **设计约束(no-break)**:对内置 Anthropic / OpenAI / XD 三家,本函数的输出与对应
- * decideXxxRoute 在等价场景下**逐字段一致**(见 __tests__/providerRoute.test.ts 的 snapshot 锁定)。
- *
- * gateway-key 的落地 header 因 agent 二进制 wire 不同(agent 参数据此分流):
- *   - claude-code: 子进程可能带 x-api-key,且 oauth 模式会泄漏 authorization bearer → 两个都覆盖,
- *     并删描述符指定的 header(anthropic-beta)。对应 decideClaudeRoute 的网关分支。
- *   - codex:       子进程带 authorization bearer → 覆盖它即可。对应 decideCodexRoute 的网关分支。
- * oauth-passthrough 两 agent 同构:只 upstreamOverride 到供应商自家上游,header 不动。
- * provider-oauth-header: upstreamOverride 到供应商自家上游,并用 host 保存的 provider OAuth
- * token 覆盖 authorization,避免把子进程里其它供应商的 OAuth bearer 泄漏过去(如 Codex → xAI)。
- */
 
 import {
   actualSourceIdForModel,
@@ -48,16 +28,6 @@ import { routeLookupModelId } from './claude-model-id.js';
 import { anthropicCatalogModelIds, isAnthropicWireModel } from './claude-gateway-config.js';
 import { getSessionProvider } from './session-provider-store.js';
 
-/**
- * 自定义(user)供应商的 API key 读取器（注入）。
- *
- * 用 setter 注入而非直接 import `providerSecretStore`：后者触电（app/safeStorage），会让
- * 本模块的纯逻辑单测（providerRoute.test.ts）在无 electron 环境炸。host 在启动期（splash）调
- * `setCustomProviderKeyReader(readCustomProviderKey)` 接通真实 safeStorage 读取（见
- * createDesktopProviderService.ensureActiveCatalogLoaded）。默认 no-op（返回 null）。
- *
- * key 只在 resolve 时读出注入鉴权头，**绝不进 catalog / 绝不经 listProviders 回 renderer**。
- */
 type CustomProviderKeyReader = (providerId: string, agent: AgentKind) => string | null;
 let customProviderKeyReader: CustomProviderKeyReader = () => null;
 type CustomProviderHeaderReader = (
@@ -70,33 +40,22 @@ const providerRouteCredentialRevisions = new Map<string, number>();
 let nextProviderRouteCredentialRevision = 1;
 const providerRouteMutationWaiters = new Map<string, Set<() => void>>();
 
-/** Non-sensitive generation for read/validate/commit operations that span awaits. */
 export function getProviderRouteMutationStamp(): string {
   return `${nextProviderRouteCredentialRevision}:${providerRouteMutationCounts.size}`;
 }
 
 export type ProviderRouteMutationRelease = (() => void) & {
-  /** Publish the new non-sensitive route/capability/credential dispatch generation. */
   commit(): void;
 };
 
-/** host 启动期接通真实 safeStorage 读取（按 `provider_key_<id>_<agent>`，per-runtime 独立密钥）。 */
 export function setCustomProviderKeyReader(reader: CustomProviderKeyReader): void {
   customProviderKeyReader = reader;
 }
 
-/** Host-side secure header reader. Header values never enter Provider route snapshots. */
 export function setCustomProviderHeaderReader(reader: CustomProviderHeaderReader): void {
   customProviderHeaderReader = reader;
 }
 
-/**
- * 暂停某个 provider 的新路由解析，直到配置、secret 与 active catalog 一起切换完成。
- *
- * 配置和 safeStorage 无法组成同一个物理事务；mutation 期间直接拒绝新请求，避免把旧
- * endpoint 与新 key（或新 endpoint 与旧 key）拼成一次上游请求。计数使排队的多窗口
- * mutation 之间不会短暂恢复路由。
- */
 export function beginProviderRouteMutation(providerId: string): ProviderRouteMutationRelease {
   providerId = runtimeCustomProviderId(providerId);
   const revision = nextProviderRouteCredentialRevision++;
@@ -126,11 +85,6 @@ export function beginProviderRouteMutation(providerId: string): ProviderRouteMut
   return finish;
 }
 
-/**
- * Non-sensitive request-dispatch generation for Provider routing, capabilities and credentials.
- * Kept for the process lifetime (including after delete) so deleting and recreating the same id
- * cannot make an old Host snapshot valid again.
- */
 export function getProviderRouteCredentialRevision(providerId: string): number {
   return providerRouteCredentialRevisions.get(runtimeCustomProviderId(providerId)) ?? 0;
 }
@@ -139,21 +93,13 @@ export function isProviderRouteMutationInProgress(providerId: string): boolean {
   return providerRouteMutationCounts.has(runtimeCustomProviderId(providerId));
 }
 
-/**
- * 通用 OAuth 供应商的 access_token 读取器（注入，同 key reader 模式）。
- *
- * 请求等待 generic-oauth 必要刷新完成。返回 null = 未登录 / 无 token
- * → 路由仍指向该供应商上游但置哑 token（上游预期 401；绝不回落默认路由防凭证泄漏）。
- */
 type OAuthTokenReader = (providerId: string) => string | null | Promise<string | null>;
 let oauthTokenReader: OAuthTokenReader = () => null;
 
-/** host 启动期接通等待必要刷新的 token reader。 */
 export function setOAuthTokenReader(reader: OAuthTokenReader): void {
   oauthTokenReader = reader;
 }
 
-/** 查询自定义供应商该 runtime 是否已有可注入的 API key（不暴露明文）。 */
 export function hasCustomProviderKey(providerId: string, agent: AgentKind): boolean {
   if (isProviderRouteMutationInProgress(providerId)) return false;
   return Boolean(customProviderKeyReader(storedCustomProviderId(providerId), agent));
@@ -165,7 +111,6 @@ export function matchesCustomProviderBearer(providerId: string, agent: AgentKind
   return !!key && authorization === `Bearer ${key}`;
 }
 
-/** Main-only comparison of the credential actually read by the route. */
 export function customProviderCredentialFingerprint(providerId: string, agent: AgentKind): string | undefined {
   const key = customProviderKeyReader(storedCustomProviderId(providerId), agent);
   return key ? createHash('sha256').update(key).digest('hex') : undefined;
@@ -183,7 +128,6 @@ type ProviderOAuthTokenReader = (
 ) => string | null | Promise<string | null>;
 let providerOAuthTokenReader: ProviderOAuthTokenReader = () => null;
 
-/** host 启动期接通内置 OAuth 供应商 token 读取（如 xAI/SuperGrok）。 */
 export function setProviderOAuthTokenReader(reader: ProviderOAuthTokenReader): void {
   providerOAuthTokenReader = reader;
 }
@@ -191,15 +135,10 @@ export function setProviderOAuthTokenReader(reader: ProviderOAuthTokenReader): v
 type ProviderViewsReader = () => Promise<ProviderView[]>;
 let providerViewsReader: ProviderViewsReader = async () => [];
 
-/**
- * 注入 Main 侧实时 ProviderView 读取器。隐式来源必须与模型选择器共用连接态，
- * 不能只看 active catalog：目录表示“可提供”，凭证状态才表示“当前可路由”。
- */
 export function setProviderViewsReader(reader: ProviderViewsReader): void {
   providerViewsReader = reader;
 }
 
-/** Read a provider OAuth token for a local bridge retry without exposing the reader itself. */
 export function readProviderOAuthToken(
   providerId: string,
   agent: AgentKind,
@@ -210,19 +149,9 @@ export function readProviderOAuthToken(
 
 const MISSING_PROVIDER_OAUTH_TOKEN = 'xdt-missing-provider-oauth-token';
 
-/**
- * Codex 子进程可能携带的 OpenAI 账号/会话元数据头及客户端标识。
- * originator 在 API Key 模式下也存在，并不只来自 ChatGPT OAuth spawn。
- * 发往第三方上游默认整组抹掉，避免账号信息泄漏和上游拒绝不认识的头；内置 xai
- * 由目录 headerDelete 声明，自定义供应商由代码兜底。企业下发的 BYOK API Key 路由
- * 仅在转发路径固定发送 originator: cindy，让下发 endpoint 的网关能按 Cindy 客户端放行。
- * 恢复的线程可能保留外部客户端的 originator，不能直接放行原值；其余三项仍删除。
- */
 const CODEX_ACCOUNT_HEADERS = ['chatgpt-account-id', 'openai-beta', 'originator', 'session_id'];
 const CINDY_CODEX_ORIGINATOR = 'cindy';
-/** 无鉴权上游永远不能收到 agent 子进程自带的订阅凭证。 */
 const CLIENT_AUTH_HEADERS = ['authorization', 'x-api-key'];
-/** 缺少自定义供应商 key 时覆盖 CLI 凭证的哑值：目标上游应 401，但绝不收到订阅 token。 */
 const MISSING_CUSTOM_PROVIDER_API_KEY = 'cindy-missing-custom-provider-api-key';
 const DISABLED_PROVIDER_ROUTE_ERROR = 'provider_route_disabled';
 const UPDATING_PROVIDER_ROUTE_ERROR = 'provider_route_updating';
@@ -233,15 +162,10 @@ type PendingCredentialSwitchReader = (
 ) => { model: string; providerId: string | null; previousModel?: string } | undefined;
 let pendingCredentialSwitchReader: PendingCredentialSwitchReader = () => undefined;
 
-/** Main wires the pending switch service into this synchronous routing boundary. */
 export function setPendingCredentialSwitchReader(reader: PendingCredentialSwitchReader): void {
   pendingCredentialSwitchReader = reader;
 }
 
-/**
- * 已迁移但无法安全执行的历史路由必须由 proxy 原地拒绝，不能返回 null：
- * null 在两个 proxy host 里表示“未命中”，会继续走默认网关/订阅上游。
- */
 function disabledProviderRouteDecision(providerId?: string): RoutingDecision {
   return {
     localHandler: async ({ res }) => {
@@ -306,7 +230,6 @@ function pendingProviderSwitchRouteDecision(providerId: string | null): RoutingD
   };
 }
 
-/** 本次刷新失败只终止本次请求，不能落回默认上游或重放用户输入。 */
 export function oauthRefreshFailedDecision(): RoutingDecision {
   return {
     localHandler: async ({ res }) => {
@@ -365,14 +288,6 @@ function hasHeader(headers: Record<string, string> | undefined, expectedName: st
   return Object.keys(headers ?? {}).some((name) => name.toLowerCase() === expectedName);
 }
 
-/**
- * 据路由描述符 + 当前网关 key + agent 生成 proxy 路由决策。
- * 返回 null = 不 override(passthrough),由调用方决定是否回落默认路由。
- *
- * `apiKey` 仅 `api-key-header` 策略（自定义供应商）使用：按 agent 注入鉴权头
- * （cc=`x-api-key`，codex=`authorization: Bearer`）。内置三家不传 / 忽略。
- * `oauthToken` 仅 `oauth-token` 策略（描述符驱动的通用 OAuth 供应商）使用。
- */
 export function buildRouteDecision(...args: Parameters<typeof buildRouteDecisionBase>): RoutingDecision | null {
   const decision = buildRouteDecisionBase(...args);
   if (decision && !decision.localHandler) {
@@ -387,7 +302,6 @@ export function buildRouteDecision(...args: Parameters<typeof buildRouteDecision
   };
 }
 
-/** Rewrites the JSON body's model right before forwarding; non-JSON bodies pass through. */
 export function rewriteRequestBodyModel(model: string): NonNullable<RoutingDecision['transformRequestBody']> {
   return (body) => {
     let parsed: unknown;
@@ -404,16 +318,11 @@ function buildRouteDecisionBase(
   gatewayKey: string | null,
   agent: AgentKind,
   apiKey?: string | null,
-  // 供应商 OAuth token：provider-oauth-header（host bespoke 读取器，如 xAI）与 oauth-token
-  // （通用 Runner）两策略共用——语义都是「host 持有的该供应商 access_token」，且单个
-  // routing 只会命中其一，共用一个参数无歧义。
   oauthToken?: string | null,
 ): RoutingDecision | null {
   if (routing.disabled) return disabledProviderRouteDecision();
   switch (routing.authStrategy) {
     case 'none': {
-      // 本机 / 自托管无鉴权代理：仍固定路由到所选 upstream，但显式剥掉子进程自带的
-      // Claude.ai / ChatGPT 凭证与账号元数据。宁可让代理按匿名请求拒绝，也不能泄漏订阅令牌。
       const headerDelete = new Set([
         ...(routing.headerDelete ?? []),
         ...CLIENT_AUTH_HEADERS,
@@ -428,10 +337,6 @@ function buildRouteDecisionBase(
     }
 
     case 'oauth-token': {
-      // 描述符驱动的通用 OAuth 供应商：上游改到供应商自家端点，鉴权头换成 Runner 持有的
-      // access_token。无 token（未登录/已失效）**也不回落 null**——会话是显式选了这家的,
-      // 回落会让请求带着子进程自带凭证流向默认网关/别家上游(模型跑错上游 + 凭证泄漏);
-      // 与 provider-oauth-header 同口径:置哑 token 仍发往本供应商,宁可上游 401。
       const headerOverride: Record<string, string> = {
         ...withoutClientAuthHeaders(routing.headerOverride),
         authorization: `Bearer ${oauthToken || MISSING_PROVIDER_OAUTH_TOKEN}`,
@@ -441,22 +346,16 @@ function buildRouteDecisionBase(
       if (routing.upstream && oauthToken) {
         decision.upstreamOverride = resolveCopilotAccountUrl(routing.upstream, oauthToken);
       }
-      // Anthropic 协议客户端会带 x-api-key（CC 网关 key / Pi 占位 key）。OAuth 路由
-      // 必须删除它，避免上游优先校验错误的 key 而忽略有效 Bearer。保留描述符的删除项。
       const del = new Set(routing.headerDelete ?? []);
       if (agent === 'claude-code' || agent === 'pi') del.add('x-api-key');
-      // codex 子进程带 OpenAI 账号元数据头——oauth-token 上游一定是第三方,整组抹掉(见常量注释)。
       if (agent === 'codex') for (const h of CODEX_ACCOUNT_HEADERS) del.add(h);
       if (del.size > 0) decision.headerDelete = [...del];
       return decision;
     }
     case 'oauth-passthrough':
-      // 直连供应商自家上游,透传子进程已带的 OAuth bearer(+ beta header)。header 不动。
       return { upstreamOverride: routing.upstream };
 
     case 'provider-oauth-header': {
-      // 直连供应商自家上游,但子进程 bearer 不属于它(例如 Codex 的 OpenAI OAuth 不能打 xAI)。
-      // 缺 token 时也覆盖成哑 token,宁可让目标上游 401,也不能把原 bearer 泄漏到别家。
       const headerOverride: Record<string, string> = {
         ...withoutClientAuthHeaders(routing.headerOverride),
         authorization: `Bearer ${oauthToken || MISSING_PROVIDER_OAUTH_TOKEN}`,
@@ -470,8 +369,7 @@ function buildRouteDecisionBase(
     }
 
     case 'gateway-key': {
-      // 走 XD 网关(= proxy 默认上游,不 override),鉴权头换成网关 key。
-      if (!gatewayKey) return null; // 没 key 可换 → passthrough(调用方记 warn)
+      if (!gatewayKey) return null;
       const headerOverride: Record<string, string> =
         agent !== 'codex'
           ? { 'x-api-key': gatewayKey, authorization: `Bearer ${gatewayKey}` }
@@ -483,11 +381,6 @@ function buildRouteDecisionBase(
     }
 
     case 'api-key-header': {
-      // 自定义供应商：上游改到 baseUrl，用用户自己的 api key 覆盖鉴权头，叠加用户自定义 headers。
-      // key 来自 resolve 时注入的 apiKey（不在 catalog 里）。
-      // 新版凭证由 safeStorage 注入；旧版曾把 API key 直接存进 headerOverride。没有迁移到
-      // safeStorage 的 key 时保留旧头，避免升级后所有 legacy 自定义供应商静默掉鉴权。
-      // 一旦存在安全存储 key，仍先剥掉旧头再覆盖，防旧凭证与新凭证并存。
       const hasLegacyAuthorization = hasHeader(routing.headerOverride, 'authorization');
       const hasLegacyApiKey = hasHeader(routing.headerOverride, 'x-api-key');
       const hasLegacyCredential = hasLegacyAuthorization || hasLegacyApiKey;
@@ -497,19 +390,12 @@ function buildRouteDecisionBase(
           : normalizeLegacyClientAuthHeaders(routing.headerOverride);
       if (apiKey) {
         if (agent !== 'codex') {
-          // cc 子进程在 oauth-spawn 下会带订阅的 `authorization: Bearer <Claude token>`——必须连它一起
-          // 覆盖，否则订阅 token 泄漏到自定义上游，且被「按 Bearer 鉴权」的兼容网关（如 mimo 的
-          // /anthropic：OpenAI 式鉴权）当成无效 key → 401。两个头都置成用户 key：x-api-key 覆盖标准
-          // Anthropic 端点、authorization 覆盖按 Bearer 鉴权的兼容端点。与内置 gateway-key(cc) 同时覆盖两头同因。
           headerOverride['x-api-key'] = apiKey;
           headerOverride['authorization'] = `Bearer ${apiKey}`;
         } else {
           headerOverride['authorization'] = `Bearer ${apiKey}`;
         }
       } else {
-        // 未配置 key 时，每一种 agent 原生鉴权头都必须有 legacy 值或哑值覆盖。只保留
-        // x-api-key 会让 Codex Authorization 穿透；只保留 Authorization 也会让 Claude
-        // x-api-key 穿透。
         if (!hasLegacyAuthorization) {
           headerOverride.authorization = `Bearer ${MISSING_CUSTOM_PROVIDER_API_KEY}`;
         }
@@ -528,7 +414,6 @@ function buildRouteDecisionBase(
         headerDelete.add(name);
       }
       if (headerDelete.size > 0) decision.headerDelete = [...headerDelete];
-      // 自定义供应商必有 upstream → 实际总返回 decision；全空时 passthrough。
       return decision.headerOverride || decision.upstreamOverride || decision.headerDelete
         ? decision
         : null;
@@ -539,16 +424,6 @@ function buildRouteDecisionBase(
   }
 }
 
-/**
- * 网关默认路由 —— 「会话未显式选供应商」且 agent 处于 **oauth-spawn**(子进程携带订阅 OAuth token)
- * 时的默认决策:把全部模型按内置 XD 网关来源路由(网关 key 覆盖 OAuth bearer + 删描述符指定 header),
- * 防止订阅 token 泄漏到网关。语义等价于退役前 `decideClaudeRoute` 的非 Anthropic oauth 分支(对全模型)。
- *
- * 返回 null = 没网关 key 可换(调用方据 agent 自行兜底,如 Anthropic 模型放行直连)。
- *
- * 注:仅用于 oauth-spawn 的默认回落。env-key / gateway-spawn 下子进程自带网关 key,默认应回 null
- * (passthrough,字节级不变),不要调本函数。
- */
 export function gatewayDefaultRouteDecision(
   agent: AgentKind,
   gatewayKey: string | null,
@@ -560,12 +435,6 @@ export function gatewayDefaultRouteDecision(
   return buildRouteDecision(routing, gatewayKey, agent);
 }
 
-/**
- * 路由描述符声明了 modelPrefixes(服务范围)时,判断该 wire model 是否在其范围内。
- *
- * 未声明 = universal(网关 / Anthropic 直连 / 自定义供应商,上游本身能服务任意模型);
- * wireModel 为空 = 控制面请求(如 codex `GET /models`,无 body.model),不受范围限制。
- */
 export function routingServesWireModel(
   routing: RoutingDescriptor,
   wireModel: string | undefined,
@@ -580,12 +449,6 @@ export function routingServesWireModel(
   );
 }
 
-/**
- * 解析 provider × agent × model 的最终 wire。
- *
- * Model Access v3 已给每个 Agent 明确限定 wire protocol；XD 不在客户端做模型级协议
- * fallback。自定义 provider 的兼容 bridge 仍由它自己的 routing descriptor 表达。
- */
 export function providerRoutingForModel(
   provider: Provider,
   agent: AgentKind,
@@ -613,13 +476,8 @@ export function providerRoutingForModel(
   )
     return routing;
 
-  // 鉴权、固定 headers 与模型 namespace 门继续继承 provider/runtime；请求路径不能在
-  // 协议切换后误继承旧 runtime 的路径，只有模型覆盖显式声明时才带回。
   const inherited = { ...routing };
   delete inherited.requestPath;
-  // A user connection can default to Chat while its selected model uses
-  // Responses. Apply the same custom-tool default as buildUserProvider after
-  // that protocol selection, preserving explicit capabilities and native OAuth.
   if (agent === 'codex' && provider.source === 'user'
     && modelRoute?.wireProtocol === 'openai-responses'
     && routing.authStrategy !== 'oauth-passthrough'
@@ -641,8 +499,6 @@ export function providerRoutingForModel(
   };
 }
 
-/** Pin only the model transport. Live credentials, provider disable and namespace
- * restrictions still come from the current connection. */
 export function sessionProviderRoutingForModel(
   sessionId: string, provider: Provider, agent: AgentKind, wireModel?: string, options?: { readOnly?: boolean },
 ): RoutingDescriptor | null {
@@ -654,14 +510,6 @@ export function sessionProviderRoutingForModel(
   return providerRoutingForModel(pinned, agent, wireModel);
 }
 
-/**
- * 某 provider 对某 agent 的路由是否服务该 wire model(modelPrefixes 语义;未声明 = true,
- * provider 无该 agent 路由 = false)。
- *
- * 给**请求体 transform**(如 codex 的 xAI Responses 兼容改写)用的同源判据:transform
- * 是否改写与路由是否捕获必须同一个真值,否则会出现「请求被 scope 门放回默认上游,
- * body 却已按 xAI 语义改写」的分叉(#890 Codex review 指出)。
- */
 export function providerRoutingServesWireModel(
   providerId: string,
   agent: AgentKind,
@@ -674,22 +522,6 @@ export function providerRoutingServesWireModel(
   return routingServesWireModel(routing, wireModel);
 }
 
-/**
- * 据某会话**显式选定的供应商**解析本次请求的路由决策。
- * 返回 null = 该会话未显式选供应商(或该供应商对此 agent 无路由,或本次请求的 wire model
- * 不在该路由声明的服务范围内)→ 调用方回落 decideXxxRoute / spawn 默认(no-break)。
- *
- * 路由描述符取自当前生效目录 getActiveCatalog()(OSS 运行时真源 / bundled 兜底,与统一路由器同源)。
- * active catalog 在 splash 期已加载完成,且 getActiveCatalog() 同步返回,故路由热路径零额外开销。
- *
- * @param sessionId  xdt 会话 id(proxy 经 session header 反解得到)
- * @param agent      承载该会话的 agent
- * @param gatewayKey XD 网关 key(gateway-key 策略要换成它)
- * @param wireModel  本次请求 body.model(原始,未经 modelIdRewrite)。路由声明了 modelPrefixes
- *                   时据此过服务范围门:agent CLI 内部用 claude-* 小模型发起的辅助调用(权限
- *                   auto 模式的安全分类器等)不属于订阅直连供应商的服务范围,必须回落默认路由,
- *                   否则被误送到无法服务它的上游 → 分类器必挂、工具全被拦(issue #886)。
- */
 export function getSessionRoutingDescriptor(
   sessionId: string,
   agent: AgentKind,
@@ -704,7 +536,6 @@ export function getSessionRoutingDescriptor(
   return routing;
 }
 
-/** Resolve routing metadata directly from a provider id without consulting session state. */
 export function getProviderRoutingDescriptor(
   providerId: string | null | undefined,
   agent: AgentKind,
@@ -719,14 +550,11 @@ export function getProviderRoutingDescriptor(
   return routing;
 }
 
-/** Choose process isolation from routing metadata without loading any credentials. */
 export async function captureCodexLocalAuthPolicy(
   providerId: string | null | undefined,
   modelId: string,
   signal?: AbortSignal,
 ): Promise<{ policy: 'isolated' | 'legacy-shared'; isCurrent: () => boolean }> {
-  // With an inferred source the transaction may temporarily remove the model
-  // from the catalog. Wait before inference, rather than freezing an unknown route.
   while (true) {
     signal?.throwIfAborted();
     const pending = providerId
@@ -754,8 +582,6 @@ export async function captureCodexLocalAuthPolicy(
   }
   const source = providerId ?? inferProviderIdForModel(modelId, 'codex');
   const routing = getProviderRoutingDescriptor(source, 'codex', modelId);
-  // Keep legacy reuse for third-party OAuth and unknown routes. This
-  // is compatibility policy, not a claim that they need official Codex OAuth.
   const revision = nextProviderRouteCredentialRevision;
   return {
     policy: routing?.authStrategy === 'api-key-header' || routing?.authStrategy === 'gateway-key'
@@ -803,10 +629,6 @@ export async function resolveProviderRouteById(
   };
 }
 
-/**
- * 解析会话选定来源的完整运行时素材，供需要本地协议 handler 的路径使用。
- * 普通透明转发仍走 resolveSessionRouteDecision，避免改变历史返回形态。
- */
 export async function resolveSessionRoute(
   sessionId: string,
   agent: AgentKind,
@@ -828,7 +650,6 @@ export async function resolveSessionRoute(
   return { providerId, providerSource: provider.source, routing, ...credentials };
 }
 
-/** Build outbound headers for an already resolved local protocol handler. */
 export function buildLocalHandlerHeaders(
   route: ResolvedSessionRoute,
   agent: AgentKind,
@@ -871,19 +692,12 @@ export function buildLocalHandlerHeaders(
   }
   return { headers, headerDelete: [...headerDelete] };
 }
-/** 某 providerId 解析出的路由描述符 + 已注入真实凭证的 RoutingDecision(供远端 env materialize 用)。 */
 export interface ResolvedProviderRouteDecision {
   providerId: string;
   routing: RoutingDescriptor;
-  /** buildRouteDecision 结果(headerOverride 已含真实 key/token,upstreamOverride = 供应商真上游)。 */
   decision: RoutingDecision | null;
 }
 
-/**
- * 读取某供应商路由所需的 host 侧凭证(自定义 key + 供应商 OAuth token)。
- * resolveSessionRoute / resolveProviderRouteDecision 共用 —— 判定条件(user source 才有
- * 自定义 key、两种 OAuth 策略的读取器与容错)是同一份逻辑,分写会漂移。
- */
 async function readProviderRouteCredentials(
   provider: Pick<Provider, 'id' | 'source'>,
   routing: RoutingDescriptor,
@@ -906,14 +720,6 @@ async function readProviderRouteCredentials(
   return { apiKey, oauthToken };
 }
 
-/**
- * 按 **providerId** 解析路由决策(resolveSessionRouteDecision 的 provider-keyed 变体,不查
- * getSessionProvider,也不套 routingServesWireModel 服务范围门 —— 远端会话的 model 就是该
- * 供应商的主模型)。远端 Claude 会话把结果翻成 cc env 时用(见 remote-claude-route.ts)。
- * 返回 null = providerId 空 / xd 网关不可用 / 该供应商对此 agent 无路由 / 路由凭证正在
- * mutation 窗口内(与 resolveSessionRoute 同口径:窗口极短,spawn 拒绝后重试即可,不能把
- * 旧 endpoint 与新 key 拼进同一份远端 env)。
- */
 export async function resolveProviderRouteDecision(
   providerId: string | null | undefined,
   agent: AgentKind,
@@ -949,11 +755,6 @@ export async function resolveProviderRouteDecision(
   };
 }
 
-/**
- * Resolve a route descriptor frozen with a Codex Host spawn snapshot.
- * Provider existence and credentials remain live safety boundaries: deleting the
- * Provider or removing its credential fails closed instead of falling through.
- */
 export async function resolveFrozenProviderRouteDecision(
   providerId: string,
   routing: RoutingDescriptor,
@@ -976,13 +777,9 @@ export async function resolveFrozenProviderRouteDecision(
     return { providerId: id, routing, decision: oauthRefreshFailedDecision() };
   }
   const { apiKey, oauthToken } = credentials;
-  // Header overrides are user-owned configuration. Organization routes use only the trusted
-  // directory descriptor and managed credential, even if stale local data shares an id.
   const customHeaders = provider.source === 'user'
     ? customProviderHeaderReader(storedCustomProviderId(provider.id), agent)
     : null;
-  // A provider-OAuth reader may await refresh. Recheck both guards after the credential read so a
-  // concurrent endpoint/key/token mutation can only yield the old coherent decision or fail closed.
   if (
     isProviderRouteMutationInProgress(id) ||
     getProviderRouteCredentialRevision(id) !== credentialRevision
@@ -1027,7 +824,6 @@ export function resolveSessionRouteDecision(
   if (routing.disabled) return disabledProviderRouteDecision(providerId);
   if (pendingDecision) return pendingDecision;
   if (!routingServesWireModel(routing, wireModel)) return null;
-  // 自定义供应商：resolve 时按 provider_key_<id>_<agent> 读出该 runtime 的 API key 注入鉴权头（不在 catalog）。
   const credentialProviderId =
     isCustomRoutedProvider(provider) ? storedCustomProviderId(providerId) : providerId;
   const apiKey =
@@ -1079,21 +875,12 @@ async function connectedDefaultProviderForModel(
   const eligible = chatEligibleSourcesForModel(providers, modelId, agent, {
     includeDisabled: true,
   });
-  // Claude Code can emit its first request before the selected Provider is
-  // bound to the session. If more than one connected source exposes the same
-  // bare model id, choosing the native default/first source would risk sending
-  // that prompt to a Provider the user did not select. Fail closed until the
-  // session binding arrives; Codex retains its established native-default
-  // semantics because its implicit bridge is also used for explicit prefixes.
   if (agent === 'claude-code' && eligible.length > 1) return { kind: 'ambiguous' };
-  // This runs while dispatching an already-created implicit-source session. Admission for new
-  // sessions/model switches happened earlier; keep its retired/disabled source usable for resume.
   const defaultId = actualSourceIdForModel(providers, null, modelId, agent);
   const provider = eligible.find((candidate) => candidate.id === defaultId);
   return provider ? { kind: 'provider', provider } : { kind: 'none' };
 }
 
-/** Account bootstrap and the implicit bridge must resolve the same connected source. */
 export async function resolveConnectedDefaultProviderIdForModel(
   modelId: string,
   agent: AgentKind,
@@ -1103,14 +890,6 @@ export async function resolveConnectedDefaultProviderIdForModel(
   return source.kind === 'provider' ? source.provider.id : null;
 }
 
-/**
- * 隐式 bridge 的 wire 判定口径:目录条目未显式声明 wireProtocol 时按 agent 原生缺省
- * 推断(claude-code=anthropic-messages,codex=openai-responses；与原生路由
- * 的缺省推断同源)。claude-code 的用户 Anthropic 兼容上游(如智谱)在目录里就是该 agent
- * 的缺省 wire,buildUserProvider 按约定省略该字段 —— 不做缺省推断,这些来源会被整体
- * 排除在隐式路由之外,裸 catalog id(如 glm-5.3)只能落默认网关吃 LiteLLM 模型校验层
- * 的 400(Invalid model name)。
- */
 function implicitBridgeWire(
   routing: RoutingDescriptor | null,
   agent: AgentKind,
@@ -1128,7 +907,6 @@ function hasImplicitLocalBridgeCandidate(modelId: string, agent: AgentKind): boo
   });
 }
 
-/** #14219: decide on the selected transport, not the connection name or model brand. */
 export function needsClaudeMidConversationSystemFallback(opts: {
   sessionId?: string;
   providerId?: string | null;
@@ -1176,10 +954,6 @@ function uniqueProviderForModel(modelId: string, agent: AgentKind) {
   return providers.length === 1 ? providers[0] : null;
 }
 
-/**
- * 隐式来源推断:仅当某 model 在该 agent 下只属于一个 provider 时返回 provider id。
- * 用于 `providerId=null` 但 model 自带命名空间的路径(如 xai/grok-*)。
- */
 export function inferProviderIdForModel(modelId: string, agent: AgentKind): string | null {
   return uniqueProviderForModel(modelId, agent)?.id ?? null;
 }
@@ -1189,11 +963,6 @@ export type ImplicitLocalBridgeRouteResolution =
   | { kind: 'ambiguous' }
   | { kind: 'none' };
 
-/**
- * Resolve an implicit bridge route while preserving the distinction between
- * no connected source and multiple connected sources. Claude Code callers
- * must refuse the latter until the session's explicit Provider binding arrives.
- */
 export async function resolveImplicitLocalBridgeRouteResolution(
   modelId: string,
   agent: AgentKind,
@@ -1204,7 +973,6 @@ export async function resolveImplicitLocalBridgeRouteResolution(
   }
   const source = await connectedDefaultProviderForModel(catalogModelId, agent);
   if (source.kind !== 'provider') return source;
-  // cc sends `foo[1m]` for a 1M window while the Provider lists `foo` (and its own route)
   const lookupModelId = agent === 'claude-code' ? routeLookupModelId(source.provider, modelId) : modelId;
   const routing = providerRoutingForModel(source.provider, agent, lookupModelId);
   const wire = implicitBridgeWire(routing, agent);
@@ -1215,13 +983,6 @@ export async function resolveImplicitLocalBridgeRouteResolution(
   return route ? { kind: 'route', route } : { kind: 'none' };
 }
 
-/**
- * 隐式本地 bridge 来源：会话未显式选 Provider 时，按模型选择器相同的原生默认来源
- * 解析 Provider；只有最终来源明确声明 Chat / Anthropic Messages wire 才接管。
- *
- * 这里不能使用 uniqueProviderForModel：Claude 模型通常同时由 Anthropic 与 XD 提供，
- * 但 Codex 的默认来源仍应稳定选择 XD；XD 不可用时才落到候选首项（如 Anthropic）。
- */
 export function resolveImplicitLocalBridgeRoute(
   modelId: string,
   agent: AgentKind,
@@ -1231,11 +992,6 @@ export function resolveImplicitLocalBridgeRoute(
   );
 }
 
-/**
- * 隐式 provider OAuth 路由:providerId/sessionProvider 为空时,按 model 唯一来源推断出
- * provider-oauth-header 路由。只接管这类必须由 proxy 注入供应商 OAuth 的路径,避免改变
- * gpt-* 等多来源模型的 Codex 原生默认路由。
- */
 export function resolveImplicitProviderOAuthRouteDecision(
   modelId: string,
   agent: AgentKind,
@@ -1252,12 +1008,6 @@ export function resolveImplicitProviderOAuthRouteDecision(
     .catch(() => withRequestPath(buildRouteDecision(routing, gatewayKey, agent, apiKey, null)));
 }
 
-/**
- * provider-oauth host 的无会话控制面路由(如 Codex `GET /models`)。
- *
- * 这类请求没有 model/thread 可反解 provider;只有当当前 catalog 对该 agent 恰好只有一个
- * provider-oauth-header 供应商时才接管。多于一个时保持 null,避免把控制面请求误送错供应商。
- */
 export function resolveProviderOAuthControlRouteDecision(
   agent: AgentKind,
   gatewayKey: string | null,
@@ -1268,10 +1018,6 @@ export function resolveProviderOAuthControlRouteDecision(
       !isProviderRouteMutationInProgress(provider.id) &&
       provider.agents.includes(agent) &&
       routing?.authStrategy === 'provider-oauth-header' &&
-      // Session-less Codex control requests use the OpenAI control-plane
-      // protocol. Local inference bridges (Chat / Anthropic Messages) obtain
-      // their model lists through Cindy's provider discovery and must not
-      // compete for transparent GET /models routing.
       (routing.wireProtocol === undefined || routing.wireProtocol === 'openai-responses')
     );
   });
@@ -1305,7 +1051,6 @@ function rewriteModelIdForProvider(
   return { ...body, model: rewritten };
 }
 
-/** Apply a provider's model rewrite to a request body without session lookup. */
 export function rewriteProviderModelIdInBody(
   providerId: string | null | undefined,
   agent: AgentKind,
@@ -1315,10 +1060,6 @@ export function rewriteProviderModelIdInBody(
   return rewriteModelIdForProvider(providerId?.trim() || null, agent, body);
 }
 
-/**
- * 按会话显式选中的 provider routing.modelIdRewrite 改写请求体里的 model id。
- * 例:xAI catalog 对外暴露 `xai/grok-4.3`,发往 api.x.ai 前剥成 `grok-4.3`。
- */
 export function rewriteSessionModelIdForRoute(
   sessionId: string,
   agent: AgentKind,
@@ -1329,10 +1070,6 @@ export function rewriteSessionModelIdForRoute(
   return rewriteModelIdForProvider(providerId, agent, body);
 }
 
-/**
- * 按 model 唯一来源推断 provider 后应用 modelIdRewrite。
- * 例:providerId=null + `xai/grok-4.3` 也要在发往 api.x.ai 前剥成 `grok-4.3`。
- */
 export function rewriteImplicitModelIdForRoute(
   agent: AgentKind,
   body: unknown,
@@ -1343,33 +1080,20 @@ export function rewriteImplicitModelIdForRoute(
   return rewriteModelIdForProvider(inferProviderIdForModel(model, agent), agent, body);
 }
 
-/**
- * 该会话是否显式选了需要 Host 自行注入凭证的供应商（个人自定义或企业下发）。
- * codex 路由用：env-key 注入态默认全量走网关、per-session 无意义（内置三家保持该旧行为），
- * 但这两类供应商必须按各自 baseUrl + key 路由，故放行 per-session 解析。
- */
 export function isUserProviderSession(sessionId: string, providerId = getSessionProvider(sessionId)): boolean {
   return getUserProviderIdForSession(sessionId, providerId) !== null;
 }
 
-/**
- * 该会话显式选定的自定义路由供应商 id；其他供应商 / 未选 → null。
- * 上游错误观察器（provider-upstream-error-observer）用它把 4xx/5xx 归属到具体自定义供应商。
- */
 export function getUserProviderIdForSession(sessionId: string, providerId = getSessionProvider(sessionId)): string | null {
   if (!providerId) return null;
   const provider = getActiveCatalog().providers.find((p) => p.id === providerId);
   return isCustomRoutedProvider(provider) ? providerId : null;
 }
 
-/** 该会话是否使用 host/proxy 注入供应商鉴权的路由策略(provider-oauth-header / oauth-token)。 */
 export function isHostInjectedAuthSession(sessionId: string, agent: AgentKind): boolean {
   const providerId = getSessionProvider(sessionId);
   if (!providerId) return false;
   const strategy = getActiveCatalog().providers.find((p) => p.id === providerId)?.routing[agent]
     ?.authStrategy;
-  // provider-oauth-header(bespoke,如 xAI)与 oauth-token(通用 Runner)同属「host 注入鉴权」:
-  // 令牌由 proxy 覆盖、与子进程自带凭证无关,env-key/gateway 态也必须按会话路由,
-  // 否则 builtin oauth-token 供应商会话会落回默认网关、请求打到错误上游。
   return strategy === 'provider-oauth-header' || strategy === 'oauth-token';
 }

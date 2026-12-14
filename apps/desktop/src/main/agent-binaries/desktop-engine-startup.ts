@@ -11,6 +11,7 @@ export function createDesktopEngineStartup(ports: {
   hasCachedManifest(): boolean;
   fetchManifest(timeoutMs: number): Promise<unknown>;
   prepare(kind: AgentBinaryKind, options: PrepareOpts): Promise<PrepareResult>;
+  cleanupObsoleteVersions?(kind: 'claude-code' | 'codex', activeBinaryPath: string): Promise<void> | void;
   isClaudeAuthRevoked(): boolean;
   refreshClaudeLoginStatus(): Promise<unknown>;
   ensureRipgrepReady(): unknown;
@@ -23,6 +24,8 @@ export function createDesktopEngineStartup(ports: {
 }) {
   const recovery = ports.hostClientMode ? null : ports.createPiRecovery();
   const skipped = { status: 'skipped' } as const;
+  let obsoleteCleanupState: 'pending' | 'running' | 'done' = 'pending';
+  let backgroundUpdatesStarted = false;
   return {
     retryPi: () => { void recovery?.retryNow('window-focus'); },
     dispose: () => recovery?.dispose(),
@@ -35,11 +38,22 @@ export function createDesktopEngineStartup(ports: {
         return { claudeCode: skipped, codex: skipped, pi: skipped, ripgrep: skipped, allPassed: true, platform };
       }
 
-      // Read metadata only long enough to adopt archives already in the local cache.
       if (ports.isPackaged && !ports.hasCachedManifest()) await ports.fetchManifest(2_500);
       const localOptions = { localOnly: true, broadcastProgress: false, broadcastFailure: false };
       const claude = await ports.prepare('claude-code', localOptions);
       const codex = await ports.prepare('codex', localOptions);
+      if (obsoleteCleanupState === 'pending') {
+        obsoleteCleanupState = 'running';
+        try {
+          if (claude.ready && claude.path) await ports.cleanupObsoleteVersions?.('claude-code', claude.path);
+          if (codex.ready && codex.path) await ports.cleanupObsoleteVersions?.('codex', codex.path);
+          obsoleteCleanupState = 'done';
+        } finally {
+          if (obsoleteCleanupState === 'running') {
+            obsoleteCleanupState = backgroundUpdatesStarted ? 'done' : 'pending';
+          }
+        }
+      }
       if (claude.ready && !ports.isClaudeAuthRevoked()) void ports.refreshClaudeLoginStatus();
       const engines = {
         claudeCode: { status: claude.ready ? 'passed' as const : 'failed' as const, path: claude.path },
@@ -54,7 +68,6 @@ export function createDesktopEngineStartup(ports: {
         return { ...engines, pi: skipped, ripgrep: { status: 'failed' as const, error: message }, allPassed: false, platform };
       }
 
-      // Pi is optional. An embedded runtime can retry preparation in the background.
       const pi = await prepareOptionalPiRuntime({
         prepare: () => ports.prepare('pi', localOptions),
         register: ports.canRegisterPi,
@@ -65,6 +78,8 @@ export function createDesktopEngineStartup(ports: {
       }
 
       await ports.registerLocalServices();
+      backgroundUpdatesStarted = true;
+      if (obsoleteCleanupState === 'pending') obsoleteCleanupState = 'done';
       ports.startBackgroundUpdates();
       ports.onStartupReady();
       return { ...engines, pi, ripgrep: { status: 'passed' as const }, allPassed: true, platform };

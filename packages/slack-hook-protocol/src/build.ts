@@ -1,13 +1,4 @@
 import type { FeishuCardRequest, FeishuCardResult, FeishuCardSubmission, FeishuCardReceipt } from './feishuCards';
-/**
- * slack-hook-protocol/build.ts
- * ---------------------------------------------------------------------------
- * 协议帧构造器: 两端发帧的唯一出口。信封字段(v / id / ts)在这里统一生成,
- * 业务代码只提供 payload —— 保证发出的每一帧都合法且版本一致。
- *
- * 构造器只做形状组装, 不做业务校验(如 ack 的 reason/result 联动由类型签名
- * 约束 + 对端 parse 兜底); serialize 前如需自检可回喂 parseHookMessage。
- */
 
 import { randomUUID } from 'node:crypto';
 
@@ -114,7 +105,6 @@ import {
   type WelcomePayload,
 } from './types';
 
-/** 组装信封: 版本固定为当前版本, id 随机, ts 取发送方时钟。 */
 function envelope<TType extends HookMessageType, TPayload>(
   type: TType,
   payload: TPayload,
@@ -122,7 +112,6 @@ function envelope<TType extends HookMessageType, TPayload>(
   return { v: HOOK_PROTOCOL_VERSION, type, id: randomUUID(), ts: Date.now(), payload };
 }
 
-/** hello 的入参: protocolVersion 由包内固定, 调用方只报身份与能力。 */
 export type HelloInput = Omit<HelloPayload, 'protocolVersion'>;
 
 export function makeHello(input: HelloInput): HookHelloMessage {
@@ -141,10 +130,6 @@ export function makePong(): HookPongMessage {
   return envelope('pong', {});
 }
 
-/**
- * dispatch 构造器: workspace / sessionId / options 给出显式默认,
- * 让"普通派发"调用点只需 requestId + externalKey + workspace + prompt。
- */
 export function makeTaskDispatch(
   input: Pick<TaskDispatchPayload, 'requestId' | 'externalKey' | 'prompt'> &
     Partial<
@@ -194,26 +179,14 @@ export function makeTurnProgress(payload: TurnProgressPayload): HookTurnProgress
   return envelope('turn.progress', payload);
 }
 
-/** msg.op: 内容面上收客户端后的消息操作动词(见 types.ts 阶段 20)。 */
 export function makeMessageOp(payload: MessageOpPayload): HookMessageOpMessage {
   return envelope('msg.op', payload);
 }
 
-/** msg.op.result: 操作回执; messageId 是客户端后续 edit/delete/react 的唯一依据。 */
 export function makeMessageOpResult(payload: MessageOpResultPayload): HookMessageOpResultMessage {
   return envelope('msg.op.result', payload);
 }
 
-/**
- * turn.reopen: 续跑轮认领渠道里那条已收口的消息(见 types.ts 文件头第 18 条)。
- * reason 给出显式默认 —— 当前只有"用户在桌面端续跑"这一种触发。
- *
- * 默认值在 spread **之后**兜: `Partial` 允许调用方把可选值显式写成 undefined
- * (如 `sessionId: maybeId` 而 maybeId 为 undefined), 那样 `...input` 会把默认值
- * 覆盖成 undefined、JSON 序列化再把这个键整个删掉, 收帧端按"必填字段缺失"拒收
- * 整帧 —— 续跑结果就再也回不到渠道那条消息上。两个字段都不接受 undefined 语义,
- * 用 `??` 收敛掉。
- */
 export function makeTurnReopen(
   input: Pick<TurnReopenPayload, 'requestId' | 'reopenOf' | 'externalKey'> &
     Partial<Pick<TurnReopenPayload, 'sessionId' | 'reason'>>,
@@ -233,10 +206,6 @@ export function makeBindUpdate(payload: BindUpdatePayload): HookBindUpdateMessag
   return envelope('bind.update', payload);
 }
 
-/**
- * bind.revoke: 缺省空 payload = 解绑本设备全部(老语义); 传 { teamId } =
- * 只解绑该 workspace(multi-team, 仅 server 声明该能力后使用)。
- */
 export function makeBindRevoke(payload: BindRevokePayload = {}): HookBindRevokeMessage {
   return envelope('bind.revoke', payload);
 }
@@ -358,7 +327,6 @@ export function makeProviderBehaviorSet(
   return envelope('provider.behavior.set', payload);
 }
 
-/** provider.commands.set: 官方 Telegram 命令菜单以 desktop 注册表为准(见 types.ts)。 */
 export function makeProviderCommandsSet(
   payload: ProviderCommandsSetPayload,
 ): HookProviderCommandsSetMessage {
@@ -389,7 +357,6 @@ export function makeLifecyclePreference(
   return envelope('lifecycle.preference', payload);
 }
 
-/** 序列化为 WS 文本帧。与 parseHookMessage 互为逆操作。 */
 export function serializeHookMessage(message: HookMessage): string {
   return JSON.stringify(message);
 }

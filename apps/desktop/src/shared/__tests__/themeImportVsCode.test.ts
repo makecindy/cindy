@@ -8,10 +8,6 @@ import {
   stripJsonComments,
 } from '../theme-import/vscode';
 
-/**
- * fixture 按 One Dark Pro 官方 `OneDark-Pro.json` 的真实结构与色值写（映射依据见
- * `renderer/themes/builtin/one-dark-pro.ts` 顶部的人工移植注释）。
- */
 const ONE_DARK_PRO_JSON = JSON.stringify({
   name: 'One Dark Pro',
   type: 'dark',
@@ -72,8 +68,6 @@ describe('theme-import · jsonc 清理', () => {
     });
   });
 
-  // 回归:尾逗号处理曾用一条全局 replace(/,(\s*[}\]])/g)，它不认字符串边界，
-  // 会把 JSON 值里合法的 `, }` / `, ]` 一起吃掉。
   it.each([
     ['{"a": "x, }y"}', { a: 'x, }y' }],
     ['{"a": "x, ]y"}', { a: 'x, ]y' }],
@@ -141,7 +135,6 @@ describe('theme-import · One Dark Pro 色板抽取', () => {
   it('accent soft/deep 是派生档（源主题不提供）', () => {
     expect(extracted!.derivedRoles).not.toContain('surface');
     expect(extracted!.derivedRoles).not.toContain('accentPrimary');
-    // dark 下 soft 更亮、deep 更暗。
     const hex = paletteToHex(extracted!.palette);
     expect(hex.accentSoft).not.toBe(hex.accentPrimary);
     expect(hex.accentDeep).not.toBe(hex.accentPrimary);
@@ -163,7 +156,7 @@ describe('theme-import · VSCode 缺键与推导', () => {
     const parsed = parseVsCodeThemeJson(raw);
     const extracted = extractVsCodePalette(parsed!, 'bare-file');
     expect(extracted).not.toBeNull();
-    expect(extracted!.type).toBe('dark'); // 由背景亮度判定
+    expect(extracted!.type).toBe('dark');
     expect(extracted!.derivedRoles).toEqual(
       expect.arrayContaining([
         'elevated',

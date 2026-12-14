@@ -37,7 +37,6 @@ beforeEach(() => {
   (window as unknown as { electronAPI: unknown }).electronAPI = { discordBot: api };
 });
 
-/** Two quick toggles: the first write is in flight, the second is still queued behind it. */
 async function queueTwoWrites(
   hook: ReturnType<
     typeof renderHook<ReturnType<typeof useDiscordChannelAccess>, { active: boolean }>
@@ -66,7 +65,6 @@ describe('useDiscordChannelAccess queued saves', () => {
     expect(api.setChannelAccess).toHaveBeenCalledTimes(1);
     expect(hook.result.current.access).toBeNull();
 
-    // 重新连上后以主进程真实保存的白名单为准。
     api.getChannelAccess.mockResolvedValue({ channels: [entry('21')] });
     hook.rerender({ active: true });
     await waitFor(() => expect(hook.result.current.access).toEqual({ channels: [entry('21')] }));
@@ -129,8 +127,6 @@ describe('useDiscordChannelAccess queued saves', () => {
     expect(api.setChannelAccess).toHaveBeenCalledTimes(queued ? 1 : 0);
   });
 
-  // Retry can overlap a completed save: an older snapshot must not restore a revoked guild
-  // or become the base of the next write. Existing tests only kept saves in flight. Tier: unit.
   it('keeps a completed revocation when an earlier retry snapshot arrives later', async () => {
     const initial = {
       channels: [entry('21')],

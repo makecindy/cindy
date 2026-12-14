@@ -1,11 +1,3 @@
-// 有界 pod install:sim-rebuild.mjs 的 pod 执行层,独立成模块以便单测。
-//
-// 为什么不是"总时长超时":fresh worktree 的 pod install 可能要下载 ~90MB 的
-// RN prebuilt 产物,慢网络(实测 ~70KB/s)下合法耗时 20 分钟以上,按总时长杀会
-// 误杀慢但在推进的下载。挂死(实测过 CDN 连接停在 CLOSE_WAIT 干等 20 分钟)的
-// 特征是"没有任何输出":curl 下载、CocoaPods 安装日志都会持续产生 stdout/stderr。
-// 所以这里用**输出空转看门狗**——连续 idleTimeoutMs 无任何输出才 SIGKILL,
-// 把"无限等"变成"分钟级失败",同时不影响慢速但健康的下载。
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
@@ -27,8 +19,6 @@ const probeOptions = (env) => ({
   killSignal: 'SIGKILL',
 });
 
-// `gem install --user-install` 把 pod 放进用户 gem 目录,但 Agent 子进程的 PATH 通常不含它,
-// 只看 PATH 会把已装好的 CocoaPods 误判成未安装。只读探测;追加到 PATH 末尾,不遮蔽已有命令。
 /** @param {{ env?: NodeJS.ProcessEnv, run?: typeof execFileSync, exists?: (path: string) => boolean }} options */
 export function withUserGemPodOnPath({ env = process.env, run = execFileSync, exists = existsSync } = {}) {
   try {
@@ -49,9 +39,6 @@ export function withUserGemPodOnPath({ env = process.env, run = execFileSync, ex
   return { ...env, PATH: env.PATH ? `${env.PATH}${delimiter}${binDir}` : binDir };
 }
 
-// Agent 子进程的 PATH 常不含 ~/.cargo/bin（rustup 默认安装位置），导致 prebuild 期
-// packages/agent-net-native/build-ios.mjs 找不到 cargo。只读探测；追加到 PATH 末尾，
-// 不遮蔽已有命令，也不改写显式传入的 CARGO。
 /** @param {{ env?: NodeJS.ProcessEnv, run?: typeof execFileSync, exists?: (path: string) => boolean, homeDir?: string, platform?: NodeJS.Platform }} options */
 export function withUserCargoOnPath({
   env = process.env,
@@ -75,8 +62,6 @@ export function withUserCargoOnPath({
   return { ...env, PATH: env.PATH ? `${env.PATH}${delimiter}${binDir}` : binDir };
 }
 
-// Only call after a cache miss: installing a compatible cached app does not need CocoaPods.
-// Version/SDK probes are read-only; never install tools or accept Xcode licenses here.
 /** @param {{ env?: NodeJS.ProcessEnv, run?: (command: string, args: string[], options: import('node:child_process').ExecFileSyncOptionsWithStringEncoding) => string }} options */
 export function inspectIOSBuildTools({ env = process.env, run = execFileSync } = {}) {
   const checks = [
@@ -88,7 +73,6 @@ export function inspectIOSBuildTools({ env = process.env, run = execFileSync } =
       run(tool, args, probeOptions(env));
       return { tool, healthy: true, code: 'ready' };
     } catch (error) {
-      // Do not return arbitrary child output or environment values in the receipt.
       return { tool, healthy: false, code: error.code === 'ENOENT' ? 'missing'
         : error.code === 'ETIMEDOUT' ? 'timeout' : 'failed' };
     }
@@ -96,13 +80,8 @@ export function inspectIOSBuildTools({ env = process.env, run = execFileSync } =
   return { healthy: checks.every((check) => check.healthy), checks };
 }
 
-// 连续无输出判挂死的窗口。CocoaPods 有静默阶段(依赖解析、Generating Pods
-// project),实测在分钟级以内;5 分钟静默基本只剩死连接一种解释。
 export const POD_IDLE_TIMEOUT_MS = 5 * 60_000;
 
-// 跨 worktree 串行化 pod install：CocoaPods 的 Downloader::Cache#ensure_matching_version
-// 会无锁截断并重写 ~/Library/Caches/CocoaPods/Pods/VERSION，多 worktree 并发跑
-// pod install 时另一进程可能读到空 VERSION 并误删整个共享缓存目录。
 export const POD_LOCK_TIMEOUT_MS = 20 * 60_000;
 export const POD_LOCK_POLL_INTERVAL_MS = 500;
 export const POD_LOCK_STALE_GRACE_MS = 10_000;
@@ -137,7 +116,6 @@ function readLockOwner(lockDir) {
       return parsed;
     }
   } catch {
-    // Lock dir may have just been created or already removed.
   }
   return null;
 }
@@ -315,10 +293,6 @@ export function runPodInstallOnce({
   onSpawn,
 }) {
   return new Promise((resolvePromise, rejectPromise) => {
-    // detached:让 pod 拿到自己的进程组。pod(ruby)会 spawn curl 等子进程下载
-    // 产物,挂死时只 SIGKILL ruby 会留下持有 stdout/stderr 管道的孤儿 curl,
-    // 既没杀干净又让 'close' 事件永不触发(CI 实测卡到测试超时)。组杀 + 按
-    // 'exit'(进程终止即触发,不等管道)结算,孤儿进程无法阻塞收尾。
     const detached = process.platform !== 'win32';
     const child = spawn(podBin, ['install', ...args], {
       cwd: iosDir,
@@ -345,7 +319,6 @@ export function runPodInstallOnce({
           process.kill(-child.pid, 'SIGKILL');
           return;
         } catch {
-          // 进程组可能已消失;退回单进程 kill。
         }
       }
       child.kill('SIGKILL');

@@ -106,9 +106,6 @@ describe('sessionReferenceResolver local visibility', () => {
     expect(context.messages).toEqual([{ role: 'user', content: 'ssh history', createdAt: 101 }]);
   });
 
-  // 深链是可复制的字符串:控制端生成的 `?device=` 链接被带回归属设备本机
-  // 粘贴发送时,ref.deviceId 指向本机自己——必须按本地会话解析,不得对
-  // 自己发起 device-link 隧道。
   it('resolves anchor refs pointing at the own device locally instead of tunneling', async () => {
     insertMessage(sqlite, { id: 'own', role: 'user', content: 'own history', createdAt: 101 });
     const [context] = await resolveSessionReferences([

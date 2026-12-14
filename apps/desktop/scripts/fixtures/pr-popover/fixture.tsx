@@ -94,7 +94,6 @@ function update() {
   });
 }
 mountPage({
-  // The follow-up task link resolves its target through the router.
   route: '/',
   host: () => ({
     openExternal: async (url: string) => {

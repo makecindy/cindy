@@ -9,7 +9,6 @@ import { formatMobileSystemCard } from '@/session/systemCard';
 
 export type MobileBoundaryNoticeType = 'compact' | 'goal-complete' | 'goal-resumed' | 'context-rebuild' | 'task-move';
 
-/** Quiet transcript markers; long reasons and handoffs stay available on demand. */
 export function MobileBoundaryNotice({ type, data }: {
   type: MobileBoundaryNoticeType;
   data?: Record<string, unknown>;
@@ -66,7 +65,6 @@ export function MobileBoundaryNotice({ type, data }: {
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   container: { paddingVertical: spacing.xs },
   row: { alignItems: 'center', flexDirection: 'row', gap: spacing.md },
-  // Native hitSlop cannot extend beyond the parent; leave room around the small pill.
   interactiveRow: { minHeight: 44 },
   divider: { backgroundColor: colors.border, flex: 1, height: StyleSheet.hairlineWidth },
   pill: {

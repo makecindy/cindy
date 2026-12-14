@@ -19,7 +19,6 @@ interface GithubInvokePayload {
   pluginId?: string;
 }
 
-/** Route by explicit device or a qualified target. The caller task is only a management default. */
 export async function callGithubHelper(
   method: string,
   args: Record<string, unknown>,
@@ -47,7 +46,6 @@ export async function callGithubHelper(
   const { plugin } = caller;
   if (device && device !== ports.deviceId) {
     if (!ports.invokeRemote) throw new Error('REMOTE_GITHUB_UNAVAILABLE');
-    // An older receiver must reject before touching the association table.
     const pluginWrite = plugin && method === MANAGE_PRS && args.action !== 'list';
     const remote = await ports.invokeRemote(device, pluginWrite
       ? { method: GITHUB_MANAGE_PLUGIN_PRS_METHOD, args: localArgs, pluginId: plugin.id }
@@ -70,7 +68,6 @@ export async function callGithubHelper(
   return readGithub(method as GithubReadMethod, localArgs);
 }
 
-/** The actual transport supplies the source and target-owner guard, outside the request payload. */
 export async function handleGithubReadInvoke(
   payload: unknown,
   source: 'local' | 'same-account' | 'scoped',

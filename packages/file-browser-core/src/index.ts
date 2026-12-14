@@ -1,16 +1,3 @@
-/**
- * @cindy/file-browser-core — workdir 文件浏览的共享核心。
- *
- * 同一份实现跑在两种宿主里:
- *   - desktop main:file-browser IPC 的 LocalBackend(本地会话)
- *   - 远端 file-service daemon:SSH remote 会话的执行端(esbuild 打包后
- *     跑在 ~/.xdt-server/v1/node/ 的 bundled Node 上)
- *
- * 因此本包必须保持:零 Electron 依赖、零原生模块依赖(prebuilt .node 进不了
- * daemon bundle)、所有宿主差异(logger / rgPath / 窗口生命周期)由调用方注入。
- * 见 eslint.config.mjs 的 no-restricted-imports 强制约束。
- */
-
 export {
   setFileBrowserCoreLoggerFactory,
   scopedLogger,

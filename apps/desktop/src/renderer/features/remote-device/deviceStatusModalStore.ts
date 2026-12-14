@@ -1,10 +1,3 @@
-/**
- * deviceStatusModalStore —— 全局「状态与设备管理」弹窗的轻量外部状态源。
- * ---------------------------------------------------------------------------
- * 供左下角紧凑设备胶囊、头像下拉菜单、侧栏折叠时的顶栏胶囊、以及「新设备一次性提醒」共同唤起
- * 挂载在 MainLayout 的唯一 DeviceStatusModal 实例。
- */
-
 import { useSyncExternalStore } from 'react';
 
 export type DeviceStatusModalTab = 'devices' | 'this-device' | 'topology' | 'activity';

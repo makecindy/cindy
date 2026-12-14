@@ -10,7 +10,6 @@ interface Settings {
   enabled: boolean;
   limit: number;
   folder: string;
-  /** Optional: absent from defaults, kept by normalize when supplied. */
   note?: string;
 }
 
@@ -55,7 +54,6 @@ describe('portableOverrideSettings', () => {
     const { settings, file } = store();
     const portable = portableOverrideSettings(settings);
     expect(await portable.applyPatch(() => ({ enabled: true, limit: 50 }))).toBe(true);
-    // `enabled: true` equals the default but was an explicit choice on the other computer.
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ enabled: true, limit: 20 });
     expect(settings.readState().customizedKeys.sort()).toEqual(['enabled', 'limit']);
   });

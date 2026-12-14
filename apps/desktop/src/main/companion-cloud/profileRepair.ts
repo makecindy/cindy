@@ -10,7 +10,6 @@ export class CompanionProfileRepairError extends Error {
 const sources = { identitySource: 'soul', userContextSource: 'user' } as const;
 export type ProfileCorrection = { version: string; values: Partial<Record<keyof typeof sources, string>> };
 
-/** Include the storage revision: replacing a value with identical text still invalidates the editor. */
 export const profileRepairVersion = (row: CompanionRow) => valueHash(row);
 
 export function profileRepairFields(row: CompanionRow): CompanionProfileRepairField[] {
@@ -25,7 +24,6 @@ export function profileRepairFields(row: CompanionRow): CompanionProfileRepairFi
   });
 }
 
-/** A recovery edit can only replace the rejected sources in exactly the snapshot the owner saw. */
 export function correctedProfile(row: CompanionRow, correction?: ProfileCorrection) {
   if (!isCompanionProfileSnapshot(row.value)) throw new CompanionProfileRepairError('changed');
   if (!correction) { validateCompanionProfileSources(row.value); return row.value; }

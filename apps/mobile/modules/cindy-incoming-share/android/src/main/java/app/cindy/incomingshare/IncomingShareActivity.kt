@@ -18,13 +18,6 @@ import androidx.core.content.IntentCompat
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * Translucent receiver for Android ACTION_SEND / ACTION_SEND_MULTIPLE shares.
- *
- * Runs outside MainActivity's task stack so Cindy never opens trapped inside the source
- * app's task. Copies shared content into app-private storage while temporary URI read
- * grants are active, persists the atomic version-1 snapshot, and hands off via deep link.
- */
 class IncomingShareActivity : Activity() {
   companion object {
     private const val TAG = "CindyShare"
@@ -139,7 +132,6 @@ class IncomingShareActivity : Activity() {
           }
         }
       } catch (_: Exception) {
-        // Fallback to lastPathSegment below.
       }
     }
     return uri.lastPathSegment
@@ -252,7 +244,6 @@ class IncomingShareActivity : Activity() {
       finish()
     } catch (error: Exception) {
       Log.w(TAG, "Could not launch host app via deep link", error)
-      // Snapshot remains in IncomingShareSlot for the user to open Cindy manually.
       showFeedbackDialog(prefix = "received")
     }
   }
@@ -317,7 +308,6 @@ class IncomingShareActivity : Activity() {
     try {
       activeDialog?.dismiss()
     } catch (_: Exception) {
-      // Activity window may already be torn down.
     }
     activeDialog = null
   }

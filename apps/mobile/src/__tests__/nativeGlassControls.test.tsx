@@ -50,11 +50,8 @@ vi.mock("@/session/useLiquidGlassAvailable", () => ({
 vi.mock("@/platform/chrome/useNativeMenuReminderImage", () => ({
   useNativeMenuReminderImage: () => '/cache/reminder.png',
 }));
-// Display settings do not use device scope navigation or remote collections.
 vi.mock("@/session/mobileHome", () => ({ canBrowseMobileHomeDevice: () => true }));
 vi.mock("@/device-link/remoteResources", () => ({ serializeRemoteResourceTargets: vi.fn() }));
-// MenuView 2.0 Fabric's SubAction has no subactions: inline sections consume
-// its only child level. Model that native boundary for the pre-fix regression.
 vi.mock("@/platform/chrome/NativePullDownMenu", () => ({
   NativePullDownMenu: ({ actions, onAction }: any) => actions.flatMap((section: any) =>
     (section.subactions ?? [section]).map((action: any) =>
@@ -241,8 +238,6 @@ function mount(children: ReactNode) {
   return host;
 }
 
-// attachment-preview.md: the title slot passes touches to the canvas and caps
-// the glass at 560 pt. The native layout props are the contract at this boundary.
 it.each(["clip.mp4", "Antigravity-English-UI-Cindy-Animated-Product-Walkthrough.mp4"])(
   "bounds the noninteractive preview title between the actions and exposes the full name for %s",
   (name) => {
@@ -309,8 +304,6 @@ it("keeps the preview actions available when the title is omitted", () => {
   expect(fileInfo).toHaveBeenCalledOnce();
 });
 
-// Sidebar scrolling and task selection update the trigger without changing its
-// choices. Those updates must not resend every Toggle through the native bridge.
 it("keeps native choices idle on trigger updates and refreshes changed choices and callbacks", () => {
   const actions = [{ id: "status.active", title: "Active", state: "on" as const }];
   const onAction = vi.fn();
@@ -342,9 +335,6 @@ it("keeps native choices idle on trigger updates and refreshes changed choices a
   expect(onAction).not.toHaveBeenCalled();
 });
 
-// Unit: Duo's sidebar display settings must deliver deep leaf IDs to the real
-// preference reducer. Existing menu-model tests never cross the native presenter.
-// Minimum failure: inline section → submenu → leaf (MenuView Fabric drops leaf).
 it.each(["light", "dark"])("applies nested sidebar display choices in %s", (mode) => {
   state.mode = mode;
   const changed = vi.fn();
@@ -363,8 +353,6 @@ it.each(["light", "dark"])("applies nested sidebar display choices in %s", (mode
     }}><span>More</span></HomeDisplayMenu>;
   }
   const host = mount(<DisplayMenu />);
-  // Preserve the existing automation identifier across component extraction;
-  // losing it would make the menu trigger undiscoverable by its stable ID.
   expect(host.querySelector('[data-testid="home.displaySettingsButton"]')).not.toBeNull();
   const option = (id: string) => host.querySelector(`[data-testid="home.displayMenu.${id}"]`) as HTMLButtonElement;
   expect(option('status.archived')).not.toBeNull();
@@ -425,9 +413,6 @@ it("lets custom trailing text keep its content size and preserves busy-row behav
   expect(busyHost.querySelector("button")!.disabled).toBe(true);
 });
 
-// 依据：iOS 原生 SwiftUI Form 中带 onLongPress 与尾部「…」按钮的协同 Worker 行在实机测试中发现父级 onTapGesture 会吞掉内嵌 RN Pressable 点按，且 infoCard 文件夹图标被读作「移动」；
-// 缺口：此前无测试约束 iOS ContextSheetRow 的 trailingAction 独立交互与 ContextSheetInfoCard 路径中间省略/图标无障碍隐藏；
-// 最小失败输入：带 onPress/onLongPress/trailingAction 的单条 Worker 行与带 path 的 ContextSheetInfoCard；tier: unit。
 it("isolates iOS ContextSheetRow trailingAction from row tap gestures and configures ContextSheetInfoCard truncation/a11y", () => {
   const onRowPress = vi.fn();
   const onRowLongPress = vi.fn();
@@ -455,7 +440,6 @@ it("isolates iOS ContextSheetRow trailingAction from row tap gestures and config
   const manageBtn = rowHost.querySelector<HTMLButtonElement>('[data-testid="collab.workerManage.w-remote"]')!;
   expect(mainRow).not.toBeNull();
   expect(manageBtn).not.toBeNull();
-  // Trailing button must not sit inside the row's tap gesture container.
   expect(mainRow.contains(manageBtn)).toBe(false);
   act(() => manageBtn.click());
   expect(onManagePress).toHaveBeenCalledTimes(1);
@@ -530,7 +514,6 @@ it.each(["light", "dark"])(
     expect(host.querySelectorAll("button")).toHaveLength(1);
     const label = host.querySelector("[data-label-style]")!;
     expect(label.textContent).toBe("Share image");
-    // Inherit the native button's Dynamic Type font instead of fixing its size.
     expect(
       JSON.parse(label.getAttribute("data-label-style")!),
     ).not.toContainEqual(expect.objectContaining({ name: "font" }));
@@ -629,8 +612,6 @@ it("keeps provider artwork inside a native button and prevents disabled activati
   );
   expect(host.querySelectorAll("button")).toHaveLength(1);
   expect(host.querySelector('button [data-brand="original"]')).not.toBeNull();
-  // A duplicate foreground closer to the native label would override this
-  // disabled color even if the last modifier appears correct in a DOM mock.
   expect(JSON.parse(host.querySelector("button")!.getAttribute("data-button-style")!)
     .filter((modifier: any) => modifier.name === "foregroundStyle"))
     .toEqual([{ name: "foregroundStyle", value: "secondary" }]);
@@ -652,7 +633,6 @@ it.each(["light", "dark"])("pairs prominent fill and foreground across native st
       }
       mount(<Probe />);
       if ("shape" in options || "dimensions" in options) {
-        // Framed login controls own their label colors, including disabled ones.
         expect(modifiers.some((m) => m.name === "foregroundStyle")).toBe(false);
         expect(modifiers).toContainEqual(glass
           ? { name: "glassEffect", value: expect.objectContaining({ glass: expect.objectContaining({ tint: fill }) }) }
@@ -755,7 +735,6 @@ it.each(["light", "dark"])("pairs permission-guide primary labels without changi
   }
 });
 
-// PR #9826 / unit: iOS must show the failure without disabling an already loaded folder.
 it("allows an explicit folder retry while displaying a move error", () => {
   const props = directoryProps({ actionError: "Move failed" });
   const host = mount(<NewTaskSelectionSheet {...props} />);
@@ -764,7 +743,6 @@ it("allows an explicit folder retry while displaying a move error", () => {
   expect(props.onChoose).toHaveBeenCalledExactlyOnceWith("/project");
 });
 
-// PR #9826 / unit: keep current project membership selected and disabled in move mode.
 it("does not dispatch the disabled current project membership", () => {
   const props = directoryProps({ page: "workspace", workspaces: [{ title: "Project", workingDir: "/project", disabled: true }] });
   const host = mount(<NewTaskSelectionSheet {...props} />);
@@ -775,7 +753,6 @@ it("does not dispatch the disabled current project membership", () => {
   expect(props.onProject).not.toHaveBeenCalled();
 });
 
-// PR #14562 / unit: missing host directories stay removable on iOS but cannot be selected into a draft.
 it("disables selecting a missing workspace row on iOS while keeping its remove button active", () => {
   const onRemoveWorkspace = vi.fn();
   const props = directoryProps({
@@ -794,7 +771,6 @@ it("disables selecting a missing workspace row on iOS while keeping its remove b
   expect(onRemoveWorkspace).toHaveBeenCalledExactlyOnceWith("/gone");
 });
 
-// PR #9826: browseLoading may stay true after returning to workspace on the new-task page.
 it.each([false, true])("gates workspace selection only for its own loading (%s)", workspaceLoading => {
   const props = directoryProps({ page: "workspace", loading: true, workspaceLoading,
     workspaces: [{ title: "Project", workingDir: "/project" }] });

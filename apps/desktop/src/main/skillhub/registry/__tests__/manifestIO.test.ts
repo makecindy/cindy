@@ -1,6 +1,3 @@
-/**
- * manifestIO.test.ts — 文件 IO 层单测
- */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,8 +6,6 @@ import { randomUUID } from 'node:crypto';
 
 let userDataDir: string;
 
-// ── test setup ───────────────────────────────────────────────────────────────
-
 beforeEach(() => {
   userDataDir = path.join(os.tmpdir(), `registry-io-test-${randomUUID()}`);
 });
@@ -18,7 +13,7 @@ beforeEach(() => {
 afterEach(() => {
   try {
     fs.rmSync(userDataDir, { recursive: true, force: true });
-  } catch { /* ignore */ }
+  } catch { }
 });
 
 let readFile: typeof import('../manifestIO.js').readFile;
@@ -86,7 +81,6 @@ describe('manifestIO', () => {
     it('旧 registry 读取保持纯 IO，不在未加锁路径写回迁移', async () => {
       const root = manifestsRoot();
       fs.mkdirSync(root, { recursive: true });
-      // 模拟一份只含 isMine 没 authorId 的老数据
       const legacyManifest = {
         schemaVersion: 1,
         skillName: 'legacy-skill',
@@ -118,7 +112,6 @@ describe('manifestIO', () => {
     it('skillName 字段不符 → 抛 RegistryError CORRUPTED', async () => {
       const root = manifestsRoot();
       fs.mkdirSync(root, { recursive: true });
-      // 写一个 skillName 字段与文件名不匹配的文件
       const badManifest: StoredManifest = {
         schemaVersion: 1,
         skillName: 'wrong-name',
@@ -145,9 +138,7 @@ describe('manifestIO', () => {
     });
 
     it('rename 失败时 tmp 文件被清理，抛 REGISTRY_IO_FAILED', async () => {
-      // 先 ensureRoot 以便目录存在
       const m = makeManifest('atomic-fail');
-      // spy fs.promises.rename 抛错
       const renameOrig = fs.promises.rename.bind(fs.promises);
       let firstRename = true;
       const spy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dest) => {
@@ -162,7 +153,6 @@ describe('manifestIO', () => {
         await expect(writeFileAtomic('atomic-fail', m)).rejects.toMatchObject({
           code: 'REGISTRY_IO_FAILED',
         });
-        // tmp 文件应该被清理（不存在任何 .tmp. 文件）
         const root = manifestsRoot();
         const files = fs.readdirSync(root);
         const tmpFiles = files.filter((f) => f.includes('.tmp.'));
@@ -204,7 +194,6 @@ describe('manifestIO', () => {
     it('单文件损坏 → 跳过，不影响其他', async () => {
       await writeFileAtomic('skill-good', makeManifest('skill-good'));
       const root = manifestsRoot();
-      // 直接写一个 JSON 语法错误文件
       fs.writeFileSync(path.join(root, 'skill-bad.json'), '{bad json', 'utf-8');
       const result = await listAllFiles();
       expect(result).toHaveLength(1);
@@ -212,7 +201,6 @@ describe('manifestIO', () => {
     });
 
     it('目录不存在 → 返回空数组（不抛）', async () => {
-      // 不创建目录，直接 list
       const result = await listAllFiles();
       expect(result).toEqual([]);
     });

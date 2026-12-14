@@ -40,19 +40,29 @@ const harness = vi.hoisted(() => ({
   releases: vi.fn(),
   history: vi.fn(),
   put: vi.fn(),
-  orgOwner: null as string | null,
+  orgId: null as string | null,
   orgChanges: vi.fn(),
   orgList: vi.fn(),
   orgReviewReads: vi.fn(),
   orgMarkReviewReads: vi.fn(),
 }));
-vi.mock('electron', () => ({ app: { getPath: () => harness.root, get isPackaged() { return harness.packaged; } } }));
+vi.mock('../../i18n.desktop', () => ({ getResolvedMainLocale: () => 'en' }));
+vi.mock('electron', () => ({
+  net: { fetch: async (url: string) => Response.json({ subject, ...await (new URL(url).pathname.endsWith('/plugins') ? harness.list() : harness.detail()) }) },
+  app: { getVersion: () => 'test', getPath: () => harness.root, get isPackaged() { return harness.packaged; } } }));
 vi.mock('../../clientEndpointsService', () => ({ getClientEndpoint: () => harness.pluginEndpoint }));
 vi.mock('../../appSessionState', () => ({
+  activeOwnerScopeKey: () => harness.owner,
+  isAppSessionBoundaryPending: () => false,
   ownerScopedUserDataPath: (...parts: string[]) => path.join(harness.root, ...parts),
 }));
 vi.mock('../../authManager', () => ({
   onAuthStateChange: vi.fn(),
+  getActiveAuthRealm: () => 'test-realm',
+  getAuthState: () => ({
+    isAuthenticated: true,
+    user: { id: harness.owner.split(':')[0], membershipKind: harness.orgId ? 'org' : 'personal', orgId: harness.orgId },
+  }),
   isPassiveSharedUserDataInstance: () => harness.passive,
 }));
 vi.mock('../../serverApiClient.desktop', () => ({
@@ -62,8 +72,8 @@ vi.mock('../../serverApiClient.desktop', () => ({
   },
 }));
 vi.mock('../../lifecycle', () => ({ onQuit: vi.fn() }));
-vi.mock('../../plugin-author/host', () => ({
-  pluginAuthorOwnerKey: () => harness.orgOwner,
+vi.mock('../../plugin-author/host', async importOriginal => ({
+  ...await importOriginal<typeof import('../../plugin-author/host')>(),
   createPluginAuthorApi: () => ({
     changes: harness.orgChanges,
     listPages: harness.orgList,
@@ -105,6 +115,8 @@ vi.mock('../api', () => ({
   ContributionApi: class {
     constructor(private readonly guard?: () => Promise<void>) {}
     readonly owner = harness.owner;
+    assertCurrent = () => { if (this.owner !== harness.owner) throw Error('changed'); };
+    authorize = async () => ({ subject, token: 'test', baseUrl: harness.pluginEndpoint });
     preflight = harness.preflight;
     prepare = async (...args: unknown[]) => { await this.guard?.(); return harness.prepare(...args); };
     operation = harness.operation;
@@ -187,8 +199,8 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 function ownPlugin() {
-  return { pluginId: 'canonical-plugin', ghostId: 'hello', namespace: null, name: 'Hello', icon: null,
-    updatedAt: at, market: { available: false, unavailableReason: 'not_listed', currentRelease: null },
+  return { scope: 'public', description: null, pluginId: 'canonical-plugin', ghostId: 'hello', namespace: null, name: 'Hello', icon: null,
+    updatedAt: at, market: { pluginStatus: 'active', available: false, unavailableReason: 'not_listed', currentRelease: null },
     latestSubmission: null, actions: { canSubmit: true, canViewMarket: false } };
 }
 function ownDetail() {
@@ -372,8 +384,6 @@ describe('community submission', () => {
     expect(host.contributionTransferStatus('prepared-1').stage).toBe('complete');
   });
 
-  // Unit regressions through prepare/submit/status: removing upload recovery must
-  // preserve owner/ACL guards and prevent a lost commit from submitting twice.
   function pendingRows(): unknown[] {
     const dir = path.join(harness.root, 'plugin-contributions');
     const file = fs.existsSync(dir) && fs.readdirSync(dir).find(name => name.startsWith('pending-'));
@@ -399,8 +409,6 @@ describe('community submission', () => {
     expect(harness.commit).not.toHaveBeenCalled();
     expect(releasePreparedContribution).toHaveBeenCalledWith('prepared-1');
   });
-  // 上传器已区分“可能写入”和“尚未写入”；原成功用例没有覆盖这个错误协议。
-  // 最小输入：一次 PUT 抛出带 disposition 的错误；unit，结果仍沿同一个 operation。
   it.each(['commit_same_upload', 'retry_same_url'] as const)('handles PUT disposition %s without another upload', async disposition => {
     harness.put.mockRejectedValueOnce(Object.assign(new Error('upload response lost'), { disposition }));
     await host.prepareContribution('hello', 'manual');
@@ -447,10 +455,11 @@ describe('community submission', () => {
     await prepareAgain();
     await host.submitContribution('prepared-2');
     expect((await finished('prepared-2')).operation?.status).toBe('succeeded');
-    expect(calls).toEqual(['get', 'commit']);
+    expect(calls).toEqual(['get']);
+    expect(harness.operation.mock.calls).toEqual([['operation-1'], ['operation-1']]);
     expect(harness.prepare).toHaveBeenCalledTimes(1);
     expect(harness.put).toHaveBeenCalledTimes(1);
-    expect(harness.commit).toHaveBeenCalledTimes(2);
+    expect(harness.commit).toHaveBeenCalledTimes(1);
   });
   it.each(['revoked', 'official'] as const)('refuses another write when the pending target becomes %s', async condition => {
     harness.preflight.mockResolvedValue({ ...(await harness.preflight()), target: {
@@ -552,8 +561,6 @@ describe('submission preview ownership', () => {
     expect(harness.put).not.toHaveBeenCalled();
     expect(releasePreparedContribution).toHaveBeenCalledWith('prepared-1');
   });
-  // 原用例在 submit 返回后才关闭页面，漏掉校验 await 尚未结束时的快照释放竞态。
-  // unit 最小输入：校验挂起时关闭页面；真实临时包必须保留到同一提交完成。
   it('keeps transfer bytes when a detail cleanup runs during submission validation', async () => {
     const gate = deferred<void>();
     harness.verifyContent.mockReturnValueOnce(gate.promise);
@@ -595,8 +602,6 @@ describe('review result reading state', () => {
   function plugin(latestSubmission: SubmissionView = approved()) {
     return { pluginId: 'plugin-1', updatedAt: at, latestSubmission };
   }
-  // The real poll entry must skip full reads for equal owner/token, reread local
-  // markers, and detect equal-timestamp new events. Existing review tests lack changes.
   it('skips list/detail for an unchanged token but detects a new event count at the same timestamp', async () => {
     harness.list.mockResolvedValue({ plugins: [plugin()], nextCursor: null });
     const service = await import('../reviewUpdates');
@@ -613,10 +618,8 @@ describe('review result reading state', () => {
     await expect(service.reviewUpdates()).rejects.toThrow('changes offline');
     expect(harness.list).toHaveBeenCalledTimes(2);
   });
-  // #1541 review: public and team (organization) results are separate entry points, so a pending
-  // or failing side neither delays nor fails the other. Minimal failing input: public never settles.
   it('reads team results while the public read is pending and keeps either side independent of the other failing', async () => {
-    harness.orgOwner = 'org-owner';
+    harness.orgId = 'team';
     harness.orgChanges.mockResolvedValue({ changedAt: at, eventCount: 1 });
     harness.orgList.mockResolvedValue({ nextCursor: null, plugins: [{ id: 't1', ghostId: 'g', name: 'G', myRole: 'creator',
       status: 'active', latestRelease: { id: 'r1', version: '1', reviewStatus: 'rejected' },
@@ -634,14 +637,11 @@ describe('review result reading state', () => {
       await expect(service.organizationReviewUpdates()).rejects.toThrow('team offline');
       expect((await service.reviewUpdates()).map(item => item.pluginId)).toEqual(['plugin-1']);
     } finally {
-      harness.orgOwner = null;
+      harness.orgId = null;
     }
   });
-  // Greptile review on #12208: a first submission (pending) or becoming a maintainer is not a
-  // review result, so the team list must follow the change signal itself. Minimal failing input:
-  // eventCount moves while the only plugin is pending — no review update, but a new token.
   it('reports the team change signal even when the change is not a review result', async () => {
-    harness.orgOwner = 'org-owner';
+    harness.orgId = 'team';
     harness.orgChanges.mockResolvedValueOnce({ changedAt: at, eventCount: 10 }).mockResolvedValueOnce({ changedAt: at, eventCount: 11 });
     harness.orgList.mockResolvedValue({ nextCursor: null, plugins: [{ id: 't2', ghostId: 'g2', name: 'G2', myRole: 'creator',
       status: 'active', latestRelease: { id: 'r1', version: '1', reviewStatus: 'pending' }, latestReviewEvent: null }] });
@@ -654,7 +654,7 @@ describe('review result reading state', () => {
       expect(first.changeToken).not.toBeNull();
       expect(second.changeToken).not.toBe(first.changeToken);
     } finally {
-      harness.orgOwner = null;
+      harness.orgId = null;
     }
   });
   it('retains the token read before a full refresh so an event arriving during it is fetched next time', async () => {
@@ -736,8 +736,6 @@ describe('review result reading state', () => {
     harness.list.mockRejectedValueOnce(new Error('offline'));
     await expect(service.reviewUpdates()).rejects.toThrow('offline');
   });
-  // reviewUpdates 的真实分页入口；已有用例只覆盖向前翻页，漏掉重复游标占住 inFlight。
-  // unit 最小输入：连续两页返回同一游标；失败后下一次正常读取仍须能得到未读审核结果。
   it.each(['list', 'history'] as const)('rejects a repeated %s cursor and permits the next review refresh', async source => {
     if (source === 'list') {
       harness.list.mockResolvedValueOnce({ plugins: [], nextCursor: 'repeat' })
@@ -772,7 +770,6 @@ describe('review result reading state', () => {
     await service.markReviewRead('plugin-1', unread.key);
     expect(harness.markReviewReads).toHaveBeenCalledWith([{ pluginId: 'plugin-1', key: unread.key, decidedAt: at }]);
 
-    // Simulate a brand-new client with an empty userData directory logging into the same account.
     harness.root = path.join(testRoot, 'fresh-client');
     harness.owner = `A:${testGeneration}:2`;
     harness.changes.mockResolvedValue({ subject, queriedAt: readAt, changedAt: at, eventCount: 1, readUpdatedAt: readAt });
@@ -781,7 +778,6 @@ describe('review result reading state', () => {
     expect(freshClientUpdate.unread).toBe(false);
     expect(harness.reviewReads).toHaveBeenCalledTimes(1);
 
-    // Subsequent poll with unchanged readUpdatedAt must not re-fetch /review-reads or /plugins.
     const listCalls = harness.list.mock.calls.length;
     expect((await service.reviewUpdates())[0].unread).toBe(false);
     expect(harness.reviewReads).toHaveBeenCalledTimes(1);
@@ -798,14 +794,12 @@ describe('review result reading state', () => {
     expect((await service.reviewUpdates())[0].unread).toBe(true);
     expect(harness.list).toHaveBeenCalledTimes(1);
 
-    // Another device marks the same review read: readUpdatedAt advances while changedAt/eventCount stay put.
     harness.changes.mockResolvedValueOnce({ subject, queriedAt: readAt, changedAt: at, eventCount: 1, readUpdatedAt: readAt });
     harness.reviewReads.mockResolvedValueOnce({ subject, queriedAt: readAt, readUpdatedAt: readAt, reads: { 'plugin-1': expectedKey } });
     expect((await service.reviewUpdates())[0].unread).toBe(false);
     expect(harness.list).toHaveBeenCalledTimes(1);
     expect(harness.reviewReads).toHaveBeenCalledTimes(1);
 
-    // Pre-upgrade local read marker on a client when server still has readUpdatedAt: null gets backfilled once.
     harness.changes.mockResolvedValue({ subject, queriedAt: at, changedAt: at, eventCount: 1, readUpdatedAt: null });
     harness.markReviewReads.mockResolvedValueOnce({ subject, queriedAt: readAt, readUpdatedAt: readAt, reads: { 'plugin-1': expectedKey } });
     expect((await service.reviewUpdates())[0].unread).toBe(false);
@@ -814,7 +808,7 @@ describe('review result reading state', () => {
 
   it('syncs organization team review read markers with the org prefix stripped on the wire', async () => {
     const readAt = '2026-10-16T02:00:00.000Z';
-    harness.orgOwner = 'org-owner';
+    harness.orgId = 'team';
     harness.orgList.mockResolvedValue({
       nextCursor: null,
       plugins: [{
@@ -835,16 +829,46 @@ describe('review result reading state', () => {
       expect(harness.orgMarkReviewReads).toHaveBeenCalledWith([{ pluginId: 't1', key: 'e-t1', decidedAt: at }]);
       remote.resolve({ readUpdatedAt: readAt, reads: { t1: 'e-t1' } });
 
-      // Fresh client with empty local markers reads synced org read markers from server.
       harness.root = path.join(testRoot, 'fresh-client');
       harness.owner = `A:${testGeneration}:2`;
-      harness.orgOwner = 'org-owner-fresh-client';
       harness.orgChanges.mockResolvedValue({ changedAt: at, eventCount: 1, readUpdatedAt: readAt });
       harness.orgReviewReads.mockResolvedValue({ readUpdatedAt: readAt, reads: { t1: 'e-t1' } });
       const second = await service.organizationReviewUpdates();
       expect(second.updates).toEqual([expect.objectContaining({ pluginId: 'org:t1', key: 'e-t1', unread: false })]);
     } finally {
-      harness.orgOwner = null;
+      harness.orgId = null;
+    }
+  });
+
+  it('keeps a locally read organization review after failed sync and switching accounts away and back', async () => {
+    harness.orgId = 'team';
+    harness.orgList.mockResolvedValue({
+      nextCursor: null,
+      plugins: [{ id: 't1', latestReviewEvent: { id: 'e-t1', kind: 'approved', at } }],
+    });
+    harness.orgChanges.mockResolvedValue({ changedAt: at, eventCount: 1, readUpdatedAt: null });
+    harness.orgMarkReviewReads.mockRejectedValue(new Error('offline'));
+    try {
+      const service = await import('../reviewUpdates');
+      const [review] = (await service.organizationReviewUpdates()).updates;
+      expect(review).toMatchObject({ pluginId: 'org:t1', key: 'e-t1', unread: true });
+      await service.markReviewRead(review.pluginId, review.key);
+      expect(harness.orgMarkReviewReads).toHaveBeenCalledTimes(1);
+
+      harness.owner = `B:${testGeneration}:2`;
+      expect((await service.organizationReviewUpdates()).updates[0]?.unread).toBe(true);
+      expect(harness.orgMarkReviewReads).toHaveBeenCalledTimes(1);
+
+      harness.owner = `A:${testGeneration}:3`;
+      expect((await service.organizationReviewUpdates()).updates[0]?.unread).toBe(false);
+      expect(harness.orgMarkReviewReads).toHaveBeenCalledTimes(2);
+      expect(harness.orgMarkReviewReads).toHaveBeenLastCalledWith([{ pluginId: 't1', key: 'e-t1', decidedAt: at }]);
+
+      harness.orgId = 'other-team';
+      expect((await service.organizationReviewUpdates()).updates[0]?.unread).toBe(true);
+      expect(harness.orgMarkReviewReads).toHaveBeenCalledTimes(2);
+    } finally {
+      harness.orgId = null;
     }
   });
 
@@ -876,17 +900,11 @@ describe('review result reading state', () => {
 });
 
 
-// 测试价值：列表/详情直接读取现有身份与来源，不增加发布关联或安装写入。
-// 依据：namespace + id 是已安装插件身份；提审/上架不能改变安装来源。
-// 缺口：原用例依赖已撤除的关联记录，无法覆盖无回执和正常本地迭代。
-// 最小输入：本人 API 的一个目标和一个同 ID 安装；tier: unit。
 describe('author installation projection', () => {
-  // #11918, unit: reading an existing submission must still show its page access
-  // when the only stale field is the resource's former, untyped height hint.
   it('shows page permissions in a stored submission with a historical height hint', async () => {
     harness.detail.mockResolvedValue({
       ...ownDetail(), plugin: { ...ownPlugin(), latestSubmission: submission() },
-      latestSubmissionContent: { manifest: { schemaVersion: 3, minCindyVersion: '0.1.122-beta',
+      latestSubmissionContent: { icon: null, manifestView: {}, manifest: { schemaVersion: 3, minCindyVersion: '0.1.122-beta',
         id: 'hello', name: 'Hello', version: '1.0.0', entry: 'main.js',
         tools: [{ name: 'open', description: 'Open' }],
         mcpApps: { ui: { resources: [{ uri: 'ui://form', file: 'form.html', initialHeight: '240' }],
@@ -898,8 +916,6 @@ describe('author installation projection', () => {
       expect.objectContaining({ key: 'ui:pages', detailArgs: expect.objectContaining({ pages: 'ui://form' }) }),
     );
   });
-  // Unit: the list projection must retain description and moderation reason from
-  // one server summary, while older projections without description stay readable.
   it('preserves the server description and market reason in the list', async () => {
     harness.list.mockResolvedValue({ plugins: [{
       ...ownPlugin(), description: 'Catalog description', market: { ...ownPlugin().market, reason: '停止维护' },
@@ -910,7 +926,7 @@ describe('author installation projection', () => {
     harness.list.mockResolvedValue({ plugins: [ownPlugin()], nextCursor: null, queriedAt: at });
     const [legacy] = (await host.listMyPlugins({ query: '', filter: 'all' })).plugins;
     expect(legacy.market.reason).toBeNull();
-    expect(legacy.description).toBeUndefined();
+    expect(legacy.description).toBeNull();
   });
   async function localView() {
     harness.list.mockResolvedValue({ plugins: [ownPlugin()], nextCursor: null, queriedAt: at });
@@ -964,7 +980,6 @@ describe('author installation projection', () => {
     harness.ghosts[0].publishingSource = { kind: 'unavailable' };
     expect(await localView()).toMatchObject({ localInstallation: { state: 'unavailable' }, localInstanceId: null });
   });
-  // Local authoring + the published instance is a normal state; Main must expose exact choices.
   it('offers both approved instances without choosing one when local and market copies coexist', async () => {
     const original = harness.ghosts[0];
     const market = { ...original, publishingSource: { kind: 'public-market' as const, pluginId: 'canonical-plugin' } };
@@ -1013,5 +1028,35 @@ describe('author installation projection', () => {
       ...ownPlugin(), actions: { canSubmit: false, canViewMarket: false },
     } });
     await expect(host.prepareContribution('hello', 'manual')).rejects.toThrow('PERMISSION_DENIED');
+  });
+  it('rejects revoked callers before cancelPluginReview sends release list requests', async () => {
+    const { net } = await import('electron');
+    const fetchSpy = vi.spyOn(net, 'fetch');
+    const target = { releaseId: 'release-1', sha256: revision.sha256, revision: at };
+    try {
+      await expect(host.cancelPluginReview(
+        'canonical-plugin',
+        target,
+        async () => { throw createIpcError('PERMISSION_DENIED', 'caller revoked'); },
+      )).rejects.toThrow('caller revoked');
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      fetchSpy.mockResolvedValueOnce(Response.json({
+        subject,
+        queriedAt: at,
+        releases: [],
+        nextCursor: 'page-2',
+      }));
+      await expect(host.cancelPluginReview(
+        'canonical-plugin',
+        target,
+        async () => {
+          if (fetchSpy.mock.calls.length >= 1) throw createIpcError('PERMISSION_DENIED', 'caller revoked mid-pagination');
+        },
+      )).rejects.toThrow('caller revoked mid-pagination');
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

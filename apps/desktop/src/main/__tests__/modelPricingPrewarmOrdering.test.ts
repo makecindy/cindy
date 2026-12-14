@@ -1,10 +1,3 @@
-/**
- * Source contract for model pricing prewarm startup timing.
- *
- * Pricing may read provider secrets and caches by current localDb user scope.
- * Prewarm must wait until ensureLifecycleDbClient(userId) succeeds, otherwise
- * cold start can use a previous account key and populate the anonymous scope.
- */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 

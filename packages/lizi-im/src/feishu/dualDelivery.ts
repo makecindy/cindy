@@ -1,16 +1,6 @@
 import { createHash } from 'node:crypto';
 import { scopeSlot } from './moduleScope.js';
 
-/**
- * Feishu's native “同时发送到群聊” option can deliver one logical user send as
- * two `im.message.receive_v1` events: a topic message and a main-feed copy.
- * They have different message ids but retain the same sender/chat/create-time,
- * message type, and raw content. This coordinator elects the topic event as the
- * only Agent route and suppresses the main-feed copy so it cannot open a second
- * turn. Cindy does not copy the bot reply to the parent group: Feishu never
- * exposes the checkbox on the inbound event.
- */
-
 const PAIR_WINDOW_MS = 1_000;
 const LATE_COPY_TTL_MS = 25_000;
 const CONFIRMED_TTL_MS = 2 * 60 * 60 * 1000;
@@ -41,27 +31,10 @@ export interface DualDeliveryInput {
 export type DualDeliveryDecision =
   | {
       kind: 'dispatch';
-      /**
-       * Unpaired main-feed copies call this after `openThread` returns, and
-       * only when the copy is actually about to emit an Agent turn.
-       * `false` means a late topic already claimed the route — recall the
-       * bot-created opener and abort instead of emitting.
-       */
       commitUnpairedFlat?: () => boolean;
-      /**
-       * Peek without committing. Orphaned / unconfirmed openers that will not
-       * dispatch still need to recall when a late topic already took over.
-       */
       isUnpairedFlatTakenOver?: () => boolean;
-      /** Release an uncommitted flat route that will never emit an Agent turn. */
       abandonUnpairedFlat?: () => void;
-      /**
-       * Uncommitted elected-topic routes call this when the Agent event is
-       * actually about to emit. `false` means a previous topic delivery already
-       * committed — abort instead of starting a second turn.
-       */
       commitTopic?: () => boolean;
-      /** Release an uncommitted topic route that will never emit an Agent turn. */
       abandonTopic?: () => void;
     }
   | { kind: 'suppress-main-copy' };
@@ -75,16 +48,18 @@ const dual_SLOT = Symbol('feishu.dual');
 function createDualState() {
   return {
     pending: new Map<string, PendingLogicalSend>(),
+    topicLookups: new Map<string, Set<Promise<void>>>(),
     recentThreads: new Map<string, number>(),
     recentFlats: new Map<string, RecentFlatRecord>(),
     topicLeases: new Map<string, RecentFlatRecord>(),
     confirmed: new Map<string, number>(),
   };
 }
-/** 本实例(FeishuScope)的模块状态; 没有 scope 时落在默认实例上。 */
 const S = () => scopeSlot(dual_SLOT, createDualState);
 
-function logicalSendKey(input: DualDeliveryInput): string | null {
+type LogicalSendIdentity = Omit<DualDeliveryInput, 'messageId' | 'threadId'>;
+
+function logicalSendKey(input: LogicalSendIdentity): string | null {
   if (!input.createTime) return null;
   return createHash('sha256')
     .update(input.appId)
@@ -101,6 +76,20 @@ function logicalSendKey(input: DualDeliveryInput): string | null {
     .digest('hex');
 }
 
+export function trackDualDeliveryTopicLookup(input: LogicalSendIdentity): (() => void) | undefined {
+  const key = logicalSendKey(input);
+  if (!key) return;
+  const lookups = S().topicLookups.get(key) ?? new Set<Promise<void>>();
+  S().topicLookups.set(key, lookups);
+  const { promise, resolve } = Promise.withResolvers<void>();
+  lookups.add(promise);
+  return () => {
+    lookups.delete(promise);
+    if (!lookups.size && S().topicLookups.get(key) === lookups) S().topicLookups.delete(key);
+    resolve();
+  };
+}
+
 function pruneTtlMap(map: Map<string, number>, now: number): void {
   for (const [key, ts] of map) {
     if (now - ts <= LATE_COPY_TTL_MS && map.size <= MAX_RECENT) break;
@@ -115,10 +104,6 @@ function rememberRecent(map: Map<string, number>, key: string, now: number): voi
 }
 
 function pruneRecentFlats(now: number): void {
-  // An uncommitted flat record is a live route lease, not a cache entry. It may
-  // outlive the normal late-copy TTL while openThread UUID recovery is still
-  // deciding whether this path can emit a turn. Only explicit lifecycle
-  // transitions make it eligible for eviction.
   for (const [key, rec] of S().recentFlats) {
     if (rec.state === 'pending') continue;
     if (now - rec.ts > LATE_COPY_TTL_MS) {
@@ -207,9 +192,6 @@ function topicRouteCallbacks(
   existingLease?: RecentFlatRecord,
 ): { commitTopic: () => boolean; abandonTopic: () => void } {
   const existing = existingLease ?? S().topicLeases.get(key);
-  // A committed lease must keep suppressing later topic message ids until
-  // `confirmPair`. Replacing it with a fresh pending rec would let a second
-  // delivery call `commitTopic()` and start another Agent turn.
   const lease =
     existing?.state === 'pending' || existing?.state === 'committed'
       ? existing
@@ -272,15 +254,20 @@ function createPending(key: string): PendingLogicalSend {
   const decision = new Promise<boolean>((resolve) => {
     resolveDecision = resolve;
   });
+  const settle = () => {
+    if (S().pending.get(key) !== entry) return;
+    S().pending.delete(key);
+    settleUnpairedPending(key, entry);
+  };
   const entry: PendingLogicalSend = {
     threadMessageId: null,
     flatMessageIds: new Set(),
     decision,
     resolveDecision,
     timer: setTimeout(() => {
-      if (S().pending.get(key) !== entry) return;
-      S().pending.delete(key);
-      settleUnpairedPending(key, entry);
+      const lookups = entry.threadMessageId ? undefined : S().topicLookups.get(key);
+      if (lookups?.size) void Promise.all(lookups).then(settle);
+      else settle();
     }, PAIR_WINDOW_MS),
   };
   S().pending.set(key, entry);
@@ -298,10 +285,6 @@ function confirmPair(key: string, entry: PendingLogicalSend): void {
   if (S().pending.get(key) === entry) S().pending.delete(key);
   clearTimeout(entry.timer);
   const now = Date.now();
-  // Topic already dispatched. Keep a recent-thread tombstone so a later
-  // distinct-id main-feed copy cannot mint a second pending/Agent turn after
-  // `pending` is deleted. `confirmed` is the durable suppress key; the
-  // tombstone is consumed by the first extra flat like other late copies.
   if (entry.threadMessageId) rememberRecent(S().recentThreads, key, now);
   confirmLogicalSend(key, now);
   entry.resolveDecision(true);
@@ -318,9 +301,6 @@ export async function coordinateDualDelivery(
   pruneRecentFlats(now);
   pruneTopicLeases(now);
   pruneConfirmed(now);
-  // Once a logical send has paired, later flats are duplicates even when
-  // Feishu assigns a fresh message_id. An elected topic that never committed
-  // (inbound claim abandon / reconnect retry) must still be allowed to emit.
   if (S().confirmed.has(key)) {
     if (input.threadId) {
       const lease = S().topicLeases.get(key);
@@ -357,9 +337,6 @@ export async function coordinateDualDelivery(
     if (recentFlat.state === 'abandoned') {
       S().recentFlats.delete(key);
     } else {
-      // A live or committed flat route already owns this logical send. Feishu
-      // retries normally keep the same message id and are stopped upstream, but
-      // a second flat id must not mint a parallel route lease here.
       return { kind: 'suppress-main-copy' };
     }
   }
@@ -370,10 +347,6 @@ export async function coordinateDualDelivery(
   if (input.threadId) {
     entry.threadMessageId ??= input.messageId;
     if (entry.flatMessageIds.size > 0) confirmPair(key, entry);
-    // Topic input is always the preferred Agent route and must not wait. A flat
-    // copy that arrived first is already parked on `entry.decision`; a later
-    // flat copy is suppressed through `recentThreads`. A late topic after an
-    // unpaired flat takes over unless that flat has already committed.
     return dispatchRoute(topicRouteCallbacks(key));
   }
 
@@ -397,7 +370,6 @@ export async function coordinateDualDelivery(
     : dispatchRoute();
 }
 
-/** Test-only: pending elected-topic leases that pruneTopicLeases will not expire. */
 export function pendingTopicLeaseCountForTest(): number {
   let count = 0;
   for (const rec of S().topicLeases.values()) {
@@ -406,13 +378,13 @@ export function pendingTopicLeaseCountForTest(): number {
   return count;
 }
 
-/** Test-only reset. Production state intentionally survives transport reconnects. */
 export function resetDualDeliveryForTest(): void {
   for (const entry of S().pending.values()) {
     clearTimeout(entry.timer);
     entry.resolveDecision(false);
   }
   S().pending.clear();
+  S().topicLookups.clear();
   S().recentThreads.clear();
   S().recentFlats.clear();
   S().topicLeases.clear();

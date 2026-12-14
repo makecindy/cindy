@@ -14,7 +14,6 @@ function definition(job: Record<string, unknown>): string {
   return fingerprint(rest);
 }
 
-/** Resolve executable/interpreter only from the host, before adding source env. */
 export async function resolveSourceCli(source: ImportSource, home: string, host: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform): Promise<{ executable: string; interpreter?: string }> {
   if (source.kind !== 'hermes' && source.kind !== 'openclaw') throw new CompanionImportError('SOURCE_COMMAND_UNAVAILABLE');
@@ -24,12 +23,11 @@ export async function resolveSourceCli(source: ImportSource, home: string, host:
   const folders = [paths.join(home, '.local', 'bin'), ...(env.PATH ?? '').split(paths.delimiter),
     ...(platform === 'win32' ? [] : ['/opt/homebrew/bin', '/usr/local/bin'])];
   for (const dir of folders) {
-    // Relative/empty entries would be reinterpreted against the source cwd.
     if (!paths.isAbsolute(dir)) continue;
     for (const suffix of platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : ['']) {
       const executable = paths.join(dir, `${name}${suffix}`);
       let exists = false;
-      try { exists = (await fs.stat(executable)).isFile(); } catch { /* Continue the host executable search path. */ }
+      try { exists = (await fs.stat(executable)).isFile(); } catch { }
       if (!exists) continue;
       if (platform !== 'win32' || !/\.(cmd|bat)$/i.test(executable)) return { executable };
       const systemRoot = env.SYSTEMROOT || env.WINDIR;
@@ -41,7 +39,6 @@ export async function resolveSourceCli(source: ImportSource, home: string, host:
   throw new CompanionImportError('SOURCE_COMMAND_UNAVAILABLE');
 }
 
-/** Native commands own the source lock/gateway. Never edit a live cron JSON or SQLite file. */
 export async function changeSourceAutomationState(source: ImportSource, item: ImportItem, enabled: boolean,
   readers: SourceReaderDeps, assertOwner: () => void, resumeInterruptedPause = false, selectedEnvironment: Record<string, string> = {}): Promise<void> {
   const original = item.automation;
@@ -65,8 +62,6 @@ export async function changeSourceAutomationState(source: ImportSource, item: Im
   const args = ['cron', source.kind === 'hermes' ? enabled ? 'resume' : 'pause' : enabled ? 'enable' : 'disable', original.sourceId];
   let commandFailed = false;
   try {
-    // The shared runner terminates the entire child tree when ownership changes.
-    // The persisted pausing-source phase remains for same-owner reconciliation.
     const result = await runImportedProcess({ command: cli.interpreter ?? cli.executable,
       args: cli.interpreter ? ['/d', '/s', '/c', `""${cli.executable}" ${args.join(' ')}"`] : args,
       windowsVerbatimArguments: !!cli.interpreter,

@@ -17,11 +17,6 @@ import { createSessionShareToolCallbacks } from './sessionShareTools.js';
 
 const log = createLogger('session-share-tools');
 
-/**
- * The Settings export folder as the canonical path recorded when the owner approved it (the
- * shared callbacks verify it still resolves to itself). A set but unusable or unreadable setting
- * fails instead of opening a dialog nobody may be there to answer.
- */
 async function presetExportDestination(sessionId: string) {
   const configured = await readTaskExportDirectory();
   if (!configured) return null;
@@ -33,7 +28,6 @@ async function presetExportDestination(sessionId: string) {
   return { directory: configured.realPath, fileName: sanitizeSaveFileName(await sessionShareExportFileName(sessionId)) };
 }
 
-/** No I/O, timers or background work until a discovered tool is called. */
 export function createDesktopSessionShareCallbacks() {
   return createSessionShareToolCallbacks({
     capture: async context => {
