@@ -105,6 +105,8 @@ import { UnifiedModelRail } from './UnifiedModelRail';
 import { useUnifiedRowActions, withOptimisticConfig } from './useUnifiedRowActions';
 import { useUnifiedModelWindow } from './useUnifiedModelWindow';
 import { UnifiedModelRow } from './UnifiedModelRow';
+import { ModelRowPluginAction } from './ModelRowPluginAction';
+import { usePluginUiModelPickerRowActions } from '@/cindy-brain/PluginUiContributions';
 import {
   UnifiedQuickConfigFooter,
   type UnifiedQuickConfigLeading,
@@ -1852,6 +1854,34 @@ function UnifiedModelPanelContent({
     [priceOf, providers, t],
   );
 
+  const rowActionEntries = usePluginUiModelPickerRowActions();
+  const renderRowPluginActions = (
+    target: {
+      providerId: string;
+      modelId: string;
+      agent: 'claude-code' | 'codex' | 'pi' | 'acp';
+      providerName?: string;
+      modelName?: string;
+      agentDeviceId?: string;
+      effort?: string;
+      fast?: boolean | 'ultrafast';
+    },
+    disabled: boolean,
+    tabIndex: number | undefined,
+  ): ReactNode => {
+    if (!rowActionEntries.length || isSourceRouteProviderId(target.providerId)) return undefined;
+    return rowActionEntries.map((entry) => (
+      <ModelRowPluginAction
+        key={`${entry.instanceId}:${entry.contribution.id}`}
+        entry={entry}
+        target={target}
+        disabled={disabled}
+        narrow={narrowRows}
+        tabIndex={tabIndex}
+      />
+    ));
+  };
+
   const ownCatalog = !isSharedProvider && !remoteSources?.active;
   const aggregateSourceLabel = (providerId: string): string | undefined =>
     ownCatalog && providerId === 'xd' ? undefined : providerLabel(providerId);
@@ -1866,6 +1896,8 @@ function UnifiedModelPanelContent({
     const label = remoteSources?.labelOf(rowDeviceId, row.entry.providerId) ?? row.entry.providerId;
     const config = resolveFavoriteRowConfig({ entry: row.entry, item: favorite });
     const key = anchorKey(row.anchor);
+    const rowDisabled = sizer || interactionDisabled || actionPending || !!row.unavailable;
+    const locked = lockedRowProps(row.entry, !sizer);
     const rowElement = (
       <UnifiedModelRow
         key={key}
@@ -1873,6 +1905,25 @@ function UnifiedModelPanelContent({
         {...(compactEffortLabelOf ? { compactEffortLabelOf } : {})}
         {...navigation}
         measurementOnly={sizer}
+        rowActionCount={isSourceRouteProviderId(row.entry.providerId) ? 0 : rowActionEntries.length}
+        rowActions={
+          sizer
+            ? undefined
+            : renderRowPluginActions(
+                {
+                  providerId: row.entry.providerId,
+                  modelId: config.wireModelId ?? row.entry.modelId,
+                  agent: config.agent,
+                  providerName: label,
+                  modelName: localizedModelName(row.entry.displayName, t),
+                  agentDeviceId: rowDeviceId,
+                  ...(config.effort ? { effort: config.effort } : {}),
+                  ...(config.fast ? { fast: config.fast } : {}),
+                },
+                rowDisabled || !!locked.paymentRequired,
+                navigation?.tabIndex,
+              )
+        }
         entry={row.entry}
         anchor={row.anchor}
         config={config}
@@ -1888,8 +1939,8 @@ function UnifiedModelPanelContent({
         justFavorited={false}
         configurationEnabled={configurationEnabled}
         customizable={false}
-        interactionDisabled={sizer || interactionDisabled || actionPending || !!row.unavailable}
-        {...lockedRowProps(row.entry, !sizer)}
+        interactionDisabled={rowDisabled}
+        {...locked}
         effortLabelOf={effortLabelOf}
         providers={rowProviders}
         onReveal={noop}
@@ -2216,12 +2267,30 @@ function UnifiedModelPanelContent({
       : undefined;
     const recentRow = !!row.recent;
     const starredFavorite = row.favorite ?? matchingFavorite;
+    const rowDisabled = rowIsDisabled(row, config);
+    const locked = lockedRowProps(row.entry, true);
+    const rowAgentDeviceId = remoteActiveDeviceId ?? deviceId;
     return (
       <UnifiedModelRow
         key={key}
         narrow={narrowRows}
         {...(compactEffortLabelOf ? { compactEffortLabelOf } : {})}
         {...navigation}
+        rowActionCount={isSourceRouteProviderId(row.entry.providerId) ? 0 : rowActionEntries.length}
+        rowActions={renderRowPluginActions(
+          {
+            providerId: row.entry.providerId,
+            modelId: config.wireModelId ?? row.entry.modelId,
+            agent: config.agent,
+            providerName: providerLabel(row.entry.providerId),
+            modelName: localizedModelName(row.entry.displayName, t),
+            ...(rowAgentDeviceId ? { agentDeviceId: rowAgentDeviceId } : {}),
+            ...(config.effort ? { effort: config.effort } : {}),
+            ...(config.fast ? { fast: config.fast } : {}),
+          },
+          rowDisabled || !!locked.paymentRequired,
+          navigation?.tabIndex,
+        )}
         entry={row.entry}
         anchor={row.anchor}
         config={config}
@@ -2238,8 +2307,8 @@ function UnifiedModelPanelContent({
 
         configurationEnabled={configurationEnabled}
         customizable={!!configurationEnabled && !recentRow}
-        interactionDisabled={rowIsDisabled(row, config)}
-        {...lockedRowProps(row.entry, true)}
+        interactionDisabled={rowDisabled}
+        {...locked}
         effortLabelOf={effortLabelOf}
         providers={providers}
         onReveal={recentRow ? noop : revealFlyout}
@@ -2722,6 +2791,7 @@ function UnifiedModelPanelContent({
                     <UnifiedModelRow
                       key={anchorKey(row.anchor)}
                       measurementOnly
+                      rowActionCount={isSourceRouteProviderId(row.entry.providerId) ? 0 : rowActionEntries.length}
                       entry={row.entry}
                       anchor={row.anchor}
                       config={config}

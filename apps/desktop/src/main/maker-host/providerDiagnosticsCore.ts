@@ -680,7 +680,7 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
     const started = Date.now();
     try {
       return await runProviderConnectionTest(
-        () => input.kind === 'saved' ? resolveSavedProbeSpec(input.providerId, input.agent) : input.spec,
+        () => input.kind === 'saved' ? resolveSavedProbeSpec(input.providerId, input.agent, input.modelId) : input.spec,
         async spec => ({ ...(await probeConnection(input, spec, fetchImpl, signal)), modelId: spec.modelId }),
         () => signal?.throwIfAborted());
     } catch (error) {
