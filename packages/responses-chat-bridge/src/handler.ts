@@ -216,10 +216,12 @@ export function createResponsesChatHandler(
         return;
       }
 
+      if (res.destroyed || res.writableEnded) return;
       let providerHeaders: Record<string, string>;
       try {
         providerHeaders = await provider.buildHeaders();
       } catch (error) {
+        if (res.destroyed || res.writableEnded) return;
         log.error?.('responses-chat bridge auth unavailable', {
           model: request.model,
           error: error instanceof Error ? error.message : String(error),
@@ -228,6 +230,7 @@ export function createResponsesChatHandler(
         return;
       }
 
+      if (res.destroyed || res.writableEnded) return;
       const abort = new AbortController();
       const abortUpstream = (): void => abort.abort();
       res.once('close', abortUpstream);

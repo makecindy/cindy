@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
-import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
+import { createServer, request as httpRequest, IncomingMessage, type Server, ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
 import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -88,6 +89,29 @@ afterEach(() => {
 });
 
 describe('createResponsesHandler', () => {
+  it.each([false, true])('skips dispatch and writes after disconnect during header resolution (reject=%s)', async (reject) => {
+    const res = new ServerResponse(new IncomingMessage(new Socket()));
+    const buildHeaders = vi.fn(async () => {
+      res.destroy();
+      if (reject) throw new Error('header resolution failed');
+      return {};
+    });
+    const fetchImpl = vi.fn(async () => new Response(null, { status: 204 }));
+    const handler = createResponsesHandler({
+      providers: [providerConfig({ buildHeaders })],
+      fetchImpl,
+    });
+    await handler.handle({
+      parsedBody: { model: 'chatgpt/gpt-5.5', messages: [] },
+      ctx: { method: 'POST', url: '/v1/messages', headers: {} },
+      res,
+    });
+    expect(buildHeaders).toHaveBeenCalledOnce();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(res.headersSent).toBe(false);
+    expect(res.listenerCount('close')).toBe(0);
+  });
+
   it.each([
     { prefix: 'xai/', model: 'grok-4.7', upstreamBase: 'https://api.x.ai/v1' },
     { prefix: 'chatgpt/', model: 'gpt-5.5', upstreamBase: 'https://chatgpt.com/backend-api/codex' },
