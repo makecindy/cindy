@@ -52,7 +52,7 @@ export function isMobileVoiceAsrRateLimitOrConcurrencyError(error: unknown): boo
   if (isMobileVoiceRateLimited(error)) return true;
   if (error instanceof ApiError) return false;
   const message = error instanceof Error ? error.message : String(error ?? '');
-  return /\b429\b|too many requests|rate.?limit|concurrency|concurrent/i.test(message);
+  return /(?:\bhttp(?:\/\d(?:\.\d)?)?\s+429\b|\b(?:status|response)(?:\s+code)?[^0-9]{0,24}429\b|\bcode\s*[:=]?\s*429\b|\berror\s*[:=]?\s*429\b|too many requests|rate.?limit|concurrency|concurrent)/i.test(message);
 }
 export function mobileVoiceRateLimitMessage(error: unknown): string | undefined {
   return isMobileVoiceRateLimited(error) ? i18n.t('composer.voice.rateLimited') : undefined;

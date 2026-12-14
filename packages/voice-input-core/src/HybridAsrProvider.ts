@@ -63,6 +63,7 @@ export class HybridAsrProvider implements AsrProvider {
   private localStartPromise: Promise<void> | null = null;
   private cloudRecoverAttempted = false;
   private cloudRecovering: Promise<boolean> | null = null;
+  private cloudTranscriptObservedForRun = false;
 
   constructor(options: HybridAsrProviderOptions) {
     this.rawCloud = options.cloud;
@@ -100,12 +101,12 @@ export class HybridAsrProvider implements AsrProvider {
   }
 
   get recover(): (() => Promise<void>) | undefined {
-    if (this.cloudFailed || typeof this.cloud.recover !== 'function') return undefined;
-    return () => this.cloud.recover!();
+    if (this.fallbackActivated || typeof this.cloud.recover !== 'function') return undefined;
+    return () => this.recoverCloudLane();
   }
 
   get rotateSession(): (() => Promise<void>) | undefined {
-    if (this.cloudFailed || typeof this.cloud.rotateSession !== 'function') return undefined;
+    if (this.cloudFailed || this.fallbackActivated || typeof this.cloud.rotateSession !== 'function') return undefined;
     return () => this.cloud.rotateSession!();
   }
 
@@ -133,6 +134,7 @@ export class HybridAsrProvider implements AsrProvider {
     this.lastEmittedStable = '';
     this.cloudRecoverAttempted = false;
     this.cloudRecovering = null;
+    this.cloudTranscriptObservedForRun = false;
 
     let cloudSettled = false;
     let localSettled = false;
@@ -216,25 +218,41 @@ export class HybridAsrProvider implements AsrProvider {
 
     let cloudOutcome: 'ok' | 'timeout' | 'error' = 'error';
     if (!this.cloudFailed) {
+      let remainingCloudBudgetMs = this.cloudFlushBudgetMs;
+      let recoverFailed = false;
       if (this.cloudRecovering) {
-        await raceTimeout(this.cloudRecovering.catch(() => false), this.cloudFlushBudgetMs);
+        const startedAt = Date.now();
+        const recoverOutcome = await raceTimeout(
+          this.cloudRecovering.catch(() => false),
+          remainingCloudBudgetMs,
+        );
+        if (recoverOutcome === 'timed_out') {
+          cloudOutcome = 'timeout';
+          recoverFailed = true;
+        } else if (recoverOutcome === false) {
+          cloudOutcome = 'error';
+          recoverFailed = true;
+        } else {
+          remainingCloudBudgetMs = Math.max(0, remainingCloudBudgetMs - (Date.now() - startedAt));
+        }
       }
-      if (!this.cloudFailed && token === this.runToken && !this.stopped) {
+      if (!recoverFailed && !this.cloudFailed && token === this.runToken && !this.stopped) {
         cloudOutcome = await this.flushLaneBounded(
           this.cloudStartPromise,
           () => this.cloud.flushAudio(),
-          this.cloudFlushBudgetMs,
+          remainingCloudBudgetMs,
         );
       }
     }
 
     if (token !== this.runToken || this.stopped) return;
 
-    const cloudText = (this.cloudStable || this.cloudLatest).trim();
+    const cloudText = (this.cloudLatest || this.cloudStable).trim();
     if (!this.cloudFailed && cloudOutcome === 'ok' && cloudText) {
       this.cloudOwned = true;
       this.fallbackActivated = false;
       this.emitStatus();
+      this.observeCloudTranscriptOnce(cloudText);
       if (this.lastEmittedStable !== cloudText) {
         this.lastEmittedStable = cloudText;
         this.emit({ type: 'stable', text: cloudText, at: Date.now() });
@@ -245,7 +263,7 @@ export class HybridAsrProvider implements AsrProvider {
     await localFlush;
     if (token !== this.runToken || this.stopped) return;
 
-    const localText = (this.localStable || this.localLatest).trim();
+    const localText = (this.localLatest || this.localStable).trim();
     if (!this.localFailed && localText) {
       const reason: HybridAsrFallbackReason = this.cloudFailed
         ? (this.fallbackReason ?? 'cloud_error')
@@ -261,6 +279,7 @@ export class HybridAsrProvider implements AsrProvider {
     }
 
     if (cloudText) {
+      this.observeCloudTranscriptOnce(cloudText);
       if (this.lastEmittedStable !== cloudText) {
         this.lastEmittedStable = cloudText;
         this.emit({ type: 'stable', text: cloudText, at: Date.now() });
@@ -305,14 +324,18 @@ export class HybridAsrProvider implements AsrProvider {
         this.emitStatus();
         break;
       case 'partial':
-        this.localLatest = event.text;
+        if (event.text.trim()) {
+          this.localLatest = event.text;
+        }
         if (!this.cloudOwned || this.fallbackActivated) {
           this.emit({ type: 'partial', text: event.text, at: event.at });
         }
         break;
       case 'stable':
-        this.localStable = event.text;
-        this.localLatest = event.text;
+        if (event.text.trim()) {
+          this.localStable = event.text;
+          this.localLatest = event.text;
+        }
         if (this.fallbackActivated || this.cloudFailed) {
           this.lastEmittedStable = event.text.trim();
           this.emit({ type: 'stable', text: event.text, at: event.at });
@@ -341,31 +364,30 @@ export class HybridAsrProvider implements AsrProvider {
     switch (event.type) {
       case 'connected':
         this.cloudReady = true;
+        this.cloudFailed = false;
+        this.cloudError = null;
         this.emitStatus();
         this.emit(event);
         break;
       case 'partial':
         if (this.fallbackActivated) return;
+        if (!event.text.trim()) return;
         this.cloudLatest = event.text;
-        if (event.text.trim()) {
-          if (!this.cloudOwned) {
-            this.cloudOwned = true;
-            this.emitStatus();
-          }
-          this.onCloudTranscriptObserved?.(event.text);
+        if (!this.cloudOwned) {
+          this.cloudOwned = true;
+          this.emitStatus();
         }
         this.emit(event);
         break;
       case 'stable':
         if (this.fallbackActivated) return;
-        this.cloudStable = event.text;
-        this.cloudLatest = event.text;
         if (event.text.trim()) {
+          this.cloudStable = event.text;
+          this.cloudLatest = event.text;
           if (!this.cloudOwned) {
             this.cloudOwned = true;
             this.emitStatus();
           }
-          this.onCloudTranscriptObserved?.(event.text);
           this.lastEmittedStable = event.text.trim();
         }
         this.emit(event);
@@ -384,11 +406,15 @@ export class HybridAsrProvider implements AsrProvider {
     event: AsrEvent,
     token: number,
   ): void {
+    if (this.cloudRecovering) return;
+
     if (!this.localReady || this.localFailed) {
-      this.cloudFailed = true;
       this.cloudError = event.type === 'error'
         ? new Error(event.message)
         : new Error('Cloud speech recognition disconnected.');
+      if (typeof this.cloud.recover !== 'function') {
+        this.cloudFailed = true;
+      }
       this.emitStatus();
       this.emit(event);
       return;
@@ -404,7 +430,13 @@ export class HybridAsrProvider implements AsrProvider {
       void recoverPromise.then((recovered) => {
         if (token !== this.runToken || this.stopped) return;
         this.cloudRecovering = null;
-        if (recovered) return;
+        if (recovered) {
+          this.cloudFailed = false;
+          this.cloudError = null;
+          this.cloudReady = true;
+          this.emitStatus();
+          return;
+        }
         this.cloudFailed = true;
         this.cloudError = event.type === 'error'
           ? new Error(event.message)
@@ -419,6 +451,30 @@ export class HybridAsrProvider implements AsrProvider {
       ? new Error(event.message)
       : new Error('Cloud speech recognition disconnected.');
     this.activateLocalFallback(reason);
+  }
+
+  private async recoverCloudLane(): Promise<void> {
+    if (typeof this.cloud.recover !== 'function') return;
+    try {
+      await this.cloud.recover();
+      this.cloudFailed = false;
+      this.cloudError = null;
+      this.cloudReady = true;
+      this.emitStatus();
+    } catch (error) {
+      this.cloudFailed = true;
+      this.cloudError = toError(error);
+      this.emitStatus();
+      throw error;
+    }
+  }
+
+  private observeCloudTranscriptOnce(text: string): void {
+    if (this.cloudTranscriptObservedForRun) return;
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    this.cloudTranscriptObservedForRun = true;
+    this.onCloudTranscriptObserved?.(trimmed);
   }
 
   private activateLocalFallback(reason: HybridAsrFallbackReason): void {

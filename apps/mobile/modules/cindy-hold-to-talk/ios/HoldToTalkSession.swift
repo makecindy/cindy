@@ -304,6 +304,13 @@ final class HoldToTalkController {
   func interrupt() {
     guard !finished else { return }
     if externalMode {
+      if closing {
+        finished = true
+        externalSafetyDismiss?.cancel()
+        externalSafetyDismiss = nil
+        onExternalTimeoutDismiss?()
+        return
+      }
       finishExternal(.interrupted, immediateDismiss: true)
       return
     }
@@ -368,6 +375,7 @@ final class HoldToTalkDriver {
   private static let log = Logger(subsystem: "app.cindy.holdtotalk", category: "Driver")
   private var current: HoldToTalkController?
   private weak var owner: AnyObject?
+  private var activeExternalSessionId: String?
   private var watchers: [NSObjectProtocol] = []
 
   var active: Bool { current != nil }
@@ -403,6 +411,7 @@ final class HoldToTalkDriver {
   @discardableResult
   func beginExternal(owner: AnyObject, window: UIWindow?, tapMode: Bool, limit: TimeInterval,
                      strings: HoldToTalkStrings, palette: HoldToTalkPalette,
+                     sessionId: String? = nil,
                      onAction: @escaping @MainActor (HoldToTalkExternalAction) -> Void) -> Bool {
     guard current == nil else { return false }
     let controller = HoldToTalkController(
@@ -412,19 +421,21 @@ final class HoldToTalkDriver {
       limit: limit,
       onExternalAction: { [weak self] action in
         if action == .cancel || action == .edit || action == .interrupted {
-          self?.dismissExternal()
+          self?.dismissExternal(sessionId: sessionId)
         }
         onAction(action)
       },
       onExternalTimeoutDismiss: { [weak self] in
-        self?.dismissExternal()
+        self?.dismissExternal(sessionId: sessionId)
       }
     )
     current = controller
     self.owner = owner
+    activeExternalSessionId = sessionId
     guard HoldToTalkPresenter.shared.show(controller, over: window) else {
       current = nil
       self.owner = nil
+      activeExternalSessionId = nil
       return false
     }
     watchInterruptions()
@@ -433,7 +444,7 @@ final class HoldToTalkDriver {
   }
 
   @discardableResult
-  func beginExternalStandalone(limit: TimeInterval, strings: HoldToTalkStrings, palette: HoldToTalkPalette,
+  func beginExternalStandalone(sessionId: String, limit: TimeInterval, strings: HoldToTalkStrings, palette: HoldToTalkPalette,
                                onAction: @escaping @MainActor (HoldToTalkExternalAction) -> Void) -> Bool {
     let scene = UIApplication.shared.connectedScenes
       .compactMap { $0 as? UIWindowScene }
@@ -447,21 +458,29 @@ final class HoldToTalkDriver {
       limit: limit,
       strings: strings,
       palette: palette,
+      sessionId: sessionId,
       onAction: onAction
     )
   }
 
-  func updateExternal(settled: String, pending: String, level: Float, phase: String) {
+  func updateExternal(settled: String, pending: String, level: Float, phase: String, sessionId: String? = nil) {
+    if let sessionId, let active = activeExternalSessionId, sessionId != active {
+      return
+    }
     current?.updateExternal(settled: settled, pending: pending, level: level, phase: phase)
   }
 
-  func dismissExternal() {
+  func dismissExternal(sessionId: String? = nil) {
+    if let sessionId, let active = activeExternalSessionId, sessionId != active {
+      return
+    }
     guard let current, current.externalMode else { return }
     current.completeExternalDismiss()
     HoldToTalkPresenter.shared.dismiss()
     unwatch()
     self.current = nil
     self.owner = nil
+    activeExternalSessionId = nil
   }
 
   func move(owner: AnyObject, to point: CGPoint) {

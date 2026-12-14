@@ -546,7 +546,16 @@ private final class LegacySfSpeechSession: ActiveSpeechSession, @unchecked Senda
 
 private actor SpeechSessionCoordinator {
   private var sessions: [String: any ActiveSpeechSession] = [:]
+  private var startingSessionIds: Set<String> = []
   private var cancelledSessionIds: Set<String> = []
+
+  func registerPendingStart(sessionId: String) {
+    if let existing = sessions.removeValue(forKey: sessionId) {
+      existing.cancel()
+    }
+    cancelledSessionIds.remove(sessionId)
+    startingSessionIds.insert(sessionId)
+  }
 
   func availability(localeIdentifier: String) async -> (String, String) {
     let locale = resolveLocale(localeIdentifier)
@@ -581,10 +590,13 @@ private actor SpeechSessionCoordinator {
     sampleRate: Double,
     allowDownload: Bool
   ) async -> (Bool, String) {
-    if let existing = sessions.removeValue(forKey: sessionId) {
-      existing.cancel()
+    defer {
+      startingSessionIds.remove(sessionId)
+      cancelledSessionIds.remove(sessionId)
     }
-    cancelledSessionIds.remove(sessionId)
+    if cancelledSessionIds.remove(sessionId) != nil {
+      return (false, "none")
+    }
     let locale = resolveLocale(localeIdentifier)
     #if compiler(>=6.2)
     if #available(macOS 26.0, *) {
@@ -652,13 +664,15 @@ private actor SpeechSessionCoordinator {
   func cancel(sessionId: String) {
     if let session = sessions.removeValue(forKey: sessionId) {
       session.cancel()
-    } else {
+    } else if startingSessionIds.contains(sessionId) {
       cancelledSessionIds.insert(sessionId)
     }
   }
 
   func cancelAll() {
-    cancelledSessionIds.removeAll()
+    for sessionId in startingSessionIds {
+      cancelledSessionIds.insert(sessionId)
+    }
     let active = Array(sessions.values)
     sessions.removeAll()
     for session in active {
@@ -707,6 +721,7 @@ private func runMainLoop() async {
       let locale = payload["locale"] as? String ?? ""
       let sampleRate = (payload["sampleRate"] as? NSNumber)?.doubleValue ?? 16_000
       let allowDownload = (payload["allowDownload"] as? Bool) ?? false
+      await coordinator.registerPendingStart(sessionId: sessionId)
       Task {
         let (ok, engine) = await coordinator.start(
           sessionId: sessionId,

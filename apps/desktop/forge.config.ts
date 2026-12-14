@@ -709,6 +709,7 @@ function isMacForgePlatform(platform: ForgePlatform): boolean {
 }
 
 const MACOS_VOICE_HELPER_DEPLOYMENT_TARGET = 'macos10.15';
+const MACOS_SPEECH_HELPER_DEPLOYMENT_TARGET = 'macos12.0';
 const MACOS_AGENT_ISLAND_HELPER_DEPLOYMENT_TARGET = 'macos14.0';
 const MACOS_COMPUTER_PERMISSION_GUIDE_HELPER_DEPLOYMENT_TARGET = 'macos13.0';
 const MACOS_SESSION_DRAG_RELEASE_HELPER_DEPLOYMENT_TARGET = 'macos10.15';
@@ -1482,7 +1483,7 @@ function buildMacVoiceInputSpeechRecognitionHelper(
     src,
     dest,
     arch,
-    MACOS_VOICE_HELPER_DEPLOYMENT_TARGET,
+    MACOS_SPEECH_HELPER_DEPLOYMENT_TARGET,
     [
       '-O',
       '-framework',
@@ -1499,7 +1500,7 @@ function buildMacVoiceInputSpeechRecognitionHelper(
   fs.chmodSync(dest, 0o755);
   const sizeMb = (fs.statSync(dest).size / (1024 * 1024)).toFixed(2);
   console.log(
-    `[forge:prePackage] macOS voice input speech recognition helper (${swiftArchLabel(arch, MACOS_VOICE_HELPER_DEPLOYMENT_TARGET)}) -> ${dest} (${sizeMb} MB)`,
+    `[forge:prePackage] macOS voice input speech recognition helper (${swiftArchLabel(arch, MACOS_SPEECH_HELPER_DEPLOYMENT_TARGET)}) -> ${dest} (${sizeMb} MB)`,
   );
 }
 

@@ -1,6 +1,7 @@
 import { app } from 'electron';
 import { execFile, spawn, type ChildProcessByStdio } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 
@@ -48,7 +49,7 @@ export type MacSpeechSessionCallbacks = {
 };
 
 export type MacSpeechHelperTransport = {
-  checkAvailability(locale: string): Promise<MacOnDeviceSpeechAvailability>;
+  checkAvailability(locale: string): Promise<MacOnDeviceSpeechAvailability | null>;
   prepareAssets(locale: string): Promise<boolean>;
   startSession(
     sessionId: string,
@@ -130,8 +131,14 @@ function isDevBinaryUpToDate(sourcePath: string, binaryPath: string): boolean {
   }
 }
 
+function isSupportedMacOsVersion(): boolean {
+  if (process.platform !== 'darwin') return false;
+  const darwinMajor = Number.parseInt(os.release().split('.')[0] ?? '', 10);
+  return Number.isFinite(darwinMajor) && darwinMajor >= 21;
+}
+
 export function resolveReadyMacSpeechHelperBinary(): string | null {
-  if (process.platform !== 'darwin') return null;
+  if (!isSupportedMacOsVersion()) return null;
   if (app?.isPackaged) {
     return resolvePackagedBinaryPath();
   }
@@ -142,7 +149,7 @@ export function resolveReadyMacSpeechHelperBinary(): string | null {
 }
 
 async function ensureMacSpeechHelperBinary(): Promise<string | null> {
-  if (process.platform !== 'darwin') return null;
+  if (!isSupportedMacOsVersion()) return null;
   if (app?.isPackaged) {
     return resolvePackagedBinaryPath();
   }
@@ -212,18 +219,18 @@ class ChildProcessMacSpeechHelperClient implements MacSpeechHelperTransport {
 
   constructor(private readonly binaryProvider: () => Promise<string | null>) {}
 
-  async checkAvailability(locale: string): Promise<MacOnDeviceSpeechAvailability> {
+  async checkAvailability(locale: string): Promise<MacOnDeviceSpeechAvailability | null> {
     try {
       const response = await this.rpc(
         { cmd: 'availability', locale },
         HELPER_RPC_TIMEOUT_MS,
       );
-      if (response.status === 'ready' || response.status === 'needsDownload') {
+      if (response.status === 'ready' || response.status === 'needsDownload' || response.status === 'unsupported') {
         return response.status;
       }
-      return 'unsupported';
+      return null;
     } catch {
-      return 'unsupported';
+      return null;
     }
   }
 
@@ -352,6 +359,8 @@ class ChildProcessMacSpeechHelperClient implements MacSpeechHelperTransport {
         const child = spawn(binaryPath, [], { stdio: ['pipe', 'pipe', 'pipe'] });
         this.child = child;
         this.stdoutBuffer = '';
+
+        child.stdin.on('error', () => undefined);
 
         const readyTimer = setTimeout(() => {
           if (settled) return;
@@ -505,7 +514,12 @@ class ChildProcessMacSpeechHelperClient implements MacSpeechHelperTransport {
       timer.unref?.();
       this.pendingRpcs.set(id, { resolve, reject, timer });
       try {
-        this.writeCommand(child, { ...payload, id });
+        if (!this.writeCommand(child, { ...payload, id })) {
+          this.pendingRpcs.delete(id);
+          clearTimeout(timer);
+          this.scheduleIdleShutdown();
+          reject(new Error(`macOS speech helper stdin is not writable (${String(payload.cmd)}).`));
+        }
       } catch (error) {
         this.pendingRpcs.delete(id);
         clearTimeout(timer);
@@ -514,9 +528,14 @@ class ChildProcessMacSpeechHelperClient implements MacSpeechHelperTransport {
     });
   }
 
-  private writeCommand(child: HelperProcess, payload: Record<string, unknown>): void {
-    if (!child.stdin.writable) return;
-    child.stdin.write(`${JSON.stringify(payload)}\n`);
+  private writeCommand(child: HelperProcess, payload: Record<string, unknown>): boolean {
+    if (!child.stdin.writable || child.stdin.destroyed) return false;
+    try {
+      child.stdin.write(`${JSON.stringify(payload)}\n`);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private clearIdleTimer(): void {
@@ -540,7 +559,7 @@ class ChildProcessMacSpeechHelperClient implements MacSpeechHelperTransport {
 
 function getSharedTransport(): MacSpeechHelperTransport | null {
   if (transportOverride !== undefined) return transportOverride;
-  if (process.platform !== 'darwin') return null;
+  if (!isSupportedMacOsVersion()) return null;
   if (!sharedTransport) {
     sharedTransport = new ChildProcessMacSpeechHelperClient(ensureMacSpeechHelperBinary);
   }
@@ -563,6 +582,7 @@ export async function checkMacOnDeviceSpeechAvailability(
   const transport = getSharedTransport();
   if (!transport) return 'unsupported';
   const status = await transport.checkAvailability(normalized);
+  if (status === null) return 'unsupported';
   availabilityCache.set(normalized, status);
   return status;
 }
@@ -590,7 +610,7 @@ export function warmMacOnDeviceSpeechAssets(locale: string): void {
 }
 
 export function warmMacOnDeviceSpeechHelper(locale?: string): void {
-  if (transportOverride === undefined && process.platform !== 'darwin') return;
+  if (transportOverride === undefined && !isSupportedMacOsVersion()) return;
   void (async () => {
     if (transportOverride === undefined) {
       const binary = await ensureMacSpeechHelperBinary();

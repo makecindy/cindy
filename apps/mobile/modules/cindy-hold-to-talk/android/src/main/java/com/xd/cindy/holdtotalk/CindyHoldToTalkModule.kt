@@ -22,6 +22,7 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.OutputStream
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -29,11 +30,16 @@ import java.util.concurrent.atomic.AtomicReference
 private const val EVENT_PCM_TRANSCRIPT = "onPcmTranscript"
 private const val EVENT_PCM_ERROR = "onPcmError"
 private const val AVAILABILITY_TIMEOUT_MS = 1_500L
+private const val PREPARE_TIMEOUT_MS = 30_000L
+private const val API33_DOWNLOAD_GRACE_MS = 1_500L
 
 class CindyHoldToTalkModule : Module() {
   private val mainHandler = Handler(Looper.getMainLooper())
-  private val ioExecutor = Executors.newSingleThreadExecutor()
+  private val callbackExecutor = Executors.newCachedThreadPool()
+  private val destroyed = AtomicBoolean(false)
   private val sessions = ConcurrentHashMap<String, AndroidOnDevicePcmSession>()
+  private val startingSessions = ConcurrentHashMap.newKeySet<String>()
+  private val cancelledSessions = ConcurrentHashMap.newKeySet<String>()
 
   override fun definition() = ModuleDefinition {
     Name("CindyHoldToTalk")
@@ -46,7 +52,7 @@ class CindyHoldToTalkModule : Module() {
 
     AsyncFunction("availability") { locale: String, promise: Promise ->
       val context = appContext.reactContext
-      if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+      if (destroyed.get() || context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
         promise.resolve("unsupported")
         return@AsyncFunction
       }
@@ -57,12 +63,16 @@ class CindyHoldToTalkModule : Module() {
 
     AsyncFunction("prepareAssets") { locale: String, promise: Promise ->
       val context = appContext.reactContext
-      if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+      if (destroyed.get() || context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
         promise.resolve(false)
         return@AsyncFunction
       }
       val requested = normalizeLocaleTag(locale)
       checkAvailabilityApi33(context, requested) { status, matchedLocale ->
+        if (destroyed.get()) {
+          promise.resolve(false)
+          return@checkAvailabilityApi33
+        }
         if (status == "ready") {
           promise.resolve(true)
           return@checkAvailabilityApi33
@@ -79,13 +89,22 @@ class CindyHoldToTalkModule : Module() {
 
     AsyncFunction("startPcmTranscription") { sessionId: String, locale: String, sampleRate: Double, allowDownload: Boolean, promise: Promise ->
       val context = appContext.reactContext
-      if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+      if (destroyed.get() || context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
         promise.resolve(false)
         return@AsyncFunction
       }
+      sessions.remove(sessionId)?.cancel(mainHandler)
+      cancelledSessions.remove(sessionId)
+      startingSessions.add(sessionId)
       val normalizedLocale = normalizeLocaleTag(locale)
       checkAvailabilityApi33(context, normalizedLocale) { status, matchedLocale ->
+        if (destroyed.get() || cancelledSessions.remove(sessionId)) {
+          startingSessions.remove(sessionId)
+          promise.resolve(false)
+          return@checkAvailabilityApi33
+        }
         if (status == "unsupported" || (status == "needsDownload" && !allowDownload)) {
+          startingSessions.remove(sessionId)
           promise.resolve(false)
           return@checkAvailabilityApi33
         }
@@ -101,49 +120,45 @@ class CindyHoldToTalkModule : Module() {
     }
 
     Function("appendPcm16") { sessionId: String, base64Pcm16: String ->
+      if (destroyed.get() || base64Pcm16.isEmpty()) return@Function
       val session = sessions[sessionId] ?: return@Function
-      if (base64Pcm16.isEmpty()) return@Function
       val bytes = runCatching { Base64.decode(base64Pcm16, Base64.DEFAULT) }.getOrNull() ?: return@Function
       if (bytes.isEmpty()) return@Function
-      ioExecutor.execute {
-        session.writePcm(bytes)
-      }
+      session.enqueuePcm(bytes)
     }
 
     AsyncFunction("finishPcmTranscription") { sessionId: String, timeoutMs: Double, promise: Promise ->
       val session = sessions.remove(sessionId)
       if (session == null) {
+        if (startingSessions.contains(sessionId)) {
+          cancelledSessions.add(sessionId)
+        }
         promise.resolve("")
         return@AsyncFunction
       }
       val clampedMs = timeoutMs.takeIf { it.isFinite() }?.toLong()?.coerceIn(150L, 5_000L) ?: 1_200L
-      session.finish(clampedMs, ioExecutor, mainHandler) { finalText ->
-        runCatching {
-          sendEvent(
-            EVENT_PCM_TRANSCRIPT,
-            mapOf(
-              "sessionId" to sessionId,
-              "settled" to finalText,
-              "pending" to "",
-              "text" to finalText,
-              "isFinal" to true,
-            ),
-          )
-        }
+      session.finish(clampedMs, mainHandler) { finalText ->
         promise.resolve(finalText)
       }
     }
 
     Function("cancelPcmTranscription") { sessionId: String ->
-      val session = sessions.remove(sessionId) ?: return@Function
-      session.cancel(ioExecutor, mainHandler)
+      val session = sessions.remove(sessionId)
+      if (session != null) {
+        session.cancel(mainHandler)
+      } else if (startingSessions.contains(sessionId)) {
+        cancelledSessions.add(sessionId)
+      }
     }
 
     OnDestroy {
+      destroyed.set(true)
+      cancelledSessions.addAll(startingSessions)
+      startingSessions.clear()
       val active = sessions.values.toList()
       sessions.clear()
-      active.forEach { it.cancel(ioExecutor, mainHandler) }
-      ioExecutor.shutdownNow()
+      active.forEach { it.cancel(mainHandler) }
+      callbackExecutor.shutdownNow()
     }
   }
 
@@ -176,13 +191,17 @@ class CindyHoldToTalkModule : Module() {
     }
     mainHandler.postDelayed({ resolve("unsupported", null) }, AVAILABILITY_TIMEOUT_MS)
     mainHandler.post {
+      if (destroyed.get()) {
+        resolve("unsupported", null)
+        return@post
+      }
       runCatching {
         val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
         recognizerRef.set(recognizer)
         val intent = buildRecognitionIntent(localeTag)
         recognizer.checkRecognitionSupport(
           intent,
-          ioExecutor,
+          callbackExecutor,
           object : RecognitionSupportCallback {
             override fun onSupportResult(recognitionSupport: RecognitionSupport) {
               val installed = recognitionSupport.installedOnDeviceLanguages
@@ -225,15 +244,25 @@ class CindyHoldToTalkModule : Module() {
   ) {
     val settled = AtomicBoolean(false)
     val recognizerRef = AtomicReference<SpeechRecognizer?>(null)
-    val resolve: (Boolean) -> Unit = { ok ->
+    val resolve: (Boolean, Long) -> Unit = { ok, destroyDelayMs ->
       if (settled.compareAndSet(false, true)) {
-        mainHandler.post {
+        val destroyAction = Runnable {
           runCatching { recognizerRef.getAndSet(null)?.destroy() }
+        }
+        if (destroyDelayMs > 0L) {
+          mainHandler.postDelayed(destroyAction, destroyDelayMs)
+        } else {
+          mainHandler.post(destroyAction)
         }
         callback(ok)
       }
     }
+    mainHandler.postDelayed({ resolve(false, 0L) }, PREPARE_TIMEOUT_MS)
     mainHandler.post {
+      if (destroyed.get()) {
+        resolve(false, 0L)
+        return@post
+      }
       runCatching {
         val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
         recognizerRef.set(recognizer)
@@ -241,26 +270,26 @@ class CindyHoldToTalkModule : Module() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
           recognizer.triggerModelDownload(
             intent,
-            ioExecutor,
+            callbackExecutor,
             object : ModelDownloadListener {
               override fun onProgress(completedPercent: Int) {}
               override fun onSuccess() {
-                resolve(true)
+                resolve(true, 0L)
               }
               override fun onScheduled() {
-                resolve(false)
+                resolve(false, 0L)
               }
               override fun onError(error: Int) {
-                resolve(false)
+                resolve(false, 0L)
               }
             },
           )
         } else {
           recognizer.triggerModelDownload(intent)
-          resolve(false)
+          resolve(false, API33_DOWNLOAD_GRACE_MS)
         }
       }.onFailure {
-        resolve(false)
+        resolve(false, 0L)
       }
     }
   }
@@ -273,8 +302,12 @@ class CindyHoldToTalkModule : Module() {
     sampleRate: Int,
     callback: (Boolean) -> Unit,
   ) {
-    sessions.remove(sessionId)?.cancel(ioExecutor, mainHandler)
     mainHandler.post {
+      if (destroyed.get() || cancelledSessions.remove(sessionId)) {
+        startingSessions.remove(sessionId)
+        callback(false)
+        return@post
+      }
       var readFd: ParcelFileDescriptor? = null
       var writeFd: ParcelFileDescriptor? = null
       var recognizer: SpeechRecognizer? = null
@@ -286,11 +319,10 @@ class CindyHoldToTalkModule : Module() {
         val createdRecognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
         recognizer = createdRecognizer
         val session = AndroidOnDevicePcmSession(
-          sessionId = sessionId,
           recognizer = createdRecognizer,
-          readFd = pipe[0],
           writeStream = ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]),
           onTranscript = { text, isFinal ->
+            if (destroyed.get()) return@AndroidOnDevicePcmSession
             runCatching {
               sendEvent(
                 EVENT_PCM_TRANSCRIPT,
@@ -305,6 +337,7 @@ class CindyHoldToTalkModule : Module() {
             }
           },
           onError = { reason ->
+            if (destroyed.get()) return@AndroidOnDevicePcmSession
             runCatching {
               sendEvent(
                 EVENT_PCM_ERROR,
@@ -326,15 +359,25 @@ class CindyHoldToTalkModule : Module() {
         }
         createdRecognizer.setRecognitionListener(session.listener)
         createdRecognizer.startListening(intent)
+        runCatching { readFd?.close() }
+        readFd = null
+        startingSessions.remove(sessionId)
+        if (destroyed.get() || cancelledSessions.remove(sessionId)) {
+          sessions.remove(sessionId)?.cancel(mainHandler)
+          callback(false)
+          return@post
+        }
         callback(true)
       }.onFailure {
+        startingSessions.remove(sessionId)
+        cancelledSessions.remove(sessionId)
         if (registered) {
-          sessions.remove(sessionId)?.cancel(ioExecutor, mainHandler)
+          sessions.remove(sessionId)?.cancel(mainHandler)
         } else {
           runCatching { writeFd?.close() }
-          runCatching { readFd?.close() }
           runCatching { recognizer?.destroy() }
         }
+        runCatching { readFd?.close() }
         callback(false)
       }
     }
@@ -382,14 +425,16 @@ class CindyHoldToTalkModule : Module() {
 }
 
 private class AndroidOnDevicePcmSession(
-  private val sessionId: String,
   private val recognizer: SpeechRecognizer,
-  private val readFd: ParcelFileDescriptor,
   private val writeStream: OutputStream,
   private val onTranscript: (String, Boolean) -> Unit,
   private val onError: (String) -> Unit,
 ) {
+  private val writerExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+    Thread(runnable, "cindy-android-pcm-writer").apply { isDaemon = true }
+  }
   private val closed = AtomicBoolean(false)
+  private val finished = AtomicBoolean(false)
   private val writeClosed = AtomicBoolean(false)
   private val latestText = AtomicReference("")
   private val finishCallback = AtomicReference<((String) -> Unit)?>(null)
@@ -402,13 +447,15 @@ private class AndroidOnDevicePcmSession(
     override fun onEndOfSpeech() {}
 
     override fun onPartialResults(partialResults: Bundle?) {
-      if (closed.get()) return
+      if (closed.get() || finished.get()) return
       val text = extractBestTranscript(partialResults) ?: return
       latestText.set(text)
       onTranscript(text, false)
     }
 
     override fun onResults(results: Bundle?) {
+      finished.set(true)
+      closeWriteEnd()
       val text = extractBestTranscript(results) ?: latestText.get()
       latestText.set(text)
       val callback = finishCallback.getAndSet(null)
@@ -420,6 +467,8 @@ private class AndroidOnDevicePcmSession(
     }
 
     override fun onError(error: Int) {
+      finished.set(true)
+      closeWriteEnd()
       val callback = finishCallback.getAndSet(null)
       if (callback != null) {
         callback(latestText.get())
@@ -439,8 +488,17 @@ private class AndroidOnDevicePcmSession(
     override fun onEvent(eventType: Int, params: Bundle?) {}
   }
 
-  fun writePcm(bytes: ByteArray) {
-    if (writeClosed.get() || closed.get()) return
+  fun enqueuePcm(bytes: ByteArray) {
+    if (writeClosed.get() || closed.get() || finished.get()) return
+    runCatching {
+      writerExecutor.execute {
+        writePcm(bytes)
+      }
+    }
+  }
+
+  private fun writePcm(bytes: ByteArray) {
+    if (writeClosed.get() || closed.get() || finished.get()) return
     runCatching {
       writeStream.write(bytes)
     }.onFailure {
@@ -450,11 +508,16 @@ private class AndroidOnDevicePcmSession(
 
   fun finish(
     timeoutMs: Long,
-    ioExecutor: java.util.concurrent.Executor,
     mainHandler: Handler,
     onDone: (String) -> Unit,
   ) {
-    if (closed.get()) {
+    if (closed.get() || finished.get()) {
+      closed.set(true)
+      closeWriteEnd()
+      writerExecutor.shutdownNow()
+      mainHandler.post {
+        runCatching { recognizer.destroy() }
+      }
       onDone(latestText.get())
       return
     }
@@ -462,8 +525,10 @@ private class AndroidOnDevicePcmSession(
     val settle: (String) -> Unit = { text ->
       if (completed.compareAndSet(false, true)) {
         closed.set(true)
+        finished.set(true)
         finishCallback.set(null)
-        closePipes(ioExecutor)
+        closeWriteEnd()
+        writerExecutor.shutdownNow()
         mainHandler.post {
           runCatching { recognizer.destroy() }
         }
@@ -471,9 +536,11 @@ private class AndroidOnDevicePcmSession(
       }
     }
     finishCallback.set(settle)
-    ioExecutor.execute {
-      closeWriteEnd()
+    if (finished.get()) {
+      settle(latestText.get())
+      return
     }
+    closeWriteEnd()
     mainHandler.post {
       runCatching { recognizer.stopListening() }
     }
@@ -482,10 +549,12 @@ private class AndroidOnDevicePcmSession(
     }, timeoutMs)
   }
 
-  fun cancel(ioExecutor: java.util.concurrent.Executor, mainHandler: Handler) {
+  fun cancel(mainHandler: Handler) {
     if (!closed.compareAndSet(false, true)) return
+    finished.set(true)
     finishCallback.getAndSet(null)?.invoke("")
-    closePipes(ioExecutor)
+    closeWriteEnd()
+    writerExecutor.shutdownNow()
     mainHandler.post {
       runCatching { recognizer.cancel() }
       runCatching { recognizer.destroy() }
@@ -494,15 +563,7 @@ private class AndroidOnDevicePcmSession(
 
   private fun closeWriteEnd() {
     if (writeClosed.compareAndSet(false, true)) {
-      runCatching { writeStream.flush() }
       runCatching { writeStream.close() }
-    }
-  }
-
-  private fun closePipes(ioExecutor: java.util.concurrent.Executor) {
-    ioExecutor.execute {
-      closeWriteEnd()
-      runCatching { readFd.close() }
     }
   }
 

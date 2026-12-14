@@ -63,8 +63,8 @@ type NativeHoldToTalkBridge = {
     strings: Record<string, string>,
     palette: Record<string, number | boolean>,
   ): Promise<boolean>;
-  updateExternalOverlay?(settled: string, pending: string, level: number, phase: string): void;
-  dismissExternalOverlay?(): void;
+  updateExternalOverlay?(settled: string, pending: string, level: number, phase: string, sessionId?: string): void;
+  dismissExternalOverlay?(sessionId?: string): void;
   addListener?(
     eventName: 'onOverlayAction',
     listener: (event: NativeOverlayActionEvent) => void,
@@ -166,6 +166,7 @@ export function useComposerHoldToTalk({
   const activeDriverRef = useRef<HoldToTalkHybridDriver | null>(null);
   const activeRunKindRef = useRef<'hold' | 'nativeTap' | 'fallbackTap' | null>(null);
   const externalRunSeqRef = useRef(0);
+  const finishingSeqRef = useRef(-1);
   const activeTapSubscriptionRef = useRef<EventSubscription | null>(null);
   const activeFallbackOverlayIdRef = useRef<string | null>(null);
 
@@ -302,6 +303,8 @@ export function useComposerHoldToTalk({
       void driver.pauseForLimit?.().catch(() => undefined);
       return;
     }
+    if (finishingSeqRef.current === seq) return;
+    finishingSeqRef.current = seq;
     void driver.finish(kind).then((outcome) => {
       if (externalRunSeqRef.current !== seq) return;
       onCleanup();
@@ -419,6 +422,7 @@ export function useComposerHoldToTalk({
           input.pending,
           Number.isFinite(input.level) ? Math.max(0, Math.min(1, input.level)) : 0,
           input.phase,
+          overlaySessionId,
         );
       };
 
@@ -437,7 +441,7 @@ export function useComposerHoldToTalk({
         }
         clearTapOverlaySubscription();
         if (presented) {
-          nativeModule.dismissExternalOverlay?.();
+          nativeModule.dismissExternalOverlay?.(overlaySessionId);
         }
       };
 
@@ -478,7 +482,7 @@ export function useComposerHoldToTalk({
         paletteRef.current,
       ).then((didPresent) => {
         if (closed || externalRunSeqRef.current !== seq) {
-          if (didPresent) nativeModule.dismissExternalOverlay?.();
+          if (didPresent) nativeModule.dismissExternalOverlay?.(overlaySessionId);
           return;
         }
         if (!didPresent) {
@@ -593,7 +597,7 @@ export function useComposerHoldToTalk({
   const element = NativeTarget && usable ? (
     <NativeTarget
       enabled={enabled}
-      externalEngine={useExternalHybrid}
+      {...(useExternalHybrid ? { externalEngine: true } : {})}
       limitSeconds={useExternalHybrid ? (hybridDriver?.limitSeconds ?? HYBRID_HOLD_LIMIT_SECONDS) : undefined}
       locale={locale}
       onExternalAction={useExternalHybrid ? handleExternalAction : undefined}

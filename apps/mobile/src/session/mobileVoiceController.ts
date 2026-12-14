@@ -154,12 +154,19 @@ export function createMobileVoiceControllerSession(
     recognitionHints,
   });
   const onDeviceAsr = options.onDeviceAsr ?? null;
+  let startedSuccessfully = false;
+  let managedRefinerWarmed = false;
   const hybridAsr = onDeviceAsr
     ? new HybridAsrProvider({
       cloud: cloudAsr,
       local: onDeviceAsr,
       cloudFlushBudgetMs: options.cloudFlushBudgetMs,
-      onStatusChanged: options.onHybridStatusChanged,
+      onStatusChanged: (status) => {
+        options.onHybridStatusChanged?.(status);
+        if (status.cloudReady && !status.cloudFailed) {
+          maybeWarmManagedRefinerPromptCache();
+        }
+      },
       onCloudTranscriptObserved: options.onCloudTranscriptObserved,
     })
     : null;
@@ -169,10 +176,18 @@ export function createMobileVoiceControllerSession(
       refinementContext: options.refinementContext,
       localVoiceInputHistory: options.localVoiceInputHistory,
       refinerTargetProvider: options.refinerTargetProvider,
+      shouldAbortRefinement: () => Boolean(hybridAsr?.getStatus().cloudFailed),
     })
     : options.refiner ?? undefined;
-  const warmManagedRefinerPromptCache = (): void => {
+  const maybeWarmManagedRefinerPromptCache = (): void => {
+    if (managedRefinerWarmed || !startedSuccessfully) return;
+    if (currentRunPhase() !== 'running') return;
+    if (hybridAsr) {
+      const status = hybridAsr.getStatus();
+      if (!status.cloudReady || status.cloudFailed) return;
+    }
     if (!options.warmRefiner || !(refiner instanceof DictationRefiner)) return;
+    managedRefinerWarmed = true;
     try {
       const request = refiner.buildWarmupRequest();
       const promptCacheKey = makeMobileRefinerPromptCacheKey({
@@ -696,9 +711,8 @@ export function createMobileVoiceControllerSession(
           options.credential,
         );
       }
-      if (!hybridAsr || !hybridAsr.getStatus().cloudFailed) {
-        warmManagedRefinerPromptCache();
-      }
+      startedSuccessfully = true;
+      maybeWarmManagedRefinerPromptCache();
       notifyReadyForStartCue();
     },
     async stop(stopOptions?: MobileVoiceStopOptions) {
@@ -917,6 +931,7 @@ function createMobileRefiner(
       url: string;
       authorization: string;
     }>;
+    shouldAbortRefinement?: () => boolean;
   },
 ): DictationRefiner | undefined {
   if (credential.settings?.refinementEnabled === false) return undefined;
@@ -926,8 +941,12 @@ function createMobileRefiner(
   }
   return new DictationRefiner({
     client: new MobileLiteLlmTextModelClient({
-      requestTargetProvider: (requestOptions) =>
-        refinerTargetProvider(CINDY_MANAGED_REFINER_PROVIDER, requestOptions),
+      requestTargetProvider: (requestOptions) => {
+        if (options.shouldAbortRefinement?.()) {
+          return Promise.reject(new Error('Cloud voice service unavailable'));
+        }
+        return refinerTargetProvider(CINDY_MANAGED_REFINER_PROVIDER, requestOptions);
+      },
     }),
     model: CINDY_MANAGED_REFINER_PROVIDER,
     promptCacheScope: mobileRefinerPromptCacheScope(credential),

@@ -8625,6 +8625,7 @@ function NewSessionComposerInput({
       sending: creating,
     }),
     tapEnabled: !creating && !creationPending && !voiceIsBusy && !voiceStartPending,
+    inputFocused: firstMessageInputFocused,
     onHoldStart: handleHoldToTalkStart,
     onAction: handleHoldToTalkAction,
     onShortPress: composerPillOpen.onCollapsedPress ?? (() => firstMessageInputRef.current?.focus()),

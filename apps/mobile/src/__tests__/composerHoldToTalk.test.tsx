@@ -372,7 +372,7 @@ it('opens the native iOS tap overlay from the mic button and handles limitReache
   expect(presentExternalTapOverlay).toHaveBeenCalledTimes(1);
   const sessionId = (presentExternalTapOverlay.mock.calls[0] as unknown[] | undefined)?.[0] as string;
   expect(sessionId).toBeTruthy();
-  expect(updateExternalOverlay).toHaveBeenCalledWith('点麦语音', '转写中', 0.4, 'listening');
+  expect(updateExternalOverlay).toHaveBeenCalledWith('点麦语音', '转写中', 0.4, 'listening', sessionId);
 
   await act(async () => {
     bridge.overlayActionListeners.forEach((listener) => listener({ sessionId, kind: 'limitReached' }));
@@ -616,7 +616,8 @@ it('buffers early updates until native tap overlay is presented and dismisses on
   await act(async () => {
     resolvePresent(true);
   });
-  expect(updateExternalOverlay).toHaveBeenCalledWith('', '', 0.35, 'listening');
+  const sessionId = (presentExternalTapOverlay.mock.calls[0] as unknown[] | undefined)?.[0] as string;
+  expect(updateExternalOverlay).toHaveBeenCalledWith('', '', 0.35, 'listening', sessionId);
 
   await act(async () => {
     resolveStart({ kind: 'failed', reason: 'rateLimited' });

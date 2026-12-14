@@ -15,7 +15,10 @@ import { i18n } from '@/i18n';
 import type { StoredMobileVoiceCredential } from '@/session/mobileVoiceCredentialStore';
 import { createMobileAsrProvider } from '@/session/mobileRealtimeAsrProvider';
 import { createMobileVoiceControllerSession } from '@/session/mobileVoiceController';
-import { isMobileVoiceRateLimited } from '@/session/mobileVoiceInput';
+import {
+  isMobileVoiceAsrRateLimitOrConcurrencyError,
+  isMobileVoiceRateLimited,
+} from '@/session/mobileVoiceInput';
 
 const rateLimited = () => new ApiError('RATE_LIMITED', 429, 'Too many requests');
 const RATE_LIMITED_TEXT = '语音请求过于频繁，请稍后重试。';
@@ -113,6 +116,8 @@ describe('mobile voice account rate limit', () => {
     expect(isMobileVoiceRateLimited(new ApiError('RATE_LIMITED', 503, 'x'))).toBe(false);
     expect(isMobileVoiceRateLimited(new ApiError('UPSTREAM_ERROR', 429, 'x'))).toBe(false);
     expect(isMobileVoiceRateLimited(new Error('RATE_LIMITED 429'))).toBe(false);
+    expect(isMobileVoiceAsrRateLimitOrConcurrencyError(new Error('Received bad response code from server: 429.'))).toBe(true);
+    expect(isMobileVoiceAsrRateLimitOrConcurrencyError(new Error('Request failed trace-429-xyz'))).toBe(false);
   });
 
   it('stops switching managed ASR candidates on an account rate limit', async () => {

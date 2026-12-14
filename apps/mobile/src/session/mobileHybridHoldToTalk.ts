@@ -494,6 +494,7 @@ export function createMobileHybridHoldToTalkDriver(
               cloudFlushBudgetMs: HOLD_EDIT_CLOUD_FLUSH_BUDGET_MS,
             };
         const finalDraft = await session.stop(stopOptions);
+        if (runSeq !== seq) return { kind: 'cancelled' };
         const text = (finalDraft || `${latestSettled}${latestPending}`).trim();
         resetRunState();
         if (!text) return kind === 'interrupted' ? { kind: 'cancelled' } : { kind: 'empty' };
@@ -503,6 +504,7 @@ export function createMobileHybridHoldToTalkDriver(
             ? { kind: 'edit', text }
             : { kind: 'interrupted', text };
       } catch {
+        if (runSeq !== seq) return { kind: 'cancelled' };
         const salvaged = (session.currentDraft() || `${latestSettled}${latestPending}`).trim();
         resetRunState();
         if (salvaged) {
@@ -516,7 +518,7 @@ export function createMobileHybridHoldToTalkDriver(
           ? { kind: 'cancelled' }
           : { kind: 'failed', reason: 'recognition' };
       } finally {
-        if (finishPendingKind === kind) finishPendingKind = null;
+        if (runSeq === seq && finishPendingKind === kind) finishPendingKind = null;
       }
     },
 

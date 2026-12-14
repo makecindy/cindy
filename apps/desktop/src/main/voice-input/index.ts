@@ -2650,7 +2650,7 @@ export function registerVoiceInputIpc(): void {
           createSherpaProvider: createDesktopHybridSherpaProvider,
         })
       : null;
-    const asrChain: VoiceInputProviderKind[] = offlineMode === 'off' || localHybridAsr?.kind === 'local-sherpa-onnx'
+    const asrChain: VoiceInputProviderKind[] = offlineMode === 'off' || localHybridAsr !== null
       ? startableAsrChain
       : [...startableAsrChain, LOCAL_ASR_PROVIDER_KIND];
     if (asrChain.length === 0) {

@@ -3708,6 +3708,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       },
     });
   }, [deviceId]);
+  const holdToTalkHybridDriverRef = useRef(holdToTalkHybridDriver);
+  holdToTalkHybridDriverRef.current = holdToTalkHybridDriver;
   useEffect(() => () => {
     holdToTalkHybridDriver?.cancel();
   }, [holdToTalkHybridDriver]);
@@ -6188,6 +6190,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       voiceCaretPlacementSeqRef.current += 1;
       setVoiceCaretPlacementPending(false);
       if (controller) void controller.cancel().catch(() => undefined);
+      holdToTalkHybridDriverRef.current?.cancel();
+      holdToTalkDraftSnapshotRef.current = null;
       discardPendingPrewarm();
     };
   }, [sessionId]);
@@ -15732,6 +15736,7 @@ function SessionComposerInput({
       sending,
     }),
     tapEnabled: canUseComposer && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending && !sending,
+    inputFocused: composerFocused,
     onHoldStart: onHoldToTalkStart,
     onAction: onHoldToTalkAction,
     onHoldActiveChange: onHoldToTalkActiveChange,

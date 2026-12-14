@@ -62,17 +62,9 @@ public final class CindyHoldToTalkModule: Module {
         }
       }
     }
-    AsyncFunction("finishPcmTranscription") { [weak self] (sessionId: String, timeoutMs: Double) async -> String in
+    AsyncFunction("finishPcmTranscription") { (sessionId: String, timeoutMs: Double) async -> String in
       guard #available(iOS 26.0, *) else { return "" }
-      let finalText = await HoldToTalkPcmSessionManager.shared.finish(sessionId: sessionId, timeoutMs: timeoutMs)
-      self?.sendEvent("onPcmTranscript", [
-        "sessionId": sessionId,
-        "settled": finalText,
-        "pending": "",
-        "text": finalText,
-        "isFinal": true,
-      ])
-      return finalText
+      return await HoldToTalkPcmSessionManager.shared.finish(sessionId: sessionId, timeoutMs: timeoutMs)
     }
     Function("cancelPcmTranscription") { (sessionId: String) in
       guard #available(iOS 26.0, *) else { return }
@@ -87,6 +79,7 @@ public final class CindyHoldToTalkModule: Module {
       return await MainActor.run {
         let limit = limitSeconds > 0 ? limitSeconds : HoldToTalkLimit.configured
         let started = HoldToTalkDriver.shared.beginExternalStandalone(
+          sessionId: sessionId,
           limit: limit,
           strings: strings,
           palette: palette
@@ -102,19 +95,25 @@ public final class CindyHoldToTalkModule: Module {
         return started
       }
     }
-    Function("updateExternalOverlay") { (settled: String, pending: String, level: Double, phase: String) in
+    Function("updateExternalOverlay") { (settled: String, pending: String, level: Double, phase: String, sessionId: String?) in
       guard #available(iOS 18.0, *) else { return }
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
-          HoldToTalkDriver.shared.updateExternal(settled: settled, pending: pending, level: Float(level), phase: phase)
+          HoldToTalkDriver.shared.updateExternal(
+            settled: settled,
+            pending: pending,
+            level: Float(level),
+            phase: phase,
+            sessionId: sessionId
+          )
         }
       }
     }
-    Function("dismissExternalOverlay") {
+    Function("dismissExternalOverlay") { (sessionId: String?) in
       guard #available(iOS 18.0, *) else { return }
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
-          HoldToTalkDriver.shared.dismissExternal()
+          HoldToTalkDriver.shared.dismissExternal(sessionId: sessionId)
         }
       }
     }

@@ -43,6 +43,7 @@ export interface HoldToTalkHybridDriver {
 export interface ComposerHoldToTalkOptions {
   enabled: boolean;
   tapEnabled?: boolean;
+  inputFocused?: boolean;
   onAction(action: Exclude<HoldToTalkAction, { type: 'notice' } | { type: 'none' }>): void;
   onHoldStart?(input?: { tapMode: boolean }): void;
   onHoldActiveChange?(active: boolean): void;
@@ -76,6 +77,7 @@ function voiceCallActive(): boolean {
 export function useComposerHoldToTalk({
   enabled,
   tapEnabled = true,
+  inputFocused = false,
   onAction,
   onHoldStart,
   onHoldActiveChange,
@@ -98,8 +100,9 @@ export function useComposerHoldToTalk({
   const hybridDriverRef = useRef(hybridDriver);
   hybridDriverRef.current = hybridDriver;
   const activeDriverRef = useRef<HoldToTalkHybridDriver | null>(null);
-  const enabledRef = useRef(enabled);
-  enabledRef.current = enabled;
+  const holdGestureEnabled = enabled && !inputFocused;
+  const enabledRef = useRef(holdGestureEnabled);
+  enabledRef.current = holdGestureEnabled;
 
   const activeSessionIdRef = useRef<string | null>(null);
   const runSeqRef = useRef(0);
@@ -350,7 +353,7 @@ export function useComposerHoldToTalk({
 
   useEffect(() => cancelActiveRun, [cancelActiveRun]);
 
-  const element = canUseOverlay && enabled ? (
+  const element = canUseOverlay && holdGestureEnabled ? (
     <View
       {...panResponder.panHandlers}
       collapsable={false}

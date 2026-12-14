@@ -113,7 +113,7 @@ describe('HybridAsrProvider', () => {
 
     cloud.emit({ type: 'partial', text: '帮我查一下 GitHub', at: 30 });
     expect(hybrid.getStatus().activeSource).toBe('cloud');
-    expect(observedCloud).toEqual(['帮我查一下 GitHub']);
+    expect(observedCloud).toEqual([]);
 
     local.emit({ type: 'partial', text: '帮我查一下几哈皮啊', at: 35 });
     expect(events.map((event) => `${event.type}:${'text' in event ? event.text : ''}`)).toEqual([
@@ -125,6 +125,7 @@ describe('HybridAsrProvider', () => {
 
     await hybrid.flushAudio();
     expect(events.at(-1)).toEqual({ type: 'stable', text: '帮我查一下 GitHub PR', at: 50 });
+    expect(observedCloud).toEqual(['帮我查一下 GitHub PR']);
     expect(hybrid.getStatus().activeSource).toBe('cloud');
     await hybrid.stop();
   });
@@ -297,5 +298,81 @@ describe('HybridAsrProvider', () => {
 
     await vi.advanceTimersByTimeAsync(550);
     expect(states.at(-1)).toBe('done');
+  });
+
+  it('keeps in-flight cloud recovery alive when error is immediately followed by disconnected', async () => {
+    const recoverGate = deferred<void>();
+    const cloud = new FakeAsrProvider();
+    cloud.recover = vi.fn(() => recoverGate.promise);
+    const local = new FakeAsrProvider();
+
+    const hybrid = new HybridAsrProvider({ cloud, local });
+    await hybrid.start();
+    cloud.emit({ type: 'error', message: 'ws reset', at: 10 });
+    cloud.emit({ type: 'disconnected', at: 11 });
+    expect(hybrid.getStatus().cloudFailed).toBe(false);
+
+    recoverGate.resolve();
+    await flushAsync();
+    expect(cloud.recover).toHaveBeenCalledOnce();
+    expect(hybrid.getStatus().cloudFailed).toBe(false);
+    await hybrid.stop();
+  });
+
+  it('preserves cloud recovery through VoiceInputController when local lane failed to start', async () => {
+    const cloud = new FakeAsrProvider();
+    cloud.recover = vi.fn(async () => {
+      cloud.emit({ type: 'connected', at: 30 });
+    });
+    const brokenLocal = new FakeAsrProvider();
+    brokenLocal.startImpl = async () => {
+      throw new Error('local unavailable');
+    };
+
+    const hybrid = new HybridAsrProvider({ cloud, local: brokenLocal });
+    const onError = vi.fn();
+    const controller = new VoiceInputController({
+      asr: hybrid,
+      logger: new VoiceTimelineLogger(() => undefined),
+      callbacks: {
+        onDraftChanged: () => {},
+        onSubmitted: (text, segment) => ({
+          id: segment.id,
+          segmentIds: [segment.id],
+          startOffset: 0,
+          endOffset: text.length,
+          userTouched: false,
+        }),
+        onError,
+      },
+    });
+
+    await controller.start();
+    cloud.emit({ type: 'disconnected', at: 20 });
+    await flushAsync();
+    expect(cloud.recover).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled();
+    expect(hybrid.getStatus().cloudFailed).toBe(false);
+    await controller.cancel();
+  });
+
+  it('preserves trailing multi-sentence partial text on flush and ignores empty cloud partials', async () => {
+    const cloud = new FakeAsrProvider();
+    const local = new FakeAsrProvider();
+    const events: AsrEvent[] = [];
+    const hybrid = new HybridAsrProvider({ cloud, local });
+    hybrid.onEvent((event) => events.push(event));
+
+    await hybrid.start();
+    local.emit({ type: 'partial', text: '本地预览', at: 10 });
+    cloud.emit({ type: 'partial', text: '   ', at: 12 });
+    expect(hybrid.getStatus().activeSource).toBe('local');
+    expect(events.at(-1)).toEqual({ type: 'partial', text: '本地预览', at: 10 });
+
+    cloud.emit({ type: 'stable', text: '第一句。', at: 20 });
+    cloud.emit({ type: 'partial', text: '第一句。第二句', at: 30 });
+    await hybrid.flushAudio();
+    expect(events.at(-1)).toMatchObject({ type: 'stable', text: '第一句。第二句' });
+    await hybrid.stop();
   });
 });

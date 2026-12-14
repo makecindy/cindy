@@ -162,6 +162,7 @@ class MobileOnDeviceAsrProvider implements AsrProvider {
   private sessionId: string | null = null;
   private active = false;
   private stopped = false;
+  private lastEmittedStable = '';
 
   constructor(
     mod: NativeHoldToTalkModule,
@@ -186,6 +187,7 @@ class MobileOnDeviceAsrProvider implements AsrProvider {
   async start(): Promise<void> {
     this.stopped = false;
     this.active = false;
+    this.lastEmittedStable = '';
     this.cleanupSubscriptions();
     const id = `pcm-${++nextPcmSessionId}-${Date.now()}`;
     this.sessionId = id;
@@ -197,6 +199,11 @@ class MobileOnDeviceAsrProvider implements AsrProvider {
           if (!this.active || this.stopped || event.sessionId !== this.sessionId) return;
           const text = typeof event.text === 'string' ? event.text : '';
           if (!text.trim() && !event.isFinal) return;
+          if (event.isFinal) {
+            const trimmed = text.trim();
+            if (!trimmed || trimmed === this.lastEmittedStable) return;
+            this.lastEmittedStable = trimmed;
+          }
           this.emit({
             type: event.isFinal ? 'stable' : 'partial',
             text,
@@ -217,12 +224,21 @@ class MobileOnDeviceAsrProvider implements AsrProvider {
       );
     }
 
-    const started = await this.mod.startPcmTranscription?.(
-      id,
-      this.locale,
-      this.sampleRate,
-      this.allowDownload,
-    );
+    let started: boolean | undefined;
+    try {
+      started = await this.mod.startPcmTranscription?.(
+        id,
+        this.locale,
+        this.sampleRate,
+        this.allowDownload,
+      );
+    } catch (error) {
+      this.cleanupSubscriptions();
+      if (this.sessionId === id) {
+        this.sessionId = null;
+      }
+      throw error;
+    }
     if (this.stopped || this.sessionId !== id) {
       this.mod.cancelPcmTranscription?.(id);
       this.cleanupSubscriptions();
@@ -248,7 +264,9 @@ class MobileOnDeviceAsrProvider implements AsrProvider {
     const id = this.sessionId;
     const finalText = await this.mod.finishPcmTranscription?.(id, this.finishTimeoutMs) ?? '';
     if (this.stopped || this.sessionId !== id) return;
-    if (finalText.trim()) {
+    const trimmed = finalText.trim();
+    if (trimmed && trimmed !== this.lastEmittedStable) {
+      this.lastEmittedStable = trimmed;
       this.emit({ type: 'stable', text: finalText, at: Date.now() });
     }
     this.active = false;
