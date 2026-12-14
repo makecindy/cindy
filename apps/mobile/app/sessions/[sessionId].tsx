@@ -687,6 +687,7 @@ import { usePendingOutboxActions, usePendingSendActions } from '@/session/usePen
 import {
   acquireQueueEditLock,
   commitQueueEdit,
+  releaseQueueEditLock,
   releaseQueueEditLockAfter,
   type QueueEditLockOwner,
 } from '@/session/queueEditLifecycle';
@@ -1092,6 +1093,8 @@ interface MessageEditingState {
 
 interface QueueEditingState {
   clientId: string;
+  cancelling?: boolean;
+  queuedFileIds: string[];
   stashedDraft: string;
   stashedDocument: ComposerDocument;
   stashedAttachments: RemoteSerializedAttachment[];
@@ -1746,6 +1749,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     for (const attachment of editing?.stashedAttachments ?? []) {
       attachmentsById.set(attachment.id, attachment);
     }
+    for (const id of editing?.queuedFileIds ?? []) attachmentsById.delete(id);
     releaseUploadedSources([...attachmentsById.keys()]);
     attachmentsRef.current = [];
     setAttachments([]);
@@ -3630,6 +3634,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const editing = queueEditingRef.current;
     if (editing) {
       queueEditingRef.current = null;
+      setQueueEditing(null);
       const currentLockOwner = queueEditLockOwnerRef.current;
       const idleLockOwner = currentLockOwner?.clientId === editing.clientId
         ? currentLockOwner
@@ -3660,7 +3665,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       attachmentsRef.current = [];
       setAttachments([]);
     }
-  }, [sessionId]);
+  }, [activeComposerDraftScopeKey, sessionId]);
 
   useEffect(() => {
     if (canUseRemoteSessionControls) return;
@@ -6907,7 +6912,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     let messageAccepted = false;
     const cancellationPending = () => getCurrentMobileOutboxRecords().some(record => record.deviceId === deviceId
       && record.item.sessionId === sessionId && record.cancelRequested && hasUncreatedHostSession(record));
-    if (cancellationPending()) return;
+    if (cancellationPending() || (!independent && queueEditingRef.current?.cancelling)) return;
     if (messageEditSubmittingRef.current && !options.messageEditResend) return;
     if (!composerDraftHydrated) return;
     if (
@@ -7492,7 +7497,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           .find((entry) => entry.clientId === editingQueueItem.clientId);
         if (!original) {
           setError(t('session.screen.queueMessageGone'));
-          cancelQueueEdit();
+          exitQueueEdit(false);
           return;
         }
         let updated: QueuedRemoteMessage;
@@ -8475,18 +8480,33 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }));
   }, [maker, queueAvailabilityReason, queueBusy, runQueueAction, sessionId]);
 
+  const isQueueEditScopeCurrent = useCallback(() => isMobileAuthOwnerCurrent(outboxOwner)
+    && outboxSessionAliveRef.current === sessionId && appliedRouteDraftRef.current === activeComposerDraftScopeKey
+    && (deviceIdRef.current === deviceId || remoteSessionStore.resolveCanonicalDeviceId(deviceId) === deviceIdRef.current),
+  [activeComposerDraftScopeKey, deviceId, outboxOwner, sessionId]);
+
   const setQueueEditLock = useCallback((clientId: string, locked: boolean) => {
     const projectionEpochAtRequestStart =
       remoteSessionStore.captureInputProjectionAuthorityEpoch(sessionId);
+    if (!isMobileAuthOwnerCurrent(outboxOwner)) return Promise.reject(new Error('Queue edit superseded'));
+    const editing = queueEditingRef.current;
+    const cancelling = !locked && editing?.clientId === clientId && editing.cancelling;
     return maker.input.setEditLock(sessionId, clientId, locked)
-      .then((projection) => applyProjectionIfCurrent(projection, projectionEpochAtRequestStart))
+      .then((projection) => {
+        if (!isQueueEditScopeCurrent() || (cancelling && queueEditingRef.current !== editing)) return;
+        if (cancelling && (projection?.sessionId !== sessionId || !Array.isArray(projection.pendingQueue)
+          || !Array.isArray(projection.queueEditLocks) || projection.accepted === false)) {
+          throw new Error('Unconfirmed queue edit release');
+        }
+        applyProjectionIfCurrent(projection, projectionEpochAtRequestStart);
+      })
       .catch((err) => {
-        if (queueEditingRef.current?.clientId === clientId) {
+        if (locked && isQueueEditScopeCurrent() && editing?.clientId === clientId && queueEditingRef.current === editing) {
           setError(formatRemoteError(err));
         }
         throw err;
       });
-  }, [applyProjectionIfCurrent, maker, sessionId]);
+  }, [applyProjectionIfCurrent, isQueueEditScopeCurrent, maker, outboxOwner, sessionId, setError]);
 
   const removeQueueItem = useCallback((clientId: string) => {
     const before = remoteSessionStore.getInputProjection(sessionId);
@@ -8532,6 +8552,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         .find((item) => item.clientId === editing.clientId)?.files ?? [])
         .map((item) => item.id),
     );
+    for (const id of editing.queuedFileIds) entryFileIds.add(id);
     const discardedIds = new Set<string>();
     for (const attachment of attachmentsAtExit) {
       if (stashedIds.has(attachment.id) || entryFileIds.has(attachment.id)) continue;
@@ -8797,7 +8818,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }
 
   const beginQueueEdit = useCallback((item: QueuedRemoteMessage) => {
-      if (queueAvailabilityReason || queueBusy) return;
+    if (queueAvailabilityReason || queueBusy || queueEditingRef.current?.cancelling) return;
     if (messageEditingRef.current) return;
     if (queueEditSaveInFlightRef.current) {
       setError(t('session.screen.savingPreviousQueueEdit'));
@@ -8814,21 +8835,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       discardQueueEditTransientAttachments(previous);
     }
     const textState = createQueueEditTextState(item);
-    const next: QueueEditingState = previous
-      ? {
-          clientId: item.clientId,
-          stashedDraft: previous.stashedDraft,
-          stashedDocument: previous.stashedDocument,
-          stashedAttachments: previous.stashedAttachments,
-          textState,
-        }
-      : {
-          clientId: item.clientId,
-          stashedDraft: draftRef.current,
-          stashedDocument: composerDocumentRef.current,
-          stashedAttachments: [...attachmentsRef.current],
-          textState,
-        };
+    const next: QueueEditingState = {
+      clientId: item.clientId,
+      queuedFileIds: (item.files ?? []).map((file) => file.id),
+      stashedDraft: previous?.stashedDraft ?? draftRef.current,
+      stashedDocument: previous?.stashedDocument ?? composerDocumentRef.current,
+      stashedAttachments: previous?.stashedAttachments ?? [...attachmentsRef.current],
+      textState,
+    };
     queueEditingRef.current = next;
     voiceDictationMarks.clear(voiceDictationScope());
     setQueueEditing(next);
@@ -8921,16 +8935,41 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setAttachments([...editing.stashedAttachments]);
   }, [applyComposerDocument, discardQueueEditTransientAttachments, voiceDictationMarks, voiceDictationScope]);
 
-  const cancelQueueEdit = useCallback(() => exitQueueEdit(false), [exitQueueEdit]);
+  const cancelQueueEdit = useCallback(async (editing: QueueEditingState) => {
+    if (queueEditingRef.current !== editing || editing.cancelling
+      || sendInFlightRef.current || queueEditSaveInFlightRef.current) return;
+    const lockOwner = queueEditLockOwnerRef.current;
+    if (!lockOwner || lockOwner.clientId !== editing.clientId) return;
+    if (!isQueueEditScopeCurrent()) return;
+    const pending = { ...editing, cancelling: true };
+    const stillCurrent = () => isQueueEditScopeCurrent() && queueEditingRef.current === pending
+      && queueEditLockOwnerRef.current === lockOwner;
+    queueEditingRef.current = pending;
+    setQueueEditing(pending);
+    if (operationErrorRef.current) setError(null);
+    try {
+      await releaseQueueEditLock(lockOwner);
+    } catch {
+      if (stillCurrent()) {
+        queueEditingRef.current = editing;
+        setQueueEditing(editing);
+        setError(t('session.screen.sessionNotSyncedRetry'));
+      }
+      return;
+    }
+    if (!stillCurrent()) return;
+    queueEditLockOwnerRef.current = null;
+    exitQueueEdit(false);
+  }, [exitQueueEdit, isQueueEditScopeCurrent, setError, t]);
   const finishQueueEditSave = useCallback(() => exitQueueEdit(true), [exitQueueEdit]);
 
   useEffect(() => {
     const editing = queueEditing;
-    if (!editing) return;
+    if (!editing || queueEditingRef.current !== editing) return;
     if (!inputProjection.pendingQueue.some((item) => item.clientId === editing.clientId)) {
-      cancelQueueEdit();
+      exitQueueEdit(false);
     }
-  }, [cancelQueueEdit, inputProjection.pendingQueue, queueEditing]);
+  }, [exitQueueEdit, inputProjection.pendingQueue, queueEditing]);
 
   const readCurrentRecoveryClientId = useCallback((): string | null => {
     const rec = inputProjection.recovery as { kind?: unknown; clientId?: unknown; item?: { clientId?: unknown } } | null | undefined;
@@ -14396,9 +14435,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   <RouteActionButton
                     accessibilityLabel={t('session.screen.discardQueueEdit')}
                     accessibilityHint={sending ? t('session.screen.savingHint') : undefined}
-                    disabled={sending}
+                    disabled={sending || queueEditing.cancelling}
                     hitSlop={COMPOSER_CONTROL_HIT_SLOP}
-                    onPress={() => cancelQueueEdit()}
+                    onPress={() => { void cancelQueueEdit(queueEditing); }}
                     style={styles.queueEditBarClose}
                     testID="session.queueEditCancel"
                   >
@@ -14493,7 +14532,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 setComposerVoiceHoldArmed={setComposerVoiceHoldArmed}
                 modelSheetOpen={modelSheetOpen}
                 permissionSheetOpen={permissionSheetOpen}
-                sending={sending || messageEditSubmitting}
+                sending={sending || messageEditSubmitting || !!queueEditing?.cancelling}
+                queueEditCancelling={!!queueEditing?.cancelling}
                 queueBusy={queueBusy}
                 nativeShellLayout={nativeShellLayout}
                 composerTouchLayout={composerTouchLayout}
@@ -15413,6 +15453,7 @@ interface SessionComposerInputProps {
   modelSheetOpen: boolean;
   permissionSheetOpen: boolean;
   sending: boolean;
+  queueEditCancelling: boolean;
   queueBusy: boolean;
   nativeShellLayout: ReturnType<typeof buildSessionNativeShellLayout>;
   composerTouchLayout: ReturnType<typeof buildComposerTouchLayout>;
@@ -15443,7 +15484,7 @@ function SessionComposerInput({
   dictationBlockedByVoiceCall = false,
   promptRecommendation,
   onDismissPromptRecommendation,
-  source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
+  source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueEditCancelling, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
   composerSendUnavailableReason, attachmentCount, pendingUploadCount,
   onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkAction, onHoldToTalkActiveChange,
 }: SessionComposerInputProps) {
@@ -15880,7 +15921,7 @@ function SessionComposerInput({
                         cardActive={composerCardActive}
                         caretHidden={voiceIsListening}
                         compact={compactComposer && !composerCardActive}
-                        editable={!composerLayout.input.disabled}
+                        editable={!queueEditCancelling && !composerLayout.input.disabled}
                         floatingVoiceButton={voiceUiAvailable ? controls.voiceButton : undefined}
                         cursorColor={colors.inputCaret}
                         inputFrameAnimatedStyle={composerResize.frameStyle}
@@ -15894,7 +15935,7 @@ function SessionComposerInput({
                             accessibilityHint={composerLayout.input.disabledReason ?? undefined}
                             accessibilityLabel={t('session.screen.composerPlaceholder')}
                             document={composerDocument}
-                            editable={!composerLayout.input.disabled}
+                            editable={!queueEditCancelling && !composerLayout.input.disabled}
                             height={composerInputVisibleHeight}
                             animatedHeight={composerResize.contentHeight}
                             hidden={!!collapsedDraftPreview || (voiceIsListening && !nativeComposerAvailable)}
