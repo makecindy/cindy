@@ -161,6 +161,7 @@ export function NewGoalDialog({ sessionId, open, onOpenChange, onCreate, initial
                 ref={textareaRef}
                 value={voice.displayText}
                 readOnly={voice.isBusy}
+                disabled={busy}
                 placeholder={t('goal.newGoalDialog.placeholder')}
                 onChange={(event) => setObjective(event.target.value)}
                 onKeyDown={(event) => {
@@ -169,7 +170,7 @@ export function NewGoalDialog({ sessionId, open, onOpenChange, onCreate, initial
                     void save();
                   }
                 }}
-                className="min-h-[96px] w-full resize-none bg-transparent px-2.5 pt-2.5 pb-1 text-13 leading-5 outline-none placeholder:text-[var(--text-placeholder)]"
+                className="min-h-[96px] w-full resize-none bg-transparent px-2.5 pt-2.5 pb-1 text-13 leading-5 outline-none placeholder:text-[var(--text-placeholder)] disabled:opacity-60"
                 style={{ color: 'var(--settings-input-text)' }}
               />
               <div className="flex items-center justify-end px-2 pb-2 pt-1">
@@ -178,7 +179,7 @@ export function NewGoalDialog({ sessionId, open, onOpenChange, onCreate, initial
             </div>
             <FieldVoiceInputNotice {...voice.noticeProps} />
           </div>
-          <GoalAdvancedLimits value={limits} onChange={setLimits} />
+          <GoalAdvancedLimits value={limits} onChange={setLimits} disabled={busy} />
           {creationProgress}
           {creationRecovery}
           {error && !(error.pickerAuthorization && creationRecovery) && (
