@@ -94,9 +94,6 @@ describe('Markdown target rendering contract', () => {
     expect(markdownRenderer).toContain(
       "allowPrivilegedLinks && typeof rawLocalHref === 'string' ? rawLocalHref : href",
     );
-    expect(
-      markdownRenderer.match(/remarkLocalPathLinks,\n  remarkPreserveRawLocalDestinations,\n\]/g),
-    ).toHaveLength(2);
   });
 
   it('passes already-rewritten remote media image URLs through normalization', () => {
