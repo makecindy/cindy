@@ -411,7 +411,7 @@ export function ErrorBanner({
       || isPluginEngineProviderIdShape(explicitErrorSourceProviderId)
     ))
     || isClaudeSubscriptionProvider(explicitErrorSourceProvider)
-    || (explicitErrorSourceProvider !== undefined && !explicitErrorSourceProvider.agents.includes('codex'));
+    || explicitErrorSourceProvider?.agents?.includes('codex') === false;
   const isCodexUsageLimitError =
     agentKind === 'codex'
     && !isNonCodexUsageLimitSource
