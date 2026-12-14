@@ -68,6 +68,39 @@ it('uses known dialogue workspace metadata and keeps full paths for project and 
   expect(result.existingMembers.map(member => member.permissionMode)).toEqual(['auto', undefined, undefined, undefined, 'bypassPermissions']);
 });
 
+it.each([null, 'lead-device'])('labels members sharing a dialogue Lead directory on device %s', (leadDeviceId) => {
+  const leadPath = '/data/dialogues/2026-12-14/lead-session';
+  const ownPath = '/data/dialogues/2026-12-14/worker-session';
+  const sessions = [
+    { id: 'lead', workspaceKind: 'dialogue', workingDir: leadPath },
+    { id: 'following', workspaceKind: 'dialogue', workingDir: leadPath },
+    { id: 'own', workspaceKind: 'dialogue', workingDir: ownPath },
+  ];
+  findById.mockImplementation((id: string) => leadDeviceId ? null : sessions.find(session => session.id === id) ?? null);
+  getVisibleMergedRemoteSessions.mockReturnValue([
+    { id: 'lead', deviceLinkDeviceId: 'another-device', workspaceKind: 'project', workingDir: leadPath },
+    ...sessions.map(session => ({ ...session, deviceLinkDeviceId: leadDeviceId })),
+    { id: 'elsewhere', deviceLinkDeviceId: 'another-device', workspaceKind: 'dialogue',
+      workingDir: leadPath, orcaRemoteLead: { leadSessionId: 'lead' } },
+  ]);
+  const workers: WorkerInfo[] = ['following', 'uncached', 'own', 'elsewhere'].map(id => ({
+    workerId: id, leadSessionId: 'lead', sessionId: id, role: 'worker', agent: 'pi', model: 'provider/model',
+    effort: null, label: null, status: 'idle', focused: false, idleSince: null, workingDir: leadPath,
+    ...(id === 'elsewhere' ? {
+      executionDevice: { deviceId: 'another-device', remoteSessionId: id, deviceName: null, reachable: true, workingDir: leadPath },
+    } : {}),
+  }));
+
+  const { existingMembers } = snapshotWorkerTeamAppend('team', workers, leadDeviceId, t);
+
+  expect(existingMembers.map(({ projectLabel, projectPath }) => [projectLabel, projectPath])).toEqual([
+    ['orca.teamView.followLeadProject', leadPath],
+    ['orca.teamView.followLeadProject', leadPath],
+    ['orca.teamView.taskDirectory', ownPath],
+    ['orca.teamView.taskDirectory', leadPath],
+  ]);
+});
+
 it.each([
   ['cached', '/projects/cached-project'],
   ['uncached', '/projects/roster-project'],
