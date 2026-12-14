@@ -34,7 +34,13 @@ it('reduces the drag ceiling on queued bursts and requires four healthy samples 
   expect(monitor.ceiling()).toBe(8_000_000);
   await sample(5, 12);
   expect(monitor.ceiling()).toBe(6_000_000);
+  for (let i = 0; i < 4; i++) await sample(3.5, 18);
+  expect(monitor.ceiling()).toBe(6_000_000);
+  for (const retries of [18, 12, 22, 15]) await sample(0, retries);
+  expect(monitor.ceiling()).toBe(8_000_000);
+  await sample(19.14, 22);
+  expect(monitor.ceiling()).toBe(6_000_000);
   monitor.reset();
   expect(monitor.ceiling()).toBe(8_000_000);
-  expect(tune).toHaveBeenCalledTimes(3);
+  expect(tune).toHaveBeenCalledTimes(5);
 });

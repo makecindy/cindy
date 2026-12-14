@@ -39,7 +39,8 @@ export function dragFeedback(limit: number, changed: () => void) {
           const queueMs = (delay * 1000) / packets;
           const retries = (row.retransmittedPacketsSent ?? 0) - (prior.retransmittedPacketsSent ?? 0);
           const congested = queueMs >= 10 || (queueMs >= 4 && retries >= packets * 0.1);
-          healthy = queueMs < 3 && retries < packets * 0.1 ? healthy + 1 : 0;
+          const drained = queueMs < 1 || (queueMs < 3 && retries < packets * 0.1);
+          healthy = drained ? healthy + 1 : 0;
           if (congested && !reduced) {
             reduced = true;
             changed();
