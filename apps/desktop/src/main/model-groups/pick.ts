@@ -83,6 +83,10 @@ export interface ModelGroupPick {
   innerWeightStep?: RouteWeightStep;
 }
 
+export function modelGroupChannelSourceKey(candidate: ModelGroupCandidate): string {
+  return JSON.stringify([candidate.via?.key ?? null, modelGroupSourceKey(candidate)]);
+}
+
 export function modelGroupHeadroom(
   windows: readonly ModelGroupTraceQuota[] | null,
   now: number,
@@ -320,6 +324,7 @@ export function pickModelGroupCandidate(
     lastPickedKey?: string | null;
     lastPickedRowKey?: string | null;
     lastPickedSources?: ReadonlyMap<string, string>;
+    lastPickedChannels?: ReadonlyMap<string, string>;
     preservesContext?: (candidate: ModelGroupRoute['candidates'][number]) => boolean;
     needsImage?: boolean;
     context?: ModelGroupResolveRequest['context'];
@@ -391,7 +396,7 @@ export function pickModelGroupCandidate(
   const channels = new Map<string, (typeof rows)[number][]>();
   for (const row of rows) {
     if (!route.parent && !row.candidate.via) continue;
-    const key = JSON.stringify([row.group, modelGroupSourceKey(row.candidate)]);
+    const key = modelGroupChannelSourceKey(row.candidate);
     channels.set(key, [...(channels.get(key) ?? []), row]);
   }
   for (const members of channels.values()) {
@@ -410,10 +415,12 @@ export function pickModelGroupCandidate(
     const picked = pickModelGroupCandidate(channelRoute, members.map(({ index }) => facts[index]), {
       ...options,
       lastPickedRowKey: undefined,
-      ...(sourceFirst ? { lastPickedKey: undefined } : {}),
+      lastPickedKey: sourceFirst ? undefined : options.lastPickedChannels
+        ? options.lastPickedChannels.get(modelGroupChannelSourceKey(members[0].candidate))
+        : options.lastPickedKey,
     });
     const fallback = members.findIndex((row) => !row.candidate.off);
-    const kept = picked.index ?? (fallback >= 0 ? fallback : 0);
+    const kept = picked.index ?? picked.creditsExcludedIndices?.[0] ?? (fallback >= 0 ? fallback : 0);
     for (const [index, row] of members.entries()) if (index !== kept) benched.add(row.index);
   }
   const channelBenched = new Set(benched);
@@ -432,7 +439,8 @@ export function pickModelGroupCandidate(
     if (available.length === 0) continue;
     const strategy = members[0].candidate.via!.strategy;
     const previous = members.find((row) => row.key === options.lastPickedKey);
-    const previousSource = options.lastPickedSources?.get(group) ?? (previous ? modelGroupSourceKey(previous.candidate) : undefined);
+    const previousSource = options.lastPickedSources ? options.lastPickedSources.get(group)
+      : previous ? modelGroupSourceKey(previous.candidate) : undefined;
     const inPool = strategy === 'expiring' ? available : preferRecoveryPeers(available, options.recoveryPriority);
     let winner = inPool[0];
     let reason: ModelGroupTraceWhy = strategy;

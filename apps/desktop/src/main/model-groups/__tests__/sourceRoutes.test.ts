@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 
 import {
+  expandMergedSources,
   modelGroupAutoSwitchFor,
   modelGroupCandidateKey,
   modelGroupsConfigForRemote,
@@ -99,6 +100,78 @@ describe('provider routes', () => {
       picks.push(result.route.model);
     }
     expect(picks).toEqual(['first/gpt', 'second/gpt', 'first/gpt', 'second/gpt', 'first/gpt', 'second/gpt']);
+  });
+
+  it.each([
+    [false, false], [false, true], [true, false], [true, true],
+  ] as const)('remembers each provider channel across committed picks (stateful: %s, nested: %s)', async (stateful, nested) => {
+    const providers = [...['a', 'b'].map(id => view(id, id, 'codex', ['first/gpt', 'second/gpt'])),
+      view('api', 'API', 'codex', ['gpt'])];
+    const config = effective({
+      sourceRoutes: [{ id: 'channels', name: 'Channels', strategy: 'expiring', sources: [{ providerId: 'a' }, { providerId: 'b' }] }],
+      routes: nested ? [{ id: 'outer', name: 'Outer', strategy: 'rotate', candidates: [
+        { agentKind: 'codex', providerId: 'sroute:channels', model: 'gpt', merged: { id: 'channels', model: 'gpt' } },
+        { agentKind: 'codex', providerId: 'api', model: 'gpt' },
+      ] }] : [],
+    }, providers);
+    const selection = { type: 'route', id: nested ? 'outer' : childrenOf(config, 'channels')[0].id } as const;
+    const resolver = createModelGroupResolver({ config: () => config, views: async () => providers, agents: () => AGENTS,
+      harnessInstalled: async () => true, quotaWindows: async () => new Map(), scope: () => 'test', now: () => 0 });
+    const expanded = expandMergedSources(config.routes.find(route => route.id === selection.id)!, config);
+    const next = async () => {
+      if (stateful) {
+        const { pick, decisionId } = await resolver.pickWithRouteState({
+          selection, groupName: expanded.name, route: expanded, via: [], needsImage: false,
+          facts: expanded.candidates.map(candidate => ({ available: true, windows: null, modelName: candidate.model, sourceName: candidate.providerId })),
+        });
+        if (pick.index === null) throw new Error('expected a channel');
+        const candidate = expanded.candidates[pick.index];
+        return { decisionId, key: `${candidate.providerId}:${candidate.model}` };
+      }
+      await resolver.resolve({ selection, dryRun: true });
+      const result = await resolver.resolve({ selection });
+      if (result.outcome !== 'routed') throw new Error('expected a channel');
+      return { decisionId: result.decisionId, key: `${result.route.providerId}:${result.route.model}` };
+    };
+    const cycle = ['a:first/gpt', 'b:first/gpt', 'a:second/gpt', 'b:second/gpt'];
+    const expected = [...cycle, ...cycle].flatMap(key => nested ? [key, 'api:gpt'] : [key]);
+    const picks: string[] = [];
+    for (let i = 0; i < expected.length; i += 1) {
+      const preview = await next();
+      const result = await next();
+      expect(result.key).toBe(preview.key);
+      expect(resolver.commit(result.decisionId!)).toBe(true);
+      picks.push(result.key);
+    }
+    expect(picks).toEqual(expected);
+  });
+
+  it('isolates adopted channel cursors across nested rows, accounts and computers', async () => {
+    const route: ModelGroupRoute = { id: 'isolated', name: 'Isolated', strategy: 'rotate', candidates:
+      ['one', 'two'].flatMap(key => [
+        { accountId: 'one' }, { accountId: 'two' }, { agentDeviceId: 'mini' },
+      ].flatMap(location => ['first/gpt', 'second/gpt'].map(model => ({
+        agentKind: 'codex' as const, providerId: 'relay', model, ...location,
+        via: { key, name: key, strategy: 'expiring' as const },
+      })))),
+    };
+    const resolver = createModelGroupResolver({ config: () => ({ routes: [route] }), views: async () => [], agents: () => AGENTS,
+      harnessInstalled: async () => true, quotaWindows: async () => new Map(), scope: () => 'test', now: () => 0 });
+    const cycle = ['one:one:first/gpt', 'two:one:first/gpt', 'one:two:first/gpt', 'two:two:first/gpt',
+      'one:mini:first/gpt', 'two:mini:first/gpt', 'one:one:second/gpt', 'two:one:second/gpt',
+      'one:two:second/gpt', 'two:two:second/gpt', 'one:mini:second/gpt', 'two:mini:second/gpt'];
+    const expected = [...cycle, ...cycle];
+    const picks: string[] = [];
+    for (let i = 0; i < expected.length; i += 1) {
+      const { pick, decisionId } = await resolver.pickWithRouteState({
+        selection: { type: 'route', id: route.id }, groupName: route.name, route, via: [], needsImage: false,
+        facts: route.candidates.map(() => ({ available: true, windows: null, modelName: 'GPT', sourceName: 'Relay' })),
+      });
+      expect(resolver.commit(decisionId!)).toBe(true);
+      const candidate = route.candidates[pick.index!];
+      picks.push(`${candidate.via!.key}:${candidate.accountId ?? candidate.agentDeviceId}:${candidate.model}`);
+    }
+    expect(picks).toEqual(expected);
   });
 
   it.each([

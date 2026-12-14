@@ -11,6 +11,7 @@ import { usdToCnyRate } from '../../shared/usdCnyRate.js';
 import {
   DEFAULT_MODEL_GROUP_TIER,
   MODEL_GROUP_TIERS,
+  MODEL_GROUP_EXPANDED_CANDIDATE_LIMIT,
   expandMergedSources,
   modelGroupCandidateKey,
   modelGroupCandidateRowKey,
@@ -44,6 +45,7 @@ import { applyRouteWeightStep, type RouteWeightStep } from '../provider-group/sc
 import { autoUsageSourceKey, type AutoUsageProfileSnapshot } from './autoUsageProfile.js';
 import {
   candidateReservePercent,
+  modelGroupChannelSourceKey,
   pickModelGroupCandidate,
   type ModelGroupCandidateFacts,
   type ModelGroupCandidateFactsOptions,
@@ -259,7 +261,9 @@ function pendingImprovesTier(route: ModelGroupRoute, candidate: ModelGroupCandid
 }
 
 export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
-  const lastPicked = new Map<string, { sourceKey: string; rowKey: string; innerSources: ReadonlyMap<string, string> }>();
+  const lastPicked = new Map<string, {
+    sourceKey: string; rowKey: string; innerSources: ReadonlyMap<string, string>; channels: ReadonlyMap<string, string>;
+  }>();
   const weightCounters = new Map<string, { signature: string; counters: ReadonlyMap<string, number> }>();
   const countersFor = (key: string, signature: string) => {
     const stored = weightCounters.get(key);
@@ -269,6 +273,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     routeId: string;
     rowKey: string;
     innerSource?: { group: string; key: string };
+    channelSource?: string;
     weightStep?: { steps: RouteWeightStep[]; signature: string };
     countsUsage?: false;
   }
@@ -298,12 +303,18 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     if (!item || item.scope !== deps.scope() || deps.now() - item.at > 60 * 60_000) return false;
     deps.recordDecision?.(item.selection, item.result);
     if (item.result.outcome === 'routed' && item.pick) {
-      const { routeId, rowKey, innerSource, weightStep, countsUsage } = item.pick;
+      const { routeId, rowKey, innerSource, channelSource, weightStep, countsUsage } = item.pick;
       const key = `${item.scope}\u0000${routeId}`;
       const sourceKey = modelGroupCandidateKey(item.result.route);
       const innerSources = new Map(lastPicked.get(key)?.innerSources);
       if (innerSource) innerSources.set(innerSource.group, innerSource.key);
-      lastPicked.set(key, { sourceKey, rowKey, innerSources });
+      const channels = new Map(lastPicked.get(key)?.channels);
+      if (channelSource) {
+        channels.delete(channelSource);
+        channels.set(channelSource, sourceKey);
+        while (channels.size > MODEL_GROUP_EXPANDED_CANDIDATE_LIMIT) channels.delete(channels.keys().next().value!);
+      }
+      lastPicked.set(key, { sourceKey, rowKey, innerSources, channels });
       if (countsUsage !== false) deps.onCommitPick?.(item.result.route);
       if (weightStep) {
         const config = deps.config();
@@ -806,6 +817,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       lastPickedKey: last?.sourceKey,
       lastPickedRowKey: last?.rowKey,
       lastPickedSources: last?.innerSources,
+      lastPickedChannels: last?.channels,
       needsImage,
       context: request.context,
       weightCounters: signature === undefined ? undefined : countersFor(key, signature),
@@ -856,6 +868,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       routeId: route.id,
       rowKey: modelGroupCandidateRowKey(candidate, route),
       innerSource: candidate.via ? { group: candidate.via.key, key: modelGroupSourceKey(candidate) } : undefined,
+      channelSource: route.parent || candidate.via ? modelGroupChannelSourceKey(candidate) : undefined,
       weightStep: signature !== undefined ? { steps: [picked.weightStep, picked.innerWeightStep].filter((step): step is RouteWeightStep => !!step), signature } : undefined,
     });
   }
@@ -874,6 +887,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       lastPickedKey: last?.sourceKey,
       lastPickedRowKey: last?.rowKey,
       lastPickedSources: last?.innerSources,
+      lastPickedChannels: last?.channels,
       needsImage: input.needsImage,
       context: input.context,
       weightCounters: signature === undefined ? undefined : countersFor(key, signature),
@@ -903,6 +917,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       routeId: route.id,
       rowKey: modelGroupCandidateRowKey(candidate, route),
       innerSource: candidate.via ? { group: candidate.via.key, key: modelGroupSourceKey(candidate) } : undefined,
+      channelSource: route.parent || candidate.via ? modelGroupChannelSourceKey(candidate) : undefined,
       weightStep: signature !== undefined ? { steps: [pick.weightStep, pick.innerWeightStep].filter((step): step is RouteWeightStep => !!step), signature } : undefined,
       countsUsage: false,
     });
