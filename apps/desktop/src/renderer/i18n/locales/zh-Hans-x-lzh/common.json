@@ -1,10 +1,13 @@
 {
   "profileHandover": {
-    "WRITER_RESTART_REQUIRED": "请彻底退出旧版 Cindy。若仍不能交接，请重启电脑后再试。",
+    "WRITER_RESTART_REQUIRED": "交接已记。请重启电脑一次，再启 Cindy 后台服务。若已重启，勿再重启，请以下码告客服。",
     "WRITER_UPGRADE_REQUIRED": "请更新 Cindy，再重开此配置。",
     "HOST_PROFILE_ADOPTED": "此配置已转由 Cindy 后台服务承载。请关闭旧版桌面，开启新版 Cindy 客户端。",
-    "WRITER_STILL_RUNNING": "另有 Cindy 进程正占用此配置。请彻底退出后再试。",
-    "HANDOVER_UNVERIFIED": "无法核实交接。请关闭旧版 Cindy，核对配置所在目录后再试。"
+    "WRITER_STILL_RUNNING": "旧版或他处 Cindy 尚用此配置。请尽退之，再试。",
+    "HANDOVER_UNVERIFIED": "配置所在或后台服务身份未明。请留原件，核其所在，以下码告客服。",
+    "HOST_OFFLINE": "未接 Cindy 后台服务。请先启本机后台服务，再开 Cindy。",
+    "HOST_BUSY": "Cindy 后台服务初启或正忙。请稍候再试，若仍未应，以下码告客服。",
+    "HANDOVER_PENDING": "配置交接未竟。请启同版或新版 Cindy 后台服务以续之。勿退旧版，勿自行删档。"
   },
   "antigravityVerification": {
     "title": "验 Google 账户",
@@ -283,6 +286,7 @@
     "moved": "差事已移",
     "failed": "不能移差事。请止差事，察目标目录而后再试。",
     "otherComputers": "于他机续之",
+    "remoteAgentUnavailable": "Agent 行于他机，暂不可移全差事。",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "待此轮毕而后移",
@@ -372,6 +376,7 @@
       "MIGRATION_TASK_RUNNING": "差事复行矣，请待此轮毕而后移。",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "他差事方用此目录，请止之而后再试。",
       "MIGRATION_TASK_UNSUPPORTED": "此差事之类或今之状，暂不可移至他机。",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "Agent 行于他机，暂不可移全差事。",
       "MIGRATION_NO_MEMORY": "差事之史过巨，不可移。",
       "MIGRATION_INCOMPLETE_CONTEXT": "不得完整差事之史，已止移以免失上下文。",
       "MIGRATION_EXTERNAL_LINK": "案中有链接指向目录之外，或有尚不支持之链接链；来源文件未改。",
@@ -1283,11 +1288,11 @@
     "windowsError": "授权未竟，请于此机再试。",
     "windowsErrorDetail": "错误码 {{code}}",
     "permissionsTitle": "远程桌面权柄",
-    "permissionsIntro": "请于受控 Mac 授权。观其桌面须录屏，用键鼠须许 Cindy 控制应用。毕则自验。",
+    "permissionsIntro": "请于受控 Mac 授权。观其桌面须录屏，用键鼠须许 {{app}} 控制应用。毕则自验。",
     "permissionsReady": "系统权柄已备，可重连。",
     "screenRecording": "屏幕录制",
     "accessibility": "键鼠操控",
-    "screenRecordingHelp": "于「屏幕录制」或「录屏与系统录音」许今所用之 Cindy 录屏。若 macOS 有请，再启 Cindy。",
+    "screenRecordingHelp": "于「屏幕录制」或「录屏与系统录音」许今所用之 {{app}} 录屏。若 macOS 有请，再启 {{app}}。",
     "accessibilityHelp": "于「隐私与安全性」选系统所示之应用。若见「System & App Protection Override」，选可控之应用；旧版于「辅助功能」开启。",
     "permissionChecking": "方察…",
     "permissionGranted": "已授",
@@ -1307,6 +1312,7 @@
     "permissionHint": "请于此机之系统设置中许屏幕录制与辅助功能，而后重连。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「System & App Protection Override」，旧版选「辅助功能」。",
     "inputUnsupported": "Cindy 暂不支持此机目前桌面环境的远程键鼠控制。",
     "controlUnavailable": "远程键鼠控制暂不可用，请重连。",
+    "backgroundService": "虽退 Cindy，远程桌面仍于后台运行。关此则止。",
     "beingControlled": "桌面方受远程控制",
     "beingViewed": "桌面方受远程查看",
     "controlledByDevice": "{{name}} 方远程控制桌面",
@@ -4199,6 +4205,8 @@
         "close": "阖",
         "title": "方用 {{provider}} 之差事",
         "routeTitle": "此路由中方用 {{provider}} 之差事",
+        "routeTotalTitle": "「{{provider}}」之路由诸务",
+        "otherRouteSources": "其余来源",
         "total_other": "凡 {{count}} 件",
         "menu": "在用之差事",
         "activeGroup_other": "方动 <qty>{{count}}</qty>",
@@ -5546,11 +5554,23 @@
         "cardActionHintAction": "启{{service}}开发者后台"
       },
       "cardSetup": {
-        "permission": "开卡片权限",
+        "permission": "权限管理",
+        "guide": "设权限之法",
+        "importHint": "于「权限管理」择「批量导入/导出权限」→「导入」，贴入 JSON，再点「申请开通」。",
+        "copyJson": "复制权限 JSON",
+        "copied": "权限 JSON 已复制",
+        "copyFailed": "未能复制权限 JSON",
+        "scope0": "读取私聊消息",
+        "scope1": "接收群聊 @ 消息",
+        "scope2": "以机器人身份发消息",
+        "scope3": "创建与更新卡片",
+        "scope4": "群中发卡前核验成员",
+        "historyHint": "读群聊旧讯须另行申请，通常待管理员审允。",
+        "historyLink": "申请读群聊旧讯",
+        "callbackHint": "存机器人凭证后，于回调配置择长连接，添加卡片回传交互。",
         "callback": "设卡片回调",
         "version": "理版本",
-        "releaseHint": "依后台之示发布新版，须审则俟其通过。",
-        "permissionStep": "发卡还须开「创建与更新卡片」（cardkit:card:write）权限。"
+        "releaseHint": "依后台之示发布新版，须审则俟其通过。"
       }
     },
     "wechatBot": {
@@ -6531,6 +6551,9 @@
     "collaboration": {
       "loading": "方载协同之设…",
       "title": "协同",
+      "remoteWorkerModel": "远端 Worker 常用模型",
+      "remoteWorkerModelHint": "由此机遣 Worker 至他机，皆先用此模型与推理强度，AI 所遣亦然。供方由彼机择之。",
+      "remoteWorkerModelUnavailable": "彼机不支持此模型或推理强度，请另择。",
       "workerSoftLimit": "Worker 软限",
       "workerSoftLimitHint": "Worker 之数达此阈时，予以软提醒。",
       "workerHardLimit": "Worker 硬限",
@@ -6701,9 +6724,9 @@
         "title": "代操浏览器",
         "description": "Agent 专用之独立浏览器，与君日常之 Chrome 两不相扰",
         "toggleAria": "切换代操浏览器",
-        "toggleHint": "本案之浏览器设定，于本案 Agent 会话开启或重启时生效。",
+        "toggleHint": "本案之浏览器设定施于新开 Agent 会话，亦自动同步于本案支持热同步之方行会话（方答之会话俟闲或下一轮生效）。",
         "userDefaultScopeHint": "此处所改，乃本机常例。欲改遥端项目之设置，须往该项目所在之机开启设置。",
-        "userDefaultToggleHint": "更易浏览器常例，Cindy 待本机 Codex 闲时自动更新。原差事与对话纪录悉存。Codex 重读诸内置工具之设定，先从各案覆写。Pi 等其余 Agent 俟再启之时从浏览器常例。",
+        "userDefaultToggleHint": "更易浏览器常例，Cindy 待本机 Codex 闲时自动更新。原差事与对话纪录悉存。Codex 重读诸内置工具之设定，先从各案覆写。Pi 等其余支持热同步之 Agent 亦于闲时或下一轮自动同步浏览器常例。",
         "noProjectHint": "自案中差事开「规制」，可为该案开关代操浏览器。",
         "detected": "已侦得 {{browser}}",
         "snapDetected": "已侦得 Snap 版 {{browser}}。Snap 沙箱所限，独立浏览器不得读写 Cindy 专用配置目录；宜改用「侧栏浏览器」，或装原生之版（如 Google Chrome .deb 包）。",
@@ -6994,7 +7017,7 @@
       "description": "设 Agent 会话之常例，或为指定之案另立覆写。案之设置先于用户常例。",
       "empty": "工具匣中空空，暂无可用者。",
       "toggleAria": "启闭 {{name}} 之器",
-      "toggleHint": "Agent 会话新开或重启，乃从此处之工具设定。",
+      "toggleHint": "新开 Agent 会话及支持热同步之方行会话，皆自动同步此处之工具设定。",
       "loadFailed": "工具列表加载未成",
       "scopePicker": {
         "ariaLabel": "切换内置工具设置之范围",
@@ -7010,8 +7033,8 @@
         "productTooltip": "沿用 Cindy 产品常例"
       },
       "toast": {
-        "enabled": "{{name}} 已启 — 下次 Agent 会话生效",
-        "disabled": "{{name}} 已停 — 下次 Agent 会话生效",
+        "enabled": "{{name}} 已启 — 新开及支持热同步之方行 Agent 会话皆自动生效",
+        "disabled": "{{name}} 已停 — 新开及支持热同步之方行 Agent 会话皆自动生效",
         "toggleFailed": "切换工具未成",
         "cannotModifyEssential": "{{name}} 乃根基之工具，不可关闭。"
       },
@@ -11368,7 +11391,7 @@
       "dialog": {
         "createTitle": "增 MCP 服务器",
         "editTitle": "修 MCP 服务器",
-        "desc": "仅支持远程 http / sse 型 MCP。存后新开或重启之 Agent 会话即可调用，方行之 Agent 会话不受影响。",
+        "desc": "仅支持远程 http / sse 型 MCP。存后新开 Agent 会话即用之，支持热同步之方行会话俟闲或下一轮自动同步。",
         "embeddedGuide": "助手为此差事启 MCP 设定表。依供方所示，核已填之项，补其阙，乃存之。",
         "teammateDesc": "仅支持远程 http / sse 型 MCP。存后同伴自纳为己用，于此言谈下一则讯息起即可用之，毋须新开差事。"
       },
@@ -11402,7 +11425,7 @@
       },
       "deleteConfirm": {
         "title": "删 “{{name}}” 乎？",
-        "message": "删之，则新开或重启之 Agent 会话不再载此 MCP。",
+        "message": "删之，则新开 Agent 会话不再载此 MCP，支持热同步之方行会话俟闲或下一轮自动同步移除。",
         "confirm": "删"
       },
       "duplicates": {
@@ -15041,7 +15064,8 @@
       "useAvatar": "用此",
       "liveAvatars": "灵动之象",
       "liveBlackCat": "玄猫极简",
-      "liveBlackCatHint": "随语境实时应答"
+      "liveBlackCatHint": "随语境实时应答",
+      "remoteCreateUnsupported": "「{{device}}」所行 Cindy 版本尚旧，未能遥立同伴，请更版本后再试。"
     },
     "import": {
       "title": "纳同伴",
@@ -15267,7 +15291,16 @@
         "offline": "云端不通，请少顷再试",
         "stillClearing": "云端所存方删，删毕乃启同步",
         "failed": "未能改 {{name}} 之云端同步，请少顷再试"
-      }
+      },
+      "requestRemoteControl": "请开遥驭",
+      "requestRemoteControlPurpose": "自他机直连同伴「{{name}}」",
+      "requestRemoteControlPending": "已致请于「{{device}}」，候彼机允诺…",
+      "requestRemoteControlEnabled": "「{{device}}」已开遥驭，方复连接…",
+      "requestRemoteControlDeclined": "「{{device}}」辞遥驭之请。",
+      "requestRemoteControlExpired": "「{{device}}」久未应允，遥驭未开。",
+      "requestRemoteControlBusy": "「{{device}}」方理他请或方才受请，请少顷再试。",
+      "requestRemoteControlNoResponse": "「{{device}}」未应，或暂不可达，或版本尚旧。",
+      "requestRemoteControlUnavailable": "未能致请于「{{device}}」，请察彼机是否在网。"
     },
     "market": {
       "heading": "访同伴",
@@ -15770,6 +15803,42 @@
       "metaSource": "所出",
       "metaWorkspace": "治所",
       "metaGoal": "所期"
+    },
+    "configSync": {
+      "title": "录「{{name}}」之置",
+      "description": "唯录同伴性情、简介、自修之技与所好之能，不迁主司之机。",
+      "syncToComputer": "录置至他机…",
+      "copyToThisComputer": "录置至此机…",
+      "copyHereShort": "录置至此机",
+      "settingsLocalRow": "录配置至他机",
+      "settingsRemoteRow": "录配置至此机",
+      "targetComputer": "受录之机",
+      "noTargetComputer": "今无他机在网且开遥驭者。",
+      "modeLabel": "受录之法",
+      "modeCreate": "别立新同伴",
+      "modeUpdate": "覆新旧同伴之置",
+      "newBuddyName": "新同伴名",
+      "targetBuddy": "受覆同伴",
+      "confirmOverwrite": "确覆「{{name}}」之简介、性情、肖像、自修之技与所好之能（其谈录、记忆、案牍、模型、权制与讯道皆存如故）。",
+      "scopeIncluded": "所录：性情、简介、用者之情、肖像、自修之技与所好之能。",
+      "scopeExcluded": "不录：谈录、久忆、案牍、讯道所系、凭信与密钥；模型及权制皆循受录之机常例。",
+      "submitCreate": "录为新同伴",
+      "submitUpdate": "确覆其置",
+      "created": "已于「{{device}}」别立同伴「{{name}}」。",
+      "updated": "已更「{{device}}」上「{{name}}」之置。",
+      "openBuddy": "启同伴",
+      "missingCapabilitiesNotice": "受录之机未具所引之能 {{count}} 项（{{items}}），余置已存。",
+      "partialSkillsNotice": "有自修之技 {{count}} 项未能写入。",
+      "errors": {
+        "snapshotMissing": "云间尚无「{{name}}」之全置录影，请令主司之机在网同步或先开遥驭。",
+        "remoteUnsupported": "「{{device}}」所行 Cindy 版本尚旧，未能跨机录置，请更版本后再试。",
+        "remoteOffline": "「{{device}}」已离网，请俟在网后再试。",
+        "remoteControlOff": "「{{device}}」未开遥驭。",
+        "remoteModelUnavailable": "请先于「{{device}}」定可用之常模，再试。",
+        "cindyBlocked": "常设 Cindy 本身不可跨机复录。",
+        "failed": "未能录「{{name}}」之置至「{{device}}」，请再试。",
+        "partialRemoteCreate": "已于「{{device}}」立「{{createdName}}」，然写设未竟。确下项可续更之。"
+      }
     }
   },
   "common": {
@@ -17233,6 +17302,11 @@
       "retryRemoteModels": "重读模型",
       "remoteEmpty": "此设备无可用模型",
       "effortLabel": "思之深浅",
+      "effortStatus": {
+        "unknown": "此连未载档位之讯",
+        "fixed": "定",
+        "none": "无档可易"
+      },
       "thinking": "思",
       "edit": "修",
       "options": "诸选",
@@ -18368,6 +18442,7 @@
       "retryFailed": "暂不能交付，请确认生图之机在线。"
     },
     "failedSamplingAttempt": "此答未竟，所言仅供参酌。",
+    "loadFollowingMessages": "续载后文",
     "jumpToBottom": "至底",
     "prevMessageJump": "至上一问：{{preview}}",
     "askUserQuestion": {
@@ -24166,7 +24241,7 @@
       "appendMembers_other": "增 {{count}} 人",
       "localComputerDescription": "本机 · 此机",
       "leadAssignsWork": "皆由 Lead 分事",
-      "anotherComputerHint": "择一机以增员",
+      "anotherComputerHint": "择机增员",
       "onlyThisComputer": "今惟一机可用，诸员皆运行于其上",
       "emptyTeam": "尚无成员",
       "taskDirectory": "任务目录",
@@ -27336,6 +27411,54 @@
     "packageReadyHint": "Cindy 法器或主题卷，可径直纳之"
   },
   "modelGroups": {
+    "alignment": {
+      "entry_other": "{{count}} 事可依新设调度 · 阅",
+      "title_other": "依新设调度 {{count}} 事",
+      "applyDescription": "施行后，各事自下条消息起易源。缓存已逾期、对话短者先移，进行中的不动。",
+      "plannedTarget": "施行后 → {{target}}",
+      "pendingEntry_other": "{{count}} 事待换 · 阅",
+      "otherComputers_other": "不计他机之 {{count}} 事",
+      "pendingTitle": "待换诸事",
+      "pendingDescription_other": "尚有 {{count}} 事待换 · 次讯乃换",
+      "error": "未能调齐，请核新案而再试。",
+      "apply": "施行",
+      "cancel": "取消",
+      "undo": "撤回",
+      "close": "关闭",
+      "moveList": "拟移之事",
+      "pendingList": "待换之事",
+      "waiting": "候次讯",
+      "taskCount_other": "{{count}} 事",
+      "unchanged": "不移 {{count}} 事（{{reasons}}）",
+      "older_other": "较早的 {{count}} 事此次不调。",
+      "sourceUnknown": "此源不可用",
+      "reason": {
+        "cache-expired": "缓存已过期",
+        "shorter": "对话较短",
+        "account-only": "仅换帐号",
+        "recently-aligned": "近已移"
+      },
+      "stay": {
+        "context": "目标不容",
+        "unavailable": "目标不可用",
+        "engine": "引擎不同",
+        "running": "行中",
+        "at-target": "已在目标之源",
+        "pending": "已有换源之约",
+        "unassigned": "待分",
+        "not-needed": "无需移"
+      },
+      "unchangedCount": {
+        "context": "{{count}} 事：目标不容",
+        "unavailable": "{{count}} 事：目标不可用",
+        "engine": "{{count}} 事：引擎不同",
+        "running": "{{count}} 事：行中",
+        "at-target": "{{count}} 事：已在目标之源",
+        "pending": "{{count}} 事：已有换源之约",
+        "unassigned": "{{count}} 事：待分",
+        "not-needed": "{{count}} 事：无需移"
+      }
+    },
     "hideAccounts": "隐名籍",
     "hiddenAccountsHint": "名籍已隐，复显可改径。",
     "privateRoute": "径 {{index}}",
@@ -27389,10 +27512,12 @@
       "selectedRouteUnavailable": "所择路由暂无可用之源，消息未发。",
       "chooseUnavailable": "「{{name}}」今无可用之源，未取之。",
       "mergedLabel_other": "{{name}} · 路（{{count}} 源）",
+      "sourceCount_other": "{{name}} · {{count}} 源",
       "routeDecides": "此番用何源，由路「{{name}}」定之",
       "quotaOf": "额度：{{name}}",
       "managedBy": "今由「{{name}}」常管",
       "detach": "解管",
+      "bindingUnconfirmed": "智能路由之设未明，请于差事中察所用模型。",
       "detached": "已解智能路由常管，仍用今之模型",
       "autoTab": "智能模型",
       "routeDefault": "路定",
@@ -27649,6 +27774,7 @@
       "deviceLoading": "方读彼机之设…"
     },
     "turnSwitch": {
+      "alignment": "依路由之比，自 {{from}} 易至 {{to}}",
       "preflightUnavailable": "今源暂不可用或额已满，发前自易他源",
       "sourceDisabled": "君于智能路由闭 {{source}}，已自易他源",
       "sourceDisabledCredits": "君于智能路由闭 {{source}}，已自易他源，今用 credits",

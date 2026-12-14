@@ -30,7 +30,8 @@ const paths = vi.hoisted(() => ({ file: '', owner: 'owner-1' as string | null })
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
-vi.mock('../../ownerContext.js', () => ({
+vi.mock(import('../../ownerContext.js'), async original => ({
+  ...await original(),
   activeDataOwnerId: () => paths.owner,
   ownerScopedPath: () => paths.file,
 }));
@@ -42,8 +43,9 @@ import {
   isModelGroupSessionDetached,
   isModelGroupSessionDetachedForDispatch,
   MODEL_GROUP_SESSION_BINDINGS_MAX,
-  modelGroupBindingMatchesTarget,
+  matchingModelGroupBinding,
   projectModelGroupSessionBinding,
+  projectModelGroupSessionListBinding,
   readModelGroupSessionBinding,
   readActiveModelGroupBindingForDispatch,
   readModelGroupBindingForDispatch,
@@ -766,10 +768,10 @@ describe('model group session bindings', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it('rejects a failed route write before canceling a deferred choice or pinning the source', async () => {
+  it.each([true, false])('rejects a failed route write before canceling or pinning without a stored choice (confirm=%s)', async confirmBinding => {
     const sessionId = 'route-write';
     const route = { agentKind: 'acp' as const, providerId: 'acp-plugin:test:engine', model: 'B' };
-    const request = { sessionId, selection: { type: 'route' as const, id: 'next' }, route, taskEffort: true, taskEffortLevel: 'high' };
+    const request = { sessionId, selection: { type: 'route' as const, id: 'next' }, route, taskEffort: true, taskEffortLevel: 'high', confirmBinding };
     const cancelDeferredRouteChoice = vi.fn(async () => true);
     const markPendingModelGroupPick = vi.fn();
     const pinLocalSource = vi.fn();
@@ -781,6 +783,7 @@ describe('model group session bindings', () => {
       readSessionTarget: async () => ({ status: 'active', ...route }),
       routeNotePorts: {} as never,
       cancelDeferredRouteChoice, markPendingModelGroupPick, pinLocalSource,
+      hasLiveSession: () => false, rebuildForAccountChange: vi.fn(),
     });
     expect(bindModelGroupSession(sessionId, { type: 'route', id: 'old' }, modelGroupCandidateKey(route))).toBe(true);
     const write = vi.spyOn(atomicFiles, 'atomicWriteFileSync').mockImplementationOnce(() => {
@@ -797,13 +800,136 @@ describe('model group session bindings', () => {
     expect(markPendingModelGroupPick).not.toHaveBeenCalled();
     expect(pinLocalSource).not.toHaveBeenCalled();
 
-    await handlers.bindSession(request);
+    await expect(handlers.bindSession(request)).resolves.toEqual(confirmBinding ? {
+      deferred: false, sessionId, selection: request.selection, pickedKey: modelGroupCandidateKey(route),
+      taskEffort: true, taskEffortLevel: 'high',
+    } : undefined);
     expect(readModelGroupSessionBinding(sessionId)).toMatchObject({
       selection: request.selection, taskEffort: true, taskEffortLevel: 'high',
     });
-    expect(cancelDeferredRouteChoice).toHaveBeenCalledExactlyOnceWith(sessionId);
+    expect(cancelDeferredRouteChoice).not.toHaveBeenCalled();
     expect(markPendingModelGroupPick).toHaveBeenCalledExactlyOnceWith(sessionId, modelGroupCandidateKey(route));
     expect(pinLocalSource).toHaveBeenCalledExactlyOnceWith(sessionId, { providerId: route.providerId });
+  });
+
+  it.each(['match', 'other-device', 'other-model', 'deferred-route', 'unmarked'])(
+    'confirms only the persisted and marked pending remote candidate (%s)', async (mode) => {
+      const sessionId = 'pending-recovery';
+      const selection = { type: 'route' as const, id: 'r1' };
+      const target = { ...CANDIDATES[0]!, agentDeviceId: 'worker' };
+      const store = testModelChoiceStore(() => 'owner-1');
+      const registry = createPendingAgentSwitchRegistry(store);
+      const intent = {
+        targetAgentKind: 'codex' as const, providerId: target.providerId, model: target.model,
+        targetAgentDeviceId: target.agentDeviceId, rememberRemoteSelection: true as const,
+      };
+      await registry.set(sessionId, intent);
+      if (mode === 'other-device') await store.write(sessionId, { kind: 'manual', intent: { ...intent, targetAgentDeviceId: 'other' } });
+      if (mode === 'other-model') await store.write(sessionId, { kind: 'manual', intent: { ...intent, model: 'other' } });
+      if (mode === 'deferred-route') await store.write(sessionId, { kind: 'route', selection, options: {} });
+      const handlers = createModelGroupHandlers({
+        isDeviceLink: () => true, deviceLinkOrigin: () => 'owner',
+        runtime: () => ({ refreshAutoModelGroupRoutes: vi.fn() }) as never,
+        readTaskAccount: () => undefined, routeNotePorts: {} as never,
+        readSessionTarget: async () => ROW, readSessionModelChoice: store.read,
+        readPendingSessionTarget: id => projectPendingModelGroupTarget(registry.get(id)),
+        markPendingModelGroupPick: mode === 'unmarked' ? undefined : registry.markModelGroupPick,
+      });
+      const receipt = await handlers.bindSession({ sessionId, selection, route: target, confirmBinding: true });
+      if (mode !== 'match') {
+        expect(receipt).toBeUndefined();
+        return;
+      }
+      expect(receipt).toEqual({ deferred: false, sessionId, selection, pickedKey: modelGroupCandidateKey(target) });
+      expect(registry.get(sessionId)?.modelGroupPickedKey).toBe(readModelGroupSessionBinding(sessionId)?.pickedKey);
+      expect(await handlers.getSessionBinding({ sessionId })).toBeNull();
+    },
+  );
+
+  it.each(['account', 'retry', 'ordinary', 'detached', 'reselected'])('applies a pending return to the task computer with the matching history (%s)', async mode => {
+    const sessionId = 'return-to-local';
+    const target = { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt' };
+    const row = { ...target, id: sessionId, status: 'active' as const, agentDeviceId: 'worker',
+      remoteHostId: null, orcaRole: null, sdkSessionId: 'remote-id', workingDir: '/project' };
+    const store = testModelChoiceStore(() => 'owner-1');
+    const pendingSwitches = createPendingAgentSwitchRegistry(store);
+    const deps: MakerSessionAgentSwitchHandlerDeps = {
+      pendingSwitches, getSessionRow: async () => row, getLiveSession: () => null, closeSession: vi.fn(),
+      assertStoredLocalModelAvailable: vi.fn(),
+      listMessagesForHandoff: async () => [
+        { role: 'user', content: 'saved history', createdAt: 1 },
+        { role: 'user', clientId: 'original', content: 'failed request', createdAt: 2 },
+      ],
+      relocateNativeHistory: vi.fn(async () => 'copied-id'), applyAgentSwitchToDb: vi.fn(),
+      setSessionProvider: vi.fn(), insertBoundaryMessage: vi.fn(async () => 'boundary'),
+      applyResumeFallbackAtomically: vi.fn(), setPendingHandoff: vi.fn(), bootstrapSwitchedSession: vi.fn(),
+      withCloseSuppressed: async (_id, run) => run(), log: { info: vi.fn(), warn: vi.fn() },
+    };
+    await performSessionAgentSwitch(deps, {
+      sessionId, targetAgentKind: target.agentKind, providerId: target.providerId, model: target.model, agentDeviceId: null,
+    });
+    expect(pendingSwitches.get(sessionId)?.targetAgentDeviceId).toBeNull();
+    const route = { ...target, accountId: mode === 'ordinary' ? undefined : 'next' };
+    const key = modelGroupCandidateKey(route);
+    const selection = { type: 'route' as const, id: 'r' };
+    const handlers = createModelGroupHandlers({
+      isDeviceLink: () => true, deviceLinkOrigin: () => 'owner',
+      runtime: () => { throw new Error('unexpected runtime lookup'); }, routeNotePorts: {} as never,
+      readTaskAccount: () => route.accountId, pinLocalSource: async () => true,
+      hasLiveSession: () => false, rebuildForAccountChange: vi.fn(),
+      readSessionTarget: async () => row, readSessionModelChoice: store.read,
+      readPendingSessionTarget: id => projectPendingModelGroupTarget(pendingSwitches.get(id)),
+      markPendingModelGroupPick: pendingSwitches.markModelGroupPick,
+    });
+    expect(await handlers.bindSession({ sessionId, selection, route, confirmBinding: true })).toMatchObject({ pickedKey: key });
+    if (mode === 'detached') unbindModelGroupSession(sessionId);
+    if (mode === 'reselected') await store.write(sessionId, { kind: 'manual', intent: {
+      targetAgentKind: target.agentKind, model: target.model, providerId: target.providerId, targetAgentDeviceId: null,
+    } });
+    const restarted = createPendingAgentSwitchRegistry(store);
+    await restarted.restore!(sessionId);
+    deps.pendingSwitches = restarted;
+    const matched = mode !== 'detached' && mode !== 'reselected';
+    expect(restarted.get(sessionId)?.modelGroupPickedKey).toBe(matched ? key : undefined);
+    await applyPendingAgentSwitchIfIdle(deps, sessionId, mode === 'retry' ? {
+      accountReplay: { sourceClientIds: ['original'], retryClientId: 'failed-replay' },
+    } : undefined);
+    const rebuild = mode === 'account' || mode === 'retry';
+    expect(deps.relocateNativeHistory).toHaveBeenCalledTimes(Number(!rebuild));
+    expect(vi.mocked(deps.applyAgentSwitchToDb).mock.calls[0]?.[1]).toMatchObject({
+      agentDeviceId: null, sdkSessionId: rebuild ? null : 'copied-id',
+    });
+    if (mode === 'retry') {
+      const [, full, , replay] = vi.mocked(deps.setPendingHandoff).mock.calls[0]!;
+      expect(full).toContain('failed request');
+      expect(replay?.userClientId).toBe('failed-replay');
+      expect(replay?.text).toContain('saved history');
+      expect(replay?.text).not.toContain('failed request');
+      expect(vi.mocked(deps.insertBoundaryMessage).mock.calls[0]?.[1]).toMatchObject({ handoff: full, accountReplay: replay });
+    }
+    if (mode === 'account') expect(deps.setPendingHandoff).toHaveBeenCalledWith(sessionId, expect.stringContaining('saved history'), undefined);
+    expect(vi.mocked(deps.applyAgentSwitchToDb).mock.calls[0]?.[2]?.binding).toEqual(matched ? { selection, pickedKey: key } : null);
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(matched ? key : undefined);
+  });
+
+  it('rejects a failed detach even when a pending route was canceled', async () => {
+    const id = 'failed-detach';
+    const route = { agentKind: 'codex' as const, providerId: 'openai', model: 'initial' };
+    expect(bindModelGroupSession(id, { type: 'route', id: 'old' }, modelGroupCandidateKey(route))).toBe(true);
+    const handlers = createModelGroupHandlers({
+      readTaskAccount: () => undefined, runtime: () => { throw new Error('unexpected runtime'); },
+      isDeviceLink: () => true, deviceLinkOrigin: () => 'owner',
+      readSessionTarget: async () => null, routeNotePorts: {} as never, cancelDeferredRouteChoice: async () => true,
+    });
+    const write = vi.spyOn(atomicFiles, 'atomicWriteFileSync').mockImplementationOnce(() => { throw new Error('full'); });
+    try {
+      await expect(handlers.unbindSession({ sessionId: id })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(readModelGroupSessionBinding(id)?.selection.id).toBe('old');
+      await expect(handlers.unbindSession({ sessionId: id })).resolves.toMatchObject({ unbound: true });
+      expect(readModelGroupSessionBinding(id)).toBeNull();
+    } finally {
+      write.mockRestore();
+    }
   });
 
   it('publishes a binding change when unbinding only cancels a deferred route on an already detached task', async () => {
@@ -1108,9 +1234,9 @@ describe('model group session bindings', () => {
     expect(isModelGroupSessionDetached('s1')).toBe(false);
   });
 
-  it('projects the current local account for a managed automatic route, falling back to the recorded account', () => {
+  it.each(['auto:openai', 'manual-openai'])('projects the current local account for a managed source route (%s)', parentId => {
     const current = { agentKind: 'codex' as const, providerId: 'acct-a', model: 'gpt' };
-    const selected = { ...route('order'), parent: { id: 'auto:openai', name: 'OpenAI' } };
+    const selected = { ...route('order'), parent: { id: parentId, name: 'OpenAI' } };
     const binding = {
       selection: { type: 'route' as const, id: selected.id },
       pickedKey: modelGroupCandidateKey({ ...current, accountId: 'recorded' }),
@@ -1125,6 +1251,55 @@ describe('model group session bindings', () => {
       readTaskAccount: () => undefined,
       ...params, current: { ...current, providerId: 'outside' }, pending: current,
     })?.currentAccountId).toBeUndefined();
+  });
+
+  it('projects the still-effective selection and account while a route choice is deferred', () => {
+    const current = { agentKind: 'codex' as const, providerId: 'acct-a', model: 'gpt' };
+    const currentRoute = { ...route('order'), parent: { id: 'auto:openai', name: 'OpenAI' } };
+    const binding = {
+      selection: { type: 'route' as const, id: currentRoute.id },
+      pickedKey: modelGroupCandidateKey({ ...current, accountId: 'old' }),
+      at: 5,
+    };
+    const deferredRoute = { type: 'route' as const, id: 'deferred' };
+    const params = {
+      current, binding, deferredRoute,
+      config: { routes: [currentRoute, { ...currentRoute, id: deferredRoute.id, parent: { id: 'auto:other', name: 'Other' } }] },
+      readTaskAccount: () => 'default',
+    };
+    expect(projectModelGroupSessionBinding(params)).toMatchObject({
+      selection: deferredRoute, currentSelection: binding.selection, currentAccountId: 'default', pendingSwitch: true,
+    });
+    expect(projectModelGroupSessionListBinding(params)).toMatchObject({
+      modelGroupBinding: { selection: deferredRoute, parentId: 'auto:other' },
+      modelGroupCurrentBinding: { currentSelection: binding.selection, parentId: 'auto:openai' },
+    });
+    expect(projectModelGroupSessionListBinding({ ...params, binding: null }).modelGroupCurrentBinding).toBeNull();
+  });
+
+  it('keeps the effective route for the task list while a direct source choice is pending', () => {
+    const current = { agentKind: 'codex' as const, providerId: 'acct-a', model: 'gpt' };
+    const pending = { ...current, providerId: 'acct-b', pickedKey: null };
+    const sourceRoute = { ...route('order'), parent: { id: 'auto:openai', name: 'OpenAI' } };
+    const selection = { type: 'route' as const, id: sourceRoute.id };
+    const params = {
+      binding: { selection, pickedKey: modelGroupCandidateKey({ ...current, accountId: 'old' }), at: 5 },
+      current, config: { routes: [sourceRoute] }, readTaskAccount: () => 'default',
+    };
+    const view = {
+      modelGroupBinding: null,
+      modelGroupCurrentBinding: { currentSelection: selection, parentId: 'auto:openai', currentAccountId: 'default' },
+    };
+
+    expect(projectModelGroupSessionBinding({ ...params, pending })).toBeNull();
+    expect(projectModelGroupSessionListBinding({ ...params, pending })).toEqual(view);
+    expect(projectModelGroupSessionListBinding({ ...params, deferredManual: true })).toEqual(view);
+    expect(projectModelGroupSessionListBinding({ ...params, current: pending, pending })).toEqual({
+      modelGroupBinding: null, modelGroupCurrentBinding: null,
+    });
+    expect(projectModelGroupSessionListBinding({ ...params, pending: null })).toMatchObject({
+      modelGroupBinding: { selection }, modelGroupCurrentBinding: null,
+    });
   });
 
   it('uses pending switch target to project managed state across ACP and smart-route transitions', () => {
@@ -1155,8 +1330,8 @@ describe('model group session bindings', () => {
       pending: acpTarget,
     })).toBeNull();
 
-    expect(modelGroupBindingMatchesTarget('s-pending', codexMember)).toBe(true);
-    expect(modelGroupBindingMatchesTarget('s-pending', acpTarget)).toBe(false);
+    expect(matchingModelGroupBinding('s-pending', codexMember)).not.toBeNull();
+    expect(matchingModelGroupBinding('s-pending', acpTarget)).toBeNull();
   });
 
   it('unbinds on manual pending switch to ACP and preserves binding when landing a routed switch from ACP', async () => {

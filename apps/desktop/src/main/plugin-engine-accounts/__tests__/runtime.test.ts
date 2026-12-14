@@ -2093,6 +2093,52 @@ it('tags paused and disconnected plugin engine dispatch errors with SUBSCRIPTION
   }
 });
 
+it.each([A, B, undefined])('checks the native account before reusing a task pin (%s)', async native => {
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool, accounts: [A, B].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
+  }));
+  await writePluginEngineBindings(ENGINE, ['task:cold'], B, PROVIDER);
+  if (native) await writePluginEngineBindings(ENGINE, ['native:old'], native, PROVIDER);
+  const prepareChange = vi.fn(async () => false);
+  expect(await bindSessionPluginEngineAccount('cold', PROVIDER, B, {
+    replace: true, sdkSessionId: 'old', prepareChange,
+  })).toBe(native !== A);
+  expect(prepareChange).toHaveBeenCalledTimes(Number(native === A));
+  expect(readPluginEngineBinding(ENGINE, 'native:old')?.accountId).toBe(native);
+});
+
+it('keeps the previous pin if the selected account is removed during recovery', async () => {
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool, accounts: [A, B].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
+  }));
+  await writePluginEngineBindings(ENGINE, ['task:retiring'], A, PROVIDER);
+  expect(await bindSessionPluginEngineAccount('retiring', PROVIDER, B, {
+    replace: true, prepareChange: async () => {
+      await updatePluginEnginePool(ENGINE, pool => ({ ...pool, accounts: pool.accounts.filter(item => item.id !== B) }));
+      return true;
+    },
+  })).toBe(false);
+  expect(readSessionBoundPluginEngineAccount('retiring', PROVIDER)).toBe(A);
+});
+
+it.each(['empty', 'existing', 'superseded'])('restores the task pin only if the failed route still owns it (%s)', async mode => {
+  const sessionId = 'restore-pin';
+  const key = `task:${sessionId}`;
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool, accounts: [A, B].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
+  }));
+  if (mode !== 'empty') await writePluginEngineBindings(ENGINE, [key], A, PROVIDER);
+  let restore!: () => Promise<void>;
+  expect(await bindSessionPluginEngineAccount(sessionId, PROVIDER, B, {
+    replace: true, onReplaced: undo => { restore = undo; },
+  })).toBe(true);
+  expect(readSessionBoundPluginEngineAccount(sessionId, PROVIDER)).toBe(B);
+  if (mode === 'superseded') await writePluginEngineBindings(ENGINE, [key], B, 'other');
+  await restore();
+  expect(readPluginEngineBinding(ENGINE, key)).toEqual(mode === 'empty' ? undefined :
+    mode === 'superseded' ? { accountId: B, via: 'other' } : { accountId: A, via: PROVIDER });
+});
+
 it('clears a session plugin-engine account binding without affecting other tasks', async () => {
   await updatePluginEnginePool(ENGINE, pool => ({
     ...pool,

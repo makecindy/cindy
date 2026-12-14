@@ -963,6 +963,7 @@ import {
   GhostTapPendingQueue,
   GhostTurnOriginTracker,
   resolveGhostPrimarySessionId,
+  isIndependentChildUsageReceipt,
   type GhostInteractionActivityKind,
   type MinimalAgentEvent,
 } from './subscriptionGateway.js';
@@ -3736,7 +3737,7 @@ type PendingActivityRequest = {
   requestId: string;
 };
 
-export function createGhostSessionTap(sessionId: string): {
+export function createGhostSessionTap(sessionId: string, initialAgent = 'unknown'): {
   handleEvent(ev: MinimalAgentEvent & { turnOrigin?: { kind?: string } }): void;
   interactionObserver: {
     onStart(request: PendingActivityRequest, route?: { origin?: { kind?: string } }): void;
@@ -3744,8 +3745,6 @@ export function createGhostSessionTap(sessionId: string): {
   };
   dispose(): void;
 } {
-  let translator: GhostTurnTranslator | null = null;
-  let activity: GhostActivityTracker | null = null;
   let prPublishTranslator: GhostTurnTranslator | null = null;
   let prPublishTracker: TurnPrPublishTracker | null = null;
   let disposed = false;
@@ -3754,7 +3753,8 @@ export function createGhostSessionTap(sessionId: string): {
   let attempts = 0;
   const MAX_ATTEMPTS = 5;
   const MAX_PENDING = 32;
-  const pending = new GhostTapPendingQueue(MAX_PENDING, () => {
+  type Publication = Parameters<GhostSubscriptionGateway['publish']>;
+  const pending = new GhostTapPendingQueue<Publication>(MAX_PENDING, () => {
     log.warn('ghost session tap pending overflow while resolving eligibility', {
       sessionId,
       cap: MAX_PENDING,
@@ -3780,6 +3780,7 @@ export function createGhostSessionTap(sessionId: string): {
     prPublishTranslator = new GhostTurnTranslator({
       sessionId,
       agent: agentKind ?? 'unknown',
+      trackModelRequests: false,
       now: () => Date.now(),
       sink: {
         turnStart: () => {
@@ -3795,20 +3796,42 @@ export function createGhostSessionTap(sessionId: string): {
     });
   };
 
-  const applyActivity = (phase: 'start' | 'end', request: PendingActivityRequest): void => {
-    if (!activity) {
-      pending.push({ type: 'activity', phase, request });
-      return;
-    }
-    if (phase === 'start') activity.startInteraction(request.kind, request.requestId);
-    else activity.endInteraction(request.kind, request.requestId);
+  const publish = (...event: Publication): void => {
+    if (state === 'eligible') getGhostSubscriptionGateway().publish(...event);
+    else if (!disposed && (state === 'unknown' || state === 'resolving')) pending.push(event);
+  };
+  const activity = new GhostActivityTracker({
+    sessionId,
+    sink: { activity: (name, data) => publish('activity', name, data) },
+  });
+  let agent = initialAgent;
+  const translator = new GhostTurnTranslator({
+    sessionId,
+    get agent() { return agent; },
+    now: () => Date.now(),
+    sink: {
+      turnStart: d => {
+        publish('turn', 'did-turn-start', d);
+        activity.beginTurn();
+      },
+      subagentUsage: d => publish('turn', 'did-subagent-usage', d),
+      turnEnd: d => {
+        activity.finishTurn();
+        publish('turn', 'did-turn-end', d);
+      },
+    },
+  });
+  const discardSubscription = (): void => {
+    state = 'ineligible';
+    pending.clear();
+    translator.dispose();
+    activity.reset();
   };
 
   const kickResolve = (): void => {
     if (state !== 'unknown') return;
     if (attempts >= MAX_ATTEMPTS) {
-      state = 'ineligible';
-      pending.clear();
+      discardSubscription();
       prPending.length = 0;
       return;
     }
@@ -3821,7 +3844,7 @@ export function createGhostSessionTap(sessionId: string): {
         return;
       }
       if (info.outcome === 'ineligible') {
-        pending.clear();
+        discardSubscription();
         if (info.prPublishFallbackEligible) {
           initPrPublishFallback(info.agentKind);
           state = 'pr-fallback-only';
@@ -3830,30 +3853,10 @@ export function createGhostSessionTap(sessionId: string): {
           return;
         }
         prPending.length = 0;
-        state = 'ineligible';
         return;
       }
-      const gw = getGhostSubscriptionGateway();
-      activity = new GhostActivityTracker({
-        sessionId,
-        sink: { activity: (name, data) => gw.publish('activity', name, data) },
-      });
+      agent = info.agentKind ?? initialAgent;
       initPrPublishFallback(info.agentKind);
-      translator = new GhostTurnTranslator({
-        sessionId,
-        agent: info.agentKind ?? 'unknown',
-        now: () => Date.now(),
-        sink: {
-          turnStart: (d) => {
-            gw.publish('turn', 'did-turn-start', d);
-            activity?.beginTurn();
-          },
-          turnEnd: (d) => {
-            activity?.finishTurn();
-            gw.publish('turn', 'did-turn-end', d);
-          },
-        },
-      });
       state = 'eligible';
       const replay = pending.drain();
       const replayPr = prPending.splice(0);
@@ -3862,14 +3865,7 @@ export function createGhostSessionTap(sessionId: string): {
         replay: replay.length,
         ...(pending.dropped > 0 ? { droppedPending: pending.dropped } : {}),
       });
-      for (const item of replay) {
-        if (item.type === 'event') {
-          activity.handleEvent(item.event);
-          translator.handleEvent(item.event);
-        } else {
-          applyActivity(item.phase, item.request);
-        }
-      }
+      for (const event of replay) publish(...event);
       for (const ev of replayPr) dispatchPrPublishEvent(ev);
     });
   };
@@ -3883,19 +3879,16 @@ export function createGhostSessionTap(sessionId: string): {
         catch { log.warn('tool observation projection failed'); }
       }
       origin.noteEvent(ev);
-      const isUserTurn = !ev.turnOrigin?.kind || ev.turnOrigin.kind === 'user';
+      const isChildReceipt = ev.type === 'account_usage' && isIndependentChildUsageReceipt(ev.data);
+      const isUserTurn = !ev.turnOrigin?.kind || ev.turnOrigin.kind === 'user' || isChildReceipt;
       const isPrTurn = isPrPublishFallbackTurnOrigin(ev.turnOrigin?.kind);
       if (!isUserTurn && !isPrTurn) return;
       if (state === 'ineligible') return;
-      if (state === 'eligible') {
-        if (isUserTurn) {
-          activity?.handleEvent(ev);
-          translator?.handleEvent(ev);
-        }
-        if (isPrTurn) dispatchPrPublishEvent(ev);
-        return;
+      if (isUserTurn && state !== 'pr-fallback-only') {
+        activity.handleEvent(ev);
+        translator.handleEvent(ev);
       }
-      if (state === 'pr-fallback-only') {
+      if (state === 'eligible' || state === 'pr-fallback-only') {
         if (isPrTurn) dispatchPrPublishEvent(ev);
         return;
       }
@@ -3907,9 +3900,6 @@ export function createGhostSessionTap(sessionId: string): {
           ? { turnContinuationId: ev.turnContinuationId }
           : {}),
       };
-      if (isUserTurn) {
-        pending.push({ type: 'event', event: snapshot });
-      }
       if (isPrTurn) {
         pushPrPending(snapshot);
       }
@@ -3919,13 +3909,13 @@ export function createGhostSessionTap(sessionId: string): {
       onStart(request, route) {
         if (state === 'ineligible' || state === 'pr-fallback-only') return;
         if (!origin.acceptsInteraction(route)) return;
-        applyActivity('start', request);
+        activity.startInteraction(request.kind, request.requestId);
         if (state !== 'eligible') kickResolve();
       },
       onEnd(request, route) {
         if (state === 'ineligible' || state === 'pr-fallback-only') return;
         void route;
-        applyActivity('end', request);
+        activity.endInteraction(request.kind, request.requestId);
         if (state !== 'eligible') kickResolve();
       },
     },
@@ -3943,12 +3933,10 @@ export function createGhostSessionTap(sessionId: string): {
           });
         }
       };
-      guard('activity', () => activity?.finishAll());
-      guard('turn', () => translator?.dispose());
+      guard('activity', () => activity.finishAll());
+      guard('turn', () => translator.dispose());
       guard('prPublish', () => prPublishTranslator?.dispose());
-      activity?.reset();
-      translator = null;
-      activity = null;
+      activity.reset();
       prPublishTranslator = null;
       prPublishTracker = null;
       pending.clear();

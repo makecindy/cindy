@@ -728,6 +728,7 @@ import {
   VoiceMicWaveCaret,
   resolveMobileComposerVoiceButtonPlacement,
 } from '@/session/MobileComposerInputRow';
+import { ChatSnowcap, ChatSnowfall } from '@/session/ChatSnow';
 import { ComposerFrame, nativeComposerFrameAvailable } from '@/session/ComposerFrame';
 import { VoiceRecordingPillContent, useMobileVoiceRecordingTimer } from '@/session/VoiceRecordingPill';
 import { VoicePillWidthFrame } from '@/session/voicePillWidthMotion';
@@ -4186,11 +4187,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       );
       return { projection, authorityEpochAtStart };
     };
-    const fetchPendingInteractions = () => runSessionPendingInteractionsSnapshotSingleFlight(
-      snapshotScope,
-      remoteSessionStore.getPendingInteractions(sessionId),
-      () => maker.getPendingInteractions(sessionId),
-    );
     if (syncRun.isStale()) return;
     const operationErrorAtSyncStart = operationErrorRef.current;
     setLoading(true);
@@ -4280,12 +4276,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           }
         },
       });
-      const commitRead = <T,>(phase: string, read: () => Promise<T>, commit: (value: T) => void) => {
+      const commitRead = <T,>(phase: string, read: () => Promise<T>, commit: (value: T) => void | boolean) => {
         const startedAt = Date.now();
         return runConnectionScopedSessionMetadataRead(() => retryRead(read), isCurrent, (value) => {
           const commitAt = Date.now();
-          commit(value);
-          reportSyncPhase(phase, { readMs: Math.max(0, commitAt - startedAt), commitMs: Math.max(0, Date.now() - commitAt), outcome: 'applied' });
+          const applied = commit(value);
+          reportSyncPhase(phase, { readMs: Math.max(0, commitAt - startedAt), commitMs: Math.max(0, Date.now() - commitAt), outcome: applied === false ? 'superseded' : 'applied' });
         }).catch((error) => {
           reportSyncPhase(phase, { readMs: Math.max(0, Date.now() - startedAt), outcome: 'failed' });
           throw error;
@@ -4296,9 +4292,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           reportSyncPhase('history', { outcome: 'failed' });
           throw error;
         }),
-        commitRead('pending', fetchPendingInteractions, (pendingInteractions) => {
-          remoteSessionStore.setPendingInteractions(sessionId, Array.isArray(pendingInteractions) ? pendingInteractions : [], { deviceId });
-        }),
+        commitRead('pending', () => remoteSessionStore.syncPendingInteractions(
+          sessionId,
+          deviceId,
+          (version) => runSessionPendingInteractionsSnapshotSingleFlight(
+            snapshotScope, version, () => maker.getPendingInteractions(sessionId),
+          ),
+          isCurrent,
+        ), (applied) => applied),
         commitRead('projection', fetchProjection, (projectionResult) => {
           remoteSessionStore.setInputProjectionIfCurrent(
             sessionId, projectionResult.projection, projectionResult.authorityEpochAtStart,
@@ -13600,6 +13601,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           />
           {composerAnnotations.host}
         <View style={styles.sessionMainLayer} testID="session.mainLayer">
+          <ChatSnowfall />
           {isSharedTaskAccessRevoked ? (
             <ScrollView contentContainerStyle={{ paddingTop: messageListTopOverlayHeight + spacing.lg, paddingHorizontal: spacing.lg }}>
               <SharedTaskEndedState onReturnToTasks={() => router.replace('/devices')} />
@@ -15850,6 +15852,7 @@ function SessionComposerInput({
                       testID="session.detachedAttachment"
                     >
                       {controls.detachedAttachment}
+                      <ChatSnowcap button />
                     </ComposerFrame>
                   ) : null}
                   <ComposerFrame
@@ -15958,6 +15961,7 @@ function SessionComposerInput({
                       />
                     </View>
                   </ComposerFrame>
+                  <ChatSnowcap inset={split && !composerCardActive && controls.detachedAttachment ? composerDock.pillHeight + spacing.sm : 0} />
                 </View>
               </Reanimated.View>
     </>

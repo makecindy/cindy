@@ -1,10 +1,13 @@
 {
   "profileHandover": {
-    "WRITER_RESTART_REQUIRED": "请完全退出旧版 Cindy。如果仍无法切换，请重启电脑后重试。",
+    "WRITER_RESTART_REQUIRED": "系统已记录交接状态。请重启电脑一次，再启动 Cindy 后台服务。若已重启，请将下方代码发给支持团队，无需再次重启。",
     "WRITER_UPGRADE_REQUIRED": "请更新 Cindy，再重新打开这份资料。",
     "HOST_PROFILE_ADOPTED": "这份资料已切换到本机 Cindy 后台服务。请关闭旧版桌面，打开新版 Cindy 客户端。",
-    "WRITER_STILL_RUNNING": "其他 Cindy 进程正在使用这份资料。请完全退出后重试。",
-    "HANDOVER_UNVERIFIED": "无法核实资料交接。请关闭旧版 Cindy，核对资料目录后重试。"
+    "WRITER_STILL_RUNNING": "旧版或另一个 Cindy 进程仍在使用这份资料。请完全退出旧版和其他实例，包括托盘中的程序，再试一次。",
+    "HANDOVER_UNVERIFIED": "无法确认资料目录或后台服务的身份。请保留原文件，核对资料位置，并将下方代码发给支持团队。",
+    "HOST_OFFLINE": "未连接到 Cindy 后台服务。请启动本机的 Cindy 后台服务，再打开 Cindy。",
+    "HOST_BUSY": "Cindy 后台服务正在启动或忙碌。请稍候再试，若仍无响应，请将下方代码发给支持团队。",
+    "HANDOVER_PENDING": "资料切换尚未完成。请启动相同或更高版本的 Cindy 后台服务继续切换。请勿退回旧版或手动删除文件。"
   },
   "antigravityVerification": {
     "title": "Google 账号需要验证",
@@ -283,6 +286,7 @@
     "moved": "任务已移动",
     "failed": "无法移动任务。请停止任务，检查目标目录后重试。",
     "otherComputers": "在另一台电脑继续",
+    "remoteAgentUnavailable": "Agent 在另一台电脑运行，暂不能移动完整任务。",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "这一轮结束后再移",
@@ -372,6 +376,7 @@
       "MIGRATION_TASK_RUNNING": "任务又开始运行了，请等这一轮结束后再移。",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "其他任务正在使用此目录，请停止后重试。",
       "MIGRATION_TASK_UNSUPPORTED": "此任务的类型或当前状态暂不支持移到另一台电脑。",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "Agent 在另一台电脑运行，暂不能移动完整任务。",
       "MIGRATION_NO_MEMORY": "任务历史太大，无法移动。",
       "MIGRATION_INCOMPLETE_CONTEXT": "无法取得完整任务历史，已停止移动以免丢失上下文。",
       "MIGRATION_EXTERNAL_LINK": "项目包含指向目录外部的链接或暂不支持的链接链，源文件未改动。",
@@ -1283,11 +1288,11 @@
     "windowsError": "未完成授权，请在这台电脑上重试。",
     "windowsErrorDetail": "错误码 {{code}}",
     "permissionsTitle": "远程桌面权限",
-    "permissionsIntro": "在被控 Mac 上完成授权。查看桌面需要录屏，使用键盘和鼠标还需要允许 Cindy 控制 App。授权后会自动检测。",
+    "permissionsIntro": "在被控 Mac 上完成授权。查看桌面需要录屏，使用键盘和鼠标还需要允许 {{app}} 控制 App。授权后会自动检测。",
     "permissionsReady": "系统权限已就绪，可以重新连接。",
     "screenRecording": "屏幕录制",
     "accessibility": "键鼠控制",
-    "screenRecordingHelp": "在「屏幕录制」或「录屏与系统录音」中，允许正在运行的 Cindy 录屏。如果 macOS 提示，请重新打开 Cindy。",
+    "screenRecordingHelp": "在「屏幕录制」或「录屏与系统录音」中，允许正在运行的 {{app}} 录屏。如果 macOS 提示，请重新打开 {{app}}。",
     "accessibilityHelp": "在「隐私与安全性」选择系统提示的应用。若看到「System & App Protection Override」，选择允许它控制的 App；较早版本在「辅助功能」中开启。",
     "permissionChecking": "检测中…",
     "permissionGranted": "已授权",
@@ -1307,6 +1312,7 @@
     "permissionHint": "请在电脑的系统设置中允许屏幕录制和辅助功能，然后重新连接。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「System & App Protection Override」，旧版选「辅助功能」。",
     "inputUnsupported": "Cindy 暂不支持这台电脑当前桌面环境的远程键鼠控制。",
     "controlUnavailable": "远程键鼠控制暂时不可用，请重新连接。",
+    "backgroundService": "退出 Cindy 后，远程桌面服务仍会在后台运行。关闭此开关即可停止服务。",
     "beingControlled": "桌面正在被远程控制",
     "beingViewed": "桌面正在被远程查看",
     "controlledByDevice": "{{name}} 正在远程控制桌面",
@@ -4199,6 +4205,8 @@
         "close": "关闭",
         "title": "正在使用 {{provider}} 的任务",
         "routeTitle": "这条路由里正在用 {{provider}} 的任务",
+        "routeTotalTitle": "「{{provider}}」路由的任务",
+        "otherRouteSources": "其他来源",
         "total_other": "共 {{count}} 个",
         "menu": "正在使用的任务",
         "activeGroup_other": "活跃中 <qty>{{count}}</qty>",
@@ -5546,11 +5554,23 @@
         "cardActionHintAction": "打开{{service}}开发者后台"
       },
       "cardSetup": {
-        "permission": "开通卡片权限",
+        "permission": "权限管理",
+        "guide": "权限配置指南",
+        "importHint": "在「权限管理」选择「批量导入/导出权限」→「导入」，粘贴 JSON，再点「申请开通」。",
+        "copyJson": "复制权限 JSON",
+        "copied": "权限 JSON 已复制",
+        "copyFailed": "复制权限 JSON 失败",
+        "scope0": "读取私聊消息",
+        "scope1": "接收群聊 @ 消息",
+        "scope2": "以机器人身份发消息",
+        "scope3": "创建与更新卡片",
+        "scope4": "群里发卡时核对群成员",
+        "historyHint": "读群历史需单独申请，通常需要管理员审批。",
+        "historyLink": "申请读取群历史",
+        "callbackHint": "保存机器人凭证后，在回调配置中选择长连接并添加卡片回传交互。",
         "callback": "配置卡片回调",
         "version": "管理版本",
-        "releaseHint": "按后台提示发布新版本，如需审核请等待通过。",
-        "permissionStep": "发送卡片还需开通「创建与更新卡片」（cardkit:card:write）权限。"
+        "releaseHint": "按后台提示发布新版本，如需审核请等待通过。"
       }
     },
     "wechatBot": {
@@ -6531,6 +6551,9 @@
     "collaboration": {
       "loading": "正在加载协同设置…",
       "title": "协同",
+      "remoteWorkerModel": "远程 Worker 默认模型",
+      "remoteWorkerModelHint": "从这台电脑派到其他电脑的 Worker 默认使用此模型和推理强度，AI 派活时也一样。由运行电脑选择供应商。",
+      "remoteWorkerModelUnavailable": "这台电脑不支持默认模型或推理强度，请重新选择。",
       "workerSoftLimit": "Worker 软上限",
       "workerSoftLimitHint": "Worker 数量达到该阈值时给出软提醒。",
       "workerHardLimit": "Worker 硬上限",
@@ -6701,9 +6724,9 @@
         "title": "自动操作浏览器",
         "description": "一个 Agent 专用的独立浏览器，与你日常的 Chrome 互不影响",
         "toggleAria": "切换浏览器自动化",
-        "toggleHint": "此项目的浏览器设置在该项目的 Agent 会话启动或重启时生效。",
+        "toggleHint": "此项目的浏览器设置适用于新建 Agent 会话，并会自动同步到该项目支持热同步的运行中会话（正在回复的会话会在空闲或下一轮时生效）。",
         "userDefaultScopeHint": "这里修改的是本机默认值。要修改远程项目的设置，请到项目所在的电脑打开设置。",
-        "userDefaultToggleHint": "更改浏览器默认值后，Cindy 会在本地 Codex 空闲时自动刷新。原任务和对话记录会保留。Codex 会重新读取所有内置工具设置，并优先采用项目覆盖。Pi 等其他 Agent 在下次启动或重启时采用浏览器默认值。",
+        "userDefaultToggleHint": "更改浏览器默认值后，Cindy 会在本地 Codex 空闲时自动刷新。原任务和对话记录会保留。Codex 会重新读取所有内置工具设置，并优先采用项目覆盖。Pi 等其他支持的 Agent 也会在空闲或下一轮时自动同步浏览器默认值。",
         "noProjectHint": "从项目任务中打开「设置」可针对该项目开关浏览器自动化。",
         "detected": "已检测到 {{browser}}",
         "snapDetected": "检测到 Snap 版 {{browser}}。Snap 沙箱会限制独立浏览器读写 Cindy 专用配置目录；建议改用「侧边栏浏览器」，或安装原生版本（如 Google Chrome .deb 包）。",
@@ -6994,7 +7017,7 @@
       "description": "设置 Agent 会话默认值，或为指定项目添加覆盖。项目设置优先于用户默认值。",
       "empty": "暂无可用的工具。",
       "toggleAria": "切换 {{name}} 工具",
-      "toggleHint": "新建或重启的 Agent 会话会采用这里的工具设置。",
+      "toggleHint": "新建 Agent 会话与支持热同步的运行中会话会自动同步这里的工具设置。",
       "loadFailed": "加载工具列表失败",
       "scopePicker": {
         "ariaLabel": "切换内置工具设置的作用域",
@@ -7010,8 +7033,8 @@
         "productTooltip": "沿用 Cindy 产品默认值"
       },
       "toast": {
-        "enabled": "{{name}} 已启用，下次 Agent 会话生效",
-        "disabled": "{{name}} 已禁用，下次 Agent 会话生效",
+        "enabled": "{{name}} 已启用，新建及支持热同步的运行中 Agent 会话均会自动生效",
+        "disabled": "{{name}} 已禁用，新建及支持热同步的运行中 Agent 会话均会自动生效",
         "toggleFailed": "切换工具失败",
         "cannotModifyEssential": "{{name}} 是必需工具，不可关闭。"
       },
@@ -11368,7 +11391,7 @@
       "dialog": {
         "createTitle": "添加 MCP 服务器",
         "editTitle": "编辑 MCP 服务器",
-        "desc": "仅支持远程 http / sse 型 MCP。保存后新建或重启的 Agent 会话即可调用，正在运行的 Agent 会话不受影响。",
+        "desc": "仅支持远程 http / sse 型 MCP。保存后新建 Agent 会话即可使用，支持热同步的运行中会话会在空闲或下一轮时自动同步。",
         "embeddedGuide": "助手为当前任务打开了 MCP 配置表单。请按服务供应商的说明核对已填信息，补全缺项，再保存配置。",
         "teammateDesc": "仅支持远程 http / sse 型 MCP。保存后伙伴会把它加入自己的工具，在本对话的下一条消息起即可使用，无需新建任务。"
       },
@@ -11402,7 +11425,7 @@
       },
       "deleteConfirm": {
         "title": "删除「{{name}}」？",
-        "message": "删除后新建或重启的 Agent 会话将不再加载该 MCP。",
+        "message": "删除后，新建 Agent 会话将不再加载该 MCP，支持热同步的运行中会话会在空闲或下一轮时自动同步移除。",
         "confirm": "删除"
       },
       "duplicates": {
@@ -15041,7 +15064,8 @@
       "useAvatar": "使用这张",
       "liveAvatars": "动态形象",
       "liveBlackCat": "极简黑猫",
-      "liveBlackCatHint": "随对话状态实时互动"
+      "liveBlackCatHint": "随对话状态实时互动",
+      "remoteCreateUnsupported": "「{{device}}」的 Cindy 版本暂不支持远程新建伙伴，请更新该电脑上的 Cindy 后重试。"
     },
     "import": {
       "title": "导入伙伴",
@@ -15267,7 +15291,16 @@
         "offline": "连不上云端，请稍后再试",
         "stillClearing": "云端内容还在删除，删完后再打开同步",
         "failed": "没能更改 {{name}} 的云端同步，请稍后再试"
-      }
+      },
+      "requestRemoteControl": "请求开启远程控制",
+      "requestRemoteControlPurpose": "从其他电脑直连伙伴「{{name}}」",
+      "requestRemoteControlPending": "已向「{{device}}」发送请求，请在对方电脑上确认…",
+      "requestRemoteControlEnabled": "「{{device}}」已开启远程控制，正在重新连接…",
+      "requestRemoteControlDeclined": "「{{device}}」拒绝了远程控制请求。",
+      "requestRemoteControlExpired": "「{{device}}」上的确认已超时，未开启远程控制。",
+      "requestRemoteControlBusy": "「{{device}}」正在处理其他确认或刚刚收到过请求，请稍后再试。",
+      "requestRemoteControlNoResponse": "「{{device}}」未回应请求，可能暂不可达或 Cindy 版本较旧。",
+      "requestRemoteControlUnavailable": "无法向「{{device}}」发起请求，请确认对方电脑在线。"
     },
     "market": {
       "heading": "发现伙伴",
@@ -15770,6 +15803,42 @@
       "metaSource": "来源",
       "metaWorkspace": "工作区",
       "metaGoal": "目标"
+    },
+    "configSync": {
+      "title": "复制「{{name}}」的配置",
+      "description": "只复制伙伴的人设、资料、自有技能与能力偏好，不迁移主力电脑。",
+      "syncToComputer": "复制配置到其他电脑…",
+      "copyToThisComputer": "复制配置到此电脑…",
+      "copyHereShort": "复制配置到此电脑",
+      "settingsLocalRow": "复制配置到其他电脑",
+      "settingsRemoteRow": "复制配置到此电脑",
+      "targetComputer": "目标电脑",
+      "noTargetComputer": "当前没有其他在线且允许远程控制的电脑。",
+      "modeLabel": "目标方式",
+      "modeCreate": "新建独立伙伴",
+      "modeUpdate": "更新已有伙伴配置",
+      "newBuddyName": "新伙伴名称",
+      "targetBuddy": "目标伙伴",
+      "confirmOverwrite": "确认覆盖「{{name}}」的简介、人设、头像、自有技能与能力偏好（保留其对话记录、记忆、工作目录、模型、权限档与消息平台绑定）。",
+      "scopeIncluded": "会复制：人设、简介、用户背景、头像、自有技能与能力偏好。",
+      "scopeExcluded": "不复制：对话记录、长期记忆、工作目录、消息平台绑定、凭证与密钥；模型与权限遵循目标电脑默认设置。",
+      "submitCreate": "复制为新伙伴",
+      "submitUpdate": "确认覆盖配置",
+      "created": "已在「{{device}}」创建独立伙伴「{{name}}」。",
+      "updated": "已更新「{{device}}」上「{{name}}」的配置。",
+      "openBuddy": "打开伙伴",
+      "missingCapabilitiesNotice": "目标电脑尚未安装 {{count}} 项关联能力（{{items}}），其余配置已保留。",
+      "partialSkillsNotice": "有 {{count}} 项自有技能未能写入。",
+      "errors": {
+        "snapshotMissing": "云端暂无「{{name}}」的完整配置快照，请先让主力电脑在线完成同步，或开启远程控制后再复制。",
+        "remoteUnsupported": "「{{device}}」的 Cindy 版本暂不支持跨设备复制配置，请更新后重试。",
+        "remoteOffline": "「{{device}}」已离线，请上线后重试。",
+        "remoteControlOff": "「{{device}}」未开放远程控制。",
+        "remoteModelUnavailable": "请先在「{{device}}」设置可用的伙伴默认模型，再重试。",
+        "cindyBlocked": "不能跨设备复制默认 Cindy 身份。",
+        "failed": "未能将「{{name}}」的配置复制到「{{device}}」，请重试。",
+        "partialRemoteCreate": "已在「{{device}}」创建「{{createdName}}」，但写入配置失败。确认下方选项后可继续更新该伙伴。"
+      }
     }
   },
   "common": {
@@ -17234,6 +17303,11 @@
       "retryRemoteModels": "重新读取模型",
       "remoteEmpty": "这台设备没有可用模型",
       "effortLabel": "推理强度",
+      "effortStatus": {
+        "unknown": "此连接未提供档位信息",
+        "fixed": "固定",
+        "none": "没有可切换的档位"
+      },
       "thinking": "思考",
       "edit": "编辑",
       "options": "选项",
@@ -18376,6 +18450,7 @@
       "retryFailed": "暂时无法交付，请确认生成图片的电脑在线。"
     },
     "failedSamplingAttempt": "此回复未完成，内容仅供参考。",
+    "loadFollowingMessages": "加载后续消息",
     "jumpToBottom": "跳到底部",
     "prevMessageJump": "跳到上一条提问：{{preview}}",
     "sessionLoading": "正在加载任务",
@@ -24169,7 +24244,7 @@
       "appendMembers_other": "添加 {{count}} 人",
       "localComputerDescription": "本机 · 这台电脑",
       "leadAssignsWork": "都由 Lead 派活",
-      "anotherComputerHint": "点一台电脑，在上面添加成员",
+      "anotherComputerHint": "选择电脑添加成员",
       "onlyThisComputer": "只有一台电脑可用，成员都在同一台电脑上运行",
       "emptyTeam": "还没有成员",
       "taskDirectory": "任务目录",
@@ -27339,6 +27414,54 @@
     "packageReadyHint": "Cindy 插件或主题包，可直接安装"
   },
   "modelGroups": {
+    "alignment": {
+      "entry_other": "{{count}} 个任务可按新设置调整 · 查看",
+      "title_other": "按新设置调整 {{count}} 个任务",
+      "applyDescription": "应用后，从各自的下一条消息起换来源。优先挪缓存已过期、对话短的；正在运行的不动。",
+      "plannedTarget": "应用后 → {{target}}",
+      "pendingEntry_other": "{{count}} 个任务待换 · 查看",
+      "otherComputers_other": "不含其他电脑上的 {{count}} 个任务",
+      "pendingTitle": "待换任务",
+      "pendingDescription_other": "还有 {{count}} 个任务待换 · 每个任务下一条消息时才换",
+      "error": "未能更新对齐。请核对最新方案后再试。",
+      "apply": "应用",
+      "cancel": "取消",
+      "undo": "撤销",
+      "close": "关闭",
+      "moveList": "要挪的任务",
+      "pendingList": "待换的任务",
+      "waiting": "等待下一条消息",
+      "taskCount_other": "{{count}} 个",
+      "unchanged": "不动的 {{count}} 个（{{reasons}}）",
+      "older_other": "更早的 {{count}} 个任务这次不调整。",
+      "sourceUnknown": "来源已不可用",
+      "reason": {
+        "cache-expired": "缓存已过期",
+        "shorter": "对话较短",
+        "account-only": "只换账号",
+        "recently-aligned": "最近已调整"
+      },
+      "stay": {
+        "context": "目标来源放不下",
+        "unavailable": "目标来源不可用",
+        "engine": "不能跨引擎挪",
+        "running": "正在运行",
+        "at-target": "已在目标来源",
+        "pending": "已有换源安排",
+        "unassigned": "待分配",
+        "not-needed": "这次不需要挪"
+      },
+      "unchangedCount": {
+        "context": "{{count}} 个目标来源放不下",
+        "unavailable": "{{count}} 个目标来源不可用",
+        "engine": "{{count}} 个不能跨引擎挪",
+        "running": "{{count}} 个正在运行",
+        "at-target": "{{count}} 个已在目标来源",
+        "pending": "{{count}} 个已有换源安排",
+        "unassigned": "{{count}} 个待分配",
+        "not-needed": "{{count}} 个不用挪"
+      }
+    },
     "hideAccounts": "隐藏账号信息",
     "hiddenAccountsHint": "账号信息已隐藏。关闭开关后可编辑路由。",
     "privateRoute": "路由 {{index}}",
@@ -27391,10 +27514,12 @@
       "selectedRouteUnavailable": "所选路由暂时没有可用来源，消息未发送。",
       "chooseUnavailable": "「{{name}}」里现在没有能用的来源，没有选它。",
       "mergedLabel_other": "{{name}} · 路由（{{count}} 个来源）",
+      "sourceCount_other": "{{name}} · {{count}} 个来源",
       "routeDecides": "这次用哪个来源由路由「{{name}}」决定",
       "quotaOf": "配额：{{name}}",
       "managedBy": "当前由「{{name}}」持续托管",
       "detach": "解除托管",
+      "bindingUnconfirmed": "未能确认智能路由设置，请在任务中检查当前模型。",
       "detached": "已解除智能路由托管，保留当前模型",
       "autoTab": "智能模型",
       "routeDefault": "路由默认",
@@ -27647,6 +27772,7 @@
       "deviceLoading": "正在读取那台电脑的设置…"
     },
     "turnSwitch": {
+      "alignment": "按路由比例调整，从 {{from}} 换到 {{to}}",
       "preflightUnavailable": "当前来源暂不可用或配额已满，发前自动切换",
       "sourceDisabled": "你在智能路由里关掉了 {{source}}，已自动换来源",
       "sourceDisabledCredits": "你在智能路由里关掉了 {{source}}，已自动换来源，这次用的是 credits",

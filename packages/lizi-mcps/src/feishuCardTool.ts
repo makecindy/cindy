@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { feishuCardSetupLinks, PersonalFeishuCardPermissionError } from '@cindy/maker-shared/feishu-card-setup';
+import {
+  feishuPermissionGuidance,
+  PersonalFeishuCardPermissionError,
+  RepeatedScheduledFeishuPermissionError,
+  ScheduledFeishuGroupPermissionError,
+} from '@cindy/maker-shared/feishu-card-setup';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 const label = z.union([z.string().max(16000), z.object({ text: z.string().max(16000), i18n: z.record(z.string(), z.string()) })]);
@@ -23,10 +28,20 @@ const input = z.strictObject({
 });
 export type FeishuCardToolInput = z.infer<typeof input>;
 function cardErrorMessage(code: string, op: FeishuCardToolInput['op'], error: unknown) {
+  if (error instanceof RepeatedScheduledFeishuPermissionError) {
+    return op === 'create' ? '卡片没有发出。请用文字完成这次回复。' : '本次卡片操作未执行。请用文字补充最新结果。';
+  }
+  if (error instanceof ScheduledFeishuGroupPermissionError) {
+    const outcome = op === 'create' ? '卡片没有发出。' : '本次卡片操作未执行。';
+    const guidance = feishuPermissionGuidance(error.service, error.appId, error.permissions, 'group-membership');
+    return `请告诉用户：${outcome}${guidance}请先用文字完成这次回复。`;
+  }
   let notice: string;
   switch (code) {
     case 'CARD_SCHEDULE_NEEDS_CONFIRMATION':
       return '这项计划的飞书投递需要用户在计划详情确认。本次结果保留在任务内。';
+    case 'CARD_SCHEDULE_TOPIC_UNAVAILABLE':
+      return '本次卡片没有发出，因为无法确认原飞书话题的回复位置。请不要发到群主流。请告诉用户在目标话题里重新 @ 机器人，并将计划绑定到该话题对应的任务。';
     case 'CARD_SCHEDULE_UNSUPPORTED':
       return '当前服务端还不支持定时任务新建飞书卡片，请改用文字回复。';
     case 'CARD_SCOPE_UNAVAILABLE':
@@ -41,12 +56,8 @@ function cardErrorMessage(code: string, op: FeishuCardToolInput['op'], error: un
       break;
     case 'CARD_PERMISSION_MISSING_PERSONAL_APP': {
       const app = error instanceof PersonalFeishuCardPermissionError ? error : undefined;
-      const brand = app?.service === 'lark' ? 'Lark' : app?.service === 'feishu' ? '飞书' : '飞书 / Lark';
-      const link = feishuCardSetupLinks(app?.service, app?.appId)?.app?.permission;
-      notice = link
-        ? `你的${brand}机器人还没开通“创建与更新卡片”权限。请在${brand}开发者后台[开通卡片权限](${link})，如有提示再发布新版本。`
-        : `你的${brand}机器人还没开通“创建与更新卡片”权限，请在${brand}开发者后台找到已绑定的应用并开通，如有提示再发布新版本。`;
-      break;
+      return '请先用文字完成这次回复，并把下面的配置提示告诉用户。\n' +
+        feishuPermissionGuidance(app?.service, app?.appId, app?.permissions ?? []);
     }
     default:
       if (code === 'CARD_DELIVERY_UNKNOWN' || code === 'CARD_SEND_UNKNOWN' || code === 'OUTCOME_UNKNOWN') return op === 'create'

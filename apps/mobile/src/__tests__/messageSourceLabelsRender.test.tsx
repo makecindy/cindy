@@ -351,9 +351,10 @@ vi.mock("@/session/mediaPlayerWebView", () => ({
   RemoteMediaPlayerWebView: () => null,
 }));
 vi.mock("@/session/MessageActionSheet", () => ({
-  MessageActionSheet: ({ items }: any) =>
+  MessageActionSheet: ({ items, onAction }: any) =>
     createElement("div", {
       "data-menu-items": items.map((item: any) => item.id).join(","),
+      onClick: items.some((item: any) => item.id === "delete") ? () => onAction("delete") : undefined,
     }),
 }));
 vi.mock("@/session/AuthorizationMessageCard", () => ({
@@ -412,7 +413,9 @@ import {
 import { shareSelectionStore } from "@/session/shareSelectionStore";
 import { attachCompanionStartedTasks, companionProcessItems } from "@/session/companionConversationPresentation";
 import { SessionOriginBanner } from "@/session/CompanionTaskLinks";
-import { remoteSessionStore } from "@/session/remoteSessionStore";
+import { remoteSessionStore, useRemoteSessionMessages } from "@/session/remoteSessionStore";
+import { messageReadingPosition } from "@/session/messageReadingPosition";
+import { currentMyQuestion, deriveMyQuestions } from "@/session/myQuestions";
 import { providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import type { RemoteMessage } from "@/session/types";
 
@@ -1007,6 +1010,82 @@ describe("device source label", () => {
 describe("message delete entry", () => {
   const menus = (html: string) =>
     [...html.matchAll(/data-menu-items="([^"]*)"/g)].map((m) => m[1]);
+
+  it.each(["menu", "push", "window reset"])("keeps saving the current question after deletion in a mounted task (%s)", (source) => {
+    const device = "reader";
+    const session = "s";
+    const bookmark = () => messageReadingPosition(device, session).read();
+    const remove = (id: string) => remoteSessionStore.removeMessages(session, [id], device);
+    const list = () => viewportHarness.list;
+    const current = () => currentMyQuestion(deriveMyQuestions(list().data), list().data, bookmark());
+    const event = (y: number) => ({ nativeEvent: {
+      contentOffset: { y }, contentSize: { height: list().data.length * 300 }, layoutMeasurement: { height: 240 },
+    } });
+    const drag = (y: number) => act(() => {
+      list().onScrollBeginDrag(event(y + 90));
+      list().onScroll(event(y));
+      list().onScrollEndDrag(event(y));
+    });
+    function History() {
+      const messages = useRemoteSessionMessages(session);
+      return <MessageRenderer items={buildMobileMessageRenderItems(messages)} remoteDeviceId={device}
+        scrollResetKey={session} onDeleteMessage={remove} />;
+    }
+    const rows: RemoteMessage[] = [
+      msg("q1", "First?", null), { ...msg("m1", "First answer", { turnCompleted: true }), role: "assistant" },
+      msg("q2", "Second?", null), { ...msg("m2", "Second answer", { turnCompleted: true }), role: "assistant" },
+    ];
+    remoteSessionStore.setMessages(session, rows);
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const show = (active: boolean) => act(() => root.render(
+      <MessageHistoryActive.Provider value={active}>
+        <MessageHistoryPositioning.Provider value={active}><History /></MessageHistoryPositioning.Provider>
+      </MessageHistoryActive.Provider>,
+    ));
+    viewportHarness.contentLength = 1200;
+    try {
+      show(true);
+      const first = host.querySelector("section");
+      expect(first).not.toBeNull();
+      drag(30);
+      expect(current()).toBe("q1");
+      const oldScroll = list().onScroll;
+      act(() => {
+        if (source === "menu") host.querySelectorAll<HTMLElement>('[data-menu-items*="delete"]')[3].click();
+        else if (source === "push") {
+          remoteSessionStore.applyRemotePush(device, "local-db:messages:deleted", { sessionId: session, clientIds: ["m2"] });
+        } else {
+          remoteSessionStore.invalidateSessionMessageWindow(session, device);
+          remoteSessionStore.setMessages(session, rows.slice(0, 3));
+        }
+      });
+      expect(remoteSessionStore.getMessages(session).map(m => m.clientId)).toEqual(["q1", "m1", "q2"]);
+      expect(host.querySelector("section")).toBe(first);
+      expect(bookmark()).toBeUndefined();
+      viewportHarness.contentLength = 900;
+      drag(330);
+      expect(current()).toBe("q1");
+      const saved = bookmark();
+      expect(saved?.anchor?.key).toBe(list().data[1].key);
+      act(() => oldScroll(event(30)));
+      expect(bookmark()).toBe(saved);
+      show(false);
+      act(() => list().onScroll(event(30)));
+      show(true);
+      expect(bookmark()).toBe(saved);
+      drag(350);
+      expect(bookmark()?.anchor?.viewportOffset).toBe(-50);
+      expect(current()).toBe("q1");
+      act(() => remove("m1"));
+      expect(bookmark()).toBeUndefined();
+    } finally {
+      act(() => root.unmount());
+      viewportHarness.contentLength = undefined;
+      remoteSessionStore.setMessages(session, []);
+    }
+  });
 
   it("stays in the More menu while the session still looks running locally", () => {
     const messages = [msg("u1", "first", null), msg("u2", "second", null)];

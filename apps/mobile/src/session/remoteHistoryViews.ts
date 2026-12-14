@@ -178,7 +178,7 @@ export function mountRemoteHistoryView(
 }
 
 export function resetRemoteHistoryViews(deviceId: string | undefined, sessionId: string): void {
-  clearMessageReadingPositions(deviceId, sessionId);
+  clearMessageReadingPositions(deviceId, sessionId, { keepObservers: true });
   for (const entry of views.values()) {
     if (entry.sessionId === sessionId && (deviceId === undefined || entry.deviceId === deviceId)) entry.view.reset();
   }

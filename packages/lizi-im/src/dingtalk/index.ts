@@ -74,7 +74,11 @@ export interface DingTalkStreamClient extends DrainableClient {
   socketCallBackResponse(messageId: string, result: unknown): void;
 }
 
-type DingTalkLease = { signal: AbortSignal; assertCurrent(): void };
+type DingTalkLease = {
+  signal: AbortSignal;
+  assertCurrent(): void;
+  reserveCredential?(identity: string | null): () => void;
+};
 export interface DingTalkIMOptions {
   captureOwnership?(bot: string): DingTalkLease;
   secretKeyPrefix?: string;
@@ -511,7 +515,15 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
   private async clearAndDisconnect(): Promise<void> {
     const lease = this.options.captureOwnership?.(this.appKey);
     lease?.assertCurrent();
+    const confirmClosed = lease?.reserveCredential?.(null);
+    const version = this.connectionVersion + 1;
     await this.stopConnection();
+    if (confirmClosed) {
+      await this.drain.waitForPrevious();
+      if (version !== this.connectionVersion) throw new Error("DINGTALK_CONNECTION_REPLACED");
+      this.drain.start(true);
+      confirmClosed();
+    }
     lease?.assertCurrent();
     this.host.secrets.remove(this.key(APP_KEY_SECRET));
     lease?.assertCurrent();
@@ -529,11 +541,13 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     this.drain.assertActive();
     lease?.assertCurrent();
     const accountToken = this.host.accountScope?.capture();
+    const confirmClosed = lease?.reserveCredential?.(credentials.appKey);
     const version = this.connectionVersion + (retrying ? 0 : 1);
     await this.stopConnection(retrying ? "retry" : "replace");
-    if (this.drain.strict) await this.drain.waitForPrevious();
+    if (this.drain.strict || confirmClosed) await this.drain.waitForPrevious();
     this.drain.assertActive();
     if (version !== this.connectionVersion || !this.accountCurrent(accountToken)) throw new Error("DINGTALK_CONNECTION_REPLACED");
+    confirmClosed?.();
     let rejectRevocation: ((reason: unknown) => void) | undefined;
     let didRevoke = false;
     const revoke = () => {
@@ -598,7 +612,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       throw new Error("DINGTALK_CONNECTION_REPLACED");
     }
     try { lease?.assertCurrent(); } catch (error) { api.close(); throw error; }
-    const client = (this.options.clientFactory ?? defaultClientFactory)(
+    const client = (this.options.clientFactory ?? createDefaultDingTalkStreamClient)(
       credentials,
     );
     this.client = client;
@@ -1059,7 +1073,7 @@ class ClosingDWClient extends DWClient {
   }
 }
 
-function defaultClientFactory(credentials: Credentials): DingTalkStreamClient {
+export function createDefaultDingTalkStreamClient(credentials: Credentials): DingTalkStreamClient {
   return new ClosingDWClient({
     clientId: credentials.appKey,
     clientSecret: credentials.appSecret,

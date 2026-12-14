@@ -10,7 +10,11 @@ sources:
   - "apps/desktop/src/renderer/components/settings/UserProfileCard.tsx"
   - "apps/mobile/app/(auth)/login.tsx"
   - "apps/mobile/app/qr-scan.tsx"
+  - "apps/mobile/app/settings/appearance.tsx"
+  - "apps/mobile/src/session/ChatSnow.tsx"
+  - "apps/mobile/app/sessions/new.tsx"
   - "apps/mobile/app/sessions/[sessionId].tsx"
+  - "apps/mobile/src/session/BotGroupChatScreen.tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
@@ -37,3 +41,9 @@ verifiedRevision: 9248f60a951ec211e09830e934e34220f3e37b23
 有草稿时，建议会暂时隐藏。清空草稿并收起键盘后，原建议会再次出现。想跳过这条建议，在文字上向左或向右滑动即可。本轮再打开输入框时，它会保持隐藏。
 
 如果任务关联了拉取请求（PR），点输入框上方的圆环可以查看列表，再点其中一项查看详情。圆环里的红叉表示检查失败。
+
+## iPhone 和 iPad 的 12 月对话飘雪
+
+每年按设备本地时间，12 月默认在新建任务、单聊和群聊的对话区飘雪。输入框和独立的「＋」按钮上沿会有积雪。开启 iOS 的「减弱动态效果」后，只显示静态积雪。其他月份自动停止这两种效果。
+
+在 **设置** → **外观** 关闭 **对话飘雪**，这台设备会记住选择，重启和次年 12 月也会保持关闭。重新打开后，仅在 12 月生效。
