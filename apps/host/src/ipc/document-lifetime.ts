@@ -5,7 +5,7 @@ import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-s
 import { DOCUMENT_LIFETIME_MS, PICKER_GRANT_TTL_MS, type ClientDirectorySelection } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
-type Stream = { id: string; signal: AbortSignal };
+type Stream = { id: string; signal: AbortSignal; current?(stamp: HostIpcOwnerStamp): boolean };
 type Scope = { stream?: Stream; document: string; instance: string; owner: HostIpcOwnerStamp };
 const deny = (): never => { throwIpcError('PERMISSION_DENIED', 'The window document or directory selection is no longer authorized'); };
 const contexts = new WeakMap<object, {
@@ -105,6 +105,16 @@ export function createHostDocumentRegistry(now = Date.now) {
     life.timer.unref();
   }
   return {
+    authenticated(streamId: string, document: string, owner: HostIpcOwnerStamp, ownerIsCurrent: () => boolean) {
+      const id = JSON.stringify([document, owner.dataOwnerId, owner.ownerGeneration, true]);
+      const life = get(id);
+      const stream = life?.stream;
+      if (!life || !stream || stream.id !== streamId || life.document !== document) return null;
+      const live = () => get(id) === life && !stream.signal.aborted && !life.abort.signal.aborted
+        && stream.current?.(owner) !== false && ownerIsCurrent();
+      if (!live()) return null;
+      return Object.freeze({ id: document, signal: life.abort.signal, assertCurrent() { if (!live()) deny(); } });
+    },
     control(scope: Scope, operation: unknown, born: unknown, ticket: unknown, sent: unknown) {
       const id = key(scope);
       const created = createdAt(scope.document);

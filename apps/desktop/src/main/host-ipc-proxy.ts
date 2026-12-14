@@ -1,4 +1,4 @@
-import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, requiresDocumentConnection, requiresDocumentLifetime, takeClientDirectorySelections } from './maker-ipc/writableDirectoryPickerGrant.js';
+import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, takeClientDirectorySelections } from './maker-ipc/writableDirectoryPickerGrant.js';
 import { request as requestHttp } from 'undici';
 import { createModelPageConnection } from './plugin-market/modelPageConnection.js';
 import { MODEL_PAGE, CANCEL_MODEL_PAGE, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_SEQUENCE_HEADER,
@@ -16,6 +16,7 @@ import {
   HOST_IPC_FOCUS_CHANNEL,
   HOST_IPC_FOCUS_HEADER,
   HOST_IPC_DEFAULT_TIMEOUT_MS,
+  HOST_IPC_DOCUMENT_POLICY,
   HOST_IPC_ENTRIES,
   HOST_IPC_MANIFEST_PATH,
   HOST_IPC_MANIFEST_TIMEOUT_MS,
@@ -31,6 +32,7 @@ import {
   isHostIpcFocusTicket,
   isSavedSettingsRead,
   matchesHostIpcOwnerStamp,
+  type HostIpcDocumentPolicy,
   type HostIpcEntry,
   type HostIpcSchema,
   type HostIpcSenderKind,
@@ -47,6 +49,7 @@ export interface HostIpcOwnerView {
 }
 
 export interface HostIpcProxyDeps {
+  readonly documentPolicy?: HostIpcDocumentPolicy;
   readonly reconnectModelStream?: () => void;
   readonly readClientVersion?: () => string;
   readonly modelConnection?: () => ModelPageConnection | undefined;
@@ -80,6 +83,7 @@ interface CallerDocument extends CallerScope { readonly id: string }
 
 export interface HostIpcProxy {
   retireDocument?(document: string): void;
+  openLocalModeWindow?(document: { id: string; signal: AbortSignal }): Promise<{ instance: string; stream: string } | null>;
   supports(entry: HostIpcEntry): Promise<boolean | null>;
   invoke(entry: HostIpcEntry, args: readonly unknown[], document?: CallerScope): Promise<unknown>;
   captureEvent(entry: HostIpcEntry, args: readonly unknown[], document?: CallerDocument): () => Promise<void>;
@@ -111,6 +115,7 @@ const STARTUP_AUTO_RESUME_SUMMARY = 'local-db:sessions:startup-auto-resume-summa
 
 export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   const doFetch = deps.fetch ?? fetch;
+  const documentPolicy = deps.documentPolicy ?? HOST_IPC_DOCUMENT_POLICY;
   const pinned = deps.instanceId ?? null;
   let instanceId: string | null = pinned;
   let connectionGeneration = 0;
@@ -510,7 +515,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     explicitInstance?: string,
     isCurrent?: (instance: string) => boolean,
   ): Promise<unknown> {
-    const connected = requiresDocumentConnection(entry.channel);
+    const connected = documentPolicy.requiresDocumentConnection(entry.channel);
     const stream = connected ? deps.modelConnection?.() : undefined;
     const instance = explicitInstance ?? instanceId ?? (await attach());
     if (!instance) throw createIpcError('CONNECTION_FAILED', 'Host is not reachable');
@@ -585,7 +590,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     const send = async (caller: CallerScope | undefined, focusHeader?: string) => {
       if (isCurrent && !isCurrent(instance)) return;
       let lifetime: { documentTicket: string; writableSelections?: ReturnType<typeof takeClientDirectorySelections> } | undefined;
-      if (requiresDocumentLifetime(entry.channel)) {
+      if (documentPolicy.requiresDocumentLifetime(entry.channel)) {
         if (!caller?.id || !owner.dataOwnerId) throw createIpcError('PERMISSION_DENIED', 'Window authorization required');
         if (connected && (!stream || stream.signal.aborted || stream.instance !== instance ||
             deps.modelConnection?.() !== stream || !matchesHostIpcOwnerStamp(stream.owner, owner)))
@@ -671,6 +676,19 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       finishDocument(id, 'retire');
       finishDocument(id, 'retire', connectedLeases);
     },
+    async openLocalModeWindow(document) {
+      const owner = deps.readOwner();
+      if (!owner.dataOwnerId) return null;
+      const instance = instanceId ?? await attach();
+      const stream = deps.modelConnection?.();
+      if (!instance) throw createIpcError('CONNECTION_FAILED', 'Host is not reachable');
+      if (!stream || stream.signal.aborted || stream.instance !== instance || !matchesHostIpcOwnerStamp(stream.owner, owner))
+        throw createIpcError('CONNECTION_CANCELLED', 'Window connection ended');
+      await openDocument(document.id, document.signal, instance, owner, stream);
+      if (stream.signal.aborted || deps.modelConnection?.() !== stream || !matchesHostIpcOwnerStamp(owner, deps.readOwner()))
+        throw createIpcError('OWNER_CHANGED', 'Window connection changed');
+      return { instance, stream: stream.id };
+    },
     async supports(entry) {
       try {
         const instance = instanceId ?? await attach();
@@ -752,7 +770,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         return deliver(result);
       } catch (error) {
         if (!(error instanceof ReattachNeeded)) throw error;
-        if (access !== 'read' || document?.pickedProject || requiresDocumentLifetime(entry.channel)) {
+        if (access !== 'read' || document?.pickedProject || documentPolicy.requiresDocumentLifetime(entry.channel)) {
           forgetFailedWrite(error);
           throw createIpcError('CONNECTION_FAILED', 'Lost the connection to the Host; try again');
         }

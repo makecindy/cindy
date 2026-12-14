@@ -135,20 +135,6 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       clearTimeout(pending.timer);
       pending.reject(new Error('COMPOSER_SNAPSHOT_UNAVAILABLE'));
     }, []);
-    const initialConfigRef = useRef({
-      accessibilityLabel,
-      document,
-      editable,
-      maxHeight,
-      opticalPadding,
-      platform: Platform.OS === 'ios' ? 'ios' as const : Platform.OS === 'android' ? 'android' as const : 'default' as const,
-      placeholder,
-      theme,
-    });
-    const html = useMemo(
-      () => buildComposerRichInputHtml(initialConfigRef.current),
-      [],
-    );
     const runtimeConfig = useMemo(() => ({
       accessibilityLabel,
       editable,
@@ -189,6 +175,15 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       onBlur?.();
     }, () => readyRef.current);
     const { generation, current: currentGeneration } = recovery;
+    const runtimeConfigRef = useRef(runtimeConfig);
+    runtimeConfigRef.current = runtimeConfig;
+    const source = useMemo(() => ({
+      html: buildComposerRichInputHtml({
+        ...runtimeConfigRef.current,
+        document: webDocumentRef.current.document,
+        platform: Platform.OS === 'ios' ? 'ios' : Platform.OS === 'android' ? 'android' : 'default',
+      }),
+    }), [generation]);
     const focusEditor = useCallback(() => {
       if (!readyRef.current) {
         recovery.onInteraction();
@@ -533,7 +528,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         originWhitelist={['about:blank']}
         scrollEnabled={false}
         setSupportMultipleWindows={false}
-        source={{ html }}
+        source={source}
         containerStyle={styles.webView}
         style={styles.webView}
         testID={testID}

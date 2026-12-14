@@ -721,7 +721,7 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     let writeCount = 0;
     const store: RevocableEdgeCredentialStore = {
       async read() {
-        await new Promise<void>((resolve) => { gates.read = resolve; });
+        if (!gates.read) await new Promise<void>((resolve) => { gates.read = resolve; });
         return stored;
       },
       async write(cfg) {
@@ -1049,5 +1049,182 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     expect(credStore.stored).toBeNull();
     expect(edgeManager.edge).toBeNull();
     expect(edgeManager.authMode).toBeNull();
+  });
+
+  async function bootRevocation(store?: RevocableEdgeCredentialStore) {
+    const rootDir = path.join(tmpRoot, 'revoke');
+    daemon = new RemoteDaemonServer({ rootDir, version: '1.0.0',
+      adapter: { platform: 'darwin', listDisplays: async () => [], canControl: async () => true },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] } });
+    edgeManager = new RemoteDaemonEdgeManager({ daemon, credentialStore: store });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+    const connect = async () => {
+      bridge = new RemoteDaemonBridgeClient({ rootDir, kind: 'host', appVersion: '1.0.0', onInvoke: async () => null });
+      await bridge.connect();
+      return bridge;
+    };
+    return { connect, manager: edgeManager, journal: path.join(daemon.store.paths.stateDir, 'edge-revocation.json') };
+  }
+
+  async function diskFixture() {
+    relay = await createTestRelay();
+    const file = path.join(tmpRoot, 'synthetic-store');
+    const store: RevocableEdgeCredentialStore = {
+      async read() { return JSON.parse(await fs.readFile(file, 'utf8')); },
+      async write(value) { await fs.writeFile(file, JSON.stringify(value)); },
+      clear: vi.fn(async () => { await fs.writeFile(file, 'null'); }),
+    };
+    const config = (owner: string) => ({
+      mode: 'self-hosted-relay' as const, deviceName: 'test', relayId: 'fixture', baseUrl: relay!.httpBase,
+      wsUrl: relay!.url, credential: crypto.randomUUID(), deviceId: owner, ownerPublicKey: '',
+    });
+    const { connect, manager, journal } = await bootRevocation(store);
+    const client = await connect();
+    const first = config('first');
+    const opened = relay.nextFrame(e => e.kind === 'hello');
+    await client.configureEdge(first);
+    await opened;
+    return { client, store, journal, manager, connect, first, config };
+  }
+
+  it.each([false, true])('durable revoke reconciles a failed clear before startup, replacement=%s', async replacement => {
+    const { client, store, journal, manager, first, config } = await diskFixture();
+    vi.mocked(store.clear).mockRejectedValueOnce(new Error('disk unavailable'));
+    expect(await client.revokeEdgeAndWait('logout', { receipt: true })).toEqual({
+      status: 'pending_reconcile', reason: 'cleanup_failed',
+    });
+    expect(manager.edge).toBeNull();
+    const raw = await fs.readFile(journal, 'utf8');
+    expect(raw).not.toContain(first.credential);
+    expect(JSON.parse(raw)).toMatchObject({ pending: true, targets: [expect.stringMatching(/^[a-f0-9]{64}$/)] });
+    client.disconnect();
+    await daemon!.close();
+    const next = config('second');
+    if (replacement) await store.write(next);
+    const reboot = await bootRevocation(store);
+    const count = relay!.connections;
+    expect(await reboot.manager.startFromEnvOrStore()).toBe(replacement);
+    expect(store.clear).toHaveBeenCalledTimes(replacement ? 1 : 2);
+    expect(await store.read()).toEqual(replacement ? next : null);
+    if (!replacement) {
+      expect(reboot.manager.edge).toBeNull();
+      expect(relay!.connections).toBe(count);
+    }
+    await expect(fs.stat(journal)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('durable revoke includes a config written before its store acknowledgement failed', async () => {
+    const { client, store, config } = await diskFixture();
+    const write = store.write;
+    store.write = async value => {
+      await write(value);
+      throw new Error('save response lost');
+    };
+    await expect(client.configureEdge(config('pending'))).rejects.toThrow('EDGE_CONFIG_PERSISTENCE_FAILED');
+    expect(await store.read()).toMatchObject({ deviceId: 'pending' });
+    expect(await client.revokeEdgeAndWait('logout', { receipt: true })).toEqual({ status: 'confirmed' });
+    expect(await store.read()).toBeNull();
+    client.disconnect();
+    await daemon!.close();
+    const reboot = await bootRevocation(store);
+    expect(await reboot.manager.startFromEnvOrStore()).toBe(false);
+  });
+
+  it('durable revoke commits once across lost response and rejects a late revision or superseded window', async () => {
+    const { client, store, config, connect, manager } = await diskFixture();
+    const send = globalThis.fetch;
+    let replay!: () => Promise<Response>;
+    const lost = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async (...args) => {
+      const [url, init] = args;
+      replay = () => send(url, { ...init, signal: undefined });
+      const response = await replay();
+      await response.text();
+      throw new Error('response lost');
+    });
+    try {
+      expect(await client.revokeEdgeAndWait('logout', { receipt: true })).toEqual({ status: 'failed', reason: 'unconfirmed' });
+    } finally { lost.mockRestore(); }
+    expect(await client.revokeEdgeAndWait('logout', { receipt: true })).toEqual({ status: 'confirmed' });
+    expect(store.clear).toHaveBeenCalledTimes(1);
+    await client.configureEdge(config('next'));
+    expect((await replay()).status).toBe(409);
+    const current = manager.edge;
+    const next = await connect();
+    expect((await replay()).status).toBe(409);
+    expect(manager.edge).toBe(current);
+    expect(await store.read()).toMatchObject({ deviceId: 'next' });
+    client.disconnect();
+    expect(await client.revokeEdgeAndWait('logout', { receipt: true })).toMatchObject({ status: 'failed' });
+    expect(await next.revokeEdgeAndWait('logout', { receipt: true })).toEqual({ status: 'confirmed' });
+    expect(store.clear).toHaveBeenCalledTimes(2);
+  });
+
+  it('durable revoke never confirms a disconnected upstream or a store that fails silently', async () => {
+    const { client, store, journal, connect, config } = await diskFixture();
+    vi.mocked(store.clear).mockResolvedValueOnce(undefined);
+    expect(await client.revokeEdgeAndWait('logout', { receipt: true })).toMatchObject({ status: 'pending_reconcile' });
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const clear = store.clear;
+    const clearDisk = vi.mocked(clear).getMockImplementation()!;
+    vi.mocked(clear).mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      await clearDisk();
+    });
+    const request = client.revokeEdgeAndWait('logout', { receipt: true });
+    await started.promise;
+    expect(JSON.parse(await fs.readFile(journal, 'utf8')).pending).toBe(true);
+    const next = await connect();
+    const opening = next.configureEdge(config('replacement'));
+    release.resolve();
+    expect(await request).toMatchObject({ status: 'failed', reason: 'stale_connection' });
+    await opening;
+    expect(await store.read()).toMatchObject({ deviceId: 'replacement' });
+  });
+
+  it('durable revoke suppresses unchanged environment bootstrap across a daemon restart without a store', async () => {
+    relay = await createTestRelay();
+    vi.stubEnv('CINDY_REMOTE_DAEMON_EDGE_WS_URL', relay.url);
+    vi.stubEnv('CINDY_REMOTE_DAEMON_EDGE_TOKEN', crypto.randomUUID());
+    try {
+      const { connect, manager } = await bootRevocation();
+      const opened = relay.nextFrame(e => e.kind === 'hello');
+      expect(await manager.startFromEnvOrStore()).toBe(true);
+      await opened;
+      const client = await connect();
+      expect(await client.revokeEdgeAndWait('logout', { receipt: true })).toEqual({ status: 'confirmed' });
+      client.disconnect();
+      await daemon!.close();
+      vi.stubEnv('CINDY_REMOTE_DAEMON_DEVICE_NAME', 'renamed');
+      const reboot = await bootRevocation();
+      expect(await reboot.manager.startFromEnvOrStore()).toBe(false);
+      expect(reboot.manager.edge).toBeNull();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it('durable revoke bounds the wait on missing replies and does not send an unscoped fallback', async () => {
+    const { client } = await diskFixture();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(AbortSignal.abort());
+    const legacy = vi.spyOn(client, 'revokeEdge');
+    try {
+      expect(await client.revokeEdgeAndWait('logout')).toMatchObject({ status: 'failed', reason: 'unconfirmed' });
+      expect(timeout).toHaveBeenCalledWith(2000);
+      expect(legacy).not.toHaveBeenCalled();
+    } finally { timeout.mockRestore(); legacy.mockRestore(); }
+  });
+
+  it('durable revoke fails closed on marker failure and never treats a non-success response as confirmation', async () => {
+    const { client, store, journal, manager } = await diskFixture();
+    const failed = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 503 }));
+    try {
+      expect(await client.revokeEdgeAndWait('logout', { receipt: true })).toMatchObject({ status: 'failed' });
+    } finally { failed.mockRestore(); }
+    await fs.mkdir(journal);
+    expect(await client.revokeEdgeAndWait('logout', { receipt: true })).toEqual({ status: 'failed', reason: 'marker_failed' });
+    expect(manager.edge).toBeNull();
+    expect(store.clear).not.toHaveBeenCalled();
+    expect(await manager.startFromEnvOrStore()).toBe(false);
   });
 });

@@ -100,9 +100,11 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
     const interestingFiles = diff.files.filter((f) => !ignoreFilter.isIgnored(f));
     if (interestingFiles.length === 0) {
       console.log(chalk.dim(`update: no interesting changes between ${baseRef.slice(0, 7)}..${head.slice(0, 7)}.`));
-      bumpAllSyncedCommits(paths.modulesDir, paths.concernsDir, head);
-      writeManifest(paths.manifestPath, rebuildManifestFromDisk(paths));
-      writeToc(paths);
+      if (!options.checkOnly) {
+        bumpAllSyncedCommits(paths.modulesDir, paths.concernsDir, head);
+        writeManifest(paths.manifestPath, rebuildManifestFromDisk(paths));
+        writeToc(paths);
+      }
       return {
         updated: [],
         staled: [],

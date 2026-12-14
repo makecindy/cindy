@@ -10,7 +10,7 @@ import path from 'node:path';
 
 import { isAuthorized } from './api-token.mjs';
 import { clientErrorMessage } from './client-error.mjs';
-import { DOCUMENT_LIFETIME_CONTROL, requiresDocumentConnection } from '../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
+import { DOCUMENT_LIFETIME_CONTROL } from '../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { isHostPreferencePush } from '../../desktop/src/main/hostPluginPushDelivery.js';
 import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
 import { HOST_IM_STATUS_INVALIDATED, isNativeImBindingChannel } from '../../desktop/src/shared/imClientControl.ts';
@@ -19,7 +19,7 @@ import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
 import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
 import { buildWebShim } from './web-client-build.mjs';
 import { HOST_MIGRATION_PROGRESS as migration, SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
-import { HOST_GIT_WATCH_STREAM_HEADER, HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_MANIFEST_PATH, HOST_IPC_PATH_PREFIX, HOST_STARTUP_RESUME_CAPABILITY, hostIpcPath, isCompanionCloudChannel, isHostGhostMirrorPush } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_GIT_WATCH_STREAM_HEADER, HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_DOCUMENT_POLICY, HOST_IPC_MANIFEST_PATH, HOST_IPC_PATH_PREFIX, HOST_STARTUP_RESUME_CAPABILITY, hostIpcPath, isCompanionCloudChannel, isHostGhostMirrorPush } from '@cindy/maker-shared/host-ipc-registry';
 import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-shared/host-ipc-registry';
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
@@ -172,19 +172,46 @@ export function createHostServer(input) {
           if (stopping || logoutFlight || logoutGeneration !== ingressLogout || request.aborted || response.destroyed || deps.isStartupSettled?.() !== true)
             throw createIpcError('PRECONDITION_FAILED', 'Host is unavailable');
         };
+        const action = url.pathname === '/api/auth/enter-local' ? 'enter-local' : 'exit-local';
         const body = await readJson(request, 512);
         assertLive();
-        if (!body || Object.keys(body).length !== 1 || typeof body.document !== 'string' ||
-            !/^[a-zA-Z0-9-]{1,128}$/.test(body.document)) {
+        const ticketId = value => typeof value === 'string' && /^[a-zA-Z0-9-]{1,128}$/.test(value);
+        const shape = body && typeof body === 'object' && !Array.isArray(body) ? Object.keys(body).sort().join(',') : '';
+        const source = body?.source;
+        const issuing = (shape === 'source,window' || shape === 'source,stream,window') && ticketId(body.window)
+          && (body.stream === undefined || ticketId(body.stream)) && !!source && typeof source === 'object'
+          && Object.keys(source).sort().join(',') === 'dataOwnerId,mode,ownerGeneration';
+        const confirming = shape === 'committed,window' && ticketId(body.committed) && ticketId(body.window);
+        if (!issuing && !confirming && (shape !== 'document' || !ticketId(body.document))) {
           send(response, 400, { error: 'INVALID_PARAMS' }); return;
+        }
+        if (confirming) {
+          const state = await deps.localMode.confirm(body.committed, body.window);
+          assertLive();
+          send(response, 200, { instance: deps.instanceId, document: body.window, committed: true, state });
+          return;
         }
         if (ownerPaused || ingressOwnerDrain !== ownerDrainGeneration) {
           send(response, 409, { error: 'PRECONDITION_FAILED' }); return;
         }
+        if (issuing) {
+          const owner = deps.readSessionOwnerStamp?.();
+          if (!owner) { send(response, 409, { error: 'PRECONDITION_FAILED' }); return; }
+          const window = owner.dataOwnerId && body.stream !== undefined
+            ? deps.ipcRoute?.authenticatedDocument?.(body.stream, body.window, owner) ?? null : null;
+          if (owner.dataOwnerId ? !window : action !== 'enter-local') {
+            send(response, 403, { error: 'PERMISSION_DENIED' }); return;
+          }
+          const ticket = await deps.localMode.issue(window, body.window, action, { ...source });
+          assertLive();
+          send(response, 200, { instance: deps.instanceId, document: body.window, ticket: ticket.id });
+          return;
+        }
         const document = deps.localMode.captureDocument(body.document);
         const check = () => { assertLive(); document.assertCurrent(); };
         check();
-        const state = url.pathname === '/api/auth/enter-local'
+        document.pin?.();
+        const state = action === 'enter-local'
           ? await deps.localMode.enterLocal(check) : await deps.localMode.exitLocal(check);
         check();
         send(response, 200, { instance: deps.instanceId, document: body.document, state });
@@ -459,7 +486,7 @@ export function createHostServer(input) {
             const routed = await deps.ipcRoute.handle({
               channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body,
               signal: controller.signal, trustedNativeClient,
-              ...(documentStream && (channel === DOCUMENT_LIFETIME_CONTROL || requiresDocumentConnection(channel)) && nativeDocument() && {
+              ...(documentStream && (channel === DOCUMENT_LIFETIME_CONTROL || (deps.ipcRoute.documentPolicy ?? HOST_IPC_DOCUMENT_POLICY).requiresDocumentConnection(channel)) && nativeDocument() && {
                 documentStream,
                 assertCallerAuthorized() {
                   if (!nativeDocument() || controller.signal.aborted || !documentStream.current(body.owner))

@@ -1450,7 +1450,11 @@ export function ChatInput({
   const sessionModelLoading = Boolean(sessionId && !initialModel && !runtimeEffective?.model);
   const localVendorDefaults =
     getDraft().lastByVendor[vendorKey === 'pi' ? 'pi' : vendorKey === 'codex' ? 'codex' : 'cc'];
-  const storedIntent = sessionId ? makerChatStore.getAgentSwitchIntent(sessionId) : null;
+  const storedIntent = useSyncExternalStore(
+    useCallback((notify) => sessionId ? makerChatStore.subscribe(sessionId, notify) : () => undefined, [sessionId]),
+    () => sessionId ? makerChatStore.getAgentSwitchIntent(sessionId) : null,
+    () => null,
+  );
   const storedAgentSwitchIntent = !remoteHostId ||
     (runtimeAgentKind && isSameEngineNonPiModelIntent(builtinAgentSwitchIntent(storedIntent), runtimeAgentKind))
     ? storedIntent : null;

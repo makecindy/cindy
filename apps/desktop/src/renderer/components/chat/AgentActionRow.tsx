@@ -16,12 +16,14 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
+import { formatPatch, parsePatch } from 'diff';
 import { useTranslation } from 'react-i18next';
 import { makerChatStore } from '@/lib/makerChatStore';
 import {
   describeToolUse,
   formatCollabToolResultText,
   formatWaitDuration,
+  isToolResultFailureLike,
   normalizeDisplayCommand,
   piEditReplacements,
   type CommandIntent,
@@ -39,6 +41,7 @@ import {
 } from '@/lib/agent-actions/verbAggregator';
 import {
   DIFF_MAIN_THREAD_MAX_CHARS,
+  DIFF_MAX_PREVIEW_ROWS,
   DIFF_MAX_SEGMENTS,
   diffSourcesForToolCall,
   getDiffDetailsSync,
@@ -482,6 +485,38 @@ function formatInlineInput(toolName: string, inp: Record<string, unknown> | null
 
 type FileChangeDescriptor = Extract<ToolUseDescriptor, { kind: 'fileChange' }>;
 
+function acpEditPayload(
+  descriptor: ToolUseDescriptor,
+  message: ChatMessage,
+  sessionId: string,
+  rawDiff: string | undefined,
+): ToolPayloadMode | null {
+  if (message.acp?.kind !== 'edit' || !message.toolUseId || message.payloadCompacted ||
+      descriptor.kind !== 'file' || descriptor.action !== 'edit') return null;
+  const { filePath } = descriptor;
+  if (!filePath || /[\r\n]/.test(filePath) || !rawDiff || rawDiff.length > DIFF_MAIN_THREAD_MAX_CHARS ||
+      !rawDiff.startsWith(`Index: ${filePath}\n`) || isToolResultFailureLike(descriptor, rawDiff)) return null;
+  const lines = rawDiff.split('\n');
+  if (lines.length > DIFF_MAX_PREVIEW_ROWS ||
+      lines.some((line) => line.startsWith('\\') && line !== '\\ No newline at end of file')) return null;
+
+  const [call, result, duplicate] = makerChatStore.getSnapshot(sessionId).messages
+    .filter((row) => row.toolUseId === message.toolUseId);
+  if (duplicate || call?.role !== 'tool_use' || call.clientId !== message.clientId ||
+      result?.role !== 'tool_result' || result.payloadCompacted || result.remoteContentTruncated ||
+      result.errorReason || result.content !== rawDiff) return null;
+
+  try {
+    const [patch, extra] = parsePatch(rawDiff);
+    if (!patch || extra || patch.oldFileName !== filePath || patch.newFileName !== filePath ||
+        !patch.hunks.some((hunk) => hunk.lines.some((line) => /^[+-]/.test(line))) ||
+        formatPatch({ ...patch, oldHeader: undefined, newHeader: undefined }) !== rawDiff) return null;
+  } catch {
+    return null;
+  }
+  return { kind: 'diff', files: [{ key: filePath, filePath, diffs: [{ key: 'acp:0', rawDiff }] }] };
+}
+
 function buildDiffPayload(
   descriptor: ToolUseDescriptor,
   inp: Record<string, unknown> | null,
@@ -828,6 +863,7 @@ export function AgentActionRow({
       return;
     }
     let activeMessage = message;
+    let activeResult = toolResult;
     let activeInput = inp;
     let activeDescriptor = descriptor;
     if (
@@ -839,6 +875,7 @@ export function AgentActionRow({
         message.clientId,
         message.toolUseId,
       );
+      if (hydrated.toolResult) activeResult = hydrated.toolResult.content;
       if (hydrated.toolUse && hydrated.toolUse.toolInput !== undefined) {
         activeMessage = hydrated.toolUse;
         activeInput = (hydrated.toolUse.toolInput as Record<string, unknown> | null) ?? null;
@@ -855,7 +892,12 @@ export function AgentActionRow({
       setExpanded(true);
       return;
     }
-    const diffPayload = buildDiffPayload(activeDescriptor, activeInput, asyncDiff ?? syncDiff);
+    const diffPayload = buildDiffPayload(activeDescriptor, activeInput, asyncDiff ?? syncDiff) ?? (
+      status === 'done' && (!timelineState || timelineState === 'completed') &&
+      fileCtx.localConfirmed && fileCtx.origin.kind === 'local' && fileCtx.sessionId
+        ? acpEditPayload(activeDescriptor, activeMessage, fileCtx.sessionId, activeResult)
+        : null
+    );
     if (diffPayload) {
       triggerRef.current = anchor;
       if (previewHost) {
