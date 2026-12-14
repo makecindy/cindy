@@ -13,6 +13,7 @@ describe('scheduled model selection diagnostic', () => {
     ['grok-4.6', 'acp-plugin:_root__grok-acp:grok@xai~acc2'],
     ['model_alias', 'provider_alias'],
     ['hf_model', 'provider_hf_alias'],
+    ['model.alias.v1', 'provider.alias.v1'],
   ])('shows the model %s and its runtime source %s', (model, source) => {
     expect(formatScheduledModelSelectionFailure(model, source, 'superseded')).toBe(
       `${prefix} (model: ${model}, source: ${source}; reason: the selection was superseded)`,
@@ -61,6 +62,22 @@ describe('scheduled model selection diagnostic', () => {
     expect(formatScheduledModelSelectionFailure('model_alias', alias + credential, 'switch-failed')).toBe(
       `${prefix} (model: model_alias, source: [redacted]; reason: model switch failed)`,
     );
+  });
+
+  it.each(['{"alg":"HS256"}', '{ "alg":"HS256"}', '\n{"alg":"HS256"}'])('redacts compact JWTs in both fields with header %j', header => {
+    const h = Buffer.from(header).toString('base64url');
+    const payload = Buffer.from('{"sub":"fixture"}').toString('base64url');
+    const signature = Buffer.alloc(32, 1).toString('base64url');
+    const credential = [h, payload, signature].join('.');
+    expect(credential.length).toBeLessThanOrEqual(96);
+    for (const alias of ['', 'm_', 'm-']) {
+      expect(formatScheduledModelSelectionFailure(alias + credential, 'source.alias.v1', 'switch-failed')).toBe(
+        `${prefix} (model: [redacted], source: source.alias.v1; reason: model switch failed)`,
+      );
+      expect(formatScheduledModelSelectionFailure('model.alias.v1', alias + credential, 'switch-failed')).toBe(
+        `${prefix} (model: model.alias.v1, source: [redacted]; reason: model switch failed)`,
+      );
+    }
   });
 
   it('shows a namespaced custom model after exact runtime catalog resolution for a remote selection', async () => {

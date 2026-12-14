@@ -38,8 +38,20 @@ const namespacedSelectionModel = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*(?:
 const xaiAccountSelectionSource = /^xai~[a-z0-9][a-z0-9_-]*$/i;
 const catalogConfirmedSelections = new WeakSet<ScheduledModelSelection>();
 
+function isCompactJwt(value: string): boolean {
+  const segments = /^([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$/.exec(value);
+  if (!segments) return false;
+  try {
+    const header: unknown = JSON.parse(Buffer.from(segments[1]!, 'base64url').toString('utf8'));
+    return typeof header === 'object' && header !== null && 'alg' in header &&
+      typeof header.alg === 'string' && header.alg.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 function containsDiagnosticCredential(value: string, normalized: string): boolean {
-  return redactDiagnosticText(value, 96) !== value ||
+  return isCompactJwt(value) || redactDiagnosticText(value, 96) !== value ||
     (normalized !== value && redactDiagnosticText(normalized, 96) !== normalized);
 }
 
@@ -48,8 +60,9 @@ function safeSelectionIdentifier(value: string): boolean {
   const normalized = value.toLowerCase();
   if (/(?:^|[^a-z0-9])(?:gh[pousr]_|github_pat_|xox[baprs]-|hf_[a-z0-9]{20,})/.test(normalized) ||
       containsDiagnosticCredential(value, normalized)) return false;
-  for (let boundary = value.indexOf('_'); boundary >= 0; boundary = value.indexOf('_', boundary + 1)) {
-    if (containsDiagnosticCredential(value.slice(boundary + 1), normalized.slice(boundary + 1))) return false;
+  for (const boundary of value.matchAll(/[_-]/g)) {
+    const start = boundary.index + 1;
+    if (containsDiagnosticCredential(value.slice(start), normalized.slice(start))) return false;
   }
   return true;
 }
