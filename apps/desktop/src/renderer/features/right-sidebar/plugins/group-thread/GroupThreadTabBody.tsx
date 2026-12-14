@@ -25,7 +25,7 @@ import {
   type GroupThreadListTabState,
   type GroupThreadTabState,
 } from '@/features/bots/botGroupSidebarSession';
-import { cachedBotGroupDetail } from '@/features/bots/botGroupDetailCache';
+import { cachedBotGroupDetail, subscribeBotGroupDetail } from '@/features/bots/botGroupDetailCache';
 import { botGroupApi } from '@/features/bots/botGroupStore';
 import { botGroupErrorKey } from '@/features/bots/botGroupPresentation';
 import { botGroupMemberDisplayName } from '@/features/bots/BotGroupTimelineModel';
@@ -79,6 +79,10 @@ function createGroupDetailReader(groupId: string, owner: ReturnType<typeof getDa
 
   const unsubscribe = window.electronAPI?.maker?.onBotGroupChanged?.((payload, stamp) => {
     if (!isDataOwnerPushCurrent(stamp) || (payload.groupId && payload.groupId !== groupId)) return;
+    const wantsHistorical = [...listeners.values()].includes(true);
+    if (!wantsHistorical && !isSidebarTabWindow() && (payload.change === 'messages' || payload.change === 'attachments') && cachedBotGroupDetail(groupId, false)) {
+      return;
+    }
     void reload(true);
   });
   return { listeners, reload, dispose: () => unsubscribe?.() };
@@ -99,8 +103,16 @@ function useGroupDetailForTopicTab(groupId: string, includeHistoricalThreads: bo
       setResult(previous => ({ key, group: group ?? (previous?.key === key ? previous.group : null), failed: !group }));
     };
     reader.listeners.set(listener, includeHistoricalThreads);
-    void reader.reload();
+    const unsubscribeCache = !includeHistoricalThreads
+      ? subscribeBotGroupDetail(groupId, false, group => {
+          setResult({ key, group, failed: false });
+        })
+      : undefined;
+    if (includeHistoricalThreads || isSidebarTabWindow() || !cachedBotGroupDetail(groupId, false)) {
+      void reader.reload();
+    }
     return () => {
+      unsubscribeCache?.();
       reader.listeners.delete(listener);
       if (!reader.listeners.size) {
         reader.dispose();
