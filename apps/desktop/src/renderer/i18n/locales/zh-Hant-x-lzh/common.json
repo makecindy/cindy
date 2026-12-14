@@ -283,6 +283,7 @@
     "moved": "差事已移",
     "failed": "不能移差事。請止差事，察目標目錄而後再試。",
     "otherComputers": "於他機續之",
+    "remoteAgentUnavailable": "Agent 行於他機，暫不可移全差事。",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "待此輪畢而後移",
@@ -372,6 +373,7 @@
       "MIGRATION_TASK_RUNNING": "差事復行矣，請待此輪畢而後移。",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "他差事方用此目錄，請止之而後再試。",
       "MIGRATION_TASK_UNSUPPORTED": "此差事之類或今之狀，暫不可移至他機。",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "Agent 行於他機，暫不可移全差事。",
       "MIGRATION_NO_MEMORY": "差事之史過巨，不可移。",
       "MIGRATION_INCOMPLETE_CONTEXT": "不得完整差事之史，已止移以免失上下文。",
       "MIGRATION_EXTERNAL_LINK": "案中有連結指向目錄之外，或有尚不支援之連結鏈；來源檔案未改。",
