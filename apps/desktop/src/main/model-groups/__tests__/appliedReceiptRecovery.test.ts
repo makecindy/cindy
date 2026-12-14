@@ -26,8 +26,8 @@ import * as atomic from '../../utils/atomicWriteFile';
 
 const fx = vi.hoisted(() => ({ file: '', db: () => ({}) }));
 vi.mock('../../ownerContext.js', () => ({
-  activeDataOwnerId: () => 'fixture',
   configureOwnerContext: () => {},
+  activeDataOwnerId: () => 'fixture',
   ownerScopedPath: () => fx.file,
 }));
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => fx.db() }));
