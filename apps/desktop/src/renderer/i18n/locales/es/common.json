@@ -10622,6 +10622,7 @@
         "uiHost": "Proporcionar interfaces y acciones del anfitrión en Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "composerPet": "Mostrar una mascota sobre el cuadro de texto. Recibe los movimientos relativos del puntero en el chat, la actividad de escritura, la posición del cursor y el estado de la tarea, sin el texto del mensaje.",
           "viewScope": "Mostrar una página del complemento ({{scope}})",
           "view": "Mostrar una página {{scope}} con «{{name}}»",
           "resource": "Usar el recurso de {{kind}} «{{name}}»",

@@ -1705,3 +1705,54 @@ it('computes initial iframe backdrop before appending the iframe to the DOM', as
     container.remove();
   }
 });
+
+it('binds the pet surface after handshake and only trusts movement from its own sandbox', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe(element: Element) { state.intersections.set(element, this.callback); }
+    disconnect() {}
+  });
+  const container = document.createElement('div'); document.body.appendChild(container);
+  const root = createRoot(container);
+  const disconnect = vi.fn();
+  const petSurface = { connect: vi.fn(() => disconnect), position: vi.fn(), visibility: vi.fn() };
+  try {
+    await act(async () => root.render(<McpAppCard title="Pet" sessionId={null} clientId="plugin:pet" chrome="panel"
+      source={{ instanceId: 'plugin', viewId: 'pet' }} sizing="fill" petSurface={petSurface} />));
+    await act(async () => [...state.intersections.values()][0]([{ isIntersecting: true }]));
+    const controller = state.controllers[0];
+    expect(controller.open.mock.calls[0][0].cindy).toEqual({ composerPet: true });
+    expect(petSurface.connect).not.toHaveBeenCalled();
+    await act(async () => {
+      controller.message({ method: 'ui/notifications/initialized' });
+      controller.message({ method: 'ui/notifications/sandbox-result-delivered' });
+      controller.message({ method: 'ui/notifications/size-changed', params: { height: 1200 } });
+    });
+    expect(petSurface.connect).toHaveBeenCalledOnce();
+    const frame = container.querySelector('iframe')!;
+    expect(frame.style.pointerEvents).toBe('none');
+    expect(frame.style.backgroundColor).toBe('transparent');
+    const data = { type: 'cindy:pet-position', left: 20, lift: 15 };
+    const source = frame.contentWindow;
+    const origin = 'cindy-mcp-app://view-1';
+    window.dispatchEvent(new MessageEvent('message', { data, source, origin: 'null' }));
+    window.dispatchEvent(new MessageEvent('message', { data, origin }));
+    expect(petSurface.position).not.toHaveBeenCalled();
+    window.dispatchEvent(new MessageEvent('message', { data, source, origin }));
+    expect(petSurface.position).toHaveBeenCalledWith(20, 15, false);
+    window.dispatchEvent(new MessageEvent('message', { data: { ...data, settled: true }, source, origin }));
+    expect(petSurface.position).toHaveBeenLastCalledWith(20, 15, true);
+    const hide = { type: 'cindy:pet-visibility', visible: false };
+    window.dispatchEvent(new MessageEvent('message', { data: hide, source, origin: 'null' }));
+    window.dispatchEvent(new MessageEvent('message', { data: hide, origin }));
+    window.dispatchEvent(new MessageEvent('message', { data: { ...hide, visible: 'false' }, source, origin }));
+    expect(petSurface.visibility).not.toHaveBeenCalled();
+    window.dispatchEvent(new MessageEvent('message', { data: hide, source, origin }));
+    expect(petSurface.visibility).toHaveBeenCalledWith(false);
+  } finally { await act(async () => root.unmount()); container.remove(); }
+  expect(disconnect).toHaveBeenCalledOnce();
+});

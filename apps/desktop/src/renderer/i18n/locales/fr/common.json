@@ -10622,6 +10622,7 @@
         "uiHost": "Fournir des interfaces et des actions hôte dans Cindy",
         "uiHostAccess": "{{subject}} : {{access}}",
         "hostUi": {
+          "composerPet": "Afficher un animal au-dessus de la zone de saisie. Il reçoit les mouvements relatifs du pointeur dans la discussion, l’activité de saisie, la position du curseur et l’état de la tâche, sans le texte des messages.",
           "viewScope": "Afficher une page du plugin ({{scope}})",
           "view": "Afficher une page {{scope}} avec « {{name}} »",
           "resource": "Utiliser la ressource {{kind}} « {{name}} »",
