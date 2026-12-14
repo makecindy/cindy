@@ -2200,7 +2200,7 @@
         "environmentUnset": "IdentityAgent が参照する環境変数が Cindy に設定されていません。その変数を Cindy に設定するか、SSH 設定の IdentityAgent を修正してください。",
         "endpointEmpty": "IdentityAgent の展開後の接続先が空です。SSH 設定の IdentityAgent を修正してください。",
         "endpointUnavailable": "IdentityAgent に設定された SSH 鍵エージェントの接続先を利用できません。その接続先とエージェントを確認してください。既定の ssh-agent は別の接続先を使っている場合があります。",
-        "defaultUnavailable": "このコンピューターの SSH 鍵エージェント（ssh-agent）を利用できません。起動していることと、ssh-add -l に必要な鍵が表示されることを確認してください。「鍵の管理」に対処方法があります。暗号化されていない秘密鍵を Cindy のプロセスメモリに読み込んで署名することを許可する場合は、~/.ssh/config でそのエイリアスを最初に宣言しているブロック内に {{marker}} を単独行で追加し（同じブロックの IdentityFile は保持）、「~/.ssh/config を再読み込み」をクリックしてください。直接鍵モードは未暗号化の秘密鍵のみ対応しています。"
+        "defaultUnavailable": "このコンピューターの SSH 鍵エージェント（ssh-agent）を利用できません。起動していることと、ssh-add -l に必要な鍵が表示されることを確認してください。「鍵の管理」に対処方法があります。暗号化されていない秘密鍵を Cindy のプロセスメモリに読み込んで署名することを許可する場合は、~/.ssh/config でそのエイリアスを最初に宣言しているブロック内にある既存の認証マーカー（{{agentMarker}} など）を {{marker}} に置き換えるか、マーカーがない場合は {{marker}} を単独行で追加し（同じブロックの IdentityFile は保持）、「~/.ssh/config を再読み込み」をクリックしてください。直接鍵モードは未暗号化の秘密鍵のみ対応しています。"
       },
       "configWarning": "一部の SSH 設定ルールを Cindy では評価できません。ホスト一覧や接続情報がターミナルの SSH と異なる場合があります。",
       "configDiagnostic": {

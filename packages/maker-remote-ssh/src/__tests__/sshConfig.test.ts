@@ -4,6 +4,22 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SSHConfig from 'ssh-config';
 
+const agentUnavailableOverride = vi.hoisted(() => ({ enabled: false }));
+vi.mock('../sshAuthentication.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../sshAuthentication.js')>();
+  return {
+    ...actual,
+    resolveAgentEndpoint: async (identityAgent?: string) => {
+      if (agentUnavailableOverride.enabled && identityAgent === undefined) {
+        const error = new Error('SSH agent unavailable');
+        Object.assign(error, { code: actual.SSH_AGENT_UNAVAILABLE_CODE });
+        throw error;
+      }
+      return actual.resolveAgentEndpoint(identityAgent);
+    },
+  };
+});
+
 import { resolveAuth } from '../credentials.js';
 import { generateOpenSshEd25519KeyPair } from '../keyPair.js';
 import {
@@ -1587,17 +1603,17 @@ describe('managed config writers', () => {
     )).rejects.toMatchObject({ code: 'SSH_CONFIG_WRITE_TOKEN_REQUIRED' });
   });
 
-  it('requires explicit # xdt-maker:auth=key opt-in before switching an IdentityFile host from agent to direct key auth on reload', async () => {
+  it('requires replacing any existing # xdt-maker:auth=agent marker with # xdt-maker:auth=key before switching an IdentityFile host from agent to direct key auth on reload', async () => {
     const keyPath = path.join(scratchDir, 'ephemeral_ed25519');
     const pair = await generateOpenSshEd25519KeyPair('cindy-opt-in-test');
     await fs.writeFile(keyPath, pair.privateKey, { mode: 0o600 });
     await fs.writeFile(`${keyPath}.pub`, `${pair.publicKey}\n`, { mode: 0o644 });
 
-    const originalSock = process.env.SSH_AUTH_SOCK;
-    delete process.env.SSH_AUTH_SOCK;
+    agentUnavailableOverride.enabled = true;
     try {
       await fs.writeFile(mainConfig, [
         'Host st',
+        '  # xdt-maker:auth=agent',
         '  HostName 127.0.0.1',
         '  Port 2023',
         '  User developer',
@@ -1618,7 +1634,7 @@ describe('managed config writers', () => {
       expect(stBefore).toMatchObject({
         id: 'st',
         authMethod: 'agent',
-        sshAuthentication: { identitiesOnly: true, configuredIdentityFiles: [keyPath] },
+        sshAuthentication: { marker: 'agent', identitiesOnly: true, configuredIdentityFiles: [keyPath] },
       });
       expect(otherBefore).toMatchObject({
         id: 'other',
@@ -1627,6 +1643,29 @@ describe('managed config writers', () => {
       });
       await expect(resolveAuth(stBefore!)).rejects.toMatchObject({ code: SSH_AGENT_UNAVAILABLE_CODE });
       await expect(resolveAuth(otherBefore!)).rejects.toMatchObject({ code: SSH_AGENT_UNAVAILABLE_CODE });
+
+      await fs.writeFile(mainConfig, [
+        'Host st',
+        '  # xdt-maker:auth=agent',
+        '  # xdt-maker:auth=key',
+        '  HostName 127.0.0.1',
+        '  Port 2023',
+        '  User developer',
+        `  IdentityFile "${keyPath}"`,
+        '  IdentitiesOnly yes',
+        'Host other',
+        '  HostName 127.0.0.1',
+        '  Port 2024',
+        '  User developer',
+        `  IdentityFile "${keyPath}"`,
+        '  IdentitiesOnly yes',
+        '',
+      ].join('\n'));
+
+      const appendedHosts = await readSshConfig(mainConfig, { managedConfigPath: managedConfig });
+      const stAppended = appendedHosts.find((entry) => entry.id === 'st');
+      expect(stAppended).toMatchObject({ id: 'st', authMethod: 'agent', sshAuthentication: { marker: 'agent' } });
+      await expect(resolveAuth(stAppended!)).rejects.toMatchObject({ code: SSH_AGENT_UNAVAILABLE_CODE });
 
       await fs.writeFile(mainConfig, [
         'Host st',
@@ -1663,7 +1702,7 @@ describe('managed config writers', () => {
       expect(resolved.agent).toBeUndefined();
       await expect(resolveAuth(otherAfter!)).rejects.toMatchObject({ code: SSH_AGENT_UNAVAILABLE_CODE });
     } finally {
-      if (originalSock !== undefined) process.env.SSH_AUTH_SOCK = originalSock;
+      agentUnavailableOverride.enabled = false;
     }
   });
 });

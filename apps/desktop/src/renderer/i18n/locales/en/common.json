@@ -2238,7 +2238,7 @@
         "environmentUnset": "The environment variable referenced by IdentityAgent is not set for Cindy. Set it or correct IdentityAgent in your SSH config.",
         "endpointEmpty": "IdentityAgent resolves to an empty endpoint. Correct IdentityAgent in your SSH config.",
         "endpointUnavailable": "The SSH key agent endpoint configured by IdentityAgent is unavailable. Check that endpoint and its agent; the default ssh-agent may use a different endpoint.",
-        "defaultUnavailable": "The local SSH key agent (ssh-agent) is unavailable. Check that it is running and that ssh-add -l lists the required key, or see Manage keys for troubleshooting. If you want Cindy to read an unencrypted private key into process memory for signing instead, add {{marker}} on its own line inside the first declaration of that alias in ~/.ssh/config (keeping its IdentityFile), then click Reload ~/.ssh/config. Direct key mode supports unencrypted private keys only."
+        "defaultUnavailable": "The local SSH key agent (ssh-agent) is unavailable. Check that it is running and that ssh-add -l lists the required key, or see Manage keys for troubleshooting. If you want Cindy to read an unencrypted private key into process memory for signing instead, replace any existing auth marker (such as {{agentMarker}}) with {{marker}} — or add {{marker}} on its own line if none is present — inside the first declaration of that alias in ~/.ssh/config (keeping its IdentityFile), then click Reload ~/.ssh/config. Direct key mode supports unencrypted private keys only."
       },
       "configWarning": "Cindy cannot evaluate some SSH configuration rules. The host list or connection details may differ from terminal SSH.",
       "configDiagnostic": {

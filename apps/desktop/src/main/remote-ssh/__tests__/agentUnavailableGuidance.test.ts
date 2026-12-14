@@ -69,11 +69,13 @@ describe('SSH_AGENT_UNAVAILABLE opt-in key guidance', () => {
     (locale) => {
       setMainLocale(locale);
       const message = formatAgentUnavailableError();
+      expect(message).toContain('# xdt-maker:auth=agent');
       expect(message).toContain('# xdt-maker:auth=key');
       expect(message).toContain('IdentityFile');
       expect(message).toContain('~/.ssh/config');
       expect(message).toContain('ssh-add -l');
       expect(message).not.toContain('{{marker}}');
+      expect(message).not.toContain('{{agentMarker}}');
       expect(message).not.toContain('{{appName}}');
       expect(message).not.toContain('settings.remote.agentError');
     },
@@ -110,6 +112,7 @@ describe('SSH_AGENT_UNAVAILABLE opt-in key guidance', () => {
       expect(ipcMsg, `${locale} ipcError.SSH_AGENT_UNAVAILABLE`).not.toContain('xdt-maker');
 
       expect(defaultMsg, `${locale} defaultUnavailable`).toContain('{{marker}}');
+      expect(defaultMsg, `${locale} defaultUnavailable`).toContain('{{agentMarker}}');
       expect(defaultMsg, `${locale} defaultUnavailable`).toContain('IdentityFile');
       expect(defaultMsg, `${locale} defaultUnavailable`).toContain('~/.ssh/config');
       expect(defaultMsg, `${locale} defaultUnavailable`).not.toContain('xdt-maker');
@@ -179,5 +182,74 @@ describe('SSH_AGENT_UNAVAILABLE opt-in key guidance', () => {
     expect(pool.get('st')?.config.authMethod).toBe('key');
     expect(pool.get('st')?.config.identityFile).toBe(keyPath);
     expect(pool.get('other')?.config.authMethod).toBe('agent');
+  });
+
+  it('reloads an explicit # xdt-maker:auth=agent host only after replacing the marker with # xdt-maker:auth=key', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ssh-reload-replace-marker-'));
+    tempDirs.push(dir);
+    const configPath = path.join(dir, 'config');
+    const managedPath = path.join(dir, 'cindy.conf');
+    const keyPath = path.join(dir, 'ephemeral_ed25519');
+    const pair = await generateOpenSshEd25519KeyPair('cindy-reload-replace');
+    await fs.writeFile(keyPath, pair.privateKey, { mode: 0o600 });
+    await fs.writeFile(`${keyPath}.pub`, `${pair.publicKey}\n`, { mode: 0o644 });
+
+    await fs.writeFile(configPath, [
+      'Host st',
+      '  # xdt-maker:auth=agent',
+      '  HostName 127.0.0.1',
+      '  Port 2023',
+      '  User developer',
+      `  IdentityFile "${keyPath}"`,
+      '  IdentitiesOnly yes',
+      '',
+    ].join('\n'));
+
+    const pool = new ConnectionPool({
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      formatAgentUnavailableError,
+    });
+    const invalidated: string[] = [];
+    const invalidate = vi.fn(async (id: string) => {
+      invalidated.push(id);
+    });
+
+    const initial = await readSshConfigDetailed(configPath, { managedConfigPath: managedPath });
+    await reconcileSshDirectory(initial.hosts, pool, invalidate, () => {});
+    expect(pool.get('st')?.config.authMethod).toBe('agent');
+
+    await fs.writeFile(configPath, [
+      'Host st',
+      '  # xdt-maker:auth=agent',
+      '  # xdt-maker:auth=key',
+      '  HostName 127.0.0.1',
+      '  Port 2023',
+      '  User developer',
+      `  IdentityFile "${keyPath}"`,
+      '  IdentitiesOnly yes',
+      '',
+    ].join('\n'));
+
+    const appended = await readSshConfigDetailed(configPath, { managedConfigPath: managedPath });
+    await reconcileSshDirectory(appended.hosts, pool, invalidate, () => {});
+    expect(invalidated).toEqual([]);
+    expect(pool.get('st')?.config.authMethod).toBe('agent');
+
+    await fs.writeFile(configPath, [
+      'Host st',
+      '  # xdt-maker:auth=key',
+      '  HostName 127.0.0.1',
+      '  Port 2023',
+      '  User developer',
+      `  IdentityFile "${keyPath}"`,
+      '  IdentitiesOnly yes',
+      '',
+    ].join('\n'));
+
+    const replaced = await readSshConfigDetailed(configPath, { managedConfigPath: managedPath });
+    await reconcileSshDirectory(replaced.hosts, pool, invalidate, () => {});
+    expect(invalidated).toEqual(['st']);
+    expect(pool.get('st')?.config.authMethod).toBe('key');
+    expect(pool.get('st')?.config.identityFile).toBe(keyPath);
   });
 });

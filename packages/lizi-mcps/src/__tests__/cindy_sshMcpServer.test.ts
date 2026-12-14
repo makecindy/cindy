@@ -431,7 +431,9 @@ describe('ssh_exec', () => {
     const hint = String((payload.data as Record<string, unknown>).hint);
     expect(hint).toContain('ssh-agent');
     expect(hint).toContain('ssh-add');
+    expect(hint).toContain('# xdt-maker:auth=agent');
     expect(hint).toContain('# xdt-maker:auth=key');
+    expect(hint).toContain('替换');
     expect(hint).toContain('IdentityFile');
     expect(hint).toContain('重新读取 ~/.ssh/config');
     expect(hint).toContain('进程内存');

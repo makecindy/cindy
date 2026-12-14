@@ -2200,7 +2200,7 @@
         "environmentUnset": "IdentityAgent 引用的環境變數未在 Cindy 中設定。請為 Cindy 設定該變數，或修正 SSH 設定中的 IdentityAgent",
         "endpointEmpty": "IdentityAgent 解析後的端點為空。請修正 SSH 設定中的 IdentityAgent",
         "endpointUnavailable": "IdentityAgent 設定的 SSH 金鑰代理程式端點無法使用。請檢查該端點及其代理程式；預設 ssh-agent 可能使用不同端點",
-        "defaultUnavailable": "本機 SSH 金鑰代理程式（ssh-agent）無法使用。請確認代理程式已啟動，並用 ssh-add -l 檢查所需金鑰是否已載入；可在「管理金鑰」中查看疑難排解指引。若同意由 Cindy 將未加密私鑰讀入處理程序記憶體用於簽章，可在 ~/.ssh/config 首次宣告該別名的主機區塊內單獨加入 {{marker}}（保留同一區塊內的 IdentityFile），再點擊「重新讀取 ~/.ssh/config」（直連僅支援未加密私鑰）。"
+        "defaultUnavailable": "本機 SSH 金鑰代理程式（ssh-agent）無法使用。請確認代理程式已啟動，並用 ssh-add -l 檢查所需金鑰是否已載入；可在「管理金鑰」中查看疑難排解指引。若同意由 Cindy 將未加密私鑰讀入處理程序記憶體用於簽章，可在 ~/.ssh/config 首次宣告該別名的主機區塊內將已有驗證標記（如 {{agentMarker}}）替換為 {{marker}}，沒有標記時再單獨加入 {{marker}}（保留同一區塊內的 IdentityFile），再點擊「重新讀取 ~/.ssh/config」（直連僅支援未加密私鑰）。"
       },
       "configWarning": "部分 SSH 設定規則 Cindy 無法解析，主機列表或連線資訊可能與終端 SSH 不一致。",
       "configDiagnostic": {

@@ -193,7 +193,7 @@ export function classifySshError(
     case 'SSH_AGENT_UNAVAILABLE':
       return {
         errorCode: 'SSH_AGENT_UNAVAILABLE',
-        hint: `SSH Agent 当前不可用（重复连接不会自行恢复）：${detail}。请启动 ssh-agent，并用 ssh-add 加载对应私钥后重试。若同意让 Cindy 将未加密私钥读入进程内存用于签名，也可在 ~/.ssh/config 首次声明该别名的 Host 块内单独添加 \`# xdt-maker:auth=key\`（保留同一块内的 IdentityFile），再到「设置 → 远程连接」点击「重新读取 ~/.ssh/config」后重试（直连仅支持未加密私钥）。`,
+        hint: `SSH Agent 当前不可用（重复连接不会自行恢复）：${detail}。请启动 ssh-agent，并用 ssh-add 加载对应私钥后重试。若同意让 Cindy 将未加密私钥读入进程内存用于签名，也可在 ~/.ssh/config 首次声明该别名的 Host 块内将已有认证标记（如 \`# xdt-maker:auth=agent\`）替换为 \`# xdt-maker:auth=key\`，没有标记时再单独添加 \`# xdt-maker:auth=key\`（保留同一块内的 IdentityFile），再到「设置 → 远程连接」点击「重新读取 ~/.ssh/config」后重试（直连仅支持未加密私钥）。`,
       };
     case 'SSH_CONFIG_AUTH_UNSUPPORTED':
       return {

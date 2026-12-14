@@ -129,6 +129,7 @@ export { redactSshSensitiveText };
 
 const log = createLogger('remote-ssh/ipc');
 
+const AGENT_AUTH_MARKER = '# xdt-maker:auth=agent';
 const DIRECT_KEY_AUTH_MARKER = '# xdt-maker:auth=key';
 
 export function formatAgentUnavailableError(reason?: AgentUnavailableReason): string {
@@ -136,7 +137,9 @@ export function formatAgentUnavailableError(reason?: AgentUnavailableReason): st
     case 'environment-unset': return t('settings.remote.agentError.environmentUnset');
     case 'endpoint-empty': return t('settings.remote.agentError.endpointEmpty');
     case 'endpoint-unavailable': return t('settings.remote.agentError.endpointUnavailable');
-    default: return t('settings.remote.agentError.defaultUnavailable').replaceAll('{{marker}}', DIRECT_KEY_AUTH_MARKER);
+    default: return t('settings.remote.agentError.defaultUnavailable')
+      .replaceAll('{{agentMarker}}', AGENT_AUTH_MARKER)
+      .replaceAll('{{marker}}', DIRECT_KEY_AUTH_MARKER);
   }
 }
 
