@@ -16,6 +16,12 @@ import {
   startBotCanonicalRotationMaintenance,
   type BotCanonicalRotationPolicy,
 } from '../botCanonicalRotationCore.js';
+import {
+  BOT_CANONICAL_ROTATE_HANDOFF_MAX_BYTES,
+  buildBotCanonicalRotationHandoff,
+  syncPostCanonicalRotationRuntime,
+} from '../botCanonicalRotationHandoff.js';
+import { bindingStore, SqliteBindingStore } from '../../../im/binding.js';
 
 function createFixtureDb(): { sqlite: Database.Database; client: DbClient } {
   const sqlite = new Database(':memory:');
@@ -283,6 +289,173 @@ describe('rotateOversizedBotCanonicalSessions', () => {
       expect(rotate).toHaveBeenCalledTimes(2);
     } finally {
       sqlite.close();
+    }
+  });
+
+  it('defers soft rotation when active bot delegations exist but still rotates on hard ceiling', async () => {
+    const { sqlite, client } = createFixtureDb();
+    try {
+      sqlite.exec(`
+        CREATE TABLE bot_delegations (
+          id TEXT PRIMARY KEY,
+          requesting_bot_id TEXT NOT NULL,
+          target_bot_id TEXT NOT NULL,
+          parent_session_id TEXT NOT NULL,
+          child_session_id TEXT,
+          status TEXT NOT NULL
+        );
+      `);
+      const now = 50_000;
+      seedCompanion(sqlite, { botId: 'bot-soft', sessionId: 'sess-soft', createdAt: 1_000, lastActivityAt: 10_000, messageCount: 6 });
+      seedCompanion(sqlite, { botId: 'bot-hard', sessionId: 'sess-hard', createdAt: 40_000, lastActivityAt: 49_000, messageCount: 12 });
+      sqlite.prepare(`INSERT INTO bot_delegations (id, requesting_bot_id, target_bot_id, parent_session_id, child_session_id, status)
+        VALUES ('d1', 'bot-soft', 'other', 'sess-soft', 'c1', 'running'),
+               ('d2', 'bot-hard', 'other', 'sess-hard', 'c2', 'running')`).run();
+
+      const rotate = vi.fn(async (input) => ({
+        created: true,
+        canonicalSessionId: `${input.botId}-next`,
+        session: {} as never,
+      }));
+      const outcomes = await rotateOversizedBotCanonicalSessions({
+        client,
+        assertCurrent: () => {},
+        rotate,
+        now: () => now,
+        policy,
+      });
+      expect(outcomes.map(o => o.botId)).toEqual(['bot-hard']);
+      expect(rotate).not.toHaveBeenCalledWith(expect.objectContaining({ botId: 'bot-soft' }));
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('builds a compact carry-over handoff with companion history recall session ids', async () => {
+    const sqlite = new Database(':memory:');
+    try {
+      sqlite.exec(`
+        CREATE TABLE sessions (
+          id TEXT PRIMARY KEY,
+          source TEXT NOT NULL,
+          cleared_at INTEGER,
+          created_at INTEGER NOT NULL,
+          agent_kind TEXT NOT NULL DEFAULT 'acp',
+          model TEXT NOT NULL DEFAULT 'gemini-4',
+          provider_id TEXT
+        );
+        CREATE TABLE bot_session_links (
+          id TEXT PRIMARY KEY,
+          bot_id TEXT NOT NULL,
+          session_id TEXT NOT NULL,
+          role TEXT NOT NULL,
+          route_key TEXT,
+          created_at INTEGER NOT NULL
+        );
+        CREATE TABLE bot_delegations (
+          id TEXT PRIMARY KEY,
+          requesting_bot_id TEXT NOT NULL,
+          target_bot_id TEXT NOT NULL,
+          child_session_id TEXT,
+          created_at INTEGER NOT NULL
+        );
+        CREATE TABLE messages (
+          id TEXT PRIMARY KEY,
+          client_id TEXT,
+          session_id TEXT NOT NULL,
+          role TEXT NOT NULL,
+          content TEXT NOT NULL,
+          tool_use_id TEXT,
+          agent_meta TEXT,
+          created_at INTEGER NOT NULL,
+          rewind_at INTEGER
+        );
+      `);
+      sqlite.prepare("INSERT INTO sessions (id, source, created_at, agent_kind, model) VALUES ('s-old', 'bot', 100, 'acp', 'gemini-4'), ('s-older', 'bot', 50, 'acp', 'gemini-4')").run();
+      sqlite.prepare("INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at) VALUES ('l1', 'bot-1', 's-old', 'canonical', 100), ('l2', 'bot-1', 's-older', 'history', 50)").run();
+      sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('m1', 'c1', 's-old', 'user', ?, 101), ('m2', 'c2', 's-old', 'assistant', ?, 102)").run(
+        JSON.stringify({ text: 'Remember we agreed on full-screen fold layout.' }),
+        JSON.stringify({ text: 'Understood, keeping full-screen fold stage with black side bars.' }),
+      );
+
+      const client = {
+        drizzle: drizzle(sqlite),
+        queryOne: async (sqlText: string, params?: unknown[]) => sqlite.prepare(sqlText).get(...(params ?? [])),
+        query: async (sqlText: string, params?: unknown[]) => sqlite.prepare(sqlText).all(...(params ?? [])),
+      } as unknown as DbClient;
+
+      const marker = await buildBotCanonicalRotationHandoff({
+        client,
+        previousSessionId: 's-old',
+        nextSessionId: 's-new',
+        nextAgentKind: 'acp',
+      });
+      expect(marker).not.toBeNull();
+      const parsed = JSON.parse(marker!.content) as {
+        handoff: string;
+        consumed: boolean;
+        reason: string;
+        previousCanonicalSessionId: string;
+      };
+      expect(parsed.consumed).toBe(false);
+      expect(parsed.reason).toBe('canonical-rotation');
+      expect(parsed.previousCanonicalSessionId).toBe('s-old');
+      expect(Buffer.byteLength(parsed.handoff, 'utf8')).toBeLessThanOrEqual(BOT_CANONICAL_ROTATE_HANDOFF_MAX_BYTES + 2048);
+      expect(parsed.handoff).toContain('full-screen fold layout');
+      expect(parsed.handoff).toContain('Recalling earlier history');
+      expect(parsed.handoff).toContain('search_chat_history');
+      expect(parsed.handoff).toContain('"s-new"');
+      expect(parsed.handoff).toContain('"s-old"');
+      expect(parsed.handoff).toContain('"s-older"');
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('retargets in-memory IM bindings atomically on canonical rotation', async () => {
+    const store = new SqliteBindingStore();
+    const events: Array<{ value: string | null; prevValue?: string | null }> = [];
+    store.onChange(event => events.push({ value: event.value, prevValue: event.prevValue }));
+    const identity = { channel: 'feishu', botContextId: 'app-1', userId: 'ou_1', scopeKey: '' };
+    await store.reloadFromSnapshot(() => ({
+      winnersByTarget: new Map([['s-old', { identity, cardMessageId: 'card-1', attachedAt: 1 }]]),
+      staleIdentities: [],
+    }));
+    expect(store.get(identity)).toBe('s-old');
+    expect(store.findByTarget('s-old')).toEqual(identity);
+
+    expect(await store.retargetSession('s-old', 's-new')).toBe(true);
+    expect(store.get(identity)).toBe('s-new');
+    expect(store.findByTarget('s-old')).toBeNull();
+    expect(store.findByTarget('s-new')).toEqual(identity);
+    expect(store.getAttachCardMessageId(identity)).toBe('card-1');
+    expect(events).toEqual([{ value: 's-new', prevValue: 's-old' }]);
+    expect(await store.retargetSession('s-missing', 's-new')).toBe(false);
+  });
+
+  it('syncs in-memory bindingStore after canonical rotation without failing on zero schedule grants', async () => {
+    const identity = { channel: 'feishu', botContextId: 'app-sync', userId: 'ou_sync', scopeKey: '' };
+    const warn = vi.fn();
+    await bindingStore.reloadFromSnapshot(() => ({
+      winnersByTarget: new Map([['s-rot-old', { identity, cardMessageId: null, attachedAt: 1 }]]),
+      staleIdentities: [],
+    }));
+    try {
+      await syncPostCanonicalRotationRuntime({
+        botId: 'bot-sync',
+        previousSessionId: 's-rot-old',
+        nextSessionId: 's-rot-new',
+        retargetedScheduleIds: [],
+        retargetedImBindings: 1,
+        retargetedDelegations: 0,
+        assertCurrent: () => {},
+        warn,
+      });
+      expect(bindingStore.get(identity)).toBe('s-rot-new');
+      expect(bindingStore.findByTarget('s-rot-old')).toBeNull();
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      bindingStore.resetRuntime();
     }
   });
 });

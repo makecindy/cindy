@@ -1,7 +1,7 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { extractIpcError } from '../../../shared/ipcError.js';
 import type { DbClient } from '../client/DbClient.js';
-import { botProfiles, botSessionLinks, messages, sessions } from '../schema.js';
+import { botDelegations, botProfiles, botSessionLinks, messages, sessions } from '../schema.js';
 import type {
   CreateBotCanonicalSessionInput,
   CreateBotCanonicalSessionResult,
@@ -106,6 +106,30 @@ export interface BotCanonicalRotationOutcome {
   contentBytes: number;
 }
 
+function isHardRotationReason(reason: BotCanonicalRotationReason): boolean {
+  return reason === 'hard-messages' || reason === 'hard-bytes';
+}
+
+async function hasActiveBotDelegation(client: DbClient, sessionId: string): Promise<boolean> {
+  try {
+    const rows = await client.drizzle
+      .select({ id: botDelegations.id })
+      .from(botDelegations)
+      .where(
+        and(
+          eq(botDelegations.parentSessionId, sessionId),
+          inArray(botDelegations.status, ['queued', 'running', 'waiting']),
+        ),
+      )
+      .limit(1);
+    return rows.length > 0;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/no such table/i.test(message)) return false;
+    throw error;
+  }
+}
+
 function isSkippableRotationError(error: unknown): boolean {
   const code = extractIpcError(error)?.code
     ?? (error && typeof error === 'object' && 'code' in error
@@ -182,6 +206,9 @@ export async function rotateOversizedBotCanonicalSessions(
     );
     if (!decision.shouldRotate) continue;
     if (ports.hasDraft && await ports.hasDraft(row.sessionId)) continue;
+    if (!isHardRotationReason(decision.reason) && await hasActiveBotDelegation(ports.client, row.sessionId)) {
+      continue;
+    }
     ports.assertCurrent();
     try {
       const result = await ports.rotate({
