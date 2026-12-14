@@ -80,8 +80,9 @@ export function ChatLayoutSettings() {
         }
       />
       {mode === 'wide' && (
-        <SettingsBlock id={appearanceSettings.chatWidth.targetId} className="flex items-center gap-3 py-2.5">
+        <SettingsBlock id={appearanceSettings.chatWidth.targetId} className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2 py-2.5">
           <TrackbarRow
+            style={{ flex: '1 1 20rem' }}
             label={<span id={`${contentWidth.targetId}-label`}>{t(contentWidth.titleKey)}</span>}
             description={t(contentWidth.descriptionKey)}
             descriptionId={hintId}
@@ -102,11 +103,13 @@ export function ChatLayoutSettings() {
               onLostPointerCapture={cancelPreview}
             />
           </TrackbarRow>
-          <ChatLayoutPreview width={width} />
-          <DefaultOverrideControls
-            isCustomized={savedWidth !== CHAT_WIDTH_PERCENT.defaultValue}
-            onReset={() => setWidth(CHAT_WIDTH_PERCENT.defaultValue)}
-          />
+          <div className="flex max-w-full flex-wrap items-center justify-end gap-3">
+            <ChatLayoutPreview width={width} />
+            <DefaultOverrideControls
+              isCustomized={savedWidth !== CHAT_WIDTH_PERCENT.defaultValue}
+              onReset={() => setWidth(CHAT_WIDTH_PERCENT.defaultValue)}
+            />
+          </div>
         </SettingsBlock>
       )}
     </>
