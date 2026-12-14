@@ -110,6 +110,86 @@ describe('plugin engine model list', () => {
     expect(cache.getCachedPluginHarnessModels(KEY)).toEqual([flash, { ...pro, efforts: ['low', 'high'] }]);
   });
 
+  it('persists validated defaultEffort across restarts and loads legacy cache files without defaultEffort', () => {
+    cache.rememberPluginHarnessModels(KEY, [
+      { id: 'v4-pro', displayName: 'V4 Pro', efforts: ['max', 'low', 'high'], defaultEffort: 'high' },
+      { id: 'v4-invalid-default', displayName: 'Invalid Default', efforts: ['low', 'high'], defaultEffort: 'medium' },
+      { id: 'v4-unknown-default', displayName: 'Unknown Default', efforts: ['low', 'high'], defaultEffort: 'turbo' },
+      { id: 'v4-orphan-default', displayName: 'Orphan Default', efforts: [], defaultEffort: 'high' },
+      { id: 'v4-null-default', displayName: 'Null Default', efforts: ['low', 'medium'], defaultEffort: null },
+    ]);
+    const expected = [
+      { id: 'v4-pro', displayName: 'V4 Pro', efforts: ['low', 'high', 'max'], defaultEffort: 'high' },
+      { id: 'v4-invalid-default', displayName: 'Invalid Default', efforts: ['low', 'high'] },
+      { id: 'v4-unknown-default', displayName: 'Unknown Default', efforts: ['low', 'high'] },
+      { id: 'v4-orphan-default', displayName: 'Orphan Default' },
+      { id: 'v4-null-default', displayName: 'Null Default', efforts: ['low', 'medium'] },
+    ];
+    expect(cache.getCachedPluginHarnessModels(KEY)).toEqual(expected);
+
+    cache.resetPluginHarnessModelCacheForTests();
+    expect(cache.getCachedPluginHarnessModels(KEY)).toEqual(expected);
+
+    const file = path.join(h.root, 'owners', 'owner-a', 'plugin-engine-models.json');
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      harnesses: {
+        [KEY]: [
+          { id: 'legacy-model', displayName: 'Legacy Model', efforts: ['low', 'high'] },
+          { id: 'corrupt-default', displayName: 'Corrupt Default', efforts: ['low', 'high'], defaultEffort: 'max' },
+        ],
+      },
+    }));
+    cache.resetPluginHarnessModelCacheForTests();
+    expect(cache.getCachedPluginHarnessModels(KEY)).toEqual([
+      { id: 'legacy-model', displayName: 'Legacy Model', efforts: ['low', 'high'] },
+      { id: 'corrupt-default', displayName: 'Corrupt Default', efforts: ['low', 'high'] },
+    ]);
+  });
+
+  it('preserves defaultEffort while unknown, updates on change, and clears when explicitly known without it', () => {
+    const listener = vi.fn();
+    cache.onPluginHarnessModelsChanged(listener);
+    const flash = { id: 'flash', displayName: 'Flash' };
+    const pro = { id: 'pro', displayName: 'Pro' };
+
+    cache.rememberPluginHarnessModels(KEY, [
+      { ...flash, efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      { ...pro, efforts: [], defaultEffort: null, effortsUnknown: true },
+    ]);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    cache.rememberPluginHarnessModels(KEY, [
+      { ...flash, efforts: [], defaultEffort: null, effortsUnknown: true },
+      { ...pro, efforts: ['low', 'high'], defaultEffort: 'high' },
+    ]);
+    expect(cache.getCachedPluginHarnessModels(KEY)).toEqual([
+      { ...flash, efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      { ...pro, efforts: ['low', 'high'], defaultEffort: 'high' },
+    ]);
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    cache.rememberPluginHarnessModels(KEY, [
+      { ...flash, efforts: ['low', 'medium', 'high'], defaultEffort: 'high' },
+      { ...pro, efforts: [], defaultEffort: null, effortsUnknown: true },
+    ]);
+    expect(cache.getCachedPluginHarnessModels(KEY)).toEqual([
+      { ...flash, efforts: ['low', 'medium', 'high'], defaultEffort: 'high' },
+      { ...pro, efforts: ['low', 'high'], defaultEffort: 'high' },
+    ]);
+    expect(listener).toHaveBeenCalledTimes(3);
+
+    cache.rememberPluginHarnessModels(KEY, [
+      { ...flash, efforts: ['low', 'medium', 'high'], defaultEffort: null },
+      { ...pro, efforts: [], defaultEffort: null },
+    ]);
+    expect(cache.getCachedPluginHarnessModels(KEY)).toEqual([
+      { ...flash, efforts: ['low', 'medium', 'high'] },
+      pro,
+    ]);
+    expect(listener).toHaveBeenCalledTimes(4);
+  });
+
   it('persists per-harness ACP resume support across restarts, isolates owners, and normalizes account/host-routed IDs', () => {
     const provider = `acp-plugin:${KEY}`;
     expect(cache.getPluginEngineResumeSupport(provider)).toBeNull();

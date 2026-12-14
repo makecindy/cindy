@@ -3,6 +3,7 @@ import { getDataOwnerLifetime, ownerScopedUserDataPath } from '../appSessionStat
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import {
   PLUGIN_ENGINE_EFFORTS,
+  isPluginEngineEffort,
   pluginEngineKeyFromProviderId,
   type PluginEngineEffort,
   type PluginEngineReportedModelDetails,
@@ -14,6 +15,7 @@ export interface CachedPluginEngineModel {
   description?: string;
   group?: string;
   efforts?: PluginEngineEffort[];
+  defaultEffort?: PluginEngineEffort;
 }
 
 const MODELS_FILE = 'plugin-engine-models.json';
@@ -111,12 +113,16 @@ function toCachedModels(raw: unknown): CachedPluginEngineModel[] {
     const efforts = Array.isArray(record.efforts)
       ? PLUGIN_ENGINE_EFFORTS.filter((level) => (record.efforts as unknown[]).includes(level))
       : [];
+    const defaultEffort = isPluginEngineEffort(record.defaultEffort) && efforts.includes(record.defaultEffort)
+      ? record.defaultEffort
+      : undefined;
     models.push({
       id,
       displayName: boundedText(record.displayName) ?? id.slice(0, MAX_TEXT),
       ...(description ? { description } : {}),
       ...(group ? { group } : {}),
       ...(efforts.length ? { efforts } : {}),
+      ...(defaultEffort ? { defaultEffort } : {}),
     });
   }
   return models;
@@ -229,8 +235,18 @@ function withLastSeenEfforts(
   }));
   return next.map((model) => {
     if (!unknown.has(model.id)) return model;
-    const efforts = previous.find((seen) => seen.id === model.id)?.efforts;
-    return efforts?.length ? { ...model, efforts: [...efforts] } : model;
+    const seen = previous.find((item) => item.id === model.id);
+    if (!seen?.efforts?.length) return model;
+    const { efforts } = seen;
+    const defaultEffort = isPluginEngineEffort(seen.defaultEffort) && efforts.includes(seen.defaultEffort)
+      ? seen.defaultEffort
+      : undefined;
+    const { defaultEffort: _ignoredDefault, ...base } = model;
+    return {
+      ...base,
+      efforts: [...efforts],
+      ...(defaultEffort ? { defaultEffort } : {}),
+    };
   });
 }
 

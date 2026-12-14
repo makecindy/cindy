@@ -27,6 +27,7 @@ import {
   isPureHostRoutedPluginEngine,
   pluginEngineProviderId,
   isPluginEngineEffort,
+  type PluginEngineEffort,
   type PluginEnginePermissionMode,
   type PluginEnginePrefsInput,
   type PluginEngineView,
@@ -36,24 +37,49 @@ import { isPluginTaskAgentDeviceId } from '../../shared/pluginTasks.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 
+function validDefaultEffort(
+  efforts: readonly PluginEngineEffort[] | undefined,
+  candidate: PluginEngineEffort | undefined,
+): PluginEngineEffort | undefined {
+  return efforts?.length && candidate && isPluginEngineEffort(candidate) && efforts.includes(candidate)
+    ? candidate
+    : undefined;
+}
+
 function engineModels(harness: PluginHarness): PluginEngineView['models'] {
   if (harness.models?.length) {
-    return harness.models.map((model) => ({
+    const cachedById = harness.models.some((model) => !model.efforts?.length)
+      ? new Map(getCachedPluginHarnessModels(harness.key).map((model) => [model.id, model]))
+      : null;
+    return harness.models.map((model) => {
+      const hasPublishedEfforts = Boolean(model.efforts?.length);
+      const cached = hasPublishedEfforts ? undefined : cachedById?.get(model.id);
+      const efforts = hasPublishedEfforts
+        ? [...model.efforts!]
+        : cached?.efforts?.length ? [...cached.efforts] : undefined;
+      const defaultEffort = validDefaultEffort(efforts, hasPublishedEfforts ? model.defaultEffort : cached?.defaultEffort);
+      return {
+        id: model.id,
+        displayName: model.name,
+        ...(model.description ? { description: model.description } : {}),
+        ...(model.group ? { group: model.group } : {}),
+        ...(efforts ? { efforts } : {}),
+        ...(defaultEffort ? { defaultEffort } : {}),
+      };
+    });
+  }
+  return getCachedPluginHarnessModels(harness.key).map((model) => {
+    const efforts = model.efforts?.length ? [...model.efforts] : undefined;
+    const defaultEffort = validDefaultEffort(efforts, model.defaultEffort);
+    return {
       id: model.id,
-      displayName: model.name,
+      displayName: model.displayName,
       ...(model.description ? { description: model.description } : {}),
       ...(model.group ? { group: model.group } : {}),
-      ...(model.efforts?.length ? { efforts: [...model.efforts] } : {}),
-      ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
-    }));
-  }
-  return getCachedPluginHarnessModels(harness.key).map((model) => ({
-    id: model.id,
-    displayName: model.displayName,
-    ...(model.description ? { description: model.description } : {}),
-    ...(model.group ? { group: model.group } : {}),
-    ...(model.efforts?.length ? { efforts: [...model.efforts] } : {}),
-  }));
+      ...(efforts ? { efforts } : {}),
+      ...(defaultEffort ? { defaultEffort } : {}),
+    };
+  });
 }
 
 export function pluginEngineModelsOf(harness: PluginHarness): PluginEngineView['models'] {
